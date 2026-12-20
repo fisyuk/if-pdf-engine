@@ -413,7 +413,11 @@ impl Device<'_> {
             // A stroke of a path and of text with a pattern goes by the stroke area past the colour
             // conversion (`stroke`, `compose_stroke_shading`, `paint_outlines`; brief S1-19, S1-49,
             // S1-73 P2, T1, T4); here — past them: the guard [`Device::refuse_pattern_aside`].
-            self.refuse_pattern_aside(Feature::StrokePattern);
+            // No pattern set (the initial colour, or a skipped `SCN` whose record the content run
+            // births): nothing is painted (ISO 32000-2 Table 73, `CS`; S1-263 P1-1).
+            if color.pattern.is_some() {
+                self.refuse_pattern_aside(Feature::StrokePattern);
+            }
             return Ok(Draw::Skip);
         }
         let Some(converter) = self.converter.as_mut() else {
@@ -476,6 +480,14 @@ impl Device<'_> {
         // measurement Sh0.2), as under the compositor (`compose_path`). The width, joins, dash —
         // from the state of the glyph.
         if self.in_cached_glyph() {
+            // S1-263 P4-1 (ISO 32000-2 9.6.4): with a show painted by a shading pattern the
+            // stroke's area is painted by the pattern, as a fill of the glyph is.
+            if let Some(pattern) = super::shading_fill_pattern(state) {
+                if let Some(runs) = self.stroke_pass(path, state, Pass::Shading)? {
+                    crate::shading::pattern_area(self, runs, state, &pattern, false)?;
+                }
+                return Ok(());
+            }
             if self.color(state)? {
                 self.stroke_pass(path, state, Pass::Paint)?;
             }
@@ -1029,8 +1041,13 @@ impl Device<'_> {
                 return drawn;
             }
             // A glyph with a cache is rasterized into the cache mask without transparency: the thin
-            // line — by the opaque rule.
-            if stroke && self.color(state)? {
+            // line — by the opaque rule. With a show painted by a shading pattern the stroke's
+            // area joins the union the shading paints at the glyph's end, as a fill's does
+            // (ISO 32000-2 9.6.4; S1-263 P4-1).
+            if stroke && super::shading_fill_pattern(state).is_some() {
+                let runs = self.stroke_area_of(path, state)?;
+                self.collect_shaded(runs, state)?;
+            } else if stroke && self.color(state)? {
                 let runs = self.stroke_area_of(path, state)?;
                 self.compose_marks(runs, state)?;
             }

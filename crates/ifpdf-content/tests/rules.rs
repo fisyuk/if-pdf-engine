@@ -639,7 +639,8 @@ fn mask_group() -> Vec<u8> {
 
 /// A form with a transparency group: inside `ca`, `CA` are 1, Normal, no mask (§11.6.6); the caller
 /// is in `Scope::Form`. A form with `/Group /S /Foo` and without a group inherits the state by the
-/// standard; the first has the feature `group_subtype` (R3 item 2).
+/// standard; the first defines no group (ISO 32000-2 Table 94; brief S1-263 P3-5): no feature
+/// `group_subtype`.
 #[test]
 fn form_group_resets_transparency_state() {
     let page = |group: &[u8]| {
@@ -664,7 +665,7 @@ fn form_group_resets_transparency_state() {
     assert_eq!(sink.groups, vec![(true, false, false)]);
     assert!(outcome.features.contains(&Feature::FormGroup));
     assert!(!outcome.features.contains(&Feature::GroupSubtype));
-    for (group, subtype) in [(b" /Group <</S /Foo>>".as_slice(), true), (b"", false)] {
+    for group in [b" /Group <</S /Foo>>".as_slice(), b""] {
         let (outcome, sink) = glass(&page(group));
         assert_eq!(sink.callers, vec![caller.clone()]);
         assert_eq!(
@@ -672,7 +673,7 @@ fn form_group_resets_transparency_state() {
             vec![(caller.0, caller.1, caller.2.clone(), true, 1.0)]
         );
         assert!(!outcome.features.contains(&Feature::FormGroup));
-        assert_eq!(outcome.features.contains(&Feature::GroupSubtype), subtype);
+        assert!(!outcome.features.contains(&Feature::GroupSubtype));
     }
 }
 

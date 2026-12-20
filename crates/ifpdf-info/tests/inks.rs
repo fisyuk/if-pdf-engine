@@ -2,8 +2,10 @@
 //! `dropped` equal `inks` of the interpreter, `painted` ⊆ `plates` ∪ `dropped`.
 mod common;
 
+use std::collections::BTreeSet;
+
 use common::*;
-use ifpdf_info::{InkKind, Pages};
+use ifpdf_info::{InkKind, Limits, Pages, Request, Screening, Work, info_request, inks_with};
 
 const SPOT: &str = "/ColorSpace <</S /SPOT>>";
 
@@ -385,4 +387,455 @@ fn state_dictionary_appearance_is_registered_and_painted() {
     .obj(102, &form(b"", "<<>>", ""))
     .bytes();
     assert_eq!(spot(&bytes), Some((page1(), page1(), None)));
+}
+
+/// The process names of a set like `"CMK"`, in `PROCESS_NAMES` order.
+fn process_set(letters: &str) -> BTreeSet<String> {
+    [
+        ('C', "Cyan"),
+        ('M', "Magenta"),
+        ('Y', "Yellow"),
+        ('K', "Black"),
+    ]
+    .into_iter()
+    .filter(|(letter, _)| letters.contains(*letter))
+    .map(|(_, name)| name.to_string())
+    .collect()
+}
+
+/// `ExtGState /G` with `/OP`, `/op` and `/OPM` given explicitly.
+fn overprint(stroke: bool, fill: bool, mode: u8) -> String {
+    format!("/ExtGState <</G <</OP {stroke} /op {fill} /OPM {mode}>>>>")
+}
+
+/// The output intent dictionary on profile object `profile`.
+fn intent(profile: u32) -> String {
+    format!(
+        "<</Type /OutputIntent /S /GTS_PDFX /OutputConditionIdentifier (X) /DestOutputProfile {profile} 0 R>>"
+    )
+}
+
+/// Profile X of T1 (brief S1-264, rows 20 to 25) and Z, whose bytes differ by a `desc` tag.
+fn profile_x() -> Vec<u8> {
+    stream("/N 4", &Icc::v4().bytes(&[]))
+}
+
+fn profile_z() -> Vec<u8> {
+    stream("/N 4", &Icc::v4().bytes(&[(b"desc", desc_tag(b"Z"))]))
+}
+
+/// Row 20 of T1: the output intent on X (100), and under `op true` OPM 1 a fill in
+/// `[/ICCBased X]` with `0 0 0 1 scn`; `page` is the page's extra keys.
+fn icc_row(page: &str, content: &[u8], extra: &str) -> Doc {
+    Doc::new(vec![
+        Page::new(
+            &[
+                b"/G gs /X cs 0 0 0 1 scn 0 0 10 10 re f".as_slice(),
+                content,
+            ]
+            .concat(),
+            &format!(
+                "<<{} /ColorSpace <</X [/ICCBased 100 0 R]>>{extra}>>",
+                overprint(true, true, 1)
+            ),
+        )
+        .extra(&format!(" /MediaBox [0 0 200 200]{page}")),
+    ])
+    .obj(100, &profile_x())
+    .catalog(&format!(" /OutputIntents [{}]", intent(100)))
+}
+
+/// T1 of brief S1-264: on page 1, the process inks of `inks[]`, of the screening and of the layer
+/// inks of the `[]` set, from one `info_request` call.
+fn process_lists(bytes: &[u8]) -> (ifpdf_info::Data, [BTreeSet<String>; 3]) {
+    let doc = open(bytes);
+    let mut request = Request::default();
+    request.screening = Screening::Pages;
+    request.layer_inks = true;
+    let report = info_request(&doc, &request, &ifpdf_host::Cancel::new()).expect("no refusal");
+    schema::check(&report.data);
+    let data = report.data;
+    let on_page1 = |pages: &Pages| pages.iter().any(|&[first, last]| first <= 1 && 1 <= last);
+    let list: BTreeSet<String> = data
+        .inks
+        .iter()
+        .filter(|ink| ink.kind == InkKind::Process && ink.painted.as_ref().is_some_and(on_page1))
+        .map(|ink| ink.name.clone())
+        .collect();
+    let process = process_set("CMYK");
+    let screening: BTreeSet<String> = data
+        .screening
+        .iter()
+        .flatten()
+        .flat_map(|screen| &screen.pages)
+        .filter(|page| page.page == 1)
+        .flat_map(|page| &page.inks)
+        .map(|ink| ink.name.clone())
+        .filter(|name| process.contains(name))
+        .collect();
+    let layers: BTreeSet<String> = data
+        .layer_inks
+        .iter()
+        .flatten()
+        .filter(|set| set.layers.is_empty())
+        .flat_map(|set| &set.inks)
+        .filter(|ink| on_page1(&ink.pages))
+        .map(|ink| ink.name.clone())
+        .filter(|name| process.contains(name))
+        .collect();
+    (data, [list, screening, layers])
+}
+
+#[test]
+fn process_routes() {
+    let gray_shading = "<</ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 10 0] /Function <</FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1>>>>";
+    let cmyk_shading = "<</ShadingType 2 /ColorSpace /DeviceCMYK /Coords [0 0 10 0] /Function <</FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [1 0 0 0] /N 1>>>>";
+    let op = overprint(true, true, 1);
+    let fill_k = b"/G gs 0 0 0 1 k 0 0 10 10 re f".as_slice();
+    let group =
+        |space: &str| format!(" /MediaBox [0 0 200 200] /Group <</S /Transparency /CS {space}>>");
+    let icc_paint = b"/G gs /X cs 0 0 0 1 scn 0 0 10 10 re f".as_slice();
+    let icc_res = format!("<<{op} /ColorSpace <</X [/ICCBased 100 0 R]>>>>");
+    let icc_group =
+        |profile: u32| format!(" /Group <</S /Transparency /CS [/ICCBased {profile} 0 R]>>");
+    let rows: Vec<(u32, Doc, &str)> = vec![
+        (1, Doc::one(b"1 0 0 rg 0 0 10 10 re f", "<<>>"), "CMYK"),
+        (
+            2,
+            Doc::one(b"q 10 0 0 10 0 0 cm BI /W 1 /H 1 /BPC 8 /CS /G ID \x80 EI Q", "<<>>"),
+            "K",
+        ),
+        (
+            3,
+            Doc::one(b"/Sh sh", &format!("<</Shading <</Sh {cmyk_shading}>>>>")),
+            "CMYK",
+        ),
+        (
+            4,
+            Doc::one(
+                b"/Pattern cs /P scn 0 0 10 10 re f",
+                &format!("<</Pattern <</P <</PatternType 2 /Shading {gray_shading}>>>>>>"),
+            ),
+            "K",
+        ),
+        (
+            5,
+            Doc::one(
+                b"/P cs 0 0 0 1 /T scn 0 0 10 10 re f",
+                "<</ColorSpace <</P [/Pattern /DeviceCMYK]>> /Pattern <</T 100 0 R>>>>",
+            )
+            .obj(
+                100,
+                &stream(
+                    &format!(
+                        "/PatternType 1 /PaintType 2 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10 /Resources <<{op}>>"
+                    ),
+                    b"/G gs 0 0 5 5 re f",
+                ),
+            ),
+            "K",
+        ),
+        (
+            6,
+            Doc::one(
+                b"/M gs",
+                "<</ExtGState <</M <</SMask <</S /Luminosity /G 100 0 R>>>>>>>>",
+            )
+            .obj(
+                100,
+                &form(
+                    b"0 0 0 1 k 0 0 10 10 re f",
+                    "",
+                    " /Group <</S /Transparency /CS /DeviceGray>>",
+                ),
+            ),
+            "",
+        ),
+        (
+            7,
+            Doc::one(b"/G gs 0.2 0 0 1 k 0 0 10 10 re f", &format!("<<{op}>>")),
+            "CK",
+        ),
+        (
+            8,
+            Doc::one(fill_k, &format!("<<{}>>", overprint(true, true, 0))),
+            "CMYK",
+        ),
+        (
+            9,
+            Doc::one(fill_k, &format!("<<{}>>", overprint(true, false, 1))),
+            "CMYK",
+        ),
+        (
+            10,
+            Doc::one(
+                b"/G gs 0 0 0 1 K 0 0 10 10 re S",
+                &format!("<<{}>>", overprint(true, false, 1)),
+            ),
+            "K",
+        ),
+        (
+            11,
+            Doc::one(
+                b"/G gs 0 0 0 1 k BT /F 12 Tf 10 10 Td (a) Tj ET",
+                &format!(
+                    "<<{op} /Font <</F <</Type /Font /Subtype /Type1 /BaseFont /Helvetica>>>>>>"
+                ),
+            ),
+            "K",
+        ),
+        (
+            12,
+            Doc::one(
+                b"/G gs 0 0 0 1 k q 10 0 0 10 0 0 cm /Im Do Q",
+                &format!("<<{op} /XObject <</Im 100 0 R>>>>"),
+            )
+            .obj(
+                100,
+                &stream(
+                    "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ImageMask true /BitsPerComponent 1",
+                    b"\x00",
+                ),
+            ),
+            "K",
+        ),
+        (
+            13,
+            Doc::one(
+                b"/G gs 0 0 0 1 k q 10 0 0 10 0 0 cm /Im Do Q",
+                &format!("<<{op} /XObject <</Im 100 0 R>>>>"),
+            )
+            .obj(
+                100,
+                &stream(
+                    "/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceCMYK",
+                    b"\x00\x00\x00\xff",
+                ),
+            ),
+            "CMYK",
+        ),
+        (
+            14,
+            Doc::one(
+                b"/G gs /I cs 0 scn 0 0 10 10 re f",
+                &format!("<<{op} /ColorSpace <</I [/Indexed /DeviceCMYK 0 <000000ff>]>>>>"),
+            ),
+            "CMYK",
+        ),
+        (
+            15,
+            Doc::one(
+                b"/G gs /X cs 0 0 0 1 scn 0 0 10 10 re f",
+                &format!("<<{op} /ColorSpace <</X [/ICCBased 100 0 R]>>>>"),
+            )
+            .obj(100, &profile_x()),
+            "CMYK",
+        ),
+        (
+            16,
+            Doc::new(vec![
+                Page::new(fill_k, &format!("<<{op}>>")).extra(&group("/DeviceRGB")),
+            ]),
+            "CMYK",
+        ),
+        (
+            17,
+            Doc::new(vec![
+                Page::new(fill_k, &format!("<<{op}>>")).extra(&group("/DeviceCMYK")),
+            ]),
+            "K",
+        ),
+        (
+            18,
+            Doc::new(vec![
+                Page::new(fill_k, &format!("<<{op}>>")).extra(&group("[/ICCBased 100 0 R]")),
+            ])
+            .obj(100, &profile_x()),
+            "K",
+        ),
+        (
+            19,
+            Doc::one(
+                b"/Fm Do /G gs 0 0 0 1 k 0 0 10 10 re f",
+                &format!("<<{op} /XObject <</Fm 100 0 R>>>>"),
+            )
+            .obj(
+                100,
+                &form(
+                    b"0.5 g 0 0 4 4 re f",
+                    "",
+                    " /Group <</S /Transparency /CS /DeviceRGB>>",
+                ),
+            ),
+            "K",
+        ),
+        (20, icc_row("", b"", ""), "K"),
+        (
+            21,
+            Doc::new(vec![
+                Page::new(
+                    b"/G gs /X cs 0 0 0 1 scn 0 0 10 10 re f",
+                    &format!("<<{op} /ColorSpace <</X [/ICCBased 101 0 R]>>>>"),
+                ),
+            ])
+            .obj(100, &profile_x())
+            .obj(101, &profile_x())
+            .catalog(&format!(" /OutputIntents [{}]", intent(100))),
+            "K",
+        ),
+        (
+            22,
+            icc_row("", b"", "")
+                .obj(102, &profile_z())
+                .catalog(&format!(" /OutputIntents [{} {}]", intent(102), intent(100))),
+            "CMYK",
+        ),
+        (
+            23,
+            icc_row(" /Group <</S /Transparency /CS [/ICCBased 102 0 R]>>", b"", "")
+                .obj(102, &profile_z()),
+            "CMYK",
+        ),
+        (
+            24,
+            icc_row(" /Group <</S /Transparency /CS [/ICCBased 100 0 R]>>", b"", ""),
+            "K",
+        ),
+        (
+            25,
+            icc_row(
+                "",
+                b" /OC /L BDC 0.5 g 0 0 5 5 re f EMC",
+                " /Properties <</L 103 0 R>>",
+            )
+            .obj(103, b"<</Type /OCG /Name (L)>>")
+            .catalog(&format!(
+                " /OutputIntents [{}] /OCProperties <</OCGs [103 0 R] /D <</OFF [103 0 R]>>>>",
+                intent(100)
+            )),
+            "K",
+        ),
+        // Rows 26 and 27 of the diff review: the `cie` entries a `leave` pops. In 26 the second
+        // form's group Z is asked anew; in 27 the hidden form's unequal Z ends with the form.
+        (
+            26,
+            icc_row(
+                "",
+                b" /F1 Do /F2 Do",
+                " /XObject <</F1 104 0 R /F2 105 0 R>>",
+            )
+            .obj(102, &profile_z())
+            .obj(104, &form(icc_paint, &icc_res, &icc_group(100)))
+            .obj(105, &form(icc_paint, &icc_res, &icc_group(102))),
+            "CMYK",
+        ),
+        (
+            27,
+            Doc::new(vec![
+                Page::new(
+                    &[b"/OC /L BDC /F2 Do EMC ".as_slice(), icc_paint].concat(),
+                    &format!(
+                        "<<{op} /ColorSpace <</X [/ICCBased 100 0 R]>> /XObject <</F2 105 0 R>> /Properties <</L 103 0 R>>>>"
+                    ),
+                )
+                .extra(" /MediaBox [0 0 200 200]"),
+            ])
+            .obj(100, &profile_x())
+            .obj(102, &profile_z())
+            .obj(103, b"<</Type /OCG /Name (L)>>")
+            .obj(105, &form(icc_paint, &icc_res, &icc_group(102)))
+            .catalog(&format!(
+                " /OutputIntents [{}] /OCProperties <</OCGs [103 0 R] /D <</OFF [103 0 R]>>>>",
+                intent(100)
+            )),
+            "K",
+        ),
+        // Diff review finding 1: a group `/CS` that gives no space counts in `foreign` (D2).
+        (
+            28,
+            Doc::new(vec![
+                Page::new(fill_k, &format!("<<{op}>>")).extra(&group("/Foo")),
+            ]),
+            "CMYK",
+        ),
+    ];
+    // Every row is run, and the rows that differ are listed together.
+    let mut wrong = Vec::new();
+    for (row, doc, expected) in rows {
+        let (data, lists) = process_lists(&doc.bytes());
+        let expected = process_set(expected);
+        for (list, found) in ["inks", "screening", "layer_inks"].iter().zip(&lists) {
+            if found != &expected {
+                wrong.push(format!(
+                    "row {row}: {list} {found:?}, expected {expected:?}"
+                ));
+            }
+        }
+        if row == 15
+            && !spaces(&data)
+                .iter()
+                .any(|space| space.starts_with("ICCBased 4 "))
+        {
+            wrong.push(format!("row 15: no ICCBased 4 in {:?}", spaces(&data)));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// T2 of brief S1-264: `inks_with` under a `decoded` ceiling of 1 byte.
+#[test]
+fn intent_ceiling() {
+    let limits = Limits {
+        ceiling: Work {
+            decoded: 1,
+            ..Work::default()
+        },
+        ..Limits::default()
+    };
+    let run = |doc: Doc| {
+        let list = inks_with(&open(&doc.bytes()), &limits, None).expect("the inks");
+        let process: BTreeSet<String> = list
+            .inks
+            .iter()
+            .filter(|ink| ink.kind == InkKind::Process && ink.painted == page1())
+            .map(|ink| ink.name.clone())
+            .collect();
+        let limit: Vec<String> = list
+            .notes
+            .iter()
+            .filter(|note| note.code == "info.limit")
+            .map(|note| note.text.clone())
+            .collect();
+        (process, limit)
+    };
+    // Row 21: the intent's profile is read, its copy finds no room.
+    let (process, limit) = run(Doc::new(vec![Page::new(
+        b"/G gs /X cs 0 0 0 1 scn 0 0 10 10 re f",
+        &format!(
+            "<<{} /ColorSpace <</X [/ICCBased 101 0 R]>>>>",
+            overprint(true, true, 1)
+        ),
+    )])
+    .obj(100, &profile_x())
+    .obj(101, &profile_x())
+    .catalog(&format!(" /OutputIntents [{}]", intent(100))));
+    assert_eq!(process, process_set("CMYK"));
+    assert_eq!(limit.len(), 1, "{limit:?}");
+    assert!(
+        limit[0].starts_with("call work limit: 1 ICCBased profile objects were not compared"),
+        "{limit:?}"
+    );
+    // Row 23 with a DeviceCMYK paint: the ICCBased group around it is never asked.
+    let (process, limit) = run(Doc::new(vec![
+        Page::new(
+            b"/G gs 0 0 0 1 k 0 0 10 10 re f",
+            &format!("<<{}>>", overprint(true, true, 1)),
+        )
+        .extra(" /MediaBox [0 0 200 200] /Group <</S /Transparency /CS [/ICCBased 102 0 R]>>"),
+    ])
+    .obj(100, &profile_x())
+    .obj(102, &profile_z())
+    .catalog(&format!(" /OutputIntents [{}]", intent(100))));
+    assert_eq!(process, process_set("K"));
+    assert!(limit.is_empty(), "{limit:?}");
 }

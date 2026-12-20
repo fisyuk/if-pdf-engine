@@ -279,6 +279,126 @@
       },
       "type": "array"
     },
+    "forms": {
+      "description": "The Form XObjects the pages paint, with each placement (`Request::forms`); `null` when\nnot asked.",
+      "items": {
+        "additionalProperties": false,
+        "description": "A Form XObject the pages paint (ISO 32000-2 §8.10).",
+        "properties": {
+          "bbox": {
+            "description": "`/BBox` in form space, `[left, bottom, right, top]`, normalised as the content run reads it.",
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "maxItems": 4,
+            "minItems": 4,
+            "type": "array"
+          },
+          "id": {
+            "description": "The form's object: `[number, generation]`.",
+            "items": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "piece_info": {
+            "description": "The form dictionary has `/PieceInfo` (§14.5): its raw tree is\n`ifpdf_geometry::form_piece_info`.",
+            "type": "boolean"
+          },
+          "placements": {
+            "description": "Each placement, by page, then in the order the page paints them.",
+            "items": {
+              "additionalProperties": false,
+              "description": "One painting of a form.",
+              "properties": {
+                "matrix": {
+                  "description": "Form space to the page's default user space: `/Matrix` × the CTM at the `Do` (§8.10.1);\nfor an annotation's appearance stream, `/Matrix` × A (§12.5.5). For a nested form the CTM\nholds every enclosing placement, so its matrix composes them all.",
+                  "items": {
+                    "format": "double",
+                    "type": "number"
+                  },
+                  "maxItems": 6,
+                  "minItems": 6,
+                  "type": "array"
+                },
+                "oc": {
+                  "description": "The optional content in effect at the `Do`, outermost first (§8.11.3), as\n`ifpdf_geometry::Object::oc` gives it: the `BDC /OC` levels open, the `/OC` of every\nenclosing form, of the annotation and its appearance stream, and the form's own. `[]`\nwhen none.",
+                  "items": {
+                    "additionalProperties": false,
+                    "description": "An optional content entry in effect at a placement: a group or a membership dictionary\n(§8.11.2).",
+                    "properties": {
+                      "layers": {
+                        "description": "The layers it names, as indexes into `layers`, ascending: a group itself; a membership\ndictionary the groups of its `/OCGs`, whatever its `/P`. A group outside the catalog's\n`/OCGs` (§8.11.4.2: every group \"shall be included\") is no layer and is not named: such\na group's own entry has `[]`.",
+                        "items": {
+                          "format": "uint",
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "type": "array"
+                      },
+                      "membership": {
+                        "description": "A membership dictionary (`/Type /OCMD`); `false`: a group.",
+                        "type": "boolean"
+                      },
+                      "object": {
+                        "description": "The dictionary's object, `[number, generation]`; `null` for a direct one.",
+                        "items": {
+                          "format": "uint32",
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "maxItems": 2,
+                        "minItems": 2,
+                        "type": [
+                          "array",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "object",
+                      "membership",
+                      "layers"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "page": {
+                  "description": "The page, from 1.",
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "page",
+                "matrix",
+                "oc"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "bbox",
+          "piece_info",
+          "placements"
+        ],
+        "type": "object"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
     "images": {
       "description": "The drawn image XObjects and their masks: by object number.",
       "items": {
@@ -548,7 +668,7 @@
               },
               {
                 "const": "process",
-                "description": "`Cyan`, `Magenta`, `Yellow`, `Black` drawn through Separation or DeviceN.",
+                "description": "`Cyan`, `Magenta`, `Yellow`, `Black`: named by a Separation or DeviceN, or implied by the\nprocess colour model for a device or CIE-based space (ISO 32000-2 §8.6.7).",
                 "type": "string"
               },
               {
@@ -723,7 +843,7 @@
             "type": "integer"
           },
           "painted": {
-            "description": "The pages with visible drawing in a space with this name: not under a switched-off layer,\nnot in a soft mask group, not in a Type 3 glyph shown in `Tr 3`/`Tr 7`.",
+            "description": "The pages with visible drawing that marks this ink: not under a switched-off layer, not in\na soft mask group, not in a Type 3 glyph shown in `Tr 3`/`Tr 7`. A Separation or DeviceN\nmarks the inks it names; DeviceGray marks `Black` (ISO 32000-2 §10.4.2.3); any other device\nor CIE-based space marks the four process inks, except that with overprint on and\noverprint mode 1 a zero component of a DeviceCMYK or CalCMYK current colour (a path, text\nor a stencil mask) is not marked (§8.6.7), unless an enclosing transparency group's colour\nspace is not CMYK. An ICCBased current colour with 4 components whose profile equals the\nfirst output intent's `/DestOutputProfile` takes the same rule (§8.6.5.7), unless an\nenclosing transparency group's colour space is ICCBased with another profile. Overprint\nmode does not apply to images and shadings (§8.6.7).",
             "items": {
               "items": {
                 "format": "uint32",
@@ -1869,7 +1989,7 @@
               "description": "One page under a halftone.",
               "properties": {
                 "inks": {
-                  "description": "The inks painted under the halftone on this page, by name bytes: Separation and DeviceN\nnames, `Black` for a space whose final base is DeviceGray, the four process inks for any\nother space.",
+                  "description": "The inks painted under the halftone on this page, by name bytes: Separation and DeviceN\nnames, `Black` for a space whose final base is DeviceGray (ISO 32000-2 §10.4.2.3), the four\nprocess inks for any other space, less the zero components that overprint mode 1 leaves\nunmarked, by the rule of the ink's `painted` (§8.6.7, §8.6.5.7).",
                   "items": {
                     "additionalProperties": false,
                     "description": "An ink painted under a halftone.",
@@ -2603,7 +2723,8 @@
     "images",
     "trees",
     "screening",
-    "layer_inks"
+    "layer_inks",
+    "forms"
   ],
   "title": "Data",
   "type": "object"

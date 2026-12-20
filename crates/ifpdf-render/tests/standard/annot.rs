@@ -1,6 +1,7 @@
 //! The annotation cells (brief S1-252 P3a, "Annotations"; D9): each subtype the engine draws with
 //! its own appearance, without `/AP`, in a PDF 1.7 file and one in a PDF 2.0 file; `/AP` without
-//! `/N`; `/N` a state dictionary with, without and with a wrong `/AS`; `/N` a stream.
+//! `/N`; `/N` a state dictionary with, without and with a wrong `/AS`; `/N` a stream; an entry
+//! without a usable `/Subtype` (brief S1-263 P2-1).
 //!
 //! The engine has no enum of annotation subtypes: `Annotation::own_appearance`
 //! (`ifpdf-model/src/annots/own.rs`) matches the `/Subtype` bytes, and `Link` goes through
@@ -132,6 +133,22 @@ pub fn pages() -> Vec<Page> {
             aps(),
             "",
         ));
+    }
+    // S1-263 P2-1: an entry whose `/Subtype` is absent, undefined (object 9 is not defined) or a
+    // number (Table 166: required, a name), one per return of the read, each with an appearance
+    // stream; and the bare shape without `/AP`, `/C` or `/Border`, with nothing to draw (S1-171
+    // `p0_ns_none_noap`).
+    let nosub = [
+        ("absent", "/Rect [2 2 14 14] /AP << /N 6 0 R >>"),
+        (
+            "undef",
+            "/Subtype 9 0 R /Rect [2 2 14 14] /AP << /N 6 0 R >>",
+        ),
+        ("num", "/Subtype 5 /Rect [2 2 14 14] /AP << /N 6 0 R >>"),
+        ("noap", "/Rect [2 2 14 14]"),
+    ];
+    for (id, body) in nosub {
+        out.push(annot_page(format!("ann.nosub.{id}"), body, aps(), ""));
     }
     out
 }

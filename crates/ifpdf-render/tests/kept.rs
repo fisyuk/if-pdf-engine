@@ -1270,3 +1270,443 @@ fn quiet_operators_kept() {
     assert!(one > 0);
     assert_eq!(held(2000), one);
 }
+
+/// T1's pages (brief S1-266-P2): page 1 draws two image XObjects (objects 7 and 8) of equal Flate
+/// data and equal defined entries, each with its own private key value and its own `/SMask`
+/// (objects 9 and 10) of equal content, whose private keys differ too; page 2, the twin, draws
+/// object 7 twice at the same places.
+fn equal_contents_pages() -> Arc<Document> {
+    let side = 64usize;
+    let gray = "/Type /XObject /Subtype /Image /Width 64 /Height 64 /ColorSpace /DeviceGray \
+                /BitsPerComponent 8 /Filter /FlateDecode";
+    let image = zlib(&samples(side * side, 11));
+    let mask = zlib(&samples(side * side, 29));
+    let page = |contents: u32, second: u32| {
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 36] /Resources << /XObject << /A 7 0 \
+             R /B {second} 0 R >> >> /Contents {contents} 0 R >>"
+        )
+        .into_bytes()
+    };
+    let draws = b"q 36 0 0 36 0 0 cm /A Do Q q 36 0 0 36 36 0 cm /B Do Q";
+    open(file_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec(),
+        page(5, 8),
+        page(6, 7),
+        stream("", draws),
+        stream("", draws),
+        stream(&format!("{gray} /SMask 9 0 R /XPrivate (first)"), &image),
+        stream(&format!("{gray} /SMask 10 0 R /XPrivate (second)"), &image),
+        stream(&format!("{gray} /XPrivate (first mask)"), &mask),
+        stream(&format!("{gray} /XPrivate (second mask)"), &mask),
+    ]))
+}
+
+/// T1 (brief S1-266-P2): images of one content in two objects share one record. (a) The kept
+/// render equals fresh. (b) One thread, a fresh store each: the actual `image_work` and the
+/// store's `items` of page 1 equal those of its twin, which draws one object twice. (c) A second
+/// render of page 1 through the same store hashes nothing.
+#[test]
+fn equal_contents_share_one_record() {
+    let doc = equal_contents_pages();
+    let mut options = Options::new(72);
+    options.threads = 1;
+    let kept = KeptDocument::new(doc.clone(), u64::MAX);
+    same(&doc, &kept, &options).expect("renders");
+    let measured = |number: usize, kept: &KeptDocument| {
+        let page = doc.page(number).unwrap().unwrap();
+        let (result, actual, _) =
+            render_rows_measured(&doc, &page, &with(&options, kept), &mut |_, _| Ok(()));
+        result.expect("renders");
+        (actual.image_work, kept.stats())
+    };
+    let kept = KeptDocument::new(doc.clone(), u64::MAX);
+    let (work, stats) = measured(1, &kept);
+    let twin = KeptDocument::new(doc.clone(), u64::MAX);
+    let (twin_work, twin_stats) = measured(2, &twin);
+    assert_eq!(
+        (work, stats.items),
+        (twin_work, twin_stats.items),
+        "{stats:?}\n{twin_stats:?}"
+    );
+    let (_, again) = measured(1, &kept);
+    assert_eq!(again.key_bytes, stats.key_bytes, "{again:?}");
+}
+
+/// The hook of T1 (brief S1-266-P4): the bytes `write_to` gives, by key; the gets per key, the
+/// puts and the rejects. Each `get` and `put` reads the stats of the store it serves, so a call
+/// made under the store's lock hangs (the watchdog of [`watched`]).
+#[derive(Default)]
+struct Records {
+    map: std::sync::Mutex<std::collections::HashMap<ifpdf_render::RecordKey, Vec<u8>>>,
+    gets: std::sync::Mutex<std::collections::HashMap<ifpdf_render::RecordKey, usize>>,
+    puts: std::sync::Mutex<Vec<ifpdf_render::RecordKey>>,
+    rejects: std::sync::Mutex<Vec<(ifpdf_render::RecordKey, ifpdf_render::Rejected)>>,
+    serving: std::sync::Mutex<Option<KeptDocument>>,
+}
+
+type RecordMap = std::collections::HashMap<ifpdf_render::RecordKey, Vec<u8>>;
+
+impl Records {
+    fn of(map: RecordMap) -> Arc<Records> {
+        Arc::new(Records {
+            map: std::sync::Mutex::new(map),
+            ..Records::default()
+        })
+    }
+
+    /// A store of `doc` with this hook, the one its calls read.
+    fn store(self: &Arc<Self>, doc: &Arc<Document>, limit: u64) -> KeptDocument {
+        let kept = KeptDocument::with_records(doc.clone(), limit, self.clone());
+        *self.serving.lock().unwrap() = Some(kept.clone());
+        kept
+    }
+
+    fn look(&self) {
+        if let Some(kept) = self.serving.lock().unwrap().as_ref() {
+            let _ = kept.stats();
+        }
+    }
+
+    fn map(&self) -> RecordMap {
+        self.map.lock().unwrap().clone()
+    }
+
+    fn gets(&self, key: &ifpdf_render::RecordKey) -> usize {
+        self.gets.lock().unwrap().get(key).copied().unwrap_or(0)
+    }
+
+    fn puts(&self) -> Vec<ifpdf_render::RecordKey> {
+        self.puts.lock().unwrap().clone()
+    }
+
+    fn rejects(&self) -> Vec<(ifpdf_render::RecordKey, ifpdf_render::Rejected)> {
+        self.rejects.lock().unwrap().clone()
+    }
+
+    /// Ends the cycle hook → store → hook.
+    fn done(&self) {
+        *self.serving.lock().unwrap() = None;
+    }
+}
+
+impl ifpdf_render::ImageRecords for Records {
+    fn get(&self, key: &ifpdf_render::RecordKey) -> Option<Box<dyn AsRef<[u8]> + Send + Sync>> {
+        self.look();
+        *self.gets.lock().unwrap().entry(*key).or_default() += 1;
+        let bytes = self.map.lock().unwrap().get(key)?.clone();
+        Some(Box::new(bytes))
+    }
+
+    fn put(&self, key: &ifpdf_render::RecordKey, record: ifpdf_render::ImageRecord) {
+        self.look();
+        let mut bytes = Vec::new();
+        record.write_to(&mut bytes).expect("written");
+        assert_eq!(bytes.len() as u64, record.size());
+        self.puts.lock().unwrap().push(*key);
+        self.map.lock().unwrap().insert(*key, bytes);
+    }
+
+    fn reject(&self, key: &ifpdf_render::RecordKey, reason: ifpdf_render::Rejected) {
+        self.rejects.lock().unwrap().push((*key, reason));
+    }
+}
+
+/// `run` on another thread, within 10 s.
+fn watched<T: Send + 'static>(run: impl FnOnce() -> T + Send + 'static) -> T {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(run());
+    });
+    rx.recv_timeout(Duration::from_secs(10))
+        .expect("the render ends within 10 s (a hook called under the store's lock hangs)")
+}
+
+/// [`same`] under the watchdog.
+fn same_watched(doc: &Arc<Document>, kept: &KeptDocument, options: &Options) -> Outcome {
+    let (doc, kept, options) = (doc.clone(), kept.clone(), options.clone());
+    watched(move || same(&doc, &kept, &options))
+}
+
+/// The kept render alone, under the watchdog.
+fn kept_watched(doc: &Arc<Document>, kept: &KeptDocument, options: &Options) -> Outcome {
+    let (doc, options) = (doc.clone(), with(options, kept));
+    watched(move || render(&doc, &doc.page(1).unwrap().unwrap(), &options))
+}
+
+/// The rows' bytes of a record (D4 of S1-266-P4: the head's length at bytes 12..16, a 4-byte
+/// trailer).
+fn record_rows(bytes: &[u8]) -> usize {
+    let head = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    bytes.len() - head - 4
+}
+
+/// T1's page (brief S1-266-P4), 144 × 432 pt, in draw order: `W`, an 8 × 16 Flate gray image whose
+/// decode warns (top left); `V`, an object of `W`'s content (top right); `D`, a DCT image (below
+/// them); `S`, a Flate CMYK image with an `/SMask` (bottom left); `I`, an `ICCBased` `/N 3` image
+/// without `/Decode` (bottom right). With the DCT image's size.
+fn records_page() -> (Vec<u8>, (u32, u32)) {
+    let jpeg = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/dct_rgb_restart_444.jpg"
+    ))
+    .unwrap();
+    let (w, h) = jpeg_size(&jpeg);
+    let mut pdf = Pdf::new(
+        "0 0 144 432",
+        "q 72 0 0 72 0 350 cm /W Do Q q 72 0 0 72 72 350 cm /V Do Q \
+         q 72 0 0 36 0 300 cm /D Do Q q 72 0 0 72 0 0 cm /S Do Q q 72 0 0 72 72 0 cm /I Do Q",
+    );
+    pdf.resources = "/XObject << /W 5 0 R /V 6 0 R /D 7 0 R /S 8 0 R /I 9 0 R >>".into();
+    let warns = || {
+        stream(
+            "/Type /XObject /Subtype /Image /Width 8 /Height 16 /ColorSpace /DeviceGray \
+             /BitsPerComponent 8 /Filter /FlateDecode",
+            &zlib(&samples(8 * 16 + 16, 1)),
+        )
+    };
+    pdf.objects = vec![
+        warns(),
+        warns(),
+        stream(
+            &format!(
+                "/Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceRGB \
+                 /BitsPerComponent 8 /Filter /DCTDecode"
+            ),
+            &jpeg,
+        ),
+        stream(
+            "/Type /XObject /Subtype /Image /Width 16 /Height 16 /ColorSpace /DeviceCMYK \
+             /BitsPerComponent 8 /SMask 10 0 R /Filter /FlateDecode",
+            &zlib(&samples(16 * 16 * 4, 5)),
+        ),
+        stream(
+            "/Type /XObject /Subtype /Image /Width 16 /Height 16 /ColorSpace [/ICCBased 11 0 R] \
+             /BitsPerComponent 8",
+            &samples(16 * 16 * 3, 3),
+        ),
+        stream(
+            "/Type /XObject /Subtype /Image /Width 16 /Height 16 /ColorSpace /DeviceGray \
+             /BitsPerComponent 8",
+            &samples(256, 9),
+        ),
+        stream("/N 3", WIDE),
+    ];
+    (pdf.bytes(), (w, h))
+}
+
+/// T1 (brief S1-266-P4): renders through the hook of image records equal fresh ones; a reopened
+/// document reads every record and decodes nothing; a stopped decode offers nothing; a damaged or
+/// misplaced record is rejected and decoded again; a draw a prepared page answers reads no record.
+#[test]
+fn records_render_as_fresh() {
+    let (bytes, (w, h)) = records_page();
+    let mut options = Options::new(72);
+    options.threads = 1;
+
+    // (a) Store A with hook H: five contents of six draws offered, the two equal objects one key.
+    let doc_a = open(bytes.clone());
+    let hook = Arc::new(Records::default());
+    let a = hook.store(&doc_a, u64::MAX);
+    same_watched(&doc_a, &a, &options).expect("renders");
+    let puts = hook.puts();
+    let records = hook.map();
+    assert!(puts.len() >= 5, "{puts:?}");
+    assert_eq!(records.len(), 5, "six draws, five contents");
+    assert_eq!(a.stats().records_put, puts.len() as u64);
+    // `W`'s record by its rows (8 × 16; the others 16 × 16 × n), the DCT image's by its size.
+    let by_rows = |rows: usize| {
+        let found: Vec<_> = records
+            .iter()
+            .filter(|(_, bytes)| record_rows(bytes) == rows)
+            .map(|(key, _)| *key)
+            .collect();
+        assert_eq!(found.len(), 1, "one record of {rows} row bytes");
+        found[0]
+    };
+    let (warns, dct) = (by_rows(8 * 16), by_rows((w * 3 * h) as usize));
+
+    // (b) A new document of the same bytes, store B with H: every record read, none decoded.
+    let doc_b = open(bytes.clone());
+    let b = hook.store(&doc_b, u64::MAX);
+    same_watched(&doc_b, &b, &options).expect("renders");
+    let s = b.stats();
+    assert_eq!(
+        (s.records_read, s.records_put, s.records_rejected),
+        (records.len() as u64, 0, 0),
+        "{s:?}"
+    );
+    let lengths: u64 = records.values().map(|r| r.len() as u64).sum();
+    assert!(s.held >= lengths, "held {} < records {lengths}", s.held);
+    // A read record is charged its buffer (head, rows, trailer) and its notes; a decoded one its
+    // row chunks as allocator blocks (at most twice the rows) and its notes. So B, beside a store
+    // without a hook that decoded the page (the same tables and links), passes it less the rows;
+    // a read record charged 0 leaves B at most at that store less the rows.
+    let doc_p = open(bytes.clone());
+    let p = KeptDocument::new(doc_p.clone(), u64::MAX);
+    kept_watched(&doc_p, &p, &options).expect("renders");
+    let rows: u64 = records.values().map(|r| record_rows(r) as u64).sum();
+    assert!(
+        s.held + rows > p.stats().held,
+        "B {} + rows {rows} ≤ decoded {}",
+        s.held,
+        p.stats().held
+    );
+    let actual = |doc: &Arc<Document>, kept: &KeptDocument| {
+        let (doc, options) = (doc.clone(), with(&options, kept));
+        watched(move || {
+            let page = doc.page(1).unwrap().unwrap();
+            render_rows_measured(&doc, &page, &options, &mut |_, _| Ok(())).1
+        })
+    };
+    let (from_b, from_a) = (actual(&doc_b, &b), actual(&doc_a, &a));
+    assert_eq!(from_b.image_work, from_a.image_work, "B serves as A");
+
+    // (c) A limit that stops `W`'s decode inside its rows: the refusal of a fresh render, nothing
+    // offered.
+    let mut alone = Pdf::new("0 0 144 432", "q 72 0 0 72 0 350 cm /W Do Q");
+    alone.resources = "/XObject << /W 5 0 R >>".into();
+    alone.objects = vec![stream(
+        "/Type /XObject /Subtype /Image /Width 8 /Height 16 /ColorSpace /DeviceGray \
+         /BitsPerComponent 8 /Filter /FlateDecode",
+        &zlib(&samples(8 * 16 + 16, 1)),
+    )];
+    let least_work = least(&open(alone.bytes()), &options, |o, v| {
+        o.limits.image_work = v
+    });
+    let mut short = options.clone();
+    short.limits.image_work = least_work / 2;
+    let doc_c = open(bytes.clone());
+    let empty = Arc::new(Records::default());
+    let c = empty.store(&doc_c, u64::MAX);
+    let refused = same_watched(&doc_c, &c, &short);
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!((empty.puts().len(), c.stats().records_put), (0, 0));
+    empty.done();
+
+    // (d) Every record with one row byte flipped: rejected for its checksum, decoded, offered.
+    let flipped: RecordMap = records
+        .iter()
+        .map(|(key, bytes)| {
+            let mut bytes = bytes.clone();
+            let first_row = bytes.len() - record_rows(&bytes) - 4;
+            bytes[first_row] ^= 0x01;
+            (*key, bytes)
+        })
+        .collect();
+    let damaged = Records::of(flipped);
+    let doc_d = open(bytes.clone());
+    let d = damaged.store(&doc_d, u64::MAX);
+    same_watched(&doc_d, &d, &options).expect("renders");
+    let rejects = damaged.rejects();
+    assert_eq!(rejects.len(), records.len(), "{rejects:?}");
+    assert!(
+        rejects
+            .iter()
+            .all(|(key, why)| records.contains_key(key) && *why == ifpdf_render::Rejected::Checksum),
+        "{rejects:?}"
+    );
+    assert_eq!(damaged.puts().len(), records.len());
+    damaged.done();
+
+    // (e) Each record under another record's key: rejected for its key.
+    let keys: Vec<ifpdf_render::RecordKey> = records.keys().copied().collect();
+    let swapped: RecordMap = keys
+        .iter()
+        .enumerate()
+        .map(|(i, key)| (*key, records[&keys[(i + 1) % keys.len()]].clone()))
+        .collect();
+    let misplaced = Records::of(swapped);
+    let doc_e = open(bytes.clone());
+    let e = misplaced.store(&doc_e, u64::MAX);
+    same_watched(&doc_e, &e, &options).expect("renders");
+    let rejects = misplaced.rejects();
+    assert_eq!(rejects.len(), records.len(), "{rejects:?}");
+    assert!(
+        rejects
+            .iter()
+            .all(|(_, why)| *why == ifpdf_render::Rejected::Key),
+        "{rejects:?}"
+    );
+    misplaced.done();
+
+    // (f) A window over `S` and `I` only prepares the page; a second window over part of them,
+    // which the first one's page record does not serve, is served by the prepared page with no
+    // image record in memory: the DCT image's window miss asks, `W`'s answered draw does not.
+    let mut window = options.clone();
+    window.band_rows = 16;
+    window.window = Some(Window {
+        x: 0,
+        y: 350,
+        width: 144,
+        height: 82,
+    });
+    let doc_g = open(bytes.clone());
+    let probe = KeptDocument::new(doc_g.clone(), u64::MAX);
+    kept_watched(&doc_g, &probe, &window).expect("renders");
+    let limit = probe.stats().held + (1 << 20);
+    #[derive(PartialEq)]
+    struct Filler;
+    // The window through a new store G, then a filler of `bytes`.
+    let filled = |bytes: u64| {
+        let g = hook.store(&doc_g, limit);
+        kept_watched(&doc_g, &g, &window).expect("renders");
+        let _ = g.entry(Filler, || Ok::<_, ()>(((), bytes)));
+        g
+    };
+    // The prepared page's bytes, then the largest filler that leaves it (the content tables stay
+    // in `held` until every entry has gone).
+    let prepared_held = {
+        let g = hook.store(&doc_g, limit);
+        kept_watched(&doc_g, &g, &window).expect("renders");
+        assert_eq!(g.stats().prepared, 1, "{:?}", g.stats());
+        g.stats().prepared_held
+    };
+    let (mut low, mut high) = (0, limit - prepared_held + 1);
+    while low + 1 < high {
+        let mid = low + (high - low) / 2;
+        match filled(mid).stats().prepared {
+            1 => low = mid,
+            _ => high = mid,
+        }
+    }
+    let g = filled(low);
+    let s = g.stats();
+    // Left: the prepared page, the first window's page record (put after it) and the filler.
+    assert_eq!(
+        (s.prepared, s.items),
+        (1, s.pages + 2),
+        "no image record left: {s:?}"
+    );
+    let (warns_gets, dct_gets) = (hook.gets(&warns), hook.gets(&dct));
+    let mut part = window.clone();
+    part.window = Some(Window {
+        x: 0,
+        y: 400,
+        width: 144,
+        height: 32,
+    });
+    // `spent.memory` aside: a DCT image a prepared page answers from a record in memory does not
+    // replay its decode's memory, with or without the hook (`measurements.md`, step 3).
+    let (doc, kept, options) = (doc_g.clone(), g.clone(), part.clone());
+    watched(move || {
+        let page = doc.page(1).unwrap().unwrap();
+        let fresh = render(&doc, &page, &options).expect("renders");
+        let mut served = render(&doc, &page, &with(&options, &kept)).expect("renders");
+        served.spent.memory = fresh.spent.memory;
+        assert_eq!(format!("{served:?}"), format!("{fresh:?}"), "kept ≠ fresh");
+    });
+    let after = g.stats();
+    assert!(
+        after.prepared_hits > s.prepared_hits && after.page_hits == s.page_hits,
+        "{after:?}"
+    );
+    assert_eq!(
+        hook.gets(&warns),
+        warns_gets,
+        "an answered draw reads no record"
+    );
+    assert_eq!(hook.gets(&dct), dct_gets + 1, "a DCT window miss asks");
+    hook.done();
+}

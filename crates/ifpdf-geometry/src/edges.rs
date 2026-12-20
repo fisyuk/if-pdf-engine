@@ -1,11 +1,10 @@
 //! Item 3 (design "Item 3"): the edges of what is painted in a region of the page.
 use ifpdf_content::FillRule;
-use ifpdf_host::Cancel;
 use ifpdf_raster::stroke::record::{Element, Mark};
 
-use crate::boolean;
+use crate::cost::{self, Work};
 use crate::cut::{self, Area};
-use crate::flat::{Meter, meets};
+use crate::flat::{Meter, Metered, meets};
 use crate::ink::warning;
 use crate::merge;
 use crate::region::{self, Region as Clip};
@@ -15,8 +14,6 @@ use crate::{
     Warning,
 };
 
-/// The cancel flag is polled every this many work units.
-const POLL: u64 = 4096;
 /// The `what` of the raster limit a give-up inside the stroker ends it with.
 const BUDGET: &str = "the work budget of an edges query";
 
@@ -30,35 +27,6 @@ enum Halt {
 impl From<Error> for Halt {
     fn from(error: Error) -> Halt {
         Halt::Fail(error)
-    }
-}
-
-/// The work of a query against its budget.
-struct Work {
-    count: u64,
-    budget: u64,
-    cancel: Cancel,
-    poll: u64,
-}
-
-impl Work {
-    /// The budget left.
-    fn left(&self) -> u64 {
-        self.budget.saturating_sub(self.count)
-    }
-
-    fn add(&mut self, n: u64) -> Result<(), Halt> {
-        self.count = self.count.saturating_add(n);
-        if self.count > self.budget {
-            return Err(Halt::GaveUp);
-        }
-        if self.count >= self.poll {
-            self.poll = self.count.saturating_add(POLL);
-            if self.cancel.is_cancelled() {
-                return Err(Halt::Fail(Error::Cancelled));
-            }
-        }
-        Ok(())
     }
 }
 
@@ -310,10 +278,6 @@ fn ring(r: [f64; 4]) -> Vec<[f64; 2]> {
     vec![[r[0], r[1]], [r[2], r[1]], [r[2], r[3]], [r[0], r[3]]]
 }
 
-fn vertices(area: &Area) -> u64 {
-    area.iter().flatten().map(|r| r.len() as u64).sum()
-}
-
 fn cap(code: u8) -> ifpdf_raster::Cap {
     match code {
         1 => ifpdf_raster::Cap::Round,
@@ -345,7 +309,6 @@ fn invert(m: &[f64; 6]) -> Option<[f64; 6]> {
 struct Run<'g> {
     geo: region::Query<'g>,
     outlines: &'g [store::GlyphOutline],
-    work: Work,
     cutter: Cutter,
     qp: [f64; 4],
     t: f64,
@@ -375,12 +338,11 @@ impl Run<'_> {
             let mut at = start;
             for c in &cubics {
                 let [a, b, e] = *c;
-                (self.geo.flat).cubic(
-                    [at, a, b, e],
-                    Some(self.qp),
-                    &mut self.geo.meter,
-                    &mut points,
-                )?;
+                let mut tally = Metered {
+                    meter: &mut self.geo.meter,
+                    work: &mut self.geo.work,
+                };
+                (self.geo.flat).cubic([at, a, b, e], Some(self.qp), &mut tally, &mut points)?;
                 at = e;
             }
             out.push(Own {
@@ -439,12 +401,12 @@ impl Run<'_> {
             Clip::Rect(r) if region::empty(r) => Area::new(),
             Clip::Rect(r) => {
                 let cut: Vec<_> = contours.iter().map(|c| cut::contour(c, r)).collect();
-                boolean::normalize(&cut, rule)
+                cost::normalize(&mut self.geo.work, &cut, rule)?
             }
             Clip::Area(a) if a.is_empty() => Area::new(),
             Clip::Area(a) => {
                 let cut: Vec<_> = contours.iter().map(|c| cut::contour(c, self.qp)).collect();
-                boolean::intersect(&cut, rule, &a)
+                cost::intersect(&mut self.geo.work, &cut, rule, &a)?
             }
         })
     }
@@ -461,8 +423,14 @@ impl Run<'_> {
             Clip::Area(a) if a.is_empty() => Vec::new(),
             Clip::Area(a) => {
                 let eps = self.geo.eps;
-                cut::polyline(points, self.qp)
-                    .0
+                let pieces = cut::polyline(points, self.qp).0;
+                let segments: u64 = pieces
+                    .iter()
+                    .map(|p| p.len().saturating_sub(1) as u64)
+                    .sum();
+                let charge = cost::edge_test(segments, cost::vertices(&a));
+                self.geo.work.charge(charge)?;
+                pieces
                     .iter()
                     .flat_map(|piece| cut::in_area(piece, &a, eps).0)
                     .collect()
@@ -477,9 +445,8 @@ impl Run<'_> {
         rule: FillRule,
         clip: Option<u32>,
     ) -> Result<Vec<Edge>, Halt> {
-        self.work.add(store::point_count(segs))?;
+        self.charge(cost::FED * store::point_count(segs))?;
         let area = self.geo.fill_area(segs, rule, clip)?;
-        self.work.add(vertices(&area))?;
         let mut own = Vec::new();
         if !area.is_empty() {
             self.own(segs, &mut own)?;
@@ -502,7 +469,7 @@ impl Run<'_> {
             };
             let segs = store::transform(&outline.segs, &glyph.matrix);
             if store::control_box(&segs).is_some_and(|b| meets(b, self.qp)) {
-                self.work.add(store::point_count(&segs))?;
+                self.charge(cost::FED * store::point_count(&segs))?;
                 placed.push(segs);
             }
         }
@@ -515,10 +482,10 @@ impl Run<'_> {
             Clip::Area(a) if a.is_empty() => Area::new(),
             Clip::Area(a) => {
                 let union = self.geo.glyphs(glyphs, self.qp)?;
-                boolean::intersect(&region::flat_rings(&union), FillRule::NonZero, &a)
+                let rings = region::flat_rings(&union);
+                cost::intersect(&mut self.geo.work, &rings, FillRule::NonZero, &a)?
             }
         };
-        self.work.add(vertices(&area))?;
         let mut own = Vec::new();
         if !area.is_empty() {
             for segs in &placed {
@@ -538,10 +505,10 @@ impl Run<'_> {
         clip: Option<u32>,
         edges: &mut Vec<Edge>,
     ) -> Result<(), Halt> {
-        self.work.add(store::point_count(segs))?;
+        self.charge(cost::FED * store::point_count(segs))?;
         let lines = self.geo.stroke_path(segs, clip)?;
-        self.work
-            .add(lines.iter().map(|l| l.points.len() as u64).sum())?;
+        let points: u64 = lines.iter().map(|l| l.points.len() as u64).sum();
+        self.charge(cost::POINT * points)?;
         let eps = self.geo.eps;
         let mut own: Option<Vec<_>> = None;
         for line in lines {
@@ -601,7 +568,7 @@ impl Run<'_> {
         if !(bounds.iter().all(|v| v.is_finite()) && meets(bounds, self.qp)) {
             return Ok(self.t);
         }
-        self.work.add(store::point_count(user))?;
+        self.charge(cost::FED * store::point_count(user))?;
         let thin = line.width == 0.0 || reach <= self.t / 2.0;
         // An undashed stroke: runs of short lines merged, eps t / 16, so within t / 8 (`merge`).
         let merged = if line.dash.is_empty() && !thin {
@@ -639,13 +606,35 @@ impl Run<'_> {
         let Some(frame) = ifpdf_raster::Frame::new(1, 1) else {
             return Ok(ts);
         };
-        // The stroker's segments, dash pieces outside the window included, within the budget
-        // left: its hit gives up (diff review B2).
+        // The stroker's piece edges, dash pieces outside the window included, within the budget
+        // left over their weight: its hit gives up (diff review B2, brief S1-260). A thin stroke
+        // makes no piece edges: its segments instead (SR2).
         let fill_limits = ifpdf_raster::Limits::default();
         let mut limits = ifpdf_raster::StrokeLimits::default();
-        let left = self.work.left();
-        let bound = left < limits.segments;
-        limits.segments = limits.segments.min(left);
+        let left = self.geo.work.left();
+        let bound = if thin {
+            let most = left / cost::THIN_SEGMENT;
+            let bound = most < limits.segments;
+            limits.segments = limits.segments.min(most);
+            bound
+        } else {
+            let most = cost::piece_edges_within(left);
+            let bound = most < limits.edges;
+            limits.edges = limits.edges.min(most);
+            bound
+        };
+        let bounded = if thin {
+            "stroke_segments"
+        } else {
+            "stroke_edges"
+        };
+        let done = |n: u64| {
+            if thin {
+                cost::thin_segments(n)
+            } else {
+                cost::piece_edges(n)
+            }
+        };
         let s = ifpdf_raster::Stroke {
             width: if thin { 0.0 } else { line.width.abs() as f32 },
             cap: cap(line.cap),
@@ -679,13 +668,13 @@ impl Run<'_> {
         let mut marks = Vec::new();
         let mut halt = None;
         let mut spent = ifpdf_raster::StrokeWork::default();
-        let work = &mut self.work;
+        let work = &mut self.geo.work;
         let got = ifpdf_raster::stroke_marks(&path, &s, Some(window), &mut spent, &mut |mark| {
-            let n = match &mark {
+            let n: u64 = match &mark {
                 Mark::Piece(contours) => contours.iter().map(|c| 1 + c.items.len() as u64).sum(),
                 Mark::Thin(..) => 2,
             };
-            match work.add(n) {
+            match work.charge(cost::MARK * n) {
                 Ok(()) => {
                     marks.push(mark);
                     Ok(())
@@ -701,13 +690,17 @@ impl Run<'_> {
             }
         });
         if let Some(stop) = halt {
-            return Err(stop);
+            return Err(Halt::Fail(stop));
         }
+        let spent = if thin { spent.segments } else { spent.edges };
         match got {
-            Err(ifpdf_raster::Error::Limit {
-                what: "stroke_segments",
-                ..
-            }) if bound => return Err(Halt::GaveUp),
+            Err(ifpdf_raster::Error::Limit { what, .. }) if bound && what == bounded => {
+                // The query gives up with the stroker's work up to its bound charged, within the
+                // budget left (the marks charged since it started may have taken some).
+                let done = done(spent).min(self.geo.work.left());
+                self.charge(done)?;
+                return Err(Halt::GaveUp);
+            }
             Err(ifpdf_raster::Error::Limit { what, need, limit }) => {
                 return Err(Halt::Fail(Error::Limit {
                     what: what.to_owned(),
@@ -717,7 +710,7 @@ impl Run<'_> {
             }
             _ => {}
         }
-        self.work.add(spent.segments)?;
+        self.charge(done(spent))?;
         let back = |p: (i64, i64)| [p.0 as f64 / 256.0 / k + c[0], p.1 as f64 / 256.0 / k + c[1]];
         let mut pieces = Vec::new();
         let mut hairs: Vec<Vec<[f64; 2]>> = Vec::new();
@@ -733,20 +726,22 @@ impl Run<'_> {
                                 Element::Line(p) => points.push(back(p)),
                                 Element::Curve(a, b, e) => {
                                     let curve = [at, back(a), back(b), back(e)];
-                                    let (flat, meter) = (&mut self.geo.flat, &mut self.geo.meter);
-                                    flat.cubic(curve, Some(self.qp), meter, &mut points)?;
+                                    let mut tally = Metered {
+                                        meter: &mut self.geo.meter,
+                                        work: &mut self.geo.work,
+                                    };
+                                    let flat = &mut self.geo.flat;
+                                    flat.cubic(curve, Some(self.qp), &mut tally, &mut points)?;
                                 }
                             }
                             at = points.last().copied().unwrap_or(at);
                         }
-                        self.work.add(points.len() as u64)?;
                         let cut = cut::contour(&points, self.qp);
                         if cut.len() >= 3 {
                             rings.push(cut);
                         }
                     }
-                    let area = boolean::normalize(&rings, FillRule::NonZero);
-                    self.work.add(vertices(&area))?;
+                    let area = cost::normalize(&mut self.geo.work, &rings, FillRule::NonZero)?;
                     if !area.is_empty() {
                         pieces.push(area);
                     }
@@ -763,12 +758,10 @@ impl Run<'_> {
         let union = match pieces.len() {
             0 => Area::new(),
             1 => pieces.pop().unwrap_or_default(),
-            _ => boolean::union(&pieces),
+            _ => cost::union(&mut self.geo.work, &pieces)?,
         };
-        self.work.add(vertices(&union))?;
         if !union.is_empty() {
             let area = self.clipped(&region::flat_rings(&union), FillRule::NonZero, clip)?;
-            self.work.add(vertices(&area))?;
             // The slivers below a thousandth of the tolerance, so every query gives one outline.
             let eps = self.t / 1000.0;
             let area: Area = area
@@ -797,7 +790,7 @@ impl Run<'_> {
 
     /// The bounds of an image, a form or a shading (D12–D14).
     fn bounds(&mut self, stored: &Stored) -> Result<Vec<Edge>, Halt> {
-        self.work.add(4)?;
+        self.charge(cost::BOUNDS)?;
         let area = match &stored.geometry {
             Geometry::Quad(quad) | Geometry::Shading(Some(quad)) => {
                 self.clipped(&[quad.to_vec()], FillRule::NonZero, stored.clip)?
@@ -805,12 +798,17 @@ impl Run<'_> {
             Geometry::Shading(None) => match (stored.clip, self.geo.region(stored.clip)?) {
                 (None, _) => self.clipped(&[ring(self.media)], FillRule::NonZero, None)?,
                 (Some(_), Clip::Rect(r)) if region::empty(r) => Area::new(),
-                (Some(_), Clip::Rect(r)) => boolean::normalize(&[ring(r)], FillRule::NonZero),
-                (Some(_), Clip::Area(a)) => (*a).clone(),
+                (Some(_), Clip::Rect(r)) => {
+                    cost::normalize(&mut self.geo.work, &[ring(r)], FillRule::NonZero)?
+                }
+                (Some(_), Clip::Area(a)) => {
+                    // The clip region's own vertices, as a polygon operation's output.
+                    self.charge(cost::OUTPUT * cost::vertices(&a))?;
+                    (*a).clone()
+                }
             },
             _ => Area::new(),
         };
-        self.work.add(vertices(&area))?;
         let mut edges = Vec::new();
         self.rings(&area, &[], &mut edges);
         Ok(edges)
@@ -824,10 +822,21 @@ impl Run<'_> {
         stored: &Stored,
         out: &mut dyn FnMut(Hit<'_>) -> Flow,
     ) -> Result<(), Halt> {
-        match self.hits(object, stored, out) {
-            Err(Halt::Fail(Error::Limit { .. })) if self.geo.meter.gave_up() => Err(Halt::GaveUp),
+        self.hits(object, stored, out)
+            .map_err(|halt| self.halt(halt))
+    }
+
+    /// A refused charge (`geometry.limit` with [`Work::gave_up`]) is a give-up.
+    fn halt(&self, halt: Halt) -> Halt {
+        match halt {
+            Halt::Fail(Error::Limit { .. }) if self.geo.work.gave_up => Halt::GaveUp,
             other => other,
         }
+    }
+
+    /// Makes the charge `n` (or refuses it whole: the query gives up).
+    fn charge(&mut self, n: u64) -> Result<(), Halt> {
+        Ok(self.geo.work.charge(n)?)
     }
 
     fn hits(
@@ -836,7 +845,7 @@ impl Run<'_> {
         stored: &Stored,
         out: &mut dyn FnMut(Hit<'_>) -> Flow,
     ) -> Result<(), Halt> {
-        if self.work.cancel.is_cancelled() {
+        if self.geo.work.cancelled() {
             return Err(Halt::Fail(Error::Cancelled));
         }
         let clip = stored.clip;
@@ -844,13 +853,12 @@ impl Run<'_> {
         match (object.kind, &stored.geometry) {
             (Kind::Path, Geometry::Path { segs, fill }) => {
                 if let (Some(_), Some(rule)) = (&object.fill, fill) {
-                    self.geo.meter.reset_within(self.work.left());
+                    self.geo.meter.reset();
                     let edges = self.path_fill(segs, *rule, clip)?;
-                    self.work.add(self.geo.meter.count)?;
                     hits.push((Part::Fill, edges, self.t));
                 }
                 if let (Some(_), Some(stroke)) = (&object.stroke, &stored.stroke) {
-                    self.geo.meter.reset_within(self.work.left());
+                    self.geo.meter.reset();
                     let mut edges = Vec::new();
                     let t = match self.strokes {
                         StrokeAs::Path => {
@@ -861,19 +869,17 @@ impl Run<'_> {
                             self.outline(&stroke.user, &stroke.ctm, &stroke.line, clip, &mut edges)?
                         }
                     };
-                    self.work.add(self.geo.meter.count)?;
                     hits.push((Part::Stroke, edges, t));
                 }
             }
             (Kind::Text, Geometry::Text { glyphs, ctm }) => {
                 if object.fill.is_some() {
-                    self.geo.meter.reset_within(self.work.left());
+                    self.geo.meter.reset();
                     let edges = self.text_fill(glyphs, clip)?;
-                    self.work.add(self.geo.meter.count)?;
                     hits.push((Part::Fill, edges, self.t));
                 }
                 if let (Some(_), Some(stroke)) = (&object.stroke, &stored.stroke) {
-                    self.geo.meter.reset_within(self.work.left());
+                    self.geo.meter.reset();
                     let mut edges = Vec::new();
                     let mut t = self.t;
                     let inverse = invert(ctm);
@@ -903,14 +909,12 @@ impl Run<'_> {
                             (StrokeAs::Outline, None) => self.unmade += 1,
                         }
                     }
-                    self.work.add(self.geo.meter.count)?;
                     hits.push((Part::Stroke, edges, t));
                 }
             }
             (Kind::Image | Kind::ImageMask | Kind::Shading | Kind::Form, _) => {
-                self.geo.meter.reset_within(self.work.left());
+                self.geo.meter.reset();
                 let edges = self.bounds(stored)?;
-                self.work.add(self.geo.meter.count)?;
                 hits.push((Part::Bounds, edges, self.t));
             }
             _ => {}
@@ -942,8 +946,11 @@ impl PageGeometry {
     /// over stays. Every edge is cut to the region; a subpath of the object's own that the clip,
     /// the fill rule and the region leave unchanged comes as [`Edge::Curves`].
     ///
-    /// `Flow::Stop` from `out` ends the query ([`Answer::Stopped`]); at [`Query::budget`] it gives
-    /// up ([`Answer::GaveUp`], the hits given are incomplete). A tolerance that is not finite or
+    /// `Flow::Stop` from `out` ends the query ([`Answer::Stopped`]); before a charge that would
+    /// pass [`Query::budget`] it gives up ([`Answer::GaveUp`], the hits given are incomplete, the
+    /// work at most the budget). The work is counted in the units of [`crate::WORK_PER_MS`], about
+    /// 10 ns each on the reference machine; what is charged and the spread measured are stated
+    /// there, the cancel latency at [`Query::cancel`]. A tolerance that is not finite or
     /// not above 0, or a region that is not finite (a radius below 0, a rectangle with `x0 > x1`
     /// or `y0 > y1`), is [`Error::Options`]; a tolerance below the page's floor is raised, with a
     /// `geometry.tolerance` warning in the [`Answer`]. The flattened points of one hit are bounded
@@ -991,15 +998,11 @@ impl PageGeometry {
             "points flattened by one edges hit",
             query.cancel.clone(),
         );
+        let mut geo = region::Query::new(&self.clips, &self.outlines, qp, t, meter);
+        geo.work = Work::new(query.budget, query.cancel.clone());
         let mut run = Run {
-            geo: region::Query::new(&self.clips, &self.outlines, qp, t, meter),
+            geo,
             outlines: &self.outlines,
-            work: Work {
-                count: 0,
-                budget: query.budget.unwrap_or(u64::MAX),
-                cancel: query.cancel.clone(),
-                poll: 0,
-            },
             cutter,
             qp,
             t,
@@ -1010,8 +1013,8 @@ impl PageGeometry {
         let mut ended = Ok(());
         for id in self.index.find(qp) {
             // Each candidate of the index is work (diff review B6).
-            if let Err(halt) = run.work.add(1) {
-                ended = Err(halt);
+            if let Err(halt) = run.charge(cost::CANDIDATE) {
+                ended = Err(run.halt(halt));
                 break;
             }
             let (Some(object), Some(stored)) =
@@ -1043,7 +1046,7 @@ impl PageGeometry {
                 offset: None,
             });
         }
-        let work = run.work.count;
+        let work = run.geo.work.count;
         match ended {
             Ok(()) => Ok(Answer::Done { work, warnings }),
             Err(Halt::GaveUp) => Ok(Answer::GaveUp { work, warnings }),

@@ -42,9 +42,10 @@ use ifpdf_content::{Feature, Interpreter, Outcome};
 use ifpdf_model::{Document, LayerChoiceError, Page, Warning};
 
 pub use ifpdf_content::FontKind;
-pub use ifpdf_model::LayerChoice;
+pub use ifpdf_model::{LayerChoice, Rect};
 pub use place::{Nesting, Place};
 
+use ifpdf_geometry::{follow, shown};
 use walk::{Used, Walk, resolve};
 
 /// What [`page_text`] lists.
@@ -58,6 +59,20 @@ pub struct Options {
     pub limits: Limits,
     /// The cancel flag: once set, the call returns [`Error::Cancelled`], whatever else happened.
     pub cancel: ifpdf_host::Cancel,
+    /// Judge whether each glyph shows on the page ([`Glyph::shown`]): what later paints cover,
+    /// what the clip cuts away, alpha, the rendering mode and masks. `false`: nothing is computed
+    /// and every [`Glyph::shown`] is `None`.
+    pub shown: bool,
+    /// With [`shown`](Self::shown) on, the glyphs to judge: `None`, every glyph with a quad;
+    /// `Some`, a rectangle in the space of [`Glyph::quad`] (the page's default user space), and
+    /// only a glyph whose quad's axis-aligned box meets it, edges included, is judged: a point or
+    /// a line meets what it touches. The others are `None`, with no warning. The work budget is
+    /// spent on the judged glyphs alone, and a judged glyph's share is of its whole area, covers
+    /// outside the rectangle counted. The page is still walked whole: a call per band pays the
+    /// walk each time, the rectangle saves the test's work, not the walk's. A rectangle with a
+    /// number that is not finite, or with left above right or bottom above top, is
+    /// [`Error::Options`]. Not read with [`shown`](Self::shown) off.
+    pub shown_within: Option<Rect>,
 }
 
 impl Default for Options {
@@ -67,6 +82,8 @@ impl Default for Options {
             layers: LayerChoice::default(),
             limits: Limits::default(),
             cancel: ifpdf_host::Cancel::new(),
+            shown: false,
+            shown_within: None,
         }
     }
 }
@@ -81,6 +98,22 @@ pub struct Limits {
     /// for each. At the limit the list takes about half a gigabyte in long shows and 1.3 GB when
     /// every show holds one glyph.
     pub glyphs: u64,
+    /// The work of the test of [`Options::shown`] for one page, in the units of
+    /// `ifpdf_geometry::WORK_PER_MS` (nominally 10 ns each; the test runs about 30,000 units per
+    /// ms on pages of many one-glyph runs): 2^22. Past it, the judged glyphs not reached are
+    /// `None`, with one `text.shown` warning. Set by measurement: the largest work of six
+    /// production pages was 25,661 units; twice that, rounded up to a power of two, is below the
+    /// floor of 2^22, which is taken. A page of 10,000 glyphs each half under its own turned box
+    /// took about 2.5 million. A glyph whose area more than 4,096 opaque covers meet stops the
+    /// test as a limit does, with `geometry.limit`.
+    pub shown: u64,
+    /// The limits of the geometry the test of [`Options::shown`] stores and flattens, as
+    /// `ifpdf_geometry::Limits`: `objects` (the painted objects of the page, and the group frames of
+    /// the test, the page's included), `points` and `flattened` (the points one run's test flattens). Its `content`
+    /// is not read: the page runs once, under [`content`](Self::content). A hit of `objects` or
+    /// `points` leaves every glyph `None`, a hit of `flattened` the glyphs not reached; each with
+    /// one `text.shown` warning naming `geometry.limit`.
+    pub geometry: ifpdf_geometry::Limits,
 }
 
 impl Default for Limits {
@@ -88,6 +121,8 @@ impl Default for Limits {
         Limits {
             content: ifpdf_content::Limits::default(),
             glyphs: 1 << 22,
+            shown: 1 << 22,
+            geometry: ifpdf_geometry::Limits::default(),
         }
     }
 }
@@ -103,6 +138,9 @@ pub struct PageText {
     pub fonts: Vec<Font>,
     /// The warnings of the page content and of this call (`text.*`).
     pub warnings: Vec<Warning>,
+    /// The work of the test of [`Options::shown`], for measurements; 0 with it off.
+    #[doc(hidden)]
+    pub shown_work: u64,
 }
 
 /// The glyphs of one text show (`Tj`, `TJ`, `'`, `"`): one font, size, matrix and rendering mode.
@@ -212,6 +250,34 @@ pub struct Glyph {
     pub quad: Option<[[f64; 2]; 4]>,
     /// The range in [`Run::text`].
     text: (u32, u32),
+    /// Whether the glyph shows on the page, under [`Options::shown`]. `None`: not judged: the
+    /// option is off, the glyph has no quad, it is outside [`Options::shown_within`], it belongs
+    /// to a Type 3 run or a run of a tiling cell, its paint is not finite, the test stopped at its
+    /// budget or a limit before it, or the page could not be walked for the test (the budget, a
+    /// limit and a failed walk each with one `text.shown` warning).
+    pub shown: Option<Shown>,
+}
+
+/// How much of a glyph shows ([`Glyph::shown`]). Hidden optional content is not listed at all
+/// ([`Options::layers`]); the page boxes are not applied. Which share counts as shown, and what to
+/// do with [`unsure`](Self::unsure), is the caller's choice.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shown {
+    /// The part of the glyph's area that shows, from 0 to 1. The area is the glyph's
+    /// [`Glyph::quad`]; in a stroked mode its sides are moved out by the reach of the stroke. The
+    /// area is a box, never smaller than the ink, so 0 means the ink is wholly hidden: under
+    /// later opaque fills and images, clipped away, at alpha 0, in rendering mode 3 or 7 or in a
+    /// colour that paints nothing, or outside a soft mask's frame where the mask is 0. A share
+    /// above 0 can come from the box's empty corners.
+    pub share: f32,
+    /// The share is above 0, and something the test does not evaluate may hide more: a later
+    /// paint under overprint or in another blend mode; a later stroke, pattern, shading or masked
+    /// image; a later paint in a knockout group the glyph shares with it; a later annotation
+    /// appearance with `/CA` or `/ca` other than 1 or `/BM` not Normal; a soft mask on the glyph;
+    /// the glyph's own white under overprint (CMYK all 0, `OPM` 1). Later text is never a cover
+    /// and does not set it.
+    pub unsure: bool,
 }
 
 /// A font of [`PageText::fonts`].
@@ -241,7 +307,8 @@ pub enum Error {
     Cancelled,
     /// `text.limit`: no part of the list is returned.
     Limit { what: String, need: u64, limit: u64 },
-    /// `text.options`: a layer of [`LayerChoice::States`] is not in the catalog `/OCGs`.
+    /// `text.options`: a layer of [`LayerChoice::States`] is not in the catalog `/OCGs`, or
+    /// [`Options::shown_within`] is not finite or not ordered while [`Options::shown`] is on.
     Options(String),
     /// The code of the document model (`pdf.*`).
     Pdf(ifpdf_model::Error),
@@ -294,8 +361,10 @@ fn limit_error(what: &str, limit: u64) -> Error {
 /// annotation appearances a print shows, those the engine builds itself for an annotation without
 /// `/AP` included (a form field's value, a `FreeText`). Not counted: text in content hidden by
 /// `options.layers`, in the group of a soft mask and inside the glyph procedures of a Type 3 font.
-/// Text outside the page boxes, clipped away or painted over is listed: the call does not look at
-/// what stays visible.
+/// Text outside the page boxes, clipped away or painted over is listed. With `options.shown` each
+/// glyph tells how much of it shows ([`Glyph::shown`]), judged by later paints, the clip, alpha,
+/// the rendering mode and masks over one pass of the interpreter; the list itself stays what it is
+/// without it.
 ///
 /// A font that cannot be read spoils its own runs: they stay in the list without boxes and
 /// heights, with one `text.font` warning. Broken content for which a render refuses the page gives
@@ -316,6 +385,16 @@ pub fn page_text(doc: &Document, page: &Page<'_>, options: &Options) -> Result<P
 }
 
 fn list(doc: &Document, page: &Page<'_>, options: &Options) -> Result<PageText, Error> {
+    if options.shown
+        && let Some(r) = options.shown_within
+        && !(r.is_finite() && r.left <= r.right && r.bottom <= r.top)
+    {
+        return Err(Error::Options(format!(
+            "shown_within [{} {} {} {}]: finite numbers with left <= right and bottom <= top are \
+             needed",
+            r.left, r.bottom, r.right, r.top
+        )));
+    }
     let (layers, mut warnings) = doc.chosen_layers(&options.layers).map_err(|e| match e {
         LayerChoiceError::Pdf(error) => Error::Pdf(error),
         unknown => Error::Options(unknown.to_string()),
@@ -342,7 +421,38 @@ fn list(doc: &Document, page: &Page<'_>, options: &Options) -> Result<PageText, 
     interpreter.set_viewer_appearances(true);
     interpreter.set_cancel(options.cancel.clone());
     let mut walk = Walk::new(fonts, options.limits, page.rotate(), page.user_unit());
-    let outcome = interpreter.run(page, &mut walk);
+    let mut follower = None;
+    let outcome = if options.shown {
+        walk.ordinals = true;
+        let fonts = ifpdf_font::Fonts::new(doc, &library, &limits).map_err(|e| unready(&e))?;
+        let layers = (&options.layers, options.annotations);
+        let geometry = options.limits.geometry;
+        let cancel = options.cancel.clone();
+        match follow::Follower::new(doc, page, fonts, layers, geometry, cancel) {
+            Ok(mut found) => {
+                let mut tee = follow::Tee::new(&mut walk, Some(&mut found));
+                let outcome = interpreter.run(page, &mut tee);
+                let texts = tee.texts();
+                let failure = tee.failure();
+                follower = Some(if tee.dropped() {
+                    Err(failure)
+                } else {
+                    Ok(found)
+                });
+                debug_assert_eq!(
+                    walk.text_paints, texts,
+                    "the text walk counts every text paint"
+                );
+                outcome
+            }
+            Err(error) => {
+                follower = Some(Err(Some(error)));
+                interpreter.run(page, &mut walk)
+            }
+        }
+    } else {
+        interpreter.run(page, &mut walk)
+    };
     if let Some(error) = walk.error.take() {
         return Err(error);
     }
@@ -350,25 +460,175 @@ fn list(doc: &Document, page: &Page<'_>, options: &Options) -> Result<PageText, 
     content_warnings(&outcome, &mut warnings);
     // Before the heights: those ask codes that are not on the page.
     warnings.extend(walk.fonts.text_warnings());
-    if outcome.features.contains(&Feature::AnnotationFixedPrint) {
+    let fixed = outcome.features.contains(&Feature::AnnotationFixedPrint);
+    if fixed {
         let mut at = 0;
+        let mut drops = Vec::with_capacity(walk.runs.len());
         let mut fixed = walk.fixed.iter().copied().peekable();
         walk.runs.retain(|_| {
             let drop = fixed.next_if_eq(&at).is_some();
+            drops.push(drop);
             at += 1;
             !drop
         });
+        if walk.ordinals {
+            let mut drops = drops.into_iter();
+            walk.batches.retain(|_| !drops.next().unwrap_or(false));
+        }
     }
     // The cells of a show run before the show is over.
     if !walk.runs.is_sorted_by(|a, b| a.place <= b.place) {
-        walk.runs.sort_by(|a, b| a.place.cmp(&b.place));
+        if walk.ordinals {
+            let runs = std::mem::take(&mut walk.runs);
+            let batches = std::mem::take(&mut walk.batches);
+            let mut pairs: Vec<(Run, Vec<u64>)> = runs.into_iter().zip(batches).collect();
+            pairs.sort_by(|a, b| a.0.place.cmp(&b.0.place));
+            (walk.runs, walk.batches) = pairs.into_iter().unzip();
+        } else {
+            walk.runs.sort_by(|a, b| a.place.cmp(&b.place));
+        }
     }
     let fonts = finish(doc, &mut walk, &mut warnings)?;
+    let mut shown_work = 0;
+    if let Some(follower) = follower {
+        let followed = follower.map_err(|failure| failure.map(Box::new));
+        shown_work = judge(&mut walk, followed, fixed, options, &mut warnings)?;
+    }
     Ok(PageText {
         runs: walk.runs,
         fonts,
         warnings,
+        shown_work,
     })
+}
+
+/// The glyphs to judge (brief S1-265, D8): a quad whose axis-aligned box meets `within`, edges
+/// included; with `None`, every quad.
+fn selected(quad: &[[f64; 2]; 4], within: Option<Rect>) -> bool {
+    let Some(r) = within else {
+        return true;
+    };
+    let xs = quad.iter().map(|p| p[0]);
+    let ys = quad.iter().map(|p| p[1]);
+    let (x0, x1) = (
+        xs.clone().fold(f64::INFINITY, f64::min),
+        xs.fold(f64::NEG_INFINITY, f64::max),
+    );
+    let (y0, y1) = (
+        ys.clone().fold(f64::INFINITY, f64::min),
+        ys.fold(f64::NEG_INFINITY, f64::max),
+    );
+    x0 <= r.right && r.left <= x1 && y0 <= r.top && r.bottom <= y1
+}
+
+fn shown_warning(text: String) -> Warning {
+    Warning {
+        code: "text.shown",
+        text,
+        object: None,
+        offset: None,
+    }
+}
+
+/// The test of [`Options::shown`] over the listed runs in list order (brief S1-265, D1, D6, D8):
+/// each glyph to judge gets its [`Glyph::shown`]; one `text.shown` warning where the test stops
+/// or cannot run. Gives the test's work.
+fn judge(
+    walk: &mut Walk<'_, '_>,
+    follower: Result<follow::Follower<'_, '_>, Option<Box<ifpdf_geometry::Error>>>,
+    fixed: bool,
+    options: &Options,
+    warnings: &mut Vec<Warning>,
+) -> Result<u64, Error> {
+    let within = options.shown_within;
+    let total: usize = walk
+        .runs
+        .iter()
+        .flat_map(|run| &run.glyphs)
+        .filter(|glyph| {
+            glyph
+                .quad
+                .as_ref()
+                .is_some_and(|quad| selected(quad, within))
+        })
+        .count();
+    let followed =
+        follower.and_then(|follower| follower.finish(fixed).map_err(|e| Some(Box::new(e))));
+    let followed = match followed {
+        Ok(followed) => followed,
+        Err(failure) => {
+            let text = match failure.as_deref() {
+                Some(ifpdf_geometry::Error::Cancelled) => return Err(Error::Cancelled),
+                Some(error) => format!(
+                    "the visibility test is off for this page: {}: {error}; no glyph is judged",
+                    error.code()
+                ),
+                None => {
+                    String::from("the visibility test is off for this page; no glyph is judged")
+                }
+            };
+            warnings.push(shown_warning(text));
+            return Ok(0);
+        }
+    };
+    let flattened = options.limits.geometry.flattened;
+    let mut shares = shown::Shares::new(
+        &followed,
+        options.limits.shown,
+        flattened,
+        options.cancel.clone(),
+    );
+    let mut left = total;
+    let mut stopped = false;
+    for (run, batches) in walk.runs.iter_mut().zip(&walk.batches) {
+        let picked: Vec<usize> = (0..run.glyphs.len())
+            .filter(|at| {
+                run.glyphs
+                    .get(*at)
+                    .and_then(|glyph| glyph.quad.as_ref())
+                    .is_some_and(|quad| selected(quad, within))
+            })
+            .collect();
+        if picked.is_empty() || stopped {
+            continue;
+        }
+        let quads: Vec<shown::Quad> = picked
+            .iter()
+            .filter_map(|at| run.glyphs.get(*at)?.quad)
+            .collect();
+        let verdicts = shares.run(batches, run.mode, &quads);
+        for (at, found) in picked.iter().zip(&verdicts.found) {
+            if let Some(glyph) = run.glyphs.get_mut(*at) {
+                glyph.shown = found.map(|judged| Shown {
+                    share: judged.share,
+                    unsure: judged.unsure,
+                });
+            }
+        }
+        if let Some(error) = verdicts.stopped {
+            if matches!(error, ifpdf_geometry::Error::Cancelled) {
+                return Err(Error::Cancelled);
+            }
+            stopped = true;
+            let missed = left.saturating_sub(verdicts.at);
+            let text = if verdicts.budget {
+                format!(
+                    "the visibility test stopped at its budget of {} work units: {missed} of \
+                     {total} glyphs not judged",
+                    options.limits.shown
+                )
+            } else {
+                format!(
+                    "the visibility test stopped at a limit ({}: {error}): {missed} of {total} \
+                     glyphs not judged",
+                    error.code()
+                )
+            };
+            warnings.push(shown_warning(text));
+        }
+        left = left.saturating_sub(picked.len());
+    }
+    Ok(shares.work())
 }
 
 /// The warnings of the page content. A repair for which a render refuses the page becomes

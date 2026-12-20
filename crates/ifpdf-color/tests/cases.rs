@@ -21,7 +21,8 @@ fn codes(id: &str, draft: bool, reading: Reading) -> Vec<&'static str> {
         // A profile the engine does not process: its Device `/Alternate`, as gs paints it,
         // with a note in every mode (S1-50 C7; ISO 32000-2 Table 65).
         "R13" => vec!["pdf.content"],
-        "F09" | "F11" | "F16" | "F17" if !draft => vec!["pdf.gs_repair"],
+        // F17's drawn kind (S1-263 P4-6) stands in `Notes::drawn`, checked in `run_all`.
+        "F09" | "F11" | "F16" if !draft => vec!["pdf.gs_repair"],
         "O04" | "O15" | "O17" | "O18" | "O19" => vec!["pdf.by_standard"],
         "R14" => vec!["pdf.gs_limit"],
         _ => Vec::new(),
@@ -345,8 +346,10 @@ fn run_all(profiles: &std::sync::Arc<Profiles>, draft: bool, reading: Reading) -
         }
         let cell = cell(&content(id, case), &options).expect("cell without an error");
         let refused = cell.painted.contains(&Painted::Refused);
-        let gs_refusal = matches!(id, "F09" | "F17")
-            || (reading == Reading::Standard && matches!(id, "F11" | "F16"));
+        // F17 (a type 4 division by 0) is drawn as gs draws it, the fill left out (S1-263 P4-6):
+        // a gs refusal only under the stop variant, which `run_all` does not read.
+        let gs_refusal =
+            id == "F09" || (reading == Reading::Standard && matches!(id, "F11" | "F16"));
         if refused != (gs_refusal && !draft) {
             errors.push(format!("{id}: отказ {refused}, {:?}", cell.notes.repairs));
         }
@@ -403,6 +406,23 @@ fn run_all(profiles: &std::sync::Arc<Profiles>, draft: bool, reading: Reading) -
         let want = codes(id, draft, reading);
         if cell.codes() != want {
             errors.push(format!("{id}: записи {:?}, ждали {want:?}", cell.codes()));
+        }
+        // A type 4 division by 0 (F17) is drawn as gs draws it, the fill left out, with the
+        // drawn kind in every mode and reading (S1-263 P4-6).
+        if id == "F17" {
+            let drawn: Vec<_> = cell
+                .notes
+                .drawn
+                .iter()
+                .map(|note| (note.code, note.text.as_str()))
+                .collect();
+            let want = [(
+                "pdf.gs_repair",
+                "error evaluating the tint function: division by 0, drawn",
+            )];
+            if drawn != want {
+                errors.push(format!("{id}: drawn kinds {drawn:?}, want {want:?}"));
+            }
         }
     }
     errors
@@ -952,14 +972,26 @@ fn equivalents_follow_gs() {
             assert!(counted > 0, "{space} {intent}: count Ts1 {:?}", cell.spent);
         }
     }
-    // An error of the alternate function (gs is silent and writes `0 0 0 0` — `m_equiv.py`; by the
-    // brief — a refusal, Ilya's question is in the queue).
+    // An error of the alternate function (gs is silent and writes `0 0 0 0` — `m_equiv.py`; S1-263
+    // measure `p2` `eqv_err1`): no equivalent, the ink left out of the composite only, a
+    // `pdf.content` note, no gs complaint (brief S1-263 P2-3).
     let (cell, found) = run(format!("/EqT cs 1 scn {f}"), &["EqT"]);
-    assert_eq!(found, [Equivalent::Refused]);
-    assert!(
-        cell.notes.repairs.iter().any(|warning| warning
+    assert_eq!(found, [Equivalent::Unready]);
+    let failing = |warning: &ifpdf_model::Warning| {
+        warning
             .text
-            .contains("equivalent: error evaluating the tint function")),
+            .contains("equivalent: error evaluating the tint function")
+    };
+    assert!(
+        cell.notes
+            .warnings
+            .iter()
+            .any(|w| w.code == "pdf.content" && failing(w)),
+        "{:?}",
+        cell.notes.warnings
+    );
+    assert!(
+        !cell.notes.repairs.iter().any(failing),
         "{:?}",
         cell.notes.repairs
     );

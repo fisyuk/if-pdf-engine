@@ -57,6 +57,11 @@ struct Type3Frame {
 struct Collect {
     parts: Vec<Runs>,
     look: Option<Look>,
+    /// The state of the first part whose fill is a shading pattern (ISO 32000-2 9.6.4: the glyph
+    /// is the union of its parts, painted once with the show's fill; S1-263 P3-4): the union is
+    /// painted as the region of that shading, the state bound to the page's resources at the
+    /// glyph's end.
+    shade: Option<ifpdf_content::GStateOwned>,
     /// The compositor stack depth at `d1`: only the fills of this level are accumulated (a group or
     /// mask inside a glyph is its own level; diff review of steps 5a and 5b, item 9).
     depth: usize,
@@ -733,17 +738,16 @@ impl Device<'_> {
         // the compositor — in the group of rule 2).
         let tiled = super::tiling_color(&paint.state.fill);
         // A fill with a shading pattern (brief S1-73 P2, T1): the region is what an ordinary glyph
-        // fill would paint (the collection as for a tile), the shading paints it (the flag `op`). A
-        // `d1` glyph — aside (guard in [`Device::color`]).
-        let shading = if self.in_cached_glyph() {
-            None
-        } else {
-            super::shading_fill_pattern(paint.state)
-        };
+        // fill would paint (the collection as for a tile), the shading paints it (the flag `op`).
+        // In a `d1` glyph in the cache the region is a part of the glyph's shape (ISO 32000-2
+        // 9.6.4, S1-263 P4-1): where the glyph collects it joins the union the shading paints at
+        // the glyph's end.
+        let shading = super::shading_fill_pattern(paint.state);
         if let Some(pattern) = shading {
             if !ready {
                 return Ok(());
             }
+            let collect = self.in_cached_glyph() && self.glyph_collecting();
             // The layout frame `R` of the fill `Tr` 0, 4 — of the glyph (gs measurement,
             // `measurements.md`, 'P2, step 1').
             for glyph in glyphs {
@@ -751,7 +755,11 @@ impl Device<'_> {
                 let result = self.fill_glyphs(paint, font, std::slice::from_ref(glyph));
                 let taken = self.tiling_collect_take();
                 let runs = result.and(taken)?;
-                crate::shading::pattern_area(self, runs, paint.state, &pattern, false)?;
+                if collect {
+                    self.collect_shaded(runs, paint.state)?;
+                } else {
+                    crate::shading::pattern_area(self, runs, paint.state, &pattern, false)?;
+                }
             }
             return Ok(());
         }
@@ -994,9 +1002,15 @@ impl Device<'_> {
         }
         let opm1 = |device: &Self| device.converter.as_ref().is_some_and(|c| c.opm1());
         // The shading pattern of the fill and stroke (brief S1-73 P2, T1): the region is what a
-        // solid colour would mark, past the colour conversion. A `d1` glyph — aside (guard); under
-        // the compositor — as an object (T4).
+        // solid colour would mark, past the colour conversion; under the compositor — as an
+        // object (T4). In a `d1` glyph in the cache the text's fill and stroke are parts of the
+        // glyph's shape painted with the show's fill, the stroke colour unused (ISO 32000-2 9.6.4,
+        // 8.6.8; S1-263 P4-1, P4-4): a shading pattern of the show's fill paints them as its
+        // region ([`Device::shaded_glyph_outlines`]), a solid one in its ink.
         let aside = self.in_cached_glyph();
+        if aside && let Some(pattern) = super::shading_fill_pattern(state) {
+            return self.shaded_glyph_outlines(font, glyphs, render, state, &pattern);
+        }
         let fill_shading = (matches!(render, 2 | 6) && !aside)
             .then(|| super::shading_fill_pattern(state))
             .flatten();
@@ -1015,6 +1029,13 @@ impl Device<'_> {
         let stroke = match stroke_shading {
             Some(_) => None,
             None if stroke_tiled => None,
+            None if aside => {
+                if fill.is_some() || self.color(state)? {
+                    Some((self.ink.clone(), self.mask.clone(), true))
+                } else {
+                    None
+                }
+            }
             None => self
                 .text_stroke_color(state)?
                 .map(|painted| (self.ink.clone(), self.mask.clone(), painted)),
@@ -1041,11 +1062,8 @@ impl Device<'_> {
             // In a Type 3 glyph with a cache (`d1`) text is part of the glyph: the cache is a mask
             // without transparency, painted with the colour of the outer text (diff review of step
             // 5g, item 3; as a path in a glyph, [`Device::compose_path`]). The fill and stroke of
-            // glyph paths — into the union of the glyph; a stroke without a fill — without a model.
-            if fill.is_none() && matches!(stroke, Some((_, _, true))) {
-                self.unmodeled_kind(super::compose::GLYPH_TEXT_STROKE.into());
-                return Ok(Runs::default());
-            }
+            // glyph paths — into the union of the glyph; a stroke without a fill too (ISO 32000-2
+            // 9.6.4: the union of the glyph's strokes; S1-263 P4-4).
             for glyph in glyphs {
                 let Some(path) = self.outline_path(font, glyph)? else {
                     continue;
@@ -1245,6 +1263,59 @@ impl Device<'_> {
                     Some(r) => union_rect(&r, &b),
                     None => b,
                 });
+            }
+        }
+        Ok(Runs::default())
+    }
+
+    /// Modes 1, 2, 5, 6 in a `d1` glyph in the cache whose show paints with the shading pattern
+    /// `pattern` (ISO 32000-2 9.6.4, 8.6.8; S1-263 P4-1): each glyph's fill (2, 6) and stroke
+    /// areas are parts of the glyph's shape; where the glyph collects they join its union,
+    /// otherwise the shading paints them as its region, with the show's fill.
+    fn shaded_glyph_outlines(
+        &mut self,
+        font: &Arc<Font>,
+        glyphs: &[Glyph],
+        render: u8,
+        state: &GState<'_>,
+        pattern: &ifpdf_content::PatternRef<'_>,
+    ) -> Result<Runs, Error> {
+        let area = self.area(&state.clip)?;
+        let area = self.glyph_cut(area);
+        let Some(show) = glyphs.iter().find_map(|g| g.gs).map(|g| g.matrix) else {
+            for glyph in glyphs {
+                self.outline_path(font, glyph)?;
+            }
+            return Ok(Runs::default());
+        };
+        let (pen_matrix, pen) = text_pen(state, show, self.gs_mode());
+        let composing = self.composing();
+        let collect = composing && self.glyph_collecting();
+        for glyph in glyphs {
+            let Some(path) = self.outline_path(font, glyph)? else {
+                continue;
+            };
+            let mut parts = Vec::new();
+            if matches!(render, 2 | 6) {
+                parts.push(self.outline_runs(
+                    &path,
+                    &area,
+                    state,
+                    ifpdf_raster::Variant::Opaque,
+                )?);
+            }
+            self.far |= path.beyond_fixed();
+            let raster = path.with_pen(pen_matrix);
+            parts.push(if composing {
+                self.glyph_stroke_area(&raster, state, &pen, false)?
+            } else {
+                self.glyph_stroke_region(&raster, state, &pen)?
+            });
+            let runs = self.union_counted(&parts)?;
+            if collect {
+                self.collect_shaded(runs, state)?;
+            } else {
+                crate::shading::pattern_area(self, runs, state, pattern, false)?;
             }
         }
         Ok(Runs::default())
@@ -2243,6 +2314,7 @@ impl Device<'_> {
         let Some(Collect {
             parts,
             look: Some(look),
+            shade,
             ..
         }) = frame.collect
         else {
@@ -2256,10 +2328,48 @@ impl Device<'_> {
             self.collect_add(runs)?;
             if let Some(outer) = self.collecting() {
                 outer.look.get_or_insert(look);
+                if outer.shade.is_none() {
+                    outer.shade = shade;
+                }
             }
             return Ok(());
         }
-        self.compose_look(&runs, &look)
+        self.paint_union(runs, &look, shade.as_ref())
+    }
+
+    /// The union `runs` of a glyph with a cache as one object: with the shading pattern of `shade`
+    /// as its region (S1-263 P3-4), else in the current ink with `look`.
+    fn paint_union(
+        &mut self,
+        runs: Runs,
+        look: &Look,
+        shade: Option<&ifpdf_content::GStateOwned>,
+    ) -> Result<(), Error> {
+        let Some(owned) = shade else {
+            return self.compose_look(&runs, look);
+        };
+        let Some(resources) = self.resources.clone() else {
+            return Ok(());
+        };
+        let state = owned.bind(&resources);
+        match crate::device::shading_fill_pattern(&state) {
+            Some(pattern) => crate::shading::pattern_area(self, runs, &state, &pattern, false),
+            None => Ok(()),
+        }
+    }
+
+    /// A part of a glyph with a cache whose fill is a shading pattern: its shape joins the union
+    /// with the state kept for the glyph's end ([`Collect::shade`]; ISO 32000-2 9.6.4, S1-263
+    /// P3-4). `false`: no glyph collects here.
+    pub(crate) fn collect_shaded(&mut self, runs: Runs, state: &GState<'_>) -> Result<bool, Error> {
+        let Some(collect) = self.collecting() else {
+            return Ok(false);
+        };
+        if collect.shade.is_none() {
+            collect.shade = Some(state.owned());
+        }
+        self.compose_marks(runs, state)?;
+        Ok(true)
     }
 
     /// S1-123 D3 (diff review P1, finding 1): with `Keys::no_glyph_cache` a stroke inside a
@@ -2271,6 +2381,7 @@ impl Device<'_> {
             return Ok(());
         };
         let parts = std::mem::take(&mut collect.parts);
+        let shade = collect.shade.take();
         let Some(look) = collect.look.take() else {
             return Ok(());
         };
@@ -2278,7 +2389,7 @@ impl Device<'_> {
         if runs.is_empty() {
             return Ok(());
         }
-        self.compose_look(&runs, &look)
+        self.paint_union(runs, &look, shade.as_ref())
     }
 
     /// A part into the union of a glyph with a cache; after [`MERGE_PARTS`] parts — a merge.

@@ -109,10 +109,10 @@ fn draft_keeps_ready_tiling() {
 }
 
 /// R8: a gs complaint about a dictionary is a refusal before the planes are issued, the kind is in
-/// the refusal; R11 is `NotReady` 'R9 approximate', in the 'draft' it is drawn with
-/// `render.shade_approx`.
+/// the refusal. The former R11 branch (b), a cubic table, is drawn by the former 'draft' path
+/// (brief S1-263 P3-2): the normal render equals the 'draft' one.
 #[test]
-fn refusals_and_approximate_branch() {
+fn refusals_and_cubic_branch() {
     // A function with 1 output on CMYK (case 8).
     let broken = t2(
         "/DeviceCMYK",
@@ -128,8 +128,7 @@ fn refusals_and_approximate_branch() {
         }
         other => panic!("expected NotReady 'Ilya', got {:?}", other.map(|_| ())),
     }
-    // A cubic table function: the R11 branch (b), kind 'Os3' (Lab with the default `Range` has been
-    // ready since S1-28, R4).
+    // A cubic table function: the former R11 branch (b), kind 'Os3'.
     let cubic = t2("/DeviceCMYK", "10 0 90 0", "false false", "6 0 R", "");
     let page = sh_page(
         MB,
@@ -138,28 +137,11 @@ fn refusals_and_approximate_branch() {
         vec![table(&[5], 4, &bump(5, 4), " /Order 3")],
         "",
     );
-    match draw(&page, false) {
-        Err(Error::NotReady(missing)) => {
-            assert!(
-                missing.iter().any(|m| m.task == "R9 approximate"),
-                "{missing:?}"
-            )
-        }
-        other => panic!(
-            "expected NotReady 'R9 approximate', got {:?}",
-            other.map(|_| ())
-        ),
-    }
+    let drawn = drawn(&page);
     let drafted = draw(&page, true).unwrap();
-    assert!(
-        drafted
-            .warnings
-            .iter()
-            .any(|w| w.code == "render.shade_approx"),
-        "{:?}",
-        drafted.warnings
-    );
-    assert!(drafted.plates.planes.iter().any(|p| match &p.samples {
+    assert_eq!(hash_of(&drawn), hash_of(&drafted));
+    assert_eq!(drawn.warnings, drafted.warnings);
+    assert!(drawn.plates.planes.iter().any(|p| match &p.samples {
         Samples::U8(v) => v.iter().any(|&x| x != 0),
         Samples::U16(v) => v.iter().any(|&x| x != 0),
     }));
@@ -798,26 +780,24 @@ fn bump(n: usize, outputs: usize) -> Vec<u8> {
         .collect()
 }
 
-/// The result of a normal render: `None` is ready, otherwise the kind of the 'R9 approximate'
-/// refusal.
-fn approx_kind(pdf: &[u8]) -> Option<String> {
-    match draw(pdf, false) {
-        Ok(_) => None,
-        Err(Error::NotReady(missing)) => {
-            let m = missing
-                .iter()
-                .find(|m| m.task == "R9 approximate")
-                .unwrap_or_else(|| panic!("no 'R9 approximate': {missing:?}"));
-            Some(m.kinds.join(","))
-        }
-        Err(e) => panic!("render: {e}"),
-    }
+/// A normal render that draws (no refusal).
+fn drawn(pdf: &[u8]) -> Rendered {
+    draw(pdf, false).unwrap_or_else(|e| panic!("render: {e}"))
 }
 
-/// S1-28, R2: in shading types 2–7 a cubic table function (after the `Size` < 4 rule) is
-/// `NotReady` 'R9 approximate' with a kind, also inside a stitched one and an array; Ts9 (`Order
-/// 1`, 9 outputs) is ready. Type 1 is ready with any table (S1-199, D1): plain, with `/Encode`, in
-/// a pattern and with 9 outputs.
+/// Whether a normal render draws with the `pdf.by_standard` note of a cubic table (it must draw).
+fn by_standard(pdf: &[u8]) -> bool {
+    drawn(pdf)
+        .warnings
+        .iter()
+        .any(|w| w.code == "pdf.by_standard" && w.text.contains("/Order 3"))
+}
+
+/// S1-28, R2 kinds of a cubic table function (after the `Size` < 4 rule) in shading types 2–7,
+/// also inside a stitched one and an array: drawn (brief S1-263 P3-2), with no note of the table
+/// but `Order 3` with a non-default `/Encode`, which keeps its `pdf.by_standard` (ISO 32000-2
+/// 7.10.2). Type 1 is
+/// drawn with any table (S1-199, D1): plain, with `/Encode`, in a pattern and with 9 outputs.
 #[test]
 fn lattice_kinds() {
     let axial = |function: &str, objects: Vec<Vec<u8>>| {
@@ -830,35 +810,22 @@ fn lattice_kinds() {
         )
     };
     let cubic = table(&[5], 4, &bump(5, 4), " /Order 3");
-    assert_eq!(
-        approx_kind(&axial("6 0 R", vec![cubic.clone()])).as_deref(),
-        Some("Os3")
-    );
+    assert!(!by_standard(&axial("6 0 R", vec![cubic.clone()])));
     // Inside a stitched one.
     let stitched = "<< /FunctionType 3 /Domain [0 1] /Functions [6 0 R << /FunctionType 2 \
                     /Domain [0 1] /C0 [0 0 0 0] /C1 [1 0 0 0] /N 1 >>] /Bounds [0.5] \
                     /Encode [0 1 0 1] >>";
-    assert_eq!(
-        approx_kind(&axial(stitched, vec![cubic.clone()])).as_deref(),
-        Some("Os3")
-    );
+    assert!(!by_standard(&axial(stitched, vec![cubic.clone()])));
     // In an array: one of four.
     let one = table(&[5], 1, &bump(5, 1), " /Order 3");
     let flat = table(&[2], 1, &[0, 0], "");
-    assert_eq!(
-        approx_kind(&axial(
-            "[6 0 R 7 0 R 7 0 R 7 0 R]",
-            vec![one.clone(), flat.clone()]
-        ))
-        .as_deref(),
-        Some("Os3")
-    );
+    assert!(!by_standard(&axial(
+        "[6 0 R 7 0 R 7 0 R 7 0 R]",
+        vec![one.clone(), flat.clone()]
+    )));
     // A non-default `Encode`.
     let encoded = table(&[5], 4, &bump(5, 4), " /Order 3 /Encode [0 3]");
-    assert_eq!(
-        approx_kind(&axial("6 0 R", vec![encoded])).as_deref(),
-        Some("Order 3 with Encode")
-    );
+    assert!(by_standard(&axial("6 0 R", vec![encoded])));
     // A pattern.
     let mut pdf = Pdf::new(MB, "/Pattern cs /P0 scn 0 0 100 100 re f");
     pdf.resources = "/Pattern << /P0 5 0 R >>".into();
@@ -867,11 +834,8 @@ fn lattice_kinds() {
     pdf.objects
         .push(t2("/DeviceCMYK", "10 0 90 0", "false false", "7 0 R", "").into_bytes());
     pdf.objects.push(cubic.clone());
-    assert_eq!(
-        approx_kind(&pdf.bytes()).as_deref(),
-        Some("pattern with Order 3")
-    );
-    // Type 1: two inputs `Order 3` is ready (S1-199, D1), as `Order 1` (F1).
+    assert!(!by_standard(&pdf.bytes()));
+    // Type 1: two inputs `Order 3` is drawn (S1-199, D1), as `Order 1` (F1).
     let type1_in = |space: &str, function: &str| {
         format!(
             "<< /ShadingType 1 /ColorSpace {space} /Domain [0 1 0 1] \
@@ -881,23 +845,17 @@ fn lattice_kinds() {
     let type1 = |f: Vec<u8>| sh_page(MB, "", &type1_in("/DeviceCMYK", "6 0 R"), vec![f], "");
     let grid = bump(16, 4);
     let cubic44 = table(&[4, 4], 4, &grid, " /Order 3");
-    assert_eq!(approx_kind(&type1(cubic44.clone())), None);
-    assert_eq!(approx_kind(&type1(table(&[4, 4], 4, &grid, ""))), None);
+    drawn(&type1(cubic44.clone()));
+    drawn(&type1(table(&[4, 4], 4, &grid, "")));
     // A cubic on one input of two (`Size [5 2]`, the second input has `Size` < 4).
-    assert_eq!(
-        approx_kind(&type1(table(&[5, 2], 4, &bump(10, 4), " /Order 3"))),
-        None
-    );
+    drawn(&type1(table(&[5, 2], 4, &bump(10, 4), " /Order 3")));
     // A cubic with a non-default `Encode`.
-    assert_eq!(
-        approx_kind(&type1(table(
-            &[4, 4],
-            4,
-            &grid,
-            " /Order 3 /Encode [0 2 0 3]"
-        ))),
-        None
-    );
+    drawn(&type1(table(
+        &[4, 4],
+        4,
+        &grid,
+        " /Order 3 /Encode [0 2 0 3]",
+    )));
     // The type 1 shading as a shading pattern filling a rectangle.
     let mut pdf = Pdf::new(MB, "/Pattern cs /P0 scn 0 0 100 100 re f");
     pdf.resources = "/Pattern << /P0 5 0 R >>".into();
@@ -906,8 +864,8 @@ fn lattice_kinds() {
     pdf.objects
         .push(type1_in("/DeviceCMYK", "7 0 R").into_bytes());
     pdf.objects.push(cubic44);
-    assert_eq!(approx_kind(&pdf.bytes()), None);
-    // Mesh 4 with a function `Order 3` is S3.
+    drawn(&pdf.bytes());
+    // Mesh 4 with a function `Order 3` (S3, kind C3).
     let mesh = meshes::Mesh::with_function(4, "6 0 R");
     let records = meshes::triangles(&[[
         ((10.0, 10.0), vec![0.0]),
@@ -918,8 +876,8 @@ fn lattice_kinds() {
     pdf.resources = "/Shading << /Sh0 5 0 R >>".into();
     pdf.objects.push(mesh.stream(&records));
     pdf.objects.push(cubic.clone());
-    assert_eq!(approx_kind(&pdf.bytes()).as_deref(), Some("C3"));
-    // Mesh 6 with a function `Order 3` is also S3.
+    assert!(!by_standard(&pdf.bytes()));
+    // Mesh 6 with a function `Order 3` (also C3).
     let patch = [meshes::Record {
         flag: Some(0),
         points: meshes::rect_points(10.0, 10.0, 90.0, 90.0),
@@ -930,8 +888,8 @@ fn lattice_kinds() {
     pdf.objects
         .push(meshes::Mesh::with_function(6, "6 0 R").stream(&patch));
     pdf.objects.push(cubic.clone());
-    assert_eq!(approx_kind(&pdf.bytes()).as_deref(), Some("C3"));
-    // DeviceN with 9 colourants: `Order 3` is Ts9-3; `Order 1` is ready (Ts9).
+    assert!(!by_standard(&pdf.bytes()));
+    // DeviceN with 9 colourants: `Order 3` (Ts9-3) and `Order 1` (Ts9).
     let names: Vec<String> = (0..9).map(|j| format!("/N9x{j}")).collect();
     let alternate = stream(
         "/FunctionType 4 /Domain [0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1] \
@@ -953,8 +911,8 @@ fn lattice_kinds() {
             "",
         )
     };
-    assert_eq!(approx_kind(&devicen(" /Order 3")).as_deref(), Some("Ts9-3"));
-    assert_eq!(approx_kind(&devicen("")), None);
+    assert!(!by_standard(&devicen(" /Order 3")));
+    drawn(&devicen(""));
     // Type 1 in the same 9-ink DeviceN with a 2-in 9-out cubic.
     let type1_nine = sh_page(
         MB,
@@ -966,7 +924,7 @@ fn lattice_kinds() {
         vec![table(&[4, 4], 9, &bump(16, 9), " /Order 3"), alternate],
         "",
     );
-    assert_eq!(approx_kind(&type1_nine), None);
+    drawn(&type1_nine);
 }
 
 /// The own render of a page with an axial shading `space` and a type 2 function with the ends `c0`,
@@ -1155,92 +1113,129 @@ fn hash_of(r: &Rendered) -> String {
     plates_hash(&to_gsref(&r.plates))
 }
 
-/// S1-28 R5: the allow-list of the pattern's `/ExtGState`. The allowed keys (neutral values of the
-/// compositor keys) are as without `/ExtGState`; `/TR /Default` is the same, with `pdf.content`;
-/// any other key or value is `NotReady` 'R9 ExtGState of a pattern' with the key, in the 'draft'
-/// the key does not act (`render.shade_approx`).
+/// A page 40 × 40 with the axial DeviceRGB shading `6 0 R` of `p3_pages.py` from `c0` to `c1`
+/// (`/Coords [5 0 35 0]`, extended both ways): the pattern `/P0` with the keys `ext` in its `/ExtGState` (empty: without it) and the content
+/// `content`; `/B0` is the state's `/UseBlackPtComp /OFF`, `/Sh0` the shading.
+fn rgb_pattern(ext: &str, c0: &str, c1: &str, content: &str) -> Vec<u8> {
+    let mut pdf = Pdf::new("0 0 40 40", content);
+    pdf.resources = "/Pattern << /P0 5 0 R >> /Shading << /Sh0 6 0 R >> \
+        /ExtGState << /B0 << /UseBlackPtComp /OFF >> >>"
+        .into();
+    let ext = if ext.is_empty() {
+        String::new()
+    } else {
+        format!(" /ExtGState << {ext} >>")
+    };
+    pdf.objects
+        .push(format!("<< /PatternType 2 /Shading 6 0 R{ext} >>").into_bytes());
+    let function = format!("<< /FunctionType 2 /Domain [0 1] /C0 [{c0}] /C1 [{c1}] /N 1 >>");
+    pdf.objects
+        .push(t2("/DeviceRGB", "5 0 35 0", "true true", &function, "").into_bytes());
+    pdf.bytes()
+}
+
+/// The codes and texts of the warnings.
+fn notes(r: &Rendered) -> Vec<(String, String)> {
+    r.warnings
+        .iter()
+        .map(|w| (w.code.to_string(), w.text.clone()))
+        .collect()
+}
+
+/// The samples of every plate in the rows `rows`.
+fn rows(r: &Rendered, rows: std::ops::Range<u32>) -> Vec<u16> {
+    let width = r.plates.width as usize;
+    let (from, to) = (rows.start as usize * width, rows.end as usize * width);
+    let mut out = Vec::new();
+    for plane in &r.plates.planes {
+        match &plane.samples {
+            Samples::U8(v) => out.extend(v[from..to].iter().map(|&x| u16::from(x))),
+            Samples::U16(v) => out.extend_from_slice(&v[from..to]),
+        }
+    }
+    out
+}
+
+/// S1-263 P3-1 (ISO 32000-2 §8.7.4.1 Table 75, §11.6.7): the pattern's `/ExtGState` by class, no
+/// key refuses. Not used: every path, text, device and unknown key and `/AIS` in one dictionary
+/// give the render without `/ExtGState` and no note. `/TR`, `/TR2` as a function or an array: the
+/// same with the page's `pdf.by_standard` note (S1-166 D5); `/TR /Default` with `pdf.content`.
+/// `/RI /Saturation` (`pd_ri_sh`): differs from without and equals `sh` under `/Saturation ri` in
+/// the same clip. `/UseBlackPtComp /OFF` (`pd_bpc_off`): differs from without and equals the fill
+/// after the page's `/UseBlackPtComp /OFF` as the first operator, each with the C11 note; a fill
+/// after the pattern keeps its own black point; `/ON` equals without.
 #[test]
-fn pattern_ext_gstate_whitelist() {
-    let plain = hash_of(&draw(&pattern_with("", "", ""), false).unwrap());
+fn pattern_ext_gstate_by_class() {
+    let plain = draw(&pattern_with("", "", ""), false).unwrap();
+    let f = "<< /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 2 >>";
+    let nothing = format!(
+        "/Type /ExtGState /FL 1 /LW 2 /LC 1 /LJ 1 /ML 5 /D [[3] 0] /SA true /Font [7 0 R 12] \
+         /TK false /AIS true /Xyz 1 /BG {f} /BG2 /Default /UCR {f} /UCR2 /Default /HT /Default \
+         /HTO [1 2] /TR /Identity /TR2 /Default /BM /Normal /CA 1 /ca 1 /SMask /None"
+    );
+    let r = draw(&pattern_with(&nothing, "", ""), false).unwrap();
+    assert_eq!(hash_of(&r), hash_of(&plain));
+    assert_eq!(notes(&r), notes(&plain));
+    let transfer = "by the standard (ISO 32000-2 3.15, 10.5: /TR and /TR2 are deprecated and ignored): the default transfer stays";
     for ext in [
-        "/Type /ExtGState",
-        "/FL 1",
-        "/TR /Identity",
-        "/TR2 /Identity",
-        "/TR2 /Default",
-        "/BM /Normal",
-        "/CA 1",
-        "/ca 1",
-        "/SMask /None",
+        format!("/TR {f}"),
+        format!("/TR [{f} {f} {f} {f}]"),
+        format!("/TR2 {f}"),
+        format!("/TR2 [{f} {f} {f} {f}]"),
     ] {
-        let r = draw(&pattern_with(ext, "", ""), false).unwrap();
-        assert_eq!(hash_of(&r), plain, "{ext}");
-        assert!(
-            !r.warnings.iter().any(|w| w.code == "pdf.content"),
-            "{ext}: {:?}",
-            r.warnings
-        );
+        let r = draw(&pattern_with(&ext, "", ""), false).unwrap();
+        assert_eq!(hash_of(&r), hash_of(&plain), "{ext}");
+        let said: Vec<_> = r.warnings.iter().filter(|w| w.text == transfer).collect();
+        assert_eq!(said.len(), 1, "{ext}: {:?}", r.warnings);
+        assert_eq!(said[0].code, "pdf.by_standard", "{ext}");
     }
     let r = draw(&pattern_with("/TR /Default", "", ""), false).unwrap();
-    assert_eq!(hash_of(&r), plain);
+    assert_eq!(hash_of(&r), hash_of(&plain));
     assert!(
         r.warnings.iter().any(|w| w.code == "pdf.content"),
         "{:?}",
         r.warnings
     );
-    let f = "<< /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 2 >>";
-    let refused: Vec<(&str, String)> = vec![
-        ("TR", format!("/TR {f}")),
-        ("TR", format!("/TR [{f} {f} {f} {f}]")),
-        ("TR", "/TR /Foo".into()),
-        ("TR2", format!("/TR2 {f}")),
-        ("TR2", format!("/TR2 [{f} {f} {f} {f}]")),
-        ("OP", "/OP true".into()),
-        ("op", "/op true".into()),
-        ("OPM", "/OPM 1".into()),
-        ("BG", format!("/BG {f}")),
-        ("BG2", "/BG2 /Default".into()),
-        ("UCR", format!("/UCR {f}")),
-        ("UCR2", "/UCR2 /Default".into()),
-        ("HT", "/HT /Default".into()),
-        ("RI", "/RI /Perceptual".into()),
-        ("LW", "/LW 2".into()),
-        ("LC", "/LC 1".into()),
-        ("LJ", "/LJ 1".into()),
-        ("ML", "/ML 5".into()),
-        ("D", "/D [[3] 0]".into()),
-        ("SA", "/SA true".into()),
-        ("Font", "/Font [7 0 R 12]".into()),
-        ("AIS", "/AIS true".into()),
-        ("TK", "/TK false".into()),
-        ("Xyz", "/Xyz 1".into()),
-    ];
-    for (key, ext) in refused {
-        let pdf = pattern_with(&ext, "", "");
-        match draw(&pdf, false) {
-            Err(Error::NotReady(missing)) => {
-                let m = missing
-                    .iter()
-                    .find(|m| m.task == "R9 ExtGState of a pattern")
-                    .unwrap_or_else(|| panic!("{ext}: {missing:?}"));
-                assert_eq!(m.kinds, [key], "{ext}");
-            }
-            other => panic!(
-                "{ext}: expected NotReady, got {:?}",
-                other.map(|r| r.warnings)
-            ),
-        }
-        let drafted = draw(&pdf, true).unwrap();
-        assert_eq!(hash_of(&drafted), plain, "{ext}");
-        assert!(
-            drafted
-                .warnings
-                .iter()
-                .any(|w| w.code == "render.shade_approx"),
-            "{ext}: {:?}",
-            drafted.warnings
-        );
-    }
+    // `/RI`: `pe_ri`'s axial.
+    let fill = "/Pattern cs /P0 scn 5 5 30 30 re f";
+    let ri = |ext: &str, content: &str| {
+        hash_of(&draw(&rgb_pattern(ext, "1 0 0", "0 0.3 1", content), false).unwrap())
+    };
+    let saturated = ri("/RI /Saturation", fill);
+    assert_ne!(saturated, ri("", fill));
+    assert_eq!(saturated, ri("", "/Saturation ri 5 5 30 30 re W n /Sh0 sh"));
+    // `/UseBlackPtComp`: `pb_bpc`'s axial, a dark fill after the pattern in the upper half.
+    let (c0, c1) = ("0 0 0", "0.15 0.1 0.05");
+    let after = "/Pattern cs /P0 scn 5 5 30 15 re f 0.05 0.03 0.02 rg 5 20 30 15 re f";
+    // Black point compensation on where the state has no key, as the command line renders:
+    // `/ON` is the default.
+    let bpc = |ext: &str, content: &str| {
+        let doc = open(&rgb_pattern(ext, c0, c1, content));
+        let page = doc.page(1).unwrap().unwrap();
+        let mut o = Options::new(72);
+        o.bpc = true;
+        render(&doc, &page, &o).unwrap()
+    };
+    let c11 = |r: &Rendered| {
+        r.warnings.iter().any(|w| {
+            w.code == "pdf.by_standard"
+                && w.text
+                    .contains("/UseBlackPtComp ON and OFF decide black point compensation")
+        })
+    };
+    let without = bpc("", fill);
+    let off = bpc("/UseBlackPtComp /OFF", fill);
+    let page_off = bpc("", &format!("/B0 gs {fill}"));
+    assert_ne!(hash_of(&off), hash_of(&without));
+    assert_eq!(hash_of(&off), hash_of(&page_off));
+    assert!(c11(&off), "{:?}", off.warnings);
+    assert!(c11(&page_off), "{:?}", page_off.warnings);
+    assert!(!c11(&without), "{:?}", without.warnings);
+    let (off_after, without_after) = (bpc("/UseBlackPtComp /OFF", after), bpc("", after));
+    assert_eq!(rows(&off_after, 5..20), rows(&without_after, 5..20));
+    assert_ne!(rows(&off_after, 20..35), rows(&without_after, 20..35));
+    let on = bpc("/UseBlackPtComp /ON", fill);
+    assert_eq!(hash_of(&on), hash_of(&without));
 }
 
 /// Z5 S1-19 (S11–S14): for a shading pattern only the `/SM` of its `/ExtGState` acts (S11 differs
@@ -1375,9 +1370,10 @@ fn mesh_indexed_bases() {
 }
 
 /// Diff review of S1-28, item 3 (`measurements.md` §14): in a soft mask (`/S /Luminosity`, group
-/// `/CS /DeviceGray`) Lab is ready (including `/Range` wider than ±128), ICCBased not on Lab with
-/// `/Range` beyond [0, 1] is `NotReady` 'R9 approximate' with a kind (own ≠ the gs of the twin);
-/// with `/Range` inside [0, 1] it is ready.
+/// `/CS /DeviceGray`) Lab is drawn (including `/Range` wider than ±128); ICCBased not on Lab with
+/// `/Range` beyond [0, 1] is drawn as outside a mask (brief S1-263 P3-3): restricted into [0, 1],
+/// so the render equals the same space with the `/Range [0 1 0 1 0 1]`; with `/Range` inside [0,
+/// 1] it is drawn.
 #[test]
 fn shading_in_soft_mask_kinds() {
     let masked = |space: &str, c0: &str, c1: &str, profile: Option<Vec<u8>>| {
@@ -1396,47 +1392,40 @@ fn shading_in_soft_mask_kinds() {
         pdf.bytes()
     };
     let lab = |range: &str| format!("[/Lab << /WhitePoint [0.9505 1 1.089] /Range [{range}] >>]");
-    assert_eq!(
-        approx_kind(&masked(
-            &lab("-100 100 -100 100"),
-            "90 -60 40",
-            "30 60 -40",
-            None
-        )),
-        None
-    );
-    assert_eq!(
-        approx_kind(&masked(
-            &lab("-200 200 -200 200"),
-            "50 -150 0",
-            "50 150 0",
-            None
-        )),
-        None
-    );
+    drawn(&masked(
+        &lab("-100 100 -100 100"),
+        "90 -60 40",
+        "30 60 -40",
+        None,
+    ));
+    drawn(&masked(
+        &lab("-200 200 -200 200"),
+        "50 -150 0",
+        "50 150 0",
+        None,
+    ));
     let icc = |range: &str| Some(stream(&format!("/N 3 /Range [{range}]"), SRGB));
+    let unit = hash_of(&drawn(&masked(
+        "[/ICCBased 7 0 R]",
+        "0 0.2 0.8",
+        "0.9 0.9 0",
+        icc("0 1 0 1 0 1"),
+    )));
     for range in ["0 2 0 2 0 2", "-0.5 1 0 1 0 1"] {
-        assert_eq!(
-            approx_kind(&masked(
-                "[/ICCBased 7 0 R]",
-                "0 0.2 0.8",
-                "0.9 0.9 0",
-                icc(range)
-            ))
-            .as_deref(),
-            Some("ICC with a Range outside [0, 1] in a soft mask"),
-            "{range}"
-        );
-    }
-    assert_eq!(
-        approx_kind(&masked(
+        let wide = drawn(&masked(
             "[/ICCBased 7 0 R]",
-            "0.3 0.2 0.8",
-            "0.6 0.5 0.4",
-            icc("0.2 0.8 0.2 0.8 0.2 0.8")
-        )),
-        None
-    );
+            "0 0.2 0.8",
+            "0.9 0.9 0",
+            icc(range),
+        ));
+        assert_eq!(hash_of(&wide), unit, "{range}");
+    }
+    drawn(&masked(
+        "[/ICCBased 7 0 R]",
+        "0.3 0.2 0.8",
+        "0.6 0.5 0.4",
+        icc("0.2 0.8 0.2 0.8 0.2 0.8"),
+    ));
 }
 
 /// Diff review of S1-28, item 8 (`measurements.md` §9): the value of the function at a vertex of a

@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use ifpdf_model::{Bytes, Document, Limits, ObjId, Painted, Repair};
+use ifpdf_model::{Bytes, Document, ExternalFiles, Limits, ObjId, Painted, Repair};
 use ifpdf_render::{
     KeptDocument, Omissions, Omitted, Options, REASONS, Rendered, Samples, Window, render,
     render_rows,
@@ -12,6 +12,7 @@ use ifpdf_render::{
 #[path = "common/omitted.rs"]
 mod pages;
 
+use ifpdf_cos::testing::zlib;
 use pages::{KINDS, dict, kinds_pdf, pdf, stream};
 
 fn rendered(bytes: Vec<u8>, options: &Options) -> Rendered {
@@ -862,9 +863,10 @@ fn exceptions() {
     assert_eq!(record.code, "render.draft");
     assert!(!holds_key(&record.text), "{record:#?}");
     assert_eq!(low.omitted, high.omitted);
-    // A `B` under `/BM /CompatibleOverprint`, a kind the compositor does not model: without the
-    // draft the page is refused (no set); under the draft the fill and the stroke are left out,
-    // one draft record of the paint, the same at 36 and 300 ppi and with a window off the page.
+    // A `B` under `/BM /CompatibleOverprint`, a blend mode ISO 32000-2 11.6.3 does not name: the
+    // fill and then the stroke are drawn with and without the draft (S1-263 P4-5), nothing left
+    // out, no record, its `pdf.content` note naming 11.6.3; the same at 36 and 300 ppi and with a
+    // window off the page.
     let content = "/C gs 0 g 2 w 10 10 50 50 re B";
     let compatible = page_pdf(
         content,
@@ -872,34 +874,143 @@ fn exceptions() {
         "",
         vec![],
     );
-    let doc = Document::open(Bytes::from(compatible.clone()), &Limits::default()).expect("open");
-    let page = doc.page(1).expect("page 1").expect("page");
-    let refused = render(&doc, &page, &Options::new(36));
-    assert!(
-        matches!(&refused, Err(ifpdf_render::Error::NotReady(_))),
-        "{:?}",
-        refused.map(|r| r.omitted)
-    );
-    let mut draft = Options::new(36);
-    draft.draft = true;
-    let low = rendered(compatible.clone(), &draft);
-    let [record] = &low.omitted.list[..] else {
-        panic!("{:#?}", low.omitted);
+    for ppi in [36, 300] {
+        for draft in [false, true] {
+            let mut options = Options::new(ppi);
+            options.draft = draft;
+            for window in [
+                None,
+                Some(Window {
+                    x: -50,
+                    y: -50,
+                    width: 10,
+                    height: 10,
+                }),
+            ] {
+                options.window = window;
+                let out = rendered(compatible.clone(), &options);
+                assert!(out.omitted.list.is_empty(), "{:#?}", out.omitted);
+                let note = out
+                    .warnings
+                    .iter()
+                    .filter(|w| w.code == "pdf.content" && w.text.contains("11.6.3"))
+                    .count();
+                assert_eq!(note, 1, "{:#?}", out.warnings);
+            }
+        }
+    }
+}
+
+/// Removes a test's temporary folder when the test ends, also when an assertion fails first.
+struct Cleanup(std::path::PathBuf);
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A page 32 × 32 pt with the image XObject of `entries` and `data` (object 5) on the square
+/// 8…24 pt, and the objects `more` from object 6 on.
+fn image_pdf(entries: &str, data: &[u8], more: &[(String, Option<Vec<u8>>)]) -> Vec<u8> {
+    let mut objects = vec![
+        dict("<< /Type /Catalog /Pages 2 0 R >>"),
+        dict("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        dict(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 32 32] /Contents 4 0 R \
+             /Resources << /XObject << /Im1 5 0 R >> >> >>",
+        ),
+        stream("", b"q 16 0 0 16 8 8 cm /Im1 Do Q"),
+        stream(&format!("/Type /XObject /Subtype /Image {entries}"), data),
+    ];
+    objects.extend_from_slice(more);
+    pdf(&objects)
+}
+
+/// Brief S1-263 P2-2: an image XObject whose external file (`/F`, ISO 32000-2, 7.3.8.2) is over
+/// what the page's image work has left is left out as D8 of S1-159 leaves out a file that gives no
+/// data, in every reading: the page drawn, the image's area blank, one `pdf.external_file` note,
+/// one `external_file` record. (a) The file longer than the work left (the refusal kept:
+/// `render.not_ready`); (b) a short file whose `/FFilter /FlateDecode` unpacks past it (the
+/// refusal kept: `render.limit`; rows painted before the limit: marks). (c) The bytes of (b)
+/// embedded: `render.limit`, a limit of the call (the skip widened to embedded data). (d) The file
+/// of (a) as the image's `/SMask` stream: today's refusal, no record (the image left out for its
+/// mask's file). A `/Mask` stream cannot carry it: its read takes `/F` as `/Filter`.
+#[test]
+fn external_image_over_the_image_work() {
+    let folder = std::env::temp_dir().join(format!(
+        "ifpdf-render-omitted-external-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&folder).expect("folder");
+    let _cleanup = Cleanup(folder.clone());
+    // 256 × 256 gray samples: 65536 bytes against an image work of 16384, so the decode of (b)
+    // passes rows before its limit.
+    let samples = vec![0x40u8; 256 * 256];
+    let packed = zlib(&samples);
+    assert!(packed.len() < 1024, "packed {}", packed.len());
+    std::fs::write(folder.join("long.bin"), &samples).expect("long.bin");
+    std::fs::write(folder.join("packed.bin"), &packed).expect("packed.bin");
+    let mut options = Options::new(72);
+    options.limits.image_work = 16384;
+    let run = |bytes: Vec<u8>| {
+        let mut doc = Document::open(Bytes::from(bytes), &Limits::default()).expect("open");
+        doc.set_external_files(ExternalFiles::InFolder(folder.clone()));
+        let page = doc.page(1).expect("page 1").expect("page");
+        render(&doc, &page, &options)
     };
-    assert_eq!(
-        (record.kind, record.reason, record.whole, record.code),
-        (Painted::FillStroke, "draft", true, "render.draft")
+    let gray = "/Width 256 /Height 256 /ColorSpace /DeviceGray /BitsPerComponent 8";
+    let cases = [
+        ("a", format!("{gray} /F (long.bin)")),
+        ("b", format!("{gray} /F (packed.bin) /FFilter /FlateDecode")),
+    ];
+    for (case, entries) in cases {
+        let rendered = run(image_pdf(&entries, b"", &[])).unwrap_or_else(|e| panic!("{case}: {e}"));
+        assert!(
+            !marks(&rendered, [8.0, 8.0, 24.0, 24.0], 72.0),
+            "{case}: the image is drawn"
+        );
+        let notes = rendered
+            .warnings
+            .iter()
+            .filter(|w| w.code == "pdf.external_file")
+            .count();
+        assert_eq!(notes, 1, "{case}: {:?}", rendered.warnings);
+        let set = &rendered.omitted;
+        assert!(
+            set.more.is_empty() && set.list.len() == 1,
+            "{case}: {set:?}"
+        );
+        let record = &set.list[0];
+        assert_eq!(
+            (record.reason, record.kind, record.whole),
+            ("external_file", Painted::Image, true),
+            "{case}"
+        );
+        assert!(noted(&rendered, record), "{case}: {record:?}");
+    }
+    let embedded = run(image_pdf(
+        &format!("{gray} /Filter /FlateDecode"),
+        &packed,
+        &[],
+    ));
+    assert!(
+        matches!(embedded, Err(ifpdf_render::Error::Limit { .. })),
+        "c: {:?}",
+        embedded.map(|r| r.warnings)
     );
-    // The paint's place: its operator `B`.
-    assert_eq!(record.offset, content.rfind('B'));
-    assert!(!holds_key(&record.text), "{record:#?}");
-    draft.ppi = 300;
-    assert_eq!(rendered(compatible.clone(), &draft).omitted, low.omitted);
-    draft.window = Some(Window {
-        x: -50,
-        y: -50,
-        width: 10,
-        height: 10,
-    });
-    assert_eq!(rendered(compatible, &draft).omitted, low.omitted);
+    let mask = stream(
+        &format!("/Type /XObject /Subtype /Image {gray} /F (long.bin)"),
+        b"",
+    );
+    let masked = run(image_pdf(
+        "/Width 8 /Height 8 /ColorSpace /DeviceGray /BitsPerComponent 8 /SMask 6 0 R",
+        &[0x40; 64],
+        &[mask],
+    ));
+    assert!(
+        matches!(masked, Err(ifpdf_render::Error::NotReady(_))),
+        "d: {:?}",
+        masked.map(|r| (r.warnings, r.omitted))
+    );
 }

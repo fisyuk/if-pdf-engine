@@ -630,13 +630,46 @@ pub(crate) fn piece_info(
     page: &Page<'_>,
     options: &TreeOptions,
 ) -> Result<PieceInfo, Error> {
+    walk(doc, page.dict(), options)
+}
+
+/// The tree of the `/PieceInfo` of the Form XObject `form` (brief S1-261, D6): its stream
+/// dictionary walked as a page's. `/Subtype` is not checked.
+pub(crate) fn form_piece_info(
+    doc: &Document,
+    form: [u32; 2],
+    options: &TreeOptions,
+) -> Result<PieceInfo, Error> {
+    let [num, generation] = form;
+    let Ok(r#gen) = u16::try_from(generation) else {
+        return Err(Error::Options(format!(
+            "the object {num} {generation}: the generation is above {}",
+            u16::MAX
+        )));
+    };
+    let value = doc.value(ObjId::new(num, r#gen))?;
+    let Some(dict) = value
+        .as_ref()
+        .filter(|value| value.stream().is_some())
+        .and_then(|value| value.dict())
+    else {
+        return Err(Error::Options(format!(
+            "the object {num} {generation} is missing or is not a stream"
+        )));
+    };
+    walk(doc, dict, options)
+}
+
+/// The raw tree of the `/PieceInfo` of `dict`, with the bounds, cancel and warnings of
+/// [`piece_info`].
+fn walk(doc: &Document, dict: &Dict, options: &TreeOptions) -> Result<PieceInfo, Error> {
     let t = options.tolerance;
     if !t.is_finite() || t <= 0.0 {
         return Err(Error::Options(format!(
             "the tolerance is {t}: a finite number of points above 0 is needed"
         )));
     }
-    let Some(root) = page.dict().get(b"PieceInfo") else {
+    let Some(root) = dict.get(b"PieceInfo") else {
         return Ok(PieceInfo {
             tree: None,
             warnings: Vec::new(),

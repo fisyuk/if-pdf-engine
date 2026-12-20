@@ -1,8 +1,8 @@
 //! The closed table of what ISO 32000-2 allows (brief S1-252, P3a): every pair of a colour place
 //! and member, every image key branch and every annotation appearance shape the brief lists is a
 //! row of `standard/cells.tsv`, with its verdict, clause and expectation. The pages come from the
-//! builders of `standard/{colour,image,annot}.rs`, one page per cell, 16 × 16 pt, the object on
-//! the square 2…14 pt and nothing else. Each page renders at 72 ppi with the `Options` defaults
+//! builders of `standard/{colour,image,annot,pattern,form,t3,blend}.rs`, one page per cell, 16 × 16 pt,
+//! the object on the square 2…14 pt and nothing else. Each page renders at 72 ppi with the `Options` defaults
 //! (the plates); a colour row renders again on the process RGB target. The cells that do not yet
 //! meet their expectation are the rows of `standard/open-P3{b,…,i}.tsv`, one per piece.
 //! Expectations: `marks` and `none`, each optionally `:<code>`; `object:<clause>`, the object
@@ -17,8 +17,12 @@ mod common;
 
 mod standard {
     pub mod annot;
+    pub mod blend;
     pub mod colour;
+    pub mod form;
     pub mod image;
+    pub mod pattern;
+    pub mod t3;
 }
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -73,6 +77,12 @@ fn pages() -> Vec<Page> {
     let mut out = standard::colour::pages();
     out.extend(standard::image::pages());
     out.extend(standard::annot::pages());
+    out.extend(standard::pattern::pages());
+    out.extend(standard::form::pages());
+    out.extend(standard::t3::pages());
+    out.extend(standard::t3::paints());
+    out.extend(standard::t3::transparency());
+    out.extend(standard::blend::pages());
     out
 }
 
@@ -431,7 +441,8 @@ fn render_all(jobs: &[(usize, Target)], pages: &[Page]) -> Vec<Result<Out, Strin
 
 /// The targets of a cell: a colour row renders on both.
 fn targets(cell: &str) -> &'static [Target] {
-    if cell.starts_with("col.") {
+    // `t3.`: `Plates` draws a glyph without the compositor, `Rgb` with it (S1-263 P3-4).
+    if cell.starts_with("col.") || cell.starts_with("t3.") {
         &[Target::Plates, Target::Rgb]
     } else {
         &[Target::Plates]

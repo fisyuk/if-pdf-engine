@@ -80,6 +80,9 @@ fn order_by_first_registration_page_by_page() {
     assert_eq!(
         orders(&data),
         [
+            ("Cyan".into(), InkKind::Process, 1),
+            ("Magenta".into(), InkKind::Process, 2),
+            ("Yellow".into(), InkKind::Process, 3),
             ("Black".into(), InkKind::Process, 4),
             ("SpotB".into(), InkKind::Spot, 5),
             ("SpotC".into(), InkKind::Spot, 6),
@@ -89,7 +92,12 @@ fn order_by_first_registration_page_by_page() {
     );
     // The order of the field, not of the array: the array is still by kind and name.
     let names: Vec<&str> = data.inks.iter().map(|ink| ink.name.as_str()).collect();
-    assert_eq!(names, ["SpotA", "SpotB", "SpotC", "Black", "All"]);
+    assert_eq!(
+        names,
+        [
+            "SpotA", "SpotB", "SpotC", "Black", "Cyan", "Magenta", "Yellow", "All"
+        ]
+    );
 }
 
 #[test]

@@ -20,7 +20,7 @@ use crate::{icc, text, xmp};
 pub const TEXT: usize = 1024;
 
 /// Decompressed bytes of one output intent profile — at most this (R4, R10).
-const PROFILE_BUDGET: usize = 64 << 20;
+pub(crate) const PROFILE_BUDGET: usize = 64 << 20;
 
 /// Distinct output intent profiles per call — at most this (R4).
 const PROFILES: usize = 16;

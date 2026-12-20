@@ -234,6 +234,68 @@ impl Run<'_, '_> {
         found
     }
 
+    /// D5 of brief S1-262 ([`crate::Interpreter::set_marked_properties`]): the search `BDC /OC`
+    /// makes, for the property name `name` of a `BDC` whose tag `tag` is not `/OC`, run quiet. It
+    /// sends its [`crate::Sink::lookup`] event and keeps its frame state (`borrowed`, the step
+    /// counts), but gives none of its own notes, so sets neither `Feature::GsRepair` nor a record
+    /// and raises no held note, and it leaves `Run::miss`, `Run::above` and the void notes' flags
+    /// as they were: gs never looks these names up. The level is read with one `pdf.content` note
+    /// where the standard is violated (§14.6.2): the name found outside the top frame's own
+    /// `/Resources` (by the context of the find: an inherited one, the void step, the page step or
+    /// a caller), not found, not a dictionary, or not read. A limit or a cancel ends the run.
+    pub(crate) fn marked_search(
+        &mut self,
+        tag: &Name,
+        name: &Name,
+        at: usize,
+    ) -> Result<(), Error> {
+        let own = self
+            .frame()
+            .and_then(|frame| (frame.inherited.is_none() && !frame.void).then_some(frame.context));
+        let miss = std::mem::take(&mut self.miss);
+        let above = self.above.take();
+        let void_said = self.void_said;
+        self.quiet = true;
+        let found = self.resolve(Category::Properties, name, Dangling::Stops);
+        self.quiet = false;
+        self.miss = miss;
+        self.above = above;
+        self.void_said = void_said;
+        let base = format!(
+            "BDC /{}: property /{}",
+            quoted(tag.as_bytes()),
+            quoted(name.as_bytes())
+        );
+        let text = match found {
+            Err(error) if error.kind == ErrorKind::Limit => return Err(error),
+            Err(error) => format!("{base} not read: {error}"),
+            Ok(None) => format!("{base} not found in /Properties (§14.6.2)"),
+            Ok(Some((value, _, context))) => {
+                let from = if context == self.page_context {
+                    "the page"
+                } else {
+                    "a calling stream"
+                };
+                let from = (Some(context) != own).then_some(from);
+                let written = value.stream().is_some() || value.dict().is_none();
+                match (written, from) {
+                    (false, None) => return Ok(()),
+                    (false, Some(from)) => format!(
+                        "{base} is not in the stream's own /Properties (§14.6.2): taken from {from}"
+                    ),
+                    (true, None) => {
+                        format!("{base} is not a dictionary (§14.6.2): given as written")
+                    }
+                    (true, Some(from)) => format!(
+                        "{base} is not a dictionary (§14.6.2): given as written; it is not in the stream's own /Properties: taken from {from}"
+                    ),
+                }
+            }
+        };
+        self.content(text, at);
+        Ok(())
+    }
+
     /// The D2 stop (brief S1-117) of the top frame, whose own `/Resources` is null or refers to an
     /// undefined object ([`crate::run::Frame::void`]): `None` for any other frame; `Some(own)`: the
     /// search ends after its own step, at the page's dictionary, which a form under the gs rule
@@ -251,6 +313,9 @@ impl Run<'_, '_> {
     /// The D2 note (brief S1-117, [`VOID_BY_STANDARD`]) at a find through the page reading of a
     /// frame of `level`: once per page and text, without a place.
     fn void_note(&mut self, level: Level) {
+        if self.quiet {
+            return;
+        }
         let index = usize::from(level == Level::Glyph);
         let (Some(said), Some(text)) = (self.void_said.get_mut(index), VOID_BY_STANDARD.get(index))
         else {

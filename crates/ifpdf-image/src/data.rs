@@ -336,9 +336,10 @@ fn crypt_identity(
 /// file (ISO 32000-2, 7.3.8.2), with the `pdf.by_standard` note `ifpdf-cos` gives. `None` for
 /// inline data and a stream without a file specification. The file is read within what `work`
 /// (the page's `image_work`) has left, and its bytes are charged to it (coordinator ruling 6 (b)
-/// of S1-159). A file that gives no data is the refusal of the decode, R7+: `ifpdf-content` skips
-/// such an image with `pdf.external_file` before it reaches the image chain; a `/Mask` stream and
-/// a file over the remainder of `work` keep the refusal.
+/// of S1-159). A file that gives no data is [`Error::External`] (brief S1-263 P2-2), the refusal of
+/// the decode (R7+) as `was`: `ifpdf-content` skips such an image with `pdf.external_file` before
+/// it reaches the image chain, the render skips the own data of an image XObject whose file is over
+/// the remainder of `work`; a `/Mask` or `/SMask` stream and a stencil keep the refusal.
 fn external_data(
     doc: &Document,
     src: &Src,
@@ -350,7 +351,12 @@ fn external_data(
     if inline || !matches!(src, Src::Value(_)) {
         return Ok(None);
     }
-    let refused = |text: String| not_ready(format!("decompression: external stream file {text}"));
+    let refused = |text: String| Error::External {
+        text: format!("external stream file {text}"),
+        was: Box::new(not_ready(format!(
+            "decompression: external stream file {text}"
+        ))),
+    };
     let path = match doc.external_file(dict, work.left()) {
         None => return Ok(None),
         Some(found) => found.map_err(refused)?,
@@ -365,6 +371,23 @@ fn external_data(
         path.display()
     ));
     Ok(Some(bytes))
+}
+
+/// Brief S1-263 P2-2: a [`Error::Limit`] of the page's image work raised while decoding the data of
+/// an external file (`external`: the data source, not the text) is [`Error::External`], the limit
+/// as `was`; any other error as it is.
+fn external_limit(error: Error, external: bool) -> Error {
+    match error {
+        Error::Limit {
+            what: "image_work", ..
+        } if external => Error::External {
+            text: format!(
+                "external stream file: its /FFilter output is over the image work left ({error})"
+            ),
+            was: Box::new(error),
+        },
+        other => other,
+    }
 }
 
 /// Parameters of an inline image's filter: `/EarlyChange` and the predictor (as
@@ -582,7 +605,8 @@ fn open_info<'a>(
             limits,
             work.left(),
             &mut notes,
-        )?;
+        )
+        .map_err(|error| external_limit(error, external.is_some()))?;
         charge(work, bytes.len())?;
         let header = ifpdf_jpx::read_header(
             &bytes,
@@ -770,7 +794,8 @@ fn open_info<'a>(
                 limits,
                 work.left(),
                 &mut notes,
-            )?;
+            )
+            .map_err(|error| external_limit(error, external.is_some()))?;
             charge(work, bytes.len())?;
             let scan = jbig2::scan(&bytes)?;
             // The headers of `/JBIG2Globals` segments: `hayro-jbig2` parses them the same way.
@@ -1182,6 +1207,11 @@ impl Opened<'_> {
         };
         // D6 of S1-165: a fault of `Work::fault` in the image XObject's own data.
         let mut fault = false;
+        // Brief S1-263 P2-2: the data of an external file, whose decode over the image work left
+        // is [`Error::External`] ([`external_limit`]); the work left at the start tells the limit,
+        // as for the codec input ([`codec_input_error`]).
+        let external = self.inline.is_none() && self.external.is_some();
+        let left = work.left();
         let failure = match &self.codec {
             CodecState::None => {
                 // Data without a filter is not charged by `ifpdf-cos` (no decompression): it is
@@ -1199,22 +1229,47 @@ impl Opened<'_> {
                     charge(
                         work,
                         usize::try_from(need).map_or(len, |need| len.min(need)),
-                    )?;
+                    )
+                    .map_err(|error| external_limit(error, external))?;
                 }
                 let result = match (here, self.src) {
                     (Some(data), _) => {
                         let filters: Vec<Filter> = self.links.iter().map(|l| l.filter).collect();
                         let params: Vec<Params> = self.links.iter().map(|l| l.params).collect();
-                        filter::decode_predicted_repair(
+                        // Brief S1-263 P2-2: external data are decoded whole before a row is
+                        // painted, so an image left out for a decode over the image work paints
+                        // nothing; the bytes past W·H are counted, not kept, as `Cut` does.
+                        let need = usize::try_from(
+                            self.layout.row_bytes as u64 * u64::from(self.layout.height),
+                        )
+                        .unwrap_or(usize::MAX);
+                        let mut held = Vec::new();
+                        let mut over = 0u64;
+                        let result = filter::decode_predicted_repair(
                             data,
                             &filters,
                             &params,
                             self.predictor,
                             budget,
                             work,
-                            |b| cut.feed(b),
+                            |b| {
+                                if !external {
+                                    return cut.feed(b);
+                                }
+                                let (kept, past) =
+                                    b.split_at(need.saturating_sub(held.len()).min(b.len()));
+                                held.extend_from_slice(kept);
+                                over += past.len() as u64;
+                            },
                             adler32(self.doc),
-                        )
+                        );
+                        if external
+                            && !matches!(&result, Err(error) if error.kind == ErrorKind::Limit)
+                        {
+                            cut.feed(&held);
+                            cut.extra += over;
+                        }
+                        result
                     }
                     (None, Src::Value(value)) => {
                         let stream = value
@@ -1313,7 +1368,8 @@ impl Opened<'_> {
                             &self.limits,
                             work.left(),
                             &mut notes,
-                        )?;
+                        )
+                        .map_err(|error| external_limit(error, self.external.is_some()))?;
                         charge(work, bytes.len())?;
                         bytes
                     }
@@ -1389,15 +1445,20 @@ impl Opened<'_> {
         if let Some(error) = failure {
             match error.kind {
                 ErrorKind::Limit => {
-                    let what = if work.left() == 0 {
+                    let what = if work.left() == 0
+                        || (external && (left as u64) < self.limits.image_bytes)
+                    {
                         "image_work"
                     } else {
                         "image_bytes"
                     };
-                    return Err(limit_error(
-                        what,
-                        self.limits.image_bytes.saturating_add(1),
-                        self.limits.image_bytes,
+                    return Err(external_limit(
+                        limit_error(
+                            what,
+                            self.limits.image_bytes.saturating_add(1),
+                            self.limits.image_bytes,
+                        ),
+                        external,
                     ));
                 }
                 ErrorKind::Unsupported => {

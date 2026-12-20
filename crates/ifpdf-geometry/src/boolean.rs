@@ -60,8 +60,16 @@ pub(crate) fn intersect(contours: &[Vec<[f64; 2]>], fill: FillRule, area: &Area)
 
 /// The union of normalised areas.
 pub(crate) fn union(areas: &[Area]) -> Area {
+    united(areas.iter())
+}
+
+/// The union of normalised areas, by reference (brief S1-265, security review, finding c).
+pub(crate) fn union_of(areas: &[&Area]) -> Area {
+    united(areas.iter().copied())
+}
+
+fn united<'a>(areas: impl Iterator<Item = &'a Area>) -> Area {
     let contours: Vec<&[[f64; 2]]> = areas
-        .iter()
         .flatten()
         .flatten()
         .filter(|c| c.len() >= 3)
@@ -72,4 +80,38 @@ pub(crate) fn union(areas: &[Area]) -> Area {
     }
     // Normalised shapes wind +1 inside and 0 outside: under non-zero their sum is the union.
     FloatOverlay::with_subj(&contours).overlay(OverlayRule::Subject, Rule::NonZero)
+}
+
+/// The part of a normalised area outside the union of normalised areas (brief S1-265, D5).
+pub(crate) fn difference(area: &Area, minus: &[&Area]) -> Area {
+    let subject = closed_rings(area.iter().flatten());
+    let clip = closed_rings(minus.iter().flat_map(|a| a.iter().flatten()));
+    if subject.is_empty() || !valid(subject.iter().flat_map(|c| c.iter())) {
+        return Area::new();
+    }
+    if clip.is_empty() || !valid(clip.iter().flat_map(|c| c.iter())) {
+        return area.clone();
+    }
+    // Normalised shapes wind +1 inside and 0 outside: under non-zero the clip is their union.
+    FloatOverlay::with_subj_and_clip(&subject, &clip)
+        .overlay(OverlayRule::Difference, Rule::NonZero)
+}
+
+fn closed_rings<'a>(rings: impl Iterator<Item = &'a Vec<[f64; 2]>>) -> Vec<&'a [[f64; 2]]> {
+    rings.filter(|c| c.len() >= 3).map(Vec::as_slice).collect()
+}
+
+/// The area of a normalised area: the shoelace sum over its rings, holes (clockwise) negative.
+pub(crate) fn area(area: &Area) -> f64 {
+    area.iter()
+        .flatten()
+        .map(|ring| {
+            let mut sum = 0.0;
+            for (at, p) in ring.iter().enumerate() {
+                let q = ring.get(at + 1).or(ring.first()).copied().unwrap_or(*p);
+                sum += p[0] * q[1] - q[0] * p[1];
+            }
+            sum / 2.0
+        })
+        .sum()
 }

@@ -188,6 +188,22 @@ same synthetic files, recorded in the repository:
   pixels) and in a cell whose resources name a blend mode other than `/Normal`, not on `tiffsep`;
   here a mask in a cell is drawn the same way at every cell size, on every device and beside
   every blend mode (measure `s241_borders`: the edge is hard instead of soft).
+- A stroke, of a path or of text, in a Pattern space with no pattern set paints nothing,
+  silently, as ISO 32000-2 Table 73 asks and Ghostscript draws; a fill and stroke still
+  fills.
+- An annotation whose `/Subtype` is absent, undefined or not a name (ISO 32000-2 Table 166)
+  is not drawn and the rest of the page is, in the default reading too, as Ghostscript
+  skips it. Ghostscript reports an error on the shapes measured; the note is `pdf.content`
+  where the annotation has an appearance stream to leave out, and the drawn `pdf.gs_repair`
+  where there is nothing to draw (measure `table_p2_1`).
+- An image whose external file (`/F`) is longer than what the page's image work has left,
+  or whose `/FFilter` unpacks past it, is not drawn and the page is, with
+  `pdf.external_file`, as Ghostscript, which reads no external file, draws the page without
+  it (measure `ex_img_miss`).
+- A spot ink whose CMYK equivalent cannot be computed, as for a tint transform that fails,
+  is left out of the composite only, its plate painted, with a `pdf.content` note;
+  Ghostscript writes the equivalent `0 0 0 0` without a message, and the `tiffsep` plates
+  and composite and the `psdcmyk16` channels are the same (measure `p2r`).
 - Colour spaces, image keys and annotation appearances that ISO 32000-2 forbids, where
   Ghostscript draws an allowed twin, are drawn as that twin with a note naming the clause
   (the table of `crates/ifpdf-render/tests/standard/`):
@@ -211,7 +227,20 @@ same synthetic files, recorded in the repository:
   - a `/DefaultGray`, `/DefaultRGB` or `/DefaultCMYK` that is not a default space: the page as
     without it (8.6.5.6); a CIE-based space written in an inline image: as that space named in
     the resources (8.9.7); an image mask with `/ColorSpace`: a mask of one bit, else an
-    ordinary image (Table 87).
+    ordinary image (Table 87);
+  - a pattern at `scn` that cannot be used: a shading pattern over a Separation or DeviceN
+    with an Indexed, Pattern or DeviceN alternate (8.6.6.4, 8.6.6.5), a tiling pattern that is
+    not a stream (8.7.3.1), a `/PaintType` or `/PatternType` other than 1 or 2 (Table 74,
+    8.7.2), a shading pattern without `/Shading` (Table 75): `scn` skipped, the colour before
+    it staying, with `pdf.content`, never a stop;
+  - an image `/SMask` that is a name: the image drawn without a soft mask (Table 87); a
+    soft-mask image without `/BitsPerComponent`: the mask read at 1 bit (Table 143); a
+    soft-mask image without `/Width` or `/Height`, with a `/BitsPerComponent` outside 1, 2, 4,
+    8 and 16, or with a `/Filter` that is neither a name nor an array of names (Tables 87, 5):
+    the image not drawn; each with `pdf.content`;
+  - a `Link` with `/AP` whose `/C` is an array of 2 or of 5 and more numbers (Table 166):
+    nothing of it drawn, with `pdf.gs_repair`, refusing the page under `-dPDFSTOPONERROR` as
+    Ghostscript stops.
 
 A case in these tests where the engine follows the standard instead is marked as such.
 
@@ -244,7 +273,15 @@ what the engine did; what Ghostscript does is listed on this page.
   the run goes on with the default transfer and the page gets one `pdf.by_standard`
   warning. Ghostscript applies the function to fills and images on every device
   measured (`pnggray`, `png16m`, `tiff32nc`, `tiffsep`, `pngmono`, `tiffsep1`). The
-  ExtGState of a shading pattern still refuses a transfer function.
+  ExtGState of a shading pattern is read the same way: its `/TR` or `/TR2` is not applied,
+  with the same note once per page (measure `pe_tr`: on `png16m` Ghostscript applies it, up
+  to 63 of 255 levels, and on `tiffsep` it does not).
+- The ExtGState of a shading pattern (ISO 32000-2, Table 75, 11.6.7) may hold any key; only
+  the parameters that affect `sh` are used. `/RI` and `/UseBlackPtComp` change the
+  conversion of the shading's colour as they do on a page, `/UseBlackPtComp /OFF` with the
+  note of the `/UseBlackPtComp` entry below. The line, text, device and overprint keys and
+  unknown keys are not used, with no message, as Ghostscript does not use them (measures
+  `pe_lws`, `pe_bg`, `pe_ht`, `pb_op_sep`); the page's own overprint at the fill governs.
 - A function-based (type 1) shading: each pixel takes the value of the function at its
   centre (ISO 32000-2, 8.7.4.5.2), whatever the smoothness `/SM`. Ghostscript divides the
   domain and interpolates; at `/SM 0.2` its colour differs from its own `/SM 0` render by
@@ -855,6 +892,45 @@ what the engine did; what Ghostscript does is listed on this page.
   dictionary that violates Table 194 (not a dictionary, no `/Type /FixedPrint`, a `/Matrix`
   that is not six numbers, an `/H` or `/V` that is not a number) is ignored, as Ghostscript
   ignores it, with a `pdf.content` note; flattening and the page as a form still refuse it.
+- An annotation with the NoRotate flag on a page whose `/Rotate` is not 0 (ISO 32000-2,
+  12.5.3, Table 167) keeps its orientation: the appearance is turned back about the
+  upper-left corner of its `/Rect`, with one `pdf.by_standard` note per page.
+  Ghostscript draws it as if the flag were not set (measure `pb_norot`). An annotation
+  placed by `/FixedPrint` keeps its own placement. The text listing and the geometry walk
+  include it. Flattening still refuses it (`annots.unsupported`). Before, the page was
+  refused as not ready.
+- A form XObject whose `/Group` has an `/S` other than `/Transparency` (ISO 32000-2,
+  Table 94) is drawn as a form without `/Group`: no group, and the graphics state of the
+  page goes in unchanged. One `pdf.by_standard` note names the form, once per form and page,
+  and none is written for such a `/Group` on an annotation appearance. Ghostscript composites
+  such a form as a group, so where its objects overlap under `/ca` below 1 the output differs
+  (up to 64 of 255 levels, measure `form.group.foo_ca`).
+- A Type 3 glyph with `d1` (ISO 32000-2, 9.6.4, 8.6.8) is the union of its shapes, painted once
+  with the colour and transparency of the show:
+  - A path stroke and text inside it join that shape, also where the show fills with a shading
+    pattern; the text takes neither its fill nor its stroke colour, so a text stroke there takes
+    the show's fill colour. Ghostscript draws the same (measures `p4`, `p4d`, `p4e`:
+    `t3_d1_st_sh`, `t3_d1_tx0_sh`, `t3_d1_tx1_sh`, `pb_tr1m`). A text stroke (`1 Tr`,
+    `5 Tr`) adds its outline to the shape, with no note; with a thin line (`0.2 w`) Ghostscript
+    differs from its own `d0` draw of the glyph by a few pixels (12 on `tiffsep`, 6 on `png16m`,
+    measure `p4c`), and the engine draws that stroke as the `d0` glyph does.
+  - `sh` is ignored (8.6.8), with a `pdf.content` note and an omitted-object record of the
+    reason `place`. Ghostscript draws nothing of the glyph either and warns (measure
+    `t3_d1_shg_*`).
+  - `/SMask`, `/ca`, `/CA`, `/BM`, `/AIS` and `/TK` set by `gs` inside it are ignored, with no
+    note (9.6.4); Ghostscript draws the glyph without the mask as well (measure `t3_d1_sm`). A
+    form whose `/Group` is a transparency group is drawn there as a form without `/Group`, with
+    one `pdf.by_standard` note per form and page; Ghostscript draws nothing of such a glyph
+    (measures `t3_d1_grp`, `t3_d1_grp_ca`: on the measured page up to 1800 pixels on `tiffsep`
+    and 900 on `png16m`, 255 levels at most). A glyph with `d0` keeps its soft mask, `/ca`, blend mode and groups.
+- A fill and stroke by one operator (`B`, `B*`, `b`, `b*`, text `2 Tr`, `6 Tr`) under
+  `/BM /CompatibleOverprint` (ISO 32000-2, 11.6.3 allows only the names of Tables 134 and 135):
+  drawn as the fill, then the stroke (11.7.4.4), each as a lone `f` and `S` under that mode is
+  drawn, with one `pdf.content` note and no omitted-object record. Ghostscript draws such an
+  object by the backdrop and the two agree over yellow and magenta (measures `p4_co`, `p4d`:
+  `co_y`, `co_*`), but on a blank page Ghostscript draws the object and the engine nothing
+  (`co_blank`: 288 samples on `tiffsep`, 144 pixels on `png16m`), and over cyan with `op`, `OP`
+  and `OPM 1` Ghostscript draws the fill and not the stroke.
 - Colour spaces and image keys by ISO 32000-2 where Ghostscript differs:
   - `/Interpolate` is a hint (8.9.5.3): with a stream `/Mask` or an Indexed non-default
     `/Decode` the image is drawn without interpolation, where Ghostscript interpolates.

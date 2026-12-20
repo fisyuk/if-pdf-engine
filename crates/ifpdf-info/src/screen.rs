@@ -4,7 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use ifpdf_content::{Clip, Color, ColorSpace, Font, FontKind, Paint, PaintKind, Segment};
+use ifpdf_content::{
+    Clip, Color, ColorSpace, Font, FontKind, PROCESS_NAMES, Paint, PaintKind, Segment,
+};
 use ifpdf_model::{ObjId, Object, Value};
 
 use crate::data::{
@@ -73,32 +75,40 @@ pub struct Screen {
     pending: Option<Pending>,
 }
 
-/// The four process inks, by name bytes.
-const CMYK: [&[u8]; 4] = [b"Black", b"Cyan", b"Magenta", b"Yellow"];
+/// The `unmarked` bits (D1 (d) of brief S1-264) of a paint's fill and stroke colours, in
+/// [`PROCESS_NAMES`] order: Cyan 0, Magenta 1, Yellow 2, Black 3.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct Opm {
+    pub fill: u8,
+    pub stroke: u8,
+}
 
 /// The spaces a counted paint paints (D5), shared by the screening and the layer inks (brief
 /// S1-259 P2, D5), with whether a colour is a tiling pattern, whose cells' paints give its inks.
 pub(crate) struct Painted<'p> {
-    /// Each space with the `Arc` that holds it, if any.
-    pub spaces: Vec<(&'p ColorSpace, Option<&'p Arc<ColorSpace>>)>,
+    /// Each space with the `Arc` that holds it, if any, and the process components it leaves
+    /// unmarked (brief S1-264, D1 (d)).
+    pub spaces: Vec<(&'p ColorSpace, Option<&'p Arc<ColorSpace>>, u8)>,
     pub tiling: bool,
 }
 
 /// The spaces of `paint` (D5): a path by its fill and stroke, a show by its `Tr` (a Type 3 font's
 /// glyphs paint for themselves), an image by its space or an image mask by the fill colour, a
 /// shading by its space; a shading pattern by its space, a tiling pattern by its cells. `None`: the
-/// paint counts nowhere.
-pub(crate) fn painted<'p>(paint: &'p Paint<'_>) -> Option<Painted<'p>> {
+/// paint counts nowhere. A fill colour and a stencil carry `opm.fill`, a stroke colour
+/// `opm.stroke`; an image, a shading and a shading pattern leave nothing unmarked (ISO 32000-2
+/// §8.6.7: overprint mode does not apply to images and shadings).
+pub(crate) fn painted<'p>(paint: &'p Paint<'_>, opm: Opm) -> Option<Painted<'p>> {
     let state = paint.state;
-    let mut colors: Vec<&Color<'_>> = Vec::new();
-    let mut spaces: Vec<(&ColorSpace, Option<&Arc<ColorSpace>>)> = Vec::new();
+    let mut colors: Vec<(&Color<'_>, u8)> = Vec::new();
+    let mut spaces: Vec<(&ColorSpace, Option<&Arc<ColorSpace>>, u8)> = Vec::new();
     match &paint.kind {
         PaintKind::Path { fill, stroke, .. } => {
             if fill.is_some() {
-                colors.push(&state.fill);
+                colors.push((&state.fill, opm.fill));
             }
             if *stroke {
-                colors.push(&state.stroke);
+                colors.push((&state.stroke, opm.stroke));
             }
         }
         PaintKind::Text { font, .. } => {
@@ -107,32 +117,32 @@ pub(crate) fn painted<'p>(paint: &'p Paint<'_>) -> Option<Painted<'p>> {
             }
             let render = state.text.render;
             if matches!(render, 0 | 2 | 4 | 6) {
-                colors.push(&state.fill);
+                colors.push((&state.fill, opm.fill));
             }
             if matches!(render, 1 | 2 | 5 | 6) {
-                colors.push(&state.stroke);
+                colors.push((&state.stroke, opm.stroke));
             }
         }
         PaintKind::Image(image) => {
             if image.masks.stencil {
-                colors.push(&state.fill);
+                colors.push((&state.fill, opm.fill));
             } else if let Some(space) = &image.space {
-                spaces.push((space, Some(space)));
+                spaces.push((space, Some(space), 0));
             }
         }
-        PaintKind::Shading { space, .. } => spaces.push((space, None)),
+        PaintKind::Shading { space, .. } => spaces.push((space, None, 0)),
     }
     if colors.is_empty() && spaces.is_empty() && !matches!(paint.kind, PaintKind::Image(_)) {
         return None;
     }
     let mut tiling = false;
-    for color in &colors {
+    for (color, unmarked) in colors {
         match &color.pattern {
             Some(pattern) => match &pattern.shading {
-                Some((space, _)) => spaces.push((space, Some(space))),
+                Some((space, _)) => spaces.push((space, Some(space), 0)),
                 None => tiling = true,
             },
-            None => spaces.push((&color.space, Some(&color.space))),
+            None => spaces.push((&color.space, Some(&color.space), unmarked)),
         }
     }
     Some(Painted { spaces, tiling })
@@ -165,19 +175,77 @@ pub(crate) fn leaf(space: &ColorSpace) -> Leaf {
     }
 }
 
-/// The ink names `space`, of leaf kind `leaf`, paints (D5), into `out`.
-pub(crate) fn names(space: &ColorSpace, leaf: Leaf, out: &mut BTreeSet<Vec<u8>>) {
+/// The process inks a paint in `space` marks (brief S1-264, D1 (b), (c)), as bits in
+/// [`PROCESS_NAMES`] order, without the components of `unmarked` (D1 (d)): none for a named space
+/// or a tiling pattern without a base, `Black` for a final base DeviceGray (ISO 32000-2
+/// §10.4.2.3), the four inks for any other space (§10.2).
+pub(crate) fn process(space: &ColorSpace, unmarked: u8) -> u8 {
+    bits(leaf(space), unmarked)
+}
+
+/// [`process`] by the leaf kind.
+fn bits(leaf: Leaf, unmarked: u8) -> u8 {
+    match leaf {
+        Leaf::Named | Leaf::Nothing => 0,
+        Leaf::Gray => 1 << 3,
+        Leaf::Process => 0b1111 & !unmarked,
+    }
+}
+
+/// The process components a colour leaves unmarked (brief S1-264, D1 (d)), as bits in
+/// [`PROCESS_NAMES`] order: under overprint on (`overprint`, the flag of the paint's side) and
+/// `/OPM 1` (`mode`), in a CMYK blending space (`cmyk_group`, D2), the components of a DeviceCMYK
+/// or CalCMYK colour, or of an ICCBased one with 4 components whose profile is the output
+/// intent's (`equal`, D1 (g)), that are not `> 0` (ISO 32000-2 §8.6.7). A pattern colour, an
+/// Indexed space and any other space leave none; a missing component is marked.
+pub(crate) fn unmarked(
+    color: &Color<'_>,
+    overprint: bool,
+    mode: u8,
+    cmyk_group: bool,
+    equal: bool,
+) -> u8 {
+    if color.pattern.is_some() || !overprint || mode != 1 || !cmyk_group {
+        return 0;
+    }
+    let eligible = match &*color.space {
+        ColorSpace::DeviceCMYK | ColorSpace::CalCMYK(_) => true,
+        ColorSpace::IccBased { .. } => equal && color.space.components() == 4,
+        _ => false,
+    };
+    if !eligible {
+        return 0;
+    }
+    let mut out = 0;
+    for plane in 0..PROCESS_NAMES.len() {
+        let marked = color
+            .components
+            .get(plane)
+            .is_none_or(|value| value.partial_cmp(&0.0) == Some(std::cmp::Ordering::Greater));
+        if !marked {
+            out |= 1 << plane;
+        }
+    }
+    out
+}
+
+/// The ink names `space`, of leaf kind `leaf`, paints (D5), into `out`; the process inks without
+/// the components of `unmarked` (brief S1-264, D1).
+pub(crate) fn names(space: &ColorSpace, leaf: Leaf, unmarked: u8, out: &mut BTreeSet<Vec<u8>>) {
     match leaf {
         Leaf::Named => {
             let mut names = BTreeSet::new();
             crate::sink::inks(space, &mut names);
             out.extend(names.into_iter().map(|(_, name)| name));
         }
-        Leaf::Gray => {
-            out.insert(b"Black".to_vec());
+        _ => {
+            let bits = bits(leaf, unmarked);
+            for (plane, name) in PROCESS_NAMES.iter().enumerate() {
+                if bits & (1 << plane) != 0 {
+                    out.insert(name.to_vec());
+                }
+            }
         }
-        Leaf::Nothing => {}
-        Leaf::Process => out.extend(CMYK.iter().map(|name| name.to_vec())),
     }
 }
 
@@ -274,9 +342,9 @@ impl Screen {
     }
 
     /// A counted painting event (visible, not in a soft mask, not hidden glyph content).
-    pub fn paint(&mut self, reader: &mut Reader<'_>, paint: &Paint<'_>) {
+    pub(crate) fn paint(&mut self, reader: &mut Reader<'_>, paint: &Paint<'_>, opm: Opm) {
         let state = paint.state;
-        let Some(Painted { spaces, tiling }) = painted(paint) else {
+        let Some(Painted { spaces, tiling }) = painted(paint, opm) else {
             return;
         };
         if self.cells == 0 {
@@ -284,8 +352,8 @@ impl Screen {
         }
         let index = self.halftone(reader, state.device.halftone.as_ref());
         if let Some(index) = index {
-            for (space, hold) in spaces.iter().copied() {
-                self.inks(index, space, hold);
+            for (space, hold, unmarked) in spaces.iter().copied() {
+                self.inks(index, space, hold, unmarked);
             }
         }
         if self.cells > 0 {
@@ -321,7 +389,13 @@ impl Screen {
     }
 
     /// The inks of a space under halftone `index` (D5).
-    fn inks(&mut self, index: usize, space: &ColorSpace, hold: Option<&Arc<ColorSpace>>) {
+    fn inks(
+        &mut self,
+        index: usize,
+        space: &ColorSpace,
+        hold: Option<&Arc<ColorSpace>>,
+        unmarked: u8,
+    ) {
         let leaf = leaf(space);
         let acc = self.accs.entry(index).or_default();
         if leaf == Leaf::Named
@@ -333,7 +407,7 @@ impl Screen {
             }
             self.seen.insert((index, address), hold.clone());
         }
-        names(space, leaf, &mut acc.inks);
+        names(space, leaf, unmarked, &mut acc.inks);
     }
 
     /// The entry of the halftone in effect; `None` past [`HALFTONES`].

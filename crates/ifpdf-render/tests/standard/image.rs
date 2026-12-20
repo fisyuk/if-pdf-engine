@@ -527,6 +527,57 @@ fn smasks() -> Vec<Page> {
     out
 }
 
+/// S1-263 P1-3: an image whose `/SMask` dictionary is no soft-mask image (Tables 87, 143, 5);
+/// P1-4: the plain DeviceGray image of [`depths`] with an `/SMask` that is a name (Table 87).
+/// `no_bpc` (read at 1 bit, as gs: its twin `img.twin.smask1`) has samples that tell 1 bit from 8.
+/// S1-263 P2-5: `no_height`, `width0`, `bpc_name`, one per return of `soft_mask` without a row.
+fn smask_dicts() -> Vec<Page> {
+    let gray = |keys: &str| image(&format!("/ColorSpace /DeviceGray {keys}"), &[255; 4]);
+    let bad: [(&str, Vec<u8>); 8] = [
+        ("no_width", gray("/Height 2 /BitsPerComponent 8")),
+        (
+            "no_bpc",
+            image("/ColorSpace /DeviceGray /Width 2 /Height 2", &NO_BPC),
+        ),
+        ("bpc3", gray("/Width 2 /Height 2 /BitsPerComponent 3")),
+        ("filter_num", smask(2, 8, "/Filter 5")),
+        ("filter_arr", smask(2, 8, "/Filter [/FlateDecode 5]")),
+        ("no_height", gray("/Width 2 /BitsPerComponent 8")),
+        ("width0", gray("/Width 0 /Height 2 /BitsPerComponent 8")),
+        (
+            "bpc_name",
+            gray("/Width 2 /Height 2 /BitsPerComponent /Foo"),
+        ),
+    ];
+    let mut out = Vec::new();
+    for (id, sm) in bad {
+        let mut o = Objs::default();
+        let s = o.add(sm);
+        out.push(img(
+            &format!("img.smask_bad.{id}"),
+            &format!("{RGB8} /SMask {s}"),
+            &RGB.repeat(4),
+            o,
+            "",
+            "",
+        ));
+    }
+    let mut o = Objs::default();
+    let sp = space(M::Gray, &mut o);
+    out.push(img(
+        "img.smask_name.unknown",
+        &format!(
+            "/Width 2 /Height 2 /BitsPerComponent 8 /ColorSpace {} /SMask /Foo",
+            sp.cs
+        ),
+        &uniform(&sp, 8),
+        o,
+        "",
+        "",
+    ));
+    out
+}
+
 /// The width and height of a JP2 file (its `ihdr` box: height, then width).
 fn jp2_size(bytes: &[u8]) -> (u32, u32) {
     let at = bytes
@@ -985,10 +1036,27 @@ fn places() -> Vec<Page> {
     out
 }
 
+/// The mask samples of `img.smask_bad.no_bpc`: columns at 8 bits, rows at 1 bit.
+const NO_BPC: [u8; 4] = [0x00, 0xFF, 0x00, 0xFF];
+
 /// The natural twins of forbidden image cells (diff review of P3a, item 5): the image without its
-/// broken key, the JBIG2 data as a one-bit mask and gray image, the RunLength samples unpacked.
+/// broken key, the JBIG2 data as a one-bit mask and gray image, the RunLength samples unpacked;
+/// the mask without `/BitsPerComponent` read at 1 bit (S1-263 P1-3).
 fn twins() -> Vec<Page> {
+    let mut o = Objs::default();
+    let s = o.add(image(
+        "/ColorSpace /DeviceGray /Width 2 /Height 2 /BitsPerComponent 1",
+        &NO_BPC,
+    ));
     vec![
+        img(
+            "img.twin.smask1",
+            &format!("{RGB8} /SMask {s}"),
+            &RGB.repeat(4),
+            o,
+            "",
+            "",
+        ),
         img("img.twin.rgb4", RGB8, &RGB4, Objs::default(), "", ""),
         img(
             "img.twin.jbig2_mask",
@@ -1023,6 +1091,7 @@ pub fn pages() -> Vec<Page> {
     out.extend(image_masks());
     out.extend(masks());
     out.extend(smasks());
+    out.extend(smask_dicts());
     out.extend(jpx());
     out.extend(intents());
     out.extend(inline());

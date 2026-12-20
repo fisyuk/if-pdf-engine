@@ -103,14 +103,23 @@ pub enum Error {
         was: Box<Error>,
         own_only: bool,
     },
+    /// The external file of an image stream (`/F`, ISO 32000-2, 7.3.8.2; D8 of S1-159) that gives
+    /// no data (missing, not permitted, or longer than what the page's image work has left), or
+    /// whose `/FFilter` chain unpacks past the work left (brief S1-263 P2-2): gs reads no external
+    /// file, so it draws the page without the image.
+    /// `text` is the note ("external stream file <reason>"); `was` is the error before the
+    /// decision ([`Error::NotReady`] of the file, [`Error::Limit`] of the decode), which a caller
+    /// that does not skip the image takes ([`Error::undrawn`]). Raised by every open, the masks'
+    /// included: the render skips only the own data of an image XObject.
+    External { text: String, was: Box<Error> },
 }
 
 impl Error {
-    /// The error before the S1-96 decision: `was` for [`Error::Drawn`], the error itself
-    /// otherwise.
+    /// The error before the S1-96 decision: `was` for [`Error::Drawn`] and [`Error::External`]
+    /// (brief S1-263 P2-2), the error itself otherwise.
     pub fn undrawn(self) -> Error {
         match self {
-            Error::Drawn { was, .. } => *was,
+            Error::Drawn { was, .. } | Error::External { was, .. } => *was,
             other => other,
         }
     }
@@ -123,9 +132,10 @@ impl std::fmt::Display for Error {
                 write!(f, "limit {what}: need {need}, allowed {limit}")
             }
             Error::Pdf(error) => write!(f, "{error}"),
-            Error::Repair(text) | Error::NotReady(text) | Error::Drawn { text, .. } => {
-                f.write_str(text)
-            }
+            Error::Repair(text)
+            | Error::NotReady(text)
+            | Error::Drawn { text, .. }
+            | Error::External { text, .. } => f.write_str(text),
         }
     }
 }

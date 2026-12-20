@@ -189,6 +189,44 @@ impl FloorSteps {
             self.q += 1;
         }
     }
+
+    /// The quotient `k` steps past the current one, by division: the same as `k` calls of
+    /// [`Self::advance`] (the remainder carries ⌊(r + k·dr)/den⌋ times).
+    pub(crate) fn at(&self, k: i128) -> i128 {
+        self.q + k * self.dq + floor_div(self.r + k * self.dr, self.den)
+    }
+
+    /// The steps `k` past the current one as a new start, by division: the same as `k` calls of
+    /// [`Self::advance`].
+    fn skip(&self, k: u32) -> FloorSteps {
+        let k = i128::from(k);
+        let num = self.r + k * self.dr;
+        let carry = floor_div(num, self.den);
+        FloorSteps {
+            q: self.q + k * self.dq + carry,
+            r: num - carry * self.den,
+            ..*self
+        }
+    }
+
+    /// The same steps from another numerator, by one division (S1-266 step 2).
+    fn restart(&self, num: i128) -> FloorSteps {
+        let q = floor_div(num, self.den);
+        FloorSteps {
+            q,
+            r: num - q * self.den,
+            ..*self
+        }
+    }
+
+    /// The numerator and the step of the current quotient, ⌊(n + k·step)/den⌋ at k steps on:
+    /// `None` past `i128`.
+    fn line(&self) -> Option<(i128, i128)> {
+        Some((
+            self.q.checked_mul(self.den)?.checked_add(self.r)?,
+            self.dq.checked_mul(self.den)?.checked_add(self.dr)?,
+        ))
+    }
 }
 
 /// The corners P(0, j), P(1, j), … of one row `j` — the same as [`Placement::corner`], without a
@@ -213,6 +251,94 @@ impl RowCorners {
         self.x.advance();
         self.y.advance();
     }
+
+    /// The corner `k` steps past the current one, by division: the same as `k` calls of
+    /// [`Self::advance`] and [`Self::corner`].
+    pub(crate) fn at(&self, k: u32) -> (i64, i64) {
+        let k = i128::from(k);
+        (
+            clamp64(self.base.0 + self.x.at(k)),
+            clamp64(self.base.1 + self.y.at(k)),
+        )
+    }
+
+    /// The corners `k` steps past the current one as a new start, by division: the same as `k`
+    /// calls of [`Self::advance`].
+    pub(crate) fn skip(&self, k: u32) -> RowCorners {
+        RowCorners {
+            base: self.base,
+            x: self.x.skip(k),
+            y: self.y.skip(k),
+        }
+    }
+
+    /// The y (`y`) or the x of the corner `k` steps on, the other coordinate not computed (S1-266
+    /// step 2).
+    fn along_at(&self, k: u32, y: bool) -> i64 {
+        let k = i128::from(k);
+        if y {
+            clamp64(self.base.1 + self.y.at(k))
+        } else {
+            clamp64(self.base.0 + self.x.at(k))
+        }
+    }
+
+    /// The x of the corners as a line, as [`Self::y_line`] (S1-266 A1).
+    fn x_line(&self) -> Option<FloorLine> {
+        let (n, step) = self.x.line()?;
+        Some(FloorLine {
+            base: self.base.0,
+            n,
+            step,
+            den: self.x.den,
+        })
+    }
+
+    /// The y of the corners as a line for the inverse ([`first_above`], [`first_at_most`]):
+    /// y(k) = base + ⌊(n + k·step)/den⌋; `None` past `i128`.
+    fn y_line(&self) -> Option<FloorLine> {
+        let (n, step) = self.y.line()?;
+        Some(FloorLine {
+            base: self.base.1,
+            n,
+            step,
+            den: self.y.den,
+        })
+    }
+}
+
+/// v(k) = base + ⌊(n + k·step)/den⌋, den > 0: the y of a row's corners (S1-266 A1).
+#[derive(Clone, Copy, Debug)]
+struct FloorLine {
+    base: i128,
+    n: i128,
+    step: i128,
+    den: i128,
+}
+
+/// "Never" of [`first_above`] and [`first_at_most`]: past every sample.
+const NEVER: i128 = i128::MAX;
+
+/// The least k ≥ 0 with v(k) > t, for a step ≥ 0 (v does not decrease): v(k) > t ⟺
+/// n + k·step ≥ (t − base + 1)·den. [`NEVER`] when no k; `None` past `i128`.
+fn first_above(v: &FloorLine, t: i128) -> Option<i128> {
+    let goal = t
+        .checked_sub(v.base)?
+        .checked_add(1)?
+        .checked_mul(v.den)?
+        .checked_sub(v.n)?;
+    if v.step == 0 {
+        return Some(if goal <= 0 { 0 } else { NEVER });
+    }
+    Some(ceil_div(goal, v.step).max(0))
+}
+
+/// The least k ≥ 0 with v(k) ≤ t, for a step < 0 (v does not increase): v(k) ≤ t ⟺
+/// n + k·step < (t − base + 1)·den ⟺ k > (n − (t − base + 1)·den)/(−step). `None` past `i128`.
+fn first_at_most(v: &FloorLine, t: i128) -> Option<i128> {
+    let over =
+        v.n.checked_sub(t.checked_sub(v.base)?.checked_add(1)?.checked_mul(v.den)?)?;
+    Some((floor_div(over, v.step.checked_neg()?) + 1).max(0))
 }
 
 /// The cells (pixels) with centre 256x + 128 in the interval from `lo` to `hi` (`fixed`) by the
@@ -1015,26 +1141,692 @@ impl Placement {
                     }
                 }
             }
+            // The same paints and result by either walk (S1-266 A): the lattice walk where it
+            // pays (A6).
             Orientation::Skew => {
-                check("work", u64::from(self.width), left)?;
-                // the corners of rows j and j + 1 by increment over i (R10 of S1-37), not by
-                // division
-                let (mut top, mut bottom) = (self.row_corners(j), self.row_corners(j + 1));
-                let (mut a, mut d) = (top.corner(), bottom.corner());
-                for i in 0..self.width {
-                    charge(&mut work, 1)?;
-                    top.advance();
-                    bottom.advance();
-                    let (b, c) = (top.corner(), bottom.corner());
-                    let quad = [a, b, c, d];
-                    let rows = parallelogram(&quad, visible, |y, x0, x1| paint(y, x0, x1, i));
-                    charge(&mut work, rows)?;
-                    (a, d) = (b, c);
-                }
+                return match self.skew_band(j, visible) {
+                    Some(band) if band.pays(self, LATTICE_K) => {
+                        self.lattice_walk(&band, visible, left, paint).0
+                    }
+                    _ => self.skew_walk(j, visible, left, paint),
+                };
             }
         }
         Ok(work)
     }
+
+    /// The skew row `j` sample by sample: every sample's parallelogram, its rows tested — the
+    /// paints, the work and the error of [`Self::row_spans`] (the walk before S1-266; the fallback
+    /// and the oracle of [`Self::skew_lattice`]).
+    pub(crate) fn skew_walk(
+        &self,
+        j: u32,
+        visible: &PixelRect,
+        left: u64,
+        mut paint: impl FnMut(i32, i32, i32, u32),
+    ) -> Result<u64, Error> {
+        if self.empty() || j >= self.height || visible.is_empty() {
+            return Ok(0);
+        }
+        let charge = |work: &mut u64, n: u64| -> Result<(), Error> {
+            *work = work.saturating_add(n);
+            check("work", *work, left)
+        };
+        let mut work = 0u64;
+        check("work", u64::from(self.width), left)?;
+        // the corners of rows j and j + 1 by increment over i (R10 of S1-37), not by
+        // division
+        let (mut top, mut bottom) = (self.row_corners(j), self.row_corners(j + 1));
+        let (mut a, mut d) = (top.corner(), bottom.corner());
+        for i in 0..self.width {
+            charge(&mut work, 1)?;
+            top.advance();
+            bottom.advance();
+            let (b, c) = (top.corner(), bottom.corner());
+            let quad = [a, b, c, d];
+            let rows = parallelogram(&quad, visible, |y, x0, x1| paint(y, x0, x1, i));
+            charge(&mut work, rows)?;
+            (a, d) = (b, c);
+        }
+        Ok(work)
+    }
+
+    /// The skew row `j` by the pixel lattice (S1-266 A): the same paints and result as
+    /// [`Self::skew_walk`], whatever the choice of A6 (T1 calls it directly). The trace says which
+    /// way it went. `row_spans` takes the same band and walk after the choice.
+    #[cfg(test)]
+    pub(crate) fn skew_lattice(
+        &self,
+        j: u32,
+        visible: &PixelRect,
+        left: u64,
+        paint: impl FnMut(i32, i32, i32, u32),
+    ) -> (Result<u64, Error>, SkewTrace) {
+        if self.empty() || j >= self.height || visible.is_empty() {
+            return (Ok(0), SkewTrace::new(SkewRoute::Outside));
+        }
+        match self.skew_band(j, visible) {
+            Some(band) => self.lattice_walk(&band, visible, left, paint),
+            None => (
+                self.skew_walk(j, visible, left, paint),
+                SkewTrace::new(SkewRoute::Clamp),
+            ),
+        }
+    }
+
+    /// The band of skew row `j` (S1-266 A1, A3): the corners of rows j and j + 1, their lines and
+    /// the box of the end corners. `None` when an end corner is at the `i64` clamp (then no corner
+    /// is between them, each coordinate being monotone in i) or a line is past `i128`.
+    fn skew_band(&self, j: u32, visible: &PixelRect) -> Option<Band> {
+        let (top, bottom) = (self.row_corners(j), self.row_corners(j + 1));
+        // With the row DDA both rows step alike: B(i) = T(i) + the difference of their bases.
+        let offset = if self.rules.row_dda {
+            Some((
+                i64::try_from(bottom.base.0 - top.base.0).ok()?,
+                i64::try_from(bottom.base.1 - top.base.1).ok()?,
+            ))
+        } else {
+            None
+        };
+        let tw = top.at(self.width);
+        let bw = match offset {
+            Some((dx, dy)) => (tw.0.checked_add(dx)?, tw.1.checked_add(dy)?),
+            None => bottom.at(self.width),
+        };
+        let ends = [top.corner(), tw, bottom.corner(), bw];
+        let clamped = |v: i64| v == i64::MIN || v == i64::MAX;
+        if ends.iter().any(|p| clamped(p.0) || clamped(p.1)) {
+            return None;
+        }
+        let cells = |pick: fn(&(i64, i64)) -> i64| {
+            let lo = ends.iter().map(pick).min().unwrap_or(0);
+            let hi = ends.iter().map(pick).max().unwrap_or(0);
+            interval_cells(lo, hi, Edge::Low)
+        };
+        let (columns, rows) = (cells(|p| p.0), cells(|p| p.1));
+        Some(Band {
+            j,
+            tx: top.x_line()?,
+            ty: top.y_line()?,
+            bx: bottom.x_line()?,
+            by: bottom.y_line()?,
+            top,
+            bottom,
+            ends,
+            offset,
+            columns,
+            rows,
+            cut_columns: clip_range(columns, visible.x0, visible.x1),
+            cut_rows: clip_range(rows, visible.y0, visible.y1),
+        })
+    }
+
+    /// The lattice walk of one band (S1-266 A2–A5): the work first, then the claims of the pixels
+    /// of `visible`, painted in ascending order of the samples.
+    fn lattice_walk(
+        &self,
+        band: &Band,
+        visible: &PixelRect,
+        left: u64,
+        mut paint: impl FnMut(i32, i32, i32, u32),
+    ) -> (Result<u64, Error>, SkewTrace) {
+        let mut trace = SkewTrace::new(SkewRoute::Outside);
+        if let Err(e) = check("work", u64::from(self.width), left) {
+            trace.route = SkewRoute::OverLeft;
+            return (Err(e), trace);
+        }
+        // A2: the work is the sample walk's; rows outside `visible` add nothing.
+        let mut work = u64::from(self.width);
+        if band.cut_rows.0 < band.cut_rows.1 {
+            let Some(rows) = self.band_rows(band, visible, &mut trace.wide, &mut trace.telescope)
+            else {
+                trace.route = SkewRoute::Clamp;
+                return (self.skew_walk(band.j, visible, left, paint), trace);
+            };
+            work = work.saturating_add(rows);
+        }
+        // Over `left`, the sample walk errs at its own place.
+        if work > left {
+            trace.route = SkewRoute::OverLeft;
+            return (self.skew_walk(band.j, visible, left, paint), trace);
+        }
+        // A3: a box missing `visible` paints nothing.
+        if band.cut_columns.0 >= band.cut_columns.1 || band.cut_rows.0 >= band.cut_rows.1 {
+            return (Ok(work), trace);
+        }
+        trace.route = if band.rows_minor() {
+            SkewRoute::Rows
+        } else {
+            SkewRoute::Columns
+        };
+        // A4: the claims (sample, x, y), the first 64 on the stack (step 2), the rest in a `Vec`.
+        let mut head = [(0u32, 0i64, 0i64); 64];
+        let (mut held, mut more) = (0usize, Vec::new());
+        let found = band.claims(self.width, |i, x, y| {
+            if let Some(slot) = head.get_mut(held) {
+                *slot = (i, x, y);
+                held += 1;
+            } else {
+                if more.is_empty() {
+                    more.reserve(8 * head.len());
+                }
+                more.push((i, x, y));
+            }
+        });
+        if found.is_none() {
+            trace.route = SkewRoute::Clamp;
+            return (self.skew_walk(band.j, visible, left, paint), trace);
+        }
+        let claims: &mut [(u32, i64, i64)] = if more.is_empty() {
+            head.get_mut(..held).unwrap_or_default()
+        } else {
+            more.extend_from_slice(&head);
+            &mut more
+        };
+        // A5: in ascending order of the samples, each once.
+        claims.sort_unstable_by_key(|c| c.0);
+        trace.single = self.single_cell();
+        if trace.single {
+            // A sample holds one centre at most: its own paint, the one of its parallelogram.
+            for &(i, x, y) in claims.iter() {
+                paint(y as i32, x as i32, x as i32 + 1, i);
+            }
+        } else {
+            let (top, bottom) = (&band.top, &band.bottom);
+            let mut last = None;
+            for &(i, _, _) in claims.iter() {
+                if last == Some(i) {
+                    continue;
+                }
+                last = Some(i);
+                let quad = [top.at(i), top.at(i + 1), bottom.at(i + 1), bottom.at(i)];
+                parallelogram(&quad, visible, |y, x0, x1| paint(y, x0, x1, i));
+            }
+        }
+        (Ok(work), trace)
+    }
+
+    /// The rows the parallelograms of a band examine in `visible`, summed over its samples (S1-266
+    /// A2): rows_i = g(ymax_i) − g(ymin_i), g(v) = ⌈(v − 128)/256⌉ clamped to the rows of
+    /// `visible`. B − T has the sign of `column.1`, so L, the lower of the two corner lines, and U,
+    /// the upper, are the same at every i; both move as `row.1`: for a step ≥ 0 ymin_i = L(i) and
+    /// ymax_i = U(i + 1), else L(i + 1) and U(i). `None` past `i128`. `telescope` is marked for
+    /// T1 with the row DDA and a whole-pixel y step ([`SkewTrace::telescope`]).
+    fn band_rows(
+        &self,
+        band: &Band,
+        visible: &PixelRect,
+        wide: &mut bool,
+        telescope: &mut Option<bool>,
+    ) -> Option<u64> {
+        let (lower, upper) = if self.column.1 >= 0 {
+            (&band.ty, &band.by)
+        } else {
+            (&band.by, &band.ty)
+        };
+        let (at_lower, at_upper) = if band.ty.step >= 0 { (0, 1) } else { (1, 0) };
+        let bounds = (i128::from(visible.y0), i128::from(visible.y1));
+        let width = i128::from(self.width);
+        // Step 2: with the row DDA and B − T a whole number q of pixels in y, the band's rows inside
+        // `visible`, U = L + 256·q and the sums telescope: q·width + |g(L(w)) − g(L(0))|.
+        if let Some((_, dy)) = band.offset
+            && dy % 256 == 0
+            && band.rows == band.cut_rows
+        {
+            let g = |v: i64| ceil_div(i128::from(v) - 128, 256);
+            let [t0, tw, b0, bw] = band.ends;
+            let (l0, lw) = if self.column.1 >= 0 {
+                (t0.1, tw.1)
+            } else {
+                (b0.1, bw.1)
+            };
+            let q = i128::from(dy.unsigned_abs() / 256);
+            *telescope = Some(true);
+            return u64::try_from(q * width + (g(lw) - g(l0)).abs()).ok();
+        }
+        // The rows cut by `visible`: the clamped sums.
+        *telescope = band
+            .offset
+            .is_some_and(|(_, dy)| dy % 256 == 0)
+            .then_some(false);
+        let upper = clamped_sum(upper, at_upper, width, bounds, wide)?;
+        let lower = clamped_sum(lower, at_lower, width, bounds, wide)?;
+        u64::try_from(upper.checked_sub(lower)?).ok()
+    }
+
+    /// Whether a sample holds one pixel centre at most (S1-266 A5): its x- and y-extent are at most
+    /// a pixel by the possible steps, (|⌊row / width⌋| + 1) + (|⌊column / height⌋| + 1) ≤ 256 in x
+    /// and in y.
+    fn single_cell(&self) -> bool {
+        let (w, h) = (
+            i128::from(self.width.max(1)),
+            i128::from(self.height.max(1)),
+        );
+        let extent = |r: i64, c: i64| {
+            floor_div(i128::from(r), w).abs() + 1 + floor_div(i128::from(c), h).abs() + 1
+        };
+        extent(self.row.0, self.column.0) <= 256 && extent(self.row.1, self.column.1) <= 256
+    }
+}
+
+/// The `k` of the lattice walk's choice (S1-266 A6).
+const LATTICE_K: i128 = 4;
+
+/// The farthest a pair's first candidate is reached by increments rather than by division (S1-266
+/// A4, speed only).
+const SEEK: u32 = 8;
+
+/// One row band of a skew placement for the lattice walk (S1-266 A): the corners of rows j and
+/// j + 1, their x and y lines, and the cells of the box of the end corners, whole and cut to
+/// `visible`.
+struct Band {
+    j: u32,
+    top: RowCorners,
+    bottom: RowCorners,
+    tx: FloorLine,
+    ty: FloorLine,
+    bx: FloorLine,
+    by: FloorLine,
+    /// T(0), T(w), B(0), B(w).
+    ends: [(i64, i64); 4],
+    /// B − T with the row DDA (a constant), else `None`.
+    offset: Option<(i64, i64)>,
+    columns: (i64, i64),
+    rows: (i64, i64),
+    cut_columns: (i64, i64),
+    cut_rows: (i64, i64),
+}
+
+/// The lines of [x0, x1), none at x0 ≥ x1.
+fn span((a, b): (i64, i64)) -> i128 {
+    (i128::from(b) - i128::from(a)).max(0)
+}
+
+impl Band {
+    /// Whether the minor family is the rows (S1-266 A3): the columns when they are no more than
+    /// the rows of the box cut to `visible`.
+    fn rows_minor(&self) -> bool {
+        span(self.cut_columns) > span(self.cut_rows)
+    }
+
+    /// The choice of S1-266 A6, speed only: k·(m + p) < width, m the minor lines of the box cut to
+    /// `visible`, p the band's area in pixels (|row × column| / height / 65 536 + 1) times the
+    /// share of its major lines inside `visible`.
+    fn pays(&self, p: &Placement, k: i128) -> bool {
+        let h = i128::from(p.height.max(1));
+        let (rx, ry) = (i128::from(p.row.0), i128::from(p.row.1));
+        let (cx, cy) = (i128::from(p.column.0), i128::from(p.column.1));
+        let area = (rx * cy).saturating_sub(ry * cx).saturating_abs() / h / 65536 + 1;
+        let (minor, major, whole) = if self.rows_minor() {
+            (
+                span(self.cut_rows),
+                span(self.cut_columns),
+                span(self.columns),
+            )
+        } else {
+            (span(self.cut_columns), span(self.cut_rows), span(self.rows))
+        };
+        let pixels = area.saturating_mul(major) / whole.max(1);
+        k.saturating_mul(minor.saturating_add(pixels)) < i128::from(p.width)
+    }
+
+    /// The corners T(k) and B(k) as a cursor, by division.
+    fn cursor(&self, k: u32) -> Cursor {
+        Cursor {
+            at: k,
+            top: self.top.skip(k),
+            bottom: if self.offset.is_some() {
+                self.bottom
+            } else {
+                self.bottom.skip(k)
+            },
+            offset: self.offset,
+        }
+    }
+
+    /// The claims of the lattice walk (S1-266 A4): `claim(i, x, y)` for each sample i that holds
+    /// the pixel (x, y) of the box cut to `visible`, each (line, line) pair visited once. For each
+    /// line of the minor family, the run of samples whose extent across it holds its centre
+    /// ([`sample_range`]); the lines of the other family between the run's end corners; on each,
+    /// the samples of the run whose extent holds that centre too (the ranges by increments of the
+    /// inverse, in the order that moves them up the samples), tested by [`quad_holds`] with corners
+    /// by increments. `None` past `i128`.
+    fn claims(&self, width: u32, mut claim: impl FnMut(u32, i64, i64)) -> Option<()> {
+        let rows_minor = self.rows_minor();
+        let (outer, inner) = if rows_minor {
+            ((&self.ty, &self.by), (&self.tx, &self.bx))
+        } else {
+            ((&self.tx, &self.bx), (&self.ty, &self.by))
+        };
+        let (outer_cut, inner_cut) = if rows_minor {
+            (self.cut_rows, self.cut_columns)
+        } else {
+            (self.cut_columns, self.cut_rows)
+        };
+        let up = inner.0.step >= 0;
+        let w = i128::from(width);
+        let mut near: Option<Cursor> = None;
+        // the inverses of the inner lines, stepped one way (their step's quotient once)
+        let dc = if up { 256 } else { -256 };
+        let top_inverse = InverseLine::new(inner.0, dc)?;
+        let bottom_inverse = InverseLine::new(inner.1, dc)?;
+        for o in outer_cut.0..outer_cut.1 {
+            let (a1, b1) = sample_range(outer.0, outer.1, 256 * i128::from(o) + 128, width)?;
+            if a1 >= b1 {
+                continue;
+            }
+            // the coordinate along the minor lines of T and B at a1 and b1
+            let (ta, tb) = (
+                self.top.along_at(a1, !rows_minor),
+                self.top.along_at(b1, !rows_minor),
+            );
+            let (ba, bb) = match self.offset {
+                Some((dx, dy)) => {
+                    let d = if rows_minor { dx } else { dy };
+                    (ta + d, tb + d)
+                }
+                None => (
+                    self.bottom.along_at(a1, !rows_minor),
+                    self.bottom.along_at(b1, !rows_minor),
+                ),
+            };
+            let ends = [ta, ba, tb, bb];
+            let lo = ends.iter().copied().min().unwrap_or(0);
+            let hi = ends.iter().copied().max().unwrap_or(0);
+            let (ia, ib) = interval_cells(lo, hi, Edge::Low);
+            let (ia, ib) = (ia.max(inner_cut.0), ib.min(inner_cut.1));
+            if ia >= ib {
+                continue;
+            }
+            let first = if up { ia } else { ib - 1 };
+            let c = 256 * i128::from(first) + 128;
+            let (mut ft, mut fb) = (top_inverse.at(c)?, bottom_inverse.at(c)?);
+            for n in 0..ib - ia {
+                let line = if up { ia + n } else { ib - 1 - n };
+                let (f, g) = (ft.value(), fb.value());
+                ft.advance();
+                fb.advance();
+                let a = (f.min(g).saturating_sub(1)).clamp(0, w) as u32;
+                let b = f.max(g).clamp(0, w) as u32;
+                let (a, b) = (a.max(a1), b.min(b1));
+                if a >= b {
+                    continue;
+                }
+                // The pair's first candidate by division, or by increments from the last pair's
+                // end when it is near.
+                let mut walk = match near {
+                    Some(c) if c.at <= a && a - c.at <= SEEK => c,
+                    _ => self.cursor(a),
+                };
+                while walk.at < a {
+                    walk.advance();
+                }
+                let (x, y) = if rows_minor { (line, o) } else { (o, line) };
+                let mut last = walk.corners();
+                for i in a..b {
+                    walk.advance();
+                    let next = walk.corners();
+                    if quad_holds(&[last.0, next.0, next.1, last.1], x, y) {
+                        claim(i, x, y);
+                    }
+                    last = next;
+                }
+                near = Some(walk);
+            }
+        }
+        Some(())
+    }
+}
+
+/// The corners T(i) and B(i) of a band at sample `at`, moved by increments (S1-266 A4).
+#[derive(Clone, Copy)]
+struct Cursor {
+    at: u32,
+    top: RowCorners,
+    bottom: RowCorners,
+    offset: Option<(i64, i64)>,
+}
+
+impl Cursor {
+    fn corners(&self) -> ((i64, i64), (i64, i64)) {
+        let t = self.top.corner();
+        let b = match self.offset {
+            Some((dx, dy)) => (t.0 + dx, t.1 + dy),
+            None => self.bottom.corner(),
+        };
+        (t, b)
+    }
+
+    fn advance(&mut self) {
+        self.at += 1;
+        self.top.advance();
+        if self.offset.is_none() {
+            self.bottom.advance();
+        }
+    }
+}
+
+/// [`first_above`] (a step ≥ 0) or [`first_at_most`] (a step < 0) of a line at c, c + dc, … by
+/// increments (S1-266 A4): the goal (c − base + 1)·den − n moves by dc·den, and ⌈goal/step⌉
+/// (or ⌊−goal/−step⌋ + 1) with it.
+#[derive(Clone, Copy)]
+enum Inverse {
+    Steps { f: FloorSteps, plus: i128 },
+    Flat { goal: i128, dgoal: i128 },
+}
+
+/// The part of [`Inverse`] fixed for one line and one direction: the step's quotient, divided once
+/// (S1-266 step 2).
+#[derive(Clone, Copy)]
+struct InverseLine {
+    line: FloorLine,
+    dgoal: i128,
+    steps: FloorSteps,
+}
+
+impl InverseLine {
+    fn new(v: &FloorLine, dc: i128) -> Option<InverseLine> {
+        let dgoal = dc.checked_mul(v.den)?;
+        let steps = if v.step > 0 {
+            FloorSteps::new(0, dgoal, v.step)
+        } else if v.step == 0 {
+            FloorSteps::new(0, 0, 1)
+        } else {
+            FloorSteps::new(0, dgoal.checked_neg()?, v.step.checked_neg()?)
+        };
+        Some(InverseLine {
+            line: *v,
+            dgoal,
+            steps,
+        })
+    }
+
+    /// The inverse at c, moving by dc.
+    fn at(&self, c: i128) -> Option<Inverse> {
+        let v = &self.line;
+        let goal = c
+            .checked_sub(v.base)?
+            .checked_add(1)?
+            .checked_mul(v.den)?
+            .checked_sub(v.n)?;
+        Some(if v.step > 0 {
+            Inverse::Steps {
+                f: self.steps.restart(goal.checked_add(v.step - 1)?),
+                plus: 0,
+            }
+        } else if v.step == 0 {
+            Inverse::Flat {
+                goal,
+                dgoal: self.dgoal,
+            }
+        } else {
+            Inverse::Steps {
+                f: self.steps.restart(goal.checked_neg()?),
+                plus: 1,
+            }
+        })
+    }
+}
+
+impl Inverse {
+    fn value(&self) -> i128 {
+        match self {
+            Inverse::Steps { f, plus } => (f.value() + plus).max(0),
+            Inverse::Flat { goal, .. } => {
+                if *goal <= 0 {
+                    0
+                } else {
+                    NEVER
+                }
+            }
+        }
+    }
+
+    fn advance(&mut self) {
+        match self {
+            Inverse::Steps { f, .. } => f.advance(),
+            Inverse::Flat { goal, dgoal } => *goal = goal.saturating_add(*dgoal),
+        }
+    }
+}
+
+/// Σ of g(v(k)) clamped to [lo, hi] over k in [from, from + count), g(v) = ⌈(v − 128)/256⌉
+/// (S1-266 A2): g(v(k)) = ⌊(n + (base + 127)·den + k·step)/(256·den)⌋ is monotone, so the parts
+/// below lo and above hi are constant and the middle is a floor sum. `None` past `i128`.
+fn clamped_sum(
+    v: &FloorLine,
+    from: i128,
+    count: i128,
+    (lo, hi): (i128, i128),
+    wide: &mut bool,
+) -> Option<i128> {
+    let g = FloorLine {
+        base: 0,
+        n: v.base
+            .checked_add(127)?
+            .checked_mul(v.den)?
+            .checked_add(v.n)?,
+        step: v.step,
+        den: v.den.checked_mul(256)?,
+    };
+    // g is in [lo, hi] at [k1, k2), past `before` below k1 and past `after` from k2.
+    let (k1, k2, before, after) = if g.step >= 0 {
+        (first_above(&g, lo - 1)?, first_above(&g, hi)?, lo, hi)
+    } else {
+        (first_at_most(&g, hi)?, first_at_most(&g, lo - 1)?, hi, lo)
+    };
+    let end = from + count;
+    let k1 = k1.clamp(from, end);
+    let k2 = k2.clamp(k1, end);
+    let mut sum = before
+        .checked_mul(k1 - from)?
+        .checked_add(after.checked_mul(end - k2)?)?;
+    if k2 > k1 {
+        let b = g.n.checked_add(g.step.checked_mul(k1)?)?;
+        sum = sum.checked_add(floor_sum(k2 - k1, g.den, g.step, b, wide)?)?;
+    }
+    Some(sum)
+}
+
+/// F(n, m, a, b) = Σ_{k<n} ⌊(a·k + b)/m⌋, m > 0 (S1-266 A2): in `i64`, on an overflow again in
+/// `i128` (`wide` set). `None` past `i128`.
+fn floor_sum(n: i128, m: i128, a: i128, b: i128, wide: &mut bool) -> Option<i128> {
+    let narrow = || {
+        let t = |v: i128| i64::try_from(v).ok();
+        floor_sum_i64(t(n)?, t(m)?, t(a)?, t(b)?)
+    };
+    if let Some(sum) = narrow() {
+        return Some(i128::from(sum));
+    }
+    *wide = true;
+    floor_sum_i128(n, m, a, b)
+}
+
+/// The floor sum F(n, m, a, b) in one integer type, every operation checked (`None` on an
+/// overflow): a and b brought into [0, m) with their whole parts summed, then, while a·n + b ≥ m,
+/// n and m exchanged with the top value: F(n, m, a, b) = F(⌊(a·n + b)/m⌋, a, m, (a·n + b) mod m).
+macro_rules! floor_sum_in {
+    ($name:ident, $t:ty) => {
+        fn $name(mut n: $t, mut m: $t, mut a: $t, mut b: $t) -> Option<$t> {
+            let mut sum: $t = 0;
+            while n > 0 {
+                let (qa, qb) = (a.checked_div_euclid(m)?, b.checked_div_euclid(m)?);
+                (a, b) = (a.checked_rem_euclid(m)?, b.checked_rem_euclid(m)?);
+                let pairs = n.checked_mul(n - 1)? / 2;
+                sum = sum
+                    .checked_add(qa.checked_mul(pairs)?)?
+                    .checked_add(qb.checked_mul(n)?)?;
+                let top = a.checked_mul(n)?.checked_add(b)?;
+                if top < m {
+                    break;
+                }
+                (n, b) = (top / m, top % m);
+                std::mem::swap(&mut m, &mut a);
+            }
+            Some(sum)
+        }
+    };
+}
+
+floor_sum_in!(floor_sum_i64, i64);
+floor_sum_in!(floor_sum_i128, i128);
+
+/// How [`Placement::skew_lattice`] went (S1-266 A, counted by T1).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SkewRoute {
+    /// The claims by the columns, the minor family.
+    Columns,
+    /// The claims by the rows.
+    Rows,
+    /// The box misses `visible`: the work, no paint.
+    Outside,
+    /// A corner at the `i64` clamp or a value past `i128`: the sample walk.
+    Clamp,
+    /// The work over `left`: the sample walk, which errs at its own place.
+    OverLeft,
+}
+
+/// The route of [`Placement::skew_lattice`] and its marks (S1-266 A, counted by T1).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SkewTrace {
+    pub(crate) route: SkewRoute,
+    /// The claims painted as single cells (A5), else by [`parallelogram`].
+    pub(crate) single: bool,
+    /// A floor sum of the work finished in `i128` (A2).
+    pub(crate) wide: bool,
+    /// With the row DDA and a whole-pixel y step per row (step 2): `Some(true)` the work by the
+    /// telescoped sum (the band's rows inside `visible`), `Some(false)` by the floor sums (its
+    /// rows cut by `visible`); `None` otherwise.
+    pub(crate) telescope: Option<bool>,
+}
+
+impl SkewTrace {
+    fn new(route: SkewRoute) -> SkewTrace {
+        SkewTrace {
+            route,
+            single: false,
+            wide: false,
+            telescope: None,
+        }
+    }
+}
+
+/// The samples `[a, b)` of a skew row whose rows hold the centre row `c` (S1-266 A1): sample i
+/// has the rows ymin ≤ c < ymax of its corners T(i), T(i + 1), B(i), B(i + 1) ([`parallelogram`],
+/// [`interval_cells`]). Both corner lines move in y the same way, so with a step ≥ 0
+/// c < ymax ⟺ i + 1 ≥ min(fT, fB) and ymin ≤ c ⟺ i < max(fT, fB), f the least k with y(k) > c;
+/// with a step < 0 the same with f the least k with y(k) ≤ c. `None` past `i128`.
+fn sample_range(top: &FloorLine, bottom: &FloorLine, c: i128, width: u32) -> Option<(u32, u32)> {
+    let first = if top.step >= 0 {
+        first_above
+    } else {
+        first_at_most
+    };
+    let (ft, fb) = (first(top, c)?, first(bottom, c)?);
+    let width = i128::from(width);
+    let a = (ft.min(fb).saturating_sub(1)).clamp(0, width);
+    let b = ft.max(fb).clamp(0, width);
+    Some((a as u32, b as u32))
 }
 
 /// The pixels of the parallelogram `quad` (corners in walk order) by the centre rule for trapezoids
@@ -1052,42 +1844,85 @@ pub(crate) fn parallelogram(
     let mut rows = 0;
     for y in ya..yb {
         rows += 1;
-        let yc = 256 * i128::from(y) + 128;
-        // Intersections with the sides: x = num/den, den > 0.
-        let mut left: Option<(i128, i128)> = None;
-        let mut right: Option<(i128, i128)> = None;
-        for (k, &p) in quad.iter().enumerate() {
-            let q = quad.get((k + 1) % 4).copied().unwrap_or(p);
-            let (px, py, qx, qy) = (
-                i128::from(p.0),
-                i128::from(p.1),
-                i128::from(q.0),
-                i128::from(q.1),
-            );
-            if py == qy || yc < py.min(qy) || yc > py.max(qy) {
-                continue;
-            }
-            let (mut num, mut den) = (px * (qy - py) + (yc - py) * (qx - px), qy - py);
-            if den < 0 {
-                num = -num;
-                den = -den;
-            }
-            let less = |a: (i128, i128), b: (i128, i128)| a.0 * b.1 < b.0 * a.1;
-            if left.is_none_or(|l| less((num, den), l)) {
-                left = Some((num, den));
-            }
-            if right.is_none_or(|r| less(r, (num, den))) {
-                right = Some((num, den));
-            }
-        }
-        let (Some((ln, ld)), Some((rn, rd))) = (left, right) else {
+        let Some((x0, x1)) = quad_cells(quad, y) else {
             continue;
         };
-        let x0 = ceil_div(ln - 128 * ld, 256 * ld).max(i128::from(visible.x0));
-        let x1 = ceil_div(rn - 128 * rd, 256 * rd).min(i128::from(visible.x1));
+        let x0 = x0.max(i128::from(visible.x0));
+        let x1 = x1.min(i128::from(visible.x1));
         if x0 < x1 {
             paint(y as i32, x0 as i32, x1 as i32);
         }
     }
     rows
+}
+
+/// The cells [x0, x1) of device row `y` that `quad` holds by the centre rule (§2.6), not cut to a
+/// visible rectangle: X_l(yc) ≤ xc < X_r(yc), the intersections with the sides exact (rational).
+/// `None` when no side crosses the row centre. Used by [`parallelogram`]; [`quad_holds`] decides
+/// one cell the same way without a division.
+pub(crate) fn quad_cells(quad: &[(i64, i64); 4], y: i64) -> Option<(i128, i128)> {
+    let yc = 256 * i128::from(y) + 128;
+    // Intersections with the sides: x = num/den, den > 0.
+    let mut left: Option<(i128, i128)> = None;
+    let mut right: Option<(i128, i128)> = None;
+    for (k, &p) in quad.iter().enumerate() {
+        let q = quad.get((k + 1) % 4).copied().unwrap_or(p);
+        let (px, py, qx, qy) = (
+            i128::from(p.0),
+            i128::from(p.1),
+            i128::from(q.0),
+            i128::from(q.1),
+        );
+        if py == qy || yc < py.min(qy) || yc > py.max(qy) {
+            continue;
+        }
+        let (mut num, mut den) = (px * (qy - py) + (yc - py) * (qx - px), qy - py);
+        if den < 0 {
+            num = -num;
+            den = -den;
+        }
+        let less = |a: (i128, i128), b: (i128, i128)| a.0 * b.1 < b.0 * a.1;
+        if left.is_none_or(|l| less((num, den), l)) {
+            left = Some((num, den));
+        }
+        if right.is_none_or(|r| less(r, (num, den))) {
+            right = Some((num, den));
+        }
+    }
+    let (Some((ln, ld)), Some((rn, rd))) = (left, right) else {
+        return None;
+    };
+    Some((
+        ceil_div(ln - 128 * ld, 256 * ld),
+        ceil_div(rn - 128 * rd, 256 * rd),
+    ))
+}
+
+/// Whether `quad` holds the pixel (x, y) by the rule of [`quad_cells`], without a division (S1-266
+/// A4): X_l ≤ xc < X_r ⟺ some side crossing the row centre meets it at I ≤ xc and some at I > xc
+/// (a horizontal side skipped, both ends of a side's y-range included). I − xc has the sign of
+/// (px − xc)·(qy − py) + (yc − py)·(qx − px) times that of qy − py.
+pub(crate) fn quad_holds(quad: &[(i64, i64); 4], x: i64, y: i64) -> bool {
+    let (xc, yc) = (256 * i128::from(x) + 128, 256 * i128::from(y) + 128);
+    let (mut at_most, mut past) = (false, false);
+    for (k, &p) in quad.iter().enumerate() {
+        let q = quad.get((k + 1) % 4).copied().unwrap_or(p);
+        let (px, py, qx, qy) = (
+            i128::from(p.0),
+            i128::from(p.1),
+            i128::from(q.0),
+            i128::from(q.1),
+        );
+        if py == qy || yc < py.min(qy) || py.max(qy) < yc {
+            continue;
+        }
+        let side = (px - xc) * (qy - py) + (yc - py) * (qx - px);
+        let side = if qy > py { side } else { -side };
+        if side <= 0 {
+            at_most = true;
+        } else {
+            past = true;
+        }
+    }
+    at_most && past
 }

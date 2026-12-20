@@ -1,7 +1,7 @@
 //! Unit tests of images: the formulas of §2 and §4 against brute force and the cases of
 //! `research/24` §9 (the 'Expected' column is a gs 10.08.0 measurement). No gs.
 
-use super::place::{Dda, Edge, ceil_div, parallelogram};
+use super::place::{Dda, Edge, SkewRoute, ceil_div, parallelogram, quad_cells, quad_holds};
 use super::*;
 use crate::region::PixelRect;
 use crate::stroke::cpu_time;
@@ -2511,4 +2511,257 @@ fn row_samples_follow_row_spans() {
         ..skew.bounds()
     };
     assert_eq!(skew.rows_meeting(&nothing), (0, 3));
+}
+
+// --------------------------------------------------------------- the skew lattice walk (S1-266 T1)
+
+/// The paints and the result of one walk of a skew row.
+type Walk = (Vec<(i32, i32, i32, u32)>, Result<u64, crate::Error>);
+
+/// The paints of `run` and its result.
+fn walk(run: impl FnOnce(&mut dyn FnMut(i32, i32, i32, u32)) -> Result<u64, crate::Error>) -> Walk {
+    let mut paints = Vec::new();
+    let result = run(&mut |y, x0, x1, i| paints.push((y, x0, x1, i)));
+    (paints, result)
+}
+
+/// A skew placement of T1, built directly: every sample about `size` fixed units a side (below or
+/// above a pixel), the row and column of any sign; `near` turns the column nearly parallel to the
+/// row (the order check fails), `clamp` puts the origin at the edge of `i64`.
+fn t1_placement(
+    rng: &mut Rng,
+    (w, h): (u32, u32),
+    size: i64,
+    near: bool,
+    clamp: bool,
+) -> Placement {
+    let (wi, hi) = (i64::from(w), i64::from(h));
+    let row = (
+        rng.range(-wi * size, wi * size),
+        rng.range(-wi * size, wi * size),
+    );
+    let column = if near {
+        // R ≈ t·S per sample, plus a step of a unit or two: the cross products S × R of the
+        // possible steps take both signs.
+        let t = rng.range(1, 3) * if rng.next().is_multiple_of(2) { 1 } else { -1 };
+        (
+            row.0 * hi / wi * t + rng.range(-2 * hi, 2 * hi),
+            row.1 * hi / wi * t + rng.range(-2 * hi, 2 * hi),
+        )
+    } else {
+        (
+            rng.range(-hi * size, hi * size),
+            rng.range(-hi * size, hi * size),
+        )
+    };
+    let mut origin = (rng.range(-4096, 4096), rng.range(-4096, 4096));
+    if clamp {
+        let edge = rng.range(0, 1 << 16);
+        origin.0 = if rng.next().is_multiple_of(2) {
+            i64::MAX - edge
+        } else {
+            i64::MIN + edge
+        };
+    }
+    Placement {
+        m: [0.0; 6],
+        origin,
+        row,
+        column,
+        orientation: Orientation::Skew,
+        width: w,
+        height: h,
+        along: Edge::Low,
+        rules: Rules {
+            row_dda: rng.next().is_multiple_of(2),
+            ..Rules::default()
+        },
+        context: Context::Page,
+    }
+}
+
+/// A visible rectangle around the placement's bounds that cuts each side at random (or none); for
+/// an origin at the clamp, the rows of the bounds over the columns −64 to 64 (its own columns lie
+/// past `i32`).
+fn t1_visible(rng: &mut Rng, p: &Placement) -> PixelRect {
+    let b = p.bounds();
+    if p.origin.0.unsigned_abs() > 1 << 62 {
+        return PixelRect {
+            x0: -64,
+            x1: 64,
+            y0: b.y0.min(b.y1 - 1),
+            y1: b.y1,
+        };
+    }
+    let (bw, bh) = (
+        i64::from(b.x1.saturating_sub(b.x0)).clamp(1, 1 << 20),
+        i64::from(b.y1.saturating_sub(b.y0)).clamp(1, 1 << 20),
+    );
+    let cut = |rng: &mut Rng, side: i32, span: i64, sign: i64| {
+        let by = if rng.next().is_multiple_of(3) {
+            -1
+        } else {
+            rng.range(0, span / 2)
+        };
+        (i64::from(side) + sign * by).clamp(-(1 << 24), 1 << 24) as i32
+    };
+    PixelRect {
+        x0: cut(rng, b.x0, bw, 1),
+        y0: cut(rng, b.y0, bh, 1),
+        x1: cut(rng, b.x1, bw, -1),
+        y1: cut(rng, b.y1, bh, -1),
+    }
+}
+
+/// T1 (S1-266 A): the lattice walk called directly, `row_spans` and the sample walk give the same
+/// paints and results on every row of random skew placements: `row_dda` on and off, every sign of
+/// the row and the column, samples below and above a pixel, `visible` cutting each side or missing
+/// the band, `left` below, at and above the work, near-parallel rows and columns, corners at the
+/// clamp. One more placement, 64 × 2^19 without the row DDA and with its rows near the end of
+/// `i32`, takes the floor sums' `i128` path (an `i64` overflow needs 256·w·h times a row past 2^63,
+/// out of reach of the others); 32 of its rows are walked. Eight more, with the row DDA and a
+/// column whose y step per row is a whole number of pixels (0, ±1 or 2), take the telescoped work
+/// where `visible` holds a band's rows and the floor sums where it cuts them.
+#[test]
+fn skew_lattice_equals_sample_walk() {
+    let mut rng = Rng(0x5126_6001);
+    let mut seen = std::collections::BTreeMap::<&str, u32>::new();
+    for case in 0..512 {
+        let big = (500..503).contains(&case);
+        let tall = case == 503;
+        let whole = case >= 504;
+        let (w, h) = if big {
+            (rng.range(1900, 2000) as u32, rng.range(48, 64) as u32)
+        } else if tall {
+            (64, 1 << 19)
+        } else {
+            (rng.range(1, 64) as u32, rng.range(1, 64) as u32)
+        };
+        // the size of a sample: 1/20 pixel to 4 pixels
+        let size = [rng.range(13, 255), rng.range(256, 1024)][case % 2];
+        let near = !whole && case % 7 == 3;
+        let clamp = !whole && case % 23 == 5;
+        let mut p = t1_placement(&mut rng, (w, h), size, near, clamp);
+        if whole {
+            p.rules.row_dda = true;
+            p.column.1 = 256 * [0, 1, -1, 2][case % 4] * i64::from(h);
+        }
+        let (visible, rows): (PixelRect, Vec<u32>) = if tall {
+            p.rules.row_dda = false;
+            p.origin.1 = 256 * ((1 << 31) - (1 << 22));
+            let some = (0..16).map(|_| rng.range(0, i64::from(h)) as u32);
+            (p.bounds(), (0..8).chain(h - 8..h).chain(some).collect())
+        } else {
+            (t1_visible(&mut rng, &p), (0..h).collect())
+        };
+        for j in rows {
+            let oracle: Walk = walk(|f| p.skew_walk(j, &visible, u64::MAX, f));
+            let all = *oracle.1.as_ref().expect("no work limit");
+            let width = u64::from(w);
+            let lefts = [
+                u64::MAX,
+                [
+                    all,
+                    all.saturating_sub(1),
+                    width - 1,
+                    width + rng.next() % all.saturating_sub(width).max(1),
+                ][rng.range(0, 3) as usize],
+            ];
+            for left in lefts {
+                let old: Walk = if left == u64::MAX {
+                    oracle.clone()
+                } else {
+                    walk(|f| p.skew_walk(j, &visible, left, f))
+                };
+                let mut trace = None;
+                let new: Walk = walk(|f| {
+                    let (result, t) = p.skew_lattice(j, &visible, left, f);
+                    trace = Some(t);
+                    result
+                });
+                let via: Walk = walk(|f| p.row_spans(j, &visible, left, f));
+                let label = format!("case {case} row {j} left {left}: {p:?} {visible:?}");
+                assert_eq!(new, old, "lattice walk, {label}");
+                assert_eq!(via, old, "row_spans, {label}");
+                let Some(t) = trace else { continue };
+                let route = match t.route {
+                    SkewRoute::Columns => "Columns",
+                    SkewRoute::Rows => "Rows",
+                    SkewRoute::Outside => "Outside",
+                    SkewRoute::Clamp => "Clamp",
+                    SkewRoute::OverLeft if left >= width => "OverLeft",
+                    SkewRoute::OverLeft => "OverLeft below the width",
+                };
+                *seen.entry(route).or_default() += 1;
+                if matches!(t.route, SkewRoute::Columns | SkewRoute::Rows) {
+                    *seen
+                        .entry(if t.single { "single" } else { "multi" })
+                        .or_default() += 1;
+                }
+                if t.wide {
+                    *seen.entry("wide").or_default() += 1;
+                }
+                if let Some(inside) = t.telescope {
+                    *seen
+                        .entry(if inside {
+                            "telescoped"
+                        } else {
+                            "whole step cut"
+                        })
+                        .or_default() += 1;
+                }
+            }
+        }
+    }
+    let names = [
+        "Columns",
+        "Rows",
+        "Outside",
+        "Clamp",
+        "OverLeft",
+        "single",
+        "multi",
+        "wide",
+        "telescoped",
+        "whole step cut",
+    ];
+    for name in names {
+        assert!(
+            seen.get(name).is_some_and(|&n| n > 0),
+            "route {name} never taken: {seen:?}"
+        );
+    }
+}
+
+/// T2 (S1-266 A4): `quad_holds` decides as `quad_cells` on every ordered quad of corners on the
+/// grid {0, 128, 256, 384}² (degenerate ones included), at the pixels x, y in {0, 1}, whose
+/// centres 128 and 384 lie on the grid's lines: corners on centres and on cell edges, ties at the
+/// intersections.
+#[test]
+fn quad_holds_equals_quad_cells() {
+    let grid = [0i64, 128, 256, 384];
+    let points: Vec<(i64, i64)> = grid
+        .iter()
+        .flat_map(|&x| grid.iter().map(move |&y| (x, y)))
+        .collect();
+    let mut compared = 0u32;
+    for &a in &points {
+        for &b in &points {
+            for &c in &points {
+                for &d in &points {
+                    let quad = [a, b, c, d];
+                    for y in 0..2 {
+                        let cells = quad_cells(&quad, y);
+                        for x in 0..2 {
+                            let want = cells
+                                .is_some_and(|(x0, x1)| x0 <= i128::from(x) && i128::from(x) < x1);
+                            assert_eq!(quad_holds(&quad, x, y), want, "{quad:?} at ({x}, {y})");
+                            compared += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(compared, 1 << 18);
 }

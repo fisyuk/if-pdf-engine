@@ -997,11 +997,12 @@ fn colours(pdf: &[u8], stop: bool, repair: Repair, stroke: bool) -> (Outcome, Ve
 
 /// T1 of S1-189 (D1; measure `s1189` `pt_*`): `scn` of a shading pattern whose shading has a
 /// colour space of an unknown family is skipped with a drawn note, never a stop; an unknown family
-/// as a Separation alternate keeps its refusal. Each row: the shading space, the class without
-/// and with the switch. Then the relation (`pt_keep`): a valid shading pattern `/Pg` set before
-/// the broken one is the colour of the fill, as with `/Pg` alone. Catches the kind not passed (the
-/// refusal stays), the stop variant, every pattern refusal drawn (the alternate row) and the broken
-/// pattern set as the colour (the relation).
+/// as a Separation alternate is skipped by the arm of every other pattern refusal (S1-263 P1-2:
+/// one `pdf.content` note, no refusal, in both readings). Each row: the shading space, the class
+/// without and with the switch (`None`: the `pdf.content` note). Then the relation (`pt_keep`): a
+/// valid shading pattern `/Pg` set before the broken one is the colour of the fill, as with `/Pg`
+/// alone. Catches the kind not passed (the refusal stays), the stop variant, the alternate row
+/// noted as the unknown family row, and the broken pattern set as the colour (the relation).
 #[test]
 fn unknown_family_shading_pattern_is_skipped() {
     const TEXT: &str = "unknown colour space";
@@ -1018,10 +1019,10 @@ fn unknown_family_shading_pattern_is_skipped() {
         String::from_utf8_lossy(F1)
     );
     let rows = [
-        ("[/Foo]", ("drawn", "drawn")),
+        ("[/Foo]", Some(("drawn", "drawn"))),
         (
             "[/Separation /S [/Foo] << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >>]",
-            ("refused", "refused"),
+            None,
         ),
     ];
     let mut wrong = Vec::new();
@@ -1030,9 +1031,25 @@ fn unknown_family_shading_pattern_is_skipped() {
         let pdf = Page::new(b"/Pattern cs /P scn 0 0 100 100 re f", resources.as_bytes())
             .obj(7, valid.as_bytes())
             .bytes();
-        let got = (class(&pdf, false, TEXT), class(&pdf, true, TEXT));
-        if got != want {
-            wrong.push(format!("{space}: {got:?}"));
+        if let Some(want) = want {
+            let got = (class(&pdf, false, TEXT), class(&pdf, true, TEXT));
+            if got != want {
+                wrong.push(format!("{space}: {got:?}"));
+            }
+            continue;
+        }
+        for stop in [false, true] {
+            let out = outcome(&pdf, stop);
+            let codes: Vec<_> = out
+                .warnings
+                .iter()
+                .chain(&out.repairs)
+                .filter(|note| note.text.contains(TEXT))
+                .map(|note| note.code)
+                .collect();
+            if codes != ["pdf.content"] || out.features.contains(&Feature::GsRepair) {
+                wrong.push(format!("{space} (switch {stop}): {codes:?}"));
+            }
         }
     }
     let resources = format!("<< {} >>", pattern("[/Foo]"));
@@ -5331,4 +5348,75 @@ fn shading_pattern_over_a_broken_cal_process_space_takes_only_its_object() {
         vec![(true, false, 0); 2],
         "without, then with the switch"
     );
+}
+
+/// S1-263 P1-2 (measures `p1` `scn_sep_idx_prior`, `p1f` `scn_lab_range_prior`): a good shading
+/// pattern, then `scn` of one whose shading space is a Separation over an Indexed alternate
+/// (8.6.6.4) or a Lab space with a two-number `/Range` (8.6.5.4), then a fill: gs skips the second
+/// `scn` with a warnings list and fills with the good pattern, never a stop. Read with and without
+/// the switch: the page is drawn, the fill takes the DeviceGray pattern, one `pdf.content` note
+/// naming the clause. Catches the colour before reset, a stop under the switch and a note kind
+/// against R7, which the table (no switch, no prior colour) does not see.
+#[test]
+fn pattern_refused_at_scn_keeps_the_colour_before() {
+    let pattern =
+        |space: &str, n: usize| format!("<< /PatternType 2 /Shading {} >>", axial(space, n));
+    let shapes = [
+        (
+            "8.6.6.4",
+            pattern(
+                &format!(
+                    "[/Separation /S [/Indexed /DeviceRGB 1 <ff000000ff00>] {}]",
+                    ramp(1)
+                ),
+                1,
+            ),
+        ),
+        (
+            "8.6.5.4",
+            pattern(
+                "[/Lab << /WhitePoint [0.9505 1 1.089] /Range [-100 100] >>]",
+                3,
+            ),
+        ),
+    ];
+    let got: Vec<_> = shapes
+        .iter()
+        .flat_map(|(clause, bad)| {
+            let pdf = Page::new(
+                b"/Pattern cs /G scn /P scn 10 10 50 50 re f",
+                format!(
+                    "<< /Pattern << /G {} /P {bad} >> >>",
+                    pattern("/DeviceGray", 1)
+                )
+                .as_bytes(),
+            )
+            .bytes();
+            [false, true].map(|stop| {
+                let (out, record) = spaces(&pdf, stop, true);
+                let notes = out
+                    .warnings
+                    .iter()
+                    .chain(&out.repairs)
+                    .filter(|note| note.text.contains(clause))
+                    .map(|note| note.code)
+                    .collect::<Vec<_>>();
+                (
+                    *clause,
+                    stop,
+                    notes,
+                    out.features.contains(&Feature::GsRepair),
+                    record
+                        .iter()
+                        .filter(|seen| seen.contains("fill pattern DeviceGray"))
+                        .count(),
+                )
+            })
+        })
+        .collect();
+    let want: Vec<_> = ["8.6.6.4", "8.6.5.4"]
+        .into_iter()
+        .flat_map(|clause| [false, true].map(|stop| (clause, stop, vec!["pdf.content"], false, 1)))
+        .collect();
+    assert_eq!(got, want, "each shape without, then with the switch");
 }

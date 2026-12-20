@@ -12,7 +12,8 @@ use ifpdf_content::{
     Operator, Options, Outcome, Paint, PaintKind, Sink, StreamRef,
 };
 use ifpdf_model::{
-    ANNOT_LINK_BORDER_SHORT, ANNOT_LINK_NO_STYLE, Bytes, Document, GS_STOP, Limits, ObjId, Repair,
+    ANNOT_LINK_BORDER_SHORT, ANNOT_LINK_C_COUNT, ANNOT_LINK_NO_STYLE, Bytes, Document, GS_STOP,
+    Limits, ObjId, Repair,
 };
 
 /// One print annotation without `/AP` on a page 200 × 200, as `annot` of the generators.
@@ -28,6 +29,14 @@ fn annot(body: &str) -> Vec<u8> {
         format!("<< /Type /Annot {body} /Rect [40 40 160 160] /F 4 >>").as_bytes(),
     )
     .obj(6, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+    // An appearance stream a body may name (S1-263 P1-5).
+    .obj(
+        7,
+        &stream(
+            b"/Type /XObject /Subtype /Form /BBox [0 0 120 120]",
+            b"0 0 1 rg 0 0 120 120 re f",
+        ),
+    )
     .bytes()
 }
 
@@ -1176,35 +1185,66 @@ fn annotation_without_a_subtype_is_skipped_with_its_note() {
 /// switch refuses that `/AP` with the list) as the D4 rows, one note; `b_short` (`/Border [0 0]`,
 /// D5 (c)): no operator, the one `pdf.gs_repair` note `ANNOT_LINK_BORDER_SHORT`, drawn, never
 /// refused. Catches the model's `/C` repair kept beside the builder, the `Noted` arm not marking
-/// the note drawn.
+/// the note drawn. S1-263 P1-5: `c_2_apn` (`/AP << /N … >>`) and `c_2_apr` (`/AP << /R … >>`) as
+/// the D4 rows with `ANNOT_LINK_C_COUNT`. Catches the stop lost under the switch and the Link's
+/// note lost to `NO_N`. Diff review P1-1: `r_cnull_b2` (`/AP << /R … >>`, `/C` null, `/Border
+/// [0 0]`) keeps the `NO_N` arm of the base: drawn, one note, never refused. Catches the short
+/// `/Border` repair taking the place of `NO_N`.
 #[test]
 fn link_style_stops_or_reads_null_as_absent() {
-    #[derive(PartialEq)]
+    #[derive(PartialEq, Clone, Copy)]
     enum Kind {
-        Stop,
+        /// Not drawn, the note of this text: drawn plain, refused under the switch.
+        Stop(&'static str),
         Null,
         Short,
+        /// The `NO_N` arm: the `/R` appearance drawn with its `pdf.content` note, never refused.
+        NoN,
     }
     let link = ObjId::new(5, 0);
     let mut wrong = Vec::new();
     let both = &[false, true][..];
+    let (no_style, c_count) = (
+        Kind::Stop(ANNOT_LINK_NO_STYLE),
+        Kind::Stop(ANNOT_LINK_C_COUNT),
+    );
     for (case, body, kind, readings) in [
-        ("bs_num", "/Subtype /Link /BS 5", Kind::Stop, both),
+        ("bs_num", "/Subtype /Link /BS 5", no_style, both),
         (
             "b0_bs_num",
             "/Subtype /Link /BS 5 /Border [0 0 0]",
-            Kind::Stop,
+            no_style,
             both,
         ),
         ("bs_null", "/Subtype /Link /BS null", Kind::Null, both),
-        ("c_2", "/Subtype /Link /C [1 0]", Kind::Stop, both),
+        ("c_2", "/Subtype /Link /C [1 0]", no_style, both),
         (
             "c_2_ap_m",
             "/Subtype /Link /C [1 0] /AP 99 0 R",
-            Kind::Stop,
+            no_style,
             &[false][..],
         ),
+        // S1-263 P1-5 (measures `p1`, `p1g`): with `/AP`, `/N` or only `/R`, the Link's own note.
+        (
+            "c_2_apn",
+            "/Subtype /Link /C [1 0] /AP << /N 7 0 R >>",
+            c_count,
+            both,
+        ),
+        (
+            "c_2_apr",
+            "/Subtype /Link /C [1 0] /AP << /R 7 0 R >>",
+            c_count,
+            both,
+        ),
         ("b_short", "/Subtype /Link /Border [0 0]", Kind::Short, both),
+        // S1-263 diff review P1-1: the short `/Border` repair yields to `NO_N` (drawn).
+        (
+            "r_cnull_b2",
+            "/Subtype /Link /AP << /R 7 0 R >> /C null /Border [0 0]",
+            Kind::NoN,
+            both,
+        ),
     ] {
         for &gs_stop in readings {
             let pdf = annot(body);
@@ -1228,7 +1268,15 @@ fn link_style_stops_or_reads_null_as_absent() {
                 .map(|(name, _)| name.as_slice())
                 .collect();
             let synth = outcome.features.contains(&Feature::AnnotationSynth);
-            let right = if kind == Kind::Short {
+            let right = if kind == Kind::NoN {
+                outcome.repairs.is_empty()
+                    && outcome.refused.is_empty()
+                    && outcome.drawn.len() == 1
+                    && outcome
+                        .drawn
+                        .iter()
+                        .all(|text| text.starts_with("annotation /AP without /N"))
+            } else if kind == Kind::Short {
                 let text = ANNOT_LINK_BORDER_SHORT.to_string();
                 border.is_empty()
                     && !synth
@@ -1240,11 +1288,11 @@ fn link_style_stops_or_reads_null_as_absent() {
                     })
                     && outcome.drawn == [text]
                     && outcome.refused.is_empty()
-            } else if kind == Kind::Stop {
+            } else if let Kind::Stop(base) = kind {
                 let text = if gs_stop {
-                    format!("{ANNOT_LINK_NO_STYLE}{GS_STOP}")
+                    format!("{base}{GS_STOP}")
                 } else {
-                    ANNOT_LINK_NO_STYLE.to_string()
+                    base.to_string()
                 };
                 let (drawn, refused) = if gs_stop {
                     (Vec::new(), vec![text.clone()])

@@ -441,10 +441,14 @@ fn annotations_alone_equal_apply() {
 /// the model.
 mod entries {
     use std::collections::BTreeSet;
+    use std::sync::Arc;
 
+    use ifpdf_color::Profiles;
     use ifpdf_content::edit::annots::{Annotations, GsKeys};
     use ifpdf_model::{Body, Dict, Document, ObjId, Object};
-    use ifpdf_transform::{ColorTarget, Error, Limits, Model, Plan, Report, Sources, code, run};
+    use ifpdf_transform::{
+        BlackPaint, ColorTarget, Error, Limits, Model, Plan, Report, Sources, code, run,
+    };
 
     use super::{open, profile};
 
@@ -691,5 +695,50 @@ mod entries {
         let found = squares(&left);
         assert_eq!(found.len(), 1);
         assert_eq!(c_len(&found[0]), 3);
+    }
+
+    /// S1-263 P2, ruling after diff review 1: an `/Annots` entry without `/Subtype` (Table 166),
+    /// which the page run leaves out, refuses the conversion and the black paint alone with the
+    /// error of the annotation list, not a silent skip that leaves the `/D` stream of the `Square`
+    /// beside it unconverted; the document unchanged (T14).
+    #[test]
+    fn entry_without_subtype_refuses_the_walk_of_uncalled_streams() {
+        let input = pdf(
+            "",
+            "/Annots [5 0 R 6 0 R]",
+            "0 g",
+            &[
+                String::from("<< /Type /Annot /Rect [0 0 5 5] >>"),
+                square("/F 4 /AP << /N 7 0 R /D 8 0 R >>"),
+                stream(
+                    "/Type /XObject /Subtype /Form /BBox [0 0 5 5] /Resources << >>",
+                    b"0 0 1 rg 0 0 5 5 re f",
+                ),
+                stream(
+                    "/Type /XObject /Subtype /Form /BBox [0 0 5 5] /Resources << >>",
+                    b"0 0 0 rg 0 0 5 5 re f",
+                ),
+            ],
+        );
+        let mut black = Plan::default();
+        black.black = Some(BlackPaint {
+            text: false,
+            vector: true,
+            threshold_l: 90.0,
+            threshold_c: 3.0,
+            sources: Arc::new(Profiles::new(
+                profile(SGREY),
+                profile(SRGB),
+                profile(ISO),
+                profile(ISO),
+            )),
+        });
+        for (what, plan) in [("conversion", plan(Model::Cmyk)), ("black paint", black)] {
+            let (doc, report) = go(&input, &plan);
+            let error = report.expect_err(what);
+            assert_eq!(error.code, "pdf.malformed", "{what}: {error:?}");
+            assert!(error.message.contains("/Subtype"), "{what}: {error:?}");
+            assert!(changed(&doc).is_empty(), "{what}");
+        }
     }
 }

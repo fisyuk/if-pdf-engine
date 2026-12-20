@@ -316,10 +316,6 @@ pub(crate) struct Device<'d> {
     pub(crate) unready: Features,
     /// The CMYK equivalents of the named planes ([`Device::equivalents`]).
     equivalents: Vec<Option<[u16; 4]>>,
-    /// The colourants without an equivalent — a refusal kind with the colourant name (diff review
-    /// of step 4 S1-16, item 1) for a gs complaint (to 'Ilya'); the cause — in the colour
-    /// conversion records.
-    pub(crate) equivalent_kinds: Vec<String>,
     /// The colour conversion work after the converter is taken off.
     color: ColorSpent,
     /// The count of the kind Ts5 at the render depth (brief S1-50, Ts5a): a snapshot when the
@@ -376,6 +372,9 @@ pub(crate) struct Device<'d> {
     colour_out: ColourOut,
     /// The page's media box: the bounds of a `sh` record ([`Paint::omitted`]).
     pub(crate) media: ifpdf_model::Rect,
+    /// The page's resources: a `d1` glyph's union painted by a shading pattern binds its kept
+    /// state to them at the glyph's end (S1-263 P3-4); the device reads none of them.
+    pub(crate) resources: Option<ifpdf_model::Resources<'d>>,
     /// The place of the last operator: the place of a record born at a scope (`gs`, `Do`).
     last_op: Option<ifpdf_content::Pos>,
     /// The soft masks the compositor leaves out: the paints drawn under
@@ -1240,7 +1239,6 @@ impl<'d> Device<'d> {
             unready: Features::new(),
             exact_index: BTreeMap::new(),
             equivalents: Vec::new(),
-            equivalent_kinds: Vec::new(),
             compose,
             // S1-123 D2, D3: `-dNOCACHE`, beside the compositor setup.
             no_glyph_cache: options.keys.no_glyph_cache,
@@ -1294,6 +1292,7 @@ impl<'d> Device<'d> {
             mask_drops: Vec::new(),
             mask_left: None,
             group_text: None,
+            resources: None,
             media: ifpdf_model::Rect {
                 left: 0.0,
                 bottom: 0.0,
@@ -1661,10 +1660,9 @@ impl<'d> Device<'d> {
     }
 
     /// The CMYK equivalents of the named planes `planes` (brief S1-16, R10) — after the pass,
-    /// before the converter is taken off ([`Device::take_notes`]): a failure of an equivalent is
-    /// written as a complaint, and without a 'draft' it is a page refusal (R11); an alternate of a
-    /// kind that is not ready is the converter's note, never a refusal (brief S1-252, part 2);
-    /// such a plane has no equivalent.
+    /// before the converter is taken off ([`Device::take_notes`]): an equivalent that cannot be
+    /// computed is the converter's `pdf.content` note, never a refusal (brief S1-252, part 2;
+    /// brief S1-263 P2-3); such a plane has no equivalent.
     pub(crate) fn equivalents(&mut self, planes: &ifpdf_color::Planes) -> Result<(), Error> {
         let Some(converter) = self.converter.as_mut() else {
             return Ok(());
@@ -1672,31 +1670,15 @@ impl<'d> Device<'d> {
         let mut equivalents = Vec::with_capacity(planes.named());
         for plane in 0..planes.named() {
             match converter.equivalent_cmyk(plane)? {
-                Equivalent::Frac(frac) => {
-                    equivalents.push(Some(frac));
-                    continue;
-                }
+                Equivalent::Frac(frac) => equivalents.push(Some(frac)),
                 // A tint function with fewer results: the plate stays without an equivalent, its
-                // note is drawn, never a refusal (brief S1-172, D3). An alternate of a kind that
-                // is not ready: the plate is painted, the composite lacks the ink, the note is
-                // the converter's (brief S1-252, part 2).
+                // note is drawn, never a refusal (brief S1-172, D3). An equivalent that cannot be
+                // computed: the plate is painted, the composite lacks the ink, the note is the
+                // converter's (brief S1-252, part 2; brief S1-263 P2-3).
                 Equivalent::Free | Equivalent::Drawn | Equivalent::Unready => {
-                    equivalents.push(None);
-                    continue;
+                    equivalents.push(None)
                 }
-                Equivalent::Refused => {}
             }
-            equivalents.push(None);
-            // The process ones (0…3) always have an equivalent; a spot colourant — `spots()[plane −
-            // 4]`.
-            let name = plane
-                .checked_sub(4)
-                .and_then(|spot| planes.spots().get(spot))
-                .map_or_else(String::new, |name| {
-                    name.as_bytes().escape_ascii().to_string()
-                });
-            self.equivalent_kinds
-                .push(format!("colourant {name}: CMYK equivalent is not computed"));
         }
         self.equivalents = equivalents;
         Ok(())
@@ -3791,16 +3773,6 @@ impl Device<'_> {
             .as_ref()
             .and_then(Converter::last_note)
             .is_some_and(|note| Some(note.0) != before)
-    }
-
-    /// Both parts of the paint in hand left out under the draft with no note at the site: its
-    /// `draft` record at the paint's end, `render.draft` and the user words `text` of its kind;
-    /// a note [`Device::colour_left`] kept first stands.
-    pub(crate) fn draft_left(&mut self, text: String) {
-        if self.colour_out.note.is_none() {
-            self.colour_out.note = Some(("draft", crate::image::DRAFT, text));
-        }
-        self.colour_out.sides |= 3;
     }
 
     /// The note [`Device::colour_left`] kept, taken for a record born elsewhere (a shading's).

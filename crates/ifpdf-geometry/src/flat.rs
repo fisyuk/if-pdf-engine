@@ -3,6 +3,7 @@
 use ifpdf_host::Cancel;
 
 use crate::Error;
+use crate::cost::{self, Work};
 use crate::store::Seg;
 
 /// The steps beyond which a cubic whose control box meets the working box is split at its
@@ -20,9 +21,6 @@ const POLL: u64 = 4096;
 pub(crate) struct Meter {
     pub(crate) count: u64,
     limit: u64,
-    /// The limit given to [`Meter::new`]; whether `limit` is the budget left of an `edges` query.
-    full: u64,
-    bound: bool,
     what: &'static str,
     cancel: Cancel,
     poll: u64,
@@ -33,8 +31,6 @@ impl Meter {
         Meter {
             count: 0,
             limit,
-            full: limit,
-            bound: false,
             what,
             cancel,
             poll: 0,
@@ -45,19 +41,6 @@ impl Meter {
     pub(crate) fn reset(&mut self) {
         self.count = 0;
         self.poll = 0;
-    }
-
-    /// Starts the count again within `left`, the budget left of an `edges` query (diff review
-    /// B3): a hit of `left` below the limit is [`Meter::gave_up`].
-    pub(crate) fn reset_within(&mut self, left: u64) {
-        self.reset();
-        self.limit = self.full.min(left);
-        self.bound = left < self.full;
-    }
-
-    /// Whether the count passed the budget left, not the limit.
-    pub(crate) fn gave_up(&self) -> bool {
-        self.bound && self.count > self.limit
     }
 
     /// Counts `points` more: `geometry.limit` past the limit, `geometry.cancelled` once the flag
@@ -78,6 +61,44 @@ impl Meter {
             }
         }
         Ok(())
+    }
+}
+
+/// What flattening counts, before it makes the points: the meter's points, and for an edges
+/// query its work, steps and chords weighed apart (brief S1-260).
+pub(crate) trait Tally {
+    /// `n` steps of a curve within the working box.
+    fn steps(&mut self, n: u64) -> Result<(), Error>;
+    /// One point that costs no step: a curve outside the working box (its chord), a move, a line.
+    fn point(&mut self) -> Result<(), Error>;
+}
+
+impl Tally for Meter {
+    fn steps(&mut self, n: u64) -> Result<(), Error> {
+        self.add(n)
+    }
+
+    fn point(&mut self) -> Result<(), Error> {
+        self.add(1)
+    }
+}
+
+/// The meter of a hit with the work of its edges query: a step or a point is charged before it
+/// is made, the meter counting its points for [`crate::Limits::flattened`].
+pub(crate) struct Metered<'a> {
+    pub(crate) meter: &'a mut Meter,
+    pub(crate) work: &'a mut Work,
+}
+
+impl Tally for Metered<'_> {
+    fn steps(&mut self, n: u64) -> Result<(), Error> {
+        self.work.charge(n.saturating_mul(cost::STEP))?;
+        self.meter.add(n)
+    }
+
+    fn point(&mut self) -> Result<(), Error> {
+        self.work.charge(cost::POINT)?;
+        self.meter.add(1)
     }
 }
 
@@ -175,11 +196,11 @@ impl Flat {
     /// (sub)curve whose control box misses `q` is its chord, one that meets it and needs more
     /// than 2^10 steps is split at its middle, to a depth of 48. A (sub)curve that still needs
     /// more than 2^20 steps takes 2^20 and sets `capped`.
-    pub(crate) fn cubic(
+    pub(crate) fn cubic<T: Tally>(
         &mut self,
         c: [[f64; 2]; 4],
         q: Option<[f64; 4]>,
-        meter: &mut Meter,
+        meter: &mut T,
         out: &mut Vec<[f64; 2]>,
     ) -> Result<(), Error> {
         let mut stack = vec![(c, 0u32)];
@@ -187,7 +208,7 @@ impl Flat {
             if let Some(q) = q
                 && !meets(control_box(&c), q)
             {
-                meter.add(1)?;
+                meter.point()?;
                 out.push(c[3]);
                 continue;
             }
@@ -202,7 +223,7 @@ impl Flat {
                 n = CAP;
                 self.capped = true;
             }
-            meter.add(n)?;
+            meter.steps(n)?;
             out.reserve(usize::try_from(n).unwrap_or(usize::MAX));
             let steps = n as f64;
             for at in 1..n {
@@ -215,11 +236,11 @@ impl Flat {
 
     /// The subpaths of a path, curves flattened (`q` as in [`Flat::cubic`]). A segment after `h`
     /// without a move starts a new subpath at the closed one's start (ISO 32000-2, 8.5.2.1).
-    pub(crate) fn path(
+    pub(crate) fn path<T: Tally>(
         &mut self,
         segs: &[Seg],
         q: Option<[f64; 4]>,
-        meter: &mut Meter,
+        meter: &mut T,
     ) -> Result<Vec<Sub>, Error> {
         let mut subs = Vec::new();
         let mut open: Option<Sub> = None;
@@ -229,7 +250,7 @@ impl Flat {
             match *seg {
                 Seg::Move(p) => {
                     subs.extend(open.take());
-                    meter.add(1)?;
+                    meter.point()?;
                     open = Some(Sub {
                         points: vec![p],
                         closed: false,
@@ -238,7 +259,7 @@ impl Flat {
                     at = p;
                 }
                 Seg::Line(p) => {
-                    meter.add(1)?;
+                    meter.point()?;
                     let sub = open.get_or_insert_with(|| Sub {
                         points: vec![at],
                         closed: false,

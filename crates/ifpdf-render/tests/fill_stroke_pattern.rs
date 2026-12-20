@@ -202,18 +202,17 @@ fn passes_give_same_rows() {
     }
 }
 
-/// Check 1e (R5): with `/BM /CompatibleOverprint` a `B` by a shading pattern is refused with
-/// the kinds of the solid `B` of the same state.
+/// Check 1e (R5): with `/BM /CompatibleOverprint` a `B` by a shading pattern is drawn as the
+/// solid `B` of the same state, the fill, then the stroke (ISO 32000-2 11.6.3; S1-263 P4-5):
+/// equal plates, notes (the 11.6.3 one among them) and records.
 #[test]
-fn compatible_overprint_refused_as_solid() {
+fn compatible_overprint_drawn_as_solid() {
     let shading = "<< /PatternType 2 /Shading << /ShadingType 2 /ColorSpace /DeviceCMYK \
                    /Coords [10 0 60 0] /Extend [true true] /Function << /FunctionType 2 \
                    /Domain [0 1] /C0 [0.2 0 0 0] /C1 [1 0 0 0] /N 1 >> >> >>";
+    let content = |fill: &str| format!("/G gs {fill} 0 0 0 1 K 10 w 20 30 30 40 re B");
     let page = |fill: &str| {
-        let mut pdf = common::Pdf::new(
-            "0 0 100 100",
-            &format!("/G gs {fill} 0 0 0 1 K 10 w 20 30 30 40 re B"),
-        );
+        let mut pdf = common::Pdf::new("0 0 100 100", &content(fill));
         pdf.resources = format!(
             "/ExtGState << /G << /BM /CompatibleOverprint /ca 0.5 /CA 0.5 >> >> \
              /Pattern << /Sh {shading} >>"
@@ -225,13 +224,24 @@ fn compatible_overprint_refused_as_solid() {
         sixteen: false,
         gs_mode: false,
     };
-    let kinds = |pdf: &[u8]| match draw(pdf, how) {
-        Err(Error::NotReady(missing)) => missing,
-        other => panic!("expected NotReady: {:?}", other.map(|_| ())),
+    let (solid_fill, shaded_fill) = ("1 0 0 0 k", "/Pattern cs /Sh scn");
+    let solid = draw(&page(solid_fill), how).expect("the solid page renders");
+    let shaded = draw(&page(shaded_fill), how).expect("the shaded page renders");
+    assert_eq!(shaded.plates, solid.plates);
+    let notes = |r: &Rendered| {
+        r.warnings
+            .iter()
+            .chain(&r.repairs)
+            .map(|w| (w.code, w.text.clone()))
+            .collect::<Vec<_>>()
     };
-    let solid = kinds(&page("1 0 0 0 k"));
-    let shaded = kinds(&page("/Pattern cs /Sh scn"));
-    assert_eq!(format!("{shaded:?}"), format!("{solid:?}"));
+    assert_eq!(notes(&shaded), notes(&solid));
+    let compatible = notes(&solid)
+        .iter()
+        .filter(|(code, text)| *code == "pdf.content" && text.contains("11.6.3"))
+        .count();
+    assert_eq!(compatible, 1, "{:#?}", notes(&solid));
+    assert_eq!(shaded.omitted, solid.omitted);
 }
 
 /// `pdf.by_standard` records of a page.

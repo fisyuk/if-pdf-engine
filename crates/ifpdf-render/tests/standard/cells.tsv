@@ -436,6 +436,17 @@ col.twin.spot1	twin	spot1	allowed	8.6.8	marks
 col.twin.all1	twin	all1	allowed	8.6.8	marks
 col.twin.all25	twin	all25	allowed	8.6.8	marks
 col.twin.icc_n1	twin	icc_n1	allowed	Table 65	marks
+col.patinit.stroke	patinit	stroke	allowed	Table 73	none
+col.patinit.text_stroke	patinit	text_stroke	allowed	Table 73	none
+col.patinit.fill_stroke	patinit	fill_stroke	allowed	Table 73	eq:col.twin.gray0
+col.patgone.stroke	patgone	stroke	forbidden	Table 77	object:Table 77
+col.shpatalt.indexed	shpatalt	indexed	forbidden	8.6.6.4	object:8.6.6.4
+col.shpatalt.pat_col	shpatalt	pat_col	forbidden	8.6.6.4	object:8.6.6.4
+col.shpatdalt.indexed	shpatdalt	indexed	forbidden	8.6.6.5	object:8.6.6.5
+col.patdict.tile_nostream	patdict	tile_nostream	forbidden	8.7.3.1	object:8.7.3.1
+col.patdict.paint3	patdict	paint3	forbidden	Table 74	object:Table 74
+col.patdict.ptype3	patdict	ptype3	forbidden	8.7.2	object:8.7.2
+col.patdict.noshading	patdict	noshading	forbidden	Table 75	object:Table 75
 img.bpc1.gray	bpc1	gray	allowed	Table 87	marks
 img.bpc1.rgb	bpc1	rgb	allowed	Table 87	marks
 img.bpc1.cmyk	bpc1	cmyk	allowed	Table 87	marks
@@ -509,6 +520,15 @@ img.smask_bad.rgb	smask_bad	rgb	forbidden	Table 143	object:Table 143
 img.smask_bad.immask	smask_bad	immask	forbidden	Table 143	object:Table 143
 img.smask_bad.own_mask	smask_bad	own_mask	forbidden	Table 143	object:Table 143
 img.smask_bad.own_smask	smask_bad	own_smask	forbidden	Table 143	object:Table 143
+img.smask_bad.no_width	smask_bad	no_width	forbidden	Table 87	object:Table 87
+img.smask_bad.no_bpc	smask_bad	no_bpc	forbidden	Table 143	eq:img.twin.smask1:pdf.content
+img.smask_bad.bpc3	smask_bad	bpc3	forbidden	Table 87	object:Table 87
+img.smask_bad.filter_num	smask_bad	filter_num	forbidden	Table 5	object:Table 5
+img.smask_bad.filter_arr	smask_bad	filter_arr	forbidden	Table 5	object:Table 5
+img.smask_bad.no_height	smask_bad	no_height	forbidden	Table 87	object:Table 87
+img.smask_bad.width0	smask_bad	width0	forbidden	Table 87	object:Table 87
+img.smask_bad.bpc_name	smask_bad	bpc_name	forbidden	Table 87	object:Table 87
+img.smask_name.unknown	smask_name	unknown	forbidden	Table 87	eq:img.bpc8.gray:pdf.content
 img.matte_bad.count	matte_bad	count	forbidden	Table 144	object:Table 144
 img.matte_bad.type	matte_bad	type	forbidden	Table 144	eq:img.smask.bpc8:pdf.content
 img.matte_bad.size	matte_bad	size	forbidden	Table 143	object:Table 143
@@ -558,6 +578,7 @@ img.twin.rgb4	twin	rgb4	allowed	Table 87	marks
 img.twin.jbig2_mask	twin	jbig2_mask	allowed	Table 87	marks
 img.twin.jbig2_gray	twin	jbig2_gray	allowed	Table 87	marks
 img.twin.gray4	twin	gray4	allowed	Table 87	marks
+img.twin.smask1	twin	smask1	allowed	Table 87	marks
 ann.noap17.Square	noap17	Square	allowed	12.5.5	marks
 ann.noap17.Circle	noap17	Circle	allowed	12.5.5	marks
 ann.noap17.Polygon	noap17	Polygon	allowed	12.5.5	marks
@@ -583,3 +604,35 @@ ann.nstate.noas	nstate	noas	forbidden	Table 166	eq:ann.noap17.Square:pdf.content
 ann.nstate.as_missing	nstate	as_missing	allowed	12.5.5	none
 ann.nstream.square	nstream	square	allowed	12.5.5	marks
 ann.twin.off	twin	off	allowed	12.5.5	marks
+ann.nosub.absent	nosub	absent	forbidden	Table 166	object:Table 166
+ann.nosub.undef	nosub	undef	forbidden	Table 166	object:Table 166
+ann.nosub.num	nosub	num	forbidden	Table 166	object:Table 166
+ann.nosub.noap	nosub	noap	forbidden	Table 166	none:pdf.gs_repair
+pat.ext.op	ext	op	allowed	11.6.7	eq:pat.twin.op
+pat.twin.op	twin	op	allowed	11.6.7	marks
+form.group.foo_ca	group	foo_ca	allowed	Table 94	eq:form.twin.foo_ca:pdf.by_standard
+form.twin.foo_ca	twin	foo_ca	allowed	Table 94	marks
+t3.d1.sh_path	d1	sh_path	allowed	9.6.4	marks
+t3.d1.sh_mask	d1	sh_mask	allowed	9.6.4	marks
+t3.d1.sh_union_ca	d1	sh_union_ca	allowed	9.6.4	eq:t3.twin.sh_square_ca
+t3.twin.sh_square_ca	twin	sh_square_ca	allowed	9.6.4	marks
+t3.d1.mask_ca	d1	mask_ca	allowed	9.6.4	marks
+t3.d1.sh_stroke	d1	sh_stroke	allowed	9.6.4	eq:t3.twin.sh_ring
+t3.twin.sh_ring	twin	sh_ring	allowed	9.6.4	marks
+t3.d1.sh_text	d1	sh_text	allowed	9.6.4	eq:t3.twin.sh_text
+t3.twin.sh_text	twin	sh_text	allowed	9.6.4	marks
+t3.d1.sh_text_stroke	d1	sh_text_stroke	allowed	9.6.4	eq:t3.twin.sh_text_stroke
+t3.twin.sh_text_stroke	twin	sh_text_stroke	allowed	9.6.4	marks
+t3.d1.sh_text_ca	d1	sh_text_ca	allowed	9.6.4	eq:t3.twin.sh_square_ca
+t3.d1.sh_text_fs	d1	sh_text_fs	allowed	9.6.4	eq:t3.twin.sh_text_fs
+t3.twin.sh_text_fs	twin	sh_text_fs	allowed	9.6.4	marks
+t3.d1.text_stroke	d1	text_stroke	allowed	9.6.4	eq:t3.twin.text_stroke
+t3.twin.text_stroke	twin	text_stroke	allowed	9.6.4	marks
+t3.d1.text_stroke_ca	d1	text_stroke_ca	allowed	9.6.4	eq:t3.twin.text_stroke_ca
+t3.twin.text_stroke_ca	twin	text_stroke_ca	allowed	9.6.4	marks
+t3.d1.sh_op	d1	sh_op	allowed	9.6.4	object:9.6.4
+t3.d1.group	d1	group	allowed	9.6.4	eq:t3.twin.group:pdf.by_standard
+t3.twin.group	twin	group	allowed	9.6.4	marks
+t3.d1.smask	d1	smask	allowed	9.6.4	eq:t3.twin.smask
+t3.twin.smask	twin	smask	allowed	9.6.4	marks
+blend.compat.b	compat	b	forbidden	11.6.3	none:pdf.content

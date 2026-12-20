@@ -1,6 +1,6 @@
 //! A page run: its own stack of regions instead of Rust recursion, tokens, the operand stack,
 //! inline images, entering and leaving regions.
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use ifpdf_cos::lexer::{
@@ -103,7 +103,7 @@ pub(crate) enum ScopeData<'d> {
 }
 
 impl ScopeData<'_> {
-    fn view(&self) -> Scope<'_> {
+    pub(crate) fn view(&self) -> Scope<'_> {
         match self {
             ScopeData::Page { group } => Scope::Page {
                 group: group.as_ref(),
@@ -869,7 +869,9 @@ pub(crate) struct Run<'i, 'd> {
     /// The annotation stop after a cut was raised in this run ([`Run::cut_stop`]).
     pub(crate) cut_stopped: bool,
     pub(crate) forms: usize,
-    pub(crate) done: BTreeSet<ScopeKey>,
+    /// The keys of the regions run, each with the [`Frame::id`] of the frame whose `leave`
+    /// inserted it (brief S1-261, D2).
+    pub(crate) done: BTreeMap<ScopeKey, u64>,
     pub(crate) never: BTreeSet<ScopeKey>,
     pub(crate) page_context: usize,
     pub(crate) cache: crate::ops::Caches<'d>,
@@ -911,6 +913,9 @@ pub(crate) struct Run<'i, 'd> {
     /// points to, if that search missed (S1-133 D1): read by `Run::missing`, with and without the
     /// stop variant.
     pub(crate) above: Option<ObjId>,
+    /// The quiet search of a `BDC` property name runs (brief S1-262, D5): [`Run::note`],
+    /// [`Run::drawn_repair`] and the void note give nothing, and raise no held note.
+    pub(crate) quiet: bool,
     /// An empty operand buffer with the capacity from the previous operator: the frame's operand
     /// stack is not allocated anew for every operator (brief S1-37, R8). It is not in the memory
     /// estimate, as before: that counts the operands, not the capacity.
@@ -969,6 +974,9 @@ pub(crate) struct Run<'i, 'd> {
     /// The layer context of each paint ([`crate::Interpreter::set_census_layers`]; brief S1-259 P2,
     /// D3).
     pub(crate) layers: bool,
+    /// The form region and marked content events ([`crate::Interpreter::set_census_forms`];
+    /// brief S1-261, D2).
+    pub(crate) form_events: bool,
     /// The layer set in effect: the marks', the frames' and `xobject_oc` ([`Run::relayer`]).
     pub(crate) context: u32,
     /// Beside each frame under the layers switch, the layer set of the `/OC` entries of that frame
@@ -1104,7 +1112,7 @@ impl<'i, 'd> Run<'i, 'd> {
             cut_appearance: false,
             cut_stopped: false,
             forms: 0,
-            done: BTreeSet::new(),
+            done: BTreeMap::new(),
             never: BTreeSet::new(),
             page_context: 0,
             cache: crate::ops::Caches::default(),
@@ -1122,6 +1130,7 @@ impl<'i, 'd> Run<'i, 'd> {
             void_said: [false; 2],
             miss: Default::default(),
             above: None,
+            quiet: false,
             spare: Vec::new(),
             default_gs_differs: 0,
             pattern_nested: 0,
@@ -1143,6 +1152,7 @@ impl<'i, 'd> Run<'i, 'd> {
             folded: Folds::default(),
             mask_pending: None,
             layers: false,
+            form_events: false,
             context: 0,
             frame_layers: Vec::new(),
             xobject_oc: 0,
@@ -1233,6 +1243,40 @@ impl<'i, 'd> Run<'i, 'd> {
     pub(crate) fn with_layers(mut self, on: bool) -> Self {
         self.layers = on;
         self
+    }
+
+    /// The census with the form region events (brief S1-261, D2).
+    pub(crate) fn with_forms(mut self, on: bool) -> Self {
+        self.form_events = on;
+        self
+    }
+
+    /// The number of the entry a region of `key` repeats, when the run skips it as a repeat (the
+    /// internal skip of [`Run::enter`]).
+    pub(crate) fn repeat_of(&self, key: Option<&ScopeKey>) -> Option<u64> {
+        if !self.skip_repeats {
+            return None;
+        }
+        let key = key?;
+        if self.never.contains(key) {
+            return None;
+        }
+        self.done.get(key).copied()
+    }
+
+    /// The form region event of the frame just entered (brief S1-261, D2), with the region's own
+    /// optional content entries `own`.
+    pub(crate) fn form_entered(&mut self, own: &[crate::events::OcValue<'_>]) {
+        let visible = self.visible();
+        if let Some(frame) = self.frames.last() {
+            self.sink.form_region(&crate::events::FormRegion {
+                scope: &frame.scope.view(),
+                number: frame.id,
+                skipped: false,
+                visible,
+                oc: own,
+            });
+        }
     }
 
     /// The layer set in effect again, after a change of the marks, the frames or `xobject_oc`.
@@ -1790,11 +1834,7 @@ impl<'i, 'd> Run<'i, 'd> {
         }
         // `inks` executes mask groups as forms, with repeat skipping: their features are in the
         // census (R3 item 7 of brief S1-20); they give no spot colourants (`Mode::mask`).
-        let internal_skip = self.skip_repeats
-            && new
-                .key
-                .as_ref()
-                .is_some_and(|key| self.done.contains(key) && !self.never.contains(key));
+        let internal_skip = self.repeat_of(new.key.as_ref()).is_some();
         if internal_skip {
             return Ok(false);
         }
@@ -1972,6 +2012,9 @@ impl<'i, 'd> Run<'i, 'd> {
 
     /// A warning at the place `at` of the current frame.
     pub(crate) fn note(&mut self, code: &'static str, text: impl Into<String>, at: usize) {
+        if self.quiet {
+            return;
+        }
         self.flush_held();
         let text = text.into();
         if code == "pdf.gs_repair" {
@@ -2386,6 +2429,9 @@ impl<'i, 'd> Run<'i, 'd> {
     /// base text goes to [`Outcome::drawn`](crate::Outcome::drawn). Only the kinds of the S1-96
     /// and S1-102 tables, each under its narrowing; any other kind stays [`Run::repair`].
     pub(crate) fn drawn_repair(&mut self, text: impl Into<String>, at: usize) {
+        if self.quiet {
+            return;
+        }
         self.flush_held();
         let text = text.into();
         self.memo.notes.drawn(&text);
@@ -4084,7 +4130,8 @@ impl<'i, 'd> Run<'i, 'd> {
             if (marks || frame.borrowed) && self.never.insert(key.clone()) {
                 self.memo.retain(held, frame.object)?;
             }
-            if self.done.insert(key) {
+            if let std::collections::btree_map::Entry::Vacant(entry) = self.done.entry(key) {
+                entry.insert(frame.id);
                 self.memo.retain(held, frame.object)?;
             }
         }
@@ -4509,6 +4556,7 @@ const CLAUSES: &[&str] = &[
     "ISO 32000-2 8.6.6.4",
     "ISO 32000-2 8.6.6.5",
     "ISO 32000-2 8.6.8",
+    "ISO 32000-2 8.7.2",
     "ISO 32000-2 8.7.3.1",
     "ISO 32000-2 8.7.3.3",
     "ISO 32000-2 8.7.4.1",
@@ -4524,10 +4572,13 @@ const CLAUSES: &[&str] = &[
     "ISO 32000-2 11.6.5.2",
     "ISO 32000-2 11.6.6",
     "ISO 32000-2 12.5.6.22",
+    "ISO 32000-2 Table 5",
     "ISO 32000-2 Table 63",
     "ISO 32000-2 Table 65",
     "ISO 32000-2 Table 71",
     "ISO 32000-2 Table 73",
+    "ISO 32000-2 Table 74",
+    "ISO 32000-2 Table 75",
     "ISO 32000-2 Table 77",
     "ISO 32000-2 Table 87",
     "ISO 32000-2 Table 92",

@@ -1989,7 +1989,10 @@ impl<'c, 'd> Pass<'c, 'd> {
             codec_memory: limit,
         };
         let mut work = Work::new(self.memory_limit);
-        let own = match ifpdf_image::open(self.colors.doc, image, None, &limits, &mut work) {
+        // Brief S1-263 P2-2: the kinds the render skips keep their former error here (`undrawn`).
+        let own = match ifpdf_image::open(self.colors.doc, image, None, &limits, &mut work)
+            .map_err(ifpdf_image::Error::undrawn)
+        {
             Ok(opened) => opened.layout().jpx.clone(),
             Err(ifpdf_image::Error::Limit { .. }) => {
                 self.memory_out = true;

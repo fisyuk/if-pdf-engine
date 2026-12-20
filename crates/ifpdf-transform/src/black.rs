@@ -1300,27 +1300,30 @@ impl<'d> Black<'d> {
             let resources = page.resources().clone();
             let mut roots: Vec<ObjId> = Vec::new();
             let mut views: Vec<ObjId> = Vec::new();
-            if let Ok(read) = page.annotations() {
-                for annotation in &read.value {
-                    let selected = match annotation.appearance() {
-                        ifpdf_model::Appearance::Stream(value) => value.id(),
-                        _ => None,
-                    };
-                    let printed = annotation.printed();
-                    let Some(ap) = annotation
-                        .dict()
-                        .get(b"AP")
-                        .and_then(|ap| resolve_dict(doc, ap).ok().flatten())
-                    else {
-                        continue;
-                    };
-                    for key in [&b"N"[..], b"D", b"R"] {
-                        for id in appearance_streams(doc, &ap, key) {
-                            if printed && key == b"N" && Some(id) == selected {
-                                views.push(id);
-                            } else {
-                                roots.push(id);
-                            }
+            // S1-263 P2, ruling after diff review 1: an error of the list refuses the step with its
+            // code, as a skip would leave the `/D`, `/R` and other-state `/N` streams of the
+            // annotations beside it unwalked, in silence (the page run leaves out an entry without
+            // `/Subtype`).
+            let read = page.annotations()?;
+            for annotation in &read.value {
+                let selected = match annotation.appearance() {
+                    ifpdf_model::Appearance::Stream(value) => value.id(),
+                    _ => None,
+                };
+                let printed = annotation.printed();
+                let Some(ap) = annotation
+                    .dict()
+                    .get(b"AP")
+                    .and_then(|ap| resolve_dict(doc, ap).ok().flatten())
+                else {
+                    continue;
+                };
+                for key in [&b"N"[..], b"D", b"R"] {
+                    for id in appearance_streams(doc, &ap, key) {
+                        if printed && key == b"N" && Some(id) == selected {
+                            views.push(id);
+                        } else {
+                            roots.push(id);
                         }
                     }
                 }

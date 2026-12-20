@@ -125,11 +125,11 @@ pub enum Equivalent {
     Frac([u16; 4]),
     /// Free place (a plane without a name): there is no equivalent.
     Free,
-    /// An error of the alternate's function or a gs complaint (R11): the kind is in
-    /// [`Notes::repairs`].
-    Refused,
-    /// An alternate kind that is not ready: the plate has no equivalent, the composite lacks it,
-    /// a `pdf.content` note is in [`Notes::warnings`] (brief S1-252, part 2).
+    /// An equivalent that cannot be computed: an alternate kind that is not ready (brief S1-252,
+    /// part 2), a failing tint function, an alternate refused, a function not built, a
+    /// `/Colorants` entry not parsed, a component outside the space (brief S1-263 P2-3). The plate
+    /// is painted, the composite lacks the ink; a `pdf.content` note naming the colourant and the
+    /// cause is in [`Notes::warnings`].
     Unready,
     /// A tint function that leaves fewer results than outputs: no equivalent, drawn as gs draws it
     /// (brief S1-172, D3); the kind is in [`Notes::drawn`].
@@ -655,6 +655,12 @@ pub struct Converter<'d> {
     /// A paint colour is being computed and an own mode can correct it
     /// ([`Converter::keep_fix`]); set only for the duration of [`Converter::compute`].
     paint: bool,
+    /// A fill or stroke colour is being computed ([`Converter::paint_exact`]), not an image's or
+    /// a shading's: the stop variant keeps a tint fault's refusal there (S1-263 P4-6).
+    filling: bool,
+    /// A tint function faulted in evaluation and the colour was left out
+    /// ([`Converter::take_tint_fault`]): an image takes it to leave itself out whole (S1-263 P4-6).
+    tint_fault: bool,
     planes: Planes,
     work: Work,
     ops_left: u64,
@@ -1116,6 +1122,8 @@ impl<'d> Converter<'d> {
             keep: options.keep_black.cmyk.link(),
             black: options.keep_black,
             paint: false,
+            filling: false,
+            tint_fault: false,
             planes: planes.clone(),
             work: Work::new(options.limits.decoded),
             ops_left: options.limits.function_ops,
@@ -2094,6 +2102,7 @@ impl<'d> Converter<'d> {
             *first = f32::from(standard);
         }
         self.padded = color.short_table();
+        self.filling = true;
         let result = self.compute(
             &color.space,
             &components,
@@ -2103,6 +2112,7 @@ impl<'d> Converter<'d> {
             true,
             out,
         );
+        self.filling = false;
         self.padded = false;
         self.scratch.components = components;
         result
@@ -2392,7 +2402,8 @@ impl<'d> Converter<'d> {
     /// The CMYK equivalent of the plane `plane` (R5, D13), as `%%SeparationColor` in gs: a process
     /// one is 32760 on its own channel; a spot colourant is by its first registration
     /// ([`Planes::first`], R10 item 11); a free place and a number outside the planes are `Free`. A
-    /// `/Colorants` entry that did not parse as Separation is a refusal (not measured).
+    /// `/Colorants` entry that did not parse as Separation has no equivalent (not measured; brief
+    /// S1-263 P2-3: [`Equivalent::Unready`]).
     pub fn equivalent_cmyk(&mut self, plane: usize) -> Result<Equivalent, Error> {
         if plane < 4 {
             let mut frac = [0u16; 4];
@@ -2414,13 +2425,37 @@ impl<'d> Converter<'d> {
                 self.event();
                 result
             }
-            None => {
-                self.refuse(
-                    "equivalent: the /Colorants entry is not parsed as Separation (not measured)",
-                );
-                Ok(Equivalent::Refused)
-            }
+            None => Ok(self.no_equivalent(
+                plane,
+                "the /Colorants entry is not parsed as Separation (not measured)",
+            )),
         }
+    }
+
+    /// The escaped name of the spot colourant of plane `plane` (`spots()[plane − 4]`); empty for
+    /// a process plane.
+    fn spot_name(&self, plane: usize) -> String {
+        plane
+            .checked_sub(4)
+            .and_then(|spot| self.planes.spots().get(spot))
+            .map_or_else(String::new, |name| {
+                name.as_bytes().escape_ascii().to_string()
+            })
+    }
+
+    /// Brief S1-263 P2-3 (measure `p2` `eqv_err1`, `eqv_errall`: gs writes the equivalent
+    /// `0 0 0 0`, silent, never stopping): a spot colourant whose CMYK equivalent cannot be
+    /// computed for `kind` is left out of the composite only, as an alternate not drawn (brief
+    /// S1-252, part 2): the plate painted, a `pdf.content` note naming the ink and the cause.
+    fn no_equivalent(&mut self, plane: usize, kind: &str) -> Equivalent {
+        let name = self.spot_name(plane);
+        self.note(
+            "pdf.content",
+            format!(
+                "colourant {name}: {kind}: the plate is painted, the composite has no CMYK equivalent of it"
+            ),
+        );
+        Equivalent::Unready
     }
 
     /// The equivalent by the first registration (the rule is the measurements Z1, Z2 of brief S1-16
@@ -2440,25 +2475,21 @@ impl<'d> Converter<'d> {
                 ..
             } => (alternate, tint, names.len()),
             _ => {
-                self.refuse("equivalent: the first registration is neither Separation nor DeviceN");
-                return Ok(Equivalent::Refused);
+                return Ok(self.no_equivalent(
+                    plane,
+                    "equivalent: the first registration is neither Separation nor DeviceN",
+                ));
             }
         };
         if first.component >= inputs {
-            self.refuse("equivalent: component is outside the space");
-            return Ok(Equivalent::Refused);
+            return Ok(self.no_equivalent(plane, "equivalent: component is outside the space"));
         }
         let mut leaf = match self.alternate_leaf(alternate)? {
             Ok(leaf) => leaf,
             // The plate does not wait for the alternate (brief S1-252, part 2): it is painted,
             // only the composite lacks the ink. A broken alternate likewise (D2).
             Err(Prepared::Unready(kind) | Prepared::Broken(kind)) => {
-                let name = plane
-                    .checked_sub(4)
-                    .and_then(|spot| self.planes.spots().get(spot))
-                    .map_or_else(String::new, |name| {
-                        name.as_bytes().escape_ascii().to_string()
-                    });
+                let name = self.spot_name(plane);
                 self.note(
                     "pdf.content",
                     format!(
@@ -2467,13 +2498,12 @@ impl<'d> Converter<'d> {
                 );
                 return Ok(Equivalent::Unready);
             }
-            Err(Prepared::Refused { kind, .. }) => {
-                self.refuse(&kind);
-                return Ok(Equivalent::Refused);
-            }
+            Err(Prepared::Refused { kind, .. }) => return Ok(self.no_equivalent(plane, &kind)),
             Err(_) => {
-                self.refuse("equivalent: the alternate colour space is not converted");
-                return Ok(Equivalent::Refused);
+                return Ok(self.no_equivalent(
+                    plane,
+                    "equivalent: the alternate colour space is not converted",
+                ));
             }
         };
         // The alternate DeviceGray or ICCBased equal to `gray`, with an intent other than Relative:
@@ -2510,13 +2540,9 @@ impl<'d> Converter<'d> {
                 self.note("pdf.content", kind);
                 return Ok(Equivalent::Unready);
             }
-            Err(Prepared::Refused { kind, .. }) => {
-                self.refuse(&kind);
-                return Ok(Equivalent::Refused);
-            }
+            Err(Prepared::Refused { kind, .. }) => return Ok(self.no_equivalent(plane, &kind)),
             Err(_) => {
-                self.refuse("equivalent: the tint function is not built");
-                return Ok(Equivalent::Refused);
+                return Ok(self.no_equivalent(plane, "equivalent: the tint function is not built"));
             }
         };
         let mut tones = vec![0f32; inputs];
@@ -2533,8 +2559,7 @@ impl<'d> Converter<'d> {
                 self.drawn(&kind);
                 return Ok(Equivalent::Drawn);
             }
-            self.refuse(&kind);
-            return Ok(Equivalent::Refused);
+            return Ok(self.no_equivalent(plane, &kind));
         }
         // The BPC mode of the equivalent: the state at registration, as the intent.
         let key = std::mem::replace(&mut self.black_point, first.black_point);
@@ -2542,10 +2567,7 @@ impl<'d> Converter<'d> {
         self.black_point = key;
         match values? {
             Ok(frac) => Ok(Equivalent::Frac(frac)),
-            Err(kind) => {
-                self.refuse(kind);
-                Ok(Equivalent::Refused)
-            }
+            Err(kind) => Ok(self.no_equivalent(plane, kind)),
         }
     }
 
@@ -2576,6 +2598,13 @@ impl<'d> Converter<'d> {
     /// a paint to learn whether the paint pushed one.
     pub fn last_note(&self) -> Option<(u64, &'static str, &str)> {
         self.notes.last()
+    }
+
+    /// Whether a tint function faulted in evaluation since the last call, its colour left out with
+    /// the drawn kind's note (the converter's last note; S1-263 P4-6); the mark is cleared. Not
+    /// set by too few results, which leave only the sample out.
+    pub fn take_tint_fault(&mut self) -> bool {
+        std::mem::take(&mut self.tint_fault)
     }
 
     /// The converter's accounting now, for [`Converter::rewind`]: the work counts
@@ -3016,14 +3045,19 @@ impl<'d> Converter<'d> {
     ) -> Result<Result<[u16; 4], Painted>, Error> {
         if let Err(fault) = self.eval_function(&alternate.function, tones, outputs)? {
             let kind = format!("error evaluating the tint function: {}", fault.name());
-            if fault == Fault::FewResults {
-                self.drawn(&kind);
-                return Ok(Err(Painted::Cancelled));
+            // A fault in evaluation (S1-263 P4-6; ISO 32000-2 7.10.5 names no outcome): drawn as
+            // gs draws it, the object left out with the drawn kind's note (measure `p4`
+            // `fn_err_*`). The stop variant keeps the refusal of a fill or stroke, where gs
+            // stops; an image or shading is left out as without it (gs draws on).
+            if fault != Fault::FewResults && self.filling && self.doc.gs_stop() {
+                if self.draft {
+                    return Ok(Err(Painted::Cancelled));
+                }
+                return Ok(Err(self.refuse(&format!("{kind}{}", ifpdf_model::GS_STOP))));
             }
-            if self.draft {
-                return Ok(Err(Painted::Cancelled));
-            }
-            return Ok(Err(self.refuse(&kind)));
+            self.drawn(&kind);
+            self.tint_fault = fault != Fault::FewResults;
+            return Ok(Err(Painted::Cancelled));
         }
         match self.values(
             &mut alternate.leaf,

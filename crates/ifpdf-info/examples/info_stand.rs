@@ -11,6 +11,9 @@
 //! - `info_stand --layers <list> --out <CSV>` — corpus, brief S1-259 P2, K2: `info_request` with
 //!   `Request::layer_inks` off and on, alternating, five times each per file; numbers only (the
 //!   list's labels, counts, sums, times).
+//! - `info_stand --forms <list> --out <CSV>` — corpus, brief S1-261, K1: `info_request` off, with
+//!   `Request::forms`, and with `forms` and `forms_hidden`, alternating, five times each per file;
+//!   numbers only.
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::time::Instant;
@@ -32,9 +35,10 @@ fn main() {
         ["--json", path] => json(path),
         ["--list", list, "--out", out] => stand(list, out),
         ["--layers", list, "--out", out] => layers(list, out),
+        ["--forms", list, "--out", out] => forms(list, out),
         _ => {
             eprintln!(
-                "info_stand --json <PDF> | --list <list> --out <CSV> | --layers <list> --out <CSV>"
+                "info_stand --json <PDF> | --list <list> --out <CSV> | --layers <list> --out <CSV> | --forms <list> --out <CSV>"
             );
             std::process::exit(2);
         }
@@ -496,6 +500,154 @@ fn layers(list: &str, out: &str) {
                 .iter()
                 .filter(|layer| layer.print == ifpdf_info::State::Off)
                 .count(),
+        );
+        let _ = file.flush();
+    }
+}
+
+// ---- brief S1-261, K1: the forms over a batch ----
+
+/// The census operators of the first runs of every page, as `info_request` sets them up with the
+/// forms switch `forms`; with `hidden`, also the operators and the pages of the runs with every
+/// optional content shown.
+fn form_operators(doc: &Document, forms: bool, hidden: bool) -> (u64, u64, u64) {
+    fn setup<'d>(doc: &'d Document, layers: ifpdf_model::Layers<'d>, on: bool) -> Interpreter<'d> {
+        let mut it = Interpreter::with_layers(
+            doc,
+            layers,
+            Options {
+                limits: Limits::default().content,
+                ..Options::default()
+            },
+        );
+        it.set_gs_reading(true);
+        it.set_census_detail(ifpdf_content::CensusDetail::Base);
+        it.set_census_forms(on);
+        it
+    }
+    let first = setup(
+        doc,
+        doc.layers().unwrap_or_else(|_| doc.layers_absent()),
+        forms,
+    );
+    let all = setup(doc, doc.layers_ignored(), true);
+    let (mut sum, mut second, mut twice) = (0u64, 0u64, 0u64);
+    for number in 1..=doc.page_count() {
+        let Some(Ok(page)) = doc.page(number) else {
+            continue;
+        };
+        let (outcome, spent) = first.census_measured(&page, &mut ifpdf_content::NoSink);
+        sum += spent.operators;
+        if hidden && outcome.is_ok_and(|outcome| outcome.hidden_oc) {
+            twice += 1;
+            second += all
+                .census_measured(&page, &mut ifpdf_content::NoSink)
+                .1
+                .operators;
+        }
+    }
+    (sum, second, twice)
+}
+
+/// A note of brief S1-261, D3, D5 or D8: its text, past a page prefix, starts with `forms: `.
+fn forms_note(note: &ifpdf_info::Note) -> bool {
+    let text = note.text.as_str();
+    let rest = match text.split_once(": ") {
+        Some((head, rest)) if head.starts_with("page ") => rest,
+        _ => text,
+    };
+    rest.starts_with("forms: ")
+}
+
+fn forms(list: &str, out: &str) {
+    let text = std::fs::read_to_string(list).unwrap_or_default();
+    let Ok(mut file) = std::fs::File::create(out) else {
+        eprintln!("the CSV does not open: {out}");
+        std::process::exit(2);
+    };
+    let _ = writeln!(
+        file,
+        "label,result,pages,same_forms,same_hidden,operators_off,operators_forms,operators_hidden,second_operators,second_pages,forms,placements,piece_info,max_placements,placements_oc,added_hidden,notes,median_off_s,median_forms_s,median_hidden_s"
+    );
+    let cancel = ifpdf_host::Cancel::new();
+    for (index, line) in text.lines().enumerate() {
+        let mut fields = line.split('\t');
+        let path = fields.next().unwrap_or("").trim();
+        if path.is_empty() {
+            continue;
+        }
+        let label = fields
+            .next()
+            .map_or((index + 1).to_string(), str::to_string);
+        let doc = match open(path) {
+            Ok(doc) => doc,
+            Err((code, _)) => {
+                let _ = writeln!(file, "{label},open:{code},,,,,,,,,,,,,,,,,,");
+                continue;
+            }
+        };
+        let mut requests = [ifpdf_info::Request::default(); 3];
+        requests[1].forms = true;
+        requests[2].forms = true;
+        requests[2].forms_hidden = true;
+        let mut times = [Vec::new(), Vec::new(), Vec::new()];
+        let mut reports = [None, None, None];
+        for _ in 0..5 {
+            for (at, request) in requests.iter().enumerate() {
+                let started = Instant::now();
+                let report = ifpdf_info::info_request(&doc, request, &cancel);
+                times[at].push(started.elapsed().as_secs_f64());
+                reports[at] = Some(report);
+            }
+        }
+        let [Some(Ok(off)), Some(Ok(with)), Some(Ok(hidden))] = reports else {
+            let _ = writeln!(file, "{label},info:refused,,,,,,,,,,,,,,,,,,");
+            continue;
+        };
+        let same = |report: &ifpdf_info::Report| {
+            let mut plain = report.clone();
+            plain.data.forms = None;
+            plain.notes.retain(|note| !forms_note(note));
+            plain == off
+        };
+        let listed = with.data.forms.as_deref().unwrap_or_default();
+        let placements: usize = listed.iter().map(|form| form.placements.len()).sum();
+        let ids: BTreeSet<[u32; 2]> = listed.iter().map(|form| form.id).collect();
+        let added = hidden
+            .data
+            .forms
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .filter(|form| !ids.contains(&form.id))
+            .count();
+        let notes = with.notes.iter().filter(|note| forms_note(note)).count()
+            + hidden.notes.iter().filter(|note| forms_note(note)).count();
+        let (operators_off, ..) = form_operators(&doc, false, false);
+        let (operators_forms, ..) = form_operators(&doc, true, false);
+        let (operators_hidden, second, twice) = form_operators(&doc, true, true);
+        let [time_off, time_forms, time_hidden] = times;
+        let _ = writeln!(
+            file,
+            "{label},ok,{},{},{},{operators_off},{operators_forms},{operators_hidden},{second},{twice},{},{placements},{},{},{},{added},{notes},{:.4},{:.4},{:.4}",
+            doc.page_count(),
+            u8::from(same(&with)),
+            u8::from(same(&hidden)),
+            listed.len(),
+            listed.iter().filter(|form| form.piece_info).count(),
+            listed
+                .iter()
+                .map(|form| form.placements.len())
+                .max()
+                .unwrap_or(0),
+            listed
+                .iter()
+                .flat_map(|form| &form.placements)
+                .filter(|placed| !placed.oc.is_empty())
+                .count(),
+            median(time_off),
+            median(time_forms),
+            median(time_hidden),
         );
         let _ = file.flush();
     }

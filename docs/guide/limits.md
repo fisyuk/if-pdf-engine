@@ -151,10 +151,23 @@ The painted geometry of a page (`PageGeometry::new` and its queries). A hit give
 | `objects` | 4194304 (2^22) | painted objects of a page |
 | `points` | 16777216 (2^24) | points a prepared page stores: control points of paths, clips and glyph outlines, entries of the ink and optional content lists |
 | `flattened` | 33554432 (2^25) | points flattening makes for one `ink` call or one `edges` hit |
+| `marked` | defaults of `ifpdf_geometry::MarkedLimits` | what a page keeps under `Options::marked` |
+
+## `ifpdf_geometry::MarkedLimits`
+
+The marked content a page keeps under `Options::marked` (`PageGeometry::marked`): its distinct levels and the raw trees of their property lists. A hit of `levels` gives `geometry.limit` and no answer. A hit of another bound cuts the tree where it is hit (a container that does not fit is cut whole), with one `geometry.tree_cut` warning per bound naming it; the page still answers. Tags and names are not charged: each is held once per page, and they lie in the page's decoded content, which `ifpdf_content::Limits::decoded` bounds.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `levels` | 4194304 (2^22) | distinct marked-content levels of a page |
+| `tree_nodes` | 4096 (2^12) | nodes of one property list's tree |
+| `nodes` | 1048576 (2^20) | nodes of all the trees of a page |
+| `bytes` | 16777216 (2^24) | bytes of the names, strings and dictionary keys of all the trees of a page |
+| `depth` | 64 | levels of one tree; a container or a followed reference is a level; at most 256 |
 
 ## `ifpdf_geometry::TreeLimits`
 
-The raw tree of a page's `/PieceInfo` (`piece_info`). A hit cuts the tree where it is hit, with one `geometry.tree_cut` warning naming the bound; the call still returns. A stream over `stream` gives `geometry.stream`.
+The raw tree of a page's `/PieceInfo` (`piece_info`) or of a Form XObject's (`form_piece_info`). A hit cuts the tree where it is hit, with one `geometry.tree_cut` warning naming the bound; the call still returns. A stream over `stream` gives `geometry.stream`.
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -355,6 +368,8 @@ The text of a page. A hit of `glyphs`, or of a font limit, gives `text.limit` an
 |---|---|---|
 | `content` | defaults of `ifpdf_content::Limits` | the interpreter run of the page |
 | `glyphs` | 4194304 (2^22) | glyphs of the list per page; a glyph with several characters of Unicode text counts once for each |
+| `shown` | 4194304 (2^22) | work of the visibility test of `Options::shown` per page, in units of `ifpdf_geometry::WORK_PER_MS`; past it the glyphs not reached are `None`, with one `text.shown` warning (measured: six production pages took at most 25,661) |
+| `geometry` | defaults of `ifpdf_geometry::Limits` | the geometry the visibility test of `Options::shown` stores and flattens: `objects` (also caps the test's group frames), `points`, `flattened`; its `content` is not read. A hit leaves the glyphs not reached `None`, with one `text.shown` warning naming `geometry.limit` |
 
 ## `ifpdf_text_paths::Limits`
 

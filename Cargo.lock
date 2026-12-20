@@ -814,6 +814,8 @@ dependencies = [
 name = "ifpdf-render"
 version = "0.4.0"
 dependencies = [
+ "cc",
+ "crc32fast",
  "gsref",
  "ifpdf-blend",
  "ifpdf-color",
@@ -828,6 +830,7 @@ dependencies = [
  "ifpdf-raster",
  "libc",
  "libm",
+ "sha2",
  "windows-sys",
 ]
 
@@ -857,6 +860,7 @@ version = "0.4.0"
 dependencies = [
  "ifpdf-content",
  "ifpdf-font",
+ "ifpdf-geometry",
  "ifpdf-host",
  "ifpdf-model",
  "ifpdf-render",

@@ -11,7 +11,9 @@ use ifpdf_font::{Fonts, Refusal};
 use ifpdf_model::{Category, Document, ErrorKind, Layers, ObjId, Object as Obj, Value, Warning};
 
 use crate::clip::{Clips, Node, Shape, meet, rectangle};
+use crate::follow::{self, Outcome};
 use crate::inks::{self, Found};
+use crate::marked::Marks;
 use crate::oc::Oc;
 use crate::store::{
     Geometry, GlyphOutline, LineState, Placed, Seg, Stored, Stroke, apply, control_box, finite,
@@ -31,6 +33,8 @@ struct Frame {
     clip: Option<Arc<Clip>>,
     /// Inside a `Watermark` with `/FixedPrint`.
     fixed: bool,
+    /// The innermost group frame of the follower (brief S1-265, D3.1).
+    group: u32,
 }
 
 /// The inks the paints of a pattern cell give, and the coloured patterns they paint with.
@@ -51,6 +55,10 @@ pub(crate) struct Walked {
     pub(crate) clips: Vec<Node>,
     pub(crate) outlines: Vec<GlyphOutline>,
     pub(crate) warnings: Vec<Warning>,
+    /// The distinct marked-content levels (brief S1-262); empty with `Options::marked` off.
+    pub(crate) marked: Vec<crate::Marked>,
+    /// The follower's looks and outcomes (brief S1-265); `None` for [`crate::PageGeometry::new`].
+    pub(crate) follow: Option<follow::Looks>,
 }
 
 /// A font of the walk: its object, or the address of a direct dictionary the walk holds.
@@ -71,6 +79,8 @@ struct Part {
 pub(crate) struct Walk<'d, 'l> {
     pub(crate) fonts: Fonts<'d, 'l>,
     oc: Oc<'d>,
+    /// The marked-content mirror under `Options::marked` (brief S1-262); `None`: off.
+    marks: Option<Marks<'d>>,
     options: Options,
     pub(crate) error: Option<Error>,
     objects: Vec<Object>,
@@ -97,6 +107,9 @@ pub(crate) struct Walk<'d, 'l> {
     direct: HashMap<usize, Arc<Font>>,
     /// The fonts already warned about (`geometry.font`).
     refused: BTreeSet<FontKey>,
+    /// The follower of `ifpdf-text` (brief S1-265): light text, the looks of the paints, the
+    /// outcomes of the text paints. `None` for [`crate::PageGeometry::new`].
+    pub(crate) follow: Option<Box<follow::State<'d>>>,
 }
 
 /// A path's segments as the store keeps them; `re` becomes its closed subpath (ISO 32000-2,
@@ -150,6 +163,9 @@ impl<'d, 'l> Walk<'d, 'l> {
         Walk {
             fonts,
             oc: Oc::new(doc, layers, options.limits.points),
+            marks: options
+                .marked
+                .then(|| Marks::new(doc, options.limits.marked, options.cancel.clone())),
             options: options.clone(),
             error: None,
             objects: Vec::new(),
@@ -169,6 +185,7 @@ impl<'d, 'l> Walk<'d, 'l> {
             glyphs: HashMap::new(),
             direct: HashMap::new(),
             refused: BTreeSet::new(),
+            follow: None,
         }
     }
 
@@ -340,6 +357,10 @@ impl<'d, 'l> Walk<'d, 'l> {
                 self.pending.push((index, at, key));
             }
         }
+        let marked = match &mut self.marks {
+            Some(marks) => marks.current()?,
+            None => None,
+        };
         let in_glyph = self.frames.iter().any(|frame| frame.glyph);
         let fixed = self.frames.last().is_some_and(|frame| frame.fixed);
         let index32 = u32::try_from(index).unwrap_or(u32::MAX);
@@ -352,6 +373,7 @@ impl<'d, 'l> Walk<'d, 'l> {
             visible,
             in_glyph,
             bounds,
+            marked,
         });
         self.stored.push(Stored {
             geometry,
@@ -362,11 +384,41 @@ impl<'d, 'l> Walk<'d, 'l> {
         if fixed {
             self.fixed.push(index);
         }
+        let group = self.frames.last().map_or(0, |frame| frame.group);
+        if let Some(follow) = self.follow.as_deref_mut() {
+            follow.looks.push(follow::Look {
+                group,
+                ..follow.next
+            });
+        }
         Ok(())
     }
 
-    /// A drawing of the page.
+    /// A drawing of the page; for the follower, the look of its object and the outcome of a text
+    /// paint (brief S1-265, D2.5).
     fn paint(&mut self, paint: &Painted<'_>) -> Result<(), Error> {
+        let Some(follow) = self.follow.as_deref_mut() else {
+            return self.paint_one(paint);
+        };
+        follow.next = follow.look(paint.state, &paint.kind);
+        follow.nothing = false;
+        let text = matches!(paint.kind, PaintKind::Text { .. });
+        let before = self.objects.len();
+        let done = self.paint_one(paint);
+        let added = self.objects.len() > before;
+        if text && let Some(follow) = self.follow.as_deref_mut() {
+            follow.outcomes.push(if added {
+                Outcome::Object(u32::try_from(before).unwrap_or(u32::MAX))
+            } else if follow.nothing {
+                Outcome::Nothing
+            } else {
+                Outcome::NotJudged
+            });
+        }
+        done
+    }
+
+    fn paint_one(&mut self, paint: &Painted<'_>) -> Result<(), Error> {
         let state = paint.state;
         if let Some(frame) = self.frame() {
             frame.clip = Some(Arc::clone(&state.clip));
@@ -453,6 +505,9 @@ impl<'d, 'l> Walk<'d, 'l> {
                     return Ok(());
                 }
                 if fill_part.is_none() && stroke_part.is_none() {
+                    if let Some(follow) = self.follow.as_deref_mut() {
+                        follow.nothing = true;
+                    }
                     return Ok(());
                 }
                 self.text(font, glyphs, fill_part, stroke_part, state)
@@ -558,6 +613,28 @@ impl<'d, 'l> Walk<'d, 'l> {
         if !grow.is_finite() {
             self.infinite();
             return Ok(());
+        }
+        if self.follow.is_some() {
+            // Light text (brief S1-265, D2.6): its clip, parts and look; no glyph, no bounds, out
+            // of the index.
+            let stroke_data = stroke.is_some().then(|| Stroke {
+                user: Arc::from(Vec::new()),
+                ctm,
+                line,
+            });
+            let geometry = Geometry::Text {
+                glyphs: Vec::new(),
+                ctm,
+            };
+            let clip = Some(&state.clip);
+            return self.add(
+                Kind::Text,
+                [fill, stroke],
+                (geometry, stroke_data),
+                EMPTY,
+                None,
+                clip,
+            );
         }
         let (glyphs, bounds) = self.placed(font, shown, stroke.is_some())?;
         let bounds = grow_box(bounds, grow);
@@ -814,10 +891,18 @@ impl<'d, 'l> Walk<'d, 'l> {
                 }
             }
         }
+        debug_assert!(
+            self.follow.is_none() || self.frames.len() == 1,
+            "the follower's frames are back to the page"
+        );
+        let mut follow = self.follow.take().map(|follow| follow.into_looks());
         let mut objects = self.objects;
         let mut stored = self.stored;
         if fixed && !self.fixed.is_empty() {
             let drop: BTreeSet<usize> = self.fixed.iter().copied().collect();
+            if let Some(follow) = &mut follow {
+                renumber(follow, &drop);
+            }
             let mut at = 0;
             objects.retain(|_| {
                 at += 1;
@@ -834,6 +919,14 @@ impl<'d, 'l> Walk<'d, 'l> {
         }
         let mut warnings = self.oc.warnings;
         warnings.append(&mut self.warnings);
+        let marked = match self.marks {
+            Some(marks) => {
+                let (table, mut found) = marks.finish();
+                warnings.append(&mut found);
+                table
+            }
+            None => Vec::new(),
+        };
         if self.infinite > 0 {
             warnings.push(Warning {
                 code: "geometry.content",
@@ -851,7 +944,42 @@ impl<'d, 'l> Walk<'d, 'l> {
             clips: self.clips.nodes,
             outlines: self.outlines,
             warnings,
+            marked,
+            follow,
         })
+    }
+}
+
+/// The follower's looks and outcomes without the objects `drop` (brief S1-265, D2.5).
+fn renumber(follow: &mut follow::Looks, drop: &BTreeSet<usize>) {
+    let mut at = 0;
+    follow.looks.retain(|_| {
+        at += 1;
+        !drop.contains(&(at - 1))
+    });
+    // The dropped objects below each index up to the count of objects, in one pass (diff review
+    // D11: no count of the drops per outcome).
+    let mut below = Vec::with_capacity(at + 1);
+    let mut count = 0usize;
+    for index in 0..=at {
+        below.push(count);
+        if drop.contains(&index) {
+            count += 1;
+        }
+    }
+    for outcome in &mut follow.outcomes {
+        if let Outcome::Object(index) = *outcome {
+            let index = index as usize;
+            *outcome = if drop.contains(&index) {
+                Outcome::NotJudged
+            } else {
+                let before = match below.get(index) {
+                    Some(before) => *before,
+                    None => drop.range(..index).count(),
+                };
+                Outcome::Object(u32::try_from(index - before).unwrap_or(u32::MAX))
+            };
+        }
     }
 }
 
@@ -917,6 +1045,13 @@ impl Sink for Walk<'_, '_> {
             frame.clip = Some(Arc::clone(&op.state.clip));
         }
         let lookup = self.lookup.take();
+        if let Some(marks) = &mut self.marks {
+            match op.name {
+                b"BMC" | b"BDC" => marks.push(op, lookup.as_ref()),
+                b"EMC" => marks.pop(),
+                _ => {}
+            }
+        }
         match op.name {
             b"BMC" => self.oc.push(None),
             b"BDC" => {
@@ -974,14 +1109,37 @@ impl Sink for Walk<'_, '_> {
             glyph: parent.is_some_and(|frame| frame.glyph),
             fixed: parent.is_some_and(|frame| frame.fixed),
             clip: parent.and_then(|frame| frame.clip.clone()),
+            group: parent.map_or(0, |frame| frame.group),
             ..Frame::default()
         };
         let depth = self.oc.depth();
         let mut flow = Flow::Continue;
         let mut form = None;
         match scope {
-            Scope::Page { .. } => return Flow::Continue,
-            Scope::SoftMask { .. } => flow = Flow::Skip,
+            Scope::Page { group } => {
+                if let Some(follow) = self.follow.as_deref_mut() {
+                    follow.page(*group);
+                }
+                return Flow::Continue;
+            }
+            Scope::SoftMask {
+                mask,
+                matrix,
+                bbox,
+                clip,
+                group,
+            } => {
+                flow = Flow::Skip;
+                if self.follow.is_some() {
+                    let clip = match self.clip_id(clip) {
+                        Ok(clip) => clip,
+                        Err(error) => return self.stop(error),
+                    };
+                    if let Some(follow) = self.follow.as_deref_mut() {
+                        follow.mask(mask, (matrix, bbox), clip, *group);
+                    }
+                }
+            }
             Scope::Glyph { .. } => frame.glyph = true,
             Scope::Pattern { pattern, .. } => {
                 let uncoloured = pattern
@@ -1001,8 +1159,15 @@ impl Sink for Walk<'_, '_> {
                 form: value,
                 matrix,
                 bbox,
-                ..
+                group,
+                caller,
             } => {
+                if let (Some(follow), Some(group)) = (self.follow.as_deref_mut(), group) {
+                    match follow.form(frame.group, caller, group) {
+                        Ok(at) => frame.group = at,
+                        Err(error) => return self.stop(error),
+                    }
+                }
                 if let Some(oc) = value.key(b"OC") {
                     match self.oc.entry(&oc) {
                         Ok(Some(entry)) => frame.held.push((depth, entry)),
@@ -1017,10 +1182,13 @@ impl Sink for Walk<'_, '_> {
                 form = Some(quad);
             }
             Scope::Annotation { annotation, .. } => {
-                frame.fixed |= annotation.pending().fixed_print;
-                if annotation.pending().no_rotate {
-                    flow = Flow::Skip;
+                if let Some(follow) = self.follow.as_deref_mut() {
+                    match follow.annotation(frame.group, annotation) {
+                        Ok(at) => frame.group = at,
+                        Err(error) => return self.stop(error),
+                    }
                 }
+                frame.fixed |= annotation.pending().fixed_print;
                 let mut values = Vec::new();
                 if let Some(oc) = annotation.value.key(b"OC") {
                     values.push(oc);

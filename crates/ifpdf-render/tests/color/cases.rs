@@ -242,10 +242,13 @@ pub fn page10(name: &str, ids: &[&str], set: Set) -> Case {
             .expect(Expect::NotReady("Ilya"))
             .draft(Draft::Own)
             .complaint(),
-        ["F17"] | ["O27"] => case
+        ["O27"] => case
             .expect(Expect::NotReady("Ilya"))
             .draft(Draft::Match)
             .complaint(),
+        // A tint function that faults in evaluation: the fill is left out, as gs paints nothing of
+        // it (S1-263 P4-6).
+        ["F17"] => case.draft(Draft::Match).complaint(),
         // A profile the engine does not process: its Device `/Alternate`, as gs paints it
         // with a complaint; a Device alternate is not counted (S1-50 C7, D:205).
         ["R13"] => case.draft(Draft::Match).complaint(),

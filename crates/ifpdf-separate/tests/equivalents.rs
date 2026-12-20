@@ -1,8 +1,9 @@
 //! Spot ink equivalents and the composite with spot inks (brief S1-16, R10, A5; step 4).
 //!
-//! - `refused_equivalent_refuses_the_page` — without gs: an equivalent that cannot be computed (a
-//!   function error of the alternate) — the page is refused without 'draft' (R10, R11); in 'draft'
-//!   — plates, the ink has no `Plane::equivalent`, the composite is without it, with a warning.
+//! - `failing_equivalent_keeps_the_plates` — without gs: an equivalent that cannot be computed (a
+//!   function error of the alternate; brief S1-263 P2-3) — the page is drawn without 'draft', the
+//!   ink is on its plate, it has no `Plane::equivalent`, the composite is without it, with a
+//!   `pdf.content` note.
 //! - `unready_alternate_keeps_the_plates` — without gs: an alternate of a kind that is not ready
 //!   at an ink with its own plate (brief S1-252, part 2) — the page is drawn without 'draft', the
 //!   ink has no `Plane::equivalent`, the composite is without it, with a `pdf.content` note.
@@ -44,7 +45,8 @@ use util::*;
 const PPI: u32 = 72;
 
 /// A type 4 with division by zero: the alternate function is not computed (as the case `EqT` of
-/// `ifpdf-color`; gs is silent and writes `0 0 0 0`, by brief S1-15 — a refusal).
+/// `ifpdf-color`; gs is silent and writes `0 0 0 0`; by brief S1-263 P2-3 the ink is left out of
+/// the composite only).
 fn broken() -> Vec<u8> {
     stream(
         "/FunctionType 4 /Domain [0 1] /Range [0 1 0 1 0 1 0 1]",
@@ -154,34 +156,19 @@ fn two_spots(bad: &str, bad_ops: &str, objects: Vec<Vec<u8>>) -> Vec<u8> {
     pdf.bytes()
 }
 
-/// Without 'draft' — a page refusal with the kind `kind` of the task `task`, the operation has the
-/// full text `text`: the reason and the ink (diff review of step 4, item 1); in 'draft' — only
-/// `Bad` has no `Plane::equivalent`, the operation composite = the composite of the plates with an
-/// equivalent and a warning about `Bad`; `painted` — the ink of `Bad` is on the plate.
-fn check_refusal(pdf: &[u8], task: &str, kind: &str, painted: bool, text: &str) {
-    match render_page(pdf, false) {
-        Err(Error::NotReady(missing)) => assert!(
-            missing
-                .iter()
-                .any(|m| m.task == task && m.kinds.iter().any(|k| k.contains(kind))),
-            "{missing:?}"
-        ),
-        other => panic!("expected NotReady '{task}', got {:?}", other.map(|_| "Ok")),
-    }
-    let engine = engine();
-    let refused = run(
-        &engine,
-        sep::Options {
-            ppi: PPI,
-            bpc: true,
-            ..Default::default()
-        },
-        pdf,
+/// An alternate function error (brief S1-263 P2-3; gs is silent and writes `0 0 0 0`, S1-263
+/// measure `p2` `eqv_err1`): the page is drawn without 'draft', the ink `Bad` is on its plate, it
+/// has no `Plane::equivalent`, one `pdf.content` note names it, the operation gives neither
+/// `render.not_ready` nor `render.draft`, and its composite is that of the plates with an
+/// equivalent. Catches the page refusal kept and the ink put back into the composite.
+#[test]
+fn failing_equivalent_keeps_the_plates() {
+    let pdf = two_spots(
+        "/DeviceCMYK 5 0 R",
+        "/B cs 0.5 scn 2 2 4 4 re f",
+        vec![broken()],
     );
-    assert_eq!(error_code(&refused).as_deref(), Some("render.not_ready"));
-    assert_eq!(error_text(&refused), text, "refusal text");
-
-    let rendered = render_page(pdf, true).expect("draft");
+    let rendered = render_page(&pdf, false).expect("drawn without 'draft'");
     let planes = &rendered.plates.planes;
     let named: Vec<(&[u8], bool)> = planes
         .iter()
@@ -198,28 +185,30 @@ fn check_refusal(pdf: &[u8], task: &str, kind: &str, painted: bool, text: &str) 
             (b"Bad", false)
         ]
     );
-    let draft = run(
+    let notes = rendered
+        .warnings
+        .iter()
+        .filter(|w| w.code == "pdf.content" && w.text.starts_with("colourant Bad: "))
+        .count();
+    assert_eq!(notes, 1, "{:?}", rendered.warnings);
+    let engine = engine();
+    let normal = run(
         &engine,
         sep::Options {
             ppi: PPI,
-            draft: true,
             bpc: true,
             ..Default::default()
         },
-        pdf,
+        &pdf,
     );
-    assert_eq!(draft.outcome.status, Status::Warning);
     assert!(
-        draft
+        !normal
             .outcome
             .messages
             .iter()
-            .any(|m| m.code == "render.draft"
-                && m.text
-                    == "page 1: 'draft': ink Bad is not in the composite: its CMYK equivalent \
-                    was not computed"),
+            .any(|m| m.code == "render.not_ready" || m.code == "render.draft"),
         "{:?}",
-        draft.outcome.messages
+        normal.outcome.messages
     );
     let inks: Vec<(Ink<'_>, Equivalent)> = planes
         .iter()
@@ -230,31 +219,11 @@ fn check_refusal(pdf: &[u8], task: &str, kind: &str, painted: bool, text: &str) 
         .collect();
     let (w, h) = (rendered.plates.width, rendered.plates.height);
     let want = tiff_composite(w, h, &inks, PPI, TiffCompression::Lzw, u64::MAX).unwrap();
-    assert_eq!(output(&draft, "p1.tif").bytes, want);
-    // The ink of `Bad` is on the plate (if it was painted), it did not enter the composite.
+    assert_eq!(output(&normal, "p1.tif").bytes, want);
     let Samples::U8(bad) = &planes[5].samples else {
         unreachable!()
     };
-    assert_eq!(bad.iter().any(|&v| v > 0), painted);
-}
-
-/// An alternate function error: the complaint 'Ilya: gs_repair' with the kind 'equivalent: …'.
-#[test]
-fn refused_equivalent_refuses_the_page() {
-    let pdf = two_spots(
-        "/DeviceCMYK 5 0 R",
-        "/B cs 0.5 scn 2 2 4 4 re f",
-        vec![broken()],
-    );
-    check_refusal(
-        &pdf,
-        "Ilya",
-        "equivalent",
-        true,
-        "page 1: not repaired: (equivalent: error evaluating the tint function: division by 0; \
-         colourant Bad: CMYK equivalent is not computed); draft mode draws the page (-difPDFDraft \
-         on the command line)",
-    );
+    assert!(bad.iter().any(|&v| v > 0), "the plate of Bad is painted");
 }
 
 /// A not-ready kind of the alternate (CalRGB without nine numbers of `/Matrix`) at a spot ink with

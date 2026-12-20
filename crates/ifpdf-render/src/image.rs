@@ -62,6 +62,10 @@ pub(crate) struct Notes {
     /// (S1-102, K10); the image is drawn as gs draws it. The text goes to `Rendered::repairs`,
     /// never to a refusal.
     pub(crate) drawn: Vec<String>,
+    /// `pdf.external_file`: an image XObject whose external file gives no data within the image
+    /// work left or whose `/FFilter` output is over it ([`ifpdf_image::Error::External`], brief
+    /// S1-263 P2-2): the image left out, the page drawn, in every reading.
+    pub(crate) external: Vec<String>,
 }
 
 /// A record of the divergence of the `Indexed` index of an image from gs (S7 of S1-15 for an
@@ -102,6 +106,9 @@ pub(crate) struct Kept {
     work: u64,
     /// The profile header's answer of the reading and the work of its read ([`Header`]).
     answer: Option<Header>,
+    /// The bytes of a record an embedder's hook gave and the offset of its row 0 (brief
+    /// S1-266-P4, D4): its rows are served from them, never copied, and `chunks` is empty.
+    read: Option<(crate::kept_record::Buffer, usize)>,
 }
 
 /// The profile header's answer of a reading ([`ifpdf_image::Opened::header_answer`]) and the
@@ -122,7 +129,78 @@ impl Kept {
             notes: ifpdf_image::Notes::default(),
             work: 0,
             answer: None,
+            read: None,
         }
+    }
+
+    /// The record of a hook's `buffer` that [`crate::kept_record::parse`] accepted (brief
+    /// S1-266-P4, D4): `count` rows of `row_bytes` bytes from `parsed.head` on.
+    pub(crate) fn from_read(
+        buffer: crate::kept_record::Buffer,
+        row_bytes: usize,
+        height: u32,
+        parsed: crate::kept_record::Parsed,
+    ) -> Kept {
+        let crate::kept_record::Parsed {
+            head,
+            count,
+            work,
+            answer,
+            notes,
+        } = parsed;
+        Kept {
+            chunks: Vec::new(),
+            row_bytes,
+            height,
+            per: 1,
+            count,
+            notes,
+            work,
+            answer,
+            read: Some((buffer, head)),
+        }
+    }
+
+    /// The bytes of the rows of a hook's record, 0 for a decoded one.
+    fn read_bytes(&self) -> usize {
+        self.read
+            .as_ref()
+            .map_or(0, |_| (self.count as usize).saturating_mul(self.row_bytes))
+    }
+
+    /// The rows in order, as held (brief S1-266-P4, D4, what the encoder reads): each chunk's
+    /// rows, or the rows of a hook's record.
+    pub(crate) fn parts(&self) -> impl Iterator<Item = &[u8]> {
+        let read = self.read.as_ref().map(|(buffer, at)| {
+            let bytes: &[u8] = (**buffer).as_ref();
+            bytes.get(*at..at + self.read_bytes()).unwrap_or(&[])
+        });
+        read.into_iter()
+            .chain(self.chunks.iter().map(Vec::as_slice))
+    }
+
+    pub(crate) fn row_bytes(&self) -> usize {
+        self.row_bytes
+    }
+
+    pub(crate) fn height(&self) -> u32 {
+        self.height
+    }
+
+    pub(crate) fn count(&self) -> u32 {
+        self.count
+    }
+
+    pub(crate) fn work(&self) -> u64 {
+        self.work
+    }
+
+    pub(crate) fn answer(&self) -> Option<Header> {
+        self.answer
+    }
+
+    pub(crate) fn notes(&self) -> &ifpdf_image::Notes {
+        &self.notes
     }
 
     /// Append the next row. A new chunk of `b` bytes is allocated only once `grow(b)` grants it.
@@ -151,6 +229,14 @@ impl Kept {
 
     /// Row `y` of the record.
     fn row(&self, y: u32) -> Option<&[u8]> {
+        if let Some((buffer, at)) = &self.read {
+            if y >= self.count {
+                return None;
+            }
+            let start = (y as usize).checked_mul(self.row_bytes)?.checked_add(*at)?;
+            let bytes: &[u8] = (**buffer).as_ref();
+            return bytes.get(start..start.checked_add(self.row_bytes)?);
+        }
         let y = y as usize;
         let at = (y % self.per) * self.row_bytes;
         self.chunks.get(y / self.per)?.get(at..at + self.row_bytes)
@@ -167,7 +253,8 @@ impl Kept {
         kept
     }
 
-    /// The bytes of the record in the store (S1-178, D6): its rows and its notes.
+    /// The bytes of the record in the store (S1-178, D6): its rows and its notes. A hook's record
+    /// (brief S1-266-P4, D4) counts its whole buffer as its rows.
     pub(crate) fn bytes(&self) -> u64 {
         let notes = &self.notes;
         let texts: usize = [
@@ -185,12 +272,17 @@ impl Kept {
             .iter()
             .map(|note| note.text.len() + note.was.as_ref().map_or(0, String::len))
             .sum();
-        let rows: usize = self.chunks.iter().map(Vec::capacity).sum();
+        let read = self
+            .read
+            .as_ref()
+            .map_or(0, |(buffer, _)| (**buffer).as_ref().len());
+        let rows: usize = self.chunks.iter().map(Vec::capacity).sum::<usize>() + read;
         (rows + texts + drawn) as u64
     }
 
     /// The bytes the store charges for the record (brief S1-234 P1, D3): its row chunks as the
-    /// allocator's blocks, its notes as [`Kept::bytes`] counts them.
+    /// allocator's blocks, its notes as [`Kept::bytes`] counts them. A hook's record: the rows of its
+    /// buffer's length and its notes, as a decoded record of those rows (brief S1-266-P4, D4).
     pub(crate) fn held(&self) -> u64 {
         let rows: usize = self.chunks.iter().map(Vec::capacity).sum();
         let chunks = self.chunks.iter().map(crate::kept::vec_block).sum::<u64>();
@@ -295,6 +387,10 @@ pub(crate) struct Reader<'a> {
     external: bool,
     /// The profile header's answer of the reading, settled ([`Reader::settle`]).
     header: Option<Header>,
+    /// The store whose hook is asked for the record at the first draw that reads the image
+    /// (brief S1-266-P4, D2; [`Reader::ask`]): set where its memory missed, the image keyed by its
+    /// content and its record keepable.
+    ask: Option<crate::KeptDocument>,
 }
 
 impl<'a> std::ops::Deref for Reader<'a> {
@@ -354,6 +450,7 @@ impl<'a> Reader<'a> {
             resumed: false,
             external: false,
             header: None,
+            ask: None,
         };
         let layout = reader.opened.layout();
         let id = match src {
@@ -377,19 +474,27 @@ impl<'a> Reader<'a> {
         }
         // The store, where the image would be decoded: after the pass record missed.
         if let Some(kept) = dev.kept.clone().filter(|_| !reader.external) {
+            let need = (layout.row_bytes as u64).saturating_mul(u64::from(layout.height));
+            let bound = kept.limit().min(dev.limits.image_bytes);
             let key = crate::kept::ImageKey {
-                id,
+                source: kept.source(id, need <= bound),
                 row_bytes: layout.row_bytes,
                 height: layout.height,
                 mask,
                 image_bytes: dev.limits.image_bytes,
                 codec_memory: dev.limits.codec_memory,
             };
-            let need = (layout.row_bytes as u64).saturating_mul(u64::from(layout.height));
-            let bound = kept.limit().min(dev.limits.image_bytes);
             match kept.image(&key, &layout) {
                 Some(record) => reader.stored = Some(record),
                 None => {
+                    // S1-266-P4, D2: the hook is asked at the first draw that reads the image,
+                    // not here.
+                    if need <= bound
+                        && matches!(key.source, crate::kept_key::Source::Content(_))
+                        && kept.records()
+                    {
+                        reader.ask = Some(kept.clone());
+                    }
                     // S1-212 P1: the stream's Flate restart index, else its build by the decode.
                     match kept.index(&key, &layout) {
                         Some(index) if reader.record.is_none() => reader.index = Some(index),
@@ -405,6 +510,25 @@ impl<'a> Reader<'a> {
             reader.store = Some(key);
         }
         reader
+    }
+
+    /// The pending ask of the store's hook (brief S1-266-P4, D2), run once, outside every lock, at
+    /// the first draw that reads the image: a valid record becomes the store's record, a memory
+    /// hit (the capture and its charge dropped, the capture first; the index not used); else the
+    /// image is decoded as without the hook.
+    fn ask(&mut self) {
+        let Some(kept) = self.ask.take() else {
+            return;
+        };
+        let Some(key) = self.store.as_ref() else {
+            return;
+        };
+        if let Some(record) = kept.ask(key, &self.opened.layout()) {
+            self.capture = None;
+            self.charge = None;
+            self.index = None;
+            self.stored = Some(record);
+        }
     }
 
     /// The pass record of a stream without a codec (S1-75 P3, R2): its record (`ready`), or a
@@ -449,6 +573,7 @@ impl<'a> Reader<'a> {
         work: &mut Data,
         mut row: impl FnMut(u32, &[u8]) -> Flow,
     ) -> Result<ifpdf_image::Notes, ifpdf_image::Error> {
+        self.ask();
         if let Some(kept) = &self.ready {
             let left = work.left() as u64;
             if kept.work > left {
@@ -588,6 +713,8 @@ impl<'a> Reader<'a> {
         wanted: impl FnOnce(u64) -> Option<Option<(u32, u32)>>,
         mut row: impl FnMut(u32, &[u8]) -> Flow,
     ) -> Result<ifpdf_image::Notes, ifpdf_image::Error> {
+        // S1-266-P4, D2 (variant A): the hook before the index.
+        self.ask();
         let served = self
             .index
             .take()
@@ -653,6 +780,11 @@ impl<'a> Reader<'a> {
         if !self.opened.header_pending() {
             return;
         }
+        // S1-266-P4, D2: the header is read for the draw; the hook first, unless the draw's own
+        // record answers.
+        if kept.is_none() {
+            self.ask();
+        }
         let recorded = kept
             .or_else(|| self.ready.as_ref().and_then(|record| record.answer))
             .or_else(|| self.stored.as_ref().and_then(|record| record.answer))
@@ -676,8 +808,12 @@ impl<'a> Reader<'a> {
     /// decode ([`Opened::set_room`]: DCT, JPX) would decode, the store not holding the image.
     fn recorded(&mut self, work: &mut Data, kept: &KeptReading) -> bool {
         let codec = self.opened.layout().codec;
-        let decodes = matches!(codec, ifpdf_image::Codec::Dct | ifpdf_image::Codec::Jpx)
-            && self.stored.is_none();
+        let windowed = matches!(codec, ifpdf_image::Codec::Dct | ifpdf_image::Codec::Jpx);
+        // S1-266-P4, D2: a DCT or JPX image the store misses would decode: the hook first.
+        if windowed {
+            self.ask();
+        }
+        let decodes = windowed && self.stored.is_none();
         if decodes || kept.work > work.left() as u64 {
             return false;
         }
@@ -712,7 +848,9 @@ impl<'a> Reader<'a> {
         {
             let record = done.clone().or(self.captured.map(Arc::new));
             if let Some(record) = record {
-                kept.put_image(key, self.opened.layout(), record, self.charge);
+                kept.put_image(key, self.opened.layout(), Arc::clone(&record), self.charge);
+                // S1-266-P4, D2: the same record to the hook, outside the lock.
+                kept.offer(key, &self.opened.layout(), &record);
             }
         }
         // S1-212 P1: the index a decode built, after its record; a draw served from one.
@@ -927,6 +1065,19 @@ fn refused(dev: &mut Device<'_>, error: ifpdf_image::Error) -> Result<(), Error>
             Ok(())
         }
         ifpdf_image::Error::Drawn { was, .. } => refused(dev, *was),
+        // Brief S1-263 P2-2: the own data of an image XObject from an external file over the image
+        // work left (or its `/FFilter` output over it) leave the image out, as D8 of S1-159 leaves
+        // out a file that gives no data (`ifpdf-content`, `image_xobject`): `pdf.external_file`,
+        // the record `external_file`, whole, in every reading, never a stop. A `/Mask` or `/SMask`
+        // stream and a stencil keep the refusal (`was`), as `external_data` of `ifpdf-image` says.
+        ifpdf_image::Error::External { text, .. } if dev.images.own => {
+            let note = format!("Do: image: {text}: not drawn");
+            dev.images
+                .omit("external_file", "pdf.external_file", &note, true);
+            push(&mut dev.images.notes.external, note);
+            Ok(())
+        }
+        ifpdf_image::Error::External { was, .. } => refused(dev, *was),
     }
 }
 
@@ -1025,14 +1176,17 @@ fn draw_event(dev: &mut Device<'_>, paint: &Paint<'_>, image: &Image) -> Result<
     // A stencil mask with a shading pattern (ISO 32000-2 §8.9.6.2: painted with the current fill
     // colour, a pattern included; brief S1-252, I2): the region is what the stencil mask would
     // paint, collected as for a tile, and the shading paints it, as for a glyph (brief S1-73 P2,
-    // T1). Under the compositor by the same path. A `d1` glyph: aside (guard in
-    // [`Device::color`]).
-    let shaded = if image.masks.stencil && !dev.in_cached_glyph() {
+    // T1). Under the compositor by the same path, and in a `d1` glyph the cache does not
+    // collect. In a `d1` glyph the cache collects, a stencil mask joins the glyph's union whatever
+    // the colour (ISO 32000-2 9.6.4: "an image mask is acceptable"; S1-263 P3-4), collected the
+    // same way; a tiling colour keeps its own region.
+    let in_union = image.masks.stencil && !tiled && dev.glyph_collecting();
+    let shaded = if image.masks.stencil && !dev.glyph_collecting() {
         crate::device::shading_fill_pattern(paint.state)
     } else {
         None
     };
-    let collected = tiled || shaded.is_some();
+    let collected = tiled || shaded.is_some() || in_union;
     if collected {
         dev.tiling_collect_begin();
     }
@@ -1050,20 +1204,26 @@ fn draw_event(dev: &mut Device<'_>, paint: &Paint<'_>, image: &Image) -> Result<
     } else {
         result
     };
-    let region = match shaded {
-        Some(pattern) => {
-            let taken = dev.tiling_collect_take();
-            result.and(taken).map(|runs| Some((pattern, runs)))
-        }
-        None => result.map(|()| None),
+    let region = if shaded.is_some() || in_union {
+        let taken = dev.tiling_collect_take();
+        result.and(taken).map(Some)
+    } else {
+        result.map(|()| None)
     };
     dev.images.held = 0;
     dev.images.work = work;
     dev.spent.image_work = dev.images.used(&dev.images.work);
-    match region? {
-        Some((pattern, runs)) => {
-            crate::shading::pattern_area(dev, runs, paint.state, &pattern, false)
+    let Some(runs) = region? else {
+        return Ok(());
+    };
+    match shaded {
+        Some(pattern) => crate::shading::pattern_area(dev, runs, paint.state, &pattern, false),
+        // The union: a shading pattern keeps its state for the glyph's end, a solid colour sets
+        // the ink the union is painted in.
+        None if crate::device::shading_fill_pattern(paint.state).is_some() => {
+            dev.collect_shaded(runs, paint.state).map(|_| ())
         }
+        None if dev.color(paint.state)? => dev.compose_marks(runs, paint.state),
         None => Ok(()),
     }
 }
@@ -1297,7 +1457,7 @@ fn composed(
     // painted object (ISO 32000-2 11.6.4.3; brief S1-252, P3c), so the image is drawn as on the
     // page, its own object under the mask. gs puts the showing into a group (measure of step 5b,
     // `T-izobr-v-glife-pod-maskoy*`; S1-252-P3c `measurements.md`).
-    if dev.glyph_collecting() && !opaque {
+    if dev.glyph_collecting() && !opaque && !image.masks.stencil {
         dev.compose_unmodeled(
             "image in a Type 3 glyph with a cache at ca < 1, a mode other than Normal or a mask: merging with the fills of the glyph is not described",
         );
@@ -1333,6 +1493,11 @@ fn composed(
     let own = if image.masks.soft {
         match soft_mask(dev.doc, image)? {
             Soft::Ignored => None,
+            Soft::Dropped(text) => {
+                dev.images.omit("mask_dropped", "pdf.content", text, false);
+                dev.images.content(text.into());
+                None
+            }
             Soft::Unmodeled(kind) => {
                 dev.compose_unmodeled(kind);
                 return consume(dev, image, work);
@@ -1341,8 +1506,8 @@ fn composed(
                 dev.images.content_skip(text, None);
                 return Ok(());
             }
-            Soft::Image(smask, matte, note) => {
-                if let Some(text) = note {
+            Soft::Image(smask, matte, notes) => {
+                for text in notes {
                     dev.images.content(text);
                 }
                 let mut matte = matte;
@@ -1417,6 +1582,14 @@ fn composed(
     result.and(end)
 }
 
+/// The note of an image `/SMask` that is a name ([`Soft::Dropped`]).
+const SMASK_NAME: &str =
+    "image /SMask is a name (ISO 32000-2 Table 87: a stream): drawn without the soft mask";
+
+/// The note of an image `/SMask` stream without `/BitsPerComponent`, read at 1 bit as gs reads it.
+const SMASK_NO_BPC: &str =
+    "image /SMask: /BitsPerComponent is absent (ISO 32000-2 Table 143: required): read as 1";
+
 /// The 'by the standard' records of its own `/SMask`.
 const SMASK_OVER_MASK: &str = "image: by the standard (ISO 32000-1, Table 89, SMask): its own /SMask cancels the /Mask of the image";
 
@@ -1424,23 +1597,30 @@ const SMASK_OVER_MASK: &str = "image: by the standard (ISO 32000-1, Table 89, SM
 enum Soft {
     /// Absent or not a stream — gs ignores it (§8.6).
     Ignored,
+    /// A name, which ISO 32000-2 Table 87 forbids (a stream): the image is drawn without a soft
+    /// mask, as gs draws it (S1-263 P1-4, measures `p1`, `p1b`, `p1e`), with the `pdf.content` note
+    /// and a `mask_dropped` record.
+    Dropped(&'static str),
     /// A kind without a model (`R10+`).
     Unmodeled(&'static str),
     /// A soft-mask image the standard forbids (Tables 143, 144; brief S1-252, D2): the image is not
     /// drawn, the note names the clause (`pdf.content`).
     Forbidden(String),
-    /// The mask image (DeviceGray), `/Matte` as numbers and the note of a forbidden `/Matte` read
-    /// as absent.
-    Image(Box<Image>, Option<Vec<f64>>, Option<String>),
+    /// The mask image (DeviceGray), `/Matte` as numbers and the notes of a forbidden key read as
+    /// gs reads it: `/BitsPerComponent` absent, `/Matte` read as absent.
+    Image(Box<Image>, Option<Vec<f64>>, Vec<String>),
 }
 
 /// The `/SMask` of an image (§8.6): a stream — the mask image in DeviceGray with its own `/Width`,
-/// `/Height`, `/BitsPerComponent`, `/Filter`, `/Decode`; a name — `R10+` (gs looks it up in the
-/// `ExtGState` resources); anything else — gs ignores it. `SMaskInData` — `R10+` (the S1-17 decoder
+/// `/Height`, `/BitsPerComponent`, `/Filter`, `/Decode`; a name — drawn without the soft mask,
+/// as gs (S1-263 P1-4); anything else — gs ignores it. `SMaskInData` — `R10+` (the S1-17 decoder
 /// does not output the JPX alpha channel).
 fn soft_mask(doc: &Document, image: &Image) -> Result<Soft, Error> {
+    // ISO 32000-2 8.9.7: an inline image's entries other than those of Table 91 "shall be
+    // ignored", and `/SMask` is not among them: drawn without it, no note (brief S1-263 P2-4; gs
+    // draws it so, measures `p2`, `p2b`). The content reaches no such return today.
     let Src::Value(value) = &image.dict else {
-        return Ok(Soft::Unmodeled("/SMask on an inline image"));
+        return Ok(Soft::Ignored);
     };
     let Some(dict) = value.dict() else {
         return Ok(Soft::Ignored);
@@ -1478,12 +1658,12 @@ fn soft_mask(doc: &Document, image: &Image) -> Result<Soft, Error> {
         })? {
             Some(v) if v.stream().is_some() => v,
             Some(v) if matches!(v.object(), Some(Object::Name(_))) => {
-                return Ok(Soft::Unmodeled("image /SMask is a name"));
+                return Ok(Soft::Dropped(SMASK_NAME));
             }
             _ => return Ok(Soft::Ignored),
         },
         Object::Name(_) => {
-            return Ok(Soft::Unmodeled("image /SMask is a name"));
+            return Ok(Soft::Dropped(SMASK_NAME));
         }
         _ => return Ok(Soft::Ignored),
     };
@@ -1501,17 +1681,20 @@ fn soft_mask(doc: &Document, image: &Image) -> Result<Soft, Error> {
         })
     };
     // Table 143: `/ColorSpace` DeviceGray, `/ImageMask` false or absent, no `/Mask` and no
-    // `/SMask`; the gs measure of each (`smask_bad.*`) draws no twin: not drawn (D2).
-    let forbidden = |what: &str| {
+    // `/SMask`; the gs measure of each (`smask_bad.*`) draws no twin: not drawn (D2). S1-263 P1-3
+    // (measure `p1`: `smask_now`, `smask_bpc3`, `smask_fnum`, gs draws nothing): so are `/Width`,
+    // `/Height` (Table 87), `/BitsPerComponent` outside 1, 2, 4, 8, 16 (Table 87) and `/Filter`
+    // (Table 5).
+    let forbidden = |what: &str, clause: &str| {
         Ok(Soft::Forbidden(format!(
-            "image /SMask: {what} (ISO 32000-2 Table 143): the image is not drawn"
+            "image /SMask: {what} (ISO 32000-2 {clause}): the image is not drawn"
         )))
     };
     if let Some(space) = sdict.get(b"ColorSpace") {
         let gray =
             matches!(resolve(space)?, Some(Object::Name(n)) if n.as_bytes() == b"DeviceGray");
         if !gray {
-            return forbidden("/ColorSpace is not DeviceGray");
+            return forbidden("/ColorSpace is not DeviceGray", "Table 143");
         }
     }
     let image_mask = match sdict.get(b"ImageMask") {
@@ -1519,25 +1702,46 @@ fn soft_mask(doc: &Document, image: &Image) -> Result<Soft, Error> {
         Some(item) => !matches!(resolve(item)?, Some(Object::Bool(false))),
     };
     if image_mask {
-        return forbidden("/ImageMask is not false");
+        return forbidden("/ImageMask is not false", "Table 143");
     }
     if sdict.get(b"SMask").is_some() {
-        return forbidden("an /SMask of its own");
+        return forbidden("an /SMask of its own", "Table 143");
     }
     if sdict.get(b"Mask").is_some() {
-        return forbidden("a /Mask of its own");
+        return forbidden("a /Mask of its own", "Table 143");
     }
-    const DICT: &str = "image /SMask: dictionary is not as for DeviceGray (not measured)";
-    let (Some(width), Some(height), Some(bits)) = (
-        number(b"Width")?,
-        number(b"Height")?,
-        number(b"BitsPerComponent")?,
-    ) else {
-        return Ok(Soft::Unmodeled(DICT));
+    let Some(width) = number(b"Width")? else {
+        return forbidden("/Width is absent or not a number", "Table 87");
     };
-    if width < 1.0 || height < 1.0 || ![1.0, 2.0, 4.0, 8.0, 16.0].contains(&bits) {
-        return Ok(Soft::Unmodeled(DICT));
+    let Some(height) = number(b"Height")? else {
+        return forbidden("/Height is absent or not a number", "Table 87");
+    };
+    // Table 143: `/BitsPerComponent` is required. gs reads a mask without it at 1 bit, no message
+    // (S1-263 measures `table_p1_3`, `p1h`), an allowed twin: so read, with the note, no record
+    // (D2; coordinator's ruling at the step 3 stop). Null is absent (7.3.9); another non-number is
+    // outside 1, 2, 4, 8, 16 (Table 87).
+    let mut notes = Vec::new();
+    let bits = match sdict
+        .get(b"BitsPerComponent")
+        .map(&resolve)
+        .transpose()?
+        .flatten()
+    {
+        None | Some(Object::Null) => {
+            notes.push(SMASK_NO_BPC.to_string());
+            1.0
+        }
+        Some(Object::Int(n)) => n as f64,
+        Some(Object::Real(r)) => r.value(),
+        Some(_) => return forbidden("/BitsPerComponent is not 1, 2, 4, 8 or 16", "Table 87"),
+    };
+    if width < 1.0 || height < 1.0 {
+        return forbidden("/Width or /Height is below 1", "Table 87");
     }
+    if ![1.0, 2.0, 4.0, 8.0, 16.0].contains(&bits) {
+        return forbidden("/BitsPerComponent is not 1, 2, 4, 8 or 16", "Table 87");
+    }
+    const FILTER: &str = "/Filter is neither a name nor an array of names";
 
     let mut filters = Vec::new();
     if let Some(item) = sdict.get(b"Filter") {
@@ -1547,12 +1751,12 @@ fn soft_mask(doc: &Document, image: &Image) -> Result<Soft, Error> {
                 for item in &items {
                     match resolve(item)? {
                         Some(Object::Name(name)) => filters.push(name),
-                        _ => return Ok(Soft::Unmodeled(DICT)),
+                        _ => return forbidden(FILTER, "Table 5"),
                     }
                 }
             }
             None | Some(Object::Null) => {}
-            Some(_) => return Ok(Soft::Unmodeled(DICT)),
+            Some(_) => return forbidden(FILTER, "Table 5"),
         }
     }
     // Table 144: `/Matte` is an array of numbers. One holding another item, or that is no array,
@@ -1561,7 +1765,6 @@ fn soft_mask(doc: &Document, image: &Image) -> Result<Soft, Error> {
     const MATTE_ITEMS: &str = "image /SMask: /Matte holds an item that is not a number (ISO 32000-2 Table 144): read as absent";
     const MATTE_TYPE: &str =
         "image /SMask: /Matte is not an array (ISO 32000-2 Table 144): read as absent";
-    let mut note = None;
     let matte = match sdict.get(b"Matte") {
         Some(object) => match resolve(object)? {
             Some(Object::Array(items)) => {
@@ -1571,16 +1774,16 @@ fn soft_mask(doc: &Document, image: &Image) -> Result<Soft, Error> {
                         Some(Object::Int(n)) => numbers.push(n as f64),
                         Some(Object::Real(r)) => numbers.push(r.value()),
                         _ => {
-                            note = Some(MATTE_ITEMS.to_string());
+                            notes.push(MATTE_ITEMS.to_string());
                             break;
                         }
                     }
                 }
-                note.is_none().then_some(numbers)
+                (numbers.len() == items.len()).then_some(numbers)
             }
             None | Some(Object::Null) => None,
             Some(_) => {
-                note = Some(MATTE_TYPE.to_string());
+                notes.push(MATTE_TYPE.to_string());
                 None
             }
         },
@@ -1597,7 +1800,7 @@ fn soft_mask(doc: &Document, image: &Image) -> Result<Soft, Error> {
     smask.interpolate = matches!(sdict.get(b"Interpolate"), Some(Object::Bool(true)));
     smask.data = None;
     smask.dict = Src::Value(stream.clone());
-    Ok(Soft::Image(Box::new(smask), matte, note))
+    Ok(Soft::Image(Box::new(smask), matte, notes))
 }
 
 /// m₁₆ of `/Matte` per buffer channel (§8.6, §19.13): ⌊65535·v + ½⌋ per component of the image
@@ -3946,6 +4149,9 @@ struct Colors {
     palette: Option<(Vec<u8>, Arc<ColorSpace>)>,
     /// S1-166 P2 D5: the values are the 16-bit transform output u′ (`Converter::image_exact`).
     exact: bool,
+    /// A sample's tint function faulted (S1-263 P4-6, [`Converter::take_tint_fault`]): the image
+    /// is left out whole from that sample on, no later sample painted.
+    left: bool,
 }
 
 /// The value an image gives the screen input of a 1-bit device (brief S1-154 P1, D1; S1-166 P1,
@@ -4289,6 +4495,7 @@ impl Colors {
             screen: ScreenValue::Solid,
             palette: None,
             exact: false,
+            left: false,
         })
     }
 
@@ -4304,6 +4511,9 @@ impl Colors {
     /// a gs complaint or a not-ready kind of the colour conversion — their kinds are held by the
     /// converter).
     fn get(&mut self, dev: &mut Device<'_>, numbers: &[f32]) -> Result<Option<usize>, Error> {
+        if self.left {
+            return Ok(None);
+        }
         let slots = self.state.len();
         let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
         for &n in numbers.iter().take(self.comps) {
@@ -4341,6 +4551,9 @@ impl Colors {
             .as_ref()
             .and_then(Converter::last_note)
             .map(|note| note.0);
+        if let Some(converter) = dev.converter.as_mut() {
+            converter.take_tint_fault();
+        }
         let painted = match (dev.converter.as_mut(), self.sgray) {
             // `colr` 17: the drawn mask — as for a DeviceCMYK image (OPM 0), the process values —
             // from the table (16 bit of the device; 8 bit — `>> 8`, M4).
@@ -4411,6 +4624,22 @@ impl Colors {
         };
         if painted == Painted::Unready {
             dev.unready.insert(space_feature(&self.space));
+        }
+        // A sample's tint function faulted (S1-263 P4-6): the image is left out whole, its record
+        // takes the drawn kind's note (gs paints nothing of it, measure `p4d` `fn_half_image`).
+        // The samples painted before it stay painted, where gs paints none (measure `p4_late`;
+        // the coordinator's ruling (c): leaving them out needs held-back paints or a pre-pass).
+        if painted == Painted::Cancelled
+            && dev
+                .converter
+                .as_mut()
+                .is_some_and(Converter::take_tint_fault)
+        {
+            self.left = true;
+            if let Some((_, code, text)) = dev.converter.as_ref().and_then(Converter::last_note) {
+                let text = text.to_string();
+                dev.images.omit("colour", code, &text, true);
+            }
         }
         // A broken space paints nothing with its note: the image's record, its first such note;
         // a Pattern space is a fault of the image dictionary (Table 87), as where the

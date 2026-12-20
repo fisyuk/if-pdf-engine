@@ -52,8 +52,8 @@ and a report of its own; the rustdoc of the crate gives them.
 | Open and save | `ifpdf-model` | `Document::open`, `Document::open_with` (with repair), `Document::open_gs_reading` (for drawing and reporting) and its `-dPDFSTOPONERROR` variant `Document::open_gs_reading_stop`, `Document::save`. A null or undefined item of `/Annots`, `/AS`, `/OutputIntents` or `/Contents` is read as Ghostscript reads it or, in `/Contents`, past it (`pdf.beyond_gs`) only in a document opened with `open_gs_reading`; `open` and `open_with` refuse it. Such an item of `/Kids` is skipped by `open` and `open_with` too (`open_gs_reading_stop` keeps its refusals), and `Document::null_kids` names the nodes that hold one; the page tree edits (`Document::insert_with`, `Document::remove_pages`, `Document::split_repeated_pages`, `Transfer::pages` into such a document) refuse such a tree until `Document::drop_null_kids` drops the items and sets `/Count` to the pages found, and the checks read the pages found and list the tree unchecked (`conform.page_tree`), so their verdict is never a pass. A document opened with `open_gs_reading` is never written: `Document::save` and a transfer from it refuse. It refuses edits too, unless `Document::edits_for_drawing` declares it a drawing copy that is edited in memory only to be drawn. Under that reading a page standing in the page tree more than once is read by the run that `Document::set_run` sets, a page with no `/MediaBox` as Ghostscript reads it takes the current page size along that run, whose start, canvas and device box `Document::set_page_sizes` sets, and `Document::skipped_by_gs` names a page Ghostscript does not draw (`docs/guide/codes.md`, "The kinds of `pdf.gs_repair`"). `Document::skipped_by_gs` names such a page in every reading but `Document::open_gs_reading_stop`, `open` and `open_with` included. |
 | File information | `ifpdf-info` | `info`, `info_cancellable` (with the cancel flag `ifpdf_host::Cancel`) |
 | Text of a page | `ifpdf-text` | `page_text`: fonts, effective sizes in points, glyph boxes, letter heights, Unicode; nothing is drawn |
-| Painted geometry of a page | `ifpdf-geometry` | `PageGeometry::new` walks a page once, then `PageGeometry::ink`: the paths painted in one ink, as areas and lines in points; `PageGeometry::edges`: the edges of what is painted in a circle, a rectangle or the whole page, bounded by a work budget; nothing is drawn |
-| Page-piece data | `ifpdf-geometry` | `piece_info`: the raw tree of a page's `/PieceInfo`, streams decoded, forms also as their paths |
+| Painted geometry of a page | `ifpdf-geometry` | `PageGeometry::new` walks a page once, then `PageGeometry::ink`: the paths painted in one ink, as areas and lines in points; `PageGeometry::edges`: the edges of what is painted in a circle, a rectangle or the whole page, bounded by a work budget; with `Options::marked`, each object's marked-content levels (`PageGeometry::marked_stack`); nothing is drawn |
+| Page-piece data | `ifpdf-geometry` | `piece_info`: the raw tree of a page's `/PieceInfo`, streams decoded, forms also as their paths; `form_piece_info`: the same for a Form XObject's `/PieceInfo` |
 | Plates | `ifpdf-separate` | `Separate::run`, with `ifpdf_host::Resources` (threads, memory, the cancel flag `ifpdf_host::Cancel`) and an output sink (`ifpdf_host::MemorySink`) |
 | Plates | `ifpdf-render` | `Options::new`, `geometry` (page geometry by render options), `device_link` |
 | Preview | `ifpdf-preview` | `preview_max_k`, `device_max_k`, `screen_page`, `gray_from_composite` |
@@ -61,7 +61,7 @@ and a report of its own; the rustdoc of the crate gives them.
 | Print-proof image | `ifpdf-preview` | `proof_image_max_k`: the RGB, RGBA or gray image of `preview_max_k` (`Preview::rgb`, `Preview::image`, `gray_from_composite`), filled row by row without a whole composite; the command line's proof devices of other formats than PNG and `preview_file`'s JPEG use it |
 | Page image by rows | `ifpdf-preview` | `proof_rows_max_k` and `device_rows_max_k`: the image of `proof_image_max_k` and `device_max_k`, the same k, warnings and skips, its rows handed to an `ImageRows` consumer as each finishes, so the image is never held whole; each attempt at a k starts with `ImageRows::begin`, and the rows of an earlier attempt are void |
 | PNG by rows | `ifpdf-preview` | `PngRows`: an `ImageRows` consumer that writes a PNG file row by row, `PngRows::finish` gives the file; every 8-bit PNG of the crate (`Preview::png`, `Image::png`, `preview_file`) and of the command line's PNG devices comes from it |
-| Repeated renders | `ifpdf-render` | `KeptDocument::new`, then `Options::kept` |
+| Repeated renders | `ifpdf-render` | `KeptDocument::new`, then `Options::kept`; `KeptDocument::with_records` with an `ImageRecords` hook keeps decoded images past the process |
 | Colour profiles | `ifpdf-color` | `Profiles::builtin`, `Profiles::new`, `proof_chains` |
 | Conversion | `ifpdf-transform` | `run` with a `Plan`: colour, black, inks, transparency flattening, annotations |
 | Conversion | `ifpdf-downsample` | `run`: image resolution and compression |
@@ -110,6 +110,13 @@ heights are points on the page, every matrix and `/UserUnit` applied; origins an
 in the default user space, the space of `/MediaBox`, and `ifpdf_render::geometry` gives the
 matrix to the pixels of a render. Unicode is what the file states, and absent where it states
 nothing. A font that cannot be read spoils its own runs and gives a `text.font` warning.
+With `Options::shown` on, each glyph's `Glyph::shown` tells how much of its box shows on the
+page (later opaque paints, the clip, alpha, the rendering mode and masks, over the same pass)
+and whether something the test does not evaluate may hide more; `Options::shown_within`
+judges only the glyphs meeting a rectangle, and the list itself stays what it is without it.
+With it on, the call keeps the page's paints while it judges: on six production pages the
+peak resident memory of a call with it on was 6.4 to 84.7 MB above that of a process that
+only opens the document.
 
 ```rust,no_run
 use ifpdf_model::{Bytes, Document, Limits};
@@ -147,10 +154,23 @@ in a region (a circle, a rectangle or the whole page), streamed object by object
 fill boundaries, stroke outlines with their width, joins, caps and dashes (or the stroked paths,
 `StrokeAs::Path`), glyph outlines, and the clipped bounds of images, shadings and forms; each edge
 cut to the region, Béziers where nothing cut it. A query stops at its work budget
-(`Query::budget`, `DEFAULT_BUDGET` by default) with `Answer::GaveUp`, so a pointer move gets an
-answer or a give-up within a frame. `ifpdf_geometry::piece_info` gives the raw tree of a
+(`Query::budget`, `DEFAULT_BUDGET` by default) with `Answer::GaveUp`, before the charge that would
+pass it. The budget's unit is about 10 ns of a query's work on the reference machine
+(`WORK_PER_MS` units a millisecond), each kind of work charged by its own size, so the default is
+about 20 ms of reference-machine work; a caller who needs an answer in `ms` milliseconds sets
+`Some(ms * WORK_PER_MS)`. The work an answer reports never passes the budget, and the units are
+counts, so the same page and query give the same work on any machine; on the measured pages the
+time of a unit stays within a factor of about 3 between pages of one kind of query.
+With `Options::marked` on, each object also gets the innermost `BMC`/`BDC` level in effect where
+it is painted (`Object::marked`, inside forms too), and `PageGeometry::marked_stack` gives its
+levels with their tags and property lists as raw trees, a named one as the content run finds it in
+`/Properties` of the stream where the `BDC` stands.
+`ifpdf_geometry::piece_info` gives the raw tree of a
 page's `/PieceInfo` as stored, with the decoded data of its streams and the paths of its forms;
 the engine reads no application's private data, so the keys are passed through as they are.
+`ifpdf_geometry::form_piece_info` does the same for a Form XObject: it takes the form's object
+(`[number, generation]`) and gives the raw tree of the `/PieceInfo` of its stream dictionary, with
+the same `TreeOptions`, bounds and warnings (see [Forms of a page](#forms-of-a-page)).
 
 ```rust,no_run
 use ifpdf_geometry::{
@@ -202,6 +222,49 @@ ask it first. `Screening::Boxes` also gives the box of each painted object, and 
 repeated form, glyph or pattern cell, so a page's work grows up to a render's: a page over the
 page limits is an entry with `error`, and the work counts toward the call ceiling, so later pages
 may land in `unread`. With the default `Request` the report is the one `info_cancellable` gives.
+
+### Process inks in the ink list
+
+`Data::inks` (also `inks_with`, and `ifpdf info`) lists `Cyan`, `Magenta`, `Yellow` and `Black`
+as records of kind `process` whenever some page marks them, whatever the colour space that
+paints them; before, a process ink had a record only when a Separation or DeviceN named it. The
+`painted` field of each record lists its pages as `[first, last]` ranges, as it does for a spot
+ink. There is no flag: the records are always given. A record has no plates, no `dropped` and no
+definitions, and its `order` is 1 to 4. A file that paints
+only DeviceRGB, Lab, CIE-based or ICCBased colours, or images and shadings in such spaces, now
+lists all four process inks. The records of spot inks and of `All` are as before, and a page painted in `All`
+does not count for a process ink.
+
+What marks a process ink:
+
+- DeviceCMYK, DeviceRGB, Lab, CIE-based and ICCBased colours mark all four, in paths, text,
+  images, inline images and shadings.
+- DeviceGray marks `Black` only (ISO 32000-2, 10.4.2.3), also in an image or a shading.
+- A Separation or DeviceN marks the inks it names, as before.
+- With overprint on (`op` for fills, `OP` for strokes) and `/OPM 1`, a zero component of a
+  DeviceCMYK or CalCMYK current colour of a path, text or a stencil mask is not marked: `0 0 0 1 k`
+  marks `Black`, `0.2 0 0 1 k` marks `Cyan` and `Black` (ISO 32000-2, 8.6.7). Under `/OPM 0`, or
+  with overprint off, such a paint marks all four. The rule does not apply inside a transparency
+  group whose `/CS` is not a CMYK space (DeviceCMYK, CalCMYK or ICCBased with 4 components).
+  Images, inline images and shadings are not affected.
+- A 4-component ICCBased current colour whose profile equals, byte for byte, the
+  `/DestOutputProfile` of the first output intent takes the same rule, so `0 0 0 1 scn` marks
+  `Black` only, as the plates leave the other inks of such a colour untouched when the output
+  intent is the output profile (`-dUsePDFX3Profile`). Inside a transparency group whose `/CS` is
+  an ICCBased CMYK space with another profile, such a colour marks all four.
+
+The same rules give `Data::screening` (the inks of each page under a halftone) and
+`Data::layer_inks`: a DeviceCMYK paint under overprint and `/OPM 1` no longer lists the inks
+of its zero components there.
+
+The comparison reads the profile of the first output intent and the ICCBased CMYK profiles that
+such colours use and those of the ICCBased CMYK transparency groups around them, each object
+once per call, even from `inks_with`, which read no profile
+before. The reads count into the decompression ceiling of `Limits::ceiling`. Past it, a profile
+is not compared: its colours mark all four inks, and one `info.limit` note gives the number of
+profile objects left uncompared.
+
+The data schema number is 14 (was 13), and `docs/guide/info-schema.json` follows it.
 
 ### Plates
 
@@ -496,6 +559,135 @@ recorded, with one `info.limit` note: `layer inks: more than 1048576 items (sets
 ranges) in the call; what needs further ones is not recorded`. A painting is recorded whole or
 not at all, and a page that fails gives its items back.
 
+## Forms of a page
+
+A page's own `/PieceInfo` can hold little while an application keeps its data in the
+`/PieceInfo` of a Form XObject the page paints (ISO 32000-2, 14.5). `ifpdf_info::info_request`
+with `Request::forms` set to `true` fills `Data::forms` with every Form XObject the pages
+paint, and where. It is `null` otherwise, and always `null` from `info`, `info_with` and
+`info_cancellable` and in the output of `ifpdf info`. `Data::forms` came with the data schema number 13 (was 12).
+
+`Data::forms` is a list of `FormData`, ordered by `id`:
+
+- `id`: the form's object, `[number, generation]`;
+- `bbox`: its `/BBox` in form space, `[left, bottom, right, top]`, normalised: `/BBox [50 50 0 0]`
+  gives `[0, 0, 50, 50]`;
+- `piece_info`: whether the form dictionary has a `/PieceInfo` key;
+- `placements`: each painting of the form, by page and then in the order the page paints
+  them. A form painted twice has two placements. With `forms` on and no form painted the list is
+  `[]`.
+
+A `FormPlacement` holds the `page` (from 1), the `matrix` and `oc`. `matrix` takes form space to
+the page's default user space: the form's `/Matrix` times the current transformation matrix at the
+`Do` (ISO 32000-2, 8.10.1), as six numbers. For a form painted inside another form, the matrix
+holds every enclosing placement, so it is the matrix from the nested form's space all the way to
+the page, not to its parent. For an annotation's appearance stream it is the stream's `/Matrix`
+times the matrix that maps the appearance onto the annotation's `/Rect` (12.5.5).
+
+`oc` is the optional content in effect at the `Do`, outermost first, and `[]` when there is none.
+Its entries are every `BDC /OC` level open at the `Do`, the `/OC` of every form that encloses
+it, the `/OC` of an annotation and of its appearance stream, and the form's own `/OC`, each one
+whose value the engine evaluates as optional content. One it does not evaluate is drawn and gives
+no entry: a `BDC /OC` whose property is a direct dictionary, is missing or is not a dictionary,
+and the `/OC` of a form or of an appearance stream that is not a dictionary. An entry
+(`FormOc`) holds the dictionary's `object` (`null` for a direct dictionary), `membership` (`true`
+for an optional content membership dictionary, `/Type /OCMD`) and `layers`: indexes into
+`Data::layers`, ascending. A group names its own index; a membership dictionary names the groups
+of its `/OCGs`, whatever its `/P` policy (`/VE` is not read). A group that `/OCProperties`
+`/OCGs` does not list is no layer: its entry stays, with its `object` and `layers` of `[]`. A
+viewer ties a form to its layer, and so to the layer's `processing_step`, through `layers`.
+
+What is listed: every Form XObject the census runs on a page that `Data::pages` reads without an
+error, those nested in other forms included, and the appearance streams of the annotations the
+census runs. What is not listed:
+
+- A form inside a tiling pattern's cell. It is painted once for each tile, and the content gives
+  no placement per tile. A form that the page also paints by `Do` outside the cell is listed there.
+- A form inside a Type 3 glyph procedure. It is part of the glyph's shape, painted at each glyph
+  shown.
+- A form inside a soft mask's group. The group gives mask values and is not painted.
+- A form on a page that fails or lands in `unread`.
+- The own appearance the engine builds for an annotation without `/AP`. It is no Form XObject of
+  the file and has no id.
+- A form that optional content hides (its own `/OC` is off, or it stands in hidden marked content),
+  unless `Request::forms_hidden` is set. Content that a hidden form nests is not listed either.
+
+A placement whose matrix is not finite is not listed. Under a placement whose matrix cannot be
+inverted, the forms nested in it are not listed.
+
+`Request::forms_hidden` (default `false`) is read only with `forms`; alone it changes nothing.
+With both on, the forms that optional content hides are listed too, with their `oc` naming the
+layers that hide them: a viewer finds the forms of a die's layers although the layers are off by
+default. A page where optional content hides something is run a second time with every optional
+content shown, and its forms come from that run; nothing else of it is kept. One second run per
+page serves `forms_hidden` and `layer_inks` together. If that run fails on a page, the page lists
+the forms of the first run and gets one note with the code of the error: `forms: forms that
+optional content hides are not listed: the run with every optional content shown failed:
+<error>`.
+
+A form that the page paints more than once under one state is not run again for each placement:
+the census places the repeats from the first run, so `forms` costs one record per `Do` of a form
+(repeats included; a repeat's nested forms are not recorded again) and one matrix product per
+placement. The matrices equal those of a run that skips nothing, up to rounding
+of floating-point numbers.
+
+With `forms` on, no field of `Data` other than `forms` changes; the report's notes may gain the
+ones below.
+Without `layer_inks`, the work of the second runs of `forms_hidden` is summed apart from the
+call's work and checked against the call ceiling (`ifpdf_info::Limits::ceiling`) before each second run: past
+it, the later pages list the forms of their first run, and the report gets one `info.limit` note,
+`forms: the runs with every optional content shown passed the call work limit: ...; forms that
+optional content hides on pages <n>–<count> are not listed`. The other fields never change near
+the ceiling. With `layer_inks` on as well, the second runs count toward the call ceiling as
+described under [Inks of each layer](#inks-of-each-layer). The second run reads objects the first
+never reads, so `Document::repair_warnings()` after the call may list repair warnings of hidden
+objects; `Data` does not carry that log.
+
+The call holds at most `ifpdf_info::FORM_ITEMS` (1 048 576) items for `forms`. On one page a
+form recorded costs 1 and each placement the page's expansion visits costs 1; in the call each
+placement listed costs 1. Each also costs 1 for each of its optional content entries and for each
+layer they name, and each read of the layers of an entry costs 1 plus their count. What needs a
+further item is not recorded or listed, with one `info.limit` note for each bound in the call:
+
+- `forms: more than 1048576 items (form regions, placements, optional content) on page <n>; the
+  rest of its forms are not listed`, on that page;
+- `forms: more than 1048576 items (placements, optional content) in the call; further ones are
+  not listed`.
+
+A page that fails gives its forms back. If the layers of an optional content entry cannot be
+read, the entry has `layers` of `[]` and the page gets one note with the error's code: `forms: the
+layers of optional content <object> are not read: <error>`.
+
+The raw tree of a form's `/PieceInfo` is not in `Data`: it can hold decoded streams. A form with
+`piece_info` set is read by `ifpdf_geometry::form_piece_info`, which gives the same `PieceInfo`
+as `piece_info` does for a page, under the same `TreeLimits` per call. It does not check the form's
+`/Subtype`. An object that is missing, is not a stream or has a generation above 65535 gives
+`Error::Options` naming it. `tree` is `None` when the dictionary has no `/PieceInfo`.
+
+```rust,no_run
+use ifpdf_geometry::{TreeOptions, form_piece_info};
+use ifpdf_host::Cancel;
+use ifpdf_info::{Request, info_request};
+use ifpdf_model::{Bytes, Document, Limits};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let bytes = std::fs::read("input.pdf")?;
+    let doc = Document::open(Bytes::from(bytes), &Limits::default())?;
+    let mut request = Request::default();
+    request.forms = true;
+    request.forms_hidden = true;
+    let report = info_request(&doc, &request, &Cancel::new())?;
+    for form in report.data.forms.unwrap_or_default() {
+        println!("form {} {}: {} placements", form.id[0], form.id[1], form.placements.len());
+        if form.piece_info {
+            let found = form_piece_info(&doc, form.id, &TreeOptions::default())?;
+            println!("  /PieceInfo present: {}", found.tree.is_some());
+        }
+    }
+    Ok(())
+}
+```
+
 ## Image sample values
 
 An image with `/Interpolate true` is filtered, so its edges carry tints that no sample
@@ -585,6 +777,23 @@ render of the page builds the points as it decodes, at no visible cost.
   draws served from restart points (`resumed`; their lookups count as neither hits nor misses);
   `KeptDocument::clear` drops the entries. An image with its data in an external file (`/F`)
   is not kept: it is decoded on every render.
+- Decoded images are kept by their content, not by their object. Images in several objects
+  with the same encoded data and the same entries that ISO 32000-2 defines for an image
+  (colour space, filters and their parameters, masks, `/Decode` and the like) share one
+  record: one decode, one count in `items`, one charge against the limit. Entries that only
+  name, structure, describe or hide the image (`/Name`, `/StructParent`, `/ID`, `/OPI`,
+  `/Metadata`, `/OC`, `/AF`, `/Measure`, `/PtData`) and private keys do not tell images
+  apart; the object numbers of a mask or a colour profile do not either, only what they hold.
+  An image is kept by its object instead when a stream it reaches (a mask, an alternate image,
+  a colour profile) has its data in an external file, when its colour space is a name taken
+  from the resources rather than a device space, when what it reaches loops, nests over 32
+  levels or does not parse, or when the store would hash more than 64 MiB plus four times the
+  encoded bytes of the images it keys; a store with the limit `0` keys by object. An image
+  whose record is larger than the limit or than `Limits::image_bytes` is not kept; only its
+  Flate restart points are, by its object. The first draw of an image reads
+  its encoded data once to compute the key; `KeptStats::key_bytes` reports the bytes so
+  hashed, and the keys' tables count in `KeptStats::held`, not in `items`. The output does not
+  change.
 - A clone shares the store. Renders of one store may run at once on several threads.
 
 ```rust,no_run
@@ -628,6 +837,116 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         render(&doc, &page, &options)?;
     }
     println!("{width} and {} pixels wide, {:?}", zoomed.plates.width, kept.stats());
+    Ok(())
+}
+```
+
+### Records outside the process
+
+`KeptDocument::with_records(doc, limit, hook)` is `KeptDocument::new` with a hook, an
+`ImageRecords` value of yours, that keeps decoded image records past the store's memory and the
+process: a viewer that reopens a file reads its images' rows from a folder instead of decoding
+them again. The engine never writes, deletes or lists a file: the folder, its size bound,
+clearing it and turning it off are the embedder's. A record holds decoded customer images; keep
+the folder writable by the embedder only, since a record with the right key and a valid checksum
+is served (the checksum guards against damage, not forgery).
+
+The hook has three calls, made synchronously on the render's threads and never under the store's
+lock. One hook may serve any number of stores and documents: a key names no document or object.
+
+- `get(&RecordKey)` returns the bytes of a record as `ImageRecord::write_to` wrote them, or
+  `None`, as anything that is `AsRef<[u8]> + Send + Sync` (a `Vec<u8>`, a memory map). The rows
+  are served from that buffer without a copy, and the store holds it while it holds the record.
+  A buffer counts against the store's limit only once it is served: with heap buffers, about one
+  record per render thread can be held beyond the limit, while a memory map keeps them in the
+  page cache. A mapped file must not be truncated or rewritten while mapped.
+- `put(&RecordKey, ImageRecord)` offers a record decoded whole. The record shares the store's
+  rows, so the call copies nothing: write it with `ImageRecord::write_to` (`size` gives its
+  length), here or on a thread of your own, so that a render never waits for a disk. The engine
+  never assumes a put was kept, and two threads may put one key at once.
+- `reject(&RecordKey, Rejected)` names a record that `get` gave and the engine did not serve:
+  `Rejected::Length`, `Format`, `Key`, `Size` or `Checksum` (`Display` gives a text for a log).
+  Delete the file.
+
+The store asks `get` once for an image that its memory misses, at the first read of its rows,
+of a window of a DCT or JPX image or of its colour profile header; a prepared page that answers
+the draw without reading the image asks nothing. It offers each record it decodes whole. A
+decode that is stopped, fails or is cancelled offers nothing, and neither does a record served
+from memory or from the hook. Only an image kept by its content is asked and offered: not one
+kept by its object (see above), an inline image, one whose data are in an external file, one
+whose record is larger than the limit or `Limits::image_bytes`, one whose head would pass 1 MiB,
+nor any image of a store of limit 0.
+
+A record that is missing, short or damaged is a miss, never an error of the render: the image is
+decoded and offered again. A render through the hook gives the plates, warnings, repairs,
+counters and refusals of a render without it. `KeptStats::records_asked`, `records_read`,
+`records_rejected` and `records_put` count the calls, the records that were served and the ones
+rejected.
+
+A `RecordKey` names the record format, the image's content, its row slicing, mask role and
+limits, the layout of the opened image and the engine. Its `Display` is 64 lowercase hex digits,
+usable as a file name. The engine part is `records_identity()`, 32 bytes: a digest of the sources
+of the engine's `ifpdf-*` packages that `ifpdf-render` reaches and of the settings it is built
+with (target and its features, optimisation level, debug assertions, Rust flags, the `rustc`
+version and the C compiler's arguments and version). It names no build, time or path: two builds
+of one engine revision from the same kind of source with the same compilers, target and flags
+give one identity (a workspace or git checkout, a vendored copy and a registry package each give
+their own, since the manifests are hashed as they are on disk), and a change of the engine's
+sources gives another, so records of an older engine miss. Name the folder of
+records from it, to delete other identities' folders.
+
+Third-party decoder versions are not in `records_identity()`: the versions of the crates the
+engine depends on come from your `Cargo.lock`, which a build script of the engine cannot read.
+Add them to the folder's name yourself, a digest of the names, versions and sources your
+lockfile resolves for the packages `ifpdf-render` reaches, so that a decoder update does not
+serve records of the old one. Building `ifpdf-render` reads the sources of the engine's other
+packages beside it, as a workspace, a git checkout, `cargo vendor` and a registry give them; a
+package it cannot find there enters the identity by its name and version. A documentation build on docs.rs reads none of them and gives an identity of 32 zero bytes; it
+never renders.
+
+```rust,no_run
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use ifpdf_model::{Bytes, Document, Limits};
+use ifpdf_render::{ImageRecord, ImageRecords, KeptDocument, Options, RecordKey, Rejected, render};
+
+/// Records in memory; a file store writes the same bytes to a folder.
+#[derive(Default)]
+struct Memory(Mutex<HashMap<RecordKey, Vec<u8>>>);
+
+impl ImageRecords for Memory {
+    fn get(&self, key: &RecordKey) -> Option<Box<dyn AsRef<[u8]> + Send + Sync>> {
+        let bytes = self.0.lock().ok()?.get(key)?.clone();
+        Some(Box::new(bytes))
+    }
+
+    fn put(&self, key: &RecordKey, record: ImageRecord) {
+        let mut bytes = Vec::with_capacity(record.size() as usize);
+        if record.write_to(&mut bytes).is_ok()
+            && let Ok(mut map) = self.0.lock()
+        {
+            map.insert(*key, bytes);
+        }
+    }
+
+    fn reject(&self, key: &RecordKey, reason: Rejected) {
+        eprintln!("record {key} rejected: {reason}");
+        if let Ok(mut map) = self.0.lock() {
+            map.remove(key);
+        }
+    }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let bytes = std::fs::read("input.pdf")?;
+    let doc = Arc::new(Document::open(Bytes::from(bytes), &Limits::default())?);
+    let kept = KeptDocument::with_records(doc.clone(), 512 << 20, Arc::new(Memory::default()));
+    let page = doc.page(1).ok_or("no page 1")??;
+    let mut options = Options::new(72);
+    options.kept = Some(kept.clone());
+    render(&doc, &page, &options)?;
+    println!("{:?}", kept.stats());
     Ok(())
 }
 ```

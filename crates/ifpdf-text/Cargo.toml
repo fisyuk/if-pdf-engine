@@ -19,6 +19,7 @@ include = [
 [dependencies]
 ifpdf-content = { workspace = true }
 ifpdf-font = { workspace = true }
+ifpdf-geometry = { workspace = true }
 ifpdf-host = { workspace = true }
 ifpdf-model = { workspace = true }
 libm = "0.2.16"

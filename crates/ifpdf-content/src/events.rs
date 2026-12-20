@@ -158,6 +158,24 @@ pub trait Sink {
     fn takes_records(&self) -> bool {
         false
     }
+
+    /// A form region of the page (brief S1-261, D2), only under
+    /// [`crate::Interpreter::set_census_forms`]: the `Do` of a form and an annotation's `/AP`
+    /// appearance stream, entered or skipped as a repeat; no other region sends it.
+    fn form_region(&mut self, region: &FormRegion<'_>) {
+        let _ = region;
+    }
+
+    /// A level pushed on the run's marked content stack (`BMC`, `BDC`, the gs marks), only under
+    /// [`crate::Interpreter::set_census_forms`] (brief S1-261, D2): `Some` for a `BDC /OC` whose
+    /// property the run evaluated.
+    fn oc_mark(&mut self, oc: Option<OcValue<'_>>) {
+        let _ = oc;
+    }
+
+    /// The top level of the run's marked content stack popped (`EMC`), under the same switch as
+    /// [`Sink::oc_mark`].
+    fn oc_unmark(&mut self) {}
 }
 
 /// A tiling pattern after drawing: what the sink needs for the grid (ISO 32000-1 §8.7.3.1, Table
@@ -243,7 +261,8 @@ pub struct Operator<'r> {
 /// A resource search by name (§7.8.3) as the interpreter searches: the own resources of the frame,
 /// for a bound frame the page, then the callers. It is sent on every outcome of the search,
 /// including a refused one; there is none for names that the interpreter does not look up in
-/// resources (families, `/I` and the array of `BI`, `BDC` without `/OC`, `DP`). The interpreter has
+/// resources (families, `/I` and the array of `BI`, `BDC` without `/OC` unless
+/// [`crate::Interpreter::set_marked_properties`] is on, `DP`). The interpreter has
 /// no other accesses to resources by name: the resource memory is reachable only by a search with
 /// an event.
 #[derive(Debug)]
@@ -479,6 +498,60 @@ pub enum Scope<'r> {
         annotation: &'r Annotation,
         matrix: Matrix,
     },
+}
+
+/// A form region of the run (brief S1-261, D2): the `Do` of a form or an annotation's `/AP`
+/// appearance stream, sent right after its entry, or in place of `enter` and `leave` for a region
+/// the run skips as a repeat.
+#[non_exhaustive]
+#[derive(Debug)]
+pub struct FormRegion<'r> {
+    /// The region: a [`Scope::Form`].
+    pub scope: &'r Scope<'r>,
+    /// The number of the region's entry within the run: for a skipped region, the number of the
+    /// entry it repeats. A number holds within one run only.
+    pub number: u64,
+    /// The run skips the region as a repeat of the entry `number`.
+    pub skipped: bool,
+    /// Not hidden by the marked content in effect: equals [`Paint::visible`] of a paint at that
+    /// place.
+    pub visible: bool,
+    /// The region's own optional content entries: the form's `/OC`; for an appearance stream, the
+    /// annotation's `/OC`, then the stream's.
+    pub oc: &'r [OcValue<'r>],
+}
+
+/// An `/OC` value the run evaluated (brief S1-261, D2), whatever its answer; an `/OC` that is not
+/// a dictionary (drawn, not evaluated) gives none.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug)]
+pub struct OcValue<'r> {
+    /// The dictionary's object; `None` for a direct one.
+    pub object: Option<ObjId>,
+    /// The value as the run evaluated it (a reference or a direct dictionary).
+    pub raw: &'r Object,
+    /// `/Type /OCMD`: a membership dictionary.
+    pub membership: bool,
+}
+
+impl<'r> OcValue<'r> {
+    /// The entry of the evaluated value `raw`, which resolves to `value` (ISO 32000-2 §8.11.2).
+    pub(crate) fn of(raw: &'r Object, value: Option<&Value>) -> OcValue<'r> {
+        let dict = value.and_then(Value::dict);
+        let membership = dict
+            .and_then(|dict| dict.get(b"Type"))
+            .and_then(Object::as_name)
+            == Some(b"OCMD".as_slice());
+        let object = value.and_then(Value::id).or(match raw {
+            Object::Ref(id) => Some(*id),
+            _ => None,
+        });
+        OcValue {
+            object,
+            raw,
+            membership,
+        }
+    }
 }
 
 /// The paint that runs a pattern cell or shows a Type 3 glyph, at the level of the page, a form,

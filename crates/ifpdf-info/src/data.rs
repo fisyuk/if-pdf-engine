@@ -6,7 +6,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 /// The data schema number: it grows with any change to the schema (R13).
-pub const SCHEMA: u32 = 12;
+pub const SCHEMA: u32 = 14;
 
 /// A page group: pairs `[first, last]` in ascending order, numbers from 1.
 pub type Pages = Vec<[u32; 2]>;
@@ -83,6 +83,57 @@ pub struct Data {
     /// The inks painted under each set of layers, by page (`Request::layer_inks`); `null` when
     /// not asked.
     pub layer_inks: Option<Vec<LayerInks>>,
+    /// The Form XObjects the pages paint, with each placement (`Request::forms`); `null` when
+    /// not asked.
+    pub forms: Option<Vec<FormData>>,
+}
+
+/// A Form XObject the pages paint (ISO 32000-2 §8.10).
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FormData {
+    /// The form's object: `[number, generation]`.
+    pub id: [u32; 2],
+    /// `/BBox` in form space, `[left, bottom, right, top]`, normalised as the content run reads it.
+    pub bbox: [f64; 4],
+    /// The form dictionary has `/PieceInfo` (§14.5): its raw tree is
+    /// `ifpdf_geometry::form_piece_info`.
+    pub piece_info: bool,
+    /// Each placement, by page, then in the order the page paints them.
+    pub placements: Vec<FormPlacement>,
+}
+
+/// One painting of a form.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FormPlacement {
+    /// The page, from 1.
+    pub page: u32,
+    /// Form space to the page's default user space: `/Matrix` × the CTM at the `Do` (§8.10.1);
+    /// for an annotation's appearance stream, `/Matrix` × A (§12.5.5). For a nested form the CTM
+    /// holds every enclosing placement, so its matrix composes them all.
+    pub matrix: [f64; 6],
+    /// The optional content in effect at the `Do`, outermost first (§8.11.3), as
+    /// `ifpdf_geometry::Object::oc` gives it: the `BDC /OC` levels open, the `/OC` of every
+    /// enclosing form, of the annotation and its appearance stream, and the form's own. `[]`
+    /// when none.
+    pub oc: Vec<FormOc>,
+}
+
+/// An optional content entry in effect at a placement: a group or a membership dictionary
+/// (§8.11.2).
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FormOc {
+    /// The dictionary's object, `[number, generation]`; `null` for a direct one.
+    pub object: Option<[u32; 2]>,
+    /// A membership dictionary (`/Type /OCMD`); `false`: a group.
+    pub membership: bool,
+    /// The layers it names, as indexes into `layers`, ascending: a group itself; a membership
+    /// dictionary the groups of its `/OCGs`, whatever its `/P`. A group outside the catalog's
+    /// `/OCGs` (§8.11.4.2: every group "shall be included") is no layer and is not named: such
+    /// a group's own entry has `[]`.
+    pub layers: Vec<usize>,
 }
 
 /// The inks painted under one set of layers.
@@ -381,7 +432,8 @@ pub struct PageData {
 pub enum InkKind {
     /// A spot ink.
     Spot,
-    /// `Cyan`, `Magenta`, `Yellow`, `Black` drawn through Separation or DeviceN.
+    /// `Cyan`, `Magenta`, `Yellow`, `Black`: named by a Separation or DeviceN, or implied by the
+    /// process colour model for a device or CIE-based space (ISO 32000-2 §8.6.7).
     Process,
     /// Separation `All` or a DeviceN of a single `All`.
     All,
@@ -397,8 +449,16 @@ pub struct InkData {
     /// space is set, not necessarily drawn: `cs` without drawing and in a hidden `BDC` also give a
     /// plate. For `process` it is `null`: process plates always exist.
     pub plates: Option<Pages>,
-    /// The pages with visible drawing in a space with this name: not under a switched-off layer,
-    /// not in a soft mask group, not in a Type 3 glyph shown in `Tr 3`/`Tr 7`.
+    /// The pages with visible drawing that marks this ink: not under a switched-off layer, not in
+    /// a soft mask group, not in a Type 3 glyph shown in `Tr 3`/`Tr 7`. A Separation or DeviceN
+    /// marks the inks it names; DeviceGray marks `Black` (ISO 32000-2 §10.4.2.3); any other device
+    /// or CIE-based space marks the four process inks, except that with overprint on and
+    /// overprint mode 1 a zero component of a DeviceCMYK or CalCMYK current colour (a path, text
+    /// or a stencil mask) is not marked (§8.6.7), unless an enclosing transparency group's colour
+    /// space is not CMYK. An ICCBased current colour with 4 components whose profile equals the
+    /// first output intent's `/DestOutputProfile` takes the same rule (§8.6.5.7), unless an
+    /// enclosing transparency group's colour space is ICCBased with another profile. Overprint
+    /// mode does not apply to images and shadings (§8.6.7).
     pub painted: Option<Pages>,
     /// The pages where a spot ink is dropped: a colourant of a DeviceN that names `All`, or a
     /// colourant of a colour space written in an inline image (ISO 32000-2 8.9.7), beyond the
@@ -594,8 +654,9 @@ pub enum Transfer {
 pub struct ScreenPage {
     pub page: u32,
     /// The inks painted under the halftone on this page, by name bytes: Separation and DeviceN
-    /// names, `Black` for a space whose final base is DeviceGray, the four process inks for any
-    /// other space.
+    /// names, `Black` for a space whose final base is DeviceGray (ISO 32000-2 §10.4.2.3), the four
+    /// process inks for any other space, less the zero components that overprint mode 1 leaves
+    /// unmarked, by the rule of the ink's `painted` (§8.6.7, §8.6.5.7).
     pub inks: Vec<InkScreen>,
     /// The placement of the painted objects (`Screening::Boxes`); `null` otherwise.
     pub placed: Option<Placed>,

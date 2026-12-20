@@ -552,3 +552,103 @@ fn mask_rows_census_equals_run() {
     }
     assert!(rows > 0);
 }
+
+/// The form region and marked content events of brief S1-261 (D2): what a census sink sees.
+#[derive(Default)]
+struct Regions {
+    /// The region stack: an annotation with its object, a form, or another region.
+    stack: Vec<(Option<Option<ifpdf_model::ObjId>>, bool)>,
+    /// Each `form_region`: the form's object and `skipped`.
+    regions: Vec<(Option<ifpdf_model::ObjId>, bool)>,
+    /// Each `oc_mark`: the object of its evaluated `/OC`, `None` for a neutral level.
+    marks: Vec<Option<Option<ifpdf_model::ObjId>>>,
+    unmarks: usize,
+    /// A paint ran in a form region inside the annotation of this object.
+    own_form_paint: Option<ifpdf_model::ObjId>,
+}
+
+impl Sink for Regions {
+    fn omitted(&mut self, _: ifpdf_model::Omitted) {}
+
+    fn enter(&mut self, scope: &Scope<'_>) -> Flow {
+        self.stack.push(match scope {
+            Scope::Annotation { annotation, .. } => (Some(annotation.id), false),
+            Scope::Form { .. } => (None, true),
+            _ => (None, false),
+        });
+        Flow::Continue
+    }
+
+    fn leave(&mut self, _: &Scope<'_>) {
+        self.stack.pop();
+    }
+
+    fn paint(&mut self, _: &Paint<'_>) -> Flow {
+        let annotation = self.stack.iter().position(|(annot, _)| annot.is_some());
+        if let Some(at) = annotation
+            && self.stack[at + 1..].iter().any(|(_, form)| *form)
+        {
+            self.own_form_paint = self.stack[at].0.flatten();
+        }
+        Flow::Continue
+    }
+
+    fn form_region(&mut self, region: &ifpdf_content::FormRegion<'_>) {
+        let id = match region.scope {
+            Scope::Form { form, .. } => form.id(),
+            _ => None,
+        };
+        self.regions.push((id, region.skipped));
+    }
+
+    fn oc_mark(&mut self, oc: Option<ifpdf_content::OcValue<'_>>) {
+        self.marks.push(oc.map(|oc| oc.object));
+    }
+
+    fn oc_unmark(&mut self) {
+        self.unmarks += 1;
+    }
+}
+
+/// T5 of brief S1-261: the form region events come from a form's `Do` and an annotation's `/AP`
+/// stream only, not from the grouped own appearance of a `Highlight` (S1-171), and only under
+/// the switch; the `BDC /OC` level gives one mark and one unmark.
+#[test]
+fn form_region_sites() {
+    let id = |num: u32| Some(ifpdf_model::ObjId::new(num, 0));
+    let bytes = Page::new(
+        b"/OC /L1 BDC /F Do EMC",
+        b"<</Properties <</L1 20 0 R>> /XObject <</F 10 0 R>>>>",
+    )
+    .catalog_extra(b" /OCProperties <</OCGs [20 0 R] /D <<>>>>")
+    .page_extra(b" /Annots [7 0 R 8 0 R]")
+    .obj(7, ANNOT_OBJ)
+    .obj(
+        8,
+        b"<</Type /Annot /Subtype /Highlight /F 4 /Rect [10 30 60 40] /C [1 1 0] /QuadPoints [10 40 60 40 10 30 60 30]>>",
+    )
+    .obj(10, &form(b"0 0 1 1 re f", Some(b"<<>>"), b""))
+    .obj(11, &form(b"0 0 1 1 re f", Some(b"<<>>"), b""))
+    .obj(20, b"<</Type /OCG /Name (L1)>>")
+    .bytes();
+    let doc = open(&bytes);
+    let page = doc.page(1).expect("page").expect("page");
+    for on in [true, false] {
+        let mut it = Interpreter::new(&doc, Options::default())
+            .expect("layers")
+            .value;
+        it.set_viewer_appearances(true);
+        it.set_census_forms(on);
+        let mut sink = Regions::default();
+        it.census(&page, &mut sink).expect("census");
+        // The grouped own appearance of the `Highlight` ran: a form region inside its annotation.
+        assert_eq!(sink.own_form_paint, id(8), "switch {on}");
+        if on {
+            assert_eq!(sink.regions, vec![(id(10), false), (id(11), false)]);
+            assert_eq!(sink.marks, vec![Some(id(20))]);
+            assert_eq!(sink.unmarks, 1);
+        } else {
+            assert!(sink.regions.is_empty() && sink.marks.is_empty() && sink.unmarks == 0);
+        }
+    }
+}

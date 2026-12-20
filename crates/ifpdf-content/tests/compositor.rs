@@ -198,3 +198,20 @@ fn the_second_walk_counts_its_own_work() {
     assert!(of(&near).items > 0);
     assert_eq!(of(&far).items, of(&near).items);
 }
+
+/// S1-263 P2-1: a `/Stamp` with `/ca 0.5` after an entry without `/Subtype` in `/Annots`, default
+/// reading: the page draws (the entry is left out, Table 166), so the sign of its sibling is found.
+/// Catches the walk left on the list that refuses the page (the sign read as none).
+#[test]
+fn a_sign_beside_an_entry_without_subtype_is_found() {
+    let stamp = rows()
+        .into_iter()
+        .find(|row| row.name == "/ca of an annotation")
+        .expect("the /ca row");
+    let row = Row {
+        page: "/Annots [11 0 R 10 0 R]",
+        ..stamp
+    };
+    let entry = [(11, "<< /Type /Annot /Rect [0 0 1 1] >>")];
+    assert_eq!(signs(&row, "", "0.5", &entry), (true, true));
+}

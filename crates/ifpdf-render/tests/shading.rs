@@ -1855,6 +1855,10 @@ fn with_gs() {
                     return (Some(line), verdict);
                 }
                 Err(e) => {
+                    // The own value, so `settle` reports a known row's real difference.
+                    verdict.own = own_smooth_with(job, twin, &compared_options(job))
+                        .ok()
+                        .map(|(own, own_twin)| smooth_value(&own, &own_twin));
                     let own = render_case(compared_page(job), &job.options(), job.a2);
                     if let Ok(r) = own {
                         dump(
@@ -1974,9 +1978,16 @@ fn smooth_against(
             differ(&side_twin, twin_ref)
         ));
     }
-    let mask = smooth_of(&own).ok_or("нет маски стороны")?;
+    let own_mask = smooth_of(&own).ok_or("нет маски стороны")?;
     let side = to_gsref(&own.plates);
-    let check = mask_against(&mask, twin_ref, blank_ref, &side, reference);
+    let (mask, check) = class_area(
+        &job.case.pdf,
+        own_mask,
+        twin_ref,
+        blank_ref,
+        &side,
+        reference,
+    );
     if check.wrong > 0 {
         errors.push(format!(
             "mask M ≠ gs: {} px [{}]",
@@ -2161,9 +2172,7 @@ fn mask_against(
     for y in 0..h {
         for x in 0..w {
             let k = (y * w + x) as usize;
-            let gs_m = twin_ref.plates.iter().any(|p| {
-                plate_value(twin_ref, &p.name, 0, k) != plate_value(blank_ref, &p.name, 0, k)
-            });
+            let gs_m = in_gs_m(twin_ref, blank_ref, k);
             let own_m = mask.get(x, y).is_some();
             if gs_m == own_m {
                 continue;
@@ -2179,6 +2188,63 @@ fn mask_against(
         }
     }
     check
+}
+
+/// Pixel `k` is in M gs: the gs twin `twin_ref` differs there from the page without shading
+/// `blank_ref` on some plate.
+fn in_gs_m(twin_ref: &gsref::Rendered, blank_ref: &gsref::Rendered, k: usize) -> bool {
+    twin_ref
+        .plates
+        .iter()
+        .any(|p| plate_value(twin_ref, &p.name, 0, k) != plate_value(blank_ref, &p.name, 0, k))
+}
+
+/// The case `pdf` draws its shading inside a soft mask: its page holds a soft mask dictionary
+/// (`/Type /Mask`), which runs under the compositor, and the compositor keeps no 'smooth colour'
+/// mask (`shading/fill.rs`). The answer is the source of the shading's pixels (types 6, 7: the
+/// patches, else the shading, as the render's own mask). Decided by the case's setup, never by an
+/// empty own M (coordinator's ruling on the S1-263 P3 stop, (A)).
+fn soft_masked(pdf: &[u8]) -> Option<gsref::Source> {
+    let has = |pattern: &[u8]| pdf.windows(pattern.len()).any(|w| w == pattern);
+    has(b"/SMask << /Type /Mask").then(|| {
+        if has(b"/ShadingType 6") || has(b"/ShadingType 7") {
+            gsref::Source::Patch
+        } else {
+            gsref::Source::Shade
+        }
+    })
+}
+
+/// The area of the class for the case `pdf` and the check of its mask M. A case drawn inside a soft
+/// mask ([`soft_masked`]) takes M gs as the area (the source of the shading) and checks no own M;
+/// any other case takes its own M, checked against M gs by [`mask_against`].
+fn class_area(
+    pdf: &[u8],
+    own: gsref::Smooth,
+    twin_ref: &gsref::Rendered,
+    blank_ref: &gsref::Rendered,
+    side: &gsref::Rendered,
+    reference: &gsref::Rendered,
+) -> (gsref::Smooth, MaskCheck) {
+    let Some(source) = soft_masked(pdf) else {
+        let check = mask_against(&own, twin_ref, blank_ref, side, reference);
+        return (own, check);
+    };
+    let (w, h) = (twin_ref.width, twin_ref.height);
+    let mut area = gsref::Smooth::new(w, h);
+    for y in 0..h {
+        for x in 0..w {
+            if in_gs_m(twin_ref, blank_ref, (y * w + x) as usize) {
+                area.set(x, y, Some(source));
+            }
+        }
+    }
+    let check = MaskCheck {
+        wrong: 0,
+        forgiven: 0,
+        first: Vec::new(),
+    };
+    (area, check)
 }
 
 /// The reference of a 'by the standard' case: inside `window`, the gs samples on an equivalent file
@@ -2372,6 +2438,49 @@ fn forgiven_pixels_need_match() {
     assert!(forgiven_needs_match(&check(0), gsref::Verdict::Tolerance).is_none());
     assert_eq!(own_part("smooth:a:b:c:M_eq=2"), "smooth:a:b:c");
     assert_eq!(own_part("smooth:a:b:c"), "smooth:a:b:c");
+}
+
+/// A case drawn inside a soft mask takes M gs as the class area whatever its own M ([`class_area`];
+/// ruling (A) on the S1-263 P3 stop): a difference within the threshold there passes, one over it
+/// fails; a case without a soft mask whose own M is empty fails by the mask.
+#[test]
+fn soft_mask_takes_gs_area() {
+    let raster = |v: [u8; 4]| gsref::Rendered {
+        width: 4,
+        height: 1,
+        bits: gsref::Bits::Eight,
+        plates: vec![gsref::Plane {
+            name: b"Black".to_vec(),
+            ink: gsref::Samples::U8(v.to_vec()),
+        }],
+        rgb: None,
+        composite: None,
+    };
+    // M gs: pixels 0 to 2 (the twin differs from the blank there).
+    let (blank, twin) = (raster([0; 4]), raster([50, 50, 50, 0]));
+    let reference = raster([100, 100, 100, 0]);
+    let soft = b"/SMask << /Type /Mask /S /Luminosity /G 5 0 R >> /ShadingType 2".as_slice();
+    let plain = b"/ShadingType 2".as_slice();
+    let run = |pdf: &[u8], side: [u8; 4]| {
+        let side = raster(side);
+        let empty = gsref::Smooth::new(4, 1);
+        let (area, check) = class_area(pdf, empty, &twin, &blank, &side, &reference);
+        let t = gsref::Thresholds::default();
+        let v = gsref::compare_smooth(&side, &reference, Some(&area), &t).verdict();
+        (
+            check.wrong,
+            matches!(v, gsref::Verdict::Match | gsref::Verdict::Tolerance),
+        )
+    };
+    // Every pixel of M gs at the threshold, then one level over it (a blob of three: no spot).
+    let at = |d: u32| {
+        let v = u8::try_from(100 + d).unwrap_or(u8::MAX);
+        [v, v, v, 0]
+    };
+    let (within, over) = (at(gsref::SMOOTH_SHADE), at(gsref::SMOOTH_SHADE + 1));
+    assert_eq!(run(soft, within), (0, true));
+    assert_eq!(run(soft, over), (0, false));
+    assert_eq!(run(plain, within).0, 3);
 }
 
 /// The rows of the list `list` that are not in `base` (with the same hash): the list only shrinks.

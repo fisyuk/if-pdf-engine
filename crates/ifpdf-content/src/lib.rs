@@ -56,7 +56,7 @@ mod state;
 pub mod substitute;
 mod text;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ifpdf_model::{Annotation, Document, Error, Layers, Name, Page, Read, Warning};
 
@@ -111,9 +111,9 @@ pub use color::{
     cmyk_process_space, colorant_key, ink_name, no_ink, none_prefix, process, process_place, spot,
 };
 pub use events::{
-    Caller, CellTransparency, Flow, Lookup, NoSink, Operator, OperatorOwned, Outer, Paint,
-    PaintKind, PaintKindOwned, PaintLayers, PaintOwned, Pos, Scope, ScopeOwned, Sink, Span,
-    StreamRef, Tile, TileAt, Tiling, TilingOwned,
+    Caller, CellTransparency, Flow, FormRegion, Lookup, NoSink, OcValue, Operator, OperatorOwned,
+    Outer, Paint, PaintKind, PaintKindOwned, PaintLayers, PaintOwned, Pos, Scope, ScopeOwned, Sink,
+    Span, StreamRef, Tile, TileAt, Tiling, TilingOwned,
 };
 pub use font::{
     CMapKind, Font, FontKind, Glyph, GlyphGs, Type3, encoding_names, undrawn_font_filter,
@@ -130,6 +130,7 @@ pub fn clause_of(text: &str) -> Option<&'static str> {
 pub use image::{Image, Masks};
 pub use inks::First;
 pub use matrix::Matrix;
+pub use ops::{BLACK_POINT_UNKNOWN, INTENT_UNKNOWN, black_point_read, intent_read};
 pub use own_text::{MARK_PPI, formatted_lines, marking_glyphs, own_number, own_text_content};
 pub use run::{DEFAULT_RGB_BY_STANDARD, ScopeKey};
 pub use space::DefaultKey;
@@ -419,7 +420,7 @@ impl<'d> PageWork<'d> {
 #[derive(Default)]
 pub(crate) struct RunKind<'d> {
     pub(crate) cache: ops::Caches<'d>,
-    pub(crate) done: BTreeSet<ScopeKey>,
+    pub(crate) done: BTreeMap<ScopeKey, u64>,
     pub(crate) never: BTreeSet<ScopeKey>,
 }
 
@@ -482,6 +483,10 @@ pub struct Interpreter<'d> {
     pub(crate) census_detail: CensusDetail,
     /// The layer context of each census paint ([`Interpreter::set_census_layers`]).
     pub(crate) census_layers: bool,
+    /// The form regions and marked content levels of each census ([`Interpreter::set_census_forms`]).
+    pub(crate) census_forms: bool,
+    /// Every named `BDC` property list searched ([`Interpreter::set_marked_properties`]).
+    pub(crate) marked_properties: bool,
 }
 
 /// The tint check of a target (brief S1-184, D2): whether a Separation or DeviceN space of the
@@ -571,6 +576,8 @@ impl<'d> Interpreter<'d> {
             tint_check: None,
             census_detail: CensusDetail::Base,
             census_layers: false,
+            census_forms: false,
+            marked_properties: false,
         }
     }
 
@@ -652,6 +659,27 @@ impl<'d> Interpreter<'d> {
     /// [`Interpreter::census_measured`] read it.
     pub fn set_census_layers(&mut self, on: bool) {
         self.census_layers = on;
+    }
+
+    /// The property list of every named `BDC` searched (brief S1-262, D5), off by default: on, a
+    /// `BDC` whose tag is not `/OC` and whose property operand is a name (not one holding `#00`)
+    /// searches `/Properties` as `BDC /OC` does and sends its [`Sink::lookup`] event, so a sink
+    /// can read the property list of each level it mirrors. The search runs quiet: it hides
+    /// nothing, sets no layer, and gives none of its own notes (gs never looks these names up);
+    /// the level is read with one `pdf.content` note when the standard is violated (§14.6.2): the
+    /// name found outside the stream's own `/Resources`, not found, not a dictionary, or not read.
+    /// A limit or a cancel ends the run as anywhere. Every run kind reads it.
+    pub fn set_marked_properties(&mut self, on: bool) {
+        self.marked_properties = on;
+    }
+
+    /// The form regions of each census (brief S1-261, D2), off by default: on, the run sends
+    /// [`Sink::form_region`] at the `Do` of a form and at an annotation's `/AP` appearance stream,
+    /// and [`Sink::oc_mark`] and [`Sink::oc_unmark`] at each push and pop of its marked content
+    /// stack. Repeat keys, skipped regions and outcomes stay as they are. Only
+    /// [`Interpreter::census`] and [`Interpreter::census_measured`] read it.
+    pub fn set_census_forms(&mut self, on: bool) {
+        self.census_forms = on;
     }
 
     /// Flattening's view of the viewer appearances (brief S1-171, D1), off by default: with
@@ -805,6 +833,7 @@ impl<'d> Interpreter<'d> {
     ) -> (Result<Outcome, Error>, Spent) {
         run::Run::new(self, page, sink, run::Repeats::Census)
             .with_layers(self.census_layers)
+            .with_forms(self.census_forms)
             .execute()
     }
 }

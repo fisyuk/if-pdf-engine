@@ -29,11 +29,7 @@ const NOT_SUPPORTED: &str = "not supported yet";
 const NOT_REPAIRED: &str = "not repaired";
 /// The words of the work keys that name a subject: what is not drawn stays named (the
 /// coordinator's ruling after run 2 of S1-255). In this order after [`NOT_SUPPORTED`].
-const SUBJECTS: [(&str, &str); 3] = [
-    (
-        crate::shading::PATTERN_EXT,
-        "not supported yet: ExtGState of a pattern",
-    ),
+const SUBJECTS: [(&str, &str); 2] = [
     (
         crate::device::TILING_LATER,
         "not supported yet: tiling pattern",
@@ -59,7 +55,7 @@ fn rank(task: &str) -> Option<u8> {
         "R7+" => 7,
         // R10 is ready (brief S1-20, step 4; 16 bit — S1-30); the kinds without a model and step 5
         // — their own keys.
-        "R9" | "R9 approximate" | "R9 tiling" => 9,
+        "R9" | "R9 tiling" => 9,
         "R10" => return None,
         "R10+" => 10,
         "R11+" => 12,

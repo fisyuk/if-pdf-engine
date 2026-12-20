@@ -7,9 +7,11 @@ use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use ifpdf_color::{LinkKey, LinkStore, LinkTable, SharedLink};
-use ifpdf_model::{Document, ObjId};
+use ifpdf_model::{Body, Document, ObjId};
 
 use crate::image::Kept;
+use crate::kept_key::{self, Source, Tables};
+use crate::kept_record::{self, ImageRecord, ImageRecords};
 use crate::{ColorLimits, KeepBlack, Options, PageRecord, PreparedPage, Profiles};
 
 /// What a render decodes once and can serve again, kept for one document: the ICC links of the
@@ -81,6 +83,46 @@ use crate::{ColorLimits, KeepBlack, Options, PageRecord, PreparedPage, Profiles}
 ///   [`KeptStats::resumed`] counts the draws served so.
 /// - **External data.** An image stream with `/F` (its data in an external file, ISO 32000-2,
 ///   7.3.8.2) is not kept: it is decoded on every render, so a changed file is never served.
+/// - **Contents** (brief S1-266-P2). An image record is kept by the image's content, not its
+///   object: images of one content in several objects share one record and one Flate restart
+///   index, decoded once, and charged, counted and evicted once. The content is a SHA-256 digest of
+///   the image stream's encoded data (with the bytes past it that a decode may read when no filter
+///   is in effect) and of its dictionary's entries that ISO 32000-2 defines for an image (Tables 5,
+///   87, 91 and 144), less those that name, structure, describe or hide it (`/Name`,
+///   `/StructParent`, `/ID`, `/OPI`, `/Metadata`, `/OC`, `/AF`, `/Measure`, `/PtData`), with
+///   every value they reach (masks, colour spaces, profiles, decode parameters) taken by value,
+///   never by object number; a private key is left out. An image is kept by its object instead
+///   when a stream it reaches (a mask, an alternate image, a colour profile) has data in an
+///   external file, when its colour space is a name other than a device family (a space of the
+///   current resources), when what it reaches loops, nests over 32 levels or fails to parse, or
+///   when the bytes the store hashes would pass 64 MiB plus 4 × the encoded bytes of the images
+///   keyed ([`KeptStats::key_bytes`]). An image whose record cannot be kept (larger than the limit
+///   or [`crate::Limits::image_bytes`]) keeps only its Flate restart index, by its object. The
+///   digest is computed at an image's first draw through the store, outside the store's lock; the
+///   store remembers it per image, and the digest of every indirect array, dictionary and stream
+///   it reached. These
+///   tables count in [`KeptStats::held`], not in [`KeptStats::items`], and are dropped whole when
+///   the other entries are gone and the limit is still passed. A store of limit 0 keys by object.
+/// - **Records outside the process** (brief S1-266-P4). A store made by
+///   [`KeptDocument::with_records`] keeps decoded image records past its memory and the process
+///   through the embedder's [`ImageRecords`]. When a draw reads an image (its rows, a DCT or JPX
+///   image's window, its profile header) that the memory misses, the store asks the hook once for
+///   the record of the image's [`crate::RecordKey`]; a valid record is served as a memory hit,
+///   its rows from the buffer the hook gave, and kept in memory as a decoded record; a missing,
+///   short or damaged one is a miss, rejected to the hook when damaged, and the image is decoded.
+///   Each record decoded whole is offered to the hook at once, sharing its rows (no copy); a
+///   stopped, failed or cancelled decode offers nothing, nor does a record served from memory or
+///   from the hook. A draw answered by a prepared page without reading the image asks nothing.
+///   Only images keyed by their content are asked and offered: not one kept by its object, an
+///   inline image, one with data in an external file, one whose record is not kept (larger than
+///   the limit or [`crate::Limits::image_bytes`]), nor any of a store of limit 0. A key names the
+///   record format, the content, the row slicing, mask role and limits, the opened image's
+///   layout and the engine ([`crate::records_identity`]); a get checks the format, the key, the
+///   sizes, the length and a CRC-32 before the record is served. The hook's calls run on the
+///   render's threads, never under the store's lock. A render through the hook gives the plates,
+///   warnings, repairs, counters and refusals of a fresh render; [`KeptStats::records_asked`],
+///   [`KeptStats::records_read`], [`KeptStats::records_rejected`] and [`KeptStats::records_put`]
+///   count the calls.
 /// - **Threads.** A clone shares the store. Renders of one store may run at once on several
 ///   threads; the store is locked only to look up, put and evict.
 ///
@@ -191,6 +233,19 @@ pub struct KeptStats {
     ///
     /// A render adds its count when it returns, a refused one included.
     pub images: u64,
+    /// The token bytes hashed to key image records by their contents (brief S1-266-P2, D4):
+    /// dictionaries, data and the values they reach. Per store at most 64 MiB plus 4 × the encoded
+    /// bytes of the image streams keyed; an image whose key would pass it is kept by its object.
+    pub key_bytes: u64,
+    /// The asks of the hook of image records ([`KeptDocument::with_records`], brief S1-266-P4):
+    /// its `get` calls.
+    pub records_asked: u64,
+    /// The records the hook gave that were valid and served.
+    pub records_read: u64,
+    /// The records the hook gave that were rejected ([`crate::Rejected`]).
+    pub records_rejected: u64,
+    /// The records offered to the hook: its `put` calls.
+    pub records_put: u64,
 }
 
 struct Inner {
@@ -199,6 +254,8 @@ struct Inner {
     store: Mutex<Store>,
     /// [`KeptDocument::replay_whole`].
     whole: std::sync::atomic::AtomicBool,
+    /// The embedder's storage of image records outside the process (brief S1-266-P4).
+    records: Option<Arc<dyn ImageRecords>>,
 }
 
 #[derive(Default)]
@@ -220,6 +277,13 @@ struct Store {
     /// The rows the wanted-rows scans of the draws served from an index examined (S1-212 P1, a
     /// test hook: [`KeptDocument::scanned_rows`]).
     scanned: u64,
+    /// The content keys' tables (brief S1-266-P2, D4), outside `entries`.
+    tables: Tables,
+    /// The bytes of `tables`, in `stats.held`.
+    table_bytes: u64,
+    /// The encoded bytes of the image streams keyed: the variable part of the cap of
+    /// [`KeptStats::key_bytes`].
+    reached: u64,
 }
 
 struct Conf {
@@ -262,8 +326,9 @@ impl Config {
 }
 
 /// The key of a decoded image record (brief S1-178, D4). The rows of a decode depend on:
-/// - `id`, `row_bytes`, `height`: the key of the pass record (S1-75 P3): the image stream after
-///   the choice of `/Alternates` (for a mask, the mask stream) and the row slicing;
+/// - `source`: the image stream after the choice of `/Alternates` (for a mask, the mask stream),
+///   by its content or its object ([`KeptDocument::source`], brief S1-266-P2, D1);
+/// - `row_bytes`, `height`: the row slicing, as in the key of the pass record (S1-75 P3);
 /// - `mask`: the stream is decoded as a soft or stencil mask, whose decoding faults refuse where
 ///   an image's are drawn (S1-165 D6);
 /// - `image_bytes`, `codec_memory` ([`crate::Limits`]): the decode reads them as budgets inside
@@ -276,7 +341,7 @@ impl Config {
 /// is decoded as without the store.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct ImageKey {
-    pub(crate) id: ObjId,
+    pub(crate) source: Source,
     pub(crate) row_bytes: usize,
     pub(crate) height: u32,
     pub(crate) mask: bool,
@@ -334,6 +399,24 @@ impl KeptDocument {
             limit,
             store: Mutex::new(Store::default()),
             whole: std::sync::atomic::AtomicBool::new(false),
+            records: None,
+        }))
+    }
+
+    /// [`KeptDocument::new`] with `records`, the embedder's storage of image records outside the
+    /// process (brief S1-266-P4; "Records outside the process" above). One hook may serve any
+    /// number of stores and documents: a record's key names no document or object.
+    pub fn with_records(
+        doc: Arc<Document>,
+        limit: u64,
+        records: Arc<dyn ImageRecords>,
+    ) -> KeptDocument {
+        KeptDocument(Arc::new(Inner {
+            doc,
+            limit,
+            store: Mutex::new(Store::default()),
+            whole: std::sync::atomic::AtomicBool::new(false),
+            records: Some(records),
         }))
     }
 
@@ -439,6 +522,8 @@ impl KeptDocument {
         store.order.clear();
         store.confs.clear();
         store.keys.clear();
+        store.tables = Tables::default();
+        store.table_bytes = 0;
         store.stats.held = 0;
     }
 
@@ -474,6 +559,56 @@ impl KeptDocument {
             id,
             config,
         }))
+    }
+
+    /// The source of the image record of the image stream `id` (brief S1-266-P2, D1, D4): its
+    /// content, else its object. `keepable`: the record fits the limit and
+    /// [`crate::Limits::image_bytes`]. The store is locked only to look up and put rows: the walk
+    /// hashes outside the lock, and a row already there wins.
+    pub(crate) fn source(&self, id: ObjId, keepable: bool) -> Source {
+        if !keepable || self.0.limit == 0 {
+            return Source::Object(id);
+        }
+        match self.lock().map(|store| store.tables.image(id)) {
+            Some(Some(source)) => return source,
+            Some(None) => {}
+            None => return Source::Object(id),
+        }
+        let parsed = match self.0.doc.get(id) {
+            Ok(Some(parsed)) => parsed,
+            _ => return Source::Object(id),
+        };
+        let Body::Stream(stream) = &parsed.body else {
+            return Source::Object(id);
+        };
+        let encoded = stream.data.len() as u64;
+        let Some(room) = self.lock().map(|store| {
+            store
+                .reached
+                .saturating_add(encoded)
+                .saturating_mul(4)
+                .saturating_add(kept_key::READS)
+                .saturating_sub(store.stats.key_bytes)
+        }) else {
+            return Source::Object(id);
+        };
+        let look = |object: ObjId| self.lock().and_then(|store| store.tables.row(object));
+        let walked = kept_key::key(&self.0.doc, id, stream, room, &look);
+        let Some(mut store) = self.lock() else {
+            return walked.source;
+        };
+        store.stats.key_bytes = store.stats.key_bytes.saturating_add(walked.hashed);
+        store.reached = store.reached.saturating_add(encoded);
+        let source = store.tables.put(id, walked);
+        let bytes = store.tables.bytes();
+        store.stats.held = store
+            .stats
+            .held
+            .saturating_sub(store.table_bytes)
+            .saturating_add(bytes);
+        store.table_bytes = bytes;
+        store.evict(self.0.limit);
+        source
     }
 
     /// The image record of `key` when its layout is `layout` (a hit), else a miss.
@@ -655,6 +790,66 @@ impl KeptDocument {
             }
             store.put_keyed(self.0.limit, PreparedKey(key), Value::Prepared(page), bytes);
         }
+    }
+
+    /// The store has a hook of image records (brief S1-266-P4).
+    pub(crate) fn records(&self) -> bool {
+        self.0.records.is_some()
+    }
+
+    /// Ask the hook for the record of `key` opened as `layout` (brief S1-266-P4, D2), after the
+    /// memory missed, outside the lock. A valid record is put into the memory store as a decode's
+    /// (no charge; it evicts as any put) and returned; an invalid one is rejected to the hook. `None`:
+    /// no hook, an image kept by its object, a miss or a reject.
+    pub(crate) fn ask(&self, key: &ImageKey, layout: &ifpdf_image::Layout) -> Option<Arc<Kept>> {
+        let hook = self.0.records.as_ref()?;
+        let asked = kept_record::record_key(key, layout)?;
+        if let Some(mut store) = self.lock() {
+            store.stats.records_asked += 1;
+        }
+        let buffer = hook.get(&asked)?;
+        match kept_record::read(buffer, &asked, key.row_bytes, key.height) {
+            Ok(record) => {
+                let record = Arc::new(record);
+                let bytes = record.held();
+                if let Some(mut store) = self.lock() {
+                    store.stats.records_read += 1;
+                    store.put(
+                        self.0.limit,
+                        EntryKey::Image(key.clone()),
+                        Value::Image(layout.clone(), Arc::clone(&record)),
+                        bytes,
+                        None,
+                    );
+                }
+                Some(record)
+            }
+            Err(reason) => {
+                if let Some(mut store) = self.lock() {
+                    store.stats.records_rejected += 1;
+                }
+                hook.reject(&asked, reason);
+                None
+            }
+        }
+    }
+
+    /// Offer the whole record of a decode to the hook (brief S1-266-P4, D2), outside the lock.
+    /// Nothing without a hook, for an image kept by its object, or for a head over 1 MiB.
+    pub(crate) fn offer(&self, key: &ImageKey, layout: &ifpdf_image::Layout, record: &Arc<Kept>) {
+        let Some(hook) = self.0.records.as_ref() else {
+            return;
+        };
+        let Some(asked) = kept_record::record_key(key, layout) else {
+            return;
+        };
+        let Some(offered) = ImageRecord::new(&asked, Arc::clone(record)) else {
+            return;
+        };
+        if let Some(mut store) = self.lock() {
+            store.stats.records_put += 1;
+        }
+        hook.put(&asked, offered);
     }
 
     /// The limit of the store, bytes.
@@ -932,10 +1127,14 @@ impl Store {
         self.evict(limit);
     }
 
-    /// The least recently used entries leave while `held + pending > limit`.
+    /// The least recently used entries leave while `held + pending > limit`; with no entry left,
+    /// the content keys' tables leave whole (brief S1-266-P2, D4).
     fn evict(&mut self, limit: u64) {
         while self.stats.held.saturating_add(self.pending) > limit {
             let Some((_, oldest)) = self.order.pop_first() else {
+                self.stats.held = self.stats.held.saturating_sub(self.table_bytes);
+                self.tables = Tables::default();
+                self.table_bytes = 0;
                 break;
             };
             self.remove(&oldest);
@@ -1296,7 +1495,7 @@ mod charge_tests {
         let mut charge = kept.charge();
         assert!(charge.grow(rows_bytes));
         let key = ImageKey {
-            id: ObjId::new(5, 0),
+            source: crate::kept_key::Source::Object(ObjId::new(5, 0)),
             row_bytes,
             height,
             mask: false,

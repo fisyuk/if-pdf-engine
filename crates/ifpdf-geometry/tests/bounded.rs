@@ -3,12 +3,12 @@
 mod support;
 
 use ifpdf_geometry::{
-    Answer, DEFAULT_BUDGET, Error, Flow, Hit, InkPaths, Options, PageGeometry, Query, Region, Ring,
-    TreeOptions, Warning, piece_info,
+    Answer, DEFAULT_BUDGET, Edge, Error, Flow, Hit, InkPaths, Options, PageGeometry, Part, Query,
+    Region, Ring, StrokeAs, TreeOptions, Warning, piece_info,
 };
 use ifpdf_host::Cancel;
 use ifpdf_model::Document;
-use support::{open, s1, stream, with_content};
+use support::{circle, open, s1, stream, with_content};
 
 fn walk(doc: &Document, options: &Options) -> Result<PageGeometry, Error> {
     let page = doc.page(1).expect("page 1").expect("page");
@@ -216,6 +216,202 @@ fn query_regions_and_budget() {
     query.budget = Some(1_000);
     let answer = ask(&crowd, &query).expect("edges");
     assert!(matches!(answer, Answer::GaveUp { .. }), "{answer:?}");
+}
+
+/// The hits of a query: object, part, edges, tolerance.
+type Got = Vec<(u32, Part, Vec<Edge>, f64)>;
+
+fn hits(geometry: &PageGeometry, query: &Query) -> (Answer, Got) {
+    let mut got = Vec::new();
+    let answer = geometry
+        .edges(query, &mut |hit: Hit<'_>| {
+            got.push((hit.object.index, hit.part, hit.edges, hit.tolerance));
+            Flow::Continue
+        })
+        .expect("edges");
+    (answer, got)
+}
+
+/// A closed polygon of `n` vertices of radius `r` around `(x, y)`, as content.
+fn polygon(x: f64, y: f64, r: f64, n: u32) -> String {
+    let mut out = String::new();
+    for k in 0..n {
+        let a = std::f64::consts::TAU * f64::from(k) / f64::from(n);
+        let op = if k == 0 { "m" } else { "l" };
+        out.push_str(&format!(
+            "{:.4} {:.4} {op} ",
+            x + r * a.cos(),
+            y + r * a.sin()
+        ));
+    }
+    out.push('h');
+    out
+}
+
+/// 200 cubic bumps 2 pt wide along `y`, from x 0 to 400, as content.
+fn bumps(y: f64) -> String {
+    let mut out = format!("0 {y} m");
+    for i in 0..200 {
+        let x = 2.0 * f64::from(i);
+        out.push_str(&format!(
+            " {} {} {} {} {} {y} c",
+            x + 0.5,
+            y + 10.0,
+            x + 1.5,
+            y + 10.0,
+            x + 2.0
+        ));
+    }
+    out
+}
+
+/// U1 (brief S1-260): at its own work `W` a query is `Done` with the hits of no budget; at
+/// `W - 1` it gives up with no hit and `work <= W - 1`; on a page of every case, a budget below
+/// the work gives `work <= budget` and a prefix of the hits.
+#[test]
+fn budget_bounds_are_exact() {
+    let clip = circle(160.0, 60.0, 30.0);
+    let glyph_clip = circle(240.0, 50.0, 25.0);
+    let width20 = format!("q /CX CS 1 SCN 20 w {} S Q", polygon(60.0, 220.0, 3.0, 40));
+    let dashed = "q /CX CS 1 SCN 2 w 1 j [10 190] 0 d \
+                  0 260 m 100 260 l 200 260 l 300 260 l 400 260 l S Q";
+    let path_clip = format!(
+        "q {} W n /CX CS 1 SCN 1 w 120 220 m 200 225 l S Q",
+        circle(160.0, 220.0, 30.0)
+    );
+    // SR2: a thin stroke's segments, charged and bounded; the region in the gap between its two
+    // subpaths, so it keeps no mark.
+    let thin = "q /CX CS 1 SCN 0 w [0.1 0.1] 0 d 0 280 m 95 280 l 105 280 m 400 280 l S Q";
+    let thin_region = Region::Circle {
+        center: [100.0, 280.0],
+        radius: 3.0,
+    };
+    let both = [StrokeAs::Outline, StrokeAs::Path];
+    let cases: Vec<(&str, String, Region, &[StrokeAs])> = vec![
+        (
+            "a fill of cubics",
+            format!("/CX cs 1 scn {} f", circle(60.0, 60.0, 30.0)),
+            Region::Page,
+            &both[..1],
+        ),
+        (
+            "a fill under a path clip",
+            format!("q {clip} W n /CX cs 1 scn 140 40 50 50 re f Q"),
+            Region::Page,
+            &both[..1],
+        ),
+        (
+            // Text filled under a text clip has no bounds from the walk (`For QUEUE`): its glyph
+            // unions under a path clip.
+            "text under a path clip",
+            format!("q {glyph_clip} W n BT /F 24 Tf /CX cs 1 scn 220 40 Td (Hi) Tj ET Q"),
+            Region::Page,
+            &both[..1],
+        ),
+        (
+            "a stroke as a path of cubics, mostly chords",
+            format!("q /CX CS 1 SCN 1 w {} S Q", bumps(150.0)),
+            Region::Rect([100.0, 140.0, 101.0, 170.0]),
+            &both[1..],
+        ),
+        (
+            "a stroke of width 20 along a small polygon",
+            width20.clone(),
+            Region::Page,
+            &both,
+        ),
+        (
+            "a dashed stroke with no mark in the region",
+            dashed.to_owned(),
+            Region::Circle {
+                center: [100.0, 260.0],
+                radius: 5.0,
+            },
+            &both,
+        ),
+        (
+            "a thin dashed stroke with no mark in the region",
+            thin.to_owned(),
+            thin_region,
+            &both[..1],
+        ),
+        (
+            "a stroke under a path clip",
+            path_clip.clone(),
+            Region::Page,
+            &both,
+        ),
+        (
+            "an image",
+            "q 30 0 0 30 300 200 cm /Im Do Q".to_owned(),
+            Region::Page,
+            &both[..1],
+        ),
+    ];
+    for (name, content, region, strokes) in &cases {
+        let geometry = walk(&with_content(content), &Options::default()).expect("a walk");
+        for &stroke_as in *strokes {
+            let mut query = Query::default();
+            query.region = *region;
+            query.strokes = stroke_as;
+            query.budget = None;
+            let (answer, full) = hits(&geometry, &query);
+            assert!(matches!(answer, Answer::Done { .. }), "{name}: {answer:?}");
+            let w = answer.work();
+            query.budget = Some(w);
+            let (answer, got) = hits(&geometry, &query);
+            assert!(
+                matches!(answer, Answer::Done { work, .. } if work == w),
+                "{name} {stroke_as:?} at its work {w}: {answer:?}"
+            );
+            assert_eq!(got, full, "{name} {stroke_as:?}: the hits at its work");
+            query.budget = Some(w - 1);
+            let (answer, got) = hits(&geometry, &query);
+            assert!(
+                matches!(answer, Answer::GaveUp { work, .. } if work < w),
+                "{name} {stroke_as:?} at {}: {answer:?}",
+                w - 1
+            );
+            assert!(got.is_empty(), "{name} {stroke_as:?}: a hit past the stop");
+        }
+    }
+    // SR2: the thin stroke's segments are charged, 2 units each, at least one per dash: a subpath
+    // of length `l` under `[0.1 0.1]` holds `l / 0.2` dashes, less one for rounding at its end.
+    let geometry = walk(&with_content(thin), &Options::default()).expect("a walk");
+    let mut query = Query::default();
+    query.region = thin_region;
+    query.budget = None;
+    let (answer, _) = hits(&geometry, &query);
+    let dashes: u64 = [95.0_f64, 295.0]
+        .iter()
+        .map(|l| (l / 0.2).floor() as u64 - 1)
+        .sum();
+    assert!(
+        answer.work() >= 2 * dashes,
+        "the thin stroke's work {} under {dashes} dashes at 2 units",
+        answer.work()
+    );
+    let all: String = cases
+        .iter()
+        .map(|(_, content, ..)| content.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let geometry = walk(&with_content(&all), &Options::default()).expect("a walk");
+    let mut query = Query::default();
+    query.budget = None;
+    let (answer, full) = hits(&geometry, &query);
+    assert!(matches!(answer, Answer::Done { .. }), "{answer:?}");
+    let w = answer.work();
+    for k in 1..16 {
+        let budget = w * k / 16;
+        query.budget = Some(budget);
+        let (answer, got) = hits(&geometry, &query);
+        assert!(answer.work() <= budget, "at {budget}: {answer:?}");
+        assert!(
+            got.len() <= full.len() && got[..] == full[..got.len()],
+            "at {budget}: the hits are not a prefix"
+        );
+    }
 }
 
 /// The content reading (gs mode) repairs a number in exponent form with `pdf.gs_repair`.

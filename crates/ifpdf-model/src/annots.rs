@@ -106,6 +106,12 @@ pub const NO_N: &str =
 const NO_N_STOP: &str =
     stopped!("no /AP /N: the /R appearance is taken, then /D, else an own appearance is drawn");
 
+/// The repair of a Link with an appearance (`/AP`) and `/C` of 2 or ≥ 5 numbers: gs draws nothing
+/// of it and stops under `-dPDFSTOPONERROR` (S1-263 P1-5, measures `p1`, `p1g`), with `/AP /N` and
+/// with `/AP` without `/N` alike; without `/AP` the builder answers ([`LINK_NO_STYLE`]).
+pub const LINK_C_COUNT: &str =
+    "/C of a Link of 2 or ≥ 5 numbers (ISO 32000-2 Table 166: 0, 1, 3 or 4): the link is not drawn";
+
 /// The repair of an `/AP /N` state dictionary with no `/AS`: gs `pdfwrite` under
 /// `-dPDFSTOPONERROR` writes the file where the key is absent (brief S1-130, D4, table row 10).
 pub const NO_AS: &str = "/AP /N state dictionary without /AS: an own appearance is drawn";
@@ -238,6 +244,9 @@ struct Context {
     v2: bool,
     /// The read mode.
     purpose: Purpose,
+    /// The page run's read ([`Page::annotations_omitted`]): an entry without a usable `/Subtype`
+    /// stays in the list, marked, in the default reading too (brief S1-263 P2-1).
+    marks: bool,
 }
 
 /// A page annotation.
@@ -264,9 +273,12 @@ pub struct Annotation {
     repair: Option<&'static str>,
     pending: Pending,
     no_field: bool,
-    /// No usable `/Subtype` in the gs reading (brief S1-171, D5): whether there is an appearance
-    /// stream (`/AP` with `/N`).
+    /// No usable `/Subtype` in the gs reading (brief S1-171, D5) or in the page run's read of the
+    /// default reading (brief S1-263 P2-1): whether there is an appearance stream (`/AP` with
+    /// `/N`).
     no_subtype: Option<bool>,
+    /// The document reads with the gs reading: the code of [`Annotation::subtype_note`].
+    gs_reading: bool,
     /// [`Annotation::no_field_stream`].
     no_field_stream: bool,
     entry_stop: Option<Box<(EntryStop, Error)>>,
@@ -413,25 +425,30 @@ impl Annotation {
     }
 
     /// The note of an entry whose `/Subtype` is absent, null, undefined or not a name, read in a
-    /// document with the gs reading (brief S1-171, D5): such an entry stays in the list with the
-    /// mark [`Annotation::no_field`] and an empty [`Annotation::subtype`], where the default
-    /// reading, the kept form and [`Page::annotations_without_nulls`] refuse the list. With an
+    /// document with the gs reading (brief S1-171, D5) or by the page run's read
+    /// [`Page::annotations_omitted`] in the default reading (brief S1-263 P2-1): such an entry
+    /// stays in the list with the mark [`Annotation::no_field`] and an empty
+    /// [`Annotation::subtype`], where [`Page::annotations_for`] of the default reading, the kept
+    /// form and [`Page::annotations_without_nulls`] refuse the list. In the gs reading with an
     /// appearance stream `pdf.gs_reading` [`NO_SUBTYPE`]; without, the drawn `pdf.gs_repair`
-    /// [`NO_SUBTYPE_NO_AP`]; neither stops under `-dPDFSTOPONERROR`. `None` for every other
-    /// entry.
+    /// [`NO_SUBTYPE_NO_AP`]; neither stops under `-dPDFSTOPONERROR`. In the default reading the
+    /// same texts: with an appearance stream `pdf.content` (Table 166 forbids the shape; the
+    /// annotation is left out, the page drawn), without one the drawn `pdf.gs_repair`, as gs
+    /// reports an error there and draws nothing (R7; S1-263 measures `table_p2_1`, `p2s`). `None`
+    /// for every other entry.
     pub fn subtype_note(&self) -> Option<BorderNote> {
         self.no_subtype.map(|appearance| {
-            if appearance {
-                BorderNote {
-                    code: "pdf.gs_reading",
-                    text: NO_SUBTYPE,
-                }
+            let text = if appearance {
+                NO_SUBTYPE
             } else {
-                BorderNote {
-                    code: "pdf.gs_repair",
-                    text: NO_SUBTYPE_NO_AP,
-                }
-            }
+                NO_SUBTYPE_NO_AP
+            };
+            let code = match (self.gs_reading, appearance) {
+                (false, true) => "pdf.content",
+                (true, true) => "pdf.gs_reading",
+                (_, false) => "pdf.gs_repair",
+            };
+            BorderNote { code, text }
         })
     }
 
@@ -640,17 +657,23 @@ impl Page<'_> {
     /// ([`Annotation::no_field`]), as gs draws nothing of it and the annotations after it (brief
     /// S1-150, D1; measure `s1150_widget`). Under the stop variant the entries of [`EntryStop`]
     /// mark the annotation ([`Annotation::entry_stop`]) instead of refusing the list (brief
-    /// S1-162, D2 (a)).
+    /// S1-162, D2 (a)). An entry without a usable `/Subtype` refuses the list in the default
+    /// reading and is marked in the gs reading; only the page run's read
+    /// [`Page::annotations_omitted`] marks it in the default reading too (brief S1-263 P2-1).
     pub fn annotations_for(&self, purpose: Purpose) -> Result<Read<Vec<Annotation>>, Error> {
-        self.read_annotations(purpose, None, false, &mut Omissions::default())
+        self.read_annotations((purpose, false), None, false, &mut Omissions::default())
     }
 
     /// [`Page::annotations`] with the records of what the reader leaves undrawn of `/Annots`, each
     /// with the warning it gives: an unusable `/Annots` or item. The records of an annotation's own
-    /// read stay with it ([`Annotation::omitted`]).
+    /// read stay with it ([`Annotation::omitted`]). The page run's read: in the default reading
+    /// too an entry whose `/Subtype` is absent, undefined or not a name stays in the list, marked
+    /// ([`Annotation::no_field`], [`Annotation::subtype_note`]), where [`Page::annotations_for`]
+    /// refuses the list (brief S1-263 P2-1: Table 166 forbids it, the run leaves the annotation
+    /// out, not the page); a widget without a field still refuses it.
     pub fn annotations_omitted(&self) -> Result<(Read<Vec<Annotation>>, Omissions), Error> {
         let mut skipped = Omissions::default();
-        let read = self.read_annotations(Purpose::Print, None, false, &mut skipped)?;
+        let read = self.read_annotations((Purpose::Print, true), None, false, &mut skipped)?;
         Ok((read, skipped))
     }
 
@@ -667,7 +690,7 @@ impl Page<'_> {
         &self,
         purpose: Purpose,
     ) -> Result<Read<Vec<Annotation>>, Error> {
-        self.read_annotations(purpose, None, true, &mut Omissions::default())
+        self.read_annotations((purpose, false), None, true, &mut Omissions::default())
     }
 
     /// [`Page::annotations_for`] in the kept form of the stop variant (brief S1-130, D4): an
@@ -684,12 +707,17 @@ impl Page<'_> {
         purpose: Purpose,
         kept: &dyn Fn(&Name) -> bool,
     ) -> Result<Read<Vec<Annotation>>, Error> {
-        self.read_annotations(purpose, Some(kept), false, &mut Omissions::default())
+        self.read_annotations(
+            (purpose, false),
+            Some(kept),
+            false,
+            &mut Omissions::default(),
+        )
     }
 
     fn read_annotations(
         &self,
-        purpose: Purpose,
+        (purpose, marks): (Purpose, bool),
         kept: Option<&dyn Fn(&Name) -> bool>,
         skip_nulls: bool,
         skipped: &mut Omissions,
@@ -750,6 +778,7 @@ impl Page<'_> {
             rotated: self.rotate() != 0,
             v2: version.major >= 2,
             purpose,
+            marks,
         };
         let mut copies = Copies::new(doc.limits.file_bytes);
         // The null items under the gs reading: skipped wherever they stand (S1-102 P2, I1).
@@ -922,8 +951,10 @@ fn annotation(
         )
     };
     // S1-171 D5: in the gs reading (not the kept form, not the list without nulls) an entry
-    // without a usable `/Subtype` stays, marked, as gs skips it (measure `s1171_twins`).
-    let skips = reader.gs_reading && kept.is_none() && !skip_nulls;
+    // without a usable `/Subtype` stays, marked, as gs skips it (measure `s1171_twins`); so does
+    // the page run's read in the default reading (S1-263 P2-1: Table 166 forbids the shape, the
+    // run leaves the annotation out, not the page).
+    let skips = (reader.gs_reading || context.marks) && kept.is_none() && !skip_nulls;
     let subtype = match reader.key(&value, b"Subtype")? {
         Got::Absent if skips => None,
         Got::Absent => return Err(refuse(String::from("annotation has no /Subtype"))),
@@ -1034,7 +1065,9 @@ fn annotation(
         // measure `s1150_widget`: gs draws nothing of it and the annotations after it), and the
         // read of the edit (S1-162 D4, measures `s1162_widget`, `s1162_wkeep`: gs `pdfwrite`
         // writes nothing of it).
-        if !kept_form && !reader.gs_reading && !skip_nulls {
+        // An entry without `/Subtype` the run's read marks passes; a widget without a field keeps
+        // the default-reading refusal (S1-263 P2-1).
+        if !kept_form && !reader.gs_reading && !skip_nulls && no_subtype.is_none() {
             return Err(refuse(String::from(WIDGET_NO_FIELD)));
         }
         // S1-254, re-review F1: the widget's `/AP` read as for an entry with no `/Subtype`, in the
@@ -1062,6 +1095,7 @@ fn annotation(
             pending: Pending::default(),
             no_field: true,
             no_subtype,
+            gs_reading: reader.gs_reading,
             no_field_stream,
             entry_stop,
             link_ap_border: None,
@@ -1125,7 +1159,14 @@ fn annotation(
             if link.empty {
                 view = View::Empty;
             }
-            repair = repair.or(link.repair);
+            // S1-263 P1-5: a Link's repair that empties it (`LINK_C_COUNT`) wins over `NO_N`:
+            // nothing of it is drawn. Any other Link repair yields to `NO_N`, as at the base
+            // (diff review P1-1: the short `/Border` of a Link with `/AP /R` only stays drawn).
+            repair = if link.empty {
+                link.repair.or(repair)
+            } else {
+                repair.or(link.repair)
+            };
             pending.synth |= link.synth;
             link_ap_border = link.mark;
             gs_no_stream = link.no_stream;
@@ -1171,6 +1212,7 @@ fn annotation(
         pending,
         no_field: false,
         no_subtype: None,
+        gs_reading: reader.gs_reading,
         no_field_stream: false,
         entry_stop,
         link_ap_border,
@@ -1372,7 +1414,7 @@ fn link(
                 return Ok(link);
             }
             2 | 5.. if !own => {
-                link.repair = Some("/C of a Link of 2 or ≥ 5 numbers: the link is not drawn");
+                link.repair = Some(LINK_C_COUNT);
                 link.empty = true;
                 return Ok(link);
             }

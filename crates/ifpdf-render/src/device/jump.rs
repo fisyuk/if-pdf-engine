@@ -75,13 +75,12 @@ impl ColorOut {
 }
 
 /// The converter's final values of a closed page's put (audit (b), 'Once'): the colour counters
-/// after the walk and after the end steps, the plates' equivalents with their refusal kinds, the
-/// not-ready kinds and the notes.
+/// after the walk and after the end steps, the plates' equivalents, the not-ready kinds and the
+/// notes.
 pub(crate) struct ColorEnd {
     pub(crate) early: ColorSnap,
     pub(crate) late: ColorSnap,
     pub(crate) equivalents: Vec<Option<[u16; 4]>>,
-    pub(crate) kinds: Vec<String>,
     pub(crate) unready: Features,
     pub(crate) notes: Notes,
 }
@@ -96,7 +95,6 @@ impl ColorEnd {
             (entries.div_ceil(5) as u64).saturating_mul(block(11 * entry as u64 + 16))
         };
         let text = |text: &String| block(text.capacity() as u64);
-        let kinds = self.kinds.iter().map(text);
         let notes = [
             &self.notes.warnings,
             &self.notes.repairs,
@@ -107,12 +105,10 @@ impl ColorEnd {
         let texts = notes.iter().flat_map(|list| list.iter());
         [
             vec_block(&self.equivalents),
-            vec_block(&self.kinds),
             tree(self.unready.len(), size_of::<crate::Feature>()),
             tree(self.notes.dropped.len(), size_of::<(&str, u64)>()),
         ]
         .into_iter()
-        .chain(kinds)
         .chain(lists)
         .chain(texts.map(|note| text(&note.text)))
         .fold(0, u64::saturating_add)
@@ -293,7 +289,6 @@ impl Device<'_> {
     /// the put's final values.
     pub(crate) fn color_finish(&mut self, end: &ColorEnd) {
         self.equivalents.clone_from(&end.equivalents);
-        self.equivalent_kinds.clone_from(&end.kinds);
         self.unready.clone_from(&end.unready);
         self.set_snap(end.late);
     }

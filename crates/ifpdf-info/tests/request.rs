@@ -1147,3 +1147,518 @@ fn layer_run_two_bounded() {
     assert_eq!(on, off);
     assert!(started.elapsed() < std::time::Duration::from_secs(1));
 }
+
+/// A form stream with the dictionary entries `dict` (`/Type /XObject /Subtype /Form` added).
+fn form_with(dict: &str, body: &[u8]) -> Vec<u8> {
+    stream(&format!("/Type /XObject /Subtype /Form {dict}"), body)
+}
+
+/// Each listed form's id and placements: (page, matrix, oc).
+type Listed = Vec<([u32; 2], Vec<(u32, [f64; 6], Vec<ifpdf_info::FormOc>)>)>;
+
+fn listed(data: &Data) -> Listed {
+    data.forms
+        .as_ref()
+        .expect("forms asked")
+        .iter()
+        .map(|form| {
+            let placements = form
+                .placements
+                .iter()
+                .map(|placed| (placed.page, placed.matrix, placed.oc.clone()))
+                .collect();
+            (form.id, placements)
+        })
+        .collect()
+}
+
+/// T1 of brief S1-261: one file, two pages, the rows A, I, P, H, G, S, N and Z, each in its own
+/// `q … Q` (objects: A 100…, I 110…, P 120…, H 130…, G 140…, S 150…, N 160…, Z 170…).
+fn forms_file() -> Vec<u8> {
+    let leaf = |extra: &str| form_with(&format!("/BBox [0 0 100 100] {extra}"), b"0 0 1 1 re f");
+    let calling = |extra: &str, resources: &str, body: &[u8]| {
+        form_with(
+            &format!("/BBox [0 0 100 100] {extra} /Resources {resources}"),
+            body,
+        )
+    };
+    let page1 = b"q q 1 0 0 1 10 20 cm /A Do Q q 1 0 0 1 110 20 cm /A Do Q Q \
+q 0 g /X1 Do /OC /L1 BDC /X2 Do EMC 1 0 0 rg q 1 0 0 1 0 50 cm /X1 Do Q Q \
+q q /Pattern cs /P scn 0 0 50 50 re f Q /W Do Q \
+q /OC /L1 BDC /H Do EMC /H2 Do Q \
+q BT /T3 12 Tf 10 10 Td (a) Tj ET Q \
+q q /SM gs 0 0 10 10 re f Q Q \
+q q 1 0 0 1 10 10 cm /Z Do Q q 1 0 0 1 20 10 cm /Z Do Q Q";
+    let resources1 = "<</XObject <</A 100 0 R /X1 111 0 R /X2 112 0 R /W 120 0 R /H 131 0 R /H2 132 0 R /Z 170 0 R>> /Pattern <</P 122 0 R>> /Properties <</L1 130 0 R>> /Font <</T3 140 0 R>> /ExtGState <</SM <</SMask <</Type /Mask /S /Luminosity /G 150 0 R>>>>>>>>";
+    let page2 = b"q 1 0 0 1 16777217 0 cm 1 0 0 1 -16777216 0 cm 0 1 -1 0 300 0 cm /A Do Q";
+    let mut pattern = b"<</Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10 /Matrix [1 0 0 1 7 9] /Resources <</XObject <</W 120 0 R>>>> /Length 5>>\nstream\n".to_vec();
+    pattern.extend_from_slice(b"/W Do\nendstream");
+    Doc::new(vec![
+        Page::new(page1, resources1).extra(" /MediaBox [0 0 200 200] /Annots [160 0 R]"),
+        Page::new(page2, "<</XObject <</A 100 0 R>>>>"),
+    ])
+    .catalog(" /OCProperties <</OCGs [130 0 R] /D <</OFF [130 0 R]>>>>")
+    // A
+    .obj(
+        100,
+        &form_with(
+            "/Matrix [2 0 0 2 0 0] /BBox [0 0 50 50] /PieceInfo << /Example << /LastModified (D:20261219000000Z) /Private << /K 1 >> >> >> /Resources <</XObject <</B 101 0 R>>>>",
+            b"/B Do q 1 0 0 1 5 0 cm /B Do Q",
+        ),
+    )
+    .obj(101, &calling("/Matrix [1 0 0 1 3 4]", "<</XObject <</C 102 0 R>>>>", b"/C Do"))
+    .obj(102, &leaf(""))
+    // I
+    .obj(110, &calling("", "<</XObject <</Fx 113 0 R>>>>", b"/Fx Do"))
+    .obj(111, &calling("", "<</XObject <</N 110 0 R>>>>", b"0 g /N Do"))
+    .obj(112, &calling("", "<</XObject <</N 110 0 R>>>>", b"/N Do"))
+    .obj(113, &leaf(""))
+    // P
+    .obj(120, &calling("", "<</XObject <</R 121 0 R>>>>", b"/R Do"))
+    .obj(121, &leaf("/Matrix [1 0 0 1 2 3]"))
+    .obj(122, &pattern)
+    // H
+    .obj(130, b"<</Type /OCG /Name (L1)>>")
+    .obj(131, &leaf(""))
+    .obj(132, &leaf("/OC 130 0 R"))
+    // G
+    .obj(
+        140,
+        b"<</Type /Font /Subtype /Type3 /FontBBox [0 0 10 10] /FontMatrix [0.1 0 0 0.1 0 0] /CharProcs <</a 142 0 R>> /Encoding <</Differences [97 /a]>> /FirstChar 97 /LastChar 97 /Widths [10] /Resources <</XObject <</G1 141 0 R>>>>>>",
+    )
+    .obj(141, &leaf(""))
+    .obj(142, &stream("", b"10 0 d0 /G1 Do"))
+    // S
+    .obj(
+        150,
+        &calling(
+            "/Group <</S /Transparency /CS /DeviceGray>>",
+            "<</XObject <</S1 151 0 R>>>>",
+            b"/S1 Do",
+        ),
+    )
+    .obj(151, &leaf(""))
+    // N
+    .obj(
+        160,
+        b"<</Type /Annot /Subtype /Square /F 4 /Rect [100 100 120 120] /AP <</N 161 0 R>>>>",
+    )
+    .obj(
+        161,
+        &form_with("/BBox [0 0 10 20] /Resources <</XObject <</K 162 0 R>>>>", b"/K Do"),
+    )
+    .obj(162, &leaf(""))
+    // Z
+    .obj(170, &calling("/Matrix [1 0 0 0 0 0]", "<</XObject <</Z1 171 0 R>>>>", b"/Z1 Do"))
+    .obj(171, &leaf(""))
+    .bytes()
+}
+
+/// The form region events of a census set up as `info_request` sets it up, with the switch: the
+/// ids of the regions skipped as repeats.
+#[derive(Default)]
+struct Skips(Vec<u32>);
+
+impl ifpdf_content::Sink for Skips {
+    fn omitted(&mut self, _: ifpdf_model::Omitted) {}
+
+    fn form_region(&mut self, region: &ifpdf_content::FormRegion<'_>) {
+        if region.skipped
+            && let ifpdf_content::Scope::Form { form, .. } = region.scope
+            && let Some(id) = form.id()
+        {
+            self.0.push(id.num);
+        }
+    }
+}
+
+#[test]
+fn forms_placements() {
+    let started = std::time::Instant::now();
+    let bytes = forms_file();
+    let at = |page: u32, matrix: [f64; 6]| (page, matrix, Vec::new());
+    let mut request = Request::default();
+    let off = run(&bytes, &request);
+    request.forms = true;
+    let on = run(&bytes, &request);
+    let found = listed(&on.data);
+    // §8.10.1: a placement is the form's `/Matrix` × the CTM at its `Do` (row vectors).
+    let expected: Listed = vec![
+        // A: [2 0 0 2 0 0] × [1 0 0 1 10 20], × [1 0 0 1 110 20], and on page 2 × [0 1 -1 0 301 0]
+        // (16777217 − 16777216 = 1 in f64, 0 in f32, before the rotation).
+        (
+            [100, 0],
+            vec![
+                at(1, [2.0, 0.0, 0.0, 2.0, 10.0, 20.0]),
+                at(1, [2.0, 0.0, 0.0, 2.0, 110.0, 20.0]),
+                at(2, [0.0, 2.0, -2.0, 0.0, 301.0, 0.0]),
+            ],
+        ),
+        // B: [1 0 0 1 3 4] × A and [1 0 0 1 3 4] × [1 0 0 1 5 0] × A, under each A.
+        (
+            [101, 0],
+            vec![
+                at(1, [2.0, 0.0, 0.0, 2.0, 16.0, 28.0]),
+                at(1, [2.0, 0.0, 0.0, 2.0, 26.0, 28.0]),
+                at(1, [2.0, 0.0, 0.0, 2.0, 116.0, 28.0]),
+                at(1, [2.0, 0.0, 0.0, 2.0, 126.0, 28.0]),
+                at(2, [0.0, 2.0, -2.0, 0.0, 293.0, 6.0]),
+                at(2, [0.0, 2.0, -2.0, 0.0, 293.0, 16.0]),
+            ],
+        ),
+        // C: no `/Matrix`, at each B.
+        (
+            [102, 0],
+            vec![
+                at(1, [2.0, 0.0, 0.0, 2.0, 16.0, 28.0]),
+                at(1, [2.0, 0.0, 0.0, 2.0, 26.0, 28.0]),
+                at(1, [2.0, 0.0, 0.0, 2.0, 116.0, 28.0]),
+                at(1, [2.0, 0.0, 0.0, 2.0, 126.0, 28.0]),
+                at(2, [0.0, 2.0, -2.0, 0.0, 293.0, 6.0]),
+                at(2, [0.0, 2.0, -2.0, 0.0, 293.0, 16.0]),
+            ],
+        ),
+        // I: N and R1 under both X1 ([1 0 0 1 0 0] and [1 0 0 1 0 50]). X2, hidden, is not
+        // listed, nor what it nests. The third X1's N is skipped as a repeat of N's first entry,
+        // not of its later, hidden one under X2, which would hide R1's second placement.
+        (
+            [110, 0],
+            vec![
+                at(1, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
+                at(1, [1.0, 0.0, 0.0, 1.0, 0.0, 50.0]),
+            ],
+        ),
+        (
+            [111, 0],
+            vec![
+                at(1, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
+                at(1, [1.0, 0.0, 0.0, 1.0, 0.0, 50.0]),
+            ],
+        ),
+        (
+            [113, 0],
+            vec![
+                at(1, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
+                at(1, [1.0, 0.0, 0.0, 1.0, 0.0, 50.0]),
+            ],
+        ),
+        // P: W at page level, R = [1 0 0 1 2 3] × W; in the cell's space R would be at
+        // [1 0 0 1 2 3] × [1 0 0 1 7 9] = [1 0 0 1 9 12].
+        ([120, 0], vec![at(1, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0])]),
+        ([121, 0], vec![at(1, [1.0, 0.0, 0.0, 1.0, 2.0, 3.0])]),
+        // N: A maps `/BBox` [0 0 10 20] onto `/Rect` [100 100 120 120] (§12.5.5): scale 2, 1.
+        ([161, 0], vec![at(1, [2.0, 0.0, 0.0, 1.0, 100.0, 100.0])]),
+        ([162, 0], vec![at(1, [2.0, 0.0, 0.0, 1.0, 100.0, 100.0])]),
+        // Z: [1 0 0 0 0 0] × [1 0 0 1 10 10] and × [1 0 0 1 20 10]; singular, so Z1 is not listed.
+        (
+            [170, 0],
+            vec![
+                at(1, [1.0, 0.0, 0.0, 0.0, 10.0, 10.0]),
+                at(1, [1.0, 0.0, 0.0, 0.0, 20.0, 10.0]),
+            ],
+        ),
+    ];
+    assert_eq!(found, expected);
+    let forms = on.data.forms.as_ref().expect("forms");
+    for form in forms {
+        assert_eq!(form.piece_info, form.id == [100, 0], "{:?}", form.id);
+        match form.id {
+            [100, 0] => assert_eq!(form.bbox, [0.0, 0.0, 50.0, 50.0]),
+            [161, 0] => assert_eq!(form.bbox, [0.0, 0.0, 10.0, 20.0]),
+            _ => {}
+        }
+    }
+    // (b) A run that skips nothing lists the same placements, up to f64 rounding.
+    request.screening = Screening::Boxes;
+    let boxes = listed(&run(&bytes, &request).data);
+    assert_eq!(boxes.len(), found.len());
+    for ((id, placements), (id_b, placements_b)) in found.iter().zip(&boxes) {
+        assert_eq!(id, id_b);
+        assert_eq!(placements.len(), placements_b.len(), "{id:?}");
+        for ((page, matrix, oc), (page_b, matrix_b, oc_b)) in placements.iter().zip(placements_b) {
+            assert_eq!((page, oc), (page_b, oc_b), "{id:?}");
+            for (a, b) in matrix.iter().zip(matrix_b) {
+                assert!(
+                    (a - b).abs() <= 1e-9 * (1.0 + a.abs()),
+                    "{id:?}: {matrix:?} {matrix_b:?}"
+                );
+            }
+        }
+    }
+    // (c) The census does skip the repeats of rows A, I (the third X1's N) and P (the page-level
+    // W).
+    let doc = open(&bytes);
+    let layers = doc.layers().expect("layers");
+    let mut census = ifpdf_content::Interpreter::with_layers(
+        &doc,
+        layers,
+        ifpdf_content::Options {
+            limits: ifpdf_info::Limits::default().content,
+            ..ifpdf_content::Options::default()
+        },
+    );
+    census.set_gs_reading(true);
+    census.set_census_detail(ifpdf_content::CensusDetail::Base);
+    census.set_census_forms(true);
+    let mut skips = Skips::default();
+    let page = doc.page(1).expect("page 1").expect("page");
+    census.census(&page, &mut skips).expect("census");
+    for id in [100, 110, 120] {
+        assert!(skips.0.contains(&id), "{id} not skipped: {:?}", skips.0);
+    }
+    // (d) Off: `null`, with `forms_hidden` alone too; on, every other field and note is the same.
+    assert_eq!(off.data.forms, None);
+    let mut stripped = on.clone();
+    stripped.data.forms = None;
+    assert_eq!(stripped, off);
+    let mut alone = Request::default();
+    alone.forms_hidden = true;
+    assert_eq!(run(&bytes, &alone), off);
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+}
+
+/// T2 of brief S1-261: forms `F0`…`F19` (objects 200…219), `Fj` painting `F(j−1)` twice; page 1
+/// paints `F19` (2^20 − 1 placements), page 2 `F1` (3), page 3 `F6` (127).
+fn bounded_file() -> Vec<u8> {
+    let mut doc = Doc::new(
+        [219, 201, 206]
+            .iter()
+            .map(|object| Page::new(b"/F Do", &format!("<</XObject <</F {object} 0 R>>>>")))
+            .collect(),
+    )
+    .obj(200, &form_with("/BBox [0 0 100 100]", b"0 0 1 1 re f"));
+    for j in 1..20u32 {
+        doc = doc.obj(
+            200 + j,
+            &form_with(
+                &format!(
+                    "/BBox [0 0 100 100] /Resources <</XObject <</P {} 0 R>>>>",
+                    199 + j
+                ),
+                b"/P Do q 1 0 0 1 1 0 cm /P Do Q",
+            ),
+        );
+    }
+    doc.bytes()
+}
+
+#[test]
+fn forms_bounded() {
+    let mut request = Request::default();
+    request.forms = true;
+    let doc = open(&bounded_file());
+    // The call alone is timed: the schema check of 2^20 placements is not part of it.
+    let started = std::time::Instant::now();
+    let report = info_request(&doc, &request, &ifpdf_host::Cancel::new()).expect("no refusal");
+    let elapsed = started.elapsed();
+    let forms = report.data.forms.as_ref().expect("forms");
+    let on_page = |page: u32| {
+        forms
+            .iter()
+            .flat_map(|form| &form.placements)
+            .filter(|placed| placed.page == page)
+            .count()
+    };
+    let (first, second, third) = (on_page(1), on_page(2), on_page(3));
+    let items = ifpdf_info::FORM_ITEMS;
+    assert!(first < items && first > items - 100, "{first}");
+    assert_eq!(second, 3);
+    assert_eq!(third, items - first - second);
+    assert!(third < 127);
+    let page_note = format!(
+        "forms: more than {items} items (form regions, placements, optional content) on page 1; the rest of its forms are not listed"
+    );
+    let call_note = format!(
+        "forms: more than {items} items (placements, optional content) in the call; further ones are not listed"
+    );
+    let limit = |page: Option<u32>, text: &str| {
+        report
+            .notes
+            .iter()
+            .filter(|note| note.page == page && note.code == "info.limit" && note.text == text)
+            .count()
+    };
+    // A note with a page carries the page in its text.
+    assert_eq!(
+        limit(Some(1), &format!("page 1: {page_note}")),
+        1,
+        "{:?}",
+        report.notes
+    );
+    assert_eq!(limit(None, &call_note), 1, "{:?}", report.notes);
+    assert!(elapsed < std::time::Duration::from_secs(5), "{elapsed:?}");
+}
+
+/// T6 of brief S1-261: `L1` (300) off, `L2` (301) on, `LX` (302) outside `/OCGs`, `M` (303) an
+/// OCMD of `L2` and `L1` that `/AllOn` hides; the rows S, H, O and N.
+fn hidden_file() -> Vec<u8> {
+    let leaf = |extra: &str| form_with(&format!("/BBox [0 0 100 100] {extra}"), b"0 0 1 1 re f");
+    let content = b"q q 1 0 0 1 10 0 cm /OC /L2 BDC /A Do EMC Q q 1 0 0 1 60 0 cm /A Do Q Q \
+q /OC /L1 BDC /H Do EMC Q \
+q /H2 Do Q";
+    let resources = "<</XObject <</A 310 0 R /H 320 0 R /H2 330 0 R>> /Properties <</L1 300 0 R /L2 301 0 R>>>>";
+    Doc::new(vec![
+        Page::new(content, resources).extra(" /MediaBox [0 0 200 200] /Annots [340 0 R]"),
+    ])
+    .catalog(" /OCProperties <</OCGs [300 0 R 301 0 R] /D <</OFF [300 0 R]>>>>")
+    .obj(300, b"<</Type /OCG /Name (L1)>>")
+    .obj(301, b"<</Type /OCG /Name (L2)>>")
+    .obj(302, b"<</Type /OCG /Name (LX)>>")
+    .obj(303, b"<</Type /OCMD /OCGs [301 0 R 300 0 R] /P /AllOn>>")
+    .obj(
+        310,
+        &form_with("/BBox [0 0 100 100] /Resources <</XObject <</B 311 0 R>>>>", b"/B Do"),
+    )
+    .obj(311, &leaf("/OC 302 0 R"))
+    .obj(
+        320,
+        &form_with(
+            "/BBox [0 0 100 100] /Resources <</ColorSpace <</CS0 [/Separation /Spot /DeviceGray <</FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1>>]>>>>",
+            b"/CS0 cs 1 scn 0 0 1 1 re f",
+        ),
+    )
+    .obj(
+        330,
+        &form_with(
+            "/BBox [0 0 100 100] /OC 303 0 R /Resources <</XObject <</K 331 0 R>>>>",
+            b"/K Do",
+        ),
+    )
+    .obj(331, &leaf(""))
+    .obj(
+        340,
+        b"<</Type /Annot /Subtype /Square /F 4 /OC 300 0 R /Rect [100 100 120 120] /AP <</N 341 0 R>>>>",
+    )
+    .obj(341, &form_with("/BBox [0 0 20 20]", b"0 0 1 1 re f"))
+    .bytes()
+}
+
+#[test]
+fn forms_hidden_layers() {
+    let started = std::time::Instant::now();
+    let bytes = hidden_file();
+    let entry = |object: u32, membership: bool, layers: &[usize]| ifpdf_info::FormOc {
+        object: Some([object, 0]),
+        membership,
+        layers: layers.to_vec(),
+    };
+    let (l1, l2, lx, m) = (
+        entry(300, false, &[0]),
+        entry(301, false, &[1]),
+        entry(302, false, &[]),
+        entry(303, true, &[0, 1]),
+    );
+    let ocs = |data: &Data| -> Vec<([u32; 2], Vec<Vec<ifpdf_info::FormOc>>)> {
+        listed(data)
+            .into_iter()
+            .map(|(id, placements)| (id, placements.into_iter().map(|(_, _, oc)| oc).collect()))
+            .collect()
+    };
+    let row_s = vec![
+        ([310, 0], vec![vec![l2.clone()], vec![]]),
+        (
+            [311, 0],
+            vec![vec![l2.clone(), lx.clone()], vec![lx.clone()]],
+        ),
+    ];
+    let default = run(&bytes, &Request::default());
+    let mut request = Request::default();
+    request.forms = true;
+    // (a) Row S only.
+    let alone = run(&bytes, &request);
+    assert_eq!(ocs(&alone.data), row_s);
+    // (b) Every row.
+    request.forms_hidden = true;
+    let hidden = run(&bytes, &request);
+    let mut every = row_s.clone();
+    every.push(([320, 0], vec![vec![l1.clone()]]));
+    every.push(([330, 0], vec![vec![m.clone()]]));
+    every.push(([331, 0], vec![vec![m.clone()]]));
+    every.push(([341, 0], vec![vec![l1.clone()]]));
+    assert_eq!(ocs(&hidden.data), every);
+    // (c) Nothing else of the second run is kept: `/Spot` is not painted on page 1.
+    let mut stripped = hidden.clone();
+    stripped.data.forms = None;
+    assert_eq!(stripped, default);
+    // (d) One second run serves both switches.
+    let mut inks = Request::default();
+    inks.layer_inks = true;
+    let inks_alone = run(&bytes, &inks);
+    request.layer_inks = true;
+    let both = run(&bytes, &request);
+    assert_eq!(both.data.forms, hidden.data.forms);
+    assert_eq!(both.data.layer_inks, inks_alone.data.layer_inks);
+    request.forms_hidden = false;
+    let shown_alone = run(&bytes, &request);
+    assert_eq!(shown_alone.data.forms, alone.data.forms);
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+}
+
+/// T7 of brief S1-261: page 1 paints `F1` and the hidden `H2` of 200 operators, page 2 the hidden
+/// `H3`.
+fn hidden_bounded_file() -> Vec<u8> {
+    let leaf = |extra: &str, body: &[u8]| form_with(&format!("/BBox [0 0 100 100] {extra}"), body);
+    Doc::new(vec![
+        Page::new(b"/F1 Do /H2 Do", "<</XObject <</F1 400 0 R /H2 401 0 R>>>>"),
+        Page::new(b"/H3 Do", "<</XObject <</H3 402 0 R>>>>"),
+    ])
+    .catalog(" /OCProperties <</OCGs [403 0 R] /D <</OFF [403 0 R]>>>>")
+    .obj(400, &leaf("", b"0 0 1 1 re f"))
+    .obj(
+        401,
+        &leaf("/OC 403 0 R", "0 0 1 1 re f\n".repeat(100).as_bytes()),
+    )
+    .obj(402, &leaf("/OC 403 0 R", b"0 0 1 1 re f"))
+    .obj(403, b"<</Type /OCG /Name (L1)>>")
+    .bytes()
+}
+
+#[test]
+fn forms_hidden_bounded() {
+    let started = std::time::Instant::now();
+    let bytes = hidden_bounded_file();
+    let mut request = Request::default();
+    request.limits.content.operators = 100;
+    request.limits.ceiling.operators = 50;
+    let off = run(&bytes, &request);
+    assert!(off.data.unread.is_empty());
+    request.forms = true;
+    request.forms_hidden = true;
+    let mut on = run(&bytes, &request);
+    let ids = |data: &Data| -> Vec<(u32, [u32; 2])> {
+        listed(data)
+            .into_iter()
+            .flat_map(|(id, placements)| placements.into_iter().map(move |(page, ..)| (page, id)))
+            .collect()
+    };
+    assert_eq!(ids(&on.data), vec![(1, [400, 0])]);
+    let failed = |note: &ifpdf_info::Note| {
+        note.page == Some(1)
+            && note.text.starts_with(
+                "page 1: forms: forms that optional content hides are not listed: the run with every optional content shown failed: ",
+            )
+    };
+    let ceiling = |note: &ifpdf_info::Note| {
+        note.page == Some(2)
+            && note.code == "info.limit"
+            && note.text.starts_with("page 2: forms: the runs with every optional content shown passed the call work limit: operators is ")
+            && note.text.ends_with("; forms that optional content hides on pages 2–2 are not listed")
+    };
+    let found: Vec<_> = on.notes.iter().filter(|note| failed(note)).collect();
+    assert_eq!(found.len(), 1, "{:?}", on.notes);
+    assert_eq!(found[0].code, ifpdf_cos::ErrorKind::Limit.code());
+    assert_eq!(
+        on.notes.iter().filter(|note| ceiling(note)).count(),
+        1,
+        "{:?}",
+        on.notes
+    );
+    on.notes.retain(|note| !failed(note) && !ceiling(note));
+    on.data.forms = None;
+    assert_eq!(on, off);
+    // Without the ceiling, page 2 runs its second run and lists `H3`.
+    request.limits.ceiling = ifpdf_info::Limits::default().ceiling;
+    let free = run(&bytes, &request);
+    assert_eq!(ids(&free.data), vec![(1, [400, 0]), (2, [402, 0])]);
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+}

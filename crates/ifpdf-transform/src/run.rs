@@ -1473,33 +1473,36 @@ fn uncalled(
         let defaults = page_defaults(&page);
         let mut streams: Vec<(&'static str, ObjId)> = Vec::new();
         let mut entered_views: Vec<ObjId> = Vec::new();
-        if let Ok(read) = page.annotations() {
-            for annotation in &read.value {
-                let dict = annotation.dict();
-                let a = &mut report.annotation_entries;
-                a.da += usize::from(dict.get(b"DA").is_some());
-                a.mk += usize::from(dict.get(b"MK").is_some());
-                a.c += usize::from(dict.get(b"C").is_some());
-                a.ic += usize::from(dict.get(b"IC").is_some());
-                let selected = match annotation.appearance() {
-                    ifpdf_model::Appearance::Stream(value) => value.id(),
-                    _ => None,
-                };
-                let printed = annotation.printed();
-                let Some(ap) = dict
-                    .get(b"AP")
-                    .and_then(|ap| resolve_dict(doc, ap).ok().flatten())
-                else {
-                    continue;
-                };
-                for (key, kind) in [(&b"N"[..], "as"), (&b"D"[..], "down"), (&b"R"[..], "roll")] {
-                    for id in appearance_streams(doc, &ap, key) {
-                        if printed && kind == "as" && Some(id) == selected {
-                            entered_views.push(id);
-                            continue;
-                        }
-                        streams.push((if printed { kind } else { "unp" }, id));
+        // S1-263 P2, ruling after diff review 1: an error of the list refuses the conversion with
+        // its code, as a skip would leave the `/D`, `/R` and other-state `/N` streams of the
+        // annotations beside it unconverted, in silence (the page run leaves out an entry without
+        // `/Subtype`).
+        let read = page.annotations()?;
+        for annotation in &read.value {
+            let dict = annotation.dict();
+            let a = &mut report.annotation_entries;
+            a.da += usize::from(dict.get(b"DA").is_some());
+            a.mk += usize::from(dict.get(b"MK").is_some());
+            a.c += usize::from(dict.get(b"C").is_some());
+            a.ic += usize::from(dict.get(b"IC").is_some());
+            let selected = match annotation.appearance() {
+                ifpdf_model::Appearance::Stream(value) => value.id(),
+                _ => None,
+            };
+            let printed = annotation.printed();
+            let Some(ap) = dict
+                .get(b"AP")
+                .and_then(|ap| resolve_dict(doc, ap).ok().flatten())
+            else {
+                continue;
+            };
+            for (key, kind) in [(&b"N"[..], "as"), (&b"D"[..], "down"), (&b"R"[..], "roll")] {
+                for id in appearance_streams(doc, &ap, key) {
+                    if printed && kind == "as" && Some(id) == selected {
+                        entered_views.push(id);
+                        continue;
                     }
+                    streams.push((if printed { kind } else { "unp" }, id));
                 }
             }
         }

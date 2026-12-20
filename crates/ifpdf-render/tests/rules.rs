@@ -173,19 +173,20 @@ fn guard_frame_leaves_in_range_paths() {
 
 /// The `NotReady` refusal — with a list by task, before the planes are allocated: an empty raster
 /// is not built, the render work is zero. DeviceRGB is now ready (R5, S1-15); the not-ready kind —
-/// a form whose group is not a transparency group (`group_subtype`, `R10+ (S1-20)`), since a Cal
-/// colour in a soft mask is drawn (`cal_in_soft_mask`, S1-252 P3g) and the transfer function `/TR`
-/// is ignored by the standard (S1-166 P1, D5); stroke is ready (S1-24; the expectation changed per
-/// R12 of its brief).
+/// a printed annotation of a PDF 2.0 file with `/CA` below 1 (`annotation_opacity`, `R11+`), since a form whose group is not a transparency group is
+/// drawn as a form (S1-263 P3-5), a Cal colour in a soft mask is drawn (`cal_in_soft_mask`, S1-252
+/// P3g) and the transfer function `/TR` is ignored by the standard (S1-166 P1, D5); stroke is ready
+/// (S1-24; the expectation changed per R12 of its brief).
 #[test]
 fn not_ready_before_planes() {
-    let mut pdf = Pdf::new(
-        "0 0 6000 6000",
-        "/Fx Do 1 0 0 rg 0 0 10 10 re f 2 w 0 0 m 9 9 l S",
+    let mut pdf = Pdf::new("0 0 6000 6000", "1 0 0 rg 0 0 10 10 re f 2 w 0 0 m 9 9 l S");
+    pdf.catalog = " /Version /2.0".into();
+    pdf.page.push_str(
+        " /Annots [<< /Type /Annot /Subtype /Square /F 4 /Rect [0 0 10 10] /CA 0.5 \
+         /AP << /N 5 0 R >> >>]",
     );
-    pdf.resources = "/XObject << /Fx 5 0 R >>".into();
     pdf.objects = vec![stream(
-        "/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Group << /S /Foo >>",
+        "/Type /XObject /Subtype /Form /BBox [0 0 10 10]",
         b"0 g 0 0 1 1 re f",
     )];
     let bytes = pdf.bytes();
@@ -196,7 +197,7 @@ fn not_ready_before_planes() {
         panic!("NotReady")
     };
     let tasks: Vec<&str> = missing.iter().map(|m| m.task).collect();
-    assert_eq!(tasks, ["R10+"]);
+    assert_eq!(tasks, ["R11+"]);
     assert_eq!(spent.memory, 0);
     assert_eq!(spent.pixels, 0);
     assert!(content.operators > 0);
@@ -786,4 +787,128 @@ fn means(ppi: u32) -> Options {
     let mut options = Options::new(ppi);
     options.unavailable = common::names_means();
     options
+}
+
+/// A tint function that faults in evaluation (brief S1-263 P4-6, measure `p4` `fn_err_*`, `p4d`
+/// `fn_half_*`): on a target that converts through the alternate (the process RGB), gs paints
+/// nothing of the fill, image or `sh`; the engine leaves the object out whole at its first
+/// faulting sample, with one `pdf.gs_repair` note and one `colour` record, never refusing. The
+/// stop variant (`Document::open_gs_reading_stop`): the fill refuses with `GS_STOP` (gs exits 1),
+/// the image and the `sh` as by default (gs exits 0). A magenta square lies under each object,
+/// yellow is set before it: where the object is left out, its probes show the magenta of the
+/// square outside the object.
+#[test]
+fn tint_error() {
+    let fault = "{ 0 div 0 0 0 }";
+    let half = "{ dup 0.5 gt { 0 div } if 0 0 0 }";
+    let image = stream(
+        "/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /B /BitsPerComponent 8",
+        b"\xff\x80\x40\xff",
+    );
+    let shading = "/Shading << /S << /ShadingType 2 /ColorSpace /B /Coords [10 0 30 0] \
+                   /Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> >> >>";
+    // Pages: name, function, the object's content, extra resources, the image, the probes (pixels
+    // at 72 ppi on the 40 × 40 pt page; for `fn_half_image` each quadrant, the lower left one of
+    // the sample 0x40, which does not fault).
+    let quadrants = vec![(15, 15), (25, 15), (15, 25), (25, 25)];
+    let pages = [
+        (
+            "fn_err_fill",
+            fault,
+            "/B cs 1 scn 10 10 20 20 re f",
+            "",
+            false,
+            vec![(20, 20)],
+        ),
+        (
+            "fn_err_sh",
+            fault,
+            "q 10 10 20 20 re W n /S sh Q",
+            shading,
+            false,
+            vec![(20, 20)],
+        ),
+        (
+            "fn_half_image",
+            half,
+            "q 20 0 0 20 10 10 cm /Im Do Q",
+            "/XObject << /Im 6 0 R >>",
+            true,
+            quadrants,
+        ),
+    ];
+    let mut options = Options::new(72);
+    options.profiles = ifpdf_render::Profiles::new(
+        std::sync::Arc::from(GREY),
+        std::sync::Arc::from(SRGB),
+        std::sync::Arc::from(ISOCOATED),
+        std::sync::Arc::from(SRGB),
+    );
+    options.process = ifpdf_render::Process::Rgb;
+    for (name, function, object, resources, with_image, probes) in pages {
+        let mut pdf = Pdf::new(
+            "0 0 40 40",
+            &format!("0 1 0 0 k 5 5 30 30 re f 0 0 1 0 k {object}"),
+        );
+        pdf.resources =
+            format!("/ColorSpace << /B [/Separation /Bad /DeviceCMYK 5 0 R] >> {resources}");
+        pdf.objects.push(stream(
+            "/FunctionType 4 /Domain [0 1] /Range [0 1 0 1 0 1 0 1]",
+            function.as_bytes(),
+        ));
+        if with_image {
+            pdf.objects.push(image.clone());
+        }
+        let bytes = pdf.bytes();
+        let rendered = run(&pdf, &options).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let width = rendered.plates.width as usize;
+        let at = |x: usize, y: usize| -> Vec<u16> {
+            rendered
+                .plates
+                .planes
+                .iter()
+                .map(|plane| samples(&plane.samples)[y * width + x])
+                .collect()
+        };
+        // The magenta square outside the object, and the paper.
+        let (magenta, paper) = (at(7, 33), at(2, 2));
+        assert_ne!(magenta, paper, "{name}");
+        for (x, y) in probes {
+            assert_eq!(at(x, y), magenta, "{name}: ({x}, {y})");
+        }
+        let notes: Vec<_> = rendered
+            .warnings
+            .iter()
+            .chain(&rendered.repairs)
+            .filter(|w| w.code == "pdf.gs_repair")
+            .collect();
+        assert_eq!(notes.len(), 1, "{name}: {notes:#?}");
+        let [record] = &rendered.omitted.list[..] else {
+            panic!("{name}: {:#?}", rendered.omitted);
+        };
+        assert_eq!(
+            (record.reason, record.whole, record.code, &record.text),
+            ("colour", true, "pdf.gs_repair", &notes[0].text),
+            "{name}"
+        );
+        // The stop variant: the fill refuses with `GS_STOP`, the image and the `sh` as by default.
+        let doc = ifpdf_model::Document::open_gs_reading_stop(
+            ifpdf_model::Bytes::from(bytes),
+            &ifpdf_model::Limits::default(),
+            ifpdf_model::Repair::off(),
+        )
+        .expect("the file opens");
+        let page = doc.page(1).expect("page 1").expect("page");
+        let stopped = render(&doc, &page, &options);
+        if name == "fn_err_fill" {
+            let error = stopped
+                .map(|_| ())
+                .expect_err("the fill refuses under the stop variant");
+            assert!(error.to_string().contains(ifpdf_model::GS_STOP), "{error}");
+        } else {
+            let stopped = stopped.unwrap_or_else(|e| panic!("{name}, stop: {e}"));
+            assert_eq!(hash(&stopped), hash(&rendered), "{name}, stop");
+            assert_eq!(stopped.omitted, rendered.omitted, "{name}, stop");
+        }
+    }
 }

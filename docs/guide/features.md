@@ -28,7 +28,9 @@ instead: the error or warning code it reports. Every code is described in
   `ifpdf info input.pdf` prints them as JSON (`ifpdf-info`); a report over a limit stops with
   `info.limit`. On request, the raw catalog, XMP, output-intent and `/PieceInfo` trees, and
   the halftones in effect per page with the inks and boxes painted under them, and the inks
-  painted under each set of layers, by page (library call `info_request`). Through the API,
+  painted under each set of layers, by page, and the Form XObjects each page paints with their
+  boxes, their placements and the optional content at each, with the raw `/PieceInfo` tree of
+  a form (library calls `info_request` and `form_piece_info`). Through the API,
   the gathering stops on the cancel flag with `info.cancelled`.
 - The text of a page as a list, without rendering (`ifpdf-text`, library call `page_text`):
   for each text show its font and the substitute drawn instead, the effective size in points,
@@ -71,8 +73,8 @@ Every raster device of the command line draws pages with this renderer
 - Function-based and mesh shadings (types 1 and 4 to 7), and strokes painted with a
   shading.
 - Rare shading cases: sampled functions with two inputs, `Order 3`, more than eight
-  outputs, Lab and ICC spaces with a `Range` outside 0 to 1. An ICC space with a
-  narrow `Range` inside an Indexed table or a soft mask stops with `render.not_ready`.
+  outputs, Lab and ICC spaces with a `Range` outside 0 to 1, an ICC space with such a
+  `Range` in a soft mask too (read as Ghostscript reads it, with `pdf.gs_limit`).
 - Transparency: groups, soft masks, blend modes (`/BM`), spot inks, text and images with
   their `/SMask`, strokes and shadings inside groups, the SoftLight blend mode at 8 and
   16 bits (`ifpdf-blend`).

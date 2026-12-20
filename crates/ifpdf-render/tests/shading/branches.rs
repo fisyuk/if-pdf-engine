@@ -9,22 +9,37 @@ use crate::families::{Rng, n};
 use crate::mesh_families::{CONST2, ps2};
 use crate::meshes::{Mesh, Record, rect_points, triangles};
 
-const R11: &str = "R9 approximate";
 const CMYK: &str = "/DeviceCMYK";
 
-/// The R11 branch, kind `NotReady`: the normal mode is `NotReady`, the 'draft' is not compared with
-/// gs (brief S1-28 R2; Os3 in the 'draft' ≠ gs on 3 jobs of 160, `measurements.md` §3).
-fn branch(name: &str, pdf: Vec<u8>, ppis: &[u32]) -> Case {
+/// A cubic kind of types 2–7 (brief S1-263 P3-2: drawn by the engine's cubic function and its own
+/// subdivision, Os3 in the former 'draft' ≠ gs on 3 jobs of 160, S1-28 `measurements.md` §3): the
+/// 'smooth colour' class, `twin` the same page with a constant function ([`constant`]), `blank` the
+/// page without the shading.
+fn cubic_smooth(name: &str, pdf: Vec<u8>, twin: Vec<u8>, blank: Vec<u8>, ppis: &[u32]) -> Case {
     Case {
-        name: format!("р11-{name}"),
-        pdf,
-        ppis: ppis.to_vec(),
-        expect: Expect::NotReady(R11),
-        warning: None,
-        built: None,
-        sixteen: None,
-        draft: false,
+        expect: Expect::Smooth { twin, blank },
+        ..exact(name, pdf, ppis)
     }
+}
+
+/// The solid twin's function of a cubic kind: type 4, one input on `[d0 d1]` (the case function's
+/// domain), the outputs 0.6, 0, … (`outputs` of them).
+fn constant_on(outputs: usize, (d0, d1): (f64, f64)) -> Vec<u8> {
+    let range = vec!["0 1"; outputs].join(" ");
+    let zeros = vec!["0"; outputs - 1].join(" ");
+    stream(
+        &format!(
+            "/FunctionType 4 /Domain [{} {}] /Range [{range}]",
+            n(d0),
+            n(d1)
+        ),
+        format!("{{ pop 0.6 {zeros} }}").as_bytes(),
+    )
+}
+
+/// [`constant_on`] the domain [0 1].
+fn constant(outputs: usize) -> Vec<u8> {
+    constant_on(outputs, (0.0, 1.0))
 }
 
 /// A ready kind: 'matched' byte for byte.
@@ -57,7 +72,10 @@ fn table_c(size: &[u32], c: &[u8], extra: &str) -> Vec<u8> {
 }
 
 /// Os-r1 (§22.1 item 15): `Order 3`, `Decode` wider than `Range`: clamping of the nodes before
-/// interpolation (item 10) or after it (§21.7 item 1).
+/// interpolation (item 10) or after it (§21.7 item 1). By the standard (ISO 32000-2 7.10.2: the
+/// interpolated output is decoded, then clipped to `Range`; ruling on the S1-263 P3 step 2 stop):
+/// `pdf.by_standard`, own = gs on the twin whose function's `Range` covers `Decode` (gs clamps the
+/// nodes, `ORDER3_DECODE`).
 fn os_r1() -> Case {
     let f = table_c(
         &[5],
@@ -65,11 +83,19 @@ fn os_r1() -> Case {
         " /Order 3 /Decode [-0.5 1.5 0 1 0 1 0 1]",
     );
     let shading = t2("/DeviceCMYK", "0 0 200 0", "false false", "6 0 R", "");
-    branch(
-        "ос-р1",
-        sh_page("0 0 200 10", "", &shading, vec![f], ""),
-        &[72, 300],
-    )
+    let wide = ranged(&f, "-0.5 1.5 0 1 0 1 0 1");
+    Case {
+        expect: Expect::Standard {
+            equivalent: sh_page("0 0 200 10", "", &shading, vec![wide], ""),
+            window: crate::cases::WHOLE,
+        },
+        warning: Some("pdf.by_standard"),
+        ..exact(
+            "ос-р1",
+            sh_page("0 0 200 10", "", &shading, vec![f], ""),
+            &[72, 300],
+        )
+    }
 }
 
 /// Type 1 F-r1, F-r2: `Domain [0 1 0 1]`, `Matrix [200 0 0 200 0 0]`, `/SM 0.2`; a table function
@@ -321,17 +347,23 @@ fn pattern_ext() -> Vec<Case> {
         exact("пэ-с12", page("", "/S1 gs", ""), &ppis),
         exact("пэ-с14", page("", "", "/S1 gs"), &ppis),
     ];
+    // S1-263 P3-1 (§11.6.7): `/TR`, `/TR2` are read as the page reads them (gs applies a function
+    // on png16m, not on the plates: `pe_tr`); the overprint keys of the pattern are not used.
     let f = "<< /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 2 >>";
     for (name, ext) in [
         ("пэ-tr-x2", format!("/TR {f}")),
         ("пэ-tr2-x2", format!("/TR2 {f}")),
-        ("пэ-op", "/OP true /op true /OPM 1".to_string()),
     ] {
         out.push(Case {
-            expect: Expect::NotReady("R9 ExtGState of a pattern"),
+            expect: Expect::MatchOrStandard,
             ..exact(name, page(&ext, "", ""), &ppis)
         });
     }
+    out.push(exact(
+        "пэ-op",
+        page("/OP true /op true /OPM 1", "", ""),
+        &ppis,
+    ));
     out
 }
 
@@ -554,7 +586,7 @@ const PPIS: [u32; 4] = [72, 150, 300, 600];
 
 /// Os3: a table function with one input `Order 3` (`Decode` = `Range`), axial and radial with
 /// random geometry, `Extend`, `Domain`; 4 outputs (C, M random, Y, K are 0); `Size` 4…10. The
-/// 'draft' is byte for byte with gs (a model without the pole cache).
+/// 'smooth colour' class (brief S1-263 P3-2).
 fn os3() -> Vec<Case> {
     let mut rng = Rng(SEED_OS3);
     let mut out = Vec::new();
@@ -621,9 +653,17 @@ fn os3() -> Vec<Case> {
                 n(rng.range(0.005, 0.2))
             )
         };
-        out.push(branch(
+        out.push(cubic_smooth(
             &format!("ос3-{i:03}"),
             sh_page("0 0 100 100", env, &shading, vec![f], &ext_gs),
+            sh_page(
+                "0 0 100 100",
+                env,
+                &shading,
+                vec![constant_on(4, (d0, d1))],
+                &ext_gs,
+            ),
+            Pdf::new("0 0 100 100", "").bytes(),
             &PPIS,
         ));
     }
@@ -682,10 +722,10 @@ fn c9() -> Vec<Case> {
     out
 }
 
-/// The other `NotReady` kinds of R2 (brief S1-28, A3: '2 per other kind'): S3 (meshes 4 and 6),
-/// Ts9-3 (axial and radial), `Order 3` with a non-default `Encode`, a pattern with `Order 3`. The
-/// normal mode is `NotReady` 'R9 approximate', the kind is in the file row; the 'draft' is not
-/// compared with gs. The two type 1 cases with a cubic table (`Size [4 4]` and `[5 2]`, the cubic
+/// The other cubic kinds of R2 (brief S1-28, A3: '2 per other kind'): S3 (meshes 4 and 6), Ts9-3
+/// (axial and radial), `Order 3` with a non-default `Encode`, a pattern with `Order 3`. Drawn
+/// (brief S1-263 P3-2): the 'smooth colour' class; `Order 3` with `Encode` 'matched' or by the
+/// standard (its `pdf.by_standard`: 7.10.2, `/Encode` in effect). The two type 1 cases with a cubic table (`Size [4 4]` and `[5 2]`, the cubic
 /// by one input of two) are ready (brief S1-199, D1) and compared as the 'smooth colour' class
 /// (D4); `[5 2]` carries the `pdf.gs_reading` warning of a cubic with `Size` below 4 on one input.
 fn kinds() -> Vec<Case> {
@@ -716,14 +756,24 @@ fn kinds() -> Vec<Case> {
         points: rect_points(20.0, 20.0, 180.0, 180.0),
         colors: vec![vec![0.0], vec![0.4], vec![1.0], vec![0.7]],
     }];
-    let mesh_page = |kind: u8, records: &[Record], size: u32| {
+    let mesh_page = |kind: u8, records: &[Record], function: Vec<u8>| {
         crate::meshes::sh_page(
             Mesh::with_function(kind, "6 0 R").stream(records),
-            vec![cubic(&[size], "")],
+            vec![function],
         )
     };
-    out.push(branch("вид-с3-тип4", mesh_page(4, &tri, 5), &ppis));
-    out.push(branch("вид-с3-тип6", mesh_page(6, &patch, 6), &ppis));
+    for (name, kind, records, size) in [
+        ("вид-с3-тип4", 4, &tri[..], 5),
+        ("вид-с3-тип6", 6, &patch[..], 6),
+    ] {
+        out.push(cubic_smooth(
+            name,
+            mesh_page(kind, records, cubic(&[size], "")),
+            mesh_page(kind, records, constant(4)),
+            crate::meshes::blank(),
+            &ppis,
+        ));
+    }
     let names: Vec<String> = (0..9).map(|j| format!("/K93x{j}")).collect();
     let samples: Vec<u8> = (0..5 * 9).map(|k| [0u8, 200, 90, 255, 30][k % 5]).collect();
     let range = ["0 1"; 9].join(" ");
@@ -752,35 +802,45 @@ fn kinds() -> Vec<Case> {
             t3(&space, "50 50 5 55 52 45", "true true", "6 0 R", ""),
         ),
     ] {
-        let pdf = sh_page(
-            "0 0 100 100",
-            "",
-            &shading,
-            vec![c93.clone(), alt.clone()],
-            "",
-        );
-        out.push(branch(name, pdf, &ppis));
+        let pdf = |function: Vec<u8>| {
+            sh_page("0 0 100 100", "", &shading, vec![function, alt.clone()], "")
+        };
+        out.push(cubic_smooth(
+            name,
+            pdf(c93.clone()),
+            pdf(constant(9)),
+            Pdf::new("0 0 100 100", "").bytes(),
+            &ppis,
+        ));
     }
-    out.push(branch(
-        "вид-encode-ос",
-        page(&axial, cubic(&[5], " /Encode [0 3]")),
-        &ppis,
-    ));
-    out.push(branch(
-        "вид-encode-рад",
-        page(&radial, cubic(&[6], " /Encode [5 0]")),
-        &ppis,
-    ));
+    for (name, shading, encode) in [
+        ("вид-encode-ос", &axial, cubic(&[5], " /Encode [0 3]")),
+        ("вид-encode-рад", &radial, cubic(&[6], " /Encode [5 0]")),
+    ] {
+        out.push(Case {
+            expect: Expect::MatchOrStandard,
+            ..exact(name, page(shading, encode), &ppis)
+        });
+    }
     for (name, coords, size) in [("вид-пат-о3-ос", &axial, 5), ("вид-пат-о3-рад", &radial, 6)]
     {
         let shading = coords.replace("6 0 R", "7 0 R");
-        let mut pdf = Pdf::new("0 0 100 100", "/Pattern cs /P0 scn 0 0 100 100 re f");
-        pdf.resources = "/Pattern << /P0 5 0 R >>".into();
-        pdf.objects
-            .push(b"<< /PatternType 2 /Shading 6 0 R >>".to_vec());
-        pdf.objects.push(shading.into_bytes());
-        pdf.objects.push(cubic(&[size], ""));
-        out.push(branch(name, pdf.bytes(), &ppis));
+        let pdf = |function: Vec<u8>| {
+            let mut pdf = Pdf::new("0 0 100 100", "/Pattern cs /P0 scn 0 0 100 100 re f");
+            pdf.resources = "/Pattern << /P0 5 0 R >>".into();
+            pdf.objects
+                .push(b"<< /PatternType 2 /Shading 6 0 R >>".to_vec());
+            pdf.objects.push(shading.clone().into_bytes());
+            pdf.objects.push(function);
+            pdf.bytes()
+        };
+        out.push(cubic_smooth(
+            name,
+            pdf(cubic(&[size], "")),
+            pdf(constant(4)),
+            Pdf::new("0 0 100 100", "").bytes(),
+            &ppis,
+        ));
     }
     out
 }
@@ -894,7 +954,8 @@ fn icc_wide_axial(range: &str) -> (String, Vec<u8>) {
 /// Diff review of S1-28, items 3, 6: Lab (case 132 and 'one sign') and ICC wider, in a soft mask
 /// `/S /Luminosity` with a group `/CS /DeviceGray` and under a compositor (`/ca 0.5`, `/BM
 /// /Multiply`, both), 72 and 300 ppi. Lab is 'matched', ICC wider is own = the gs of the twin
-/// (`/Range [0 1 …]` of the function), `pdf.gs_limit`, in the mask `NotReady`; at 16 bits the same
+/// (`/Range [0 1 …]` of the function), `pdf.gs_limit`, in the mask the same restriction in the
+/// 'smooth colour' class (brief S1-263 P3-3); at 16 bits the same
 /// expectations (the 16-bit label of the compositor of S1-20 was removed by S1-30, R8). The inputs
 /// and expectations are before the comparison with gs (except ICC wider in the mask).
 fn composed() -> Vec<Case> {
@@ -925,14 +986,31 @@ fn composed() -> Vec<Case> {
             &ppis,
         ),
     ];
-    // ICC wider in a mask (the profile is object 7): own ≠ the gs of the twin (`measurements.md`
-    // §14), `NotReady` 'R9 approximate'; the expectation was changed after the first comparison (it
-    // was `Standard`).
+    // ICC wider in a mask (the profile is object 7): read as gs, restricted into [0, 1] as outside
+    // a mask (brief S1-263 P3-3; S1-28 `measurements.md` §14: own ≠ the gs of the twin by a few
+    // pixels of at most 3 levels, so the 'smooth colour' class); the reference is gs on the twin
+    // with the function's `/Range [0 1 …]`, the solid twin a constant function.
     let icc_masked = |range: &str| {
         let (shading, profile) = icc_wide_axial(range);
         masked(&shading.replace("6 0 R", "7 0 R"), vec![profile])
     };
-    out.push(branch("маска-icc-шире", icc_masked(""), &ppis));
+    let (_, profile) = icc_wide_axial("");
+    let solid = t2(
+        "[/ICCBased 7 0 R]",
+        "0 0 200 0",
+        "false false",
+        "<< /FunctionType 2 /Domain [0 1] /C0 [0.6 0.6 0.6] /C1 [0.6 0.6 0.6] /N 1 >>",
+        "",
+    );
+    out.push(Case {
+        expect: Expect::SmoothStandard {
+            equivalent: icc_masked(" /Range [0 1 0 1 0 1]"),
+            twin: masked(&solid, vec![profile]),
+            blank: Pdf::new(mb, "").bytes(),
+        },
+        warning: Some("pdf.gs_limit"),
+        ..exact("маска-icc-шире", icc_masked(""), &ppis)
+    });
     for (name, ext) in [
         ("ca", "/ca 0.5"),
         ("bm", "/BM /Multiply"),

@@ -458,7 +458,9 @@ impl Walk<'_, '_> {
     /// than Normal, `/CA` or `/ca` ≠ 1 in the dictionary; the resources of the stream
     /// `/AP /N` (its `/Group` is not a sign).
     fn annotations(&mut self, page: &Page<'_>) -> Result<bool, Exceeded> {
-        let Ok(read) = page.annotations() else {
+        // The page run's list (brief S1-263 P2-1): an entry without `/Subtype` stays in it,
+        // marked, where the page draws, so a sibling's sign is still found.
+        let Ok((read, _)) = page.annotations_omitted() else {
             return Ok(false);
         };
         for annotation in read.value {

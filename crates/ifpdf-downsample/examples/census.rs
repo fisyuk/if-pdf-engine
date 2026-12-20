@@ -426,7 +426,7 @@ fn describe(doc: &Document, key: &Key, seen: &Seen, c: &mut Counts) -> Option<&'
                 ImageError::Repair(_) => "repair",
                 ImageError::NotReady(_) => "not_ready",
                 // Not after `undrawn`.
-                ImageError::Drawn { .. } => "drawn",
+                ImageError::Drawn { .. } | ImageError::External { .. } => "drawn",
             };
             bump(c, format!("open_err_{kind}"), 1);
             return None;

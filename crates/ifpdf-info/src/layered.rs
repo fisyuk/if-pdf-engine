@@ -9,7 +9,7 @@ use ifpdf_model::ObjId;
 
 use crate::data::{LayerInk, LayerInks, Pages};
 use crate::pages::push;
-use crate::screen::{Leaf, Painted, leaf, names, painted};
+use crate::screen::{Leaf, Opm, Painted, leaf, names, painted, process};
 use crate::text;
 
 /// The most items `Data::layer_inks` holds per call (D7): a set costs 1 + its length, a (set, ink)
@@ -33,8 +33,9 @@ pub struct Layered {
     /// The named spaces whose inks are handled (recorded, or past [`LAYER_ITEMS`]) under a context
     /// on the page, by the addresses of the context and of the space, which is held.
     seen: BTreeMap<(usize, usize), Arc<ColorSpace>>,
-    /// The device leaves whose inks are handled under a context on the page.
-    devices: BTreeSet<(usize, bool)>,
+    /// The process inks of device and CIE-based leaves handled under a context on the page, by
+    /// the address of the context and the bits of [`process`].
+    devices: BTreeSet<(usize, u8)>,
     /// The inks of spaces without a hold (a shading's) handled under a context on the page, by the
     /// address of the context and the ink's name.
     named: BTreeSet<(usize, Vec<u8>)>,
@@ -109,9 +110,10 @@ impl Layered {
         self.start_page(self.page);
     }
 
-    /// A counted paint under the groups `groups` (D5): its inks, by the screening's rule.
-    pub fn paint(&mut self, paint: &Paint<'_>, groups: &Arc<[ObjId]>) {
-        let Some(Painted { spaces, .. }) = painted(paint) else {
+    /// A counted paint under the groups `groups` (D5): its inks, by the screening's rule, with the
+    /// process components `opm` leaves unmarked (brief S1-264, D3).
+    pub(crate) fn paint(&mut self, paint: &Paint<'_>, groups: &Arc<[ObjId]>, opm: Opm) {
+        let Some(Painted { spaces, .. }) = painted(paint, opm) else {
             return;
         };
         let context = Arc::as_ptr(groups).cast::<ObjId>() as usize;
@@ -125,7 +127,7 @@ impl Layered {
             set.dedup();
             self.mapped.insert(context, (groups.clone(), set));
         }
-        for (space, hold) in spaces {
+        for (space, hold, unmarked) in spaces {
             let leaf = leaf(space);
             let seen = match (leaf, hold) {
                 (Leaf::Nothing, _) => continue,
@@ -137,8 +139,8 @@ impl Layered {
                     Some(Ok((key, hold)))
                 }
                 (Leaf::Named, None) => None,
-                (device, _) => {
-                    let key = (context, device == Leaf::Gray);
+                _ => {
+                    let key = (context, process(space, unmarked));
                     if self.devices.contains(&key) {
                         continue;
                     }
@@ -146,7 +148,7 @@ impl Layered {
                 }
             };
             let mut inks = BTreeSet::new();
-            names(space, leaf, &mut inks);
+            names(space, leaf, unmarked, &mut inks);
             // The outcome of a record is final within a page: the items only grow until the page
             // ends, and what would lower a failed record's cost (its set, its pair, its range)
             // costs as much as itself. So a space is done under a context once its inks are

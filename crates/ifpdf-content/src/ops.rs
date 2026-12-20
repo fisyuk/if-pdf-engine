@@ -12,7 +12,7 @@ use ifpdf_model::{
 use crate::census::Feature;
 use crate::color::{Color, ColorSpace, PatternRef, SizeSkip, Src};
 use crate::content::{Content, InlineEnd, inline_end, past_ei};
-use crate::events::{Caller, Outer, PaintKind, StreamRef};
+use crate::events::{Caller, FormRegion, OcValue, Outer, PaintKind, StreamRef};
 use crate::font::{Font, Refusal};
 use crate::image::{DictKeys, DictNote, Image, Masks, NoteKind, Shape, Skip, check_dict};
 use crate::matrix::{Matrix, apply, scale32, translate32};
@@ -513,6 +513,15 @@ const SHADING_PATTERN_SPACE: &str = "shading space is Pattern";
 /// The `pdf.content` note of [`SHADING_PATTERN_SPACE`] (brief S1-252 P3d, D2).
 const SHADING_PATTERN_NOTE: &str =
     "shading space is Pattern (ISO 32000-2 Table 77: any space but a Pattern space)";
+
+/// The refusals of a pattern dictionary at `scn` (S1-263 P1-2), each naming its clause: a tiling
+/// pattern that is no stream, its `/PaintType`, the `/PatternType`, a shading pattern without
+/// `/Shading`.
+const TILING_NOT_STREAM: &str =
+    "tiling pattern is not a stream (ISO 32000-2 8.7.3.1: defined by a content stream)";
+const PAINT_TYPE: &str = "pattern /PaintType is neither 1 nor 2 (ISO 32000-2 Table 74: 1 or 2)";
+const PATTERN_TYPE: &str = "/PatternType is neither 1 nor 2 (ISO 32000-2 8.7.2: 1 or 2)";
+const NO_SHADING: &str = "shading pattern has no /Shading (ISO 32000-2 Table 75: required)";
 
 /// The result of checking a device parameter (`research/22` §16.2).
 enum Device {
@@ -3434,8 +3443,25 @@ impl<'i, 'd> Run<'i, 'd> {
                     );
                     return Ok(());
                 }
+                // S1-263 P1-2 (measures `p1`, `p1b`, `p1f`: the `scn_*` cases): every other
+                // refusal of the pattern (a Separation or DeviceN alternate that is Indexed,
+                // Pattern or DeviceN, 8.6.6.4, 8.6.6.5; a broken pattern dictionary; a Lab
+                // `/Range`, 8.6.5.4): gs skips `scn` with a warnings list, keeps the colour
+                // before and never stops. The Table 77 arm's shape: `scn` skipped, a
+                // `pdf.content` note, the paints with the colour left birth their records.
                 Some(Err((refusal, ShadingRefusal::Other))) => {
-                    self.repair(format!("{}: {refusal}", quoted(name)), at.from);
+                    let what = if [TILING_NOT_STREAM, PAINT_TYPE, PATTERN_TYPE].contains(&&*refusal)
+                    {
+                        "pattern"
+                    } else {
+                        "shading pattern"
+                    };
+                    self.pattern_omitting(!fill, "colour", |run| {
+                        run.content(
+                            format!("{}: {what}: {refusal}: skipped", quoted(name)),
+                            at.from,
+                        );
+                    });
                     return Ok(());
                 }
                 None => {
@@ -3741,13 +3767,13 @@ impl<'i, 'd> Run<'i, 'd> {
         match kind {
             Some(1) => {
                 if value.stream().is_none() {
-                    return other("tiling pattern is not a stream");
+                    return other(TILING_NOT_STREAM);
                 }
                 let paint = self.int_key(&value, b"PaintType")?;
                 let uncolored = match paint {
                     Some(1) => false,
                     Some(2) => true,
-                    _ => return other("pattern /PaintType is neither 1 nor 2"),
+                    _ => return other(PAINT_TYPE),
                 };
                 // S1-180 D2 (measure `s1180_p2`, `pt_*`).
                 let found = self.chained(
@@ -3766,7 +3792,7 @@ impl<'i, 'd> Run<'i, 'd> {
             }
             Some(2) => {
                 let Some(shading) = self.key(&value, b"Shading")? else {
-                    return other("shading pattern has no /Shading");
+                    return other(NO_SHADING);
                 };
                 let found = self.chained(&value, &[b"Shading"]);
                 let chain = match chain_note(found, "a shading pattern's") {
@@ -3785,7 +3811,7 @@ impl<'i, 'd> Run<'i, 'd> {
                     Err(refused) => Ok(Err(refused)),
                 }
             }
-            _ => other("/PatternType is neither 1 nor 2"),
+            _ => other(PATTERN_TYPE),
         }
     }
 
@@ -4050,6 +4076,21 @@ impl<'i, 'd> Run<'i, 'd> {
         let Some(frame) = self.frame() else {
             return Ok(());
         };
+        // S1-263 P4-2: in a `d1` glyph and the streams it invokes (the mode is inherited) `sh`
+        // "shall be ignored" (ISO 32000-2 §8.6.8, §9.6.4), as a sampled image is there; gs draws
+        // nothing of it (measure `p4`, `t3_d1_shg_*`).
+        if frame.mode.d1 {
+            let omit = Omit::whole(Painted::Shading, "place")
+                .object(info.value.id())
+                .clause("ISO 32000-2 9.6.4");
+            self.omitting(Some(omit), |run| {
+                run.content(
+                    "sh: a shading in a d1 glyph (ISO 32000-2 §8.6.8, §9.6.4): ignored, not drawn",
+                    at.from,
+                );
+            });
+            return Ok(());
+        }
         let singular = frame.state.ctm.singular();
         let uncolored = frame.mode.uncolored;
         let visible = self.visible();
@@ -4147,8 +4188,8 @@ impl<'i, 'd> Run<'i, 'd> {
             .map(|frame| (frame.state.alpha.is_shape, frame.state.text_knockout));
         self.apply_ext(&ext, at)?;
         self.emit(b"gs", ops, at);
-        // `Force::opaque`: `/SMask` is not applied.
-        if self.force.opaque {
+        // `Force::opaque`: `/SMask` is not applied; nor in a `d1` glyph (9.6.4, S1-263 P4-3).
+        if self.force.opaque || self.frame().is_some_and(|frame| frame.mode.d1) {
             return Ok(());
         }
         if let (Some(Some(spec)), Some(held)) = (&ext.mask, held) {
@@ -4267,15 +4308,9 @@ impl<'i, 'd> Run<'i, 'd> {
                     Some(Object::Name(name)) => Some(name.as_bytes().to_vec()),
                     _ => None,
                 });
-                ext.black_point = Some(match name.as_deref() {
-                    Some(b"ON") => BlackPoint::On,
-                    Some(b"OFF") => BlackPoint::Off,
-                    Some(b"Default") => BlackPoint::Default,
-                    _ => {
-                        ext.black_point_unknown = true;
-                        BlackPoint::Default
-                    }
-                });
+                let (black_point, unknown) = black_point_read(name.as_deref());
+                ext.black_point = Some(black_point);
+                ext.black_point_unknown |= unknown;
                 continue;
             }
             // Keys that are not in the gs order are not read (`research/22` §16.1).
@@ -4479,12 +4514,10 @@ impl<'i, 'd> Run<'i, 'd> {
                         ext.dash = Some(Arc::new(Dash { array, phase }));
                     }
                     b"RI" => match object {
-                        Some(Object::Name(name)) if intent_known(name.as_bytes()) => {
-                            ext.intent = Some(name.clone())
-                        }
-                        Some(Object::Name(_)) => {
-                            ext.intent = Some(Name::new(&b"RelativeColorimetric"[..]));
-                            ext.intent_unknown = true;
+                        Some(Object::Name(name)) => {
+                            let (intent, unknown) = intent_read(name);
+                            ext.intent = Some(intent);
+                            ext.intent_unknown |= unknown;
                         }
                         _ => break 'key Some(bad("RI")),
                     },
@@ -5047,19 +5080,13 @@ impl<'i, 'd> Run<'i, 'd> {
             features.push(Feature::Intent);
         }
         if ext.intent_unknown {
-            self.content(
-                "unknown rendering intent /RI: RelativeColorimetric (§8.6.5.8, class A)",
-                at.from,
-            );
+            self.content(INTENT_UNKNOWN, at.from);
         }
         if ext.flatness_beyond {
             self.gs_limit_number("/FL", at.from);
         }
         if ext.black_point_unknown {
-            self.content(
-                "unknown /UseBlackPtComp value: Default (ISO 32000-2 §8.6.5.9, class 2)",
-                at.from,
-            );
+            self.content(BLACK_POINT_UNKNOWN, at.from);
         }
         if ext.line_beyond.is_some() {
             self.gs_limit_number("ExtGState line key", at.from);
@@ -5071,6 +5098,10 @@ impl<'i, 'd> Run<'i, 'd> {
         let mut tk_ignored = false;
         if let Some(frame) = self.frame_mut() {
             let in_text = frame.text.is_some();
+            // ISO 32000-2 9.6.4: a `d1` glyph ignores "colour-related parameters including
+            // transparency": `/BM`, `/CA`, `/ca`, `/SMask`, `/AIS`, `/TK` are not applied there
+            // (brief S1-263 P4-3; gs = the glyph without them, measure `p4` `t3_d1_sm*`).
+            let d1 = frame.mode.d1;
             let state = &mut frame.state;
             if let Some(width) = ext.width {
                 state.line.width = width;
@@ -5152,7 +5183,7 @@ impl<'i, 'd> Run<'i, 'd> {
                 state.stroke_adjust = Some(adjust);
             }
             // `Force::opaque`: `/BM`, `/CA`, `/ca`, `/SMask` are not applied.
-            let (blend, stroke_alpha, fill_alpha, mask_off) = if force.opaque {
+            let (blend, stroke_alpha, fill_alpha, mask_off) = if force.opaque || d1 {
                 (None, None, None, false)
             } else {
                 (
@@ -5184,13 +5215,13 @@ impl<'i, 'd> Run<'i, 'd> {
                     features.push(Feature::ConstantAlpha);
                 }
             }
-            if let Some(shape) = ext.is_shape {
+            if let Some(shape) = ext.is_shape.filter(|_| !d1) {
                 state.alpha.is_shape = shape;
                 if shape {
                     features.push(Feature::AlphaIsShape);
                 }
             }
-            if let Some(knockout) = ext.knockout {
+            if let Some(knockout) = ext.knockout.filter(|_| !d1) {
                 // ISO 32000-2 §9.3.8: `TK` set between `BT` and `ET` is ignored (brief
                 // S1-73-P3, D1); gs mode applies it at once.
                 if in_text && !gs_mode {
@@ -5597,6 +5628,8 @@ impl<'i, 'd> Run<'i, 'd> {
         // copied: a direct OCMD may carry `/OCGs` of a million references, and `Do` may repeat.
         let holder = value.clone();
         let mut own = 0;
+        // The evaluated `/OC` for the form region event (brief S1-261, D2): its object and kind.
+        let mut evaluated = None;
         if let Some(raw) = holder.dict().and_then(|dict| dict.get(b"OC")) {
             self.memo.feature(Feature::XObjectOc);
             let resolved = self.key(&value, b"OC")?;
@@ -5622,24 +5655,30 @@ impl<'i, 'd> Run<'i, 'd> {
                     return Ok(());
                 }
                 own = set;
+                if self.form_events {
+                    let oc = OcValue::of(raw, resolved.as_ref());
+                    evaluated = Some((oc.object, oc.membership));
+                }
             }
         }
         // The XObject's own `/OC` holds its frame or its image's paint (brief S1-259 P2, D4).
         let outer = std::mem::replace(&mut self.xobject_oc, own);
         self.relayer()?;
-        let done = self.xobject_kind(value, holder, subtype, kind, ops, at);
+        let done = self.xobject_kind(value, holder, subtype, kind, evaluated, ops, at);
         self.xobject_oc = outer;
         self.relayer()?;
         done
     }
 
     /// The `Do` of the XObject `value` of `kind` past its `/OC`.
+    #[allow(clippy::too_many_arguments)]
     fn xobject_kind(
         &mut self,
         value: Value,
         holder: Value,
         subtype: Option<Value>,
         kind: XKind,
+        oc: Option<(Option<ObjId>, bool)>,
         ops: &[Object],
         at: At,
     ) -> Result<(), Error> {
@@ -5655,7 +5694,7 @@ impl<'i, 'd> Run<'i, 'd> {
         });
         match kind {
             XKind::Image => self.image_xobject(value, ops, at),
-            XKind::Form => self.form(value, ops, at),
+            XKind::Form => self.form(value, oc, ops, at),
             XKind::Absent => {
                 let text = "XObject without /Subtype: executed as a form";
                 if form_like {
@@ -5663,7 +5702,7 @@ impl<'i, 'd> Run<'i, 'd> {
                 } else {
                     self.repair(text, at.from);
                 }
-                self.form(value, ops, at)
+                self.form(value, oc, ops, at)
             }
             XKind::Other => {
                 let dict = holder.dict();
@@ -5744,7 +5783,15 @@ impl<'i, 'd> Run<'i, 'd> {
         });
     }
 
-    fn form(&mut self, value: Value, ops: &[Object], at: At) -> Result<(), Error> {
+    /// `oc`: the object and the membership kind of the form's `/OC` the run evaluated (brief
+    /// S1-261, D2).
+    fn form(
+        &mut self,
+        value: Value,
+        oc: Option<(Option<ObjId>, bool)>,
+        ops: &[Object],
+        at: At,
+    ) -> Result<(), Error> {
         let Some(id) = value.id() else {
             let omit = Omit::whole(Painted::Form, "form").bounds(Bounds::None);
             self.omitting(Some(omit), |run| {
@@ -5843,21 +5890,34 @@ impl<'i, 'd> Run<'i, 'd> {
             }
             None => {}
         }
+        // A transparency group in a `d1` glyph: the glyph's description determines its shape
+        // only (ISO 32000-2 9.6.4), so the form runs as a form without `/Group` (no group, no
+        // state reset), as the arm below (brief S1-263 P4-3); gs draws nothing of such a glyph
+        // (measure `p4`, `t3_d1_grp*`): the drawn form carries [`GROUP_IN_D1`].
+        let d1_group = group.as_ref().is_some_and(|group| group.transparency)
+            && self.frame().is_some_and(|frame| frame.mode.d1);
+        if d1_group {
+            group = None;
+        }
         if let Some(group) = &mut group {
             self.group_select(group, false, at.from)?;
         }
-        if let Some(group) = &group {
-            if group.transparency {
-                self.group_features(group, false);
-                if self.visible() {
-                    self.memo.feature(Feature::FormGroup);
-                }
-            } else if self.visible() {
-                // gs resets the state for such a group too (S1-20 measurement, R9), by the standard
-                // it is not a group: the events do not tell them apart (R3 item 2).
-                self.memo.feature(Feature::GroupSubtype);
+        if let Some(group) = &group
+            && group.transparency
+        {
+            self.group_features(group, false);
+            if self.visible() {
+                self.memo.feature(Feature::FormGroup);
             }
         }
+        // A `/Group` whose `/S` is not `/Transparency` defines no group (ISO 32000-2 Table 94: "The
+        // only group subtype defined is Transparency"): the form runs as a form without `/Group`,
+        // no group and no state reset (brief S1-263 P3-5). gs draws a single object of such a
+        // form as without `/Group` (`pd_gr_ca`), but composites overlapping objects as a group
+        // (`table_p3_4`, `form.group.foo_ca`: the overlap at 0.5 where the state kept gives 0.75):
+        // the drawn form carries [`GROUP_NOT_TRANSPARENCY`] (the coordinator's ruling (B)).
+        let other_group = group.as_ref().is_some_and(|group| !group.transparency);
+        let group = group.filter(|group| group.transparency);
         let (context, inherited, void) = self.resources_for(Owner::Object(id), &value, at.from)?;
         // What the run has left right before the decode: the group above may have charged it
         // with a `/CS` profile or lookup table (fourth diff review of S1-159, item 1).
@@ -5926,6 +5986,15 @@ impl<'i, 'd> Run<'i, 'd> {
             }
         };
         self.emit(b"Do", ops, at);
+        if other_group && self.visible() {
+            // Once per form and page: the per-page set of `pdf.by_standard` texts, the form named.
+            let text = format!("{GROUP_NOT_TRANSPARENCY}: form {} {}", id.num, id.r#gen);
+            self.chain_note(text, at.from);
+        }
+        if d1_group && self.visible() {
+            let text = format!("{GROUP_IN_D1}: form {} {}", id.num, id.r#gen);
+            self.chain_note(text, at.from);
+        }
         let Some(frame) = self.frame() else {
             return Ok(());
         };
@@ -5956,7 +6025,22 @@ impl<'i, 'd> Run<'i, 'd> {
             key.inherited = self.inherit_key(context, inherited);
         }
         self.bbox_clip(&mut state, &info.bbox_gs, matrix);
-        self.enter(NewFrame {
+        // The form region event (brief S1-261, D2): the form's own `/OC`, read again from its
+        // dictionary without a copy.
+        let holder = self.form_events.then(|| value.clone());
+        let raw = holder
+            .as_ref()
+            .and_then(|holder| holder.dict())
+            .and_then(|dict| dict.get(b"OC"));
+        let own: Vec<OcValue<'_>> = match (oc, raw) {
+            (Some((object, membership)), Some(raw)) => vec![OcValue {
+                object,
+                raw,
+                membership,
+            }],
+            _ => Vec::new(),
+        };
+        let new = NewFrame {
             scope: ScopeData::Form {
                 form: value,
                 matrix,
@@ -5973,7 +6057,26 @@ impl<'i, 'd> Run<'i, 'd> {
             mode,
             object: Some(id),
             key,
-        })?;
+        };
+        let repeat = if self.form_events {
+            self.repeat_of(new.key.as_ref())
+        } else {
+            None
+        };
+        if let Some(number) = repeat {
+            // Skipped as a repeat: the event in place of `enter` and `leave`.
+            self.sink.form_region(&FormRegion {
+                scope: &new.scope.view(),
+                number,
+                skipped: true,
+                visible: self.visible(),
+                oc: &own,
+            });
+        }
+        let entered = self.enter(new)?;
+        if entered && self.form_events {
+            self.form_entered(&own);
+        }
         self.segments()?;
         Ok(())
     }
@@ -6772,6 +6875,9 @@ impl<'i, 'd> Run<'i, 'd> {
                 let outer = self.marks.len() <= entry;
                 match self.marks.pop() {
                     Some(mark) => {
+                        if self.form_events {
+                            self.sink.oc_unmark();
+                        }
                         self.relayer()?;
                         if mark.hides {
                             self.hidden = self.hidden.saturating_sub(1);
@@ -6813,14 +6919,14 @@ impl<'i, 'd> Run<'i, 'd> {
                 if self.args(name, ops, &[Arg::Name], at).is_none() {
                     return Ok(());
                 }
-                self.push_mark(false, 0, at)?;
+                self.push_mark(false, 0, None, at)?;
                 self.emit(name, ops, at);
                 Ok(())
             }
             _ => {
                 if let Some(text) = self.gs_mark(name, ops, at) {
                     self.pdfwrite_stop(text, at.from);
-                    self.push_mark(false, 0, at)?;
+                    self.push_mark(false, 0, None, at)?;
                     self.emit(name, ops, at);
                     return Ok(());
                 }
@@ -6833,8 +6939,18 @@ impl<'i, 'd> Run<'i, 'd> {
                     .map(name_of)
                     .unwrap_or_else(|| Name::new(Vec::new()));
                 let property = args.get(1).cloned().unwrap_or(Object::Null);
+                if self.it.marked_properties
+                    && tag.as_bytes() != b"OC"
+                    && !nul
+                    && let Object::Name(resource) = &property
+                {
+                    self.marked_search(&tag, resource, at.from)?;
+                }
                 let mut hides = false;
                 let mut own = 0;
+                // The evaluated property for the form region events (brief S1-261, D2): the value
+                // and the reference it was evaluated by, held without copying the value.
+                let mut evaluated: Option<(Value, Option<Object>)> = None;
                 if tag.as_bytes() == b"OC" {
                     self.memo.feature(Feature::OptionalContent);
                     match &property {
@@ -6900,13 +7016,23 @@ impl<'i, 'd> Run<'i, 'd> {
                                     )?;
                                     hides = !visible;
                                     own = set;
+                                    if self.form_events {
+                                        let written = matches!(raw, Object::Ref(_));
+                                        evaluated =
+                                            Some((value.clone(), written.then(|| raw.clone())));
+                                    }
                                 }
                             }
                         }
                         _ => {}
                     }
                 }
-                self.push_mark(hides, own, at)?;
+                let oc = match &evaluated {
+                    Some((value, Some(raw))) => Some(OcValue::of(raw, Some(value))),
+                    Some((value, None)) => value.object().map(|raw| OcValue::of(raw, Some(value))),
+                    None => None,
+                };
+                self.push_mark(hides, own, oc, at)?;
                 self.emit(name, ops, at);
                 Ok(())
             }
@@ -6993,7 +7119,14 @@ impl<'i, 'd> Run<'i, 'd> {
     }
 
     /// Open a marked content level; `own` is the layer set of its `BDC /OC` (brief S1-259 P2, D4).
-    fn push_mark(&mut self, hides: bool, own: u32, at: At) -> Result<(), Error> {
+    /// `oc` is the evaluated `BDC /OC` property, for [`crate::Sink::oc_mark`] (brief S1-261, D2).
+    fn push_mark(
+        &mut self,
+        hides: bool,
+        own: u32,
+        oc: Option<OcValue<'_>>,
+        at: At,
+    ) -> Result<(), Error> {
         if self.marks.len() >= self.it.options.limits.marks {
             let place = self
                 .frame()
@@ -7011,6 +7144,9 @@ impl<'i, 'd> Run<'i, 'd> {
             serial: self.serial,
             layers,
         });
+        if self.form_events {
+            self.sink.oc_mark(oc);
+        }
         self.relayer()?;
         if hides {
             self.hidden += 1;
@@ -7065,6 +7201,36 @@ fn intent_known(name: &[u8]) -> bool {
         name,
         b"AbsoluteColorimetric" | b"RelativeColorimetric" | b"Saturation" | b"Perceptual"
     )
+}
+
+/// The `pdf.content` text of an unknown `/RI` name (the `gs` operator's reading).
+pub const INTENT_UNKNOWN: &str =
+    "unknown rendering intent /RI: RelativeColorimetric (§8.6.5.8, class A)";
+
+/// The `pdf.content` text of an unknown `/UseBlackPtComp` value (the `gs` operator's reading).
+pub const BLACK_POINT_UNKNOWN: &str =
+    "unknown /UseBlackPtComp value: Default (ISO 32000-2 §8.6.5.9, class 2)";
+
+/// The `/RI` name of an ExtGState as the `gs` operator reads it: an intent of Table 70 as is,
+/// another name `RelativeColorimetric`; `true` for the other name ([`INTENT_UNKNOWN`]).
+pub fn intent_read(name: &Name) -> (Name, bool) {
+    if intent_known(name.as_bytes()) {
+        (name.clone(), false)
+    } else {
+        (Name::new(&b"RelativeColorimetric"[..]), true)
+    }
+}
+
+/// The `/UseBlackPtComp` value of an ExtGState as the `gs` operator reads it (`None`: not a
+/// name): `ON`, `OFF`, `Default`, any other value `Default`; `true` for the other value
+/// ([`BLACK_POINT_UNKNOWN`]).
+pub fn black_point_read(name: Option<&[u8]>) -> (BlackPoint, bool) {
+    match name {
+        Some(b"ON") => (BlackPoint::On, false),
+        Some(b"OFF") => (BlackPoint::Off, false),
+        Some(b"Default") => (BlackPoint::Default, false),
+        _ => (BlackPoint::Default, true),
+    }
 }
 
 /// The pattern cells after drawing, one by one; for a cell with the sink's tiles, tile by tile
@@ -7673,17 +7839,19 @@ pub(crate) fn annotation(
     let mut left_by_gs = None;
     if annotation.no_field() {
         // S1-171 D5 (measure `s1171_twins`): an entry without a usable `/Subtype` gs skips, its
-        // own note; a `pdf.gs_repair` one is drawn and never stops (`p0_ns_none_noap`).
+        // own note; a `pdf.gs_repair` one is drawn and never stops (`p0_ns_none_noap`). The
+        // default reading leaves it out alike (S1-263 P2-1, Table 166): with an appearance stream
+        // a `pdf.content` note, without one the drawn `pdf.gs_repair` (R7, measure `table_p2_1`).
         match annotation.subtype_note() {
             Some(builder) => {
                 note(run, builder.code, builder.text);
-                if builder.code == "pdf.gs_repair" {
+                if annotation.no_field_stream() {
+                    // With an appearance stream: left out, as gs skips it.
+                    left_by_gs = Some((builder.code, builder.text));
+                } else if builder.code == "pdf.gs_repair" {
+                    // Without one there is nothing to draw: the note only.
                     run.memo.notes.drawn(builder.text);
                     run.memo.notes.lenient(builder.text);
-                } else {
-                    // With an appearance stream: left out, as gs skips it. Without one there is
-                    // nothing to draw.
-                    left_by_gs = Some((builder.code, builder.text));
                 }
             }
             None => {
@@ -7703,6 +7871,8 @@ pub(crate) fn annotation(
     // The `/OC` of an annotation is by §8.11.3.3 (brief S1-21, R2): a switched-off layer hides the
     // annotation, as a non-printable one; gs does not read the `/OC` of annotations. The spot
     // colourant count of §1.11 is unchanged (`inks.rs`).
+    // The evaluated annotation `/OC` for the form region event (brief S1-261, D2).
+    let mut evaluated_oc = None;
     if let Some(raw) = annotation.oc() {
         let resolved = match annotation.value.key(b"OC") {
             Some(child) => resolve(&mut run.memo, child)?,
@@ -7717,6 +7887,10 @@ pub(crate) fn annotation(
             run.layers,
         )?;
         run.annotation_oc = set;
+        if run.form_events {
+            let oc = OcValue::of(raw, resolved.as_ref());
+            evaluated_oc = Some((oc.object, oc.membership));
+        }
         if !visible && left_by_gs.is_some() {
             return Ok(());
         }
@@ -7804,7 +7978,6 @@ pub(crate) fn annotation(
             pending.opacity && !run.force.opaque,
             Feature::AnnotationOpacity,
         ),
-        (pending.no_rotate, Feature::AnnotationNoRotate),
     ] {
         if on {
             run.memo.feature(feature);
@@ -7829,6 +8002,24 @@ pub(crate) fn annotation(
     if let Some(text) = drawn_repair {
         note(run, "pdf.content", text);
         run.memo.notes.drawn(text);
+    } else if let Some(repair) = annotation.repair()
+        && repair == ifpdf_model::ANNOT_LINK_C_COUNT
+    {
+        // S1-263 P1-5 (measures `p1`: `link_c2`, `link_c5`; `p1g`: `link_c2_r`): a Link with `/AP`
+        // and `/C` of 2 or ≥ 5 numbers, `/N` or not: gs draws nothing of it, reports an error and
+        // stops under `-dPDFSTOPONERROR`; the shape of the `LinkApBorder::Stop` arm below.
+        if run.stops_here() && run.cut.is_none() {
+            let text = format!("{repair}{}", ifpdf_model::GS_STOP);
+            born(run, "annotation_appearance", &text);
+            note(run, "pdf.gs_repair", &text);
+            run.memo.feature(Feature::GsRepair);
+            run.memo.notes.refused(&text);
+            run.memo.notes.strict(&text);
+        } else {
+            born(run, "annotation_appearance", repair);
+            note(run, "pdf.gs_repair", repair);
+            run.memo.notes.drawn(repair);
+        }
     } else if let Some(repair) = annotation.repair() {
         // An appearance the repair leaves empty: nothing of the annotation is drawn.
         if matches!(annotation.appearance(), Appearance::Empty) {
@@ -7991,6 +8182,8 @@ pub(crate) fn annotation(
     // `Do` (Z1 `do_oc_*`).
     // No copy of `/OC`: a direct OCMD may be big, and there are many annotations.
     let holder = appearance.clone();
+    // The evaluated `/OC` of the stream for the form region event (brief S1-261, D2).
+    let mut stream_oc = None;
     if let Some(raw) = holder.dict().and_then(|dict| dict.get(b"OC")) {
         run.memo.feature(Feature::XObjectOc);
         let resolved = match appearance.key(b"OC") {
@@ -8020,6 +8213,10 @@ pub(crate) fn annotation(
                 return Ok(());
             }
             run.annotation_oc = run.memo.layer_union(run.annotation_oc, set)?;
+            if run.form_events {
+                let oc = OcValue::of(raw, resolved.as_ref());
+                stream_oc = Some((oc.object, oc.membership));
+            }
         }
     }
     // R4, `research/29` §1.5. `/Rect`: none means [0 0 1 1] (the model has already warned). A null
@@ -8195,7 +8392,18 @@ pub(crate) fn annotation(
         // the gs chain by shifts per `research/21` §1.3 and the scale rule (`matrix::translate32`,
         // `matrix::scale32`).
         let start = Matrix::start(run.it.options.device);
-        let mut gs = translate32(start.gs, rect_gs.left, rect_gs.bottom);
+        // S1-263 P3-6 (ISO 32000-2 §12.5.3, Table 167 bit 5): NoRotate on a rotated page keeps
+        // the appearance's orientation: A is followed by the inverse of the page rotation about
+        // the upper-left corner of `/Rect` in default user space. gs reads no flag (`pb_norot`):
+        // a note per annotation.
+        let turn = if pending.no_rotate && run.page.rotate() != 0 {
+            note(run, "pdf.by_standard", NO_ROTATE_KEPT);
+            Some(counter_turn(run.page.rotate(), rect.left, rect.top))
+        } else {
+            None
+        };
+        let start_gs = turn.as_ref().map_or(start.gs, |turn| turn.then(&start).gs);
+        let mut gs = translate32(start_gs, rect_gs.left, rect_gs.bottom);
         let mut exact = [1.0, 0.0, 0.0, 1.0, rect.left, rect.bottom];
         if has_bbox && !zero {
             let sx = (rect_gs.right - rect_gs.left) / (b_gs.right - b_gs.left);
@@ -8213,6 +8421,9 @@ pub(crate) fn annotation(
                 rect.bottom - b_exact.bottom * ey,
             ];
         }
+        let exact = turn
+            .as_ref()
+            .map_or(exact, |turn| Matrix::new(exact).then(turn).exact);
         Matrix { exact, gs }
     };
     // The appearance is executed as a form: `/Matrix` by the `cm` rule, the `BBox` clip, the group
@@ -8223,16 +8434,16 @@ pub(crate) fn annotation(
     if let Some(group) = &mut group {
         run.group_select(group, false, 0)?;
     }
-    if let Some(group) = &group {
-        if group.transparency {
-            run.group_features(group, false);
-            if run.visible() {
-                run.memo.feature(Feature::FormGroup);
-            }
-        } else if run.visible() {
-            run.memo.feature(Feature::GroupSubtype);
+    if let Some(group) = &group
+        && group.transparency
+    {
+        run.group_features(group, false);
+        if run.visible() {
+            run.memo.feature(Feature::FormGroup);
         }
     }
+    // Not `/Transparency`: no group (Table 94), as for a form (brief S1-263 P3-5).
+    let group = group.filter(|group| group.transparency);
     let bytes = run.memo.decode(&appearance)?;
     let mode = run.frame().map(|frame| frame.mode).unwrap_or_default();
     let mut state = GState::new(ctm);
@@ -8249,6 +8460,29 @@ pub(crate) fn annotation(
     // The annotation region without its own content, with the appearance in it as a form: in gs the
     // appearance is executed as a form inside the annotation's `q … Q`, and the appearance group is
     // the form group of S1-20.
+    // The annotation's evaluated `/OC` for the form region event (brief S1-261, D2), read again
+    // from its dictionary without a copy.
+    let annotation_value = run.form_events.then(|| annotation.value.clone());
+    let annotation_oc = annotation_value
+        .as_ref()
+        .and_then(|value| value.dict())
+        .and_then(|dict| dict.get(b"OC"))
+        .zip(evaluated_oc)
+        .map(|(raw, (object, membership))| OcValue {
+            object,
+            raw,
+            membership,
+        });
+    let stream_oc = holder
+        .dict()
+        .and_then(|dict| dict.get(b"OC"))
+        .zip(stream_oc)
+        .map(|(raw, (object, membership))| OcValue {
+            object,
+            raw,
+            membership,
+        });
+    let own: Vec<OcValue<'_>> = annotation_oc.into_iter().chain(stream_oc).collect();
     let entered = run.enter(NewFrame {
         scope: ScopeData::Annotation {
             annotation: Box::new(annotation),
@@ -8268,7 +8502,7 @@ pub(crate) fn annotation(
     if !entered {
         return Ok(());
     }
-    run.enter(NewFrame {
+    let entered = run.enter(NewFrame {
         scope: ScopeData::Form {
             form: appearance,
             matrix: ctm,
@@ -8286,6 +8520,9 @@ pub(crate) fn annotation(
         object: Some(id),
         key: None,
     })?;
+    if entered && run.form_events {
+        run.form_entered(&own);
+    }
     run.segments()?;
     Ok(())
 }
@@ -9638,6 +9875,28 @@ fn cal_inside(space: &ColorSpace) -> bool {
         }
         _ => false,
     }
+}
+
+/// The note of a drawn form whose `/Group` `/S` is not `/Transparency` (brief S1-263 P3-5, the
+/// coordinator's ruling (B)): gs composites such a form as a group (`table_p3_4`).
+const GROUP_IN_D1: &str =
+    "by the standard (ISO 32000-2 9.6.4): a transparency group in a d1 glyph is drawn as its shape";
+const GROUP_NOT_TRANSPARENCY: &str = "by the standard (ISO 32000-2 Table 94): a /Group whose /S is not /Transparency defines no transparency group, the form's objects are composited directly";
+
+/// The note of an annotation with NoRotate on a rotated page (brief S1-263 P3-6).
+const NO_ROTATE_KEPT: &str = "by the standard (ISO 32000-2 12.5.3, Table 167): NoRotate: the appearance keeps its orientation on the rotated page";
+
+/// The inverse of the page rotation `rotate` (0, 90, 180, 270 degrees clockwise, ISO 32000-2
+/// Table 31) about the point (`x`, `y`) of default user space: a counterclockwise turn by the same
+/// angle (§12.5.3).
+fn counter_turn(rotate: u16, x: f64, y: f64) -> Matrix {
+    let [a, b, c, d] = match rotate {
+        90 => [0.0, 1.0, -1.0, 0.0],
+        180 => [-1.0, 0.0, 0.0, -1.0],
+        270 => [0.0, -1.0, 1.0, 0.0],
+        _ => [1.0, 0.0, 0.0, 1.0],
+    };
+    Matrix::new([a, b, c, d, x - (a * x + c * y), y - (b * x + d * y)])
 }
 
 /// The note of a `Watermark` placed on the target media (brief S1-172 P2, D10b).

@@ -2347,10 +2347,13 @@ pub(crate) const SHADING_PATTERN_GROUP: &str = "fill with a shading pattern at c
 /// draws by the frame of the shading group (`research/27` §18.5).
 pub(crate) const PATTERN_MASK_CUT: &str = "fill with a shading pattern under a soft mask at a mode that is not idempotent for a shading: by the standard (ISO 32000-1 §8.7.4.4) the coverage is as for a fill";
 
-/// A kind without a model: `B` with `/BM /CompatibleOverprint` (measurement of step 5v, Zh37: gs
-/// does not draw the stroke, the mechanism is not established).
-const FILL_STROKE_COMPATIBLE: &str =
-    "fill and stroke by one operator with /BM /CompatibleOverprint";
+/// The `pdf.content` note of a fill and stroke by one operator (`B`, `B*`, `b`, `b*`, text `Tr` 2,
+/// 6) under `/BM /CompatibleOverprint` (S1-263 P4-5): ISO 32000-2 11.6.3 allows only the names of
+/// Tables 134, 135 (or an array of them). The object is drawn as two elementary objects, the fill
+/// and then the stroke (11.7.4.4), each by the mode's arm of a lone `f` or `S`.
+const FILL_STROKE_COMPATIBLE: &str = "fill and stroke by one operator with /BM \
+     /CompatibleOverprint: the blend mode names none of ISO 32000-2 11.6.3, Tables 134 and 135: \
+     drawn as the fill, then the stroke";
 
 /// 'By the standard' records of images: `/Mask` and the own `/SMask` against the state mask.
 const MASK_OVER_STATE: &str = "image: by the standard (ISO 32000-1 §11.6.4.3): the /Mask of an image (a stream or a key) cancels the mask of the state";
@@ -2403,17 +2406,6 @@ impl TextLevel {
         std::mem::take(&mut self.bytes)
     }
 }
-
-/// A group (a form with `/Group`, the `TK` group of nested text) or a soft mask inside a Type 3
-/// glyph with a cache (`d1`): gs draws differently (measurement `T-gruppa-v-glife-d1*`,
-/// `T-maska-v-glife-d1*`: own ≠ gs; a form with `/Group` is not drawn by gs), no model.
-/// A text stroke without a fill (`Tr` 1, 5) inside a Type 3 glyph with a cache (`d1`): gs draws
-/// differently from the union of the glyph stroke (measurement A3 `O-glif-tekst-d1-1-*`: own ≠ gs
-/// at all ppi; at 72 ppi gs `1 Tr` = `2 Tr`), no model. A fill with a stroke (`Tr` 2, 6) — the
-/// glyph union, as gs (`O-glif-tekst-d1-2-*`).
-pub(crate) const GLYPH_TEXT_STROKE: &str = "text stroke in a Type 3 glyph with a cache (d1)";
-
-const GLYPH_GROUP: &str = "group or soft mask inside a Type 3 glyph with a cache (d1)";
 
 /// A soft mask established in a `d0` Type 3 glyph procedure (S1-96, decision 4): drawn by the
 /// mask path outside glyphs. The glyph inherits the state of the text-showing operator but the CTM
@@ -4220,13 +4212,6 @@ impl Device<'_> {
             self.page_group(*group)?;
             return Ok(true);
         }
-        if matches!(
-            scope,
-            Scope::Form { group: Some(_), .. } | Scope::SoftMask { .. }
-        ) && self.glyph_collecting()
-        {
-            self.unmodeled_kind(GLYPH_GROUP.into());
-        }
         if matches!(scope, Scope::SoftMask { .. })
             && self.in_glyph()
             && !self.glyph_collecting()
@@ -4545,8 +4530,10 @@ impl Device<'_> {
     /// Open the `TK` group of the current `BT…ET` ([`Device::compose_text_show`]); `op` — the fill
     /// overprint flag of the show.
     fn text_group_open(&mut self, op: bool) -> Result<(), Error> {
+        // A show inside a `d1` glyph the cache collects opens no group: its glyphs join the
+        // glyph's union, its transparency ignored (ISO 32000-2 9.6.4; S1-263 P4-4).
         if self.glyph_collecting() {
-            self.unmodeled_kind(GLYPH_GROUP.into());
+            return Ok(());
         }
         let page = self.tile_cut(Rect::new(0, 0, self.width, self.height));
         let Some(compose) = self.compose.as_mut() else {
@@ -5542,17 +5529,18 @@ impl Device<'_> {
         let rollback = self.rollback;
         let mode = spec.mode;
         if mode == Mode::CompatibleOverprint {
-            // Under the draft the fill and the stroke are left out: the paint's draft record.
-            if self.draft() && self.compose.is_some() {
-                let text = crate::census::kind_text(
-                    UNMODELED,
-                    ifpdf_content::Feature::GsCompositor,
-                    Some(FILL_STROKE_COMPATIBLE),
-                );
-                self.draft_left(text);
+            // No implicit group: the fill, then the stroke, each with the object's own look (its
+            // alpha, flag, mode and mask), as a lone `f` and `S` paint; the page's `pdf.content`
+            // note (S1-263 P4-5).
+            if let Some(compose) = self.compose.as_mut() {
+                compose.content_note(FILL_STROKE_COMPATIBLE.into());
             }
-            self.unmodeled_kind(FILL_STROKE_COMPATIBLE.into());
-            return Ok(None);
+            return Ok(Some(FsGroup {
+                fill: spec.fill.clone(),
+                stroke: spec.stroke.clone(),
+                inner: false,
+                outer: None,
+            }));
         }
         let (ca, sa) = (spec.ca, spec.sa);
         let Some(compose) = self.compose.as_mut() else {

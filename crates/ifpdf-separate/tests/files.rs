@@ -334,8 +334,10 @@ fn check_files(
             ));
         }
     }
-    // Equivalents (R10): process — 32760 on its own channel; without an equivalent — only 'draft',
-    // and for an ink that did not enter the composite there is a warning.
+    // Equivalents (R10): process — 32760 on its own channel; for an ink that did not enter the
+    // composite there is a warning: the 'draft' one, or without 'draft' the render's `pdf.content`
+    // note naming the colourant (brief S1-252 part 2; brief S1-263 P2-3: an equivalent that cannot
+    // be computed no longer refuses the page).
     for plane in &plates.planes {
         let record = names::ink(plane.name.as_bytes());
         if let Some(k) = PROCESS.iter().position(|p| *p == record)
@@ -345,7 +347,11 @@ fn check_files(
         }
         if composite && plane.equivalent.is_none() {
             let want = format!("'draft': ink {record} is not in the composite");
-            if !run.outcome.messages.iter().any(|m| m.text.contains(&want)) {
+            let noted = format!("colourant {record}: ");
+            let warned = |m: &&Message| {
+                m.text.contains(&want) || (m.code == "pdf.content" && m.text.contains(&noted))
+            };
+            if !run.outcome.messages.iter().any(|m| warned(&m)) {
                 fail(format!("{record}: no equivalent and no warning"));
             }
         }

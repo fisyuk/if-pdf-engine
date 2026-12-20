@@ -150,13 +150,10 @@ fn axial_function(rng: &mut Rng, d0: f64, d1: f64) -> (String, Vec<Vec<u8>>, Exp
                     ),
                     &data,
                 )],
-                // With `/Size` < 4, `/Order 3` does not apply (ISO 32000-1 §7.10.2): not a 'grid';
-                // `/Size [3]` has a twin in `os`.
-                if cubic && size >= 4 {
-                    Expect::NotReady("R9 approximate")
-                } else {
-                    Expect::Match
-                },
+                // A cubic table is drawn (brief S1-263 P3-2; its former 'draft' was byte for byte
+                // with gs, brief S1-28 A3). With `/Size` < 4, `/Order 3` does not apply (ISO
+                // 32000-1 §7.10.2): `/Size [3]` has a twin in `os`.
+                Expect::Match,
             )
         }
         _ => {
@@ -212,9 +209,6 @@ fn os() -> Vec<Case> {
             sh_page(MB, &env, &shading, objects.clone(), ""),
             expect,
         );
-        // A table function with `Order 3` is the R11 branch (b): the 'draft' is byte for byte with
-        // gs (brief A3).
-        c.draft = matches!(c.expect, Expect::NotReady(_));
         // `/Order 3` with `/Size [3]`: by the standard (ISO 32000-1 §7.10.2) it does not apply, the
         // function is linear; gs computes a cubic (repeated diff review of part 2, item 4). The
         // twin is the same function with `/Order 1`.

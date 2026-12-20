@@ -280,3 +280,126 @@ fn capture_within_limit() {
     );
     assert!(stored.plates == fresh.plates, "the plates differ");
 }
+
+/// A zlib stream of stored blocks.
+fn zlib(data: &[u8]) -> Vec<u8> {
+    let mut out = vec![0x78, 0x01];
+    let chunks: Vec<&[u8]> = data.chunks(65_535).collect();
+    for (k, chunk) in chunks.iter().enumerate() {
+        out.push(u8::from(k + 1 == chunks.len()));
+        let len = chunk.len() as u16;
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&(!len).to_le_bytes());
+        out.extend_from_slice(chunk);
+    }
+    let (mut a, mut b) = (1u32, 0u32);
+    for &byte in data {
+        a = (a + u32::from(byte)) % 65_521;
+        b = (b + a) % 65_521;
+    }
+    out.extend_from_slice(&((b << 16) | a).to_be_bytes());
+    out
+}
+
+/// The in-memory hook of T3: the bytes `write_to` gives, by key; `rejected` counts the rejects.
+#[derive(Default)]
+struct Records {
+    map: Mutex<std::collections::HashMap<ifpdf_render::RecordKey, Vec<u8>>>,
+}
+
+impl ifpdf_render::ImageRecords for Records {
+    fn get(&self, key: &ifpdf_render::RecordKey) -> Option<Box<dyn AsRef<[u8]> + Send + Sync>> {
+        let bytes = self.map.lock().unwrap().get(key)?.clone();
+        Some(Box::new(bytes))
+    }
+
+    fn put(&self, key: &ifpdf_render::RecordKey, record: ifpdf_render::ImageRecord) {
+        let mut bytes = Vec::new();
+        record.write_to(&mut bytes).expect("written");
+        self.map.lock().unwrap().insert(*key, bytes);
+    }
+
+    fn reject(&self, _key: &ifpdf_render::RecordKey, _reason: ifpdf_render::Rejected) {}
+}
+
+/// A record forged by D4 of brief S1-266-P4: its fixed fields (73 bytes: magic, format, head
+/// length, key, row bytes, height, count, work, the answer's tag) with no rows held, the answer's
+/// work (8 bytes after a tag of 1 or 2), then a warnings' count of 2^24 and no texts; the head's
+/// length and the CRC-32 trailer made valid.
+fn forged(record: &[u8]) -> Vec<u8> {
+    const FIXED: usize = 73;
+    let answer = if matches!(record[FIXED - 1], 1 | 2) {
+        8
+    } else {
+        0
+    };
+    let mut out = record[..FIXED + answer].to_vec();
+    out.extend_from_slice(&(1u32 << 24).to_le_bytes());
+    let head = out.len() as u32;
+    out[12..16].copy_from_slice(&head.to_le_bytes());
+    out[60..64].copy_from_slice(&0u32.to_le_bytes());
+    let crc = crc32fast::hash(&out);
+    out.extend_from_slice(&crc.to_le_bytes());
+    out
+}
+
+/// T3 of brief S1-266-P4: a record whose warnings' count is 2^24 with no texts reserves nothing
+/// by its count: the peak live heap of a render through a hook giving such records passes that of
+/// the same render through a store without a hook by at most 1 MiB, and the record is rejected.
+#[test]
+fn forged_count_reserves_nothing() {
+    let doc = page(
+        "q 720 0 0 480 0 0 cm /A Do Q",
+        "/XObject << /A 5 0 R >>",
+        vec![stream(
+            "/Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceGray \
+             /BitsPerComponent 8 /Filter /FlateDecode",
+            &zlib(
+                &(0..80u8)
+                    .map(|i| i.wrapping_mul(37) ^ 1)
+                    .collect::<Vec<_>>(),
+            ),
+        )],
+    );
+    let page = doc.page(1).expect("a page").expect("the page");
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut options = Options::new(72);
+    options.threads = 1;
+    let collect = Arc::new(Records::default());
+    options.kept = Some(KeptDocument::with_records(
+        Arc::clone(&doc),
+        u64::MAX,
+        collect.clone(),
+    ));
+    render(&doc, &page, &options).expect("the first render");
+    let forgeries: std::collections::HashMap<_, _> = collect
+        .map
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(key, record)| (*key, forged(record)))
+        .collect();
+    assert!(!forgeries.is_empty(), "the first render offered a record");
+    let hook = Arc::new(Records {
+        map: Mutex::new(forgeries),
+    });
+    let (_, plain) = peak_above(|| {
+        options.kept = Some(KeptDocument::new(Arc::clone(&doc), u64::MAX));
+        render(&doc, &page, &options).expect("the render without a hook")
+    });
+    let forged_store = KeptDocument::with_records(Arc::clone(&doc), u64::MAX, hook);
+    let (_, through) = peak_above(|| {
+        options.kept = Some(forged_store.clone());
+        render(&doc, &page, &options).expect("the render through the forged records")
+    });
+    eprintln!("peak above the start: without a hook {plain}, forged records {through}");
+    assert!(
+        through <= plain + (1 << 20),
+        "without a hook {plain}, forged {through}"
+    );
+    assert!(
+        forged_store.stats().records_rejected >= 1,
+        "{:?}",
+        forged_store.stats()
+    );
+}

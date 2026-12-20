@@ -356,7 +356,10 @@ fn matte_of(
     let Ok(soft) = ifpdf_image::smask::soft_mask(doc, image, &src) else {
         return refusal("soft mask /Matte unreadable");
     };
-    let mut opened = match ifpdf_image::smask::open_smask(doc, &soft, &limits, &mut work) {
+    // Brief S1-263 P2-2: the kinds the render skips keep their former error here (`undrawn`).
+    let mut opened = match ifpdf_image::smask::open_smask(doc, &soft, &limits, &mut work)
+        .map_err(ifpdf_image::Error::undrawn)
+    {
         Ok(opened) => opened,
         Err(ifpdf_image::Error::Limit { need, limit, .. }) => return limit_error(need, limit),
         Err(_) => return refusal("soft mask /Matte unreadable"),
@@ -375,7 +378,7 @@ fn matte_of(
         bytes.extend_from_slice(row);
         Flow::Continue
     });
-    match rows {
+    match rows.map_err(ifpdf_image::Error::undrawn) {
         Ok(_) => {}
         Err(ifpdf_image::Error::Limit { need, limit, .. }) => return limit_error(need, limit),
         Err(_) => return refusal("soft mask /Matte unreadable"),
@@ -916,7 +919,8 @@ fn sample_bytes(model: Model, bits: u8, plates: &[u16; 4]) -> [u8; 8] {
 
 /// `ifpdf-image` failure: a limit fails the run (`pdf.limit`), other kinds refuse the image.
 fn image_error(error: &ifpdf_image::Error) -> Result<Result<Converted, Refusal>, Error> {
-    match error {
+    // Brief S1-263 P2-2: the kinds the render skips keep their former error here.
+    match error.clone().undrawn() {
         ifpdf_image::Error::Limit { need, limit, .. } => Err(Error::new(
             code::LIMIT,
             format!("image limit: need {need}, limit {limit}"),

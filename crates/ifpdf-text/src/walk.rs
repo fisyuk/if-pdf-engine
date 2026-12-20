@@ -43,6 +43,9 @@ struct Show {
     /// The last batch was filled (`Tr` 0 of a show of mode 2 or 6 with a tiling pattern): its
     /// length. The stroke paints the same glyphs once more.
     filled: usize,
+    /// The ordinals of its text paints, the repeated stroke's included (brief S1-265, D2.5); kept
+    /// only under `Options::shown`.
+    batches: Vec<u64>,
 }
 
 /// A region under execution.
@@ -115,6 +118,12 @@ pub(crate) struct Walk<'d, 'l> {
     cells: HashSet<(ObjId, [u64; 6], bool)>,
     /// The steps of the cell that may be entered next.
     tiling: Option<Tiling>,
+    /// The text paints the interpreter sent, hidden and empty ones included (brief S1-265, D2.5).
+    pub(crate) text_paints: u64,
+    /// Keep the ordinals of the batches of each run: `Options::shown`.
+    pub(crate) ordinals: bool,
+    /// The ordinals of each run's text paints, by run; empty with `ordinals` off.
+    pub(crate) batches: Vec<Vec<u64>>,
     glyphs: u64,
     limits: Limits,
     rotate: u16,
@@ -141,6 +150,9 @@ impl<'d, 'l> Walk<'d, 'l> {
             frames: vec![Frame::default()],
             cells: HashSet::new(),
             tiling: None,
+            text_paints: 0,
+            ordinals: false,
+            batches: Vec::new(),
             glyphs: 0,
             limits,
             rotate,
@@ -206,7 +218,8 @@ impl<'d, 'l> Walk<'d, 'l> {
     }
 
     /// The glyphs of a batch into the show of its frame.
-    fn add(&mut self, font: &Arc<Font>, glyphs: &[Shown], mode: u8) -> Result<(), Error> {
+    fn add(&mut self, font: &Arc<Font>, glyphs: &[Shown], mode: u8, k: u64) -> Result<(), Error> {
+        let ordinals = self.ordinals;
         let seen = glyphs.iter().map(Seen::new);
         if mode == 1
             && let Some(show) = self.frames.last_mut().and_then(|f| f.show.as_mut())
@@ -223,6 +236,9 @@ impl<'d, 'l> Walk<'d, 'l> {
         {
             // The stroke of the glyphs just filled.
             show.filled = 0;
+            if ordinals {
+                show.batches.push(k);
+            }
             return Ok(());
         }
         self.count(glyphs.len())?;
@@ -243,7 +259,11 @@ impl<'d, 'l> Walk<'d, 'l> {
             font: Arc::clone(font),
             glyphs: Vec::with_capacity(glyphs.len()),
             filled: 0,
+            batches: Vec::new(),
         });
+        if ordinals {
+            show.batches.push(k);
+        }
         show.glyphs.extend(seen);
         show.filled = if mode == 0 { glyphs.len() } else { 0 };
         Ok(())
@@ -296,6 +316,7 @@ impl<'d, 'l> Walk<'d, 'l> {
                 origin: seen.origin,
                 quad,
                 text: (offset(from)?, offset(list.len())?),
+                shown: None,
             });
         }
         // A growing string keeps room for more: the list holds exact sizes.
@@ -309,6 +330,9 @@ impl<'d, 'l> Walk<'d, 'l> {
         let frame = self.frames.last();
         if frame.is_some_and(|frame| frame.fixed) {
             self.fixed.push(self.runs.len());
+        }
+        if self.ordinals {
+            self.batches.push(show.batches);
         }
         self.runs.push(Run {
             place,
@@ -487,6 +511,11 @@ impl Sink for Walk<'_, '_> {
     }
 
     fn paint(&mut self, paint: &Paint<'_>) -> Flow {
+        // Every text paint takes an ordinal, before any return.
+        let k = self.text_paints;
+        if matches!(paint.kind, PaintKind::Text { .. }) {
+            self.text_paints += 1;
+        }
         if self.error.is_some() {
             return Flow::Stop;
         }
@@ -500,7 +529,7 @@ impl Sink for Walk<'_, '_> {
         if !paint.visible || glyphs.is_empty() {
             return Flow::Continue;
         }
-        match self.add(font, glyphs, paint.state.text.render) {
+        match self.add(font, glyphs, paint.state.text.render, k) {
             Ok(()) => Flow::Continue,
             Err(error) => self.stop(error),
         }
@@ -561,9 +590,6 @@ impl Sink for Walk<'_, '_> {
                 parent.pieces = Some((index, piece));
                 frame.step = Some(Step::Annotation { index, piece });
                 frame.fixed |= annotation.pending().fixed_print;
-                if annotation.pending().no_rotate {
-                    flow = Flow::Skip;
-                }
             }
         }
         if frame.step.is_none() {

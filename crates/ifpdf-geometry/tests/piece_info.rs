@@ -2,7 +2,9 @@
 //! forms, and its bounds.
 mod support;
 
-use ifpdf_geometry::{FormPaths, Node, TreeLimits, TreeOptions, piece_info};
+use ifpdf_geometry::{
+    Error, FormPaths, Node, TreeLimits, TreeOptions, form_piece_info, piece_info,
+};
 use ifpdf_model::Document;
 use support::{open, stream};
 
@@ -20,7 +22,8 @@ fn page_with(piece: &str, rest: Vec<Vec<u8>>) -> Document {
 }
 
 /// Objects 4 on: the data dictionary, a shared object, a cycle, a Flate stream, a form and the
-/// form it invokes.
+/// form it invokes; then a form whose `/PieceInfo` is the page's own (11) and a form without one
+/// (12), for `form_piece_info` (brief S1-261, T4).
 fn document() -> Document {
     let mut flate = format!(
         "<< /Filter /FlateDecode /Length {} >>\nstream\n",
@@ -48,6 +51,14 @@ fn document() -> Document {
             stream(
                 "/Type /XObject /Subtype /Form /BBox [0 0 100 100]",
                 b"0 0 m 0 100 100 100 100 0 c S",
+            ),
+            stream(
+                "/Type /XObject /Subtype /Form /BBox [0 0 10 10] /PieceInfo << /App 4 0 R >>",
+                b"0 0 1 1 re f",
+            ),
+            stream(
+                "/Type /XObject /Subtype /Form /BBox [0 0 10 10]",
+                b"0 0 1 1 re f",
             ),
         ],
     )
@@ -376,4 +387,25 @@ fn a_path_beyond_the_numbers_is_dropped() {
             .flat_map(|ring| &ring.points)
             .all(|p| p.iter().all(|v| v.is_finite()))
     );
+}
+
+/// T4 of brief S1-261: a form's `/PieceInfo` is walked as a page's, by the same walk and
+/// defaults; a form without one has no tree; an object that is not a stream, or is missing, is
+/// refused.
+#[test]
+fn form_piece_info_tree() {
+    let doc = document();
+    let options = TreeOptions::default();
+    let page = doc.page(1).expect("page 1").expect("page");
+    let of_page = piece_info(&doc, &page, &options).expect("the page tree");
+    let of_form = form_piece_info(&doc, [11, 0], &options).expect("the form tree");
+    assert!(of_page.tree.is_some());
+    assert_eq!(of_form.tree, of_page.tree);
+    assert_eq!(of_form.warnings, of_page.warnings);
+    let bare = form_piece_info(&doc, [12, 0], &options).expect("a form without one");
+    assert!(bare.tree.is_none());
+    for object in [[1, 0], [99, 0], [11, 70000]] {
+        let refused = form_piece_info(&doc, object, &options);
+        assert!(matches!(refused, Err(Error::Options(_))), "{object:?}");
+    }
 }

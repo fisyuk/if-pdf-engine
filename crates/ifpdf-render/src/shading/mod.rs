@@ -1,7 +1,6 @@
 //! Shadings (brief S1-19; `docs/research/26_gs_shading_rules.md`): dictionary parsing (§2), the
 //! region and the fill rectangle (§3), the colour (§4.1, R5), patch division (§6), axial (§7) and
-//! radial (§8) shading; `sh` and a fill with a shading pattern; gs complaints — a refusal (R8),
-//! branches without a rule — 'R9 approximately' (R11).
+//! radial (§8) shading; `sh` and a fill with a shading pattern; gs complaints — a refusal (R8).
 
 mod axial;
 mod color;
@@ -18,7 +17,7 @@ use std::sync::Arc;
 
 use ifpdf_color::function::Function;
 use ifpdf_color::{Painted, intent_of};
-use ifpdf_content::{ColorSpace, Feature, FillRule, GState, Paint, PatternRef, Segment, Src};
+use ifpdf_content::{ColorSpace, FillRule, GState, Paint, PatternRef, Segment, Src};
 use ifpdf_model::{Chain, Document, Object, Value};
 use ifpdf_raster::clip::clip;
 use ifpdf_raster::{Area, Coverage, Fill, Path, PixelRect, Rule};
@@ -51,7 +50,8 @@ pub(crate) struct Page {
     pub(crate) warnings: Vec<(&'static str, String)>,
     /// Pieces per page (`shade_pieces`).
     pub(crate) pieces: u64,
-    /// The R11 branches drawn by a 'draft': kind and count.
+    /// The kinds drawn without an exact rule: kind and count (`render.shade_approx`; no kind is
+    /// counted since brief S1-263 P3-2, the code stays in the catalogue).
     approx: BTreeMap<String, u64>,
     /// The decompressed meshes of the page (R13).
     meshes: Meshes,
@@ -204,7 +204,7 @@ impl Page {
         }
     }
 
-    /// The warnings to issue (with the R11 branches of a 'draft').
+    /// The warnings to issue.
     pub(crate) fn take_warnings(&mut self) -> Vec<(&'static str, String)> {
         let mut out = std::mem::take(&mut self.warnings);
         for (kind, count) in std::mem::take(&mut self.approx) {
@@ -355,6 +355,15 @@ pub(crate) fn pattern_fill(
 ) -> Result<(), Error> {
     if pattern.shading.is_none() {
         return Ok(());
+    }
+    // A fill in a `d1` glyph the cache collects (ISO 32000-2 9.6.4: the glyph description
+    // determines the shape only, painted once with the show's fill; S1-263 P3-4): its shape joins
+    // the glyph's union, which the shading paints at the glyph's end.
+    if dev.glyph_collecting() {
+        return match pattern_fill_area(dev, path, rule, state)? {
+            Some((runs, _)) => dev.collect_shaded(runs, state).map(|_| ()),
+            None => Ok(()),
+        };
     }
     let kept = record::begin(dev, state);
     let filled = match kept {
@@ -604,36 +613,30 @@ fn pattern_framed(
     };
     let matrix = shifted(&matrix.then(&pattern.base), dev.offset());
     // The basis — the start of the frame where the pattern is set as a colour; on top of it — the
-    // `/ExtGState` of the pattern (ISO 32000-2 §8.7.4.1 Table 75, §11.6.7; brief S1-73 P1, T3):
-    // `/SM`, `/FL` from it, otherwise — from the start (before P1 — 'none' and 1.0); the intent —
-    // from the start (`/RI` is outside the white list). `/FL` is excluded by §11.6.7 (a path
-    // drawing parameter); what remained as before is only reading `/FL` from the `/ExtGState` of
-    // the pattern, the default value — from the start of the frame.
-    let base: &GState<'_> = &pattern.start;
+    // `/ExtGState` of the pattern (ISO 32000-2 §8.7.4.1 Table 75, §11.6.7; brief S1-73 P1, T3;
+    // brief S1-263 P3-1): only the parameters that affect `sh` are used. `/SM`, `/FL` from it,
+    // otherwise from the start; `/RI` onto a copy of the start (the shading converts under its
+    // intent) and `/UseBlackPtComp` onto the converter for the shading's draw; `/TR`, `/TR2` read
+    // as the page reads them; the path, text, device, overprint and unknown keys and `/AIS` are
+    // not used. No key refuses.
     let ext = resolve(doc, value.key(b"ExtGState"))?;
-    // The key white list (brief S1-28 R5): the others — `NotReady`, in a 'draft' they do not apply.
-    if let Some(ext) = &ext {
-        let (bad, tr_default) = pattern_ext_keys(doc, ext)?;
-        if tr_default {
-            dev.shading.warn("pdf.content", TR_DEFAULT.into());
-        }
-        if !bad.is_empty() {
-            if !dev.draft() {
-                let kind = number_key(doc, &shading, b"ShadingType")?.map_or(2, |v| v as u8);
-                for key in bad {
-                    dev.shading.refused.push(Refused {
-                        task: PATTERN_EXT,
-                        feature: feature(kind),
-                        kind: key,
-                    });
-                }
-                return Ok(());
-            }
-            for key in bad {
-                *dev.shading.approx.entry(key).or_insert(0) += 1;
-            }
-        }
+    let read = match &ext {
+        Some(ext) => pattern_ext_read(doc, ext)?,
+        None => PatternExt::default(),
+    };
+    for (code, text) in read.notes {
+        dev.shading.warn(code, text.into());
     }
+    let started;
+    let base: &GState<'_> = match read.intent {
+        Some(intent) => {
+            let mut copy = GState::clone(&pattern.start);
+            copy.intent = intent;
+            started = copy;
+            &started
+        }
+        None => &pattern.start,
+    };
     let smoothness = match &ext {
         Some(ext) => number_key(doc, ext, b"SM")?,
         None => None,
@@ -669,7 +672,21 @@ fn pattern_framed(
         layout,
         stroke,
     };
-    draw(dev, &target, &shading, space)
+    // The converter's black point is the fill's (`Device::paint`): the pattern's key replaces it
+    // for the shading's draw only.
+    let black_point = read.black_point;
+    if let Some(key) = black_point
+        && let Some(conv) = dev.converter.as_mut()
+    {
+        conv.set_black_point(key);
+    }
+    let drawn = draw(dev, &target, &shading, space);
+    if black_point.is_some()
+        && let Some(conv) = dev.converter.as_mut()
+    {
+        conv.set_black_point(state.black_point);
+    }
+    drawn
 }
 
 /// The frame of the gs shading group for a fill with a pattern (`research/27` §18.5): (the clip
@@ -730,66 +747,76 @@ fn gs_frame(
     })
 }
 
-/// The refusal label: a `/ExtGState` key of the pattern outside the white list (brief S1-28 R5).
-pub(crate) const PATTERN_EXT: &str = "R9 ExtGState of a pattern";
-
 /// The `pdf.content` text: `/TR /Default` in the `/ExtGState` of the pattern.
 const TR_DEFAULT: &str = "/TR /Default in the /ExtGState of a pattern: Default is allowed only for /TR2 (ISO 32000-1 Table 58); as without the key";
 
-/// The `/ExtGState` keys of a shading pattern outside the white list (brief S1-28 R5) in dictionary
-/// order and the `/TR /Default` flag. The white list: `/Type`; `/SM`, `/FL`; `/BM`, `/CA`, `/ca`,
-/// `/SMask` (parsed by the compositor); `/TR /Identity`, `/TR /Default`, `/TR2 /Identity`, `/TR2
-/// /Default` (gs measurement: as without the key, `measurements.md` §4, §5).
-fn pattern_ext_keys(doc: &Document, ext: &Value) -> Result<(Vec<String>, bool), Error> {
+/// What the `/ExtGState` of a shading pattern gives the shading (brief S1-263 P3-1): the intent
+/// of `/RI`, the black point of `/UseBlackPtComp` and the notes (code, text).
+#[derive(Default)]
+struct PatternExt {
+    intent: Option<ifpdf_model::Name>,
+    black_point: Option<ifpdf_content::BlackPoint>,
+    notes: Vec<(&'static str, &'static str)>,
+}
+
+/// Reads the `/ExtGState` of a shading pattern by ISO 32000-2 §11.6.7: `/RI` and
+/// `/UseBlackPtComp` with the value rules of the page's `gs` operator; `/TR`, `/TR2` other than
+/// `/Identity` and `/Default` — the page's note of S1-166 D5 (the default transfer stays); `/TR
+/// /Default` — [`TR_DEFAULT`]. Every other key is not used and says nothing; `/SM`, `/FL` and the
+/// compositor keys are read by their own readers.
+fn pattern_ext_read(doc: &Document, ext: &Value) -> Result<PatternExt, Error> {
+    let mut out = PatternExt::default();
     let Some(dict) = ext.dict() else {
-        return Ok((Vec::new(), false));
+        return Ok(out);
     };
-    let mut bad = Vec::new();
-    let mut tr_default = false;
     for (key, raw) in dict.iter() {
         let key = key.as_bytes();
+        if !matches!(key, b"TR" | b"TR2" | b"RI" | b"UseBlackPtComp") {
+            continue;
+        }
         let value = resolve(doc, ext.key(key))?;
         let looped = raw
             .as_ref_id()
             .is_some_and(|id| !matches!(doc.follow(id), Ok(Chain::End(_))));
-        let name = match value.as_ref().and_then(Value::object) {
-            Some(Object::Name(n)) => Some(n.as_bytes().to_vec()),
+        let object = value.as_ref().and_then(Value::object);
+        let name = match object {
+            Some(Object::Name(n)) => Some(n),
             // Null or an undefined object: an absent key (ISO 32000-2 §7.3.7, §7.3.10; S1-245).
             Some(Object::Null) => continue,
             None if value.is_none() && !looped => continue,
             _ => None,
         };
-        let allowed = match key {
-            b"Type" | b"SM" | b"FL" | b"BM" | b"CA" | b"ca" | b"SMask" => true,
-            b"TR" => match name.as_deref() {
-                Some(b"Identity") => true,
-                Some(b"Default") => {
-                    tr_default = true;
-                    true
-                }
-                _ => false,
+        match key {
+            b"TR" | b"TR2" => match name.map(|n| n.as_bytes()) {
+                Some(b"Identity") => {}
+                Some(b"Default") if key == b"TR2" => {}
+                Some(b"Default") => out.notes.push(("pdf.content", TR_DEFAULT)),
+                _ => out
+                    .notes
+                    .push((ifpdf_content::BY_STANDARD, crate::TRANSFER_BY_STANDARD)),
             },
-            b"TR2" => matches!(name.as_deref(), Some(b"Identity" | b"Default")),
-            _ => false,
-        };
-        if !allowed {
-            bad.push(String::from_utf8_lossy(key).into_owned());
+            b"RI" => {
+                if let Some(name) = name {
+                    let (intent, unknown) = ifpdf_content::intent_read(name);
+                    out.intent = Some(intent);
+                    if unknown {
+                        out.notes
+                            .push(("pdf.content", ifpdf_content::INTENT_UNKNOWN));
+                    }
+                }
+            }
+            _ => {
+                let (black_point, unknown) =
+                    ifpdf_content::black_point_read(name.map(|n| n.as_bytes()));
+                out.black_point = Some(black_point);
+                if unknown {
+                    out.notes
+                        .push(("pdf.content", ifpdf_content::BLACK_POINT_UNKNOWN));
+                }
+            }
         }
     }
-    Ok((bad, tr_default))
-}
-
-/// The shading type flag.
-fn feature(kind: u8) -> Feature {
-    match kind {
-        1 => Feature::ShadingFunction,
-        2 => Feature::ShadingAxial,
-        3 => Feature::ShadingRadial,
-        4 => Feature::ShadingFreeForm,
-        5 => Feature::ShadingLattice,
-        6 => Feature::ShadingCoons,
-        _ => Feature::ShadingTensor,
-    }
+    Ok(out)
 }
 
 /// What a shading draws: the type and its parsed numbers.
@@ -975,7 +1002,6 @@ fn draw(
         f64::from(laid.y1),
     );
     let intent = intent_of(&t.base.intent);
-    let draft = dev.draft();
     let planes = dev.ink_planes();
     let Some(conv) = dev.converter.as_mut() else {
         return Ok(());
@@ -1005,42 +1031,21 @@ fn draw(
     }
     let drawn: Vec<bool> = (0..planes).map(|k| dev.ink.is_drawn(k)).collect();
     let shade = conv.shade_space(&space)?;
-    let in_mask = matches!(conv.target(), ifpdf_color::Target::MaskGray);
     let limits = limits(doc, &space, n, shade.lab_profile())?;
-    // Not ready (diff review of S1-28, item 3; a Lab with a `/Range` not of 4 numbers does not
-    // parse, brief S1-172, D6): ICCBased not on Lab with a `/Range` beyond [0, 1] in a soft mask
-    // (ours ≠ the gs of the twin, `measurements.md` §14). A 'draft' — the record by the base
-    // domain, with `render.shade_approx`. An Indexed mesh over an ICCBased Lab base is drawn
-    // (brief S1-252, R3, D3): a table byte goes into the Lab range of the profile ([`limits`]),
-    // whatever the base's `/Range` (R2).
+    // An ICCBased not on Lab with a `/Range` beyond [0, 1] (the input is broken, ISO 32000-2
+    // 8.6.5.5) is read as gs reads it, in a soft mask as outside one: restricted into [0, 1] with
+    // `pdf.gs_limit` (S1-28 R4; brief S1-263 P3-3). An Indexed mesh over an ICCBased Lab base is
+    // drawn (brief S1-252, R3, D3): a table byte goes into the Lab range of the profile
+    // ([`limits`]), whatever the base's `/Range` (R2).
     let icc = matches!(*space, ColorSpace::IccBased { .. }) && !shade.lab_profile();
     let icc_range = icc && limits.standard.iter().any(|&r| r != (0.0, 1.0));
-    let icc_wide = icc && limits.standard.iter().any(|&(lo, hi)| lo < 0.0 || hi > 1.0);
-    let unready = if icc_wide && in_mask {
-        Some(ICC_WIDE_MASK)
-    } else {
-        None
-    };
-    if let Some(kind) = unready {
-        if !draft {
-            dev.shading.refused.push(Refused {
-                task: "R9 approximate",
-                feature: feature(parsed.kind),
-                kind: kind.into(),
-            });
-            return Ok(());
-        }
-        *dev.shading.approx.entry(kind.into()).or_insert(0) += 1;
-    }
     // Indexed for meshes (diff review of S1-28, item 1; `docs/tasks/S1-28/measurements.md` §14): gs
     // takes a table byte as the value of a base component, b/255, for any base. Lab — by the
     // standard (ISO 32000-1 §8.6.6.3: the byte — into the `/Range` of the base), `pdf.by_standard`;
     // ICCBased not on Lab with a `/Range` other than [0, 1] (the input is broken, §8.6.5.5) — as gs
     // and as the solid fill of S1-15: the record b/255, not clamped into `/Range` (brief S1-172,
     // D7; measure `s1172_more` `ixm_narrow`), `pdf.content`.
-    if let Some(p) = palette.as_mut()
-        && unready.is_none()
-    {
+    if let Some(p) = palette.as_mut() {
         if matches!(*space, ColorSpace::Lab(_)) {
             dev.shading
                 .warn(ifpdf_color::BY_STANDARD, INDEXED_LAB.into());
@@ -1071,28 +1076,10 @@ fn draw(
         ),
         (b, _) => b,
     };
-    // The R11 branch (b): the 'lattice' by kinds (brief S1-28 R2).
-    if let Some(kind) = parsed.funcs.not_ready(parsed.kind, t.background) {
-        if !draft {
-            dev.shading.refused.push(Refused {
-                task: "R9 approximate",
-                feature: feature(parsed.kind),
-                kind: kind.into(),
-            });
-            return Ok(());
-        }
-        *dev.shading.approx.entry(kind.into()).or_insert(0) += 1;
-    }
     // Compositor (brief S1-20, step 5g; `research/27` §7.2, §7.4, §9.1): a shading — an object of
     // the top buffer; the group (if needed) — on `R`.
     let composed = dev.composing();
     if composed {
-        if dev.glyph_collecting() {
-            // A Type 3 glyph with a cache accumulates a shape without colour (`d1`): gs does not
-            // draw a shading in it the way we do — there is no model.
-            dev.compose_unmodeled("shading in a Type 3 glyph with a cache (d1)");
-            return Ok(());
-        }
         let any_drawn = drawn.iter().any(|&d| d);
         if !dev.compose_shading_begin(
             t.state, &space, page, t.pattern, t.frame, any_drawn, t.stroke,
@@ -1166,9 +1153,9 @@ fn draw(
         mono_shift,
         full,
     );
-    // A draw by a cubic table (the draft) keeps no record: the function's first evaluation alone is
-    // charged the scan of its nodes, so a draw's sum depends on which draw evaluates it first.
-    let cubic = parsed.funcs.not_ready(parsed.kind, t.background).is_some();
+    // A draw by a cubic table keeps no record: the function's first evaluation alone is charged
+    // the scan of its nodes, so a draw's sum depends on which draw evaluates it first.
+    let cubic = parsed.funcs.cubic(parsed.kind);
     colors.log = (eligible && !cubic && dev.shading.put.is_some()).then(record::Log::default);
     let left = dev.limits.pixels.saturating_sub(dev.spent.pixels);
     let (smooth, compose) = if composed {
@@ -1200,11 +1187,11 @@ fn draw(
         pixels: 0,
         left,
         smooth,
-        // The 'smooth colour' source (R12): types 1, 4, 5 — the shading, 6, 7 — the patches.
+        // The 'smooth colour' source (R12): types 1–5 — the shading (types 2, 3 since S1-263 P3:
+        // their cubic kinds and ICC masks are compared by the class), 6, 7 — the patches.
         source: match parsed.kind {
-            1 | 4 | 5 => Some(crate::Smooth::Shade),
             6 | 7 => Some(crate::Smooth::Patch),
-            _ => None,
+            _ => Some(crate::Smooth::Shade),
         },
         error: None,
         limit: dev.limits.pixels,
@@ -1526,10 +1513,6 @@ fn close(dev: &mut Device<'_>, composed: bool, result: Result<(), Error>) -> Res
     }
     result
 }
-
-/// A refusal kind: ICCBased not on Lab with a `/Range` beyond [0, 1] in a soft mask (diff review of
-/// S1-28, item 3; `docs/tasks/S1-28/measurements.md` §14).
-const ICC_WIDE_MASK: &str = "ICC with a Range outside [0, 1] in a soft mask";
 
 /// The `pdf.by_standard` text: Indexed with a Lab base for a mesh (diff review of S1-28, item 1).
 const INDEXED_LAB: &str = "by the standard (ISO 32000-1 §8.6.6.3): Indexed with a Lab base for a mesh: the table byte goes into the /Range of the base";

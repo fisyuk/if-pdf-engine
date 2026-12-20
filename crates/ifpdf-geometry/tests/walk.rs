@@ -159,3 +159,131 @@ fn membership_lists_are_charged() {
     let error = PageGeometry::new(&doc, &page, &options).expect_err("over the limit");
     assert_eq!(error.code(), "geometry.limit");
 }
+
+/// S1-263 P3-6 (ISO 32000-2 12.5.3, Table 167): a `Square` with NoRotate on a page with
+/// `/Rotate 90` follows the run's matrix: its 20 × 10 bar at `/Rect [5 5 25 15]` turns about the
+/// upper-left corner (5, 15) into x 5–15, y 15–35 of default user space; nothing is left out.
+#[test]
+fn no_rotate_annotation_is_placed() {
+    let doc = support::open(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Rotate 90 /Contents 4 0 R \
+          /Annots [<< /Type /Annot /Subtype /Square /F 20 /Rect [5 5 25 15] /AP << /N 5 0 R >> \
+          >>] >>"
+            .to_vec(),
+        support::stream("", b""),
+        support::stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 20 10] /Resources << /Font << /F << /Type \
+             /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>",
+            b"0 0 1 rg 0 0 20 10 re f 1 g BT /F 6 Tf 2 2 Td (Up) Tj ET",
+        ),
+    ]);
+    let page = doc.page(1).expect("page 1").expect("page");
+    let geometry = PageGeometry::new(&doc, &page, &Options::default()).expect("a walk");
+    let bar = geometry
+        .objects()
+        .iter()
+        .find(|object| object.kind == Kind::Path)
+        .expect("the bar");
+    let want = [5.0, 15.0, 15.0, 35.0];
+    assert!(
+        bar.bounds
+            .iter()
+            .zip(want)
+            .all(|(got, want)| (got - want).abs() < 1e-6),
+        "{:?}",
+        bar.bounds
+    );
+    let left_out: Vec<_> = geometry
+        .warnings()
+        .iter()
+        .filter(|warning| warning.text.contains("left out"))
+        .collect();
+    assert!(left_out.is_empty(), "{left_out:?}");
+}
+
+/// The objects of `content` on the page of `support::with_content`, and the pixels its render
+/// paints in the plate `X` at 72 ppi (0 for a page the render refuses).
+fn walked_and_painted(content: &str) -> (PageGeometry, usize) {
+    let doc = support::with_content(content);
+    let page = doc.page(1).expect("page 1").expect("page");
+    let geometry = PageGeometry::new(&doc, &page, &Options::default()).expect("a walk");
+    // A page the render refuses paints nothing.
+    let Ok(rendered) = ifpdf_render::render(&doc, &page, &ifpdf_render::Options::new(72)) else {
+        return (geometry, 0);
+    };
+    let painted = rendered
+        .plates
+        .planes
+        .iter()
+        .find(|plane| plane.name.as_bytes() == b"X")
+        .map_or(0, |plane| match &plane.samples {
+            ifpdf_render::Samples::U8(v) => v.iter().filter(|v| **v > 0).count(),
+            ifpdf_render::Samples::U16(v) => v.iter().filter(|v| **v > 0).count(),
+        });
+    (geometry, painted)
+}
+
+/// T6 of S1-265 (D7, QUEUE S1-260 U1): text filled under a text clip of the same glyphs at the
+/// same places gets the box of its glyphs within the clip, and its edges. The relation: its bounds
+/// lie within those of the same show filled without a clip (the box of the clip glyphs), and are
+/// not the empty box `[inf, inf, -inf, -inf]`, which a containment check alone would pass. A
+/// variant whose render paints nothing has no defect (D7): there the walk gives no filled show or
+/// an empty box. The implicit form (`7 Tr … Tj 0 Tr … Tj` in one `BT`) is not here: the render
+/// refuses that page, which leaves nothing to agree with (U1).
+#[test]
+fn text_under_its_own_text_clip() {
+    let place = "/CX cs 1 scn 1 0 0 1 100 100 cm";
+    let (alone, _) = walked_and_painted(&format!("q {place} BT /F 48 Tf (HI) Tj ET Q"));
+    let clip = alone.objects().first().expect("the show alone").bounds;
+    // `Tr` is a parameter of the graphics state: set inside the second `BT`, it changes 7 to 0
+    // there, which the interpreter reads as an implicit `ET` with no glyph, a clip of nothing
+    // (`measurements.md` of S1-265, U1).
+    for (name, content) in [
+        (
+            "standard",
+            format!("q {place} BT /F 48 Tf 7 Tr (HI) Tj ET 0 Tr BT /F 48 Tf (HI) Tj ET Q"),
+        ),
+        (
+            "Tr inside the second BT",
+            format!("q {place} BT /F 48 Tf 7 Tr (HI) Tj ET BT /F 48 Tf 0 Tr (HI) Tj ET Q"),
+        ),
+    ] {
+        let (geometry, painted) = walked_and_painted(&content);
+        let text = geometry
+            .objects()
+            .iter()
+            .find(|object| object.kind == Kind::Text);
+        if painted == 0 {
+            // The clip of nothing: the walk agrees with the render, no filled show or an empty box.
+            let b = text.map_or([f64::INFINITY, 0.0, f64::NEG_INFINITY, 0.0], |t| t.bounds);
+            assert!(
+                !(b[0] < b[2] && b[1] < b[3]),
+                "{name}: {b:?}, the render paints nothing"
+            );
+            continue;
+        }
+        let text = text.unwrap_or_else(|| panic!("{name}: the filled show"));
+        let b = text.bounds;
+        assert!(b[0] < b[2] && b[1] < b[3], "{name}: empty bounds {b:?}");
+        let slack = 1e-9;
+        assert!(
+            b[0] >= clip[0] - slack
+                && b[1] >= clip[1] - slack
+                && b[2] <= clip[2] + slack
+                && b[3] <= clip[3] + slack,
+            "{name}: {b:?} outside the clip glyphs' box {clip:?}"
+        );
+        let mut hits = 0;
+        geometry
+            .edges(&ifpdf_geometry::Query::default(), &mut |hit| {
+                if hit.object.index == text.index && !hit.edges.is_empty() {
+                    hits += 1;
+                }
+                ifpdf_geometry::Flow::Continue
+            })
+            .expect("an edges query");
+        assert!(hits > 0, "{name}: no edges");
+    }
+}

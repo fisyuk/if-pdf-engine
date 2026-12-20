@@ -64,6 +64,10 @@ mod geometry;
 mod gs_compositor;
 mod image;
 mod kept;
+#[cfg(test)]
+mod kept_identity;
+mod kept_key;
+mod kept_record;
 mod keys;
 mod list;
 mod prepared;
@@ -93,6 +97,7 @@ pub use ifpdf_color::{COLOR_KINDS, ColorGs, ColorKind, KeepBlack, KeepCmyk, Keep
 /// The records of the objects a drawn page leaves out.
 pub use ifpdf_model::{Omissions, Omitted, Painted, REASONS};
 pub use kept::{KeptDocument, KeptStats};
+pub use kept_record::{ImageRecord, ImageRecords, RecordKey, Rejected, records_identity};
 pub use keys::{DeviceLink, DeviceLinkError, Keys, device_link};
 pub use shading::SHADE_DEPTH;
 
@@ -1241,6 +1246,10 @@ pub const PAGE_CS_BY_STANDARD: &str = "by the standard (ISO 32000-2 §11.4.7, Ta
      page group colour space is honoured, the page is composed in it and converted to the \
      output relative colorimetric); pages: ";
 
+/// Record `pdf.by_standard` of S1-166 P1 D5: a transfer function of an ExtGState (a page's `gs`
+/// or a shading pattern's) is not applied, once per page.
+pub(crate) const TRANSFER_BY_STANDARD: &str = "by the standard (ISO 32000-2 3.15, 10.5: /TR and /TR2 are deprecated and ignored): the default transfer stays";
+
 /// Record `pdf.by_standard` of kind C11 (S1-50 landing 8): the start of the text; the count
 /// of colour events follows.
 #[doc(hidden)]
@@ -1758,7 +1767,7 @@ pub struct ColorSpent {
 pub enum Smooth {
     /// The `/Interpolate` filter (brief S1-17, R9, R14).
     Interpolate,
-    /// A shading of types 1, 4, 5 (brief S1-19, R12).
+    /// A shading of types 1–5 (brief S1-19, R12; types 2, 3 since S1-263 P3).
     Shade,
     /// Shading patches of types 6, 7 (brief S1-19, R12).
     Patch,
@@ -3725,8 +3734,7 @@ fn fresh_head<'d>(
     if census.features.contains(&Feature::Transfer) {
         warnings.push(warning(
             ifpdf_content::BY_STANDARD,
-            "by the standard (ISO 32000-2 3.15, 10.5: /TR and /TR2 are deprecated and ignored): the default transfer stays"
-                .into(),
+            TRANSFER_BY_STANDARD.into(),
         ));
     }
     // 2. Geometry.
@@ -4043,6 +4051,7 @@ fn run_attempt(
         kept.clone(),
     )?;
     device.media = page.media_box();
+    device.resources = Some(page.resources().clone());
     device.images.cache = Some(&mut pass.cache);
     if let Some(cut) = &cut {
         device.image_cut.hold(cut.held_area(&layout.geometry));
@@ -4354,7 +4363,6 @@ fn run_attempt(
                 early,
                 late,
                 equivalents: device.equivalents_now().to_vec(),
-                kinds: device.equivalent_kinds.clone(),
                 unready: unready.clone(),
                 notes: color_notes.clone(),
             });
@@ -4375,8 +4383,6 @@ fn run_attempt(
         (text_notes.into_iter()).partition(|w| w.code == GS_REPAIR);
     let unready_kinds = kinds(&color_notes.skipped);
     let mut repair_kinds = kinds(&color_notes.repairs);
-    // Colourants without an equivalent — after the cause (diff review of step 4 of S1-16, item 1).
-    repair_kinds.extend(std::mem::take(&mut device.equivalent_kinds));
     // The image kinds along the way (brief S1-17, R3, R16): G — to the gs complaints with the
     // prefix 'image: ' (the census of the corpus kinds tells them from the complaints of content
     // and colour), R7+ — its own group.
@@ -4452,6 +4458,13 @@ fn run_attempt(
     warnings.extend(applied);
     warnings.extend(color_notes.warnings);
     warnings.extend(images.warnings.into_iter().map(|t| warning("pdf.image", t)));
+    // An image XObject's external file over the image work, left out (brief S1-263 P2-2).
+    warnings.extend(
+        images
+            .external
+            .into_iter()
+            .map(|t| warning("pdf.external_file", t)),
+    );
     // An image key the standard forbids (brief S1-252, D2): the image not drawn or drawn as its
     // twin, the note naming the clause.
     warnings.extend(

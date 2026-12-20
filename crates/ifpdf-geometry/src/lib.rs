@@ -18,16 +18,22 @@
 
 mod boolean;
 mod clip;
+mod cost;
 mod cut;
 mod edges;
 mod flat;
+#[doc(hidden)]
+pub mod follow;
 mod index;
 mod ink;
 mod inks;
+mod marked;
 mod merge;
 mod oc;
 mod piece;
 mod region;
+#[doc(hidden)]
+pub mod shown;
 mod store;
 mod walk;
 
@@ -53,6 +59,9 @@ pub struct Options {
     pub limits: Limits,
     /// The cancel flag: once set, the call returns [`Error::Cancelled`].
     pub cancel: ifpdf_host::Cancel,
+    /// The marked content in effect at each object ([`Object::marked`], [`PageGeometry::marked`]).
+    /// `false`: nothing is kept and the walk does what it does without it.
+    pub marked: bool,
 }
 
 impl Default for Options {
@@ -62,6 +71,7 @@ impl Default for Options {
             layers: LayerChoice::default(),
             limits: Limits::default(),
             cancel: ifpdf_host::Cancel::new(),
+            marked: false,
         }
     }
 }
@@ -80,6 +90,8 @@ pub struct Limits {
     /// The points flattening makes for one [`PageGeometry::ink`] call or one hit of
     /// [`PageGeometry::edges`], 2^25.
     pub flattened: u64,
+    /// What a page keeps under [`Options::marked`].
+    pub marked: MarkedLimits,
 }
 
 impl Default for Limits {
@@ -89,8 +101,78 @@ impl Default for Limits {
             objects: 1 << 22,
             points: 1 << 24,
             flattened: 1 << 25,
+            marked: MarkedLimits::default(),
         }
     }
+}
+
+/// What a page keeps under [`Options::marked`], inclusive. A tree that does not fit a bound is
+/// [`Node::Cut`] where it is hit, with one `geometry.tree_cut` warning per bound and page.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MarkedLimits {
+    /// Distinct levels of the page ([`PageGeometry::marked`]), 2^22; past it the page gives
+    /// `geometry.limit`.
+    pub levels: u32,
+    /// Nodes of one property list's tree, 4 096.
+    pub tree_nodes: usize,
+    /// Nodes of all the page's trees, 2^20.
+    pub nodes: usize,
+    /// Bytes of the names and strings of all the page's trees, dictionary keys included, 2^24.
+    pub bytes: usize,
+    /// Levels of one tree, 64: a container or a followed reference is a level. At most 256 are
+    /// walked: a larger value is taken as 256.
+    pub depth: usize,
+}
+
+impl Default for MarkedLimits {
+    fn default() -> MarkedLimits {
+        MarkedLimits {
+            levels: 1 << 22,
+            tree_nodes: 4096,
+            nodes: 1 << 20,
+            bytes: 1 << 24,
+            depth: 64,
+        }
+    }
+}
+
+/// An open `BMC` or `BDC` (ISO 32000-2 §14.6) some object is painted under
+/// ([`PageGeometry::marked`]).
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq)]
+pub struct Marked {
+    /// The level this one is nested in, an index into [`PageGeometry::marked`]; `None`: the
+    /// outermost.
+    pub below: Option<u32>,
+    /// The tag's bytes as written (`#xx` decoded); `None`: not a name (opened under the gs
+    /// reading). Shared by bytes across the page's levels.
+    pub tag: Option<Arc<[u8]>>,
+    pub properties: Properties,
+}
+
+/// The property list of a [`Marked`] level (ISO 32000-2 §14.6.2), as a raw tree: keys in byte
+/// order, a reference followed at its first occurrence in the tree and [`Node::Seen`] later, a
+/// stream given by its dictionary only. One tree per property identity, shared by the levels.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq)]
+pub enum Properties {
+    /// `BMC`.
+    Absent,
+    /// `BDC` with an inline operand, as written: a dictionary; under the gs reading also an
+    /// array, a number or a string.
+    Inline(Arc<Node>),
+    /// `BDC` with a name: the entry the interpreter's search finds in `/Properties` of the
+    /// resources of the content stream where the `BDC` stands: a form's own resources (the
+    /// page's when the form has none, as the content run inherits them), the page's on the page,
+    /// an annotation appearance's own. It is the search `BDC /OC` makes, so a name inside a form
+    /// resolves as the run resolves it. The entry is as stored: a reference is [`Node::Object`].
+    /// `None`: not found or not read (a `pdf.content` warning). `name` is shared by bytes across
+    /// levels, as [`Marked::tag`] is.
+    Named {
+        name: Arc<[u8]>,
+        entry: Option<Arc<Node>>,
+    },
 }
 
 /// A painted object of a page ([`PageGeometry::objects`]).
@@ -114,6 +196,9 @@ pub struct Object {
     /// The box of the object in default user space, `[x0, y0, x1, y1]`, the clip applied: what a
     /// region must meet to hold an edge of it. Empty (`x0 > x1`) when the clip leaves nothing.
     pub bounds: [f64; 4],
+    /// The innermost marked-content level in effect where the object is painted, an index into
+    /// [`PageGeometry::marked`]; `None`: no level is open, or [`Options::marked`] is off.
+    pub marked: Option<u32>,
 }
 
 /// The kind of a painted object.
@@ -282,11 +367,33 @@ pub struct Apart {
     pub object: u32,
 }
 
-/// The work of an [`PageGeometry::edges`] query after which it gives up ([`Query::budget`]): the
-/// candidates of the page's index, the points flattened, fed to the polygon operations and made
-/// by them, the stroker's segments and the stroke marks' contour points. Twice the largest work
-/// of a query of the brief's dense page (T8: 115 662), rounded up to a power of two: 2^18.
-pub const DEFAULT_BUDGET: u64 = 1 << 18;
+/// The units of work of an [`PageGeometry::edges`] query per ms on the reference machine, release
+/// build: one unit is about 10 ns of query work. A caller who needs an answer within `ms`
+/// milliseconds of that machine sets [`Query::budget`] to `Some(ms * WORK_PER_MS)`.
+///
+/// Units are counts, never a clock: the same page and query give the same work on any machine.
+/// Every kind of work is charged by its own size with its own weight: an index candidate, a path
+/// point fed in, a flattening step and a point that costs no step, the input vertices of each
+/// polygon operation (a normalisation, an intersection with the clip area, a union of glyphs or
+/// stroke pieces), the pairs of edges its crossing count tests and its crossings, its output
+/// vertices, the stroker's piece edges (a thin stroke's segments), the contour items of its marks,
+/// the edge test of a stroke as a path against a clip area, and a bounds hit.
+///
+/// Measured on 21 production pages (page 1 each) and on synthetic pages: units per ms over the
+/// pages, the largest over the smallest, rows of 1 ms or more: the whole page 1.97x (stroked
+/// paths as paths 1.76x); 100 circles of radius 8.5 pt 2.08x; strips of 48 x 14 px at 50 ppi
+/// 1.68x (turned 24°: 1.92x), at 150 ppi 2.31x (2.25x), at 600 ppi 2.98x (2.70x; 2.98x to 3.22x
+/// over four runs); all of them pooled 3.08x, their median about 103 000 units per ms. Tiles of
+/// 1/64 of the page at a budget of `8 * WORK_PER_MS`: the slowest 17.5 ms. A self-crossing star
+/// and pages of meeting boxes run about 120 000 to 270 000 units per ms.
+pub const WORK_PER_MS: u64 = 100_000;
+
+/// The work of an [`PageGeometry::edges`] query after which it gives up ([`Query::budget`]), in
+/// the units of [`WORK_PER_MS`]: 2^21, about 20 ms of reference-machine work. It is at least twice
+/// the largest work of 1 000 small queries on a dense page, rounded up to a power of two (2^20),
+/// and over the work of a whole page of 400 parallel stripes whose boxes meet (1 156 961), so that
+/// query finishes.
+pub const DEFAULT_BUDGET: u64 = 1 << 21;
 
 /// What [`PageGeometry::edges`] asks.
 #[non_exhaustive]
@@ -298,11 +405,21 @@ pub struct Query {
     pub tolerance: f64,
     /// [`StrokeAs::Outline`] by default.
     pub strokes: StrokeAs,
-    /// The work after which the query gives up ([`Answer::GaveUp`]): the stroker and the
-    /// flattening of a hit stop at the budget left. `None`: no bound but the limits.
-    /// [`DEFAULT_BUDGET`] by default.
+    /// The work, in the units of [`WORK_PER_MS`], within which the query runs or gives up
+    /// ([`Answer::GaveUp`]). A charge is made before the work it pays for where its size is known
+    /// (candidates, paths fed in, flattening steps, a polygon operation's input with its crossing
+    /// count, bounds, edge tests); the stroker and the flattening of a hit stop at the budget left;
+    /// outputs and stroke marks are charged as they come, after. A polygon operation whose largest
+    /// charge (every pair of its edges crossing) fits in the budget left runs first and is charged
+    /// after; any other is charged for its crossings, counted, before it runs. A charge that would
+    /// pass the budget is not made: the query gives up there, so its work never passes the budget,
+    /// and a budget the query does not reach changes no hit, no edge and no work. `None`: no bound
+    /// but the limits. [`DEFAULT_BUDGET`] by default.
     pub budget: Option<u64>,
-    /// The cancel flag, polled every 4 096 work units: once set, [`Error::Cancelled`].
+    /// The cancel flag, polled at the charges every 4 096 work units: once set,
+    /// [`Error::Cancelled`]. An operation runs whole between two polls, so the latency is the
+    /// longest single operation: under a budget, what its charge let run; with none, up to about
+    /// 120 ms on the reference machine for the largest union of stroke pieces measured.
     pub cancel: ifpdf_host::Cancel,
 }
 
@@ -391,14 +508,16 @@ pub enum Edge {
 pub enum Answer {
     /// Every hit was given.
     Done { work: u64, warnings: Vec<Warning> },
-    /// The work reached [`Query::budget`]: the hits given are incomplete.
+    /// A charge would have passed [`Query::budget`]: it was not made and the query stopped there;
+    /// `work` is at most the budget and the hits given are incomplete.
     GaveUp { work: u64, warnings: Vec<Warning> },
     /// The sink answered [`Flow::Stop`].
     Stopped { work: u64, warnings: Vec<Warning> },
 }
 
 impl Answer {
-    /// The work of the query.
+    /// The work of the query in the units of [`WORK_PER_MS`]: the sum of its charges, at most
+    /// [`Query::budget`].
     pub fn work(&self) -> u64 {
         match self {
             Answer::Done { work, .. }
@@ -602,6 +721,40 @@ pub fn piece_info(
     piece::piece_info(doc, page, options)
 }
 
+/// The raw tree of the `/PieceInfo` of the Form XObject `form` (`[number, generation]`; ISO
+/// 32000-2, 14.5: a form dictionary may hold one, as a page's), as [`piece_info`] gives a page's:
+/// the same walk, the same [`TreeLimits`] per call, cancel and warnings. `tree` is `None` when the
+/// stream dictionary has no `/PieceInfo`. An object that is missing or is not a stream, or a
+/// generation above 65535, is [`Error::Options`]; `/Subtype` is not checked.
+///
+/// ```no_run
+/// use ifpdf_geometry::{Node, TreeOptions, form_piece_info};
+/// use ifpdf_model::{Bytes, Document, Limits};
+///
+/// fn main() -> Result<(), Box<dyn std::error::Error>> {
+///     let bytes = std::fs::read("input.pdf")?;
+///     let doc = Document::open(Bytes::from(bytes), &Limits::default())?;
+///     // A form `ifpdf_info::FormData` lists with `piece_info: true`.
+///     let found = form_piece_info(&doc, [12, 0], &TreeOptions::default())?;
+///     if let Some(Node::Dict(entries)) = &found.tree {
+///         for (name, _) in entries {
+///             println!("{}", String::from_utf8_lossy(name));
+///         }
+///     }
+///     for warning in &found.warnings {
+///         eprintln!("Warning: {}: {}", warning.code, warning.text);
+///     }
+///     Ok(())
+/// }
+/// ```
+pub fn form_piece_info(
+    doc: &Document,
+    form: [u32; 2],
+    options: &TreeOptions,
+) -> Result<PieceInfo, Error> {
+    piece::form_piece_info(doc, form, options)
+}
+
 /// The painted geometry of one page: one walk of its content ([`PageGeometry::new`]) that the
 /// queries share. It owns its data: it may be kept, moved and queried from several threads.
 #[derive(Debug)]
@@ -618,6 +771,8 @@ pub struct PageGeometry {
     limits: Limits,
     /// The objects by their bounds (D19).
     index: index::Grid,
+    /// The distinct marked-content levels (brief S1-262).
+    marked: Vec<Marked>,
 }
 
 impl PageGeometry {
@@ -684,6 +839,48 @@ impl PageGeometry {
     pub fn warnings(&self) -> &[Warning] {
         &self.warnings
     }
+
+    /// The distinct marked-content levels some object is painted under in the walk, in the order
+    /// the walk first paints under them; empty with [`Options::marked`] off. A level is its tag,
+    /// its property list and the level below it: a form placed twice under one stack gives its
+    /// objects the same levels. The stack is the content run's, one per page as gs keeps it: a
+    /// form's `EMC` closes a level of its caller, and a level a stream leaves open stays open
+    /// after it. A level only the objects of a `Watermark` with `/FixedPrint` were painted under
+    /// can stay with no object, as those objects are left out of [`objects`](Self::objects).
+    pub fn marked(&self) -> &[Marked] {
+        &self.marked
+    }
+
+    /// The levels of `level` and below it, innermost first; empty for `None`.
+    ///
+    /// ```no_run
+    /// # fn run(doc: &ifpdf_model::Document, page: &ifpdf_model::Page<'_>)
+    /// #     -> Result<(), ifpdf_geometry::Error> {
+    /// use ifpdf_geometry::{Options, PageGeometry};
+    ///
+    /// // `Options` is `#[non_exhaustive]`: no struct expression outside the crate.
+    /// let mut options = Options::default();
+    /// options.marked = true;
+    /// let geometry = PageGeometry::new(doc, page, &options)?;
+    /// let cancel = ifpdf_host::Cancel::new();
+    /// for path in geometry.ink(b"Cut", 0.05, &cancel)?.paths {
+    ///     let object = &geometry.objects()[path.object as usize];
+    ///     for level in geometry.marked_stack(object.marked) {
+    ///         // `level.tag`, `level.properties`: the caller's own reading of its tags.
+    ///         let _ = (&level.tag, &level.properties);
+    ///     }
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn marked_stack(&self, level: Option<u32>) -> impl Iterator<Item = &Marked> + '_ {
+        let mut next = level;
+        std::iter::from_fn(move || {
+            let level = self.marked.get(usize::try_from(next?).ok()?)?;
+            next = level.below;
+            Some(level)
+        })
+    }
 }
 
 fn prepare(doc: &Document, page: &Page<'_>, options: &Options) -> Result<PageGeometry, Error> {
@@ -726,6 +923,7 @@ fn prepare(doc: &Document, page: &Page<'_>, options: &Options) -> Result<PageGeo
     interpreter.set_gs_reading(true);
     interpreter.set_viewer_appearances(true);
     interpreter.set_cancel(options.cancel.clone());
+    interpreter.set_marked_properties(options.marked);
     let media = page.media_box();
     let media = [media.left, media.bottom, media.right, media.top];
     let mut walk = walk::Walk::new(doc, fonts, layers, options, media);
@@ -748,6 +946,7 @@ fn prepare(doc: &Document, page: &Page<'_>, options: &Options) -> Result<PageGeo
         warnings,
         media,
         limits: options.limits,
+        marked: walked.marked,
     })
 }
 

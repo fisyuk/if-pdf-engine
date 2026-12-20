@@ -1610,6 +1610,12 @@ const GLYPH_IMAGE_SAME: &str = "S1-252-P3c: an image in a Type 3 d0 glyph shown 
 /// The 'matched' cases that still have a `pdf.by_standard` record, and why (diff review of steps 5a
 /// and 5b, item 6: the other 'matched' cases must have no record).
 const BY_STANDARD_SAME: &[(&str, &str)] = &[
+    (
+        "ВК-form-foo",
+        "S1-263 P3-5, ruling (B): a form whose /Group has /S /Foo defines no group (Table 94), the \
+         note says so; gs composites it as a group, but one object at the caller's state gives \
+         the same output on tiffsep (on psdcmyk16 it does not: Expect::StandardAs)",
+    ),
     ("Из-р-06", MASK_FIT_SAME),
     ("Из-р-20", MASK_FIT_SAME),
     ("Т-изобр-в-глифе-под-маской", GLYPH_IMAGE_SAME),
@@ -3419,7 +3425,11 @@ fn enabling() -> Vec<Case> {
         },
         "",
     ));
-    // A form with a group `/S /Foo` is R10+ (`group_subtype`).
+    // A form with a group `/S /Foo` defines no transparency group (Table 94): drawn as the form
+    // without `/Group`, the state kept, with the `pdf.by_standard` note (S1-263 P3-5, the
+    // coordinator's ruling (B)): gs composites such a form as a group. On tiffsep the output
+    // equals gs ([`BY_STANDARD_SAME`]); on psdcmyk16 gs departs from the twin, the same form
+    // without `/Group` (the dictionary blanked, measure `p3_formfoo`).
     let foreign = Scene {
         items: vec![
             fill(C),
@@ -3436,7 +3446,18 @@ fn enabling() -> Vec<Case> {
         enabler: true,
         ..Scene::default()
     };
-    cases.push(case("ВК-form-foo", &foreign).expect(Expect::NotReady("R10+")));
+    let pdf = scene::pdf(&foreign);
+    let group: &[u8] = b"/Group << /S /Foo /I true >>";
+    let at = pdf.windows(group.len()).position(|w| w == group);
+    let mut twin = pdf.clone();
+    if let Some(at) = at {
+        twin[at..at + group.len()].fill(b' ');
+    }
+    assert_ne!(twin, pdf, "the /S /Foo form case: no /Group to blank");
+    let mut form_foo = case_pdf("ВК-form-foo", pdf);
+    form_foo.psd = Some(Expect::StandardAs("Table 94"));
+    form_foo.twin = Some(twin);
+    cases.push(form_foo);
     // The feature in the resources of a form without a group.
     for (i, gstate) in ["/ca 0.25", "/CA 0.4", "/BM /Screen", "/SMask /X"]
         .iter()
@@ -7954,25 +7975,36 @@ fn texts() -> Vec<Case> {
             masked_tk_false
         });
     }
-    // A group and a soft mask inside a `d1` glyph with a cache (item 9). Measurement: own ≠ gs (gs
-    // does not draw a form with `/Group` and complains; the mask is different): `R10+` until a
-    // model. Only the fills of the `d1` level accumulate: in the 'draft' the fills of the group and
-    // of the mask are objects of their own.
-    for (name, glyph) in [("группа-в-глифе-d1", "g"), ("маска-в-глифе-d1", "m")]
-    {
-        for (suffix, ca) in [("", Some("0.5")), ("-ca1", None)] {
-            let c = case(format!("Т-{name}{suffix}"), &nested(None, &[glyph], ca))
-                .expect(Expect::NotReady("R10+"));
-            standard.push(if glyph == "g" { c.complaint() } else { c });
+    // A group and a soft mask inside a `d1` glyph with a cache (item 9): the glyph's transparency
+    // is ignored (ISO 32000-2 9.6.4; brief S1-263 P4-3). gs = the glyph without the mask (measure
+    // `p4`, `t3_d1_sm*`): the mask cases match. gs draws nothing of a glyph whose form is a
+    // transparency group and complains (`t3_d1_grp*`): by the standard as the same glyph whose form
+    // has no `/Group` (the dictionary blanked, the offsets kept).
+    let group: &[u8] = b"/Group << /S /Transparency >> /Resources << /ExtGState";
+    for (suffix, ca) in [("", Some("0.5")), ("-ca1", None)] {
+        standard.push(case(
+            format!("Т-маска-в-глифе-d1{suffix}"),
+            &nested(None, &["m"], ca),
+        ));
+        let pdf = scene::pdf(&nested(None, &["g"], ca));
+        let mut twin = pdf.clone();
+        if let Some(at) = pdf.windows(group.len()).position(|w| w == group) {
+            twin[at..at + "/Group << /S /Transparency >>".len()].fill(b' ');
         }
+        assert_ne!(twin, pdf, "the d1 group case: no /Group to blank");
+        standard.push(
+            case_pdf(format!("Т-группа-в-глифе-d1{suffix}"), pdf)
+                .standard_as_pdf("ISO 32000-2 9.6.4", twin)
+                .complaint(),
+        );
     }
-    // A mask in a glyph and one strip: `d1` with a cache is `R10+` (as above); `d0` is drawn by the
-    // mask path, by the standard (S1-96, decision 4). The test `glyph_collects_own_level`: in the
-    // 'draft' both draw the same.
-    standard.push(
-        case("Т-маска-полоса-d1", &nested(None, &["n"], Some("0.5")))
-            .expect(Expect::NotReady("R10+")),
-    );
+    // A mask in a glyph and one strip: `d1` with a cache ignores the mask (as above); `d0` is drawn
+    // by the mask path, by the standard (S1-96, decision 4). The test `glyph_collects_own_level`:
+    // the 'draft' draws `d1` as without it.
+    standard.push(case(
+        "Т-маска-полоса-d1",
+        &nested(None, &["n"], Some("0.5")),
+    ));
     // gs paints the mask of the `d0` glyph `o` with the first device component of the text colour
     // (S1-96 decision 4, `s196_repair_kinds`: gs 153, the twin 208). The twin is the same mask and
     // strip outside a glyph, the text colour set before `gs`, the glyph matrix (size 9, `1 1 Td`,
@@ -8144,25 +8176,26 @@ fn texts() -> Vec<Case> {
 #[test]
 fn glyph_collects_own_level() {
     // Diff review of steps 5a and 5b, item 9: a `d1` glyph with a cache accumulates only the fills
-    // of the level of its own `d1`; a fill of the content of a mask built inside a glyph is a mask
-    // object. One strip without overlap: the union of `d1` equals the `d0` fill, the 'draft' gives
-    // the same plates.
+    // of the level of its own `d1`. Transparency set inside a `d1` glyph is ignored (ISO 32000-2
+    // 9.6.4, S1-263 P4-3), so the mask strip is the glyph's shape: the 'draft' path collects it at
+    // its own level and gives the plates of the path without the 'draft'.
     let cases = all();
-    let plates = |name: &str, ppi: u32| {
-        let case = cases.iter().find(|c| c.name == name).expect("case");
+    let case = cases
+        .iter()
+        .find(|c| c.name == "Т-маска-полоса-d1")
+        .expect("case");
+    let plates = |ppi: u32, draft: bool| {
         let mut options = common::gs_options(ppi);
-        options.draft = true;
+        options.draft = draft;
         ours(&case.pdf, &options).expect("render").0
     };
     for ppi in [72, 300] {
-        let (d1, d0) = (
-            plates("Т-маска-полоса-d1", ppi),
-            plates("Т-маска-полоса-d0", ppi),
-        );
-        for (a, b) in d1.plates.iter().zip(&d0.plates) {
+        let (draft, plain) = (plates(ppi, true), plates(ppi, false));
+        assert_eq!(draft.plates.len(), plain.plates.len(), "{ppi} ppi: plates");
+        for (a, b) in draft.plates.iter().zip(&plain.plates) {
             assert!(
-                a.ink == b.ink,
-                "{ppi} ppi, {}: d1 ≠ d0",
+                a.name == b.name && a.ink == b.ink,
+                "{ppi} ppi, {}: d1 in the draft ≠ d1 without it",
                 String::from_utf8_lossy(&a.name)
             );
         }
@@ -10284,19 +10317,19 @@ fn strokes() -> Vec<Case> {
             stroke(square, "B", K, Some(M), "0 w", "/ca 0.5 /CA 0.5"),
         ],
     );
-    // No model (`R10+`): `B` with `/BM /CompatibleOverprint`.
+    // `B` with `/BM /CompatibleOverprint`, a blend mode ISO 32000-2 11.6.3 does not name: drawn as
+    // its fill, then its stroke, each by the mode's arm of a lone `f` and `S`, with the 11.6.3
+    // note (S1-263 P4-5). gs draws the fill and not the stroke here; the own render is gs's of the
+    // same `B` with the key read as absent (`/Normal`).
+    let compatible = |mode: &str| {
+        on(vec![
+            fill(C),
+            b(y.clone(), &format!("/BM {mode} /op true /OP true /OPM 1")),
+        ])
+    };
     cases.push(
-        case(
-            "О-B-CO",
-            &on(vec![
-                fill(C),
-                b(
-                    y.clone(),
-                    "/BM /CompatibleOverprint /op true /OP true /OPM 1",
-                ),
-            ]),
-        )
-        .expect(Expect::NotReady("R10+")),
+        case("О-B-CO", &compatible("/CompatibleOverprint"))
+            .reading("ISO 32000-2 11.6.3", &compatible("/Normal")),
     );
     // By the standard: the stroke alpha is `CA` in the temporary object group too (ISO 32000-1
     // §11.6.4.4, table 58), gs takes `ca`; the twin is the same with `ca` = `CA`.
@@ -10354,13 +10387,6 @@ fn strokes() -> Vec<Case> {
         ),
     );
     cases.extend(paint_variants());
-    // A stroke without a fill in a `d1` glyph has no model (`R10+`): gs draws otherwise than the
-    // union of the glyph stroke (diff review of step 5g, item 3).
-    for c in cases.iter_mut() {
-        if c.name.starts_with("О-глиф-текст-d1-1-") {
-            c.expect = Expect::NotReady("R10+");
-        }
-    }
     cases
 }
 
@@ -11163,38 +11189,6 @@ fn census_matches_render_s129() {
         (
             "Т-d0-полосы-под-маской-tk-false",
             "R10+ S1-20: a mask, a group, an image or a stroke in a Type 3 glyph",
-        ),
-        (
-            "Т-группа-в-глифе-d1",
-            "R10+ S1-20: a mask, a group, an image or a stroke in a Type 3 glyph",
-        ),
-        (
-            "Т-группа-в-глифе-d1-ca1",
-            "R10+ S1-20: a mask, a group, an image or a stroke in a Type 3 glyph",
-        ),
-        (
-            "Т-маска-в-глифе-d1",
-            "R10+ S1-20: a mask, a group, an image or a stroke in a Type 3 glyph",
-        ),
-        (
-            "Т-маска-в-глифе-d1-ca1",
-            "R10+ S1-20: a mask, a group, an image or a stroke in a Type 3 glyph",
-        ),
-        (
-            "Т-маска-полоса-d1",
-            "R10+ S1-20: a mask, a group, an image or a stroke in a Type 3 glyph",
-        ),
-        (
-            "О-глиф-текст-d1-1-ca",
-            "R10+ S1-20: a mask, a group, an image or a stroke in a Type 3 glyph",
-        ),
-        (
-            "О-глиф-текст-d1-1-op",
-            "R10+ S1-20: a mask, a group, an image or a stroke in a Type 3 glyph",
-        ),
-        (
-            "О-B-CO",
-            "R10+ S1-20: заливка и обводка одним оператором (/BM /CompatibleOverprint, узор-шейдинг под прозрачностью)",
         ),
         (
             "ШМ-5-rgb-cmyk",

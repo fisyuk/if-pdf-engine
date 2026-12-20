@@ -107,6 +107,8 @@ pub struct Lists {
     pub screening: Option<Vec<crate::data::ScreenData>>,
     /// The inks painted under each set of layers (brief S1-259 P2), with `layer_inks`.
     pub layer_inks: Option<Vec<crate::data::LayerInks>>,
+    /// The forms the pages paint (brief S1-261), with `forms`.
+    pub forms: Option<Vec<crate::data::FormData>>,
 }
 
 /// What a collection asks beyond the lists (brief S1-213, D1).
@@ -115,7 +117,9 @@ pub struct Ask<'a> {
     pub hook: Option<Equivalent>,
     /// The sampler of the `/DotGain` functions.
     pub sample: Option<crate::Sample>,
-    /// The profiles of drawing are read (`info`; `inks_with` reads none).
+    /// The profiles of drawing are read (`info`; `inks_with` reads none). Every route, `inks_with`
+    /// included, reads the output intents and the profiles of ICCBased CMYK colours and groups
+    /// compared with the first intent's profile (brief S1-264, D1 (g)), into `decoded`.
     pub profiles: bool,
     /// The output intents whose `/MixingHints` are read (`inks_with`: none).
     pub intents: &'a [ifpdf_model::OutputIntent],
@@ -125,6 +129,33 @@ pub struct Ask<'a> {
     pub screening: crate::Screening,
     /// The layer inks (brief S1-259 P2), with `Request::layer_inks`.
     pub layer_inks: Option<LayerAsk<'a>>,
+    /// The forms (brief S1-261), with `Request::forms`.
+    pub forms: Option<FormsAsk<'a>>,
+}
+
+/// What the forms need of the call (brief S1-261, D3, D8).
+pub struct FormsAsk<'a> {
+    /// The interpreter of the run with every optional content shown, with `forms_hidden`.
+    pub second: Option<&'a Interpreter<'a>>,
+    /// The groups of `layers`, in order.
+    pub groups: &'a [ObjId],
+}
+
+/// The runs with every optional content shown a page read may make (brief S1-259 P2, D6; brief
+/// S1-261, D8): one interpreter serves both.
+#[derive(Clone, Copy)]
+struct Seconds<'a> {
+    layers: Option<&'a Interpreter<'a>>,
+    forms: Option<&'a Interpreter<'a>>,
+    ceiling: &'a Work,
+}
+
+/// What the forms' runs with every optional content shown spent without `layer_inks`, apart
+/// from the call's work (brief S1-261, D8).
+struct Hidden {
+    spent: Work,
+    /// The ceiling note was given: no further run.
+    said: bool,
 }
 
 /// What the layer inks need of the call (brief S1-259 P2, D5, D6).
@@ -136,12 +167,15 @@ pub struct LayerAsk<'a> {
 }
 
 /// The state a page read borrows from the call: the tree budget, the screening, the `/PieceInfo`
-/// groups.
+/// groups, the output intent's profile (brief S1-264, D1 (g)).
 pub struct Carry {
     pub budget: crate::tree::Budget,
     screen: Option<crate::screen::Screen>,
+    intent: Option<crate::sink::Intent>,
     pieces: Option<Pieces>,
     layered: Option<crate::layered::Layered>,
+    forms: Option<crate::forms::Forms>,
+    hidden: Hidden,
 }
 
 /// The `/PieceInfo` trees grouped by their record digest.
@@ -223,6 +257,13 @@ impl Book {
         }
         for key in facts.painted {
             mark(&mut self.inks.entry(key).or_default().painted, number);
+        }
+        // The process inks of any other space (brief S1-264, D1).
+        for (plane, name) in ifpdf_content::PROCESS_NAMES.iter().enumerate() {
+            if facts.process & (1 << plane) != 0 {
+                let key = (InkKind::Process, name.to_vec());
+                mark(&mut self.inks.entry(key).or_default().painted, number);
+            }
         }
         for (family, components, context) in facts.spaces {
             let entry = self.spaces.entry((family, components)).or_default();
@@ -357,6 +398,7 @@ impl Book {
             piece_info: None,
             screening: None,
             layer_inks: None,
+            forms: None,
         }
     }
 }
@@ -896,7 +938,7 @@ fn boxes(
 fn read(
     doc: &Document,
     interpreter: &Interpreter<'_>,
-    second: Option<&Interpreter<'_>>,
+    second: Seconds<'_>,
     number: usize,
     notes: &mut Vec<(&'static str, String)>,
     spent: &mut Work,
@@ -1003,8 +1045,14 @@ fn read(
         layered.start_page(page_number);
         census.layered = Some(layered);
     }
+    if let Some(mut forms) = carry.forms.take() {
+        forms.start_page(page_number);
+        census.forms = Some(forms);
+    }
+    census.intent = carry.intent.take();
     let (result, work) = interpreter.census_measured(&page, &mut census);
     *spent = spent.plus(Work::of(&work));
+    carry.intent = census.intent.take();
     if let Some(mut screen) = census.screen.take() {
         match &result {
             Ok(_) => screen.end_page(&mut census.reader),
@@ -1014,44 +1062,106 @@ fn read(
         carry.screen = Some(screen);
     }
     let mut layer_note = None;
-    if let Some(mut layered) = census.layered.take() {
-        let hidden = matches!(&result, Ok(outcome) if outcome.hidden_oc);
-        match (&result, second) {
-            // Optional content hid something: the layer inks of the page come from the run with
-            // every optional content shown, and nothing else of that run is kept (D6).
-            (Ok(_), Some(second)) if hidden => {
-                layered.drop_page();
-                let mut all = Census::new(Reader::new(doc));
-                all.layered = Some(layered);
-                let (shown, work) = second.census_measured(&page, &mut all);
-                *spent = spent.plus(Work::of(&work));
-                if let Some(mut back) = all.layered.take() {
-                    match &shown {
-                        Ok(_) => back.end_page(),
-                        Err(error) => {
-                            back.drop_page();
-                            layer_note = Some((
-                                error.code(),
-                                format!(
-                                    "layer inks of the page not recorded: the run with every optional content shown failed: {error}"
-                                ),
-                            ));
-                        }
-                    }
-                    carry.layered = Some(back);
-                }
-            }
-            (Ok(_), _) => {
-                layered.end_page();
-                carry.layered = Some(layered);
-            }
-            (Err(_), _) => {
-                layered.drop_page();
-                carry.layered = Some(layered);
-            }
+    let mut forms_notes = Vec::new();
+    let hidden = matches!(&result, Ok(outcome) if outcome.hidden_oc);
+    let mut layered = census.layered.take();
+    let mut forms = census.forms.take();
+    // Optional content hid something: the layer inks of the page, and with `forms_hidden` its
+    // forms, come from the run with every optional content shown, and nothing else of that run is
+    // kept (brief S1-259 P2, D6; brief S1-261, D8).
+    let layers_shown = hidden && layered.is_some() && second.layers.is_some();
+    let mut forms_shown = hidden && forms.is_some() && second.forms.is_some();
+    // Without `layer_inks` the forms' runs are summed apart and checked against the ceiling.
+    if forms_shown
+        && second.layers.is_none()
+        && let Some((what, sum, limit)) = carry.hidden.spent.over(second.ceiling)
+    {
+        forms_shown = false;
+        if !carry.hidden.said {
+            carry.hidden.said = true;
+            forms_notes.push((
+                LIMIT,
+                format!(
+                    "forms: the runs with every optional content shown passed the call work limit: {what} is {sum}, more than {limit}; forms that optional content hides on pages {page_number}–{} are not listed",
+                    doc.page_count()
+                ),
+            ));
         }
     }
+    match second.layers.or(second.forms) {
+        Some(all_shown) if layers_shown || forms_shown => {
+            let mut all = Census::new(Reader::new(doc));
+            if layers_shown && let Some(mut lent) = layered.take() {
+                lent.drop_page();
+                all.layered = Some(lent);
+                // The layer inks take the rule of the other lists (brief S1-264, D3).
+                all.intent = carry.intent.take();
+            }
+            if forms_shown && let Some(mut lent) = forms.take() {
+                lent.set_aside();
+                all.forms = Some(lent);
+            }
+            let (shown, work) = all_shown.census_measured(&page, &mut all);
+            if let Some(intent) = all.intent.take() {
+                carry.intent = Some(intent);
+            }
+            if second.layers.is_some() {
+                *spent = spent.plus(Work::of(&work));
+            } else {
+                carry.hidden.spent = carry.hidden.spent.plus(Work::of(&work));
+            }
+            if let Some(mut back) = all.layered.take() {
+                match &shown {
+                    Ok(_) => back.end_page(),
+                    Err(error) => {
+                        back.drop_page();
+                        layer_note = Some((
+                            error.code(),
+                            format!(
+                                "layer inks of the page not recorded: the run with every optional content shown failed: {error}"
+                            ),
+                        ));
+                    }
+                }
+                layered = Some(back);
+            }
+            if let Some(mut back) = all.forms.take() {
+                if let Err(error) = &shown {
+                    back.restore();
+                    forms_notes.push((
+                        error.code(),
+                        format!(
+                            "forms: forms that optional content hides are not listed: the run with every optional content shown failed: {error}"
+                        ),
+                    ));
+                }
+                back.end_page();
+                forms = Some(back);
+            }
+        }
+        _ => {}
+    }
+    if let Some(mut layered) = layered {
+        if !layers_shown {
+            match &result {
+                Ok(_) => layered.end_page(),
+                Err(_) => layered.drop_page(),
+            }
+        }
+        carry.layered = Some(layered);
+    }
+    if let Some(mut forms) = forms {
+        if !forms_shown {
+            match &result {
+                Ok(_) => forms.end_page(),
+                Err(_) => forms.drop_page(),
+            }
+        }
+        forms_notes.append(&mut forms.notes);
+        carry.forms = Some(forms);
+    }
     notes.append(&mut census.reader.notes);
+    notes.append(&mut forms_notes);
     let outcome = match result {
         Ok(outcome) => outcome,
         Err(error) => {
@@ -1075,7 +1185,9 @@ fn read(
 /// equivalent of ink definitions (R2 S1-43). `cancel` is polled at the top of each page, before the
 /// call limit, and before each profile read (brief S1-191, D2): a set flag stops the loop, and the
 /// caller turns the call into `info.cancelled`. `profiles` — the profiles of drawing are read
-/// (`info`; `inks_with` reads none).
+/// (`info`; `inks_with` reads none). Every route reads the output intents, and the profiles that
+/// D1 (g) of brief S1-264 compares with the first intent's, each page within the room the call's
+/// `decoded` ceiling leaves; those reads count into `decoded`.
 pub fn collect(
     doc: &Document,
     interpreter: &Interpreter<'_>,
@@ -1087,8 +1199,18 @@ pub fn collect(
 ) -> Lists {
     let hook = ask.hook;
     let profiles = ask.profiles;
+    // The output intent of D1 (g) of brief S1-264: the profile of the item at place 0. A refused
+    // set or a missing profile gives none, with no note: `info` notes the intents.
+    let intent = doc.output_intents().ok().and_then(|intents| {
+        intents
+            .value
+            .iter()
+            .find(|intent| intent.place == 0)
+            .and_then(|intent| intent.profile)
+    });
     let mut carry = Carry {
         budget,
+        intent: Some(crate::sink::Intent::new(intent, cancel.clone())),
         screen: (ask.screening != crate::Screening::Off)
             .then(|| crate::screen::Screen::new(ask.screening == crate::Screening::Boxes)),
         pieces: ask.trees.then(Pieces::default),
@@ -1096,8 +1218,20 @@ pub fn collect(
             .layer_inks
             .as_ref()
             .map(|layer| crate::layered::Layered::new(layer.groups)),
+        forms: ask
+            .forms
+            .as_ref()
+            .map(|forms| crate::forms::Forms::new(forms.groups, crate::forms::FORM_ITEMS)),
+        hidden: Hidden {
+            spent: Work::ZERO,
+            said: false,
+        },
     };
-    let second = ask.layer_inks.as_ref().map(|layer| layer.second);
+    let second = Seconds {
+        layers: ask.layer_inks.as_ref().map(|layer| layer.second),
+        forms: ask.forms.as_ref().and_then(|forms| forms.second),
+        ceiling: &limits.ceiling,
+    };
     let mut mixing = crate::mixing::Mixing::default();
     let mut book = Book::default();
     let mut read_profiles = Read::new();
@@ -1138,6 +1272,9 @@ pub fn collect(
             continue;
         }
         let mut raw = Vec::new();
+        if let Some(intent) = carry.intent.as_mut() {
+            intent.start_page(limits.ceiling.decoded.saturating_sub(spent.decoded));
+        }
         let (data, read) = read(
             doc,
             interpreter,
@@ -1147,6 +1284,9 @@ pub fn collect(
             &mut spent,
             &mut carry,
         );
+        if let Some(intent) = carry.intent.as_mut() {
+            spent.decoded = spent.decoded.saturating_add(intent.take_charges());
+        }
         for (code, text) in raw {
             notes.add(Some(number), code, &text);
         }
@@ -1196,6 +1336,20 @@ pub fn collect(
         }
         book.page(number, data);
     }
+    if let Some(skipped) = carry
+        .intent
+        .as_ref()
+        .map(crate::sink::Intent::skipped)
+        .filter(|skipped| *skipped > 0)
+    {
+        notes.add(
+            None,
+            LIMIT,
+            &format!(
+                "call work limit: {skipped} ICCBased profile objects were not compared with the output intent's profile; their colours mark all four process inks"
+            ),
+        );
+    }
     if !not_read.is_empty() {
         notes.add(
             None,
@@ -1235,6 +1389,10 @@ pub fn collect(
     lists.piece_info = carry.pieces.map(|pieces| pieces.list);
     lists.screening = carry.screen.map(|screen| screen.finish());
     lists.layer_inks = carry.layered.map(|layered| layered.finish());
+    if let Some(text) = carry.forms.as_ref().and_then(|forms| forms.note()) {
+        notes.add(None, LIMIT, &text);
+    }
+    lists.forms = carry.forms.map(|forms| forms.finish());
     lists
 }
 
@@ -1340,13 +1498,23 @@ mod tests {
         let mut carry = Carry {
             budget: crate::tree::Budget::default(),
             screen: None,
+            intent: None,
             pieces: None,
             layered: None,
+            forms: None,
+            hidden: Hidden {
+                spent: Work::ZERO,
+                said: false,
+            },
         };
         let (data, read) = read(
             &doc,
             &interpreter,
-            None,
+            Seconds {
+                layers: None,
+                forms: None,
+                ceiling: &Work::ZERO,
+            },
             1,
             &mut notes,
             &mut spent,
@@ -1566,6 +1734,7 @@ mod tests {
                     trees: false,
                     screening: crate::Screening::Off,
                     layer_inks: None,
+                    forms: None,
                 },
                 cancel,
                 crate::tree::Budget::default(),

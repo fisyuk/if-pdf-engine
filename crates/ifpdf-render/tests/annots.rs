@@ -42,6 +42,7 @@ const ILYA: &str = "Ilya";
 const PRINT_FLAG: &str = "ISO 32000-1 Table 165";
 const OC: &str = "ISO 32000-1 §8.11.3.3";
 const LINK_BS: &str = "ISO 32000-2 §12.5.5";
+const NO_ROTATE: &str = "ISO 32000-2 12.5.3";
 
 const VIEW: &str = "0 1 0 0 k 0 0 100 100 re f";
 /// For a `Link` the appearance is an inner square: the gs border at the edge is not covered by it
@@ -305,12 +306,9 @@ fn z2_rows() -> Vec<Case> {
         // `pdf.gs_repair` note is in `repairs`, which the harness does not read (T3 of S1-179 in
         // `ifpdf-content` `gs_stop.rs` checks it).
         case("З2-link_ap_border_short", link("/F 4 /Border [0 0]")).complaint(),
-        case("З2-link_ap_c2", link("/F 4 /C [1 0]"))
-            .draft(ILYA)
-            .complaint(),
-        case("З2-link_ap_c5", link("/F 4 /C [1 0 0 0 0]"))
-            .draft(ILYA)
-            .complaint(),
+        // S1-263 P1-5 (measure `p1`, `link_c2`, `link_c5`): nothing of the Link drawn, the page is.
+        case("З2-link_ap_c2", link("/F 4 /C [1 0]")).complaint(),
+        case("З2-link_ap_c5", link("/F 4 /C [1 0 0 0 0]")).complaint(),
         case("З2-link_noprint", link("/F 0")),
         case("З2-popup_open_ap", a("/Subtype /Popup /F 4 /Open true")).warns("pdf.annots"),
         case("З2-popup_ap", a("/Subtype /Popup /F 4")),
@@ -383,6 +381,9 @@ fn z2_rows() -> Vec<Case> {
             )),
         ),
         case("З2-nozoom", a("/Subtype /Square /F 12")).warns("pdf.gs_reading"),
+        // S1-263 P3-6: NoRotate turns the square about the upper-left corner of `/Rect` (100, 100)
+        // onto x 100–200, y 100–200, off the page; gs draws it as without the flag. The twin: the
+        // annotation hidden (`/F 22`), nothing of it on the page.
         case(
             "З2-norotate_rot90",
             with(Page {
@@ -391,7 +392,14 @@ fn z2_rows() -> Vec<Case> {
                 ..Page::default()
             }),
         )
-        .draft(R11_PLUS),
+        .standard_as(
+            NO_ROTATE,
+            with(Page {
+                annot: &format!("/Subtype /Square /F 22 {R} {AP}"),
+                page: "/Rotate 90",
+                ..Page::default()
+            }),
+        ),
         case(
             "З2-rot90",
             with(Page {
@@ -1272,10 +1280,15 @@ fn model_rows() -> Vec<Case> {
         let name = format!("модель-{}", row.name);
         let complained = ![model::cases::CLEAN, model::cases::UNMEASURED].contains(&row.gs);
         let mut c = case(name, row.bytes.clone());
-        if matches!(
-            row.expect,
-            model::Expect::Refuse(..) | model::Expect::Limit(..)
-        ) {
+        // Brief S1-263 P2-1: the page run leaves out the entry without `/Subtype` (Table 166) with
+        // a `pdf.content` note and its record, the page drawn; the model's list still refuses.
+        let drawn = row.name == "annots_no_subtype";
+        if !drawn
+            && matches!(
+                row.expect,
+                model::Expect::Refuse(..) | model::Expect::Limit(..)
+            )
+        {
             cases.push(c.expect(Expect::Error));
             continue;
         }
@@ -1401,6 +1414,69 @@ fn match_counted_needs_exactly_declared_warning() {
     );
     assert!(check(None, &[]).is_ok());
     assert!(check(None, &[stroke]).is_err(), "without a declaration");
+}
+
+/// S1-263 P3-6 (ISO 32000-2 12.5.3, Table 167): a `Square` with NoRotate, `/Rect [5 5 25 15]`,
+/// on a 40 × 40 page with `/Rotate 90` keeps its orientation: its 20 × 10 blue bar stays wider
+/// than tall, and its upper-left pixel is where the upper-left corner of `/Rect`, (5, 15) of
+/// default user space, lands on the turned page: x = 15, y = 5 at 72 ppi. One note.
+#[test]
+fn no_rotate_keeps_orientation() {
+    let pdf = model::build(
+        "1.7",
+        &[
+            (1, "<< /Type /Catalog /Pages 2 0 R >>".to_string()),
+            (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string()),
+            (
+                3,
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Rotate 90 /Resources << >> \
+                 /Contents 4 0 R /Annots [<< /Type /Annot /Subtype /Square /F 20 \
+                 /Rect [5 5 25 15] /AP << /N 5 0 R >> >>] >>"
+                    .to_string(),
+            ),
+            (4, model::stream("", "")),
+            (
+                5,
+                model::stream(
+                    "/Type /XObject /Subtype /Form /BBox [0 0 20 10] /Resources << /Font << /F \
+                     << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>",
+                    "0 0 1 rg 0 0 20 10 re f 1 g BT /F 6 Tf 2 2 Td (Up) Tj ET",
+                ),
+            ),
+        ],
+        "",
+        &[],
+    );
+    let doc = ifpdf_model::Document::open(
+        ifpdf_model::Bytes::from(pdf),
+        &ifpdf_model::Limits::default(),
+    )
+    .expect("a document");
+    let page = doc.page(1).expect("page 1").expect("page");
+    let rendered =
+        ifpdf_render::render(&doc, &page, &ifpdf_render::Options::new(72)).expect("drawn");
+    let plates = &rendered.plates;
+    // The bar's box: the pixels with ink on the first plate (cyan of the blue bar).
+    let ifpdf_render::Samples::U8(cyan) = &plates.planes[0].samples else {
+        panic!("8-bit plates")
+    };
+    let inked: Vec<(u32, u32)> = (0..plates.height)
+        .flat_map(|y| (0..plates.width).map(move |x| (x, y)))
+        .filter(|(x, y)| cyan[(y * plates.width + x) as usize] > 0)
+        .collect();
+    let left = inked.iter().map(|p| p.0).min().expect("a bar");
+    let right = inked.iter().map(|p| p.0).max().expect("a bar");
+    let top = inked.iter().map(|p| p.1).min().expect("a bar");
+    let bottom = inked.iter().map(|p| p.1).max().expect("a bar");
+    assert!(right - left > bottom - top, "{left} {top} {right} {bottom}");
+    assert_eq!((left, top), (15, 5));
+    let notes: Vec<_> = rendered
+        .warnings
+        .iter()
+        .filter(|warning| warning.code == "pdf.by_standard")
+        .collect();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].text.contains(NO_ROTATE), "{notes:?}");
 }
 
 #[test]

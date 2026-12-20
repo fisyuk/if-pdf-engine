@@ -7,10 +7,13 @@ use ifpdf_content::{
     Color, ColorSpace, Flow, Font, FontKind, Image, Operator, PROCESS_NAMES, Paint, PaintKind,
     Scope, Src, no_ink, process,
 };
-use ifpdf_model::{Name, ObjId, Object, Value};
+use ifpdf_host::Cancel;
+use ifpdf_model::{Document, Name, ObjId, Object, Value};
 
 use crate::data::{Context, InkKind, Role, SpaceData};
+use crate::doc::PROFILE_BUDGET;
 use crate::read::{Reader, VALUE};
+use crate::screen::{Opm, unmarked};
 use crate::text;
 
 /// Font key: the fields of the record except `contexts` and `pages` (R6). The field order is the
@@ -58,8 +61,11 @@ pub struct Facts {
     /// The profile object of an `ICCBased` entry of `spaces`, its components and context (brief
     /// S1-191, D3).
     pub profiles: BTreeSet<(ObjId, u32, Context)>,
-    /// Kind and name bytes of a painted ink.
+    /// Kind and name bytes of a painted ink through Separation or DeviceN.
     pub painted: BTreeSet<(InkKind, Vec<u8>)>,
+    /// The process inks painted through any other space (brief S1-264, D1), as bits in
+    /// [`PROCESS_NAMES`] order.
+    pub process: u8,
     pub fonts: BTreeMap<FontKey, BTreeSet<Context>>,
     pub images: BTreeMap<ObjId, ImageFacts>,
     /// Installed spaces of a page (brief S1-43, R2: the source of an ink definition): addresses of
@@ -88,6 +94,163 @@ pub const BASES_PER_NAME: usize = 256;
 /// the address occupied (for `sh` — `None`: the space keeps the memory of the shadings of the run).
 pub type Seen = BTreeMap<usize, Option<Arc<ColorSpace>>>;
 
+/// The output intent's profile for D1 (g) of brief S1-264: the `/DestOutputProfile` of the item at
+/// place 0 of `/OutputIntents`, and the memo of the profile objects compared with it, for a call.
+/// Each `profile_key` read is charged to the page (D3, step 2): the length read, [`PROFILE_BUDGET`]
+/// when no length is reported, 0 for an error before any decompression; a read starts only while
+/// the page's charges are below its room and the call's cancel flag is not set.
+#[derive(Debug, Default)]
+pub struct Intent {
+    /// The intent's profile object.
+    profile: Option<ObjId>,
+    /// The intent's key: `None` not read yet; `Some(None)` read with no key.
+    key: Option<Option<(usize, [u8; 32])>>,
+    /// The answer for each profile object compared, or not compared for want of room.
+    memo: BTreeMap<ObjId, bool>,
+    /// The decompression the page may still spend.
+    room: u64,
+    /// What the page's reads spent.
+    charges: u64,
+    /// The profile objects not compared for want of room.
+    skipped: usize,
+    /// The call's cancel flag: once it is set, no read starts (the call ends as cancelled).
+    cancel: Cancel,
+}
+
+impl Intent {
+    pub fn new(profile: Option<ObjId>, cancel: Cancel) -> Intent {
+        Intent {
+            profile,
+            cancel,
+            ..Intent::default()
+        }
+    }
+
+    /// A page starts with `room` to spend.
+    pub fn start_page(&mut self, room: u64) {
+        self.room = room;
+        self.charges = 0;
+    }
+
+    /// What the page's reads spent, taken.
+    pub fn take_charges(&mut self) -> u64 {
+        std::mem::take(&mut self.charges)
+    }
+
+    /// The profile objects not compared for want of room in the call.
+    pub fn skipped(&self) -> usize {
+        self.skipped
+    }
+
+    /// Profile `id` equals the intent's (D1 (g)): the same object, or the same length and SHA-256
+    /// of the decompressed bytes by `Document::profile_key`. No intent, a profile with no key, or
+    /// no room to read one: not equal.
+    pub fn equal(&mut self, doc: &Document, id: ObjId) -> bool {
+        let Some(intent) = self.profile else {
+            return false;
+        };
+        let own = match self.key {
+            Some(key) => key,
+            None => match self.read(doc, intent) {
+                Some(key) => {
+                    self.key = Some(key);
+                    key
+                }
+                None => return self.skip(id),
+            },
+        };
+        let Some(own) = own else {
+            return false;
+        };
+        if id == intent {
+            return true;
+        }
+        if let Some(&known) = self.memo.get(&id) {
+            return known;
+        }
+        let Some(key) = self.read(doc, id) else {
+            return self.skip(id);
+        };
+        let equal = key == Some(own);
+        self.memo.insert(id, equal);
+        equal
+    }
+
+    /// The key of `id`, charged; `None`: no room left on the page, or the call is cancelled.
+    fn read(&mut self, doc: &Document, id: ObjId) -> Option<Option<(usize, [u8; 32])>> {
+        if self.charges >= self.room || self.cancel.is_cancelled() {
+            return None;
+        }
+        Some(match doc.profile_key(id, PROFILE_BUDGET) {
+            Ok(Some(key)) => {
+                self.charges = self.charges.saturating_add(key.0 as u64);
+                Some(key)
+            }
+            Ok(None) => {
+                self.charges = self.charges.saturating_add(PROFILE_BUDGET as u64);
+                None
+            }
+            Err(_) => None,
+        })
+    }
+
+    /// `id` not compared for want of room: not equal, counted once.
+    fn skip(&mut self, id: ObjId) -> bool {
+        if let std::collections::btree_map::Entry::Vacant(entry) = self.memo.entry(id) {
+            entry.insert(false);
+            self.skipped += 1;
+        }
+        false
+    }
+}
+
+/// An enclosing transparency group whose `/CS` is ICCBased with 4 components (brief S1-264, D2):
+/// its profile object, and once asked whether it is not the output intent's.
+struct Cie {
+    profile: Option<ObjId>,
+    unequal: bool,
+}
+
+/// The blending space of a transparency group of a page or a form (D2 of brief S1-264): `None`
+/// for no such group or no `/CS`; `Some(None)` for a `/CS` that gives no space, which D2 counts
+/// as foreign ("a malformed one too"). A `/CS` of `null`, or a reference to a missing object,
+/// is no `/CS` (ISO 32000-2 §7.3.9, §7.3.10).
+fn group_space<'s>(scope: &'s Scope<'_>, doc: &Document) -> Option<Option<&'s ColorSpace>> {
+    let (Scope::Page { group } | Scope::Form { group, .. }) = scope else {
+        return None;
+    };
+    let group = group.filter(|group| group.transparency)?;
+    if let Some(space) = group.space.as_deref() {
+        return Some(Some(space));
+    }
+    let found = group.value.key(b"CS")?;
+    match ifpdf_model::Resolve::resolve(&mut &*doc, found) {
+        Ok(None) => None,
+        Ok(Some(value)) if matches!(value.object(), Some(Object::Null)) => None,
+        _ => Some(None),
+    }
+}
+
+/// A CMYK space for D2: DeviceCMYK, CalCMYK, ICCBased with 4 components.
+fn cmyk(space: &ColorSpace) -> bool {
+    match space {
+        ColorSpace::DeviceCMYK | ColorSpace::CalCMYK(_) => true,
+        ColorSpace::IccBased { .. } => space.components() == 4,
+        _ => false,
+    }
+}
+
+/// The profile object of an ICCBased space with 4 components; `None` for another space.
+fn icc4(space: &ColorSpace) -> Option<Option<ObjId>> {
+    match space {
+        ColorSpace::IccBased { profile, .. } if space.components() == 4 => Some(match profile {
+            Src::Value(value) => value.id(),
+            Src::Inline(_) => None,
+        }),
+        _ => None,
+    }
+}
+
 /// Census sink of one page.
 pub struct Census<'d> {
     pub reader: Reader<'d>,
@@ -101,6 +264,17 @@ pub struct Census<'d> {
     pub screen: Option<crate::screen::Screen>,
     /// The layer inks of the call, lent for the page (brief S1-259 P2, D5).
     pub layered: Option<crate::layered::Layered>,
+    /// The forms of the call, lent for the page (brief S1-261, D3).
+    pub forms: Option<crate::forms::Forms>,
+    /// The output intent of the call, lent for the page (brief S1-264, D1 (g)).
+    pub intent: Option<Intent>,
+    /// The enclosing transparency groups whose `/CS` is not a CMYK space (brief S1-264, D2).
+    foreign: usize,
+    /// The enclosing transparency groups whose `/CS` is ICCBased with 4 components (D2), inner
+    /// last; the bottom `asked` ones are asked, `unequal` of them are not the intent's.
+    cie: Vec<Cie>,
+    asked: usize,
+    unequal: usize,
 }
 
 impl<'d> Census<'d> {
@@ -115,6 +289,12 @@ impl<'d> Census<'d> {
             fonts: BTreeMap::new(),
             screen: None,
             layered: None,
+            forms: None,
+            intent: None,
+            foreign: 0,
+            cie: Vec::new(),
+            asked: 0,
+            unequal: 0,
         }
     }
 
@@ -129,31 +309,41 @@ impl<'d> Census<'d> {
     }
 
     /// Colour of a fill or stroke by R5: a shading — its space, an uncoloured tiling pattern — the
-    /// base, a coloured tiling pattern — nothing.
-    fn color(&mut self, color: &Color<'_>, context: Context) {
+    /// base, a coloured tiling pattern — nothing. `unmarked`: the process components the colour
+    /// leaves unmarked (brief S1-264, D1 (d)). An uncoloured pattern gives the names of a named
+    /// base only: its cells' paints give the process inks (step 3).
+    fn color(&mut self, color: &Color<'_>, context: Context, unmarked: u8) {
         match &color.pattern {
             Some(pattern) => match &pattern.shading {
-                Some((space, _)) => self.space(space, Some(space), context),
+                Some((space, _)) => self.space(space, Some(space), context, 0),
                 None if pattern.uncolored => {
                     if let ColorSpace::Pattern { base: Some(base) } = &*color.space {
                         self.family(base, context);
-                        self.painted(&color.space, Some(&color.space), context);
+                        if named(&color.space) {
+                            self.painted(&color.space, Some(&color.space), context, 0);
+                        }
                     }
                 }
                 None => {}
             },
             None => {
                 if !matches!(*color.space, ColorSpace::Pattern { .. }) {
-                    self.space(&color.space, Some(&color.space), context);
+                    self.space(&color.space, Some(&color.space), context, unmarked);
                 }
             }
         }
     }
 
     /// Drawing space: the family (R5) and the painted inks (R3).
-    fn space(&mut self, space: &ColorSpace, hold: Option<&Arc<ColorSpace>>, context: Context) {
+    fn space(
+        &mut self,
+        space: &ColorSpace,
+        hold: Option<&Arc<ColorSpace>>,
+        context: Context,
+        unmarked: u8,
+    ) {
         self.family(space, context);
-        self.painted(space, hold, context);
+        self.painted(space, hold, context, unmarked);
     }
 
     /// The entry of `spaces` and, for `ICCBased`, of `profiles`: the one place both are made, so
@@ -168,9 +358,19 @@ impl<'d> Census<'d> {
     }
 
     /// Ink names of a space into `painted`, once per space per page; in a soft mask group inks are
-    /// not painted.
-    fn painted(&mut self, space: &ColorSpace, hold: Option<&Arc<ColorSpace>>, context: Context) {
-        if context == Context::Smask || !named(space) {
+    /// not painted. Any other space gives its process inks without `unmarked` (brief S1-264, D1).
+    fn painted(
+        &mut self,
+        space: &ColorSpace,
+        hold: Option<&Arc<ColorSpace>>,
+        context: Context,
+        unmarked: u8,
+    ) {
+        if context == Context::Smask {
+            return;
+        }
+        if !named(space) {
+            self.facts.process |= crate::screen::process(space, unmarked);
             return;
         }
         let address = std::ptr::from_ref(space) as usize;
@@ -221,6 +421,76 @@ impl<'d> Census<'d> {
                 .entry(address)
                 .or_insert_with(|| hold.cloned());
         }
+    }
+
+    /// The process components the fill and the stroke of `paint` leave unmarked (brief S1-264,
+    /// D1 (d), step 3): computed for a paint some list takes, and for the sides it uses.
+    fn opm(&mut self, paint: &Paint<'_>) -> Opm {
+        let layered = self.layered.is_some() && paint.layers.is_some_and(|layers| layers.drawn);
+        if self.masks > 0 || self.hidden > 0 || !(paint.visible || layered) {
+            return Opm::default();
+        }
+        let state = paint.state;
+        let (fill, stroke) = match &paint.kind {
+            PaintKind::Path { fill, stroke, .. } => (fill.is_some(), *stroke),
+            PaintKind::Text { font, .. } if font.type3.is_none() => {
+                let render = state.text.render;
+                (
+                    matches!(render, 0 | 2 | 4 | 6),
+                    matches!(render, 1 | 2 | 5 | 6),
+                )
+            }
+            PaintKind::Image(image) => (image.masks.stencil, false),
+            _ => (false, false),
+        };
+        let overprint = state.overprint;
+        let mut opm = Opm::default();
+        if fill {
+            opm.fill = self.side(&state.fill, overprint.fill, overprint.mode);
+        }
+        if stroke {
+            opm.stroke = self.side(&state.stroke, overprint.stroke, overprint.mode);
+        }
+        opm
+    }
+
+    /// The `unmarked` bits of one side's colour under its overprint flag and the mode.
+    fn side(&mut self, color: &Color<'_>, flag: bool, mode: u8) -> u8 {
+        let equal = self.equal(color, flag, mode);
+        unmarked(color, flag, mode, self.foreign == 0, equal)
+    }
+
+    /// An ICCBased colour with 4 components takes D1 (d) (D1 (g), D2): overprint on, `/OPM 1`, no
+    /// enclosing group with a `/CS` that is not CMYK, its profile the output intent's, and no
+    /// enclosing ICCBased CMYK group with another profile. The groups not asked yet are asked from
+    /// the bottom, until one is unequal.
+    fn equal(&mut self, color: &Color<'_>, flag: bool, mode: u8) -> bool {
+        if color.pattern.is_some() || !flag || mode != 1 || self.foreign != 0 {
+            return false;
+        }
+        let Some(Some(id)) = icc4(&color.space) else {
+            return false;
+        };
+        let doc = self.reader.doc;
+        let Some(intent) = self.intent.as_mut() else {
+            return false;
+        };
+        if !intent.equal(doc, id) {
+            return false;
+        }
+        while self.unequal == 0
+            && let Some(entry) = self.cie.get_mut(self.asked)
+        {
+            entry.unequal = match entry.profile {
+                Some(profile) => !intent.equal(doc, profile),
+                None => true,
+            };
+            self.asked += 1;
+            if entry.unequal {
+                self.unequal += 1;
+            }
+        }
+        self.unequal == 0
     }
 
     fn font(&mut self, font: &Arc<Font>, context: Context) {
@@ -314,6 +584,48 @@ impl<'d> Census<'d> {
 
 impl ifpdf_content::Sink for Census<'_> {
     fn omitted(&mut self, _: ifpdf_content::Omitted) {}
+
+    /// A form region (brief S1-261, D3): its entries are read at the event, its `raw` values do
+    /// not outlive it.
+    fn form_region(&mut self, region: &ifpdf_content::FormRegion<'_>) {
+        let Some(forms) = self.forms.as_mut() else {
+            return;
+        };
+        let Scope::Form {
+            form, matrix, bbox, ..
+        } = region.scope
+        else {
+            return;
+        };
+        let doc = self.reader.doc;
+        let oc = region.oc.iter().map(|oc| forms.entry(doc, oc)).collect();
+        forms.region(crate::forms::Record {
+            id: form.id(),
+            matrix: matrix.exact,
+            bbox: [bbox.left, bbox.bottom, bbox.right, bbox.top],
+            piece_info: form
+                .dict()
+                .is_some_and(|dict| dict.get(b"PieceInfo").is_some()),
+            number: region.number,
+            skipped: region.skipped,
+            visible: region.visible,
+            oc,
+        });
+    }
+
+    fn oc_mark(&mut self, oc: Option<ifpdf_content::OcValue<'_>>) {
+        let doc = self.reader.doc;
+        if let Some(forms) = self.forms.as_mut() {
+            let entry = oc.map(|oc| forms.entry(doc, &oc));
+            forms.mark(entry);
+        }
+    }
+
+    fn oc_unmark(&mut self) {
+        if let Some(forms) = self.forms.as_mut() {
+            forms.unmark();
+        }
+    }
     /// `cs`/`CS`: an installed space (R2 S1-43) — in hidden content too.
     fn operator(&mut self, op: &Operator<'_>) -> Flow {
         match op.name {
@@ -325,6 +637,27 @@ impl ifpdf_content::Sink for Census<'_> {
     }
 
     fn enter(&mut self, scope: &Scope<'_>) -> Flow {
+        if let Some(forms) = self.forms.as_mut() {
+            forms.enter(match scope {
+                Scope::Page { .. } => crate::forms::Kind::Page,
+                Scope::Form { .. } => crate::forms::Kind::Form,
+                Scope::Pattern { .. } => crate::forms::Kind::Pattern,
+                Scope::Glyph { .. } => crate::forms::Kind::Glyph,
+                Scope::SoftMask { .. } => crate::forms::Kind::SoftMask,
+                Scope::Annotation { .. } => crate::forms::Kind::Annotation,
+            });
+        }
+        if let Some(space) = group_space(scope, self.reader.doc) {
+            if !space.is_some_and(cmyk) {
+                self.foreign += 1;
+            }
+            if let Some(profile) = space.and_then(icc4) {
+                self.cie.push(Cie {
+                    profile,
+                    unequal: false,
+                });
+            }
+        }
         match scope {
             Scope::SoftMask { .. } => self.masks += 1,
             Scope::Annotation { .. } => self.annotations += 1,
@@ -340,6 +673,23 @@ impl ifpdf_content::Sink for Census<'_> {
     }
 
     fn leave(&mut self, scope: &Scope<'_>) {
+        if let Some(forms) = self.forms.as_mut() {
+            forms.leave();
+        }
+        if let Some(space) = group_space(scope, self.reader.doc) {
+            if !space.is_some_and(cmyk) {
+                self.foreign = self.foreign.saturating_sub(1);
+            }
+            if space.and_then(icc4).is_some()
+                && let Some(entry) = self.cie.pop()
+                && self.cie.len() < self.asked
+            {
+                self.asked = self.cie.len();
+                if entry.unequal {
+                    self.unequal = self.unequal.saturating_sub(1);
+                }
+            }
+        }
         match scope {
             Scope::SoftMask { .. } => self.masks = self.masks.saturating_sub(1),
             Scope::Annotation { .. } => self.annotations = self.annotations.saturating_sub(1),
@@ -370,6 +720,9 @@ impl ifpdf_content::Sink for Census<'_> {
                 self.track(space, Some(space), false);
             }
         }
+        // The process components the paint leaves unmarked, once for the three lists (brief
+        // S1-264, D3).
+        let opm = self.opm(paint);
         // The layer inks count a paint whatever its print state, by the screening's rule (brief
         // S1-259 P2, D5): not in a soft mask, not hidden glyph content, not in a region whose
         // paints are off.
@@ -378,7 +731,7 @@ impl ifpdf_content::Sink for Census<'_> {
             && let Some(layers) = paint.layers.filter(|layers| layers.drawn)
             && let Some(layered) = self.layered.as_mut()
         {
-            layered.paint(paint, layers.groups);
+            layered.paint(paint, layers.groups, opm);
         }
         if !paint.visible {
             return Flow::Continue;
@@ -389,7 +742,7 @@ impl ifpdf_content::Sink for Census<'_> {
             && self.hidden == 0
             && let Some(screen) = self.screen.as_mut()
         {
-            screen.paint(&mut self.reader, paint);
+            screen.paint(&mut self.reader, paint, opm);
         }
         let context = self.context();
         let hidden = self.hidden > 0;
@@ -400,10 +753,10 @@ impl ifpdf_content::Sink for Census<'_> {
                     return Flow::Continue;
                 }
                 if fill.is_some() {
-                    self.color(&state.fill, context);
+                    self.color(&state.fill, context, opm.fill);
                 }
                 if *stroke {
-                    self.color(&state.stroke, context);
+                    self.color(&state.stroke, context, opm.stroke);
                 }
             }
             PaintKind::Text { font, .. } => {
@@ -413,10 +766,10 @@ impl ifpdf_content::Sink for Census<'_> {
                 }
                 let render = state.text.render;
                 if matches!(render, 0 | 2 | 4 | 6) {
-                    self.color(&state.fill, context);
+                    self.color(&state.fill, context, opm.fill);
                 }
                 if matches!(render, 1 | 2 | 5 | 6) {
-                    self.color(&state.stroke, context);
+                    self.color(&state.stroke, context, opm.stroke);
                 }
             }
             PaintKind::Image(image) => {
@@ -424,7 +777,7 @@ impl ifpdf_content::Sink for Census<'_> {
                     return Flow::Continue;
                 }
                 if image.masks.stencil {
-                    self.color(&state.fill, context);
+                    self.color(&state.fill, context, opm.fill);
                 } else if let Some(space) = &image.space {
                     // The space of an inline image is parsed on every `BI`: its address is not kept
                     // (`Seen`), the names — anew.
@@ -432,9 +785,10 @@ impl ifpdf_content::Sink for Census<'_> {
                         self.family(space, context);
                         if context != Context::Smask {
                             inks(space, &mut self.facts.painted);
+                            self.facts.process |= crate::screen::process(space, 0);
                         }
                     } else {
-                        self.space(space, Some(space), context);
+                        self.space(space, Some(space), context, 0);
                     }
                 }
                 self.image(image, context);
@@ -443,7 +797,7 @@ impl ifpdf_content::Sink for Census<'_> {
                 if hidden {
                     return Flow::Continue;
                 }
-                self.space(space, None, context);
+                self.space(space, None, context, 0);
             }
         }
         Flow::Continue

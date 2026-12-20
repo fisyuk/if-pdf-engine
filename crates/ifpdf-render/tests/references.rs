@@ -145,8 +145,8 @@ fn smask_in_data_outside_jpx() {
 }
 
 /// A shading pattern whose ExtGState holds a null key, or is null itself, paints as without it, with
-/// the note that gs paints nothing. Catches the refusal of a key outside the white list of
-/// `shading/mod.rs` and the silent departure.
+/// the note that gs paints nothing. Catches a key refused (S1-263 P3-1: no key of a pattern's
+/// `/ExtGState` refuses) and the silent departure.
 #[test]
 fn a_null_key_in_the_state_of_a_shading_pattern() {
     let page_with = |state: &str| {
@@ -172,15 +172,13 @@ fn a_null_key_in_the_state_of_a_shading_pattern() {
             "{state}: {notes:?}"
         );
     }
-    assert_eq!(with("/ExtGState << /HT null >>"), (plain, Vec::new()));
-    // Object 5 refers to itself. A state that cannot be read gives no note and no refusal; a key
-    // that cannot be is no absent key, and is refused as before.
-    assert_eq!(with("/ExtGState 5 0 R").1, [""; 0]);
-    let error = try_paint(&page_with("/ExtGState << /LW 5 0 R >>")).expect_err("a loop");
-    assert!(
-        error
-            .to_string()
-            .contains("not supported yet: ExtGState of a pattern: shading_2 (LW)"),
-        "{error}"
+    assert_eq!(
+        with("/ExtGState << /HT null >>"),
+        (plain.clone(), Vec::new())
     );
+    // Object 5 refers to itself. A state that cannot be read gives no note and no refusal; a path
+    // key that cannot be read is not used by the shading (ISO 32000-2 11.6.7; S1-263 P3-1), so
+    // it paints as without it, no note.
+    assert_eq!(with("/ExtGState 5 0 R").1, [""; 0]);
+    assert_eq!(with("/ExtGState << /LW 5 0 R >>"), (plain, Vec::new()));
 }

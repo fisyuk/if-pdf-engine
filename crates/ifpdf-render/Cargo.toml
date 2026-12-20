@@ -11,6 +11,7 @@ keywords.workspace = true
 categories.workspace = true
 readme = false
 include = [
+    "/build.rs",
     "/src/**/*.rs",
     "/LICENSE",
     "/NOTICE",
@@ -29,7 +30,16 @@ ifpdf-model = { workspace = true }
 # The code space of 8-bit plate bytes on the `tiffsep1` screen input (brief S1-166 P2, D2).
 ifpdf-plates = { workspace = true }
 ifpdf-raster = { workspace = true }
+# The checksum of an image record outside the process (brief S1-266-P4, D4).
+crc32fast = "1.5"
 libm = "0.2"
+# The content key of a kept image record (brief S1-266-P2, D2).
+sha2 = "0.11"
+
+# The engine identity of image records (brief S1-266-P4, D3): the C compiler and the sources' digest.
+[build-dependencies]
+cc = "1"
+sha2 = "0.11"
 
 [dev-dependencies]
 gsref = { path = "../gsref" }

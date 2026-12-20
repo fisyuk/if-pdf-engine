@@ -33,35 +33,18 @@ impl Funcs {
         }
     }
 
-    /// The lattice kind that is not ready (brief S1-28, R2): for shading types 2–7, any cubic
-    /// tabular one (after the `/Size` < 4 rule) — their gs rule subdivides with the pole cache
-    /// (`research/26` §22.1 item 8), which does not exist. The kind — in order: a non-default
-    /// `/Encode`, a pattern, more than 8 outputs, the shading type `kind`. Ts9 (`Order 1`, more
-    /// than 8 outputs) is ready. Type 1 is ready with any table (brief S1-199, D1): it takes the
-    /// function's value at every pixel (ISO 32000-2 8.7.4.5.2) and never subdivides for colour.
-    pub(crate) fn not_ready(&self, kind: u8, pattern: bool) -> Option<&'static str> {
-        if kind == 1 {
-            return None;
-        }
-        let t = self
-            .list()
-            .iter()
-            .fold(Tables::default(), |acc, f| acc.join(f.tables()));
-        if !t.cubic {
-            return None;
-        }
-        Some(if t.cubic_encode {
-            "Order 3 with Encode"
-        } else if pattern {
-            "pattern with Order 3"
-        } else if t.wide {
-            "Ts9-3"
-        } else {
-            match kind {
-                2 | 3 => "Os3",
-                _ => "C3",
-            }
-        })
+    /// A cubic sampled table (after the `/Size` < 4 rule) in a shading of types 2–7, also inside a
+    /// stitched function or an array. Drawn by the engine's cubic function and its own subdivision
+    /// to the smoothness tolerance (ISO 32000-2 7.10.2, 8.7.4.5.1; brief S1-263 P3-2), never by
+    /// gs's pole cache. Type 1 takes the function's value at every pixel (8.7.4.5.2) and never
+    /// subdivides for colour (brief S1-199, D1), so it is not counted.
+    pub(crate) fn cubic(&self, kind: u8) -> bool {
+        kind != 1
+            && self
+                .list()
+                .iter()
+                .fold(Tables::default(), |acc, f| acc.join(f.tables()))
+                .cubic
     }
 
     /// There is a function: initially 'monotonic' is cleared (§18.3: at the start of M — 'no

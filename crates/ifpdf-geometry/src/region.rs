@@ -6,10 +6,11 @@ use std::sync::Arc;
 use ifpdf_content::FillRule;
 
 use crate::Error;
-use crate::boolean::{self, RANGE};
+use crate::boolean::RANGE;
 use crate::clip::{Node, Shape};
+use crate::cost::{self, Work};
 use crate::cut::{self, Area};
-use crate::flat::{Flat, Meter};
+use crate::flat::{Flat, Meter, Metered};
 use crate::store::{self, GlyphOutline, Placed, Seg};
 
 /// The tolerance of a call: a non-finite or non-positive `t` is `geometry.options`; one below the
@@ -69,14 +70,17 @@ pub(crate) struct Line {
     pub(crate) sub: Option<usize>,
 }
 
-/// The geometry of one call: its working box `Q′`, its flattening, its count of points and the
-/// clip regions it computed (D7: memoised for the call by node id).
+/// The geometry of one call: its working box `Q′`, its flattening, its count of points, the work
+/// of an edges query (every charge of the query goes through it, brief S1-260) and the clip
+/// regions it computed (D7: memoised for the call by node id).
 pub(crate) struct Query<'g> {
     clips: &'g [Node],
     outlines: &'g [GlyphOutline],
     pub(crate) q: [f64; 4],
     pub(crate) flat: Flat,
     pub(crate) meter: Meter,
+    /// Off but for an edges query.
+    pub(crate) work: Work,
     memo: HashMap<u32, Region>,
     /// The distance within which a point is on an area's boundary: a few steps of the boolean
     /// operation's grid over `Q′`.
@@ -98,6 +102,7 @@ impl<'g> Query<'g> {
             q,
             flat: Flat::new(t),
             meter,
+            work: Work::off(),
             memo: HashMap::new(),
             eps: side(q) / f64::from(1u32 << 27),
         }
@@ -162,15 +167,17 @@ impl<'g> Query<'g> {
             Shape::Text(glyphs) => {
                 let union = self.glyphs(glyphs, cut_to)?;
                 return Ok(Region::Area(Arc::new(match parent_area {
-                    Some(a) => boolean::intersect(&flat_rings(&union), FillRule::NonZero, &a),
+                    Some(a) => {
+                        cost::intersect(&mut self.work, &flat_rings(&union), FillRule::NonZero, &a)?
+                    }
                     None => union,
                 })));
             }
             Shape::Broken => return Ok(Region::Rect([0.0; 4])),
         };
         Ok(Region::Area(Arc::new(match parent_area {
-            Some(a) => boolean::intersect(&own, rule, &a),
-            None => boolean::normalize(&own, rule),
+            Some(a) => cost::intersect(&mut self.work, &own, rule, &a)?,
+            None => cost::normalize(&mut self.work, &own, rule)?,
         })))
     }
 
@@ -186,7 +193,7 @@ impl<'g> Query<'g> {
                 continue;
             }
             let contours = self.contours(&segs, b)?;
-            let area = boolean::normalize(&contours, FillRule::NonZero);
+            let area = cost::normalize(&mut self.work, &contours, FillRule::NonZero)?;
             if !area.is_empty() {
                 areas.push(area);
             }
@@ -194,14 +201,18 @@ impl<'g> Query<'g> {
         Ok(match areas.len() {
             0 => Area::new(),
             1 => areas.pop().unwrap_or_default(),
-            _ => boolean::union(&areas),
+            _ => cost::union(&mut self.work, &areas)?,
         })
     }
 
     /// The subpaths of a path flattened against the box `b` (D6) and each cut to it (D22), all
     /// closed implicitly.
     fn contours(&mut self, segs: &[Seg], b: [f64; 4]) -> Result<Vec<Vec<[f64; 2]>>, Error> {
-        let subs = self.flat.path(segs, Some(b), &mut self.meter)?;
+        let mut tally = Metered {
+            meter: &mut self.meter,
+            work: &mut self.work,
+        };
+        let subs = self.flat.path(segs, Some(b), &mut tally)?;
         Ok(subs
             .iter()
             .map(|sub| cut::contour(&sub.points, b))
@@ -221,12 +232,12 @@ impl<'g> Query<'g> {
             Region::Rect(r) if empty(r) => Ok(Area::new()),
             Region::Rect(r) => {
                 let contours = self.contours(segs, r)?;
-                Ok(boolean::normalize(&contours, rule))
+                cost::normalize(&mut self.work, &contours, rule)
             }
             Region::Area(a) if a.is_empty() => Ok(Area::new()),
             Region::Area(a) => {
                 let contours = self.contours(segs, self.q)?;
-                Ok(boolean::intersect(&contours, rule, &a))
+                cost::intersect(&mut self.work, &contours, rule, &a)
             }
         }
     }
@@ -246,7 +257,12 @@ impl<'g> Query<'g> {
             Region::Area(a) if a.is_empty() => return Ok(Vec::new()),
             Region::Area(a) => (self.q, Some(Arc::clone(a))),
         };
-        let subs = self.flat.path(segs, Some(b), &mut self.meter)?;
+        let mut tally = Metered {
+            meter: &mut self.meter,
+            work: &mut self.work,
+        };
+        let subs = self.flat.path(segs, Some(b), &mut tally)?;
+        let area_vertices = area.as_deref().map_or(0, cost::vertices);
         let mut out = Vec::new();
         for (index, sub) in subs.into_iter().enumerate() {
             let mut points = sub.points;
@@ -260,6 +276,11 @@ impl<'g> Query<'g> {
             }
             let (mut pieces, mut whole) = cut::polyline(&points, b);
             if let Some(area) = &area {
+                let segments: u64 = pieces
+                    .iter()
+                    .map(|p| p.len().saturating_sub(1) as u64)
+                    .sum();
+                self.work.charge(cost::edge_test(segments, area_vertices))?;
                 let mut inside = Vec::new();
                 for piece in &pieces {
                     let (found, kept) = cut::in_area(piece, area, self.eps);

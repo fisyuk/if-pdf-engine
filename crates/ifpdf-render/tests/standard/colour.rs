@@ -1191,6 +1191,118 @@ fn review_rows() -> Vec<Page> {
     out
 }
 
+/// S1-263 P1-1: a stroke in a Pattern space with no pattern (Table 73: the initial colour paints
+/// nothing), of a path, of a text show (`1 Tr`, a non-embedded Helvetica), and `B` whose fill is
+/// DeviceGray 0; and a stroke after an `SCN` skipped by Table 77 (a shading pattern whose shading
+/// space is a Pattern space).
+fn patinit() -> Vec<Page> {
+    const LINE: &str = "6 w 0 J 2 8 m 14 8 l S";
+    let mut out = vec![
+        page(
+            "col.patinit.stroke".into(),
+            "",
+            format!("/Pattern CS {LINE}").as_bytes(),
+            Objs::default(),
+            "",
+        ),
+        page(
+            "col.patinit.text_stroke".into(),
+            "/Font << /F << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>",
+            b"/Pattern CS BT 1 Tr /F 14 Tf 3 3 Td (H) Tj ET",
+            Objs::default(),
+            "",
+        ),
+        page(
+            "col.patinit.fill_stroke".into(),
+            "",
+            format!("/Pattern CS 0 g 4 w {SQUARE} B").as_bytes(),
+            Objs::default(),
+            "",
+        ),
+    ];
+    let mut o = Objs::default();
+    let sp = space(M::PatCol, &mut o);
+    out.push(page(
+        "col.patgone.stroke".into(),
+        &format!(
+            "/Pattern << /SP << /PatternType 2 /Shading {} >> >>",
+            axial(&sp)
+        ),
+        format!("/Pattern CS /SP SCN {LINE}").as_bytes(),
+        o,
+        "",
+    ));
+    out
+}
+
+/// S1-263 P1-2: a pattern refused at `scn`, then a fill: a shading pattern (as `shpat`) whose
+/// shading space is a Separation (`shpatalt`) or a one-name DeviceN (`shpatdalt`) over the
+/// member as its alternate (8.6.6.4, 8.6.6.5), and a broken pattern dictionary (`patdict`).
+fn pattern_refused() -> Vec<Page> {
+    const TINT: &str = "<< /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [1] /N 1 >>";
+    let scn = format!("/Pattern cs /SP scn {SQUARE} f");
+    let shading = |cs: &str| {
+        format!(
+            "<< /ShadingType 2 /ColorSpace {cs} /Coords [2 0 14 0] /Function {TINT} /Extend \
+             [true true] >>"
+        )
+    };
+    let mut out = Vec::new();
+    for (place, members, special) in [
+        (
+            "shpatalt",
+            &[M::Indexed, M::PatCol][..],
+            "/Separation /SpotA",
+        ),
+        ("shpatdalt", &[M::Indexed][..], "/DeviceN [/SpotA]"),
+    ] {
+        for &m in members {
+            let mut o = Objs::default();
+            let sp = space(m, &mut o);
+            let cs = format!("[{special} {} {}]", sp.cs, sp.const_fn());
+            out.push(page(
+                format!("col.{place}.{}", m.id()),
+                &format!(
+                    "/Pattern << /SP << /PatternType 2 /Shading {} >> >>",
+                    shading(&cs)
+                ),
+                scn.as_bytes(),
+                o,
+                "",
+            ));
+        }
+    }
+    let tiling = "/PatternType 1 /TilingType 1 /BBox [0 0 4 4] /XStep 4 /YStep 4 /Resources << >>";
+    let patterns = [
+        ("tile_nostream", format!("<< {tiling} /PaintType 1 >>")),
+        ("paint3", String::new()),
+        (
+            "ptype3",
+            format!("<< /PatternType 3 /Shading {} >>", shading("/DeviceGray")),
+        ),
+        ("noshading", "<< /PatternType 2 >>".into()),
+    ];
+    for (m, pattern) in patterns {
+        let mut o = Objs::default();
+        let pattern = if pattern.is_empty() {
+            o.add(stream(
+                &format!("/Type /Pattern {tiling} /PaintType 3"),
+                b"0 0 4 4 re f",
+            ))
+        } else {
+            pattern
+        };
+        out.push(page(
+            format!("col.patdict.{m}"),
+            &format!("/Pattern << /SP {pattern} >>"),
+            scn.as_bytes(),
+            o,
+            "",
+        ));
+    }
+    out
+}
+
 pub fn pages() -> Vec<Page> {
     let mut out = Vec::new();
     for p in PLACES {
@@ -1204,5 +1316,7 @@ pub fn pages() -> Vec<Page> {
     out.extend(broken());
     out.extend(twins());
     out.extend(review_rows());
+    out.extend(patinit());
+    out.extend(pattern_refused());
     out
 }

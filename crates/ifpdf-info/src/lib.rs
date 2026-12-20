@@ -35,6 +35,7 @@
 
 mod data;
 mod doc;
+mod forms;
 mod icc;
 mod layered;
 mod mixing;
@@ -56,12 +57,14 @@ use ifpdf_model::{Document, ErrorKind};
 
 pub use data::{
     AnnotationCount, BoxName, Boxes, ColorSpaceData, ComponentData, ComponentHalftone, Context,
-    Data, DeclaredBoxes, DefSource, DotGain, FileData, FontData, HalftoneData, HintFrom, ImageData,
-    InkData, InkDefData, InkKind, InkScreen, IntentData, LayerConfig, LayerData, LayerInk,
-    LayerInks, MetadataData, MixingData, OrderEntry, PageData, PageError, Pages, PieceInfoData,
-    Placed, ProcessingStepData, ProfileData, ProfileUseData, RefusalData, Role, SCHEMA, ScreenData,
-    ScreenPage, Solidity, SpaceData, SpotFunction, State, Transfer, TreesData, ValueKind,
+    Data, DeclaredBoxes, DefSource, DotGain, FileData, FontData, FormData, FormOc, FormPlacement,
+    HalftoneData, HintFrom, ImageData, InkData, InkDefData, InkKind, InkScreen, IntentData,
+    LayerConfig, LayerData, LayerInk, LayerInks, MetadataData, MixingData, OrderEntry, PageData,
+    PageError, Pages, PieceInfoData, Placed, ProcessingStepData, ProfileData, ProfileUseData,
+    RefusalData, Role, SCHEMA, ScreenData, ScreenPage, Solidity, SpaceData, SpotFunction, State,
+    Transfer, TreesData, ValueKind,
 };
+pub use forms::FORM_ITEMS;
 pub use icc::{Header as IccHeader, parse as icc_header};
 pub use layered::LAYER_ITEMS;
 pub use mixing::{MIXING_SPACES, ORDER_NAMES};
@@ -131,6 +134,12 @@ pub struct Request {
     /// content hides something is run a second time with every optional content shown, for the
     /// layer inks alone (brief S1-259 P2, D6).
     pub layer_inks: bool,
+    /// `Data::forms`.
+    pub forms: bool,
+    /// With `forms`: `Data::forms` also lists the forms optional content hides (§8.11.3.3). A
+    /// page where optional content hides something is run a second time with every optional
+    /// content shown, for the forms alone, as for `layer_inks`. Without `forms` it changes nothing.
+    pub forms_hidden: bool,
 }
 
 /// The call limits (R12).
@@ -141,7 +150,10 @@ pub struct Limits {
     /// The work ceilings of the call: the sum of the census [`Spent`] over pages. The decoded
     /// bytes of the reads of the ICC profiles of drawing (`Data::profiles`) count into `decoded`
     /// too, a failed read included; a profile past the ceiling is not read, with an `info.limit`
-    /// note.
+    /// note. So do, on every route, [`inks_with`] included, the reads of the first output
+    /// intent's profile and of the ICCBased CMYK profiles compared with it for the process inks
+    /// under overprint mode 1; a profile past the ceiling is not compared, its colours mark all
+    /// four process inks, and one `info.limit` note gives the count.
     pub ceiling: Work,
 }
 
@@ -427,9 +439,13 @@ fn gather(doc: &Document, request: &Request, cancel: &Cancel) -> Result<Report, 
         Screening::Boxes => ifpdf_content::CensusDetail::Placement,
     });
     interpreter.set_census_layers(request.layer_inks);
+    interpreter.set_census_forms(request.forms);
+    // The forms optional content hides (brief S1-261, D8): `forms_hidden` is read only with
+    // `forms`.
+    let forms_hidden = request.forms && request.forms_hidden;
     // The run with every optional content shown, of the pages where optional content hides
     // something (brief S1-259 P2, D6), set up as the first; its detail is the default one.
-    let everything = request.layer_inks.then(|| {
+    let everything = (request.layer_inks || forms_hidden).then(|| {
         let mut second = Interpreter::with_layers(
             doc,
             doc.layers_ignored(),
@@ -441,7 +457,8 @@ fn gather(doc: &Document, request: &Request, cancel: &Cancel) -> Result<Report, 
         second.set_gs_reading(true);
         second.set_cancel(cancel.clone());
         second.set_census_detail(ifpdf_content::CensusDetail::Base);
-        second.set_census_layers(true);
+        second.set_census_layers(request.layer_inks);
+        second.set_census_forms(forms_hidden);
         second
     });
     let groups = layers.groups().to_vec();
@@ -506,8 +523,15 @@ fn gather(doc: &Document, request: &Request, cancel: &Cancel) -> Result<Report, 
             intents: &intents,
             trees: request.trees,
             screening: request.screening,
-            layer_inks: everything.as_ref().map(|second| pages::LayerAsk {
-                second,
+            layer_inks: everything
+                .as_ref()
+                .filter(|_| request.layer_inks)
+                .map(|second| pages::LayerAsk {
+                    second,
+                    groups: &groups,
+                }),
+            forms: request.forms.then(|| pages::FormsAsk {
+                second: everything.as_ref().filter(|_| forms_hidden),
                 groups: &groups,
             }),
         },
@@ -543,6 +567,7 @@ fn gather(doc: &Document, request: &Request, cancel: &Cancel) -> Result<Report, 
             }),
             screening: lists.screening,
             layer_inks: lists.layer_inks,
+            forms: lists.forms,
         },
         notes: notes.finish(),
     })
@@ -553,9 +578,10 @@ fn gather(doc: &Document, request: &Request, cancel: &Cancel) -> Result<Report, 
 pub struct InkList {
     pub inks: Vec<InkData>,
     /// The gathering notes, as of [`info_with`] without the document-opening notes and without
-    /// the notes of the reads of the ICC profiles of drawing (no profile is read): the limit of
-    /// the call, of the Separation bases, of the equivalents and of the signatures (`info.limit`),
-    /// and others (diff review of S1-43 part 1, M4). A `/OCProperties` the core refuses gives the
+    /// the notes of the reads of the ICC profiles of drawing (no profile of drawing is read): the
+    /// limit of the call, of the Separation bases, of the equivalents, of the signatures and of
+    /// the profiles compared with the output intent's (`info.limit`), and others (diff review of
+    /// S1-43 part 1, M4). A `/OCProperties` the core refuses gives the
     /// note of [`info`] that carries its code; the warnings of a layer reading are not kept.
     pub notes: Vec<Note>,
 }
@@ -563,7 +589,10 @@ pub struct InkList {
 /// Only the inks (`Data::inks`) by the same gathering as [`info_with`], but also for an edited
 /// document in memory: without the 'document not edited' check and without the file information
 /// (brief S1-43, R2, re-review C1). The mixing hints of the inks come from the DeviceN spaces
-/// only: no output intent is read, and no `/DotGain` is sampled (brief S1-213, D2). The gathering notes come with the inks. A `/OCProperties` the
+/// only: no output intent's `/MixingHints` is read, and no `/DotGain` is sampled (brief S1-213,
+/// D2). The output intents are read for the process inks under overprint mode 1: the first
+/// intent's profile, and the ICCBased CMYK profiles compared with it, count into the `decoded`
+/// ceiling (brief S1-264, D1 (g)). The gathering notes come with the inks. A `/OCProperties` the
 /// core refuses is read as absent, as [`info`] reads it: all optional content visible, and a note
 /// in [`InkList::notes`] carries the refusal code.
 pub fn inks_with(
@@ -596,6 +625,7 @@ pub fn inks_with(
             trees: false,
             screening: Screening::Off,
             layer_inks: None,
+            forms: None,
         },
         &Cancel::new(),
         tree::Budget::default(),
