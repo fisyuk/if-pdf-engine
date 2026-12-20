@@ -1281,11 +1281,13 @@ fn transfer_feature() {
             transfer,
             "{dict}"
         );
-        let refusing = outcome
+        // Since brief S1-263 (P5-3) the repair is skipped with its note drawn, not refusing.
+        let noted = outcome
             .repairs
             .iter()
-            .any(|warning| !outcome.drawn.contains(&warning.text));
-        assert_eq!(refusing, repaired, "{dict}");
+            .any(|warning| outcome.drawn.contains(&warning.text));
+        assert!(noted || !repaired, "{dict}");
+        assert!(outcome.refused.is_empty(), "{dict}");
     }
     assert_eq!(Feature::Transfer.task(), "R5+");
 }
@@ -1395,7 +1397,7 @@ fn null_or_missing_annotation_rect_is_absent() {
 
 /// T7 (brief S1-102, D4): the content of `exp_forms` and a page calling a form with `/XXXDecode`
 /// (measure `s1102_kinds`), each run by an interpreter with the default options, keep today's
-/// outcome: the refusing `pdf.gs_repair` (a word in exponent form is an unknown operator) and the
+/// outcome: the `pdf.gs_repair` skip (a word in exponent form is an unknown operator) and the
 /// page error `pdf.unsupported`. Catches the gs reading on by default: every conversion and check
 /// would read K5 and K6 as gs silently.
 #[test]
@@ -1410,9 +1412,16 @@ fn gs_reading_is_off_by_default() {
     // `re` is left short of operands by the unknown exponent words: the drawn skip of S1-153 D4
     // is the only drawn note (a K5 or K6 shape read as gs would add none of its own here, but it
     // would feed `re` its operands and drop this note).
+    // Since brief S1-263 (P5-3) the unknown words are drawn notes too (none refuses).
     assert_eq!(
         outcome.drawn,
-        vec!["too few operands for re: operator skipped".to_string()]
+        vec![
+            "unknown operator .6e2: skipped".to_string(),
+            "unknown operator 1E+1: skipped".to_string(),
+            "unknown operator 3.e1: skipped".to_string(),
+            "unknown operator 3000e-2: skipped".to_string(),
+            "too few operands for re: operator skipped".to_string(),
+        ]
     );
     let form = Page::new(
         b"/X1 Do 1 0 0 0 k 60 60 30 30 re f",
@@ -1427,4 +1436,27 @@ fn gs_reading_is_off_by_default() {
     let error = run_with(&form, Options::default(), &mut sink).expect_err("the page fails");
     assert_eq!(error.kind, ifpdf_model::ErrorKind::Unsupported, "{error}");
     assert!(error.message.contains("/XXXDecode"), "{error}");
+}
+
+/// Brief S1-263 P5-3 (measure `p5`, `tfint` = `tfnone`): `Tf` of a `/Font` entry that is not a
+/// dictionary gives the outcome of a missing entry: no refused note, the same notes and paints.
+/// Catches the `Tf` arm back to the page refusal.
+#[test]
+fn tf_of_a_non_dictionary_is_a_missing_font() {
+    let show = b"BT /F1 12 Tf 10 10 Td (A) Tj ET".as_slice();
+    let integer = Page::new(show, b"<< /Font << /F1 9 0 R >> >>")
+        .obj(9, b"7")
+        .bytes();
+    let missing = Page::new(show, b"<< /Font << >> >>").bytes();
+    let (got, seen) = run(&integer);
+    let (want, twin) = run(&missing);
+    let texts = |outcome: &Outcome| {
+        let notes = outcome.warnings.iter().chain(&outcome.repairs);
+        notes
+            .map(|note| (note.code, note.text.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert!(got.refused.is_empty(), "{:?}", got.repairs);
+    assert_eq!(texts(&got), texts(&want));
+    assert_eq!(seen.paints, twin.paints);
 }

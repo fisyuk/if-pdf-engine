@@ -716,6 +716,17 @@ stroke that meet it: a record that left such text or a piece of a stroke out ser
 again and no other. Records of several resolutions live at once (a viewer's current
 level and its neighbours), the least recently used leaving first with the other entries.
 
+A record of the kind that serves one window only is of little use to a viewer that keeps its
+own tiles, and at a high zoom a window added one of 274 to 891 MiB in the measured case.
+`Limits::cut_page_bytes` (default `u64::MAX`, no bound) bounds it: a page record whose render cut
+an image or a shading draw to its window is kept only if its bytes are at most the limit, and
+`KeptStats::cut_pages_dropped` counts the ones not kept; `0` keeps none. The bound refuses
+nothing: the output, `Spent` and the warnings do not change, and the records of a render that cut
+nothing, the prepared pages and the decoded images are not bounded by it. A cut record kept under
+a limit below `u64::MAX` leaves the store before every other entry, so it no longer pushes the
+decoded images out. The limit is not part of a record's key: a record kept under one value serves
+a render under any other.
+
 Beside the records the store keeps one prepared page per page and resolution: the calls of the
 first window render's walk through the content, the clip areas it built and the answers of its
 draws by a shading and of its passes over images. A later window that no record serves replays it

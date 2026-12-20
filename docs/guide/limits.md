@@ -346,6 +346,7 @@ Page rendering: every raster device, preview and separation. Above 600 ppi, `ifp
 | `clip_cache` | 67108864 (2^26) | bytes of the clip-area cache |
 | `tiles` | 16777216 (2^24) | tiling-pattern cells drawn per page |
 | `tile_raster` | 8388608 (2^23) | bytes of one cached pattern-cell raster |
+| `cut_page_bytes` | 18446744073709551615 | bytes of a kept page record whose render cut an image or a shading draw to its window; a larger record is not kept, no refusal |
 
 ## `ifpdf_separate::Limits`
 

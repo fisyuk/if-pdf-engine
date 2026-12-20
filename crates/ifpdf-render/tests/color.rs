@@ -261,6 +261,22 @@ const KIND_ROWS: &[KindRow] = &[
         why: "unknown intent → R, tint 0.0625: K = 1 − g; gs — the K curve",
     },
     KindRow {
+        case: "Ф-t4-reversed",
+        device: "psdcmyk16",
+        ppi: 0,
+        kind: ColorKind::Gray,
+        also: &[],
+        why: "inverted tint /Range (Table 38): the cs skipped, the cells in the previous DeviceGray as gs (S1-263 P5); K = 1 − g (ISO 32000-2 §10.3.2 → §10.4.2.3); gs — the K curve (differs at 16 bits)",
+    },
+    KindRow {
+        case: "Ф-t3-reversed",
+        device: "psdcmyk16",
+        ppi: 0,
+        kind: ColorKind::Gray,
+        also: &[],
+        why: "inverted tint /Range (Table 38): the cs skipped, the cells in the previous DeviceGray as gs (S1-263 P5); K = 1 − g (ISO 32000-2 §10.3.2 → §10.4.2.3); gs — the K curve (differs at 16 bits)",
+    },
+    KindRow {
         case: "КП-CG-Perceptual",
         device: "tiffsep",
         ppi: 0,
@@ -723,17 +739,6 @@ fn own_result(job: &Job<'_>) -> Result<(String, String), String> {
     }
     let result = result.map(|(r, codes, _)| (r, codes));
     match (job.draft, job.case.expect, result) {
-        (false, Expect::NotReady(label), Err(Error::NotReady(missing))) => {
-            if missing.iter().any(|m| m.task == label) {
-                Ok(("not_ready".into(), "-".into()))
-            } else {
-                Err(format!("ждали NotReady «{label}», вышло {missing:?}"))
-            }
-        }
-        (false, Expect::NotReady(label), other) => Err(format!(
-            "ждали NotReady «{label}», вышло {:?}",
-            other.map(|_| "Ok")
-        )),
         (false, Expect::Own, Ok((r, codes))) => {
             if codes.contains(&"pdf.gs_limit") {
                 Ok((r.hash.clone(), format!("{}x{}", r.width, r.height)))

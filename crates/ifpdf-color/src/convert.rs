@@ -2859,11 +2859,19 @@ impl<'d> Converter<'d> {
         }
     }
 
-    /// A gs complaint (R11): in the normal mode a refusal with the kind in `repairs`.
+    /// A gs complaint (R11). Under the stop variant (`-dPDFSTOPONERROR`, gs stops on its errors)
+    /// a refusal with the kind in `repairs`; else (brief S1-263 P5-5) the object is left out by
+    /// the P4-6 path, its record `colour` (the painter's) taking the kind's note, which is drawn
+    /// (no test or measurement shows the draft's drawing equal to gs).
     fn refuse(&mut self, kind: &str) -> Painted {
+        if self.doc.gs_stop() {
+            self.notes
+                .push(Bucket::Repair, "pdf.gs_repair", kind.to_string());
+            return Painted::Refused;
+        }
         self.notes
-            .push(Bucket::Repair, "pdf.gs_repair", kind.to_string());
-        Painted::Refused
+            .push(Bucket::Drawn, "pdf.gs_repair", kind.to_string());
+        Painted::Cancelled
     }
 
     /// A gs complaint whose drawing is the 'draft' one, as gs draws it (brief S1-172, D3: a tint
@@ -2909,9 +2917,14 @@ impl<'d> Converter<'d> {
                 Ok(Painted::Ink)
             }
             Prepared::Unready(kind) => {
+                // A kind the engine does not draw yet (`R5+`; brief S1-263 P5-5): the object left
+                // out, its record `unmodelled` (the painter's) taking this note.
                 let kind = *kind;
-                self.notes
-                    .push(Bucket::Skipped, "render.not_ready", kind.to_string());
+                self.notes.push(
+                    Bucket::Warning,
+                    "render.unmodelled",
+                    format!("not drawn yet: {kind}"),
+                );
                 Ok(Painted::Unready)
             }
             Prepared::Broken(kind) => {
@@ -4876,6 +4889,30 @@ impl<'d> Converter<'d> {
         Ok(Profiled::Prepared(Prepared::Leaf(leaf)))
     }
 
+    /// The spaces an ICCBased group `/CS` takes, in order, when the engine cannot use its profile
+    /// (S1-263 P5, the coordinator's ruling on the group space stop; ISO 32000-2 8.6.5.5, Table
+    /// 66, `Alternate`: the alternate space when the profile cannot be used, else DeviceGray,
+    /// DeviceRGB or DeviceCMYK by `/N`, the values not converted): its `/Alternate` as
+    /// [`Converter::icc_alternate`] takes it, then the Device space by `/N`. Empty for another
+    /// space and for `/N` outside 1, 3, 4.
+    pub fn icc_group_fallbacks(&self, space: &ColorSpace) -> Vec<ColorSpace> {
+        let ColorSpace::IccBased { n, alternate, .. } = space else {
+            return Vec::new();
+        };
+        let device = match n {
+            1 => ColorSpace::DeviceGray,
+            3 => ColorSpace::DeviceRGB,
+            4 => ColorSpace::DeviceCMYK,
+            _ => return Vec::new(),
+        };
+        let mut spaces: Vec<ColorSpace> = usable_alternate(*n, alternate.as_deref())
+            .cloned()
+            .into_iter()
+            .collect();
+        spaces.push(device);
+        spaces
+    }
+
     /// `/Alternate` of a not processed ICCBased profile (S1-50 C7; ISO 32000-2 Table 65): any
     /// valid space but Pattern with `n` components, the chain ≤ 8 deep; else Device by `/N`.
     /// Values are clamped to the ICCBased `ranges`, then to the range of the alternate,
@@ -4889,11 +4926,7 @@ impl<'d> Converter<'d> {
         why: &'static str,
         counted: bool,
     ) -> Result<Prepared, Error> {
-        let space = alternate.filter(|space| {
-            !matches!(space, ColorSpace::Pattern { .. })
-                && space.components() == usize::from(n)
-                && self.icc_depth < 8
-        });
+        let space = usable_alternate(n, alternate).filter(|_| self.icc_depth < 8);
         let device = matches!(
             space,
             None | Some(ColorSpace::DeviceGray | ColorSpace::DeviceRGB | ColorSpace::DeviceCMYK)
@@ -5593,6 +5626,15 @@ const PROFILE_NOT_STREAM: &str = "the profile is not a stream";
 
 /// Why [`Converter::load_stream`] gives no profile: the ICC facade does not open the bytes.
 const PROFILE_REFUSED: &str = "the profile does not open";
+
+/// The `/Alternate` of an ICCBased space of `n` components the engine takes when it cannot use
+/// the profile (S1-50 C7; ISO 32000-2 8.6.5.5, Table 66): any space but Pattern with `n`
+/// components.
+fn usable_alternate(n: u8, alternate: Option<&ColorSpace>) -> Option<&ColorSpace> {
+    alternate.filter(|space| {
+        !matches!(space, ColorSpace::Pattern { .. }) && space.components() == usize::from(n)
+    })
+}
 
 /// An ICCBased profile, read (S1-50 C7): a leaf or a refusal, or not processed.
 enum Profiled {

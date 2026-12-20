@@ -560,12 +560,8 @@ fn z1_rows() -> Vec<Case> {
             (11, "<< /Type /OCG /Name (L2) >>".into()),
         ])
     };
-    v.push(case("З1-do_oc_int", form("5")).draft("Ilya").complaint());
-    v.push(
-        case("З1-do_oc_name", form("/Foo"))
-            .draft("Ilya")
-            .complaint(),
-    );
+    v.push(case("З1-do_oc_int", form("5")).draft_too().complaint());
+    v.push(case("З1-do_oc_name", form("/Foo")).draft_too().complaint());
     v.push(case("З1-do_oc_l2", form(L2)));
     v.push(case(
         "З1-do_oc_direct_ocmd",
@@ -576,45 +572,48 @@ fn z1_rows() -> Vec<Case> {
 }
 
 /// A leak of an unclosed hidden `BDC` from a pattern cell and a Type 3 glyph (§2.6; Z1 item 14):
-/// the cell from the cache and the `d1` glyph from the cache are not executed again.
+/// the cell from the cache and the `d1` glyph from the cache are not executed again. `close`
+/// ends the cell's or the glyph's stream (the twin: the sequence closed in its stream).
 fn leak_rows() -> Vec<Case> {
     let off = props(&format!("/OFF [{L2}]"));
-    let pattern = build(&[
-        (
-            1,
-            format!("<< /Type /Catalog /Pages 2 0 R /OCProperties {off} >>"),
-        ),
-        (2, "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".into()),
-        (
-            3,
-            format!(
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << \
-                 /Pattern << /P 5 0 R >> /Properties << /X {L2} >> >> /Contents 4 0 R >>"
+    let pattern = |close: &str| {
+        build(&[
+            (
+                1,
+                format!("<< /Type /Catalog /Pages 2 0 R /OCProperties {off} >>"),
             ),
-        ),
-        (
-            4,
-            stream(
-                "",
-                "/Pattern cs /P scn 0 0 40 40 re f 0 0 0 1 k 50 0 20 20 re f EMC \
+            (2, "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".into()),
+            (
+                3,
+                format!(
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << \
+                 /Pattern << /P 5 0 R >> /Properties << /X {L2} >> >> /Contents 4 0 R >>"
+                ),
+            ),
+            (
+                4,
+                stream(
+                    "",
+                    "/Pattern cs /P scn 0 0 40 40 re f 0 0 0 1 k 50 0 20 20 re f EMC \
                  0 0 0 1 k 50 40 20 20 re f /Pattern cs /P scn 80 0 40 40 re f \
                  0 0 0 1 k 130 0 20 20 re f EMC 0 0 0 1 k 130 40 20 20 re f",
-            ),
-        ),
-        (
-            5,
-            stream(
-                &format!(
-                    "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] \
-                     /XStep 10 /YStep 10 /Resources << /Properties << /X {L2} >> >>"
                 ),
-                "0 0 1 0 k 0 0 5 10 re f /OC /X BDC 0 1 0 0 k 5 0 5 10 re f",
             ),
-        ),
-        (10, "<< /Type /OCG /Name (L1) >>".into()),
-        (11, "<< /Type /OCG /Name (L2) >>".into()),
-    ]);
-    let type3 = |op: &str| {
+            (
+                5,
+                stream(
+                    &format!(
+                        "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] \
+                     /XStep 10 /YStep 10 /Resources << /Properties << /X {L2} >> >>"
+                    ),
+                    &format!("0 0 1 0 k 0 0 5 10 re f /OC /X BDC 0 1 0 0 k 5 0 5 10 re f{close}"),
+                ),
+            ),
+            (10, "<< /Type /OCG /Name (L1) >>".into()),
+            (11, "<< /Type /OCG /Name (L2) >>".into()),
+        ])
+    };
+    let type3 = |op: &str, close: &str| {
         build(&[
             (
                 1,
@@ -651,7 +650,7 @@ fn leak_rows() -> Vec<Case> {
                 stream(
                     "",
                     &format!(
-                        "{op} 0 0 1 0 k 0 0 500 1000 re f /OC /X BDC 0 1 0 0 k 500 0 500 1000 re f"
+                        "{op} 0 0 1 0 k 0 0 500 1000 re f /OC /X BDC 0 1 0 0 k 500 0 500 1000 re f{close}"
                     ),
                 ),
             ),
@@ -660,7 +659,7 @@ fn leak_rows() -> Vec<Case> {
         ])
     };
     // Diff review of part 1, item 2 (S21): `BDC` without `EMC` in a soft mask group. gs executes
-    // the mask at `gs`, and the first drawing after `gs` is visible in it — a gs repair.
+    // the mask at `gs`; the sequence ends with the group (§14.6.1).
     let mask = build(&[
         (
             1,
@@ -695,16 +694,18 @@ fn leak_rows() -> Vec<Case> {
         (10, "<< /Type /OCG /Name (L1) >>".into()),
         (11, "<< /Type /OCG /Name (L2) >>".into()),
     ]);
+    // A sequence a pattern cell, a soft mask group or a `d1` glyph opens ends with that stream
+    // (ISO 32000-2 §14.6.1; the coordinator's ruling on the S1-263 P5 step 4 stop, item 1). gs
+    // keeps the cell's and the glyph's sequence in effect after their first run (the square at
+    // 50 0 hidden, 400 px of Black): by the standard, the twin closes it in its stream.
+    let leak = "ISO 32000-2 §14.6.1";
+    let d1 = "1000 0 0 0 1000 1000 d1";
     vec![
-        // The pattern is drawn (S1-49, part 3); the leak from the cell — a repair (gs cache):
-        // 'Ilya'.
-        case("З1-pattern_leak", pattern).expect(Expect::NotReady("Ilya")),
-        case("С21-mask_leak", mask).expect(Expect::NotReady("Ilya")),
-        case("З1-type3_leak_d0", type3("1000 0 d0")).warns("pdf.content"),
-        // A `d1` glyph from the gs cache is not executed again: the result depends on the cache —
-        // 'Ilya'.
-        case("З1-type3_leak_d1", type3("1000 0 0 0 1000 1000 d1"))
-            .expect(Expect::NotReady("Ilya"))
+        case("З1-pattern_leak", pattern("")).standard_as(leak, pattern(" EMC")),
+        case("С21-mask_leak", mask).match_counted(leak),
+        case("З1-type3_leak_d0", type3("1000 0 d0", "")).warns("pdf.content"),
+        case("З1-type3_leak_d1", type3(d1, ""))
+            .standard_as(leak, type3(d1, " EMC"))
             .complaint(),
     ]
 }

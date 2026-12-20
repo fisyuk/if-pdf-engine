@@ -187,6 +187,8 @@ pub(crate) struct PathBuild {
 /// A path construction operator skipped: its reason and the note born at it.
 pub(crate) struct PathSkip {
     pub(crate) reason: &'static str,
+    /// [`Omit::family`].
+    pub(crate) family: Option<&'static str>,
     pub(crate) code: &'static str,
     pub(crate) text: String,
     pub(crate) at: usize,
@@ -2010,7 +2012,13 @@ impl<'i, 'd> Run<'i, 'd> {
         }
     }
 
-    /// A warning at the place `at` of the current frame.
+    /// A warning at the place `at` of the current frame. A `pdf.gs_repair` note refuses (the
+    /// census flag `gs_repair`, [`Outcome::refused`](crate::Outcome::refused)) only under the stop
+    /// variant of the document, wherever it refused before (a soft mask group, the rest of a
+    /// hexadecimal string, a kept annotation's appearance included: gs unmeasured there); without
+    /// it the note is drawn, as [`Run::drawn_repair`] (brief S1-263, P5-3 and the coordinator's
+    /// ruling on its step 3 stop: the operator is skipped, a painting operator's record born by
+    /// [`Run::omitting`]). The never-stops mark of the `pdfwrite` check is set in both.
     pub(crate) fn note(&mut self, code: &'static str, text: impl Into<String>, at: usize) {
         if self.quiet {
             return;
@@ -2018,8 +2026,12 @@ impl<'i, 'd> Run<'i, 'd> {
         self.flush_held();
         let text = text.into();
         if code == "pdf.gs_repair" {
-            self.memo.feature(Feature::GsRepair);
-            self.memo.notes.refused(&text);
+            if self.it.gs_stop {
+                self.memo.feature(Feature::GsRepair);
+                self.memo.notes.refused(&text);
+            } else {
+                self.memo.notes.drawn(&text);
+            }
             // D4 of S1-139: `nullpage` does not stop in a pattern cell.
             let pattern = self.it.patterns_never_stop
                 && self
@@ -2036,13 +2048,18 @@ impl<'i, 'd> Run<'i, 'd> {
     }
 
     /// Class G that gs `pdfwrite` never stops on under `-dPDFSTOPONERROR` (brief S1-130, D4, the
-    /// rows 2 to 8 of its table): [`Run::repair`], the page refuses as before, and the text goes
-    /// to [`Outcome::lenient`](crate::Outcome::lenient), which only the `pdfwrite` check reads.
+    /// rows 2 to 8 of its table): [`Run::repair`] (the page refuses only under the stop variant,
+    /// as [`Run::note`]), and the text goes to
+    /// [`Outcome::lenient`](crate::Outcome::lenient), which only the `pdfwrite` check reads.
     pub(crate) fn lenient_repair(&mut self, text: impl Into<String>, at: usize) {
         self.flush_held();
         let text = text.into();
-        self.memo.feature(Feature::GsRepair);
-        self.memo.notes.refused(&text);
+        if self.it.gs_stop {
+            self.memo.feature(Feature::GsRepair);
+            self.memo.notes.refused(&text);
+        } else {
+            self.memo.notes.drawn(&text);
+        }
         self.memo.notes.lenient(&text);
         self.push_note("pdf.gs_repair", text, at);
     }
@@ -2061,6 +2078,7 @@ impl<'i, 'd> Run<'i, 'd> {
                 if let Some(frame) = self.frames.last_mut() {
                     frame.path.skipped.get_or_insert(PathSkip {
                         reason: omit.reason,
+                        family: omit.family,
                         code,
                         text: text.clone(),
                         at,
@@ -2071,7 +2089,7 @@ impl<'i, 'd> Run<'i, 'd> {
                 self.mask_pending = Some(Omitted {
                     kind: omit.kind,
                     reason: omit.reason,
-                    clause: omit.clause.or_else(|| clause_in(&text)),
+                    clause: omit.clause_of(code, &text),
                     code,
                     text: text.clone(),
                     bounds: self.bounds(&omit),
@@ -2104,7 +2122,8 @@ impl<'i, 'd> Run<'i, 'd> {
         self.note("pdf.content", text, at);
     }
 
-    /// Class G: `pdf.gs_repair`, the operator is skipped.
+    /// Class G: `pdf.gs_repair`, the operator is skipped; the page refuses only under the stop
+    /// variant ([`Run::note`]).
     pub(crate) fn repair(&mut self, text: impl Into<String>, at: usize) {
         self.note("pdf.gs_repair", text, at);
     }
@@ -2287,7 +2306,7 @@ impl<'i, 'd> Run<'i, 'd> {
             }
             None => (self.page.id(), None),
         };
-        let clause = omit.clause.or_else(|| clause_in(text));
+        let clause = omit.clause_of(code, text);
         // Inside a cell or a glyph: the outer paint's record, once per inner place and reason;
         // a show's own glyph sites so too, whole as the site says.
         let inside = self.inner().is_some();
@@ -3984,6 +4003,8 @@ impl<'i, 'd> Run<'i, 'd> {
         frame.clear_operands();
         let compat = frame.compat;
         let open_marks = self.marks.len() > frame.marks_at.0;
+        let entry_marks = frame.marks_at.0;
+        let restore = open_marks && cached(level, frame.mode.d1);
         if let Some((text, at)) = held {
             self.repair(text, at);
         }
@@ -4021,6 +4042,9 @@ impl<'i, 'd> Run<'i, 'd> {
                 }
             }
         }
+        if restore {
+            self.close_marks(entry_marks)?;
+        }
         // D2 of S1-145 (measure `s1145_sites`: gs `gsstop_p5` equal to `gs_p7`): after a cut in
         // an annotation appearance the page frame leaves, in a full run and in the run of one
         // annotation alike; re-armed, the faulting appearance would run and cut again.
@@ -4039,6 +4063,23 @@ impl<'i, 'd> Run<'i, 'd> {
             }
         }
         self.leave()
+    }
+
+    /// The marks above `depth` closed as by `EMC`: the end of a stream whose open sequences end
+    /// with it (ISO 32000-2 §14.6.1; [`cached`]).
+    fn close_marks(&mut self, depth: usize) -> Result<(), Error> {
+        while self.marks.len() > depth {
+            let Some(mark) = self.marks.pop() else {
+                break;
+            };
+            if self.form_events {
+                self.sink.oc_unmark();
+            }
+            if mark.hides {
+                self.hidden = self.hidden.saturating_sub(1);
+            }
+        }
+        self.relayer()
     }
 
     /// The notes of [`Run::finish`] on what the stream left open: operands, a path, `BX`, marked
@@ -4065,13 +4106,16 @@ impl<'i, 'd> Run<'i, 'd> {
         if compat > 0 {
             self.content("BX without EX (class 2)", end);
         }
+        // Coordinator ruling on the S1-263 P5 step 4 stop (r11, item 1): ISO 32000-2 §14.6.1 holds
+        // each sequence in one content stream, so one that a pattern cell, a `d1` glyph or a soft
+        // mask group opens ends with that stream ([`Run::finish`] restores the depth).
         if open_marks && cached(level, frame_d1(&self.frames)) {
-            self.repair(
-                "BMC/BDC without EMC in a pattern cell, a d1 glyph or a soft mask group",
+            self.note(
+                crate::BY_STANDARD,
+                "BMC/BDC without EMC in a pattern cell, a d1 glyph or a soft mask group: the sequence ends with that stream (ISO 32000-2 §14.6.1: a sequence lies in one content stream)",
                 end,
             );
-        }
-        if open_marks {
+        } else if open_marks {
             if page {
                 self.content(
                     "BMC/BDC without EMC at the end of the page content: in effect to the end of the page, and on annotations (§14.6, class 2)",
@@ -4242,7 +4286,8 @@ impl<'i, 'd> Run<'i, 'd> {
 /// A frame whose content gs does not execute in place: a pattern cell and a `d1` glyph are taken
 /// from the cache on a repeat (`research/29` §2.6; measurement Z1 item 14, `pattern_leak`,
 /// `type3_leak_d1`), a soft mask group is executed at `gs` (diff review of part 1, item 2: in gs
-/// the first drawing after `gs` is visible). A marked content leak from it is a gs repair.
+/// the first drawing after `gs` is visible). A sequence it opens ends with its stream (ISO 32000-2
+/// §14.6.1); an `EMC` in it that closes the caller's level is a gs repair.
 pub(crate) fn cached(level: Level, d1: bool) -> bool {
     matches!(level, Level::Pattern | Level::Mask) || (level == Level::Glyph && d1)
 }
@@ -4312,6 +4357,9 @@ pub(crate) struct Omit {
     pub(crate) reason: &'static str,
     /// None: the clause the note's text names ([`clause_in`]).
     pub(crate) clause: Option<&'static str>,
+    /// The clause of the skipped operator's family ([`family_of`]): a `pdf.gs_repair` note that
+    /// names no clause gives its record this one (brief S1-263, P5-3).
+    pub(crate) family: Option<&'static str>,
     pub(crate) bounds: Bounds,
     pub(crate) object: Option<ObjId>,
     pub(crate) whole: bool,
@@ -4332,6 +4380,7 @@ impl Omit {
             kind,
             reason,
             clause: None,
+            family: None,
             bounds: Bounds::Kind,
             object: None,
             whole: true,
@@ -4347,6 +4396,21 @@ impl Omit {
             path: true,
             ..Omit::part(Painted::Fill, reason)
         }
+    }
+
+    /// With the family clause `family` ([`Omit::family`]).
+    pub(crate) fn family(self, family: Option<&'static str>) -> Omit {
+        Omit { family, ..self }
+    }
+
+    /// The clause the record of a note with `code` and `text` names: the set one, the one the
+    /// text names, then for a `pdf.gs_repair` note the operator's family ([`family_of`]).
+    pub(crate) fn clause_of(&self, code: &str, text: &str) -> Option<&'static str> {
+        let repair = code == "pdf.gs_repair";
+        self.clause
+            .or_else(|| clause_in(text))
+            .or_else(|| (repair && text.contains("not parsed")).then_some("ISO 32000-2 7.3"))
+            .or_else(|| repair.then_some(self.family).flatten())
     }
 
     /// The object `kind` left out in part for `reason`.
@@ -4392,10 +4456,12 @@ impl Omit {
             b"Do" => Painted::XObject,
             b"BI" => Painted::InlineImage,
             b"sh" => Painted::Shading,
-            b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re" => return Some(Omit::path(reason)),
+            b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re" => {
+                return Some(Omit::path(reason).family(Some(family_of(name, reason))));
+            }
             _ => return None,
         };
-        let omit = Omit::whole(kind, reason);
+        let omit = Omit::whole(kind, reason).family(Some(family_of(name, reason)));
         Some(match kind {
             Painted::Text | Painted::XObject => omit.bounds(Bounds::None),
             Painted::Shading => omit.bounds(Bounds::Shading(None)),
@@ -4545,12 +4611,38 @@ pub(crate) fn clause_in(text: &str) -> Option<&'static str> {
     })
 }
 
+/// The clause of ISO 32000-2 of the family of a skipped operator `name`, skipped for `reason`
+/// (brief S1-263, P5-3, the map of its step 3): its operands (7.8.2), a misplaced operator (8.2),
+/// a resource it does not find (7.8.3), an image dictionary at `Do` (8.9.5), else by the operator:
+/// `Do` 8.8, `BI` 8.9.7, `sh` 8.7.4.3, a text show 9.4.3, a path operator 8.5. An operand that
+/// does not parse names 7.3 ([`Omit::clause_of`]).
+pub(crate) fn family_of(name: &[u8], reason: &str) -> &'static str {
+    match (reason, name) {
+        ("operands", _) => "ISO 32000-2 7.8.2",
+        ("misplaced", _) => "ISO 32000-2 8.2",
+        ("resource_missing", _) => "ISO 32000-2 7.8.3",
+        ("image_dict", b"Do") => "ISO 32000-2 8.9.5",
+        (_, b"Do") => "ISO 32000-2 8.8",
+        (_, b"BI") => "ISO 32000-2 8.9.7",
+        (_, b"sh") => "ISO 32000-2 8.7.4.3",
+        (_, b"Tj" | b"TJ" | b"'" | b"\"") => "ISO 32000-2 9.4.3",
+        _ => "ISO 32000-2 8.5",
+    }
+}
+
 /// The clauses the notes of an object left out name: a record's `clause` is one
 /// of these.
 const CLAUSES: &[&str] = &[
+    "ISO 32000-2 7.3",
     "ISO 32000-2 7.3.8.2",
     "ISO 32000-2 7.4",
     "ISO 32000-2 7.8.2",
+    "ISO 32000-2 7.8.3",
+    "ISO 32000-2 8.2",
+    "ISO 32000-2 8.4.2",
+    "ISO 32000-2 8.4.3.4",
+    "ISO 32000-2 8.4.5",
+    "ISO 32000-2 8.5",
     "ISO 32000-2 8.6.3",
     "ISO 32000-2 8.6.5.4",
     "ISO 32000-2 8.6.6.4",
@@ -4560,19 +4652,31 @@ const CLAUSES: &[&str] = &[
     "ISO 32000-2 8.7.3.1",
     "ISO 32000-2 8.7.3.3",
     "ISO 32000-2 8.7.4.1",
+    "ISO 32000-2 8.7.4.3",
     "ISO 32000-2 8.7.4.4",
     "ISO 32000-2 8.7.4.5.2",
+    "ISO 32000-2 8.8",
+    "ISO 32000-2 8.9.5",
     "ISO 32000-2 8.9.6.2",
     "ISO 32000-2 8.9.6.4",
     "ISO 32000-2 8.9.7",
+    "ISO 32000-2 8.10.1",
     "ISO 32000-2 8.10.2",
+    "ISO 32000-2 9.3.1",
+    "ISO 32000-2 9.3.6",
+    "ISO 32000-2 9.4.1",
+    "ISO 32000-2 9.4.3",
     "ISO 32000-2 9.6.4",
+    "ISO 32000-2 9.7.5.2",
     "ISO 32000-2 11.6.4.3",
     "ISO 32000-2 11.6.5.1",
     "ISO 32000-2 11.6.5.2",
     "ISO 32000-2 11.6.6",
+    "ISO 32000-2 12.5.5",
     "ISO 32000-2 12.5.6.22",
+    "ISO 32000-2 14.6",
     "ISO 32000-2 Table 5",
+    "ISO 32000-2 Table 62",
     "ISO 32000-2 Table 63",
     "ISO 32000-2 Table 65",
     "ISO 32000-2 Table 71",

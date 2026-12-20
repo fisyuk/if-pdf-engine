@@ -6,9 +6,7 @@ mod util;
 
 use ifpdf_content::Force;
 use ifpdf_render::Keys;
-use util::{
-    Ink, Output, PageSpec, assemble, engine, error_code, error_text, names, pdf, run, sep, tiff_ink,
-};
+use util::{Ink, Output, PageSpec, assemble, engine, error_code, names, pdf, run, sep, tiff_ink};
 
 const MEDIA: &str = "0 0 240 100";
 const SPOT: &str = "/ColorSpace << /CS0 [/Separation /Spot /DeviceCMYK << /FunctionType 2 \
@@ -179,10 +177,11 @@ fn annotated(opacity: &str) -> Vec<u8> {
     ])
 }
 
-/// The census of the separation takes `opaque`: a page it refuses for the opacity of an
-/// annotation is written under the key, with the files of its twin without `/CA`.
+/// A PDF 2.0 annotation's `/CA` is unused since S1-263 P5-7 (ISO 32000-2 Table 166; formerly a
+/// census refusal `opaque` lifted): the files of the page equal those of its twin without `/CA`,
+/// with and without `opaque`.
 #[test]
-fn opaque_reaches_the_census_of_the_pages() {
+fn annotation_ca_unused_equals_its_twin() {
     let page = annotated("/CA 0.5");
     let twin = annotated("");
     let force = Force {
@@ -190,9 +189,8 @@ fn opaque_reaches_the_census_of_the_pages() {
         ..Force::default()
     };
     for bits in [sep::Bits::Eight, sep::Bits::Sixteen] {
-        let refused = run(&engine(), options(Force::default(), bits), &page);
-        assert_eq!(error_code(&refused).as_deref(), Some("render.not_ready"));
-        assert!(files_of(&page, force, bits) == files_of(&twin, Force::default(), bits));
+        assert!(files_of(&page, Force::default(), bits) == files_of(&twin, Force::default(), bits));
+        assert!(files_of(&page, force, bits) == files_of(&twin, force, bits));
     }
 }
 
@@ -228,12 +226,11 @@ fn fixed_print_watermark_passes_the_census() {
     assert!(!run.outputs.is_empty());
 }
 
-/// T6 of S1-96 (QUEUE line 1032): the separation refuses in its census, before `render`; the
-/// refusal names the refusing gs repair kind of the page (an invalid operand type for `re`; `cs`
-/// without operands is drawn since S1-102, K1) and not the drawn one (a form `Do` of itself).
-/// Catches the CLI raster path keeping a refusal without its kind.
+/// T6 of S1-96 (QUEUE line 1032), since S1-263 P5: the gs repair kind that refused the page in
+/// the separation's census (an invalid operand type for `re`) is drawn with its note, as the form
+/// `Do` of itself is. Catches the CLI raster path keeping the census refusal.
 #[test]
-fn census_refusal_names_the_repair_kind() {
+fn census_repair_kind_draws_with_its_note() {
     let content = "10 10 (x) 10 re 0 0 0 1 k /X1 Do";
     let form = "10 10 20 20 re f 1 0 0 1 40 0 cm /X1 Do";
     let page = assemble(&[
@@ -256,18 +253,19 @@ fn census_refusal_names_the_repair_kind() {
         )
         .into_bytes(),
     ]);
-    let refused = run(
+    let drawn = run(
         &engine(),
         options(Force::default(), sep::Bits::Eight),
         &page,
     );
-    assert_eq!(error_code(&refused).as_deref(), Some("render.not_ready"));
-    let text = error_text(&refused);
+    let messages = &drawn.outcome.messages;
+    assert_eq!(error_code(&drawn), None, "{messages:?}");
     assert!(
-        text.contains("invalid operand type for re: operator skipped"),
-        "{text}"
+        messages.iter().any(|m| m.code == "pdf.gs_repair"
+            && m.text
+                .contains("invalid operand type for re: operator skipped")),
+        "{messages:?}"
     );
-    assert!(!text.contains("form loop"), "{text}");
 }
 
 // ---- K7: the device link (brief S1-78-P3, item 7) ---------------------------------

@@ -238,6 +238,10 @@ pub const REASONS: &[(&str, &str)] = &[
         "draft",
         "The draft option leaves out a kind the engine does not draw exactly.",
     ),
+    (
+        "unmodelled",
+        "The standard allows the object; the engine does not draw its kind yet.",
+    ),
     ("limit", "A limit of the engine leaves the object out."),
     (
         "stream_data",

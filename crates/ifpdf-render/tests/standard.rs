@@ -21,6 +21,7 @@ mod standard {
     pub mod colour;
     pub mod form;
     pub mod image;
+    pub mod ops;
     pub mod pattern;
     pub mod t3;
 }
@@ -82,7 +83,9 @@ fn pages() -> Vec<Page> {
     out.extend(standard::t3::pages());
     out.extend(standard::t3::paints());
     out.extend(standard::t3::transparency());
+    out.extend(standard::t3::parts());
     out.extend(standard::blend::pages());
+    out.extend(standard::ops::pages());
     out
 }
 
@@ -93,7 +96,8 @@ enum Expect {
     Marks(Option<String>),
     /// No marks, and with a code its warning.
     None(Option<String>),
-    Object(String),
+    /// The object left out, the note of the code (`pdf.content` where none) naming the clause.
+    Object(String, Option<String>),
     Eq(String, Option<String>),
 }
 
@@ -110,8 +114,10 @@ fn expect_of(text: &str) -> Result<Expect, String> {
     if let Some(code) = text.strip_prefix("none:") {
         return Ok(Expect::None(Some(code.to_string())));
     }
-    if let Some(clause) = text.strip_prefix("object:") {
-        return Ok(Expect::Object(clause.to_string()));
+    if let Some(rest) = text.strip_prefix("object:") {
+        let mut parts = rest.splitn(2, ':');
+        let clause = parts.next().unwrap_or_default().to_string();
+        return Ok(Expect::Object(clause, parts.next().map(str::to_string)));
     }
     if let Some(rest) = text.strip_prefix("eq:") {
         let mut parts = rest.splitn(2, ':');
@@ -349,11 +355,12 @@ fn meets(
         Expect::Marks(code) => noted(code),
         Expect::None(code) if is_blank(out, blank) => noted(code),
         Expect::None(_) => Err("marks, none expected".into()),
-        Expect::Object(clause) => {
+        Expect::Object(clause, code) => {
+            let code = code.as_deref().unwrap_or("pdf.content");
             if !is_blank(out, blank) {
                 Err("the object is drawn".into())
-            } else if !warned("pdf.content", Some(clause)) {
-                Err(format!("no pdf.content warning naming {clause}"))
+            } else if !warned(code, Some(clause)) {
+                Err(format!("no {code} warning naming {clause}"))
             } else {
                 Ok(())
             }
@@ -376,7 +383,7 @@ fn meets(
     let set = &out.omitted;
     let none = set.list.is_empty() && set.more.is_empty();
     match expect {
-        Expect::Object(clause) => {
+        Expect::Object(clause, _) => {
             let named = format!("ISO 32000-2 {clause}");
             let whole =
                 |r: &ifpdf_render::Omitted| r.whole || r.kind == ifpdf_render::Painted::Text;

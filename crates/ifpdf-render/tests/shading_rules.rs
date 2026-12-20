@@ -108,8 +108,7 @@ fn draft_keeps_ready_tiling() {
     );
 }
 
-/// R8: a gs complaint about a dictionary is a refusal before the planes are issued, the kind is in
-/// the refusal. The former R11 branch (b), a cubic table, is drawn by the former 'draft' path
+/// R8: a gs complaint about a dictionary leaves the shading out with its record (S1-263 P5-5). The former R11 branch (b), a cubic table, is drawn by the former 'draft' path
 /// (brief S1-263 P3-2): the normal render equals the 'draft' one.
 #[test]
 fn refusals_and_cubic_branch() {
@@ -121,12 +120,19 @@ fn refusals_and_cubic_branch() {
         "<< /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >>",
         "",
     );
+    // S1-263 P5-5: the shading 'Ilya' kind leaves its `sh` out with a `shading` record (ISO
+    // 32000-2 8.7.4.3), the note drawn, the page drawn.
     match draw(&sh_page(MB, "", &broken, Vec::new(), ""), false) {
-        Err(Error::NotReady(missing)) => {
-            let m = missing.iter().find(|m| m.task == "Ilya").expect("'Ilya'");
-            assert!(m.kinds.iter().any(|k| k.contains("shading")), "{m:?}");
+        Ok(rendered) => {
+            let reasons: Vec<_> = rendered.omitted.list.iter().map(|o| o.reason).collect();
+            assert_eq!(reasons, ["shading"], "{:?}", rendered.omitted);
+            assert!(
+                (rendered.repairs.iter()).any(|w| w.text.contains("shading")),
+                "{:?}",
+                rendered.repairs
+            );
         }
-        other => panic!("expected NotReady 'Ilya', got {:?}", other.map(|_| ())),
+        Err(other) => panic!("expected the page drawn, got {other}"),
     }
     // A cubic table function: the former R11 branch (b), kind 'Os3'.
     let cubic = t2("/DeviceCMYK", "10 0 90 0", "false false", "6 0 R", "");

@@ -55,6 +55,11 @@ pub enum Expect {
     AsTwin,
     /// A refusal of the model or the interpreter with a code.
     Error,
+    /// Left out with its record where gs draws (S1-263 P5, the coordinator's rulings on the step 4
+    /// stops: a kind with no model, the masked object never drawn without its mask): its own hash
+    /// and at least one record; `with_gs` reports the difference from gs per plate, and the line
+    /// is stale when the own equals gs.
+    LeftOut,
     /// '16-bit quantization' (S1-49, coordinator decision at step 6, item 2): only for `psdcmyk16`
     /// ([`Case::on_psd`]). The file holds its own hash; with gs — |Δ| not above the tolerance per
     /// plate at every pixel (not by hash); byte-equal to gs — the line is stale.
@@ -130,6 +135,14 @@ impl Case {
     /// `NotReady` with a label and 'matched' in the 'draft'.
     pub fn draft(mut self, label: &'static str) -> Case {
         self.expect = Expect::NotReady(label);
+        self.draft = Draft::Match;
+        self
+    }
+
+    /// 'Matched' in both modes: a gs complaint kind ('Ilya') refused before S1-263 P5 and drawn
+    /// since; its 'draft' row is kept.
+    pub fn draft_too(mut self) -> Case {
+        self.expect = Expect::Match;
         self.draft = Draft::Match;
         self
     }
@@ -595,6 +608,8 @@ struct Hashed {
     names: Vec<Vec<u8>>,
     spent: ifpdf_render::Spent,
     composite: Option<(String, [u8; 32])>,
+    /// The records of the render ([`Expect::LeftOut`]).
+    left_out: usize,
 }
 
 /// The own render reduced: [`Hashed`], warning codes, texts of `pdf.by_standard`.
@@ -635,6 +650,7 @@ fn reduced(pdf: &[u8], options: &Options, psd: bool) -> Result<OwnSeen, Error> {
             names: raster.plates.iter().map(|p| p.name.clone()).collect(),
             spent: r.spent,
             composite,
+            left_out: r.omitted.list.len(),
         };
         (hashed, codes, standard)
     })
@@ -780,6 +796,9 @@ fn own_result(job: &Job<'_>) -> Result<(String, String), String> {
             } else {
                 Err(format!("allowed with {gs:?}"))
             }
+        }
+        (false, Expect::LeftOut, Ok((r, ..))) if r.left_out == 0 => {
+            Err("left out, but no record".into())
         }
         (_, _, Ok((r, ..))) => Ok((r.hash.clone(), format!("{}x{}", r.width, r.height))),
         (_, _, Err(e)) => Err(format!("рендер: {e}")),
@@ -1080,6 +1099,18 @@ pub fn with_gs(cases: &[Case], path: &str, title: &str, hint: &str) {
                 Some(Err(e)) => errors.push(e),
             }
         }
+        if let (false, Expect::LeftOut, Some((reference, hash)), Ok((own_hash, _))) =
+            (job.draft, job.expect(), &gs, &own)
+        {
+            if own_hash == hash {
+                errors.push("left out, but the own matched gs: the line is stale".into());
+            } else if let Ok((side, _)) = ours(&job.case.pdf, &options, psd) {
+                eprintln!(
+                    "{key}: left out, own ≠ gs: {}",
+                    per_plate(&side, reference, &thresholds)
+                );
+            }
+        }
         if let (false, Expect::Quant16(tolerance), Some((reference, hash)), Ok((own_hash, _))) =
             (job.draft, job.expect(), &gs, &own)
         {
@@ -1223,7 +1254,7 @@ pub fn with_gs(cases: &[Case], path: &str, title: &str, hint: &str) {
 
 /// The own raster against the reference by `gsref::compare`: the verdict, the plane counts and the
 /// differing samples (`diff`, `real`) of each plate.
-fn per_plate(
+pub fn per_plate(
     side: &gsref::Rendered,
     reference: &gsref::Rendered,
     thresholds: &gsref::Thresholds,

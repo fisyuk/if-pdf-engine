@@ -15,6 +15,9 @@ use ifpdf_render::{
     render_rows_measured,
 };
 
+/// The program of the tint function of `/S2`: a division by zero at every tint.
+const DIVIDE_BY_ZERO: &str = "{ pop 1 0 div 0 0 0 }";
+
 /// A one-page PDF: `media`, the colour spaces `/S0`, `/S1`, `/S2`, `/SA` (`All`), `/S3` (`Spare`,
 /// never painted) and `content`.
 fn pdf(media: &str, content: &str) -> Vec<u8> {
@@ -28,8 +31,10 @@ fn pdf(media: &str, content: &str) -> Vec<u8> {
         "/ColorSpace << /S0 {} /S1 {} /S2 {} /SA {} /S3 {} >>",
         sep("Spot0", "0 0 0 0", "0 0.6 1 0"),
         sep("Spot1", "0 0 0 0", "0.7 0 0.2 0"),
-        // One result for four alternate components: the plate has no CMYK equivalent.
-        sep("Bad", "0", "0.7"),
+        // A tint function that fails at every tint (object 5): the plate is painted, the composite
+        // has no CMYK equivalent of it. Since S1-263 P5 a function of fewer outputs than the
+        // alternate's components skips the `cs` (ISO 32000-2 8.6.6.4), so it gives no plate.
+        "[/Separation /Bad /DeviceCMYK 5 0 R]",
         sep("All", "0 0 0 0", "1 1 1 1"),
         sep("Spare", "0 0 0 0", "0.3 0 0.5 0"),
     );
@@ -43,6 +48,11 @@ fn pdf(media: &str, content: &str) -> Vec<u8> {
         format!(
             "<< /Length {} >>\nstream\n{content}\nendstream",
             content.len() + 1
+        ),
+        format!(
+            "<< /FunctionType 4 /Domain [0 1] /Range [0 1 0 1 0 1 0 1] /Length {} >>\nstream\n\
+             {DIVIDE_BY_ZERO}\nendstream",
+            DIVIDE_BY_ZERO.len()
         ),
     ];
     let mut out = b"%PDF-1.7\n".to_vec();

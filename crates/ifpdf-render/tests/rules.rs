@@ -28,15 +28,15 @@ fn draft(ppi: u32) -> Options {
 
 const RECT: &str = "0 0 0 1 k 10 10 30 20 re f 1 0 0 0 k 25 15 20 20 re f";
 
-/// The 'draft' of a 'rectangle + text' page = the normal render of a 'rectangle' page. What is
-/// skipped — in `skipped` and in the warning `render.draft`. Text is not ready for a `/Type0` font
-/// with an unknown CMap (like `S1-41-cmap-unknown`, brief S1-41, R5; a non-embedded ZapfDingbats
+/// A 'rectangle + text' page = the normal render of a 'rectangle' page, in the 'draft' too: the
+/// show of a `/Type0` font with an unknown CMap is left out with its record `font` (S1-263 P5-6;
+/// like `S1-41-cmap-unknown`, brief S1-41, R5; a non-embedded ZapfDingbats
 /// since S1-74 is drawn by Type 1 substitution, other non-embedded simple ones — since S1-41, brief
 /// R6); a non-embedded Helvetica since S1-18 is drawn by the map. Stroke is ready (brief S1-24,
 /// R12; before it — skipped, for `B`, `b` — fill only): the 'draft' of a page with a stroke and
 /// `B`, `b` = the normal render, with nothing skipped.
 #[test]
-fn draft_skips_unready() {
+fn refused_show_left_out_in_both_modes() {
     let plain = run(&Pdf::new("0 0 60 60", RECT), &Options::new(72)).unwrap();
     assert!(plain.skipped.is_empty());
     let mut text = Pdf::new(
@@ -48,13 +48,12 @@ fn draft_skips_unready() {
                       /Subtype /CIDFontType2 /BaseFont /PdfeTest /CIDSystemInfo << \
                       /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> >>] >> >>"
         .into();
-    let Err(Error::NotReady(_)) = run(&text, &Options::new(72)) else {
-        panic!("text: without the 'draft' — NotReady")
-    };
-    let rendered = run(&text, &draft(72)).unwrap();
-    assert_eq!(hash(&rendered), hash(&plain));
-    assert!(!rendered.skipped.is_empty());
-    assert!(rendered.warnings.iter().any(|w| w.code == "render.draft"));
+    for options in [Options::new(72), draft(72)] {
+        let rendered = run(&text, &options).unwrap();
+        assert_eq!(hash(&rendered), hash(&plain));
+        assert!(rendered.skipped.is_empty());
+        assert!(rendered.omitted.list.iter().any(|r| r.reason == "font"));
+    }
     let path = "0 0 0 1 k 10 10 m 50 15 l 30 50 l 20 30 l";
     let mut pages = vec![("обводка".to_string(), format!("{RECT} 2 w 0 0 m 60 60 l S"))];
     for b in ["B", "B*", "b", "b*"] {
@@ -172,32 +171,37 @@ fn guard_frame_leaves_in_range_paths() {
 }
 
 /// The `NotReady` refusal — with a list by task, before the planes are allocated: an empty raster
-/// is not built, the render work is zero. DeviceRGB is now ready (R5, S1-15); the not-ready kind —
-/// a printed annotation of a PDF 2.0 file with `/CA` below 1 (`annotation_opacity`, `R11+`), since a form whose group is not a transparency group is
-/// drawn as a form (S1-263 P3-5), a Cal colour in a soft mask is drawn (`cal_in_soft_mask`, S1-252
-/// P3g) and the transfer function `/TR` is ignored by the standard (S1-166 P1, D5); stroke is ready
-/// (S1-24; the expectation changed per R12 of its brief).
+/// is not built, the render work is zero. Since S1-263 P5 the default reading refuses no kind; the
+/// stop variant (`Document::open_gs_reading_stop`) still refuses a `pdf.gs_repair` kind gs stops
+/// on (the group `Ilya`, its kind with `GS_STOP`): here `j` outside 0, 1, 2 (P5-3, `op.j_frac`),
+/// which the default reading draws.
 #[test]
 fn not_ready_before_planes() {
-    let mut pdf = Pdf::new("0 0 6000 6000", "1 0 0 rg 0 0 10 10 re f 2 w 0 0 m 9 9 l S");
-    pdf.catalog = " /Version /2.0".into();
-    pdf.page.push_str(
-        " /Annots [<< /Type /Annot /Subtype /Square /F 4 /Rect [0 0 10 10] /CA 0.5 \
-         /AP << /N 5 0 R >> >>]",
+    let pdf = Pdf::new(
+        "0 0 6000 6000",
+        "1 0 0 rg 0 0 10 10 re f 2 w 1.5 j 0 0 m 9 9 l S",
     );
-    pdf.objects = vec![stream(
-        "/Type /XObject /Subtype /Form /BBox [0 0 10 10]",
-        b"0 g 0 0 1 1 re f",
-    )];
     let bytes = pdf.bytes();
     let doc = open(&bytes);
+    let page = doc.page(1).unwrap().unwrap();
+    render(&doc, &page, &Options::new(1)).expect("the default reading draws");
+    let doc = ifpdf_model::Document::open_gs_reading_stop(
+        ifpdf_model::Bytes::from(bytes),
+        &ifpdf_model::Limits::default(),
+        ifpdf_model::Repair::off(),
+    )
+    .expect("the file opens");
     let page = doc.page(1).unwrap().unwrap();
     let (result, spent, content) = ifpdf_render::render_measured(&doc, &page, &Options::new(600));
     let Err(Error::NotReady(missing)) = result else {
         panic!("NotReady")
     };
     let tasks: Vec<&str> = missing.iter().map(|m| m.task).collect();
-    assert_eq!(tasks, ["R11+"]);
+    assert!(
+        (missing.iter().flat_map(|m| &m.kinds)).any(|k| k.contains(ifpdf_model::GS_STOP)),
+        "{missing:?}"
+    );
+    assert_eq!(tasks, ["Ilya"]);
     assert_eq!(spent.memory, 0);
     assert_eq!(spent.pixels, 0);
     assert!(content.operators > 0);
@@ -911,4 +915,34 @@ fn tint_error() {
             assert_eq!(stopped.omitted, rendered.omitted, "{name}, stop");
         }
     }
+}
+
+/// Brief S1-263 P5-5 (P4's `eqv_errall`): on the `Rgb` target a fill in an NChannel DeviceN whose
+/// `/Colorants` Separation has a tint function that parses but fails at every tint (the
+/// `evaluate_mix` refusal): the page is drawn, the fill left out with one `colour` record (no test
+/// or measurement shows the draft's drawing equal to gs).
+#[test]
+fn nchannel_mix_fault_leaves_the_fill_out() {
+    let mut pdf = Pdf::new("0 0 20 20", "/N cs 1 scn 2 2 16 16 re f");
+    pdf.resources = "/ColorSpace << /N [/DeviceN [/SpotA] /DeviceCMYK 5 0 R << /Subtype \
+                     /NChannel /Colorants << /SpotA [/Separation /SpotA /DeviceCMYK 6 0 R] >> \
+                     >>] >>"
+        .into();
+    let good = b"<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 1 0 0] /N 1 >>";
+    let failing = b"<< /FunctionType 4 /Domain [0 1] /Range [0 1 0 1 0 1 0 1] /Length 15 >>\nstream\n{ 0 div 0 0 0 }\nendstream";
+    pdf.objects = vec![good.to_vec(), failing.to_vec()];
+    let mut options = Options::new(72);
+    options.profiles = ifpdf_render::Profiles::new(
+        std::sync::Arc::from(GREY),
+        std::sync::Arc::from(SRGB),
+        std::sync::Arc::from(ISOCOATED),
+        std::sync::Arc::from(SRGB),
+    );
+    options.process = ifpdf_render::Process::Rgb;
+    let rendered = run(&pdf, &options).expect("the page is drawn");
+    let records: Vec<_> = rendered.omitted.list.iter().collect();
+    assert_eq!(records.len(), 1, "{records:#?}");
+    assert_eq!(records[0].reason, "colour", "{records:#?}");
+    let blank = run(&Pdf::new("0 0 20 20", ""), &options).unwrap();
+    assert_eq!(hash(&rendered), hash(&blank));
 }

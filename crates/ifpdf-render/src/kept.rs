@@ -35,9 +35,10 @@ use crate::{ColorLimits, KeepBlack, Options, PageRecord, PreparedPage, Profiles}
 ///   one is another configuration and builds its links again.
 /// - **Bound.** The store holds at most `limit` bytes (the links' transform memory, the image rows
 ///   and their notes, and the images being captured), the least recently used entries evicted
-///   first; an entry larger than the limit less the captures in progress is not kept, `0` keeps
-///   nothing. The store's bytes are outside the render's `memory` limit. An image record is not
-///   reserved before its decode, and an image larger than the limit or
+///   first (under a set [`crate::Limits::cut_page_bytes`], the cut page records it kept leave
+///   before every other entry); an entry larger than the limit less the captures in progress is
+///   not kept, `0` keeps nothing. The store's bytes are outside the render's `memory` limit. An
+///   image record is not reserved before its decode, and an image larger than the limit or
 ///   [`crate::Limits::image_bytes`] is not captured. A capture counts as it grows: in chunks of
 ///   whole rows, each charged to the limit before it is allocated, evicting entries. A capture
 ///   whose next chunk does not fit beside the other captures in progress is dropped and the image
@@ -64,8 +65,10 @@ use crate::{ColorLimits, KeepBlack, Options, PageRecord, PreparedPage, Profiles}
 ///   Records of several resolutions live at once, evicted least recently used first with the other
 ///   entries. A window samples an image only over its own area, so a record whose render cut an
 ///   image serves only renders of the same window; another window of that level renders its own
-///   record. A record that cut no image serves every window that holds the visible parts of the
-///   page's images, and a page without images shares one record per level as before.
+///   record. Such a record, and one whose render cut a shading draw, is not kept when larger than
+///   [`crate::Limits::cut_page_bytes`] ([`KeptStats::cut_pages_dropped`]). A record that cut no
+///   image serves every window that holds the visible parts of the page's images, and a page
+///   without images shares one record per level as before.
 /// - **Not served.** A record serves only a render whose fresh path is the fill list in one pass
 ///   ([`Options::threads`] above 1 or [`Options::band_rows`] set, and a page taller than one band,
 ///   or a window that leaves out page rows (or columns of a composed page)) and whose own planes'
@@ -246,6 +249,9 @@ pub struct KeptStats {
     pub records_rejected: u64,
     /// The records offered to the hook: its `put` calls.
     pub records_put: u64,
+    /// Page records whose render cut an image or a shading draw to its window, not kept because
+    /// their bytes passed [`crate::Limits::cut_page_bytes`] (brief S1-268 P1, D5).
+    pub cut_pages_dropped: u64,
 }
 
 struct Inner {
@@ -274,6 +280,8 @@ struct Store {
     keys: BTreeMap<u64, Box<dyn Any + Send + Sync>>,
     /// The entries by their last use: the least recent first.
     order: BTreeMap<u64, EntryKey>,
+    /// The marked entries of `order` (brief S1-268 P1, D5), which leave first.
+    marked: BTreeMap<u64, EntryKey>,
     /// The rows the wanted-rows scans of the draws served from an index examined (S1-212 P1, a
     /// test hook: [`KeptDocument::scanned_rows`]).
     scanned: u64,
@@ -387,6 +395,9 @@ struct Entry {
     value: Value,
     bytes: u64,
     tick: u64,
+    /// A cut page record kept under a set [`crate::Limits::cut_page_bytes`]: in
+    /// [`Store::marked`] (brief S1-268 P1, D5).
+    marked: bool,
 }
 
 impl KeptDocument {
@@ -509,7 +520,7 @@ impl KeptDocument {
         let value = Arc::new(value);
         if let Some(mut store) = self.lock() {
             let shared: Arc<dyn Any + Send + Sync> = value.clone();
-            store.put_keyed(self.0.limit, key, Value::Other(shared), bytes);
+            store.put_keyed(self.0.limit, key, Value::Other(shared), bytes, false);
         }
         Ok(value)
     }
@@ -520,6 +531,7 @@ impl KeptDocument {
         let mut store = self.0.store.lock().unwrap_or_else(|e| e.into_inner());
         store.entries.clear();
         store.order.clear();
+        store.marked.clear();
         store.confs.clear();
         store.keys.clear();
         store.tables = Tables::default();
@@ -652,6 +664,7 @@ impl KeptDocument {
                 Value::Index(layout, Arc::new(index)),
                 bytes,
                 None,
+                false,
             );
         }
     }
@@ -710,9 +723,18 @@ impl KeptDocument {
     }
 
     /// Put a page record of `bytes` (brief S1-178 P2, D12): it replaces the record of an equal key.
-    pub(crate) fn put_page(&self, key: PageKey, record: Arc<PageRecord>, bytes: u64) {
+    /// A record of a cut key is put only within `bound` ([`crate::Limits::cut_page_bytes`], brief
+    /// S1-268 P1, D5): a larger one is counted and leaves a record of an equal key in place; one
+    /// kept under a bound below `u64::MAX` is marked to leave first.
+    pub(crate) fn put_page(&self, key: PageKey, record: Arc<PageRecord>, bytes: u64, bound: u64) {
+        let cut = key.cut.is_some();
         if let Some(mut store) = self.lock() {
-            store.put_keyed(self.0.limit, key, Value::Page(record), bytes);
+            if cut && bytes > bound {
+                store.stats.cut_pages_dropped += 1;
+                return;
+            }
+            let marked = cut && bound < u64::MAX;
+            store.put_keyed(self.0.limit, key, Value::Page(record), bytes, marked);
         }
     }
 
@@ -788,7 +810,13 @@ impl KeptDocument {
                 store.pending = store.pending.saturating_sub(charge.bytes);
                 charge.bytes = 0;
             }
-            store.put_keyed(self.0.limit, PreparedKey(key), Value::Prepared(page), bytes);
+            store.put_keyed(
+                self.0.limit,
+                PreparedKey(key),
+                Value::Prepared(page),
+                bytes,
+                false,
+            );
         }
     }
 
@@ -820,6 +848,7 @@ impl KeptDocument {
                         Value::Image(layout.clone(), Arc::clone(&record)),
                         bytes,
                         None,
+                        false,
                     );
                 }
                 Some(record)
@@ -889,6 +918,7 @@ impl KeptDocument {
                 Value::Image(layout, record),
                 bytes,
                 None,
+                false,
             );
         }
         // The emptied charge drops here, past the lock, and does not lock again; a charge not
@@ -949,10 +979,11 @@ impl Drop for Charge {
 
 /// The key of a page record (brief S1-178 P2, D10): the page (its number and every field a render
 /// reads), the pass mode (in memory or streaming), and the whole [`Options`] except `window`,
-/// `cancel`, `kept`, `limits.memory` and `threads`, compared by equality. The clone holds no store:
-/// a key holding `kept` would hold its own store in an `Arc` cycle, and no store or document would
-/// ever be freed. `cut` is the window's held area of a record whose phase A cut an image draw's
-/// sampling, `None` for a record that cut none (brief S1-207 P1, D4).
+/// `cancel`, `kept`, `limits.memory`, `limits.cut_page_bytes` and `threads`, compared by
+/// equality. The clone holds no store: a key holding `kept` would hold its own store in an `Arc`
+/// cycle, and no store or document would ever be freed. `cut` is the window's held area of a
+/// record whose phase A cut an image draw's sampling, `None` for a record that cut none (brief
+/// S1-207 P1, D4).
 ///
 /// The memory limit is left out (brief S1-215 P4, the coordinator's decision 7; the audit in
 /// `docs/tasks/S1-215/design.md`): within one pass, no read of it changes what a page record or a
@@ -995,6 +1026,7 @@ impl PageKey {
                 cancel: ifpdf_host::Cancel::default(),
                 limits: crate::Limits {
                     memory: 0,
+                    cut_page_bytes: 0,
                     ..options.limits
                 },
                 threads: 0,
@@ -1034,6 +1066,10 @@ impl Store {
         let tick = self.tick;
         let entry = self.entries.get_mut(key)?;
         self.order.remove(&entry.tick);
+        if entry.marked {
+            self.marked.remove(&entry.tick);
+            self.marked.insert(tick, key.clone());
+        }
         entry.tick = tick;
         self.order.insert(tick, key.clone());
         Some(&entry.value)
@@ -1055,6 +1091,7 @@ impl Store {
         key: K,
         value: Value,
         bytes: u64,
+        marked: bool,
     ) {
         let id = match self.keyed(&key) {
             Some(id) => id,
@@ -1070,7 +1107,7 @@ impl Store {
             return;
         }
         self.keys.insert(id, Box::new(key));
-        self.put(limit, key_of, value, bytes, None);
+        self.put(limit, key_of, value, bytes, None, marked);
     }
 
     /// Remove the entry of `key`: its bytes leave `held`, a link leaves its configuration, and a
@@ -1078,6 +1115,9 @@ impl Store {
     fn remove(&mut self, key: &EntryKey) -> Option<Entry> {
         let entry = self.entries.remove(key)?;
         self.order.remove(&entry.tick);
+        if entry.marked {
+            self.marked.remove(&entry.tick);
+        }
         self.stats.held = self.stats.held.saturating_sub(entry.bytes);
         if let EntryKey::Keyed(id) = key {
             self.keys.remove(id);
@@ -1096,7 +1136,8 @@ impl Store {
     /// Put an entry (brief S1-178, D6): it replaces an entry of the same key; an entry larger than
     /// `limit − pending` is not kept; then the least recently used entries leave until
     /// `held + pending ≤ limit` (brief S1-206, D2). `config` is the configuration of a link,
-    /// re-entered when it has left meanwhile.
+    /// re-entered when it has left meanwhile. A `marked` entry leaves before the others (brief
+    /// S1-268 P1, D5).
     fn put(
         &mut self,
         limit: u64,
@@ -1104,6 +1145,7 @@ impl Store {
         value: Value,
         bytes: u64,
         config: Option<&Arc<Config>>,
+        marked: bool,
     ) {
         // A second put of one key (two renders created it at once) replaces the first.
         let _replaced = self.remove(&key);
@@ -1122,16 +1164,29 @@ impl Store {
         self.tick += 1;
         let tick = self.tick;
         self.order.insert(tick, key.clone());
-        self.entries.insert(key, Entry { value, bytes, tick });
+        if marked {
+            self.marked.insert(tick, key.clone());
+        }
+        self.entries.insert(
+            key,
+            Entry {
+                value,
+                bytes,
+                tick,
+                marked,
+            },
+        );
         self.stats.held = self.stats.held.saturating_add(bytes);
         self.evict(limit);
     }
 
-    /// The least recently used entries leave while `held + pending > limit`; with no entry left,
-    /// the content keys' tables leave whole (brief S1-266-P2, D4).
+    /// The least recently used entries leave while `held + pending > limit`, the marked ones
+    /// first (brief S1-268 P1, D5); with no entry left, the content keys' tables leave whole
+    /// (brief S1-266-P2, D4).
     fn evict(&mut self, limit: u64) {
         while self.stats.held.saturating_add(self.pending) > limit {
-            let Some((_, oldest)) = self.order.pop_first() else {
+            let Some((_, oldest)) = self.marked.pop_first().or_else(|| self.order.pop_first())
+            else {
                 self.stats.held = self.stats.held.saturating_sub(self.table_bytes);
                 self.tables = Tables::default();
                 self.table_bytes = 0;
@@ -1172,6 +1227,7 @@ impl LinkStore for Links {
                 Value::Link(link),
                 bytes,
                 Some(&self.config),
+                false,
             );
         }
     }
@@ -1447,6 +1503,66 @@ mod charge_tests {
         assert_eq!((stats.held, pending(&kept), stats.evicted), (60, 40, 1));
         assert!(stats.held + pending(&kept) <= 100);
         assert_eq!([1, 2, 3].map(|key| has(&kept, key)), [true, false, true]);
+    }
+
+    /// T3 of brief S1-268 P1: [`crate::Limits::cut_page_bytes`] in the store. A cut record of N
+    /// bytes is kept and one of N + 1 is not (counted, the record of an equal key left in place);
+    /// a record of no cut is kept whatever N is; and a cut record kept under a set bound leaves
+    /// before an older entry, while at the default it leaves in the order of last use.
+    #[test]
+    fn cut_page_bytes_bound_and_order() {
+        let doc = gray_page(4);
+        let page = doc.page(1).expect("a page").expect("the page");
+        let probe = KeptDocument::new(doc.clone(), u64::MAX);
+        let mut options = Options::new(72);
+        // The record is put by a render on the fill list in one pass: two threads, bands of
+        // 32 rows on a page of 72.
+        options.threads = 2;
+        options.band_rows = 32;
+        options.kept = Some(probe.clone());
+        crate::render(&doc, &page, &options).expect("renders");
+        assert_eq!(probe.stats().pages, 1, "the page record is put");
+        let (key, record) = [true, false]
+            .into_iter()
+            .find_map(|streaming| {
+                let key = PageKey::of(&page, &options, streaming);
+                probe.page(&key, None, 2).map(|record| (key, record))
+            })
+            .expect("the page record");
+        let cut = key.cut(ifpdf_raster::PixelRect {
+            x0: 0,
+            y0: 0,
+            x1: 36,
+            y1: 36,
+        });
+        let counts = |kept: &KeptDocument| {
+            let stats = kept.stats();
+            (stats.pages, stats.cut_pages_dropped)
+        };
+        // The boundary: N kept, N + 1 dropped and counted, the kept one left in place.
+        let n = 10;
+        let kept = store(1000);
+        kept.put_page(cut.clone(), record.clone(), n, n);
+        assert_eq!(counts(&kept), (1, 0), "a cut record of N bytes");
+        kept.put_page(cut.clone(), record.clone(), n + 1, n);
+        assert_eq!(counts(&kept), (1, 1), "a cut record of N + 1 bytes");
+        // A record of no cut is kept under any bound.
+        for bound in [0, n] {
+            let kept = store(1000);
+            kept.put_page(key.clone(), record.clone(), n + 1, bound);
+            assert_eq!(counts(&kept), (1, 0), "a record of no cut under {bound}");
+        }
+        // The order: an entry, the cut record, then two puts over the limit.
+        let evicted = |bound: u64| {
+            let kept = store(100);
+            put(&kept, 1, 30);
+            kept.put_page(cut.clone(), record.clone(), 30, bound);
+            put(&kept, 2, 30);
+            put(&kept, 3, 30);
+            (kept.stats().pages, has(&kept, 1))
+        };
+        assert_eq!(evicted(1000), (0, true), "a marked cut record leaves first");
+        assert_eq!(evicted(u64::MAX), (1, false), "at the default, by last use");
     }
 
     /// (b) A growth past `limit − pending` is refused before any eviction.

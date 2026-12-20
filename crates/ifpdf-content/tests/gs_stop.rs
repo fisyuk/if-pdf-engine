@@ -810,8 +810,9 @@ fn space_parse_refusals_are_skipped_where_gs_skips() {
         (
             "image: no /Height",
             image_page(b"/ColorSpace /DeviceGray", b"\x00"),
+            // Without the switch drawn with the note (brief S1-263, P5-3).
             "image has no /Width or /Height",
-            "refused",
+            "drawn",
             "refused",
         ),
     ];
@@ -902,7 +903,8 @@ fn lab_broken_range_does_not_parse() {
 /// T1 of S1-184 (D1; measures `s1184` `sh_foo`, `sh_fooname`, `sh_ixfoo`, `sh_mask`, `s1184_mb`
 /// `sh_maskb`): a shading of an unknown family at the top of its space or as the base of an
 /// `/Indexed` is drawn (nothing painted) and stops under the switch; inside a soft mask group the
-/// mask is dropped. An unknown family as a Separation alternate keeps its refusal; a name the
+/// mask is dropped. An unknown family as a Separation alternate keeps its refusal under the switch (drawn with
+/// the note without it, brief S1-263 P5-3); a name the
 /// `/ColorSpace` resources hold reads as that resource (S1-194 D1), with no refusal. Each row: the
 /// space, its `/ColorSpace` resources, the class without and with the switch on the page, then in
 /// a soft mask group. Catches the arm missing (the refusal stays) and a match too wide (the
@@ -928,8 +930,8 @@ fn unknown_family_shading_stops_where_gs_stops() {
         (
             "[/Separation /S [/Foo] << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >>]",
             "",
-            ("refused", "refused"),
-            ("refused", "refused"),
+            ("drawn", "refused"),
+            ("drawn", "refused"),
         ),
         (
             "/CS0",
@@ -1146,7 +1148,8 @@ fn space_readings_hold_where_gs_reads() {
     let one_fn = b"<< /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >>".as_slice();
     let dn_all = [b"[/DeviceN [/All] /DeviceCMYK ".as_slice(), F1, b"]"].concat();
     let mut wrong = Vec::new();
-    // 6. `o_devarg`: read at `cs`; not for a name member; `sh` keeps the refusal.
+    // 6. `o_devarg`: read at `cs`; not for a name member; `sh` keeps the refusal under the switch
+    // (without it drawn with the note, brief S1-263 P5-3).
     let pdf = spaced(CS_FILL, b"[/DeviceRGB 1]", b"", &[]);
     if !read_both_ways(&pdf, "pdf.gs_reading", D4) {
         wrong.push("cs [/DeviceRGB 1]: not read".to_string());
@@ -1158,10 +1161,10 @@ fn space_readings_hold_where_gs_reads() {
     }
     let pdf = shaded(b"[/DeviceRGB 1]", rgb_fn, &[]);
     let got = (class(&pdf, false, FAMILY), class(&pdf, true, FAMILY));
-    if got != ("refused", "refused") {
+    if got != ("drawn", "refused") {
         wrong.push(format!("sh [/DeviceRGB 1]: {got:?}"));
     }
-    // 7. `dn_all1`: drawn at `cs`, refused at `sh`.
+    // 7. `dn_all1`: drawn at `cs`, refused at `sh` under the switch.
     let pdf = spaced(CS_FILL, &dn_all, b"", &[]);
     let got = (class(&pdf, false, ALL), class(&pdf, true, ALL));
     if got != ("drawn", "drawn") {
@@ -1169,7 +1172,7 @@ fn space_readings_hold_where_gs_reads() {
     }
     let pdf = shaded(&dn_all, one_fn, &[]);
     let got = (class(&pdf, false, ALL), class(&pdf, true, ALL));
-    if got != ("refused", "refused") {
+    if got != ("drawn", "refused") {
         wrong.push(format!("sh DeviceN [/All]: {got:?}"));
     }
     // 8. `n_iccaltbad`: the `/Alternate` is not used.
@@ -1186,7 +1189,7 @@ fn space_readings_hold_where_gs_reads() {
     // switch.
     let pdf = shaded(b"[/ICCBased 7 0 R]", F1, &[(7, stream(b"/N 4", SRGB))]);
     let got = (class(&pdf, false, N_TEXT), class(&pdf, true, N_TEXT));
-    if got != ("refused", "refused") {
+    if got != ("drawn", "refused") {
         wrong.push(format!("sh ICCBased sRGB /N 4: {got:?}"));
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
@@ -1314,8 +1317,8 @@ fn below_size(mut pdf: Vec<u8>) -> Vec<u8> {
 /// (S1-252 P3e); an `/Indexed` or DeviceN alternate is skipped; an integral real hival is read with a note at `cs` and
 /// silently at `sh`; the D4 and D5 shapes of S1-138 read at depth 1 and refuse deeper; a member
 /// above `/Size` is skipped by the standard, never a stop. The shapes the brief leaves unmeasured
-/// keep the refusal: a chain of special alternates, an outer `All` or `None` over a Separation
-/// alternate (diff review P1). Catches a parse that still refuses or sets the outer space, the
+/// keep the refusal under the switch (drawn with the note without it, brief S1-263 P5-3): a chain
+/// of special alternates, an outer `All` or `None` over a Separation alternate (diff review P1). Catches a parse that still refuses or sets the outer space, the
 /// split left kept, an image or inline image drawn through the inner space, a reading that
 /// `strict` turns into a refusal, readings at depth 0 only or below depth 1, an unmeasured shape
 /// read, the member miss taken for a gs stop at `cs` or in an image.
@@ -1459,7 +1462,7 @@ fn alternates_and_nested_readings() {
             class(&pdf, false, NOT_DEVICE),
             class(&pdf, true, NOT_DEVICE),
         );
-        if got != ("refused", "refused") {
+        if got != ("drawn", "refused") {
             wrong.push(format!("cs {name}: {got:?}"));
         }
     }
@@ -2157,7 +2160,7 @@ fn nested_sites(space: &str, n: usize, held: &str) -> Vec<(&'static str, Vec<u8>
 /// `/ColorSpace` of a shading at `sh`, of a shading pattern's shading, of a shading in a form that
 /// finds it only in the page resources, or of an image XObject, reads as that resource: the spaces
 /// and the class of the refusal text equal those of the page with the space written there, with
-/// and without the switch. Without the interpreter's gs reading the `sh` row keeps its refusal.
+/// and without the switch. Without the interpreter's gs reading the `sh` row keeps its note (drawn, brief S1-263 P5-3).
 /// Catches no lookup, a stop, the lookup confined to the form's own resources, and the reading
 /// outside the gs reading.
 #[test]
@@ -2183,7 +2186,7 @@ fn held_name_at_a_nested_site_is_the_resource() {
         }
     }
     let (outcome, _) = spaces(&named[0].1, false, false);
-    if class_on(&outcome, TEXT) != "refused" {
+    if class_on(&outcome, TEXT) != "drawn" {
         wrong.push(format!("sh off: {:?}", outcome.repairs));
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
@@ -5419,4 +5422,68 @@ fn pattern_refused_at_scn_keeps_the_colour_before() {
         .flat_map(|clause| [false, true].map(|stop| (clause, stop, vec!["pdf.content"], false, 1)))
         .collect();
     assert_eq!(got, want, "each shape without, then with the switch");
+}
+
+/// Brief S1-263 P5-3 (measure `p5`, `jfrac`, `dash`, `gsint`, `d0out`, `tr9`): `j` fractional, a
+/// dash array with a negative element, `gs` of an ExtGState that is not a dictionary and `d0`
+/// outside a glyph procedure are skipped with a drawn note, and stop under the switch (`GS_STOP`);
+/// `Tr` 9 inside a text object is drawn under the switch too, the content cut there (`GS_CUT`:
+/// the show after it not painted). Catches the stop variant lost (an arm left on `repair`: no stop
+/// mark) and the cut missing.
+#[test]
+fn p5_kinds_stop_where_gs_stops() {
+    let stroke = |extra: &[u8]| {
+        let content = [
+            b"0 0 1 RG 8 w 2 j ".as_slice(),
+            extra,
+            b" 8 8 m 32 32 l 32 8 l S",
+        ];
+        Page::new(&content.concat(), b"<<>>").bytes()
+    };
+    let rows = [
+        ("jfrac", stroke(b"1.5 j"), "j outside 0"),
+        ("dash", stroke(b"[3 -1] 0 d"), "dash has a negative element"),
+        (
+            "gsint",
+            Page::new(
+                b"/G gs 0 0 1 rg 8 8 20 20 re f",
+                b"<< /ExtGState << /G 9 0 R >> >>",
+            )
+            .obj(9, b"7")
+            .bytes(),
+            "gs: ",
+        ),
+        (
+            "d0out",
+            Page::new(b"10 0 d0 0 0 1 rg 8 8 20 20 re f", b"<<>>").bytes(),
+            "d0 outside a glyph procedure",
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, pdf, text) in &rows {
+        let got = (class(pdf, false, text), class(pdf, true, text));
+        if got != ("drawn", "stop") {
+            wrong.push(format!("{name}: {got:?}"));
+        }
+    }
+    let tr9 = Page::new(
+        b"BT /H 30 Tf 2 Tr 0 0 1 RG 1 0 0 rg 2 w 9 Tr 8 8 Td (I) Tj ET",
+        b"<< /Font << /H 9 0 R >> >>",
+    )
+    .obj(9, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+    .bytes();
+    const TR: &str = "Tr outside 0…7: skipped (ISO 32000-2 9.3.6)";
+    let (free, shows) = fills(&tr9, false, true);
+    let (cut, none) = fills(&tr9, true, true);
+    let cut_note = cut
+        .repairs
+        .iter()
+        .any(|note| note.text == format!("{TR}{GS_CUT}"));
+    if class_on(&free, TR) != "drawn" || shows.is_empty() || !cut_note || !none.is_empty() {
+        wrong.push(format!(
+            "tr9: {:?} {shows:?} / {:?} {:?} {none:?}",
+            free.repairs, cut.repairs, cut.cut
+        ));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

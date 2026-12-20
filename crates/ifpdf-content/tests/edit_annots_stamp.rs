@@ -488,8 +488,9 @@ fn build_dr(mut d: Doc) -> Vec<u8> {
 }
 
 /// The '`GsRepair` place' (T6): a repair of the page content is no reason to refuse the `Empty`
-/// appearance; a repair of its own appearance with the widget place and the page summary entry is a
-/// refusal.
+/// appearance; a repair of its own appearance with the widget place: since S1-263 P5-7 the render
+/// leaves such a widget out (its own appearance a gs repair, outside the stop variant), so its
+/// empty appearance is written with the note; the page summary entry is a refusal.
 #[test]
 fn gs_repair_by_place() {
     let print = gs(Purpose::Print);
@@ -523,12 +524,17 @@ fn gs_repair_by_place() {
             .any(|(place, _)| *place == Some(widget)),
         "control: a repair with the place of the widget"
     );
-    refused(
-        "font of /DA not found",
-        &bytes,
-        &print,
-        "annots.own_view",
-        &[widget],
+    let (_, result) = run(&bytes, &print);
+    let report = result.expect("font of /DA not found: left out as the render does");
+    assert_eq!(
+        report.stamped_empty.values().sum::<usize>(),
+        1,
+        "{report:?}"
+    );
+    assert!(
+        (report.warnings.iter())
+            .any(|w| w.code == "pdf.gs_repair" && w.object.map(|o| o.num) == Some(widget)),
+        "{report:?}"
     );
     // 18 widgets with a font not found: a summary entry; the `Empty` widget is in the list.
     let mut d = repair_page();

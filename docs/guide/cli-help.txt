@@ -1,4 +1,4 @@
-ifPDF Engine 0.4.0
+ifPDF Engine 0.5.0
 
 Usage:
   ifpdf [switches] [file.pdf ...]  gs-style command line

@@ -122,8 +122,14 @@ impl Page {
         self.warn(code, text);
     }
 
-    /// A gs complaint that leaves the shading out, with its record.
+    /// A gs complaint that leaves the shading out, with its record (S1-263 P5-5: the note names
+    /// the clause of the shading dictionaries, ISO 32000-2 8.7.4.3, where it names none); the page
+    /// is refused only under the stop variant (`render_page`).
     fn refuse_repair(&mut self, kind: String) {
+        let kind = match ifpdf_content::clause_of(&kind) {
+            Some(_) => kind,
+            None => format!("{kind} (ISO 32000-2 8.7.4.3)"),
+        };
         self.omit("pdf.gs_repair", &kind);
         self.repair(kind);
     }
@@ -198,7 +204,8 @@ impl Page {
         }
     }
 
-    fn warn(&mut self, code: &'static str, text: String) {
+    /// A note of the page, once per code and text.
+    pub(crate) fn warn(&mut self, code: &'static str, text: String) {
         if !self.warnings.iter().any(|(c, t)| *c == code && *t == text) {
             self.warnings.push((code, text));
         }
@@ -899,6 +906,16 @@ fn draw(
             return Ok(());
         }
     };
+    // A type 5 lattice with an incomplete last row (R8): its full rows would be drawn where gs
+    // draws more (S1-263 P5, `shading.rs` `with_gs`), so it is left out with its record before any
+    // paint.
+    if let Geometry::Mesh(m) = &parsed.geometry
+        && incomplete_lattice(m)
+    {
+        dev.shading
+            .refuse_repair(format!("shading: {INCOMPLETE_ROW}"));
+        return Ok(());
+    }
     // An invalid `Background` — the shading is not drawn, as gs (silently; R7: an invalid file —
     // `pdf.content`).
     let Ok(background) = parsed.background.clone() else {
@@ -1397,9 +1414,14 @@ fn draw(
         }
     }
     // The mesh stream is violated (R8): a gs complaint; what was drawn before the violation — as
-    // gs.
+    // gs. A first item that is not a start (a first flag ≠ 0) draws nothing: the shading is left
+    // out with its record (S1-263 P5; gs draws it, `shading.rs` `with_gs`).
     if let Some(kind) = broken {
-        dev.shading.repair(format!("shading: {kind}"));
+        if FIRST_NOT_START.contains(&kind) {
+            dev.shading.refuse_repair(format!("shading: {kind}"));
+        } else {
+            dev.shading.repair(format!("shading: {kind}"));
+        }
     }
     if let Some(fault) = fault {
         dev.shading
@@ -2158,6 +2180,27 @@ fn functions(
         }
         _ => Ok(one(conv, &found, n)?.map(Funcs::One)),
     }
+}
+
+/// The mesh violations at the first item, before anything is drawn (the kinds of `mesh.rs`).
+const FIRST_NOT_START: [&str; 2] = [
+    "type 4: the first flag is not 0",
+    "the first patch has a flag other than 0",
+];
+
+/// The type 5 violation of [`incomplete_lattice`] (the kind of `mesh.rs`).
+const INCOMPLETE_ROW: &str = "type 5: an incomplete lattice row";
+
+/// A type 5 lattice whose data hold at least one vertex past its full rows: the reading of
+/// `mesh::Lattice` (vertices aligned to a byte, full rows first), known before any paint.
+fn incomplete_lattice(m: &mesh::Mesh) -> bool {
+    if m.kind != 5 || m.row_vertices < 2 {
+        return false;
+    }
+    let vertex_bits = (m.layout.point_bits() + m.layout.color_bits()).div_ceil(8) * 8;
+    let row_bits = vertex_bits.saturating_mul(m.row_vertices as u64);
+    let total = m.data.len() as u64 * 8;
+    row_bits > 0 && row_bits <= total && total % row_bits >= vertex_bits
 }
 
 /// The shading's colour left out by the converter (`Painted::Refused`, `Cancelled`, `Unready`,

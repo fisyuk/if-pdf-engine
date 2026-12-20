@@ -12,7 +12,9 @@ use crate::common::{GREY, Lcg, Pdf, component_for, fmt, stream};
 pub enum Expect {
     /// 'Matched' with gs, `missing() == []`.
     Match,
-    /// The refusal `NotReady`, the list holds the label of the task.
+    /// The refusal `NotReady`, the list holds the label of the task. No case takes it since
+    /// S1-263 P5 (the 'Ilya' cases are drawn); `ifpdf-separate` matches on it.
+    #[allow(dead_code)]
     NotReady(&'static str),
     /// A relation (R4): the same planes as the input cut beforehand by the test.
     Relation(Vec<u8>),
@@ -133,7 +135,7 @@ fn research21() -> Vec<Case> {
         let small = (side[2] - side[0]).abs() <= 100.0 && (side[3] - side[1]).abs() <= 100.0;
         let list = ppis(own, small);
         match name {
-            "D13" => cases.push(case(name, &pdf, vec![own], Expect::NotReady("Ilya"))),
+            "D13" => cases.push(case(name, &pdf, vec![own], Expect::Match)),
             // C04 (`1e20`) is read as a number under the gs reading (S1-102 K5) and drawn: gs
             // 10.08 draws it at its own resolution as the engine does (`tiffsep` over=0,
             // `docs/tasks/S1-102/measurements.md`, measure `s1102_c04`).
@@ -307,7 +309,7 @@ fn research22() -> Vec<Case> {
             continue;
         }
         let expect = if REPAIRS22.contains(&name) {
-            Expect::NotReady("Ilya")
+            Expect::Match
         } else if let Some((_, change)) = standard {
             match change {
                 Some((from, to)) => {

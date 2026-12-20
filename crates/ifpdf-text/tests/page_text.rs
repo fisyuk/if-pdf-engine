@@ -527,8 +527,9 @@ fn what_the_list_holds() {
     );
 }
 
-/// T6: a font or an operator that cannot be read costs its own text and is told; a render refuses
-/// such a page.
+/// T6: a font or an operator that cannot be read costs its own text and is told; since brief
+/// S1-263 (P5-3, P5-7) a render draws such a page with its notes, so no repair is told as
+/// `text.content`.
 #[test]
 fn a_broken_font_spoils_its_run() {
     let square = stream(
@@ -589,14 +590,16 @@ fn a_broken_font_spoils_its_run() {
         font[0].0.contains("Broken") && font[0].1 == Some(10),
         "{font:?}"
     );
+    // Since brief S1-263 the `Tf` kind (P5-3) and the annotation's kind (P5-7) are drawn with
+    // their notes: told as `pdf.gs_repair`, not renamed to `text.content`.
     let content = objects("text.content");
-    assert_eq!(content.len(), 2, "{content:?}");
-    assert_eq!(
-        content[0],
-        (String::from("Tf: font has no /Subtype"), Some(4))
-    );
-    assert_eq!(content[1].1, Some(12), "{content:?}");
+    assert!(content.is_empty(), "{content:?}");
     let drawn = objects("pdf.gs_repair");
+    assert!(drawn.iter().any(|(_, at)| *at == Some(12)), "{drawn:?}");
+    assert!(
+        drawn.contains(&(String::from("Tf: font has no /Subtype"), Some(4))),
+        "{drawn:?}"
+    );
     assert!(
         drawn
             .iter()

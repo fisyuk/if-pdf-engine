@@ -14,8 +14,13 @@ use super::common::{Pdf, fmt, stream};
 pub enum Expect {
     /// 'Matched' with gs.
     Match,
-    /// Kind G: the normal mode — `NotReady` 'Ilya', the 'draft' — 'matched'.
+    /// Kind G: refused ('Ilya') before S1-263 P5, drawn since; the normal mode and the 'draft' —
+    /// 'matched'.
     Repair,
+    /// An `R7+` image kind left out with its record since S1-263 P5 (the ruling on its step 4
+    /// stop, option A): a gap where gs draws, named in its `result.md`. The file holds the own
+    /// hash; the render keeps a record, and the gs reference differs from the own.
+    LeftOut,
     /// `NotReady` with a task label.
     NotReady(&'static str),
     /// By the standard where gs contradicts it (decision of 2026-11-29 'the standard is stronger
@@ -265,8 +270,8 @@ const K1: &str = "0 0 0 1 k";
 /// The 'by the standard' reason for `/Decode` with `/Interpolate` (I24–I27).
 const STD_INTERP: &str =
     "/Decode у выхода фильтра: фильтр gs не перестановочен с /Decode, равносильного входа нет";
-/// A not-ready R7+ (S1-17).
-const R7: Expect = Expect::NotReady("R7+");
+/// An R7+ kind (S1-17): left out with its record since S1-263 P5.
+const R7: Expect = Expect::LeftOut;
 /// The K index `0A 32 5A 82` (§9 X1).
 const IDX: &str = "0000000A 00000032 0000005A 00000082";
 
@@ -297,7 +302,7 @@ impl Table {
         self.0.last_mut().unwrap()
     }
 
-    /// A case at the resolutions `PPIS`, except `other`: at `other` — `NotReady` 'R7+' (for an
+    /// A case at the resolutions `PPIS`, except `other`: at `other` — 'R7+', left out (for an
     /// `ImageMask` with `/Interpolate` at 2 < s < 4 — a 4w × 4h mask reduction, R9).
     fn split(&mut self, name: &str, page: Page, other: u32) {
         let rest: Vec<u32> = PPIS.iter().copied().filter(|&d| d != other).collect();

@@ -43,8 +43,6 @@ const HINT: &str =
 enum Expect {
     /// 'Matched' with gs.
     Match,
-    /// `NotReady`, the list gives the task label.
-    NotReady(&'static str),
     /// By the standard where gs contradicts it (the decision of 2026-11-29): the own hash and
     /// `pdf.by_standard`; the gs reference of the page differs, the gs reference of the twin
     /// matches.
@@ -70,6 +68,11 @@ enum Expect {
     /// `None`: an allowed reading gs does not follow (D8, the de-matte of 11.6.5.2), no
     /// `pdf.content` warning and no twin. The gs mode is not compared.
     Reading(Option<&'static str>),
+    /// An object of a kind the engine does not draw yet (S1-263 P5-2: the former `R10+` page
+    /// refusals): the object left out, a `render.unmodelled` warning naming the kind, no
+    /// `pdf.by_standard`; the own render = the gs reference of [`Case::twin`] (the page without the
+    /// object). The gs mode is not compared.
+    Unmodelled(&'static str),
 }
 
 struct Case {
@@ -177,6 +180,14 @@ impl Case {
         self
     }
 
+    /// An object the engine leaves out as a kind it does not draw yet ([`Expect::Unmodelled`]):
+    /// the warning names `kind`, the twin is the page without the object.
+    fn unmodelled(mut self, kind: &'static str, twin: &Scene) -> Case {
+        self.expect = Expect::Unmodelled(kind);
+        self.twin = Some(scene::pdf(twin));
+        self
+    }
+
     /// A twin on `psdcmyk16` ([`Case::twin16`]).
     fn twin_psd(mut self, twin: &Scene) -> Case {
         self.twin16 = Some(scene::pdf(twin));
@@ -278,7 +289,7 @@ impl Job<'_> {
         if self.mask_fit()
             && !matches!(
                 self.case.expect,
-                Expect::StandardRec(_) | Expect::Reading(_)
+                Expect::StandardRec(_) | Expect::Reading(_) | Expect::Unmodelled(_)
             )
         {
             return Expect::StandardRec("image_mask_fit");
@@ -302,7 +313,7 @@ impl Job<'_> {
     /// [`Expect::Reading`]: the gs mode repeats gs's errors, not its reading of broken input. Not
     /// for the 'matched' rows of [`GS_MODE_NOT16`] on `psdcmyk16`.
     fn gs_mode(&self) -> bool {
-        !matches!(self.expect(), Expect::Reading(_))
+        !matches!(self.expect(), Expect::Reading(_) | Expect::Unmodelled(_))
             && (self.case.gs_mode
                 || self.mask_fit()
                 || (self.psd()
@@ -460,12 +471,17 @@ fn ours_full(
 /// The texts of the `pdf.content` warnings of the own render (an [`Expect::Reading`] names its
 /// clause there).
 fn content_notes(pdf: &[u8], options: &Options) -> Result<Vec<String>, Error> {
+    coded_notes(pdf, options, "pdf.content")
+}
+
+/// The texts of the own render's warnings of the code `code`.
+fn coded_notes(pdf: &[u8], options: &Options, code: &str) -> Result<Vec<String>, Error> {
     let doc = open(pdf);
     let page = doc.page(1).expect("page 1").map_err(Error::Pdf)?;
     render(&doc, &page, options).map(|r| {
         r.warnings
             .into_iter()
-            .filter(|w| w.code == "pdf.content")
+            .filter(|w| w.code == code)
             .map(|w| w.text)
             .collect()
     })
@@ -1526,17 +1542,6 @@ fn own_result(job: &Job<'_>) -> Result<(String, String), String> {
         (r, codes)
     });
     match (job.expect(), result) {
-        (Expect::NotReady(label), Err(Error::NotReady(missing))) => {
-            if missing.iter().any(|m| m.task == label) {
-                Ok(("not_ready".into(), "-".into()))
-            } else {
-                Err(format!("ждали NotReady «{label}», вышло {missing:?}"))
-            }
-        }
-        (Expect::NotReady(label), other) => Err(format!(
-            "ждали NotReady «{label}», вышло {:?}",
-            other.map(|_| "Ok")
-        )),
         (
             Expect::StandardAs(_) | Expect::StandardBy(..) | Expect::StandardRec(_),
             Ok((r, codes)),
@@ -1565,6 +1570,22 @@ fn own_result(job: &Job<'_>) -> Result<(String, String), String> {
                     "an allowed reading of S1-252 with pdf.content: {notes:?}"
                 )),
                 _ => Ok((r.hash.clone(), format!("{}x{}", r.width, r.height))),
+            }
+        }
+        (Expect::Unmodelled(kind), Ok((r, codes))) => {
+            if codes.contains(&ifpdf_color::BY_STANDARD) {
+                return Err(format!(
+                    "an object left out with pdf.by_standard: {codes:?}"
+                ));
+            }
+            let notes = coded_notes(&job.case.pdf, &job.options(), "render.unmodelled")
+                .map_err(|e| format!("рендер: {e}"))?;
+            if notes.iter().any(|n| n.contains(kind)) {
+                Ok((r.hash.clone(), format!("{}x{}", r.width, r.height)))
+            } else {
+                Err(format!(
+                    "an object left out without render.unmodelled naming {kind:?}: {notes:?}"
+                ))
             }
         }
         (Expect::Match | Expect::Within(..), Ok((_, codes)))
@@ -1596,6 +1617,19 @@ const GS_MODE_NOT16: &[(&str, &str)] = &[
     ("Т-изобр-в-глифе-под-маской-tk-false", GLYPH_IMAGE_GS_MODE),
 ];
 
+/// The tolerance of the `d0` glyph row on `psdcmyk16`: on 8 bits the glyph's knockout group equals
+/// gs, at 16 bits the two paths round apart within one 8-bit step (257).
+const GLYPH_GROUP_16: &str = "S1-263 P5-2: the d0 glyph's knockout group equals gs on 8 bits; at \
+    16 bits the knockout composition and the gs path round apart, under one 8-bit step (QUEUE \
+    glyph group O6)";
+
+/// The reason of the `d0` glyph row of [`BY_STANDARD_SAME16`].
+const GLYPH_GROUP_O6: &str = "S1-263 P5-2: the overlapping fills of a Type 3 d0 glyph shown under \
+    a soft mask at /TK false compose once in the glyph's knockout group; at 16 bits the compositor \
+    counts the gs error O6 (the knockout group alpha from the top object) in that group, while gs, \
+    which does not compose the glyph as a knockout group, matches the own output within one 8-bit \
+    step (QUEUE glyph group O6)";
+
 /// The reason of the two rows of [`GS_MODE_NOT16`].
 const GLYPH_IMAGE_GS_MODE: &str = "S1-252-P3c: an image in a Type 3 d0 glyph shown under a soft \
     mask of the state: the gs mode grows it to whole pixels (the S1-247 fit of image_mask_fit), \
@@ -1620,6 +1654,9 @@ const BY_STANDARD_SAME: &[(&str, &str)] = &[
     ("Из-р-20", MASK_FIT_SAME),
     ("Т-изобр-в-глифе-под-маской", GLYPH_IMAGE_SAME),
     ("Т-изобр-в-глифе-под-маской-tk-false", GLYPH_IMAGE_SAME),
+    ("Т-tk-false-d0", GLYPH_D0_GROUP_SAME),
+    ("Т-изобр-в-глифе-tk-false", GLYPH_D0_GROUP_SAME),
+    ("О-глиф-текст-d0-1-ca", GLYPH_D0_GROUP_SAME),
     (
         "Из-р-22",
         "R3 S1-40: an image with op under a state mask with spot colourants: the record image_state_mask_op (gs loses op; the record is per object), but on this input the output by the standard matched gs",
@@ -1675,6 +1712,7 @@ const BY_STANDARD_SAME: &[(&str, &str)] = &[
 /// The same on `psdcmyk16` (brief S1-30, R4 'Count', A5): the record of a gs error O1–O13 is
 /// present, while the plates matched gs.
 const BY_STANDARD_SAME16: &[(&str, &str)] = &[
+    ("Т-d0-полосы-под-маской-tk-false", GLYPH_GROUP_O6),
     (
         "Из-оп-режим-плашка-lab-Luminosity",
         "M4 with spot colourants, Luminosity (as Iz-op-rezhim-plashka-icc-Luminosity at 8 bits): the path of the standard and the gs path at 16 bits differ only by rounding; on this input it matched",
@@ -1956,7 +1994,9 @@ fn with_gs() {
         // By the standard with a twin, and D2's object of S1-252 with its twin: own ≠ gs, own = the
         // gs twin.
         let twinned = match job.expect() {
-            Expect::StandardAs(clause) | Expect::Reading(Some(clause)) => Some(clause),
+            Expect::StandardAs(clause)
+            | Expect::Reading(Some(clause))
+            | Expect::Unmodelled(clause) => Some(clause),
             _ => None,
         };
         if let (Some(clause), Ok((own_hash, _))) = (twinned, &own) {
@@ -2562,9 +2602,41 @@ fn all() -> Vec<Case> {
         if let Some((_, most, why)) = PSD_WITHIN.iter().find(|(name, ..)| case.name == *name) {
             case.psd = Some(Expect::Within(*most, why));
         }
+        if let Some((_, eight)) = GLYPH_D0_GROUP_CASES
+            .iter()
+            .find(|(name, _)| case.name == *name)
+        {
+            let by = Expect::StandardRec("glyph_d0_group");
+            if *eight {
+                case.expect = by;
+            }
+            case.psd = Some(by);
+            case.gs_mode = true;
+        }
     }
     cases
 }
+
+/// The cases a Type 3 `d0` glyph shown at `/TK false` with no soft mask in force makes differ from
+/// gs (S1-263 P5, the coordinator's ruling on the step 4 stop): the glyph is one elementary object
+/// (ISO 32000-2 9.3.8), its paints compose as a knockout group (11.4.6), gs composes them one by
+/// one; by the standard with the record `glyph_d0_group` on `psdcmyk16`, and on `tiffsep` too where
+/// the flag is set (the overlap composed once against gs's twice); the gs mode opens no group and
+/// equals gs. Gaps against gs: `measurements.md` of S1-263 (P5, step 4).
+const GLYPH_D0_GROUP_CASES: &[(&str, bool)] = &[
+    ("Т-d0-полосы-tk-false", true),
+    ("Т-tk-false-d0", false),
+    ("Т-изобр-в-глифе-tk-false", false),
+    ("О-глиф-текст-d0-1-ca", false),
+    ("О-глиф-текст-d0-1-op", false),
+    ("21-О9-tk-false-05", false),
+    ("21-О9-tk-false-03", false),
+];
+
+/// The reason of the `tiffsep` rows of [`GLYPH_D0_GROUP_CASES`] in [`BY_STANDARD_SAME`].
+const GLYPH_D0_GROUP_SAME: &str = "S1-263 P5 ruling: the d0 glyph's knockout group at /TK false \
+    with no soft mask records glyph_d0_group at every such glyph (an upper estimate); one part, or \
+    parts that do not overlap, give at 8 bits the same as gs's paints one by one";
 
 /// gs errors O8–O11 (`research/27` §21.2, §21.7; brief S1-30, decisions on the describer's result):
 /// the twin is the same scene where gs acts by the standard.
@@ -3165,11 +3237,9 @@ fn fixed() -> Vec<Case> {
     cases.push(case("ОП-indexed-opm0", &sc));
     for (name, gs, with, _) in skipped_masks() {
         if gs {
-            cases.push(
-                case(format!("М-{name}"), &with)
-                    .expect(Expect::NotReady("Ilya"))
-                    .complaint(),
-            );
+            // A mask group without `/Group`: gs ignores the mask with an error; drawn as the draft
+            // draws, a drawn kind (S1-263 P5-5).
+            cases.push(case(format!("М-{name}"), &with).complaint());
         } else {
             // A mask with a CIE `/CS`: before S1-40 it is `R10+`; since S1-40 (brief R4) it is
             // built, as in gs.
@@ -4715,6 +4785,7 @@ fn gs_mode_gate_kinds() {
         ("pattern_group", "Б-op-normal-ca"),
         ("pattern_mask_cut", "Б-срез-маска-multiply"),
         ("double_paint", "Б-двойной-две"),
+        ("glyph_d0_group", "Т-d0-полосы-tk-false"),
     ];
     let listed: Vec<&str> = ifpdf_render::GS_MODE_RECORDS
         .iter()
@@ -4957,11 +5028,14 @@ fn skipped_mask_matches_gs() {
 }
 
 /// Diff review of step 4, item 5: the link of the group buffer is not built (an ICC profile of the
-/// group without tags): the group stays in the parent's space, kind `R10+`; the 'draft' is `Ok`,
-/// not a page error (without the fix: `Limit` `links`: every fill in the group built a link to the
+/// group without tags, `/N 3`, no `/Alternate`). By ISO 32000-2 8.6.5.5, Table 66 (`Alternate`)
+/// the group takes DeviceRGB by `/N` (S1-263 P5, the coordinator's ruling on the group space
+/// stop): with and without the draft the page = the same page with `/CS /DeviceRGB`, one
+/// `pdf.by_standard` note naming 8.6.5.5, no record, no `render.unmodelled` note; not a page error
+/// (without the fix of step 4: `Limit` `links`: every fill in the group built a link to the
 /// broken profile).
 #[test]
-fn unlinked_group_space_is_unmodeled() {
+fn unlinked_group_space_takes_device_by_n() {
     let mut icc = vec![0u8; 132];
     icc[0..4].copy_from_slice(&132u32.to_be_bytes());
     icc[8..12].copy_from_slice(&[2, 0x10, 0, 0]);
@@ -4972,33 +5046,46 @@ fn unlinked_group_space_is_unmodeled() {
     icc[68..72].copy_from_slice(&63190u32.to_be_bytes());
     icc[72..76].copy_from_slice(&65536u32.to_be_bytes());
     icc[76..80].copy_from_slice(&54061u32.to_be_bytes());
-    let mut pdf = Pdf::new("0 0 10 20", "/F Do");
-    pdf.resources = "/XObject << /F 6 0 R >>".into();
-    pdf.objects = vec![
-        stream("/N 3", &icc),
-        stream(
-            "/Type /XObject /Subtype /Form /BBox [0 0 10 10] \
-             /Group << /S /Transparency /I true /CS [/ICCBased 5 0 R] >>",
-            "0 0 0 1 k 1 1 8 8 re f 1 0 0 0 k 2 2 4 4 re f".as_bytes(),
-        ),
-    ];
-    let bytes = pdf.bytes();
-    match ours(&bytes, &common::gs_options(72)) {
-        Err(Error::NotReady(missing)) => {
-            assert!(missing.iter().any(|m| m.task == "R10+"), "{missing:?}")
-        }
-        other => panic!("expected NotReady R10+, got {:?}", other.map(|_| "Ok")),
-    }
-    let mut draft = common::gs_options(72);
-    draft.draft = true;
+    let page = |cs: &str| {
+        let mut pdf = Pdf::new("0 0 10 20", "/F Do");
+        pdf.resources = "/XObject << /F 6 0 R >>".into();
+        pdf.objects = vec![
+            stream("/N 3", &icc),
+            stream(
+                &format!(
+                    "/Type /XObject /Subtype /Form /BBox [0 0 10 10] \
+                     /Group << /S /Transparency /I true /CS {cs} >>"
+                ),
+                "0 0 0 1 k 1 1 8 8 re f 1 0 0 0 k 2 2 4 4 re f".as_bytes(),
+            ),
+        ];
+        pdf.bytes()
+    };
+    let bytes = page("[/ICCBased 5 0 R]");
+    let twin = page("/DeviceRGB");
     let doc = open(&bytes);
     let page = doc.page(1).unwrap().unwrap();
-    let r = render(&doc, &page, &draft).expect("'draft' is Ok");
-    assert!(
-        r.skipped.iter().any(|m| m.task == "R10+"),
-        "{:?}",
-        r.skipped
-    );
+    for draft in [false, true] {
+        let mut options = common::gs_options(72);
+        options.draft = draft;
+        let r = render(&doc, &page, &options).expect("the page draws");
+        assert!(r.omitted.list.is_empty(), "{draft}: {:#?}", r.omitted);
+        let by_standard = r
+            .warnings
+            .iter()
+            .filter(|w| w.code == "pdf.by_standard" && w.text.contains("8.6.5.5, Table 66"))
+            .count();
+        assert_eq!(by_standard, 1, "{draft}: {:?}", r.warnings);
+        assert!(
+            !r.warnings.iter().any(|w| w.code == "render.unmodelled"),
+            "{draft}: {:?}",
+            r.warnings
+        );
+        assert!(r.skipped.is_empty(), "{draft}: {:?}", r.skipped);
+        let (drawn, _) = ours(&bytes, &options).expect("the page draws");
+        let (expected, _) = ours(&twin, &options).expect("the twin draws");
+        assert_eq!(plates_hash(&drawn), plates_hash(&expected), "{draft}");
+    }
 }
 
 /// Brief S1-30, R8 (before: diff review of step 4 of S1-20, item 1: at 16 bits `NotReady`): at 16
@@ -5892,7 +5979,10 @@ fn images() -> Vec<Case> {
                 fill(K),
             ]),
         )
-        .expect(Expect::NotReady("R10+")),
+        .unmodelled(
+            "/Matte of the own mask of an image in the content of a soft mask",
+            &on(vec![fill(C), Item::Mask(vec![], Mask::default()), fill(K)]),
+        ),
     );
     // `/Mask` (by stream or by key) cancels the state mask (ISO 32000-1 §11.6.4.3).
     let stream_mask = Img {
@@ -6072,7 +6162,10 @@ fn images() -> Vec<Case> {
                 ),
             ]),
         )
-        .expect(Expect::NotReady("R10+")),
+        .unmodelled(
+            "ImageMask with /Interpolate in the compositor",
+            &on(vec![fill(C)]),
+        ),
     );
     cases
 }
@@ -7952,7 +8045,8 @@ fn texts() -> Vec<Case> {
     };
     // Measurement: a `d0` glyph under a mask at `TK` true and an image without a mask matched gs.
     // The overlap of the fills of one `d0` glyph under a mask at `TK` false (by the standard a
-    // glyph is one object) is `R10+`. An image in a glyph shown under a mask is drawn as on the
+    // glyph is one object) composes once in the glyph's knockout group (S1-263 P5-2; gs agrees,
+    // measure `p4` `t3_d0_parts_sm`). An image in a glyph shown under a mask is drawn as on the
     // page, its own object under the mask (brief S1-252, P3c: ISO 32000-2 11.6.4.3); it matches
     // gs (measure `review` of S1-252-P3c).
     for (name, glyph) in [("d0-полосы", "e"), ("изобр-в-глифе", "i")] {
@@ -7970,7 +8064,7 @@ fn texts() -> Vec<Case> {
             &nested_masked(Some(false), &[glyph]),
         );
         standard.push(if glyph == "e" {
-            masked_tk_false.expect(Expect::NotReady("R10+"))
+            masked_tk_false.on_psd(Expect::Within(257, GLYPH_GROUP_16))
         } else {
             masked_tk_false
         });
@@ -8851,39 +8945,58 @@ fn mask_shadings() -> Vec<Case> {
     // M5: an isolated group with `/CS` in a mask: the service profile of its space. CMYK into the
     // service RGB: for the mask profiles only Y is described (`research/27` §8.3), while the §6.9
     // check goes over the three RGB channels: the boundary of the pieces at the kink is different
-    // in gs (measurement of step 6: columns 7–8 at 72 ppi), there is no model.
-    let mut nested = |name: &str, sc: Scene, label: &'static str| {
-        cases.push(case(format!("ШМ-{name}"), &sc).expect(Expect::NotReady(label)));
-    };
-    nested(
-        "5-rgb-cmyk",
-        scene(
-            vec![iso(vec![knee()], "/DeviceRGB")],
-            Mask::default(),
-            vec![],
-            vec![],
+    // in gs (measurement of step 6: columns 7–8 at 72 ppi), there is no model. The object is left
+    // out (S1-263 P5-5, `R5+`), the twin is the group without it.
+    cases.push(
+        case(
+            "ШМ-5-rgb-cmyk",
+            &scene(
+                vec![iso(vec![knee()], "/DeviceRGB")],
+                Mask::default(),
+                vec![],
+                vec![],
+            ),
+        )
+        .unmodelled(
+            "only Y is described for the mask profiles",
+            &scene(
+                vec![iso(vec![], "/DeviceRGB")],
+                Mask::default(),
+                vec![],
+                vec![],
+            ),
         ),
-        "R5+",
     );
-    // An RGB buffer into the service CMYK: the description has no inverse CMYK table of the mask.
-    nested(
-        "5-cmyk-rgb-вложенная",
-        scene(
-            vec![iso(
+    // An RGB buffer into the service CMYK: the description has no inverse CMYK table of the mask;
+    // the inner group is left out (S1-263 P5-2), the twin is the outer group without it.
+    cases.push(
+        case(
+            "ШМ-5-cmyk-rgb-вложенная",
+            &scene(
                 vec![iso(
-                    vec![
-                        fill(Col::Rgb([230, 40, 10])),
-                        shade(Shade::RampRgb, false, None, none),
-                    ],
-                    "/DeviceRGB",
+                    vec![iso(
+                        vec![
+                            fill(Col::Rgb([230, 40, 10])),
+                            shade(Shade::RampRgb, false, None, none),
+                        ],
+                        "/DeviceRGB",
+                    )],
+                    "/DeviceCMYK",
                 )],
-                "/DeviceCMYK",
-            )],
-            Mask::default(),
-            vec![],
-            vec![],
+                Mask::default(),
+                vec![],
+                vec![],
+            ),
+        )
+        .unmodelled(
+            "group space: buffer conversion between the internal mask profiles",
+            &scene(
+                vec![iso(vec![], "/DeviceCMYK")],
+                Mask::default(),
+                vec![],
+                vec![],
+            ),
         ),
-        "R10+",
     );
     let mut add = |name: &str, sc: Scene| cases.push(case(format!("ШМ-{name}"), &sc));
     add(
@@ -11169,36 +11282,8 @@ fn census_matches_render_s129() {
     use std::collections::BTreeSet;
     // Not ready after a pass that the census does not see: S1-20 kinds, not S1-29 (a queue line
     // 'the census does not see render failures after a pass').
-    const KNOWN: &[(&str, &str)] = &[
-        (
-            "М-группа-без-group",
-            "Г: группа мягкой маски без /Group — жалоба рендера после прохода",
-        ),
-        (
-            "М-маска-без-group",
-            "Г: группа мягкой маски без /Group — жалоба рендера после прохода",
-        ),
-        (
-            "Из-matte-в-маске",
-            "R10+ S1-20: /Matte маски изображения (в маске; не Device-пространство)",
-        ),
-        (
-            "Из-трафарет-интерполяция",
-            "R10+ S1-20: ImageMask с /Interpolate в компоновщике",
-        ),
-        (
-            "Т-d0-полосы-под-маской-tk-false",
-            "R10+ S1-20: a mask, a group, an image or a stroke in a Type 3 glyph",
-        ),
-        (
-            "ШМ-5-rgb-cmyk",
-            "R5+ S1-20: a colour without a model in a nested mask group with the service RGB or CMYK (mask_described)",
-        ),
-        (
-            "ШМ-5-cmyk-rgb-вложенная",
-            "R5+ S1-20: a colour without a model in a nested mask group with the service RGB or CMYK (mask_described)",
-        ),
-    ];
+    // S1-263 P5-5: none left (the soft mask group without `/Group` is drawn, a drawn kind).
+    const KNOWN: &[(&str, &str)] = &[];
     let cases = all();
     let next = AtomicUsize::new(0);
     let errors: Mutex<Vec<String>> = Mutex::new(Vec::new());

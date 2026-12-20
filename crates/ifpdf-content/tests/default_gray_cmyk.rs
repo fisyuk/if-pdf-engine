@@ -103,20 +103,26 @@ fn substitution_happens_once() {
 }
 
 #[test]
-fn explicit_device_n_default_refused() {
-    // The same DeviceN explicitly (`/X cs`) on a page with it also in `/DefaultCMYK`: the alternate
-    // would be replaced by DeviceN (§8.6.6.4 does not allow it); gs does not execute `cs` and
-    // complains (step 0, `k_dn4`): case (4) of the four-case rule: 'Ilya'.
+fn explicit_device_n_default_alternate_as_written() {
+    // The same DeviceN explicitly (`/X cs`) on a page with it also in `/DefaultCMYK`: gs does not
+    // execute `cs` and complains (step 0, `k_dn4`); by the standard the alternate is used as
+    // written (ISO 32000-2 §8.6.5.6, §8.6.6.4; the coordinator's ruling on the S1-263 P5 step 4
+    // stop, item 2): a `pdf.by_standard` note, no repair.
     let (outcome, _) = fills(&page(
         &format!("/DefaultCMYK {DN4} /X {DN4}"),
         "/X cs 0.2 0.4 0.6 0.1 scn 0 0 10 10 re f",
         &[],
     ));
+    let default = |text: &str| text.starts_with("default_space (/DefaultCMYK");
     assert!(
-        outcome
-            .repairs
-            .iter()
-            .any(|w| w.text.starts_with("default_space (/DefaultCMYK")),
+        outcome.warnings.iter().any(|w| w.code == "pdf.by_standard"
+            && default(&w.text)
+            && w.text.contains("§8.6.6.4")),
+        "{:?}",
+        outcome.warnings
+    );
+    assert!(
+        !outcome.repairs.iter().any(|w| default(&w.text)),
         "{:?}",
         outcome.repairs
     );

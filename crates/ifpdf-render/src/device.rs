@@ -382,6 +382,9 @@ pub(crate) struct Device<'d> {
     mask_drops: Vec<MaskDrop>,
     /// The mask being opened is left out (reason, code, text, per paint): [`Device::mask_drop`].
     mask_left: Option<(&'static str, &'static str, String, bool)>,
+    /// The kind without a model the soft mask group being built reached
+    /// ([`Sink::mask_left_out`]): at its end the mask leaves out what it covers.
+    pub(crate) mask_late: Option<(usize, String)>,
     /// The note of a group colour space §11.6.6 excludes, for the record of what it leaves out.
     group_text: Option<String>,
     /// The profiles of the set — the recipe S1-15 (JPX `colr` 16, 17; brief S1-17, R11).
@@ -568,7 +571,9 @@ pub(crate) enum OpName {
 impl OpKind {
     pub(crate) fn of(name: &[u8]) -> OpKind {
         match name {
-            b"cs" | b"CS" | b"sc" | b"scn" | b"SC" | b"SCN" | b"d1" | b"Do" => OpKind::State,
+            b"cs" | b"CS" | b"sc" | b"scn" | b"SC" | b"SCN" | b"d0" | b"d1" | b"Do" => {
+                OpKind::State
+            }
             b"q" => OpKind::Name(OpName::Save),
             b"Q" => OpKind::Name(OpName::Restore),
             b"BT" => OpKind::Name(OpName::BeginText),
@@ -1283,7 +1288,7 @@ impl<'d> Device<'d> {
             twice: Vec::new(),
             in_fill_stroke: false,
             far: false,
-            images: crate::image::Page::new(&options.limits),
+            images: crate::image::Page::new(&options.limits, options.draft),
             omitted: ifpdf_model::Omissions::default(),
             outers: Vec::new(),
             folded: Folds::default(),
@@ -1291,6 +1296,7 @@ impl<'d> Device<'d> {
             last_op: None,
             mask_drops: Vec::new(),
             mask_left: None,
+            mask_late: None,
             group_text: None,
             resources: None,
             media: ifpdf_model::Rect {
@@ -1541,16 +1547,9 @@ impl<'d> Device<'d> {
         }
     }
 
-    /// The font drawing refusals (brief S1-18, R11).
+    /// The drawing refusals of the page; a font refusal leaves its show out (S1-263 P5-6).
     pub(crate) fn refused(&self) -> Vec<crate::census::Refused> {
-        let mut refused: Vec<crate::census::Refused> = match &self.font_end {
-            Some(end) => end.refused.clone(),
-            None => (self.text.as_ref())
-                .map(|text| text.refused())
-                .unwrap_or_default(),
-        };
-        refused.extend(self.shading.refused.iter().cloned());
-        refused
+        self.shading.refused.clone()
     }
 
     /// The text warnings: substitution of a non-embedded font, a type not by the key (class 2).
@@ -1719,10 +1718,6 @@ impl<'d> Device<'d> {
 
     pub(crate) fn frame(&self) -> &Frame {
         &self.frame
-    }
-
-    pub(crate) fn draft(&self) -> bool {
-        self.draft
     }
 
     /// The memory estimate now: the planes, the clip cache, the mesh cache (S1-19 R13).
@@ -2925,12 +2920,11 @@ impl<'d> Device<'d> {
         if let ColorSpace::Pattern { .. } = &*color.space {
             // A tiling pattern for text and stencil goes by region collection (brief S1-49, part
             // 3), a shading pattern for text — by the glyph region (brief S1-73 P2, T1); here —
-            // bypassing them (a stencil, a glyph `d1`): the guard — a refusal, not a silent skip.
+            // bypassing them (a stencil, a glyph `d1`): the guard leaves the object out with its
+            // record, not a silent skip (S1-263 P5-1).
             match color.pattern.as_ref() {
-                Some(p) if p.tiling => self.refuse_tiling(TILING_TEXT_MASK),
-                Some(p) if p.shading.is_some() => {
-                    self.refuse_pattern_aside(Feature::ShadingPattern)
-                }
+                Some(p) if p.tiling => self.tiling_aside(),
+                Some(p) if p.shading.is_some() => self.pattern_aside(1),
                 _ => {
                     self.unexpected.insert(space_feature(&color.space));
                 }
@@ -2971,37 +2965,31 @@ impl<'d> Device<'d> {
         Flow::Stop
     }
 
-    /// A refusal to draw with a tiling pattern of the kind `kind` (the label [`TILING_LATER`]),
-    /// once per kind.
-    pub(crate) fn refuse_tiling(&mut self, kind: &str) {
-        let refused = &mut self.shading.refused;
-        if !refused
-            .iter()
-            .any(|r| r.task == TILING_LATER && r.kind == kind)
-        {
-            refused.push(crate::census::Refused {
-                task: TILING_LATER,
-                feature: Feature::TilingColored,
-                kind: kind.into(),
-            });
-        }
+    /// The guard of a fill of text or a stencil mask with a tiling pattern past the region
+    /// collection: the paint in hand left out as a kind the engine does not draw yet
+    /// ([`Device::unmodelled_paint`]).
+    pub(crate) fn tiling_aside(&mut self) {
+        self.unmodelled_paint(1, TILING_TEXT_MASK);
     }
 
-    /// A refusal to draw with a pattern bypassing the region (brief S1-73 P2, T1, guard): a shading
-    /// pattern in [`Device::color`] (an `ImageMask` stencil, a glyph `d1`) and a pattern colour in
-    /// the stroke colour conversion; the label [`stroke::TEXT_STROKE_SHADING`], once per flag.
-    pub(crate) fn refuse_pattern_aside(&mut self, feature: Feature) {
-        let refused = &mut self.shading.refused;
-        if !refused
-            .iter()
-            .any(|r| r.task == stroke::TEXT_STROKE_SHADING && r.feature == feature)
-        {
-            refused.push(crate::census::Refused {
-                task: stroke::TEXT_STROKE_SHADING,
-                feature,
-                kind: PATTERN_ASIDE.into(),
-            });
+    /// The guard of a pattern bypassing the region (brief S1-73 P2, T1): a shading pattern in
+    /// [`Device::color`] (an `ImageMask` stencil, a glyph `d1`, `side` 1) and a pattern colour in
+    /// the stroke colour conversion (`side` 2), the paint in hand left out as a kind the engine
+    /// does not draw yet ([`Device::unmodelled_paint`]).
+    pub(crate) fn pattern_aside(&mut self, side: u8) {
+        self.unmodelled_paint(side, PATTERN_ASIDE);
+    }
+
+    /// An object of a kind the engine does not draw yet (S1-263 P5-1): the paint in hand left out
+    /// on `side` (1 the fill, 2 the stroke), its record of reason `unmodelled` born at the paint's
+    /// end with the note [`UNMODELLED`] naming `kind`, once per page and kind.
+    pub(crate) fn unmodelled_paint(&mut self, side: u8, kind: &str) {
+        let text = unmodelled_text(kind);
+        self.shading.warn(UNMODELLED, text.clone());
+        if self.colour_out.note.is_none() {
+            self.colour_out.note = Some(("unmodelled", UNMODELLED, text));
         }
+        self.colour_out.sides |= side;
     }
 
     /// A fill of a path with a tiling pattern (brief S1-49, part 3, rule 1): the fill set (path ∩
@@ -3059,10 +3047,23 @@ impl Device<'_> {
     }
 }
 
-/// The label of a refusal to draw with a tiling pattern that part 3 of S1-49 does not do yet.
+/// The label of a tiling pattern kind that part 3 of S1-49 does not do yet (the draft's record).
 pub(crate) const TILING_LATER: &str = "R9 tiling";
-/// A refusal kind (guard): a fill of text or stencil with a tiling pattern bypassing the region
-/// collection (`Tr` 2, 6 the interpreter divides into a fill and a stroke).
+/// The code of the note born with a record of reason `unmodelled`: an object of a kind the
+/// engine does not draw yet (S1-263 P5-1).
+pub(crate) const UNMODELLED: &str = "render.unmodelled";
+
+/// The text of the [`UNMODELLED`] note of the kind `kind`.
+pub(crate) fn unmodelled_text(kind: &str) -> String {
+    format!("not drawn yet: {kind}")
+}
+/// A kind the engine does not draw yet (S1-263 P5-2): a paint of a Type 3 `d0` glyph under a soft
+/// mask the glyph sets itself, inside a show under a soft mask at `/TK false`
+/// ([`Device::glyph_own_mask`]).
+const GLYPH_OWN_MASK: &str =
+    "paint of a d0 glyph under its own soft mask inside a show's soft mask at TK false";
+/// A kind the engine does not draw yet (guard): a fill of text or stencil with a tiling pattern
+/// bypassing the region collection (`Tr` 2, 6 the interpreter divides into a fill and a stroke).
 const TILING_TEXT_MASK: &str = "fill of text or a stencil mask with a tiling pattern";
 
 /// The colour is a tiling pattern.
@@ -3100,8 +3101,8 @@ pub(crate) fn shading_fill_pattern<'a>(
     shading_side(&state.fill)
 }
 
-/// A refusal kind of the pattern guard (brief S1-73 P2, T1): a pattern that reached the colour
-/// conversion bypassing the drawing region; drawing a stencil and a glyph `d1` with a pattern — a
+/// A kind of the pattern guard the engine does not draw yet (brief S1-73 P2, T1; S1-263 P5-1): a
+/// pattern that reached the colour conversion bypassing the drawing region; drawing a stencil and a glyph `d1` with a pattern — a
 /// queue line.
 const PATTERN_ASIDE: &str = "pattern outside the drawing area: stencil mask or d1 glyph";
 
@@ -3317,10 +3318,21 @@ impl Device<'_> {
                 }
                 Flow::Continue
             }
-            PaintKind::Text { font, glyphs } => match self.paint_text(paint, font, glyphs) {
-                Ok(()) => Flow::Continue,
-                Err(error) => self.fail(error),
-            },
+            PaintKind::Text { font, glyphs } => {
+                // S1-263 P5-6: a font refusal in the show leaves it out with one record.
+                if let Some(text) = self.text.as_mut() {
+                    text.take_left();
+                }
+                let drawn = self.paint_text(paint, font, glyphs);
+                let left = self.text.as_mut().and_then(text::Text::take_left);
+                if let Some((code, text, whole)) = left {
+                    self.omit_paint(paint, "font", code, text, whole);
+                }
+                match drawn {
+                    Ok(()) => Flow::Continue,
+                    Err(error) => self.fail(error),
+                }
+            }
             PaintKind::Image(image) => {
                 if !paint.visible {
                     return Flow::Continue;
@@ -3741,11 +3753,12 @@ impl Device<'_> {
                 .filter(|note| Some(note.0) != before)
                 .map(|(_, code, text)| (code, text.to_string()));
             self.colour_out.note = Some(match (painted, note) {
-                (Painted::Unready, Some((_, text))) => ("draft", crate::image::DRAFT, text),
+                // A kind the engine does not draw yet (S1-263 P5-5).
+                (Painted::Unready, Some((_, text))) => ("unmodelled", UNMODELLED, text),
                 (Painted::Unready, None) => (
-                    "draft",
-                    crate::image::DRAFT,
-                    crate::census::kind_text("R5+", space_feature(space), None),
+                    "unmodelled",
+                    UNMODELLED,
+                    unmodelled_text(&crate::census::kind_text("R5+", space_feature(space), None)),
                 ),
                 (_, Some((code, text))) => ("colour", code, text),
                 (_, None) => (
@@ -3851,6 +3864,18 @@ impl Sink for Device<'_> {
         self.omitted.push(record);
     }
 
+    /// The soft mask being built covers nothing (a mask of zero everywhere); at its end the
+    /// paints under it are left out, one record each ([`Device::mask_drop`]).
+    fn mask_left_out(&mut self, kind: &str) {
+        if self.records_depth > 0 {
+            return;
+        }
+        if let Some(level) = self.mask_zero() {
+            self.mask_late
+                .get_or_insert_with(|| (level, kind.to_string()));
+        }
+    }
+
     /// The device takes the records of a cell no tile ran.
     fn takes_records(&self) -> bool {
         true
@@ -3879,6 +3904,14 @@ impl Sink for Device<'_> {
         let space = match op.name {
             b"cs" => &op.state.fill.space,
             b"CS" => &op.state.stroke.space,
+            // A `d0` glyph shown at `/TK false`: its knockout group (S1-263
+            // P5-2).
+            b"d0" => {
+                return match self.compose_glyph_d0(op.state) {
+                    Ok(()) => Flow::Continue,
+                    Err(error) => self.fail(error),
+                };
+            }
             // The Type 3 glyph cache frame (brief S1-18, R10).
             b"d1" => {
                 return match self.glyph_d1(op.operands, op.state) {
@@ -3909,6 +3942,18 @@ impl Sink for Device<'_> {
     fn paint(&mut self, paint: &Paint<'_>) -> Flow {
         if self.error.is_some() {
             return Flow::Stop;
+        }
+        // A paint of a `d0` glyph under its own soft mask inside the show's (S1-263 P5-2): left
+        // out, one record per glyph.
+        if paint.visible
+            && let Some(first) = self.glyph_own_mask(paint.state)
+        {
+            if first {
+                let text = unmodelled_text(GLYPH_OWN_MASK);
+                self.shading.warn(UNMODELLED, text.clone());
+                self.omit_paint(paint, "unmodelled", UNMODELLED, text, true);
+            }
+            return Flow::Continue;
         }
         // The paint's records: a stroke whose device matrix is not finite;
         // a shading's sites take the paint's context.
@@ -4264,6 +4309,82 @@ mod tests {
         assert_eq!(indexed_index(f64::from(float), 3), 3);
     }
 
+    /// S1-263 P5-1: each guard of a pattern past its drawing area ([`Device::tiling_aside`],
+    /// [`Device::pattern_aside`] for the fill and the stroke) leaves no refusal of the page and
+    /// leaves the paint in hand out as one record of reason `unmodelled`, its note
+    /// `render.unmodelled` naming the kind once. No page reaches the guards.
+    #[test]
+    fn pattern_guards_leave_the_object_out() {
+        let bytes = page_of(4, b"0 0 1 1 re f");
+        let doc = Document::open(
+            ifpdf_model::Bytes::from(bytes),
+            &ifpdf_model::Limits::default(),
+        )
+        .unwrap();
+        let page = doc.page(1).unwrap().unwrap();
+        let options = Options::new(72);
+        let layout = crate::geometry::layout(&page, &options).unwrap().value;
+        let interpreter = ifpdf_content::Interpreter::new(
+            &doc,
+            ifpdf_content::Options {
+                limits: options.content,
+                annotations: options.annotations,
+                device: layout.geometry.device,
+            },
+        )
+        .unwrap()
+        .value;
+        let (census, _) = interpreter.inks_measured(&page);
+        let limits = options.color.color();
+        let planes = ifpdf_color::planes(&census.unwrap().inks, &limits).unwrap();
+        let color = ifpdf_color::Options {
+            profiles: Arc::clone(&options.profiles.0),
+            limits,
+            draft: false,
+            overrides: None,
+            reading: ifpdf_color::Reading::Gs,
+            bpc: options.bpc,
+            keep_black: ifpdf_color::KeepBlack::OFF,
+            color_gs: ifpdf_color::ColorGs::NONE,
+        };
+        let guards = [
+            (0, 1, TILING_TEXT_MASK),
+            (1, 1, PATTERN_ASIDE),
+            (1, 2, PATTERN_ASIDE),
+        ];
+        for (guard, side, kind) in guards {
+            let mut device = Device::new(
+                &doc,
+                &layout,
+                &options,
+                &planes,
+                &color,
+                None,
+                false,
+                false,
+                &crate::Pass::default(),
+                None,
+            )
+            .unwrap();
+            for _ in 0..2 {
+                if guard == 0 {
+                    device.tiling_aside();
+                } else {
+                    device.pattern_aside(side);
+                }
+            }
+            assert!(device.refused().is_empty(), "{kind}");
+            let text = unmodelled_text(kind);
+            assert_eq!(device.colour_out.sides, side, "{kind}");
+            assert_eq!(
+                device.colour_out_take(),
+                Some(("unmodelled", UNMODELLED, text.clone())),
+                "{kind}"
+            );
+            assert_eq!(device.shading.warnings, [(UNMODELLED, text)], "{kind}");
+        }
+    }
+
     /// The bands of the pass list (`None` — a write at once, without a list).
     fn list_spans(
         doc: &Document,
@@ -4395,6 +4516,9 @@ mod tests {
     impl Sink for Grab<'_, '_> {
         fn omitted(&mut self, record: ifpdf_model::Omitted) {
             self.device.omitted(record)
+        }
+        fn mask_left_out(&mut self, kind: &str) {
+            self.device.mask_left_out(kind)
         }
         fn operator(&mut self, op: &Operator<'_>) -> Flow {
             self.device.operator(op)

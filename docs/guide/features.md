@@ -180,9 +180,12 @@ Every raster device of the command line draws pages with this renderer
   (`-r150x300`, `-r100.5`) and a page fitted to the canvas (`-dPDFFitPage`, `-dFitPage`)
   on CMYK devices only; in the Rust API —
   the `resolution` and `media` fields of the render and separation options.
-- A page that uses something rendering does not support yet stops with
-  `render.not_ready`; with `-difPDFDraft` it is skipped instead and listed in
-  `render.draft` warnings.
+- An object of a kind the engine does not draw yet, where the standard allows it, is left
+  out and the rest of the page is drawn: the page carries a `render.unmodelled` warning
+  that names the kind and a record of the reason `unmodelled`
+  ([Objects a page leaves out](omitted.md)). A page that uses something else rendering
+  does not support yet stops with `render.not_ready`; with `-difPDFDraft` it is skipped
+  instead and listed in `render.draft` warnings.
 
 ## Documents and writing
 

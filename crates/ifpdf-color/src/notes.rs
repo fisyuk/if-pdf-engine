@@ -31,7 +31,6 @@ pub(crate) enum Bucket {
     Warning,
     Repair,
     Drawn,
-    Skipped,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -95,7 +94,6 @@ impl Collector {
             Bucket::Warning => self.notes.warnings.push(warning),
             Bucket::Repair => self.notes.repairs.push(warning),
             Bucket::Drawn => self.notes.drawn.push(warning),
-            Bucket::Skipped => self.notes.skipped.push(warning),
         }
     }
 

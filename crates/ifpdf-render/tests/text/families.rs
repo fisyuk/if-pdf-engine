@@ -10,9 +10,9 @@ use crate::build::{
     pdf_string, post3, stream,
 };
 use crate::cases::{
-    CID_NOTDEF, CLIP_NO_GLYPHS, Case, Expect, GS_ONLY, ILYA, LATER, MAC_OS_ROMAN, MISSING_WIDTH,
-    NEGATIVE_FIT, OC_HIDDEN, T1_BUILTIN, T1_NOTDEF, T3_NO_PROC, T3_WIDTH, TEXT_STROKE, TR3_ADVANCE,
-    TT_ENCODING, advance, case, cid2, codes, line, ls_font, one_code, round6, tj, tt_with,
+    CID_NOTDEF, CLIP_NO_GLYPHS, Case, Expect, MAC_OS_ROMAN, MISSING_WIDTH, NEGATIVE_FIT, OC_HIDDEN,
+    T1_BUILTIN, T1_NOTDEF, T3_NO_PROC, T3_WIDTH, TEXT_STROKE, TR3_ADVANCE, TT_ENCODING, advance,
+    case, cid2, codes, line, ls_font, one_code, round6, tj, tt_with,
 };
 use crate::common::Lcg;
 
@@ -379,7 +379,8 @@ fn p() -> Vec<Case> {
     let page = Page::new(100.0, 40.0, vec![font], text(&[5, 50]));
     v.push(case("П-cid-fm-none-two-fd", &page, &[], Expect::Match));
     // A FontMatrix in one FD of two without a top one: gs treats the FD without it by the quirk of
-    // §25.2 (not measured), FreeType as an identity: the refusal 'gs draws, we do not'.
+    // §25.2 (not measured), FreeType as an identity: the font refused, the show left out with its
+    // `font` record (S1-263 P5-6).
     let program = cid_cff_fm(60, None, &[diag(0.001), None], &[(0, 0), (30, 1)]);
     let font = cid0(
         Program::file3("CIDFontType0C", program),
@@ -387,12 +388,7 @@ fn p() -> Vec<Case> {
         "/W [5 [275] 50 [270]]",
     );
     let page = Page::new(100.0, 40.0, vec![font], text(&[5, 50]));
-    v.push(case(
-        "П-cid-fm-none-mixed",
-        &page,
-        &[],
-        Expect::NotReady(GS_ONLY),
-    ));
+    v.push(case("П-cid-fm-none-mixed", &page, &[], Expect::LeftOut));
     v
 }
 
@@ -459,19 +455,21 @@ fn r() -> Vec<Case> {
             Expect::Match,
         ));
     }
-    // The 16.16 overflow (§4.2): for us it is `Later` (ifpdf-font, part 1), gs gives a contour.
+    // The 16.16 overflow (§4.2): the engine leaves the show out with its `font` record (S1-263
+    // P5-6; a refusal `Later` of ifpdf-font, part 1, before); gs gives a contour for `O` and
+    // nothing for `H` (S1-263 P5, the `text` regeneration: `H` matched gs).
     let huge = [
         ("H", "BT /F0 40000 Tf -3150 -13150 Td (H) Tj ET"),
         ("O", "BT /F0 40000 Tf -1950 -14350 Td (O) Tj ET"),
     ];
     for (ch, content) in huge {
         let page = Page::new(100.0, 100.0, vec![ls_font()], content);
-        v.push(case(
-            format!("Р-16.16-{ch}"),
-            &page,
-            &[],
-            Expect::NotReady(LATER),
-        ));
+        let expect = if ch == "O" {
+            Expect::LeftOut
+        } else {
+            Expect::Match
+        };
+        v.push(case(format!("Р-16.16-{ch}"), &page, &[], expect));
     }
     v
 }
@@ -616,9 +614,10 @@ fn sh() -> Vec<Case> {
     for (name, font, size) in simple_rows {
         let page = show(font, size, tj("Hamburg"));
         // Without `hmtx` and without `loca` FreeType does not open the face, but gs draws: by the
-        // brief (A5, Sh) 'matched' or `GsOnly`; for us the refusal 'gs draws, we do not' (R5).
-        let expect = if matches!(name, "nohmtx" | "noloca") {
-            Expect::NotReady(GS_ONLY)
+        // brief (A5, Sh) 'matched' or `GsOnly`; for us the font refused (R5), the show left out
+        // with its `font` record (S1-263 P5-6): `noloca` then matches gs, `nohmtx` does not.
+        let expect = if name == "nohmtx" {
+            Expect::LeftOut
         } else {
             Expect::Match
         };
@@ -1036,7 +1035,7 @@ fn o() -> Vec<Case> {
             "z2-after",
             vec![ls_font()],
             format!("q BT /F0 30 Tf 10 40 Td 4 Tr (H) Tj 0 Tr (o) Tj ET {c_all} Q {after_q}"),
-            Expect::Draft(ILYA),
+            Expect::Match,
         ),
         // An implicit `ET` at a `Tr` change after a single space (broken input, ISO 32000-1
         // §9.3.6): glyphs without a contour clip everything, as gs does (diff review of step 4,
@@ -1045,7 +1044,7 @@ fn o() -> Vec<Case> {
             "z2-space",
             vec![ls_font()],
             format!("q BT /F0 30 Tf 10 40 Td 7 Tr ( ) Tj 0 Tr (o) Tj ET {c_all} Q {after_q}"),
-            Expect::Draft(ILYA),
+            Expect::Match,
         ),
         (
             "z2-after-type3",
@@ -1782,7 +1781,7 @@ fn t() -> Vec<Case> {
             ],
         };
         let page = Page::new(100.0, 100.0, vec![font], content);
-        v.push(case(format!("Т-{name}"), &page, &[], Expect::Draft(ILYA)));
+        v.push(case(format!("Т-{name}"), &page, &[], Expect::Match));
     }
     v
 }

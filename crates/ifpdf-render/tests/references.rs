@@ -108,8 +108,8 @@ fn a_broken_item_of_a_blend_array() {
 }
 
 /// `/SMaskInData` of an image that is no JPX has no meaning (ISO 32000-2, Table 87), direct or by a
-/// reference; a JPX with it is refused, for its alpha is not read. Catches the page of the first
-/// refused with the second, and the second painted without its alpha and a word.
+/// reference; a JPX with it is left out, for its alpha is not read (S1-263 P5-2). Catches the page
+/// of the first refused with the second, and the second painted without its alpha and a word.
 #[test]
 fn smask_in_data_outside_jpx() {
     let of = |key: &str| {
@@ -140,8 +140,29 @@ fn smask_in_data_outside_jpx() {
         "/XObject << /X 5 0 R >>",
         &[&jpx, b"1"],
     );
-    let error = try_paint(&drawn).expect_err("the alpha of a JPX");
-    assert!(error.to_string().contains("SMaskInData of JPX"), "{error}");
+    // The JPX with it is left out (S1-263 P5-2: a kind the engine does not draw yet): one
+    // `unmodelled` record, the note naming the kind, the page as without the image.
+    let doc = common::open(&drawn.bytes());
+    let first = doc.page(1).expect("page 1").expect("page");
+    let rendered = common::render(&doc, &first, &Options::new(72)).expect("the JPX left out");
+    let [record] = &rendered.omitted.list[..] else {
+        panic!("{:#?}", rendered.omitted);
+    };
+    assert_eq!(record.reason, "unmodelled", "{record:#?}");
+    assert!(record.text.contains("SMaskInData of JPX"), "{record:#?}");
+    assert!(
+        rendered
+            .warnings
+            .iter()
+            .any(|w| w.code == "render.unmodelled" && w.text.contains("SMaskInData of JPX")),
+        "{:?}",
+        rendered.warnings
+    );
+    let blank = page("", "/XObject << /X 5 0 R >>", &[&jpx, b"1"]);
+    assert_eq!(
+        common::plates_hash(&common::to_gsref(&rendered.plates)),
+        paint(&blank).0
+    );
 }
 
 /// A shading pattern whose ExtGState holds a null key, or is null itself, paints as without it, with

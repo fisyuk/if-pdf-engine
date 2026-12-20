@@ -9,22 +9,19 @@ use std::sync::Arc;
 use crate::build::{FontDef, Page, Program, fixture, fmt, ls, pdf_string, stream};
 use crate::common::Lcg;
 
-/// The labels of the not-ready (brief R11, A5).
-pub const ILYA: &str = "Ilya";
-pub const LATER: &str = "R8+";
 /// Before S1-24 for cases 118 and 119; since S1-24 the stroke is ready (brief S1-24, R12).
 pub const STROKE_T3: &str = "R4 обводка (S1-24)";
-pub const GS_ONLY: &str = "font not drawn";
 
 /// The expectation of a case.
 #[derive(Clone, Debug)]
 pub enum Expect {
     /// 'Matched' with gs, `missing() == []`.
     Match,
-    /// The refusal `NotReady`, the list holds the label of the task.
-    NotReady(&'static str),
-    /// The refusal `NotReady` with a label; in the 'draft' it is 'matched' with gs.
-    Draft(&'static str),
+    /// The show left out with its `font` record where gs draws (S1-263 P5-6, as the r11 harness
+    /// after the coordinator's ruling on the P5 step 4 stop): the file holds the own hash with
+    /// `left:`; `with_gs` reports the difference from gs, and the line is stale when the own
+    /// equals gs.
+    LeftOut,
 }
 
 /// The gs result from the table §19 (one more check, brief A5): the number of painted pixels of the
@@ -757,13 +754,11 @@ fn e6() -> Vec<Case> {
             tj("o")
         ),
     );
-    v.push(
-        case("§19-101", &page, &[72], Expect::Draft(ILYA)).check(Check {
-            ppi: 72,
-            c: Some(269),
-            ..Check::default()
-        }),
-    );
+    v.push(case("§19-101", &page, &[72], Expect::Match).check(Check {
+        ppi: 72,
+        c: Some(269),
+        ..Check::default()
+    }));
     // 102: an empty text clip.
     let page = Page::new(
         300.0,
@@ -790,14 +785,12 @@ fn e6() -> Vec<Case> {
             tj("o")
         ),
     );
-    v.push(
-        case("§19-109", &page, &[72], Expect::Draft(ILYA)).check(Check {
-            ppi: 72,
-            cols: Some((5, 9)),
-            rows: Some((89, 99)),
-            ..Check::default()
-        }),
-    );
+    v.push(case("§19-109", &page, &[72], Expect::Match).check(Check {
+        ppi: 72,
+        cols: Some((5, 9)),
+        rows: Some((89, 99)),
+        ..Check::default()
+    }));
     v
 }
 
@@ -1512,14 +1505,15 @@ fn e11_e12() -> Vec<Case> {
     for (n, font, ppi, expect) in rows {
         v.push(case(format!("§19-{n}"), &show(font), &[ppi], expect).unembedded());
     }
-    // 181: not a font program, 'font not drawn: a broken program'; 182 (truncated) and 183 (empty) are read
+    // 181: not a font program, 'font not drawn: a broken program', the show left out with its
+    // `font` record (S1-263 P5-6); 182 (truncated) and 183 (empty) are read
     // as not embedded and draw the substitute as gs (S1-168 D1); 184 is a TrueType in FontFile.
     let data = ls();
     let broken: Vec<(u32, Program, Expect)> = vec![
         (
             181,
             Program::truetype(Arc::from(&b"this is not a font program at all"[..])),
-            Expect::NotReady(GS_ONLY),
+            Expect::LeftOut,
         ),
         (
             182,
@@ -2293,14 +2287,14 @@ fn cmaps() -> Vec<Case> {
         }
     }
     // An unknown CMap and a broken stream give a font refusal (R5): gs substitutes the font. The
-    // census sees the refusal before the pass (diff review of landing 2, M3): 'gs draws, we do not'
-    // (the same, item 6).
+    // census sees the refusal before the pass (diff review of landing 2, M3); since S1-263 P5-6 the
+    // show is left out with its `font` record: `unknown` where gs draws, `broken` as gs.
     let unknown = cmap_font(CMapSrc::Name("UniAKR-UTF16-H"), IDENTITY, "");
     push(
         &mut v,
         "unknown",
         horizontal(unknown, "<0041> Tj".into()),
-        Expect::NotReady(GS_ONLY),
+        Expect::LeftOut,
     );
     let broken = cmap_font(
         CMapSrc::Stream {
@@ -2315,7 +2309,7 @@ fn cmaps() -> Vec<Case> {
         &mut v,
         "broken",
         horizontal(broken, "<4142> Tj".into()),
-        Expect::NotReady(GS_ONLY),
+        Expect::Match,
     );
     // Wrong and unmapped codes are by the standard; the gs reference is the CID by the standard in
     // `Identity-H` (the same descendant, `/DW` gives the same positions).

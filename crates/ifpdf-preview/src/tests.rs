@@ -327,8 +327,8 @@ fn page_with(w: f64, h: f64, paint: &str, annots: &[&str]) -> Vec<u8> {
     write_pdf(&[CATALOG, PAGES, page.as_bytes(), &content], "")
 }
 
-/// A print `Link` without `/AP` with an underlined border: gs's own appearance, 'R11+'
-/// (`annotation_synth`; measure `s1109_link`, `ln_bs_under`).
+/// A print `Link` without `/AP` with an underlined border: gs's own appearance (`annotation_synth`;
+/// measure `s1109_link`, `ln_bs_under`), left out with a `render.unmodelled` note since S1-263 P5-7.
 const SYNTH: &str = "/Subtype /Link /Rect [2 2 8 8] /F 4 /BS << /S /U >>";
 
 #[test]
@@ -453,19 +453,16 @@ fn rejects_pages_outside_the_document() {
 
 #[test]
 fn output_size_is_checked_before_render() {
-    // A8: A2 at 600 ppi — 9,925 × 14,033 > 2²⁷ — `preview.limit` before the render: there is
-    // something not ready on the page, and the refusal is by size, not `render.not_ready`.
+    // A8: A2 at 600 ppi — 9,925 × 14,033 > 2²⁷ — `preview.limit` before the render: the page
+    // draws at 72 ppi (its `SYNTH` left out since S1-263 P5-7), and the refusal is by size.
     let a2 = page_with(1191.0, 1684.0, "", &[SYNTH]);
-    assert_error(
-        &run(
-            a2.clone(),
-            FileOptions {
-                ppi: 72,
-                ..Default::default()
-            },
-        ),
-        "render.not_ready",
-    );
+    assert_done(&run(
+        a2.clone(),
+        FileOptions {
+            ppi: 72,
+            ..Default::default()
+        },
+    ));
     assert_error(
         &run(
             a2,
@@ -488,7 +485,7 @@ fn output_size_is_checked_before_render() {
         ),
         "preview.limit",
     );
-    assert_error(&run(long, FileOptions::default()), "render.not_ready");
+    assert_done(&run(long, FileOptions::default()));
     // Boundaries: 2²⁷ pixels pass, one pixel more — not.
     use super::file::check_size;
     let code = |r: Result<(), super::Error>| r.err().map(|e| e.code.to_string());
@@ -612,40 +609,19 @@ fn passes_give_same_preview() {
     }
 }
 
+/// The former refusal (`render.not_ready`, 'R11+') of gs's own appearance: since S1-263 P5-7 the
+/// annotation is left out with its `render.unmodelled` note, the page drawn as without
+/// annotations, no draft; the model's document and page warnings come first (diff review of part
+/// 4, Zh5).
 #[test]
-fn not_ready_is_refused_and_draft_warns() {
+fn unmodelled_annotation_is_left_out_with_its_note() {
     let source = page_with(20.0, 10.0, "0 0 1 rg 10 2 4 4 re f", &[SYNTH]);
-    let refused = run(source.clone(), FileOptions::default());
-    assert_error(&refused, "render.not_ready");
-    assert!(
-        refused
-            .outcome
-            .messages
-            .last()
-            .unwrap()
-            .text
-            .contains("not supported yet: annotation_synth"),
-        "{:?}",
-        refused.outcome
-    );
-    // 'Draft': a PNG with a warning; without annotations nothing is not ready.
-    let draft = run(
-        source.clone(),
-        FileOptions {
-            draft: true,
-            ..Default::default()
-        },
-    );
-    let drafted = Image::decode(&draft);
-    assert!(
-        codes(&draft).iter().any(|c| c == "render.draft"),
-        "{:?}",
-        draft.outcome
-    );
-    // The refusal does not lose the document and page warnings of the model (here — no
-    // `/Resources`) (diff review of part 4, Zh5).
-    let mut kept = messages(&refused);
-    kept.pop();
+    let drawn = run(source.clone(), FileOptions::default());
+    let image = Image::decode(&drawn);
+    let mut kept = messages(&drawn);
+    let (code, text) = kept.pop().unwrap();
+    assert_eq!(code, "render.unmodelled", "{:?}", drawn.outcome);
+    assert!(text.contains("not drawn yet"), "{text}");
     let doc = ifpdf_model::Document::open(
         ifpdf_model::Bytes::from(source.clone()),
         &ifpdf_model::Limits::default(),
@@ -663,7 +639,7 @@ fn not_ready_is_refused_and_draft_warns() {
         )
         .collect();
     assert!(!model.is_empty());
-    assert_eq!(kept, model);
+    assert!(kept.starts_with(&model), "{kept:?}");
     let none = run(
         source,
         FileOptions {
@@ -671,8 +647,8 @@ fn not_ready_is_refused_and_draft_warns() {
             ..Default::default()
         },
     );
-    assert_eq!(drafted.pixels, Image::decode(&none).pixels);
-    assert!(!codes(&none).iter().any(|c| c == "render.draft"));
+    assert_eq!(image.pixels, Image::decode(&none).pixels);
+    assert!(!codes(&drawn).iter().any(|c| c == "render.draft"));
 }
 
 #[test]
@@ -1000,51 +976,28 @@ fn sheet_of(name: &str) -> Sheet {
     layout(name)
 }
 
-/// The preview PNG of a sheet in 'draft': `layout` wraps the page content in a form, and the extra
-/// `q` of the dirty content ([`DIRTY`]) stays without `Q` already at the end of the form stream —
-/// this is a gs repair (`gs_repair`, 'Ilya'), not class A, as at the end of the page content.
-/// 'Draft' repairs it as gs does (closes `q` at the end of the form), and the sheet picture is
-/// comparable with the input picture (a queue line about `layout`). Only this was skipped and
-/// repaired: other messages fail the test (diff review of part 4, Zh4).
+/// The preview PNG of a sheet: `layout` wraps the page content in a form, and the extra `q` of the
+/// dirty content ([`DIRTY`]) stays without `Q` already at the end of the form stream: a gs repair,
+/// not class A as at the end of the page content. Since S1-263 P5 the normal mode draws it as gs
+/// does (closes `q` at the end of the form) with its note, and the sheet picture is comparable
+/// with the input picture (a queue line about `layout`). Only this was repaired: other messages
+/// fail the test (diff review of part 4, Zh4).
 fn sheet_png(name: &str, scale: f32) -> Vec<u8> {
     let sheet = sheet_of(name).pdf;
     let result = run(
-        sheet.clone(),
-        FileOptions {
-            ppi: ppi_of(scale),
-            draft: true,
-            ..Default::default()
-        },
-    );
-    assert_done(&result);
-    let expected = [
-        (
-            "render.draft",
-            "page 1: 'draft': skipped what is not ready: not repaired: (q without Q at the end of \
-             the region stream)",
-        ),
-        (
-            "pdf.gs_repair",
-            "page 1: q without Q at the end of the region stream",
-        ),
-    ]
-    .map(|(code, text)| (code.to_string(), text.to_string()));
-    assert_eq!(messages(&result), expected);
-    // Without 'draft' the sheet is refused by the same repair. When `layout` closes `q`, the test
-    // will fail here: remove the 'draft' of the sheet.
-    let refused = run(
         sheet,
         FileOptions {
             ppi: ppi_of(scale),
             ..Default::default()
         },
     );
-    assert_error(&refused, "render.not_ready");
-    assert_eq!(
-        refused.outcome.messages.last().unwrap().text,
-        "page 1: not repaired: (q without Q at the end of the region stream); draft mode draws \
-         the page (-difPDFDraft on the command line)"
-    );
+    assert_done(&result);
+    let expected = [(
+        "pdf.gs_repair",
+        "page 1: q without Q at the end of the region stream",
+    )]
+    .map(|(code, text)| (code.to_string(), text.to_string()));
+    assert_eq!(messages(&result), expected);
     result.outputs[0].bytes.clone()
 }
 

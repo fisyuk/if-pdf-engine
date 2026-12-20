@@ -27,6 +27,27 @@ fn reduce(v: f64, q: f64, p: f64) -> f64 {
     fma(-q.floor(), p, v)
 }
 
+/// The passes over the elements item 4 of §10.1 may take (see `Pattern::new`).
+const PASSES: usize = 4;
+
+/// §10.1 item 4 from index 0 with the remainder `r` and the ink `ink`: the index, the ink and the
+/// remainder where it stops (`Ok`), or where it stood after `PASSES` passes (`Err`).
+fn pass(a: &[f32], mut r: f32, mut ink: bool) -> Result<(usize, bool, f32), (usize, bool, f32)> {
+    let n = a.len();
+    let mut i = 0usize;
+    for _ in 0..PASSES * n {
+        let ai = a.get(i).copied().unwrap_or(0.0);
+        let d = r - ai;
+        if !(d >= 0.0 && (d > 0.0 || ai != 0.0)) {
+            return Ok((i, ink, r));
+        }
+        r = d;
+        ink = !ink;
+        i = (i + 1) % n;
+    }
+    Err((i, ink, r))
+}
+
 impl<'a> Pattern<'a> {
     /// The array as read by gs (elements ≥ 0, sum > 0 — checked by the interpreter) and the phase.
     pub(crate) fn new(dash: &Dash<'a>) -> Option<Pattern<'a>> {
@@ -58,18 +79,24 @@ impl<'a> Pattern<'a> {
             r -= lam;
             ink = false;
         }
-        // Item 4: a pass over the elements.
-        let mut i = 0usize;
-        loop {
-            let ai = a.get(i).copied().unwrap_or(0.0);
-            let d = r - ai;
-            if !(d >= 0.0 && (d > 0.0 || ai != 0.0)) {
-                break;
+        // Item 4: a pass over the elements. A remainder below two periods ends it within
+        // `PASSES` passes; a larger one comes only from a phase beyond the precision of items 1–3
+        // (|φ| ≳ 2⁷⁷·P), where a step below half an f32 unit of the remainder never ends the pass
+        // (S1-263 P5: `[0 0.0075] -3.96e29 d`). There the pass starts again from the phase
+        // reduced exactly, `φ mod P` (ISO 32000-2 8.4.3.6: the phase is the distance into the
+        // pattern), so the pass ends in time proportional to the array, not to the phase.
+        let (i, ink, r) = match pass(a, r, ink) {
+            Ok(state) => state,
+            Err(_) => {
+                let mut r = phi.rem_euclid(p) as f32;
+                let mut ink = true;
+                if n % 2 == 1 && r >= lam {
+                    r -= lam;
+                    ink = false;
+                }
+                pass(a, r, ink).unwrap_or_else(|state| state)
             }
-            r = d;
-            ink = !ink;
-            i = (i + 1) % n;
-        }
+        };
         let ai = a.get(i).copied().unwrap_or(0.0);
         Some(Pattern {
             period: p,
@@ -395,6 +422,26 @@ mod tests {
         // Item 4: a zero element with remainder 0 is kept.
         let p = pattern(&[0.0, 2.0], 0.0);
         assert_eq!((p.idx, p.ink, p.rem), (0, true, 0.0));
+    }
+
+    /// S1-263 P5: the shape of `ifpdf-render` `stroke_robust.rs` `random_strokes` (page 5576 of
+    /// its seed), `[0 0.0075] -395696352182308259274090872832 d`: items 1–3 leave the remainder
+    /// 272297.25, where a step of 0.0075 is below half an f32 unit, and the pass of item 4 never
+    /// ended. It ends within the bound, at the state of the phase given as `φ mod P` directly.
+    #[test]
+    fn huge_phase_ends() {
+        const PHASE: f64 = -395_696_352_182_308_259_274_090_872_832.0;
+        const A: [f32; 2] = [0.0, 0.0075];
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let p = pattern(&A, PHASE);
+            let _ = tx.send((p.idx, p.ink, p.rem));
+        });
+        let got = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the pass of item 4 ends");
+        let p = pattern(&A, PHASE.rem_euclid(f64::from(A[0] + A[1])));
+        assert_eq!(got, (p.idx, p.ink, p.rem));
     }
 
     /// §10.2: Zh49/Zh50 — `det` 0.99999994 gives a solid line for `[0.5 0.5]` at `2 w`, `det` 1 — a

@@ -440,6 +440,15 @@ fn masks() -> Vec<Page> {
         "",
         "",
     ));
+    // A colour key mask longer than 2·n (8.9.6.4: 2·n numbers): the image left out (S1-263 P5-5).
+    out.push(img(
+        "img.keymask.long",
+        "/Width 2 /Height 2 /BitsPerComponent 8 /ColorSpace /DeviceGray /Mask [0 0 0 0]",
+        &[0, 128, 128, 0],
+        Objs::default(),
+        "",
+        "",
+    ));
     out
 }
 

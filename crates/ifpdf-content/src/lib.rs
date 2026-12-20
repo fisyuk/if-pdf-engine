@@ -498,18 +498,41 @@ pub struct Interpreter<'d> {
 /// borrows the document would keep it borrowed until the interpreter is dropped. Not `Clone`: one
 /// check serves the one document of its interpreter.
 #[doc(hidden)]
-pub struct TintCheck(std::sync::Arc<Fewer>);
+pub struct TintCheck(std::sync::Arc<Fewer>, Option<std::sync::Arc<FaultOf>>);
 
 /// The function of a [`TintCheck`]: the document, the space, the components, and whether the
 /// paint lies inside a soft mask group.
 type Fewer = dyn Fn(&Document, &ColorSpace, &[f64], bool) -> bool + Send + Sync;
+
+/// The second question of a [`TintCheck`] (brief S1-263 P5-4): the fault of the tint function
+/// of a Separation or DeviceN space of the document, `None` where it parses and its outputs
+/// cover the alternate's components.
+type FaultOf = dyn Fn(&Document, &ColorSpace) -> Option<String> + Send + Sync;
 
 impl TintCheck {
     /// The check `fewer`.
     pub fn new(
         fewer: impl Fn(&Document, &ColorSpace, &[f64], bool) -> bool + Send + Sync + 'static,
     ) -> Self {
-        TintCheck(std::sync::Arc::new(fewer))
+        TintCheck(std::sync::Arc::new(fewer), None)
+    }
+
+    /// The check with the second question `fault` (brief S1-263 P5-4), asked at `cs` and `CS`
+    /// in every reading ([`TintCheck::fault`]).
+    #[must_use]
+    pub fn with_fault(
+        self,
+        fault: impl Fn(&Document, &ColorSpace) -> Option<String> + Send + Sync + 'static,
+    ) -> Self {
+        TintCheck(self.0, Some(std::sync::Arc::new(fault)))
+    }
+
+    /// The fault of the tint function of the Separation or DeviceN `space` of `doc`: a function
+    /// that does not parse, or has fewer outputs than the alternate space's components, the text
+    /// naming its clause (ISO 32000-2 7.10, 8.6.6.4); `None` where it is sound or the check has
+    /// no second question.
+    pub fn fault(&self, doc: &Document, space: &ColorSpace) -> Option<String> {
+        self.1.as_ref().and_then(|fault| fault(doc, space))
     }
 
     /// Whether the tint function of `space` of `doc` at `components` leaves fewer results than

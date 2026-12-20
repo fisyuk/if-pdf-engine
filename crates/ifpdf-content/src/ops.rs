@@ -566,9 +566,12 @@ fn dict_int(object: &Object) -> Option<(i64, bool)> {
 
 /// A dash array as gs reads it (`research/22` §1, §16.2): elements not less than 0 and not all
 /// zeros; an empty one is a solid line.
+/// The [`dash_valid`] fault of a negative or non-finite element.
+const DASH_NEGATIVE: &str = "has a negative element";
+
 fn dash_valid(array: &[f64]) -> Result<(), &'static str> {
     if array.iter().any(|value| *value < 0.0 || !value.is_finite()) {
-        return Err("has a negative element");
+        return Err(DASH_NEGATIVE);
     }
     if !array.is_empty() && array.iter().all(|value| *value == 0.0) {
         return Err("is all zeros");
@@ -2277,10 +2280,14 @@ impl<'i, 'd> Run<'i, 'd> {
                     .copied()
                     .unwrap_or(0.0);
                 if !(0.0..=top).contains(&value) || value.fract() != 0.0 {
-                    self.repair(
-                        format!("{} outside 0…{top} or fractional: skipped", quoted(name)),
-                        at.from,
-                    );
+                    let text = format!("{} outside 0…{top} or fractional: skipped", quoted(name));
+                    if name == b"j" {
+                        // Brief S1-263 P5-3 (measure `p5`, `jfrac`, `jbig`): gs skips `j` and
+                        // stops on it under `-dPDFSTOPONERROR`; ISO 32000-2 8.4.3.4, Table 55.
+                        self.stop_repair(format!("{text} (ISO 32000-2 8.4.3.4)"), at.from);
+                    } else {
+                        self.repair(text, at.from);
+                    }
                     return Ok(());
                 }
                 if matches!(object, Some(Object::Real(_))) {
@@ -2357,7 +2364,13 @@ impl<'i, 'd> Run<'i, 'd> {
                     return Ok(());
                 };
                 if let Err(reason) = dash_valid(&array) {
-                    self.repair(format!("dash {reason}: skipped"), at.from);
+                    // Brief S1-263 P5-3 (measure `p5`, `dash`): a negative element is skipped and
+                    // gs stops on it under `-dPDFSTOPONERROR`; the other kinds keep the refusal.
+                    if reason == DASH_NEGATIVE {
+                        self.stop_repair(format!("dash {reason}: skipped"), at.from);
+                    } else {
+                        self.repair(format!("dash {reason}: skipped"), at.from);
+                    }
                     return Ok(());
                 }
                 if beyond {
@@ -2546,7 +2559,9 @@ impl<'i, 'd> Run<'i, 'd> {
             let bounds = self.path_box(&built.path, kind);
             let omit = Omit {
                 whole: empty,
-                ..Omit::part(kind, skip.reason).bounds(Bounds::Page(bounds))
+                ..Omit::part(kind, skip.reason)
+                    .bounds(Bounds::Page(bounds))
+                    .family(skip.family)
             };
             self.birth(omit, skip.code, &skip.text, skip.at);
         }
@@ -3214,6 +3229,17 @@ impl<'i, 'd> Run<'i, 'd> {
                 "colour in a d1 glyph has no effect (§9.6.5, class A)",
                 at.from,
             );
+            return Ok(());
+        }
+        // Brief S1-263 P5-4 (measures `p4` `fn_unk`, `fn_outs`): a tint function that does not
+        // parse (ISO 32000-2 7.10) or has fewer outputs than the alternate's components (8.6.6.4):
+        // as a space that does not parse, gs skips the operator (the colour before stays) and
+        // stops on it under `-dPDFSTOPONERROR`.
+        if !mode.uncolored
+            && let Some(check) = &self.it.tint_check
+            && let Some(fault) = check.fault(self.it.doc, &space)
+        {
+            self.stop_repair(format!("{}: {fault}", quoted(name)), at.from);
             return Ok(());
         }
         // ISO 32000-2 §8.6.5.6: DeviceGray, DeviceRGB, DeviceCMYK (itself, the base of Indexed, the
@@ -4154,8 +4180,10 @@ impl<'i, 'd> Run<'i, 'd> {
         };
         let ext = match found {
             Some(Ok(ext)) => ext,
+            // Brief S1-263 P5-3 (measure `p5`, `gsint`): an ExtGState that is not a dictionary
+            // (the one refusal of the parse) is skipped; gs stops on it under `-dPDFSTOPONERROR`.
             Some(Err(refusal)) => {
-                self.repair(format!("gs: {refusal}"), at.from);
+                self.stop_repair(format!("gs: {refusal}"), at.from);
                 return Ok(());
             }
             None => {
@@ -7171,10 +7199,14 @@ impl<'i, 'd> Run<'i, 'd> {
             return Ok(());
         };
         if frame.level != Level::Glyph {
-            self.repair(
-                format!("{} outside a glyph procedure: skipped", quoted(name)),
-                at.from,
-            );
+            let text = format!("{} outside a glyph procedure: skipped", quoted(name));
+            // Brief S1-263 P5-3 (measure `p5`, `d0out`): gs skips `d0` and stops on it under
+            // `-dPDFSTOPONERROR`; `d1` keeps the refusal (unmeasured).
+            if name == b"d0" {
+                self.stop_repair(text, at.from);
+            } else {
+                self.repair(text, at.from);
+            }
             return Ok(());
         }
         let kinds: &[Arg] = if name == b"d0" {
@@ -7832,6 +7864,32 @@ pub(crate) fn annotation(
         born(run, reason, text);
         note(run, "pdf.gs_repair", text);
     };
+    // S1-263 P5-7: a kind the engine has no model for leaves the annotation out whole, its record
+    // and note `render.unmodelled` (the run of one annotation keeps today's reading).
+    let unmodelled = |run: &mut Run<'_, '_>, kind: &str| {
+        let text = format!("not drawn yet: {kind}");
+        let omit = Omit::whole(Painted::Annotation, "annotation_appearance")
+            .bounds(Bounds::Page(rect))
+            .object(Some(place));
+        run.birth(omit, "render.unmodelled", &text, 0);
+        note(run, "render.unmodelled", &text);
+    };
+    // S1-263 P5-7: a `pdf.gs_repair` kind of the annotation sets the census flag and refuses only
+    // under the stop variant, as `Run::note` after P5-3; elsewhere it is drawn. The run of one
+    // annotation keeps today's flag. `true`: the kind refuses here.
+    let gs_repair = |run: &mut Run<'_, '_>, text: &str| -> bool {
+        if run.pick.is_some() {
+            run.memo.feature(Feature::GsRepair);
+            true
+        } else if run.it.gs_stop {
+            run.memo.feature(Feature::GsRepair);
+            run.memo.notes.refused(text);
+            true
+        } else {
+            run.memo.notes.drawn(text);
+            false
+        }
+    };
     // D1 of S1-150 (measure `s1150_widget`): a widget with no field gs draws nothing of, with a
     // message, and goes on; drawn as `Run::drawn_repair` marks a note, so it never stops.
     // An annotation the gs reading leaves out whole: its note, and its record where `/OC` does
@@ -7983,6 +8041,18 @@ pub(crate) fn annotation(
             run.memo.feature(feature);
         }
     }
+    // S1-263 P5-7: gs's own drawing the engine lacks, and a valid `/FixedPrint` with no usable
+    // target media (§12.5.6.22 places it relative to the media): the annotation left out.
+    if run.pick.is_none() {
+        if pending.synth {
+            unmodelled(run, ANNOT_SYNTH);
+            return Ok(());
+        }
+        if matches!(placing, Some((_, None))) {
+            unmodelled(run, FIXED_NO_MEDIA);
+            return Ok(());
+        }
+    }
     // Brief S1-252 P3d, D9 (measure `p3d`, `non.*`, `noas.*`): an absent `/AP /N` and an `/AP /N`
     // state dictionary without `/AS` take only their annotation. gs draws the `/R`, then `/D`
     // appearance, else its own, with a warning, and never stops; the engine draws the same,
@@ -8021,18 +8091,24 @@ pub(crate) fn annotation(
             run.memo.notes.drawn(repair);
         }
     } else if let Some(repair) = annotation.repair() {
-        // An appearance the repair leaves empty: nothing of the annotation is drawn.
-        if matches!(annotation.appearance(), Appearance::Empty) {
+        // An appearance the repair leaves empty: nothing of the annotation is drawn. S1-263
+        // P5-7: no measure names this arm, so outside the stop variant the annotation is left out.
+        let refuses = gs_repair(run, repair);
+        if !refuses || matches!(annotation.appearance(), Appearance::Empty) {
             born(run, "annotation_appearance", repair);
         }
         note(run, "pdf.gs_repair", repair);
-        run.memo.feature(Feature::GsRepair);
-        run.memo.notes.refused(repair);
+        if run.pick.is_some() {
+            run.memo.notes.refused(repair);
+        }
         // S1-130 D4, table rows 9 and 10: the absent `/AP /N` and `/AS` never stop `pdfwrite`.
         if [ifpdf_model::ANNOT_NO_N, ifpdf_model::ANNOT_NO_AS].contains(&repair) {
             run.memo.notes.lenient(repair);
         } else {
             run.memo.notes.strict(repair);
+        }
+        if !refuses {
+            return Ok(());
         }
     }
     // Brief S1-179, D1 (d), (e) (measure `s1179_p1`): the `/Border` of a `Link` with an appearance
@@ -8085,9 +8161,13 @@ pub(crate) fn annotation(
             match view {
                 OwnView::Empty => {}
                 OwnView::Warn(text) => note(run, "pdf.content", text),
+                // S1-263 P5-7: no measure names this arm: outside the stop variant the annotation
+                // is left out with its record.
                 OwnView::Repair(text) => {
+                    if !gs_repair(run, text) {
+                        born(run, "annotation_appearance", text);
+                    }
                     note(run, "pdf.gs_repair", text);
-                    run.memo.feature(Feature::GsRepair);
                 }
                 // D4 of S1-145: marked as `Run::repair` marks a note under the switch, else as
                 // `Run::drawn_repair`; the note is at the annotation, not on the top frame's
@@ -8106,7 +8186,12 @@ pub(crate) fn annotation(
                         run.memo.notes.drawn(text);
                     }
                 }
-                OwnView::Synth => run.memo.feature(Feature::AnnotationSynth),
+                OwnView::Synth => {
+                    run.memo.feature(Feature::AnnotationSynth);
+                    if run.pick.is_none() {
+                        unmodelled(run, ANNOT_SYNTH);
+                    }
+                }
                 OwnView::Noted(builder) => {
                     note(run, builder.code, builder.text);
                     // S1-162 D5 (c): the short `/Border` of a `Link`, nothing drawn, never stops.
@@ -8129,6 +8214,9 @@ pub(crate) fn annotation(
                     let Some(pieces) = crate::own_run::ready(run, &own)? else {
                         keep(run, place, crate::own_run::Kept::Synth);
                         run.memo.feature(Feature::AnnotationSynth);
+                        if run.pick.is_none() {
+                            unmodelled(run, ANNOT_SYNTH);
+                        }
                         return Ok(());
                     };
                     if run.kept.is_some() {
@@ -8194,12 +8282,9 @@ pub(crate) fn annotation(
             .as_ref()
             .is_some_and(|found| found.stream().is_some() || found.dict().is_none());
         if not_dict {
-            note(
-                run,
-                "pdf.gs_repair",
-                "/OC of the annotation appearance is not a dictionary: drawn",
-            );
-            run.memo.feature(Feature::GsRepair);
+            let text = "/OC of the annotation appearance is not a dictionary: drawn";
+            note(run, "pdf.gs_repair", text);
+            gs_repair(run, text);
         } else {
             let layers = &run.it.layers;
             let (visible, set) = run.memo.visible(
@@ -8246,12 +8331,9 @@ pub(crate) fn annotation(
         Ok(None) => (UNIT, UNIT, false),
         Err(()) => {
             // The model does not let such a `/Rect` through; for another path, as gs does.
-            left_out(
-                run,
-                "annotation_rect",
-                "annotation /Rect is not 4 numbers: the annotation is not drawn",
-            );
-            run.memo.feature(Feature::GsRepair);
+            let text = "annotation /Rect is not 4 numbers: the annotation is not drawn";
+            left_out(run, "annotation_rect", text);
+            gs_repair(run, text);
             return Ok(());
         }
     };
@@ -8294,20 +8376,14 @@ pub(crate) fn annotation(
                 None
             };
             let Some((exact, gs, matrix_beyond)) = matrix else {
-                left_out(
-                    run,
-                    "annotation_appearance",
-                    &format!("annotation appearance: {refusal}: not drawn"),
-                );
-                run.memo.feature(Feature::GsRepair);
+                let text = format!("annotation appearance: {refusal}: not drawn");
+                left_out(run, "annotation_appearance", &text);
+                gs_repair(run, &text);
                 return Ok(());
             };
-            note(
-                run,
-                "pdf.gs_repair",
-                "annotation appearance has no /BBox: the appearance drawn without scaling, clipped to [0 0 1 1]",
-            );
-            run.memo.feature(Feature::GsRepair);
+            let text = "annotation appearance has no /BBox: the appearance drawn without scaling, clipped to [0 0 1 1]";
+            note(run, "pdf.gs_repair", text);
+            gs_repair(run, text);
             (UNIT, UNIT, exact, gs, matrix_beyond, false)
         }
     };
@@ -8448,9 +8524,21 @@ pub(crate) fn annotation(
     let mode = run.frame().map(|frame| frame.mode).unwrap_or_default();
     let mut state = GState::new(ctm);
     run.bbox_clip(&mut state, &bbox_gs, ctm);
+    // S1-263 P5-7 (ISO 32000-2 Table 166, a PDF 2.0 file): the appearance is painted onto the page
+    // with the annotation's `/BM`; `/CA`, `/ca` are not used with an appearance stream.
+    let blend = if pending.opacity && !run.force.opaque {
+        appearance_opacity(run, &annotation.value, place)?
+    } else {
+        None
+    };
+    if let Some(blend) = &blend
+        && group.is_none()
+    {
+        state.blend = Arc::clone(blend);
+    }
     let caller = Box::new(Caller {
         alpha: state.alpha,
-        blend: state.blend.clone(),
+        blend: blend.unwrap_or_else(|| state.blend.clone()),
         soft_mask: state.soft_mask.clone(),
         overprint: state.overprint,
     });
@@ -8525,6 +8613,72 @@ pub(crate) fn annotation(
     }
     run.segments()?;
     Ok(())
+}
+
+/// The kind of an annotation gs draws by its own means (S1-263 P5-7).
+const ANNOT_SYNTH: &str = "an annotation appearance a reader draws by its own means";
+/// The kind of a valid `/FixedPrint` with no usable target media (S1-263 P5-7).
+const FIXED_NO_MEDIA: &str =
+    "Watermark /FixedPrint with no usable target media (ISO 32000-2 12.5.6.22)";
+/// The note of `/CA`, `/ca` of an annotation with an appearance stream (S1-263 P5-7).
+pub(crate) const ANNOT_CA_IGNORED: &str =
+    "annotation /CA, /ca with an appearance stream are not used (ISO 32000-2 Table 166): ignored";
+
+/// The `/BM` of a PDF 2.0 annotation with an appearance stream (S1-263 P5-7, Table 166): a name
+/// of Tables 134, 135, else `/Normal` with a `pdf.content` note naming 11.6.3; and the note of
+/// [`ANNOT_CA_IGNORED`] where `/CA` or `/ca` is not 1. `None`: no `/BM`. A mode other than
+/// `/Normal` takes the `pdf.by_standard` note: gs paints the appearance as without it (measure
+/// `table_p5_5`, `ann.v2.bm` against its twin), the twin with `/CA` equals gs.
+fn appearance_opacity(
+    run: &mut Run<'_, '_>,
+    annotation: &Value,
+    place: ObjId,
+) -> Result<Option<Arc<Object>>, Error> {
+    let mut notes = Vec::new();
+    for key in [b"CA".as_slice(), b"ca"] {
+        let value = run.key(annotation, key)?;
+        let alpha = value.as_ref().and_then(Value::object).and_then(number);
+        if value.is_some() && alpha != Some(1.0) {
+            notes.push(("pdf.content", ANNOT_CA_IGNORED.to_string()));
+            break;
+        }
+    }
+    let blend = run.key(annotation, b"BM")?.map(|found| match found.object() {
+            Some(Object::Name(name)) if blend_known(name.as_bytes()) => {
+                if !matches!(name.as_bytes(), b"Normal" | b"Compatible") {
+                    notes.push((
+                        crate::BY_STANDARD,
+                        format!(
+                            "annotation /BM /{}: the appearance painted onto the page in this blend mode (ISO 32000-2 Table 166)",
+                            quoted(name.as_bytes())
+                        ),
+                    ));
+                }
+                Arc::new(Object::Name(name.clone()))
+            }
+            other => {
+                let what = match other {
+                    Some(Object::Name(name)) => format!("/{}", quoted(name.as_bytes())),
+                    _ => "not a name".into(),
+                };
+                notes.push((
+                    "pdf.content",
+                    format!(
+                        "annotation /BM {what} is not a blend mode (ISO 32000-2 11.6.3): Normal"
+                    ),
+                ));
+                normal_blend()
+            }
+        });
+    for (code, text) in notes {
+        run.memo.notes.push(ifpdf_model::Warning {
+            code,
+            text,
+            object: Some(place),
+            offset: None,
+        });
+    }
+    Ok(blend)
 }
 
 /// [0 0 1 1]: `/Rect` and the appearance clip without `/BBox` in gs (`research/29` §1.5).
@@ -9374,7 +9528,7 @@ pub(crate) fn inline_image(
         run.omitting(
             Some(Omit::whole(Painted::InlineImage, "image_dict")),
             |run| {
-                run.repair("inline image without ID", bi);
+                run.repair("inline image without ID (ISO 32000-2 8.9.7)", bi);
             },
         );
         return Ok(());

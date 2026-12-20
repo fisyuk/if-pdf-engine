@@ -407,8 +407,12 @@ col.fill.lab_nowp	fill	lab_nowp	forbidden	8.6.5.4	eq:col.fill.lab:pdf.content
 col.fill.icc_n	fill	icc_n	forbidden	Table 65	eq:col.twin.icc_n1:pdf.gs_repair
 col.fill.indexed_hival	fill	indexed_hival	forbidden	8.6.6.3	eq:col.twin.gray0:pdf.gs_repair
 col.fill.indexed_short	fill	indexed_short	forbidden	8.6.6.3	eq:col.fill.indexed:pdf.gs_repair
-col.fill.sep_fnout	fill	sep_fnout	forbidden	8.6.6.4	object:8.6.6.4
+col.fill.sep_fnout	fill	sep_fnout	forbidden	8.6.6.4	eq:col.twin.gray7:pdf.gs_repair
 col.fill.devn_names	fill	devn_names	forbidden	8.6.6.5	object:8.6.6.5
+col.fill.sep_fnop	fill	sep_fnop	forbidden	7.10.5	eq:col.twin.gray7:pdf.gs_repair
+col.formgroup.icc_tagless	formgroup	icc_tagless	forbidden	8.6.5.5	eq:col.formgroup.rgb:pdf.by_standard
+col.formgroup.icc_nodecode	formgroup	icc_nodecode	forbidden	8.6.5.5	eq:col.formgroup.gray:pdf.by_standard
+col.formgroup.calgray_bad	formgroup	calgray_bad	forbidden	Table 62	object:Table 62
 col.fill.devn_all	fill	devn_all	forbidden	8.6.6.5	eq:col.twin.all25:pdf.content
 col.fill.devn_allnone	fill	devn_allnone	allowed	8.6.6.5	none
 col.iccalt.devn3	iccalt	devn3	allowed	Table 65	marks
@@ -430,6 +434,7 @@ col.twin.nch_nchannel	twin	nch_nchannel	allowed	8.6.6.5	marks
 col.twin.gray0	twin	gray0	allowed	8.6.8	marks
 col.twin.gray3	twin	gray3	allowed	8.6.8	marks
 col.twin.gray6	twin	gray6	allowed	8.6.8	marks
+col.twin.gray7	twin	gray7	allowed	8.6.8	marks
 col.twin.rgb0	twin	rgb0	allowed	8.6.8	marks
 col.twin.pat_col	twin	pat_col	allowed	8.6.8	marks
 col.twin.spot1	twin	spot1	allowed	8.6.8	marks
@@ -505,6 +510,7 @@ img.keymask.sep	keymask	sep	allowed	8.9.6.4	marks
 img.keymask.rgb_bpc1	keymask	rgb_bpc1	allowed	8.9.6.4	marks
 img.keymask.rgb_bpc16	keymask	rgb_bpc16	allowed	8.9.6.4	marks
 img.keymask.badcount	keymask	badcount	forbidden	8.9.6.4	eq:img.twin.rgb4:pdf.content
+img.keymask.long	keymask	long	forbidden	8.9.6.4	object:8.9.6.4
 img.smask.bpc1	smask	bpc1	allowed	11.6.5.2	marks
 img.smask.bpc8	smask	bpc8	allowed	11.6.5.2	marks
 img.smask.bpc16	smask	bpc16	allowed	11.6.5.2	marks
@@ -608,6 +614,10 @@ ann.nosub.absent	nosub	absent	forbidden	Table 166	object:Table 166
 ann.nosub.undef	nosub	undef	forbidden	Table 166	object:Table 166
 ann.nosub.num	nosub	num	forbidden	Table 166	object:Table 166
 ann.nosub.noap	nosub	noap	forbidden	Table 166	none:pdf.gs_repair
+ann.v2.ca	v2	ca	forbidden	Table 166	eq:ann.twin.opaque:pdf.content
+ann.twin.opaque	twin	opaque	allowed	Table 166	marks
+ann.v2.bm	v2	bm	allowed	Table 166	eq:ann.twin.bm:pdf.by_standard
+ann.twin.bm	twin	bm	allowed	Table 166	marks
 pat.ext.op	ext	op	allowed	11.6.7	eq:pat.twin.op
 pat.twin.op	twin	op	allowed	11.6.7	marks
 form.group.foo_ca	group	foo_ca	allowed	Table 94	eq:form.twin.foo_ca:pdf.by_standard
@@ -635,4 +645,15 @@ t3.d1.group	d1	group	allowed	9.6.4	eq:t3.twin.group:pdf.by_standard
 t3.twin.group	twin	group	allowed	9.6.4	marks
 t3.d1.smask	d1	smask	allowed	9.6.4	eq:t3.twin.smask
 t3.twin.smask	twin	smask	allowed	9.6.4	marks
+t3.d0.parts_sm	d0	parts_sm	allowed	9.3.8	eq:t3.twin.parts_one
+t3.twin.parts_one	twin	parts_one	allowed	9.3.8	marks
+t3.d0.parts_own	d0	parts_own	allowed	9.3.8	eq:t3.twin.parts_own_one
+t3.twin.parts_own_one	twin	parts_own_one	allowed	9.3.8	marks
 blend.compat.b	compat	b	forbidden	11.6.3	none:pdf.content
+op.j_frac	j	frac	forbidden	8.4.3.4	eq:op.twin.j_frac:pdf.gs_repair
+op.twin.j_frac	twin	j_frac	allowed	8.4.3.4	marks
+op.tr9	tr	9	forbidden	9.3.6	eq:op.twin.tr9:pdf.gs_repair
+op.twin.tr9	twin	tr9	allowed	9.3.6	marks
+op.inline_noid	inline	noid	forbidden	8.9.7	object:8.9.7:pdf.gs_repair
+op.sh_nocoords	sh	nocoords	forbidden	8.7.4.3	object:8.7.4.3:pdf.gs_repair
+op.cmap_unknown	cmap	unknown	forbidden	9.7.5.2	object:9.7.5.2

@@ -457,17 +457,21 @@ fn result_cache_keys_intent_and_mode() {
     assert_eq!(cell.plate("SpotA"), 65535);
 }
 
-/// gs complaints (R11). `/N` not matching the profile stays a refusal with its kind in `repairs`
-/// (S1-50 int. 3); the draft takes Device by `/N`. A profile the engine does not process (garbage
+/// gs complaints (R11). `/N` not matching the profile: outside the stop variant the fill is left
+/// out, its kind a drawn `pdf.gs_repair` note (brief S1-263 P5-5; a refusal with the kind in
+/// `repairs` only under the stop variant, S1-50 int. 3, which these cells do not open); the draft
+/// takes Device by `/N`. A profile the engine does not process (garbage
 /// bytes, a profile stream that does not decode) gives way to `/Alternate`, else Device by `/N`, in
 /// both modes: painted as that space directly, one `pdf.content` note (S1-50 C7; ISO 32000-2
 /// §8.6.5.5, Table 65).
 #[test]
 fn broken_profiles() {
     let case = "/INw cs 0.25 0.5 0.75 sc";
-    let refused = run(&format!("{case}{F}"));
-    assert_eq!(refused.painted, [Painted::Refused]);
-    assert_eq!(refused.codes(), ["pdf.gs_repair"]);
+    let left = run(&format!("{case}{F}"));
+    assert_eq!(left.painted, [Painted::Cancelled]);
+    assert!(left.codes().is_empty(), "{:?}", left.codes());
+    let drawn: Vec<_> = left.notes.drawn.iter().map(|note| note.code).collect();
+    assert_eq!(drawn, ["pdf.gs_repair"]);
     let draft = run_in(&format!("{case}{F}"), true);
     let device = run(&format!("0.25 0.5 0.75 rg{F}"));
     assert_eq!(draft.painted, [Painted::Ink]);

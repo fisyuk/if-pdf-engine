@@ -889,10 +889,9 @@ fn cheap_page_served() {
     assert_eq!(hits, (2, 0));
 }
 
-/// T3 of brief S1-207 P1: a page of fills and one small CMYK image (page pixels 83–112 × 66–95
-/// at 100 ppi). Windows A and B hold the image's visible area, C cuts through it.
-#[test]
-fn page_records_follow_the_cut() {
+/// The page of `page_records_follow_the_cut`: fills and one small CMYK image (page pixels
+/// 83–112 × 66–95 at 100 ppi).
+fn cut_page() -> Arc<Document> {
     // Brief S1-215 P2: a window that cuts a fill's rows cuts the record too, so both fills lie
     // inside B's rows [60, 120) with a margin (rows 70 to 108 and 80 to 101): A holds them whole
     // and its record's row extent lets B be served.
@@ -907,18 +906,28 @@ fn page_records_follow_the_cut() {
          /BitsPerComponent 8",
         &samples(64, 3),
     )];
-    let doc = open(pdf.bytes());
+    open(pdf.bytes())
+}
+
+/// A window of the page of `cut_page` at 100 ppi, in bands.
+fn cut_window(x: i32, y: i32, width: u32, height: u32) -> Options {
+    let mut options = banded(100);
+    options.window = Some(Window {
+        x,
+        y,
+        width,
+        height,
+    });
+    options
+}
+
+/// T3 of brief S1-207 P1: the page of `cut_page`. Windows A and B hold the image's visible area,
+/// C cuts through it.
+#[test]
+fn page_records_follow_the_cut() {
+    let doc = cut_page();
     let kept = KeptDocument::new(doc.clone(), u64::MAX);
-    let window = |x, y, width, height| {
-        let mut options = banded(100);
-        options.window = Some(Window {
-            x,
-            y,
-            width,
-            height,
-        });
-        options
-    };
+    let window = cut_window;
     let (a, b, c) = (
         window(60, 50, 80, 80),
         window(70, 60, 60, 60),
@@ -931,6 +940,48 @@ fn page_records_follow_the_cut() {
         served.push(kept.stats().page_hits - before);
     }
     assert_eq!(served, [0, 1, 0, 1], "{:?}", kept.stats());
+}
+
+/// T4 of brief S1-268 P1: `Limits::cut_page_bytes` on the page and windows A and C of
+/// `page_records_follow_the_cut`. Under 0, C's cut record is not kept but counted, and C renders
+/// as with the default and no store; A, which cuts nothing, is kept; a record kept under the
+/// default serves C under 0.
+#[test]
+fn cut_page_bytes_bounds_cut_records() {
+    let doc = cut_page();
+    let page = doc.page(1).unwrap().unwrap();
+    let measured = |options: &Options| format!("{:?}", render_measured(&doc, &page, options));
+    let bounded = |options: &Options, bytes| {
+        let mut options = options.clone();
+        options.limits.cut_page_bytes = bytes;
+        options
+    };
+    let (a, c) = (cut_window(60, 50, 80, 80), cut_window(90, 50, 80, 80));
+    let fresh = measured(&c);
+    let kept = KeptDocument::new(doc.clone(), u64::MAX);
+    for _ in 0..2 {
+        let before = kept.stats();
+        assert_eq!(measured(&with(&bounded(&c, 0), &kept)), fresh);
+        let after = kept.stats();
+        assert_eq!(
+            (after.pages, after.cut_pages_dropped, after.page_hits),
+            (before.pages, before.cut_pages_dropped + 1, before.page_hits),
+            "{after:?}"
+        );
+    }
+    let before = kept.stats();
+    same(&doc, &kept, &bounded(&a, 0)).expect("renders");
+    let after = kept.stats();
+    assert_eq!(
+        (after.pages, after.cut_pages_dropped),
+        (before.pages + 1, before.cut_pages_dropped),
+        "{after:?}"
+    );
+    let kept = KeptDocument::new(doc.clone(), u64::MAX);
+    same(&doc, &kept, &c).expect("renders");
+    assert_eq!(kept.stats().pages, 1, "{:?}", kept.stats());
+    same(&doc, &kept, &bounded(&c, 0)).expect("renders");
+    assert_eq!(kept.stats().page_hits, 1, "{:?}", kept.stats());
 }
 
 /// T4 of brief S1-207 P1: a 400 × 400 px page covered by one image; the page record of a window

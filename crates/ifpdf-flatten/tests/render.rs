@@ -2,7 +2,9 @@
 //! (a) with `Render`, 'no double printing', (b) and untouched — `common::flattened`.
 mod common;
 
-use common::{changed, flattened, flattened_with, id, obj, open, params, refused, saved};
+use common::{
+    changed, flattened, flattened_with, id, obj, open, params, raster_images, refused, saved,
+};
 use ifpdf_cos::testing::stream_object;
 use ifpdf_flatten::{AnnotRef, Annotations, Flatten, Report, error};
 use ifpdf_model::{Document, Name, Object};
@@ -124,25 +126,35 @@ fn printed_annotation_is_rendered_and_dropped() {
 
 #[test]
 fn self_drawn_views_are_refused_by_render() {
-    // R4: gs's own appearance ('R11+') — `flatten.render`, the document as before.
+    // R4: gs's own appearance ('R11+') — `flatten.render`, the document as before (the flatten
+    // renders an annotation by itself, which keeps the refusal after S1-263 P5-7).
     let link = obj("<< /Type /Annot /Subtype /Link /Rect [60 60 90 90] /F 4 >>");
     let popup = obj("<< /Type /Annot /Subtype /Popup /Rect [60 60 90 90] /Open true /F 4 >>");
     for annotation in [link, popup] {
         let objects = doc("", "", "/Annots [6 0 R]", PAINT, vec![annotation]);
         assert_eq!(refused(&objects, &render()).code, error::RENDER);
     }
-    // A 2.0 file: the `/CA` of a drawn annotation's dictionary.
-    let objects = doc(
-        "/Version /2.0",
-        "",
-        "/Annots [6 0 R]",
-        PAINT,
-        vec![
-            square("10 10 30 30", "/F 4 /CA 0.5 /AP << /N 7 0 R >>"),
-            view(),
-        ],
-    );
-    assert_eq!(refused(&objects, &render()).code, error::RENDER);
+    // A 2.0 file: the `/CA` of a drawn annotation's dictionary is unused since S1-263 P5-7 (ISO
+    // 32000-2 Table 166): the page flattens as without the entry.
+    let pixels = |objects: &[Vec<u8>]| {
+        let (report, output) = flattened(objects, &render());
+        (raster_images(&output, &report).into_iter())
+            .map(|(_, data)| data)
+            .collect::<Vec<_>>()
+    };
+    let square_with = |rest: &str| {
+        let annotation = square("10 10 30 30", rest);
+        doc(
+            "/Version /2.0",
+            "",
+            "/Annots [6 0 R]",
+            PAINT,
+            vec![annotation, view()],
+        )
+    };
+    let unused = pixels(&square_with("/F 4 /CA 0.5 /AP << /N 7 0 R >>"));
+    assert!(!unused.is_empty());
+    assert!(unused == pixels(&square_with("/F 4 /AP << /N 7 0 R >>")));
 }
 
 #[test]

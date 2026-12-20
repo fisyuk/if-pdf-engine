@@ -10,9 +10,9 @@
 //!   ones — 32760 on their own channel; at 16 bit there is no composite.
 //! - JPEG: bytes = `ifpdf_jpeg::encode` of 255 − plate, 1 component, 8 bit, baseline, JFIF density
 //!   = ppi; a white page decompresses into 255; the empty plates of a page — the same bytes.
-//! - A refusal: what is not ready without 'draft' — `render.not_ready`, no outputs, the list by
-//!   R11; the raster was not allocated (the thread's counting allocator); with 'draft' — files,
-//!   `render.draft`, `skipped`.
+//! - A font refusal (S1-263 P5-6): the show is left out with its `font` record, the files of
+//!   every page written, nothing `skipped`, no `render.draft`. No case here refuses a page
+//!   since S1-263 P5 (a `For QUEUE` line of its `result.md`).
 #![allow(unsafe_code)]
 
 #[allow(dead_code)]
@@ -764,11 +764,12 @@ fn text_page(media: &str) -> PageSpec<'_> {
 
 const A4: &str = "0 0 595 842";
 
-/// Five A4 pages, the third with text: without 'draft' — `render.not_ready` as a list, no outputs,
-/// the raster was not allocated for any page; with 'draft' — the files of all pages, `render.draft`
-/// and `skipped` for the third.
+/// Five A4 pages, the third with text in a font whose CMap the engine refuses: since S1-263 P5-6
+/// the show is left out with its `font` record (formerly `render.not_ready` before any raster,
+/// the draft drawing the page without the text): the files of all pages, nothing `skipped`, no
+/// `render.draft`, and the third page's plates are those of its rectangle without the text.
 #[test]
-fn not_ready_page_refuses_before_any_raster() {
+fn refused_font_show_left_out_on_its_page() {
     let plain = page(A4, "0.2 0.4 0.6 0.8 k 10 10 500 700 re f");
     let pages = [
         page(A4, plain.content),
@@ -779,87 +780,22 @@ fn not_ready_page_refuses_before_any_raster() {
     ];
     let file = pdf(&pages);
     let engine = engine();
-    let (refused, peak) = peak_of(|| {
-        run(
-            &engine,
-            sep::Options {
-                ppi: 300,
-                ..Default::default()
-            },
-            &file,
-        )
-    });
-    assert_eq!(error_code(&refused).as_deref(), Some("render.not_ready"));
-    assert_eq!(
-        error_text(&refused),
-        "page 3: font not drawn: text_type0_cmap_refused; draft mode draws the page \
-         (-difPDFDraft on the command line)"
-    );
-    // One A4 plate at 300 ppi is 2,480 × 3,508 bytes; none was allocated.
-    let plane = 2480 * 3508;
-    assert!(peak < plane / 2, "peak {peak} at plate {plane}");
-
-    // The same with `pages` in reverse order — the list in ascending order.
-    let two = pdf_two_not_ready();
-    let run2 = run(
-        &engine,
-        sep::Options {
-            ppi: 72,
-            pages: Some(vec![3, 1]),
-            ..Default::default()
-        },
-        &two,
-    );
-    assert_eq!(
-        error_text(&run2),
-        "page 1: font not drawn: text_type0_cmap_refused; page 3: font not drawn: \
-         text_type0_cmap_refused; draft mode draws the page (-difPDFDraft on the command line)"
-    );
-
-    let draft = run(
-        &engine,
-        sep::Options {
-            ppi: 72,
-            draft: true,
-            ..Default::default()
-        },
-        &file,
-    );
-    assert_eq!(draft.outcome.status, Status::Warning);
-    assert_eq!(draft.outputs.len(), 5 * 5);
-    let data = draft.outcome.data.as_ref().unwrap();
-    for (k, p) in data["pages"].as_array().unwrap().iter().enumerate() {
-        let skipped = p["skipped"].as_array().unwrap();
-        if k == 2 {
-            assert_eq!(
-                skipped,
-                &vec![json!({
-                    "task": "font not drawn",
-                    "features": ["text_type0_cmap_refused", "text_type0_predefined"]
-                })]
-            );
-        } else {
-            assert!(skipped.is_empty());
-        }
+    let options = |pages: Option<Vec<u32>>| sep::Options {
+        ppi: 72,
+        pages,
+        ..Default::default()
+    };
+    let drawn = run(&engine, options(None), &file);
+    assert_eq!(drawn.outcome.status, Status::Warning, "{:?}", drawn.outcome);
+    assert_eq!(drawn.outputs.len(), 5 * 5);
+    let data = drawn.outcome.data.as_ref().unwrap();
+    for p in data["pages"].as_array().unwrap() {
+        assert!(p["skipped"].as_array().is_none_or(Vec::is_empty), "{p}");
     }
-    let warned: Vec<&str> = draft
-        .outcome
-        .messages
-        .iter()
-        .filter(|m| m.code == "render.draft")
-        .map(|m| m.text.as_str())
-        .collect();
-    assert_eq!(warned.len(), 1, "{warned:?}");
-    assert!(warned[0].starts_with("page 3: "), "{warned:?}");
-    // A page with text in 'draft' — the plates of a rectangle without text.
+    assert!(!(drawn.outcome.messages.iter()).any(|m| m.code == "render.draft"));
     let rect_only = run(
         &engine,
-        sep::Options {
-            ppi: 72,
-            pages: Some(vec![3]),
-            draft: true,
-            ..Default::default()
-        },
+        options(Some(vec![3])),
         &pdf(&[
             page(A4, ""),
             page(A4, ""),
@@ -869,19 +805,11 @@ fn not_ready_page_refuses_before_any_raster() {
     for p in PROCESS {
         let file = format!("p3({p}).tif");
         assert_eq!(
-            output(&draft, &file).bytes,
+            output(&drawn, &file).bytes,
             output(&rect_only, &file).bytes,
             "{file}"
         );
     }
-}
-
-fn pdf_two_not_ready() -> Vec<u8> {
-    pdf(&[
-        text_page("0 0 20 20"),
-        page("0 0 20 20", ""),
-        text_page("0 0 20 20"),
-    ])
 }
 
 /// The names and order of the ticket pages, `prefix`; at 16 bit there is no composite.

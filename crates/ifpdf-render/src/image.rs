@@ -66,7 +66,75 @@ pub(crate) struct Notes {
     /// work left or whose `/FFilter` output is over it ([`ifpdf_image::Error::External`], brief
     /// S1-263 P2-2): the image left out, the page drawn, in every reading.
     pub(crate) external: Vec<String>,
+    /// `render.unmodelled`: an `R7+` kind of an allowed shape (S1-263 P5-5), the image left out;
+    /// the kind stays in `not_ready` for the draft's list and the mask routes.
+    pub(crate) unmodelled: Vec<String>,
 }
+
+/// The `R7+` kinds that keep the page refusal (S1-263 P5-5): the `/SMask` refusals of
+/// `ifpdf-image` (site 17, part P6) and an external `/Mask` or `/SMask` stream over the image work
+/// (S1-263 P2-2 keeps its refusal).
+pub(crate) fn r7_keeps(kind: &str) -> bool {
+    const KEEP: &[&str] = &[
+        "/SMask on an inline image",
+        "image /SMask is not a stream",
+        "/Matte is not",
+        "decompression: external stream",
+    ];
+    KEEP.iter().any(|start| kind.starts_with(start))
+}
+
+/// The class of an `R7+` image kind (S1-263 P5-5): a dictionary the standard forbids
+/// (`image_dict`, `pdf.content` naming the clause), a decode fault (`image_data`, `pdf.gs_repair`
+/// drawn), else a shape the standard allows that the engine does not draw yet (`unmodelled`).
+fn r7_class(kind: &str) -> R7Class {
+    const DICT: &[(&str, &str)] = &[
+        ("/Mask: not a stream", "ISO 32000-2 8.9.6.3"),
+        ("/Mask is longer than 2·n", "ISO 32000-2 8.9.6.4"),
+        ("/Mask with a non-number", "ISO 32000-2 8.9.6.4"),
+        ("/Mask: /Filter is not made of names", "ISO 32000-2 7.4"),
+        (
+            "/Mask: /Filter is neither a name nor an array",
+            "ISO 32000-2 7.4",
+        ),
+        ("image without a space", "ISO 32000-2 8.9.5"),
+        ("image XObject is not a stream", "ISO 32000-2 8.9.5"),
+        ("image dictionary is not a dictionary", "ISO 32000-2 8.9.5"),
+        ("/Decode is not an array", "ISO 32000-2 8.9.5.2"),
+        ("odd /Decode", "ISO 32000-2 8.9.5.2"),
+        ("inline image without data", "ISO 32000-2 8.9.7"),
+        ("CCITT /Columns outside 1…2^32", "ISO 32000-2 7.4.6"),
+        (
+            "filter /Crypt is not the first filter",
+            "ISO 32000-2 7.4.10",
+        ),
+    ];
+    const DATA: &[&str] = &[
+        "CCITT /Columns 0",
+        "CCITT: damaged row",
+        "JPX: output does not match the header",
+        "JPX: plane is not W·H",
+        "DCT",
+    ];
+    if let Some((_, clause)) = DICT.iter().find(|(start, _)| kind.starts_with(start)) {
+        return R7Class::Dict(clause);
+    }
+    if DATA.iter().any(|start| kind.starts_with(start)) {
+        return R7Class::Data;
+    }
+    R7Class::Unmodelled
+}
+
+/// See [`r7_class`].
+enum R7Class {
+    Dict(&'static str),
+    Data,
+    Unmodelled,
+}
+
+/// The `pdf.by_standard` note of an image drawn without its `/Interpolate` (S1-263 P5-5): a JPX
+/// `colr` 17 image or a 16-bit `Indexed` one.
+const INTERPOLATE_OFF: &str = "image: by the standard (ISO 32000-2 §8.9.5.3, Table 87: /Interpolate is a hint): a JPX colr 17 or 16-bit Indexed image drawn without interpolation";
 
 /// A record of the divergence of the `Indexed` index of an image from gs (S7 of S1-15 for an
 /// image).
@@ -908,10 +976,12 @@ pub(crate) struct Page<'d> {
     pub(crate) at: Option<ifpdf_model::Omitted>,
     /// The image's record, the first site's: one per paint.
     born: Option<ifpdf_model::Omitted>,
+    /// A 'draft' render (`Options::draft`): an `R7+` kind takes the draft's record.
+    draft: bool,
 }
 
 impl<'d> Page<'d> {
-    pub(crate) fn new(limits: &crate::Limits) -> Page<'d> {
+    pub(crate) fn new(limits: &crate::Limits, draft: bool) -> Page<'d> {
         Page {
             cache: None,
             work: Data::new(usize::try_from(limits.image_work).unwrap_or(usize::MAX)),
@@ -924,6 +994,7 @@ impl<'d> Page<'d> {
             not_drawn: 0,
             at: None,
             born: None,
+            draft,
         }
     }
 
@@ -959,8 +1030,10 @@ impl<'d> Page<'d> {
 
     /// The image in hand left out by the draft where no note is: its record with the text of
     /// its kind in the page's list.
-    pub(crate) fn draft_out(&mut self, text: &str) {
-        self.omit("draft", DRAFT, text, true);
+    /// The image in hand left out as a kind the engine does not draw yet (S1-263 P5-1): its record
+    /// of reason `unmodelled`, the note [`crate::device::UNMODELLED`] born with it.
+    pub(crate) fn unmodelled_out(&mut self, text: &str) {
+        self.omit("unmodelled", crate::device::UNMODELLED, text, true);
     }
 
     pub(crate) fn take_notes(&mut self) -> Notes {
@@ -972,6 +1045,17 @@ impl<'d> Page<'d> {
             push(&mut self.notes.warnings, text);
         }
         for text in notes.repairs {
+            // S1-263 P5-5 (coordinator ruling on the step 4 stop, measure `gsrep`
+            // `flate_reserved_smask`): an image decoded with a repair note is not drawn; no
+            // measure shows such a drawing equal to gs, so it is left out with its record.
+            if !self.draft {
+                self.omit(
+                    "image_data",
+                    "pdf.gs_repair",
+                    &format!("image: {text}"),
+                    true,
+                );
+            }
             push(&mut self.notes.repairs, text);
         }
         // K10 (brief S1-102): for the own data of an image XObject a drawn kind with `was` stands
@@ -986,7 +1070,7 @@ impl<'d> Page<'d> {
             .collect();
         for text in notes.not_ready {
             if !drawn.iter().any(|note| note.was.as_ref() == Some(&text)) {
-                self.omit("draft", DRAFT, &draft_text(&text), true);
+                self.r7_out(&text);
                 push(&mut self.notes.not_ready, text);
             }
         }
@@ -1000,8 +1084,35 @@ impl<'d> Page<'d> {
 
     fn not_ready(&mut self, kind: impl std::fmt::Display) {
         let text = kind.to_string();
-        self.omit("draft", DRAFT, &draft_text(&text), true);
+        self.r7_out(&text);
         push(&mut self.notes.not_ready, text);
+    }
+
+    /// The image in hand left out for the `R7+` kind `text` (S1-263 P5-5): its record and note by
+    /// the kind's class ([`r7_class`]); in a 'draft' the draft's record. The kind refuses no page
+    /// (the draft's list names it), but those [`r7_keeps`] names.
+    fn r7_out(&mut self, text: &str) {
+        if self.draft || r7_keeps(text) {
+            self.omit("draft", DRAFT, &draft_text(text), true);
+            return;
+        }
+        match r7_class(text) {
+            R7Class::Dict(clause) => {
+                let note = format!("image: {text} ({clause}): not drawn");
+                self.omit_by("image_dict", "pdf.content", &note, true, Some(clause));
+                self.content(note);
+            }
+            R7Class::Data => {
+                let note = format!("image: {text}");
+                self.omit("image_data", "pdf.gs_repair", &note, true);
+                push(&mut self.notes.drawn, text.to_string());
+            }
+            R7Class::Unmodelled => {
+                let note = crate::device::unmodelled_text(&format!("image ({text})"));
+                self.unmodelled_out(&note);
+                push(&mut self.notes.unmodelled, note);
+            }
+        }
     }
 
     /// A forbidden image key ([`Notes::content`]).
@@ -1049,7 +1160,7 @@ fn refused(dev: &mut Device<'_>, error: ifpdf_image::Error) -> Result<(), Error>
             Ok(())
         }
         ifpdf_image::Error::NotReady(text) => {
-            dev.images.omit("draft", DRAFT, &draft_text(&text), true);
+            dev.images.r7_out(&text);
             push(&mut dev.images.notes.not_ready, text);
             Ok(())
         }
@@ -1110,10 +1221,26 @@ pub(crate) fn draw(
     };
     dev.images.at = None;
     if let Some(record) = dev.images.born.take() {
+        // S1-263 P5 (coordinator ruling on the step 4 stop, measure `gsrep` `inline_after_png`):
+        // an inline image left out for its data, whose end the content found by the syntax (the
+        // first `EI` after `ID`, ISO 32000-2 8.9.7), leaves the content after it drawn: it is
+        // valid by the standard, where gs paints nothing more of the stream.
+        if !records
+            && !dev.images.draft
+            && record.reason == "image_data"
+            && image.inline_data().is_some()
+        {
+            push(&mut dev.images.notes.standard, INLINE_REST.to_string());
+        }
         dev.omit(record);
     }
     result
 }
+
+/// The `pdf.by_standard` note of an inline image left out for its data, the content after its
+/// `EI` drawn (S1-263 P5).
+const INLINE_REST: &str = "inline image not drawn for its data: the content after its EI is \
+                           drawn (ISO 32000-2 8.9.7)";
 
 /// The checks of an image in a records run: its keys and its data, nothing drawn; the image's
 /// own data read as in a drawn paint (its measured repair kinds drawn).
@@ -2320,6 +2447,16 @@ fn draw_opened(
     let filter = dev.image_filter;
     let off = key || uninterpolated(mask_src.is_some(), &space, layout.bits, opened.decode());
     let interp = placement_filter(filter, image, &placement, off);
+    // `/Interpolate` is a hint (ISO 32000-2 8.9.5.3, Table 87: a "should"): the two kinds the
+    // filter has no model for are drawn without it, by the standard (S1-263 P5-5).
+    let indexed16 = matches!(*space, ColorSpace::Indexed { .. }) && layout.bits > 8;
+    let interp = match interp {
+        Some(_) if sgray.is_some() || indexed16 => {
+            push(&mut dev.images.notes.standard, INTERPOLATE_OFF.into());
+            None
+        }
+        other => other,
+    };
     note_mask_fit(dev, place, &visible, lay, |placement| {
         placement_filter(filter, image, placement, off)
     });
@@ -2374,22 +2511,12 @@ fn draw_opened(
         None => None,
     };
     if let Some(interp) = interp {
-        if sgray.is_some() {
-            dev.images
-                .not_ready("/Interpolate of JPX colr 17 (the table is by bytes, M4)");
-            return Ok(());
-        }
         if let ColorSpace::Indexed {
             base,
             hival,
             lookup,
         } = &*space
         {
-            if layout.bits > 8 {
-                dev.images
-                    .not_ready("/Interpolate of a 16-bit Indexed (§4.4 'Not checked')");
-                return Ok(());
-            }
             // A record byte is scaled to the range of the base component (ISO 32000-1 §8.6.6.3):
             // for Lab and ICCBased the range is not [0, 1], and the filter output is f32(v / 32
             // 760) in [0, 1]; the `Indexed` path of the colour conversion for Lab — as gs, b/255
@@ -2618,6 +2745,18 @@ fn draw_opened(
     };
     opened.room(dev);
     let before = work.left();
+    // S1-268 P1 (D2): under the compositor with the fill list, a warm `Skew` row goes to the bands
+    // as one command; not with a `/Mask` stream or while a tiling region is collected.
+    let mut skew = if placement.orientation == Orientation::Skew
+        && dev.composing()
+        && !dev.tiling_collecting()
+        && open.is_none()
+    {
+        dev.compose_row_frame()
+            .map(|frame| SkewComposed::new(&placement, held, area, frame, planes))
+    } else {
+        None
+    };
     let notes = opened.rows_wanted(work, &warm, wanted, |j, row| {
         let mut vis = if warm.get() { held } else { vis };
         if failure.is_some() || (vis.is_empty() && values.is_none()) {
@@ -2704,6 +2843,15 @@ fn draw_opened(
                     .and_then(|done| charge(dev, done)),
             };
             if let Err(error) = result {
+                failure = Some(error);
+                return Flow::Stop;
+            }
+            return Flow::Continue;
+        }
+        // S1-268 P1 (D2): a warm `Skew` row under the compositor's fill list: its paints buffered,
+        // its samples evaluated in their order, one command.
+        if let Some(skew) = skew.as_mut().filter(|_| warm.get()) {
+            if let Err(error) = skew.row(dev, &mut colors, &mut sampler, j, row, &vis, left) {
                 failure = Some(error);
                 return Flow::Stop;
             }
@@ -3391,7 +3539,7 @@ impl Palette {
             draw,
             j,
             rows,
-            index: crate::kept::boxed(index),
+            marks: RowMarks::Index(crate::kept::boxed(index)),
             inks,
         };
         let shared = composed.frame.image_op.then(|| drawn(0));
@@ -3557,7 +3705,10 @@ impl ImageRow {
     /// The allocator's blocks the row owns, its box included (brief S1-234 P1, D3).
     pub(crate) fn blocks(&self) -> u64 {
         crate::kept::block(std::mem::size_of::<ImageRow>() as u64)
-            + crate::kept::block_of::<u32>(self.index.len())
+            + match &self.marks {
+                RowMarks::Index(index) => crate::kept::block_of::<u32>(index.len()),
+                RowMarks::Paints(paints) => crate::kept::block_of::<SkewPaint>(paints.len()),
+            }
             + self.inks.blocks()
     }
 }
@@ -3568,11 +3719,310 @@ pub(crate) struct ImageRow {
     j: u32,
     /// Its own device rows, [start, end) (the routing to the bands).
     rows: (i32, i32),
-    /// The entry of each sample of the draw's paint order ([`ImageDraw::place`]); [`NO_ENTRY`] —
-    /// no paint, or its object marks nothing.
-    index: Box<[u32]>,
+    marks: RowMarks,
     /// The objects of the entries.
     inks: EntryInks,
+}
+
+/// What an [`ImageRow`] marks.
+enum RowMarks {
+    /// A `Portrait` or `Landscape` row: the entry of each sample of the draw's paint order
+    /// ([`ImageDraw::place`]); [`NO_ENTRY`] — no paint, or its object marks nothing.
+    Index(Box<[u32]>),
+    /// A `Skew` row (brief S1-268 P1, D2 item 5): the paints of [`Placement::row_spans`] in its
+    /// order whose object marks, each with its entry.
+    Paints(Box<[SkewPaint]>),
+}
+
+/// A paint of a `Skew` image row (brief S1-268 P1, D2): device row `y`, columns `[x0, x1)` and `k`,
+/// the sample in phase A's buffer, then its palette entry, then its command's entry. 16 bytes (D4).
+#[derive(Clone, Copy)]
+pub(crate) struct SkewPaint {
+    y: i32,
+    x0: i32,
+    x1: i32,
+    k: u32,
+}
+
+/// The state of a `Skew` draw under the compositor's fill list (brief S1-268 P1, D2): the draw
+/// shared by its commands, the compositor's frame, the commands' entries, and the buffers phase A
+/// reuses across rows.
+struct SkewComposed {
+    draw: Arc<ImageDraw>,
+    frame: RowFrame,
+    inks: EntryBuilder,
+    /// A command of the draw is in the list (the clip runs are counted with the first one).
+    sent: bool,
+    /// The row's paints.
+    paints: Vec<SkewPaint>,
+    /// The row's palette: `planes` values and drawn flags per entry.
+    values: Vec<u16>,
+    mask: Vec<bool>,
+    /// The command's entry of each palette entry.
+    kept: Vec<u32>,
+    /// The planes of an entry.
+    planes: usize,
+}
+
+impl SkewComposed {
+    /// The state of a draw over the held area `held`.
+    fn new(
+        placement: &Placement,
+        held: PixelRect,
+        area: &Arc<Area>,
+        frame: RowFrame,
+        planes: usize,
+    ) -> SkewComposed {
+        SkewComposed {
+            draw: Arc::new(ImageDraw {
+                placement: placement.clone(),
+                vis: held,
+                area: Arc::clone(area),
+                window: frame.window,
+                place: crate::kept::boxed(Vec::new()),
+                order: 0,
+            }),
+            frame,
+            inks: EntryBuilder::default(),
+            sent: false,
+            paints: Vec::new(),
+            values: Vec::new(),
+            mask: Vec::new(),
+            kept: Vec::new(),
+            planes,
+        }
+    }
+
+    /// Image row `j` over `vis` (brief S1-268 P1, D2 items 1–3, 5): the paints of
+    /// [`Placement::row_spans`] into the buffer; on its error, the per-span path over the buffer;
+    /// else the outcome of each paint's sample in the buffer's order, as the per-span path asks
+    /// it (a repeat of the sample before is the sampler's memo, no evaluation), and on an error
+    /// the paints before it from their entries; then one command, or the paints from their
+    /// entries where the row cannot go as one.
+    #[allow(clippy::too_many_arguments)]
+    fn row(
+        &mut self,
+        dev: &mut Device<'_>,
+        colors: &mut Colors,
+        sampler: &mut Sampler<'_>,
+        j: u32,
+        row: &[u8],
+        vis: &PixelRect,
+        left: u64,
+    ) -> Result<(), Error> {
+        let draw = Arc::clone(&self.draw);
+        let area = &*draw.area;
+        // 1. The paints, by sample, nothing evaluated.
+        self.paints.clear();
+        let paints = &mut self.paints;
+        let spans = draw.placement.row_spans(j, vis, left, |y, x0, x1, k| {
+            paints.push(SkewPaint { y, x0, x1, k });
+        });
+        // 2. A walk error: the per-span body on the buffer, then the error.
+        let done = match spans {
+            Ok(done) => done,
+            Err(error) => {
+                for p in &self.paints {
+                    if let (Outcome::Slot(k), _) = sampler.outcome(dev, colors, row, p.k)? {
+                        let (values, mask) = colors.slot(k);
+                        span(dev, area, p.y, p.x0, p.x1, values, mask, None, None)?;
+                    }
+                }
+                return Err(dev.raster_error(error));
+            }
+        };
+        // 3. The palette, each paint's entry in place of its sample.
+        let planes = self.planes;
+        self.values.clear();
+        self.mask.clear();
+        let mut entries = 0u32;
+        let mut memo_entry: Option<u32> = None;
+        let mut failed: Option<(usize, Error)> = None;
+        for (at, p) in self.paints.iter_mut().enumerate() {
+            match sampler.outcome(dev, colors, row, p.k) {
+                Ok((Outcome::Slot(slot), hit)) => {
+                    let entry = match memo_entry {
+                        Some(entry) if hit => entry,
+                        _ => {
+                            let (v, m) = colors.slot(slot);
+                            // A sample of fewer than 8 bits has no memo: an entry equal to the one
+                            // before is shared.
+                            let last = entries.checked_sub(1).filter(|&last| {
+                                let from = last as usize * planes;
+                                self.values.get(from..) == Some(v)
+                                    && self.mask.get(from..) == Some(m)
+                            });
+                            match last {
+                                Some(last) => last,
+                                None => {
+                                    self.values.extend_from_slice(v);
+                                    self.mask.extend_from_slice(m);
+                                    entries += 1;
+                                    entries - 1
+                                }
+                            }
+                        }
+                    };
+                    memo_entry = Some(entry);
+                    p.k = entry;
+                }
+                Ok((_, hit)) => {
+                    if !hit {
+                        memo_entry = None;
+                    }
+                    p.k = NO_ENTRY;
+                }
+                Err(error) => {
+                    failed = Some((at, error));
+                    break;
+                }
+            }
+        }
+        if let Some((at, error)) = failed {
+            self.paint(dev, at)?;
+            return Err(error);
+        }
+        // 5. The command.
+        let entries = entries as usize;
+        fn drawn(mask: &[bool], k: usize, planes: usize) -> Option<&[bool]> {
+            mask.get(k * planes..(k + 1) * planes)
+        }
+        if self.frame.image_op
+            && (1..entries).any(|k| drawn(&self.mask, k, planes) != drawn(&self.mask, 0, planes))
+        {
+            self.paint(dev, self.paints.len())?;
+            return charge(dev, done);
+        }
+        self.kept.clear();
+        for k in 0..entries {
+            let entry = self
+                .values
+                .get(k * planes..(k + 1) * planes)
+                .zip(self.mask.get(k * planes..(k + 1) * planes))
+                .map(|(values, mask)| dev.compose_entry(values, mask, &mut self.inks));
+            match entry {
+                Some(Some(entry)) => self.kept.push(entry.unwrap_or(NO_ENTRY)),
+                _ => {
+                    self.inks.abandon();
+                    self.paint(dev, self.paints.len())?;
+                    return charge(dev, done);
+                }
+            }
+        }
+        // The paints that mark, with the command's entries; the recorder's state over them, in
+        // no reliance on their order: whether a piece lies inside the object's window, and the
+        // frame of the pieces inside the top level's frame (the 16-bit `bbox`, the base level's
+        // first event).
+        let kept = &self.kept;
+        let mut marking = Vec::new();
+        for p in &self.paints {
+            let k = kept.get(p.k as usize).copied().unwrap_or(NO_ENTRY);
+            if k != NO_ENTRY {
+                marking.push(SkewPaint { k, ..*p });
+            }
+        }
+        let top = self.frame.top;
+        let mut any = false;
+        let mut inside: Option<PixelRect> = None;
+        let mut rows: Option<(i32, i32)> = None;
+        for p in &marking {
+            rows = Some(match rows {
+                None => (p.y, p.y + 1),
+                Some((r0, r1)) => (r0.min(p.y), r1.max(p.y + 1)),
+            });
+            let Some((lo, hi)) = draw.window.of(p.y) else {
+                continue;
+            };
+            if p.y >= top.y0 && p.y < top.y1 {
+                let (a, b) = (p.x0.max(lo).max(top.x0), p.x1.min(hi).min(top.x1));
+                if a < b
+                    && let Some((first, _)) = edge_clip(area, p.y, a, b, false)
+                    && let Some((_, last)) = edge_clip(area, p.y, a, b, true)
+                {
+                    inside = Some(match inside {
+                        None => PixelRect {
+                            x0: first,
+                            y0: p.y,
+                            x1: last,
+                            y1: p.y + 1,
+                        },
+                        Some(r) => PixelRect {
+                            x0: r.x0.min(first),
+                            y0: r.y0.min(p.y),
+                            x1: r.x1.max(last),
+                            y1: r.y1.max(p.y + 1),
+                        },
+                    });
+                    any = true;
+                    continue;
+                }
+            }
+            let (a, b) = (p.x0.max(lo), p.x1.min(hi));
+            if !any && a < b && edge_clip(area, p.y, a, b, false).is_some() {
+                any = true;
+            }
+        }
+        if let Err(error) = charge(dev, done) {
+            self.inks.abandon();
+            return Err(error);
+        }
+        let Some(rows) = rows.filter(|_| any) else {
+            self.inks.abandon();
+            return Ok(());
+        };
+        // The draw's own data (the clip runs) counted with its first command.
+        let first = match (self.sent, area) {
+            (false, Area::Runs(runs)) => runs.memory() as usize,
+            _ => 0,
+        };
+        let (inks, kept, fresh) = self.inks.take();
+        let bytes = (std::mem::size_of::<ImageRow>()
+            + marking.len() * std::mem::size_of::<SkewPaint>())
+        .saturating_add(kept)
+        .saturating_add(first);
+        // The allocator's blocks of the draw's own data with its first command, and of the
+        // templates the row made (brief S1-234 P1, D3).
+        let blocks = fresh
+            + match self.sent {
+                true => 0,
+                false => {
+                    crate::kept::arc_block::<ImageDraw>()
+                        + crate::kept::block_of::<u32>(draw.place.len())
+                        + area_blocks(&draw.area)
+                }
+            };
+        let shared = self
+            .frame
+            .image_op
+            .then(|| drawn(&self.mask, 0, planes).unwrap_or_default());
+        let row = ImageRow {
+            draw: Arc::clone(&draw),
+            j,
+            rows,
+            marks: RowMarks::Paints(crate::kept::boxed(marking)),
+            inks,
+        };
+        dev.compose_image_row(row, inside, shared, bytes, blocks);
+        self.sent = true;
+        Ok(())
+    }
+
+    /// The buffer's first `count` paints from their palette entries through [`span`], as
+    /// [`Palette::paint`] makes them; the first error stops.
+    fn paint(&self, dev: &mut Device<'_>, count: usize) -> Result<(), Error> {
+        let area = &*self.draw.area;
+        for p in self.paints.get(..count).unwrap_or_default() {
+            if p.k == NO_ENTRY {
+                continue;
+            }
+            let at = (p.k as usize).saturating_mul(self.planes);
+            let end = at.saturating_add(self.planes);
+            if let (Some(values), Some(mask)) = (self.values.get(at..end), self.mask.get(at..end)) {
+                span(dev, area, p.y, p.x0, p.x1, values, mask, None, None)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 impl ImageRow {
@@ -3591,6 +4041,30 @@ pub(crate) fn image_row_marks(
     mut mark: impl FnMut(u32, (u32, u32), &Source<'_>) -> Result<(), Error>,
 ) -> Result<(), Error> {
     let draw = &row.draw;
+    let index = match &row.marks {
+        RowMarks::Index(index) => index,
+        // S1-268 P1 (D2 item 6): a `Skew` row's paints on the band's rows, in their order, each
+        // cut to the object's window and through the clip pieces.
+        RowMarks::Paints(paints) => {
+            let rows = i64::from(r0)..i64::from(r1);
+            for p in paints.iter().filter(|p| rows.contains(&i64::from(p.y))) {
+                let Some(src) = row.inks.source(p.k) else {
+                    continue;
+                };
+                let Some((lo, hi)) = draw.window.of(p.y) else {
+                    continue;
+                };
+                let (a, b) = (p.x0.max(lo), p.x1.min(hi));
+                if a >= b {
+                    continue;
+                }
+                clip_pieces(&draw.area, p.y, a, b, |a, b| {
+                    mark(p.y as u32, (a as u32, b as u32), &src)
+                })?;
+            }
+            return Ok(());
+        }
+    };
     let band_vis = PixelRect {
         y0: draw.vis.y0.max(i32::try_from(r0).unwrap_or(i32::MAX)),
         y1: draw.vis.y1.min(i32::try_from(r1).unwrap_or(i32::MAX)),
@@ -3610,7 +4084,7 @@ pub(crate) fn image_row_marks(
             let Some(src) = draw
                 .place
                 .get(i as usize)
-                .and_then(|&place| row.index.get(place as usize))
+                .and_then(|&place| index.get(place as usize))
                 .filter(|&&k| k != NO_ENTRY)
                 .and_then(|&k| row.inks.source(k))
             else {

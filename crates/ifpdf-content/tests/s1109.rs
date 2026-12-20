@@ -394,7 +394,7 @@ fn nested(content: &[u8], resources: &[u8], five: &[u8]) -> Vec<u8> {
 /// T4 (brief S1-109, D3): the repairs R1–R5. `true`: a case gs draws as the engine does (measures
 /// `s1109_kinds`, `s1109_shapes`, `s1121_kinds`): the note stays, with today's text, and is a
 /// drawn one. `false`: the same kind in a shape gs draws otherwise or that is not measured: the
-/// page keeps the refusing kind. T1 of S1-121: the form rows of R1, R2 (both XObject sites), R4,
+/// page kept the refusing kind until brief S1-263 (P5-3), now skipped with its note drawn. T1 of S1-121: the form rows of R1, R2 (both XObject sites), R4,
 /// R5 are drawn. Catches the switch made too wide: a nested stream for R3, the `TJ` array, another
 /// operator, another operand, a held note lost at the end of the stream, two held notes moved as
 /// one, a token gs executes in parts, an image-like stream, the shared exit of the ExtGState keys.
@@ -691,7 +691,9 @@ fn repairs_are_drawn_only_in_the_measured_shapes() {
     ];
     assert_eq!(cases.len(), 33);
     let mut wrong = Vec::new();
-    for (name, pdf, texts, drawn) in &cases {
+    // Since brief S1-263 (P5-3) the unmeasured shapes (`false` below) are drawn too without the
+    // stop variant, their notes kept: every case is drawn.
+    for (name, pdf, texts, _measured) in &cases {
         let (outcome, _) = run(pdf);
         let noted = |text: &str, drawn: bool| {
             outcome.repairs.iter().any(|note| {
@@ -705,8 +707,7 @@ fn repairs_are_drawn_only_in_the_measured_shapes() {
             .repairs
             .iter()
             .any(|note| !outcome.drawn.contains(&note.text));
-        let right =
-            texts.iter().all(|text| noted(text, *drawn)) && refusing != *drawn && (other != *drawn);
+        let right = texts.iter().all(|text| noted(text, true)) && !refusing && !other;
         if !right {
             wrong.push(format!(
                 "{name}: {:?} drawn {:?}",
@@ -738,9 +739,10 @@ fn run_gs(pdf: &[u8], gs: bool, stop: bool) -> (Outcome, Recorder) {
 
 /// T10 (brief S1-165, D9; measure `s1165_main`, `xs_img`, `xs_ps`): an XObject of an unknown
 /// `/Subtype` without `/BBox`. With `/Width` and `/Height` it is drawn as an image under the gs
-/// reading with a note that stops with the stop variant, and refuses as before without the gs
-/// reading; with none of `/Width`, `/Height`, `/BBox` it is skipped with a drawn note naming the
-/// subtype, in both readings; with `/Width` only it refuses as before. Catches (a) drawn without
+/// reading with a note that stops with the stop variant, and is skipped with its note without the
+/// gs reading (refused before brief S1-263 P5-3); with none of `/Width`, `/Height`, `/BBox` it is
+/// skipped with a drawn note naming the subtype, in both readings; with `/Width` only skipped with
+/// its note. Catches (a) drawn without
 /// the gs reading, (b) left refusing, partial keys swept in.
 #[test]
 fn unknown_subtype_xobjects_as_gs() {
@@ -780,7 +782,7 @@ fn unknown_subtype_xobjects_as_gs() {
         wrong.push(format!("/Foo, stop: {:?}", outcome.repairs));
     }
     let (outcome, sink) = run_gs(&foo, false, false);
-    if images(&sink) != 0 || !noted(&outcome, UNKNOWN, false) || !refusing(&outcome) {
+    if images(&sink) != 0 || !noted(&outcome, UNKNOWN, true) || refusing(&outcome) {
         wrong.push(format!("/Foo, no gs reading: {:?}", outcome.repairs));
     }
     let ps = page(
@@ -796,7 +798,7 @@ fn unknown_subtype_xobjects_as_gs() {
     }
     let width = xobject("/Type /XObject /Subtype /Foo /Width 2 /BitsPerComponent 8");
     let (outcome, sink) = run_gs(&width, true, false);
-    if images(&sink) != 0 || !noted(&outcome, UNKNOWN, false) || !refusing(&outcome) {
+    if images(&sink) != 0 || !noted(&outcome, UNKNOWN, true) || refusing(&outcome) {
         wrong.push(format!("/Width only: {:?}", outcome.repairs));
     }
     // In a text object the stop variant cuts there: no image, nothing after it (diff review P1
@@ -824,7 +826,7 @@ fn unknown_subtype_xobjects_as_gs() {
     // A `/Subtype` that is not a name is not measured: the repair of `main` (DR5, DR9).
     let number = xobject(&format!("/Type /XObject /Subtype 5 {IMAGE}"));
     let (outcome, sink) = run_gs(&number, true, false);
-    if images(&sink) != 0 || !noted(&outcome, UNKNOWN, false) || !refusing(&outcome) {
+    if images(&sink) != 0 || !noted(&outcome, UNKNOWN, true) || refusing(&outcome) {
         wrong.push(format!("/Subtype 5: {:?}", outcome.repairs));
     }
     assert!(wrong.is_empty(), "{wrong:#?}");

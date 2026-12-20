@@ -176,6 +176,13 @@ pub trait Sink {
     /// The top level of the run's marked content stack popped (`EMC`), under the same switch as
     /// [`Sink::oc_mark`].
     fn oc_unmark(&mut self) {}
+
+    /// The soft mask group being run reached a kind without a model, `kind` (S1-263 P5, the
+    /// coordinator's ruling on the step 4 stop, item 3): what the mask covers is left out, one
+    /// record per masked object, never drawn without its mask. The default: nothing.
+    fn mask_left_out(&mut self, kind: &str) {
+        let _ = kind;
+    }
 }
 
 /// A tiling pattern after drawing: what the sink needs for the grid (ISO 32000-1 §8.7.3.1, Table

@@ -29,16 +29,10 @@ const NOT_SUPPORTED: &str = "not supported yet";
 const NOT_REPAIRED: &str = "not repaired";
 /// The words of the work keys that name a subject: what is not drawn stays named (the
 /// coordinator's ruling after run 2 of S1-255). In this order after [`NOT_SUPPORTED`].
-const SUBJECTS: [(&str, &str); 2] = [
-    (
-        crate::device::TILING_LATER,
-        "not supported yet: tiling pattern",
-    ),
-    (
-        crate::device::stroke::TEXT_STROKE_SHADING,
-        "not supported yet: shading pattern",
-    ),
-];
+const SUBJECTS: [(&str, &str); 1] = [(
+    crate::device::TILING_LATER,
+    "not supported yet: tiling pattern",
+)];
 /// The end of every `render.not_ready` text (brief S1-255, I9): in draft mode the not-ready
 /// features are skipped and the 'Ilya' group is drawn repaired. Never in `render.draft`.
 pub const DRAFT_HINT: &str = "; draft mode draws the page (-difPDFDraft on the command line)";
@@ -156,7 +150,10 @@ const READY_R9: [Feature; 10] = [
     Feature::TilingUncolored,
 ];
 
-/// The unfinished work of a page by task; empty means the page is ready to render. Under the
+/// The unfinished work of `features` by task; empty means a page with them is ready to render,
+/// but for the kinds the page's run leaves out ([`left_out`]): they are named here, so that a
+/// caller refusing by its own flag (the black step of the gs raster command, the flattening's
+/// census) names its kind, and the page's own census ([`missing_of`]) skips them. Under the
 /// compositor
 /// there is no unfinished work of its own: it composes images, text, path strokes and shadings
 /// (steps 5a–5d of S1-20), tiling patterns since part 3 of S1-49, and the stroke with a shading
@@ -165,13 +162,33 @@ pub fn missing(features: &BTreeSet<Feature>) -> Vec<Missing> {
     group(features.iter().map(|&feature| (feature.task(), feature)))
 }
 
+/// S1-263 P5-6, P5-7: a show whose CMap the font engine refuses is left out by the render (record
+/// `font`); an annotation drawn by gs's own means, a `/FixedPrint` without usable media, and the
+/// `/CA`, `/ca`, `/BM` of a PDF 2.0 annotation are handled by the run (left out with
+/// `annotation_appearance`, or `/BM` set and `/CA`, `/ca` ignored by Table 166). The page's census
+/// skips them before and after the pass; the flags stay for `info`, the census CSV and the crates
+/// that read them, and [`missing`] names them (the coordinator's ruling of S1-263 P5: a refusal
+/// with an empty reason is a defect).
+fn left_out(feature: Feature) -> bool {
+    matches!(
+        feature,
+        Feature::TextType0CMapRefused
+            | Feature::AnnotationSynth
+            | Feature::AnnotationFixedPrint
+            | Feature::AnnotationOpacity
+    )
+}
+
 /// The unfinished work of a page by its run `outcome` (QUEUE line 1032): [`missing`] of its
 /// features, the 'Ilya' group with the kinds of its gs repairs that fail the page
 /// ([`refusing_kinds`]: `default_space (<kind>)` of brief S1-34, R10, among them), at most
 /// [`KINDS`], then 'N more'. The group exists only by the flag `gs_repair`; a drawn kind
 /// (a measured gs repair kind is drawn as gs) neither sets it nor is named.
 pub fn missing_of(outcome: &ifpdf_content::Outcome) -> Vec<Missing> {
-    let mut missing = missing(&outcome.features);
+    let page: BTreeSet<Feature> = (outcome.features.iter().copied())
+        .filter(|&feature| !left_out(feature))
+        .collect();
+    let mut missing = missing(&page);
     let kinds = refusing_kinds(outcome);
     for m in missing.iter_mut().filter(|m| m.task == "Ilya") {
         let mut more = 0usize;
@@ -298,6 +315,7 @@ pub(crate) fn after_pass(
         items.push(("R7+", Feature::Image));
     }
     items.extend(refused.iter().map(|r| (r.task, r.feature)));
+    items.retain(|&(_, feature)| !left_out(feature));
     let mut missing = group(items);
     for m in &mut missing {
         let (kinds, content): (&[String], &[String]) = match m.task {
@@ -665,7 +683,7 @@ mod tests {
         let cmap = font(Refusal::CMap("CMap /X".into()));
         let later = font(Refusal::Later("CFF2".into()));
         let unmodeled = Refused {
-            task: crate::device::compose::UNMODELED,
+            task: "R10+",
             feature: Feature::GsCompositor,
             kind: "blend X".into(),
         };
@@ -716,7 +734,8 @@ mod tests {
         ] {
             assert!(fonts.iter().any(|k| k == kind), "{kind}: {fonts:?}");
         }
-        assert!(entries[2].features.contains(&Feature::TextType0CMapRefused));
+        // S1-263 P5-6: the flag refuses no page; the render leaves the show out.
+        assert!(!entries[2].features.contains(&Feature::TextType0CMapRefused));
         let not_ready = crate::Error::NotReady(missing.clone()).to_string();
         assert!(not_ready.ends_with(DRAFT_HINT), "{not_ready}");
         assert_eq!(not_ready.matches(DRAFT_HINT).count(), 1, "{not_ready}");

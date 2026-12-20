@@ -600,17 +600,14 @@ fn annotated(opacity: &str) -> Pdf {
     pdf
 }
 
-/// An annotation with `/CA`: without the key the page is refused (its opacity is not
-/// applied by the render), with `opaque` it is its twin without `/CA`.
+/// An annotation with `/CA` and an appearance stream: the key is not used (ISO 32000-2 Table 166,
+/// S1-263 P5-7), so the page is its twin without `/CA`, with and without `opaque`.
 #[test]
-fn k3_opaque_annotation_equals_its_twin() {
+fn k3_annotation_ca_unused_equals_its_twin() {
     let page = annotated("/CA 0.5");
     let twin = annotated("");
     for bits in [Bits::Eight, Bits::Sixteen] {
-        assert!(matches!(
-            try_render(&page, PLAIN, bits),
-            Err(Error::NotReady(_))
-        ));
+        assert!(render(&page, PLAIN, bits) == render(&twin, PLAIN, bits));
         assert!(render(&page, OPAQUE, bits) == render(&twin, PLAIN, bits));
     }
 }

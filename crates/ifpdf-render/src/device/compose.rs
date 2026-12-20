@@ -28,9 +28,6 @@ use ifpdf_raster::{PixelRect, Runs};
 use super::{Device, OpName};
 use crate::Error;
 
-/// The kinds without a model (R13).
-pub(crate) const UNMODELED: &str = "R10+";
-
 /// The state of the page compositor.
 /// Phase A's state of the compositor in a page record (brief S1-178 P2, D9).
 #[derive(Clone)]
@@ -123,6 +120,9 @@ pub(crate) struct Compose {
     /// The gs complaints of the compositor (R13) and the kinds without a model — after the pass.
     pub(crate) repairs: Vec<String>,
     pub(crate) unmodeled: Vec<String>,
+    /// The page group's `/CS` is not the space the page is composed in (an ICCBased one took its
+    /// fallback, S1-263 P5): the page drops the `pdf.by_standard` note of kind C9.
+    pub(crate) page_cs_dropped: bool,
     /// By the standard, gs differently (`pdf.by_standard`, the decision 2026-11-29).
     pub(crate) standard: Vec<String>,
     /// Read as gs where the standard forbids (`pdf.gs_reading`; brief S1-40, R5).
@@ -146,6 +146,14 @@ pub(crate) struct Compose {
     texts: Vec<TextLevel>,
     /// The number of the current glyph (`next_glyph`).
     glyph: u64,
+    /// The knockout groups of `d0` glyphs shown under a soft mask at `/TK false` (S1-263 P5-2):
+    /// the region level of the glyph, the address of the show's mask holder, which the group
+    /// takes from the glyph's paints ([`Compose::take_mask`]), and whether a paint of the glyph
+    /// under its own mask was left out ([`Device::glyph_own_mask`]).
+    glyph_groups: Vec<(usize, usize, bool)>,
+    /// The glyph (`glyph`) whose parts overlap under a soft mask at `/TK false` outside a knockout
+    /// group ([`GLYPH_PARTS_MASK`]): its parts from the hit on are left out (S1-263 P5-2).
+    parts_out: Option<u64>,
     /// The object's colour in stack samples: 8 bit — cv ≫ 8, 16 bit — cv (brief S1-30, R3).
     ink: Vec<u8>,
     ink16: Vec<u16>,
@@ -2367,6 +2375,10 @@ pub(crate) const IMAGE_MASK_FIT: &str = "image: by the standard (ISO 32000-2 §1
 /// 'By the standard' records: text under a state mask (ISO 32000-1 §9.3.8, §11.6.4.3 NOTE). gs puts
 /// each show under a mask into its own group (`research/27` §7.2).
 const TK_MASK: &str = "text: by the standard (ISO 32000-1 §9.3.8): at TK true and a soft mask each glyph is masked, a later one knocks out an earlier one";
+/// A Type 3 `d0` glyph shown at `/TK false` with no soft mask in force at the show (S1-263 P5, the
+/// coordinator's ruling): its paints compose as one knockout group, where gs composes them one by
+/// one (the overlap twice; at 16 bits the rounding of one part too).
+pub(crate) const GLYPH_D0_GROUP: &str = "text: by the standard (ISO 32000-2 §9.3.8, §11.4.6): at TK false a Type 3 d0 glyph is one elementary object, its paints compose as a knockout group, composited once";
 const TK_FALSE_MASK: &str = "text: by the standard (ISO 32000-1 §9.3.8, §11.6.4.3 NOTE): at TK false and a soft mask each glyph is its own object under the mask, the overlap of glyphs of one show is masked twice";
 
 const NESTED_ET: &str = "text: by the standard (ISO 32000-1 §9.3.8): ET of a nested text (a Type 3 glyph, a form) does not release the TK group of the outer text";
@@ -2419,8 +2431,10 @@ impl TextLevel {
 const GLYPH_MASK_STANDARD: &str = "soft mask in a Type 3 d0 glyph: by the standard (ISO 32000-2 §9.6.4, §11.6.5.1, §11.6.6) the text colour inherited by the mask group is converted into the group colour space and into luminosity";
 
 /// The fills of one Type 3 glyph without a cache overlap under a mask at `TK` false: by the
-/// standard a glyph is one object (§9.3.8, §11.6.2), with us the fills are one by one (as without a
-/// mask in gs); gs puts a show into a group. No model.
+/// standard a glyph is one object (§9.3.8, §11.6.2); a `d0` glyph's knockout group
+/// ([`Device::compose_glyph_d0`], S1-263 P5-2) models it, this kind stays for the glyph that opens
+/// none (a `d0` glyph inside a collected `d1` one): its parts from the hit on are left out
+/// (`Compose::parts_out`), the earlier parts drawn, the overlap drawn once.
 const GLYPH_PARTS_MASK: &str = "fills of one Type 3 glyph without a cache overlap under a soft mask at TK false: by the standard the glyph is one object, the model is not built";
 
 /// The built state mask.
@@ -3175,6 +3189,9 @@ impl Compose {
             page_convert: None,
             repairs: Vec::new(),
             unmodeled: Vec::new(),
+            page_cs_dropped: false,
+            glyph_groups: Vec::new(),
+            parts_out: None,
             standard: Vec::new(),
             reading: Vec::new(),
             content: Vec::new(),
@@ -3385,6 +3402,9 @@ impl Compose {
     /// built).
     fn take_mask(&mut self, holder: &Arc<SoftMask>) -> Option<usize> {
         let key = Arc::as_ptr(holder);
+        if self.glyph_holds(holder) {
+            return None;
+        }
         if !self.after_own.is_empty() && self.after_own.remove(&(key as usize)).is_some() {
             self.standard_note(SMASK_OVER_STATE);
             self.after_own.clear();
@@ -3402,6 +3422,13 @@ impl Compose {
             built.used = Some(depth);
         }
         Some(index)
+    }
+
+    /// Whether an open `d0` glyph group took the state mask `holder` from the glyph's paints
+    /// (S1-263 P5-2).
+    fn glyph_holds(&self, holder: &Arc<SoftMask>) -> bool {
+        let key = Arc::as_ptr(holder) as usize;
+        self.glyph_groups.iter().any(|&(_, k, _)| k == key)
     }
 
     /// Whether [`Self::take_mask`] would give the state mask `holder` to an object, without taking it.
@@ -3642,11 +3669,18 @@ impl Compose {
     /// each other) under a state mask during text showing: a 'by the standard' record if it
     /// overlaps a glyph on which gs and the standard disagree (`TextLevel::seen`). Copies of the
     /// parts — in the memory of the compositor before the allocation (diff review of step 5g, item
-    /// 1).
-    fn text_overlap(&mut self, parts: &[&Runs]) -> Result<(), Error> {
+    /// 1). `Some(first)`: the parts of one glyph overlap outside a knockout group
+    /// ([`GLYPH_PARTS_MASK`]), so these parts and the glyph's later ones are left out; `first`
+    /// for the glyph's first such hit (its one record, S1-263 P5-2).
+    fn text_overlap(&mut self, parts: &[&Runs]) -> Result<Option<bool>, Error> {
         let glyph = self.glyph;
+        if self.parts_out == Some(glyph) {
+            return Ok(Some(false));
+        }
+        // A `d0` glyph's knockout group composes its overlapping parts once (S1-263 P5-2).
+        let grouped = !self.glyph_groups.is_empty();
         let Some(text) = self.texts.last_mut().filter(|t| t.showing) else {
-            return Ok(());
+            return Ok(None);
         };
         let (show, tk) = (text.show, text.tk);
         let mut hit = None;
@@ -3657,13 +3691,19 @@ impl Compose {
             };
             for (at, of, rect, seen, _) in &text.seen {
                 let same_glyph = *of == glyph;
-                let differs = if tk { *at != show } else { *at == show };
-                if (differs || (!tk && same_glyph))
+                // The parts of a glyph in its knockout group are one object: no overlap.
+                let differs = if tk {
+                    *at != show
+                } else {
+                    *at == show && !(grouped && same_glyph)
+                };
+                let parts_hit = !tk && same_glyph && !grouped;
+                if (differs || parts_hit)
                     && !rect.intersect(&bounds).is_empty()
                     && !seen.intersect(runs).is_empty()
                 {
                     // 'Parts of one glyph' is stronger than a 'by the standard' record.
-                    hit = hit.max(Some(same_glyph && !tk));
+                    hit = hit.max(Some(parts_hit));
                     if hit == Some(true) {
                         break;
                     }
@@ -3691,11 +3731,13 @@ impl Compose {
                 if !self.unmodeled.iter().any(|k| k == GLYPH_PARTS_MASK) {
                     self.unmodeled.push(GLYPH_PARTS_MASK.into());
                 }
+                self.parts_out = Some(glyph);
+                return Ok(Some(true));
             }
             Some(false) => self.standard_note(if tk { TK_MASK } else { TK_FALSE_MASK }),
             None => {}
         }
-        Ok(())
+        Ok(None)
     }
 
     /// The depth of the compositor stack (groups and masks).
@@ -4232,6 +4274,37 @@ impl Device<'_> {
                 caller,
                 ..
             } => {
+                // A broken CalGray or CalRGB `/CS` (S1-263 P5): the form left out, record `colour`.
+                if group.isolated
+                    && let Some((family, table)) = self.group_cal_broken(group)?
+                {
+                    let text = format!(
+                        "form group: the /CS {family} dictionary is broken (ISO 32000-2 Table \
+                         {table}, 8.6.5): the form is not drawn"
+                    );
+                    if let Some(compose) = self.compose.as_mut() {
+                        compose.content_note(text.clone());
+                    }
+                    if let Scope::Form {
+                        form, bbox, matrix, ..
+                    } = scope
+                    {
+                        let record = self.scope_record(
+                            "colour",
+                            "pdf.content",
+                            text,
+                            form,
+                            bbox,
+                            &matrix.exact,
+                        );
+                        self.omit(record);
+                    }
+                    if let Some(compose) = self.compose.as_mut() {
+                        compose.open(Open::Nothing { depth });
+                        compose.depth = depth + 1;
+                    }
+                    return Ok(false);
+                }
                 let ignored = match self.group_forbidden(group)? {
                     Some(Forbidden::Skip) => {
                         // The form left out: its record, the note's text.
@@ -4296,7 +4369,31 @@ impl Device<'_> {
                     .as_deref()
                     .or(group.color_space.as_deref())
                     .filter(|_| !ignored);
-                self.open_group(own, frame, params, mask, depth, intent)?;
+                // A group space without a model (S1-263 P5-2): the form left out, its record and
+                // the `render.unmodelled` note.
+                if let Some(kind) = self.open_group(own, frame, params, mask, depth, intent)? {
+                    if let Scope::Form {
+                        form, bbox, matrix, ..
+                    } = scope
+                    {
+                        let text = crate::device::unmodelled_text(&kind);
+                        let record = self.scope_record(
+                            "unmodelled",
+                            crate::device::UNMODELLED,
+                            text,
+                            form,
+                            bbox,
+                            &matrix.exact,
+                        );
+                        self.omit(record);
+                    }
+                    self.unmodeled_kind(kind);
+                    if let Some(compose) = self.compose.as_mut() {
+                        compose.open(Open::Nothing { depth });
+                        compose.depth = depth + 1;
+                    }
+                    return Ok(false);
+                }
                 if let Some(compose) = self.compose.as_mut() {
                     compose.depth = depth + 1;
                 }
@@ -4340,6 +4437,34 @@ impl Device<'_> {
         if matches!(scope, Scope::Page { .. }) {
             return Ok(());
         }
+        // The end of a soft mask that reached a kind without a model ([`ifpdf_content::Sink::mask_left_out`]):
+        // the paints under it are left out, one record each.
+        let level = self.compose.as_ref().map(|compose| compose.level);
+        if let Scope::SoftMask {
+            mask, matrix, bbox, ..
+        } = scope
+            && self.mask_late.as_ref().map(|(at, _)| Some(*at)) == Some(level)
+            && let Some((_, kind)) = self.mask_late.take()
+        {
+            let text = crate::device::unmodelled_text(&kind);
+            let record = self.scope_record(
+                "unmodelled",
+                crate::device::UNMODELLED,
+                text,
+                &mask.group,
+                bbox,
+                &matrix.exact,
+            );
+            self.mask_drop(
+                mask,
+                ifpdf_model::Omitted {
+                    whole: true,
+                    ..record
+                },
+                true,
+            );
+            self.unmodeled_kind(kind);
+        }
         let Some(compose) = self.compose.as_mut() else {
             return Ok(());
         };
@@ -4370,6 +4495,16 @@ impl Device<'_> {
                 convert,
                 target,
             } => {
+                // A `d0` glyph's group with no show's mask (key 0): gs composes the parts one by
+                // one (S1-263 P5 ruling, measure of the transparency harness).
+                if compose
+                    .glyph_groups
+                    .iter()
+                    .any(|&(at, key, _)| at == level && key == 0)
+                {
+                    compose.standard_note(GLYPH_D0_GROUP);
+                }
+                compose.glyph_groups.retain(|&(at, ..)| at < level);
                 compose.pop(mask, convert.as_ref())?;
                 compose.lower(depth);
                 self.set_target(target);
@@ -4573,45 +4708,55 @@ impl Device<'_> {
             }
             return Ok(());
         };
-        let space = group.space.as_ref().or(group.color_space.as_ref());
-        let resolved = match space {
-            None => Ok(self.output_space()),
-            Some(space) => self.group_space(space)?,
+        let mut own = group.space.as_deref().or(group.color_space.as_deref());
+        // A broken CalGray or CalRGB `/CS` (S1-263 P5): gs 10.08 composes the page as without
+        // `/CS` (measure `p5_gspace`: `pg_calgray_broken`, `pg_calrgb_broken` = `pg_nocs` on
+        // tiffsep and png16m), so does the engine, with a `pdf.gs_repair` note.
+        if let Some((family, table)) = self.group_cal_broken(group)? {
+            let text = format!(
+                "page group: the /CS {family} dictionary is broken (ISO 32000-2 Table {table}, \
+                 8.6.5): ignored, the page is composed as without /CS"
+            );
+            if let Some(compose) = self.compose.as_mut() {
+                compose.repaired_note(text);
+                compose.page_cs_dropped = true;
+            }
+            own = None;
+        }
+        let spaces = match own {
+            None => vec![None],
+            Some(own) => self.group_candidates(own).into_iter().map(Some).collect(),
         };
-        let space = match resolved {
-            Ok(space) => self.group_within(space, None),
-            Err(kind) => {
-                if let Some(compose) = self.compose.as_mut() {
-                    compose.unmodeled.push(format!("page group space: {kind}"));
-                    compose.start(None)?;
+        let mut first = None;
+        let mut found = None;
+        for (at, own) in spaces.iter().enumerate() {
+            match self.page_group_space(own.as_ref())? {
+                Ok(space) => {
+                    found = Some((at, space));
+                    break;
                 }
-                return Ok(());
-            }
-        };
-        let convert = if space.is_output() {
-            None
-        } else {
-            // The page group is Relative: the initial value of the intent (ISO 32000-2 §8.4.1,
-            // "Device-independent graphics state parameters"); brief S1-50, landing 3. Black
-            // point compensation by the option (§11.4.7; landing 8).
-            if let Some(converter) = self.converter.as_mut() {
-                converter.set_black_point(ifpdf_content::BlackPoint::Default);
-            }
-            match self.buffer_convert(
-                &space,
-                &self.output_space(),
-                ifpdf_color::Intent::RelativeColorimetric,
-            )? {
-                Ok(link) => Some(link),
                 Err(kind) => {
-                    if let Some(compose) = self.compose.as_mut() {
-                        compose.unmodeled.push(format!("page group space: {kind}"));
-                        compose.start(None)?;
-                    }
-                    return Ok(());
+                    first.get_or_insert(kind);
                 }
             }
+        }
+        let Some((at, (space, convert))) = found else {
+            if let Some(compose) = self.compose.as_mut() {
+                let kind = first.unwrap_or_default();
+                compose.unmodeled.push(format!("page group space: {kind}"));
+                compose.page_cs_dropped = true;
+                compose.start(None)?;
+            }
+            return Ok(());
         };
+        if at > 0
+            && let (Some(kind), Some(Some(taken))) = (first, spaces.get(at))
+        {
+            self.group_fallback_note("page", &kind, taken, at + 1 < spaces.len());
+            if let Some(compose) = self.compose.as_mut() {
+                compose.page_cs_dropped = true;
+            }
+        }
         if let Some(compose) = self.compose.as_mut() {
             compose.start(Some((group.knockout, &space)))?;
             compose.page_convert = convert;
@@ -4619,6 +4764,91 @@ impl Device<'_> {
         let target = self.top_target();
         self.set_target(target);
         Ok(())
+    }
+
+    /// The family and the table of the `/CS` of `group` when it is a broken CalGray or CalRGB
+    /// dictionary (ISO 32000-2 8.6.5, Tables 62, 63; [`ifpdf_color::Converter::cal_broken`]):
+    /// the standard gives such a group space no fallback (S1-263 P5, the coordinator's ruling on
+    /// the group space stop).
+    fn group_cal_broken(&mut self, group: &Group) -> Result<Option<(&'static str, u8)>, Error> {
+        let Some(own) = group.space.as_deref().or(group.color_space.as_deref()) else {
+            return Ok(None);
+        };
+        let broken = match self.converter.as_mut() {
+            Some(converter) => converter.cal_broken(own)?,
+            None => false,
+        };
+        Ok(match (broken, own) {
+            (false, _) => None,
+            (true, ColorSpace::CalGray(_)) => Some(("CalGray", 62)),
+            (true, _) => Some(("CalRGB", 63)),
+        })
+    }
+
+    /// The space of the page group of `/CS` `own` (`None`: the output) and the conversion of its
+    /// buffer into the output (`None`: the output itself), or the kind without a model.
+    #[allow(clippy::type_complexity)]
+    fn page_group_space(
+        &mut self,
+        own: Option<&ColorSpace>,
+    ) -> Result<Result<(GroupSpace, Option<BufferConvert>), String>, Error> {
+        let space = match own {
+            None => self.output_space(),
+            Some(own) => match self.group_space(own)? {
+                Ok(space) => self.group_within(space, None),
+                Err(kind) => return Ok(Err(kind)),
+            },
+        };
+        if space.is_output() {
+            return Ok(Ok((space, None)));
+        }
+        // The page group is Relative: the initial value of the intent (ISO 32000-2 §8.4.1,
+        // "Device-independent graphics state parameters"); brief S1-50, landing 3. Black
+        // point compensation by the option (§11.4.7; landing 8).
+        if let Some(converter) = self.converter.as_mut() {
+            converter.set_black_point(ifpdf_content::BlackPoint::Default);
+        }
+        let output = self.output_space();
+        Ok(self
+            .buffer_convert(&space, &output, ifpdf_color::Intent::RelativeColorimetric)?
+            .map(|link| (space, Some(link))))
+    }
+
+    /// The group `/CS` `own` and after it, for an ICCBased one outside a soft mask, the spaces it
+    /// takes in order when the engine cannot use its profile (S1-263 P5, the coordinator's ruling
+    /// on the group space stop; ISO 32000-2 8.6.5.5, Table 66, `Alternate`:
+    /// [`ifpdf_color::Converter::icc_group_fallbacks`]). In a soft mask an ICCBased group space is
+    /// the internal mask profile by `/N`, whatever the profile.
+    fn group_candidates(&self, own: &ColorSpace) -> Vec<ColorSpace> {
+        let mut spaces = vec![own.clone()];
+        let in_mask = self.compose.as_ref().is_some_and(Compose::in_mask);
+        if !in_mask && let Some(converter) = self.converter.as_ref() {
+            spaces.extend(converter.icc_group_fallbacks(own));
+        }
+        spaces
+    }
+
+    /// The `pdf.by_standard` note of a `which` (page or form) group whose ICCBased `/CS` the engine
+    /// cannot use (`kind`) and that took `taken`: its `/Alternate` (`alternate`) or the Device
+    /// space by `/N`.
+    fn group_fallback_note(
+        &mut self,
+        which: &str,
+        kind: &str,
+        taken: &ColorSpace,
+        alternate: bool,
+    ) {
+        let taken = match alternate {
+            true => format!("its /Alternate {}", taken.family()),
+            false => format!("{} by /N", taken.family()),
+        };
+        let text = format!(
+            "{which} group: the profile of the ICCBased /CS is not usable ({kind}), the group takes \
+             {taken} (ISO 32000-2 8.6.5.5, Table 66, Alternate)"
+        );
+        if let Some(compose) = self.compose.as_mut() {
+            compose.standard_note(&text);
+        }
     }
 
     /// The gs overprint space of an image under its own `/SMask` (brief S1-40, R1; measurement
@@ -4843,7 +5073,7 @@ impl Device<'_> {
         mask: Option<usize>,
         depth: usize,
         intent: ifpdf_color::Intent,
-    ) -> Result<(), Error> {
+    ) -> Result<Option<String>, Error> {
         let in_mask = self.compose.as_ref().is_some_and(Compose::in_mask);
         let parent = self.compose.as_ref().and_then(|c| c.top_space().cloned());
         let mut space = parent.clone();
@@ -4855,31 +5085,56 @@ impl Device<'_> {
         if params.isolated
             && let (Some(own), Some(parent)) = (own, parent_space.as_ref())
         {
-            // The space of the group only when the link of the buffer is built: otherwise the group
-            // stays in the space of the parent, the kind — `R10+` (diff review of step 4, item 5).
-            let found = match self.group_space(own)? {
-                Ok(found) => Ok(self.group_within(found, Some(parent))),
-                Err(kind) => Err(kind),
-            };
-            match found {
-                Ok(found) if found.same(parent) => {
-                    if space.is_some() {
-                        space = Some(found);
+            // The space of the group only when the link of the buffer is built: else an ICCBased
+            // `/CS` takes its fallback ([`Device::group_candidates`]); a space none of which
+            // builds is a kind without a model (S1-263 P5-2), the form left out.
+            let spaces = self.group_candidates(own);
+            let mut first = None;
+            let mut found = None;
+            for (at, own) in spaces.iter().enumerate() {
+                let resolved = match self.group_space(own)? {
+                    Ok(found) => {
+                        let found = self.group_within(found, Some(parent));
+                        match found.same(parent) {
+                            true => Ok((found, None)),
+                            false => self
+                                .buffer_convert(&found, parent, intent)?
+                                .map(|link| (found, Some(link))),
+                        }
+                    }
+                    Err(kind) => Err(kind),
+                };
+                match resolved {
+                    Ok(resolved) => {
+                        found = Some((at, resolved));
+                        break;
+                    }
+                    Err(kind) => {
+                        first.get_or_insert(kind);
                     }
                 }
-                Ok(found) => match self.buffer_convert(&found, parent, intent)? {
-                    Ok(link) => {
-                        convert = Some(link);
-                        space = Some(found);
-                    }
-                    Err(kind) => self.unmodeled_kind(format!("group space: {kind}")),
-                },
-                Err(kind) => self.unmodeled_kind(format!("group space: {kind}")),
+            }
+            let Some((at, (found, link))) = found else {
+                let kind = first.unwrap_or_default();
+                return Ok(Some(format!("group space: {kind}")));
+            };
+            if at > 0
+                && let (Some(kind), Some(taken)) = (first, spaces.get(at))
+            {
+                self.group_fallback_note("form", &kind, taken, at + 1 < spaces.len());
+            }
+            match link {
+                Some(link) => {
+                    convert = Some(link);
+                    space = Some(found);
+                }
+                None if space.is_some() => space = Some(found),
+                None => {}
             }
         }
         let target = self.top_target();
         let Some(compose) = self.compose.as_mut() else {
-            return Ok(());
+            return Ok(None);
         };
         let layout = space
             .as_ref()
@@ -4898,9 +5153,121 @@ impl Device<'_> {
         });
         let target = self.top_target();
         self.set_target(target);
+        Ok(None)
+    }
+
+    /// `d0` in a Type 3 glyph shown at `/TK false` (S1-263 P5-2): by ISO 32000-2 9.3.8 the glyph
+    /// is one elementary object, so its paints compose as a knockout group (11.4.6: each paint
+    /// with the group's initial backdrop), composited once, under the show's mask if one is in
+    /// force, which the group takes from the glyph's paints ([`Compose::take_mask`]); a mask the
+    /// glyph sets itself, with none in force at the show, composes in the group. Each paint keeps
+    /// the alpha it inherits from the show, so the knockout group composes the show's alpha once.
+    /// The group closes with the glyph's region ([`Device::compose_leave`]). A glyph the cache of
+    /// an outer `d1` glyph collects opens none (its paints join that glyph's shape).
+    pub(crate) fn compose_glyph_d0(&mut self, state: &GState<'_>) -> Result<(), Error> {
+        if self.glyph_collecting() {
+            return Ok(());
+        }
+        let holder = state.soft_mask.as_ref();
+        let page = self.tile_cut(Rect::new(0, 0, self.width, self.height));
+        let target = self.top_target();
+        let Some(compose) = self.compose.as_mut() else {
+            return Ok(());
+        };
+        let level = compose.level;
+        let depth = match compose.opens.last() {
+            Some(&(at, Open::Nothing { depth })) if at == level => depth,
+            _ => return Ok(()),
+        };
+        // A show at `/TK false`: under a mask (`showing`) or with none in force.
+        if !compose
+            .texts
+            .last()
+            .is_some_and(|t| !t.tk && (t.showing || holder.is_none()))
+        {
+            return Ok(());
+        }
+        // The gs mode (O9, S1-263 P5 ruling): with no show's mask gs composes the glyph's parts
+        // one by one, so no group.
+        if holder.is_none() && compose.rules.gs_glyph_group {
+            return Ok(());
+        }
+        let mask = match holder {
+            Some(holder) => match compose.take_mask(holder) {
+                Some(mask) => Some(mask),
+                None => return Ok(()),
+            },
+            None => None,
+        };
+        let space = compose.top_space().cloned();
+        let params = Params {
+            isolated: false,
+            knockout: true,
+            alpha: FULL,
+            mode: Mode::Normal,
+        };
+        compose.with_stack(|stack, work| {
+            let frame = stack.top_frame().intersect(&page);
+            stack.push_group(frame, params, None, work)
+        })?;
+        compose.spaces.push(space);
+        compose.opens.pop();
+        compose.open(Open::Group {
+            depth,
+            mask,
+            convert: None,
+            target,
+        });
+        // The key 0: no show's mask, the glyph's own masks compose in the group.
+        let key = holder.map_or(0, |holder| Arc::as_ptr(holder) as usize);
+        compose.glyph_groups.push((level, key, false));
+        let target = self.top_target();
+        self.set_target(target);
         Ok(())
     }
 
+    /// A paint in a `d0` glyph's knockout group (S1-263 P5-2) under a soft mask the glyph set
+    /// itself, no group opened inside the glyph between: by ISO 32000-2 11.6.5.1 only the mask in
+    /// force at paint time applies, while the group composites the show's mask over it. The engine
+    /// does not model it: the paint is left out (the paints before the glyph's own mask stay, drawn
+    /// under the show's mask in force at their paint time). `Some(true)`: the glyph's first such
+    /// paint (its one record); `Some(false)`: a later one; `None`: drawn as usual.
+    pub(crate) fn glyph_own_mask(&mut self, state: &GState<'_>) -> Option<bool> {
+        let compose = self.compose.as_mut()?;
+        let holder = state.soft_mask.as_ref()?;
+        let (level, key, _) = *compose.glyph_groups.last()?;
+        if key == 0 || Arc::as_ptr(holder) as usize == key {
+            return None;
+        }
+        // A group or mask opened inside the glyph (a form) composes its own content's masks.
+        let inner = (compose.opens.iter().rev())
+            .take_while(|(at, _)| *at > level)
+            .any(|(_, open)| !matches!(open, Open::Nothing { .. }));
+        if inner {
+            return None;
+        }
+        let seen = compose.glyph_groups.last_mut().map(|group| &mut group.2)?;
+        Some(!std::mem::replace(seen, true))
+    }
+
+    /// The soft mask being built made a mask of zero everywhere, as [`Forbidden::Skip`] makes
+    /// it: nothing under it is drawn ([`ifpdf_content::Sink::mask_left_out`]). Its compositor level; None
+    /// without a mask in build.
+    pub(crate) fn mask_zero(&mut self) -> Option<usize> {
+        let compose = self.compose.as_mut()?;
+        let (at, open) =
+            (compose.opens.iter_mut().rev()).find(|(_, open)| matches!(open, Open::Mask { .. }))?;
+        if let Open::Mask { transfer, .. } = open {
+            *transfer = match transfer {
+                Transfer::D8(_) => Transfer::D8(Box::new([0; 256])),
+                Transfer::D16(_) => Transfer::D16(Box::new([0; 257])),
+            };
+        }
+        Some(*at)
+    }
+
+    /// A kind without a model on this page (S1-263 P5-2): the `render.unmodelled` note naming it,
+    /// once per page (`render_pass`); the site births the object's record.
     pub(crate) fn unmodeled_kind(&mut self, kind: String) {
         if let Some(compose) = self.compose.as_mut()
             && !compose.unmodeled.contains(&kind)
@@ -5221,10 +5588,18 @@ impl Device<'_> {
             Some(holder) => compose.take_mask(holder),
             None => None,
         };
-        if mask.is_some() {
+        let grouped = (state.soft_mask.as_ref()).is_some_and(|holder| compose.glyph_holds(holder));
+        if mask.is_some() || grouped {
             let work = compose.overlap_work(&[runs]);
             charge_work(&mut self.spent, &self.limits, work)?;
-            compose.text_overlap(&[runs])?;
+            // Parts of one glyph overlapping outside a knockout group: left out from the hit on,
+            // one record of reason `unmodelled`, not whole (S1-263 P5-2).
+            if let Some(first) = compose.text_overlap(&[runs])? {
+                if first {
+                    self.unmodelled_paint(0, GLYPH_PARTS_MASK);
+                }
+                return Ok(());
+            }
         }
         let inner = if overprint.is_some() {
             Mode::CompatibleOverprint
@@ -5559,8 +5934,13 @@ impl Device<'_> {
         };
         // Both parts are one object under a mask: each is checked against the glyphs of the
         // showing.
-        if let Some(parts) = overlap {
-            self.fill_stroke_overlap(parts)?;
+        if let Some(parts) = overlap
+            && let Some(first) = self.fill_stroke_hit(parts)?
+        {
+            if first {
+                self.unmodelled_paint(0, GLYPH_PARTS_MASK);
+            }
+            return Ok(None);
         }
         if ca != sa {
             // By the standard: the standard does not specify the frame of a knockout group — what
@@ -5601,8 +5981,15 @@ impl Device<'_> {
     /// The parts `parts` of one object under a mask against the glyphs of the show
     /// ([`Device::fill_stroke_open`]).
     pub(crate) fn fill_stroke_overlap(&mut self, parts: &[&Runs]) -> Result<(), Error> {
+        self.fill_stroke_hit(parts).map(|_| ())
+    }
+
+    /// [`Device::fill_stroke_overlap`] before the object is composited: `Some(first)` leaves it
+    /// out ([`Compose::text_overlap`]). A late check (a tiling part already composited) only marks
+    /// the glyph's later parts.
+    fn fill_stroke_hit(&mut self, parts: &[&Runs]) -> Result<Option<bool>, Error> {
         let Some(compose) = self.compose.as_mut() else {
-            return Ok(());
+            return Ok(None);
         };
         let work = compose.overlap_work(parts);
         charge_work(&mut self.spent, &self.limits, work)?;
@@ -6546,24 +6933,28 @@ impl Device<'_> {
         Ok(Some(mask))
     }
 
+    /// Whether the page group's `/CS` is not the space the page is composed in (S1-263 P5): the
+    /// page drops the `pdf.by_standard` note of kind C9.
+    pub(crate) fn page_cs_dropped(&self) -> bool {
+        self.compose.as_ref().is_some_and(|c| c.page_cs_dropped)
+    }
+
     /// A kind without a model (`R10+`) from the painter, which then leaves the object out.
     pub(crate) fn compose_unmodeled(&mut self, kind: &str) {
         self.unmodeled_out(kind.to_string());
     }
 
-    /// A kind without a model that leaves the image or the shading in hand out: under the draft
-    /// its record, `render.draft` and the user words of the kind.
+    /// A kind without a model that leaves the image or the shading in hand out (S1-263 P5-2): in
+    /// every mode its record of reason `unmodelled`, the page's `render.unmodelled` note naming the
+    /// kind ([`Device::unmodeled_kind`]).
     fn unmodeled_out(&mut self, kind: String) {
-        if self.draft() && self.compose.is_some() {
-            let text = crate::census::kind_text(
-                UNMODELED,
-                ifpdf_content::Feature::GsCompositor,
-                Some(&kind),
-            );
+        if self.compose.is_some() {
+            let text = crate::device::unmodelled_text(&kind);
             if self.images.at.is_some() {
-                self.images.draft_out(&text);
+                self.images.unmodelled_out(&text);
             } else {
-                self.shading.omit_as("draft", crate::image::DRAFT, text);
+                self.shading
+                    .omit_as("unmodelled", crate::device::UNMODELLED, text);
             }
         }
         self.unmodeled_kind(kind);

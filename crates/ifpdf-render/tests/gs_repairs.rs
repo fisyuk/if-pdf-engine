@@ -138,6 +138,44 @@ fn probe(rendered: &Rendered, x: u32, y: u32) -> [u8; 4] {
     [ink(b"Cyan"), ink(b"Magenta"), ink(b"Yellow"), ink(b"Black")]
 }
 
+/// The page under the stop variant of the gs reading (`Document::open_gs_reading_stop`).
+fn run_stop(pdf: &Pdf) -> Result<Rendered, Error> {
+    let doc =
+        Document::open_gs_reading_stop(Bytes::from(pdf.bytes()), &Limits::default(), Repair::off())
+            .expect("the file opens");
+    let page = doc.page(1).expect("page 1").map_err(Error::Pdf)?;
+    render(&doc, &page, &gs_options(72))
+}
+
+/// S1-263 P5 (coordinator ruling on the step 4 stop): a kind that refused the page is drawn in
+/// the normal reading with its note (the case's `kind` in a note of `code`), and under the stop
+/// variant keeps today's refusal naming it.
+fn drawn_unless_stop(
+    name: &str,
+    normal: Result<Rendered, Error>,
+    stop: Result<Rendered, Error>,
+    code: &str,
+    kind: &str,
+) -> Result<(), String> {
+    let rendered = normal.map_err(|e| format!("{name}: {e}"))?;
+    let notes: Vec<(&str, &str)> = rendered
+        .repairs
+        .iter()
+        .chain(&rendered.warnings)
+        .map(|w| (w.code, w.text.as_str()))
+        .collect();
+    if !notes.iter().any(|(c, t)| *c == code && t.contains(kind)) {
+        return Err(format!("{name}: {code} {kind}: {notes:?}"));
+    }
+    match stop {
+        Err(error @ Error::NotReady(_)) if error.to_string().contains(kind) => Ok(()),
+        other => Err(format!(
+            "{name}, stop: expected render.not_ready naming the kind: {:?}",
+            other.map(|r| r.repairs)
+        )),
+    }
+}
+
 fn repair_texts(rendered: &Rendered) -> Vec<&str> {
     rendered
         .repairs
@@ -148,34 +186,39 @@ fn repair_texts(rendered: &Rendered) -> Vec<&str> {
 }
 
 /// T1. A refusing kind (an invalid operand type for `re`; `cs` without operands is drawn since
-/// S1-102, K1) and a drawn one (a form `Do` of itself) on one page: without the draft the refusal
-/// names the `re` kind and not the form loop; in the draft the 'Ilya' entry of `skipped` has the
-/// same kind and `repairs` both notes. Catches the kind dropped on the refusal before the pass or
-/// in the draft (QUEUE line 1032), or a drawn kind named as a refusal cause.
+/// S1-102, K1) and a drawn one (a form `Do` of itself) on one page. Since S1-263 P5 the `re` kind
+/// is drawn too (the operator skipped) outside the stop variant: both notes in `repairs`, with and
+/// without the draft; under the stop variant the refusal names the `re` kind and not the form
+/// loop. Catches the kind dropped on the refusal, or a drawn kind named as a refusal cause.
 #[test]
 fn refusal_names_the_refusing_kind_only() {
     let pdf = form_loop("10 10 (x) 10 re");
-    match run(&pdf, false) {
+    for draft in [false, true] {
+        let rendered = run(&pdf, draft).unwrap_or_else(|e| panic!("draft {draft}: {e}"));
+        let texts = repair_texts(&rendered);
+        assert!(
+            texts.contains(&RE_TYPE) && texts.contains(&FORM_LOOP),
+            "draft {draft}: {texts:?}"
+        );
+        assert!(
+            rendered.skipped.is_empty(),
+            "draft {draft}: {:?}",
+            rendered.skipped
+        );
+    }
+    // Under the stop variant gs stops on both (`gsrep`, `t1_re_formloop`: exit 1), and the form
+    // loop refuses there with the stop mark, as before P5.
+    match run_stop(&pdf) {
         Err(Error::NotReady(missing)) => {
             let ilya = missing.iter().find(|m| m.task == "Ilya").expect("Ilya");
-            assert_eq!(ilya.kinds, [RE_TYPE], "{missing:?}");
-            let text = Error::NotReady(missing.clone()).to_string();
-            assert!(!text.contains(FORM_LOOP), "{text}");
+            let form_loop = format!("{FORM_LOOP}{}", ifpdf_model::GS_STOP);
+            assert_eq!(ilya.kinds, [RE_TYPE, &form_loop], "{missing:?}");
         }
-        other => panic!("expected render.not_ready: {:?}", other.map(|r| r.repairs)),
+        other => panic!(
+            "stop: expected render.not_ready: {:?}",
+            other.map(|r| r.repairs)
+        ),
     }
-    let rendered = run(&pdf, true).expect("draft");
-    let ilya = rendered
-        .skipped
-        .iter()
-        .find(|m| m.task == "Ilya")
-        .expect("Ilya in skipped");
-    assert_eq!(ilya.kinds, [RE_TYPE]);
-    let texts = repair_texts(&rendered);
-    assert!(
-        texts.contains(&RE_TYPE) && texts.contains(&FORM_LOOP),
-        "{texts:?}"
-    );
 }
 
 /// T4. The five drawn kinds, one case each (`cs_number`, `form_loop`, `annot_zero_w`, `dct_png`,
@@ -319,13 +362,30 @@ fn drawn_kinds_draw_as_gs() {
             .any(|t| t.starts_with("/Annots: 1 null item skipped")),
         "an_n_mid: {texts:?}"
     );
-    match gs_reading(&annots("5 0 R null 6 0 R", "10 10 (x) 10 re")) {
-        Err(Error::NotReady(missing)) => {
-            let ilya = missing.iter().find(|m| m.task == "Ilya").expect("Ilya");
-            assert_eq!(ilya.kinds, [RE_TYPE], "an_n_mid with re: {missing:?}");
+    // S1-263 P5: the `re` kind beside it is drawn too (the operator skipped, both notes); under
+    // the stop variant the refusal names the `re` kind and not the reader's.
+    let with_re = annots("5 0 R null 6 0 R", "10 10 (x) 10 re");
+    let rendered = gs_reading(&with_re).unwrap_or_else(|e| panic!("an_n_mid with re: {e}"));
+    let texts = repair_texts(&rendered);
+    assert!(
+        texts.contains(&RE_TYPE)
+            && texts
+                .iter()
+                .any(|t| t.starts_with("/Annots: 1 null item skipped")),
+        "an_n_mid with re: {texts:?}"
+    );
+    // Under the stop variant the reader stops at the null item first, as before P5.
+    match run_stop(&with_re) {
+        Err(Error::Pdf(error)) => {
+            let text = error.to_string();
+            assert!(
+                text.contains("/Annots item is not a dictionary")
+                    && text.contains(ifpdf_model::GS_STOP),
+                "an_n_mid with re, stop: {text}"
+            );
         }
         other => panic!(
-            "an_n_mid with re: expected render.not_ready: {:?}",
+            "an_n_mid with re, stop: expected the reader's stop: {:?}",
             other.map(|r| r.repairs)
         ),
     }
@@ -1058,15 +1118,19 @@ fn gray32(data: &[u8]) -> Pdf {
     )
 }
 
-/// T5. One case per narrowing, each still `render.not_ready` naming its kind: another operator
-/// with an invalid operand type (a JPEG after one `00` byte is drawn since S1-172 D1, T1), the filter
-/// `/BrotliDecode`, a soft mask group running `Do` on its own form; of S1-102: K9 on an
-/// `/ImageMask true` image XObject. Then two forms with a filter outside the six names of K6: a
-/// `/BrotliDecode` form still `pdf.unsupported`, and a filter array with an unknown first item
-/// skipped with the K6 note (S1-165 D8). Catches a narrowing that does not hold: an unmeasured
-/// kind or shape drawn (a measured gs repair kind is drawn as gs).
+/// T5. One case per narrowing: another operator with an invalid operand type (a JPEG after one
+/// `00` byte is drawn since S1-172 D1, T1), the filter `/BrotliDecode`, a soft mask group running
+/// `Do` on its own form; of S1-102: K9 on an `/ImageMask true` image XObject. Since S1-263 P5
+/// (coordinator ruling on the step 4 stop) each is drawn in the normal reading with its note
+/// (the object skipped or left out), and under the stop variant keeps its `render.not_ready`
+/// naming the kind; the two `R7+` kinds are left out in every reading. The image of
+/// `flate_reserved_smask` is left out with its record; the content after the bad inline image of
+/// `inline_after_png` stays drawn with a `pdf.by_standard` note naming 8.9.7. Then two forms with a
+/// filter outside the six names of K6: a `/BrotliDecode` form still `pdf.unsupported`, and a
+/// filter array with an unknown first item skipped with the K6 note (S1-165 D8). Catches a kind
+/// still failing the page by default, or the stop variant's refusal lost.
 #[test]
-fn narrowings_stay_refusals() {
+fn narrowings_refuse_only_under_stop() {
     let gray = "/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray \
                 /BitsPerComponent 8";
     // K9 off the own data of an image XObject: `dct_soi` as an `/SMask`.
@@ -1170,18 +1234,59 @@ fn narrowings_stay_refusals() {
         ("mask_and_own", mask_and_own, FORM_LOOP),
         ("sh_cs_sh", short_sh, SHORT_TABLE),
     ];
+    let mut failed = Vec::new();
     for (name, pdf, kind) in cases {
-        match run(&pdf, false) {
-            Err(error @ Error::NotReady(_)) => {
-                let text = error.to_string();
-                assert!(text.contains(kind), "{name}: {text}");
+        // The `R7+` kinds (P5-5: `brotli` `unmodelled`, `dctg_trunc` `image_data`): left out in
+        // every reading, the note drawn; gs does not stop on them either (`gsrep`: exit 0 under
+        // `-dPDFSTOPONERROR`).
+        let r7 = match name {
+            "brotli" => Some("render.unmodelled"),
+            "dctg_trunc" => Some("pdf.gs_repair"),
+            _ => None,
+        };
+        if let Some(code) = r7 {
+            for (reading, result) in [("normal", run(&pdf, false)), ("stop", run_stop(&pdf))] {
+                match result {
+                    Ok(rendered)
+                        if (rendered.repairs.iter().chain(&rendered.warnings))
+                            .any(|w| w.code == code && w.text.contains(kind)) => {}
+                    other => failed.push(format!(
+                        "{name}, {reading}: {code} {kind}: {:?}",
+                        other.map(|r| (r.repairs, r.warnings))
+                    )),
+                }
             }
-            other => panic!(
-                "{name}: expected render.not_ready: {:?}",
-                other.map(|r| r.repairs)
-            ),
+            continue;
+        }
+        if let Err(e) = drawn_unless_stop(
+            name,
+            run(&pdf, false),
+            run_stop(&pdf),
+            "pdf.gs_repair",
+            kind,
+        ) {
+            failed.push(e);
+        }
+        // The ruling on the step 4 stop (measure `gsrep`): an image decoded with a repair note is
+        // left out with its record (P5-5); the content after a bad inline image whose `EI` the
+        // syntax found stays drawn with a `pdf.by_standard` note naming 8.9.7.
+        let expected = match name {
+            "flate_reserved_smask" => Some(("image_data", None)),
+            "inline_after_png" => Some(("image_data", Some("(ISO 32000-2 8.9.7)"))),
+            _ => None,
+        };
+        if let Some((reason, standard)) = expected {
+            let rendered = run(&pdf, false).expect("drawn");
+            let reasons: Vec<_> = rendered.omitted.list.iter().map(|o| o.reason).collect();
+            let by_standard = rendered.warnings.iter().any(|w| {
+                w.code == "pdf.by_standard" && standard.is_some_and(|c| w.text.contains(c))
+            });
+            if reasons != [reason] || by_standard != standard.is_some() {
+                failed.push(format!("{name}: {reasons:?}, {:?}", rendered.warnings));
+            }
         }
     }
+    assert!(failed.is_empty(), "{failed:#?}");
     // A form with a filter outside the six names of K6, and a filter array whose first item is one
     // of them (diff review of S1-102 P1, item 2). S1-165 D8 (measure `s1165_main`, `uf_arr2`)
     // skips the form with the K6 note for an unknown name in an array: `Ok` with that note.
@@ -1461,13 +1566,15 @@ fn short_image_data_draws_as_gs() {
     }
 }
 
-/// T4 (brief S1-96 P2). The narrowings of short image data, each still `render.not_ready` with its
-/// kind: an unfiltered inline image whose first `EI` comes 6 bytes after its W·H bytes ("longer"),
-/// the short inline image of `inl_half_resume` with `/L 54` (PDF 2.0, not measured), a JBIG2 image
-/// XObject whose `/Height` (12) is above its output (8 rows; JBIG2 and JPX output not measured).
-/// Catches a narrowing that does not hold: an unmeasured shape drawn.
+/// T4 (brief S1-96 P2). The narrowings of short image data: an unfiltered inline image whose first
+/// `EI` comes 6 bytes after its W·H bytes ("longer"), the short inline image of `inl_half_resume`
+/// with `/L 54` (PDF 2.0, not measured), a JBIG2 image XObject whose `/Height` (12) is above its
+/// output (8 rows; JBIG2 and JPX output not measured). Since S1-263 P5 (coordinator ruling on the
+/// step 4 stop) each is drawn in the normal reading with its `pdf.gs_repair` note, and under the
+/// stop variant keeps its `render.not_ready` naming the kind. Catches a kind still failing the
+/// page by default, or the stop variant's refusal lost.
 #[test]
-fn short_image_narrowings_stay_refusals() {
+fn short_image_narrowings_refuse_only_under_stop() {
     let resume = [&b"\nEI"[..], &[b' '; 15], b" Q"].concat();
     let longer = e1_inline(&[&e1_pattern(0)[..], b"abcdef"].concat(), b"\nEI Q");
     let with_l = [
@@ -1508,18 +1615,19 @@ fn short_image_narrowings_stay_refusals() {
             "data is less than W·H: rows 8 of 12",
         ),
     ];
+    let mut failed = Vec::new();
     for (name, pdf, kind) in cases {
-        match run(&pdf, false) {
-            Err(error @ Error::NotReady(_)) => {
-                let text = error.to_string();
-                assert!(text.contains(kind), "{name}: {text}");
-            }
-            other => panic!(
-                "{name}: expected render.not_ready: {:?}",
-                other.map(|r| r.repairs)
-            ),
+        if let Err(e) = drawn_unless_stop(
+            name,
+            run(&pdf, false),
+            run_stop(&pdf),
+            "pdf.gs_repair",
+            kind,
+        ) {
+            failed.push(e);
         }
     }
+    assert!(failed.is_empty(), "{failed:#?}");
 }
 
 /// The tint function of `tint_*` (measure `s1172_main`, brief S1-172): one input, four outputs, and

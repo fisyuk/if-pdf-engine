@@ -361,8 +361,9 @@ fn k5_codes_and_streams() {
             assert_eq!(tag(&tiff, 277), Some(samples));
         }
     }
-    // The second page is 'not ready' at the render (an annotation without an appearance, an
-    // own appearance with `/BM` not drawn here): code 1, the page 1 file is deleted.
+    // The second page holds an annotation without an appearance, one a reader draws by its own
+    // means: since S1-263 P5-7 the render leaves it out with its `render.unmodelled` note (it was
+    // 'not ready': code 1, the page 1 file deleted). Code 0, both pages written.
     std::fs::write(
         d.join("nr.pdf"),
         raw_pdf(&[
@@ -378,9 +379,17 @@ fn k5_codes_and_streams() {
         let dev = format!("-sDEVICE={device}");
         let out = format!("n%d.{}", ext(device));
         let o = run(&d, &["-q", &dev, PROOF, "-o", &out, "nr.pdf"]);
-        assert_eq!(code(&o), 1, "{device}: {}", stderr(&o));
-        assert!(stderr(&o).contains("Error: render.not_ready: nr.pdf: page 2: "));
-        assert!(!d.join(format!("n1.{}", ext(device))).exists(), "{device}");
+        assert_eq!(code(&o), 0, "{device}: {}", stderr(&o));
+        assert!(
+            stderr(&o).contains("Warning: render.unmodelled: nr.pdf: page 2: "),
+            "{device}: {}",
+            stderr(&o)
+        );
+        for n in 1..=2 {
+            let file = d.join(format!("n{n}.{}", ext(device)));
+            assert!(file.exists(), "{device}: page {n}");
+            std::fs::remove_file(file).unwrap();
+        }
     }
 }
 

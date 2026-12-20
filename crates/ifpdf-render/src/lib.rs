@@ -129,7 +129,7 @@ pub enum Process {
 }
 
 /// The render limits of a page, inclusive (brief, R11). On a hit, [`Error::Limit`] with
-/// the estimate and the limit.
+/// the estimate and the limit, except [`Limits::cut_page_bytes`], which refuses nothing.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Limits {
     /// The estimate of the render memory, bytes: the planes, the clip cache and the working
@@ -193,6 +193,15 @@ pub struct Limits {
     /// `Use.html`);
     /// above it the path is 'per tile'.
     pub tile_raster: u64,
+    /// The bytes of a page record whose render cut an image or a shading draw to its window, kept
+    /// in [`Options::kept`] (brief S1-268 P1, D5): a larger record is not kept, and
+    /// [`KeptStats::cut_pages_dropped`] counts it; `0` keeps none, `u64::MAX` (the default) keeps
+    /// all. No refusal: the output, [`Spent`] and the warnings do not change, and the records of
+    /// no cut, the prepared pages and the image records are not bounded by it. A cut record kept
+    /// under a value below `u64::MAX` leaves the store before every other entry. It is not in the
+    /// record's key: a record kept under one value serves renders under any. [`Limits::for_ppi`]
+    /// keeps it.
+    pub cut_page_bytes: u64,
 }
 
 impl Default for Limits {
@@ -216,6 +225,7 @@ impl Default for Limits {
             clip_cache: 64 << 20,
             tiles: 1 << 24,
             tile_raster: 8 << 20,
+            cut_page_bytes: u64::MAX,
         }
     }
 }
@@ -1166,6 +1176,10 @@ pub const GS_MODE_RECORDS: &[GsModeRecord] = &[
         text: device::compose::DOUBLE_PAINT,
     },
     GsModeRecord {
+        code: "glyph_d0_group",
+        text: device::compose::GLYPH_D0_GROUP,
+    },
+    GsModeRecord {
         code: "tiling_tt1_spacing",
         text: device::TILING_TT1_SPACING,
     },
@@ -2102,7 +2116,9 @@ pub fn tint_check(options: &Options) -> Option<ifpdf_content::TintCheck> {
                 .collect(),
         ),
     };
-    Some(ifpdf_color::function::tint_check(
+    // The second question (brief S1-263 P5-4): the fault of the tint function at `cs` and `CS`,
+    // asked in every reading.
+    Some(ifpdf_color::function::tint_check_faults(
         options.color.color(),
         target,
     ))
@@ -3637,7 +3653,8 @@ fn fresh_head<'d>(
     // by itself and drops nothing.
     interpreter.set_force(options.keys.force);
     // The tint check of the target (brief S1-184, D2): the census and the page run ask it under
-    // `-dPDFSTOPONERROR` only.
+    // `-dPDFSTOPONERROR` only; its second question (S1-263 P5-4) at `cs` and `CS` in every
+    // reading.
     if let Some(check) = tint_check(options) {
         interpreter.set_tint_check(check);
     }
@@ -4390,30 +4407,48 @@ fn run_attempt(
     for text in &mut images.repairs {
         text.insert_str(0, "image: ");
     }
-    repair_kinds.extend(images.repairs.iter().cloned());
-    // The compositor (brief S1-20, R13): gs complaints — 'Ilya', kinds without a model — `R10+`.
-    let mut refused = refused;
+    // An image 'Ilya' kind leaves its image out with the note drawn (S1-263 P5-5); only the stop
+    // variant keeps the page refusal (gs stops on its errors there).
+    if doc.gs_stop() {
+        repair_kinds.extend(images.repairs.iter().cloned());
+    }
+    // The compositor (brief S1-20, R13): gs complaints — 'Ilya'; a kind without a model leaves
+    // its object out with a record, the page's note naming it (S1-263 P5-2).
+    // Its 'Ilya' kind (the soft mask group without `/Group`) is drawn as the draft draws, a drawn
+    // kind (S1-263 P5-5); only the stop variant keeps the page refusal.
     if let Some(compose) = &device.compose {
-        repair_kinds.extend(compose.repairs.iter().cloned());
-        refused.extend(compose.unmodeled.iter().map(|kind| census::Refused {
-            task: device::compose::UNMODELED,
-            feature: Feature::GsCompositor,
-            kind: kind.clone(),
-        }));
+        if doc.gs_stop() {
+            repair_kinds.extend(compose.repairs.iter().cloned());
+        }
+        for kind in &compose.unmodeled {
+            device
+                .shading
+                .warn(device::UNMODELLED, device::unmodelled_text(kind));
+        }
     }
     // The gs complaints of shadings (brief S1-19, R8) — to the gs complaints.
     let shade_repairs = std::mem::take(&mut device.shading.repairs);
-    repair_kinds.extend(shade_repairs.iter().cloned());
+    // A shading 'Ilya' kind leaves its paint out with the note drawn (S1-263 P5-5); only the stop
+    // variant keeps the page refusal.
+    if doc.gs_stop() {
+        repair_kinds.extend(shade_repairs.iter().cloned());
+    }
     let shade_warnings = device.shading.take_warnings();
     // The refusing gs repair kinds of the content (QUEUE line 1032) — in both lists below.
     let content_kinds = census::refusing_kinds(&outcome);
     if !options.draft {
+        // `R5+` and `R7+` leave their object out (S1-263 P5-5): no page refusal but the `R7+`
+        // kinds `image::r7_keeps` names; the draft's list below keeps them all.
+        let kept: Vec<String> = (images.not_ready.iter())
+            .filter(|kind| image::r7_keeps(kind))
+            .cloned()
+            .collect();
         let missing = census::after_pass(
             &unexpected,
-            &unready,
-            &unready_kinds,
+            &BTreeSet::new(),
+            &[],
             &repair_kinds,
-            &images.not_ready,
+            &kept,
             &refused,
             &content_kinds,
         );
@@ -4458,6 +4493,12 @@ fn run_attempt(
     warnings.extend(applied);
     warnings.extend(color_notes.warnings);
     warnings.extend(images.warnings.into_iter().map(|t| warning("pdf.image", t)));
+    // An `R7+` image kind of an allowed shape, the image left out (S1-263 P5-5).
+    warnings.extend(
+        std::mem::take(&mut images.unmodelled)
+            .into_iter()
+            .map(|t| warning(device::UNMODELLED, t)),
+    );
     // An image XObject's external file over the image work, left out (brief S1-263 P2-2).
     warnings.extend(
         images
@@ -4557,7 +4598,8 @@ fn run_attempt(
         pattern_nested: outcome.pattern_nested,
         tk_in_text: outcome.tk_in_text,
         form_resources_differs: outcome.form_resources_differs,
-        page_cs,
+        // S1-263 P5: not where the page group's `/CS` took its fallback or has no model.
+        page_cs: page_cs && !device.page_cs_dropped(),
         unpainted: device.unpainted(device_planes.unwrap_or_else(|| planes.count()) + 1),
         omitted: std::mem::take(&mut device.omitted),
     };
@@ -4619,7 +4661,7 @@ fn run_attempt(
             None => key,
         };
         let bytes = bytes.saturating_add(record.tables());
-        kept.put_page(key, Arc::new(record), bytes);
+        kept.put_page(key, Arc::new(record), bytes, options.limits.cut_page_bytes);
     }
     result
 }

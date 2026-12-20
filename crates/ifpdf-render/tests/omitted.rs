@@ -207,7 +207,8 @@ fn kinds() {
         Want {
             kind: Painted::XObject,
             reason: "resource_missing",
-            clause: None,
+            // The family's clause of a skipped operator (S1-263 P5-3: resource search).
+            clause: Some("ISO 32000-2 7.8.3"),
             bounds: None,
             object: None,
             stream: Some(4),
@@ -821,7 +822,8 @@ fn exceptions() {
     assert_eq!(record.code, "pdf.gs_limit");
     assert!(noted(&high, record), "{record:#?}");
     // Under the draft, an image whose own `/SMask` holds `/Matte`, drawn in a soft mask's
-    // content: a page-level draft record, equal at 36 and 300 ppi, in user words.
+    // content: a kind the engine does not draw yet (S1-263 P5-2), its `unmodelled` record, equal
+    // at 36 and 300 ppi, in user words.
     let matte = page_pdf(
         "q /M gs 0 g 0 0 200 200 re f Q",
         "/ExtGState << /M << /SMask << /Type /Mask /S /Luminosity /G 5 0 R >> >> >>",
@@ -855,12 +857,12 @@ fn exceptions() {
     };
     assert_eq!(
         (record.kind, record.reason, record.object),
-        (Painted::Image, "draft", Some(id(6)))
+        (Painted::Image, "unmodelled", Some(id(6)))
     );
     let bounds = record.bounds.map(|b| [b.left, b.bottom, b.right, b.top]);
     assert_eq!(bounds, Some([50.0, 50.0, 150.0, 150.0]));
-    // No note at the site: the draft's code and the user words of the kind.
-    assert_eq!(record.code, "render.draft");
+    // The code of a kind the engine does not draw yet and the user words of the kind.
+    assert_eq!(record.code, "render.unmodelled");
     assert!(!holds_key(&record.text), "{record:#?}");
     assert_eq!(low.omitted, high.omitted);
     // A `B` under `/BM /CompatibleOverprint`, a blend mode ISO 32000-2 11.6.3 does not name: the

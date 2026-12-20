@@ -1,7 +1,8 @@
 //! The annotation cells (brief S1-252 P3a, "Annotations"; D9): each subtype the engine draws with
 //! its own appearance, without `/AP`, in a PDF 1.7 file and one in a PDF 2.0 file; `/AP` without
 //! `/N`; `/N` a state dictionary with, without and with a wrong `/AS`; `/N` a stream; an entry
-//! without a usable `/Subtype` (brief S1-263 P2-1).
+//! without a usable `/Subtype` (brief S1-263 P2-1); in a PDF 2.0 file, `/CA` and `/BM` of an
+//! annotation with an appearance stream beside their twins (brief S1-263 P5-7, Table 166).
 //!
 //! The engine has no enum of annotation subtypes: `Annotation::own_appearance`
 //! (`ifpdf-model/src/annots/own.rs`) matches the `/Subtype` bytes, and `Link` goes through
@@ -55,7 +56,18 @@ fn keys(subtype: &str) -> &'static str {
 /// A page with one annotation `body` (without `<< >>`), from its parts; the annotation is object 5,
 /// and the `/AcroForm` names it only when it is a Widget.
 fn annot_page(cell: String, body: &str, extra: Vec<Vec<u8>>, catalog: &str) -> Page {
-    let mut pdf = crate::common::Pdf::new(MEDIA, "");
+    annot_page_on(cell, body, extra, catalog, "")
+}
+
+/// [`annot_page`] over the page content `content`.
+fn annot_page_on(
+    cell: String,
+    body: &str,
+    extra: Vec<Vec<u8>>,
+    catalog: &str,
+    content: &str,
+) -> Page {
+    let mut pdf = crate::common::Pdf::new(MEDIA, content);
     let mut objs = Objs::default();
     let annot = objs.add(format!("<< /Type /Annot /F 4 {body} >>").into_bytes());
     objs.0.extend(extra);
@@ -150,5 +162,38 @@ pub fn pages() -> Vec<Page> {
     for (id, body) in nosub {
         out.push(annot_page(format!("ann.nosub.{id}"), body, aps(), ""));
     }
+    // S1-263 P5-7 (Table 166, PDF 2.0): `/CA` is not used with an appearance stream (`v2.ca`
+    // beside the same annotation without it); `/BM` is the mode the appearance is painted onto
+    // the page with (`v2.bm`, a magenta appearance over a cyan page fill, beside the appearance
+    // setting `/Multiply` itself).
+    let v2 = " /Version /2.0";
+    let stream_ap = format!("{square} /AP << /N 6 0 R >>");
+    out.push(annot_page(
+        "ann.v2.ca".into(),
+        &format!("{stream_ap} /CA 0.5"),
+        aps(),
+        v2,
+    ));
+    out.push(annot_page("ann.twin.opaque".into(), &stream_ap, aps(), v2));
+    let cyan = "1 0 0 0 k 0 0 16 16 re f";
+    out.push(annot_page_on(
+        "ann.v2.bm".into(),
+        &format!("{stream_ap} /BM /Multiply"),
+        vec![appearance("0 1 0 0 k")],
+        v2,
+        cyan,
+    ));
+    let multiplied = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 12 12] /Resources << /ExtGState << /M << \
+         /BM /Multiply >> >> >>",
+        b"/M gs 0 1 0 0 k 0 0 12 12 re f",
+    );
+    out.push(annot_page_on(
+        "ann.twin.bm".into(),
+        &stream_ap,
+        vec![multiplied],
+        v2,
+        cyan,
+    ));
     out
 }

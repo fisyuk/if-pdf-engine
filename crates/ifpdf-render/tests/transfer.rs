@@ -153,9 +153,10 @@ fn page_copy_plates_equal_source() {
 
 /// Brief S1-35, A2 'render' (decision 15, class 'same failure'): a printable `Link` without an
 /// appearance with an underline border `/BS /S /U` (`annotation_synth`; a solid border is drawn
-/// since S1-109 P2): the copy has the same `render.not_ready` as the source.
+/// since S1-109 P2). Since S1-263 P5-7 the kind is left out with a `render.unmodelled` record, no
+/// longer refused: the copy draws as the source, both with that record.
 #[test]
-fn page_copy_not_ready_as_source() {
+fn page_copy_left_out_as_source() {
     let bytes = pdf(
         "",
         "/MediaBox [0 0 100 80] /Contents 4 0 R /Annots [5 0 R]",
@@ -169,17 +170,25 @@ fn page_copy_not_ready_as_source() {
         ],
     );
     let copy = page_copy(&bytes);
-    let missing = |result: Result<gsref::Rendered, Error>| match result {
-        Err(Error::NotReady(missing)) => missing,
-        Err(error) => panic!("{error}"),
-        Ok(_) => panic!("draws"),
+    let own = |bytes: &[u8]| {
+        let doc = common::open(bytes);
+        let page = doc.page(1).unwrap().unwrap();
+        let mut options = common::gs_options(36);
+        options.annotations = true;
+        let rendered = ifpdf_render::render(&doc, &page, &options).expect("the page draws");
+        let records: Vec<_> = (rendered.omitted.list.iter())
+            .map(|o| (o.reason, o.whole, o.code, o.text.clone()))
+            .collect();
+        (common::to_gsref(&rendered.plates), records)
     };
-    let source = missing(own36(&bytes));
+    let (source, source_records) = own(&bytes);
+    let (out, out_records) = own(&copy);
     assert!(
-        source.iter().any(|m| m
-            .features
-            .contains(&ifpdf_content::Feature::AnnotationSynth)),
-        "{source:?}"
+        (source_records.iter())
+            .any(|r| (r.0, r.1, r.2) == ("annotation_appearance", true, "render.unmodelled")),
+        "{source_records:?}"
     );
-    assert_eq!(source, missing(own36(&copy)));
+    assert_eq!(source_records, out_records);
+    assert_eq!((source.width, source.height), (out.width, out.height));
+    assert_eq!(differ(&source, &out), (0, 0));
 }

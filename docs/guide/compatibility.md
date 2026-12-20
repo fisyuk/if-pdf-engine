@@ -479,7 +479,9 @@ what the engine did; what Ghostscript does is listed on this page.
 - An ICCBased colour space whose `/Alternate` does not parse: the engine reads it as
   without `/Alternate` (ISO 32000-2, 8.6.5.5, Table 65), as Ghostscript does; with a
   profile it does not use, a fill takes the device space of `/N`, as in Ghostscript; an
-  image in it refuses the page (Ghostscript draws the page without the image).
+  image in it is left out, as Ghostscript leaves it out, with an omitted-object record of
+  the reason `colour` and a `pdf.gs_repair` note; only under `-dPDFSTOPONERROR` does it
+  refuse the page.
 - An ICCBased colour space whose `/N` disagrees with its Gray, RGB or CMYK profile
   (ISO 32000-2, 8.6.5.5, Table 65 gives no reading): where the engine reads as
   Ghostscript (rendering, `info`, separations, the command line) the space has the
@@ -878,7 +880,8 @@ what the engine did; what Ghostscript does is listed on this page.
   DeviceRGB or DeviceCMYK by its 1, 3 or 4 colour channels (7.4.9), with the
   `/DefaultGray`, `/DefaultRGB` or `/DefaultCMYK` of the resources applied (8.6.5.6), and
   `pdf.by_standard`; Ghostscript draws nothing (measure `s1172_main`, `jpx_jab*`,
-  `jpx_m4*`). Another channel count stays refused.
+  `jpx_m4*`). With another channel count the image is left out, with an omitted-object
+  record of the reason `unmodelled` and a `render.unmodelled` warning.
 - A printed `Watermark` with a valid `/FixedPrint` (ISO 32000-2, 12.5.6.22, Tables 193
   and 194): rendering places it relative to the target media, the output page upright as
   printed (the page box after `/UserUnit` and `/Rotate`). Its `/Rect`, moved to the origin
@@ -888,7 +891,8 @@ what the engine did; what Ghostscript does is listed on this page.
   without area draws nothing, with the note. Ghostscript ignores `/FixedPrint` and draws
   the annotation at its `/Rect` (measure `s1172_p2`). Without a target media (a canvas of
   `-dFIXEDMEDIA` or `-dPDFFitPage`, flattening with `-dPreserveAnnots=false`, the page
-  placed as a form) the annotation stays refused. In rendering and `info`, a fixed print
+  placed as a form) rendering leaves the annotation out, with a `render.unmodelled`
+  warning; flattening and the page placed as a form still refuse it. In rendering and `info`, a fixed print
   dictionary that violates Table 194 (not a dictionary, no `/Type /FixedPrint`, a `/Matrix`
   that is not six numbers, an `/H` or `/V` that is not a number) is ignored, as Ghostscript
   ignores it, with a `pdf.content` note; flattening and the page as a form still refuse it.
@@ -931,6 +935,61 @@ what the engine did; what Ghostscript does is listed on this page.
   `co_y`, `co_*`), but on a blank page Ghostscript draws the object and the engine nothing
   (`co_blank`: 288 samples on `tiffsep`, 144 pixels on `png16m`), and over cyan with `op`, `OP`
   and `OPM 1` Ghostscript draws the fill and not the stroke.
+- A page no longer stops where the standard allows the object and the engine does not draw
+  its kind yet: the object is left out, with a record of the reason `unmodelled` and a
+  `render.unmodelled` warning that names the kind, and the rest of the page is drawn
+  ([Objects a page leaves out](omitted.md)). A repair kind of `pdf.gs_repair` (see
+  [the kinds](codes.md)) no longer stops the page either: the operator is skipped, as if the
+  page did not hold it (a nested `BT` inside a text object is executed instead), and the
+  note is drawn; only under
+  `-dPDFSTOPONERROR` does it still stop the page. Where Ghostscript draws what the engine
+  leaves out, the pictures differ:
+  - A fractional `j` or one outside 0 to 4, a dash array with a negative item, `gs` of an
+    ExtGState that is not a dictionary, `d0` outside a glyph procedure, `Tr` outside 0 to 7:
+    the operator is skipped and the content goes on; the picture differs from Ghostscript's
+    by 6 to 96 pixels in the measured cases. `Tf` of a font entry that is not a dictionary
+    is a missing font, as in Ghostscript.
+  - A truncated DCT image, an unfiltered inline image whose data are not W·H bytes before
+    `EI`, a shading in a short Indexed space, a mesh whose first item is not a start and a
+    type 5 lattice with an incomplete last row, `/Interpolate` of an Indexed image over a Lab
+    or ICCBased base, and some JPEG 2000, CCITT and JBIG2 images: left out where Ghostscript
+    draws them (from 60 to 6743 pixels where measured). An inline image whose end the
+    syntax finds, after a data fault, is skipped and the content after it is drawn (ISO
+    32000-2, 8.9.7, with a `pdf.by_standard` note); Ghostscript paints nothing more of the
+    stream (900 pixels in the measured case).
+  - A Type0 font whose `/Encoding` name is outside the predefined CMaps (9.7.5.2, a
+    `pdf.content` note) and the other fonts the engine cannot draw: the show is left out
+    with a record of the reason `font`; for the CMap name Ghostscript substitutes a simple
+    font. A Widget whose appearance Ghostscript repairs with a message, and an annotation
+    Ghostscript draws by its own means (a `Square` without `/AP`, a print `Link`, an open
+    `Popup`): left out with a record of the reason `annotation_appearance`, where
+    Ghostscript draws it (the `/MK /BG` background of a Widget: two inks, 10000 pixels each
+    in the measured case).
+  - In a PDF 2.0 file, `/BM` of an annotation with an appearance is applied to it (ISO
+    32000-2, Table 166); a name outside Tables 134 and 135 is `/Normal` with a `pdf.content`
+    note, and `/CA` and `/ca` are not applied. Ghostscript paints the appearance without
+    `/BM` (288 samples on `tiffsep`, 144 pixels on `png16m` in the measured case).
+- A Type 3 glyph with `d0` shown under a soft mask at `/TK false`, whose fills overlap, is one
+  object (9.3.8): its paints compose as a knockout group (11.4.6) and are composited once with
+  the show's alpha and soft mask, as Ghostscript does (measure `t3_d0_parts_sm`). Where the
+  glyph sets its own `/SMask`, its paints from that mask on are left out, the earlier ones
+  drawn; a `d0` glyph inside a glyph with `d1` that the cache collects leaves its parts out
+  from the first overlap on. A `d0` glyph group with no mask of the show is kept by the
+  standard with a `pdf.by_standard` note; Ghostscript opens none, and the picture differs
+  (28 pixels on `tiffsep` at 72 ppi, 324 at 300 ppi in the measured case).
+- A marked-content sequence that a tiling pattern cell, a soft mask group or a `d1` glyph
+  opens and does not close ends with its stream (ISO 32000-2, 14.6.1), with one
+  `pdf.by_standard` note. Ghostscript keeps it in effect until the caller's `EMC` (400
+  pixels in the measured cases).
+- A Separation or DeviceN space with a `/Default*` space as its alternate is drawn as written
+  (8.6.5.6, 8.6.6.4), with a `pdf.by_standard` note; Ghostscript differs in the measured
+  cases (up to 2500 pixels). A `/Default*` space of a kind the engine does not draw, met in a
+  soft mask group, makes the mask zero, and the objects under it are left out (`unmodelled`,
+  one record each).
+- An ICCBased `/CS` of a transparency group that the engine cannot use takes its `/Alternate`,
+  else the Device space by `/N` (8.6.5.5, Table 66), with one `pdf.by_standard` note. A broken
+  CalGray or CalRGB `/CS` of a page group is read as no `/CS` (`pdf.gs_repair`); a form group
+  with one is left out, with a record of the reason `colour`.
 - Colour spaces and image keys by ISO 32000-2 where Ghostscript differs:
   - `/Interpolate` is a hint (8.9.5.3): with a stream `/Mask` or an Indexed non-default
     `/Decode` the image is drawn without interpolation, where Ghostscript interpolates.

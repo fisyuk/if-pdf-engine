@@ -21,8 +21,8 @@ fn codes(id: &str, draft: bool, reading: Reading) -> Vec<&'static str> {
         // A profile the engine does not process: its Device `/Alternate`, as gs paints it,
         // with a note in every mode (S1-50 C7; ISO 32000-2 Table 65).
         "R13" => vec!["pdf.content"],
-        // F17's drawn kind (S1-263 P4-6) stands in `Notes::drawn`, checked in `run_all`.
-        "F09" | "F11" | "F16" if !draft => vec!["pdf.gs_repair"],
+        // F17's drawn kind (S1-263 P4-6), and the note of F09 (F11, F16 at the standard reading)
+        // whose fill is left out (S1-263 P5-5), stand in `Notes::drawn`, checked in `run_all`.
         "O04" | "O15" | "O17" | "O18" | "O19" => vec!["pdf.by_standard"],
         "R14" => vec!["pdf.gs_limit"],
         _ => Vec::new(),
@@ -346,12 +346,21 @@ fn run_all(profiles: &std::sync::Arc<Profiles>, draft: bool, reading: Reading) -
         }
         let cell = cell(&content(id, case), &options).expect("cell without an error");
         let refused = cell.painted.contains(&Painted::Refused);
-        // F17 (a type 4 division by 0) is drawn as gs draws it, the fill left out (S1-263 P4-6):
-        // a gs refusal only under the stop variant, which `run_all` does not read.
-        let gs_refusal =
-            id == "F09" || (reading == Reading::Standard && matches!(id, "F11" | "F16"));
-        if refused != (gs_refusal && !draft) {
+        // F17 (a type 4 division by 0) is drawn as gs draws it, the fill left out (S1-263 P4-6);
+        // F09 (and F11, F16 at the standard reading) leave the fill out with the note drawn
+        // (S1-263 P5-5): a gs refusal only under the stop variant, which `run_all` does not read.
+        if refused {
             errors.push(format!("{id}: отказ {refused}, {:?}", cell.notes.repairs));
+        }
+        let left_out = id == "F09" || (reading == Reading::Standard && matches!(id, "F11" | "F16"));
+        if left_out && !draft {
+            let drawn: Vec<_> = cell.notes.drawn.iter().map(|note| note.code).collect();
+            if drawn != ["pdf.gs_repair"] || !cell.painted.contains(&Painted::Cancelled) {
+                errors.push(format!(
+                    "{id}: left out with the note drawn, got {drawn:?}, {:?}",
+                    cell.painted
+                ));
+            }
         }
         if cell.painted.contains(&Painted::Unready) {
             errors.push(format!("{id}: not-ready kind {:?}", cell.notes.skipped));

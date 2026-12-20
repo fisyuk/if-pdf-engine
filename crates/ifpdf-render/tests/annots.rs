@@ -36,7 +36,6 @@ const STAMP_CMYK_16: u16 = 2;
 /// Part of the text of `pdf.by_standard` of the S1-24 stroke count (`/SA` by default is `false`,
 /// ISO 32000-2 table 51 and 10.7.5; gs adjusts it itself below 150 ppi; brief S1-151, D2).
 const STROKE_SA: &str = "table 51 and 10.7.5";
-const ILYA: &str = "Ilya";
 
 /// The standard clauses of the 'by the standard' rows.
 const PRINT_FLAG: &str = "ISO 32000-1 Table 165";
@@ -430,7 +429,7 @@ fn z2_rows() -> Vec<Case> {
                 ..Page::default()
             }),
         )
-        .draft(R11_PLUS),
+        .draft_too(),
         case(
             "З2-ca_20_catalog",
             with(Page {
@@ -439,7 +438,7 @@ fn z2_rows() -> Vec<Case> {
                 ..Page::default()
             }),
         )
-        .draft(R11_PLUS),
+        .draft_too(),
         case(
             "З2-bm_20",
             with(Page {
@@ -448,7 +447,10 @@ fn z2_rows() -> Vec<Case> {
                 ..Page::default()
             }),
         )
-        .draft(R11_PLUS),
+        // S1-263 P5-7: the appearance painted with `/BM` (Table 166), over a white page the
+        // same picture as gs's, which paints it without the mode; the note counted.
+        .draft_too()
+        .match_counted("/BM /Multiply"),
         case("З2-widget_bare", a("/Subtype /Widget /F 4")).expect(Expect::Error),
         case("З2-widget_ft_t", a("/Subtype /Widget /F 4 /FT /Tx /T (a)")),
     ]
@@ -513,7 +515,7 @@ fn z2_view_rows() -> Vec<Case> {
                 ..Page::default()
             }),
         )
-        .draft(ILYA)
+        .draft_too()
         .complaint(),
         case(
             "З2в-bbox_degenerate",
@@ -539,7 +541,7 @@ fn z2_view_rows() -> Vec<Case> {
                 ..Page::default()
             }),
         )
-        .draft(ILYA)
+        .draft_too()
         .complaint(),
         case(
             "З2в-matrix_len5",
@@ -549,7 +551,7 @@ fn z2_view_rows() -> Vec<Case> {
                 ..Page::default()
             }),
         )
-        .draft(ILYA)
+        .draft_too()
         .complaint(),
         case(
             "З2в-matrix_degenerate",
@@ -762,7 +764,7 @@ fn z3_rows() -> Vec<Case> {
             "З3-w_tx_da_own_dr",
             plain(&format!("{w} /FT /Tx {da} {dr}")),
         ),
-        case("З3-w_tx_noda", plain(&format!("{w} /FT /Tx"))).expect(Expect::NotReady(R11_PLUS)),
+        case("З3-w_tx_noda", plain(&format!("{w} /FT /Tx"))),
         // The `/DA` font is a reference to a missing object: not found (diff review of part 2, N2);
         // gs repairs the xref table with a message.
         case(
@@ -773,13 +775,11 @@ fn z3_rows() -> Vec<Case> {
                 None,
             ),
         )
-        .expect(Expect::NotReady(ILYA))
         .complaint(),
         case(
             "З3-w_tx_da_nofont",
             page(&format!("{w} /FT /Tx {da}"), "", None),
         )
-        .expect(Expect::NotReady(ILYA))
         .complaint(),
         // Brief S1-171 P2 (E7): the widget value is drawn as gs draws it.
         case(
@@ -809,8 +809,7 @@ fn z3_rows() -> Vec<Case> {
                 None,
             ),
         ),
-        case("З3-w_ch_da", page(&format!("{w} /FT /Ch {da}"), dr, None))
-            .expect(Expect::NotReady(R11_PLUS)),
+        case("З3-w_ch_da", page(&format!("{w} /FT /Ch {da}"), dr, None)),
         // With `/Parent` and a found `/DA` gs writes `circular reference`; without `/V` and the
         // `/MK` colours, with the `/DA` font, the appearance is empty and by the standard is not
         // drawn, `pdf.content` (diff review of part 2, item 6; corpus — 96 pages).
@@ -857,7 +856,6 @@ fn z3_rows() -> Vec<Case> {
             "З3-w_parent_da_nofont",
             page(&format!("{wp} /FT /Tx {da}"), "", Some(parent_tx)),
         )
-        .expect(Expect::NotReady(ILYA))
         .complaint(),
         // Brief S1-179 P2, D8 (`wd_kid_ft_tx` `eq`): a kid without its own `/T`, with its own
         // `/V`, is drawn as gs draws it, after gs's `circular reference` message.
@@ -874,7 +872,9 @@ fn z3_rows() -> Vec<Case> {
                 Some(parent_tx),
             ),
         )
-        .expect(Expect::NotReady(ILYA))
+        // S1-263 P5-7: the own appearance's gs repair kind has no measure, so the widget is left
+        // out with its record; gs draws the `/MK /BG` background (Cyan, Magenta 10000 px).
+        .expect(Expect::LeftOut)
         .complaint(),
         // `/V` only in the parent: by the standard the field value, gs does not draw it — 'R11+'.
         case(
@@ -885,7 +885,6 @@ fn z3_rows() -> Vec<Case> {
                 Some("<< /FT /Tx /T (p) /Kids [7 0 R] /V (Abc) >>"),
             ),
         )
-        .expect(Expect::NotReady(R11_PLUS))
         .complaint(),
         case(
             "З3-w_parent_ch",
@@ -895,13 +894,11 @@ fn z3_rows() -> Vec<Case> {
                 Some("<< /FT /Ch /T (p) /Kids [7 0 R] >>"),
             ),
         )
-        .expect(Expect::NotReady(ILYA))
         .complaint(),
         case(
             "З3-w_parent_noda",
             page(&format!("{wp} /FT /Tx"), dr, Some(parent_tx)),
-        )
-        .expect(Expect::NotReady(R11_PLUS)),
+        ),
     ]);
     // The R3 branches: `Link`.
     for (name, keys) in [

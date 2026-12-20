@@ -103,13 +103,11 @@ impl Job<'_> {
         r
     }
 
-    /// The row's truth is the gs reference: 'matched' of the normal mode and the 'draft' of the G
-    /// kinds.
+    /// The row's truth is the gs reference: 'matched', the G kinds in both modes.
     fn by_gs(&self) -> bool {
         match self.case.expect {
-            Expect::Match | Expect::StandardAs(_) => true,
-            Expect::Repair => self.draft,
-            Expect::NotReady(_) => false,
+            Expect::Match | Expect::StandardAs(_) | Expect::Repair => true,
+            Expect::NotReady(_) | Expect::LeftOut => false,
         }
     }
 }
@@ -181,6 +179,8 @@ struct Seen {
     names: Vec<Vec<u8>>,
     codes: Vec<&'static str>,
     spent: ifpdf_render::Spent,
+    /// The records of objects left out.
+    left_out: usize,
 }
 
 impl Seen {
@@ -192,6 +192,7 @@ impl Seen {
             names: g.plates.iter().map(|p| p.name.clone()).collect(),
             codes: r.warnings.iter().map(|w| w.code).collect(),
             spent: r.spent,
+            left_out: r.omitted.list.len(),
         }
     }
 }
@@ -2291,7 +2292,6 @@ fn kind_result(job: &Job<'_>, row: &KindRow, file: &str) -> Result<(), String> {
 fn own_result(job: &Job<'_>) -> Result<(String, String), String> {
     let label = match (job.draft, job.case.expect) {
         (false, Expect::NotReady(label)) => Some(label),
-        (false, Expect::Repair) => Some("Ilya"),
         _ => None,
     };
     match (label, seen(job, false, job.options())) {
@@ -2300,6 +2300,9 @@ fn own_result(job: &Job<'_>) -> Result<(String, String), String> {
         }
         (Some(label), Err(e)) => Err(format!("ждали NotReady «{label}», вышло {e}")),
         (Some(label), Ok(_)) => Err(format!("ждали NotReady «{label}», вышло Ok")),
+        (None, Ok(r)) if job.case.expect == Expect::LeftOut && r.left_out == 0 => {
+            Err("left out (R7+), but no record".into())
+        }
         (None, Ok(r))
             if matches!(job.case.expect, Expect::StandardAs(_))
                 && !r.codes.contains(&"pdf.by_standard") =>
@@ -2312,7 +2315,9 @@ fn own_result(job: &Job<'_>) -> Result<(String, String), String> {
         // 'Matched' — without the S1-50 kind count, except the 'first event' of Ts1 (brief S1-50);
         // for the rows of [`GRAY_SAME`] the exact Ts1 sub-count is mandatory.
         (None, Ok(r))
-            if job.case.expect == Expect::Match && !job.draft && kind_of(job).is_none() =>
+            if matches!(job.case.expect, Expect::Match | Expect::Repair)
+                && !job.draft
+                && kind_of(job).is_none() =>
         {
             let wrong = if same_of(job).is_some() {
                 kinds_on_same(&r.spent)
@@ -2621,11 +2626,12 @@ fn with_gs() {
             })
         })
         .collect();
-    // `Expect::StandardAs`: the gs reference of the page itself must differ from the own.
+    // `Expect::StandardAs`, `Expect::LeftOut`: the gs reference of the page itself must differ from
+    // the own.
     let pages: Vec<Option<Result<gsref::Rendered, String>>> = jobs
         .iter()
         .map(|job| {
-            matches!(job.case.expect, Expect::StandardAs(_)).then(|| {
+            matches!(job.case.expect, Expect::StandardAs(_) | Expect::LeftOut).then(|| {
                 let input = input(
                     &inputs.0,
                     &format!("{}-страница", job.case.name),
@@ -2643,8 +2649,15 @@ fn with_gs() {
         let key = job.key();
         let sha = gsref::hex(&gsref::sha256(&job.case.pdf));
         let mut errors = Vec::new();
-        if let Expect::StandardAs(clause) = job.case.expect {
-            if job.case.gs_pdf.is_none() {
+        let what = match job.case.expect {
+            Expect::StandardAs(clause) => Some(format!("by the standard ({clause})")),
+            Expect::LeftOut => Some("left out (R7+, a gap)".to_string()),
+            _ => None,
+        };
+        if let Some(what) = what {
+            if let Expect::StandardAs(clause) = job.case.expect
+                && job.case.gs_pdf.is_none()
+            {
                 errors.push(format!("по стандарту ({clause}) без двойника"));
             }
             match (&pages[k], own_result(job)) {
@@ -2657,7 +2670,7 @@ fn with_gs() {
                     };
                     if plates_hash(&page) == own {
                         errors.push(format!(
-                            "by the standard ({clause}), but the gs reference of the page matched the own"
+                            "{what}, but the gs reference of the page matched the own"
                         ));
                     }
                 }

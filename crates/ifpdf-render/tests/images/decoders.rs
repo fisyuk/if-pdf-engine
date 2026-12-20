@@ -541,8 +541,8 @@ pub fn all() -> Vec<Case> {
         );
         out.push(c);
     }
-    // `colr` 18 (sYCC) without `pclr` (diff review of part 3, item 13): R7+ — the YCbCr → sRGB
-    // conversion is not done (gs converts, measurement `m_std_jpx.py`).
+    // `colr` 18 (sYCC) without `pclr` (diff review of part 3, item 13): R7+, left out — the YCbCr →
+    // sRGB conversion is not done (gs converts, measurement `m_std_jpx.py`).
     let rgb97 = fixture("../ifpdf-jpx/tests/fixtures", "rgb8_97_ict.jp2");
     let at = rgb97
         .windows(5)
@@ -558,7 +558,7 @@ pub fn all() -> Vec<Case> {
         &sycc,
         vec![72],
     );
-    c.expect = Expect::NotReady("R7+");
+    c.expect = Expect::LeftOut;
     out.push(c);
     // CCITT: the fixtures of §9 K12–K21 and M6 (`ifpdf-image/tests/fixtures/ccitt.tsv`).
     let tsv = String::from_utf8(fixture("../ifpdf-image/tests/fixtures", "ccitt.tsv")).unwrap();
@@ -736,7 +736,8 @@ pub fn all() -> Vec<Case> {
         vec![72],
     ));
     // Expectations by the own rules of `ifpdf-image` (M4, M5, M6, K16–K21): G — the 'draft' is
-    // compared with gs; R7+ — not drawn. `colr` 16 without `/ColorSpace` — R11.
+    // compared with gs (both modes since S1-263 P5); R7+ — left out with its record, but
+    // the JPX `icc_colr` case 21, drawn as gs since S1-263 P5. `colr` 16 without `/ColorSpace` — R11.
     // The CCITT cases K21 and M6 `columns_lt_width` (output shorter than the image, E1) are drawn
     // as gs draws them since S1-96 P2 (rule R): matched.
     const REPAIR: &[&str] = &[
@@ -752,14 +753,13 @@ pub fn all() -> Vec<Case> {
         // 'recoverable image error'): G. A valid input — 'D-jpx-pclr_rgb12v-std'.
         "Д-jpx16-pclr_rgb12",
     ];
-    const NOT_READY: &[&str] = &[
+    const LEFT_OUT: &[&str] = &[
         "Д-ccitt-M6.align_k_pos-",
         "Д-ccitt-M6.damaged3-",
         "Д-jpx06-gray8_raw",
         "Д-jpx07-gray12",
         "Д-jpx09-gray4",
         "Д-jpx14-sub420",
-        "Д-jpx21-icc_colr",
         "Д-jpx22-enum14",
         "Д-jbig2-generic_template0_ext",
     ];
@@ -776,8 +776,8 @@ pub fn all() -> Vec<Case> {
     for c in &mut out {
         if REPAIR.iter().any(|p| c.name.starts_with(p)) {
             c.expect = Expect::Repair;
-        } else if NOT_READY.iter().any(|p| c.name.starts_with(p)) {
-            c.expect = Expect::NotReady("R7+");
+        } else if LEFT_OUT.iter().any(|p| c.name.starts_with(p)) {
+            c.expect = Expect::LeftOut;
         } else if STANDARD.contains(&c.name.as_str()) {
             assert!(
                 c.gs_pdf.is_some(),

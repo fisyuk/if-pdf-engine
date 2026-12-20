@@ -72,6 +72,7 @@ warning texts say. A viewer keys its own texts on the id.
 | `matrix` | The transformation matrix leaves the stroke outside the range the device can compute. |
 | `cut` | The content ends at a fault under the stop-on-error reading; what follows is not drawn. |
 | `draft` | The draft option leaves out a kind the engine does not draw exactly. |
+| `unmodelled` | The standard allows the object; the engine does not draw its kind yet. |
 | `limit` | A limit of the engine leaves the object out. |
 | `stream_data` | A content stream's data does not decode in full; the rest of its content is not drawn. |
 | `pattern` | The tiling pattern cannot run its cell: no object number, a zero step, or a bounding box or matrix that is not numbers. |

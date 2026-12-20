@@ -198,3 +198,46 @@ pub fn transparency() -> Vec<Page> {
         shown("t3.twin.smask", D1, FILL, "", cyan, ""),
     ]
 }
+
+/// The rows of brief S1-263 P5 step 2 (P5-2; measure `p4` `t3_d0_parts_sm`): at `/TK false` each
+/// glyph is one elementary object (ISO 32000-2 9.3.8), so two overlapping fills of a `d0` glyph
+/// shown under a luminosity soft mask (a gray 0.5 group) compose as one object, as the one-square
+/// glyph (`t3.twin.parts_one`): the overlap masked once. `t3.d0.parts_own` (the coordinator's
+/// ruling on the P5 step 3 stop): the same two fills under a mask the glyph sets itself, no mask
+/// at the show, as the one-square glyph under it (`t3.twin.parts_own_one`). Solid cyan.
+pub fn parts() -> Vec<Page> {
+    let cyan = "1 0 0 0 k";
+    let mask = || {
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 16 16] /Group << /S /Transparency /CS \
+             /DeviceGray >>",
+            b"0.5 g 0 0 16 16 re f",
+        )
+    };
+    let ext = "/TK false /SMask << /S /Luminosity /G 5 0 R >>";
+    let own = "/ExtGState << /M << /SMask << /S /Luminosity /G 5 0 R >> >> >> ";
+    vec![
+        shown_with(
+            "t3.d0.parts_sm",
+            (D0, &b"0 0 6 10 re f 4 0 6 10 re f"[..], ""),
+            cyan,
+            ext,
+            vec![mask()],
+        ),
+        shown_with("t3.twin.parts_one", (D0, FILL, ""), cyan, ext, vec![mask()]),
+        shown_with(
+            "t3.d0.parts_own",
+            (D0, &b"/M gs 0 0 6 10 re f 4 0 6 10 re f"[..], own),
+            cyan,
+            "/TK false",
+            vec![mask()],
+        ),
+        shown_with(
+            "t3.twin.parts_own_one",
+            (D0, &b"/M gs 0 0 10 10 re f"[..], own),
+            cyan,
+            "/TK false",
+            vec![mask()],
+        ),
+    ]
+}

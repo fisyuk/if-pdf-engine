@@ -288,7 +288,9 @@ pub(crate) fn operator(
             };
             let value = args.first().map_or(0.0, num);
             if !(0.0..=7.0).contains(&value) || value.fract() != 0.0 {
-                run.repair("Tr outside 0…7: skipped", at.from);
+                // Brief S1-263 P5-3 (measure `p5`, `tr9`): gs skips `Tr`; under
+                // `-dPDFSTOPONERROR` it ends the page content there (the cut of `stop_repair`).
+                run.stop_repair("Tr outside 0…7: skipped (ISO 32000-2 9.3.6)", at.from);
                 return Ok(());
             }
             let mode = value as u8;
@@ -343,10 +345,14 @@ pub(crate) fn operator(
                 .first()
                 .map_or(0.0, |v| *v as f32);
             let key = run.operand_name(&resource);
+            // Brief S1-263 P5-3 (measure `p5`, `tfint` = `tfnone`): an entry that is not a
+            // dictionary is read as a missing one.
             let found =
                 match run.resolve(Category::Font, &key, crate::ops::search::Dangling::Passes)? {
-                    Some((value, place, _)) => font_of(run, value, place)?,
-                    None => {
+                    Some((value, place, _)) if value.dict().is_some() => {
+                        font_of(run, value, place)?
+                    }
+                    _ => {
                         // D1 of S1-118: ISO 32000-2 Table 103 gives no reading of a name the
                         // resources do not hold; gs paints with Helvetica at the operand's size.
                         run.drawn_repair(

@@ -768,15 +768,17 @@ fn nested_pattern_gs_mode_is_gs() {
     let (reference, _) = gsref::reference_full(&cache, &input, 1, &recipe).expect("gs reference");
     let gs = common::plates_hash(&reference);
     // The gs mode is the loop rule by object number (T6): the cell is empty with the repair
-    // `pdf.gs_repair`, so without a 'draft' it is a failure, like the other repairs.
+    // `pdf.gs_repair`; since S1-263 P5-3 the kind is drawn without the 'draft' too, as gs.
     let doc = common::open(&pdf);
     let page = doc.page(1).expect("page").expect("the page can be read");
     let mut options = ifpdf_render::Options::new(72);
     options.profiles = common::Set::Gsref.render();
     options.gs_mode = true;
-    assert!(
-        ifpdf_render::render(&doc, &page, &options).is_err(),
-        "without the draft: refusal"
+    let plain = ifpdf_render::render(&doc, &page, &options).expect("gs mode, without the draft");
+    assert_eq!(
+        common::plates_hash(&common::to_gsref(&plain.plates)),
+        gs,
+        "gs mode without the draft"
     );
     options.draft = true;
     let r = ifpdf_render::render(&doc, &page, &options).expect("gs mode, draft");

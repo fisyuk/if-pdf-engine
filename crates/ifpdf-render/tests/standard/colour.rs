@@ -1006,6 +1006,18 @@ fn broken() -> Vec<Page> {
             Objs::default(),
         ),
     ];
+    // S1-263 P5-4 (P4's `fn_unk`): a type 4 tint function holding an unknown operator (7.10.5).
+    let mut o = Objs::default();
+    let f = o.add(stream(
+        "/FunctionType 4 /Domain [0 1] /Range [0 1 0 1 0 1 0 1]",
+        b"{ foo 0 0 0 }",
+    ));
+    rows.push((
+        "sep_fnop",
+        format!("[/Separation /SpotA /DeviceCMYK {f}]"),
+        "0.7".into(),
+        o,
+    ));
     let mut o = Objs::default();
     let icc = format!("[/ICCBased {}]", o.add(stream("/N 3", GREY)));
     rows.push(("icc_n", icc, rgb.into(), o));
@@ -1026,6 +1038,53 @@ fn broken() -> Vec<Page> {
                 format!("col.fill.{id}"),
                 &format!("/ColorSpace << /M {cs} >>"),
                 format!("/M cs {op} scn {SQUARE} f").as_bytes(),
+                o,
+                "",
+            )
+        })
+        .collect()
+}
+
+/// The form group spaces a page reaches that the engine cannot use as given (S1-263 P5, the
+/// coordinator's ruling on the group space stop; measure `p5_gspace`): an ICCBased `/CS` whose
+/// profile has no tags (`/N 3`) or whose stream does not decode (`/N 1`), no `/Alternate`, takes
+/// the Device space by `/N` (ISO 32000-2 8.6.5.5, Table 66); a broken CalGray `/CS` (Table 62)
+/// leaves the form out.
+fn group_space_rows() -> Vec<Page> {
+    let mut tagless = vec![0u8; 132];
+    tagless[0..4].copy_from_slice(&132u32.to_be_bytes());
+    tagless[8..12].copy_from_slice(&[2, 0x10, 0, 0]);
+    tagless[12..16].copy_from_slice(b"mntr");
+    tagless[16..20].copy_from_slice(b"RGB ");
+    tagless[20..24].copy_from_slice(b"XYZ ");
+    tagless[36..40].copy_from_slice(b"acsp");
+    tagless[68..72].copy_from_slice(&63190u32.to_be_bytes());
+    tagless[72..76].copy_from_slice(&65536u32.to_be_bytes());
+    tagless[76..80].copy_from_slice(&54061u32.to_be_bytes());
+    let rows: Vec<(&str, Option<Vec<u8>>)> = vec![
+        ("icc_tagless", Some(stream("/N 3", &tagless))),
+        (
+            "icc_nodecode",
+            Some(stream("/N 1 /Filter /FlateDecode", b"not a zlib stream")),
+        ),
+        ("calgray_bad", None),
+    ];
+    rows.into_iter()
+        .map(|(id, profile)| {
+            let mut o = Objs::default();
+            let cs = match profile {
+                Some(profile) => format!("[/ICCBased {}]", o.add(profile)),
+                None => "[/CalGray << /WhitePoint [0.9505 1] >>]".into(),
+            };
+            let fm = o.add(form(
+                &format!("/Group << /S /Transparency /I true /CS {cs} >>"),
+                "",
+                FILL,
+            ));
+            page(
+                format!("col.formgroup.{id}"),
+                &format!("/XObject << /Fm {fm} >>"),
+                b"/Fm Do",
                 o,
                 "",
             )
@@ -1145,8 +1204,14 @@ fn review_rows() -> Vec<Page> {
         o,
     ));
     // The natural twins (diff review of P3a, item 5). A forbidden Indexed base or ICCBased
-    // alternate leaves the space as it was, DeviceGray, and `scn` takes its last operand.
-    for (id, gray) in [("gray0", "0"), ("gray3", "0.3"), ("gray6", "0.6")] {
+    // alternate leaves the space as it was, DeviceGray, and `scn` takes its last operand;
+    // `gray7`: of `col.fill.sep_fnout`, `col.fill.sep_fnop` (S1-263 P5-4, the `cs` skipped).
+    for (id, gray) in [
+        ("gray0", "0"),
+        ("gray3", "0.3"),
+        ("gray6", "0.6"),
+        ("gray7", "0.7"),
+    ] {
         out.push(page(
             format!("col.twin.{id}"),
             "",
@@ -1314,6 +1379,7 @@ pub fn pages() -> Vec<Page> {
     out.extend(defaults());
     out.extend(inline());
     out.extend(broken());
+    out.extend(group_space_rows());
     out.extend(twins());
     out.extend(review_rows());
     out.extend(patinit());

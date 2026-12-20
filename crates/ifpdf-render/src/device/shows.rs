@@ -157,16 +157,13 @@ impl ShowLog {
 /// ends with the put's counters, refusals and warnings.
 pub(crate) struct FontEnd {
     pub(super) spent: crate::FontSpent,
-    pub(super) refused: Vec<crate::census::Refused>,
     pub(super) warnings: Vec<ifpdf_model::Warning>,
 }
 
 impl FontEnd {
     /// The bytes it holds: its lists and their text (their debug form, an upper estimate).
     pub(crate) fn bytes(&self) -> u64 {
-        (size_of::<FontEnd>() as u64)
-            .saturating_add(format!("{:?}", self.refused).len() as u64)
-            .saturating_add(format!("{:?}", self.warnings).len() as u64)
+        (size_of::<FontEnd>() as u64).saturating_add(format!("{:?}", self.warnings).len() as u64)
     }
 }
 
@@ -443,7 +440,6 @@ impl Device<'_> {
         let text = self.text.as_ref()?;
         Some(FontEnd {
             spent: crate::FontSpent::of(&text.spent()),
-            refused: text.refused(),
             warnings: warnings.to_vec(),
         })
     }

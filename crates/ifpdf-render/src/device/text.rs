@@ -205,8 +205,10 @@ pub(crate) struct Text<'d> {
     fonts: Fonts<'d, 'd>,
     /// The resolution by axes (brief S1-78 P2a, item 1).
     res: ifpdf_font::Resolution,
-    /// Refusals without repeats (diff review of step 4, N6: a set, not a search in a list).
-    refused: BTreeSet<Refused>,
+    /// The first font refusal of the show in hand (S1-263 P5-6): the code and text of the record
+    /// that leaves the show out ([`Device::paint_text`]), and whether the whole show is (a refusal
+    /// of the font, not of one glyph).
+    left: Option<(&'static str, String, bool)>,
     warnings: Vec<ifpdf_model::Warning>,
     /// The fonts (by `Arc` address) already reported: substitution, type not by key.
     told: BTreeSet<usize>,
@@ -243,7 +245,7 @@ impl<'d> Text<'d> {
         Text {
             fonts,
             res: ifpdf_font::Resolution(axes),
-            refused: BTreeSet::new(),
+            left: None,
             warnings: Vec::new(),
             told: BTreeSet::new(),
             said: BTreeSet::new(),
@@ -318,11 +320,6 @@ impl<'d> Text<'d> {
         }
         self.noted.insert(text.clone());
         self.warnings.push(crate::warning(code, text));
-    }
-
-    /// Refusals in the order of label, flag and kind.
-    pub(crate) fn refused(&self) -> Vec<Refused> {
-        self.refused.iter().cloned().collect()
     }
 
     /// Text warnings; a glyph choice by the standard where gs has another glyph — one
@@ -417,16 +414,41 @@ impl<'d> Text<'d> {
         }
     }
 
-    /// A font refusal: a kind into the list (R11) or an error (limit, model).
+    /// A font refusal (S1-263 P5-6): a limit or a model error is an error; any other leaves the
+    /// show in hand out, its note on the page and kept for the show's record: `pdf.content`
+    /// naming ISO 32000-2 9.7.5.2 for a Type0 `/Encoding` name outside the predefined CMaps (the
+    /// standard forbids it), else `render.unmodelled` with the kind's text.
     fn refuse(&mut self, font: &Font, refusal: Refusal) -> Result<(), Error> {
         let refusal = match refusal {
             Refusal::Limit { what, limit } => return Err(self.limit(what, limit)),
             Refusal::Pdf(e) => return Err(Error::Pdf(e)),
             other => other,
         };
-        self.refused
-            .extend(refused_font(refusal, font_feature(font)));
+        let unknown = matches!(refusal, Refusal::CMap(_))
+            && matches!(font.cmap, Some(ifpdf_content::CMapKind::Predefined(_)));
+        let Some(refused) = refused_font(refusal, font_feature(font)) else {
+            return Ok(());
+        };
+        let note = if unknown {
+            (
+                "pdf.content",
+                format!(
+                    "{} (ISO 32000-2 9.7.5.2): the show is not drawn",
+                    refused.kind
+                ),
+            )
+        } else {
+            (super::UNMODELLED, super::unmodelled_text(&refused.kind))
+        };
+        self.font_note_as(note.0, note.1.clone());
+        self.left.get_or_insert((note.0, note.1, false));
         Ok(())
+    }
+
+    /// The record of the show in hand left out by a font refusal, taken: its code, text and
+    /// whether the whole show is left out.
+    pub(crate) fn take_left(&mut self) -> Option<(&'static str, String, bool)> {
+        self.left.take()
     }
 
     /// The showing codes of a CID font — into the glyph choice before drawing (brief S1-41, R2, R7:
@@ -508,6 +530,9 @@ impl<'d> Text<'d> {
             Ok(program) => program,
             Err(refusal) => {
                 self.refuse(font, refusal)?;
+                if let Some(left) = self.left.as_mut() {
+                    left.2 = true;
+                }
                 return Ok(false);
             }
         };
@@ -707,13 +732,11 @@ impl Device<'_> {
         }
         if let Some(type3) = &font.type3 {
             if type3.substituted {
+                // S1-263 P5-6: the show left out, its record born by `Device::paint_text`'s caller.
                 if let Some(text) = self.text.as_mut() {
-                    let refused = Refused {
-                        task: "Ilya",
-                        feature: Feature::TextType3,
-                        kind: "font outside the map: Type 3 without /Encoding or /FontBBox".into(),
-                    };
-                    text.refused.insert(refused);
+                    let kind = super::unmodelled_text(TYPE3_SUBSTITUTED);
+                    text.font_note_as(super::UNMODELLED, kind.clone());
+                    text.left.get_or_insert((super::UNMODELLED, kind, true));
                 }
                 return Ok(());
             }
@@ -2744,6 +2767,9 @@ impl From<Refusal> for Fail {
         Fail::Refusal(refusal)
     }
 }
+
+/// The kind of a Type 3 font the engine substitutes and does not draw (S1-263 P5-6).
+const TYPE3_SUBSTITUTED: &str = "font outside the map: Type 3 without /Encoding or /FontBBox";
 
 /// The list entry of a font refusal (brief S1-18, R11; S1-255, I10): a font the engine does not
 /// draw (outside the map, a broken program, one it does not draw, an unusable CMap) is under the

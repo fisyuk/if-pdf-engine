@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.100"
 publish = false
@@ -15,37 +15,37 @@ categories = ["graphics", "rendering", "multimedia::images"]
 # The published crates (S1-91 D2): one exact pin each; a version bump edits only these lines
 # and `version` above. Dev-dependencies on members stay path-only and never use these.
 [workspace.dependencies]
-ifpdf = { path = "crates/ifpdf", version = "=0.4.0" }
-ifpdf-blend = { path = "crates/ifpdf-blend", version = "=0.4.0" }
-ifpdf-color = { path = "crates/ifpdf-color", version = "=0.4.0" }
-ifpdf-conform = { path = "crates/ifpdf-conform", version = "=0.4.0" }
-ifpdf-content = { path = "crates/ifpdf-content", version = "=0.4.0" }
-ifpdf-cos = { path = "crates/ifpdf-cos", version = "=0.4.0" }
-ifpdf-downsample = { path = "crates/ifpdf-downsample", version = "=0.4.0" }
-ifpdf-flatten = { path = "crates/ifpdf-flatten", version = "=0.4.0" }
-ifpdf-font = { path = "crates/ifpdf-font", version = "=0.4.0" }
-ifpdf-geometry = { path = "crates/ifpdf-geometry", version = "=0.4.0" }
-ifpdf-freetype = { path = "crates/ifpdf-freetype", version = "=0.4.0" }
-ifpdf-host = { path = "crates/ifpdf-host", version = "=0.4.0" }
-ifpdf-icc = { path = "crates/ifpdf-icc", version = "=0.4.0" }
-ifpdf-image = { path = "crates/ifpdf-image", version = "=0.4.0" }
-ifpdf-info = { path = "crates/ifpdf-info", version = "=0.4.0" }
-ifpdf-inks = { path = "crates/ifpdf-inks", version = "=0.4.0" }
-ifpdf-jpeg = { path = "crates/ifpdf-jpeg", version = "=0.4.0" }
-ifpdf-jpx = { path = "crates/ifpdf-jpx", version = "=0.4.0" }
-ifpdf-model = { path = "crates/ifpdf-model", version = "=0.4.0" }
-ifpdf-pdfa = { path = "crates/ifpdf-pdfa", version = "=0.4.0" }
-ifpdf-pdfx = { path = "crates/ifpdf-pdfx", version = "=0.4.0" }
-ifpdf-plates = { path = "crates/ifpdf-plates", version = "=0.4.0" }
-ifpdf-preview = { path = "crates/ifpdf-preview", version = "=0.4.0" }
-ifpdf-raster = { path = "crates/ifpdf-raster", version = "=0.4.0" }
-ifpdf-render = { path = "crates/ifpdf-render", version = "=0.4.0" }
-ifpdf-separate = { path = "crates/ifpdf-separate", version = "=0.4.0" }
-ifpdf-text = { path = "crates/ifpdf-text", version = "=0.4.0" }
-ifpdf-text-paths = { path = "crates/ifpdf-text-paths", version = "=0.4.0" }
-ifpdf-transform = { path = "crates/ifpdf-transform", version = "=0.4.0" }
-ifpdf-version = { path = "crates/ifpdf-version", version = "=0.4.0" }
-ifpdf-xmp = { path = "crates/ifpdf-xmp", version = "=0.4.0" }
+ifpdf = { path = "crates/ifpdf", version = "=0.5.0" }
+ifpdf-blend = { path = "crates/ifpdf-blend", version = "=0.5.0" }
+ifpdf-color = { path = "crates/ifpdf-color", version = "=0.5.0" }
+ifpdf-conform = { path = "crates/ifpdf-conform", version = "=0.5.0" }
+ifpdf-content = { path = "crates/ifpdf-content", version = "=0.5.0" }
+ifpdf-cos = { path = "crates/ifpdf-cos", version = "=0.5.0" }
+ifpdf-downsample = { path = "crates/ifpdf-downsample", version = "=0.5.0" }
+ifpdf-flatten = { path = "crates/ifpdf-flatten", version = "=0.5.0" }
+ifpdf-font = { path = "crates/ifpdf-font", version = "=0.5.0" }
+ifpdf-geometry = { path = "crates/ifpdf-geometry", version = "=0.5.0" }
+ifpdf-freetype = { path = "crates/ifpdf-freetype", version = "=0.5.0" }
+ifpdf-host = { path = "crates/ifpdf-host", version = "=0.5.0" }
+ifpdf-icc = { path = "crates/ifpdf-icc", version = "=0.5.0" }
+ifpdf-image = { path = "crates/ifpdf-image", version = "=0.5.0" }
+ifpdf-info = { path = "crates/ifpdf-info", version = "=0.5.0" }
+ifpdf-inks = { path = "crates/ifpdf-inks", version = "=0.5.0" }
+ifpdf-jpeg = { path = "crates/ifpdf-jpeg", version = "=0.5.0" }
+ifpdf-jpx = { path = "crates/ifpdf-jpx", version = "=0.5.0" }
+ifpdf-model = { path = "crates/ifpdf-model", version = "=0.5.0" }
+ifpdf-pdfa = { path = "crates/ifpdf-pdfa", version = "=0.5.0" }
+ifpdf-pdfx = { path = "crates/ifpdf-pdfx", version = "=0.5.0" }
+ifpdf-plates = { path = "crates/ifpdf-plates", version = "=0.5.0" }
+ifpdf-preview = { path = "crates/ifpdf-preview", version = "=0.5.0" }
+ifpdf-raster = { path = "crates/ifpdf-raster", version = "=0.5.0" }
+ifpdf-render = { path = "crates/ifpdf-render", version = "=0.5.0" }
+ifpdf-separate = { path = "crates/ifpdf-separate", version = "=0.5.0" }
+ifpdf-text = { path = "crates/ifpdf-text", version = "=0.5.0" }
+ifpdf-text-paths = { path = "crates/ifpdf-text-paths", version = "=0.5.0" }
+ifpdf-transform = { path = "crates/ifpdf-transform", version = "=0.5.0" }
+ifpdf-version = { path = "crates/ifpdf-version", version = "=0.5.0" }
+ifpdf-xmp = { path = "crates/ifpdf-xmp", version = "=0.5.0" }
 
 [profile.release.package.subsetter]
 overflow-checks = true

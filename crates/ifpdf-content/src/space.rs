@@ -2224,24 +2224,32 @@ impl Run<'_, '_> {
         };
         // Separation or DeviceN of a stream parsed outside a soft mask group, inside the group: the
         // luminosity in gs is not that of the same space given in the group explicitly (measurement
-        // Sh0.9, `dr-smask-nores`; S1-49 step 0 of part 2, `m_g_sep_page`), there is no rule: not
-        // ready ('Ilya').
+        // Sh0.9, `dr-smask-nores`; S1-49 step 0 of part 2, `m_g_sep_page`), there is no rule. By the
+        // coordinator's ruling on the S1-263 P5 step 4 stop (item 3), the paints under the mask
+        // are left out, one record each, never drawn without it ([`crate::Sink::mask_left_out`]).
         if not_blending(&default) && masked && self.cache.default_outside_mask.contains(&from) {
             self.repair(
                 format!(
-                    "default_space (/{name} Separation or DeviceN of the calling stream in a soft mask group): no rule yet"
+                    "default_space (/{name} Separation or DeviceN of the calling stream in a soft mask group): no rule yet, what the mask covers is left out"
                 ),
                 at,
             );
+            self.sink.mask_left_out(
+                "soft mask group in a Separation or DeviceN default space of the calling stream",
+            );
             return Ok(unchanged(differs));
         }
-        // Separation or DeviceN as the alternate of Separation and DeviceN: §8.6.6.4 does not allow
-        // it, gs refuses the operator with a complaint (measurement Sh0.9, `dr-spot-alt-rgb`; S1-49
-        // step 0 of part 2, the DeviceN twin): not ready ('Ilya').
+        // Separation or DeviceN as the alternate of Separation and DeviceN (coordinator's ruling on
+        // the S1-263 P5 step 4 stop, item 2): ISO 32000-2 §8.6.5.6 substitutes a default space for
+        // an alternate only where the alternate is actually selected, and §8.6.6.4, §8.6.6.5 do not
+        // allow a special space as an alternate: the alternate is used as written. gs refuses the
+        // operator with a complaint (measurement Sh0.9, `dr-spot-alt-rgb`; S1-49 step 0 of part 2,
+        // the DeviceN twin).
         if not_blending(&default) && special_slot(space) {
-            self.repair(
+            self.note(
+                crate::BY_STANDARD,
                 format!(
-                    "default_space (/{name} Separation or DeviceN as an alternate Separation or DeviceN: ISO 32000-2 §8.6.6.4 does not allow it): no rule yet"
+                    "default_space (/{name} Separation or DeviceN as an alternate of Separation or DeviceN): not substituted, the alternate used as written (ISO 32000-2 §8.6.5.6: only for an alternate actually selected; §8.6.6.4: an alternate is not a special colour space)"
                 ),
                 at,
             );

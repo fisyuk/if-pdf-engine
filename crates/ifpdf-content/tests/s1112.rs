@@ -124,6 +124,12 @@ fn refused(outcome: &Outcome, text: &str) -> bool {
     noted(outcome, text, false) && outcome.features.contains(&Feature::GsRepair)
 }
 
+/// The page has the note `text` of a kind that refused the page before brief S1-263 (P5-3:
+/// without the stop variant the operator is skipped with its note drawn), and no census flag.
+fn skipped(outcome: &Outcome, text: &str) -> bool {
+    noted(outcome, text, true) && !outcome.features.contains(&Feature::GsRepair)
+}
+
 /// T4 (brief S1-112, D4): an operand fault of `Tj`, `TJ` and too few operands of `"` are a drawn
 /// note (measure `s1112_hexend`, `f_*`: gs draws the page as without the operator), at page level
 /// and in a form XObject; `'`, the type fault of `"` and any other operator keep the refusing
@@ -171,13 +177,13 @@ fn operand_faults_of_text_showing_operators_are_drawn() {
     }
     for case in ["5 '", "/N 5 (A) \""] {
         let (outcome, _) = go(&outside(case), false);
-        if !refused(&outcome, "outside a text object: skipped") {
+        if !skipped(&outcome, "outside a text object: skipped") {
             wrong.push(format!("{case} outside BT: {:?}", outcome.repairs));
         }
     }
     for (case, text) in kept {
         let (outcome, _) = go(&page(&[&format!("{TEXT}{case}{TAIL}")]), false);
-        if !refused(&outcome, text) {
+        if !skipped(&outcome, text) {
             wrong.push(format!("{case}: {:?}", outcome.repairs));
         }
     }
@@ -350,7 +356,7 @@ fn closing_delimiters_outside_an_operand_are_ignored() {
         let (outcome, _) = go(&page(&[content]), false);
         check(
             content,
-            refused(&outcome, text)
+            skipped(&outcome, text)
                 .then_some(())
                 .ok_or(format!("{:?}", outcome.repairs)),
         );
@@ -574,7 +580,7 @@ fn glued_tokens_as_gs() {
     for (name, content, text, lenient) in refusing {
         let (outcome, _) = go(&page(&[&content]), true);
         let marked = outcome.lenient.iter().any(|note| note.contains(text));
-        if !refused(&outcome, text) || marked != lenient {
+        if !skipped(&outcome, text) || marked != lenient {
             wrong.push(format!(
                 "{name}: {:?} lenient {:?}",
                 outcome.repairs, outcome.lenient
@@ -811,7 +817,7 @@ fn bad_hexadecimal_string_is_read_on_through() {
         let (outcome, _) = go(pdf, true);
         check(
             name,
-            refused(&outcome, NOT_PARSED)
+            skipped(&outcome, NOT_PARSED)
                 .then_some(())
                 .ok_or(format!("{:?}", outcome.repairs)),
         );
@@ -836,7 +842,7 @@ fn bad_hexadecimal_string_is_read_on_through() {
         let (outcome, _) = go(pdf, false);
         check(
             &format!("the reading off, {name}"),
-            refused(&outcome, NOT_PARSED)
+            skipped(&outcome, NOT_PARSED)
                 .then_some(())
                 .ok_or(format!("{:?}", outcome.repairs)),
         );
@@ -931,7 +937,7 @@ fn bad_hexadecimal_string_inside_an_array_or_a_dictionary_is_read_on() {
         let (outcome, _) = go(pdf, true);
         check(
             name,
-            refused(&outcome, note)
+            skipped(&outcome, note)
                 .then_some(())
                 .ok_or(format!("{:?}", outcome.repairs)),
         );
@@ -941,7 +947,7 @@ fn bad_hexadecimal_string_inside_an_array_or_a_dictionary_is_read_on() {
     let (outcome, _) = go(&page(&[&format!("{RECT}[<4Z> 12")]), true);
     check(
         "RECT [<4Z> 12 at the end",
-        refused(&outcome, NOT_PARSED)
+        skipped(&outcome, NOT_PARSED)
             .then_some(())
             .ok_or(format!("{:?}", outcome.repairs)),
     );
@@ -953,7 +959,7 @@ fn bad_hexadecimal_string_inside_an_array_or_a_dictionary_is_read_on() {
         .any(|note| note.text.contains(HEX_ITEM));
     check(
         "<G[<4Z>]> TJ",
-        (refused(&outcome, NOT_PARSED) && noted(&outcome, READ_ON, true) && !item)
+        (skipped(&outcome, NOT_PARSED) && noted(&outcome, READ_ON, true) && !item)
             .then_some(())
             .ok_or(format!("{:?}", outcome.repairs)),
     );
@@ -974,7 +980,7 @@ fn bad_hexadecimal_string_inside_an_array_or_a_dictionary_is_read_on() {
         let (outcome, _) = go(pdf, false);
         check(
             &format!("the reading off, {name}"),
-            refused(&outcome, note)
+            skipped(&outcome, note)
                 .then_some(())
                 .ok_or(format!("{:?}", outcome.repairs)),
         );
@@ -1120,7 +1126,7 @@ fn unpaired_dictionary_is_dropped() {
         let (outcome, _) = go(pdf, true);
         check(
             name,
-            refused(&outcome, note)
+            skipped(&outcome, note)
                 .then_some(())
                 .ok_or(format!("{:?}", outcome.repairs)),
         );
@@ -1248,7 +1254,7 @@ fn closers_close_the_innermost_composite() {
         }
     }
     let (got, _) = go(&page(&[&format!("/OC [/A] BDC {fill} EMC")]), true);
-    if !refused(&got, "invalid operand type for BDC") || !got.pdfwrite_stops.is_empty() {
+    if !skipped(&got, "invalid operand type for BDC") || !got.pdfwrite_stops.is_empty() {
         wrong.push(format!("/OC [/A] BDC: {:?}", got.repairs));
     }
     // (c): the `]` of an inline image dictionary.
@@ -1321,9 +1327,9 @@ fn nul_names_as_gs() {
             got.repairs, stop.repairs
         ));
     }
-    // Without the gs reading the name refuses as before.
+    // Without the gs reading the name is skipped with its note (refused before brief S1-263 P5-3).
     let (got, _) = go(&with_form("/F#00x Do", inner), false);
-    if !refused(&got, "#00 in a name") {
+    if !skipped(&got, "#00 in a name") {
         wrong.push(format!(
             "/F#00x Do without the gs reading: {:?}",
             got.repairs
@@ -1383,7 +1389,7 @@ fn nul_names_as_gs() {
     };
     let (got, seen) = go(&smask("/M#00x"), true);
     let (want, twin) = go(&smask("/Q"), true);
-    if seen != twin || !refused(&got, "no such resource") || !refused(&want, "no such resource") {
+    if seen != twin || !skipped(&got, "no such resource") || !skipped(&want, "no such resource") {
         wrong.push(format!("/SMask /M#00x: {:?}", got.repairs));
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
@@ -1480,9 +1486,9 @@ fn text_operand_faults_as_gs() {
             wrong.push(format!("stop, {shape} after ET: {:?}", got.repairs));
         }
     }
-    // Without the gs reading `'` refuses as before.
+    // Without the gs reading `'` is skipped with its note (refused before brief S1-263 P5-3).
     let (got, _) = go(&inside("5 '"), false);
-    if !refused(&got, "invalid operand type for ': operator skipped") {
+    if !skipped(&got, "invalid operand type for ': operator skipped") {
         wrong.push(format!("5 ' without the gs reading: {:?}", got.repairs));
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
@@ -1540,9 +1546,9 @@ fn opening_delimiters_read_as_marks() {
             wrong.push(format!("{shape}: {seen:?} {:?}", got.repairs));
         }
     }
-    // `>>` with operands: not measured, refused.
+    // `>>` with operands: not measured, skipped with its note (refused before brief S1-263 P5-3).
     let (got, _) = go(&page(&[&format!("<< {RED} 1 1 0 0 >>")]), true);
-    if !refused(&got, "with operands: not measured") {
+    if !skipped(&got, "with operands: not measured") {
         wrong.push(format!("<< … >> with operands: {:?}", got.repairs));
     }
     // An unknown operator drops the mark: the `]` after it is a stray closer.
@@ -1564,7 +1570,7 @@ fn opening_delimiters_read_as_marks() {
     }
     // Inside `BX`…`EX` as before: the opening is an operand not parsed.
     let (got, _) = go(&page(&[&format!("BX [ f EX {RED}")]), true);
-    if class2(&got, MARK) || !refused(&got, "operand not parsed: unknown word 'f'") {
+    if class2(&got, MARK) || !skipped(&got, "operand not parsed: unknown word 'f'") {
         wrong.push(format!("BX [ f EX: {:?} {:?}", got.warnings, got.repairs));
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
@@ -1684,26 +1690,27 @@ fn marks_nest_no_deeper_than_the_reader() {
         );
         let got = small_stack(page(&[&shape]), false);
         let stop = small_stack(page(&[&shape]), true);
-        let fine = matches!(&got, Ok(got) if refused(got, DEEP))
+        let fine = matches!(&got, Ok(got) if skipped(got, DEEP))
             && matches!(&stop, Ok(stop) if stopped(stop, DEEP));
         if !fine {
             wrong.push(format!("{opener} 0 0 m × 100 000: {got:?} {stop:?}"));
         }
     }
-    // The open marks: `depth` of them kept, one more refused.
+    // The open marks: `depth` of them kept, one more skipped with its note (brief S1-263 P5-3).
     for (marks, deep) in [(depth, false), (depth + 1, true)] {
         let shape = format!("{}0 0 m", "[ 0 0 m ".repeat(marks));
         match small_stack(page(&[&shape]), false) {
-            Ok(got) if noted(&got, DEEP, false) == deep => {}
+            Ok(got) if noted(&got, DEEP, true) == deep => {}
             other => wrong.push(format!("{marks} open marks: {other:?}")),
         }
     }
-    // The array a `]` builds: an item of `depth - 1` levels passes, of `depth` levels is refused.
+    // The array a `]` builds: an item of `depth - 1` levels passes, of `depth` levels is skipped
+    // with its note (brief S1-263 P5-3).
     for (levels, deep) in [(depth - 1, false), (depth, true)] {
         let item = format!("{}{}", "[".repeat(levels), "]".repeat(levels));
         let shape = format!("[ 0 0 m {item} ] 0 0 m");
         match small_stack(page(&[&shape]), false) {
-            Ok(got) if noted(&got, DEEP, false) == deep && class2(&got, CLOSES) != deep => {}
+            Ok(got) if noted(&got, DEEP, true) == deep && class2(&got, CLOSES) != deep => {}
             other => wrong.push(format!("an item of {levels} levels: {other:?}")),
         }
     }
@@ -1830,7 +1837,7 @@ fn number_words_as_gs() {
     }
     // As before: without the gs reading, inside `BX`…`EX`, with an open mark.
     let (got, _) = go(&one("0 1 1 0 k 20 20 60 60 re 1f n"), false);
-    if !refused(&got, "unknown operator 1f: skipped") {
+    if !skipped(&got, "unknown operator 1f: skipped") {
         wrong.push(format!("1f without the gs reading: {:?}", got.repairs));
     }
     let (got, _) = go(&one(&format!("BX 1f EX{SQUARE}")), true);
@@ -1838,7 +1845,7 @@ fn number_words_as_gs() {
         wrong.push(format!("BX 1f EX: {:?} {:?}", got.warnings, got.repairs));
     }
     let (got, _) = go(&one(&format!("[0 0 0 .] k{SQUARE}")), true);
-    if !refused(&got, "unknown operator .: skipped") {
+    if !skipped(&got, "unknown operator .: skipped") {
         wrong.push(format!("[0 0 0 .] k: {:?}", got.repairs));
     }
     assert!(wrong.is_empty(), "{wrong:#?}");

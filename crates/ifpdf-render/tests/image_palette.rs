@@ -35,17 +35,6 @@ fn go(bytes: &[u8], draft: bool) -> Result<Rendered, Error> {
     render(&doc, &page, &options)
 }
 
-/// 'Not ready' refusal kinds: (task, kind).
-fn kinds(result: &Result<Rendered, Error>) -> Vec<(String, String)> {
-    match result {
-        Err(Error::NotReady(missing)) => missing
-            .iter()
-            .flat_map(|m| m.kinds.iter().map(|k| (m.task.to_string(), k.clone())))
-            .collect(),
-        other => panic!("expected render.not_ready, got {:?}", other.as_ref().err()),
-    }
-}
-
 /// A short table (S1-148 D7; the coordinator's ruling on its step 7 stop): with `/Interpolate` and
 /// without, as a string and as a stream, the image is drawn as the same page with the table padded
 /// with zeros to (hival + 1)·m bytes, and both paths carry the same drawn note; the 'draft' — `Ok`.
@@ -117,7 +106,7 @@ fn long_table_is_its_first_bytes() {
 /// component range of the base (ISO 32000-1 §8.6.6.3), and the filter output — in [0, 1] — R7+ (not
 /// done); with a DeviceGray base — drawn.
 #[test]
-fn interpolate_on_lab_base_is_r7_plus() {
+fn interpolate_on_lab_base_left_out() {
     let lab = |interpolate: bool| {
         let mut pdf = Pdf::new("0 0 10 10", DRAW);
         pdf.resources = "/XObject << /Im0 5 0 R >>".into();
@@ -132,19 +121,16 @@ fn interpolate_on_lab_base_is_r7_plus() {
         ));
         pdf.bytes()
     };
-    let found = kinds(&go(&lab(true), false));
-    assert!(
-        found
-            .iter()
-            .any(|(task, kind)| task.starts_with("R7+")
-                && kind.contains("with a Lab or ICCBased base")),
-        "{found:?}"
-    );
-    let plain = go(&lab(false), false);
-    assert!(
-        !matches!(&plain, Err(Error::NotReady(m)) if m.iter().any(|m| m.kinds.iter().any(|k| k.contains("with a Lab or ICCBased base")))),
-        "{:?}",
-        plain.err()
-    );
+    // S1-263 P5-5: an `R7+` kind of an allowed shape (the filter has no model for the area of
+    // a Lab or ICCBased base): the image left out with an `unmodelled` record naming the kind;
+    // without `/Interpolate` it is drawn.
+    let named = |rendered: &Rendered| {
+        (rendered.omitted.list.iter())
+            .any(|o| o.reason == "unmodelled" && o.text.contains("with a Lab or ICCBased base"))
+    };
+    let interpolated = go(&lab(true), false).expect("drawn");
+    assert!(named(&interpolated), "{:?}", interpolated.omitted);
+    let plain = go(&lab(false), false).expect("drawn");
+    assert!(plain.omitted.is_empty(), "{:?}", plain.omitted);
     assert!(go(&page("<00ff>", true, None), false).is_ok());
 }

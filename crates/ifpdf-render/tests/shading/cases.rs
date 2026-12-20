@@ -45,6 +45,10 @@ pub enum Expect {
         blank: Vec<u8>,
         allowed: Vec<(&'static str, u32)>,
     },
+    /// A gs complaint kind (R8, 'Ilya') whose shading is left out with its record since S1-263 P5
+    /// (the ruling on its step 4 stop, option A): a gap where gs draws, named in its `result.md`.
+    /// The file holds the own hash; the render keeps a record, and the gs reference differs.
+    LeftOut,
 }
 
 impl Expect {

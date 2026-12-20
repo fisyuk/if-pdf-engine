@@ -1540,18 +1540,34 @@ fn composed_doc(cm: &str, state: &str, group: &str, b: &[u8]) -> ifpdf_model::Do
 /// [`first_event_is_decided_by_page`]'s pages (its `bits` × `masked` loop) with the top fill
 /// replaced by `/B` placed `Portrait` over the fill's rows at the base level. Catches a row command
 /// that replays other marks than the per-span path or leaves other recorder state.
+///
+/// T2 of S1-268 P1 (variant (b)): beside each `Portrait` case of the base, `op`, `sixteen` and
+/// `work`, and of the first event, `/B` placed `Skew` (rotated by 30°); the skew base case with a
+/// colour-keyed `/B`; and the skew base case with a window over half of its rows (the uncut warm
+/// rows, then the held area), whose work stays below the uncut base case's: its one-band render
+/// takes the skew command too, so only that relation sees the handover. Catches a skew row command
+/// routed to other bands or marking other pieces than the per-span path, the drawn-set fallback
+/// left out, a frame other than the hull of the marking pieces, the work charged at another row,
+/// the first event left unset where a paint marks, hidden samples given an entry, and a command
+/// over the uncut area instead of the held one.
 #[test]
 fn image_rows_composed_as_one_band() {
     let b = flate_image(60, 8702);
     let base = Options::new(72);
     let group = "/A gs 0.2 0.7 0.1 0.05 k 0 0 100 60 re f /B gs 0.6 0.1 0.3 0.2 k 10 20 80 70 re f";
     let mask = "0.8 g 0 0 100 50 re f 0.3 g 0 50 100 40 re f";
-    for bits in [ifpdf_render::Bits::Eight, ifpdf_render::Bits::Sixteen] {
-        for masked in [false, true] {
+    for (bits, masked, top) in [ifpdf_render::Bits::Eight, ifpdf_render::Bits::Sixteen]
+        .into_iter()
+        .flat_map(|bits| [false, true].map(|masked| (bits, masked)))
+        .flat_map(|(bits, masked)| {
+            ["100 0 0 4 0 96", "96 8 -2 4 2 88"].map(|top| (bits, masked, top))
+        })
+    {
+        {
             let mut pdf = Pdf::new(
                 "0 0 100 100",
                 &format!(
-                    "q 100 0 0 4 0 96 cm /B Do Q q /{x} gs /G Do Q 0.1 0.25 0.35 0.4 k 0 0 100 \
+                    "q {top} cm /B Do Q q /{x} gs /G Do Q 0.1 0.25 0.35 0.4 k 0 0 100 \
                      90 re f q /{x} gs /G Do Q",
                     x = if masked { "M" } else { "N" }
                 ),
@@ -1575,36 +1591,83 @@ fn image_rows_composed_as_one_band() {
             ];
             let mut options = base.clone();
             options.bits = bits;
-            let name = format!("first event {bits:?} masked {masked}");
+            let name = format!("first event {bits:?} masked {masked} /B by {top}");
             let (refused, _) = same_in_bands(&open(&pdf.bytes()), &options, &name);
             assert!(!refused, "{name}");
         }
     }
     let (portrait, landscape) = ("200 0 0 300 0 0", "0 -300 200 0 0 300");
-    let (refused, full) = same_in_bands(&composed_doc(portrait, "", "", &b), &base, "base");
-    assert!(!refused && full.work > 1 && full.pixels > 1, "base");
+    // S1-268 P1: `/B` rotated by 30°, corners (95, 30), (199, 90), (109, 246), (5, 186).
+    let skew = "104 60 -90 156 95 30";
     let mut sixteen = base.clone();
     sixteen.bits = ifpdf_render::Bits::Sixteen;
-    let mut work = base.clone();
-    work.limits.work = full.work / 2;
     let masked = "/SMask << /S /Luminosity /G 7 0 R >>";
-    for (name, cm, state, group, options) in [
-        ("landscape", landscape, "", "", &base),
-        ("multiply", portrait, "/BM /Multiply", "", &base),
-        (
-            "op",
-            portrait,
-            "/OP true /SMask << /S /Luminosity /G 7 0 R >>",
-            "",
+    for (placed, cm) in [("portrait", portrait), ("skew", skew)] {
+        let (refused, full) = same_in_bands(
+            &composed_doc(cm, "", "", &b),
             &base,
-        ),
-        ("sixteen", portrait, masked, "/I true /K true ", &sixteen),
-    ] {
-        let (refused, _) = same_in_bands(&composed_doc(cm, state, group, &b), options, name);
-        assert!(!refused, "{name}: refused");
+            &format!("{placed} base"),
+        );
+        assert!(
+            !refused && full.work > 1 && full.pixels > 1,
+            "{placed} base"
+        );
+        let cases: &[(&str, &str, &str, &str, &Options)] = match placed {
+            "portrait" => &[
+                ("landscape", landscape, "", "", &base),
+                ("multiply", portrait, "/BM /Multiply", "", &base),
+                (
+                    "op",
+                    portrait,
+                    "/OP true /SMask << /S /Luminosity /G 7 0 R >>",
+                    "",
+                    &base,
+                ),
+                ("sixteen", portrait, masked, "/I true /K true ", &sixteen),
+            ],
+            _ => &[
+                (
+                    "skew op",
+                    skew,
+                    "/OP true /SMask << /S /Luminosity /G 7 0 R >>",
+                    "",
+                    &base,
+                ),
+                ("skew sixteen", skew, masked, "/I true /K true ", &sixteen),
+            ],
+        };
+        for &(name, cm, state, group, options) in cases {
+            let (refused, _) = same_in_bands(&composed_doc(cm, state, group, &b), options, name);
+            assert!(!refused, "{name}: refused");
+        }
+        let mut work = base.clone();
+        work.limits.work = full.work / 2;
+        let name = format!("{placed} work");
+        let (refused, _) = same_refusal_in_bands(&composed_doc(cm, "", "", &b), &work, &name);
+        assert!(refused, "{name}: half the base case's work refuses");
+        if placed != "skew" {
+            continue;
+        }
+        let keyed = composed_doc(skew, "", "", &keyed_image(8702));
+        let (refused, _) = same_in_bands(&keyed, &base, "skew keyed");
+        assert!(!refused, "skew keyed: refused");
+        // The skew base case under a window over the upper half of its device rows (54 to 270).
+        let mut window = base.clone();
+        window.window = Some(ifpdf_render::Window {
+            x: 0,
+            y: 0,
+            width: 200,
+            height: 162,
+        });
+        let (refused, cut) = same_in_bands(&composed_doc(skew, "", "", &b), &window, "skew window");
+        assert!(!refused, "skew window: refused");
+        assert!(
+            cut.work < full.work,
+            "skew window: work {} of the uncut area {}",
+            cut.work,
+            full.work
+        );
     }
-    let (refused, _) = same_refusal_in_bands(&composed_doc(portrait, "", "", &b), &work, "work");
-    assert!(refused, "work: half the base case's work refuses");
 }
 
 /// The sink calls of a streaming render: the rows of each.

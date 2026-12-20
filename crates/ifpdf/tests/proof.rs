@@ -63,9 +63,10 @@ fn two_spots() -> Vec<u8> {
     ])
 }
 
-/// Two pages: the second is an annotation without an appearance (not ready at the render: an
-/// own appearance with `/BM` is not drawn here).
-fn second_not_ready() -> Vec<u8> {
+/// Two pages: the second is an annotation without an appearance, one a reader draws by its own
+/// means (since S1-263 P5-7 left out by the render with its `render.unmodelled` note, before that
+/// 'not ready').
+fn second_left_out() -> Vec<u8> {
     let page = |content: u32, annots: &str| {
         format!(
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 36] /Contents {content} 0 R /Resources << >> {annots} >>"
@@ -138,7 +139,7 @@ fn api_preview(
 }
 
 /// K5: without a key and with a key after an input — output in the device space (S1-71 P2b); `%d`,
-/// PNGs in a row, stdout; 'not ready' on the second page; a key on `tiffsep`.
+/// PNGs in a row, stdout; an annotation left out on the second page; a key on `tiffsep`.
 #[test]
 fn k5_codes_and_streams() {
     let d = dir("p5a_k5");
@@ -185,19 +186,26 @@ fn k5_codes_and_streams() {
     assert!(png.stdout.ends_with(&all) && pam.stdout.ends_with(&pam_q.stdout));
     assert_eq!(head(&png.stdout, &all), head(&pam.stdout, &pam_q.stdout));
     assert_eq!(png.stderr, pam.stderr);
-    // 'Not ready' on page 2: code 1, the page 1 file is deleted; 'draft' — code 0 and warnings.
-    std::fs::write(d.join("nr.pdf"), second_not_ready()).unwrap();
+    // S1-263 P5-7: the annotation of page 2 gs draws by its own means is left out with its
+    // `render.unmodelled` note (it was 'not ready': code 1, the page 1 file deleted). Code 0, both
+    // pages written; the 'draft' has nothing left to skip and writes the same files.
+    std::fs::write(d.join("nr.pdf"), second_left_out()).unwrap();
+    let pages = |o: &std::process::Output| -> Vec<Vec<u8>> {
+        assert_eq!(code(o), 0, "{}", stderr(o));
+        (1..=2)
+            .map(|n| std::fs::read(d.join(format!("n{n}.png"))).unwrap())
+            .collect()
+    };
     let o = run(
         &d,
         &["-q", "-sDEVICE=png16m", PROOF, "-o", "n%d.png", "nr.pdf"],
     );
-    assert_eq!(code(&o), 1);
     assert!(
-        stderr(&o).contains("Error: render.not_ready: nr.pdf: page 2: "),
+        stderr(&o).contains("Warning: render.unmodelled: nr.pdf: page 2: "),
         "{}",
         stderr(&o)
     );
-    assert!(!d.join("n1.png").exists() && !d.join("n2.png").exists());
+    let plain = pages(&o);
     let o = run(
         &d,
         &[
@@ -210,9 +218,8 @@ fn k5_codes_and_streams() {
             "nr.pdf",
         ],
     );
-    assert_eq!(code(&o), 0, "{}", stderr(&o));
-    assert!(stderr(&o).contains("Warning: render.draft: nr.pdf: page 2: "));
-    assert!(d.join("n1.png").exists() && d.join("n2.png").exists());
+    assert!(!stderr(&o).contains("render.draft"), "{}", stderr(&o));
+    assert_eq!(pages(&o), plain);
     // A key on `tiffsep` — the earlier 'not applied'.
     let o = run(
         &d,

@@ -710,7 +710,7 @@ fn interpolation(rng: &mut Lcg) -> Vec<Case> {
         ("16 0 0 0.3 0 2.1", "0 0 0 1 k", 4, 1),
         ("0.3 0 0 16 2.1 0", "0 0 0 1 k", 1, 4),
     ];
-    // Mask reduction 4w × 4h at 2 < s < 4 — R7+ (§4.4 'Not checked'): for mask 2 — at 72 ppi, for 8
+    // Mask reduction 4w × 4h at 2 < s < 4 — R7+, left out (§4.4 'Not checked'): for mask 2 — at 72 ppi, for 8
     // and 9 — at 300.
     let shrink = |n: usize| match n {
         2 => Some(72),
@@ -732,7 +732,7 @@ fn interpolation(rng: &mut Lcg) -> Vec<Case> {
         out.push(case(format!("И-маска{n}"), &pg, ppis));
         if let Some(ppi) = shrink(n) {
             let mut r7 = case(format!("И-маска{n}-уменьшение"), &pg, vec![ppi]);
-            r7.expect = Expect::NotReady("R7+");
+            r7.expect = Expect::LeftOut;
             out.push(r7);
         }
     }

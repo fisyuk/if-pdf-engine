@@ -340,8 +340,8 @@ pub fn standard_cases() -> Vec<Case> {
 const CASES22: &str = include_str!("../synthetic/cases22.tsv");
 
 /// Cases §15 with a gs complaint about line operators (`J`, `j` outside the codes, a fractional
-/// `J`, `d` with a negative element or of zeros): 'Ilya' without the 'draft' (`synthetic.rs`), here
-/// with the 'draft'.
+/// `J`, `d` with a negative element or of zeros): 'Ilya' without the 'draft' before S1-263 P5,
+/// drawn since (`synthetic.rs` at their own resolution, here also at it, without the 'draft').
 const REPAIRS22: [&str; 6] = ["В14", "В15", "Г23", "Ж15", "Ж16", "Ж17"];
 
 /// The page size `0 0 W H` is at most 100 × 100 pt (brief A3: also 72 and 300 ppi).
@@ -387,7 +387,7 @@ fn section15() -> Vec<Case> {
             name,
             pdf: pdf.bytes(),
             ppis,
-            draft: repair,
+            draft: false,
         });
     }
     cases
@@ -396,10 +396,6 @@ fn section15() -> Vec<Case> {
 // ---------- measurements of the author and of step 0 (the harness table) ----------
 
 const TABLE: &str = include_str!("../../../ifpdf-raster/tests/stroke_table.tsv");
-
-/// Measurement rows with a gs complaint about a line operator or an ExtGState key (G): rendered
-/// with the 'draft' (`measurements.md` §2.5).
-const REPAIRS: [&str; 6] = ["З3-5", "З3-6", "З3-10", "З3-11", "З3-12", "З3-22"];
 
 /// The body of `/G0` by column SA of the harness table (`stroke_table.rs`, `extg`).
 fn extg(sa: &str) -> Option<String> {
@@ -443,7 +439,7 @@ fn measured() -> Vec<Case> {
             name: label,
             pdf: pdf.bytes(),
             ppis: vec![ppi.parse().unwrap()],
-            draft: REPAIRS.contains(&name),
+            draft: false,
         });
     }
     cases

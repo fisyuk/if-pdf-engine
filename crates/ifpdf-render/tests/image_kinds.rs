@@ -37,11 +37,16 @@ fn go(bytes: &[u8], draft: bool) -> Result<Rendered, Error> {
     render(&doc, &page, &options)
 }
 
+/// The refusal kinds as `(task, kind)`; on a drawn page (S1-263 P5-5: an `R7+` kind leaves its
+/// image out) the records as `(reason, text)`.
 fn kinds(result: &Result<Rendered, Error>) -> Vec<(String, String)> {
     match result {
         Err(Error::NotReady(missing)) => missing
             .iter()
             .flat_map(|m| m.kinds.iter().map(|k| (m.task.to_string(), k.clone())))
+            .collect(),
+        Ok(rendered) => (rendered.omitted.list.iter())
+            .map(|o| (o.reason.to_string(), o.text.clone()))
             .collect(),
         other => panic!("expected render.not_ready, got {:?}", other.as_ref().err()),
     }
@@ -192,7 +197,7 @@ fn jpx_page(jp2: &[u8], dict: &str) -> Vec<u8> {
 }
 
 #[test]
-fn jpx_sycc_is_r7_plus() {
+fn jpx_sycc_is_left_out_unmodelled() {
     let (original, at) = jp2_fixture("rgb8_97_ict.jp2");
     assert_eq!(original[at + 7..at + 11], 16u32.to_be_bytes());
     let with = |enumerated: u32| {
@@ -205,7 +210,7 @@ fn jpx_sycc_is_r7_plus() {
     assert!(
         found
             .iter()
-            .any(|(task, kind)| task.starts_with("R7+") && kind.contains("colr 18")),
+            .any(|(reason, text)| reason == "unmodelled" && text.contains("colr 18")),
         "{found:?}"
     );
 }
@@ -275,8 +280,8 @@ fn jpx_unsupported_colr_is_passed_over() {
         false,
     ));
     assert!(
-        found.iter().any(|(task, kind)| task.starts_with("R7+")
-            && kind.contains("JPX colr 19 or method 4 with 2 colour channels")),
+        found.iter().any(|(reason, text)| reason == "unmodelled"
+            && text.contains("JPX colr 19 or method 4 with 2 colour channels")),
         "{found:?}"
     );
 }

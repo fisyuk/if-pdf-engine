@@ -14,7 +14,7 @@
 use std::sync::Arc;
 
 use ifpdf_color::{Op, Painted};
-use ifpdf_content::{ColorSpace, Feature, GState, PaintKind};
+use ifpdf_content::{ColorSpace, GState, PaintKind};
 use ifpdf_raster::{Cap, Dash, Gradient, Join, PixelRect, Runs, Stroke, StrokeLimits, StrokeWork};
 
 use super::{Device, compose};
@@ -412,11 +412,11 @@ impl Device<'_> {
         if let ColorSpace::Pattern { .. } = &*color.space {
             // A stroke of a path and of text with a pattern goes by the stroke area past the colour
             // conversion (`stroke`, `compose_stroke_shading`, `paint_outlines`; brief S1-19, S1-49,
-            // S1-73 P2, T1, T4); here — past them: the guard [`Device::refuse_pattern_aside`].
+            // S1-73 P2, T1, T4); here — past them: the guard [`Device::pattern_aside`].
             // No pattern set (the initial colour, or a skipped `SCN` whose record the content run
             // births): nothing is painted (ISO 32000-2 Table 73, `CS`; S1-263 P1-1).
             if color.pattern.is_some() {
-                self.refuse_pattern_aside(Feature::StrokePattern);
+                self.pattern_aside(2);
             }
             return Ok(Draw::Skip);
         }
@@ -1604,11 +1604,6 @@ fn fill_stroke_frame(
         clamp((y1 + ey).ceil(), shift.1, height),
     )
 }
-
-/// The refusal label of the pattern guard (brief S1-73 P2, T1): a pattern that reached the colour
-/// conversion past the painting area ([`Device::refuse_pattern_aside`]). Before P2 — 'R9 text
-/// stroke': a text stroke with a pattern.
-pub(crate) const TEXT_STROKE_SHADING: &str = "R9 shading pattern";
 
 /// The shading pattern of the stroke colour, if there is one.
 pub(super) fn shading_pattern<'a>(

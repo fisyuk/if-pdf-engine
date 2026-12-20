@@ -421,25 +421,6 @@ fn type3_glyph_takes_own_resources() {
     );
 }
 
-/// The render refusal text; drawing means a panic.
-fn refusal(name: &str, bytes: &[u8]) -> String {
-    let doc = common::open(bytes);
-    let page = doc.page(1).unwrap().unwrap();
-    match ifpdf_render::render(&doc, &page, &ifpdf_render::Options::new(72)) {
-        Err(e) => e.to_string(),
-        Ok(_) => panic!("{name}: is drawn"),
-    }
-}
-
-/// NotReady 'Ilya' with the kind `default_space`.
-fn ilya(name: &str, bytes: &[u8]) {
-    let text = refusal(name, bytes);
-    assert!(
-        text.contains("not repaired: ") && text.contains("default_space"),
-        "{name}: {text}"
-    );
-}
-
 /// The plates of a page that must be drawn and its warnings and repairs.
 fn drawn(name: &str, bytes: &[u8]) -> (gsref::Rendered, Vec<(&'static str, String)>) {
     let doc = common::open(bytes);
@@ -1086,26 +1067,58 @@ fn no_second_substitution_inside_default() {
 }
 
 #[test]
-fn outer_device_n_in_soft_mask_not_ready() {
+fn outer_device_n_in_soft_mask_and_spot_alternate() {
     // A page DeviceN in a soft mask group (without its own `/Resources`): gs's luminosity differs
-    // from that of the same space given explicitly (the Sh0.9 measurement) — 'Ilya'.
-    ilya(
-        "маска",
-        &smask_page(
-            "/ColorSpace << /DefaultRGB 15 0 R >>",
-            None,
-            "1 0 0 rg 0 0 100 100 re f",
-        ),
+    // from that of the same space given explicitly (the Sh0.9 measurement), no rule: what the
+    // mask covers (the one cyan fill) is left out with its record, never drawn without the mask
+    // (the coordinator's ruling on the S1-263 P5 step 4 stop, item 3).
+    let bytes = smask_page(
+        "/ColorSpace << /DefaultRGB 15 0 R >>",
+        None,
+        "1 0 0 rg 0 0 100 100 re f",
     );
-    // The spot colourant's alternate DeviceRGB → DeviceN: §8.6.6.4 does not allow it, gs complains.
-    ilya(
-        "плашка",
+    let doc = common::open(&bytes);
+    let first = doc.page(1).unwrap().unwrap();
+    let r = ifpdf_render::render(&doc, &first, &ifpdf_render::Options::new(72))
+        .unwrap_or_else(|e| panic!("mask: {e}"));
+    assert!(
+        r.omitted
+            .list
+            .iter()
+            .any(|o| o.reason == "unmodelled" && o.kind == ifpdf_model::Painted::Fill),
+        "mask: {:?}",
+        r.omitted.list
+    );
+    let plates = common::to_gsref(&r.plates);
+    let cyan = plates
+        .plates
+        .iter()
+        .find(|p| p.name == b"Cyan")
+        .expect("Cyan");
+    assert!(cyan.ink.is_blank(), "mask: the masked fill drawn");
+    // The spot colourant's alternate DeviceRGB → DeviceN: by the standard the alternate is used as
+    // written (§8.6.5.6, §8.6.6.4), so the page draws as without `/DefaultRGB`.
+    let spot = "/S [/Separation /Spot /DeviceRGB << /FunctionType 2 /Domain [0 1] /C0 [1 1 1] \
+                /C1 [1 0.5 0.25] /N 1 >>]";
+    let fill = "/S cs 1 sc 10 10 50 50 re f";
+    let (own, notes) = drawn(
+        "spot",
         &page(
-            "/ColorSpace << /DefaultRGB 61 0 R /S [/Separation /Spot /DeviceRGB << \
-             /FunctionType 2 /Domain [0 1] /C0 [1 1 1] /C1 [1 0.5 0.25] /N 1 >>] >>",
-            "/S cs 1 sc 10 10 50 50 re f",
+            &format!("/ColorSpace << /DefaultRGB 61 0 R {spot} >>"),
+            fill,
             &[],
         ),
+    );
+    let (twin, _) = drawn(
+        "spot",
+        &page(&format!("/ColorSpace << {spot} >>"), fill, &[]),
+    );
+    same_plates("spot", &own, &twin);
+    assert!(
+        notes
+            .iter()
+            .any(|(code, text)| *code == "pdf.by_standard" && text.contains("§8.6.6.4")),
+        "spot: {notes:?}"
     );
 }
 

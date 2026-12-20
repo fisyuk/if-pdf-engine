@@ -1,7 +1,7 @@
 //! A5: synthetics of text with gs (brief S1-18). The hashes of the reference planes are in
 //! `tests/text.tsv`: a row per case × device × resolution: name, device, ppi, sha256 of the input,
-//! size, the hash of the plane set (as `tests/synthetic.tsv`) or an expectation (`not_ready`), for
-//! a 'draft' `draft:` and the gs hash.
+//! size, the hash of the plane set (as `tests/synthetic.tsv`; `left:` the own hash of a show left
+//! out where gs draws, [`Expect::LeftOut`]).
 //!
 //! - `hashes`: everywhere, without gs: the own render against the file.
 //! - `with_gs`: on macOS: the gs reference by the recipe with the font map (R13) against the file
@@ -280,16 +280,16 @@ fn parallel<T: Send>(jobs: &[Job<'_>], f: impl Fn(&Job<'_>) -> T + Sync) -> Vec<
         .collect()
 }
 
-/// An expected refusal: `NotReady` with the label group `label`.
-fn refused(job: &Job<'_>, label: &str) -> Result<(), String> {
-    match own(&job.case.pdf, &job.options(false)) {
-        Err(Error::NotReady(missing)) if missing.iter().any(|m| m.task == label) => Ok(()),
-        Err(e) => Err(format!("ждали NotReady «{label}», вышло {e}")),
-        Ok(_) => Err(format!("ждали NotReady «{label}», вышло Ok")),
-    }
+/// The number of `font` records of the own render ([`Expect::LeftOut`]).
+fn font_records(pdf: &[u8], options: &Options) -> Result<usize, Error> {
+    rendered(pdf, options).map(|r| {
+        (r.omitted.list.iter())
+            .filter(|o| o.reason == "font")
+            .count()
+    })
 }
 
-/// The result of the own side: a hash (for a 'draft' `draft:` and the hash) or an expectation. A
+/// The result of the own side: a hash or an expectation. A
 /// 'matched' row has `pdf.by_standard` exactly for a known difference from the standard (brief
 /// S1-18, step 5): a behaviour by the standard where gs differs always comes with a warning, and
 /// without a difference there is none.
@@ -338,15 +338,14 @@ fn own_result(job: &Job<'_>) -> Result<(String, String), String> {
             }
             Ok(draft(r))
         }
-        Expect::NotReady(label) => refused(job, label).map(|()| ("not_ready".into(), "-".into())),
-        Expect::Draft(label) => {
-            refused(job, label)?;
-            own(&job.case.pdf, &job.options(true))
-                .map(|r| {
-                    let (h, s) = draft(r);
-                    (format!("draft:{h}"), s)
-                })
-                .map_err(|e| format!("render of the 'draft': {e}"))
+        Expect::LeftOut => {
+            let r = own(&job.case.pdf, &job.options(false)).map_err(|e| format!("рендер: {e}"))?;
+            let records = common::shared::memo(&job.case.pdf, &job.options(false), font_records)
+                .map_err(|e| format!("рендер: {e}"))?;
+            if records == 0 {
+                return Err("left out, but no font record".into());
+            }
+            Ok(draft(r))
         }
     }
 }
@@ -394,7 +393,10 @@ fn hashes() {
         }
         match own_result(job) {
             Ok((hash, size))
-                if hash == row.hash.strip_prefix("std:").unwrap_or(&row.hash)
+                if hash
+                    == (row.hash.strip_prefix("std:"))
+                        .or_else(|| row.hash.strip_prefix("left:"))
+                        .unwrap_or(&row.hash)
                     && (size == "-" || size == row.size) =>
             {
                 Ok(())
@@ -680,24 +682,6 @@ fn with_gs() {
     let results = parallel(&jobs, |job| {
         let (name, device, ppi) = job.key();
         let sha = job.case.input_sha();
-        let draft = match &job.case.expect {
-            Expect::NotReady(_) => {
-                let line = match own_result(job) {
-                    Ok((hash, size)) => format!("{name}\t{device}\t{ppi}\t{sha}\t{size}\t{hash}"),
-                    Err(e) => format!("{name}\t{device}\t{ppi}\t{sha}\t-\tошибка: {e}"),
-                };
-                let error = own_result(job)
-                    .err()
-                    .map(|e| format!("{name} {device} {ppi}: {e}"));
-                return Res {
-                    line: Some(line),
-                    error,
-                    table: None,
-                };
-            }
-            Expect::Draft(_) => true,
-            Expect::Match => false,
-        };
         let (pdf, gs_ppi) = match job.gs_input() {
             Ok(v) => v,
             Err(e) => {
@@ -721,8 +705,17 @@ fn with_gs() {
         };
         let gs_hash = plates_hash(&reference);
         let size = format!("{}x{}", reference.width, reference.height);
-        let stored = if draft {
-            format!("draft:{gs_hash}")
+        let left_out = matches!(job.case.expect, Expect::LeftOut);
+        let mut errors = Vec::new();
+        let stored = if left_out {
+            // A show left out where gs draws: the own hash, with its `font` record.
+            match own_result(job) {
+                Ok((hash, _)) => format!("left:{hash}"),
+                Err(e) => {
+                    errors.push(e);
+                    "-".into()
+                }
+            }
         } else if job.case.standard.is_some() {
             // A known difference of gs from the standard: the gs hash on the equivalent file.
             format!("std:{gs_hash}")
@@ -730,7 +723,6 @@ fn with_gs() {
             gs_hash.clone()
         };
         let line = format!("{name}\t{device}\t{ppi}\t{sha}\t{size}\t{stored}");
-        let mut errors = Vec::new();
         if !regen {
             match file.get(&(name.clone(), device.to_string(), ppi)) {
                 Some(row) if row.sha256 == sha && row.hash == stored => {}
@@ -738,9 +730,6 @@ fn with_gs() {
                 Some(_) => errors.push(format!("reference changed; {HINT}")),
                 None => errors.push(format!("no row in the file; {HINT}")),
             }
-        }
-        if draft && let Err(e) = own_result(job).map(|_| ()) {
-            errors.push(e);
         }
         // The text stroke by the standard (brief S1-18, step 5): the gs mode (`Options::gs_mode`)
         // on the original file is byte for byte gs, and the rule of the standard changes the
@@ -756,10 +745,10 @@ fn with_gs() {
         {
             errors.push(e);
         }
-        match own(&job.case.pdf, &job.options(draft)) {
+        match own(&job.case.pdf, &job.options(false)) {
             Ok(seen) if seen.hash != gs_hash => {
                 // The raster of the difference: the same render again (principle 5).
-                match ours(&job.case.pdf, &job.options(draft)) {
+                match ours(&job.case.pdf, &job.options(false)) {
                     Ok(side) => {
                         let results = gsref::compare(&side, &reference, &thresholds);
                         let diff: Vec<String> = results
@@ -776,17 +765,24 @@ fn with_gs() {
                             })
                             .collect();
                         let stem = format!("{name}-{device}-{ppi}");
-                        dump(&out.0, &stem, &side, &reference);
-                        errors.push(format!(
-                            "own ≠ gs: {:?}, size {}x{} / {size}; {}",
-                            results.verdict(),
-                            side.width,
-                            side.height,
-                            diff.join(", ")
-                        ));
+                        if left_out {
+                            eprintln!("{stem}: left out, own ≠ gs: {}", diff.join(", "));
+                        } else {
+                            dump(&out.0, &stem, &side, &reference);
+                            errors.push(format!(
+                                "own ≠ gs: {:?}, size {}x{} / {size}; {}",
+                                results.verdict(),
+                                side.width,
+                                side.height,
+                                diff.join(", ")
+                            ));
+                        }
                     }
                     Err(e) => errors.push(format!("рендер: {e}")),
                 }
+            }
+            Ok(_) if left_out => {
+                errors.push("left out, but the own matched gs: the line is stale".into());
             }
             Ok(_) => {}
             Err(e) => errors.push(format!("рендер: {e}")),
@@ -931,7 +927,7 @@ fn without_map() {
     }
     let cases: Vec<Case> = selected(cases::all())
         .into_iter()
-        .filter(|c| !c.unembedded && !matches!(c.expect, Expect::NotReady(_)))
+        .filter(|c| !c.unembedded && !matches!(c.expect, Expect::LeftOut))
         .collect();
     let (jobs, _) = fit(jobs(&cases));
     let cache = cache();

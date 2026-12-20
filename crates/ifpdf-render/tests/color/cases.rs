@@ -14,8 +14,6 @@ use super::common::*;
 pub enum Expect {
     /// 'Matched' with gs.
     Match,
-    /// `NotReady`, the task label in the list.
-    NotReady(&'static str),
     /// Outside the reference: the own value and the `pdf.gs_limit` warning, the hash is the own.
     Own,
     /// By the standard where gs contradicts it (part 4, the decision of 2026-11-29 'the standard is
@@ -238,14 +236,8 @@ pub fn page10(name: &str, ids: &[&str], set: Set) -> Case {
     let pdf = colorkit::file_with(content.as_bytes(), &resources, &objects, &media);
     let case = case(name, pdf).set(set);
     match ids {
-        ["F09"] => case
-            .expect(Expect::NotReady("Ilya"))
-            .draft(Draft::Own)
-            .complaint(),
-        ["O27"] => case
-            .expect(Expect::NotReady("Ilya"))
-            .draft(Draft::Match)
-            .complaint(),
+        ["F09"] => case.draft(Draft::Match).complaint(),
+        ["O27"] => case.draft(Draft::Match).complaint(),
         // A tint function that faults in evaluation: the fill is left out, as gs paints nothing of
         // it (S1-263 P4-6).
         ["F17"] => case.draft(Draft::Match).complaint(),
@@ -447,12 +439,11 @@ pub const ALTERNATE_OP: &str = "ISO 32000-1 §8.6.7, under OP other colourants a
 pub const BOUNDARY: &str = "ISO 32000-1 §7.10.4, half-open intervals (S2)";
 
 /// An inverted `/Range` of a tint transform: gs complains and does not build the space (the
-/// measurement of the part 4 diff review: the cells are gray of the previous space), rule (3) — a
-/// function creation error, like F09: a refusal, the decision is Ilya's (Question 5).
+/// measurement of the part 4 diff review: the cells are gray of the previous space). Since S1-263
+/// P5 the engine skips the `cs` too (the `cs` note, 7.10.1 Table 38): `tiffsep` = gs, `psdcmyk16`
+/// in `KIND_ROWS` of `color.rs` (K = 1 − g of that gray); the draft row holds the own hash.
 pub fn reversed(case: Case) -> Case {
-    case.expect(Expect::NotReady("Ilya"))
-        .draft(Draft::Own)
-        .complaint()
+    case.draft(Draft::Own).complaint()
 }
 
 /// Two tint pages: the tints `edges` — their own page `<name>-kray` by the standard (`clause`), the

@@ -252,7 +252,23 @@ fn all_cases() -> Vec<Case> {
         .chain(cases::text_patterns())
         // Fill and stroke with a shading part in the implicit group (brief S1-85, check 2).
         .chain(cases::fill_strokes())
+        .map(drawn_since_p5)
         .collect()
+}
+
+/// The gs complaint kinds (R8, 'Ilya') refused the page before S1-263 P5 and are drawn since: the
+/// normal mode is 'matched' with gs, but the cases whose shading is left out with its record where
+/// gs draws (`with_gs` at S1-263 P5: own 0 where gs paints); the 'draft' rows stay as they were.
+fn drawn_since_p5(mut case: Case) -> Case {
+    const LEFT_OUT: &[&str] = &["r26-167", "r26-168", "r26-169", "ос-018", "ос-024"];
+    if matches!(case.expect, Expect::NotReady("Ilya")) {
+        case.expect = if LEFT_OUT.contains(&case.name.as_str()) {
+            Expect::LeftOut
+        } else {
+            Expect::Match
+        };
+    }
+    case
 }
 
 /// Cases rendered at every resolution of [`Case::ppis`] (S1-81-P4, step (e)); every other case only
@@ -515,6 +531,8 @@ struct Seen {
     codes: Vec<&'static str>,
     by_standard: bool,
     spent: ifpdf_render::Spent,
+    /// The records of objects left out.
+    left_out: usize,
 }
 
 impl Seen {
@@ -531,6 +549,7 @@ impl Seen {
                 .collect(),
             by_standard: by_standard(r),
             spent: r.spent,
+            left_out: r.omitted.list.len(),
         }
     }
 }
@@ -595,7 +614,7 @@ const A2_FEATURES: [&str; 20] = [
     "заливка",
     "черновик",
     "плавный цвет",
-    "не готово",
+    "left out",
     "предупреждение",
 ];
 
@@ -604,7 +623,8 @@ const A2_FEATURES: [&str; 20] = [
 /// `/Background`; `/Extend [true`; a spot colourant: `/Separation` or `/DeviceN` (more plates than
 /// CMYK: bands and assembly with spot colourants); a fill: without the compositor, a content stream
 /// with a path-fill operator (`f`, `f*`, `F`, `B`, `B*`, `b`, `b*`) and a device colour (`k`, `g`,
-/// `rg`): the band command `Put`; 'draft'; a 'smooth colour' mask with a twin; an expected refusal;
+/// `rg`): the band command `Put`; 'draft'; a 'smooth colour' mask with a twin; a shading left out
+/// with its record (an expected refusal before S1-263 P5);
 /// a warning. The operators are searched only in streams (the word `f` is in the `xref` table). 8
 /// and 16 bits, the resolutions of the case and a result-error are jobs of the case: the full set
 /// runs on all of them.
@@ -640,7 +660,7 @@ fn a2_features(case: &Case) -> Vec<&'static str> {
             }
             "черновик" => case.draft,
             "плавный цвет" => case.expect.smooth(false).is_some(),
-            "не готово" => case.expect.not_ready().is_some(),
+            "left out" => matches!(case.expect, Expect::LeftOut),
             "предупреждение" => case.warning.is_some(),
             kind => has(format!("/ShadingType {}", &kind["тип ".len()..]).as_bytes()),
         })
@@ -1592,6 +1612,11 @@ fn own_result(job: &Job<'_>) -> Result<(String, String), String> {
             Err(e) => Err(format!("рендер: {e}")),
         },
         Expect::NotReady(label) => not_ready_result(result, label),
+        Expect::LeftOut => match result {
+            Ok(r) if r.left_out > 0 => Ok((r.hash, r.size)),
+            Ok(_) => Err("left out ('Ilya', a gap), but no record".into()),
+            Err(e) => Err(format!("рендер: {e}")),
+        },
     }
 }
 
@@ -1746,12 +1771,26 @@ fn with_gs() {
         let standard = !job.draft
             && matches!(job.case.expect, Expect::MatchOrStandard)
             && render_seen(&job.case.pdf, &job.options(), job.a2).is_ok_and(|r| r.by_standard);
-        if standard || job.not_ready().is_some() {
+        let left_out = !job.draft && matches!(job.case.expect, Expect::LeftOut);
+        if standard || left_out || job.not_ready().is_some() {
             return match own_result(job) {
-                Ok((hash, size)) => (
-                    Some(format!("{name}\t{device}\t{ppi}\t{sha}\t{size}\t{hash}")),
-                    verdict,
-                ),
+                Ok((hash, size)) => {
+                    // A gap: the gs reference of the page differs from the own.
+                    if left_out {
+                        let input = input(&inputs.0, &name.replace(':', "_"), &job.case.pdf);
+                        match common::shared::reference(&cache, &input, &job.recipe(), &GS_LOCK) {
+                            Ok((r, _)) if plates_hash(&r) == hash => verdict
+                                .other
+                                .push("left out (a gap), but own = gs: the row is stale".into()),
+                            Ok(_) => {}
+                            Err(e) => verdict.other.push(format!("нет эталона gs: {e:?}")),
+                        }
+                    }
+                    (
+                        Some(format!("{name}\t{device}\t{ppi}\t{sha}\t{size}\t{hash}")),
+                        verdict,
+                    )
+                }
                 Err(e) => {
                     verdict.other.push(e);
                     (None, verdict)
