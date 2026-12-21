@@ -2626,6 +2626,18 @@ pub(crate) struct OwnMask {
     pub(crate) mask: Mask,
     /// The m₁₆ of `/Matte` by the channels of the group buffer: ⌊65535·v + ½⌋ (8 bit — ≫ 8).
     pub(crate) matte: Option<Vec<u16>>,
+    /// The image group of the `/Matte`, built once by [`Device::matte_group`].
+    pub(crate) group: MatteGroup,
+}
+
+/// The image group of a `/Matte` image (S1-280 P2, D8): built before the image draws, once (the
+/// buffer link counts events), and handed to [`Device::compose_image_begin`].
+pub(crate) enum MatteGroup {
+    /// No group: no `/Matte`, or no buffer space to hold one in.
+    Unneeded,
+    /// The image space under the top buffer and the link of its buffer into it (`None`: one
+    /// profile).
+    Built(GroupSpace, Option<BufferConvert>),
 }
 
 /// The conversion of `ifpdf-blend` through the link of the `ifpdf-color` buffer.
@@ -3254,6 +3266,18 @@ impl Compose {
     /// cv → 8 bit of the top buffer ([`ifpdf_color::Converter::eight`] at its target).
     pub(crate) fn eight(&self) -> fn(u16) -> u8 {
         self.eight
+    }
+
+    /// cv → 8 bits of a shading's sample in the top buffer: [`Compose::eight`], except in the
+    /// buffer of an isolated group nested in a soft mask, where a shading keeps `cv >> 8`
+    /// ([`ifpdf_color::quant::eight`]) while flat fills round (`research/38` §2 step 2 measured
+    /// fills only; gs on the four shading cases of `transparency` in nested mask groups:
+    /// `docs/tasks/S1-280/measurements.md`, P2 S2; the coordinator's ruling of S1-280 P2).
+    /// `Some` only there: the runs' thresholds of
+    /// [`Compose::thresholds`] belong to [`Compose::eight`].
+    pub(crate) fn shading_eight(&self) -> Option<fn(u16) -> u8> {
+        matches!(self.spaces.last(), Some(Some(space)) if space.is_mask())
+            .then_some(ifpdf_color::quant::eight as fn(u16) -> u8)
     }
 
     /// The conversion target changed: `eight` — [`ifpdf_color::Converter::eight`] of the new
@@ -4120,6 +4144,37 @@ impl Device<'_> {
         (self.reads_repeat(state), overprint)
     }
 
+    /// S1-276 D1: the overprint state a culled object in `state` (`stroke`: with a stroke part)
+    /// keeps as its draw would: `Some(false)` none changes (no compositor, no `op` flag, overprint
+    /// off, or `op_seen` already set); `Some(true)` an image (`image`: its space, the fill's for a
+    /// stencil mask; an image without one is not culled) sets `op_seen` as [`Device::compose_image_begin`] does from the state alone;
+    /// `None` another object whose `op_seen` hangs on its colour and its runs: not culled. The
+    /// last drawn set is read only at the `ET` of a `TK` group that painted, and no object is
+    /// culled inside a text object ([`Device::whole_path_readers`]).
+    pub(crate) fn cull_overprint(
+        &self,
+        state: &GState<'_>,
+        stroke: bool,
+        image: Option<Option<&ColorSpace>>,
+    ) -> Option<bool> {
+        let Some(compose) = self.compose.as_ref() else {
+            return Some(false);
+        };
+        let flag = state.overprint.fill || (stroke && state.overprint.stroke);
+        if !flag || compose.overprint_off() || compose.op_seen {
+            return Some(false);
+        }
+        let space = image??;
+        Some(!(self.rollback.process_no_overprint && !overprint_space(space)))
+    }
+
+    /// S1-276 D1: a culled image sets `op_seen` ([`Device::cull_overprint`]).
+    pub(crate) fn cull_op_seen(&mut self) {
+        if let Some(compose) = self.compose.as_mut() {
+            compose.op_seen = true;
+        }
+    }
+
     /// S1-233 P3 (T1): a consumer of the compositor reads more of the glyphs of a fill than the
     /// painting inside the window (`design.md`, 'P3 audit' (a)): a soft mask (the temporary group's
     /// drawn frame, `text_overlap`), the repeat of a double pixel (the brief's rule; the centre rule
@@ -4436,34 +4491,6 @@ impl Device<'_> {
     pub(crate) fn compose_leave(&mut self, scope: &Scope<'_>) -> Result<(), Error> {
         if matches!(scope, Scope::Page { .. }) {
             return Ok(());
-        }
-        // The end of a soft mask that reached a kind without a model ([`ifpdf_content::Sink::mask_left_out`]):
-        // the paints under it are left out, one record each.
-        let level = self.compose.as_ref().map(|compose| compose.level);
-        if let Scope::SoftMask {
-            mask, matrix, bbox, ..
-        } = scope
-            && self.mask_late.as_ref().map(|(at, _)| Some(*at)) == Some(level)
-            && let Some((_, kind)) = self.mask_late.take()
-        {
-            let text = crate::device::unmodelled_text(&kind);
-            let record = self.scope_record(
-                "unmodelled",
-                crate::device::UNMODELLED,
-                text,
-                &mask.group,
-                bbox,
-                &matrix.exact,
-            );
-            self.mask_drop(
-                mask,
-                ifpdf_model::Omitted {
-                    whole: true,
-                    ..record
-                },
-                true,
-            );
-            self.unmodeled_kind(kind);
         }
         let Some(compose) = self.compose.as_mut() else {
             return Ok(());
@@ -5248,22 +5275,6 @@ impl Device<'_> {
         }
         let seen = compose.glyph_groups.last_mut().map(|group| &mut group.2)?;
         Some(!std::mem::replace(seen, true))
-    }
-
-    /// The soft mask being built made a mask of zero everywhere, as [`Forbidden::Skip`] makes
-    /// it: nothing under it is drawn ([`ifpdf_content::Sink::mask_left_out`]). Its compositor level; None
-    /// without a mask in build.
-    pub(crate) fn mask_zero(&mut self) -> Option<usize> {
-        let compose = self.compose.as_mut()?;
-        let (at, open) =
-            (compose.opens.iter_mut().rev()).find(|(_, open)| matches!(open, Open::Mask { .. }))?;
-        if let Open::Mask { transfer, .. } = open {
-            *transfer = match transfer {
-                Transfer::D8(_) => Transfer::D8(Box::new([0; 256])),
-                Transfer::D16(_) => Transfer::D16(Box::new([0; 257])),
-            };
-        }
-        Some(*at)
     }
 
     /// A kind without a model on this page (S1-263 P5-2): the `render.unmodelled` note naming it,
@@ -6085,6 +6096,36 @@ impl Device<'_> {
         }
     }
 
+    /// The image group of a `/Matte` image over `space` (S1-280 P2, D7, D8): the image space as a
+    /// group under the top buffer and the link of its buffer into it, by the image's `intent`
+    /// (ISO 32000-2 §11.6.6). `None`: no group builds (the space or the link), or the image lies
+    /// in the content of a soft mask, whose buffer is the mask gray: the caller de-mattes the image
+    /// by 11.6.5.2 before any conversion (`image::dematted`), and the image takes its own colour
+    /// path.
+    pub(crate) fn matte_group(
+        &mut self,
+        space: &ColorSpace,
+        intent: ifpdf_color::Intent,
+    ) -> Result<Option<MatteGroup>, Error> {
+        if self.compose_in_mask() {
+            return Ok(None);
+        }
+        let Some(parent) = self.compose.as_ref().and_then(|c| c.top_space().cloned()) else {
+            return Ok(Some(MatteGroup::Unneeded));
+        };
+        let found = match self.group_space(space)? {
+            Ok(found) => self.group_within(found, Some(&parent)),
+            Err(_) => return Ok(None),
+        };
+        if found.same(&parent) {
+            return Ok(Some(MatteGroup::Built(found, None)));
+        }
+        Ok(match self.buffer_convert(&found, &parent, intent)? {
+            Ok(link) => Some(MatteGroup::Built(found, Some(link))),
+            Err(_) => None,
+        })
+    }
+
     /// The top buffer is the mask's gray.
     pub(crate) fn compose_in_mask(&self) -> bool {
         self.compose.as_ref().is_some_and(Compose::in_mask)
@@ -6178,19 +6219,17 @@ impl Device<'_> {
     /// a fill (`ca`, `/BM`, `op`); `space` — the space of the image (of the fill for a stencil
     /// mask), `opm1` — the OPM 1 in effect (for an image — no, S1-15). Under a state mask — an
     /// isolated group on the frame `frame` (§7.2); with its own mask `own` — an isolated group with
-    /// it, the state mask does not apply (§8.6). `false` — nothing to draw.
-    /// `intent` — the `/Intent` of the image: it converts the buffer of an image group with
-    /// `/Matte` into the parent (Ts4; brief S1-50, part 3).
-    #[allow(clippy::too_many_arguments)]
+    /// it, the state mask does not apply (§8.6). `false` — nothing to draw. The image group of a
+    /// `/Matte` comes built in `own` ([`Device::matte_group`], by the `/Intent` of the image: Ts4;
+    /// brief S1-50, part 3; S1-280 P2, D8).
     pub(crate) fn compose_image_begin(
         &mut self,
         state: &GState<'_>,
         space: &ColorSpace,
         opm1: bool,
         frame: Rect,
-        own: Option<OwnMask>,
+        mut own: Option<OwnMask>,
         image_mask: bool,
-        intent: ifpdf_color::Intent,
     ) -> Result<bool, Error> {
         let rollback = self.rollback;
         // The gs overprint space for an image under its own mask (brief S1-40, R1).
@@ -6211,7 +6250,6 @@ impl Device<'_> {
         // An implicit group for an image under a state mask — by the gs code only on a page with
         // overprint (`research/27` §21.6 item 1; not measured): the flag — `op` was drawn.
         compose.mask_state(state.soft_mask.is_some() && compose.op_seen);
-        let in_mask = compose.in_mask();
         let layout = match compose.stack.as_ref() {
             Some(stack) => stack.top_layout(),
             None => Layout {
@@ -6337,57 +6375,19 @@ impl Device<'_> {
             group_alpha(opacity, shape)
         };
         let outer = image.as_ref().is_some_and(|i| i.outer);
-        // `/Matte` in the content of a soft mask: the buffer is the mask's gray, and `/Matte` is in
-        // the image space; there is no rule (diff review of step 5a, item 5).
-        if in_mask && own.as_ref().is_some_and(|o| o.matte.is_some()) {
-            if let Some(compose) = self.compose.as_mut() {
-                release(compose, own);
-            }
-            self.unmodeled_out(
-                "/Matte of the own mask of an image in the content of a soft mask".into(),
-            );
-            return Ok(false);
-        }
         // `/Matte` is in the image space (measurement of step 5, `measurements.md`): the image
-        // group in its space, conversion into the parent at composition. An image whose space
-        // has no group here (Lab, Cal*, Separation, DeviceN, Indexed) comes de-matted and
-        // without `/Matte` (`image::dematted`, brief S1-252, D8).
-        let parent = self.compose.as_ref().and_then(|c| c.top_space().cloned());
-        let mut own_space = None;
-        let mut convert = None;
-        let mut failed = None;
-        if let Some(o) = &own
-            && o.matte.is_some()
-            && !in_mask
-            && let Some(parent) = &parent
+        // group in its space, conversion into the parent at composition, built by
+        // [`Device::matte_group`]. An image whose space has no group here (Lab, Cal*, Separation,
+        // DeviceN, Indexed; brief S1-252, D8), whose group does not build, or that lies in the
+        // content of a soft mask (S1-280 P2, D7, D8) comes de-matted and without `/Matte`
+        // (`image::dematted`).
+        let (own_space, convert) = match own
+            .as_mut()
+            .map(|o| std::mem::replace(&mut o.group, MatteGroup::Unneeded))
         {
-            let found = match self.group_space(space)? {
-                Ok(found) => Ok(self.group_within(found, Some(parent))),
-                Err(kind) => Err(kind),
-            };
-            let found = match found {
-                Ok(found) if found.same(parent) => Ok((found, None)),
-                Ok(found) => match self.buffer_convert(&found, parent, intent)? {
-                    Ok(link) => Ok((found, Some(link))),
-                    Err(kind) => Err(format!("/Matte: conversion of the image group: {kind}")),
-                },
-                Err(kind) => Err(format!("/Matte: image space: {kind}")),
-            };
-            match found {
-                Ok((found, link)) => {
-                    own_space = Some(found);
-                    convert = link;
-                }
-                Err(kind) => failed = Some(kind),
-            }
-        }
-        if let Some(kind) = failed {
-            if let Some(compose) = self.compose.as_mut() {
-                release(compose, own);
-            }
-            self.unmodeled_out(kind);
-            return Ok(false);
-        }
+            Some(MatteGroup::Built(found, link)) => (Some(found), link),
+            _ => (None, None),
+        };
         let target = self.top_target();
         let Some(compose) = self.compose.as_mut() else {
             return Ok(false);

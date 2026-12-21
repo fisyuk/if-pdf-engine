@@ -18,6 +18,9 @@ pub(crate) struct Plan {
     pub precisions: Vec<u8>,
     /// Without `pclr`, `cmap`, `cdef` (`Indexed` in the dictionary).
     pub raw_palette: bool,
+    /// `colr` 18 (sYCC): the three kept components are Y, Cb, Cr, converted into sR′G′B′ in the
+    /// decoder ([`sycc_to_srgb`]); the space is then [`JpxColor::SRgb`].
+    pub sycc: bool,
     /// Kinds found by the header: G, but the image is drawn (M4).
     pub notes: Notes,
 }
@@ -191,6 +194,7 @@ pub(crate) fn plan(header: &Header, space: Option<usize>, indexed: bool) -> Resu
     } else {
         after_cdef(comps, &header.boxes.cdef)
     };
+    let mut sycc = false;
     let (color, keep) = match space {
         // With `/ColorSpace` the file's `colr` has no effect, opacity channels are not colour (ISO
         // 32000-1 §7.4.9; for 4 components with `colr` 16 and DeviceCMYK gs gives garbage and a
@@ -220,10 +224,13 @@ pub(crate) fn plan(header: &Header, space: Option<usize>, indexed: bool) -> Resu
                 Some(Colr::Enumerated(12)) => (JpxColor::Cmyk, 4),
                 Some(Colr::Enumerated(16)) => (JpxColor::SRgb, 3),
                 Some(Colr::Enumerated(17)) => (JpxColor::SGray, 1),
-                // sYCC (IEC 61966-2-1, Annex G): YCbCr → sRGB is not done; gs converts
-                // (`method/m_std_jpx.py`: Y 128, Cb 128, Cr 255 — like DeviceRGB (255, 37, 128)).
+                // sYCC (ISO 32000-2 §7.4.9 allows it; IEC 61966-2-1/Amd 1:2003, Annex F
+                // (normative)): Y, Cb, Cr into sR′G′B′ in the decoder, then the `colr` 16 path
+                // (brief S1-280 S6; gs converts so: S1-17 `method/m_std_jpx.py`, S1-280
+                // `measurements.md`).
                 Some(Colr::Enumerated(18)) => {
-                    return Err(not_ready("JPX colr 18 (sYCC): YCbCr → sRGB conversion"));
+                    sycc = true;
+                    (JpxColor::SRgb, 3)
                 }
                 Some(Colr::Enumerated(e @ (14 | 20 | 21 | 24))) => {
                     return Err(not_ready(format!("JPX colr {e}")));
@@ -298,8 +305,45 @@ pub(crate) fn plan(header: &Header, space: Option<usize>, indexed: bool) -> Resu
         bits,
         precisions,
         raw_palette,
+        sycc,
         notes,
     })
+}
+
+/// sYCC → sR′G′B′ by IEC 61966-2-1/Amd 1:2003, Annex F: the coded values `v` of precisions `p`
+/// normalised by (F.2) and (F.2′) (Y′ = Y/(2^N − 1), Cb′ = (Cb − 2^(N−1))/(2^N − 1), Cr′ alike),
+/// the matrix (F.3) for 8 bits and less, its 6-digit form (F.3′) above 8 bits (the annex
+/// recommends it there), each result clamped to [0, 1] and coded back at the precision of its
+/// component.
+fn sycc_to_srgb(v: [u32; 3], p: [u8; 3]) -> [u32; 3] {
+    const F3: [[f64; 3]; 3] = [
+        [1.0, 0.0, 1.402],
+        [1.0, -0.3441, -0.7141],
+        [1.0, 1.772, 0.0],
+    ];
+    const F3_WIDE: [[f64; 3]; 3] = [
+        [1.0, 0.000_037, 1.401_988],
+        [1.0, -0.344_113, -0.714_104],
+        [1.0, 1.771_978, 0.000_135],
+    ];
+    let max = |p: u8| ((1u64 << p.min(38)) - 1) as f64;
+    let half = |p: u8| (1u64 << (p.clamp(1, 38) - 1)) as f64;
+    let ycc = [
+        f64::from(v[0]) / max(p[0]),
+        (f64::from(v[1]) - half(p[1])) / max(p[1]),
+        (f64::from(v[2]) - half(p[2])) / max(p[2]),
+    ];
+    let matrix = if p.iter().all(|&p| p <= 8) {
+        &F3
+    } else {
+        &F3_WIDE
+    };
+    let mut out = [0u32; 3];
+    for ((slot, row), &p) in out.iter_mut().zip(matrix).zip(&p) {
+        let value: f64 = row.iter().zip(&ycc).map(|(m, c)| m * c).sum();
+        *slot = (value.clamp(0.0, 1.0) * max(p)).round() as u32;
+    }
+    out
 }
 
 /// EnumCS 19 (CIEJab, excluded by ISO 32000-2 §7.4.9) or a vendor space (`colr` method 4): a `colr`
@@ -415,6 +459,9 @@ pub(crate) fn decode(
         return Err(not_ready("JPX: plane is not W·H"));
     }
     let n = planes.len();
+    // sYCC is converted per pixel before the samples are coded (`Plan::sycc`).
+    let sycc = plan.sycc && n == 3;
+    let mut pixel = [0u32; 3];
     let bits = usize::from(plan.bits);
     let row_bytes = (w * n * bits).div_ceil(8);
     let mut out = vec![0u8; row_bytes * h];
@@ -423,6 +470,21 @@ pub(crate) fn decode(
             .get_mut(y * row_bytes..(y + 1) * row_bytes)
             .unwrap_or_default();
         for x in 0..w {
+            // A coded value above its precision is refused in the loop below, before it is used.
+            if sycc {
+                let mut coded = [0u32; 3];
+                let mut precision = [0u8; 3];
+                for (c, ((plane, v), p)) in planes
+                    .iter()
+                    .zip(coded.iter_mut())
+                    .zip(precision.iter_mut())
+                    .enumerate()
+                {
+                    *v = plane.get(y * w + x).copied().unwrap_or(0).max(0) as u32;
+                    *p = plan.precisions.get(c).copied().unwrap_or(plan.bits);
+                }
+                pixel = sycc_to_srgb(coded, precision);
+            }
             for (c, plane) in planes.iter().enumerate() {
                 let v = plane.get(y * w + x).copied().unwrap_or(0).max(0) as u32;
                 let p = plan.precisions.get(c).copied().unwrap_or(plan.bits);
@@ -433,6 +495,10 @@ pub(crate) fn decode(
                         "JPX: value {v} is greater than the precision of {p} bits, not drawn"
                     )));
                 }
+                let v = match (sycc, pixel.get(c)) {
+                    (true, Some(&converted)) => converted,
+                    _ => v,
+                };
                 let v = sample(v, p, plan.bits, plan.raw_palette);
                 let s = x * n + c;
                 match bits {
@@ -476,6 +542,7 @@ mod tests {
             bits,
             precisions,
             raw_palette,
+            sycc: false,
             notes: Notes::default(),
         }
     }

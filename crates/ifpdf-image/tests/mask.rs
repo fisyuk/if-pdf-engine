@@ -129,7 +129,8 @@ fn decode_inverts_open_samples() {
     assert_eq!(image(b"/Decode [1 0]"), [false, true]);
 }
 
-/// A mask that is not 1 bit is R7+ (not measured); without a size it is G.
+/// A mask that is not 1 bit is the standard's forbidden shape (Table 87: an image mask; brief
+/// S1-263 P6-6), with the render's note; without a size it is G.
 #[test]
 fn mask_kinds() {
     let kind = |dict: &[u8]| {
@@ -145,7 +146,8 @@ fn mask_kinds() {
     };
     assert!(matches!(
         kind(b"/Width 4 /Height 4 /BitsPerComponent 8"),
-        Some(Error::NotReady(_))
+        Some(Error::Forbidden { text, clause })
+            if text == ifpdf_image::mask_bits_text(8.0) && text.contains(clause)
     ));
     assert!(matches!(kind(b"/Width 4"), Some(Error::Repair(_))));
 }

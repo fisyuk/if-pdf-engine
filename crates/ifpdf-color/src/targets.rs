@@ -16,8 +16,10 @@
 //!   (`crate::mask`), Separation and DeviceN — always through the alternate, by path C.
 //! - **A nested isolated group with `/CS` in a mask** ([`Target::Process`] with a service space,
 //!   [`GroupSpace::mask`]): the buffer — the service mask profile by the number of components of
-//!   `/CS`, the colour — by a link of the service profiles, on closing the buffer is converted to
-//!   the gray of the mask (`research/27` §18.3 item 5).
+//!   `/CS`, the colour — by a link of the service profiles, its 8 bits by rounding
+//!   ([`crate::quant::device_eight`]); on closing the buffer is converted into the parent (a nested
+//!   group or the gray of the mask) relative colorimetric with BPC whatever the intent at the `Do`
+//!   (`research/27` §18.3 item 5; `research/38` §2; S1-280 P2).
 //! - **A group buffer** into the parent space and the page group into plates — [`BufferConvert`]:
 //!   Relative + BPC, input ×257, output ⌊(o·65281 + 2²³) / 2²⁴⌋ (rule 10 of `measurements.md`); a
 //!   16-bit buffer (S1-30) — a link by 16-bit formats as is ([`BufferConvert::convert16`]).

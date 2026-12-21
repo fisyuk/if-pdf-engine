@@ -1,16 +1,16 @@
 //! The `/SMask` mask (brief S1-56, P1, step 4): the samples, sizes and `/Decode` numbers of a mask
 //! opened by `open_smask` are the same as for the same stream drawn as a separate DeviceGray image;
-//! a dictionary not per ISO 32000-2 Table 143 is a refusal.
+//! a dictionary not per ISO 32000-2 Table 143 reads as the render reads it (brief S1-263 P6-5).
 
 mod common;
 
 use common::{Got, images, open, pdf, rows_of, stream};
-use ifpdf_content::{Flow, Image, Src};
+use ifpdf_content::{Flow, Image};
 use ifpdf_image::encode::{self, Encode, Shape};
-use ifpdf_image::smask::{open_smask, soft_mask};
+use ifpdf_image::smask::{SMASK_NO_BPC, Soft, open_smask, read};
 use ifpdf_image::{Error, Limits};
+use ifpdf_model::Document;
 use ifpdf_model::filter::Work;
-use ifpdf_model::{Document, Object};
 
 /// The result of opening: rows, the `/Decode` numbers (as `Debug` text), `/Matte`.
 struct Opened {
@@ -21,16 +21,11 @@ struct Opened {
 
 /// The mask rows by `open_smask`.
 fn mask_rows(doc: &Document, parent: &Image) -> Result<Opened, Error> {
-    let Src::Value(value) = &parent.dict else {
-        panic!("the parent is an XObject");
+    let Soft::Image(mut mask, matte, _) = read(doc, parent)? else {
+        panic!("the mask is read as an image");
     };
-    let Some(Object::Ref(id)) = value.dict().and_then(|d| d.get(b"SMask")) else {
-        panic!("/SMask by reference");
-    };
-    let mask = doc.value(*id).unwrap().expect("mask stream");
-    let mask = soft_mask(doc, parent, &Src::Value(mask))?;
     let mut work = Work::new(usize::MAX);
-    let mut opened = open_smask(doc, &mask, &Limits::default(), &mut work)?;
+    let (mut opened, _) = open_smask(doc, &mut mask, &Limits::default(), &mut work)?;
     let layout = opened.layout();
     let decode = format!("{:?}", opened.decode());
     let mut rows = Vec::new();
@@ -45,7 +40,7 @@ fn mask_rows(doc: &Document, parent: &Image) -> Result<Opened, Error> {
             notes,
         },
         decode,
-        matte: mask.matte.clone(),
+        matte,
     })
 }
 
@@ -165,23 +160,34 @@ fn mask_is_the_same_stream_as_gray_image() {
 }
 
 /// A mask dictionary not per Table 143 (the space is not DeviceGray, `/Mask`, `/SMask`, `/ImageMask
-/// true`, no `/BitsPerComponent`) is a `NotReady` refusal.
+/// true`) leaves the image out, naming the table; one without `/BitsPerComponent` reads at 1 bit with
+/// the note, as the render reads them (brief S1-263 P6-5).
 #[test]
-fn mask_dict_outside_table_143_is_refused() {
+fn mask_dict_outside_table_143_reads_as_the_render() {
     for dict in [
         "/Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8",
         "/Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 /Mask [0 10]",
         "/Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 /SMask 11 0 R",
         "/Width 2 /Height 2 /ImageMask true /BitsPerComponent 1",
-        "/Width 2 /Height 2 /ColorSpace /DeviceGray",
     ] {
         let bytes = file(dict, &[0u8; 12]);
         let doc = open(&bytes);
         let found = images(&doc);
         let parent = found.first().expect("parent");
         assert!(
-            matches!(mask_rows(&doc, parent), Err(Error::NotReady(_))),
+            matches!(read(&doc, parent), Ok(Soft::Forbidden(text)) if text.contains("Table 143")),
             "{dict}"
         );
     }
+    let bytes = file("/Width 2 /Height 2 /ColorSpace /DeviceGray", &[0u8; 12]);
+    let doc = open(&bytes);
+    let found = images(&doc);
+    let parent = found.first().expect("parent");
+    let Ok(Soft::Image(mask, None, notes)) = read(&doc, parent) else {
+        panic!("no /BitsPerComponent: the mask image");
+    };
+    assert_eq!(
+        (mask.bits, notes),
+        (Some(1), vec![SMASK_NO_BPC.to_string()])
+    );
 }

@@ -103,10 +103,11 @@ fn long_table_is_its_first_bytes() {
 }
 
 /// `/Interpolate` of Indexed with a Lab base (and ICCBased): the entry byte is scaled to the
-/// component range of the base (ISO 32000-1 §8.6.6.3), and the filter output — in [0, 1] — R7+ (not
-/// done); with a DeviceGray base — drawn.
+/// component range of the base (ISO 32000-1 §8.6.6.3), and the filter output is in [0, 1]; the
+/// hint (ISO 32000-2 §8.9.5.3, Table 87) is not followed there (S1-280 S8): the page equals the same
+/// page without `/Interpolate`, with the `pdf.by_standard` note; with a DeviceGray base — drawn.
 #[test]
-fn interpolate_on_lab_base_left_out() {
+fn interpolate_on_lab_base_drawn_without_it() {
     let lab = |interpolate: bool| {
         let mut pdf = Pdf::new("0 0 10 10", DRAW);
         pdf.resources = "/XObject << /Im0 5 0 R >>".into();
@@ -121,16 +122,22 @@ fn interpolate_on_lab_base_left_out() {
         ));
         pdf.bytes()
     };
-    // S1-263 P5-5: an `R7+` kind of an allowed shape (the filter has no model for the area of
-    // a Lab or ICCBased base): the image left out with an `unmodelled` record naming the kind;
-    // without `/Interpolate` it is drawn.
-    let named = |rendered: &Rendered| {
-        (rendered.omitted.list.iter())
-            .any(|o| o.reason == "unmodelled" && o.text.contains("with a Lab or ICCBased base"))
+    let noted = |rendered: &Rendered| {
+        (rendered.warnings.iter()).any(|w| {
+            w.code == ifpdf_content::BY_STANDARD
+                && w.text
+                    .contains("an Indexed image over a Lab or ICCBased base")
+        })
     };
     let interpolated = go(&lab(true), false).expect("drawn");
-    assert!(named(&interpolated), "{:?}", interpolated.omitted);
     let plain = go(&lab(false), false).expect("drawn");
-    assert!(plain.omitted.is_empty(), "{:?}", plain.omitted);
+    assert!(
+        interpolated.omitted.is_empty(),
+        "{:?}",
+        interpolated.omitted
+    );
+    assert_eq!(interpolated.plates, plain.plates);
+    assert!(noted(&interpolated), "{:?}", interpolated.warnings);
+    assert!(!noted(&plain), "{:?}", plain.warnings);
     assert!(go(&page("<00ff>", true, None), false).is_ok());
 }

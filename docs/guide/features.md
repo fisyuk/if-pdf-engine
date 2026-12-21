@@ -136,8 +136,8 @@ Every raster device of the command line draws pages with this renderer
 - Colour by the standard (clauses of ISO 32000-2):
   - DeviceGray, Lab with its `/WhitePoint` (8.6.5.4), CalRGB and CalGray through a
     version 4 profile, Indexed (8.6.6.3) and overprint mode 1 (8.6.7);
-  - the rendering intent of a transparency group, also inside a soft mask (11.6.6), and
-    an unknown `/Intent` read as RelativeColorimetric (8.6.5.8);
+  - the rendering intent of a transparency group outside a soft mask (11.6.6), and an
+    unknown `/Intent` read as RelativeColorimetric (8.6.5.8);
   - ink names: `N`, `No`, `Non` and the empty name are inks with their own plate, only
     `All` and `None` are special (8.6.6.4); Cyan, Magenta, Yellow and Black of a
     Separation or DeviceN without `/Process` are the process inks (8.6.6.4), and the
@@ -211,7 +211,10 @@ Every raster device of the command line draws pages with this renderer
 - Whole-document changes of the kind Ghostscript's `pdfwrite` makes:
   - downsampling and recompressing images (`ifpdf-downsample`); on the command line the
     `pdfwrite` switches `-dDownsample*Images`, `-d*ImageResolution` and the image
-    filter switches;
+    filter switches; an image it cannot convert (for example JPEG 2000 it cannot write back, damaged
+    data, an inline image whose new data would hold `EI`) stops the run with
+    `transform.image_kept`, naming the images; with `-difPDFKeepUnconverted=true` the
+    images are left as written, with a warning of the same code;
   - transparency flattening (`ifpdf-flatten`, Rust API): finding transparency,
     neutralising leftover transparency keys, a raster of a flattened page with its spot
     inks; parts that are not available yet stop with `flatten.not_ready`. On the command
@@ -247,7 +250,14 @@ Every raster device of the command line draws pages with this renderer
     output intents and the PDF/X and PDF/A claims with a `conform.dropped` warning;
     `-dPreserveSeparation=false` and `-dPreserveDeviceN=false` convert the spot colours
     whose alternate is the target space, and `-dKPreserve` preserves black in a CMYK
-    conversion.
+    conversion. An object colour conversion cannot convert (for example an inline image
+    with a colour key mask, or a soft mask with `/Matte` of another size than its
+    image) stops the run, naming the object; with `-difPDFKeepUnconverted=true` the
+    object is left as written and named in a warning, together with what keeps its
+    meaning (a page keeps all its content, an image its masks). The switch applies to
+    `pdfwrite` only. It does not lift what names no object, nor a run that leaves an
+    object as written while spot colour conversion, black paint or flattening is in the
+    same run.
 
   Not yet: converting every spot ink to process colours for the whole document, and
   device-independent colour (`-sColorConversionStrategy=UseDeviceIndependentColor` and

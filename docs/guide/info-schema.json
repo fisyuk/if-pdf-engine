@@ -374,12 +374,44 @@
                   "format": "uint32",
                   "minimum": 0,
                   "type": "integer"
+                },
+                "parent": {
+                  "additionalProperties": false,
+                  "description": "The placement that encloses this one: the form whose content paints it and the index of\nthat form's placement. `null` at the page: a form the page's content paints, or an\nannotation's appearance stream (§12.5.5). The enclosing placement is always listed, on\nthe same page. The index is into the `placements` of the same report:\n`Request::forms_hidden` adds placements, so two requests may index differently.",
+                  "properties": {
+                    "form": {
+                      "description": "The enclosing form's object, `[number, generation]`: the `id` of an entry of `forms`.",
+                      "items": {
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "maxItems": 2,
+                      "minItems": 2,
+                      "type": "array"
+                    },
+                    "placement": {
+                      "description": "The index of its placement in that entry's `placements`, from 0.",
+                      "format": "uint",
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "form",
+                    "placement"
+                  ],
+                  "type": [
+                    "object",
+                    "null"
+                  ]
                 }
               },
               "required": [
                 "page",
                 "matrix",
-                "oc"
+                "oc",
+                "parent"
               ],
               "type": "object"
             },

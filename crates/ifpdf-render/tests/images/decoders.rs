@@ -541,8 +541,11 @@ pub fn all() -> Vec<Case> {
         );
         out.push(c);
     }
-    // `colr` 18 (sYCC) without `pclr` (diff review of part 3, item 13): R7+, left out — the YCbCr →
-    // sRGB conversion is not done (gs converts, measurement `m_std_jpx.py`).
+    // `colr` 18 (sYCC) without `pclr` (diff review of part 3, item 13): drawn since S1-280 S6, Y, Cb,
+    // Cr into sRGB by IEC 61966-2-1 Amd 1 Annex F, then the `colr` 16 path. gs converts too, up to
+    // one 8-bit level off Annex F (S1-280 `measurements.md`, `jpx_sycc_gs`): by the standard, the
+    // file holds the own hash `std:`; Annex F is checked by `image_kinds`
+    // `jpx_sycc_is_drawn_by_annex_f`.
     let rgb97 = fixture("../ifpdf-jpx/tests/fixtures", "rgb8_97_ict.jp2");
     let at = rgb97
         .windows(5)
@@ -558,7 +561,10 @@ pub fn all() -> Vec<Case> {
         &sycc,
         vec![72],
     );
-    c.expect = Expect::LeftOut;
+    c.standard = Some(
+        "gs's sYCC to sRGB lands up to one 8-bit level off IEC 61966-2-1 Amd 1 Annex F; a DeviceRGB \
+         twin needs the 9/7 ICT samples decoded outside the engine, so no equivalent input",
+    );
     out.push(c);
     // CCITT: the fixtures of §9 K12–K21 and M6 (`ifpdf-image/tests/fixtures/ccitt.tsv`).
     let tsv = String::from_utf8(fixture("../ifpdf-image/tests/fixtures", "ccitt.tsv")).unwrap();

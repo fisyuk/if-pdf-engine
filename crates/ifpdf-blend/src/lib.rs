@@ -26,6 +26,7 @@
 
 mod depth;
 mod depth16;
+mod fixed;
 mod mode;
 mod num;
 mod pixel;

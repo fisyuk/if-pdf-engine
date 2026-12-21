@@ -14,7 +14,7 @@ use ifpdf_model::{
 };
 
 use crate::error::{Error, code};
-use crate::pass::{Collected, EntryDict, PROFILE, ResDict, ShadingAt};
+use crate::pass::{Collected, EntryDict, PROFILE, ResDict, ShadingAt, Unit};
 
 /// Resource category keys whose values may be indirect dictionaries of named resources.
 const CATEGORIES: [&[u8]; 7] = [
@@ -228,23 +228,39 @@ pub(crate) fn plan(
     if start.is_empty() {
         return Ok(copies);
     }
-    // Region roots: page dictionaries and their `/Contents` parts.
-    let mut roots: BTreeSet<ObjId> = BTreeSet::new();
+    // Region roots: page dictionaries and their `/Contents` parts → the pages they keep. A kept
+    // page and its parts leave the region; under the key a page-tree node is a root too, never
+    // copied: what is shared through it keeps every page under it (P6-2).
+    let mut roots: BTreeMap<ObjId, BTreeSet<usize>> = BTreeMap::new();
     let mut pages: BTreeSet<ObjId> = BTreeSet::new();
+    let mut nodes: BTreeSet<ObjId> = BTreeSet::new();
     for number in 1..=doc.page_count() {
         let Some(Ok(page)) = doc.page(number) else {
             continue;
         };
+        let contents: Vec<ObjId> = page
+            .contents()
+            .map(|read| read.value.iter().filter_map(|part| part.id()).collect())
+            .unwrap_or_default();
+        if out.unconverted.page(number, &contents) {
+            continue;
+        }
         pages.extend(page.id());
-        if let Ok(read) = page.contents() {
-            roots.extend(read.value.iter().filter_map(|part| part.id()));
+        let mut held_by = page.id().into_iter().chain(contents).collect::<Vec<_>>();
+        if out.unconverted.on {
+            let parents = parents(doc, page.id());
+            nodes.extend(parents.iter().copied());
+            held_by.extend(parents);
+        }
+        for id in held_by {
+            roots.entry(id).or_default().insert(number);
         }
     }
-    roots.extend(pages.iter().copied());
     // Holders the region reaches, with the category sub-dictionaries of their resources.
     let mut region: BTreeSet<ObjId> = pages.clone();
     region.extend(out.region_streams.iter().copied());
     region.extend(out.region_objs.iter().copied());
+    region.extend(nodes.iter().copied());
     let mut holds: BTreeMap<ObjId, BTreeSet<ObjId>> = BTreeMap::new();
     let mut queue: Vec<ObjId> = region.into_iter().collect();
     while let Some(id) = queue.pop() {
@@ -286,24 +302,32 @@ pub(crate) fn plan(
         }
     }
     let mut set: BTreeSet<ObjId> = BTreeSet::new();
-    let mut refused: BTreeMap<ObjId, &'static str> = BTreeMap::new();
+    let mut refused: BTreeMap<ObjId, (&'static str, Vec<Unit>)> = BTreeMap::new();
     let mut work: Vec<ObjId> = start.into_iter().rev().collect();
     while let Some(id) = work.pop() {
         if !set.insert(id) {
             continue;
         }
-        if roots.contains(&id) {
-            refused.insert(id, "shared region root");
+        if let Some(kept) = roots.get(&id) {
+            // T14: a region root keeps its pages.
+            let units = kept.iter().map(|number| Unit::Page(*number)).collect();
+            refused.insert(id, ("shared region root", units));
             continue;
         }
         let holders: &[ObjId] = held.get(&id).map_or(&[], Vec::as_slice);
         spend(&mut out.work, (holders.len() as u64).saturating_add(1))?;
         if holders.is_empty() {
-            refused.insert(id, "shared object without a holder in the region");
+            refused.insert(
+                id,
+                (
+                    "shared object without a holder in the region",
+                    vec![Unit::Object(id)],
+                ),
+            );
             continue;
         }
         for &holder in holders {
-            if masked.contains(&holder) || set.contains(&holder) {
+            if masked.contains(&holder) || set.contains(&holder) || nodes.contains(&holder) {
                 work.push(holder);
             } else {
                 copies.holders.insert(holder);
@@ -311,8 +335,9 @@ pub(crate) fn plan(
         }
     }
     if !refused.is_empty() {
-        for (id, kind) in refused {
-            out.refuse(code::CONTEXT, kind, format!("obj {} {}", id.num, id.r#gen));
+        for (id, (kind, units)) in refused {
+            let place = format!("obj {} {}", id.num, id.r#gen);
+            out.refuse_all(code::CONTEXT, kind, [place], units);
         }
         return Ok(Copies {
             next,
@@ -347,6 +372,20 @@ fn holder_dict(doc: &Document, id: ObjId) -> Option<Dict> {
         Body::Stream(stream) => Some(stream.dict.clone()),
         Body::Object(_) => None,
     }
+}
+
+/// The page-tree nodes above a page, by `/Parent` (ISO 32000-2 7.7.3.3, Table 31), nearest
+/// first; a loop or a depth past 64 ends the walk.
+fn parents(doc: &Document, page: Option<ObjId>) -> Vec<ObjId> {
+    let mut found: Vec<ObjId> = Vec::new();
+    let mut at = page;
+    while let Some(id) = at {
+        at = holder_dict(doc, id)
+            .and_then(|dict| dict.get(b"Parent").and_then(Object::as_ref_id))
+            .filter(|parent| !found.contains(parent) && Some(*parent) != page && found.len() < 64);
+        found.extend(at);
+    }
+    found
 }
 
 /// Indirect category sub-dictionaries of a resource dictionary.

@@ -7,6 +7,7 @@
 //! open. Memory and work — by touched rows.
 
 use crate::depth::{D8, Depth, Sample};
+use crate::fixed::{Chan, PlaneSet};
 use crate::mode::{Layout, Mode};
 use crate::pixel::{Ctx, Set, blended};
 use crate::rules::Rules;
@@ -157,11 +158,15 @@ fn add_differs(work: &mut Work, differs: &[u64; GS_ERRORS]) {
     }
 }
 
-/// Add to [`Work`] the gs error O13 points of the fast path (SoftLight 16 bits, `span::mark`).
-fn add_differs13(work: &mut Work, n: u64) {
-    if let Some(w) = work.gs_differs.get_mut(12) {
-        *w = w.saturating_add(n);
+/// Add to [`Work`] the counts of the fast path (`span::mark`): gs errors O4 (overprint at 16
+/// bits), O13 (SoftLight 16 bits) and the Ts8 points.
+fn add_counts(work: &mut Work, counts: span::Counts) {
+    for (slot, n) in [(3, counts.o4), (12, counts.o13)] {
+        if let Some(w) = work.gs_differs.get_mut(slot) {
+            *w = w.saturating_add(n);
+        }
     }
+    add_luminosity_differs(work, counts.ts8);
 }
 
 /// Add to [`Work`] the Ts8 points (non-separable modes per ISO, [`Work::luminosity_differs`]).
@@ -295,17 +300,18 @@ impl<D: Depth> Level<D> {
     }
 
     /// Planes of row `y` for writing (the row must be created).
-    fn row_mut(&mut self, y: u32) -> Option<Vec<&mut [D::S]>> {
+    fn row_mut(&mut self, y: u32) -> Option<PlaneSet<'_, D::S>> {
         let w = self.frame.width() as usize;
         let yy = (y.checked_sub(self.frame.y0)?) as usize;
         match &mut self.store {
-            Store::Planes(planes) => planes
-                .iter_mut()
-                .map(|p| p.get_mut(yy * w..(yy + 1) * w))
-                .collect::<Option<Vec<_>>>(),
+            Store::Planes(planes) => PlaneSet::collect(
+                planes.len(),
+                planes.iter_mut().map(|p| p.get_mut(yy * w..(yy + 1) * w)),
+            ),
             Store::Rows(rows) => {
                 let row = rows.get_mut(yy)?.as_mut()?;
-                Some(row.data.chunks_exact_mut(w.max(1)).collect())
+                let planes = row.data.chunks_exact_mut(w.max(1));
+                PlaneSet::collect(planes.len(), planes.map(Some))
             }
         }
     }
@@ -345,6 +351,15 @@ pub struct Stack<D: Depth = D8> {
     rules: Rules,
     /// Scratch vectors of the marking fast path (V5).
     scratch: Scratch<D::S>,
+    /// The initial backdrop of a knockout group on a span, reused by marks and composing (D2 of
+    /// brief S1-286 P1): it grows to the longest span of the buffer and lives with the stack.
+    backdrop: Strip<D::S>,
+    /// The result alphas of the knockout Normal span, reused as [`Stack::backdrop`].
+    knockout_alpha: Vec<i32>,
+    /// The marking fast path (V5) of a non-knockout buffer, the opaque Normal span and the
+    /// overprint span included (D3 of brief S1-286 P1); `false` — the pixel path only (a test of
+    /// path equality).
+    mark_span: bool,
     /// The marking fast path into a knockout non-isolated group (A8 of step 5v); `false` — the
     /// pixel path only (a test of path equality).
     knockout_span: bool,
@@ -364,12 +379,15 @@ struct Strip<S> {
 }
 
 impl<S: Sample> Strip<S> {
-    /// OS refusal of memory — `Limit` `memory` (R12).
-    fn new(planes: usize, len: usize) -> Result<Strip<S>, Error> {
-        Ok(Strip {
-            data: zeros(planes.saturating_mul(len))?,
-            len,
-        })
+    /// Zeros for `planes` planes of `len` values in the same storage: it grows to the longest span
+    /// and is kept (D2 of brief S1-286 P1). OS refusal of memory — `Limit` `memory` (R12).
+    fn reset(&mut self, planes: usize, len: usize) -> Result<(), Error> {
+        let need = planes.saturating_mul(len);
+        self.data.clear();
+        reserve(&mut self.data, need)?;
+        self.data.resize(need, S::default());
+        self.len = len;
+        Ok(())
     }
 
     fn plane_mut(&mut self, p: usize) -> &mut [S] {
@@ -562,6 +580,12 @@ impl<D: Depth> Stack<D> {
             page_group: page_group.is_some(),
             rules,
             scratch: Scratch::default(),
+            backdrop: Strip {
+                data: Vec::new(),
+                len: 0,
+            },
+            knockout_alpha: Vec::new(),
+            mark_span: true,
             knockout_span: true,
             group_span: true,
             row_paths: true,
@@ -657,16 +681,15 @@ impl<D: Depth> Stack<D> {
         let len = hi - lo;
         // Initial backdrop of a knockout non-isolated group — from the parent.
         let bd = if top.knockout && !top.isolated {
-            let mut s = Strip::new(n + 1, len)?;
+            let s = &mut self.backdrop;
+            s.reset(n + 1, len)?;
             match top.init {
-                Init::Parent => read_effective(below, below.len().wrapping_sub(1), y, ax0, &mut s),
-                Init::ParentInitial => {
-                    read_initial(below, below.len().wrapping_sub(1), y, ax0, &mut s)
-                }
+                Init::Parent => read_effective(below, below.len().wrapping_sub(1), y, ax0, s),
+                Init::ParentInitial => read_initial(below, below.len().wrapping_sub(1), y, ax0, s),
                 Init::Zero => {}
                 Init::Gray(_) => {}
             }
-            Some(s)
+            Some(&self.backdrop)
         } else {
             None
         };
@@ -691,7 +714,7 @@ impl<D: Depth> Stack<D> {
             && src.alpha.get() != 0
             && !(D::SIXTEEN && src.mode != Mode::Normal)
             && !after_mask
-            && let Some(bd) = bd.as_ref()
+            && let Some(bd) = bd
         {
             let a_s = src.alpha;
             let ink = |p: usize, i: usize| -> D::S {
@@ -705,11 +728,15 @@ impl<D: Depth> Stack<D> {
             if src.mode == Mode::Normal && rules.knockout_normal && a_s != D::S::MAX {
                 // Own Normal formula (§6.5), like `Ctx::knockout`.
                 let as_ = a_s.get();
-                let a_r: Vec<i32> = bd
-                    .plane(n)
-                    .iter()
-                    .map(|&ab| D::knockout_alpha(ab.get(), as_, &rules))
-                    .collect();
+                let a_r = &mut self.knockout_alpha;
+                a_r.clear();
+                reserve(a_r, len)?;
+                a_r.extend(
+                    bd.plane(n)
+                        .iter()
+                        .map(|&ab| D::knockout_alpha(ab.get(), as_, &rules)),
+                );
+                let a_r = &*a_r;
                 for p in 0..n {
                     let k = span::complement::<D::S>(layout.process, p, &rules);
                     let Some(plane) = row.get_mut(p).and_then(|pl| pl.get_mut(fx..fx + len)) else {
@@ -717,7 +744,7 @@ impl<D: Depth> Stack<D> {
                     };
                     for (i, (px, (&b, &ar))) in plane
                         .iter_mut()
-                        .zip(bd.plane(p).iter().zip(&a_r))
+                        .zip(bd.plane(p).iter().zip(a_r))
                         .enumerate()
                     {
                         if ar == 0 {
@@ -729,7 +756,7 @@ impl<D: Depth> Stack<D> {
                     }
                 }
                 if let Some(plane) = row.get_mut(n).and_then(|pl| pl.get_mut(fx..fx + len)) {
-                    for (px, &ar) in plane.iter_mut().zip(&a_r) {
+                    for (px, &ar) in plane.iter_mut().zip(a_r) {
                         if ar != 0 {
                             *px = D::S::of(ar);
                         }
@@ -758,10 +785,10 @@ impl<D: Depth> Stack<D> {
                     },
                     shape_plane: None,
                     ag_plane: None,
+                    drawn: None,
+                    no_scale: false,
                 };
-                let (n13, nc8) = span::mark(&mut row, &span, &rules, &mut self.scratch);
-                add_differs13(work, n13);
-                add_luminosity_differs(work, nc8);
+                add_counts(work, span::mark(&mut row, &span, &rules, &mut self.scratch));
             }
             for (plane, v) in [(shape_p, src.shape), (ag_p, a_s)] {
                 if let Some(plane) = plane
@@ -784,7 +811,7 @@ impl<D: Depth> Stack<D> {
         // After mask (`after_mask`) otherwise only knockout and the a_g plane.
         let after_mask_px = after_mask && (knockout || ag_p.is_some());
         // Fast path (V5): byte for byte the same as the pixel one below.
-        if span::fits(knockout, src.overprint.is_some()) && !gray16 && !after_mask_px {
+        if self.mark_span && span::fits(knockout) && !gray16 && !after_mask_px {
             let span = Span {
                 n,
                 process: layout.process,
@@ -798,10 +825,10 @@ impl<D: Depth> Stack<D> {
                 set,
                 shape_plane: shape_p,
                 ag_plane: ag_p,
+                drawn: src.overprint.map(|d| (d.channels, d.opm1)),
+                no_scale: glyph,
             };
-            let (n13, nc8) = span::mark(&mut row, &span, &rules, &mut self.scratch);
-            add_differs13(work, n13);
-            add_luminosity_differs(work, nc8);
+            add_counts(work, span::mark(&mut row, &span, &rules, &mut self.scratch));
             drop(row);
             top.touch(y, ax0 - top.frame.x0, ax0 - top.frame.x0 + len as u32);
             return Ok(());
@@ -810,9 +837,9 @@ impl<D: Depth> Stack<D> {
         ctx.planes = shape_p.is_some() || ag_p.is_some();
         ctx.general_knockout = after_mask;
         ctx.no_scale = glyph;
-        let mut c = vec![D::S::default(); n];
-        let mut s = vec![D::S::default(); n];
-        let mut bdc = vec![D::S::default(); n];
+        let mut c = Chan::<D::S>::new(n);
+        let mut s = Chan::<D::S>::new(n);
+        let mut bdc = Chan::<D::S>::new(n);
         let drawn = src.overprint.map(|d| (d.channels, d.opm1, d.flat));
         for i in 0..len {
             let x = fx + i;
@@ -843,13 +870,13 @@ impl<D: Depth> Stack<D> {
             }
             let a_s = src.alpha;
             let new_a = if knockout {
-                let bd_px = bd.as_ref().map(|st| {
+                let bd_px = bd.map(|st| {
                     for (p, v) in bdc.iter_mut().enumerate() {
                         *v = st.get(p, i);
                     }
                     st.get(n, i)
                 });
-                let bdref = bd_px.map(|a| (bdc.as_slice(), a));
+                let bdref = bd_px.map(|a| (&*bdc, a));
                 ctx.knockout(&mut c, bdref, &s, a_s, src.mode, set, drawn)
             } else if let Some((ch, opm1, _)) = drawn {
                 Some(ctx.overprint(&mut c, a_b, &s, a_s, ch, opm1))
@@ -1221,9 +1248,9 @@ impl<D: Depth> Stack<D> {
         };
         let mut ctx = Ctx::<D>::new(*rules, process, spots);
         let px = usize::from(process) + spots;
-        let mut gc = vec![D::S::default(); px];
-        let mut pc = vec![D::S::default(); px];
-        let mut bdc = vec![D::S::default(); px];
+        let mut gc = Chan::<D::S>::new(px);
+        let mut pc = Chan::<D::S>::new(px);
+        let mut bdc = Chan::<D::S>::new(px);
         let mut conv_src = Vec::new();
         let mut conv_dst = Vec::new();
         for (yy, row) in rows.iter().enumerate() {
@@ -1282,9 +1309,9 @@ impl<D: Depth> Stack<D> {
                 false
             };
             let bd = if parent.knockout {
-                let mut s = Strip::new(n + 1, len)?;
-                read_initial_of(below, parent, y, ax0, &mut s);
-                Some(s)
+                self.backdrop.reset(n + 1, len)?;
+                read_initial_of(below, parent, y, ax0, &mut self.backdrop);
+                Some(&self.backdrop)
             } else {
                 None
             };
@@ -1461,7 +1488,7 @@ impl<D: Depth> Stack<D> {
                     for (p, v) in bdc.iter_mut().enumerate() {
                         *v = bd.get(p, i);
                     }
-                    let bd_px = (bdc.as_slice(), bd.get(n, i));
+                    let bd_px = (&*bdc, bd.get(n, i));
                     let out = match (glyph_co, image_co) {
                         (Some(d), _) => compose_glyph(&mut ctx, px, bd_px, pi, d, rules),
                         (None, Some((d, _))) => compose_image_knockout(&mut ctx, px, bd_px, pi, d),
@@ -2193,12 +2220,73 @@ fn compose_row_normal<D: Depth>(
     };
     for i in 0..r.len {
         let x = r.fx + i;
-        for (p, v) in gc.iter_mut().enumerate() {
-            *v = gp(p, i);
-        }
         let alpha_g = gp(r.gn, i);
         let shape_g = r.g_shape.map(|p| gp(p, i));
         let ag_g = r.g_ag.map(|p| gp(p, i));
+        let pi = match r.mask {
+            Some(m) => m.pi(
+                r.params.alpha,
+                r.ax0 + i as u32,
+                r.y,
+                rules,
+                &mut ctx.differs,
+            ),
+            None => r.params.alpha,
+        };
+        // The compose skip and copy (brief S1-286 P1, step 5): a pixel `compose_normal` leaves
+        // as it is, and an opaque Normal one it copies — without reading the pixel vectors.
+        if quick(&r, i) {
+            let max = D::S::MAX;
+            let x_g = ag_g.unwrap_or_default();
+            let nothing = if r.isolated {
+                alpha_g.get() == 0 || (pi != max && D::mul(alpha_g.get(), pi.get(), rules) == 0)
+            } else {
+                x_g.get() == 0
+            };
+            if nothing {
+                continue;
+            }
+            // `!r.fast.1` is a precaution, not a needed guard (S1-286 P1 diff review, finding 5).
+            let copy = r.params.mode == Mode::Normal
+                && pi == max
+                && (!r.isolated || (alpha_g == max && !r.fast.1));
+            if copy {
+                if alpha_g.get() != 0 {
+                    for p in 0..=r.n {
+                        let v = if p == r.n { alpha_g } else { gp(p, i) };
+                        if let Some(px) = prow.get_mut(p).and_then(|pl| pl.get_mut(x)) {
+                            *px = v;
+                        }
+                    }
+                }
+                let ag = if r.isolated { alpha_g } else { x_g };
+                if let Some(px) = r
+                    .p_ag
+                    .and_then(|p| prow.get_mut(p))
+                    .and_then(|pl| pl.get_mut(x))
+                {
+                    *px = D::S::of(D::union(px.get(), ag.get(), rules));
+                }
+                if let (Some(f), Some(px)) = (
+                    shape_g,
+                    r.p_shape
+                        .and_then(|p| prow.get_mut(p))
+                        .and_then(|pl| pl.get_mut(x)),
+                ) && let Some(v) = parent_shape::<D>(
+                    (px.get(), f.get(), pi.get()),
+                    true,
+                    r.parent_knockout,
+                    rules,
+                    &mut ctx.differs,
+                ) {
+                    *px = v;
+                }
+                continue;
+            }
+        }
+        for (p, v) in gc.iter_mut().enumerate() {
+            *v = gp(p, i);
+        }
         for (p, v) in pc.iter_mut().enumerate() {
             *v = prow
                 .get(p)
@@ -2211,16 +2299,6 @@ fn compose_row_normal<D: Depth>(
             .and_then(|pl| pl.get(x))
             .copied()
             .unwrap_or_default();
-        let pi = match r.mask {
-            Some(m) => m.pi(
-                r.params.alpha,
-                r.ax0 + i as u32,
-                r.y,
-                rules,
-                &mut ctx.differs,
-            ),
-            None => r.params.alpha,
-        };
         let px = Px {
             gc: &mut *gc,
             alpha_g,
@@ -2267,6 +2345,19 @@ fn compose_row_normal<D: Depth>(
     }
 }
 
+/// Whether pixel `i` of the row may take the compose skip or copy (brief S1-286 P1, step 5): there
+/// the general loop changes no plane and no counter beyond them. Not at 16 bits with the shape
+/// planes of the group and the parent (`parent_shape`: the gs value under `gs_parent_shape`, else
+/// O5, also on a skipped pixel) and not at 16 bits outside the mask frame (`Mask::pi`: the gs
+/// value under `gs_mask_outside`, else O2).
+fn quick<D: Depth>(r: &RowArgs<'_, D>, i: usize) -> bool {
+    let shapes = r.g_shape.is_some() && r.p_shape.is_some();
+    let outside = r
+        .mask
+        .is_some_and(|m| !m.frame().contains(r.ax0 + i as u32, r.y));
+    !(D::SIXTEEN && (shapes || outside))
+}
+
 /// Initial backdrop of the knockout parent for [`compose_row_knockout`]: span `bd`, pixel `bdc`, O7
 /// — `mask_skip`.
 struct Backdrop<'a, S> {
@@ -2292,12 +2383,26 @@ fn compose_row_knockout<D: Depth>(
     };
     for i in 0..r.len {
         let x = r.fx + i;
-        for (p, v) in gc.iter_mut().enumerate() {
-            *v = gp(p, i);
-        }
         let alpha_g = gp(r.gn, i);
         let shape_g = r.g_shape.map(|p| gp(p, i));
         let ag_g = r.g_ag.map(|p| gp(p, i));
+        // The compose skip (brief S1-286 P1, step 5): a pixel outside the group's shape, which
+        // `compose_knockout` skips, without O7's write (`mask_skip`).
+        if !mask_skip && quick(&r, i) {
+            let f = shape_g.unwrap_or(D::S::MAX);
+            let outside = if r.isolated {
+                ag_g.is_some_and(|a| a.get() == 0)
+            } else {
+                ag_g.is_none_or(|a| a.get() == 0)
+            };
+            // π is not needed: under `quick` it changes no counter.
+            if f.get() == 0 || outside {
+                continue;
+            }
+        }
+        for (p, v) in gc.iter_mut().enumerate() {
+            *v = gp(p, i);
+        }
         for (p, v) in pc.iter_mut().enumerate() {
             *v = prow
                 .get(p)
@@ -2828,9 +2933,28 @@ mod tests {
     /// functions (the general loop). The second — the count of gs error O13 (`gs_differs[12]`): the
     /// rules of normal operation ([`Rules::ENGINE`]) or gs mode without the §16.4 rule — SoftLight
     /// 16 bits per the standard with a count (diff review of landing 1 of S1-49, M4).
-    fn scene<D: Depth>(seed: u64, place: Where, fast: bool) -> (Vec<Vec<D::S>>, u64) {
+    fn scene<D: Depth>(seed: u64, place: Where, fast: bool) -> Scene<D> {
         let (planes, _, w) = scene_on::<D>(seed, place, fast, Rect::new(0, 0, 9, 5), None);
-        (planes, w.gs_differs[12])
+        (planes, w.gs_differs, w.luminosity_differs)
+    }
+
+    /// The result of [`scene`]: the planes, the whole `gs_differs` and `luminosity_differs`.
+    type Scene<D> = (Vec<Vec<<D as Depth>::S>>, [u64; GS_ERRORS], u64);
+
+    /// The drawn channels of an overprint source of `n` channels in a buffer of `process` process
+    /// channels: a random subset, non-empty after OPM 1's exclusion of spot colourants; OPM 1 only
+    /// with four process channels (brief S1-286 P1, T4).
+    fn drawn_of(rng: &mut Lcg, process: u8, n: usize) -> (Vec<bool>, bool) {
+        let opm1 = process == 4 && rng.below(2) == 0;
+        let mut drawn: Vec<bool> = (0..n).map(|_| rng.below(2) == 0).collect();
+        let reach = if opm1 { usize::from(process) } else { n };
+        if !drawn.iter().take(reach).any(|&d| d) {
+            let i = rng.below(reach.max(1) as u64) as usize;
+            if let Some(d) = drawn.get_mut(i) {
+                *d = true;
+            }
+        }
+        (drawn, opm1)
     }
 
     /// Scene [`scene`] on the page buffer `page` (the whole 9 × 5 page or a band of its rows);
@@ -2845,13 +2969,16 @@ mod tests {
     ) -> (Vec<Vec<D::S>>, Option<bool>, Work) {
         let mut rng = Lcg(seed);
         let mut rules = Rules::GS;
-        match rng.below(8) {
+        match rng.below(10) {
             0 => rules.knockout_normal = false,
             1 => rules.rounding = false,
             2 => rules.complement = false,
             3 => rules.knockout_spots = false,
             4 => rules = Rules::ENGINE,
             5 => rules.gs_softlight16 = false,
+            // `parent_shape`'s and `Mask::pi`'s 16-bit branches alone (T4 of brief S1-286 P1).
+            6 => rules.gs_parent_shape = false,
+            7 => rules.gs_mask_outside = false,
             _ => {}
         }
         let spots = rng.below(3) as usize;
@@ -2874,6 +3001,7 @@ mod tests {
         if let Some(by_mark) = base {
             st.set_base_by_mark(by_mark);
         }
+        st.mark_span = fast;
         st.knockout_span = fast;
         st.group_span = fast;
         st.row_paths = fast;
@@ -2895,36 +3023,67 @@ mod tests {
                 .collect();
             inks.push(ink);
             let ink = inks.last().map(Vec::as_slice).unwrap_or_default();
+            // Overprint sources (T4 of brief S1-286 P1): the V5 span path takes them.
+            let (drawn, opm1) = drawn_of(rng, st.top_layout().process, n);
+            let overprint = (rng.below(3) == 0).then_some(Drawn {
+                channels: &drawn,
+                opm1,
+                flat: rng.below(2) == 0,
+            });
             let src = Source {
                 ink: if row { Ink::Row(ink) } else { Ink::Const(ink) },
                 alpha: rng.sample(),
                 shape: rng.sample(),
                 mode: MODES[rng.below(17) as usize],
-                overprint: None,
+                overprint,
             };
             st.mark(y, x0, x1, &src, w).expect("mark");
         };
+        // 'After mask' on some levels (T4 of brief S1-286 P1): the 16-bit exclusions of the span
+        // paths.
+        let after_mask = |st: &mut Stack<D>, rng: &mut Lcg| {
+            if rng.below(4) == 0 {
+                st.mask_state(true);
+            }
+        };
+        after_mask(&mut st, &mut rng);
         for _ in 0..rng.below(6) {
             mark(&mut st, &mut rng, &mut inks, &mut w);
         }
-        // Outer groups (isolated, knockout, non-isolated, non-isolated in a knockout one): the
-        // group alpha and the parent's shape are visible when it is composed.
-        let outer: &[(bool, bool)] = match rng.below(5) {
+        // Outer groups (isolated, knockout, non-isolated, non-isolated in a knockout one, a Type 3
+        // glyph group — `true` in the third place — alone and in a knockout one): the group alpha
+        // and the parent's shape are visible when it is composed; overprint in a glyph group is
+        // without step 4 of §9.2 (T4 of brief S1-286 P1).
+        let outer: &[(bool, bool, bool)] = match rng.below(7) {
             0 => &[],
-            1 => &[(true, false)],
-            2 => &[(false, true)],
-            3 => &[(false, false)],
-            _ => &[(false, true), (false, false)],
+            1 => &[(true, false, false)],
+            2 => &[(false, true, false)],
+            3 => &[(false, false, false)],
+            4 => &[(false, true, false), (false, false, false)],
+            5 => &[(false, false, true)],
+            _ => &[(false, true, false), (false, false, true)],
         };
-        for &(isolated, knockout) in outer {
-            let p = Params::<D> {
-                isolated,
-                knockout,
-                alpha: rng.sample(),
-                mode: MODES[rng.below(16) as usize],
-            };
-            st.push_group(Rect::new(0, 0, 8, 5), p, None, &mut w)
-                .expect("group");
+        for &(isolated, knockout, glyph) in outer {
+            if glyph {
+                st.push_glyph_group(Rect::new(0, 0, 8, 5), rng.sample(), &mut w)
+                    .expect("glyph group");
+            } else {
+                // Opaque Normal groups at alpha 1: the compose copy (T4 of brief S1-286 P1).
+                let opaque = rng.below(3) == 0;
+                let p = Params::<D> {
+                    isolated,
+                    knockout,
+                    alpha: if opaque { D::S::MAX } else { rng.sample() },
+                    mode: if opaque {
+                        Mode::Normal
+                    } else {
+                        MODES[rng.below(16) as usize]
+                    },
+                };
+                st.push_group(Rect::new(0, 0, 8, 5), p, None, &mut w)
+                    .expect("group");
+            }
+            after_mask(&mut st, &mut rng);
             for _ in 0..rng.below(3) {
                 mark(&mut st, &mut rng, &mut inks, &mut w);
             }
@@ -2943,13 +3102,55 @@ mod tests {
         };
         let frame = Rect::new(rng.below(3) as u32, 0, 6 + rng.below(4) as u32, 5);
         st.push_group(frame, p, None, &mut w).expect("knockout");
+        after_mask(&mut st, &mut rng);
         for _ in 0..1 + rng.below(6) {
             mark(&mut st, &mut rng, &mut inks, &mut w);
         }
-        st.pop_group(None, None, &mut w).expect("close");
-        for _ in outer {
-            st.pop_group(None, None, &mut w)
-                .expect("close the outer one");
+        // Some groups close through a soft mask on a frame narrower than the group: composed
+        // pixels outside the mask frame, π rounding to 0 (T4 of brief S1-286 P1). Not in the mask
+        // content scenes.
+        let close = |st: &mut Stack<D>, rng: &mut Lcg, w: &mut Work| {
+            if matches!(place, Where::Mask) || rng.below(3) != 0 {
+                st.pop_group(None, None, w).expect("close");
+                return;
+            }
+            let backdrop = (rng.below(2) == 0).then(|| rng.below(256) as f32 / 255.0);
+            st.push_mask(Rect::new(0, 1, 8, 5), backdrop, w)
+                .expect("soft mask");
+            for _ in 0..rng.below(4) {
+                let gray = [rng.sample::<D::S>()];
+                let src = Source {
+                    ink: Ink::Const(&gray),
+                    alpha: rng.sample(),
+                    shape: rng.sample(),
+                    mode: Mode::Normal,
+                    overprint: None,
+                };
+                let (y, x0) = (rng.below(5) as u32, rng.below(9) as u32);
+                st.mark(y, x0, x0 + 1 + rng.below(9) as u32, &src, w)
+                    .expect("soft mask mark");
+            }
+            let mask = st
+                .pop_mask(rng.below(2) == 0, &D::identity(), w)
+                .expect("soft mask");
+            st.pop_group(Some(&mask), None, w)
+                .expect("close through the mask");
+            mask.release(w);
+        };
+        close(&mut st, &mut rng, &mut w);
+        for &(_, _, glyph) in outer.iter().rev() {
+            if glyph {
+                let (drawn, opm1) = drawn_of(&mut rng, st.top_layout().process, n);
+                let drawn = Drawn {
+                    channels: &drawn,
+                    opm1,
+                    flat: true,
+                };
+                st.pop_glyph_group(drawn, &mut w)
+                    .expect("close the glyph group");
+            } else {
+                close(&mut st, &mut rng, &mut w);
+            }
         }
         if let Where::Mask = place {
             let alpha = rng.below(2) == 0;
@@ -3191,7 +3392,7 @@ mod tests {
                         "{} bits, seed {seed:#x}, {place:?}",
                         D::BITS
                     );
-                    counted += usize::from(fast.1 > 0);
+                    counted += usize::from(fast.1[12] > 0);
                 }
             }
             counted
@@ -3200,6 +3401,119 @@ mod tests {
         assert!(
             check::<crate::depth::D16>() > 0,
             "16 bits: O13 count never happened"
+        );
+    }
+
+    /// The widest layout (T5 of brief S1-286 P1): CMYK and 60 spot colourants, the engine's maximum
+    /// (`ifpdf_color::MAX_SPOTS`), marked on the page and in a group with shape and group-alpha
+    /// planes (67 planes), 64 spot colourants with those planes (71: the blend sets no cap of its
+    /// own at `MAX_SPOTS`), and 9 spot colourants with those planes (16, the inline capacity of
+    /// `fixed.rs`, its boundary). Since V1 the three wide runs all take the heap branches of
+    /// `Chan::new` and `PlaneSet::collect` (above 13 channels and 16 planes). The objects: an
+    /// opaque Normal span, a Normal span with alpha, a Multiply span, an overprint span with a
+    /// drawn subset, an overprint span in a knockout non-isolated group, a Normal group with alpha
+    /// composed onto the page. The FNV-1a 64 hashes of the page planes are pinned on the code
+    /// before S1-286 (`docs/tasks/S1-286/measurements.md`): a channel capacity below the layout, or
+    /// a wrong index beyond it, changes them.
+    #[test]
+    fn widest_layout() {
+        fn run(spots: usize, planes: bool) -> u64 {
+            let mut w = Work::new(u64::MAX, u64::MAX);
+            let layout = Layout { process: 4, spots };
+            let mut st =
+                Stack::<D8>::with_depth(Rect::new(0, 0, 8, 2), layout, None, Rules::GS, &mut w)
+                    .expect("stack");
+            let n = 4 + spots;
+            let ink = |k: usize, len: usize| -> Vec<u8> {
+                (0..n * len)
+                    .map(|i| ((i * 37 + k * 59 + 11) % 256) as u8)
+                    .collect()
+            };
+            let group = |isolated, knockout, alpha| Params::<D8> {
+                isolated,
+                knockout,
+                alpha,
+                mode: Mode::Normal,
+            };
+            let whole = Rect::new(0, 0, 8, 2);
+            if planes {
+                st.push_group(whole, group(false, true, 255), None, &mut w)
+                    .expect("knockout");
+                st.push_group(whole, group(false, false, 255), None, &mut w)
+                    .expect("planes");
+            }
+            let drawn: Vec<bool> = (0..n).map(|p| p % 3 == 0).collect();
+            let overprint = Drawn {
+                channels: &drawn,
+                opm1: false,
+                flat: true,
+            };
+            let (a, b, c, d) = (ink(1, 1), ink(2, 6), ink(3, 1), ink(4, 1));
+            let marks = [
+                (0, 0, 6, Ink::Const(&a), 255, Mode::Normal, None),
+                (0, 2, 8, Ink::Row(&b), 128, Mode::Normal, None),
+                (1, 1, 7, Ink::Const(&c), 200, Mode::Multiply, None),
+                (1, 0, 8, Ink::Const(&d), 180, Mode::Normal, Some(overprint)),
+            ];
+            for (y, x0, x1, ink, alpha, mode, overprint) in marks {
+                let src = Source {
+                    ink,
+                    alpha,
+                    shape: 255,
+                    mode,
+                    overprint,
+                };
+                st.mark(y, x0, x1, &src, &mut w).expect("mark");
+            }
+            if planes {
+                st.pop_group(None, None, &mut w)
+                    .expect("close the planes group");
+            } else {
+                st.push_group(whole, group(false, true, 255), None, &mut w)
+                    .expect("knockout");
+            }
+            let e = ink(5, 1);
+            let src = Source {
+                ink: Ink::Const(&e),
+                alpha: 160,
+                shape: 255,
+                mode: Mode::Normal,
+                overprint: Some(overprint),
+            };
+            st.mark(0, 1, 8, &src, &mut w)
+                .expect("overprint in knockout");
+            st.pop_group(None, None, &mut w)
+                .expect("close the knockout group");
+            st.push_group(whole, group(false, false, 150), None, &mut w)
+                .expect("group");
+            let f = ink(6, 1);
+            let src = Source {
+                ink: Ink::Const(&f),
+                alpha: 255,
+                shape: 255,
+                mode: Mode::Normal,
+                overprint: None,
+            };
+            st.mark(1, 0, 5, &src, &mut w).expect("mark in group");
+            st.pop_group(None, None, &mut w).expect("close the group");
+            let page = st.finish(None, &mut w).expect("page");
+            assert_eq!(page.len(), n, "planes");
+            let mut h = 0xcbf2_9ce4_8422_2325u64;
+            for v in page.iter().flatten() {
+                h = (h ^ u64::from(*v)).wrapping_mul(0x0000_0100_0000_01b3);
+            }
+            h
+        }
+        let got = [run(60, false), run(60, true), run(64, true), run(9, true)];
+        assert_eq!(
+            got,
+            [
+                0x1a3e_a35d_9e82_e6c6,
+                0x7004_117a_f8f7_1501,
+                0xeb2d_02cf_47b1_f837,
+                0xb120_c4a1_a1a4_e993
+            ],
+            "FNV-1a 64 of the page planes"
         );
     }
 

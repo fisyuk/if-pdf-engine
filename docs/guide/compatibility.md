@@ -241,6 +241,23 @@ same synthetic files, recorded in the repository:
   - a `Link` with `/AP` whose `/C` is an array of 2 or of 5 and more numbers (Table 166):
     nothing of it drawn, with `pdf.gs_repair`, refusing the page under `-dPDFSTOPONERROR` as
     Ghostscript stops.
+- Colour in a transparency group inside a luminosity soft mask (ISO 32000-2, 11.6.5.1; the
+  mask is not colour-managed, see "Principles"): the engine converts what is painted in an
+  isolated group nested in the mask, and the group's buffer into its parent, through the
+  mask's own internal profiles, as Ghostscript does. An RGB or Lab colour in a nested
+  `/DeviceCMYK` group, a nested isolated group inside another nested group, and a CMYK
+  colour or shading in a nested `/DeviceRGB` group are drawn; the mask pixels equal
+  Ghostscript's in 876 of 879 measured patches and differ by one level in the other 3 (a
+  `pnggray` render). A CMYK colour in a nested `/DeviceRGB` group is converted by these
+  profiles, no longer by ISO 32000-2, 10.4.2.5, which Ghostscript does not follow there; the
+  measured CMYK shading in such a group equals Ghostscript's on `tiffsep` and `psdcmyk16`.
+  On `psdcmyk16`, a nested `/DeviceRGB` group inside a nested `/DeviceCMYK` group differs
+  from Ghostscript by 16 of 65535 in 16 samples of the Cyan and Black plates in the measured
+  case; Ghostscript's 16-bit rule there is not established. A group's buffer is converted
+  into its parent in the mask by relative colorimetric with black point compensation,
+  whatever the rendering intent at its `Do` that ISO 32000-2, 11.6.6 names (the exception
+  for luminosity masks), as Ghostscript does in 21 of 21 measured cases, with no note;
+  outside a mask the intent at `Do` applies.
 
 A case in these tests where the engine follows the standard instead is marked as such.
 
@@ -433,10 +450,6 @@ what the engine did; what Ghostscript does is listed on this page.
   Ghostscript treats every annotation but TrapNet and PrinterMark as not allowed,
   wherever it lies: with policy 0 it writes the file without boxes or claim, with policy
   1 it removes them all.
-- A transparency group drawn inside a soft mask: the engine converts the group's result
-  with the rendering intent in force at its `Do`, as everywhere (ISO 32000-2, 11.6.6).
-  Ghostscript converts it the same way under Perceptual and RelativeColorimetric: the
-  intent at `Do` has no effect there.
 - Ink names: a Separation or DeviceN colorant named `N`, `No`, `Non` or with an empty
   name is an ink with its own plate, and only `All` and `None` are special (ISO 32000-2,
   8.6.6.4). Ghostscript writes no plate for such a Separation and paints it through its
@@ -882,17 +895,27 @@ what the engine did; what Ghostscript does is listed on this page.
   `pdf.by_standard`; Ghostscript draws nothing (measure `s1172_main`, `jpx_jab*`,
   `jpx_m4*`). With another channel count the image is left out, with an omitted-object
   record of the reason `unmodelled` and a `render.unmodelled` warning.
+- A JPEG 2000 image without `/ColorSpace` whose `colr` box is of EnumCS 18 (sYCC, allowed
+  by 7.4.9) is drawn: Y, Cb and Cr are converted into sRGB by IEC 61966-2-1 Amd. 1, Annex F,
+  then the image goes the way of EnumCS 16. Ghostscript converts it too; on the measured
+  2 × 1 image its values were within 1 level of the engine's (measure `jpx_sycc_gs`). Before,
+  such an image was left out (`unmodelled`). An image with signed components is still not
+  drawn, and one with subsampled components is still left out (`unmodelled`).
 - A printed `Watermark` with a valid `/FixedPrint` (ISO 32000-2, 12.5.6.22, Tables 193
-  and 194): rendering places it relative to the target media, the output page upright as
-  printed (the page box after `/UserUnit` and `/Rotate`). Its `/Rect`, moved to the origin
+  and 194): rendering places it relative to the target media: by default the
+  output page upright as printed (the page box after `/UserUnit` and `/Rotate`), on a canvas
+  (`-g`, `-dFIXEDMEDIA`, `-dPDFFitPage`) the canvas, and where the run is given no target
+  media (page space, the text listing, the geometry walk) the page's `MediaBox`, in pt from
+  its lower-left
+  corner, its sides taken times `/UserUnit` (Table 193). Its `/Rect`, moved to the origin
   and transformed by `/Matrix`, gives the smallest upright rectangle; the appearance is
   scaled onto that rectangle, not turned, and moved by `/H` times the media width and `/V`
   times its height, with one `pdf.by_standard` note. A `/Matrix` that leaves the rectangle
   without area draws nothing, with the note. Ghostscript ignores `/FixedPrint` and draws
-  the annotation at its `/Rect` (measure `s1172_p2`). Without a target media (a canvas of
-  `-dFIXEDMEDIA` or `-dPDFFitPage`, flattening with `-dPreserveAnnots=false`, the page
-  placed as a form) rendering leaves the annotation out, with a `render.unmodelled`
-  warning; flattening and the page placed as a form still refuse it. In rendering and `info`, a fixed print
+  the annotation at its `/Rect` (measure `s1172_p2`). The text listing includes the text of
+  the appearance and the geometry walk its objects, placed the same way; flattening and the
+  page placed as a form still
+  refuse the annotation. In rendering and `info`, a fixed print
   dictionary that violates Table 194 (not a dictionary, no `/Type /FixedPrint`, a `/Matrix`
   that is not six numbers, an `/H` or `/V` that is not a number) is ignored, as Ghostscript
   ignores it, with a `pdf.content` note; flattening and the page as a form still refuse it.
@@ -951,8 +974,7 @@ what the engine did; what Ghostscript does is listed on this page.
     is a missing font, as in Ghostscript.
   - A truncated DCT image, an unfiltered inline image whose data are not W·H bytes before
     `EI`, a shading in a short Indexed space, a mesh whose first item is not a start and a
-    type 5 lattice with an incomplete last row, `/Interpolate` of an Indexed image over a Lab
-    or ICCBased base, and some JPEG 2000, CCITT and JBIG2 images: left out where Ghostscript
+    type 5 lattice with an incomplete last row, and some JPEG 2000, CCITT and JBIG2 images: left out where Ghostscript
     draws them (from 60 to 6743 pixels where measured). An inline image whose end the
     syntax finds, after a data fault, is skipped and the content after it is drawn (ISO
     32000-2, 8.9.7, with a `pdf.by_standard` note); Ghostscript paints nothing more of the
@@ -960,7 +982,12 @@ what the engine did; what Ghostscript does is listed on this page.
   - A Type0 font whose `/Encoding` name is outside the predefined CMaps (9.7.5.2, a
     `pdf.content` note) and the other fonts the engine cannot draw: the show is left out
     with a record of the reason `font`; for the CMap name Ghostscript substitutes a simple
-    font. A Widget whose appearance Ghostscript repairs with a message, and an annotation
+    font. Font input the standard forbids is left out the same way, with a `pdf.content` note
+    that names the clause and no `render.unmodelled` warning: a font program outside the
+    bounds of its format (9.9), a Type 3 font without `/FontBBox` or `/Encoding` (Table 110)
+    and a vertical CID font whose `/W2` does not parse (9.7.4.3, Table 115). A show left out
+    for another cause, such as a glyph of unknown position in a font without a failed `/W2`,
+    stays `unmodelled`. A Widget whose appearance Ghostscript repairs with a message, and an annotation
     Ghostscript draws by its own means (a `Square` without `/AP`, a print `Link`, an open
     `Popup`): left out with a record of the reason `annotation_appearance`, where
     Ghostscript draws it (the `/MK /BG` background of a Widget: two inks, 10000 pixels each
@@ -983,20 +1010,42 @@ what the engine did; what Ghostscript does is listed on this page.
   pixels in the measured cases).
 - A Separation or DeviceN space with a `/Default*` space as its alternate is drawn as written
   (8.6.5.6, 8.6.6.4), with a `pdf.by_standard` note; Ghostscript differs in the measured
-  cases (up to 2500 pixels). A `/Default*` space of a kind the engine does not draw, met in a
-  soft mask group, makes the mask zero, and the objects under it are left out (`unmodelled`,
-  one record each).
+  cases (up to 2500 pixels). A DeviceN `/DefaultRGB` space of the calling stream,
+  met in a soft mask group, is substituted as a default of the mask's own stream is (8.6.5.6,
+  11.6.5.1; `/DefaultGray` and `/DefaultCMYK` do not replace in a soft mask group):
+  the spot colour goes through its alternate into the group space (11.7.3), then
+  the luminosity (11.5.3), and the output equals the same space given in the mask group
+  explicitly, with a `pdf.by_standard` note. Ghostscript's luminosity there differs from that
+  of the same space given explicitly (measures `dr-smask-nores`, `m_g_sep_page`). Before, such
+  a mask was left out with its objects (`unmodelled`, one record each).
 - An ICCBased `/CS` of a transparency group that the engine cannot use takes its `/Alternate`,
   else the Device space by `/N` (8.6.5.5, Table 66), with one `pdf.by_standard` note. A broken
   CalGray or CalRGB `/CS` of a page group is read as no `/CS` (`pdf.gs_repair`); a form group
   with one is left out, with a record of the reason `colour`.
 - Colour spaces and image keys by ISO 32000-2 where Ghostscript differs:
   - `/Interpolate` is a hint (8.9.5.3): with a stream `/Mask` or an Indexed non-default
-    `/Decode` the image is drawn without interpolation, where Ghostscript interpolates.
+    `/Decode` the image is drawn without interpolation, where Ghostscript interpolates. So
+    is an Indexed image over a Lab or ICCBased base, and a stencil mask where transparency
+    is composited, each with a `pdf.by_standard` note; before, both were left out
+    (`unmodelled`).
   - `/Matte` over a parent space other than DeviceGray, DeviceRGB, DeviceCMYK or ICCBased (Lab,
     CalGray, CalRGB, CalCMYK, Separation, DeviceN, Indexed) is de-matted by 11.6.5.2 before
     colour conversion, for an Indexed parent on the base colours after the lookup; Ghostscript
     differs there, by up to 179 levels at 72 ppi in the measured cases.
+  - `/Matte` over an ICCBased parent space the engine builds no image group of (a profile with
+    Lab data in the measured case; likewise a profile that is not Gray, RGB or CMYK or whose
+    link does not build) is de-matted by 11.6.5.2 before colour conversion, the image taking
+    its own ICCBased colour path; Ghostscript draws the measured image unlike the image
+    before pre-blending (648 samples of the plates on `tiffsep`, largest difference 194; 144
+    pixels on `png16m`, 204). Before, such an image was left out (`unmodelled`).
+  - `/Matte` of an image painted in the content of a luminosity soft mask is de-matted by
+    11.6.5.2 and drawn (the colour as any image colour of the mask content), without a note;
+    before, the image was left out (`unmodelled`). On a 2 × 2 DeviceRGB image Ghostscript
+    follows 11.6.5.2 too, drawing it equal to the image before pre-blending; on the larger
+    measured image, for a cause not established, the engine's picture differs from
+    Ghostscript's by one level in 12 samples on `tiffsep` at 72 ppi, and, at 150, 300 and
+    600 ppi, in 57, 233 and 867 samples, 5, 25 and 17 of them beyond one level; on
+    `psdcmyk16` at 72 ppi by 4 of 65535 in 4 samples.
   - A Separation `/All` puts its tint on every colourant, process plates included, whatever its
     alternate (8.6.6.4); over a CalRGB with a two-number `/Gamma` Ghostscript paints the spot
     plates only.

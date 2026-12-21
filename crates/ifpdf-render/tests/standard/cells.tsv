@@ -389,6 +389,12 @@ col.defrgb_pagegroup.calrgb	defrgb_pagegroup	calrgb	allowed	8.6.5.6	marks
 col.defrgb_formgroup.calrgb	defrgb_formgroup	calrgb	allowed	8.6.5.6	marks
 col.defrgb_maskgroup.calrgb	defrgb_maskgroup	calrgb	allowed	8.6.5.6	marks
 col.group1172.cmyk	group1172	cmyk	silent	11.7.2	marks
+col.masknestobj.rgb_cmyk	masknestobj	rgb_cmyk	allowed	10.3	eq:col.twin.masknest_rgb_link
+col.masknestobj.rgb_lab	masknestobj	rgb_lab	allowed	10.3	eq:col.twin.masknest_lab
+col.masknestobj.cmyk_rgb	masknestobj	cmyk_rgb	allowed	10.3	eq:col.twin.masknest_cmyk_blue
+col.masknestobj.cmyk_lab	masknestobj	cmyk_lab	allowed	10.3	eq:col.twin.masknest_cmyk254
+col.masknestbuf.rgb_cmyk	masknestbuf	rgb_cmyk	allowed	11.6.6	marks
+col.masknestbuf.cmyk_gray	masknestbuf	cmyk_gray	allowed	11.6.6	marks
 col.inline.g	inline	g	allowed	8.9.7	marks
 col.inline.rgb	inline	rgb	allowed	8.9.7	marks
 col.inline.cmyk	inline	cmyk	allowed	8.9.7	marks
@@ -441,6 +447,10 @@ col.twin.spot1	twin	spot1	allowed	8.6.8	marks
 col.twin.all1	twin	all1	allowed	8.6.8	marks
 col.twin.all25	twin	all25	allowed	8.6.8	marks
 col.twin.icc_n1	twin	icc_n1	allowed	Table 65	marks
+col.twin.masknest_rgb_link	twin	masknest_rgb_link	allowed	11.6.6	marks
+col.twin.masknest_lab	twin	masknest_lab	allowed	11.6.6	marks
+col.twin.masknest_cmyk_blue	twin	masknest_cmyk_blue	allowed	11.6.6	marks
+col.twin.masknest_cmyk254	twin	masknest_cmyk254	allowed	11.6.6	marks
 col.patinit.stroke	patinit	stroke	allowed	Table 73	none
 col.patinit.text_stroke	patinit	text_stroke	allowed	Table 73	none
 col.patinit.fill_stroke	patinit	fill_stroke	allowed	Table 73	eq:col.twin.gray0

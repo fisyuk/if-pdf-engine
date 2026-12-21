@@ -622,10 +622,10 @@ fn small_pages() {
 }
 
 /// The set of `bytes` along the axes of the contract, each `==` the render's
-/// at 72 ppi: resolution, a window off the page and one of its left half,
-/// threads 1 and 4 with bands of 16 rows, two passes by the memory plan and by a served plan,
-/// a kept store put at one window and served at another (`stored`: the store keeps the page),
-/// and its whole replay.
+/// at 72 ppi: resolution, threads 1 and 4 with bands of 16 rows, two passes by the memory plan
+/// and by a served plan, a kept store put by a render and served at a second one (`stored`: the
+/// store keeps the page), and its whole replay. S1-276 D0: the window leaves the axes (a window
+/// reports only what it processes); D4: a put without a window serves renders without one.
 fn contract(bytes: Vec<u8>, stored: bool) {
     let doc = Arc::new(Document::open(Bytes::from(bytes), &Limits::default()).expect("open"));
     let page = doc.page(1).expect("page 1").expect("page");
@@ -634,25 +634,6 @@ fn contract(bytes: Vec<u8>, stored: bool) {
     let check = |axis: &str, set: Omissions| assert_eq!(set, first, "{axis}");
     for ppi in [36, 300] {
         check(&format!("{ppi} ppi"), at(&Options::new(ppi)));
-    }
-    // 72 ppi: the page raster is 200 × 200.
-    let off = Window {
-        x: -50,
-        y: -50,
-        width: 10,
-        height: 10,
-    };
-    let left = Window {
-        x: 0,
-        y: 0,
-        width: 100,
-        height: 200,
-    };
-    let right = Window { x: 100, ..left };
-    for (axis, window) in [("window off the page", off), ("left half", left)] {
-        let mut options = Options::new(72);
-        options.window = Some(window);
-        check(axis, at(&options));
     }
     let rows = |options: &Options| {
         let mut calls = 0u32;
@@ -680,17 +661,19 @@ fn contract(bytes: Vec<u8>, stored: bool) {
         assert!(calls >= 2, "{axis}: {calls} passes");
         check(axis, set);
     }
+    // Bands on the fill list, so that a render without a window puts a page record (S1-207's
+    // store cases).
     let kept = KeptDocument::new(Arc::clone(&doc), u64::MAX);
     let mut options = Options::new(72);
+    options.threads = 4;
+    options.band_rows = 16;
     options.kept = Some(kept.clone());
-    options.window = Some(left);
-    check("put at the left half", at(&options));
-    options.window = Some(right);
-    let hits = kept.stats().prepared_hits;
-    check("served at the right half", at(&options));
+    check("put", at(&options));
+    let hits = kept.stats().page_hits;
+    check("served", at(&options));
     // The store keeps no page with a tiling cell or a Type 3 glyph (its stats hold no item).
     if stored {
-        assert!(kept.stats().prepared_hits > hits, "not served");
+        assert!(kept.stats().page_hits > hits, "not served");
     }
     kept.replay_whole(true);
     check("whole replay", at(&options));
@@ -821,43 +804,28 @@ fn exceptions() {
     assert_eq!((record.kind, record.reason), (Painted::Stroke, "matrix"));
     assert_eq!(record.code, "pdf.gs_limit");
     assert!(noted(&high, record), "{record:#?}");
-    // Under the draft, an image whose own `/SMask` holds `/Matte`, drawn in a soft mask's
-    // content: a kind the engine does not draw yet (S1-263 P5-2), its `unmodelled` record, equal
-    // at 36 and 300 ppi, in user words.
-    let matte = page_pdf(
-        "q /M gs 0 g 0 0 200 200 re f Q",
-        "/ExtGState << /M << /SMask << /Type /Mask /S /Luminosity /G 5 0 R >> >> >>",
+    // A JPX image whose components are subsampled (`sub420.jp2`, 16 × 8): a kind the engine does
+    // not draw yet, its `unmodelled` record, equal at 36 and 300 ppi, in user words; its bounds
+    // are the unit square under the `cm`. Without the draft, which leaves this image out with its
+    // own `draft` record. (Till S1-280 P2 the vehicle was an image with `/Matte` in a soft mask's
+    // content, under the draft; drawn since.)
+    let jpx = page_pdf(
+        "q 100 0 0 100 50 50 cm /Im Do Q",
+        "/XObject << /Im 5 0 R >>",
         "",
-        vec![
-            stream(
-                "/Type /XObject /Subtype /Form /BBox [0 0 200 200] \
-                 /Group << /S /Transparency /CS /DeviceGray >> \
-                 /Resources << /XObject << /Im 6 0 R >> >>",
-                b"q 100 0 0 100 50 50 cm /Im Do Q",
-            ),
-            stream(
-                "/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray \
-                 /BitsPerComponent 8 /SMask 7 0 R",
-                b"\x00\x40\x80\xff",
-            ),
-            stream(
-                "/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray \
-                 /BitsPerComponent 8 /Matte [0.5]",
-                b"\xff\x80\x40\x00",
-            ),
-        ],
+        vec![stream(
+            "/Type /XObject /Subtype /Image /Width 16 /Height 8 /Filter /JPXDecode",
+            include_bytes!("../../ifpdf-jpx/tests/fixtures/sub420.jp2"),
+        )],
     );
-    let mut draft = Options::new(36);
-    draft.draft = true;
-    let low = rendered(matte.clone(), &draft);
-    draft.ppi = 300;
-    let high = rendered(matte, &draft);
+    let low = rendered(jpx.clone(), &Options::new(36));
+    let high = rendered(jpx, &Options::new(300));
     let [record] = &low.omitted.list[..] else {
         panic!("{:#?}", low.omitted);
     };
     assert_eq!(
         (record.kind, record.reason, record.object),
-        (Painted::Image, "unmodelled", Some(id(6)))
+        (Painted::Image, "unmodelled", Some(id(5)))
     );
     let bounds = record.bounds.map(|b| [b.left, b.bottom, b.right, b.top]);
     assert_eq!(bounds, Some([50.0, 50.0, 150.0, 150.0]));
@@ -867,8 +835,8 @@ fn exceptions() {
     assert_eq!(low.omitted, high.omitted);
     // A `B` under `/BM /CompatibleOverprint`, a blend mode ISO 32000-2 11.6.3 does not name: the
     // fill and then the stroke are drawn with and without the draft (S1-263 P4-5), nothing left
-    // out, no record, its `pdf.content` note naming 11.6.3; the same at 36 and 300 ppi and with a
-    // window off the page.
+    // out, no record, its `pdf.content` note naming 11.6.3; the same at 36 and 300 ppi. S1-276
+    // D0: a window off the page culls the `B`, so its note does not arise there.
     let content = "/C gs 0 g 2 w 10 10 50 50 re B";
     let compatible = page_pdf(
         content,
@@ -897,7 +865,7 @@ fn exceptions() {
                     .iter()
                     .filter(|w| w.code == "pdf.content" && w.text.contains("11.6.3"))
                     .count();
-                assert_eq!(note, 1, "{:#?}", out.warnings);
+                assert_eq!(note, usize::from(window.is_none()), "{:#?}", out.warnings);
             }
         }
     }
@@ -1015,4 +983,102 @@ fn external_image_over_the_image_work() {
         "d: {:?}",
         masked.map(|r| (r.warnings, r.omitted))
     );
+}
+
+/// S4 of S1-280 P1: font input the standard forbids leaves its show out with the record `font`,
+/// code `pdf.content`, the note naming the clause: a TrueType program outside its format's bounds
+/// (9.9; 4096 bytes `x`, `ifpdf-font` rules case 181), a Type 3 font without `/FontBBox`
+/// (Table 110), a vertical CID font whose `/W2` does not parse (9.7.4.3, Table 115). A glyph of a
+/// font without a failed `/W2` whose position is unknown (a Helvetica show after that vertical
+/// show, no `Td` between: the text position is lost) keeps `render.unmodelled`. Each case catches
+/// its arm left on the other class, the last one every no-width refusal relabelled.
+#[test]
+fn forbidden_font_input_is_pdf_content() {
+    let descriptor = "/Type /FontDescriptor /FontName /Foo /Flags 4 /FontBBox [0 0 1000 1000] \
+                      /ItalicAngle 0 /Ascent 1000 /Descent 0 /CapHeight 1000 /StemV 80";
+    type Objects = Vec<(String, Option<Vec<u8>>)>;
+    let cases: [(&str, &str, Objects, &str, &str); 4] = [
+        (
+            "broken program",
+            "BT /F 50 Tf 20 50 Td (aa) Tj ET",
+            vec![
+                dict(
+                    "<< /Type /Font /Subtype /TrueType /BaseFont /Foo /FirstChar 97 /LastChar 97 \
+                     /Widths [500] /Encoding /WinAnsiEncoding /FontDescriptor 6 0 R >>",
+                ),
+                dict(&format!("<< {descriptor} /FontFile2 7 0 R >>")),
+                stream("/Length1 4096", &[b'x'; 4096]),
+            ],
+            "pdf.content",
+            "(ISO 32000-2 9.9)",
+        ),
+        (
+            "Type 3 without /FontBBox",
+            "BT /F 50 Tf 20 50 Td (aa) Tj ET",
+            vec![
+                dict(
+                    "<< /Type /Font /Subtype /Type3 /FontMatrix [0.001 0 0 0.001 0 0] \
+                     /CharProcs << /a 6 0 R >> /Encoding << /Type /Encoding /Differences [97 /a] \
+                     >> /FirstChar 97 /LastChar 97 /Widths [1000] >>",
+                ),
+                stream("", b"1000 0 d0 0 0 1000 1000 re f"),
+            ],
+            "pdf.content",
+            "(ISO 32000-2 Table 110)",
+        ),
+        (
+            "/W2 not by the table",
+            "BT /F 50 Tf 20 150 Td <0001> Tj ET",
+            vec![
+                dict(
+                    "<< /Type /Font /Subtype /Type0 /BaseFont /Foo /Encoding /Identity-V \
+                     /DescendantFonts [6 0 R] >>",
+                ),
+                dict(&format!(
+                    "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Foo /CIDSystemInfo << \
+                     /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor << \
+                     {descriptor} >> /DW 1000 /W2 (x) >>"
+                )),
+            ],
+            "pdf.content",
+            "(ISO 32000-2 9.7.4.3, Table 115)",
+        ),
+        (
+            "no width, another cause",
+            "BT /F 50 Tf 20 150 Td <0001> Tj /H 50 Tf (aa) Tj ET",
+            vec![
+                dict(
+                    "<< /Type /Font /Subtype /Type0 /BaseFont /Foo /Encoding /Identity-V \
+                     /DescendantFonts [6 0 R] >>",
+                ),
+                dict(&format!(
+                    "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Foo /CIDSystemInfo << \
+                     /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor << \
+                     {descriptor} >> /DW 1000 /W2 (x) >>"
+                )),
+                dict("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+            ],
+            "render.unmodelled",
+            "glyph position is unknown",
+        ),
+    ];
+    for (name, content, objects, code, named) in cases {
+        let out = rendered(
+            page_pdf(content, "/Font << /F 5 0 R /H 7 0 R >>", "", objects),
+            &Options::new(72),
+        );
+        let fonts: Vec<&Omitted> = out
+            .omitted
+            .list
+            .iter()
+            .filter(|r| r.reason == "font")
+            .collect();
+        assert!(
+            fonts
+                .iter()
+                .any(|r| r.code == code && r.text.contains(named) && noted(&out, r)),
+            "{name}: {:?}",
+            out.omitted.list
+        );
+    }
 }

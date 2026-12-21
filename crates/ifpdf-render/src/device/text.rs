@@ -238,6 +238,28 @@ pub(crate) struct Text<'d> {
     cids: Option<FirstCodes>,
     /// A CID was asked for by another code than its first.
     two_codes: bool,
+    /// S1-276 D3 (row 7): the glyph loads of the show in hand the cull made
+    /// ([`Device::cull_show`]), in load order, each with whether its glyph is left out (its box
+    /// misses H): the drawing takes them in place of its first loads.
+    loads: std::collections::VecDeque<(Load, bool)>,
+}
+
+/// S1-276 D3 (row 7): a glyph load the cull made, handed to the drawing.
+enum Load {
+    /// [`Fonts::glyph`]'s answer (modes 0 and 4 by the cache's bitmap or outline).
+    Image(Result<GlyphImage, Refusal>),
+    /// [`Fonts::charpath`]'s answer (modes 0 and 4 drawn as outlines, modes 1, 2, 5, 6).
+    Path(Result<Vec<Seg>, Refusal>),
+}
+
+/// S1-276 D3 (row 7): the box of a glyph the cull loaded.
+enum GlyphBox {
+    /// No pixel: an empty glyph.
+    Empty,
+    /// The box, 2 pixels each way included.
+    At(PixelRect),
+    /// None known (a refusal, a path beyond the fixed range): the show is drawn, the glyph too.
+    Unknown,
 }
 
 impl<'d> Text<'d> {
@@ -258,7 +280,13 @@ impl<'d> Text<'d> {
             watched: 0,
             cids: None,
             two_codes: false,
+            loads: std::collections::VecDeque::new(),
         }
+    }
+
+    /// S1-276 D3 (row 7): the show in hand ended; the cull's loads it did not take go.
+    pub(super) fn loads_end(&mut self) {
+        self.loads.clear();
     }
 
     /// S1-233 P3 (T2), a put: keep the first code of each CID from here on.
@@ -416,29 +444,48 @@ impl<'d> Text<'d> {
 
     /// A font refusal (S1-263 P5-6): a limit or a model error is an error; any other leaves the
     /// show in hand out, its note on the page and kept for the show's record: `pdf.content`
-    /// naming ISO 32000-2 9.7.5.2 for a Type0 `/Encoding` name outside the predefined CMaps (the
-    /// standard forbids it), else `render.unmodelled` with the kind's text.
+    /// naming the clause for font input the standard forbids — ISO 32000-2 9.7.5.2 for a Type0
+    /// `/Encoding` name outside the predefined CMaps, 9.9 for a program outside its format's bounds
+    /// ([`Refusal::Broken`]; brief S1-280 P1, S4) — else `render.unmodelled` with the kind's text.
     fn refuse(&mut self, font: &Font, refusal: Refusal) -> Result<(), Error> {
+        let clause = match &refusal {
+            Refusal::CMap(_) => matches!(font.cmap, Some(ifpdf_content::CMapKind::Predefined(_)))
+                .then_some("9.7.5.2"),
+            Refusal::Broken(_) => Some("9.9"),
+            _ => None,
+        };
+        self.refuse_by(font, refusal, clause)
+    }
+
+    /// A glyph whose position is unknown (no width; R7) leaves its show out by [`Text::refuse`]'s
+    /// rule: `pdf.content` naming ISO 32000-2 9.7.4.3 and Table 115 for a vertical font whose `/W2`
+    /// did not parse (brief S1-280 P1, S4), `render.unmodelled` from any other cause (the file may
+    /// be valid).
+    fn no_width(&mut self, font: &Font) -> Result<(), Error> {
+        let clause = font
+            .vertical_widths_unparsed()
+            .then_some("9.7.4.3, Table 115");
+        self.refuse_by(font, Refusal::Later(NO_WIDTH.into()), clause)
+    }
+
+    /// [`Text::refuse`] with the clause that forbids the font input, if any.
+    fn refuse_by(
+        &mut self,
+        font: &Font,
+        refusal: Refusal,
+        clause: Option<&str>,
+    ) -> Result<(), Error> {
         let refusal = match refusal {
             Refusal::Limit { what, limit } => return Err(self.limit(what, limit)),
             Refusal::Pdf(e) => return Err(Error::Pdf(e)),
             other => other,
         };
-        let unknown = matches!(refusal, Refusal::CMap(_))
-            && matches!(font.cmap, Some(ifpdf_content::CMapKind::Predefined(_)));
         let Some(refused) = refused_font(refusal, font_feature(font)) else {
             return Ok(());
         };
-        let note = if unknown {
-            (
-                "pdf.content",
-                format!(
-                    "{} (ISO 32000-2 9.7.5.2): the show is not drawn",
-                    refused.kind
-                ),
-            )
-        } else {
-            (super::UNMODELLED, super::unmodelled_text(&refused.kind))
+        let note = match clause {
+            Some(clause) => ("pdf.content", forbidden_text(&refused.kind, clause)),
+            None => (super::UNMODELLED, super::unmodelled_text(&refused.kind)),
         };
         self.font_note_as(note.0, note.1.clone());
         self.left.get_or_insert((note.0, note.1, false));
@@ -732,11 +779,12 @@ impl Device<'_> {
         }
         if let Some(type3) = &font.type3 {
             if type3.substituted {
-                // S1-263 P5-6: the show left out, its record born by `Device::paint_text`'s caller.
+                // S1-263 P5-6: the show left out, its record born by `Device::paint_text`'s caller;
+                // the standard requires `/FontBBox` and `/Encoding` (Table 110; brief S1-280 P1, S4).
                 if let Some(text) = self.text.as_mut() {
-                    let kind = super::unmodelled_text(TYPE3_SUBSTITUTED);
-                    text.font_note_as(super::UNMODELLED, kind.clone());
-                    text.left.get_or_insert((super::UNMODELLED, kind, true));
+                    let kind = forbidden_text(TYPE3_SUBSTITUTED, "Table 110");
+                    text.font_note_as("pdf.content", kind.clone());
+                    text.left.get_or_insert(("pdf.content", kind, true));
                 }
                 return Ok(());
             }
@@ -826,6 +874,202 @@ impl Device<'_> {
         self.fill_glyphs(paint, font, glyphs)
     }
 
+    /// S1-276 D1, D3 (row 7): whether the window culls the show of `glyphs` in `paint` (called by
+    /// [`Device::cull`] past its guards). The glyph loads the drawing makes first are made here,
+    /// in its order and number ([`Fonts::cid_code`] of a Type 0 font's codes, then one load per
+    /// glyph with a position, the call the drawing makes: [`Fonts::glyph`] for modes 0 and 4,
+    /// [`Fonts::charpath`] where they are drawn as outlines and for modes 1, 2, 5, 6). A glyph's
+    /// box comes from its load: a bitmap's box (2 pixels each way), the outline's control points
+    /// ([`ifpdf_raster::reach_rows`]), a stroked mode's widened by its pen's reach
+    /// ([`Device::glyph_stroke_box`]); never a font's box or an em. A show whose every glyph
+    /// misses H, or whose boxes' union cut by its clip's box ([`Device::area`], the call the
+    /// drawing makes) misses it, is culled: it keeps the converter's event, the §5.4 mark, the
+    /// compositor's glyph count and [`super::ImageCut::cut`]. Otherwise the loads go to the
+    /// drawing ([`Text`]'s `loads`), a glyph whose box misses H left out (not rasterised, the cut
+    /// set).
+    ///
+    /// Not culled, no load made: a Type 3 font, modes 3 and 7, a pattern colour, the first
+    /// predicate of [`Device::whole_path_readers`] or [`Device::whole_glyph_readers`], overprint
+    /// whose `op_seen` hangs on the draw ([`Device::cull_overprint`]), a stroked mode under the
+    /// compositor (its glyph count and groups follow the drawing's branch) or past the page's
+    /// first §5.4 writer, a font program refused, a CID code refused, and a font whose loads
+    /// already left something a later load reads ([`Fonts::loads_remembered`]: a load the drawing
+    /// would not make, its colour drawing nothing, must not move it). A show with a refused load
+    /// or a glyph without a known box is drawn.
+    pub(super) fn cull_show(
+        &mut self,
+        paint: &Paint<'_>,
+        font: &Arc<Font>,
+        glyphs: &[Glyph],
+    ) -> Result<bool, Error> {
+        let state = paint.state;
+        let render = state.text.render;
+        let stroked = matches!(render, 1 | 2 | 5 | 6);
+        let filled = matches!(render, 0 | 2 | 4 | 6);
+        let pattern = |color: &ifpdf_content::Color<'_>| {
+            matches!(&*color.space, ifpdf_content::ColorSpace::Pattern { .. })
+        };
+        if font.type3.is_some()
+            || matches!(render, 3 | 7)
+            || glyphs.is_empty()
+            || (filled && pattern(&state.fill))
+            || (stroked && pattern(&state.stroke))
+            || (stroked && (self.composing() || !self.strokes.unwritten()))
+            || self.whole_path_readers(state, stroked).0
+            || self.whole_glyph_readers(state)
+            || self.cull_overprint(state, stroked, None).is_none()
+        {
+            return Ok(false);
+        }
+        let outline = self.no_glyph_cache
+            || self
+                .compose
+                .as_ref()
+                .is_some_and(|compose| compose.glyph_outline());
+        let gs_mode = self.gs_mode();
+        let Some(text) = self.text.as_mut() else {
+            return Ok(false);
+        };
+        if text.fonts.loads_remembered() || text.fonts.program(font).is_err() {
+            return Ok(false);
+        }
+        if font.kind == FontKind::Type0 {
+            for glyph in glyphs {
+                if text
+                    .fonts
+                    .cid_code(font, glyph.code, glyph.raw, glyph.len)
+                    .is_err()
+                {
+                    return Ok(false);
+                }
+            }
+        }
+        let pen = glyphs
+            .iter()
+            .find_map(|g| g.gs)
+            .map(|g| text_pen(state, g.matrix, gs_mode));
+        let mut loads = std::collections::VecDeque::new();
+        let mut boxes = Vec::new();
+        for glyph in glyphs {
+            // A glyph without a position is loaded by no drawing (R7).
+            let Some(gs) = glyph.gs else {
+                continue;
+            };
+            let [ox, oy] = integral(gs.origin);
+            let outline_box = |segments: &[Seg], shift: [i64; 2]| {
+                if segments.is_empty() {
+                    return GlyphBox::Empty;
+                }
+                let mut path = Path::new(DEVICE);
+                device_path(segments, shift, &mut path);
+                let drawn = match (stroked, pen) {
+                    (true, Some((matrix, pen))) => {
+                        Device::glyph_stroke_box(&path.with_pen(matrix), state, &pen)
+                    }
+                    (true, None) => None,
+                    (false, _) => match (
+                        ifpdf_raster::reach_rows(&path, 0.0),
+                        ifpdf_raster::reach_cols(&path, 0.0),
+                    ) {
+                        (Some((y0, y1)), Some((x0, x1))) => Some(PixelRect { x0, y0, x1, y1 }),
+                        _ => None,
+                    },
+                };
+                drawn.map_or(GlyphBox::Unknown, GlyphBox::At)
+            };
+            let (load, drawn) = if stroked || outline {
+                let origin = if stroked {
+                    gs.origin
+                } else {
+                    [i64::from(ox) * 256, i64::from(oy) * 256]
+                };
+                let answer = text
+                    .fonts
+                    .charpath(font, glyph.code, gs.matrix, text.res, origin);
+                let drawn = match &answer {
+                    Ok(segments) => outline_box(segments, [0, 0]),
+                    Err(_) => GlyphBox::Unknown,
+                };
+                (Load::Path(answer), drawn)
+            } else {
+                let answer = text.fonts.glyph(font, glyph.code, gs.matrix, text.res);
+                let drawn = match &answer {
+                    Ok(GlyphImage::Empty) => GlyphBox::Empty,
+                    Ok(GlyphImage::Bitmap(b)) => {
+                        // As the drawing places it (§7.1, the quirk of §7.3).
+                        let quirk = |n: i64| if !b.cached && n <= -1 { n + 1 } else { n };
+                        let left = quirk(i64::from(ox) + i64::from(b.x));
+                        let top = quirk(i64::from(oy) + i64::from(b.y));
+                        match (i32::try_from(left), i32::try_from(top)) {
+                            _ if b.width == 0 || b.rows == 0 => GlyphBox::Empty,
+                            (Ok(left), Ok(top)) => GlyphBox::At(PixelRect {
+                                x0: left.saturating_sub(2),
+                                y0: top.saturating_sub(2),
+                                x1: left.saturating_add_unsigned(b.width).saturating_add(2),
+                                y1: top.saturating_add_unsigned(b.rows).saturating_add(2),
+                            }),
+                            _ => GlyphBox::Empty,
+                        }
+                    }
+                    Ok(GlyphImage::Outline(segments)) => {
+                        outline_box(segments, [i64::from(ox) * 256, i64::from(oy) * 256])
+                    }
+                    Err(_) => GlyphBox::Unknown,
+                };
+                (Load::Image(answer), drawn)
+            };
+            loads.push_back(load);
+            boxes.push(drawn);
+        }
+        let mut union: Option<PixelRect> = None;
+        let mut unknown = false;
+        let mut outs = Vec::with_capacity(boxes.len());
+        for drawn in &boxes {
+            outs.push(match drawn {
+                GlyphBox::Empty => false,
+                GlyphBox::Unknown => {
+                    unknown = true;
+                    false
+                }
+                GlyphBox::At(rect) => {
+                    let out = self.image_cut.misses(rect);
+                    if !out {
+                        union = Some(union.map_or(*rect, |u| union_rect(&u, rect)));
+                    }
+                    out
+                }
+            });
+        }
+        let culled = !unknown
+            && match union {
+                None => true,
+                Some(drawn) => {
+                    let clip = self.area(&state.clip)?.outer();
+                    self.image_cut.misses(&drawn.intersect(&clip))
+                }
+            };
+        if culled {
+            if let Some(converter) = self.converter.as_mut() {
+                converter.event();
+                converter.set_kind(Some(ifpdf_color::Kind::Text));
+                converter.set_black_point(state.black_point);
+            }
+            self.strokes.mark(&paint.kind);
+            if let Some(compose) = self.compose.as_mut() {
+                compose.next_glyphs(boxes.len() as u64);
+            }
+            self.image_cut.cut = true;
+            return Ok(true);
+        }
+        if outs.iter().any(|out| *out) {
+            self.image_cut.cut = true;
+        }
+        if let Some(text) = self.text.as_mut() {
+            text.loads = loads.into_iter().zip(outs).collect();
+        }
+        Ok(false)
+    }
+
     /// The glyphs of the batch by fill (modes 0 and 4) — in the clip of the state.
     fn fill_glyphs(
         &mut self,
@@ -846,9 +1090,8 @@ impl Device<'_> {
         for glyph in glyphs {
             let Some(gs) = glyph.gs else {
                 // The position is unknown (no width): the glyph is not placed (R7).
-                let refusal = Refusal::Later("glyph position is unknown: no width".into());
                 if let Some(text) = self.text.as_mut() {
-                    text.refuse(font, refusal)?;
+                    text.no_width(font)?;
                 }
                 continue;
             };
@@ -892,6 +1135,10 @@ impl Device<'_> {
         }
         // S1-123 D2: with `Keys::no_glyph_cache` (`-dNOCACHE`) the same outline fill on every
         // buffer, with and without the compositor (gs 10.08 measured).
+        // S1-276 D3 (row 7): the cull's load in place of the first one; a glyph left out is not
+        // rasterised.
+        let handed = text.loads.pop_front();
+        let out = handed.as_ref().is_some_and(|(_, out)| *out);
         if self.no_glyph_cache
             || self
                 .compose
@@ -900,9 +1147,15 @@ impl Device<'_> {
         {
             let [ox, oy] = integral(gs.origin);
             let origin = [i64::from(ox) * 256, i64::from(oy) * 256];
-            let segments = text
-                .fonts
-                .charpath(font, code, gs.matrix, text.res, origin)?;
+            let segments = match handed {
+                Some((Load::Path(answer), _)) => answer?,
+                _ => text
+                    .fonts
+                    .charpath(font, code, gs.matrix, text.res, origin)?,
+            };
+            if out {
+                return Ok(());
+            }
             let mut path = Path::new(DEVICE);
             device_path(&segments, [0, 0], &mut path);
             let flatness = char_flatness(gs.matrix, state.flatness);
@@ -910,7 +1163,13 @@ impl Device<'_> {
                 .show_outline(&path, flatness, area, state, show)
                 .map_err(Fail::Error);
         }
-        let image = text.fonts.glyph(font, code, gs.matrix, text.res)?;
+        let image = match handed {
+            Some((Load::Image(answer), _)) => answer?,
+            _ => text.fonts.glyph(font, code, gs.matrix, text.res)?,
+        };
+        if out {
+            return Ok(());
+        }
         let [ox, oy] = integral(gs.origin);
         match image {
             GlyphImage::Empty => Ok(()),
@@ -953,17 +1212,22 @@ impl Device<'_> {
         };
         let Some(gs) = glyph.gs else {
             // The position is unknown (no width): the glyph is not placed (R7).
-            text.refuse(
-                font,
-                Refusal::Later("glyph position is unknown: no width".into()),
-            )?;
+            text.no_width(font)?;
             return Ok(None);
         };
         let gs = shifted(gs, offset);
-        match text
-            .fonts
-            .charpath(font, glyph.code, gs.matrix, text.res, gs.origin)
-        {
+        // S1-276 D3 (row 7): the cull's load in place of the first one; a glyph left out is not
+        // rasterised.
+        let (answer, out) = match text.loads.pop_front() {
+            Some((Load::Path(answer), out)) => (answer, out),
+            _ => (
+                text.fonts
+                    .charpath(font, glyph.code, gs.matrix, text.res, gs.origin),
+                false,
+            ),
+        };
+        match answer {
+            Ok(_) if out => Ok(None),
             Ok(segments) => {
                 let mut path = Path::new(DEVICE);
                 device_path(&segments, [0, 0], &mut path);
@@ -1729,10 +1993,7 @@ impl Device<'_> {
                 return Ok(None);
             };
             let Some(gs) = glyph.gs else {
-                text.refuse(
-                    font,
-                    Refusal::Later("glyph position is unknown: no width".into()),
-                )?;
+                text.no_width(font)?;
                 continue;
             };
             let gs = shifted(gs, offset);
@@ -2217,10 +2478,7 @@ impl Device<'_> {
             }
             text.codes(font, std::iter::once(glyph))?;
             let Some(gs) = glyph.gs else {
-                text.refuse(
-                    font,
-                    Refusal::Later("glyph position is unknown: no width".into()),
-                )?;
+                text.no_width(font)?;
                 refused = true;
                 continue;
             };
@@ -2768,8 +3026,18 @@ impl From<Refusal> for Fail {
     }
 }
 
-/// The kind of a Type 3 font the engine substitutes and does not draw (S1-263 P5-6).
+/// The kind of a Type 3 font without the entries Table 110 requires, substituted and not drawn
+/// (S1-263 P5-6; brief S1-280 P1, S4).
 const TYPE3_SUBSTITUTED: &str = "font outside the map: Type 3 without /Encoding or /FontBBox";
+
+/// The kind of a glyph whose position is unknown: no width (R7).
+const NO_WIDTH: &str = "glyph position is unknown: no width";
+
+/// The note of a show left out by font input the standard forbids: the kind and the clause of
+/// ISO 32000-2 (brief S1-280 P1, S4).
+fn forbidden_text(kind: &str, clause: &str) -> String {
+    format!("{kind} (ISO 32000-2 {clause}): the show is not drawn")
+}
 
 /// The list entry of a font refusal (brief S1-18, R11; S1-255, I10): a font the engine does not
 /// draw (outside the map, a broken program, one it does not draw, an unusable CMap) is under the

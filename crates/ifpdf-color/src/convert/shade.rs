@@ -9,7 +9,7 @@ use ifpdf_model::Value;
 
 use super::{
     Converter, GrayWay, Input, Leaf, Prepared, Way, device_direct, leaf_from, mask_model,
-    same_space,
+    mask_rgb_unlinked, same_space,
 };
 use crate::Error;
 use crate::Target;
@@ -292,6 +292,18 @@ impl Converter<'_> {
                 return Ok(Some([0, 0, 0, quant::gray_v(u[0], intent)]));
             }
             let from = leaf_from(leaf);
+            // S1-280 P1 S9, C1: Lab in a nested mask group of the service RGB, by the values of the
+            // colour.
+            if group.is_mask()
+                && group.model() == crate::link::Model::Rgb
+                && let Some(values) = mask_rgb_unlinked(
+                    mask_model(&from),
+                    u.get(..leaf.channels.min(4)).unwrap_or(&u[..]),
+                    intent,
+                )
+            {
+                return Ok(values.ok());
+            }
             if same_space(&from, &group) {
                 return Ok(Some(*u));
             }

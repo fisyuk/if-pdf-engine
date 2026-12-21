@@ -2,6 +2,10 @@
 //! painted object (T3). Brief S1-259 P2: the inks painted under each set of layers (T2). The files
 //! are synthetic; the private keys are invented.
 mod common;
+#[path = "../../ifpdf-cos/tests/cpu_time/mod.rs"]
+mod cpu_time;
+
+use std::time::Duration;
 
 use common::*;
 use ifpdf_info::{
@@ -15,6 +19,23 @@ fn run(bytes: &[u8], request: &Request) -> ifpdf_info::Report {
     let report = info_request(&doc, request, &ifpdf_host::Cancel::new()).expect("no refusal");
     schema::check(&report.data);
     report
+}
+
+/// `call`'s result, once `call` has spent less than `bound` of the test thread's CPU time (brief
+/// S1-273). The info calls run on the calling thread, so the work of other processes on a loaded
+/// machine does not enter this clock as it enters the wall clock. A sample at or above the bound
+/// is taken again, up to `cpu_time::TRIES` samples, and the first below passes: a stretch of load
+/// passes, work that grows fails every sample.
+fn cpu_below<T>(bound: Duration, mut call: impl FnMut() -> T) -> T {
+    let mut samples = Vec::new();
+    for _ in 0..cpu_time::TRIES {
+        let (spent, result) = cpu_time::spent(&mut call);
+        if spent < bound {
+            return result;
+        }
+        samples.push(spent);
+    }
+    panic!("thread CPU time at or above {bound:?} in every sample: {samples:?}");
 }
 
 /// The test sampler: (i/255)^N, N read from the function it gets.
@@ -876,7 +897,9 @@ fn layer_file() -> Vec<u8> {
 #[test]
 fn layer_inks() {
     let bytes = layer_file();
-    let started = std::time::Instant::now();
+    // The test thread's CPU time, not the wall clock (brief S1-273): the calls run on this
+    // thread, so the load of the machine does not enter it.
+    let started = cpu_time::now();
     let off = run(&bytes, &Request::default());
     let mut request = Request::default();
     request.layer_inks = true;
@@ -939,7 +962,8 @@ fn layer_inks() {
     // facts is kept (rows h, i, l, n and o).
     on.data.layer_inks = None;
     assert_eq!(on, off);
-    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    let spent = cpu_time::now() - started;
+    assert!(spent < Duration::from_secs(1), "{spent:?}");
 }
 
 /// Brief S1-259 P2, T4: 2000 listed OCGs, all on, nested `BDC /OC` 2000 deep with one painting at
@@ -1063,7 +1087,6 @@ fn run_two_file() -> Vec<u8> {
 #[test]
 fn layer_contexts_bounded() {
     let bytes = contexts_file();
-    let started = std::time::Instant::now();
     let mut request = Request::default();
     // `Spent::held` of `Interpreter::census_measured` on this page, set up as `info_request` sets
     // it up (scratch run of S1-259 P2, step 2): 640 832 with the layers switch off, 17 432 632
@@ -1075,8 +1098,9 @@ fn layer_contexts_bounded() {
     let on = run(&bytes, &request);
     let error = on.data.pages[0].error.as_ref().expect("the limit error");
     assert_eq!(error.code, ifpdf_cos::ErrorKind::Limit.code());
+    // The kind of the limit is the bound of the work, a counter of the engine, not the clock
+    // (brief S1-273): the sets are charged to `held` as they are built, so the run stops there.
     assert!(error.text.contains("retained-memory limit"), "{error:?}");
-    assert!(started.elapsed() < std::time::Duration::from_secs(2));
     // Diff review SR1: the union of each later context with each earlier group is a new pair
     // whose result is a set that exists, so it holds little; its copy is charged to the page's
     // elements by the length of both sets. `Spent::items` of `Interpreter::census_measured` on
@@ -1085,7 +1109,6 @@ fn layer_contexts_bounded() {
     // group + the nesting's unions (sum of j + 1, j = 1..159) + the earlier groups' (sum of
     // j * (j + 2), j = 0..159).
     let bytes = unions_file(160);
-    let started = std::time::Instant::now();
     let mut request = Request::default();
     request.limits.content.items = 1_000_000;
     let off = run(&bytes, &request);
@@ -1094,19 +1117,20 @@ fn layer_contexts_bounded() {
     let on = run(&bytes, &request);
     let error = on.data.pages[0].error.as_ref().expect("the limit error");
     assert_eq!(error.code, ifpdf_cos::ErrorKind::Limit.code());
+    // As above, the kind of the limit bounds the work (brief S1-273): the unions stop at `items`.
     assert!(error.text.contains("limit on the elements"), "{error:?}");
-    assert!(started.elapsed() < std::time::Duration::from_secs(1));
     // Diff review SR2: the sets of 1500 nested contexts pass the call's cap (the sum of j + 3,
-    // j = 1..1500, is above 2^20), so the 40 000 `re f` and 40 000 `sh` under the deepest context,
-    // of 1500 groups, are not recorded. Each (context, space) is tried once on the page, a
-    // shading's space by its ink, not at every painting operator. In debug (scratch runs of the
-    // SR2 fix): about 1.1 s with it, 1.0 s of it the nesting; at 20 000 of each, 1.1 s with it and
-    // 5.5 s without it.
-    let bytes = capped_file(1500, 40_000);
-    let started = std::time::Instant::now();
+    // j = 1..1500, is above 2^20), so the 200 000 `re f` and 200 000 `sh` under the deepest
+    // context, of 1500 groups, are not recorded. Each (context, space) is tried once on the page,
+    // a shading's space by its ink, not at every painting operator. No counter of the engine sees
+    // the sink's copies and lookups, so the bound is on the test thread's CPU time (brief S1-273).
+    // In debug on the Mac: 2.1 s with the fix, 0.9 s of it the nesting. The count of paintings
+    // sets the gap between the defect and the slowest CI host, about 2.3 times slower than the Mac
+    // (`docs/tasks/S1-273/measurements.md`).
+    let bytes = capped_file(1500, 200_000);
     let mut request = Request::default();
     request.layer_inks = true;
-    let on = run(&bytes, &request);
+    let on = cpu_below(Duration::from_secs(9), || run(&bytes, &request));
     assert!(on.data.pages[0].error.is_none());
     let capped = on
         .notes
@@ -1114,7 +1138,6 @@ fn layer_contexts_bounded() {
         .filter(|note| note.text.starts_with("layer inks: more than 1048576 items"))
         .count();
     assert_eq!(capped, 1, "{:?}", on.notes);
-    assert!(started.elapsed() < std::time::Duration::from_secs(3));
 }
 
 /// Brief S1-259 P2, T5: the run with every optional content shown has the page limits of a run;
@@ -1122,7 +1145,6 @@ fn layer_contexts_bounded() {
 #[test]
 fn layer_run_two_bounded() {
     let bytes = run_two_file();
-    let started = std::time::Instant::now();
     let mut request = Request::default();
     // `Spent::operators` of `Interpreter::census_measured` on this page (scratch run of S1-259 P2,
     // step 2): 1 in the first run, where the form is hidden; 8003 in the run with every optional
@@ -1142,10 +1164,16 @@ fn layer_run_two_bounded() {
     let found: Vec<&ifpdf_info::Note> = on.notes.iter().filter(|note| ours(note)).collect();
     assert_eq!(found.len(), 1, "{:?}", on.notes);
     assert_eq!(found[0].code, ifpdf_cos::ErrorKind::Limit.code());
+    // Run 2 stops at the page's operator limit, 4000 of its 8003: the kind of the limit bounds its
+    // work, a counter of the engine, not the clock (brief S1-273).
+    assert!(
+        found[0].text.contains("page operator limit exceeded"),
+        "{:?}",
+        found[0]
+    );
     on.notes.retain(|note| !ours(note));
     on.data.layer_inks = None;
     assert_eq!(on, off);
-    assert!(started.elapsed() < std::time::Duration::from_secs(1));
 }
 
 /// A form stream with the dictionary entries `dict` (`/Type /XObject /Subtype /Form` added).
@@ -1155,6 +1183,30 @@ fn form_with(dict: &str, body: &[u8]) -> Vec<u8> {
 
 /// Each listed form's id and placements: (page, matrix, oc).
 type Listed = Vec<([u32; 2], Vec<(u32, [f64; 6], Vec<ifpdf_info::FormOc>)>)>;
+
+/// Each form's placements by their enclosing placement (brief S1-274, D1): its form and index.
+type Parents = Vec<([u32; 2], Vec<Option<([u32; 2], usize)>>)>;
+
+fn parents(data: &Data) -> Parents {
+    data.forms
+        .as_ref()
+        .expect("forms asked")
+        .iter()
+        .map(|form| {
+            let up = form
+                .placements
+                .iter()
+                .map(|placed| {
+                    placed
+                        .parent
+                        .as_ref()
+                        .map(|parent| (parent.form, parent.placement))
+                })
+                .collect();
+            (form.id, up)
+        })
+        .collect()
+}
 
 fn listed(data: &Data) -> Listed {
     data.forms
@@ -1274,7 +1326,9 @@ impl ifpdf_content::Sink for Skips {
 
 #[test]
 fn forms_placements() {
-    let started = std::time::Instant::now();
+    // The test thread's CPU time, not the wall clock (brief S1-273): the calls run on this
+    // thread, so the load of the machine does not enter it.
+    let started = cpu_time::now();
     let bytes = forms_file();
     let at = |page: u32, matrix: [f64; 6]| (page, matrix, Vec::new());
     let mut request = Request::default();
@@ -1359,6 +1413,36 @@ fn forms_placements() {
         ),
     ];
     assert_eq!(found, expected);
+    // The enclosing placements (brief S1-274): the nested forms of a repeat link to the repeat's
+    // own placement (B under A's second, R1 under N's second), the index counts over the pages (B
+    // on page 2 under A's third), no link passes through the pattern cell (R under the page-level
+    // W), and the appearance's nested form links to the appearance (K).
+    let up = |form: u32, placement: usize| Some(([form, 0], placement));
+    let expected_parents: Parents = vec![
+        ([100, 0], vec![None, None, None]),
+        (
+            [101, 0],
+            vec![
+                up(100, 0),
+                up(100, 0),
+                up(100, 1),
+                up(100, 1),
+                up(100, 2),
+                up(100, 2),
+            ],
+        ),
+        ([102, 0], (0..6).map(|at| up(101, at)).collect()),
+        ([110, 0], vec![up(111, 0), up(111, 1)]),
+        ([111, 0], vec![None, None]),
+        ([113, 0], vec![up(110, 0), up(110, 1)]),
+        ([120, 0], vec![None]),
+        ([121, 0], vec![up(120, 0)]),
+        ([161, 0], vec![None]),
+        ([162, 0], vec![up(161, 0)]),
+        ([170, 0], vec![None, None]),
+    ];
+    let found_parents = parents(&on.data);
+    assert_eq!(found_parents, expected_parents);
     let forms = on.data.forms.as_ref().expect("forms");
     for form in forms {
         assert_eq!(form.piece_info, form.id == [100, 0], "{:?}", form.id);
@@ -1368,9 +1452,12 @@ fn forms_placements() {
             _ => {}
         }
     }
-    // (b) A run that skips nothing lists the same placements, up to f64 rounding.
+    // (b) A run that skips nothing lists the same placements, up to f64 rounding, and the same
+    // links: there they come from the recorded nesting alone.
     request.screening = Screening::Boxes;
-    let boxes = listed(&run(&bytes, &request).data);
+    let boxes_data = run(&bytes, &request).data;
+    assert_eq!(parents(&boxes_data), found_parents);
+    let boxes = listed(&boxes_data);
     assert_eq!(boxes.len(), found.len());
     for ((id, placements), (id_b, placements_b)) in found.iter().zip(&boxes) {
         assert_eq!(id, id_b);
@@ -1414,7 +1501,8 @@ fn forms_placements() {
     let mut alone = Request::default();
     alone.forms_hidden = true;
     assert_eq!(run(&bytes, &alone), off);
-    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    let spent = cpu_time::now() - started;
+    assert!(spent < Duration::from_secs(1), "{spent:?}");
 }
 
 /// T2 of brief S1-261: forms `F0`…`F19` (objects 200…219), `Fj` painting `F(j−1)` twice; page 1
@@ -1446,11 +1534,20 @@ fn bounded_file() -> Vec<u8> {
 fn forms_bounded() {
     let mut request = Request::default();
     request.forms = true;
+    // The census runs each form once per key, the second `/P Do` of each a repeat, so the page
+    // runs of pages 1, 2 and 3 have 1 + 5k + 2 operators, k the forms above `F0` (98, 8, 33;
+    // `Spent::operators` of `census_measured` in a scratch run of S1-273 agrees). A census that
+    // runs every repeat runs `F(j)` 2^(19 − j) times on page 1: 1 + 5 (2^19 − 1) + 2 · 2^19 =
+    // 3 670 012 operators. The operator limit of a page is the bound of that work, a counter of
+    // the engine, not the clock (brief S1-273).
+    request.limits.content.operators = 1000;
     let doc = open(&bounded_file());
-    // The call alone is timed: the schema check of 2^20 placements is not part of it.
-    let started = std::time::Instant::now();
     let report = info_request(&doc, &request, &ifpdf_host::Cancel::new()).expect("no refusal");
-    let elapsed = started.elapsed();
+    assert!(
+        report.data.pages.iter().all(|page| page.error.is_none()),
+        "{:?}",
+        report.data.pages
+    );
     let forms = report.data.forms.as_ref().expect("forms");
     let on_page = |page: u32| {
         forms
@@ -1486,7 +1583,6 @@ fn forms_bounded() {
         report.notes
     );
     assert_eq!(limit(None, &call_note), 1, "{:?}", report.notes);
-    assert!(elapsed < std::time::Duration::from_secs(5), "{elapsed:?}");
 }
 
 /// T6 of brief S1-261: `L1` (300) off, `L2` (301) on, `LX` (302) outside `/OCGs`, `M` (303) an
@@ -1535,7 +1631,9 @@ q /H2 Do Q";
 
 #[test]
 fn forms_hidden_layers() {
-    let started = std::time::Instant::now();
+    // The test thread's CPU time, not the wall clock (brief S1-273): the calls run on this
+    // thread, so the load of the machine does not enter it.
+    let started = cpu_time::now();
     let bytes = hidden_file();
     let entry = |object: u32, membership: bool, layers: &[usize]| ifpdf_info::FormOc {
         object: Some([object, 0]),
@@ -1591,7 +1689,8 @@ fn forms_hidden_layers() {
     request.forms_hidden = false;
     let shown_alone = run(&bytes, &request);
     assert_eq!(shown_alone.data.forms, alone.data.forms);
-    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    let spent = cpu_time::now() - started;
+    assert!(spent < Duration::from_secs(1), "{spent:?}");
 }
 
 /// T7 of brief S1-261: page 1 paints `F1` and the hidden `H2` of 200 operators, page 2 the hidden
@@ -1615,7 +1714,9 @@ fn hidden_bounded_file() -> Vec<u8> {
 
 #[test]
 fn forms_hidden_bounded() {
-    let started = std::time::Instant::now();
+    // The test thread's CPU time, not the wall clock (brief S1-273): the calls run on this
+    // thread, so the load of the machine does not enter it.
+    let started = cpu_time::now();
     let bytes = hidden_bounded_file();
     let mut request = Request::default();
     request.limits.content.operators = 100;
@@ -1660,5 +1761,6 @@ fn forms_hidden_bounded() {
     request.limits.ceiling = ifpdf_info::Limits::default().ceiling;
     let free = run(&bytes, &request);
     assert_eq!(ids(&free.data), vec![(1, [400, 0]), (2, [402, 0])]);
-    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    let spent = cpu_time::now() - started;
+    assert!(spent < Duration::from_secs(1), "{spent:?}");
 }

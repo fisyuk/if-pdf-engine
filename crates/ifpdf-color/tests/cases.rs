@@ -1005,3 +1005,49 @@ fn equivalents_follow_gs() {
         cell.notes.repairs
     );
 }
+
+/// A Pattern space reaching the converter is broken input (brief S1-280 S5; ISO 32000-2 §8.6.6.3,
+/// §8.6.6.4, §8.6.6.5, §8.7.4.3, Table 87, §8.6.5.6 exclude it where it can be held): the object is
+/// not drawn (`Painted::Nothing`) with the `pdf.content` note, no `render.unmodelled`. No content
+/// shape reaches it past the content's own checks (`docs/tasks/S1-280/measurements.md`, S5): this
+/// harness paints a `/Pattern` fill straight through `Converter::paint`, which the render branches
+/// off before the converter; every site of the space goes through that one handler.
+#[test]
+fn pattern_space_in_the_converter_is_broken_input() {
+    let options = options(Profiles::builtin(), false, Reading::Gs);
+    let mut objects = std::collections::BTreeMap::new();
+    objects.insert(
+        5,
+        common::stream(
+            "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 1 1] /XStep 1 /YStep 1 /Resources <<>>",
+            b"",
+        ),
+    );
+    let bytes = common::file(
+        b"q /Pattern cs /P0 scn 0 0 1 1 re f Q",
+        "<</Pattern <</P0 5 0 R>>>>",
+        &objects,
+    );
+    let cell = cell_of(bytes, &options).expect("cell");
+    assert_eq!(cell.painted, [Painted::Nothing]);
+    let excluded = |w: &&ifpdf_model::Warning| {
+        w.code == "pdf.content"
+            && w.text
+                .contains("Pattern colour space where the standard excludes it")
+    };
+    assert_eq!(
+        cell.notes.warnings.iter().filter(excluded).count(),
+        1,
+        "{:?}",
+        cell.notes.warnings
+    );
+    assert!(
+        !cell
+            .notes
+            .warnings
+            .iter()
+            .any(|w| w.code == "render.unmodelled"),
+        "{:?}",
+        cell.notes.warnings
+    );
+}

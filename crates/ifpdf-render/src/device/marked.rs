@@ -196,7 +196,7 @@ impl GaugeFonts {
 /// [`ifpdf_content::Sink`] that answers [`ifpdf_content::Sink::marked`] and the program widths
 /// ([`ifpdf_content::Sink::width`]) as the render device does, with the device's raster limits;
 /// the work of its fills is counted over its life against [`crate::Limits::work`]. After a limit or
-/// a font error every box it answers is [`REFUSED`], so the text is *not drawn here*. Every other
+/// a font error every box it answers is unbounded (a refused gauge), so the text is *not drawn here*. Every other
 /// event has the default answer.
 pub struct Gauge<'d> {
     marks: Marks<'d>,

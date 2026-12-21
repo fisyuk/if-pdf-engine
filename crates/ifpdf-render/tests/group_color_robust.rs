@@ -425,14 +425,10 @@ fn random_page(rng: &mut Lcg) -> Vec<u8> {
 
 /// Kinds after the pass (brief R5): the census does not predict them, the render refuses `NotReady`
 /// only after the pass — an allowed discrepancy 'the census is ready, the render is not ready'. The
-/// rows are parts of the refusal text, both — the service profiles of the S1-20 soft mask
-/// (`research/27` §8.3; queue line): a CMYK, RGB or Lab colour in a nested mask group with a
-/// service RGB or CMYK (`mask_prepared_described`) and the buffer conversion between the service
-/// profiles of the mask (`mask_described`).
-const AFTER_PASS: [&str; 2] = [
-    "an internal RGB or CMYK",
-    "between the internal mask profiles",
-];
+/// rows are parts of the refusal text. None since S1-280 P2: the two refusals of the internal mask
+/// profiles (an RGB or Lab colour in a nested mask group with an internal CMYK, a buffer conversion
+/// between the internal mask profiles) are drawn by research 38.
+const AFTER_PASS: [&str; 0] = [];
 
 /// The text of the `NotReady` refusal of the render (kinds by tasks).
 fn not_ready_kind(bytes: &[u8], options: &Options) -> String {

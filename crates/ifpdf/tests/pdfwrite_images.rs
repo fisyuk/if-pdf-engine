@@ -429,3 +429,94 @@ fn explicit_autofilter_recompresses_photo() {
         image(&input)
     );
 }
+
+/// Brief S1-263 P6-4, P6-7 (C2): a cut Flate image above the threshold fails the run without
+/// `-difPDFKeepUnconverted`, the error naming the image, and is left as written with a warning
+/// naming it with the switch. An RGB image whose `/SMask` has `/Matte [/a 0 0]` (Table 144), under
+/// colour conversion and downsampling both: the note is printed once.
+#[test]
+fn unconverted_images_and_notes() {
+    let d = dir("s263_c2");
+    // A zlib stream whose stored block promises 65 535 bytes and holds 1 000 (RFC 1950, 1951
+    // 3.2.4): cut.
+    let mut cut = vec![0x78, 0x01, 0x00, 0xFF, 0xFF, 0x00, 0x00];
+    cut.extend(noise(1000));
+    let hex: String = cut.iter().map(|b| format!("{b:02X}")).collect();
+    let pdf = page_pdf(
+        "q 100 0 0 100 0 0 cm /Im0 Do Q",
+        "/XObject << /Im0 5 0 R >>",
+        "",
+        "",
+        &[stream(
+            "/Type /XObject /Subtype /Image /Width 300 /Height 300 /ColorSpace /DeviceGray \
+             /BitsPerComponent 8 /Filter [/ASCIIHexDecode /FlateDecode]",
+            &format!("{hex}>"),
+        )],
+    );
+    std::fs::write(d.join("in.pdf"), pdf).unwrap();
+    let keys = ["-dDownsampleGrayImages=true", "-dGrayImageResolution=72"];
+    let refused = pdfwrite(&d, &keys);
+    assert_eq!(refused.code, 1, "{}", refused.err);
+    assert!(
+        refused
+            .err
+            .lines()
+            .any(|l| l.starts_with("Error: transform.image_kept") && l.contains("object 5 0")),
+        "{}",
+        refused.err
+    );
+    let kept = pdfwrite(&d, &[keys[0], keys[1], "-difPDFKeepUnconverted=true"]);
+    assert_eq!(kept.code, 0, "{}", kept.err);
+    assert!(
+        kept.err
+            .lines()
+            .any(|l| l.starts_with("Warning: transform.image_kept:") && l.contains("object 5 0")),
+        "{}",
+        kept.err
+    );
+    // 60 × 60 at 10 pt: 432 ppi, above 1.5 × 72.
+    let rgb: String = noise(60 * 60 * 3)
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect();
+    let alpha: String = noise(60 * 60).iter().map(|b| format!("{b:02X}")).collect();
+    let pdf = page_pdf(
+        "q 10 0 0 10 0 0 cm /Im0 Do Q",
+        "/XObject << /Im0 5 0 R >>",
+        "",
+        "",
+        &[
+            stream(
+                "/Type /XObject /Subtype /Image /Width 60 /Height 60 /ColorSpace /DeviceRGB \
+                 /BitsPerComponent 8 /SMask 6 0 R /Filter /ASCIIHexDecode",
+                &format!("{rgb}>"),
+            ),
+            stream(
+                "/Type /XObject /Subtype /Image /Width 60 /Height 60 /ColorSpace /DeviceGray \
+                 /BitsPerComponent 8 /Matte [/a 0 0] /Filter /ASCIIHexDecode",
+                &format!("{alpha}>"),
+            ),
+        ],
+    );
+    std::fs::write(d.join("in.pdf"), pdf).unwrap();
+    let both = pdfwrite(
+        &d,
+        &[
+            "-sColorConversionStrategy=CMYK",
+            "-dDownsampleColorImages=true",
+            "-dColorImageResolution=72",
+        ],
+    );
+    assert_eq!(both.code, 0, "{}", both.err);
+    let notes: Vec<&str> = both
+        .err
+        .lines()
+        .filter(|l| l.contains("Table 144"))
+        .collect();
+    assert_eq!(notes.len(), 1, "{}", both.err);
+    assert!(
+        notes[0].starts_with("Warning: pdf.content: "),
+        "{}",
+        both.err
+    );
+}

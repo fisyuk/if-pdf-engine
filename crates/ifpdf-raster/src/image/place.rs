@@ -840,27 +840,6 @@ impl Placement {
         Some(samples)
     }
 
-    /// The first sample of [`Self::row_samples`], found without the list (brief S1-238 P2, (F)).
-    pub fn first_sample(&self, visible: &PixelRect) -> Option<u32> {
-        if self.empty() || visible.is_empty() {
-            return None;
-        }
-        let (along, _) = self.axes();
-        match self.orientation {
-            // The sample of the first span of `portrait_spans`.
-            Orientation::Portrait => {
-                let (xa, xb) = clip_range(along.all(self.along), visible.x0, visible.x1);
-                let first = (xa < xb).then(|| along.step_at(xa, self.along)).flatten();
-                first.map(|i| i as u32)
-            }
-            Orientation::Landscape => {
-                let (ya, yb) = self.landscape_rows(&along, visible);
-                (ya..yb).find_map(|y| along.step_at(y, self.along).map(|i| i as u32))
-            }
-            Orientation::Skew => None,
-        }
-    }
-
     /// Whether [`Self::row_spans`] of image row `j` in `visible` calls its `paint` at least once
     /// (brief S1-215 P1, the values pass), without walking device pixels for a `Portrait` or
     /// `Landscape` placement.
@@ -901,14 +880,14 @@ impl Placement {
     /// The image rows `[j0, j1)` outside which [`Self::row_spans`] paints nothing in `visible`
     /// (brief S1-238 P2, (W)): for a `Portrait` or `Landscape` placement from the first to the last
     /// row whose device cells meet those of `visible`, found by halving, since the rows' cells abut
-    /// in one direction; for a `Skew` one every row, whatever `visible` is: a draw whose window misses
-    /// it still samples its first painting row over the uncut area.
+    /// in one direction; for a `Skew` one the rows whose band box meets `visible` (S1-276 D6 (a),
+    /// `skew_rows_meeting`). Empty for an empty `visible`.
     pub fn rows_meeting(&self, visible: &PixelRect) -> (u32, u32) {
         if self.empty() {
             return (0, 0);
         }
         let (lo, hi) = match self.orientation {
-            Orientation::Skew => return (0, self.height),
+            Orientation::Skew => return self.skew_rows_meeting(visible),
             Orientation::Portrait => (visible.y0, visible.y1),
             Orientation::Landscape => (visible.x0, visible.x1),
         };
@@ -936,6 +915,65 @@ impl Placement {
             (leading(&|(_, b)| b <= lo), leading(&|(a, _)| a < hi))
         };
         (j0, j1.max(j0))
+    }
+
+    /// The rows of a `Skew` placement whose band box (S1-266 A1: the cells of the box of the row's
+    /// four end corners) meets `visible` (S1-276 D6 (a)), by halving. Each end corner coordinate
+    /// is a floor of a linear function of j, so each end of the box moves one way in j, with the
+    /// sign of the column vector's coordinate: "the box lies before `visible`" in a coordinate
+    /// holds on a prefix of the rows and "after it" on a suffix, the other way round for a
+    /// negative coordinate. A row outside paints nothing (S1-266 A3: every quad lies in the band
+    /// box). `(0, height)` where a band is `None` (a corner at the `i64` clamp, a line past
+    /// `i128`).
+    fn skew_rows_meeting(&self, visible: &PixelRect) -> (u32, u32) {
+        if visible.is_empty() {
+            return (0, 0);
+        }
+        let all = (0, self.height);
+        // The corner coordinates are monotone in j: with both end rows' bands none between is
+        // at the clamp.
+        if self.skew_band(0, visible).is_none()
+            || self.skew_band(self.height - 1, visible).is_none()
+        {
+            return all;
+        }
+        let boxes = |j: u32| self.skew_band(j, visible).map(|b| (b.columns, b.rows));
+        // The number of leading rows for which `holds` does; `None` where a band is.
+        let leading = |holds: &dyn Fn((i64, i64)) -> bool, y: bool| -> Option<u32> {
+            let (mut from, mut to) = (0, self.height);
+            while from < to {
+                let j = from + (to - from) / 2;
+                let (columns, rows) = boxes(j)?;
+                match holds(if y { rows } else { columns }) {
+                    true => from = j + 1,
+                    false => to = j,
+                }
+            }
+            Some(from)
+        };
+        // The rows whose box meets `[lo, hi)` in one coordinate.
+        let side = |d: i64, lo: i32, hi: i32, y: bool| -> Option<(u32, u32)> {
+            let (lo, hi) = (i64::from(lo), i64::from(hi));
+            Some(if d < 0 {
+                (
+                    leading(&|(a, _)| a >= hi, y)?,
+                    leading(&|(_, b)| b > lo, y)?,
+                )
+            } else {
+                (
+                    leading(&|(_, b)| b <= lo, y)?,
+                    leading(&|(a, _)| a < hi, y)?,
+                )
+            })
+        };
+        let (Some((xa, xb)), Some((ya, yb))) = (
+            side(self.column.0, visible.x0, visible.x1, false),
+            side(self.column.1, visible.y0, visible.y1, true),
+        ) else {
+            return all;
+        };
+        let j0 = xa.max(ya);
+        (j0, xb.min(yb).max(j0))
     }
 
     /// The plan of a `Landscape` placement in `visible` (S1-87 P3): for each device row y of the
@@ -1141,18 +1179,121 @@ impl Placement {
                     }
                 }
             }
-            // The same paints and result by either walk (S1-266 A): the lattice walk where it
-            // pays (A6).
-            Orientation::Skew => {
-                return match self.skew_band(j, visible) {
-                    Some(band) if band.pays(self, LATTICE_K) => {
-                        self.lattice_walk(&band, visible, left, paint).0
-                    }
-                    _ => self.skew_walk(j, visible, left, paint),
-                };
-            }
+            // The same paints and result by every walk (S1-266 A, S1-276 D6).
+            Orientation::Skew => return self.skew_row(j, visible, left, paint).0,
         }
         Ok(work)
+    }
+
+    /// The skew row `j` of [`Self::row_spans`] and the way it went (S1-276 D6, counted by T-a1): a
+    /// band whose box misses `visible` gives the lattice walk's work before A3 with no paint,
+    /// before A6's choice (D6 (b)), its Clamp and OverLeft routes falling to the sample walk as
+    /// there; the lattice walk where it pays (S1-266 A6); else the sample walk over the samples
+    /// whose rows meet `visible`'s ([`Self::skew_cut_walk`], D6 (c)); the whole sample walk
+    /// without a band.
+    pub(crate) fn skew_row(
+        &self,
+        j: u32,
+        visible: &PixelRect,
+        left: u64,
+        paint: impl FnMut(i32, i32, i32, u32),
+    ) -> (Result<u64, Error>, SpanRoute) {
+        if self.empty() || j >= self.height || visible.is_empty() {
+            return (Ok(0), SpanRoute::Nothing);
+        }
+        match self.skew_band(j, visible) {
+            // No quad meets `visible` (S1-266 A3): the work, no paint.
+            Some(band) if band.misses() => (
+                self.lattice_walk(&band, visible, left, |_, _, _, _| {}).0,
+                SpanRoute::Missed,
+            ),
+            Some(band) if band.pays(self, LATTICE_K) => (
+                self.lattice_walk(&band, visible, left, paint).0,
+                SpanRoute::Lattice,
+            ),
+            Some(band) => (
+                self.skew_cut_walk(&band, visible, left, paint),
+                SpanRoute::Cut,
+            ),
+            None => (self.skew_walk(j, visible, left, paint), SpanRoute::Walk),
+        }
+    }
+
+    /// The sample walk of a band that meets `visible` (S1-276 D6 (c)): the paints, the work and
+    /// the error of [`Self::skew_walk`], walking only the samples from the first to the last whose
+    /// parallelogram's rows meet `visible`'s, found by halving over i (each corner's y moves one
+    /// way along the row, with the sign of `row.1`). The corners at the first come by
+    /// [`RowCorners::skip`] (exact integers, the same as stepping); each sample outside is charged
+    /// as the sample walk charges it: 1, no row, no paint.
+    fn skew_cut_walk(
+        &self,
+        band: &Band,
+        visible: &PixelRect,
+        left: u64,
+        mut paint: impl FnMut(i32, i32, i32, u32),
+    ) -> Result<u64, Error> {
+        let charge = |work: &mut u64, n: u64| -> Result<(), Error> {
+            *work = work.saturating_add(n);
+            check("work", *work, left)
+        };
+        check("work", u64::from(self.width), left)?;
+        let (top, bottom) = (&band.top, &band.bottom);
+        // The rows of sample i's parallelogram before the cut (those of `parallelogram`).
+        let rows = |i: u32| {
+            let ys = [
+                top.along_at(i, true),
+                top.along_at(i + 1, true),
+                bottom.along_at(i + 1, true),
+                bottom.along_at(i, true),
+            ];
+            let lo = ys.iter().copied().min().unwrap_or(0);
+            let hi = ys.iter().copied().max().unwrap_or(0);
+            interval_cells(lo, hi, Edge::Low)
+        };
+        let (y0, y1) = (i64::from(visible.y0), i64::from(visible.y1));
+        let before = |i: u32| rows(i).1 <= y0;
+        let after = |i: u32| rows(i).0 >= y1;
+        // The number of leading samples from `from` on for which `holds` does.
+        let leading = |holds: &dyn Fn(u32) -> bool, from: u32| {
+            let (mut a, mut b) = (from, self.width);
+            while a < b {
+                let m = a + (b - a) / 2;
+                match holds(m) {
+                    true => a = m + 1,
+                    false => b = m,
+                }
+            }
+            a
+        };
+        let (first, last) = if self.row.1 >= 0 {
+            let first = leading(&before, 0);
+            (first, leading(&|i| !after(i), first))
+        } else {
+            let first = leading(&after, 0);
+            (first, leading(&|i| !before(i), first))
+        };
+        // The samples before: within the width checked above.
+        let mut work = u64::from(first);
+        let (mut t, mut b) = (top.skip(first), bottom.skip(first));
+        let (mut a, mut d) = (t.corner(), b.corner());
+        for i in first..last {
+            charge(&mut work, 1)?;
+            t.advance();
+            b.advance();
+            let (e, c) = (t.corner(), b.corner());
+            let quad = [a, e, c, d];
+            let rows = parallelogram(&quad, visible, |y, x0, x1| paint(y, x0, x1, i));
+            charge(&mut work, rows)?;
+            (a, d) = (e, c);
+        }
+        // The samples after, 1 each: over `left` the sample walk errs at `left` + 1.
+        let rest = u64::from(self.width - last);
+        check(
+            "work",
+            work.saturating_add(rest).min(left.saturating_add(1)),
+            left,
+        )?;
+        Ok(work.saturating_add(rest))
     }
 
     /// The skew row `j` sample by sample: every sample's parallelogram, its rows tested — the
@@ -1291,7 +1432,7 @@ impl Placement {
             return (self.skew_walk(band.j, visible, left, paint), trace);
         }
         // A3: a box missing `visible` paints nothing.
-        if band.cut_columns.0 >= band.cut_columns.1 || band.cut_rows.0 >= band.cut_rows.1 {
+        if band.misses() {
             return (Ok(work), trace);
         }
         trace.route = if band.rows_minor() {
@@ -1447,6 +1588,11 @@ impl Band {
     /// the rows of the box cut to `visible`.
     fn rows_minor(&self) -> bool {
         span(self.cut_columns) > span(self.cut_rows)
+    }
+
+    /// Whether the box misses `visible` (S1-266 A3).
+    fn misses(&self) -> bool {
+        self.cut_columns.0 >= self.cut_columns.1 || self.cut_rows.0 >= self.cut_rows.1
     }
 
     /// The choice of S1-266 A6, speed only: k·(m + p) < width, m the minor lines of the box cut to
@@ -1770,6 +1916,21 @@ macro_rules! floor_sum_in {
 
 floor_sum_in!(floor_sum_i64, i64);
 floor_sum_in!(floor_sum_i128, i128);
+
+/// How [`Placement::skew_row`] went (S1-276 D6, counted by T-a1).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SpanRoute {
+    /// An empty image or `visible`, or a row past the image: nothing.
+    Nothing,
+    /// The band's box misses `visible` (D6 (b)).
+    Missed,
+    /// The lattice walk (S1-266 A6).
+    Lattice,
+    /// The sample walk cut to the samples whose rows meet `visible`'s (D6 (c)).
+    Cut,
+    /// No band: the whole sample walk.
+    Walk,
+}
 
 /// How [`Placement::skew_lattice`] went (S1-266 A, counted by T1).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

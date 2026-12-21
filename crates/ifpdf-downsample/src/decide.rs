@@ -11,6 +11,7 @@ use ifpdf_color::{Converter, Intent};
 use ifpdf_content::{ColorSpace, Flow, Image, Inks, Src};
 use ifpdf_image::encode::{self, Dct, Encode, Encoded, Estimator, Shape};
 use ifpdf_image::resample::{self, Method, Resampler, Size};
+use ifpdf_image::smask::Soft;
 use ifpdf_image::{Codec, JpxColor, Layout, Opened};
 use ifpdf_model::filter::Work;
 use ifpdf_model::{Body, Dict, Document, Name, ObjId, Object, Version};
@@ -133,14 +134,78 @@ impl Held {
     }
 }
 
-/// An image refusal: a limit — a document error, anything else — 'kept' (T17).
+/// An image refusal, sorted by cause (brief S1-263 P6-8): a limit — a document error; a shape
+/// the standard forbids ([`ifpdf_image::Error::Forbidden`]) — not drawn by any reader; anything
+/// else, repaired data included — 'damaged' (T17): the engine cannot read it, another reader may.
 fn refused(target: Target, e: ifpdf_image::Error) -> Result<Reason, Error> {
     // S1-96: the drawn kinds of the render keep their former reason here.
     let e = e.undrawn();
     match e {
         ifpdf_image::Error::Limit { .. } => Err(limit_error(target, format!("{e:?}"))),
+        ifpdf_image::Error::Forbidden { .. } => Ok(Reason::NotDrawn),
         other => Ok(Reason::Damaged(format!("{other:?}"))),
     }
+}
+
+/// The `/SMask` event of `parent` as the render reads it (brief S1-263 P6-5), for a mask
+/// [`decide`] gave a target: only [`Soft::Image`] reaches here; another outcome is a `NotReady`
+/// error with its text.
+fn smask_image(doc: &Document, parent: &Image) -> Result<Image, ifpdf_image::Error> {
+    match ifpdf_image::smask::read(doc, parent)? {
+        Soft::Image(image, ..) => Ok(*image),
+        Soft::Ignored => Err(ifpdf_image::Error::NotReady("/SMask ignored".into())),
+        Soft::Dropped(text) | Soft::Unmodeled(text) => {
+            Err(ifpdf_image::Error::NotReady(text.into()))
+        }
+        Soft::Forbidden(text) => Err(ifpdf_image::Error::NotReady(text)),
+    }
+}
+
+/// How [`decide`] takes a parent's `/SMask` or `/Mask` stream (brief S1-263 P6-7): the mask's
+/// target, with whether it has a `/Matte` the reading keeps; no target (an ignored or dropped
+/// `/SMask`); the parent not drawn (a forbidden `/SMask` or `/Mask` shape).
+enum MaskRoute {
+    Target { matte: bool },
+    None,
+    NotDrawn,
+}
+
+/// The route of the mask `mid` (`src`, an `/SMask` when `soft`) of the parent `image`; the notes go to
+/// `report.notes` at the mask, once each.
+fn mask_route(
+    doc: &Document,
+    image: &Image,
+    soft: bool,
+    mid: ObjId,
+    src: &Src,
+    limits: &Limits,
+    report: &mut Report,
+) -> Result<MaskRoute, ifpdf_image::Error> {
+    if !soft {
+        let mut work = Work::new(usize::MAX);
+        return Ok(
+            match ifpdf_image::open_mask(doc, src, &limits.image, &mut work) {
+                Err(ifpdf_image::Error::Forbidden { .. }) => MaskRoute::NotDrawn,
+                _ => MaskRoute::Target { matte: false },
+            },
+        );
+    }
+    Ok(match ifpdf_image::smask::read(doc, image)? {
+        Soft::Image(_, matte, notes) => {
+            for text in notes {
+                let note = (Target::Object(mid), text);
+                if !report.notes.contains(&note) {
+                    report.notes.push(note);
+                }
+            }
+            MaskRoute::Target {
+                matte: matte.is_some(),
+            }
+        }
+        Soft::Forbidden(_) => MaskRoute::NotDrawn,
+        // `Unmodeled` comes only without an `/SMask` key, which no route reads.
+        Soft::Ignored | Soft::Dropped(_) | Soft::Unmodeled(_) => MaskRoute::None,
+    })
 }
 
 /// Decision without decompression: downsample, recompress or keep (T2, T4, T8, T9).
@@ -1000,6 +1065,8 @@ pub(crate) fn decide(
     // Parents with a `/Matte` mask: the mask decision waits for the parent decision.
     let mut matte_parents: BTreeMap<ObjId, ObjId> = BTreeMap::new();
     let mut kept: BTreeMap<Target, Reason> = BTreeMap::new();
+    // Masks of a forbidden shape: no target of their own, not counted as unpainted images.
+    let mut untargeted: BTreeSet<ObjId> = BTreeSet::new();
     for (target, painted) in &scan.painted {
         let Target::Object(id) = *target else {
             continue;
@@ -1010,9 +1077,10 @@ pub(crate) fn decide(
             continue;
         };
         let Src::Value(v) = &image.dict else { continue };
-        let reason = scan
+        let mut reason = scan
             .kept(target)
             .or_else(|| plan.skip.contains(&id).then_some(Reason::Skip));
+        let mut uses = Vec::new();
         for (key, soft) in [(&b"SMask"[..], true), (b"Mask", false)] {
             let Some(mid) = v
                 .stream()
@@ -1024,8 +1092,32 @@ pub(crate) fn decide(
             let Ok(Some(mv)) = doc.value(mid) else {
                 continue;
             };
-            let matte =
-                soft && stream_dict(doc, mid).is_some_and(|(d, _)| d.get(b"Matte").is_some());
+            let src = Src::Value(mv);
+            // Brief S1-263 P6-7: the masks as the render reads them; a forbidden shape leaves the
+            // parent not drawn and gives the mask no target of its own (D3).
+            match mask_route(doc, image, soft, mid, &src, limits, report) {
+                Ok(MaskRoute::Target { matte }) => uses.push((mid, soft, matte, src)),
+                Ok(MaskRoute::None) => {}
+                Ok(MaskRoute::NotDrawn) => {
+                    untargeted.insert(mid);
+                    if reason.is_none() {
+                        reason = Some(Reason::NotDrawn);
+                    }
+                }
+                Err(e) => {
+                    let why = refused(*target, e)?;
+                    reason.get_or_insert(why);
+                }
+            }
+        }
+        if reason == Some(Reason::NotDrawn) {
+            if let Some((d, _)) = stream_dict(doc, id) {
+                class_report(report, dict_class(doc, &d)).unpainted += 1;
+            }
+            kept.insert(*target, Reason::NotDrawn);
+            continue;
+        }
+        for (mid, soft, matte, src) in uses {
             let u = masks.entry(mid).or_insert_with(|| MaskUse {
                 soft,
                 matte,
@@ -1034,7 +1126,7 @@ pub(crate) fn decide(
                 kept: None,
             });
             u.matrices.extend(painted.matrices.iter().copied());
-            u.parents.push((id, Src::Value(mv)));
+            u.parents.push((id, src));
             if u.kept.is_none() {
                 u.kept = reason.clone();
             }
@@ -1181,13 +1273,13 @@ pub(crate) fn decide(
             continue;
         }
         let u = &masks[&mid];
-        let (pid, src) = &u.parents[0];
+        let (pid, _) = &u.parents[0];
         let parent_image = scan.painted[&Target::Object(*pid)].image.as_ref();
-        let done = match parent_image.map(|p| ifpdf_image::smask::soft_mask(doc, p, src)) {
-            Some(Ok(sm)) => {
+        let done = match parent_image.map(|p| smask_image(doc, p)) {
+            Some(Ok(mut sm)) => {
                 let mut work = Work::new(usize::MAX);
-                match ifpdf_image::smask::open_smask(doc, &sm, &limits.image, &mut work) {
-                    Ok(mut opened) => {
+                match ifpdf_image::smask::open_smask(doc, &mut sm, &limits.image, &mut work) {
+                    Ok((mut opened, sm)) => {
                         let l = opened.layout();
                         let parent = stream_dict(doc, *pid);
                         let same = parent.is_some_and(|(d, _)| {
@@ -1203,7 +1295,7 @@ pub(crate) fn decide(
                                 Target::Object(mid),
                                 mid,
                                 &mut opened,
-                                sm.image(),
+                                sm,
                                 &u.matrices,
                                 Some(Some(size)),
                                 None,
@@ -1260,17 +1352,17 @@ pub(crate) fn decide(
             let Some(parent) = scan.painted[&Target::Object(*pid)].image.as_ref() else {
                 continue;
             };
-            match ifpdf_image::smask::soft_mask(doc, parent, src) {
-                Ok(sm) => {
-                    match ifpdf_image::smask::open_smask(doc, &sm, &limits.image, &mut work) {
-                        Ok(mut opened) => one(
+            match smask_image(doc, parent) {
+                Ok(mut sm) => {
+                    match ifpdf_image::smask::open_smask(doc, &mut sm, &limits.image, &mut work) {
+                        Ok((mut opened, sm)) => one(
                             doc,
                             plan,
                             limits,
                             target,
                             *mid,
                             &mut opened,
-                            sm.image(),
+                            sm,
                             &u.matrices,
                             None,
                             None,
@@ -1320,7 +1412,8 @@ pub(crate) fn decide(
             }
         }
     }
-    let mask_ids: BTreeSet<ObjId> = masks.keys().copied().collect();
+    let mut mask_ids: BTreeSet<ObjId> = masks.keys().copied().collect();
+    mask_ids.extend(untargeted.iter().filter(|id| !masks.contains_key(id)));
     unpainted(doc, scan, &mask_ids, &reached, &mut kept, report)?;
     let batch = inline_images(doc, plan, limits, scan, &mut kept, &mut held, report)?;
     report.kept.extend(kept);

@@ -4,10 +4,13 @@
 //! not by the recipe profiles. The mask profiles are its own: built by the PostScript CMYK → RGB
 //! formula and the measurement of the gs output (§8.3):
 //! - **gray** is v4.2 `mntr`, PCS XYZ, white D50, `kTRC` gamma 1;
-//! - **RGB** is a matrix with the Y row [`Y_ROW`], the curves are gamma 1;
-//! - **CMYK** is `prtr`, A2B0 is `mft2` 4 → 3, grid 5⁴, linear curves; Y of a node is the
-//!   PostScript formula, X and Z are from Y; B2A0 is `mft2` 3 → 4, grid 2, in all nodes (0, 0, 0,
-//!   65308): by it lcms finds the black point for BPC.
+//! - **RGB** is a matrix with the Y row [`Y_ROW`] and the X and Z of each primary of
+//!   `research/38` §1 ([`RGB_XZ`]), the curves are gamma 1;
+//! - **CMYK** is `prtr`, A2B0 is `mft2` 4 → 3, grid 5⁴, linear curves; X, Y and Z of a node are
+//!   those of its PostScript RGB through the RGB mask matrix (`research/39` §2; Y alone is the
+//!   §8.3 formula); B2A0 is the inverse table of `research/38` §3
+//!   ([`inverse_nodes`]): `mft2` 3 → 4, grid 5³ over XYZ divided by the white and clipped to
+//!   [0, 1], K = 0. By its v4 perceptual round trip lcms finds the black point for BPC.
 //!
 //! The conversion is an lcms link of 16 bits, `HIGHRESPRECALC | BLACKPOINTCOMPENSATION`, the intent
 //! from the graphics state inside the mask group; the input u = ⌊f32(c)·65535⌋, the output v
@@ -37,15 +40,27 @@ use crate::quant::{Intent, path_c, path_k};
 /// `y_row_neighbours_break_rgb`).
 pub(crate) const Y_ROW: [f64; 3] = [0.311096, 0.625656, 0.063217];
 
-/// The B2A0 output at K — the CMYK black point of the mask for BPC (§8.3: fitted to the gs output,
-/// 65308 and 65309 give a full match).
-pub(crate) const BLACK_K: u16 = 65308;
+/// X and Z of the R, G and B primaries of the RGB mask matrix (`research/38` §1, S1-280 P2); Y is
+/// [`Y_ROW`]. They do not affect the gray of an object straight in the mask (§8.3), only links into
+/// a nested RGB or CMYK group and out of it.
+pub(crate) const RGB_XZ: [[f64; 2]; 3] = [
+    [0.609726, 0.019455],
+    [0.205276, 0.060867],
+    [0.149185, 0.744568],
+];
+
+/// R, G and B of the PostScript conversion CMYK → RGB (§8.3), in `f64`.
+fn node_rgb(c: f64, m: f64, y: f64, k: f64) -> [f64; 3] {
+    [
+        1.0 - (c + k).min(1.0),
+        1.0 - (m + k).min(1.0),
+        1.0 - (y + k).min(1.0),
+    ]
+}
 
 /// Y of a node of the PostScript conversion CMYK → RGB → Y (§8.3), in `f64`.
 pub(crate) fn y_ps(c: f64, m: f64, y: f64, k: f64) -> f64 {
-    let r = 1.0 - (c + k).min(1.0);
-    let g = 1.0 - (m + k).min(1.0);
-    let b = 1.0 - (y + k).min(1.0);
+    let [r, g, b] = node_rgb(c, m, y, k);
     Y_ROW[0] * r + Y_ROW[1] * g + Y_ROW[2] * b
 }
 
@@ -68,16 +83,14 @@ pub(crate) fn gray_bytes() -> Vec<u8> {
     )
 }
 
-/// The RGB profile of the mask with the Y row `y`. X and Z of the primaries do not affect gray
-/// (§8.3); here — the rows of sRGB adapted to D50.
+/// The RGB profile of the mask with the Y row `y` and the X and Z of [`RGB_XZ`].
 pub(crate) fn rgb_bytes(y: [f64; 3]) -> Vec<u8> {
-    const X: [f64; 3] = [0.436075, 0.385065, 0.143080];
-    const Z: [f64; 3] = [0.013932, 0.097104, 0.714173];
+    let [[xr, zr], [xg, zg], [xb, zb]] = RGB_XZ;
     let tags = [
         (*b"wtpt", iccw::xyz(D50)),
-        (*b"rXYZ", iccw::xyz([X[0], y[0], Z[0]])),
-        (*b"gXYZ", iccw::xyz([X[1], y[1], Z[1]])),
-        (*b"bXYZ", iccw::xyz([X[2], y[2], Z[2]])),
+        (*b"rXYZ", iccw::xyz([xr, y[0], zr])),
+        (*b"gXYZ", iccw::xyz([xg, y[1], zg])),
+        (*b"bXYZ", iccw::xyz([xb, y[2], zb])),
         (*b"rTRC", iccw::curv_gamma(1.0)),
         (*b"gTRC", iccw::curv_gamma(1.0)),
         (*b"bTRC", iccw::curv_gamma(1.0)),
@@ -86,21 +99,93 @@ pub(crate) fn rgb_bytes(y: [f64; 3]) -> Vec<u8> {
     iccw::profile(b"mntr", b"RGB ", b"XYZ ", &tags)
 }
 
-/// The CMYK profile of the mask: Y of a node — the PostScript formula; `black` — the B2A0 output at
-/// K (`None` — without B2A0, a rollback).
-pub(crate) fn cmyk_bytes(black: Option<u16>) -> Vec<u8> {
+/// The inverse of the RGB mask matrix (rows X, Y, Z; columns R, G, B: [`RGB_XZ`], [`Y_ROW`]), by
+/// cofactors.
+fn rgb_inverse() -> [[f64; 3]; 3] {
+    let [[a, g], [b, h], [c, i]] = RGB_XZ;
+    let [d, e, f] = Y_ROW;
+    let det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
+    [
+        [
+            (e * i - f * h) / det,
+            (c * h - b * i) / det,
+            (b * f - c * e) / det,
+        ],
+        [
+            (f * g - d * i) / det,
+            (a * i - c * g) / det,
+            (c * d - a * f) / det,
+        ],
+        [
+            (d * h - e * g) / det,
+            (b * g - a * h) / det,
+            (a * e - b * d) / det,
+        ],
+    ]
+}
+
+/// The nodes of the inverse table of the internal CMYK profile (`research/38` §3, S1-280 P2): a
+/// 5 × 5 × 5 grid over XYZ divided by the white, node (i, j, k) the colour XYZ = (0.9642·i/4, j/4,
+/// 0.8249·k/4); its R, G, B by the inverse of the RGB mask matrix; C, M, Y = 1 − clip₀₁ of R, G, B,
+/// K = 0; 16 bits ⌊65535·v + ½⌋. The nodes come from this formula, not from gs's profile.
+pub(crate) fn inverse_nodes() -> Vec<u16> {
+    let inverse = rgb_inverse();
+    let mut nodes = Vec::with_capacity(125 * 4);
+    for i in 0..5 {
+        for j in 0..5 {
+            for k in 0..5 {
+                let xyz = [
+                    D50[0] * f64::from(i) / 4.0,
+                    D50[1] * f64::from(j) / 4.0,
+                    D50[2] * f64::from(k) / 4.0,
+                ];
+                for row in inverse {
+                    let v = row[0] * xyz[0] + row[1] * xyz[1] + row[2] * xyz[2];
+                    let ink = 1.0 - v.clamp(0.0, 1.0);
+                    nodes.push((65535.0 * ink + 0.5).floor() as u16);
+                }
+                nodes.push(0);
+            }
+        }
+    }
+    nodes
+}
+
+/// B2A0 of the internal CMYK profile: `lut16Type` with the inverse table ([`inverse_nodes`]). The
+/// PCS XYZ enters as the 16-bit encoding X·32768 (ICC.1:2010 §6.3.4.2, Table 11: 1,0 is 8000h),
+/// the table input is that value / 65535: the matrix (ICC.1:2010 §10.8, not the identity only for
+/// a PCSXYZ input) scales each axis to X/Xw (a diagonal of 65535/(32768·Xw)), and the input [0, 1]
+/// of the table clips it (the unit test of the inverse table checks the encoding on the link).
+fn inverse_b2a() -> Vec<u8> {
+    let mut data = iccw::mft2(3, 4, 5, &inverse_nodes());
+    // The matrix e00, e11, e22 after the type, reserved and the channel and grid bytes (§10.8).
+    for (axis, at) in [12usize, 28, 44].into_iter().enumerate() {
+        let scale = 65535.0 / (32768.0 * D50.get(axis).copied().unwrap_or(1.0));
+        if let Some(slot) = data.get_mut(at..at + 4) {
+            slot.copy_from_slice(&iccw::s15(scale));
+        }
+    }
+    data
+}
+
+/// The CMYK profile of the mask: a node is the X, Y, Z of its PostScript RGB through the RGB mask
+/// matrix ([`RGB_XZ`], [`Y_ROW`]; `research/39` §2: chromatic, so a CMYK colour entering a nested
+/// RGB group keeps its hue), each as 32768·v rounded; `inverse` — with the B2A0 of
+/// [`inverse_b2a`] (`false` — without B2A0, a rollback).
+pub(crate) fn cmyk_bytes(inverse: bool) -> Vec<u8> {
     let mut clut = Vec::with_capacity(625 * 3);
     let level = |i: usize| i as f64 / 4.0;
+    let encode = |v: f64| ((32768.0 * v + 0.5).floor() as i64).clamp(0, 65535) as u16;
+    let [[xr, zr], [xg, zg], [xb, zb]] = RGB_XZ;
     for c in 0..5 {
         for m in 0..5 {
             for y in 0..5 {
                 for k in 0..5 {
-                    let base =
-                        (32768.0 * y_ps(level(c), level(m), level(y), level(k)) + 0.5).floor();
-                    let yy = (base as i64).clamp(0, 65535);
-                    let x = ((D50[0] * yy as f64 + 0.5).floor() as i64).clamp(0, 65535);
-                    let z = ((D50[2] * yy as f64 + 0.5).floor() as i64).clamp(0, 65535);
-                    clut.extend([x as u16, yy as u16, z as u16]);
+                    let [r, g, b] = node_rgb(level(c), level(m), level(y), level(k));
+                    let yy = encode(y_ps(level(c), level(m), level(y), level(k)));
+                    let x = encode(xr * r + xg * g + xb * b);
+                    let z = encode(zr * r + zg * g + zb * b);
+                    clut.extend([x, yy, z]);
                 }
             }
         }
@@ -115,12 +200,10 @@ pub(crate) fn cmyk_bytes(black: Option<u16>) -> Vec<u8> {
             data: iccw::mft2(4, 3, 5, &clut),
         },
     ];
-    if let Some(k) = black {
-        let node = [0, 0, 0, k];
-        let b2a: Vec<u16> = (0..8).flat_map(|_| node).collect();
+    if inverse {
         tags.push(Tag {
             sig: *b"B2A0",
-            data: iccw::mft2(3, 4, 2, &b2a),
+            data: inverse_b2a(),
         });
     }
     iccw::profile(b"prtr", b"CMYK", b"XYZ ", &tags)
@@ -206,9 +289,9 @@ impl MaskProfiles {
     }
 
     /// The link of the internal profile `from` into the internal profile `to` (gray, RGB or CMYK)
-    /// with the intent and BPC: the colour in a nested mask group and the conversion of its buffer
-    /// (`research/27` §18.3 item 5) by the state intent at the group's `Do` (ISO 32000-2 §11.6.6;
-    /// brief S1-50, Ts4m). One model is the identity.
+    /// with the intent and BPC: the colour of an object in a nested mask group by the intent of the
+    /// graphics state, the conversion of a nested group's buffer into its parent always relative
+    /// colorimetric (`research/38` §2 steps 1 and 4; S1-280 P2). One model is the identity.
     pub fn link(&self, from: Model, to: Model, intent: Intent) -> Result<&Link, LinkError> {
         if from == to {
             return Ok(&self.identity);
@@ -244,9 +327,7 @@ impl MaskProfiles {
 pub fn profiles() -> Result<&'static MaskProfiles, LinkError> {
     static PROFILES: OnceLock<Result<MaskProfiles, LinkError>> = OnceLock::new();
     PROFILES
-        .get_or_init(|| {
-            MaskProfiles::build(gray_bytes(), rgb_bytes(Y_ROW), cmyk_bytes(Some(BLACK_K)))
-        })
+        .get_or_init(|| MaskProfiles::build(gray_bytes(), rgb_bytes(Y_ROW), cmyk_bytes(true)))
         .as_ref()
         .map_err(Clone::clone)
 }

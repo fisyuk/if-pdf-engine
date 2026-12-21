@@ -1791,8 +1791,11 @@ pub const ROWS: &[Row] = &[
     ),
 ];
 
-/// Own keys: `-d<PREFIX>Draft`, `-d<PREFIX>Strict`, `-d<PREFIX>Proof` (the name is after
-/// [`PREFIX`]).
+/// The meaning of `-d<PREFIX>KeepUnconverted` (brief S1-263 P6-1, Q10).
+const KEEP_UNCONVERTED_HINT: &str = "objects that colour conversion or downsampling cannot convert are left as written, each named in a warning; without the switch such an object fails the run (exit 1)";
+
+/// Own keys: `-d<PREFIX>Draft`, `-d<PREFIX>Strict`, `-d<PREFIX>Proof`,
+/// `-d<PREFIX>KeepUnconverted` (the name is after [`PREFIX`]; the first matching row decides).
 pub const OWN_ROWS: &[Row] = &[
     all(
         &["Draft"],
@@ -1818,6 +1821,24 @@ pub const OWN_ROWS: &[Row] = &[
         ),
         Ignored,
         Supported,
+    ),
+    on(
+        all(
+            &["KeepUnconverted"],
+            When::Bool(true),
+            Supported,
+            false,
+            KEEP_UNCONVERTED_HINT,
+        ),
+        &["pdfwrite"],
+    ),
+    // Raster devices convert no document.
+    all(
+        &["KeepUnconverted"],
+        When::Bool(true),
+        NoAction,
+        false,
+        KEEP_UNCONVERTED_HINT,
     ),
 ];
 

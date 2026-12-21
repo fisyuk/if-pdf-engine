@@ -41,6 +41,16 @@ pub struct Plan {
     /// Which definitions `inks` converts (S1-52 decision 6); `Default`: both kinds, any
     /// alternate.
     pub inks_scope: InksScope,
+    /// Objects colour conversion cannot convert are left as written, each named in a
+    /// `Report` warning with its refusal's code, `<kind>; left as written: <units>` (S1-263
+    /// P6-1, P6-4). Off (the default): such an object fails the run, as before. The unit kept
+    /// is what keeps the object's meaning (P6-2): a place in a content stream keeps the stream
+    /// (a page: all its `/Contents` parts), an image, shading, function or table keeps that
+    /// object, a resource entry every stream that looks it up; all a unit reaches keeps its
+    /// bytes. Refusals that name no object (the plan, profiles, limits, encoders) stay
+    /// refusals, and a unit kept while `inks`, `black` or `flatten` is planned refuses the run
+    /// (`transform.not_ready`): those steps do not know the kept set.
+    pub keep_unconverted: bool,
 }
 
 /// Definitions the inks step converts (S1-52 decision 6): a rejected definition is left
@@ -282,6 +292,8 @@ mod tests {
             inks: _,
             // S1-52 decision 6: a filter of `inks`; with flatten it adds no combination.
             inks_scope: _,
+            // S1-263 P6-3: with flatten a unit left as written refuses the run (class N).
+            keep_unconverted: _,
         } = Plan::default();
     }
 }

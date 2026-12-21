@@ -104,6 +104,30 @@ fn links_reused_across_resolutions() {
     }
 }
 
+/// T1 of S1-289 (D7): a cold store's misses by kind. One render of K1's page looks up its image
+/// record, its page record and its colour links; one [`KeptDocument::entry`] lookup of a fresh key
+/// follows. Each kind counts its own lookups, and the kinds sum to `misses`.
+#[test]
+fn misses_by_kind() {
+    let doc = icc_page();
+    let kept = KeptDocument::new(doc.clone(), u64::MAX);
+    let page = doc.page(1).unwrap().unwrap();
+    render(&doc, &page, &with(&Options::new(72), &kept)).expect("renders");
+    kept.entry(("S1-289 T1", 1u8), || Ok::<_, ()>(((), 0)))
+        .expect("built");
+    let s = kept.stats();
+    assert_eq!(
+        (s.image_misses, s.page_misses, s.entry_misses, s.link_misses),
+        (1, 1, 1, 1),
+        "{s:?}"
+    );
+    assert_eq!(
+        s.image_misses + s.page_misses + s.link_misses + s.entry_misses,
+        s.misses,
+        "{s:?}"
+    );
+}
+
 /// K2. The source is RGB: with the two full CMYK profiles of the fixtures (ISO coated, PSO; the
 /// CGATS one has no output direction) a CMYK source has only one output other than itself.
 #[test]
@@ -403,8 +427,10 @@ impl Drop for Cleanup {
 
 /// An image with its data in an external file (`/F`, ISO 32000-2, 7.3.8.2; D8 of S1-159) is not
 /// kept: after the file changes, the kept render equals the fresh render of the new data. Nor is
-/// the record of its reading (S1-238 P2 (M)): the prepared page of a window over the image, the file
-/// then replaced by a short one, serves a window that misses the image with the new note.
+/// the record of its reading (S1-238 P2 (M)): after a window over the image, the file then
+/// replaced by a short one, a second window over the image shows the new note. S1-276 D4: no
+/// prepared page is put and the first window's page record serves no window inside it; a window
+/// that misses the image culls it (D1) and reads nothing.
 #[test]
 fn external_image_data_not_kept() {
     let folder = std::env::temp_dir().join(format!("s178_external-{}", std::process::id()));
@@ -445,19 +471,20 @@ fn external_image_data_not_kept() {
         });
         options
     };
-    let bottom = window(350, 70);
+    let over = window(0, 100);
     let page = doc.page(1).unwrap().unwrap();
-    let whole = render(&doc, &page, &bottom).expect("renders");
+    let whole = render(&doc, &page, &over).expect("renders");
     same(&doc, &kept, &window(0, 120)).expect("renders");
     std::fs::write(&file, samples(40, 200)).unwrap();
     // Once: a second call would be answered by the page record of this one.
-    let short = same(&doc, &kept, &bottom).expect("renders");
+    let short = same(&doc, &kept, &over).expect("renders");
     assert_ne!(
         format!("{:?}", short.repairs),
         format!("{:?}", whole.repairs),
         "the short data show"
     );
     let stats = kept.stats();
+    // S1-291: the window's prepared page serves the second call; it keeps no image record.
     assert_eq!((stats.prepared_hits, stats.images), (1, 0), "{stats:?}");
 }
 
@@ -886,7 +913,10 @@ fn cheap_page_served() {
     let hits = receiver
         .recv_timeout(Duration::from_secs(60))
         .expect("L6 returns within 60 s");
-    assert_eq!(hits, (2, 0));
+    // S1-276 D4: the first window's put (it culls and cuts nothing) serves the render without a
+    // window; the third window's held area does not contain the first's, and a put without a
+    // window serves no window.
+    assert_eq!(hits, (1, 0));
 }
 
 /// The page of `page_records_follow_the_cut`: fills and one small CMYK image (page pixels
@@ -939,7 +969,9 @@ fn page_records_follow_the_cut() {
         same(&doc, &kept, options).expect("renders");
         served.push(kept.stats().page_hits - before);
     }
-    assert_eq!(served, [0, 1, 0, 1], "{:?}", kept.stats());
+    // S1-276 D4: a window's put that neither culled nor cut serves only windows whose held area
+    // contains its own: A's does not serve B, which lies inside it; C's serves C.
+    assert_eq!(served, [0, 0, 0, 1], "{:?}", kept.stats());
 }
 
 /// T4 of brief S1-268 P1: `Limits::cut_page_bytes` on the page and windows A and C of
@@ -1174,9 +1206,9 @@ fn flate_index_serves_windows() {
     );
     check(&w2);
     let second = kept.stats();
-    // A and its `/SMask`. W2 misses B: the prepared page that W1's render put answers it from the
-    // record of its reading (S1-238 P2), and its stream is not asked for.
-    assert_eq!((second.resumed, second.images), (2, 1), "{second:?}");
+    // A and its `/SMask`. W2 misses B: S1-276 D1 culls it, so no record of its reading is read
+    // and its stream is not asked for (D4: no prepared page is put).
+    assert_eq!((second.resumed, second.images), (2, 0), "{second:?}");
     // W2's lookups (the page record, five image records, the links) equal those of W2 on a store
     // that holds every record, after W1: there no record misses, so no index is looked up. (W1's
     // own step makes the same index lookups as W2, each after a record miss, so it would not show
@@ -1317,6 +1349,7 @@ fn quiet_operators_kept() {
         same(&doc, &kept, &options).expect("the window renders");
         kept.stats().prepared_held
     };
+    // S1-291: a window render puts a prepared page again.
     let one = held(1);
     assert!(one > 0);
     assert_eq!(held(2000), one);
@@ -1385,13 +1418,12 @@ fn equal_contents_share_one_record() {
     assert_eq!(again.key_bytes, stats.key_bytes, "{again:?}");
 }
 
-/// The hook of T1 (brief S1-266-P4): the bytes `write_to` gives, by key; the gets per key, the
-/// puts and the rejects. Each `get` and `put` reads the stats of the store it serves, so a call
+/// The hook of T1 (brief S1-266-P4): the bytes `write_to` gives, by key; the puts and the
+/// rejects (S1-276 D4: no part counts the gets per key any more). Each `get` and `put` reads the stats of the store it serves, so a call
 /// made under the store's lock hangs (the watchdog of [`watched`]).
 #[derive(Default)]
 struct Records {
     map: std::sync::Mutex<std::collections::HashMap<ifpdf_render::RecordKey, Vec<u8>>>,
-    gets: std::sync::Mutex<std::collections::HashMap<ifpdf_render::RecordKey, usize>>,
     puts: std::sync::Mutex<Vec<ifpdf_render::RecordKey>>,
     rejects: std::sync::Mutex<Vec<(ifpdf_render::RecordKey, ifpdf_render::Rejected)>>,
     serving: std::sync::Mutex<Option<KeptDocument>>,
@@ -1424,10 +1456,6 @@ impl Records {
         self.map.lock().unwrap().clone()
     }
 
-    fn gets(&self, key: &ifpdf_render::RecordKey) -> usize {
-        self.gets.lock().unwrap().get(key).copied().unwrap_or(0)
-    }
-
     fn puts(&self) -> Vec<ifpdf_render::RecordKey> {
         self.puts.lock().unwrap().clone()
     }
@@ -1445,7 +1473,6 @@ impl Records {
 impl ifpdf_render::ImageRecords for Records {
     fn get(&self, key: &ifpdf_render::RecordKey) -> Option<Box<dyn AsRef<[u8]> + Send + Sync>> {
         self.look();
-        *self.gets.lock().unwrap().entry(*key).or_default() += 1;
         let bytes = self.map.lock().unwrap().get(key)?.clone();
         Some(Box::new(bytes))
     }
@@ -1550,6 +1577,7 @@ fn records_page() -> (Vec<u8>, (u32, u32)) {
 /// T1 (brief S1-266-P4): renders through the hook of image records equal fresh ones; a reopened
 /// document reads every record and decodes nothing; a stopped decode offers nothing; a damaged or
 /// misplaced record is rejected and decoded again; a draw a prepared page answers reads no record.
+/// S1-276 D4: a window render puts no prepared page, so (f) holds that none is put or serves.
 #[test]
 fn records_render_as_fresh() {
     let (bytes, (w, h)) = records_page();
@@ -1576,7 +1604,9 @@ fn records_render_as_fresh() {
         assert_eq!(found.len(), 1, "one record of {rows} row bytes");
         found[0]
     };
-    let (warns, dct) = (by_rows(8 * 16), by_rows((w * 3 * h) as usize));
+    // Both images have a record (S1-276 D4: (f) no longer counts their gets).
+    by_rows(8 * 16);
+    by_rows((w * 3 * h) as usize);
 
     // (b) A new document of the same bytes, store B with H: every record read, none decoded.
     let doc_b = open(bytes.clone());
@@ -1685,6 +1715,7 @@ fn records_render_as_fresh() {
     // (f) A window over `S` and `I` only prepares the page; a second window over part of them,
     // which the first one's page record does not serve, is served by the prepared page with no
     // image record in memory: the DCT image's window miss asks, `W`'s answered draw does not.
+    // S1-276 D4: no prepared page is put under a window, so this part holds that none is.
     let mut window = options.clone();
     window.band_rows = 16;
     window.window = Some(Window {
@@ -1696,41 +1727,10 @@ fn records_render_as_fresh() {
     let doc_g = open(bytes.clone());
     let probe = KeptDocument::new(doc_g.clone(), u64::MAX);
     kept_watched(&doc_g, &probe, &window).expect("renders");
-    let limit = probe.stats().held + (1 << 20);
-    #[derive(PartialEq)]
-    struct Filler;
-    // The window through a new store G, then a filler of `bytes`.
-    let filled = |bytes: u64| {
-        let g = hook.store(&doc_g, limit);
-        kept_watched(&doc_g, &g, &window).expect("renders");
-        let _ = g.entry(Filler, || Ok::<_, ()>(((), bytes)));
-        g
-    };
-    // The prepared page's bytes, then the largest filler that leaves it (the content tables stay
-    // in `held` until every entry has gone).
-    let prepared_held = {
-        let g = hook.store(&doc_g, limit);
-        kept_watched(&doc_g, &g, &window).expect("renders");
-        assert_eq!(g.stats().prepared, 1, "{:?}", g.stats());
-        g.stats().prepared_held
-    };
-    let (mut low, mut high) = (0, limit - prepared_held + 1);
-    while low + 1 < high {
-        let mid = low + (high - low) / 2;
-        match filled(mid).stats().prepared {
-            1 => low = mid,
-            _ => high = mid,
-        }
-    }
-    let g = filled(low);
-    let s = g.stats();
-    // Left: the prepared page, the first window's page record (put after it) and the filler.
-    assert_eq!(
-        (s.prepared, s.items),
-        (1, s.pages + 2),
-        "no image record left: {s:?}"
-    );
-    let (warns_gets, dct_gets) = (hook.gets(&warns), hook.gets(&dct));
+    // S1-291: the window puts a prepared page that keeps no record, so no draw is answered by
+    // one; the second window, whose held area does not hold the first's, is served by it and
+    // equals its fresh render.
+    assert_eq!(probe.stats().prepared, 1, "{:?}", probe.stats());
     let mut part = window.clone();
     part.window = Some(Window {
         x: 0,
@@ -1738,26 +1738,14 @@ fn records_render_as_fresh() {
         width: 144,
         height: 32,
     });
-    // `spent.memory` aside: a DCT image a prepared page answers from a record in memory does not
-    // replay its decode's memory, with or without the hook (`measurements.md`, step 3).
-    let (doc, kept, options) = (doc_g.clone(), g.clone(), part.clone());
+    let (doc, kept, options) = (doc_g.clone(), probe.clone(), part.clone());
     watched(move || {
         let page = doc.page(1).unwrap().unwrap();
         let fresh = render(&doc, &page, &options).expect("renders");
-        let mut served = render(&doc, &page, &with(&options, &kept)).expect("renders");
-        served.spent.memory = fresh.spent.memory;
+        let served = render(&doc, &page, &with(&options, &kept)).expect("renders");
         assert_eq!(format!("{served:?}"), format!("{fresh:?}"), "kept ≠ fresh");
     });
-    let after = g.stats();
-    assert!(
-        after.prepared_hits > s.prepared_hits && after.page_hits == s.page_hits,
-        "{after:?}"
-    );
-    assert_eq!(
-        hook.gets(&warns),
-        warns_gets,
-        "an answered draw reads no record"
-    );
-    assert_eq!(hook.gets(&dct), dct_gets + 1, "a DCT window miss asks");
+    let after = probe.stats();
+    assert_eq!((after.prepared, after.prepared_hits), (1, 1), "{after:?}");
     hook.done();
 }

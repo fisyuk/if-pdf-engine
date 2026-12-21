@@ -10,7 +10,7 @@ use ifpdf_content::Feature;
 /// The unfinished work of one task: the internal grouping key, the page features and the kinds.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Missing {
-    /// 'R5+', 'R6', …, 'Ilya', [`FONT`]: an internal key, never printed ([`words`]).
+    /// 'R5+', 'R6', …, 'Ilya', 'font not drawn': an internal key, never printed ([`words`]).
     pub task: &'static str,
     pub features: Vec<Feature>,
     /// The kinds after the pass (brief S1-15, R11): the unfinished colour conversion kinds of
@@ -60,7 +60,7 @@ fn rank(task: &str) -> Option<u8> {
 
 /// The user words of a task key (brief S1-255, I10): "not repaired" for the 'Ilya' group, "font
 /// not drawn" for the font refusals, "not supported yet" for every other key, with its subject
-/// where the key names one ([`SUBJECTS`]). The only source of the printed group names.
+/// where the key names one (the tiling pattern's). The only source of the printed group names.
 pub fn words(task: &str) -> &'static str {
     match task {
         "Ilya" => NOT_REPAIRED,
@@ -84,10 +84,10 @@ pub struct Entry {
 }
 
 /// The groups `missing` joined by their [`words`], in the order "not supported yet" (the
-/// [`SUBJECTS`] after it), "not repaired", "font not drawn"; the features and kinds of each entry
-/// keep the order of the groups, and their `<n> more` counts are summed into one kind at the end
-/// of the entry (diff review B4): `up to <n> more` where the entry joins several groups, whose
-/// hidden kinds may repeat each other or a kind shown (re-review F6).
+/// groups with a subject after it), "not repaired", "font not drawn"; the features and kinds of
+/// each entry keep the order of the groups, and their `<n> more` counts are summed into one kind
+/// at the end of the entry (diff review B4): `up to <n> more` where the entry joins several
+/// groups, whose hidden kinds may repeat each other or a kind shown (re-review F6).
 pub fn entries(missing: &[Missing]) -> Vec<Entry> {
     let mut out: Vec<Entry> = Vec::new();
     let order = std::iter::once(NOT_SUPPORTED)
@@ -151,7 +151,7 @@ const READY_R9: [Feature; 10] = [
 ];
 
 /// The unfinished work of `features` by task; empty means a page with them is ready to render,
-/// but for the kinds the page's run leaves out ([`left_out`]): they are named here, so that a
+/// but for the kinds the page's run leaves out: they are named here, so that a
 /// caller refusing by its own flag (the black step of the gs raster command, the flattening's
 /// census) names its kind, and the page's own census ([`missing_of`]) skips them. Under the
 /// compositor
@@ -181,9 +181,9 @@ fn left_out(feature: Feature) -> bool {
 
 /// The unfinished work of a page by its run `outcome` (QUEUE line 1032): [`missing`] of its
 /// features, the 'Ilya' group with the kinds of its gs repairs that fail the page
-/// ([`refusing_kinds`]: `default_space (<kind>)` of brief S1-34, R10, among them), at most
-/// [`KINDS`], then 'N more'. The group exists only by the flag `gs_repair`; a drawn kind
-/// (a measured gs repair kind is drawn as gs) neither sets it nor is named.
+/// (`default_space (<kind>)` of brief S1-34, R10, among them), at most the `KINDS` limit (16),
+/// then 'N more'. The group exists only by the flag `gs_repair`; a drawn kind (a measured gs
+/// repair kind is drawn as gs) neither sets it nor is named.
 pub fn missing_of(outcome: &ifpdf_content::Outcome) -> Vec<Missing> {
     let page: BTreeSet<Feature> = (outcome.features.iter().copied())
         .filter(|&feature| !left_out(feature))

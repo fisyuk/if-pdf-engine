@@ -56,6 +56,7 @@
     )
 )]
 
+mod ahead;
 mod band;
 mod census;
 mod composes;
@@ -193,14 +194,14 @@ pub struct Limits {
     /// `Use.html`);
     /// above it the path is 'per tile'.
     pub tile_raster: u64,
-    /// The bytes of a page record whose render cut an image or a shading draw to its window, kept
-    /// in [`Options::kept`] (brief S1-268 P1, D5): a larger record is not kept, and
+    /// The bytes of a page record whose render left an object out or cut a draw to its window,
+    /// kept in [`Options::kept`] (brief S1-268 P1, D5): a larger record is not kept, and
     /// [`KeptStats::cut_pages_dropped`] counts it; `0` keeps none, `u64::MAX` (the default) keeps
-    /// all. No refusal: the output, [`Spent`] and the warnings do not change, and the records of
-    /// no cut, the prepared pages and the image records are not bounded by it. A cut record kept
-    /// under a value below `u64::MAX` leaves the store before every other entry. It is not in the
-    /// record's key: a record kept under one value serves renders under any. [`Limits::for_ppi`]
-    /// keeps it.
+    /// all. No refusal: the output, [`Spent`] and the warnings do not change, and the records of a
+    /// render that left nothing out and cut nothing and the image records are not bounded by it.
+    /// A cut record kept under a value below `u64::MAX` leaves the store before every other entry.
+    /// It is not in the record's key: a record kept under one value serves renders under any.
+    /// [`Limits::for_ppi`] keeps it.
     pub cut_page_bytes: u64,
 }
 
@@ -538,11 +539,11 @@ impl fmt::Debug for Profiles {
 /// value an unpainted pixel has in a whole-page render; alpha 0. So windows that partition a
 /// raster give that raster, with no seam and no overlap. The window never changes the geometry
 /// (the device matrix, the default clip, every rounding): it only clips the painting and sizes
-/// the buffers. The plate list, names, equivalents and warnings are those of the page; band
-/// counters and [`Spent`] are the window's. A refusal by a limit that counts painted work can
-/// differ: a window may pass where the page refuses. An image is sampled only over the window
-/// where no sample outside it can add to the page's warnings, repairs or notes, which stay the
-/// page's.
+/// the buffers. The plate list, names and equivalents are those of the page; warnings, repairs
+/// and records are those of what the window processes; band counters and [`Spent`] are the
+/// window's. A refusal by a limit that counts painted work, or by a limit reached only by an
+/// object the window leaves out (building its clip, decoding its image), can differ: a window may
+/// pass where the page refuses.
 ///
 /// `width` and `height` are in 1 … `MAX_SIDE`, `x` and `y` in −`MAX_SIDE` … `MAX_SIDE`
 /// (`ifpdf_raster::MAX_SIDE`); a window is refused with `page_space`, [`Media::Fixed`],
@@ -798,7 +799,12 @@ pub struct Options {
     /// of threads;
     /// the default of the operations (CLI, MCP) is all cores. The render of part 2 does not use
     /// threads:
-    /// they are taken by the plate writer (`ifpdf-plates`).
+    /// they are taken by the plate writer (`ifpdf-plates`). Phase A's walks of image rows over
+    /// their device pixels run ahead on `threads − 1` workers, made at the call's first such draw
+    /// and joined before it returns: on the one-band target (brief S1-269 P1) and, for `Skew`
+    /// draws, on the fill list and under a window, beside phase B's workers there (up to
+    /// 2 × `threads` − 1 threads; brief S1-277 P1); the paints, colour and commands stay on the
+    /// calling thread in content order.
     pub threads: usize,
     /// The rows in a paint band (brief S1-36, R4): 0 means by the width, the number of plates and
     /// the bit depth (the band buffers are about 4 MiB), not by `threads`. The output does not
@@ -2021,7 +2027,7 @@ const _: fn() = || {
 /// Whether the compositor is on for a page (brief S1-20, R2): a transparency sign in the
 /// resources by the gs rule (`research/27` §1), or by the standard a `/BM` array in what is
 /// painted (`features`, the page's census signs), or by the standard a page group colour space
-/// not equal to the output (S1-50 C9, [`page_cs_composes`] with the default [`Options`]; the
+/// not equal to the output (S1-50 C9, `page_cs_composes` with the default [`Options`]; the
 /// page group is read by an `Interpreter::inks` run of the page when the other signs are
 /// absent). For the corpus census; the render decides the same way.
 pub fn compositor_enabled(
@@ -3531,6 +3537,9 @@ pub(crate) struct PageRecord {
     /// whether its eligible paths took the window's rows. Such counters serve only a render that
     /// does the same.
     unbuilt: Option<bool>,
+    /// S1-276 D4: the held area of the window render that put it; `None` for a render without a
+    /// window. A put's records are those of what its render processed.
+    window: Option<ifpdf_raster::PixelRect>,
 }
 
 impl PageRecord {
@@ -3558,6 +3567,11 @@ impl PageRecord {
     /// (brief S1-215 P4, the coordinator's decision 7 (d)) where the boxes of unbuilt clips went
     /// into its counters. It serves only a render of `threads` its phase A's memory holds
     /// ([`PageRecord::serves_threads`]).
+    ///
+    /// S1-276 D4: a window render reports only what it processes, so a put without a window
+    /// serves no window, and a window's put (one that culled and cut nothing: a cut one lies
+    /// under the cut key) serves only windows whose held area contains its own, where nothing is
+    /// culled or cut either.
     pub(crate) fn serves(&self, held: Option<ifpdf_raster::PixelRect>, threads: usize) -> bool {
         if !self.serves_threads(threads) {
             return false;
@@ -3565,6 +3579,9 @@ impl PageRecord {
         let Some(held) = held else {
             return self.unbuilt != Some(true);
         };
+        if !self.window.is_some_and(|own| device::inside(&own, &held)) {
+            return false;
+        }
         let images = self
             .extent
             .is_none_or(|extent| device::inside(&extent, &held));
@@ -4095,7 +4112,11 @@ fn run_attempt(
     let mut ran = None;
     let mut replayed = true;
     // The recording of a prepared page (brief S1-215 P4 (C)): by a fresh window render that
-    // captures its fill list for the store, charged to the store as it grows.
+    // captures its fill list for the store, charged to the store as it grows. S1-291: the walk
+    // makes every call of the page whatever the window culls (the cull is the device's, after the
+    // call), so the recording holds every object; a replay culls again for its own window. A
+    // recording keeps the answers of the skip by box of the objects its window did not cull, and
+    // no page end (`prepared::Recorder::new`, `prepared::PAGE_ENDS`).
     let mut charge = match (&kept, &capture, options.window, &fresh) {
         (Some(kept), Some(_), Some(_), Some(_)) if pass.budget.is_none() => Some(kept.charge()),
         _ => None,
@@ -4620,6 +4641,7 @@ fn run_attempt(
         extent: image_cut.extent(),
         paths: image_cut.paths(),
         unbuilt: image_cut.unbuilt(),
+        window: held_area,
     };
     device.put_a(&record.a, true);
     let result = assemble(
@@ -5273,10 +5295,23 @@ mod worker_class {
 
     use ifpdf_host::ThreadClass;
 
-    type Seen = Vec<(&'static str, ThreadId, ThreadClass)>;
+    pub(crate) type Seen = Vec<(&'static str, ThreadId, ThreadClass)>;
 
     /// `Some` — armed: (site, thread, class) of each entry into a worker body.
     static SEEN: Mutex<Option<Seen>> = Mutex::new(None);
+
+    /// Arms the record (brief S1-269 P1, T1c: the workers of phase A; that test runs on macOS).
+    #[cfg(target_os = "macos")]
+    pub(crate) fn arm() {
+        *SEEN.lock().unwrap_or_else(PoisonError::into_inner) = Some(Vec::new());
+    }
+
+    /// The record's entries, the record disarmed.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn take() -> Seen {
+        let mut seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
+        seen.take().unwrap_or_default()
+    }
 
     /// The entry of the current thread into the worker body `site`, when the record is armed.
     pub(crate) fn seen(site: &'static str) {

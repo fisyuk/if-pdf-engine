@@ -1006,3 +1006,53 @@ fn p_preserve_pair() {
         converted(&d, &input, &[])
     );
 }
+
+/// C1 (S1-263 P6): K1's file of `ifpdf-transform` `tests/refusals.rs`: two pages share the
+/// resource dictionary 7 with the RGB ICCBased space 8; page 1 also paints with the DeviceN 10
+/// whose `/Process` is space 8. Without `-difPDFKeepUnconverted` the run fails; with it page 1
+/// is left as written, named in a warning.
+#[test]
+fn c1_keep_unconverted() {
+    let d = dir("s263-c1");
+    let page1: &[u8] = b"/CS0 cs 1 0 0 sc 0 0 1 1 re f /DN0 cs 1 sc 0 0 1 1 re f";
+    let input = ifpdf_cos::testing::document(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Count 2 /Kids [3 0 R 5 0 R] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 20 20] /Contents 4 0 R /Resources 7 0 R >>"
+            .to_vec(),
+        stream("", page1),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 20 20] /Contents 6 0 R /Resources 7 0 R >>"
+            .to_vec(),
+        stream("", b"/CS0 cs 0 1 0 sc 0 0 1 1 re f"),
+        b"<< /ColorSpace << /CS0 8 0 R /DN0 10 0 R >> >>".to_vec(),
+        b"[/ICCBased 9 0 R]".to_vec(),
+        stream("/N 3", &bytes_of(WIDE)),
+        b"[/DeviceN [/Spot] 8 0 R << /FunctionType 2 /Domain [0 1] /C0 [1 1 1] /C1 [1 0 0] /N 1 >> \
+          << /Subtype /NChannel /Process << /ColorSpace 8 0 R /Components [/Red /Green /Blue] >> >>]"
+            .to_vec(),
+    ]);
+    let cmyk = "-sColorConversionStrategy=CMYK";
+    let err = fails(&d, &input, &[cmyk], "transform.not_ready");
+    assert!(err.contains("DeviceN /Process"), "{err}");
+    let output = converted(&d, &input, &[cmyk, "-difPDFKeepUnconverted=true"]);
+    let r = pdfwrite(&d, &[cmyk, "-difPDFKeepUnconverted=true"]);
+    let line = r
+        .err
+        .lines()
+        .find(|l| l.starts_with("Warning: transform.not_ready: "))
+        .unwrap_or_else(|| panic!("{}", r.err));
+    assert!(
+        line.contains("DeviceN /Process") && line.contains("; left as written: page 1 [obj "),
+        "{line}"
+    );
+    let doc = open(&output);
+    let page = doc.page(1).expect("page").expect("page");
+    let Some(Object::Ref(id)) = page.dict().get(b"Contents").cloned() else {
+        panic!("page 1 /Contents");
+    };
+    let parsed = doc.get(id).expect("contents").expect("contents");
+    let Body::Stream(contents) = &parsed.body else {
+        panic!("page 1 /Contents is not a stream");
+    };
+    assert_eq!(decoded(&doc, contents), page1);
+}

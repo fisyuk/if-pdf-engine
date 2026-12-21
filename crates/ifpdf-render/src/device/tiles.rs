@@ -522,6 +522,12 @@ impl Device<'_> {
     }
 
     /// The open implicit group at this depth of tiling cells (brief S1-85, R3).
+    /// S1-276 D1: an implicit group of a `B`, `b`, `Tr` 2, 6 with a tiling part is open: its
+    /// close waits for the next paint ([`Device::fs_paint`]), so no paint is culled.
+    pub(crate) fn fs_pending(&self) -> bool {
+        !self.fs_open.is_empty()
+    }
+
     fn fs_here(&mut self) -> Option<&mut FsOpen> {
         let depth = self.tilings_depth();
         self.fs_open.last_mut().filter(|o| o.depth == depth)

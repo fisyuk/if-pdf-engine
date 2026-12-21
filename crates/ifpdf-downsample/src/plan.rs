@@ -123,6 +123,7 @@ mod tests {
             reencode_dct: Reencode::Off,
             reencode_jpx: false,
             skip: BTreeSet::new(),
+            keep_unconverted: false,
         }
     }
 

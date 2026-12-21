@@ -2222,22 +2222,20 @@ impl Run<'_, '_> {
         let Some((default, from)) = chosen else {
             return Ok(unchanged(differs));
         };
-        // Separation or DeviceN of a stream parsed outside a soft mask group, inside the group: the
-        // luminosity in gs is not that of the same space given in the group explicitly (measurement
-        // Sh0.9, `dr-smask-nores`; S1-49 step 0 of part 2, `m_g_sep_page`), there is no rule. By the
-        // coordinator's ruling on the S1-263 P5 step 4 stop (item 3), the paints under the mask
-        // are left out, one record each, never drawn without it ([`crate::Sink::mask_left_out`]).
+        // Separation or DeviceN of a stream parsed outside a soft mask group, inside the group: ISO
+        // 32000-2 §8.6.5.6 substitutes it as a default of the mask's own stream is; the spot colour
+        // goes through its alternate into the group space (§11.7.3), then the luminosity (§11.5.3).
+        // gs draws the luminosity otherwise than for the same space given in the group explicitly
+        // (measurement Sh0.9, `dr-smask-nores`; S1-49 step 0 of part 2, `m_g_sep_page`): no rule to
+        // repeat, so the gs mode draws it by the standard too (brief S1-280 P1, S1).
         if not_blending(&default) && masked && self.cache.default_outside_mask.contains(&from) {
-            self.repair(
+            self.note(
+                crate::BY_STANDARD,
                 format!(
-                    "default_space (/{name} Separation or DeviceN of the calling stream in a soft mask group): no rule yet, what the mask covers is left out"
+                    "default_space (/{name} Separation or DeviceN of the calling stream in a soft mask group): substituted as a default of the mask's own stream, the spot colour through its alternate into the group space (ISO 32000-2 §8.6.5.6, §11.6.5.1, §11.7.3)"
                 ),
                 at,
             );
-            self.sink.mask_left_out(
-                "soft mask group in a Separation or DeviceN default space of the calling stream",
-            );
-            return Ok(unchanged(differs));
         }
         // Separation or DeviceN as the alternate of Separation and DeviceN (coordinator's ruling on
         // the S1-263 P5 step 4 stop, item 2): ISO 32000-2 §8.6.5.6 substitutes a default space for

@@ -41,6 +41,10 @@ const SEPARATION_COUNTS: &str = "Separation: the number of inputs or outputs of 
 const DEVICE_N_COUNTS: &str = "DeviceN: the number of inputs or outputs of the tint function does not match the space (ISO 32000-2 §8.6.6.5): the object is not drawn";
 /// An image in a Pattern colour space (Table 87: any space but Pattern).
 const IMAGE_PATTERN: &str = "image in a Pattern colour space (ISO 32000-2 Table 87: any colour space except Pattern): the image is not drawn";
+/// A Pattern space where the standard excludes it, met by the converter only inside another
+/// space or object (fills and strokes in a Pattern space branch off before it; brief S1-280 S5):
+/// one text for every site, no context is threaded through [`Converter::prepare`].
+const PATTERN_FORBIDDEN: &str = "Pattern colour space where the standard excludes it (ISO 32000-2 §8.6.6.3: an Indexed base; §8.6.6.4, §8.6.6.5: a Separation or DeviceN alternate; §8.7.4.3, Table 77: a shading; Table 87: an image; §8.6.5.6: a default colour space): the object is not drawn";
 
 /// A CalGray without `/WhitePoint` (Table 62: required), read with D50 (brief S1-252, D2: gs
 /// draws it, on `png16m` as the CalGray with a white point; the table cell `col.fill.calgray_nowp`).
@@ -993,29 +997,40 @@ fn mask_model(from: &From) -> crate::link::Model {
     }
 }
 
-/// The conversion `from` → `to` between service mask profiles is described (`research/27` §8.3,
-/// §18.3 item 5): of the mask profiles only Y is known (curves, the Y row of the RGB matrix, Y of
-/// the nodes of the CMYK table), X and Z are their own, the description has no inverse CMYK table
-/// of gs. Therefore described are: to gray (Y only), to the same space (identity), gray to RGB
-/// (neutral), a gray object to CMYK (curve K, `research/23` §4.4; measurement of step 6, A3
-/// `ShM-5-cmyk-gray`, for objects only — `object`). The rest (CMYK and Lab to RGB, RGB and Lab to
-/// CMYK, a gray buffer to CMYK) — without a model.
-fn mask_described(from: crate::link::Model, to: crate::link::Model, object: bool) -> bool {
+/// The colour of an object of the mask model `model` in a nested mask group of the service RGB
+/// where the mask link is not taken (S1-280 P1 S9; measure `nested_mask_gs`, the candidate of
+/// `docs/tasks/S1-280/measurements.md` that matched gs): Lab — its own luminosity, as if the
+/// nested group were absent (candidate C): the mask link into the service gray, then the gray →
+/// RGB link. Research 38 did not measure Lab in a nested RGB group (S1-280 P2 keeps this arm); a
+/// CMYK object there takes the mask link in every position, straight in the mask's gray too, with
+/// no ISO 32000-2 §10.4.2.5 arm (`research/39` §0, §4). `u` is the unit input of the leaf; the
+/// result is before the path. `None`: the pair goes by the mask link.
+fn mask_rgb_unlinked(
+    model: crate::link::Model,
+    u: &[u16],
+    intent: Intent,
+) -> Option<Result<[u16; 4], &'static str>> {
     use crate::link::Model;
-    to == Model::Gray
-        || from == to
-        || (from == Model::Gray && (to == Model::Rgb || (object && to == Model::Cmyk)))
-}
-
-/// The colour of the prepared space in a nested mask group of the model `to` is described.
-fn mask_prepared_described(prepared: &Prepared, to: crate::link::Model) -> bool {
-    match prepared {
-        Prepared::Leaf(leaf) => mask_described(mask_model(&leaf_from(leaf)), to, true),
-        Prepared::Indexed(indexed) => mask_prepared_described(&indexed.base, to),
-        Prepared::Alternate(alternate) => {
-            mask_described(mask_model(&leaf_from(&alternate.leaf)), to, true)
+    let mut out = [0u16; 4];
+    match model {
+        Model::Lab => {
+            let Ok(profiles) = crate::mask::profiles() else {
+                return Some(Err("mask profiles are not built"));
+            };
+            let (Ok(to_gray), Ok(to_rgb)) = (
+                profiles.link(Model::Lab, Model::Gray, intent),
+                profiles.link(Model::Gray, Model::Rgb, intent),
+            ) else {
+                return Some(Err("mask link is not built"));
+            };
+            let mut gray = [0u16; 1];
+            let rgb = out.get_mut(..3).unwrap_or(&mut []);
+            if to_gray.apply(u, &mut gray).is_err() || to_rgb.apply(&gray, rgb).is_err() {
+                return Some(Err("colour transform link failed"));
+            }
+            Some(Ok(out))
         }
-        _ => true,
+        Model::Gray | Model::Rgb | Model::Cmyk => None,
     }
 }
 
@@ -1561,11 +1576,12 @@ impl<'d> Converter<'d> {
     /// 8 bits of a target buffer sample from cv (brief S1-71, step 1 item 4): on an RGB or gray
     /// device, rounding ([`quant::device_eight`]) in the device buffer and in a group buffer with
     /// its own space (measurement M20 with a `/DeviceCMYK` group: `cv >> 8` gives G 30, gs and
-    /// rounding give 32; `docs/tasks/S1-71/measurements.md`); in a mask and on the plates, `cv >>
-    /// 8` ([`quant::eight`]).
+    /// rounding give 32; `docs/tasks/S1-71/measurements.md`); in the buffer of an isolated group
+    /// with `/CS` nested in a soft mask, rounding too (`research/38` §2 step 2; S1-280 P2); in the
+    /// mask's own gray buffer and on the plates, `cv >> 8` ([`quant::eight`], `research/27` §8.3).
     pub fn eight(&self) -> fn(u16) -> u8 {
         match &self.target {
-            Target::Process(group) if self.device_additive() && !group.is_mask() => {
+            Target::Process(group) if group.is_mask() || self.device_additive() => {
                 quant::device_eight
             }
             _ => quant::eight,
@@ -1783,11 +1799,12 @@ impl<'d> Converter<'d> {
 
     /// The conversion of the group buffer `from` into the parent space `to` (§6.7, §11) with intent
     /// `intent` and BPC [`Options::bpc`]; a link with a file profile goes into the `links` count of
-    /// the page. The intent is that of the state at the group's `Do` (and in the content of a soft
-    /// mask), the `/Intent` of an image with `/Matte`, and for a page group Relative (ISO 32000-2
-    /// §11.6.6, 'Final compositing'; brief S1-50, part 3, Ts4 and Ts4m). The buffer of the mask
-    /// itself does not come here and is not converted: it is the gray of the mask (decision
-    /// 2026-12-01, a luminosity mask without colour management).
+    /// the page. The intent is that of the state at the group's `Do`, the `/Intent` of an image
+    /// with `/Matte`, and for a page group Relative (ISO 32000-2 §11.6.6, 'Final compositing';
+    /// brief S1-50, part 3, Ts4); inside a soft mask (a nested group's buffer into its parent)
+    /// always Relative with compensation, as gs (`research/38` §2 step 4; S1-280 P2). The buffer of
+    /// the mask itself does not come here and is not converted: it is the gray of the mask
+    /// (decision 2026-12-01, a luminosity mask without colour management).
     pub fn buffer_convert(
         &mut self,
         from: &GroupSpace,
@@ -1795,11 +1812,15 @@ impl<'d> Converter<'d> {
         intent: Intent,
     ) -> Result<Result<BufferConvert, &'static str>, Error> {
         let (a, b) = (from.channels(), to.channels());
-        if from.is_mask() && !mask_described(from.model(), to.model(), false) {
-            return Ok(Err(
-                "buffer conversion between the internal mask profiles (RGB, CMYK) is not described",
-            ));
-        }
+        // Inside a soft mask the end link is relative colorimetric with compensation whatever the
+        // intent at the `Do` (`research/38` §2 step 4; the exception of 2026-12-01, a luminosity
+        // mask without colour management; S1-280 P2): no `intent_do` event there.
+        let in_mask = from.is_mask() || to.is_mask();
+        let intent = if in_mask {
+            Intent::RelativeColorimetric
+        } else {
+            intent
+        };
         if from.same(to) {
             return Ok(Ok(BufferConvert {
                 link: None,
@@ -3554,6 +3575,13 @@ impl<'d> Converter<'d> {
                     }
                     return Ok(Ok(out));
                 }
+                // S1-280 P1 S9, C1: Lab in a nested mask group of the service RGB.
+                if group.is_mask()
+                    && group.model() == crate::link::Model::Rgb
+                    && let Some(values) = mask_rgb_unlinked(mask_model(&from), u, intent)
+                {
+                    return Ok(values.map(|values| values.map(quantize)));
+                }
                 let same = same_space(&from, &group);
                 if same {
                     for (slot, &value) in out.iter_mut().zip(u) {
@@ -4241,18 +4269,9 @@ impl<'d> Converter<'d> {
     fn prepare(&mut self, space: &ColorSpace) -> Result<Prepared, Error> {
         // A Cal object in a soft mask is converted into the space of the mask group by colour
         // management (ISO 32000-2 §11.6.5.1, §10.3; brief S1-252, D4): its profile, as outside.
-        let prepared = self.prepare_space(space)?;
-        // A nested mask group with a service RGB or CMYK: the conversion into it is not described
-        // for all sources (`mask_described`).
-        if let Target::Process(group) = &self.target
-            && group.is_mask()
-            && !mask_prepared_described(&prepared, group.model())
-        {
-            return Ok(Prepared::Unready(
-                "CMYK, RGB or Lab colour in a nested isolated group of a soft mask with an internal RGB or CMYK: only Y is described for the mask profiles",
-            ));
-        }
-        Ok(prepared)
+        // In a nested mask group every source takes the link of the internal mask profiles
+        // (`research/38` §2 step 1; S1-280 P2).
+        self.prepare_space(space)
     }
 
     fn prepare_space(&mut self, space: &ColorSpace) -> Result<Prepared, Error> {
@@ -4264,7 +4283,7 @@ impl<'d> Converter<'d> {
             | ColorSpace::DeviceRGB
             | ColorSpace::DeviceCMYK
             | ColorSpace::CalCMYK(_) => Ok(self.leaf_of(space)),
-            ColorSpace::Pattern { .. } => Ok(Prepared::Unready("Pattern colour")),
+            ColorSpace::Pattern { .. } => Ok(Prepared::Broken(PATTERN_FORBIDDEN)),
             ColorSpace::CalGray(src) | ColorSpace::CalRGB(src) => {
                 self.cal(src, matches!(space, ColorSpace::CalRGB(_)))
             }

@@ -1895,24 +1895,38 @@ fn half_described(count: usize) -> Vec<u8> {
     catalog_packet(2, &format!("{container}\n{}", props(EX, &values)))
 }
 
-/// Check 5: a packet of N and of 2N different properties, half of them described; 2N is at the
-/// first of the `ifpdf-xmp` limits (`XMP_BUDGET`: ≈ 275 bytes per property pair, `=` — one per
-/// description, nodes ≈ 7 — `XMP_EQ` and `XMP_NODES` are further). Both packets are parsed without
-/// `truncated`, -1 and -2 are decided, each has exactly N/2 findings of -1; the `check` time of 2N
-/// to N is at most ×2.5 (the best of five; the measurements of N and 2N alternate so that a load
-/// spike hits both): a scan of the descriptions per property or a rebuild of the index would give
-/// ×4. The time is the CPU time of the test thread (`cpu_time`), not the wall clock (brief
-/// S1-81-P3); a sample repeats the check up to `cpu_time::FLOOR`, so a coarse clock cannot read 0.
+/// Check 5: packets of different properties, half of them described. A packet at the first of the
+/// `ifpdf-xmp` limits (`XMP_BUDGET`: ≈ 275 bytes per property pair, `=` — one per description,
+/// nodes ≈ 7 — `XMP_EQ` and `XMP_NODES` are further) is checked once: parsed without `truncated`,
+/// -1 and -2 decided, a -1 finding for exactly half of its properties. The time is measured on
+/// smaller packets of N and 2N properties, 2N an eighth of the limit's: the `check` time of 2N to
+/// N is below ×2.5, while a scan of the descriptions per property gives ×3.5 at these sizes (it grows
+/// towards ×4 with the size, `docs/tasks/S1-281/measurements.md`). The time is the CPU time of the
+/// test thread (`cpu_time`), not the wall clock (brief S1-81-P3); a sample repeats the check up to
+/// `cpu_time::FLOOR`, so a coarse clock cannot read 0.
+///
+/// The ratio is asserted by `cpu_time::assert_ratio_below`: the least of `cpu_time::ROUNDS` samples
+/// per size, the sizes alternating, and a ratio at or above the bound measured again, up to
+/// `cpu_time::TRIES` times in all, so a stretch of load passes and a scan fails every try. A sample
+/// of N is two checks of the N file (the time per check is its half), so under linear growth both
+/// samples last about as long (brief S1-281): the least of five favours the shorter sample under
+/// load that comes and goes, because a short run fits a quiet stretch more often. On View's Linux
+/// CI, with N and 2N at the limit and one check per sample, the least samples were 2.366 s and
+/// 7.063 s (×2.98) in a run of the test binary of 119 s against 36.5–37.4 s in its nine other runs
+/// on that host. The sizes bound the run: at most `TRIES` × `ROUNDS` × 3 checks of at most 2N
+/// before the one check at the limit, so a scan ends in a verdict within minutes in a debug build,
+/// not in an hour as with N and 2N at the limit.
 #[test]
 fn properties_scale_linearly() {
     let base = half_described(2).len();
     let unit = (half_described(2_002).len() - base) / 1_000;
-    // Property pairs — up to 90 % of `XMP_BUDGET`; properties — a multiple of 4 (N and N/2 are
-    // even).
-    let double = (ifpdf_xmp::XMP_BUDGET * 9 / 10 - base) / unit / 2 * 4;
-    let run = |count: usize, bytes: &[u8]| {
-        let (time, report) = cpu_time::per_run(|| (), |()| report(bytes, &A2B));
-        let time = time.as_secs_f64();
+    // Property pairs — up to 90 % of `XMP_BUDGET`; properties — a multiple of 4 (half of them, a
+    // whole number, is described).
+    let limit = (ifpdf_xmp::XMP_BUDGET * 9 / 10 - base) / unit / 2 * 4;
+    // 2N: an eighth of `limit`, a multiple of 4 (N and N/2 are whole).
+    let double = limit / 32 * 4;
+    // The property rules decide every property of a check of `count` properties.
+    let decided = |count: usize, report: &Report| {
         let unchecked: Vec<_> = report
             .unchecked
             .iter()
@@ -1931,21 +1945,34 @@ fn properties_scale_linearly() {
             .filter(|finding| finding.rule == "pdfa2:6.6.2.3.1-2")
             .count();
         assert_eq!(typed, 0, "{count}");
-        time
     };
-    let half = build(metadata(&half_described(double / 2)), None);
-    let full = build(metadata(&half_described(double)), None);
-    let (mut short, mut long) = (f64::INFINITY, f64::INFINITY);
-    for _ in 0..5 {
-        short = short.min(run(double / 2, &half));
-        long = long.min(run(double, &full));
-    }
+    let sizes = [double / 2, double];
+    let packets = sizes.map(half_described);
     println!(
-        "XMP properties: {} — {short:.3} s, {double} — {long:.3} s (bytes {})",
-        double / 2,
-        half_described(double).len()
+        "XMP properties: {} and {double} timed (bytes {} and {}), {limit} checked",
+        sizes[0],
+        packets[0].len(),
+        packets[1].len()
     );
-    assert!(long <= short * 2.5, "{short} → {long}");
+    let files = packets.map(|packet| build(metadata(&packet), None));
+    // N twice per sample, 2N once: both samples last about as long.
+    let checks = [2, 1];
+    cpu_time::assert_ratio_below(sizes, 2.5, |index| {
+        let (time, last) = cpu_time::per_run(
+            || (),
+            |()| {
+                (1..checks[index]).for_each(|_| drop(report(&files[index], &A2B)));
+                report(&files[index], &A2B)
+            },
+        );
+        decided(sizes[index], &last);
+        time / checks[index]
+    });
+    // After the time: a scan fails above in minutes, before the check at the limit would take hours.
+    decided(
+        limit,
+        &report(&build(metadata(&half_described(limit)), None), &A2B),
+    );
 }
 
 /// Check 5: page streams with undescribed properties until the step ceiling runs out: -1 and -2

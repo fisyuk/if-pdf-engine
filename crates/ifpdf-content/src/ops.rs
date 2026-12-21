@@ -8005,15 +8005,19 @@ pub(crate) fn annotation(
     // Not ready, 'R11+', and gs repairs (brief S1-21, R2, R9).
     let pending = annotation.pending();
     // Brief S1-172 P2, D10c, D10e: the fixed print dictionary of a printed `Watermark`, read once.
-    // A valid one is placed on the target media by the standard (§12.5.6.22) when the run has a
-    // usable one, else it stays not ready; a broken one gs ignores silently (measure `s1172_p2`),
-    // and so does the run, with a note.
+    // A valid one is placed on the target media by the standard (§12.5.6.22); a run given none
+    // places it on the page's `MediaBox` (Table 193; brief S1-280 P1, S2). A broken one gs ignores
+    // silently (measure `s1172_p2`), and so does the run, with a note.
     let placing = if pending.fixed_print {
         match fixed_print_entry(run, &annotation)? {
-            FixedEntry::Valid(print) => Some((
-                print,
-                usable_media(run.it.target_media, run.it.options.device),
-            )),
+            FixedEntry::Valid(print) => {
+                let device = run.it.options.device;
+                let media = run
+                    .it
+                    .target_media
+                    .unwrap_or_else(|| media_box_media(run.page, device));
+                Some((print, usable_media(Some(media), device)))
+            }
             FixedEntry::Broken(defect) => {
                 let text =
                     format!("Watermark /FixedPrint {defect} (ISO 32000-2 Table 194): ignored");
@@ -8041,17 +8045,10 @@ pub(crate) fn annotation(
             run.memo.feature(feature);
         }
     }
-    // S1-263 P5-7: gs's own drawing the engine lacks, and a valid `/FixedPrint` with no usable
-    // target media (§12.5.6.22 places it relative to the media): the annotation left out.
-    if run.pick.is_none() {
-        if pending.synth {
-            unmodelled(run, ANNOT_SYNTH);
-            return Ok(());
-        }
-        if matches!(placing, Some((_, None))) {
-            unmodelled(run, FIXED_NO_MEDIA);
-            return Ok(());
-        }
+    // S1-263 P5-7: gs's own drawing the engine lacks: the annotation left out.
+    if run.pick.is_none() && pending.synth {
+        unmodelled(run, ANNOT_SYNTH);
+        return Ok(());
     }
     // Brief S1-252 P3d, D9 (measure `p3d`, `non.*`, `noas.*`): an absent `/AP /N` and an `/AP /N`
     // state dictionary without `/AS` take only their annotation. gs draws the `/R`, then `/D`
@@ -8617,9 +8614,6 @@ pub(crate) fn annotation(
 
 /// The kind of an annotation gs draws by its own means (S1-263 P5-7).
 const ANNOT_SYNTH: &str = "an annotation appearance a reader draws by its own means";
-/// The kind of a valid `/FixedPrint` with no usable target media (S1-263 P5-7).
-const FIXED_NO_MEDIA: &str =
-    "Watermark /FixedPrint with no usable target media (ISO 32000-2 12.5.6.22)";
 /// The note of `/CA`, `/ca` of an annotation with an appearance stream (S1-263 P5-7).
 pub(crate) const ANNOT_CA_IGNORED: &str =
     "annotation /CA, /ca with an appearance stream are not used (ISO 32000-2 Table 166): ignored";
@@ -10121,6 +10115,21 @@ fn fixed_print_entry(run: &mut Run<'_, '_>, annotation: &Annotation) -> Result<F
         h,
         v,
     }))
+}
+
+/// The media of a `Watermark` with `/FixedPrint` whose target media is not known (ISO 32000-2
+/// Table 193: relative to the page's `MediaBox`; brief S1-280 P1, S2). Media space is pt with its
+/// origin at the box's lower left corner: a media point p is the user-space point (llx, lly) +
+/// p / `UserUnit`, then `device` ([`crate::Options::device`], which holds the rotation, the box
+/// shift and `/UserUnit` once); the sides are the box's times `UserUnit`.
+fn media_box_media(page: &ifpdf_model::Page<'_>, device: [f64; 6]) -> crate::TargetMedia {
+    let b = page.media_box();
+    let unit = page.user_unit();
+    let to_user = Matrix::new([1.0 / unit, 0.0, 0.0, 1.0 / unit, b.left, b.bottom]);
+    crate::TargetMedia {
+        size: [(b.right - b.left) * unit, (b.top - b.bottom) * unit],
+        device: to_user.then(&Matrix::new(device)).exact,
+    }
 }
 
 /// The target media a `Watermark` with `/FixedPrint` is placed on (brief S1-172 P2, D10e): its

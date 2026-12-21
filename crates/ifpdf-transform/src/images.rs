@@ -14,7 +14,7 @@
 //! Indexed array over a translatable base: the new table, data kept. Other keys keep
 //! their order, names and values.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use ifpdf_color::Intent;
@@ -25,7 +25,7 @@ use ifpdf_model::{Bytes, Dict, Document, Name, ObjId, Object};
 
 use crate::error::{Error, code};
 use crate::numbers;
-use crate::pass::{Collected, Colors, InlineUse, Kind, contains_ref, name_token};
+use crate::pass::{Collected, Colors, InlineUse, Kind, Unit, contains_ref, name_token};
 use crate::plan::{ImageEncode, Model};
 use crate::spaces::Rewrite;
 
@@ -52,16 +52,24 @@ pub(crate) struct Images {
     /// New 1-bit `/Mask` image masks in place of colour keys (T16): number (after the new
     /// tint functions), dictionary, Flate data.
     pub masks: Vec<(ObjId, Dict, Bytes)>,
+    /// The notes of the `/SMask` reading the render shares (brief S1-263 P6-7): the mask and the
+    /// render's `pdf.content` text, once each.
+    pub notes: Vec<(ObjId, String)>,
 }
 
 /// Converted image: encoded data and, for a colour key in force, the 1-bit mask: width,
 /// height, rows (1: not painted).
-struct Converted {
+#[derive(Clone)]
+pub(crate) struct Converted {
     encoded: Encoded,
     mask: Option<(u32, u32, Vec<u8>)>,
     /// m′: the converted matte colour written into the soft mask (T12).
     matte: Option<Vec<f64>>,
 }
+
+/// Image conversions kept between the repeats of `Plan::keep_unconverted` (P6-3): number →
+/// (places, intent, result).
+pub(crate) type Reused = BTreeMap<ObjId, (BTreeSet<String>, Intent, Result<Converted, Refusal>)>;
 
 /// Pre-blended data (T12, §11.6.5.2): the soft mask, its `/Matte` colour m and α of each
 /// parent pixel (row by row).
@@ -73,7 +81,7 @@ struct Matte {
 }
 
 /// Refusal of one image: code and kind.
-type Refusal = (&'static str, String);
+pub(crate) type Refusal = (&'static str, String);
 
 /// Cache entries of one image before it is cleared.
 const CACHE: usize = 1 << 20;
@@ -94,9 +102,14 @@ pub(crate) fn decide(
     // Soft masks with `/Matte` written (T12): m′.
     let mut mattes: BTreeMap<ObjId, Vec<f64>> = BTreeMap::new();
     for (id, image_use) in &used {
+        // A kept image (P6-2) is left as written, as an image of a mask: the region gets a copy.
+        if out.unconverted.object(*id) {
+            out.mask_images.insert(*id);
+            continue;
+        }
         let refuse = |out: &mut Collected, code: &'static str, kind: &str| {
             for place in &image_use.places {
-                out.refuse(code, kind, place.clone());
+                out.refuse(code, kind, place.clone(), Unit::Object(*id));
             }
         };
         let Some((intent, kind, image)) = image_use.contexts.first() else {
@@ -174,7 +187,7 @@ pub(crate) fn decide(
                     continue;
                 };
                 let left = memory.saturating_sub(images.bytes);
-                let matte = match matte_of(doc, out, image, &dict, left)? {
+                let matte = match matte_of(doc, out, image, &dict, left, &mut images.notes)? {
                     Ok(matte) => matte,
                     Err((code, why)) => {
                         refuse(out, code, &why);
@@ -182,7 +195,34 @@ pub(crate) fn decide(
                     }
                 };
                 let left = left.saturating_sub(matte.as_ref().map_or(0, |m| m.alpha.len() * 4));
-                match convert(colors, image, space, *intent, encode, left, matte.as_ref())? {
+                // A conversion of the last repeat whose callers are the same (P6-3): an image
+                // without `/Matte`, within what is left of the memory.
+                let reused = match (matte.is_none(), colors.converted.get(id)) {
+                    (true, Some((places, at, result)))
+                        if *places == image_use.places
+                            && at == intent
+                            && result
+                                .as_ref()
+                                .map_or(true, |c| c.encoded.data.len() <= left) =>
+                    {
+                        Some(result.clone())
+                    }
+                    _ => None,
+                };
+                let result = match reused {
+                    Some(result) => result,
+                    None => {
+                        let result =
+                            convert(colors, image, space, *intent, encode, left, matte.as_ref())?;
+                        if out.unconverted.on && matte.is_none() {
+                            colors
+                                .converted
+                                .insert(*id, (image_use.places.clone(), *intent, result.clone()));
+                        }
+                        result
+                    }
+                };
+                match result {
                     Ok(Converted {
                         encoded,
                         mask,
@@ -278,15 +318,18 @@ fn number(v: f64) -> Object {
 }
 
 /// Pre-blended data of image `dict` (event `image`, T12): its soft mask with `/Matte`, read
-/// in full through `ifpdf-image` (every filter, DCT and JPX included, as the renderer reads
-/// it). A mask shared with an image that is not converted, unreadable or of another size
-/// than the image: `transform.matte`; α over `memory` (4 bytes a pixel): `pdf.limit`.
+/// as the render reads it ([`ifpdf_image::smask::read`], brief S1-263 P6-7) and in full through
+/// `ifpdf-image` (every filter, DCT and JPX included). A `/Matte` the reading takes as absent, an
+/// ignored, dropped or forbidden `/SMask`: no pre-blend; the reading's notes go to `notes` at the
+/// mask. A mask shared with an image that is not converted, unreadable or of another size than
+/// the image: `transform.matte`; α over `memory` (4 bytes a pixel): `pdf.limit`.
 fn matte_of(
     doc: &Document,
     out: &Collected,
     image: &Image,
     dict: &Dict,
     memory: usize,
+    notes: &mut Vec<(ObjId, String)>,
 ) -> Result<Result<Option<Matte>, Refusal>, Error> {
     let mask = dict.get(b"SMask");
     let Some(mask) = mask.and_then(|mask| crate::pass::end_of(doc, mask)) else {
@@ -295,9 +338,23 @@ fn matte_of(
     let Some(value) = doc.value(mask).ok().flatten() else {
         return Ok(Ok(None));
     };
-    let (Some(stream), Some(Object::Array(matte))) =
-        (value.stream(), value.dict().and_then(|d| d.get(b"Matte")))
-    else {
+    // An error reading objects: no pre-blend, as an unreadable mask object.
+    let Ok(soft) = ifpdf_image::smask::read(doc, image) else {
+        return Ok(Ok(None));
+    };
+    let ifpdf_image::smask::Soft::Image(mut soft, matte, read_notes) = soft else {
+        return Ok(Ok(None));
+    };
+    for text in read_notes {
+        let note = (mask, text);
+        if !notes.contains(&note) {
+            notes.push(note);
+        }
+    }
+    let Some(m) = matte else {
+        return Ok(Ok(None));
+    };
+    let Some(stream) = value.stream() else {
         return Ok(Ok(None));
     };
     let refusal = |why: &str| Ok(Err((code::MATTE, why.to_string())));
@@ -314,14 +371,6 @@ fn matte_of(
     if w <= 0 || h <= 0 || w != int(dict, b"Width") || h != int(dict, b"Height") {
         return refusal("soft mask /Matte of another size than the image");
     }
-    let bits = int(mask_dict, b"BitsPerComponent");
-    if !matches!(bits, 1 | 2 | 4 | 8 | 16) {
-        return refusal("soft mask /Matte unreadable");
-    }
-    let m: Option<Vec<f64>> = matte.iter().map(object_number).collect();
-    let Some(m) = m else {
-        return refusal("soft mask /Matte unreadable");
-    };
     let (d0, d1) = match mask_dict.get(b"Decode") {
         Some(Object::Array(d)) => match (
             d.first().and_then(object_number),
@@ -352,15 +401,11 @@ fn matte_of(
             format!("soft mask limit: need {need}, limit {limit}"),
         ))
     };
-    let src = Src::Value(value.clone());
-    let Ok(soft) = ifpdf_image::smask::soft_mask(doc, image, &src) else {
-        return refusal("soft mask /Matte unreadable");
-    };
     // Brief S1-263 P2-2: the kinds the render skips keep their former error here (`undrawn`).
-    let mut opened = match ifpdf_image::smask::open_smask(doc, &soft, &limits, &mut work)
+    let mut opened = match ifpdf_image::smask::open_smask(doc, &mut soft, &limits, &mut work)
         .map_err(ifpdf_image::Error::undrawn)
     {
-        Ok(opened) => opened,
+        Ok((opened, _)) => opened,
         Err(ifpdf_image::Error::Limit { need, limit, .. }) => return limit_error(need, limit),
         Err(_) => return refusal("soft mask /Matte unreadable"),
     };
@@ -476,7 +521,12 @@ fn decide_inline(
         };
         match result {
             Ok(text) => images.inline.push((used.span, text, used.place.clone())),
-            Err((code, why)) => out.refuse(code, &why, used.place.clone()),
+            Err((code, why)) => out.refuse(
+                code,
+                &why,
+                used.place.clone(),
+                Unit::Stream(used.span.from.stream.id()),
+            ),
         }
     }
     Ok(())
@@ -925,6 +975,11 @@ fn image_error(error: &ifpdf_image::Error) -> Result<Result<Converted, Refusal>,
             code::LIMIT,
             format!("image limit: need {need}, limit {limit}"),
         )),
+        // Only `open_mask` raises it (brief S1-263 P6-6), which this transform does not call: an
+        // image's own data is never a `/Mask` stream.
+        ifpdf_image::Error::Forbidden { .. } => {
+            Ok(Err((code::NOT_READY, "image data unreadable".to_string())))
+        }
         _ => Ok(Err((code::NOT_READY, "image data unreadable".to_string()))),
     }
 }

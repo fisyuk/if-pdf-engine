@@ -166,42 +166,140 @@ fn annotated(annot: &str) -> Vec<u8> {
     .pdf()
 }
 
+/// The objects of [`fixed_print_rot`]: the page with `page` keys and `content`, the appearance 5 (a
+/// 40 × 40 magenta square).
+fn fixed_objects(page: &str, content: &str) -> Vec<(u32, String)> {
+    vec![
+        (1, "<< /Type /Catalog /Pages 2 0 R >>".to_string()),
+        (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string()),
+        (
+            3,
+            format!("<< /Type /Page /Parent 2 0 R {page} /Resources << >> /Contents 4 0 R >>"),
+        ),
+        (4, model::stream("", content)),
+        (
+            5,
+            model::stream(
+                "/Type /XObject /Subtype /Form /BBox [0 0 40 40]",
+                "0 1 0 0 k 0 0 40 40 re f",
+            ),
+        ),
+    ]
+}
+
+/// The page keys of [`fixed_print_rot`].
+const FIXED_ROT_PAGE: &str = "/MediaBox [0 0 100 50] /UserUnit 2 /Rotate 90 /Annots [<< /Type \
+                              /Annot /Subtype /Watermark /F 4 /Rect [40 40 80 80] /AP << /N 5 0 \
+                              R >> /FixedPrint << /Type /FixedPrint /Matrix [1 0 0 1 -30 0] /H \
+                              0.5 /V 0.5 >> >>]";
+
+/// S2 of S1-280 P1 (ISO 32000-2 Table 193): a `Media::Fixed` canvas is known target media. The
+/// page of [`fixed_print_rot`] on a 160 × 240 pt canvas places R′ = [−30 0 10 40] moved by
+/// (0.5·160, 0.5·240) on [50 120 90 160], inside the page region [0 0 100 200] at the canvas's
+/// lower left (its page-box clip stays). The twin draws the appearance there by content on an
+/// upright 160 × 240 page. It catches the page box taken instead of the canvas ([20 100 60 140]).
+#[test]
+fn fixed_print_on_fixed_canvas() {
+    let render = |pdf: &[u8], media: ifpdf_render::Media| {
+        let doc = common::open(pdf);
+        let page = doc.page(1).expect("page").expect("the page is readable");
+        let mut options = ifpdf_render::Options::new(72);
+        options.media = media;
+        ifpdf_render::render(&doc, &page, &options).expect("render")
+    };
+    let pdf = model::build(
+        "1.7",
+        &fixed_objects(FIXED_ROT_PAGE, "0.2 0 0 0 k 0 0 200 200 re f"),
+        "",
+        &[],
+    );
+    let own = render(
+        &pdf,
+        ifpdf_render::Media::Fixed {
+            width: 160.0,
+            height: 240.0,
+        },
+    );
+    let twin = model::build(
+        "1.7",
+        &fixed_objects(
+            "/MediaBox [0 0 160 240]",
+            "0.2 0 0 0 k 0 0 100 200 re f 0 1 0 0 k 50 120 40 40 re f",
+        ),
+        "",
+        &[],
+    );
+    let twin = render(&twin, ifpdf_render::Media::Page);
+    assert_eq!(
+        common::plates_hash(&common::to_gsref(&own.plates)),
+        common::plates_hash(&common::to_gsref(&twin.plates)),
+        "≠ the twin"
+    );
+    assert!(
+        own.warnings
+            .iter()
+            .any(|w| w.code == "pdf.by_standard" && w.text.contains("§12.5.6.22")),
+        "{:?}",
+        own.warnings
+    );
+    assert!(own.omitted.list.is_empty(), "{:?}", own.omitted.list);
+}
+
+/// S2 of S1-280 P1 (ISO 32000-2 Table 193): a page-space render has no target media, so the
+/// `Watermark` is placed on the page's `MediaBox`; the `Media::Page` render places it on the page box,
+/// the same box here. The page of [`fixed_print_rot`] without `/Rotate` (page space ignores it) on
+/// `MediaBox` [40 30 140 80] with `/UserUnit 2`: both renders equal byte for byte, both with the
+/// note. It catches the box shift or `/UserUnit` of the fallback applied twice or not at all.
+#[test]
+fn fixed_print_in_page_space_on_media_box() {
+    let render = |pdf: &[u8], page_space: bool| {
+        let doc = common::open(pdf);
+        let page = doc.page(1).expect("page").expect("the page is readable");
+        let mut options = ifpdf_render::Options::new(72);
+        options.page_space = page_space;
+        ifpdf_render::render(&doc, &page, &options).expect("render")
+    };
+    let page = FIXED_ROT_PAGE
+        .replace("/MediaBox [0 0 100 50]", "/MediaBox [40 30 140 80]")
+        .replace(" /Rotate 90", "");
+    let pdf = model::build(
+        "1.7",
+        &fixed_objects(&page, "0.2 0 0 0 k 0 0 200 200 re f"),
+        "",
+        &[],
+    );
+    let (own, on_page) = (render(&pdf, true), render(&pdf, false));
+    assert_eq!(
+        common::plates_hash(&common::to_gsref(&own.plates)),
+        common::plates_hash(&common::to_gsref(&on_page.plates)),
+        "page space ≠ the page box"
+    );
+    for rendered in [&own, &on_page] {
+        assert!(
+            rendered
+                .warnings
+                .iter()
+                .any(|w| w.code == "pdf.by_standard" && w.text.contains("§12.5.6.22")),
+            "{:?}",
+            rendered.warnings
+        );
+        assert!(
+            rendered.omitted.list.is_empty(),
+            "{:?}",
+            rendered.omitted.list
+        );
+    }
+}
+
 /// T2 of S1-172 P2 (D10a, D10b): a printed `Watermark` with a valid `/FixedPrint` on a page with
 /// `/UserUnit 2` and `/Rotate 90` (MediaBox [0 0 100 50], the target media 100 × 200 pt) is placed
 /// by ISO 32000-2 §12.5.6.22: R′ = [−30 0 10 40] moved by (0.5·100, 0.5·200) lands on
 /// [20 100 60 140] of the media, unscaled. The twin draws the appearance there by content on an
 /// upright 100 × 200 page. gs ignores the key. One `tiffsep` job: the placement adds no 16-bit code.
 fn fixed_print_rot() -> Case {
-    let objects = |page: &str, content: &str| {
-        vec![
-            (1, "<< /Type /Catalog /Pages 2 0 R >>".to_string()),
-            (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string()),
-            (
-                3,
-                format!("<< /Type /Page /Parent 2 0 R {page} /Resources << >> /Contents 4 0 R >>"),
-            ),
-            (4, model::stream("", content)),
-            (
-                5,
-                model::stream(
-                    "/Type /XObject /Subtype /Form /BBox [0 0 40 40]",
-                    "0 1 0 0 k 0 0 40 40 re f",
-                ),
-            ),
-        ]
-    };
+    let objects = fixed_objects;
     let fill = "0.2 0 0 0 k 0 0 200 200 re f";
-    let pdf = model::build(
-        "1.7",
-        &objects(
-            "/MediaBox [0 0 100 50] /UserUnit 2 /Rotate 90 /Annots [<< /Type /Annot /Subtype \
-             /Watermark /F 4 /Rect [40 40 80 80] /AP << /N 5 0 R >> /FixedPrint << /Type \
-             /FixedPrint /Matrix [1 0 0 1 -30 0] /H 0.5 /V 0.5 >> >>]",
-            fill,
-        ),
-        "",
-        &[],
-    );
+    let pdf = model::build("1.7", &objects(FIXED_ROT_PAGE, fill), "", &[]);
     let twin = model::build(
         "1.7",
         &objects(

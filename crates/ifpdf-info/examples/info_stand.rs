@@ -13,7 +13,13 @@
 //!   list's labels, counts, sums, times).
 //! - `info_stand --forms <list> --out <CSV>` — corpus, brief S1-261, K1: `info_request` off, with
 //!   `Request::forms`, and with `forms` and `forms_hidden`, alternating, five times each per file;
-//!   numbers only.
+//!   numbers only. Brief S1-274: `links_ok` (every `FormPlacement::parent` of both reports
+//!   resolves) and `depth` (the longest chain of links plus 1).
+//! - `info_stand --grid <dir>` — brief S1-274, K1: writes the step-and-repeat grids `grid-r.pdf`
+//!   (one column and one copy form, repeated) and `grid-d.pdf` (a form per placement) into `dir`.
+#[path = "../tests/common/mod.rs"]
+mod common;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::time::Instant;
@@ -36,9 +42,10 @@ fn main() {
         ["--list", list, "--out", out] => stand(list, out),
         ["--layers", list, "--out", out] => layers(list, out),
         ["--forms", list, "--out", out] => forms(list, out),
+        ["--grid", dir] => grid(dir),
         _ => {
             eprintln!(
-                "info_stand --json <PDF> | --list <list> --out <CSV> | --layers <list> --out <CSV> | --forms <list> --out <CSV>"
+                "info_stand --json <PDF> | --list <list> --out <CSV> | --layers <list> --out <CSV> | --forms <list> --out <CSV> | --grid <dir>"
             );
             std::process::exit(2);
         }
@@ -559,6 +566,62 @@ fn forms_note(note: &ifpdf_info::Note) -> bool {
     rest.starts_with("forms: ")
 }
 
+/// The links of `forms` (brief S1-274): the longest chain of `FormPlacement::parent` plus 1 (0
+/// without placements), or `None` when a link names no other form's entry, an index past its
+/// `placements`, a placement on another page, or closes a cycle.
+fn links(forms: &[ifpdf_info::FormData]) -> Option<usize> {
+    let at: BTreeMap<[u32; 2], usize> = forms
+        .iter()
+        .enumerate()
+        .map(|(index, form)| (form.id, index))
+        .collect();
+    let mut up: Vec<Vec<Option<(usize, usize)>>> = Vec::with_capacity(forms.len());
+    for form in forms {
+        let mut row = Vec::with_capacity(form.placements.len());
+        for placed in &form.placements {
+            row.push(match &placed.parent {
+                None => None,
+                Some(parent) => {
+                    let entry = at.get(&parent.form).copied()?;
+                    let enclosing = forms.get(entry)?.placements.get(parent.placement)?;
+                    if parent.form == form.id || enclosing.page != placed.page {
+                        return None;
+                    }
+                    Some((entry, parent.placement))
+                }
+            });
+        }
+        up.push(row);
+    }
+    let total: usize = up.iter().map(Vec::len).sum();
+    // 0: not yet known.
+    let mut depth: Vec<Vec<usize>> = up.iter().map(|row| vec![0; row.len()]).collect();
+    let mut deepest = 0;
+    for start in 0..forms.len() {
+        for first in 0..up[start].len() {
+            let mut chain = Vec::new();
+            let mut next = Some((start, first));
+            let mut known = 0;
+            while let Some((form, placement)) = next {
+                if depth[form][placement] != 0 {
+                    known = depth[form][placement];
+                    break;
+                }
+                if chain.len() > total {
+                    return None;
+                }
+                chain.push((form, placement));
+                next = up[form][placement];
+            }
+            for (steps, (form, placement)) in chain.iter().rev().enumerate() {
+                depth[*form][*placement] = known + steps + 1;
+            }
+            deepest = deepest.max(depth[start][first]);
+        }
+    }
+    Some(deepest)
+}
+
 fn forms(list: &str, out: &str) {
     let text = std::fs::read_to_string(list).unwrap_or_default();
     let Ok(mut file) = std::fs::File::create(out) else {
@@ -567,7 +630,7 @@ fn forms(list: &str, out: &str) {
     };
     let _ = writeln!(
         file,
-        "label,result,pages,same_forms,same_hidden,operators_off,operators_forms,operators_hidden,second_operators,second_pages,forms,placements,piece_info,max_placements,placements_oc,added_hidden,notes,median_off_s,median_forms_s,median_hidden_s"
+        "label,result,pages,same_forms,same_hidden,operators_off,operators_forms,operators_hidden,second_operators,second_pages,forms,placements,piece_info,max_placements,placements_oc,added_hidden,notes,median_off_s,median_forms_s,median_hidden_s,links_ok,depth"
     );
     let cancel = ifpdf_host::Cancel::new();
     for (index, line) in text.lines().enumerate() {
@@ -582,7 +645,7 @@ fn forms(list: &str, out: &str) {
         let doc = match open(path) {
             Ok(doc) => doc,
             Err((code, _)) => {
-                let _ = writeln!(file, "{label},open:{code},,,,,,,,,,,,,,,,,,");
+                let _ = writeln!(file, "{label},open:{code},,,,,,,,,,,,,,,,,,,,");
                 continue;
             }
         };
@@ -601,7 +664,7 @@ fn forms(list: &str, out: &str) {
             }
         }
         let [Some(Ok(off)), Some(Ok(with)), Some(Ok(hidden))] = reports else {
-            let _ = writeln!(file, "{label},info:refused,,,,,,,,,,,,,,,,,,");
+            let _ = writeln!(file, "{label},info:refused,,,,,,,,,,,,,,,,,,,,");
             continue;
         };
         let same = |report: &ifpdf_info::Report| {
@@ -623,13 +686,16 @@ fn forms(list: &str, out: &str) {
             .count();
         let notes = with.notes.iter().filter(|note| forms_note(note)).count()
             + hidden.notes.iter().filter(|note| forms_note(note)).count();
+        let depth = links(listed);
+        let links_ok =
+            depth.is_some() && links(hidden.data.forms.as_deref().unwrap_or_default()).is_some();
         let (operators_off, ..) = form_operators(&doc, false, false);
         let (operators_forms, ..) = form_operators(&doc, true, false);
         let (operators_hidden, second, twice) = form_operators(&doc, true, true);
         let [time_off, time_forms, time_hidden] = times;
         let _ = writeln!(
             file,
-            "{label},ok,{},{},{},{operators_off},{operators_forms},{operators_hidden},{second},{twice},{},{placements},{},{},{},{added},{notes},{:.4},{:.4},{:.4}",
+            "{label},ok,{},{},{},{operators_off},{operators_forms},{operators_hidden},{second},{twice},{},{placements},{},{},{},{added},{notes},{:.4},{:.4},{:.4},{},{}",
             doc.page_count(),
             u8::from(same(&with)),
             u8::from(same(&hidden)),
@@ -648,7 +714,134 @@ fn forms(list: &str, out: &str) {
             median(time_off),
             median(time_forms),
             median(time_hidden),
+            u8::from(links_ok),
+            depth.unwrap_or(0),
         );
         let _ = file.flush();
+    }
+}
+
+// ---- brief S1-274, K1: the step-and-repeat grids ----
+
+/// A form of the grids: `/BBox [0 0 width height]`, its `/XObject` resources and its content.
+fn grid_form(
+    width: u32,
+    height: u32,
+    extra: &str,
+    xobjects: &[(String, u32)],
+    body: &str,
+) -> Vec<u8> {
+    let names: Vec<String> = xobjects
+        .iter()
+        .map(|(name, number)| format!("/{name} {number} 0 R"))
+        .collect();
+    common::stream(
+        &format!(
+            "/Type /XObject /Subtype /Form /BBox [0 0 {width} {height}]{extra} /Resources <</XObject <<{}>>>>",
+            names.join(" ")
+        ),
+        body.as_bytes(),
+    )
+}
+
+/// A copy of the grids: `/Matrix [1 0 0 1 1 1]` and 100 rectangles, each in its own CMYK; `seed`
+/// varies the values from copy to copy.
+fn grid_copy(seed: usize) -> Vec<u8> {
+    let mut body = String::new();
+    for rectangle in 0..100usize {
+        let value = |step: usize| ((rectangle * step + seed) % 101) as f64 / 100.0;
+        body.push_str(&format!(
+            "{:.2} {:.2} {:.2} {:.2} k {} {} 0.1 0.1 re f\n",
+            value(13),
+            value(17),
+            value(19),
+            value(23),
+            1 + rectangle % 10,
+            1 + rectangle / 10
+        ));
+    }
+    grid_form(12, 12, " /Matrix [1 0 0 1 1 1]", &[], &body)
+}
+
+/// The grid: the sheet `S` at the page, three blocks, 10 columns per block, 49 copies per column
+/// (1504 placements, depth 4). `distinct`: every column and copy placement paints its own form.
+fn grid_bytes(distinct: bool) -> Vec<u8> {
+    const SHEET: u32 = 100;
+    let mut doc = common::Doc::new(vec![
+        common::Page::new(b"q 1 0 0 1 10 10 cm /S Do Q", "<</XObject <</S 100 0 R>>>>")
+            .extra(" /MediaBox [0 0 2000 2000]"),
+    ]);
+    let blocks = [SHEET + 1, SHEET + 2, SHEET + 3];
+    doc = doc.obj(
+        SHEET,
+        &grid_form(
+            1990,
+            1990,
+            "",
+            &[
+                ("B1".to_string(), blocks[0]),
+                ("B2".to_string(), blocks[1]),
+                ("B3".to_string(), blocks[2]),
+            ],
+            "q /B1 Do Q q 1 0 0 1 600 0 cm /B2 Do Q q 0 1 -1 0 1800 0 cm /B3 Do Q",
+        ),
+    );
+    let mut next = SHEET + 4;
+    let mut take = || {
+        let number = next;
+        next += 1;
+        number
+    };
+    let mut copies = 0usize;
+    // grid-r: one column form and one copy form.
+    let shared = (!distinct).then(|| (take(), take()));
+    if let Some((column, copy)) = shared {
+        let body: String = (0..49)
+            .map(|i| format!("q 1 0 0 1 0 {} cm /U Do Q ", 12 * i))
+            .collect();
+        doc = doc
+            .obj(
+                column,
+                &grid_form(20, 600, "", &[("U".to_string(), copy)], &body),
+            )
+            .obj(copy, &grid_copy(0));
+    }
+    for block in blocks {
+        let mut columns = Vec::new();
+        let mut body = String::new();
+        for j in 0..10 {
+            let (name, column) = match shared {
+                Some((column, _)) => ("C".to_string(), column),
+                None => (format!("C{j}"), take()),
+            };
+            body.push_str(&format!("q 1 0 0 1 {} 0 cm /{name} Do Q ", 20 * j));
+            if !columns.iter().any(|(_, number)| *number == column) {
+                columns.push((name, column));
+            }
+            if shared.is_none() {
+                let mut own = Vec::new();
+                let mut text = String::new();
+                for i in 0..49 {
+                    let copy = take();
+                    copies += 1;
+                    text.push_str(&format!("q 1 0 0 1 0 {} cm /U{i} Do Q ", 12 * i));
+                    own.push((format!("U{i}"), copy));
+                    doc = doc.obj(copy, &grid_copy(copies));
+                }
+                doc = doc.obj(column, &grid_form(20, 600, "", &own, &text));
+            }
+        }
+        doc = doc.obj(block, &grid_form(600, 600, "", &columns, &body));
+    }
+    doc.bytes()
+}
+
+fn grid(dir: &str) {
+    for (name, distinct) in [("grid-r.pdf", false), ("grid-d.pdf", true)] {
+        let path = std::path::Path::new(dir).join(name);
+        if let Err(error) = std::fs::write(&path, grid_bytes(distinct)) {
+            eprintln!("{}: {error}", path.display());
+            std::process::exit(2);
+        }
     }
 }

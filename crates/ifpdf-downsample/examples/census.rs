@@ -425,6 +425,7 @@ fn describe(doc: &Document, key: &Key, seen: &Seen, c: &mut Counts) -> Option<&'
                 ImageError::Pdf(_) => "pdf",
                 ImageError::Repair(_) => "repair",
                 ImageError::NotReady(_) => "not_ready",
+                ImageError::Forbidden { .. } => "forbidden",
                 // Not after `undrawn`.
                 ImageError::Drawn { .. } | ImageError::External { .. } => "drawn",
             };

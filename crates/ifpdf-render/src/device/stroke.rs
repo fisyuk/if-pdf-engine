@@ -53,6 +53,9 @@ pub(super) struct Strokes {
     /// dash in user space, fill and stroke per glyph): into the discrepancy count and its own
     /// `pdf.by_standard` text (brief S1-18, step 5).
     pub(super) text_differs: u64,
+    /// S1-276 D1: a stroke that can write the memory (stroke adjustment with a butt cap, the only
+    /// case §5.4's write takes) was met on the page: until then the memory is surely empty.
+    written: bool,
 }
 
 /// The pen of a glyph path stroke (brief S1-18, step 5; `research/25` §11.1; ISO 32000-1 §9.3.6):
@@ -92,7 +95,33 @@ impl Strokes {
             reflected: xy * yx > xx * yy,
             dash: None,
             text_differs: 0,
+            written: false,
         }
+    }
+
+    /// Whether a stroke in `state` adjusts (an unset `/SA` is `false`, Table 52; in the gs mode,
+    /// the gs fit), as [`Stroke::adjust`] takes it.
+    fn adjust(&self, state: &GState<'_>) -> bool {
+        state.stroke_adjust.unwrap_or(self.gs && self.gs_adjust)
+    }
+
+    /// S1-276 D1: a culled stroke erases the memory ([`Device::stroke_cull_memory`]).
+    pub(super) fn forget_culled(&mut self) {
+        self.gradient.forget();
+    }
+
+    /// S1-276 D1: a paint with a stroke part in `state` was met (drawn or culled): one that adjusts
+    /// with a butt cap can leave the memory written.
+    pub(super) fn note_writer(&mut self, state: &GState<'_>) {
+        if self.adjust(state) && state.line.cap == 0 {
+            self.written = true;
+        }
+    }
+
+    /// S1-276 D3 (row 7): no paint met so far can have written the §5.4 memory
+    /// ([`Strokes::note_writer`]): it is empty, and a stroked show that cannot write leaves it so.
+    pub(super) fn unwritten(&self) -> bool {
+        !self.written
     }
 
     /// Entry into a Type 3 glyph (`Scope::Glyph`, brief S1-18 R10) — also when the glyph is
@@ -323,6 +352,7 @@ impl Device<'_> {
         // events leave it ([`Strokes::mark`] of a fill).
         if let (Some(_), Some(gradient)) = (run.stroke, gradient) {
             self.strokes.gradient = gradient.clone();
+            self.strokes.written = true;
         }
         if run.event > run.stroke {
             if self.strokes.compositor {
@@ -499,6 +529,119 @@ impl Device<'_> {
             Draw::Trace => Pass::Trace,
         };
         self.stroke_pass(path, state, pass).map(|_| ())
+    }
+
+    /// S1-276 D3: the box of a path stroke in `state`: the path's control points through the CTM
+    /// widened by the stroke's reach (width, cap, join, miter limit, matrix) as the cut stroke
+    /// takes it; `None` beyond the fixed range or without a point.
+    pub(super) fn stroke_box(
+        &self,
+        path: &ifpdf_content::Path,
+        state: &GState<'_>,
+    ) -> Option<PixelRect> {
+        let raster = super::raster_path(&path.segments, state.ctm.gs, (0, 0));
+        let line = &state.line;
+        let reach = stroke_reach(
+            (line.width.abs() as f32, line.miter as f32),
+            (cap(line.cap), join(line.join)),
+            raster.matrix(),
+        );
+        let (y0, y1) = ifpdf_raster::reach_rows(&raster, reach)?;
+        let (x0, x1) = ifpdf_raster::reach_cols(&raster, reach)?;
+        Some(PixelRect { x0, y0, x1, y1 })
+    }
+
+    /// S1-276 D3 (row 7): the box of a glyph path stroke: the device path `raster` (its matrix
+    /// the pen's, [`ifpdf_raster::Path::with_pen`]) widened by the reach of the stroke the pen
+    /// `pen` takes in `state`, as [`Device::stroke_box`] widens a path's.
+    pub(super) fn glyph_stroke_box(
+        raster: &ifpdf_raster::Path,
+        state: &GState<'_>,
+        pen: &Pen,
+    ) -> Option<PixelRect> {
+        let line = &state.line;
+        let reach = stroke_reach(
+            (pen.width, line.miter as f32),
+            (cap(line.cap), join(line.join)),
+            raster.matrix(),
+        );
+        let (y0, y1) = ifpdf_raster::reach_rows(raster, reach)?;
+        let (x0, x1) = ifpdf_raster::reach_cols(raster, reach)?;
+        Some(PixelRect { x0, y0, x1, y1 })
+    }
+
+    /// S1-276 D1: the §5.4 transition of a culled path stroke in `state` where it needs no walk:
+    /// `Some(false)` leaves the memory as it is, `Some(true)` erases it; `None`, the stroke is not
+    /// culled. A stroke that adjusts with a butt cap can write the memory (§5.4): its walk decides.
+    /// Any other leaves an empty memory empty (each segment erases it or leaves it), so before the
+    /// first writer of the page ([`Strokes::note_writer`]) it changes nothing. After one, it
+    /// erases where it surely walks a segment that erases: a colour that surely paints (a device
+    /// space without `OP`; a stroke whose colour call paints nothing leaves the memory), no dash,
+    /// a pen no thinner than 1 pixel across (no segment is thin), a line, rectangle side or
+    /// closing segment of at least a pixel.
+    pub(super) fn stroke_cull_memory(
+        &self,
+        path: &ifpdf_content::Path,
+        state: &GState<'_>,
+    ) -> Option<bool> {
+        if self.strokes.adjust(state) && state.line.cap == 0 {
+            return None;
+        }
+        if !self.strokes.written {
+            return Some(false);
+        }
+        // A drawn stroke whose colour call paints nothing walks nothing and leaves the memory:
+        // only a device space without `OP`, converted, surely paints (every plane drawn).
+        let device = matches!(
+            &*state.stroke.space,
+            ColorSpace::DeviceGray | ColorSpace::DeviceRGB | ColorSpace::DeviceCMYK
+        );
+        if !device || state.overprint.stroke || self.converter.is_none() {
+            return None;
+        }
+        let line = &state.line;
+        if !line.dash.array.is_empty() {
+            return None;
+        }
+        let [a, b, c, d, e, f] = state.ctm.gs.map(f64::from);
+        let sum = a * a + b * b + c * c + d * d;
+        let root = ((a * a + b * b - c * c - d * d).powi(2) + 4.0 * (a * c + b * d).powi(2)).sqrt();
+        let narrow = ((sum - root) / 2.0).max(0.0).sqrt();
+        let across = f64::from(line.width.abs() as f32) / 2.0 * narrow;
+        if across.is_nan() || across < 1.0 {
+            return None;
+        }
+        let at = |x: f64, y: f64| (a * x + c * y + e, b * x + d * y + f);
+        let long = |(x0, y0): (f64, f64), (x1, y1): (f64, f64)| {
+            (x1 - x0).abs().max((y1 - y0).abs()) >= 1.0
+        };
+        let (mut current, mut start) = ((0.0, 0.0), (0.0, 0.0));
+        let mut erases = false;
+        for segment in &path.segments {
+            match *segment {
+                ifpdf_content::Segment::Move(x, y) => {
+                    current = at(x, y);
+                    start = current;
+                }
+                ifpdf_content::Segment::Line(x, y) => {
+                    let to = at(x, y);
+                    erases |= long(current, to);
+                    current = to;
+                }
+                ifpdf_content::Segment::Curve(.., x, y) => current = at(x, y),
+                ifpdf_content::Segment::Rect(x, y, w, h) => {
+                    let corner = at(x, y);
+                    erases |= long(corner, at(x + w, y)) || long(corner, at(x, y + h));
+                    current = corner;
+                    start = corner;
+                }
+                ifpdf_content::Segment::Close => {
+                    erases |= long(current, start);
+                    current = start;
+                }
+            }
+        }
+        erases.then_some(true)
     }
 
     /// A path stroke with a shading pattern under the compositor (brief S1-73 P2, T4): the area is

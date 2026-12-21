@@ -264,7 +264,7 @@ before. The reads count into the decompression ceiling of `Limits::ceiling`. Pas
 is not compared: its colours mark all four inks, and one `info.limit` note gives the number of
 profile objects left uncompared.
 
-The data schema number is 14 (was 13), and `docs/guide/info-schema.json` follows it.
+The process records came with the data schema number 14 (was 13).
 
 ### Plates
 
@@ -363,9 +363,11 @@ rounding; it only limits what is painted and the size of the buffers.
 The paper rule: a window may reach past the page raster, on any side. Its pixels there
 are unpainted, as paper: plates 0, on RGB and gray outputs the value an unpainted pixel
 has in a whole-page render, alpha 0. The plate list, the ink names, their CMYK
-equivalents and the warnings are those of the whole page; `Spent` and the band counters
-are the window's. A limit that counts painted work (such as `pixels` or `work`) may let a
-window pass where the whole page is refused.
+equivalents are those of the whole page; the warnings are those of what the window
+processes (an object that misses it is left out, see below); `Spent` and the band counters
+are the window's. A limit that counts painted work (such as `pixels` or `work`), and a limit
+reached only by an object the window leaves out (building its clip, decoding its image), may let
+a window pass where the whole page is refused.
 
 Anti-aliasing: the preview with k > 1 renders at k times the resolution and averages
 k × k blocks. A window is given on the output grid, and the preview renders the
@@ -410,8 +412,12 @@ Planning tiles: `ifpdf_render::geometry(page, &options).value` gives the `width`
 rectangle into tiles of the size the viewer draws; the last column and row of tiles may
 be narrower, or keep the full tile size and reach past the page into paper. Keep every
 other option the same for all tiles of a page. Each tile costs buffers of its own size,
-but the content of the page is still read in full for every tile: fonts, image decoding
-and the list of fills, at the resolution of the tile. The command line makes no window:
+but the content of the page is still read in full for every tile, at the resolution of the
+tile. An object whose box misses the tile (widened by a small margin and cut by its clip) is
+in most cases left out: it gives no warning and no omitted-object record, and an image that
+misses the tile is not decoded. It is still processed, with its records, inside a tiling pattern
+cell or a Type 3 glyph, when painted with a pattern, as Type 3 text, and under some transparency
+and overprint states. The command line makes no window:
 `-c "<</PageOffset [x y]>> setpagedevice" -f` gives a translated page on its canvas, as
 Ghostscript does ([Ghostscript compatibility](compatibility.md#matches)).
 
@@ -431,8 +437,9 @@ warning born with it, its bounds in the page's default user space (may be larger
 object), its object and its content stream with the operator's offset, and whether it is left out
 wholly. A page with no record holds an empty set and no heap. Up to `Omissions::MAX` (1024)
 records are kept in birth order, then counted by reason. The set is the same along the
-resolution, the preview's k, the window, threads, bands, passes and the kept store, with the four
-exceptions of [objects left out](omitted.md#the-contract); every other option may change it. The
+resolution, the preview's k, threads, bands, passes and the kept store, with the four exceptions of
+[objects left out](omitted.md#the-contract); a window reports on what it processes (the objects
+that meet it, an image's samples inside it), and every other option may change the set. The
 preview carries the set of the attempt whose raster it returns, and the command line prints a
 `render.omitted` line per page with records and writes the records with `-sifPDFOmitted=<file>`
 ([objects left out](omitted.md)).
@@ -466,6 +473,17 @@ all cores and ¾ of the memory, as the command line does with `ifpdf_host::physi
 ¾ of physical memory, or of the cgroup memory limit on Linux when it is lower.
 A render's `threads` also decode a baseline JPEG with restart markers in bands, with the same
 bytes as one thread.
+Where a page renders in one band (no window, and a band tall enough to hold it), the
+walks of large image draws over their device pixels also run ahead on `threads - 1`
+workers, with the paints in content order on the calling thread and the same bytes as one
+thread.
+The same walks of large skewed image draws (neither upright nor turned by a quarter turn)
+run ahead on `threads - 1` workers also where the page takes the fill list and where
+`Options::window` is set, beside the workers of the fill list's own bands, so a call may
+run up to `2 * threads - 1` threads. Upright and quarter-turned draws there are walked on
+the calling thread as before. The workers hold at most 32 MiB of walked rows per draw, and
+a draw goes to them only where `limits.memory` leaves at least 32 MiB plus 5 MiB for each
+worker above the live bytes; the bytes, `Err` values and notes do not change.
 
 The engine keeps no thread pool: a call spawns its worker threads and joins them before it
 returns. A new thread starts at the system's default class, whatever its creator's class; on
@@ -565,7 +583,7 @@ A page's own `/PieceInfo` can hold little while an application keeps its data in
 `/PieceInfo` of a Form XObject the page paints (ISO 32000-2, 14.5). `ifpdf_info::info_request`
 with `Request::forms` set to `true` fills `Data::forms` with every Form XObject the pages
 paint, and where. It is `null` otherwise, and always `null` from `info`, `info_with` and
-`info_cancellable` and in the output of `ifpdf info`. `Data::forms` came with the data schema number 13 (was 12).
+`info_cancellable` and in the output of `ifpdf info`. `Data::forms` came with the data schema number 13 (was 12); the `parent` of a placement came with 15 (was 14).
 
 `Data::forms` is a list of `FormData`, ordered by `id`:
 
@@ -577,12 +595,26 @@ paint, and where. It is `null` otherwise, and always `null` from `info`, `info_w
   them. A form painted twice has two placements. With `forms` on and no form painted the list is
   `[]`.
 
-A `FormPlacement` holds the `page` (from 1), the `matrix` and `oc`. `matrix` takes form space to
+A `FormPlacement` holds the `page` (from 1), the `matrix`, `oc` and `parent`. `matrix` takes form space to
 the page's default user space: the form's `/Matrix` times the current transformation matrix at the
 `Do` (ISO 32000-2, 8.10.1), as six numbers. For a form painted inside another form, the matrix
 holds every enclosing placement, so it is the matrix from the nested form's space all the way to
 the page, not to its parent. For an annotation's appearance stream it is the stream's `/Matrix`
 times the matrix that maps the appearance onto the annotation's `/Rect` (12.5.5).
+
+`parent` links a placement to the one that encloses it, so a caller can rebuild the nesting of
+the forms on a page. It is `null` for a form the page's content paints and for an annotation's
+appearance stream. Otherwise it is a `FormParent` with `form`, the enclosing form's `id`
+(`[number, generation]`), and `placement`, the index from 0 of the enclosing placement in that
+form's `placements`. A form nested in an appearance stream links to the appearance's placement.
+Where the census places a repeat of a form from the form's first painting (see below), the forms nested in
+the repeat link to the repeat's own placement, not to the placement it was copied from.
+
+The enclosing placement is always listed, on the same page as the placement that links to it,
+and before it in the order the page paints: a placement that is not listed lists no form nested
+in it. No link passes through a form that is not listed, such as one inside a pattern cell. The
+index refers to the `placements` of the same report. `Request::forms_hidden` adds placements, so
+the same placement can have a different index in a request with it and in one without.
 
 `oc` is the optional content in effect at the `Do`, outermost first, and `[]` when there is none.
 Its entries are every `BDC /OC` level open at the `Do`, the `/OC` of every form that encloses
@@ -706,49 +738,38 @@ skips building a link or decoding an image that the store holds; the previews of
 
 The store also keeps a page record per page and options, `Options::window` aside: what the
 render derived from the page's content before rasterising it (the fill list of the page).
-Every window of one resolution shares it, so a tile of a zoom level already drawn replays
-only the rasterisation. A window samples an image only over its own area, so on a page whose
-images a window cuts, its record serves only that window again; a record that cut no image
-serves every window holding the visible parts of the page's images, and a page without images
-keeps one record per level. A window under half of the page's rows also cuts the text of
-`Tr` 0 and 4 whose em is 32 device rows or more, as it cuts paths, and builds only the pieces of a
-stroke that meet it: a record that left such text or a piece of a stroke out serves that window
-again and no other. Records of several resolutions live at once (a viewer's current
-level and its neighbours), the least recently used leaving first with the other entries.
+Whatever serves a render gives that render's fresh output and records, and a window's records are
+those of what it processes: it leaves out the objects that miss it and cuts an image draw to its
+area. So a record put by a window render that left an object out or cut a draw serves that window
+again and no other; one put by a window render that left nothing out and cut nothing serves renders
+without a window and windows that hold its window; one put by a render without a window serves only
+renders without a window. Records of several resolutions live at once (a viewer's current level
+and its neighbours), the least recently used leaving first with the other entries.
 
 A record of the kind that serves one window only is of little use to a viewer that keeps its
 own tiles, and at a high zoom a window added one of 274 to 891 MiB in the measured case.
-`Limits::cut_page_bytes` (default `u64::MAX`, no bound) bounds it: a page record whose render cut
-an image or a shading draw to its window is kept only if its bytes are at most the limit, and
+`Limits::cut_page_bytes` (default `u64::MAX`, no bound) bounds it: a page record whose render left
+an object out or cut a draw to its window is kept only if its bytes are at most the limit, and
 `KeptStats::cut_pages_dropped` counts the ones not kept; `0` keeps none. The bound refuses
-nothing: the output, `Spent` and the warnings do not change, and the records of a render that cut
-nothing, the prepared pages and the decoded images are not bounded by it. A cut record kept under
+nothing: the output, `Spent` and the warnings do not change, and the records of a render that
+left nothing out and cut nothing and the decoded images are not bounded by it. A cut record kept under
 a limit below `u64::MAX` leaves the store before every other entry, so it no longer pushes the
 decoded images out. The limit is not part of a record's key: a record kept under one value serves
 a render under any other.
 
-Beside the records the store keeps one prepared page per page and resolution: the calls of the
-first window render's walk through the content, the clip areas it built and the answers of its
-draws by a shading and of its passes over images. A later window that no record serves replays it
-instead of walking the content; a clip it needs is taken from there (`KeptStats::clip_areas`), a
-draw by a shading of types 2 to 7 that misses the window is answered without evaluating the shading
-(`KeptStats::shadings`), and an image that misses the window, or its `/SMask`, without decoding its
-stream or reading its rows (`KeptStats::images`).
-`KeptStats::prepared_held` is its part of the bytes held.
-
-Such an answer is kept for an image whose sides lie along the page's, in a Device or ICCBased colour
-space or an Indexed one over them, drawn onto CMYK plates (outside a group whose own colour space is
-not a Device one) or into a soft mask. A DCT or JPX image is still decoded where the store does not
-hold it. These keep none and are read for every window, also one they miss:
-
-- an image turned by another angle than a quarter, or skewed;
-- an image in a tiling cell or a Type 3 glyph;
-- an image with a colour key in effect, or smoothed by the `/Interpolate` filter;
-- a stencil mask and a `/Mask` stream (the image under the mask keeps its own answer);
-- an image whose clip is empty;
-- an image whose data lie in an external file, which may change;
-- a JPX image whose own `colr` 17 (gray) is its space, and a 16-bit gray image of more than 4,096
-  distinct values.
+A window render puts a prepared page: the calls of its walk through the content. The walk
+makes every call of the page whatever the window leaves out, so a later window is served by
+replaying them and leaves out again what it misses itself. A sequence of windows of one page
+(the tiles of a zoom, a pan) walks the content once, not once per window. The prepared page also
+keeps the answers of the objects its own window processed that a later window which misses the
+object takes in place of the work: path sites, clip areas, draws by a shading, and the passes
+over an image where the putting window missed the image's area too. It keeps no answer about the
+whole page (a closed page's colour outcomes, a font-closed page's end), since the objects its
+window leaves out decide it: `KeptStats::units_jumped` stays 0 under windows, `redone` counts a
+served render that took a shading or image record from the prepared page and then refused, and no
+text show takes a shortcut in place of its glyphs. The output, `Spent` and the records of a
+served window are those of its fresh render. A prepared page is held against the store's limit
+like any entry.
 
 Pass one store to every render of a document: a new store per call serves nothing. A store
 smaller than the page's decoded images serves none of them when they are read in content
@@ -760,8 +781,9 @@ of its compressed data: a few MB per page, put after the image's own record and 
 entry. While the images are drawn again, a window inflates only the rows it samples, from the
 latest point before them, instead of the whole stream: panning and zooming a page whose images
 outgrow the store no longer decodes them whole on every call. A gray or Indexed image drawn onto
-the plates, whose window notes follow every sample, inflates whole for a window that meets it; for
-one that misses it, it inflates nothing where the prepared page keeps its answer (above). The first
+the plates, except an Indexed image over a Separation or DeviceN base, inflates only the rows a
+window samples too, its records being those of the samples the
+window processes; a window that misses it leaves it out. The first
 render of the page builds the points as it decodes, at no visible cost.
 
 - The output equals that of a render without the store, byte for byte: the same plates,
@@ -784,6 +806,8 @@ render of the page builds the points as it decodes, at no visible cost.
   as it grows, in chunks charged before they are allocated; one that does not fit beside the
   other images in progress is not kept and is drawn as without the store.
   `KeptDocument::stats` reports the bytes held, the entries, hits, misses and evictions, the
+  misses by kind (`image_misses`, `page_misses`, `link_misses` for colour links, and
+  `entry_misses` for `KeptDocument::entry`; `misses` is their sum), the
   page records held (`pages`) and the renders served from them (`page_hits`), and the image
   draws served from restart points (`resumed`; their lookups count as neither hits nor misses);
   `KeptDocument::clear` drops the entries. An image with its data in an external file (`/F`)
@@ -880,8 +904,7 @@ lock. One hook may serve any number of stores and documents: a key names no docu
   Delete the file.
 
 The store asks `get` once for an image that its memory misses, at the first read of its rows,
-of a window of a DCT or JPX image or of its colour profile header; a prepared page that answers
-the draw without reading the image asks nothing. It offers each record it decodes whole. A
+of a window of a DCT or JPX image or of its colour profile header. It offers each record it decodes whole. A
 decode that is stopped, fails or is cancelled offers nothing, and neither does a record served
 from memory or from the hook. Only an image kept by its content is asked and offered: not one
 kept by its object (see above), an inline image, one whose data are in an external file, one

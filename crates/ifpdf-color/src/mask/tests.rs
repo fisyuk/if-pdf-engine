@@ -75,9 +75,7 @@ impl Ctx {
     }
 
     fn gs() -> Ctx {
-        Ctx::new(
-            MaskProfiles::build(gray_bytes(), rgb_bytes(Y_ROW), cmyk_bytes(Some(BLACK_K))).unwrap(),
-        )
+        Ctx::new(MaskProfiles::build(gray_bytes(), rgb_bytes(Y_ROW), cmyk_bytes(true)).unwrap())
     }
 
     /// The 8-bit mask value for a measurement row.
@@ -277,7 +275,7 @@ fn mask_gray_matches_gs() {
 #[test]
 fn process_profiles_are_the_built_ones() {
     let p = profiles().unwrap();
-    assert_eq!(p.cmyk().bytes(), Some(&cmyk_bytes(Some(BLACK_K))[..]));
+    assert_eq!(p.cmyk().bytes(), Some(&cmyk_bytes(true)[..]));
     assert_eq!(p.rgb().bytes(), Some(&rgb_bytes(Y_ROW)[..]));
     assert_eq!(p.gray().bytes(), Some(&gray_bytes()[..]));
     assert!(
@@ -296,17 +294,77 @@ fn cmyk_only(kind: &str) -> bool {
     kind == "cmyk"
 }
 
-/// Rollback: without B2A0 (the black point) and with the B2A0 output 65307.
+/// Rollback: without B2A0 (lcms then finds another black point for BPC).
 #[test]
 fn rollback_black_point() {
     let base = broken(&check(&Ctx::gs(), Off::Gs, &cmyk_only));
-    for black in [None, Some(65307)] {
-        let ctx = Ctx::new(
-            MaskProfiles::build(gray_bytes(), rgb_bytes(Y_ROW), cmyk_bytes(black)).unwrap(),
-        );
-        let n = broken(&check(&ctx, Off::Gs, &cmyk_only));
-        println!("B2A0 {black:?}: {n} CMYK rows, by the rules {base}");
-        assert!(n > base);
+    let ctx =
+        Ctx::new(MaskProfiles::build(gray_bytes(), rgb_bytes(Y_ROW), cmyk_bytes(false)).unwrap());
+    let n = broken(&check(&ctx, Off::Gs, &cmyk_only));
+    println!("without B2A0: {n} CMYK rows, by the rules {base}");
+    assert!(n > base);
+}
+
+/// The inverse table of the internal CMYK profile and the X, Z of the RGB primaries (`research/38`
+/// §1, §3, §6; S1-280 P2): RGB objects into the internal CMYK by the 16-bit link at relative
+/// intent, stored as `device_eight(path_k(v))` (§2 step 2), give research 38's bytes exactly; the
+/// 8-bit buffer link of the C1b fill (230, 40, 10) gives gs's (33, 214, 238, 0) within one per
+/// channel (gs's 8-bit link against the engine's ×257, 16-bit link and rounding, §4).
+#[test]
+fn inverse_cmyk_table_matches_research_38() {
+    let p = profiles().unwrap();
+    let link = p
+        .link(Model::Rgb, Model::Cmyk, Intent::RelativeColorimetric)
+        .unwrap();
+    let objects: [([u16; 3], [u8; 4]); 3] = [
+        ([0, 0, 0], [254, 254, 254, 0]),
+        ([0, 0, 65535], [234, 235, 16, 0]),
+        ([65535, 65535, 0], [21, 19, 238, 0]),
+    ];
+    for (rgb, gs) in objects {
+        let mut v = [0u16; 4];
+        link.apply(&rgb, &mut v).unwrap();
+        let got = v.map(|v| crate::quant::device_eight(path_k(v)));
+        assert_eq!(got, gs, "RGB {rgb:?}: v {v:?}");
+    }
+    let buffer = crate::targets::BufferConvert {
+        link: link.transform(),
+        gray_k: false,
+        from: 3,
+        to: 4,
+    };
+    let mut out = [0u8; 4];
+    buffer
+        .convert(&[230, 40, 10], &mut out, &mut Vec::new(), &mut Vec::new())
+        .unwrap();
+    println!("buffer RGB (230, 40, 10) -> CMYK {out:?}");
+    for (got, gs) in out.iter().zip([33u8, 214, 238, 0]) {
+        assert!(got.abs_diff(gs) <= 1, "buffer RGB (230, 40, 10): {out:?}");
+    }
+}
+
+/// The forward table of the internal CMYK profile is chromatic (`research/39` §2, §3; S1-280 P2):
+/// CMYK objects into the internal RGB by the 16-bit link at relative intent, stored as
+/// `device_eight(path_k(v))` (`research/38` §2 step 2), give research 39's bytes of the §3 table
+/// (gs's channel rows `rgb*R`, `rgb*G`, `rgb*B` of sheet `e1`); a neutral table (X and Z from Y)
+/// gives a gray of the same luminosity there, (38, 38, 38) for the first.
+#[test]
+fn cmyk_forward_table_is_chromatic() {
+    let p = profiles().unwrap();
+    let link = p
+        .link(Model::Cmyk, Model::Rgb, Intent::RelativeColorimetric)
+        .unwrap();
+    let objects: [([f32; 4], [u8; 3]); 3] = [
+        ([0.121, 0.812, 0.735, 0.395], [123, 0, 4]),
+        ([0.325, 0.87, 0.861, 0.372], [77, 0, 0]),
+        ([0.309, 0.798, 0.091, 0.312], [96, 0, 152]),
+    ];
+    for (cmyk, gs) in objects {
+        let u = cmyk.map(unit);
+        let mut v = [0u16; 3];
+        link.apply(&u, &mut v).unwrap();
+        let got = v.map(|v| crate::quant::device_eight(path_k(v)));
+        assert_eq!(got, gs, "CMYK {cmyk:?}: v {v:?}");
     }
 }
 
@@ -318,7 +376,7 @@ fn rollback_rgb_row() {
         MaskProfiles::build(
             gray_bytes(),
             rgb_bytes([0.299, 0.587, 0.114]),
-            cmyk_bytes(Some(BLACK_K)),
+            cmyk_bytes(true),
         )
         .unwrap(),
     );
@@ -332,9 +390,8 @@ fn rollback_rgb_row() {
 #[test]
 fn y_row_neighbours_break_rgb() {
     let rgb_broken = |y: [f64; 3]| {
-        let ctx = Ctx::new(
-            MaskProfiles::build(gray_bytes(), rgb_bytes(y), cmyk_bytes(Some(BLACK_K))).unwrap(),
-        );
+        let ctx =
+            Ctx::new(MaskProfiles::build(gray_bytes(), rgb_bytes(y), cmyk_bytes(true)).unwrap());
         broken(&check(&ctx, Off::Gs, &|k| k == "rgb"))
     };
     assert_eq!(rgb_broken(Y_ROW), 0);

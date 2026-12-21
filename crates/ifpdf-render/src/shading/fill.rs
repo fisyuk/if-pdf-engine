@@ -414,9 +414,12 @@ impl Canvas<'_> {
                     continue;
                 }
                 // 8 bit — `eight` of the top buffer (brief S1-71): cv ≫ 8 equals c >> 23, the
-                // buffer of an RGB or gray device — by rounding. By runs of equal pixels where
-                // they are worth it (brief S1-231 P1, D2): the same bytes.
-                let eight = compose.eight();
+                // buffer of an RGB or gray device — by rounding; a nested mask group — cv ≫ 8
+                // (`Compose::shading_eight`, S1-280 P2). By runs of equal pixels where they are
+                // worth it (brief S1-231 P1, D2): the same bytes; the runs' thresholds are those
+                // of `Compose::eight`, so a shading's own `eight` goes pixel by pixel.
+                let own = compose.shading_eight();
+                let eight = own.unwrap_or(compose.eight());
                 let lines: Few<Line> = (0..process)
                     .chain((0..spots).map(|j| 4 + j))
                     .map(|k| {
@@ -431,7 +434,10 @@ impl Canvas<'_> {
                 let compose = &mut self.compose;
                 let thresholds = move || {
                     let compose = compose;
-                    compose.as_deref_mut().map(|c| c.thresholds())
+                    compose
+                        .as_deref_mut()
+                        .filter(|_| own.is_none())
+                        .map(|c| c.thresholds())
                 };
                 eight_row(&mut buf, width, &lines, (off, den), eight, thresholds);
                 self.compose_span(row, x0, x1, SpanInk::Row(&buf));
@@ -478,7 +484,7 @@ impl Canvas<'_> {
                 self.compose_span(row, x0, x1, SpanInk::Row16(&buf));
                 return;
             }
-            let eight = compose.eight();
+            let eight = compose.shading_eight().unwrap_or(compose.eight());
             let mut buf = std::mem::take(&mut self.row);
             buf.clear();
             buf.resize(pixels * width, 0);

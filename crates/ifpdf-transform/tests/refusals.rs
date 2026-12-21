@@ -3,9 +3,13 @@
 //! same bytes and the same text of `Report` and `Error` with ≥ 8 places (principle 5).
 use std::sync::Arc;
 
+use ifpdf_color::Profiles;
 use ifpdf_content::edit::{OpTarget, operators};
-use ifpdf_model::{Bytes, Document, Limits as OpenLimits, ObjId, SaveOptions};
-use ifpdf_transform::{ColorTarget, Error, Limits, OutputIntentRule, Plan, Sources, code, run};
+use ifpdf_model::{Bytes, Document, Limits as OpenLimits, ObjId, Object, SaveOptions};
+use ifpdf_transform::{
+    BlackPaint, ColorTarget, Error, ImageEncode, Limits, OutputIntentRule, Plan, Report, Sources,
+    code, run,
+};
 
 fn profile(rel: &str) -> Arc<[u8]> {
     let path = format!("{}/../{rel}", env!("CARGO_MANIFEST_DIR"));
@@ -222,7 +226,19 @@ fn black_point_and_need_appearances_refused() {
         "/UseBlackPtComp",
         "GS0",
     );
-    let acro = one(
+    refused(
+        "acro",
+        need_appearances(),
+        &plan,
+        code::NOT_READY,
+        "/NeedAppearances",
+        "AcroForm",
+    );
+}
+
+/// A form whose fields the reader rebuilds (`/NeedAppearances true`).
+fn need_appearances() -> Document {
+    one(
         "/AcroForm << /Fields [5 0 R] /NeedAppearances true >>",
         "/Annots [5 0 R]",
         b"1 0 0 rg 0 0 1 1 re f",
@@ -231,15 +247,7 @@ fn black_point_and_need_appearances_refused() {
               /DA (/Helv 0 Tf 1 0 0 rg) >>"
                 .to_vec(),
         ],
-    );
-    refused(
-        "acro",
-        acro,
-        &plan,
-        code::NOT_READY,
-        "/NeedAppearances",
-        "AcroForm",
-    );
+    )
 }
 
 /// A bomb: 10⁵ `cs` resources at a work limit below the number of operators — `pdf.limit`.
@@ -702,4 +710,349 @@ fn identity_default_cmyk_and_page_intents() {
         "output intent profile differs",
         "page 1",
     );
+}
+
+// S1-263 P6: `Plan::keep_unconverted` leaves what colour conversion cannot convert as
+// written (P6-2), each refusal a warning with its own code (P6-4).
+
+fn keep(mut plan: Plan) -> Plan {
+    plan.keep_unconverted = true;
+    plan
+}
+
+/// The bytes `N 0 obj … endobj` of the last definition of object `num` in `file`.
+fn object_bytes(file: &[u8], num: u32) -> Vec<u8> {
+    let head = format!("{num} 0 obj");
+    let start = (0..file.len())
+        .rev()
+        .find(|&i| {
+            file[i..].starts_with(head.as_bytes())
+                && (i == 0 || matches!(file[i - 1], b'\n' | b'\r' | b' '))
+        })
+        .unwrap_or_else(|| panic!("object {num}"));
+    let end = file[start..]
+        .windows(6)
+        .position(|w| w == b"endobj")
+        .unwrap_or_else(|| panic!("object {num}: endobj"));
+    file[start..start + end + 6].to_vec()
+}
+
+/// `run` with `plan` succeeds; the objects `same` keep the input's bytes after `save`.
+fn kept(name: &str, mut doc: Document, plan: &Plan, same: &[u32]) -> (Report, Document, Vec<u8>) {
+    let before = saved(&doc);
+    let report = run(&mut doc, plan, &Limits::default()).unwrap_or_else(|e| panic!("{name}: {e}"));
+    let after = saved(&doc);
+    for num in same {
+        assert_eq!(
+            String::from_utf8_lossy(&object_bytes(&after, *num)),
+            String::from_utf8_lossy(&object_bytes(&before, *num)),
+            "{name}: object {num}"
+        );
+    }
+    (report, doc, after)
+}
+
+/// The warnings of `code` in `report`.
+fn warnings<'r>(report: &'r Report, code: &str) -> Vec<&'r ifpdf_transform::Warning> {
+    report.warnings.iter().filter(|w| w.code == code).collect()
+}
+
+const K1_PAGE1: &[u8] = b"/CS0 cs 1 0 0 sc 0 0 1 1 re f /DN0 cs 1 sc 0 0 1 1 re f";
+const K1_PAGE1_PLAIN: &[u8] = b"/CS0 cs 1 0 0 sc 0 0 1 1 re f";
+const K1_PAGE2: &[u8] = b"/CS0 cs 0 1 0 sc 0 0 1 1 re f";
+
+/// Objects 7–10 of K1: the shared resource dictionary 7, its RGB ICCBased space 8 (profile 9)
+/// and the DeviceN 10 whose `/Process` is space 8 (T1).
+fn k1_rest() -> Vec<Vec<u8>> {
+    vec![
+        b"<< /ColorSpace << /CS0 8 0 R /DN0 10 0 R >> >>".to_vec(),
+        b"[/ICCBased 9 0 R]".to_vec(),
+        stream("/N 3", &profile("ifpdf-color/profiles/sRGB.icc")),
+        format!(
+            "[/DeviceN [/Spot] 8 0 R {RGB_FN} << /Subtype /NChannel /Process << /ColorSpace \
+             8 0 R /Components [/Red /Green /Blue] >> >>]"
+        )
+        .into_bytes(),
+    ]
+}
+
+/// K1's file: pages 1 (3, content 4) and 2 (5, content 6) hold the dictionary 7 themselves;
+/// `devicen`: page 1 also paints with the DeviceN 10.
+fn k1(devicen: bool) -> Document {
+    let first = if devicen { K1_PAGE1 } else { K1_PAGE1_PLAIN };
+    document(
+        "",
+        &[
+            ("/Resources 7 0 R".into(), first.to_vec()),
+            ("/Resources 7 0 R".into(), K1_PAGE2.to_vec()),
+        ],
+        k1_rest(),
+    )
+}
+
+/// K1: a kept page keeps its content and every object it reaches; the other page converts and
+/// reads a copy of the shared dictionary.
+#[test]
+fn kept_page_shares_resources() {
+    refused(
+        "K1 without the key",
+        k1(true),
+        &plan(),
+        code::NOT_READY,
+        "DeviceN /Process",
+        "obj 4 0",
+    );
+    let (report, doc, after) = kept("K1", k1(true), &keep(plan()), &[3, 4, 7, 8, 9, 10]);
+    let found = warnings(&report, code::NOT_READY);
+    assert_eq!(found.len(), 1, "{report}");
+    assert!(
+        found[0].message.contains("DeviceN /Process")
+            && found[0].message.ends_with("; left as written: page 1")
+            && found[0].places.iter().any(|p| p.contains("obj 4 0")),
+        "{report}"
+    );
+    let page = doc.page(2).expect("page 2").expect("page 2");
+    let Some(Object::Ref(copy)) = page.dict().get(b"Resources").cloned() else {
+        panic!("page 2 /Resources");
+    };
+    assert_ne!(copy.num, 7, "page 2 reads the shared dictionary");
+    let copied = String::from_utf8_lossy(&object_bytes(&after, copy.num)).into_owned();
+    assert!(copied.contains("/CS0 /DeviceCMYK"), "{copied}");
+}
+
+/// K1b: what pages share through their `/Pages` node keeps every page under it; the node is
+/// never copied.
+#[test]
+fn kept_page_shares_inherited_resources() {
+    let objects = [
+        vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Count 2 /Kids [3 0 R 5 0 R] /Resources 7 0 R >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Contents 4 0 R >>".to_vec(),
+            stream("", K1_PAGE1),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Contents 6 0 R >>".to_vec(),
+            stream("", K1_PAGE2),
+        ],
+        k1_rest(),
+    ]
+    .concat();
+    let bytes = ifpdf_cos::testing::document(&objects);
+    let doc = Document::open(Bytes::from(bytes), &OpenLimits::default()).expect("open");
+    let (report, ..) = kept("K1b", doc, &keep(plan()), &[2, 3, 4, 5, 6, 7, 8, 10]);
+    let messages: Vec<&str> = report.warnings.iter().map(|w| w.message.as_str()).collect();
+    for page in ["page 1", "page 2"] {
+        assert!(
+            messages
+                .iter()
+                .any(|m| m.contains("left as written") && m.contains(page)),
+            "{page}: {report}"
+        );
+    }
+}
+
+/// K7 (diff review P6, 1): page 3 (content 4) sets DeviceRGB and calls form 5, kept by K1's
+/// DeviceN 6 (ICCBased 7, profile 8); the form's `sc` reads the page's space (§8.6.8), so the
+/// page is kept too, not converted under the form's three operands.
+#[test]
+fn kept_form_keeps_caller_of_inherited_color() {
+    let doc = || {
+        let rest = vec![
+            form(
+                "/ColorSpace << /DN0 6 0 R >>",
+                b"0.9 0.1 0.1 sc 0 5 5 5 re f /DN0 cs 1 sc 5 0 5 5 re f",
+            ),
+            format!(
+                "[/DeviceN [/Spot] 7 0 R {RGB_FN} << /Subtype /NChannel /Process << /ColorSpace \
+                 7 0 R /Components [/Red /Green /Blue] >> >>]"
+            )
+            .into_bytes(),
+            b"[/ICCBased 8 0 R]".to_vec(),
+            stream("/N 3", &profile("ifpdf-color/profiles/sRGB.icc")),
+        ];
+        one(
+            "",
+            "/Resources << /XObject << /Fm0 5 0 R >> >>",
+            b"0.2 0.3 0.4 rg 0 0 5 5 re f /Fm0 Do",
+            rest,
+        )
+    };
+    refused(
+        "K7 without the key",
+        doc(),
+        &plan(),
+        code::NOT_READY,
+        "DeviceN /Process",
+        "obj 5 0",
+    );
+    let (report, ..) = kept("K7", doc(), &keep(plan()), &[3, 4, 5, 6, 7, 8]);
+    assert!(
+        warnings(&report, code::NOT_READY).iter().any(|w| w
+            .message
+            .contains("kept stream inherits caller's color")
+            && w.message.ends_with("; left as written: page 1")
+            && w.places.iter().any(|p| p.contains("obj 5 0"))),
+        "{report}"
+    );
+}
+
+/// K2: an image whose data cannot be read is kept by `images.rs` `decide`; the sound image on
+/// the same page converts.
+#[test]
+fn kept_unreadable_image() {
+    let rgb = "/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 \
+               /ColorSpace /DeviceRGB";
+    let doc = one(
+        "",
+        "/Resources << /XObject << /Im0 5 0 R /Im1 6 0 R >> >>",
+        b"/Im0 Do /Im1 Do",
+        vec![
+            stream(&format!("{rgb} /Filter /XXXDecode"), &[1, 2, 3]),
+            stream(rgb, &[255, 0, 0]),
+        ],
+    );
+    let mut plan = keep(plan());
+    if let Some(target) = plan.colors.as_mut() {
+        target.image_encode = Some(ImageEncode::Flate);
+    }
+    let (report, _, after) = kept("K2", doc, &plan, &[5]);
+    let converted = String::from_utf8_lossy(&object_bytes(&after, 6)).into_owned();
+    assert!(converted.contains("/DeviceCMYK"), "{converted}");
+    let found = warnings(&report, code::NOT_READY);
+    assert_eq!(found.len(), 1, "{report}");
+    assert!(
+        found[0].message.contains("image data unreadable")
+            && found[0].message.ends_with("; left as written: obj 5 0"),
+        "{report}"
+    );
+}
+
+/// K3: one image in two contexts (T14) is kept with a `transform.context` warning: the key
+/// lifts each code of the seniority list, not only `transform.not_ready`.
+#[test]
+fn kept_image_in_two_contexts() {
+    let form = |default: &str| {
+        stream(
+            &format!(
+                "/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << /ColorSpace << \
+                 /DefaultRGB {default} >> /XObject << /Im0 7 0 R >> >>"
+            ),
+            b"/Im0 Do",
+        )
+    };
+    let doc = one(
+        "",
+        "/Resources << /XObject << /Fm0 5 0 R /Fm1 6 0 R >> >>",
+        b"q /Fm0 Do Q q /Fm1 Do Q",
+        vec![
+            form("[/ICCBased 8 0 R]"),
+            form("[/CalRGB << /WhitePoint [0.9505 1 1.089] >>]"),
+            stream(
+                "/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 \
+                 /ColorSpace /DeviceRGB",
+                &[255, 0, 0],
+            ),
+            stream("/N 3", &profile("ifpdf-color/profiles/sRGB.icc")),
+        ],
+    );
+    let (report, ..) = kept("K3", doc, &keep(plan()), &[7]);
+    let found = warnings(&report, code::CONTEXT);
+    assert!(
+        found
+            .iter()
+            .any(|w| w.message.contains("image in different contexts")
+                && w.message.ends_with("; left as written: obj 7 0")),
+        "{report}"
+    );
+}
+
+/// K4: a refusal of class N stays a refusal with the key, though its code is K1's.
+#[test]
+fn need_appearances_refused_with_the_key() {
+    refused(
+        "K4",
+        need_appearances(),
+        &keep(plan()),
+        code::NOT_READY,
+        "/NeedAppearances",
+        "AcroForm",
+    );
+}
+
+/// K6: a kept unit with black paint in one run refuses after the last repeat (P6-3); the same
+/// plan with nothing kept writes the document.
+#[test]
+fn kept_unit_with_black_paint_refused() {
+    let mut plan = keep(plan());
+    plan.black = Some(BlackPaint {
+        text: true,
+        vector: true,
+        threshold_l: 90.0,
+        threshold_c: 3.0,
+        sources: Arc::new(Profiles::new(
+            profile("ifpdf-color/profiles/sGrey-v4.icc"),
+            profile("ifpdf-color/profiles/sRGB.icc"),
+            profile(P),
+            profile(P),
+        )),
+    });
+    let mut doc = k1(true);
+    let before = saved(&doc);
+    let error = run(&mut doc, &plan, &Limits::default()).expect_err("K6");
+    assert_eq!(error.code, code::NOT_READY, "{error}");
+    assert_eq!(
+        error.message,
+        "objects left as written with inks, black paint or flattening in one run: page 1"
+    );
+    assert_eq!(saved(&doc), before, "K6: the document is changed");
+    let mut plain = k1(false);
+    run(&mut plain, &plan, &Limits::default()).expect("K6 without the DeviceN");
+}
+
+/// The repeats of the key share `Limits::work`. A form no page calls (8) paints K1's DeviceN
+/// many times: the first repeat walks it and keeps it, the second skips it, so the second repeat
+/// alone fits in any limit the first fits in. At the smallest limit one pass fits in (the run
+/// without the key reaches its refusal), the key's two repeats together pass it.
+#[test]
+fn repeats_share_the_work_limit() {
+    let file = || {
+        one(
+            "",
+            "/Resources << /ColorSpace << /CS0 5 0 R >> /XObject << /Fx 8 0 R >> >>",
+            K1_PAGE1_PLAIN,
+            vec![
+                b"[/ICCBased 6 0 R]".to_vec(),
+                stream("/N 3", &profile("ifpdf-color/profiles/sRGB.icc")),
+                format!(
+                    "[/DeviceN [/Spot] 5 0 R {RGB_FN} << /Subtype /NChannel /Process << \
+                     /ColorSpace 5 0 R /Components [/Red /Green /Blue] >> >>]"
+                )
+                .into_bytes(),
+                form(
+                    "/ColorSpace << /DN0 7 0 R >>",
+                    &b"/DN0 cs 1 sc 0 0 1 1 re f ".repeat(200),
+                ),
+            ],
+        )
+    };
+    let with = |work: u64, plan: &Plan| {
+        let mut limits = Limits::default();
+        limits.work = work;
+        run(&mut file(), plan, &limits)
+    };
+    with(Limits::default().work, &keep(plan())).expect("the form left as written");
+    let limited = |work: u64| matches!(with(work, &plan()), Err(e) if e.code == code::LIMIT);
+    let (mut low, mut high) = (0, 1 << 20);
+    assert!(!limited(high), "one pass within {high}");
+    while low < high {
+        let mid = low + (high - low) / 2;
+        if limited(mid) {
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    let one = with(low, &plan()).expect_err("one pass");
+    assert_eq!(one.code, code::NOT_READY, "{one}");
+    let repeats = with(low, &keep(plan())).expect_err("two repeats");
+    assert_eq!(repeats.code, code::LIMIT, "{repeats}");
 }

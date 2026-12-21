@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 use ifpdf_color::{Converter, Ink, Intent, Painted, indexed_index, intent_of};
 use ifpdf_content::{ColorSpace, Flow, GState, Image, Paint, Src};
+use ifpdf_image::smask::Soft;
 use ifpdf_image::{Decode, Layout, Opened};
 use ifpdf_model::filter::Work as Data;
 use ifpdf_model::{Document, Object};
@@ -71,16 +72,11 @@ pub(crate) struct Notes {
     pub(crate) unmodelled: Vec<String>,
 }
 
-/// The `R7+` kinds that keep the page refusal (S1-263 P5-5): the `/SMask` refusals of
-/// `ifpdf-image` (site 17, part P6) and an external `/Mask` or `/SMask` stream over the image work
-/// (S1-263 P2-2 keeps its refusal).
+/// The `R7+` kinds that keep the page refusal (S1-263 P5-5): an external `/Mask` or `/SMask`
+/// stream over the image work (S1-263 P2-2 keeps its refusal). The `/SMask` refusals of
+/// `ifpdf-image` have no producer since the one reading (S1-263 P6-5, I3).
 pub(crate) fn r7_keeps(kind: &str) -> bool {
-    const KEEP: &[&str] = &[
-        "/SMask on an inline image",
-        "image /SMask is not a stream",
-        "/Matte is not",
-        "decompression: external stream",
-    ];
+    const KEEP: &[&str] = &["decompression: external stream"];
     KEEP.iter().any(|start| kind.starts_with(start))
 }
 
@@ -133,8 +129,9 @@ enum R7Class {
 }
 
 /// The `pdf.by_standard` note of an image drawn without its `/Interpolate` (S1-263 P5-5): a JPX
-/// `colr` 17 image or a 16-bit `Indexed` one.
-const INTERPOLATE_OFF: &str = "image: by the standard (ISO 32000-2 §8.9.5.3, Table 87: /Interpolate is a hint): a JPX colr 17 or 16-bit Indexed image drawn without interpolation";
+/// `colr` 17 image or a 16-bit `Indexed` one; an `Indexed` image over a Lab or ICCBased base and
+/// a stencil mask in the compositor, its smoothing by the document filter too (S1-280 S8).
+const INTERPOLATE_OFF: &str = "image: by the standard (ISO 32000-2 §8.9.5.3, Table 87: /Interpolate is a hint): a JPX colr 17 image, a 16-bit Indexed image, an Indexed image over a Lab or ICCBased base or an ImageMask in the compositor drawn without interpolation";
 
 /// A record of the divergence of the `Indexed` index of an image from gs (S7 of S1-15 for an
 /// image).
@@ -768,16 +765,15 @@ impl<'a> Reader<'a> {
 
     /// The rows of [`draw_opened`]'s loop (S1-212 P1, design "Serving"). With the stream's Flate
     /// restart index and its charge within the work left, and `wanted` not all rows (`None`): the
-    /// charge and notes of the decode that built it, and only the rows the loop acts on: from the
-    /// first row to the one after which `warm` is set, then `[r0, r1]` of `wanted`, resumed from
-    /// the latest point serving `r0` when that point lies past the row reached (else inflated on,
-    /// delivering nothing); with no rows (`Some(None)`) it stops after the warm rows. `wanted`
+    /// charge and notes of the decode that built it, and only the rows the loop acts on: the
+    /// rows `[r0, r1]` of `wanted`, resumed from the latest point serving `r0` when that point lies
+    /// past the row reached (else inflated on, delivering nothing); with no rows (`Some(None)`) it
+    /// stops at once (S1-276 D5 (a): no warm rows before them). `wanted`
     /// gets the whole rows the data hold (the index's), past which no row is delivered. Otherwise
     /// [`Reader::rows`].
     pub(crate) fn rows_wanted(
         &mut self,
         work: &mut Data,
-        warm: &Cell<bool>,
         wanted: impl FnOnce(u64) -> Option<Option<(u32, u32)>>,
         mut row: impl FnMut(u32, &[u8]) -> Flow,
     ) -> Result<ifpdf_image::Notes, ifpdf_image::Error> {
@@ -804,17 +800,15 @@ impl<'a> Reader<'a> {
         let mut stopped = false;
         let mut result = self.opened.resumed_rows(index, 0, |y, data| {
             rows = u64::from(y) + 1;
-            if warm.get() {
-                let Some((r0, r1)) = range else {
-                    return Flow::Stop;
-                };
-                if y > r1 {
-                    return Flow::Stop;
-                }
-                if y < r0 {
-                    jump = index.point_row(u64::from(r0)) > u64::from(y);
-                    return if jump { Flow::Stop } else { Flow::Continue };
-                }
+            let Some((r0, r1)) = range else {
+                return Flow::Stop;
+            };
+            if y > r1 {
+                return Flow::Stop;
+            }
+            if y < r0 {
+                jump = index.point_row(u64::from(r0)) > u64::from(y);
+                return if jump { Flow::Stop } else { Flow::Continue };
             }
             let flow = row(y, data);
             stopped = flow == Flow::Stop;
@@ -1189,6 +1183,13 @@ fn refused(dev: &mut Device<'_>, error: ifpdf_image::Error) -> Result<(), Error>
             Ok(())
         }
         ifpdf_image::Error::External { was, .. } => refused(dev, *was),
+        // Brief S1-263 P6-6: a shape the standard forbids (a `/Mask` stream of more than 1 bit,
+        // Table 87), the image left out; the record takes its clause from the note, as the check
+        // before the decode gives it.
+        ifpdf_image::Error::Forbidden { text, .. } => {
+            dev.images.content_skip(text, None);
+            Ok(())
+        }
     }
 }
 
@@ -1416,7 +1417,7 @@ fn stream_number(doc: &Document, id: ifpdf_model::ObjId, key: &[u8]) -> Result<O
 }
 
 /// The image keys ISO 32000-2 forbids, Table 87 and 8.9.7, in order; a [`Forbidden::Skip`] ends
-/// the list. The soft mask keys of Tables 143 and 144 are [`soft_mask`]'s.
+/// the list. The soft mask keys of Tables 143 and 144 are [`ifpdf_image::smask::read`]'s.
 fn forbidden(doc: &Document, image: &Image) -> Result<Vec<Forbidden>, Error> {
     let mut out = Vec::new();
     let names: Vec<&[u8]> = image.filters.iter().map(|n| n.as_bytes()).collect();
@@ -1493,12 +1494,7 @@ fn forbidden(doc: &Document, image: &Image) -> Result<Vec<Forbidden>, Error> {
         && bits != 1.0
     {
         // Table 87, Mask: a stream is an image mask, of 1-bit samples.
-        out.push(Forbidden::Skip(
-            format!(
-                "image: a /Mask stream of /BitsPerComponent {bits} (ISO 32000-2 Table 87: an image mask): not drawn"
-            ),
-            None,
-        ));
+        out.push(Forbidden::Skip(ifpdf_image::mask_bits_text(bits), None));
         return Ok(out);
     }
     Ok(out)
@@ -1597,8 +1593,7 @@ fn composed(
         }
         let opm1 = dev.converter.as_ref().is_some_and(|c| c.opm1());
         let space = state.fill.space.clone();
-        let intent = ifpdf_color::intent_of(&state.intent);
-        if !dev.compose_image_begin(state, &space, opm1, frame, None, false, intent)? {
+        if !dev.compose_image_begin(state, &space, opm1, frame, None, false)? {
             return consume(dev, image, work);
         }
         // S1-136 P1 D1: the fill colour of a stencil mask is a solid paint on the screen input.
@@ -1618,7 +1613,12 @@ fn composed(
     let mut image = image;
     let mut space = space;
     let own = if image.masks.soft {
-        match soft_mask(dev.doc, image)? {
+        let soft = match ifpdf_image::smask::read(dev.doc, image) {
+            Ok(soft) => soft,
+            // Only an error reading objects ([`refused`] gives it back).
+            Err(error) => return refused(dev, error),
+        };
+        match soft {
             Soft::Ignored => None,
             Soft::Dropped(text) => {
                 dev.images.omit("mask_dropped", "pdf.content", text, false);
@@ -1638,12 +1638,16 @@ fn composed(
                     dev.images.content(text);
                 }
                 let mut matte = matte;
+                let mut group = crate::device::compose::MatteGroup::Unneeded;
                 if let Some(numbers) = matte.as_deref() {
                     if let Some(text) = matte_forbidden(numbers, image, &smask, &space) {
                         dev.images.content_skip(text, None);
                         return Ok(());
                     }
-                    if !matte_in_group(dev, &space)? {
+                    let intent = image_intent(dev.doc, image, state);
+                    if let Some(held) = matte_in_group(dev, &space, intent)? {
+                        group = held;
+                    } else {
                         let Some(dematted) = dematted(dev, image, &smask, numbers, work)? else {
                             return Ok(());
                         };
@@ -1682,7 +1686,7 @@ fn composed(
                         }
                         return consume(dev, image, work);
                     }
-                    Some(mask) => Some(crate::device::compose::OwnMask { mask, matte }),
+                    Some(mask) => Some(crate::device::compose::OwnMask { mask, matte, group }),
                     None => None,
                 }
             }
@@ -1700,8 +1704,7 @@ fn composed(
         push(&mut dev.images.notes.standard, SMASK_OVER_MASK.into());
     }
     // An image has OPM 0 for the time of drawing (S1-15, §8 of `research/24`).
-    let intent = image_intent(dev.doc, image, state);
-    if !dev.compose_image_begin(state, &space, false, frame, own, image_mask, intent)? {
+    if !dev.compose_image_begin(state, &space, false, frame, own, image_mask)? {
         return consume(dev, image, work);
     }
     let result = draw_in(dev, state, image, area, visible, work, masks);
@@ -1709,226 +1712,8 @@ fn composed(
     result.and(end)
 }
 
-/// The note of an image `/SMask` that is a name ([`Soft::Dropped`]).
-const SMASK_NAME: &str =
-    "image /SMask is a name (ISO 32000-2 Table 87: a stream): drawn without the soft mask";
-
-/// The note of an image `/SMask` stream without `/BitsPerComponent`, read at 1 bit as gs reads it.
-const SMASK_NO_BPC: &str =
-    "image /SMask: /BitsPerComponent is absent (ISO 32000-2 Table 143: required): read as 1";
-
 /// The 'by the standard' records of its own `/SMask`.
 const SMASK_OVER_MASK: &str = "image: by the standard (ISO 32000-1, Table 89, SMask): its own /SMask cancels the /Mask of the image";
-
-/// The own mask of an image.
-enum Soft {
-    /// Absent or not a stream — gs ignores it (§8.6).
-    Ignored,
-    /// A name, which ISO 32000-2 Table 87 forbids (a stream): the image is drawn without a soft
-    /// mask, as gs draws it (S1-263 P1-4, measures `p1`, `p1b`, `p1e`), with the `pdf.content` note
-    /// and a `mask_dropped` record.
-    Dropped(&'static str),
-    /// A kind without a model (`R10+`).
-    Unmodeled(&'static str),
-    /// A soft-mask image the standard forbids (Tables 143, 144; brief S1-252, D2): the image is not
-    /// drawn, the note names the clause (`pdf.content`).
-    Forbidden(String),
-    /// The mask image (DeviceGray), `/Matte` as numbers and the notes of a forbidden key read as
-    /// gs reads it: `/BitsPerComponent` absent, `/Matte` read as absent.
-    Image(Box<Image>, Option<Vec<f64>>, Vec<String>),
-}
-
-/// The `/SMask` of an image (§8.6): a stream — the mask image in DeviceGray with its own `/Width`,
-/// `/Height`, `/BitsPerComponent`, `/Filter`, `/Decode`; a name — drawn without the soft mask,
-/// as gs (S1-263 P1-4); anything else — gs ignores it. `SMaskInData` — `R10+` (the S1-17 decoder
-/// does not output the JPX alpha channel).
-fn soft_mask(doc: &Document, image: &Image) -> Result<Soft, Error> {
-    // ISO 32000-2 8.9.7: an inline image's entries other than those of Table 91 "shall be
-    // ignored", and `/SMask` is not among them: drawn without it, no note (brief S1-263 P2-4; gs
-    // draws it so, measures `p2`, `p2b`). The content reaches no such return today.
-    let Src::Value(value) = &image.dict else {
-        return Ok(Soft::Ignored);
-    };
-    let Some(dict) = value.dict() else {
-        return Ok(Soft::Ignored);
-    };
-    let resolve = |object: &Object| -> Result<Option<Object>, Error> {
-        Ok(match object {
-            Object::Ref(id) => doc.value(*id)?.and_then(|v| v.object().cloned()),
-            other => Some(other.clone()),
-        })
-    };
-    let entry = match dict.get(b"SMask") {
-        Some(entry) => entry,
-        None => {
-            return Ok(Soft::Unmodeled(
-                "SMaskInData of JPX (the JPEG 2000 decoder does not output the alpha channel)",
-            ));
-        }
-    };
-    let stream = match entry {
-        // Past a reference chain (ISO 32000-2 §7.3.10; S1-180 D2, `im_smask`); a loop refuses.
-        Object::Ref(id) => match doc.value(match doc.follow(*id)? {
-            ifpdf_model::Chain::End(end) => end,
-            ifpdf_model::Chain::Loop(at) => {
-                return Err(ifpdf_model::Error {
-                    kind: ifpdf_model::ErrorKind::Malformed,
-                    message: format!(
-                        "object {} {} refers to a reference chain that loops at object {} {}",
-                        id.num, id.r#gen, at.num, at.r#gen
-                    ),
-                    object: Some(*id),
-                    offset: None,
-                }
-                .into());
-            }
-        })? {
-            Some(v) if v.stream().is_some() => v,
-            Some(v) if matches!(v.object(), Some(Object::Name(_))) => {
-                return Ok(Soft::Dropped(SMASK_NAME));
-            }
-            _ => return Ok(Soft::Ignored),
-        },
-        Object::Name(_) => {
-            return Ok(Soft::Dropped(SMASK_NAME));
-        }
-        _ => return Ok(Soft::Ignored),
-    };
-    let Some(sdict) = stream.dict() else {
-        return Ok(Soft::Ignored);
-    };
-    let number = |key: &[u8]| -> Result<Option<f64>, Error> {
-        Ok(match sdict.get(key) {
-            Some(object) => match resolve(object)? {
-                Some(Object::Int(n)) => Some(n as f64),
-                Some(Object::Real(r)) => Some(r.value()),
-                _ => None,
-            },
-            None => None,
-        })
-    };
-    // Table 143: `/ColorSpace` DeviceGray, `/ImageMask` false or absent, no `/Mask` and no
-    // `/SMask`; the gs measure of each (`smask_bad.*`) draws no twin: not drawn (D2). S1-263 P1-3
-    // (measure `p1`: `smask_now`, `smask_bpc3`, `smask_fnum`, gs draws nothing): so are `/Width`,
-    // `/Height` (Table 87), `/BitsPerComponent` outside 1, 2, 4, 8, 16 (Table 87) and `/Filter`
-    // (Table 5).
-    let forbidden = |what: &str, clause: &str| {
-        Ok(Soft::Forbidden(format!(
-            "image /SMask: {what} (ISO 32000-2 {clause}): the image is not drawn"
-        )))
-    };
-    if let Some(space) = sdict.get(b"ColorSpace") {
-        let gray =
-            matches!(resolve(space)?, Some(Object::Name(n)) if n.as_bytes() == b"DeviceGray");
-        if !gray {
-            return forbidden("/ColorSpace is not DeviceGray", "Table 143");
-        }
-    }
-    let image_mask = match sdict.get(b"ImageMask") {
-        None => false,
-        Some(item) => !matches!(resolve(item)?, Some(Object::Bool(false))),
-    };
-    if image_mask {
-        return forbidden("/ImageMask is not false", "Table 143");
-    }
-    if sdict.get(b"SMask").is_some() {
-        return forbidden("an /SMask of its own", "Table 143");
-    }
-    if sdict.get(b"Mask").is_some() {
-        return forbidden("a /Mask of its own", "Table 143");
-    }
-    let Some(width) = number(b"Width")? else {
-        return forbidden("/Width is absent or not a number", "Table 87");
-    };
-    let Some(height) = number(b"Height")? else {
-        return forbidden("/Height is absent or not a number", "Table 87");
-    };
-    // Table 143: `/BitsPerComponent` is required. gs reads a mask without it at 1 bit, no message
-    // (S1-263 measures `table_p1_3`, `p1h`), an allowed twin: so read, with the note, no record
-    // (D2; coordinator's ruling at the step 3 stop). Null is absent (7.3.9); another non-number is
-    // outside 1, 2, 4, 8, 16 (Table 87).
-    let mut notes = Vec::new();
-    let bits = match sdict
-        .get(b"BitsPerComponent")
-        .map(&resolve)
-        .transpose()?
-        .flatten()
-    {
-        None | Some(Object::Null) => {
-            notes.push(SMASK_NO_BPC.to_string());
-            1.0
-        }
-        Some(Object::Int(n)) => n as f64,
-        Some(Object::Real(r)) => r.value(),
-        Some(_) => return forbidden("/BitsPerComponent is not 1, 2, 4, 8 or 16", "Table 87"),
-    };
-    if width < 1.0 || height < 1.0 {
-        return forbidden("/Width or /Height is below 1", "Table 87");
-    }
-    if ![1.0, 2.0, 4.0, 8.0, 16.0].contains(&bits) {
-        return forbidden("/BitsPerComponent is not 1, 2, 4, 8 or 16", "Table 87");
-    }
-    const FILTER: &str = "/Filter is neither a name nor an array of names";
-
-    let mut filters = Vec::new();
-    if let Some(item) = sdict.get(b"Filter") {
-        match resolve(item)? {
-            Some(Object::Name(name)) => filters.push(name),
-            Some(Object::Array(items)) => {
-                for item in &items {
-                    match resolve(item)? {
-                        Some(Object::Name(name)) => filters.push(name),
-                        _ => return forbidden(FILTER, "Table 5"),
-                    }
-                }
-            }
-            None | Some(Object::Null) => {}
-            Some(_) => return forbidden(FILTER, "Table 5"),
-        }
-    }
-    // Table 144: `/Matte` is an array of numbers. One holding another item, or that is no array,
-    // is read as absent, as the gs measures draw it (`matte_bad.type`; S1-252-P3c measure
-    // `review`, `matte_{num,name,dict}`; D2); null is absent (7.3.9).
-    const MATTE_ITEMS: &str = "image /SMask: /Matte holds an item that is not a number (ISO 32000-2 Table 144): read as absent";
-    const MATTE_TYPE: &str =
-        "image /SMask: /Matte is not an array (ISO 32000-2 Table 144): read as absent";
-    let matte = match sdict.get(b"Matte") {
-        Some(object) => match resolve(object)? {
-            Some(Object::Array(items)) => {
-                let mut numbers = Vec::with_capacity(items.len());
-                for item in &items {
-                    match resolve(item)? {
-                        Some(Object::Int(n)) => numbers.push(n as f64),
-                        Some(Object::Real(r)) => numbers.push(r.value()),
-                        _ => {
-                            notes.push(MATTE_ITEMS.to_string());
-                            break;
-                        }
-                    }
-                }
-                (numbers.len() == items.len()).then_some(numbers)
-            }
-            None | Some(Object::Null) => None,
-            Some(_) => {
-                notes.push(MATTE_TYPE.to_string());
-                None
-            }
-        },
-        None => None,
-    };
-    let mut smask = image.clone();
-    smask.space = Some(Arc::new(ColorSpace::DeviceGray));
-    smask.width = width.trunc();
-    smask.height = height.trunc();
-    smask.bits = Some(bits as i64);
-    smask.masks = ifpdf_content::Masks::default();
-    smask.filters = filters.into();
-    smask.decode = sdict.get(b"Decode").is_some();
-    smask.interpolate = matches!(sdict.get(b"Interpolate"), Some(Object::Bool(true)));
-    smask.data = None;
-    smask.dict = Src::Value(stream.clone());
-    Ok(Soft::Image(Box::new(smask), matte, notes))
-}
 
 /// m₁₆ of `/Matte` per buffer channel (§8.6, §19.13): ⌊65535·v + ½⌋ per component of the image
 /// space, extra channels — 0; an 8-bit stack takes m₈ = m₁₆ ≫ 8.
@@ -1970,17 +1755,27 @@ fn matte_forbidden(
     None
 }
 
-/// Whether the compositor holds the image group of a `/Matte` in the parent's own space
+/// The image group of a `/Matte` the compositor holds in the parent's own space
 /// ([`crate::device::Device::compose_image_begin`]): DeviceGray, DeviceRGB, DeviceCMYK, ICCBased
-/// and a replaced DeviceGray. Any other parent is de-matted before ([`dematted`]).
-fn matte_in_group(dev: &mut Device<'_>, space: &ColorSpace) -> Result<bool, Error> {
-    Ok(matches!(
+/// and a replaced DeviceGray, when the group and the link of its buffer build and the image is
+/// not in the content of a soft mask ([`Device::matte_group`]; S1-280 P2, D7, D8). `None`: the
+/// parent is de-matted before ([`dematted`]).
+fn matte_in_group(
+    dev: &mut Device<'_>,
+    space: &ColorSpace,
+    intent: ifpdf_color::Intent,
+) -> Result<Option<crate::device::compose::MatteGroup>, Error> {
+    let held = matches!(
         space,
         ColorSpace::DeviceGray
             | ColorSpace::DeviceRGB
             | ColorSpace::DeviceCMYK
             | ColorSpace::IccBased { .. }
-    ) || dev.gray_replaced(space)?)
+    ) || dev.gray_replaced(space)?;
+    if !held {
+        return Ok(None);
+    }
+    dev.matte_group(space, intent)
 }
 
 /// The de-matte of ISO 32000-2 11.6.5.2 over a parent space the compositor holds no group of (Lab,
@@ -2251,17 +2046,18 @@ fn mask_smoothed(filter: ImageFilter, image: &Image, layout: &Layout, ctm: &[f32
         && ifpdf_raster::image::mask_upscale_on(ctm, layout.width, layout.height)
 }
 
-/// The window cut of a draw by its colour space (S1-207 P1 D3 (ii); S1-215 P1, `design.md`,
-/// 'Eligibility after this task').
+/// The store site's eligibility of a draw by its colour space (S1-207 P1 D3 (ii); S1-215 P1,
+/// `design.md`, 'Eligibility after this task'). S1-276 D5 (d): it no longer decides the window
+/// cut ([`tinted`] does); [`colour_cuttable`] stays for [`Device::image_site`] only.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ColourCut {
     /// Not cut.
     No,
     /// No evaluation of a sample adds to the page's warnings, repairs or notes, or refuses other
-    /// than by a limit, beyond the first evaluation of the draw: cut after S1-207's warm row.
+    /// than by a limit, beyond the first evaluation of the draw.
     Plain,
     /// The evaluations add a union over the sample values the draw evaluates (the K = 1 − g count,
-    /// the Indexed note, a short table's mark): cut with the values pass ([`Values`]).
+    /// the Indexed note, a short table's mark): the record keeps the values seen.
     Valued,
 }
 
@@ -2271,7 +2067,8 @@ enum ColourCut {
 /// valued (the K = 1 − g count follows the values). An Indexed space over such a base is valued
 /// (its note and a short table's mark follow the values); Separation, DeviceN, Lab and Cal spaces,
 /// and every space into a process space, are not cut (their notes and counts follow more than
-/// one value, or count evaluations).
+/// one value, or count evaluations). S1-276 D5 (d): this answer only gives the store site
+/// ([`Device::image_site`]); the window cut follows [`tinted`].
 fn colour_cuttable(dev: &Device<'_>, space: &ColorSpace) -> ColourCut {
     let (base, indexed) = match space {
         ColorSpace::Indexed { base, .. } => (&**base, true),
@@ -2306,6 +2103,23 @@ fn colour_cuttable(dev: &Device<'_>, space: &ColorSpace) -> ColourCut {
     match cut {
         ColourCut::Plain if indexed => ColourCut::Valued,
         cut => cut,
+    }
+}
+
+/// S1-276 D5 (c), the cut's colour rule: whether the conversion of `space` can evaluate a tint
+/// function (Separation, DeviceN, an Indexed space over such a base, an ICCBased space whose
+/// `/Alternate` is one, at any depth). A tint fault leaves the image out from that sample on
+/// (S1-263 P4-6), so samples outside the window decide pixels inside it: such a draw is not cut.
+fn tinted(space: &ColorSpace) -> bool {
+    match space {
+        ColorSpace::Separation { .. } | ColorSpace::DeviceN { .. } => true,
+        ColorSpace::Indexed { base, .. } => tinted(base),
+        ColorSpace::IccBased {
+            alternate: Some(alternate),
+            ..
+        } => tinted(alternate),
+        ColorSpace::Pattern { base: Some(base) } => tinted(base),
+        _ => false,
     }
 }
 
@@ -2447,11 +2261,23 @@ fn draw_opened(
     let filter = dev.image_filter;
     let off = key || uninterpolated(mask_src.is_some(), &space, layout.bits, opened.decode());
     let interp = placement_filter(filter, image, &placement, off);
-    // `/Interpolate` is a hint (ISO 32000-2 8.9.5.3, Table 87: a "should"): the two kinds the
-    // filter has no model for are drawn without it, by the standard (S1-263 P5-5).
+    // `/Interpolate` is a hint (ISO 32000-2 8.9.5.3, Table 87: a "should"): the kinds the filter
+    // has no model for are drawn without it, by the standard (S1-263 P5-5): JPX `colr` 17, a
+    // 16-bit `Indexed` image, and (S1-280 S8) an `Indexed` image over a Lab or ICCBased base (a
+    // record byte is scaled to the range of the base component, ISO 32000-1 §8.6.6.3, and the
+    // filter output is in [0, 1]); `gray: KOnly` (S1-54 Ch1b) replaces such a base by DeviceGray,
+    // which the filter draws.
     let indexed16 = matches!(*space, ColorSpace::Indexed { .. }) && layout.bits > 8;
+    let ranged_base = match (&interp, &*space) {
+        (Some(_), ColorSpace::Indexed { base, .. })
+            if matches!(**base, ColorSpace::Lab(_) | ColorSpace::IccBased { .. }) =>
+        {
+            !dev.gray_replaced(base)?
+        }
+        _ => false,
+    };
     let interp = match interp {
-        Some(_) if sgray.is_some() || indexed16 => {
+        Some(_) if sgray.is_some() || indexed16 || ranged_base => {
             push(&mut dev.images.notes.standard, INTERPOLATE_OFF.into());
             None
         }
@@ -2461,21 +2287,25 @@ fn draw_opened(
         placement_filter(filter, image, placement, off)
     });
     // S1-207 P1 D2, D3: the area the loops sample, cut to the window's held area for an eligible
-    // draw (the `/Interpolate` filter is not cut). S1-215 P1: a valued draw is cut only when its
-    // placement gives the samples its rows paint (not a skew) and its rows hold one component (the
-    // values pass keys on component 0, `Values::seen`).
+    // draw (the `/Interpolate` filter, a colour key and `sgray` are not cut). S1-276 D5: a draw is
+    // cut from its first row over `held` in any placement and with any number of components (no
+    // warm evaluation, no values pass), unless its space can evaluate a tint function (D5 (c)).
     let vis = visible.intersect(&placement.bounds());
-    let cut = if interp.is_none() && !key && sgray.is_none() && dev.cuttable() {
+    let guards = interp.is_none() && !key && sgray.is_none() && dev.cuttable();
+    let cut = guards && !tinted(&space);
+    let upright = placement.orientation != Orientation::Skew;
+    // S1-238 P2 (M): the site of the reading, by today's eligibility (S1-276 D5 (d)). A `Skew`
+    // placement keeps no record, nor does a stream with external data.
+    let site = if guards {
         colour_cuttable(dev, &space)
     } else {
         ColourCut::No
     };
-    let plain = cut == ColourCut::Plain;
-    let upright = placement.orientation != Orientation::Skew;
-    let by_value = cut == ColourCut::Valued && layout.components == 1 && upright;
-    // S1-238 P2 (M): the site of the reading. A `Skew` placement keeps no record (its rows up to
-    // the warm one charge work), nor does a stream with external data.
-    let (at, kept) = dev.image_site((plain || by_value) && upright && !opened.external, &vis);
+    let by_value = site == ColourCut::Valued && layout.components == 1 && upright;
+    let (at, kept) = dev.image_site(
+        (site == ColourCut::Plain || by_value) && upright && !opened.external,
+        &vis,
+    );
     // Brief S1-252, I1: the default `/Decode` of an ICCBased `/N 3` image, from the record that
     // serves the draw, else by the profile header (the choices below read it).
     opened.settle(kept.as_ref().and_then(|kept| kept.answer), work);
@@ -2498,11 +2328,7 @@ fn draw_opened(
     if !dev.compose_in_mask() {
         dev.compose_screen(screen);
     }
-    let held = if plain || by_value {
-        dev.image_cut.take(vis)
-    } else {
-        vis
-    };
+    let held = if cut { dev.image_cut.take(vis) } else { vis };
     let open = match &mask_src {
         Some(src) => match mask_raster(dev, src, &ctm, &layout, place, visible, held, work)? {
             Some(raster) => Some(raster),
@@ -2517,20 +2343,8 @@ fn draw_opened(
             lookup,
         } = &*space
         {
-            // A record byte is scaled to the range of the base component (ISO 32000-1 §8.6.6.3):
-            // for Lab and ICCBased the range is not [0, 1], and the filter output is f32(v / 32
-            // 760) in [0, 1]; the `Indexed` path of the colour conversion for Lab — as gs, b/255
-            // (S1-15). Not done.
-            // `gray: KOnly` (S1-54 Ch1b): a replaced base is DeviceGray.
-            if matches!(**base, ColorSpace::Lab(_) | ColorSpace::IccBased { .. })
-                && !dev.gray_replaced(base)?
-            {
-                dev.images.not_ready(
-                    "/Interpolate of Indexed with a Lab or ICCBased base (the area of the base component)",
-                );
-                return Ok(());
-            }
-            // The record number is the sample itself (§4.4 item 1, measured at the default
+            // A Lab or ICCBased base not replaced by DeviceGray has no filter here (`ranged_base`
+            // above). The record number is the sample itself (§4.4 item 1, measured at the default
             // /Decode); another /Decode has no filter here ([`uninterpolated`]).
             let Some(palette) = palette(dev, base, *hival, lookup, image.short_table())? else {
                 return Ok(());
@@ -2583,7 +2397,7 @@ fn draw_opened(
             work,
         );
     }
-    // S1-238 P2 (T): a plain draw that misses the window evaluates one sample (W below).
+    // S1-238 P2 (T): a cut draw whose held area is empty evaluates no sample (S1-276 D5 (a)).
     let mut colors = Colors::new(
         dev,
         space,
@@ -2592,7 +2406,7 @@ fn draw_opened(
         state.overprint.fill,
         &layout,
         usize::from(layout.components),
-        plain && upright && held.is_empty(),
+        cut && held.is_empty(),
     )?;
     colors.padded = image.short_table();
     colors.screen = screen;
@@ -2709,38 +2523,31 @@ fn draw_opened(
     } else {
         None
     };
-    // S1-215 P1: a cut valued draw runs the values pass over the uncut area.
-    let mut values = (by_value && held != vis)
-        .then(|| placement.row_samples(&vis))
-        .flatten()
-        .map(|samples| Values::new(vis, samples, layout.bits));
-    // S1-207 P1 D2: a cut plain draw samples its rows uncut up to the first row that evaluates a
-    // sample, so that the converter's first evaluation (the space's preparation) happens as in the
-    // uncut draw even when no sample lies inside the held area. A valued draw starts warm: its
-    // values pass makes that evaluation (S1-215 P1, `design.md`, 'The values pass', 2).
-    let warm = Cell::new(held == vis || values.is_some());
-    // S1-215 P3 W (`design.md`, 'W: the warm evaluation'): for a `Portrait` or `Landscape`
-    // placement the warm row is one evaluation of the first sample of the uncut area (the uncut
-    // draw's first evaluation) at the first image row that paints there; that row and the later
-    // ones go cut. A `Skew` placement keeps the warm row painted uncut.
-    let evaluates = !warm.get() && placement.orientation != Orientation::Skew;
-    let first = evaluates.then(|| placement.first_sample(&vis)).flatten();
     let planes = colors.planes;
     let mut failure: Option<Error> = None;
     // S1-238 P2 (W): the rows that may paint over `held`; another one charges and leaves nothing.
+    // S1-276 D6 (d): a `Skew` row outside them still calls `row_spans`, which answers without a
+    // walk (its work, no paint); in a cut draw it is neither delivered nor decoded where the store
+    // serves the rows, its work charged in row order (`next`, `owed`).
     let (j0, j1) = placement.rows_meeting(&held);
+    let skew_cut = cut && !upright;
+    let next = Cell::new(0u32);
+    let owed = Cell::new(0u32);
     // S1-212 P1: with a Flate restart index of the image in the store, the rows after the warm
     // row that act over `held` (design "Skipped rows"); computed only once one is found, over
     // the rows the data hold; `examined` counts the rows looked at, for the store's test hook. A
-    // cut valued draw wants every row (`None`): its values pass runs on each row that paints over
-    // the uncut area (S1-215 `design.md`, 'With S1-212').
+    // cut `Skew` draw wants the rows of `rows_meeting(held)` (S1-276 D6 (d)); `owed` keeps the
+    // rows the data hold where the rows are served so.
     let examined = Cell::new(0u64);
-    let valued = values.is_some();
     let wanted = |rows: u64| {
-        if valued {
-            return None;
-        }
         let rows = u32::try_from(rows).unwrap_or(u32::MAX).min(layout.height);
+        if skew_cut {
+            let range = skew_wanted((j0, j1), rows);
+            if range.is_some() {
+                owed.set(rows);
+            }
+            return range;
+        }
         wanted_rows(&placement, held, rows, &examined)
     };
     opened.room(dev);
@@ -2757,9 +2564,21 @@ fn draw_opened(
     } else {
         None
     };
-    let notes = opened.rows_wanted(work, &warm, wanted, |j, row| {
-        let mut vis = if warm.get() { held } else { vis };
-        if failure.is_some() || (vis.is_empty() && values.is_none()) {
+    // Brief S1-269 P1 (D1): on the one-band target the walks of the per-span rows over `held` go
+    // ahead on workers; not for a row command or a Flate restart index (its rows are skipped).
+    // S1-276 D5 leaves no values pass: every row paints over `held`. S1-277 P1 (D1): on the fill
+    // list and under a window `Skew` draws go too, per span or under the compositor (`skew`).
+    let ahead_ok = rows.is_none() && composed.is_none() && opened.index.is_none();
+    let mut ahead = ahead_ok
+        .then(|| crate::ahead::start(dev, &placement, held, (j0, j1)))
+        .flatten();
+    let notes = opened.rows_wanted(work, wanted, |j, row| {
+        // The records of the rows passed are freed, whatever path a row takes.
+        if let Some(ahead) = ahead.as_mut() {
+            ahead.pass(j);
+        }
+        let vis = held;
+        if failure.is_some() || vis.is_empty() {
             return Flow::Continue;
         }
         // The cancel flag, once per source row (brief S1-174, D4 items 2, 4): the rows of one
@@ -2768,34 +2587,19 @@ fn draw_opened(
             failure = Some(Error::Cancelled);
             return Flow::Stop;
         }
-        // S1-215 P1: the values the uncut row evaluates, before the row's cut paint (by spans or
-        // by `Rows`), also when the held area is empty.
-        if let Some(values) = values.as_mut()
-            && let Err(error) = values.row(dev, &mut colors, &mut sampler, &placement, j, row)
-        {
-            failure = Some(error);
-            return Flow::Stop;
-        }
-        if evaluates && !warm.get() {
-            if !placement.row_paints(j, &vis) {
-                return Flow::Continue;
-            }
-            if let Some(first) = first
-                && let Err(error) = sampler.outcome(dev, &mut colors, row, first)
-            {
+        // S1-276 D6 (d): the rows of a cut `Skew` draw before this one that were not delivered.
+        if skew_cut {
+            if let Err(error) = skew_owed(dev, &placement, &vis, next.get()..j) {
                 failure = Some(error);
                 return Flow::Stop;
             }
-            warm.set(true);
-            vis = held;
+            next.set(j + 1);
         }
-        // Only a `Skew` placement is not warm yet: its warm row paints over the uncut `vis`, so its
-        // range holds every row, also where `held` is empty.
-        if vis.is_empty() || j < j0 || j >= j1 {
+        if upright && (j < j0 || j >= j1) {
             return Flow::Continue;
         }
         let left = dev.limits.work.saturating_sub(dev.spent.work);
-        if let Some(rows) = rows.as_mut().filter(|_| warm.get())
+        if let Some(rows) = rows.as_mut()
             && let Some(extent) = placement.row_extent(j, &vis)
             && let Some(result) = rows.row(
                 dev,
@@ -2834,13 +2638,16 @@ fn draw_opened(
             // S1-215 P3 C2: the row as one command where it can go so, else by span.
             let commanded = composed
                 .as_mut()
-                .filter(|_| warm.get())
                 .and_then(|composed| palette.compose(dev, composed, j, left));
             let result = match commanded {
                 Some(result) => result,
-                None => palette
-                    .paint(dev, &placement, j, &vis, left, area, open.as_ref())
-                    .and_then(|done| charge(dev, done)),
+                None => {
+                    // S1-269 P1 (D1): a row's walk from its record where it is ready.
+                    let rec = ahead.as_mut().and_then(|ahead| ahead.take(j, left));
+                    palette
+                        .paint(dev, &placement, j, &vis, left, area, open.as_ref(), rec)
+                        .and_then(|done| charge(dev, done))
+                }
             };
             if let Err(error) = result {
                 failure = Some(error);
@@ -2848,22 +2655,24 @@ fn draw_opened(
             }
             return Flow::Continue;
         }
-        // S1-268 P1 (D2): a warm `Skew` row under the compositor's fill list: its paints buffered,
-        // its samples evaluated in their order, one command.
-        if let Some(skew) = skew.as_mut().filter(|_| warm.get()) {
-            if let Err(error) = skew.row(dev, &mut colors, &mut sampler, j, row, &vis, left) {
+        // S1-268 P1 (D2): a `Skew` row under the compositor's fill list: its paints buffered, its
+        // samples evaluated in their order, one command.
+        if let Some(skew) = skew.as_mut() {
+            // S1-277 P1 (D2): its walk from its record where it is ready.
+            let rec = ahead.as_mut().and_then(|ahead| ahead.take(j, left));
+            if let Err(error) = skew.row(dev, &mut colors, &mut sampler, j, row, &vis, left, rec) {
                 failure = Some(error);
                 return Flow::Stop;
             }
             return Flow::Continue;
         }
         let mut inner: Option<Error> = None;
-        let mut sampled = false;
-        let spans = placement.row_spans(j, &vis, left, |y, x0, x1, i| {
+        // S1-269 P1 (D1): a row's walk from its record where it is ready.
+        let rec = ahead.as_mut().and_then(|ahead| ahead.take(j, left));
+        let spans = crate::ahead::spans(&placement, rec, j, &vis, left, |y, x0, x1, i| {
             if inner.is_some() {
                 return;
             }
-            sampled = true;
             let outcome = match sampler.outcome(dev, &mut colors, row, i) {
                 Ok((outcome, _)) => outcome,
                 Err(error) => {
@@ -2883,13 +2692,22 @@ fn draw_opened(
             (Ok(done), None) => charge(dev, done),
             (Err(error), None) => Err(dev.raster_error(error)),
         };
-        warm.set(warm.get() | sampled);
         if let Err(error) = result {
             failure = Some(error);
             return Flow::Stop;
         }
         Flow::Continue
     });
+    crate::ahead::end(dev, ahead, skew.is_some());
+    // S1-276 D6 (d): the served rows of a cut `Skew` draw after the last one delivered.
+    if skew_cut
+        && failure.is_none()
+        && notes.is_ok()
+        && !held.is_empty()
+        && let Err(error) = skew_owed(dev, &placement, &held, next.get()..owed.get())
+    {
+        failure = Some(error);
+    }
     opened.spent(dev);
     if examined.get() > 0
         && let Some(kept) = dev.kept.as_ref()
@@ -3050,52 +2868,36 @@ impl Seen {
     }
 }
 
-/// The values pass of a cut valued draw (brief S1-215 P1, `design.md`, 'The values pass'): before
-/// the cut paint of each image row that paints over the uncut area, each sample the uncut row
-/// paints whose raw value the draw has not evaluated yet goes through [`Sampler::outcome`], in the
-/// order of the uncut paint, without painting. A value evaluated once adds nothing to a union, so
-/// the draw's notes and marks are the uncut draw's; no device pixel is walked.
-struct Values {
-    /// The uncut sampled area.
-    vis: PixelRect,
-    /// [`Placement::row_samples`] of `vis`.
-    samples: Vec<u32>,
-    /// The raw values evaluated.
-    seen: Seen,
+/// S1-276 D6 (d): the rows a cut `Skew` draw has delivered, those of `rows_meeting(held)`
+/// (`(j0, j1)`) among the `rows` the data hold: `Some(None)` for none, `None` for every row.
+fn skew_wanted((j0, j1): (u32, u32), rows: u32) -> Option<Option<(u32, u32)>> {
+    let j1 = j1.min(rows);
+    if j0 >= j1 {
+        return Some(None);
+    }
+    (j0 > 0 || j1 < rows).then_some(Some((j0, j1 - 1)))
 }
 
-impl Values {
-    fn new(vis: PixelRect, samples: Vec<u32>, bits: u8) -> Values {
-        Values {
-            vis,
-            samples,
-            seen: Seen::new(bits),
+/// S1-276 D6 (d): the work of the `Skew` rows `rows` of a cut draw that were not delivered, in row
+/// order: each row's `row_spans` over `vis`, which answers without a walk and paints nothing (the
+/// rows lie outside `rows_meeting(vis)`).
+fn skew_owed(
+    dev: &mut Device<'_>,
+    placement: &Placement,
+    vis: &PixelRect,
+    rows: std::ops::Range<u32>,
+) -> Result<(), Error> {
+    for j in rows {
+        let left = dev.limits.work.saturating_sub(dev.spent.work);
+        match placement.row_spans(j, vis, left, |_, _, _, _| {}) {
+            Ok(done) => charge(dev, done)?,
+            Err(error) => return Err(dev.raster_error(error)),
         }
     }
-
-    /// The pass over image row `j`; an error of [`Colors::get`] stops it.
-    fn row(
-        &mut self,
-        dev: &mut Device<'_>,
-        colors: &mut Colors,
-        sampler: &mut Sampler<'_>,
-        placement: &Placement,
-        j: u32,
-        row: &[u8],
-    ) -> Result<(), Error> {
-        if !placement.row_paints(j, &self.vis) {
-            return Ok(());
-        }
-        for &i in &self.samples {
-            if self.seen.first(sampler.decode.sample(row, i, 0)) {
-                sampler.outcome(dev, colors, row, i)?;
-            }
-        }
-        Ok(())
-    }
+    Ok(())
 }
 
-/// The image rows whose body in [`draw_opened`]'s loop acts over `held` after the warm row
+/// The image rows whose body in [`draw_opened`]'s loop acts over `held`
 /// (S1-212 P1, design "Serving", "Skipped rows"): `[r0, r1]` from the first to the last row whose
 /// spans over `held` paint or count work, or that the phase B rows take, widened by one row on each
 /// side; `Some(None)` when no row does. `None` (all rows) for a skew placement, whose every row
@@ -3339,7 +3141,7 @@ impl Palette {
     /// per-span path makes them; the result is `row_spans`'s work, not charged. When the palette
     /// failed at sample s, the paints of the samples before it on the row's first device row, then
     /// the error, as the per-span path makes them; an error of a paint or of `row_spans` before s
-    /// comes first, as there.
+    /// comes first, as there. With `rec` (S1-269 P1, D1) the walk is replayed from it.
     #[allow(clippy::too_many_arguments)]
     fn paint(
         &mut self,
@@ -3350,11 +3152,12 @@ impl Palette {
         left: u64,
         area: &Area,
         open: Option<&MaskRaster>,
+        rec: Option<&crate::ahead::Rec>,
     ) -> Result<u64, Error> {
         let stop = self.failed.as_ref().map(|&(s, _)| s);
         let mut inner: Option<Error> = None;
         let mut stopped = false;
-        let spans = placement.row_spans(j, vis, left, |y, x0, x1, i| {
+        let spans = crate::ahead::spans(placement, rec, j, vis, left, |y, x0, x1, i| {
             if stopped || inner.is_some() {
                 return;
             }
@@ -3794,7 +3597,8 @@ impl SkewComposed {
     }
 
     /// Image row `j` over `vis` (brief S1-268 P1, D2 items 1–3, 5): the paints of
-    /// [`Placement::row_spans`] into the buffer; on its error, the per-span path over the buffer;
+    /// [`Placement::row_spans`] into the buffer, replayed from `rec` where it is given (brief S1-277
+    /// P1, D2; [`crate::ahead::spans`]); on its error, the per-span path over the buffer;
     /// else the outcome of each paint's sample in the buffer's order, as the per-span path asks
     /// it (a repeat of the sample before is the sampler's memo, no evaluation), and on an error
     /// the paints before it from their entries; then one command, or the paints from their
@@ -3809,13 +3613,14 @@ impl SkewComposed {
         row: &[u8],
         vis: &PixelRect,
         left: u64,
+        rec: Option<&crate::ahead::Rec>,
     ) -> Result<(), Error> {
         let draw = Arc::clone(&self.draw);
         let area = &*draw.area;
         // 1. The paints, by sample, nothing evaluated.
         self.paints.clear();
         let paints = &mut self.paints;
-        let spans = draw.placement.row_spans(j, vis, left, |y, x0, x1, k| {
+        let spans = crate::ahead::spans(&draw.placement, rec, j, vis, left, |y, x0, x1, k| {
             paints.push(SkewPaint { y, x0, x1, k });
         });
         // 2. A walk error: the per-span body on the buffer, then the error.
@@ -4228,7 +4033,7 @@ impl Rows {
             // its work not charged.
             let draw = Arc::clone(&self.draw);
             return palette
-                .paint(dev, placement, j, &draw.vis, left, &draw.area, None)
+                .paint(dev, placement, j, &draw.vis, left, &draw.area, None, None)
                 .map(|_| ());
         }
         let Palette {
@@ -5742,15 +5547,17 @@ fn stencil(
         &Rules::default(),
     )
     .with_offset(dev.offset().0, dev.offset().1);
-    let interp = placement_filter(filter, image, &placement, false);
+    let mut interp = placement_filter(filter, image, &placement, false);
     // The stencil coverage by the filter (§4.4 item 7) under transparency has no description, and
     // [`coverage`] writes past the compositor: the gate is the filter itself, not the key, so that no
-    // mask goes there without a note (S1-241).
+    // mask goes there without a note (S1-241). `/Interpolate` is a hint (ISO 32000-2 8.9.5.3,
+    // Table 87): the mask is drawn without the filter and without the smoothing enlargement, by
+    // the standard (S1-280 S8).
+    let mut smoothed = smoothed;
     if dev.composing() && filter == ImageFilter::Document && (smoothed || interp.is_some()) {
-        dev.compose_unmodeled(
-            "ImageMask with /Interpolate in the compositor (the coverage of §4.4 item 7 under transparency is not described)",
-        );
-        return Ok(());
+        push(&mut dev.images.notes.standard, INTERPOLATE_OFF.into());
+        interp = None;
+        smoothed = false;
     }
     if smoothed {
         return draw_upscaled_mask(

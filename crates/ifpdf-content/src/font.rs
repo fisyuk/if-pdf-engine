@@ -429,6 +429,14 @@ impl Font {
         self.vertical.is_some()
     }
 
+    /// Vertical writing whose `/W2` did not parse (ISO 32000-2 Table 115, 9.7.4.3; the font's note
+    /// "CID font /W2 is not by Table 118"): the vertical positions are unknown (brief S1-280 P1, S4).
+    pub fn vertical_widths_unparsed(&self) -> bool {
+        self.vertical
+            .as_ref()
+            .is_some_and(|vertical| vertical.ranges.is_none())
+    }
+
     /// A font refusal by CMap (brief S1-41, R5): an unknown name or a broken stream.
     pub fn cmap_refusal(&self) -> Option<&str> {
         match &self.table {

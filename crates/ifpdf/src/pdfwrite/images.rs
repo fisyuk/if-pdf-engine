@@ -15,7 +15,7 @@
 
 use ifpdf_downsample::{
     ClassEncode, ClassRule, Dct, Downsample, ImagePlan, Kind, Limits, MonoDownsample, MonoEncode,
-    MonoRule, Recompress, Reencode, Subsampling,
+    MonoRule, Recompress, Reencode, Subsampling, Target,
 };
 use ifpdf_model::Document;
 
@@ -187,12 +187,27 @@ pub fn plan(switches: &[Switch]) -> Option<ImagePlan> {
             reencode_dct,
             reencode_jpx,
             skip: Default::default(),
+            keep_unconverted: keep_unconverted(switches),
         })
 }
 
+/// `-difPDFKeepUnconverted=true` (brief S1-263 P6-1): an object the document transforms cannot
+/// convert is left as written, named in a warning; without it the object fails the run.
+pub fn keep_unconverted(switches: &[Switch]) -> bool {
+    flag(switches, &format!("{}KeepUnconverted", crate::PREFIX)) == Some(true)
+}
+
 /// The pipeline step: `ifpdf_downsample::run` by the plan of the keys; an error — its code
-/// (`transform.*`).
-pub fn run(doc: &mut Document, switches: &[Switch]) -> Result<(), CliError> {
+/// (`transform.*`), the text `<label>: <text> [places]` as [`super::transform_error`]
+/// gives it (brief S1-263 P6-4). Its warnings go to `steps`: one `transform.image_kept` line per
+/// distinct reason the step cannot convert (with `-difPDFKeepUnconverted`), the images as places,
+/// and the notes of the `/SMask` reading, a line the colour step printed not again (P6-7).
+pub fn run(
+    doc: &mut Document,
+    switches: &[Switch],
+    label: &str,
+    steps: &mut super::Steps,
+) -> Result<(), CliError> {
     // The target is an integer: gs does not take `72.0` (rangecheck), while the parse gives it an
     // `int` (brief, 'Keys'; the `keys.rs` row itself rejects a fraction with a non-zero part).
     if let Some(s) = switches
@@ -207,7 +222,35 @@ pub fn run(doc: &mut Document, switches: &[Switch]) -> Result<(), CliError> {
     let Some(plan) = plan(switches) else {
         return Ok(());
     };
-    ifpdf_downsample::run(doc, &plan, &Limits::default())
-        .map(|_| ())
-        .map_err(|e| CliError::new(e.code, e.text))
+    let report = ifpdf_downsample::run(doc, &plan, &Limits::default()).map_err(|e| {
+        let places: Vec<String> = e.places.iter().map(ToString::to_string).collect();
+        CliError::new(
+            e.code,
+            format!("{label}: {}{}", e.text, super::places(&places)),
+        )
+    })?;
+    let mut kept: Vec<(String, Vec<String>)> = Vec::new();
+    for (target, reason) in report.kept.iter().filter(|(_, r)| r.refuses()) {
+        let text = reason.to_string();
+        let place = target.to_string();
+        match kept.iter_mut().find(|(t, _)| *t == text) {
+            Some((_, places)) => places.push(place),
+            None => kept.push((text, vec![place])),
+        }
+    }
+    for (text, places) in kept {
+        steps.line(
+            ifpdf_downsample::codes::IMAGE_KEPT,
+            label,
+            &format!("{text}; left as written{}", super::places(&places)),
+        );
+    }
+    for (target, text) in &report.notes {
+        let place = match target {
+            Target::Object(id) => format!("obj {} {}", id.num, id.r#gen),
+            other => other.to_string(),
+        };
+        steps.line_once("pdf.content", label, &format!("{text} [{place}]"));
+    }
+    Ok(())
 }

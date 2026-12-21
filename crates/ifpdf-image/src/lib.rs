@@ -112,6 +112,22 @@ pub enum Error {
     /// that does not skip the image takes ([`Error::undrawn`]). Raised by every open, the masks'
     /// included: the render skips only the own data of an image XObject.
     External { text: String, was: Box<Error> },
+    /// A shape the standard forbids, which no reader draws (brief S1-263 P6-6): a `/Mask` stream
+    /// whose `/BitsPerComponent` is not 1 ([`mask_bits_text`]). `text` is the render's note,
+    /// `clause` the clause it names; the image is not drawn.
+    Forbidden { text: String, clause: &'static str },
+}
+
+/// The clause of a `/Mask` stream of more than 1 bit (ISO 32000-2 Table 87: an image mask).
+pub const MASK_BITS_CLAUSE: &str = "ISO 32000-2 Table 87";
+
+/// The note of a `/Mask` stream of `/BitsPerComponent` `bits` other than 1 (Table 87, `Mask`: a
+/// stream is an image mask, of 1-bit samples), one text for the render's check before the decode
+/// and for [`open_mask`] ([`Error::Forbidden`]).
+pub fn mask_bits_text(bits: f64) -> String {
+    format!(
+        "image: a /Mask stream of /BitsPerComponent {bits} (ISO 32000-2 Table 87: an image mask): not drawn"
+    )
 }
 
 impl Error {
@@ -135,7 +151,8 @@ impl std::fmt::Display for Error {
             Error::Repair(text)
             | Error::NotReady(text)
             | Error::Drawn { text, .. }
-            | Error::External { text, .. } => f.write_str(text),
+            | Error::External { text, .. }
+            | Error::Forbidden { text, .. } => f.write_str(text),
         }
     }
 }

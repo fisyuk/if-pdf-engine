@@ -299,10 +299,13 @@ impl Device<'_> {
             return (None, None);
         }
         match &self.areas {
+            // S1-291: a put keeps the record of a reading its own window misses alone. A window
+            // that meets the area evaluates the samples of its rows over `held` (S1-276 D5), which
+            // a window that misses it does not (`images_under_a_mask_beside_the_window`).
             Some(Areas {
                 book: Book::Put { .. },
                 ..
-            }) => (at, None),
+            }) => (at.filter(|_| self.image_cut.misses(vis)), None),
             Some(Areas {
                 book: Book::Served { record, .. },
                 ..

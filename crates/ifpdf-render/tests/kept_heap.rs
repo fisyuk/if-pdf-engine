@@ -118,11 +118,12 @@ fn held_is_the_store_heap() {
     let doc = page();
     let page = doc.page(1).expect("a page").expect("the page");
     let kept = KeptDocument::new(Arc::clone(&doc), u64::MAX);
-    let mut options = Options::new(1200);
+    // S1-276 D4: the windows of 1400 ppi (not 1200) reach 20 MiB.
+    let mut options = Options::new(1400);
     options.threads = 2;
     options.band_rows = 16;
     options.kept = Some(kept.clone());
-    let (width, height) = (PAGE.0 * 1200 / 72, PAGE.1 * 1200 / 72);
+    let (width, height) = (PAGE.0 * 1400 / 72, PAGE.1 * 1400 / 72);
     let side = 500u32;
     'windows: for y in (0..height).step_by(side as usize) {
         for x in (0..width).step_by(side as usize) {
@@ -152,9 +153,7 @@ fn held_is_the_store_heap() {
         stats.held
     );
     assert!(stats.held >= 20 << 20, "{stats:?}");
-    assert!(stats.pages >= 1 && stats.prepared >= 1, "{stats:?}");
-    assert!(
-        stats.items > stats.pages + stats.prepared,
-        "an image record: {stats:?}"
-    );
+    // S1-291: the windows of one level put one prepared page (each put replaces it).
+    assert!(stats.pages >= 1 && stats.prepared == 1, "{stats:?}");
+    assert!(stats.items > stats.pages, "an image record: {stats:?}");
 }

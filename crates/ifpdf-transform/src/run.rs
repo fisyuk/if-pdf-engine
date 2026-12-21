@@ -16,7 +16,7 @@ use crate::error::{Error, code};
 use crate::lexical;
 use crate::pass::{
     Collected, Colors, DnPath, Edit, EntryDict, GroupAt, Pass, Place, ResDict, ResEntry,
-    contains_ref, place_of,
+    Unconverted, Unit, contains_ref, place_of,
 };
 use crate::plan::{ColorTarget, Model, OutputIntentRule, Plan};
 use crate::report::{Report, Warning};
@@ -678,110 +678,164 @@ fn prepare(
         },
     )?
     .value;
-    let mut report = Report::default();
-    // The `BlackPaint` step goes first (T12 of S1-54): the conversion does not see the paintings of
-    // its class.
-    let mut black = plan
-        .black
-        .as_ref()
-        .map(|options| Black::new(doc, options, target.destination.clone(), limits.work));
-    let mut out = {
-        let mut pass = Pass::new(&mut colors, limits.work, limits.memory);
-        pass.depth_limit = limits.depth;
-        for number in 1..=doc.page_count() {
-            let Some(page) = doc.page(number) else {
-                continue;
-            };
-            let page = page?;
-            pass.start(number);
-            pass.page_resources(page.resources());
-            pass.composed = composed(doc, &page, &interpreter, target, &options)?;
-            match black.as_mut() {
-                // A page the flatten raster replaces: only its annotations' appearance
-                // streams are written (black paint with rasters is refused above).
-                _ if skip.contains(&(number - 1)) => {
-                    interpreter.run(&page, &mut crate::pass::ViewsOnly::new(&mut pass))?;
-                }
-                Some(black) => {
-                    black.start();
-                    interpreter.run(
-                        &page,
-                        &mut Both {
-                            black,
-                            pass: &mut pass,
-                        },
-                    )?;
-                    if black.stopped {
-                        return Err(Error::new(code::LIMIT, "work limit exceeded"));
+    // The fixed point (P6-3): with the key the pass repeats with the kept units until it ends
+    // without a refusal the key lifts; the steps after it run once. Without the key: one pass.
+    let mut unconverted = crate::pass::Unconverted {
+        on: plan.keep_unconverted,
+        ..crate::pass::Unconverted::default()
+    };
+    let mut lifted = Lifted::new();
+    // `limits.work` holds for the whole run, not for each repeat: a repeat starts its count where
+    // the last one ended (the conversion's and the black paint's apart, as in one pass), so the
+    // repeats together end with `code::LIMIT` once they pass it.
+    let (mut spent, mut black_spent) = (0u64, 0u64);
+    let (mut out, mut prepared, mut report, mut black) = loop {
+        let mut report = Report::default();
+        // The `BlackPaint` step goes first (T12 of S1-54): the conversion does not see the paintings of
+        // its class.
+        let mut black = plan.black.as_ref().map(|options| {
+            let mut black = Black::new(doc, options, target.destination.clone(), limits.work);
+            black.out.work = black_spent;
+            black
+        });
+        let mut out = {
+            let mut pass = Pass::new(&mut colors, limits.work, limits.memory);
+            pass.depth_limit = limits.depth;
+            pass.out.unconverted = unconverted.clone();
+            pass.out.work = spent;
+            for number in 1..=doc.page_count() {
+                let Some(page) = doc.page(number) else {
+                    continue;
+                };
+                let page = page?;
+                let contents: Vec<ObjId> = page
+                    .contents()
+                    .map(|read| read.value.iter().filter_map(|part| part.id()).collect())
+                    .unwrap_or_default();
+                pass.start(number, unconverted.page(number, &contents));
+                pass.page_resources(page.resources());
+                pass.composed = composed(doc, &page, &interpreter, target, &options)?;
+                match black.as_mut() {
+                    // A page the flatten raster replaces: only its annotations' appearance
+                    // streams are written (black paint with rasters is refused above).
+                    _ if skip.contains(&(number - 1)) => {
+                        interpreter.run(&page, &mut crate::pass::ViewsOnly::new(&mut pass))?;
+                    }
+                    Some(black) => {
+                        black.start();
+                        interpreter.run(
+                            &page,
+                            &mut Both {
+                                black,
+                                pass: &mut pass,
+                            },
+                        )?;
+                        if black.stopped {
+                            return Err(Error::new(code::LIMIT, "work limit exceeded"));
+                        }
+                    }
+                    None => {
+                        interpreter.run(&page, &mut pass)?;
                     }
                 }
-                None => {
-                    interpreter.run(&page, &mut pass)?;
+                if pass.stopped {
+                    let what = if pass.memory_out {
+                        "memory limit exceeded"
+                    } else {
+                        "work limit exceeded"
+                    };
+                    return Err(Error::new(code::LIMIT, what));
                 }
             }
-            if pass.stopped {
-                let what = if pass.memory_out {
-                    "memory limit exceeded"
-                } else {
-                    "work limit exceeded"
-                };
-                return Err(Error::new(code::LIMIT, what));
-            }
+            pass.settle();
+            std::mem::take(&mut pass.out)
+        };
+        // `gray: KOnly`: an error of the predicate refuses the document before any edit.
+        if let Some(text) = colors.gray_error.take() {
+            return Err(Error::new(code::NOT_READY, text));
         }
-        pass.settle();
-        std::mem::take(&mut pass.out)
+        uncalled(doc, &mut colors, &mut out, &mut report, limits, skip)?;
+        out.colorant_defaults();
+        if out.work > limits.work {
+            // A walk of streams without calls ended in the refusal `pdf.limit` with a place.
+            refusal(&out)?;
+            return Err(Error::new(code::LIMIT, "work limit exceeded"));
+        }
+        // S1-72 P2, item 6: a refusal only if the widget appearance rebuilt by the reader would give a
+        // colour outside the model; `/AcroForm` removes the annotation step at `Widget` ∉ keep (S1-57
+        // T3).
+        let acroform_dropped = plan
+            .annotations
+            .as_ref()
+            .is_some_and(|a| !a.keep.contains(&Name::new(&b"Widget"[..])));
+        // The walk of holders — counted against `limits.work` after the streams.
+        let mut work = crate::entries::Work {
+            used: out.work,
+            limit: limits.work,
+        };
+        if need_appearances(doc)
+            && !acroform_dropped
+            && crate::entries::appearances_refused(doc, &mut colors, limits.depth, &mut work)?
+        {
+            out.refuse(
+                code::NOT_READY,
+                "/NeedAppearances true",
+                "AcroForm".to_string(),
+                Unit::None,
+            );
+        }
+        // The walk of holders is not added to `out.work`; the next repeat counts it.
+        let holders = work.used.saturating_sub(out.work);
+        let mut prepared = Prepared::default();
+        decide(
+            doc,
+            &mut colors,
+            &mut out,
+            &mut prepared,
+            &mut report,
+            limits,
+        )?;
+        output_intent(
+            doc,
+            &mut colors,
+            target,
+            &mut out,
+            &mut prepared,
+            &mut report,
+        )?;
+        if !plan.keep_unconverted {
+            refusal(&out)?;
+            break (out, prepared, report, black);
+        }
+        if !lift(&out, &mut unconverted, &mut lifted)? {
+            break (out, prepared, report, black);
+        }
+        spent = out.work.saturating_add(holders);
+        if spent > limits.work {
+            return Err(Error::new(code::LIMIT, "work limit exceeded"));
+        }
+        black_spent = black.as_ref().map_or(0, |black| black.out.work);
     };
-    // `gray: KOnly`: an error of the predicate refuses the document before any edit.
-    if let Some(text) = colors.gray_error.take() {
-        return Err(Error::new(code::NOT_READY, text));
-    }
-    uncalled(doc, &mut colors, &mut out, &mut report, limits, skip)?;
-    out.colorant_defaults();
-    if out.work > limits.work {
-        // A walk of streams without calls ended in the refusal `pdf.limit` with a place.
-        refusal(&out)?;
-        return Err(Error::new(code::LIMIT, "work limit exceeded"));
-    }
-    // S1-72 P2, item 6: a refusal only if the widget appearance rebuilt by the reader would give a
-    // colour outside the model; `/AcroForm` removes the annotation step at `Widget` ∉ keep (S1-57
-    // T3).
-    let acroform_dropped = plan
-        .annotations
-        .as_ref()
-        .is_some_and(|a| !a.keep.contains(&Name::new(&b"Widget"[..])));
-    // The walk of holders — counted against `limits.work` after the streams.
-    let mut work = crate::entries::Work {
-        used: out.work,
-        limit: limits.work,
-    };
-    if need_appearances(doc)
-        && !acroform_dropped
-        && crate::entries::appearances_refused(doc, &mut colors, limits.depth, &mut work)?
+    // P6-3: the inks, black and flattening steps do not know the kept set.
+    if !unconverted.units.is_empty()
+        && (plan.inks.is_some() || plan.black.is_some() || plan.flatten.is_some())
     {
-        out.refuse(
+        return Err(Error::new(
             code::NOT_READY,
-            "/NeedAppearances true",
-            "AcroForm".to_string(),
-        );
+            format!(
+                "objects left as written with inks, black paint or flattening in one run: {}",
+                units_text(&unconverted.units)
+            ),
+        ));
     }
-    let mut prepared = Prepared::default();
-    decide(
-        doc,
-        &mut colors,
-        &mut out,
-        &mut prepared,
-        &mut report,
-        limits,
-    )?;
-    output_intent(
-        doc,
-        &mut colors,
-        target,
-        &mut out,
-        &mut prepared,
-        &mut report,
-    )?;
-    refusal(&out)?;
+    // P6-4: each lifted refusal is a warning with its own code.
+    for ((code, kind), (units, places)) in lifted {
+        report.warnings.push(Warning {
+            code: code.to_string(),
+            message: format!("{kind}; left as written: {}", units_text(&units)),
+            places: places.into_iter().collect(),
+        });
+    }
     // Decision 5: the inks plan with the alternates converted in their contexts.
     if let Some(step) = inks.as_deref_mut() {
         crate::inks::compose(
@@ -1042,17 +1096,17 @@ fn decide(
 ) -> Result<(), Error> {
     let memory = limits.memory;
     let mut edited_streams: BTreeSet<ObjId> = BTreeSet::new();
-    let mut conflicts: Vec<String> = Vec::new();
+    let mut conflicts: Vec<(String, Unit)> = Vec::new();
     for (span, place) in &out.places {
         let results = place.results();
         if results.len() > 1 {
-            conflicts.push(place_of(span));
+            conflicts.push((place_of(span), Unit::Stream(span.from.stream.id())));
         } else if results.iter().next().is_some_and(Option::is_some) {
             edited_streams.insert(span.from.stream.id());
         }
     }
-    for place in conflicts {
-        out.refuse(code::CONTEXT, "different results across calls", place);
+    for (place, unit) in conflicts {
+        out.refuse(code::CONTEXT, "different results across calls", place, unit);
     }
     // Objects a mask shares with the region are copied (P1d, decision 3): streams, group holders, space objects, images, shadings, dictionaries.
     let mut seeds = crate::copies::Seeds {
@@ -1092,30 +1146,34 @@ fn decide(
         }
     }
     // Objects of P1b spaces (brief P1b, items 1–3, 6): an Indexed table — one per object.
-    let mut tables_differ: Vec<String> = Vec::new();
-    for used in &out.tables {
-        if used.results().len() > 1 {
-            tables_differ.extend(used.places.iter().cloned());
-        }
-    }
-    for place in tables_differ {
-        out.refuse(
+    // T14: the object is kept in all its calls: every stream that paints with it.
+    type Differ = Vec<(BTreeSet<String>, BTreeSet<Unit>)>;
+    let differ = |uses: &[crate::pass::TableUse]| -> Differ {
+        uses.iter()
+            .filter(|used| used.results().len() > 1)
+            .map(|used| (used.places.clone(), used.units.clone()))
+            .collect()
+    };
+    for (places, units) in differ(&out.tables) {
+        out.refuse_all(
             code::CONTEXT,
             "different Indexed tables across calls",
-            place,
+            places,
+            units,
         );
     }
-    let mut functions_differ: Vec<String> = Vec::new();
-    for used in &out.functions {
-        if used.results().len() > 1 {
-            functions_differ.extend(used.places.iter().cloned());
-        }
-    }
-    for place in functions_differ {
-        out.refuse(
+    let functions_differ: Differ = out
+        .functions
+        .iter()
+        .filter(|used| used.results().len() > 1)
+        .map(|used| (used.places.clone(), used.units.clone()))
+        .collect();
+    for (places, units) in functions_differ {
+        out.refuse_all(
             code::CONTEXT,
             "different tint functions across calls",
-            place,
+            places,
+            units,
         );
     }
     let spaces = std::mem::take(&mut out.spaces);
@@ -1144,6 +1202,7 @@ fn decide(
                     entry.0.holder.r#gen,
                     String::from_utf8_lossy(entry.1.as_bytes())
                 ),
+                Unit::Entry(entry.clone()),
             ),
         }
     }
@@ -1166,6 +1225,13 @@ fn decide(
     report.removed_refs += shadings.removed_refs;
     report.images += images.converted;
     report.image_spaces += images.spaces;
+    for (mask, text) in std::mem::take(&mut images.notes) {
+        report.warnings.push(Warning {
+            code: code::CONTENT.to_string(),
+            message: text,
+            places: vec![format!("obj {} {}", mask.num, mask.r#gen)],
+        });
+    }
     report.removed_refs += images.removed_refs;
     inline_places(out, std::mem::take(&mut images.inline));
     seeds.objects.extend(rewrite.objects.keys().copied());
@@ -1293,6 +1359,7 @@ fn decide(
                     code::CONTEXT,
                     "/DefaultGray under gray: KOnly in a partly converted area",
                     format!("obj {} {}", entry.0.holder.num, entry.0.holder.r#gen),
+                    Unit::Entry(entry.clone()),
                 );
                 continue;
             }
@@ -1320,6 +1387,7 @@ fn decide(
                     code::CONTEXT,
                     text,
                     format!("obj {} {}", entry.0.holder.num, entry.0.holder.r#gen),
+                    Unit::Entry(entry.clone()),
                 );
             }
             continue;
@@ -1335,16 +1403,17 @@ fn decide(
         .extend(edits.keys().map(|(dict, _)| (*dict, &b"ColorSpace"[..])));
     // The Device space of the effective group under a convertible `/Default*` (brief P1v, item 1;
     // Table 145: 'shall be subject to remapping').
-    let mut under: Vec<String> = Vec::new();
+    let mut under: Vec<(String, Unit)> = Vec::new();
     for (entry, places) in &out.group_defaults {
         // A Device group under a `/DefaultGray` removed by `gray: KOnly` reads DeviceGray,
         // as the render in the mode (decision 3).
         if edits.get(entry).is_some_and(Option::is_none) && !gray_removed.contains(entry) {
-            under.extend(places.iter().cloned());
+            let unit = Unit::Entry(entry.clone());
+            under.extend(places.iter().map(|place| (place.clone(), unit.clone())));
         }
     }
-    for place in under {
-        out.refuse(code::NOT_READY, "group /CS under /Default*", place);
+    for (place, unit) in under {
+        out.refuse(code::NOT_READY, "group /CS under /Default*", place, unit);
     }
     if (!edited_streams.is_empty()
         || !edits.is_empty()
@@ -1354,9 +1423,9 @@ fn decide(
         || !prepared.sub_entries.is_empty())
         && !out.ubpc.is_empty()
     {
-        let places: Vec<String> = out.ubpc.iter().cloned().collect();
-        for place in places {
-            out.refuse(code::NOT_READY, "/UseBlackPtComp", place);
+        let places: Vec<(String, Unit)> = out.ubpc.iter().cloned().collect();
+        for (place, unit) in places {
+            out.refuse(code::NOT_READY, "/UseBlackPtComp", place, unit);
         }
     }
     // Streams with content edits, inline images included.
@@ -1387,7 +1456,12 @@ fn inline_places(out: &mut Collected, inline: Vec<(Span, Option<Vec<u8>>, String
     for (span, (texts, places)) in spans {
         if texts.len() > 1 {
             for place in places {
-                out.refuse(code::CONTEXT, "inline image in different contexts", place);
+                out.refuse(
+                    code::CONTEXT,
+                    "inline image in different contexts",
+                    place,
+                    Unit::Stream(span.from.stream.id()),
+                );
             }
             continue;
         }
@@ -1419,21 +1493,88 @@ pub(crate) fn default_is_p(doc: &Document, colors: &mut Colors<'_>, value: &Obje
 }
 
 /// A refusal by the seniority of codes; places — in ascending order.
+/// The refusing codes by seniority: first what the caller's confirmation does not lift (S1-72
+/// P3, item 4).
+const SENIORITY: [&str; 9] = [
+    code::LIMIT,
+    code::NOT_READY,
+    // Images (P2): not lifted by the caller's confirmation either.
+    code::IMAGE_ENCODE,
+    code::MATTE,
+    code::COLOR_KEY,
+    code::CLAIM,
+    code::CONTEXT,
+    code::INTENT_MISMATCH,
+    // Groups at `blend: None` and T6 (a) at `Keep` (brief P1v, item 2).
+    code::GROUP_SPACE,
+];
+
+/// Refusals the key lifted (P6-4): (code, kind) → the units left as written and the places.
+type Lifted = BTreeMap<(&'static str, String), (BTreeSet<Unit>, BTreeSet<String>)>;
+
+/// Units in a message: `obj N G`, `page N`, joined by `, `.
+fn units_text(units: &BTreeSet<Unit>) -> String {
+    let texts: Vec<String> = units.iter().map(ToString::to_string).collect();
+    texts.join(", ")
+}
+
+/// One repeat under the key (P6-3): a class N refusal, or one whose units are all kept already,
+/// refuses the run by seniority as without the key; every other refusal is lifted, its units
+/// join the kept set, as do the streams that looked up a kept entry. `Ok(true)`: the set grew,
+/// the pass runs again.
+fn lift(
+    out: &Collected,
+    unconverted: &mut Unconverted,
+    lifted: &mut Lifted,
+) -> Result<bool, Error> {
+    let mut stays = Collected::default();
+    let mut grown: BTreeSet<Unit> = BTreeSet::new();
+    for code in SENIORITY {
+        let Some(kinds) = out.refusals.get(code) else {
+            continue;
+        };
+        for (kind, places) in kinds {
+            let units = out
+                .units
+                .get(code)
+                .and_then(|by_kind| by_kind.get(kind))
+                .cloned()
+                .unwrap_or_default();
+            let new: BTreeSet<Unit> = units
+                .iter()
+                .filter(|unit| !unconverted.has(unit))
+                .cloned()
+                .collect();
+            if units.is_empty() || units.contains(&Unit::None) || new.is_empty() {
+                stays
+                    .refusals
+                    .entry(code)
+                    .or_default()
+                    .insert(kind.clone(), places.clone());
+                continue;
+            }
+            let (kept, at) = lifted.entry((code, kind.clone())).or_default();
+            kept.extend(new.iter().cloned());
+            at.extend(places.iter().cloned());
+            grown.extend(new);
+        }
+    }
+    refusal(&stays)?;
+    grown.extend(
+        out.pulled
+            .iter()
+            .filter(|unit| !unconverted.has(unit))
+            .cloned(),
+    );
+    if grown.is_empty() {
+        return Ok(false);
+    }
+    unconverted.units.extend(grown);
+    Ok(true)
+}
+
 fn refusal(out: &Collected) -> Result<(), Error> {
-    // First what the caller's confirmation does not lift (S1-72 P3, item 4).
-    for code in [
-        code::LIMIT,
-        code::NOT_READY,
-        // Images (P2): not lifted by the caller's confirmation either.
-        code::IMAGE_ENCODE,
-        code::MATTE,
-        code::COLOR_KEY,
-        code::CLAIM,
-        code::CONTEXT,
-        code::INTENT_MISMATCH,
-        // Groups at `blend: None` and T6 (a) at `Keep` (brief P1v, item 2).
-        code::GROUP_SPACE,
-    ] {
+    for code in SENIORITY {
         let Some(kinds) = out.refusals.get(code) else {
             continue;
         };
@@ -1556,6 +1697,7 @@ fn uncalled(
                     code::CONTEXT,
                     "uncalled stream under different /Default*",
                     format!("obj {} {}", id.num, id.r#gen),
+                    Unit::Stream(id),
                 );
                 continue;
             }
@@ -1708,6 +1850,7 @@ fn output_intent(
                     code::INTENT_MISMATCH,
                     "output intent profile differs from destination",
                     place,
+                    Unit::None,
                 );
             }
         }
@@ -1803,6 +1946,7 @@ fn drop_claims(
             code::NOT_READY,
             "output intent Drop with claims that cannot be identified",
             "Catalog".to_string(),
+            Unit::None,
         );
         return;
     };
@@ -1814,7 +1958,7 @@ fn drop_claims(
             out.refuse(
                 code::CLAIM,
                 "output intent Drop with a PDF/X or PDF/A claim: write through the conformance guard and set claims_guarded",
-                claim.place,
+                claim.place, Unit::None
             );
         }
         return;
@@ -1840,6 +1984,7 @@ fn drop_claims(
                 code::NOT_READY,
                 "output intent Drop with a claim the conformance guard cannot drop yet",
                 claim.place.clone(),
+                Unit::None,
             );
             refused = true;
             continue;
@@ -1848,7 +1993,7 @@ fn drop_claims(
             out.refuse(
                 code::NOT_READY,
                 "output intent Drop with a PDF/X claim already broken by its output intents: the conformance guard keeps it",
-                claim.place.clone(),
+                claim.place.clone(), Unit::None
             );
             refused = true;
         }
@@ -2170,6 +2315,7 @@ fn devicen(doc: &Document, out: &mut Collected, report: &mut Report, next: u32) 
                     code::NOT_READY,
                     "overprint mode 1 with zero tone (DeviceN)",
                     place_of(span),
+                    Unit::Stream(span.from.stream.id()),
                 ),
             }
             streams.insert(before.stream.id());
@@ -2179,10 +2325,12 @@ fn devicen(doc: &Document, out: &mut Collected, report: &mut Report, next: u32) 
     for dict in &dicts {
         let place = format!("obj {} {}", dict.holder.num, dict.holder.r#gen);
         if out.mask_dicts.contains(dict) {
-            out.refuse(
+            // T4: the streams of the wrappers.
+            out.refuse_all(
                 code::NOT_READY,
                 "overprint mode 1 with zero tone (DeviceN)",
-                place,
+                [place],
+                streams.iter().map(|id| Unit::Stream(*id)),
             );
         }
     }
@@ -2215,6 +2363,7 @@ fn devicen(doc: &Document, out: &mut Collected, report: &mut Report, next: u32) 
                 code::NOT_READY,
                 "overprint mode 1 with zero tone (DeviceN)",
                 place_of(&span),
+                Unit::Stream(span.from.stream.id()),
             );
             continue;
         };
@@ -2252,6 +2401,7 @@ fn devicen(doc: &Document, out: &mut Collected, report: &mut Report, next: u32) 
                         from: *before,
                         to: *after,
                     }),
+                    Unit::Stream(before.stream.id()),
                 );
                 continue;
             }

@@ -25,6 +25,14 @@ use crate::kept::{arc_block, block, block_of, vec_block as block_vec};
 /// The bytes a recording asks its store for at a time.
 const CHUNK: u64 = 1 << 20;
 
+/// S1-291: whether a recording keeps the page's ends: a closed page's colour outcomes and its
+/// final colour values, a font-closed page's final font values. Never: only a window render
+/// records (brief S1-215 P4 (C)), and its window's cull leaves out the colour and font work of
+/// the objects it culls, so the ends of the put are of its own window (`row_extent_serves`); a
+/// replay takes every paint's colour and font work to the device, as its fresh render does. The
+/// replay's code for the ends stays.
+const PAGE_ENDS: bool = false;
+
 /// The replay polls the cancel flag once per this many calls, as the walk polls it once per 1024
 /// counted operators.
 const CANCEL_POLL: usize = 1024;
@@ -238,9 +246,16 @@ impl<'a, 'r, 'd> Recorder<'a, 'r, 'd> {
         resources: &'a Resources<'r>,
         charge: Charge,
     ) -> Recorder<'a, 'r, 'd> {
+        // S1-291: a recording keeps the answers of the skip by box: path sites with their shading
+        // and image records, skippable units, clip areas. Each is an answer of its own object,
+        // which a window that misses the object's box takes in place of the device's work. A
+        // paint the put's window culls (S1-276 D1) keeps none and its replay does the device's
+        // work; a paint the replaying window culls is culled before any site is asked.
         let (local, nodes) = Local::paired();
         device.keep_areas(nodes, charge.areas_budget());
-        device.watch_codes();
+        if PAGE_ENDS {
+            device.watch_codes();
+        }
         Recorder {
             records: 0,
             device,
@@ -259,9 +274,9 @@ impl<'a, 'r, 'd> Recorder<'a, 'r, 'd> {
             start: 0,
             clean: true,
             open: None,
-            closed: true,
+            closed: PAGE_ENDS,
             colors: None,
-            fonts: true,
+            fonts: PAGE_ENDS,
             asked: false,
             text: false,
         }

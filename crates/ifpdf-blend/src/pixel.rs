@@ -7,6 +7,7 @@
 use std::marker::PhantomData;
 
 use crate::depth::{Depth, Sample};
+use crate::fixed::Chan;
 use crate::mode::{Mode, blend_with, nonsep_differs};
 use crate::rules::Rules;
 use crate::work::GS_ERRORS;
@@ -71,7 +72,7 @@ fn differs13<D: Depth>(
 pub(crate) struct Ctx<D: Depth> {
     pub rules: Rules,
     pub process: u8,
-    pub inv: Vec<D::S>,
+    pub inv: Chan<D::S>,
     /// The buffer is grey without spot colourants (one process channel): gs error O1 (§19.5).
     pub gray: bool,
     /// The buffer has a group-alpha or shape plane (O1 with Normal).
@@ -85,25 +86,22 @@ pub(crate) struct Ctx<D: Depth> {
     pub general_knockout: bool,
     /// Overprint without step 4 of §9.2 (nested Type 3 glyph group, gs error O9).
     pub no_scale: bool,
-    bh: Vec<D::S>,
-    sh: Vec<D::S>,
-    beta: Vec<D::S>,
+    bh: Chan<D::S>,
+    sh: Chan<D::S>,
+    beta: Chan<D::S>,
     _d: PhantomData<D>,
 }
 
 impl<D: Depth> Ctx<D> {
     pub fn new(rules: Rules, process: u8, spots: usize) -> Ctx<D> {
         let n = usize::from(process) + spots;
-        let inv = (0..n)
-            .map(|i| {
-                let subtractive = process == 4 || i >= usize::from(process);
-                if subtractive && rules.complement {
-                    D::S::MAX
-                } else {
-                    D::S::default()
-                }
-            })
-            .collect();
+        let mut inv = Chan::new(n);
+        for (i, k) in inv.iter_mut().enumerate() {
+            let subtractive = process == 4 || i >= usize::from(process);
+            if subtractive && rules.complement {
+                *k = D::S::MAX;
+            }
+        }
         Ctx {
             rules,
             process,
@@ -114,9 +112,9 @@ impl<D: Depth> Ctx<D> {
             lum_differs: 0,
             general_knockout: false,
             no_scale: false,
-            bh: vec![D::S::default(); n],
-            sh: vec![D::S::default(); n],
-            beta: vec![D::S::default(); n],
+            bh: Chan::new(n),
+            sh: Chan::new(n),
+            beta: Chan::new(n),
             _d: PhantomData,
         }
     }
@@ -525,7 +523,7 @@ impl<D: Depth> Ctx<D> {
             Set::All => usize::MAX,
         };
         if overprint.is_none() {
-            let beta = [self.bh.as_slice(), self.sh.as_slice(), self.beta.as_slice()];
+            let beta: [&[D::S]; 3] = [&self.bh, &self.sh, &self.beta];
             if differs13::<D>(beta, mode, a_bd.get(), first, &rules) {
                 self.differs[12] += 1;
             }

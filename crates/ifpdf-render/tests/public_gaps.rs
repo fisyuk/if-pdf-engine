@@ -1498,9 +1498,30 @@ fn dr_smask(own: Option<bool>, page: Dfl) -> Vec<u8> {
         Some(false) => Some("/ProcSet [/PDF]".to_string()),
         None => None,
     };
+    dr_smask_in(d, mres, b"1 0 0 rg 0 0 200 100 re f", page)
+}
+
+/// The twin of `dr-smask-nores`: the page's DeviceN PA…PC given in the mask group explicitly
+/// (`/PQ cs 1 0 0 scn`), the page's colourants registered ([`Dfl::Registered`]).
+fn dr_smask_explicit() -> Vec<u8> {
+    let mut d = Doc::default();
+    let mres = format!(
+        "/ColorSpace << /PQ {} >>",
+        dr_dn_perm(&mut d, PG, "{3 1 roll}")
+    );
+    dr_smask_in(
+        d,
+        Some(mres),
+        b"/PQ cs 1 0 0 scn 0 0 200 100 re f",
+        Dfl::Registered,
+    )
+}
+
+/// [`dr_smask`] with the mask's resources `mres` and content `fill` given.
+fn dr_smask_in(mut d: Doc, mres: Option<String>, fill: &[u8], page: Dfl) -> Vec<u8> {
     let mask = dr_form(
         &mut d,
-        b"1 0 0 rg 0 0 200 100 re f",
+        fill,
         mres.as_deref(),
         "/Group << /S /Transparency /CS /DeviceRGB >>",
     );
@@ -1778,8 +1799,9 @@ fn dr_broken(label: &str) -> Vec<u8> {
 /// the standard; the gs mode is checked by [`gs_mode_is_gs`].
 fn default_rgb() -> Vec<Case> {
     let mut out = Vec::new();
-    // The places on a page: DeviceN PA…PC with the alternate DeviceCMYK. JPX `colr` 18 (sYCC) is
-    // not ready (S1-17); `colr` 16 — in A2 (`tests/default_rgb.rs`): the 9/7 decompression diverges
+    // The places on a page: DeviceN PA…PC with the alternate DeviceCMYK. JPX `colr` 18 (sYCC) of
+    // `sub420.jp2` is not ready: its components are subsampled (S1-280 S6 keeps that outcome);
+    // `colr` 16 — in A2 (`tests/default_rgb.rs`): the 9/7 decompression diverges
     // from gs even without `/DefaultRGB`.
     for place in Place::ALL {
         let c = case(
@@ -1951,10 +1973,13 @@ fn default_rgb() -> Vec<Case> {
         case("dr-smask-own-none", dr_smask(Some(false), Dfl::On))
             .standard_as(DR_CLAUSE, dr_smask(Some(false), Dfl::Registered)),
     );
-    // Page DeviceN in a soft mask group: the luminosity in gs differs from that of the same space
-    // given explicitly (measurement Sh0.9), no rule: what the mask covers is left out with its
-    // records (the coordinator's ruling on the S1-263 P5 step 4 stop, item 3).
-    out.push(case("dr-smask-nores", dr_smask(None, Dfl::On)).expect(Expect::LeftOut));
+    // Page DeviceN in a soft mask group: substituted as a default of the mask's own stream, as the
+    // same space given in the mask group explicitly (ISO 32000-2 §8.6.5.6, §11.6.5.1); the
+    // luminosity in gs differs (measurement Sh0.9; brief S1-280 P1, S1).
+    out.push(
+        case("dr-smask-nores", dr_smask(None, Dfl::On))
+            .standard_as(MASK_DEFAULT, dr_smask_explicit()),
+    );
     // `/CS /DeviceRGB` of the groups. A CalRGB group space is allowed and drawn by its profile
     // (S1-252 P3f), gs draws otherwise: the twin holds the same profile as an ICCBased `/CS`. The
     // page group's twin is checked on `tiffsep` only: on `psdcmyk16` gs draws it otherwise, while
@@ -2038,7 +2063,9 @@ fn default_rgb() -> Vec<Case> {
 
 /// Cases 'by the standard' where the gs mode does not repeat the gs chain (queue line 'S1-49, part
 /// 2: gs mode in a soft mask'): Separation or DeviceN of the calling stream in a soft mask group —
-/// in the gs mode not ready 'Ilya', like `dr-smask-nores` (step 0, `m_g_sep_page`, `m_k_dn_page`);
+/// in the gs mode the chain substitutes and the mask draws by the standard with the note, like
+/// `dr-smask-nores` (step 0, `m_g_sep_page`, `m_k_dn_page`: gs's luminosity has no described rule;
+/// brief S1-280 P1, S1);
 /// ICCBased of the caller — the chain replaces, but the luminosity of the mask in the engine is
 /// without colour management (decision 2026-12-01): K 127 and C84 … K98, in gs — K 55 and C49 … K57
 /// (§8.3, step 0 `m_k_none`).
@@ -2548,6 +2575,29 @@ fn dgc_masks() -> Vec<(String, Vec<u8>, Option<Vec<u8>>)> {
     out
 }
 
+/// The twin of `dgc-mask-g-sep-page` (`cmyk` false) and `dgc-mask-k-dn-page` in the gs mode: the
+/// page's Separation or DeviceN given in the mask group explicitly, the page's colourants
+/// registered, no `/Default*`.
+fn dgc_mask_explicit(cmyk: bool) -> Vec<u8> {
+    let mut d = Doc::default();
+    let (v, fill, under) = if cmyk {
+        let v = dg_value(&mut d, true, Dg::Dn4).unwrap_or_default();
+        (v, "/S cs 0.2 0.4 0.6 0.1 scn", "/X cs 0 0 0 1 scn")
+    } else {
+        (SEP_A.to_string(), "/S cs 0.5 scn", "/X cs 0 0 0 1 k")
+    };
+    let mres = format!("/ColorSpace << /S {v} >>");
+    dgc_mask(
+        &mut d,
+        cmyk,
+        None,
+        Some(&mres),
+        fill,
+        under,
+        &format!("/X {v}"),
+    )
+}
+
 /// A page group `/CS Device*` (`form` — full-page forms with `/I true`) with `/Default*` ICCBased
 /// that is not the output one on the page (`page`) and on the form (`own`): A — black, B —
 /// mid-tone, C — `1 0 0 rg`, D — B and A over it with `ca` 0.5, E — `1 0 0 rg` with `ca` 0.5. The
@@ -2664,6 +2714,10 @@ fn dgc_op(cmyk: bool, kind: Dg, opm: u8, twin: bool, op: bool) -> Vec<u8> {
 /// `/Default*` is not substituted for the alternate of Separation or DeviceN (the coordinator's
 /// ruling on the S1-263 P5 step 4 stop, item 2).
 const ALT_AS_WRITTEN: &str = "ISO 32000-2 §8.6.5.6, §8.6.6.4";
+
+/// A Separation or DeviceN `/Default*` of the calling stream in a soft mask group: substituted as a
+/// default of the mask's own stream (brief S1-280 P1, S1).
+const MASK_DEFAULT: &str = "ISO 32000-2 §8.6.5.6, §11.6.5.1";
 
 /// The twin of [`dgc_bad`] with the DeviceN of `dn4` for `DN4` in `extra` and no `/Default*`.
 fn dgc_no_default(content: &str, extra: &str) -> Vec<u8> {
@@ -3193,31 +3247,29 @@ fn gs_mode_of_mask_cases() {
     // the mask in the engine is without colour management (decision 2026-12-01), and the
     // substitution does not change it: the gs mode = the normal mode byte for byte (gs differs:
     // K55, C49 M49 Y52 K57 — queue line N9), no count and no entry. Separation and DeviceN of the
-    // caller in a mask group (like `dr-smask-nores`; brief, case 4): what the mask covers is left
-    // out with its records (the coordinator's ruling on the S1-263 P5 step 4 stop, item 3); the
-    // gap to gs: [`gs_mode_is_gs`].
+    // caller in a mask group (like `dr-smask-nores`): substituted by the gs chain and drawn by the
+    // standard with the note (ISO 32000-2 §8.6.5.6, §11.6.5.1; brief S1-280 P1, S1), as the same
+    // space given in the mask group explicitly; the gap to gs: [`gs_mode_is_gs`].
     let masks = dgc_masks();
     for name in GS_MODE_ILYA {
         let Some((_, pdf, _)) = masks.iter().find(|(n, ..)| n == name) else {
             panic!("{name}: no such case");
         };
         if name.ends_with("-page") {
-            let key = if name.contains("-k-") {
-                "DefaultCMYK"
-            } else {
-                "DefaultGray"
-            };
             let r = mask_page_gs_mode(pdf).unwrap_or_else(|e| panic!("{name}: {e}"));
-            let kind = format!("default_space (/{key} Separation or DeviceN of the calling stream");
-            assert!(
-                r.repairs.iter().any(|w| w.text.starts_with(&kind)),
-                "{name}: {:?}",
-                r.repairs
+            let twin = mask_page_gs_mode(&dgc_mask_explicit(name.contains("-k-")))
+                .unwrap_or_else(|e| panic!("{name} twin: {e}"));
+            assert_eq!(
+                common::plates_hash(&common::to_gsref(&r.plates)),
+                common::plates_hash(&common::to_gsref(&twin.plates)),
+                "{name}: ≠ the space given in the mask group explicitly"
             );
             assert!(
-                r.omitted.list.iter().any(|o| o.reason == "unmodelled"),
+                r.warnings
+                    .iter()
+                    .any(|w| w.code == "pdf.by_standard" && w.text.contains("§11.6.5.1")),
                 "{name}: {:?}",
-                r.omitted.list
+                r.warnings
             );
         } else {
             let standard = own_render(pdf, false);
@@ -3425,12 +3477,11 @@ fn with_gs() {
     gs_mode_is_gs();
 }
 
-/// Cases `/DefaultRGB` 'by the standard': gs takes another space. Except `dr-smask-own-none`: there
-/// the gs mode takes the page DeviceN in a soft mask group — not ready 'Ilya' (`dr-smask-nores`,
-/// measurement Sh0.9).
-/// An alternate used as written ([`ALT_AS_WRITTEN`]) is by the standard in the gs mode too. The
-/// two mask `-page` cases of [`GS_MODE_ILYA`] come in for their gap (what the mask covers left
-/// out, the coordinator's ruling on the S1-263 P5 step 4 stop, item 3).
+/// Cases `/DefaultRGB` 'by the standard': gs takes another space. Except `dr-smask-own-none` and
+/// `dr-smask-nores`: there the gs mode takes the page DeviceN in a soft mask group and draws it by
+/// the standard with the note ([`MASK_DEFAULT`], measurement Sh0.9). An alternate used as written
+/// ([`ALT_AS_WRITTEN`]) is by the standard in the gs mode too. The two mask `-page` cases of
+/// [`GS_MODE_ILYA`] come in for their gap (drawn by the standard, [`MASK_DEFAULT`]).
 fn gs_differs_cases() -> Vec<Case> {
     all()
         .into_iter()
@@ -3440,6 +3491,7 @@ fn gs_differs_cases() -> Vec<Case> {
                 .any(|n| c.name == *n && n.ends_with("-page"));
             (c.name.starts_with("dr-") || c.name.starts_with("dgc-"))
                 && !c.name.starts_with("dr-smask-own-none")
+                && c.name != "dr-smask-nores"
                 && (page || !GS_MODE_ILYA.iter().any(|n| c.name.starts_with(n)))
                 && matches!(c.expect, Expect::StandardAs(clause) if clause != ALT_AS_WRITTEN)
         })
@@ -3503,14 +3555,14 @@ fn gs_mode_is_gs() {
         };
         let gs = common::plates_hash(&reference);
         let (own, differs, standard) = own_gs_mode(c);
-        // A mask `-page` case: what the mask covers left out, where gs draws (the gap).
+        // A mask `-page` case: drawn by the standard with the note, where gs differs (the gap).
         if GS_MODE_ILYA
             .iter()
             .any(|n| c.name == *n && n.ends_with("-page"))
         {
             match mask_page_gs_mode(&c.pdf) {
                 Ok(r) if own != gs => eprintln!(
-                    "{} @{}: gs mode, left out, own ≠ gs: {}",
+                    "{} @{}: gs mode, by the standard, own ≠ gs: {}",
                     c.name,
                     c.ppi,
                     harness::per_plate(
@@ -3519,7 +3571,7 @@ fn gs_mode_is_gs() {
                         &gsref::Thresholds::default()
                     )
                 ),
-                Ok(_) => errors.push(format!("{}: left out, but = gs: stale", c.name)),
+                Ok(_) => errors.push(format!("{}: by the standard, but = gs: stale", c.name)),
                 Err(e) => errors.push(format!("{}: {e}", c.name)),
             }
             continue;

@@ -131,6 +131,8 @@ Switches (class on CMYK / RGB and gray devices; on nullpage, and on txtwrite exc
   -difPDFDraft (value: true): supported; draft: what is not ready is skipped and listed as warnings, exit 0
   -difPDFStrict (value: true): supported; strict: an ignored switch is an error
   -difPDFProof (value: true): ignored with a warning / supported; print proof on png16m, pngalpha, png16malpha, jpeg, tiff24nc, tiffscaled24: plates through the print profile (ISO Coated v2, or the CMYK output intent with -dUsePDFX3Profile; -sOutputICCProfile is refused) to sRGB; on pnggray, jpeggray, tiffgray, tiffscaled8: the composite through the print profile to sGrey, so DeviceGray goes through print too; spot colours by their equivalents, overprint simulated
+  -difPDFKeepUnconverted (value: true) on pdfwrite: supported; objects that colour conversion or downsampling cannot convert are left as written, each named in a warning; without the switch such an object fails the run (exit 1)
+  -difPDFKeepUnconverted (value: true): no action; objects that colour conversion or downsampling cannot convert are left as written, each named in a warning; without the switch such an object fails the run (exit 1)
   -sifPDFOmitted=<file>: supported; records of what each drawn page leaves out: one JSON line per page appended to <file>; raster devices only
   --repair: supported; also repair the kinds with several candidates (bodies, trailers, catalogs), unreadable bodies at a correct entry and object streams with an unknown filter or broken Flate data that loses an object (every device and info)
   --memory=<size>: supported; memory limit of page rendering (4GiB, 512MiB); by default 3/4 of physical memory, or of the cgroup memory limit on Linux when it is lower; output does not depend on it

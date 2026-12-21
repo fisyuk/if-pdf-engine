@@ -18,7 +18,7 @@ use ifpdf_model::{Body, Dict, Document, Name, ObjId, Object};
 
 use crate::Limits;
 use crate::code;
-use crate::pass::{Collected, Colors, Kind, Place, end_of, last, place_of, rule, zero_tone};
+use crate::pass::{Collected, Colors, Kind, Place, Unit, end_of, last, place_of, rule, zero_tone};
 use crate::plan::{Model, Overprint};
 
 /// The space of the lexical account.
@@ -79,11 +79,17 @@ pub(crate) fn walk(
     if out.work > limits.work {
         return;
     }
+    // A kept stream (P6-2) is left as written, as a stream of a mask.
+    if out.unconverted.stream(id) {
+        out.mask_streams.insert(id);
+        return;
+    }
     if depth > limits.depth {
         out.refuse(
             code::LIMIT,
             "form nesting",
             format!("obj {} {}", id.num, id.r#gen),
+            Unit::None,
         );
         return;
     }
@@ -120,6 +126,7 @@ pub(crate) fn walk(
                 code::LIMIT,
                 "work limit exceeded",
                 format!("obj {} {}", id.num, id.r#gen),
+                Unit::None,
             );
             return false;
         }
@@ -128,7 +135,7 @@ pub(crate) fn walk(
         let numbers: Vec<f64> = record.operands.iter().filter_map(number).collect();
         let place = place_of(&record.span);
         let refuse = |out: &mut Collected, kind: &str| {
-            out.refuse(code::NOT_READY, kind, place.clone());
+            out.refuse(code::NOT_READY, kind, place.clone(), Unit::Stream(id));
         };
         let edit_place = |out: &mut Collected,
                           colors: &mut Colors<'_>,
@@ -144,6 +151,7 @@ pub(crate) fn walk(
                     code::GROUP_SPACE,
                     "Keep: CIE group /CS ≠ destination",
                     place.clone(),
+                    Unit::None,
                 );
                 return;
             }
@@ -381,6 +389,7 @@ pub(crate) fn walk(
             code::NOT_READY,
             &format!("unreadable uncalled stream ({})", e.kind.code()),
             format!("obj {} {}", id.num, id.r#gen),
+            Unit::Stream(id),
         );
     }
     let called: BTreeSet<ObjId> = nested.iter().map(|(form, ..)| *form).collect();
@@ -493,7 +502,12 @@ fn group(
         return chain;
     }
     if defaults && (family.is_some() || (replace && !device)) {
-        out.refuse(code::NOT_READY, "group /CS under /Default*", place.clone());
+        out.refuse(
+            code::NOT_READY,
+            "group /CS under /Default*",
+            place.clone(),
+            Unit::Stream(id),
+        );
     }
     if !device && cie != Some(true) {
         match blend {
@@ -501,6 +515,7 @@ fn group(
                 code::GROUP_SPACE,
                 "group /CS other than destination",
                 place.clone(),
+                Unit::None,
             ),
             Some(crate::Blend::Keep) => {
                 out.groups_kept.insert(at);

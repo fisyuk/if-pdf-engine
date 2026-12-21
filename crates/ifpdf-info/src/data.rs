@@ -6,7 +6,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 /// The data schema number: it grows with any change to the schema (R13).
-pub const SCHEMA: u32 = 14;
+pub const SCHEMA: u32 = 15;
 
 /// A page group: pairs `[first, last]` in ascending order, numbers from 1.
 pub type Pages = Vec<[u32; 2]>;
@@ -118,6 +118,22 @@ pub struct FormPlacement {
     /// enclosing form, of the annotation and its appearance stream, and the form's own. `[]`
     /// when none.
     pub oc: Vec<FormOc>,
+    /// The placement that encloses this one: the form whose content paints it and the index of
+    /// that form's placement. `null` at the page: a form the page's content paints, or an
+    /// annotation's appearance stream (§12.5.5). The enclosing placement is always listed, on
+    /// the same page. The index is into the `placements` of the same report:
+    /// `Request::forms_hidden` adds placements, so two requests may index differently.
+    pub parent: Option<FormParent>,
+}
+
+/// The placement of a form that encloses another placement.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FormParent {
+    /// The enclosing form's object, `[number, generation]`: the `id` of an entry of `forms`.
+    pub form: [u32; 2],
+    /// The index of its placement in that entry's `placements`, from 0.
+    pub placement: usize,
 }
 
 /// An optional content entry in effect at a placement: a group or a membership dictionary

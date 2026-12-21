@@ -6,8 +6,8 @@
 //!   empty, and with a full mask it is not;
 //! - a mask enlargement with short data — R7+ without G 'less data' (gs is silent), in the 'draft'
 //!   it is not drawn.
-//! - JPX `colr` 18 (sYCC) without `/ColorSpace` — R7+ (the YCbCr conversion is not done; gs
-//!   converts it; measurement `m_std_jpx.py`), the same stream with `colr` 16 is drawn.
+//! - JPX `colr` 18 (sYCC) without `/ColorSpace` is drawn by IEC 61966-2-1/Amd 1, Annex F: the plates
+//!   of the same image as `/DeviceRGB` samples of the Annex F values (brief S1-280 S6).
 //! - JPX without `/ColorSpace` whose `colr` boxes are EnumCS 19 (CIEJab) or method 4 only: the
 //!   Device space of its channel count (ISO 32000-2 §7.4.9; brief S1-172, D2, T2).
 //! - `/Matte` over a parent space the compositor holds no group of: the pre-blended image is its
@@ -196,23 +196,36 @@ fn jpx_page(jp2: &[u8], dict: &str) -> Vec<u8> {
     )
 }
 
+/// JPX `colr` 18 (sYCC, ISO 32000-2 §7.4.9) without `/ColorSpace` is drawn (brief S1-280 S6): Y, Cb,
+/// Cr into sR′G′B′ by IEC 61966-2-1/Amd 1:2003, Annex F, (F.2) and (F.3), then the `colr` 16 path.
+/// The lossless 2 × 1 fixture (`jpx_sycc_2x1.jp2`: Y 128 128, Cb 128 64, Cr 255 192) gives the
+/// plates of the same image as 8-bit `/DeviceRGB` samples of the Annex F values, rounded: R 128 +
+/// 1.402·127 clamped to 255, G 128 − 0.7141·127 = 37.3, B 128; R 128 + 1.402·64 = 217.7, G 128 +
+/// 0.3441·64 − 0.7141·64 = 104.3, B 128 − 1.772·64 = 14.6. gs draws 255 37 128 and 217 104 14
+/// (S1-280 measure `jpx_sycc_gs`): within 1.
 #[test]
-fn jpx_sycc_is_left_out_unmodelled() {
-    let (original, at) = jp2_fixture("rgb8_97_ict.jp2");
-    assert_eq!(original[at + 7..at + 11], 16u32.to_be_bytes());
-    let with = |enumerated: u32| {
-        let mut jp2 = original.clone();
-        jp2[at + 7..at + 11].copy_from_slice(&enumerated.to_be_bytes());
-        jpx_page(&jp2, "")
-    };
-    assert!(go(&with(16), false).is_ok());
-    let found = kinds(&go(&with(18), false));
-    assert!(
-        found
-            .iter()
-            .any(|(reason, text)| reason == "unmodelled" && text.contains("colr 18")),
-        "{found:?}"
+fn jpx_sycc_is_drawn_by_annex_f() {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/jpx_sycc_2x1.jp2");
+    let jp2 = std::fs::read(path).unwrap();
+    let sycc = page(
+        "q 64 0 0 64 0 0 cm /Im0 Do Q",
+        "/Width 2 /Height 1 /Filter /JPXDecode",
+        &jp2,
+        None,
     );
+    let rgb = page(
+        "q 64 0 0 64 0 0 cm /Im0 Do Q",
+        "/Width 2 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8",
+        &[255, 37, 128, 218, 104, 15],
+        None,
+    );
+    let drawn = go(&sycc, false);
+    let found = kinds(&drawn);
+    assert!(found.is_empty(), "{found:?}");
+    let drawn = drawn.expect("drawn");
+    let twin = go(&rgb, false).expect("drawn");
+    assert_eq!(drawn.plates.planes, twin.plates.planes);
 }
 
 /// T2 (brief S1-172, D2): `colr` boxes of EnumCS 19 or method 4 are passed over in file order. With
@@ -468,27 +481,132 @@ mod matte {
     /// A page of the image `space` with `data` (2 × 2, 8 bits), the mask of [`ALPHA`] and `matte`;
     /// `keys` more keys of the image.
     fn page(space: &str, data: &[u8], matte: Option<&[f64]>, keys: &str) -> Vec<u8> {
-        let mut pdf = Pdf::new("0 0 16 16", DRAW);
+        page_with(DRAW, space, data, matte, keys)
+    }
+
+    /// [`page`] with the page content `content` drawing `/Im`.
+    fn page_with(
+        content: &str,
+        space: &str,
+        data: &[u8],
+        matte: Option<&[f64]>,
+        keys: &str,
+    ) -> Vec<u8> {
+        let mut pdf = Pdf::new("0 0 16 16", content);
         pdf.resources = "/XObject << /Im 5 0 R >>".into();
-        pdf.objects.push(stream(
-            &format!(
-                "/Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8 \
-                 /ColorSpace {space} /SMask 6 0 R {keys}"
-            ),
-            data,
-        ));
+        pdf.objects.extend(images(space, data, matte, keys, 6));
+        pdf.bytes()
+    }
+
+    /// The image objects of [`page`]: the image, its `/SMask` the object `smask`.
+    fn images(
+        space: &str,
+        data: &[u8],
+        matte: Option<&[f64]>,
+        keys: &str,
+        smask: usize,
+    ) -> [Vec<u8>; 2] {
         let matte = matte.map_or(String::new(), |m| {
             let numbers: Vec<String> = m.iter().map(f64::to_string).collect();
             format!("/Matte [{}]", numbers.join(" "))
         });
-        pdf.objects.push(stream(
-            &format!(
-                "/Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8 \
-                 /ColorSpace /DeviceGray {matte}"
+        [
+            stream(
+                &format!(
+                    "/Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8 \
+                     /ColorSpace {space} /SMask {smask} 0 R {keys}"
+                ),
+                data,
             ),
-            &ALPHA,
+            stream(
+                &format!(
+                    "/Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8 \
+                     /ColorSpace /DeviceGray {matte}"
+                ),
+                &ALPHA,
+            ),
+        ]
+    }
+
+    /// The image of [`page`] drawn in the content of a luminosity soft mask (`/CS /DeviceGray`)
+    /// over a K fill of the page.
+    fn in_mask(space: &str, data: &[u8], matte: Option<&[f64]>) -> Vec<u8> {
+        let mut pdf = Pdf::new("0 0 16 16", "q /M gs 0 0 0 1 k 0 0 16 16 re f Q");
+        pdf.resources = "/ExtGState << /M 5 0 R >>".into();
+        pdf.objects.push(
+            b"<< /Type /ExtGState /SMask << /Type /Mask /S /Luminosity /G 6 0 R >> >>".to_vec(),
+        );
+        pdf.objects.push(stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 16 16] \
+             /Group << /S /Transparency /CS /DeviceGray >> /Resources << /XObject << /Im 7 0 R >> >>",
+            DRAW.as_bytes(),
         ));
+        pdf.objects.extend(images(space, data, matte, "", 8));
         pdf.bytes()
+    }
+
+    /// The pre-blended samples and the twin's samples of `colors` over `ranges` with `matte`.
+    fn samples(colors: &[&[f64]], ranges: &[(f64, f64)], matte: &[f64]) -> (Vec<u8>, Vec<u8>) {
+        let mut preblended = Vec::new();
+        let mut twin = Vec::new();
+        for (color, alpha) in colors.iter().zip(ALPHA) {
+            for (c, (&v, &m)) in color.iter().zip(matte).enumerate() {
+                preblended.push(byte(blended(v, m, alpha), ranges[c]));
+                twin.push(byte(v, ranges[c]));
+            }
+        }
+        (preblended, twin)
+    }
+
+    /// An ICC v2 profile with Lab data and PCS (class `spac`): `wtpt` D50 and an identity lut16
+    /// `A2B0` of grid 2 (ICC.1:2001-04 §6.5.7; as `standard/colour.rs` `lab_profile`).
+    fn lab_profile() -> Vec<u8> {
+        let s15 = |v: f64| ((v * 65536.0).round() as i32).to_be_bytes();
+        let d50: Vec<u8> = [0.9642, 1.0, 0.8249].iter().flat_map(|&v| s15(v)).collect();
+        let mut wtpt = b"XYZ \0\0\0\0".to_vec();
+        wtpt.extend(&d50);
+        let mut lut = b"mft2\0\0\0\0".to_vec();
+        lut.extend([3u8, 3, 2, 0]);
+        for r in 0..3 {
+            for c in 0..3 {
+                lut.extend(s15(if r == c { 1.0 } else { 0.0 }));
+            }
+        }
+        lut.extend(2u16.to_be_bytes());
+        lut.extend(2u16.to_be_bytes());
+        let ends: Vec<u8> = (0..3).flat_map(|_| [0u8, 0, 0xff, 0xff]).collect();
+        lut.extend(&ends);
+        for i in 0..8u32 {
+            for k in [2u32, 1, 0] {
+                lut.extend((65535 * (((i >> k) & 1) as u16)).to_be_bytes());
+            }
+        }
+        lut.extend(&ends);
+        let offset = 128 + 4 + 12 * 2;
+        let mut table = Vec::new();
+        let mut body: Vec<u8> = Vec::new();
+        for (sig, data) in [(b"wtpt", &wtpt), (b"A2B0", &lut)] {
+            table.extend(sig);
+            table.extend(((offset + body.len()) as u32).to_be_bytes());
+            table.extend((data.len() as u32).to_be_bytes());
+            body.extend(data.iter());
+            while !body.len().is_multiple_of(4) {
+                body.push(0);
+            }
+        }
+        let mut out = ((offset + body.len()) as u32).to_be_bytes().to_vec();
+        out.extend([0u8; 4]);
+        out.extend(0x0210_0000u32.to_be_bytes());
+        out.extend(b"spacLab Lab ");
+        out.extend([0u8; 12]);
+        out.extend(b"acsp");
+        out.extend([0u8; 28]);
+        out.extend(&d50);
+        out.extend([0u8; 48]);
+        out.extend(2u32.to_be_bytes());
+        out.extend(table);
+        out.extend(body);
+        out
     }
 
     /// The plates of a page by name, as 16-bit samples.
@@ -556,6 +674,75 @@ mod matte {
                 &page(parent.space, &twin, None, ""),
             );
         }
+    }
+
+    /// A DeviceRGB parent in the content of a luminosity soft mask (S1-280 P2, D7; ISO 32000-2
+    /// 11.6.5.2): the pre-blended image with `/Matte` is its twin there, the colours before
+    /// pre-blending under the same α without `/Matte`.
+    #[test]
+    fn matte_in_a_soft_mask_is_the_image_before_preblending() {
+        let matte = [0.9, 0.1, 0.4];
+        let (preblended, twin) = samples(&RGB, &[(0.0, 1.0); 3], &matte);
+        same(
+            "DeviceRGB in a soft mask",
+            &in_mask("/DeviceRGB", &preblended, Some(&matte)),
+            &in_mask("/DeviceRGB", &twin, None),
+        );
+    }
+
+    /// An ICCBased parent whose profile has Lab data (S1-280 P2, D8): no image group builds over
+    /// it, the pre-blended image with `/Matte` is its twin outside any mask. The components and
+    /// the matte are in the Lab range of the profile, the default `/Decode` of such a space
+    /// (`ifpdf_image::default_decode`, S1-252 I1).
+    #[test]
+    fn matte_over_an_icc_lab_profile_is_the_image_before_preblending() {
+        let profile = lab_profile();
+        let colors: [&[f64]; 4] = [
+            &[60.0, 30.0, -40.0],
+            &[40.0, -50.0, 20.0],
+            &[75.0, 10.0, 60.0],
+            &[25.0, 45.0, -10.0],
+        ];
+        let matte = [100.0, 0.0, 0.0];
+        let ranges = [(0.0, 100.0), (-128.0, 127.0), (-128.0, 127.0)];
+        let (preblended, twin) = samples(&colors, &ranges, &matte);
+        let page = |data: &[u8], matte: Option<&[f64]>| -> Vec<u8> {
+            let mut pdf = Pdf::new("0 0 16 16", DRAW);
+            pdf.resources = "/XObject << /Im 5 0 R >>".into();
+            pdf.objects
+                .extend(images("[/ICCBased 7 0 R]", data, matte, "", 6));
+            pdf.objects.push(stream("/N 3", &profile));
+            pdf.bytes()
+        };
+        same(
+            "ICCBased Lab data",
+            &page(&preblended, Some(&matte)),
+            &page(&twin, None),
+        );
+    }
+
+    /// A `/Matte` DeviceRGB image whose image group builds (S1-280 P2, D8), on the CMYK page under
+    /// `/Perceptual ri`: the group's buffer link is built once, so the Ts4 count (a buffer
+    /// conversion at an intent other than relative colorimetric, `ifpdf_render::ColorKind::IntentDo`)
+    /// is exactly 1.
+    #[test]
+    fn matte_image_group_is_built_once() {
+        let (preblended, _) = samples(&RGB, &[(0.0, 1.0); 3], &[1.0, 1.0, 1.0]);
+        let bytes = page_with(
+            &format!("/Perceptual ri {DRAW}"),
+            "/DeviceRGB",
+            &preblended,
+            Some(&[1.0, 1.0, 1.0]),
+            "",
+        );
+        let doc = open(&bytes);
+        let page = doc.page(1).unwrap().unwrap();
+        let rendered = render(&doc, &page, &Options::new(72)).expect("the page renders");
+        assert_eq!(
+            rendered.spent.color_gs_differs[ifpdf_render::ColorKind::IntentDo.index()],
+            1,
+            "image group conversions"
+        );
     }
 
     /// An Indexed parent over DeviceRGB: its table holds the pre-blended colours, one entry per

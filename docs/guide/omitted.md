@@ -85,9 +85,8 @@ counted by reason (`more`). An empty set takes no memory.
 ## The contract
 
 For one document and page the set of records (the list and the counts) is the same along these
-axes only: the resolution, the preview's k, the window, threads, bands, passes and pass bytes, and
-the kept store (a page put at one window and served at another, or replayed whole). Four
-exceptions:
+axes only: the resolution, the preview's k, threads, bands, passes and pass bytes, and the kept
+store (a served render equals the fresh render of the same call). Four exceptions:
 
 1. `matrix` is decided on the device's own matrix: it is the one reason whose presence follows the
    resolution.
@@ -97,6 +96,17 @@ exceptions:
    target media and may differ by rounding across resolutions.
 4. A pattern cell the device runs for no tile converts no colour: a colour the converter refuses
    inside it gives a record only where the resolution or the window give the cell a tile.
+
+A window is not one of these axes: a render with `Options::window` set reports on what it
+processes. That is the census of the whole page, which every render makes, and the page's objects
+less those the window culls: an object whose device box, cut by the box of its clip, misses the
+window's area widened by a small margin is in most cases not drawn, and the records it would
+give (omission records, warnings, repairs, notes, a refusal) do not arise. Such an object is still
+processed, with its records, inside a tiling pattern cell or a Type 3 glyph, when painted with a
+pattern, as Type 3 text, and under some transparency and overprint states. An image drawn cut to the window reports
+only on the samples, rows and paints it processes, so a record that follows from a sample outside
+the window does not arise there either. The records of one window are the same along threads,
+bands, passes, pass bytes and the kept store; a render without a window culls and cuts nothing.
 
 Every other input may change the set: the document and page, the layers, the image filter, the
 annotation switches, the draft option, the reading mode, the content limits, the keys (the device

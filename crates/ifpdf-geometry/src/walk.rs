@@ -846,8 +846,10 @@ impl<'d, 'l> Walk<'d, 'l> {
         self.infinite = self.infinite.saturating_add(1);
     }
 
-    /// The objects, their stored geometry and the walk's warnings. `fixed`: the objects inside a
-    /// `Watermark` with `/FixedPrint` are left out, as `ifpdf-text` leaves out its text.
+    /// The objects, their stored geometry and the walk's warnings. `fixed`: the run had no usable
+    /// media for a `Watermark` with `/FixedPrint` (a run given none places it on the page's
+    /// `MediaBox`, ISO 32000-2 Table 193), so the objects inside it are left out, as `ifpdf-text`
+    /// leaves out its text.
     pub(crate) fn finish(mut self, fixed: bool) -> Result<Walked, Error> {
         // Coloured tiling patterns: the inks of their cells, nested patterns included.
         let mut resolved: BTreeMap<ObjId, (BTreeSet<Vec<u8>>, bool)> = BTreeMap::new();

@@ -94,6 +94,7 @@ fn plan(target: f64) -> ImagePlan {
         reencode_dct: Reencode::Off,
         reencode_jpx: false,
         skip: BTreeSet::new(),
+        keep_unconverted: false,
     }
 }
 
@@ -181,7 +182,7 @@ fn incomplete_run_keeps_images() {
     let mut doc = page(content, "<< /XObject << /Im0 5 0 R >> >>", &[image5()]);
     let mut limits = Limits::default();
     limits.content.operators = 6;
-    let report = run(&mut doc, &plan(36.0), &limits).unwrap();
+    let report = run(&mut doc, &keeping(plan(36.0)), &limits).unwrap();
     assert_eq!(int(&dict(&doc, 5).unwrap(), b"Width"), Some(300));
     assert!(
         report
@@ -555,7 +556,7 @@ fn inline_false_ei_kept() {
         "\nQ",
     );
     let mut doc = page_bytes(&content, "<< >>", &[]);
-    let report = run(&mut doc, &plan(72.0), &Limits::default()).unwrap();
+    let report = run(&mut doc, &keeping(plan(72.0)), &Limits::default()).unwrap();
     assert_eq!(decoded(&doc, 4), content);
     assert_eq!(report.inline, 0);
     assert_eq!(report.gray.downsampled, 0, "{report:?}");
@@ -603,7 +604,8 @@ fn unpainted_counted_and_kept() {
 }
 
 /// T17: damaged — byte for byte, the reason 'damaged': Flate with a wrong checksum (all rows,
-/// decompression with repair) and truncated Flate.
+/// decompression with repair) and truncated Flate. Without `keep_unconverted` the run refuses,
+/// naming the image (brief S1-263 P6-8, DS1).
 #[test]
 fn damaged_kept() {
     for cut in [false, true] {
@@ -624,7 +626,12 @@ fn damaged_case(cut: bool) {
     let img = "/Type /XObject /Subtype /Image /Width 300 /Height 300 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode";
     let mut doc = image_page(img, &packed, &[]);
     let plain = saved(&doc);
-    let report = run(&mut doc, &plan(72.0), &Limits::default()).unwrap();
+    let error = run(&mut doc, &plan(72.0), &Limits::default()).unwrap_err();
+    assert_eq!(error.code, "transform.image_kept", "{cut}: {error:?}");
+    let places: Vec<String> = error.places.iter().map(ToString::to_string).collect();
+    assert_eq!(places, ["object 5 0"], "{cut}: {error:?}");
+    assert_eq!(saved(&doc), plain);
+    let report = run(&mut doc, &keeping(plan(72.0)), &Limits::default()).unwrap();
     assert_eq!(saved(&doc), plain);
     assert!(
         report
@@ -632,6 +639,87 @@ fn damaged_case(cut: bool) {
             .iter()
             .any(|(t, r)| *t == Target::Object(ObjId::new(5, 0)) && matches!(r, Reason::Damaged(_))),
         "{cut}: {report:?}"
+    );
+}
+
+/// The plan with `keep_unconverted` (brief S1-263 P6-1).
+fn keeping(mut plan: ImagePlan) -> ImagePlan {
+    plan.keep_unconverted = true;
+    plan
+}
+
+/// Brief S1-263 P6-7, P6-8 (DS2): an `/SMask` with `/ColorSpace /DeviceRGB` (Table 143) leaves
+/// the parent not drawn, as the render does, without a refusal: no target for the mask, both byte
+/// for byte.
+#[test]
+fn forbidden_smask_not_drawn() {
+    let img = "/Type /XObject /Subtype /Image /Width 300 /Height 300 /ColorSpace /DeviceRGB /BitsPerComponent 8 /SMask 6 0 R";
+    let mask = (
+        6,
+        stream(
+            "/Type /XObject /Subtype /Image /Width 300 /Height 300 /ColorSpace /DeviceRGB /BitsPerComponent 8",
+            &rgb(300, 300),
+        ),
+    );
+    let mut doc = image_page(img, &rgb(300, 300), &[mask]);
+    let plain = saved(&doc);
+    let report = run(&mut doc, &plan(72.0), &Limits::default()).unwrap();
+    assert_eq!(saved(&doc), plain);
+    assert_eq!(
+        report.kept,
+        [(Target::Object(ObjId::new(5, 0)), Reason::NotDrawn)],
+        "{report:?}"
+    );
+}
+
+/// Brief S1-263 P6-7 (DS3): a `/Matte` that is not an array reads as absent (Table 144): the mask
+/// takes its own decision, no pair, and the reading's note is in `notes`.
+#[test]
+fn matte_not_array_reads_as_absent() {
+    let img = "/Type /XObject /Subtype /Image /Width 300 /Height 300 /ColorSpace /DeviceRGB /BitsPerComponent 8 /SMask 6 0 R";
+    let mask = (
+        6,
+        stream(
+            "/Type /XObject /Subtype /Image /Width 300 /Height 300 /ColorSpace /DeviceGray /BitsPerComponent 8 /Matte 0",
+            &gray(300, 300),
+        ),
+    );
+    let mut doc = image_page(img, &rgb(300, 300), &[mask]);
+    let report = run(&mut doc, &plan(72.0), &Limits::default()).unwrap();
+    assert_eq!(report.matte_pairs, 0, "{report:?}");
+    let parent = dict(&doc, 5).unwrap();
+    let mask = dict(&doc, 6).unwrap();
+    assert!(int(&mask, b"Width").unwrap() < 300, "{report:?}");
+    assert_eq!(int(&mask, b"Width"), int(&parent, b"Width"), "{report:?}");
+    assert_eq!(
+        report.notes,
+        [(
+            Target::Object(ObjId::new(6, 0)),
+            ifpdf_image::smask::MATTE_TYPE.to_string()
+        )]
+    );
+}
+
+/// Brief S1-263 P6-6, P6-8 (DS4): a `/Mask` stream of 8 bits (Table 87: an image mask) leaves the
+/// parent not drawn, without a refusal, both byte for byte.
+#[test]
+fn mask_stream_of_8_bits_not_drawn() {
+    let img = "/Type /XObject /Subtype /Image /Width 300 /Height 300 /ColorSpace /DeviceGray /BitsPerComponent 8 /Mask 6 0 R";
+    let mask = (
+        6,
+        stream(
+            "/Type /XObject /Subtype /Image /Width 300 /Height 300 /BitsPerComponent 8",
+            &gray(300, 300),
+        ),
+    );
+    let mut doc = image_page(img, &gray(300, 300), &[mask]);
+    let plain = saved(&doc);
+    let report = run(&mut doc, &plan(72.0), &Limits::default()).unwrap();
+    assert_eq!(saved(&doc), plain);
+    assert_eq!(
+        report.kept,
+        [(Target::Object(ObjId::new(5, 0)), Reason::NotDrawn)],
+        "{report:?}"
     );
 }
 
@@ -1150,7 +1238,7 @@ fn damaged_matte_mask_keeps_parent() {
     );
     let mut doc = image_page(img, &rgb(300, 300), &[mask]);
     let plain = saved(&doc);
-    let report = run(&mut doc, &plan(72.0), &Limits::default()).unwrap();
+    let report = run(&mut doc, &keeping(plan(72.0)), &Limits::default()).unwrap();
     assert_eq!(saved(&doc), plain);
     assert!(
         report
@@ -1221,7 +1309,7 @@ fn shared_matte_damaged_parent_keeps_all() {
     let b = format!("{B_DICT} /Filter /FlateDecode");
     let mut doc = shared_matte((&b, &bad), AB, AB_RES);
     let plain = saved(&doc);
-    let report = run(&mut doc, &plan(72.0), &Limits::default()).unwrap();
+    let report = run(&mut doc, &keeping(plan(72.0)), &Limits::default()).unwrap();
     assert_matte_kept(&doc, &plain, &report);
     assert!(
         report.kept.iter().any(|(t, r)| *t == Target::Object(ObjId::new(7, 0))
@@ -1237,7 +1325,7 @@ fn shared_matte_unpainted_holder_keeps_all() {
     let rgb300 = rgb(300, 300);
     let mut doc = shared_matte((B_DICT, &rgb300), "q 100 0 0 100 0 0 cm /A Do Q", AB_RES);
     let plain = saved(&doc);
-    let report = run(&mut doc, &plan(72.0), &Limits::default()).unwrap();
+    let report = run(&mut doc, &keeping(plan(72.0)), &Limits::default()).unwrap();
     assert_matte_kept(&doc, &plain, &report);
 }
 
@@ -1252,7 +1340,7 @@ fn shared_matte_different_f_keeps_all() {
         AB_RES,
     );
     let plain = saved(&doc);
-    let report = run(&mut doc, &plan(72.0), &Limits::default()).unwrap();
+    let report = run(&mut doc, &keeping(plan(72.0)), &Limits::default()).unwrap();
     assert_matte_kept(&doc, &plain, &report);
 }
 
@@ -1641,7 +1729,7 @@ fn jpx_srgb_sgray_icc_kept() {
         let data = with_colr(jp2, &payload);
         let mut doc = image_page(base, &data, &[]);
         let plain = saved(&doc);
-        let report = run(&mut doc, &p, &Limits::default()).unwrap();
+        let report = run(&mut doc, &keeping(p.clone()), &Limits::default()).unwrap();
         let reason = report
             .kept
             .contains(&(Target::Object(ObjId::new(5, 0)), Reason::Jpx));
@@ -1662,7 +1750,7 @@ fn jpx_kept_space_kept_and_bomb() {
     let base = "/Type /XObject /Subtype /Image /Width 1 /Height 1 /Filter /JPXDecode";
     let mut doc = image_page(&format!("{base} /SMaskInData 1"), jp2, &[]);
     let plain = saved(&doc);
-    let report = run(&mut doc, &p, &Limits::default()).unwrap();
+    let report = run(&mut doc, &keeping(p.clone()), &Limits::default()).unwrap();
     assert_eq!(saved(&doc), plain);
     assert!(
         report
@@ -1690,7 +1778,7 @@ fn jpx_kept_space_kept_and_bomb() {
     bomb[siz + 4..siz + 8].copy_from_slice(&huge);
     let mut doc = image_page(base, &bomb, &[]);
     let plain = saved(&doc);
-    match run(&mut doc, &p, &Limits::default()) {
+    match run(&mut doc, &keeping(p.clone()), &Limits::default()) {
         Ok(report) => assert!(!report.kept.is_empty(), "{report:?}"),
         Err(e) => assert_eq!(e.code, ifpdf_downsample::codes::LIMIT),
     }

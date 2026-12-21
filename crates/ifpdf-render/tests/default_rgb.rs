@@ -1068,34 +1068,33 @@ fn no_second_substitution_inside_default() {
 
 #[test]
 fn outer_device_n_in_soft_mask_and_spot_alternate() {
-    // A page DeviceN in a soft mask group (without its own `/Resources`): gs's luminosity differs
-    // from that of the same space given explicitly (the Sh0.9 measurement), no rule: what the
-    // mask covers (the one cyan fill) is left out with its record, never drawn without the mask
-    // (the coordinator's ruling on the S1-263 P5 step 4 stop, item 3).
-    let bytes = smask_page(
-        "/ColorSpace << /DefaultRGB 15 0 R >>",
-        None,
-        "1 0 0 rg 0 0 100 100 re f",
+    // A page DeviceN in a soft mask group (without its own `/Resources`): substituted as a default
+    // of the mask's own stream (ISO 32000-2 §8.6.5.6, §11.6.5.1), so the page equals the same
+    // DeviceN given in the mask group explicitly, with the note (gs's luminosity differs, Sh0.9;
+    // brief S1-280 P1, S1).
+    let (own, notes) = drawn(
+        "mask",
+        &smask_page(
+            "/ColorSpace << /DefaultRGB 15 0 R >>",
+            None,
+            "1 0 0 rg 0 0 100 100 re f",
+        ),
     );
-    let doc = common::open(&bytes);
-    let first = doc.page(1).unwrap().unwrap();
-    let r = ifpdf_render::render(&doc, &first, &ifpdf_render::Options::new(72))
-        .unwrap_or_else(|e| panic!("mask: {e}"));
+    let (twin, _) = drawn(
+        "mask",
+        &smask_page(
+            "",
+            Some("/ColorSpace << /X 15 0 R >>"),
+            "/X cs 1 0 0 scn 0 0 100 100 re f",
+        ),
+    );
+    same_plates("mask", &own, &twin);
     assert!(
-        r.omitted
-            .list
+        notes
             .iter()
-            .any(|o| o.reason == "unmodelled" && o.kind == ifpdf_model::Painted::Fill),
-        "mask: {:?}",
-        r.omitted.list
+            .any(|(code, text)| *code == "pdf.by_standard" && text.contains("§11.6.5.1")),
+        "mask: {notes:?}"
     );
-    let plates = common::to_gsref(&r.plates);
-    let cyan = plates
-        .plates
-        .iter()
-        .find(|p| p.name == b"Cyan")
-        .expect("Cyan");
-    assert!(cyan.ink.is_blank(), "mask: the masked fill drawn");
     // The spot colourant's alternate DeviceRGB → DeviceN: by the standard the alternate is used as
     // written (§8.6.5.6, §8.6.6.4), so the page draws as without `/DefaultRGB`.
     let spot = "/S [/Separation /Spot /DeviceRGB << /FunctionType 2 /Domain [0 1] /C0 [1 1 1] \

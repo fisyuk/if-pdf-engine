@@ -382,12 +382,19 @@ pub(crate) fn layout(page: &Page<'_>, options: &Options) -> Result<Read<Layout>,
         0.0,
         height as f32,
     ];
-    // The target media (brief S1-172 P2, D10a): the page box sides before a canvas match.
+    // The target media (brief S1-172 P2, D10a): the page box sides before a canvas match; a canvas
+    // (`Fixed`, `Fit`) is known media itself, its sides and its raster matrix (brief S1-280 P1, S2).
     let target = match options.media {
         Media::Page | Media::Paper { .. } if !page_space => Some(ifpdf_content::TargetMedia {
             size: [w, h],
             device: initial.map(f64::from),
         }),
+        Media::Fixed { width, height } | Media::Fit { width, height } if !page_space => {
+            Some(ifpdf_content::TargetMedia {
+                size: [width, height],
+                device: initial.map(f64::from),
+            })
+        }
         _ => None,
     };
     // Fitting (brief S1-78 P2a, item 3): the rotation R′ instead of `/Rotate`, the box after it —

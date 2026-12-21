@@ -252,19 +252,20 @@ fn broken_fixed_print_is_ignored_as_gs_does() {
     }
 }
 
-/// T3 of S1-172 P2 (D10a, D10e): a valid fixed print dictionary without a target media stays not
-/// ready, as before; with one it is placed by the standard, with one `pdf.by_standard` note, also
-/// with a null `/H`, which is the absent entry (§7.3.7).
+/// T3 of S1-172 P2 (D10a, D10e): a valid fixed print dictionary is placed by the standard on the
+/// target media, with one `pdf.by_standard` note, also with a null `/H`, which is the absent entry
+/// (§7.3.7). Without a target media it is placed on the page's `MediaBox` (ISO 32000-2 Table 193;
+/// brief S1-280 P1, S2): on this page at the origin, `/UserUnit` 1, the identity device matrix, the
+/// same placement as on [`MEDIA_200`].
 #[test]
 fn valid_fixed_print_is_placed_on_the_media_only() {
     let valid = b"<< /Type /FixedPrint /Matrix [1 0 0 1 0 0] /H 0.25 /V 0.25 >>";
-    let (outcome, _) = run_media(&watermark(b"[40 40 80 80]", valid), None);
-    assert!(outcome.features.contains(&Feature::AnnotationFixedPrint));
-    assert_eq!(
-        fixed_notes(&outcome, "pdf.by_standard"),
-        Vec::<String>::new()
-    );
+    let (outcome, ctms) = run_media(&watermark(b"[40 40 80 80]", valid), None);
+    assert!(!outcome.features.contains(&Feature::AnnotationFixedPrint));
+    assert_eq!(fixed_notes(&outcome, "pdf.by_standard").len(), 1);
     assert_eq!(fixed_notes(&outcome, "pdf.content"), Vec::<String>::new());
+    let (_, on_media) = run_media(&watermark(b"[40 40 80 80]", valid), Some(MEDIA_200));
+    assert_eq!(ctms, on_media, "the MediaBox media ≠ the same media given");
     for fixed in [&valid[..], b"<< /Type /FixedPrint /H null /V 0.25 >>"] {
         let shape = String::from_utf8_lossy(fixed);
         let (outcome, _) = run_media(&watermark(b"[40 40 80 80]", fixed), Some(MEDIA_200));

@@ -405,15 +405,13 @@ fn smask_rows(data: &[u8]) -> Got {
     );
     let doc = open(&bytes);
     let parent = images(&doc).into_iter().next().expect("the image is drawn");
-    let mask = doc
-        .value(ifpdf_model::ObjId::new(12, 0))
-        .unwrap()
-        .expect("mask stream");
-    let mask = ifpdf_image::smask::soft_mask(&doc, &parent, &ifpdf_content::Src::Value(mask))
-        .expect("the mask");
+    let Ok(ifpdf_image::smask::Soft::Image(mut mask, ..)) = ifpdf_image::smask::read(&doc, &parent)
+    else {
+        panic!("the mask");
+    };
     let mut work = ifpdf_model::filter::Work::new(usize::MAX);
-    let mut opened =
-        ifpdf_image::smask::open_smask(&doc, &mask, &Limits::default(), &mut work).unwrap();
+    let (mut opened, _) =
+        ifpdf_image::smask::open_smask(&doc, &mut mask, &Limits::default(), &mut work).unwrap();
     let layout = opened.layout();
     let mut rows = Vec::new();
     let notes = opened

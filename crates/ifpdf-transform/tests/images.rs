@@ -705,6 +705,41 @@ fn matte_converted() {
     assert_eq!(matte.len(), 4, "{matte:?}");
 }
 
+/// Brief S1-263 P6-7 (K5): a `/Matte` holding a non-number reads as absent (ISO 32000-2 Table
+/// 144), as the render reads it: the image is converted as the same image without `/Matte`, the
+/// mask stays byte for byte, and a `pdf.content` warning at the mask names the table.
+#[test]
+fn matte_not_numbers_reads_as_absent() {
+    let data: Vec<u8> = (0..12u8).map(|v| v * 20).collect();
+    let alphas: [u8; 4] = [255, 128, 0, 64];
+    let make = |matte: &str| {
+        let mask = format!(
+            "/Type /XObject /Subtype /Image /Width 4 /Height 1 /BitsPerComponent 8 \
+             /ColorSpace /DeviceGray{matte}"
+        );
+        let data = data.clone();
+        move || {
+            one(
+                "/Width 4 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceRGB /SMask 6 0 R",
+                &data,
+                vec![stream(&mask, &alphas)],
+            )
+        }
+    };
+    let bad = make(" /Matte [/a 0 0]");
+    let (report, after) = converted("Matte [/a 0 0]", &bad, &plan());
+    let (_, plain) = converted("no Matte", &make(""), &plan());
+    assert_eq!(image(&after, 5).1, image(&plain, 5).1, "as without /Matte");
+    assert_eq!(image(&after, 6), image(&bad(), 6), "the mask byte for byte");
+    let notes: Vec<_> = report
+        .warnings
+        .iter()
+        .filter(|w| w.code == "pdf.content")
+        .map(|w| (w.message.contains("Table 144"), w.places.clone()))
+        .collect();
+    assert_eq!(notes, [(true, vec!["obj 6 0".to_string()])], "{report}");
+}
+
 /// S1-246: a soft mask behind two references is the mask of the image: its `/Matte` is converted
 /// with the image, as behind one, and refused where an image that is not converted shares the mask.
 /// Catches a `/Matte` left in RGB beside a CMYK image, which the renderer refuses, and one

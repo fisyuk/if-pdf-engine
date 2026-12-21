@@ -121,9 +121,14 @@ pub(crate) fn decide(
         }
     }
     for (at, shading_use) in &used {
+        // A kept shading (P6-2) is left as written, as a shading of a mask.
+        if out.unconverted.has(&crate::pass::shading_unit(at)) {
+            out.mask_shadings.insert(at.clone());
+            continue;
+        }
         let refuse = |out: &mut Collected, code: &'static str, kind: &str| {
             for place in &shading_use.places {
-                out.refuse(code, kind, place.clone());
+                out.refuse(code, kind, place.clone(), crate::pass::shading_unit(at));
             }
         };
         if let ShadingAt::Entry {

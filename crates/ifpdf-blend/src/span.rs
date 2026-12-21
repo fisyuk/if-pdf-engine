@@ -31,13 +31,29 @@ pub(crate) struct Scratch<S> {
     bh: Vec<S>,
     sh: Vec<S>,
     /// Pixels of the span where β of SoftLight per the standard and per the gs §16.4 rule differ
-    /// (O13).
+    /// (O13), or where an overprint channel after the last drawn one differs (O4).
     diff: Vec<Cell<bool>>,
+    /// The step of each pixel of an overprint span ([`overprint`]).
+    over: Vec<Over>,
 }
 
-/// Whether the object suits the fast path.
-pub(crate) fn fits(knockout: bool, overprint: bool) -> bool {
-    !knockout && !overprint
+/// The step of one pixel of an overprint span, as `Ctx::overprint` takes it.
+#[derive(Clone, Copy, Debug, Default)]
+enum Over {
+    /// The union of the alphas is 0: the colour does not change.
+    #[default]
+    Keep,
+    /// The backdrop alpha is 0: the pixel becomes the source.
+    Copy,
+    /// The drawn channels — L(b̂, ŝ, r); the undrawn ones scaled by `q` (step 4 of §9.2), `None` —
+    /// unchanged.
+    Blend { r: i32, q: Option<i32> },
+}
+
+/// Whether the object suits the fast path: a non-knockout buffer; overprint included (brief
+/// S1-286 P1, D4).
+pub(crate) fn fits(knockout: bool) -> bool {
+    !knockout
 }
 
 /// Complement mask of channel `p` (§2.1): `MAX` for subtractive, 0 for additive.
@@ -70,12 +86,45 @@ pub(crate) struct Span<'a, D: Depth> {
     /// The shape and group-alpha plane, if present.
     pub shape_plane: Option<usize>,
     pub ag_plane: Option<usize>,
+    /// Overprint (§9.2): the drawn channels and 'OPM 1 applies' ([`crate::Drawn`]); the mode and
+    /// the blend set are then ignored, as by `Ctx::overprint`.
+    pub drawn: Option<(&'a [bool], bool)>,
+    /// Overprint without step 4 of §9.2 (a nested Type 3 glyph group, gs error O9).
+    pub no_scale: bool,
+}
+
+/// The counts of a span for `Work`: gs errors O4 and O13, Ts8 points.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Counts {
+    pub o4: u64,
+    pub o13: u64,
+    pub ts8: u64,
 }
 
 /// Apply `span` to the planes of row `planes` (colour, alpha, shape, group alpha). Returns the
-/// number of gs error O13 points (SoftLight 16 bits in normal operation, [`softlight13`]) and the
-/// number of Ts8 points (non-separable modes per ISO, [`joint_beta`]).
+/// number of gs error O13 points (SoftLight 16 bits in normal operation, [`softlight13`]), of O4
+/// points (overprint at 16 bits, [`overprint`]) and of Ts8 points (non-separable modes per ISO,
+/// [`joint_beta`]).
 pub(crate) fn mark<D: Depth>(
+    planes: &mut [&mut [D::S]],
+    span: &Span<'_, D>,
+    rules: &Rules,
+    scratch: &mut Scratch<D::S>,
+) -> Counts {
+    if let Some(drawn) = span.drawn {
+        let o4 = overprint(planes, span, drawn, rules, scratch);
+        extra_planes(planes, span, rules);
+        return Counts {
+            o4,
+            ..Counts::default()
+        };
+    }
+    let (o13, ts8) = mark_blend(planes, span, rules, scratch);
+    Counts { o4: 0, o13, ts8 }
+}
+
+/// [`mark`] without overprint.
+fn mark_blend<D: Depth>(
     planes: &mut [&mut [D::S]],
     span: &Span<'_, D>,
     rules: &Rules,
@@ -94,20 +143,24 @@ pub(crate) fn mark<D: Depth>(
         scratch.diff.clear();
         scratch.diff.resize(len, Cell::new(false));
     }
+    if a_s == D::S::MAX && span.mode == Mode::Normal {
+        opaque(planes, span);
+        extra_planes(planes, span, rules);
+        return (0, 0);
+    }
     if a_s.get() != 0 {
         scratch.ab.clear();
         scratch.ab.resize(len, D::S::default());
         scratch.r.clear();
         scratch.r.resize(len, 0);
         if let Some(alpha) = planes.get_mut(n).and_then(|p| p.get_mut(range.clone())) {
-            let copy_all = span.mode == Mode::Normal && a_s == D::S::MAX;
             for ((a, ab), r) in alpha
                 .iter_mut()
                 .zip(scratch.ab.iter_mut())
                 .zip(scratch.r.iter_mut())
             {
                 let a_b = *a;
-                if copy_all || a_b.get() == 0 {
+                if a_b.get() == 0 {
                     *r = D::WHOLE;
                     *a = a_s;
                     continue;
@@ -169,25 +222,131 @@ pub(crate) fn mark<D: Depth>(
             differs13 = scratch.diff.iter().filter(|d| d.get()).count() as u64;
         }
     }
-    if let Some(plane) = span
-        .shape_plane
-        .and_then(|p| planes.get_mut(p))
-        .and_then(|pl| pl.get_mut(range.clone()))
-    {
-        for px in plane {
-            *px = D::S::of(D::union_plane(px.get(), span.shape.get(), rules));
-        }
-    }
-    if let Some(plane) = span
-        .ag_plane
-        .and_then(|p| planes.get_mut(p))
-        .and_then(|pl| pl.get_mut(range))
-    {
-        for px in plane {
-            *px = D::S::of(D::union_plane(px.get(), a_s.get(), rules));
-        }
-    }
+    extra_planes(planes, span, rules);
     (differs13, lum_differs)
+}
+
+/// An overprint span (§9.2, brief S1-286 P1, D4): `Ctx::overprint` per pixel — the drawn channels
+/// (without spot colourants under OPM 1) composed with the source, the undrawn ones keep
+/// 'colourant × alpha' (step 4, off with `no_scale` or the rule `overprint_scale`); at 16 bits gs
+/// scales only up to the last drawn channel (O4). Colour and alpha planes; returns the O4 points.
+fn overprint<D: Depth>(
+    planes: &mut [&mut [D::S]],
+    span: &Span<'_, D>,
+    (drawn, opm1): (&[bool], bool),
+    rules: &Rules,
+    scratch: &mut Scratch<D::S>,
+) -> u64 {
+    let Span { n, fx, len, lo, .. } = *span;
+    let a_s = span.alpha.get();
+    if a_s == 0 {
+        return 0;
+    }
+    let range = fx..fx + len;
+    scratch.over.clear();
+    scratch.over.resize(len, Over::Keep);
+    if let Some(alpha) = planes.get_mut(n).and_then(|pl| pl.get_mut(range.clone())) {
+        for (a, step) in alpha.iter_mut().zip(scratch.over.iter_mut()) {
+            let a_b = a.get();
+            if a_b == 0 {
+                *step = Over::Copy;
+                *a = span.alpha;
+                continue;
+            }
+            let a_r = D::union(a_b, a_s, rules);
+            if a_r == 0 {
+                *a = D::S::default();
+                continue;
+            }
+            let scale = a_b != a_r && rules.overprint_scale && !span.no_scale;
+            *step = Over::Blend {
+                r: D::ratio(a_s, a_r),
+                q: scale.then(|| D::overprint_k(a_b, a_r)),
+            };
+            *a = D::S::of(a_r);
+        }
+    }
+    let spots_from = usize::from(span.process);
+    let is_drawn = |p: usize| drawn.get(p).copied().unwrap_or(false) && !(opm1 && p >= spots_from);
+    let last_drawn = (0..n).rfind(|&p| is_drawn(p));
+    scratch.diff.clear();
+    scratch.diff.resize(len, Cell::new(false));
+    for p in 0..n {
+        let Some(plane) = planes.get_mut(p).and_then(|pl| pl.get_mut(range.clone())) else {
+            continue;
+        };
+        let k = complement::<D::S>(span.process, p, rules);
+        let drawn_p = is_drawn(p);
+        let beyond = D::SIXTEEN && last_drawn.is_none_or(|l| p > l);
+        for (i, (c, step)) in plane.iter_mut().zip(&scratch.over).enumerate() {
+            let sv = match span.ink {
+                Ink::Const(v) => v.get(p),
+                Ink::Row(v) => v.get((lo + i) * n + p),
+            }
+            .copied()
+            .unwrap_or_default();
+            match *step {
+                Over::Keep => {}
+                Over::Copy => *c = sv,
+                Over::Blend { r, .. } if drawn_p => {
+                    *c = D::S::of(D::lerp((*c ^ k).get(), (sv ^ k).get(), r, rules)) ^ k;
+                }
+                Over::Blend { q: Some(q), .. } => {
+                    let ink = (*c ^ k ^ D::S::MAX).get();
+                    let v = D::S::of(D::overprint_scale(q, ink)) ^ k ^ D::S::MAX;
+                    if beyond && rules.gs_overprint_last {
+                        continue;
+                    }
+                    if let Some(flag) = scratch.diff.get(i).filter(|_| beyond && v != *c) {
+                        flag.set(true);
+                    }
+                    *c = v;
+                }
+                Over::Blend { q: None, .. } => {}
+            }
+        }
+    }
+    scratch.diff.iter().filter(|d| d.get()).count() as u64
+}
+
+/// An opaque Normal span (aₛ at its maximum, brief S1-286 P1, step 3): every pixel becomes the
+/// source with alpha aₛ, as the copy of `Ctx::mark` (§4); colour and alpha planes only.
+fn opaque<D: Depth>(planes: &mut [&mut [D::S]], span: &Span<'_, D>) {
+    let Span { n, fx, len, lo, .. } = *span;
+    let range = fx..fx + len;
+    for p in 0..n {
+        let Some(plane) = planes.get_mut(p).and_then(|pl| pl.get_mut(range.clone())) else {
+            continue;
+        };
+        match span.ink {
+            Ink::Const(v) => plane.fill(v.get(p).copied().unwrap_or_default()),
+            Ink::Row(v) => {
+                for (i, out) in plane.iter_mut().enumerate() {
+                    let at = (lo + i) * n + p;
+                    *out = v.get(at).copied().unwrap_or_default();
+                }
+            }
+        }
+    }
+    if let Some(alpha) = planes.get_mut(n).and_then(|pl| pl.get_mut(range)) {
+        alpha.fill(span.alpha);
+    }
+}
+
+/// The shape and group-alpha planes of a span (step 4 of §4 for a non-knockout buffer): the union
+/// with the source shape and alpha, as `Stack::mark` does on the pixel path.
+fn extra_planes<D: Depth>(planes: &mut [&mut [D::S]], span: &Span<'_, D>, rules: &Rules) {
+    let range = span.fx..span.fx + span.len;
+    for (plane, v) in [(span.shape_plane, span.shape), (span.ag_plane, span.alpha)] {
+        if let Some(plane) = plane
+            .and_then(|p| planes.get_mut(p))
+            .and_then(|pl| pl.get_mut(range.clone()))
+        {
+            for px in plane {
+                *px = D::S::of(D::union_plane(px.get(), v.get(), rules));
+            }
+        }
+    }
 }
 
 /// 16-bit SoftLight in normal operation (O13): channel `src.p` of the span — β per the standard; a
@@ -420,6 +579,147 @@ mod tests {
         });
     }
 
+    /// T3 of brief S1-286 P1: the overprint span against the pixel rule `Ctx::overprint` (with
+    /// shape and group alpha, as in `Stack::mark`), byte for byte, with the whole `gs_differs`.
+    #[test]
+    fn overprint_span_matches_ctx() {
+        overprint_against_ctx::<D8>(0x5128_6031, 4_000, |rng| rng.byte());
+        overprint_against_ctx::<D16>(0x5128_6016, 4_000, |rng| match rng.next() % 8 {
+            0 => 0,
+            1 => 65535,
+            2 => (rng.next() % 256) as u16 * 257,
+            _ => (rng.next() % 65536) as u16,
+        });
+    }
+
+    fn overprint_against_ctx<D: Depth>(seed: u64, cases: usize, sample: fn(&mut Lcg) -> D::S) {
+        let mut rng = Lcg(seed);
+        let (mut checked, mut o4_points, mut opm1_spot, mut opaque) = (0, 0, 0, 0);
+        for case in 0..cases {
+            let mut rules = Rules::GS;
+            match case % 6 {
+                1 => rules = Rules::ENGINE,
+                2 => rules.overprint_scale = false,
+                3 => rules.gs_overprint_last = false,
+                4 => rules.rounding = false,
+                5 => rules.complement = false,
+                _ => {}
+            }
+            let process = [1u8, 3, 4][(rng.next() % 3) as usize];
+            let spots = (rng.next() % 3) as usize;
+            let n = usize::from(process) + spots;
+            let opm1 = process == 4 && rng.next().is_multiple_of(2);
+            let reach = if opm1 { usize::from(process) } else { n };
+            let mut drawn: Vec<bool> = match rng.next() % 4 {
+                0 => vec![true; n],
+                _ => (0..n).map(|_| rng.next().is_multiple_of(2)).collect(),
+            };
+            if !drawn[..reach].iter().any(|&d| d) {
+                drawn[(rng.next() % reach as u64) as usize] = true;
+            }
+            let glyph = rng.next().is_multiple_of(4);
+            let mode = if rng.next().is_multiple_of(2) {
+                Mode::Normal
+            } else {
+                Mode::Multiply
+            };
+            let len = 1 + (rng.next() % 9) as usize;
+            let fx = (rng.next() % 3) as usize;
+            let width = fx + len + 2;
+            let (shape_on, ag_on) = (rng.next().is_multiple_of(2), rng.next().is_multiple_of(2));
+            let planes_n = n + 1 + usize::from(shape_on) + usize::from(ag_on);
+            let start: Vec<Vec<D::S>> = (0..planes_n)
+                .map(|_| (0..width).map(|_| sample(&mut rng)).collect())
+                .collect();
+            let row_ink = rng.next().is_multiple_of(2);
+            let lo = (rng.next() % 2) as usize;
+            let ink: Vec<D::S> = (0..(lo + len) * n).map(|_| sample(&mut rng)).collect();
+            let alpha = sample(&mut rng);
+            let shape = sample(&mut rng);
+            // As `Stack::mark`: a 16-bit grey buffer without spot colourants where the O1 branch
+            // is possible stays on the pixel path (D4).
+            if D::SIXTEEN
+                && process == 1
+                && spots == 0
+                && (mode != Mode::Normal || shape_on || ag_on)
+            {
+                continue;
+            }
+            checked += 1;
+            opm1_spot += usize::from(opm1 && drawn[usize::from(process)..].contains(&true));
+            opaque += usize::from(mode == Mode::Normal && alpha == D::S::MAX);
+            let ink_ref = if row_ink {
+                Ink::Row(&ink)
+            } else {
+                Ink::Const(&ink[..n])
+            };
+            let shape_plane = shape_on.then_some(n + 1);
+            let ag_plane = ag_on.then(|| n + 1 + usize::from(shape_on));
+
+            let mut fast = start.clone();
+            let k = {
+                let mut refs: Vec<&mut [D::S]> =
+                    fast.iter_mut().map(|p| p.as_mut_slice()).collect();
+                let span = Span {
+                    n,
+                    process,
+                    fx,
+                    len,
+                    lo,
+                    ink: ink_ref,
+                    alpha,
+                    shape,
+                    mode,
+                    set: blended(mode, process, spots, false, &rules),
+                    shape_plane,
+                    ag_plane,
+                    drawn: Some((&drawn, opm1)),
+                    no_scale: glyph,
+                };
+                mark::<D>(&mut refs, &span, &rules, &mut Scratch::default())
+            };
+
+            let mut slow = start.clone();
+            let mut ctx = Ctx::<D>::new(rules, process, spots);
+            ctx.planes = shape_on || ag_on;
+            ctx.no_scale = glyph;
+            for i in 0..len {
+                let x = fx + i;
+                let mut c: Vec<D::S> = (0..n).map(|p| slow[p][x]).collect();
+                let s: Vec<D::S> = match ink_ref {
+                    Ink::Const(v) => v.to_vec(),
+                    Ink::Row(v) => v[(lo + i) * n..(lo + i + 1) * n].to_vec(),
+                };
+                let a_new = ctx.overprint(&mut c, slow[n][x], &s, alpha, &drawn, opm1);
+                for (p, v) in c.into_iter().enumerate() {
+                    slow[p][x] = v;
+                }
+                slow[n][x] = a_new;
+                if let Some(p) = shape_plane {
+                    slow[p][x] = D::S::of(D::union_plane(slow[p][x].get(), shape.get(), &rules));
+                }
+                if let Some(p) = ag_plane {
+                    slow[p][x] = D::S::of(D::union_plane(slow[p][x].get(), alpha.get(), &rules));
+                }
+            }
+            let at = format!("case {case}: n {n} opm1 {opm1} {drawn:?} glyph {glyph}");
+            assert_eq!(fast, slow, "{at}");
+            let mut differs = [0u64; crate::work::GS_ERRORS];
+            differs[3] = k.o4;
+            differs[12] = k.o13;
+            assert_eq!(differs, ctx.differs, "{at}: gs_differs");
+            assert_eq!(k.ts8, ctx.lum_differs, "{at}: Ts8");
+            o4_points += k.o4;
+        }
+        assert!(checked > cases / 2, "checked {checked}");
+        assert!(
+            opm1_spot > 0 && opaque > 0,
+            "opm1 {opm1_spot}, opaque {opaque}"
+        );
+        // O4 is a 16-bit error, counted with the gs rule off.
+        assert_eq!(o4_points > 0, D::SIXTEEN, "{o4_points} O4 points");
+    }
+
     fn span_vs_pixel<D: Depth>(seed: u64, cases: usize, sample: fn(&mut Lcg) -> D::S) {
         let modes = [
             Mode::Normal,
@@ -523,8 +823,12 @@ mod tests {
                     set,
                     shape_plane,
                     ag_plane,
+                    drawn: None,
+                    no_scale: false,
                 };
-                (n13, nc8) = mark::<D>(&mut refs, &span, &rules, &mut Scratch::default());
+                let k = mark::<D>(&mut refs, &span, &rules, &mut Scratch::default());
+                (n13, nc8) = (k.o13, k.ts8);
+                assert_eq!(k.o4, 0, "case {case}: O4 without overprint");
             }
 
             let mut slow = start.clone();

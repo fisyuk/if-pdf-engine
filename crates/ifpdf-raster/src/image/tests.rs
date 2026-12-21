@@ -1,7 +1,9 @@
 //! Unit tests of images: the formulas of §2 and §4 against brute force and the cases of
 //! `research/24` §9 (the 'Expected' column is a gs 10.08.0 measurement). No gs.
 
-use super::place::{Dda, Edge, SkewRoute, ceil_div, parallelogram, quad_cells, quad_holds};
+use super::place::{
+    Dda, Edge, SkewRoute, SpanRoute, ceil_div, parallelogram, quad_cells, quad_holds,
+};
 use super::*;
 use crate::region::PixelRect;
 use crate::stroke::cpu_time;
@@ -2403,10 +2405,10 @@ fn plan_follows_row_spans(p: &Placement, visible: &PixelRect, label: &str) {
 /// its rows, or missing it: on every
 /// image row, [`Placement::row_paints`] says whether [`Placement::row_spans`] paints, and the
 /// distinct samples it paints, in the order of their first paint, are
-/// [`Placement::row_samples`], the first of them [`Placement::first_sample`]; every row that paints
-/// is in [`Placement::rows_meeting`], which is empty where the rectangle misses the image's rows
-/// (S1-238 P2). A skew placement has no sample list and every row in the range, also where the
-/// rectangle is empty. T-plan (S1-215 P3, [`plan_follows_row_spans`]) on each `Portrait` case.
+/// [`Placement::row_samples`]; every row that paints is in [`Placement::rows_meeting`], which is
+/// empty where the rectangle misses the image's rows (S1-238 P2). A skew placement has no sample
+/// list; its range holds every row in its bounds and none in an empty rectangle (S1-276 D6 (a)).
+/// T-plan (S1-215 P3, [`plan_follows_row_spans`]) on each `Portrait` case.
 #[test]
 fn row_samples_follow_row_spans() {
     let mut painted = 0;
@@ -2457,8 +2459,6 @@ fn row_samples_follow_row_spans() {
                     for visible in visibles {
                         let label = format!("{ctm:?} {branch:?} {visible:?}");
                         let samples = p.row_samples(&visible).expect(&label);
-                        let first = p.first_sample(&visible);
-                        assert_eq!(first, samples.first().copied(), "{label}");
                         let (j0, j1) = p.rows_meeting(&visible);
                         let missed = match landscape {
                             true => visible.x0 >= bounds.x1,
@@ -2504,13 +2504,12 @@ fn row_samples_follow_row_spans() {
     );
     assert_eq!(skew.orientation, Orientation::Skew);
     assert_eq!(skew.row_samples(&skew.bounds()), None);
-    assert_eq!(skew.first_sample(&skew.bounds()), None);
     assert_eq!(skew.rows_meeting(&skew.bounds()), (0, 3));
     let nothing = PixelRect {
         x1: skew.bounds().x0,
         ..skew.bounds()
     };
-    assert_eq!(skew.rows_meeting(&nothing), (0, 3));
+    assert_eq!(skew.rows_meeting(&nothing), (0, 0));
 }
 
 // --------------------------------------------------------------- the skew lattice walk (S1-266 T1)
@@ -2679,7 +2678,18 @@ fn skew_lattice_equals_sample_walk() {
                     trace = Some(t);
                     result
                 });
-                let via: Walk = walk(|f| p.row_spans(j, &visible, left, f));
+                // S1-276 T-a1: `row_spans`' skew branch, with its route.
+                let mut spans = None;
+                let via: Walk = walk(|f| {
+                    let (result, route) = p.skew_row(j, &visible, left, f);
+                    spans = Some(route);
+                    result
+                });
+                match spans {
+                    Some(SpanRoute::Missed) => *seen.entry("row_spans missed").or_default() += 1,
+                    Some(SpanRoute::Cut) => *seen.entry("row_spans cut walk").or_default() += 1,
+                    _ => {}
+                }
                 let label = format!("case {case} row {j} left {left}: {p:?} {visible:?}");
                 assert_eq!(new, old, "lattice walk, {label}");
                 assert_eq!(via, old, "row_spans, {label}");
@@ -2724,6 +2734,8 @@ fn skew_lattice_equals_sample_walk() {
         "wide",
         "telescoped",
         "whole step cut",
+        "row_spans missed",
+        "row_spans cut walk",
     ];
     for name in names {
         assert!(
@@ -2731,6 +2743,39 @@ fn skew_lattice_equals_sample_walk() {
             "route {name} never taken: {seen:?}"
         );
     }
+}
+
+/// T-a2 of S1-276 (D6 (a)): on T1's placements and visible rectangles, every row outside
+/// [`Placement::rows_meeting`] gives no paint by the sample walk, and the range is empty for an
+/// empty rectangle.
+#[test]
+fn skew_rows_meeting_hold_every_paint() {
+    let mut rng = Rng(0x5127_6002);
+    let (mut outside, mut cut) = (0u32, 0u32);
+    for case in 0..512 {
+        let (w, h) = (rng.range(1, 64) as u32, rng.range(1, 64) as u32);
+        let size = [rng.range(13, 255), rng.range(256, 1024)][case % 2];
+        let p = t1_placement(&mut rng, (w, h), size, case % 7 == 3, case % 23 == 5);
+        let visible = t1_visible(&mut rng, &p);
+        let (j0, j1) = p.rows_meeting(&visible);
+        let label = format!("case {case}: {p:?} {visible:?} rows {j0} to {j1}");
+        assert!(j0 <= j1 && j1 <= h, "{label}");
+        if visible.is_empty() {
+            assert_eq!(j0, j1, "{label}");
+        }
+        cut += u32::from(j0 > 0 || j1 < h);
+        for j in (0..j0).chain(j1..h) {
+            let mut painted = false;
+            p.skew_walk(j, &visible, u64::MAX, |_, _, _, _| painted = true)
+                .expect("no work limit");
+            assert!(!painted, "{label}: row {j} paints");
+            outside += 1;
+        }
+    }
+    assert!(
+        cut > 50 && outside > 500,
+        "{cut} cut ranges, {outside} rows outside"
+    );
 }
 
 /// T2 (S1-266 A4): `quad_holds` decides as `quad_cells` on every ordered quad of corners on the

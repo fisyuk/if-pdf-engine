@@ -86,6 +86,8 @@ pub fn apply(
         });
         plan.inks_scope = scope;
     }
+    // S1-263 P6-1: one switch sets both transforms' fields.
+    plan.keep_unconverted = images::keep_unconverted(switches);
     if plan.black.is_some() || plan.annotations.is_some() || plan.colors.is_some() {
         // Brief S1-179 P2, D10: flattening lays out the text of own appearances with the render's
         // glyph gauge; a font library that cannot start leaves no gauge, and such text refuses
@@ -120,7 +122,7 @@ pub fn apply(
             );
         }
     }
-    images::run(doc, switches)?;
+    images::run(doc, switches, label, &mut steps)?;
     if outlines(switches) {
         for w in text_paths(doc, label)? {
             steps.line(w.code, label, &w.text);
@@ -130,6 +132,15 @@ pub fn apply(
 }
 
 impl Steps {
+    /// [`Steps::line`] unless the same line is already printed: a note both document transforms
+    /// give for one mask (brief S1-263 P6-7).
+    pub(crate) fn line_once(&mut self, code: &str, label: &str, text: &str) {
+        let line = format!("Warning: {code}: {label}: {text}");
+        if !self.warnings.contains(&line) {
+            self.line(code, label, text);
+        }
+    }
+
     /// A `Warning: <code>: <label>: <text>` line; repair codes only by the end line
     /// (`exec`, S1-61 P4).
     pub(crate) fn line(&mut self, code: &str, label: &str, text: &str) {

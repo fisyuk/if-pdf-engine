@@ -9,7 +9,7 @@ use std::rc::Rc;
 use ifpdf_content::OcValue;
 use ifpdf_model::{Document, ObjId, Object};
 
-use crate::data::{FormData, FormOc, FormPlacement};
+use crate::data::{FormData, FormOc, FormParent, FormPlacement};
 
 /// The most items `Data::forms` costs (D5): per page, form regions recorded plus placements
 /// visited; per call, placements listed and reads of the layers of optional content; each with 1 +
@@ -90,6 +90,9 @@ struct Visit {
     t: [f64; 6],
     base: Rc<Vec<FormOc>>,
     cut: usize,
+    /// The enclosing placement: its form and its index in that form's placements; `None` for a
+    /// root.
+    parent: Option<(ObjId, usize)>,
 }
 
 /// The forms of a call.
@@ -375,7 +378,8 @@ impl Forms {
     }
 
     /// The placements of a page's nodes (D4): the roots in record order, depth first, with an
-    /// explicit stack.
+    /// explicit stack. A node whose placement is not listed visits no children, so the
+    /// enclosing placement of every placement listed is listed before it.
     fn expand(&mut self, mut run: Run) {
         let empty = Rc::new(Vec::new());
         let mut stack: Vec<Visit> = run
@@ -387,6 +391,7 @@ impl Forms {
                 t: IDENTITY,
                 base: Rc::clone(&empty),
                 cut: 0,
+                parent: None,
             })
             .collect();
         while let Some(visit) = stack.pop() {
@@ -410,12 +415,18 @@ impl Forms {
                 continue;
             }
             let placed = mul(&node.matrix, &visit.t);
-            if placed.iter().all(|value| value.is_finite()) {
-                self.place(node.form, placed, list.clone());
-            }
+            let index = if placed.iter().all(|value| value.is_finite()) {
+                self.place(node.form, placed, list.clone(), visit.parent)
+            } else {
+                None
+            };
+            let Some(index) = index else {
+                continue;
+            };
             if inverse(&placed).is_none() {
                 continue;
             }
+            let parent = Some((node.form, index));
             if !node.skipped {
                 for &child in node.children.iter().rev() {
                     stack.push(Visit {
@@ -423,6 +434,7 @@ impl Forms {
                         t: visit.t,
                         base: Rc::clone(&visit.base),
                         cut: visit.cut,
+                        parent,
                     });
                 }
                 continue;
@@ -447,19 +459,28 @@ impl Forms {
                     t,
                     base: Rc::clone(&base),
                     cut: entry.oc.len(),
+                    parent,
                 });
             }
         }
         run.nodes.clear();
     }
 
-    /// A placement listed, when the call's bound lets it in.
-    fn place(&mut self, form: ObjId, matrix: [f64; 6], oc: Vec<FormOc>) {
+    /// A placement listed under the enclosing placement `parent`, when the call's bound lets it
+    /// in: its index in the form's placements.
+    fn place(
+        &mut self,
+        form: ObjId,
+        matrix: [f64; 6],
+        oc: Vec<FormOc>,
+        parent: Option<(ObjId, usize)>,
+    ) -> Option<usize> {
         if !self.charge(size(&oc).saturating_add(1)) {
-            return;
+            return None;
         }
         let (bbox, piece_info) = self.info.get(&form).copied().unwrap_or_default();
-        self.listed
+        let placements = &mut self
+            .listed
             .entry(form)
             .or_insert_with(|| FormData {
                 id: [form.num, u32::from(form.r#gen)],
@@ -467,12 +488,17 @@ impl Forms {
                 piece_info,
                 placements: Vec::new(),
             })
-            .placements
-            .push(FormPlacement {
-                page: self.page,
-                matrix,
-                oc,
-            });
+            .placements;
+        placements.push(FormPlacement {
+            page: self.page,
+            matrix,
+            oc,
+            parent: parent.map(|(form, placement)| FormParent {
+                form: [form.num, u32::from(form.r#gen)],
+                placement,
+            }),
+        });
+        Some(placements.len() - 1)
     }
 
     /// Charges `cost` per-call items; `false`: past the bound, nothing further is listed or read.

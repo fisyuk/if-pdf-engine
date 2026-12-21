@@ -68,6 +68,110 @@ pub(crate) enum ShadingAt {
     },
 }
 
+/// What a refusal lifted by `Plan::keep_unconverted` leaves as written (S1-263 P6-2; the
+/// design table T1–T21): the unit that keeps the object's meaning. A unit is not converted, and
+/// everything it reaches keeps its bytes (principle 1).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Unit {
+    /// A content stream by number: a form, a pattern cell, a glyph, an appearance, a
+    /// `/Contents` part.
+    Stream(ObjId),
+    /// A page by number from 1: all its `/Contents` parts, which read as one stream
+    /// (ISO 32000-2 7.7.3.3, Table 31).
+    Page(usize),
+    /// An image (with its `/SMask` and `/Mask`), a shading or another object, in all its calls.
+    Object(ObjId),
+    /// A `/ColorSpace` resource entry: every stream that looks it up.
+    Entry(ResEntry),
+    /// A direct shading in a `/Pattern` or `/Shading` resource entry: that entry.
+    ShadingEntry(ShadingEntry),
+    /// Class N: not an object (the plan, profiles, step combinations, limits, encoder faults);
+    /// a refusal with or without the key.
+    None,
+}
+
+impl Unit {
+    /// The unit of a place in a content stream: a place in a page's content keeps the page.
+    pub(crate) fn at(span: &Span, page: usize) -> Unit {
+        match span.from.stream {
+            StreamRef::Contents { .. } => Unit::Page(page),
+            StreamRef::Object(id) => Unit::Stream(id),
+        }
+    }
+}
+
+impl std::fmt::Display for Unit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let name = |name: &Name| String::from_utf8_lossy(name.as_bytes()).into_owned();
+        match self {
+            Unit::Stream(id) | Unit::Object(id) => write!(f, "obj {} {}", id.num, id.r#gen),
+            Unit::Page(number) => write!(f, "page {number}"),
+            Unit::Entry((dict, entry)) => write!(
+                f,
+                "obj {} {} /ColorSpace /{}",
+                dict.holder.num,
+                dict.holder.r#gen,
+                name(entry)
+            ),
+            Unit::ShadingEntry((dict, entry)) => {
+                let holder = match dict {
+                    EntryDict::Res(dict) => dict.holder,
+                    EntryDict::Sub(id) => *id,
+                };
+                write!(f, "obj {} {} /{}", holder.num, holder.r#gen, name(entry))
+            }
+            Unit::None => f.write_str("none"),
+        }
+    }
+}
+
+/// The unit of a shading edit (T1, T17): the shading or pattern object; a direct one: its entry.
+pub(crate) fn shading_unit(at: &ShadingAt) -> Unit {
+    match at {
+        ShadingAt::Object(id) | ShadingAt::Pattern(id) => Unit::Object(*id),
+        ShadingAt::Entry { dict, name, .. } => Unit::ShadingEntry((*dict, name.clone())),
+    }
+}
+
+/// The codes of class N whatever their producer (the design table, T21).
+const CLASS_N: [&str; 7] = [
+    crate::code::LIMIT,
+    crate::code::DESTINATION,
+    crate::code::INTENT_MISMATCH,
+    crate::code::IMAGE_ENCODE,
+    crate::code::GROUP_SPACE,
+    crate::code::CLAIM,
+    crate::code::BLACK_THRESHOLD,
+];
+
+/// The units one repeat of the colour pass leaves as written (P6-2, P6-3); empty without
+/// `Plan::keep_unconverted`.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Unconverted {
+    /// The key is on: page-tree nodes are region roots (`copies.rs` `plan`).
+    pub on: bool,
+    pub units: BTreeSet<Unit>,
+}
+
+impl Unconverted {
+    pub(crate) fn has(&self, unit: &Unit) -> bool {
+        self.units.contains(unit)
+    }
+
+    pub(crate) fn stream(&self, id: ObjId) -> bool {
+        self.has(&Unit::Stream(id))
+    }
+
+    pub(crate) fn object(&self, id: ObjId) -> bool {
+        self.has(&Unit::Object(id))
+    }
+
+    /// A page left as written: the page or one of its `/Contents` parts (T14 names a part).
+    pub(crate) fn page(&self, number: usize, contents: &[ObjId]) -> bool {
+        self.has(&Unit::Page(number)) || contents.iter().any(|id| self.stream(*id))
+    }
+}
+
 /// A place edit: a replacement of a span or an insertion at its end.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Edit {
@@ -180,6 +284,8 @@ enum Frame {
     Mask,
     /// A `d1` glyph or a `PaintType 2` cell: the caller sets the colour.
     Uncolored,
+    /// A unit left as written (P6-2): the mask's region bookkeeping, none of its rules.
+    Unconverted,
 }
 
 /// The effective group of the level (brief P1v, item 1): `device` — the space is the model's Device
@@ -249,6 +355,8 @@ pub(crate) struct Uses<T> {
     pub painted: BTreeSet<Option<T>>,
     pub unpainted: BTreeSet<Option<T>>,
     pub places: BTreeSet<String>,
+    /// The units of the places (T14: the object kept in all its calls).
+    pub units: BTreeSet<Unit>,
     /// Counted: the intent, the space (after `/Default*`), the result.
     cache: Vec<(Intent, Arc<ColorSpace>, Option<T>)>,
 }
@@ -321,6 +429,7 @@ fn use_slot<T>(uses: &mut Vec<Uses<T>>, index: &mut UseIndex, src: &Src) -> Opti
         painted: BTreeSet::new(),
         unpainted: BTreeSet::new(),
         places: BTreeSet::new(),
+        units: BTreeSet::new(),
         cache: Vec::new(),
     });
     let slot = uses.len() - 1;
@@ -329,7 +438,14 @@ fn use_slot<T>(uses: &mut Vec<Uses<T>>, index: &mut UseIndex, src: &Src) -> Opti
 }
 
 /// A result into the object's set: a painting or a selection without one, a place.
-fn note_result<T: Ord>(use_: &mut Uses<T>, result: Option<T>, painted: bool, place: String) {
+fn note_result<T: Ord>(
+    use_: &mut Uses<T>,
+    result: Option<T>,
+    painted: bool,
+    place: String,
+    unit: Unit,
+) {
+    use_.units.insert(unit);
     if painted {
         use_.painted.insert(result);
     } else {
@@ -375,7 +491,7 @@ pub(crate) struct Collected {
     /// Device alternates of `/Colorants` entries and DeviceCMYK `/Process`: the family and the
     /// place (the scope's `/Default*` are not substituted for them — a refusal if the document has
     /// one).
-    pub colorant_devices: BTreeSet<(&'static str, String)>,
+    pub colorant_devices: BTreeSet<(&'static str, String, Unit)>,
     /// Indirect objects found by a space in a mask (and the references of its array, T6).
     pub mask_spaces: BTreeSet<ObjId>,
     pub defaults: BTreeMap<ResEntry, DefaultUse>,
@@ -397,6 +513,13 @@ pub(crate) struct Collected {
     pub matte: BTreeMap<ObjId, BTreeSet<(ObjId, bool)>>,
     /// Refusals: code → kind → places.
     pub refusals: BTreeMap<&'static str, BTreeMap<String, BTreeSet<String>>>,
+    /// The units of the refusals (P6-2): code → kind → units; [`Unit::None`] is class N.
+    pub units: BTreeMap<&'static str, BTreeMap<String, BTreeSet<Unit>>>,
+    /// The units left as written in this repeat (P6-3).
+    pub unconverted: Unconverted,
+    /// Streams outside the kept frame that look up a kept `/ColorSpace` entry: kept in the next
+    /// repeat (P6-2: an entry keeps every stream that looks it up).
+    pub pulled: BTreeSet<Unit>,
     pub opm_zero: usize,
     /// Forms entered in the pass, by pages.
     pub entered: BTreeSet<ObjId>,
@@ -404,7 +527,7 @@ pub(crate) struct Collected {
     /// the caller's spaces and overprint.
     pub hidden: BTreeSet<Hidden>,
     /// `/UseBlackPtComp` in an `ExtGState` outside masks: places.
-    pub ubpc: BTreeSet<String>,
+    pub ubpc: BTreeSet<(String, Unit)>,
     /// Forms and group dictionaries found in masks (brief P1v, item 2: `Replace`).
     pub mask_objs: BTreeSet<ObjId>,
     /// Groups whose `/CS` `Replace` writes → a place.
@@ -447,24 +570,53 @@ impl Collected {
             .keys()
             .map(|(_, name)| name.as_bytes().to_vec())
             .collect();
-        for (family, place) in std::mem::take(&mut self.colorant_devices) {
+        for (family, place, unit) in std::mem::take(&mut self.colorant_devices) {
             if found.contains(format!("Default{family}").as_bytes()) {
                 self.refuse(
                     crate::code::NOT_READY,
                     "DeviceN /Colorants or /Process Device space under /Default*",
                     place,
+                    unit,
                 );
             }
         }
     }
 
-    pub(crate) fn refuse(&mut self, code: &'static str, kind: &str, place: String) {
+    /// A refusal: its code, kind and place, and the unit the key leaves as written
+    /// ([`Unit::None`] for class N: refused with or without the key).
+    pub(crate) fn refuse(&mut self, code: &'static str, kind: &str, place: String, unit: Unit) {
+        // T21: these codes name the plan, the limits or an encoder, never an object.
+        let unit = if CLASS_N.contains(&code) {
+            Unit::None
+        } else {
+            unit
+        };
         self.refusals
             .entry(code)
             .or_default()
             .entry(kind.to_string())
             .or_default()
             .insert(place);
+        self.units
+            .entry(code)
+            .or_default()
+            .entry(kind.to_string())
+            .or_default()
+            .insert(unit);
+    }
+
+    /// One refusal at several places with several units (T14: an object kept in all its calls).
+    pub(crate) fn refuse_all(
+        &mut self,
+        code: &'static str,
+        kind: &str,
+        places: impl IntoIterator<Item = String>,
+        units: impl IntoIterator<Item = Unit>,
+    ) {
+        let by_kind = self.refusals.entry(code).or_default();
+        by_kind.entry(kind.to_string()).or_default().extend(places);
+        let by_kind = self.units.entry(code).or_default();
+        by_kind.entry(kind.to_string()).or_default().extend(units);
     }
 }
 
@@ -509,6 +661,10 @@ pub(crate) struct Colors<'d> {
     gray_replaced: BTreeMap<ObjId, bool>,
     /// `gray: KOnly`: the first error of the predicate (a refusal before any edit).
     pub gray_error: Option<String>,
+    /// Under `Plan::keep_unconverted` (S1-263 P6-3, "Checks", Speed): image conversions of one
+    /// repeat by number, with the places and intent they were made for; the next repeat reuses
+    /// one whose places are the same (no caller of the image became kept).
+    pub converted: crate::images::Reused,
 }
 
 /// The refusal of a space whose `gray: KOnly` predicate failed (its text in
@@ -637,6 +793,7 @@ impl<'d> Colors<'d> {
             inks: None,
             gray_replaced: BTreeMap::new(),
             gray_error: None,
+            converted: BTreeMap::new(),
         }
     }
 
@@ -1534,6 +1691,9 @@ pub(crate) struct Pass<'c, 'd> {
     /// `inherit_marks` — the start of the frame in `inherit`.
     inherit: Vec<(bool, bool)>,
     inherit_marks: Vec<usize>,
+    /// Per frame (parallel to `frames`): the unit that called it (`here` at the call) and whether
+    /// it takes the caller's colour (a form or a glyph): the kept frame's inherited colour.
+    callers: Vec<(Unit, bool)>,
     /// Lookup of the space before `cs`/`CS`: the name, the entry, the value (a reference is
     /// dereferenced) and the number, if the entry is a reference.
     pending_cs: Option<PendingCs>,
@@ -1561,6 +1721,10 @@ pub(crate) struct Pass<'c, 'd> {
     pub depth_limit: usize,
     /// Regions on the stack: whether it is a form (form nesting — their number).
     forms: Vec<bool>,
+    /// The unit of the current operator's stream (P6-2).
+    here: Unit,
+    /// The page is left as written (P6-2): its content runs in [`Frame::Unconverted`].
+    page_kept: bool,
 }
 
 impl<'c, 'd> Pass<'c, 'd> {
@@ -1584,6 +1748,7 @@ impl<'c, 'd> Pass<'c, 'd> {
             page_res: None,
             inherit: Vec::new(),
             inherit_marks: Vec::new(),
+            callers: Vec::new(),
             pending_cs: None,
             direct: BTreeMap::new(),
             pending_inks: None,
@@ -1594,12 +1759,17 @@ impl<'c, 'd> Pass<'c, 'd> {
             last_stack: Vec::new(),
             last_marks: Vec::new(),
             stopped: false,
+            here: Unit::None,
+            page_kept: false,
         }
     }
 
-    pub(crate) fn start(&mut self, page: usize) {
+    /// A new page; `kept`: the page is left as written (P6-2).
+    pub(crate) fn start(&mut self, page: usize, kept: bool) {
         self.settle();
         self.page = page;
+        self.page_kept = kept;
+        self.here = Unit::Page(page);
         self.frames.clear();
         self.groups.clear();
         self.kept.clear();
@@ -1663,14 +1833,65 @@ impl<'c, 'd> Pass<'c, 'd> {
     }
 
     fn frame(&self) -> Frame {
-        if self.frames.contains(&Frame::Mask) {
-            Frame::Mask
-        } else {
-            self.frames.last().copied().unwrap_or(Frame::Plain)
+        match self.frames.last() {
+            // Pushed only where it holds (`enter`): it takes the place of the mask too.
+            Some(Frame::Unconverted) => Frame::Unconverted,
+            _ if self.frames.contains(&Frame::Mask) => Frame::Mask,
+            last => last.copied().unwrap_or(Frame::Plain),
         }
     }
 
-    /// An operator in a mask: `q`/`Q` and its own colour setting remove inheritance.
+    /// The unit of a place in this page's content; `None`: the current operator's stream.
+    fn unit_at(&self, at: Option<&Span>) -> Unit {
+        at.map_or_else(|| self.here.clone(), |span| Unit::at(span, self.page))
+    }
+
+    /// A kept image (P6-2) reads its Device space through the caller's `/Default*` entry of its
+    /// family (8.6.5.6): the entry is kept as a mask keeps it (`incomplete`), not removed.
+    fn kept_defaults(&mut self, image: &Value) {
+        let slot = match image
+            .dict()
+            .and_then(|d| d.get(b"ColorSpace"))
+            .and_then(Object::as_name)
+        {
+            Some(b"DeviceGray") => 0,
+            Some(b"DeviceRGB") => 1,
+            Some(b"DeviceCMYK") => 2,
+            _ => return,
+        };
+        let top = self
+            .res
+            .last()
+            .cloned()
+            .unwrap_or_else(|| self.page_res.clone());
+        let Some(res) = top else {
+            return;
+        };
+        let (dict, found) = res.as_ref();
+        if let (Some(Some(value)), Some(name)) = (found.get(slot), DEFAULT_NAMES.get(slot)) {
+            let usage = self
+                .out
+                .defaults
+                .entry((*dict, Name::new(*name)))
+                .or_default();
+            usage.value.get_or_insert_with(|| value.clone());
+            usage.incomplete = true;
+        }
+    }
+
+    /// A kept image (P6-2) refuses nothing in the pass: the masks' bookkeeping keeps its bytes.
+    fn kept_image(&mut self, id: Option<ObjId>) -> bool {
+        match id {
+            Some(id) if self.out.unconverted.object(id) => {
+                self.out.mask_images.insert(id);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// An operator in a mask or the kept frame: `q`/`Q` and its own colour setting remove
+    /// inheritance.
     fn mask_operator(&mut self, op: &Operator<'_>) {
         let mark = self.inherit_marks.last().copied().unwrap_or(0);
         match op.name {
@@ -1715,6 +1936,17 @@ impl<'c, 'd> Pass<'c, 'd> {
     ) {
         let kind = self.colors.kind(space);
         let place = at.map_or_else(|| format!("page {}", self.page), place_of);
+        // T1, T6: the unit is the image; a direct one: the stream that draws it.
+        let image_id = match &image.dict {
+            Src::Value(value) => value.id(),
+            Src::Inline(_) => None,
+        };
+        let image_unit = image_id.map_or_else(|| self.unit_at(at), Unit::Object);
+        if let (Src::Value(value), Some(id)) = (&image.dict, image_id)
+            && self.out.unconverted.object(id)
+        {
+            self.kept_defaults(value);
+        }
         if let Src::Value(value) = &image.dict
             && let Some(parent) = value.id()
             && let Some(mask) = value
@@ -1740,7 +1972,10 @@ impl<'c, 'd> Pass<'c, 'd> {
         match kind {
             Kind::No => return,
             Kind::Later(name) => {
-                self.out.refuse(crate::code::NOT_READY, name, place);
+                if !self.kept_image(image_id) {
+                    self.out
+                        .refuse(crate::code::NOT_READY, name, place, image_unit);
+                }
                 return;
             }
             Kind::Translate | Kind::Identity | Kind::Object | Kind::GrayDevice => {}
@@ -1750,14 +1985,17 @@ impl<'c, 'd> Pass<'c, 'd> {
                 crate::code::GROUP_SPACE,
                 "Keep: CIE group /CS ≠ destination",
                 place,
+                Unit::None,
             );
             return;
         }
         // D2-B on images and shadings (ruling of 2026-12-07 on the seam with S1-52 P1d–P3):
         // a CMYK source through the black-preserving link inside a kept non-CMYK group.
         if self.kept_lcms(space) {
-            self.out
-                .refuse(crate::code::NOT_READY, KEPT_GROUP_LCMS, place);
+            if !self.kept_image(image_id) {
+                self.out
+                    .refuse(crate::code::NOT_READY, KEPT_GROUP_LCMS, place, image_unit);
+            }
             return;
         }
         let Src::Value(value) = &image.dict else {
@@ -1765,8 +2003,12 @@ impl<'c, 'd> Pass<'c, 'd> {
             return;
         };
         let Some(id) = value.id() else {
-            self.out
-                .refuse(crate::code::NOT_READY, "direct image stream", place);
+            self.out.refuse(
+                crate::code::NOT_READY,
+                "direct image stream",
+                place,
+                self.unit_at(at),
+            );
             return;
         };
         let dict = value.dict();
@@ -1785,8 +2027,14 @@ impl<'c, 'd> Pass<'c, 'd> {
                 .and_then(|value| value.as_int())
                 .is_some_and(|v| v != 0)
         {
-            self.out
-                .refuse(crate::code::NOT_READY, "JPX with SMaskInData", place);
+            if !self.kept_image(Some(id)) {
+                self.out.refuse(
+                    crate::code::NOT_READY,
+                    "JPX with SMaskInData",
+                    place,
+                    Unit::Object(id),
+                );
+            }
             return;
         }
         if kind == Kind::Object {
@@ -1918,10 +2166,20 @@ impl<'c, 'd> Pass<'c, 'd> {
     ) {
         let kind = self.colors.kind(space);
         let place = at.map_or_else(|| format!("page {}", self.page), place_of);
+        // T1, T17: the unit is the shading; a direct one in no entry: the stream that paints it.
+        let unit = targets
+            .first()
+            .map_or_else(|| self.unit_at(at), |(at, _)| shading_unit(at));
+        if self.out.unconverted.has(&unit) {
+            self.out
+                .mask_shadings
+                .extend(targets.into_iter().map(|(at, _)| at));
+            return;
+        }
         match kind {
             Kind::No => return,
             Kind::Later(name) => {
-                self.out.refuse(crate::code::NOT_READY, name, place);
+                self.out.refuse(crate::code::NOT_READY, name, place, unit);
                 return;
             }
             Kind::Translate | Kind::Identity | Kind::Object | Kind::GrayDevice => {}
@@ -1931,6 +2189,7 @@ impl<'c, 'd> Pass<'c, 'd> {
                 crate::code::GROUP_SPACE,
                 "Keep: CIE group /CS ≠ destination",
                 place,
+                Unit::None,
             );
             return;
         }
@@ -1938,12 +2197,16 @@ impl<'c, 'd> Pass<'c, 'd> {
         // a CMYK source through the black-preserving link inside a kept non-CMYK group.
         if self.kept_lcms(space) {
             self.out
-                .refuse(crate::code::NOT_READY, KEPT_GROUP_LCMS, place);
+                .refuse(crate::code::NOT_READY, KEPT_GROUP_LCMS, place, unit);
             return;
         }
         if targets.is_empty() {
-            self.out
-                .refuse(crate::code::NOT_READY, "direct shading", place);
+            self.out.refuse(
+                crate::code::NOT_READY,
+                "direct shading",
+                place,
+                self.unit_at(at),
+            );
             return;
         }
         let intent = self.colors.intent(&state.intent);
@@ -2016,6 +2279,7 @@ impl<'c, 'd> Pass<'c, 'd> {
                     crate::code::NOT_READY,
                     "JPX own color other than CMYK or RGB",
                     place,
+                    self.unit_at(at),
                 );
                 return;
             }
@@ -2042,15 +2306,23 @@ impl<'c, 'd> Pass<'c, 'd> {
             return;
         };
         let Some(span) = at.copied() else {
-            self.out
-                .refuse(crate::code::NOT_READY, "inline image without span", place);
+            self.out.refuse(
+                crate::code::NOT_READY,
+                "inline image without span",
+                place,
+                self.unit_at(at),
+            );
             return;
         };
         let own = dict.get(b"Intent").and_then(Object::as_name).map(Name::new);
         let intent = self.colors.intent(own.as_ref().unwrap_or(&state.intent));
         if kind == Kind::Translate && image.masks.color_key {
-            self.out
-                .refuse(crate::code::COLOR_KEY, "inline image with color key", place);
+            self.out.refuse(
+                crate::code::COLOR_KEY,
+                "inline image with color key",
+                place,
+                self.unit_at(at),
+            );
             return;
         }
         let cs = dict.get(b"CS").or_else(|| dict.get(b"ColorSpace"));
@@ -2068,6 +2340,7 @@ impl<'c, 'd> Pass<'c, 'd> {
                     crate::code::NOT_READY,
                     "inline image color space resource not found",
                     place,
+                    self.unit_at(at),
                 );
                 return;
             };
@@ -2105,7 +2378,9 @@ impl<'c, 'd> Pass<'c, 'd> {
         });
     }
 
-    fn mask_paint(&mut self, paint: &Paint<'_>) {
+    /// The image and shadings of a paint in a mask or a kept frame keep their bytes: the region
+    /// gets copies (P1d decision 3; P6-2).
+    fn masked_objects(&mut self, paint: &Paint<'_>) {
         if let PaintKind::Image(image) = &paint.kind
             && let Src::Value(value) = &image.dict
             && let Some(id) = value.id()
@@ -2115,6 +2390,10 @@ impl<'c, 'd> Pass<'c, 'd> {
         for at in self.shadings_of(paint) {
             self.out.mask_shadings.insert(at);
         }
+    }
+
+    fn mask_paint(&mut self, paint: &Paint<'_>) {
+        self.masked_objects(paint);
         let Some((fill_inherited, stroke_inherited)) = self.inherit.last().copied() else {
             return;
         };
@@ -2144,7 +2423,7 @@ impl<'c, 'd> Pass<'c, 'd> {
                     .last()
                     .map_or_else(|| format!("page {}", self.page), place_of);
                 self.out
-                    .refuse(crate::code::NOT_READY, MASK_INHERITS, place);
+                    .refuse(crate::code::NOT_READY, MASK_INHERITS, place, Unit::None);
             }
             // A replaced ink the caller set, painted here: the caller's composed numbers
             // would be painted in this frame's group (second delta review, S1).
@@ -2154,7 +2433,7 @@ impl<'c, 'd> Pass<'c, 'd> {
                     .last()
                     .map_or_else(|| format!("page {}", self.page), place_of);
                 self.out
-                    .refuse(crate::code::NOT_READY, INKS_KEPT_FRAME, place);
+                    .refuse(crate::code::NOT_READY, INKS_KEPT_FRAME, place, Unit::None);
             }
         }
     }
@@ -2181,15 +2460,63 @@ impl<'c, 'd> Pass<'c, 'd> {
             &op.state.stroke
         };
         if inherited && self.colors.kind(&color.space) != Kind::No {
-            self.out
-                .refuse(crate::code::NOT_READY, MASK_INHERITS, place_of(&op.span));
+            self.out.refuse(
+                crate::code::NOT_READY,
+                MASK_INHERITS,
+                place_of(&op.span),
+                Unit::None,
+            );
         }
         // A tint set here in a replaced ink space of the caller: the inks step would write
         // the composed numbers into this frame's stream (second delta review, S1).
         if inherited && self.inks_inherited_refused(&color.space) {
-            self.out
-                .refuse(crate::code::NOT_READY, INKS_KEPT_FRAME, place_of(&op.span));
+            self.out.refuse(
+                crate::code::NOT_READY,
+                INKS_KEPT_FRAME,
+                place_of(&op.span),
+                Unit::None,
+            );
         }
+    }
+
+    /// `sc`/`scn` in the kept frame in a convertible space a converted caller set (diff review
+    /// P6, 1): the conversion rewrites the caller's space, the operands here stay as written
+    /// (§8.6.8). The refusal's unit is that caller: the key keeps it too in the next repeat; under
+    /// a mask the caller is not converted either, class N.
+    fn kept_color(&mut self, op: &Operator<'_>) {
+        let (fill, color) = match op.name {
+            b"sc" | b"scn" => (true, &op.state.fill),
+            b"SC" | b"SCN" => (false, &op.state.stroke),
+            _ => return,
+        };
+        let Some((fill_inherited, stroke_inherited)) = self.inherit.last().copied() else {
+            return;
+        };
+        let inherited = if fill {
+            fill_inherited
+        } else {
+            stroke_inherited
+        };
+        if !inherited || self.colors.kind(&color.space) == Kind::No {
+            return;
+        }
+        // The outermost level of the kept frame and the frame that called it.
+        let start = self
+            .frames
+            .iter()
+            .rposition(|frame| *frame != Frame::Unconverted)
+            .map_or(0, |at| at + 1);
+        let under_mask = start > 0 && self.frames.get(start - 1) == Some(&Frame::Mask);
+        let unit = match self.callers.get(start) {
+            Some((unit, _)) if !under_mask => unit.clone(),
+            _ => Unit::None,
+        };
+        self.out.refuse(
+            crate::code::NOT_READY,
+            KEPT_INHERITS,
+            place_of(&op.span),
+            unit,
+        );
     }
 
     /// Whether a colour of the replaced ink space `space`, inherited from the caller into
@@ -2232,15 +2559,19 @@ impl<'c, 'd> Pass<'c, 'd> {
             // S1-52 P1d–P3): a CMYK alternate composed through the black-preserving link
             // inside a kept non-CMYK group.
             if self.kept_lcms(&definition) {
-                self.out
-                    .refuse(crate::code::NOT_READY, KEPT_GROUP_LCMS, place);
+                self.out.refuse(
+                    crate::code::NOT_READY,
+                    KEPT_GROUP_LCMS,
+                    place,
+                    self.here.clone(),
+                );
                 return;
             }
             // A composed definition in a frame of another group space: a named refusal,
             // no composition.
             if self.inks_kept_frame(&definition) {
                 self.out
-                    .refuse(crate::code::NOT_READY, INKS_KEPT_FRAME, place);
+                    .refuse(crate::code::NOT_READY, INKS_KEPT_FRAME, place, Unit::None);
                 return;
             }
             self.note_function_in(&definition, intent, true, place.clone(), Some(key));
@@ -2386,7 +2717,8 @@ impl<'c, 'd> Pass<'c, 'd> {
             Kind::No => return,
             Kind::Later(name) => {
                 let place = at.map_or_else(|| format!("page {}", self.page), place_of);
-                self.out.refuse(crate::code::NOT_READY, name, place);
+                self.out
+                    .refuse(crate::code::NOT_READY, name, place, self.unit_at(at));
                 return;
             }
             Kind::Translate | Kind::Identity | Kind::Object | Kind::GrayDevice => {}
@@ -2403,6 +2735,7 @@ impl<'c, 'd> Pass<'c, 'd> {
                 crate::code::GROUP_SPACE,
                 "Keep: CIE group /CS ≠ destination",
                 place,
+                Unit::None,
             );
             return;
         }
@@ -2418,8 +2751,12 @@ impl<'c, 'd> Pass<'c, 'd> {
             // the converter, whose only CMYK → CMYK link under an lcms mode keeps black;
             // the render in the mode converts into the kept group by the ordinary link.
             if self.kept_lcms(&color.space) {
-                self.out
-                    .refuse(crate::code::NOT_READY, KEPT_GROUP_LCMS, place);
+                self.out.refuse(
+                    crate::code::NOT_READY,
+                    KEPT_GROUP_LCMS,
+                    place,
+                    self.unit_at(at),
+                );
                 return;
             }
             self.note_object(&color.space, intent, true, place);
@@ -2431,6 +2768,7 @@ impl<'c, 'd> Pass<'c, 'd> {
                     crate::code::NOT_READY,
                     "initial color under /Default*",
                     place,
+                    self.unit_at(at),
                 );
             }
             return;
@@ -2452,8 +2790,12 @@ impl<'c, 'd> Pass<'c, 'd> {
         ) {
             Ok(edit) => edit,
             Err(message) => {
-                self.out
-                    .refuse(crate::code::NOT_READY, &message, place_of(&span));
+                self.out.refuse(
+                    crate::code::NOT_READY,
+                    &message,
+                    place_of(&span),
+                    Unit::at(&span, self.page),
+                );
                 return;
             }
         };
@@ -2496,8 +2838,12 @@ impl<'c, 'd> Pass<'c, 'd> {
                 (None, _) => {}
                 (Some(_), false) => self.out.opm_zero += 1,
                 (Some(Some(text)), true) => {
-                    self.out
-                        .refuse(crate::code::NOT_READY, text, place_of(&span));
+                    self.out.refuse(
+                        crate::code::NOT_READY,
+                        text,
+                        place_of(&span),
+                        Unit::at(&span, self.page),
+                    );
                 }
                 (Some(None), true) => match self.wrap {
                     Some(wrap) => {
@@ -2508,6 +2854,7 @@ impl<'c, 'd> Pass<'c, 'd> {
                         crate::code::NOT_READY,
                         "overprint mode 1 with zero tone (DeviceN)",
                         place_of(&span),
+                        Unit::at(&span, self.page),
                     ),
                 },
             }
@@ -2584,14 +2931,20 @@ impl<'c, 'd> Pass<'c, 'd> {
             return;
         };
         if matches!(parsed.process.as_deref(), Some(ColorSpace::DeviceCMYK)) {
-            self.out.colorant_devices.insert(("CMYK", place.clone()));
+            let unit = self.here.clone();
+            self.out
+                .colorant_devices
+                .insert(("CMYK", place.clone(), unit));
         }
         for colorant in &parsed.colorants {
             let ColorSpace::Separation { alternate, .. } = colorant.space.as_ref() else {
                 continue;
             };
             if let Some(family) = colorant.device {
-                self.out.colorant_devices.insert((family, place.clone()));
+                let unit = self.here.clone();
+                self.out
+                    .colorant_devices
+                    .insert((family, place.clone(), unit));
             }
             if matches!(
                 self.colors.kind(alternate),
@@ -2645,11 +2998,17 @@ impl<'c, 'd> Pass<'c, 'd> {
                     match crate::spaces::indexed_cmyk(self.colors, indexed, intent) {
                         Ok(Ok(table)) => Some(table),
                         Ok(Err(kind)) => {
-                            self.out.refuse(crate::code::NOT_READY, kind, place);
+                            self.out
+                                .refuse(crate::code::NOT_READY, kind, place, self.here.clone());
                             return;
                         }
                         Err(message) => {
-                            self.out.refuse(crate::code::NOT_READY, &message, place);
+                            self.out.refuse(
+                                crate::code::NOT_READY,
+                                &message,
+                                place,
+                                self.here.clone(),
+                            );
                             return;
                         }
                     }
@@ -2664,7 +3023,7 @@ impl<'c, 'd> Pass<'c, 'd> {
             }
         };
         if let Some(used) = self.out.tables.get_mut(slot) {
-            note_result(used, table, painted, place);
+            note_result(used, table, painted, place, self.here.clone());
         }
     }
 
@@ -2725,6 +3084,7 @@ impl<'c, 'd> Pass<'c, 'd> {
                         painted: BTreeSet::new(),
                         unpainted: BTreeSet::new(),
                         places: BTreeSet::new(),
+                        units: BTreeSet::new(),
                         cache: Vec::new(),
                     });
                 }
@@ -2768,7 +3128,8 @@ impl<'c, 'd> Pass<'c, 'd> {
                             Some(sampled)
                         }
                         Ok(Err(crate::spaces::Refused::NotReady(kind))) => {
-                            self.out.refuse(crate::code::NOT_READY, kind, place);
+                            self.out
+                                .refuse(crate::code::NOT_READY, kind, place, self.here.clone());
                             return;
                         }
                         Ok(Err(crate::spaces::Refused::Limit)) => {
@@ -2777,7 +3138,12 @@ impl<'c, 'd> Pass<'c, 'd> {
                             return;
                         }
                         Err(message) => {
-                            self.out.refuse(crate::code::NOT_READY, &message, place);
+                            self.out.refuse(
+                                crate::code::NOT_READY,
+                                &message,
+                                place,
+                                self.here.clone(),
+                            );
                             return;
                         }
                     }
@@ -2791,8 +3157,9 @@ impl<'c, 'd> Pass<'c, 'd> {
                 sampled
             }
         };
+        let unit = self.here.clone();
         if let Some(used) = self.function_uses(inks).get_mut(slot) {
-            note_result(used, sampled, painted, place);
+            note_result(used, sampled, painted, place, unit);
         }
     }
 
@@ -2947,6 +3314,11 @@ impl<'c, 'd> Pass<'c, 'd> {
                         crate::code::NOT_READY,
                         "group /CS under /Default*",
                         place.clone(),
+                        if page {
+                            Unit::Page(self.page)
+                        } else {
+                            id.map_or_else(|| self.here.clone(), Unit::Stream)
+                        },
                     );
                 }
             }
@@ -2957,6 +3329,7 @@ impl<'c, 'd> Pass<'c, 'd> {
                     crate::code::GROUP_SPACE,
                     "group /CS other than destination",
                     place,
+                    Unit::None,
                 ),
                 Some(crate::Blend::Keep) => {
                     self.out.groups_kept.insert(at);
@@ -3059,6 +3432,20 @@ impl Sink for Pass<'_, '_> {
             .unwrap_or_else(|| self.page_res.clone());
         let mut res = top_res.clone();
         let in_mask = self.frame() == Frame::Mask;
+        let parent = self.frame();
+        let takes = matches!(scope, Scope::Form { .. } | Scope::Glyph { .. });
+        self.callers.push((self.here.clone(), takes));
+        // A kept page, form or pattern cell runs in the kept frame (P6-2); a glyph or an
+        // appearance enters it at its first operator (`operator`).
+        let unconverted = match scope {
+            Scope::Page { .. } => self.page_kept,
+            Scope::Form { form, .. } => form.id().is_some_and(|id| self.out.unconverted.stream(id)),
+            Scope::Pattern { pattern, .. } => pattern
+                .id()
+                .is_some_and(|id| self.out.unconverted.stream(id)),
+            _ => false,
+        } || (self.frame() == Frame::Unconverted
+            && !matches!(scope, Scope::Annotation { .. }));
         let frame = match scope {
             Scope::SoftMask { group, .. } => {
                 // The mask form and the dictionary of its group (brief P1v, item 2: shared with
@@ -3087,12 +3474,14 @@ impl Sink for Pass<'_, '_> {
                 {
                     res = defaults_of(&own);
                 }
-                if let Some(group) = group {
+                if let Some(group) = group
+                    && !unconverted
+                {
                     found = self.group(group, false, form.id(), res.as_ref());
                 }
                 Frame::Plain
             }
-            Scope::Page { group: Some(group) } => {
+            Scope::Page { group: Some(group) } if !unconverted => {
                 found = self.group(group, true, None, top_res.as_ref());
                 self.page_group = found;
                 Frame::Plain
@@ -3139,6 +3528,7 @@ impl Sink for Pass<'_, '_> {
         // A mask starts with the caller's colour (T6 (g), §8.10.1).
         let fresh = matches!(scope, Scope::SoftMask { .. });
         let frame = match self.frame() {
+            _ if unconverted => Frame::Unconverted,
             Frame::Mask => Frame::Mask,
             _ => frame,
         };
@@ -3146,7 +3536,12 @@ impl Sink for Pass<'_, '_> {
         self.groups.push(found);
         self.kept.push(kept);
         self.res.push(res);
-        let top = if fresh {
+        // A kept form called from a converted stream takes its colour (diff review P6, 1).
+        let top = if fresh
+            || takes
+                && frame == Frame::Unconverted
+                && matches!(parent, Frame::Plain | Frame::Uncolored)
+        {
             (true, true)
         } else {
             self.inherit.last().copied().unwrap_or((false, false))
@@ -3161,7 +3556,8 @@ impl Sink for Pass<'_, '_> {
                 || "form".to_string(),
                 |id| format!("obj {} {}", id.num, id.r#gen),
             );
-            self.out.refuse(crate::code::LIMIT, "form nesting", place);
+            self.out
+                .refuse(crate::code::LIMIT, "form nesting", place, Unit::None);
             return Flow::Skip;
         }
         self.tick()
@@ -3177,6 +3573,7 @@ impl Sink for Pass<'_, '_> {
             }
         }
         self.frames.pop();
+        self.callers.pop();
         self.groups.pop();
         self.kept.pop();
         self.res.pop();
@@ -3191,6 +3588,7 @@ impl Sink for Pass<'_, '_> {
             return Flow::Stop;
         }
         self.track_last(op);
+        self.here = Unit::at(&op.span, self.page);
         // Spot colourants (S1-52 P1g, item 4): the space of the entry that the inks step replaces —
         // without colour rules in any frame; a Device alternate under a `/Default*` that the
         // conversion changes — a refusal.
@@ -3210,7 +3608,26 @@ impl Sink for Pass<'_, '_> {
             self.inks_space(space, key, intent, place_of(&op.span));
         }
         let stream = op.span.from.stream.id();
+        // A kept glyph or appearance stream (P6-2): the kept frame from its first operator.
+        if matches!(self.frame(), Frame::Plain | Frame::Uncolored)
+            && self.out.unconverted.has(&self.here)
+            && let Some(top) = self.frames.last_mut()
+        {
+            *top = Frame::Unconverted;
+            // A glyph takes the converted caller's colour (diff review P6, 1).
+            if self.callers.last().is_some_and(|(_, takes)| *takes)
+                && let Some(inherit) = self.inherit.last_mut()
+            {
+                *inherit = (true, true);
+            }
+        }
         match self.frame() {
+            Frame::Unconverted => {
+                self.out.mask_streams.insert(stream);
+                self.kept_color(op);
+                self.mask_operator(op);
+                return Flow::Continue;
+            }
             Frame::Mask => {
                 self.out.mask_streams.insert(stream);
                 self.mask_color(op);
@@ -3253,8 +3670,12 @@ impl Sink for Pass<'_, '_> {
                 let pending = self.pending_cs.take();
                 let kind = self.colors.kind(&color.space);
                 if let Kind::Later(name) = kind {
-                    self.out
-                        .refuse(crate::code::NOT_READY, name, place_of(&op.span));
+                    self.out.refuse(
+                        crate::code::NOT_READY,
+                        name,
+                        place_of(&op.span),
+                        Unit::at(&op.span, self.page),
+                    );
                     return Flow::Continue;
                 }
                 if matches!(op.name, b"cs" | b"CS")
@@ -3303,8 +3724,12 @@ impl Sink for Pass<'_, '_> {
                 ) {
                     Ok(edit) => edit,
                     Err(message) => {
-                        self.out
-                            .refuse(crate::code::NOT_READY, &message, place_of(&op.span));
+                        self.out.refuse(
+                            crate::code::NOT_READY,
+                            &message,
+                            place_of(&op.span),
+                            Unit::at(&op.span, self.page),
+                        );
                         return Flow::Continue;
                     }
                 };
@@ -3330,6 +3755,10 @@ impl Sink for Pass<'_, '_> {
         }
         if self.frame() == Frame::Mask {
             self.mask_paint(paint);
+            return Flow::Continue;
+        }
+        if self.frame() == Frame::Unconverted {
+            self.masked_objects(paint);
             return Flow::Continue;
         }
         if self.frame() != Frame::Plain {
@@ -3410,7 +3839,12 @@ impl Sink for Pass<'_, '_> {
                     return;
                 };
                 let entry = (dict, Name::new(lookup.name));
-                if frame == Frame::Mask {
+                // A kept entry keeps every stream that looks it up (P6-2): the next repeat.
+                if frame == Frame::Plain && self.out.unconverted.has(&Unit::Entry(entry.clone())) {
+                    let unit = self.here.clone();
+                    self.out.pulled.insert(unit);
+                }
+                if matches!(frame, Frame::Mask | Frame::Unconverted) {
                     self.out.mask_dicts.insert(dict);
                     // The space object shared by a mask and a convertible one (brief P1b, item 7;
                     // P1v, item 2).
@@ -3429,7 +3863,7 @@ impl Sink for Pass<'_, '_> {
                     let usage = self.out.defaults.entry(entry).or_default();
                     usage.value = value.object().cloned();
                     usage.gray = gray;
-                    if frame == Frame::Mask {
+                    if matches!(frame, Frame::Mask | Frame::Unconverted) {
                         usage.incomplete = true;
                     } else {
                         usage.converted = true;
@@ -3470,11 +3904,13 @@ impl Sink for Pass<'_, '_> {
                         .dict()
                         .is_some_and(|d| d.get(b"UseBlackPtComp").is_some())
                 {
-                    self.out.ubpc.insert(format!(
+                    let place = format!(
                         "page {} ExtGState {}",
                         self.page,
                         String::from_utf8_lossy(lookup.name)
-                    ));
+                    );
+                    let unit = self.here.clone();
+                    self.out.ubpc.insert((place, unit));
                 }
             }
             _ => {}
@@ -3484,6 +3920,10 @@ impl Sink for Pass<'_, '_> {
 
 /// The refusal of painting with an inherited colour in a mask (T6).
 const MASK_INHERITS: &str = "soft mask inherits caller's color";
+
+/// The refusal of a colour operand in the kept frame in a space a converted caller set
+/// (diff review P6, 1).
+const KEPT_INHERITS: &str = "kept stream inherits caller's color";
 
 fn is_form(value: &Value) -> bool {
     value

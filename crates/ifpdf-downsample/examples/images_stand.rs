@@ -88,6 +88,8 @@ fn set(name: &str) -> Option<(ImagePlan, Vec<String>)> {
         reencode_dct,
         reencode_jpx: false,
         skip: BTreeSet::new(),
+        // As the switch `-difPDFKeepUnconverted=true`: the stand compares sizes, not refusals.
+        keep_unconverted: true,
     };
     let down = |r: u32| {
         vec![

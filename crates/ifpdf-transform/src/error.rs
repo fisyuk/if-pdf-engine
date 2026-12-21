@@ -20,6 +20,9 @@ pub mod code {
     pub const IMAGE_ENCODE: &str = "transform.image_encode";
     /// `/Matte` (T12, P2).
     pub const MATTE: &str = "transform.matte";
+    /// A note of the `/SMask` reading the render shares (brief S1-263 P6-7): a warning with the
+    /// render's text, placed at the mask.
+    pub const CONTENT: &str = "pdf.content";
     /// The colour key of an inline image (T16, P2).
     pub const COLOR_KEY: &str = "transform.color_key";
     /// A `BlackPaint` threshold is not a finite number (S1-54, Ch2).

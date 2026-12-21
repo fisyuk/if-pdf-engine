@@ -475,7 +475,7 @@ pub(crate) fn open<'a>(
 
 /// A `/Mask` as a stream (`research/24` §5.2): a one-bit image with its own `/Width`, `/Height`,
 /// `/Decode` and filters, a sample 0 opens (with `/Decode [1 0]` — 1). `src` is the mask stream.
-/// BPC other than 1 — R7+ (not measured).
+/// BPC other than 1 — [`Error::Forbidden`] (Table 87: an image mask; brief S1-263 P6-6).
 pub(crate) fn open_mask<'a>(
     doc: &'a Document,
     src: &'a Src,
@@ -493,8 +493,11 @@ pub(crate) fn open_mask<'a>(
         return Err(repair("/Mask without /Width or /Height: not drawn"));
     };
     let bits = number(b"BitsPerComponent", b"BPC")?;
-    if bits.is_some_and(|b| b != 1.0) {
-        return Err(not_ready("/Mask stream is not 1 bit (not measured)"));
+    if let Some(bits) = bits.filter(|&b| b != 1.0) {
+        return Err(Error::Forbidden {
+            text: crate::mask_bits_text(bits),
+            clause: crate::MASK_BITS_CLAUSE,
+        });
     }
     let mut filters = Vec::new();
     if let Some(item) = dict::get(doc, dict, b"Filter", b"F")? {

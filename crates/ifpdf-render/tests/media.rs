@@ -115,9 +115,16 @@ fn paper_is_record_zero() {
         let read = geometry(&page, &with_media(72, media)).expect("geometry");
         assert_eq!(read.value.gs_media, None, "{media:?}");
         assert!(!warned(&read.warnings), "{media:?}");
-        // No target media on a canvas (brief S1-172 P2, D10a, T5): its default clip stays the page
-        // box, so a `Watermark` with `/FixedPrint` stays refused.
-        assert_eq!(read.value.media, None, "{media:?}");
+        // The canvas is the target media of `/FixedPrint` (brief S1-280 S2; before it, S1-172 P2
+        // D10a left a canvas without one): its size, the default matrix of the render.
+        assert_eq!(
+            read.value.media,
+            Some(ifpdf_content::TargetMedia {
+                size: [100.0, 50.0],
+                device: read.value.default
+            }),
+            "{media:?}"
+        );
     }
 }
 

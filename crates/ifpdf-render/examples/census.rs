@@ -4,8 +4,8 @@
 //!
 //! The input is a list `path[\tlabel…]`; the output is TSV `path\tlabel\tpage\ttags\tsha256`, a
 //! line per page. The tags are census flags (`Interpreter::inks`, with printable annotations, as
-//! the default recipe) and `ready` if the page has nothing not-ready (`ifpdf_render::missing`, the
-//! same function as the render's); a refusal — the tag `error.<code>`.
+//! the default recipe) and `ready` if the page has nothing not-ready (`ifpdf_render::missing_of`,
+//! the same function as the render's); a refusal — the tag `error.<code>`.
 //! The lines with the tag `ready` are the stand list for `render_stand`. The tag `gs_compositor` —
 //! the compositor is on (`ifpdf_render::compositor_enabled`, brief S1-20, R2), and with it
 //! `gs_compositor_idle` if nothing transparent is drawn (no flags R10 and R10+, except `page_group`
@@ -136,7 +136,7 @@ fn main() -> ExitCode {
                         let _ = outcome;
                         String::from("annots")
                     }
-                    Ok(outcome) => {
+                    Ok(mut outcome) => {
                         let mut features = outcome.features.clone();
                         let composing =
                             ifpdf_render::compositor_enabled(&doc, &page, annotations, &features);
@@ -184,7 +184,11 @@ fn main() -> ExitCode {
                             tags.push("gs_compositor_idle");
                             idle += 1;
                         }
-                        let missing = ifpdf_render::missing(&features);
+                        // The page's readiness as the render reads it: the run's outcome with the
+                        // compositor flag (`missing_of`; the kinds the run leaves out are not
+                        // named, S1-263 P5).
+                        outcome.features.clone_from(&features);
+                        let missing = ifpdf_render::missing_of(&outcome);
                         if missing.is_empty() {
                             tags.push("ready");
                             ready += 1;

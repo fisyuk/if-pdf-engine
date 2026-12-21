@@ -1700,6 +1700,21 @@ fn number_key(doc: &Document, value: &Value, key: &[u8]) -> Result<Option<f64>, 
         .map(|n| n.1))
 }
 
+/// S1-276 D3: the `/BBox` of the shading `value` (ISO 32000-2 8.7.4.3, the first four numbers)
+/// as a rectangle of its space, read without a record; `None` where it is absent, invalid or
+/// unreadable (the cull then takes the whole page).
+pub(crate) fn bbox_of(doc: &Document, value: &Value) -> Option<ifpdf_model::Rect> {
+    match numbers(doc, value, b"BBox").ok()??.ok()?.as_slice() {
+        [x0, y0, x1, y1, ..] => Some(ifpdf_model::Rect {
+            left: x0.1.min(x1.1),
+            bottom: y0.1.min(y1.1),
+            right: x0.1.max(x1.1),
+            top: y0.1.max(y1.1),
+        }),
+        _ => None,
+    }
+}
+
 /// A number array of a key: no key — `None`, not a number array — `Some(Err)`.
 #[allow(clippy::type_complexity)]
 fn numbers(

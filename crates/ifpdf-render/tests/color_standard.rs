@@ -1524,7 +1524,8 @@ fn intent_do_guard_as_now() {
 }
 
 /// Two small pages of scene 6 with the Ts4 count: a `/DeviceRGB` group under P and an image with
-/// `/Matte` and `/Intent /Perceptual`.
+/// `/Matte` and `/Intent /Perceptual`. The groups in a mask left the list with the count there
+/// (S1-280 P2: the end link in a mask is relative whatever the intent at the `Do`).
 fn intent_do_pages() -> Vec<(&'static str, Pdf)> {
     vec![
         ("group under P", intent_group("/DeviceRGB", "Perceptual")),
@@ -1539,8 +1540,6 @@ fn intent_do_pages() -> Vec<(&'static str, Pdf)> {
                 true,
             ),
         ),
-        ("CMYK group in a mask under P", c4m_ri(true, "Perceptual")),
-        ("RGB group in a mask under P", c4m_ri(false, "Perceptual")),
     ]
 }
 
@@ -1950,32 +1949,40 @@ const C4M_RGB: [[u8; 3]; 8] = [
     [102, 102, 102],
 ];
 
+/// CMYK colours (b over C M Y K) whose CMYK → gray mask link at P and at R differs by one 8-bit
+/// level for an object straight in the mask (found with `ifpdf_color::mask::value`, S1-280 P2):
+/// the patches of [`c4m_scene`] without a group. The colours of [`C4M_CMYK`] differ there only at 16
+/// bits.
+const C4M_STRAIGHT: [[u8; 4]; 8] = [
+    [17, 102, 0, 51],
+    [17, 136, 51, 153],
+    [17, 204, 153, 51],
+    [34, 17, 153, 153],
+    [17, 153, 51, 153],
+    [17, 221, 153, 51],
+    [17, 170, 51, 153],
+    [17, 255, 51, 153],
+];
+
 /// Spot colourant `i` (0…7): 4 × 2, each 14 × 24 pt, the lower left corner (2 + 18·(i mod 4), 6 +
 /// 36·(i div 4)).
 fn c4m_patch(i: usize) -> (u32, u32) {
     (2 + 18 * (i as u32 % 4), 6 + 36 * (i as u32 / 4))
 }
 
-/// A pixel (x, row from the top) inside any spot colourant (72 ppi: a pixel is a point).
-fn c4m_inside(x: u32, row: u32) -> bool {
-    let y = 71 - row;
-    (0..8).any(|i| {
-        let (px, py) = c4m_patch(i);
-        (px..px + 14).contains(&x) && (py..py + 24).contains(&y)
-    })
-}
-
 /// Scene Ts4m (as `method/s150_c4m_gs.py`): `0 0 0 1 k` over the whole page under a `/Luminosity`
 /// soft mask with `/CS /DeviceGray`; the mask content has `{inside} /F Do` of an isolated group
 /// `/CS cs` with the spot colourants. `before` — the page operators before `/M gs`, `ext` — the
 /// mask's `ExtGState` keys on top of `/SMask`. The spot colourant colour is `b/255` as a decimal
-/// fraction with 6 digits.
-fn c4m_scene(cmyk: bool, before: &str, ext: &str, inside: &str) -> Pdf {
+/// fraction with 6 digits. `group` false: the form has no `/Group`, the patches paint straight in
+/// the mask content, CMYK ones with the colours of [`C4M_STRAIGHT`] (S1-280 P2).
+fn c4m_scene(cmyk: bool, group: bool, before: &str, ext: &str, inside: &str) -> Pdf {
     let mut body = String::new();
     for i in 0..8 {
         let (x, y) = c4m_patch(i);
         let color: Vec<String> = if cmyk {
-            C4M_CMYK[i]
+            let colours = if group { &C4M_CMYK } else { &C4M_STRAIGHT };
+            colours[i]
                 .iter()
                 .map(|&b| format!("{:.6}", f64::from(b) / 255.0))
                 .collect()
@@ -2003,19 +2010,21 @@ fn c4m_scene(cmyk: bool, before: &str, ext: &str, inside: &str) -> Pdf {
          /Group << /S /Transparency /CS /DeviceGray >> /Resources << /XObject << /F 7 0 R >> >>",
         format!("{inside} /F Do").as_bytes(),
     ));
+    let group = if group {
+        format!(" /Group << /S /Transparency /I true /CS {cs} >>")
+    } else {
+        String::new()
+    };
     pdf.objects.push(stream(
-        &format!(
-            "/Type /XObject /Subtype /Form /BBox [0 0 72 72] \
-             /Group << /S /Transparency /I true /CS {cs} >>"
-        ),
+        &format!("/Type /XObject /Subtype /Form /BBox [0 0 72 72]{group}"),
         body.as_bytes(),
     ));
     pdf
 }
 
-/// Scene Ts4m with `/{ri} ri` in the mask content before the group's `Do`.
-fn c4m_ri(cmyk: bool, ri: &str) -> Pdf {
-    c4m_scene(cmyk, "", "", &format!("/{ri} ri"))
+/// Scene Ts4m with `/{ri} ri` in the mask content before the form's `Do`.
+fn c4m_ri(cmyk: bool, group: bool, ri: &str) -> Pdf {
+    c4m_scene(cmyk, group, "", "", &format!("/{ri} ri"))
 }
 
 /// Plates of a render by the default set: per colourant — samples as rows from the top.
@@ -2041,39 +2050,24 @@ fn c4m_count(got: &ifpdf_render::Rendered) -> (u64, usize) {
     )
 }
 
-/// Ts4 in a soft mask (brief S1-50, part Ts4m; ISO 32000-2 §11.6.6, 'Final compositing'): the
-/// buffer of a `/DeviceCMYK` group called by `Do` in the mask content is converted into the mask
-/// gray by the state's intent at `Do`. Nodes — with P ≠ R of the mask link (step 0 (1)): under P
-/// the K plate differs from the plate under R; outside the spot colourants the pixels are equal;
-/// the difference at a pixel is at most the link difference (8 bit — 1; 16 bit — 2) plus 1 for the
-/// composition rounding. Under P — the Ts4 count > 0 and one kind entry, under R — 0 and no
-/// entries.
+/// The end link of a nested group in a soft mask (S1-280 P2; `research/38` §2 step 4, `held`
+/// `ri_at_do`; the exception of 2026-12-01, a luminosity mask without colour management): the
+/// buffer of a `/DeviceCMYK` group called by `Do` in the mask content goes into the mask gray
+/// relative colorimetric with compensation whatever the intent at `Do`. The plates under
+/// `/Perceptual ri` before the `Do` equal those under `/RelativeColorimetric ri`, though the CMYK →
+/// gray mask link differs between the two intents (`ifpdf-color` `tests/mask_intent.rs`); the Ts4
+/// count is 0 and there is no entry under either.
 #[test]
 fn intent_do_in_soft_mask_cmyk_group() {
     for bits in [Bits::Eight, Bits::Sixteen] {
-        let (p, got_p) = c4m_plates(&c4m_ri(true, "Perceptual"), bits);
-        let (r, got_r) = c4m_plates(&c4m_ri(true, "RelativeColorimetric"), bits);
-        let tol = if bits == Bits::Sixteen { 3 } else { 1 };
-        let mut differ = 0;
-        for (plate, (pp, rr)) in p.iter().zip(&r).enumerate() {
-            for (at, (a, b)) in pp.iter().zip(rr).enumerate() {
-                let (x, row) = (at as u32 % 72, at as u32 / 72);
-                let what = format!("{bits:?} пластина {plate} ({x}, {row}): P {a}, R {b}");
-                if c4m_inside(x, row) {
-                    assert!(a.abs_diff(*b) <= tol, "{what}: difference > {tol}");
-                    differ += usize::from(plate == 3 && a != b);
-                } else {
-                    assert_eq!(a, b, "{what}: outside the spot colourants");
-                }
-            }
-        }
-        assert!(
-            differ > 0,
-            "{bits:?}: the K plate under P equals the plate under R"
+        let (p, got_p) = c4m_plates(&c4m_ri(true, true, "Perceptual"), bits);
+        let (r, got_r) = c4m_plates(&c4m_ri(true, true, "RelativeColorimetric"), bits);
+        assert!(p == r, "{bits:?}: the plates under P and R differ");
+        assert_eq!(
+            c4m_count(&got_p),
+            (0, 0),
+            "{bits:?}: count and entries under P"
         );
-        let (count, records) = c4m_count(&got_p);
-        assert!(count > 0, "{bits:?}: count Ts4 under P {count}");
-        assert_eq!(records, 1, "{bits:?}: entries Ts4 under P");
         assert_eq!(
             c4m_count(&got_r),
             (0, 0),
@@ -2084,22 +2078,24 @@ fn intent_do_in_soft_mask_cmyk_group() {
 
 /// Ts4m, `ri` inheritance: there is no `ri` in the mask content, the intent comes from the state at
 /// the `gs` with the mask (`research/27` §18.3 item 6): (a) `/Perceptual ri` before `gs`, (b) `/RI
-/// /Perceptual` in the same `ExtGState` as `/SMask`. The plates of both are byte-for-byte equal to
-/// the variant with `/Perceptual ri` in the mask content and differ from the variant with
-/// `/RelativeColorimetric ri` there.
+/// /Perceptual` in the same `ExtGState` as `/SMask`. The CMYK patches paint straight in the mask
+/// content, where the CMYK → gray object link depends on the intent (S1-280 P2: the end link of a
+/// nested group no longer does). The plates of both are byte-for-byte equal to the variant with
+/// `/Perceptual ri` in the mask content and differ from the variant with `/RelativeColorimetric ri`
+/// there.
 #[test]
 fn intent_do_in_soft_mask_inherits_ri() {
     for bits in [Bits::Eight, Bits::Sixteen] {
-        let (p, _) = c4m_plates(&c4m_ri(true, "Perceptual"), bits);
-        let (r, _) = c4m_plates(&c4m_ri(true, "RelativeColorimetric"), bits);
+        let (p, _) = c4m_plates(&c4m_ri(true, false, "Perceptual"), bits);
+        let (r, _) = c4m_plates(&c4m_ri(true, false, "RelativeColorimetric"), bits);
         let variants = [
             (
                 "(a) ri before gs",
-                c4m_scene(true, "/Perceptual ri", "", ""),
+                c4m_scene(true, false, "/Perceptual ri", "", ""),
             ),
             (
                 "(б) /RI в ExtGState",
-                c4m_scene(true, "", " /RI /Perceptual", ""),
+                c4m_scene(true, false, "", " /RI /Perceptual", ""),
             ),
         ];
         for (what, pdf) in variants {
@@ -2116,26 +2112,70 @@ fn intent_do_in_soft_mask_inherits_ri() {
     }
 }
 
-/// Ts4m, a `/DeviceRGB` group in the mask: the mask links RGB → gray at P and R are equal (step 0
-/// (1)) — the plates under P and under R are byte-for-byte equal; the Ts4 count under P > 0 and one
-/// kind entry (a buffer conversion with an intent ≠ Relative), under R — 0 and no entries.
+/// Ts4m, a `/DeviceRGB` group in the mask (S1-280 P2, as the CMYK group): the plates under P and
+/// under R are byte-for-byte equal; the Ts4 count is 0 and there is no entry under either.
 #[test]
 fn intent_do_in_soft_mask_rgb_group() {
     for bits in [Bits::Eight, Bits::Sixteen] {
-        let (p, got_p) = c4m_plates(&c4m_ri(false, "Perceptual"), bits);
-        let (r, got_r) = c4m_plates(&c4m_ri(false, "RelativeColorimetric"), bits);
+        let (p, got_p) = c4m_plates(&c4m_ri(false, true, "Perceptual"), bits);
+        let (r, got_r) = c4m_plates(&c4m_ri(false, true, "RelativeColorimetric"), bits);
         assert!(
             p == r,
             "{bits:?}: the plates of the RGB group under P and R differ"
         );
-        let (count, records) = c4m_count(&got_p);
-        assert!(count > 0, "{bits:?}: count Ts4 under P {count}");
-        assert_eq!(records, 1, "{bits:?}: entries Ts4 under P");
+        assert_eq!(
+            c4m_count(&got_p),
+            (0, 0),
+            "{bits:?}: count and entries under P"
+        );
         assert_eq!(
             c4m_count(&got_r),
             (0, 0),
             "{bits:?}: count and entries under R"
         );
+    }
+}
+
+/// The black point of a nested `/DeviceCMYK` group in a soft mask (S1-280 P2; `research/38` §2,
+/// §3, §5; gs `p1` `ref` `cmyk` rows `rgb 0 0 0` and `lab 0 0 0`: pixel 254, mask 1): `0 g` over the
+/// white CMYK page under a luminosity mask (`/CS /DeviceGray`, `/BC [0]`) whose content is a nested
+/// isolated `/DeviceCMYK` group with three patches: RGB 0 0 0, Lab 0 0 0 (each its own object
+/// link into the internal CMYK, with compensation) and the twin CMYK 254/255 254/255 254/255 0.
+/// Under `0 g` the K plate is the mask value. Each object patch equals the twin on all plates,
+/// and there K = 1, C = M = Y = 0: the store of the nested buffer rounds (§2 step 2: with `cv ≫
+/// 8` the bytes are 255, mask 0), the object link compensates (§2 step 1) and black does not go
+/// into K by 10.4.2.4 (§5).
+#[test]
+fn mask_nested_cmyk_black_point() {
+    let twin = 254.0 / 255.0;
+    let body = format!(
+        "0 0 0 rg 4 28 16 16 re f\n/L cs 0 0 0 sc 28 28 16 16 re f\n\
+         {twin:.6} {twin:.6} {twin:.6} 0 k 52 28 16 16 re f\n"
+    );
+    let mut pdf = Pdf::new("0 0 72 72", "q /M gs 0 g 0 0 72 72 re f Q");
+    pdf.resources = "/ExtGState << /M 5 0 R >>".into();
+    pdf.objects.push(
+        b"<< /Type /ExtGState /SMask << /Type /Mask /S /Luminosity /G 6 0 R /BC [0] >> >>".to_vec(),
+    );
+    pdf.objects.push(stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 72 72] \
+         /Group << /S /Transparency /CS /DeviceGray >> /Resources << /XObject << /F 7 0 R >> >>",
+        b"/F Do",
+    ));
+    pdf.objects.push(stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 72 72] \
+         /Group << /S /Transparency /I true /CS /DeviceCMYK >> \
+         /Resources << /ColorSpace << /L [/Lab << /WhitePoint [0.9642 1 0.8249] >>] >> >>",
+        body.as_bytes(),
+    ));
+    let (plates, _) = c4m_plates(&pdf, Bits::Eight);
+    // Patch centres: x 12, 36, 60; the row from the top 36 (y 36).
+    let at = |x: usize| -> Vec<u16> { plates.iter().map(|plane| plane[36 * 72 + x]).collect() };
+    let twin = at(60);
+    for (what, x) in [("RGB 0 0 0", 12), ("Lab 0 0 0", 36)] {
+        let got = at(x);
+        assert_eq!(got, twin, "{what}: plates against the twin CMYK 254/255");
+        assert_eq!(got.get(..4), Some(&[0, 0, 0, 1][..]), "{what}: C, M, Y, K");
     }
 }
 

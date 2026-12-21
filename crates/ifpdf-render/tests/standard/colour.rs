@@ -1368,6 +1368,100 @@ fn pattern_refused() -> Vec<Page> {
     out
 }
 
+/// S1-280 S9 and P2 (research 38, 39): nested isolated groups in a luminosity mask (`/CS
+/// /DeviceGray`), the chain outermost first, and the twins painting the converted colour in the
+/// same group: CMYK 0.974 0.315 0.134 0.651 in a nested DeviceRGB group inside a nested DeviceCMYK
+/// group against the RGB 0 24/255 54/255 the link of the chromatic forward table gives there
+/// (research 39 §2, §3; of research 38's `held` patches, the one ISO 32000-2 10.4.2.5 moves most,
+/// `docs/tasks/S1-280/measurements.md`); Lab 75 20 −30
+/// in a nested DeviceRGB group against the same Lab straight in the mask group; RGB 0 0 1 and Lab 0
+/// 0 0 in a nested DeviceCMYK group against CMYK 234/255 235/255 16/255 0 and 254/255 254/255
+/// 254/255 0 there (the inverse table, §3, §5); a CMYK fill in a DeviceCMYK group inside a
+/// DeviceRGB group and a gray fill in a DeviceGray group inside a DeviceCMYK group (the buffers,
+/// §2 step 4).
+fn nested_mask_rows() -> Vec<Page> {
+    let lab = "/ColorSpace << /L [/Lab << /WhitePoint [0.9642 1 0.8249] >>] >>";
+    let paint_lab = "/L cs 75 20 -30 scn 0 0 16 16 re f";
+    let bytes = |b: [u8; 4], op: &str| -> String {
+        let n = if op == "k" { 4 } else { 3 };
+        let v: Vec<String> = b
+            .iter()
+            .take(n)
+            .map(|&b| format!("{:.6}", f64::from(b) / 255.0))
+            .collect();
+        format!("{} {op} 0 0 16 16 re f", v.join(" "))
+    };
+    let (cmyk, rgb, gray) = ("/DeviceCMYK", "/DeviceRGB", "/DeviceGray");
+    let rows: Vec<(&str, Vec<&str>, String)> = vec![
+        (
+            "col.masknestobj.rgb_cmyk",
+            vec![cmyk, rgb],
+            "0.974 0.315 0.134 0.651 k 0 0 16 16 re f".into(),
+        ),
+        (
+            "col.twin.masknest_rgb_link",
+            vec![cmyk, rgb],
+            bytes([0, 24, 54, 0], "rg"),
+        ),
+        ("col.masknestobj.rgb_lab", vec![rgb], paint_lab.into()),
+        ("col.twin.masknest_lab", vec![], paint_lab.into()),
+        (
+            "col.masknestobj.cmyk_rgb",
+            vec![cmyk],
+            "0 0 1 rg 0 0 16 16 re f".into(),
+        ),
+        (
+            "col.twin.masknest_cmyk_blue",
+            vec![cmyk],
+            bytes([234, 235, 16, 0], "k"),
+        ),
+        (
+            "col.masknestobj.cmyk_lab",
+            vec![cmyk],
+            "/L cs 0 0 0 scn 0 0 16 16 re f".into(),
+        ),
+        (
+            "col.twin.masknest_cmyk254",
+            vec![cmyk],
+            bytes([254, 254, 254, 0], "k"),
+        ),
+        (
+            "col.masknestbuf.rgb_cmyk",
+            vec![rgb, cmyk],
+            "0.3 0.1 0.7 0.5 k 0 0 16 16 re f".into(),
+        ),
+        (
+            "col.masknestbuf.cmyk_gray",
+            vec![cmyk, gray],
+            "0.5 g 0 0 16 16 re f".into(),
+        ),
+    ];
+    rows.into_iter()
+        .map(|(cell, chain, content)| {
+            let mut o = Objs::default();
+            // The innermost group first: each outer group calls the one inside it.
+            let (mut resources, mut content) = (lab.to_string(), content);
+            for cs in chain.iter().rev() {
+                let inner = o.add(form(
+                    &format!("/Group << /S /Transparency /I true /CS {cs} >>"),
+                    &resources,
+                    &content,
+                ));
+                resources = format!("/XObject << /In {inner} >>");
+                content = "/In Do".to_string();
+            }
+            let res = mask_gs(&mut o, "/DeviceGray", "0", &resources, &content);
+            page(
+                cell.into(),
+                &res,
+                format!("/GS gs {FILL}").as_bytes(),
+                o,
+                "",
+            )
+        })
+        .collect()
+}
+
 pub fn pages() -> Vec<Page> {
     let mut out = Vec::new();
     for p in PLACES {
@@ -1384,5 +1478,6 @@ pub fn pages() -> Vec<Page> {
     out.extend(review_rows());
     out.extend(patinit());
     out.extend(pattern_refused());
+    out.extend(nested_mask_rows());
     out
 }

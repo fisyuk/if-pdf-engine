@@ -50,25 +50,23 @@ use crate::{ColorLimits, KeepBlack, Options, PageRecord, PreparedPage, Profiles}
 ///   zoom level of a viewer) shares it at any thread count and memory limit, and a tile of a kept
 ///   level replays only the rasterisation of the page's fill list. A record whose render charged a
 ///   tiling pattern's tile sample raster (once per thread) serves only renders of its own thread
-///   count. Beside the records, one prepared page per page and level holds the calls of a window
-///   render's walk, which a later window of the level that no record serves replays without the
-///   walk; it is charged to the store's limit as the other entries ([`KeptStats::prepared_held`]).
-///   It also holds the clip areas the render built over the whole page, within the smaller of
-///   512 MiB and an eighth of the limit, which the later windows take instead of building them
-///   ([`KeptStats::clip_areas`]), and within the same budget the answers of the render's draws by a
-///   shading of types 2 to 7, which a later window that such a draw misses takes instead of
-///   evaluating the shading ([`KeptStats::shadings`]), and the answers of its passes over the
-///   images that [`KeptStats::images`] names, which a later window that misses the image takes
-///   instead of reading it. All are charged to the store's limit when that render ends, so while
-///   it runs it may hold up to that budget beyond the store's limit and
-///   [`crate::Limits::memory`].
-///   Records of several resolutions live at once, evicted least recently used first with the other
-///   entries. A window samples an image only over its own area, so a record whose render cut an
-///   image serves only renders of the same window; another window of that level renders its own
-///   record. Such a record, and one whose render cut a shading draw, is not kept when larger than
-///   [`crate::Limits::cut_page_bytes`] ([`KeptStats::cut_pages_dropped`]). A record that cut no
-///   image serves every window that holds the visible parts of the page's images, and a page
-///   without images shares one record per level as before.
+///   count. A window's records are those of what it processes (it leaves out the objects that
+///   miss it and cuts an image draw to its area), and whatever serves a render gives that
+///   render's fresh records: a record put by a window render that left an object out or cut a
+///   draw serves that window only; one that left nothing out and cut nothing serves renders
+///   without a window and windows that hold its window; one put without a window serves only
+///   renders without a window. A window render puts a prepared page (S1-291): its walk makes every
+///   call of the page whatever the window leaves out, and a replay leaves out again what its own
+///   window misses. It keeps the answers of the objects its window processed that a window
+///   missing them takes (path sites, clip areas, shading draws; an image reading only where its
+///   own window misses it too), and no answer of the whole page (a closed page's colour outcomes,
+///   a font-closed page's end), whose objects its window leaves out decide them: so
+///   [`KeptStats::units_jumped`] stays 0 and no text show takes a shortcut in place of its
+///   glyphs, while [`KeptStats::redone`] counts a served render that took a shading or image
+///   record from the prepared page and then refused. Records of several resolutions live at once,
+///   evicted least recently used first with the other entries. A record whose render left an object
+///   out or cut a draw to its window is not kept when larger than [`crate::Limits::cut_page_bytes`]
+///   ([`KeptStats::cut_pages_dropped`]).
 /// - **Not served.** A record serves only a render whose fresh path is the fill list in one pass
 ///   ([`Options::threads`] above 1 or [`Options::band_rows`] set, and a page taller than one band,
 ///   or a window that leaves out page rows (or columns of a composed page)) and whose own planes'
@@ -115,8 +113,7 @@ use crate::{ColorLimits, KeepBlack, Options, PageRecord, PreparedPage, Profiles}
 ///   short or damaged one is a miss, rejected to the hook when damaged, and the image is decoded.
 ///   Each record decoded whole is offered to the hook at once, sharing its rows (no copy); a
 ///   stopped, failed or cancelled decode offers nothing, nor does a record served from memory or
-///   from the hook. A draw answered by a prepared page without reading the image asks nothing.
-///   Only images keyed by their content are asked and offered: not one kept by its object, an
+///   from the hook. Only images keyed by their content are asked and offered: not one kept by its object, an
 ///   inline image, one with data in an external file, one whose record is not kept (larger than
 ///   the limit or [`crate::Limits::image_bytes`]), nor any of a store of limit 0. A key names the
 ///   record format, the content, the row slicing, mask role and limits, the opened image's
@@ -167,8 +164,17 @@ pub struct KeptStats {
     /// Lookups that found an entry. An image record over the `image_work` left is still counted,
     /// though the image is then decoded as without the store.
     pub hits: u64,
-    /// Lookups that found no entry.
+    /// Lookups that found no entry: the sum of [`KeptStats::image_misses`],
+    /// [`KeptStats::page_misses`], [`KeptStats::link_misses`] and [`KeptStats::entry_misses`].
     pub misses: u64,
+    /// Of [`KeptStats::misses`], the lookups of image records.
+    pub image_misses: u64,
+    /// Of [`KeptStats::misses`], the lookups of page records.
+    pub page_misses: u64,
+    /// Of [`KeptStats::misses`], the lookups of colour links.
+    pub link_misses: u64,
+    /// Of [`KeptStats::misses`], the lookups of [`KeptDocument::entry`].
+    pub entry_misses: u64,
     /// Entries evicted by the limit.
     pub evicted: u64,
     /// The page records now (of [`KeptStats::items`]).
@@ -179,36 +185,37 @@ pub struct KeptStats {
     /// the rows the draw samples were inflated. Its lookups count in neither
     /// [`KeptStats::hits`] nor [`KeptStats::misses`].
     pub resumed: u64,
-    /// The prepared pages now (of [`KeptStats::items`], not of [`KeptStats::pages`]): one per
-    /// page and level, the calls of a window render's walk that a later window of the level
-    /// replays without the walk (brief S1-215 P4 (C)).
+    /// The prepared pages now (of [`KeptStats::items`], not of [`KeptStats::pages`]): the calls of
+    /// a window render's walk (brief S1-215 P4 (C); S1-291: every call, whatever the window
+    /// leaves out).
     pub prepared: u64,
     /// The bytes the prepared pages hold now (of [`KeptStats::held`]).
     pub prepared_held: u64,
-    /// Renders served from a prepared page: the walk replayed.
+    /// Renders served from a prepared page, the walk replayed.
     pub prepared_hits: u64,
     /// Path sites of those renders served by the outside work on record (brief S1-232, step 1):
     /// a fill or stroke whose box misses the window, under room no smaller than its need, took the
-    /// put's answer without the walker or the stroker; and text paints likewise (brief S1-233 P3
-    /// (T2)): a text show of `Tr` 0 or 4 with an em of 32 device rows or more, on a page where the
-    /// font engine's answers do not depend on the window, took it in place of its glyphs. A render
-    /// adds its count when it returns, a refused one included.
+    /// put's answer without the walker or the stroker, a text paint's glyph strokes too. No text
+    /// show takes it in place of its glyphs (S1-291: a prepared page keeps no font-closed page's
+    /// end, brief S1-233 P3 (T2)). A render adds its count when it returns, a refused one
+    /// included.
     pub shortcuts: u64,
-    /// Drawing units those renders skipped (brief S1-233 (I)): a solid path paint, or a text
-    /// paint of [`KeptStats::shortcuts`] with the font queries before it (P3 (J)), on a page
+    /// Drawing units those renders skipped (brief S1-233 (I)): a solid path paint on a page
     /// without the compositor whose box misses the window, every site of it served by the outside
-    /// work on record, its operators given to the device as their effects on its state alone. A
-    /// render adds its count when it returns, a refused one included.
+    /// work on record. A render adds its count when it returns, a refused one included.
     pub units_skipped: u64,
     /// Of those units, the ones jumped (brief S1-233 P2): on a page whose record holds no call
     /// that reaches the colour conversion but the colour parts of path and text paints, a unit
     /// under the page clip whose box misses the window is not visited; its work and limit checks
     /// are taken by the run of such units, its colour part from the put. A render adds its count
-    /// when it returns.
+    /// when it returns. 0: a prepared page keeps no closed page's colour outcomes (S1-291).
     pub units_jumped: u64,
-    /// Renders from a prepared page rendered again without jumps (brief S1-233 P2 (R)): a run of
-    /// jumped units held a limit check that the fresh render would fail or decide by the walk, or
-    /// the call refused. 0 where no limit is tight.
+    /// Renders from a prepared page rendered again without it (brief S1-233 P2 (R), S1-238 (G),
+    /// (M)): a run of jumped units held a limit check that the fresh render would fail or decide
+    /// by the walk, or the call refused after it jumped units or took a shading or image record
+    /// from the prepared page. No unit is jumped ([`KeptStats::units_jumped`] is 0), so it counts
+    /// a served render that took a shading or image record from the prepared page and then
+    /// refused.
     pub redone: u64,
     /// Clip areas those renders took from the prepared page instead of building them (brief
     /// S1-233 P3A): the put keeps the areas it built over the whole page, rectangles too, within
@@ -225,14 +232,15 @@ pub struct KeptStats {
     /// prepared page (brief S1-238 P2, (M)): the window misses the image, and the stream is not
     /// decoded nor its rows read. The records share the budget of [`KeptStats::clip_areas`].
     ///
-    /// Kept for an image whose sides lie along the page's, in a Device or ICCBased space or an
-    /// Indexed one over them, drawn onto CMYK plates (outside a group whose own colour space is not a
-    /// Device one) or into a soft mask, its own `/SMask` included. A DCT or JPX image takes its record
-    /// only while the store holds its rows. None is kept, and the stream is read for every window, for
-    /// an image in a tiling cell or a Type 3 glyph, one with a colour key in effect or smoothed by the
-    /// `/Interpolate` filter, a stencil mask, a `/Mask` stream (the image under it keeps its own), an
-    /// image whose clip is empty, a JPX image whose own `colr` 17 (gray) is its space, one with data
-    /// in an external file, and a 16-bit gray one of more than 4,096 distinct values.
+    /// Kept only where the putting window also missed the image's area (S1-291), for an image whose
+    /// sides lie along the page's, in a Device or ICCBased space or an Indexed one over them, drawn
+    /// onto CMYK plates (outside a group whose own colour space is not a Device one) or into a soft
+    /// mask, its own `/SMask` included. A DCT or JPX image takes its record only while the store
+    /// holds its rows. None is kept, and the stream is read for every window, for an image in a
+    /// tiling cell or a Type 3 glyph, one with a colour key in effect or smoothed by the
+    /// `/Interpolate` filter, a stencil mask, a `/Mask` stream (the image under it keeps its own),
+    /// an image whose clip is empty, a JPX image whose own `colr` 17 (gray) is its space, one with
+    /// data in an external file, and a 16-bit gray one of more than 4,096 distinct values.
     ///
     /// A render adds its count when it returns, a refused one included.
     pub images: u64,
@@ -252,6 +260,14 @@ pub struct KeptStats {
     /// Page records whose render cut an image or a shading draw to its window, not kept because
     /// their bytes passed [`crate::Limits::cut_page_bytes`] (brief S1-268 P1, D5).
     pub cut_pages_dropped: u64,
+}
+
+impl KeptStats {
+    /// A lookup that found no entry, counted in [`KeptStats::misses`] and in its kind's field.
+    fn miss(&mut self, kind: fn(&mut KeptStats) -> &mut u64) {
+        self.misses += 1;
+        *kind(self) += 1;
+    }
 }
 
 struct Inner {
@@ -513,7 +529,7 @@ impl KeptDocument {
                     store.stats.hits += 1;
                     return Ok(value);
                 }
-                None => store.stats.misses += 1,
+                None => store.stats.miss(|stats| &mut stats.entry_misses),
             }
         }
         let (value, bytes) = build()?;
@@ -639,7 +655,7 @@ impl KeptDocument {
                     let _ = store.get(&EntryKey::Index(key));
                 }
             }
-            None => store.stats.misses += 1,
+            None => store.stats.miss(|stats| &mut stats.image_misses),
         }
         found
     }
@@ -710,7 +726,7 @@ impl KeptDocument {
         };
         match found {
             Some(_) => store.stats.hits += 1,
-            None => store.stats.misses += 1,
+            None => store.stats.miss(|stats| &mut stats.page_misses),
         }
         found
     }
@@ -1214,7 +1230,7 @@ impl LinkStore for Links {
         };
         match found {
             Some(_) => store.stats.hits += 1,
-            None => store.stats.misses += 1,
+            None => store.stats.miss(|stats| &mut stats.link_misses),
         }
         found
     }

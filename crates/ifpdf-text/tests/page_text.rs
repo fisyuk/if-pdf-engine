@@ -483,9 +483,11 @@ fn what_the_list_holds() {
     let list = text(&doc);
     let names =
         |list: &PageText| -> Vec<String> { list.runs.iter().map(|run| run.text.clone()).collect() };
-    // The NoRotate `Stamp` on the rotated page is listed (S1-263 P3-6, ISO 32000-2 12.5.3).
+    // The NoRotate `Stamp` on the rotated page is listed (S1-263 P3-6, ISO 32000-2 12.5.3), and so
+    // is the `Watermark` with `/FixedPrint`: the run has no target media, so it is placed on the
+    // page's `MediaBox` (ISO 32000-2 Table 193; brief S1-280 P1, S2).
     let all = [
-        "Cell", "Form", "Form", "Ghost", "Two", "Line", "Hello Hy", "Upright",
+        "Cell", "Form", "Form", "Ghost", "Two", "Line", "Hello Hy", "Sheet", "Upright",
     ];
     assert_eq!(names(&list), all);
     assert_ne!(list.runs[1].place.nesting(), list.runs[2].place.nesting());
@@ -503,8 +505,9 @@ fn what_the_list_holds() {
     }
     let baseline = list.runs[6].glyphs[0].origin.expect("a place")[1];
     assert!((baseline - 96.28).abs() <= 0.05, "{baseline}");
+    // No annotation's text is left out: the `Watermark` is placed (S2 of S1-280 P1).
     let left_out = codes(&list.warnings, "text.annotation");
-    assert_eq!(left_out.len(), 1, "{left_out:?}");
+    assert_eq!(left_out.len(), 0, "{left_out:?}");
 
     let mut options = Options::default();
     options.layers = LayerChoice::States([([10, 0], true)].into());

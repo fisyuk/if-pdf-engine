@@ -40,6 +40,7 @@
 //!     reencode_dct: Reencode::Off,
 //!     reencode_jpx: false,
 //!     skip: BTreeSet::new(),
+//!     keep_unconverted: false,
 //! };
 //! let report = ifpdf_downsample::run(&mut doc, &plan, &Limits::default())?;
 //! println!("{} images replaced", report.replaced.len());
@@ -69,6 +70,10 @@ pub mod codes {
     pub const LIMIT: &str = "transform.limit";
     /// An inline image reads back differently from what was written (a code error, T10).
     pub const IMAGE_INLINE: &str = "transform.image_inline";
+    /// An image the step cannot convert (a D1, D2 or D4 [`crate::Reason`], brief S1-263 P6-8): the
+    /// run's error without [`crate::ImagePlan::keep_unconverted`]; with it the image is left as
+    /// written and named in [`crate::Report::kept`].
+    pub const IMAGE_KEPT: &str = "transform.image_kept";
 }
 
 /// Plan of the image step: class rules (T4), recompression without downsampling (T8),
@@ -84,6 +89,10 @@ pub struct ImagePlan {
     pub reencode_jpx: bool,
     /// Object numbers that `run` does not touch (flattened by S1-59, 'Junction', item 4).
     pub skip: BTreeSet<ObjId>,
+    /// Leave an image the step cannot convert (a D1, D2 or D4 [`Reason`]) as written, named in
+    /// [`Report::kept`]; false: such an image fails the run with [`codes::IMAGE_KEPT`] (brief
+    /// S1-263 P6-1, Q10).
+    pub keep_unconverted: bool,
 }
 
 /// Rule of class C or G.
@@ -215,6 +224,45 @@ pub enum Reason {
     Skip,
     /// The encoder does not take the image (CCITT wider than 32 767, etc.; P1, 'Result', (v)).
     Unfit(String),
+    /// Not drawn by any reader: its `/SMask` or `/Mask` stream is a shape the standard forbids
+    /// (Tables 143, 87, 5; brief S1-263 P6-8, D3), counted as `unpainted`.
+    NotDrawn,
+}
+
+impl Reason {
+    /// An image the step cannot convert, refused without [`ImagePlan::keep_unconverted`] (brief
+    /// S1-263 P6-8: D1 `Jpx`, `SMaskInData`; D2 `Damaged`; D4 `FalseEi`, `Matte`,
+    /// `IncompleteRun`).
+    pub fn refuses(&self) -> bool {
+        matches!(
+            self,
+            Reason::Jpx
+                | Reason::SMaskInData
+                | Reason::Damaged(_)
+                | Reason::FalseEi
+                | Reason::Matte
+                | Reason::IncompleteRun
+        )
+    }
+}
+
+impl fmt::Display for Reason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Reason::Jpx => f.write_str("JPX whose codestream space is neither CMYK nor RGB"),
+            Reason::SMaskInData => f.write_str("JPX with /SMaskInData"),
+            Reason::Damaged(text) => write!(f, "image data damaged: {text}"),
+            Reason::IncompleteRun => f.write_str("drawn on a page with an incomplete run"),
+            Reason::HiddenLayer => f.write_str("in a hidden layer"),
+            Reason::FalseEi => f.write_str("new inline image data would hold EI"),
+            Reason::Matte => {
+                f.write_str("soft mask /Matte under parents of different scales, or not rewritable")
+            }
+            Reason::Skip => f.write_str("in the plan's skip list"),
+            Reason::Unfit(text) => write!(f, "the encoder does not take it: {text}"),
+            Reason::NotDrawn => f.write_str("not drawn: its mask is a forbidden shape"),
+        }
+    }
 }
 
 /// Count by class.
@@ -251,6 +299,9 @@ pub struct Report {
     pub inline: u64,
     /// JPX images that received `/ColorSpace` (T9).
     pub jpx_new_space: u64,
+    /// The notes of the `/SMask` reading the render shares (brief S1-263 P6-7): the render's
+    /// `pdf.content` texts at the mask, once each.
+    pub notes: Vec<(Target, String)>,
     /// Objects freed that became unreachable (T18).
     pub freed_became: u64,
     /// Objects freed that were unreachable in the input (T18).
@@ -372,6 +423,7 @@ impl Default for Limits {
 ///     reencode_dct: Reencode::Off,
 ///     reencode_jpx: false,
 ///     skip: BTreeSet::new(),
+///     keep_unconverted: false,
 /// };
 /// let report = ifpdf_downsample::run(&mut doc, &plan, &Limits::default())?;
 /// println!("{} replaced, {} kept", report.replaced.len(), report.kept.len());
@@ -382,6 +434,33 @@ pub fn run(doc: &mut Document, plan: &ImagePlan, limits: &Limits) -> Result<Repo
     let scan = scan::scan(doc, limits)?;
     let mut report = Report::default();
     let (changes, inline) = decide::decide(doc, plan, limits, &scan, &mut report)?;
+    if !plan.keep_unconverted
+        && let Some(error) = unconverted(&report)
+    {
+        return Err(error);
+    }
     write::write(doc, changes, inline, limits.reachable, &mut report)?;
     Ok(report)
+}
+
+/// The refusal of the images the step cannot convert (brief S1-263 P6-4, P6-8): the distinct D1,
+/// D2 and D4 reasons of `report.kept`, the images as places; `None` when there is none.
+fn unconverted(report: &Report) -> Option<Error> {
+    let mut reasons: Vec<String> = Vec::new();
+    let mut places = Vec::new();
+    for (target, reason) in report.kept.iter().filter(|(_, r)| r.refuses()) {
+        let text = reason.to_string();
+        if !reasons.contains(&text) {
+            reasons.push(text);
+        }
+        places.push(Place::Image(*target));
+    }
+    (!places.is_empty()).then(|| Error {
+        code: codes::IMAGE_KEPT,
+        text: format!(
+            "images that downsampling cannot convert: {}",
+            reasons.join("; ")
+        ),
+        places,
+    })
 }

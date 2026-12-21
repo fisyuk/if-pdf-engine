@@ -68,11 +68,6 @@ enum Expect {
     /// `None`: an allowed reading gs does not follow (D8, the de-matte of 11.6.5.2), no
     /// `pdf.content` warning and no twin. The gs mode is not compared.
     Reading(Option<&'static str>),
-    /// An object of a kind the engine does not draw yet (S1-263 P5-2: the former `R10+` page
-    /// refusals): the object left out, a `render.unmodelled` warning naming the kind, no
-    /// `pdf.by_standard`; the own render = the gs reference of [`Case::twin`] (the page without the
-    /// object). The gs mode is not compared.
-    Unmodelled(&'static str),
 }
 
 struct Case {
@@ -180,14 +175,6 @@ impl Case {
         self
     }
 
-    /// An object the engine leaves out as a kind it does not draw yet ([`Expect::Unmodelled`]):
-    /// the warning names `kind`, the twin is the page without the object.
-    fn unmodelled(mut self, kind: &'static str, twin: &Scene) -> Case {
-        self.expect = Expect::Unmodelled(kind);
-        self.twin = Some(scene::pdf(twin));
-        self
-    }
-
     /// A twin on `psdcmyk16` ([`Case::twin16`]).
     fn twin_psd(mut self, twin: &Scene) -> Case {
         self.twin16 = Some(scene::pdf(twin));
@@ -289,7 +276,7 @@ impl Job<'_> {
         if self.mask_fit()
             && !matches!(
                 self.case.expect,
-                Expect::StandardRec(_) | Expect::Reading(_) | Expect::Unmodelled(_)
+                Expect::StandardRec(_) | Expect::Reading(_)
             )
         {
             return Expect::StandardRec("image_mask_fit");
@@ -313,7 +300,7 @@ impl Job<'_> {
     /// [`Expect::Reading`]: the gs mode repeats gs's errors, not its reading of broken input. Not
     /// for the 'matched' rows of [`GS_MODE_NOT16`] on `psdcmyk16`.
     fn gs_mode(&self) -> bool {
-        !matches!(self.expect(), Expect::Reading(_) | Expect::Unmodelled(_))
+        !matches!(self.expect(), Expect::Reading(_))
             && (self.case.gs_mode
                 || self.mask_fit()
                 || (self.psd()
@@ -1572,22 +1559,6 @@ fn own_result(job: &Job<'_>) -> Result<(String, String), String> {
                 _ => Ok((r.hash.clone(), format!("{}x{}", r.width, r.height))),
             }
         }
-        (Expect::Unmodelled(kind), Ok((r, codes))) => {
-            if codes.contains(&ifpdf_color::BY_STANDARD) {
-                return Err(format!(
-                    "an object left out with pdf.by_standard: {codes:?}"
-                ));
-            }
-            let notes = coded_notes(&job.case.pdf, &job.options(), "render.unmodelled")
-                .map_err(|e| format!("рендер: {e}"))?;
-            if notes.iter().any(|n| n.contains(kind)) {
-                Ok((r.hash.clone(), format!("{}x{}", r.width, r.height)))
-            } else {
-                Err(format!(
-                    "an object left out without render.unmodelled naming {kind:?}: {notes:?}"
-                ))
-            }
-        }
         (Expect::Match | Expect::Within(..), Ok((_, codes)))
             if codes.contains(&ifpdf_color::BY_STANDARD)
                 && !BY_STANDARD_SAME
@@ -1994,9 +1965,7 @@ fn with_gs() {
         // By the standard with a twin, and D2's object of S1-252 with its twin: own ≠ gs, own = the
         // gs twin.
         let twinned = match job.expect() {
-            Expect::StandardAs(clause)
-            | Expect::Reading(Some(clause))
-            | Expect::Unmodelled(clause) => Some(clause),
+            Expect::StandardAs(clause) | Expect::Reading(Some(clause)) => Some(clause),
             _ => None,
         };
         if let (Some(clause), Ok((own_hash, _))) = (twinned, &own) {
@@ -2911,13 +2880,7 @@ fn section21() -> Vec<Case> {
 /// `psdcmyk16` cases with a tolerance ([`Expect::Within`]): name, the largest sample difference,
 /// reason.
 const PSD_WITHIN: &[(&str, u32, &str)] = &[
-    (
-        "ШМ-5-rgb-серые-полосы",
-        3,
-        "серый в группе /CS /DeviceRGB содержимого маски: gs переводит его связью служебных \
-         профилей маски не нейтрально — G выше на 1–3 (`research/27` §21.5); описанный путь \
-         (§8.3: свои профили маски) даёт нейтраль, таблицы нет — строка очереди",
-    ),
+    ("ШМ-5-cmyk-rgb-вложенная", 16, NESTED_16),
     ("L5-31", 2, MASK_CMYK),
     ("L3-64", 2, MASK_CMYK),
     ("L5-64", 2, MASK_CMYK),
@@ -2966,6 +2929,11 @@ const TIFFSEP_WITHIN: &[(&str, u32, u32, &str)] = &[
     ("ШМ-8-плашка", 600, 1, MASK_CMYK),
     ("ШМ-8-плашка-только-в-маске", 600, 1, MASK_CMYK),
 ];
+
+/// An RGB group nested in a CMYK group of a soft mask on `psdcmyk16` (S1-280 P2): the 16-bit
+/// compositor converts nested buffers by the same links on 16-bit values; research 38 measured 8
+/// bits only (§9: 16 bits not established); the measured largest difference, 16 of 65535.
+const NESTED_16: &str = "S1-280 P2: a nested RGB buffer into a nested CMYK mask group at 16 bits by the links of the internal mask profiles; gs at 16 bits is not established (research 38 §9), the measured difference: a queue line";
 
 /// The rows of images under a soft mask that gs fits to whole pixels and the engine lays by the
 /// pixel centres (ISO 32000-2, 10.7.4; S1-247): names, device, ppi. They are
@@ -5961,6 +5929,11 @@ fn images() -> Vec<Case> {
             ]),
         ),
     );
+    // ISO 32000-2 11.6.5.2: the image's colour de-matted, then painted as any image colour of the
+    // mask content (S1-280 P2, D7; the relation with the twin before pre-blending: `image_kinds.rs`,
+    // module `matte`). gs differs on this page (measure of S1-280 P2 S2 run 2: `tiffsep` and
+    // `psdcmyk16`), cause not found (a `For QUEUE` line of S1-280 P2); on the 2 × 2 shape of
+    // `image_kinds.rs` gs equals the twin (measure `matte_p2`, `mask_rgb`).
     cases.push(
         case(
             "Из-matte-в-маске",
@@ -5979,10 +5952,7 @@ fn images() -> Vec<Case> {
                 fill(K),
             ]),
         )
-        .unmodelled(
-            "/Matte of the own mask of an image in the content of a soft mask",
-            &on(vec![fill(C), Item::Mask(vec![], Mask::default()), fill(K)]),
-        ),
+        .expect(Expect::Reading(None)),
     );
     // `/Mask` (by stream or by key) cancels the state mask (ISO 32000-1 §11.6.4.3).
     let stream_mask = Img {
@@ -6162,9 +6132,11 @@ fn images() -> Vec<Case> {
                 ),
             ]),
         )
-        .unmodelled(
-            "ImageMask with /Interpolate in the compositor",
-            &on(vec![fill(C)]),
+        // `/Interpolate` is a hint (ISO 32000-2 8.9.5.3, Table 87; S1-280 S8): the mask in the
+        // compositor is drawn as the same page without it, with the `pdf.by_standard` note.
+        .standard_as(
+            "ISO 32000-2 §8.9.5.3",
+            &on(vec![fill(C), image_with(stencil(K), half)]),
         ),
     );
     cases
@@ -8943,61 +8915,38 @@ fn mask_shadings() -> Vec<Case> {
         ),
     );
     // M5: an isolated group with `/CS` in a mask: the service profile of its space. CMYK into the
-    // service RGB: for the mask profiles only Y is described (`research/27` §8.3), while the §6.9
-    // check goes over the three RGB channels: the boundary of the pieces at the kink is different
-    // in gs (measurement of step 6: columns 7–8 at 72 ppi), there is no model. The object is left
-    // out (S1-263 P5-5, `R5+`), the twin is the group without it.
-    cases.push(
-        case(
-            "ШМ-5-rgb-cmyk",
-            &scene(
-                vec![iso(vec![knee()], "/DeviceRGB")],
-                Mask::default(),
-                vec![],
-                vec![],
-            ),
-        )
-        .unmodelled(
-            "only Y is described for the mask profiles",
-            &scene(
-                vec![iso(vec![], "/DeviceRGB")],
-                Mask::default(),
-                vec![],
-                vec![],
-            ),
+    // service RGB of a group straight in the mask's gray by the 16-bit mask link with the
+    // chromatic forward table of the internal CMYK profile, as under another nested group
+    // (research 39 §0, §4; S1-280 P2), the §6.9 check by the same values.
+    cases.push(case(
+        "ШМ-5-rgb-cmyk",
+        &scene(
+            vec![iso(vec![knee()], "/DeviceRGB")],
+            Mask::default(),
+            vec![],
+            vec![],
         ),
-    );
-    // An RGB buffer into the service CMYK: the description has no inverse CMYK table of the mask;
-    // the inner group is left out (S1-263 P5-2), the twin is the outer group without it.
-    cases.push(
-        case(
-            "ШМ-5-cmyk-rgb-вложенная",
-            &scene(
+    ));
+    // An RGB buffer into the internal CMYK: the 8-bit end link through the inverse table of
+    // research 38 §3, then the CMYK buffer into the mask gray (§6; S1-280 P2).
+    cases.push(case(
+        "ШМ-5-cmyk-rgb-вложенная",
+        &scene(
+            vec![iso(
                 vec![iso(
-                    vec![iso(
-                        vec![
-                            fill(Col::Rgb([230, 40, 10])),
-                            shade(Shade::RampRgb, false, None, none),
-                        ],
-                        "/DeviceRGB",
-                    )],
-                    "/DeviceCMYK",
+                    vec![
+                        fill(Col::Rgb([230, 40, 10])),
+                        shade(Shade::RampRgb, false, None, none),
+                    ],
+                    "/DeviceRGB",
                 )],
-                Mask::default(),
-                vec![],
-                vec![],
-            ),
-        )
-        .unmodelled(
-            "group space: buffer conversion between the internal mask profiles",
-            &scene(
-                vec![iso(vec![], "/DeviceCMYK")],
-                Mask::default(),
-                vec![],
-                vec![],
-            ),
+                "/DeviceCMYK",
+            )],
+            Mask::default(),
+            vec![],
+            vec![],
         ),
-    );
+    ));
     let mut add = |name: &str, sc: Scene| cases.push(case(format!("ШМ-{name}"), &sc));
     add(
         "5-rgb-rgb",
