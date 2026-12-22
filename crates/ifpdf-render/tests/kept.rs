@@ -765,6 +765,96 @@ fn refusal_before_serving_as_fresh() {
     assert_eq!(measured(&with(&refused, &kept)), fresh);
 }
 
+/// K1's page with one spot fill more: an `ICCBased` image and fill, a `Separation` fill.
+fn spot_page() -> Arc<Document> {
+    let mut pdf = Pdf::new(
+        "0 0 72 72",
+        "/P cs 0.2 0.4 0.6 0.1 scn 0 0 36 36 re f q 36 0 0 36 36 36 cm /Im Do Q \
+         /S cs 0.7 scn 40 4 20 20 re f",
+    );
+    pdf.resources = "/ColorSpace << /P [/ICCBased 5 0 R] /S [/Separation /Varnish /DeviceCMYK \
+                     << /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 1 0 0] /N 1 >>] >> \
+                     /XObject << /Im 6 0 R >>"
+        .into();
+    pdf.objects = vec![
+        stream("/N 4", PSO),
+        stream(
+            "/Type /XObject /Subtype /Image /Width 4 /Height 4 /ColorSpace [/ICCBased 5 0 R] \
+             /BitsPerComponent 8",
+            &samples(64, 3),
+        ),
+    ];
+    open(pdf.bytes())
+}
+
+/// T5 of brief S1-301 P1 (D4): a render at another spot ceiling is served by the page record, and
+/// at another resolution by the links.
+#[test]
+fn spots_ceiling_shares_records() {
+    let doc = spot_page();
+    let kept = KeptDocument::new(doc.clone(), u64::MAX);
+    let ceiling = |ppi: u32, spots: usize| {
+        let mut options = banded(ppi);
+        options.color.spots = spots;
+        options
+    };
+    same(&doc, &kept, &ceiling(72, 8)).expect("renders");
+    let put = kept.stats();
+    assert_eq!((put.pages, put.page_hits), (1, 0), "{put:?}");
+    assert!(put.link_misses > 0, "{put:?}");
+    same(&doc, &kept, &ceiling(72, 16)).expect("renders");
+    assert_eq!(kept.stats().page_hits, 1, "{:?}", kept.stats());
+    same(&doc, &kept, &ceiling(150, 16)).expect("renders");
+    let other = kept.stats();
+    assert_eq!(
+        (other.page_hits, other.page_misses, other.link_misses),
+        (1, put.page_misses + 1, put.link_misses),
+        "{other:?}"
+    );
+}
+
+/// T6 of brief S1-301 P1 (D4): a page past the spot ceiling is refused with all three values as
+/// fresh, also when the head comes from a page record or from a prepared page.
+#[test]
+fn spots_refusal_as_fresh() {
+    let doc = spot_page();
+    let page = doc.page(1).unwrap().unwrap();
+    let measured = |options: &Options| format!("{:?}", render_measured(&doc, &page, options));
+    let window = |x: i32, y: i32| {
+        Some(Window {
+            x,
+            y,
+            width: 20,
+            height: 20,
+        })
+    };
+    // The first put holds the page and serves its call; the second leaves the image out, so the
+    // call of another window finds only its prepared page.
+    for (put, call) in [(None, None), (window(4, 44), window(44, 8))] {
+        let kept = KeptDocument::new(doc.clone(), u64::MAX);
+        let mut options = banded(72);
+        options.window = put;
+        render(&doc, &page, &with(&options, &kept)).expect("renders");
+        let before = kept.stats();
+        assert_eq!(
+            (before.pages, before.prepared),
+            (1, u64::from(put.is_some())),
+            "{before:?}"
+        );
+        options.window = call;
+        options.color.spots = 0;
+        let fresh = measured(&options);
+        assert!(fresh.contains("what: \"spots\""), "{fresh}");
+        assert_eq!(measured(&with(&options, &kept)), fresh, "{call:?}");
+        assert_eq!(
+            kept.stats().page_misses - before.page_misses,
+            u64::from(call.is_some()),
+            "{:?}",
+            kept.stats()
+        );
+    }
+}
+
 /// A long outcome for a failure message: its head, its length and a hash.
 fn short(text: &str) -> String {
     use std::hash::{Hash, Hasher};
@@ -838,10 +928,10 @@ const FILLS: usize = 30000;
 /// L6. A cheap page served: the one-band repeat of the whole page and a window across the band
 /// boundary replay a record captured by a window without it. Brief S1-215 P2 (coordinator's
 /// decision, `review.md`): the windows hold every row and cut columns only, so no path is cut;
-/// they are wider than 1,048 columns, so their 1,000 rows take two bands of the fill list (fewer
-/// columns take one band and no list, hence no record). A window over rows 0 to 64 (under half
-/// of the rows) cuts the page's paths and its record serves no whole page (the trade-off of
-/// `design.md`, 'The store').
+/// they are wider than 1,048 columns, so their 1,000 rows take two bands of the fill list, as the
+/// render without a window does (a window of fewer columns takes the list with one band, brief
+/// S1-301 P1, D1). A window over rows 0 to 64 (under half of the rows) cuts the page's paths and
+/// its record serves no whole page (the trade-off of `design.md`, 'The store').
 #[test]
 fn cheap_page_served() {
     let (sender, receiver) = mpsc::channel();
@@ -922,13 +1012,20 @@ fn cheap_page_served() {
 /// The page of `page_records_follow_the_cut`: fills and one small CMYK image (page pixels
 /// 83–112 × 66–95 at 100 ppi).
 fn cut_page() -> Arc<Document> {
+    cut_page_with("")
+}
+
+/// The page of `cut_page` with `more` painted last.
+fn cut_page_with(more: &str) -> Arc<Document> {
     // Brief S1-215 P2: a window that cuts a fill's rows cuts the record too, so both fills lie
     // inside B's rows [60, 120) with a margin (rows 70 to 108 and 80 to 101): A holds them whole
     // and its record's row extent lets B be served.
     let mut pdf = Pdf::new(
         "0 0 144 108",
-        "0 0.5 0 0 k 0 30 144 27 re f 0.2 0 0.7 0 k 10 35 50 15 re f \
-         q 20 0 0 20 60 40 cm /Im Do Q",
+        &format!(
+            "0 0.5 0 0 k 0 30 144 27 re f 0.2 0 0.7 0 k 10 35 50 15 re f \
+             q 20 0 0 20 60 40 cm /Im Do Q {more}"
+        ),
     );
     pdf.resources = "/XObject << /Im 5 0 R >>".into();
     pdf.objects = vec![stream(
@@ -1014,6 +1111,117 @@ fn cut_page_bytes_bounds_cut_records() {
     assert_eq!(kept.stats().pages, 1, "{:?}", kept.stats());
     same(&doc, &kept, &bounded(&c, 0)).expect("renders");
     assert_eq!(kept.stats().page_hits, 1, "{:?}", kept.stats());
+}
+
+/// T4 of brief S1-301 P1 (D2): a cut record is kept under `cut_page_bytes` equal to the bytes the
+/// store charges for it and dropped under one byte less, with a step list whose unused capacity
+/// is larger than the record's tables. The charge: what the store holds of window C less what it
+/// holds without the record.
+#[test]
+fn cut_page_bytes_exact() {
+    // 5,000 fills of 1 × 1 px inside C's columns and rows.
+    let more: String = (0..5000)
+        .map(|i| {
+            let (x, y) = (66.0 + (i % 70) as f64 * 0.72, 20.0 + (i / 70) as f64 * 0.6);
+            format!("{x:.2} {y:.2} 0.72 0.72 re f ")
+        })
+        .collect();
+    let doc = cut_page_with(&more);
+    let after = |bytes| {
+        let mut c = cut_window(90, 50, 80, 80);
+        c.limits.cut_page_bytes = bytes;
+        let kept = KeptDocument::new(doc.clone(), u64::MAX);
+        same(&doc, &kept, &c).expect("renders");
+        kept.stats()
+    };
+    let charge = after(u64::MAX).held - after(0).held;
+    for (bytes, facts) in [(charge, (1, 0)), (charge - 1, (0, 1))] {
+        let stats = after(bytes);
+        assert_eq!(
+            (stats.pages, stats.cut_pages_dropped),
+            facts,
+            "{bytes} of {charge}: {stats:?}"
+        );
+    }
+}
+
+/// T1 of brief S1-301 P1 (D1): a window of the whole page in one default band is served by the
+/// record of its first render, also at one thread, on a plain and on a composed page; it is the
+/// render without a window, but for `Spent::memory` on the composed page, and serves none. The
+/// third page, plain, has objects no window of the page holds, off the page and outside their
+/// clip: its record, of this window only, is not bounded by `cut_page_bytes` (D2), and the window
+/// reports only what it processed.
+#[test]
+fn whole_window_served() {
+    let content = "0 0.5 0 0 k 20 30 120 90 re f 0.2 0 0.7 0 k 60 80 110 100 re f \
+                   q 40 0 0 40 90 20 cm /Im Do Q";
+    let outside = "300 300 10 10 re f q 10 10 20 20 re W n 100 100 20 20 re f Q ";
+    for gs in ["", "/G gs ", outside] {
+        let mut pdf = Pdf::new("0 0 200 200", &format!("{gs}{content}"));
+        pdf.resources = "/XObject << /Im 5 0 R >>".into();
+        // The resources alone make a page composed.
+        let composed = gs.starts_with("/G");
+        if composed {
+            pdf.resources += " /ExtGState << /G << /ca 0.5 >> >>";
+        }
+        pdf.objects = vec![stream(
+            "/Type /XObject /Subtype /Image /Width 4 /Height 4 /ColorSpace /DeviceCMYK \
+             /BitsPerComponent 8",
+            &samples(64, 3),
+        )];
+        let doc = open(pdf.bytes());
+        let page = doc.page(1).unwrap().unwrap();
+        let measured = |options: &Options| format!("{:?}", render_measured(&doc, &page, options));
+        let kept = KeptDocument::new(doc.clone(), u64::MAX);
+        let window = whole_window();
+        let (mut one, mut none) = (window.clone(), window.clone());
+        one.threads = 1;
+        none.window = None;
+        let mut hits = Vec::new();
+        for options in [&window, &window, &one, &none] {
+            let before = kept.stats().page_hits;
+            assert_eq!(
+                measured(&with(options, &kept)),
+                measured(options),
+                "{gs:?}, threads {}, {:?}",
+                options.threads,
+                options.window
+            );
+            hits.push(kept.stats().page_hits - before);
+        }
+        let stats = kept.stats();
+        assert_eq!(hits, [0, 1, 1, 0], "{gs:?}: {stats:?}");
+        assert_eq!(stats.cut_pages_dropped, 0, "{gs:?}: {stats:?}");
+        if gs == outside {
+            continue;
+        }
+        let facts = |options: &Options| {
+            let mut rendered = render(&doc, &page, options).expect("renders");
+            if composed {
+                rendered.spent.memory = 0;
+            }
+            format!(
+                "{:?} {:?} {:?}",
+                rendered.plates, rendered.warnings, rendered.spent
+            )
+        };
+        assert_eq!(facts(&window), facts(&none), "{gs:?}: a window or none");
+    }
+}
+
+/// The window of a whole 200 × 200 pt page at 72 ppi: 4 threads and the default bands (one), no
+/// cut record kept.
+fn whole_window() -> Options {
+    let mut options = Options::new(72);
+    options.threads = 4;
+    options.limits.cut_page_bytes = 0;
+    options.window = Some(Window {
+        x: 0,
+        y: 0,
+        width: 200,
+        height: 200,
+    });
+    options
 }
 
 /// T4 of brief S1-207 P1: a 400 × 400 px page covered by one image; the page record of a window
@@ -1748,4 +1956,28 @@ fn records_render_as_fresh() {
     let after = probe.stats();
     assert_eq!((after.prepared, after.prepared_hits), (1, 1), "{after:?}");
     hook.done();
+}
+
+/// S1-296 P2: a page record of text in a font with an unknown `/Encoding` name holds the stand-in,
+/// as a render without a record. Catches the recorder answering for itself, not for its device.
+#[test]
+fn unknown_cmap_is_recorded_as_drawn() {
+    let mut pdf = Pdf::new("0 0 144 144", "BT /U 48 Tf 20 60 Td (HI) Tj ET");
+    pdf.resources = "/Font << /U << /Type /Font /Subtype /Type0 /BaseFont /PdfeTest \
+                     /Encoding /Foo-H /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 \
+                     /BaseFont /PdfeTest /CIDSystemInfo << /Registry (Adobe) \
+                     /Ordering (Identity) /Supplement 0 >> >>] >> >>"
+        .into();
+    let doc = open(pdf.bytes());
+    let kept = KeptDocument::new(doc.clone(), u64::MAX);
+    let mut options = banded(72);
+    options.window = Some(Window {
+        x: 0,
+        y: 0,
+        width: 100,
+        height: 144,
+    });
+    let served = same(&doc, &kept, &options).expect("renders");
+    assert_eq!(kept.stats().pages, 1, "{:?}", kept.stats());
+    assert!(served.omitted.is_empty(), "{:?}", served.omitted);
 }

@@ -680,7 +680,10 @@ mod tests {
         let unmapped = font(Refusal::Unmapped(ifpdf_model::Name::new(*b"FooBar")));
         let broken = font(Refusal::Broken("no glyf"));
         let only = font(Refusal::GsOnly("no hmtx"));
-        let cmap = font(Refusal::CMap("CMap /X".into()));
+        let cmap = font(Refusal::CMap(ifpdf_content::cmap::CMapFault {
+            kind: ifpdf_content::cmap::CMapFaultKind::UnknownName,
+            text: "CMap /X".into(),
+        }));
         let later = font(Refusal::Later("CFF2".into()));
         let unmodeled = Refused {
             task: "R10+",

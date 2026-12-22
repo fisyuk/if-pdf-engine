@@ -330,9 +330,11 @@ fn k8_values_and_other_families() {
 /// with a print `Link` without `/AP` and `/C [1 0 0]` (`ln_c` of measure `s1109_link`) on
 /// `tiffsep`. gs converts that border with `-dBlackVector` as the same border in content (measure
 /// `s1109_p2_black`), and the black step does not see it: the run is refused with the line of the
-/// render. Under `-difPDFDraft=true` the border is left out: since S1-263 P5-7 the page render
-/// leaves out an annotation gs draws by its own means, with its `render.unmodelled` note, so the
-/// draft has nothing to skip and writes no `render.draft` kind for it; the raster is the one of
+/// render. Under `-difPDFDraft=true` the border is left out: the black step's draft turns the
+/// viewer appearances off, and since S1-280 P3 M5 the page render then leaves out the appearances
+/// a reader draws by its own means with no record and no `render.unmodelled` note, as a gs raster
+/// draft draws none, so the draft has nothing to skip and writes no `render.draft` kind for it;
+/// the raster is the one of
 /// the run with `-dShowAnnots=false`, which is what the engine drew there before (measured with
 /// the base engine, block K4 of `measurements.md`). With
 /// `-dShowAnnots=false` and without the step the run ends with code 0. Catches the border drawn
@@ -371,10 +373,7 @@ fn s1109_link_border_is_not_drawn_after_the_black_step() {
     done(&[BV_ON, "-dShowAnnots=false"], "off.tif");
     let err = done(&[BV_ON, "-difPDFDraft=true"], "draft.tif");
     assert!(
-        err.contains(
-            "Warning: render.unmodelled: in.pdf: page 1: not drawn yet: an annotation appearance \
-             a reader draws by its own means\n"
-        ) && !err.contains("annotation_synth"),
+        !err.contains("render.unmodelled") && !err.contains("annotation_synth"),
         "{err}"
     );
     for plate in PLATES {

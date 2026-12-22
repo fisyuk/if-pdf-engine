@@ -304,7 +304,7 @@ fn decomposition_keeps_scale() {
         let l = f
             .load(
                 gid,
-                crate::glyph::flags(crate::Format::TrueType, false)
+                crate::glyph::flags(crate::Format::TrueType, false, false)
                     | ifpdf_freetype::LoadFlags::NO_HINTING,
             )
             .unwrap();
@@ -324,7 +324,7 @@ fn decomposition_keeps_scale() {
         let l = f
             .load(
                 gid,
-                crate::glyph::flags(crate::Format::TrueType, false)
+                crate::glyph::flags(crate::Format::TrueType, false, false)
                     | ifpdf_freetype::LoadFlags::NO_HINTING,
             )
             .unwrap();
@@ -485,7 +485,7 @@ fn llp64_bound_is_sound() {
         // 'H' and a glyph beyond `num_glyphs`: its load fails, `glyph::load` takes glyph 0 (§5.2)
         // and checks its box.
         let gids = [f.char_index(u32::from('H')).unwrap(), f.num_glyphs() + 1];
-        let flags = crate::glyph::flags(format, false);
+        let flags = crate::glyph::flags(format, false, false);
         for (&gid, &a) in gids.iter().flat_map(|g| values.iter().map(move |a| (g, a))) {
             for &b in &[0, 1 << 16, 1 << 24, (1 << 31) - 1] {
                 for &d in &values {
@@ -609,7 +609,7 @@ fn random_after_box_probe() {
                 .unwrap();
             f.set_transform(scaled.matrix);
             let guard = crate::glyph::Llp64 { bits, scaled, upem };
-            let flags = crate::glyph::flags(format, false);
+            let flags = crate::glyph::flags(format, false, false);
             let loaded = crate::glyph::load(&mut f, 2, flags, &mut false, Some(&guard))
                 .unwrap()
                 .unwrap();

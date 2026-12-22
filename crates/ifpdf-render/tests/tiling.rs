@@ -1126,24 +1126,71 @@ fn tt1_spacing_gs_mode_is_gs() {
 
 /// Scenes of the records `tiling_overlap_alpha` and `tiling_inherit_alpha` (step 0, item 4,
 /// `pred`): pattern TT 1, cell C over the whole `BBox` 30 × 10, step 20 (overlap along x 25–30 pt,
-/// gap along y 10–20 pt), a page fill with `ca 0.5`; the pattern resources are (kind, resources).
-const ALPHA_RECORDS: [(&str, &str); 3] = [
-    ("tiling_overlap_alpha", ""),
-    ("tiling_inherit_alpha", "/ExtGState << /U << /ca 0.5 >> >>"),
+/// gap along y 10–20 pt), a page fill with `ca 0.5`; the pattern resources are (kind, resources,
+/// whether the fill also has a soft mask that is 1 everywhere). Under a mask gs applies `ca` twice
+/// in a cell with `ca` or `/BM` (S1-280 P3 M6.1, measure `m6_tile`).
+const ALPHA_RECORDS: [(&str, &str, bool); 5] = [
+    ("tiling_overlap_alpha", "", false),
+    (
+        "tiling_inherit_alpha",
+        "/ExtGState << /U << /ca 0.5 >> >>",
+        false,
+    ),
     (
         "tiling_overlap_alpha",
         "/ExtGState << /U << /BM /Multiply >> >>",
+        false,
+    ),
+    (
+        "tiling_inherit_alpha",
+        "/ExtGState << /U << /ca 0.5 >> >>",
+        true,
+    ),
+    (
+        "tiling_overlap_alpha",
+        "/ExtGState << /U << /BM /Multiply >> >>",
+        true,
     ),
 ];
 
-fn alpha_pdf(res: &str) -> Vec<u8> {
+/// The graphics state of the scenes: `ca 0.5`, with `masked` a soft mask whose group (object 5)
+/// is 1 everywhere.
+fn alpha_state(masked: bool) -> &'static str {
+    if masked {
+        "/S << /ca 0.5 /SMask << /Type /Mask /S /Luminosity /G 5 0 R >> >>"
+    } else {
+        "/S << /ca 0.5 >>"
+    }
+}
+
+fn alpha_objects(p: &Pat, masked: bool) -> Vec<Vec<u8>> {
+    let mut objects = vec![p.object()];
+    if masked {
+        let group = b"1 g 0 0 200 100 re f";
+        let mut body = format!(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 200 100] /Group << /S /Transparency \
+             /CS /DeviceGray >> /Length {} >>\nstream\n",
+            group.len()
+        )
+        .into_bytes();
+        body.extend_from_slice(group);
+        body.extend_from_slice(b"\nendstream");
+        objects.push(body);
+    }
+    objects
+}
+
+fn alpha_pdf(res: &str, masked: bool) -> Vec<u8> {
     let p = pat(&format!("{C}0 0 30 10 re f"))
         .bbox("0 0 30 10")
         .res(res);
     pdf(
         "/S gs /Pattern cs /P scn 0 0 200 100 re f",
-        "/Pattern << /P 4 0 R >> /ExtGState << /S << /ca 0.5 >> >>",
-        &[p.object()],
+        &format!(
+            "/Pattern << /P 4 0 R >> /ExtGState << {} >>",
+            alpha_state(masked)
+        ),
+        &alpha_objects(&p, masked),
         (200, 100),
     )
 }
@@ -1194,11 +1241,11 @@ fn record_text(code: &str) -> String {
 #[test]
 fn alpha_records_by_standard() {
     let c = (255.0f64 * 0.5).round() as u32;
-    for (code, res) in ALPHA_RECORDS {
-        let pdf = alpha_pdf(res);
+    for (code, res, masked) in ALPHA_RECORDS {
+        let pdf = alpha_pdf(res, masked);
         let (r, standard) = own_with(&pdf, false, ifpdf_render::Rollback::default());
         let (over, outside, gap) = (cyan_at(&r, 25, 5), cyan_at(&r, 10, 5), cyan_at(&r, 10, 15));
-        assert_eq!((over, outside, gap), (c, c, 0), "{code} {res}");
+        assert_eq!((over, outside, gap), (c, c, 0), "{code} {res} {masked}");
         assert_eq!(standard, vec![record_text(code)], "{code} {res}");
         let rollback = ifpdf_render::Rollback::from_stand(code).expect("rollback");
         let (back, standard) = own_with(&pdf, false, rollback);
@@ -1227,17 +1274,20 @@ fn alpha_records_gs_mode_is_gs() {
     }
     let cache = common::cache();
     let dir = common::Temp::new("s149-alpha");
-    for (n, (code, res)) in ALPHA_RECORDS.iter().enumerate() {
+    for (n, (code, res, masked)) in ALPHA_RECORDS.iter().enumerate() {
         let p = pat(&format!("{C}0 0 30 10 re f"))
             .bbox("0 0 30 10")
             .res(res);
         let two = pdf(
             "q /S gs /Pattern cs /P scn 0 50 200 50 re f Q /Pattern cs /P scn 0 0 200 50 re f",
-            "/Pattern << /P 4 0 R >> /ExtGState << /S << /ca 0.5 >> >>",
-            &[p.object()],
+            &format!(
+                "/Pattern << /P 4 0 R >> /ExtGState << {} >>",
+                alpha_state(*masked)
+            ),
+            &alpha_objects(&p, *masked),
             (200, 100),
         );
-        for (m, pdf) in [alpha_pdf(res), two].into_iter().enumerate() {
+        for (m, pdf) in [alpha_pdf(res, *masked), two].into_iter().enumerate() {
             let name = format!("alpha_{n}_{m}");
             let input = common::input(&dir.0, &name, &pdf);
             let mut recipe = gsref::Recipe::new(gsref::Device::Tiffsep, 72);
@@ -3031,10 +3081,11 @@ fn image_under_a_mask_of_a_cell_keeps_its_pixels() {
 /// S1-247: an image from 3.6 to 32.4 pt under a soft mask of the state, in a group form under it or
 /// in the content of a mask paints at 72 ppi the pixels whose centres lie inside it (ISO 32000-2,
 /// 10.7.4): columns and rows 4 to 31, not 3 to 32 as fitted to whole pixels. So does its `/Mask`
-/// stream, and a stencil mask of one sample, painted with a tiling pattern too. After the `Q` that
-/// loses the mask of the state (`mask_lost` in `window.rs`) the pattern-painted one is fitted, as on a
-/// page without a mask. Catches a fit left in one of these places, and one taken from an object under
-/// no mask.
+/// stream, and a stencil mask of one sample, painted with a tiling pattern too; that one also after
+/// the `Q` of an object that used the mask of the state, which stays (8.4.2, 11.6.4.3; noted, S1-295
+/// item 12). After an `/SMask /None`, and in the gs mode, where that `Q` loses the mask, it is fitted,
+/// as on a page without a mask. Catches a fit left in one of these places, and one taken from an
+/// object under no mask.
 #[test]
 fn images_under_a_state_mask_lie_by_their_centres() {
     let image = |keys: &str, side: usize, data: &[u8]| {
@@ -3066,26 +3117,36 @@ fn images_under_a_state_mask_lie_by_their_centres() {
         let content = match place {
             "group" => "/G gs /Z Do".into(),
             "mask" => "/C gs 0 g 0 0 36 36 re f".into(),
-            "lost" => format!("/G gs q 1 g 0 0 1 1 re f Q {draw}"),
+            "after Q" => format!("/G gs q 1 g 0 0 1 1 re f Q {draw}"),
+            "none" => format!("/G gs q 1 g 0 0 1 1 re f Q /N gs {draw}"),
             _ => format!("/G gs {draw}"),
         };
         let mask = |group: u32| format!("<< /SMask << /S /Luminosity /G {group} 0 R >> >>");
-        let states = format!("/ExtGState << /G {} /C {} >>", mask(9), mask(11));
+        let none = "/N << /SMask /None >>";
+        let states = format!("/ExtGState << /G {} /C {} {none} >>", mask(9), mask(11));
         pdf(&content, &format!("{names} {states}"), &objects, (36, 36))
     };
-    for (draw, place) in [
-        ("/I", "page"),
-        ("/I", "group"),
-        ("/I", "mask"),
-        ("/M", "group"),
-        ("/S", "page"),
-        ("/S", "group"),
-        ("/S", "mask"),
-        ("/Pattern cs /P scn /S", "page"),
-        ("/Pattern cs /P scn /S", "lost"),
+    let mut gs = options();
+    gs.gs_mode = true;
+    for (draw, place, options, side) in [
+        ("/I", "page", options(), 4..32),
+        ("/I", "group", options(), 4..32),
+        ("/I", "mask", options(), 4..32),
+        ("/M", "group", options(), 4..32),
+        ("/S", "page", options(), 4..32),
+        ("/S", "group", options(), 4..32),
+        ("/S", "mask", options(), 4..32),
+        ("/Pattern cs /P scn /S", "page", options(), 4..32),
+        ("/Pattern cs /P scn /S", "after Q", options(), 4..32),
+        ("/Pattern cs /P scn /S", "after Q", gs, 3..33),
+        ("/Pattern cs /P scn /S", "none", options(), 3..33),
     ] {
-        let side = if place == "lost" { 3..33 } else { 4..32 };
-        let r = on_options(&page(draw, place), &options());
+        let (r, warnings) = with_warnings(&page(draw, place), &options);
+        assert_eq!(
+            warnings.iter().any(|w| w.contains("§8.4.2, §11.6.4.3")),
+            place == "after Q" && !options.gs_mode,
+            "{draw}, {place}: {warnings:?}"
+        );
         let gsref::Samples::U8(black) = &r.plates[3].ink else {
             panic!("8 bits");
         };
@@ -3105,19 +3166,26 @@ fn options() -> ifpdf_render::Options {
 }
 
 fn on_options(pdf: &[u8], options: &ifpdf_render::Options) -> gsref::Rendered {
+    with_warnings(pdf, options).0
+}
+
+/// The render and the texts of its warnings.
+fn with_warnings(pdf: &[u8], options: &ifpdf_render::Options) -> (gsref::Rendered, Vec<String>) {
     let doc = common::open(pdf);
     let page = doc.page(1).expect("page").expect("the page can be read");
     let r = ifpdf_render::render(&doc, &page, options).expect("own render");
-    common::to_gsref(&r.plates)
+    let warnings = r.warnings.iter().map(|w| w.text.to_string()).collect();
+    (common::to_gsref(&r.plates), warnings)
 }
 
 /// S1-243 (gs: measure `s243_mask`): a soft mask around the pattern, of the state or of a group it
-/// lies in, reaches the images of the cell in two cases. A cell with a blend mode among its signs
-/// keeps an image that is not reduced where an opaque cell has it, a stencil mask on a composite
-/// device only; a mode after another sign of the same sub-dictionary does not count. An opaque
-/// cell places an image with a `/Mask` stream as gs does on the page under that mask, reduced too in
-/// a group under it, but not under the mask of an outer cell. Catches a blend mode taken for any other
-/// sign, and the reverse; a mask left out for the `/Mask` image, which refused the reduced one.
+/// lies in, reaches the images of the cell in two cases in gs. A cell with a blend mode among its
+/// signs keeps an image that is not reduced where an opaque cell has it, a stencil mask on a
+/// composite device only; a mode after another sign of the same sub-dictionary does not count. An
+/// opaque cell places an image with a `/Mask` stream as gs does on the page under that mask, reduced
+/// too in a group under it, but not under the mask of an outer cell. The engine follows both in the
+/// gs mode; by the standard (S1-280 P3 M6.4, M6.5) both lie by the pixel centres, as on the page.
+/// Catches a blend mode taken for any other sign, and the reverse, and the fit of gs left.
 #[test]
 fn images_of_a_cell_under_a_mask_around_the_pattern() {
     const BLEND: &str = "/G << /BM /Multiply >>";
@@ -3130,7 +3198,7 @@ fn images_of_a_cell_under_a_mask_around_the_pattern() {
     // The cell with `signs`, or without them its content in tiles on the page: as it is, under a
     // mask that hides nothing (`M`), in a group form under it (`Z`); in an outer cell as it is (`o`)
     // and under the mask (`O`).
-    let page = |how: char, signs: Option<&str>, place: &str, image: &[u8], options: &_| {
+    let build = |how: char, signs: Option<&str>, place: &str, image: &[u8]| {
         let draw = format!("{place} cm /I Do Q");
         let tiles: String = (0..50)
             .map(|i| format!("q 1 0 0 1 {} {} cm {draw} Q ", i % 10 * 20, i / 10 * 20))
@@ -3169,15 +3237,32 @@ fn images_of_a_cell_under_a_mask_around_the_pattern() {
             'O' => format!("/M gs {outer}"),
             _ => content.into(),
         };
-        let page = pdf(&content, names, &objects, (200, 100));
-        common::plates_hash(&on_options(&page, options))
+        pdf(&content, names, &objects, (200, 100))
+    };
+    let page = |how: char, signs: Option<&str>, place: &str, image: &[u8], options: &_| {
+        common::plates_hash(&on_options(&build(how, signs, place, image), options))
+    };
+    // Whether the page has the record of an image a cell lays by the pixel centres.
+    let noted = |how: char, signs: Option<&str>, place: &str, image: &[u8]| {
+        let (_, standard) = own_with(
+            &build(how, signs, place, image),
+            false,
+            ifpdf_render::Rollback::default(),
+        );
+        standard
+            .iter()
+            .any(|t| t.contains("in a tiling pattern cell an image"))
     };
     let stencil = common::stream(
         "/Type /XObject /Subtype /Image /ImageMask true /Width 1 /Height 1 /BitsPerComponent 1",
         &[0],
     );
+    let mut gs = options();
+    gs.gs_mode = true;
+    // `kept`: gs keeps the accumulator's place, and so does the engine (a stencil mask on a
+    // composite device).
     for (what, image, place, options, kept) in [
-        ("enlarged", &gray_image(3), wide, &plates, true),
+        ("enlarged", &gray_image(3), wide, &plates, false),
         ("reduced", &gray_image(40), wide, &plates, false),
         ("stencil", &stencil, narrow, &plates, false),
         ("stencil, composite", &stencil, narrow, &composite, true),
@@ -3191,8 +3276,26 @@ fn images_of_a_cell_under_a_mask_around_the_pattern() {
             assert_eq!(page(how, Some(AFTER)), flat, "{what}, {how}: after");
         }
         assert_eq!(page(' ', Some(BLEND)), flat, "{what}: no mask");
+        // The record only where the place of gs gives other pixels: not without a mask, and not for
+        // a stencil mask, which lies as in gs.
+        assert_eq!(
+            noted('M', Some(BLEND), place, image),
+            what == "enlarged",
+            "{what}: record"
+        );
+        assert!(
+            !noted(' ', Some(BLEND), place, image),
+            "{what}: record without a mask"
+        );
     }
-    for (side, hows) in [(3, "MZ"), (40, "Z")] {
+    // In the gs mode an image that is not reduced lies there as gs lays it, by the accumulator.
+    let page_gs = |how: char, signs: Option<&str>| page(how, signs, wide, &gray_image(3), &gs);
+    let (flat, opaque) = (page_gs(' ', None), page_gs(' ', Some("")));
+    assert_ne!(opaque, flat, "gs mode");
+    for how in ['M', 'Z'] {
+        assert_eq!(page_gs(how, Some(BLEND)), opaque, "gs mode, {how}");
+    }
+    for side in [3, 40] {
         let dict = format!(
             "/Type /XObject /Subtype /Image /Width {side} /Height {side} /ColorSpace /DeviceGray \
              /BitsPerComponent 8 /Mask 8 0 R"
@@ -3201,17 +3304,36 @@ fn images_of_a_cell_under_a_mask_around_the_pattern() {
             .map(|i| (i % side * 37 + i / side * 91) as u8)
             .collect();
         let image = common::stream(&dict, &data);
-        // On the page such an image is fitted in the gs mode only (S1-247).
-        let mut gs = options();
-        gs.gs_mode = true;
+        // By the pixel centres in an opaque cell, under a mask around the pattern or not, reduced
+        // or not (ISO 32000-2, 10.7.4; S1-280 P3 M6.4): as the content in tiles on the page.
+        let flat = page(' ', None, wide, &image, &plates);
+        for (how, signs) in [(' ', ""), ('M', ""), ('Z', ""), ('O', ""), ('M', BLEND)] {
+            assert_eq!(
+                page(how, Some(signs), wide, &image, &plates),
+                flat,
+                "{side}, {how:?} {signs}: a /Mask stream"
+            );
+        }
+        assert!(noted(' ', Some(""), wide, &image), "{side}: record");
+        // The gs mode fits it as gs does on the page under the mask (S1-247), not under the mask
+        // of an outer cell; reduced, only in a group under the mask (under a mask of the state gs
+        // draws it, the gs mode refuses it, as before S1-243).
         let fitted = page('Z', None, wide, &image, &gs);
-        let page = |how: char, signs: Option<&str>| page(how, signs, wide, &image, &plates);
+        let hows = if side == 3 { "MZ" } else { "Z" };
         for how in hows.chars() {
-            assert_eq!(page(how, Some("")), fitted, "{side}, {how}: a /Mask stream");
+            assert_eq!(
+                page(how, Some(""), wide, &image, &gs),
+                fitted,
+                "gs mode {side}, {how}"
+            );
         }
         if side == 3 {
-            let outer = page('o', Some(""));
-            assert_eq!(page('O', Some("")), outer, "an outer cell");
+            let outer = page('o', Some(""), wide, &image, &gs);
+            assert_eq!(
+                page('O', Some(""), wide, &image, &gs),
+                outer,
+                "gs mode: an outer cell"
+            );
         }
     }
 }

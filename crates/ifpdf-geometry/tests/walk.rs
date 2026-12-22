@@ -287,3 +287,33 @@ fn text_under_its_own_text_clip() {
         assert!(hits > 0, "{name}: no edges");
     }
 }
+
+/// S1-296 P2: text in a font with an unknown `/Encoding` name, which the render draws in a
+/// stand-in, has the bounds of the page whose `Tf` name is found nowhere. Catches the walk leaving
+/// the show out.
+#[test]
+fn text_of_an_unknown_cmap_has_the_bounds_of_its_stand_in() {
+    let bounds = |name: &str| {
+        let doc = support::open(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R /Resources << \
+              /Font << /U << /Type /Font /Subtype /Type0 /BaseFont /PdfeTest /Encoding /Foo-H \
+              /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /PdfeTest \
+              /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> >>] >> >> \
+              >> >>"
+                .to_vec(),
+            support::stream(
+                "",
+                format!("BT /{name} 48 Tf 20 20 Td (HI) Tj ET").as_bytes(),
+            ),
+        ]);
+        let page = doc.page(1).expect("page 1").expect("page");
+        let geometry = PageGeometry::new(&doc, &page, &Options::default()).expect("a walk");
+        let text = geometry.objects().iter().find(|o| o.kind == Kind::Text);
+        text.unwrap_or_else(|| panic!("{name}: the show")).bounds
+    };
+    let unknown = bounds("U");
+    assert!(unknown[0] < unknown[2] && unknown[1] < unknown[3]);
+    assert_eq!(unknown, bounds("Nope"));
+}

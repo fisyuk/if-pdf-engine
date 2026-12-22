@@ -31,3 +31,273 @@ fn mul_add_rounds_once() {
     assert_eq!(a.mul_add(a, -1.0), 2f32.powi(-11) + 2f32.powi(-24));
     assert_eq!(a * a - 1.0, 2f32.powi(-11));
 }
+
+mod fault_free {
+    use std::collections::BTreeMap;
+
+    use ifpdf_model::filter::Work;
+    use ifpdf_model::{Bytes, Document, ObjId};
+
+    use super::super::{Function, Node, Reader};
+    use crate::{Limits, Reading};
+
+    fn stream(dict: &str, data: &[u8]) -> Vec<u8> {
+        let mut out = format!("<<{dict} /Length {}>>stream\n", data.len()).into_bytes();
+        out.extend_from_slice(data);
+        out.extend_from_slice(b"\nendstream");
+        out
+    }
+
+    fn parse_objects(objects: BTreeMap<u32, Vec<u8>>) -> Function {
+        let mut all = objects;
+        all.insert(1, b"<</Type /Catalog /Pages 2 0 R>>".to_vec());
+        all.insert(2, b"<</Type /Pages /Kids [3 0 R] /Count 1>>".to_vec());
+        all.insert(
+            3,
+            b"<</Type /Page /Parent 2 0 R /MediaBox [0 0 1 1]>>".to_vec(),
+        );
+        let mut pdf = b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n".to_vec();
+        let size = all.keys().max().map_or(1, |max| max + 1);
+        let mut offsets = BTreeMap::new();
+        for (number, body) in &all {
+            offsets.insert(*number, pdf.len());
+            pdf.extend_from_slice(format!("{number} 0 obj\n").as_bytes());
+            pdf.extend_from_slice(body);
+            pdf.extend_from_slice(b"\nendobj\n");
+        }
+        let xref = pdf.len();
+        pdf.extend_from_slice(format!("xref\n0 {size}\n").as_bytes());
+        pdf.extend_from_slice(b"0000000000 65535 f\r\n");
+        for number in 1..size {
+            match offsets.get(&number) {
+                Some(offset) => {
+                    pdf.extend_from_slice(format!("{offset:010} 00000 n\r\n").as_bytes())
+                }
+                None => pdf.extend_from_slice(b"0000000000 65535 f\r\n"),
+            }
+        }
+        pdf.extend_from_slice(
+            format!("trailer\n<</Size {size} /Root 1 0 R>>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+        );
+        let doc = Document::open(Bytes::from(pdf), &ifpdf_model::Limits::default()).expect("doc");
+        let limits = Limits::default();
+        let mut work = Work::new(limits.decoded);
+        let value = doc.value(ObjId::new(10, 0)).expect("read").expect("obj 10");
+        let mut reader = Reader {
+            doc: &doc,
+            limits: &limits,
+            work: &mut work,
+            reading: Reading::Gs,
+        };
+        Function::parse(&mut reader, Node::Value(value))
+            .expect("parse result")
+            .expect("valid function")
+    }
+
+    fn parse_one(body: Vec<u8>) -> Function {
+        let mut objects = BTreeMap::new();
+        objects.insert(10, body);
+        parse_objects(objects)
+    }
+
+    fn assert_safe(f: &Function) {
+        assert!(f.fault_free_unit(), "expected fault-free function");
+        // Soundness check: `fault_free_unit` must not touch `outside` `OnceLock`.
+        assert!(f.outside.get().is_none());
+        let mut out = vec![0.0f32; f.outputs().max(1)];
+        let mut input = vec![0.0f32; f.inputs().max(1)];
+        for step in 0..=8 {
+            let x = step as f32 / 8.0;
+            input.fill(x);
+            for reading in [Reading::Gs, Reading::Standard] {
+                let res = f.eval(&input, &mut out, reading);
+                assert!(res.is_ok(), "safe function faulted at {x}: {res:?}");
+                assert!(
+                    out.iter().take(f.outputs()).all(|v| v.is_finite()),
+                    "safe function gave non-finite output at {x}: {out:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn type0_sampled() {
+        let linear = parse_one(stream(
+            "/FunctionType 0 /Domain [0 1] /Range [0 1] /Size [2] /BitsPerSample 8 /Order 1",
+            &[0, 255],
+        ));
+        assert_safe(&linear);
+
+        let cubic = parse_one(stream(
+            "/FunctionType 0 /Domain [0 1] /Range [0 1] /Size [4] /BitsPerSample 8 /Order 3 /Encode [0 3] /Decode [0.2 0.8]",
+            &[0, 85, 170, 255],
+        ));
+        assert_safe(&cubic);
+
+        let degenerate_domain = parse_one(stream(
+            "/FunctionType 0 /Domain [0.5 0.5] /Range [0 1] /Size [2] /BitsPerSample 8",
+            &[0, 255],
+        ));
+        assert!(!degenerate_domain.fault_free_unit());
+
+        let overflow_decode = parse_one(stream(
+            "/FunctionType 0 /Domain [0 1] /Range [0 1] /Size [2] /BitsPerSample 8 /Decode [-300000000000000000000000000000000000000.0 300000000000000000000000000000000000000.0]",
+            &[0, 255],
+        ));
+        assert!(!overflow_decode.fault_free_unit());
+    }
+
+    #[test]
+    fn type2_exponential() {
+        for dict in [
+            "<</FunctionType 2 /Domain [0 1] /N 1 /C0 [0] /C1 [1]>>",
+            "<</FunctionType 2 /Domain [0 1] /N 2 /C0 [0 0] /C1 [1 0.5]>>",
+            "<</FunctionType 2 /Domain [0 1] /N 0 /C0 [0] /C1 [1]>>",
+            "<</FunctionType 2 /Domain [0.5 1] /N -1 /C0 [0] /C1 [1]>>",
+            "<</FunctionType 2 /Domain [-1 1] /N 2 /C0 [0] /C1 [1]>>",
+        ] {
+            let f = parse_one(dict.as_bytes().to_vec());
+            assert_safe(&f);
+        }
+
+        for dict in [
+            "<</FunctionType 2 /Domain [0 1] /N -1 /C0 [0] /C1 [1]>>",
+            "<</FunctionType 2 /Domain [-1 -0.5] /N 0.5 /C0 [0] /C1 [1]>>",
+            "<</FunctionType 2 /Domain [0 1] /N 1 /C0 [-300000000000000000000000000000000000000.0] /C1 [300000000000000000000000000000000000000.0]>>",
+        ] {
+            let f = parse_one(dict.as_bytes().to_vec());
+            assert!(!f.fault_free_unit(), "expected unsafe: {dict}");
+        }
+    }
+
+    #[test]
+    fn type3_stitching() {
+        // Safe stitching over Type 0, Type 2, and Type 4 (including reversed Encode [1 0] into sqrt / N 0.5).
+        let mut objects = BTreeMap::new();
+        objects.insert(
+            11,
+            stream(
+                "/FunctionType 0 /Domain [0 1] /Range [0 1] /Size [2] /BitsPerSample 8",
+                &[0, 255],
+            ),
+        );
+        objects.insert(
+            12,
+            b"<</FunctionType 2 /Domain [0 1] /N 0.5 /C0 [0] /C1 [1]>>".to_vec(),
+        );
+        objects.insert(
+            13,
+            stream("/FunctionType 4 /Domain [0 1] /Range [0 1]", b"{ sqrt }"),
+        );
+        objects.insert(
+            10,
+            b"<</FunctionType 3 /Domain [0 1] /Range [0 1] /Functions [11 0 R 12 0 R 13 0 R] /Bounds [0.3 0.7] /Encode [0 1 1 0 1 0]>>".to_vec(),
+        );
+        let safe = parse_objects(objects);
+        assert_safe(&safe);
+
+        // Reachable faulting Type 2 subfunction.
+        let mut objects = BTreeMap::new();
+        objects.insert(
+            11,
+            b"<</FunctionType 2 /Domain [0 1] /N -1 /C0 [0] /C1 [1]>>".to_vec(),
+        );
+        objects.insert(
+            12,
+            b"<</FunctionType 2 /Domain [0 1] /N 1 /C0 [0] /C1 [1]>>".to_vec(),
+        );
+        objects.insert(
+            10,
+            b"<</FunctionType 3 /Domain [0 1] /Functions [11 0 R 12 0 R] /Bounds [0.5] /Encode [0 1 0 1]>>".to_vec(),
+        );
+        assert!(!parse_objects(objects).fault_free_unit());
+
+        // Unsorted /Bounds.
+        let mut objects = BTreeMap::new();
+        objects.insert(
+            11,
+            b"<</FunctionType 2 /Domain [0 1] /N 1 /C0 [0] /C1 [1]>>".to_vec(),
+        );
+        objects.insert(
+            10,
+            b"<</FunctionType 3 /Domain [0 1] /Functions [11 0 R 11 0 R 11 0 R] /Bounds [0.7 0.3] /Encode [0 1 0 1 0 1]>>".to_vec(),
+        );
+        assert!(!parse_objects(objects).fault_free_unit());
+
+        // Type 4 subfunction `{ 0 ln }` outputting -inf inside Type 3.
+        let mut objects = BTreeMap::new();
+        objects.insert(
+            11,
+            stream(
+                "/FunctionType 4 /Domain [0 1] /Range [-10 10]",
+                b"{ pop 0 ln }",
+            ),
+        );
+        objects.insert(
+            10,
+            b"<</FunctionType 3 /Domain [0 1] /Functions [11 0 R] /Bounds [] /Encode [0 1]>>"
+                .to_vec(),
+        );
+        assert!(!parse_objects(objects).fault_free_unit());
+
+        // Shared deep binary Type 3 DAG: hits step budget quickly and returns false.
+        let mut objects = BTreeMap::new();
+        objects.insert(
+            20,
+            b"<</FunctionType 2 /Domain [0 1] /N 1 /C0 [0] /C1 [1]>>".to_vec(),
+        );
+        for level in 1..=20u32 {
+            let child = if level == 1 { 20 } else { 100 + level - 1 };
+            let id = if level == 20 { 10 } else { 100 + level };
+            objects.insert(
+                id,
+                format!(
+                    "<</FunctionType 3 /Domain [0 1] /Functions [{child} 0 R {child} 0 R] /Bounds [0.5] /Encode [0 1 0 1]>>"
+                )
+                .into_bytes(),
+            );
+        }
+        assert!(!parse_objects(objects).fault_free_unit());
+    }
+
+    #[test]
+    fn type4_calculator() {
+        let safe = parse_one(stream(
+            "/FunctionType 4 /Domain [0 1] /Range [0 10]",
+            b"{ dup dup 0.5 gt { 1 add ln } { 0.5 add sqrt } ifelse exch pop dup 255 div add 1 2 copy pop pop 1 index pop pop 1 2 3 4 4 -1 roll pop pop pop pop }",
+        ));
+        assert_safe(&safe);
+
+        let deep_overflow = format!("{{ {} }}", "1 ".repeat(260));
+        let mut unsafe_programs: Vec<&str> = vec![
+            "{ 0 div }",
+            "{ 1 exch div }",
+            "{ cvi 0 idiv }",
+            "{ 10 mul cvi 4 mod 3 sub 1 exch div }",
+            "{ 0.5 gt { 16777217 } { 16777216.0 } ifelse cvi 16777217 sub 1 exch div }",
+            "{ 0.5 gt { 16777220 } { 16777220.0 } ifelse 1 add cvi 16777221 sub 1 exch div }",
+            "{ 0.5 gt { 16777220 } { 16777220.0 } ifelse 1 sub cvi 16777219 sub 1 exch div }",
+            "{ 0.5 gt { 4097 } { 4097.0 } ifelse 4097 mul cvi 16785409 sub 1 exch div }",
+            "{ 0.5 sub sqrt }",
+            "{ ln }",
+            "{ dup atan }",
+            "{ -1 exp }",
+            "{ 0.5 sub 0.5 exp }",
+            "{ pop 10000000000.0 dup mul dup mul 0 mul }",
+            "{ pop pop }",
+            "{ true add }",
+            "{ pop }",
+            "{ 0 gt }",
+            "{ 0.5 gt { 1 } if }",
+        ];
+        unsafe_programs.push(&deep_overflow);
+
+        for prog in unsafe_programs {
+            let f = parse_one(stream(
+                "/FunctionType 4 /Domain [0 1] /Range [0 1]",
+                prog.as_bytes(),
+            ));
+            assert!(!f.fault_free_unit(), "expected unsafe Type 4: {prog}");
+        }
+    }
+}

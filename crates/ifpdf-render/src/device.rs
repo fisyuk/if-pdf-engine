@@ -16,9 +16,10 @@ mod shows;
 mod text;
 mod tiles;
 
-pub(crate) use tiles::{TILING_INHERIT_ALPHA, TILING_OVERLAP_ALPHA, TILING_TT1_SPACING};
+pub(crate) use tiles::{Masks, TILING_INHERIT_ALPHA, TILING_OVERLAP_ALPHA, TILING_TT1_SPACING};
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
 use ifpdf_color::{Converter, Equivalent, Ink, Notes, Op, Painted, indexed_index};
@@ -170,6 +171,7 @@ struct WorkB {
     touched: u64,
     gs_differs: [u64; ifpdf_blend::GS_ERRORS],
     luminosity_differs: u64,
+    ko_iso_zero: u64,
     peak: u64,
 }
 
@@ -337,6 +339,9 @@ pub(crate) struct Device<'d> {
     pub(crate) limits: crate::Limits,
     planes_memory: u64,
     draft: bool,
+    /// [`crate::Options::viewer_appearances`]: off, the run's record of an annotation a reader
+    /// draws by its own means is not kept ([`Sink::omitted`]; S1-280 P3 M5).
+    viewer_appearances: bool,
     /// The cancel flag of the run (brief S1-174, D4): the loops over the rows of one image poll it.
     pub(crate) cancel: ifpdf_host::Cancel,
     /// The store of decoded page parts (brief S1-178): the image records.
@@ -363,12 +368,27 @@ pub(crate) struct Device<'d> {
     /// The records of the objects the page leaves out: the interpreter's, handed
     /// by [`Sink::omitted`], and the device's own ([`Device::omit`]).
     pub(crate) omitted: ifpdf_model::Omissions,
+    /// The records of the objects it draws with a repair, by [`Sink::repaired`].
+    pub(crate) repaired: ifpdf_model::RepairedSet,
     /// The outer paints of the cells and glyphs being run: the first is the
     /// outermost, by which the device folds its own records.
     outers: Vec<ifpdf_content::Outer>,
     /// The device's records born inside the cells and glyphs of the outer paint that can still
     /// paint ([`Folds`]).
-    folded: Folds,
+    folded: Folds<(Option<ifpdf_model::ObjId>, Option<usize>, &'static str)>,
+    /// The same of its repair records, by the cause's place, the reason and the note's text.
+    folded_mends: Folds<MendKey>,
+    /// The place of the operator outside a cell and a glyph whose object the device left out
+    /// whole: the interpreter's repairs of that object give no record ([`Sink::repaired`]).
+    left: Option<(Option<ifpdf_model::ObjId>, usize)>,
+    /// The repairs of the paint in hand: they wait for its end, since an object left out whole
+    /// gives none.
+    mends: Mends,
+    /// The font repairs the show in hand has told: a show comes in several paints.
+    font_said: Vec<Arc<str>>,
+    /// The repairs found in the paint in hand of a records run, for a recording that asks for
+    /// them: a replay makes no such run.
+    pub(crate) records_mended: Option<Vec<ifpdf_model::Repaired>>,
     /// The colour the converter left out at the paint in hand: the sides
     /// (1 the fill, 2 the stroke) and the first record's reason and note.
     colour_out: ColourOut,
@@ -490,7 +510,7 @@ pub(crate) struct Device<'d> {
 /// The cut of image sampling to a window's held area (brief S1-207 P1, D2–D4): a plain draw after
 /// its warm row, a valued draw with its values pass (brief S1-215 P1); and of a shading draw's
 /// drawing rectangle (brief S1-230 P1, D1–D3).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct ImageCut {
     /// H: the window's held columns and rows in page device pixels; the page without a window.
     held: ifpdf_raster::PixelRect,
@@ -500,7 +520,9 @@ pub(crate) struct ImageCut {
     /// An eligible draw's area was not inside H: its sampling (an image) or its drawing
     /// rectangle (a shading) was cut; or a window cut an eligible path's fill ranges (brief
     /// S1-215 P2); or a clip area was built over the window (S1-233 (K), [`Device::cut_clip`]).
-    cut: bool,
+    /// Set by [`ImageCut::mark_cut`] only; the capture of the fill list reads it to bound itself
+    /// (S1-301 P1, [`Device::capture`]).
+    cut: Arc<AtomicBool>,
     /// The open page, form and soft mask groups with their own colour space (D3 (ii)).
     pub(crate) spaced: u32,
     /// A window is held ([`ImageCut::hold`]): without one no path is cut (brief S1-215 P2).
@@ -516,6 +538,10 @@ pub(crate) struct ImageCut {
     /// S1-215 P4, the coordinator's decision 7 (d)): the counters of such a phase A differ between
     /// windows of either side of [`half`].
     unbuilt: bool,
+    /// S1-293: a rough window render ([`crate::Options::rough_window`]); never without a window.
+    /// What misses H is left out by its box whatever later objects read of it, and the clips are
+    /// built over H only.
+    rough: bool,
 }
 
 /// S1-215 P4 (B): the clip of a cut window's path ([`Device::lazy_clip`]).
@@ -801,20 +827,58 @@ impl ImageCut {
                 y1: i32::try_from(height).unwrap_or(i32::MAX),
             },
             extent: None,
-            cut: false,
+            cut: Arc::new(AtomicBool::new(false)),
             spaced: 0,
             window: false,
             height: i32::try_from(height).unwrap_or(i32::MAX),
             width: i32::try_from(width).unwrap_or(i32::MAX),
             paths: ifpdf_raster::RowCut::default(),
             unbuilt: false,
+            rough: false,
         }
     }
 
-    /// The window's held area H, page device pixels.
-    pub(crate) fn hold(&mut self, held: ifpdf_raster::PixelRect) {
+    /// The window's held area H, page device pixels; `rough`: the render is a rough one (S1-293).
+    pub(crate) fn hold(&mut self, held: ifpdf_raster::PixelRect, rough: bool) {
         self.held = held;
         self.window = true;
+        self.rough = rough;
+    }
+
+    /// Whether the render is a rough window render (S1-293).
+    pub(crate) fn rough(&self) -> bool {
+        self.rough
+    }
+
+    /// Whether rendering is clipped to a window.
+    pub(crate) fn window(&self) -> bool {
+        self.window
+    }
+
+    /// Whether `rect` lies completely inside the held area H.
+    pub(crate) fn contains(&self, rect: &ifpdf_raster::PixelRect) -> bool {
+        inside(rect, &self.held)
+    }
+
+    /// H is the whole page raster: no window, or one that holds the page.
+    pub(crate) fn holds_page(&self) -> bool {
+        let page = ifpdf_raster::PixelRect {
+            x0: 0,
+            y0: 0,
+            x1: self.width,
+            y1: self.height,
+        };
+        inside(&page, &self.held)
+    }
+
+    /// The held area H.
+    pub(crate) fn held(&self) -> ifpdf_raster::PixelRect {
+        self.held
+    }
+
+    /// The window left something out.
+    pub(crate) fn mark_cut(&mut self) {
+        self.cut.store(true, Ordering::Relaxed);
     }
 
     /// The row window of a path (brief S1-215 P2): H's rows for an eligible one (`eligible`);
@@ -830,9 +894,10 @@ impl ImageCut {
 
     /// Whether the render's eligible paths take the window's rows: a window under half of the
     /// page's rows. Only such a render reads the clips of its eligible paths through
-    /// [`Device::lazy_clip`], whose boxes go into its work and memory (brief S1-215 P4 (B)).
+    /// [`Device::lazy_clip`], whose boxes go into its work and memory (brief S1-215 P4 (B)). A
+    /// rough render (S1-293) takes them in every window.
     pub(crate) fn rows_cut(&self) -> bool {
-        self.window && !half(&self.held, self.height)
+        self.window && (self.rough || !half(&self.held, self.height))
     }
 
     /// The side of [`half`] whose counters phase A holds, where they depend on it
@@ -848,7 +913,7 @@ impl ImageCut {
             return;
         }
         if cut.cut {
-            self.cut = true;
+            self.mark_cut();
         } else {
             self.paths.add(cut);
         }
@@ -879,7 +944,7 @@ impl ImageCut {
             None => rect,
         });
         if !inside(&rect, &self.held) {
-            self.cut = true;
+            self.mark_cut();
         }
         rect.intersect(&self.held)
     }
@@ -891,7 +956,7 @@ impl ImageCut {
 
     /// An eligible draw's sampling or drawing rectangle was cut.
     pub(crate) fn cut(&self) -> bool {
-        self.cut
+        self.cut.load(Ordering::Relaxed)
     }
 
     /// E: `None` when no eligible draw sampled.
@@ -1012,7 +1077,11 @@ pub(crate) fn shape(
     // The fill list (brief S1-36, R2, R4): more than one band — phase B by bands. One thread —
     // one band per pass (the coordinator's decision, part 3, cheap pages): the bands are needed
     // for the threads, the passes hold the memory; the whole page — a write at once, without a
-    // list. An explicit band height (tests A2, measurements) — at any number of threads.
+    // list. An explicit band height (tests A2, measurements) — at any number of threads. A window
+    // render takes the list also where it holds the whole page in one band (brief S1-301 P1, D1),
+    // so that a store keeps its page record: by the options alone, whether they name a store or
+    // not, since `Spent` with a store equals `Spent` without one. A rough window's render has no
+    // page record and stays on the path of its rows.
     let rows = match options.band_rows {
         0 if options.threads <= 1 => rows_geometry.height.max(1),
         0 => crate::list::band_rows(rows_geometry.width, names.len(), options.bits, composing),
@@ -1029,7 +1098,7 @@ pub(crate) fn shape(
         memory,
         compose_memory,
         rows,
-        list: g.height > rows || !whole || cut,
+        list: g.height > rows || !whole || cut || options.window.is_some() && !options.rough_window,
     }
 }
 
@@ -1264,6 +1333,7 @@ impl<'d> Device<'d> {
             limits: options.limits,
             planes_memory: memory,
             draft: options.draft,
+            viewer_appearances: options.viewer_appearances,
             cancel: options.cancel.clone(),
             kept,
             spent: Spent {
@@ -1292,8 +1362,14 @@ impl<'d> Device<'d> {
             far: false,
             images: crate::image::Page::new(&options.limits, options.draft),
             omitted: ifpdf_model::Omissions::default(),
+            repaired: ifpdf_model::RepairedSet::default(),
             outers: Vec::new(),
             folded: Folds::default(),
+            folded_mends: Folds::default(),
+            left: None,
+            mends: Mends::default(),
+            font_said: Vec::new(),
+            records_mended: None,
             colour_out: ColourOut::default(),
             last_op: None,
             mask_drops: Vec::new(),
@@ -1407,6 +1483,7 @@ impl<'d> Device<'d> {
             *x = x.saturating_add(y);
         }
         work.luminosity_differs = work.luminosity_differs.saturating_add(b.luminosity_differs);
+        work.ko_iso_zero = work.ko_iso_zero.saturating_add(b.ko_iso_zero);
         work.peak = work.peak.saturating_add(b.peak);
         work
     }
@@ -1488,15 +1565,20 @@ impl<'d> Device<'d> {
     }
 
     /// Capture the fill list for a page record (brief S1-178 P2, D9): the device's sink and the
-    /// compositor's; `None` off the fill list.
+    /// compositor's; `None` off the fill list. `limit`: the store's. `bound`: the bytes of a record
+    /// whose render was cut ([`ImageCut::cut`]), `u64::MAX` for none (S1-301 P1).
     pub(crate) fn capture(
         &mut self,
         limit: u64,
+        bound: u64,
     ) -> Option<Arc<std::sync::Mutex<crate::list::Capture>>> {
         let Target::List(sink) = &mut self.target else {
             return None;
         };
-        let capture = Arc::new(std::sync::Mutex::new(crate::list::Capture::new(limit)));
+        let cut = Arc::clone(&self.image_cut.cut);
+        let capture = Arc::new(std::sync::Mutex::new(crate::list::Capture::bounded(
+            limit, cut, bound,
+        )));
         sink.capture(&capture, 0);
         if let Some(sink) = self.compose.as_mut().and_then(compose::Compose::sink_mut) {
             sink.capture(&capture, 1);
@@ -1898,6 +1980,11 @@ impl<'d> Device<'d> {
 
     /// The part of [`Sink::operator`] every operator takes after the compositor's.
     fn operator_common(&mut self) {
+        // An operator of a cell or a glyph runs before the outer paint's own is over.
+        if self.outers.is_empty() {
+            self.left = None;
+            self.font_said.clear();
+        }
         if self
             .text_stroked
             .is_some_and(|(depth, ..)| depth == self.tilings_depth())
@@ -2115,9 +2202,27 @@ impl<'d> Device<'d> {
             return self.area(node);
         };
         let held = self.image_cut.held.intersect(&page);
+        if self.image_cut.rough {
+            if self.image_cut.misses(&bound) {
+                self.image_cut.mark_cut();
+                return Ok(Arc::new(Area::Runs(Runs::default())));
+            }
+            return self.held_area_of(node, held);
+        }
         if !self.image_cut.rows_cut() || !inside(&bound.intersect(&page), &held) {
             return self.area(node);
         }
+        self.held_area_of(node, held)
+    }
+
+    /// The clip area of `node` built over the base `held` ([`Device::cut_clip`]). In a rough render
+    /// (S1-293) a whole area in the cache is cut to `held`, and an empty area stays empty.
+    fn held_area_of(
+        &mut self,
+        node: &Arc<Clip>,
+        held: ifpdf_raster::PixelRect,
+    ) -> Result<Arc<Area>, Error> {
+        let rough = self.image_cut.rough;
         let base = Arc::new(Area::Rect(held));
         let mut chain: Vec<Arc<Clip>> = Vec::new();
         let mut current = Arc::clone(node);
@@ -2125,6 +2230,16 @@ impl<'d> Device<'d> {
         let (mut area, cut) = loop {
             if let Clip::Page = *current {
                 break (Arc::clone(&base), true);
+            }
+            if rough {
+                if let Some(area) = self.cut_cache.get(&current) {
+                    break (area, true);
+                }
+                if let Some(area) = self.cache.get(&current) {
+                    let area = Arc::new(text::meet(&area, &base));
+                    self.cut_cache.insert(current, Arc::clone(&area));
+                    break (area, true);
+                }
             }
             if let Some(area) = self.cache.get(&current) {
                 break (area, false);
@@ -2142,17 +2257,27 @@ impl<'d> Device<'d> {
         while let Some(node) = chain.pop() {
             area = self.build_node(&node, area, &base, !cut)?;
             if cut {
-                self.image_cut.cut = true;
+                self.image_cut.mark_cut();
                 self.cut_cache.insert(node, Arc::clone(&area));
             } else {
                 self.cache.insert(node, Arc::clone(&area));
             }
             self.spent.memory = self.spent.memory.max(self.memory_now());
         }
-        if cut && area.is_empty() {
+        if cut && area.is_empty() && !rough {
             return self.area(node);
         }
         Ok(area)
+    }
+
+    /// The clip area a draw reads: [`Device::area`], in a rough render (S1-293) cut to the held
+    /// area ([`Device::clip_of`]).
+    pub(crate) fn draw_area(&mut self, node: &Arc<Clip>) -> Result<Arc<Area>, Error> {
+        if self.image_cut.rough {
+            self.clip_of(node)
+        } else {
+            self.area(node)
+        }
     }
 
     /// S1-233 (K): the clip of `node` for a fact reader that does not walk a path (the image draw,
@@ -2209,7 +2334,8 @@ impl<'d> Device<'d> {
         {
             return false;
         }
-        if !self.composing() {
+        // S1-293: a rough render cuts the paths whose runs a consumer of the compositor reads whole.
+        if self.image_cut.rough || !self.composing() {
             return true;
         }
         let (other, overprint) = self.whole_path_readers(state, stroke);
@@ -2318,6 +2444,15 @@ impl<'d> Device<'d> {
         self.spent.memory = self.spent.memory.max(self.memory_now());
         match first {
             Some(bound) if !build => Ok(LazyClip::Bound(bound)),
+            // S1-293: a node that must be built is built over the held area; the page is itself.
+            _ if self.image_cut.rough && self.cuttable() && !matches!(**node, Clip::Page) => {
+                match *self.base {
+                    Area::Rect(page) => self
+                        .held_area_of(node, self.image_cut.held.intersect(&page))
+                        .map(LazyClip::Area),
+                    _ => self.area(node).map(LazyClip::Area),
+                }
+            }
             _ => self.area(node).map(LazyClip::Area),
         }
     }
@@ -2368,6 +2503,10 @@ impl<'d> Device<'d> {
     /// where a consumer other than overprint reads more than its pixels
     /// ([`Device::whole_path_readers`]) or where its overprint state hangs on its draw
     /// ([`Device::cull_overprint`]).
+    ///
+    /// S1-293: a rough render culls by the boxes alone: also a paint coloured by a shading pattern,
+    /// a paint whose readers, overprint state or §5.4 transition keep it otherwise (its soft mask
+    /// is taken as its draw takes it, [`Device::touch_mask`]).
     fn cull(&mut self, paint: &Paint<'_>) -> Option<Flow> {
         if !self.image_cut.window
             || !paint.visible
@@ -2386,7 +2525,11 @@ impl<'d> Device<'d> {
             };
         }
         let state = paint.state;
-        let pattern = |color: &Color<'_>| matches!(&*color.space, ColorSpace::Pattern { .. });
+        let rough = self.image_cut.rough;
+        // A colour that keeps the paint: any pattern, in a rough render a tiling one.
+        let pattern = |color: &Color<'_>| {
+            matches!(&*color.space, ColorSpace::Pattern { .. }) && (!rough || tiling_color(color))
+        };
         // The object's box, whether it has a stroke part, the stroke's §5.4 transition and the
         // image's space for its overprint.
         let mut memory = None;
@@ -2397,7 +2540,10 @@ impl<'d> Device<'d> {
                 fill,
                 stroke: false,
                 ..
-            } if fill.is_some() && !pattern(&state.fill) && self.path_cut(state, false) => {
+            } if fill.is_some()
+                && !pattern(&state.fill)
+                && (rough || self.path_cut(state, false)) =>
+            {
                 let raster = raster_path(&path.segments, state.ctm.gs, (0, 0));
                 let drawn = match (
                     ifpdf_raster::reach_rows(&raster, 0.0),
@@ -2417,15 +2563,20 @@ impl<'d> Device<'d> {
                 ..
             } if !pattern(&state.stroke)
                 && (fill.is_none() || !pattern(&state.fill))
-                && self.path_cut(state, true)
-                && (fill.is_none() || self.path_cut(state, false)) =>
+                && (rough
+                    || self.path_cut(state, true)
+                        && (fill.is_none() || self.path_cut(state, false))) =>
             {
                 // A fill with a stroke under the compositor with overprint: a temporary group
                 // (S1-215 P4 audit (i)).
-                if fill.is_some() && self.whole_path_readers(state, true).1 {
+                if !rough && fill.is_some() && self.whole_path_readers(state, true).1 {
                     return None;
                 }
-                memory = Some(self.stroke_cull_memory(path, state)?);
+                memory = match self.stroke_cull_memory(path, state) {
+                    None if rough => Some(false),
+                    None => return None,
+                    known => known,
+                };
                 (self.stroke_box(path, state), true)
             }
             PaintKind::Image(image) if !(image.masks.stencil && pattern(&state.fill)) => {
@@ -2452,14 +2603,18 @@ impl<'d> Device<'d> {
             _ => (None, false),
         };
         let drawn = drawn?;
-        if self.whole_path_readers(state, stroke).0 {
+        if !rough && self.whole_path_readers(state, stroke).0 {
             return None;
         }
         let image = match &paint.kind {
             PaintKind::Image(_) => Some(image_space),
             _ => None,
         };
-        let op_seen = self.cull_overprint(state, stroke, image)?;
+        let op_seen = match self.cull_overprint(state, stroke, image) {
+            None if rough => false,
+            None => return None,
+            Some(seen) => seen,
+        };
         if !self.image_cut.misses(&drawn) {
             let clip = match self.cull_clip(&state.clip) {
                 Ok(clip) => clip,
@@ -2484,8 +2639,21 @@ impl<'d> Device<'d> {
         if op_seen {
             self.cull_op_seen();
         }
-        self.image_cut.cut = true;
+        if rough {
+            self.touch_mask(state.soft_mask.as_ref());
+        }
+        self.image_cut.mark_cut();
         Some(Flow::Continue)
+    }
+
+    /// S1-293: whether a rough render leaves out the form or group of the box `bbox` under
+    /// `matrix` as a whole: its box misses the held area.
+    pub(crate) fn rough_misses(&self, bbox: &ifpdf_model::Rect, matrix: &[f64; 6]) -> bool {
+        self.image_cut.rough
+            && self.cuttable()
+            && self.records_depth == 0
+            && rect_through(bbox, matrix)
+                .is_some_and(|rect| self.image_cut.misses(&pixel_box(&rect)))
     }
 
     /// S1-276 D1: the box of the clip `node` from the clip call the paint makes, made before the
@@ -2678,7 +2846,7 @@ impl<'d> Device<'d> {
                 let area = match (built, lazy) {
                     (Some(area), _) => area,
                     (None, Some(bound)) => self.cut_clip(&state.clip, bound)?,
-                    (None, None) => self.area(&state.clip)?,
+                    (None, None) => self.draw_area(&state.clip)?,
                 };
                 let area = self.glyph_cut(area);
                 if area.is_empty() {
@@ -2845,6 +3013,7 @@ impl<'d> Device<'d> {
                 own.luminosity_differs = own
                     .luminosity_differs
                     .saturating_add(replay.work.luminosity_differs);
+                own.ko_iso_zero = own.ko_iso_zero.saturating_add(replay.work.ko_iso_zero);
                 if self.compose.is_some() {
                     let (a, b) = (&mut self.list.b, &replay.work);
                     a.pixels = a
@@ -2856,6 +3025,7 @@ impl<'d> Device<'d> {
                     }
                     a.luminosity_differs =
                         a.luminosity_differs.saturating_add(b.luminosity_differs);
+                    a.ko_iso_zero = a.ko_iso_zero.saturating_add(b.ko_iso_zero);
                     a.peak = a.peak.saturating_add(b.peak);
                 }
                 self.list.failed |= replay.failed;
@@ -2877,6 +3047,7 @@ impl<'d> Device<'d> {
             a.luminosity_differs = a
                 .luminosity_differs
                 .saturating_add(carry.luminosity_differs);
+            a.ko_iso_zero = a.ko_iso_zero.saturating_add(carry.ko_iso_zero);
         }
         self.target = Target::Bands(bands);
         error
@@ -2936,6 +3107,7 @@ impl<'d> Device<'d> {
             spent.masks = work.masks;
             spent.touched = work.touched;
             spent.compose_gs_differs = work.gs_differs;
+            spent.ko_iso_zero = work.ko_iso_zero;
             // S1-50 C8b: points where the non-separable modes by ISO 32000-2 §11.3.5.3 and by
             // the gs integer rule differ.
             if let Some(slot) = spent
@@ -3232,11 +3404,6 @@ pub(crate) const UNMODELLED: &str = "render.unmodelled";
 pub(crate) fn unmodelled_text(kind: &str) -> String {
     format!("not drawn yet: {kind}")
 }
-/// A kind the engine does not draw yet (S1-263 P5-2): a paint of a Type 3 `d0` glyph under a soft
-/// mask the glyph sets itself, inside a show under a soft mask at `/TK false`
-/// ([`Device::glyph_own_mask`]).
-const GLYPH_OWN_MASK: &str =
-    "paint of a d0 glyph under its own soft mask inside a show's soft mask at TK false";
 /// A kind the engine does not draw yet (guard): a fill of text or stencil with a tiling pattern
 /// bypassing the region collection (`Tr` 2, 6 the interpreter divides into a fill and a stroke).
 const TILING_TEXT_MASK: &str = "fill of text or a stencil mask with a tiling pattern";
@@ -3503,8 +3670,8 @@ impl Device<'_> {
                     text.loads_end();
                 }
                 let left = self.text.as_mut().and_then(text::Text::take_left);
-                if let Some((code, text, whole)) = left {
-                    self.omit_paint(paint, "font", code, text, whole);
+                if let Some((reason, code, text, whole)) = left {
+                    self.omit_paint(paint, reason, code, text, whole);
                 }
                 match drawn {
                     Ok(()) => Flow::Continue,
@@ -3553,6 +3720,15 @@ impl Device<'_> {
             Err(error) => return self.fail(error),
         };
         if !run {
+            return Flow::Skip;
+        }
+        // S1-293: a form whose box misses the window of a rough render (with the compositor:
+        // [`Device::compose_enter`]).
+        if !self.composing()
+            && let Scope::Form { matrix, bbox, .. } = scope
+            && self.rough_misses(bbox, &matrix.gs.map(f64::from))
+        {
+            self.image_cut.mark_cut();
             return Flow::Skip;
         }
         // A soft mask without the compositor (16 bit, 'draft'): the content of the mask group does
@@ -3904,13 +4080,17 @@ impl Device<'_> {
     /// The one way the device births its own records: inside a cell or a
     /// glyph the outer paint's record, once per occurrence, inner place and reason.
     pub(crate) fn omit(&mut self, record: ifpdf_model::Omitted) {
+        self.mends.out |= record.whole;
         let Some(outer) = self.outers.first() else {
+            if let (true, Some(offset)) = (record.whole, record.offset) {
+                self.left = Some((record.stream, offset));
+            }
             self.omitted.push(record);
             return;
         };
         let first = self
             .folded
-            .first(outer, record.stream, record.offset, record.reason);
+            .first(outer, (record.stream, record.offset, record.reason));
         let folded = ifpdf_model::Omitted {
             kind: outer.kind,
             bounds: outer.bounds,
@@ -3922,6 +4102,57 @@ impl Device<'_> {
         };
         if first {
             self.omitted.push(folded);
+        }
+    }
+
+    /// The paint in hand is drawn with a repair, `reason`, noted under (`code`, `text`): its
+    /// record is born at the paint's end ([`Device::mends_end`]).
+    pub(crate) fn mend(&mut self, reason: &'static str, code: &'static str, text: Arc<str>) {
+        let mend = (reason, code, text);
+        if !self.mends.held.contains(&mend) {
+            self.mends.held.push(mend);
+        }
+    }
+
+    /// The records of the repairs of `paint`, drawn: `held` in the order of their notes. A font's
+    /// repair is of the whole show, told once, its place the show's own; another is of the paint's
+    /// own data. Inside a cell or a glyph the record is the outer paint's, once per occurrence and
+    /// repair, as [`Device::omit`] folds the omissions.
+    fn mends_end(&mut self, paint: &Paint<'_>, held: Vec<Mend>) {
+        let at = ifpdf_content::Paint::omitted(paint, self.media, "", "", String::new());
+        for (reason, code, text) in held {
+            let outer = self.outers.first();
+            if reason == "font" && outer.is_none() {
+                if self.font_said.contains(&text) {
+                    continue;
+                }
+                self.font_said.push(Arc::clone(&text));
+            }
+            let own = (at.stream, at.offset);
+            let mut record = ifpdf_model::Repaired::new(at.kind, reason, code, text);
+            record.clause = ifpdf_content::clause_of(&record.text);
+            (record.bounds, record.object) = (at.bounds, at.object);
+            (record.stream, record.offset) = own;
+            (record.cause_stream, record.cause_offset) = own;
+            if let Some(outer) = outer {
+                record.kind = outer.kind;
+                (record.bounds, record.object) = (outer.bounds, outer.object);
+                (record.stream, record.offset) = (outer.stream, outer.offset);
+                if reason == "font" {
+                    (record.cause_stream, record.cause_offset) = (outer.stream, outer.offset);
+                }
+                let cause = (record.cause_stream, record.cause_offset);
+                let key = (cause.0, cause.1, reason, Arc::clone(&record.text));
+                if !self.folded_mends.first(outer, key) {
+                    continue;
+                }
+            }
+            if self.records_depth > 0
+                && let Some(kept) = self.records_mended.as_mut()
+            {
+                kept.push(record.clone());
+            }
+            self.repaired.push(record);
         }
     }
 
@@ -4066,11 +4297,35 @@ fn standard_nothing(space: &ColorSpace) -> bool {
 
 impl Sink for Device<'_> {
     fn omitted(&mut self, record: ifpdf_model::Omitted) {
+        if !self.viewer_appearances && crate::own_appearance_out(record.code, &record.text) {
+            return;
+        }
         self.omitted.push(record);
+    }
+
+    fn takes_repairs(&self) -> bool {
+        true
+    }
+
+    fn repaired(&mut self, record: ifpdf_model::Repaired) {
+        if !self.viewer_appearances && crate::own_appearance_out(record.code, &record.text) {
+            return;
+        }
+        // The device left the object out whole: its omission stands alone.
+        if let (Some(left), Some(offset)) = (self.left, record.offset)
+            && left == (record.stream, offset)
+        {
+            return;
+        }
+        self.repaired.push(record);
     }
 
     /// The device takes the records of a cell no tile ran.
     fn takes_records(&self) -> bool {
+        true
+    }
+
+    fn draws_broken_cmaps(&self) -> bool {
         true
     }
 
@@ -4100,14 +4355,16 @@ impl Sink for Device<'_> {
             // A `d0` glyph shown at `/TK false`: its knockout group (S1-263
             // P5-2).
             b"d0" => {
-                return match self.compose_glyph_d0(op.state) {
+                return match self.compose_glyph_group(op.state, false) {
                     Ok(()) => Flow::Continue,
                     Err(error) => self.fail(error),
                 };
             }
-            // The Type 3 glyph cache frame (brief S1-18, R10).
+            // The Type 3 glyph cache frame (brief S1-18, R10); a glyph the cache refuses, its
+            // knockout group under the show's mask (S1-280 P3 M2, D4).
             b"d1" => {
-                return match self.glyph_d1(op.operands, op.state) {
+                let opened = self.glyph_d1(op.operands, op.state);
+                return match opened.and_then(|()| self.compose_glyph_group(op.state, true)) {
                     Ok(()) => Flow::Continue,
                     Err(error) => self.fail(error),
                 };
@@ -4136,17 +4393,9 @@ impl Sink for Device<'_> {
         if self.error.is_some() {
             return Flow::Stop;
         }
-        // A paint of a `d0` glyph under its own soft mask inside the show's (S1-263 P5-2): left
-        // out, one record per glyph.
-        if paint.visible
-            && let Some(first) = self.glyph_own_mask(paint.state)
-        {
-            if first {
-                let text = unmodelled_text(GLYPH_OWN_MASK);
-                self.shading.warn(UNMODELLED, text.clone());
-                self.omit_paint(paint, "unmodelled", UNMODELLED, text, true);
-            }
-            return Flow::Continue;
+        // A paint of a `d0` glyph under its own soft mask inside the show's (S1-280 P3 M2).
+        if paint.visible {
+            self.glyph_own_mask_note(paint.state);
         }
         // S1-276 D1: a paint whose box misses the window's held area is culled before any
         // other call; a stroke part that can write the §5.4 memory is noted first.
@@ -4177,6 +4426,7 @@ impl Sink for Device<'_> {
             self.shading.born = None;
         }
         let colour_out = std::mem::take(&mut self.colour_out);
+        self.mends = Mends::default();
         let flow = if self.records_depth > 0 {
             // A records run draws nothing: its paints' checks birth their records.
             self.records_paint(paint)
@@ -4224,6 +4474,13 @@ impl Sink for Device<'_> {
             if let Some(record) = self.shading.born.take() {
                 self.omit(record);
             }
+            for text in std::mem::take(&mut self.shading.mended) {
+                self.mend("shading", crate::GS_REPAIR, text.into());
+            }
+        }
+        let mends = std::mem::take(&mut self.mends);
+        if paint.visible && !mends.out && !mends.held.is_empty() {
+            self.mends_end(paint, mends.held);
         }
         flow
     }
@@ -4640,7 +4897,8 @@ mod tests {
 
     /// One thread — one band per pass, the whole page — a write at once without a list (the
     /// coordinator's decision, part 3, cheap pages); an explicit band height (A2) and more than one
-    /// thread — the list by bands.
+    /// thread — the list by bands; a window of the whole page — the list, a rough one without it
+    /// (T2 of brief S1-301 P1).
     #[test]
     fn one_thread_is_one_band_unless_rows_given() {
         let bytes = page_of(2000, b"0 0 0 1 k 0 0 500 500 re f");
@@ -4650,10 +4908,24 @@ mod tests {
         )
         .unwrap();
         let page = doc.page(1).unwrap().unwrap();
-        for (threads, band_rows, list) in [(1, 0, false), (1, 7, true), (4, 0, true)] {
+        let whole = Some(crate::Window {
+            x: 0,
+            y: 0,
+            width: 2000,
+            height: 2000,
+        });
+        for (threads, band_rows, window, rough, list) in [
+            (1, 0, None, false, false),
+            (1, 7, None, false, true),
+            (4, 0, None, false, true),
+            (1, 0, whole, false, true),
+            (1, 0, whole, true, false),
+        ] {
             let mut options = Options::new(72);
             options.threads = threads;
             options.band_rows = band_rows;
+            options.window = window;
+            options.rough_window = rough;
             assert!(
                 crate::list::band_rows(2000, 4, Bits::Eight, false) < 2000,
                 "a page taller than the default band"
@@ -4661,7 +4933,7 @@ mod tests {
             assert_eq!(
                 list_spans(&doc, &page, &options).is_some(),
                 list,
-                "threads {threads}, rows in a band {band_rows}"
+                "threads {threads}, rows in a band {band_rows}, window {window:?}, rough {rough}"
             );
         }
     }
@@ -4723,6 +4995,15 @@ mod tests {
     impl Sink for Grab<'_, '_> {
         fn omitted(&mut self, record: ifpdf_model::Omitted) {
             self.device.omitted(record)
+        }
+        fn takes_repairs(&self) -> bool {
+            self.device.takes_repairs()
+        }
+        fn repaired(&mut self, record: ifpdf_model::Repaired) {
+            self.device.repaired(record)
+        }
+        fn draws_broken_cmaps(&self) -> bool {
+            self.device.draws_broken_cmaps()
         }
         fn operator(&mut self, op: &Operator<'_>) -> Flow {
             self.device.operator(op)
@@ -4949,31 +5230,45 @@ mod tests {
     }
 }
 
-/// The device's records born inside the cells and glyphs of one outer paint
-/// ([`ifpdf_content::Outer::occurrence`]), by inner stream, inner offset and reason: tiles and
-/// glyph repeats add nothing. Only the outer paint that can still paint is kept: the interpreter
-/// runs all its cells and glyphs before the next outer paint opens, so a new occurrence drops the
-/// keys of the one before, and the set holds at most the inner sites of one paint.
+/// A repair of a paint: the reason, and the code and the text of its note.
+type Mend = (&'static str, &'static str, Arc<str>);
+
+/// A repair record born inside a cell or a glyph: the cause's place, the reason, the note's text.
+type MendKey = (
+    Option<ifpdf_model::ObjId>,
+    Option<usize>,
+    &'static str,
+    Arc<str>,
+);
+
+/// What the device repaired of the paint in hand ([`Device::mend`]).
 #[derive(Debug, Default)]
-struct Folds {
-    occurrence: u64,
-    keys: std::collections::HashSet<(Option<ifpdf_model::ObjId>, Option<usize>, &'static str)>,
+struct Mends {
+    held: Vec<Mend>,
+    /// The paint was left out whole.
+    out: bool,
 }
 
-impl Folds {
-    /// Whether the record of `outer` at the inner place and reason is its first.
-    fn first(
-        &mut self,
-        outer: &ifpdf_content::Outer,
-        stream: Option<ifpdf_model::ObjId>,
-        offset: Option<usize>,
-        reason: &'static str,
-    ) -> bool {
+/// The device's records born inside the cells and glyphs of one outer paint
+/// ([`ifpdf_content::Outer::occurrence`]), by the key `K` (of an omission its inner stream, inner
+/// offset and reason): tiles and glyph repeats add nothing. Only the outer paint that can still
+/// paint is kept: the interpreter runs all its cells and glyphs before the next outer paint opens,
+/// so a new occurrence drops the keys of the one before, and the set holds at most the inner sites
+/// of one paint.
+#[derive(Debug, Default)]
+struct Folds<K> {
+    occurrence: u64,
+    keys: std::collections::HashSet<K>,
+}
+
+impl<K: Eq + std::hash::Hash> Folds<K> {
+    /// Whether the record of `outer` under `key` is its first.
+    fn first(&mut self, outer: &ifpdf_content::Outer, key: K) -> bool {
         if outer.occurrence != self.occurrence {
             self.keys.clear();
             self.occurrence = outer.occurrence;
         }
-        let first = self.keys.insert((stream, offset, reason));
+        let first = self.keys.insert(key);
         #[cfg(test)]
         FOLD_PEAK.with(|peak| peak.set(peak.get().max(self.keys.len())));
         first

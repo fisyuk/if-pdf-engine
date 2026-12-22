@@ -1000,22 +1000,23 @@ impl Device<'_> {
         let (mut group, mut per_tile, mut cell_alpha) = (None, None, None);
         if let Some(paint) = pending.paint {
             let gs = self.gs_tiles(tiling, &grid, &paint);
-            let gs_rule = self.gs_mode()
-                || match gs {
-                    GsTiles::Same => false,
-                    GsTiles::PerTile | GsTiles::Baked(_) => self.rollback.tiling_overlap_alpha,
-                    GsTiles::Inherit(_) | GsTiles::InheritNormal(_) => {
-                        self.rollback.tiling_inherit_alpha
-                    }
-                };
-            let rule = if gs_rule { gs } else { GsTiles::Same };
-            match gs {
-                GsTiles::Same => {}
-                _ if gs_rule => {}
-                GsTiles::PerTile | GsTiles::Baked(_) => self.tiling_note(TILING_OVERLAP_ALPHA),
-                GsTiles::Inherit(_) | GsTiles::InheritNormal(_) => {
-                    self.tiling_note(TILING_INHERIT_ALPHA)
+            // The kind of the record; a cell of class C inherits under a state mask only, and the
+            // text of `tiling_overlap_alpha` names its resources (S1-280 P3 M6.1).
+            let kind = match gs {
+                GsTiles::Same => None,
+                GsTiles::Inherit(_) | GsTiles::InheritNormal(_)
+                    if tiling.transparency == CellTransparency::Alpha =>
+                {
+                    Some((TILING_INHERIT_ALPHA, self.rollback.tiling_inherit_alpha))
                 }
+                _ => Some((TILING_OVERLAP_ALPHA, self.rollback.tiling_overlap_alpha)),
+            };
+            let gs_rule = self.gs_mode() || kind.is_some_and(|(_, rolled_back)| rolled_back);
+            let rule = if gs_rule { gs } else { GsTiles::Same };
+            if let Some((text, _)) = kind
+                && !gs_rule
+            {
+                self.tiling_note(text);
             }
             match rule {
                 _ if self.rollback.tiling_group_per_tile => per_tile = Some(paint),
@@ -1111,9 +1112,18 @@ impl Device<'_> {
     fn gs_tiles(&mut self, tiling: &Tiling<'_>, grid: &Grid, paint: &TilesPaint) -> GsTiles {
         let key = (tiling.pattern.id(), tiling.matrix.gs.map(f32::to_bits));
         let first = *self.tiling_first.entry(key).or_insert(paint.state_alpha);
-        // State mask: gs — one group (C127 in all classes).
+        // State mask: gs — one group (C127 in all classes), in Normal mode the cell of classes B and
+        // C also starts with the `ca`, `CA` of the first drawing, so they apply twice (S1-280 P3
+        // M6.1, measure `m6_tile`: `c_m`, `b_m`). Another mode under a mask is not measured.
         if paint.mask.is_some() {
-            return GsTiles::Same;
+            return if paint.normal
+                && tiling.transparency != CellTransparency::None
+                && first != (1.0, 1.0)
+            {
+                GsTiles::Inherit(first)
+            } else {
+                GsTiles::Same
+            };
         }
         // The blend mode is not Normal (measurement of step 10: Multiply, Screen, Multiply with `ca
         // 0.5`): class A with overlap — each tile separately in the drawing mode (also at `ca` 1);

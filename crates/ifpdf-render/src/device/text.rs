@@ -7,9 +7,10 @@
 //! no painting path of its own. The registration of spot colourants — by `cs`/`CS`, as for paths:
 //! for text it is not its own (queue line R7–R9).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use ifpdf_content::cmap::CMapFaultKind;
 use ifpdf_content::{Feature, Font, FontKind, GState, Glyph, Paint};
 use ifpdf_font::{Fonts, GlyphImage, Refusal, Seg};
 use ifpdf_raster::clip::{clip, clip_with};
@@ -205,13 +206,17 @@ pub(crate) struct Text<'d> {
     fonts: Fonts<'d, 'd>,
     /// The resolution by axes (brief S1-78 P2a, item 1).
     res: ifpdf_font::Resolution,
-    /// The first font refusal of the show in hand (S1-263 P5-6): the code and text of the record
-    /// that leaves the show out ([`Device::paint_text`]), and whether the whole show is (a refusal
-    /// of the font, not of one glyph).
-    left: Option<(&'static str, String, bool)>,
+    /// The first font refusal of the show in hand (S1-263 P5-6): the reason, code, and text of
+    /// the record that leaves the show out ([`Device::paint_text`]), and whether the whole show is
+    /// (a refusal of the font, not of one glyph).
+    left: Option<(&'static str, &'static str, String, bool)>,
+    /// Last non-limit/non-pdf refusal from [`Text::width`], keyed by `Font` pointer address and
+    /// cleared when `width` succeeds on that font (Step 3 / D16).
+    width_refusals: std::collections::HashMap<usize, Refusal>,
     warnings: Vec<ifpdf_model::Warning>,
-    /// The fonts (by `Arc` address) already reported: substitution, type not by key.
-    told: BTreeSet<usize>,
+    /// The fonts (by `Arc` address) already reported: substitution, type not by key; with the
+    /// note of the repair the font's program is drawn with ([`Text::mended`]).
+    told: BTreeMap<usize, Option<Arc<str>>>,
     /// The `pdf.by_standard` texts already said on the page: a record — once per page, not per
     /// event (security review of step 5: 10⁶ empty clips — one record).
     said: BTreeSet<&'static str>,
@@ -268,8 +273,9 @@ impl<'d> Text<'d> {
             fonts,
             res: ifpdf_font::Resolution(axes),
             left: None,
+            width_refusals: std::collections::HashMap::new(),
             warnings: Vec::new(),
-            told: BTreeSet::new(),
+            told: BTreeMap::new(),
             said: BTreeSet::new(),
             noted: BTreeSet::new(),
             unnoted: 0,
@@ -335,6 +341,13 @@ impl<'d> Text<'d> {
         self.font_note_as("pdf.content", text);
     }
 
+    /// The note of the repair `font`, told by [`Text::ready`], is drawn with: a program not read
+    /// or read after a repair.
+    fn mended(&self, font: &Arc<Font>) -> Option<Arc<str>> {
+        let key = Arc::as_ptr(font) as *const () as usize;
+        self.told.get(&key).cloned().flatten()
+    }
+
     /// A font record of `code` under the cap of [`font_note`](Self::font_note): the D1 note of
     /// brief S1-168 replaces a class 2 note, so it counts against the same [`FONT_NOTES`] (diff
     /// review P1, item 4).
@@ -351,8 +364,12 @@ impl<'d> Text<'d> {
     }
 
     /// Text warnings; a glyph choice by the standard where gs has another glyph — one
-    /// `pdf.by_standard` per page with items (brief S1-18, step 5).
+    /// `pdf.by_standard` per page with items (brief S1-18, step 5). A font with a glyph drawn only
+    /// by the repair of its glyph count — a `pdf.gs_repair` note (S1-280-P3f F1).
     pub(crate) fn take_warnings(&mut self) -> Vec<ifpdf_model::Warning> {
+        for (name, repair) in self.fonts.repairs() {
+            self.font_note_as(crate::GS_REPAIR, format!("font /{name}: {repair}"));
+        }
         if self.unnoted > 0 {
             self.warnings.push(crate::warning(
                 "pdf.content",
@@ -385,11 +402,18 @@ impl<'d> Text<'d> {
     /// limit — a device error.
     pub(crate) fn width(&mut self, font: &Arc<Font>, code: u32) -> Result<Option<f64>, Error> {
         self.code_seen(font, code, None);
+        let key = std::ptr::from_ref(font.as_ref()) as usize;
         match self.fonts.metrics(font, code) {
-            Ok(m) => Ok(Some(m.advance)),
+            Ok(m) => {
+                self.width_refusals.remove(&key);
+                Ok(Some(m.advance))
+            }
             Err(Refusal::Limit { what, limit }) => Err(self.limit(what, limit)),
             Err(Refusal::Pdf(e)) => Err(Error::Pdf(e)),
-            Err(_) => Ok(None),
+            Err(refusal) => {
+                self.width_refusals.insert(key, refusal);
+                Ok(None)
+            }
         }
     }
 
@@ -445,12 +469,19 @@ impl<'d> Text<'d> {
     /// A font refusal (S1-263 P5-6): a limit or a model error is an error; any other leaves the
     /// show in hand out, its note on the page and kept for the show's record: `pdf.content`
     /// naming the clause for font input the standard forbids — ISO 32000-2 9.7.5.2 for a Type0
-    /// `/Encoding` name outside the predefined CMaps, 9.9 for a program outside its format's bounds
-    /// ([`Refusal::Broken`]; brief S1-280 P1, S4) — else `render.unmodelled` with the kind's text.
+    /// `/Encoding` name outside the predefined CMaps, 9.7.5.3 for a broken or circular CMap stream,
+    /// 9.9 for a program outside its format's bounds ([`Refusal::Broken`]; brief S1-280 P1, S4) —
+    /// else `render.unmodelled` with the kind's text.
     fn refuse(&mut self, font: &Font, refusal: Refusal) -> Result<(), Error> {
         let clause = match &refusal {
-            Refusal::CMap(_) => matches!(font.cmap, Some(ifpdf_content::CMapKind::Predefined(_)))
-                .then_some("9.7.5.2"),
+            Refusal::CMap(fault) => match fault.kind {
+                CMapFaultKind::UnknownName => Some("9.7.5.2"),
+                CMapFaultKind::UnknownBase
+                | CMapFaultKind::NoMapping
+                | CMapFaultKind::Cycle
+                | CMapFaultKind::Broken => Some("9.7.5.3"),
+                CMapFaultKind::Limit => None,
+            },
             Refusal::Broken(_) => Some("9.9"),
             _ => None,
         };
@@ -459,13 +490,24 @@ impl<'d> Text<'d> {
 
     /// A glyph whose position is unknown (no width; R7) leaves its show out by [`Text::refuse`]'s
     /// rule: `pdf.content` naming ISO 32000-2 9.7.4.3 and Table 115 for a vertical font whose `/W2`
-    /// did not parse (brief S1-280 P1, S4), `render.unmodelled` from any other cause (the file may
-    /// be valid).
+    /// did not parse (brief S1-280 P1, S4), CMap refusal and last width refusal via `refuse`, else
+    /// `render.unmodelled`.
     fn no_width(&mut self, font: &Font) -> Result<(), Error> {
-        let clause = font
-            .vertical_widths_unparsed()
-            .then_some("9.7.4.3, Table 115");
-        self.refuse_by(font, Refusal::Later(NO_WIDTH.into()), clause)
+        if font.vertical_widths_unparsed() {
+            return self.refuse_by(
+                font,
+                Refusal::Later(NO_WIDTH.into()),
+                Some("9.7.4.3, Table 115"),
+            );
+        }
+        if let Some(fault) = font.cmap_fault() {
+            return self.refuse(font, Refusal::CMap(fault.clone()));
+        }
+        let key = std::ptr::from_ref(font) as usize;
+        if let Some(refusal) = self.width_refusals.get(&key).cloned() {
+            return self.refuse(font, refusal);
+        }
+        self.refuse_by(font, Refusal::Later(NO_WIDTH.into()), None)
     }
 
     /// [`Text::refuse`] with the clause that forbids the font input, if any.
@@ -480,21 +522,36 @@ impl<'d> Text<'d> {
             Refusal::Pdf(e) => return Err(Error::Pdf(e)),
             other => other,
         };
+        let missing = matches!(refusal, Refusal::Unmapped(_));
         let Some(refused) = refused_font(refusal, font_feature(font)) else {
             return Ok(());
         };
-        let note = match clause {
-            Some(clause) => ("pdf.content", forbidden_text(&refused.kind, clause)),
-            None => (super::UNMODELLED, super::unmodelled_text(&refused.kind)),
+        let (reason, code, text) = if missing {
+            (
+                "font_missing",
+                "pdf.content",
+                format!(
+                    "{}: the font is missing from the environment, the show is not drawn",
+                    refused.kind
+                ),
+            )
+        } else if let Some(clause) = clause {
+            ("font", "pdf.content", forbidden_text(&refused.kind, clause))
+        } else {
+            (
+                "font",
+                super::UNMODELLED,
+                super::unmodelled_text(&refused.kind),
+            )
         };
-        self.font_note_as(note.0, note.1.clone());
-        self.left.get_or_insert((note.0, note.1, false));
+        self.font_note_as(code, text.clone());
+        self.left.get_or_insert((reason, code, text, false));
         Ok(())
     }
 
-    /// The record of the show in hand left out by a font refusal, taken: its code, text and
-    /// whether the whole show is left out.
-    pub(crate) fn take_left(&mut self) -> Option<(&'static str, String, bool)> {
+    /// The record of the show in hand left out by a font refusal, taken: its reason, code, text,
+    /// and whether the whole show is left out.
+    pub(crate) fn take_left(&mut self) -> Option<(&'static str, &'static str, String, bool)> {
         self.left.take()
     }
 
@@ -570,30 +627,35 @@ impl<'d> Text<'d> {
 
     /// The font program is ready: class 2 warnings — once per font (R5). `Ok(false)` — the refusal
     /// is recorded, the glyphs of the font are not drawn. An embedded program read as not embedded
-    /// (brief S1-168, D1) gives a `pdf.gs_repair` note instead of the class 2 one; the render takes
-    /// it into `repairs`.
+    /// (brief S1-168, D1) gives a `pdf.gs_repair` note instead of the class 2 one, one read after a
+    /// repair (S1-280-P3f F2) the same code; the render takes them into `repairs`.
     fn ready(&mut self, font: &Arc<Font>) -> Result<bool, Error> {
         let program = match self.fonts.program(font) {
             Ok(program) => program,
             Err(refusal) => {
                 self.refuse(font, refusal)?;
                 if let Some(left) = self.left.as_mut() {
-                    left.2 = true;
+                    left.3 = true;
                 }
                 return Ok(false);
             }
         };
         let key = Arc::as_ptr(font) as *const () as usize;
-        if self.told.insert(key) {
+        if !self.told.contains_key(&key) {
             let name = self.fonts.base_font(font).unwrap_or_default();
-            if let Some(fault) = program.unread {
-                let file = program.substitute.unwrap_or_default();
-                self.font_note_as(
-                    crate::GS_REPAIR,
-                    format!(
+            let repair = match (program.unread, program.repaired) {
+                (Some(fault), _) => {
+                    let file = program.substitute.unwrap_or_default();
+                    Some(format!(
                         "font /{name}: embedded program not read ({fault}): read as not embedded, substituted with {file}"
-                    ),
-                );
+                    ))
+                }
+                (None, Some(repair)) => Some(format!("font /{name}: {repair}")),
+                (None, None) => None,
+            };
+            self.told.insert(key, repair.as_deref().map(Arc::from));
+            if let Some(repair) = repair {
+                self.font_note_as(crate::GS_REPAIR, repair);
             } else if program.how == Some(ifpdf_content::Substitute::Cjk) {
                 // A non-embedded CID font (brief S1-41, R7): the class 'by decision'.
                 self.font_note(format!(
@@ -745,8 +807,27 @@ pub(super) fn char_flatness(show: [f32; 6], state: f64) -> f64 {
     if f < 0.2 { 0.0 } else { f }
 }
 
+/// S1-293: whether every glyph of a show certainly misses the held area `held` of a rough render,
+/// before any glyph is loaded: a box of 6 em, 24 pixels and `reach` each way of its origin; a glyph
+/// without a position keeps the show.
+fn glyphs_miss(glyphs: &[Glyph], reach: f64, held: PixelRect) -> bool {
+    let miss = |gs: ifpdf_content::GlyphGs| {
+        let side = |a: f32, b: f32| 6.0 * (f64::from(a).abs() + f64::from(b).abs()) + 24.0 + reach;
+        let rx = side(gs.matrix[0], gs.matrix[2]);
+        let ry = side(gs.matrix[1], gs.matrix[3]);
+        let ox = gs.origin[0] as f64 / 256.0;
+        let oy = gs.origin[1] as f64 / 256.0;
+        // A number that is not finite makes no comparison true.
+        ox + rx < f64::from(held.x0)
+            || ox - rx > f64::from(held.x1)
+            || oy + ry < f64::from(held.y0)
+            || oy - ry > f64::from(held.y1)
+    };
+    !glyphs.is_empty() && glyphs.iter().all(|glyph| glyph.gs.is_some_and(miss))
+}
+
 /// The intersection of two regions.
-fn meet(a: &Area, b: &Area) -> Area {
+pub(super) fn meet(a: &Area, b: &Area) -> Area {
     match (a, b) {
         (Area::Rect(x), Area::Rect(y)) => Area::Rect(x.intersect(y)),
         (Area::Rect(r), Area::Runs(runs)) | (Area::Runs(runs), Area::Rect(r)) => {
@@ -784,7 +865,7 @@ impl Device<'_> {
                 if let Some(text) = self.text.as_mut() {
                     let kind = forbidden_text(TYPE3_SUBSTITUTED, "Table 110");
                     text.font_note_as("pdf.content", kind.clone());
-                    text.left.get_or_insert(("pdf.content", kind, true));
+                    text.left.get_or_insert(("font", "pdf.content", kind, true));
                 }
                 return Ok(());
             }
@@ -804,6 +885,9 @@ impl Device<'_> {
             Some(text) => text.ready(font)? && text.codes(font, glyphs).map(|()| true)?,
             None => false,
         };
+        if ready {
+            self.font_mend(font);
+        }
         // A fill with a tiling pattern (brief S1-49, part 3, rule 1): the region is what an
         // ordinary glyph fill would paint; the tiles — as interpreter cells after the batch (under
         // the compositor — in the group of rule 2).
@@ -896,6 +980,10 @@ impl Device<'_> {
     /// already left something a later load reads ([`Fonts::loads_remembered`]: a load the drawing
     /// would not make, its colour drawing nothing, must not move it). A show with a refused load
     /// or a glyph without a known box is drawn.
+    ///
+    /// S1-293: a rough render leaves out first, without a load, a show whose glyphs all miss H by
+    /// a wide box ([`glyphs_miss`]), a shading pattern's and a stroked one too, and reads neither
+    /// the compositor's readers nor the overprint state of the others.
     pub(super) fn cull_show(
         &mut self,
         paint: &Paint<'_>,
@@ -909,15 +997,30 @@ impl Device<'_> {
         let pattern = |color: &ifpdf_content::Color<'_>| {
             matches!(&*color.space, ifpdf_content::ColorSpace::Pattern { .. })
         };
-        if font.type3.is_some()
-            || matches!(render, 3 | 7)
-            || glyphs.is_empty()
-            || (filled && pattern(&state.fill))
+        if font.type3.is_some() || matches!(render, 3 | 7) || glyphs.is_empty() {
+            return Ok(false);
+        }
+        let rough = self.image_cut.rough();
+        if rough
+            && !(filled && super::tiling_color(&state.fill))
+            && !(stroked && super::tiling_color(&state.stroke))
+        {
+            let reach = match stroked {
+                true => super::stroke::line_reach(&state.line, state.ctm.gs),
+                false => 0.0,
+            };
+            if glyphs_miss(glyphs, reach, self.image_cut.held()) {
+                self.show_culled(paint, glyphs.len());
+                return Ok(true);
+            }
+        }
+        if (filled && pattern(&state.fill))
             || (stroked && pattern(&state.stroke))
             || (stroked && (self.composing() || !self.strokes.unwritten()))
-            || self.whole_path_readers(state, stroked).0
-            || self.whole_glyph_readers(state)
-            || self.cull_overprint(state, stroked, None).is_none()
+            || !rough
+                && (self.whole_path_readers(state, stroked).0
+                    || self.whole_glyph_readers(state)
+                    || self.cull_overprint(state, stroked, None).is_none())
         {
             return Ok(false);
         }
@@ -1044,30 +1147,39 @@ impl Device<'_> {
             && match union {
                 None => true,
                 Some(drawn) => {
-                    let clip = self.area(&state.clip)?.outer();
+                    let clip = self.draw_area(&state.clip)?.outer();
                     self.image_cut.misses(&drawn.intersect(&clip))
                 }
             };
         if culled {
-            if let Some(converter) = self.converter.as_mut() {
-                converter.event();
-                converter.set_kind(Some(ifpdf_color::Kind::Text));
-                converter.set_black_point(state.black_point);
-            }
-            self.strokes.mark(&paint.kind);
-            if let Some(compose) = self.compose.as_mut() {
-                compose.next_glyphs(boxes.len() as u64);
-            }
-            self.image_cut.cut = true;
+            self.show_culled(paint, boxes.len());
             return Ok(true);
         }
         if outs.iter().any(|out| *out) {
-            self.image_cut.cut = true;
+            self.image_cut.mark_cut();
         }
         if let Some(text) = self.text.as_mut() {
             text.loads = loads.into_iter().zip(outs).collect();
         }
         Ok(false)
+    }
+
+    /// What a show of `glyphs` glyphs with a position that the window culled keeps
+    /// ([`Device::cull_show`]); in a rough render (S1-293) its soft mask too.
+    fn show_culled(&mut self, paint: &Paint<'_>, glyphs: usize) {
+        if let Some(converter) = self.converter.as_mut() {
+            converter.event();
+            converter.set_kind(Some(ifpdf_color::Kind::Text));
+            converter.set_black_point(paint.state.black_point);
+        }
+        self.strokes.mark(&paint.kind);
+        if let Some(compose) = self.compose.as_mut() {
+            compose.next_glyphs(glyphs as u64);
+        }
+        if self.image_cut.rough() {
+            self.touch_mask(paint.state.soft_mask.as_ref());
+        }
+        self.image_cut.mark_cut();
     }
 
     /// The glyphs of the batch by fill (modes 0 and 4) — in the clip of the state.
@@ -1077,7 +1189,7 @@ impl Device<'_> {
         font: &Arc<Font>,
         glyphs: &[Glyph],
     ) -> Result<(), Error> {
-        let area = self.area(&paint.state.clip)?;
+        let area = self.draw_area(&paint.state.clip)?;
         let area = self.glyph_cut(area);
         if area.is_empty() {
             return Ok(());
@@ -1270,6 +1382,13 @@ impl Device<'_> {
         Ok(())
     }
 
+    /// The repair of the font's program is one of the show in hand.
+    fn font_mend(&mut self, font: &Arc<Font>) {
+        if let Some(text) = self.text.as_ref().and_then(|text| text.mended(font)) {
+            self.mend("font", crate::GS_REPAIR, text);
+        }
+    }
+
     /// Drawing in modes 1, 2, 5, 6 ([`Device::paint_outlines`]); the result — the stroke area by a
     /// tiling pattern (without it — empty).
     fn outlines(
@@ -1284,6 +1403,9 @@ impl Device<'_> {
             Some(text) => text.ready(font)? && text.codes(font, glyphs).map(|()| true)?,
             None => false,
         };
+        if ready {
+            self.font_mend(font);
+        }
         if !ready || glyphs.is_empty() {
             return Ok(Runs::default());
         }
@@ -1336,7 +1458,7 @@ impl Device<'_> {
         {
             return Ok(Runs::default());
         }
-        let area = self.area(&state.clip)?;
+        let area = self.draw_area(&state.clip)?;
         let area = self.glyph_cut(area);
         let Some(show) = glyphs.iter().find_map(|g| g.gs).map(|g| g.matrix) else {
             for glyph in glyphs {
@@ -3048,7 +3170,7 @@ pub(crate) fn refused_font(refusal: Refusal, feature: Feature) -> Option<Refused
         Refusal::Unmapped(_) => (FONT, Feature::TextUnembedded, refusal.to_string()),
         Refusal::Broken(_) => (FONT, feature, refusal.to_string()),
         Refusal::GsOnly(why) => (FONT, feature, why.to_string()),
-        Refusal::CMap(why) => (FONT, feature, why),
+        Refusal::CMap(fault) => (FONT, feature, fault.text),
         Refusal::Later(why) => ("R8+", feature, why.to_string()),
     };
     Some(Refused {
@@ -3061,6 +3183,260 @@ pub(crate) fn refused_font(refusal: Refusal, feature: Feature) -> Option<Refused
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fixture(name: &str) -> Vec<u8> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../ifpdf-font/tests/fixtures")
+            .join(name);
+        std::fs::read(path).expect("fixture")
+    }
+
+    fn stream(data: &[u8]) -> Vec<u8> {
+        [
+            format!("<< /Length {} >>\nstream\n", data.len()).as_bytes(),
+            data,
+            b"\nendstream",
+        ]
+        .concat()
+    }
+
+    /// A file of the objects 1, 2, …, the first its catalog.
+    fn pdf(objects: &[Vec<u8>]) -> ifpdf_model::Bytes {
+        let mut pdf = b"%PDF-1.7\n".to_vec();
+        let size = objects.len() + 1;
+        let mut xref = format!("xref\n0 {size}\n0000000000 65535 f \n");
+        for (k, body) in objects.iter().enumerate() {
+            xref += &format!("{:010} 00000 n \n", pdf.len());
+            pdf.extend([format!("{} 0 obj\n", k + 1).as_bytes(), body, b"\nendobj\n"].concat());
+        }
+        let at = pdf.len();
+        xref += &format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{at}\n%%EOF\n");
+        pdf.extend(xref.into_bytes());
+        ifpdf_model::Bytes::from(pdf)
+    }
+
+    /// The `pdf.gs_repair` notes of a page that shows the code `code` twice with the embedded font
+    /// `dict` of `/Flags` `flags`.
+    fn repairs(dict: &str, flags: u32, (key, program): (&str, &[u8]), code: u8) -> Vec<String> {
+        let objects: [Vec<u8>; 7] = [
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 60 30] /Resources << /Font << /F1 5 0 R \
+              >> >> /Contents 4 0 R >>"
+                .to_vec(),
+            stream(format!("BT /F1 20 Tf 5 8 Td <{code:02X}> Tj <{code:02X}> Tj ET").as_bytes()),
+            format!(
+                "<< /Type /Font {dict} /FirstChar {code} /LastChar {code} /Widths [600] \
+                 /FontDescriptor 6 0 R >>"
+            )
+            .into_bytes(),
+            format!(
+                "<< /Type /FontDescriptor /FontName /T /Flags {flags} /FontBBox [0 -200 1000 900] \
+                 /ItalicAngle 0 /Ascent 900 /Descent -200 /CapHeight 700 /StemV 80 /{key} 7 0 R >>"
+            )
+            .into_bytes(),
+            stream(program),
+        ];
+        let limits = ifpdf_model::Limits::default();
+        let doc = ifpdf_model::Document::open(pdf(&objects), &limits).unwrap();
+        let page = doc.page(1).unwrap().unwrap();
+        let rendered = crate::render(&doc, &page, &crate::Options::new(72)).unwrap();
+        assert!(rendered.omitted.is_empty(), "{:?}", rendered.omitted);
+        let notes = rendered.repairs.into_iter();
+        notes
+            .filter(|w| w.code == crate::GS_REPAIR)
+            .map(|w| w.text)
+            .collect()
+    }
+
+    /// S1-280-P3f, F1 (diff review, S3): `pdfetest-sans.ttf` with `maxp.numGlyphs` cut to the GID
+    /// of `A` (code − 31), the glyphs left in `loca`: a page that shows `A` has the repair note
+    /// once; one that shows `@`, the last glyph within the count, or `A` by a symbolic font, which
+    /// keeps the count, draws nothing of the repair and has none (as the review's `f1_pad`, a
+    /// `loca` padded past the count). Catches the note missing, given per show or per program.
+    #[test]
+    fn raised_glyph_count_is_noted_for_a_glyph_past_it() {
+        let mut program = fixture("pdfetest-sans.ttf");
+        let maxp = (12..)
+            .step_by(16)
+            .find(|&r| &program[r..r + 4] == b"maxp")
+            .map(|r| u32::from_be_bytes(program[r + 8..r + 12].try_into().unwrap()) as usize)
+            .unwrap();
+        program[maxp + 4..maxp + 6].copy_from_slice(&u16::from(b'A' - 31).to_be_bytes());
+        let notes = |flags: u32, encoding: &str, code: u8| {
+            let dict = format!("/Subtype /TrueType /BaseFont /PdfeTestSans {encoding}");
+            repairs(&dict, flags, ("FontFile2", &program), code)
+        };
+        let encoding = "/Encoding /WinAnsiEncoding";
+        assert_eq!(
+            notes(32, encoding, b'A'),
+            [format!("font /PdfeTestSans: {}", ifpdf_font::GLYPHS_RAISED)]
+        );
+        assert!(notes(32, encoding, b'@').is_empty());
+        assert!(notes(4, "", b'A').is_empty());
+    }
+
+    /// S1-280-P3f, F2 (diff review, S3): `t1.pfb` with its `/FontMatrix` moved from the clear text
+    /// into `Private` (over `/MinFeature` and `/password`, the lengths kept): the note once for the
+    /// two shows; none for the program as it is. Catches the matrix of `Private` taken silently.
+    #[test]
+    fn private_font_matrix_is_noted() {
+        fn put(data: &mut [u8], old: &[u8], new: &[u8]) {
+            let at = data.windows(old.len()).position(|w| w == old).unwrap();
+            data[at..at + new.len()].copy_from_slice(new);
+        }
+        // Adobe Type 1 Font Format, 7.1: eexec, c1 = 52845, c2 = 22719.
+        fn eexec(data: &mut [u8], decrypt: bool) {
+            let mut r = 55665u16;
+            for b in data {
+                let out = *b ^ (r >> 8) as u8;
+                let cipher = if decrypt { *b } else { out };
+                r = u16::from(cipher)
+                    .wrapping_add(r)
+                    .wrapping_mul(52845)
+                    .wrapping_add(22719);
+                *b = out;
+            }
+        }
+        let whole = fixture("t1.pfb");
+        let mut moved = whole.clone();
+        put(&mut moved, b"/FontMatrix", b"/FontMatriX");
+        // The second PFB segment: 0x80, 2, its length.
+        let len = |at: usize| u32::from_le_bytes(whole[at..at + 4].try_into().unwrap()) as usize;
+        let from = 6 + len(2) + 6;
+        let private = &mut moved[from..from + len(from - 4)];
+        eexec(private, true);
+        put(
+            private,
+            b"/MinFeature{16 16}ND\n/password 5839 def\n",
+            b"/FontMatrix [0.001 0 0 0.001 0 0] def  \n",
+        );
+        eexec(private, false);
+        let notes = |program: &[u8]| {
+            let dict = "/Subtype /Type1 /BaseFont /PdfeTestT1";
+            repairs(dict, 4, ("FontFile", program), b'C')
+        };
+        assert!(notes(&whole).is_empty());
+        assert_eq!(
+            notes(&moved),
+            [format!("font /PdfeTestT1: {}", ifpdf_font::PRIVATE_MATRIX)]
+        );
+    }
+
+    /// A Type 0 font over `PdfeTestSans` with `/Encoding` `encoding` and the entries `more` of its
+    /// descendant.
+    fn type0(encoding: &str, more: &str) -> String {
+        format!(
+            "<< /Type /Font /Subtype /Type0 /BaseFont /PdfeTestSans /Encoding {encoding} \
+             /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /PdfeTestSans \
+             /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> {more} >>] \
+             >>"
+        )
+    }
+
+    /// The plates at 72 ppi of a page with `content`, the font resources `/H` (Helvetica) and `/U`
+    /// (an unknown `/Encoding` name), the ExtGState `/G` that sets `/U` and then `/ca 0.5`, the
+    /// entries `page` of the page and `catalog` of the catalog, and the objects `rest` from
+    /// number 6; under `stop` the document has the stop variant of the gs reading.
+    fn plates(content: &str, page: &str, catalog: &str, rest: &[Vec<u8>], stop: bool) -> String {
+        let mut objects = vec![
+            format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>").into_bytes(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 60 30] /Contents 4 0 R /Resources << \
+                 /Font << /H << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> /U 5 0 R \
+                 /J 6 0 R /I 7 0 R >> /ExtGState << /G << /Font [5 0 R 20] /ca 0.5 >> >> >> {page} \
+                 >>"
+            )
+            .into_bytes(),
+            stream(content.as_bytes()),
+            type0("/Foo-H", "").into_bytes(),
+        ];
+        objects.extend(rest.iter().cloned());
+        let (bytes, limits) = (pdf(&objects), ifpdf_model::Limits::default());
+        let doc = if stop {
+            let repair = ifpdf_model::Repair::off();
+            ifpdf_model::Document::open_gs_reading_stop(bytes, &limits, repair)
+        } else {
+            ifpdf_model::Document::open(bytes, &limits)
+        }
+        .unwrap();
+        let page = doc.page(1).unwrap().unwrap();
+        let rendered = crate::render(&doc, &page, &crate::Options::new(72)).unwrap();
+        // The cut of the page content under the stop variant has its record.
+        let mut omitted = rendered.omitted.list.iter();
+        assert!(omitted.all(|o| o.reason == "cut"), "{:?}", rendered.omitted);
+        format!("{:?}", rendered.plates)
+    }
+
+    /// S1-296 P2 (measures `s296b`, `s296c`): a font with an unknown `/Encoding` name is drawn as
+    /// a `Tf` name found nowhere, the page not stopped under the stop variant. Catches the show
+    /// left out and the note stopping the page.
+    #[test]
+    fn unknown_cmap_is_drawn_as_a_missing_font_name() {
+        let shown = |name: &str, stop: bool| {
+            let content = format!("BT /{name} 20 Tf 5 8 Td (AB) Tj ET");
+            plates(&content, "", "", &[], stop)
+        };
+        for stop in [false, true] {
+            assert_eq!(shown("U", stop), shown("Nope", stop), "stop {stop}");
+            assert_ne!(shown("U", stop), plates("", "", "", &[], stop));
+        }
+    }
+
+    /// S1-296 P2 (measure `s296b`): in a font whose CMap stream maps nothing, `<00240025>` is one
+    /// code of 4 bytes with CID 0. Catches the drawing path keeping codes of two bytes.
+    #[test]
+    fn unmapped_cmap_shows_cid_0_for_four_bytes() {
+        let sans = "/FontDescriptor 8 0 R /CIDToGIDMap 10 0 R";
+        let rest = [
+            type0("11 0 R", sans).into_bytes(),
+            type0("/Identity-H", sans).into_bytes(),
+            b"<< /Type /FontDescriptor /FontName /PdfeTestSans /Flags 4 /FontBBox [0 -200 1000 900] \
+              /ItalicAngle 0 /Ascent 900 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 9 0 R >>"
+                .to_vec(),
+            stream(&fixture("pdfetest-sans.ttf")),
+            // CID 0 is the glyph of `A` (code − 31), every other CID glyph 0.
+            stream(&[0, b'A' - 31]),
+            stream(b"junk"),
+        ];
+        let shown = |content: &str| plates(content, "", "", &rest, false);
+        let junk = shown("BT /J 20 Tf 5 8 Td <00240025> Tj ET");
+        assert_eq!(junk, shown("BT /I 20 Tf 5 8 Td <0000> Tj ET"));
+        assert_ne!(junk, shown(""));
+    }
+
+    /// S1-296 P2 (measure `s296c`): an ExtGState stops at a `/Font` with an unknown CMap: the font
+    /// before it stays and the `/ca` after it is not applied; under the stop variant the page
+    /// content ends there. Catches the stand-in set there, `/ca` applied, and a note that refuses
+    /// the page or does not stop it.
+    #[test]
+    fn unknown_cmap_of_an_extgstate_leaves_its_rest() {
+        let shown = |gs: &str, stop: bool| {
+            let content = format!("0 0 10 5 re f BT /H 20 Tf 5 8 Td {gs} (AB) Tj ET");
+            plates(&content, "", "", &[], stop)
+        };
+        assert_eq!(shown("/G gs", false), shown("", false));
+        let without_text = plates("0 0 10 5 re f", "", "", &[], true);
+        assert_eq!(shown("/G gs", true), without_text);
+        assert_ne!(shown("", true), without_text);
+    }
+
+    /// S1-296 P2 (measure `s296c`): a field without an appearance whose `/DA` font, a direct
+    /// dictionary of `/DR`, has an unknown `/Encoding` name is drawn as one whose `/DA` name is
+    /// found nowhere. Catches the check of a font given by a reference only.
+    #[test]
+    fn unknown_cmap_of_a_field_font_is_drawn_as_a_missing_name() {
+        let field = |fonts: &str| {
+            let catalog = format!("/AcroForm << /Fields [6 0 R] /DR << /Font << {fonts} >> >> >>");
+            let widget = b"<< /Type /Annot /Subtype /Widget /F 4 /FT /Tx /T (f) /V (AB) \
+                           /Rect [5 5 55 25] /DA (/D 12 Tf 0 g) >>";
+            plates("", "/Annots [6 0 R]", &catalog, &[widget.to_vec()], false)
+        };
+        let unknown = field(&format!("/D {}", type0("/Foo-H", "")));
+        assert_eq!(unknown, field(""));
+        assert_ne!(unknown, plates("", "", "", &[], false));
+    }
 
     /// §3: (c + 128) >> 8 — rounding a half up, for negatives too.
     #[test]
@@ -3091,5 +3467,458 @@ mod tests {
             char_flatness([0.0, 900.0, -400.0, 0.0, 0.0, 0.0], 1.0),
             0.4
         ));
+    }
+
+    /// S1-296 Step 2 (Row 4): OpenType `CFF2` (`c2_tt`) renders at 72 ppi with pixels matching
+    /// `sq_t1`, a `pdf.by_standard` warning naming Table 125, and zero `render.unmodelled`.
+    #[test]
+    fn opentype_cff2_renders_matching_type1_square() {
+        let index2 = |items: &[&[u8]]| -> Vec<u8> {
+            if items.is_empty() {
+                return 0u32.to_be_bytes().to_vec();
+            }
+            let mut out = (items.len() as u32).to_be_bytes().to_vec();
+            out.push(4);
+            let mut off = 1u32;
+            out.extend(off.to_be_bytes());
+            for item in items {
+                off += item.len() as u32;
+                out.extend(off.to_be_bytes());
+            }
+            for item in items {
+                out.extend_from_slice(item);
+            }
+            out
+        };
+        let int = |v: i32| -> Vec<u8> {
+            match v {
+                -107..=107 => vec![(v + 139) as u8],
+                108..=1131 => vec![((v - 108) >> 8) as u8 + 247, ((v - 108) & 255) as u8],
+                -1131..=-108 => vec![((-v - 108) >> 8) as u8 + 251, ((-v - 108) & 255) as u8],
+                _ => [&[255u8][..], &v.to_be_bytes()].concat(),
+            }
+        };
+        let int5 = |v: usize| [&[29u8][..], &(v as i32).to_be_bytes()].concat();
+        let sq2 = [
+            int(150),
+            int(250),
+            vec![0x15],
+            int(0),
+            int(300),
+            int(300),
+            int(0),
+            int(0),
+            int(-300),
+            vec![0x05],
+        ]
+        .concat();
+        let nd2 = [int(0), int(0), vec![0x15]].concat();
+        let gsubr = index2(&[]);
+        let charstrings = index2(&[&nd2, &sq2]);
+        let private = [int(50), vec![0x0a]].concat();
+        let top_len = 13usize;
+        let cs_off = 5 + top_len + gsubr.len();
+        let fd_off = cs_off + charstrings.len();
+        let fd_len = index2(&[&[0; 11]]).len();
+        let priv_off = fd_off + fd_len;
+        let top = [int5(cs_off), vec![0x11], int5(fd_off), vec![0x0c, 0x24]].concat();
+        let fd_item = [int5(private.len()), int5(priv_off), vec![0x12]].concat();
+        let fdarray = index2(&[&fd_item]);
+        let cff2 = [
+            vec![2, 0, 5],
+            (top_len as u16).to_be_bytes().to_vec(),
+            top,
+            gsubr,
+            charstrings,
+            fdarray,
+            private,
+        ]
+        .concat();
+
+        let mut head = [0u8; 54];
+        head[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+        head[4..8].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+        head[12..16].copy_from_slice(&0x5F0F_3CF5u32.to_be_bytes());
+        head[16..18].copy_from_slice(&0x000Bu16.to_be_bytes());
+        head[18..20].copy_from_slice(&1000u16.to_be_bytes());
+        head[40..44].copy_from_slice(&[3, 232, 3, 232]);
+        head[46..50].copy_from_slice(&[0, 8, 0, 2]);
+        let mut hhea = [0u8; 36];
+        hhea[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+        hhea[4..8].copy_from_slice(&[3, 132, 255, 56]);
+        hhea[10..12].copy_from_slice(&600u16.to_be_bytes());
+        hhea[18..22].copy_from_slice(&[3, 232, 0, 1]);
+        hhea[34..36].copy_from_slice(&2u16.to_be_bytes());
+        let maxp = [0x0000_5000u32.to_be_bytes().as_slice(), &2u16.to_be_bytes()].concat();
+        let hmtx = [
+            600u16.to_be_bytes(),
+            0u16.to_be_bytes(),
+            600u16.to_be_bytes(),
+            0u16.to_be_bytes(),
+        ]
+        .concat();
+        let delta = ((1i32 - 0x41) as u16).to_be_bytes();
+        let sub: Vec<u8> = [
+            4u16.to_be_bytes().as_slice(),
+            &32u16.to_be_bytes(),
+            &0u16.to_be_bytes(),
+            &4u16.to_be_bytes(),
+            &4u16.to_be_bytes(),
+            &1u16.to_be_bytes(),
+            &0u16.to_be_bytes(),
+            &0x41u16.to_be_bytes(),
+            &0xFFFFu16.to_be_bytes(),
+            &0u16.to_be_bytes(),
+            &0x41u16.to_be_bytes(),
+            &0xFFFFu16.to_be_bytes(),
+            &delta,
+            &1u16.to_be_bytes(),
+            &0u16.to_be_bytes(),
+            &0u16.to_be_bytes(),
+        ]
+        .concat();
+        let cmap = [
+            0u16.to_be_bytes().as_slice(),
+            &1u16.to_be_bytes(),
+            &3u16.to_be_bytes(),
+            &1u16.to_be_bytes(),
+            &12u32.to_be_bytes(),
+            &sub,
+        ]
+        .concat();
+        let mut post = [0u8; 32];
+        post[0..4].copy_from_slice(&0x0003_0000u32.to_be_bytes());
+        post[8..12].copy_from_slice(&[255, 156, 0, 50]);
+        let name = [0u16.to_be_bytes(), 0u16.to_be_bytes(), 6u16.to_be_bytes()].concat();
+        let tables: [(&[u8; 4], &[u8]); 8] = [
+            (b"CFF2", &cff2),
+            (b"cmap", &cmap),
+            (b"head", &head),
+            (b"hhea", &hhea),
+            (b"hmtx", &hmtx),
+            (b"maxp", &maxp),
+            (b"name", &name),
+            (b"post", &post),
+        ];
+        let mut otf = b"OTTO".to_vec();
+        otf.extend(8u16.to_be_bytes());
+        otf.extend(128u16.to_be_bytes());
+        otf.extend(3u16.to_be_bytes());
+        otf.extend(0u16.to_be_bytes());
+        let mut off = 12 + 16 * 8;
+        let mut body = Vec::new();
+        for (tag, data) in tables {
+            let mut padded = data.to_vec();
+            while padded.len() % 4 != 0 {
+                padded.push(0);
+            }
+            otf.extend(tag);
+            otf.extend([0; 4]);
+            otf.extend((off as u32).to_be_bytes());
+            otf.extend((data.len() as u32).to_be_bytes());
+            off += padded.len();
+            body.extend(padded);
+        }
+        otf.extend(body);
+
+        let encrypt = |plain: &[u8], mut r: u16| -> Vec<u8> {
+            [0; 4]
+                .iter()
+                .chain(plain)
+                .map(|&p| {
+                    let c = p ^ (r >> 8) as u8;
+                    r = u16::from(c)
+                        .wrapping_add(r)
+                        .wrapping_mul(52845)
+                        .wrapping_add(22719);
+                    c
+                })
+                .collect()
+        };
+        let cs_nd = [int(0), int(600), vec![13, 14]].concat();
+        let cs_a = [
+            int(0),
+            int(600),
+            vec![13],
+            int(150),
+            int(250),
+            vec![21],
+            int(0),
+            int(300),
+            vec![5],
+            int(300),
+            int(0),
+            vec![5],
+            int(0),
+            int(-300),
+            vec![5, 9, 14],
+        ]
+        .concat();
+        let mut priv1 = b"dup /Private 8 dict dup begin\n\
+            /RD{string currentfile exch readstring pop}executeonly def\n\
+            /ND{noaccess def}executeonly def\n/NP{noaccess put}executeonly def\n\
+            /BlueValues [] def\n/MinFeature {16 16} def\n/password 5839 def\n/lenIV 4 def\n\
+            /Subrs 0 array ND\n2 index /CharStrings 2 dict dup begin\n"
+            .to_vec();
+        for (gname, code) in [(".notdef", &cs_nd), ("A", &cs_a)] {
+            let e = encrypt(code, 4330);
+            priv1.extend(format!("/{gname} {} RD ", e.len()).into_bytes());
+            priv1.extend(e);
+            priv1.extend(b" ND\n");
+        }
+        priv1.extend(
+            b"end\nend\nreadonly put\nnoaccess put\n\
+              dup /FontName get exch definefont pop\nmark currentfile closefile\n",
+        );
+        let clear1 = b"%!PS-AdobeFont-1.0: FooSq 001.000\n16 dict begin\n/FontName /FooSq def\n\
+            /Encoding StandardEncoding def\n/PaintType 0 def\n/FontType 1 def\n\
+            /FontMatrix [0.001 0 0 0.001 0 0] readonly def\n\
+            /FontBBox {0 0 1000 1000} readonly def\ncurrentdict end\ncurrentfile eexec\n";
+        let enc1 = encrypt(&priv1, 55665);
+        let mut sq_t1 = clear1.to_vec();
+        sq_t1.extend(&enc1);
+        sq_t1.extend(b"0000000000000000\ncleartomark\n");
+
+        let render_font = |font_dict: &str, fd_extra: &str, prog_extra: &str, prog: &[u8]| {
+            let stream = |extra: &str, data: &[u8]| {
+                [
+                    format!("<< {extra} /Length {} >>\nstream\n", data.len()).as_bytes(),
+                    data,
+                    b"\nendstream",
+                ]
+                .concat()
+            };
+            let objects: [Vec<u8>; 7] = [
+                b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+                b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 60 30] /Resources << /Font << /F1 5 0 R \
+                  >> >> /Contents 4 0 R >>"
+                    .to_vec(),
+                stream("", b"BT /F1 24 Tf 10 5 Td <41> Tj ET"),
+                font_dict.as_bytes().to_vec(),
+                format!(
+                    "<< /Type /FontDescriptor /FontName /T /Flags 32 /FontBBox [0 -200 1000 900] \
+                     /ItalicAngle 0 /Ascent 900 /Descent -200 /CapHeight 700 /StemV 80 {fd_extra} >>"
+                )
+                .into_bytes(),
+                stream(prog_extra, prog),
+            ];
+            let mut pdf = b"%PDF-1.7\n".to_vec();
+            let mut xref = String::from("xref\n0 8\n0000000000 65535 f \n");
+            for (k, body) in objects.iter().enumerate() {
+                xref += &format!("{:010} 00000 n \n", pdf.len());
+                pdf.extend([format!("{} 0 obj\n", k + 1).as_bytes(), body, b"\nendobj\n"].concat());
+            }
+            let at = pdf.len();
+            xref += &format!("trailer\n<< /Size 8 /Root 1 0 R >>\nstartxref\n{at}\n%%EOF\n");
+            pdf.extend(xref.into_bytes());
+            let limits = ifpdf_model::Limits::default();
+            let doc = ifpdf_model::Document::open(ifpdf_model::Bytes::from(pdf), &limits).unwrap();
+            let page = doc.page(1).unwrap().unwrap();
+            crate::render(&doc, &page, &crate::Options::new(72)).unwrap()
+        };
+
+        let c2 = render_font(
+            "<< /Type /Font /Subtype /TrueType /BaseFont /ZzSq /Encoding /WinAnsiEncoding \
+             /FontDescriptor 6 0 R >>",
+            "/FontFile3 7 0 R",
+            "/Subtype /OpenType",
+            &otf,
+        );
+        let sq = render_font(
+            "<< /Type /Font /Subtype /Type1 /BaseFont /FooSq /FontDescriptor 6 0 R >>",
+            "/FontFile 7 0 R",
+            &format!(
+                "/Length1 {} /Length2 {} /Length3 17",
+                clear1.len(),
+                enc1.len()
+            ),
+            &sq_t1,
+        );
+        assert!(c2.omitted.is_empty(), "{:?}", c2.omitted);
+        assert_eq!(c2.plates, sq.plates);
+        assert!(
+            c2.warnings
+                .iter()
+                .all(|w| w.code != crate::device::UNMODELLED),
+            "{:?}",
+            c2.warnings
+        );
+        assert!(
+            c2.warnings
+                .iter()
+                .any(|w| w.code == ifpdf_content::BY_STANDARD && w.text.contains("Table 125")),
+            "{:?}",
+            c2.warnings
+        );
+    }
+
+    /// S1-296 Step 3 (Row 7, D16): `Text::no_width` routes a recorded width `Refusal::Broken` to
+    /// `pdf.content` naming `9.9`, and reverts to `render.unmodelled` after `Text::width` clears
+    /// the refusal on `Ok(_)`.
+    #[test]
+    fn no_width_uses_recorded_width_refusal_and_clears_on_ok() {
+        let stream = |extra: &str, data: &[u8]| {
+            [
+                format!("<< {extra} /Length {} >>\nstream\n", data.len()).as_bytes(),
+                data,
+                b"\nendstream",
+            ]
+            .concat()
+        };
+        let broken_t1 = b"%!PS-AdobeFont-1.0: Foo 1.0\neexec\nab";
+        let objects: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 60 30] /Resources << /Font << /F1 5 0 R \
+              /F2 8 0 R >> >> /Contents 4 0 R >>"
+                .to_vec(),
+            stream("", b"BT /F1 20 Tf 5 8 Td (a) Tj /F2 20 Tf (a) Tj ET"),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Foo /FontDescriptor 6 0 R >>".to_vec(),
+            b"<< /Type /FontDescriptor /FontName /Foo /Flags 32 /FontBBox [0 0 1000 1000] \
+              /ItalicAngle 0 /Ascent 900 /Descent 0 /CapHeight 700 /StemV 80 /FontFile 7 0 R >>"
+                .to_vec(),
+            stream("/Length1 34 /Length2 2 /Length3 0", broken_t1),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        ];
+        let mut pdf = b"%PDF-1.7\n".to_vec();
+        let mut xref = format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
+        for (k, body) in objects.iter().enumerate() {
+            xref += &format!("{:010} 00000 n \n", pdf.len());
+            pdf.extend([format!("{} 0 obj\n", k + 1).as_bytes(), body, b"\nendobj\n"].concat());
+        }
+        let at = pdf.len();
+        xref += &format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{at}\n%%EOF\n",
+            objects.len() + 1
+        );
+        pdf.extend(xref.into_bytes());
+
+        struct Capture(Vec<Arc<Font>>);
+        impl ifpdf_content::Sink for Capture {
+            fn omitted(&mut self, _: ifpdf_model::Omitted) {}
+            fn paint(&mut self, paint: &ifpdf_content::Paint<'_>) -> ifpdf_content::Flow {
+                if let ifpdf_content::PaintKind::Text { font, .. } = paint.kind {
+                    self.0.push(Arc::clone(font));
+                }
+                ifpdf_content::Flow::Continue
+            }
+        }
+        let limits = ifpdf_model::Limits::default();
+        let doc = ifpdf_model::Document::open(ifpdf_model::Bytes::from(pdf), &limits).unwrap();
+        let page = doc.page(1).unwrap().unwrap();
+        let mut sink = Capture(Vec::new());
+        ifpdf_content::Interpreter::new(&doc, ifpdf_content::Options::default())
+            .unwrap()
+            .value
+            .run(&page, &mut sink)
+            .unwrap();
+        assert_eq!(sink.0.len(), 2);
+        let broken = &sink.0[0];
+        let valid = &sink.0[1];
+
+        let fopts = crate::Options::new(72).fonts.limits();
+        let lib = ifpdf_font::Library::new(&fopts.freetype).unwrap();
+        let fonts = ifpdf_font::Fonts::new(&doc, &lib, &fopts).unwrap();
+        let mut text = Text::new(fonts, [72.0, 72.0]);
+
+        assert_eq!(text.width(broken, u32::from(b'a')).unwrap(), None);
+        text.no_width(broken).unwrap();
+        let (reason, code, msg, _) = text.take_left().expect("left");
+        assert_eq!(reason, "font");
+        assert_eq!(code, "pdf.content");
+        assert!(msg.contains("9.9"), "{msg}");
+
+        let key = std::ptr::from_ref(valid.as_ref()) as usize;
+        text.width_refusals
+            .insert(key, Refusal::Broken("stale refusal"));
+        assert!(text.width(valid, u32::from(b'a')).unwrap().is_some());
+        text.no_width(valid).unwrap();
+        let (reason, code, _, _) = text.take_left().expect("left");
+        assert_eq!(reason, "font");
+        assert_eq!(code, crate::device::UNMODELLED);
+    }
+
+    /// S1-296 Step 4 (Row 8, F4 / D18): `Refusal::Unmapped` emits reason `"font_missing"` with
+    /// code `"pdf.content"`, naming the missing font and emitting zero `render.unmodelled`.
+    #[test]
+    fn unmapped_font_refusal_emits_font_missing() {
+        let stream = |data: &[u8]| {
+            [
+                format!("<< /Length {} >>\nstream\n", data.len()).as_bytes(),
+                data,
+                b"\nendstream",
+            ]
+            .concat()
+        };
+        let objects: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 60 30] /Resources << /Font << /F1 5 0 R \
+              >> >> /Contents 4 0 R >>"
+                .to_vec(),
+            stream(b"BT /F1 20 Tf 5 8 Td (a) Tj ET"),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /MissingFont >>".to_vec(),
+        ];
+        let mut pdf = b"%PDF-1.7\n".to_vec();
+        let mut xref = format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
+        for (k, body) in objects.iter().enumerate() {
+            xref += &format!("{:010} 00000 n \n", pdf.len());
+            pdf.extend([format!("{} 0 obj\n", k + 1).as_bytes(), body, b"\nendobj\n"].concat());
+        }
+        let at = pdf.len();
+        xref += &format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{at}\n%%EOF\n",
+            objects.len() + 1
+        );
+        pdf.extend(xref.into_bytes());
+
+        struct Capture(Option<Arc<Font>>);
+        impl ifpdf_content::Sink for Capture {
+            fn omitted(&mut self, _: ifpdf_model::Omitted) {}
+            fn paint(&mut self, paint: &ifpdf_content::Paint<'_>) -> ifpdf_content::Flow {
+                if let ifpdf_content::PaintKind::Text { font, .. } = paint.kind {
+                    self.0.get_or_insert_with(|| Arc::clone(font));
+                }
+                ifpdf_content::Flow::Continue
+            }
+        }
+        let limits = ifpdf_model::Limits::default();
+        let doc = ifpdf_model::Document::open(ifpdf_model::Bytes::from(pdf), &limits).unwrap();
+        let page = doc.page(1).unwrap().unwrap();
+        let mut sink = Capture(None);
+        ifpdf_content::Interpreter::new(&doc, ifpdf_content::Options::default())
+            .unwrap()
+            .value
+            .run(&page, &mut sink)
+            .unwrap();
+        let font = sink.0.unwrap();
+
+        let fopts = crate::Options::new(72).fonts.limits();
+        let lib = ifpdf_font::Library::new(&fopts.freetype).unwrap();
+        let fonts = ifpdf_font::Fonts::new(&doc, &lib, &fopts).unwrap();
+        let mut text = Text::new(fonts, [72.0, 72.0]);
+
+        text.refuse(
+            &font,
+            Refusal::Unmapped(ifpdf_model::Name::new(b"MissingFont".to_vec())),
+        )
+        .unwrap();
+        let (reason, code, msg, whole) = text.take_left().expect("left");
+        assert_eq!(reason, "font_missing");
+        assert_eq!(code, "pdf.content");
+        assert!(!whole);
+        assert!(msg.contains("MissingFont"), "{msg}");
+        let warnings = text.take_warnings();
+        assert!(
+            warnings.iter().all(|w| w.code != crate::device::UNMODELLED),
+            "{warnings:?}"
+        );
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.code == "pdf.content" && w.text.contains("MissingFont")),
+            "{warnings:?}"
+        );
     }
 }

@@ -346,3 +346,80 @@ fn stencil_masks_not_filtered_at_their_sites() {
         );
     }
 }
+
+// Brief S1-280-P3i, I5: the stream filters of an image that reached the `unmodelled` record are
+// broken input, drawn as gs draws them (measure `i5_filters`): an 8 × 8 gray image on a 64 pt page.
+// Each case catches a record of the `unmodelled` class.
+
+/// The records of a page drawing `/Im` of the dictionary `filter` and the data `data`.
+fn filter_records(filter: &str, data: &[u8]) -> Vec<&'static str> {
+    let mut pdf = Pdf::new("0 0 64 64", "q 64 0 0 64 0 0 cm /Im Do Q");
+    pdf.resources = "/XObject << /Im 5 0 R >>".into();
+    pdf.objects = vec![stream(
+        &format!(
+            "/Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceGray \
+             /BitsPerComponent 8 /Filter {filter}"
+        ),
+        data,
+    )];
+    let doc = open(&pdf.bytes());
+    let page = doc.page(1).expect("the page").expect("the page reads");
+    let rendered = ifpdf_render::render(&doc, &page, &Options::new(72)).expect("the page is drawn");
+    rendered.omitted.list.iter().map(|r| r.reason).collect()
+}
+
+fn samples() -> Vec<u8> {
+    (0..64u32)
+        .map(|i| ((i % 8) * 32 + (i / 8) * 4) as u8)
+        .collect()
+}
+
+fn hex(data: &[u8]) -> Vec<u8> {
+    let mut out: Vec<u8> = data
+        .iter()
+        .flat_map(|b| format!("{b:02X}").into_bytes())
+        .collect();
+    out.push(b'>');
+    out
+}
+
+/// A filter name outside ISO 32000-2 Table 6: gs draws the page without the image.
+#[test]
+fn unknown_filter_is_broken_input() {
+    assert_eq!(filter_records("/FooDecode", &[b'@'; 64]), ["image_data"]);
+}
+
+/// Five general filters, past the chain `ifpdf-cos` decodes: gs draws the page without the image.
+#[test]
+fn long_filter_chain_is_left_out_as_gs() {
+    let mut data = samples();
+    for _ in 0..5 {
+        data = hex(&data);
+    }
+    let chain = ["/ASCIIHexDecode"; 5].join(" ");
+    assert_eq!(filter_records(&format!("[{chain}]"), &data), ["image_data"]);
+}
+
+/// A Flate stream cut inside a stored block: the rows before the cut, as gs.
+#[test]
+fn truncated_flate_is_no_unmodelled_record() {
+    let mut data = vec![0x78, 0x01, 0x01, 64, 0, !64, 0xFF];
+    data.extend_from_slice(&samples()[..24]);
+    assert!(!filter_records("/FlateDecode", &data).contains(&"unmodelled"));
+}
+
+/// An LZW code past the table (9-bit codes: clear, twenty literals, 300).
+#[test]
+fn lzw_bad_code_is_no_unmodelled_record() {
+    let codes: Vec<u32> = [256].into_iter().chain([64; 20]).chain([300]).collect();
+    let mut data = vec![0u8; (codes.len() * 9).div_ceil(8)];
+    for (i, code) in codes.iter().enumerate() {
+        for bit in 0..9 {
+            if code >> (8 - bit) & 1 != 0 {
+                let at = i * 9 + bit;
+                data[at / 8] |= 0x80 >> (at % 8);
+            }
+        }
+    }
+    assert!(!filter_records("/LZWDecode", &data).contains(&"unmodelled"));
+}

@@ -339,6 +339,9 @@ pub struct GState<'d> {
     pub blend: Arc<Object>,
     pub alpha: Alpha,
     pub soft_mask: Option<Arc<SoftMask>>,
+    /// S1-295 item 10: `/SMask` missing `/G` (or non-stream `/G`) leaves no active soft mask and
+    /// sets stroke alpha to `CA` by Table 57 (gs paints with `ca`).
+    pub mask_no_g: bool,
     /// A soft mask occurrence the run does not apply: the first
     /// paint drawn under it births its record. `q`, `Q` and forms carry it with the rest of the
     /// state; a `gs` that sets the soft mask ends it.
@@ -351,6 +354,9 @@ pub struct GState<'d> {
     /// nothing ([`crate::space::Reading::nothing`]): a paint whose colour is still in that space
     /// births its record with that note: a colour that paints nothing leaves its paint out.
     pub(crate) space_fault: [Option<Arc<crate::run::SpaceFault>>; 2],
+    /// The parameters a repair left otherwise than the file asks ([`crate::repairs`]); None on a
+    /// state without one. No drawing decision reads it.
+    pub(crate) repairs: Option<Arc<crate::repairs::Marks>>,
     pub text_knockout: bool,
     pub device: Arc<DeviceParams>,
     pub text: TextState,
@@ -387,6 +393,7 @@ pub struct GStateOwned {
     pub blend: Arc<Object>,
     pub alpha: Alpha,
     pub soft_mask: Option<Arc<SoftMask>>,
+    pub mask_no_g: bool,
     pub text_knockout: bool,
     pub device: Arc<DeviceParams>,
     pub text: TextState,
@@ -416,6 +423,7 @@ impl GState<'_> {
             blend: Arc::clone(&self.blend),
             alpha: self.alpha,
             soft_mask: self.soft_mask.clone(),
+            mask_no_g: self.mask_no_g,
             text_knockout: self.text_knockout,
             device: Arc::clone(&self.device),
             text: self.text.clone(),
@@ -447,9 +455,11 @@ impl GStateOwned {
             blend: Arc::clone(&self.blend),
             alpha: self.alpha,
             soft_mask: self.soft_mask.clone(),
+            mask_no_g: self.mask_no_g,
             mask_omit: None,
             pattern_gone: [None, None],
             space_fault: [None, None],
+            repairs: None,
             text_knockout: self.text_knockout,
             device: Arc::clone(&self.device),
             text: self.text.clone(),
@@ -479,9 +489,11 @@ impl<'d> GState<'d> {
             blend: Arc::new(Object::Name(Name::new(&b"Normal"[..]))),
             alpha: Alpha::default(),
             soft_mask: None,
+            mask_no_g: false,
             mask_omit: None,
             pattern_gone: [None, None],
             space_fault: [None, None],
+            repairs: None,
             text_knockout: true,
             device: Arc::new(DeviceParams::default()),
             text: TextState::default(),
@@ -515,6 +527,14 @@ impl<'d> GState<'d> {
             if !Arc::ptr_eq(current, earlier) {
                 bytes += 8 * current.len();
             }
+        }
+        if let Some(marks) = &self.repairs
+            && !previous
+                .repairs
+                .as_ref()
+                .is_some_and(|earlier| Arc::ptr_eq(earlier, marks))
+        {
+            bytes += crate::repairs::bytes(marks);
         }
         (dash, bytes)
     }

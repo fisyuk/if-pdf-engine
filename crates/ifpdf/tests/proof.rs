@@ -65,7 +65,8 @@ fn two_spots() -> Vec<u8> {
 
 /// Two pages: the second is an annotation without an appearance, one a reader draws by its own
 /// means (since S1-263 P5-7 left out by the render with its `render.unmodelled` note, before that
-/// 'not ready').
+/// 'not ready'): a `Link` with a `/Border` of six items (a `Square` with `/BM` before S1-280 P3 M5,
+/// drawn since).
 fn second_left_out() -> Vec<u8> {
     let page = |content: u32, annots: &str| {
         format!(
@@ -78,7 +79,7 @@ fn second_left_out() -> Vec<u8> {
         page(5, ""),
         page(
             5,
-            "/Annots [<< /Type /Annot /Subtype /Square /Rect [2 2 8 8] /F 4 /C [1 0 0] /BM /Multiply >>]",
+            "/Annots [<< /Type /Annot /Subtype /Link /Rect [2 2 8 8] /F 4 /Border [0 0 1 [3] 0 0] >>]",
         ),
         stream("", "1 0 0 0 k 10 10 30 10 re f"),
     ])

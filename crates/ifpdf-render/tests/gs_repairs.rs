@@ -9,8 +9,10 @@
 
 mod common;
 
+use std::collections::BTreeSet;
+
 use common::{Pdf, gs_options, open, stream};
-use ifpdf_model::{Bytes, Document, Limits, Repair};
+use ifpdf_model::{Bytes, Document, Limits, ObjId, Repair};
 use ifpdf_render::{Error, Painted, Rendered, Samples, render};
 
 const MEDIA: &str = "0 0 100 100";
@@ -272,6 +274,7 @@ fn drawn_kinds_draw_as_gs() {
             XXX_DRAWN,
         ),
     ];
+    let mut reasons = BTreeSet::new();
     for (name, pdf, expected, kind) in cases {
         let rendered = run(&pdf, false).unwrap_or_else(|e| panic!("{name}: {e}"));
         let got = [(11, 70), (20, 70), (45, 30), (60, 70)].map(|(x, y)| probe(&rendered, x, y));
@@ -281,6 +284,8 @@ fn drawn_kinds_draw_as_gs() {
             texts.iter().any(|t| t.starts_with(kind)),
             "{name}: {texts:?}"
         );
+        check_told(name, &pdf, &rendered);
+        reasons.extend(rendered.repaired.list.iter().map(|r| r.reason));
     }
     let size0 = type3("BT 0 0 0 1 k /F 0 Tf 20 Tc 10 10 Td (oo) Tj /F 36 Tf 0 Tc (o) Tj ET");
     let rendered = run(&size0, false).unwrap_or_else(|e| panic!("tj_size0_tc: {e}"));
@@ -318,7 +323,11 @@ fn drawn_kinds_draw_as_gs() {
         // kind, in the content's order; none where the twin reads the operator otherwise.
         let kinds: Vec<Painted> = rendered.omitted.list.iter().map(|r| r.kind).collect();
         assert_eq!(kinds, left_out(name), "{name}: {:#?}", rendered.omitted);
+        check_told(name, &pdf, &rendered);
+        reasons.extend(rendered.repaired.list.iter().map(|r| r.reason));
     }
+    let known: BTreeSet<&str> = ifpdf_model::REPAIR_REASONS.iter().map(|r| r.0).collect();
+    assert_eq!(reasons, known, "a reason no row draws");
     // S1-102 P2 (`an_n_mid` against `an_ctl`): a null `/Annots` item skipped by the model under
     // the gs reading is a drawn kind; the page does not refuse for the reader's `pdf.gs_repair`,
     // and a refusal for another kind on the same page does not name it.
@@ -514,10 +523,322 @@ fn left_out(name: &str) -> Vec<Painted> {
         "dang_all" => vec![Painted::Shading, Painted::Fill],
         "xform_XXXDecode" => vec![Painted::Form],
         "smask_XXXDecode" | "mask_png" | "imask_ffffd8" | "dct_soi_eoi" | "e5_absent"
-        | "ix_image" | "ix_three_image" => vec![Painted::Image],
+        | "ix_image" | "ix_three_image" | "oc_left" => vec![Painted::Image],
+        "font_left" => vec![Painted::Text],
+        "annot_left" => vec![Painted::Annotation],
         "inline_after_XXXDecode" => vec![Painted::InlineImage],
         _ => Vec::new(),
     }
+}
+
+/// A record of an object drawn with a repair, as a row expects it (T3 of brief S1-300): the kind,
+/// the reason, the bounds, what the content reads at the painting operator and at the cause (`""`:
+/// no place).
+type Told = (
+    Painted,
+    &'static str,
+    Option<[f64; 4]>,
+    &'static str,
+    &'static str,
+);
+
+/// The records of the row `name` of this file's tables, in the content's order; empty where every
+/// repair left its object out ([`left_out`]) or is of the page.
+fn told(name: &str) -> Vec<Told> {
+    const LOW: Option<[f64; 4]> = Some([10.0, 10.0, 40.0, 40.0]);
+    const E1_UNIT: Option<[f64; 4]> = Some([4.0, 4.0, 52.0, 28.0]);
+    const RIGHT: Option<[f64; 4]> = Some([60.0, 10.0, 90.0, 40.0]);
+    use Painted::{Annotation, Fill, Image, InlineImage, Shading, Stroke, Text};
+    match name {
+        // The paint uses the space kept, whatever `sc` follows the skipped `cs`; of several skipped
+        // operators the last is the cause.
+        "cs_number" => {
+            let right = Some([50.0, 10.0, 80.0, 40.0]);
+            vec![(Fill, "colour_space", right, "f", "0 cs")]
+        }
+        "colour_all" => {
+            let line = Some([0.0, 60.0, 50.0, 80.0]);
+            vec![
+                (Fill, "colour_space", LOW, "f 20 w", "0 0.6 0 k 0 CS"),
+                (Stroke, "colour_space", line, "S", "0 0.6 0 K 10 10"),
+            ]
+        }
+        "undef_all" => vec![
+            (Fill, "graphics_state", LOW, "f EMC", "/Nope gs"),
+            (Fill, "graphics_state", RIGHT, "f", "/Nope gs"),
+        ],
+        "dang_all" => vec![
+            (Fill, "graphics_state", LOW, "f q", "/G gs"),
+            (Fill, "graphics_state", RIGHT, "f", "/G gs"),
+        ],
+        "nodict_cs" => vec![(Fill, "colour_space", LOW, "f", "/Nope cs")],
+        "ix_absent" | "ix_null" | "ix_nested_pattern" | "icc_n4rgb_a" | "n_ixicc"
+        | "icc_n3cmyk_a" | "sh_sc1" => vec![(Fill, "colour_space", LOW, "f", "/CS0 cs")],
+        "tint_two" => {
+            // The one operand of `scn` is short of the space kept, DeviceCMYK.
+            let fill = Some([20.0, 20.0, 80.0, 80.0]);
+            vec![
+                (Fill, "colour_space", fill, "f", "/CS0 cs"),
+                (Fill, "colour", fill, "f", "0.7 scn"),
+            ]
+        }
+        "calgray_no_white" => vec![(Fill, "colour", LOW, "f", "f")],
+        "tm_type" => vec![(Text, "text_state", None, "(o) Tj", "1 0 0 1 (x)")],
+        "cmap_unknown" => vec![
+            (Text, "graphics_state", None, "(H) Tj", "/G gs"),
+            (Text, "font", None, "(I) Tj", "/U 24 Tf"),
+        ],
+        // The entry of a wrong range and the one that holds a name.
+        "cmap_entries" => vec![(Text, "font", None, "<0048> Tj", "<0048> Tj"); 2],
+        "t3_base" => vec![(Text, "font", LOW, "(o) Tj", "(o) Tj")],
+        "exp_forms" => vec![(Fill, "operands", RIGHT, "f", ".6e2")],
+        "hex_read_on" => vec![(Text, "operands", None, "(B)> Tj", "<G(B)>")],
+        "fill_in_text" => vec![(Fill, "misplaced", LOW, "f", "f")],
+        "icc_n4rgb_w2" => {
+            let unit = Some([30.0, 50.0, 70.0, 70.0]);
+            vec![(Image, "image_dict", unit, "/Im1 Do", "/Im1 Do")]
+        }
+        "oc_number" => {
+            let unit = Some([30.0, 50.0, 70.0, 90.0]);
+            vec![(Image, "resource_kind", unit, "/Im1 Do", "/Im1 Do")]
+        }
+        "dctg_noeoi" => {
+            let unit = Some([30.0, 50.0, 70.0, 90.0]);
+            vec![(Image, "image_data", unit, "/Im1 Do", "/Im1 Do")]
+        }
+        "mask_fl_half_inv" | "smask_png_tail" | "imask_interp_fl_half_inv" => {
+            vec![(Image, "image_data", E1_UNIT, "/Im Do", "/Im Do")]
+        }
+        // The byte before `endstream` taken as data, and the missing rows.
+        "g8_half" | "smask_half" => {
+            vec![(Image, "image_data", E1_UNIT, "/Im Do", "/Im Do"); 2]
+        }
+        "inl_half_resume" => vec![(InlineImage, "image_data", E1_UNIT, "BI", "BI")],
+        // The missing rows, and the bytes past `EI`.
+        "inl_half_eos" => vec![(InlineImage, "image_data", E1_UNIT, "BI", "BI"); 2],
+        "d1_tt_trunc" => vec![
+            (Text, "font", None, "(Ham) Tj", "(Ham) Tj"),
+            (Text, "font", None, "(burg) Tj", "(burg) Tj"),
+        ],
+        "d1_t0_trunc" => vec![
+            (Text, "font", None, "<002B0044> Tj", "<002B0044> Tj"),
+            (Text, "font", None, "<0050> Tj", "<0050> Tj"),
+        ],
+        "mesh_flag" => vec![(Shading, "shading", LOW, "/S sh", "/S sh")],
+        "annot_zero_w" => {
+            let rect = Some([20.0, 20.0, 20.0, 60.0]);
+            vec![(Annotation, "annotation", rect, "", "")]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The records of the row `name` against [`told`]; each carries the text of a note of the page.
+fn check_told(name: &str, pdf: &Pdf, rendered: &Rendered) {
+    let set = &rendered.repaired;
+    let want = told(name);
+    assert_eq!(set.list.len(), want.len(), "{name}: {set:#?}");
+    let reads = |stream: Option<ObjId>, at: Option<usize>, want: &str| match at {
+        Some(at) => {
+            stream.is_some_and(|id| id.num == 4)
+                && !want.is_empty()
+                && pdf.content[at..].starts_with(want.as_bytes())
+        }
+        None => stream.is_none() && want.is_empty(),
+    };
+    for (record, (kind, reason, bounds, paint, cause)) in set.list.iter().zip(want) {
+        assert_eq!((record.kind, record.reason), (kind, reason), "{name}");
+        let sides = record.bounds.map(|b| [b.left, b.bottom, b.right, b.top]);
+        assert_eq!(sides, bounds, "{name}: {record:#?}");
+        assert!(
+            reads(record.stream, record.offset, paint)
+                && reads(record.cause_stream, record.cause_offset, cause),
+            "{name}: {record:#?}"
+        );
+        let mut notes = rendered.repairs.iter().chain(&rendered.warnings);
+        assert!(
+            notes.any(|w| w.code == record.code && w.text == *record.text),
+            "{name}: {record:#?}"
+        );
+    }
+}
+
+/// The rows of S1-300 for the repairs no other row draws (T3): a `Tm` skipped, a CalGray space
+/// without `/WhitePoint`, a path painted inside a text object, an image whose `/OC` is a number, a
+/// mesh broken after its first triangle, a Type 0 font of an unknown CMap at `gs` and at `Tf`, one
+/// whose CMap has entries that are dropped, a Type 3 font whose `/BaseEncoding` is not of Table 112.
+/// The `*_left` rows are of a repaired object left out whole, by its omission alone: a broken image
+/// under a broken `/OC`, a show outside a text object in a font that is refused, an annotation under
+/// a broken `/OC` whose appearance has no usable `/BBox`.
+fn told_rows() -> Vec<(&'static str, Pdf, Pdf, Vec<String>)> {
+    let text = |bad: &str| {
+        page(
+            &format!("BT 0 0 0 1 k /H 20 Tf 1 0 0 1 10 40 Tm {bad}(o) Tj ET"),
+            "/Font << /H 5 0 R >>",
+            vec![b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec()],
+        )
+    };
+    let gray = |white: &str| {
+        page(
+            "/CS0 cs 0.5 sc 10 10 30 30 re f",
+            &format!("/ColorSpace << /CS0 [/CalGray << /Gamma 2 {white}>>] >>"),
+            Vec::new(),
+        )
+    };
+    let samples = b"\x10\x80\xc0\xff";
+    let mesh = |tail: &[u8]| {
+        // One triangle over the clip, its vertices a flag, two coordinates and a gray each.
+        let whole = b"\x00\x00\x00\x40\x00\xff\x00\x40\x00\x00\xff\x40";
+        page(
+            "10 10 30 30 re W n /S sh",
+            "/Shading << /S 5 0 R >>",
+            vec![stream(
+                "/ShadingType 4 /ColorSpace /DeviceGray /BitsPerCoordinate 8 \
+                 /BitsPerComponent 8 /BitsPerFlag 8 /Decode [0 100 0 100 0 1]",
+                &[&whole[..], tail].concat(),
+            )],
+        )
+    };
+    let unread = |show: &str| {
+        page(
+            &format!("0 0 0 1 k BT /F 20 Tf 10 40 Td ET {show}"),
+            "/Font << /F 5 0 R >>",
+            vec![
+                b"<< /Type /Font /Subtype /Type1 /BaseFont /Foo /FirstChar 97 /LastChar 97 \
+                  /Widths [500] /Encoding /WinAnsiEncoding /FontDescriptor 6 0 R >>"
+                    .to_vec(),
+                b"<< /Type /FontDescriptor /FontName /Foo /Flags 4 /FontBBox [0 0 1000 1000] \
+                  /ItalicAngle 0 /Ascent 1000 /Descent 0 /CapHeight 1000 /StemV 80 \
+                  /FontFile 7 0 R >>"
+                    .to_vec(),
+                stream(
+                    "/Length1 34 /Length2 2 /Length3 0",
+                    b"%!PS-AdobeFont-1.0: Foo 1.0\neexec\nab",
+                ),
+            ],
+        )
+    };
+    let annotated = |entries: &str| {
+        let mut pdf = page(
+            "",
+            "",
+            vec![
+                b"<< /Type /Annot /Subtype /Square /Rect [20 20 50 50] /F 4 /AP << /N 6 0 R >> >>"
+                    .to_vec(),
+                stream(
+                    &format!("/Type /XObject /Subtype /Form {entries}"),
+                    b"0 0 0 1 k 0 0 30 30 re f",
+                ),
+            ],
+        );
+        pdf.page = format!("/MediaBox [{MEDIA}] /Annots [5 0 R]");
+        pdf
+    };
+    let type0 = |content: &str, encoding: &str, entries: &str| {
+        page(
+            &format!("0 0 0 1 k BT 10 40 Td /H 24 Tf {content} ET"),
+            "/Font << /H 5 0 R /U 6 0 R >> /ExtGState << /G << /Font [6 0 R 9] >> >>",
+            vec![
+                b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding \
+                  /WinAnsiEncoding >>"
+                    .to_vec(),
+                format!(
+                    "<< /Type /Font /Subtype /Type0 /BaseFont /Foo /Encoding {encoding} \
+                     /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Foo \
+                     /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> \
+                     >>] >>"
+                )
+                .into_bytes(),
+                stream(
+                    "/Type /CMap /CMapName /Own",
+                    format!(
+                        "begincmap 1 begincodespacerange <0000> <FFFF> endcodespacerange \
+                         1 begincidrange <0000> <FFFF> 0 endcidrange {entries} endcmap"
+                    )
+                    .as_bytes(),
+                ),
+            ],
+        )
+    };
+    let own = |entries: &str| type0("/U 24 Tf <0048> Tj", "7 0 R", entries);
+    let glyph = |base: &str| {
+        let mut pdf = type3("0 0 0 1 k BT /F 30 Tf 10 10 Td (o) Tj ET");
+        let font = TYPE3.replace("/Encoding <<", &format!("/Encoding << {base}"));
+        assert!(font.contains(base), "{font}");
+        pdf.objects[0] = font.into_bytes();
+        pdf
+    };
+    vec![
+        (
+            "cmap_unknown",
+            type0("/G gs (H) Tj /U 24 Tf (I) Tj", "/Foo-H", ""),
+            type0("(H) Tj (I) Tj", "/Foo-H", ""),
+            vec![
+                "gs: /Font ExtGState: font not loaded (CMap /Foo-H is unknown".into(),
+                "Tf: CMap /Foo-H is unknown".into(),
+            ],
+        ),
+        (
+            "cmap_entries",
+            own("2 begincidrange <0002> <0001> 0 <0048> <0048> /X endcidrange"),
+            own(""),
+            vec!["CMap entries that hold a name".into()],
+        ),
+        (
+            "t3_base",
+            glyph("/BaseEncoding /Foo "),
+            glyph(""),
+            vec!["Type 3 font /BaseEncoding is not from Table 112".into()],
+        ),
+        (
+            "tm_type",
+            text("1 0 0 1 (x) 0 Tm "),
+            text(""),
+            vec!["invalid operand type for Tm".into()],
+        ),
+        (
+            "calgray_no_white",
+            gray(""),
+            gray("/WhitePoint [0.9642 1 0.8249] "),
+            vec!["CalGray without /WhitePoint".into()],
+        ),
+        (
+            "fill_in_text",
+            page("BT 10 10 30 30 re f ET", "", Vec::new()),
+            page("10 10 30 30 re f", "", Vec::new()),
+            vec!["re inside a text object: drawn".into()],
+        ),
+        (
+            "oc_number",
+            image("/OC 5", samples),
+            image("", samples),
+            vec!["Do: /OC".into()],
+        ),
+        (
+            "mesh_flag",
+            mesh(b"\x03\x0a\x0a\x00"),
+            mesh(b""),
+            vec!["shading: type 4: the flag is above 2".into()],
+        ),
+        (
+            "oc_left",
+            image("/OC 5 /Filter /DCTDecode", b"\xff\xd8\xff\xd9"),
+            page("0.3 0 0 0 k 0 0 100 100 re f", "", Vec::new()),
+            vec!["Do: /OC".into()],
+        ),
+        (
+            "font_left",
+            unread("(aa) Tj"),
+            unread(""),
+            vec!["Tj".into()],
+        ),
+        (
+            "annot_left",
+            annotated("/OC 5 /BBox [0 0 (x) 30]"),
+            page("", "", Vec::new()),
+            vec!["annotation".into()],
+        ),
+    ]
 }
 
 /// The T4 rows of S1-102: the case, its twin and the note texts the case writes.
@@ -882,6 +1203,7 @@ fn twin_rows() -> Vec<(&'static str, Pdf, Pdf, Vec<String>)> {
     rows.extend(icc_count_rows());
     rows.extend(short_table_rows());
     rows.extend(unread_rows());
+    rows.extend(told_rows());
     rows
 }
 
@@ -1557,6 +1879,7 @@ fn short_image_data_draws_as_gs() {
             texts.iter().any(|t| t.starts_with(note)),
             "{name}: {texts:?}"
         );
+        check_told(name, &pdf, &rendered);
         if name == "smask_png_tail" {
             assert!(
                 !texts.iter().any(|t| t.contains("data is less than W·H")),
@@ -1691,6 +2014,13 @@ fn few_tint_results_draw_as_gs() {
     );
     let image = tint_run(&tint_page("q 40 0 0 40 30 30 cm /Im Do Q"), true).expect("tint_img");
     assert_eq!(repair_texts(&image), [note], "tint_img, tiff32nc");
+    // T3 of S1-300, the request of ifPDF View: a function of two outputs for the four components of
+    // the alternate; the skipped `cs` is the cause at the fill drawn in the space kept.
+    let mut two = tint_page(fill);
+    two.objects[0] = stream("/FunctionType 4 /Domain [0 1] /Range [0 1 0 1]", b"{ dup }");
+    let rendered = tint_run(&two, false).expect("tint_two");
+    assert!(rendered.omitted.is_empty(), "{:?}", rendered.omitted);
+    check_told("tint_two", &two, &rendered);
 }
 
 /// T8 (brief S1-172, D8): `ink_v3k` of `s1172_more` (the census shape `b8409fca4c8d59d7`): a

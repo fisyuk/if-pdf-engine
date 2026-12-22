@@ -71,8 +71,9 @@ pub struct Omitted {
     /// The text of that warning, byte for byte.
     pub text: String,
     /// The object's bounds in the page's default user space (ISO 32000-2 8.3.2.3: unrotated,
-    /// before clipping); `None` where unknown. Inside a tiling pattern cell or a Type 3 glyph
-    /// procedure, the bounds of the outer paint.
+    /// before clipping); `None` where unknown. Inside a tiling pattern cell, the bounds of the
+    /// outer paint; for a Type 3 show and what its glyph procedures hold, the box of one glyph,
+    /// the first that gave the record.
     pub bounds: Option<Rect>,
     /// The XObject, annotation, shading, pattern or font, where the object has a number.
     pub object: Option<ObjId>,
@@ -167,6 +168,10 @@ pub const REASONS: &[(&str, &str)] = &[
          object, an object inside path construction, a path segment without a current point.",
     ),
     ("font", "The text has no usable font."),
+    (
+        "font_missing",
+        "The non-embedded font is missing from the environment.",
+    ),
     (
         "resource_missing",
         "A named resource is not in the resources in scope.",

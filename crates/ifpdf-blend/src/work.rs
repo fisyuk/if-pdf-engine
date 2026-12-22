@@ -82,6 +82,13 @@ pub struct Work {
     /// estimate of pixels with another result, like O13. Counted only while the gs rule is off
     /// ([`crate::Rules::luminosity_int`] = `false`); otherwise 0.
     pub luminosity_differs: u64,
+    /// The pixels of shape 1 and opacity 0 of an isolated group closed into a knockout group at an
+    /// alpha (group alpha × mask) other than 1: by ISO 32000-2 §11.4.6 they knock out to the initial
+    /// backdrop, gs leaves the pixel as it was (S1-295 item 11, measure `m6_ko_ca0`; at alpha 1 gs
+    /// knocks out as well). Only the pixels the two rules leave different, and only while the gs
+    /// rule is off
+    /// ([`crate::Rules::gs_ko_iso_zero`] = `false`); otherwise 0.
+    pub ko_iso_zero: u64,
     /// A budget shared with the counts of other stacks that live at the same time (the band stacks
     /// of a pass): every growth of [`Work::peak`] is charged there before the allocation.
     pub shared: Option<Arc<Shared>>,

@@ -362,15 +362,16 @@ fn k5_codes_and_streams() {
         }
     }
     // The second page holds an annotation without an appearance, one a reader draws by its own
-    // means: since S1-263 P5-7 the render leaves it out with its `render.unmodelled` note (it was
-    // 'not ready': code 1, the page 1 file deleted). Code 0, both pages written.
+    // means (a `Link` with a `/Border` of six items; a `Square` with `/BM` before S1-280 P3 M5,
+    // drawn since): since S1-263 P5-7 the render leaves it out with its `render.unmodelled` note
+    // (it was 'not ready': code 1, the page 1 file deleted). Code 0, both pages written.
     std::fs::write(
         d.join("nr.pdf"),
         raw_pdf(&[
             "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
             "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_owned(),
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 36] /Contents 5 0 R /Resources << >> >>".to_owned(),
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 36] /Contents 5 0 R /Resources << >> /Annots [<< /Type /Annot /Subtype /Square /Rect [2 2 8 8] /F 4 /C [1 0 0] /BM /Multiply >>] >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 36] /Contents 5 0 R /Resources << >> /Annots [<< /Type /Annot /Subtype /Link /Rect [2 2 8 8] /F 4 /Border [0 0 1 [3] 0 0] >>] >>".to_owned(),
             stream("", "1 0 0 0 k 10 10 30 10 re f"),
         ]),
     )

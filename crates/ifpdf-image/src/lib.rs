@@ -314,11 +314,34 @@ pub enum JpxColor {
     SRgb,
     /// `colr` 17: the black-box table (after S1-15, R11).
     SGray,
+    /// `colr` 18 (sYCC): Y, Cb, Cr converted into sR′G′B′ in the decoder, then drawn as
+    /// [`JpxColor::SRgb`]; its own variant tells it from `colr` 16 where gs does (gs replaces it by
+    /// `/DefaultRGB`, ISO 32000-2 §8.6.5.6 does not: S1-280 P3 M4.5).
+    SYcc,
     /// The ICC of the file (`colr` method 2): ICCBased from it (after S1-15).
     Icc(Vec<u8>),
+    /// `colr` 14 (CIELab): `/Lab` under D50 with this `/Range`; L* of the samples is 0…100.
+    Lab(LabRange),
+    /// `colr` 21: ROMM RGB (ISO 22028-2).
+    RommRgb,
     /// DeviceGray: 1 colour channel without a supported `colr` box (ISO 32000-2 §7.4.9); not the
     /// `colr` 17 table of [`JpxColor::SGray`].
     Gray,
+}
+
+/// The a*, b* of the lowest and the highest sample of [`JpxColor::Lab`] (a min, a max, b min, b
+/// max): the bits of the numbers, so that the space compares by [`Eq`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LabRange([u32; 4]);
+
+impl LabRange {
+    pub fn new(range: [f32; 4]) -> LabRange {
+        LabRange(range.map(f32::to_bits))
+    }
+
+    pub fn get(self) -> [f32; 4] {
+        self.0.map(f32::from_bits)
+    }
 }
 
 /// The placement of the samples in the rows of [`Opened::rows`].
@@ -338,7 +361,9 @@ pub struct Layout {
     pub jpx: Option<JpxColor>,
     /// The codec memory beyond the output `row_bytes · height`, in bytes, by the headers before
     /// decompression: OpenJPEG's working memory W ([`ifpdf_jpx::working_memory`]: the i32 samples
-    /// and its own buffers; the open-time `codec_memory` check is on the samples), the
+    /// and its own buffers; the open-time `codec_memory` check is on the samples) with the rows of
+    /// its subsampled components and its output past `row_bytes · height` (the codestream size can
+    /// be above the one of the dictionary), the
     /// `hayro-jbig2` rasters, the CCITT rows; 0 for DCT, whose header is read at the decode (its W
     /// is checked there against the room, [`Opened::set_room`]).
     pub codec_memory: u64,

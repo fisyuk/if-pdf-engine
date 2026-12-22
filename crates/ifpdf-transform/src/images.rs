@@ -843,7 +843,7 @@ fn convert(
             let start = mask.len();
             mask.resize(start + mask_row, 0);
             for x in 0..width {
-                if key.hides(row, x)
+                if key.hides_at(row, x, y)
                     && let Some(byte) = mask.get_mut(start + (x / 8) as usize)
                 {
                     *byte |= 0x80 >> (x % 8);

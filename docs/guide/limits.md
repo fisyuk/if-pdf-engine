@@ -335,7 +335,7 @@ Page rendering: every raster device, preview and separation. Above 600 ppi, `ifp
 | `work` | 17179869184 (2^34) | fill work per page: edges plus records of all fills and clip areas |
 | `image_bytes` | 1073741824 (2^30) | bytes of one image's data or decoded output |
 | `codec_memory` | 1073741824 (2^30) | bytes of codec memory for one image |
-| `image_work` | 34359738368 (2^35) | bytes decoded by images per page, repeats included |
+| `image_work` | 34359738368 (2^35) | bytes decoded by images per page, repeats included; for JPEG 2000 at least one per decoded sample |
 | `image_cache` | 268435456 (2^28) | bytes of the colour cache of one image |
 | `stroke_segments` | 67108864 (2^26) | stroke segments per page after flattening and dashing |
 | `stroke_edges` | 1073741824 (2^30) | edges of stroke pieces per page |
@@ -346,7 +346,7 @@ Page rendering: every raster device, preview and separation. Above 600 ppi, `ifp
 | `clip_cache` | 67108864 (2^26) | bytes of the clip-area cache |
 | `tiles` | 16777216 (2^24) | tiling-pattern cells drawn per page |
 | `tile_raster` | 8388608 (2^23) | bytes of one cached pattern-cell raster |
-| `cut_page_bytes` | 18446744073709551615 | bytes of a kept page record whose render left an object out or cut a draw to its window; a larger record is not kept, no refusal |
+| `cut_page_bytes` | 18446744073709551615 | bytes of a kept page record whose render left an object out or cut a draw to its window; a larger record is dropped as it grows and not kept, no refusal; a window that holds the whole page is not bounded |
 
 ## `ifpdf_separate::Limits`
 

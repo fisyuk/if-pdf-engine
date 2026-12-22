@@ -66,6 +66,9 @@ pub struct Preview {
     /// The records of what the render left out ([`ifpdf_render::Rendered::omitted`]), of the
     /// attempt whose raster this is.
     pub omitted: ifpdf_render::Omissions,
+    /// The records of what the same render drew with a repair
+    /// ([`ifpdf_render::Rendered::repaired`]).
+    pub repaired: ifpdf_render::RepairedSet,
 }
 
 /// The preview memory beyond the plates on the `w × h` grid, in bytes (R11): the composite and RGB;
@@ -293,6 +296,7 @@ pub fn proof_rows_max_k(
             repairs,
             skipped,
             omitted,
+            repaired,
             ..
         } = rendered;
         warnings.extend(repairs);
@@ -305,6 +309,7 @@ pub fn proof_rows_max_k(
             warnings,
             skipped,
             omitted,
+            repaired,
         })
     })
 }
@@ -334,6 +339,9 @@ pub struct PageRows {
     /// The records of what the render left out ([`ifpdf_render::Rendered::omitted`]), of the
     /// attempt whose raster this is.
     pub omitted: ifpdf_render::Omissions,
+    /// The records of what the same render drew with a repair
+    /// ([`ifpdf_render::Rendered::repaired`]).
+    pub repaired: ifpdf_render::RepairedSet,
 }
 
 impl PageRows {
@@ -344,6 +352,7 @@ impl PageRows {
             warnings: self.warnings,
             skipped: self.skipped,
             omitted: self.omitted,
+            repaired: self.repaired,
         }
     }
 }
@@ -413,6 +422,9 @@ pub struct DevicePage {
     /// The records of what the render left out ([`ifpdf_render::Rendered::omitted`]), of the
     /// attempt whose raster this is.
     pub omitted: ifpdf_render::Omissions,
+    /// The records of what the same render drew with a repair
+    /// ([`ifpdf_render::Rendered::repaired`]).
+    pub repaired: ifpdf_render::RepairedSet,
 }
 
 /// The memory of a device page on top of the render, on the grid `w × h`, in bytes (brief S1-71
@@ -537,6 +549,7 @@ pub fn device_rows_max_k(
         repairs,
         skipped,
         omitted,
+        repaired,
         ..
     } = rendered;
     warnings.extend(repairs);
@@ -550,6 +563,7 @@ pub fn device_rows_max_k(
             warnings,
             skipped,
             omitted,
+            repaired,
         }),
     )
 }
@@ -651,6 +665,7 @@ pub fn screen_page(
         repairs,
         skipped,
         omitted,
+        repaired,
         ..
     } = rendered;
     warnings.extend(repairs);
@@ -663,6 +678,7 @@ pub fn screen_page(
             warnings,
             skipped,
             omitted,
+            repaired,
         }),
     )
 }
@@ -721,6 +737,9 @@ fn by_k_tries<T>(
     for k in ks {
         let last = k == 1;
         let mut options = base.clone();
+        // S1-293: only a picture asked at k 1 is a rough one; one asked at a larger k that falls
+        // back to k 1 is the exact one.
+        options.rough_window &= max_k <= 1;
         match base.resolution {
             // The render takes its resolution from `resolution` and ignores `ppi` (brief S1-188,
             // D2): the k-attempt scales both axes by k, and its limits follow ⌈max(rx, ry)⌉.
@@ -1094,6 +1113,7 @@ fn finish(
         repairs,
         skipped,
         omitted,
+        repaired,
         ..
     } = rendered;
     warnings.extend(repairs);
@@ -1128,6 +1148,7 @@ fn finish(
         warnings,
         skipped,
         omitted,
+        repaired,
     })
 }
 
@@ -1160,6 +1181,9 @@ pub struct PreviewPlates {
     /// The records of what the render left out ([`ifpdf_render::Rendered::omitted`]), of the
     /// attempt whose raster this is.
     pub omitted: ifpdf_render::Omissions,
+    /// The records of what the same render drew with a repair
+    /// ([`ifpdf_render::Rendered::repaired`]).
+    pub repaired: ifpdf_render::RepairedSet,
 }
 
 /// The averaged plates of the preview with the largest k = `max_k` (brief S1-190): the plates
@@ -1229,6 +1253,7 @@ pub fn preview_plates_max_k(
         repairs,
         skipped,
         omitted,
+        repaired,
         ..
     } = rendered;
     warnings.extend(repairs);
@@ -1243,6 +1268,7 @@ pub fn preview_plates_max_k(
             warnings,
             skipped,
             omitted,
+            repaired,
         }),
     )
 }

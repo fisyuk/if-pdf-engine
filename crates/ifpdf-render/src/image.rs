@@ -128,6 +128,10 @@ enum R7Class {
     Unmodelled,
 }
 
+/// A JPX `colr` 17 image outside the gs table drawn in its space (S1-280 P3 M4.4).
+const JPX_GRAY_SPACE: &str = "image: by the standard (ISO 32000-2 §7.4.9): a JPX colr 17 image of other than 8 bits or under an output profile other than the default drawn in its space, the gray of the sRGB curve (sGrey)";
+/// A JPX `colr` 18 image on a page with `/DefaultRGB`, which gs substitutes (S1-280 P3 M4.5).
+const JPX_SYCC_DEFAULT: &str = "image: by the standard (ISO 32000-2 §8.6.5.6, §7.4.9): a JPX colr 18 (sYCC) image is not replaced by /DefaultRGB, which replaces DeviceRGB only";
 /// The `pdf.by_standard` note of an image drawn without its `/Interpolate` (S1-263 P5-5): a JPX
 /// `colr` 17 image or a 16-bit `Indexed` one; an `Indexed` image over a Lab or ICCBased base and
 /// a stencil mask in the compositor, its smoothing by the document filter too (S1-280 S8).
@@ -517,6 +521,11 @@ impl<'a> Reader<'a> {
             header: None,
             ask: None,
         };
+        // The pixels a coded key hides are not in the rows, which is all a record keeps: decoded on
+        // every render.
+        if reader.opened.color_key().is_some_and(|key| key.is_coded()) {
+            return reader;
+        }
         let layout = reader.opened.layout();
         let id = match src {
             Src::Value(value) if !inline => value.id(),
@@ -958,6 +967,10 @@ pub(crate) struct Page<'d> {
     /// ([`ifpdf_image::JpxColor::Gray`]), once per space: the note `render.default_applied`
     /// (brief S1-172, D2).
     pub(crate) gray_default_spaces: Vec<Arc<ColorSpace>>,
+    /// The ICCBased spaces of profiles the engine holds, one per profile (S1-280 P3 M4: a JPX
+    /// image drawn in its space by ISO 32000-2 §7.4.9, [`held_space`]): one `Arc` per page keeps
+    /// the converter's preparation of the space.
+    held_spaces: HeldSpaces,
     /// Whether a refusal or a note of `ifpdf-image` now is of the own data of a sampled image
     /// XObject (S1-102, K9, K10): false for an inline image, an `/ImageMask true` image XObject and
     /// inside the `/Mask` and `/SMask` routes.
@@ -970,6 +983,9 @@ pub(crate) struct Page<'d> {
     pub(crate) at: Option<ifpdf_model::Omitted>,
     /// The image's record, the first site's: one per paint.
     born: Option<ifpdf_model::Omitted>,
+    /// The repairs the image in hand is drawn with: the reason, the code and the page's note
+    /// ([`Page::mend`]); [`draw`] hands them to the device.
+    mended: Vec<(&'static str, &'static str, String)>,
     /// A 'draft' render (`Options::draft`): an `R7+` kind takes the draft's record.
     draft: bool,
 }
@@ -984,10 +1000,12 @@ impl<'d> Page<'d> {
             held: 0,
             default_cmyk: Vec::new(),
             gray_default_spaces: Vec::new(),
+            held_spaces: HeldSpaces::default(),
             own: false,
             not_drawn: 0,
             at: None,
             born: None,
+            mended: Vec::new(),
             draft,
         }
     }
@@ -1028,6 +1046,13 @@ impl<'d> Page<'d> {
     /// of reason `unmodelled`, the note [`crate::device::UNMODELLED`] born with it.
     pub(crate) fn unmodelled_out(&mut self, text: &str) {
         self.omit("unmodelled", crate::device::UNMODELLED, text, true);
+    }
+
+    /// The image in hand drawn with a repair, `reason`, under the page's note (`code`, `text`).
+    fn mend(&mut self, reason: &'static str, code: &'static str, text: String) {
+        if self.at.is_some() {
+            self.mended.push((reason, code, text));
+        }
     }
 
     pub(crate) fn take_notes(&mut self) -> Notes {
@@ -1072,6 +1097,12 @@ impl<'d> Page<'d> {
             push(&mut self.notes.standard, text);
         }
         for note in drawn {
+            // The page's note is this text after `image: ` (`run_attempt`).
+            self.mend(
+                "image_data",
+                crate::GS_REPAIR,
+                format!("image: {}", note.text),
+            );
             push(&mut self.notes.drawn, note.text);
         }
     }
@@ -1235,6 +1266,9 @@ pub(crate) fn draw(
         }
         dev.omit(record);
     }
+    for (reason, code, text) in std::mem::take(&mut dev.images.mended) {
+        dev.mend(reason, code, text.into());
+    }
     result
 }
 
@@ -1271,6 +1305,10 @@ fn draw_event(dev: &mut Device<'_>, paint: &Paint<'_>, image: &Image) -> Result<
                 return Ok(());
             }
             Forbidden::Twin(text) => dev.images.content(text),
+            Forbidden::Unused(text) => {
+                dev.images.mend("image_dict", "pdf.content", text.clone());
+                dev.images.content(text);
+            }
         }
     }
     // The spot colourant registration event (S1-15 V1): the image space is established at drawing,
@@ -1315,15 +1353,37 @@ fn draw_event(dev: &mut Device<'_>, paint: &Paint<'_>, image: &Image) -> Result<
         None
     };
     let collected = tiled || shaded.is_some() || in_union;
+    let used_before = image.masks.stencil
+        && paint
+            .state
+            .soft_mask
+            .as_ref()
+            .is_some_and(|holder| dev.compose_mask_used_before(holder));
     if collected {
         dev.tiling_collect_begin();
     }
     let result = if area.is_empty() || visible.is_empty() {
-        consume(dev, image, &mut work)
+        // S1-293: a rough render decodes nothing of an image whose clip holds none of the window.
+        if dev.image_cut.rough() && dev.cuttable() && !collected {
+            dev.image_cut.mark_cut();
+            dev.touch_mask(paint.state.soft_mask.as_ref());
+            Ok(())
+        } else {
+            consume(dev, image, &mut work)
+        }
     } else if dev.composing() && !collected {
         composed(dev, paint.state, image, &area, visible, &mut work)
     } else {
-        draw_in(dev, paint.state, image, &area, visible, &mut work, true)
+        draw_in(
+            dev,
+            paint.state,
+            image,
+            &area,
+            visible,
+            &mut work,
+            true,
+            used_before,
+        )
     };
     let result = if tiled {
         let end = dev.tiling_collect_end(crate::device::fill_pattern(paint.state), paint.state);
@@ -1364,6 +1424,8 @@ enum Forbidden {
     /// clause the note's text names.
     Skip(String, Option<&'static str>),
     Twin(String),
+    /// Drawn with the key left unread: a repair of the image.
+    Unused(String),
 }
 
 /// A key of the image dictionary past a reference chain; an inline image by its long or short key.
@@ -1481,7 +1543,7 @@ fn forbidden(doc: &Document, image: &Image) -> Result<Vec<Forbidden>, Error> {
     if image.masks.stencil {
         // Table 87, Mask: "shall not be specified" with ImageMask true.
         if has_key(image, b"Mask", b"Mask") {
-            out.push(Forbidden::Twin(
+            out.push(Forbidden::Unused(
                 "image: /ImageMask true with a /Mask (ISO 32000-2 Table 87): the /Mask has no effect"
                     .into(),
             ));
@@ -1570,22 +1632,9 @@ fn composed(
     let masks = &image.masks;
     let masked = state.soft_mask.is_some() && !(masks.soft || masks.explicit || masks.color_key);
     let frame = dev.image_frame(&state.ctm.gs.map(f64::from), visible, masked);
-    // An image in a Type 3 glyph with a cache: the glyph is one object (the union of its drawing,
-    // step 5b, T2). Without transparency the order does not matter; otherwise the union with the
-    // glyph fills is not described — `R10+`.
-    let opaque = state.alpha.fill == 1.0
-        && crate::device::compose::mode_of(&state.blend) == ifpdf_blend::Mode::Normal
-        && state.soft_mask.is_none();
-    // An image in a Type 3 glyph during a showing under a state mask: the mask applies to every
-    // painted object (ISO 32000-2 11.6.4.3; brief S1-252, P3c), so the image is drawn as on the
-    // page, its own object under the mask. gs puts the showing into a group (measure of step 5b,
-    // `T-izobr-v-glife-pod-maskoy*`; S1-252-P3c `measurements.md`).
-    if dev.glyph_collecting() && !opaque && !image.masks.stencil {
-        dev.compose_unmodeled(
-            "image in a Type 3 glyph with a cache at ca < 1, a mode other than Normal or a mask: merging with the fills of the glyph is not described",
-        );
-        return consume(dev, image, work);
-    }
+    // An image in a Type 3 glyph: a `d1` glyph's is ignored before the render unless it is an
+    // image mask (ISO 32000-2 8.6.8, 9.6.4), so it joins the glyph's shape; a `d0` glyph's composes
+    // in the glyph's knockout group (9.3.8, [`Device::compose_glyph_group`], S1-280 P3 M2, D9).
     if image.masks.stencil {
         // A stencil mask — with the fill colour, OPM as for a fill.
         if !dev.color(state)? {
@@ -1593,12 +1642,16 @@ fn composed(
         }
         let opm1 = dev.converter.as_ref().is_some_and(|c| c.opm1());
         let space = state.fill.space.clone();
+        let used_before = state
+            .soft_mask
+            .as_ref()
+            .is_some_and(|holder| dev.compose_mask_used_before(holder));
         if !dev.compose_image_begin(state, &space, opm1, frame, None, false)? {
             return consume(dev, image, work);
         }
         // S1-136 P1 D1: the fill colour of a stencil mask is a solid paint on the screen input.
         dev.compose_screen(ScreenValue::Solid);
-        let result = draw_in(dev, state, image, area, visible, work, true);
+        let result = draw_in(dev, state, image, area, visible, work, true, used_before);
         let end = dev.compose_image_end();
         return result.and(end);
     }
@@ -1635,32 +1688,19 @@ fn composed(
             }
             Soft::Image(smask, matte, notes) => {
                 for text in notes {
+                    // An entry read as absent is skipped; an absent one read by a rule is not.
+                    if text != ifpdf_image::smask::SMASK_NO_BPC {
+                        dev.images.mend("image_dict", "pdf.content", text.clone());
+                    }
                     dev.images.content(text);
                 }
                 let mut matte = matte;
-                let mut group = crate::device::compose::MatteGroup::Unneeded;
-                if let Some(numbers) = matte.as_deref() {
-                    if let Some(text) = matte_forbidden(numbers, image, &smask, &space) {
-                        dev.images.content_skip(text, None);
-                        return Ok(());
-                    }
-                    let intent = image_intent(dev.doc, image, state);
-                    if let Some(held) = matte_in_group(dev, &space, intent)? {
-                        group = held;
-                    } else {
-                        let Some(dematted) = dematted(dev, image, &smask, numbers, work)? else {
-                            return Ok(());
-                        };
-                        plain = dematted;
-                        image = &plain;
-                        space = plain
-                            .space
-                            .clone()
-                            .unwrap_or_else(|| Arc::new(ColorSpace::DeviceGray));
-                        matte = None;
-                    }
+                if let Some(numbers) = matte.as_deref()
+                    && let Some(text) = matte_forbidden(numbers, image, &smask, &space)
+                {
+                    dev.images.content_skip(text, None);
+                    return Ok(());
                 }
-                let matte = matte_of(&matte);
                 // A drawn kind of the mask that gs does not draw counts too: gs does not draw the
                 // image (S1-102, K7).
                 let before = dev.images.notes.repairs.len()
@@ -1668,7 +1708,7 @@ fn composed(
                     + dev.images.not_drawn;
                 let target = dev.compose_smask_begin(frame)?;
                 let own = std::mem::replace(&mut dev.images.own, false);
-                let drawn = draw_in_as(dev, state, &smask, area, visible, work, true, true);
+                let drawn = draw_in_as(dev, state, &smask, area, visible, work, true, true, false);
                 dev.images.own = own;
                 let mask = dev.compose_smask_end(target)?;
                 drawn?;
@@ -1686,9 +1726,33 @@ fn composed(
                         }
                         return consume(dev, image, work);
                     }
-                    Some(mask) => Some(crate::device::compose::OwnMask { mask, matte, group }),
-                    None => None,
+                    _ => {}
                 }
+                // S1-280 P3 M4: the `/Matte` image group, or the de-matte, once the mask is known
+                // drawn: a mask gs does not draw builds no group link (no `intent_do` event).
+                let mut group = crate::device::compose::MatteGroup::Unneeded;
+                if let Some(numbers) = matte.as_deref() {
+                    let intent = image_intent(dev.doc, image, state);
+                    if let Some(held) = matte_in_group(dev, &space, intent)? {
+                        group = held;
+                    } else {
+                        let Some(dematted) = dematted(dev, image, &smask, numbers, work)? else {
+                            if let (Some(mask), Some(compose)) = (mask, dev.compose.as_mut()) {
+                                mask.release(&mut compose.work);
+                            }
+                            return Ok(());
+                        };
+                        plain = dematted;
+                        image = &plain;
+                        space = plain
+                            .space
+                            .clone()
+                            .unwrap_or_else(|| Arc::new(ColorSpace::DeviceGray));
+                        matte = None;
+                    }
+                }
+                let matte = matte_of(&matte);
+                mask.map(|mask| crate::device::compose::OwnMask { mask, matte, group })
             }
         }
     } else {
@@ -1707,7 +1771,7 @@ fn composed(
     if !dev.compose_image_begin(state, &space, false, frame, own, image_mask)? {
         return consume(dev, image, work);
     }
-    let result = draw_in(dev, state, image, area, visible, work, masks);
+    let result = draw_in(dev, state, image, area, visible, work, masks, false);
     let end = dev.compose_image_end();
     result.and(end)
 }
@@ -1899,35 +1963,71 @@ fn dematted(
     Ok(Some(image.with_samples(Arc::new(target), samples.into())))
 }
 
-/// The sampling place (`research/24` §2.7). Under a soft mask of the state, in a group under one and
-/// in the content of a mask an image paints the pixels whose centres lie inside it (ISO 32000-2,
-/// 10.7.4; S1-247), and no side of a stencil mask is fitted, as in gs. gs grows the images there to
-/// whole pixels: all of them in the content of a mask, those of the first object under the mask of
-/// the state; the gs mode grows them all. `soft`: the image has its own `/SMask` in effect or is
-/// such a mask; it is fitted, as in gs. In a tiling pattern cell — the pattern accumulator (brief
-/// S1-49, part 3; measurement V3 — `docs/tasks/S1-49/measurements.md`, 'Part 3', 'Image in a
-/// cell'); in a cell whose resources have a transparency sign — as on the page (S1-243,
-/// [`Device::cell_as_page`]). A soft mask around the pattern counts in two cases only (S1-243,
-/// measure `s243_mask`), with `unreduced` ([`unreduced`]): a cell with a blend mode among its signs
-/// keeps the accumulator's placement, and an image with a `/Mask` stream and that mask are fitted in
-/// a cell without a sign.
-fn context(
+/// The sampling place (`research/24` §2.7). Under a soft mask of the state, with its own `/SMask`,
+/// in a group under one and in the content of a mask an image paints the pixels whose centres lie
+/// inside it (ISO 32000-2, 10.7.4; S1-247, S1-295), and no side of a stencil mask is fitted, as in
+/// gs. gs grows the images there to whole pixels: all of them with an own `/SMask` or in the
+/// content of a mask, those of the first object under the mask of the state; the gs mode grows them
+/// all. In a tiling pattern cell gs places an image by the pattern accumulator or as on the page
+/// ([`cell_context`]); the engine does so for a stencil mask and for an image without a `/Mask`
+/// stream in a cell without a transparency sign, the rest by the pixel centres (S1-280 P3 M6.4,
+/// M6.5); the gs mode follows gs.
+fn context(dev: &mut Device<'_>, placed: Placed, unreduced: bool) -> Result<Place, Error> {
+    if dev.compose_fits_images(false) {
+        return Ok(Place::at(match placed {
+            Placed::Stencil => Context::Glyph,
+            // An image of a `d0` glyph: gs draws it by the pixel centres (S1-252-P3c, the glyph
+            // image cases of `tests/transparency.rs`), so the gs mode does too (S1-280 P3 M2).
+            Placed::Image | Placed::Explicit if dev.gs_mode() && !glyph_d0(dev) => {
+                Context::SoftMask
+            }
+            Placed::Image | Placed::Explicit => Context::Page,
+        }));
+    }
+    let Some(masks) = dev.tile_masks() else {
+        return Ok(Place::at(Context::Page));
+    };
+    let gs = cell_context(dev, placed, unreduced, masks)?;
+    if dev.gs_mode() || matches!(placed, Placed::Stencil) {
+        return Ok(Place::at(gs));
+    }
+    // By the pixel centres (ISO 32000-2, 10.7.4): an image with a `/Mask` stream in any cell (S1-280
+    // P3 M6.4), any image in a cell drawn as on the page (M6.5).
+    let at = if matches!(placed, Placed::Explicit) || dev.cell_as_page(false)? {
+        Context::Page
+    } else {
+        gs
+    };
+    Ok(Place {
+        at,
+        gs: Some(gs).filter(|gs| *gs != at),
+    })
+}
+
+/// Where [`context`] places an image, and where gs does in a tiling pattern cell, if elsewhere.
+#[derive(Clone, Copy, Debug)]
+struct Place {
+    at: Context,
+    gs: Option<Context>,
+}
+
+impl Place {
+    fn at(at: Context) -> Self {
+        Place { at, gs: None }
+    }
+}
+
+/// The placement of gs in the tiling pattern cell running (S1-49, part 3; S1-243, measures
+/// `s243_img`, `s243_mask`): the pattern accumulator in a cell without a transparency sign, else as
+/// on the page. A soft mask around the pattern (`masks`) counts in two cases, with `unreduced`
+/// ([`unreduced`]): a cell with a blend mode among its signs keeps the accumulator's placement, and
+/// an image with a `/Mask` stream and that mask are fitted in a cell without a sign.
+fn cell_context(
     dev: &mut Device<'_>,
     placed: Placed,
     unreduced: bool,
-    soft: bool,
+    masks: crate::device::Masks,
 ) -> Result<Context, Error> {
-    if dev.compose_fits_images(false) {
-        return Ok(match placed {
-            _ if soft => Context::SoftMask,
-            Placed::Stencil => Context::Glyph,
-            Placed::Image | Placed::Explicit if dev.gs_mode() => Context::SoftMask,
-            Placed::Image | Placed::Explicit => Context::Page,
-        });
-    }
-    let Some(masks) = dev.tile_masks() else {
-        return Ok(Context::Page);
-    };
     if !dev.cell_as_page(false)? {
         return Ok(match placed {
             // Reduced: drawn in a group under a mask and in the mask, refused under a mask of the
@@ -1956,25 +2056,45 @@ fn context(
 /// The record of an image that [`context`] sent to the pixel centres under a soft mask, where the
 /// fit of gs gives other pixels: `lay` places the image (its `/Mask` stream) by a context, `filter`
 /// is the `/Interpolate` filter of a placement. `visible` is not cut to the window, so that a call
-/// for a window has the records of the whole page.
+/// for a window has the records of the whole page. In a tiling pattern cell: the record
+/// [`CELL_FIT`], where the placement of gs ([`Place::gs`]) gives other pixels.
 fn note_mask_fit(
     dev: &mut Device<'_>,
-    place: Context,
+    place: Place,
     visible: &PixelRect,
     lay: impl Fn(Context) -> Placement,
     filter: impl Fn(&Placement) -> Option<Interpolation>,
 ) {
-    if place != Context::Page || !dev.compose_fits_images(false) {
-        return;
-    }
-    dev.compose_mask_fit_note(|| {
-        let (centres, fitted) = (lay(place), lay(Context::SoftMask));
+    let differs = |gs: Context| {
+        let (centres, fitted) = (lay(place.at), lay(gs));
         match (filter(&centres), filter(&fitted)) {
             (None, None) => !centres.paints_as(&fitted, visible),
             // The fitted box holds the other one.
             (ours, theirs) => ours != theirs && !fitted.bounds().intersect(visible).is_empty(),
         }
-    });
+    };
+    if let Some(gs) = place.gs {
+        let noted = &mut dev.images.notes.standard;
+        if !noted.iter().any(|t| t == CELL_FIT) && differs(gs) {
+            push(&mut dev.images.notes.standard, CELL_FIT.into());
+        }
+        return;
+    }
+    // An image of a `d0` glyph: gs draws it by the pixel centres too ([`context`]).
+    if place.at != Context::Page || !dev.compose_fits_images(false) || glyph_d0(dev) {
+        return;
+    }
+    dev.compose_mask_fit_note(|| differs(Context::SoftMask));
+}
+
+/// The 'by the standard' record of an image in a tiling pattern cell that gs lays by the pattern
+/// accumulator or its fit under a soft mask, where the pixel centres give other pixels (S1-280 P3
+/// M6.4, M6.5).
+pub(crate) const CELL_FIT: &str = "image: by the standard (ISO 32000-2 §10.7.4): in a tiling pattern cell an image with a /Mask stream, and any image in a cell with transparency under a soft mask, paints the pixels whose centres lie inside it";
+
+/// A paint of a Type 3 glyph procedure without a cache (`d0`).
+fn glyph_d0(dev: &Device<'_>) -> bool {
+    dev.in_glyph() && !dev.glyph_collecting()
 }
 
 /// What [`context`] places.
@@ -2133,6 +2253,7 @@ fn image_limits(dev: &Device<'_>) -> ifpdf_image::Limits {
 
 /// `masks` — whether the `/Mask` stream and the colour key are in effect (its own `/SMask` cancels
 /// them: ISO 32000-1, Table 89, `SMask`).
+#[allow(clippy::too_many_arguments)]
 fn draw_in(
     dev: &mut Device<'_>,
     state: &GState<'_>,
@@ -2141,8 +2262,19 @@ fn draw_in(
     visible: PixelRect,
     work: &mut Data,
     masks: bool,
+    used_before: bool,
 ) -> Result<(), Error> {
-    draw_in_as(dev, state, image, area, visible, work, masks, false)
+    draw_in_as(
+        dev,
+        state,
+        image,
+        area,
+        visible,
+        work,
+        masks,
+        false,
+        used_before,
+    )
 }
 
 /// [`draw_in`]; `soft` for an image's own `/SMask`, opened marked as a mask so that its decoding
@@ -2157,6 +2289,7 @@ fn draw_in_as(
     work: &mut Data,
     masks: bool,
     soft: bool,
+    used_before: bool,
 ) -> Result<(), Error> {
     let doc: &Document = dev.doc;
     let limits = image_limits(dev);
@@ -2174,8 +2307,6 @@ fn draw_in_as(
         soft,
         opened,
     );
-    // `masks` is off only for an image with its own `/SMask` in effect.
-    let soft = soft || !masks;
     let result = draw_opened(
         dev,
         state,
@@ -2184,14 +2315,14 @@ fn draw_in_as(
         visible,
         work,
         masks,
-        soft,
+        used_before,
         &mut opened,
     );
     opened.keep(dev);
     result
 }
 
-/// [`draw_in`] of an opened image; `soft` as in [`context`].
+/// [`draw_in`] of an opened image.
 #[allow(clippy::too_many_arguments)]
 fn draw_opened(
     dev: &mut Device<'_>,
@@ -2201,7 +2332,7 @@ fn draw_opened(
     visible: PixelRect,
     work: &mut Data,
     masks: bool,
-    soft: bool,
+    used_before: bool,
     opened: &mut Reader<'_>,
 ) -> Result<(), Error> {
     let doc: &Document = dev.doc;
@@ -2212,18 +2343,24 @@ fn draw_opened(
     let ctm = state.ctm.gs;
     if layout.stencil {
         return stencil(
-            dev, state, image, opened, &layout, &ctm, area, visible, work, soft,
+            dev,
+            state,
+            image,
+            opened,
+            &layout,
+            &ctm,
+            area,
+            visible,
+            work,
+            used_before,
         );
     }
     let intent = image_intent(doc, image, state);
+    // A JPX `/Decode` has no effect but for an image mask (ISO 32000-2 §7.4.9; `ifpdf-image`
+    // drops it): the `colr` 17 table never meets an arbitrary one (S1-280 P3 M4.4).
     let Some((space, sgray)) = image_space(dev, image, &layout, intent) else {
         return Ok(());
     };
-    if sgray.is_some() && opened.decode().kind() == ifpdf_image::DecodeKind::Arbitrary {
-        dev.images
-            .not_ready("JPX colr 17 with /Decode that is neither [0 1] nor [1 0] (the table input is not measured, M4)");
-        return Ok(());
-    }
     // The `/Mask` stream mask (§5.2).
     let mask_src = if masks && image.masks.explicit {
         match mask_source(doc, image)? {
@@ -2242,7 +2379,7 @@ fn draw_opened(
         Placed::Image
     };
     let whole = unreduced(&ctm, layout.width, layout.height);
-    let place = context(dev, placed, whole, soft)?;
+    let place = context(dev, placed, whole)?;
     let offset = dev.offset();
     let lay = |place: Context| {
         Placement::new(
@@ -2256,7 +2393,7 @@ fn draw_opened(
         )
         .with_offset(offset.0, offset.1)
     };
-    let placement = lay(place);
+    let placement = lay(place.at);
     let key = masks && opened.color_key().is_some();
     let filter = dev.image_filter;
     let off = key || uninterpolated(mask_src.is_some(), &space, layout.bits, opened.decode());
@@ -2290,9 +2427,26 @@ fn draw_opened(
     // draw (the `/Interpolate` filter, a colour key and `sgray` are not cut). S1-276 D5: a draw is
     // cut from its first row over `held` in any placement and with any number of components (no
     // warm evaluation, no values pass), unless its space can evaluate a tint function (D5 (c)).
+    // S1-298: a tint image whose function is proven fault-free on `[0, 1]^m` (`tint_safe`) is cut
+    // in exact mode too; draws whose visible bounds miss `held` paint nothing and cut eagerly.
     let vis = visible.intersect(&placement.bounds());
     let guards = interp.is_none() && !key && sgray.is_none() && dev.cuttable();
-    let cut = guards && !tinted(&space);
+    let cut = if !guards {
+        false
+    } else if dev.image_cut.rough() || !tinted(&space) || dev.image_cut.misses(&vis) {
+        true
+    } else if !dev.image_cut.window()
+        || vis.is_empty()
+        || dev.image_cut.contains(&vis)
+        || usize::from(layout.components) < space.components()
+    {
+        false
+    } else {
+        match dev.converter.as_mut() {
+            Some(converter) => converter.tint_safe(&space)?,
+            None => true,
+        }
+    };
     let upright = placement.orientation != Orientation::Skew;
     // S1-238 P2 (M): the site of the reading, by today's eligibility (S1-276 D5 (d)). A `Skew`
     // placement keeps no record, nor does a stream with external data.
@@ -2311,8 +2465,16 @@ fn draw_opened(
     opened.settle(kept.as_ref().and_then(|kept| kept.answer), work);
     // S1-166 P1 rule B: the sampled image reads each decoded number as the plain 8-bit sample
     // ⌊f·255⌋ (the `/Interpolate` filter keeps its input).
-    let floors =
-        sgray.is_none() && interp.is_none() && floors(dev, &space, &layout, opened.decode());
+    // S1-280 P3 M4: an ICCBased `/N 3` space whose profile has Lab data (ISO 32000-2 Table 66)
+    // holds Lab numbers, not RGB ones: rule B is measured on RGB samples and does not take them.
+    // The profile is loaded only where rule B would act.
+    let floors = sgray.is_none()
+        && interp.is_none()
+        && floors(dev, &space, &layout, opened.decode())
+        && !match (&*space, dev.converter.as_mut()) {
+            (ColorSpace::IccBased { n: 3, .. }, Some(converter)) => converter.lab_based(&space)?,
+            _ => false,
+        };
     // S1-154 P1 D1, S1-166 P1 rule C: the image gives the screen input the value of its depth
     // and space.
     let screen = screen_value(dev, &layout, &space, floors);
@@ -2487,8 +2649,9 @@ fn draw_opened(
         dev.image_served();
         let failure = (0..kept.count)
             .try_for_each(|i| {
+                // One row of samples: an image with a coded key has no reading ([`Reader::new`]).
                 sampler
-                    .outcome(dev, &mut colors, &kept.samples, i)
+                    .outcome(dev, &mut colors, &kept.samples, i, 0)
                     .map(drop)
             })
             .err();
@@ -2630,7 +2793,7 @@ fn draw_opened(
                 dev,
                 &mut colors,
                 &mut sampler,
-                row,
+                (row, j),
                 order.iter().copied(),
                 len,
                 planes,
@@ -2673,7 +2836,7 @@ fn draw_opened(
             if inner.is_some() {
                 return;
             }
-            let outcome = match sampler.outcome(dev, &mut colors, row, i) {
+            let outcome = match sampler.outcome(dev, &mut colors, row, i, j) {
                 Ok((outcome, _)) => outcome,
                 Err(error) => {
                     inner = Some(error);
@@ -2980,15 +3143,21 @@ struct Sampler<'a> {
 }
 
 impl Sampler<'_> {
-    /// The outcome of sample `i` of `row` and whether the memo gave it. An error of `Colors::get`
-    /// leaves the memo as it was.
+    /// The outcome of sample `i` of `row`, the row `j` of the image, and whether the memo gave it.
+    /// An error of `Colors::get` leaves the memo as it was.
     fn outcome(
         &mut self,
         dev: &mut Device<'_>,
         colors: &mut Colors,
         row: &[u8],
         i: u32,
+        j: u32,
     ) -> Result<(Outcome, bool), Error> {
+        // A coded key depends on the place, not on the bytes: before the memo, which it leaves.
+        let coded = self.key.filter(|key| key.is_coded());
+        if coded.is_some_and(|key| key.hides_at(row, i, j)) {
+            return Ok((Outcome::Hidden, false));
+        }
         let at = (i as usize).saturating_mul(self.sample);
         let bytes = (self.sample > 0)
             .then(|| row.get(at..at.saturating_add(self.sample)))
@@ -3001,7 +3170,7 @@ impl Sampler<'_> {
         if let Some(log) = self.log.as_mut() {
             log.sample(self.decode, row, i);
         }
-        let outcome = if self.key.is_some_and(|k| k.hides(row, i)) {
+        let outcome = if coded.is_none() && self.key.is_some_and(|k| k.hides(row, i)) {
             Outcome::Hidden
         } else {
             let decode = self.decode;
@@ -3072,14 +3241,14 @@ struct Palette {
 }
 
 impl Palette {
-    /// The palette of `row` over the samples of `order` (the order of first paint), `len` the
+    /// The palette of `row`, the row `j` of the image, over the samples of `order` (the order of first paint), `len` the
     /// largest of them + 1.
     #[allow(clippy::too_many_arguments)]
     fn build(
         dev: &mut Device<'_>,
         colors: &mut Colors,
         sampler: &mut Sampler<'_>,
-        row: &[u8],
+        (row, j): (&[u8], u32),
         order: impl IntoIterator<Item = u32>,
         len: usize,
         planes: usize,
@@ -3095,7 +3264,7 @@ impl Palette {
         // The palette entry of the memo's outcome in this row (a memo hit reuses it).
         let mut memo_entry: Option<u32> = None;
         for i in order {
-            match sampler.outcome(dev, colors, row, i) {
+            match sampler.outcome(dev, colors, row, i, j) {
                 Ok((Outcome::Slot(k), hit)) => {
                     let entry = match memo_entry {
                         Some(entry) if hit => entry,
@@ -3261,54 +3430,22 @@ impl Palette {
         };
         // The pieces that mark, by device row: whether any does, and the frame of those inside the
         // top level's frame (the 16-bit `bbox`, the base level's first event).
-        let top = composed.frame.top;
-        let mut any = false;
-        let mut inside: Option<PixelRect> = None;
-        for y in rows.0..rows.1 {
-            let single;
-            let spans: &[(i32, i32, u32)] = match &composed.plan {
-                ComposedPlan::Portrait(plan) => &plan.spans,
-                ComposedPlan::Landscape { y0, samples } => {
-                    let at = usize::try_from(y - y0).unwrap_or(usize::MAX);
-                    match samples.get(at).copied().flatten() {
-                        Some(i) => {
-                            single = [(extent.0, extent.1, i)];
-                            &single
-                        }
-                        None => continue,
-                    }
-                }
-            };
-            let Some((lo, hi)) = draw.window.of(y) else {
-                continue;
-            };
-            if y >= top.y0 && y < top.y1 {
-                let cols = (lo.max(top.x0), hi.min(top.x1));
-                if let Some((a, _)) = edge_piece(&draw.area, y, spans, cols, &passes, false)
-                    && let Some((_, b)) = edge_piece(&draw.area, y, spans, cols, &passes, true)
-                {
-                    inside = Some(match inside {
-                        None => PixelRect {
-                            x0: a,
-                            y0: y,
-                            x1: b,
-                            y1: y + 1,
-                        },
-                        Some(r) => PixelRect {
-                            x0: r.x0.min(a),
-                            y0: r.y0,
-                            x1: r.x1.max(b),
-                            y1: y + 1,
-                        },
-                    });
-                    any = true;
-                    continue;
-                }
-            }
-            if !any && edge_piece(&draw.area, y, spans, (lo, hi), &passes, false).is_some() {
-                any = true;
-            }
-        }
+        let spans = match &composed.plan {
+            ComposedPlan::Portrait(plan) => RowSpans::Shared(&plan.spans),
+            ComposedPlan::Landscape { y0, samples } => RowSpans::One {
+                y0: *y0,
+                samples,
+                extent,
+            },
+        };
+        let (any, inside) = row_marks(
+            &draw.area,
+            rows,
+            composed.frame.top,
+            &|y| draw.window.of(y),
+            spans,
+            &passes,
+        );
         if let Err(error) = charge(dev, work) {
             composed.inks.abandon();
             return Some(Err(error));
@@ -3410,6 +3547,130 @@ fn edge_clip(area: &Area, y: i32, x0: i32, x1: i32, last: bool) -> Option<(i32, 
             }
         }
     }
+}
+
+/// The spans of an image row's device rows ([`row_marks`]): a `Portrait` row's plan spans, the same
+/// on every device row; a `Landscape` row's one span over its columns `extent` with the sample of
+/// device row `y`, `samples[y − y0]` (`None`: the row has no span).
+#[derive(Clone, Copy)]
+enum RowSpans<'a> {
+    Shared(&'a [(i32, i32, u32)]),
+    One {
+        y0: i32,
+        samples: &'a [Option<u32>],
+        extent: (i32, i32),
+    },
+}
+
+impl RowSpans<'_> {
+    /// [`edge_piece`] over the spans of device row `y`; `None` where the row has none.
+    fn piece(
+        &self,
+        area: &Area,
+        y: i32,
+        cols: (i32, i32),
+        passes: &dyn Fn(u32) -> bool,
+        last: bool,
+    ) -> Option<(i32, i32)> {
+        match *self {
+            RowSpans::Shared(spans) => edge_piece(area, y, spans, cols, passes, last),
+            RowSpans::One {
+                y0,
+                samples,
+                extent,
+            } => {
+                let at = usize::try_from(i64::from(y) - i64::from(y0)).ok()?;
+                let i = samples.get(at).copied().flatten()?;
+                edge_piece(area, y, &[(extent.0, extent.1, i)], cols, passes, last)
+            }
+        }
+    }
+
+    /// The columns no piece over `cols` passes on any device row, the clip ignored: the start of
+    /// the first span whose sample passes, cut to `cols`, and the end of the last one; a
+    /// `Landscape` row's: its extent cut to `cols`, whatever the row's sample.
+    fn bounds(&self, (lo, hi): (i32, i32), passes: &dyn Fn(u32) -> bool) -> Option<(i32, i32)> {
+        match *self {
+            RowSpans::Shared(spans) => {
+                let from = spans.partition_point(|&(_, x1, _)| x1 <= lo);
+                let to = spans.partition_point(|&(x0, _, _)| x0 < hi).max(from);
+                let within = spans.get(from..to)?;
+                let cut = |&(x0, x1, i): &(i32, i32, u32)| {
+                    let (a, b) = (x0.max(lo), x1.min(hi));
+                    (a < b && passes(i)).then_some((a, b))
+                };
+                Some((
+                    within.iter().find_map(cut)?.0,
+                    within.iter().rev().find_map(cut)?.1,
+                ))
+            }
+            RowSpans::One { extent, .. } => Some((extent.0.max(lo), extent.1.min(hi))),
+        }
+    }
+}
+
+/// The marks of an image row command over its device rows `rows` (S1-277 P2 D1): whether a piece
+/// of [`edge_piece`] marks on a row `window` keeps, and the frame of the pieces inside the top
+/// level's frame `top`. `window` (the object window's [`ObjectWindow::of`]) keeps one interval of
+/// rows with the same columns `(lo, hi)` on each, so the columns inside `top` are one interval C.
+/// The frame's first and last rows are searched from the ends of the kept rows inside `top`; its
+/// least start from its first row down and its greatest end from its last row up, each until it
+/// reaches a bound no piece passes ([`RowSpans::bounds`]). The values of a walk of every row
+/// (`marks_equal_the_row_walk`).
+fn row_marks(
+    area: &Area,
+    rows: (i32, i32),
+    top: PixelRect,
+    window: &dyn Fn(i32) -> Option<(i32, i32)>,
+    spans: RowSpans<'_>,
+    passes: &dyn Fn(u32) -> bool,
+) -> (bool, Option<PixelRect>) {
+    let Some(k0) = (rows.0..rows.1).find(|&y| window(y).is_some()) else {
+        return (false, None);
+    };
+    let k1 = (k0..rows.1)
+        .rev()
+        .find(|&y| window(y).is_some())
+        .unwrap_or(k0)
+        + 1;
+    let Some((lo, hi)) = window(k0) else {
+        return (false, None);
+    };
+    let cols = (lo.max(top.x0), hi.min(top.x1));
+    let (r0, r1) = (k0.max(top.y0), k1.min(top.y1));
+    let first = |y: i32| spans.piece(area, y, cols, passes, false);
+    let last = |y: i32| spans.piece(area, y, cols, passes, true);
+    let inside = (r0..r1)
+        .find_map(|y| first(y).map(|(a, _)| (y, a)))
+        .and_then(|(y0, a)| {
+            let (y_end, b) = (y0..r1).rev().find_map(|y| last(y).map(|(_, b)| (y, b)))?;
+            let (floor, ceil) = spans.bounds(cols, passes).unwrap_or((i32::MIN, i32::MAX));
+            let mut x0 = a;
+            let mut y = y0;
+            while x0 > floor && y < y_end {
+                y += 1;
+                if let Some((a, _)) = first(y) {
+                    x0 = x0.min(a);
+                }
+            }
+            let mut x1 = b;
+            let mut y = y_end;
+            while x1 < ceil && y > y0 {
+                y -= 1;
+                if let Some((_, b)) = last(y) {
+                    x1 = x1.max(b);
+                }
+            }
+            Some(PixelRect {
+                x0,
+                y0,
+                x1,
+                y1: y_end + 1,
+            })
+        });
+    let any = inside.is_some()
+        || (k0..k1).any(|y| spans.piece(area, y, (lo, hi), passes, false).is_some());
+    (any, inside)
 }
 
 /// C2's state of a draw (S1-215 P3, `design.md`, 'C: the row commands'): the draw shared by its
@@ -3628,7 +3889,7 @@ impl SkewComposed {
             Ok(done) => done,
             Err(error) => {
                 for p in &self.paints {
-                    if let (Outcome::Slot(k), _) = sampler.outcome(dev, colors, row, p.k)? {
+                    if let (Outcome::Slot(k), _) = sampler.outcome(dev, colors, row, p.k, j)? {
                         let (values, mask) = colors.slot(k);
                         span(dev, area, p.y, p.x0, p.x1, values, mask, None, None)?;
                     }
@@ -3644,7 +3905,7 @@ impl SkewComposed {
         let mut memo_entry: Option<u32> = None;
         let mut failed: Option<(usize, Error)> = None;
         for (at, p) in self.paints.iter_mut().enumerate() {
-            match sampler.outcome(dev, colors, row, p.k) {
+            match sampler.outcome(dev, colors, row, p.k, j) {
                 Ok((Outcome::Slot(slot), hit)) => {
                     let entry = match memo_entry {
                         Some(entry) if hit => entry,
@@ -4025,8 +4286,8 @@ impl Rows {
         left: u64,
     ) -> Result<(), Error> {
         let order = self.order.iter().map(|&(i, _)| i);
-        let mut palette =
-            Palette::build(dev, colors, sampler, row, order, self.len, self.draw.planes);
+        let (len, planes) = (self.len, self.draw.planes);
+        let mut palette = Palette::build(dev, colors, sampler, (row, j), order, len, planes);
         if palette.failed.is_some() {
             // `Colors::get` failed at sample s and is not called again: the paints of the samples
             // before s are made as the per-span path makes them, then the row stops with the error,
@@ -4243,10 +4504,13 @@ fn branch(layout: &Layout) -> Branch {
 }
 
 /// The image space: the dictionary overrides; JPX without `/ColorSpace` — by `colr` (R11, M4): 12 —
-/// DeviceCMYK, 16 — ICCBased with the recipe `sRGB.icc` (in gs equal to DeviceRGB with it, M4), 17
-/// — the table [`sgray`] (8 bit, the recipe output profile); without a supported `colr` box (ISO
-/// 32000-2 §7.4.9, brief S1-172 D2) DeviceGray, DeviceRGB or DeviceCMYK by the channel count, each
-/// replaced by the `/Default*` of the stream (§8.6.5.6). Not ready — kind R7+ and `None`.
+/// DeviceCMYK, 16 — DeviceRGB under the recipe `sRGB.icc` (in gs equal to DeviceRGB with it, M4),
+/// 14 — a `/Lab` space of D50 in the range of the box, 21 — ROMM RGB of a profile the engine holds,
+/// 17 — the table [`sgray`] (8 bit, the recipe output profile); elsewhere (S1-280 P3 M4.4) in its
+/// JPX space by ISO 32000-2 §7.4.9, an ICCBased of a profile the engine holds ([`held_space`]):
+/// sRGB, the gray of the sRGB curve, the file's `colr` profile (method 2); without a supported
+/// `colr` box (§7.4.9, brief S1-172 D2) DeviceGray, DeviceRGB or DeviceCMYK by the channel count,
+/// each replaced by the `/Default*` of the stream (§8.6.5.6). Not ready — kind R7+ and `None`.
 fn image_space(
     dev: &mut Device<'_>,
     image: &Image,
@@ -4290,30 +4554,39 @@ fn image_space(
             }
             None => ColorSpace::DeviceGray,
         },
-        (None, Some(JpxColor::SRgb)) if dev.recipe.rgb => ColorSpace::DeviceRGB,
-        (None, Some(JpxColor::SRgb)) => {
-            dev.images
-                .not_ready("JPX colr 16 with an RGB profile that is not the sRGB of the recipe");
-            return None;
+        // `colr` 18 is sYCC, not DeviceRGB: `/DefaultRGB` does not replace it (§8.6.5.6), gs does
+        // (S1-280 measure `m4_jpx2` `d18`); then the `colr` 16 path.
+        (None, Some(JpxColor::SYcc)) if image.default_rgb.is_some() => {
+            push(&mut dev.images.notes.standard, JPX_SYCC_DEFAULT.into());
+            return image_space_srgb(dev);
         }
-        (None, Some(JpxColor::SGray)) if !dev.recipe.output => {
-            dev.images.not_ready(
-                "JPX colr 17 with an output profile that is not the default recipe (the table is only for it)",
-            );
-            return None;
-        }
-        (None, Some(JpxColor::SGray)) if layout.bits != 8 => {
-            dev.images
-                .not_ready("JPX colr 17 not 8 bits: the table is only for 8-bit inputs");
-            return None;
-        }
-        (None, Some(JpxColor::SGray)) => {
+        (None, Some(JpxColor::SRgb | JpxColor::SYcc)) => return image_space_srgb(dev),
+        (None, Some(JpxColor::SGray)) if dev.recipe.output && layout.bits == 8 => {
             return Some((Arc::new(ColorSpace::DeviceGray), Some(sgray::table(intent))));
         }
-        (None, Some(JpxColor::Icc(_))) => {
-            dev.images
-                .not_ready("JPX with a file ICC profile (colr method 2) is not repeated");
-            return None;
+        // Outside the table gs departs from the 7.4.9 space (`m4_jpx` `c17w`, `m4_jpx2` `c17`).
+        (None, Some(JpxColor::SGray)) => {
+            push(&mut dev.images.notes.standard, JPX_GRAY_SPACE.into());
+            return Some((
+                held_space(dev, ifpdf_color::builtin_gray_profile(), 1),
+                None,
+            ));
+        }
+        // `colr` 14 under D50 (S1-295 `m_j1_enum`): its numbers are the /Lab ones of this /Range.
+        (None, Some(JpxColor::Lab(range))) => {
+            let white = [0.9642, 1.0, 0.8249];
+            let range = range.get().map(f64::from);
+            let entries = [(&b"WhitePoint"[..], &white[..]), (b"Range", &range[..])];
+            ColorSpace::Lab(Src::Inline(numbers_dict(&entries)))
+        }
+        // `colr` 21: gs draws ROMM RGB too (S1-295 `m_j1_enum`).
+        (None, Some(JpxColor::RommRgb)) => {
+            let profile = ifpdf_color::builtin_romm_rgb_profile();
+            return Some((held_space(dev, profile, 3), None));
+        }
+        // The file profile: gs draws it so (`m4_jpx` `icc2`).
+        (None, Some(JpxColor::Icc(profile))) => {
+            return Some((held_space(dev, profile, layout.components), None));
         }
         (None, None) => {
             dev.images.not_ready("image without a space");
@@ -4321,6 +4594,91 @@ fn image_space(
         }
     };
     Some((Arc::new(space), None))
+}
+
+/// A dictionary of arrays of numbers; a number that is not finite is left out.
+fn numbers_dict(entries: &[(&[u8], &[f64])]) -> Object {
+    let mut dict = ifpdf_model::Dict::default();
+    for (name, numbers) in entries {
+        let array = numbers
+            .iter()
+            .filter_map(|v| ifpdf_model::Real::new(*v).ok().map(Object::Real))
+            .collect();
+        dict.insert(ifpdf_model::Name::new(*name), Object::Array(array));
+    }
+    Object::Dict(dict)
+}
+
+/// The space of JPX `colr` 16 (and 18 after its conversion): DeviceRGB under the recipe `sRGB.icc`,
+/// else sRGB held by the engine; gs draws it so too (S1-280 measure `m4_jpx2` `c16`).
+fn image_space_srgb(
+    dev: &mut Device<'_>,
+) -> Option<(Arc<ColorSpace>, Option<&'static sgray::Table>)> {
+    if dev.recipe.rgb {
+        return Some((Arc::new(ColorSpace::DeviceRGB), None));
+    }
+    Some((held_space(dev, ifpdf_color::builtin_rgb_profile(), 3), None))
+}
+
+/// The ICCBased space of `n` components over the profile `bytes` the engine holds
+/// ([`ifpdf_color::held_profile`]), one per profile and page; no `/Alternate`: a profile the
+/// converter does not take goes to the device space of `n` (ISO 32000-2 §7.4.9).
+fn held_space(dev: &mut Device<'_>, bytes: &[u8], n: u8) -> Arc<ColorSpace> {
+    dev.images.held_spaces.space(bytes, n)
+}
+
+/// The profile bytes [`HeldSpaces`] keeps on one page at most; a profile past them gets on every
+/// paint a new space with its own copy of the bytes, which the page does not keep. The converter's
+/// cache keeps such a space in its record, charged with those bytes, and evicts it within the
+/// cache's limit (S1-280 P3, diff review; the profile itself by the security review of M4.4 (a)).
+/// The sRGB and gray profiles the engine builds are a few kilobytes, a JPX `colr` profile at most
+/// the `profile_bytes` limit.
+const HELD_SPACES_BYTES: usize = 16 << 20;
+
+/// The ICCBased spaces of profiles the engine holds on one page ([`held_space`]; S1-280 P3,
+/// security review of M4.4 (b)): looked up by a hash of the profile and `n`, the bytes compared
+/// only on a hash hit, the profile copied into a space only on a miss; at most
+/// [`HELD_SPACES_BYTES`] of profiles kept.
+#[derive(Default)]
+struct HeldSpaces {
+    spaces: std::collections::HashMap<(u64, u8), Arc<ColorSpace>>,
+    /// The profile bytes the kept spaces hold.
+    bytes: usize,
+}
+
+impl HeldSpaces {
+    /// The ICCBased space of `n` components over `bytes`: the kept one, else a new one, kept while
+    /// the page keeps less than [`HELD_SPACES_BYTES`] with it.
+    fn space(&mut self, bytes: &[u8], n: u8) -> Arc<ColorSpace> {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        bytes.hash(&mut hasher);
+        let key = (hasher.finish(), n);
+        let held = |space: &ColorSpace| match space {
+            ColorSpace::IccBased {
+                profile: ifpdf_content::Src::Inline(ifpdf_model::Object::Str(held)),
+                ..
+            } => held.as_slice() == bytes,
+            _ => false,
+        };
+        let found = self.spaces.get(&key);
+        if let Some(space) = found.filter(|space| held(space)) {
+            return space.clone();
+        }
+        let space = Arc::new(ColorSpace::IccBased {
+            n,
+            p: None,
+            alternate: None,
+            alternate_dropped: false,
+            profile: ifpdf_color::held_profile(bytes),
+        });
+        // A hash shared with other bytes keeps the first space; the new one is not kept.
+        if found.is_none() && self.bytes.saturating_add(bytes.len()) <= HELD_SPACES_BYTES {
+            self.bytes += bytes.len();
+            self.spaces.insert(key, space.clone());
+        }
+        space
+    }
 }
 
 /// The Indexed table for `/Interpolate` (§4.4 item 1) — by reading of `ifpdf-color`
@@ -5217,7 +5575,7 @@ fn mask_raster(
     src: &Src,
     ctm: &[f32; 6],
     layout: &Layout,
-    place: Context,
+    place: Place,
     visible: PixelRect,
     rect: PixelRect,
     work: &mut Data,
@@ -5235,7 +5593,7 @@ fn mask_raster_in(
     src: &Src,
     ctm: &[f32; 6],
     layout: &Layout,
-    place: Context,
+    place: Place,
     visible: PixelRect,
     rect: PixelRect,
     work: &mut Data,
@@ -5258,7 +5616,7 @@ fn mask_rows(
     dev: &mut Device<'_>,
     ctm: &[f32; 6],
     layout: &Layout,
-    place: Context,
+    place: Place,
     visible: PixelRect,
     rect: PixelRect,
     work: &mut Data,
@@ -5294,7 +5652,7 @@ fn mask_rows(
         )
         .with_offset(offset.0, offset.1)
     };
-    let placement = lay(place);
+    let placement = lay(place.at);
     note_mask_fit(dev, place, &visible, lay, |_| None);
     let decode = opened.decode().clone();
     let vis = rect.intersect(&placement.bounds());
@@ -5508,7 +5866,7 @@ fn stencil(
     area: &Area,
     visible: PixelRect,
     work: &mut Data,
-    soft: bool,
+    used_before: bool,
 ) -> Result<(), Error> {
     // A tiling pattern: the samples are not painted but accumulate a region (`span`).
     let collecting = dev.tiling_collecting();
@@ -5528,14 +5886,54 @@ fn stencil(
     let filter = stencil_filter(dev);
     let smoothed = mask_smoothed(filter, image, layout, ctm);
     let whole = unreduced(ctm, layout.width, layout.height);
-    let mut place = context(dev, Placed::Stencil, whole, soft)?;
+    let mut place = context(dev, Placed::Stencil, whole)?.at;
     // Collected for a pattern, it opens no object of the compositor: the mask of the state, under
     // which the tiles are painted, is asked for here.
-    if collecting
-        && let Some(holder) = &state.soft_mask
-        && dev.compose_holds_mask(holder)
-    {
+    let held_collecting = collecting
+        && state
+            .soft_mask
+            .as_ref()
+            .is_some_and(|holder| dev.compose_holds_mask(holder));
+    if held_collecting {
         place = Context::Glyph;
+    }
+    // S1-295 item 2: gs fits a 1-sample-wide/high stencil mask only when it is not the first
+    // object under the state soft mask; default mode keeps pixel centres (Context::Glyph) and notes
+    // IMAGE_MASK_FIT when fitted Context::Page differs.
+    if (layout.width == 1 || layout.height == 1)
+        && used_before
+        && (dev.compose_fits_images(false) || held_collecting)
+    {
+        if dev.gs_mode() {
+            place = Context::Page;
+        } else {
+            let offset = dev.offset();
+            let lay = |at: Context| {
+                Placement::new(
+                    ctm,
+                    layout.width,
+                    layout.height,
+                    Branch::Mono,
+                    Kind::Stencil,
+                    at,
+                    &Rules::default(),
+                )
+                .with_offset(offset.0, offset.1)
+            };
+            let differs = || {
+                let (centres, fitted) = (lay(Context::Glyph), lay(Context::Page));
+                match (
+                    placement_filter(filter, image, &centres, false),
+                    placement_filter(filter, image, &fitted, false),
+                ) {
+                    (None, None) => !centres.paints_as(&fitted, &visible),
+                    (ours, theirs) => {
+                        ours != theirs && !fitted.bounds().intersect(&visible).is_empty()
+                    }
+                }
+            };
+            dev.compose_mask_fit_note(differs);
+        }
     }
     let placement = Placement::new(
         ctm,
@@ -5873,6 +6271,39 @@ fn draw_upscaled_mask(
 #[allow(dead_code)]
 type Unexpected = Features;
 
+#[cfg(test)]
+mod held_tests {
+    use super::{HELD_SPACES_BYTES, HeldSpaces};
+    use ifpdf_content::ColorSpace;
+    use std::sync::Arc;
+
+    /// S1-280 P3, security review of M4.4 (b): the page's held spaces give the kept space for the
+    /// same profile and `n` (one preparation per page), another for another `n` or profile, and
+    /// keep at most [`HELD_SPACES_BYTES`] of profiles while every profile still gets its space.
+    /// Catches the table growing with every profile of the page, and a lookup that misses.
+    #[test]
+    fn held_spaces_are_shared_and_capped() {
+        let mut held = HeldSpaces::default();
+        let profile = vec![7u8; 1000];
+        let first = held.space(&profile, 3);
+        assert!(Arc::ptr_eq(&first, &held.space(&profile.clone(), 3)));
+        assert!(!Arc::ptr_eq(&first, &held.space(&profile, 1)));
+        let size = 1 << 20;
+        for index in 0..2 * HELD_SPACES_BYTES / size {
+            let mut other = vec![0u8; size];
+            other[..8].copy_from_slice(&(index as u64).to_le_bytes());
+            let space = held.space(&other, 3);
+            assert!(
+                matches!(&*space, ColorSpace::IccBased { profile, .. }
+                    if profile.object() == Some(&ifpdf_model::Object::Str(other.clone()))),
+                "{index}"
+            );
+            assert!(held.bytes <= HELD_SPACES_BYTES, "{index}: {}", held.bytes);
+        }
+        assert!(held.spaces.len() < 2 * HELD_SPACES_BYTES / size);
+    }
+}
+
 /// T1 of brief S1-206: the chunk layout of a record.
 #[cfg(test)]
 mod chunk_tests {
@@ -5910,5 +6341,255 @@ mod chunk_tests {
         assert_eq!(layout(3, 9, 7), [6, 6, 6, 6, 3]);
         // (b) A row of 5 bytes longer than the chunk of 4: one row per chunk.
         assert_eq!(layout(5, 3, 4), [5, 5, 5]);
+    }
+}
+
+#[cfg(test)]
+mod marks_tests {
+    use ifpdf_raster::{Area, PixelRect, Runs};
+
+    use super::{RowSpans, edge_piece, row_marks};
+
+    /// The raster's columns in the sweep: a bitmap row of 8 bytes.
+    const WIDTH: i32 = 64;
+    const HEIGHT: i32 = 40;
+
+    /// A fixed-seed xorshift64* stream.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+        }
+
+        /// A value in `[lo, hi)`.
+        fn range(&mut self, lo: i32, hi: i32) -> i32 {
+            lo + (self.next() % u64::from((hi - lo).max(1) as u32)) as i32
+        }
+
+        fn one_in(&mut self, n: u64) -> bool {
+            self.next().is_multiple_of(n)
+        }
+    }
+
+    /// Before S1-277 P2: every device row of `rows` walked, two [`edge_piece`] calls a row inside
+    /// `top`, the oracle of [`row_marks`].
+    fn walk(
+        area: &Area,
+        rows: (i32, i32),
+        top: PixelRect,
+        window: &dyn Fn(i32) -> Option<(i32, i32)>,
+        spans: RowSpans<'_>,
+        passes: &dyn Fn(u32) -> bool,
+    ) -> (bool, Option<PixelRect>) {
+        let mut any = false;
+        let mut inside: Option<PixelRect> = None;
+        for y in rows.0..rows.1 {
+            let single;
+            let spans: &[(i32, i32, u32)] = match spans {
+                RowSpans::Shared(spans) => spans,
+                RowSpans::One {
+                    y0,
+                    samples,
+                    extent,
+                } => match samples.get((y - y0) as usize).copied().flatten() {
+                    Some(i) => {
+                        single = [(extent.0, extent.1, i)];
+                        &single
+                    }
+                    None => continue,
+                },
+            };
+            let Some((lo, hi)) = window(y) else {
+                continue;
+            };
+            if y >= top.y0 && y < top.y1 {
+                let cols = (lo.max(top.x0), hi.min(top.x1));
+                if let Some((a, _)) = edge_piece(area, y, spans, cols, passes, false)
+                    && let Some((_, b)) = edge_piece(area, y, spans, cols, passes, true)
+                {
+                    inside = Some(match inside {
+                        None => PixelRect {
+                            x0: a,
+                            y0: y,
+                            x1: b,
+                            y1: y + 1,
+                        },
+                        Some(r) => PixelRect {
+                            x0: r.x0.min(a),
+                            y0: r.y0,
+                            x1: r.x1.max(b),
+                            y1: y + 1,
+                        },
+                    });
+                    any = true;
+                    continue;
+                }
+            }
+            if !any && edge_piece(area, y, spans, (lo, hi), passes, false).is_some() {
+                any = true;
+            }
+        }
+        (any, inside)
+    }
+
+    /// A random rectangle inside the raster, at times the whole of it.
+    fn rect(rng: &mut Rng) -> PixelRect {
+        if rng.one_in(3) {
+            return PixelRect {
+                x0: 0,
+                y0: 0,
+                x1: WIDTH,
+                y1: HEIGHT,
+            };
+        }
+        let (x0, y0) = (rng.range(0, WIDTH), rng.range(0, HEIGHT));
+        PixelRect {
+            x0,
+            y0,
+            x1: rng.range(x0, WIDTH + 1),
+            y1: rng.range(y0, HEIGHT + 1),
+        }
+    }
+
+    /// A clip of 0–3 runs a row: random runs, or a band whose edges slant across the rows.
+    fn runs(rng: &mut Rng) -> Runs {
+        let slant = rng.one_in(2);
+        let (l, r) = (rng.range(0, WIDTH / 2), rng.range(WIDTH / 2, WIDTH));
+        let (sl, sr) = (rng.range(-3, 4), rng.range(-3, 4));
+        let (start, stop) = (
+            rng.range(0, HEIGHT / 3),
+            rng.range(2 * HEIGHT / 3, HEIGHT + 1),
+        );
+        let mut bits = vec![0u8; (HEIGHT * WIDTH / 8) as usize];
+        for y in start..stop {
+            let mut row: Vec<(i32, i32)> = Vec::new();
+            if slant {
+                let t = y - start;
+                row.push((l + sl * t / 2, r + sr * t / 2));
+                if rng.one_in(4) {
+                    // A gap inside the band.
+                    let g = rng.range(0, WIDTH);
+                    let (a, b) = row[0];
+                    row = vec![(a, g.min(b)), ((g + 3).max(a), b)];
+                }
+            } else {
+                let mut x = rng.range(0, WIDTH / 3);
+                for _ in 0..rng.range(0, 4) {
+                    let end = x + rng.range(1, WIDTH / 4);
+                    row.push((x, end));
+                    x = end + rng.range(1, WIDTH / 6);
+                }
+            }
+            for (a, b) in row {
+                for x in a.max(0)..b.min(WIDTH) {
+                    bits[(y * WIDTH / 8 + x / 8) as usize] |= 0x80 >> (x % 8);
+                }
+            }
+        }
+        Runs::from_bitmap(0, 0, WIDTH as u32, HEIGHT as u32, (WIDTH / 8) as u32, &bits)
+    }
+
+    /// The samples' `passes`: false at the ends of the order and in a stretch, else at random.
+    fn passing(rng: &mut Rng, n: usize) -> Vec<bool> {
+        let head = rng.range(0, 6) as usize;
+        let tail = rng.range(0, 6) as usize;
+        let gap = rng.range(0, n as i32) as usize;
+        let gap_len = rng.range(0, 8) as usize;
+        let mixed = rng.one_in(3);
+        (0..n)
+            .map(|k| {
+                k >= head
+                    && k + tail < n
+                    && !(k >= gap && k < gap + gap_len)
+                    && !(mixed && rng.one_in(3))
+            })
+            .collect()
+    }
+
+    /// S1-277 P2 T3: [`row_marks`] against the walk of every row over a sweep of image rows: the
+    /// clip a rectangle or 0–3 runs a row, slanted across the extent; a `Landscape` row (a sample
+    /// per device row, `None` gaps) or a `Portrait` one (shared spans); `passes` false at the ends
+    /// and in stretches; the top level's frame and the window's cut cutting rows and columns.
+    #[test]
+    fn marks_equal_the_row_walk() {
+        let mut rng = Rng(0x5137_7277_0000_0002);
+        // Cases reaching: a frame, `any` without a frame, no mark; a `Landscape` and a
+        // `Portrait` frame; a frame whose least start is not on its first row, and one whose last
+        // row is before the end of the kept rows inside `top`.
+        let mut seen = [0u32; 7];
+        for case in 0..4000 {
+            let area = if rng.one_in(4) {
+                Area::Rect(rect(&mut rng))
+            } else {
+                Area::Runs(runs(&mut rng))
+            };
+            let top = rect(&mut rng);
+            let cut = (!rng.one_in(3)).then(|| rect(&mut rng));
+            let window = move |y: i32| -> Option<(i32, i32)> {
+                if !(0..HEIGHT).contains(&y) {
+                    return None;
+                }
+                match cut {
+                    Some(f) if y < f.y0 || y >= f.y1 => None,
+                    Some(f) => Some((f.x0.max(0), f.x1.min(WIDTH))),
+                    None => Some((0, WIDTH)),
+                }
+            };
+            let r0 = rng.range(-2, HEIGHT / 2);
+            let rows = (r0, rng.range(r0, HEIGHT + 3));
+            let landscape = rng.one_in(2);
+            let (samples, shared, pass);
+            let spans = if landscape {
+                let y0 = rows.0;
+                let n = (rows.1 - rows.0).max(0) as usize;
+                samples = (0..n as u32)
+                    .map(|k| (!rng.one_in(6)).then_some(k))
+                    .collect::<Vec<_>>();
+                pass = passing(&mut rng, n);
+                let e0 = rng.range(-4, WIDTH);
+                RowSpans::One {
+                    y0,
+                    samples: &samples,
+                    extent: (e0, rng.range(e0 + 1, WIDTH + 5)),
+                }
+            } else {
+                let mut list = Vec::new();
+                let mut x = rng.range(-4, WIDTH / 4);
+                while x < WIDTH && list.len() < 8 {
+                    let end = x + rng.range(1, WIDTH / 3);
+                    list.push((x, end, list.len() as u32));
+                    x = end + if rng.one_in(2) { 0 } else { rng.range(1, 6) };
+                }
+                shared = list;
+                pass = passing(&mut rng, shared.len());
+                RowSpans::Shared(&shared)
+            };
+            let passes = |i: u32| pass.get(i as usize).copied().unwrap_or(false);
+            let got = row_marks(&area, rows, top, &window, spans, &passes);
+            let want = walk(&area, rows, top, &window, spans, &passes);
+            assert_eq!(got, want, "case {case}");
+            let (any, inside) = want;
+            seen[0] += u32::from(inside.is_some());
+            seen[1] += u32::from(any && inside.is_none());
+            seen[2] += u32::from(!any);
+            if let Some(f) = inside {
+                seen[3] += u32::from(landscape);
+                seen[4] += u32::from(!landscape);
+                let cols = window(f.y0).map(|(lo, hi)| (lo.max(top.x0), hi.min(top.x1)));
+                let first = cols.and_then(|c| spans.piece(&area, f.y0, c, &passes, false));
+                seen[5] += u32::from(first.is_some_and(|(a, _)| a > f.x0));
+                let end = rows
+                    .1
+                    .min(top.y1)
+                    .min(cut.map_or(HEIGHT, |c| c.y1))
+                    .min(HEIGHT);
+                seen[6] += u32::from(f.y1 < end);
+            }
+        }
+        assert!(seen.iter().all(|&n| n > 0), "a path not reached: {seen:?}");
     }
 }

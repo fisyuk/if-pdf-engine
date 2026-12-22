@@ -223,3 +223,57 @@ fn jpx_key_in_units_of_precision() {
     let want: Vec<bool> = cyan.iter().map(|c| (8..=16).contains(c)).collect();
     assert_eq!(hidden, want);
 }
+
+/// A colour key of a `colr` 18 image is compared with the coded Y, Cb, Cr (§8.9.6.4: before any
+/// conversion), not with the R, G, B the rows hold. The coded values are those of `ifpdf-jpx`; the
+/// dictionary cuts the 96 × 64 pixels into 48 × 128, and the key follows the stream.
+#[test]
+fn jpx_sycc_key_compares_the_coded_values() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../ifpdf-jpx/tests/fixtures/rgb8_97_ict.jp2");
+    let mut jp2 = std::fs::read(path).unwrap();
+    let colr = jp2.windows(4).position(|w| w == b"colr").unwrap() + 4;
+    // METH, PREC, APPROX, EnumCS (T.800 I.5.3.3): 16 becomes 18.
+    assert_eq!(jp2[colr..colr + 7], [1, 0, 0, 0, 0, 0, 16]);
+    jp2[colr + 6] = 18;
+    let decoded = ifpdf_jpx::decode(&jp2, &Default::default(), &Default::default()).unwrap();
+    let [y, cb, cr] = &decoded.planes[..] else {
+        panic!("{} planes", decoded.planes.len());
+    };
+    let ranges = [y, cb, cr].map(|plane| (plane[0] - 20, plane[0] + 20));
+    let within = |v: [i32; 3]| {
+        v.iter()
+            .zip(ranges)
+            .all(|(v, (lo, hi))| (lo..=hi).contains(v))
+    };
+    let numbers: String = ranges.map(|(lo, hi)| format!("{lo} {hi} ")).concat();
+    let dict = format!(
+        "/Type /XObject /Subtype /Image /Width 48 /Height 128 /Filter /JPXDecode /Mask [{numbers}]"
+    );
+    let bytes = pdf(
+        b"q 8 0 0 1 0 0 cm /Im1 Do Q",
+        b"<</XObject <</Im1 11 0 R>>>>",
+        &[(11, stream(dict.as_bytes(), &jp2))],
+    );
+    let doc = open(&bytes);
+    let image = images(&doc).remove(0);
+    let mut work = Work::new(usize::MAX);
+    let mut opened = ifpdf_image::open(&doc, &image, None, &Limits::default(), &mut work).unwrap();
+    // Taken before the decode, as a caller that borrows the image for its rows does.
+    let key = opened.color_key().expect("key").clone();
+    let (mut hidden, mut converted) = (Vec::new(), Vec::new());
+    opened
+        .rows(&mut work, |j, row| {
+            hidden.extend((0..48).map(|x| key.hides_at(row, x, j)));
+            converted.extend(
+                row.chunks(3)
+                    .map(|p| within([0, 1, 2].map(|c| i32::from(p[c])))),
+            );
+            Flow::Continue
+        })
+        .unwrap();
+    let want: Vec<bool> = (0..y.len()).map(|i| within([y[i], cb[i], cr[i]])).collect();
+    assert!(want.contains(&true) && want.contains(&false));
+    assert!(hidden == want, "not the pixels of the coded values");
+    assert!(converted != want, "the fixture does not tell the two apart");
+}

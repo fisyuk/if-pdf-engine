@@ -140,6 +140,9 @@ pub struct Component {
     pub signed: bool,
     pub dx: u32,
     pub dy: u32,
+    /// The first sample on the component's own grid (T.800, B-6): `⌈X/dx⌉` of the image area.
+    pub x0: u32,
+    pub y0: u32,
     pub width: u32,
     pub height: u32,
     /// Alpha by `cdef` (only after decompression without `raw_palette`).
@@ -151,6 +154,9 @@ pub struct Component {
 pub enum Colr {
     /// METH 1: an enumerated colour space (12 CMYK, 16 sRGB, 17 gray, 18 sYCC…).
     Enumerated(u32),
+    /// METH 1, EnumCS 14 (CIELab): the parameter bytes after EnumCS as they are, none for the
+    /// defaults (ITU-T T.801, Annex M).
+    CieLab(Vec<u8>),
     /// METH 2: a restricted ICC profile.
     Icc(Vec<u8>),
     /// Another METH (part 2 of the standard).
@@ -192,6 +198,9 @@ pub struct Boxes {
 pub struct Header {
     /// A raw J2K codestream without JP2 boxes.
     pub codestream_only: bool,
+    /// The image area on the reference grid starts here (T.800, B.2).
+    pub x0: u32,
+    pub y0: u32,
     pub width: u32,
     pub height: u32,
     pub components: Vec<Component>,
@@ -262,6 +271,8 @@ fn components(comps: &[ffi::Comp]) -> Vec<Component> {
             signed: c.sgnd != 0,
             dx: c.dx,
             dy: c.dy,
+            x0: c.x0,
+            y0: c.y0,
             width: c.w,
             height: c.h,
             alpha: c.alpha != 0,
@@ -272,6 +283,8 @@ fn components(comps: &[ffi::Comp]) -> Vec<Component> {
 fn header_of(info: &ffi::Info, comps: &[ffi::Comp], jp2: bool, boxes: Boxes) -> Header {
     Header {
         codestream_only: !jp2,
+        x0: info.x0,
+        y0: info.y0,
         width: info.x1.saturating_sub(info.x0),
         height: info.y1.saturating_sub(info.y0),
         components: components(comps),

@@ -137,6 +137,18 @@ fn ceil_div(n: i128, d: i128) -> i128 {
     -((-n).div_euclid(d))
 }
 
+/// [`ceil_div`] in `i64` (S1-277 P2 D2); `None` where a step leaves `i64`. The operands are the
+/// same integers in either width, so the quotient is the same.
+fn ceil_div64(n: i64, d: i64) -> Option<i64> {
+    n.checked_neg()?.checked_div_euclid(d)?.checked_neg()
+}
+
+/// The numerator `x·dy + t·run` of an edge's line in `i64` (S1-277 P2 D2); `None` where a step
+/// leaves `i64`.
+fn line64(x: i64, dy: i64, t: i64, run: i64) -> Option<i64> {
+    x.checked_mul(dy)?.checked_add(t.checked_mul(run)?)
+}
+
 impl Canvas<'_> {
     /// An uncut operation begins (brief S1-230 P1, D1): the drawing rectangle becomes the uncut
     /// one, and the one it replaces is returned; the caller puts it back after the operation
@@ -688,10 +700,15 @@ impl Edge {
         if self.vertical() {
             return self.a.x - 1;
         }
-        let dy = i128::from(self.b.y - self.a.y);
-        let n =
-            i128::from(self.a.x) * dy + i128::from(yc - self.a.y) * i128::from(self.b.x - self.a.x);
-        (ceil_div(n, dy) - 1) as i64
+        let (dy, t, run) = (self.b.y - self.a.y, yc - self.a.y, self.b.x - self.a.x);
+        // S1-277 P2 D2: in `i64` where every step fits, else in `i128`.
+        line64(self.a.x, dy, t, run)
+            .and_then(|n| ceil_div64(n, dy)?.checked_sub(1))
+            .unwrap_or_else(|| {
+                let dy = i128::from(dy);
+                let n = i128::from(self.a.x) * dy + i128::from(t) * i128::from(run);
+                (ceil_div(n, dy) - 1) as i64
+            })
     }
 }
 
@@ -709,15 +726,22 @@ pub(crate) fn first_pixel(xl: i64) -> i64 {
 
 /// The rows with y_from ≤ 256j + 128 < y_to.
 fn rows(y_from: i64, y_to: i64) -> (i64, i64) {
-    let j0 = ceil_div(i128::from(y_from - 128), 256) as i64;
-    let j1 = ceil_div(i128::from(y_to - 128), 256) as i64;
-    (j0, j1)
+    // S1-277 P2 D2: in `i64` where every step fits, else in `i128`.
+    let row = |y: i64| {
+        ceil_div64(y - 128, 256).unwrap_or_else(|| ceil_div(i128::from(y - 128), 256) as i64)
+    };
+    (row(y_from), row(y_to))
 }
 
 /// The edge colour in a row: c_s + ⌊(c_e − c_s)·(yc − ys)/(ye − ys)⌋ (§5 item 1).
 fn along(cs: i64, ce: i64, yc: i64, ys: i64, ye: i64) -> i64 {
-    let n = i128::from(ce - cs) * i128::from(yc - ys);
-    cs + n.div_euclid(i128::from(ye - ys)) as i64
+    let (dc, t, h) = (ce - cs, yc - ys, ye - ys);
+    // S1-277 P2 D2: in `i64` where every step fits, else in `i128`.
+    let q = dc
+        .checked_mul(t)
+        .and_then(|n| n.checked_div_euclid(h))
+        .unwrap_or_else(|| (i128::from(dc) * i128::from(t)).div_euclid(i128::from(h)) as i64);
+    cs + q
 }
 
 /// A linear trapezoid of §5: the left and right edges with the colours of the ends; the rows in
@@ -744,6 +768,9 @@ pub(crate) fn trapezoid(
     let mut cr = vec![0i64; n];
     let mut c0 = vec![0i64; n];
     let mut c1 = vec![0i64; n];
+    // S1-277 P2 D3: a recording canvas (the coverage or the probe) takes the rows' segments only
+    // and reads no colour, so its rows skip the colours of the edges and the row.
+    let recording = canvas.recording();
     for j in j0..j1 {
         if canvas.stopped() {
             return;
@@ -756,27 +783,29 @@ pub(crate) fn trapezoid(
         let Some(last) = row_end(il, ir) else {
             continue;
         };
-        for (((l, r), (&l0, &l1)), (&r0, &r1)) in cl
-            .iter_mut()
-            .zip(cr.iter_mut())
-            .zip(lc.0.iter().zip(lc.1))
-            .zip(rc.0.iter().zip(rc.1))
-        {
-            *l = along(l0, l1, yc, left.a.y, left.b.y);
-            *r = along(r0, r1, yc, right.a.y, right.b.y);
-        }
-        let x0 = 256 * il + 128;
-        let x1 = 256 * ir - 128;
         let den = (ir - il - 1).max(1);
-        let w = i128::from(xr - xl);
-        for (((o0, o1), &l), &r) in c0.iter_mut().zip(c1.iter_mut()).zip(&cl).zip(&cr) {
-            let d = i128::from(r - l);
-            if w == 0 {
-                *o0 = l;
-                *o1 = l;
-            } else {
-                *o0 = l + (d * i128::from(x0 - xl) / w) as i64;
-                *o1 = l + (d * i128::from(x1 - xl) / w) as i64;
+        if !recording {
+            for (((l, r), (&l0, &l1)), (&r0, &r1)) in cl
+                .iter_mut()
+                .zip(cr.iter_mut())
+                .zip(lc.0.iter().zip(lc.1))
+                .zip(rc.0.iter().zip(rc.1))
+            {
+                *l = along(l0, l1, yc, left.a.y, left.b.y);
+                *r = along(r0, r1, yc, right.a.y, right.b.y);
+            }
+            let x0 = 256 * il + 128;
+            let x1 = 256 * ir - 128;
+            let w = xr - xl;
+            for (((o0, o1), &l), &r) in c0.iter_mut().zip(c1.iter_mut()).zip(&cl).zip(&cr) {
+                let d = r - l;
+                if w == 0 {
+                    *o0 = l;
+                    *o1 = l;
+                } else {
+                    *o0 = l + mul_quot(d, x0 - xl, i128::from(w));
+                    *o1 = l + mul_quot(d, x1 - xl, i128::from(w));
+                }
             }
         }
         let a = il.max(i64::from(r.x0));
@@ -1027,6 +1056,15 @@ fn quot(n: i128, d: i128) -> i64 {
     (n / d) as i64
 }
 
+/// [`quot`] of the product `a·b` by `d` (S1-277 P2 D2): the product and the quotient in `i64` where
+/// every step fits, else in `i128`; the same integers, so the same truncated quotient.
+fn mul_quot(a: i64, b: i64, d: i128) -> i64 {
+    i64::try_from(d)
+        .ok()
+        .and_then(|d| a.checked_mul(b)?.checked_div(d))
+        .unwrap_or_else(|| quot(i128::from(a) * i128::from(b), d))
+}
+
 /// A vertical at `x` over `[lo, hi]`.
 fn plumb(x: i64, lo: i64, hi: i64) -> Edge {
     Edge {
@@ -1043,13 +1081,22 @@ fn upright(e: &Edge) -> bool {
 /// The x of the exact line of the edge `e` at the height `y`, rounded outward: for the left edge —
 /// down, for the right one — up (`research/26` §20.2 item 3).
 fn x_at(e: &Edge, y: i64, outward_right: bool) -> i64 {
-    let dy = i128::from(e.b.y - e.a.y);
-    let n = i128::from(e.a.x) * dy + i128::from(y - e.a.y) * i128::from(e.b.x - e.a.x);
-    if outward_right {
-        ceil_div(n, dy) as i64
-    } else {
-        n.div_euclid(dy) as i64
-    }
+    let (dy, t, run) = (e.b.y - e.a.y, y - e.a.y, e.b.x - e.a.x);
+    // S1-277 P2 D2: in `i64` where every step fits, else in `i128`.
+    line64(e.a.x, dy, t, run)
+        .and_then(|n| match outward_right {
+            true => ceil_div64(n, dy),
+            false => n.checked_div_euclid(dy),
+        })
+        .unwrap_or_else(|| {
+            let dy = i128::from(dy);
+            let n = i128::from(e.a.x) * dy + i128::from(t) * i128::from(run);
+            if outward_right {
+                ceil_div(n, dy) as i64
+            } else {
+                n.div_euclid(dy) as i64
+            }
+        })
 }
 
 /// An edge snapped to the band `[lo, hi]` (§20.2 item 3): a start below `lo` — on the line of the
@@ -1072,17 +1119,19 @@ fn wall_zone(e: &Edge, wall: i64, lo: i64, hi: i64, left: bool) -> (i64, i64) {
     if upright(e) {
         return (lo, hi);
     }
-    let h = i128::from(e.b.y - e.a.y);
-    let run = i128::from(e.b.x - e.a.x);
+    let h = e.b.y - e.a.y;
+    let run = e.b.x - e.a.x;
     // The edge goes outward (the left one — left, the right one — right): the vertical serves as
     // the boundary above the intersection, otherwise — below.
     let outward = if left { run < 0 } else { run > 0 };
     let gap = if left {
-        i128::from(if outward { e.a.x - wall } else { e.b.x - wall })
+        if outward { e.a.x - wall } else { e.b.x - wall }
+    } else if outward {
+        wall - e.a.x
     } else {
-        i128::from(if outward { wall - e.a.x } else { wall - e.b.x })
+        wall - e.b.x
     };
-    let rise = quot(gap * h, run.abs());
+    let rise = mul_quot(gap, h, i128::from(run).abs());
     if outward {
         (hi.min(lo + rise), hi)
     } else {
@@ -1145,12 +1194,12 @@ fn framed_trapezoid(
         if upright(&l) && upright(&r) {
             return;
         }
-        let gap = i128::from(l.a.x - r.a.x);
+        let gap = l.a.x - r.a.x;
         let at = if upright(&l) {
-            lo += quot(i128::from(r.b.y - r.a.y) * gap, i128::from(r.b.x - r.a.x));
+            lo += mul_quot(r.b.y - r.a.y, gap, i128::from(r.b.x - r.a.x));
             P::new(l.a.x, lo)
         } else {
-            lo += quot(i128::from(l.b.y - l.a.y) * gap, i128::from(l.a.x - l.b.x));
+            lo += mul_quot(l.b.y - l.a.y, gap, i128::from(l.a.x - l.b.x));
             P::new(r.a.x, lo)
         };
         l.a = at;
@@ -1163,12 +1212,12 @@ fn framed_trapezoid(
         if upright(&l) && upright(&r) {
             return;
         }
-        let gap = i128::from(l.b.x - r.b.x);
+        let gap = l.b.x - r.b.x;
         let at = if upright(&l) {
-            hi -= quot(i128::from(r.b.y - r.a.y) * gap, i128::from(r.a.x - r.b.x));
+            hi -= mul_quot(r.b.y - r.a.y, gap, i128::from(r.a.x - r.b.x));
             P::new(l.b.x, hi)
         } else {
-            hi -= quot(i128::from(l.b.y - l.a.y) * gap, i128::from(l.b.x - l.a.x));
+            hi -= mul_quot(l.b.y - l.a.y, gap, i128::from(l.b.x - l.a.x));
             P::new(r.b.x, hi)
         };
         l.b = at;
@@ -1245,6 +1294,114 @@ pub(crate) fn triangle(canvas: &mut Canvas<'_>, p: [P; 3], c: [&[i64]; 3]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// S1-277 P2 T4: D2's steps against their `i128` forms (the code before D2). The operands
+    /// cover the classes of each step: fits in `i64`; a product past `i64`; a sum past `i64` (an
+    /// edge's line); negative numerators (floor against truncation); divisors ±1; `i64::MIN` by
+    /// −1. Combinations where the `i128` form itself overflows, or an `i64` step outside D2
+    /// does (an edge's end, the centre interval of `vertical`), are left out.
+    #[test]
+    fn wide_steps_equal_i128() {
+        let big = [
+            i64::MAX,
+            i64::MIN,
+            i64::MAX - 1,
+            i64::MIN + 1,
+            3 << 60,
+            -(3 << 60),
+        ];
+        let mid = [
+            1 << 22,
+            -(1 << 22),
+            1 << 31,
+            -(1 << 31),
+            (1 << 32) + 3,
+            1 << 40,
+            -(1 << 40),
+        ];
+        let small = [0, 1, -1, 2, -2, -7, 127, 128, 255, 256, -256, 65_535];
+        let all: Vec<i64> = small.iter().chain(&mid).chain(&big).copied().collect();
+        let few: Vec<i64> = [
+            0,
+            1,
+            -1,
+            2,
+            -7,
+            255,
+            256,
+            -256,
+            1 << 22,
+            -(1 << 22),
+            1 << 40,
+        ]
+        .iter()
+        .chain(&[-(1 << 40), i64::MAX, i64::MIN])
+        .copied()
+        .collect();
+        // `mul_quot` (the colour step of `trapezoid`, `wall_zone`, `framed_trapezoid`): `quot`
+        // of the `i128` product; a divisor past `i64` too.
+        let mut divisors: Vec<i128> = all.iter().map(|&d| i128::from(d)).collect();
+        divisors.push(i128::from(i64::MIN).abs());
+        for &a in &all {
+            for &b in &all {
+                for &d in divisors.iter().filter(|&&d| d != 0) {
+                    let want = (i128::from(a) * i128::from(b) / d) as i64;
+                    assert_eq!(mul_quot(a, b, d), want, "mul_quot({a}, {b}, {d})");
+                }
+            }
+        }
+        // `along`: cs + ⌊(ce − cs)·(yc − ys)/(ye − ys)⌋, here with cs = ys = 0.
+        for &dc in &all {
+            for &t in &all {
+                for &h in all.iter().filter(|&&h| h != 0) {
+                    let want = (i128::from(dc) * i128::from(t)).div_euclid(i128::from(h)) as i64;
+                    assert_eq!(along(0, dc, t, 0, h), want, "along(0, {dc}, {t}, 0, {h})");
+                }
+            }
+        }
+        // `rows`: ⌈(y − 128)/256⌉ at both ends.
+        for &y in all.iter().filter(|&&y| y >= i64::MIN + 128) {
+            let want = ceil_div(i128::from(y - 128), 256) as i64;
+            assert_eq!(rows(y, y), (want, want), "rows({y})");
+        }
+        // `Edge::below` and `x_at`: the line x·dy + t·run of an edge from (x, 0) to
+        // (x + run, dy) at the height t, both rounding directions.
+        let centre = |x: i64| x.checked_add(127).is_some();
+        for &x in &few {
+            for &run in &few {
+                let Some(end) = x.checked_add(run).filter(|&end| centre(x) && centre(end)) else {
+                    continue;
+                };
+                for &dy in few.iter().filter(|&&dy| dy != 0) {
+                    let e = Edge {
+                        a: P::new(x, 0),
+                        b: P::new(end, dy),
+                    };
+                    for &t in &few {
+                        let wide = i128::from(dy);
+                        let Some(n) = i128::from(x)
+                            .checked_mul(wide)
+                            .zip(i128::from(t).checked_mul(i128::from(run)))
+                            .and_then(|(p, q)| p.checked_add(q))
+                        else {
+                            continue;
+                        };
+                        // An almost vertical edge at `i64::MIN` leaves `i64` outside D2.
+                        let below = match e.vertical() {
+                            true => x.checked_sub(1),
+                            false => Some((ceil_div(n, wide) - 1) as i64),
+                        };
+                        if let Some(below) = below {
+                            assert_eq!(e.below(t), below, "below({x}, {run}, {dy}, {t})");
+                        }
+                        let (up, down) = (ceil_div(n, wide) as i64, n.div_euclid(wide) as i64);
+                        assert_eq!(x_at(&e, t, true), up, "x_at({x}, {run}, {dy}, {t}) up");
+                        assert_eq!(x_at(&e, t, false), down, "x_at({x}, {run}, {dy}, {t})");
+                    }
+                }
+            }
+        }
+    }
 
     /// §4.2: the rows with the centre in [y_from, y_to); the columns with XL ≤ centre < XR.
     #[test]

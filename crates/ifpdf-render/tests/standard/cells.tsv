@@ -304,9 +304,20 @@ col.maskcs.sep	maskcs	sep	forbidden	11.6.6	object:11.6.6
 col.maskcs.sep_all	maskcs	sep_all	forbidden	11.6.6	object:11.6.6
 col.maskcs.sep_none	maskcs	sep_none	forbidden	11.6.6	object:11.6.6
 col.maskcs.sep_all_bad	maskcs	sep_all_bad	forbidden	11.6.6	object:11.6.6
+col.maskcs.sep_bad_icc	maskcs	sep_bad_icc	forbidden	11.6.6	object:11.6.6
+col.maskcs.sep_bad_lab	maskcs	sep_bad_lab	forbidden	11.6.6	object:11.6.6
+col.maskcs.sep_cal_nowp	maskcs	sep_cal_nowp	forbidden	11.6.6	object:11.6.6
 col.maskcs.devn	maskcs	devn	forbidden	11.6.6	eq:col.maskcs.gray:pdf.content
 col.maskcs.devn_none	maskcs	devn_none	forbidden	11.6.6	eq:col.maskcs.gray:pdf.content
 col.maskcs.nchannel	maskcs	nchannel	forbidden	11.6.6	object:11.6.6
+col.maskcs_alpha.gray	maskcs_alpha	gray	allowed	11.6.5.2	marks
+col.maskcs_alpha.lab	maskcs_alpha	lab	forbidden	11.6.6	eq:col.maskcs_alpha.gray:pdf.content
+col.maskcs_alpha.icclab	maskcs_alpha	icclab	forbidden	11.6.6	eq:col.maskcs_alpha.gray:pdf.content
+col.maskcs_alpha.indexed	maskcs_alpha	indexed	forbidden	11.6.6	eq:col.maskcs_alpha.gray:pdf.content
+col.maskcs_alpha.pat_col	maskcs_alpha	pat_col	forbidden	11.6.6	eq:col.maskcs_alpha.gray:pdf.content
+col.maskcs_alpha.sep	maskcs_alpha	sep	forbidden	11.6.6	object:11.6.6
+col.maskcs_alpha.devn	maskcs_alpha	devn	forbidden	11.6.6	eq:col.maskcs_alpha.gray:pdf.content
+col.maskcs_alpha.nchannel	maskcs_alpha	nchannel	forbidden	11.6.6	object:11.6.6
 col.maskpaint.gray	maskpaint	gray	allowed	11.6.5.1	marks
 col.maskpaint.rgb	maskpaint	rgb	allowed	11.6.5.1	marks
 col.maskpaint.cmyk	maskpaint	cmyk	allowed	11.6.5.1	marks
@@ -659,11 +670,35 @@ t3.d0.parts_sm	d0	parts_sm	allowed	9.3.8	eq:t3.twin.parts_one
 t3.twin.parts_one	twin	parts_one	allowed	9.3.8	marks
 t3.d0.parts_own	d0	parts_own	allowed	9.3.8	eq:t3.twin.parts_own_one
 t3.twin.parts_own_one	twin	parts_own_one	allowed	9.3.8	marks
+t3.mask.own	mask	own	allowed	9.3.8	eq:t3.twin.mask.own:pdf.by_standard
+t3.twin.mask.own	twin	mask.own	allowed	9.3.8	marks
+t3.mask.parts	mask	parts	allowed	9.3.8	eq:t3.twin.mask.parts
+t3.twin.mask.parts	twin	mask.parts	allowed	9.3.8	marks
+t3.image.ca	image	ca	allowed	9.3.8	eq:t3.twin.image.ca:pdf.by_standard
+t3.twin.image.ca	twin	image.ca	allowed	9.3.8	marks
 blend.compat.b	compat	b	forbidden	11.6.3	none:pdf.content
+mask.nog.stroke	nog	stroke	allowed	Table 57	eq:mask.nog.twin_stroke:pdf.by_standard
+mask.nog.twin_stroke	nog	twin_stroke	allowed	Table 57	marks
+blend.ko.iso_ca0	ko	iso_ca0	allowed	11.4.6	eq:blend.ko.twin_bd:pdf.by_standard
+blend.ko.iso_ca0_ca1	ko	iso_ca0_ca1	allowed	11.4.6	eq:blend.ko.twin_bd
+blend.ko.twin_bd	ko	twin_bd	allowed	11.4.6	marks
+mask.q.stay	q	stay	allowed	8.4.2; 11.6.4.3	eq:mask.q.twin:pdf.by_standard
+mask.q.twin	q	twin	allowed	8.4.2; 11.6.4.3	marks
 op.j_frac	j	frac	forbidden	8.4.3.4	eq:op.twin.j_frac:pdf.gs_repair
 op.twin.j_frac	twin	j_frac	allowed	8.4.3.4	marks
 op.tr9	tr	9	forbidden	9.3.6	eq:op.twin.tr9:pdf.gs_repair
 op.twin.tr9	twin	tr9	allowed	9.3.6	marks
+op.twin.cmap_unknown	twin	cmap_unknown	allowed	9.7.5.2	marks
 op.inline_noid	inline	noid	forbidden	8.9.7	object:8.9.7:pdf.gs_repair
 op.sh_nocoords	sh	nocoords	forbidden	8.7.4.3	object:8.7.4.3:pdf.gs_repair
-op.cmap_unknown	cmap	unknown	forbidden	9.7.5.2	object:9.7.5.2
+op.cmap_unknown	cmap	unknown	forbidden	9.7.5.2	eq:op.twin.cmap_unknown:pdf.gs_repair
+mask.edge.rot	edge	rot	allowed	10.7.4	eq:mask.edge.twin_rot:pdf.by_standard
+mask.edge.twin_rot	twin	edge.rot	allowed	10.7.4	marks
+mask.edge.skew	edge	skew	allowed	10.7.4	eq:mask.edge.twin_skew:pdf.by_standard
+mask.edge.twin_skew	twin	edge.skew	allowed	10.7.4	marks
+mask.stencil.later	stencil	later	allowed	10.7.4	eq:mask.stencil.twin_later:pdf.by_standard
+mask.stencil.twin_later	twin	stencil.later	allowed	10.7.4	marks
+mask.own.centres	own	centres	allowed	10.7.4	eq:mask.own.twin_centres:pdf.by_standard
+mask.own.twin_centres	twin	own.centres	allowed	10.7.4	marks
+mask.own.under_state	own	under_state	allowed	10.7.4	eq:mask.own.twin_under_state:pdf.by_standard
+mask.own.twin_under_state	twin	own.under_state	allowed	10.7.4	marks

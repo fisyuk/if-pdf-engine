@@ -99,10 +99,12 @@ fn file(header_boxes: &[Vec<u8>]) -> Vec<u8> {
 
 #[test]
 fn t800_annex_i_boxes() {
-    // I.5.3.3: METH 1 is enumerated; METH 2 is a restricted ICC; METH 3 is other.
+    // I.5.3.3: METH 1 is enumerated; METH 2 is a restricted ICC; METH 3 is any ICC
+    // (T.801); METH 4 is other.
     let enum12 = boxed(b"colr", &[1, 0, 0, 0, 0, 0, 12]);
     let icc = boxed(b"colr", &[2, 0, 0, b'a', b'b', b'c']);
-    let other = boxed(b"colr", &[3, 1, 0, 9, 9]);
+    let any_icc = boxed(b"colr", &[3, 1, 0, 9, 9]);
+    let other = boxed(b"colr", &[4, 1, 0, 9, 9]);
     // I.5.3.4: pclr: NE 3, NPC 2, B = 8 unsigned and 12 signed.
     let pclr = boxed(
         b"pclr",
@@ -114,7 +116,16 @@ fn t800_annex_i_boxes() {
     let cmap = boxed(b"cmap", &[0, 0, 1, 0, 0, 0, 1, 1]);
     // I.5.3.6: cdef: channel 0 colour 1, channel 1 alpha to the whole image.
     let cdef = boxed(b"cdef", &[0, 2, 0, 0, 0, 0, 0, 1, 0, 1, 0, 1, 0, 0]);
-    let data = file(&[ihdr(5, 3, 1, 7), enum12, icc, other, pclr, cmap, cdef]);
+    let data = file(&[
+        ihdr(5, 3, 1, 7),
+        enum12,
+        icc,
+        any_icc,
+        other,
+        pclr,
+        cmap,
+        cdef,
+    ]);
     let parsed = jp2h::parse(&data).unwrap();
     assert_eq!(
         parsed.ihdr,
@@ -131,7 +142,8 @@ fn t800_annex_i_boxes() {
         vec![
             Colr::Enumerated(12),
             Colr::Icc(b"abc".to_vec()),
-            Colr::Other { method: 3 }
+            Colr::Icc(vec![9, 9]),
+            Colr::Other { method: 4 }
         ]
     );
     let palette = parsed.pclr.unwrap();

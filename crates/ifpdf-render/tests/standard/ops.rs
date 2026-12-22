@@ -4,7 +4,8 @@
 //! table's media, each beside its twin without the operator; `op.inline_noid` is a `BI` with
 //! nothing after it, its inline image left out; `op.sh_nocoords` is `sh` of a type 2 shading
 //! without `/Coords`, the shading left out; `op.cmap_unknown` is a Type0 show whose `/Encoding`
-//! names no predefined CMap (9.7.5.2), the show left out (brief S1-263 P5-6).
+//! names no predefined CMap (9.7.5.2), drawn in the stand-in of a missing font, beside its twin in
+//! Helvetica (S1-296 P2).
 
 use crate::{Objs, Page, page};
 
@@ -35,6 +36,7 @@ pub fn pages() -> Vec<Page> {
         joined("op.twin.j_frac", ""),
         shown("op.tr9", "9 Tr "),
         shown("op.twin.tr9", ""),
+        letters("op.twin.cmap_unknown", helvetica()),
         page(
             "op.inline_noid".into(),
             "",
@@ -52,10 +54,16 @@ pub fn pages() -> Vec<Page> {
             Objs::default(),
             "",
         ),
-        // A Type0 font whose `/Encoding` names no predefined CMap (9.7.5.2): the show left out
-        // with its record `font` and the `pdf.content` note naming the clause (S1-263 P5-6).
+        // A Type0 font whose `/Encoding` names no predefined CMap (9.7.5.2): Helvetica with
+        // WinAnsiEncoding in its place, with the `pdf.gs_repair` note naming the clause (S1-296 P2).
         cmap_unknown(),
     ]
+}
+
+/// The bytes `41 42` shown at 12 pt from (3, 3) in the font resource `/H`.
+fn letters(cell: &str, (resources, objs): (String, Objs)) -> Page {
+    let content = b"BT /H 12 Tf 3 3 Td <4142> Tj ET";
+    page(cell.into(), &resources, content, objs, "")
 }
 
 /// `op.cmap_unknown`: a Type0 show with `/Encoding /Foo-H` and nothing else.
@@ -75,11 +83,5 @@ fn cmap_unknown() -> Page {
         )
         .into_bytes(),
     );
-    page(
-        "op.cmap_unknown".into(),
-        &format!("/Font << /F {font} >>"),
-        b"BT /F 12 Tf 3 3 Td <0001> Tj ET",
-        objs,
-        "",
-    )
+    letters("op.cmap_unknown", (format!("/Font << /H {font} >>"), objs))
 }

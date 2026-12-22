@@ -1031,13 +1031,18 @@ pub(crate) fn reason(refusal: Refusal) -> Result<String, Error> {
         Refusal::Broken(why) => format!("broken font program ({why})"),
         Refusal::Unmapped(_) => String::from("not embedded and without a substitute"),
         Refusal::GsOnly(why) => why.to_owned(),
-        Refusal::CMap(why) => why,
+        Refusal::CMap(fault) => fault.text,
         Refusal::Later(why) => why.into_owned(),
     })
 }
 
 impl Sink for Walk<'_, '_> {
     fn omitted(&mut self, _: ifpdf_content::Omitted) {}
+
+    /// The objects of the page are those the renderer draws.
+    fn draws_broken_cmaps(&self) -> bool {
+        true
+    }
 
     fn operator(&mut self, op: &Operator<'_>) -> Flow {
         if self.error.is_some() {

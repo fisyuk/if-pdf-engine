@@ -8,7 +8,8 @@
 //! `Encoding` 0–1 are built-in tables (`src/cff/cffload.c` of FreeType). The FDArray is built anew
 //! at the end of the program with the shifted `Private` of its dictionaries; the FontMatrix of the
 //! sub-fonts is not touched (research/25 §18.4). `Subrs` is counted from Private and does not
-//! change. CFF2 and several fonts — `Later`; an offset into the header, Name, Top DICT, String or
+//! change. A `PaintType` stays: ISO 32000-2 9.9.1 ignores it, and FreeType draws no outline by it.
+//! Several fonts, CFF2 outside OpenType and an offset into the header, Name, Top DICT, String or
 //! Global Subr INDEX — `Broken`.
 
 use crate::bytes::{be, byte, slice};
@@ -230,7 +231,6 @@ const FAMILY_NAME_SID: u16 = 3;
 const FONT_MATRIX: u16 = 1207;
 /// The Top DICT operator (12, 24) MultipleMaster.
 pub(crate) const MULTIPLE_MASTER: u16 = 1224;
-const PAINT_TYPE: u16 = 1205;
 const ROS: u16 = 1230;
 const FD_ARRAY: u16 = 1236;
 const FD_SELECT: u16 = 1237;
@@ -364,7 +364,7 @@ pub(crate) fn parse(data: &[u8]) -> Result<Parsed, Fault> {
     }
     match byte(data, 0) {
         Some(1) => {}
-        Some(2) => return Err(Fault::Later("CFF2")),
+        Some(2) => return Err(Fault::Broken("CFF2 is only allowed in an OpenType program")),
         _ => return Err(Fault::Broken("CFF: header version")),
     }
     let hdr = usize::from(byte(data, 2).ok_or(BAD_INDEX)?);
@@ -376,7 +376,9 @@ pub(crate) fn parse(data: &[u8]) -> Result<Parsed, Fault> {
     match name.items.len() {
         1 => {}
         0 => return Err(Fault::Broken("CFF: empty Name INDEX")),
-        _ => return Err(Fault::Later("several fonts in CFF")),
+        // ISO 32000-2 9.9 and the CFF format allow one font in a PDF `FontFile3`: broken input;
+        // gs draws it as the font without a program (S1-280-P3f measure `p3f`, `cff_two`).
+        _ => return Err(Fault::Broken("several fonts in CFF")),
     }
     let top = read_index(data, name.end)?;
     let &[(top_start, top_end)] = top.items.as_slice() else {
@@ -570,12 +572,6 @@ pub(crate) fn normalize(data: &[u8]) -> Result<Normalized, Fault> {
         Some(Some(m)) => m,
         Some(None) => return Err(Fault::Broken("CFF: broken FontMatrix")),
     };
-    if entries
-        .iter()
-        .any(|e| e.op == PAINT_TYPE && e.operands.first().is_some_and(|o| o.value != 0.0))
-    {
-        return Err(Fault::Later("PaintType ≠ 0"));
-    }
     let cid = entries.iter().any(|e| e.op == ROS);
 
     let mut fd_dicts: Vec<Vec<Entry>> = Vec::new();

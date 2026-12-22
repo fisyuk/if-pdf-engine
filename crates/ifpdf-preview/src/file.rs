@@ -197,6 +197,9 @@ pub struct Encoded {
     /// The records of what the render of the file's raster left out
     /// ([`ifpdf_render::Rendered::omitted`]).
     pub omitted: ifpdf_render::Omissions,
+    /// The records of what the same render drew with a repair
+    /// ([`ifpdf_render::Rendered::repaired`]).
+    pub repaired: ifpdf_render::RepairedSet,
 }
 
 /// The outcome of the call: the file or an error; the warnings (code, text) in order, also on a
@@ -288,6 +291,7 @@ fn encode(
     } = draw(&doc, &page, s, resources, notes)?;
     Ok(Encoded {
         omitted: std::mem::take(&mut result.omitted),
+        repaired: std::mem::take(&mut result.repaired),
         bytes,
         data: Data {
             page: number,
@@ -408,6 +412,7 @@ fn draw(
                 warnings: result.warnings,
                 skipped: result.skipped,
                 omitted: result.omitted,
+                repaired: result.repaired,
             };
             (rows, size, file)
         }

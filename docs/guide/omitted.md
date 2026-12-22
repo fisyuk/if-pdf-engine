@@ -21,7 +21,8 @@ These are not records:
   `/BBox` has no area, a Separation `/None`, an appearance the standard leaves empty, a path that is
   not painted;
 - what the engine draws otherwise: a state operator skipped, a colour read another way, an object
-  drawn as its allowed twin, a substituted font;
+  drawn as its allowed twin, a substituted font; where that repairs a violation of the standard, the
+  object has a record of [its own set](repaired.md);
 - what the options leave out: layers switched off, images removed by the image filter, annotations
   switched off, and soft masks, constant alpha and blend modes on a device without a compositor
   (16 bits per sample). What the draft option leaves out is the exception: it is a record with the
@@ -39,7 +40,7 @@ A record holds:
 | `reason` | an id of the table below |
 | `clause` | the clause of ISO 32000-2 that names the defect, where one does |
 | `code`, `text` | the code and text of the warning born with the record, byte for byte |
-| `bounds` | the object's box in the page's default user space (unrotated, before clipping), or none where unknown; a stroke's box is widened by half its line width; `sh` takes the box of the current clip and its `/BBox`; inside a pattern cell or a glyph, the box of the outer paint |
+| `bounds` | the object's box in the page's default user space (unrotated, before clipping), or none where unknown; a stroke's box is widened by half its line width; `sh` takes the box of the current clip and its `/BBox`; a text show takes the box of its glyphs by the font's `/FontBBox`, of the first 65 536 where it has more (of its first glyph in `Tr` 2 and 6 with a tiling pattern), none where a font other than Type 3 has no font descriptor; a Type 3 show, with what its glyph procedures hold, takes the box of one glyph, the first of the show that gave the record; inside a pattern cell, the box of the outer paint |
 | `object` | the XObject, annotation, shading, pattern or font number, where there is one |
 | `stream`, `offset` | the content stream holding the operator and the operator's offset in its decoded data |
 | `whole` | the object is left out wholly (`true`) or in part (`false`) |
@@ -55,6 +56,7 @@ warning texts say. A viewer keys its own texts on the id.
 | `unparsed` | An operand of the operator does not parse. |
 | `misplaced` | The operator stands where the content syntax does not allow it: a show outside a text object, an object inside path construction, a path segment without a current point. |
 | `font` | The text has no usable font. |
+| `font_missing` | The non-embedded font is missing from the environment. |
 | `resource_missing` | A named resource is not in the resources in scope. |
 | `resource_kind` | An object is not of the type its place requires. |
 | `external_file` | The stream's data is in an external file that is not available. |

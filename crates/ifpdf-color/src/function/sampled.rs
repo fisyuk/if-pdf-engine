@@ -403,6 +403,64 @@ impl Sampled {
         Ok(())
     }
 
+    /// Sound check that `eval` cannot fault and always yields finite outputs for any finite input
+    /// (D2 of S1-298): `domain` has positive finite width on every dimension, position scaling and
+    /// `/Decode`/`/Range` differences do not overflow or produce `NaN`.
+    pub(super) fn fault_free(&self, domain: &[f32]) -> bool {
+        let m = self.size.len();
+        if domain.len() < 2 * m
+            || self.encode.len() < 2 * m
+            || self.decode.len() < 2 * self.outputs
+            || self.range.len() < 2 * self.outputs
+        {
+            return false;
+        }
+        for (d, &size) in self.size.iter().enumerate() {
+            let (Some(&d0), Some(&d1)) = (domain.get(2 * d), domain.get(2 * d + 1)) else {
+                return false;
+            };
+            let span = d1 - d0;
+            if !d0.is_finite() || !d1.is_finite() || span <= 0.0 || !span.is_finite() {
+                return false;
+            }
+            if self.encode_given || !self.cubic {
+                let (Some(&a0), Some(&a1)) = (self.encode.get(2 * d), self.encode.get(2 * d + 1))
+                else {
+                    return false;
+                };
+                let enc_span = a1 - a0;
+                if !a0.is_finite()
+                    || !a1.is_finite()
+                    || !enc_span.is_finite()
+                    || !(span * enc_span).is_finite()
+                {
+                    return false;
+                }
+            } else if !(span * ((size - 1) as f32)).is_finite() {
+                return false;
+            }
+        }
+        for j in 0..self.outputs {
+            let (Some(&dec0), Some(&dec1), Some(&r0), Some(&r1)) = (
+                self.decode.get(2 * j),
+                self.decode.get(2 * j + 1),
+                self.range.get(2 * j),
+                self.range.get(2 * j + 1),
+            ) else {
+                return false;
+            };
+            if !dec0.is_finite()
+                || !dec1.is_finite()
+                || !(dec1 - dec0).is_finite()
+                || !r0.is_finite()
+                || !r1.is_finite()
+            {
+                return false;
+            }
+        }
+        true
+    }
+
     /// [`Sampled::cubic_node`] of every output for two inputs (brief S1-199, lever (f)): its
     /// recursion written out. Per input once per call: the nodes of its level with the clamp and its
     /// step ([`Sampled::cubic_axis`]); per output: the inner level along the second input at each

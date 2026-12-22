@@ -269,6 +269,8 @@ struct Level<D: Depth> {
     /// without step 4 of §9.2 (undrawn channels — a copy of the backdrop, measurement S1-30
     /// `21-O9-*`).
     glyph: bool,
+    /// The alpha and the mask of the group are its shape ([`Stack::alpha_is_shape`]).
+    alpha_shape: bool,
     /// Coverage of the group's applications over the whole page ([`Stack::set_cover`]; brief S1-36,
     /// R4): the band stack takes it from phase A; `None` — coverage by its own rows.
     cover: Option<Rect>,
@@ -567,6 +569,7 @@ impl<D: Depth> Stack<D> {
             bytes,
             after_mask: false,
             glyph: false,
+            alpha_shape: false,
             cover: None,
         };
         Ok(Stack {
@@ -980,6 +983,7 @@ impl<D: Depth> Stack<D> {
             bytes: 0,
             after_mask: false,
             glyph: false,
+            alpha_shape: false,
             cover: None,
         };
         self.push_level(level, work)
@@ -1020,6 +1024,16 @@ impl<D: Depth> Stack<D> {
     pub fn mask_state(&mut self, on: bool) {
         if let Some(l) = self.levels.last_mut() {
             l.after_mask = on;
+        }
+    }
+
+    /// The alpha of the top group and the mask it closes with are its shape, not its opacity
+    /// (`/AIS true`, ISO 32000-2 §11.6.4.3): the shape of its pixels is then below 1, so a pixel of
+    /// opacity 0 does not knock out in full ([`Work::ko_iso_zero`]). The caller sets it right after
+    /// [`Stack::push_group`].
+    pub fn alpha_is_shape(&mut self) {
+        if let Some(l) = self.levels.last_mut() {
+            l.alpha_shape = true;
         }
     }
 
@@ -1253,6 +1267,11 @@ impl<D: Depth> Stack<D> {
         let mut bdc = Chan::<D::S>::new(px);
         let mut conv_src = Vec::new();
         let mut conv_dst = Vec::new();
+        let mut closing = Closing {
+            isolated: g.isolated,
+            skip_zero: rules.gs_ko_iso_zero || g.alpha_shape,
+            zero: 0,
+        };
         for (yy, row) in rows.iter().enumerate() {
             let Some(row) = row else { continue };
             if row.lo >= row.hi {
@@ -1424,7 +1443,7 @@ impl<D: Depth> Stack<D> {
                         mask_skip,
                     },
                     (&mut gc, &mut pc),
-                    rules,
+                    (rules, &mut closing),
                 );
                 drop(prow);
                 parent.touch(y, ax0 - parent.frame.x0, ax0 - parent.frame.x0 + len as u32);
@@ -1493,7 +1512,7 @@ impl<D: Depth> Stack<D> {
                         (Some(d), _) => compose_glyph(&mut ctx, px, bd_px, pi, d, rules),
                         (None, Some((d, _))) => compose_image_knockout(&mut ctx, px, bd_px, pi, d),
                         (None, None) => {
-                            compose_knockout(&mut ctx, px, bd_px, pi, params, g.isolated, rules)
+                            compose_knockout(&mut ctx, px, bd_px, pi, params, &mut closing, rules)
                         }
                     };
                     match out {
@@ -1563,6 +1582,7 @@ impl<D: Depth> Stack<D> {
             drop(prow);
             parent.touch(y, ax0 - parent.frame.x0, ax0 - parent.frame.x0 + len as u32);
         }
+        work.ko_iso_zero = work.ko_iso_zero.saturating_add(closing.zero);
         if mask_skip && let Some(m) = mask {
             outside_cover(
                 g.cover,
@@ -1614,6 +1634,7 @@ impl<D: Depth> Stack<D> {
             bytes: 0,
             after_mask: false,
             glyph: false,
+            alpha_shape: false,
             cover: None,
         };
         self.push_level(level, work)
@@ -2358,6 +2379,16 @@ fn quick<D: Depth>(r: &RowArgs<'_, D>, i: usize) -> bool {
     !(D::SIXTEEN && (shapes || outside))
 }
 
+/// The group being closed into a knockout parent ([`compose_knockout`]).
+struct Closing {
+    isolated: bool,
+    /// A pixel of shape 1 and opacity 0 at π ≠ `MAX` is skipped: the gs rule
+    /// ([`Rules::gs_ko_iso_zero`]), or π is the group's shape ([`Stack::alpha_is_shape`]).
+    skip_zero: bool,
+    /// The count [`Work::ko_iso_zero`] of this close.
+    zero: u64,
+}
+
 /// Initial backdrop of the knockout parent for [`compose_row_knockout`]: span `bd`, pixel `bdc`, O7
 /// — `mask_skip`.
 struct Backdrop<'a, S> {
@@ -2375,7 +2406,7 @@ fn compose_row_knockout<D: Depth>(
     r: RowArgs<'_, D>,
     k: Backdrop<'_, D::S>,
     (gc, pc): (&mut [D::S], &mut [D::S]),
-    rules: &Rules,
+    (rules, closing): (&Rules, &mut Closing),
 ) {
     let Backdrop { bd, bdc, mask_skip } = k;
     let gp = |p: usize, i: usize| -> D::S {
@@ -2442,7 +2473,7 @@ fn compose_row_knockout<D: Depth>(
             (&*bdc, bd.get(r.n, i)),
             pi,
             r.params,
-            r.isolated,
+            closing,
             rules,
         ) {
             Ok(out) => (Some(out), false),
@@ -2789,18 +2820,29 @@ fn compose_knockout<D: Depth>(
     bd: (&[D::S], D::S),
     pi: D::S,
     params: Params<D>,
-    isolated: bool,
+    closing: &mut Closing,
     rules: &Rules,
 ) -> Result<Out<D::S>, Skip> {
     let f = px.shape_g.unwrap_or(D::S::MAX);
+    let (bdc, a_bd) = bd;
     let alpha;
-    if isolated {
+    if closing.isolated {
         if f.get() == 0 || px.ag_g.is_some_and(|a| a.get() == 0) {
             return Err(true);
         }
         if pi != D::S::MAX {
-            if f != D::S::MAX || px.alpha_g.get() == 0 {
+            if f != D::S::MAX {
                 return Err(false);
+            }
+            // Shape 1, opacity 0: by ISO 32000-2 §11.4.6 the initial backdrop, as at π = `MAX`.
+            if px.alpha_g.get() == 0 {
+                if closing.skip_zero {
+                    return Err(false);
+                }
+                // Counted where the gs rule would leave another pixel.
+                if px.alpha_p != a_bd || *px.pc != *bdc {
+                    closing.zero = closing.zero.saturating_add(1);
+                }
             }
             alpha = D::S::of(D::mul(px.alpha_g.get(), pi.get(), rules));
         } else {
@@ -2822,7 +2864,6 @@ fn compose_knockout<D: Depth>(
         decompose(ctx, px.gc, px.pc, x, px.alpha_p, rules);
         alpha = D::S::of(D::mul(x.get(), pi.get(), rules));
     }
-    let (bdc, a_bd) = bd;
     if alpha.get() == 0 {
         px.pc.copy_from_slice(bdc);
         return Ok(Out {
@@ -3848,5 +3889,120 @@ mod tests {
             changed += usize::from(run(true, false, a) != run(false, false, a));
         }
         assert!(changed > 0, "'after mask' has no effect in any case");
+    }
+
+    /// S1-295 item 11: an isolated group holding only a `ca 0` fill, closed at π into a knockout
+    /// group, against the same page without the closed group (the initial backdrop, ISO 32000-2
+    /// §11.4.6) and without its close (the pixel before it). The two rules part, and the count is
+    /// above 0, only at π ≠ `MAX` with π an opacity (measure `m6_ko_ca0`).
+    #[test]
+    fn ko_iso_zero_by_the_standard_and_gs() {
+        let box1 = Rect::new(0, 0, 2, 2);
+        let run_case = |rules: Rules, parent_ko: bool, group: (f32, bool), fill_ca: f32| {
+            let mut w = Work {
+                memory_limit: 1 << 20,
+                pixels_limit: 1 << 20,
+                ..Work::default()
+            };
+            let mut st = Stack::<D8>::with_rules(
+                box1,
+                Layout {
+                    process: 4,
+                    spots: 0,
+                },
+                None,
+                rules,
+                &mut w,
+            )
+            .expect("stack");
+            let cyan = [255u8, 0, 0, 0];
+            st.mark(
+                0,
+                0,
+                2,
+                &Source {
+                    ink: Ink::Const(&cyan),
+                    alpha: 255,
+                    shape: 255,
+                    mode: Mode::Normal,
+                    overprint: None,
+                },
+                &mut w,
+            )
+            .expect("cyan");
+            let outer = Params::<D8> {
+                isolated: false,
+                knockout: parent_ko,
+                alpha: 255,
+                mode: Mode::Normal,
+            };
+            st.push_group(box1, outer, None, &mut w).expect("outer");
+            let magenta = [0u8, 255, 0, 0];
+            st.mark(
+                0,
+                0,
+                2,
+                &Source {
+                    ink: Ink::Const(&magenta),
+                    alpha: 255,
+                    shape: 255,
+                    mode: Mode::Normal,
+                    overprint: None,
+                },
+                &mut w,
+            )
+            .expect("mag");
+            let inner = Params::<D8> {
+                isolated: true,
+                knockout: false,
+                alpha: (group.0 * 255.0).round() as u8,
+                mode: Mode::Normal,
+            };
+            st.push_group(box1, inner, None, &mut w).expect("inner");
+            if group.1 {
+                st.alpha_is_shape();
+            }
+            let yellow = [0u8, 0, 255, 0];
+            st.mark(
+                0,
+                0,
+                2,
+                &Source {
+                    ink: Ink::Const(&yellow),
+                    alpha: (fill_ca * 255.0).round() as u8,
+                    shape: 255,
+                    mode: Mode::Normal,
+                    overprint: None,
+                },
+                &mut w,
+            )
+            .expect("fill");
+            st.pop_group(None, None, &mut w).expect("pop inner");
+            st.pop_group(None, None, &mut w).expect("pop outer");
+            let planes: Vec<u8> = (0..4)
+                .map(|p| st.levels[0].row_plane(0, p).expect("plane")[0])
+                .collect();
+            (planes, w.ko_iso_zero)
+        };
+
+        let (backdrop, before) = (vec![255u8, 0, 0, 0], vec![0u8, 255, 0, 0]);
+        // An opaque fill in the group, and a parent that is not knockout: no count.
+        assert_eq!(run_case(Rules::ENGINE, false, (0.5, false), 0.0).1, 0);
+        assert_eq!(run_case(Rules::ENGINE, true, (0.5, false), 1.0).1, 0);
+        // π = `MAX`: both rules knock out, no count.
+        for rules in [Rules::ENGINE, Rules::GS] {
+            let (planes, count) = run_case(rules, true, (1.0, false), 0.0);
+            assert_eq!((planes, count), (backdrop.clone(), 0));
+        }
+        // π ≠ `MAX`: the standard knocks out and counts, gs keeps the pixel before.
+        let (planes, count) = run_case(Rules::ENGINE, true, (0.5, false), 0.0);
+        assert_eq!(planes, backdrop);
+        assert!(count > 0);
+        assert_eq!(
+            run_case(Rules::GS, true, (0.5, false), 0.0),
+            (before.clone(), 0)
+        );
+        // `/AIS true`: π is the shape of the group, no full knockout.
+        assert_eq!(run_case(Rules::ENGINE, true, (0.5, true), 0.0), (before, 0));
     }
 }

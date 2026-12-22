@@ -311,6 +311,11 @@ pub struct PageData {
     #[serde(skip)]
     #[schemars(skip)]
     pub omitted: ifpdf_render::Omissions,
+    /// The records of what the same render drew with a repair
+    /// ([`ifpdf_render::Rendered::repaired`]), under the same rule.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub repaired: ifpdf_render::RepairedSet,
 }
 
 /// A report plate.
@@ -900,7 +905,7 @@ impl Job<'_> {
             for warning in rendered.warnings.iter().chain(&rendered.repairs) {
                 notes.add(Some(number), warning);
             }
-            let omitted = rendered.omitted;
+            let (omitted, repaired) = (rendered.omitted, rendered.repaired);
             let skipped = ifpdf_render::entries(&rendered.skipped)
                 .iter()
                 .map(|e| Skipped {
@@ -931,6 +936,7 @@ impl Job<'_> {
             };
             page_data.skipped = skipped;
             page_data.omitted = omitted;
+            page_data.repaired = repaired;
             notes.next_page();
             data.pages.push(page_data);
         }
@@ -1426,6 +1432,7 @@ impl Job<'_> {
             composite: page.composite,
             skipped: Vec::new(),
             omitted: ifpdf_render::Omissions::default(),
+            repaired: ifpdf_render::RepairedSet::default(),
         })
     }
 }

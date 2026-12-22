@@ -23,6 +23,7 @@ use crate::force::Dropped;
 use crate::inks::Registrar;
 use crate::matrix::Matrix;
 use crate::memo::{IccRead, Memo, limit};
+use crate::repairs::Cause;
 use crate::state::{Clip, FillRule, GState, Group, Path, Segment, SoftMask};
 use crate::{Inks, Interpreter, Outcome, Spent};
 
@@ -182,6 +183,8 @@ pub(crate) struct PathBuild {
     /// The first construction operator of this path that was skipped: the paint that consumes
     /// the path births its record.
     pub(crate) skipped: Option<PathSkip>,
+    /// The first operand of this path's operators that was read another way.
+    pub(crate) repaired: Option<Arc<crate::repairs::Mark>>,
 }
 
 /// A path construction operator skipped: its reason and the note born at it.
@@ -705,6 +708,9 @@ pub(crate) struct Frame<'d> {
     /// names its kind (`Run::operator`); at most one, only in a page content stream and only
     /// without the gs reading.
     pub(crate) held: Option<(String, usize)>,
+    /// The first operand of the operator to come that was read another way, and whether it is
+    /// after two others (the string of `"`): spent by the operator ([`Run::spend`]).
+    pub(crate) token_repair: Option<(Arc<crate::repairs::Mark>, bool)>,
     /// D3 of S1-112: the run reads the rest of a hexadecimal string with an invalid character
     /// that the reading does not close: the position of the `>` of the string and the place of
     /// its note. Forgotten when a token starts at the `>` or a step runs past it
@@ -783,6 +789,7 @@ impl Frame<'_> {
         self.first = None;
         self.nul_dict = None;
         self.long_number = false;
+        self.token_repair = None;
     }
 
     /// D2 (b) of S1-153 (measure `s1149_end`, `z_word`): gs drops the open marks at an operator it
@@ -973,6 +980,32 @@ pub(crate) struct Run<'i, 'd> {
     pub(crate) folded: Folds,
     /// The record a note just made for [`Run::mask_omitting`].
     pub(crate) mask_pending: Option<Omitted>,
+    /// [`Sink::takes_repairs`], asked once: without it the run marks and births nothing.
+    pub(crate) takes_repairs: bool,
+    /// What the next note marks ([`Run::marking`]).
+    pub(crate) mending: Option<crate::repairs::Mending>,
+    /// The repairs of the painting operator that runs, of its operands and of the object it
+    /// names: born when the object is drawn, dropped when the next operator starts.
+    pub(crate) mended: Vec<Arc<crate::repairs::Mark>>,
+    /// The repairs of the annotation in hand, until it is drawn ([`Run::annotation_drawn`]).
+    pub(crate) annotation_mended: Vec<(Omit, &'static str, Arc<str>)>,
+    /// The last space with a CalGray in it and whether that lacks `/WhitePoint`
+    /// ([`Run::mend_space`]).
+    pub(crate) white: Option<(Arc<ColorSpace>, bool)>,
+    /// A token is being read and no operator runs: a repair is of an operand. Written only around
+    /// what is not one ([`Run::apart`], [`Run::closer`], [`Run::operator`]), so that a token costs
+    /// nothing.
+    pub(crate) tokens: bool,
+    /// The parameters the operator now executing marked ([`Run::settle`]).
+    pub(crate) raised: Vec<crate::repairs::Param>,
+    /// Whether the operator now executing gave its event ([`Run::emit`]): it ran.
+    pub(crate) emitted: bool,
+    /// A repair was told in this run ([`Run::wait`], [`Run::raise`], [`Run::token_mend`]): before
+    /// the first one no mark is held and none waits, so an operator and a paint have nothing to
+    /// look for ([`Run::open_repairs`], [`Run::under_mark`]).
+    pub(crate) told: bool,
+    /// The repair of an operand of the operator that runs ([`Run::close_repairs`]).
+    pub(crate) token: Option<Arc<crate::repairs::Mark>>,
     /// The layer context of each paint ([`crate::Interpreter::set_census_layers`]; brief S1-259 P2,
     /// D3).
     pub(crate) layers: bool,
@@ -1005,6 +1038,8 @@ pub(crate) struct Run<'i, 'd> {
 pub(crate) struct Folds {
     occurrence: u64,
     keys: HashSet<(Option<ObjId>, Option<usize>, &'static str)>,
+    /// The causes of the paint's repair records, its own included.
+    causes: HashSet<Cause>,
 }
 
 impl Folds {
@@ -1017,14 +1052,26 @@ impl Folds {
         offset: Option<usize>,
         reason: &'static str,
     ) -> bool {
-        if occurrence != self.occurrence {
-            self.keys.clear();
-            self.occurrence = occurrence;
-        }
+        self.open(occurrence);
         let first = self.keys.insert((stream, offset, reason));
         #[cfg(test)]
         FOLD_PEAK.with(|peak| peak.set(peak.get().max(self.keys.len())));
         first
+    }
+
+    /// Whether the repair record of the outer paint `occurrence` for `cause` is its first.
+    pub(crate) fn first_repair(&mut self, occurrence: u64, cause: Cause) -> bool {
+        self.open(occurrence);
+        self.causes.insert(cause)
+    }
+
+    /// Drops the keys of the paint before `occurrence`.
+    fn open(&mut self, occurrence: u64) {
+        if occurrence != self.occurrence {
+            self.keys.clear();
+            self.causes.clear();
+            self.occurrence = occurrence;
+        }
     }
 }
 
@@ -1076,6 +1123,7 @@ impl<'i, 'd> Run<'i, 'd> {
         sink: &'i mut dyn Sink,
         repeats: Repeats,
     ) -> Self {
+        let takes_repairs = sink.takes_repairs();
         Run {
             it,
             page,
@@ -1153,6 +1201,16 @@ impl<'i, 'd> Run<'i, 'd> {
             occurrences: 0,
             folded: Folds::default(),
             mask_pending: None,
+            takes_repairs,
+            mending: None,
+            mended: Vec::new(),
+            annotation_mended: Vec::new(),
+            white: None,
+            tokens: false,
+            raised: Vec::new(),
+            emitted: false,
+            told: false,
+            token: None,
             layers: false,
             form_events: false,
             context: 0,
@@ -1233,6 +1291,14 @@ impl<'i, 'd> Run<'i, 'd> {
     pub(crate) fn with_icc(mut self, icc: &'i mut dyn FnMut(&ColorSpace) -> bool) -> Self {
         self.icc = Some(icc);
         self
+    }
+
+    /// The answer to [`crate::Sink::draws_broken_cmaps`]: the sink's, and `true` in the census of
+    /// the renderer, the only run with [`Run::icc`], which has no sink of its own: it counts what
+    /// the renderer draws, the fonts of an own appearance included (S1-296 P2). The other colourant
+    /// runs keep the sink's: they count a refused CMap ([`crate::Feature::TextType0CMapRefused`]).
+    pub(crate) fn draws_broken_cmaps(&self) -> bool {
+        self.icc.is_some() || self.sink.draws_broken_cmaps()
     }
 
     /// Keep the answers to own appearances in `kept` ([`Run::kept`]).
@@ -1324,6 +1390,7 @@ impl<'i, 'd> Run<'i, 'd> {
 
     fn drive(&mut self) -> Result<(), Error> {
         self.start()?;
+        self.tokens = self.takes_repairs;
         while !self.stopped && !self.frames.is_empty() {
             self.step()?;
         }
@@ -1943,6 +2010,7 @@ impl<'i, 'd> Run<'i, 'd> {
             marks: 0,
             brace: false,
             held: None,
+            token_repair: None,
             compat: 0,
             mode: new.mode,
             cont: None,
@@ -2019,6 +2087,8 @@ impl<'i, 'd> Run<'i, 'd> {
     /// it the note is drawn, as [`Run::drawn_repair`] (brief S1-263, P5-3 and the coordinator's
     /// ruling on its step 3 stop: the operator is skipped, a painting operator's record born by
     /// [`Run::omitting`]). The never-stops mark of the `pdfwrite` check is set in both.
+    #[cold]
+    #[inline(never)]
     pub(crate) fn note(&mut self, code: &'static str, text: impl Into<String>, at: usize) {
         if self.quiet {
             return;
@@ -2051,6 +2121,8 @@ impl<'i, 'd> Run<'i, 'd> {
     /// rows 2 to 8 of its table): [`Run::repair`] (the page refuses only under the stop variant,
     /// as [`Run::note`]), and the text goes to
     /// [`Outcome::lenient`](crate::Outcome::lenient), which only the `pdfwrite` check reads.
+    #[cold]
+    #[inline(never)]
     pub(crate) fn lenient_repair(&mut self, text: impl Into<String>, at: usize) {
         self.flush_held();
         let text = text.into();
@@ -2101,6 +2173,10 @@ impl<'i, 'd> Run<'i, 'd> {
             } else {
                 self.birth(omit, code, &text, at);
             }
+        }
+        self.mend(code, &text, object, offset);
+        if self.tokens && code == "pdf.gs_repair" {
+            self.token_mend(code, &text, object, offset);
         }
         self.memo.notes.push(Warning {
             code,
@@ -2265,7 +2341,7 @@ impl<'i, 'd> Run<'i, 'd> {
     }
 
     /// The content stream and the offset of a note at `at`, as [`Run::push_note`] gives them.
-    fn place_at(&self, at: usize) -> (Option<ObjId>, Option<usize>) {
+    pub(crate) fn place_at(&self, at: usize) -> (Option<ObjId>, Option<usize>) {
         match self.frame() {
             Some(frame) => {
                 let pos = frame.content.pos(at);
@@ -2280,11 +2356,37 @@ impl<'i, 'd> Run<'i, 'd> {
     /// None in hidden content, under a cut or a dropped soft mask group, in a region that paints
     /// nothing and for what the options leave out (§1).
     pub(crate) fn birth(&mut self, omit: Omit, code: &'static str, text: &str, at: usize) {
-        if self.cutting || self.dropping() || !self.visible() {
+        let Some(spot) = self.spot(&omit, at) else {
+            return;
+        };
+        let (stream, offset) = spot.place;
+        if let Some(occurrence) = spot.fold
+            && !self.folded.first(occurrence, stream, offset, omit.reason)
+        {
             return;
         }
+        self.sink.omitted(Omitted {
+            kind: spot.kind,
+            reason: omit.reason,
+            clause: omit.clause_of(code, text),
+            code,
+            text: text.to_string(),
+            bounds: spot.bounds,
+            object: spot.object,
+            stream: spot.stream,
+            offset: spot.offset,
+            whole: spot.whole,
+        });
+    }
+
+    /// The object of a record of `omit` born at `at`, an omission's or a repair's: None where the
+    /// conditions of [`Run::birth`] do not hold.
+    pub(crate) fn spot(&self, omit: &Omit, at: usize) -> Option<Spot> {
+        if self.cutting || self.dropping() || !self.visible() {
+            return None;
+        }
         if self.frame().is_some_and(|frame| frame.mode.paint_off) {
-            return;
+            return None;
         }
         let dropped = match omit.kind {
             Painted::Fill | Painted::Stroke | Painted::FillStroke | Painted::Shading => {
@@ -2295,54 +2397,38 @@ impl<'i, 'd> Run<'i, 'd> {
             _ => false,
         };
         if dropped {
-            return;
+            return None;
         }
-        let (stream, offset) = match self.frame() {
-            // An annotation's own record: its note has no place in a stream.
-            _ if omit.kind == Painted::Annotation => (None, None),
-            Some(frame) => {
-                let pos = frame.content.pos(at);
-                (Some(pos.stream.id()), Some(pos.offset as usize))
-            }
-            None => (self.page.id(), None),
+        // An annotation's own record: its note has no place in a stream.
+        let place = match omit.kind {
+            Painted::Annotation => (None, None),
+            _ => self.place_at(at),
         };
-        let clause = omit.clause_of(code, text);
         // Inside a cell or a glyph: the outer paint's record, once per inner place and reason;
         // a show's own glyph sites so too, whole as the site says.
         let inside = self.inner().is_some();
         if let Some(outer) = omit.outer.as_ref().or(self.inner()) {
-            let occurrence = outer.occurrence;
-            let record = Omitted {
+            return Some(Spot {
                 kind: outer.kind,
-                reason: omit.reason,
-                clause,
-                code,
-                text: text.to_string(),
                 bounds: outer.bounds,
                 object: outer.object,
                 stream: outer.stream,
                 offset: outer.offset,
                 whole: omit.whole && !inside,
-            };
-            if self.folded.first(occurrence, stream, offset, omit.reason) {
-                self.sink.omitted(record);
-            }
-            return;
+                fold: Some(outer.occurrence),
+                place,
+            });
         }
-        let bounds = self.bounds(&omit);
-        let record = Omitted {
+        Some(Spot {
             kind: omit.kind,
-            reason: omit.reason,
-            clause,
-            code,
-            text: text.to_string(),
-            bounds,
+            bounds: self.bounds(omit),
             object: omit.object,
-            stream,
-            offset,
+            stream: place.0,
+            offset: place.1,
             whole: omit.whole,
-        };
-        self.sink.omitted(record);
+            fold: None,
+            place,
+        })
     }
 
     /// The outer paint of the innermost cell or glyph being run (each keeps the outermost).
@@ -2447,6 +2533,8 @@ impl<'i, 'd> Run<'i, 'd> {
     /// [`Run::repair`], without the census flag `gs_repair` (the page does not refuse for it); its
     /// base text goes to [`Outcome::drawn`](crate::Outcome::drawn). Only the kinds of the S1-96
     /// and S1-102 tables, each under its narrowing; any other kind stays [`Run::repair`].
+    #[cold]
+    #[inline(never)]
     pub(crate) fn drawn_repair(&mut self, text: impl Into<String>, at: usize) {
         if self.quiet {
             return;
@@ -2712,6 +2800,7 @@ impl<'i, 'd> Run<'i, 'd> {
     pub(crate) fn drop_mask(&mut self, index: usize, text: String, at: usize) {
         // The object at the drop is not the record; the mask is, in its caller's state.
         self.omitting = None;
+        self.mending = None;
         let (bounds, object) = match self.frames.get(index) {
             Some(Frame {
                 scope: ScopeData::SoftMask { matrix, bbox, .. },
@@ -2793,6 +2882,7 @@ impl<'i, 'd> Run<'i, 'd> {
         // The record is the stream's, in part: the object at the cut and what
         // follows it are left out.
         let omit = Omit::part(Painted::Stream, "cut").bounds(Bounds::None);
+        self.mending = None;
         self.omitting(Some(omit), |run| {
             run.drawn_repair(format!("{text}{}", ifpdf_model::GS_CUT), at);
         });
@@ -2818,10 +2908,10 @@ impl<'i, 'd> Run<'i, 'd> {
     /// The held note of the top frame raised as refusing, in its place before any later note.
     fn flush_held(&mut self) {
         if let Some((text, at)) = self.frames.last_mut().and_then(|frame| frame.held.take()) {
-            // The held note births no record: the note after it does.
-            let omit = self.omitting.take();
+            // The held note births no record and marks nothing: the note after it does.
+            let (omit, mending) = (self.omitting.take(), self.mending.take());
             self.repair(text, at);
-            self.omitting = omit;
+            (self.omitting, self.mending) = (omit, mending);
         }
     }
 
@@ -2849,12 +2939,12 @@ impl<'i, 'd> Run<'i, 'd> {
                 self.deferred.0 = self.deferred.0.saturating_sub(items);
                 self.deferred.1 = self.deferred.1.saturating_sub(bytes);
             }
-            let result = self.finish();
+            let result = self.apart(Self::finish);
             self.dropped_mask();
             return result;
         }
         if let Some(cont) = frame.cont.take() {
-            return self.resume(cont);
+            return self.apart(|run| run.resume(cont));
         }
         let (id, from, len) = (frame.id, frame.pos, frame.content.len());
         let index = self.frames.len() - 1;
@@ -2865,6 +2955,14 @@ impl<'i, 'd> Run<'i, 'd> {
             _ => len,
         };
         self.lexed(to.saturating_sub(from))
+    }
+
+    /// A step that reads no operand: the notes of `step` are of none ([`Run::tokens`]).
+    fn apart(&mut self, step: impl FnOnce(&mut Self) -> Result<(), Error>) -> Result<(), Error> {
+        self.tokens = false;
+        let result = step(self);
+        self.tokens = self.takes_repairs;
+        result
     }
 
     /// The lexer byte count.
@@ -2910,7 +3008,7 @@ impl<'i, 'd> Run<'i, 'd> {
                 // D4 (f) of S1-165 (measure `s1165_main`, `hx_comend`): a comment that swallows
                 // the `>` of the rest ends the stream.
                 self.past_step(step, bytes.len(), bytes.len(), None);
-                return self.finish();
+                return self.apart(Self::finish);
             }
             Err(error) => {
                 // An unclosed string: up to the end of the stream.
@@ -3048,11 +3146,14 @@ impl<'i, 'd> Run<'i, 'd> {
             "closing delimiter {} without an opening one: ignored",
             quoted(token)
         );
+        // The note is of no operand ([`Run::tokens`]).
+        let tokens = std::mem::replace(&mut self.tokens, false);
         if token == b"}" {
             self.drawn_repair(text, from);
         } else {
             self.stray_closer(text, from, in_text, rest_end);
         }
+        self.tokens = tokens;
     }
 
     /// D2 (a) of S1-153 (measures `s1153_shapes`, `u_la_*`, `u_ld_*`; S1-112 `s1112_open`,
@@ -3806,30 +3907,20 @@ impl<'i, 'd> Run<'i, 'd> {
         frame.executed += 1;
         frame.current = first;
         let at = At { from: first, to };
+        // The notes to come are of no operand.
+        self.tokens = false;
+        if self.told {
+            self.open_repairs(name, poisoned);
+        }
         if poisoned {
-            let text = format!("operator {} skipped: operand not parsed", quoted(name));
-            // The operator's record (`unparsed`) comes with the skip note.
-            let omit = Omit::operator(name, "unparsed");
-            match held {
-                // R3 of S1-109: gs shows nothing for a `Tj` whose hexadecimal string has an
-                // invalid character and goes on, as the engine does; both notes are drawn ones.
-                // Only when the string is the only operand: every operand parsed before or after
-                // it is on the stack here, and with another string gs differs (measure
-                // `s1109_review`, `hx_str_before`, `hx_str_after`).
-                Some((first, first_at)) if name == b"Tj" && operands.is_empty() => {
-                    self.drawn_repair(first, first_at);
-                    self.omitting(omit, |run| run.drawn_repair(text, from));
-                }
-                Some((first, first_at)) => {
-                    self.repair(first, first_at);
-                    self.omitting(omit, |run| run.repair(text, from));
-                }
-                // D2 of S1-127: gs skips the operator; any other poisoning of the frame comes
-                // with a refusing note of its own.
-                None if gs_skip => self.omitting(omit, |run| run.drawn_repair(text, from)),
-                None if poisoned_hex => self.omitting(omit, |run| run.lenient_repair(text, from)),
-                None => self.omitting(omit, |run| run.repair(text, from)),
-            }
+            self.unparsed(
+                name,
+                from,
+                held,
+                (gs_skip, poisoned_hex, operands.is_empty()),
+            );
+            self.close_repairs(name, from);
+            self.tokens = self.takes_repairs;
             return Ok(());
         }
         if dropped {
@@ -3854,14 +3945,57 @@ impl<'i, 'd> Run<'i, 'd> {
         // The operands live while the operator executes: the check after it sees them.
         self.transient = self.transient.max(operand_bytes);
         let result = self.dispatch(name, &mut operands, at);
+        if self.told {
+            self.close_repairs(name, from);
+        }
+        self.tokens = self.takes_repairs;
         operands.clear();
         self.spare = operands;
         self.measure();
         result
     }
 
+    /// The notes of the operator `name` at `from` skipped because an operand was not parsed;
+    /// `how`: gs skips it, its hexadecimal string was invalid, no other operand was before it.
+    #[cold]
+    #[inline(never)]
+    fn unparsed(
+        &mut self,
+        name: &[u8],
+        from: usize,
+        held: Option<(String, usize)>,
+        (gs_skip, poisoned_hex, alone): (bool, bool, bool),
+    ) {
+        let text = format!("operator {} skipped: operand not parsed", quoted(name));
+        // The operator's record (`unparsed`) comes with the skip note.
+        let skip = "unparsed";
+        match held {
+            // R3 of S1-109: gs shows nothing for a `Tj` whose hexadecimal string has an
+            // invalid character and goes on, as the engine does; both notes are drawn ones.
+            // Only when the string is the only operand: every operand parsed before or after
+            // it is on the stack here, and with another string gs differs (measure
+            // `s1109_review`, `hx_str_before`, `hx_str_after`).
+            Some((first, first_at)) if name == b"Tj" && alone => {
+                self.drawn_repair(first, first_at);
+                self.skip(name, skip, |run| run.drawn_repair(text, from));
+            }
+            Some((first, first_at)) => {
+                self.repair(first, first_at);
+                self.skip(name, skip, |run| run.repair(text, from));
+            }
+            // D2 of S1-127: gs skips the operator; any other poisoning of the frame comes
+            // with a refusing note of its own.
+            None if gs_skip => self.skip(name, skip, |run| run.drawn_repair(text, from)),
+            None if poisoned_hex => {
+                self.skip(name, skip, |run| run.lenient_repair(text, from));
+            }
+            None => self.skip(name, skip, |run| run.repair(text, from)),
+        }
+    }
+
     /// An operator event with the state of the top frame.
     pub(crate) fn emit(&mut self, name: &[u8], operands: &[Object], at: At) {
+        self.emitted = true;
         if self.cutting || self.dropping() {
             return;
         }
@@ -4222,7 +4356,7 @@ impl<'i, 'd> Run<'i, 'd> {
         bi: usize,
         step: usize,
     ) -> Result<(), Error> {
-        crate::ops::inline_image(self, content, bi, step)
+        self.apart(|run| crate::ops::inline_image(run, content, bi, step))
     }
 
     /// The segment count: the path, the clip chain and the glyphs of a text clip.
@@ -4348,6 +4482,21 @@ fn unknown_word(message: &str) -> bool {
 const UNPAIRED_DROPPED: &str = "dictionary whose items do not pair: dropped";
 const HEX_READ_ON: &str =
     "hexadecimal string with an invalid character: no operand, read on after its bad pair";
+
+/// The object of a record ([`Run::spot`]): the paint's own, or the outer paint of its cell or
+/// glyph.
+pub(crate) struct Spot {
+    pub(crate) kind: Painted,
+    pub(crate) bounds: Option<Rect>,
+    pub(crate) object: Option<ObjId>,
+    pub(crate) stream: Option<ObjId>,
+    pub(crate) offset: Option<usize>,
+    pub(crate) whole: bool,
+    /// The occurrence of the outer paint the record is folded by.
+    pub(crate) fold: Option<u64>,
+    /// The site's own place.
+    pub(crate) place: (Option<ObjId>, Option<usize>),
+}
 
 /// What a site leaves out: the record's own part; its `code` and
 /// `text` are those of the note born with it ([`Run::omitting`]).
@@ -4667,7 +4816,10 @@ const CLAUSES: &[&str] = &[
     "ISO 32000-2 9.4.1",
     "ISO 32000-2 9.4.3",
     "ISO 32000-2 9.6.4",
+    "ISO 32000-2 9.7.4.3",
     "ISO 32000-2 9.7.5.2",
+    "ISO 32000-2 9.7.5.3",
+    "ISO 32000-2 9.9",
     "ISO 32000-2 11.6.4.3",
     "ISO 32000-2 11.6.5.1",
     "ISO 32000-2 11.6.5.2",
@@ -4686,6 +4838,7 @@ const CLAUSES: &[&str] = &[
     "ISO 32000-2 Table 77",
     "ISO 32000-2 Table 87",
     "ISO 32000-2 Table 92",
+    "ISO 32000-2 Table 110",
     "ISO 32000-2 Table 143",
     "ISO 32000-2 Table 144",
     "ISO 32000-2 Table 145",
@@ -4693,7 +4846,7 @@ const CLAUSES: &[&str] = &[
 ];
 
 #[cfg(test)]
-mod folds {
+pub(crate) mod folds {
     use super::*;
     use crate::Options;
     use ifpdf_model::{Bytes, Document};
@@ -4706,7 +4859,7 @@ mod folds {
         }
     }
 
-    fn file(objects: &[String]) -> Document {
+    pub(crate) fn file(objects: &[String]) -> Document {
         let mut out = b"%PDF-1.7\n".to_vec();
         let mut offsets = Vec::new();
         for (index, object) in objects.iter().enumerate() {

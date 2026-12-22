@@ -457,9 +457,10 @@ fn jbig2_refusal(
 fn jbig2_region_and_page_bombs_are_r7_plus() {
     let region = jbig2_huge_tpgdon_region();
     let cases = [
-        // Page 1 × 1 and region 65 535².
+        // Page 1 × 1 and region 65 535²: refused by the sum of region areas since a region larger
+        // than the page is drawn clipped, as gs draws it (brief S1-280-P3i, I4).
         (
-            "region is larger than the page",
+            "sum of region areas",
             [jbig2_page(0, 1, 1), jbig2_segment(1, 39, &region)].concat(),
         ),
         // Two pages: no. 5 1 × 1 first, no. 2 65 535² second; region 65 535².

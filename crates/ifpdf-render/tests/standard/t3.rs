@@ -241,3 +241,110 @@ pub fn parts() -> Vec<Page> {
         ),
     ]
 }
+
+/// A luminosity soft mask group of the gray `gray` over a box far wider than the page, so the
+/// mask is uniform wherever the CTM at `gs` puts it (the glyph's and the twin's agree).
+fn even_mask(gray: &str) -> Vec<u8> {
+    stream(
+        "/Type /XObject /Subtype /Form /BBox [-50 -50 50 50] /Group << /S /Transparency /CS \
+         /DeviceGray >>",
+        format!("{gray} g -50 -50 100 100 re f").as_bytes(),
+    )
+}
+
+/// The twin of a glyph by the decision "Type 3 glyph as one object" (brief S1-280 P3, M2): the
+/// glyph's paints `proc` in a form at the glyph's place (the glyph space of [`shown_with`]) whose
+/// group is non-isolated and knockout (`/K true`), its `/ExtGState` entries `ext` set inside the
+/// form, painted at alpha 1, Normal and no mask; the objects `extra` first (numbered from 5).
+fn knockout_twin(cell: &str, proc: &[u8], ext: &str, extra: Vec<Vec<u8>>, paint: &str) -> Page {
+    let mut objs = Objs::default();
+    for object in extra {
+        objs.add(object);
+    }
+    let form = objs.add(stream(
+        &format!(
+            "/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Group << /S /Transparency /K true \
+             >> /Resources << /ExtGState << {ext} >> >>"
+        ),
+        proc,
+    ));
+    page(
+        cell.into(),
+        &format!("/XObject << /Fm {form} >>"),
+        format!("{paint} q 1.2 0 0 1.2 2 2 cm /Fm Do Q").as_bytes(),
+        objs,
+        "",
+    )
+}
+
+/// The rows of brief S1-280 P3 M2 (D3; ISO 32000-2 9.3.8, 11.4.6, 11.6.5.1): a `d0` glyph shown
+/// at `/TK false` and `/ca 0.5` under a uniform luminosity mask of 0.5 paints the left fill, sets
+/// its own uniform mask of 0.8 and paints the right fill, the two overlapping. The glyph is one
+/// object: its paints form a knockout group, each under the mask of its own state, so it equals
+/// the form twin (`t3.twin.mask.own`). It catches the second fill left out, the overlap
+/// composited twice (darker) and the show's mask applied over the glyph's own. Solid cyan.
+pub fn masks() -> Vec<Page> {
+    let cyan = "1 0 0 0 k";
+    let proc: &[u8] = b"0 0 6 10 re f /M gs 4 0 6 10 re f";
+    let own = "/M << /SMask << /S /Luminosity /G 6 0 R >> >>";
+    let show = "/ca 0.5 /SMask << /S /Luminosity /G 5 0 R >>";
+    let masks = || vec![even_mask("0.5"), even_mask("0.8")];
+    vec![
+        shown_with(
+            "t3.mask.own",
+            (D0, proc, &format!("/ExtGState << {own} >> ")),
+            cyan,
+            &format!("/TK false {show}"),
+            masks(),
+        ),
+        knockout_twin(
+            "t3.twin.mask.own",
+            &[b"/S gs ".as_slice(), proc].concat(),
+            &format!("/S << {show} >> {own}"),
+            masks(),
+            cyan,
+        ),
+        uncached(cyan, show),
+        knockout_twin(
+            "t3.twin.mask.parts",
+            &[b"/S gs ".as_slice(), PARTS].concat(),
+            &format!("/S << {show} >>"),
+            vec![even_mask("0.5")],
+            cyan,
+        ),
+        shown("t3.image.ca", D0, FILL_IMAGE, "", cyan, "/TK false /ca 0.5"),
+        knockout_twin(
+            "t3.twin.image.ca",
+            &[b"/S gs ".as_slice(), FILL_IMAGE].concat(),
+            "/S << /ca 0.5 >>",
+            Vec::new(),
+            cyan,
+        ),
+    ]
+}
+
+/// `t3.image.ca` (D9; ISO 32000-2 9.3.8, 11.4.6): a `d0` glyph shown at `/TK false` and
+/// `/ca 0.5` fills its left part, then paints a gray image over the whole glyph. The glyph is one
+/// object, so it equals the knockout form twin (`t3.twin.image.ca`); it catches the image left
+/// out and the overlap composited twice (darker). (In a `d1` glyph the image is ignored, 8.6.8.)
+const FILL_IMAGE: &[u8] =
+    b"0 0 6 10 re f q 10 0 0 10 0 0 cm BI /W 2 /H 2 /BPC 8 /CS /DeviceGray ID \x00\x80\x40\xff\nEI Q";
+
+/// The two overlapping fills of the `t3.mask.parts` glyph.
+const PARTS: &[u8] = b"0 0 6 10 re f 4 0 6 10 re f";
+
+/// `t3.mask.parts` (D4; ISO 32000-2 9.3.8, 9.6.4, 11.4.6): a `d1` glyph whose frame is too large
+/// for the glyph cache (its fills not collected into one shape), shown at `/TK false` with the
+/// `/ExtGState` entries `show` (`/ca 0.5` under a uniform 0.5 mask), paints two overlapping fills
+/// ([`PARTS`]). The glyph is one object, so it equals the knockout form twin
+/// (`t3.twin.mask.parts`); it catches the glyph's later fill left out and the overlap composited
+/// twice (darker).
+fn uncached(paint: &str, show: &str) -> Page {
+    shown_with(
+        "t3.mask.parts",
+        ("10 0 0 0 1000 1000 d1 ", PARTS, ""),
+        paint,
+        &format!("/TK false {show}"),
+        vec![even_mask("0.5")],
+    )
+}

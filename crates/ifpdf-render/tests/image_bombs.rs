@@ -449,7 +449,9 @@ fn dct_progressive_is_facade_limit() {
     check_peak("JPEG 65 500²", &r);
 }
 
-/// JBIG2: a page of 2^32 − 1 on both sides — R7+ by inspecting the segments.
+/// JBIG2: a page of 2^32 − 1 on both sides — R7+ by inspecting the segments, nothing decoded; an
+/// R7+ kind of an allowed shape: the image left out with its `render.unmodelled` note, the page
+/// drawn (S1-263 P5-5).
 #[test]
 #[ignore]
 fn jbig2_huge_page_is_r7_plus() {
@@ -467,13 +469,17 @@ fn jbig2_huge_page_is_r7_plus() {
         &data,
     );
     let r = run(&bytes, &options(72));
-    let kinds = not_ready("JBIG2 2^32 − 1", &r);
-    assert!(
-        kinds
-            .iter()
-            .any(|(task, kind)| task.starts_with("R7+") && kind.contains("65 535")),
-        "{kinds:?}"
-    );
+    match &r.result {
+        Ok(rendered) => assert!(
+            rendered
+                .warnings
+                .iter()
+                .any(|w| w.code == "render.unmodelled" && w.text.contains("65 535")),
+            "{:?}",
+            rendered.warnings
+        ),
+        Err(e) => panic!("JBIG2 2^32 − 1: expected the image left out, got {e}"),
+    }
     check_peak("JBIG2 2^32 − 1", &r);
 }
 
@@ -983,4 +989,113 @@ fn skew_work_weight_matches_fills() {
         s <= 4.0 * l,
         "slope {s:.2} ns/unit > 4 × fills without pixels {l:.2}"
     );
+}
+
+/// A JBIG2 page 1 × 1 (brief S1-280-P3i, I4).
+fn jbig2_page_1x1() -> Vec<u8> {
+    let mut info = 1u32.to_be_bytes().to_vec();
+    info.extend_from_slice(&1u32.to_be_bytes());
+    info.extend_from_slice(&[0; 11]);
+    jbig2_segment(0, 48, &info)
+}
+
+/// A pattern dictionary (16, T.88 7.4.4) of `patterns` patterns `w` × `h`, arithmetic, its data a
+/// few bytes (the decoder reads past them by ones).
+fn jbig2_patterns(number: u32, patterns: u32, w: u8, h: u8) -> Vec<u8> {
+    let mut body = vec![0, w, h];
+    body.extend_from_slice(&(patterns - 1).to_be_bytes());
+    body.extend_from_slice(&[0; 4]);
+    jbig2_segment(number, 16, &body)
+}
+
+/// An immediate halftone region (22, T.88 7.4.5) 1 × 1 of a grid `side` × `side` with the vector
+/// (1, 0), referring to the pattern dictionary 1, its data a few bytes.
+fn jbig2_halftone(side: u32) -> Vec<u8> {
+    let mut body = 1u32.to_be_bytes().to_vec();
+    body.extend_from_slice(&1u32.to_be_bytes());
+    body.extend_from_slice(&[0; 9]);
+    body.push(0);
+    for v in [side, side, 0, 0] {
+        body.extend_from_slice(&v.to_be_bytes());
+    }
+    body.extend_from_slice(&256u16.to_be_bytes());
+    body.extend_from_slice(&0u16.to_be_bytes());
+    body.extend_from_slice(&[0; 4]);
+    let mut out = 2u32.to_be_bytes().to_vec();
+    out.extend_from_slice(&[22, 1 << 5, 1, 1]);
+    out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+    out.extend_from_slice(&body);
+    out
+}
+
+fn jbig2_1x1(data: &[u8]) -> Vec<u8> {
+    image_page(
+        PAGE,
+        "0 0 0 1 k q 10 0 0 10 0 0 cm /Im0 Do Q",
+        "/Width 1 /Height 1 /ImageMask true /Filter /JBIG2Decode",
+        data,
+    )
+}
+
+/// The pattern dictionary and the halftone grid admitted by brief S1-280-P3i, I4, at
+/// `codec_memory` 256 MiB: over it, `render.limit` before `hayro-jbig2` (65 535 patterns 1 × 32,
+/// whose shifted copies take 512 MiB; a grid 65 535², 16 GiB of gray values); under it, decoded
+/// with the peak under the bound (16 384 patterns 1 × 32, 128 MiB of shifted copies; a grid 2048²).
+/// A kind refused again fails both: `render.not_ready` is neither.
+#[test]
+#[ignore]
+fn jbig2_pattern_and_halftone_bombs() {
+    let over = [
+        (
+            "patterns 65 535 × 1 × 32",
+            [jbig2_page_1x1(), jbig2_patterns(1, 65_535, 1, 32)].concat(),
+        ),
+        (
+            "halftone grid 65 535²",
+            [
+                jbig2_page_1x1(),
+                jbig2_patterns(1, 1, 1, 1),
+                jbig2_halftone(65_535),
+            ]
+            .concat(),
+        ),
+        // A halftone region of 7 bytes, which `hayro-jbig2` skips, before a dictionary without
+        // data: 66 bytes in all (diff review of S1-280-P3i, finding 1).
+        (
+            "patterns 65 535 × 1 × 32 after a short halftone",
+            [
+                jbig2_page_1x1(),
+                jbig2_segment(1, 22, &[0; 7]),
+                jbig2_segment(2, 16, &[0, 1, 32, 0, 0, 0xff, 0xfe]),
+            ]
+            .concat(),
+        ),
+    ];
+    for (name, data) in over {
+        let r = run(&jbig2_1x1(&data), &options(72));
+        let (what, need, allowed) = limit(name, &r);
+        eprintln!("{name}: limit {what}, need {need}, allowed {allowed}");
+        assert_eq!(what, "codec_memory", "{name}");
+        check_peak(name, &r);
+    }
+    let under = [
+        (
+            "patterns 16 384 × 1 × 32",
+            [jbig2_page_1x1(), jbig2_patterns(1, 16_384, 1, 32)].concat(),
+        ),
+        (
+            "halftone grid 2048²",
+            [
+                jbig2_page_1x1(),
+                jbig2_patterns(1, 1, 1, 1),
+                jbig2_halftone(2048),
+            ]
+            .concat(),
+        ),
+    ];
+    for (name, data) in under {
+        let r = run(&jbig2_1x1(&data), &options(72));
+        assert!(r.result.is_ok(), "{name}: {:?}", r.result.as_ref().err());
+        check_peak(name, &r);
+    }
 }

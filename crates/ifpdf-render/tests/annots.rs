@@ -1053,19 +1053,203 @@ fn z3_rows() -> Vec<Case> {
             case(format!("З3-{name}"), plain(annot)).standard_as(STROKE_SA, border_twin(border)),
         );
     }
+    // Brief S1-280 P3, M5 (coordinator ruling 2): the border styles of a `Link` without `/AP`
+    // where gs 10.08 draws the plain solid frame (`docs/FACTS.md`, measure `s1109_link`). By
+    // Table 168, `/S /U` is one line of the width along the bottom of `/Rect` (catches the full
+    // border); by Table 166, corner radii round the frame (quarter ellipses on the stroked
+    // path). `/S /B` and `/S /I` name no shades: the solid frame, as gs draws it, noted. Each
+    // twin is the drawing as page content with `/SA false`, as the rows above; each catches its
+    // shape left not drawn.
+    v.push(
+        case(
+            "З3-link_bs_under",
+            plain("/Subtype /Link /BS << /S /U /W 2 >> /C [1 0 0]"),
+        )
+        .standard_as(
+            "ISO 32000-2 Table 168",
+            twin_page("1 0 0 RG 2 w [] 0 d 100 1 m 200 1 l S"),
+        ),
+    );
+    v.push(
+        case("З3-link_round", plain("/Subtype /Link /Border [10 6 2]")).standard_as(
+            "ISO 32000-2 Table 166",
+            // `/Rect [100 0 200 100]` by the half width: x 101..199, y 1..99; the radii 10 and 6,
+            // each control point (1 − κ)·radius from its corner, κ = 4(√2 − 1)/3 (a quarter
+            // circle by one cubic Bézier).
+            twin_page(&{
+                let kappa = 4.0 * (2f64.sqrt() - 1.0) / 3.0;
+                let (kx, ky) = (10.0 * (1.0 - kappa), 6.0 * (1.0 - kappa));
+                let (a, b, c, d) = (199.0 - kx, 1.0 + ky, 99.0 - ky, 101.0 + kx);
+                format!(
+                    "0 G 2 w [] 0 d 111 1 m 189 1 l {a} 1 199 {b} 199 7 c 199 93 l 199 {c} {a} 99 \
+                     189 99 c 111 99 l {d} 99 101 {c} 101 93 c 101 7 l 101 {b} {d} 1 111 1 c h S"
+                )
+            }),
+        ),
+    );
+    for style in ["B", "I"] {
+        v.push(
+            case(
+                format!("З3-link_bs_{}", style.to_lowercase()),
+                plain(&format!("/Subtype /Link /BS << /S /{style} >>")),
+            )
+            .standard_as(STROKE_SA, border_twin("1 w [] 0 d 100.5 0.5 99 99"))
+            .warns("pdf.gs_reading"),
+        );
+    }
     // Brief S1-171, D2 (measure `s1171_twins`): gs draws its own appearance of a `Text` (the
     // Note icon at the top-left corner of `/Rect`) as this content; at 72 ppi it adjusts its
     // strokes, so the twin is drawn with `/SA false`, as the border of a `Link` above. The
     // contour of a `Square /C` on whole points gives the same pixels either way.
-    v.push(case("З3-text", plain("/Subtype /Text")).standard_as(
-        STROKE_SA,
-        twin_page(
-            "1 0 0 1 100.5 81.5 cm 1 w 0.75 G 0.5 -1 m 10 -1 l 15 4 l 15 17.5 l S 0.5 g 0 G \
-                 0 0 m 9 0 l 14 5 l 14 18 l 0 18 l h B 3 8 m 7.5 8 l S 3 11 m 10 11 l S 3 14 m \
-                 10 14 l S 9 0 m 9 5 l 14 5 l S",
-        ),
-    ));
+    let note_icon = "1 0 0 1 100.5 81.5 cm 1 w 0.75 G 0.5 -1 m 10 -1 l 15 4 l 15 17.5 l S 0.5 g \
+                     0 G 0 0 m 9 0 l 14 5 l 14 18 l 0 18 l h B 3 8 m 7.5 8 l S 3 11 m 10 11 l S \
+                     3 14 m 10 14 l S 9 0 m 9 5 l 14 5 l S";
+    v.push(case("З3-text", plain("/Subtype /Text")).standard_as(STROKE_SA, twin_page(note_icon)));
     v.push(case("З3-square_c", plain("/Subtype /Square /C [0 0 1]")).match_counted(STROKE_SA));
+    // Brief S1-280 P3, M5 (measure `m5_other2`): gs draws a `Square` with `/Path` (not a `Square`
+    // key, Table 180) and a `Line` with `/IT` (an intent, Table 178) as without the key; each
+    // row catches its shape left not drawn.
+    v.push(
+        case(
+            "З3-square_path",
+            plain("/Subtype /Square /C [0 0 1] /Path [[100 0] [200 100]]"),
+        )
+        .match_counted(STROKE_SA),
+    );
+    v.push(case(
+        "З3-line_it",
+        plain("/Subtype /Line /L [110 10 190 90] /C [0 0 1] /IT /LineArrow"),
+    ));
+    // Brief S1-280 P3, M5 (measure `m5_other2`: gs applies neither). A page of the version, the
+    // `/MediaBox`, the extra page keys and the content (none: no `/Contents`), with the
+    // annotation `annot` as object 7, or none.
+    let built = |version: &str, page: &str, content: Option<&str>, annot: Option<&str>| {
+        let annots = if annot.is_some() {
+            " /Annots [7 0 R]"
+        } else {
+            ""
+        };
+        let contents = if content.is_some() {
+            " /Contents 4 0 R"
+        } else {
+            ""
+        };
+        let mut objects = vec![
+            (1, "<< /Type /Catalog /Pages 2 0 R >>".to_string()),
+            (2, "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_string()),
+            (
+                3,
+                format!("<< /Type /Page /Parent 2 0 R {page}{contents}{annots} >>"),
+            ),
+        ];
+        if let Some(content) = content {
+            objects.push((4, model::stream("", content)));
+        }
+        if let Some(annot) = annot {
+            objects.push((7, format!("<< /Type /Annot {annot} >>")));
+        }
+        model::build(version, &objects, "", &[])
+    };
+    // `NoRotate` (`/F` 20: Print and NoRotate) on a `/Rotate 90` page: by §12.5.3 the `Text` icon
+    // keeps its orientation, turned back about the upper-left corner (100, 100) of `/Rect`:
+    // `[0 1 −1 0 200 0]`; the taller page holds the turned icon. Catches the icon drawn turned
+    // with the page, and the shape left not drawn.
+    let sa_false = "/Resources << /ExtGState << /S0 << /SA false >> >> >>";
+    v.push(
+        case(
+            "З3-text_norotate",
+            built(
+                "1.7",
+                "/MediaBox [0 0 200 200] /Rotate 90 /Resources << >>",
+                None,
+                Some("/F 20 /Rect [100 0 200 100] /Subtype /Text"),
+            ),
+        )
+        .standard_as(
+            NO_ROTATE,
+            built(
+                "1.7",
+                &format!("/MediaBox [0 0 200 200] /Rotate 90 {sa_false}"),
+                Some(&format!("/S0 gs q 0 1 -1 0 200 0 cm {note_icon} Q")),
+                None,
+            ),
+        ),
+    );
+    // `/BM /Multiply` over a yellow page: in a PDF 2.0 file Table 166 paints the annotation in
+    // its blend mode (the twin: the `Square`'s own drawing as content under that mode, `/SA
+    // false`). In a PDF 1.7 file `/BM` is no annotation key: drawn as without it, as gs (the twin
+    // without the mode; gs adjusts the strokes below 150 ppi, as for the `Text` icon above).
+    // Each catches its shape left not drawn; the first the mode left out, the second the mode
+    // applied.
+    let yellow = "0 0 1 0 k 0 0 200 100 re f";
+    let square = "/F 4 /Rect [110 10 190 90] /Subtype /Square /C [0 0 1] /BS << /W 6 >> \
+                  /BM /Multiply";
+    v.push(
+        case(
+            "З3-square_bm",
+            built(
+                "2.0",
+                "/MediaBox [0 0 200 100] /Resources << >>",
+                Some(yellow),
+                Some(square),
+            ),
+        )
+        .standard_as(
+            "ISO 32000-2 Table 166",
+            built(
+                "2.0",
+                "/MediaBox [0 0 200 100] /Resources << /ExtGState << /S0 << /SA false \
+                 /BM /Multiply >> >> >>",
+                Some(&format!(
+                    "{yellow} /S0 gs 0 0 1 RG 6 w [] 0 d 110 10 80 80 re S"
+                )),
+                None,
+            ),
+        ),
+    );
+    v.push(
+        case(
+            "З3-square_bm17",
+            built(
+                "1.7",
+                "/MediaBox [0 0 200 100] /Resources << >>",
+                Some(yellow),
+                Some(square),
+            ),
+        )
+        .standard_as(
+            STROKE_SA,
+            built(
+                "1.7",
+                &format!("/MediaBox [0 0 200 100] {sa_false}"),
+                Some(&format!(
+                    "{yellow} /S0 gs 0 0 1 RG 6 w [] 0 d 110 10 80 80 re S"
+                )),
+                None,
+            ),
+        ),
+    );
+    // Brief S1-280 P3, M5 (measure `m5_linkap`): a print `Link` with an appearance stream that gs
+    // draws its own border over (a `/Border` corner that is a name) or nothing of (a `/BS` that is
+    // not a dictionary, with an error: the complaint flag): by §12.5.5 the appearance only. The
+    // twin: the same `Link` with `/Border [0 0 0]`, which gs draws as the appearance only (`ap0`).
+    // Each catches its shape left out.
+    let link = |keys: &str| {
+        Page {
+            annot: &format!("/Subtype /Link /F 4 {keys} {R} {AP}"),
+            view: LINK_VIEW,
+            ..Page::default()
+        }
+        .pdf()
+    };
+    for (name, keys, complaint) in [
+        ("link_ap_corner", "/Border [/a 0 2]", false),
+        ("link_ap_bs", "/BS 5", true),
+    ] {
+        let row =
+            case(format!("З3-{name}"), link(keys)).standard_as(LINK_BS, link("/Border [0 0 0]"));
+        v.push(if complaint { row.complaint() } else { row });
+    }
     v
 }
 
@@ -1572,6 +1756,94 @@ fn no_rotate_keeps_orientation() {
         .collect();
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert!(notes[0].text.contains(NO_ROTATE), "{notes:?}");
+}
+
+/// Brief S1-280 P3, M5: an own appearance of a subtype for which Table 166 requires `/AP` is
+/// noted `pdf.gs_repair` in a PDF 2.0 file (broken input, drawn as gs draws it) and
+/// `pdf.gs_reading` in a PDF 1.7 file (the reader's look). Catches the 2.0 note left a reading.
+#[test]
+fn own_appearance_note_by_version() {
+    for (version, code) in [("2.0", "pdf.gs_repair"), ("1.7", "pdf.gs_reading")] {
+        let pdf = model::build(
+            version,
+            &[
+                (1, "<< /Type /Catalog /Pages 2 0 R >>".to_string()),
+                (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string()),
+                (
+                    3,
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Resources << >> \
+                     /Annots [<< /Type /Annot /Subtype /Square /F 4 /Rect [5 5 25 15] \
+                     /C [0 0 1] >>] >>"
+                        .to_string(),
+                ),
+            ],
+            "",
+            &[],
+        );
+        let doc = ifpdf_model::Document::open(
+            ifpdf_model::Bytes::from(pdf),
+            &ifpdf_model::Limits::default(),
+        )
+        .expect("a document");
+        let page = doc.page(1).expect("page 1").expect("page");
+        let rendered =
+            ifpdf_render::render(&doc, &page, &ifpdf_render::Options::new(72)).expect("drawn");
+        let codes: Vec<&str> = (rendered.warnings.iter())
+            .chain(&rendered.repairs)
+            .filter(|warning| warning.text == ifpdf_model::ANNOT_OWN_SQUARE)
+            .map(|warning| warning.code)
+            .collect();
+        assert_eq!(codes, [code], "PDF {version}");
+    }
+}
+
+/// S1-280 P3 M5 (D21): with `Options::viewer_appearances` off the render leaves out the
+/// appearances a reader draws by its own means, as a gs raster draft draws none, with no record and
+/// no `render.unmodelled` note: a `Text` and a `Link` with `/BS /S /U` without `/AP` (an own
+/// view of no drawing), a `Link` with `/AP` and a `/Border` corner that is a string (the border
+/// over the appearance). Catches
+/// the `annotation_appearance` record of the run left.
+#[test]
+fn viewer_appearances_off_records_nothing() {
+    let pdf = model::build(
+        "1.7",
+        &[
+            (1, "<< /Type /Catalog /Pages 2 0 R >>".to_string()),
+            (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string()),
+            (
+                3,
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 60 60] /Resources << >> \
+                 /Contents 4 0 R /Annots [\
+                 << /Type /Annot /Subtype /Text /F 4 /Rect [5 5 25 25] /Contents (t) >> \
+                 << /Type /Annot /Subtype /Link /F 4 /Rect [30 5 55 25] /BS << /S /U /W 2 >> >> \
+                 << /Type /Annot /Subtype /Link /F 4 /Rect [5 30 25 55] /Border [(x) 0 1] \
+                 /AP << /N 5 0 R >> >>] >>"
+                    .to_string(),
+            ),
+            (4, model::stream("", "")),
+            (
+                5,
+                model::stream(
+                    "/Type /XObject /Subtype /Form /BBox [0 0 20 20]",
+                    "0 0 1 rg 0 0 20 20 re f",
+                ),
+            ),
+        ],
+        "",
+        &[],
+    );
+    let doc = common::open(&pdf);
+    let page = doc.page(1).expect("page 1").expect("page");
+    let mut options = ifpdf_render::Options::new(72);
+    options.viewer_appearances = false;
+    let rendered = ifpdf_render::render(&doc, &page, &options).expect("drawn");
+    assert!(
+        rendered.omitted.list.is_empty()
+            && !(rendered.warnings.iter()).any(|w| w.code == "render.unmodelled"),
+        "{:?} {:?}",
+        rendered.omitted.list,
+        rendered.warnings
+    );
 }
 
 #[test]

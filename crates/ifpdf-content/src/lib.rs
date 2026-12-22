@@ -50,6 +50,7 @@ mod ops;
 mod own_run;
 mod own_text;
 mod read;
+mod repairs;
 mod run;
 mod space;
 mod state;
@@ -121,6 +122,8 @@ pub use font::{
 pub use force::Force;
 /// The record of an object a page leaves out, handed to [`Sink::omitted`].
 pub use ifpdf_model::Omitted;
+/// The record of an object drawn with a repair, handed to [`Sink::repaired`].
+pub use ifpdf_model::Repaired;
 
 /// The clause of ISO 32000-2 a note's text names, for a record's `clause`.
 #[doc(hidden)]

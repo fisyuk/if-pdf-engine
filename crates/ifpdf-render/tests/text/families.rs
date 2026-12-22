@@ -455,21 +455,15 @@ fn r() -> Vec<Case> {
             Expect::Match,
         ));
     }
-    // The 16.16 overflow (§4.2): the engine leaves the show out with its `font` record (S1-263
-    // P5-6; a refusal `Later` of ifpdf-font, part 1, before); gs gives a contour for `O` and
-    // nothing for `H` (S1-263 P5, the `text` regeneration: `H` matched gs).
+    // The 16.16 overflow (§4.2): both `H` and `O` draw via `Fonts::overflow` (`S1-296`, F2.6)
+    // and match gs.
     let huge = [
         ("H", "BT /F0 40000 Tf -3150 -13150 Td (H) Tj ET"),
         ("O", "BT /F0 40000 Tf -1950 -14350 Td (O) Tj ET"),
     ];
     for (ch, content) in huge {
         let page = Page::new(100.0, 100.0, vec![ls_font()], content);
-        let expect = if ch == "O" {
-            Expect::LeftOut
-        } else {
-            Expect::Match
-        };
-        v.push(case(format!("Р-16.16-{ch}"), &page, &[], expect));
+        v.push(case(format!("Р-16.16-{ch}"), &page, &[], Expect::Match));
     }
     v
 }

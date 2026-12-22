@@ -393,6 +393,25 @@ together with `page_space`, `Media::Fixed`, `Media::Fit`, `smooth_mask` or `scre
 and with a 1-bit output (screened plates and the error-diffused composite), whose pixels
 depend on pixels outside the window.
 
+A rough first picture: `ifpdf_render::Options::rough_window` (`false` by default; the previews
+take it in `PreviewOptions::render.rough_window`) is for a viewer that shows something at once
+after a zoom and then replaces it with the exact render of the same window. It acts only with
+`Options::window`; without a window it changes nothing, and the command line never sets it. A
+rough render leaves out whatever its box puts outside the window (forms, groups, paths, shows,
+images, shading patterns) and builds clips, groups and masks over the window alone, which is
+much faster at a high zoom. Its pixels, warnings, omissions and counters may differ from the
+exact render's: read no colour from it and never let it be the last picture. The differences
+seen in the tests are single samples at the window's edge, values of shadings, objects that no
+longer set the overprint a later object waits for, and a tint fault above the window that the
+rough picture does not meet. Every limit holds as in the exact render, on the smaller work. The
+preview applies the option only to a picture asked at `max_k` 1: a picture asked at a larger k
+is exact, also when it falls back to k 1 under a limit, so the k 2 and k 4 of a viewer are never
+rough. Clear the option for a last picture asked at `max_k` 1: with smoothing off, or when the k of
+a first tile that fell back to 1 is passed on to the other tiles. Leave it off for a window that
+holds the whole page (an overview): a rough render is neither kept in `Options::kept` nor served
+from it, so every repeat would cost a full render. With the option off nothing about any render
+changes.
+
 A translated page: `ifpdf_render::Options::translate` and
 `ifpdf_separate::Options::translate` (the previews take it in
 `PreviewOptions::render.translate`) move the page on the medium by `[tx, ty]` pt, on the
@@ -442,7 +461,9 @@ resolution, the preview's k, threads, bands, passes and the kept store, with the
 that meet it, an image's samples inside it), and every other option may change the set. The
 preview carries the set of the attempt whose raster it returns, and the command line prints a
 `render.omitted` line per page with records and writes the records with `-sifPDFOmitted=<file>`
-([objects left out](omitted.md)).
+([objects left out](omitted.md)). `Rendered::repaired` lists the objects drawn while something the
+file gives for them was skipped or replaced, each with the place of its cause
+([objects drawn with a repair](repaired.md)).
 
 ## Limits
 
@@ -476,7 +497,8 @@ bytes as one thread.
 Where a page renders in one band (no window, and a band tall enough to hold it), the
 walks of large image draws over their device pixels also run ahead on `threads - 1`
 workers, with the paints in content order on the calling thread and the same bytes as one
-thread.
+thread. The workers hold at most 4 MiB of walked rows per draw plus 1 MiB for each worker, and
+a draw goes to them only where `limits.memory` leaves that much above the live bytes.
 The same walks of large skewed image draws (neither upright nor turned by a quarter turn)
 run ahead on `threads - 1` workers also where the page takes the fill list and where
 `Options::window` is set, beside the workers of the fill list's own bands, so a call may
@@ -746,16 +768,27 @@ without a window and windows that hold its window; one put by a render without a
 renders without a window. Records of several resolutions live at once (a viewer's current level
 and its neighbours), the least recently used leaving first with the other entries.
 
+A rough window render (`Options::rough_window`) puts no page record and takes none, so an exact
+render after it, of the same window, a panned one or at another k, is served and put as if the
+rough one had not run. It shares the records that depend on neither the window nor what was
+left out: decoded images (put only when every row was decoded), Flate restart indexes and ICC
+links.
+
 A record of the kind that serves one window only is of little use to a viewer that keeps its
 own tiles, and at a high zoom a window added one of 274 to 891 MiB in the measured case.
 `Limits::cut_page_bytes` (default `u64::MAX`, no bound) bounds it: a page record whose render left
 an object out or cut a draw to its window is kept only if its bytes are at most the limit, and
-`KeptStats::cut_pages_dropped` counts the ones not kept; `0` keeps none. The bound refuses
-nothing: the output, `Spent` and the warnings do not change, and the records of a render that
-left nothing out and cut nothing and the decoded images are not bounded by it. A cut record kept under
-a limit below `u64::MAX` leaves the store before every other entry, so it no longer pushes the
-decoded images out. The limit is not part of a record's key: a record kept under one value serves
-a render under any other.
+`KeptStats::cut_pages_dropped` counts the ones not kept; `0` keeps none. The bound holds while the
+record grows, not only at its end: once the render left something out or cut a draw and the record
+passes the limit, it is freed and no more of it is collected. Until something is left out or cut,
+the record grows as without the bound. The prepared page of such a render is still kept. A window
+that holds the whole page is not bounded: its record serves every repeat of that window and is no
+larger than the record of a render without one. The bound refuses nothing: the output, `Spent` and
+the warnings do not change, and the records of a render that left nothing out and cut nothing and
+the decoded images are not bounded by it. A cut record kept under a limit below `u64::MAX`, that
+of a window of the whole page aside, leaves the store before every other entry, so it no longer
+pushes the decoded images out. The limit is not part of a record's key: a record kept under one
+value serves a render under any other.
 
 A window render puts a prepared page: the calls of its walk through the content. The walk
 makes every call of the page whatever the window leaves out, so a later window is served by
@@ -792,14 +825,20 @@ render of the page builds the points as it decodes, at no visible cost.
 - One store per document. `KeptDocument::new` takes an `Arc<Document>` and pins it: while
   the store lives the document cannot be edited or dropped. A render of another document
   ignores the store.
-- Links are kept per colour configuration. `Profiles` compares by pointer: reuse one
-  `Profiles` value across the renders of a store; a new value builds its links again.
-- A page record serves only a render that takes the fill list in one pass: `threads` above 1
-  or `band_rows` set, and a page taller than one band, or a window that leaves out page rows
-  (or columns of a composed page). Its own planes' memory, with the record's largest need of
-  the content's run, must also be within `limits.memory`.
-  A whole page painted in one band (one thread, a thumbnail no taller than a band) and a
-  render in several passes (`render_rows`) render fresh, with links and images still served.
+- Links are kept per colour configuration, the spot ceiling (`ColorLimits::spots`) aside.
+  `Profiles` compares by pointer: reuse one `Profiles` value across the renders of a store; a new
+  value builds its links again.
+- A page record serves only a render that takes the fill list in one pass: every window render
+  that is not rough, at any height of the window and any thread count, a window that holds the
+  whole page included; and a render without a window of a page taller than one band, with `threads`
+  above 1 or `band_rows` set. Its own planes' memory, with the record's largest need of
+  the content's run, must also be within `limits.memory`. The spot ceiling is not part of a
+  record's key: a page put under one ceiling serves a render under any other that its spot planes
+  fit in, and a render whose ceiling they pass is refused as a fresh one is.
+  A page rendered without a window in one band (one thread, a thumbnail no taller than a band)
+  and a render in several passes (`render_rows`) render fresh, with links and images still served,
+  and put no record: a viewer that draws an overview again and again asks for it with a window
+  equal to the page.
 - The store holds at most the limit given to `KeptDocument::new`, in bytes; the least
   recently used entries leave first, and `0` keeps nothing. Its bytes are outside the
   render's own `memory` limit. An image being decoded for the store counts against the limit
@@ -811,7 +850,9 @@ render of the page builds the points as it decodes, at no visible cost.
   page records held (`pages`) and the renders served from them (`page_hits`), and the image
   draws served from restart points (`resumed`; their lookups count as neither hits nor misses);
   `KeptDocument::clear` drops the entries. An image with its data in an external file (`/F`)
-  is not kept: it is decoded on every render.
+  is not kept: it is decoded on every render. Nor is a JPEG 2000 image whose colour key (a
+  `/Mask` array) is compared with its coded values: more than 16 bits per component, or,
+  without `/ColorSpace`, sYCC or a CIELab L\* range other than 0 to 100.
 - Decoded images are kept by their content, not by their object. Images in several objects
   with the same encoded data and the same entries that ISO 32000-2 defines for an image
   (colour space, filters and their parameters, masks, `/Decode` and the like) share one

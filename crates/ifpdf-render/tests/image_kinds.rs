@@ -12,6 +12,9 @@
 //!   Device space of its channel count (ISO 32000-2 §7.4.9; brief S1-172, D2, T2).
 //! - `/Matte` over a parent space the compositor holds no group of: the pre-blended image is its
 //!   twin before pre-blending ([`matte`]).
+//! - JPX without `/ColorSpace` beyond the gs tables (`colr` 16 under another RGB profile, `colr` 17
+//!   beyond 8 bits or the recipe output, `colr` method 2) is drawn in its JPX space by ISO 32000-2
+//!   §7.4.9: the same codestream with that space as a file `/ICCBased` ([`jpx_space`]).
 
 mod common;
 
@@ -293,8 +296,8 @@ fn jpx_unsupported_colr_is_passed_over() {
         false,
     ));
     assert!(
-        found.iter().any(|(reason, text)| reason == "unmodelled"
-            && text.contains("JPX colr 19 or method 4 with 2 colour channels")),
+        found.iter().any(|(reason, text)| reason == "image_data"
+            && text.contains("no supported colr box and 2 colour channels")),
         "{found:?}"
     );
 }
@@ -411,7 +414,8 @@ fn image_keys_by_a_chain_read_at_the_end() {
 /// own colour and no α is 1, so a de-matte after conversion, on the index or none misses it.
 mod matte {
     use super::common::*;
-    use ifpdf_render::{Options, Samples, render};
+    use ifpdf_render::{Options, Process, Profiles, Samples, render};
+    use std::sync::Arc;
 
     const DRAW: &str = "q 12 0 0 12 2 2 cm /Im Do Q";
 
@@ -560,7 +564,7 @@ mod matte {
 
     /// An ICC v2 profile with Lab data and PCS (class `spac`): `wtpt` D50 and an identity lut16
     /// `A2B0` of grid 2 (ICC.1:2001-04 §6.5.7; as `standard/colour.rs` `lab_profile`).
-    fn lab_profile() -> Vec<u8> {
+    pub(super) fn lab_profile() -> Vec<u8> {
         let s15 = |v: f64| ((v * 65536.0).round() as i32).to_be_bytes();
         let d50: Vec<u8> = [0.9642, 1.0, 0.8249].iter().flat_map(|&v| s15(v)).collect();
         let mut wtpt = b"XYZ \0\0\0\0".to_vec();
@@ -721,6 +725,86 @@ mod matte {
         );
     }
 
+    /// An 8-bit image with `/SMask` over an ICCBased space whose profile has Lab data (ISO 32000-2
+    /// Table 66 allows Lab data for `/N` 3), drawn on the RGB process as `png16m`, against the same samples in a
+    /// `/Lab` space with the profile's white point and the default range of such a space
+    /// (`ifpdf_image::default_decode`): within 1 at every pixel (S1-280 P3 M4; P2's `matte` tests
+    /// draw this space on CMYK only).
+    #[test]
+    fn icc_lab_data_image_on_rgb_is_its_lab_twin() {
+        let profile = lab_profile();
+        let ranges = [(0.0, 100.0), (-128.0, 127.0), (-128.0, 127.0)];
+        let colors: [[f64; 3]; 4] = [
+            [60.0, 30.0, -40.0],
+            [40.0, -50.0, 20.0],
+            [75.0, 10.0, 60.0],
+            [25.0, 45.0, -10.0],
+        ];
+        let data: Vec<u8> = colors
+            .iter()
+            .flat_map(|c| c.iter().zip(ranges).map(|(&v, r)| byte(v, r)))
+            .collect();
+        let page = |space: &str, extra: Option<Vec<u8>>| -> Vec<u8> {
+            let mut pdf = Pdf::new("0 0 16 16", DRAW);
+            pdf.resources = "/XObject << /Im 5 0 R >>".into();
+            pdf.objects.push(stream(
+                &format!(
+                    "/Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8 \
+                     /ColorSpace {space} /SMask 6 0 R"
+                ),
+                &data,
+            ));
+            pdf.objects.push(stream(
+                "/Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8 \
+                 /ColorSpace /DeviceGray",
+                &ALPHA,
+            ));
+            pdf.objects.extend(extra);
+            pdf.bytes()
+        };
+        let rgb = |bytes: &[u8]| -> Vec<u8> {
+            let doc = open(bytes);
+            let page = doc.page(1).unwrap().unwrap();
+            let mut options = Options::new(72);
+            options.profiles = Profiles::new(
+                Arc::from(GREY),
+                Arc::from(SRGB),
+                Arc::from(ISOCOATED),
+                Arc::from(SRGB),
+            );
+            options.process = Process::Rgb;
+            // As the CLI sets it on `png16m` (`Options::contone_samples`).
+            options.contone_samples = true;
+            let rendered = render(&doc, &page, &options).expect("the page renders");
+            let mut out = Vec::new();
+            for plane in &rendered.plates.planes {
+                match &plane.samples {
+                    Samples::U8(v) => out.extend_from_slice(v),
+                    Samples::U16(v) => out.extend(v.iter().map(|&s| (s >> 8) as u8)),
+                }
+            }
+            out
+        };
+        let icc = rgb(&page("[/ICCBased 7 0 R]", Some(stream("/N 3", &profile))));
+        let lab = rgb(&page(
+            "[/Lab << /WhitePoint [0.9642 1 0.8249] /Range [-128 127 -128 127] >>]",
+            None,
+        ));
+        assert_eq!(icc.len(), lab.len());
+        assert!(
+            lab.iter().any(|&s| s != lab[0]),
+            "the Lab twin draws no picture"
+        );
+        if let Some((k, (a, b))) = icc
+            .iter()
+            .zip(&lab)
+            .enumerate()
+            .find(|(_, (a, b))| a.abs_diff(**b) > 1)
+        {
+            panic!("sample {k}: ICCBased Lab data {a} against /Lab {b}");
+        }
+    }
+
     /// A `/Matte` DeviceRGB image whose image group builds (S1-280 P2, D8), on the CMYK page under
     /// `/Perceptual ri`: the group's buffer link is built once, so the Ts4 count (a buffer
     /// conversion at an intent other than relative colorimetric, `ifpdf_render::ColorKind::IntentDo`)
@@ -741,6 +825,51 @@ mod matte {
         assert_eq!(
             rendered.spent.color_gs_differs[ifpdf_render::ColorKind::IntentDo.index()],
             1,
+            "image group conversions"
+        );
+    }
+
+    /// The image of [`matte_image_group_is_built_once`] with file profiles, its `/SMask` of a kind
+    /// gs does not draw (Flate data that do not inflate): the image is consumed, not drawn, so no
+    /// image group's buffer link builds and no `intent_do` event counts (S1-280 P3 M4).
+    #[test]
+    fn matte_image_of_an_undrawn_mask_builds_no_group() {
+        let (preblended, _) = samples(&RGB, &[(0.0, 1.0); 3], &[1.0, 1.0, 1.0]);
+        let mut pdf = Pdf::new("0 0 16 16", &format!("/Perceptual ri {DRAW}"));
+        pdf.resources = "/XObject << /Im 5 0 R >>".into();
+        pdf.objects.push(stream(
+            "/Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8 \
+             /ColorSpace /DeviceRGB /SMask 6 0 R",
+            &preblended,
+        ));
+        pdf.objects.push(stream(
+            "/Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8 \
+             /ColorSpace /DeviceGray /Matte [1 1 1] /Filter /FlateDecode",
+            b"not a deflate stream",
+        ));
+        let bytes = pdf.bytes();
+        let doc = open(&bytes);
+        let page = doc.page(1).unwrap().unwrap();
+        let mut options = Options::new(72);
+        options.profiles = Profiles::new(
+            Arc::from(GREY),
+            Arc::from(SRGB),
+            Arc::from(ISOCOATED),
+            Arc::from(ISOCOATED),
+        );
+        let rendered = render(&doc, &page, &options).expect("the page renders");
+        let inked = rendered
+            .plates
+            .planes
+            .iter()
+            .any(|plane| match &plane.samples {
+                Samples::U8(v) => v.iter().any(|&s| s != 0),
+                Samples::U16(v) => v.iter().any(|&s| s != 0),
+            });
+        assert!(!inked, "the image of an undrawn mask is drawn");
+        assert_eq!(
+            rendered.spent.color_gs_differs[ifpdf_render::ColorKind::IntentDo.index()],
+            0,
             "image group conversions"
         );
     }
@@ -834,6 +963,510 @@ mod matte {
                 .any(|w| w.code == "pdf.content" && w.text.contains("Table 144")),
             "{:?}",
             rendered.warnings
+        );
+    }
+}
+
+/// S1-280 P3 M4.4: a JPX image without `/ColorSpace` that the gs tables do not cover is drawn in its
+/// JPX space (ISO 32000-2 §7.4.9: sRGB, the gray of the sRGB curve, the file's `colr` profile), as
+/// the same codestream with that space given by the dictionary as a file `/ICCBased` (a JPX
+/// `colr` has no effect beside `/ColorSpace`, §7.4.9). Each test catches its image left out (a
+/// record) and a space other than the twin's.
+mod jpx_space {
+    use super::common::*;
+    use ifpdf_render::{Options, Process, Profiles, Samples, render};
+    use std::sync::Arc;
+
+    /// An RGB profile that is not the recipe's sRGB.
+    const WIDE: &[u8] = include_bytes!("../../ifpdf-color/src/group/WideGamutCompat-v4.icc");
+
+    /// A JPX fixture of `ifpdf-jpx`.
+    fn fixture(name: &str) -> Vec<u8> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../ifpdf-jpx/tests/fixtures")
+            .join(name);
+        std::fs::read(path).unwrap()
+    }
+
+    /// The JPX image `jp2` of `w` × `h` over the page, with `dict`, and the profile `icc` of `n`
+    /// components as object 6 (the twin's `/ColorSpace [/ICCBased 6 0 R]`).
+    fn page(jp2: &[u8], w: u32, h: u32, dict: &str, icc: Option<(u8, &[u8])>) -> Vec<u8> {
+        let mut pdf = Pdf::new("0 0 64 64", "q 64 0 0 64 0 0 cm /Im0 Do Q");
+        pdf.resources = "/XObject << /Im0 5 0 R >>".into();
+        pdf.objects.push(stream(
+            &format!(
+                "/Type /XObject /Subtype /Image /Width {w} /Height {h} /Filter /JPXDecode {dict}"
+            ),
+            jp2,
+        ));
+        if let Some((n, profile)) = icc {
+            pdf.objects.push(stream(&format!("/N {n}"), profile));
+        }
+        pdf.bytes()
+    }
+
+    /// The plates' samples (high bytes) under `options`, the page's records refused.
+    fn drawn(bytes: &[u8], options: &Options) -> Vec<u8> {
+        let doc = open(bytes);
+        let page = doc.page(1).unwrap().unwrap();
+        let rendered = render(&doc, &page, options).expect("the page renders");
+        assert!(
+            rendered.omitted.is_empty(),
+            "the image is left out: {:?}",
+            rendered.omitted
+        );
+        let mut out = Vec::new();
+        for plane in &rendered.plates.planes {
+            match &plane.samples {
+                Samples::U8(v) => out.extend_from_slice(v),
+                Samples::U16(v) => out.extend(v.iter().map(|&s| (s >> 8) as u8)),
+            }
+        }
+        out
+    }
+
+    /// The case and its twin draw the same plates, and a picture.
+    fn same(case: &[u8], twin: &[u8], options: &Options) {
+        let a = drawn(case, options);
+        let b = drawn(twin, options);
+        assert!(b.iter().any(|&s| s != b[0]), "the twin draws no picture");
+        assert!(a == b, "the JPX space differs from its ICCBased twin");
+    }
+
+    fn profiles(rgb: &[u8], output: &[u8]) -> Profiles {
+        Profiles::new(
+            Arc::from(GREY),
+            Arc::from(rgb),
+            Arc::from(ISOCOATED),
+            Arc::from(output),
+        )
+    }
+
+    /// `colr` 16 under an RGB profile that is not the recipe's sRGB is sRGB, not DeviceRGB (gs
+    /// draws it so: S1-280 measure `m4_jpx2` `c16`, 0 px against the twin).
+    #[test]
+    fn colr16_under_another_rgb_profile_is_srgb() {
+        let jp2 = fixture("rgb8_97_ict.jp2");
+        let mut options = Options::new(72);
+        options.profiles = profiles(WIDE, ISOCOATED);
+        same(
+            &page(&jp2, 96, 64, "", None),
+            &page(
+                &jp2,
+                96,
+                64,
+                "/ColorSpace [/ICCBased 6 0 R]",
+                Some((3, SRGB)),
+            ),
+            &options,
+        );
+    }
+
+    /// `colr` 17 of 16 bits is the gray of the sRGB curve (`sGrey-v4.icc`), not the 8-bit table.
+    #[test]
+    fn colr17_of_16_bits_is_its_gray() {
+        let jp2 = fixture("gray16_97.jp2");
+        same(
+            &page(&jp2, 48, 40, "", None),
+            &page(
+                &jp2,
+                48,
+                40,
+                "/ColorSpace [/ICCBased 6 0 R]",
+                Some((1, GREY)),
+            ),
+            &Options::new(72),
+        );
+    }
+
+    /// `colr` 17 under an output profile that is not the recipe's (an RGB target, as `png16m`) is
+    /// its gray too; its `/Decode` has no effect (§7.4.9), the twin has none.
+    #[test]
+    fn colr17_off_the_recipe_output_is_its_gray() {
+        let jp2 = fixture("gray8_53.jp2");
+        let mut options = Options::new(72);
+        options.profiles = profiles(SRGB, SRGB);
+        options.process = Process::Rgb;
+        options.contone_samples = true;
+        same(
+            &page(&jp2, 37, 23, "/Decode [0.2 0.8]", None),
+            &page(
+                &jp2,
+                37,
+                23,
+                "/ColorSpace [/ICCBased 6 0 R]",
+                Some((1, GREY)),
+            ),
+            &options,
+        );
+    }
+
+    /// M4.5: `/DefaultRGB` replaces DeviceRGB only (ISO 32000-2 §8.6.5.6); a `colr` 18 (sYCC) image
+    /// is not DeviceRGB, so the page with a `/DefaultRGB` draws it as the page without, and notes
+    /// that gs replaces it (S1-280 measure `m4_jpx2` `d18`: gs 576 px off on `tiffsep`).
+    #[test]
+    fn colr18_is_not_replaced_by_default_rgb() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/jpx_sycc_2x1.jp2");
+        let jp2 = std::fs::read(path).unwrap();
+        let sycc = |default: bool| {
+            let mut pdf = Pdf::new("0 0 64 64", "q 64 0 0 64 0 0 cm /Im0 Do Q");
+            pdf.resources = "/XObject << /Im0 5 0 R >>".into();
+            if default {
+                pdf.resources += " /ColorSpace << /DefaultRGB [/ICCBased 6 0 R] >>";
+            }
+            pdf.objects.push(stream(
+                "/Type /XObject /Subtype /Image /Width 2 /Height 1 /Filter /JPXDecode",
+                &jp2,
+            ));
+            pdf.objects.push(stream("/N 3", WIDE));
+            let bytes = pdf.bytes();
+            let doc = open(&bytes);
+            let page = doc.page(1).unwrap().unwrap();
+            let rendered = render(&doc, &page, &Options::new(72)).expect("the page renders");
+            let noted = rendered.warnings.iter().any(|w| {
+                w.code == ifpdf_content::BY_STANDARD
+                    && w.text.contains("not replaced by /DefaultRGB")
+            });
+            (rendered.plates.planes, noted)
+        };
+        let (with, noted) = sycc(true);
+        let (without, plain) = sycc(false);
+        assert!(with == without, "/DefaultRGB replaced the colr 18 space");
+        assert!(
+            noted,
+            "no pdf.by_standard note on the page with /DefaultRGB"
+        );
+        assert!(!plain, "the note on the page without /DefaultRGB");
+    }
+
+    /// `jp2` with the body of its `colr` box replaced, the `jp2h` length with it.
+    fn with_colr(jp2: &[u8], body: &[u8]) -> Vec<u8> {
+        let length = |at: usize| u32::from_be_bytes(jp2[at..at + 4].try_into().unwrap()) as usize;
+        let start = |name: &[u8]| jp2.windows(4).position(|w| w == name).unwrap() - 4;
+        let (jp2h, colr) = (start(b"jp2h"), start(b"colr"));
+        let old = length(colr);
+        let mut out = jp2[..colr].to_vec();
+        out.extend(((8 + body.len()) as u32).to_be_bytes());
+        out.extend(b"colr");
+        out.extend(body);
+        out.extend(&jp2[colr + old..]);
+        let grown = (length(jp2h) + 8 + body.len() - old) as u32;
+        out[jp2h..jp2h + 4].copy_from_slice(&grown.to_be_bytes());
+        out
+    }
+
+    /// The body of an enumerated `colr` box (T.800 I.5.3.3) with the parameters `ep`.
+    fn enumerated(space: u32, ep: &[u32]) -> Vec<u8> {
+        let mut body = vec![1, 0, 0];
+        body.extend([&[space], ep].concat().iter().flat_map(|v| v.to_be_bytes()));
+        body
+    }
+
+    /// `colr` method 2 is its profile: the `colr` 16 box of `rgb8_97_ict.jp2` replaced by one
+    /// holding `WideGamutCompat-v4.icc` (T.800 I.5.3.3: METH 2, PREC, APPROX, the profile).
+    #[test]
+    fn colr_icc_is_its_profile() {
+        let original = fixture("rgb8_97_ict.jp2");
+        let jp2 = with_colr(&original, &[&[2, 0, 0], WIDE].concat());
+        same(
+            &page(&jp2, 96, 64, "", None),
+            &page(
+                &original,
+                96,
+                64,
+                "/ColorSpace [/ICCBased 6 0 R]",
+                Some((3, WIDE)),
+            ),
+            &Options::new(72),
+        );
+    }
+
+    /// `colr` method 3, any ICC profile (T.801), and a profile of Lab data are the ICCBased space
+    /// of the profile.
+    #[test]
+    fn colr_any_icc_and_lab_are_their_profile() {
+        let original = fixture("rgb8_97_ict.jp2");
+        let lab = super::matte::lab_profile();
+        for (method, profile, options) in [
+            (3, WIDE, Options::new(72)),
+            (2, &lab[..], png16m()),
+            (3, &lab[..], png16m()),
+        ] {
+            let jp2 = with_colr(&original, &[&[method, 0, 0], profile].concat());
+            let space = "/ColorSpace [/ICCBased 6 0 R]";
+            same(
+                &page(&jp2, 96, 64, "", None),
+                &page(&original, 96, 64, space, Some((3, profile))),
+                &options,
+            );
+        }
+    }
+
+    /// `png16m`: an RGB target of 8 bits.
+    fn png16m() -> Options {
+        let mut options = Options::new(72);
+        options.profiles = profiles(SRGB, SRGB);
+        options.process = Process::Rgb;
+        options.contone_samples = true;
+        options
+    }
+
+    /// The `/ColorSpace` of CIELab under D50 with the `/Range` [amin amax bmin bmax].
+    fn lab_space(range: [f64; 4]) -> String {
+        let [a0, a1, b0, b1] = range;
+        format!(
+            "/ColorSpace [/Lab << /WhitePoint [0.9642 1 0.8249] /Range [{a0:.5} {a1:.5} {b0:.5} \
+             {b1:.5}] >>]"
+        )
+    }
+
+    /// The lowest and the highest value R·(v − O)/(2^8 − 1) of 8-bit codes (T.801 Annex M).
+    fn ends(range: f64, offset: f64) -> [f64; 2] {
+        [-offset, 255.0 - offset].map(|v| range * v / 255.0)
+    }
+
+    /// `colr` 14 without parameters: the default ranges and offsets of its box at 8 bits (a*: 170
+    /// from code 128, b*: 200 from code 96), on both kinds of target.
+    #[test]
+    fn colr14_default_is_lab_twin() {
+        let jp2 = fixture("enum14.jp2");
+        let ([a0, a1], [b0, b1]) = (ends(170.0, 128.0), ends(200.0, 96.0));
+        let twin = page(&jp2, 96, 64, &lab_space([a0, a1, b0, b1]), None);
+        for options in [Options::new(72), png16m()] {
+            same(&page(&jp2, 96, 64, "", None), &twin, &options);
+        }
+    }
+
+    /// `colr` 14 with the seven parameters of its box. The second set moves L* off 0…100 (80 from
+    /// code 32, the values below 0 clipped): the twin holds the codes of [`grid`] as 16 bits.
+    #[test]
+    fn colr14_ep_params_match_lab_twin() {
+        const D50: u32 = 0x0044_3530;
+        let original = fixture("enum14.jp2");
+        let jp2 = with_colr(
+            &original,
+            &enumerated(14, &[100, 0, 200, 128, 160, 100, D50]),
+        );
+        let ([a0, a1], [b0, b1]) = (ends(200.0, 128.0), ends(160.0, 100.0));
+        let range = lab_space([a0, a1, b0, b1]);
+        let twin = page(&original, 96, 64, &range, None);
+        same(&page(&jp2, 96, 64, "", None), &twin, &Options::new(72));
+
+        let jp2 = with_colr(SUB_420, &enumerated(14, &[80, 32, 200, 128, 160, 100, D50]));
+        let codes: Vec<u8> = grid(16, (2, 2))
+            .iter()
+            .flat_map(|&[l, a, b]| {
+                let l = (80.0 * (f64::from(l) - 32.0) / 255.0).max(0.0) / 100.0;
+                [
+                    (l * 65535.0).round() as u16,
+                    u16::from(a) * 257,
+                    u16::from(b) * 257,
+                ]
+            })
+            .flat_map(u16::to_be_bytes)
+            .collect();
+        let mut pdf = Pdf::new("0 0 64 64", "q 64 0 0 64 0 0 cm /Im0 Do Q");
+        pdf.resources = "/XObject << /Im0 5 0 R >>".into();
+        pdf.objects.push(stream(
+            &format!(
+                "/Type /XObject /Subtype /Image /Width 16 /Height 16 /BitsPerComponent 16 {range}"
+            ),
+            &codes,
+        ));
+        same(
+            &page(&jp2, 16, 16, "", None),
+            &pdf.bytes(),
+            &Options::new(72),
+        );
+    }
+
+    /// `colr` 21 (ROMM RGB): the twin is a Flate `/Lab` image of the same colours computed here
+    /// by ISO 22028-2 (the curve, the primaries under D50) and CIE 1976 L*a*b*, so the profile of
+    /// the engine is not checked against itself. Within 2 levels: 3 of the 256 pixels are 2 off
+    /// next to the zero of a plate, where the two spaces fall between other nodes of the output
+    /// profile's table (gs off its own twin alike: S1-295 `m_j1_enum`).
+    #[test]
+    fn colr21_is_romm_rgb_twin() {
+        let jp2 = with_colr(SUB_420, &enumerated(21, &[]));
+        // The rows of RGB → XYZ (ISO 22028-2, the primaries and D50 above), Y of white is 1.
+        const WHITE: [f64; 3] = [0.9642, 1.0, 0.8249];
+        const XYZ: [[f64; 3]; 3] = [
+            [0.797_664, 0.135_193, 0.031_342],
+            [0.288_036, 0.711_878, 0.000_086],
+            [0.0, 0.0, 0.8249],
+        ];
+        let codes: Vec<u8> = grid(16, (2, 2))
+            .iter()
+            .flat_map(|p| {
+                let rgb = p.map(|v| {
+                    let v = f64::from(v) / 255.0;
+                    if v < 16.0 / 512.0 {
+                        v / 16.0
+                    } else {
+                        v.powf(1.8)
+                    }
+                });
+                let [x, y, z] = [0, 1, 2].map(|i| {
+                    let v: f64 = XYZ[i].iter().zip(rgb).map(|(m, c)| m * c).sum();
+                    let t = v / WHITE[i];
+                    if t > 216.0 / 24389.0 {
+                        t.cbrt()
+                    } else {
+                        (24389.0 / 27.0 * t + 16.0) / 116.0
+                    }
+                });
+                [
+                    (116.0 * y - 16.0) / 100.0,
+                    (500.0 * (x - y) + 128.0) / 255.0,
+                    (200.0 * (y - z) + 128.0) / 255.0,
+                ]
+                .map(|v| (v.clamp(0.0, 1.0) * 65535.0).round() as u16)
+            })
+            .flat_map(u16::to_be_bytes)
+            .collect();
+        let mut pdf = Pdf::new("0 0 64 64", "q 64 0 0 64 0 0 cm /Im0 Do Q");
+        pdf.resources = "/XObject << /Im0 5 0 R >>".into();
+        pdf.objects.push(stream(
+            &format!(
+                "/Type /XObject /Subtype /Image /Width 16 /Height 16 /BitsPerComponent 16 {}",
+                lab_space([-128.0, 127.0, -128.0, 127.0])
+            ),
+            &codes,
+        ));
+        let (case, twin) = (page(&jp2, 16, 16, "", None), pdf.bytes());
+        let (a, b) = (
+            drawn(&case, &Options::new(72)),
+            drawn(&twin, &Options::new(72)),
+        );
+        assert_eq!(a.len(), b.len());
+        let off = a.iter().zip(&b).map(|(a, b)| a.abs_diff(*b)).max();
+        assert!(off <= Some(2), "off the Lab twin by {off:?}");
+        let rgb = drawn(&page(SUB_420, 16, 16, "", None), &Options::new(72));
+        assert!(a != rgb, "colr 21 is drawn as sRGB");
+    }
+
+    /// 16 × 16 of `colr` 16, the components 1 and 2 of 8 × 8: [`grid`] of (2, 2) without the
+    /// repeats, reversible (`opj_compress` 2.5.4).
+    const SUB_420: &[u8] = b"\
+        \x00\x00\x00\x0c\x6a\x50\x20\x20\x0d\x0a\x87\x0a\x00\x00\x00\x14\x66\x74\x79\x70\
+        \x6a\x70\x32\x20\x00\x00\x00\x00\x6a\x70\x32\x20\x00\x00\x00\x2d\x6a\x70\x32\x68\
+        \x00\x00\x00\x16\x69\x68\x64\x72\x00\x00\x00\x10\x00\x00\x00\x10\x00\x03\x07\x07\
+        \x00\x00\x00\x00\x00\x0f\x63\x6f\x6c\x72\x01\x00\x00\x00\x00\x00\x10\x00\x00\x01\
+        \x78\x6a\x70\x32\x63\xff\x4f\xff\x51\x00\x2f\x00\x00\x00\x00\x00\x10\x00\x00\x00\
+        \x10\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x10\x00\x00\x00\x10\x00\x00\x00\
+        \x00\x00\x00\x00\x00\x00\x03\x07\x01\x01\x07\x02\x02\x07\x02\x02\xff\x52\x00\x0c\
+        \x00\x00\x00\x01\x00\x01\x04\x04\x00\x01\xff\x5c\x00\x07\x40\x40\x48\x48\x50\xff\
+        \x64\x00\x25\x00\x01\x43\x72\x65\x61\x74\x65\x64\x20\x62\x79\x20\x4f\x70\x65\x6e\
+        \x4a\x50\x45\x47\x20\x76\x65\x72\x73\x69\x6f\x6e\x20\x32\x2e\x35\x2e\x34\xff\x90\
+        \x00\x0a\x00\x00\x00\x00\x00\xfd\x00\x01\xff\x93\xdf\x81\xd8\x57\x0c\x08\x90\x03\
+        \x66\x6f\x1f\x09\xc7\x2d\xd5\xb2\xb4\x35\x91\x8a\x45\xb4\x4a\xe3\x9f\x7f\x48\x48\
+        \xaf\x96\x9f\xee\x92\xa2\x33\x48\x10\x51\x2d\x77\x40\x84\x78\x0a\xd4\x62\x5c\xaf\
+        \x83\xae\xe7\xa9\x06\x6e\x22\x7f\xa1\xff\x13\xef\x54\x3f\xcf\xb4\x44\x1a\x17\x75\
+        \x13\xfd\xdd\xbd\x79\x86\xec\x53\x57\x8f\x23\x4c\xe3\xcf\xdf\x80\x98\x1d\xc7\x9a\
+        \x12\x43\xb9\x71\xdc\x21\x24\xe6\x25\xf3\xfd\x2c\xfc\xe7\x09\xf7\xcf\xc0\x4e\x3e\
+        \xd1\x38\xfc\x02\x80\x56\xdf\x06\x80\xac\x93\x76\x09\x19\xf6\xa1\x62\x4c\x36\x56\
+        \x52\x18\x07\x1f\x59\x64\x0f\x5a\xdc\x7d\xed\x0d\x58\x57\xbf\x64\x29\xdd\x67\x94\
+        \x7d\x5e\x7d\x38\x8f\xe8\x51\x13\x94\x14\x9b\xb6\xdf\xc3\xea\x09\x87\xd4\x13\x3f\
+        \x30\x50\x1f\x0c\x1c\xe7\x72\x62\xe4\x8b\x9f\x1f\x5f\x46\x0d\xe0\x6d\x52\xc3\x7f\
+        \x1f\x77\xe9\x1f\x0d\xcf\xc0\x3e\x7e\x01\xf1\xf8\x03\x80\x21\xc4\x43\x2b\xf7\xc2\
+        \x7c\x5f\xdd\xd0\x0f\x47\x1b\xca\x3f\x01\x15\x11\x59\x5b\xd7\x56\x17\x57\x75\x38\
+        \xe9\xc0\xda\xaf\x09\x54\xd5\xf8\x97\xe5\xea\xff\xd9\
+        ";
+    /// 12 × 12 of `colr` 16, the components 1 and 2 of 6 × 4: [`grid`] of (2, 3), as above.
+    const SUB_2X3: &[u8] = b"\
+        \x00\x00\x00\x0c\x6a\x50\x20\x20\x0d\x0a\x87\x0a\x00\x00\x00\x14\x66\x74\x79\x70\
+        \x6a\x70\x32\x20\x00\x00\x00\x00\x6a\x70\x32\x20\x00\x00\x00\x2d\x6a\x70\x32\x68\
+        \x00\x00\x00\x16\x69\x68\x64\x72\x00\x00\x00\x0c\x00\x00\x00\x0c\x00\x03\x07\x07\
+        \x00\x00\x00\x00\x00\x0f\x63\x6f\x6c\x72\x01\x00\x00\x00\x00\x00\x10\x00\x00\x00\
+        \xf2\x6a\x70\x32\x63\xff\x4f\xff\x51\x00\x2f\x00\x00\x00\x00\x00\x0c\x00\x00\x00\
+        \x0c\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x0c\x00\x00\x00\x0c\x00\x00\x00\
+        \x00\x00\x00\x00\x00\x00\x03\x07\x01\x01\x07\x02\x03\x07\x02\x03\xff\x52\x00\x0c\
+        \x00\x00\x00\x01\x00\x01\x04\x04\x00\x01\xff\x5c\x00\x07\x40\x40\x48\x48\x50\xff\
+        \x64\x00\x25\x00\x01\x43\x72\x65\x61\x74\x65\x64\x20\x62\x79\x20\x4f\x70\x65\x6e\
+        \x4a\x50\x45\x47\x20\x76\x65\x72\x73\x69\x6f\x6e\x20\x32\x2e\x35\x2e\x34\xff\x90\
+        \x00\x0a\x00\x00\x00\x00\x00\x77\x00\x01\xff\x93\xcf\xb4\x7c\x10\xe1\x09\xca\x9c\
+        \xb9\x89\x7a\x7b\x8a\x1a\xb6\xa0\xab\xc3\xab\x73\xec\x63\xef\x52\x83\x51\x5d\x65\
+        \xff\x1a\x12\x40\x0a\xaf\xc7\xd4\x0e\x07\x77\x25\x45\xf2\x13\xdf\xcf\xb4\x1c\x0e\
+        \xea\x72\x09\x49\xb9\xfb\xc0\xf9\x02\x40\x7c\x21\x80\x2c\x5f\xd0\x7f\x36\x49\xcb\
+        \xc0\xf9\x01\x40\xf9\x01\x80\x11\x39\x0b\x38\xf7\xcf\xc0\x1a\x7e\x00\xf3\xf3\x04\
+        \x14\xd0\x0c\xa4\x35\x7f\x14\xbc\x86\xb7\xcb\xe1\xef\x13\xaf\x30\xb7\xff\xd9\
+        ";
+
+    /// The pixels of [`SUB_420`] and [`SUB_2X3`] after replication: the sample of the components 1
+    /// and 2 repeats over its `step`.
+    fn grid(side: usize, step: (usize, usize)) -> Vec<[u8; 3]> {
+        let at = |c: usize, x: usize, y: usize| {
+            let (dx, dy) = if c == 0 { (1, 1) } else { step };
+            ((40 + c * 50 + x / dx * (11 + 4 * c) + y / dy * (7 + 6 * c)) % 256) as u8
+        };
+        (0..side * side)
+            .map(|i| [0, 1, 2].map(|c| at(c, i % side, i / side)))
+            .collect()
+    }
+
+    /// An uncompressed DeviceRGB image over the page: the twin of a JPX of `side` × `side`.
+    fn plain(side: usize, pixels: &[[u8; 3]]) -> Vec<u8> {
+        let mut pdf = Pdf::new("0 0 64 64", "q 64 0 0 64 0 0 cm /Im0 Do Q");
+        pdf.resources = "/XObject << /Im0 5 0 R >>".into();
+        pdf.objects.push(stream(
+            &format!(
+                "/Type /XObject /Subtype /Image /Width {side} /Height {side} /BitsPerComponent 8 \
+                 /ColorSpace /DeviceRGB"
+            ),
+            pixels.as_flattened(),
+        ));
+        pdf.bytes()
+    }
+
+    /// Subsampled components are replicated to the image grid (S1-295 measure `m_j3_sub`: gs gives
+    /// the replicated twin exactly, not an interpolated one).
+    #[test]
+    fn jpx_sub420_matches_gs() {
+        same(
+            &page(SUB_420, 16, 16, "/ColorSpace /DeviceRGB", None),
+            &plain(16, &grid(16, (2, 2))),
+            &Options::new(72),
+        );
+    }
+
+    /// As above with different steps by x and y.
+    #[test]
+    fn jpx_sub2x3_matches_gs() {
+        same(
+            &page(SUB_2X3, 12, 12, "/ColorSpace /DeviceRGB", None),
+            &plain(12, &grid(12, (2, 3))),
+            &Options::new(72),
+        );
+    }
+
+    /// `colr` 18: the replication first, then sYCC → sRGB per pixel (IEC 61966-2-1 Amd 1, the
+    /// matrix of 8 bits), as gs (`m_j3_sub`).
+    #[test]
+    fn jpx_sub420_colr18_upsamples_before_sycc() {
+        let mut jp2 = SUB_420.to_vec();
+        let colr = jp2.windows(5).position(|w| w == b"colr\x01").unwrap();
+        jp2[colr + 7..colr + 11].copy_from_slice(&18u32.to_be_bytes());
+        let pixels: Vec<[u8; 3]> = grid(16, (2, 2))
+            .iter()
+            .map(|p| {
+                let [y, cb, cr] = [
+                    f64::from(p[0]),
+                    f64::from(p[1]) - 128.0,
+                    f64::from(p[2]) - 128.0,
+                ];
+                [
+                    y + 1.402 * cr,
+                    y - 0.3441 * cb - 0.7141 * cr,
+                    y + 1.772 * cb,
+                ]
+                .map(|v| v.clamp(0.0, 255.0).round() as u8)
+            })
+            .collect();
+        same(
+            &page(&jp2, 16, 16, "", None),
+            &plain(16, &pixels),
+            &Options::new(72),
         );
     }
 }

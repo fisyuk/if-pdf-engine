@@ -5,6 +5,7 @@
 mod common;
 
 use common::*;
+use ifpdf_content::cmap::CMapFaultKind;
 use ifpdf_content::{
     Clip, Feature, Flow, Interpreter, Operator, Options, Outcome, Paint, PaintKind, Pos, Scope,
     Segment, Sink, Span, StreamRef,
@@ -31,6 +32,8 @@ struct Grab {
     shots: Vec<Shot>,
     operators: Vec<(Vec<u8>, Span)>,
     depth: usize,
+    /// The refusal by CMap of the font of the last paint.
+    fault: Option<CMapFaultKind>,
 }
 
 impl Sink for Grab {
@@ -42,6 +45,8 @@ impl Sink for Grab {
 
     fn paint(&mut self, paint: &Paint<'_>) -> Flow {
         let state = paint.state;
+        let font = state.text.font.as_ref();
+        self.fault = font.and_then(|font| font.cmap_fault().map(|fault| fault.kind));
         let (kind, segments, glyphs) = match &paint.kind {
             PaintKind::Path { path, .. } => ("path", path.segments.clone(), Vec::new()),
             PaintKind::Text { glyphs, .. } => (
@@ -1459,4 +1464,79 @@ fn tf_of_a_non_dictionary_is_a_missing_font() {
     assert!(got.refused.is_empty(), "{:?}", got.repairs);
     assert_eq!(texts(&got), texts(&want));
     assert_eq!(seen.paints, twin.paints);
+}
+
+/// `/UseCMap` of a CMap stream dictionary (S1-296 measures `s296`, `s296b`, `s296c`): an unknown
+/// name, a number, the stream itself and a stream without a mapping are read as no base, noted; a
+/// cycle of two is refused; a chain of 128 streams, each stating the same code space, is read, one
+/// of 129 is over the limit, also when another font has read its bases before. Catches the stream
+/// itself and a cycle confused, repeated code spaces counted, a wrong limit, and a chain built from
+/// its tail past the limit, which a code lookup recurses along.
+#[test]
+fn use_cmap_of_the_dictionary() {
+    let map = |base: &str, records: &str| {
+        let body = format!(
+            "begincmap 1 begincodespacerange <0000> <FFFF> endcodespacerange {records} endcmap"
+        );
+        stream(format!("/Type /CMap {base}").as_bytes(), body.as_bytes())
+    };
+    let own = "1 begincidchar <0024> 36 endcidchar";
+    // The first stream is object 40, the font shown; the one set before it has object `before`.
+    let shown_after = |before: u32, streams: Vec<Vec<u8>>| {
+        let font = |encoding: u32| {
+            format!(
+                "<</Type /Font /Subtype /Type0 /BaseFont /X /Encoding {encoding} 0 R /DescendantFonts [<</Type /Font /Subtype /CIDFontType2 /BaseFont /X /CIDSystemInfo <</Registry (Adobe) /Ordering (Identity) /Supplement 0>> /FontDescriptor 30 0 R /DW 1000 /W [36 [700]]>>]>>"
+            )
+        };
+        let streams: Vec<_> = (40..).zip(streams).collect();
+        let content = b"BT /B 10 Tf /F 10 Tf <0024> Tj ET";
+        let page = Page::new(content, b"<</Font <</F 14 0 R /B 15 0 R>>>>")
+            .obj(14, font(40).as_bytes())
+            .obj(15, font(before).as_bytes())
+            .obj(30, DESCRIPTOR)
+            .objs(&streams);
+        let (outcome, sink) = grab(&page.bytes());
+        let glyphs = text_shots(&sink);
+        let codes: Vec<_> = glyphs.iter().map(|glyph| (glyph.0, glyph.1)).collect();
+        (outcome, codes, sink.fault)
+    };
+    let shown = |streams| shown_after(40, streams);
+    let read = vec![(36, Some(0.7))];
+    let junk = stream(b"/Type /CMap", b"no map");
+    for (name, streams) in [
+        ("is unknown", vec![map("/UseCMap /NoSuchCMap-H", own)]),
+        (
+            "is neither a name nor a stream",
+            vec![map("/UseCMap 5", own)],
+        ),
+        ("is the stream itself", vec![map("/UseCMap 40 0 R", own)]),
+        (
+            "is a stream that maps no code",
+            vec![map("/UseCMap 41 0 R", own), junk],
+        ),
+    ] {
+        let (outcome, codes, fault) = shown(streams);
+        assert_eq!((codes, fault), (read.clone(), None), "{name}");
+        let note = format!("{name} (ISO 32000-2 9.7.5.3): read without it");
+        assert!(
+            has(&outcome, "pdf.gs_repair", &note),
+            "{:?}",
+            outcome.repairs
+        );
+    }
+    let (_, _, fault) = shown(vec![
+        map("/UseCMap 41 0 R", own),
+        map("/UseCMap 40 0 R", own),
+    ]);
+    assert_eq!(fault, Some(CMapFaultKind::Cycle));
+    let chain = |hops: u32, before: u32| {
+        let bases = (1..=hops).map(|hop| map(&format!("/UseCMap {} 0 R", 40 + hop), ""));
+        shown_after(before, bases.chain([map("", own)]).collect())
+    };
+    let (_, codes, fault) = chain(128, 40);
+    assert_eq!((codes, fault), (read, None));
+    for before in [40, 41] {
+        let (_, _, fault) = chain(129, before);
+        assert_eq!(fault, Some(CMapFaultKind::Limit), "after {before}");
+    }
 }

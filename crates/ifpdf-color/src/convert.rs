@@ -1,5 +1,6 @@
 //! Page colour conversion (brief R2, R5, R7–R9, R11): the colour of an event and the state → the
 //! values of all planes and the mask of the drawn ones, without a raster.
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Weak};
 
@@ -527,9 +528,19 @@ struct Last {
 
 struct Slot {
     /// Keeps the space alive: the address is the key of the record.
-    _space: Arc<ColorSpace>,
+    space: Arc<ColorSpace>,
     prepared: Prepared,
     last: Option<Last>,
+    /// Cached per-space answer of [`Converter::tint_safe`]: populated lazily on first query.
+    tint_safe: Cell<Option<bool>>,
+}
+
+impl Slot {
+    /// The memory estimate of the record without its last result: with the profile bytes the space
+    /// owns ([`held_bytes`]), as the record keeps the space alive.
+    fn memory(&self) -> usize {
+        std::mem::size_of::<Slot>() + self.prepared.memory() + held_bytes(&self.space)
+    }
 }
 
 enum Cached {
@@ -1610,12 +1621,9 @@ impl<'d> Converter<'d> {
                 p: None,
                 profile,
                 ..
-            } => match profile.value() {
-                Some(value) => self
-                    .load_stream(value)?
-                    .is_ok_and(|loaded| loaded.model() == crate::link::Model::Lab),
-                None => false,
-            },
+            } => self
+                .load_src(profile)?
+                .is_ok_and(|loaded| loaded.model() == crate::link::Model::Lab),
             _ => false,
         })
     }
@@ -2370,6 +2378,48 @@ impl<'d> Converter<'d> {
         result
     }
 
+    /// Sound per-space check that evaluating an image in `space` cannot hit a tint function
+    /// fault, cached on [`Slot`] (D3 of S1-298). Mirrors [`Converter::image`]'s early exits and
+    /// active object-kind set without touching `names_pending`.
+    pub fn tint_safe(&mut self, space: &Arc<ColorSpace>) -> Result<bool, Error> {
+        if let ColorSpace::IccBased {
+            n,
+            p,
+            alternate_dropped: true,
+            profile,
+            ..
+        } = &**space
+            && self.unprocessed(*n, *p, profile)?
+        {
+            return Ok(true);
+        }
+        if matches!(&**space, ColorSpace::Pattern { .. }) {
+            return Ok(true);
+        }
+        let before = self.enter();
+        let result = self.tint_safe_set(space);
+        self.leave(before);
+        result
+    }
+
+    fn tint_safe_set(&mut self, space: &Arc<ColorSpace>) -> Result<bool, Error> {
+        let key = self.space_key_of(space);
+        if let Some(Cached::Space(slot)) = self.cache.get(&key) {
+            if let Some(safe) = slot.tint_safe.get() {
+                return Ok(safe);
+            }
+            let safe = prepared_tint_safe(&slot.prepared);
+            slot.tint_safe.set(Some(safe));
+            return Ok(safe);
+        }
+        let slot = self.space_slot(space)?;
+        let safe = prepared_tint_safe(&slot.prepared);
+        slot.tint_safe.set(Some(safe));
+        let memory = slot.memory();
+        self.cache.put(key, Cached::Space(slot), memory)?;
+        Ok(safe)
+    }
+
     /// Whether the profile of an ICCBased space is not processed (the check of
     /// [`Converter::icc`]), once per profile object.
     fn unprocessed(&mut self, n: u8, p: Option<u8>, profile: &Src) -> Result<bool, Error> {
@@ -2708,6 +2758,35 @@ impl<'d> Converter<'d> {
         }
     }
 
+    fn space_key_of(&self, space: &Arc<ColorSpace>) -> Key {
+        let key = match &**space {
+            ColorSpace::DeviceGray => Key::Device(0),
+            ColorSpace::DeviceRGB => Key::Device(1),
+            ColorSpace::DeviceCMYK => Key::Device(2),
+            _ => Key::Space(Arc::as_ptr(space) as usize),
+        };
+        // The target is in the record key (brief S1-20, R9): the mask preparation and the target
+        // values are separate.
+        match &self.target {
+            Target::Planes => match &self.planes_near {
+                Some(space) => Key::Targeted(space_key(space), Box::new(key)),
+                None => key,
+            },
+            Target::MaskGray => Key::Targeted(Arc::from(&b"mask"[..]), Box::new(key)),
+            Target::Process(group) => Key::Targeted(space_key(group), Box::new(key)),
+        }
+    }
+
+    fn space_slot(&mut self, space: &Arc<ColorSpace>) -> Result<Box<Slot>, Error> {
+        let prepared = self.prepare(space)?;
+        Ok(Box::new(Slot {
+            space: space.clone(),
+            prepared,
+            last: None,
+            tint_safe: Cell::new(None),
+        }))
+    }
+
     /// The record of `space` for the target: its key, the record taken from the cache or a new
     /// preparation.
     fn slot_of(&mut self, space: &Arc<ColorSpace>) -> Result<(Key, Box<Slot>), Error> {
@@ -2718,32 +2797,10 @@ impl<'d> Converter<'d> {
         {
             self.names_pending = true;
         }
-        let key = match &**space {
-            ColorSpace::DeviceGray => Key::Device(0),
-            ColorSpace::DeviceRGB => Key::Device(1),
-            ColorSpace::DeviceCMYK => Key::Device(2),
-            _ => Key::Space(Arc::as_ptr(space) as usize),
-        };
-        // The target is in the record key (brief S1-20, R9): the mask preparation and the target
-        // values are separate.
-        let key = match &self.target {
-            Target::Planes => match &self.planes_near {
-                Some(space) => Key::Targeted(space_key(space), Box::new(key)),
-                None => key,
-            },
-            Target::MaskGray => Key::Targeted(Arc::from(&b"mask"[..]), Box::new(key)),
-            Target::Process(group) => Key::Targeted(space_key(group), Box::new(key)),
-        };
+        let key = self.space_key_of(space);
         let slot = match self.cache.take(&key) {
             Some(Cached::Space(slot)) => slot,
-            Some(_) | None => {
-                let prepared = self.prepare(space)?;
-                Box::new(Slot {
-                    _space: space.clone(),
-                    prepared,
-                    last: None,
-                })
-            }
+            Some(_) | None => self.space_slot(space)?,
         };
         Ok((key, slot))
     }
@@ -2781,8 +2838,7 @@ impl<'d> Converter<'d> {
             self.opm1 = last.opm1;
             self.gray_pending |= last.gray_mark;
             let painted = last.painted;
-            let memory =
-                std::mem::size_of::<Slot>() + slot.prepared.memory() + 8 * out.values.len();
+            let memory = slot.memory() + 8 * out.values.len();
             return (Ok(painted), memory);
         }
         out.reset(self.planes.count());
@@ -2803,7 +2859,7 @@ impl<'d> Converter<'d> {
             Ok(painted) => painted,
             Err(error) => {
                 // A cache record is returned on an error too: the preparation is not lost.
-                let memory = std::mem::size_of::<Slot>() + slot.prepared.memory();
+                let memory = slot.memory();
                 return (Err(error), memory);
             }
         };
@@ -2839,10 +2895,7 @@ impl<'d> Converter<'d> {
         last.shade_raw = self.shade_raw;
         self.gray_pending |= self.gray_mark;
         last.ink.clone_from(out);
-        let memory = std::mem::size_of::<Slot>()
-            + slot.prepared.memory()
-            + 8 * out.values.len()
-            + 4 * components.len();
+        let memory = slot.memory() + 8 * out.values.len() + 4 * components.len();
         (Ok(painted), memory)
     }
 
@@ -3677,17 +3730,17 @@ impl<'d> Converter<'d> {
                 profile,
                 ..
             } => {
-                let Some(value) = profile.value() else {
-                    return Ok(false);
-                };
-                let node = Node::Value(value.clone());
-                if self.key_of(&node, b"Range")?.is_some()
-                    && self.numbers(&node, b"Range")?.as_deref() != Some(&[0.0, 1.0][..])
-                {
-                    return Ok(false);
+                // A held profile has no `/Range`: the default [0 1].
+                if let Some(value) = profile.value() {
+                    let node = Node::Value(value.clone());
+                    if self.key_of(&node, b"Range")?.is_some()
+                        && self.numbers(&node, b"Range")?.as_deref() != Some(&[0.0, 1.0][..])
+                    {
+                        return Ok(false);
+                    }
                 }
                 Ok(self
-                    .load_stream(value)?
+                    .load_src(profile)?
                     .is_ok_and(|loaded| loaded.model() == crate::link::Model::Gray))
             }
             _ => Ok(false),
@@ -4561,6 +4614,34 @@ impl<'d> Converter<'d> {
         }
     }
 
+    /// The profile of an ICCBased space: its file stream ([`Converter::load_stream`]) or bytes the
+    /// engine holds ([`held_profile`]); any other source is not a stream.
+    fn load_src(&mut self, profile: &Src) -> Result<Result<Arc<Loaded>, &'static str>, Error> {
+        match profile {
+            Src::Value(value) => self.load_stream(value),
+            Src::Inline(Object::Str(bytes)) => self.load_held(bytes),
+            Src::Inline(_) => Ok(Err(PROFILE_NOT_STREAM)),
+        }
+    }
+
+    /// A profile the engine holds ([`held_profile`]): the `profile_bytes` limit and the lcms
+    /// header as for a file stream; the cache is by the bytes, which its key holds, so the record
+    /// is charged with them whether the profile loads or not (S1-280 P3, security review of M4.4).
+    /// The key and [`Loaded::bytes`] share one buffer; the second charge of a loaded profile is the
+    /// copy of lcms.
+    fn load_held(&mut self, bytes: &[u8]) -> Result<Result<Arc<Loaded>, &'static str>, Error> {
+        let bytes: Arc<[u8]> = Arc::from(bytes);
+        let key = Key::Held(bytes.clone());
+        if let Some(Cached::Profile(found)) = self.cache.get(&key) {
+            return Ok(found.clone());
+        }
+        let loaded = self.loaded_of(bytes.clone())?;
+        let memory = bytes.len() + loaded.as_ref().map_or(64, |_| bytes.len() + 256);
+        self.cache
+            .put(key, Cached::Profile(loaded.clone()), memory)?;
+        Ok(loaded)
+    }
+
     /// The ICCBased profile stream (R7): decompression with the budget `profile_bytes` + 1 and the
     /// page counter, then the lcms header; the cache is by the stream object.
     fn load_stream(&mut self, value: &Value) -> Result<Result<Arc<Loaded>, &'static str>, Error> {
@@ -4636,6 +4717,11 @@ impl<'d> Converter<'d> {
             // gs: 'ignoring zlib error' — a complaint, rule (3).
             Err(_) => return Ok(Err(PROFILE_STREAM_UNREAD)),
         }
+        self.loaded_of(Arc::from(bytes))
+    }
+
+    /// The profile of `bytes`: the `profile_bytes` limit, then the lcms header.
+    fn loaded_of(&self, bytes: Arc<[u8]>) -> Result<Result<Arc<Loaded>, &'static str>, Error> {
         if bytes.len() > self.limits.profile_bytes {
             return Err(Error::Limit {
                 what: "profile_bytes",
@@ -4643,7 +4729,6 @@ impl<'d> Converter<'d> {
                 limit: self.limits.profile_bytes as u64,
             });
         }
-        let bytes: Arc<[u8]> = Arc::from(bytes);
         match Profile::from_bytes(&bytes, &self.icc_limits()) {
             Ok(profile) => Ok(Ok(Arc::new(Loaded { bytes, profile }))),
             Err(error) if error.kind == ifpdf_icc::ErrorKind::Limit => Err(Error::Limit {
@@ -4731,12 +4816,20 @@ impl<'d> Converter<'d> {
                 invalid,
             }))
         };
-        let Some(value) = profile.value() else {
-            let ranges = vec![(0.0, 1.0); usize::from(n)];
-            return not(ranges, "no profile stream", false, true);
+        // A profile the engine holds ([`held_profile`]) has no `/Range`: its default.
+        let node = match profile {
+            Src::Value(value) => Some(Node::Value(value.clone())),
+            Src::Inline(Object::Str(_)) => None,
+            Src::Inline(_) => {
+                let ranges = vec![(0.0, 1.0); usize::from(n)];
+                return not(ranges, "no profile stream", false, true);
+            }
         };
-        let node = Node::Value(value.clone());
-        let given: Option<Vec<(f32, f32)>> = match self.numbers(&node, b"Range")? {
+        let range = match &node {
+            Some(node) => self.numbers(node, b"Range")?,
+            None => None,
+        };
+        let given: Option<Vec<(f32, f32)>> = match range {
             Some(range) if range.len() >= 2 * usize::from(n) => Some(
                 range
                     .as_chunks::<2>()
@@ -4757,7 +4850,7 @@ impl<'d> Converter<'d> {
             .and_then(|given| <[(f32, f32); 3]>::try_from(given).ok())
             .unwrap_or(LAB_ENCODING);
         let ranges = given.unwrap_or_else(|| vec![(0.0, 1.0); usize::from(n)]);
-        let loaded = match self.load_stream(value)? {
+        let loaded = match self.load_src(profile)? {
             Ok(loaded) => loaded,
             // A stream the engine does not read is counted: gs may read it and paint by the
             // profile (measured for a wrong Adler-32 of FlateDecode, gs 10.08: S1-50
@@ -5643,6 +5736,27 @@ const PROFILE_STREAM_UNREAD: &str = "the profile stream does not decode";
 /// Why [`Converter::load_stream`] gives no profile: the ICCBased profile is not a stream.
 const PROFILE_NOT_STREAM: &str = "the profile is not a stream";
 
+/// The profile source of an ICCBased space whose profile the engine holds, not the file: the space
+/// of a JPX image without `/ColorSpace` (ISO 32000-2 §7.4.9: the `colr` profile, sRGB, the gray of
+/// the sRGB curve). The content stream never gives an ICCBased profile as an inline object (its
+/// profile is a stream, ISO 32000-2 Table 65), so the bytes ride in [`Src::Inline`] as a string;
+/// the converter reads them as it reads a profile stream, without a `/Range` (S1-280 P3 M4).
+pub fn held_profile(bytes: &[u8]) -> Src {
+    Src::Inline(Object::Str(bytes.to_vec()))
+}
+
+/// The profile bytes `space` owns: the string of a space over a [`held_profile`]; 0 for any other
+/// space, whose profile stays in the file.
+fn held_bytes(space: &ColorSpace) -> usize {
+    match space {
+        ColorSpace::IccBased {
+            profile: Src::Inline(Object::Str(bytes)),
+            ..
+        } => bytes.len(),
+        _ => 0,
+    }
+}
+
 /// Why [`Converter::load_stream`] gives no profile: the ICC facade does not open the bytes.
 const PROFILE_REFUSED: &str = "the profile does not open";
 
@@ -5790,5 +5904,30 @@ fn array_len(node: &Node) -> Option<usize> {
     match node_object(node) {
         Some(Object::Array(items)) => Some(items.len()),
         _ => None,
+    }
+}
+
+fn prepared_tint_safe(prepared: &Prepared) -> bool {
+    match prepared {
+        Prepared::Nothing
+        | Prepared::All
+        | Prepared::Dropped
+        | Prepared::Leaf(_)
+        | Prepared::Unready(_)
+        | Prepared::Broken(_)
+        | Prepared::Refused {
+            fallback: Fallback::Skip,
+            ..
+        } => true,
+        Prepared::Direct(direct) => match &direct.mix {
+            None => true,
+            Some(mix) => mix.functions.iter().all(|(_, f)| f.fault_free_unit()),
+        },
+        Prepared::Alternate(alt) => alt.function.fault_free_unit(),
+        Prepared::Indexed(indexed) => prepared_tint_safe(&indexed.base),
+        Prepared::Refused {
+            fallback: Fallback::Space(inner),
+            ..
+        } => prepared_tint_safe(inner),
     }
 }

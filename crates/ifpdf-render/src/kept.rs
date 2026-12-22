@@ -29,26 +29,28 @@ use crate::{ColorLimits, KeepBlack, Options, PageRecord, PreparedPage, Profiles}
 ///   The store holds an `Arc` of the document: while it lives the document cannot be edited or
 ///   dropped.
 /// - **One `Profiles` value.** A link is kept for the colour configuration of the render
-///   ([`Options::profiles`], [`Options::color`], [`Options::draft`], [`Options::bpc`],
-///   [`Options::keep_black`], the colour keys, [`Options::color_gs`] and its rollback). `Profiles`
-///   compares by pointer: a caller reuses one `Profiles` value across the renders of a store; a new
-///   one is another configuration and builds its links again.
+///   ([`Options::profiles`], [`Options::color`] but its spot ceiling, [`Options::draft`],
+///   [`Options::bpc`], [`Options::keep_black`], the colour keys, [`Options::color_gs`] and its
+///   rollback). `Profiles` compares by pointer: a caller reuses one `Profiles` value across the
+///   renders of a store; a new one is another configuration and builds its links again.
 /// - **Bound.** The store holds at most `limit` bytes (the links' transform memory, the image rows
 ///   and their notes, and the images being captured), the least recently used entries evicted
 ///   first (under a set [`crate::Limits::cut_page_bytes`], the cut page records it kept leave
-///   before every other entry); an entry larger than the limit less the captures in progress is
-///   not kept, `0` keeps nothing. The store's bytes are outside the render's `memory` limit. An
-///   image record is not reserved before its decode, and an image larger than the limit or
-///   [`crate::Limits::image_bytes`] is not captured. A capture counts as it grows: in chunks of
-///   whole rows, each charged to the limit before it is allocated, evicting entries. A capture
+///   before every other entry, but for those of a window that holds the whole page); an entry
+///   larger than the limit less the captures in progress is not kept, `0` keeps nothing. The
+///   store's bytes are outside the render's `memory` limit. An image record is not reserved before
+///   its decode, and an image larger than the limit or [`crate::Limits::image_bytes`] is not
+///   captured. A capture counts as it grows: in chunks of whole rows, each charged to the limit
+///   before it is allocated, evicting entries. A capture
 ///   whose next chunk does not fit beside the other captures in progress is dropped and the image
 ///   decoded as without it. A capture that ends early (a stopped or failed decode) may already
 ///   have evicted entries. An entry evicted while a render still reads it (a record being served)
 ///   is freed when that render drops it.
 /// - **Windows and levels.** A page record is kept per page and per options, [`Options::window`],
-///   [`Options::threads`] and [`crate::Limits::memory`] aside: every window of one resolution (a
-///   zoom level of a viewer) shares it at any thread count and memory limit, and a tile of a kept
-///   level replays only the rasterisation of the page's fill list. A record whose render charged a
+///   [`Options::threads`], [`crate::Limits::memory`], [`crate::Limits::cut_page_bytes`] and
+///   [`ColorLimits::spots`] aside: every window of one resolution (a zoom level of a viewer) shares
+///   it at any thread count, memory limit and spot ceiling, and a tile of a kept level replays only
+///   the rasterisation of the page's fill list. A record whose render charged a
 ///   tiling pattern's tile sample raster (once per thread) serves only renders of its own thread
 ///   count. A window's records are those of what it processes (it leaves out the objects that
 ///   miss it and cuts an image draw to its area), and whatever serves a render gives that
@@ -66,13 +68,18 @@ use crate::{ColorLimits, KeepBlack, Options, PageRecord, PreparedPage, Profiles}
 ///   record from the prepared page and then refused. Records of several resolutions live at once,
 ///   evicted least recently used first with the other entries. A record whose render left an object
 ///   out or cut a draw to its window is not kept when larger than [`crate::Limits::cut_page_bytes`]
-///   ([`KeptStats::cut_pages_dropped`]).
+///   ([`KeptStats::cut_pages_dropped`]), and the render stops collecting it once it passes them; a
+///   record of a window that holds the whole page is not bounded: it serves every repeat of that
+///   window.
 /// - **Not served.** A record serves only a render whose fresh path is the fill list in one pass
-///   ([`Options::threads`] above 1 or [`Options::band_rows`] set, and a page taller than one band,
-///   or a window that leaves out page rows (or columns of a composed page)) and whose own planes'
-///   memory, with the record's largest need of the content's run above it, is within
-///   [`crate::Limits::memory`]. A whole page painted in one band and a render in several passes
-///   ([`crate::render_rows`]) render fresh, with links and images still served.
+///   and whose own planes' memory, with the record's largest need of the content's run above it, is
+///   within [`crate::Limits::memory`]. The fill list is the path of every window render that is not
+///   rough, at any height of the window, the whole page included, and at any thread count; and of a
+///   render without a window whose page is taller than one band ([`Options::threads`] above 1 or
+///   [`Options::band_rows`] set). A page rendered without a window in one band and a render in
+///   several passes ([`crate::render_rows`]) render fresh, with links and images still served, and
+///   put no record; a rough window render ([`Options::rough_window`]) neither puts one nor takes
+///   one.
 ///   [`KeptStats::pages`] counts the records, [`KeptStats::page_hits`] the renders served.
 /// - **Entries of other crates.** [`KeptDocument::entry`] keeps a value another crate builds for
 ///   this document (the preview's output link), counted and evicted with the rest.
@@ -257,8 +264,9 @@ pub struct KeptStats {
     pub records_rejected: u64,
     /// The records offered to the hook: its `put` calls.
     pub records_put: u64,
-    /// Page records whose render cut an image or a shading draw to its window, not kept because
-    /// their bytes passed [`crate::Limits::cut_page_bytes`] (brief S1-268 P1, D5).
+    /// Page records whose render left an object out or cut a draw to its window, not kept because
+    /// their bytes passed [`crate::Limits::cut_page_bytes`] (brief S1-268 P1, D5): refused at the
+    /// put, or dropped as they grew (S1-301).
     pub cut_pages_dropped: u64,
 }
 
@@ -323,8 +331,9 @@ struct Conf {
 #[derive(Clone, PartialEq)]
 struct Config {
     profiles: Profiles,
-    /// Whole: `icc_memory` and `profile_bytes` refuse inside the link build, whose peak
-    /// `ifpdf-icc` does not report, so a hit could not replay their refusal.
+    /// `icc_memory` and `profile_bytes` refuse inside the link build, whose peak `ifpdf-icc` does
+    /// not report, so a hit could not replay their refusal. `spots` is 0 here (brief S1-301 P1,
+    /// D4): the ceiling refuses the page's planes before any link and chooses nothing a link holds.
     color: ColorLimits,
     draft: bool,
     bpc: bool,
@@ -338,7 +347,10 @@ impl Config {
     fn of(options: &Options) -> Config {
         Config {
             profiles: options.profiles.clone(),
-            color: options.color,
+            color: ColorLimits {
+                spots: 0,
+                ..options.color
+            },
             draft: options.draft,
             bpc: options.bpc,
             keep_black: options.keep_black,
@@ -754,6 +766,14 @@ impl KeptDocument {
         }
     }
 
+    /// A cut page record whose capture dropped itself past [`crate::Limits::cut_page_bytes`]
+    /// (S1-301 P1): counted as one [`KeptDocument::put_page`] refuses.
+    pub(crate) fn cut_page_dropped(&self) {
+        if let Some(mut store) = self.lock() {
+            store.stats.cut_pages_dropped += 1;
+        }
+    }
+
     /// The prepared page of `key` (brief S1-215 P4 (C)), with an access; counted in neither
     /// [`KeptStats::hits`] nor [`KeptStats::misses`].
     pub(crate) fn prepared(&self, key: &PageKey) -> Option<Arc<PreparedPage>> {
@@ -995,10 +1015,10 @@ impl Drop for Charge {
 
 /// The key of a page record (brief S1-178 P2, D10): the page (its number and every field a render
 /// reads), the pass mode (in memory or streaming), and the whole [`Options`] except `window`,
-/// `cancel`, `kept`, `limits.memory`, `limits.cut_page_bytes` and `threads`, compared by
-/// equality. The clone holds no store: a key holding `kept` would hold its own store in an `Arc`
-/// cycle, and no store or document would ever be freed. `cut` is the window's held area of a
-/// record whose phase A cut an image draw's sampling, `None` for a record that cut none (brief
+/// `cancel`, `kept`, `limits.memory`, `limits.cut_page_bytes`, `color.spots` and `threads`,
+/// compared by equality. The clone holds no store: a key holding `kept` would hold its own store in
+/// an `Arc` cycle, and no store or document would ever be freed. `cut` is the window's held area of
+/// a record whose phase A cut an image draw's sampling, `None` for a record that cut none (brief
 /// S1-207 P1, D4).
 ///
 /// The memory limit is left out (brief S1-215 P4, the coordinator's decision 7; the audit in
@@ -1007,6 +1027,10 @@ impl Drop for Charge {
 /// plan, its bands, the image pass cache of a plan of several passes), and a render served by
 /// either checks its own allocations against its own limit (a page record serves only within
 /// it, [`crate::render`]; a prepared page's calls go to a device of the render's own limits).
+///
+/// The spot ceiling is left out (brief S1-301 P1, D4): it only refuses a page with more spot
+/// planes, and a render whose head comes from the store makes the same check itself
+/// ([`crate::render`]).
 ///
 /// The thread count is left out (brief S1-215 P4, the coordinator's decision 8; the audit in
 /// `docs/tasks/S1-215/design.md`, (vi)): it chooses the bands of a render (whether a record
@@ -1039,11 +1063,17 @@ impl PageKey {
             options: Options {
                 kept: None,
                 window: None,
+                // S1-293: a render with a key is an exact one, whatever the option says.
+                rough_window: false,
                 cancel: ifpdf_host::Cancel::default(),
                 limits: crate::Limits {
                     memory: 0,
                     cut_page_bytes: 0,
                     ..options.limits
+                },
+                color: ColorLimits {
+                    spots: 0,
+                    ..options.color
                 },
                 threads: 0,
                 ..options.clone()

@@ -57,8 +57,8 @@ Every raster device of the command line draws pages with this renderer
   [Ghostscript compatibility](compatibility.md).
 - Images: DCT, JPEG 2000, JBIG2 and CCITT data, masks, `/Decode`, 16-bit samples,
   interpolation (`ifpdf-image`, `ifpdf-jpeg`, `ifpdf-jpx`).
-- Text: Type 1, TrueType, CFF and Type 3 fonts through FreeType, every text rendering
-  mode (`Tr`), text used as a clip (`ifpdf-font`, `ifpdf-freetype`).
+- Text: Type 1, TrueType, CFF (including OpenType CFF2) and Type 3 fonts through FreeType,
+  every text rendering mode (`Tr`), text used as a clip (`ifpdf-font`, `ifpdf-freetype`).
 - Stroked text (`Tr` 1, 2, 5 and 6), also when it clips; where text is drawn by the
   standard rather than as Ghostscript draws it, one warning says so.
 - Glyph widths of CID-keyed CFF fonts.

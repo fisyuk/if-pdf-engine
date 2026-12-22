@@ -351,9 +351,10 @@ pub fn run(doc: &mut Document, plan: &TextPaths, limits: &Limits) -> Result<Repo
             // BT…ET; unknown, with text on the page, is also a refusal.
             for w in &outcome.repairs {
                 // K15 (brief S1-102, D3, the coordinator's ruling on Q1): a name taken from the
-                // resources of the calling stream, as gs does, is converted as before; every other
-                // repair inside a text object still refuses.
-                if ifpdf_content::caller_resources(w) {
+                // resources of the calling stream, as gs does, is converted as before. So is text in
+                // a font with a repaired CMap (S1-296 P2); every other repair inside a text object
+                // still refuses.
+                if ifpdf_content::caller_resources(w) || ifpdf_content::cmap::repaired(w) {
                     continue;
                 }
                 let inside = match (w.object, w.offset) {

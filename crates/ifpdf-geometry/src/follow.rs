@@ -10,7 +10,8 @@ use ifpdf_content::{
 };
 use ifpdf_font::Fonts;
 use ifpdf_model::{
-    Annotation, Document, LayerChoice, LayerChoiceError, Object as Obj, Omitted, Page, Rect, Value,
+    Annotation, Document, LayerChoice, LayerChoiceError, Object as Obj, Omitted, Page, Rect,
+    Repaired, Value,
 };
 
 use crate::clip::Node;
@@ -560,6 +561,19 @@ impl<L: Sink + ?Sized, F: Follow + ?Sized> Sink for Tee<'_, L, F> {
         self.lead.takes_records()
     }
 
+    /// The lead alone: a follower that draws must not put a stand-in into the text of its lead.
+    fn draws_broken_cmaps(&self) -> bool {
+        self.lead.draws_broken_cmaps()
+    }
+
+    fn takes_repairs(&self) -> bool {
+        self.lead.takes_repairs()
+    }
+
+    fn repaired(&mut self, record: Repaired) {
+        self.lead.repaired(record);
+    }
+
     fn form_region(&mut self, region: &FormRegion<'_>) {
         self.lead.form_region(region);
     }
@@ -651,6 +665,18 @@ impl Sink for Follower<'_, '_> {
 
     fn omitted(&mut self, record: Omitted) {
         self.walk.omitted(record);
+    }
+
+    fn takes_repairs(&self) -> bool {
+        self.walk.takes_repairs()
+    }
+
+    fn repaired(&mut self, record: Repaired) {
+        self.walk.repaired(record);
+    }
+
+    fn draws_broken_cmaps(&self) -> bool {
+        self.walk.draws_broken_cmaps()
     }
 }
 

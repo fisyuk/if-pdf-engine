@@ -5,9 +5,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use ifpdf_model::{Error, Name, Object, Value};
+use ifpdf_model::{Error, Name, ObjId, Object, Value};
 
-use crate::cmap::{self, CMap};
+use crate::cmap::{self, CMap, CMapFault, CMapFaultKind};
 use crate::matrix::Matrix;
 use crate::memo::{ENTRY, Memo, Place};
 use crate::read::{Reads, gs_number, number, resolve};
@@ -115,7 +115,7 @@ enum Widths {
     },
     /// Type0 with a known CMap: `/W` by CID (the first match, §12.4) and `/DW`.
     Cid { default: Num, ranges: Index<Num> },
-    /// From the font program: no `/Widths`, they are discarded (§13) or `/W` is not by Table 117
+    /// From the font program: no `/Widths`, they are discarded (§13) or `/W` is not by Table 115
     /// (§12.4).
     Program,
     /// Not known: the CMap is unknown or not parsed (a font refusal, brief S1-41, R5).
@@ -139,7 +139,7 @@ pub(crate) enum Width {
 struct Vertical {
     /// `vy`, `w1y` from `/DW2`; the defaults are 880 and −1000.
     default: [Num; 2],
-    /// `/W2`: `w1y`, `vx`, `vy`. `None` means an element not by Table 118: gs takes the metrics
+    /// `/W2`: `w1y`, `vx`, `vy`. `None` means an element not by Table 115: gs takes the metrics
     /// from the program (not measured); for us the positions are unknown.
     ranges: Option<Index<[Num; 3]>>,
 }
@@ -261,10 +261,10 @@ pub struct Type3 {
     /// `/BaseEncoding`, without it StandardEncoding) → `/CharProcs`. The name from `/Differences`
     /// is not in `/CharProcs`: there is no glyph (ISO 32000-1 §9.6.5: 'no glyph shall be painted';
     /// gs draws `/.notdef`); a code outside `/Differences` (the encoding is not complete, the input
-    /// violates Table 112) is as in gs: no procedure, `/.notdef`.
+    /// violates Table 110) is as in gs: no procedure, `/.notdef`.
     pub procs: BTreeMap<u32, Value>,
-    /// The codes whose `/CharProcs` value is not a stream (broken input, Table 112: 'each value
-    /// shall be a content stream'): gs gives a showing operator error, the rest of the string is
+    /// The codes whose `/CharProcs` value is not a stream (broken input, Table 110: the value
+    /// 'shall be a content stream'): gs gives a showing operator error, the rest of the string is
     /// not drawn, the position is as before the operator (measurement: the `*-proc-*` cases of
     /// `ifpdf-render/tests/text.tsv`; diff review of step 4, N11).
     pub broken: BTreeSet<u32>,
@@ -278,7 +278,7 @@ pub struct Type3 {
     /// standard there is no glyph, gs draws `/.notdef` (`pdf.by_standard`, brief S1-18, step 5).
     pub(crate) gs_notdef: BTreeSet<u32>,
     /// `/MissingWidth` of the descriptor: the gs width of the codes outside FirstChar…LastChar (by
-    /// the standard, 0, Table 112).
+    /// the standard, 0, Table 110).
     pub(crate) gs_missing: f64,
 }
 
@@ -290,17 +290,18 @@ pub struct Font {
     pub kind: FontKind,
     pub cmap: Option<CMapKind>,
     pub type3: Option<Type3>,
-    /// There is a program (`FontFile*` of the descriptor; for Type0, of the descendant). Type 3
-    /// always has one.
+    /// Drawn with its own program: a `FontFile*` stream of the descriptor (for Type 0, of the
+    /// descendant) whose first filter is not one of `UNDRAWN_FILTERS`; Type 3 always. A Type 0 font
+    /// refused by CMap keeps `true` whatever the filter.
     pub embedded: bool,
     /// The substitution of a non-embedded font (brief S1-41): a simple `Type1`, `MMType1` (brief
     /// S1-168, D2), `TrueType` is R6, Type0 with a non-embedded descendant is
     /// [`Substitute::Cjk`] (R7; for a refusal by CMap, `None`); for an embedded one and Type 3,
     /// `None`.
     pub substitute: Option<Substitute>,
-    /// The parsed CMap of a Type0, not `Identity-*` (brief S1-41, R1, R2); `Err` is the text of the
-    /// font refusal (an unknown name, a broken stream; R5).
-    table: Option<Result<Arc<CMap>, String>>,
+    /// The parsed CMap of a Type0, not `Identity-*` (brief S1-41, R1, R2); `Err` is the font
+    /// refusal (an unknown name, a broken stream; R5).
+    table: Option<Result<Arc<CMap>, CMapFault>>,
     widths: Widths,
     vertical: Option<Vertical>,
     /// The warnings of reading the font (code, text): set at `Tf`.
@@ -430,7 +431,7 @@ impl Font {
     }
 
     /// Vertical writing whose `/W2` did not parse (ISO 32000-2 Table 115, 9.7.4.3; the font's note
-    /// "CID font /W2 is not by Table 118"): the vertical positions are unknown (brief S1-280 P1, S4).
+    /// "CID font /W2 is not by Table 115"): the vertical positions are unknown (brief S1-280 P1, S4).
     pub fn vertical_widths_unparsed(&self) -> bool {
         self.vertical
             .as_ref()
@@ -439,8 +440,13 @@ impl Font {
 
     /// A font refusal by CMap (brief S1-41, R5): an unknown name or a broken stream.
     pub fn cmap_refusal(&self) -> Option<&str> {
+        self.cmap_fault().map(|fault| fault.text.as_str())
+    }
+
+    /// The refusal of [`Font::cmap_refusal`] with its kind.
+    pub fn cmap_fault(&self) -> Option<&CMapFault> {
         match &self.table {
-            Some(Err(why)) => Some(why),
+            Some(Err(fault)) => Some(fault),
             _ => None,
         }
     }
@@ -521,7 +527,7 @@ impl Font {
         }
     }
 
-    /// The width of a Type 3 code by the standard (0 outside FirstChar…LastChar, Table 112) is not
+    /// The width of a Type 3 code by the standard (0 outside FirstChar…LastChar, Table 110) is not
     /// the one of gs (`/MissingWidth`).
     pub(crate) fn type3_width_differs(&self, code: u32) -> bool {
         let Some(type3) = &self.type3 else {
@@ -602,12 +608,44 @@ impl Font {
 /// A font parse refusal: class G at `Tf` (the reason text).
 pub(crate) type Refusal = String;
 
-/// Parse the font dictionary `value` (already dereferenced).
+/// Why a font did not load.
+#[derive(Clone, Debug)]
+pub(crate) enum Unloaded {
+    /// A Type0 `/Encoding` that names no CMap ([`CMapFaultKind::UnknownName`]).
+    CMap(CMapFault),
+    Other(Refusal),
+}
+
+impl Unloaded {
+    pub(crate) fn text(&self) -> &str {
+        match self {
+            Unloaded::CMap(fault) => &fault.text,
+            Unloaded::Other(text) => text,
+        }
+    }
+}
+
+impl std::fmt::Display for Unloaded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.text())
+    }
+}
+
+impl From<&str> for Unloaded {
+    fn from(text: &str) -> Self {
+        Unloaded::Other(text.into())
+    }
+}
+
+/// Parse the font dictionary `value` (already dereferenced). `unmapped`: a CMap stream without any
+/// mapping gives the font [`CMap::unmapped`], the answer of the run's sink to
+/// [`crate::Sink::draws_broken_cmaps`]; a font memory lives for one run, so for one answer.
 pub(crate) fn load(
     memo: &mut Memo<'_>,
     value: Value,
     place: Place,
-) -> Result<Result<Font, Refusal>, Error> {
+    unmapped: bool,
+) -> Result<Result<Font, Unloaded>, Error> {
     let reads: &mut dyn Reads = memo;
     let Some(dict) = value.dict() else {
         return Ok(Err("font resource is not a dictionary".into()));
@@ -632,16 +670,16 @@ pub(crate) fn load(
         b"TrueType" => FontKind::TrueType,
         b"Type3" => FontKind::Type3,
         b"Type0" => FontKind::Type0,
-        _ => return Ok(Err("font /Subtype is not from Table 110".into())),
+        _ => return Ok(Err("font /Subtype is not from Table 108".into())),
     };
     match kind {
-        FontKind::Type0 => type0(memo, value, place),
+        FontKind::Type0 => type0(memo, value, place, unmapped),
         FontKind::Type3 => type3(memo, value, place),
         _ => {
             let mut notes = Vec::new();
             let widths = match simple_widths(reads, &value, &mut notes)? {
                 Ok(widths) => widths,
-                Err(refusal) => return Ok(Err(refusal)),
+                Err(refusal) => return Ok(Err(Unloaded::Other(refusal))),
             };
             // D4 of S1-109: `/Type1` and `/TrueType` only; `/MMType1` is not measured.
             let unread = match kind {
@@ -856,17 +894,24 @@ fn simple_widths(
     }))
 }
 
-fn type0(memo: &mut Memo<'_>, value: Value, place: Place) -> Result<Result<Font, Refusal>, Error> {
+fn type0(
+    memo: &mut Memo<'_>,
+    value: Value,
+    place: Place,
+    unmapped: bool,
+) -> Result<Result<Font, Unloaded>, Error> {
     let mut notes = Vec::new();
+    let unknown = |text: String| CMapFault::new(CMapFaultKind::UnknownName, text);
     let (cmap, table) = match get(memo, &value, b"Encoding")? {
         Some(encoding) if encoding.stream().is_some() => {
             let table = stream_cmap(memo, &encoding, 0)?;
             if let Ok(table) = &table {
                 notes.extend(table.notes.iter().map(|n| ("pdf.content", n.clone())));
+                notes.extend(table.repairs().into_iter().map(|n| ("pdf.gs_repair", n)));
                 if let Ok(Some(dict)) = integer_of(memo, encoding.key(b"WMode"))?
                     && dict != i64::from(table.wmode)
                 {
-                    // Table 120: 'shall be the same as the value of WMode in the CMap file'; gs
+                    // Table 118: 'shall be the same as the value of WMode in the CMap file'; gs
                     // takes the body (measurement S1-41, step 2.1).
                     notes.push((
                         "pdf.content",
@@ -877,6 +922,18 @@ fn type0(memo: &mut Memo<'_>, value: Value, place: Place) -> Result<Result<Font,
                     ));
                 }
             }
+            let table = match table {
+                Err(fault) if unmapped && fault.kind == CMapFaultKind::NoMapping => {
+                    notes.push((
+                        "pdf.gs_repair",
+                        format!(
+                            "{fault} (ISO 32000-2 9.7.5.3): read as codes of 4 bytes, each CID 0"
+                        ),
+                    ));
+                    Ok(Arc::new(CMap::unmapped()))
+                }
+                table => table,
+            };
             (CMapKind::Stream, Some(table))
         }
         Some(encoding) => match encoding.object() {
@@ -884,7 +941,10 @@ fn type0(memo: &mut Memo<'_>, value: Value, place: Place) -> Result<Result<Font,
                 b"Identity-H" => (CMapKind::IdentityH, None),
                 b"Identity-V" => (CMapKind::IdentityV, None),
                 other => match cmap::predefined(other) {
-                    Some(table) => (CMapKind::Predefined(name.clone()), Some(table)),
+                    Some(table) => {
+                        let table = table.map_err(|why| CMapFault::new(CMapFaultKind::Broken, why));
+                        (CMapKind::Predefined(name.clone()), Some(table))
+                    }
                     // D3 of brief S1-168 (measure `s1168_cmap`): an unknown name gs reads
                     // exactly as `Identity-H`, silently; ISO 32000-2 §9.7.5.2 allows only the
                     // names of Table 116.
@@ -899,19 +959,22 @@ fn type0(memo: &mut Memo<'_>, value: Value, place: Place) -> Result<Result<Font,
                         (CMapKind::IdentityH, None)
                     }
                     None => {
-                        let unknown =
-                            format!("CMap /{} is unknown", String::from_utf8_lossy(other));
-                        (CMapKind::Predefined(name.clone()), Some(Err(unknown)))
+                        let text = format!("CMap /{} is unknown", String::from_utf8_lossy(other));
+                        (CMapKind::Predefined(name.clone()), Some(Err(unknown(text))))
                     }
                 },
             },
             _ => {
-                return Ok(Err(
-                    "Type0 font /Encoding is neither a name nor a stream".into()
-                ));
+                return Ok(Err(Unloaded::CMap(unknown(
+                    "Type0 font /Encoding is neither a name nor a stream".into(),
+                ))));
             }
         },
-        None => return Ok(Err("Type0 font has no /Encoding".into())),
+        None => {
+            return Ok(Err(Unloaded::CMap(unknown(
+                "Type0 font has no /Encoding".into(),
+            ))));
+        }
     };
     let reads: &mut dyn Reads = memo;
     let descendant = match get(reads, &value, b"DescendantFonts")? {
@@ -936,7 +999,7 @@ fn type0(memo: &mut Memo<'_>, value: Value, place: Place) -> Result<Result<Font,
                 None => {
                     notes.push((
                         "pdf.content",
-                        "CID font /W is not by Table 117: widths from the program".into(),
+                        "CID font /W is not by Table 115: widths from the program".into(),
                     ));
                     Widths::Program
                 }
@@ -970,7 +1033,7 @@ fn type0(memo: &mut Memo<'_>, value: Value, place: Place) -> Result<Result<Font,
                 if found.is_none() {
                     notes.push((
                         "pdf.content",
-                        "CID font /W2 is not by Table 118: the positions are unknown".into(),
+                        "CID font /W2 is not by Table 115: the positions are unknown".into(),
                     ));
                 }
                 found
@@ -998,7 +1061,7 @@ fn type0(memo: &mut Memo<'_>, value: Value, place: Place) -> Result<Result<Font,
         type3: None,
         embedded,
         substitute,
-        table: table.map(|t| t.map_err(|why| why.to_string())),
+        table,
         widths,
         vertical,
         notes,
@@ -1008,65 +1071,124 @@ fn type0(memo: &mut Memo<'_>, value: Value, place: Place) -> Result<Result<Font,
 }
 
 /// The CMap stream `encoding` (brief S1-41, R2): once per run per object, the weight is in `held`;
-/// the base is the body's `usecmap`, otherwise the dictionary's `/UseCMap` (a name or a stream,
-/// depth ≤ 8, a cycle is a refusal). `Err` is the text of the font refusal.
+/// the base is the body's `usecmap`, otherwise the dictionary's `/UseCMap` ([`dictionary_base`]).
+/// `Err` is the font refusal.
 fn stream_cmap(
     memo: &mut Memo<'_>,
     encoding: &Value,
     depth: usize,
-) -> Result<Result<Arc<CMap>, String>, Error> {
-    let id = encoding.id().unwrap_or_else(|| encoding.holder());
+) -> Result<Result<Arc<CMap>, CMapFault>, Error> {
+    let id = stream_id(encoding);
     if let Some(found) = memo.cmaps.get(&id) {
         return Ok(found.clone());
     }
-    if depth > cmap::MAX_DEPTH {
-        return Ok(Err("CMap stream: /UseCMap deeper than 8".into()));
+    if depth > cmap::MAX_STREAM_DEPTH {
+        return Ok(Err(too_deep()));
     }
     // While a stream is being parsed, a reference to it is a cycle.
-    memo.cmaps
-        .insert(id, Err("CMap stream: /UseCMap is circular".into()));
+    let cycle = CMapFault::new(CMapFaultKind::Cycle, "CMap stream: /UseCMap is circular");
+    memo.cmaps.insert(id, Err(cycle));
+    let not_parsed = |fault: CMapFault| {
+        CMapFault::new(
+            fault.kind,
+            format!("CMap stream not parsed: {}", fault.text),
+        )
+    };
     let data = memo.decode(encoding)?;
+    // What is held already of the entries of this stream.
+    let mut held = 0;
     let built = match cmap::parse_body(&data) {
-        Err(why) => Err(format!("CMap stream not parsed: {why}")),
-        Ok(parsed) => {
+        Err(fault) => Err(not_parsed(fault)),
+        Ok(mut parsed) => {
             let base = match parsed.usecmap() {
-                Some(name) => Some(match cmap::predefined(name) {
-                    Some(found) => found,
-                    None => Err(format!(
-                        "CMap stream: usecmap /{} is unknown",
-                        String::from_utf8_lossy(name)
-                    )),
-                }),
-                None => match get(memo, encoding, b"UseCMap")? {
-                    Some(base) if base.stream().is_some() => {
-                        Some(stream_cmap(memo, &base, depth + 1)?)
-                    }
-                    Some(base) => match base.object() {
-                        Some(Object::Name(name)) => Some(match cmap::predefined(name.as_bytes()) {
-                            Some(found) => found,
-                            None => Err(format!(
-                                "CMap stream: /UseCMap /{} is unknown",
-                                String::from_utf8_lossy(name.as_bytes())
-                            )),
-                        }),
-                        _ => None,
-                    },
-                    None => None,
-                },
+                Some(name) => cmap::body_base(name).map(Some),
+                None => dictionary_base(memo, encoding, &mut parsed, depth, &mut held)?,
             };
-            match base.transpose() {
+            match base {
                 Ok(base) => cmap::assemble(parsed, base)
                     .map(Arc::new)
-                    .map_err(|why| format!("CMap stream not parsed: {why}")),
-                Err(why) => Err(why),
+                    .map_err(not_parsed),
+                Err(fault) => Err(fault),
             }
         }
     };
     if let Ok(table) = &built {
-        memo.retain(ENTRY + table.weight(), Some(encoding.holder()))?;
+        let weight = (ENTRY + table.weight()).saturating_sub(held);
+        memo.retain(weight, Some(encoding.holder()))?;
     }
     memo.cmaps.insert(id, built.clone());
     Ok(built)
+}
+
+fn too_deep() -> CMapFault {
+    CMapFault::new(
+        CMapFaultKind::Limit,
+        format!(
+            "CMap stream: /UseCMap deeper than {}",
+            cmap::MAX_STREAM_DEPTH
+        ),
+    )
+}
+
+/// The object of a CMap stream.
+fn stream_id(stream: &Value) -> ObjId {
+    stream.id().unwrap_or_else(|| stream.holder())
+}
+
+/// The base by `/UseCMap` of the dictionary of the CMap stream `encoding` (ISO 32000-2 9.7.5.3, a
+/// name or a stream). gs reads the stream without a base where the name is unknown, the object is
+/// of another type, the base is the stream itself or maps no code (S1-296 measures `s296`, `s296b`,
+/// `uu_*`, `cy_self`, `ub_*`); any other refusal of the base is one of the font. The entries of
+/// `parsed` live while the base and its own bases are read, so they are retained before, in `held`.
+fn dictionary_base(
+    memo: &mut Memo<'_>,
+    encoding: &Value,
+    parsed: &mut cmap::Parsed,
+    depth: usize,
+    held: &mut usize,
+) -> Result<Result<Option<Arc<CMap>>, CMapFault>, Error> {
+    let weight = parsed.weight();
+    let mut ignore = |what: &str, base: bool| {
+        parsed.ignore_base(
+            format!("CMap stream: /UseCMap {what} (ISO 32000-2 9.7.5.3): read without it"),
+            base,
+        );
+        Ok(Ok(None))
+    };
+    let Some(base) = get(memo, encoding, b"UseCMap")? else {
+        return Ok(Ok(None));
+    };
+    if base.stream().is_some() {
+        if stream_id(&base) == stream_id(encoding) {
+            return ignore("is the stream itself", true);
+        }
+        *held = weight;
+        memo.retain(weight, Some(encoding.holder()))?;
+        return match stream_cmap(memo, &base, depth + 1)? {
+            // A base another font has read before knows no `depth`: its own chain counts.
+            Ok(base) if base.is_deepest() => Ok(Err(too_deep())),
+            Ok(base) => Ok(Ok(Some(base))),
+            Err(fault) => match fault.kind {
+                CMapFaultKind::NoMapping => ignore("is a stream that maps no code", true),
+                // Unmeasured: what gs reads where the body of a base names an unknown CMap.
+                CMapFaultKind::UnknownBase => {
+                    Ok(Err(CMapFault::new(CMapFaultKind::Broken, fault.text)))
+                }
+                _ => Ok(Err(fault)),
+            },
+        };
+    }
+    match base.object() {
+        Some(Object::Name(name)) => match cmap::predefined(name.as_bytes()) {
+            Some(Ok(found)) => Ok(Ok(Some(found))),
+            Some(Err(why)) => Ok(Err(CMapFault::new(CMapFaultKind::Broken, why))),
+            None => {
+                let name = String::from_utf8_lossy(name.as_bytes());
+                ignore(&format!("/{name} is unknown"), true)
+            }
+        },
+        _ => ignore("is neither a name nor a stream", false),
+    }
 }
 
 /// A CID from a number: an integer 0…2³² − 1.
@@ -1075,7 +1197,7 @@ fn cid_of(value: Num) -> Option<u32> {
     (v.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&v)).then_some(v as u32)
 }
 
-/// The `/W` segments (§9.7.4.3, Table 117) in file order; `None` means not by the table.
+/// The `/W` segments (9.7.4.3, Table 115) in file order; `None` means not by the table.
 #[allow(clippy::type_complexity)]
 fn w_ranges(
     reads: &mut dyn Reads,
@@ -1125,7 +1247,7 @@ fn w_ranges(
     Ok(Some(ranges))
 }
 
-/// The `/W2` segments (§9.7.4.3, Table 118) in file order: `c [w1y vx vy …]` (only a whole number
+/// The `/W2` segments (9.7.4.3, Table 115) in file order: `c [w1y vx vy …]` (only a whole number
 /// of triples) and `c_first c_last w1y vx vy`; `None` means not by the table.
 #[allow(clippy::type_complexity)]
 fn w2_ranges(
@@ -1211,7 +1333,7 @@ pub fn encoding_names(name: &[u8]) -> Option<Vec<Option<&'static str>>> {
     Some((0..256).map(|code| encoding_name(table, code)).collect())
 }
 
-fn type3(memo: &mut Memo<'_>, value: Value, place: Place) -> Result<Result<Font, Refusal>, Error> {
+fn type3(memo: &mut Memo<'_>, value: Value, place: Place) -> Result<Result<Font, Unloaded>, Error> {
     let reads: &mut dyn Reads = memo;
     let Some(matrix) = get(reads, &value, b"FontMatrix")? else {
         return Ok(Err("Type 3 font has no /FontMatrix".into()));
@@ -1250,9 +1372,9 @@ fn type3(memo: &mut Memo<'_>, value: Value, place: Place) -> Result<Result<Font,
     };
     let mut widths = match simple_widths(reads, &value, &mut notes)? {
         Ok(widths) => widths,
-        Err(refusal) => return Ok(Err(refusal)),
+        Err(refusal) => return Ok(Err(Unloaded::Other(refusal))),
     };
-    // A code outside FirstChar…LastChar of Type 3 has width 0 (ISO 32000-1 Table 112: 'the width
+    // A code outside FirstChar…LastChar of Type 3 has width 0 (ISO 32000-2 Table 110: 'the width
     // shall be 0'); the descriptor's `/MissingWidth` does not apply here. gs takes `/MissingWidth`
     // (measurement `T-w-outside-mw`): the standard overrides gs (diff review of step 4, N12).
     let mut gs_missing = 0.0;
@@ -1276,7 +1398,7 @@ fn type3(memo: &mut Memo<'_>, value: Value, place: Place) -> Result<Result<Font,
         substituted = true;
         notes.push((
             "pdf.content",
-            "Type 3 font /FontBBox is missing or not 4 numbers (Table 112): the font is not drawn"
+            "Type 3 font /FontBBox is missing or not 4 numbers (Table 110): the font is not drawn"
                 .into(),
         ));
     }
@@ -1287,7 +1409,7 @@ fn type3(memo: &mut Memo<'_>, value: Value, place: Place) -> Result<Result<Font,
                 Some(base) => {
                     notes.push((
                         "pdf.content",
-                        "Type 3 font /Encoding is a name, not a dictionary (Table 112): the encoding by name"
+                        "Type 3 font /Encoding is a name, not a dictionary (Table 110): the encoding by name"
                             .into(),
                     ));
                     (Some(base), Arc::new(BTreeMap::new()))
@@ -1309,7 +1431,7 @@ fn type3(memo: &mut Memo<'_>, value: Value, place: Place) -> Result<Result<Font,
                                 // review, item 10; QUEUE).
                                 notes.push((
                                     "pdf.gs_repair",
-                                    "Type 3 font /BaseEncoding is not from Table 114: StandardEncoding taken"
+                                    "Type 3 font /BaseEncoding is not from Table 112: StandardEncoding taken"
                                         .into(),
                                 ));
                                 STANDARD
@@ -1321,7 +1443,7 @@ fn type3(memo: &mut Memo<'_>, value: Value, place: Place) -> Result<Result<Font,
                 };
                 match differences(memo, encoding)? {
                     Ok(names) => (Some(base), names),
-                    Err(refusal) => return Ok(Err(refusal)),
+                    Err(refusal) => return Ok(Err(Unloaded::Other(refusal))),
                 }
             }
         },
@@ -1435,7 +1557,7 @@ fn differences(memo: &mut Memo<'_>, encoding: &Value) -> Result<Differences, Err
     Ok(found)
 }
 
-/// Parse of `/Differences` (Table 114): a number is the next code, a name is the code and the next
+/// Parse of `/Differences` (Table 112): a number is the next code, a name is the code and the next
 /// one.
 fn parse_differences(reads: &mut dyn Reads, encoding: &Value) -> Result<Differences, Error> {
     let mut names: BTreeMap<u32, Name> = BTreeMap::new();
@@ -1473,7 +1595,7 @@ fn parse_differences(reads: &mut dyn Reads, encoding: &Value) -> Result<Differen
                         code = Some(current + 1);
                     }
                 }
-                _ => return Ok(Err("Type 3 font /Differences is not by Table 114".into())),
+                _ => return Ok(Err("Type 3 font /Differences is not by Table 112".into())),
             }
         }
     }

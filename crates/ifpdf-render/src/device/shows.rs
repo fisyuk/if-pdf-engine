@@ -178,6 +178,10 @@ impl Device<'_> {
     /// show's glyph matrix, and no reader of whole glyphs in the compositor
     /// ([`super::compose::Compose::whole_glyph_readers`]).
     fn show_eligible(&self, state: &GState<'_>, glyphs: &[Glyph]) -> bool {
+        // S1-293: a rough render cuts every show in page device coordinates.
+        if self.image_cut.rough() {
+            return !pattern(&state.fill) && self.cuttable();
+        }
         let em = (glyphs.iter().find_map(|glyph| glyph.gs)).map_or(0.0, |gs| {
             f64::from(gs.matrix[1]).abs() + f64::from(gs.matrix[3]).abs()
         });

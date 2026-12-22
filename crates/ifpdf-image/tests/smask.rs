@@ -164,18 +164,42 @@ fn mask_is_the_same_stream_as_gray_image() {
 /// the note, as the render reads them (brief S1-263 P6-5).
 #[test]
 fn mask_dict_outside_table_143_reads_as_the_render() {
-    for dict in [
-        "/Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8",
-        "/Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 /Mask [0 10]",
-        "/Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 /SMask 11 0 R",
-        "/Width 2 /Height 2 /ImageMask true /BitsPerComponent 1",
+    for (dict, table) in [
+        (
+            "/Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8",
+            "Table 143",
+        ),
+        (
+            "/Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 /Mask [0 10]",
+            "Table 143",
+        ),
+        (
+            "/Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 /SMask 11 0 R",
+            "Table 143",
+        ),
+        (
+            "/Width 2 /Height 2 /ImageMask true /BitsPerComponent 1",
+            "Table 143",
+        ),
+        (
+            "/Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8",
+            "Table 87",
+        ),
+        (
+            "/Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 3",
+            "Table 87",
+        ),
+        (
+            "/Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter 123",
+            "Table 5",
+        ),
     ] {
         let bytes = file(dict, &[0u8; 12]);
         let doc = open(&bytes);
         let found = images(&doc);
         let parent = found.first().expect("parent");
         assert!(
-            matches!(read(&doc, parent), Ok(Soft::Forbidden(text)) if text.contains("Table 143")),
+            matches!(read(&doc, parent), Ok(Soft::Forbidden(text)) if text.contains(table)),
             "{dict}"
         );
     }

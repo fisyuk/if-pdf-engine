@@ -442,6 +442,7 @@ impl Job<'_> {
             composite,
             skipped: Vec::new(),
             omitted: ifpdf_render::Omissions::default(),
+            repaired: ifpdf_render::RepairedSet::default(),
         })
     }
 

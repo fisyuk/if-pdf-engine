@@ -11,7 +11,9 @@ use crate::matrix::Matrix;
 #[derive(Clone, Debug)]
 pub enum Src {
     Value(Value),
-    /// Only for an inline image: `BI /CS [/I /RGB 1 <…>]`.
+    /// Not a file object: the parameters of an inline image (`BI /CS [/I /RGB 1 <…>]`), or the
+    /// ICC profile bytes the engine holds for the space of a JPX image without `/ColorSpace`, a
+    /// string (`ifpdf_color::held_profile`; S1-280 P3 M4).
     Inline(Object),
 }
 

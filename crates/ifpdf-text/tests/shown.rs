@@ -1250,3 +1250,30 @@ fn covers_per_glyph_capped() {
     one_warning(&capped, "geometry.limit");
     assert!(shown_warnings(&capped)[0].contains("covers of one glyph"));
 }
+
+/// S1-296 P2: text in a font with an unknown `/Encoding` name and a `/ToUnicode` reads the same
+/// with `shown` on, where the geometry walk follows. Catches the pair answering for its follower:
+/// the text of the render's stand-in, Helvetica.
+#[test]
+fn unknown_cmap_reads_the_same_with_shown_on() {
+    let cmap = b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /T def \
+                 /CMapType 2 def 1 begincodespacerange <0000> <FFFF> endcodespacerange \
+                 1 beginbfchar <4849> <0057> endbfchar endcmap end end";
+    let font = b"<< /Type /Font /Subtype /Type0 /BaseFont /PdfeTest /Encoding /Foo-H \
+                 /ToUnicode 11 0 R /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 \
+                 /BaseFont /PdfeTest /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) \
+                 /Supplement 0 >> >>] >>";
+    let doc = file(
+        "",
+        "/MediaBox [0 0 300 300] /Resources << /Font << /F 10 0 R >> >>",
+        "BT /F 40 Tf 30 50 Td (HI) Tj ET",
+        &[font.to_vec(), stream("", cmap)],
+    );
+    let read = |options: &Options| {
+        let page = call(&doc, options).expect("the text");
+        let runs: Vec<String> = page.runs.iter().map(|run| run.text.clone()).collect();
+        let fonts: Vec<String> = page.fonts.iter().map(|font| format!("{font:?}")).collect();
+        (runs, fonts)
+    };
+    assert_eq!(read(&shown_on()), read(&Options::default()));
+}

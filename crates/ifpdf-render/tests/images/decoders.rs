@@ -15,6 +15,42 @@ fn fixture(dir: &str, name: &str) -> Vec<u8> {
     std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
+/// The 8-bit samples of the RGB image `jp2` as decoded, without its own space.
+fn samples(jp2: &[u8], w: u32, h: u32) -> Vec<u8> {
+    use ifpdf_content::{Flow, Image, Interpreter, Omitted, Options, Paint, PaintKind, Sink};
+    #[derive(Default)]
+    struct Grab(Option<Image>);
+    impl Sink for Grab {
+        fn omitted(&mut self, _: Omitted) {}
+        fn paint(&mut self, paint: &Paint<'_>) -> Flow {
+            if let PaintKind::Image(image) = paint.kind {
+                self.0 = Some(image.clone());
+            }
+            Flow::Continue
+        }
+    }
+    let dict = format!("/Width {w} /Height {h} /ColorSpace /DeviceRGB /Filter /JPXDecode");
+    let bytes = page("1×1", "1 0 0 1 0 0", &dict, jp2).pdf();
+    let doc = crate::common::open(&bytes);
+    let mut grab = Grab::default();
+    Interpreter::new(&doc, Options::default())
+        .unwrap()
+        .value
+        .run(&doc.page(1).unwrap().unwrap(), &mut grab)
+        .unwrap();
+    let mut work = ifpdf_model::filter::Work::new(usize::MAX);
+    let limits = ifpdf_image::Limits::default();
+    let mut out = Vec::new();
+    ifpdf_image::open(&doc, &grab.0.unwrap(), None, &limits, &mut work)
+        .unwrap()
+        .rows(&mut work, |_, row| {
+            out.extend_from_slice(row);
+            Flow::Continue
+        })
+        .unwrap();
+    out
+}
+
 /// A smooth pattern with noise: `w × h × comps` bytes.
 fn pattern(rng: &mut Lcg, w: u32, h: u32, comps: u32) -> Vec<u8> {
     let mut out = Vec::new();
@@ -459,6 +495,76 @@ pub fn all() -> Vec<Case> {
         .pdf(),
     );
     out.push(gray12);
+    // S1-280 P3 M4.4: `colr` 17 beyond 8 bits without `/ColorSpace` (12 bits `gray12.jp2`, 4 bits
+    // `gray4.jp2`) is drawn in its JPX space, the gray of the sRGB curve (§7.4.9); gs draws neither
+    // (K11). The twin: the same samples over `[/ICCBased sGrey-v4.icc]` (that space); `gray12`'s
+    // as 16 bits by the shift v << 4 (as the 12-bit case with `/ColorSpace`), `gray4`'s the `opj_decompress`
+    // (OpenJPEG 2.5.4) output of the fixture, packed 4 bits each.
+    const GRAY4: &str = "322323333355889902442443554775662124435557456898023434634556668a11255345666789a913445657675697973226654667787998254637788779aa9b";
+    let gray4: Vec<u8> = (0..GRAY4.len() / 2)
+        .map(|k| u8::from_str_radix(&GRAY4[2 * k..2 * k + 2], 16).unwrap())
+        .collect();
+    let grey: &[u8] = include_bytes!("../../../ifpdf-color/profiles/sGrey-v4.icc");
+    // `colr` 14 (CIELab) without parameters: a* = 170·(v − 128)/255, b* = 200·(v − 96)/255 (ITU-T
+    // T.801 Annex M); gs reads −128…127 whatever the box or `/Range` says (S1-295 `m_j1_enum`), so
+    // the twin holds the same numbers in that range, 16 bits.
+    let lab: Vec<u8> = samples(
+        &fixture("../ifpdf-jpx/tests/fixtures", "enum14.jp2"),
+        96,
+        64,
+    )
+    .chunks(3)
+    .flat_map(|p| {
+        let code = |v: f64| (v * 65535.0).round() as u16;
+        let shifted = |v: f64| code((v + 128.0) / 255.0);
+        [
+            code(f64::from(p[0]) / 255.0),
+            shifted(170.0 * (f64::from(p[1]) - 128.0) / 255.0),
+            shifted(200.0 * (f64::from(p[2]) - 96.0) / 255.0),
+        ]
+    })
+    .flat_map(u16::to_be_bytes)
+    .collect();
+    let twins = [
+        (
+            "Д-jpx22-enum14",
+            page(
+                "96×64",
+                "96 0 0 64 0 0",
+                "/Width 96 /Height 64 /BitsPerComponent 16 /ColorSpace [/Lab << /WhitePoint \
+                 [0.9642 1 0.8249] /Range [-128 127 -128 127] >>]",
+                &lab,
+            )
+            .pdf(),
+        ),
+        (
+            "Д-jpx07-gray12",
+            page(
+                "33×21",
+                "33 0 0 21 0 0",
+                "/Width 33 /Height 21 /ColorSpace [/ICCBased 8 0 R] /BitsPerComponent 16",
+                &fixture(fixtures, "gray12.gray16"),
+            )
+            .extra(stream("/N 1", grey))
+            .pdf(),
+        ),
+        (
+            "Д-jpx09-gray4",
+            page(
+                "16×8",
+                "16 0 0 8 0 0",
+                "/Width 16 /Height 8 /ColorSpace [/ICCBased 8 0 R] /BitsPerComponent 4",
+                &gray4,
+            )
+            .extra(stream("/N 1", grey))
+            .pdf(),
+        ),
+    ];
+    for c in &mut out {
+        if let Some((_, twin)) = twins.iter().find(|(name, _)| c.name == *name) {
+            c.gs_pdf = Some(twin.clone());
+        }
+    }
     // `colr` 16 with 4 components at `/ColorSpace` (§7.4.9: the file's `colr` does not act; gs —
     // garbage and 'recoverable image error', M4) — equivalent to `colr` 12 at the same
     // `/ColorSpace`.
@@ -762,16 +868,14 @@ pub fn all() -> Vec<Case> {
     const LEFT_OUT: &[&str] = &[
         "Д-ccitt-M6.align_k_pos-",
         "Д-ccitt-M6.damaged3-",
-        "Д-jpx06-gray8_raw",
-        "Д-jpx07-gray12",
-        "Д-jpx09-gray4",
-        "Д-jpx14-sub420",
-        "Д-jpx22-enum14",
         "Д-jbig2-generic_template0_ext",
     ];
     // By the standard with a `pdf.by_standard` entry (ISO 32000-1 §7.4.9): a precision that gs does
-    // not draw, and `/Decode` of JPX — with a twin.
+    // not draw, `colr` 14 in the range of its box, and `/Decode` of JPX — with a twin.
     const STANDARD: &[&str] = &[
+        "Д-jpx07-gray12",
+        "Д-jpx09-gray4",
+        "Д-jpx22-enum14",
         "Д-jpx-colr17-decode",
         "Д-jpx-pclr_rgb12v-std",
         "Д-jpx-gray12-cs-std",
@@ -792,7 +896,16 @@ pub fn all() -> Vec<Case> {
             );
             c.expect = Expect::StandardAs("§7.4.9");
         }
-        c.close = c.name == "Д-jpx12-rgb8_97_ict";
+        // `colr` 14 against its twin: the twin's a*, b* round to 16 bits.
+        c.close = matches!(c.name.as_str(), "Д-jpx12-rgb8_97_ict" | "Д-jpx22-enum14");
+        // `colr` 18 with 2 × 2 chroma, drawn since S1-295 P1: the replication is gs's (`m_j3_sub`,
+        // `image_kinds` `jpx_sub420_matches_gs`), the conversion as at the 4:4:4 `colr` 18 above.
+        if c.name.starts_with("Д-jpx14-sub420") {
+            c.standard = Some(
+                "gs's sYCC to sRGB lands up to one 8-bit level off IEC 61966-2-1 Amd 1 Annex F; a \
+                 DeviceRGB twin needs the samples decoded outside the engine, so no equivalent input",
+            );
+        }
         if c.name.starts_with("Д-jpx20-alpha_first_cdef") {
             c.gs_pdf = Some(alpha_equiv.clone());
         }

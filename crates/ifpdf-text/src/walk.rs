@@ -468,7 +468,7 @@ fn reason(refusal: Refusal) -> Result<String, Error> {
         Refusal::Broken(why) => format!("broken font program ({why})"),
         Refusal::Unmapped(_) => String::from("not embedded and without a substitute"),
         Refusal::GsOnly(why) => why.to_owned(),
-        Refusal::CMap(why) => why,
+        Refusal::CMap(fault) => fault.text,
         Refusal::Later(why) => why.into_owned(),
     })
 }

@@ -20,6 +20,8 @@ pub(crate) enum Key {
     Device(u8),
     Function(ObjId),
     Profile(ObjId),
+    /// A profile the engine holds, not a file object ([`crate::held_profile`]): by its bytes.
+    Held(Arc<[u8]>),
     /// File link: profile bytes, intent, input model.
     Link(Arc<[u8]>, u8, u8),
     /// A record for a target other than 'plates' (brief S1-20, R9): the key of the target and the

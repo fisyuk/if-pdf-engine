@@ -112,6 +112,11 @@ struct Fonts(Vec<Arc<Font>>);
 
 impl Sink for Fonts {
     fn omitted(&mut self, _: ifpdf_content::Omitted) {}
+    /// This sink collects the fonts the renderer draws, the stand-in of an unknown CMap included.
+    /// What `ifpdf info` reports is pinned by `cid_field` of `ifpdf-info/tests/substitute.rs`.
+    fn draws_broken_cmaps(&self) -> bool {
+        true
+    }
     fn paint(&mut self, paint: &Paint<'_>) -> Flow {
         if let PaintKind::Text { font, .. } = &paint.kind {
             self.0.push(Arc::clone(font));

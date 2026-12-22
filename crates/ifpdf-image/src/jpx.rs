@@ -3,7 +3,8 @@
 
 use ifpdf_jpx::{Colr, Header};
 
-use crate::{Error, JpxColor, Limits, Notes, not_ready, repair};
+use crate::key::Hidden;
+use crate::{ColorKey, Error, JpxColor, LabRange, Limits, Notes, not_ready, repair};
 
 /// The decompression plan: what is given to the image.
 #[derive(Clone, Debug)]
@@ -19,17 +20,141 @@ pub(crate) struct Plan {
     /// Without `pclr`, `cmap`, `cdef` (`Indexed` in the dictionary).
     pub raw_palette: bool,
     /// `colr` 18 (sYCC): the three kept components are Y, Cb, Cr, converted into sR′G′B′ in the
-    /// decoder ([`sycc_to_srgb`]); the space is then [`JpxColor::SRgb`].
+    /// decoder ([`sycc_to_srgb`]); the space is then [`JpxColor::SYcc`], drawn as sRGB.
     pub sycc: bool,
+    /// `colr` 14: L* of the lowest and the highest sample of component 0 when they are not 0 and
+    /// 100; the decoder recodes it to 0…100 ([`Plan::code`]).
+    pub lightness: Option<(f64, f64)>,
+    /// The sizes of the output by the header.
+    pub size: Size,
+    /// OpenJPEG's working memory W by the header ([`ifpdf_jpx::working_memory`]); 0 until the
+    /// opening sets it.
+    pub working: u64,
+    /// The bytes of the component samples by the header ([`ifpdf_jpx::planes_memory`]); 0 until
+    /// the opening sets it.
+    pub planes: u64,
+    /// The colour key compared with the coded values ([`Plan::set_key`]).
+    pub key: Option<ColorKey>,
     /// Kinds found by the header: G, but the image is drawn (M4).
     pub notes: Notes,
+}
+
+impl Plan {
+    /// The value `v` of the kept component `c`, of precision `p`, as a sample of [`Plan::bits`]
+    /// bits. CIELab takes the full scale at 12 bits too: its range belongs to 0…2^p − 1.
+    fn code(&self, c: usize, v: u32, p: u8) -> u32 {
+        if let (0, Some((low, high))) = (c, self.lightness) {
+            let l = low + (high - low) * f64::from(v) / full(p);
+            return (l.clamp(0.0, 100.0) / 100.0 * 65_535.0).round() as u32;
+        }
+        match self.color {
+            Some(JpxColor::Lab(_)) if self.bits == 16 && p != 16 => full_scale(v, p),
+            _ => sample(v, p, self.bits, self.raw_palette),
+        }
+    }
+
+    /// The samples given out no longer tell the coded values apart, which a colour key is compared
+    /// with (ISO 32000-1 §8.9.6.4): sYCC converted, L* recoded, more than 16 bits scaled down.
+    pub fn loses_codes(&self) -> bool {
+        !self.raw_palette
+            && (self.sycc || self.lightness.is_some() || self.precisions.iter().any(|&p| p > 16))
+    }
+
+    /// The key of the `/Mask` `numbers` for a plan that [`Plan::loses_codes`], its mask of hidden
+    /// pixels under the limits of the output.
+    pub fn set_key(&mut self, numbers: &[f64], limits: &Limits) -> Result<(), Error> {
+        // The samples of OpenJPEG are `i32`.
+        if self.precisions.iter().any(|&p| p > 31) {
+            return Err(not_ready("JPX: colour key with a precision above 31 bits"));
+        }
+        self.key = ColorKey::coded(numbers, &self.precisions, self.bits)?;
+        if self.key.is_some() {
+            self.size = self.size.keyed();
+            self.size.check(self.planes, limits)?;
+        }
+        Ok(())
+    }
+}
+
+/// The highest value of precision `p`, 2^p − 1.
+fn full(p: u8) -> f64 {
+    ((1u64 << p.min(38)) - 1) as f64
+}
+
+/// What [`decode`] allocates and walks past OpenJPEG, by a header. The output has the size of the
+/// codestream image, not of the dictionary, and a subsampled component (`dx`, `dy` to 255, T.800
+/// A.5.1) is repeated over it: neither the dictionary's W·H nor the component planes bound it.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct Size {
+    /// Bytes of the output, ⌈W·n·bits/8⌉ · H; the maximum of the type when it does not fit.
+    pub output: u64,
+    /// Bytes of the current row of each subsampled kept component ([`Plane::row`]).
+    pub rows: u64,
+    /// Samples of the output, W·H·n: the pixel loop.
+    pub samples: u64,
+    /// Bytes of the pixels a coded colour key hides, ⌈W/8⌉ · H ([`Hidden`]); 0 without one.
+    pub mask: u64,
+    /// W and H of the codestream.
+    area: (u32, u32),
+}
+
+impl Size {
+    /// `steps`: `dx`, `dy` of each kept channel. They are the channels after `pclr` and `cdef`: a
+    /// palette makes several of one component of the codestream.
+    fn of(area: (u32, u32), steps: &[(u32, u32)], bits: u8) -> Self {
+        let fit = |v: u128| u64::try_from(v).unwrap_or(u64::MAX);
+        let (w, h) = (u128::from(area.0), u128::from(area.1));
+        // 32 bits of W, at most 2^16 channels (`cmap`) of 16 bits: no overflow.
+        let line = w * steps.len() as u128;
+        let coarse = steps.iter().filter(|&&step| step != (1, 1)).count();
+        Size {
+            mask: 0,
+            area,
+            output: fit((line * u128::from(bits)).div_ceil(8) * h),
+            rows: fit(w * coarse as u128 * size_of::<i32>() as u128),
+            samples: fit(line * h),
+        }
+    }
+
+    /// With the mask of a coded colour key.
+    fn keyed(mut self) -> Self {
+        self.mask = u64::from(self.area.0.div_ceil(8)).saturating_mul(u64::from(self.area.1));
+        self
+    }
+
+    /// The limits of the facade: the rows of the components and the mask with `planes`, the bytes of
+    /// the samples, against `codec_memory` (first: a header bomb names the decoder's need); the
+    /// output and the mask of a coded key against `image_bytes`, as the size in the dictionary.
+    pub fn check(&self, planes: u64, limits: &Limits) -> Result<(), Error> {
+        let held = planes.saturating_add(self.rows).saturating_add(self.mask);
+        if held > limits.codec_memory {
+            return Err(crate::limit("codec_memory", held, limits.codec_memory));
+        }
+        let given = self.output.saturating_add(self.mask);
+        if given > limits.image_bytes {
+            return Err(crate::limit("image_bytes", given, limits.image_bytes));
+        }
+        Ok(())
+    }
+
+    /// The work of the pixel loop for `image_work`: the bytes given out, and no fewer than the
+    /// samples (below 8 bits a byte holds several). A coded key is compared in the same loop.
+    pub fn work(&self) -> u64 {
+        self.output.max(self.samples)
+    }
+}
+
+/// Bytes with the signature of a profile file (ICC.1, 7.2.9). Of other bytes in a `colr` box gs
+/// draws nothing (the case `icc_colr` of `ifpdf-render`, `tests/images.tsv`).
+fn is_icc(profile: &[u8]) -> bool {
+    profile.get(36..40) == Some(&b"acsp"[..])
 }
 
 /// The component count of an ICC profile space by the header's space field (ICC.1, 7.2.6).
 fn icc_components(profile: &[u8]) -> Option<usize> {
     match profile.get(16..20)? {
         b"GRAY" => Some(1),
-        b"RGB " => Some(3),
+        b"RGB " | b"Lab " => Some(3),
         b"CMYK" => Some(4),
         _ => None,
     }
@@ -48,6 +173,11 @@ pub(crate) fn sample(v: u32, p: u8, bits: u8, raw: bool) -> u32 {
     if p == 12 {
         return v << 4;
     }
+    full_scale(v, p)
+}
+
+/// round(v·65 535/(2^p − 1)).
+fn full_scale(v: u32, p: u8) -> u32 {
     let max = (1u128 << p.min(38)) - 1;
     ((u128::from(v) * 65_535 + max / 2) / max).min(65_535) as u32
 }
@@ -57,35 +187,30 @@ pub(crate) fn sample(v: u32, p: u8, bits: u8, raw: bool) -> u32 {
 /// ([`crate::key::pair_of`]: the 1-bit rule, `& (2^p − 1)`, for Indexed too), then converted by the
 /// same mapping as the samples ([`sample`]): for p ≤ 16 it is strictly increasing, and 'a sample in
 /// [min, max]' is preserved. gs does not draw these precisions — the reference of a broken key is
-/// the native path of the same bit depth. `Ok(None)` — the key is cancelled; the length, the sign
-/// and NaN are checked by [`crate::ColorKey::new`] (the numbers as is). p > 16 outside Indexed —
-/// R7+.
-pub(crate) fn key_numbers(numbers: &[f64], plan: &Plan) -> Result<Option<Vec<f64>>, Error> {
+/// the native path of the same bit depth. `None` — the key is cancelled; the length, the sign and
+/// NaN are checked by [`ColorKey::new`] (the numbers as is). A plan that [`Plan::loses_codes`] has a
+/// coded key instead.
+pub(crate) fn key_numbers(numbers: &[f64], plan: &Plan) -> Option<Vec<f64>> {
     if numbers.len() != 2 * plan.precisions.len() || numbers.iter().any(|v| v.is_nan() || *v < 0.0)
     {
-        return Ok(Some(numbers.to_vec()));
+        return Some(numbers.to_vec());
     }
     let mut out = Vec::with_capacity(numbers.len());
-    for (pair, &p) in numbers.chunks(2).zip(&plan.precisions) {
+    for (c, (pair, &p)) in numbers.chunks(2).zip(&plan.precisions).enumerate() {
         let identity = plan.raw_palette || plan.bits != 16 || p == 16;
-        if !identity && p > 16 {
-            return Err(not_ready("JPX: colour key with a precision above 16 bits"));
-        }
         let (Some(&lo), Some(&hi)) = (pair.first(), pair.get(1)) else {
-            return Ok(Some(numbers.to_vec()));
+            return Some(numbers.to_vec());
         };
-        let Some((lo, hi)) = crate::key::pair_of(lo, hi, p.min(16), plan.raw_palette) else {
-            return Ok(None);
-        };
+        let (lo, hi) = crate::key::pair_of(lo, hi, p.min(16), plan.raw_palette)?;
         for v in [lo, hi] {
             out.push(if identity {
                 v as f64
             } else {
-                f64::from(sample(v as u32, p, plan.bits, false))
+                f64::from(plan.code(c, v as u32, p))
             });
         }
     }
-    Ok(Some(out))
+    Some(out)
 }
 
 /// The components after `cdef` in OpenJPEG 2.5.4's output order (`opj_jp2_apply_cdef`,
@@ -149,13 +274,12 @@ type Comp = (u8, bool, u32, u32);
 pub(crate) fn plan(header: &Header, space: Option<usize>, indexed: bool) -> Result<Plan, Error> {
     let mut notes = Notes::default();
     if header.codestream_only {
-        // Without /ColorSpace gs does not draw ('error in image colour'). With /ColorSpace —
-        // differently (M4, step 7): 8 × 4 — K FF everywhere and 'invalid JPX header',
-        // `gray8_raw.j2k` 37 × 23 — like the same stream in JP2, only 'unspec CS'; no rule found.
-        return Err(match space {
-            None => repair("JPX: raw J2K codestream, not drawn"),
-            Some(_) => not_ready("JPX: raw J2K codestream with /ColorSpace"),
-        });
+        // Without /ColorSpace gs does not draw ('error in image colour'); with it gs draws what it
+        // draws of the same codestream in a JP2 (S1-295, `m_j2_raw`).
+        if space.is_none() {
+            return Err(repair("JPX: raw J2K codestream, not drawn"));
+        }
+        notes.drawn("JPX: raw J2K codestream without the JP2 boxes, read by /ColorSpace");
     }
     if let Some(ihdr) = header.boxes.ihdr
         && (ihdr.width != header.width || ihdr.height != header.height)
@@ -195,7 +319,8 @@ pub(crate) fn plan(header: &Header, space: Option<usize>, indexed: bool) -> Resu
         after_cdef(comps, &header.boxes.cdef)
     };
     let mut sycc = false;
-    let (color, keep) = match space {
+    let mut lab = None;
+    let (mut color, keep) = match space {
         // With `/ColorSpace` the file's `colr` has no effect, opacity channels are not colour (ISO
         // 32000-1 §7.4.9; for 4 components with `colr` 16 and DeviceCMYK gs gives garbage and a
         // 'recoverable image error', M4: a known divergence).
@@ -207,9 +332,8 @@ pub(crate) fn plan(header: &Header, space: Option<usize>, indexed: bool) -> Resu
         ),
         None => {
             let channels: Vec<usize> = (0..comps.len()).filter(|i| !alpha.contains(i)).collect();
-            // ISO 32000-2 §7.4.9 excludes EnumCS 19 (CIEJab), and a vendor space (method 4) is
-            // none a PDF processor supports: such boxes are passed over in file order, the first
-            // other one decides (brief S1-172, D2).
+            // Boxes of a space no PDF processor supports ([`unsupported`]) are passed over in file
+            // order, the first other one decides (brief S1-172, D2).
             let passed: Vec<&Colr> = header
                 .boxes
                 .colr
@@ -220,7 +344,7 @@ pub(crate) fn plan(header: &Header, space: Option<usize>, indexed: bool) -> Resu
                 None if passed.is_empty() => {
                     return Err(repair("JPX without colr, not drawn"));
                 }
-                None => fallback(&mut notes, &passed, channels.len())?,
+                None | Some(Colr::Other { .. }) => fallback(&mut notes, &passed, channels.len())?,
                 Some(Colr::Enumerated(12)) => (JpxColor::Cmyk, 4),
                 Some(Colr::Enumerated(16)) => (JpxColor::SRgb, 3),
                 Some(Colr::Enumerated(17)) => (JpxColor::SGray, 1),
@@ -230,9 +354,15 @@ pub(crate) fn plan(header: &Header, space: Option<usize>, indexed: bool) -> Resu
                 // `measurements.md`).
                 Some(Colr::Enumerated(18)) => {
                     sycc = true;
-                    (JpxColor::SRgb, 3)
+                    (JpxColor::SYcc, 3)
                 }
-                Some(Colr::Enumerated(e @ (14 | 20 | 21 | 24))) => {
+                // The range waits for the precisions below.
+                Some(Colr::CieLab(parameters)) => {
+                    lab = Some(parameters);
+                    (JpxColor::Lab(LabRange::new([0.0; 4])), 3)
+                }
+                Some(Colr::Enumerated(21)) => (JpxColor::RommRgb, 3),
+                Some(Colr::Enumerated(e @ (20 | 24))) => {
                     return Err(not_ready(format!("JPX colr {e}")));
                 }
                 Some(Colr::Enumerated(e)) => {
@@ -240,11 +370,10 @@ pub(crate) fn plan(header: &Header, space: Option<usize>, indexed: bool) -> Resu
                 }
                 Some(Colr::Icc(profile)) => match icc_components(profile) {
                     Some(n) => (JpxColor::Icc(profile.clone()), n),
-                    None => return Err(not_ready("JPX: ICC with another colour space")),
+                    None => {
+                        return Err(repair("JPX: the colr box holds no ICC profile, not drawn"));
+                    }
                 },
-                Some(Colr::Other { method }) => {
-                    return Err(not_ready(format!("JPX colr method {method}")));
-                }
             };
             if channels.len() < need {
                 return Err(repair(
@@ -257,16 +386,18 @@ pub(crate) fn plan(header: &Header, space: Option<usize>, indexed: bool) -> Resu
             (Some(color), channels.into_iter().take(need).collect())
         }
     };
+    if keep.is_empty() {
+        return Err(repair("JPX: every channel is opacity by cdef, not drawn"));
+    }
     let mut precisions = Vec::with_capacity(keep.len());
+    let mut steps = Vec::with_capacity(keep.len());
     for &i in &keep {
         let Some(&(p, signed, dx, dy)) = comps.get(i) else {
-            return Err(not_ready("JPX: component outside the header"));
+            return Err(repair("JPX: component outside the header, not drawn"));
         };
+        steps.push((dx, dy));
         if signed {
             return Err(repair("JPX: signed components, not drawn"));
-        }
-        if dx != 1 || dy != 1 {
-            return Err(not_ready("JPX: component subsampling"));
         }
         if !(1..=38).contains(&p) {
             return Err(repair(format!(
@@ -275,12 +406,24 @@ pub(crate) fn plan(header: &Header, space: Option<usize>, indexed: bool) -> Resu
         }
         precisions.push(p);
     }
+    let mut lightness = None;
+    if let Some(parameters) = lab {
+        let [l, a, b] = lab_ranges(parameters, &precisions)?;
+        lightness = (l != (0.0, 100.0)).then_some(l);
+        let range = [a.0, a.1, b.0, b.1].map(|v| v as f32);
+        color = Some(JpxColor::Lab(LabRange::new(range)));
+        if lightness.is_some() || range != [-128.0, 127.0, -128.0, 127.0] {
+            notes.by_standard(LAB_BY_BOX);
+        }
+    }
     let uniform = precisions
         .first()
         .copied()
         .filter(|&p| precisions.iter().all(|&q| q == p));
     // An Indexed index — as is (§8.6.6.3): in 8 bits, if it fits.
     let bits = match uniform {
+        // A recoded L* needs the finer steps.
+        _ if lightness.is_some() => 16,
         Some(p @ (1 | 2 | 4 | 8 | 16)) => p,
         Some(p) if raw_palette && p < 8 => 8,
         _ => 16,
@@ -301,13 +444,65 @@ pub(crate) fn plan(header: &Header, space: Option<usize>, indexed: bool) -> Resu
     }
     Ok(Plan {
         color,
+        size: Size::of((header.width, header.height), &steps, bits),
+        working: 0,
+        planes: 0,
+        key: None,
         keep,
         bits,
         precisions,
         raw_palette,
         sycc,
+        lightness,
         notes,
     })
+}
+
+/// `pdf.by_standard` of a `colr` 14 image that gs reads in another range (S1-295, `m_j1_enum`: L*
+/// 0…100, a*, b* −128…127, whatever the box says).
+const LAB_BY_BOX: &str =
+    "JPX colr 14 (CIELab): L*, a*, b* in the range of the colr box (ISO 32000-2 §7.4.9)";
+
+/// The lowest and the highest L*, a*, b* of a `colr` 14 image by the `parameters` of its box, seven
+/// numbers (RL, OL, RA, OA, RB, OB, IL) or none, and the precisions: the value v of precision n is
+/// R·(v − O)/(2^n − 1) (ITU-T T.801, Annex M). An illuminant IL other than D50 is not drawn.
+fn lab_ranges(parameters: &[u8], precisions: &[u8]) -> Result<[(f64, f64); 3], Error> {
+    let &[nl, na, nb] = precisions else {
+        return Err(repair("JPX: colr 14 without three components, not drawn"));
+    };
+    let numbers: Vec<u32> = parameters
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| u32::from_be_bytes(*b))
+        .collect();
+    let pairs = match (parameters.len(), numbers.as_slice()) {
+        // The offsets by default: 0, half the scale, three eighths of it (of one bit none).
+        (0, _) => {
+            let half = |n: u8| (1u64 << n.saturating_sub(1).min(38)) as f64;
+            let b = if nb < 2 { 0.0 } else { 0.75 * half(nb) };
+            [(100.0, 0.0), (170.0, half(na)), (200.0, b)]
+        }
+        (28, &[rl, ol, ra, oa, rb, ob, il]) => {
+            if il.to_be_bytes() != *b"\0D50" {
+                return Err(not_ready("JPX colr 14 with an illuminant other than D50"));
+            }
+            [(rl, ol), (ra, oa), (rb, ob)].map(|(r, o)| (f64::from(r), f64::from(o)))
+        }
+        _ => {
+            return Err(repair(
+                "JPX: colr 14 parameters are not seven numbers, not drawn",
+            ));
+        }
+    };
+    if pairs.iter().any(|(range, _)| *range == 0.0) {
+        return Err(repair("JPX: colr 14 with a range of 0, not drawn"));
+    }
+    let [l, a, b] = pairs;
+    Ok([(l, nl), (a, na), (b, nb)].map(|((range, offset), n)| {
+        let low = -range * offset / full(n);
+        (low, low + range)
+    }))
 }
 
 /// sYCC → sR′G′B′ by IEC 61966-2-1/Amd 1:2003, Annex F: the coded values `v` of precisions `p`
@@ -346,15 +541,22 @@ fn sycc_to_srgb(v: [u32; 3], p: [u8; 3]) -> [u32; 3] {
     out
 }
 
-/// EnumCS 19 (CIEJab, excluded by ISO 32000-2 §7.4.9) or a vendor space (`colr` method 4): a `colr`
-/// box no PDF processor supports.
+/// A `colr` box no PDF processor supports: EnumCS 19 (CIEJab, excluded by ISO 32000-2 §7.4.9), a
+/// method other than the enumerated space and the ICC profile (the vendor space, 4), a profile whose
+/// colour space an ICCBased space does not allow (ISO 32000-2 §8.6.5.5, Table 65; gs applies it
+/// all the same: S1-295, `m_j2_colr`).
 fn unsupported(colr: &Colr) -> bool {
-    matches!(colr, Colr::Enumerated(19) | Colr::Other { method: 4 })
+    match colr {
+        Colr::Enumerated(19) | Colr::Other { .. } => true,
+        Colr::Icc(profile) => is_icc(profile) && icc_components(profile).is_none(),
+        _ => false,
+    }
 }
 
 /// No supported `colr` box (all of `passed` are [`unsupported`]): DeviceGray, DeviceRGB or
 /// DeviceCMYK by the count of colour `channels`, 1, 3 or 4 (ISO 32000-2 §7.4.9), with the
-/// `pdf.by_standard` note: gs draws nothing (measurement `s1172_main`, `jpx_*`).
+/// `pdf.by_standard` note: for EnumCS 19 and method 4 gs draws nothing (measurement `s1172_main`,
+/// `jpx_*`); for an ICC profile see [`unsupported`]. The standard has no space for another count.
 fn fallback(
     notes: &mut Notes,
     passed: &[&Colr],
@@ -365,16 +567,17 @@ fn fallback(
         3 => (JpxColor::Rgb, "/DeviceRGB"),
         4 => (JpxColor::Cmyk, "/DeviceCMYK"),
         n => {
-            return Err(not_ready(format!(
-                "JPX colr 19 or method 4 with {n} colour channels"
+            return Err(repair(format!(
+                "JPX: no supported colr box and {n} colour channels, not drawn"
             )));
         }
     };
-    let mut kinds: Vec<&str> = Vec::new();
+    let mut kinds: Vec<String> = Vec::new();
     for colr in passed {
         let kind = match colr {
-            Colr::Enumerated(_) => "colr 19 CIEJab",
-            _ => "colr method 4",
+            Colr::Other { method } => format!("colr method {method}"),
+            Colr::Icc(_) => "ICC profile of a space not for ICCBased".into(),
+            Colr::Enumerated(_) | Colr::CieLab(_) => "colr 19 CIEJab".into(),
         };
         if !kinds.contains(&kind) {
             kinds.push(kind);
@@ -387,10 +590,80 @@ fn fallback(
     Ok((color, channels))
 }
 
+/// A decoded component seen on the image grid. A subsampled one repeats each sample over its
+/// `dx × dy` cell (T.800, B.2; gs the same: S1-295, `m_j3_sub`), one row at a time.
+struct Plane<'a> {
+    samples: &'a [i32],
+    /// Columns and rows of the component.
+    size: (usize, usize),
+    /// Width of the image.
+    width: usize,
+    step: (usize, usize),
+    /// The start of the image area on the reference grid, and of the component on its own.
+    area: (usize, usize),
+    first: (usize, usize),
+    /// The current image row of a subsampled component; empty for a full one.
+    row: Vec<i32>,
+}
+
+impl<'a> Plane<'a> {
+    fn new(samples: &'a [i32], header: &Header, index: usize) -> Result<Self, Error> {
+        let broken = || repair("JPX: a component does not match its size in the header, not drawn");
+        let c = header.components.get(index).ok_or_else(broken)?;
+        let size = (c.width as usize, c.height as usize);
+        let (width, height) = (header.width as usize, header.height as usize);
+        let full = (c.dx, c.dy) == (1, 1);
+        if samples.is_empty()
+            || size.0.checked_mul(size.1) != Some(samples.len())
+            || c.dx == 0
+            || c.dy == 0
+            || (full && size != (width, height))
+        {
+            return Err(broken());
+        }
+        Ok(Plane {
+            samples,
+            size,
+            width,
+            step: (c.dx as usize, c.dy as usize),
+            area: (header.x0 as usize, header.y0 as usize),
+            first: (c.x0 as usize, c.y0 as usize),
+            row: if full { Vec::new() } else { vec![0; width] },
+        })
+    }
+
+    /// Fills [`Plane::row`] with image row `y`.
+    fn start_row(&mut self, y: usize) {
+        if self.row.is_empty() {
+            return;
+        }
+        // The cell a position of the reference grid falls into; the first cell can start outside
+        // the image area, without a sample of its own.
+        let cell = |at: usize, step: usize, first: usize, count: usize| {
+            (at / step).saturating_sub(first).min(count - 1)
+        };
+        let line = cell(self.area.1 + y, self.step.1, self.first.1, self.size.1) * self.size.0;
+        for (x, v) in self.row.iter_mut().enumerate() {
+            let column = cell(self.area.0 + x, self.step.0, self.first.0, self.size.0);
+            *v = self.samples.get(line + column).copied().unwrap_or(0);
+        }
+    }
+
+    /// The sample of the image pixel (`x`, `y`); `y` is the row of the last [`Plane::start_row`].
+    fn at(&self, x: usize, y: usize) -> i32 {
+        let v = if self.row.is_empty() {
+            self.samples.get(y * self.width + x)
+        } else {
+            self.row.get(x)
+        };
+        v.copied().unwrap_or(0)
+    }
+}
+
 /// Decompression by the plan: codestream rows of ⌈W·n·bits/8⌉ bytes as one stream.
 ///
 /// `room`: the room of the decode and W, OpenJPEG's working memory held with the output
-/// ([`crate::Layout::codec_memory`]); OpenJPEG's budget is then min(`codec_memory`, W + the room
+/// ([`ifpdf_jpx::working_memory`]); OpenJPEG's budget is then min(`codec_memory`, W + the room
 /// left), a stop by the room `memory` (S1-226, decision 4).
 pub(crate) fn decode(
     data: &[u8],
@@ -445,31 +718,59 @@ pub(crate) fn decode(
         let first = decoded.warnings.first().cloned().unwrap_or_default();
         notes.warn(format!("JPX: JPEG 2000 decoder warning: {first}"));
     }
+    // The decoder's header, not the one of the opening: checked again before the allocations.
+    // Its components are the planes, after `pclr` and `cdef`, as `keep` counts them.
+    let mismatch = || repair("JPX: output does not match the header, not drawn");
+    let steps = plan
+        .keep
+        .iter()
+        .map(|&i| decoded.header.components.get(i).map(|c| (c.dx, c.dy)))
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(mismatch)?;
+    let area = (decoded.header.width, decoded.header.height);
+    let mut size = Size::of(area, &steps, plan.bits);
+    if plan.key.is_some() {
+        size = size.keyed();
+    }
+    let samples: u64 = decoded.planes.iter().map(|plane| plane.len() as u64).sum();
+    size.check(samples.saturating_mul(size_of::<i32>() as u64), limits)?;
+    let output = usize::try_from(size.output)
+        .map_err(|_| crate::limit("image_bytes", size.output, limits.image_bytes))?;
     let (w, h) = (
         decoded.header.width as usize,
         decoded.header.height as usize,
     );
-    let planes: Vec<&Vec<i32>> = plan
+    let mut planes = plan
         .keep
         .iter()
-        .map(|&i| decoded.planes.get(i))
-        .collect::<Option<_>>()
-        .ok_or_else(|| not_ready("JPX: output does not match the header"))?;
-    if planes.iter().any(|p| p.len() != w * h) {
-        return Err(not_ready("JPX: plane is not W·H"));
-    }
+        .map(|&i| Some(Plane::new(decoded.planes.get(i)?, &decoded.header, i)))
+        .collect::<Option<Result<Vec<Plane>, Error>>>()
+        .ok_or_else(mismatch)??;
     let n = planes.len();
     // sYCC is converted per pixel before the samples are coded (`Plan::sycc`).
     let sycc = plan.sycc && n == 3;
     let mut pixel = [0u32; 3];
     let bits = usize::from(plan.bits);
-    let row_bytes = (w * n * bits).div_ceil(8);
-    let mut out = vec![0u8; row_bytes * h];
+    // `n` is the length of `keep`: `h` rows of `row_bytes` are the output checked above.
+    let row_bytes = output.checked_div(h).unwrap_or(0);
+    let mut out = vec![0u8; output];
+    let mut keyed = plan.key.as_ref().map(|key| {
+        let hidden = Hidden::new(w, h, row_bytes as u64 * 8, (n * bits) as u64);
+        (key, hidden)
+    });
     for y in 0..h {
         let row = out
             .get_mut(y * row_bytes..(y + 1) * row_bytes)
             .unwrap_or_default();
+        for plane in &mut planes {
+            plane.start_row(y);
+        }
         for x in 0..w {
+            if let Some((key, hidden)) = &mut keyed
+                && key.covers(planes.iter().map(|plane| plane.at(x, y).max(0) as u32))
+            {
+                hidden.hide(x, y);
+            }
             // A coded value above its precision is refused in the loop below, before it is used.
             if sycc {
                 let mut coded = [0u32; 3];
@@ -480,13 +781,13 @@ pub(crate) fn decode(
                     .zip(precision.iter_mut())
                     .enumerate()
                 {
-                    *v = plane.get(y * w + x).copied().unwrap_or(0).max(0) as u32;
+                    *v = plane.at(x, y).max(0) as u32;
                     *p = plan.precisions.get(c).copied().unwrap_or(plan.bits);
                 }
                 pixel = sycc_to_srgb(coded, precision);
             }
             for (c, plane) in planes.iter().enumerate() {
-                let v = plane.get(y * w + x).copied().unwrap_or(0).max(0) as u32;
+                let v = plane.at(x, y).max(0) as u32;
                 let p = plan.precisions.get(c).copied().unwrap_or(plan.bits);
                 // A value larger than the component's precision (a `pclr` entry, T.800 I.5.3.4) — a
                 // broken input; gs complains about such a file (measurement `m_std_jpx.py`): G.
@@ -499,7 +800,7 @@ pub(crate) fn decode(
                     (true, Some(&converted)) => converted,
                     _ => v,
                 };
-                let v = sample(v, p, plan.bits, plan.raw_palette);
+                let v = plan.code(c, v, p);
                 let s = x * n + c;
                 match bits {
                     16 => {
@@ -527,12 +828,15 @@ pub(crate) fn decode(
             }
         }
     }
+    if let Some((key, hidden)) = keyed {
+        key.set_hidden(hidden);
+    }
     Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Notes, Plan, after_cdef, key_numbers, sample};
+    use super::{ColorKey, Error, Limits, Notes, Plan, Size, after_cdef, key_numbers, sample};
     use ifpdf_jpx::ChannelDef;
 
     fn plan(precisions: Vec<u8>, bits: u8, raw_palette: bool) -> Plan {
@@ -543,8 +847,75 @@ mod tests {
             precisions,
             raw_palette,
             sycc: false,
+            lightness: None,
+            size: Size::default(),
+            working: 0,
+            planes: 0,
+            key: None,
             notes: Notes::default(),
         }
+    }
+
+    /// The decode checks the output by the decoder's own header, whatever the plan of the opening
+    /// holds (here nothing): `image_bytes` before the output is allocated.
+    #[test]
+    fn output_is_checked_after_the_decode() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/prec5_cmyk.jp2");
+        let jp2 = std::fs::read(path).unwrap();
+        // The codestream alone: its SIZ of 8 × 1 samples at `XRsiz` = `YRsiz` = 255 (T.800,
+        // A.5.1) has no `ihdr` to agree with.
+        let start = jp2.windows(4).position(|w| w == b"\xff\x4f\xff\x51");
+        let mut data = jp2[start.unwrap()..].to_vec();
+        let siz = 4;
+        for at in [4, 20] {
+            data[siz + at..siz + at + 4].copy_from_slice(&(8 * 255u32).to_be_bytes());
+            data[siz + at + 4..siz + at + 8].copy_from_slice(&255u32.to_be_bytes());
+        }
+        for c in 0..4 {
+            data[siz + 38 + 3 * c + 1..siz + 38 + 3 * c + 3].fill(255);
+        }
+        let output = 8 * 255 * 255 * 4 * 2;
+        let mut plan = plan(vec![5; 4], 16, false);
+        // The mask of a coded colour key adds a bit per pixel to the output.
+        for (key, need) in [(false, output), (true, output + 255 * 255)] {
+            if key {
+                plan.key = ColorKey::coded(&[0.0; 8], &plan.precisions, 16).unwrap();
+            }
+            let decode = |image_bytes| {
+                let limits = Limits {
+                    image_bytes,
+                    ..Limits::default()
+                };
+                super::decode(&data, &plan, &limits, None, &mut Notes::default())
+            };
+            assert_eq!(decode(need).unwrap().len() as u64, output);
+            match decode(need - 1) {
+                Err(Error::Limit {
+                    what: "image_bytes",
+                    need: refused,
+                    ..
+                }) => assert_eq!(refused, need),
+                other => panic!("{:?}", other.map(|out| out.len())),
+            }
+        }
+    }
+
+    /// The row memory is counted by the channels given out: three palette columns of one
+    /// subsampled component are three rows of `i32`.
+    #[test]
+    fn rows_are_counted_after_the_palette() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/pclr_rgb12v.jp2"
+        );
+        let data = std::fs::read(path).unwrap();
+        let mut header = ifpdf_jpx::read_header(&data, &ifpdf_jpx::Limits::default()).unwrap();
+        assert_eq!(header.components.len(), 1);
+        let rows =
+            |header: &ifpdf_jpx::Header| super::plan(header, Some(3), false).unwrap().size.rows;
+        assert_eq!(rows(&header), 0);
+        header.components[0].dx = 2;
+        assert_eq!(rows(&header), u64::from(header.width) * 3 * 4);
     }
 
     /// An Indexed index (§8.6.6.3) — the sample itself at any precision: p = 3 and 12 give the same
@@ -584,9 +955,7 @@ mod tests {
     fn key_at_five_bits_is_in_sample_units() {
         let five = plan(vec![5], 16, false);
         for (a, b) in [(0u32, 0u32), (3, 9), (17, 31), (31, 31)] {
-            let key = key_numbers(&[f64::from(a), f64::from(b)], &five)
-                .unwrap()
-                .unwrap();
+            let key = key_numbers(&[f64::from(a), f64::from(b)], &five).unwrap();
             for v in 0..32u32 {
                 let u = f64::from(sample(v, 5, 16, false));
                 assert_eq!(
@@ -597,7 +966,7 @@ mod tests {
             }
         }
         // An Indexed index and 8 bits — the numbers as is.
-        let same = |numbers: &[f64], plan: &Plan| key_numbers(numbers, plan).unwrap().unwrap();
+        let same = |numbers: &[f64], plan: &Plan| key_numbers(numbers, plan).unwrap();
         assert_eq!(same(&[3.0, 9.0], &plan(vec![5], 8, true)), [3.0, 9.0]);
         assert_eq!(same(&[3.0, 9.0], &plan(vec![8], 8, false)), [3.0, 9.0]);
     }
@@ -607,13 +976,12 @@ mod tests {
     /// — for JPX).
     #[test]
     fn broken_key_as_native_of_same_precision() {
-        use crate::ColorKey;
         // A 1-bit component of mixed precision (1, 8): [2 3] and [300 400] are different out of
         // range, the key is cancelled (M19); [3 3] — [1 1] (M20).
         let mixed = plan(vec![1, 8], 16, false);
         for pair in [[2.0, 3.0], [300.0, 400.0], [3.0, 3.0], [0.0, 1.0]] {
             let native = ColorKey::new(&pair, 1, 1, false, false).unwrap();
-            let jpx = key_numbers(&[pair[0], pair[1], 0.0, 255.0], &mixed).unwrap();
+            let jpx = key_numbers(&[pair[0], pair[1], 0.0, 255.0], &mixed);
             assert_eq!(native.is_none(), jpx.is_none(), "{pair:?}");
             if let Some(jpx) = jpx {
                 let native = crate::key::pair_of(pair[0], pair[1], 1, false).unwrap();
@@ -624,7 +992,7 @@ mod tests {
         // Indexed p = 3: [5 200] → 200 & 7 = 0, min > max — no key, as with a native 3 bits
         // (before, & 255 hid the indices 5…200).
         let indexed = plan(vec![3], 8, true);
-        let jpx = key_numbers(&[5.0, 200.0], &indexed).unwrap().unwrap();
+        let jpx = key_numbers(&[5.0, 200.0], &indexed).unwrap();
         assert_eq!(
             ColorKey::new(&jpx, 8, 1, true, false).unwrap(),
             None,

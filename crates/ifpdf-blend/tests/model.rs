@@ -88,10 +88,6 @@ fn d8_engine_is_gs() {
     let mut n = 0;
     let mut counted = 0;
     let mut bad = Vec::new();
-    let back = Rules {
-        luminosity_int: true,
-        ..Rules::ENGINE
-    };
     let sets16 = [
         include_str!("pairs16.tsv"),
         include_str!("random16.tsv"),
@@ -112,15 +108,22 @@ fn d8_engine_is_gs() {
             continue;
         };
         n += 1;
-        let c8 = model_work(&sc, &Rules::ENGINE).map_or(0, |(_, w)| w.luminosity_differs);
-        let rules = if c8 > 0 {
-            counted += 1;
-            &back
+        let rules = if let Ok((_, w)) = model_work(&sc, &Rules::ENGINE)
+            && (w.luminosity_differs > 0 || w.ko_iso_zero > 0)
+        {
+            if w.luminosity_differs > 0 {
+                counted += 1;
+            }
+            Rules {
+                luminosity_int: w.luminosity_differs > 0,
+                gs_ko_iso_zero: w.ko_iso_zero > 0,
+                ..Rules::ENGINE
+            }
         } else {
-            &Rules::ENGINE
+            Rules::ENGINE
         };
         let gs = model_work(&sc, &Rules::GS).map(|(v, w)| (v, w.gs_differs));
-        let engine = model_work(&sc, rules).map(|(v, w)| (v, w.gs_differs));
+        let engine = model_work(&sc, &rules).map(|(v, w)| (v, w.gs_differs));
         match (gs, engine) {
             (Ok(a), Ok(b)) if a == b && b.1 == [0; GS_ERRORS] => {}
             (Err(_), Err(_)) => {}
@@ -440,12 +443,15 @@ fn d8_iso_differs_only_by_c8() {
                     }
                     if v != gv {
                         differ += 1;
-                        if w.luminosity_differs == 0 {
+                        if w.luminosity_differs == 0 && w.ko_iso_zero == 0 {
                             bad.push(format!(
-                                "{scene}: a difference without a Ts8 count: GS {gv:?}, ISO {v:?}"
+                                "{scene}: a difference without a Ts8/ko count: GS {gv:?}, ISO {v:?}"
                             ));
                         }
-                    } else if w.luminosity_differs == 0 && w.gs_differs != gw.gs_differs {
+                    } else if w.luminosity_differs == 0
+                        && w.ko_iso_zero == 0
+                        && w.gs_differs != gw.gs_differs
+                    {
                         bad.push(format!(
                             "{scene}: gs_differs {:?} против {:?}",
                             w.gs_differs, gw.gs_differs

@@ -1229,18 +1229,11 @@ fn huge_text_size() {
     for ppi in [72, 300] {
         let r = run(&pdf.bytes(), &Options::new(ppi));
         eprintln!("10⁵ pt at {ppi} ppi: {:?}", r.result.as_ref().err());
-        // The 16.16 overflow of the glyph matrix — a refusal of R8+ of step 3 (the outline with
-        // diag(256) is not measured): 'we cannot', not a panic (a deviation from the expectation of
-        // A8 — `result.md`).
+        // The 16.16 overflow of the glyph matrix draws through `Fonts::overflow` (`S1-296`, F2.6):
+        // either `Ok` or `Limit` `edges`, never a panic or `NotReady`.
         match &r.result {
             Ok(_) => {}
             Err(Error::Limit { what, .. }) => assert_eq!(*what, "edges"),
-            Err(Error::NotReady(missing)) => assert!(
-                missing
-                    .iter()
-                    .all(|m| m.task == "R8+" && m.kinds.iter().all(|k| k.contains("16.16"))),
-                "{missing:?}"
-            ),
             Err(e) => panic!("{e}"),
         }
         check_text_peak("10⁵ pt", &r);

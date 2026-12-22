@@ -4965,7 +4965,7 @@ pub fn r8() -> Vec<Case> {
             ),
             Two,
         )
-        .note("pdf.content", "CID font /W is not by Table 117", 4, Some(TF))
+        .note("pdf.content", "CID font /W is not by Table 115", 4, Some(TF))
         .widths(&[None, None]),
         Case::new(
             "cid_partial_code",

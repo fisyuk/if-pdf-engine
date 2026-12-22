@@ -11,6 +11,7 @@ mod common;
 mod bombfonts;
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use common::*;
 use ifpdf_render::{
@@ -880,6 +881,7 @@ fn check_family_in(name: &str, names: &[&str]) {
             options
         };
         let first = chosen.first().copied().copied();
+        let mut rough = 0;
         for (k, window) in chosen.into_iter().enumerate() {
             let mut options = config.options.clone();
             options.window = Some(*window);
@@ -888,6 +890,7 @@ fn check_family_in(name: &str, names: &[&str]) {
             if let Some(diff) = first_difference(&got, &want) {
                 panic!("{name} {} {window:?}: {diff}", config.name);
             }
+            rough += rough_differs(&doc, &options, config.rows, &want);
             let before = kept.stats();
             let (served, _) = outcome(&doc, &through(&options), config.rows);
             assert_eq!(served, fresh, "{name} {} {window:?}: kept", config.name);
@@ -908,6 +911,7 @@ fn check_family_in(name: &str, names: &[&str]) {
                 config.name
             );
         }
+        check_rough(&format!("{name} {}", config.name), rough);
         // S1-291: the prepared page keeps no page end (a closed page's colour end), so no window
         // jumps (brief S1-233 P2) or is rendered again.
         let stats = kept.stats();
@@ -1179,6 +1183,8 @@ fn check_notes_ref(
         if let Some(diff) = first_difference(&got, &want) {
             panic!("{name} {} {window:?}: {diff}", config.name);
         }
+        let rough = rough_differs(&doc, &options, config.rows, &want);
+        check_rough(&format!("{name} {}", config.name), rough);
     }
 }
 
@@ -2073,30 +2079,34 @@ fn image_notes_group_device() {
 /// alternate (D65 white), whose saturated sample lies outside the window.
 #[test]
 fn image_notes_separation() {
-    let pdf = notes_page(
-        "q /M gs 0 0 0 1 k 0 0 144 108 re f Q",
-        "/ExtGState << /M << /SMask << /S /Luminosity /G 6 0 R >> >> >>",
-        vec![
-            split_image(
-                "[/Separation /Spot [/Lab << /WhitePoint [0.9505 1 1.089] >>] 7 0 R]",
-                "",
-                &[0],
-                &[255],
-            ),
-            stream(
-                "/Type /XObject /Subtype /Form /BBox [0 0 144 108] \
-                 /Group << /S /Transparency /CS /DeviceGray >> \
-                 /Resources << /XObject << /Im 5 0 R >> >>",
-                SPLIT_DRAW.as_bytes(),
-            ),
-            b"<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0] /C1 [50 100 0] /N 1 >>".to_vec(),
-        ],
-    );
-    check_notes(
+    let pdf = |outside: &[u8]| {
+        notes_page(
+            "q /M gs 0 0 0 1 k 0 0 144 108 re f Q",
+            "/ExtGState << /M << /SMask << /S /Luminosity /G 6 0 R >> >> >>",
+            vec![
+                split_image(
+                    "[/Separation /Spot [/Lab << /WhitePoint [0.9505 1 1.089] >>] 7 0 R]",
+                    "",
+                    &[0],
+                    outside,
+                ),
+                stream(
+                    "/Type /XObject /Subtype /Form /BBox [0 0 144 108] \
+                     /Group << /S /Transparency /CS /DeviceGray >> \
+                     /Resources << /XObject << /Im 5 0 R >> >>",
+                    SPLIT_DRAW.as_bytes(),
+                ),
+                b"<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0] /C1 [50 100 0] /N 1 >>".to_vec(),
+            ],
+        )
+    };
+    let (whole, inside) = (pdf(&[255]), pdf(&[0]));
+    check_notes_ref(
         "separation",
-        &pdf,
+        (&whole, &inside),
         NOTES_WINDOW,
         "Lab relative to /WhitePoint",
+        (false, &["C0", "C2"]),
     );
 }
 
@@ -2274,6 +2284,40 @@ fn double_paint_not_cut() {
         "/ExtGState << /H << /ca 0.5 >> >>",
     );
     check_notes("double", &pdf, ROWS_WINDOW, "a narrow notch");
+}
+
+/// T5 of brief S1-300: a fill in the space kept by a skipped `cs`, wholly outside the window. The
+/// interpreter's records are of the whole page, so the window's set is the page's: a birth tied to
+/// the cull of the paint loses it.
+#[test]
+fn repair_outside_the_window() {
+    let doc = open(&Pdf::new(MEDIA, "/Nope cs 20 5 40 20 re f").bytes());
+    let page = doc.page(1).expect("page 1").expect("page");
+    let repaired = |window: Option<Window>| {
+        let mut options = Options::new(PPI);
+        options.window = window;
+        let rendered = ifpdf_render::render(&doc, &page, &options);
+        rendered
+            .unwrap_or_else(|e| panic!("{window:?}: {e}"))
+            .repaired
+    };
+    let whole = repaired(None);
+    assert!(!whole.is_empty());
+    assert_eq!(repaired(Some(ROWS_WINDOW)), whole);
+}
+
+/// T8 of brief S1-300: a prepared page tells the repairs of its walk again. A fill under a skipped `cs` and one
+/// painted inside a text object, each across the rows of both windows; the page record of the put
+/// does not hold the rows served, so the prepared page serves them.
+#[test]
+fn repairs_of_a_prepared_page() {
+    let pdf = Pdf::new(
+        MEDIA,
+        "q /Nope cs 20 40 40 60 re f Q BT 80 40 40 60 re f ET",
+    );
+    let windows = (PUT_ROWS, ROWS_WINDOW);
+    let stats = check_served_pair("repairs", &pdf, &Options::new(PPI), windows);
+    assert_eq!(stats.prepared_hits, 1, "{stats:?}");
 }
 
 /// T-serve of brief S1-215 P2, one store: a small opaque fill (page rows 73 to 95); window H1
@@ -2693,6 +2737,7 @@ fn check_crop_in(name: &str, (pdf, reference): (&Pdf, &Pdf), window: Window, opt
     if let Some(diff) = first_difference(&got.plates, &want) {
         panic!("{name} {window:?}: {diff}");
     }
+    check_rough(name, rough_differs(&doc, &windowed, false, &want));
 }
 
 /// The put window of T-op's and T-clip's served pair (brief S1-215 P4 (C)): rows 40 to 99, under
@@ -3174,7 +3219,7 @@ fn clip_chain_linear() {
 }
 
 /// The screen of the coordinator's decision 7 (brief S1-215 P4): page rows 20 to 109, a window
-/// of a fill list (a window of the whole page renders without one and puts nothing).
+/// of a fill list that leaves page rows out.
 const SCREEN: Window = Window {
     x: 0,
     y: 20,
@@ -3849,6 +3894,7 @@ fn put_under_then_serve(
         if let Some(diff) = first_difference(&rendered.plates, &want) {
             panic!("{served:?}: {diff}");
         }
+        check_rough("served", rough_differs(doc, &options, false, &want));
     }
     (fresh, got, before, after)
 }
@@ -5041,6 +5087,699 @@ fn shading_need() {
                 put == 1 && !refused,
                 "{what}: {after:?}"
             );
+        }
+    }
+}
+
+/// R4 of S1-293, the listed differences of a rough render: by the name of a page (of the families
+/// with the configuration) the count of its samples that differ from the exact window's, summed
+/// over the windows of the test. A page not listed has none.
+const ROUGH: &[(&str, u64)] = &[
+    // Paths and clips are built over the held area alone: a fill's pixel on the window's edge
+    // (row 3 of the map in S1-278's triage), and the layout rectangle of a shading, a fact of the
+    // whole area, so its values by a step or two (rows 5 and 8).
+    ("group fill C0", 2),
+    ("group fill C2", 4),
+    ("background C2", 582),
+    ("edge C0", 58),
+    ("edge C2", 7),
+    ("references C0", 44),
+    ("references C3", 7),
+    // An object left out leaves no state to a later one (row 7): the drawn set a text knockout
+    // group closes with, the overprint a `/CompatibleOverprint` fill waits for.
+    ("co", 868),
+    ("visible", 1653),
+    ("beside", 841),
+    ("text, bitmaps false", 1653),
+    ("text, bitmaps true", 1653),
+    // The tint image is cut to the window (D2) and its clip built over the window (row 5): either
+    // one alone does not meet a tint fault above the window, which leaves the image out from there
+    // on.
+    ("tint fault, separation C0", 7943),
+    ("tint fault, separation C2", 8084),
+    ("tint fault, indexed C0", 7943),
+    ("tint fault, indexed C2", 8084),
+];
+
+/// The samples of the rough render of `options` (a window) that differ from the exact plates `want`.
+fn rough_differs(doc: &ifpdf_model::Document, options: &Options, rows: bool, want: &Plates) -> u64 {
+    let mut options = options.clone();
+    options.rough_window = true;
+    let got = plates(doc, &options, rows);
+    let size = |p: &Plates| {
+        (
+            p.width,
+            p.height,
+            p.bits,
+            p.planes.len(),
+            p.shared.is_some(),
+        )
+    };
+    assert_eq!(size(&got), size(want), "{:?}", options.window);
+    let differs = |a: &Samples, b: &Samples| match (a, b) {
+        (Samples::U8(a), Samples::U8(b)) => a.iter().zip(b).filter(|(a, b)| a != b).count(),
+        (Samples::U16(a), Samples::U16(b)) => a.iter().zip(b).filter(|(a, b)| a != b).count(),
+        _ => panic!("bit depths differ"),
+    };
+    let planes = got.planes.iter().zip(&want.planes);
+    let planes = planes.map(|(a, b)| differs(&a.samples, &b.samples));
+    let shared = got
+        .shared
+        .iter()
+        .zip(&want.shared)
+        .map(|(a, b)| differs(a, b));
+    planes.chain(shared).sum::<usize>() as u64
+}
+
+/// R4 of S1-293: `got` differing samples of the page `name` are those of [`ROUGH`].
+fn check_rough(name: &str, got: u64) {
+    let want = ROUGH
+        .iter()
+        .find(|(page, _)| *page == name)
+        .map_or(0, |(_, n)| *n);
+    assert_eq!(
+        got, want,
+        "{name}: the differing samples of the rough render"
+    );
+}
+
+/// The windows of R2 and R6 of S1-293: a tile of the families' page and the strip of a pan to the
+/// right, 20 columns of it in the tile.
+const ROUGH_TILE: Window = Window {
+    x: 20,
+    y: 24,
+    width: 100,
+    height: 70,
+};
+const ROUGH_STRIP: Window = Window {
+    x: 100,
+    y: 24,
+    width: 60,
+    height: 70,
+};
+
+/// The options of `window` at [`PPI`], with S1-293's option as `rough`, through the store `kept`.
+fn rough_options(window: Window, rough: bool, kept: Option<&KeptDocument>) -> Options {
+    let mut options = Options::new(PPI);
+    options.window = Some(window);
+    options.rough_window = rough;
+    options.kept = kept.cloned();
+    options
+}
+
+/// The pages of R2 and R6 of S1-293: families whose rough windows meet every kind it leaves out.
+const ROUGH_PAGES: [&str; 5] = [
+    "text-composed",
+    "images",
+    "shadings",
+    "transparency",
+    "references",
+];
+
+/// What a render of `options` gives a viewer, as text: its plates, warnings, repairs, skipped kinds
+/// and omissions, or its error (`Spent::memory` of a page hit differs from its put's where the
+/// compositor's end sets the peak).
+fn seen(doc: &ifpdf_model::Document, options: &Options) -> String {
+    let page = doc.page(1).expect("page 1").expect("page");
+    match ifpdf_render::render(doc, &page, options) {
+        Ok(r) => format!(
+            "{:?}\n{:?}\n{:?}\n{:?}\n{:?}",
+            r.plates, r.warnings, r.repairs, r.skipped, r.omitted
+        ),
+        Err(error) => error.to_string(),
+    }
+}
+
+/// R2 of S1-293, D3: a rough render puts no page record and no prepared page, so every exact render
+/// after it on the same store, of the same window at k 1 (the last picture of a viewer without
+/// smoothing), of a panned one and at k 2, equals the fresh one, plates and notes; and a rough render after them takes none of their pages: it equals a
+/// fresh rough one.
+#[test]
+fn exact_after_rough() {
+    for name in ROUGH_PAGES {
+        let doc = Arc::new(open(&family(name).bytes()));
+        let kept = KeptDocument::new(doc.clone(), u64::MAX);
+        let rough = seen(&doc, &rough_options(ROUGH_TILE, true, None));
+        let served = seen(&doc, &rough_options(ROUGH_TILE, true, Some(&kept)));
+        assert_eq!(served, rough, "{name}: rough through a store");
+        let stats = kept.stats();
+        assert_eq!((stats.pages, stats.prepared), (0, 0), "{name}: {stats:?}");
+        let double = |options: &mut Options| {
+            options.ppi = 2 * PPI;
+            options.window = Some(Window {
+                x: 2 * ROUGH_TILE.x,
+                y: 2 * ROUGH_TILE.y,
+                width: 2 * ROUGH_TILE.width,
+                height: 2 * ROUGH_TILE.height,
+            });
+        };
+        type Set<'a> = &'a dyn Fn(&mut Options);
+        let exact: [(&str, Window, Set); 3] = [
+            ("k 1", ROUGH_TILE, &|_| {}),
+            ("panned", ROUGH_STRIP, &|_| {}),
+            ("k 2", ROUGH_TILE, &double),
+        ];
+        for (what, window, set) in exact {
+            let of = |kept: Option<&KeptDocument>| {
+                let mut options = rough_options(window, false, kept);
+                set(&mut options);
+                seen(&doc, &options)
+            };
+            assert_eq!(of(Some(&kept)), of(None), "{name}: exact, {what}");
+        }
+        let before = kept.stats();
+        let served = seen(&doc, &rough_options(ROUGH_TILE, true, Some(&kept)));
+        assert_eq!(served, rough, "{name}: rough after exact");
+        let after = kept.stats();
+        assert_eq!(
+            (after.page_hits, after.prepared_hits),
+            (before.page_hits, before.prepared_hits),
+            "{name}: {after:?}"
+        );
+    }
+}
+
+/// R6 of S1-293: a tile and the strip of a pan rendered rough then exact, again and again, from two
+/// threads on one store in opposite orders, while one of them also cancels exact renders halfway,
+/// each of a window the store has no page record of: every exact render that finishes, the one after
+/// a cancelled render included, equals the fresh one, notes, omissions and warnings included.
+#[test]
+fn rough_and_exact_interleave() {
+    // The flag is polled once per 1024 operators or replayed calls: a tail of them, then a bar
+    // across both windows that a page cut short does not have.
+    let tail = "0 0 1 1 re f ".repeat(TAIL);
+    let mut stopped = 0;
+    for name in ROUGH_PAGES {
+        let mut pdf = family(name);
+        let content = std::mem::take(&mut pdf.content);
+        pdf.content = [
+            b"q ",
+            &*content,
+            b" Q ",
+            tail.as_bytes(),
+            b"40 50 80 2 re f",
+        ]
+        .concat();
+        let doc = Arc::new(open(&pdf.bytes()));
+        let kept = KeptDocument::new(doc.clone(), u64::MAX);
+        let fresh = |window| seen(&doc, &rough_options(window, false, None));
+        let start = Instant::now();
+        let tile = fresh(ROUGH_TILE);
+        let whole = start.elapsed();
+        let strip = fresh(ROUGH_STRIP);
+        let turn = std::sync::Barrier::new(2);
+        // The exact results of three rounds, `None` for a cancelled one; none is judged before both
+        // threads end.
+        let rounds = |order: [Window; 2], cancels: bool| {
+            let mut got = Vec::new();
+            for round in 0..3 {
+                for window in order {
+                    turn.wait();
+                    seen(&doc, &rough_options(window, true, Some(&kept)));
+                    let exact = rough_options(window, false, Some(&kept));
+                    if cancels {
+                        let y = window.y + 1 + round;
+                        let mut panned = exact.clone();
+                        panned.window = Some(Window { y, ..window });
+                        let cut = cancelled(&doc, &panned, whole / (2 << (2 * round)));
+                        got.push((panned.window, cut));
+                        got.push((panned.window, Some(seen(&doc, &panned))));
+                    }
+                    got.push((exact.window, Some(seen(&doc, &exact))));
+                }
+            }
+            got
+        };
+        let (a, b) = std::thread::scope(|scope| {
+            let other = scope.spawn(|| rounds([ROUGH_STRIP, ROUGH_TILE], false));
+            let a = rounds([ROUGH_TILE, ROUGH_STRIP], true);
+            (a, other.join().expect("the second thread"))
+        });
+        for (window, got) in a.into_iter().chain(b) {
+            let window = window.expect("a window");
+            let Some(got) = got else {
+                stopped += 1;
+                continue;
+            };
+            let want = match window {
+                ROUGH_TILE => tile.clone(),
+                ROUGH_STRIP => strip.clone(),
+                panned => fresh(panned),
+            };
+            assert!(got == want, "{name} {window:?}: an exact render differs");
+        }
+    }
+    assert!(stopped > 0, "no render was cancelled");
+}
+
+/// The fills of the page tail of [`rough_and_exact_interleave`].
+const TAIL: usize = 4 * 1024;
+
+/// The render of `options`, cancelled at the time `after` its start: `None`, or what it gives
+/// where it ends before the flag.
+fn cancelled(doc: &ifpdf_model::Document, options: &Options, after: Duration) -> Option<String> {
+    let mut options = options.clone();
+    options.cancel = ifpdf_host::Cancel::new();
+    let cancel = options.cancel.clone();
+    let got = std::thread::scope(|scope| {
+        scope.spawn(move || {
+            std::thread::sleep(after);
+            cancel.cancel();
+        });
+        seen(doc, &options)
+    });
+    (!got.starts_with("render.cancelled")).then_some(got)
+}
+
+/// R5 of S1-293, D4: the limits hold in a rough render. The window sizes of [`huge_window_refused`]
+/// are refused by the same limit; under each limit a rough render has a least value of its own, no
+/// larger than the exact render's, and one below it is refused by that limit.
+#[test]
+fn rough_limits() {
+    let doc = open(&Pdf::new("0 0 20 10", "0 0 0 1 k 0 0 10 10 re f").bytes());
+    let max = ifpdf_raster::MAX_SIDE;
+    for (x, y, side, memory) in [(0, 0, max, None), (-490, -500, 1000, Some(1 << 20))] {
+        let window = Window {
+            x,
+            y,
+            width: side,
+            height: side,
+        };
+        let refusal = |rough| {
+            let mut options = rough_options(window, rough, None);
+            options.ppi = 72;
+            options.limits.memory = memory.unwrap_or(options.limits.memory);
+            refused(&doc, &options).expect("a refusal")
+        };
+        assert_eq!(refusal(true), refusal(false), "{side} x {side}");
+    }
+    type Set = fn(&mut Options, u64);
+    let memory: Set = |o, limit| o.limits.memory = limit;
+    let work: Set = |o, limit| o.limits.work = limit;
+    let pixels: Set = |o, limit| o.limits.pixels = limit;
+    let image_work: Set = |o, limit| o.limits.image_work = limit;
+    let pieces: Set = |o, limit| o.limits.shade_pieces = limit;
+    let ops: Set = |o, limit| o.color.function_ops = limit;
+    let strip = strip_page(true, true);
+    let (images, shades) = (family("images"), shades_page(""));
+    for (pdf, window, what, set) in [
+        (&strip, STRIP, "memory", memory),
+        (&strip, STRIP, "work", work),
+        (&strip, STRIP, "pixels", pixels),
+        (&images, ROUGH_TILE, "image_work", image_work),
+        (&shades, SHADES_BOTTOM, "shade_pieces", pieces),
+        (&shades, SHADES_BOTTOM, "function_ops", ops),
+    ] {
+        let doc = open(&pdf.bytes());
+        let at = |rough, limit| {
+            let mut options = rough_options(window, rough, None);
+            set(&mut options, limit);
+            refused(&doc, &options)
+        };
+        let least = |rough| least_fit(|limit| at(rough, limit).is_none());
+        let (exact, rough) = (least(false), least(true));
+        assert!(rough <= exact, "{what}: rough {rough}, exact {exact}");
+        assert_eq!(
+            at(true, rough - 1).as_deref(),
+            Some(what),
+            "{what}: {rough}"
+        );
+    }
+}
+
+/// The limit that refuses the render of `options`, `None` where it finishes.
+fn refused(doc: &ifpdf_model::Document, options: &Options) -> Option<String> {
+    let page = doc.page(1).expect("page 1").expect("page");
+    match ifpdf_render::render(doc, &page, options) {
+        Ok(_) => None,
+        Err(ifpdf_render::Error::Limit { what, .. }) => Some(what.into()),
+        Err(error) => Some(error.to_string()),
+    }
+}
+
+/// D2 of S1-293: what a rough render leaves out whole. Each page holds one object above the window
+/// whose own note (an unknown operator in a form's content, a pattern's `/TR /Default`) or counter
+/// tells whether it was run: the exact render of the window has it, the rough one does not, and
+/// both give the same picture. Of a clip or a tint image that crosses the window, the part outside.
+#[test]
+fn rough_leaves_out() {
+    let form = |keys: &str| {
+        stream(
+            &format!("/Type /XObject /Subtype /Form /BBox [0 0 20 10] {keys}"),
+            b"0 0 0 1 k 0 0 20 10 re f zz",
+        )
+    };
+    let group = "/Group << /S /Transparency /I true >>";
+    let pattern = b"<< /PatternType 2 /ExtGState << /TR /Default >> /Shading << /ShadingType 2 \
+        /ColorSpace /DeviceGray /Coords [0 0 60 0] /Function << /FunctionType 2 /Domain [0 1] \
+        /C0 [0] /C1 [1] /N 1 >> >> >>"
+        .to_vec();
+    let image = stream(
+        "/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray \
+         /BitsPerComponent 8 /Filter /RunLengthDecode",
+        &[3, 0, 90, 180, 250, 128],
+    );
+    let tint = stream(
+        "/Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8 \
+         /ColorSpace [/Separation /Spot /DeviceCMYK << /FunctionType 2 /Domain [0 1] \
+         /C0 [0 0 0 0] /C1 [1 0.5 0 0] /N -1 >>]",
+        &[10, 90, 180, 250],
+    );
+    // Work inside the window.
+    const PLAIN: &str = " 0 1 0 0 k 5 5 40 10 re f";
+    const BLEND: &str = " /H gs 0 1 0 0 k 5 5 40 10 re f";
+    type Count = fn(&ifpdf_render::Rendered) -> u64;
+    let note: Count = |r| {
+        let notes = r.warnings.iter().chain(&r.repairs);
+        let ran = |text: &str| text.contains("unknown operator") || text.contains("/TR /Default");
+        notes.filter(|w| ran(&w.text)).count() as u64
+    };
+    let image_work: Count = |r| r.spent.image_work;
+    let zigzag: String = (0..200)
+        .map(|i| format!("{} {} l ", 5 + (i % 2) * 40, 5 + i / 4))
+        .collect();
+    let mut wrong = Vec::new();
+    for (what, object, outside, inside, count) in [
+        (
+            "form",
+            form(""),
+            "q 1 0 0 1 10 45 cm /X Do Q".into(),
+            PLAIN,
+            note,
+        ),
+        (
+            "form, composed",
+            form(""),
+            "q 1 0 0 1 10 45 cm /X Do Q".into(),
+            BLEND,
+            note,
+        ),
+        (
+            "group",
+            form(group),
+            "q 1 0 0 1 10 45 cm /H gs /X Do Q".into(),
+            PLAIN,
+            note,
+        ),
+        (
+            "pattern fill",
+            pattern,
+            "/Pattern cs /P scn 10 45 20 10 re f".into(),
+            PLAIN,
+            note,
+        ),
+        (
+            "image under a clip",
+            image,
+            "q 10 45 20 10 re 10 5 m 10 6 l h W n 50 0 0 50 5 5 cm /X Do Q".to_string(),
+            PLAIN,
+            image_work,
+        ),
+        (
+            "clip across the window",
+            b"null".to_vec(),
+            format!("q 5 5 m {zigzag}h W n 0 0 1 0 k 5 5 40 10 re f Q"),
+            PLAIN,
+            |r| r.spent.records,
+        ),
+        (
+            "image of a tint space",
+            tint,
+            "q 50 0 0 50 5 5 cm /X Do Q".into(),
+            PLAIN,
+            |r| r.spent.work,
+        ),
+    ] {
+        let mut pdf = Pdf::new("0 0 60 60", &format!("{outside}{inside}"));
+        pdf.resources = "/XObject << /X 5 0 R >> /Pattern << /P 5 0 R >>".into();
+        // The state takes the page through the compositor.
+        if pdf.content.windows(3).any(|w| w == b"/H ") {
+            pdf.resources.push_str(" /ExtGState << /H << /ca 0.5 >> >>");
+        }
+        pdf.objects = vec![object];
+        let doc = open(&pdf.bytes());
+        let page = doc.page(1).expect("page 1").expect("page");
+        let window = Window {
+            x: 0,
+            y: 40,
+            width: 60,
+            height: 20,
+        };
+        let of = |rough| {
+            let mut options = rough_options(window, rough, None);
+            options.ppi = 72;
+            if what == "image of a tint space" {
+                options.profiles = Profiles::new(
+                    Arc::from(GREY),
+                    Arc::from(SRGB),
+                    Arc::from(ISOCOATED),
+                    Arc::from(SRGB),
+                );
+                options.process = Process::Rgb;
+            }
+            ifpdf_render::render(&doc, &page, &options).expect("a render")
+        };
+        let (exact, rough) = (of(false), of(true));
+        assert_eq!(rough.plates, exact.plates, "{what}");
+        let (e, r) = (count(&exact), count(&rough));
+        // The last two cross the window: a part is left out.
+        let part = matches!(what, "clip across the window" | "image of a tint space");
+        let left_out = if part { r < e } else { r == 0 && e > 0 };
+        if !left_out {
+            wrong.push(format!("{what}: exact {e}, rough {r}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// T4 of S1-298: in exact mode (`rough_window = false`), fault-free tint images (Types 0, 2, 3,
+/// 4, Indexed over safe Separation, ICCBased with safe `/Alternate`, and Direct spot ignoring a
+/// faulting tint function) are cut to the window (byte-equal plates and strictly lower
+/// `Spent::work`), while tint images whose function can fault outside the window (Types 0, 3, 4)
+/// stay uncut (preserving whole-page plates and notes).
+#[test]
+fn exact_tint_image_cut() {
+    let window = Window {
+        x: 0,
+        y: 16,
+        width: 64,
+        height: 16,
+    };
+    let options_for = |process: Process| {
+        let mut options = Options::new(72);
+        options.process = process;
+        if process == Process::Rgb {
+            options.profiles = Profiles::new(
+                Arc::from(GREY),
+                Arc::from(SRGB),
+                Arc::from(ISOCOATED),
+                Arc::from(SRGB),
+            );
+        }
+        options
+    };
+
+    let varied_samples: Vec<u8> = (0..4 * 64).map(|k| ((k * 37) % 256) as u8).collect();
+    let indexed_samples: Vec<u8> = (0..4 * 64).map(|k| (k % 4) as u8).collect();
+
+    struct SafeCase<'a> {
+        label: &'a str,
+        process: Process,
+        space: &'a str,
+        samples: Vec<u8>,
+        extra: Vec<Vec<u8>>,
+    }
+
+    let safe_cases = vec![
+        SafeCase {
+            label: "safe_type0",
+            process: Process::Rgb,
+            space: "[/Separation /Spot /DeviceCMYK 6 0 R]",
+            samples: varied_samples.clone(),
+            extra: vec![stream(
+                "/FunctionType 0 /Domain [0 1] /Range [0 1 0 1 0 1 0 1] /Size [2] /BitsPerSample 8",
+                &[0, 0, 0, 0, 255, 128, 64, 0],
+            )],
+        },
+        SafeCase {
+            label: "safe_type2",
+            process: Process::Rgb,
+            space: "[/Separation /Spot /DeviceCMYK 6 0 R]",
+            samples: varied_samples.clone(),
+            extra: vec![
+                b"<< /FunctionType 2 /Domain [0 1] /N 2 /C0 [0 0 0 0] /C1 [1 0.5 0.2 0] >>"
+                    .to_vec(),
+            ],
+        },
+        SafeCase {
+            label: "safe_type3",
+            process: Process::Rgb,
+            space: "[/Separation /Spot /DeviceCMYK 6 0 R]",
+            samples: varied_samples.clone(),
+            extra: vec![
+                b"<< /FunctionType 3 /Domain [0 1] /Functions [7 0 R 8 0 R] /Bounds [0.5] /Encode [0 1 0 1] >>".to_vec(),
+                b"<< /FunctionType 2 /Domain [0 1] /N 1 /C0 [0 0 0 0] /C1 [0.5 0 0 0] >>".to_vec(),
+                b"<< /FunctionType 2 /Domain [0 1] /N 2 /C0 [0.5 0 0 0] /C1 [1 0.5 0 0] >>".to_vec(),
+            ],
+        },
+        SafeCase {
+            label: "safe_type4",
+            process: Process::Rgb,
+            space: "[/Separation /Spot /DeviceCMYK 6 0 R]",
+            samples: varied_samples.clone(),
+            extra: vec![stream(
+                "/FunctionType 4 /Domain [0 1] /Range [0 1 0 1 0 1 0 1]",
+                b"{ dup 0.5 mul 0 0 }",
+            )],
+        },
+        SafeCase {
+            label: "safe_indexed",
+            process: Process::Rgb,
+            space: "[/Indexed [/Separation /Spot /DeviceCMYK 6 0 R] 3 <0040a0ff>]",
+            samples: indexed_samples,
+            extra: vec![
+                b"<< /FunctionType 2 /Domain [0 1] /N 2 /C0 [0 0 0 0] /C1 [1 0.5 0 0] >>".to_vec(),
+            ],
+        },
+        SafeCase {
+            label: "safe_icc_alternate",
+            process: Process::Rgb,
+            space: "[/ICCBased 6 0 R]",
+            samples: varied_samples.clone(),
+            extra: vec![
+                stream(
+                    "/N 1 /Alternate [/Separation /Spot /DeviceCMYK 7 0 R]",
+                    b"not an icc profile",
+                ),
+                b"<< /FunctionType 2 /Domain [0 1] /N 2 /C0 [0 0 0 0] /C1 [1 0.5 0 0] >>".to_vec(),
+            ],
+        },
+        SafeCase {
+            label: "safe_direct_spot_unused_fault",
+            process: Process::Cmyk,
+            space: "[/Separation /Spot /DeviceCMYK 6 0 R]",
+            samples: varied_samples,
+            extra: vec![
+                b"<< /FunctionType 2 /Domain [0 1] /N -1 /C0 [0 0 0 0] /C1 [1 0 0 0] >>".to_vec(),
+            ],
+        },
+    ];
+
+    for SafeCase {
+        label,
+        process,
+        space,
+        samples,
+        extra,
+    } in safe_cases
+    {
+        let mut pdf = Pdf::new("0 0 64 64", "q 64 0 0 64 0 0 cm /Im Do Q");
+        pdf.resources = "/XObject << /Im 5 0 R >>".into();
+        pdf.objects = vec![stream(
+            &format!(
+                "/Type /XObject /Subtype /Image /Width 4 /Height 64 \
+                 /ColorSpace {space} /BitsPerComponent 8"
+            ),
+            &samples,
+        )];
+        pdf.objects.extend(extra);
+        let doc = open(&pdf.bytes());
+        let page = doc.page(1).expect("page 1").expect("page");
+        let whole_opts = options_for(process);
+        let mut win_opts = whole_opts.clone();
+        win_opts.window = Some(window);
+
+        let whole = ifpdf_render::render(&doc, &page, &whole_opts).expect("whole");
+        let win = ifpdf_render::render(&doc, &page, &win_opts).expect("window");
+        let want = crop(&whole.plates, &window, &unpainted_of(&pdf, &whole_opts));
+        if let Some(diff) = first_difference(&win.plates, &want) {
+            panic!("{label}: plates differ: {diff}");
+        }
+        assert!(
+            win.spent.work < whole.spent.work,
+            "{label}: expected cut work {} < whole work {}",
+            win.spent.work,
+            whole.spent.work
+        );
+    }
+
+    let mut unsafe_samples_type0 = vec![255u8; 4 * 64];
+    unsafe_samples_type0[..4].fill(0);
+    let mut unsafe_samples_other = vec![200u8; 4 * 64];
+    unsafe_samples_other[..4].fill(0);
+
+    struct UnsafeCase<'a> {
+        label: &'a str,
+        samples: Vec<u8>,
+        extra: Vec<Vec<u8>>,
+    }
+
+    let unsafe_cases = vec![
+        UnsafeCase {
+            label: "unsafe_type0",
+            samples: unsafe_samples_type0,
+            extra: vec![stream(
+                "/FunctionType 0 /Domain [0 1] /Range [0 1] /Size [2] /BitsPerSample 8 \
+                 /Decode [-300000000000000000000000000000000000000.0 300000000000000000000000000000000000000.0]",
+                &[0, 255],
+            )],
+        },
+        UnsafeCase {
+            label: "unsafe_type3",
+            samples: unsafe_samples_other.clone(),
+            extra: vec![
+                b"<< /FunctionType 3 /Domain [0 1] /Functions [7 0 R 8 0 R] /Bounds [0.5] /Encode [0 1 0 1] >>".to_vec(),
+                b"<< /FunctionType 2 /Domain [0 1] /N -1 /C0 [0] /C1 [1] >>".to_vec(),
+                b"<< /FunctionType 2 /Domain [0 1] /N 1 /C0 [0.5] /C1 [1] >>".to_vec(),
+            ],
+        },
+        UnsafeCase {
+            label: "unsafe_type4",
+            samples: unsafe_samples_other,
+            extra: vec![stream(
+                "/FunctionType 4 /Domain [0 1] /Range [0 1]",
+                b"{ dup 0 eq { 0 div } if }",
+            )],
+        },
+    ];
+
+    for UnsafeCase {
+        label,
+        samples,
+        extra,
+    } in unsafe_cases
+    {
+        let mut pdf = Pdf::new("0 0 64 64", "q 64 0 0 64 0 0 cm /Im Do Q");
+        pdf.resources = "/XObject << /Im 5 0 R >>".into();
+        pdf.objects = vec![stream(
+            "/Type /XObject /Subtype /Image /Width 4 /Height 64 \
+             /ColorSpace [/Separation /Spot /DeviceGray 6 0 R] /BitsPerComponent 8",
+            &samples,
+        )];
+        pdf.objects.extend(extra);
+        let doc = open(&pdf.bytes());
+        let page = doc.page(1).expect("page 1").expect("page");
+        let whole_opts = options_for(Process::Rgb);
+        let mut win_opts = whole_opts.clone();
+        win_opts.window = Some(window);
+
+        let whole = ifpdf_render::render(&doc, &page, &whole_opts).expect("whole");
+        let win = ifpdf_render::render(&doc, &page, &win_opts).expect("window");
+        let notes = |r: &ifpdf_render::Rendered| {
+            format!(
+                "{:?}\n{:?}\n{:?}\n{:?}",
+                r.warnings, r.repairs, r.skipped, r.omitted
+            )
+        };
+        let whole_notes = notes(&whole);
+        assert!(
+            whole_notes.contains("error evaluating the tint function"),
+            "{label}: expected tint fault note in whole render: {whole_notes}"
+        );
+        assert_eq!(notes(&win), whole_notes, "{label}: notes differ");
+        let want = crop(&whole.plates, &window, &unpainted_of(&pdf, &whole_opts));
+        if let Some(diff) = first_difference(&win.plates, &want) {
+            panic!("{label}: plates differ: {diff}");
         }
     }
 }

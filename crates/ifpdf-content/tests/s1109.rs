@@ -997,7 +997,7 @@ fn font_program_with_an_undrawn_filter_is_read_as_not_embedded() {
     assert!(wrong.is_empty(), "{wrong:#?}");
     // D2 of S1-155 (measures `s1155`, `s1155_cidf`): a `/Type0` font whose descendant has the
     // same stream is read as its twin without `/FontFile2`.
-    let type0 = |program: bool| {
+    let type0 = |program: bool, encoding: &str| {
         let file = if program { " /FontFile2 7 0 R" } else { "" };
         Page::new(
             b"BT /F 24 Tf 10 40 Td <00410042> Tj ET",
@@ -1006,8 +1006,11 @@ fn font_program_with_an_undrawn_filter_is_read_as_not_embedded() {
         .size(200)
         .obj(
             5,
-            b"<< /Type /Font /Subtype /Type0 /BaseFont /Unknown /Encoding /Identity-H \
-              /DescendantFonts [8 0 R] >>",
+            format!(
+                "<< /Type /Font /Subtype /Type0 /BaseFont /Unknown /Encoding /{encoding} \
+                 /DescendantFonts [8 0 R] >>"
+            )
+            .as_bytes(),
         )
         .obj(
             6,
@@ -1027,8 +1030,8 @@ fn font_program_with_an_undrawn_filter_is_read_as_not_embedded() {
         )
         .bytes()
     };
-    let (outcome, fonts) = shown(&type0(true));
-    let (twin, twin_fonts) = shown(&type0(false));
+    let (outcome, fonts) = shown(&type0(true, "Identity-H"));
+    let (twin, twin_fonts) = shown(&type0(false, "Identity-H"));
     let first = fonts.first().expect("a text show");
     let twin_first = twin_fonts.first().expect("a text show");
     assert!(!first.embedded);
@@ -1043,6 +1046,11 @@ fn font_program_with_an_undrawn_filter_is_read_as_not_embedded() {
     );
     assert_eq!(outcome.warnings, twin.warnings);
     assert_eq!(outcome.features, twin.features);
+    // The same font refused by CMap is not drawn with its program or without it: it keeps
+    // `embedded`, and nothing is said of the filter. Catches the program read before the CMap.
+    let (outcome, fonts) = shown(&type0(true, "Nope-H"));
+    assert!(fonts.first().expect("a text show").embedded);
+    assert!(outcome.drawn.is_empty(), "{:?}", outcome.drawn);
 }
 
 /// The operators of a page run: the name and the stream of the span, in order.
@@ -1129,6 +1137,72 @@ fn own_appearance_is_run_only_with_viewer_appearances() {
     assert_eq!(run(false), (true, 0), "off");
     let (synth, own) = run(true);
     assert!(!synth && own > 0, "on: {synth}, {own} operators");
+}
+
+/// S1-280 P3 M5, diff review (item 5): the interpreter's gs mode reaches the reading of a `Link`
+/// style. A print `Link` without `/AP` with `/BS /S /U` runs in the gs mode what the `Link`
+/// without `/S` runs, with no `pdf.by_standard` note, as gs 10.08 draws both the same (measure
+/// `s1109_link`, `ln_bs_under`); outside it, other operators with the note (the bottom line, ISO
+/// 32000-2 Table 168). Catches the mode not passed to `Annotation::own_appearance_read`.
+#[test]
+fn link_underline_follows_the_gs_mode() {
+    let run = |style: &str, gs: bool| {
+        let pdf = annot(&format!("/Subtype /Link /BS << /W 2 {style} >>"));
+        let doc = open(&pdf);
+        let page = doc.page(1).expect("page 1").expect("the page reads");
+        let mut interpreter = Interpreter::new(&doc, Options::default())
+            .expect("an interpreter")
+            .value;
+        interpreter.set_viewer_appearances(true);
+        interpreter.set_gs_mode(gs);
+        let mut sink = Operators::default();
+        let outcome = interpreter.run(&page, &mut sink).expect("a run");
+        let link = StreamRef::Object(ObjId::new(5, 0));
+        sink.0.retain(|(_, stream)| *stream == link);
+        let noted = (outcome.warnings.iter()).any(|note| note.code == "pdf.by_standard");
+        (sink.0, noted)
+    };
+    let (solid, noted) = run("", true);
+    assert!(!solid.is_empty() && !noted, "the solid frame: {solid:?}");
+    assert_eq!(run("/S /U", true), (solid.clone(), false), "the gs mode");
+    let (line, noted) = run("/S /U", false);
+    assert!(line != solid && noted, "the standard: {line:?}, {noted}");
+}
+
+/// S1-280 P3 M5: a `Square` whose `/CA` refers to itself costs the annotation, not the page: it is
+/// left to the reader, with a `/BM` beside it (not read before PDF 2.0) and without. Catches the
+/// loop refusing the run.
+#[test]
+fn a_looping_value_of_an_annotation_leaves_the_page() {
+    let run = |keys: &str| {
+        let square = format!(
+            "<< /Type /Annot /Subtype /Square /C [1 0 0] /Rect [40 40 160 160] /F 4 {keys} >>"
+        );
+        let pdf = Page::new(b"0.2 0 0 0 k 0 0 200 200 re f", b"<< >>")
+            .size(200)
+            .page_extra(b" /Annots [5 0 R]")
+            .obj(5, square.as_bytes())
+            .obj(6, b"6 0 R")
+            .bytes();
+        let doc = open(&pdf);
+        let page = doc.page(1).expect("page 1").expect("the page reads");
+        let mut interpreter = Interpreter::new(&doc, Options::default())
+            .expect("an interpreter")
+            .value;
+        interpreter.set_viewer_appearances(true);
+        let mut sink = Operators::default();
+        let outcome = interpreter.run(&page, &mut sink).expect("a run");
+        let square = StreamRef::Object(ObjId::new(5, 0));
+        let own = (sink.0.iter())
+            .filter(|(_, stream)| *stream == square)
+            .count();
+        (outcome.features.contains(&Feature::AnnotationSynth), own)
+    };
+    let (synth, own) = run("");
+    assert!(!synth && own > 0, "no key: {synth}, {own}");
+    assert_eq!(run("/CA 6 0 R"), (true, 0), "/CA");
+    assert_eq!(run("/CA 6 0 R /BM 6 0 R"), (true, 0), "/CA and /BM");
+    assert_eq!(run("/BM 6 0 R"), (false, own), "/BM");
 }
 
 /// T4 of brief S1-171 P1 (D5; measure `s1171_twins`, `ns_none`): a print annotation with an

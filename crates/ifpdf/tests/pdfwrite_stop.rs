@@ -600,8 +600,9 @@ fn flattened_appearance_cut_ends_the_page_check() {
 /// refuse it for the missing appearance: exit 0, the annotation in the output. With an annotation
 /// key, which stamps it, the check answers its own appearance as the write draws it (S1-179 P2
 /// D10; measure `s1179_p2_keyed`, `n_polygon`: gs `pdfwrite -dPreserveAnnots=true
-/// -dPDFSTOPONERROR` exits 0 and writes the drawing): exit 0; one it does not draw (`/BM`, *not
-/// drawn here*) the check refuses as before (S1-130 D4), as the write does. Catches the copy
+/// -dPDFSTOPONERROR` exits 0 and writes the drawing): exit 0; one it does not draw (`/BM` in a PDF
+/// 2.0 file, *not drawn here*; below 2.0 it is no annotation key, S1-280 P3 M5) the check refuses
+/// as before (S1-130 D4), as the write does. Catches the copy
 /// refused on the plain route, a drawn own appearance refused on the keyed one, or the keyed
 /// refusal dropped.
 #[test]
@@ -641,7 +642,7 @@ fn plain_pdfwrite_check_keeps_what_it_copies() {
         &["-dPreserveAnnots=true", STOP],
     );
     assert!(keyed.code == 0, "keyed: {} {}", keyed.code, keyed.err);
-    let undrawn = one(
+    let mut undrawn = one(
         "/Resources << >> /Annots [5 0 R]",
         "0 g",
         &[&annot(
@@ -649,6 +650,7 @@ fn plain_pdfwrite_check_keeps_what_it_copies() {
             "/Vertices [50 50 150 60 100 150] /C [1 0 0] /F 4 /BM /Multiply",
         )],
     );
+    undrawn[..8].copy_from_slice(b"%PDF-2.0");
     let refused = run_device(
         "pdfwrite",
         &d,

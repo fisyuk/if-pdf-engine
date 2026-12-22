@@ -12,6 +12,12 @@
 //! §9.7.6.2); we read up to 8 bytes the same way, with a note; for longer ones the entry is
 //! dropped.
 //!
+//! A CMap stream that breaks the rules of ISO 32000-2 9.7.5.4 is read as gs reads it (S1-296,
+//! measures `s296`…`s296c`), with a `pdf.gs_repair` note: the sections closed before it breaks off
+//! stay, a name drops the record it stands in, `bfchar` and `bfrange` entries with 2-byte
+//! destinations are CID entries, and without a codespace range the entries give the code lengths.
+//! What stays unreadable is a [`CMapFault`].
+//!
 //! The index of entries is sorted pieces without overlaps, searched by bisection (R13); a range is
 //! stored as a range. The base of `usecmap` is a shared `Arc`.
 use std::collections::BTreeMap;
@@ -28,8 +34,12 @@ pub(crate) const MAX_SPACES: usize = 64;
 /// (Adobe has 0): CID entries and notdef entries each have their own, over the whole chain of bases
 /// (diff review of part 2, M1: the code lookup goes along the chain).
 pub(crate) const MAX_WIDE: usize = 64;
-/// Depth of `usecmap` (Adobe has at most 2).
+/// Depth of `usecmap` among the predefined CMaps (Adobe has at most 2).
 pub(crate) const MAX_DEPTH: usize = 8;
+/// Depth of the `/UseCMap` chain of CMap streams: gs reads chains of 40 and 100 streams (S1-296
+/// measure `s296b`, `de_*`). [`CMap::hops`] is held to it too, since a code lookup recurses along
+/// the chain.
+pub(crate) const MAX_STREAM_DEPTH: usize = 128;
 /// Limit on the CID and notdef entries of one CMap body (diff review of part 2, Zh2): Adobe's
 /// largest is `UniCNS-UTF8-H` with 18 569 entry lines; the headroom is 56×. The index is built
 /// fully before the count in `held`; the limit holds the build memory (~220 MB per 1 million
@@ -75,8 +85,64 @@ pub(crate) struct Decoded {
     pub(crate) gs_differs: bool,
 }
 
+/// Why a Type0 font has no CMap of its own (S1-296).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CMapFaultKind {
+    /// The font's `/Encoding`: absent, neither a name nor a stream, or a name outside the
+    /// predefined CMaps (ISO 32000-2 9.7.5.2).
+    UnknownName,
+    /// The body of the font's CMap stream bases itself (`usecmap`) on a name outside the
+    /// predefined CMaps (ISO 32000-2 9.7.5.3).
+    UnknownBase,
+    /// A broken CMap stream that maps no code, neither itself nor through its bases.
+    NoMapping,
+    /// CMap streams based on one another in a circle.
+    Cycle,
+    /// A CMap stream broken in another way, or based on one.
+    Broken,
+    /// Over a limit of the engine.
+    Limit,
+}
+
+/// A refusal of a Type0 font by its CMap: the kind and the text.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CMapFault {
+    pub kind: CMapFaultKind,
+    pub text: String,
+}
+
+impl CMapFault {
+    pub(crate) fn new(kind: CMapFaultKind, text: impl Into<String>) -> CMapFault {
+        CMapFault {
+            kind,
+            text: text.into(),
+        }
+    }
+
+    /// A limit of the engine.
+    fn limit(text: impl Into<String>) -> CMapFault {
+        CMapFault::new(CMapFaultKind::Limit, text)
+    }
+}
+
+impl std::fmt::Display for CMapFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+/// Whether `warning` is a `pdf.gs_repair` note of the CMap of a Type0 font set by `Tf` or loaded
+/// (ISO 32000-2 9.7.5): it tells which codes and glyphs the font has, not that an operator was
+/// changed or left out, so a converter that refuses a repair inside a text object may let it pass.
+/// The note of an ExtGState `/Font` that is not set is not one of them.
+pub fn repaired(warning: &ifpdf_model::Warning) -> bool {
+    warning.code == "pdf.gs_repair"
+        && (warning.text.starts_with("CMap ") || warning.text.starts_with("Tf: "))
+        && warning.text.contains("(ISO 32000-2 9.7.5.")
+}
+
 /// Codespace range: the length and the limits of each byte.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Space {
     len: usize,
     lo: [u8; MAX_CODE],
@@ -310,20 +376,64 @@ struct Record {
 pub struct CMap {
     /// `/WMode` of the body (0 is horizontal).
     pub(crate) wmode: u8,
-    /// The codespace ranges of the base and its own.
+    /// The codespace ranges of the base and its own, without repeats (the last one stays).
     spaces: Vec<Space>,
     /// The lengths of the codespace ranges ascending, without repeats.
     lens: Vec<usize>,
     cids: Table,
     notdefs: Table,
     base: Option<Arc<CMap>>,
+    /// The number of bases below it, predefined ones included.
+    hops: usize,
     /// The number of 'wide' CID and notdef rectangles: its own and of all bases.
     wide: [usize; 2],
     /// The notes of the parse (dropped entries, violations), without repeats.
     pub(crate) notes: Vec<String>,
+    /// What was read past ISO 32000-2 9.7.5.3 and 9.7.5.4 as gs reads it (S1-296): its own,
+    /// [`CMap::repairs`] adds those of the bases.
+    repairs: Vec<String>,
+    /// A CID or notdef entry, its own or of a base.
+    mapped: bool,
+    /// [`CMap::unmapped`].
+    by_four: bool,
 }
 
 impl CMap {
+    /// What gs reads a broken CMap stream without any mapping as (S1-296 measure `s296b`, `jk_*`,
+    /// `cut_4`, `uu_4`): codes of 4 bytes, the last one of the bytes left, each CID 0, horizontal
+    /// whatever `/WMode` says.
+    pub(crate) fn unmapped() -> CMap {
+        CMap {
+            wmode: 0,
+            spaces: Vec::new(),
+            lens: Vec::new(),
+            cids: Table::default(),
+            notdefs: Table::default(),
+            base: None,
+            hops: 0,
+            wide: [0, 0],
+            notes: Vec::new(),
+            repairs: Vec::new(),
+            mapped: false,
+            by_four: true,
+        }
+    }
+
+    /// The repairs of the stream and of its bases, without repeats.
+    pub(crate) fn repairs(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let mut at = Some(self);
+        while let Some(cmap) = at {
+            for repair in &cmap.repairs {
+                if !out.contains(repair) {
+                    out.push(repair.clone());
+                }
+            }
+            at = cmap.base.as_deref();
+        }
+        out
+    }
+
     /// The next code of the string `bytes` (non-empty).
     pub(crate) fn decode(&self, bytes: &[u8]) -> Decoded {
         self.decode_with(bytes, true)
@@ -333,6 +443,12 @@ impl CMap {
     /// §9.7.6.3 b) (an invalid code is always the length of the shortest range).
     fn decode_with(&self, bytes: &[u8], partial: bool) -> Decoded {
         let avail = bytes.len();
+        if self.by_four {
+            let head = bytes.get(..4).unwrap_or(bytes);
+            return self.decoded(value(head), head.len(), 0, Kind::Unmapped, false);
+        }
+        // gs reads a CMap without any mapping by codes of 4 bytes (S1-296 measure `s296`, `em_4`).
+        let shorter = |n: usize| n < avail.min(4);
         // §9.7.6.2: the first byte goes with the 1-byte ranges, then 2 bytes with the 2-byte ones,
         // and so on.
         for &n in &self.lens {
@@ -354,7 +470,11 @@ impl CMap {
                         // 80`, measurement 2.1) and a single code length are as the standard (diff
                         // review of part 2, M2).
                         None => {
-                            let differs = n > 1 && self.lens.len() > 1;
+                            let differs = if self.mapped {
+                                n > 1 && self.lens.len() > 1
+                            } else {
+                                shorter(n)
+                            };
                             self.decoded(code, n, 0, Kind::Unmapped, differs)
                         }
                     },
@@ -414,7 +534,11 @@ impl CMap {
             None => true,
             Some(_) => self.lens.first() != Some(&1) && last == Some(n),
         };
-        let gs_same = !mapped && (notdef.is_some() || same_len);
+        let gs_same = if self.mapped {
+            !mapped && (notdef.is_some() || same_len)
+        } else {
+            !shorter(n)
+        };
         self.decoded(code, n, notdef.unwrap_or(0), Kind::Invalid, !gs_same)
     }
 
@@ -443,12 +567,19 @@ impl CMap {
         }
     }
 
+    /// Whether a stream based on it would have a chain longer than [`MAX_STREAM_DEPTH`].
+    pub(crate) fn is_deepest(&self) -> bool {
+        self.hops >= MAX_STREAM_DEPTH
+    }
+
     /// The bytes of its own indexes for `Spent::held` (the base separately, once).
     pub(crate) fn weight(&self) -> usize {
         64 + self.cids.weight()
             + self.notdefs.weight()
             + std::mem::size_of::<Space>() * self.spaces.len()
-            + self.notes.iter().map(|n| 32 + n.len()).sum::<usize>()
+            + (self.notes.iter().chain(&self.repairs))
+                .map(|n| 32 + n.len())
+                .sum::<usize>()
     }
 
     /// The numbers of entries: CID ranges (after merging) and notdef, for tests.
@@ -768,7 +899,7 @@ fn scalars(units: &[u16], out: &mut Vec<char>) -> bool {
 
 /// A kind of broken destination or range, read as gs with a `pdf.gs_reading` warning (brief
 /// S1-77, decisions 2, 5 and 14).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Broken {
     /// D5: an empty destination.
     Empty,
@@ -784,35 +915,58 @@ enum Broken {
     /// A `bfrange` destination, or an item of its destination array, that is a name (brief S1-168,
     /// D4, measure `s1168_syn`, `tu_range`): skipped, as gs does.
     Name,
+    /// An item of a `bfrange` destination array that is neither a hexadecimal string nor a name, a
+    /// nested array as one item: skipped, as gs does (S1-296 measure `s296b`, `tu_int`, `tu_nest`).
+    Item,
 }
 
-const KINDS: [Broken; 6] = [
+const KINDS: [Broken; 7] = [
     Broken::Empty,
     Broken::Odd,
     Broken::Long,
     Broken::Bound,
     Broken::Shape,
     Broken::Name,
+    Broken::Item,
 ];
 
-/// The count and the first code of each kind.
+/// The count and the first code of each kind, cut to [`MAX_CODE`] bytes.
 #[derive(Debug, Default)]
-struct Tally([(usize, Vec<u8>); 6]);
+struct Tally {
+    kinds: [(usize, Vec<u8>); 7],
+    /// The map breaks off: its closed sections are read (S1-296 measure `s296b`, `tu_cut`).
+    cut: bool,
+}
 
 impl Tally {
     fn add(&mut self, kind: Broken, code: &[u8]) {
-        if let Some((count, first)) = self.0.get_mut(kind as usize) {
+        if let Some((count, first)) = self.kinds.get_mut(kind as usize) {
             if *count == 0 {
-                *first = code.to_vec();
+                *first = code.get(..MAX_CODE).unwrap_or(code).to_vec();
             }
             *count += 1;
         }
     }
 
+    /// The counts of a closed section after those of the sections before it.
+    fn join(&mut self, section: Self) {
+        for ((count, first), (more, code)) in self.kinds.iter_mut().zip(section.kinds) {
+            if *count == 0 {
+                *first = code;
+            }
+            *count += more;
+        }
+    }
+
     fn warnings(&self) -> Vec<Warning> {
+        let cut = self.cut.then(|| {
+            "ToUnicode: the stream breaks off; standard (ISO 32000-2 §9.10.3): a CMap file by \
+             9.7.5.4; taken: the sections closed before"
+                .to_string()
+        });
         KINDS
             .iter()
-            .zip(&self.0)
+            .zip(&self.kinds)
             .filter(|(_, (count, _))| *count > 0)
             .map(|(&kind, (count, first))| {
                 let code: String = first.iter().map(|b| format!("{b:02X}")).collect();
@@ -847,31 +1001,69 @@ impl Tally {
                         "a string or an array of strings",
                         "skipped: its codes have no text",
                     ),
-                };
-                Warning {
-                    code: "pdf.gs_reading",
-                    text: format!(
-                        "ToUnicode: {count} {what}, the first at code <{code}>; standard \
-                         (ISO 32000-2 §9.10.3): {standard}; taken: {taken}"
+                    Broken::Item => (
+                        "bfrange destination array with an item that is no hexadecimal string",
+                        "an array of strings",
+                        "the item skipped: its code has no text",
                     ),
-                    object: None,
-                    offset: None,
-                }
+                };
+                format!(
+                    "ToUnicode: {count} {what}, the first at code <{code}>; standard \
+                     (ISO 32000-2 §9.10.3): {standard}; taken: {taken}"
+                )
+            })
+            .chain(cut)
+            .map(|text| Warning {
+                code: "pdf.gs_reading",
+                text,
+                object: None,
+                offset: None,
             })
             .collect()
     }
 }
 
-/// The items of a destination array: a string, or `None` for a name (brief S1-168, D4).
-type Items = Vec<Option<Vec<u8>>>;
+/// The items of a destination array: a string, or the kind of the item that is skipped
+/// ([`Broken::Name`], [`Broken::Item`]).
+type Items = Vec<Result<Vec<u8>, Broken>>;
+
+/// The items of the array `lex` stands in, and whether its bracket closes it: `false`, the end
+/// word `end` of the section comes first. `None`: the map breaks off.
+fn array(lex: &mut Lexer<'_>, end: &[u8]) -> Option<(Items, bool)> {
+    let mut items = Items::new();
+    let mut depth = 1usize;
+    loop {
+        let item = match lex.next().ok()?? {
+            Tok::Word(w) if w == end => return Some((items, false)),
+            Tok::Word(b"]") => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some((items, true));
+                }
+                continue;
+            }
+            Tok::Word(b"[") => {
+                depth += 1;
+                if depth > 2 {
+                    continue;
+                }
+                Err(Broken::Item)
+            }
+            _ if depth > 1 => continue,
+            Tok::Hex(h) => Ok(h),
+            Tok::Name(_) => Err(Broken::Name),
+            _ => Err(Broken::Item),
+        };
+        items.push(item);
+    }
+}
 
 /// An object of a `bfchar`/`bfrange` block for `text`, after empty strings drop out.
 #[derive(Debug)]
 enum Obj {
     Hex(Vec<u8>),
-    /// The non-empty strings of an array (`None`: a name item, skipped, brief S1-168, D4), and
-    /// whether it held anything else.
-    Array(Items, bool),
+    /// The items of an array without its empty strings.
+    Array(Items),
     /// A name (brief S1-168, D4).
     Name,
     Other,
@@ -958,19 +1150,26 @@ fn block(
             }
             let (a, b) = (value(&lo), value(&hi));
             let (ka, kb) = (key(lo.len(), a), key(lo.len(), b));
-            if list_names(o2) {
-                tally.add(Broken::Name, &lo);
+            for kind in [Broken::Name, Broken::Item] {
+                let held = match o2 {
+                    Obj::Name => kind == Broken::Name,
+                    Obj::Array(list) => list.contains(&Err(kind)),
+                    _ => false,
+                };
+                if held {
+                    tally.add(kind, &lo);
+                }
             }
             let string = match o2 {
                 Obj::Hex(dest) => Some(dest),
-                Obj::Array(list, false) if list.len() == 1 => {
+                Obj::Array(list) if list.len() == 1 => {
                     // A reversed range is counted once, below.
                     if a < b {
                         tally.add(Broken::Shape, &lo);
                     }
-                    list.first().and_then(Option::as_ref)
+                    list.first().and_then(|item| item.as_ref().ok())
                 }
-                Obj::Array(list, false) => {
+                Obj::Array(list) => {
                     let m = u128::from(b.saturating_sub(a)) + 1;
                     let n = list.len() as u128;
                     if n != m || b < a {
@@ -980,8 +1179,8 @@ fn block(
                         continue;
                     }
                     for (i, dest) in list.iter().enumerate().take(m.min(n) as usize) {
-                        // A name item: its code has no text, the next items keep their codes.
-                        let Some(dest) = dest else {
+                        // A skipped item: its code has no text, the next items keep their codes.
+                        let Ok(dest) = dest else {
                             continue;
                         };
                         let bytes = stored(dest, false, &lo, tally);
@@ -990,10 +1189,7 @@ fn block(
                     }
                     None
                 }
-                // An array holding another non-string (`Obj::Array(_, true)`) cannot reach this
-                // reading today: `load_tounicode` refuses the whole map first. Skipping only
-                // that range is kept for when the load does the same (gs: `TO MEASURE`). A name
-                // destination falls back for every code of the range (brief S1-168, D4).
+                // A name destination falls back for every code of the range (brief S1-168, D4).
                 _ => None,
             };
             let Some(dest) = string else {
@@ -1017,75 +1213,79 @@ fn block(
     Ok(())
 }
 
-/// A `bfrange` destination that is a name, or an array with a name item (brief S1-168, D4).
-fn list_names(o: &Obj) -> bool {
-    match o {
-        Obj::Name => true,
-        Obj::Array(list, false) => list.iter().any(Option::is_none),
-        _ => false,
-    }
-}
-
 /// The `text` entries and warnings of a ToUnicode stream (research/34 §2.1).
 fn text_entries(data: &[u8]) -> Result<(Spans<Dest>, Vec<Warning>), String> {
     let mut lex = Lexer { data, at: 0 };
     let mut tally = Tally::default();
     let mut runs: Vec<(u128, u128, Dest)> = Vec::new();
-    while let Some(tok) = lex.next()? {
-        let (end, range): (&[u8], bool) = match tok {
-            Tok::Word(b"beginbfchar") => (b"endbfchar", false),
-            Tok::Word(b"beginbfrange") => (b"endbfrange", true),
-            _ => continue,
+    loop {
+        let (end, range): (&[u8], bool) = match lex.next() {
+            Ok(Some(Tok::Word(b"beginbfchar"))) => (b"endbfchar", false),
+            Ok(Some(Tok::Word(b"beginbfrange"))) => (b"endbfrange", true),
+            Ok(Some(_)) => continue,
+            Ok(None) => break,
+            Err(_) => {
+                tally.cut = true;
+                break;
+            }
         };
-        let mut objs: Vec<Obj> = Vec::new();
-        // The array being read: its strings (`None`: a name item), whether it held anything else,
-        // its depth.
-        let mut array: Option<(Items, bool, usize)> = None;
-        // The last two strings of the block, for the code that a warning names.
-        let mut last: [Vec<u8>; 2] = [Vec::new(), Vec::new()];
-        while let Some(t) = lex.next()? {
-            match (&mut array, t) {
-                (Some((list, bad, depth)), t) => match t {
-                    Tok::Hex(h) if *depth == 1 => {
-                        if h.is_empty() {
-                            tally.add(Broken::Empty, &last[0]);
-                        } else {
-                            list.push(Some(h));
-                        }
-                    }
-                    Tok::Name(_) if *depth == 1 => list.push(None),
-                    Tok::Word(b"[") => {
-                        *depth += 1;
-                        *bad = true;
-                    }
-                    Tok::Word(b"]") if *depth > 1 => *depth -= 1,
-                    Tok::Word(b"]") => {
-                        let (list, bad, _) = array.take().unwrap_or_default();
-                        objs.push(Obj::Array(list, bad));
-                    }
-                    _ => *bad = true,
-                },
-                (None, Tok::Word(w)) if w == end => break,
-                (None, Tok::Hex(h)) if h.is_empty() => tally.add(Broken::Empty, &last[1]),
-                (None, Tok::Hex(h)) => {
-                    last = [std::mem::take(&mut last[1]), h.clone()];
-                    objs.push(Obj::Hex(h));
-                }
-                (None, Tok::Word(b"[")) => array = Some((Vec::new(), false, 1)),
-                (None, Tok::Name(_)) => objs.push(Obj::Name),
-                (None, _) => objs.push(Obj::Other),
-            }
-            if objs.len() > 3 * MAX_RECORDS + 2 {
-                return Err(format!("more than {MAX_RECORDS} ToUnicode entries"));
-            }
-        }
-        block(&objs, range, &mut tally, &mut runs)?;
+        // A section without its end word gives nothing, its warnings included.
+        let mut own = Tally::default();
+        let Some(objs) = objects(&mut lex, end, &mut own)? else {
+            tally.cut = true;
+            break;
+        };
+        block(&objs, range, &mut own, &mut runs)?;
+        tally.join(own);
     }
     Ok((Spans::new(runs), tally.warnings()))
 }
 
+/// The objects of a `bfchar` or `bfrange` section up to its end word; `None`: it has none.
+fn objects(lex: &mut Lexer<'_>, end: &[u8], tally: &mut Tally) -> Result<Option<Vec<Obj>>, String> {
+    let mut objs: Vec<Obj> = Vec::new();
+    // The last two strings of the block, for the code that a warning names.
+    let mut last: [Vec<u8>; 2] = [Vec::new(), Vec::new()];
+    loop {
+        let Ok(Some(t)) = lex.next() else {
+            return Ok(None);
+        };
+        match t {
+            Tok::Word(w) if w == end => return Ok(Some(objs)),
+            Tok::Hex(h) if h.is_empty() => tally.add(Broken::Empty, &last[1]),
+            Tok::Hex(h) => {
+                last = [std::mem::take(&mut last[1]), h.clone()];
+                objs.push(Obj::Hex(h));
+            }
+            Tok::Word(b"[") => {
+                let Some((mut items, closed)) = array(lex, end) else {
+                    return Ok(None);
+                };
+                if !closed {
+                    objs.push(Obj::Other);
+                    return Ok(Some(objs));
+                }
+                items.retain(|item| {
+                    let empty = matches!(item, Ok(h) if h.is_empty());
+                    if empty {
+                        tally.add(Broken::Empty, &last[0]);
+                    }
+                    !empty
+                });
+                objs.push(Obj::Array(items));
+            }
+            Tok::Name(_) => objs.push(Obj::Name),
+            _ => objs.push(Obj::Other),
+        }
+        if objs.len() > 3 * MAX_RECORDS + 2 {
+            return Err(format!("more than {MAX_RECORDS} ToUnicode entries"));
+        }
+    }
+}
+
 /// Parse `/ToUnicode` (`bfchar`, `bfrange` with a string or array destination): the entries of
-/// `get` (for a string, the value of the range grows, as in a CID range) and of `text`. More than
+/// `get` (for a string, the value of the range grows, as in a CID range) and of `text`. A map that
+/// breaks off gives its closed sections (S1-296 measure `s296b`, `tu_cut`). More than
 /// [`MAX_RECORDS`] entries is an error.
 pub fn load_tounicode(data: &[u8]) -> Result<ToUnicode, String> {
     let mut lex = Lexer { data, at: 0 };
@@ -1101,33 +1301,30 @@ pub fn load_tounicode(data: &[u8]) -> Result<ToUnicode, String> {
         runs.push((key(len, a), key(len, b), entry));
         Ok(())
     };
-    while let Some(tok) = lex.next()? {
-        let Tok::Word(word) = tok else {
-            continue;
-        };
-        let (end, range): (&[u8], bool) = match word {
-            b"beginbfchar" => (b"endbfchar", false),
-            b"beginbfrange" => (b"endbfrange", true),
+    while let Ok(Some(tok)) = lex.next() {
+        let (end, range): (&[u8], bool) = match tok {
+            Tok::Word(b"beginbfchar") => (b"endbfchar", false),
+            Tok::Word(b"beginbfrange") => (b"endbfrange", true),
             _ => continue,
         };
+        let closed = runs.len();
         let mut items: Vec<Tok<'_>> = Vec::with_capacity(3);
-        // The destination array being read; `None` items are names (brief S1-168, D4).
-        let mut array: Option<Items> = None;
         loop {
-            let Some(t) = lex.next()? else {
-                return Err("truncated in the middle of a ToUnicode section".into());
-            };
-            if array.is_none() && t == Tok::Word(end) {
+            let Ok(Some(t)) = lex.next() else {
+                // A section without its end word gives nothing.
+                runs.truncate(closed);
                 break;
-            }
-            match (&mut array, t) {
-                (Some(list), Tok::Hex(h)) => list.push(Some(h)),
-                // A name item: its code is skipped, as gs does (brief S1-168, D4, measure
-                // `s1168_syn`, `tu_range`); any other non-string refuses the map.
-                (Some(list), Tok::Name(_)) => list.push(None),
-                (Some(list), Tok::Word(b"]")) => {
-                    let list = std::mem::take(list);
-                    array = None;
+            };
+            match t {
+                Tok::Word(w) if w == end => break,
+                Tok::Word(b"[") if range && items.len() == 2 => {
+                    let Some((list, whole)) = array(&mut lex, end) else {
+                        runs.truncate(closed);
+                        break;
+                    };
+                    if !whole {
+                        break;
+                    }
                     if let [Tok::Hex(lo), Tok::Hex(hi)] = items.as_slice()
                         && lo.len() == hi.len()
                         && (1..=MAX_CODE).contains(&lo.len())
@@ -1138,7 +1335,7 @@ pub fn load_tounicode(data: &[u8]) -> Result<ToUnicode, String> {
                             if code > b {
                                 break;
                             }
-                            let Some(dest) = dest else {
+                            let Ok(dest) = dest else {
                                 continue;
                             };
                             let entry = Subst {
@@ -1150,11 +1347,7 @@ pub fn load_tounicode(data: &[u8]) -> Result<ToUnicode, String> {
                     }
                     items.clear();
                 }
-                (Some(_), _) => return Err("a ToUnicode array holds a non-string".into()),
-                (None, Tok::Word(b"[")) if range && items.len() == 2 => {
-                    array = Some(Vec::new());
-                }
-                (None, t @ Tok::Hex(_)) => {
+                Tok::Hex(_) => {
                     items.push(t);
                     let need = if range { 3 } else { 2 };
                     if items.len() == need {
@@ -1191,7 +1384,7 @@ pub fn load_tounicode(data: &[u8]) -> Result<ToUnicode, String> {
                         items.clear();
                     }
                 }
-                (None, _) => items.clear(),
+                _ => items.clear(),
             }
         }
     }
@@ -1344,8 +1537,30 @@ pub(crate) struct Parsed {
     spaces: Vec<Space>,
     cids: Vec<Record>,
     notdefs: Vec<Record>,
+    count: Counts,
+    /// The data ends inside a section or is no longer tokens.
+    broken: bool,
+    /// Why the dictionary's `/UseCMap` was not taken.
+    ignored: Option<String>,
+    /// That `/UseCMap` named or was a base, so without any mapping the stream is unreadable.
+    baseless: bool,
+}
+
+/// What the closed sections of a body held beside their entries.
+#[derive(Clone, Debug, Default)]
+struct Counts {
     dropped: BTreeMap<&'static str, usize>,
+    /// Records dropped for a name in them.
+    named: usize,
+    /// `bfchar` and `bfrange` entries read as CID entries.
+    bf: usize,
     long: bool,
+}
+
+impl Counts {
+    fn drop(&mut self, why: &'static str) {
+        *self.dropped.entry(why).or_default() += 1;
+    }
 }
 
 impl Parsed {
@@ -1353,70 +1568,139 @@ impl Parsed {
     pub(crate) fn usecmap(&self) -> Option<&[u8]> {
         self.usecmap.as_deref()
     }
+
+    /// The bytes of the entries for `Spent::held`: they stay while the base is read.
+    pub(crate) fn weight(&self) -> usize {
+        std::mem::size_of::<Record>() * (self.cids.len() + self.notdefs.len())
+            + std::mem::size_of::<Space>() * self.spaces.len()
+    }
+
+    /// The dictionary's `/UseCMap` is not taken for the reason `why`. When it is a name or a
+    /// stream (`base`), a CMap without any mapping is then [`CMapFaultKind::NoMapping`]; any other
+    /// object is as no key (S1-296 measure `s296`, `uu_*`).
+    pub(crate) fn ignore_base(&mut self, why: String, base: bool) {
+        self.ignored = Some(why);
+        self.baseless = base;
+    }
 }
 
-/// A section of entries: the end, the kind (0 is codespace ranges, 1 is CID, 2 is notdef), the
-/// number of tokens.
-fn section(word: &[u8]) -> Option<(&'static [u8], u8, usize)> {
-    Some(match word {
-        b"begincodespacerange" => (b"endcodespacerange", 0, 2),
-        b"begincidrange" => (b"endcidrange", 1, 3),
-        b"begincidchar" => (b"endcidchar", 1, 2),
-        b"beginnotdefrange" => (b"endnotdefrange", 2, 3),
-        b"beginnotdefchar" => (b"endnotdefchar", 2, 2),
+/// A section of entries of a CMap body.
+#[derive(Clone, Copy, Debug)]
+struct Section {
+    end: &'static [u8],
+    entry: Entry,
+    /// The number of tokens of an entry.
+    arity: usize,
+}
+
+/// What an entry of a section is.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Entry {
+    Space,
+    Cid,
+    Notdef,
+    /// `bfchar` or `bfrange`: a CID entry when its destination is 2 bytes (S1-296).
+    Bf,
+}
+
+fn section(word: &[u8]) -> Option<Section> {
+    let (end, entry, arity): (&[u8], Entry, usize) = match word {
+        b"begincodespacerange" => (b"endcodespacerange", Entry::Space, 2),
+        b"begincidrange" => (b"endcidrange", Entry::Cid, 3),
+        b"begincidchar" => (b"endcidchar", Entry::Cid, 2),
+        b"beginnotdefrange" => (b"endnotdefrange", Entry::Notdef, 3),
+        b"beginnotdefchar" => (b"endnotdefchar", Entry::Notdef, 2),
+        b"beginbfrange" => (b"endbfrange", Entry::Bf, 3),
+        b"beginbfchar" => (b"endbfchar", Entry::Bf, 2),
         _ => return None,
-    })
+    };
+    Some(Section { end, entry, arity })
 }
 
-fn parse(data: &[u8]) -> Result<Parsed, String> {
+/// The entries of the section `lex` stands in, up to its end word; `false`: it has none. An error
+/// is a limit or a token whose reading by gs is not measured.
+fn entries(
+    lex: &mut Lexer<'_>,
+    out: &mut Parsed,
+    section: Section,
+    seq: &mut u32,
+) -> Result<bool, CMapFault> {
+    let mut buf: Vec<Tok<'_>> = Vec::with_capacity(3);
+    // The depth in an array of a `bf*` section: one token, its opening bracket.
+    let mut depth = 0usize;
+    loop {
+        let Ok(Some(t)) = lex.next() else {
+            return Ok(false);
+        };
+        if t == Tok::Word(section.end) {
+            break;
+        }
+        match t {
+            Tok::Hex(_) | Tok::Int(_) | Tok::Name(_) if depth == 0 => buf.push(t),
+            _ if section.entry == Entry::Bf => {
+                let inside = depth > 0;
+                match t {
+                    Tok::Word(b"[") => depth += 1,
+                    Tok::Word(b"]") => depth = depth.saturating_sub(1),
+                    _ => {}
+                }
+                if !inside {
+                    buf.push(t);
+                }
+            }
+            _ => {
+                return Err(CMapFault::new(
+                    CMapFaultKind::Broken,
+                    "a record section holds something that is neither a code nor a number",
+                ));
+            }
+        }
+        if buf.len() == section.arity {
+            let items = std::mem::take(&mut buf);
+            *seq = seq.saturating_add(1);
+            record(out, section.entry, items, *seq)?;
+        }
+    }
+    if !buf.is_empty() {
+        out.count.drop("incomplete entry");
+    }
+    Ok(true)
+}
+
+/// Parse the body of a CMap stream; the base (`usecmap` of the body or `/UseCMap` of the
+/// dictionary) is looked up by the caller, then [`assemble`]. The data that stops being tokens, or
+/// ends inside a section, ends the parse: the sections closed before stay (S1-296 measure `s296`,
+/// `cut_*`).
+pub(crate) fn parse_body(data: &[u8]) -> Result<Parsed, CMapFault> {
     let mut lex = Lexer { data, at: 0 };
     let mut out = Parsed::default();
     let mut prev: Vec<Tok<'_>> = Vec::new();
     let mut seq = 0u32;
-    while let Some(tok) = lex.next()? {
+    loop {
+        let tok = match lex.next() {
+            Ok(Some(tok)) => tok,
+            Ok(None) => break,
+            Err(_) => {
+                out.broken = true;
+                break;
+            }
+        };
         if let Tok::Word(word) = tok {
-            if let Some((end, kind, arity)) = section(word) {
-                let mut buf: Vec<Tok<'_>> = Vec::with_capacity(3);
-                loop {
-                    let Some(t) = lex.next()? else {
-                        return Err("truncated in the middle of a section".into());
-                    };
-                    if t == Tok::Word(end) {
-                        break;
-                    }
-                    match t {
-                        Tok::Hex(_) | Tok::Int(_) => buf.push(t),
-                        _ => return Err(
-                            "a record section holds something that is neither a code nor a number"
-                                .into(),
-                        ),
-                    }
-                    if buf.len() == arity {
-                        let items = std::mem::take(&mut buf);
-                        seq = seq.saturating_add(1);
-                        record(&mut out, kind, items, seq)?;
-                    }
+            if let Some(section) = section(word) {
+                let before = (out.spaces.len(), out.cids.len(), out.notdefs.len());
+                let count = out.count.clone();
+                if !entries(&mut lex, &mut out, section, &mut seq)? {
+                    out.spaces.truncate(before.0);
+                    out.cids.truncate(before.1);
+                    out.notdefs.truncate(before.2);
+                    out.count = count;
+                    out.broken = true;
+                    break;
                 }
                 prev.clear();
                 continue;
             }
             match word {
-                b"beginbfchar" | b"beginbfrange" => {
-                    let end: &[u8] = if word == b"beginbfchar" {
-                        b"endbfchar"
-                    } else {
-                        b"endbfrange"
-                    };
-                    loop {
-                        match lex.next()? {
-                            None => return Err("truncated in the middle of a section".into()),
-                            Some(Tok::Word(w)) if w == end => break,
-                            Some(_) => {}
-                        }
-                    }
-                    prev.clear();
-                    continue;
-                }
                 b"usecmap" => {
                     if let Some(Tok::Name(name)) = prev.last() {
                         out.usecmap = Some(name.to_vec());
@@ -1442,41 +1726,52 @@ fn parse(data: &[u8]) -> Result<Parsed, String> {
 }
 
 /// An entry of a section: a codespace range or a range; an invalid one is dropped with a count.
-fn record(out: &mut Parsed, kind: u8, items: Vec<Tok<'_>>, seq: u32) -> Result<(), String> {
+fn record(out: &mut Parsed, entry: Entry, items: Vec<Tok<'_>>, seq: u32) -> Result<(), CMapFault> {
     let hex = |t: &Tok<'_>| match t {
         Tok::Hex(h) => Some(h.clone()),
         _ => None,
     };
-    let (lo, hi, cid) = match (kind, items.as_slice()) {
-        (0, [a, b]) => (hex(a), hex(b), Some(0)),
+    if entry != Entry::Bf && items.iter().any(|t| matches!(t, Tok::Name(_))) {
+        out.count.named += 1;
+        return Ok(());
+    }
+    if let (Entry::Bf, Some(to)) = (entry, items.last())
+        && !matches!(to, Tok::Hex(h) if h.len() == 2)
+    {
+        out.count
+            .drop("bfchar or bfrange destination other than 2 bytes");
+        return Ok(());
+    }
+    let (lo, hi, cid) = match (entry, items.as_slice()) {
+        (Entry::Space, [a, b]) => (hex(a), hex(b), Some(0)),
+        (Entry::Bf, [a, Tok::Hex(to)]) => (hex(a), hex(a), Some(value(to) as i64)),
+        (Entry::Bf, [a, b, Tok::Hex(to)]) => (hex(a), hex(b), Some(value(to) as i64)),
         (_, [a, b, Tok::Int(c)]) => (hex(a), hex(b), Some(*c)),
         (_, [a, Tok::Int(c)]) => (hex(a), hex(a), Some(*c)),
         _ => (None, None, None),
     };
     let (Some(lo), Some(hi), Some(cid)) = (lo, hi, cid) else {
-        *out.dropped.entry("not a code and a number").or_default() += 1;
+        out.count.drop("not a code and a number");
         return Ok(());
     };
     if lo.len() != hi.len() || lo.is_empty() {
-        *out.dropped
-            .entry("lo and hi of different lengths")
-            .or_default() += 1;
+        out.count.drop("lo and hi of different lengths");
         return Ok(());
     }
     if lo.len() > MAX_CODE {
-        *out.dropped.entry("code longer than 8 bytes").or_default() += 1;
+        out.count.drop("code longer than 8 bytes");
         return Ok(());
     }
     if lo.iter().zip(&hi).any(|(a, b)| a > b) {
-        *out.dropped.entry("lo > hi").or_default() += 1;
+        out.count.drop("lo > hi");
         return Ok(());
     }
     if !(0..=i64::from(u32::MAX)).contains(&cid) {
-        *out.dropped.entry("CID outside 0…2³² − 1").or_default() += 1;
+        out.count.drop("CID outside 0…2³² − 1");
         return Ok(());
     }
     if lo.len() > 4 {
-        out.long = true;
+        out.count.long = true;
     }
     let n = lo.len();
     let mut a = [0u8; MAX_CODE];
@@ -1487,10 +1782,10 @@ fn record(out: &mut Parsed, kind: u8, items: Vec<Tok<'_>>, seq: u32) -> Result<(
     for (x, &y) in b.iter_mut().zip(&hi) {
         *x = y;
     }
-    match kind {
-        0 => {
+    match entry {
+        Entry::Space => {
             if out.spaces.len() >= MAX_SPACES {
-                return Err(format!("more than {MAX_SPACES} code spaces"));
+                return Err(too_many_spaces());
             }
             out.spaces.push(Space {
                 len: n,
@@ -1500,7 +1795,9 @@ fn record(out: &mut Parsed, kind: u8, items: Vec<Tok<'_>>, seq: u32) -> Result<(
         }
         _ => {
             if out.cids.len() + out.notdefs.len() >= MAX_RECORDS {
-                return Err(format!("more than {MAX_RECORDS} CMap entries"));
+                return Err(CMapFault::limit(format!(
+                    "more than {MAX_RECORDS} CMap entries"
+                )));
             }
             let r = Record {
                 seq,
@@ -1509,53 +1806,148 @@ fn record(out: &mut Parsed, kind: u8, items: Vec<Tok<'_>>, seq: u32) -> Result<(
                 hi: b,
                 cid: cid as u64,
             };
-            if kind == 1 {
-                out.cids.push(r);
-            } else {
-                out.notdefs.push(r);
+            match entry {
+                Entry::Notdef => out.notdefs.push(r),
+                _ => out.cids.push(r),
             }
+            out.count.bf += usize::from(entry == Entry::Bf);
         }
     }
     Ok(())
 }
 
-/// Parse the body of a CMap stream; the base (`usecmap` of the body or `/UseCMap` of the
-/// dictionary) is looked up by the caller, then [`assemble`].
-pub(crate) fn parse_body(data: &[u8]) -> Result<Parsed, String> {
-    parse(data)
+fn too_many_spaces() -> CMapFault {
+    CMapFault::limit(format!("more than {MAX_SPACES} code spaces"))
+}
+
+/// The codespace ranges of a CMap that has none, from its entries (S1-296 measure `s296b`, `ns_*`,
+/// `nd_*`): with one code length all codes of it; with several, for each length the first bytes of
+/// its entries, touching ones together, before any bytes.
+fn spaces_of<'r>(records: impl Iterator<Item = &'r Record>) -> Vec<Space> {
+    // Per length, how many entries more begin than have ended at a first byte.
+    let mut firsts: BTreeMap<usize, [i64; 257]> = BTreeMap::new();
+    for r in records {
+        let steps = firsts.entry(r.len).or_insert([0; 257]);
+        for (at, step) in [(usize::from(r.lo[0]), 1), (usize::from(r.hi[0]) + 1, -1)] {
+            if let Some(count) = steps.get_mut(at) {
+                *count += step;
+            }
+        }
+    }
+    let one = firsts.len() == 1;
+    let mut out = Vec::new();
+    for (len, steps) in firsts {
+        let mut push = |lo: u8, hi: u8| {
+            let mut space = Space {
+                len,
+                lo: [0; MAX_CODE],
+                hi: [0; MAX_CODE],
+            };
+            space.hi.iter_mut().take(len).for_each(|b| *b = 0xFF);
+            (space.lo[0], space.hi[0]) = (lo, hi);
+            out.push(space);
+        };
+        if one {
+            push(0, 0xFF);
+            continue;
+        }
+        let (mut open, mut from) = (0i64, None);
+        for (byte, step) in (0u8..=0xFF).zip(&steps) {
+            open += step;
+            match from {
+                None if open > 0 => from = Some(byte),
+                Some(lo) if open == 0 => {
+                    push(lo, byte - 1);
+                    from = None;
+                }
+                _ => {}
+            }
+        }
+        if let Some(lo) = from {
+            push(lo, 0xFF);
+        }
+    }
+    out
 }
 
 /// A CMap from the parsed body and the base.
-pub(crate) fn assemble(parsed: Parsed, base: Option<Arc<CMap>>) -> Result<CMap, String> {
-    let mut spaces: Vec<Space> = base.as_ref().map(|b| b.spaces.clone()).unwrap_or_default();
-    spaces.extend(parsed.spaces.iter().copied());
-    if spaces.len() > MAX_SPACES {
-        return Err(format!("more than {MAX_SPACES} code spaces"));
+pub(crate) fn assemble(parsed: Parsed, base: Option<Arc<CMap>>) -> Result<CMap, CMapFault> {
+    let own = !(parsed.cids.is_empty() && parsed.notdefs.is_empty());
+    let mapped = own || base.as_ref().is_some_and(|b| b.mapped);
+    let mut all: Vec<Space> = base.as_ref().map(|b| b.spaces.clone()).unwrap_or_default();
+    all.extend(parsed.spaces.iter().copied());
+    // A chain of bases with the same ranges must not add up to the limit; the last of equal ranges
+    // stays, since the order of the ranges decides `Decoded::gs_differs`.
+    let mut spaces: Vec<Space> = Vec::with_capacity(all.len());
+    for space in all.iter().rev() {
+        if !spaces.contains(space) {
+            spaces.push(*space);
+        }
     }
-    if spaces.is_empty() {
-        return Err("no code space".into());
+    spaces.reverse();
+    let mut repairs = Vec::new();
+    if let Some(why) = &parsed.ignored {
+        repairs.push(why.clone());
+    }
+    if parsed.broken {
+        repairs.push(
+            "CMap stream breaks off (ISO 32000-2 9.7.5.4): the sections closed before are read"
+                .into(),
+        );
+    }
+    if parsed.count.named > 0 {
+        repairs.push(format!(
+            "CMap entries that hold a name (ISO 32000-2 9.7.5.4) dropped: {}",
+            parsed.count.named
+        ));
+    }
+    if parsed.count.bf > 0 {
+        repairs.push(format!(
+            "CMap bfchar and bfrange entries (ISO 32000-2 9.7.5.4: for ToUnicode only) read as \
+             CID entries: {}",
+            parsed.count.bf
+        ));
+    }
+    if spaces.is_empty() && own {
+        repairs.push(
+            "CMap stream without a codespace range (ISO 32000-2 9.7.5.4): the code lengths are \
+             those of its entries"
+                .into(),
+        );
+        spaces = spaces_of(parsed.cids.iter().chain(&parsed.notdefs));
+    }
+    if spaces.len() > MAX_SPACES {
+        return Err(too_many_spaces());
+    }
+    let unreadable = parsed.broken || parsed.count.named > 0 || parsed.baseless;
+    if spaces.is_empty() || !mapped && unreadable {
+        return Err(CMapFault::new(
+            CMapFaultKind::NoMapping,
+            "no code space or no entry",
+        ));
     }
     let mut lens: Vec<usize> = spaces.iter().map(|s| s.len).collect();
     lens.sort_unstable();
     lens.dedup();
     let mut notes = Vec::new();
-    for (why, count) in &parsed.dropped {
+    for (why, count) in &parsed.count.dropped {
         notes.push(format!("CMap entries dropped ({why}): {count}"));
     }
-    if parsed.long {
+    if parsed.count.long {
         notes.push(
             "CMap codes longer than 4 bytes (a violation of ISO 32000-1 §9.7.6.2): read".into(),
         );
     }
-    let cids = Table::new(parsed.cids, false)?;
-    let notdefs = Table::new(parsed.notdefs, true)?;
+    let cids = Table::new(parsed.cids, false).map_err(CMapFault::limit)?;
+    let notdefs = Table::new(parsed.notdefs, true).map_err(CMapFault::limit)?;
     let below = base.as_ref().map_or([0, 0], |b| b.wide);
     let wide = [below[0] + cids.wide.len(), below[1] + notdefs.wide.len()];
     if wide.iter().any(|&n| n > MAX_WIDE) {
-        return Err(format!(
+        return Err(CMapFault::limit(format!(
             "more than {MAX_WIDE} CMap ranges that change more than the last byte, together with the base"
-        ));
+        )));
     }
+    let hops = base.as_ref().map_or(0, |b| b.hops + 1);
     Ok(CMap {
         wmode: parsed.wmode,
         spaces,
@@ -1563,8 +1955,12 @@ pub(crate) fn assemble(parsed: Parsed, base: Option<Arc<CMap>>) -> Result<CMap, 
         cids,
         notdefs,
         base,
+        hops,
         wide,
         notes,
+        repairs,
+        mapped,
+        by_four: false,
     })
 }
 
@@ -1628,7 +2024,7 @@ fn file(name: &[u8]) -> Option<Result<&'static [u8], String>> {
 }
 
 /// `Identity-H`, `Identity-V` as built-in text (diff review of part 2, Zh1): the base of `usecmap`
-/// and `/UseCMap` (ISO 32000-1, Table 118: predefined; Table 120: 'the name of a predefined CMap'),
+/// and `/UseCMap` (ISO 32000-2, Table 116: predefined; Table 118: 'the name of a predefined CMap'),
 /// 2 bytes, CID = code; `-V` is `/WMode 1`. The path of the font's `/Encoding /Identity-H|V` does
 /// not take them: there the CID is two bytes of the string.
 fn identity(name: &[u8]) -> Option<&'static [u8]> {
@@ -1648,8 +2044,9 @@ fn identity(name: &[u8]) -> Option<&'static [u8]> {
 /// D3 of brief S1-168 (measure `s1168_cmap`, `docs/tasks/S1-168/measurements.md`): the Type 0
 /// `/Encoding` names outside ISO 32000-2 Table 116 that gs 10.08 reads exactly as `Identity-H`,
 /// silently, at 72 and 300 ppi, on codes below 0x0100, at or above it and `<FFFF>`. Every other
-/// unknown name keeps its refusal (`Adobe-CNS1-8`, `Adobe-Identity-0`, `Identity` and the `-UCS2`
-/// names are drawn otherwise by gs).
+/// unknown name keeps its refusal: gs draws `Adobe-CNS1-8`, `Adobe-Identity-0`, `Identity` and the
+/// `-UCS2` names otherwise, with the font that stands in for a font name the resources lack
+/// (S1-296 measure `s296`, `n_*`; [`CMapFaultKind::UnknownName`]).
 const READ_AS_IDENTITY_H: [&str; 24] = [
     "Adobe-CNS1-0",
     "Adobe-CNS1-1",
@@ -1704,16 +2101,16 @@ fn predefined_at(name: &[u8], depth: usize) -> Option<Result<Arc<CMap>, String>>
         },
     };
     let built = (|| {
-        let parsed = parse(data)?;
+        let parsed = parse_body(data).map_err(|e| e.text)?;
         let base = match &parsed.usecmap {
             Some(base) if depth < MAX_DEPTH => match predefined_at(base, depth + 1) {
                 Some(found) => Some(found?),
                 None => return Err(format!("usecmap /{}: no such CMap", lossy(base))),
             },
-            Some(_) => return Err("usecmap deeper than 8".into()),
+            Some(_) => return Err(format!("usecmap deeper than {MAX_DEPTH}")),
             None => None,
         };
-        assemble(parsed, base).map(Arc::new)
+        assemble(parsed, base).map(Arc::new).map_err(|e| e.text)
     })();
     // The parse ran without a lock: another thread may have been first, so its `Arc` is taken.
     match cache.lock() {
@@ -1730,16 +2127,21 @@ pub fn load_predefined(name: &str) -> Option<Result<Arc<CMap>, String>> {
 
 /// Parse the CMap stream `data` with a base by name (tests, R13 bombs).
 #[doc(hidden)]
-pub fn load_stream(data: &[u8]) -> Result<CMap, String> {
-    let parsed = parse(data)?;
-    let base = match &parsed.usecmap {
-        Some(name) => match predefined(name) {
-            Some(found) => Some(found?),
-            None => return Err(format!("usecmap /{}: no such CMap", lossy(name))),
-        },
-        None => None,
-    };
+pub fn load_stream(data: &[u8]) -> Result<CMap, CMapFault> {
+    let parsed = parse_body(data)?;
+    let base = parsed.usecmap().map(body_base).transpose()?;
     assemble(parsed, base)
+}
+
+/// The base by the name in the body of a stream (`usecmap`).
+pub(crate) fn body_base(name: &[u8]) -> Result<Arc<CMap>, CMapFault> {
+    match predefined(name) {
+        Some(found) => found.map_err(|why| CMapFault::new(CMapFaultKind::Broken, why)),
+        None => Err(CMapFault::new(
+            CMapFaultKind::UnknownBase,
+            format!("CMap stream: usecmap /{} is unknown", lossy(name)),
+        )),
+    }
 }
 
 /// The division of a string into codes (tests, R13 bombs): CIDs and code lengths.

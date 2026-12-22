@@ -327,9 +327,10 @@ fn page_with(w: f64, h: f64, paint: &str, annots: &[&str]) -> Vec<u8> {
     write_pdf(&[CATALOG, PAGES, page.as_bytes(), &content], "")
 }
 
-/// A print `Link` without `/AP` with an underlined border: gs's own appearance (`annotation_synth`;
-/// measure `s1109_link`, `ln_bs_under`), left out with a `render.unmodelled` note since S1-263 P5-7.
-const SYNTH: &str = "/Subtype /Link /Rect [2 2 8 8] /F 4 /BS << /S /U >>";
+/// A print `Link` without `/AP` with a `/Border` of six items: an own appearance not drawn here
+/// (`annotation_synth`), left out with a `render.unmodelled` note since S1-263 P5-7 (the underlined
+/// border of this vehicle before S1-280 P3 M5 is drawn since).
+const SYNTH: &str = "/Subtype /Link /Rect [2 2 8 8] /F 4 /Border [0 0 1 [3] 0 0]";
 
 #[test]
 fn defaults_draw_own_preview() {
@@ -1432,7 +1433,76 @@ fn omitted_of_the_attempt_returned() {
     o.render.limits.pixels = written * 8;
     let got = crate::preview_plates_max_k(&doc, &page, &o, 4).unwrap();
     assert_eq!(got.k, 2);
-    let want = at(144).omitted;
-    assert!(!want.list.is_empty());
-    assert_eq!(got.omitted, want);
+    let want = at(144);
+    assert!(!want.omitted.list.is_empty());
+    assert_eq!(got.omitted, want.omitted);
+    assert!(!want.repaired.list.is_empty());
+    assert_eq!(got.repaired, want.repaired);
+}
+
+/// R3 of S1-293: `Options::rough_window` acts on a picture asked at k 1 of a window alone. The page
+/// strokes a line above the window by a shading pattern with a note of its own: the exact window
+/// holds the note, the rough one leaves the stroke out with it. Asked at k 2 or 4, at k 4 that falls
+/// back to k 1 by a pixel limit, or without a window, the option changes nothing.
+#[test]
+fn rough_window_at_k1_alone() {
+    let resources = "<< /Pattern << /P << /PatternType 2 /ExtGState << /TR /Default >> \
+         /Shading << /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 60 0] \
+         /Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> >> >> >> >>";
+    let page = format!(
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 60 60] /Contents 4 0 R /Resources {resources} >>"
+    );
+    let paint = "/Pattern CS /P SCN 4 w 2 j 5 55 m 55 52 l S 0 0.7 0.3 0 k 10 5 30 15 re f";
+    let doc = ifpdf_model::Document::open(
+        ifpdf_model::Bytes::from(write_pdf(
+            &[CATALOG, PAGES, page.as_bytes(), &stream("", paint)],
+            "",
+        )),
+        &ifpdf_model::Limits::default(),
+    )
+    .unwrap();
+    let page = doc.page(1).unwrap().unwrap();
+    let picture = |rough: bool, window: bool, max_k: u8, pixels: Option<u64>| {
+        let mut render = ifpdf_render::Options::new(72);
+        render.rough_window = rough;
+        render.window = window.then_some(ifpdf_render::Window {
+            x: 0,
+            y: 30,
+            width: 60,
+            height: 30,
+        });
+        render.limits.pixels = pixels.unwrap_or(render.limits.pixels);
+        let o = PreviewOptions {
+            render,
+            ..Default::default()
+        };
+        let got = crate::preview_plates_max_k(&doc, &page, &o, max_k).unwrap();
+        (got.k, format!("{got:?}"))
+    };
+    const NOTE: &str = "/TR /Default";
+    let (exact, rough) = (picture(false, true, 1, None), picture(true, true, 1, None));
+    assert!(exact.1.contains(NOTE) && !rough.1.contains(NOTE));
+    // The pixels of the exact window at k 1, twice: k 4 and k 2 are refused (4 and 16 times them).
+    let page_pixels = {
+        let mut options = ifpdf_render::Options::new(72);
+        options.bits = ifpdf_render::Bits::Eight;
+        ifpdf_render::render(&doc, &page, &options)
+            .unwrap()
+            .spent
+            .pixels
+    };
+    for (what, window, max_k, pixels, k) in [
+        ("k 2", true, 2, None, 2),
+        ("k 4", true, 4, None, 4),
+        ("k 4 to 1", true, 4, Some(page_pixels), 1),
+        ("no window", false, 1, None, 1),
+    ] {
+        let (exact, rough) = (
+            picture(false, window, max_k, pixels),
+            picture(true, window, max_k, pixels),
+        );
+        assert_eq!(exact.0, k, "{what}");
+        assert_eq!(rough, exact, "{what}");
+        assert!(exact.1.contains(NOTE), "{what}");
+    }
 }

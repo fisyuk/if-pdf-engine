@@ -40,6 +40,28 @@ pub const LINK_DASH_SCALAR: &str = "Link without /AP: the fourth /Border item is
 /// ([`Annotation::link_view_text`]).
 pub const LINK_RD_FORM: &str = "Link /RD not four numbers: nothing drawn";
 
+/// The `pdf.by_standard` note of a print `Link` without `/AP` with `/BS /S /U` in the standard
+/// reading (ISO 32000-2 Table 168: "a single line along the bottom of the annotation rectangle"):
+/// one line of the border width and colour along the bottom of `/Rect`, inside it, where gs 10.08
+/// draws the solid frame (`docs/FACTS.md`, measure `s1109_link`, `ln_bs_under`); the gs reading
+/// draws that frame with no note (brief S1-280 P3, M5; coordinator ruling 2).
+pub const LINK_UNDERLINE: &str =
+    "Link without /AP: /BS /S /U is one line along the bottom of /Rect (ISO 32000-2 Table 168)";
+
+/// The `pdf.by_standard` note of a print `Link` without `/AP` whose `/Border` has corner radii
+/// both above 0 in the standard reading (ISO 32000-2 Table 166, `Border`: "drawn as a
+/// rounded rectangle"): the frame with quarter-ellipse corners of the radii on the stroked path,
+/// where gs 10.08 draws the plain solid frame (`docs/FACTS.md`, measure `s1109_link`, `ln_round`);
+/// the gs reading draws that frame with no note (brief S1-280 P3, M5; coordinator ruling 2).
+pub const LINK_ROUNDED: &str =
+    "Link without /AP: the /Border corner radii round the frame (ISO 32000-2 Table 166)";
+
+/// The `pdf.gs_reading` note of a print `Link` without `/AP` with `/BS /S` of `/B` or `/I`: ISO
+/// 32000-2 Table 168 names a simulated embossed or engraved rectangle and no shades, so both
+/// readings draw the solid frame of the width, as gs 10.08 draws it (`docs/FACTS.md`, measure
+/// `s1109_link`, `ln_bs_bevel`, `ln_bs_inset`; brief S1-280 P3, M5; coordinator ruling 2).
+pub const LINK_SHADES: &str = "Link without /AP: /BS /S /B or /I names no shades (ISO 32000-2 Table 168): the solid frame drawn";
+
 /// The `pdf.by_standard` note of a print `Link` with an appearance stream and `/C` null, `/BS`
 /// absent or null, a `/Border` absent or of brief S1-179 D1 (a): `/C` is absent by ISO 32000-2
 /// §7.3.9, so the appearance only, where gs 10.08 draws neither the border nor the appearance,
@@ -176,6 +198,15 @@ impl LinkBorder {
     /// render, the flattening and the transfer.
     pub fn content(&self) -> String {
         use std::fmt::Write as _;
+        let mut text = self.head();
+        let [x, y, wide, tall] = self.rect;
+        let _ = write!(text, "{x} {y} {wide} {tall} re S Q");
+        text
+    }
+
+    /// `q <colour> <width> w [<dash>] 0 d `: the state of every shape of the border.
+    fn head(&self) -> String {
+        use std::fmt::Write as _;
         let mut text = String::from("q ");
         for component in &self.color {
             let _ = write!(text, "{component} ");
@@ -189,9 +220,89 @@ impl LinkBorder {
         for (index, item) in self.dash.iter().enumerate() {
             let _ = write!(text, "{}{item}", if index == 0 { "" } else { " " });
         }
-        let [x, y, wide, tall] = self.rect;
-        let _ = write!(text, "] 0 d {x} {y} {wide} {tall} re S Q");
+        text.push_str("] 0 d ");
         text
+    }
+}
+
+/// Which border styles the own reading draws (brief S1-280 P3, M5; coordinator ruling 2).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Styles {
+    /// None: `/BS /S` of `/B`, `/I`, `/U` and corner radii are [`LinkView::Other`].
+    Off,
+    /// The standard reading: `/U` the bottom line, corner radii the rounded frame.
+    Standard,
+    /// The gs reading: both the solid frame, as gs 10.08 draws them.
+    Gs,
+}
+
+/// The shape of a drawn border.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Shape {
+    /// The rectangular frame of [`LinkBorder::content`].
+    Frame,
+    /// `/BS /S /U` in the standard reading: one line along the bottom of `/Rect`.
+    Bottom,
+    /// `/Border` corner radii (horizontal, vertical) in the standard reading.
+    Rounded(f64, f64),
+}
+
+/// 4(√2 − 1)/3: the control distance of a cubic Bézier quarter circle of radius 1.
+const KAPPA: f64 = 0.552_284_749_830_793_6;
+
+impl Shape {
+    /// The content of `border` in this shape, in the default user space and the initial graphics
+    /// state: the frame `re S`; the bottom line `m l S` at the frame's lower edge from the left to
+    /// the right side of `/Rect` (butt caps: exactly the width of `/Rect`); the rounded frame on
+    /// the frame's path with the radii, each at most half the side, as four lines and four
+    /// quarter-ellipse `c` curves.
+    pub(super) fn content(self, border: &LinkBorder) -> String {
+        use std::fmt::Write as _;
+        let [x, y, wide, tall] = border.rect;
+        match self {
+            Shape::Frame => border.content(),
+            Shape::Bottom => {
+                let half = border.width / 2.0;
+                let mut text = border.head();
+                let (left, right) = (x - half, x + wide + half);
+                let _ = write!(text, "{left} {y} m {right} {y} l S Q");
+                text
+            }
+            Shape::Rounded(rx, ry) => {
+                let (x0, x1) = (x.min(x + wide), x.max(x + wide));
+                let (y0, y1) = (y.min(y + tall), y.max(y + tall));
+                let rx = rx.min((x1 - x0) / 2.0);
+                let ry = ry.min((y1 - y0) / 2.0);
+                if !(rx > 0.0 && ry > 0.0) {
+                    return border.content();
+                }
+                let (kx, ky) = (rx * (1.0 - KAPPA), ry * (1.0 - KAPPA));
+                let mut text = border.head();
+                let _ = write!(
+                    text,
+                    "{} {y0} m {} {y0} l {} {y0} {x1} {} {x1} {} c {x1} {} l {x1} {} {} {y1} {} {y1} c \
+                     {} {y1} l {} {y1} {x0} {} {x0} {} c {x0} {} l {x0} {} {} {y0} {} {y0} c h S Q",
+                    x0 + rx,
+                    x1 - rx,
+                    x1 - kx,
+                    y0 + ky,
+                    y0 + ry,
+                    y1 - ry,
+                    y1 - ky,
+                    x1 - kx,
+                    x1 - rx,
+                    x0 + rx,
+                    x0 + kx,
+                    y1 - ky,
+                    y1 - ry,
+                    y0 + ry,
+                    y0 + ky,
+                    x0 + kx,
+                    x0 + rx,
+                );
+                text
+            }
+        }
     }
 }
 
@@ -434,12 +545,34 @@ impl Annotation {
         reads: &mut dyn Resolve,
         own: bool,
     ) -> Result<(LinkView, &'static str), Error> {
+        let (view, text, _) = self.link_styled(reads, own, Styles::Off)?;
+        Ok((view, text))
+    }
+
+    /// [`Annotation::link_view_text`] with the border styles of `styles` in its `own` reading
+    /// (brief S1-280 P3, M5; coordinator ruling 2), and the shape of a drawn border: with
+    /// [`Styles::Standard`] a `/BS /S /U` is one line along the bottom of `/Rect` with the
+    /// `pdf.by_standard` note [`LINK_UNDERLINE`], `/Border` corner radii, both finite and above 0,
+    /// the rounded frame with [`LINK_ROUNDED`] (one radius 0 leaves square corners: the solid
+    /// frame, no note); with [`Styles::Gs`] both are the solid frame, with no note of their own;
+    /// with either a `/BS /S` of `/B` or `/I` is the solid frame with the `pdf.gs_reading` note
+    /// [`LINK_SHADES`]. The rest of the reading
+    /// (width, `/RD`, `/C`, the stops) is that of the solid frame.
+    pub(super) fn link_styled(
+        &self,
+        reads: &mut dyn Resolve,
+        own: bool,
+        styles: Styles,
+    ) -> Result<(LinkView, &'static str, Shape), Error> {
         let mut text = LINK_NO_STYLE;
-        let view = match self.link_reading(reads, false, &mut text)? {
-            LinkView::Other if own => self.link_reading(reads, true, &mut text)?,
+        let mut shape = Shape::Frame;
+        let view = match self.link_reading(reads, false, &mut text, Styles::Off, &mut shape)? {
+            LinkView::Other if own => {
+                self.link_reading(reads, true, &mut text, styles, &mut shape)?
+            }
             view => view,
         };
-        Ok((view, text))
+        Ok((view, text, shape))
     }
 
     /// [`Annotation::link_view`], and with `own` the shapes of brief S1-171, D4 where it answers
@@ -453,16 +586,18 @@ impl Annotation {
     /// [`LinkView::Other`]. Every other answer is that of `link_view`.
     pub(super) fn link_read(&self, reads: &mut dyn Resolve, own: bool) -> Result<LinkView, Error> {
         let mut text = LINK_NO_STYLE;
-        self.link_reading(reads, own, &mut text)
+        self.link_reading(reads, own, &mut text, Styles::Off, &mut Shape::Frame)
     }
 
     /// [`Annotation::link_read`], setting `stop` to the text of a [`LinkView::Stop`] answer that
-    /// is not [`LINK_NO_STYLE`].
+    /// is not [`LINK_NO_STYLE`], and `shape` to the shape of a drawn border of `styles`.
     fn link_reading(
         &self,
         reads: &mut dyn Resolve,
         own: bool,
         stop: &mut &'static str,
+        styles: Styles,
+        shape: &mut Shape,
     ) -> Result<LinkView, Error> {
         if self.subtype.as_bytes() != b"Link" {
             return Ok(LinkView::Other);
@@ -472,6 +607,10 @@ impl Annotation {
         let mut typed = false;
         let mut five = false;
         let mut scalar = false;
+        // Brief S1-280 P3, M5: the notes of the styles drawn with `styles` on.
+        let mut under = false;
+        let mut round = false;
+        let mut shades = false;
         let style = match read(reads, value, b"BS")? {
             Key::Absent => None,
             Key::Null => {
@@ -521,6 +660,16 @@ impl Annotation {
                                 },
                                 None => Some(vec![3.0]),
                             },
+                            b"B" | b"I" if styles != Styles::Off => {
+                                shades = true;
+                                Some(Vec::new())
+                            }
+                            b"U" if styles == Styles::Standard => {
+                                *shape = Shape::Bottom;
+                                under = true;
+                                Some(Vec::new())
+                            }
+                            b"U" if styles == Styles::Gs => Some(Vec::new()),
                             b"B" | b"I" | b"U" => None,
                             _ => Some(Vec::new()),
                         },
@@ -586,7 +735,18 @@ impl Annotation {
                             };
                         }
                         if corners != [Some(0.0), Some(0.0)] {
-                            return Ok(LinkView::Other);
+                            let [Some(rx), Some(ry)] = corners else {
+                                return Ok(LinkView::Other);
+                            };
+                            let usable = |radius: f64| radius >= 0.0 && radius.is_finite();
+                            if styles == Styles::Off || !usable(rx) || !usable(ry) {
+                                return Ok(LinkView::Other);
+                            }
+                            // A corner with one radius 0 is square: the plain frame, no note.
+                            if styles == Styles::Standard && rx > 0.0 && ry > 0.0 {
+                                *shape = Shape::Rounded(rx, ry);
+                                round = true;
+                            }
                         }
                         // D5 (b): a width that is a name stops (`b_w_name`).
                         if named {
@@ -681,9 +841,12 @@ impl Annotation {
                 code: "pdf.gs_repair",
                 text: LINK_DASH_SCALAR,
             }),
+            _ if under => Some(by_standard(LINK_UNDERLINE)),
+            _ if round => Some(by_standard(LINK_ROUNDED)),
             Some(text) => Some(by_standard(text)),
             None if reduced => Some(reading(LINK_RD)),
             None if five => Some(reading(BORDER_FIVE)),
+            None if shades => Some(reading(LINK_SHADES)),
             None => typed.then(|| reading(BS_TYPE)),
         };
         Ok(LinkView::Border(
@@ -715,13 +878,26 @@ fn by_standard(text: &'static str) -> BorderNote {
 mod tests {
     use super::{
         BORDER_FIVE, BORDER_NULL, BS_NULL, BS_TYPE, BorderNote, C_NULL, LINK_BORDER_SHORT,
-        LinkBorder, LinkView, S_NULL,
+        LINK_SHADES, LinkBorder, LinkView, S_NULL, Shape, Styles,
     };
     use crate::Document;
     use ifpdf_cos::{Bytes, Limits};
 
     /// The answer for a print `Link` without `/AP` with the keys `body`; object 5 is a stream.
     fn view(body: &str) -> LinkView {
+        let (doc, annotation) = annotation(body);
+        annotation.link_view(&mut &doc).expect("no error")
+    }
+
+    /// The own reading with `styles` of the `Link` of [`view`] and the shape of its border.
+    fn styled(body: &str, styles: Styles) -> (LinkView, Shape) {
+        let (doc, annotation) = annotation(body);
+        let (view, _, shape) = (annotation.link_styled(&mut &doc, true, styles)).expect("no error");
+        (view, shape)
+    }
+
+    /// The document and the `Link` of [`view`].
+    fn annotation(body: &str) -> (Document, crate::Annotation) {
         let objects = [
             b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
             b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
@@ -732,8 +908,8 @@ mod tests {
         let bytes = ifpdf_cos::testing::document(&objects);
         let doc = Document::open(Bytes::from(bytes), &Limits::default()).expect("the file opens");
         let page = doc.page(1).expect("page 1").expect("the page reads");
-        let annotations = page.annotations().expect("the annotations read").value;
-        annotations[0].link_view(&mut &doc).expect("no error")
+        let mut annotations = page.annotations().expect("the annotations read").value;
+        (doc, annotations.remove(0))
     }
 
     /// The twin border of `width` with `color` and `dash` on the `/Rect` `[l b r t]`.
@@ -754,6 +930,42 @@ mod tests {
 
     fn note(code: &'static str, text: &'static str) -> Option<BorderNote> {
         Some(BorderNote { code, text })
+    }
+
+    /// Brief S1-280 P3, M5 (coordinator ruling 2): in the gs reading a `/BS /S` of `/U`, `/B` or
+    /// `/I` and `/Border` corner radii draw the content of the solid frame of the same width,
+    /// colour and dash (`/S /S`, corners 0), as gs 10.08 draws them (`docs/FACTS.md`, measure
+    /// `s1109_link`); `/U` and the radii with the frame's note, `/B` and `/I` with
+    /// [`LINK_SHADES`]. Catches a standard shape (the bottom line, the rounded frame) drawn in
+    /// the gs reading.
+    #[test]
+    fn gs_reading_draws_the_styles_as_the_solid_frame() {
+        const R: &str = "/Rect [40 40 160 160]";
+        for (keys, frame, note) in [
+            (
+                "/BS << /S /U /W 2 >> /C [1 0 0]",
+                "/BS << /W 2 >> /C [1 0 0]",
+                None,
+            ),
+            ("/BS << /S /B /W 2 >>", "/BS << /W 2 >>", Some(LINK_SHADES)),
+            ("/BS << /S /I >>", "/BS << >>", Some(LINK_SHADES)),
+            ("/Border [10 6 2 [3]]", "/Border [0 0 2 [3]]", None),
+        ] {
+            let (LinkView::Border(border, given), shape) =
+                styled(&format!("{keys} {R}"), Styles::Gs)
+            else {
+                panic!("{keys}: not drawn");
+            };
+            let LinkView::Border(twin, twin_note) = view(&format!("{frame} {R}")) else {
+                panic!("{frame}: not drawn");
+            };
+            assert_eq!(shape.content(&border), twin.content(), "{keys}");
+            let expected = note.map(|text| BorderNote {
+                code: "pdf.gs_reading",
+                text,
+            });
+            assert_eq!(given, expected.or(twin_note), "{keys}");
+        }
     }
 
     /// T2 of S1-109 P2 and T1 of S1-156 P1: the border value for the cases of measures
@@ -960,20 +1172,21 @@ mod tests {
     /// negative or all-zero dash stops, a fourth `/Border` item that is a number or a name is the
     /// solid twin with its `pdf.gs_repair` note, `/RD` reduces `/Rect` read as `[left bottom right
     /// top]` with its `pdf.gs_reading` note, also with a negative value (brief S1-179 P2, D4,
-    /// measure `s1179_p2b`, `lk_rd_neg_t`); and `link_view`, which the page as a form reads, still
-    /// answers `Other` for each.
+    /// measure `s1179_p2b`, `lk_rd_neg_t`), `/Border` radii of which one is 0 the solid twin with no
+    /// note (S1-280 P3 M5: nothing is rounded); and `link_view`, which the page as a form reads,
+    /// still answers `Other` for each.
     #[test]
     fn link_own_shapes_are_the_twin_content() {
         use super::{LINK_DASH_SCALAR, LINK_NO_STYLE, LINK_RD};
         use crate::annots::{OwnAppearance, OwnDrawing, OwnKind, OwnPiece};
-        let drawn = |rect: [f64; 4], code: &'static str, text: &'static str| {
+        let drawn = |rect: [f64; 4], note: Option<BorderNote>| {
             OwnAppearance::Drawn(OwnDrawing {
                 pieces: vec![OwnPiece {
                     text: twin(rect, &[0.0], 2.0, &[]).content(),
                     opacity: None,
                     kind: OwnKind::Plain,
                 }],
-                note: note(code, text),
+                note,
                 font: None,
             })
         };
@@ -997,28 +1210,29 @@ mod tests {
             (
                 "lk_dash_num",
                 "/Border [0 0 2 5]",
-                drawn(full, "pdf.gs_repair", LINK_DASH_SCALAR),
+                drawn(full, note("pdf.gs_repair", LINK_DASH_SCALAR)),
             ),
             (
                 "lk_dash_name",
                 "/Border [0 0 2 /D]",
-                drawn(full, "pdf.gs_repair", LINK_DASH_SCALAR),
+                drawn(full, note("pdf.gs_repair", LINK_DASH_SCALAR)),
             ),
             (
                 "lk_rd",
                 "/Border [0 0 2] /RD [10 10 10 10]",
-                drawn([50.0, 50.0, 150.0, 150.0], "pdf.gs_reading", LINK_RD),
+                drawn([50.0, 50.0, 150.0, 150.0], note("pdf.gs_reading", LINK_RD)),
             ),
             (
                 "lk_rd_asym",
                 "/Border [0 0 2] /RD [10 20 10 5]",
-                drawn([50.0, 60.0, 150.0, 155.0], "pdf.gs_reading", LINK_RD),
+                drawn([50.0, 60.0, 150.0, 155.0], note("pdf.gs_reading", LINK_RD)),
             ),
             (
                 "rd_neg",
                 "/Border [0 0 2] /RD [10 -1 10 5]",
-                drawn([50.0, 39.0, 150.0, 155.0], "pdf.gs_reading", LINK_RD),
+                drawn([50.0, 39.0, 150.0, 155.0], note("pdf.gs_reading", LINK_RD)),
             ),
+            ("radius_0", "/Border [10 0 2]", drawn(full, None)),
         ] {
             let body = format!("{keys} /Rect [40 40 160 160]");
             assert_eq!(view(&body), LinkView::Other, "{case}: link_view");

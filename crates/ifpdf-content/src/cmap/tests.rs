@@ -272,14 +272,14 @@ fn wide_limit_on_chain() {
         }
         body(&text)
     };
-    let base = Arc::new(assemble(parse(&wide(0, 40)).unwrap(), None).unwrap());
+    let base = Arc::new(assemble(parse_body(&wide(0, 40)).unwrap(), None).unwrap());
     assert_eq!(base.cids.wide.len(), 40);
-    assert!(assemble(parse(&wide(40, 24)).unwrap(), Some(base.clone())).is_ok());
-    assert!(assemble(parse(&wide(40, 25)).unwrap(), Some(base)).is_err());
+    assert!(assemble(parse_body(&wide(40, 24)).unwrap(), Some(base.clone())).is_ok());
+    assert!(assemble(parse_body(&wide(40, 25)).unwrap(), Some(base)).is_err());
 }
 
-/// `usecmap` of the body and broken streams (R5): the operator is skipped; a truncation and an
-/// empty codespace range are an error.
+/// `usecmap` of the body and broken streams (R5): the operator is skipped; without any mapping, a
+/// truncation and garbage are an error, as an unknown base is (S1-296).
 #[test]
 fn base_and_broken() {
     let rk = load_predefined("90ms-RKSJ-H").unwrap().unwrap();
@@ -294,11 +294,199 @@ fn base_and_broken() {
     assert_eq!(cids(&op, "41 42"), [66, 67]);
     let trunc = b"/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n\
                   1 begincodespacerange <00> <FF> endcodespacerange\n1 begincidrange <00> <7F> 1";
-    assert!(load_stream(trunc).is_err());
-    assert!(load_stream(b"\x00\x01garbage(((<<").is_err());
-    assert!(load_stream(&body("1 begincidrange <00> <FF> 1 endcidrange")).is_err());
-    assert!(load_stream(&body("/NoSuch-H usecmap")).is_err());
+    let fault = |data: &[u8]| load_stream(data).unwrap_err().kind;
+    assert_eq!(fault(trunc), CMapFaultKind::NoMapping);
+    assert_eq!(fault(b"\x00\x01garbage(((<<"), CMapFaultKind::NoMapping);
+    assert_eq!(
+        fault(&body(
+            "/NoSuch-H usecmap 1 begincidrange <00> <FF> 1 endcidrange"
+        )),
+        CMapFaultKind::UnknownBase
+    );
     assert_eq!(stream(&format!("{BYTE}/WMode 1 def")).wmode, 1);
+}
+
+/// The codespace range of the strings of the S1-296 measures.
+const TWO: &str = "1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n";
+
+/// S1-296, measures `s296`…`s296c` (`cut_*`, `jk_bf*`): what stays of a broken stream, with the
+/// repairs that name it. Catches a section without its end word that keeps its complete entries, a
+/// name that ends the section or the parse, and entries lost without a note.
+#[test]
+fn broken_streams() {
+    let read = |text: &str, string: &str| {
+        let cmap = load_stream(text.as_bytes()).map_err(|e| e.kind)?;
+        Ok((cids(&cmap, string), cmap.repairs().len(), cmap.notes))
+    };
+    let whole = |text: &str| format!("{TWO}{text}\nendcmap\n");
+    let leaf = "1 begincidrange\n<0024> <0024> 36\nendcidrange\n";
+    let none: Vec<String> = Vec::new();
+    let dropped = |why: &str| vec![format!("CMap entries dropped ({why}): 1")];
+    let bf = "bfchar or bfrange destination other than 2 bytes";
+    for (name, text, want) in [
+        ("whole", whole(leaf), Ok((vec![36, 0], 0, none.clone()))),
+        // The only section is the broken one: its complete entry is lost too.
+        (
+            "cut_4",
+            format!("{TWO}1 begincidrange\n<0024> <0024> 36\n"),
+            Err(CMapFaultKind::NoMapping),
+        ),
+        (
+            "cut_after",
+            format!("{TWO}{leaf}2 begincidrange\n<0025> <0025> 37\n<0026> <0026>"),
+            Ok((vec![36, 0], 1, none.clone())),
+        ),
+        (
+            "cut_hex",
+            whole(&format!(
+                "{leaf}2 begincidrange\n<0025> <0025> 37\n<00ZZ> <0026> 38\nendcidrange"
+            )),
+            Ok((vec![36, 0], 1, none.clone())),
+        ),
+        (
+            "cut_str",
+            format!("{TWO}{leaf}((("),
+            Ok((vec![36, 0], 1, none.clone())),
+        ),
+        (
+            "cut_name",
+            whole("2 begincidrange\n<0024> <0024> 36\n<0025> <0025> /foo\nendcidrange"),
+            Ok((vec![36, 0], 1, none.clone())),
+        ),
+        (
+            "cut_name1",
+            whole("2 begincidrange\n<0025> <0025> /foo\n<0024> <0024> 36\nendcidrange"),
+            Ok((vec![36, 0], 1, none.clone())),
+        ),
+        // A name as the only trouble of a stream that maps nothing.
+        (
+            "only a name",
+            whole("1 begincidrange\n<0024> <0024> /foo\nendcidrange"),
+            Err(CMapFaultKind::NoMapping),
+        ),
+        (
+            "incomplete entry",
+            whole("2 begincidrange\n<0024> <0024> 36\n<0025> <0025>\nendcidrange"),
+            Ok((vec![36, 0], 0, dropped("incomplete entry"))),
+        ),
+        (
+            "a word",
+            whole("2 begincidrange\n<0024> <0024> 36\n<0025> <0025> foo\nendcidrange"),
+            Err(CMapFaultKind::Broken),
+        ),
+        (
+            "jk_bf",
+            whole("1 beginbfchar\n<0024> <0058>\nendbfchar"),
+            Ok((vec![0x58, 0], 1, none.clone())),
+        ),
+        (
+            "jk_bfr",
+            whole("1 beginbfrange\n<0024> <0025> <0058>\nendbfrange"),
+            Ok((vec![0x58, 0x59], 1, none.clone())),
+        ),
+        (
+            "another destination",
+            whole(&format!(
+                "{leaf}1 beginbfrange\n<0025> <0025> [<0058> <0059>]\nendbfrange"
+            )),
+            Ok((vec![36, 0], 0, dropped(bf))),
+        ),
+    ] {
+        assert_eq!(read(&text, "0024 0025"), want, "{name}");
+    }
+}
+
+/// S1-296, measures `s296b`, `s296c` (`ns_*`, `nd_*`): without a codespace range the entries give
+/// the code lengths. Catches notdef entries left out, first bytes no entry has, and a range as
+/// narrow as the entry when there is one length.
+#[test]
+fn code_spaces_from_entries() {
+    let cid = |ranges: &str| format!("9 begincidrange\n{ranges}\nendcidrange\n");
+    let notdef = |ranges: &str| format!("9 beginnotdefrange\n{ranges}\nendnotdefrange\n");
+    let mix = cid("<24> <24> 36\n<8124> <8124> 37");
+    for (name, text, string, want) in [
+        (
+            "ns_4",
+            cid("<0024> <0025> 36"),
+            "0024 0025",
+            vec![(36, 2), (37, 2)],
+        ),
+        (
+            "ns_mix",
+            mix.clone(),
+            "24 8124 24",
+            vec![(36, 1), (37, 2), (36, 1)],
+        ),
+        (
+            "ns_un",
+            cid("<0024> <0024> 36"),
+            "0024 0026",
+            vec![(36, 2), (0, 2)],
+        ),
+        ("ns_mixun", mix, "24 26 24", vec![(36, 1), (0, 1), (36, 1)]),
+        (
+            "nd_ns",
+            notdef("<0000> <FFFF> 36"),
+            "0024 0025",
+            vec![(36, 2), (36, 2)],
+        ),
+        (
+            "nd_mix",
+            cid("<24> <24> 36") + &notdef("<8124> <8124> 37"),
+            "24 8124 24",
+            vec![(36, 1), (37, 2), (36, 1)],
+        ),
+    ] {
+        let cmap = stream(&text);
+        assert_eq!(split(&cmap, &hex(string)), want, "{name}");
+        assert_eq!(cmap.repairs().len(), 1, "{name}: {:?}", cmap.repairs());
+    }
+}
+
+/// S1-296: equal codespace ranges count once, of `[A, B, A]` the last stays, and
+/// [`Decoded::gs_differs`] of an invalid code is as with all three (gs goes by the last range with
+/// the same first byte). Catches the first of equal ranges kept.
+#[test]
+fn repeated_code_spaces() {
+    let (a, b) = ("<8140> <81FE>", "<813030> <8130FF>");
+    let of = |ranges: &[&str]| {
+        stream(&format!(
+            "3 begincodespacerange {} endcodespacerange\n1 begincidchar <8140> 1 endcidchar",
+            ranges.join(" ")
+        ))
+    };
+    let (ab, ba, aba) = (of(&[a, b]), of(&[b, a]), of(&[a, b, a]));
+    assert_eq!(aba.spaces.len(), 2);
+    let string = hex("8120 41 41");
+    assert_eq!(aba.decode(&string), ba.decode(&string));
+    assert_ne!(aba.decode(&string), ab.decode(&string));
+}
+
+/// S1-296, measures `s296` and `s296b`: a stream without any mapping that is an error is read by
+/// codes of 4 bytes, CID 0 (`jk_*`, `cut_4`); a valid one (`em_4`) by its codespace range, where
+/// gs differs when that code is shorter.
+#[test]
+fn no_mapping() {
+    let unmapped = CMap::unmapped();
+    for (len, want) in [
+        (1, vec![1]),
+        (4, vec![4]),
+        (5, vec![4, 1]),
+        (9, vec![4, 4, 1]),
+    ] {
+        let bytes = vec![0x24; len];
+        let codes: Vec<(u32, usize)> = want.into_iter().map(|n| (0, n)).collect();
+        assert_eq!(split(&unmapped, &bytes), codes, "{len} bytes");
+        assert!(!unmapped.decode(&bytes).gs_differs);
+    }
+    let valid = stream(TWO);
+    let string = hex("00 24 00 25");
+    assert_eq!(split(&valid, &string), [(0, 2), (0, 2)]);
+    assert!(valid.decode(&string).gs_differs);
+    // The last code has the bytes left, as gs's.
+    assert!(!valid.decode(&string[2..]).gs_differs);
+    let one = stream(&format!("{TWO}1 begincidchar <0041> 5 endcidchar"));
+    assert!(!one.decode(&string).gs_differs);
 }
 
 /// A broken blob is an error, not a panic; the length is exactly by the index.
@@ -637,9 +825,8 @@ fn unknown_names_read_as_identity_h() {
 
 /// T5 of brief S1-168, D4 (measure `s1168_syn`, `tu_range`; gs `txtwrite` writes `ABXYEZQ` for
 /// `ABCDEFG`): a `bfrange` whose destination is a name, and a name item of a destination array,
-/// are skipped; the other ranges, the other item and the `bfchar` stay, with one warning. A number
-/// item of a destination array keeps the refusal of the whole map. Catches the whole-map refusal,
-/// a wrong item index and a rule wider than measured.
+/// are skipped; the other ranges, the other item and the `bfchar` stay, with one warning. Catches
+/// the whole-map refusal and a wrong item index.
 #[test]
 fn tounicode_name_destinations_skipped() {
     let map = |range: &str| {
@@ -678,5 +865,46 @@ fn tounicode_name_destinations_skipped() {
         "{}",
         t.warnings()[0]
     );
-    assert!(map("<45> <46> [5 <005A>]").is_err());
+}
+
+/// S1-296 measure `s296b` (`tu_int`, `tu_nest`, `tu_cut`; gs `txtwrite` writes `XY` and `X`): an
+/// array item that is no string is skipped, a nested array as one item, and a map that breaks off
+/// keeps its closed sections; one warning each. Catches a refusal of the whole map, a string of a
+/// nested array taken for the next code, and an entry of the broken section kept.
+#[test]
+fn tounicode_broken_parts_skipped() {
+    let char = "1 beginbfchar\n<0024> <0058>\nendbfchar\n";
+    let range = |array: &str| {
+        format!("{TWO}{char}1 beginbfrange\n<0025> <0026> {array}\nendbfrange\nendcmap\n")
+    };
+    for (name, text, second, what) in [
+        (
+            "tu_int",
+            range("[<0059> 5]"),
+            Some('Y'),
+            "an item that is no",
+        ),
+        (
+            "tu_nest",
+            range("[<0059> [<005A>]]"),
+            Some('Y'),
+            "an item that is no",
+        ),
+        (
+            "tu_cut",
+            format!("{TWO}{char}2 beginbfchar\n<0025> <0059>\n<0026>"),
+            None,
+            "breaks off",
+        ),
+    ] {
+        let t = load_tounicode(text.as_bytes()).unwrap();
+        for (code, want) in [(0x24, Some('X')), (0x25, second), (0x26, None)] {
+            let mut out = Vec::new();
+            let found = t.text(2, code, &mut out).is_some();
+            assert_eq!(out.first().copied().filter(|_| found), want, "{name} text");
+            assert_eq!(t.get(2, code).flatten(), want.map(u32::from), "{name} get");
+        }
+        assert_eq!(t.warnings().len(), 1, "{name}: {:?}", t.warnings());
+        assert!(t.warnings()[0].text.contains(what), "{}", t.warnings()[0]);
+    }
 }

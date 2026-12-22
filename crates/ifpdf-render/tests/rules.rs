@@ -29,8 +29,9 @@ fn draft(ppi: u32) -> Options {
 const RECT: &str = "0 0 0 1 k 10 10 30 20 re f 1 0 0 0 k 25 15 20 20 re f";
 
 /// A 'rectangle + text' page = the normal render of a 'rectangle' page, in the 'draft' too: the
-/// show of a `/Type0` font with an unknown CMap is left out with its record `font` (S1-263 P5-6;
-/// like `S1-41-cmap-unknown`, brief S1-41, R5; a non-embedded ZapfDingbats
+/// show of a `/Type0` font whose descendant has a `/W2` that is no array (9.7.4.3) is left out with
+/// its record `font` (S1-263 P5-6; an unknown CMap is no such refusal: S1-296 P2 draws it in a
+/// stand-in; a non-embedded ZapfDingbats
 /// since S1-74 is drawn by Type 1 substitution, other non-embedded simple ones — since S1-41, brief
 /// R6); a non-embedded Helvetica since S1-18 is drawn by the map. Stroke is ready (brief S1-24,
 /// R12; before it — skipped, for `B`, `b` — fill only): the 'draft' of a page with a stroke and
@@ -44,8 +45,8 @@ fn refused_show_left_out_in_both_modes() {
         &format!("{RECT} BT /F1 12 Tf 5 40 Td <0041> Tj ET"),
     );
     text.resources = "/Font << /F1 << /Type /Font /Subtype /Type0 /BaseFont /PdfeTest \
-                      /Encoding /UniAKR-UTF16-H /DescendantFonts [<< /Type /Font \
-                      /Subtype /CIDFontType2 /BaseFont /PdfeTest /CIDSystemInfo << \
+                      /Encoding /Identity-V /DescendantFonts [<< /Type /Font \
+                      /Subtype /CIDFontType2 /BaseFont /PdfeTest /W2 (x) /CIDSystemInfo << \
                       /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> >>] >> >>"
         .into();
     for options in [Options::new(72), draft(72)] {

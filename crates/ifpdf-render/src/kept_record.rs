@@ -586,6 +586,14 @@ fn key_with(identity: &[u8; 32], key: &ImageKey, layout: &Layout) -> Option<Reco
             hash.update(profile);
         }
         Some(JpxColor::Gray) => hash.update([6u8]),
+        Some(JpxColor::SYcc) => hash.update([7u8]),
+        Some(JpxColor::Lab(range)) => {
+            hash.update([8u8]);
+            for v in range.get() {
+                hash.update(v.to_bits().to_le_bytes());
+            }
+        }
+        Some(JpxColor::RommRgb) => hash.update([9u8]),
     }
     hash.update(opened_codec_memory.to_le_bytes());
     Some(RecordKey(hash.finalize().into()))
@@ -788,8 +796,20 @@ mod tests {
             &|_, l| l.jpx = Some(JpxColor::Icc(vec![1, 2, 4])),
             id,
         );
+        let lab = |b_max| {
+            move |_: &mut ImageKey, l: &mut Layout| {
+                let range = ifpdf_image::LabRange::new([-100.0, 100.0, -100.0, b_max]);
+                l.jpx = Some(JpxColor::Lab(range));
+            }
+        };
+        add("jpx Lab", &lab(100.0), id);
+        add("jpx Lab of another range", &lab(99.0), id);
+        add("jpx RommRgb", &|_, l| l.jpx = Some(JpxColor::RommRgb), id);
+        let mut seen = vec![Some(base)];
         for (name, key, layout, id) in &keys {
-            assert_ne!(key_with(id, key, layout), Some(base), "{name}");
+            let found = key_with(id, key, layout);
+            assert!(!seen.contains(&found), "{name}");
+            seen.push(found);
         }
     }
 }

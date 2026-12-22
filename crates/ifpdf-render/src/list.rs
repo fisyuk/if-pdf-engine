@@ -839,6 +839,11 @@ pub(crate) struct Capture {
     /// The store limit: past it the capture is dropped.
     limit: u64,
     dropped: bool,
+    /// The bound of a cut render's capture (S1-301 P1): the render's flag "the window left
+    /// something out" and the bytes a store keeps of such a record; `None` without a bound.
+    bound: Option<(Arc<AtomicBool>, u64)>,
+    /// The capture was dropped by `bound`.
+    past_bound: bool,
     /// The pass budget of a streaming render (brief S1-181 P4, D2): past either limit the capture
     /// stops the run ([`Sink`] sets the pipeline's overflow) instead of dropping itself silently.
     stop: bool,
@@ -872,6 +877,16 @@ impl Capture {
         }
     }
 
+    /// A capture for a store of `limit` that keeps at most `bound` bytes of a record whose render
+    /// was cut (`cut`, the render's flag; `u64::MAX`: no bound): it drops itself once the render
+    /// is cut and the store would refuse its record (S1-301 P1).
+    pub(crate) fn bounded(limit: u64, cut: Arc<AtomicBool>, bound: u64) -> Capture {
+        Capture {
+            bound: (bound < u64::MAX).then_some((cut, bound)),
+            ..Capture::new(limit)
+        }
+    }
+
     /// A capture of a pass-local page record (brief S1-181 P4, D2, D4): past `limit` bytes, or
     /// past `walk_limit` commands and runs, it stops the run.
     pub(crate) fn stopping(limit: u64, walk_limit: u64) -> Capture {
@@ -887,6 +902,12 @@ impl Capture {
     /// `None` once it was dropped.
     pub(crate) fn bytes(&self) -> Option<u64> {
         (!self.dropped).then_some(self.blocks)
+    }
+
+    /// The capture was dropped because its render was cut and it passed the bound of such a
+    /// record, not the store limit ([`Capture::bounded`]).
+    pub(crate) fn past_bound(&self) -> bool {
+        self.past_bound
     }
 
     /// The heap bytes charged so far, also past the limit: the memory the capture holds or held.
@@ -919,6 +940,33 @@ impl Capture {
         self.over = self.stop;
         self.chunks = [Vec::new(), Vec::new()];
         self.steps = Vec::new();
+    }
+
+    /// The bytes a store would charge for the capture as it is: `blocks` with the step and chunk
+    /// lists at their length, as [`Capture::shrink`] leaves them.
+    fn shrunk(&self) -> u64 {
+        let steps = crate::kept::vec_block(&self.steps)
+            .saturating_sub(crate::kept::block_of::<Step>(self.steps.len()));
+        let chunks = (self.chunks.iter())
+            .map(|chunks| {
+                crate::kept::vec_block(chunks)
+                    .saturating_sub(crate::kept::block_of::<Arc<Vec<Cmd>>>(chunks.len()))
+            })
+            .sum::<u64>();
+        self.blocks.saturating_sub(steps.saturating_add(chunks))
+    }
+
+    /// The render is cut and the store would refuse the record: the capture is dropped (S1-301
+    /// P1). The bytes counted never fall later and never exceed what the put charges, which adds
+    /// the record's tables, so no record is dropped that the put would keep.
+    fn check_bound(&mut self) {
+        if let Some((cut, bound)) = &self.bound
+            && cut.load(Ordering::Relaxed)
+            && self.shrunk() > *bound
+        {
+            self.past_bound = true;
+            self.drop_all();
+        }
     }
 
     /// One more command or run in the walk of a served pass (D4): a stopping capture past its
@@ -981,8 +1029,9 @@ impl Capture {
     }
 
     /// The step list and the chunk lists shrunk to their length (brief S1-181 P3, D5): the
-    /// capacity freed leaves the count.
+    /// capacity freed leaves the count. The capture is whole: its bound leaves with it.
     pub(crate) fn shrink(&mut self) {
+        self.bound = None;
         let lists = |capture: &Capture| {
             crate::kept::vec_block(&capture.steps)
                 + (capture.chunks.iter())
@@ -1018,6 +1067,9 @@ impl Capture {
             chunk.capacity() * std::mem::size_of::<Cmd>(),
             grow + crate::kept::arc_block::<Vec<Cmd>>() + crate::kept::vec_block(chunk.as_ref()),
         );
+        if !self.dropped {
+            self.check_bound();
+        }
     }
 
     /// The capture pushed again through `sinks` (the device's and the compositor's), whose

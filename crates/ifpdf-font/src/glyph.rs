@@ -9,8 +9,14 @@ use crate::{Refusal, Seg};
 /// Flags of §5.1; a simple TrueType also gets `NO_AUTOHINT` (brief, Z1: gs's incremental feed does
 /// not read `loca`). For CIDFontType2, gs autohints TrueType without bytecode, like a face from
 /// memory (measurement 2026-11-28, `measurements.md`): the §5.1 flags as they are.
-pub(crate) fn flags(format: Format, cid: bool) -> LoadFlags {
+pub(crate) fn flags(format: Format, cid: bool, cff2: bool) -> LoadFlags {
     match format {
+        Format::TrueType if cff2 => {
+            LoadFlags::MONOCHROME
+                | LoadFlags::NO_HINTING
+                | LoadFlags::NO_BITMAP
+                | LoadFlags::LINEAR_DESIGN
+        }
         Format::TrueType if cid => {
             LoadFlags::MONOCHROME
                 | LoadFlags::NO_BITMAP
@@ -34,8 +40,9 @@ pub(crate) fn flags(format: Format, cid: bool) -> LoadFlags {
 }
 
 /// `x_ppem = y_ppem` for the duration of `FT_Render_Glyph` (§6.3).
-pub(crate) fn ppem(format: Format) -> u16 {
+pub(crate) fn ppem(format: Format, cff2: bool) -> u16 {
     match format {
+        Format::TrueType if cff2 => 1000,
         Format::TrueType => 2048,
         Format::Type1 | Format::Cff => 1000,
     }

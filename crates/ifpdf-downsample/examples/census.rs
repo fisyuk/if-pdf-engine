@@ -453,9 +453,12 @@ fn describe(doc: &Document, key: &Key, seen: &Seen, c: &mut Counts) -> Option<&'
             Some(JpxColor::Cmyk) => bump(c, "jpx_nocs_cmyk", 1),
             Some(JpxColor::Rgb) => bump(c, "jpx_nocs_rgb", 1),
             Some(JpxColor::SRgb) => bump(c, "jpx_nocs_srgb", 1),
+            Some(JpxColor::SYcc) => bump(c, "jpx_nocs_sycc", 1),
             Some(JpxColor::SGray) => bump(c, "jpx_nocs_sgray", 1),
             Some(JpxColor::Icc(_)) => bump(c, "jpx_nocs_icc", 1),
             Some(JpxColor::Gray) => bump(c, "jpx_nocs_gray", 1),
+            Some(JpxColor::Lab(_)) => bump(c, "jpx_nocs_lab", 1),
+            Some(JpxColor::RommRgb) => bump(c, "jpx_nocs_romm", 1),
         }
     }
     match opened.rows(&mut work, |_, _| Flow::Continue) {

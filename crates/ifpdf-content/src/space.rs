@@ -1324,6 +1324,37 @@ pub(crate) fn cal_fault(
     cal_dict_fault(reads, &dict, rgb)
 }
 
+/// The converter's note of a CalGray without `/WhitePoint` (Table 62: required), the same bytes: the
+/// interpreter's record of an object in it carries it.
+pub(crate) const CALGRAY_NO_WHITE: &str =
+    "CalGray without /WhitePoint (ISO 32000-2 Table 62: required): read with the D50 white point";
+
+/// The CalGray dictionary the colours of `space` go through: its own, or that of the space under a
+/// Separation, a DeviceN, an Indexed or an uncoloured pattern.
+pub(crate) fn cal_gray(space: &ColorSpace) -> Option<&Src> {
+    match space {
+        ColorSpace::CalGray(src) => Some(src),
+        ColorSpace::Separation { alternate, .. } | ColorSpace::DeviceN { alternate, .. } => {
+            cal_gray(alternate)
+        }
+        ColorSpace::Indexed { base, .. } => cal_gray(base),
+        ColorSpace::Pattern { base } => base.as_deref().and_then(cal_gray),
+        _ => None,
+    }
+}
+
+/// Whether the CalGray of `space` ([`cal_gray`]) lacks `/WhitePoint` and has no fault that leaves
+/// the object out.
+pub(crate) fn no_white(reads: &mut dyn Reads, space: &ColorSpace) -> Result<bool, Error> {
+    let dict = match cal_gray(space) {
+        Some(Src::Value(value)) => Node::File(value.clone()),
+        Some(Src::Inline(object)) => Node::Inline(object.clone()),
+        None => return Ok(false),
+    };
+    Ok(dict_numbers(reads, &dict, b"WhitePoint")?.is_none()
+        && cal_dict_fault(reads, &dict, false)?.is_none())
+}
+
 /// The fault of the CalRGB or CalGray array `space` (`[/CalRGB << … >>]`), unparsed; `None` for
 /// another node.
 fn cal_array_fault(reads: &mut dyn Reads, space: &Node) -> Result<Option<CalFault>, Error> {

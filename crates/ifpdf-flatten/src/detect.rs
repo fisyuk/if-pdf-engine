@@ -602,6 +602,12 @@ impl Probe<'_, '_> {
 
 impl Sink for Probe<'_, '_> {
     fn omitted(&mut self, _: ifpdf_content::Omitted) {}
+
+    /// The probe sees what the renderer draws.
+    fn draws_broken_cmaps(&self) -> bool {
+        true
+    }
+
     fn operator(&mut self, op: &Operator<'_>) -> Flow {
         // R6: layer markup and hidden execution — also in a soft mask group (it is in the raster).
         let layer_mark = op.name == b"BDC"

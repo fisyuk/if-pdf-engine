@@ -78,6 +78,17 @@ pub(crate) fn para_gamma(gamma: f64) -> Vec<u8> {
     d
 }
 
+/// `parametricCurveType` (`para`) function 3: Y = (aX + b)^γ from X = d on, Y = cX below it
+/// (ICC.1:2022 §10.18); the parameters are s15Fixed16 with rounding.
+pub(crate) fn para_type3(gamma: f64, a: f64, b: f64, c: f64, d: f64) -> Vec<u8> {
+    let mut data = b"para\0\0\0\0".to_vec();
+    data.extend_from_slice(&[0, 3, 0, 0]); // function 3 and reserved
+    for v in [gamma, a, b, c, d] {
+        data.extend_from_slice(&s15(v));
+    }
+    data
+}
+
 /// `s15Fixed16ArrayType` (`sf32`) of a 3×3 matrix by rows (ICC.1:2022 §10.22; `chad` — §9.2.15).
 pub(crate) fn sf32(m: &[[f64; 3]; 3]) -> Vec<u8> {
     let mut d = b"sf32\0\0\0\0".to_vec();

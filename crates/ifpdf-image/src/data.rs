@@ -15,7 +15,8 @@ use crate::jpx::{self, Plan};
 use crate::key::ColorKey;
 use crate::numbers::{Decode, Rules};
 use crate::{
-    Branch, Codec, Error, Layout, Limits, Notes, drawn, limit as limit_error, not_ready, repair,
+    Branch, Codec, Error, JpxColor, Layout, Limits, Notes, drawn, limit as limit_error, not_ready,
+    repair,
 };
 
 /// A filter in the chain of an inline image.
@@ -423,34 +424,24 @@ fn link_params(
     Ok((params, Some(predictor)))
 }
 
-/// The filters outside ISO 32000-2 Table 6 that gs 10.08 does not draw on a sampled image XObject
-/// (S1-96, R2: measures `s196_repair_kinds`, `xxx_image`; `s196_review_filters`).
-const UNDRAWN_FILTERS: [&[u8]; 6] = [
-    b"XXXDecode",
-    b"BCPDecode",
-    b"TBCPDecode",
-    b"ReusableStreamDecode",
-    b"PixelDifferenceDecode",
-    b"NullEncode",
-];
-
-/// A filter the model does not know: R7+; for a name of [`UNDRAWN_FILTERS`] G drawn on every path
-/// ([`Error::Drawn`], the R7+ error in `was`): a sampled image, an `/ImageMask` image, a `/Mask`,
-/// an `/SMask`, an inline image (a measured gs repair kind is drawn as gs; measure
-/// `s1102_kinds`, `imask_*`, `mask_*`, `smask_*`, `inline_*`; brief S1-102, K7). Any other name
-/// is not measured and stays R7+.
+/// A filter the model does not know (outside ISO 32000-2 Table 6): broken input, G drawn on every
+/// path ([`Error::Drawn`], the R7+ error in `was`): a sampled image, an `/ImageMask` image, a
+/// `/Mask`, an `/SMask`, an inline image. gs 10.08 draws the page without the image whatever the
+/// name: six names on every path (brief S1-96, R2, measures `s196_repair_kinds`, `xxx_image`,
+/// `s196_review_filters`; S1-102, K7, `s1102_kinds`, `imask_*`, `mask_*`, `smask_*`, `inline_*`),
+/// `/FooDecode` on an image XObject (brief S1-280-P3i, I5, measure `i5_filters`). `/BrotliDecode`
+/// stays R7+: gs 10.08 decodes Brotli data (S1-165, measure `s1165_brotli`), as a form with it stays
+/// refused.
 fn unknown_filter(name: &[u8]) -> Error {
     let quoted = ifpdf_cos::quote(name);
-    let was = not_ready(format!("filter /{quoted}"));
-    if UNDRAWN_FILTERS.contains(&name) {
-        drawn(
-            format!("filter /{quoted}: the image is not drawn"),
-            was,
-            false,
-        )
-    } else {
-        was
+    if name == b"BrotliDecode" {
+        return not_ready(format!("filter /{quoted}"));
     }
+    drawn(
+        format!("filter /{quoted}: the image is not drawn"),
+        not_ready(format!("filter /{quoted}")),
+        false,
+    )
 }
 
 pub(crate) fn open<'a>(
@@ -584,6 +575,21 @@ fn open_info<'a>(
         predictor = link_predictor;
         links.push(Link { filter, params });
     }
+    // A chain of more general filters than `ifpdf-cos` decodes: gs 10.08 draws the page without
+    // the image of five `/ASCIIHexDecode` (measure `i5_filters` of S1-280-P3i, `chain5`): G drawn,
+    // for the own data of an image XObject (the measured path); a `/Mask` or `/SMask` keeps the
+    // R7+ kind (brief S1-280-P3i, I5).
+    if links.len() > filter::MAX_FILTERS {
+        let text = format!(
+            "decompression: filter chain longer than {}",
+            filter::MAX_FILTERS
+        );
+        return Err(drawn(
+            format!("{text}: the image is not drawn"),
+            not_ready(text),
+            true,
+        ));
+    }
     let codec_parms = if codec == Codec::None {
         None
     } else {
@@ -633,7 +639,7 @@ fn open_info<'a>(
                 error.message
             )),
         })?;
-        let plan = jpx::plan(&header, space.map(ColorSpace::components), indexed)?;
+        let mut plan = jpx::plan(&header, space.map(ColorSpace::components), indexed)?;
         notes.extend(plan.notes.clone());
         if (header.width, header.height) != (width, height) {
             notes.warn("JPX: codestream size is not as in the dictionary: a byte stream");
@@ -648,12 +654,12 @@ fn open_info<'a>(
         let planes = ifpdf_jpx::planes_memory(&header, &options);
         // The facade limit — before decompression and before the page memory count (as for CCITT):
         // a header bomb is `codec_memory`, not the general `memory`. On the planes, as before
-        // S1-226: no image that decoded is refused at open.
-        if planes > limits.codec_memory {
-            return Err(limit_error("codec_memory", planes, limits.codec_memory));
-        }
+        // S1-226: no image that decoded is refused at open. The output of the codestream size
+        // is under `image_bytes` here, the one of the dictionary below.
+        plan.size.check(planes, limits)?;
         // OpenJPEG's working memory W (S1-226, decision 4): held with the output.
-        codec_memory = ifpdf_jpx::working_memory(&header, &options);
+        plan.working = ifpdf_jpx::working_memory(&header, &options);
+        plan.planes = planes;
         input = Some(bytes);
         state = CodecState::Jpx(plan);
         (components, bits, color)
@@ -687,7 +693,17 @@ fn open_info<'a>(
     let mut pairs = match space {
         Some(ColorSpace::Indexed { .. }) => vec![(0.0, (n - 1) as f32); components],
         Some(space) => default_pairs(doc, space, components, None)?,
-        None => vec![(0.0, 1.0); components],
+        None => match &jpx_color {
+            Some(JpxColor::Lab(range)) => {
+                let [a0, a1, b0, b1] = range.get();
+                vec![(0.0, 100.0), (a0, a1), (b0, b1)]
+            }
+            // As an ICCBased space of the profile (ISO 32000-2 §8.6.5.5).
+            Some(JpxColor::Icc(profile)) if profile.get(16..20) == Some(&b"Lab "[..]) => {
+                ifpdf_content::LAB_RANGE.to_vec()
+            }
+            _ => vec![(0.0, 1.0); components],
+        },
     };
     if jpx_decode && dict::get(doc, dict, b"Decode", b"D")?.is_some() {
         notes.by_standard("JPX: /Decode has no effect (ISO 32000-1 §7.4.9)");
@@ -751,9 +767,14 @@ fn open_info<'a>(
         // 16 bits — with samples (ISO 32000-1 §8.9.6.4), not with gs's `frac` (§5.3, M21, M22 — a
         // known divergence).
         // JPX: the numbers are in units of the precision sample p (§8.9.6.4), the sample — to
-        // `bits`.
-        let numbers = match &state {
-            CodecState::Jpx(plan) => crate::jpx::key_numbers(&numbers, plan)?,
+        // `bits`; where the sample loses the coded value, the decoder compares.
+        let numbers = match &mut state {
+            CodecState::Jpx(plan) if plan.loses_codes() && plan.keep.len() == components => {
+                plan.set_key(&numbers, limits)?;
+                key = plan.key.clone();
+                None
+            }
+            CodecState::Jpx(plan) => crate::jpx::key_numbers(&numbers, plan),
             _ => Some(numbers),
         };
         if let Some(numbers) = numbers {
@@ -772,6 +793,14 @@ fn open_info<'a>(
     }
     let row_bytes = usize::try_from(row_bytes)
         .map_err(|_| limit_error("image_bytes", row_bytes, limits.image_bytes))?;
+    // Held with OpenJPEG's memory: what the decode holds past the output of the dictionary's size.
+    if let CodecState::Jpx(plan) = &state {
+        codec_memory = plan
+            .working
+            .saturating_add(plan.size.rows)
+            .saturating_add(plan.size.mask)
+            .saturating_add(plan.size.output.saturating_sub(need));
+    }
 
     // The codec: parameters and headers before decompression.
     match codec {
@@ -800,7 +829,7 @@ fn open_info<'a>(
             )
             .map_err(|error| external_limit(error, external.is_some()))?;
             charge(work, bytes.len())?;
-            let scan = jbig2::scan(&bytes)?;
+            let mut scan = jbig2::scan(&bytes)?;
             // The headers of `/JBIG2Globals` segments: `hayro-jbig2` parses them the same way.
             let mut globals_headers = 0;
             let globals = match codec_parms.as_ref().and_then(|p| p.get(b"JBIG2Globals")) {
@@ -818,6 +847,9 @@ fn open_info<'a>(
                             charge(work, data.len())?;
                             let globals_scan = jbig2::scan(&data)?;
                             globals_headers = globals_scan.headers();
+                            // Its dictionaries: kept through the page, decoded once a parse
+                            // (brief S1-280-P3i, I4).
+                            scan = scan.with_globals(&globals_scan);
                             if globals_scan.truncated {
                                 notes.warn("JBIG2: /JBIG2Globals truncated or garbage: skipped");
                             }
@@ -1113,7 +1145,7 @@ fn charge(work: &mut Work, bytes: usize) -> Result<(), Error> {
     Ok(())
 }
 
-/// A codec's work in pixels (JBIG2, CCITT) — before decompression, into `image_work`.
+/// A codec's work in pixels (JBIG2, CCITT, JPX) — before decompression, into `image_work`.
 fn charge_pixels(work: &mut Work, pixels: u64) -> Result<(), Error> {
     charge(work, usize::try_from(pixels).unwrap_or(usize::MAX))
 }
@@ -1377,21 +1409,20 @@ impl Opened<'_> {
                         bytes
                     }
                 };
-                // DCT charges output × scans itself, before decompression (diff review of steps
-                // 4–5, item 2); JBIG2 and CCITT — pixels before decompression (diff review of part
-                // 3, item 3).
-                let charged = matches!(
-                    codec,
-                    CodecState::Dct(_) | CodecState::Jbig2 { .. } | CodecState::Ccitt(_)
-                );
+                // Every codec charges its work before decompression: DCT output × scans itself
+                // (diff review of steps 4–5, item 2), JBIG2 and CCITT pixels (diff review of part
+                // 3, item 3), JPX its output of the codestream size ([`jpx::Size::work`]).
                 let output = match codec {
-                    CodecState::Jpx(plan) => jpx::decode(
-                        &input,
-                        plan,
-                        &self.limits,
-                        self.room.map(|room| (room, self.layout.codec_memory)),
-                        &mut notes,
-                    )?,
+                    CodecState::Jpx(plan) => {
+                        charge_pixels(work, plan.size.work())?;
+                        jpx::decode(
+                            &input,
+                            plan,
+                            &self.limits,
+                            self.room.map(|room| (room, plan.working)),
+                            &mut notes,
+                        )?
+                    }
                     CodecState::Jbig2 { scan, globals } => {
                         if scan.page.is_some_and(|(w, h, _)| {
                             (w, h) != (self.layout.width, self.layout.height)
@@ -1438,9 +1469,6 @@ impl Opened<'_> {
                     }
                     CodecState::None => Vec::new(),
                 };
-                if !charged {
-                    charge(work, output.len())?;
-                }
                 cut.feed(&output);
                 None
             }

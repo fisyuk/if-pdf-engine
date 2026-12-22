@@ -252,7 +252,7 @@ pub const MAC_OS_ROMAN: &str = "ISO 32000-1 §9.6.6.4, Table 115";
 pub const T1_BASE: &str = "ISO 32000-1 Table 114";
 pub const T1_NAMED: &str = "ISO 32000-1 Table 111";
 pub const T1_NOTDEF: &str = "ISO 32000-1 §9.6.6.2";
-pub const T1_BUILTIN: &str = "ISO 32000-1 Table 111, Annex D";
+pub const T1_BUILTIN: &str = "ISO 32000-2 9.6.5.1, Table 112, Annex D.1";
 pub const T3_NO_PROC: &str = "ISO 32000-1 §9.6.5";
 /// A hidden show shifts the position, its glyphs enter the clip (diff review of step 4, N2).
 pub const OC_HIDDEN: &str = "ISO 32000-1 §8.11.3.1";
@@ -1505,15 +1505,15 @@ fn e11_e12() -> Vec<Case> {
     for (n, font, ppi, expect) in rows {
         v.push(case(format!("§19-{n}"), &show(font), &[ppi], expect).unembedded());
     }
-    // 181: not a font program, 'font not drawn: a broken program', the show left out with its
-    // `font` record (S1-263 P5-6); 182 (truncated) and 183 (empty) are read
-    // as not embedded and draw the substitute as gs (S1-168 D1); 184 is a TrueType in FontFile.
+    // 181: not a font program (cut inside its table directory), drawn as substitute as gs
+    // (`S1-280-P3f` D14 / `S1-296`); 182 (truncated) and 183 (empty) are read as not embedded and
+    // draw the substitute as gs (S1-168 D1); 184 is a TrueType in FontFile.
     let data = ls();
     let broken: Vec<(u32, Program, Expect)> = vec![
         (
             181,
             Program::truetype(Arc::from(&b"this is not a font program at all"[..])),
-            Expect::LeftOut,
+            Expect::Match,
         ),
         (
             182,
@@ -2286,15 +2286,15 @@ fn cmaps() -> Vec<Case> {
             last.ppis.retain(|&ppi| ppi != 150);
         }
     }
-    // An unknown CMap and a broken stream give a font refusal (R5): gs substitutes the font. The
-    // census sees the refusal before the pass (diff review of landing 2, M3); since S1-263 P5-6 the
-    // show is left out with its `font` record: `unknown` where gs draws, `broken` as gs.
+    // An unknown CMap and a broken stream, both as gs (S1-296 P2): `unknown` is drawn in the
+    // stand-in of a `Tf` name found nowhere, Helvetica with WinAnsiEncoding; `broken`, a stream
+    // that maps nothing, reads `<4142>` as one code of 4 bytes, CID 0.
     let unknown = cmap_font(CMapSrc::Name("UniAKR-UTF16-H"), IDENTITY, "");
     push(
         &mut v,
         "unknown",
         horizontal(unknown, "<0041> Tj".into()),
-        Expect::LeftOut,
+        Expect::Match,
     );
     let broken = cmap_font(
         CMapSrc::Stream {

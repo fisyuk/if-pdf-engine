@@ -4,3 +4,4 @@ https://github.com/fisyuk/if-pdf-engine
 
 Portions of this software are copyright © 2026 The FreeType Project (https://freetype.org). All rights reserved.
 This software is based in part on the work of the Independent JPEG Group.
+Portions of the window culling are derived from work by Stanislav Khoffman, used with permission.

@@ -10,9 +10,10 @@ use ifpdf_model::{
 };
 
 use crate::census::Feature;
+use crate::cmap::CMapFaultKind;
 use crate::content::Content;
 use crate::events::{Caller, StreamRef};
-use crate::font::{Font, Refusal, Width};
+use crate::font::{Font, Unloaded, Width};
 use crate::matrix::Matrix;
 use crate::memo::{ENTRY, Place};
 use crate::read::resolve;
@@ -91,23 +92,30 @@ pub(crate) fn prepare(
         let source = match &text.font {
             OwnTextFont::Named(name) => Source::Named(name),
             OwnTextFont::Da { name, widget } => {
-                match da_font(run, &annotation.value, name, *widget)? {
-                    Lookup::Found(source) => source,
+                // The font found, or the note of the font drawn in its place.
+                let found = match da_font(run, &annotation.value, name, *widget)? {
+                    Lookup::Found(source) => match unknown_cmap(run, &source)? {
+                        Some(note) => Err(note),
+                        None => Ok(source),
+                    },
                     Lookup::Unreachable => return Ok(None),
-                    Lookup::Missing => {
+                    Lookup::Missing => Err(missing.unwrap_or(if *widget {
+                        ifpdf_model::ANNOT_OWN_WIDGET_FONT
+                    } else {
+                        ifpdf_model::ANNOT_OWN_FREETEXT_FONT
+                    })),
+                };
+                match found {
+                    Ok(source) => source,
+                    Err(note) => {
                         // P1 D2 (d), (e): the font note and Helvetica whatever the name (`t_nf_nope`,
                         // `t_nf_tiro`, `t_nf_helv`); another font of the engine map is not measured.
                         if crate::substitute::mapped(name).is_some() && name != b"Helvetica" {
                             return Ok(None);
                         }
-                        let fallback = if *widget {
-                            ifpdf_model::ANNOT_OWN_WIDGET_FONT
-                        } else {
-                            ifpdf_model::ANNOT_OWN_FREETEXT_FONT
-                        };
                         drawing.note = Some(BorderNote {
                             code: "pdf.gs_repair",
-                            text: missing.unwrap_or(fallback),
+                            text: note,
                         });
                         Source::Named("Helvetica")
                     }
@@ -128,6 +136,37 @@ pub(crate) fn prepare(
         repair: None,
     })))
 }
+
+/// The note of a found `/DA` font that is a Type 0 one of an unknown CMap, which gs draws as a
+/// name found nowhere (S1-296 measure `s296c`, `oa_*_unk_*`, `oa_*_none_*`, `oa_*_body_*`); `None`
+/// for any other font, and for a sink that does not take the stand-in
+/// ([`crate::text::unknown_cmap`]).
+fn unknown_cmap(run: &mut Run<'_, '_>, source: &Source) -> Result<Option<&'static str>, Error> {
+    let Source::Found { value, .. } = source else {
+        return Ok(None);
+    };
+    let subtype = match value.key(b"Subtype") {
+        Some(child) => resolve(&mut run.memo, child)?.and_then(|found| found.object().cloned()),
+        None => None,
+    };
+    if !matches!(subtype, Some(Object::Name(name)) if name.as_bytes() == b"Type0") {
+        return Ok(None);
+    }
+    let found = load(run, source)?;
+    Ok(crate::text::unknown_cmap(run, &found).map(|(fault, _)| {
+        if fault.kind == CMapFaultKind::UnknownName {
+            DA_UNKNOWN_CMAP
+        } else {
+            DA_UNKNOWN_BASE
+        }
+    }))
+}
+
+/// The notes of [`unknown_cmap`], one per clause.
+const DA_UNKNOWN_CMAP: &str = "annotation without /AP: /Encoding of the Type0 font of /DA names no \
+                               CMap (ISO 32000-2 9.7.5.2), drawn with Helvetica";
+const DA_UNKNOWN_BASE: &str = "annotation without /AP: the CMap stream of the font of /DA is based \
+                               on an unknown CMap (ISO 32000-2 9.7.5.3), drawn with Helvetica";
 
 /// Whether `source` is a non-embedded font of a name the engine's font map holds (S1-179 P1, D3):
 /// a font of a name, or a found font dictionary whose `/BaseFont` [`crate::substitute::mapped`]
@@ -504,7 +543,7 @@ fn printed(value: f64) -> f64 {
 /// The font of `source`: one of the document through the run's font memory, or the synthetic
 /// simple font of a name (`/Type /Font /Subtype /Type1 /BaseFont /<name>`, no `/Encoding`,
 /// `/Widths`, `/FontDescriptor`), one per name per run.
-fn load(run: &mut Run<'_, '_>, source: &Source) -> Result<Result<Arc<Font>, Refusal>, Error> {
+fn load(run: &mut Run<'_, '_>, source: &Source) -> Result<Result<Arc<Font>, Unloaded>, Error> {
     match source {
         Source::Found {
             value,
@@ -537,11 +576,12 @@ fn fresh(
     value: Value,
     place: Place,
     cache: bool,
-) -> Result<Result<Arc<Font>, Refusal>, Error> {
-    let found = crate::font::load(&mut run.memo, value, place.clone())?.map(Arc::new);
+) -> Result<Result<Arc<Font>, Unloaded>, Error> {
+    let unmapped = run.draws_broken_cmaps();
+    let found = crate::font::load(&mut run.memo, value, place.clone(), unmapped)?.map(Arc::new);
     let weight = match &found {
         Ok(font) => font.weight(),
-        Err(refusal) => refusal.len(),
+        Err(refusal) => refusal.text().len(),
     };
     run.memo.retain(ENTRY + weight, None)?;
     if cache {
@@ -655,19 +695,30 @@ pub(crate) struct OwnPieces<'d> {
     annotation: Annotation,
     place: ObjId,
     pieces: VecDeque<Ready>,
+    look: Look,
     then: Option<Cont<'d>>,
+}
+
+/// How the pieces are painted onto the page (brief S1-280 P3, M5): `turn`, the inverse of the page
+/// rotation about the upper-left corner of `/Rect` (`NoRotate`, ISO 32000-2 §12.5.3) before the
+/// device matrix; `blend`, the annotation's `/BM` of a PDF 2.0 file (Table 166).
+#[derive(Clone, Default)]
+pub(crate) struct Look {
+    pub(crate) turn: Option<Matrix>,
+    pub(crate) blend: Option<Arc<Object>>,
 }
 
 /// Run `pieces` one after the other (brief S1-171 P2, E10): the next piece enters after the
 /// previous one leaves, so a grouped piece is composited onto what the earlier ones left (gs
 /// composites the first `Highlight` group, then the second onto the result, `docs/research/29`
 /// A52); each in the initial graphics state with the page resources, its opacity set on that
-/// state for fill and stroke (not under `Force::opaque`).
+/// state for fill and stroke (not under `Force::opaque`), turned and blended by `look`.
 pub(crate) fn start<'d>(
     run: &mut Run<'_, 'd>,
     annotation: Annotation,
     pieces: Vec<Ready>,
     place: ObjId,
+    look: Look,
 ) -> Result<(), Error> {
     if run.visible() {
         run.memo.feature(Feature::Annotation);
@@ -679,6 +730,7 @@ pub(crate) fn start<'d>(
             annotation,
             place,
             pieces: pieces.into(),
+            look,
             then,
         },
     )
@@ -694,6 +746,7 @@ pub(crate) fn resume<'d>(run: &mut Run<'_, 'd>, mut own: OwnPieces<'d>) -> Resul
     };
     let annotation = own.annotation.clone();
     let place = own.place;
+    let look = own.look.clone();
     let cont = if own.pieces.is_empty() {
         own.then.take()
     } else {
@@ -702,20 +755,23 @@ pub(crate) fn resume<'d>(run: &mut Run<'_, 'd>, mut own: OwnPieces<'d>) -> Resul
     if let Some(frame) = run.frame_mut() {
         frame.cont = cont;
     }
-    enter(run, annotation, piece, place)
+    enter(run, annotation, piece, place, look)
 }
 
 /// The frames of one piece: an annotation frame with the content; a grouped piece, an empty
 /// annotation frame and in it the content as a form whose transparency group is non-isolated,
 /// non-knockout, of opacity 1, clipped to its `bbox`, its initial blend mode Multiply, composited
-/// with Normal or Multiply (`design.md`, "New answers of the builder").
+/// with Normal or Multiply (`design.md`, "New answers of the builder"), or with the `look`'s blend
+/// mode where it has one; a plain or text piece is painted in that mode.
 fn enter<'d>(
     run: &mut Run<'_, 'd>,
     annotation: Annotation,
     piece: Ready,
     place: ObjId,
+    look: Look,
 ) -> Result<(), Error> {
-    let start = Matrix::start(run.it.options.device);
+    let device = Matrix::start(run.it.options.device);
+    let start = look.turn.map_or(device, |turn| turn.then(&device));
     let mode = run.frame().map(|frame| frame.mode).unwrap_or_default();
     let content = |text: &str| {
         Arc::new(Content::single(
@@ -724,6 +780,9 @@ fn enter<'d>(
         ))
     };
     let mut state = GState::new(start);
+    if let Some(blend) = &look.blend {
+        state.blend = Arc::clone(blend);
+    }
     if let Some(alpha) = piece.opacity.filter(|_| !run.force.opaque) {
         state.alpha.fill = alpha;
         state.alpha.stroke = alpha;
@@ -792,7 +851,9 @@ fn enter<'d>(
     run.bbox_clip(&mut inner, &rect, start);
     let caller = Box::new(Caller {
         alpha: inner.alpha,
-        blend: blend(if multiply { b"Multiply" } else { b"Normal" }),
+        blend: look
+            .blend
+            .unwrap_or_else(|| blend(if multiply { b"Multiply" } else { b"Normal" })),
         soft_mask: None,
         overprint: inner.overprint,
     });

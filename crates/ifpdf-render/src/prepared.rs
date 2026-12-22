@@ -13,7 +13,7 @@ use ifpdf_content::{
     OperatorOwned, Paint, PaintKindOwned, PaintOwned, Scope, ScopeOwned, Sink, SoftMask, Tile,
     Tiling, TilingOwned,
 };
-use ifpdf_model::{Object, Resources};
+use ifpdf_model::{Object, Repaired, Resources};
 
 use crate::device::{
     Agg, AreaRecord, ColorEnd, ColorOut, Device, FontEnd, Nodes, OpKind, OpName, Site, UnitBox,
@@ -140,6 +140,11 @@ enum Dead {
 pub(crate) struct Calls {
     pub(crate) calls: Vec<Call>,
     deaths: Vec<(usize, Dead)>,
+    /// The repairs the walk told the device ([`Sink::repaired`]), each with the call it came
+    /// before, and those the device found in a records run, whose events are not kept. A replay
+    /// tells them at the same call; the repairs of a paint's own data (an image, a shading, a
+    /// font) are born again by its device, for the objects its own window processes.
+    repairs: Vec<(usize, Repaired)>,
     /// The skippable units in order (brief S1-233 (I)).
     units: Vec<Unit>,
     /// S1-233 P2: what a closed page's served call jumps by; `None` for an open page.
@@ -214,6 +219,7 @@ pub(crate) struct Recorder<'a, 'r, 'd> {
     clips: HashMap<usize, (Weak<Clip>, Arc<Clip>)>,
     masks: HashMap<usize, (Weak<SoftMask>, Arc<SoftMask>)>,
     deaths: Vec<(usize, Dead)>,
+    repairs: Vec<(usize, Repaired)>,
     /// S1-233 (I): the skippable units so far, the first call of the unit in hand, whether its
     /// calls so far allow a skip (no query, no `d1`, no `Do`) and, after a paint, its box until
     /// the paint's operator ends the unit.
@@ -270,6 +276,7 @@ impl<'a, 'r, 'd> Recorder<'a, 'r, 'd> {
             clips: HashMap::new(),
             masks: HashMap::new(),
             deaths: Vec::new(),
+            repairs: Vec::new(),
             units: Vec::new(),
             start: 0,
             clean: true,
@@ -301,6 +308,7 @@ impl<'a, 'r, 'd> Recorder<'a, 'r, 'd> {
         }
         crate::kept::fit(&mut self.calls);
         crate::kept::fit(&mut self.deaths);
+        crate::kept::fit(&mut self.repairs);
         crate::kept::fit(&mut self.units);
         let closed = self
             .closed
@@ -314,6 +322,7 @@ impl<'a, 'r, 'd> Recorder<'a, 'r, 'd> {
             Calls {
                 calls: self.calls,
                 deaths: self.deaths,
+                repairs: self.repairs,
                 units: self.units,
                 closed,
                 areas,
@@ -493,6 +502,7 @@ impl<'a, 'r, 'd> Recorder<'a, 'r, 'd> {
     fn held(&self) -> u64 {
         let lists = block_vec(&self.calls)
             .saturating_add(block_vec(&self.deaths))
+            .saturating_add(block_vec(&self.repairs))
             .saturating_add(block_vec(&self.units));
         self.heap.saturating_add(lists)
     }
@@ -530,6 +540,22 @@ impl<'a, 'r, 'd> Recorder<'a, 'r, 'd> {
         self.charge.is_some()
     }
 
+    /// Keeps a repair told before the next call. A text shared with the last one is counted once;
+    /// the bytes are charged with the next call.
+    fn keep_repair(&mut self, record: Repaired) {
+        if !self.keeping() {
+            return;
+        }
+        let shared =
+            (self.repairs.last()).is_some_and(|(_, last)| Arc::ptr_eq(&last.text, &record.text));
+        if !shared {
+            self.heap = self
+                .heap
+                .saturating_add(block(record.text.len() as u64 + 16));
+        }
+        self.repairs.push((self.calls.len(), record));
+    }
+
     fn keep(&mut self, call: Call, heap: u64) {
         if !self.keeping() {
             return;
@@ -546,6 +572,7 @@ impl<'a, 'r, 'd> Recorder<'a, 'r, 'd> {
                 // The store cannot hold the page: nothing is kept; the charge drops with its bytes.
                 self.charge = None;
                 self.calls = Vec::new();
+                self.repairs = Vec::new();
                 self.units = Vec::new();
                 self.last = None;
                 self.heap = 0;
@@ -655,8 +682,21 @@ impl<'r> Sink for Recorder<'_, 'r, '_> {
         self.device.omitted(record)
     }
 
+    fn takes_repairs(&self) -> bool {
+        self.device.takes_repairs()
+    }
+
+    fn repaired(&mut self, record: Repaired) {
+        self.keep_repair(record.clone());
+        self.device.repaired(record)
+    }
+
     fn takes_records(&self) -> bool {
         self.device.takes_records()
+    }
+
+    fn draws_broken_cmaps(&self) -> bool {
+        self.device.draws_broken_cmaps()
     }
 
     fn operator(&mut self, op: &Operator<'_>) -> Flow {
@@ -690,7 +730,12 @@ impl<'r> Sink for Recorder<'_, 'r, '_> {
 
     fn paint(&mut self, paint: &Paint<'_>) -> Flow {
         if self.records > 0 {
-            return self.device.paint(paint);
+            self.device.records_mended = self.keeping().then(Vec::new);
+            let flow = self.device.paint(paint);
+            for record in self.device.records_mended.take().unwrap_or_default() {
+                self.keep_repair(record);
+            }
+            return flow;
         }
         self.sweep();
         self.close();
@@ -983,6 +1028,7 @@ pub(crate) fn replay<'r>(
     // death, as it holds the replay's nodes.
     let mut bound: Bound<'r> = None;
     let mut deaths = calls.deaths.iter().peekable();
+    let mut repairs = calls.repairs.iter().peekable();
     let mut skip = 0usize;
     let mut ended = Replayed::Done;
     // S1-233 (I): the window units are skipped outside, the next unit, the skipped unit in hand
@@ -1041,6 +1087,12 @@ pub(crate) fn replay<'r>(
         while let Some((_, dead)) = deaths.next_if(|(when, _)| *when <= here) {
             bound = None;
             local.drop_node(*dead);
+        }
+        // Those of a region the device skips here fall with its calls.
+        while let Some((_, record)) = repairs.next_if(|(when, _)| *when <= here) {
+            if skip == 0 {
+                device.repaired(record.clone());
+            }
         }
         // A region the device skips here while the walk ran it: its calls do not reach the
         // device, as the walk would not have made them.
@@ -1201,6 +1253,11 @@ pub(crate) fn replay<'r>(
         let dying = (&mut deaths, &mut local, &mut bound);
         if next < last && !closed.jump(calls, device, (next, last), until, dying) {
             return Replayed::Redo;
+        }
+    }
+    if matches!(ended, Replayed::Done) {
+        for (_, record) in repairs {
+            device.repaired(record.clone());
         }
     }
     // The nodes alive at the end die with the replay, as the walk's die with the walk.

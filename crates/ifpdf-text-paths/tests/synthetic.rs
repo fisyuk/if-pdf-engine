@@ -146,6 +146,53 @@ fn unembedded_is_substituted_like_render() {
     assert_eq!(font_objects(&out), 0);
 }
 
+/// S1-296 P2: text in a font with a broken CMap, set inside the text object, is translated as the
+/// render draws it: an unknown `/Encoding` name in the stand-in, a CMap stream with a `bfchar`
+/// entry by its codes. Catches the pass leaving the show as it is, and the note of the CMap taken
+/// for a repair of the text object (`transform.text_repair`).
+#[test]
+fn broken_cmap_is_translated_like_render() {
+    let stream = |text: &str| format!("<< /Length {} >>\nstream\n{text}\nendstream", text.len());
+    let page = stream("BT /U 24 Tf 10 20 Td (HI) Tj ET");
+    let cmap = stream(
+        "begincmap 1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <48> <0024> \
+         endbfchar endcmap",
+    );
+    for (encoding, note) in [("/Foo-H", "is unknown"), ("6 0 R", "bfchar")] {
+        let font = format!(
+            "<< /Type /Font /Subtype /Type0 /BaseFont /PdfeTest /Encoding {encoding} \
+             /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /PdfeTest \
+             /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> >>] >>"
+        );
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 80 60] /Contents 4 0 R /Resources << \
+             /Font << /U 5 0 R >> >> >>",
+            &page,
+            &font,
+            &cmap,
+        ];
+        let mut bytes = b"%PDF-1.7\n".to_vec();
+        let mut xref = String::from("xref\n0 7\n0000000000 65535 f \n");
+        for (k, body) in objects.iter().enumerate() {
+            xref += &format!("{:010} 00000 n \n", bytes.len());
+            bytes.extend(format!("{} 0 obj\n{body}\nendobj\n", k + 1).into_bytes());
+        }
+        let at = bytes.len();
+        xref += &format!("trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n{at}\n%%EOF\n");
+        bytes.extend(xref.into_bytes());
+        let (out, report) = translated(open(&bytes));
+        let w = worst(&open(&bytes), &out);
+        assert!(
+            w.0 <= E72 && w.1 <= E300,
+            "{note}: {w:?}, {:?}",
+            report.warnings
+        );
+        assert_eq!(font_objects(&out), 0, "{note}");
+    }
+}
+
 /// (a) `hidden-bdc`: translation with the layer switched off (the path `visible` = false), then the
 /// layer is switched on by one edit in the source and in the output; (v) a `Do` inside `BDC /OC …
 /// EMC`.

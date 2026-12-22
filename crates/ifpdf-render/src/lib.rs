@@ -96,7 +96,9 @@ pub use geometry::{Geometry, GsMedia, Media, geometry};
 /// among their dependencies (`ifpdf-preview` through the common test module) call them from here.
 pub use ifpdf_color::{COLOR_KINDS, ColorGs, ColorKind, KeepBlack, KeepCmyk, KeepGray, KeepRgb};
 /// The records of the objects a drawn page leaves out.
-pub use ifpdf_model::{Omissions, Omitted, Painted, REASONS};
+pub use ifpdf_model::{
+    Omissions, Omitted, Painted, REASONS, REPAIR_REASONS, Repaired, RepairedSet,
+};
 pub use kept::{KeptDocument, KeptStats};
 pub use kept_record::{ImageRecord, ImageRecords, RecordKey, Rejected, records_identity};
 pub use keys::{DeviceLink, DeviceLinkError, Keys, device_link};
@@ -197,8 +199,11 @@ pub struct Limits {
     /// The bytes of a page record whose render left an object out or cut a draw to its window,
     /// kept in [`Options::kept`] (brief S1-268 P1, D5): a larger record is not kept, and
     /// [`KeptStats::cut_pages_dropped`] counts it; `0` keeps none, `u64::MAX` (the default) keeps
-    /// all. No refusal: the output, [`Spent`] and the warnings do not change, and the records of a
-    /// render that left nothing out and cut nothing and the image records are not bounded by it.
+    /// all. The bound holds while the record grows too: once something was left out or cut and the
+    /// record passes it, the render frees the record and collects no more of it (S1-301). No
+    /// refusal: the output, [`Spent`] and the warnings do not change, and the records of a
+    /// render that left nothing out and cut nothing, those of a window that holds the whole page,
+    /// which serve every repeat of that window, and the image records are not bounded by it.
     /// A cut record kept under a value below `u64::MAX` leaves the store before every other entry.
     /// It is not in the record's key: a record kept under one value serves renders under any.
     /// [`Limits::for_ppi`] keeps it.
@@ -783,7 +788,9 @@ pub struct Options {
     /// (`ifpdf_content::Interpreter::set_viewer_appearances`; brief S1-109 P2): the border of a
     /// `Link` is drawn. `true` by default, the drawing a render gives. `false` only where the
     /// caller cannot draw that border as gs does and the 'draft' skips it instead: the page run
-    /// keeps `annotation_synth` (the black step of the gs command line under `-difPDFDraft`).
+    /// keeps `annotation_synth` (the black step of the gs command line under `-difPDFDraft`), and
+    /// the page draws none of the appearances a reader draws by its own means and records none
+    /// (S1-280 P3 M5: a gs raster draft draws none).
     pub viewer_appearances: bool,
     pub limits: Limits,
     /// The cancel flag of the run (brief S1-174, D1), a new unset one by default: the caller keeps
@@ -911,6 +918,15 @@ pub struct Options {
     /// A window of the page raster ([`Window`]; brief S1-177 P1): `None` (the default) renders
     /// the whole page.
     pub window: Option<Window>,
+    /// A rough first picture of a window (S1-293): `false` by default, and without a
+    /// [`Options::window`] it does nothing. For a viewer that shows something at once after a
+    /// zoom and replaces it with the exact render of the same window: the render leaves out
+    /// whatever its box puts outside the window (forms, groups, paths, shows, images, shading
+    /// patterns) and builds clips, groups and masks over the window only. Pixels, notes and
+    /// counters may differ from the exact render's: read no colour from it, and never let it be
+    /// the last picture. Every limit holds as in the exact render, but on the smaller work. A rough
+    /// render puts no page record into [`Options::kept`] and takes none.
+    pub rough_window: bool,
     /// The page moved on the medium by (tx, ty) pt after `/Rotate`, x to the right and y up, as
     /// gs `PageOffset` (brief S1-177 P2, W7): the device matrix is translated before the `/Rotate`
     /// turn, the raster keeps the size of [`Options::media`], and the medium does not move
@@ -1196,6 +1212,22 @@ pub const GS_MODE_RECORDS: &[GsModeRecord] = &[
     GsModeRecord {
         code: "tiling_inherit_alpha",
         text: device::TILING_INHERIT_ALPHA,
+    },
+    GsModeRecord {
+        code: "image_cell_fit",
+        text: image::CELL_FIT,
+    },
+    GsModeRecord {
+        code: "mask_no_g_stroke_ca",
+        text: device::compose::MASK_NO_G_STROKE_CA,
+    },
+    GsModeRecord {
+        code: "ko_iso_zero",
+        text: device::compose::KO_ISO_ZERO,
+    },
+    GsModeRecord {
+        code: "mask_after_q",
+        text: device::compose::MASK_AFTER_Q,
     },
 ];
 
@@ -1486,6 +1518,7 @@ impl Default for Options {
             keys: Keys::default(),
             cancel: ifpdf_host::Cancel::new(),
             window: None,
+            rough_window: false,
             kept: None,
             translate: None,
             layers: LayerChoice::Document,
@@ -1679,6 +1712,11 @@ pub struct Spent {
     /// mode
     /// ([`Options::gs_mode`]) zeros.
     pub compose_gs_differs: [u64; ifpdf_blend::GS_ERRORS],
+    /// The compositor points of shape 1 and opacity 0 of an isolated group closed into a knockout
+    /// group at an alpha other than 1: by ISO 32000-2 §11.4.6 they knock out to the initial backdrop,
+    /// gs leaves them as they were (S1-295 item 11; gate kind `ko_iso_zero`, [`gs_mode_gate`]). In
+    /// the gs mode ([`Options::gs_mode`]) 0.
+    pub ko_iso_zero: u64,
     /// The closes of an image or stencil mask group with `op` under a mask by a set of drawn
     /// channels that is not
     /// equal to all channels of the layer (brief S1-40, R1, decision 4): the undrawn channels are
@@ -1843,6 +1881,12 @@ pub struct Rendered {
     /// drops soft masks, `ca` and `BM` without records) and the target, about which nothing is
     /// claimed.
     pub omitted: Omissions,
+    /// The objects the page draws while something the file gives for them was skipped or replaced
+    /// against the standard: one record per object and cause, at most [`RepairedSet::PER_DEFECT`]
+    /// of a defect and [`RepairedSet::MAX`] in all, then a count by reason
+    /// (`docs/guide/repaired.md`). The same along the axes of [`Rendered::omitted`], with its
+    /// exceptions.
+    pub repaired: RepairedSet,
 }
 
 /// A render refusal.
@@ -2359,6 +2403,8 @@ pub(crate) struct BandWork {
     pub(crate) gs_differs: [u64; ifpdf_blend::GS_ERRORS],
     /// S1-50 C8b: `ifpdf_blend::Work::luminosity_differs` of the bands.
     pub(crate) luminosity_differs: u64,
+    /// `ifpdf_blend::Work::ko_iso_zero` of the bands (S1-295 item 11).
+    pub(crate) ko_iso_zero: u64,
 }
 
 impl BandWork {
@@ -2371,6 +2417,7 @@ impl BandWork {
         self.luminosity_differs = self
             .luminosity_differs
             .saturating_add(other.luminosity_differs);
+        self.ko_iso_zero = self.ko_iso_zero.saturating_add(other.ko_iso_zero);
         self
     }
 }
@@ -3266,6 +3313,7 @@ fn pass_sum(a: &Spent, b: &Spent) -> Spent {
         masks: a.masks.saturating_add(b.masks),
         touched: b.touched,
         compose_gs_differs: b.compose_gs_differs,
+        ko_iso_zero: b.ko_iso_zero,
         image_drawn_close: a.image_drawn_close.saturating_add(b.image_drawn_close),
         default_gs_differs: a.default_gs_differs.saturating_add(b.default_gs_differs),
         pattern_nested: a.pattern_nested.saturating_add(b.pattern_nested),
@@ -3289,6 +3337,7 @@ fn served_sum(a: &Spent, b: &Spent) -> Spent {
         pixels: b.pixels,
         touched: b.touched,
         compose_gs_differs: b.compose_gs_differs,
+        ko_iso_zero: b.ko_iso_zero,
         memory: a.memory.max(b.memory),
         ..*a
     }
@@ -3336,6 +3385,7 @@ fn pass_max(a: &Spent, b: &Spent) -> Spent {
         masks: max(a.masks, b.masks),
         touched: b.touched,
         compose_gs_differs: b.compose_gs_differs,
+        ko_iso_zero: b.ko_iso_zero,
         image_drawn_close: max(a.image_drawn_close, b.image_drawn_close),
         default_gs_differs: max(a.default_gs_differs, b.default_gs_differs),
         pattern_nested: max(a.pattern_nested, b.pattern_nested),
@@ -3469,6 +3519,8 @@ struct Tail {
     unpainted: Vec<u16>,
     /// The records of the objects the page leaves out ([`Rendered::omitted`]).
     omitted: Omissions,
+    /// The records of the objects it draws with a repair ([`Rendered::repaired`]).
+    repaired: RepairedSet,
 }
 
 /// The allocator's blocks of a page's records: the list at its capacity, each text and one
@@ -3480,6 +3532,11 @@ fn omitted_bytes(set: &Omissions) -> u64 {
     kept::vec_block(&set.list)
         .saturating_add(texts)
         .saturating_add(kept::block_of::<(&str, u64)>(set.more.len()))
+}
+
+/// The same of the objects drawn with a repair, from above.
+fn repaired_bytes(set: &RepairedSet) -> u64 {
+    kept::block(set.bytes() as u64)
 }
 
 /// A prepared page (brief S1-215 P4 (C), `design.md`, 'The prepared page (C)'): what a fresh
@@ -3554,6 +3611,7 @@ impl PageRecord {
             + kept::vec_block(&tail.skipped)
             + kept::vec_block(&tail.unpainted)
             + omitted_bytes(&tail.omitted)
+            + repaired_bytes(&tail.repaired)
             + self.a.tables()
     }
 
@@ -3822,6 +3880,16 @@ fn run(
     result
 }
 
+/// The kind of the run's `render.unmodelled` record of an annotation a reader draws by its own
+/// means (`ifpdf-content` `ops.rs` `ANNOT_SYNTH`, the same words).
+const ANNOT_SYNTH: &str = "an annotation appearance a reader draws by its own means";
+
+/// Whether a note or record (`code`, `text`) is the run's [`ANNOT_SYNTH`] one, which a render with
+/// [`Options::viewer_appearances`] off drops (S1-280 P3 M5).
+pub(crate) fn own_appearance_out(code: &str, text: &str) -> bool {
+    code == device::UNMODELLED && text == device::unmodelled_text(ANNOT_SYNTH)
+}
+
 /// One attempt of [`run`].
 fn run_attempt(
     doc: &Document,
@@ -3846,8 +3914,12 @@ fn run_attempt(
         .as_ref()
         .and_then(|budget| budget.record.clone());
     let mut kept = kept::of(doc, options).filter(|_| pass.budget.is_none());
+    // S1-293: a rough window render has no page key: it is served by no page record or prepared
+    // page and puts none; the store's decoded images and links are used as in any render.
+    let rough = options.rough_window && options.window.is_some();
     let mut key = kept
         .as_ref()
+        .filter(|_| !rough)
         .map(|_| kept::PageKey::of(page, options, pass.streaming));
     // The window's held area (brief S1-207 P1, D2, D4): the lookup key of a record cut for it.
     let held_area = match (&kept, options.window) {
@@ -3895,6 +3967,16 @@ fn run_attempt(
         ..
     } = &head;
     let (composing, gs_composing) = (*composing, *gs_composing);
+    // The spot ceiling is in no key of the store (brief S1-301 P1, D4): a head from a page record or
+    // a prepared page is checked here as `fresh_head` checks its planes.
+    let own = planes.count().saturating_sub(4);
+    if fresh.is_none() && own > options.color.spots {
+        return Err(Error::Limit {
+            what: "spots",
+            need: own as u64,
+            limit: options.color.spots as u64,
+        });
+    }
     let first = options;
     // S1-154 P1 D3: the screen input (`Options::screen`, gray or CMYK) on a page the render
     // composes for gs is its 8-bit composite — the page renders at 8 bits and comes back `U8`.
@@ -4088,8 +4170,16 @@ fn run_attempt(
     device.resources = Some(page.resources().clone());
     device.images.cache = Some(&mut pass.cache);
     if let Some(cut) = &cut {
-        device.image_cut.hold(cut.held_area(&layout.geometry));
+        device
+            .image_cut
+            .hold(cut.held_area(&layout.geometry), rough);
     }
+    // The bytes of a cut page record the store keeps: a window that holds the whole page has no
+    // bound, its record serves every repeat of it (S1-301 P1).
+    let cut_bound = match device.image_cut.holds_page() {
+        true => u64::MAX,
+        false => options.limits.cut_page_bytes,
+    };
     // The capture of the fill list for the store (brief S1-178 P2, D12): one pass, not served.
     // The first pass of a served plan captures into its pass-local record, stopping at either
     // limit (brief S1-181 P4, D2, D4).
@@ -4100,7 +4190,7 @@ fn run_attempt(
         .map(|budget| (budget.limit, budget.walk));
     let capture = match (&kept, &served, budget_limit) {
         (_, _, Some((limit, walk))) => device.capture_local(limit, walk),
-        (Some(kept), None, None) if one_pass => device.capture(kept.limit()),
+        (Some(kept), None, None) if one_pass && !rough => device.capture(kept.limit(), cut_bound),
         _ => None,
     };
     if let (Some(budget), Some(capture), Some(_)) = (pass.budget.as_mut(), &capture, budget_limit) {
@@ -4307,7 +4397,8 @@ fn run_attempt(
             _,
         ) => Some((warnings, features, census_spent, page_cs, text)),
         (None, Some(prepared)) => {
-            // A served call takes the put's records, never its replay's own.
+            // A served call takes the put's records of what is left out, never its replay's own;
+            // the repairs are told by the calls and by the device, for the call's own window.
             device.omitted = prepared.omitted.clone();
             Some((
                 prepared.warnings.clone(),
@@ -4491,12 +4582,6 @@ fn run_attempt(
         .unwrap_or_default();
     // Tiling patterns (brief S1-49, part 3): 'by the standard, gs differently' records.
     compose_standard.extend(device.tiling_standard.iter().cloned());
-    // Brief S1-40, R5: we read as gs where the standard forbids (a mask with `/CS` Lab).
-    let compose_reading: Vec<String> = device
-        .compose
-        .as_ref()
-        .map(|compose| compose.reading.clone())
-        .unwrap_or_default();
     // A group the standard forbids (brief S1-252, D2, D6): ignored or its form not drawn.
     let compose_content: Vec<String> = device
         .compose
@@ -4510,7 +4595,13 @@ fn run_attempt(
         .as_ref()
         .map(|compose| compose.repaired.clone())
         .unwrap_or_default();
-    warnings.extend(outcome.warnings);
+    // S1-280 P3 M5 (D21): with the viewer appearances off the page leaves out the appearances a
+    // reader draws by its own means, as a gs raster draft draws none: nothing of them is drawn,
+    // and the run's note of each goes (its record: `Device`'s `Sink::omitted`).
+    warnings.extend(
+        (outcome.warnings.into_iter())
+            .filter(|w| options.viewer_appearances || !own_appearance_out(w.code, &w.text)),
+    );
     warnings.extend(applied);
     warnings.extend(color_notes.warnings);
     warnings.extend(images.warnings.into_iter().map(|t| warning("pdf.image", t)));
@@ -4550,11 +4641,6 @@ fn run_attempt(
         compose_standard
             .into_iter()
             .map(|t| warning(ifpdf_content::BY_STANDARD, t)),
-    );
-    warnings.extend(
-        compose_reading
-            .into_iter()
-            .map(|t| warning("pdf.gs_reading", t)),
     );
     warnings.extend(text_warnings);
     let mut repairs = outcome.repairs;
@@ -4623,8 +4709,9 @@ fn run_attempt(
         page_cs: page_cs && !device.page_cs_dropped(),
         unpainted: device.unpainted(device_planes.unwrap_or_else(|| planes.count()) + 1),
         omitted: std::mem::take(&mut device.omitted),
+        repaired: std::mem::take(&mut device.repaired),
     };
-    let image_cut = device.image_cut;
+    let image_cut = device.image_cut.clone();
     let a = device.take_a(early);
     let cmds = capture.map(|capture| {
         let mut cmds = std::mem::take(&mut *capture.lock().unwrap_or_else(|e| e.into_inner()));
@@ -4664,13 +4751,13 @@ fn run_attempt(
     }
     // The put (brief S1-178 P2, D12): an `Ok` render in one pass on the list path, not cancelled,
     // whose capture stayed within the store limit; under the held area when phase A cut an image
-    // draw (brief S1-207 P1, D4) or a shading draw (brief S1-230 P1, D3).
-    if let (Ok(_), Some(kept), Some(key), Some(bytes)) = (
-        &result,
-        &kept,
-        key,
-        record.cmds.as_ref().and_then(list::Capture::bytes),
-    ) && !options.cancel.is_cancelled()
+    // draw (brief S1-207 P1, D4) or a shading draw (brief S1-230 P1, D3). A capture that dropped
+    // itself past the bound of a cut record leaves its prepared page and a count (S1-301 P1).
+    let bytes = record.cmds.as_ref().and_then(list::Capture::bytes);
+    let past_bound = (record.cmds.as_ref()).is_some_and(list::Capture::past_bound);
+    if let (Ok(_), Some(kept), Some(key)) = (&result, &kept, key)
+        && (bytes.is_some() || past_bound)
+        && !options.cancel.is_cancelled()
     {
         // The prepared page of the level beside the record (brief S1-215 P4 (C)), under the key
         // without the cut.
@@ -4682,8 +4769,13 @@ fn run_attempt(
             Some(held) => key.cut(held),
             None => key,
         };
-        let bytes = bytes.saturating_add(record.tables());
-        kept.put_page(key, Arc::new(record), bytes, options.limits.cut_page_bytes);
+        match bytes {
+            Some(bytes) => {
+                let bytes = bytes.saturating_add(record.tables());
+                kept.put_page(key, Arc::new(record), bytes, cut_bound);
+            }
+            None => kept.cut_page_dropped(),
+        }
     }
     result
 }
@@ -4872,6 +4964,10 @@ fn assemble(
         compose_by_standard(&spent.compose_gs_differs)
             .map(|text| warning(ifpdf_content::BY_STANDARD, text)),
     );
+    if spent.ko_iso_zero > 0 {
+        let text = device::compose::KO_ISO_ZERO.into();
+        warnings.push(warning(ifpdf_content::BY_STANDARD, text));
+    }
     warnings.extend(tail.shade_warnings.iter().cloned());
     // `pdf.by_standard` — once per page for each text: reading and render can say the same (a clip
     // without glyphs and from glyphs without an outline).
@@ -4899,6 +4995,7 @@ fn assemble(
         content: record.content,
         smooth,
         omitted: tail.omitted.clone(),
+        repaired: tail.repaired.clone(),
     })
 }
 
@@ -5474,6 +5571,7 @@ mod omitted_tail {
         options.kept = Some(kept.clone());
         let rendered = render(&doc, &page, &options).expect("render");
         assert!(rendered.omitted.is_empty(), "{:?}", rendered.omitted);
+        assert!(rendered.repaired.is_empty(), "{:?}", rendered.repaired);
         assert_eq!(kept.stats().pages, 1, "the page record is put");
         let record = [true, false]
             .into_iter()
@@ -5485,9 +5583,9 @@ mod omitted_tail {
         assert_eq!(set.list.capacity(), 0, "the empty set holds a heap");
         assert!(set.more.is_empty());
         assert_eq!(
-            omitted_bytes(set),
+            omitted_bytes(set) + repaired_bytes(&record.tail.repaired),
             0,
-            "the empty set's term in the record's charge"
+            "the empty sets' terms in the record's charge"
         );
     }
 }

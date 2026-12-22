@@ -135,6 +135,7 @@ fn with_errors(kinds: &[usize]) -> Rules {
             10 => r.gs_stroke_ca = true,
             11 => r.gs_image_co = true,
             12 => r.gs_softlight16 = true,
+            k if k == GS_ERRORS + 1 => r.gs_ko_iso_zero = true,
             _ => r.luminosity_int = true,
         }
     }
@@ -154,13 +155,14 @@ fn engine_differs_only_by_counted_errors() {
     for (name, text, _) in SETS {
         for (variant, scene, exp) in rows(text) {
             total += 1;
-            let (got, counts, c8) = model_c8(scene, &Rules::ENGINE).expect("model");
+            let (got, counts, c8, ko_zero) = model_c8(scene, &Rules::ENGINE).expect("model");
             if got == exp {
                 continue;
             }
             differ += 1;
             // S1-50 C8b: a C8 count > 0 also allows a difference; the gs rule of C8 goes back
-            // on with the counted errors (index `GS_ERRORS` of `with_errors`).
+            // on with the counted errors (index `GS_ERRORS` of `with_errors`), and
+            // `ko_iso_zero > 0` turns `gs_ko_iso_zero` back on (index `GS_ERRORS + 1`).
             let mut kinds: Vec<usize> = (0..GS_ERRORS).filter(|&k| counts[k] > 0).collect();
             for &k in &kinds {
                 per_kind[k] += 1;
@@ -168,6 +170,9 @@ fn engine_differs_only_by_counted_errors() {
             if c8 > 0 {
                 c8_scenes += 1;
                 kinds.push(GS_ERRORS);
+            }
+            if ko_zero > 0 {
+                kinds.push(GS_ERRORS + 1);
             }
             if kinds.is_empty() {
                 bad.push(format!(
@@ -249,10 +254,15 @@ fn softlight16_differs_only_by_o13() {
 }
 
 /// 16-bit model: the output, the gs error count and the Ts8 count (`Work::luminosity_differs`).
-fn model_c8(scene: &str, rules: &Rules) -> Result<(Vec<u16>, [u64; GS_ERRORS], u64), String> {
+fn model_c8(scene: &str, rules: &Rules) -> Result<(Vec<u16>, [u64; GS_ERRORS], u64, u64), String> {
     let sc = parse(scene).map_err(|e| e.to_string())?;
     let (v, work) = model_depth::<D16>(&sc, rules).map_err(|e| e.to_string())?;
-    Ok((v, work.gs_differs, work.luminosity_differs))
+    Ok((
+        v,
+        work.gs_differs,
+        work.luminosity_differs,
+        work.ko_iso_zero,
+    ))
 }
 
 /// T5 (b) Ts8a of brief S1-50-C8: operation with non-separable modes per ISO 32000-2 §11.3.5.3
@@ -270,7 +280,7 @@ fn iso_differs_only_by_counted() {
         let (mut differ, mut counted, mut n) = (0, 0, 0);
         for (variant, scene, exp) in rows(text) {
             n += 1;
-            let (got, counts, c8) = model_c8(scene, &iso).expect("model");
+            let (got, counts, c8, ko_zero) = model_c8(scene, &iso).expect("model");
             if c8 > 0 {
                 counted += 1;
             }
@@ -278,7 +288,7 @@ fn iso_differs_only_by_counted() {
                 continue;
             }
             differ += 1;
-            if counts == [0; GS_ERRORS] && c8 == 0 {
+            if counts == [0; GS_ERRORS] && c8 == 0 && ko_zero == 0 {
                 bad.push(format!(
                     "{name} {variant} {scene}: a difference without a count"
                 ));

@@ -5,6 +5,7 @@ mod common;
 
 use common::*;
 use ifpdf_image::{Codec, Error, Limits};
+use ifpdf_model::filter::Work;
 use sha2::{Digest, Sha256};
 
 /// Mask rows 'colourant — 1' by the image's rows (a sample 0 paints, `/Decode [1 0]` — the
@@ -542,6 +543,228 @@ fn image_bytes_before_decode() {
     )
     .unwrap();
     assert!(got.rows.is_empty() && !got.notes.drawn.is_empty());
+}
+
+/// `jp2` with every size of SIZ (T.800, A.5.1) and of `ihdr` times 255 and `cells`, and each
+/// component at `XRsiz` = `YRsiz` = 255: with `cells` 1 the components keep their samples, each
+/// covering 255 × 255 pixels.
+fn coarse(jp2: &[u8], cells: u32) -> Vec<u8> {
+    let mut out = jp2.to_vec();
+    let mut scale = |at: usize| {
+        let v = u32::from_be_bytes(out[at..at + 4].try_into().unwrap());
+        out[at..at + 4].copy_from_slice(&(v * 255 * cells).to_be_bytes());
+    };
+    let find = |tag: &[u8]| jp2.windows(tag.len()).position(|w| w == tag).unwrap();
+    let siz = find(b"\xff\x4f\xff\x51") + 4;
+    // Xsiz, Ysiz, XOsiz, YOsiz, XTsiz, YTsiz, XTOsiz, YTOsiz after Lsiz and Rsiz.
+    (0..8).for_each(|i| scale(siz + 4 + 4 * i));
+    let ihdr = find(b"ihdr") + 4;
+    (0..2).for_each(|i| scale(ihdr + 4 * i));
+    let components = usize::from(u16::from_be_bytes(
+        jp2[siz + 36..siz + 38].try_into().unwrap(),
+    ));
+    for c in 0..components {
+        out[siz + 38 + 3 * c + 1..siz + 38 + 3 * c + 3].fill(255);
+    }
+    out
+}
+
+/// The output of a JPX image has the size of its codestream: with components of `dx` = `dy` = 255
+/// neither the `/Width` and `/Height` of the dictionary nor the component samples bound it. It is
+/// under `image_bytes` at the opening, before any decompression, whatever the dictionary says; at
+/// the limit the image draws, each sample over its 255 × 255 pixels.
+#[test]
+fn jpx_image_bytes_by_the_codestream_size() {
+    let native = std::fs::read(fixtures().join("prec5_cmyk.jp2")).unwrap();
+    let data = coarse(&native, 1);
+    let dict = |w: u32, h: u32| {
+        format!("/Width {w} /Height {h} /ColorSpace /DeviceCMYK /Filter /JPXDecode").into_bytes()
+    };
+    // 8 × 1 samples of 4 components, 16 bits each.
+    let (w, h) = (8 * 255, 255);
+    let output = u64::from(w) * u64::from(h) * 4 * 2;
+    let limits = |image_bytes| Limits {
+        image_bytes,
+        ..Limits::default()
+    };
+    let refused = |data: &[u8], limits: &Limits| {
+        let bytes = pdf(
+            b"q 1 0 0 1 0 0 cm /Im1 Do Q",
+            b"<</XObject <</Im1 11 0 R>>>>",
+            &[(
+                11,
+                stream(
+                    &[&b"/Type /XObject /Subtype /Image "[..], &dict(1, 1)].concat(),
+                    data,
+                ),
+            )],
+        );
+        let doc = open(&bytes);
+        let image = images(&doc).remove(0);
+        let mut work = Work::new(usize::MAX);
+        match ifpdf_image::open(&doc, &image, None, limits, &mut work) {
+            Err(Error::Limit {
+                what: "image_bytes",
+                need,
+                ..
+            }) => need,
+            Err(error) => panic!("{error}"),
+            Ok(_) => panic!("opened"),
+        }
+    };
+    assert_eq!(refused(&data, &limits(output - 1)), output);
+    // Terabytes of output from 256 MB of component samples, under the limits of the engine.
+    assert!(refused(&coarse(&native, 2000), &Limits::default()) > 1 << 40);
+
+    let one = xobject_with(&dict(8, 1), &native, &[], &Limits::default()).unwrap();
+    let full = xobject_with(&dict(w, h), &data, &[], &limits(output)).unwrap();
+    let repeated: Vec<u8> = one.rows[0]
+        .chunks(8)
+        .flat_map(|pixel| pixel.repeat(255))
+        .collect();
+    assert_eq!(full.rows, vec![repeated; h as usize]);
+    // The dictionary of 1 × 1: the output past its 8 bytes is in the counted memory.
+    let least = xobject_with(&dict(1, 1), &data, &[], &limits(output)).unwrap();
+    assert_eq!(least.rows, [&one.rows[0][..8]]);
+    assert!(least.layout.codec_memory >= full.layout.codec_memory + output - 8);
+}
+
+/// `prec5_cmyk.jp2` (8 × 1, C = 0, 1, 2, 4, 8, 16, 30, 31, reversible) declared as 20 bits in SIZ
+/// (T.800, A.5.1) and `ihdr`: the level shift (G.1.2) becomes 2^19, so a sample is 2^19 − 16 + C.
+fn cmyk20() -> Vec<u8> {
+    let mut jp2 = std::fs::read(fixtures().join("prec5_cmyk.jp2")).unwrap();
+    let find = |tag: &[u8]| jp2.windows(tag.len()).position(|w| w == tag).unwrap();
+    let siz = find(b"\xff\x4f\xff\x51") + 4;
+    let bpc = find(b"ihdr") + 4 + 10;
+    for at in [bpc, siz + 38, siz + 41, siz + 44, siz + 47] {
+        assert_eq!(jp2[at], 4);
+        jp2[at] = 19;
+    }
+    jp2
+}
+
+/// The `/Mask` numbers of a 20-bit image (§8.9.6.4) are compared with its 20-bit samples: C = 0 to
+/// 8 give one 16-bit sample, and the key hides 4 and 8 of them. The mask of the hidden pixels is
+/// under `image_bytes` with the output, at the opening.
+#[test]
+fn jpx_key_above_16_bits_compares_the_coded_values() {
+    let base = (1 << 19) - 16;
+    let dict = |w: u32, h: u32| {
+        let (lo, hi) = (base + 4, base + 8);
+        format!(
+            "/Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceCMYK \
+             /Filter /JPXDecode /Mask [{lo} {hi} 0 1048575 0 1048575 0 1048575]"
+        )
+    };
+    // The hidden pixels of the first row and its samples of C.
+    let run = |w: u32, h: u32, data: &[u8], limits: &Limits| {
+        let bytes = pdf(
+            b"q 1 0 0 1 0 0 cm /Im1 Do Q",
+            b"<</XObject <</Im1 11 0 R>>>>",
+            &[(11, stream(dict(w, h).as_bytes(), data))],
+        );
+        let doc = open(&bytes);
+        let image = images(&doc).remove(0);
+        let mut work = Work::new(usize::MAX);
+        let mut opened = ifpdf_image::open(&doc, &image, None, limits, &mut work)?;
+        let key = opened.color_key().expect("key").clone();
+        let (mut hidden, mut cyan) = (Vec::new(), Vec::new());
+        opened.rows(&mut work, |y, row| {
+            if y == 0 {
+                hidden.extend((0..w).map(|x| key.hides_at(row, x, y)));
+                cyan.extend(row.chunks(8).map(|p| u16::from_be_bytes([p[0], p[1]])));
+            }
+            ifpdf_content::Flow::Continue
+        })?;
+        Ok::<_, Error>((hidden, cyan))
+    };
+    let (hidden, cyan) = run(8, 1, &cmyk20(), &Limits::default()).unwrap();
+    assert_eq!(cyan[..5], [cyan[0]; 5]);
+    let want = [false, false, false, true, true, false, false, false];
+    assert_eq!(hidden, want);
+
+    let data = coarse(&cmyk20(), 1);
+    let (w, h) = (8 * 255, 255);
+    let need = u64::from(w) * u64::from(h) * 4 * 2 + 255 * 255;
+    let limits = |image_bytes| Limits {
+        image_bytes,
+        ..Limits::default()
+    };
+    match run(w, h, &data, &limits(need - 1)) {
+        Err(Error::Limit {
+            what: "image_bytes",
+            need: refused,
+            ..
+        }) => assert_eq!(refused, need),
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+    let (hidden, _) = run(w, h, &data, &limits(need)).unwrap();
+    assert_eq!(hidden, want.map(|hides| [hides; 255]).concat());
+}
+
+/// JPX files that gs reads or refuses without a rule of the standard: none is left unmodelled.
+#[test]
+fn jpx_broken_boxes_and_raw_codestream() {
+    let fixture = |name: &str| {
+        let shared = fixtures()
+            .join("../../../ifpdf-jpx/tests/fixtures")
+            .join(name);
+        std::fs::read(shared).unwrap()
+    };
+    let find = |jp2: &[u8], tag: &[u8]| jp2.windows(tag.len()).position(|w| w == tag).unwrap();
+    let run = |jp2: &[u8], space: &str| {
+        let header = ifpdf_jpx::read_header(jp2, &Default::default()).unwrap();
+        let (w, h) = (header.width, header.height);
+        let dict = format!("/Width {w} /Height {h} {space} /Filter /JPXDecode");
+        xobject(dict.as_bytes(), jp2)
+    };
+    // The codestream alone is read as in its JP2 (S1-295, `m_j2_raw`).
+    let jp2 = fixture("gray8_53.jp2");
+    let raw = &jp2[find(&jp2, b"\xff\x4f\xff\x51")..];
+    let (alone, boxed) = (
+        run(raw, "/ColorSpace /DeviceGray").unwrap(),
+        run(&jp2, "/ColorSpace /DeviceGray").unwrap(),
+    );
+    assert_eq!(alone.rows, boxed.rows);
+    assert!(alone.notes.not_ready.is_empty() && drawn(&alone, "raw J2K codestream"));
+
+    // `cmap` (T.800, I.5.3.5: CMP, MTYP, PCOL) of a component that is not there.
+    let mut jp2 = fixture("pclr_cmyk.jp2");
+    let cmap = find(&jp2, b"cmap") + 4;
+    jp2[cmap..cmap + 2].copy_from_slice(&9u16.to_be_bytes());
+    let got = run(&jp2, "/ColorSpace /DeviceCMYK");
+    assert!(matches!(got, Err(Error::Repair(_))));
+
+    // `cdef` (I.5.3.6: N, then Cn, Typ, Asoc) names every channel opacity: no colour to draw.
+    let mut jp2 = fixture("gray_alpha_cdef.jp2");
+    let cdef = find(&jp2, b"cdef") + 4;
+    for row in 0..2 {
+        jp2[cdef + 2 + 6 * row + 2..][..2].copy_from_slice(&1u16.to_be_bytes());
+    }
+    let got = run(&jp2, "/ColorSpace /DeviceGray");
+    assert!(matches!(got, Err(Error::Repair(text)) if text.contains("opacity")));
+
+    // `colr` with bytes that are no profile; then with the header of one of a space that ICCBased
+    // does not allow (XYZ): the device space of the count.
+    let mut jp2 = fixture("icc_colr.jp2");
+    let got = run(&jp2, "");
+    assert!(matches!(got, Err(Error::Repair(text)) if text.contains("no ICC profile")));
+    let profile = find(&jp2, b"colr") + 4 + 3;
+    jp2[profile + 16..profile + 20].copy_from_slice(b"XYZ ");
+    jp2[profile + 36..profile + 40].copy_from_slice(b"acsp");
+    let got = run(&jp2, "").unwrap();
+    let device = match got.layout.components {
+        1 => ifpdf_image::JpxColor::Gray,
+        3 => ifpdf_image::JpxColor::Rgb,
+        n => panic!("{n} components"),
+    };
+    assert_eq!(got.layout.jpx, Some(device));
+    assert!(
+        got.notes
+            .standard
+            .iter()
+            .any(|t| t.contains("ICC profile of a space"))
+    );
 }
 
 /// An OpenJPEG warning (TPsot==TNsot in the `ifpdf-jpx` fixture) is class 2, not G: gs is silent on

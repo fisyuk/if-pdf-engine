@@ -43,7 +43,8 @@ pub fn stream(dict: &str, data: &[u8]) -> (String, Option<Vec<u8>>) {
 }
 
 /// The content of the kinds page (brief, "Kinds" and "Masks"): one object per kind, each cause
-/// with its own note text, every case in `q`…`Q`.
+/// with its own note text, every case in `q`…`Q`. The last line is drawn with a repair (S1-300): a
+/// fill after a `cs` of a space the page does not have.
 pub const KINDS: &str = "\
 q /C1 cs 1 0 0 sc 10 10 20 20 re f Q
 q /C2 CS 0 0 1 SC 4 w 40 10 20 20 re S Q
@@ -58,6 +59,7 @@ q /GN gs q 120 10 10 10 re f Q 140 10 10 10 re f Q
 q 1 0 0 1 100 100 cm /GM gs 1 0 0 1 5 5 cm 0 0 10 10 re f Q
 q 1 0 0 1 50 150 cm /GM gs Q
 q 30 0 0 30 160 40 cm /Mi Do Q
+q /Nope cs 10 120 10 10 re f Q
 ";
 
 /// The kinds page: object 4 its content [`KINDS`], object 5 a second content stream whose

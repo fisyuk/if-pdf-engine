@@ -1,7 +1,9 @@
 //! The run events: the sink, the operators, drawing, regions and spans.
 use std::sync::Arc;
 
-use ifpdf_model::{Annotation, Category, ObjId, Object, Omitted, Painted, Rect, Resources, Value};
+use ifpdf_model::{
+    Annotation, Category, ObjId, Object, Omitted, Painted, Rect, Repaired, Resources, Value,
+};
 
 use crate::color::ColorSpace;
 use crate::font::{Font, Glyph};
@@ -157,6 +159,27 @@ pub trait Sink {
     /// the cell is not entered.
     fn takes_records(&self) -> bool {
         false
+    }
+
+    /// Whether the sink draws what gs draws for a Type 0 font whose CMap is broken input (S1-296
+    /// P2): `true` gives it the stand-in of a `Tf` whose CMap is unknown ([`Font::stands_in`]) and
+    /// the font of a CMap stream without any mapping read as codes of 4 bytes, each CID 0. `false`,
+    /// the default, is for a consumer that judges the document's own font: both stay a refusal
+    /// ([`Font::cmap_fault`]). A sink that wraps another forwards; one that feeds two asks its lead.
+    fn draws_broken_cmaps(&self) -> bool {
+        false
+    }
+
+    /// Whether the sink takes [`Sink::repaired`]: `false`, the default, and the run marks and
+    /// births nothing.
+    fn takes_repairs(&self) -> bool {
+        false
+    }
+
+    /// An object the run draws with a repair: once per occurrence and cause, after its paint, only
+    /// where [`Sink::takes_repairs`] is `true`. A sink that wraps another forwards both.
+    fn repaired(&mut self, record: Repaired) {
+        let _ = record;
     }
 
     /// A form region of the page (brief S1-261, D2), only under
@@ -377,7 +400,7 @@ impl Paint<'_> {
 /// a Type 3 font's own, 9.6.4) through glyph space to text space (`/FontMatrix` of a Type 3
 /// font, else 1/1000, 9.2.4) and each placed glyph's `Trm` of the exact chain (9.4.4); None
 /// where the box has no area or no glyph was placed.
-fn text_bounds(font: &Font, glyphs: &[Glyph]) -> Option<Rect> {
+pub(crate) fn text_bounds(font: &Font, glyphs: &[Glyph]) -> Option<Rect> {
     use crate::run::{apply, box_of, corners};
     let holder = match font.kind {
         crate::font::FontKind::Type0 => font.value.key(b"DescendantFonts")?.item(0)?,

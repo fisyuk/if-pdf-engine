@@ -107,6 +107,15 @@ pub struct Rules {
     /// high byte b); by the standard — ISO 32000-1 §11.3.5, Table 136, in `f64` for all s. Does not
     /// apply at 8 bits: there gs and the standard differ by less than one unit.
     pub gs_softlight16: bool,
+    /// A pixel of shape 1 and opacity 0 of an isolated group closed into a knockout group at an
+    /// alpha other than 1: gs leaves the pixel as it was; by ISO 32000-2 §11.4.6 it knocks out to
+    /// the initial backdrop (S1-295 item 11; the count — [`crate::Work::ko_iso_zero`]).
+    pub gs_ko_iso_zero: bool,
+    /// A soft mask of the graphics state first used at a deeper `q` level than the one of its `gs`:
+    /// gs drops it at the `Q` that closes that level, until a new `gs` (measurement S1-20, rule 2);
+    /// by ISO 32000-2 §8.4.2 and §11.6.4.3 it stays in the state (S1-295 item 12). Applied by the
+    /// caller, which holds the built masks.
+    pub gs_mask_lost: bool,
 }
 
 impl Rules {
@@ -145,6 +154,8 @@ impl Rules {
         gs_stroke_ca: true,
         gs_image_co: true,
         gs_softlight16: true,
+        gs_ko_iso_zero: true,
+        gs_mask_lost: true,
     };
 
     /// Work (brief S1-30, R4): [`Rules::GS`] without gs errors O1–O13 — those by the standard.
@@ -166,6 +177,8 @@ impl Rules {
         gs_stroke_ca: false,
         gs_image_co: false,
         gs_softlight16: false,
+        gs_ko_iso_zero: false,
+        gs_mask_lost: false,
         luminosity_int: false,
         ..Rules::GS
     };

@@ -33,6 +33,9 @@ pub use tint::{TintTarget, tint_check, tint_check_faults};
 /// The largest number of inputs and outputs of a function (§3).
 const MAX_DIMENSION: usize = 64;
 
+/// Shared step budget for [`Function::fault_free_unit`] (D2 of S1-298).
+const FAULT_FREE_BUDGET: usize = 16_384;
+
 /// A function creation error: gs complains and does not set the space (§2.3 item 5). The kind is a
 /// short string without file data.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1064,6 +1067,219 @@ impl Function {
             }
         }
         Ok(quirks)
+    }
+
+    /// Sound proof that [`Function::eval`] cannot return `Err(Fault)` and always produces finite
+    /// outputs on `[0.0, 1.0]^m` (for either [`Reading::Gs`] or [`Reading::Standard`]).
+    ///
+    /// Pure: never calls [`Function::eval`], triggers `order3_outside`, or emits [`Quirks`].
+    pub fn fault_free_unit(&self) -> bool {
+        if self.inputs > MAX_DIMENSION {
+            return false;
+        }
+        let lo_buf = [0.0f32; MAX_DIMENSION];
+        let hi_buf = [1.0f32; MAX_DIMENSION];
+        let (Some(lo), Some(hi)) = (lo_buf.get(..self.inputs), hi_buf.get(..self.inputs)) else {
+            return false;
+        };
+        let mut budget = FAULT_FREE_BUDGET;
+        self.fault_free(lo, hi, &mut budget)
+    }
+
+    fn fault_free(&self, lo: &[f32], hi: &[f32], budget: &mut usize) -> bool {
+        let Some(left) = budget.checked_sub(1) else {
+            return false;
+        };
+        *budget = left;
+        if lo.len() < self.inputs
+            || hi.len() < self.inputs
+            || lo
+                .iter()
+                .zip(hi)
+                .take(self.inputs)
+                .any(|(&a, &b)| !a.is_finite() || !b.is_finite() || a > b)
+        {
+            return false;
+        }
+        match &self.kind {
+            Kind::Sampled(sampled) => sampled.fault_free(&self.domain),
+            Kind::Exponential { c0, c1, n } => {
+                let (Some(&x_lo), Some(&x_hi)) = (lo.first(), hi.first()) else {
+                    return false;
+                };
+                self.fault_free_exponential(c0, c1, *n, x_lo, x_hi)
+            }
+            Kind::Stitching {
+                functions,
+                bounds,
+                encode,
+            } => {
+                let (Some(&x_lo), Some(&x_hi)) = (lo.first(), hi.first()) else {
+                    return false;
+                };
+                self.fault_free_stitching(functions, bounds, encode, x_lo, x_hi, budget)
+            }
+            Kind::Calculator(program) => program.fault_free(
+                &self.domain,
+                self.range.as_deref(),
+                (self.inputs, self.outputs),
+                lo,
+                hi,
+                budget,
+            ),
+        }
+    }
+
+    fn fault_free_exponential(&self, c0: &[f32], c1: &[f32], n: f32, lo: f32, hi: f32) -> bool {
+        if self.inputs != 1
+            || self.domain.len() < 2
+            || c0.len() != self.outputs
+            || c1.len() != self.outputs
+            || !n.is_finite()
+        {
+            return false;
+        }
+        if let Some(range) = &self.range
+            && range.len() < 2 * self.outputs
+        {
+            return false;
+        }
+        let x_lo = clamp(lo, &self.domain, 0);
+        let x_hi = clamp(hi, &self.domain, 0);
+        if !x_lo.is_finite() || !x_hi.is_finite() || x_lo > x_hi {
+            return false;
+        }
+        if x_lo <= 0.0 && 0.0 <= x_hi && n < 0.0 {
+            return false;
+        }
+        if x_lo < 0.0 && n.trunc() != n {
+            return false;
+        }
+        let r_a = libm::pow(f64::from(x_lo), f64::from(n));
+        let r_b = libm::pow(f64::from(x_hi), f64::from(n));
+        if !r_a.is_finite() || !r_b.is_finite() {
+            return false;
+        }
+        let mut r_min = r_a.min(r_b);
+        let mut r_max = r_a.max(r_b);
+        if x_lo < 0.0 && x_hi >= 0.0 {
+            let r_0 = libm::pow(0.0, f64::from(n));
+            if !r_0.is_finite() {
+                return false;
+            }
+            r_min = r_min.min(r_0);
+            r_max = r_max.max(r_0);
+        }
+        for (j, (&a, &b)) in c0.iter().zip(c1).enumerate() {
+            let diff = b - a;
+            if !a.is_finite() || !b.is_finite() || !diff.is_finite() {
+                return false;
+            }
+            let v_lo = f64::from(a) + r_min * f64::from(diff);
+            let v_hi = f64::from(a) + r_max * f64::from(diff);
+            if !v_lo.is_finite() || !v_hi.is_finite() {
+                return false;
+            }
+            if let Some(range) = &self.range {
+                let (Some(&r0), Some(&r1)) = (range.get(2 * j), range.get(2 * j + 1)) else {
+                    return false;
+                };
+                if !r0.is_finite() || !r1.is_finite() {
+                    return false;
+                }
+            } else if !(v_lo as f32).is_finite() || !(v_hi as f32).is_finite() {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn fault_free_stitching(
+        &self,
+        functions: &[Arc<Function>],
+        bounds: &[f32],
+        encode: &[f32],
+        lo: f32,
+        hi: f32,
+        budget: &mut usize,
+    ) -> bool {
+        let count = functions.len();
+        if self.inputs != 1 || count == 0 || bounds.len() + 1 != count || encode.len() != 2 * count
+        {
+            return false;
+        }
+        let (Some(&d0), Some(&d1)) = (self.domain.first(), self.domain.get(1)) else {
+            return false;
+        };
+        if !d0.is_finite() || !d1.is_finite() || d0 > d1 {
+            return false;
+        }
+        if let Some(range) = &self.range
+            && (range.len() < 2 * self.outputs || range.iter().any(|r| !r.is_finite()))
+        {
+            return false;
+        }
+        let mut prev = d0;
+        for &b in bounds {
+            if !b.is_finite() || b < prev {
+                return false;
+            }
+            prev = b;
+        }
+        if d1 < prev {
+            return false;
+        }
+        let x_lo = clamp(lo, &self.domain, 0);
+        let x_hi = clamp(hi, &self.domain, 0);
+        if !x_lo.is_finite() || !x_hi.is_finite() || x_lo > x_hi {
+            return false;
+        }
+        for (i, func) in functions.iter().enumerate() {
+            let Some(&b0) = (if i == 0 { Some(&d0) } else { bounds.get(i - 1) }) else {
+                return false;
+            };
+            let Some(&b1) = (if i + 1 == count {
+                Some(&d1)
+            } else {
+                bounds.get(i)
+            }) else {
+                return false;
+            };
+            if b1 < x_lo || b0 > x_hi {
+                continue;
+            }
+            let Some(left) = budget.checked_sub(1) else {
+                return false;
+            };
+            *budget = left;
+            let (Some(&e0), Some(&e1)) = (encode.get(2 * i), encode.get(2 * i + 1)) else {
+                return false;
+            };
+            let b_span = b1 - b0;
+            let e_span = e1 - e0;
+            if !e0.is_finite() || !e1.is_finite() || !b_span.is_finite() || !e_span.is_finite() {
+                return false;
+            }
+            let (sub_lo, sub_hi) = if b1 == b0 {
+                (e0, e0)
+            } else {
+                if !(b_span * e_span).is_finite() {
+                    return false;
+                }
+                let s_lo = x_lo.max(b0);
+                let s_hi = x_hi.min(b1);
+                let u0 = (s_lo - b0) * e_span / b_span + e0;
+                let u1 = (s_hi - b0) * e_span / b_span + e0;
+                if !u0.is_finite() || !u1.is_finite() {
+                    return false;
+                }
+                (u0.min(u1), u0.max(u1))
+            };
+            if !func.fault_free(&[sub_lo], &[sub_hi], budget) {
+                return false;
+            }
+        }
+        true
     }
 }
 

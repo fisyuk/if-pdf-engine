@@ -119,6 +119,9 @@ pub struct ScreenPage {
     /// The records of what the render left out ([`ifpdf_render::Rendered::omitted`]), of the
     /// attempt whose raster this is.
     pub omitted: ifpdf_render::Omissions,
+    /// The records of what the same render drew with a repair
+    /// ([`ifpdf_render::Rendered::repaired`]).
+    pub repaired: ifpdf_render::RepairedSet,
 }
 
 impl ScreenPage {

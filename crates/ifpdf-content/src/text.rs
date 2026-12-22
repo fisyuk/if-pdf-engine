@@ -11,14 +11,16 @@ use std::sync::Arc;
 use ifpdf_model::{Bytes, Category, Document, Error, Limits, Name, ObjId, Object, Painted, Value};
 
 use crate::census::Feature;
+use crate::cmap::{CMapFault, CMapFaultKind};
 use crate::content::Content;
 use crate::events::{Outer, PaintKind, StreamRef};
-use crate::font::{CMapKind, Font, FontKind, Glyph, GlyphGs, Num, Refusal, Width};
+use crate::font::{CMapKind, Font, FontKind, Glyph, GlyphGs, Num, Unloaded, Width};
 use crate::force::Dropped;
 use crate::matrix::Matrix;
 use crate::memo::{ENTRY, Owner, Place};
 use crate::ops::{Arg, Cell, name_of, num};
 use crate::read::{gs_number, number};
+use crate::repairs::{Param, Use};
 use crate::run::{At, Bounds, Cont, Level, NewFrame, Omit, Run, ScopeData, TextObject, quoted};
 use crate::state::{Clip, GState};
 
@@ -141,6 +143,8 @@ pub(crate) struct Show {
     outside: Option<usize>,
     /// The show as the outer paint of its tiling cells and Type 3 glyphs, made at the first.
     outer: Option<Outer>,
+    /// The records of the show's own are born ([`tell`]), of a Type 3 font at its first glyph.
+    told: bool,
 }
 
 /// The gs position chain for the time of a string (`research/25` §10.1): the show matrix M = [fs·Th
@@ -200,14 +204,20 @@ pub(crate) fn vertical_shift(matrix: [f32; 6], v: &crate::font::VMetrics) -> [i6
 }
 
 impl Show {
-    /// The show as an outer paint ([`Run::outer`]), the same for all its cells and glyphs.
+    /// The show as an outer paint ([`Run::outer`]), the same for all its cells and glyphs, with
+    /// the box of the batch in hand.
     fn outer(&mut self, run: &mut Run<'_, '_>) -> Outer {
         if let Some(outer) = &self.outer {
             return outer.clone();
         }
-        let outer = run.outer(Painted::Text, None, self.at.from);
+        let outer = run.outer(Painted::Text, self.bounds(), self.at.from);
         self.outer = Some(outer.clone());
         outer
+    }
+
+    /// The box of the glyphs in the batch.
+    fn bounds(&self) -> Option<ifpdf_model::Rect> {
+        crate::events::text_bounds(&self.font, &self.batch)
     }
 
     /// The weight and the byte estimate of the operands of a deferred show.
@@ -290,7 +300,9 @@ pub(crate) fn operator(
             if !(0.0..=7.0).contains(&value) || value.fract() != 0.0 {
                 // Brief S1-263 P5-3 (measure `p5`, `tr9`): gs skips `Tr`; under
                 // `-dPDFSTOPONERROR` it ends the page content there (the cut of `stop_repair`).
-                run.stop_repair("Tr outside 0…7: skipped (ISO 32000-2 9.3.6)", at.from);
+                run.skip(name, "value", |run| {
+                    run.stop_repair("Tr outside 0…7: skipped (ISO 32000-2 9.3.6)", at.from);
+                });
                 return Ok(());
             }
             let mode = value as u8;
@@ -307,10 +319,12 @@ pub(crate) fn operator(
                 // (`research/25` §11.2, Z2 of brief S1-18). The gs complaint comes only after a
                 // shown glyph of a non-Type 3 font: G; in events, as gs does.
                 if shown {
-                    run.repair(
-                        "Tr from a clipping mode to a non-clipping one inside BT after a glyph: implicit ET and BT, Tm and Tlm reset",
-                        at.from,
-                    );
+                    run.marking(&[Param::TextMatrix], Param::TextMatrix.reason(), |run| {
+                        run.repair(
+                            "Tr from a clipping mode to a non-clipping one inside BT after a glyph: implicit ET and BT, Tm and Tlm reset",
+                            at.from,
+                        );
+                    });
                 } else {
                     run.content(
                         "Tr from a clipping mode to a non-clipping one inside BT: an implicit ET and BT, Tm and Tlm reset",
@@ -350,25 +364,43 @@ pub(crate) fn operator(
             let found =
                 match run.resolve(Category::Font, &key, crate::ops::search::Dangling::Passes)? {
                     Some((value, place, _)) if value.dict().is_some() => {
-                        font_of(run, value, place)?
+                        match set_of(run, value, place)? {
+                            Setting::Font(font) => Ok(font),
+                            Setting::Refused(refusal) => Err(refusal),
+                            // S1-296 measure `s296b` (`bu_*`, `eu_*`): the same bytes as after a
+                            // name the resources do not hold.
+                            Setting::UnknownCMap(fault) => {
+                                run.marking(&[Param::Font], "font", |run| {
+                                    run.drawn_repair(
+                                        format!("Tf: {fault}: Helvetica with WinAnsiEncoding"),
+                                        at.from,
+                                    );
+                                });
+                                substitute(run)?
+                            }
+                        }
                     }
                     _ => {
                         // D1 of S1-118: ISO 32000-2 Table 103 gives no reading of a name the
                         // resources do not hold; gs paints with Helvetica at the operand's size.
-                        run.drawn_repair(
+                        run.marking(&[Param::Font], "font", |run| {
+                            run.drawn_repair(
                             format!(
                                 "Tf: resource /Font /{} not found: Helvetica with WinAnsiEncoding",
                                 crate::ops::search::nul_name(resource.as_bytes())
                             ),
                             at.from,
                         );
+                        });
                         substitute(run)?
                     }
                 };
             let font = match found {
                 Ok(font) => font,
                 Err(refusal) => {
-                    run.repair(format!("Tf: {refusal}"), at.from);
+                    run.marking(&[Param::Font], "font", |run| {
+                        run.repair(format!("Tf: {refusal}"), at.from);
+                    });
                     return Ok(());
                 }
             };
@@ -450,6 +482,12 @@ pub(crate) fn operator(
                 text.char_spacing = ac;
                 text.gs.word_spacing = gs.first().map_or(0.0, |v| *v as f32);
                 text.gs.char_spacing = gs.get(1).map_or(0.0, |v| *v as f32);
+            }
+            // Its two values are set as written: their marks end before its own show.
+            for param in [Param::WordSpace, Param::CharSpace] {
+                if !run.raised.contains(&param) {
+                    run.unraise(param);
+                }
             }
             next_line(run);
             show(run, name, ops, at)
@@ -547,7 +585,13 @@ pub(crate) fn bad_item(items: &[Object]) -> bool {
 pub(crate) fn font_set(run: &mut Run<'_, '_>, font: &Font, at: usize) {
     font_features(run, font);
     for (code, text) in &font.notes {
-        run.note(code, text.clone(), at);
+        // gs does not stop on the CMap repairs of a Type0 font (S1-296 measure `s296b`); the Type 3
+        // `/BaseEncoding` one refuses under the stop variant.
+        if *code == "pdf.gs_repair" && font.kind == FontKind::Type0 {
+            run.drawn_repair(text.clone(), at);
+        } else {
+            run.note(code, text.clone(), at);
+        }
     }
 }
 
@@ -587,12 +631,55 @@ pub(crate) fn font_of(
     run: &mut Run<'_, '_>,
     value: Value,
     place: Place,
-) -> Result<Result<Arc<Font>, Refusal>, Error> {
+) -> Result<Result<Arc<Font>, Unloaded>, Error> {
     if let Some(found) = run.cache.fonts.get(&place) {
         return Ok(found.clone());
     }
     let holder = Some(value.holder());
     loaded(run, value, place, holder)
+}
+
+/// What an operator that sets a font gets ([`set_of`]).
+pub(crate) enum Setting {
+    Font(Arc<Font>),
+    /// A Type 0 font of an unknown CMap, for a sink of [`crate::Sink::draws_broken_cmaps`]: the
+    /// fault with its clause. What is drawn is the operator's.
+    UnknownCMap(String),
+    Refused(Unloaded),
+}
+
+/// The font of the dictionary `value` ([`font_of`]) for `Tf` and the `/Font` of ExtGState.
+pub(crate) fn set_of(run: &mut Run<'_, '_>, value: Value, place: Place) -> Result<Setting, Error> {
+    let found = font_of(run, value, place)?;
+    if let Some((fault, clause)) = unknown_cmap(run, &found) {
+        return Ok(Setting::UnknownCMap(format!(
+            "{fault} (ISO 32000-2 {clause})"
+        )));
+    }
+    Ok(match found {
+        Ok(font) => Setting::Font(font),
+        Err(refusal) => Setting::Refused(refusal),
+    })
+}
+
+/// The unknown CMap of a font loaded for a sink of [`crate::Sink::draws_broken_cmaps`], with the
+/// clause of ISO 32000-2 it breaks: the name of `/Encoding`, or the one the body of its stream bases
+/// itself on. `None` for every other font, refusal and sink.
+pub(crate) fn unknown_cmap<'f>(
+    run: &Run<'_, '_>,
+    found: &'f Result<Arc<Font>, Unloaded>,
+) -> Option<(&'f CMapFault, &'static str)> {
+    let fault = match found {
+        Ok(font) => font.cmap_fault()?,
+        Err(Unloaded::CMap(fault)) => fault,
+        Err(Unloaded::Other(_)) => return None,
+    };
+    let clause = match fault.kind {
+        CMapFaultKind::UnknownName => "9.7.5.2",
+        CMapFaultKind::UnknownBase => "9.7.5.3",
+        _ => return None,
+    };
+    run.draws_broken_cmaps().then_some((fault, clause))
 }
 
 /// D1 of S1-118: the font of a `Tf` whose name is not found, a non-embedded Type 1 `/Helvetica`
@@ -603,7 +690,7 @@ pub(crate) fn font_of(
 /// values only, so nothing in it resolves against the document of the page; being direct, it has
 /// no object number (`value.id()` is `None`) a consumer could take for one of the document (the
 /// ruling on finding 1 of the diff review of S1-118 P1).
-fn substitute(run: &mut Run<'_, '_>) -> Result<Result<Arc<Font>, Refusal>, Error> {
+fn substitute(run: &mut Run<'_, '_>) -> Result<Result<Arc<Font>, Unloaded>, Error> {
     if let Some(found) = run.cache.fonts.get(&Place::Substitute) {
         return Ok(found.clone());
     }
@@ -656,6 +743,35 @@ fn substitute_pdf() -> Vec<u8> {
     out
 }
 
+/// The note of a font whose program has a filter that is not read.
+fn unread(font: &Font) -> Option<String> {
+    font.unread.as_ref().map(|filter| {
+        format!(
+            "font program with filter /{}: read as not embedded",
+            quoted(filter)
+        )
+    })
+}
+
+/// A show is drawn in `font`: the repairs of the font itself wait for it. The font's notes are given
+/// where it is loaded or set, once for all its shows: its program was not read ([`unread`]), an
+/// entry of its CMap or of its `/Encoding` was dropped or replaced.
+fn mend_font(run: &mut Run<'_, '_>, font: &Font) {
+    if !run.takes_repairs || font.unread.is_none() && font.notes.is_empty() {
+        return;
+    }
+    const FAMILY: &str = "ISO 32000-2 9.4.3";
+    if let Some(text) = unread(font) {
+        run.mend_own("font", FAMILY, "pdf.gs_repair", &text);
+    }
+    for (code, text) in &font.notes {
+        // The other notes tell how a value is read, or are of a font that is not drawn.
+        if *code == "pdf.gs_repair" || text.starts_with("CMap entries dropped (") {
+            run.mend_own("font", FAMILY, code, text);
+        }
+    }
+}
+
 /// The load of [`font_of`] on a miss of the font memory: the font, its note of D4 of S1-109, the
 /// retained bytes (`holder`: the object a limit names) and the memory entry.
 fn loaded(
@@ -663,24 +779,17 @@ fn loaded(
     value: Value,
     place: Place,
     holder: Option<ObjId>,
-) -> Result<Result<Arc<Font>, Refusal>, Error> {
-    let found = crate::font::load(&mut run.memo, value, place.clone())?.map(Arc::new);
+) -> Result<Result<Arc<Font>, Unloaded>, Error> {
+    let unmapped = run.draws_broken_cmaps();
+    let found = crate::font::load(&mut run.memo, value, place.clone(), unmapped)?.map(Arc::new);
     // D4 of S1-109: once for the font in the run, at the operator that loads it.
-    if let Ok(font) = &found
-        && let Some(filter) = &font.unread
-    {
+    if let Some(text) = found.as_ref().ok().and_then(|font| unread(font)) {
         let at = run.frame().map_or(0, |frame| frame.current);
-        run.drawn_repair(
-            format!(
-                "font program with filter /{}: read as not embedded",
-                quoted(filter)
-            ),
-            at,
-        );
+        run.drawn_repair(text, at);
     }
     let weight = match &found {
         Ok(font) => font.weight(),
-        Err(refusal) => refusal.len(),
+        Err(refusal) => refusal.text().len(),
     };
     run.memo.retain(ENTRY + weight, holder)?;
     run.cache.fonts.insert(place, found.clone());
@@ -728,6 +837,10 @@ pub(crate) fn next_line(run: &mut Run<'_, '_>) {
         (frame.state.text.leading, frame.state.text.gs.leading)
     });
     move_line(run, [0.0, -leading], [0.0, -f64::from(gs)], false);
+    // Table 103: the leading is used here only, so a wrong one leaves a wrong position.
+    if let Some(mark) = run.held_mark(Param::Leading) {
+        run.raise(Param::TextMatrix, &mark);
+    }
 }
 
 /// The end of a text object (`ET`): the text clip, if mode 4–7 was set.
@@ -852,23 +965,6 @@ fn show(run: &mut Run<'_, '_>, name: &[u8], operands: Vec<Object>, at: At) -> Re
     } else {
         None
     };
-    // A colour the converter refuses (a Cal fault, Table 63) or a pattern a skipped `scn` left
-    // out: the show's record, once per show.
-    let render = run.frame().map_or(3, |frame| frame.state.text.render);
-    let (fill, stroke) = (
-        matches!(render, 0 | 2 | 4 | 6),
-        matches!(render, 1 | 2 | 5 | 6),
-    );
-    // A Type 3 glyph's own paints birth theirs; a show of no bytes paints nothing.
-    let bytes = |item: &Object| matches!(item, Object::Str(bytes) if !bytes.is_empty());
-    let shows = match operands.last() {
-        Some(Object::Array(items)) => items.iter().any(bytes),
-        Some(last) => bytes(last),
-        None => false,
-    };
-    if (fill || stroke) && shows && font.type3.is_none() {
-        run.cal_record(Painted::Text, fill, stroke, (None, None), at.from)?;
-    }
     let Some(frame) = run.frame() else {
         return Ok(());
     };
@@ -899,8 +995,30 @@ fn show(run: &mut Run<'_, '_>, name: &[u8], operands: Vec<Object>, at: At) -> Re
             stroke_late: None,
             outside,
             outer: None,
+            told: false,
         },
     )
+}
+
+/// The records of the show's own before its first batch is painted, once per show: a colour the
+/// converter refuses (a Cal fault, Table 63), or a pattern a skipped `scn` left out. What the show
+/// uses of the state, for the records after the paint; None: it told already, paints nothing or is
+/// left out whole. A Type 3 glyph's own paints birth theirs.
+fn tell(run: &mut Run<'_, '_>, show: &mut Show) -> Result<Option<Use>, Error> {
+    if show.font.type3.is_some() || std::mem::replace(&mut show.told, true) {
+        return Ok(None);
+    }
+    let render = run.frame().map_or(3, |frame| frame.state.text.render);
+    let (fill, stroke) = (
+        matches!(render, 0 | 2 | 4 | 6),
+        matches!(render, 1 | 2 | 5 | 6),
+    );
+    if !fill && !stroke {
+        return Ok(None);
+    }
+    let bounds = || show.bounds();
+    let whole = run.cal_record(Painted::Text, fill, stroke, (bounds, None), show.at.from)?;
+    Ok((!whole).then_some(Use::Show { fill, stroke }))
 }
 
 /// The index of the first string among the elements of a show: a `TJ` outside a text object shows
@@ -1110,25 +1228,31 @@ fn flush<'d>(run: &mut Run<'_, 'd>, show: &mut Show) -> Result<Option<Cell<'d>>,
     };
     let spans: Vec<_> = run.span(show.at).into_iter().collect();
     let font = show.font.clone();
+    let uses = tell(run, show)?;
+    let batch = PaintKind::Text {
+        font: &font,
+        glyphs: &show.batch,
+    };
+    let painted = if split {
+        with_render(run, 0, |run| run.paint(batch, &spans))
+    } else {
+        run.paint(batch, &spans)
+    };
+    if painted && let Some(uses) = uses {
+        run.mend_colours(uses);
+        mend_font(run, &font);
+    }
+    if painted
+        && let Some(uses) = uses
+        && run.under_mark()
+    {
+        let omit = Omit::part(Painted::Text, "").bounds(Bounds::Page(show.bounds()));
+        let seen = outer.as_ref().map(|outer| outer.occurrence);
+        run.state_repairs(&omit, uses, seen, show.at.from);
+    }
     if split {
-        with_render(run, 0, |run| {
-            run.paint(
-                PaintKind::Text {
-                    font: &font,
-                    glyphs: &show.batch,
-                },
-                &spans,
-            );
-        });
         show.stroke_late = Some(std::mem::take(&mut show.batch));
     } else {
-        run.paint(
-            PaintKind::Text {
-                font: &font,
-                glyphs: &show.batch,
-            },
-            &spans,
-        );
         show.batch.clear();
     }
     Ok(cell.or(stroke))
@@ -1136,18 +1260,23 @@ fn flush<'d>(run: &mut Run<'_, 'd>, show: &mut Show) -> Result<Option<Cell<'d>>,
 
 /// Drawing with the mode `Tr` `render` for the time `f` (the fill and the stroke of `Tr` 2, 6 with
 /// a tiling pattern separately).
-fn with_render(run: &mut Run<'_, '_>, render: u8, f: impl FnOnce(&mut Run<'_, '_>)) {
+fn with_render<'d, T>(
+    run: &mut Run<'_, 'd>,
+    render: u8,
+    f: impl FnOnce(&mut Run<'_, 'd>) -> T,
+) -> T {
     let saved = run.frame_mut().map(|frame| {
         let was = frame.state.text.render;
         frame.state.text.render = render;
         was
     });
-    f(run);
+    let done = f(run);
     if let Some(was) = saved
         && let Some(frame) = run.frame_mut()
     {
         frame.state.text.render = was;
     }
+    done
 }
 
 /// The tiles of the cell `cell` after the batch, then the rest of the show `show`.
@@ -1751,9 +1880,15 @@ pub(crate) fn resume(run: &mut Run<'_, '_>, mut show: Show) -> Result<(), Error>
             let ctm = Matrix::read(type3.matrix, type3.matrix_gs.map(f64::from)).then(&show_matrix);
             let degenerate = type3.degenerate;
             let at = show.at;
+            let nested = run.inner().is_some();
             let outer = show.outer(run);
             let outer = Outer {
                 object: outer.object.or_else(|| font.value.id()),
+                bounds: if nested {
+                    outer.bounds
+                } else {
+                    crate::events::text_bounds(&font, &[glyph])
+                },
                 ..outer
             };
             let Some(id) = proc.id() else {
@@ -1806,6 +1941,13 @@ pub(crate) fn resume(run: &mut Run<'_, '_>, mut show: Show) -> Result<(), Error>
             });
             run.deferred.0 += items;
             run.deferred.1 += weight;
+            // The show's own repair records, before the operators of its first glyph: its causes
+            // open the fold its glyphs' records go by.
+            if render != 3 && !degenerate && !std::mem::replace(&mut show.told, true) {
+                let omit = Omit::part(Painted::Text, "").within(outer.clone());
+                mend_font(run, &font);
+                run.state_repairs(&omit, Use::Glyphs, None, at.from);
+            }
             if let Some(frame) = run.frame_mut() {
                 frame.cont = Some(Cont::Show(Box::new(show)));
             }
@@ -1840,6 +1982,11 @@ pub(crate) fn resume(run: &mut Run<'_, '_>, mut show: Show) -> Result<(), Error>
     }
     if let Some(cell) = flush(run, &mut show)? {
         return defer(run, cell, show);
+    }
+    // A show that placed no glyph; a show of no bytes paints nothing.
+    let bytes = |item: &Object| matches!(item, Object::Str(bytes) if !bytes.is_empty());
+    if show.items().iter().any(bytes) {
+        tell(run, &mut show)?;
     }
     if let Some(chain) = &show.chain
         && let Some(frame) = run.frame_mut()

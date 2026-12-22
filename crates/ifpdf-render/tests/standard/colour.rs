@@ -1462,6 +1462,82 @@ fn nested_mask_rows() -> Vec<Page> {
         .collect()
 }
 
+/// S1-295 item 8: `/S /Alpha` soft mask groups with `/CS` excluded by §11.6.6, Table 145.
+fn alpha_mask_rows() -> Vec<Page> {
+    let cases = [
+        M::Gray,
+        M::Lab,
+        M::IccLab,
+        M::Indexed,
+        M::PatCol,
+        M::Sep,
+        M::DevN,
+        M::NChannel,
+    ];
+    cases
+        .into_iter()
+        .map(|m| {
+            let mut o = Objs::default();
+            let sp = space(m, &mut o);
+            let fm = o.add(form(
+                &format!("/Group << /S /Transparency /CS {} >>", sp.cs),
+                "/ExtGState << /A << /ca 0.5 >> >>",
+                "/A gs 0.6 g 0 0 16 16 re f",
+            ));
+            let res =
+                format!("/ExtGState << /GS << /SMask << /Type /Mask /S /Alpha /G {fm} >> >> >>");
+            page(
+                format!("col.maskcs_alpha.{}", m.id()),
+                &res,
+                format!("/GS gs {FILL}").as_bytes(),
+                o,
+                "",
+            )
+        })
+        .collect()
+}
+
+/// S1-295 item 9: soft mask group `/CS` as Separation with broken alternates (§8.6.6.4, §11.6.6).
+fn sep_broken_alt_mask_rows() -> Vec<Page> {
+    let mut out = Vec::new();
+    let cases = [
+        ("sep_bad_icc", true, true, "not_an_icc_profile".as_bytes()),
+        ("sep_bad_lab", false, true, b""),
+        ("sep_cal_nowp", false, false, b""),
+    ];
+    for (id, bad_icc, range3, icc_bytes) in cases {
+        let mut o = Objs::default();
+        let fn_body = if range3 {
+            b"{ dup dup }".as_slice()
+        } else {
+            b"{ }"
+        };
+        let range = if range3 { "0 1 0 1 0 1" } else { "0 1" };
+        let fn_id = o.add(stream(
+            &format!("/FunctionType 4 /Domain [0 1] /Range [{range}]"),
+            fn_body,
+        ));
+        let alt = if bad_icc {
+            let icc = o.add(stream("/N 3", icc_bytes));
+            format!("[/ICCBased {icc}]")
+        } else if range3 {
+            "[/Lab << >>]".to_string()
+        } else {
+            "[/CalGray << >>]".to_string()
+        };
+        let cs = format!("[/Separation /SpotA {alt} {fn_id}]");
+        let res = mask_gs(&mut o, &cs, "0", "", "0.6 g 0 0 16 16 re f");
+        out.push(page(
+            format!("col.maskcs.{id}"),
+            &res,
+            format!("/GS gs {FILL}").as_bytes(),
+            o,
+            "",
+        ));
+    }
+    out
+}
+
 pub fn pages() -> Vec<Page> {
     let mut out = Vec::new();
     for p in PLACES {
@@ -1479,5 +1555,7 @@ pub fn pages() -> Vec<Page> {
     out.extend(patinit());
     out.extend(pattern_refused());
     out.extend(nested_mask_rows());
+    out.extend(alpha_mask_rows());
+    out.extend(sep_broken_alt_mask_rows());
     out
 }

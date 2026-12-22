@@ -65,6 +65,8 @@ pub(crate) struct Page {
     pub(crate) reached: bool,
     /// The paint's record, the first site's: one per paint.
     pub(crate) born: Option<ifpdf_model::Omitted>,
+    /// The notes of the repairs the paint in hand is drawn with ([`Page::mend`]).
+    pub(crate) mended: Vec<String>,
 }
 
 impl Page {
@@ -82,6 +84,7 @@ impl Page {
             put: None,
             at: None,
             born: None,
+            mended: Vec::new(),
             reached: false,
         }
     }
@@ -196,6 +199,15 @@ impl Page {
                 .entry(key)
                 .or_insert_with(|| Arc::new(space.clone())),
         )
+    }
+
+    /// A gs complaint on a shading drawn as far as its data go: the paint's repair, which the
+    /// device takes at the paint's end.
+    fn mend(&mut self, kind: String) {
+        if self.at.is_some() && !self.mended.contains(&kind) {
+            self.mended.push(kind.clone());
+        }
+        self.repair(kind);
     }
 
     fn repair(&mut self, kind: String) {
@@ -486,7 +498,7 @@ pub(crate) fn pattern_fill_area(
     rule: FillRule,
     state: &GState<'_>,
 ) -> Result<Option<(ifpdf_raster::Runs, Option<PixelRect>)>, Error> {
-    let area = dev.area(&state.clip)?;
+    let area = dev.draw_area(&state.clip)?;
     let area = dev.glyph_cut(area);
     if area.is_empty() {
         return Ok(None);
@@ -509,7 +521,12 @@ pub(crate) fn pattern_fill_area(
         frame: dev.frame(),
         limits: &limits,
     };
-    let (runs, work) = ifpdf_raster::fill(&raster, &fill).map_err(|e| dev.raster_error(e))?;
+    // S1-293: a rough render builds the rows of its window alone.
+    let rows = dev
+        .image_cut
+        .path_window(dev.image_cut.rough() && dev.cuttable() && !far);
+    let (runs, work, _) =
+        ifpdf_raster::fill_rows(&raster, &fill, rows).map_err(|e| dev.raster_error(e))?;
     dev.account(&work)?;
     if let Some(put) = &mut dev.shading.put {
         put.fill = Some((work, far));
@@ -1420,12 +1437,12 @@ fn draw(
         if FIRST_NOT_START.contains(&kind) {
             dev.shading.refuse_repair(format!("shading: {kind}"));
         } else {
-            dev.shading.repair(format!("shading: {kind}"));
+            dev.shading.mend(format!("shading: {kind}"));
         }
     }
     if let Some(fault) = fault {
         dev.shading
-            .repair(format!("shading: function evaluation error: {fault}"));
+            .mend(format!("shading: function evaluation error: {fault}"));
     }
     if let Some(Painted::Unready) = refused {
         dev.unready.insert(crate::device::space_feature(&space));

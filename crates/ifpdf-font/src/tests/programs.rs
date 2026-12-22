@@ -1,6 +1,8 @@
 //! Font programs (R5; A3 'Programs'): bounds, an identity FontMatrix in CFF and Type 1, a bare CFF
 //! from OpenType, the Reserved Font Name of the fixtures (R15).
 
+use ifpdf_freetype::{LoadFlags, Segment};
+
 use super::{face, fixture, library};
 use crate::cff::{self, build_index, parse_dict, read_index};
 use crate::program::{DEFAULT_MATRIX, Fault, Format, Key, prepare};
@@ -154,11 +156,14 @@ fn cff_builtin_tables_and_refusals() {
     }
     let mut cff2 = tiny_cff(0, 0, 1, None);
     cff2[0] = 2;
-    assert_eq!(cff::normalize(&cff2).err(), Some(Fault::Later("CFF2")));
+    assert_eq!(
+        cff::normalize(&cff2).err(),
+        Some(Fault::Broken("CFF2 is only allowed in an OpenType program"))
+    );
     assert!(
         matches!(
             cff::normalize(&tiny_cff(0, 0, 2, None)),
-            Err(Fault::Later(_))
+            Err(Fault::Broken("several fonts in CFF"))
         ),
         "several fonts"
     );
@@ -254,7 +259,7 @@ fn type1_fontmatrix_rules() {
     assert_eq!(n.matrix, [0.0005, 0.0, 0.0001, 0.0005, 0.0, 0.0]);
     assert_eq!(face(&lib, &n.bytes).units_per_em(), 1);
 
-    // Without the key — an insertion; the same result for FreeType.
+    // Without the key — an insertion; the same result for FreeType. Broken ones — `Broken`.
     let (clear, cipher) = parts(&t1);
     let text = String::from_utf8(clear.clone()).unwrap();
     let start = text.find("/FontMatrix").unwrap();
@@ -264,14 +269,6 @@ fn type1_fontmatrix_rules() {
     assert_eq!(n.matrix, DEFAULT_MATRIX);
     assert_eq!(face(&lib, &n.bytes).units_per_em(), 1);
 
-    // A FontMatrix in the encrypted part — Later; broken ones — Broken.
-    let mut plain =
-        b"\0\0\0\0dup /Private 8 dict dup begin /FontMatrix [0.001 0 0 0.001 0 0] def".to_vec();
-    plain.extend_from_slice(b" end");
-    assert_eq!(
-        type1::normalize(&pfb(without.as_bytes(), &encrypt(&plain))).err(),
-        Some(Fault::Later("FontMatrix in the encrypted part of Type 1"))
-    );
     assert!(
         matches!(
             type1::normalize(&pfb(b"%!PS-AdobeFont-1.0: T\n/FontName /T def\n", &cipher)),
@@ -290,12 +287,179 @@ fn type1_fontmatrix_rules() {
         matches!(type1::normalize(&t1[..t1.len() / 2]), Err(Fault::Broken(_))),
         "a segment past the end"
     );
-    let mut paint = text.replace("/FontName", "/PaintType 2 def\n/FontName");
-    paint.push('\n');
-    assert_eq!(
-        type1::normalize(&pfb(paint.as_bytes(), &cipher)).err(),
-        Some(Fault::Later("PaintType ≠ 0"))
+}
+
+/// The units per em and the outlines of every glyph of `program`, sized as `Fonts::outline` sizes a
+/// face.
+fn outlines(program: &[u8]) -> (u16, Vec<Vec<Segment>>) {
+    let lib = library();
+    let mut face = face(&lib, program);
+    let size = i64::from(face.units_per_em()) * 64;
+    face.set_size(size, size, 72, 72).unwrap();
+    let glyphs = (0..face.num_glyphs())
+        .map(|gid| {
+            face.load(gid, LoadFlags::NO_HINTING).unwrap();
+            face.outline().unwrap()
+        })
+        .collect();
+    (face.units_per_em(), glyphs)
+}
+
+/// The places of the encrypted part a `/FontMatrix` stands in: before `/Private`, in it, after the
+/// glyphs.
+#[derive(Clone, Copy)]
+enum At {
+    Before,
+    Private,
+    After,
+}
+
+/// The encrypted part of the fixture `t1.pfb` with `inserts`, decrypted, with 4 lead bytes that no
+/// hexadecimal digits begin.
+fn with_inserts(cipher: &[u8], inserts: &[(At, &str)]) -> Vec<u8> {
+    let mut plain = [&[0; 4], type1::decrypt(cipher).as_slice()].concat();
+    for (at, text) in inserts {
+        let at = match at {
+            At::Before => 4,
+            At::Private => crate::bytes::find(&plain, b"/RD", 0).unwrap(),
+            At::After => crate::bytes::rfind(&plain, b"dup/FontName").unwrap(),
+        };
+        plain.splice(at..at, text.bytes());
+    }
+    plain
+}
+
+/// A `/FontMatrix` in the encrypted part of a Type 1 program (S1-296 measures `s296` and `s296b`),
+/// 0.002, against the programs with one matrix in the clear text: with 0.001 there the clear one
+/// stays; without it a `def` is taken with the repair, a `dup … put` before the glyphs is broken as
+/// gs draws nothing of it, and definitions in two places are refused. One program is hexadecimal
+/// (PFA) and one a PFB whose encrypted part is in two segments: the two ways the key FreeType reads
+/// is hidden. Catches the matrix applied twice, by FreeType and by the engine, a place or a form
+/// taken for another, and a program re-encrypted wrongly.
+#[test]
+fn encrypted_font_matrix_by_place_and_form() {
+    const BROKEN: Fault =
+        Fault::Broken("Type 1: FontMatrix only put before the glyphs of the encrypted part");
+    const SEVERAL: Fault =
+        Fault::Later("FontMatrix in several places of the encrypted part of Type 1");
+    let (clear, cipher) = parts(&fixture("t1.pfb"));
+    let clear = String::from_utf8(clear).unwrap();
+    let key = "/FontMatrix [0.001 0 0 0.001 0 0] readonly def\n";
+    assert!(clear.contains(key));
+    let without = clear.replace(key, "");
+    let binary = |clear: &str, plain: &[u8]| [clear.as_bytes(), &encrypt(plain)].concat();
+    let hex = |clear: &str, plain: &[u8]| {
+        let digits: Vec<u8> = encrypt(plain)
+            .iter()
+            .flat_map(|b| format!("{b:02x}").into_bytes())
+            .collect();
+        [
+            clear.as_bytes(),
+            &digits.chunks(64).collect::<Vec<_>>().join(&b'\n'),
+        ]
+        .concat()
+    };
+    let segments = |clear: &str, plain: &[u8]| {
+        let cipher = encrypt(plain);
+        let (one, two) = cipher.split_at(20);
+        let head = pfb(clear.as_bytes(), one);
+        let tail = pfb(b"", two);
+        [&head[..head.len() - 2], &tail[6..]].concat()
+    };
+    let read = |program: &[u8]| {
+        let p = type1::normalize(program)?;
+        Ok((p.matrix, outlines(&p.bytes), p.repaired))
+    };
+    let twin = |scale: &str, repaired| {
+        let plain = with_inserts(&cipher, &[]);
+        let clear = clear.replace(key, &key.replace("0.001", scale));
+        let (matrix, outlines, none) = read(&binary(&clear, &plain)).unwrap();
+        assert_eq!(none, None);
+        Ok((matrix, outlines, repaired))
+    };
+    let (def, put) = (
+        "/FontMatrix [0.002 0 0 0.002 0 0] readonly def\n",
+        "dup /FontMatrix [0.002 0 0 0.002 0 0] readonly put\n",
     );
+    let one = twin("0.001", None);
+    let two = twin("0.002", Some(type1::PRIVATE_MATRIX));
+    let both = [(At::Before, def), (At::Private, def)];
+    type Form<'a> = &'a dyn Fn(&str, &[u8]) -> Vec<u8>;
+    let forms = [
+        ("before", &both[..1], &segments as Form, two.clone()),
+        ("adef", &[(At::After, def)][..], &binary, two),
+        ("bput", &[(At::Before, put)][..], &binary, Err(BROKEN)),
+        ("privput", &[(At::Private, put)][..], &binary, Err(BROKEN)),
+        ("several", &both[..], &binary, Err(SEVERAL)),
+    ];
+    for (name, inserts, form, expected) in forms {
+        let plain = with_inserts(&cipher, inserts);
+        assert_eq!(read(&hex(&clear, &plain)), one, "{name} c1");
+        assert_eq!(read(&form(&without, &plain)), expected, "{name} c0");
+    }
+}
+
+/// A hexadecimal encrypted part shorter than the 4 lead bytes it must hold (PFA and PFB) defines
+/// nothing, as a binary one of the lead bytes alone. Catches the lead bytes cut off by the length of
+/// the digits, a panic.
+#[test]
+fn short_hexadecimal_part_defines_nothing() {
+    let (clear, _) = parts(&fixture("t1.pfb"));
+    let read = |program: &[u8]| {
+        let p = type1::normalize(program).unwrap();
+        (p.matrix, p.repaired, p.clauses)
+    };
+    let pfa = |cipher: &[u8]| [clear.as_slice(), cipher].concat();
+    let twin = read(&pfa(&encrypt(&[0; 4])));
+    assert_eq!(read(&pfa(b"abcd")), twin);
+    assert_eq!(read(&pfb(&clear, b"abcd")), twin);
+}
+
+/// `PaintType` is ignored (ISO 32000-2 9.9.1; S1-296 measure `s296`): a program that gives 1, 2 or 3
+/// has the outlines and the matrix of its `PaintType 0` twin. A Type 1 names the clause, since gs
+/// strokes it (`pt_t1_1`, `pt_col`, `pt_t1_3`), beside the one of a `/FontMatrix` put after the
+/// glyphs; a CFF does not (`pt_cff_1`). Catches one note overwriting the other and a FreeType that
+/// acts on the key.
+#[test]
+fn paint_type_is_that_of_the_filled_twin() {
+    let (clear, cipher) = parts(&fixture("t1.pfb"));
+    let clear = String::from_utf8(clear).unwrap();
+    let put = "dup /FontMatrix [0.002 0 0 0.002 0 0] readonly put\n";
+    let departing = encrypt(&with_inserts(&cipher, &[(At::After, put)]));
+    let type1 = |paint: u8, cipher: &[u8]| {
+        let key = format!("/PaintType {paint} def");
+        assert!(clear.contains("/PaintType 0 def"));
+        let clear = clear.replace("/PaintType 0 def", &key);
+        prepare(&pfb(clear.as_bytes(), cipher), Key::FontFile).unwrap()
+    };
+    for (paint, cipher, clauses) in [
+        (1, &cipher, [None, Some(type1::PAINT_CLAUSE)]),
+        (2, &cipher, [None, Some(type1::PAINT_CLAUSE)]),
+        (3, &cipher, [None, Some(type1::PAINT_CLAUSE)]),
+        (
+            2,
+            &departing,
+            [Some(type1::MATRIX_CLAUSE), Some(type1::PAINT_CLAUSE)],
+        ),
+    ] {
+        let (case, twin) = (type1(paint, cipher), type1(0, cipher));
+        assert_eq!(case.clauses, clauses, "{paint}");
+        assert_eq!((twin.clauses[0], twin.clauses[1]), (clauses[0], None));
+        assert_eq!(case.matrix, twin.matrix, "{paint}");
+        assert_eq!(outlines(&case.bytes), outlines(&twin.bytes), "{paint}");
+    }
+    // The three bytes of the FamilyName entry (a SID of two bytes and the operator 3) hold
+    // `2 PaintType`, the operator (12, 5).
+    let twin = fixture("type1c-2048.cff");
+    let parsed = cff::parse(&twin).unwrap();
+    let family = parsed.entries.iter().find(|e| e.op == 3).unwrap();
+    let mut case = twin.clone();
+    case[family.operands[0].raw.0..family.op_raw.1].copy_from_slice(&[139 + 2, 12, 5]);
+    assert_eq!(value(&top(&case), 1205), Some(vec![2.0]));
+    let [case, twin] = [case, twin].map(|p| prepare(&p, Key::FontFile3Type1C).unwrap());
+    assert_eq!(case.clauses, [None; 2], "CFF");
+    assert_eq!(case.matrix, twin.matrix, "CFF");
+    assert_eq!(outlines(&case.bytes), outlines(&twin.bytes), "CFF");
 }
 
 /// Broken TrueTypes (181–183) — `Broken`; truncated `hmtx` — not; a TrueType under `FontFile` — a
@@ -382,4 +546,25 @@ fn fixtures_have_no_reserved_names() {
         }
     }
     assert_eq!(files, 25);
+}
+
+#[test]
+fn strip_bitmap_strikes_rejects_overlapping_table_amplification() {
+    let payload = [0u8; 32];
+    let mut amp = Vec::new();
+    amp.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+    amp.extend_from_slice(&5u16.to_be_bytes());
+    amp.extend_from_slice(&64u16.to_be_bytes());
+    amp.extend_from_slice(&2u16.to_be_bytes());
+    amp.extend_from_slice(&16u16.to_be_bytes());
+    let off = 12u32 + 16 * 5;
+    for tag in [b"EBLC", b"glyf", b"head", b"post", b"cmap"] {
+        amp.extend_from_slice(tag);
+        amp.extend_from_slice(&[0; 4]);
+        amp.extend_from_slice(&off.to_be_bytes());
+        amp.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    }
+    amp.extend_from_slice(&payload);
+    // `amp.len()` = 12 + 80 + 32 = 124; 4 kept tables * 32 = 128 > 124 -> must return None.
+    assert!(sfnt::strip_bitmap_strikes(&amp).is_none());
 }

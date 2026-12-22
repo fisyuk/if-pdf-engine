@@ -152,9 +152,10 @@ fn page_copy_plates_equal_source() {
 }
 
 /// Brief S1-35, A2 'render' (decision 15, class 'same failure'): a printable `Link` without an
-/// appearance with an underline border `/BS /S /U` (`annotation_synth`; a solid border is drawn
-/// since S1-109 P2). Since S1-263 P5-7 the kind is left out with a `render.unmodelled` record, no
-/// longer refused: the copy draws as the source, both with that record.
+/// appearance with a `/Border` of six items (`annotation_synth`; a solid border is drawn since
+/// S1-109 P2, the underline border of this vehicle before S1-280 P3 M5 since). Since S1-263 P5-7
+/// the kind is left out with a `render.unmodelled` record, no longer refused: the copy draws as the
+/// source, both with that record.
 #[test]
 fn page_copy_left_out_as_source() {
     let bytes = pdf(
@@ -164,7 +165,7 @@ fn page_copy_left_out_as_source() {
             (4, stream("", b"0 1 0 0 k 0 0 60 60 re f")),
             (
                 5,
-                b"<< /Type /Annot /Subtype /Link /Rect [60 10 90 30] /F 4 /BS << /S /U >> >>"
+                b"<< /Type /Annot /Subtype /Link /Rect [60 10 90 30] /F 4 /Border [0 0 1 [3] 0 0] >>"
                     .to_vec(),
             ),
         ],

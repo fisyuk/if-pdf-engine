@@ -5,10 +5,11 @@
 //! types of `ifpdf-blend` and `ifpdf-color` do not go outside.
 //!
 //! **The state mask and `q`/`Q`** (measurement S1-20, `measurements.md`, rule 2): the mask is built
-//! at `gs` (the event `Scope::SoftMask`) and is 'taken' by the first object that needs it; one
+//! at `gs` (the event `Scope::SoftMask`) and is 'taken' by the first object that needs it. In gs one
 //! taken at a deeper `q` level than the level of `gs` is lost at the `Q` that closes this level,
-//! until a new `gs`. The level — the `q` of all streams together and the region of a form, cell,
-//! glyph or annotation (`Do` in gs — in its own `gsave`).
+//! until a new `gs`; by the standard it stays (ISO 32000-2 §8.4.2, §11.6.4.3; S1-295 item 12,
+//! `Rules::gs_mask_lost`). The level — the `q` of all streams together and the region of a form,
+//! cell, glyph or annotation (`Do` in gs — in its own `gsave`).
 //!
 //! **A ready mask** is held while someone holds its `Arc<SoftMask>` (R12): the entry is a weak
 //! reference; the entries without a holder are removed before every new construction.
@@ -125,8 +126,6 @@ pub(crate) struct Compose {
     pub(crate) page_cs_dropped: bool,
     /// By the standard, gs differently (`pdf.by_standard`, the decision 2026-11-29).
     pub(crate) standard: Vec<String>,
-    /// Read as gs where the standard forbids (`pdf.gs_reading`; brief S1-40, R5).
-    pub(crate) reading: Vec<String>,
     /// A group the standard forbids, ignored or not drawn (`pdf.content`; brief S1-252, D2, D6).
     pub(crate) content: Vec<String>,
     /// A group the standard forbids, drawn as gs repairs it (`pdf.gs_repair`, never a refusal;
@@ -146,14 +145,10 @@ pub(crate) struct Compose {
     texts: Vec<TextLevel>,
     /// The number of the current glyph (`next_glyph`).
     glyph: u64,
-    /// The knockout groups of `d0` glyphs shown under a soft mask at `/TK false` (S1-263 P5-2):
-    /// the region level of the glyph, the address of the show's mask holder, which the group
-    /// takes from the glyph's paints ([`Compose::take_mask`]), and whether a paint of the glyph
-    /// under its own mask was left out ([`Device::glyph_own_mask`]).
-    glyph_groups: Vec<(usize, usize, bool)>,
-    /// The glyph (`glyph`) whose parts overlap under a soft mask at `/TK false` outside a knockout
-    /// group ([`GLYPH_PARTS_MASK`]): its parts from the hit on are left out (S1-263 P5-2).
-    parts_out: Option<u64>,
+    /// The knockout groups of `d0` glyphs shown at `/TK false` (S1-263 P5-2, S1-280 P3 M2): the
+    /// region level of the glyph and the address of the show's mask holder (0: none at the show).
+    /// The group composites at mask 1; each paint takes the mask of its own state.
+    glyph_groups: Vec<(usize, usize)>,
     /// The object's colour in stack samples: 8 bit — cv ≫ 8, 16 bit — cv (brief S1-30, R3).
     ink: Vec<u8>,
     ink16: Vec<u16>,
@@ -172,12 +167,15 @@ pub(crate) struct Compose {
 pub(crate) struct Alpha {
     d8: u8,
     d16: u16,
+    /// A group's alpha is its shape ([`ifpdf_blend::Stack::alpha_is_shape`]).
+    shape: bool,
 }
 
 /// Alpha 1.
 const FULL: Alpha = Alpha {
     d8: 255,
     d16: 65535,
+    shape: false,
 };
 
 impl Alpha {
@@ -196,6 +194,7 @@ fn object_alpha(opacity: f32, shape: f32) -> Alpha {
     Alpha {
         d8: ifpdf_blend::object_alpha(opacity, shape),
         d16: D16::object_alpha(opacity, shape),
+        shape: false,
     }
 }
 
@@ -204,6 +203,7 @@ fn group_alpha(opacity: f32, shape: f32) -> Alpha {
     Alpha {
         d8: ifpdf_blend::group_alpha(opacity, shape),
         d16: D16::group_alpha(opacity, shape, &Rules::GS),
+        shape: false,
     }
 }
 
@@ -486,28 +486,32 @@ impl Blend {
         work: &mut Work,
     ) -> Result<(), ifpdf_blend::Error> {
         match self {
-            Blend::D8(s) => s.push_group(
-                frame,
-                ifpdf_blend::Params {
+            Blend::D8(s) => {
+                let params = ifpdf_blend::Params {
                     isolated: p.isolated,
                     knockout: p.knockout,
                     alpha: p.alpha.d8,
                     mode: p.mode,
-                },
-                layout,
-                work,
-            ),
-            Blend::D16(s) => s.push_group(
-                frame,
-                ifpdf_blend::Params {
+                };
+                s.push_group(frame, params, layout, work)?;
+                if p.alpha.shape {
+                    s.alpha_is_shape();
+                }
+                Ok(())
+            }
+            Blend::D16(s) => {
+                let params = ifpdf_blend::Params {
                     isolated: p.isolated,
                     knockout: p.knockout,
                     alpha: p.alpha.d16,
                     mode: p.mode,
-                },
-                layout,
-                work,
-            ),
+                };
+                s.push_group(frame, params, layout, work)?;
+                if p.alpha.shape {
+                    s.alpha_is_shape();
+                }
+                Ok(())
+            }
             Blend::List(r) => r.push_group(frame, p, layout),
         }
     }
@@ -2253,6 +2257,9 @@ pub(crate) struct Look {
     /// For a stroke — the `ca` of the state: in the object's temporary group gs takes it instead of
     /// `CA` (a 'by the standard' record, [`STROKE_TEMP_CA`]).
     stroke_ca: Option<f64>,
+    /// `/SMask` missing `/G` (or non-stream `/G`): standard paints with `CA` ([`MASK_NO_G_STROKE_CA`]),
+    /// gs paints with `ca`.
+    mask_no_g: bool,
 }
 
 impl Look {
@@ -2268,6 +2275,7 @@ impl Look {
             soft_mask: state.soft_mask.clone(),
             masked_state: state.soft_mask.is_some(),
             stroke_ca: None,
+            mask_no_g: state.mask_no_g,
         }
     }
 
@@ -2330,6 +2338,16 @@ pub(crate) struct Part {
 /// 'By the standard' records: the stroke alpha in the object's temporary group (ISO 32000-1
 /// §11.6.4.4, Table 58; measurement G1–G3, K9–K15).
 const STROKE_TEMP_CA: &str = "stroke: by the standard (ISO 32000-1 §11.6.4.4, Table 58): in the temporary group of the object (soft mask; overprint at a mode other than Normal) the stroke alpha is CA";
+/// 'By the standard' record (S1-295 item 10, `m6_nog`): `/SMask` missing `/G` leaves no active mask;
+/// gs still strokes with `ca`, while the standard (ISO 32000-2 Table 57) uses `CA`.
+pub(crate) const MASK_NO_G_STROKE_CA: &str = "stroke with /SMask missing /G: by the standard (ISO 32000-2 Table 57): with no active soft mask the stroke alpha is CA";
+/// 'By the standard' record (S1-295 item 12; measurement S1-20, rule 2): an object under a state mask
+/// that gs has already dropped at a `Q` ([`Built::gs_lost`]).
+pub(crate) const MASK_AFTER_Q: &str = "soft mask: by the standard (ISO 32000-2 §8.4.2, §11.6.4.3): the mask stays in the graphics state after the Q of a deeper level where an object has used it";
+/// 'By the standard' record of [`crate::Spent::ko_iso_zero`] (S1-295 item 11, `m6_ko_ca0`): gs
+/// leaves such a pixel as it was. Written from the count of the whole page: with a fill list the
+/// groups close in the bands.
+pub(crate) const KO_ISO_ZERO: &str = "isolated group in a knockout group at an alpha other than 1: by the standard (ISO 32000-2 §11.4.6): where the group is painted with opacity 0 the initial backdrop shows";
 /// A pixel that gs's row-by-row variant paints twice (a narrow cut-out narrower than a pixel: two
 /// row segments touch it; measurement of step 5v, stand s112) — gs composes it twice; an object by
 /// the standard — one alpha and one mode per pixel (ISO 32000-1 §11.3.3, §11.6.2).
@@ -2363,14 +2381,26 @@ const FILL_STROKE_COMPATIBLE: &str = "fill and stroke by one operator with /BM \
      /CompatibleOverprint: the blend mode names none of ISO 32000-2 11.6.3, Tables 134 and 135: \
      drawn as the fill, then the stroke";
 
+/// Brief S1-295 item 1: a soft mask whose group `/BBox` is turned or skewed under its effective
+/// matrix (`ISO 32000-2 §10.7.4, §11.6.5.1`): gs clips to the axis-aligned bounding box of the
+/// transformed `/BBox`, while the standard clips to the transformed rectangle itself.
+const MASK_EDGE_ROTATED: &str = "soft mask: by the standard (ISO 32000-2 §10.7.4, §11.6.5.1): a turned or skewed soft mask /BBox clips to the transformed rectangle, not its axis-aligned bounding box";
+
+fn matrix_turned_or_skewed(m: &[f64; 6]) -> bool {
+    let scale = m[0].abs().max(m[1].abs()).max(m[2].abs()).max(m[3].abs());
+    let eps = 1e-6 * scale;
+    (m[1].abs() > eps || m[2].abs() > eps) && (m[0].abs() > eps || m[3].abs() > eps)
+}
+
 /// 'By the standard' records of images: `/Mask` and the own `/SMask` against the state mask.
 const MASK_OVER_STATE: &str = "image: by the standard (ISO 32000-1 §11.6.4.3): the /Mask of an image (a stream or a key) cancels the mask of the state";
 const SMASK_OVER_STATE: &str = "image: by the standard (ISO 32000-1, Table 89, SMask): its own /SMask cancels the mask of the state only for the image";
 
-/// The 'by the standard' record of an image under a soft mask of the state, in a group under one or
-/// in the content of a mask, where the fit of gs paints other pixels or takes other samples
-/// (S1-247, kind `image_mask_fit`). Worded for a later object too, which gs does not fit.
-pub(crate) const IMAGE_MASK_FIT: &str = "image: by the standard (ISO 32000-2 §10.7.4): under a soft mask of the state, and in the content of a mask, an image paints the pixels whose centres lie inside it";
+/// The 'by the standard' record of an image under a soft mask of the state, with its own `/SMask`,
+/// in a group under one or in the content of a mask, where the fit of gs paints other pixels or
+/// takes other samples (S1-247, S1-295, kind `image_mask_fit`). Worded for a later object too,
+/// which gs does not fit.
+pub(crate) const IMAGE_MASK_FIT: &str = "image: by the standard (ISO 32000-2 §10.7.4): under a soft mask of the state, with its own /SMask, and in the content of a mask, an image paints the pixels whose centres lie inside it";
 
 /// 'By the standard' records: text under a state mask (ISO 32000-1 §9.3.8, §11.6.4.3 NOTE). gs puts
 /// each show under a mask into its own group (`research/27` §7.2).
@@ -2380,6 +2410,10 @@ const TK_MASK: &str = "text: by the standard (ISO 32000-1 §9.3.8): at TK true a
 /// one (the overlap twice; at 16 bits the rounding of one part too).
 pub(crate) const GLYPH_D0_GROUP: &str = "text: by the standard (ISO 32000-2 §9.3.8, §11.4.6): at TK false a Type 3 d0 glyph is one elementary object, its paints compose as a knockout group, composited once";
 const TK_FALSE_MASK: &str = "text: by the standard (ISO 32000-1 §9.3.8, §11.6.4.3 NOTE): at TK false and a soft mask each glyph is its own object under the mask, the overlap of glyphs of one show is masked twice";
+/// The parts of one Type 3 glyph whose procedure runs neither `d0` nor `d1` before them (ISO
+/// 32000-2 Table 110 requires one as its first operator), shown under a soft mask at `/TK false`:
+/// no operator opens the glyph's knockout group ([`Device::compose_glyph_group`]).
+const GLYPH_BARE_MASK: &str = "text: by the standard (ISO 32000-2 §9.6.4, Table 110, §11.6.4.3 NOTE): at TK false and a soft mask a Type 3 glyph with neither d0 nor d1 is not one object, each of its paints is its own object under the mask, their overlap is masked twice";
 
 const NESTED_ET: &str = "text: by the standard (ISO 32000-1 §9.3.8): ET of a nested text (a Type 3 glyph, a form) does not release the TK group of the outer text";
 
@@ -2403,7 +2437,8 @@ struct TextLevel {
     co: bool,
     /// The glyphs under a mask: the show number, the glyph number, the frame and the segments — for
     /// the 'by the standard' record where the output differs from gs (an overlap of glyphs of
-    /// different shows at `TK` true, of different glyphs of one show at `TK` false).
+    /// different shows at `TK` true, of different glyphs of one show at `TK` false, or there of
+    /// the parts of one Type 3 glyph outside a knockout group).
     /// The last — the bytes of the segment copy (the estimate before allocation).
     seen: std::collections::VecDeque<(u32, u64, PixelRect, Runs, u64)>,
     /// The bytes of the segments `seen` — into the compositor's `Work::memory` (diff review of step
@@ -2430,12 +2465,9 @@ impl TextLevel {
 /// per-glyph colour tracking.
 const GLYPH_MASK_STANDARD: &str = "soft mask in a Type 3 d0 glyph: by the standard (ISO 32000-2 §9.6.4, §11.6.5.1, §11.6.6) the text colour inherited by the mask group is converted into the group colour space and into luminosity";
 
-/// The fills of one Type 3 glyph without a cache overlap under a mask at `TK` false: by the
-/// standard a glyph is one object (§9.3.8, §11.6.2); a `d0` glyph's knockout group
-/// ([`Device::compose_glyph_d0`], S1-263 P5-2) models it, this kind stays for the glyph that opens
-/// none (a `d0` glyph inside a collected `d1` one): its parts from the hit on are left out
-/// (`Compose::parts_out`), the earlier parts drawn, the overlap drawn once.
-const GLYPH_PARTS_MASK: &str = "fills of one Type 3 glyph without a cache overlap under a soft mask at TK false: by the standard the glyph is one object, the model is not built";
+/// The note of a paint in a `d0` glyph under a mask the glyph set itself inside a show under a
+/// mask at `/TK false` ([`Device::glyph_own_mask_note`]; S1-280 P3 M2, measure `m2_glyph`).
+const GLYPH_OWN_MASK: &str = "text: by the standard (ISO 32000-2 §9.3.8, §11.6.5.1): a paint of a Type 3 d0 glyph under a soft mask the glyph sets itself takes that mask only, its glyph's group composited at mask 1, not under the show's soft mask";
 
 /// The built state mask.
 struct Built {
@@ -2445,6 +2477,10 @@ struct Built {
     set: usize,
     /// The level where the first object took the mask.
     used: Option<usize>,
+    /// Dropped at a `Q` in gs: used deeper than `set`, and that level has closed. The mask serves
+    /// all the same, unless `Rules::gs_mask_lost`.
+    gs_lost: bool,
+    /// Dropped here: `gs_lost` under `Rules::gs_mask_lost`.
     lost: bool,
 }
 
@@ -2898,10 +2934,6 @@ fn overprint_space(space: &ColorSpace) -> bool {
 /// M4: Screen, Luminosity) — `pdf.by_standard`.
 const PLAIN_SPOTS: &str = "op at a mode other than Normal outside the overprint spaces with spot colourants: by the standard (ISO 32000-1 §11.7.4.3, Table 149) a temporary non-isolated group with CompatibleOverprint";
 
-/// Brief S1-40, R5: the warning `pdf.gs_reading` — a soft mask group with `/CS` Lab or ICCBased
-/// with Lab data.
-pub(crate) const MASK_CS_LAB: &str = "soft mask: the /CS of the mask group is Lab or ICCBased with Lab data and cannot be a blending space (ISO 32000-1 §11.3.4); the profile of the mask /CS is not applied, /BC goes by the number of components of /CS";
-
 /// Brief S1-40, R1a: the record `pdf.by_standard` — an image with `op` and its own `/SMask` outside
 /// the gs overprint space with spot colourants (kind `image_smask_op_space`).
 pub(crate) const IMAGE_SMASK_OP_SPACE: &str = "image with op and its own /SMask outside the overprint spaces with spot colourants: by the standard (ISO 32000-1 §11.7.4.3 NOTE 2, Table 149) the spot colourants are kept";
@@ -3203,9 +3235,7 @@ impl Compose {
             unmodeled: Vec::new(),
             page_cs_dropped: false,
             glyph_groups: Vec::new(),
-            parts_out: None,
             standard: Vec::new(),
-            reading: Vec::new(),
             content: Vec::new(),
             repaired: Vec::new(),
             convert_failed: false,
@@ -3422,13 +3452,24 @@ impl Compose {
         self.spaces.last().and_then(Option::as_ref)
     }
 
-    /// The state mask for an object by the `q`/`Q` rule: `None` — no mask (dropped, lost, not
-    /// built).
+    /// The state mask for an object painted under it by the `q`/`Q` rule: `None` — no mask (dropped,
+    /// lost, not built). Notes the mask gs has dropped by now ([`MASK_AFTER_Q`]).
     fn take_mask(&mut self, holder: &Arc<SoftMask>) -> Option<usize> {
-        let key = Arc::as_ptr(holder);
-        if self.glyph_holds(holder) {
-            return None;
+        let index = self.use_mask(holder)?;
+        if self.gs_lost(index) {
+            self.standard_note(MASK_AFTER_Q);
         }
+        Some(index)
+    }
+
+    /// Whether gs has dropped the state mask `index` by now.
+    fn gs_lost(&self, index: usize) -> bool {
+        self.masks.get(index).is_some_and(|built| built.gs_lost)
+    }
+
+    /// [`Self::take_mask`] without its note: for an object that does not paint under the mask.
+    fn use_mask(&mut self, holder: &Arc<SoftMask>) -> Option<usize> {
+        let key = Arc::as_ptr(holder);
         if !self.after_own.is_empty() && self.after_own.remove(&(key as usize)).is_some() {
             self.standard_note(SMASK_OVER_STATE);
             self.after_own.clear();
@@ -3448,13 +3489,6 @@ impl Compose {
         Some(index)
     }
 
-    /// Whether an open `d0` glyph group took the state mask `holder` from the glyph's paints
-    /// (S1-263 P5-2).
-    fn glyph_holds(&self, holder: &Arc<SoftMask>) -> bool {
-        let key = Arc::as_ptr(holder) as usize;
-        self.glyph_groups.iter().any(|&(_, k, _)| k == key)
-    }
-
     /// Whether [`Self::take_mask`] would give the state mask `holder` to an object, without taking it.
     fn holds_mask(&self, holder: &Arc<SoftMask>) -> bool {
         let key = Arc::as_ptr(holder);
@@ -3464,16 +3498,27 @@ impl Compose {
             .is_some_and(|built| !built.lost && built.mask.is_some())
     }
 
+    /// Whether the state mask `holder` has already been used by an earlier object.
+    fn mask_used_before(&self, holder: &Arc<SoftMask>) -> bool {
+        let key = Arc::as_ptr(holder);
+        self.masks
+            .iter()
+            .rfind(|built| std::ptr::eq(built.holder.as_ptr(), key))
+            .is_some_and(|built| !built.lost && built.mask.is_some() && built.used.is_some())
+    }
+
     /// The `q` level dropped to `depth`: the masks taken deeper than the level of their `gs` are
-    /// lost if their level has closed.
+    /// lost in gs if their level has closed.
     fn lower(&mut self, depth: usize) {
         self.depth = depth;
+        let lost = self.rules.gs_mask_lost;
         for built in &mut self.masks {
             if let Some(used) = built.used
                 && used > built.set
                 && depth < used
             {
-                built.lost = true;
+                built.gs_lost = true;
+                built.lost = lost;
             }
         }
     }
@@ -3611,13 +3656,6 @@ impl Compose {
         }
     }
 
-    /// The warning `pdf.gs_reading` (brief S1-40, R5) — once per page for each text.
-    fn reading_note(&mut self, text: &str) {
-        if !self.reading.iter().any(|t| t == text) {
-            self.reading.push(text.into());
-        }
-    }
-
     /// Drop the top `BT…ET` record and close its `TK` group (§10) if it is open.
     fn close_text(&mut self) -> Result<(), Error> {
         let Some(text) = self.texts.pop() else {
@@ -3693,21 +3731,19 @@ impl Compose {
     /// each other) under a state mask during text showing: a 'by the standard' record if it
     /// overlaps a glyph on which gs and the standard disagree (`TextLevel::seen`). Copies of the
     /// parts — in the memory of the compositor before the allocation (diff review of step 5g, item
-    /// 1). `Some(first)`: the parts of one glyph overlap outside a knockout group
-    /// ([`GLYPH_PARTS_MASK`]), so these parts and the glyph's later ones are left out; `first`
-    /// for the glyph's first such hit (its one record, S1-263 P5-2).
-    fn text_overlap(&mut self, parts: &[&Runs]) -> Result<Option<bool>, Error> {
+    /// 1). The parts of a `d0` or `d1` glyph compose in its knockout group
+    /// ([`Device::compose_glyph_group`], S1-280 P3 M2): no overlap. A Type 3 glyph with neither
+    /// opens none: an overlap of its parts has its own record ([`GLYPH_BARE_MASK`]).
+    fn text_overlap(&mut self, parts: &[&Runs]) -> Result<(), Error> {
         let glyph = self.glyph;
-        if self.parts_out == Some(glyph) {
-            return Ok(Some(false));
-        }
-        // A `d0` glyph's knockout group composes its overlapping parts once (S1-263 P5-2).
+        // A Type 3 glyph's knockout group composes its overlapping parts once (S1-263 P5-2).
         let grouped = !self.glyph_groups.is_empty();
         let Some(text) = self.texts.last_mut().filter(|t| t.showing) else {
-            return Ok(None);
+            return Ok(());
         };
         let (show, tk) = (text.show, text.tk);
-        let mut hit = None;
+        // An overlap with another glyph, and of the parts of this one.
+        let (mut glyphs_hit, mut parts_hit) = (false, false);
         let mut fresh = Vec::new();
         for runs in parts {
             let Some(bounds) = runs.bounds() else {
@@ -3721,16 +3757,17 @@ impl Compose {
                 } else {
                     *at == show && !(grouped && same_glyph)
                 };
-                let parts_hit = !tk && same_glyph && !grouped;
-                if (differs || parts_hit)
+                let hit = if same_glyph && !tk {
+                    &mut parts_hit
+                } else {
+                    &mut glyphs_hit
+                };
+                if differs
+                    && !*hit
                     && !rect.intersect(&bounds).is_empty()
                     && !seen.intersect(runs).is_empty()
                 {
-                    // 'Parts of one glyph' is stronger than a 'by the standard' record.
-                    hit = hit.max(Some(parts_hit));
-                    if hit == Some(true) {
-                        break;
-                    }
+                    *hit = true;
                 }
             }
             fresh.push((show, glyph, bounds, *runs));
@@ -3750,18 +3787,13 @@ impl Compose {
             text.seen
                 .push_back((show, glyph, bounds, runs.clone(), bytes));
         }
-        match hit {
-            Some(true) => {
-                if !self.unmodeled.iter().any(|k| k == GLYPH_PARTS_MASK) {
-                    self.unmodeled.push(GLYPH_PARTS_MASK.into());
-                }
-                self.parts_out = Some(glyph);
-                return Ok(Some(true));
-            }
-            Some(false) => self.standard_note(if tk { TK_MASK } else { TK_FALSE_MASK }),
-            None => {}
+        if glyphs_hit {
+            self.standard_note(if tk { TK_MASK } else { TK_FALSE_MASK });
         }
-        Ok(None)
+        if parts_hit {
+            self.standard_note(GLYPH_BARE_MASK);
+        }
+        Ok(())
     }
 
     /// The depth of the compositor stack (groups and masks).
@@ -4286,6 +4318,31 @@ impl Device<'_> {
         ))
     }
 
+    /// S1-293: the frame `frame` of a group, a soft mask or a temporary group in a rough render,
+    /// cut to the held area; otherwise, or outside page device coordinates, `frame` itself.
+    pub(crate) fn rough_frame(&mut self, frame: Rect) -> Rect {
+        if !self.image_cut.rough() || !self.cuttable() {
+            return frame;
+        }
+        self.image_cut.mark_cut();
+        let held = self.image_cut.held();
+        let side = |v: i32, max: u32| u32::try_from(v.max(0)).unwrap_or(0).min(max);
+        frame.intersect(&Rect::new(
+            side(held.x0, self.width),
+            side(held.y0, self.height),
+            side(held.x1, self.width),
+            side(held.y1, self.height),
+        ))
+    }
+
+    /// S1-293: the state mask of an object a rough render left out is taken as its draw takes it
+    /// ([`Compose::use_mask`]), so that gs loses the mask at the same `q` level.
+    pub(crate) fn touch_mask(&mut self, mask: Option<&Arc<SoftMask>>) {
+        if let (Some(holder), Some(compose)) = (mask, self.compose.as_mut()) {
+            let _ = compose.use_mask(holder);
+        }
+    }
+
     /// The group frame `frame` cut to the current tile of a pattern cell: nothing of the cell
     /// paints outside it, and a group of the page's size per tile would cost the page per tile.
     /// Outside a cell — `frame` itself.
@@ -4321,6 +4378,27 @@ impl Device<'_> {
         };
         compose.level += 1;
         let depth = compose.depth;
+        // S1-293: a form or group whose box misses the window of a rough render is left out whole;
+        // a stub record waits for its exit.
+        if let Scope::Form {
+            matrix,
+            bbox,
+            caller,
+            ..
+        } = scope
+            && self.rough_misses(bbox, &matrix.gs.map(f64::from))
+        {
+            self.touch_mask(caller.soft_mask.as_ref());
+            self.image_cut.mark_cut();
+            if let Some(compose) = self.compose.as_mut() {
+                compose.open(Open::Nothing { depth });
+                compose.depth = depth + 1;
+            }
+            return Ok(false);
+        }
+        let Some(compose) = self.compose.as_mut() else {
+            return Ok(true);
+        };
         match scope {
             Scope::Form {
                 matrix,
@@ -4406,10 +4484,14 @@ impl Device<'_> {
                         || (self.rollback.nonisolated_space
                             && (group.space.is_some() || group.color_space.is_some())),
                     knockout: group.knockout,
-                    alpha: group_alpha(opacity, shape),
+                    alpha: Alpha {
+                        shape: caller.alpha.is_shape,
+                        ..group_alpha(opacity, shape)
+                    },
                     mode: mode_of(&caller.blend),
                 };
                 let frame = self.placed_frame(bbox, &matrix.gs.map(f64::from));
+                let frame = self.rough_frame(frame);
                 // Ts4 (ISO 32000-2 §11.6.6): the group buffer — into the parent with the intent of
                 // the state on `Do`; without `Do` (an annotation appearance) — of the initial
                 // state, Relative.
@@ -4461,7 +4543,7 @@ impl Device<'_> {
                 clip,
                 group,
             } => {
-                let built =
+                let (built, run) =
                     self.open_mask(mask, matrix.gs.map(f64::from), bbox, clip, *group, depth)?;
                 // A mask left out, or one that leaves out what it is over: the paints
                 // under it birth the record.
@@ -4477,7 +4559,7 @@ impl Device<'_> {
                     compose.open(Open::Nothing { depth });
                     compose.depth = depth + 1;
                 }
-                Ok(built)
+                Ok(built && run)
             }
             _ => {
                 compose.open(Open::Nothing { depth });
@@ -4527,7 +4609,7 @@ impl Device<'_> {
                 if compose
                     .glyph_groups
                     .iter()
-                    .any(|&(at, key, _)| at == level && key == 0)
+                    .any(|&(at, key)| at == level && key == 0)
                 {
                     compose.standard_note(GLYPH_D0_GROUP);
                 }
@@ -4552,6 +4634,7 @@ impl Device<'_> {
                     mask: Some(built),
                     set: depth,
                     used: None,
+                    gs_lost: false,
                     lost: false,
                 });
                 compose.depth = depth;
@@ -4698,6 +4781,7 @@ impl Device<'_> {
             return Ok(());
         }
         let page = self.tile_cut(Rect::new(0, 0, self.width, self.height));
+        let page = self.rough_frame(page);
         let Some(compose) = self.compose.as_mut() else {
             return Ok(());
         };
@@ -4966,11 +5050,12 @@ impl Device<'_> {
     /// one; inside a mask a Lab, an Indexed and a Separation whose alternate is sound. With any
     /// other the form is not drawn ([`Forbidden::Skip`]). The `pdf.content` note names the clause.
     ///
-    /// "Sound" is checked for a Cal alternate only (`cal_broken` of the converter, the measured row
-    /// `sep_all_bad`: a broken CalRGB). A Separation in a mask over another broken alternate is
-    /// unmeasured and taken as ignored, though D2 does not draw a broken space (a `For QUEUE` line
-    /// of S1-252-P3f). Reading a CalGray alternate without `/WhitePoint` there may add its
-    /// `pdf.gs_repair` note, though the group does not use the alternate.
+    /// "Sound" is checked for a Cal alternate (`cal_broken` of the converter, `sep_all_bad`: a
+    /// broken CalRGB). S1-295 `m6_sep_alt` measured Separation in a nested mask form over a broken
+    /// ICCBased or Lab without `/WhitePoint` (`nested_sep_bad_icc`, `nested_sep_bad_lab`): gs
+    /// draws both identically to `/DeviceGray` ([`Forbidden::Ignore`]), matching D2 here; over a
+    /// CalGray without `/WhitePoint` (`nested_sep_cal_nowp`) gs fails with a token error (`0,0,0,0`
+    /// normal, `0,255,0,0` under `-dPDFSTOPONERROR`), while `cal_broken` may add `pdf.gs_repair`.
     fn group_forbidden(&mut self, group: &Group) -> Result<Option<Forbidden>, Error> {
         let Some(in_mask) = self.compose.as_ref().map(Compose::in_mask) else {
             return Ok(None);
@@ -5029,15 +5114,14 @@ impl Device<'_> {
         Ok(Some(forbidden))
     }
 
-    /// A luminosity mask group whose `/CS` ISO 32000-2 §11.6.6, Table 145 excludes (brief S1-252,
-    /// D6): Lab, an ICCBased Lab profile, Pattern, Indexed, Separation, DeviceN. By D2, as the gs
-    /// measurement of the table shows (P3a, `docs/tasks/S1-252/method/table_summary.tsv`,
-    /// `col.maskcs.*`), the mask is built as for any `/CS` (a luminosity mask is gray, without
-    /// colour management) and draws as its twin `/CS /DeviceGray` ([`Forbidden::Ignore`]): Lab, an
-    /// ICCBased Lab profile, Indexed, a DeviceN that is not NChannel, and Pattern, where gs reports
-    /// an error and repairs (`pdf.gs_repair`, R7). Under a Separation or an NChannel the object
-    /// under the mask is not drawn ([`Forbidden::Skip`]). The note names the clause.
-    fn mask_forbidden(&mut self, group: &Group) -> Result<Option<Forbidden>, Error> {
+    /// A mask group whose `/CS` ISO 32000-2 §11.6.6, Table 145 excludes (brief S1-252 D6, S1-295
+    /// item 8): Lab, an ICCBased Lab profile, Pattern, Indexed, Separation, DeviceN. By D2, as the
+    /// gs measurements show (`table_summary.tsv` `col.maskcs.*`, `docs/tasks/S1-295/method/m6_alpha_cs.tsv`),
+    /// both Luminosity and Alpha masks ignore Lab, ICCBased Lab, Indexed, non-NChannel DeviceN,
+    /// and Pattern ([`Forbidden::Ignore`], built in gray/alpha; Luminosity Pattern repairs with
+    /// `pdf.gs_repair` per gs error, Alpha Pattern emits `pdf.content`), while Separation and
+    /// NChannel skip drawing the object under the mask ([`Forbidden::Skip`]).
+    fn mask_forbidden(&mut self, group: &Group, alpha: bool) -> Result<Option<Forbidden>, Error> {
         let (key, own) = match (&group.space, &group.color_space) {
             (Some(own), _) => ("CS", own),
             (None, Some(own)) => ("ColorSpace", own),
@@ -5073,7 +5157,7 @@ impl Device<'_> {
              Table 145: a device or CIE-based space): {outcome}"
         );
         if let Some(compose) = self.compose.as_mut() {
-            if matches!(&**own, ColorSpace::Pattern { .. }) {
+            if !alpha && matches!(&**own, ColorSpace::Pattern { .. }) {
                 compose.repaired_note(text);
             } else {
                 compose.content_note(text.clone());
@@ -5183,16 +5267,22 @@ impl Device<'_> {
         Ok(None)
     }
 
-    /// `d0` in a Type 3 glyph shown at `/TK false` (S1-263 P5-2): by ISO 32000-2 9.3.8 the glyph
-    /// is one elementary object, so its paints compose as a knockout group (11.4.6: each paint
-    /// with the group's initial backdrop), composited once, under the show's mask if one is in
-    /// force, which the group takes from the glyph's paints ([`Compose::take_mask`]); a mask the
-    /// glyph sets itself, with none in force at the show, composes in the group. Each paint keeps
-    /// the alpha it inherits from the show, so the knockout group composes the show's alpha once.
-    /// The group closes with the glyph's region ([`Device::compose_leave`]). A glyph the cache of
-    /// an outer `d1` glyph collects opens none (its paints join that glyph's shape).
-    pub(crate) fn compose_glyph_d0(&mut self, state: &GState<'_>) -> Result<(), Error> {
-        if self.glyph_collecting() {
+    /// `d0` in a Type 3 glyph shown at `/TK false` (S1-263 P5-2, S1-280 P3 M2): by ISO 32000-2
+    /// 9.3.8 the glyph is one elementary object, so its paints compose as a non-isolated knockout
+    /// group (11.4.6: each paint with the group's initial backdrop), each paint with the graphics
+    /// state of its own paint (`ca`, `/BM`, and the soft mask in force at it: the show's, one the
+    /// glyph sets itself, or none after `/SMask /None`, 11.6.5.1); the group composites at Normal,
+    /// alpha 1 and no mask, as 9.3.8 gives the text group at `/TK true`, applied to one glyph.
+    /// The group closes with the glyph's region ([`Device::compose_leave`]). A glyph whose cache
+    /// collects its fills opens none (they paint once as its shape). A `d1` glyph (`d1`) the
+    /// cache refuses opens one under the show's soft mask (D4): its fills, each painted with the
+    /// show's colour, `ca` and mask (9.6.4), compose once.
+    pub(crate) fn compose_glyph_group(
+        &mut self,
+        state: &GState<'_>,
+        d1: bool,
+    ) -> Result<(), Error> {
+        if self.glyph_collecting() || (d1 && state.soft_mask.is_none()) {
             return Ok(());
         }
         let holder = state.soft_mask.as_ref();
@@ -5219,13 +5309,10 @@ impl Device<'_> {
         if holder.is_none() && compose.rules.gs_glyph_group {
             return Ok(());
         }
-        let mask = match holder {
-            Some(holder) => match compose.take_mask(holder) {
-                Some(mask) => Some(mask),
-                None => return Ok(()),
-            },
-            None => None,
-        };
+        // The show's mask not drawable (lost, not built): no group, as without one.
+        if holder.is_some_and(|holder| !compose.holds_mask(holder)) {
+            return Ok(());
+        }
         let space = compose.top_space().cloned();
         let params = Params {
             isolated: false,
@@ -5241,40 +5328,41 @@ impl Device<'_> {
         compose.opens.pop();
         compose.open(Open::Group {
             depth,
-            mask,
+            mask: None,
             convert: None,
             target,
         });
-        // The key 0: no show's mask, the glyph's own masks compose in the group.
+        // The key 0: no show's mask (gs composes the parts one by one: the group's note).
         let key = holder.map_or(0, |holder| Arc::as_ptr(holder) as usize);
-        compose.glyph_groups.push((level, key, false));
+        compose.glyph_groups.push((level, key));
         let target = self.top_target();
         self.set_target(target);
         Ok(())
     }
 
-    /// A paint in a `d0` glyph's knockout group (S1-263 P5-2) under a soft mask the glyph set
-    /// itself, no group opened inside the glyph between: by ISO 32000-2 11.6.5.1 only the mask in
-    /// force at paint time applies, while the group composites the show's mask over it. The engine
-    /// does not model it: the paint is left out (the paints before the glyph's own mask stay, drawn
-    /// under the show's mask in force at their paint time). `Some(true)`: the glyph's first such
-    /// paint (its one record); `Some(false)`: a later one; `None`: drawn as usual.
-    pub(crate) fn glyph_own_mask(&mut self, state: &GState<'_>) -> Option<bool> {
-        let compose = self.compose.as_mut()?;
-        let holder = state.soft_mask.as_ref()?;
-        let (level, key, _) = *compose.glyph_groups.last()?;
+    /// A paint in a `d0` glyph's knockout group under a soft mask the glyph set itself while the
+    /// show has one, no group opened inside the glyph between: drawn under its own mask only
+    /// (ISO 32000-2 11.6.5.1, the group at mask 1, 9.3.8), where gs composites the show's mask
+    /// over it (measure `m2_glyph`): the [`GLYPH_OWN_MASK`] note.
+    pub(crate) fn glyph_own_mask_note(&mut self, state: &GState<'_>) {
+        let Some(compose) = self.compose.as_mut() else {
+            return;
+        };
+        let (Some(holder), Some(&(level, key))) =
+            (state.soft_mask.as_ref(), compose.glyph_groups.last())
+        else {
+            return;
+        };
         if key == 0 || Arc::as_ptr(holder) as usize == key {
-            return None;
+            return;
         }
         // A group or mask opened inside the glyph (a form) composes its own content's masks.
         let inner = (compose.opens.iter().rev())
             .take_while(|(at, _)| *at > level)
             .any(|(_, open)| !matches!(open, Open::Nothing { .. }));
-        if inner {
-            return None;
+        if !inner {
+            compose.standard_note(GLYPH_OWN_MASK);
         }
-        let seen = compose.glyph_groups.last_mut().map(|group| &mut group.2)?;
-        Some(!std::mem::replace(seen, true))
     }
 
     /// A kind without a model on this page (S1-263 P5-2): the `render.unmodelled` note naming it,
@@ -5297,7 +5385,7 @@ impl Device<'_> {
         clip: &Arc<Clip>,
         group: Option<&Group>,
         depth: usize,
-    ) -> Result<bool, Error> {
+    ) -> Result<(bool, bool), Error> {
         let Some(group) = group else {
             // A mask group without `/Group`: gs ignores the mask with an error (§8.1) — G.
             let text = "soft mask group without /Group: the mask is ignored";
@@ -5311,7 +5399,7 @@ impl Device<'_> {
                     false,
                 ));
             }
-            return Ok(false);
+            return Ok((false, false));
         };
         let space = group.space.as_ref().or(group.color_space.as_ref());
         // The decision of Ilya of 2026-12-01 (a luminosity mask is an attribute: no colour
@@ -5320,20 +5408,10 @@ impl Device<'_> {
         // gray buffer, the colours of the content — by the auxiliary mask profiles by their own
         // model, `/BC` — by the PLRM formula by the number of components of `/CS` (measurements
         // `docs/tasks/S1-40/method/case3_*`, S1-29 §5). A departure from §11.5.3 by the word of
-        // Ilya: no `pdf.by_standard` record and no gs mode rule. Lab and ICCBased with Lab data
-        // cannot be a blending space (§11.3.4) — we read them as gs does, with a warning (R5).
-        let lab = match (space, self.converter.as_mut()) {
-            (Some(space), Some(converter)) => converter.lab_based(space)?,
-            _ => false,
-        };
+        // Ilya: no `pdf.by_standard` record and no gs mode rule. A `/CS` that §11.6.6 excludes (Lab
+        // and ICCBased with Lab data among them) has its own note ([`Self::mask_forbidden`]).
         let alpha = holder.subtype.as_bytes() == b"Alpha";
-        // A luminosity mask's `/CS` that §11.6.6 excludes has its own note (D2); the Lab reading
-        // note below is only for the masks that check gave none.
-        let forbidden = if alpha {
-            None
-        } else {
-            self.mask_forbidden(group)?
-        };
+        let forbidden = self.mask_forbidden(group, alpha)?;
         let skip = forbidden == Some(Forbidden::Skip);
         // The objects under the mask are not drawn: each paint's record, the note's text.
         if let Some(text) = self.group_text.take().filter(|_| skip) {
@@ -5351,7 +5429,7 @@ impl Device<'_> {
             None => None,
         };
         let Some(transfer) = transfer else {
-            return Ok(false);
+            return Ok((false, false));
         };
         // The object under the mask is not drawn (D2): a mask of zero everywhere.
         let transfer = match transfer {
@@ -5375,13 +5453,17 @@ impl Device<'_> {
             outer.x1.clamp(0, width as i32) as u32,
             outer.y1.clamp(0, height as i32) as u32,
         );
-        let frame = frame.intersect(&clip_rect);
+        let unclipped = frame.intersect(&clip_rect);
+        let non_empty_bbox = !unclipped.is_empty();
+        let frame = self.rough_frame(unclipped);
+        // S1-293: a mask with no pixel in the window of a rough render runs no content.
+        let run = !frame.is_empty() || !self.image_cut.rough() || !self.cuttable();
         let target = self.top_target();
         let Some(compose) = self.compose.as_mut() else {
-            return Ok(false);
+            return Ok((false, false));
         };
-        if lab && forbidden.is_none() {
-            compose.reading_note(MASK_CS_LAB);
+        if !skip && non_empty_bbox && matrix_turned_or_skewed(&matrix) {
+            compose.standard_note(MASK_EDGE_ROTATED);
         }
         compose.with_stack(|stack, work| stack.push_mask(frame, backdrop, work))?;
         compose.spaces.push(None);
@@ -5394,7 +5476,7 @@ impl Device<'_> {
         });
         compose.depth = depth + 1;
         self.set_target(Target::MaskGray);
-        Ok(true)
+        Ok((true, run))
     }
 
     /// The gray background GB from `/BC` (§8.2): only with `/CS` of the mask group; the components
@@ -5438,8 +5520,12 @@ impl Device<'_> {
     /// the page's notes read, were its runs nonempty, read without changing state in the order of
     /// [`Device::compose_look_opm`]: `op_seen` and the plain-spots note. The compositor's start,
     /// `mask_state` and the last drawn set are not among them (`design.md`, 'P4 audit' (i),
-    /// variant (b)): such a painting's empty cut runs end it as P2's do.
+    /// variant (b)): such a painting's empty cut runs end it as P2's do. A rough render (S1-293)
+    /// makes no uncut search.
     pub(crate) fn uncut_reads(&self, look: &Look) -> bool {
+        if self.image_cut.rough() {
+            return false;
+        }
         let Some(compose) = self.compose.as_ref() else {
             return false;
         };
@@ -5530,8 +5616,8 @@ impl Device<'_> {
                 *v = ScreenValue::Solid.of(*v, eight);
             }
         }
-        let ca = unit(state.alpha);
-        let (opacity, shape) = if state.is_shape { (1.0, ca) } else { (ca, 1.0) };
+        let mut ca = unit(state.alpha);
+        let (mut opacity, mut shape) = if state.is_shape { (1.0, ca) } else { (ca, 1.0) };
         let mut mode = state.mode;
         // A text stroke in the `TK` group: gs takes overprint from `op`, not `OP` (error O10,
         // `research/27` §21.2; ISO 32000-1 Table 58).
@@ -5599,18 +5685,10 @@ impl Device<'_> {
             Some(holder) => compose.take_mask(holder),
             None => None,
         };
-        let grouped = (state.soft_mask.as_ref()).is_some_and(|holder| compose.glyph_holds(holder));
-        if mask.is_some() || grouped {
+        if mask.is_some() {
             let work = compose.overlap_work(&[runs]);
             charge_work(&mut self.spent, &self.limits, work)?;
-            // Parts of one glyph overlapping outside a knockout group: left out from the hit on,
-            // one record of reason `unmodelled`, not whole (S1-263 P5-2).
-            if let Some(first) = compose.text_overlap(&[runs])? {
-                if first {
-                    self.unmodelled_paint(0, GLYPH_PARTS_MASK);
-                }
-                return Ok(());
-            }
+            compose.text_overlap(&[runs])?;
         }
         let inner = if overprint.is_some() {
             Mode::CompatibleOverprint
@@ -5626,7 +5704,19 @@ impl Device<'_> {
             flat: true,
         });
         let sixteen = compose.sixteen;
-        let result = if mask.is_some() || (ov.is_some() && mode != Mode::Normal) {
+        let temp_group = mask.is_some() || (ov.is_some() && mode != Mode::Normal);
+        if !temp_group
+            && state.mask_no_g
+            && let Some(fill_alpha) = state.stroke_ca
+            && unit(fill_alpha) != ca
+        {
+            compose.standard_note(MASK_NO_G_STROKE_CA);
+            if compose.rules.gs_stroke_ca {
+                ca = unit(fill_alpha);
+                (opacity, shape) = if state.is_shape { (1.0, ca) } else { (ca, 1.0) };
+            }
+        }
+        let result = if temp_group {
             let mut group = if rollback.mask_object_alpha {
                 object_alpha(opacity, shape)
             } else {
@@ -5945,13 +6035,8 @@ impl Device<'_> {
         };
         // Both parts are one object under a mask: each is checked against the glyphs of the
         // showing.
-        if let Some(parts) = overlap
-            && let Some(first) = self.fill_stroke_hit(parts)?
-        {
-            if first {
-                self.unmodelled_paint(0, GLYPH_PARTS_MASK);
-            }
-            return Ok(None);
+        if let Some(parts) = overlap {
+            self.fill_stroke_overlap(parts)?;
         }
         if ca != sa {
             // By the standard: the standard does not specify the frame of a knockout group — what
@@ -5992,15 +6077,8 @@ impl Device<'_> {
     /// The parts `parts` of one object under a mask against the glyphs of the show
     /// ([`Device::fill_stroke_open`]).
     pub(crate) fn fill_stroke_overlap(&mut self, parts: &[&Runs]) -> Result<(), Error> {
-        self.fill_stroke_hit(parts).map(|_| ())
-    }
-
-    /// [`Device::fill_stroke_overlap`] before the object is composited: `Some(first)` leaves it
-    /// out ([`Compose::text_overlap`]). A late check (a tiling part already composited) only marks
-    /// the glyph's later parts.
-    fn fill_stroke_hit(&mut self, parts: &[&Runs]) -> Result<Option<bool>, Error> {
         let Some(compose) = self.compose.as_mut() else {
-            return Ok(None);
+            return Ok(());
         };
         let work = compose.overlap_work(parts);
         charge_work(&mut self.spent, &self.limits, work)?;
@@ -6154,6 +6232,13 @@ impl Device<'_> {
         self.compose.as_ref().is_some_and(|c| c.holds_mask(holder))
     }
 
+    /// Whether the state mask `holder` was already taken by an earlier object.
+    pub(crate) fn compose_mask_used_before(&self, holder: &Arc<SoftMask>) -> bool {
+        self.compose
+            .as_ref()
+            .is_some_and(|c| c.mask_used_before(holder))
+    }
+
     /// The record [`IMAGE_MASK_FIT`], where `differs`: it is asked once, while the page has none.
     pub(crate) fn compose_mask_fit_note(&mut self, differs: impl FnOnce() -> bool) {
         if let Some(compose) = self.compose.as_mut()
@@ -6290,12 +6375,16 @@ impl Device<'_> {
         // following objects).
         let mask = match (&own, &state.soft_mask) {
             (None, Some(holder)) => {
-                let taken = compose.take_mask(holder);
-                if image_mask && taken.is_some() {
-                    compose.standard_note(MASK_OVER_STATE);
+                if image_mask {
+                    // gs without the state mask any more paints as the standard.
+                    if let Some(index) = compose.use_mask(holder)
+                        && !compose.gs_lost(index)
+                    {
+                        compose.standard_note(MASK_OVER_STATE);
+                    }
                     None
                 } else {
-                    taken
+                    compose.take_mask(holder)
                 }
             }
             (Some(_), Some(holder)) => {

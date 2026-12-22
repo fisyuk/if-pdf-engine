@@ -73,6 +73,36 @@ debug = "line-tables-only"
 opt-level = 2
 debug = "line-tables-only"
 
+# S1-297 (result.md): with these seven, five slow test programs of ifpdf-render take 768 s of
+# processor time instead of 1112 (`synthetic` 393 → 99).
+[profile.test.package.ifpdf-content]
+opt-level = 2
+debug = "line-tables-only"
+
+[profile.test.package.ifpdf-model]
+opt-level = 2
+debug = "line-tables-only"
+
+[profile.test.package.ifpdf-font]
+opt-level = 2
+debug = "line-tables-only"
+
+[profile.test.package.ifpdf-raster]
+opt-level = 2
+debug = "line-tables-only"
+
+[profile.test.package.ifpdf-icc]
+opt-level = 2
+debug = "line-tables-only"
+
+[profile.test.package.ifpdf-image]
+opt-level = 2
+debug = "line-tables-only"
+
+[profile.test.package.ifpdf-plates]
+opt-level = 2
+debug = "line-tables-only"
+
 # S1-81-P7 step 14 (measurements.md): sha2, zlib-rs and flate2 together cut the step 14 test set
 # 495.03 → 336.95 s (debug, libtest time); external, built once per target folder: sha2 −0.12 s compile.
 [profile.test.package.sha2]

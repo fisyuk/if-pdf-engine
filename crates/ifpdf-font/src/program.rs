@@ -75,6 +75,10 @@ fn by_key(key: Key) -> Sniffed {
     }
 }
 
+/// The clauses of a program read by the standard where gs differs (`pdf.by_standard`): several can
+/// hold of one program.
+pub(crate) type Clauses = [Option<&'static str>; 2];
+
 /// A program for FreeType: bytes, format, the source FontMatrix.
 #[derive(Clone, Debug)]
 pub(crate) struct Prepared {
@@ -82,6 +86,7 @@ pub(crate) struct Prepared {
     pub format: Format,
     pub matrix: [f64; 6],
     pub cid: bool,
+    pub cff2: bool,
     /// The type by bytes does not match the key: gs is silent, we give a class 2 warning.
     pub mismatch: bool,
     /// The `/W` width matrices of CIDFontType0 (CFF only).
@@ -93,6 +98,12 @@ pub(crate) struct Prepared {
     /// `/WeightVector` in the clear-text part of a Type 1 program (brief S1-168, D9, measure
     /// `s1168_mm`): gs reads the font as not embedded, whatever else the clear text holds.
     pub weight_vector: bool,
+    /// The program read after a repair, as gs reads it (S1-280-P3f): its text
+    /// ([`type1::PRIVATE_MATRIX`]).
+    pub repaired: Option<&'static str>,
+    /// The program read by the standard where gs differs: the clauses ([`type1::MATRIX_CLAUSE`],
+    /// [`type1::PAINT_CLAUSE`]).
+    pub clauses: Clauses,
 }
 
 /// Multiple Master masters in a program (R4): ISO 32000-1 §9.6.2.3 requires of an embedded MMType1
@@ -133,10 +144,13 @@ pub(crate) fn prepare(data: &[u8], key: Key) -> Result<Prepared, Fault> {
             format: Format::TrueType,
             matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
             cid: false,
+            cff2: false,
             mismatch,
             widths: None,
             masters: false,
             weight_vector: false,
+            repaired: None,
+            clauses: [None; 2],
         })
     };
     let cff = |data: &[u8]| -> Result<Prepared, Fault> {
@@ -146,10 +160,13 @@ pub(crate) fn prepare(data: &[u8], key: Key) -> Result<Prepared, Fault> {
             format: Format::Cff,
             matrix: n.matrix,
             cid: n.cid,
+            cff2: false,
             mismatch,
             widths: n.widths.map(Arc::new),
             masters: cff_masters(data),
             weight_vector: false,
+            repaired: None,
+            clauses: [None; 2],
         })
     };
     match kind {
@@ -157,6 +174,24 @@ pub(crate) fn prepare(data: &[u8], key: Key) -> Result<Prepared, Fault> {
         Sniffed::OpenTypeCff => {
             if sfnt::has_glyf(data)? {
                 truetype(data)
+            } else if sfnt::has_cff2(data)? {
+                sfnt::check_cff2(data)?;
+                Ok(Prepared {
+                    bytes: Arc::from(data),
+                    format: Format::TrueType,
+                    matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                    cid: false,
+                    cff2: true,
+                    mismatch,
+                    widths: None,
+                    masters: false,
+                    weight_vector: false,
+                    repaired: None,
+                    clauses: [
+                        Some("OpenType CFF2 font program (ISO 32000-2 Table 125)"),
+                        None,
+                    ],
+                })
             } else {
                 cff(&sfnt::extract_cff(data)?)
             }
@@ -169,10 +204,13 @@ pub(crate) fn prepare(data: &[u8], key: Key) -> Result<Prepared, Fault> {
                 format: Format::Type1,
                 matrix: n.matrix,
                 cid: false,
+                cff2: false,
                 mismatch,
                 widths: None,
                 masters: type1_masters(data),
                 weight_vector: type1_clear_key(data, b"/WeightVector"),
+                repaired: n.repaired,
+                clauses: n.clauses,
             })
         }
     }
@@ -190,6 +228,8 @@ pub(crate) enum Holder {
     TrueType,
     /// A simple `/Type1` font.
     Type1,
+    /// A simple `/MMType1` font.
+    MMType1,
     /// A `/CIDFontType2` descendant.
     CidType2,
     /// A `/CIDFontType0` descendant.
@@ -222,15 +262,26 @@ const UNKNOWN_FILE_FORMAT: i32 = 0x02;
 
 /// D1 of brief S1-168: the measured shapes of an embedded program that gs 10.08 draws exactly as
 /// the same font without the program, at 72 and 300 ppi (`twin:gs`, `twin:gs3` 0; measures
-/// `s1168_bk` and `s1168_noopen` in `docs/tasks/S1-168/measurements.md`). Class A when gs draws
-/// none of the font's text under `-dPDFSTOPONERROR` (gs:gsstop ≠ 0), class B otherwise. A shape
-/// joins only by a measurement; any other key, fault, limit or FreeType error keeps the refusal.
+/// `s1168_bk` and `s1168_noopen` in `docs/tasks/S1-168/measurements.md`), or at 72 ppi (measures
+/// `p3f`, `p3f_s1` and `p3f_rev` of S1-280-P3f, `s296` and `s296b` of S1-296). Class A when gs
+/// draws none of the font's text under `-dPDFSTOPONERROR` (gs:gsstop ≠ 0), class B otherwise. A
+/// shape joins only by a measurement; any other key, fault, limit or FreeType error keeps the
+/// refusal.
 const SHAPES: &[(Holder, Key, Failure, Class)] = &[
     // bk_tt_trunc, bk_tt_flate
     (
         Holder::TrueType,
         Key::FontFile2,
         Failure::Fault("sfnt: table past the end of the program"),
+        Class::A,
+    ),
+    // d14_dir, d14_dirh, d14_dir3, d14_junk (S1-280-P3f measure `p3f_s1`): cut inside the table
+    // directory, after its header, inside the version tag; bytes that are no font. Under
+    // `-dPDFSTOPONERROR` gs draws the substitute of an unknown name here, not followed (gs:gsstop 199)
+    (
+        Holder::TrueType,
+        Key::FontFile2,
+        Failure::Fault("sfnt: table directory past the end of the program"),
         Class::A,
     ),
     // bk_t0_trunc
@@ -306,6 +357,59 @@ const SHAPES: &[(Holder, Key, Failure, Class)] = &[
         Key::FontFile3Type1C,
         Failure::Fault("empty font program"),
         Class::B,
+    ),
+    // cff_two (S1-280-P3f measure `p3f`: gs:gsstop 0), cff_TrueType (measure `p3f_rev`, the same)
+    (
+        Holder::Type1,
+        Key::FontFile3Type1C,
+        Failure::Fault("several fonts in CFF"),
+        Class::B,
+    ),
+    (
+        Holder::TrueType,
+        Key::FontFile3Type1C,
+        Failure::Fault("several fonts in CFF"),
+        Class::B,
+    ),
+    // cff_otf_t1, cff_otf_tt, cff_otf_mm (S1-296 measure `s296`), mf_mm (measure `s296b`)
+    (
+        Holder::Type1,
+        Key::FontFile3OpenType,
+        Failure::Fault("several fonts in CFF"),
+        Class::B,
+    ),
+    (
+        Holder::TrueType,
+        Key::FontFile3OpenType,
+        Failure::Fault("several fonts in CFF"),
+        Class::B,
+    ),
+    (
+        Holder::MMType1,
+        Key::FontFile3OpenType,
+        Failure::Fault("several fonts in CFF"),
+        Class::B,
+    ),
+    (
+        Holder::MMType1,
+        Key::FontFile3Type1C,
+        Failure::Fault("several fonts in CFF"),
+        Class::B,
+    ),
+    // mf_j (S1-296 measure `s296b`: gs:gsstop 901), cff_cid0 (measure `s296`: blank in gs with and
+    // without the program, its ordering is Identity)
+    (
+        Holder::CidType0,
+        Key::FontFile3CidType0C,
+        Failure::Fault("several fonts in CFF"),
+        Class::A,
+    ),
+    // cff_otf_cid0 (S1-296 measure `s296`: blank as cff_cid0); the class is that of mf_j by analogy
+    (
+        Holder::CidType0,
+        Key::FontFile3OpenType,
+        Failure::Fault("several fonts in CFF"),
+        Class::A,
     ),
     // bk_flate_bad, bk_t1_flate_bad, bk_cff_flate_bad
     (

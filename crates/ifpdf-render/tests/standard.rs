@@ -84,6 +84,7 @@ fn pages() -> Vec<Page> {
     out.extend(standard::t3::paints());
     out.extend(standard::t3::transparency());
     out.extend(standard::t3::parts());
+    out.extend(standard::t3::masks());
     out.extend(standard::blend::pages());
     out.extend(standard::ops::pages());
     out

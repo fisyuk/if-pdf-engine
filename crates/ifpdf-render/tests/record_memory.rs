@@ -7,7 +7,8 @@
 //! does (diff review P3, finding 1). On the image pages that window cuts the image (S1-207 D4),
 //! on the shading page the shading's drawing rectangle (S1-230 D3): the whole page's record does
 //! not serve it, so its first render puts the window's own record and the second is served from
-//! it. T3 of brief S1-206: a capture in progress is charged to the store's limit. A counting
+//! it. T3 of brief S1-206: a capture in progress is charged to the store's limit. T3 of brief
+//! S1-301 P1: a cut render's capture in progress is dropped at `cut_page_bytes`. A counting
 //! global allocator gives the live heap and its peak; the cases run one at a time.
 #![allow(unsafe_code)]
 
@@ -82,7 +83,11 @@ const PAGE: (u32, u32) = (720, 480);
 /// A DeviceCMYK 8-bit image of 300 × 200 samples of a fixed pseudo-random sequence, at 2.4
 /// device pixels per sample.
 fn image() -> Vec<u8> {
-    let (w, h) = (300usize, 200usize);
+    image_of(300, 200)
+}
+
+/// [`image`] of `w` × `h` samples.
+fn image_of(w: usize, h: usize) -> Vec<u8> {
     let mut state = 0x9e37_79b9_7f4a_7c15u64;
     let data: Vec<u8> = (0..w * h * 4)
         .map(|_| {
@@ -279,6 +284,68 @@ fn capture_within_limit() {
         "fresh {d_fresh}, with the store {d_store}"
     );
     assert!(stored.plates == fresh.plates, "the plates differ");
+}
+
+/// T3 of brief S1-301 P1 (D2): a window that leaves out a few page rows cuts both draws of the
+/// skewed image before their first row. Under `cut_page_bytes` 0 the capture is dropped as it
+/// grows: the peak live heap of the render passes a render's without a store by at most two
+/// hand-overs of 4 MiB and what the store holds after it, where the record takes 32 MiB or more;
+/// its prepared page is kept and serves the next call.
+#[test]
+fn cut_capture_dropped_at_bound() {
+    // Before the page: its image of several MB would count in another case's peak.
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    // 1.5 device pixels per sample: a run of the record per sample and row. Two draws: the record
+    // passes what the storeless render holds in its windows.
+    let (w, h) = (1440usize, 960usize);
+    let doc = page(
+        "/G1 gs q 648 24 72 456 0 0 cm /Im1 Do /Im1 Do Q",
+        "/XObject << /Im1 5 0 R >> /ExtGState << /G1 << /ca 0.5 >> >>",
+        vec![image_of(w, h)],
+    );
+    let page = doc.page(1).expect("a page").expect("the page");
+    let mut options = Options::new(216);
+    options.threads = 1;
+    options.window = Some(Window {
+        x: 0,
+        y: 0,
+        width: PAGE.0 * 3,
+        height: PAGE.1 * 3 - 32,
+    });
+    let kept = KeptDocument::new(Arc::clone(&doc), u64::MAX);
+    options.kept = Some(kept.clone());
+    render(&doc, &page, &options).expect("the render that keeps its record");
+    let stats = kept.stats();
+    let record = stats.held - stats.prepared_held - (w * h * 4) as u64;
+    eprintln!("the record {record}");
+    assert!(stats.pages == 1 && record >= 32 << 20, "{stats:?}");
+    options.kept = None;
+    kept.clear();
+    let (fresh, d_fresh) = peak_above(|| render(&doc, &page, &options).expect("the fresh render"));
+    assert!(
+        record as usize > d_fresh + (8 << 20),
+        "a record of {record} held to the end would stay within the bound of {d_fresh}"
+    );
+    let kept = KeptDocument::new(Arc::clone(&doc), u64::MAX);
+    options.kept = Some(kept.clone());
+    options.limits.cut_page_bytes = 0;
+    let (stored, d_store) =
+        peak_above(|| render(&doc, &page, &options).expect("the render with the store"));
+    let stats = kept.stats();
+    eprintln!("peak above the start: fresh {d_fresh}, with the store {d_store}, {stats:?}");
+    assert!(
+        d_store <= d_fresh + (8 << 20) + stats.held as usize,
+        "fresh {d_fresh}, with the store {d_store}, {stats:?}"
+    );
+    assert_eq!(
+        (stats.cut_pages_dropped, stats.pages, stats.prepared),
+        (1, 0, 1),
+        "{stats:?}"
+    );
+    assert!(stored.plates == fresh.plates, "the plates differ");
+    let again = render(&doc, &page, &options).expect("the same call again");
+    assert_eq!(kept.stats().prepared_hits, 1, "{:?}", kept.stats());
+    assert!(again.plates == fresh.plates, "the replayed plates differ");
 }
 
 /// A zlib stream of stored blocks.

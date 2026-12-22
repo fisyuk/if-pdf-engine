@@ -177,11 +177,14 @@ fn header(data: &[u8], parsed: &mut Parsed) -> Result<(), Error> {
 fn colr(body: &[u8]) -> Result<Colr, Error> {
     let method = byte(body, 0)?;
     // PREC (byte 1) and APPROX (byte 2) do not affect parsing.
+    let rest = |at: usize| body.get(at..).map(<[u8]>::to_vec).unwrap_or_default();
     match method {
-        1 => Ok(Colr::Enumerated(be32(body, 3)?)),
-        2 => Ok(Colr::Icc(
-            body.get(3..).map(<[u8]>::to_vec).unwrap_or_default(),
-        )),
+        1 => match be32(body, 3)? {
+            14 => Ok(Colr::CieLab(rest(7))),
+            space => Ok(Colr::Enumerated(space)),
+        },
+        // METH 3, any ICC profile (T.801, `colr` of JPX), holds it as METH 2 does.
+        2 | 3 => Ok(Colr::Icc(rest(3))),
         _ => Ok(Colr::Other { method }),
     }
 }

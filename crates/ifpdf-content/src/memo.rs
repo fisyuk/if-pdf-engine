@@ -364,8 +364,8 @@ pub(crate) struct Memo<'d> {
     /// The parse of `/Differences` of shared Type 3 encodings by object number.
     pub(crate) differences: BTreeMap<ObjId, crate::font::Differences>,
     /// The parsed CMap streams by stream object (brief S1-41, R2): once per run, the weight goes
-    /// into `held` once; `Err` is the text of the font refusal.
-    pub(crate) cmaps: BTreeMap<ObjId, Result<Arc<crate::cmap::CMap>, String>>,
+    /// into `held` once; `Err` is the font refusal.
+    pub(crate) cmaps: BTreeMap<ObjId, Result<Arc<crate::cmap::CMap>, crate::cmap::CMapFault>>,
     /// How an ICCBased profile's header is read ([`Reads::profile_header`]).
     icc: IccRead,
     /// The headers of the ICCBased profiles read in this run, by profile object.

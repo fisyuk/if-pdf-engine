@@ -55,6 +55,7 @@ mod omitted;
 mod page;
 pub mod page_tree;
 mod read;
+mod repaired;
 mod resources;
 pub mod sign;
 mod transfer;
@@ -110,6 +111,7 @@ pub use read::CUT as GS_CUT;
 /// D5).
 pub use read::STOP as GS_STOP;
 pub use read::loop_refusal;
+pub use repaired::{REPAIR_REASONS, Repaired, RepairedSet};
 pub use resources::{Category, ResourceCategory, Resources};
 pub use transfer::steps as transfer_steps;
 pub use transfer::{Moved, Report, Transfer};

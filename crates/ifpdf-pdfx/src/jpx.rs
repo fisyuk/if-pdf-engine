@@ -78,6 +78,7 @@ pub(crate) fn read(facts: &Facts<'_>, id: ObjId) -> Read {
             .iter()
             .map(|colr| match colr {
                 Colr::Enumerated(space) => Some(*space),
+                Colr::CieLab(_) => Some(14),
                 _ => None,
             })
             .collect(),

@@ -1515,6 +1515,12 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
 
 impl Sink for Pass<'_, '_, '_> {
     fn omitted(&mut self, _: ifpdf_content::Omitted) {}
+
+    /// The paths are those the renderer draws.
+    fn draws_broken_cmaps(&self) -> bool {
+        true
+    }
+
     fn operator(&mut self, op: &Operator<'_>) -> Flow {
         match self.operator_inner(op) {
             Ok(()) => Flow::Continue,

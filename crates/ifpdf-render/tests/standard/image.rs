@@ -1106,5 +1106,199 @@ pub fn pages() -> Vec<Page> {
     out.extend(inline());
     out.extend(places());
     out.extend(twins());
+    out.extend(stencil_under_state_mask());
+    out.extend(own_smask_placement());
     out
+}
+
+fn stencil_mask_page(cell: &str, prior_fill: bool) -> Page {
+    let mut o = Objs::default();
+    let mask_form = o.add(stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 16 16] \
+         /Group << /Type /Group /S /Transparency /CS /DeviceGray >>",
+        b"1 g 0 0 16 16 re f",
+    ));
+    let stencil = o.add(image(
+        "/Width 1 /Height 1 /ImageMask true /BitsPerComponent 1",
+        &[0],
+    ));
+    let prior = if prior_fill {
+        "0.2 0.5 0.8 rg 2 2 2 2 re f "
+    } else {
+        ""
+    };
+    let content = format!("/M gs {prior}0.2 0.5 0.8 rg q 2.6 0 0 2.6 6.7 6.7 cm /S Do Q");
+    page(
+        cell.into(),
+        &format!(
+            "/XObject << /S {stencil} >> \
+             /ExtGState << /M << /Type /ExtGState /SMask << /S /Luminosity /G {mask_form} >> >> >>"
+        ),
+        content.as_bytes(),
+        o,
+        "",
+    )
+}
+
+fn stencil_mask_twin(cell: &str, prior_fill: bool) -> Page {
+    let mut o = Objs::default();
+    let mask_form = o.add(stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 16 16] \
+         /Group << /Type /Group /S /Transparency /CS /DeviceGray >>",
+        b"1 g 0 0 16 16 re f",
+    ));
+    let prior = if prior_fill {
+        "0.2 0.5 0.8 rg 2 2 2 2 re f "
+    } else {
+        ""
+    };
+    let content = format!("/M gs {prior}0.2 0.5 0.8 rg 7 7 2 2 re f");
+    page(
+        cell.into(),
+        &format!(
+            "/ExtGState << /M << /Type /ExtGState /SMask << /S /Luminosity /G {mask_form} >> >> >>"
+        ),
+        content.as_bytes(),
+        o,
+        "",
+    )
+}
+
+fn stencil_under_state_mask() -> Vec<Page> {
+    vec![
+        stencil_mask_page("mask.stencil.later", true),
+        stencil_mask_twin("mask.stencil.twin_later", true),
+    ]
+}
+
+#[test]
+fn mask_stencil_first_and_gs_mode() {
+    let first = stencil_mask_page("mask.stencil.first", false);
+    let first_twin = stencil_mask_twin("mask.stencil.twin_first", false);
+    let opts = crate::options(crate::Target::Plates);
+    let out_first = crate::run(&first.pdf, &opts).unwrap();
+    let out_twin = crate::run(&first_twin.pdf, &opts).unwrap();
+    assert_eq!(out_first.planes, out_twin.planes);
+    assert!(
+        !out_first
+            .warnings
+            .iter()
+            .any(|(c, _)| *c == "pdf.by_standard"),
+        "first stencil under state mask should not emit pdf.by_standard: {:?}",
+        out_first.warnings
+    );
+
+    let later = stencil_mask_page("mask.stencil.later", true);
+    let later_twin = stencil_mask_twin("mask.stencil.twin_later", true);
+    let mut gs_opts = crate::options(crate::Target::Plates);
+    gs_opts.gs_mode = true;
+    let out_gs = crate::run(&later.pdf, &gs_opts).unwrap();
+    let out_later_twin = crate::run(&later_twin.pdf, &gs_opts).unwrap();
+    assert_ne!(
+        out_gs.planes, out_later_twin.planes,
+        "gs_mode should fit later 1x1 stencil outside pixel centres"
+    );
+    assert!(
+        !out_gs.warnings.iter().any(|(c, _)| *c == "pdf.by_standard"),
+        "gs_mode should not emit IMAGE_MASK_FIT: {:?}",
+        out_gs.warnings
+    );
+}
+
+fn own_smask_6x6(cell: &str, cm: &str, with_smask: bool, with_state_mask: bool) -> Page {
+    let mut rgb = Vec::with_capacity(6 * 6 * 3);
+    for y in 0..6u8 {
+        for x in 0..6u8 {
+            rgb.extend_from_slice(&[20 + x * 35, 30 + y * 35, 220 - x * 20]);
+        }
+    }
+    let mut o = Objs::default();
+    let smask_key = if with_smask {
+        let s = o.add(image(
+            "/ColorSpace /DeviceGray /Width 6 /Height 6 /BitsPerComponent 8",
+            &[0xFF; 36],
+        ));
+        format!(" /SMask {s}")
+    } else {
+        String::new()
+    };
+    let im = o.add(image(
+        &format!("/ColorSpace /DeviceRGB /Width 6 /Height 6 /BitsPerComponent 8{smask_key}"),
+        &rgb,
+    ));
+    let mut res = format!("/XObject << /Im {im} >>");
+    let mut content = String::new();
+    if with_state_mask {
+        let mask_form = o.add(stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 16 16] \
+             /Group << /Type /Group /S /Transparency /CS /DeviceGray >>",
+            b"0.5 g 0 0 16 16 re f",
+        ));
+        res.push_str(&format!(
+            " /ExtGState << /M << /Type /ExtGState /SMask << /S /Luminosity /G {mask_form} >> >> >>"
+        ));
+        content.push_str("/M gs ");
+    }
+    content.push_str(&format!("q {cm} cm /Im Do Q"));
+    page(cell.into(), &res, content.as_bytes(), o, "")
+}
+
+fn own_smask_placement() -> Vec<Page> {
+    vec![
+        own_smask_6x6("mask.own.centres", "10.8 0 0 10.8 2.6 2.6", true, false),
+        own_smask_6x6(
+            "mask.own.twin_centres",
+            "10.8 0 0 10.8 2.6 2.6",
+            false,
+            false,
+        ),
+        own_smask_6x6(
+            "mask.own.under_state",
+            "10.002 0 0 10.002 2.999 2.999",
+            true,
+            true,
+        ),
+        own_smask_6x6(
+            "mask.own.twin_under_state",
+            "10.002 0 0 10.002 2.999 2.999",
+            false,
+            false,
+        ),
+    ]
+}
+
+#[test]
+fn mask_own_whole_and_gs_mode() {
+    let whole = own_smask_6x6("mask.own.whole", "10 0 0 10 3 3", true, false);
+    let opts = crate::options(crate::Target::Plates);
+    let out_whole = crate::run(&whole.pdf, &opts).unwrap();
+    assert!(
+        !out_whole
+            .warnings
+            .iter()
+            .any(|(c, _)| *c == "pdf.by_standard"),
+        "whole-pixel own /SMask should not emit pdf.by_standard: {:?}",
+        out_whole.warnings
+    );
+
+    let centres = own_smask_6x6("mask.own.centres", "10.8 0 0 10.8 2.6 2.6", true, false);
+    let twin = own_smask_6x6(
+        "mask.own.twin_centres",
+        "10.8 0 0 10.8 2.6 2.6",
+        false,
+        false,
+    );
+    let mut gs_opts = crate::options(crate::Target::Plates);
+    gs_opts.gs_mode = true;
+    let out_gs = crate::run(&centres.pdf, &gs_opts).unwrap();
+    let out_twin = crate::run(&twin.pdf, &gs_opts).unwrap();
+    assert_ne!(
+        out_gs.planes, out_twin.planes,
+        "gs_mode should fit own /SMask 2.6..13.4 differently from pixel centres"
+    );
+    assert!(
+        !out_gs.warnings.iter().any(|(c, _)| *c == "pdf.by_standard"),
+        "gs_mode should not emit IMAGE_MASK_FIT: {:?}",
+        out_gs.warnings
+    );
 }

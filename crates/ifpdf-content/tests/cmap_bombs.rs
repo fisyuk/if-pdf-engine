@@ -1,5 +1,6 @@
 //! CMap stream bombs (brief S1-41, R13): overlapping unsorted ranges and a long string are within
 //! the time limit; rectangles and `usecmap` are not expanded.
+mod common;
 #[path = "../../ifpdf-cos/tests/cpu_time/mod.rs"]
 mod cpu_time;
 
@@ -34,6 +35,7 @@ fn body(records: &str) -> Vec<u8> {
 /// (brief S1-81-P3).
 const OVERLAP_LIMIT: Duration = Duration::from_millis(1600);
 const WIDE_LIMIT: Duration = Duration::from_secs(5);
+const CHAIN_LIMIT: Duration = Duration::from_secs(5);
 
 /// 100,000 overlapping unsorted ranges × a string of 1 million codes.
 #[test]
@@ -109,7 +111,7 @@ fn too_many_records() {
     }
     records.push_str("endcidchar\n");
     let err = load_stream(&body(&records)).unwrap_err();
-    assert!(err.contains("CMap entries"), "{err}");
+    assert!(err.text.contains("CMap entries"), "{err}");
 }
 
 /// `<00000000> <FFFFFFFF>` is one record, not 4 billion codes.
@@ -171,4 +173,69 @@ fn tounicode_entries() {
 fn tounicode_range_bomb() {
     let body = b"begincmap 1 beginbfrange <00000000> <FFFFFFFF> <0041> endbfrange endcmap";
     assert!(ifpdf_content::cmap::load_tounicode(body).is_err());
+}
+
+/// A code of 1 MB named by a warning, then 200,000 empty sections: the warning is not copied per
+/// section, and names at most 8 bytes of the code.
+#[test]
+fn tounicode_long_code_many_sections() {
+    let mut body = b"begincmap 1 beginbfchar <".to_vec();
+    body.resize(body.len() + 2_000_000, b'4');
+    body.extend_from_slice(b"> <> endbfchar\n");
+    body.extend_from_slice(&b"beginbfchar endbfchar\n".repeat(200_000));
+    body.extend_from_slice(b"endcmap");
+    let (spent, map) = cpu_time::spent(|| ifpdf_content::cmap::load_tounicode(&body).unwrap());
+    assert!(spent < OVERLAP_LIMIT, "{spent:?}");
+    let sizes: Vec<_> = map.warnings().iter().map(|w| w.text.len()).collect();
+    assert!(matches!(sizes[..], [size] if size < 1000), "{sizes:?}");
+}
+
+/// A chain of 128 `/UseCMap` streams and a string of 1 million codes that none of them maps: every
+/// code walks the whole chain.
+#[test]
+fn long_chain_long_string() {
+    let map = |base: &str| {
+        let body = "begincmap 1 begincodespacerange <0000> <FFFF> endcodespacerange \
+                    1 begincidchar <0000> 1 endcidchar endcmap";
+        common::stream(format!("/Type /CMap {base}").as_bytes(), body.as_bytes())
+    };
+    let bases = (41..169).map(|base| map(&format!("/UseCMap {base} 0 R")));
+    let streams: Vec<_> = (40..).zip(bases.chain([map("")])).collect();
+    let content = format!("BT /F 10 Tf <{}> Tj ET", "4142".repeat(1_000_000));
+    let page = common::Page::new(content.as_bytes(), b"<</Font <</F 14 0 R>>>>")
+        .obj(14, b"<</Type /Font /Subtype /Type0 /BaseFont /X /Encoding 40 0 R /DescendantFonts [<</Type /Font /Subtype /CIDFontType2 /BaseFont /X /CIDSystemInfo <</Registry (Adobe) /Ordering (Identity) /Supplement 0>> /DW 1000>>]>>")
+        .objs(&streams)
+        .bytes();
+    let (spent, (_, sink)) = cpu_time::spent(|| common::run(&page));
+    eprintln!("chain {spent:?}");
+    assert_eq!(sink.glyphs.len(), 1_000_000);
+    assert!(sink.glyphs.iter().all(|glyph| glyph.0 == 0));
+    assert!(spent < CHAIN_LIMIT, "{spent:?}");
+}
+
+/// The entries of a CMap stream are held while its bases are read: a `/UseCMap` cycle of 20 streams
+/// of 10,000 entries each meets `Limits::held` before the cycle is found, one of 2 is a refused font.
+/// Catches the entries counted only once a CMap is built, which a refused one never is.
+#[test]
+fn chain_entries_are_held_while_the_bases_are_read() {
+    let chars: String = (0..10_000).map(|k| format!("<{k:04X}> {k} ")).collect();
+    let records = body(&format!("10000 begincidchar {chars} endcidchar"));
+    let run = |streams: u32| {
+        let map = |object: u32| {
+            let base = 40 + (object - 39) % streams;
+            let dict = format!("/Type /CMap /UseCMap {base} 0 R");
+            (object, common::stream(dict.as_bytes(), &records))
+        };
+        let streams: Vec<_> = (40..40 + streams).map(map).collect();
+        let page = common::Page::new(b"BT /F 10 Tf <4142> Tj ET", b"<</Font <</F 14 0 R>>>>")
+            .obj(14, b"<</Type /Font /Subtype /Type0 /BaseFont /X /Encoding 40 0 R /DescendantFonts [<</Type /Font /Subtype /CIDFontType2 /BaseFont /X /CIDSystemInfo <</Registry (Adobe) /Ordering (Identity) /Supplement 0>> /DW 1000>>]>>")
+            .objs(&streams)
+            .bytes();
+        let mut options = ifpdf_content::Options::default();
+        options.limits.held = 4 << 20;
+        common::run_with(&page, options, &mut Default::default())
+    };
+    run(2).unwrap();
+    let error = run(20).unwrap_err();
+    assert_eq!(error.kind, ifpdf_model::ErrorKind::Limit, "{error}");
 }

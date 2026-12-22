@@ -17,6 +17,8 @@
 - [Objects left out](omitted.md): the record of every object a drawn page leaves out,
   its reasons, its limit and what stays the same across options; its
   [schema](omitted-schema.json) for `-sifPDFOmitted`.
+- [Objects drawn with a repair](repaired.md): the record of every object a page draws although
+  something the file gives for it was skipped or replaced, its reasons and its limit.
 - [Limits and protection](limits.md): what each operation may count, decode and hold,
   the default of every limit, and what happens when one is hit.
 - [Using the engine as a library](embedding.md): depending on the crates, the entry

@@ -11,7 +11,9 @@ use std::fmt::Write as _;
 use ifpdf_cos::{Error, Object};
 
 use super::Annotation;
-use super::border::{BorderNote, Dash, Key, LinkView, Resolve, dash_of, number, numbers_of, read};
+use super::border::{
+    BorderNote, Dash, Key, LinkView, Resolve, Styles, dash_of, number, numbers_of, read,
+};
 use crate::value::Value;
 
 /// The `pdf.gs_reading` notes of a drawn own appearance (brief S1-171, D2): ISO 32000-2 Table 166
@@ -342,20 +344,37 @@ impl Annotation {
     /// The own appearance gs draws for this annotation without `/AP` (brief S1-171, D1–D4;
     /// `docs/research/29` §1.6). A `Link` is answered by [`Annotation::link_view`], and where it
     /// answers [`LinkView::Other`] by the shapes of D4. The other subtypes of D2 are drawn in the
-    /// shapes measured equal to their twins; every other shape, a subtype outside D2, an
-    /// annotation with `NoRotate` on a rotated page, or one with `/BM`, `/IT` outside a `FreeText`
-    /// callout or `/Path` outside a `Polygon` and a `PolyLine`, is [`OwnAppearance::Other`]. A key
+    /// shapes measured equal to their twins; every other shape, a subtype outside D2, or an
+    /// annotation with `/IT` outside a `FreeText` callout and a `Line` or `/Path` outside a
+    /// `Polygon`, a `PolyLine`, an `Ink` and a `Square`, is [`OwnAppearance::Other`]. `NoRotate`
+    /// on a rotated page and `/BM` are not read here: the render turns and blends the pieces
+    /// (brief S1-280 P3, M5). A key
     /// of a wrong type gs stops on is [`OwnAppearance::Halted`] with a text of [`OWN_STOP`] (brief
     /// S1-179 P2, D6).
     pub fn own_appearance(&self, reads: &mut dyn Resolve) -> Result<OwnAppearance, Error> {
+        self.own_appearance_read(reads, false)
+    }
+
+    /// [`Annotation::own_appearance`] in the standard reading (`gs` false) or the gs reading
+    /// (`gs` true; the render's gs mode): a `Link` without `/AP` with `/BS /S` of `/B`, `/I`, `/U`
+    /// or `/Border` corner radii is drawn by its style (brief S1-280 P3, M5; coordinator ruling
+    /// 2): `/U` one line along the bottom of `/Rect` and the radii the rounded frame in the
+    /// standard reading, the solid frame in the gs reading; `/B` and `/I` the solid frame in both
+    /// (`Annotation::link_styled`).
+    pub fn own_appearance_read(
+        &self,
+        reads: &mut dyn Resolve,
+        gs: bool,
+    ) -> Result<OwnAppearance, Error> {
         let subtype = self.subtype.as_bytes();
         if subtype == b"Link" {
-            let (view, stop) = self.link_view_text(reads, true)?;
+            let styles = if gs { Styles::Gs } else { Styles::Standard };
+            let (view, stop, shape) = self.link_styled(reads, true, styles)?;
             return Ok(match view {
                 LinkView::Empty(note) => OwnAppearance::Empty(note),
                 LinkView::Border(border, note) => OwnAppearance::Drawn(OwnDrawing {
                     pieces: vec![OwnPiece {
-                        text: border.content(),
+                        text: shape.content(&border),
                         opacity: None,
                         kind: OwnKind::Plain,
                     }],
@@ -370,15 +389,18 @@ impl Annotation {
         let Some(rect) = self.rect else {
             return Ok(OwnAppearance::Other);
         };
-        // `/IT` is read only on a `FreeText` with `/CL` (P2 E5).
-        let it_read = subtype == b"FreeText" && value.key(b"CL").is_some();
+        // `/IT` is read only on a `FreeText` with `/CL` (P2 E5); a `Line` draws as without it
+        // (brief S1-280 P3, M5: gs draws `/IT /LineArrow` and `/LineDimension` as the `Line`
+        // without `/IT`, measure `m5_other2`, `ln_it`, `ln_it_dim`; Table 178 names an intent,
+        // not a look).
+        let it_read = (subtype == b"FreeText" && value.key(b"CL").is_some()) || subtype == b"Line";
         // Brief S1-179 P2, D5: `/BE` is not read (`be_*`), nor `/Path` on a `Polygon` (`path_pg_v`;
-        // without `/Vertices`, D7); a `PolyLine` and an `Ink` read it (D6, D8).
-        if self.pending.no_rotate
-            || [b"BM".as_slice(), b"Path"].iter().any(|key| {
-                value.key(key).is_some()
-                    && !(*key == b"Path" && matches!(subtype, b"Polygon" | b"PolyLine" | b"Ink"))
-            })
+        // without `/Vertices`, D7); a `PolyLine` and an `Ink` read it (D6, D8). A `Square` draws as
+        // without it (brief S1-280 P3, M5: not a `Square` key, ISO 32000-2 Table 180; gs draws it
+        // so, measure `m5_other2`, `sq_path`). `NoRotate` on a turned page and `/BM` are the
+        // render's: it turns and blends the pieces (brief S1-280 P3, M5; §12.5.3, Table 166).
+        if (value.key(b"Path").is_some()
+            && !matches!(subtype, b"Polygon" | b"PolyLine" | b"Ink" | b"Square"))
             || (value.key(b"IT").is_some() && !it_read)
         {
             return Ok(OwnAppearance::Other);

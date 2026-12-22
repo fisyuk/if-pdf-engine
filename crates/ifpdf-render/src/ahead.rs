@@ -35,10 +35,6 @@ const WINDOW: u64 = 4 << 20;
 /// The least reservation of a chunk: a chunk reserves twice the largest chunk of its draw so far,
 /// within this and the chunk cap.
 const RESERVE_MIN: u64 = 64 << 10;
-/// The room a draw that goes ahead on the one-band target without a window needs above the live
-/// bytes under `limits.memory` (S1-269 D4), so that the records, which enter no limit check, move
-/// no refusal.
-const ROOM: u64 = 8 << 20;
 /// G's floor in production (D4): the least measure of a draw that goes ahead. Step 6.2 of the
 /// brief (`measurements.md`): on b5-01's quick call every draw under it lost time with G (the
 /// largest such measure 68 040), every draw over it gained (the smallest 224 432); the bin edge
@@ -195,7 +191,10 @@ pub(crate) fn spans(
 /// A draw's rows ahead, if it goes ahead (S1-269 D1 "Which draws", D4; S1-277 D0, D1, D3): a
 /// target with workers, rows to walk, on a target other than the one-band one without a window a
 /// `Skew` draw, a measure at G's floor at least, and the room under `limits.memory` above the live
-/// bytes. The caller checks the draw's own exclusions (a valued draw, a row command, a Flate
+/// bytes. The room is the most G holds for the draw, so that the records, which enter no limit
+/// check, move no refusal (S1-277 P2 D4): the window and one chunk cap a worker,
+/// `params.window + workers × params.cap` (on the one-band target without a window 4 MiB +
+/// `workers` × 1 MiB). The caller checks the draw's own exclusions (a row command, a Flate
 /// restart index).
 pub(crate) fn start(
     dev: &mut Device<'_>,
@@ -218,11 +217,8 @@ pub(crate) fn start(
     if u64::from(j1 - j0).saturating_mul(width) < params.floor {
         return None;
     }
-    // S1-277 D3: elsewhere the room is the most G holds, the window and one chunk cap a worker.
-    let room = match band {
-        true => ROOM,
-        false => (params.window).saturating_add((workers as u64).saturating_mul(params.cap)),
-    };
+    // S1-277 D3, P2 D4: the room is the most G holds, the window and one chunk cap a worker.
+    let room = (params.window).saturating_add((workers as u64).saturating_mul(params.cap));
     let live = dev.memory_now().saturating_add(dev.images.held);
     if dev.limits.memory.saturating_sub(live) < room {
         return None;

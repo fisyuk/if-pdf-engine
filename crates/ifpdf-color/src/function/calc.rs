@@ -885,4 +885,600 @@ impl Program {
         }
         Ok(quirks)
     }
+
+    /// Sound abstract interpretation over `ops` on `[lo, hi]` (D2 of S1-298): returning `true`
+    /// proves `eval` cannot fault and produces finite non-boolean outputs for all inputs in
+    /// `[lo, hi]`.
+    pub(super) fn fault_free(
+        &self,
+        domain: &[f32],
+        range: Option<&[f32]>,
+        dims: (usize, usize),
+        lo: &[f32],
+        hi: &[f32],
+        budget: &mut usize,
+    ) -> bool {
+        let (inputs, outputs) = dims;
+        let Some(range) = range else {
+            return false;
+        };
+        if inputs > STACK
+            || domain.len() < 2 * inputs
+            || range.len() < 2 * outputs
+            || lo.len() < inputs
+            || hi.len() < inputs
+            || domain.iter().take(2 * inputs).any(|v| !v.is_finite())
+            || range.iter().take(2 * outputs).any(|v| !v.is_finite())
+        {
+            return false;
+        }
+        let mut stack = Vec::with_capacity(inputs);
+        for (d, (&l, &h)) in lo.iter().zip(hi).take(inputs).enumerate() {
+            let c_lo = clamp(l, domain, d);
+            let c_hi = clamp(h, domain, d);
+            if !c_lo.is_finite() || !c_hi.is_finite() || c_lo > c_hi {
+                return false;
+            }
+            stack.push(AVal::Num(c_lo, c_hi));
+        }
+        if !analyze_ops(&self.ops, &mut stack, budget) {
+            return false;
+        }
+        if stack.len() < outputs {
+            return false;
+        }
+        stack
+            .iter()
+            .skip(stack.len() - outputs)
+            .all(|val| matches!(val, AVal::Int(..) | AVal::Num(..)))
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum AVal {
+    Int(i32, i32),
+    Num(f32, f32),
+    Bool,
+}
+
+impl AVal {
+    fn into_num(self) -> Option<(f32, f32)> {
+        match self {
+            AVal::Int(lo, hi) => Some(int_to_num(i64::from(lo), i64::from(hi))),
+            AVal::Num(lo, hi) => Some((lo, hi)),
+            AVal::Bool => None,
+        }
+    }
+}
+
+/// Exact outward `i64` interval -> `f32` interval conversion (`i32` has 31 value bits vs `f32` 24).
+fn int_to_num(lo: i64, hi: i64) -> (f32, f32) {
+    let mut f_lo = lo as f32;
+    if (f_lo as i128) > i128::from(lo) {
+        f_lo = f_lo.next_down();
+    }
+    let mut f_hi = hi as f32;
+    if (f_hi as i128) < i128::from(hi) {
+        f_hi = f_hi.next_up();
+    }
+    (f_lo, f_hi)
+}
+
+fn push_aval(stack: &mut Vec<AVal>, val: AVal) -> bool {
+    if stack.len() >= STACK {
+        return false;
+    }
+    stack.push(val);
+    true
+}
+
+fn join_stacks(a: &[AVal], b: &[AVal]) -> Option<Vec<AVal>> {
+    if a.len() != b.len() {
+        return None;
+    }
+    let mut joined = Vec::with_capacity(a.len());
+    for (&x, &y) in a.iter().zip(b) {
+        let val = match (x, y) {
+            (AVal::Int(x0, x1), AVal::Int(y0, y1)) => AVal::Int(x0.min(y0), x1.max(y1)),
+            (AVal::Num(x0, x1), AVal::Num(y0, y1)) => AVal::Num(x0.min(y0), x1.max(y1)),
+            (AVal::Int(x0, x1), AVal::Num(y0, y1)) | (AVal::Num(y0, y1), AVal::Int(x0, x1)) => {
+                let (ix0, ix1) = int_to_num(i64::from(x0), i64::from(x1));
+                AVal::Num(ix0.min(y0), ix1.max(y1))
+            }
+            (AVal::Bool, AVal::Bool) => AVal::Bool,
+            _ => return None,
+        };
+        joined.push(val);
+    }
+    Some(joined)
+}
+
+fn corner_minmax(
+    ax: (f32, f32),
+    bx: (f32, f32),
+    f: impl Fn(f32, f32) -> f32,
+) -> Option<(f32, f32)> {
+    let [c0, c1, c2, c3] = [f(ax.0, bx.0), f(ax.0, bx.1), f(ax.1, bx.0), f(ax.1, bx.1)];
+    if !c0.is_finite() || !c1.is_finite() || !c2.is_finite() || !c3.is_finite() {
+        return None;
+    }
+    let lo = c0.min(c1).min(c2).min(c3);
+    let hi = c0.max(c1).max(c2).max(c3);
+    Some((lo, hi))
+}
+
+fn analyze_ops(ops: &[Op], stack: &mut Vec<AVal>, budget: &mut usize) -> bool {
+    for op in ops {
+        let Some(left) = budget.checked_sub(1) else {
+            return false;
+        };
+        *budget = left;
+        if !analyze_op(op, stack, budget) {
+            return false;
+        }
+    }
+    true
+}
+
+fn analyze_op(op: &Op, stack: &mut Vec<AVal>, budget: &mut usize) -> bool {
+    match op {
+        Op::Int(v) => push_aval(stack, AVal::Int(*v, *v)),
+        Op::Real(v) => v.is_finite() && push_aval(stack, AVal::Num(*v, *v)),
+        Op::Bool(_) => push_aval(stack, AVal::Bool),
+        Op::If(body) => {
+            let Some(AVal::Bool) = stack.pop() else {
+                return false;
+            };
+            let mut branch = stack.clone();
+            if !analyze_ops(body, &mut branch, budget) {
+                return false;
+            }
+            let Some(joined) = join_stacks(stack, &branch) else {
+                return false;
+            };
+            *stack = joined;
+            true
+        }
+        Op::IfElse(yes, no) => {
+            let Some(AVal::Bool) = stack.pop() else {
+                return false;
+            };
+            let mut yes_stack = stack.clone();
+            if !analyze_ops(yes, &mut yes_stack, budget) {
+                return false;
+            }
+            let mut no_stack = std::mem::take(stack);
+            if !analyze_ops(no, &mut no_stack, budget) {
+                return false;
+            }
+            let Some(joined) = join_stacks(&yes_stack, &no_stack) else {
+                return false;
+            };
+            *stack = joined;
+            true
+        }
+        Op::Add | Op::Sub | Op::Mul => {
+            let (Some(b), Some(a)) = (stack.pop(), stack.pop()) else {
+                return false;
+            };
+            let val = match (a, b) {
+                (AVal::Int(a0, a1), AVal::Int(b0, b1)) => {
+                    let (i64_lo, i64_hi) = match op {
+                        Op::Add => (i64::from(a0) + i64::from(b0), i64::from(a1) + i64::from(b1)),
+                        Op::Sub => (i64::from(a0) - i64::from(b1), i64::from(a1) - i64::from(b0)),
+                        _ => {
+                            let prods = [
+                                i64::from(a0) * i64::from(b0),
+                                i64::from(a0) * i64::from(b1),
+                                i64::from(a1) * i64::from(b0),
+                                i64::from(a1) * i64::from(b1),
+                            ];
+                            (
+                                *prods.iter().min().unwrap_or(&0),
+                                *prods.iter().max().unwrap_or(&0),
+                            )
+                        }
+                    };
+                    if i64_lo >= i64::from(i32::MIN) && i64_hi <= i64::from(i32::MAX) {
+                        AVal::Int(i64_lo as i32, i64_hi as i32)
+                    } else {
+                        let (ilo, ihi) = int_to_num(i64_lo, i64_hi);
+                        let ax = int_to_num(i64::from(a0), i64::from(a1));
+                        let bx = int_to_num(i64::from(b0), i64::from(b1));
+                        let Some((flo, fhi)) = corner_minmax(ax, bx, |x, y| float_op(op, x, y))
+                        else {
+                            return false;
+                        };
+                        let (lo, hi) = (ilo.min(flo), ihi.max(fhi));
+                        if !lo.is_finite() || !hi.is_finite() {
+                            return false;
+                        }
+                        AVal::Num(lo, hi)
+                    }
+                }
+                _ => {
+                    let (Some(ax), Some(bx)) = (a.into_num(), b.into_num()) else {
+                        return false;
+                    };
+                    let Some((mut lo, mut hi)) = corner_minmax(ax, bx, |x, y| float_op(op, x, y))
+                    else {
+                        return false;
+                    };
+                    // `AVal::Num` may hold a runtime `Value::Int`, for which `Machine::step`
+                    // uses exact `i32` arithmetic (`checked_*`). Widen by 1 ULP once `|bound| >= 2^24`
+                    // so exact `i32` results that round to nearest in `f32` stay contained.
+                    const EXACT_INT_LIMIT: f32 = 16_777_216.0; // 2^24
+                    if lo.abs() >= EXACT_INT_LIMIT {
+                        lo = lo.next_down();
+                    }
+                    if hi.abs() >= EXACT_INT_LIMIT {
+                        hi = hi.next_up();
+                    }
+                    if !lo.is_finite() || !hi.is_finite() {
+                        return false;
+                    }
+                    AVal::Num(lo, hi)
+                }
+            };
+            push_aval(stack, val)
+        }
+        Op::Div => {
+            let (Some(b), Some(a)) = (stack.pop(), stack.pop()) else {
+                return false;
+            };
+            let (Some(ax), Some(bx)) = (a.into_num(), b.into_num()) else {
+                return false;
+            };
+            if bx.0 <= 0.0 && 0.0 <= bx.1 {
+                return false;
+            }
+            let Some((lo, hi)) = corner_minmax(ax, bx, |x, y| x / y) else {
+                return false;
+            };
+            push_aval(stack, AVal::Num(lo, hi))
+        }
+        Op::Idiv | Op::Mod => {
+            let (Some(b), Some(a)) = (stack.pop(), stack.pop()) else {
+                return false;
+            };
+            let (AVal::Int(a0, a1), AVal::Int(b0, b1)) = (a, b) else {
+                return false;
+            };
+            if (b0 <= 0 && 0 <= b1) || (a0 == i32::MIN && b0 <= -1 && -1 <= b1) {
+                return false;
+            }
+            let val = if *op == Op::Idiv {
+                let corners = [a0 / b0, a0 / b1, a1 / b0, a1 / b1];
+                AVal::Int(
+                    *corners.iter().min().unwrap_or(&0),
+                    *corners.iter().max().unwrap_or(&0),
+                )
+            } else if a0 == a1 && b0 == b1 {
+                AVal::Int(a0 % b0, a0 % b0)
+            } else {
+                let m = i64::from(b0)
+                    .unsigned_abs()
+                    .max(i64::from(b1).unsigned_abs())
+                    - 1;
+                let lo = if a0 < 0 {
+                    i64::from(a0).max(-(m as i64)) as i32
+                } else {
+                    0
+                };
+                let hi = if a1 > 0 {
+                    i64::from(a1).min(m as i64) as i32
+                } else {
+                    0
+                };
+                AVal::Int(lo, hi)
+            };
+            push_aval(stack, val)
+        }
+        Op::Neg => {
+            let Some(a) = stack.pop() else {
+                return false;
+            };
+            let val = match a {
+                AVal::Int(a0, a1) => {
+                    if a0 == i32::MIN {
+                        let (lo, hi) = int_to_num(-i64::from(a1), -i64::from(a0));
+                        AVal::Num(lo, hi)
+                    } else {
+                        AVal::Int(-a1, -a0)
+                    }
+                }
+                AVal::Num(a0, a1) => AVal::Num(-a1, -a0),
+                AVal::Bool => return false,
+            };
+            push_aval(stack, val)
+        }
+        Op::Abs => {
+            let Some(a) = stack.pop() else {
+                return false;
+            };
+            let val = match a {
+                AVal::Num(a0, a1) => {
+                    if a0 >= 0.0 {
+                        AVal::Num(a0, a1)
+                    } else if a1 <= 0.0 {
+                        AVal::Num(-a1, -a0)
+                    } else {
+                        AVal::Num(0.0, (-a0).max(a1))
+                    }
+                }
+                AVal::Int(a0, a1) => {
+                    if a0 == i32::MIN {
+                        let (lo, hi) = int_to_num(
+                            if a1 >= 0 { 0 } else { -i64::from(a1) },
+                            -i64::from(i32::MIN),
+                        );
+                        AVal::Num(lo, hi)
+                    } else if a0 >= 0 {
+                        AVal::Int(a0, a1)
+                    } else if a1 <= 0 {
+                        AVal::Int(-a1, -a0)
+                    } else {
+                        AVal::Int(0, (-a0).max(a1))
+                    }
+                }
+                AVal::Bool => return false,
+            };
+            push_aval(stack, val)
+        }
+        Op::Ceiling | Op::Floor | Op::Truncate | Op::Round => {
+            let Some(a) = stack.pop() else {
+                return false;
+            };
+            let val = match a {
+                AVal::Int(a0, a1) => AVal::Int(a0, a1),
+                AVal::Num(a0, a1) => {
+                    let apply = |x: f32| match op {
+                        Op::Ceiling => x.ceil(),
+                        Op::Floor => x.floor(),
+                        Op::Truncate => x.trunc(),
+                        _ => (f64::from(x) + 0.5).floor() as f32,
+                    };
+                    let (r0, r1) = (apply(a0), apply(a1));
+                    if !r0.is_finite() || !r1.is_finite() {
+                        return false;
+                    }
+                    AVal::Num(r0.min(r1), r0.max(r1))
+                }
+                AVal::Bool => return false,
+            };
+            push_aval(stack, val)
+        }
+        Op::Sqrt => {
+            let Some((a0, a1)) = stack.pop().and_then(AVal::into_num) else {
+                return false;
+            };
+            if a0 < 0.0 {
+                return false;
+            }
+            let s0 = f64::from(a0).sqrt() as f32;
+            let s1 = f64::from(a1).sqrt() as f32;
+            if !s0.is_finite() || !s1.is_finite() {
+                return false;
+            }
+            push_aval(stack, AVal::Num(s0, s1))
+        }
+        Op::Ln | Op::Log => {
+            let Some((a0, a1)) = stack.pop().and_then(AVal::into_num) else {
+                return false;
+            };
+            if a0 <= 0.0 {
+                return false;
+            }
+            let eval_log = |x: f32| {
+                if *op == Op::Ln {
+                    libm::log(f64::from(x))
+                } else {
+                    libm::log10(f64::from(x))
+                }
+            };
+            let lo = (eval_log(a0) as f32).next_down();
+            let hi = (eval_log(a1) as f32).next_up();
+            if !lo.is_finite() || !hi.is_finite() {
+                return false;
+            }
+            push_aval(stack, AVal::Num(lo, hi))
+        }
+        Op::Sin | Op::Cos => {
+            if stack.pop().and_then(AVal::into_num).is_none() {
+                return false;
+            }
+            push_aval(stack, AVal::Num(-1.0, 1.0))
+        }
+        Op::Atan => {
+            let (Some(b), Some(a)) = (stack.pop(), stack.pop()) else {
+                return false;
+            };
+            let (Some((a0, a1)), Some((b0, b1))) = (a.into_num(), b.into_num()) else {
+                return false;
+            };
+            if (a0 <= 0.0 && 0.0 <= a1) && (b0 <= 0.0 && 0.0 <= b1) {
+                return false;
+            }
+            push_aval(stack, AVal::Num(0.0, 360.0))
+        }
+        Op::Exp => {
+            let (Some(b), Some(a)) = (stack.pop(), stack.pop()) else {
+                return false;
+            };
+            let (Some((a0, a1)), Some((b0, b1))) = (a.into_num(), b.into_num()) else {
+                return false;
+            };
+            if a0 < 0.0 {
+                if b0 != b1 || b0.trunc() != b0 || (a1 >= 0.0 && b0 < 0.0) {
+                    return false;
+                }
+            } else if a0 == 0.0 && b0 < 0.0 {
+                return false;
+            }
+            let mut v_min = f64::INFINITY;
+            let mut v_max = f64::NEG_INFINITY;
+            let bases = if a0 < 0.0 && a1 >= 0.0 {
+                [Some(a0), Some(0.0), Some(a1)]
+            } else {
+                [Some(a0), Some(a1), None]
+            };
+            for base in bases.into_iter().flatten() {
+                for exp in [b0, b1] {
+                    let v = libm::pow(f64::from(base), f64::from(exp));
+                    if !v.is_finite() {
+                        return false;
+                    }
+                    v_min = v_min.min(v);
+                    v_max = v_max.max(v);
+                }
+            }
+            let mut lo = (v_min as f32).next_down();
+            let hi = (v_max as f32).next_up();
+            if a0 >= 0.0 && lo < 0.0 {
+                lo = 0.0;
+            }
+            if !lo.is_finite() || !hi.is_finite() {
+                return false;
+            }
+            push_aval(stack, AVal::Num(lo, hi))
+        }
+        Op::Cvi => {
+            let Some(a) = stack.pop() else {
+                return false;
+            };
+            let val = match a {
+                AVal::Int(a0, a1) => AVal::Int(a0, a1),
+                AVal::Num(a0, a1) => AVal::Int(a0.trunc() as i32, a1.trunc() as i32),
+                AVal::Bool => return false,
+            };
+            push_aval(stack, val)
+        }
+        Op::Cvr => {
+            let Some((lo, hi)) = stack.pop().and_then(AVal::into_num) else {
+                return false;
+            };
+            push_aval(stack, AVal::Num(lo, hi))
+        }
+        Op::And | Op::Or | Op::Xor => {
+            let (Some(b), Some(a)) = (stack.pop(), stack.pop()) else {
+                return false;
+            };
+            let val = match (a, b) {
+                (AVal::Int(..), AVal::Int(..)) => AVal::Int(i32::MIN, i32::MAX),
+                (AVal::Bool, AVal::Bool | AVal::Int(..)) => AVal::Bool,
+                _ => return false,
+            };
+            push_aval(stack, val)
+        }
+        Op::Not => {
+            let Some(a) = stack.pop() else {
+                return false;
+            };
+            let val = match a {
+                AVal::Int(..) => AVal::Int(i32::MIN, i32::MAX),
+                AVal::Bool => AVal::Bool,
+                AVal::Num(..) => return false,
+            };
+            push_aval(stack, val)
+        }
+        Op::Bitshift => {
+            let (Some(b), Some(a)) = (stack.pop(), stack.pop()) else {
+                return false;
+            };
+            match (a, b) {
+                (AVal::Int(..), AVal::Int(..)) => push_aval(stack, AVal::Int(i32::MIN, i32::MAX)),
+                _ => false,
+            }
+        }
+        Op::Eq | Op::Ne => {
+            let (Some(b), Some(a)) = (stack.pop(), stack.pop()) else {
+                return false;
+            };
+            match (a, b) {
+                (AVal::Bool, AVal::Bool) => push_aval(stack, AVal::Bool),
+                (AVal::Bool, _) | (_, AVal::Bool) => false,
+                _ => push_aval(stack, AVal::Bool),
+            }
+        }
+        Op::Ge | Op::Gt | Op::Le | Op::Lt => {
+            let (Some(b), Some(a)) = (stack.pop(), stack.pop()) else {
+                return false;
+            };
+            match (a, b) {
+                (AVal::Bool, _) | (_, AVal::Bool) => false,
+                _ => push_aval(stack, AVal::Bool),
+            }
+        }
+        Op::Dup => {
+            let Some(&top) = stack.last() else {
+                return false;
+            };
+            push_aval(stack, top)
+        }
+        Op::Exch => {
+            let (Some(b), Some(a)) = (stack.pop(), stack.pop()) else {
+                return false;
+            };
+            push_aval(stack, b) && push_aval(stack, a)
+        }
+        Op::Pop => stack.pop().is_some(),
+        Op::Copy => {
+            let Some(AVal::Int(n0, n1)) = stack.pop() else {
+                return false;
+            };
+            if n0 != n1 {
+                return false;
+            }
+            let Ok(n) = usize::try_from(n0) else {
+                return false;
+            };
+            if n > stack.len() || stack.len() + n > STACK {
+                return false;
+            }
+            let from = stack.len() - n;
+            stack.extend_from_within(from..);
+            true
+        }
+        Op::Index => {
+            let Some(AVal::Int(n0, n1)) = stack.pop() else {
+                return false;
+            };
+            if n0 != n1 {
+                return false;
+            }
+            let Ok(n) = usize::try_from(n0) else {
+                return false;
+            };
+            if n >= stack.len() {
+                return false;
+            }
+            let Some(&val) = stack.get(stack.len() - 1 - n) else {
+                return false;
+            };
+            push_aval(stack, val)
+        }
+        Op::Roll => {
+            let (Some(AVal::Int(j0, j1)), Some(AVal::Int(n0, n1))) = (stack.pop(), stack.pop())
+            else {
+                return false;
+            };
+            if j0 != j1 || n0 != n1 {
+                return false;
+            }
+            let Ok(n) = usize::try_from(n0) else {
+                return false;
+            };
+            if n > stack.len() {
+                return false;
+            }
+            if n > 0 {
+                let from = stack.len() - n;
+                let shift = (i64::from(j0)).rem_euclid(n as i64) as usize;
+                if let Some(window) = stack.get_mut(from..) {
+                    window.rotate_right(shift);
+                }
+            }
+            true
+        }
+    }
 }

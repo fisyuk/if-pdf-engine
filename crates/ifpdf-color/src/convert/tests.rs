@@ -186,6 +186,70 @@ fn lab_file() -> Vec<u8> {
     out
 }
 
+/// S1-280 P3, security review of M4.4 (a): a held profile ([`held_profile`]) is cached by its
+/// bytes, so the cache charge covers them also when the profile does not load (bytes that are
+/// no ICC profile). Catches the 64-byte charge of the unloaded record that held 64 KiB.
+#[test]
+fn held_profile_charge_covers_its_key_bytes() {
+    let doc = Document::open(Bytes::from(lab_file()), &ifpdf_model::Limits::default()).unwrap();
+    let interpreter = Interpreter::new(&doc, ifpdf_content::Options::default())
+        .unwrap()
+        .value;
+    let page = doc.page(1).unwrap().unwrap();
+    let census = interpreter.inks(&page).unwrap();
+    let planes = crate::planes(&census.inks, &crate::Limits::default()).unwrap();
+    let mut c = Converter::new(&doc, &planes, &Options::default()).unwrap();
+    let bytes = vec![0u8; 64 << 10];
+    let before = c.cache.total();
+    assert!(
+        c.load_held(&bytes).unwrap().is_err(),
+        "zeros are no profile"
+    );
+    assert!(
+        c.cache.total() - before >= bytes.len(),
+        "{}",
+        c.cache.total()
+    );
+}
+
+/// S1-280 P3, diff review (item 1): a space over a held profile owns its bytes, and the record of
+/// the space keeps it alive, so each separate `Arc` of such a space (a new one per paint past the
+/// page's held spaces) is charged with them: the cache's limit then evicts them. The profile's own
+/// record is charged before. Catches the record charged without its space.
+#[test]
+fn a_space_over_a_held_profile_is_charged_with_it() {
+    let doc = Document::open(Bytes::from(lab_file()), &ifpdf_model::Limits::default()).unwrap();
+    let interpreter = Interpreter::new(&doc, ifpdf_content::Options::default())
+        .unwrap()
+        .value;
+    let page = doc.page(1).unwrap().unwrap();
+    let census = interpreter.inks(&page).unwrap();
+    let planes = crate::planes(&census.inks, &crate::Limits::default()).unwrap();
+    let mut c = Converter::new(&doc, &planes, &Options::default()).unwrap();
+    let bytes = vec![0u8; 64 << 10];
+    let _ = c.load_held(&bytes).unwrap();
+    let mut out = vec![0u16; planes.count()];
+    for paint in 0..2 {
+        let space = Arc::new(ColorSpace::IccBased {
+            n: 3,
+            p: None,
+            alternate: None,
+            alternate_dropped: false,
+            profile: held_profile(&bytes),
+        });
+        let before = c.cache.total();
+        c.convert_shade(
+            &space,
+            &[0.2, 0.4, 0.6],
+            Intent::RelativeColorimetric,
+            &mut out,
+        )
+        .unwrap();
+        let grown = c.cache.total() - before;
+        assert!(grown >= bytes.len(), "paint {paint}: {grown}");
+    }
+}
+
 /// T2 of S1-197 (lever (c)): a row of shading colours through
 /// [`Converter::convert_shade_row`] gives the values, notes, marks and `spent` of the same colours
 /// through [`Converter::convert_shade`] one by one: `DeviceRGB` to the CMYK planes and to an RGB
@@ -257,5 +321,279 @@ fn shade_row_equals_single_calls() {
             }
             assert_eq!(run(true), single);
         }
+    }
+}
+
+mod tint_safe {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use ifpdf_content::{ColorSpace, Inks, Interpreter};
+    use ifpdf_model::{Bytes, Document};
+
+    use super::*;
+    use crate::overrides::{Kind, Overrides};
+    use crate::{Intent, Limits, Options, Target, held_profile, planes_device, testing};
+
+    fn pdf_with_spaces(
+        spaces_dict: &str,
+        extra_objs: &[(u32, Vec<u8>)],
+        content: &[u8],
+    ) -> Vec<u8> {
+        let mut all = BTreeMap::new();
+        all.insert(1, b"<</Type /Catalog /Pages 2 0 R>>".to_vec());
+        all.insert(2, b"<</Type /Pages /Kids [3 0 R] /Count 1>>".to_vec());
+        all.insert(
+            3,
+            format!(
+                "<</Type /Page /Parent 2 0 R /MediaBox [0 0 16 16] /Resources << /ColorSpace << {spaces_dict} >> >> /Contents 4 0 R>>"
+            )
+            .into_bytes(),
+        );
+        all.insert(4, stream("", content));
+        for (id, body) in extra_objs {
+            all.insert(*id, body.clone());
+        }
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let size = all.keys().max().map_or(1, |max| max + 1);
+        let mut offsets = BTreeMap::new();
+        for (number, body) in &all {
+            offsets.insert(*number, out.len());
+            out.extend_from_slice(format!("{number} 0 obj\n").as_bytes());
+            out.extend_from_slice(body);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let xref = out.len();
+        out.extend_from_slice(format!("xref\n0 {size}\n").as_bytes());
+        out.extend_from_slice(b"0000000000 65535 f\r\n");
+        for number in 1..size {
+            match offsets.get(&number) {
+                Some(offset) => {
+                    out.extend_from_slice(format!("{offset:010} 00000 n\r\n").as_bytes())
+                }
+                None => out.extend_from_slice(b"0000000000 65535 f\r\n"),
+            }
+        }
+        out.extend_from_slice(
+            format!("trailer\n<</Size {size} /Root 1 0 R>>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+        );
+        out
+    }
+
+    fn setup(pdf: Vec<u8>) -> (Document, Inks, Vec<Arc<ColorSpace>>) {
+        let doc = Document::open(Bytes::from(pdf), &ifpdf_model::Limits::default()).unwrap();
+        let interpreter = Interpreter::new(&doc, ifpdf_content::Options::default())
+            .unwrap()
+            .value;
+        let page = doc.page(1).unwrap().unwrap();
+        let inks = interpreter.inks(&page).unwrap().inks;
+        let mut fills = Fills::default();
+        interpreter.run(&page, &mut fills).unwrap();
+        let spaces = fills.0.into_iter().map(|(s, _)| s).collect();
+        (doc, inks, spaces)
+    }
+
+    #[test]
+    fn target_direct_vs_alternate_and_cache_hit() {
+        // Separation /Spot (with faulting N -1) and /N (a prefix of None to test Spent::names).
+        let pdf = pdf_with_spaces(
+            "/S1 [/Separation /Spot /DeviceCMYK 10 0 R] /S2 [/Separation /N /DeviceCMYK 11 0 R]",
+            &[
+                (
+                    10,
+                    b"<</FunctionType 2 /Domain [0 1] /N -1 /C0 [0 0 0 0] /C1 [1 1 1 1]>>".to_vec(),
+                ),
+                (
+                    11,
+                    b"<</FunctionType 2 /Domain [0 1] /N 1 /C0 [0 0 0 0] /C1 [1 1 1 1]>>".to_vec(),
+                ),
+            ],
+            b"/S1 cs 0.5 scn 0 0 1 1 re f /S2 cs 0.5 scn 0 0 1 1 re f",
+        );
+        let (doc, inks, spaces) = setup(pdf);
+        let spot_fault = &spaces[0];
+        let name_prefix = &spaces[1];
+        let planes = crate::planes(&inks, &Limits::default()).unwrap();
+
+        let mut c = Converter::new(&doc, &planes, &Options::default()).unwrap();
+        // Direct spot on Target::Planes ignores the faulting tint function -> true.
+        assert!(c.tint_safe(spot_fault).unwrap());
+        // MaskGray uses Alternate -> evaluates N -1 -> false.
+        c.set_target(Target::MaskGray);
+        assert!(!c.tint_safe(spot_fault).unwrap());
+        c.set_target(Target::Planes);
+
+        // Repeated tint_safe calls hit Slot.tint_safe in place and keep Spent::names == [0, 0].
+        assert!(c.tint_safe(name_prefix).unwrap());
+        assert!(c.tint_safe(name_prefix).unwrap());
+        c.event();
+        assert_eq!(c.spent().names, [0, 0]);
+        // Subsequent image() on the same space triggers slot_of and records names_pending.
+        let mut out = Ink::new(&planes);
+        let _ = c
+            .image(
+                name_prefix,
+                &[0.5],
+                Intent::RelativeColorimetric,
+                false,
+                0,
+                false,
+                &mut out,
+            )
+            .unwrap();
+        c.event();
+        assert_eq!(c.spent().names, [1, 1]);
+    }
+
+    #[test]
+    fn overrides_image_set_caching() {
+        let pdf = pdf_with_spaces(
+            "/S1 [/Separation /Spot /DeviceCMYK 10 0 R]",
+            &[(
+                10,
+                b"<</FunctionType 2 /Domain [0 1] /N 1 /C0 [0 0 0 0] /C1 [1 0 0 0]>>".to_vec(),
+            )],
+            b"/S1 cs 0.5 scn 0 0 1 1 re f",
+        );
+        let (doc, _inks, spaces) = setup(pdf);
+        let space = &spaces[0];
+        // No spot plates: Separation goes via Alternate (building an ICC link in the active set).
+        let planes = crate::planes(&Inks::default(), &Limits::default()).unwrap();
+        let mut overrides = Overrides::default();
+        overrides.kind_mut(Kind::Image).output =
+            Some(testing::recipe(testing::PSO).bytes().unwrap().into());
+        let options = Options {
+            overrides: Some(Arc::new(overrides)),
+            ..Options::default()
+        };
+        let mut c = Converter::new(&doc, &planes, &options).unwrap();
+        c.set_kind(Some(Kind::Image));
+        assert!(c.tint_safe(space).unwrap());
+        // Page-wide set (0) stayed untouched; Image set cached the slot and built its link once.
+        assert_eq!(c.sets[0].cache.total(), 0);
+        let img_set = c.kind_set[Kind::Image.index()];
+        assert!(img_set != 0);
+        let cached_after_check = c.sets[img_set].cache.total();
+        assert!(cached_after_check > 0);
+        let links_after_check = c.spent().links;
+        let mut out = Ink::new(&planes);
+        let _ = c
+            .image(
+                space,
+                &[0.5],
+                Intent::RelativeColorimetric,
+                false,
+                0,
+                false,
+                &mut out,
+            )
+            .unwrap();
+        // Subsequent image() reuses the slot and link prepared in the Image set.
+        assert_eq!(c.sets[0].cache.total(), 0);
+        assert_eq!(c.spent().links, links_after_check);
+    }
+
+    #[test]
+    fn devicen_nchannel_mix() {
+        let pdf = pdf_with_spaces(
+            "/D1 [/DeviceN [/Spot1 /Cyan] /DeviceCMYK 10 0 R << /Subtype /NChannel /Colorants << /Spot1 [/Separation /Spot1 /DeviceCMYK 11 0 R] >> >>] \
+             /D2 [/DeviceN [/Spot1 /Cyan] /DeviceCMYK 10 0 R << /Subtype /NChannel /Colorants << /Spot1 [/Separation /Spot1 /DeviceCMYK 12 0 R] >> >>]",
+            &[
+                (
+                    10,
+                    stream(
+                        "/FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1 0 1]",
+                        b"{ pop pop 0 0 0 0 }",
+                    ),
+                ),
+                (
+                    11,
+                    b"<</FunctionType 2 /Domain [0 1] /N 1 /C0 [0 0 0 0] /C1 [0 1 0 0]>>".to_vec(),
+                ),
+                (
+                    12,
+                    b"<</FunctionType 2 /Domain [0 1] /N -1 /C0 [0 0 0 0] /C1 [0 1 0 0]>>".to_vec(),
+                ),
+            ],
+            b"/D1 cs 0.5 0.5 scn 0 0 1 1 re f /D2 cs 0.5 0.5 scn 0 0 1 1 re f",
+        );
+        let (doc, inks, spaces) = setup(pdf);
+        let planes = planes_device(&inks, &Limits::default(), &[b"Spot1".to_vec()]).unwrap();
+        let mut c = Converter::new(&doc, &planes, &Options::default()).unwrap();
+        assert!(c.tint_safe(&spaces[0]).unwrap());
+        assert!(!c.tint_safe(&spaces[1]).unwrap());
+    }
+
+    #[test]
+    fn indexed_and_short_table_fallback() {
+        let pdf = pdf_with_spaces(
+            "/I1 [/Indexed [/Separation /Spot /DeviceCMYK 10 0 R] 1 <00FF>] \
+             /I2 [/Indexed [/Separation /Spot /DeviceCMYK 11 0 R] 1 <00FF>] \
+             /I3 [/Indexed [/Separation /Spot /DeviceCMYK 11 0 R] 5 <00>]",
+            &[
+                (
+                    10,
+                    b"<</FunctionType 2 /Domain [0 1] /N 1 /C0 [0 0 0 0] /C1 [1 0 0 0]>>".to_vec(),
+                ),
+                (
+                    11,
+                    b"<</FunctionType 2 /Domain [0 1] /N -1 /C0 [0 0 0 0] /C1 [1 0 0 0]>>".to_vec(),
+                ),
+            ],
+            b"/I1 cs 0 scn 0 0 1 1 re f /I2 cs 0 scn 0 0 1 1 re f /I3 cs 0 scn 0 0 1 1 re f",
+        );
+        let (doc, _inks, spaces) = setup(pdf);
+        let planes = crate::planes(&Inks::default(), &Limits::default()).unwrap();
+        let mut c = Converter::new(&doc, &planes, &Options::default()).unwrap();
+        assert!(c.tint_safe(&spaces[0]).unwrap());
+        assert!(!c.tint_safe(&spaces[1]).unwrap());
+        // Short-table Indexed wraps Prepared::Refused { fallback: Fallback::Space(..) }.
+        assert!(!c.tint_safe(&spaces[2]).unwrap());
+    }
+
+    #[test]
+    fn icc_alternate_and_alternate_dropped() {
+        let pdf = pdf_with_spaces(
+            "/C1 [/ICCBased 10 0 R] /C2 [/ICCBased 11 0 R]",
+            &[
+                (
+                    10,
+                    stream(
+                        "/N 1 /Alternate [/Separation /Spot /DeviceCMYK 12 0 R]",
+                        b"badicc",
+                    ),
+                ),
+                (
+                    11,
+                    stream(
+                        "/N 1 /Alternate [/Separation /Spot /DeviceCMYK 13 0 R]",
+                        b"badicc",
+                    ),
+                ),
+                (
+                    12,
+                    b"<</FunctionType 2 /Domain [0 1] /N 1 /C0 [0 0 0 0] /C1 [1 0 0 0]>>".to_vec(),
+                ),
+                (
+                    13,
+                    b"<</FunctionType 2 /Domain [0 1] /N -1 /C0 [0 0 0 0] /C1 [1 0 0 0]>>".to_vec(),
+                ),
+            ],
+            b"/C1 cs 0.5 scn 0 0 1 1 re f /C2 cs 0.5 scn 0 0 1 1 re f",
+        );
+        let (doc, _inks, spaces) = setup(pdf);
+        let planes = crate::planes(&Inks::default(), &Limits::default()).unwrap();
+        let mut c = Converter::new(&doc, &planes, &Options::default()).unwrap();
+        assert!(c.tint_safe(&spaces[0]).unwrap());
+        assert!(!c.tint_safe(&spaces[1]).unwrap());
+
+        let dropped = Arc::new(ColorSpace::IccBased {
+            n: 1,
+            p: None,
+            alternate: None,
+            alternate_dropped: true,
+            profile: held_profile(b"not an icc profile"),
+        });
+        assert!(c.tint_safe(&dropped).unwrap());
     }
 }

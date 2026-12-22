@@ -73,7 +73,7 @@ pub mod transform_api;
 
 pub use convert::{
     Converter, Equivalent, Linearity, LinkKey, LinkStore, LinkTable, Op, Options, Painted,
-    ShadeSpace, SharedLink, Spent, blend_process, indexed_index, intent_of,
+    ShadeSpace, SharedLink, Spent, blend_process, held_profile, indexed_index, intent_of,
 };
 pub use keep::{KeepBlack, KeepCmyk, KeepGray, KeepRgb};
 pub use kinds::{COLOR_KINDS, ColorGs, ColorKind};
@@ -83,7 +83,10 @@ pub use overrides::{
     DeviceLink, DeviceLinkError, Kind, KindColor, LinkSample, Overrides, proof_chains,
 };
 pub use planes::{Ink, MAX_SPOTS, Planes, planes, planes_device, planes_status};
-pub use profiles::{Profiles, builtin_cmyk_profile, builtin_gray_profile, builtin_rgb_profile};
+pub use profiles::{
+    Profiles, builtin_cmyk_profile, builtin_gray_profile, builtin_rgb_profile,
+    builtin_romm_rgb_profile,
+};
 pub use quant::Intent;
 pub use targets::{BufferConvert, GroupSpace, Target, page_group_composes};
 

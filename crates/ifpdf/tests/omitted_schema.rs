@@ -27,12 +27,17 @@ fn schema_file() {
     );
 }
 
-/// The reasons table of the guide is `REASONS`: the same ids in the same order, each with its
-/// sentence.
+/// The reasons tables of the guide are `REASONS` and, for the repairs, `REPAIR_REASONS`: the same
+/// ids in the same order, each with its sentence.
 #[test]
 fn reasons_table() {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/guide/omitted.md");
-    let page = std::fs::read_to_string(path).expect("the guide page");
+    check_reasons("omitted.md", ifpdf_render::REASONS);
+    check_reasons("repaired.md", ifpdf_render::REPAIR_REASONS);
+}
+
+fn check_reasons(name: &str, listed: &[(&str, &str)]) {
+    let path = format!("{}/../../docs/guide/{name}", env!("CARGO_MANIFEST_DIR"));
+    let page = std::fs::read_to_string(&path).expect("the guide page");
     let mut lines = page.lines().skip_while(|l| !l.starts_with("| Reason |"));
     let rows: Vec<(String, String)> = lines
         .by_ref()
@@ -46,7 +51,7 @@ fn reasons_table() {
             }
         })
         .collect();
-    let reasons: Vec<(String, String)> = ifpdf_render::REASONS
+    let reasons: Vec<(String, String)> = listed
         .iter()
         .map(|(id, text)| ((*id).to_string(), (*text).to_string()))
         .collect();

@@ -244,6 +244,15 @@ fn stroke_reach((width, miter): (f32, f32), (_, join): (Cap, Join), m: [f32; 6])
     (f64::from(width) / 2.0 * stretch * factor).max(1.0)
 }
 
+/// S1-293: the reach of a stroke of the line `line` under the pen matrix `m` ([`stroke_reach`]).
+pub(super) fn line_reach(line: &ifpdf_content::Line, m: [f32; 6]) -> f64 {
+    stroke_reach(
+        (line.width.abs() as f32, line.miter as f32),
+        (cap(line.cap), join(line.join)),
+        m,
+    )
+}
+
 /// S1-215 P4 (C): a stroke's own share of the page's stroke counters, from the counters before it
 /// (`start`) and after it (`ran`, whose peaks and flags it counted from zero).
 fn own_share(start: &StrokeWork, ran: &StrokeWork) -> StrokeWork {
@@ -770,6 +779,14 @@ impl Device<'_> {
             })
         });
         let rows = match (drawn, window) {
+            // S1-293: in a rough render nothing of such a stroke is walked.
+            (Some(drawn), Some(window))
+                if self.image_cut.rough() && super::box_misses(drawn, window, cols) =>
+            {
+                self.image_cut.mark_cut();
+                let none = matches!(pass, Pass::Area | Pass::Shading).then(Runs::default);
+                return Ok((None, none));
+            }
             (Some(drawn), Some(window)) if super::box_misses(drawn, window, cols) => {
                 Some(super::NO_ROWS)
             }
@@ -816,7 +833,7 @@ impl Device<'_> {
             }
             Some(super::LazyClip::Area(area)) => self.glyph_cut(area),
             None => {
-                let area = self.area(&state.clip)?;
+                let area = self.draw_area(&state.clip)?;
                 self.glyph_cut(area)
             }
         };
@@ -1240,18 +1257,19 @@ impl Device<'_> {
     /// The frame of the implicit group of `B` ([`fill_stroke_frame`]): in a pattern cell in its tile
     /// ([`Device::offset`]) and no larger than the tile.
     pub(super) fn fill_stroke_frame(
-        &self,
+        &mut self,
         path: &ifpdf_content::Path,
         state: &GState<'_>,
     ) -> ifpdf_blend::Rect {
         let shift = self.offset();
-        self.tile_cut(fill_stroke_frame(
+        let frame = self.tile_cut(fill_stroke_frame(
             path,
             state,
             shift,
             self.width,
             self.height,
-        ))
+        ));
+        self.rough_frame(frame)
     }
 
     /// `B`, `b` with a pattern in the fill and/or the stroke under transparency (brief S1-85,

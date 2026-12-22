@@ -764,7 +764,7 @@ fn text_page(media: &str) -> PageSpec<'_> {
 
 const A4: &str = "0 0 595 842";
 
-/// Five A4 pages, the third with text in a font whose CMap the engine refuses: since S1-263 P5-6
+/// Five A4 pages, the third with text in a font whose `/W2` the engine refuses: since S1-263 P5-6
 /// the show is left out with its `font` record (formerly `render.not_ready` before any raster,
 /// the draft drawing the page without the text): the files of all pages, nothing `skipped`, no
 /// `render.draft`, and the third page's plates are those of its rectangle without the text.

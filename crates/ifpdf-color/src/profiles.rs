@@ -16,6 +16,7 @@ use ifpdf_icc::BpcMode;
 use ifpdf_icc::{Model, Options as IccOptions, Precalc, Profile, Transform};
 
 use crate::Intent;
+use crate::iccw::{self, D50, Tag};
 use crate::keep::KeepCmyk;
 
 /// The built-in profiles (`crates/ifpdf-color/profiles/`, README — the source and sums).
@@ -33,6 +34,48 @@ pub const fn builtin_gray_profile() -> &'static [u8] {
 /// [`Profiles::builtin`].
 pub const fn builtin_rgb_profile() -> &'static [u8] {
     RGB
+}
+
+/// ROMM RGB (ISO 22028-2) as a matrix profile, built once: the space of a JPX image with `colr` 21
+/// (ISO 32000-2 §7.4.9). The components are X = C/16 below C = 16/512 and C^1.8 from there on, the
+/// white point is D50.
+pub fn builtin_romm_rgb_profile() -> &'static [u8] {
+    static ROMM: OnceLock<Vec<u8>> = OnceLock::new();
+    ROMM.get_or_init(|| {
+        // The chromaticities (x, y) of the primaries.
+        let xyz = [(0.7347, 0.2653), (0.1596, 0.8404), (0.0366, 0.0001)]
+            .map(|(x, y): (f64, f64)| [x / y, 1.0, (1.0 - x - y) / y]);
+        let det = |m: &[[f64; 3]; 3]| -> f64 {
+            let [a, b, c] = *m;
+            a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
+                + a[2] * (b[0] * c[1] - b[1] * c[0])
+        };
+        let whole = det(&xyz);
+        // Each primary is scaled so that the three add up to the white point (Cramer's rule).
+        let colorant = |i: usize| {
+            let mut m = xyz;
+            let mut primary = D50;
+            if let Some(slot) = m.get_mut(i) {
+                primary = std::mem::replace(slot, D50);
+            }
+            let scale = det(&m) / whole;
+            iccw::xyz(primary.map(|v| v * scale))
+        };
+        let curve = || iccw::para_type3(1.8, 1.0, 0.0, 1.0 / 16.0, 16.0 / 512.0);
+        let tags = [
+            (b"desc", iccw::mluc("ROMM RGB")),
+            (b"cprt", iccw::mluc("ifPDF Engine, public domain")),
+            (b"wtpt", iccw::xyz(D50)),
+            (b"rXYZ", colorant(0)),
+            (b"gXYZ", colorant(1)),
+            (b"bXYZ", colorant(2)),
+            (b"rTRC", curve()),
+            (b"gTRC", curve()),
+            (b"bTRC", curve()),
+        ]
+        .map(|(sig, data)| Tag { sig: *sig, data });
+        iccw::profile(b"mntr", b"RGB ", b"XYZ ", &tags)
+    })
 }
 
 /// The built-in CMYK profile `ISOcoated_v2_bas.ICC` (basICColor, Zlib; based on FOGRA39L;

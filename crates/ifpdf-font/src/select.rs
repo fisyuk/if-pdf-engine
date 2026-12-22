@@ -168,6 +168,7 @@ impl Selector {
         info: &Info,
         face: &mut Face<'_>,
         truetype: bool,
+        cff2: bool,
         cmaps: Option<&[(u16, u16)]>,
         gs: bool,
     ) -> Selector {
@@ -178,7 +179,7 @@ impl Selector {
                     tounicode: info.tounicode.clone(),
                 };
             }
-            return if cid.truetype {
+            return if cid.truetype || cff2 {
                 Selector::CidTrueType {
                     map: cid.cid_to_gid.clone(),
                 }
@@ -368,6 +369,18 @@ impl Selector {
         }
     }
 
+    /// Whether the rules read a simple TrueType as nonsymbolic: gs then draws a GID at or past
+    /// `maxp.numGlyphs` that `loca` holds (S1-280-P3f F1, measure `p3f`, `f1_tt`).
+    pub(crate) fn nonsymbolic(&self) -> bool {
+        matches!(
+            self,
+            Selector::TrueType {
+                symbolic: false,
+                ..
+            }
+        )
+    }
+
     /// Choose the cmap on the face (after the face is reopened).
     pub(crate) fn apply(&self, face: &mut Face<'_>) {
         let maps = face.charmaps();
@@ -387,14 +400,17 @@ impl Selector {
         }
     }
 
-    /// The glyph of a code. `GsOnly` — the GID of a simple TrueType ≥ `num_glyphs` (R6). The second
+    /// The glyph of a code. `GsOnly` — the GID of a simple TrueType ≥ `num_glyphs` (R6): a guard,
+    /// FreeType's lookups return 0 past it (S1-280-P3f, G9). The second
     /// — the glyph by the standard is not the gs one (a CID without a glyph,
-    /// [`CID_NOTDEF_CLAUSE`]).
+    /// [`CID_NOTDEF_CLAUSE`]). `said` — the glyph count of the program before its repair
+    /// ([`crate::GLYPHS_RAISED`]): the bound of symbolic rules, as gs (measure `p3f`, `f1_sy`).
     pub(crate) fn pick(
         &self,
         face: &mut Face<'_>,
         code: u32,
         hint: Hint,
+        said: Option<u32>,
     ) -> Result<(Pick, bool), Refusal> {
         let pick = match self {
             Selector::TrueType {
@@ -403,7 +419,8 @@ impl Selector {
                 names,
                 standard,
             } => {
-                let (gid, by_post) = tt_gid(face, *symbolic, *cmap, names, code, *standard)?;
+                let bound = if *symbolic { said } else { None };
+                let (gid, by_post) = tt_gid(face, *symbolic, *cmap, names, code, *standard, bound)?;
                 // gs draws glyph 0 of a nonsymbolic font empty; a `.notdef` found in `post` falls
                 // under ISO 32000-1 §9.6.6.4 — 'associated glyph description shall be used'.
                 Pick {
@@ -550,10 +567,22 @@ fn tt_gid(
     names: &[Option<Vec<u8>>],
     code: u32,
     standard: bool,
+    bound: Option<u32>,
 ) -> Result<(u32, bool), Refusal> {
     let raw = |face: &mut Face<'_>| found(face.char_index(code)).map(|gid| (gid, false));
-    if symbolic {
+    // Symbolic rules keep the program's own count: a GID at or past it is not found, as FreeType
+    // gives without the repair. Only gs's reading of a font the standard reads as nonsymbolic
+    // comes here with a bound.
+    let look = |face: &mut Face<'_>, code: u32| -> Result<u32, Refusal> {
         let gid = found(face.char_index(code))?;
+        Ok(if bound.is_some_and(|n| gid >= n) {
+            0
+        } else {
+            gid
+        })
+    };
+    if symbolic {
+        let gid = look(face, code)?;
         if gid == 0 && cmap == Some((3, 0)) {
             // gs: only 0x00 and 0xF0; ISO 32000-1 §9.6.6.4 — also 0xF1 and 0xF2.
             let highs: &[u32] = if standard {
@@ -562,7 +591,7 @@ fn tt_gid(
                 &[0xF000]
             };
             for high in highs {
-                let gid = found(face.char_index(code | high))?;
+                let gid = look(face, code | high)?;
                 if gid != 0 {
                     return Ok((gid, false));
                 }

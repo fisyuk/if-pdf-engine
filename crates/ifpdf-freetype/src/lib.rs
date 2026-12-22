@@ -461,6 +461,12 @@ impl<'l> Face<'l> {
         self.handle.info().bbox
     }
 
+    /// `FT_FACE_FLAG_SCALABLE`: the face has outlines. A TrueType with `EBLC` and `EBDT` and without
+    /// `glyf` opens without it.
+    pub fn is_scalable(&self) -> bool {
+        self.handle.info().face_flags & 1 != 0
+    }
+
     /// The `FT_FACE_FLAG_TRICKY` flag.
     pub fn is_tricky(&self) -> bool {
         self.handle.info().face_flags & (1 << 13) != 0

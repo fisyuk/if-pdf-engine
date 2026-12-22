@@ -25,6 +25,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::sync::Arc;
 
+use ifpdf_content::cmap::CMapFault;
 use ifpdf_content::{Font, FontKind, Substitute};
 use ifpdf_freetype::Face;
 use ifpdf_model::{Document, Name};
@@ -54,6 +55,7 @@ pub use outline::{Outline, OutlineKey, OutlineSegment, OutlineSource, control_bb
 pub use program::{Format, Key};
 pub use scale::{Resolution, would_cache};
 pub use select::Pick;
+pub use type1::PRIVATE_MATRIX;
 pub use unicode::{FontBox, Source};
 
 use info::Info;
@@ -113,10 +115,11 @@ pub enum Refusal {
     Broken(&'static str),
     /// gs draws, we do not.
     GsOnly(&'static str),
-    /// gs draws, we do not: the Type0 CMap is unknown or the stream was not parsed (brief S1-41,
-    /// R5): the text with the CMap name.
-    CMap(String),
-    /// 'R8+': `PaintType` ≠ 0, CFF2 and the rest.
+    /// The Type0 CMap is unknown or its stream was not parsed (brief S1-41, R5): the kind and the
+    /// text with the CMap name.
+    CMap(CMapFault),
+    /// 'R8+': a kind not drawn yet, such as a FontMatrix in an unmeasured form or a glyph without
+    /// an outline.
     Later(Cow<'static, str>),
     /// A limit is exhausted: what and how much.
     Limit {
@@ -152,21 +155,6 @@ impl fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
-/// The `/Flags` of the descriptor of a simple font: `Ok` for an integer, else `Err` with the text
-/// the refusal names (brief S1-168, D9): a real as written (no real value is measured, diff review
-/// P2), `none` without a descriptor or a numeric `/Flags`.
-fn descriptor_flags(doc: &Document, font: &ifpdf_model::Value) -> Result<i64, String> {
-    let flags = info::get(doc, font, b"FontDescriptor")
-        .ok()
-        .flatten()
-        .and_then(|d| info::get(doc, &d, b"Flags").ok().flatten());
-    match flags.as_ref().and_then(|f| f.object()) {
-        Some(ifpdf_model::Object::Int(i)) => Ok(*i),
-        Some(ifpdf_model::Object::Real(r)) => Err(String::from_utf8_lossy(r.lexeme()).into_owned()),
-        _ => Err("none".to_string()),
-    }
-}
-
 /// A PDF name for text: printable ASCII as is, other bytes as `#xx`.
 fn escape(name: &Name) -> String {
     name.as_bytes()
@@ -188,6 +176,12 @@ pub struct Program {
     /// The original FontMatrix (TrueType: the identity): §4.1, §13.
     pub matrix: [f64; 6],
     pub cid: bool,
+    /// OpenType `CFF2` table: `Format::TrueType` with `NO_HINTING`, ppem 1000, and GID-indexed CID
+    /// routing.
+    cff2: bool,
+    /// TrueType with `glyf` whose bitmap-strike tables were stripped so FreeType treats it as
+    /// scalable (Row 10a).
+    stripped_strikes: bool,
     /// A substitution for a non-embedded font: the map file (a class 2 warning).
     pub substitute: Option<&'static str>,
     /// How the substitution was chosen: the map name, a gs alias or the flags (brief S1-41, R6).
@@ -210,7 +204,28 @@ pub struct Program {
     pub unread: Option<&'static str>,
     /// `/WeightVector` in the clear text of an embedded Type 1 program (brief S1-168, D9).
     weight_vector: bool,
+    /// The embedded program was read after a repair, as gs reads it (S1-280-P3f): the text of the
+    /// render's `pdf.gs_repair` note ([`PRIVATE_MATRIX`]). The raised glyph count is told by
+    /// [`Fonts::repairs`].
+    pub repaired: Option<&'static str>,
+    /// The embedded program was read by the standard where gs reads it otherwise (S1-280-P3f F2):
+    /// the clauses, given with each glyph picked ([`Fonts::by_standard`]).
+    clauses: program::Clauses,
+    /// The `maxp.numGlyphs` a simple TrueType program says, where the face has it raised
+    /// ([`GLYPHS_RAISED`], `Fonts::install`).
+    said_glyphs: Option<u32>,
 }
+
+/// A TrueType program that holds bitmaps only: ISO 32000-2 Table 124 requires `glyf` and `loca` of a
+/// `/FontFile2`. FreeType opens it and refuses every size; gs draws nothing of it (S1-280-P3f
+/// measure `p3f`, `bm_tt` against `bm_none`). A program with `glyf` that FreeType opens the same
+/// way, its strikes beside an outline of `.notdef` alone (`src/truetype/ttobjs.c` 2.15.0,
+/// `tt_check_single_notdef`), is valid: it keeps the refusal of the size, [`Refusal::GsOnly`].
+const BITMAPS_ONLY: &str = "TrueType: no glyf table, bitmaps only";
+
+/// The [`Fonts::repairs`] text of an embedded simple TrueType program whose `loca` holds more
+/// glyphs than `maxp.numGlyphs` says (S1-280-P3f F1).
+pub const GLYPHS_RAISED: &str = "maxp.numGlyphs below the glyph count of loca: raised to it";
 
 /// The [`Program::unread`] text of an embedded Type 1 program with `/WeightVector` (brief S1-168,
 /// D9, measure `s1168_mm`).
@@ -371,7 +386,7 @@ const FLATE_UNREADABLE: &str = "unreadable FlateDecode";
 const TRUETYPE_CLAUSE: &str = "TrueType glyph selection (ISO 32000-1 §9.6.6.4, Table 115)";
 const TYPE1_CLAUSE: &str = "Type 1 encoding (ISO 32000-1 §9.6.6.1, §9.6.6.2, Table 111, Table 114)";
 const SUBSTITUTE_CLAUSE: &str =
-    "built-in encoding of a non-embedded Type 1 (ISO 32000-1 Table 111, Annex D)";
+    "built-in encoding of a non-embedded Type 1 (ISO 32000-2 9.6.5.1, Table 112, Annex D.1)";
 
 /// The fonts of one page render (R14).
 pub struct Fonts<'d, 'l> {
@@ -391,6 +406,9 @@ pub struct Fonts<'d, 'l> {
     transient: usize,
     /// The standard clauses of the page's selected glyphs where the gs glyph is different.
     standard: BTreeSet<&'static str>,
+    /// The names of the fonts with a selected glyph past the count their program says
+    /// ([`Fonts::repairs`]).
+    raised: BTreeSet<String>,
     /// The Unicode chain of text extraction (brief S1-77): per font, the `/ToUnicode` streams
     /// whose warnings were given, the warnings not yet taken.
     text: HashMap<usize, unicode::TextFont>,
@@ -401,10 +419,16 @@ pub struct Fonts<'d, 'l> {
 /// The face opened while reading the program: into the cache without a second decompression.
 struct Opened<'l> {
     face: Face<'l>,
-    len: usize,
+    /// The bytes of the face.
+    bytes: Arc<[u8]>,
     before: usize,
     /// The `cmap` subtables of a TrueType file ([`sfnt::cmap_records`]).
     cmaps: Option<Vec<(u16, u16)>>,
+}
+
+/// The `/BaseFont` for warning texts ([`Fonts::base_font`]).
+fn printable(info: &Info) -> String {
+    escape(&Name::new(info.base_font.clone()))
 }
 
 /// The file's `cmap` subtables — only for TrueType (rules of §12.2).
@@ -428,12 +452,30 @@ fn key_of(font: &Arc<Font>) -> usize {
     Arc::as_ptr(font) as *const () as usize
 }
 
+/// A refusal of the rasteriser. A program it does not open for a missing table that ISO 32000-2
+/// Table 124 (`/FontFile2`: `glyf`, `head`, `hhea`, `hmtx`, `loca`, `maxp`) requires is outside its
+/// format: [`Refusal::Broken`] (brief S1-280 P3, F3; measure `p3f`: gs draws none of a program
+/// without `loca` or a bitmap-only one, and draws a program without `hhea` or `hmtx` as neither the
+/// program nor the font without it). The codes: FreeType `fterrdef.h`,
+/// https://freetype.org/freetype2/docs/reference/ft2-error_code_values.html.
 pub(crate) fn face_error(e: &ifpdf_freetype::Error) -> Refusal {
-    match e.kind {
-        ifpdf_freetype::ErrorKind::Limit => Refusal::Limit {
+    match (e.kind, e.code) {
+        (ifpdf_freetype::ErrorKind::Limit, _) => Refusal::Limit {
             what: "freetype",
             limit: 0,
         },
+        (ifpdf_freetype::ErrorKind::Malformed, 0x8E) => {
+            Refusal::Broken("font rasteriser: a required table is missing")
+        }
+        (ifpdf_freetype::ErrorKind::Malformed, 0x8F) => {
+            Refusal::Broken("font rasteriser: hhea table missing")
+        }
+        (ifpdf_freetype::ErrorKind::Malformed, 0x90) => {
+            Refusal::Broken("font rasteriser: loca table missing")
+        }
+        (ifpdf_freetype::ErrorKind::Malformed, 0x93) => {
+            Refusal::Broken("font rasteriser: hmtx table missing")
+        }
         _ => Refusal::GsOnly("the font rasteriser did not open the face"),
     }
 }
@@ -459,6 +501,7 @@ impl<'d, 'l> Fonts<'d, 'l> {
             memo: info::Memo::default(),
             last: None,
             standard: BTreeSet::new(),
+            raised: BTreeSet::new(),
             text: HashMap::new(),
             text_streams: BTreeSet::new(),
             text_notes: Vec::new(),
@@ -469,6 +512,17 @@ impl<'d, 'l> Fonts<'d, 'l> {
     /// page whose gs glyph is different, one clause per rule kind.
     pub fn by_standard(&self) -> Vec<&'static str> {
         self.standard.iter().copied().collect()
+    }
+
+    /// The repairs that changed a glyph selected on the page (`pdf.gs_repair`, S1-280-P3f F1): the
+    /// font's name as [`Fonts::base_font`] gives it and [`GLYPHS_RAISED`], for a glyph at or past
+    /// the count its program says. A font whose selected glyphs all lie within it is not here: they
+    /// are drawn as without the repair.
+    pub fn repairs(&self) -> Vec<(String, &'static str)> {
+        self.raised
+            .iter()
+            .map(|name| (name.clone(), GLYPHS_RAISED))
+            .collect()
     }
 
     /// The font program: the kind and the substitution (R5).
@@ -485,8 +539,7 @@ impl<'d, 'l> Fonts<'d, 'l> {
     /// `None` means no information.
     pub fn base_font(&mut self, font: &Arc<Font>) -> Option<String> {
         self.state(font);
-        let info = self.states.get(&key_of(font))?.info.as_ref()?;
-        Some(escape(&Name::new(info.base_font.clone())))
+        self.states.get(&key_of(font))?.info.as_ref().map(printable)
     }
 
     /// The glyph width of a code from the program (R7, §13).
@@ -505,7 +558,8 @@ impl<'d, 'l> Fonts<'d, 'l> {
             size_face(slot, METRICS_TM, Resolution::from(72))?;
         }
         let cid = state.info.as_ref().is_some_and(|i| i.cid.is_some());
-        let flags = glyph::flags(program.format, cid) | ifpdf_freetype::LoadFlags::NO_HINTING;
+        let flags =
+            glyph::flags(program.format, cid, program.cff2) | ifpdf_freetype::LoadFlags::NO_HINTING;
         // LLP64: glyph coordinates are not needed for the width — `linearHoriAdvance` with
         // `LINEAR_DESIGN` in program units, unscaled (`FT_Load_Glyph`, `src/base/ftobjs.c` 2.15.0);
         // the size is checked in `size_face`.
@@ -583,8 +637,8 @@ impl<'d, 'l> Fonts<'d, 'l> {
 
     /// The glyph of a code with the show matrix `show` = Trm × the CTM of the gs chain (`f32`):
     /// char_tm = FontMatrix × show, then char_tm × diag(f32(1/f32(rx/72)), f32(1/f32(ry/72))) by
-    /// the chaining of `research/21` §1.4, 16.16 by §4.2, then [`Fonts::glyph_at`]. The 16.16
-    /// overflow (an outline with diag(256), §4.2) is not measured (§18 item 6): `Later`.
+    /// the chaining of `research/21` §1.4, 16.16 by §4.2, then [`Fonts::glyph_at`]. A char_tm past
+    /// 16.16 gives the outline of [`Fonts::overflow`].
     pub fn glyph(
         &mut self,
         font: &Arc<Font>,
@@ -594,15 +648,22 @@ impl<'d, 'l> Fonts<'d, 'l> {
     ) -> Result<GlyphImage, Refusal> {
         let res = res.into();
         let program = self.program(font)?;
-        let char_tm = char_tm(program.matrix, show, res).ok_or(Refusal::Later(
-            "16.16 overflow of the glyph matrix (outline with diag(256), not measured)".into(),
-        ))?;
-        self.glyph_at(font, code, char_tm, res)
+        match char_tm(program.matrix, show, res) {
+            Some(char_tm) => self.glyph_at(font, code, char_tm, res),
+            None => {
+                let segments = self.overflow(font, code, program.matrix, show, res)?;
+                Ok(if segments.is_empty() {
+                    GlyphImage::Empty
+                } else {
+                    GlyphImage::Outline(segments)
+                })
+            }
+        }
     }
 
     /// The glyph path for `Tr` 1, 2, 4–7 (§11.1): the outline of §8 at the same matrix at the
     /// **exact** origin `origin` (24.8 device, y down), without the threshold of §6.2; second-order
-    /// curves per §8 item 4 from the glyph origin.
+    /// curves per §8 item 4 from the glyph origin. A char_tm past 16.16: [`Fonts::overflow`].
     pub fn charpath(
         &mut self,
         font: &Arc<Font>,
@@ -612,11 +673,64 @@ impl<'d, 'l> Fonts<'d, 'l> {
         origin: [i64; 2],
     ) -> Result<Vec<Seg>, Refusal> {
         let res = res.into();
+        let program = self.program(font)?;
+        let segments = match char_tm(program.matrix, show, res) {
+            Some(char_tm) => self.outline_at(font, code, char_tm, res)?,
+            None => self.overflow(font, code, program.matrix, show, res)?,
+        };
+        // Saturating addition: the start arrives saturated (diff review S1-18, item 4).
+        let shift = |p: [i64; 2]| {
+            [
+                p[0].saturating_add(origin[0]),
+                p[1].saturating_add(origin[1]),
+            ]
+        };
+        Ok(segments.into_iter().map(|s| map_seg(s, shift)).collect())
+    }
+
+    /// The 16.16 overflow of the glyph matrix (brief S1-280 P3, F2): the outline through the
+    /// engine's own transform, with no fixed-point limit. The outline is taken at the show matrix
+    /// scaled by 2^-k, the first k whose char_tm fits 16.16 (a power of two scales the `f32`
+    /// chain exactly), and its 24.8 points are scaled back by 2^k in `i64`.
+    fn overflow(
+        &mut self,
+        font: &Arc<Font>,
+        code: u32,
+        matrix: [f64; 6],
+        show: [f32; 6],
+        res: Resolution,
+    ) -> Result<Vec<Seg>, Refusal> {
+        for k in 1..62 {
+            let s = 0.5f32.powi(k);
+            let small = [
+                show[0] * s,
+                show[1] * s,
+                show[2] * s,
+                show[3] * s,
+                show[4],
+                show[5],
+            ];
+            if let Some(char_tm) = char_tm(matrix, small, res) {
+                let segments = self.outline_at(font, code, char_tm, res)?;
+                let up = |p: [i64; 2]| [p[0].saturating_mul(1 << k), p[1].saturating_mul(1 << k)];
+                return Ok(segments.into_iter().map(|s| map_seg(s, up)).collect());
+            }
+        }
+        Err(Refusal::Later(
+            "16.16 overflow of the glyph matrix: no scale fits".into(),
+        ))
+    }
+
+    /// The outline of a code at `char_tm` (24.8 device, y down, from the glyph origin).
+    fn outline_at(
+        &mut self,
+        font: &Arc<Font>,
+        code: u32,
+        char_tm: [i32; 4],
+        res: Resolution,
+    ) -> Result<Vec<Seg>, Refusal> {
         self.count_load()?;
         let program = self.program(font)?;
-        let char_tm = char_tm(program.matrix, show, res).ok_or(Refusal::Later(
-            "16.16 overflow of the glyph matrix (outline with diag(256), not measured)".into(),
-        ))?;
         let key = key_of(font);
         self.count_pair(key, char_tm, res)?;
         let pick = self.pick(font, code)?;
@@ -628,7 +742,7 @@ impl<'d, 'l> Fonts<'d, 'l> {
         };
         let scaled = size_face(slot, char_tm, res)?;
         let cid = state.info.as_ref().is_some_and(|i| i.cid.is_some());
-        let flags = glyph::flags(program.format, cid);
+        let flags = glyph::flags(program.format, cid, program.cff2);
         let guard = llp64_glyph(&slot.face, scaled);
         let loaded = glyph::load(
             &mut slot.face,
@@ -641,21 +755,7 @@ impl<'d, 'l> Fonts<'d, 'l> {
             return Ok(Vec::new());
         }
         let segments = slot.face.outline().map_err(|e| face_error(&e))?;
-        // Saturating addition: the start arrives saturated (diff review S1-18, item 4).
-        let shift = |p: [i64; 2]| {
-            [
-                p[0].saturating_add(origin[0]),
-                p[1].saturating_add(origin[1]),
-            ]
-        };
-        Ok(glyph::outline(&segments)
-            .into_iter()
-            .map(|s| match s {
-                Seg::Move(p) => Seg::Move(shift(p)),
-                Seg::Line(p) => Seg::Line(shift(p)),
-                Seg::Cubic(a, b, c) => Seg::Cubic(shift(a), shift(b), shift(c)),
-            })
-            .collect())
+        Ok(glyph::outline(&segments))
     }
 
     /// The glyph of a code by §12 without loading (for the A3 rules).
@@ -799,13 +899,14 @@ impl<'d, 'l> Fonts<'d, 'l> {
         }
         selector.apply(&mut slot.face);
         let upem = f64::from(slot.face.units_per_em().max(1));
-        let flags = glyph::flags(Format::TrueType, false) | ifpdf_freetype::LoadFlags::NO_HINTING;
+        let flags =
+            glyph::flags(Format::TrueType, false, false) | ifpdf_freetype::LoadFlags::NO_HINTING;
         let (mut sw, mut sf) = (0.0f64, 0.0f64);
         for code in 96u32..=122 {
             let Some(w) = font.listed_width_gs(code).filter(|w| *w != 0.0) else {
                 continue;
             };
-            let Ok((pick, _)) = selector.pick(&mut slot.face, code, Hint::default()) else {
+            let Ok((pick, _)) = selector.pick(&mut slot.face, code, Hint::default(), None) else {
                 continue;
             };
             if pick.gid == 0 {
@@ -853,10 +954,10 @@ impl<'d, 'l> Fonts<'d, 'l> {
             &mut self.meter,
         )
         .map_err(|r| (None, r))?;
-        if let Some(why) = font.cmap_refusal() {
-            return Err((Some(info), Refusal::CMap(why.to_string())));
+        if let Some(fault) = font.cmap_fault() {
+            return Err((Some(info), Refusal::CMap(fault.clone())));
         }
-        let (bytes, program) = match self.bytes_of(&info, font.substitute) {
+        let (bytes, mut program) = match self.bytes_of(&info, font.substitute) {
             Ok(v) => v,
             Err(r) => {
                 let failure = match &r {
@@ -893,27 +994,11 @@ impl<'d, 'l> Fonts<'d, 'l> {
             if !self.doc.gs_stop() {
                 return self.unembedded(font, info, WEIGHT_VECTOR, None);
             }
-            // Under `-dPDFSTOPONERROR` (measure `s1168_mmy`) gs draws, for `/Flags` 32 and 34, the
-            // font without a program of an unknown name and flags 32, whatever its own name; other
-            // values are not measured.
-            return match descriptor_flags(self.doc, &font.value) {
-                Ok(32 | 34) => {
-                    let unknown = ifpdf_content::substitute::choose(b"", 32);
-                    self.unembedded(font, info, WEIGHT_VECTOR, Some(unknown))
-                }
-                flags => {
-                    let n = flags.map_or_else(|written| written, |n| n.to_string());
-                    Err((
-                        Some(info),
-                        Refusal::Later(
-                            format!(
-                                "Multiple Master program (/WeightVector) under -dPDFSTOPONERROR with /Flags {n}: not drawn, only flags 32 and 34 are supported"
-                            )
-                            .into(),
-                        ),
-                    ))
-                }
-            };
+            // Under `-dPDFSTOPONERROR` gs draws the font without a program of an unknown name and
+            // flags 32, whatever its own name and `/Flags` (measure `s1168_mmy`: 32 and 34; S1-280-P3f
+            // measure `p3f`: 0, 4, 6, 33 and 96).
+            let unknown = ifpdf_content::substitute::choose(b"", 32);
+            return self.unembedded(font, info, WEIGHT_VECTOR, Some(unknown));
         }
         // The `/W` width matrices (up to 64 Ki CIDs) count into `held`, once per font.
         let widths = program.cid_widths.as_ref().map_or(0, |w| w.weight());
@@ -924,6 +1009,31 @@ impl<'d, 'l> Fonts<'d, 'l> {
         // not' (R5), or a D1 shape. The opened face goes into the cache (`install`) without a
         // second decompression.
         match self.open(bytes, &program) {
+            Ok((opened, _))
+                if program.format == Format::TrueType
+                    && !program.cff2
+                    && !opened.face.is_scalable()
+                    && matches!(sfnt::has_glyf(&opened.bytes), Ok(false)) =>
+            {
+                Err((Some(info), Refusal::Broken(BITMAPS_ONLY)))
+            }
+            Ok((opened, name))
+                if program.format == Format::TrueType
+                    && !program.cff2
+                    && !opened.face.is_scalable()
+                    && matches!(sfnt::has_glyf(&opened.bytes), Ok(true)) =>
+            {
+                if let Some(stripped) = sfnt::strip_bitmap_strikes(&opened.bytes) {
+                    let stripped: Arc<[u8]> = Arc::from(stripped);
+                    if let Ok((reopened, reopened_name)) = self.open(stripped, &program)
+                        && reopened.face.is_scalable()
+                    {
+                        program.stripped_strikes = true;
+                        return Ok((info, program, reopened, reopened_name));
+                    }
+                }
+                Ok((info, program, opened, name))
+            }
             Ok((opened, name)) => Ok((info, program, opened, name)),
             Err(e) => {
                 let failure = (e.kind == ifpdf_freetype::ErrorKind::Malformed)
@@ -943,14 +1053,13 @@ impl<'d, 'l> Fonts<'d, 'l> {
         program: &Program,
     ) -> Result<(Opened<'l>, Option<Vec<u8>>), ifpdf_freetype::Error> {
         let before = self.library.memory();
-        let len = bytes.len();
         let cmaps = cmaps_of(program, &bytes);
         let name = program_name(program, &bytes);
-        let face = Face::new(self.library, bytes)?;
+        let face = Face::new(self.library, Arc::clone(&bytes))?;
         Ok((
             Opened {
                 face,
-                len,
+                bytes,
                 before,
                 cmaps,
             },
@@ -967,6 +1076,7 @@ impl<'d, 'l> Fonts<'d, 'l> {
             (Some(_), _) => program::Holder::CidType0,
             (None, FontKind::TrueType) => program::Holder::TrueType,
             (None, FontKind::Type1) => program::Holder::Type1,
+            (None, FontKind::MMType1) => program::Holder::MMType1,
             (None, _) => return None,
         };
         match program::unread(holder, *key, failure)? {
@@ -1040,6 +1150,8 @@ impl<'d, 'l> Fonts<'d, 'l> {
                         format: p.format,
                         matrix: p.matrix,
                         cid: p.cid,
+                        cff2: p.cff2,
+                        stripped_strikes: false,
                         substitute: None,
                         how: None,
                         fit: None,
@@ -1048,6 +1160,9 @@ impl<'d, 'l> Fonts<'d, 'l> {
                         masters: p.masters,
                         unread: None,
                         weight_vector: p.weight_vector,
+                        repaired: p.repaired,
+                        clauses: p.clauses,
+                        said_glyphs: None,
                     },
                 ))
             }
@@ -1061,6 +1176,8 @@ impl<'d, 'l> Fonts<'d, 'l> {
                         format: Format::TrueType,
                         matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
                         cid: false,
+                        cff2: false,
+                        stripped_strikes: false,
                         substitute: Some(cjk::FILE),
                         how: Some(Substitute::Cjk),
                         fit: None,
@@ -1069,6 +1186,9 @@ impl<'d, 'l> Fonts<'d, 'l> {
                         masters: false,
                         unread: None,
                         weight_vector: false,
+                        repaired: None,
+                        clauses: [None; 2],
+                        said_glyphs: None,
                     },
                 ))
             }
@@ -1106,6 +1226,8 @@ impl<'d, 'l> Fonts<'d, 'l> {
                             format,
                             matrix,
                             cid: false,
+                            cff2: false,
+                            stripped_strikes: false,
                             substitute: Some(file),
                             how: Some(chosen),
                             fit: None,
@@ -1114,6 +1236,9 @@ impl<'d, 'l> Fonts<'d, 'l> {
                             masters: false,
                             unread: None,
                             weight_vector: false,
+                            repaired: None,
+                            clauses: [None; 2],
+                            said_glyphs: None,
                         },
                     ))
                 }
@@ -1127,37 +1252,50 @@ impl<'d, 'l> Fonts<'d, 'l> {
         if self.faces.contains(&key) {
             return Ok(());
         }
-        let (info, substitute) = self
+        let (info, substitute, raised, stripped_strikes) = self
             .states
             .get(&key)
             .and_then(|s| {
                 // A program read as not embedded keeps the substitute of its first read (D9 under
                 // the stop variant takes another than the font's own).
-                let chosen = s.outcome.as_ref().ok().filter(|p| p.unread.is_some());
+                let program = s.outcome.as_ref().ok();
+                let chosen = program.filter(|p| p.unread.is_some());
                 Some((
                     s.info.clone()?,
                     chosen.and_then(|p| p.how).or(s._font.substitute),
+                    program.is_some_and(|p| p.said_glyphs.is_some()),
+                    program.is_some_and(|p| p.stripped_strikes),
                 ))
             })
             .ok_or(Refusal::Broken("no font information"))?;
-        let (bytes, program) = self.bytes_of(&info, substitute)?;
+        let (mut bytes, mut program) = self.bytes_of(&info, substitute)?;
+        if stripped_strikes && let Some(stripped) = sfnt::strip_bitmap_strikes(&bytes) {
+            bytes = Arc::from(stripped);
+            program.stripped_strikes = true;
+        }
+        if raised && let Some(raise) = sfnt::glyph_count(&bytes) {
+            raise.apply(Arc::make_mut(&mut bytes));
+        }
         let before = self.library.memory();
-        let len = bytes.len();
         let cmaps = cmaps_of(&program, &bytes);
-        let face = Face::new(self.library, bytes).map_err(|e| face_error(&e))?;
+        let face = Face::new(self.library, Arc::clone(&bytes)).map_err(|e| face_error(&e))?;
         self.install(
             key,
             &program,
             Opened {
                 face,
-                len,
+                bytes,
                 before,
                 cmaps,
             },
         )
     }
 
-    /// An open face into the cache: removing tricky, the selection rules, evicting the old.
+    /// An open face into the cache: removing tricky, the selection rules, evicting the old. A
+    /// simple TrueType whose rules come out nonsymbolic is opened again with the glyph count of
+    /// `loca` where `maxp` says less (S1-280-P3f F1). Any other keeps the program's count, for the
+    /// components of a composite too, as gs does: a symbolic font, and a CIDFontType2, whose GID
+    /// past the count is CID 0 (ISO 32000-2 9.7.6.3; brief S1-41, R2).
     fn install(
         &mut self,
         key: usize,
@@ -1166,7 +1304,7 @@ impl<'d, 'l> Fonts<'d, 'l> {
     ) -> Result<(), Refusal> {
         let Opened {
             mut face,
-            len,
+            mut bytes,
             before,
             cmaps,
         } = opened;
@@ -1197,22 +1335,56 @@ impl<'d, 'l> Fonts<'d, 'l> {
                     } else {
                         TYPE1_CLAUSE
                     };
-                    let gs = Selector::new(&info, &mut face, truetype, cmaps.as_deref(), true);
+                    let gs = Selector::new(
+                        &info,
+                        &mut face,
+                        truetype,
+                        program.cff2,
+                        cmaps.as_deref(),
+                        true,
+                    );
                     (gs, clause)
                 });
-                let mut selector =
-                    Selector::new(&info, &mut face, truetype, cmaps.as_deref(), false);
+                let mut selector = Selector::new(
+                    &info,
+                    &mut face,
+                    truetype,
+                    program.cff2,
+                    cmaps.as_deref(),
+                    false,
+                );
                 if self.limits.no_cid_table {
                     selector.drop_cid_table();
                 }
                 // Choice rules — once per font, counted into `held` (diff review, item 1).
                 let weight = selector.weight() + gs.as_ref().map_or(0, |(gs, _)| gs.weight());
                 self.meter.hold(weight)?;
+                if info.program.is_some()
+                    && selector.nonsymbolic()
+                    && let Some(raise) = sfnt::glyph_count(&bytes)
+                {
+                    // The old face lets the program go first: its count is set in place.
+                    drop(face);
+                    raise.apply(Arc::make_mut(&mut bytes));
+                    face = match Face::new(self.library, Arc::clone(&bytes)) {
+                        Ok(face) => face,
+                        Err(e) => {
+                            // Kept as the font's outcome: the next show does not open it again.
+                            let refusal = face_error(&e);
+                            state.outcome = Err(refusal.clone());
+                            return Err(refusal);
+                        }
+                    };
+                    selector.apply(&mut face);
+                    if let Ok(program) = &mut state.outcome {
+                        program.said_glyphs = Some(raise.said);
+                    }
+                }
                 state.selector = Some(selector);
                 state.gs = gs;
             }
         }
-        let weight = len + self.library.memory().saturating_sub(before);
+        let weight = bytes.len() + self.library.memory().saturating_sub(before);
         self.faces.insert(key, Slot { face, size: None }, weight);
         self.faces.shrink(self.limits.cache, Some(&key));
         let room = self.limits.cache.saturating_sub(self.faces.bytes());
@@ -1254,6 +1426,9 @@ impl<'d, 'l> Fonts<'d, 'l> {
         let (Some(state), Some(slot)) = (self.states.get_mut(&key), self.faces.get(&key)) else {
             return Err(Refusal::Broken("no font face"));
         };
+        if let Ok(program) = &state.outcome {
+            self.standard.extend(program.clauses.iter().flatten());
+        }
         if let Some(&(pick, clause)) = state.picks.get(&code) {
             if let Some(clause) = clause {
                 self.standard.insert(clause);
@@ -1268,14 +1443,20 @@ impl<'d, 'l> Fonts<'d, 'l> {
             raw,
             notdef: raw.and_then(|(raw, len)| font.notdef_cid(raw, len)),
         };
-        let (pick, differs) = selector.pick(&mut slot.face, code, hint)?;
+        let said = state.outcome.as_ref().ok().and_then(|p| p.said_glyphs);
+        let (pick, differs) = selector.pick(&mut slot.face, code, hint, said)?;
+        if said.is_some_and(|said| pick.gid >= said)
+            && let Some(info) = &state.info
+        {
+            self.raised.insert(printable(info));
+        }
         // The gs glyph — by gs's rules on the same face, then the standard's cmap back. The
         // FreeType limit is an error; any other gs refusal means a different glyph.
         let clause = match &state.gs {
             _ if differs => Some(CID_NOTDEF_CLAUSE),
             Some((gs, clause)) => {
                 gs.apply(&mut slot.face);
-                let theirs = gs.pick(&mut slot.face, code, Hint::default());
+                let theirs = gs.pick(&mut slot.face, code, Hint::default(), said);
                 selector.apply(&mut slot.face);
                 match theirs {
                     Ok((theirs, _)) if theirs == pick => None,
@@ -1310,7 +1491,7 @@ impl<'d, 'l> Fonts<'d, 'l> {
         let m = char_tm.map(i64::from);
         let scaled = size_face(slot, char_tm, res)?;
         let cid = state.info.as_ref().is_some_and(|i| i.cid.is_some());
-        let flags = glyph::flags(program.format, cid);
+        let flags = glyph::flags(program.format, cid, program.cff2);
         let guard = llp64_glyph(&slot.face, scaled);
         let Some(loaded) = glyph::load(
             &mut slot.face,
@@ -1329,7 +1510,7 @@ impl<'d, 'l> Fonts<'d, 'l> {
         let cdim = cdim(&slot.face, &loaded, &scaled, m, res, cid || program.cid);
         let bitmap = slot
             .face
-            .render_mono(glyph::ppem(program.format))
+            .render_mono(glyph::ppem(program.format, program.cff2))
             .map_err(|e| face_error(&e))?;
         Ok(GlyphImage::Bitmap(GlyphBitmap {
             x: bitmap.left,
@@ -1390,6 +1571,15 @@ fn llp64_glyph(face: &Face<'_>, scaled: scale::Scaled) -> glyph::Llp64 {
         bits: ifpdf_freetype::long_bits(),
         scaled,
         upem: face.units_per_em(),
+    }
+}
+
+/// A segment with every point mapped by `f`.
+fn map_seg(seg: Seg, f: impl Fn([i64; 2]) -> [i64; 2]) -> Seg {
+    match seg {
+        Seg::Move(p) => Seg::Move(f(p)),
+        Seg::Line(p) => Seg::Line(f(p)),
+        Seg::Cubic(a, b, c) => Seg::Cubic(f(a), f(b), f(c)),
     }
 }
 

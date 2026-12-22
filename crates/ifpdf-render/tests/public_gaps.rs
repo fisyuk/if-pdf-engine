@@ -975,7 +975,10 @@ const DR_C: &str = "1 0.5 0.25";
 const DR_RECT: &str = " 10 10 50 50 re f";
 const SRGB_ICC: &[u8] = include_bytes!("../../ifpdf-color/profiles/sRGB.icc");
 const WIDE_ICC: &[u8] = include_bytes!("../../ifpdf-color/src/group/WideGamutCompat-v4.icc");
-const JPX18: &[u8] = include_bytes!("../../ifpdf-jpx/tests/fixtures/sub420.jp2");
+/// `colr` 18 of 2 × 1 without `/ColorSpace`, and its pixels by IEC 61966-2-1 Amd 1 Annex F
+/// (`image_kinds` `jpx_sycc_is_drawn_by_annex_f`).
+const JPX18: &[u8] = include_bytes!("fixtures/jpx_sycc_2x1.jp2");
+const JPX18_RGB: &[u8] = &[255, 37, 128, 218, 104, 15];
 /// The `pdf.by_standard` entry of `/DefaultRGB`.
 const DR_CLAUSE: &str = "§8.6.5.6";
 /// The colourants of the default spaces: page, form, glyph, annotation appearance (Sh0.6).
@@ -1184,7 +1187,7 @@ fn dr_place(d: &mut Doc, place: Place) -> (Vec<u8>, String) {
         ),
         Place::Jpx18 => {
             let im = d.add(stream(
-                "/Type /XObject /Subtype /Image /Width 16 /Height 8 /Filter /JPXDecode",
+                "/Type /XObject /Subtype /Image /Width 2 /Height 1 /Filter /JPXDecode",
                 JPX18,
             ));
             (
@@ -1204,6 +1207,23 @@ fn dr_page(place: Place, kind: Option<Dflt>) -> Vec<u8> {
         res = with_cs(&res, &format!("/DefaultRGB {s}"));
     }
     d.finish(&content, &res, (100, 100), "", "")
+}
+
+/// The twin of `dr-page-jpx18`: its pixels in sRGB (`/ICCBased`), the page's colourants registered
+/// ([`Dfl::Registered`]).
+fn dr_jpx18_twin() -> Vec<u8> {
+    let mut d = Doc::default();
+    let srgb = dr_space(&mut d, Dflt::IccSrgb, PG);
+    let im = d.add(stream(
+        &format!(
+            "/Type /XObject /Subtype /Image /Width 2 /Height 1 /BitsPerComponent 8 /ColorSpace {srgb}"
+        ),
+        JPX18_RGB,
+    ));
+    let res = format!("/XObject << /Im1 {im} 0 R >>");
+    let (res, prefix) = dr_dfl(&mut d, &res, Dfl::Registered, PG, "PQ");
+    let content = format!("{prefix}q 50 0 0 50 10 10 cm /Im1 Do Q");
+    d.finish(content.as_bytes(), &res, (100, 100), "", "")
 }
 
 /// The `/DefaultRGB` of the page (and of the calling form) — DeviceN PA…PC (FA…FC for the form).
@@ -1799,18 +1819,17 @@ fn dr_broken(label: &str) -> Vec<u8> {
 /// the standard; the gs mode is checked by [`gs_mode_is_gs`].
 fn default_rgb() -> Vec<Case> {
     let mut out = Vec::new();
-    // The places on a page: DeviceN PA…PC with the alternate DeviceCMYK. JPX `colr` 18 (sYCC) of
-    // `sub420.jp2` is not ready: its components are subsampled (S1-280 S6 keeps that outcome);
-    // `colr` 16 — in A2 (`tests/default_rgb.rs`): the 9/7 decompression diverges
-    // from gs even without `/DefaultRGB`.
+    // The places on a page: DeviceN PA…PC with the alternate DeviceCMYK. JPX `colr` 16 — in A2
+    // (`tests/default_rgb.rs`): the 9/7 decompression diverges from gs even without
+    // `/DefaultRGB`.
     for place in Place::ALL {
         let c = case(
             format!("dr-page-{}", place.name()),
             dr_page(place, Some(Dflt::DnCmyk)),
         );
         out.push(match place {
-            // Left out with its record where gs draws (S1-263 P5, R7+).
-            Place::Jpx18 => c.expect(Expect::LeftOut),
+            // sYCC of the JPX is not DeviceRGB: the default space does not touch it; gs puts it there.
+            Place::Jpx18 => c.standard_as(DR_CLAUSE, dr_jpx18_twin()),
             _ => c,
         });
     }
@@ -2077,6 +2096,16 @@ const GS_MODE_ILYA: [&str; 6] = [
     "dgc-mask-k-none",
     "dgc-mask-k-own",
 ];
+
+/// The JPX `colr` 18 cases under a page `/DefaultRGB`: the gs mode draws them by the standard, not
+/// as gs (a check loosened for them alone by the coordinator's ruling of 2026-12-21, S1-295 item
+/// 15). ISO 32000-2 §8.6.5.6 replaces DeviceRGB only and §7.4.9 makes `colr` 18 sYCC, a space of its
+/// own; the kind has no rule of the gs mode (`GS_MODE_RECORDS`), and gs's sYCC conversion is 1 level
+/// off IEC 61966-2-1/Amd 1, Annex F, so a substitution would not equal gs either.
+const GS_MODE_SYCC: [&str; 1] = ["dr-page-jpx18"];
+
+/// The `pdf.by_standard` text of [`GS_MODE_SYCC`] (`JPX_SYCC_DEFAULT` of `ifpdf-render`).
+const JPX_SYCC_DEFAULT: &str = "image: by the standard (ISO 32000-2 §8.6.5.6, §7.4.9): a JPX colr 18 (sYCC) image is not replaced by /DefaultRGB, which replaces DeviceRGB only";
 
 /// Part of the text of the `/Default*` entry (`ifpdf_content::DEFAULT_RGB_BY_STANDARD`).
 const DGC_CLAUSE: &str = "§8.6.5.6: /DefaultGray";
@@ -3530,9 +3559,45 @@ fn own_gs_mode(c: &Case) -> (String, u64, usize) {
     )
 }
 
+/// A case of [`GS_MODE_SYCC`] against the hash of its gs reference: the own render in the gs mode
+/// differs from gs (equal: the gap is stale), equals the own render of the usual mode, counts no
+/// divergence of a default space and carries one `pdf.by_standard`, [`JPX_SYCC_DEFAULT`].
+fn sycc_gs_mode(c: &Case, gs: &str) -> Result<(), String> {
+    let doc = common::open(&c.pdf);
+    let page = doc.page(1).expect("page").expect("the page is readable");
+    let render = |gs_mode: bool| {
+        let mut options = common::gs_options(c.ppi);
+        options.profiles = common::Set::Gsref.render();
+        common::gs_rules(&mut options, gs_mode);
+        let r = ifpdf_render::render(&doc, &page, &options).expect("own render");
+        (common::plates_hash(&common::to_gsref(&r.plates)), r)
+    };
+    let ((usual, _), (own, r)) = (render(false), render(true));
+    if own == gs {
+        return Err("by the standard, but = gs: stale".into());
+    }
+    if own != usual {
+        return Err(format!("gs mode {own} ≠ usual mode {usual}"));
+    }
+    if r.spent.default_gs_differs != 0 {
+        return Err(format!("count {}", r.spent.default_gs_differs));
+    }
+    let notes: Vec<&str> = r
+        .warnings
+        .iter()
+        .filter(|w| w.code == ifpdf_content::BY_STANDARD)
+        .map(|w| w.text.as_str())
+        .collect();
+    if notes != [JPX_SYCC_DEFAULT] {
+        return Err(format!("pdf.by_standard {notes:?}"));
+    }
+    Ok(())
+}
+
 /// The gs mode = gs (brief A3, `/DefaultRGB`): for the cases 'by the standard' the own render in
 /// the gs mode equals the gs reference `tiffsep` (72 and 300 ppi), without a count and without
-/// `pdf.by_standard`.
+/// `pdf.by_standard`. Drawn by the standard here too: the mask `-page` cases of [`GS_MODE_ILYA`] and
+/// [`GS_MODE_SYCC`].
 fn gs_mode_is_gs() {
     if !common::gs_ready(TITLE) {
         return;
@@ -3573,6 +3638,13 @@ fn gs_mode_is_gs() {
                 ),
                 Ok(_) => errors.push(format!("{}: by the standard, but = gs: stale", c.name)),
                 Err(e) => errors.push(format!("{}: {e}", c.name)),
+            }
+            continue;
+        }
+        // A JPX `colr` 18 case: by the standard in the gs mode too, with its one note (the gap).
+        if GS_MODE_SYCC.contains(&c.name.as_str()) {
+            if let Err(e) = sycc_gs_mode(c, &gs) {
+                errors.push(format!("{} @{}: {e}", c.name, c.ppi));
             }
             continue;
         }
