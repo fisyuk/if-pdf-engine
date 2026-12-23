@@ -24,7 +24,7 @@ When a run fails, the files it has written are removed.
 
 On Unix, a raster run interrupted by SIGINT or SIGTERM stops within a fraction of a
 second, removes the files it has written and ends by the same signal, with no message,
-as Ghostscript 10.08 ends (measure `s174_gs_sig`). A signal that is ignored when the run
+as Ghostscript 10.08 ends (measured). A signal that is ignored when the run
 starts stays ignored, and the run goes on to its end, as with Ghostscript.
 
 Resolution is the pixel density of a raster, in ppi (pixels per inch): the density of PNG

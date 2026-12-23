@@ -1,12 +1,12 @@
-//! LZW streams (row 6; parts 2/3 6.1.7.2-1, part 1 6.1.10-1; S1-60 design, P4b step 2): a stream
-//! whose `/Filter` chain holds `LZWDecode` is decoded and laid as `StreamData::Plain` without
-//! `/Filter` and `/DecodeParms`; the writer compresses it with Flate. Both codecs are lossless (ISO
-//! 32000-1, 7.4.4, 7.4.4.1), so a reader gets the same decoded bytes and the page renders the same.
+//! LZW streams (row 6; parts 2/3 6.1.7.2-1, part 1 6.1.10-1): a stream whose `/Filter` chain holds
+//! `LZWDecode` is decoded and laid as `StreamData::Plain` without `/Filter` and `/DecodeParms`; the
+//! writer compresses it with Flate. Both codecs are lossless (ISO 32000-1, 7.4.4, 7.4.4.1), so a
+//! reader gets the same decoded bytes and the page renders the same.
 //!
 //! Only chains of the general codecs are decoded (`ASCIIHexDecode`, `ASCII85Decode`, `LZWDecode`,
 //! `FlateDecode`, `RunLengthDecode`): an image codec, `Crypt`, an external file (`/F`) or a stream
 //! that does not decode within the budget stays class `Cannot`. LZW of an inline image stays class
-//! `Cannot` (row 6, queue line 5).
+//! `Cannot`.
 use std::collections::BTreeSet;
 
 use ifpdf_conform::{Error, Limits};

@@ -1,8 +1,8 @@
-//! The fonts of the A8 bombs and A9 robustness (brief S1-18): editing of the sfnt tables, a small
-//! TrueType, TrueType bytecode with a loop, CID-keyed CFF with large INDEX. The bytecode and the
-//! tables follow the OpenType specifications
-//! (`https://learn.microsoft.com/typography/opentype/spec/`: `otff`, `glyf`, `loca`, `maxp`,
-//! `tt_instructions`) and Adobe TN 5176 (CFF).
+//! The fonts of the A8 bombs and A9 robustness: editing of the sfnt tables, a small TrueType,
+//! TrueType bytecode with a loop, CID-keyed CFF with large INDEX. The bytecode and the tables
+//! follow the OpenType specifications (`https://learn.microsoft.com/typography/opentype/spec/`:
+//! `otff`, `glyf`, `loca`, `maxp`, `tt_instructions`) and Adobe TN 5176 (CFF).
+//!
 #![allow(dead_code)]
 
 /// The sfnt tables by the directory: (tag, bytes).
@@ -203,7 +203,7 @@ pub fn looping(data: &[u8], top: u8) -> Vec<u8> {
 }
 
 /// As [`looping`], and the glyph `gid` is a composite of `parts` references to the glyph `part`
-/// (each part has its own run of bytecode, brief A8).
+/// (each part has its own run of bytecode).
 pub fn composite(data: &[u8], top: u8, gid: usize, part: u16, parts: usize) -> Vec<u8> {
     let looped = looping(data, top);
     let (mut glyphs, all) = glyphs(&looped);
@@ -233,7 +233,7 @@ pub fn composite(data: &[u8], top: u8, gid: usize, part: u16, parts: usize) -> V
     with_glyphs(all, &glyphs)
 }
 
-/// `maxp` 1.0 with all fields 65 535 (brief A8).
+/// `maxp` 1.0 with all fields 65 535.
 pub fn maxp_all_max(data: &[u8]) -> Vec<u8> {
     let mut maxp = 0x0001_0000u32.to_be_bytes().to_vec();
     for _ in 0..14 {
@@ -605,7 +605,7 @@ fn notdef() -> Vec<u8> {
 /// `BuildCharArray` of `elements` zeros, and its Length1 to Length3. The glyphs A and B are a bar 200
 /// units high and higher by the array's element 0; A where `sets` puts 500 there first (othersubr
 /// 24) and reads nothing. `/WeightVector` stands in the encrypted part: with one in the clear text
-/// the font engine refuses the program before FreeType opens it (brief S1-168, D9).
+/// the font engine refuses the program before FreeType opens it.
 pub fn array_type1(elements: usize, sets: bool) -> (Vec<u8>, [usize; 3]) {
     // 500 0 2 24 callothersubr; 0 1 25 callothersubr pop vlineto.
     let set = [num(500), num(0), num(2), num(24), vec![12, 16]].concat();

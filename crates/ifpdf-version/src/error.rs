@@ -1,4 +1,4 @@
-//! Refusals and warnings of the version change (design T303–T306).
+//! Refusals and warnings of the version change.
 use std::borrow::Cow;
 
 use ifpdf_model::ObjId;

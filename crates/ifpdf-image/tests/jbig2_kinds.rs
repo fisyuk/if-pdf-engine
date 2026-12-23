@@ -1,8 +1,8 @@
-//! JBIG2 segment kinds admitted by brief S1-280-P3i, I4: a pattern dictionary with a halftone
-//! region, a refinement region, a table segment. Each fixture's decoded rows against the same
-//! bitmap coded as one generic region (the twin); gs beside once
-//! (`docs/tasks/S1-280-P3i/measurements.md`, measure `i4_jbig2`). A kind refused again fails its
-//! test. The fixtures are built by the coder of `jbig2_enc`.
+//! A pattern dictionary with a halftone region, a refinement region, a table segment. Each
+//! fixture's decoded rows against the same bitmap coded as one generic region (the twin); gs
+//! beside once. A kind refused again fails its test. The fixtures are built by the coder of
+//! `jbig2_enc`.
+//!
 
 mod common;
 #[path = "jbig2_enc/mod.rs"]
@@ -209,7 +209,7 @@ fn is_codec_limit(got: &Result<Got, Error>) -> bool {
 }
 
 /// A halftone region too short for its grid, which the decoder skips, does not hide the segments
-/// after it from the memory estimate (diff review of S1-280-P3i, finding 1).
+/// after it from the memory estimate.
 #[test]
 fn segments_after_a_short_halftone_are_counted() {
     let short = segment(1, 22, &[], &[0; 7]);
@@ -243,8 +243,8 @@ fn dictionaries_of_the_globals() {
 }
 
 /// The decoder draws noise for an arithmetic pattern dictionary of patterns wider than 128 and
-/// overflows at 128, so the image is left out; an MMR one and one of 127 are not refused (diff
-/// review, finding 2).
+/// overflows at 128, so the image is left out; an MMR one and one of 127 are not refused.
+///
 #[test]
 fn arithmetic_patterns_wider_than_127_are_refused() {
     let get = |flags: u8, width: u8| {
@@ -266,8 +266,8 @@ fn arithmetic_patterns_wider_than_127_are_refused() {
 }
 
 /// A broken dictionary the decoder allocates nothing for is no limit, which would refuse the page:
-/// patterns without a width, and a table segment cut after 20 of its 65 536 bytes (diff review,
-/// finding 3).
+/// patterns without a width, and a table segment cut after 20 of its 65 536 bytes.
+///
 #[test]
 fn broken_dictionaries_are_no_limit() {
     let page = page_info(0, W as u32, H as u32);
@@ -376,7 +376,7 @@ fn write_measure_request() {
         "{{\"question\": \"JBIG2 kinds admitted by I4 (halftone with a pattern dictionary, \
          refinement, a table segment) against their generic-region twins, and two broken streams \
          (no page information, a region larger than the page by area): gs and the engine.\",\n\
-         \"asker\": \"executor S1-280-P3i P3\",\n\"cases\": [\n{}\n],\n\
+         \"asker\": \"jbig2_kinds\",\n\"cases\": [\n{}\n],\n\
          \"variants\": {{\"gs\": {{\"program\": \"gs\", \"device\": \"pnggray\", \"keys\": [\"-r72\"]}},\n\
          \"eng\": {{\"program\": \"engine\", \"device\": \"pnggray\", \"keys\": [\"-r72\"]}}}},\n\
          \"twin\": {{\"suffix\": \"_twin\"}},\n\

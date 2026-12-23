@@ -1,15 +1,15 @@
-//! The fill list (brief S1-36, R2, device II): phase A (the interpreter and the device, one thread,
-//! content order) writes pixel-writing commands in windows; phase B repeats the window on row
-//! bands, the 'window × band' tasks — on any free thread (window k of a band — after window k − 1
-//! of the same band). A window is laid out by bands at recording (coordinator decision, part 3,
-//! speed of phase B): row commands and sets — only to the bands whose rows they touch, the
-//! structure of the compositor stack — to all; a band without commands in the window skips it. The
-//! work of B — commands and touched bands, not commands × bands. A band is a pure function of the
-//! commands and its own rows: recording a command — the same method [`Band`] or the same compositor
-//! stack as in a one-band render, with the band row filter (R1); a command that touches no rows of
-//! the band writes nothing there and does not refuse, so the layout does not change the output. The
-//! counters and decisions — from A (R4); the additive limit of B — the compositor `pixels` — a
-//! shared atomic.
+//! The fill list: phase A (the interpreter and the device, one thread, content order) writes
+//! pixel-writing commands in windows; phase B repeats the window on row bands, the 'window × band'
+//! tasks — on any free thread (window k of a band — after window k − 1 of the same band). A window
+//! is laid out by bands at recording: row commands and sets — only to the bands whose rows they
+//! touch, the structure of the compositor stack — to all; a band without commands in the window
+//! skips it. The work of B — commands and touched bands, not commands × bands. A band is a pure
+//! function of the commands and its own rows: recording a command — the same method [`Band`] or the
+//! same compositor stack as in a one-band render, with the band row filter (R1); a command that
+//! touches no rows of the band writes nothing there and does not refuse, so the layout does not
+//! change the output. The counters and decisions — from A (R4); the additive limit of B — the
+//! compositor `pixels` — a shared atomic.
+//!
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
@@ -34,14 +34,14 @@ pub(crate) const BAND_BYTES: u64 = 4 << 20;
 
 /// Windows that a pipeline with a one-pass band ([`Pipeline::with_single`]) holds until the end of
 /// phase A: a longer list — the page is not cheap, the windows go to the bands at once. The cheap
-/// pages of the measurement — no more than two windows (`measurements.md`, 'Cheap pages').
+/// pages of the measurement — no more than two windows.
 const HOLD_WINDOWS: usize = 2;
 
 /// The phase A work `pixels` no greater than which a page without a compositor with a short list is
-/// cheap: a repeat by one band for the whole pass ([`Pipeline::settle`]). Measurement
-/// (`measurements.md`, 'Cheap pages'): for the cheap ones — up to 4.2·10⁸, for pages with a gain
-/// from bands without a compositor — from 1.8·10⁹; 2²⁹ ≈ 5.4·10⁸ — about a quarter of a second of
-/// recording by one thread.
+/// cheap: a repeat by one band for the whole pass ([`Pipeline::settle`]). Measurement: for the
+/// cheap ones — up to 4.2·10⁸, for pages with a gain from bands without a compositor — from
+/// 1.8·10⁹; 2²⁹ ≈ 5.4·10⁸ — about a quarter of a second of recording by one thread.
+///
 pub(crate) const CHEAP_PIXELS: u64 = 1 << 29;
 
 /// The values and the drawn plane mask of a command (shared by neighbouring commands).
@@ -52,7 +52,7 @@ pub(crate) struct Ink {
 }
 
 impl Ink {
-    /// The allocator's blocks of an `Arc<Ink>` (brief S1-234 P1, D3).
+    /// The allocator's blocks of an `Arc<Ink>`.
     fn blocks(&self) -> u64 {
         crate::kept::arc_block::<Ink>()
             + crate::kept::vec_block(&self.values)
@@ -64,7 +64,7 @@ impl Ink {
 pub(crate) enum Cmd {
     /// Fill, stroke, text ([`Band::put`]).
     Put { runs: Runs, ink: Arc<Ink> },
-    /// Image spans recorded as a run (brief S1-181 P3, D2): its parts are [`Band::span`] calls.
+    /// Image spans recorded as a run: its parts are [`Band::span`] calls.
     Spans(Box<SpanRun>),
     /// An image run ([`Band::span`]).
     Span {
@@ -97,8 +97,8 @@ pub(crate) enum Cmd {
         drawn: Arc<[bool]>,
         smooth: Option<Option<Smooth>>,
     },
-    /// A type 1 shading segment with a colour per pixel ([`Band::pixels`]; brief S1-197, D5):
-    /// `values` holds the 16-bit value of every plane per pixel.
+    /// A type 1 shading segment with a colour per pixel ([`Band::pixels`]): `values` holds
+    /// the 16-bit value of every plane per pixel.
     Pixels {
         y: i32,
         x: (i32, i32),
@@ -117,8 +117,8 @@ pub(crate) enum Cmd {
     Panic,
 }
 
-/// Spans contiguous on one row, each with its own values, and the rows below that repeat them
-/// (brief S1-181 P3, D2). Its parts, in order: the spans of the first row, then of each repeat.
+/// Spans contiguous on one row, each with its own values, and the rows below that repeat them.
+/// Its parts, in order: the spans of the first row, then of each repeat.
 pub(crate) struct Strip<V> {
     /// The first row.
     y: i32,
@@ -232,7 +232,7 @@ impl<V: Copy + PartialEq> Strip<V> {
             + self.values.capacity() * std::mem::size_of::<V>()
     }
 
-    /// The allocator's blocks of its vectors at capacity (brief S1-234 P1, D3).
+    /// The allocator's blocks of its vectors at capacity.
     pub(crate) fn blocks(&self) -> u64 {
         crate::kept::vec_block(&self.ends) + crate::kept::vec_block(&self.values)
     }
@@ -272,9 +272,9 @@ impl<V: Copy + PartialEq> Strip<V> {
     }
 }
 
-/// The allocator's blocks of a run set's two vectors (brief S1-234 P1, D3). `Runs` shows only
-/// their sum at capacity, so the offsets are taken at one per row and one more, the rest as the
-/// spans.
+/// The allocator's blocks of a run set's two vectors. `Runs` shows only their sum at capacity,
+/// so the offsets are taken at one per row and one more, the rest as the spans.
+///
 pub(crate) fn runs_blocks(runs: &Runs) -> u64 {
     let total = runs.memory();
     if total == 0 {
@@ -284,7 +284,7 @@ pub(crate) fn runs_blocks(runs: &Runs) -> u64 {
     crate::kept::block(offsets) + crate::kept::block(total - offsets)
 }
 
-/// A run of image spans of one source and mask (brief S1-181 P3, D2).
+/// A run of image spans of one source and mask.
 pub(crate) struct SpanRun {
     strip: Strip<u16>,
     mask: Box<[bool]>,
@@ -292,7 +292,7 @@ pub(crate) struct SpanRun {
 }
 
 impl Cmd {
-    /// The provisional parts of an open run as a run of their own (brief S1-181 P3, D2).
+    /// The provisional parts of an open run as a run of their own.
     fn split(&mut self) -> Option<Cmd> {
         match self {
             Cmd::Spans(run) => run.strip.split().map(|strip| {
@@ -325,9 +325,9 @@ impl Cmd {
         }
     }
 
-    /// The allocator's blocks the command owns (brief S1-234 P1, D3), its box included, charged
-    /// to a capture's store bytes beside the data bytes it counts. An allocation it shares (an
-    /// ink, a shading pair, a source object, a draw) is charged once where it is created.
+    /// The allocator's blocks the command owns, its box included, charged to a capture's store
+    /// bytes beside the data bytes it counts. An allocation it shares (an ink, a shading pair,
+    /// a source object, a draw) is charged once where it is created.
     pub(crate) fn blocks(&self) -> u64 {
         use crate::kept::{block, block_of};
         match self {
@@ -371,8 +371,8 @@ impl Cmd {
         }
     }
 
-    /// The row of a run's part `part` and the data bytes its command had before runs (brief
-    /// S1-181 P3, D5); `offset` — the reading position in the run, from part 0 on.
+    /// The row of a run's part `part` and the data bytes its command had before runs;
+    /// `offset` — the reading position in the run, from part 0 on.
     fn part(&self, part: usize, offset: &mut usize) -> (i64, usize) {
         match self {
             Cmd::Spans(run) => (run.strip.row(part), 0),
@@ -383,8 +383,8 @@ impl Cmd {
     }
 }
 
-/// An image row painted in phase B (S1-87 P3): phase A evaluated its samples and charged its work
-/// and pixels; a band paints the spans of [`Placement::row_spans`] on its rows with the palette
+/// An image row painted in phase B: phase A evaluated its samples and charged its work and
+/// pixels; a band paints the spans of [`Placement::row_spans`] on its rows with the palette
 /// entries of their samples, through the clip.
 pub(crate) struct SourceRow {
     pub(crate) draw: Arc<RowDraw>,
@@ -409,9 +409,9 @@ pub(crate) struct RowDraw {
     pub(crate) planes: usize,
 }
 
-/// A periodic fill (brief S1-49, part 3, rule 7): the cell sample — sets and paints in the tile
-/// frame [0, `x.clip`) × [0, `y.clip`) — on the tiles of an axis-aligned lattice, clipped by the
-/// drawing region. The sample raster is built by a band ([`Band::periodic`]).
+/// A periodic fill: the cell sample — sets and paints in the tile frame [0, `x.clip`) × [0,
+/// `y.clip`) — on the tiles of an axis-aligned lattice, clipped by the drawing region. The
+/// sample raster is built by a band ([`Band::periodic`]).
 pub(crate) struct Periodic {
     pub(crate) cells: Vec<(Runs, Arc<Ink>)>,
     pub(crate) x: crate::tiling::Axis,
@@ -431,9 +431,9 @@ impl Periodic {
     }
 }
 
-/// A cell sample record (brief S1-49, part 3, rule 7): the sets [`Target::put`] in the tile frame
-/// in order; any other pixel writing (an image, coverage, shading) — the sample does not fit
-/// (`other`).
+/// A cell sample record: the sets [`Target::put`] in the tile frame in order; any other pixel
+/// writing (an image, coverage, shading) — the sample does not fit (`other`).
+///
 pub(crate) struct Record {
     pub(crate) cells: Vec<(Runs, Arc<Ink>)>,
     pub(crate) other: bool,
@@ -702,14 +702,14 @@ type Shade = (Arc<[u16]>, Arc<[bool]>);
 #[derive(Default)]
 pub(crate) struct Window {
     cmds: Vec<Cmd>,
-    /// The commands of a window held by a page record (brief S1-178 P2, D9), instead of `cmds`:
-    /// runs of a record's command chunks, in order (the chunk, its first command, the count).
+    /// The commands of a window held by a page record, instead of `cmds`: runs of a record's
+    /// command chunks, in order (the chunk, its first command, the count).
     parts: Vec<(Arc<Vec<Cmd>>, usize, usize)>,
     /// The number of the first command of the window in the pass (the order of band errors,
     /// [`Pipeline::finish`]).
     base: u64,
     /// The first part of the window's first command and the end part of its last one, `None`:
-    /// all of it (brief S1-181 P3, D4: only a served window begins or ends inside a run).
+    /// all of it (only a served window begins or ends inside a run).
     head: usize,
     tail: Option<usize>,
     /// The last command of a served window and the bands it is routed to so far.
@@ -749,7 +749,7 @@ impl Window {
         None
     }
 
-    /// The parts of the window's command `k` (brief S1-181 P3, D4).
+    /// The parts of the window's command `k`.
     fn range(&self, k: usize, len: usize) -> std::ops::Range<usize> {
         let start = if k == 0 { self.head } else { 0 };
         let end = match self.tail {
@@ -804,52 +804,52 @@ const INDEX_BYTES: usize = std::mem::size_of::<u32>();
 /// Recording the commands of phase A: a window up to [`WINDOW_BYTES`], then — to the bands.
 pub(crate) struct Sink {
     pipe: Arc<Pipeline>,
-    /// A hand-over saw the cancel flag (brief S1-174, D4 item 2): A records nothing more, and
-    /// every painting call answers [`Error::Cancelled`].
+    /// A hand-over saw the cancel flag: A records nothing more, and every painting call
+    /// answers [`Error::Cancelled`].
     cancelled: bool,
     window: Window,
     bytes: usize,
-    /// The run being recorded (brief S1-181 P3, D2): in the window once it closes.
+    /// The run being recorded: in the window once it closes.
     open: Option<Box<Cmd>>,
     last: Option<Arc<Ink>>,
     shade: Option<Shade>,
     planes: usize,
     bits: Bits,
-    /// The capture of a page record (brief S1-178 P2, D9) and the number of this sink in it.
+    /// The capture of a page record and the number of this sink in it.
     capture: Option<(Arc<Mutex<Capture>>, u8)>,
-    /// The windows handed over: their commands and parts (T3 of brief S1-181 P3).
+    /// The windows handed over: their commands and parts.
     #[cfg(test)]
     handed: Vec<(usize, usize)>,
 }
 
-/// The fill list as a page record keeps it (brief S1-178 P2, D9): the commands of phase A in
-/// hand-over order, each with the data bytes the [`Sink`] counts, shared with the windows that
-/// carried them, without a band layout and without the hand-over batches. A flush forced other
-/// than by the byte count is a step of its own, repeated by a replay.
+/// The fill list as a page record keeps it: the commands of phase A in hand-over order, each
+/// with the data bytes the [`Sink`] counts, shared with the windows that carried them, without
+/// a band layout and without the hand-over batches. A flush forced other than by the byte
+/// count is a step of its own, repeated by a replay.
 #[derive(Default)]
 pub(crate) struct Capture {
     /// The commands of each sink (0: the device, 1: the compositor), in the chunks handed over.
     chunks: [Vec<Arc<Vec<Cmd>>>; 2],
     steps: Vec<Step>,
-    /// The heap bytes (brief S1-178 P2, D12): the command vectors' capacity and the command data.
+    /// The heap bytes: the command vectors' capacity and the command data.
     bytes: u64,
-    /// The same heap as the allocator's blocks (brief S1-234 P1, D3): the bytes a store charges
-    /// for the record. `bytes` stays the count of the render's memory and of the limits.
+    /// The same heap as the allocator's blocks: the bytes a store charges for the record.
+    /// `bytes` stays the count of the render's memory and of the limits.
     blocks: u64,
     /// The store limit: past it the capture is dropped.
     limit: u64,
     dropped: bool,
-    /// The bound of a cut render's capture (S1-301 P1): the render's flag "the window left
-    /// something out" and the bytes a store keeps of such a record; `None` without a bound.
+    /// The bound of a cut render's capture: the render's flag "the window left something
+    /// out" and the bytes a store keeps of such a record; `None` without a bound.
     bound: Option<(Arc<AtomicBool>, u64)>,
     /// The capture was dropped by `bound`.
     past_bound: bool,
-    /// The pass budget of a streaming render (brief S1-181 P4, D2): past either limit the capture
-    /// stops the run ([`Sink`] sets the pipeline's overflow) instead of dropping itself silently.
+    /// The pass budget of a streaming render: past either limit the capture stops the run
+    /// ([`Sink`] sets the pipeline's overflow) instead of dropping itself silently.
     stop: bool,
     /// A stopping capture passed a limit.
     over: bool,
-    /// The commands and runs captured: the walk of one served pass (brief S1-181 P4, D4).
+    /// The commands and runs captured: the walk of one served pass.
     walked: u64,
     /// The walk limit of a stopping capture: past it the served passes would walk more than one
     /// operators limit (D4).
@@ -863,7 +863,7 @@ pub(crate) struct Capture {
 enum Step {
     /// A command of a sink with its data bytes.
     Push(u8, usize),
-    /// The next parts of a sink's runs (brief S1-181 P3, D5), with no other step between them.
+    /// The next parts of a sink's runs, with no other step between them.
     Parts(u8, u32),
     /// A flush of a sink forced other than by the byte count.
     Flush(u8),
@@ -879,7 +879,7 @@ impl Capture {
 
     /// A capture for a store of `limit` that keeps at most `bound` bytes of a record whose render
     /// was cut (`cut`, the render's flag; `u64::MAX`: no bound): it drops itself once the render
-    /// is cut and the store would refuse its record (S1-301 P1).
+    /// is cut and the store would refuse its record.
     pub(crate) fn bounded(limit: u64, cut: Arc<AtomicBool>, bound: u64) -> Capture {
         Capture {
             bound: (bound < u64::MAX).then_some((cut, bound)),
@@ -887,8 +887,8 @@ impl Capture {
         }
     }
 
-    /// A capture of a pass-local page record (brief S1-181 P4, D2, D4): past `limit` bytes, or
-    /// past `walk_limit` commands and runs, it stops the run.
+    /// A capture of a pass-local page record: past `limit` bytes, or past `walk_limit`
+    /// commands and runs, it stops the run.
     pub(crate) fn stopping(limit: u64, walk_limit: u64) -> Capture {
         Capture {
             limit,
@@ -898,8 +898,8 @@ impl Capture {
         }
     }
 
-    /// The bytes a store charges for the capture, its allocator's blocks (brief S1-234 P1, D3);
-    /// `None` once it was dropped.
+    /// The bytes a store charges for the capture, its allocator's blocks; `None` once it was
+    /// dropped.
     pub(crate) fn bytes(&self) -> Option<u64> {
         (!self.dropped).then_some(self.blocks)
     }
@@ -956,9 +956,9 @@ impl Capture {
         self.blocks.saturating_sub(steps.saturating_add(chunks))
     }
 
-    /// The render is cut and the store would refuse the record: the capture is dropped (S1-301
-    /// P1). The bytes counted never fall later and never exceed what the put charges, which adds
-    /// the record's tables, so no record is dropped that the put would keep.
+    /// The render is cut and the store would refuse the record: the capture is dropped. The
+    /// bytes counted never fall later and never exceed what the put charges, which adds the
+    /// record's tables, so no record is dropped that the put would keep.
     fn check_bound(&mut self) {
         if let Some((cut, bound)) = &self.bound
             && cut.load(Ordering::Relaxed)
@@ -979,7 +979,7 @@ impl Capture {
     }
 
     /// The step `step`, charging `bytes` and the step list's growth, and the same as the
-    /// allocator's blocks `blocks` (brief S1-234 P1, D3).
+    /// allocator's blocks `blocks`.
     fn step(&mut self, step: Step, bytes: usize, blocks: u64) {
         if self.dropped {
             return;
@@ -1013,14 +1013,14 @@ impl Capture {
         self.step(Step::Parts(id, 1), 0, 0);
     }
 
-    /// A closed run's heap (brief S1-181 P3, D5).
+    /// A closed run's heap.
     fn heap(&mut self, bytes: usize, blocks: u64) {
         if !self.dropped {
             self.charge(bytes, blocks);
         }
     }
 
-    /// A closed run: its heap, and one more run in the walk (brief S1-181 P4, D4).
+    /// A closed run: its heap, and one more run in the walk.
     fn run(&mut self, bytes: usize, blocks: u64) {
         if !self.dropped {
             self.walk();
@@ -1028,8 +1028,8 @@ impl Capture {
         }
     }
 
-    /// The step list and the chunk lists shrunk to their length (brief S1-181 P3, D5): the
-    /// capacity freed leaves the count. The capture is whole: its bound leaves with it.
+    /// The step list and the chunk lists shrunk to their length: the capacity freed leaves
+    /// the count. The capture is whole: its bound leaves with it.
     pub(crate) fn shrink(&mut self) {
         self.bound = None;
         let lists = |capture: &Capture| {
@@ -1076,10 +1076,10 @@ impl Capture {
     /// layouts are the replaying render's own: their hand-overs end where a fresh render's would.
     /// Stops at a cancel seen by a hand-over: `false`.
     ///
-    /// `local`: a pass of a pass-local record (brief S1-181 P4, D5), which has no fresh twin: a
-    /// command or a run part whose rows the pass does not cross is skipped, a run whose row hull
-    /// misses the pass in one step. A skipped part is routed to no band of the pass, so no band's
-    /// commands, counters or pixels change; it only adds no weight to a window.
+    /// `local`: a pass of a pass-local record, which has no fresh twin: a command or a run part
+    /// whose rows the pass does not cross is skipped, a run whose row hull misses the pass in one
+    /// step. A skipped part is routed to no band of the pass, so no band's commands, counters or
+    /// pixels change; it only adds no weight to a window.
     pub(crate) fn replay(&self, sinks: &mut [Option<&mut Sink>; 2], local: bool) -> bool {
         // Per sink: the chunk, the command in it, the part of a run and the reading offset.
         let mut next = [(0usize, 0usize, 0usize, 0usize); 2];
@@ -1185,7 +1185,7 @@ impl Sink {
         }
     }
 
-    /// Capture the commands for a page record (brief S1-178 P2, D9) as sink `id` of `capture`.
+    /// Capture the commands for a page record as sink `id` of `capture`.
     pub(crate) fn capture(&mut self, capture: &Arc<Mutex<Capture>>, id: u8) {
         self.capture = Some((Arc::clone(capture), id));
     }
@@ -1204,9 +1204,9 @@ impl Sink {
         }
     }
 
-    /// A stopping capture passed its limit (brief S1-181 P2, D2): the run stops as at a cancel,
-    /// without the caller's flag — the window is dropped, the bands stop, every painting call
-    /// answers [`Error::Cancelled`].
+    /// A stopping capture passed its limit: the run stops as at a cancel, without the caller's
+    /// flag — the window is dropped, the bands stop, every painting call answers
+    /// [`Error::Cancelled`].
     fn overflow(&mut self) {
         self.pipe.overflow();
         self.cancelled = true;
@@ -1214,8 +1214,8 @@ impl Sink {
         self.bytes = 0;
     }
 
-    /// A command of a page record into the window, by this sink's own band layout (brief S1-178
-    /// P2, D9): counted as [`Sink::push`] counts it.
+    /// A command of a page record into the window, by this sink's own band layout: counted as
+    /// [`Sink::push`] counts it.
     fn push_kept(&mut self, chunk: &Arc<Vec<Cmd>>, at: usize, bytes: usize) {
         if self.cancelled {
             return;
@@ -1239,9 +1239,9 @@ impl Sink {
         }
     }
 
-    /// Part `at.1` of a page record's run `at.0` into the window, by this sink's own band layout
-    /// (brief S1-181 P3, D4): counted as its command was before runs, with `bytes` of data and
-    /// the routing of its row. A window may begin and end inside the run.
+    /// Part `at.1` of a page record's run `at.0` into the window, by this sink's own band
+    /// layout: counted as its command was before runs, with `bytes` of data and the routing of
+    /// its row. A window may begin and end inside the run.
     fn push_part(&mut self, chunk: &Arc<Vec<Cmd>>, at: (usize, usize), row: i64, bytes: usize) {
         if self.cancelled {
             return;
@@ -1303,8 +1303,8 @@ impl Sink {
         }
     }
 
-    /// An image span ([`Target::span`]) as the next part of the open span run (brief S1-181 P3,
-    /// D2), or of a new one.
+    /// An image span ([`Target::span`]) as the next part of the open span run, or of a new one.
+    ///
     fn span(
         &mut self,
         y: i32,
@@ -1338,7 +1338,7 @@ impl Sink {
         self.part(i64::from(y), 0);
     }
 
-    /// The open run (brief S1-181 P3, D2).
+    /// The open run.
     pub(crate) fn open_mut(&mut self) -> Option<&mut Cmd> {
         self.open.as_deref_mut()
     }
@@ -1352,9 +1352,9 @@ impl Sink {
         self.open = Some(Box::new(cmd));
     }
 
-    /// A part just added to the open run, counted as its command was before runs (brief S1-181
-    /// P3, D4): `bytes` of data, `size_of::<Cmd>()` and the routing of its row `y`. The window
-    /// is handed over at the part where the count reaches [`WINDOW_BYTES`].
+    /// A part just added to the open run, counted as its command was before runs: `bytes` of
+    /// data, `size_of::<Cmd>()` and the routing of its row `y`. The window is handed over at
+    /// the part where the count reaches [`WINDOW_BYTES`].
     pub(crate) fn part(&mut self, y: i64, bytes: usize) {
         if self.cancelled {
             return;
@@ -1389,9 +1389,9 @@ impl Sink {
         }
     }
 
-    /// A command of a pass-local record touches no band of this sink's pass (brief S1-181 P4,
-    /// D5): a row command or a run whose rows miss the pass rows; the structure of the
-    /// compositor stack touches every band.
+    /// A command of a pass-local record touches no band of this sink's pass: a row command or
+    /// a run whose rows miss the pass rows; the structure of the compositor stack touches
+    /// every band.
     fn misses(&self, cmd: &Cmd) -> bool {
         !self.pipe.rows.is_empty() && self.pipe.route(cmd).is_empty()
     }
@@ -1402,8 +1402,8 @@ impl Sink {
     }
 
     /// Heap a run shares with others (a mark run's object), charged to the capture once.
-    /// `bytes` as the capture's data bytes, `blocks` as its allocator's blocks (brief S1-234 P1,
-    /// D3).
+    /// `bytes` as the capture's data bytes, `blocks` as its allocator's blocks.
+    ///
     pub(crate) fn charge(&mut self, bytes: usize, blocks: u64) {
         self.captured(|capture, _| capture.heap(bytes, blocks));
     }
@@ -1471,7 +1471,7 @@ impl Sink {
         }
     }
 
-    /// The window — to the bands, forced (a page record repeats it, brief S1-178 P2, D9).
+    /// The window — to the bands, forced (a page record repeats it).
     pub(crate) fn flush(&mut self) {
         self.close();
         self.captured(|capture, id| capture.step(Step::Flush(id), 0, 0));
@@ -1479,7 +1479,7 @@ impl Sink {
     }
 
     /// The window — to the bands. Once the cancel flag is set, the window is dropped, the bands
-    /// stop, and nothing more is recorded (brief S1-174, D4 item 2).
+    /// stop, and nothing more is recorded.
     fn hand_over(&mut self) {
         self.close();
         if self.window.len() == 0 {
@@ -1532,7 +1532,7 @@ impl Sink {
             values: values.to_vec(),
             mask: mask.to_vec(),
         });
-        // A new shared ink: charged once, here (brief S1-234 P1, D3).
+        // A new shared ink: charged once, here.
         let blocks = ink.blocks();
         self.captured(|capture, _| capture.heap(0, blocks));
         self.last = Some(Arc::clone(&ink));
@@ -1548,7 +1548,7 @@ impl Sink {
             return (Arc::clone(c), Arc::clone(d));
         }
         let pair: (Arc<[u16]>, Arc<[bool]>) = (cv.into(), drawn.into());
-        // A new shared pair: charged once, here (brief S1-234 P1, D3).
+        // A new shared pair: charged once, here.
         let blocks = crate::kept::arc_slice_block::<u16>(cv.len())
             + crate::kept::arc_slice_block::<bool>(drawn.len());
         self.captured(|capture, _| capture.heap(0, blocks));
@@ -1579,8 +1579,8 @@ type Applied<'f> = dyn FnMut(&mut Job, usize, Result<(), Error>) -> bool + 'f;
 pub(crate) struct Job {
     pub(crate) band: Band,
     pub(crate) replay: Option<Replay>,
-    /// The first error of a band: the command number, its part in a run (brief S1-181 P3, D3)
-    /// and the error; after that the band does not write.
+    /// The first error of a band: the command number, its part in a run and the error; after
+    /// that the band does not write.
     error: Option<((u64, u64), Error)>,
     /// The `pixels` work of the band compositor, already added to the shared counter.
     pixels: u64,
@@ -1625,8 +1625,8 @@ impl Job {
             };
             let index = window.base + u64::from(k);
             if cmd.parts() > 1 || window.range(k as usize, len) != (0..usize::MAX) {
-                // A run (brief S1-181 P3, D3): each part of the window's range on the band's rows
-                // as its own command, with that command's checks.
+                // A run: each part of the window's range on the band's rows as its own command,
+                // with that command's checks.
                 let mut go = true;
                 self.parts(
                     cmd,
@@ -1671,8 +1671,8 @@ impl Job {
             }
             // Memory (R3, R4): the stacks of all bands live the whole pass — the sum of the
             // band peaks is the count, each growth charged to the shared budget before its
-            // allocation (S1-94: on several threads the bands in flight no longer allocate past
-            // it before the check). A refusal does not depend on the schedule (a band peak is a
+            // allocation (on several threads the bands in flight no longer allocate past it
+            // before the check). A refusal does not depend on the schedule (a band peak is a
             // function of its commands, the sum is over the limit or not), and the live memory
             // of the bands does not exceed the limit.
             if pipe.memory.used() > pipe.memory.limit() {
@@ -1686,7 +1686,7 @@ impl Job {
     }
 
     /// The parts `range` of a run on the band's rows, each through `each(job, part, result)`, while
-    /// it answers `true` (brief S1-181 P3, D3).
+    /// it answers `true`.
     fn parts(&mut self, cmd: &Cmd, range: std::ops::Range<usize>, each: &mut Applied<'_>) {
         let rows = self.band.rows();
         let rows = (rows.start as i64, rows.end as i64);
@@ -1795,12 +1795,12 @@ pub(crate) struct Pipeline {
     /// The bands no longer write: the sum of `pixels` or of the memory peaks is above the limit, a
     /// panic.
     stop: AtomicBool,
-    /// A stopping capture passed its limit (brief S1-181 P2, D2): polled as the cancel flag.
+    /// A stopping capture passed its limit: polled as the cancel flag.
     overflowed: AtomicBool,
     over: AtomicBool,
     over_memory: AtomicBool,
     panicked: AtomicBool,
-    /// The cancel flag of the run ([`Pipeline::with_cancel`]; brief S1-174, D4 items 2, 3).
+    /// The cancel flag of the run ([`Pipeline::with_cancel`]).
     cancel: ifpdf_host::Cancel,
 }
 
@@ -1923,18 +1923,18 @@ impl Pipeline {
         cancelled
     }
 
-    /// A stopping capture passed its limit (brief S1-181 P2, D2): from now on the pipeline polls
-    /// as cancelled, so the bands stop and no thread waits for them.
+    /// A stopping capture passed its limit: from now on the pipeline polls as cancelled, so the
+    /// bands stop and no thread waits for them.
     pub(crate) fn overflow(&self) {
         self.overflowed.store(true, Ordering::Relaxed);
         self.stop.store(true, Ordering::Relaxed);
     }
 
-    /// A cheap page (coordinator decision, part 3, cheap pages): `job` — a band for all rows of the
-    /// pass. The windows of A are held until [`Pipeline::settle`], while there are no more than
-    /// [`HOLD_WINDOWS`] of them; a cheap page is repeated by this one band — without band buffers
-    /// and their assembly, the output is the same (a band is a function of the commands and its own
-    /// rows).
+    /// A cheap page: `job` — a band for all rows of the pass. The windows of A are held until
+    /// [`Pipeline::settle`], while there are no more than [`HOLD_WINDOWS`] of them; a cheap page is
+    /// repeated by this one band — without band buffers and their assembly, the output is the same
+    /// (a band is a function of the commands and its own rows).
+    ///
     pub(crate) fn with_single(self, job: Job) -> Pipeline {
         self.lock().single = Some(Box::new(job));
         self
@@ -2028,7 +2028,7 @@ impl Pipeline {
     }
 
     /// A window from A. Windows in progress above the budget — A itself fills the oldest (with one
-    /// thread otherwise — a deadlock; review A-12).
+    /// thread otherwise — a deadlock).
     fn send(&self, window: Window) {
         let mut state = self.lock();
         if state.single.is_some() {
@@ -2092,7 +2092,7 @@ impl Pipeline {
     }
 
     /// A task; a band panic — its error and the stop of all bands (no thread waits for a band that
-    /// will not return; security review of part 3).
+    /// will not return).
     fn run(&self, (slot, mut job, window): Task) -> (usize, Job) {
         if catch_unwind(AssertUnwindSafe(|| job.run(slot, &window, self))).is_err() {
             self.panicked.store(true, Ordering::Relaxed);
@@ -2538,10 +2538,10 @@ mod tests {
         (count, pipe.applied(), joined(bands))
     }
 
-    /// T3 of brief S1-181 P3: span runs keep the hand-over cadence of their spans. Rows of 500
-    /// contiguous spans of distinct values, every second row repeating the one above: the windows
-    /// hold fewer commands than spans, as many as the spans' weight before runs gives; a capture
-    /// served into a layout of half the rows hands over at the same parts as a fresh push into it.
+    /// Span runs keep the hand-over cadence of their spans. Rows of 500 contiguous spans of
+    /// distinct values, every second row repeating the one above: the windows hold fewer commands
+    /// than spans, as many as the spans' weight before runs gives; a capture served into a layout
+    /// of half the rows hands over at the same parts as a fresh push into it.
     #[test]
     fn span_runs_keep_cadence() {
         const ROWS: u32 = 600;
@@ -2614,11 +2614,11 @@ mod tests {
         assert_eq!(parts(&served), parts(&half));
     }
 
-    /// Coordinator decision (part 3, speed of phase B): the work of phase B — commands and touched
-    /// bands, not commands × bands. The page [`commands`] on 300 bands of 2 rows (the band number —
-    /// by division) and on 300 bands of 1 and 3 rows (by search): the applications of 'command ×
-    /// band' — as many as the bands touched by the rows of the commands, and the plane — as for one
-    /// band.
+    /// The work of phase B — commands and touched bands, not commands × bands. The page
+    /// [`commands`] on 300 bands of 2 rows (the band number — by division) and on 300 bands of 1
+    /// and 3 rows (by search): the applications of 'command × band' — as many as the bands touched
+    /// by the rows of the commands, and the plane — as for one band.
+    ///
     #[test]
     fn band_work_is_linear_in_commands() {
         let mut whole = Job::new(strip(0..600), None);
@@ -2645,10 +2645,10 @@ mod tests {
         }
     }
 
-    /// A cheap page (coordinator decision, part 3, cheap pages): a short list (no more than
-    /// [`HOLD_WINDOWS`] windows) of a cheap page — by one band for the whole page, each command
-    /// that touches the page — once; a non-cheap page or a long list — by bands. The plane — as for
-    /// one band.
+    /// A cheap page: a short list (no more than [`HOLD_WINDOWS`] windows) of a cheap page — by one
+    /// band for the whole page, each command that touches the page — once; a non-cheap page or a
+    /// long list — by bands. The plane — as for one band.
+    ///
     #[test]
     fn cheap_page_is_one_band() {
         let cmds = commands();
@@ -2681,8 +2681,8 @@ mod tests {
         }
     }
 
-    /// Security review of part 3: a band panic in a fill thread or in the thread of A (with a full
-    /// window budget it fills itself) — a pass error, not a hang, at 1 and 4 threads.
+    /// A band panic in a fill thread or in the thread of A (with a full window budget it fills
+    /// itself) — a pass error, not a hang, at 1 and 4 threads.
     #[test]
     fn band_panic_is_error_not_hang() {
         for threads in [1, 4] {
@@ -2697,11 +2697,11 @@ mod tests {
         }
     }
 
-    /// Brief S1-174, D4 item 2 (diff review 2): the bands poll the flag per command, so windows
-    /// already handed over are not replayed after a cancel. The page [`commands`] goes in 4
-    /// windows (under the window budget, so A fills none itself) to a 4-thread pipeline; the flag
-    /// is set after A's last hand-over, so no poll of A sees it; only then do the band threads
-    /// start. No command is applied, and the pass returns.
+    /// The bands poll the flag per command, so windows already handed over are not replayed after
+    /// a cancel. The page [`commands`] goes in 4 windows (under the window budget, so A fills
+    /// none itself) to a 4-thread pipeline; the flag is set after A's last hand-over, so no poll
+    /// of A sees it; only then do the band threads start. No command is applied, and the pass
+    /// returns.
     #[test]
     fn handed_windows_are_not_replayed_after_cancel() {
         let applied = within(120, || {

@@ -1,4 +1,4 @@
-"""Character set of the CJK font by decision 5 of the S1-41 review: union3 ∪ Big5 level 1 ∪ all the Unicode values
+"""Character set of the CJK font: union3 ∪ Big5 level 1 ∪ all the Unicode values
 of Adobe-*-UCS2 for the CIDs of the base supplements (Japan1-2, GB1-2, CNS1-0, Korea1-1), except hanzi
 and hangul; separately — the same set with the whole UHC hangul (11,172 syllables).
 

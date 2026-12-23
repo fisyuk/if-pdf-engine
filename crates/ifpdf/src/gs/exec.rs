@@ -1,6 +1,6 @@
-//! Execution of the plan (brief S1-47, R7, R10, P1 step 4): all inputs are opened and checked
-//! before the first output; the pages are by the keys of each input; `nullpage` rewrites
-//! the selected pages with the interpreter (`ifpdf_content::Interpreter::census`).
+//! Execution of the plan: all inputs are opened and checked before the first output; the
+//! pages are by the keys of each input; `nullpage` rewrites the selected pages with the
+//! interpreter (`ifpdf_content::Interpreter::census`).
 
 use std::io::Read;
 
@@ -27,17 +27,17 @@ pub struct Opened {
     pub doc: Option<Document>,
     /// The bytes of the input: `pdfwrite` opens a fresh document from them for every output (R8).
     pub bytes: Bytes,
-    /// The selected pages, without the pages gs does not draw (S1-119 D2), on every device,
-    /// `pdfwrite` included (S1-147 D2), but not under `-dPDFSTOPONERROR` before the input, where
-    /// such a page refuses.
+    /// The selected pages, without the pages gs does not draw, on every device, `pdfwrite`
+    /// included, but not under `-dPDFSTOPONERROR` before the input, where such a page refuses.
+    ///
     pub pages: Vec<u32>,
     /// The notes of the selected pages gs does not draw (`Document::skipped_by_gs`), in page
-    /// order: one per page; on `pdfwrite` too, not under `-dPDFSTOPONERROR` (S1-147 D2).
+    /// order: one per page; on `pdfwrite` too, not under `-dPDFSTOPONERROR`.
     pub skipped: Vec<Warning>,
     /// The `Warning: pages.not_found` line of `-sPageList` numbers past the page count, which
-    /// are skipped (brief S1-126, D2): printed at the top of the device run.
+    /// are skipped: printed at the top of the device run.
     pub past: Option<String>,
-    /// A definition file (brief S1-86, C5): its run; no document, no pages.
+    /// A definition file: its run; no document, no pages.
     pub definition: Option<pdfmark::Run>,
     /// Where the external stream files of the input are read from ([`input_external_files`]):
     /// set on `doc` and on every document `pdfwrite` opens from `bytes`; `Off` for a blank or
@@ -48,8 +48,8 @@ pub struct Opened {
 /// The progress lines, warnings and execution data.
 #[derive(Default)]
 pub struct Report {
-    /// The cancel flag of the run (brief S1-174, D5): the raster devices put it into their
-    /// resources and render options; set by SIGINT or SIGTERM when `signals` is on.
+    /// The cancel flag of the run: the raster devices put it into their resources and
+    /// render options; set by SIGINT or SIGTERM when `signals` is on.
     pub cancel: ifpdf_host::Cancel,
     /// The raster run installs the signal handler ([`crate::run_with_signals`]).
     pub signals: bool,
@@ -60,22 +60,22 @@ pub struct Report {
     /// `Warning: …` to stderr.
     pub warnings: Vec<String>,
     /// Lines of the `print` and `=` text of definition files, each with the number of
-    /// progress lines before it: on the progress route, with or without `-q` (brief S1-86,
-    /// C5; research/33, run S).
+    /// progress lines before it: on the progress route, with or without `-q`.
+    ///
     pub printed: Vec<(usize, String)>,
     /// The device data to stdout (`-o -`): written after the progress lines, if the run succeeds.
     pub data: Vec<u8>,
     /// The repair warnings of documents that the device opened itself (`pdfwrite`):
-    /// the input number and `Document::repair_warnings` (S1-61 P4).
+    /// the input number and `Document::repair_warnings`.
     pub repairs: Vec<(usize, Vec<Warning>)>,
     /// The file of `-s<PREFIX>Omitted`, created empty at the start of the run ([`run`]); a
     /// raster device appends the line of each drawn page.
     pub omitted: Option<super::omitted::File>,
 }
 
-/// The repair set of an input (S1-61 P4, R2; brief S1-95, R1): the base set is all kinds with
-/// `--repair`, otherwise the default kinds; with `-dPDFSTOPONERROR` before the input, the base set
-/// narrowed to the STOP kinds.
+/// The repair set of an input: the base set is all kinds with `--repair`, otherwise the default
+/// kinds; with `-dPDFSTOPONERROR` before the input, the base set narrowed to the STOP kinds.
+///
 pub fn repair_set(stop: bool, repair: bool) -> Repair {
     let base = if repair {
         Repair::gs()
@@ -94,9 +94,9 @@ pub(crate) fn repair_code(code: &str) -> bool {
     code.starts_with("pdf.repair_")
 }
 
-/// Repair lines (S1-61 P4, R1): for each opened input in order, one line per
-/// code in `RepairKind` order, the text of the first warning with this code among the
-/// documents of the input (opened here and opened by the device).
+/// Repair lines: for each opened input in order, one line per code in `RepairKind`
+/// order, the text of the first warning with this code among the documents of the
+/// input (opened here and opened by the device).
 fn repair_lines(opened: &[Opened], report: &mut Report) {
     for (index, o) in opened.iter().enumerate() {
         let mut all: Vec<Warning> = o
@@ -121,9 +121,9 @@ fn model(label: &str, e: ifpdf_model::Error) -> CliError {
     CliError::new(e.kind.code(), format!("{label}: {}", e.message))
 }
 
-/// The hint of an input that does not open, as malformed, without `--repair` (brief S1-255, I8):
-/// `--repair` may read it, and with `-dPDFSTOPONERROR` before the input only without that switch.
-/// None when the text already ends with the hint of its refusal.
+/// The hint of an input that does not open, as malformed, without `--repair`: `--repair` may read
+/// it, and with `-dPDFSTOPONERROR` before the input only without that switch. None when the text
+/// already ends with the hint of its refusal.
 fn repair_hint(mut error: CliError, keys: &InputKeys) -> CliError {
     if error.code == "pdf.malformed" && !keys.repair && !error.text.ends_with(REPAIRED_COPY) {
         let stop = if keys.stop {
@@ -147,7 +147,7 @@ fn blank(bytes: &[u8]) -> bool {
 }
 
 /// Header window with the length of `%PDF-`: `%PDF-` begins in the first `Limits::header_window`
-/// bytes, as in the engine (S1-61 T4).
+/// bytes, as in the engine.
 fn head_len() -> usize {
     Limits::default().header_window.saturating_add(4)
 }
@@ -160,7 +160,7 @@ fn pdf_head(bytes: &[u8]) -> bool {
 }
 
 /// Read the input file. The size by metadata before reading: a file larger than the limit is not
-/// read in full (diff review P1, item 8); a non-PDF is then `input.not_pdf` too.
+/// read in full; a non-PDF is then `input.not_pdf` too.
 fn read_file(path: &str, limit: usize) -> Result<Vec<u8>, CliError> {
     let not_found = |e: std::io::Error| CliError::new("input.not_found", format!("{path}: {e}"));
     let file = std::fs::File::open(path).map_err(not_found)?;
@@ -196,16 +196,16 @@ pub fn open(source: &Source, stdin: &mut dyn Read) -> Result<Opened, CliError> {
     }
 }
 
-/// Where the external stream files of the input `label` are read from (D8 of S1-159, briefs
-/// S1-167, S1-169 D6). With no gs file-access key an input read from a path reads only inside its
-/// folder, the absolute parent of the path; standard input (`-`), or a path with no parent, reads
-/// none. `first` are the switches before the first input, `before` those before this one: a
-/// `-dNOSAFER` in `first` gives [`ExternalFiles::Anywhere`], as gs takes it only before the
-/// first input; else the `--permit-file-read` and `--permit-file-all` values of `before`, with
-/// their links resolved against `cwd` ([`pdfmark::permits`]), give
-/// [`ExternalFiles::Permitted`], as gs takes them before each input (measure `s1169_keys`).
-/// Standard input under a key has no folder. With no current folder (`cwd` `None`) no key is
-/// mapped.
+/// Where the external stream files of the input `label` are read from. With no gs file-access key
+/// an input read from a path reads only inside its folder, the absolute parent of the path;
+/// standard input (`-`), or a path with no parent, reads none. `first` are the switches before
+/// the first input, `before` those before this one: a `-dNOSAFER` in `first` gives
+/// [`ExternalFiles::Anywhere`], as gs takes it only before the first input; else the
+/// `--permit-file-read` and `--permit-file-all` values of `before`, with their links resolved
+/// against `cwd` ([`pdfmark::permits`]), give [`ExternalFiles::Permitted`], as gs takes them
+/// before each input. Standard input under a key has no folder. With no current folder (`cwd`
+/// `None`) no key is mapped.
+///
 pub(crate) fn input_external_files(
     label: &str,
     first: &[Switch],
@@ -231,21 +231,21 @@ pub(crate) fn input_external_files(
 }
 
 /// [`open`] for [`run`]: a page selection error (`pages.*`) as the second element, the input
-/// document stays, its repair lines are printed before `Error:` (S1-61 P4, diff review item 3).
-/// `gs_reading` — the document is for drawing and reporting (every device but `pdfwrite`): it is
-/// opened by [`Document::open_gs_reading`] (S1-102 P2, D3), or with `-dPDFSTOPONERROR` before the
-/// input by [`Document::open_gs_reading_stop`] (S1-119 D4). The selection is then the run of the
-/// document (`Document::set_run`, D1), and the pages gs does not draw leave it after that, with
-/// their notes (D2): the other pages keep their numbers. `gs_reading` holds the start size and
-/// whether it is a fixed canvas: the page sizes of a page with no `/MediaBox` follow it along the
-/// run, from the start of this input (`Document::set_page_sizes`, S1-122). `None` — the default
-/// reading (`pdfwrite`), opened by `Document::open_with`: without `-dPDFSTOPONERROR` before the
-/// input the selection is the run of the document and the pages gs does not draw leave it with
-/// their notes, as under the gs reading ([`gs_selection`], S1-147 D2); with it such a page stays
-/// and the `pdfwrite` check of `-dPDFSTOPONERROR` refuses it. `nullpage` — the device is
-/// `nullpage`: `-sPageList` is walked as gs `nullpage` walks it (`pages::select_nullpage`, brief
-/// S1-150 D5). `first` and `before`: the switches before the first input and before this one,
-/// for the gs file-access keys ([`input_external_files`]).
+/// document stays, its repair lines are printed before `Error:`. `gs_reading` — the document is
+/// for drawing and reporting (every device but `pdfwrite`): it is opened by
+/// [`Document::open_gs_reading`], or with `-dPDFSTOPONERROR` before the input by
+/// [`Document::open_gs_reading_stop`]. The selection is then the run of the document
+/// (`Document::set_run`, D1), and the pages gs does not draw leave it after that, with their
+/// notes (D2): the other pages keep their numbers. `gs_reading` holds the start size and whether
+/// it is a fixed canvas: the page sizes of a page with no `/MediaBox` follow it along the run,
+/// from the start of this input (`Document::set_page_sizes`). `None` — the default reading
+/// (`pdfwrite`), opened by `Document::open_with`: without `-dPDFSTOPONERROR` before the input the
+/// selection is the run of the document and the pages gs does not draw leave it with their notes,
+/// as under the gs reading ([`gs_selection`]); with it such a page stays and the `pdfwrite` check
+/// of `-dPDFSTOPONERROR` refuses it. `nullpage` — the device is `nullpage`: `-sPageList` is
+/// walked as gs `nullpage` walks it (`pages::select_nullpage`). `first` and `before`: the
+/// switches before the first input and before this one, for the gs file-access keys
+/// ([`input_external_files`]).
 fn open_input(
     source: &Source,
     first: &[Switch],
@@ -347,8 +347,8 @@ fn open_input(
     };
     let skipped = match gs_reading {
         Some(canvas) => gs_selection(&mut doc, k, &mut pages, canvas),
-        // `pdfwrite` (S1-147 D2): the canvas is never read, `Document::set_page_sizes` returns at
-        // once under the default reading.
+        // `pdfwrite`: the canvas is never read, `Document::set_page_sizes` returns at once under
+        // the default reading.
         None if !k.stop => gs_selection(&mut doc, k, &mut pages, ([612.0, 792.0], false)),
         None => Vec::new(),
     };
@@ -365,9 +365,9 @@ fn open_input(
     Ok((opened, error))
 }
 
-/// The start size of a page with no `/MediaBox` and whether the canvas is fixed (S1-122), for a
-/// document of the gs reading: every device but `pdfwrite` draws by it, and the `pdfwrite` check
-/// of `-dPDFSTOPONERROR` reads by it (brief S1-130, D3).
+/// The start size of a page with no `/MediaBox` and whether the canvas is fixed, for a document
+/// of the gs reading: every device but `pdfwrite` draws by it, and the `pdfwrite` check of
+/// `-dPDFSTOPONERROR` reads by it.
 pub(crate) fn canvas(plan: &Plan) -> ([f64; 2], bool) {
     let fixed = matches!(
         plan.media,
@@ -376,19 +376,19 @@ pub(crate) fn canvas(plan: &Plan) -> ([f64; 2], bool) {
     (plan.start, fixed)
 }
 
-/// The selection `pages` of a document of the gs reading (S1-102 P2, D3; S1-119 D1, D2; S1-122):
-/// the run of the document, then the pages gs does not draw leave `pages`, their notes returned in
-/// page order, then the page sizes along the run from `canvas` ([`canvas`]). Every device but
-/// `pdfwrite` draws by it; the `pdfwrite` check of `-dPDFSTOPONERROR` reads by it (brief S1-130,
-/// D3). `pdfwrite` without `-dPDFSTOPONERROR` selects by it on a document of the default reading
-/// (S1-147 D2): the run and the pages left out as here, the page sizes untouched.
+/// The selection `pages` of a document of the gs reading: the run of the document, then the pages
+/// gs does not draw leave `pages`, their notes returned in page order, then the page sizes along
+/// the run from `canvas` ([`canvas`]). Every device but `pdfwrite` draws by it; the `pdfwrite`
+/// check of `-dPDFSTOPONERROR` reads by it. `pdfwrite` without `-dPDFSTOPONERROR` selects by it on
+/// a document of the default reading: the run and the pages left out as here, the page sizes
+/// untouched.
 pub(crate) fn gs_selection(
     doc: &mut Document,
     k: &InputKeys,
     pages: &mut Vec<u32>,
     (start, fixed): ([f64; 2], bool),
 ) -> Vec<Warning> {
-    // The run first, then the pages gs does not draw: a stored box decides (S1-119 D1, D2).
+    // The run first, then the pages gs does not draw: a stored box decides.
     let mut skipped = Vec::new();
     let run: Vec<usize> = pages.iter().map(|&page| page as usize).collect();
     doc.set_run(&run);
@@ -409,10 +409,10 @@ pub(crate) fn gs_selection(
     skipped
 }
 
-/// `-sPageList` numbers past the page count (brief S1-126): under `-dPDFSTOPONERROR` before the
-/// input an error naming the first of them (D3: gs draws the pages before it, then exits 1),
-/// otherwise skipped, with one warning line for the input (D2: gs prints an error block per
-/// number to stdout and exits 0).
+/// `-sPageList` numbers past the page count: under `-dPDFSTOPONERROR` before the input an error
+/// naming the first of them (D3: gs draws the pages before it, then exits 1), otherwise
+/// skipped, with one warning line for the input (D2: gs prints an error block per number to
+/// stdout and exits 0).
 fn past_count(
     label: &str,
     list: Option<&str>,
@@ -442,19 +442,19 @@ fn past_count(
 /// The profile of a key: the file is read, the ICC header is 128 bytes and the signature `acsp` is
 /// in bytes
 /// 36–39 (ICC.1:2022, 7.2.1, 7.2.9). A profile that does not exist or is not ICC is an error
-/// on any device, as in gs (`measurements.md`, part P1, Table G: 255 for
-/// `-sOutputICCProfile`, 1 for `-sDefault*Profile`; for us — 1).
+/// on any device, as in gs (255 for `-sOutputICCProfile`, 1 for `-sDefault*Profile`; for us — 1).
 ///
-/// On CMYK, RGB and gray devices (brief P5a, R5; P5b, item 6) the profile space (header bytes
-/// 16–19, `cond::icc_space`)
-/// must match the key: `DefaultGray` — `GRAY`, `DefaultRGB` — `RGB `, `DefaultCMYK` and
-/// `OutputICC` — `CMYK`; otherwise `profile.space`, code 1 before the render (diff review of P3,
-/// item 3), a deliberate difference: the render will not take such a profile. Gs 10.08.0 gives
-/// an `OutputICC` profile of another colour space code 255 on `png16m`, `pnggray`, `tiff32nc`
-/// and code 0 on `tiffsep` (`docs/FACTS.md`, S1-132); the `Default*` keys: `TO MEASURE`. On RGB
-/// and gray devices
-/// without the print proof `OutputICC` is the device profile: `RGB ` and `GRAY` (brief S1-71
-/// P2b, item 4).
+///
+/// On CMYK, RGB and gray devices (P5b, item 6) the profile space (header bytes 16–19,
+/// `cond::icc_space`) must match the key: `DefaultGray` — `GRAY`, `DefaultRGB` — `RGB `,
+/// `DefaultCMYK` and `OutputICC` — `CMYK`; otherwise `profile.space`, code 1 before the render,
+/// a deliberate difference: the render will not take such a profile. Gs 10.08.0 gives an
+/// `OutputICC` profile of another colour space code 255 on `png16m`, `pnggray`, `tiff32nc` and
+/// code 0 on `tiffsep`; the `Default*` keys: `TO MEASURE`. On RGB and gray devices without the
+/// print proof `OutputICC` is the device profile: `RGB ` and `GRAY`.
+///
+///
+///
 pub fn profile(name: &str, raw: &str, path: &str, kind: Kind) -> Result<(), CliError> {
     let mut head = Vec::new();
     std::fs::File::open(path)
@@ -466,11 +466,11 @@ pub fn profile(name: &str, raw: &str, path: &str, kind: Kind) -> Result<(), CliE
             format!("{raw}: not an ICC profile"),
         ));
     }
-    // Brief S1-78-P3, item 10: the profile of an object kind is CMYK of class `prtr`; the
-    // proof profile is RGB, CMYK or Gray of class `mntr`, `prtr` or `scnr` (item 6). The
-    // class is bytes 12–15 of the header (ICC.1:2022, 7.2.5). The device link (item 7) is
-    // of class `link`, CMYK on both sides: bytes 16–19 and 20–23 (7.2.6, 7.2.7). The keys
-    // come here on the CMYK devices only (`plan::COLOR_PROFILE_KEYS`).
+    // The profile of an object kind is CMYK of class `prtr`; the proof profile is RGB,
+    // CMYK or Gray of class `mntr`, `prtr` or `scnr` (item 6). The class is bytes 12–15
+    // of the header (ICC.1:2022, 7.2.5). The device link (item 7) is of class `link`,
+    // CMYK on both sides: bytes 16–19 and 20–23 (7.2.6, 7.2.7). The keys come here on the
+    // CMYK devices only (`plan::COLOR_PROFILE_KEYS`).
     let wrong = |code: &'static str, what: &str, got: &[u8], want: &str| {
         CliError::new(
             code,
@@ -577,13 +577,13 @@ pub fn run(plan: &Plan, stdin: &mut dyn Read, report: &mut Report) -> Result<(),
         let first = plan.before.first().map_or(&[][..], Vec::as_slice);
         let before = plan.before.get(index).map_or(&[][..], Vec::as_slice);
         // `pdfwrite` converts: it keeps the default reading and opens its pieces itself. The
-        // start size, or the canvas, of a page with no `/MediaBox` (S1-122).
+        // start size, or the canvas, of a page with no `/MediaBox`.
         let gs_reading = (plan.device.family != Family::Pdfwrite).then(|| canvas(plan));
         let nullpage = plan.device.family == Family::Null;
         match open_input(source, first, before, gs_reading, nullpage, stdin) {
             Ok((o, error)) => {
                 // A definition file's `print` and `=` text goes to stdout in command-line
-                // order, also under `-q`; its warnings to stderr (brief S1-86, C5).
+                // order, also under `-q`; its warnings to stderr.
                 if let Some(run) = &o.definition {
                     let at = report.progress.len();
                     report
@@ -599,7 +599,7 @@ pub fn run(plan: &Plan, stdin: &mut dyn Read, report: &mut Report) -> Result<(),
                 opened.push(o);
             }
             Err(e) => {
-                // Repair lines of the opened inputs before `Error:` (S1-61 P4).
+                // Repair lines of the opened inputs before `Error:`.
                 repair_lines(&opened, report);
                 return Err(e);
             }
@@ -609,7 +609,7 @@ pub fn run(plan: &Plan, stdin: &mut dyn Read, report: &mut Report) -> Result<(),
         Some(e) => Err(e),
         None => device(plan, &mut opened, report),
     };
-    // Repair lines after the device runs, in input order (S1-61 P4).
+    // Repair lines after the device runs, in input order.
     repair_lines(&opened, report);
     result
 }
@@ -617,13 +617,13 @@ pub fn run(plan: &Plan, stdin: &mut dyn Read, report: &mut Report) -> Result<(),
 /// Inputs opened: checks and the device.
 fn device(plan: &Plan, opened: &mut [Opened], report: &mut Report) -> Result<(), CliError> {
     let pdfwrite = plan.device.family == Family::Pdfwrite;
-    // Before the `pdfwrite` refusal of no pages: gs prints its blocks there too (S1-126, D2).
+    // Before the `pdfwrite` refusal of no pages: gs prints its blocks there too.
     report
         .warnings
         .extend(opened.iter().filter_map(|o| o.past.clone()));
     if pdfwrite && opened.iter().all(|o| o.doc.is_none() || o.pages.is_empty()) {
         // The notes of the pages gs does not draw before the refusal, in the text of the loop
-        // below (S1-147 D2).
+        // below.
         for o in opened.iter() {
             for w in &o.skipped {
                 report
@@ -635,14 +635,14 @@ fn device(plan: &Plan, opened: &mut [Opened], report: &mut Report) -> Result<(),
         return Err(CliError::new("pages.none", "no pages selected"));
     }
     for o in opened.iter() {
-        // Once per page gs does not draw, whatever the device prints of the open (S1-119 D2).
+        // Once per page gs does not draw, whatever the device prints of the open.
         for w in &o.skipped {
             report
                 .warnings
                 .push(format!("Warning: {}: {}: {}", w.code, o.label, w.text));
         }
         if o.doc.is_some() && o.pages.is_empty() {
-            // Text per the brief (R5): without the file name.
+            // Without the file name.
             report
                 .warnings
                 .push("Warning: pages.none: no pages selected".to_owned());
@@ -659,7 +659,7 @@ fn device(plan: &Plan, opened: &mut [Opened], report: &mut Report) -> Result<(),
             crate::pdfwrite::run(plan, opened, report)
         }
         Family::Cmyk | Family::Rgb | Family::Gray => {
-            // SIGINT and SIGTERM cancel a raster run of the binary (brief S1-174, D5).
+            // SIGINT and SIGTERM cancel a raster run of the binary.
             let interrupts = report
                 .signals
                 .then(|| ifpdf_host::cancel_on_signals(&report.cancel));
@@ -685,9 +685,9 @@ fn device(plan: &Plan, opened: &mut [Opened], report: &mut Report) -> Result<(),
 
 /// The opening warnings of each input with selected pages, for the devices whose own path does
 /// not print them (`nullpage`, `txtwrite`, `pdfwrite`): a repair of the gs reading in the page
-/// tree is not silent there (S1-102 P2, D3), nor is a file read against the standard, such as an
-/// object stream whose Flate data breaks with no object lost (S1-111 P1, D3). Once per input in
-/// a run, whatever the number of outputs. Repair codes — only by the end line, as for a raster.
+/// tree is not silent there, nor is a file read against the standard, such as an object stream
+/// whose Flate data breaks with no object lost. Once per input in a run, whatever the number of
+/// outputs. Repair codes — only by the end line, as for a raster.
 fn opening_notes(opened: &[Opened], report: &mut Report) {
     for o in opened {
         let Some(doc) = &o.doc else { continue };
@@ -704,9 +704,9 @@ fn opening_notes(opened: &[Opened], report: &mut Report) {
 
 /// Conditions on the file (R5), in key order. The notes of the `/OutputIntents` read of
 /// `-dUsePDFX3Profile` go to `report`, once each, for the devices whose condition reads the array
-/// (the CMYK, RGB and grey raster devices; S1-102 P2, D3): a null item read as gs reads it is
-/// printed. `nullpage` and `txtwrite` do not read `/OutputIntents` under the key; `pdfwrite`
-/// reads the array itself.
+/// (the CMYK, RGB and grey raster devices): a null item read as gs reads it is printed.
+/// `nullpage` and `txtwrite` do not read `/OutputIntents` under the key; `pdfwrite` reads the
+/// array itself.
 fn checks(plan: &Plan, opened: &[Opened], report: &mut Report) -> Result<(), CliError> {
     /// The file information of an input: computed at its first font or spot condition, reused
     /// by the later ones; an error is returned by the check that computes it.
@@ -775,9 +775,9 @@ impl Sink for Discard {
 }
 
 /// `nullpage`: a census of the selected pages without output; a read error is code 1 (R3). With
-/// `-dPDFSTOPONERROR` before the input a page stops as on `pdfwrite` (brief S1-139, D4;
-/// [`super::stop`]): the annotations read only without `-dShowAnnots=false` (`s1139_cut4`
-/// `gnullstop_hide_p1`), and no kind in a pattern cell stops (`s1139_dev`).
+/// `-dPDFSTOPONERROR` before the input a page stops as on `pdfwrite` ([`super::stop`]): the
+/// annotations read only without `-dShowAnnots=false` (`s1139_cut4` `gnullstop_hide_p1`), and
+/// no kind in a pattern cell stops (`s1139_dev`).
 fn census(plan: &Plan, opened: &[Opened], report: &mut Report) -> Result<(), CliError> {
     for (source, o) in plan.inputs.iter().zip(opened) {
         let Some(doc) = &o.doc else { continue };
@@ -790,7 +790,7 @@ fn census(plan: &Plan, opened: &[Opened], report: &mut Report) -> Result<(), Cli
             ..Options::default()
         };
         let mut read = Interpreter::new(doc, options).map_err(|e| model(&o.label, e))?;
-        // The gs reading of what gs draws (brief S1-102, D4).
+        // The gs reading of what gs draws.
         read.value.set_gs_reading(true);
         read.value.set_patterns_never_stop(stop);
         for w in read.warnings.iter().filter(|w| !repair_code(w.code)) {
@@ -832,8 +832,8 @@ fn census(plan: &Plan, opened: &[Opened], report: &mut Report) -> Result<(), Cli
 mod tests {
     use super::*;
 
-    /// Branch of large files of `read_file` (S1-61 P4, T4): the header window is as for small ones;
-    /// `%PDF-` from byte 1,023 is a PDF over the limit, from byte 1,024 not a PDF.
+    /// Branch of large files of `read_file`: the header window is as for small ones; `%PDF-` from
+    /// byte 1,023 is a PDF over the limit, from byte 1,024 not a PDF.
     #[test]
     fn large_file_header_window() {
         let dir = std::env::temp_dir().join(format!("pdfe-s161-read-{}", std::process::id()));
@@ -852,16 +852,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Brief S1-95, R1: `-dPDFSTOPONERROR` alone narrows the default kinds, so `objstm` (a 'STOP'
-    /// kind outside the default set) comes only with `--repair`.
+    /// `-dPDFSTOPONERROR` alone narrows the default kinds, so `objstm` (a 'STOP' kind outside the
+    /// default set) comes only with `--repair`.
     #[test]
     fn stop_takes_objstm_only_with_repair() {
         assert!(!repair_set(true, false).contains(RepairKind::Objstm));
         assert!(repair_set(true, true).contains(RepairKind::Objstm));
     }
 
-    /// Removes the test's folder also when the test fails: a rollback run of the S1-169 key
-    /// test (K2, Q14 and Q15) fails it on purpose.
+    //
+    //
     struct Cleanup(std::path::PathBuf);
 
     impl Drop for Cleanup {
@@ -870,9 +870,9 @@ mod tests {
         }
     }
 
-    /// Brief S1-169, D6 (measure `s1169_keys`): `-dNOSAFER` acts only before the first input,
-    /// a permit before each input after it; the permit as `pdfmark::permits` resolves it, its
-    /// folder's real path joined with its name (the file need not exist).
+    /// `-dNOSAFER` acts only before the first input, a permit before each input after it; the
+    /// permit as `pdfmark::permits` resolves it, its folder's real path joined with its name
+    /// (the file need not exist).
     #[test]
     fn input_external_files_by_key_position() {
         let root = std::env::temp_dir().join(format!("pdfe-s1169-keys-{}", std::process::id()));

@@ -1,5 +1,5 @@
-//! Decision about pages and annotations and neutralization of residual keys (brief S1-59, P1a,
-//! steps 3–4; T2, T10, T12, T15).
+//! Decision about pages and annotations and neutralization of residual keys (T2, T10, T12,
+//! T15).
 //!
 //! Preparation ([`prepare`]) — on `&Document`: detection on all pages; the raster of the pages to
 //! flatten (by Q or `force`; P1b, `raster`); decisions about annotations; a traversal of the
@@ -30,7 +30,7 @@ pub(crate) struct Plan {
     /// Key edits by holders.
     changes: BTreeMap<ObjId, Vec<Change>>,
     /// Removed from `/Annots` by number in the array (and popups at markup): page (from 0) →
-    /// numbers. The write is one rewrite of `/Annots` per page (diff review of P1a, S1 (a)).
+    /// numbers. The write is one rewrite of `/Annots` per page.
     dropped: BTreeMap<u32, BTreeSet<usize>>,
     /// Rasters of the flattened pages in page order and the names of page resources that the
     /// appearances of kept annotations take (P1b, step 6).
@@ -168,12 +168,12 @@ pub(crate) fn prepare(doc: &Document, flatten: &Flatten, limits: &Limits) -> Res
     // Remainder of the limit of the search for direct dictionary places per document.
     let mut left = limits.walk;
     let mut claims = Claims::new();
-    // Indirect `/Annots` arrays: page number → array (diff review of P1a, Sr2).
+    // Indirect `/Annots` arrays: page number → array.
     let mut arrays: BTreeMap<u32, (ObjId, Option<ObjId>)> = BTreeMap::new();
     acroform_root(doc, &mut walker)?;
     walker.run()?;
-    // Page roots — and the traversal at once: a refusal by limit or place carries the page number
-    // (diff review of P1a, M5); what was passed earlier is not traversed again (`seen`).
+    // Page roots — and the traversal at once: a refusal by limit or place carries the page
+    // number; what was passed earlier is not traversed again (`seen`).
     for (number, detection) in (0..count).zip(&detections) {
         // The resources of a flattened page are no longer taken by the raster; they are traversed
         // only if the appearances of kept annotations take names from them (they are carried into a
@@ -277,7 +277,7 @@ fn page_roots(
     }
     // Neutralized hidden content (P1a). On a flattened page the hidden content went into the raster
     // (layers are covered by `flat_warnings`, R6); the appearances of kept drawn annotations remain
-    // — with `Keep`; with `Render` the drawn ones are removed (diff review of P2, item 1).
+    // — with `Keep`; with `Render` the drawn ones are removed.
     let hidden: &[Reason] = match (flat, render) {
         (false, _) => &detection.hidden,
         (true, false) => &detection.hidden_views,
@@ -629,8 +629,8 @@ fn misplaced(holder: ObjId) -> ifpdf_model::Error {
 
 /// A page with removal gets a direct `/Annots` array (as `remove_annotation`): edits of direct
 /// dictionaries in its indirect array move into the page dictionary (the `/Annots` path, the number
-/// in the array), the holder in `neutralized` is the page (diff review of P1a, Sr2). An array that
-/// a page without removal also refers to is edited itself too.
+/// in the array), the holder in `neutralized` is the page. An array that a page without removal
+/// also refers to is edited itself too.
 fn move_to_pages(plan: &mut Plan, arrays: &BTreeMap<u32, (ObjId, Option<ObjId>)>) {
     let mut kept: BTreeSet<ObjId> = BTreeSet::new();
     let mut moves: Vec<(ObjId, ObjId)> = Vec::new();
@@ -727,8 +727,8 @@ fn drop_annots(
 
 /// The annotations of a page to remove (T10), number → reason: `None` — not drawn with a
 /// transparent appearance, except Widget, Popup and one hidden by a layer; `Some(markup)` — the
-/// popup of a removed markup (as `remove_annotation`; its own warning text — diff review of P1a,
-/// M3).
+/// popup of a removed markup (as `remove_annotation`).
+///
 fn dropped(annots: &[Annotation], detection: &Detection) -> BTreeMap<usize, Option<usize>> {
     let mut out = BTreeMap::new();
     for found in &detection.annotations {
@@ -891,8 +891,8 @@ enum PageKey {
     Number(u32),
 }
 
-/// Whose direct dictionary lies in the place (diff review of P1a, M2): page resources (own — the
-/// page's, inherited — common) or an annotation (page, number in `/Annots`).
+/// Whose direct dictionary lies in the place: page resources (own — the page's, inherited —
+/// common) or an annotation (page, number in `/Annots`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Claim {
     Resources(Option<PageKey>),

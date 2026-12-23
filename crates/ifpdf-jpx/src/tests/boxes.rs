@@ -1,5 +1,5 @@
-//! Own `jp2h` parsing (brief S1-17, R1, A2): against the reference `jp2h.tsv` (Homebrew libopenjp2)
-//! and against hand-made boxes by T.800, Annex I.
+//! Own `jp2h` parsing: against the reference `jp2h.tsv` (Homebrew libopenjp2) and against hand-made
+//! boxes by T.800, Annex I.
 
 use std::fs;
 

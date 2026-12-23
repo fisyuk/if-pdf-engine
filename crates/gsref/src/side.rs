@@ -1,6 +1,6 @@
-//! The compared side (brief, R7): the engine colour proof (`ifpdf -difPDFProof`, brief S1-47, P5a;
-//! before it — the preview of the product binary, before S1-21 — Hayro) or ready files in the
-//! format `dir` (R6).
+//! The compared side: the engine colour proof (`ifpdf -difPDFProof`; before it — the preview of
+//! the product binary) or ready files in the format `dir` (R6).
+//!
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -20,8 +20,8 @@ pub trait Side: Sync {
     fn name(&self) -> String;
     fn render(&self, input: &Input, page: u32, recipe: &Recipe) -> Result<Rendered, Refusal>;
 
-    /// Render with the 'smooth colour' mask (brief S1-19, R12): the mask is of the raster size. By
-    /// default there is no mask: the comparison is as in `compare`.
+    /// Render with the 'smooth colour' mask: the mask is of the raster size. By default there is
+    /// no mask: the comparison is as in `compare`.
     fn render_smooth(
         &self,
         input: &Input,
@@ -33,10 +33,10 @@ pub trait Side: Sync {
     }
 
     /// Render with a mask and the 'by the standard' count ([`ByStandard`]): objects drawn by the
-    /// standard where gs does otherwise (S1-24, 'the standard is stronger than gs') — those that
-    /// have a rule of the gs mode (brief S1-39, R6), and their kinds. A count greater than 0 on a
-    /// page not equal to the reference leads to a comparison of the render in the gs mode
-    /// ([`Side::render_gs_mode`]). By default — 0, no kinds.
+    /// standard where gs does otherwise — those that have a rule of the gs mode, and their kinds.
+    /// A count greater than 0 on a page not equal to the reference leads to a comparison of the
+    /// render in the gs mode ([`Side::render_gs_mode`]). By default — 0, no kinds.
+    ///
     fn render_standard(
         &self,
         input: &Input,
@@ -47,10 +47,10 @@ pub trait Side: Sync {
             .map(|(rendered, smooth)| (rendered, smooth, ByStandard::default()))
     }
 
-    /// Render in the gs mode (S1-24, diff review of steps 4–5, item 2): where the side draws by the
-    /// standard and gs otherwise — the gs rule. The result 'by the standard'
-    /// ([`crate::Verdict::Standard`]) — only if this render is byte-equal to the reference;
-    /// otherwise — the result of its comparison. `None` — the side has no mode (the default).
+    /// Render in the gs mode: where the side draws by the standard and gs otherwise — the gs rule.
+    /// The result 'by the standard' ([`crate::Verdict::Standard`]) — only if this render is
+    /// byte-equal to the reference; otherwise — the result of its comparison. `None` — the side has
+    /// no mode (the default).
     fn render_gs_mode(
         &self,
         input: &Input,
@@ -62,48 +62,48 @@ pub trait Side: Sync {
     }
 
     /// The size of a page P that gs fits to the format of its table and the side does not
-    /// (`docs/research/25_gs_text_rules.md` §24; ISO 32000-1 Table 30, §14.11.2). For a page not
-    /// equal to the reference the stand builds a twin reference — the same recipe with
-    /// [`crate::Recipe::media`] = P, where gs does not fit: equal to the render of the side — the
-    /// result 'by the standard', otherwise — the result of the comparison with the twin. `None` —
-    /// no fitting (the default).
+    /// (ISO 32000-1 Table 30, §14.11.2). For a page not equal to the reference the stand builds a
+    /// twin reference — the same recipe with [`crate::Recipe::media`] = P, where gs does not fit:
+    /// equal to the render of the side — the result 'by the standard', otherwise — the result of
+    /// the comparison with the twin. `None` — no fitting (the default).
+    ///
     fn gs_media(&self, input: &Input, page: u32, recipe: &Recipe) -> Option<crate::Media> {
         let _ = (input, page, recipe);
         None
     }
 
-    /// Size of the page raster in pixels by the geometry of the side — before gs (brief S1-36, R8
-    /// (a), review Zh11): by it the stand chooses the reference frame and estimates the gs peak.
-    /// `None` — the side does not know (the default): the frame is by dpi.
+    /// Size of the page raster in pixels by the geometry of the side — before gs: by it the stand
+    /// chooses the reference frame and estimates the gs peak. `None` — the side does not know
+    /// (the default): the frame is by dpi.
     fn page_pixels(&self, input: &Input, page: u32, recipe: &Recipe) -> Option<(u32, u32)> {
         let _ = (input, page, recipe);
         None
     }
 
-    /// Settings of the side from the keys of the stand (brief S1-36, R8 (v)): the render memory
-    /// limit. By default the side takes none.
+    /// Settings of the side from the keys of the stand: the render memory limit. By default the
+    /// side takes none.
     fn configure(&self, config: &SideConfig) {
         let _ = config;
     }
 
     /// Own settings of the side that change the result (rollback of the rules
-    /// `PDFE_STAND_ROLLBACK`, brief S1-39, R6): 'name → value' into the header of the per-line
-    /// results and into `report.json` (diff review of part 1 of S1-36, Zh2). By default — none.
+    /// `PDFE_STAND_ROLLBACK`): 'name → value' into the header of the per-line results and into
+    /// `report.json`. By default — none.
     fn settings(&self) -> Vec<(String, String)> {
         Vec::new()
     }
 
     /// The side renders `recipe` in passes ([`Side::render_stream`]) and the stand reads the
-    /// reference by rows (S1-75-P4b, E1). By default it does not: the stand compares whole
-    /// pages.
+    /// reference by rows. By default it does not: the stand compares whole pages.
+    ///
     fn streams(&self, recipe: &Recipe) -> bool {
         let _ = recipe;
         false
     }
 
-    /// Render a page in passes into `sink` (S1-75-P4b, E3): [`Sink::head`] first, then per
-    /// pass [`Sink::rows`] in row order with the plates, the 8-bit composite (`tiffsep`) and
-    /// the mask. An `Err` of the sink stops the render: [`Stopped::Sink`]. `repeat`: a
+    /// Render a page in passes into `sink`: [`Sink::head`] first, then per pass
+    /// [`Sink::rows`] in row order with the plates, the 8-bit composite (`tiffsep`) and the
+    /// mask. An `Err` of the sink stops the render: [`Stopped::Sink`]. `repeat`: a
     /// re-comparison of the same page (no remembered output). [`Mode::Standard`] renders as
     /// [`Side::render_standard`], [`Mode::Gs`] as [`Side::render_gs_mode`]. `None`: no
     /// stream in this mode (the default).
@@ -121,7 +121,7 @@ pub trait Side: Sync {
     }
 }
 
-/// What a side stream renders (S1-75-P4b, E3).
+/// What a side stream renders.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Mode {
     /// By the standard: the mask and the "by standard" count.
@@ -209,13 +209,13 @@ pub fn push_whole(
 pub struct SideConfig {
     /// Memory limit of the side render, bytes (`--side-memory`).
     pub memory: u64,
-    /// Render threads of the side: cores / `--jobs`, not less than 1 (brief S1-36, R8 (v)). The
-    /// output does not depend on it.
+    /// Render threads of the side: cores / `--jobs`, not less than 1. The output does not
+    /// depend on it.
     pub threads: usize,
 }
 
-/// The 'by the standard' count of the side ([`Side::render_standard`]; S1-24, brief S1-39, R6): the
-/// gate of the comparison in the gs mode.
+/// The 'by the standard' count of the side ([`Side::render_standard`]): the gate of the comparison
+/// in the gs mode.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ByStandard {
     /// Objects drawn by the standard where gs does otherwise, for the kinds with a rule of the gs
@@ -225,23 +225,23 @@ pub struct ByStandard {
     /// result 'by the standard' ([`crate::run::DpiResult::gate`]).
     pub kinds: Vec<String>,
     /// Notes of the render about substituting a non-embedded simple font outside the map — by flags
-    /// or a gs alias (brief S1-41, R6; the notes are collapsed by text, their number per page is
-    /// limited): the report line 'text by substitution'; does not change the result. 0 — none or
-    /// the side does not count.
+    /// or a gs alias (the notes are collapsed by text, their number per page is limited): the
+    /// report line 'text by substitution'; does not change the result. 0 — none or the side does
+    /// not count.
     pub substituted: u64,
-    /// Bytes of the TTF with which the side substituted a non-embedded CID font on the page (brief
-    /// S1-41, R8): for a page not equal to the reference the stand builds a twin reference — gs
-    /// with the same TTF (`-sCIDFSubstFont`); equal to the render of the side — the result 'by
-    /// decision'. `None` — there was no CID substitution or the side does not keep it.
+    /// Bytes of the TTF with which the side substituted a non-embedded CID font on the page: for a
+    /// page not equal to the reference the stand builds a twin reference — gs with the same TTF
+    /// (`-sCIDFSubstFont`); equal to the render of the side — the result 'by decision'. `None` —
+    /// there was no CID substitution or the side does not keep it.
     pub cid_font: Option<Arc<[u8]>>,
     /// Names of the substituted CID fonts (without `/`) — into the report for the result 'by
     /// decision'.
     pub cid_fonts: Vec<String>,
     /// Symbol fonts with which the side substituted the non-embedded `Symbol` and `ZapfDingbats` on
-    /// the page (brief S1-74, P2, R2): the map name and the bytes of the same Type 1 program,
-    /// without repeats. For a page not equal to the reference the stand builds a twin reference —
-    /// gs with these programs in the map ([`crate::Recipe::symbol_fonts`]); equal — the result 'by
-    /// decision'. Empty — there was no substitution or the side does not keep it.
+    /// the page: the map name and the bytes of the same Type 1 program, without repeats. For a page
+    /// not equal to the reference the stand builds a twin reference — gs with these programs in the
+    /// map ([`crate::Recipe::symbol_fonts`]); equal — the result 'by decision'. Empty — there was
+    /// no substitution or the side does not keep it.
     pub symbol_fonts: Vec<crate::fonts::SymbolFont>,
 }
 
@@ -288,11 +288,11 @@ fn rgb_rendered(image: PngImage) -> Result<Rendered, Refusal> {
 
 // ---------- preview ----------
 
-/// Engine colour proof through its binary (brief S1-47, P5a, R8): `ifpdf -q -sDEVICE=png16m
-/// -difPDFProof -dFirstPage=N -dLastPage=N -r<dpi> [-dUse<Box>Box] [-dShowAnnots=false]
-/// -dTextAlphaBits=<aa> -dGraphicsAlphaBits=<aa> -o p.png <input>`. The colour proof gives RGB: the
-/// recipe is `png16m` (with `simulate` or without: overprint is simulated always) and the profiles
-/// of the set (it converts colour with the engine's embedded set — the same files as
+/// Engine colour proof through its binary: `ifpdf -q -sDEVICE=png16m -difPDFProof -dFirstPage=N
+/// -dLastPage=N -r<dpi> [-dUse<Box>Box] [-dShowAnnots=false] -dTextAlphaBits=<aa>
+/// -dGraphicsAlphaBits=<aa> -o p.png <input>`. The colour proof gives RGB: the recipe is `png16m`
+/// (with `simulate` or without: overprint is simulated always) and the profiles of the set (it
+/// converts colour with the engine's embedded set — the same files as
 /// `crates/ifpdf-color/profiles/gsref.txt`). The refusal `render.not_ready` — 'not ready' with the
 /// text of the refusal, the others — a side refusal with a code.
 pub struct Preview {
@@ -459,7 +459,7 @@ impl Side for Preview {
 
 /// Ready files: `<root>/<sha256 of the input>/p<N>-<recipe key>/`. Process ones — `p(Cyan).tif` …
 /// `p(Black).tif`, spot ones — `s<k>(<name>).tif|png`, RGB — `p.png`, the 8-bit CMYK composite —
-/// `p.tif` (brief S1-16, R14). The file `NOT_READY` — 'not ready', its text is the reason.
+/// `p.tif`. The file `NOT_READY` — 'not ready', its text is the reason.
 pub struct DirSide {
     pub root: PathBuf,
     pub max_pixels: u64,
@@ -640,8 +640,8 @@ impl Side for DirSide {
             }
         }
         // A refusal only for byte-equal names: `p(Black)` and `s1(BLACK)`, `s1(Die)` and `s2(DIE)`
-        // are different files even on a volume that ignores case (diff review, coordinator's
-        // decision 3). The case-insensitive comparison is only for the gs file names.
+        // are different files even on a volume that ignores case. The case-insensitive comparison
+        // is only for the gs file names.
         names.sort();
         if names
             .windows(2)

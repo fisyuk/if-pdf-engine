@@ -1,7 +1,7 @@
-//! S1-52 P1b, step 1: Indexed and `[/Pattern base]` (brief P1b, items 1–3, 5, 6, 7) — the space
-//! object is edited, the tint and index operators are not; equality of plates ('Principle' (a)),
-//! the table against lcms (`tests/data/s152_consts.txt`, `p1b_idx_srgb`), identity ICC = P,
-//! non-interference, context (T9), `/DefaultRGB` of the base, an object shared with a mask.
+//! Indexed and `[/Pattern base]` — the space object is edited, the tint and index operators are
+//! not; equality of plates ('Principle' (a)), the table against lcms
+//! (`tests/data/s152_consts.txt`, `p1b_idx_srgb`), identity ICC = P, non-interference, context
+//! (T9), `/DefaultRGB` of the base, an object shared with a mask.
 //!
 //! Catches: a converted colour space whose plates differ from the source, an edit outside the
 //! space object, a tint function not reused; axes: space kind (Indexed, Pattern base,
@@ -178,7 +178,7 @@ fn not_cmyk(doc: &Document) -> Vec<String> {
                 }
             }
             Object::Array(items) => items.iter().for_each(|i| walk(doc, i, depth + 1, out)),
-            // DeviceN attributes: `/Colorants`, `/Process` (brief P1b, 'Synthetic').
+            // DeviceN attributes: `/Colorants`, `/Process`.
             Object::Dict(dict) => dict.iter().for_each(|(_, v)| walk(doc, v, depth + 1, out)),
             _ => {}
         }
@@ -396,7 +396,7 @@ fn pattern_with_base() {
 }
 
 /// A form with Indexed, called with different `ri`, — `transform.context`; with the same — one
-/// table (T9, brief P1b, item 6).
+/// table.
 #[test]
 fn indexed_context_by_intent() {
     let make = |content: &[u8]| {
@@ -438,10 +438,10 @@ fn indexed_base_under_default_rgb() {
     assert_eq!((report.indexed_spaces, report.defaults_removed), (1, 1));
 }
 
-/// An indirect Indexed or Separation object shared by a soft mask and the page (brief P1b,
-/// item 7; P1d, decision 3): the page's entry points at the copy 7, written in the model;
-/// the object 5 and the mask form 6 stay untouched. The Separation copy is 8: new tint
-/// functions are numbered first.
+/// An indirect Indexed or Separation object shared by a soft mask and the page (P1d,
+/// decision 3): the page's entry points at the copy 7, written in the model; the object 5
+/// and the mask form 6 stay untouched. The Separation copy is 8: new tint functions are
+/// numbered first.
 #[test]
 fn spaces_shared_with_soft_mask_copied() {
     for (name, space, tone, num) in [
@@ -545,10 +545,10 @@ fn overprint_mode_with_zero_tone() {
     );
 }
 
-/// DeviceN attributes (brief P1b, item 4): a `/Colorants` entry of an NChannel — as Separation (an
-/// indirect one — in place, one shared with a Separation resource — one new function), `/Process`
-/// ICC = P → `/DeviceCMYK`; its own DeviceCMYK alternate and function — byte for byte; 'non-CMYK
-/// left' — 0.
+/// DeviceN attributes: a `/Colorants` entry of an NChannel — as Separation (an indirect one — in
+/// place, one shared with a Separation resource — one new function), `/Process` ICC = P →
+/// `/DeviceCMYK`; its own DeviceCMYK alternate and function — byte for byte; 'non-CMYK left' — 0.
+///
 #[test]
 fn device_n_attributes() {
     let tint = "<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0 0 1] /N 1 >>";
@@ -600,8 +600,8 @@ fn device_n_attributes() {
     );
 }
 
-/// A DeviceN `/Process` DeviceRGB (brief P1b, item 4: anything else — `transform.not_ready`): a
-/// refusal with a place, the saved bytes are the old ones.
+/// A DeviceN `/Process` DeviceRGB (anything else — `transform.not_ready`): a refusal with a
+/// place, the saved bytes are the old ones.
 #[test]
 fn device_n_process_rgb_refused() {
     let make = || {
@@ -620,9 +620,9 @@ fn device_n_process_rgb_refused() {
     assert_eq!(saved(&after), saved(&make()));
 }
 
-// ---- Step 2: Separation and DeviceN (brief P1b, items 4, 7–9) ----
+// ---- Step 2: Separation and DeviceN ----
 
-/// A DeviceRGB alternate of type 2 `C1 [0 0.5 1]` (as §1 of the P1b brief).
+/// A DeviceRGB alternate of type 2 `C1 [0 0.5 1]`.
 const SPOT_RGB: &str = "[/Separation /Spot /DeviceRGB << /FunctionType 2 /Domain [0 1] \
                         /C0 [1 1 1] /C1 [0 0.5 1] /N 1 >>]";
 
@@ -691,9 +691,9 @@ fn refused_by(
 }
 
 /// Separation (an ICC sRGB, DeviceRGB, Lab alternate), DeviceN n = 2, Indexed and a pattern over
-/// Separation (brief P1b, item 4): the plates are equal, 'non-CMYK left' — 0, the tint operators
-/// and the Indexed table byte for byte; the alternate — `/DeviceCMYK`, the function — new, by
-/// reference, Flate.
+/// Separation: the plates are equal, 'non-CMYK left' — 0, the tint operators and the Indexed
+/// table byte for byte; the alternate — `/DeviceCMYK`, the function — new, by reference, Flate.
+///
 #[test]
 fn tints_converted() {
     let tones: &[u8] = b"/CS0 cs 0.3 sc 0 0 4 8 re f 1 sc 4 0 4 8 re f";
@@ -764,8 +764,8 @@ fn tints_converted() {
             "{name}: {items:?}"
         );
         assert!(matches!(items[3], Object::Ref(_)), "{name}: {items:?}");
-        // The new function — a stream with `/Filter /FlateDecode` (the coordinator's decision,
-        // rd4).
+        // The new function — a stream with `/Filter /FlateDecode`.
+        //
         if let Object::Ref(id) = &items[3] {
             let parsed = after.get(*id).expect("get").expect(name);
             let ifpdf_model::Body::Stream(function) = &parsed.body else {
@@ -797,9 +797,9 @@ fn tints_converted() {
 }
 
 /// A type 2 pattern holding a DeviceRGB shading directly, in a direct `/Pattern` entry:
-/// refused before P3 (diff review P1b, rd12); since P3 step 2.1 the entry's shading is
-/// converted in place (`/ColorSpace /DeviceCMYK`, new `/Function`), its other keys and the
-/// pattern's keys byte for byte.
+/// refused before P3; since P3 step 2.1 the entry's shading is converted in place
+/// (`/ColorSpace /DeviceCMYK`, new `/Function`), its other keys and the pattern's keys
+/// byte for byte.
 #[test]
 fn pattern_shading_rgb_converted() {
     let page = "/Resources << /Pattern << /P0 << /PatternType 2 /Shading << /ShadingType 2 \
@@ -838,7 +838,7 @@ fn pattern_entry(doc: &Document) -> Dict {
         .expect("/P0")
 }
 
-/// A plan of the model `model` (S1-72 P1): P — sGrey-v4 for gray, sRGB for RGB.
+/// A plan of the model `model`: P — sGrey-v4 for gray, sRGB for RGB.
 fn plan_for(model: Model) -> Plan {
     let sources = Sources::new(
         profile("ifpdf-color/profiles/sGrey-v4.icc"),
@@ -857,12 +857,12 @@ fn plan_for(model: Model) -> Plan {
     plan
 }
 
-/// Rd1 (diff review P1b, deviation 11): gray and RGB targets (S1-72) with each P1b kind — Indexed,
-/// a pattern base, Separation, DeviceN, DeviceN with only convertible `/Colorants` — give
-/// `transform.not_ready` of their kind with a place; the saved bytes are the old ones. The base and
-/// the alternate — a space convertible at the target: DeviceRGB and DeviceCMYK for gray, DeviceCMYK
-/// for RGB. A type 2 pattern with a translatable shading (rd10), refused before P3, converts into
-/// the model's space since P3 step 2.1.
+/// Rd1: gray and RGB targets with each P1b kind — Indexed, a pattern base, Separation, DeviceN,
+/// DeviceN with only convertible `/Colorants` — give `transform.not_ready` of their kind with a
+/// place; the saved bytes are the old ones. The base and the alternate — a space convertible at the
+/// target: DeviceRGB and DeviceCMYK for gray, DeviceCMYK for RGB. A type 2 pattern with a
+/// translatable shading (rd10), refused before P3, converts into the model's space since P3 step
+/// 2.1.
 #[test]
 fn p1b_kinds_refused_for_gray_and_rgb() {
     let tint = |n: usize| {
@@ -1007,9 +1007,9 @@ fn tint_identity_and_untouched() {
     }
 }
 
-/// Context (T9, brief P1b, item 6): a form with Separation (an RGB alternate), called with
-/// different `ri`, — `transform.context`; with the same — one function; a form without its own
-/// resources on two pages with different `/DefaultRGB` — `transform.context`.
+/// Context: a form with Separation (an RGB alternate), called with different `ri`, —
+/// `transform.context`; with the same — one function; a form without its own resources on two
+/// pages with different `/DefaultRGB` — `transform.context`.
 #[test]
 fn tint_context() {
     let make = |content: &'static [u8]| {
@@ -1088,7 +1088,7 @@ fn tint_overprint_mode() {
 /// P1b refusals, item 7 and item 4: an image, `BI`, a shading with a P1b space (since P2 and P3
 /// they convert: only the space changes, plates ±1); an object shared with a mask; a stream without
 /// calls; n > 20 — `transform.not_ready` with a place, the document is the old one. `Model::Gray`
-/// is not in the basis (`measurements.md`, 'Part P1b').
+/// is not in the basis.
 #[test]
 fn tint_refusals() {
     type Case = (
@@ -1176,8 +1176,8 @@ fn tint_refusals() {
         let page = format!("/Resources << {resources} >>");
         let make = || doc(&page, content, rest.clone());
         if matches!(name, "шейдинг" | "узор типа 2") {
-            // P3 step 2.1 (brief P1d–P3, decision 2): a Separation shading written in a
-            // resource entry changes only its space; plates ±1.
+            // P3 step 2.1: a Separation shading written in a resource entry changes
+            // only its space; plates ±1.
             let report = converted(name, &make, &[ifpdf_render::Bits::Eight]);
             assert_eq!(
                 (report.shadings, report.shading_spaces),
@@ -1187,9 +1187,9 @@ fn tint_refusals() {
             continue;
         }
         if matches!(name, "изображение" | "изображение Indexed" | "BI") {
-            // P2 (brief P1d–P3, decision 1): a Separation or Indexed image changes only its
-            // space, the data stays byte for byte; plates ±1. Inline (step 1.2): the
-            // resource follows, the content stream stays byte for byte.
+            // A Separation or Indexed image changes only its space, the data stays byte for
+            // byte; plates ±1. Inline (step 1.2): the resource follows, the content stream
+            // stays byte for byte.
             let report = converted(name, &make, &[ifpdf_render::Bits::Eight]);
             assert_eq!(
                 (report.images, report.image_spaces),
@@ -1211,9 +1211,9 @@ fn tint_refusals() {
     }
 }
 
-/// n = 7: the ceiling ⌊2^(20/7)⌋ = 7 < 8 — a sample m = 7 and `transform.sampled` with a place
-/// (brief P1b, item 4); n = 20 (2²⁰ nodes) under a small `Limits::work` and a function under a
-/// small `Limits::memory` — `pdf.limit` before the write (item 8).
+/// n = 7: the ceiling ⌊2^(20/7)⌋ = 7 < 8 — a sample m = 7 and `transform.sampled` with a
+/// place; n = 20 (2²⁰ nodes) under a small `Limits::work` and a function under a small
+/// `Limits::memory` — `pdf.limit` before the write (item 8).
 #[test]
 fn tint_sampled_and_limits() {
     let make = || {
@@ -1256,9 +1256,9 @@ fn tint_sampled_and_limits() {
     refused("memory", &spot, &small, code::LIMIT, "");
 }
 
-/// `Limits::memory` — during the pass (diff review P1b, rd2): 200 DeviceN n = 2 with a function
-/// whose midpoints converge at no m (a sample up to the ceiling 1 024² — 8 MiB), at a memory limit
-/// of 16 MiB stop by the memory limit ten functions earlier than by the work limit.
+/// `Limits::memory` — during the pass: 200 DeviceN n = 2 with a function whose midpoints converge
+/// at no m (a sample up to the ceiling 1 024² — 8 MiB), at a memory limit of 16 MiB stop by the
+/// memory limit ten functions earlier than by the work limit.
 #[test]
 fn tint_memory_in_pass() {
     let make = || {
@@ -1291,8 +1291,8 @@ fn tint_memory_in_pass() {
 }
 
 /// A `/Colorants` entry with a non-convertible alternate (DeviceGray) and the same function as for
-/// a Separation with an ICC gray alternate stays as it is (T4; diff review P1b, rd3); the
-/// Separation is converted.
+/// a Separation with an ICC gray alternate stays as it is (T4); the Separation is converted.
+///
 #[test]
 fn colorants_keep_untranslated_alternate() {
     let page = "/Resources << /ColorSpace << /CS0 [/DeviceN [/Spot] /DeviceRGB << /FunctionType 2 \
@@ -1330,13 +1330,13 @@ fn colorants_keep_untranslated_alternate() {
     assert_eq!(colorant(&after), colorant(&make()));
 }
 
-/// Bombs (brief P1b, 'Bombs'): 10⁴ Separation with one function — indirect and direct — one
-/// new function; 40 DeviceN n = 2 after conversion are rendered at the default
-/// `ifpdf_color::Limits`.
+/// Bombs: 10⁴ Separation with one function — indirect and direct — one new function; 40
+/// DeviceN n = 2 after conversion are rendered at the default `ifpdf_color::Limits`.
 ///
-/// Count (S1-81-P5, audit B1): 1 000 Separation, not 10⁴. 'One new function' holds at any
-/// count, so a missing reuse fails at 1 000 as at 10⁴; a reuse by a quadratic search over the
-/// spaces seen stays visible at 1 000 (5 · 10⁵ comparisons per form).
+///
+/// Count: 1 000 Separation, not 10⁴. 'One new function' holds at any count, so a missing
+/// reuse fails at 1 000 as at 10⁴; a reuse by a quadratic search over the spaces seen stays
+/// visible at 1 000 (5 · 10⁵ comparisons per form).
 #[test]
 fn tint_bombs() {
     for function in [

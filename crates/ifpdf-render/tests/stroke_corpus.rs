@@ -1,17 +1,17 @@
-//! The margin of the stroke limits (brief S1-24, R14: 'checks the defaults against the largest on
-//! the corpus (digest R16) and on synthetics at 600 ppi'), `pdf.gs_limit` on the ready pages of the
-//! corpus (A4) and the time per page of the digest (A8, for reference). `#[ignore]`, release:
+//! The margin of the stroke limits, `pdf.gs_limit` on the ready pages of the corpus (A4) and the
+//! time per page of the digest (A8, for reference). `#[ignore]`, release:
+//!
 //!
 //! ```sh
 //! cargo test --release -p ifpdf-render --test stroke_corpus -- --ignored --nocapture --test-threads=1
 //! ```
 //!
-//! The lists are `corpus-private/s124/ready.tsv` and `corpus-private/s124/digest/list72.txt` of the
-//! main copy (the examples `census` and `stroke_digest`).
+//!
+//!
 //!
 //! Results (`differs-*.tsv`, `digest-contour.tsv`) go into `PDFE_STROKE_CORPUS_OUT`, else
-//! `<copy>/target/tmp/stroke_corpus` (`CARGO_TARGET_TMPDIR`, S1-82); `digest_contours_against_gs`
-//! reads `differs-digest.tsv` from the same folder. The output path goes to stderr, run with `--
+//! `<copy>/target/tmp/stroke_corpus` (`CARGO_TARGET_TMPDIR`); `digest_contours_against_gs` reads
+//! `differs-digest.tsv` from the same folder. The output path goes to stderr, run with `--
 //! --no-capture` to see it. `cargo clean` and removing the worktree erase `target/`: for long runs
 //! set `PDFE_STROKE_CORPUS_OUT` outside it. The former layout — `PDFE_STROKE_CORPUS_OUT=<main
 //! checkout>/corpus-private/s124`.
@@ -60,7 +60,7 @@ impl Max {
         }
     }
 
-    /// The table: the largest, the limit, the margin. Under 100×: explain in `result.md`.
+    /// The table: the largest, the limit, the margin.
     fn report(&self, title: &str) {
         let l = Limits::default();
         eprintln!("{title}: count\tlargest\tlimit\tmargin\twhere");
@@ -84,7 +84,7 @@ impl Max {
     }
 }
 
-/// Output folder of the results (S1-82): `PDFE_STROKE_CORPUS_OUT`, else
+/// Output folder of the results: `PDFE_STROKE_CORPUS_OUT`, else
 /// `<copy>/target/tmp/stroke_corpus`; created, its path printed to stderr.
 fn out_dir(test: &str) -> PathBuf {
     let out = std::env::var_os("PDFE_STROKE_CORPUS_OUT").map_or_else(
@@ -117,11 +117,11 @@ fn stroke_synthetic_spent_at_600() {
 
 /// The ready pages of the corpus at 600 ppi: `Ok`, without `pdf.gs_limit`; the largest counts.
 /// `NotReady` is only a list: the census does not see the gs complaint about the ICC profile stream
-/// (the same 5 pages 'not supported' at the stand, `measurements.md` §7). One more list is the
-/// refusal `Error::Limit { what: "memory" }` on a page without a stroke (`ready.tsv` has no
-/// `stroke` flag): the planes of the page exceed the limit, a refusal before allocation (principle
-/// 7; the coordinator's decision on the repeated review, item 1). Any other refusal and any limit
-/// on a page with a stroke is a failure.
+/// (the same 5 pages 'not supported' at the stand). One more list is the refusal `Error::Limit {
+/// what: "memory" }` on a page without a stroke (`ready.tsv` has no `stroke` flag): the planes of
+/// the page exceed the limit, a refusal before allocation (principle 7). Any other refusal and any
+/// limit on a page with a stroke is a failure.
+///
 #[test]
 #[ignore]
 fn stroke_ready_corpus_at_600() {
@@ -146,9 +146,9 @@ fn stroke_ready_corpus_at_600() {
     let unready = Mutex::new(Vec::new());
     let oversized = Mutex::new(Vec::new());
     let next = AtomicUsize::new(0);
-    // Two threads (Ilya's decision of 2026-11-29 about the load): the page memory is held by the
-    // `memory` limit (4 GiB by default); a page whose planes at 600 ppi need more is refused before
-    // allocation (the corpus has one: 57.6 GB, without a stroke).
+    // Two threads: the page memory is held by the `memory` limit (4 GiB by default); a page whose
+    // planes at 600 ppi need more is refused before allocation (the corpus has one: 57.6 GB,
+    // without a stroke).
     std::thread::scope(|scope| {
         for _ in 0..2 {
             scope.spawn(|| {

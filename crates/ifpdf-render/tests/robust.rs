@@ -1,4 +1,4 @@
-//! A6: robustness (brief S1-14). No panic, the outcome is `Ok` or `Err`.
+//! A6: robustness. No panic, the outcome is `Ok` or `Err`.
 
 mod common;
 
@@ -19,7 +19,7 @@ fn exercise(bytes: &[u8], options: &Options) -> Option<Result<String, String>> {
 }
 
 /// 100 000 random paths: 10 per page of 20 × 20 pt, resolutions 72 and 150. Pages with a stroke are
-/// drawn (brief S1-24, R12: before it — `NotReady`): `Ok`, a render limit or an interpreter error.
+/// drawn (before it — `NotReady`): `Ok`, a render limit or an interpreter error.
 #[test]
 fn random_paths() {
     let mut rng = Lcg(0x5114_a6a6);
@@ -83,7 +83,7 @@ fn byte_replacements() {
 }
 
 /// The 'draft' of `prod-1…3` at 72 and 300 ppi — `Ok`, two runs are equal, the plates by
-/// composition as in gs (brief S1-15, A4). Needs `corpus-private/prod/`.
+/// composition as in gs.
 #[test]
 #[ignore]
 fn draft_of_prod_files() {
@@ -123,10 +123,10 @@ fn draft_of_prod_files() {
                     "prod-{}: p. {number}, {ppi} ppi",
                     k + 1
                 );
-                // Brief S1-15, A4: the plates of spot colourants by composition as in gs
-                // (`tiffsep`, the recipe of the reference; the reference — one gs process at a
-                // time, from the `gsref` cache). The names — only in the comparison, the output has
-                // the count.
+                // The plates of spot colourants by composition as in gs (`tiffsep`, the recipe of
+                // the reference; the reference — one gs process at a time, from the `gsref` cache).
+                // The names — only in the comparison, the output has the count.
+                //
                 let ours: Vec<Vec<u8>> = to_gsref(&a.plates)
                     .plates
                     .iter()
@@ -163,7 +163,7 @@ fn draft_of_prod_files() {
     }
 }
 
-// ---------- A6 (brief S1-15): random spaces ----------
+// ---------- A6: random spaces ----------
 
 /// 3 000 pages of four random spaces each (DeviceN names, Indexed bases, nested alternates), fills
 /// with a random number of components, overprint and intents; every fourth one — as a 'draft'. No
@@ -212,7 +212,7 @@ fn random_spaces() {
         }
     }
     eprintln!("random spaces: Ok {ok}, refusals {refused}");
-    // S1-263 P5: no kind of these spaces refuses the page any more (P5-4, P5-5: the paint left
-    // out or the operator skipped).
+    // No kind of these spaces refuses the page any more (P5-4, P5-5: the paint left out or the
+    // operator skipped).
     assert!(ok > 300 && refused == 0, "Ok {ok}, refusals {refused}");
 }

@@ -1,6 +1,6 @@
-//! What was asked (`design.md`, 'API'): `Plan` and `ColorTarget` — all the fields at once,
-//! behaviour is added by the parts. No behavioural defaults (decision 2026-12-02): fields that call
-//! for a prepress operator's judgement are `Option` with no default.
+//! What was asked: `Plan` and `ColorTarget` — all the fields at once, behaviour is added by the
+//! parts. No behavioural defaults (decision 2026-12-02): fields that call for a prepress operator's
+//! judgement are `Option` with no default.
 use std::sync::Arc;
 
 pub use ifpdf_color::Intent;
@@ -11,53 +11,53 @@ pub use ifpdf_color::Intent;
 pub struct Plan {
     /// Conversion of colour to the CMYK of the output condition (P1a).
     pub colors: Option<ColorTarget>,
-    /// Black text and vector (S1-54, Ch2): a `run` step before the conversion (T12).
+    /// Black text and vector: a `run` step before the conversion (T12).
     pub black: Option<crate::black::BlackPaint>,
-    /// Annotations: keep, flatten or remove by subtype (S1-57 P3, R1). Prepared on the source
-    /// document. Written before the other steps are prepared where those must see it (S1-308 P2,
-    /// D5): with `flatten`, and with `colors`, `black` or `inks` when a drawing of the engine's
-    /// own is written (an annotation without `/AP`, the border of a `Link`); else last in the
-    /// transaction of the other steps.
+    /// Annotations: keep, flatten or remove by subtype. Prepared on the source document. Written
+    /// before the other steps are prepared where those must see it: with `flatten`, and with
+    /// `colors`, `black` or `inks` when a drawing of the engine's own is written (an annotation
+    /// without `/AP`, the border of a `Link`); else last in the transaction of the other steps.
     /// This step does not count against the [`crate::Limits`]: the operation has the document
     /// limits.
+    ///
     pub annotations: Option<ifpdf_content::edit::annots::Annotations>,
-    /// Flattening of transparency (S1-59 P3). The order of the `run` steps (T1 of S1-52):
-    /// `BlackPaint` →
-    /// flattening → spot colourants → colour; all are prepared on the document with the
-    /// annotations already written (S1-308 P2, D5) and written in one transaction: resources and output intent, colour streams, then the rasters and the key edits
-    /// of
-    /// flattening. Combinations with other steps give `transform.not_ready` or
-    /// `transform.destination` (brief S1-59 P3, R4). The gs mode `-dHaveTransparency=false` is in
-    /// `docs/tasks/S1-59/design.md`, T17. There are no defaults (decision 2026-12-02).
+    /// Flattening of transparency. The order of the `run` steps: `BlackPaint` → flattening → spot
+    /// colourants → colour; all are prepared on the document with the annotations already written and
+    /// written in one transaction: resources and output intent, colour streams, then the rasters and
+    /// the key edits of flattening. Combinations with other steps give `transform.not_ready` or
+    /// `transform.destination`. There are no defaults (decision 2026-12-02).
+    ///
+    ///
+    ///
     pub flatten: Option<ifpdf_flatten::Flatten>,
-    /// Spot colourants to process (S1-52 P1g): the S1-43 mechanism one step before the colour
-    /// conversion (T1); name
-    /// patterns are case-sensitive (the default of the S1-43 ticket).
-    /// Inside soft-mask groups a replaced definition is rewritten
-    /// as on the page when its alternate is on the target, and one whose alternate is off
-    /// the target is composed only where the nearest effective group space of the paint
-    /// is the target's own, else the document is refused `transform.not_ready` 'replaced
-    /// ink with an alternate off the target inside a kept non-target frame' (ruling of
+    /// Spot colourants to process: the mechanism of `ifpdf-inks` one step before the colour conversion
+    /// (T1); name patterns are case-sensitive (the default of the `ifpdf-inks` ticket). Inside
+    /// soft-mask groups a replaced definition is rewritten as on the page when its alternate is on the
+    /// target, and one whose alternate is off the target is composed only where the nearest effective
+    /// group space of the paint is the target's own, else the document is refused `transform.not_ready`
+    /// 'replaced ink with an alternate off the target inside a kept non-target frame' (ruling of
     /// 2026-12-07).
+    ///
+    ///
     pub inks: Option<ifpdf_inks::Convert>,
-    /// Which definitions `inks` converts (S1-52 decision 6); `Default`: both kinds, any
-    /// alternate.
+    /// Which definitions `inks` converts; `Default`: both kinds, any alternate.
+    ///
     pub inks_scope: InksScope,
     /// Objects colour conversion cannot convert are left as written, each named in a
-    /// `Report` warning with its refusal's code, `<kind>; left as written: <units>` (S1-263
-    /// P6-1, P6-4). Off (the default): such an object fails the run, as before. The unit kept
-    /// is what keeps the object's meaning (P6-2): a place in a content stream keeps the stream
-    /// (a page: all its `/Contents` parts), an image, shading, function or table keeps that
-    /// object, a resource entry every stream that looks it up; all a unit reaches keeps its
-    /// bytes. Refusals that name no object (the plan, profiles, limits, encoders) stay
-    /// refusals, and a unit kept while `inks`, `black` or `flatten` is planned refuses the run
-    /// (`transform.not_ready`): those steps do not know the kept set.
+    /// `Report` warning with its refusal's code, `<kind>; left as written: <units>`. Off (the
+    /// default): such an object fails the run, as before. The unit kept is what keeps the
+    /// object's meaning (P6-2): a place in a content stream keeps the stream (a page: all its
+    /// `/Contents` parts), an image, shading, function or table keeps that object, a resource
+    /// entry every stream that looks it up; all a unit reaches keeps its bytes. Refusals that
+    /// name no object (the plan, profiles, limits, encoders) stay refusals, and a unit kept
+    /// while `inks`, `black` or `flatten` is planned refuses the run (`transform.not_ready`):
+    /// those steps do not know the kept set.
     pub keep_unconverted: bool,
 }
 
-/// Definitions the inks step converts (S1-52 decision 6): a rejected definition is left
-/// untouched by the inks step, and the colors step treats it as without `inks`. NChannel
-/// counts as DeviceN.
+/// Definitions the inks step converts: a rejected definition is left untouched by the
+/// inks step, and the colors step treats it as without `inks`. NChannel counts as
+/// DeviceN.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InksScope {
@@ -66,8 +66,8 @@ pub struct InksScope {
     /// DeviceN and NChannel definitions.
     pub device_n: bool,
     /// Only definitions whose alternate is the target's own Device space: DeviceCMYK at
-    /// the CMYK target and without `colors`, DeviceGray at gray, DeviceRGB at RGB (S1-52
-    /// ruling 5b: gs converts these and keeps the other spots).
+    /// the CMYK target and without `colors`, DeviceGray at gray, DeviceRGB at RGB (gs
+    /// converts these and keeps the other spots).
     pub cmyk_alternate_only: bool,
 }
 
@@ -81,7 +81,7 @@ impl Default for InksScope {
     }
 }
 
-/// Target model (S1-72 P1): the CMYK of the output condition, or the gray or RGB of profile P.
+/// Target model: the CMYK of the output condition, or the gray or RGB of profile P.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Model {
     #[default]
@@ -182,7 +182,7 @@ pub struct ColorTarget {
     /// Bytes of profile P: for `Cmyk`, CMYK, class `prtr` (ICC.1:2022 §7.2.5, §7.2.6); for `Gray`
     /// and `Rgb`, the data space of the model, a class that is not `link`, `abst`, `nmcl`, and a
     /// link
-    /// `sources` of the model → P can be built (S1-72 R1).
+    /// `sources` of the model → P can be built.
     pub destination: Arc<[u8]>,
     pub sources: Sources,
     /// Profile `sources` of the same N instead of the embedded one in ICCBased.
@@ -195,37 +195,36 @@ pub struct ColorTarget {
     pub overprint: Overprint,
     pub output_intent: Option<OutputIntentRule>,
     pub image_encode: Option<ImageEncode>,
-    /// Confirmation that the guard removes PDF/X and PDF/A claims (S1-72 P3, design R10): `true`
-    /// means
-    /// the caller began `ifpdf_conform::Guard::begin` before [`run`](fn@crate::run) with the sets
+    /// Confirmation that the guard removes PDF/X and PDF/A claims: `true` means the caller began
+    /// `ifpdf_conform::Guard::begin` before [`run`](fn@crate::run) with the sets
     /// `ifpdf_pdfx::SET`, `ifpdf_pdfa::SET` and `ifpdf_conform::Limits::default()` (the same
     /// limits as the identification of claims in `run`) and writes through `Guard::save` with
     /// `OnBreak::Drop`. It takes effect only with `output_intent: Some(Drop)`, which removes the
     /// intent: `false` gives the refusal `transform.claim` when there is a claim; `true` gives the
-    /// warning
-    /// `transform.claim` if the guard removes every claim, otherwise `transform.not_ready`.
+    /// warning `transform.claim` if the guard removes every claim, otherwise
+    /// `transform.not_ready`.
+    ///
     pub claims_guarded: bool,
-    /// Keep black and gray (S1-54 Ch3a, `docs/tasks/S1-54/design.md`, 'Ch3'): passed to the
-    /// colour conversion as in the render (`ifpdf_color::Options::keep_black`). The own modes
-    /// (`cmyk: Pure | KOnly`, `gray: Pure`, `rgb: Pure`) correct only operands of colour
-    /// operators; `cmyk: LcmsKOnly | LcmsKPlane` act through the links of every converted
-    /// kind. Gray and RGB targets: those modes do nothing, as in the render.
+    /// Keep black and gray: passed to the colour conversion as in the render
+    /// (`ifpdf_color::Options::keep_black`). The own modes (`cmyk: Pure | KOnly`, `gray:
+    /// Pure`, `rgb: Pure`) correct only operands of colour operators; `cmyk: LcmsKOnly |
+    /// LcmsKPlane` act through the links of every converted kind. Gray and RGB targets: those
+    /// modes do nothing, as in the render.
     ///
-    /// `gray: KOnly` (brief S1-54-Ch3b) replaces, at every model, an ICCBased N = 1 space
-    /// (with `/Range` [0 1] or none, a grey profile that loads) and a CalGray space (points
-    /// accepted at `OFF`), wherever the render reads them as DeviceGray
-    /// (`ifpdf_color::Converter::gray_replaced`): outside soft masks they are written
-    /// `/DeviceGray` with the same numbers (DeviceGray on CMYK is K = 1 − g, ISO 32000-2
-    /// §10.4.2.3); data, functions, tables and operands stay byte for byte, no image is
-    /// re-encoded, overprint does not change (§8.6.7). A replaced `/DefaultGray` is removed
-    /// (seen by a mask: `transform.context`); a group kept by [`Blend::Keep`] with a replaced
-    /// ICCBased `/CS` gets `/CS /DeviceGray`. What is not replaced goes as at `OFF`. With the inks step or
-    /// the black paint `gray: KOnly` is refused (`transform.not_ready`). With flattened pages
-    /// ([`Plan::flatten`]) a mode is refused (`transform.not_ready`): their raster is built
-    /// at `OFF`.
+    /// `gray: KOnly` replaces, at every model, an ICCBased N = 1 space (with `/Range` [0 1] or none, a
+    /// grey profile that loads) and a CalGray space (points accepted at `OFF`), wherever the render
+    /// reads them as DeviceGray (`ifpdf_color::Converter::gray_replaced`): outside soft masks they are
+    /// written `/DeviceGray` with the same numbers (DeviceGray on CMYK is K = 1 − g, ISO 32000-2
+    /// §10.4.2.3); data, functions, tables and operands stay byte for byte, no image is re-encoded,
+    /// overprint does not change (§8.6.7). A replaced `/DefaultGray` is removed (seen by a mask:
+    /// `transform.context`); a group kept by [`Blend::Keep`] with a replaced ICCBased `/CS` gets `/CS
+    /// /DeviceGray`. What is not replaced goes as at `OFF`. With the inks step or the black paint
+    /// `gray: KOnly` is refused (`transform.not_ready`). With flattened pages ([`Plan::flatten`]) a
+    /// mode is refused (`transform.not_ready`): their raster is built at `OFF`.
     ///
-    /// Groups whose space is not the destination (`docs/tasks/S1-54/review.md`, rulings on
-    /// diff review D2 of Ch3a and on its delta). The nearest effective group of a place
+    ///
+    ///
+    /// Groups whose space is not the destination. The nearest effective group of a place
     /// decides: the page group on a page the render composes, or an isolated form group
     /// with `/CS`. When that group is kept by [`Blend::Keep`] and its space is not CMYK,
     /// the operands are written as at `OFF`, as the render in the mode converts them (the
@@ -235,6 +234,7 @@ pub struct ColorTarget {
     /// (`transform.not_ready`: "keep_black inside a kept non-CMYK group"); one operator
     /// painted both inside and outside such a group with different results is refused
     /// (`transform.context`).
+    ///
     ///
     /// The render composes a page, and only then builds any group space, when the page
     /// resources hold a transparency sign, used or not (an `ExtGState` with `/BM`, `/SMask`,
@@ -280,10 +280,10 @@ impl ColorTarget {
 mod tests {
     use super::Plan;
 
-    /// Part stop (brief S1-59 P3, 'Seam', item 3): a new `Plan` field breaks the build — its
-    /// combination with flatten (as R4 (5) for `Plan::annotations` of S1-57) is brought in by a
-    /// separate pass, then the sample is fixed. The test is in the crate: outside it a
+    /// Part stop: a new `Plan` field breaks the build — its combination with flatten is brought
+    /// in by a separate pass, then the sample is fixed. The test is in the crate: outside it a
     /// destructuring of a `#[non_exhaustive]` struct without `..` does not build (E0638).
+    ///
     #[test]
     fn plan_fields() {
         let Plan {
@@ -292,9 +292,9 @@ mod tests {
             annotations: _,
             flatten: _,
             inks: _,
-            // S1-52 decision 6: a filter of `inks`; with flatten it adds no combination.
+            // A filter of `inks`; with flatten it adds no combination.
             inks_scope: _,
-            // S1-263 P6-3: with flatten a unit left as written refuses the run (class N).
+            // With flatten a unit left as written refuses the run (class N).
             keep_unconverted: _,
         } = Plan::default();
     }

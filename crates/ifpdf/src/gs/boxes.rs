@@ -1,7 +1,7 @@
-//! The page box by the keys `-dUse<Box>Box` (brief S1-47, P7, item 1; measurements B, E, Zh, Z —
-//! `measurements.md`). ISO 32000-2 §14.11.2 gives the meaning of the boxes, the choice among
-//! several is
-//! a rule of the gs command line:
+//! The page box by the keys `-dUse<Box>Box` (measurements B, E, Zh). ISO 32000-2 §14.11.2 gives
+//! the meaning of the boxes, the choice among several is a rule of the gs command line:
+//!
+//!
 //!
 //! - the named keys are a set ([`super::plan::InputKeys::boxes`]), the order plays no role
 //!   (B);
@@ -94,11 +94,11 @@ pub fn declared(page: &Page<'_>, kind: BoxKind) -> bool {
     })
 }
 
-/// The raster side of the chosen box is not less than a pixel (brief P7, item 1): the size is from
+/// The raster side of the chosen box is not less than a pixel: the size is from
 /// `ifpdf_render::geometry` with the same parameters that go to the render. Side 0 —
 /// `switch.unsupported` with the key name; an error of `geometry` — the path is as before (the
-/// render gives it),
-/// warnings are not printed.
+/// render gives it), warnings are not printed.
+///
 pub fn side(
     page: &Page<'_>,
     options: &ifpdf_render::Options,

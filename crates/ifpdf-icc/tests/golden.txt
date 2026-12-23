@@ -1,4 +1,4 @@
-# Эталонные хеши A6 (бриф S1-23): SHA-256 выхода (u16, little-endian) по случаям A4.
+# Эталонные хеши: SHA-256 выхода (u16, little-endian) по случаям A4.
 # Пишет только `PDFE_GOLDEN_WRITE=1 cargo test -p ifpdf-icc golden` на macOS после
 # сверки с LittleCMS Homebrew; ручная правка запрещена.
 srgb-fogra39-i0-default d408d8947e691d2a5bdb1afae3a941eb593311875fae476032af45702714a264

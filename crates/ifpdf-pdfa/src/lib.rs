@@ -1,12 +1,12 @@
 //! PDF/A (ISO 19005-1, -2, -3, level B): the check by the set `"pdfa"` of the shared mechanism
-//! `ifpdf-conform` (brief S1-60).
+//! `ifpdf-conform`.
 //!
 //! Every rule has a part, a clause and a check number, as in the veraPDF 1.30.4 profiles:
 //! id `pdfa<part>:<clause>-<number>` (`pdfa2:6.2.4.3-2`); own rules with no pair in a profile
-//! have the same form (`pdfa1:5.1-1`). The table of rules is [`RULES`]: the conversion class,
-//! the task part and the row of `docs/tasks/S1-60/requirements.md`. The check does not render
-//! (engine principle 2): bytes and objects, the walk of the content, font programs, ICC
-//! headers, XMP.
+//! have the same form (`pdfa1:5.1-1`). The table of rules is [`RULES`]: the conversion class.
+//! The check does not render (engine principle 2): bytes and objects, the walk of the
+//! content, font programs, ICC headers, XMP.
+//!
 //!
 //! The conversion ([`convert()`], then [`write()`] or [`write_with()`]) is `-dPDFA` of the command
 //! line.
@@ -78,7 +78,7 @@ pub use table::RULES;
 pub use write::{write, write_with};
 
 /// The pass time of the content over the pages and of the P3a-1b rules by its result — for the
-/// stand `pdfa_stand content-times` (brief P3a-1a and P3a-1b, check 5). Not an API.
+/// stand `pdfa_stand content-times`. Not an API.
 #[doc(hidden)]
 pub use checks::{ContentTimes, PageTime, times as content_times};
 

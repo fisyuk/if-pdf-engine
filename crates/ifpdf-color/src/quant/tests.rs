@@ -1,10 +1,10 @@
-//! Quantisation by `research/23` §4.4, §5.2, §5.5. Numbered cases — the rows of the tables of
-//! `research/21` §9.3 (H) and `research/23` §10 (G), gs 10.08.0 measurements; the rest — properties
-//! of the formulas and the count of divergences from §4.4.
+//
+//
+//
 
 use super::*;
 
-/// A real from a stream by §5.1 (`research/21` §1.1): this is how gs reads it.
+/// A real from a stream by §5.1: this is how gs reads it.
 fn gs(token: &str) -> f32 {
     let (int, frac) = token.split_once('.').unwrap_or((token, ""));
     let whole = int.bytes().fold(0i32, |n, d| {
@@ -43,7 +43,7 @@ fn unit_clamps_and_floors() {
     assert_eq!(unit(1.0), 65535);
 }
 
-/// DeviceCMYK, `research/21` §9.3 H01–H13 (8 bits), H27, H28 (16 bits) and §5.6 (`k`).
+/// DeviceCMYK, H27, H28 (16 bits) and §5.6 (`k`).
 #[test]
 fn cmyk_cases() {
     let eight_bit = [
@@ -70,8 +70,8 @@ fn cmyk_cases() {
     assert_eq!(cmyk(gs("0.070321202")), 4609, "§5.6, u = 4608");
 }
 
-/// DeviceGray → K: `research/21` §9.3 H14–H23, H29–H31 and `research/23` §10 G01–G25 (except the
-/// paths C and CalGray — S1-15).
+//
+//
 #[test]
 fn gray_cases() {
     use Intent::*;
@@ -176,8 +176,8 @@ fn intents_differ_where_measured() {
     assert_eq!((sixteen, eight_bit), (65_263, 29_151));
 }
 
-/// S1-136 P1, U1 (D3): the screen input of every colour value recovers its frac by `research/35`
-/// §1.5 step 1, n = ⌊w/2⌋ − ⌊w/8192⌋.
+//
+//
 #[test]
 fn screen_w_recovers_frac() {
     let n = |w: u16| w / 2 - w / 8192;

@@ -1,14 +1,14 @@
-//! A2/A3 by the tables K1, E1, O1, P1 of the S1-12 measurements and the table 'S1-22 resources':
-//! each row has the colourants by the gs measurement, the drop, the class and the warnings with
-//! the stream and place, the S1-22 rows have the gs summary sections with `stream inherited a
-//! resource`. The first test checks the interpreter against the table row; the second checks the
-//! table rows against a `gs tiffsep` run (macOS only, skipped at `PDFE_GSREF_SKIP=1`), read from
-//! the gsref cache of gs text runs: gs runs only on a miss (S1-81-P7, decision 2).
+//! The first test checks the interpreter against the table row; the second checks the table rows
+//! against a `gs tiffsep` run (macOS only, skipped at `PDFE_GSREF_SKIP=1`), read from the gsref
+//! cache of gs text runs: gs runs only on a miss.
+//!
+//!
+//!
 //!
 //! Catches: an interpreter outcome (colourants, drop, class, warnings with the stream and place)
-//! ≠ the measured table row, and a table row gone stale against gs; axes: the table (K1, E1, O1,
-//! P1, S1-22) — the interpreter path the row exercises; the form resources rule (standard, gs) —
-//! the lookup of `/Resources`.
+//! ≠ the measured table row, and a table row gone stale against gs; axes: the table — the
+//! interpreter path the row exercises; the form resources rule (standard, gs) — the lookup of
+//! `/Resources`.
 mod common;
 
 use common::Sections;
@@ -23,7 +23,7 @@ const W: Sections = Sections {
     errors: false,
 };
 
-/// The mark of the two notes of class Gp (brief S1-102, K15).
+/// The mark of the two notes of class Gp.
 const K15: &str = "the stream inherited a resource; drawn repaired";
 
 /// The first position of `needle` in `hay`.
@@ -50,10 +50,10 @@ fn glyph_procs(sink: &Recorder) -> Vec<u32> {
     out
 }
 
-/// The widths and both chains (brief S1-18, R7): the widths of the visible glyphs are as in the
-/// row; the positions are known in both chains or in neither; the gs origin shift (24.8) between
-/// neighbouring glyphs equals the exact one to within the truncation by terms and the rounding
-/// (3/256).
+/// The widths and both chains: the widths of the visible glyphs are as in the row; the positions
+/// are known in both chains or in neither; the gs origin shift (24.8) between neighbouring
+/// glyphs equals the exact one to within the truncation by terms and the rounding (3/256).
+///
 fn chains(case: &Case, sink: &Recorder) -> Vec<String> {
     let mut problems = Vec::new();
     if let Some(expected) = &case.widths {
@@ -95,7 +95,7 @@ fn chains(case: &Case, sink: &Recorder) -> Vec<String> {
 }
 
 /// `run` and `inks` of the first page and the run sink; `gs_rule`: a form without its own
-/// `/Resources` by the gs rule (part Ts6 of S1-50).
+/// `/Resources` by the gs rule.
 fn both_with_sink(case: &Case, gs_rule: bool) -> (Outcome, Outcome, Recorder) {
     let doc = open(&case.bytes);
     let mut interpreter = Interpreter::new(&doc, Options::default())
@@ -122,9 +122,9 @@ fn both_with_sink(case: &Case, gs_rule: bool) -> (Outcome, Outcome, Recorder) {
 fn check(case: &Case, run: &Outcome, inks: &Outcome) -> Vec<String> {
     let mut problems = Vec::new();
     let got: Vec<&[u8]> = run.inks.spots.iter().map(|name| name.as_bytes()).collect();
-    // A 'by the standard' row: its own colourants, otherwise the gs measurement (brief S1-21, the
-    // coordinator's answer on the stop of part 1). A gs limit not repeated (brief S1-172, D8): its
-    // own colourants too.
+    // A 'by the standard' row: its own colourants, otherwise the gs measurement. A gs limit not
+    // repeated: its own colourants too.
+    //
     let (want, of) = match (case.class, &case.own_spots) {
         (Class::Std | Class::Limit, Some(own)) => {
             if *own == case.spots {
@@ -168,8 +168,8 @@ fn check(case: &Case, run: &Outcome, inks: &Outcome) -> Vec<String> {
             .chain(&run.repairs)
             .any(|warning| warning.code == code)
     };
-    // Gp (brief S1-102, K15): a drawn `pdf.gs_repair` with the text of a name taken from the
-    // calling stream, its text in `drawn`; any other entry of `repairs` is another kind.
+    // Gp: a drawn `pdf.gs_repair` with the text of a name taken from the calling stream, its
+    // text in `drawn`; any other entry of `repairs` is another kind.
     let gp = |warning: &&ifpdf_model::Warning| {
         warning.code == "pdf.gs_repair"
             && warning.text.contains(K15)
@@ -194,8 +194,8 @@ fn check(case: &Case, run: &Outcome, inks: &Outcome) -> Vec<String> {
             case.class, run.warnings, run.repairs
         ));
     }
-    // Gp is only a lookup among the calling forms and the page: in gs it is only in warnings (brief
-    // S1-22).
+    // Gp is only a lookup among the calling forms and the page: in gs it is only in warnings.
+    //
     if case.class == Class::Accepted && case.inherited != Some(W) {
         problems.push(format!(
             "Gp with the W/E expectation {:?}, not only W",
@@ -229,9 +229,9 @@ fn check(case: &Case, run: &Outcome, inks: &Outcome) -> Vec<String> {
     problems
 }
 
-/// Rows with the gs rule (part Ts6 of S1-50): by the measurement, the Ts6 count 0; by the standard
-/// the ones that left ([`cases::FORM_RESOURCES_ROWS`]) by the page, the Ts6 count > 0 exactly for
-/// the marked.
+/// Rows with the gs rule: by the measurement, the Ts6 count 0; by the standard the ones that left
+/// ([`cases::FORM_RESOURCES_ROWS`]) by the page, the Ts6 count > 0 exactly for the marked.
+///
 #[test]
 fn rows_follow_the_tables() {
     let mut failed = Vec::new();

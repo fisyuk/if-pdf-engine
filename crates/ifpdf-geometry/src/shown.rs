@@ -1,5 +1,5 @@
-//! The share of a glyph's area that shows (brief S1-265, D4 to D6), over the page the follower
-//! stored. For `ifpdf-text` only: nothing here is documented.
+//! The share of a glyph's area that shows, over the page the follower stored. For `ifpdf-text`
+//! only: nothing here is documented.
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -54,8 +54,8 @@ pub struct Shares<'f> {
 /// The clip and cover curves are flattened within this many points (D5).
 const TOLERANCE: f64 = 0.05;
 
-/// The Hides covers whose area meets one glyph's, at most (security review, finding c): one more
-/// stops the test with `geometry.limit`.
+/// The Hides covers whose area meets one glyph's, at most: one more stops the test with
+/// `geometry.limit`.
 const COVERS: usize = 1 << 12;
 
 const ZERO: Judged = Judged {
@@ -338,8 +338,8 @@ struct Run<'r> {
 }
 
 impl Run<'_> {
-    /// Charges the walk of a region up the chain of `clip` (diff review D10): a query's memo lives
-    /// one run, so every run may walk a chain from its root again; one comparison a node, before.
+    /// Charges the walk of a region up the chain of `clip`: a query's memo lives one run, so every
+    /// run may walk a chain from its root again; one comparison a node, before.
     fn chain(&self, work: &mut Work, clip: Option<u32>) -> Result<(), Error> {
         let depth = clip
             .and_then(|id| self.depths.get(id as usize).copied())
@@ -349,7 +349,7 @@ impl Run<'_> {
 
     /// The callers' class of the frames from `g` outward up to the first frame that also holds
     /// the glyph, and the frame where that walk ends (D3.4). Memoised per run in `memo`, so each
-    /// frame is walked once a run, at one comparison (security review, finding b).
+    /// frame is walked once a run, at one comparison.
     fn lift(
         &self,
         g: u32,
@@ -622,8 +622,8 @@ impl Run<'_> {
                 *slot = Some(ZERO);
                 continue;
             };
-            // Each glyph's scan visits every cover of the run, at one comparison each (security
-            // review, finding b): the Hides covers here, the Unsure ones for `unsure` below.
+            // Each glyph's scan visits every cover of the run, at one comparison each: the
+            // Hides covers here, the Unsure ones for `unsure` below.
             let visits = covers.hides.len().saturating_add(covers.unsure.len()) as u64;
             query.work.charge(cost::SCAN.saturating_mul(visits))?;
             let mut minus = Vec::new();

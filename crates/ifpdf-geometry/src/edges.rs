@@ -607,8 +607,8 @@ impl Run<'_> {
             return Ok(ts);
         };
         // The stroker's piece edges, dash pieces outside the window included, within the budget
-        // left over their weight: its hit gives up (diff review B2, brief S1-260). A thin stroke
-        // makes no piece edges: its segments instead (SR2).
+        // left over their weight: its hit gives up. A thin stroke makes no piece edges: its
+        // segments instead (SR2).
         let fill_limits = ifpdf_raster::Limits::default();
         let mut limits = ifpdf_raster::StrokeLimits::default();
         let left = self.geo.work.left();
@@ -815,7 +815,7 @@ impl Run<'_> {
     }
 
     /// The hits of one object, in the order fill, stroke, bounds; the flattening's hit of the
-    /// budget left gives up (diff review B3).
+    /// budget left gives up.
     fn object(
         &mut self,
         object: &Object,
@@ -1012,7 +1012,7 @@ impl PageGeometry {
         };
         let mut ended = Ok(());
         for id in self.index.find(qp) {
-            // Each candidate of the index is work (diff review B6).
+            // Each candidate of the index is work.
             if let Err(halt) = run.charge(cost::CANDIDATE) {
                 ended = Err(run.halt(halt));
                 break;

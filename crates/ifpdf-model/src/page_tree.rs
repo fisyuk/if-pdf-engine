@@ -1,12 +1,12 @@
-//! A read-only view of the page tree and a page insertion hook (S1-211): the pieces a product needs
-//! to write its own page tree edits (rotation, reorder, new pages) over the engine's open view.
+//! A read-only view of the page tree and a page insertion hook: the pieces a product needs to write
+//! its own page tree edits (rotation, reorder, new pages) over the engine's open view.
 //!
 //! The view borrows the document, so no edit can happen while it lives. A [`TreeEntry`] of one
 //! view means nothing in another view or after an edit; that is documented, not checked.
 //!
 //! The engine's own page tree edits read and refuse with the functions here ([`dict_of`],
 //! [`kids_of`], [`page_of`], [`check_range`], [`distinct`], [`null_kids_refusal`],
-//! [`page_labels_warning`]; S1-214), so a product's edit gives the same refusals and texts.
+//! [`page_labels_warning`]), so a product's edit gives the same refusals and texts.
 use ifpdf_cos::{Error, ObjId, Object, Store};
 
 use crate::document::Document;

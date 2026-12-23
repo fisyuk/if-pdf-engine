@@ -1,11 +1,11 @@
 //! Text (§9.4): the text object, the state, the showing of glyphs in batches, Type 3 glyphs, the
 //! text clip.
 //!
-//! The position goes in two chains with shared reading decisions (brief S1-18, R7): the exact one
-//! is `f64` by the standard (§9.4.4), gs is by `docs/research/25_gs_text_rules.md` §10: the numbers
-//! of the text state in `f32`, the current device point in `f64`, the glyph origin in 24.8, the
-//! shift in 24.8 with truncation by terms, the `TJ` numbers in `f64`, the return to Tm through
-//! `f32` after the string.
+//! The position goes in two chains with shared reading decisions: the exact one is `f64` by the
+//! standard (§9.4.4), the gs one holds the numbers of the text state in `f32`, the current device
+//! point in `f64`, the glyph origin in 24.8, the shift in 24.8 with truncation by terms, the `TJ`
+//! numbers in `f64`, the return to Tm through `f32` after the string.
+//!
 use std::sync::Arc;
 
 use ifpdf_model::{Bytes, Category, Document, Error, Limits, Name, ObjId, Object, Painted, Value};
@@ -24,11 +24,11 @@ use crate::repairs::{Param, Use};
 use crate::run::{At, Bounds, Cont, Level, NewFrame, Omit, Run, ScopeData, TextObject, quoted};
 use crate::state::{Clip, GState};
 
-/// The largest batch of glyphs of one event (brief S1-12, item 2).
+/// The largest batch of glyphs of one event.
 pub(crate) const BATCH: usize = 65_536;
 
-/// The `pdf.by_standard` texts of text reading (Ilya's decision 2026-11-29 'the standard is
-/// stronger than gs'; brief S1-18, step 5): once per page each, a record without a place.
+/// The `pdf.by_standard` texts of text reading: once per page each, a record without a
+/// place.
 const TR3_ADVANCE: Clause = Clause {
     bit: 1,
     text: "showing in mode 3 moves the position (ISO 32000-1 §9.4.4)",
@@ -56,14 +56,14 @@ const CLIP_EMPTY: Clause = Clause {
     bit: 1 << 5,
     text: CLIP_NO_GLYPHS,
 };
-/// The text of `pdf.by_standard` for an invalid or unmapped CMap code (brief S1-41, R2; the gs
-/// measurement is in `measurements.md`, 'Step 2.1').
+/// The text of `pdf.by_standard` for an invalid or unmapped CMap code.
+///
 pub const CMAP_CODE_TEXT: &str = "invalid or unmapped code of a Type0 string: the CID by ISO 32000-1 §9.7.6.2–9.7.6.3 (notdef entry, else 0)";
 const CMAP_CODE: Clause = Clause {
     bit: 1 << 6,
     text: CMAP_CODE_TEXT,
 };
-/// D4 of S1-118: a show at font size 0 or `Tz 0` moves the position by §9.4.4; gs skips it.
+/// A show at font size 0 or `Tz 0` moves the position by §9.4.4; gs skips it.
 const ZERO_ADVANCE: Clause = Clause {
     bit: 1 << 7,
     text: "showing at font size 0 or Tz 0 moves the position by Tc and Tw (ISO 32000-2 Table 103, 9.4.4)",
@@ -105,7 +105,7 @@ impl Clauses {
 }
 
 /// The `pdf.by_standard` of a page: without a place, once per page by a flag, with no record and no
-/// memory allocation on a repeat (diff review of step 5, item 7).
+/// memory allocation on a repeat.
 fn by_standard(run: &mut Run<'_, '_>, clause: Clause) {
     if !run.said.insert(clause) {
         return;
@@ -135,11 +135,11 @@ pub(crate) struct Show {
     /// Tm and whether the position was known before the operator: the gs show error returns to them
     /// (N11).
     before: (Matrix, bool),
-    /// `Tr` 2, 6 with a tiling pattern fill: a batch whose stroke is drawn after the fill tiles
-    /// (brief S1-49, part 3). A batch is one glyph (§9.3.6), in gs mode a string.
+    /// `Tr` 2, 6 with a tiling pattern fill: a batch whose stroke is drawn after the fill
+    /// tiles. A batch is one glyph (§9.3.6), in gs mode a string.
     stroke_late: Option<Vec<Glyph>>,
-    /// A show outside a text object (D3 of S1-118): the index of the last element shown, the
-    /// first string ([`first_string`]); `None` inside one.
+    /// A show outside a text object: the index of the last element shown, the first string
+    /// ([`first_string`]); `None` inside one.
     outside: Option<usize>,
     /// The show as the outer paint of its tiling cells and Type 3 glyphs, made at the first.
     outer: Option<Outer>,
@@ -147,8 +147,8 @@ pub(crate) struct Show {
     told: bool,
 }
 
-/// The gs position chain for the time of a string (`research/25` §10.1): the show matrix M = [fs·Th
-/// 0 0 fs 0 Ts] × Tm × CTM in `f32` and the current device point in `f64`.
+/// The gs position chain for the time of a string: the show matrix M = [fs·Th 0 0 fs 0 Ts] × Tm ×
+/// CTM in `f32` and the current device point in `f64`.
 #[derive(Clone, Copy, Debug)]
 struct Chain {
     matrix: [f32; 6],
@@ -190,9 +190,9 @@ impl Chain {
     }
 }
 
-/// The shift −v of a WMode 1 glyph origin in the gs chain (`research/25` §10.4): v through the
-/// linear part of the show matrix `matrix`, each term truncated to 24.8. The one computation of
-/// the shift: the chain and [`crate::Font::vertical_shift`] (brief S1-77, decision 8) both call it.
+/// The shift −v of a WMode 1 glyph origin in the gs chain: v through the linear part of the show
+/// matrix `matrix`, each term truncated to 24.8. The one computation of the shift: the chain and
+/// [`crate::Font::vertical_shift`] both call it.
 pub(crate) fn vertical_shift(matrix: [f32; 6], v: &crate::font::VMetrics) -> [i64; 2] {
     let chain = Chain {
         matrix,
@@ -246,9 +246,9 @@ pub(crate) fn operator(
     match name {
         b"BT" => {
             run.args(name, &ops, &[], at);
-            // D1 of S1-145 (measure `s1145_textclip`, `c7_bt`, `c7_bte`): a `BT` inside a text
-            // object keeps it open with its pending clip glyphs and marks it; its note is the
-            // operator's (`crate::ops`).
+            // A `BT` inside a text object keeps it open with its pending clip glyphs and marks
+            // it; its note is the operator's (`crate::ops`).
+            //
             let open = run.frame().is_some_and(|frame| frame.text.is_some());
             begin_text(run);
             if open && let Some(text) = run.frame_mut().and_then(|frame| frame.text.as_mut()) {
@@ -259,7 +259,7 @@ pub(crate) fn operator(
         }
         b"ET" => {
             run.args(name, &ops, &[], at);
-            // D1 of S1-145: the `ET` of a nested `BT` ends nothing, with no clip and no note.
+            // The `ET` of a nested `BT` ends nothing, with no clip and no note.
             let nested = run
                 .frame_mut()
                 .and_then(|frame| frame.text.as_mut())
@@ -298,8 +298,8 @@ pub(crate) fn operator(
             };
             let value = args.first().map_or(0.0, num);
             if !(0.0..=7.0).contains(&value) || value.fract() != 0.0 {
-                // Brief S1-263 P5-3 (measure `p5`, `tr9`): gs skips `Tr`; under
-                // `-dPDFSTOPONERROR` it ends the page content there (the cut of `stop_repair`).
+                // gs skips `Tr`; under `-dPDFSTOPONERROR` it ends the page content there (the
+                // cut of `stop_repair`).
                 run.skip(name, "value", |run| {
                     run.stop_repair("Tr outside 0…7: skipped (ISO 32000-2 9.3.6)", at.from);
                 });
@@ -315,9 +315,9 @@ pub(crate) fn operator(
                 && current >= 4
                 && mode < 4
             {
-                // gs: an implicit `ET` (the clip takes effect) and `BT` with a reset of Tm and Tlm
-                // (`research/25` §11.2, Z2 of brief S1-18). The gs complaint comes only after a
-                // shown glyph of a non-Type 3 font: G; in events, as gs does.
+                // gs: an implicit `ET` (the clip takes effect) and `BT` with a reset of Tm and
+                // Tlm. The gs complaint comes only after a shown glyph of a non-Type 3 font: G; in
+                // events, as gs does.
                 if shown {
                     run.marking(&[Param::TextMatrix], Param::TextMatrix.reason(), |run| {
                         run.repair(
@@ -359,16 +359,16 @@ pub(crate) fn operator(
                 .first()
                 .map_or(0.0, |v| *v as f32);
             let key = run.operand_name(&resource);
-            // Brief S1-263 P5-3 (measure `p5`, `tfint` = `tfnone`): an entry that is not a
-            // dictionary is read as a missing one.
+            // An entry that is not a dictionary is read as a missing one.
+            //
             let found =
                 match run.resolve(Category::Font, &key, crate::ops::search::Dangling::Passes)? {
                     Some((value, place, _)) if value.dict().is_some() => {
                         match set_of(run, value, place)? {
                             Setting::Font(font) => Ok(font),
                             Setting::Refused(refusal) => Err(refusal),
-                            // S1-296 measure `s296b` (`bu_*`, `eu_*`): the same bytes as after a
-                            // name the resources do not hold.
+                            // The same bytes as after a name the resources do not hold.
+                            //
                             Setting::UnknownCMap(fault) => {
                                 run.marking(&[Param::Font], "font", |run| {
                                     run.drawn_repair(
@@ -381,8 +381,8 @@ pub(crate) fn operator(
                         }
                     }
                     _ => {
-                        // D1 of S1-118: ISO 32000-2 Table 103 gives no reading of a name the
-                        // resources do not hold; gs paints with Helvetica at the operand's size.
+                        // ISO 32000-2 Table 103 gives no reading of a name the resources do not
+                        // hold; gs paints with Helvetica at the operand's size.
                         run.marking(&[Param::Font], "font", |run| {
                             run.drawn_repair(
                             format!(
@@ -500,11 +500,11 @@ pub(crate) fn operator(
                 return Ok(());
             };
             if bad_item(items) {
-                // D4 of S1-112 (measures `s1112_hexend`, `f_tjarr_*`; `s1112_levels`): gs draws
-                // the page as without the operator, in every stream kind; D1 (c) of S1-153: it
-                // stops on it under `-dPDFSTOPONERROR`. D6 of S1-160 (measure `s1160_more`,
-                // `s_nul`, `s_last`, `s_num`, `s_form`, `s_first`): where that stop ends the page
-                // content, gs first shows the items before the bad one.
+                // Where that stop ends the page content, gs first shows the items before the bad
+                // one.
+                //
+                //
+                //
                 let first = items
                     .iter()
                     .position(|item| bad_item(std::slice::from_ref(item)));
@@ -540,16 +540,16 @@ pub(crate) fn show_kinds(name: &[u8]) -> &'static [Arg] {
     }
 }
 
-/// The note of a `TJ` array with an item that is neither a string nor a number (D4 of S1-112).
+/// The note of a `TJ` array with an item that is neither a string nor a number.
 pub(crate) const TJ_ITEM: &str =
     "TJ with an element that is neither a string nor a number: skipped";
 
-/// D6 of S1-160: whether a `TJ` with an item that is neither a string nor a number shows the items
-/// before it, then ends the page content: only where that is measured — [`Run::stop_repair`]
-/// ends the page content here ([`Run::cuts_here`]), no Type 3 glyph procedure and no annotation
-/// appearance in the frame stack, and the show is drawn at once (a current font that is not a
-/// Type 3 one, no pattern colour, whose cells would run first). Elsewhere nothing of the array is
-/// shown, as before.
+/// Whether a `TJ` with an item that is neither a string nor a number shows the items before it,
+/// then ends the page content: only where that is measured — [`Run::stop_repair`] ends the page
+/// content here ([`Run::cuts_here`]), no Type 3 glyph procedure and no annotation appearance in
+/// the frame stack, and the show is drawn at once (a current font that is not a Type 3 one, no
+/// pattern colour, whose cells would run first). Elsewhere nothing of the array is shown, as
+/// before.
 fn shows_before_bad(run: &Run<'_, '_>) -> bool {
     if !run.cuts_here()
         || run
@@ -580,13 +580,13 @@ pub(crate) fn bad_item(items: &[Object]) -> bool {
 }
 
 /// The font features at `Tf` (R1, 'Fonts at Tf').
-/// The census features and the font note at setting: `Tf` and the `/Font` of ExtGState (diff review
-/// of S1-18, item 6: one mechanism for both).
+/// The census features and the font note at setting: `Tf` and the `/Font` of ExtGState (one
+/// mechanism for both).
 pub(crate) fn font_set(run: &mut Run<'_, '_>, font: &Font, at: usize) {
     font_features(run, font);
     for (code, text) in &font.notes {
-        // gs does not stop on the CMap repairs of a Type0 font (S1-296 measure `s296b`); the Type 3
-        // `/BaseEncoding` one refuses under the stop variant.
+        // gs does not stop on the CMap repairs of a Type0 font; the Type 3 `/BaseEncoding` one
+        // refuses under the stop variant.
         if *code == "pdf.gs_repair" && font.kind == FontKind::Type0 {
             run.drawn_repair(text.clone(), at);
         } else {
@@ -599,9 +599,9 @@ fn font_features(run: &mut Run<'_, '_>, font: &Font) {
     let mut add = |feature| run.memo.feature(feature);
     match font.kind {
         FontKind::Type1 => add(Feature::TextType1),
-        // An embedded MMType1 is drawn as Type 1 (brief S1-34, R4; with masters too, brief S1-168,
-        // D9), a non-embedded one is substituted as Type 1 (brief S1-168, D2); no reading produces
-        // `Feature::TextMMType1` any more.
+        // An embedded MMType1 is drawn as Type 1 (with masters too), a non-embedded one is
+        // substituted as Type 1; no reading produces `Feature::TextMMType1` any more.
+        //
         FontKind::MMType1 => add(Feature::TextType1),
         FontKind::TrueType => add(Feature::TextTrueType),
         FontKind::Type3 => add(Feature::TextType3),
@@ -626,7 +626,7 @@ fn font_features(run: &mut Run<'_, '_>, font: &Font) {
 
 /// The font of the dictionary `value` with the run memory by the place of the dictionary: an
 /// indirect one by number, under however many names it stands; a direct one by the place of the
-/// entry (diff review of S1-12, item 2). The index of `/W` and `/Widths` is built once per font.
+/// entry. The index of `/W` and `/Widths` is built once per font.
 pub(crate) fn font_of(
     run: &mut Run<'_, '_>,
     value: Value,
@@ -682,14 +682,14 @@ pub(crate) fn unknown_cmap<'f>(
     run.draws_broken_cmaps().then_some((fault, clause))
 }
 
-/// D1 of S1-118: the font of a `Tf` whose name is not found, a non-embedded Type 1 `/Helvetica`
-/// with `/WinAnsiEncoding` and no `/Widths`, as gs paints it (measure `s1118_review`, `u_*_H`,
-/// `e_win`). Its dictionary is the direct `/F` of the page `/Resources /Font` of
-/// [`substitute_pdf`], opened only when the run has not loaded it yet ([`Place::Substitute`], one
-/// entry per run) and dropped after: the [`Value`] holds its object. The dictionary has direct
-/// values only, so nothing in it resolves against the document of the page; being direct, it has
-/// no object number (`value.id()` is `None`) a consumer could take for one of the document (the
-/// ruling on finding 1 of the diff review of S1-118 P1).
+/// The font of a `Tf` whose name is not found, a non-embedded Type 1 `/Helvetica` with
+/// `/WinAnsiEncoding` and no `/Widths`, as gs paints it. Its dictionary is the direct `/F` of the
+/// page `/Resources /Font` of [`substitute_pdf`], opened only when the run has not loaded it yet
+/// ([`Place::Substitute`], one entry per run) and dropped after: the [`Value`] holds its object.
+/// The dictionary has direct values only, so nothing in it resolves against the document of the
+/// page; being direct, it has no object number (`value.id()` is `None`) a consumer could take for
+/// one of the document.
+///
 fn substitute(run: &mut Run<'_, '_>) -> Result<Result<Arc<Font>, Unloaded>, Error> {
     if let Some(found) = run.cache.fonts.get(&Place::Substitute) {
         return Ok(found.clone());
@@ -708,16 +708,16 @@ fn substitute(run: &mut Run<'_, '_>) -> Result<Result<Arc<Font>, Unloaded>, Erro
 }
 
 impl Font {
-    /// Whether the font stands in for a `Tf` whose name is not found (D1 of S1-118): a repair of
-    /// the rendering, no font of the document. Consumers outside rendering skip it (`ifpdf info`,
-    /// the PDF/A font check, the font scan of embedding).
+    /// Whether the font stands in for a `Tf` whose name is not found: a repair of the rendering,
+    /// no font of the document. Consumers outside rendering skip it (`ifpdf info`, the PDF/A font
+    /// check, the font scan of embedding).
     pub fn stands_in(&self) -> bool {
         self.place == Place::Substitute
     }
 }
 
-/// The PDF of [`substitute`]: a catalog, a page tree of one page whose `/Resources /Font /F` is
-/// the font dictionary of D1 of S1-118, a direct value.
+//
+//
 fn substitute_pdf() -> Vec<u8> {
     const OBJECTS: [&str; 3] = [
         "<< /Type /Catalog /Pages 2 0 R >>",
@@ -772,8 +772,8 @@ fn mend_font(run: &mut Run<'_, '_>, font: &Font) {
     }
 }
 
-/// The load of [`font_of`] on a miss of the font memory: the font, its note of D4 of S1-109, the
-/// retained bytes (`holder`: the object a limit names) and the memory entry.
+//
+//
 fn loaded(
     run: &mut Run<'_, '_>,
     value: Value,
@@ -782,7 +782,7 @@ fn loaded(
 ) -> Result<Result<Arc<Font>, Unloaded>, Error> {
     let unmapped = run.draws_broken_cmaps();
     let found = crate::font::load(&mut run.memo, value, place.clone(), unmapped)?.map(Arc::new);
-    // D4 of S1-109: once for the font in the run, at the operator that loads it.
+    // Once for the font in the run, at the operator that loads it.
     if let Some(text) = found.as_ref().ok().and_then(|font| unread(font)) {
         let at = run.frame().map_or(0, |frame| frame.current);
         run.drawn_repair(text, at);
@@ -849,7 +849,7 @@ pub(crate) fn close_text(run: &mut Run<'_, '_>, at: usize) -> Result<(), Error> 
 }
 
 /// The end of a text object; `implicit`: an implicit `ET` at a change of `Tr` 4–7 → 0–3 inside `BT`
-/// (the input violates ISO 32000-1 §9.3.6; we read as gs does, `research/25` §11.2).
+/// (the input violates ISO 32000-1 §9.3.6; we read as gs does).
 fn end_text(run: &mut Run<'_, '_>, at: usize, implicit: bool) -> Result<(), Error> {
     let Some(frame) = run.frame_mut() else {
         return Ok(());
@@ -882,9 +882,9 @@ fn end_text(run: &mut Run<'_, '_>, at: usize, implicit: bool) -> Result<(), Erro
         run.memo.feature(Feature::TextClipEmpty);
         if !implicit {
             // ISO 32000-1 §9.3.6: 'If no glyphs are shown … no clipping shall occur'; gs clips
-            // everything (`research/25` §11.1): the standard is stronger than gs (Ilya's decision
-            // 2026-11-29). Type 3 glyphs do not go into the clip (§9.3.6: for Type 3 only mode 3
-            // acts).
+            // everything: the standard is stronger than gs. Type 3 glyphs do not go into the clip
+            // (§9.3.6: for Type 3 only mode 3 acts).
+            //
             by_standard(run, CLIP_EMPTY);
             return Ok(());
         }
@@ -906,8 +906,8 @@ fn end_text(run: &mut Run<'_, '_>, at: usize, implicit: bool) -> Result<(), Erro
     )
 }
 
-/// The matrix of the string parameters [fs·Th 0 0 fs 0 Ts]: exact and by the gs reading (§9.4.4;
-/// `research/25` §4.1, §10.1).
+/// The matrix of the string parameters [fs·Th 0 0 fs 0 Ts]: exact and by the gs reading
+/// (§9.4.4).
 fn params(text: &crate::state::TextState) -> Matrix {
     let th = text.gs.scale / 100.0;
     Matrix {
@@ -929,8 +929,8 @@ fn show(run: &mut Run<'_, '_>, name: &[u8], operands: Vec<Object>, at: At) -> Re
         return Ok(());
     };
     let Some(font) = frame.state.text.font.clone() else {
-        // D2 of S1-118: Table 103 gives the font no initial value; gs draws the page without the
-        // show and does not move.
+        // Table 103 gives the font no initial value; gs draws the page without the show and does
+        // not move.
         run.omitting(
             Some(Omit::whole(Painted::Text, "font").bounds(Bounds::None)),
             |run| {
@@ -944,7 +944,7 @@ fn show(run: &mut Run<'_, '_>, name: &[u8], operands: Vec<Object>, at: At) -> Re
         let Some(last) = outside else {
             return show_zero(run, &font, name, &operands, usize::MAX, at);
         };
-        // D3b of S1-118 wins over the move of D4: the show outside does not move.
+        // The show outside does not move.
         let before = (frame.state.text.matrix, frame.state.text.known);
         open_outside(run);
         show_zero(run, &font, name, &operands, last, at)?;
@@ -959,7 +959,7 @@ fn show(run: &mut Run<'_, '_>, name: &[u8], operands: Vec<Object>, at: At) -> Re
     } else {
         None
     };
-    // The program width of a Type 1 substitute goes by gs's own arithmetic (brief S1-168, D8).
+    // The program width of a Type 1 substitute goes by gs's own arithmetic.
     let substitute = if font.type3.is_none() && font.single_byte() && font.program_widths() {
         run.sink.substitute_type1(&font)
     } else {
@@ -1022,8 +1022,8 @@ fn tell(run: &mut Run<'_, '_>, show: &mut Show) -> Result<Option<Use>, Error> {
 }
 
 /// The index of the first string among the elements of a show: a `TJ` outside a text object shows
-/// the numbers before it and that string, nothing after it (D3b of S1-118, measures `s1118_more`,
-/// `t_kern_first`, `t_lead_kfirst`; `s1118_last`, `n_t3`, `n_cid`). No string: every element.
+/// the numbers before it and that string, nothing after it (`s1118_last`, `n_t3`, `n_cid`). No
+/// string: every element.
 fn first_string(operands: &[Object]) -> usize {
     let items = match operands.last() {
         Some(Object::Array(items)) => items.as_slice(),
@@ -1036,19 +1036,19 @@ fn first_string(operands: &[Object]) -> usize {
         .unwrap_or(usize::MAX)
 }
 
-/// D3 of S1-118: a show outside a text object runs in a text object of its own, so that its
-/// glyphs in a clipping mode clip what follows as a text object holding only that show would at
-/// its `ET` (D3c, measure `s1118_last`, `n_clip7_clip`).
+/// A show outside a text object runs in a text object of its own, so that its glyphs in a
+/// clipping mode clip what follows as a text object holding only that show would at its `ET`.
+///
 fn open_outside(run: &mut Run<'_, '_>) {
     if let Some(frame) = run.frame_mut() {
         frame.text = Some(TextObject::default());
     }
 }
 
-/// The end of a show outside a text object (D3 of S1-118): the text matrix and whether the
-/// position is known are as before the show, gs does not move them (D3b, measures `s1118_more`,
-/// `t_tjtj_same`; `s1118_last`, `t_lead_after_start`); the text object of [`open_outside`] ends as
-/// at `ET`.
+/// The end of a show outside a text object: the text matrix and whether the position is known are
+/// as before the show, gs does not move them (`s1118_last`, `t_lead_after_start`); the text object
+/// of [`open_outside`] ends as at `ET`.
+///
 fn close_outside(run: &mut Run<'_, '_>, before: (Matrix, bool), at: usize) -> Result<(), Error> {
     if let Some(frame) = run.frame_mut() {
         (frame.state.text.matrix, frame.state.text.known) = before;
@@ -1056,14 +1056,14 @@ fn close_outside(run: &mut Run<'_, '_>, before: (Matrix, bool), at: usize) -> Re
     end_text(run, at, false)
 }
 
-/// A show at font size 0 or `Tz 0`, every font kind (D4 of S1-118): ISO 32000-2 Table 103, 'Zero
-/// sized text shall not mark or clip any pixels'. No glyph is painted, enters the text clip or goes
-/// to the sink, and no Type 3 glyph procedure runs; the position moves by §9.4.4 per code:
-/// horizontally ((w0 − Tj/1000)·Tfs + Tc + Tw)·Th, vertically (w1 − Tj/1000)·Tfs + Tc + Tw, `Tw`
-/// only for a one-byte code 32 (§9.3.3). With Tfs = 0 or Th = 0 the horizontal width term is 0,
-/// so only the vertical move at `Tz 0` reads a width. gs shows nothing and does not move: a later
-/// glyph of the text object after a non-zero move gets [`ZERO_ADVANCE`]. `last`: the index of the
-/// last element read ([`first_string`] outside a text object).
+/// A show at font size 0 or `Tz 0`, every font kind: ISO 32000-2 Table 103, 'Zero sized text shall
+/// not mark or clip any pixels'. No glyph is painted, enters the text clip or goes to the sink, and
+/// no Type 3 glyph procedure runs; the position moves by §9.4.4 per code: horizontally ((w0 −
+/// Tj/1000)·Tfs + Tc + Tw)·Th, vertically (w1 − Tj/1000)·Tfs + Tc + Tw, `Tw` only for a one-byte
+/// code 32 (§9.3.3). With Tfs = 0 or Th = 0 the horizontal width term is 0, so only the vertical
+/// move at `Tz 0` reads a width. gs shows nothing and does not move: a later glyph of the text
+/// object after a non-zero move gets [`ZERO_ADVANCE`]. `last`: the index of the last element read
+/// ([`first_string`] outside a text object).
 fn show_zero(
     run: &mut Run<'_, '_>,
     font: &Arc<Font>,
@@ -1187,11 +1187,11 @@ fn show_zero(
 }
 
 /// Hand a batch of glyphs to the sink. A tiling pattern fill (not Type 3, visible text, `Tr` 0, 2,
-/// 4, 6; brief S1-49, part 3, rule 1): the cell comes after the batch: the reply hands it over, the
-/// show continues after the tiles ([`defer`]). For `Tr` 2, 6 the batch is first drawn by the fill
-/// (`Tr` 0), the stroke after the tiles (`Show::stroke_late`). A tiling pattern stroke (`Tr` 1, 2,
-/// 5, 6; brief S1-73 P2, T3): the stroke cell after the drawing of the batch stroke: here, if the
-/// batch fill is not a tile, otherwise after `stroke_late` ([`resume`]).
+/// 4, 6): the cell comes after the batch: the reply hands it over, the show continues after the
+/// tiles ([`defer`]). For `Tr` 2, 6 the batch is first drawn by the fill (`Tr` 0), the stroke after
+/// the tiles (`Show::stroke_late`). A tiling pattern stroke (`Tr` 1, 2, 5, 6): the stroke cell
+/// after the drawing of the batch stroke: here, if the batch fill is not a tile, otherwise after
+/// `stroke_late` ([`resume`]).
 fn flush<'d>(run: &mut Run<'_, 'd>, show: &mut Show) -> Result<Option<Cell<'d>>, Error> {
     if show.batch.is_empty() {
         return Ok(None);
@@ -1327,8 +1327,8 @@ enum Source {
 }
 
 /// The code width and its path (§10.2 item 1). `None`: unknown. The program (sink) is asked for
-/// also by a hidden show: it shifts the position too (ISO 32000-1 §8.11.3.1; diff review of S1-18
-/// step 4, N2).
+/// also by a hidden show: it shifts the position too (ISO 32000-1 §8.11.3.1).
+///
 fn width_of(
     run: &mut Run<'_, '_>,
     font: &Arc<Font>,
@@ -1351,7 +1351,7 @@ fn width_of(
     }
 }
 
-/// The shift of the gs chain after a glyph (`research/25` §10.2, §10.4, §26) in 24.8.
+/// The shift of the gs chain after a glyph in 24.8.
 fn gs_advance(
     chain: &Chain,
     font: &Font,
@@ -1393,8 +1393,8 @@ fn gs_advance(
         };
         // `Tc`/fs is a division in `f64` of `f32` values, the sum with the width goes to `f32`
         // (§26.1 item 4); `Tw`/fs at a space is also in `f64` and added without rounding, one
-        // conversion (§26.2; the measurement of step 6, `measurements.md`, 'Step 6: the shift of
-        // the glyph edge').
+        // conversion (§26.2; the measurement of step 6).
+        //
         let w = (f64::from(wx) + f64::from(g.char_spacing) / size) as f32;
         let w = if space {
             f64::from(w) + f64::from(g.word_spacing) / size
@@ -1405,8 +1405,8 @@ fn gs_advance(
     } else {
         let a = match chain.substitute {
             // A Type 1 substitute with FontMatrix·(1, 0) = (0.001, 0) and the width from its
-            // program (brief S1-168, D8; `research/37` §2.1 items 1–3): trunc(256·W·C), C =
-            // f32(FontMatrix × M) by the row, W the program width in font units.
+            // program: trunc(256·W·C), C = f32(FontMatrix × M) by the row, W the program
+            // width in font units.
             Some([fa, fb]) if fa == 0.001 && fb == 0.0 => {
                 let (fa, fb) = (f64::from(fa), f64::from(fb));
                 let [xx, xy, yx, yy] = chain.linear();
@@ -1427,11 +1427,11 @@ fn gs_advance(
     }
 }
 
-/// The shift of the gs chain after a CIDFontType0 glyph with a `/W` width (`research/25` §25.1), in
-/// 24.8: the width W as gs read it (a real number in `f32`, `research/21` §1.1; §25.1 item 1: the
-/// value is stored in `double`), back through N = M⁻¹ (`f32`): gx = f32(W·N.xx/1000), gy =
-/// f32(W·N.xy/1000); forward by the symbol matrix C = f32(M × S) with truncation by terms; `Tc` and
-/// `Tw` as a separate vector (d, 0) through S, d = Tc/fs + Tw/fs in `f64` (§25.1 item 7).
+/// The shift of the gs chain after a CIDFontType0 glyph with a `/W` width, in 24.8: the width W as
+/// gs read it (a real number in `f32`; §25.1 item 1: the value is stored in `double`), back through
+/// N = M⁻¹ (`f32`): gx = f32(W·N.xx/1000), gy = f32(W·N.xy/1000); forward by the symbol matrix C =
+/// f32(M × S) with truncation by terms; `Tc` and `Tw` as a separate vector (d, 0) through S, d =
+/// Tc/fs + Tw/fs in `f64` (§25.1 item 7).
 fn cid_advance(
     chain: &Chain,
     text: &crate::state::TextState,
@@ -1458,8 +1458,8 @@ fn cid_advance(
     [a[0].saturating_add(b[0]), a[1].saturating_add(b[1])]
 }
 
-/// The width W of a CIDFontType0 glyph as gs read it, back through N = M⁻¹ (`research/25` §25.1
-/// items 1–4): gx = f32(W·N.xx/1000), gy = f32(W·N.xy/1000).
+/// The width W of a CIDFontType0 glyph as gs read it, back through N = M⁻¹: gx =
+/// f32(W·N.xx/1000), gy = f32(W·N.xy/1000).
 fn cid_back(w: f32, m: [f32; 4]) -> [f32; 2] {
     let n = inverse(m);
     let w = f64::from(w);
@@ -1470,9 +1470,9 @@ fn cid_back(w: f32, m: [f32; 4]) -> [f32; 2] {
 }
 
 /// The gx of a glyph of a CIDFontType0 drawn with a CFF program whose matrix M = FD × CIDFont
-/// (xx, xy, yx, yy) is `m` (`research/25` §25.1 items 1–4), the value the gs chain advances the
-/// glyph by: the `/W` or `/DW` width of `code` back through M⁻¹ in `f32`. `None` unless the font
-/// has CID widths. Read-only: the interpreter's own advance takes the same function.
+/// (xx, xy, yx, yy) is `m`, the value the gs chain advances the glyph by: the `/W` or `/DW`
+/// width of `code` back through M⁻¹ in `f32`. `None` unless the font has CID widths. Read-only:
+/// the interpreter's own advance takes the same function.
 pub fn cid_gx(font: &Font, code: u32, m: [f32; 4]) -> Option<f32> {
     match font.raw_width(code) {
         Width::Cid(w) => Some(cid_back(w.gs, m)[0]),
@@ -1480,9 +1480,9 @@ pub fn cid_gx(font: &Font, code: u32, m: [f32; 4]) -> Option<f32> {
     }
 }
 
-/// The inverse of the linear part of M in `f32` (`research/25` §25.1 item 3): for a diagonal one
-/// f32(1/xx), f32(1/yy); otherwise det = f32(xx·yy) − f32(xy·yx) in `f64`, the elements
-/// f32(yy/det), f32(−xy/det), f32(−yx/det), f32(xx/det). A degenerate one gives zeros (width 0).
+/// The inverse of the linear part of M in `f32`: for a diagonal one f32(1/xx), f32(1/yy);
+/// otherwise det = f32(xx·yy) − f32(xy·yx) in `f64`, the elements f32(yy/det), f32(−xy/det),
+/// f32(−yx/det), f32(xx/det). A degenerate one gives zeros (width 0).
 fn inverse(m: [f32; 4]) -> [f32; 4] {
     let [a, b, c, d] = m;
     if b == 0.0 && c == 0.0 {
@@ -1508,9 +1508,9 @@ fn inverse(m: [f32; 4]) -> [f32; 4] {
     ]
 }
 
-/// The addition of `Tc` and `Tw` without `/Widths` (`research/25` §10.2 item 3, §25.1 item 7,
-/// §26.2): Tc/fs + Tw/fs (for a one-byte code 32), each division and the sum in `f64` of the `f32`
-/// values of the state.
+/// The addition of `Tc` and `Tw` without `/Widths`: Tc/fs + Tw/fs (for a one-byte code 32), each
+/// division and the sum in `f64` of the `f32` values of the state.
+///
 fn extra(text: &crate::state::TextState, space: bool) -> f64 {
     let g = &text.gs;
     let size = f64::from(g.size);
@@ -1559,9 +1559,9 @@ pub(crate) fn resume(run: &mut Run<'_, '_>, mut show: Show) -> Result<(), Error>
     // `Force::drop_text`: no Type 3 glyph procedure runs.
     let procedure_off = type3 && run.drops(Dropped::Text { type3: true });
     // `Tr` 2, 6 with a tiling pattern fill or stroke goes by glyph: a glyph is filled (tiles) and
-    // stroked (tiles) separately, overlaps are as with glyphs one by one (ISO 32000-2 §9.3.6; the
-    // coordinator's decision of S1-49 at step 5, item 2; brief S1-73 P2, T3). gs fills the whole
-    // batch, then strokes it (the class 'gs against the standard'): so does gs mode.
+    // stroked (tiles) separately, overlaps are as with glyphs one by one (ISO 32000-2 §9.3.6). gs
+    // fills the whole batch, then strokes it (the class 'gs against the standard'): so does gs
+    // mode.
     let batch_cap = if visible
         && !type3
         && !run.it.gs_mode
@@ -1579,7 +1579,7 @@ pub(crate) fn resume(run: &mut Run<'_, '_>, mut show: Show) -> Result<(), Error>
         // held longer.
         let next = match show.items().get(show.item) {
             None => break,
-            // D3b of S1-118: outside a text object nothing after the first string.
+            // Outside a text object nothing after the first string.
             Some(_) if show.outside.is_some_and(|last| show.item > last) => break,
             Some(Object::Str(bytes)) => {
                 let rest = bytes.get(show.byte..).unwrap_or_default();
@@ -1670,14 +1670,14 @@ pub(crate) fn resume(run: &mut Run<'_, '_>, mut show: Show) -> Result<(), Error>
         }
         run.glyph()?;
         // A clip glyph is a segment: the limit is checked before the list grows. A Type 3 glyph
-        // does not go into the clip (`research/25` §11.3); a hidden one does (ISO 32000-1
-        // §8.11.3.1: the clip acts for hidden content too; gs does not, N2).
+        // does not go into the clip; a hidden one does (ISO 32000-1 §8.11.3.1: the clip acts
+        // for hidden content too; gs does not, N2).
         let render = run.frame().map_or(0, |frame| frame.state.text.render);
         if render >= 4 && !type3 {
             run.segments_with(1)?;
         }
-        // The standard's rules where gs differs (brief S1-18, step 5): a visible glyph after a
-        // shift not by gs, a hidden clip glyph, a Type 3 code without a procedure.
+        // The standard's rules where gs differs: a visible glyph after a shift not by gs, a
+        // hidden clip glyph, a Type 3 code without a procedure.
         let moved = run
             .frame()
             .and_then(|frame| frame.text.as_ref())
@@ -1704,8 +1704,8 @@ pub(crate) fn resume(run: &mut Run<'_, '_>, mut show: Show) -> Result<(), Error>
             run.memo.feature(Feature::TextStroke);
         }
         let width = width_of(run, &font, code, !visible);
-        // The `/W` width of CIDFontType0 goes through the FontMatrix of the glyph (`research/25`
-        // §25.1).
+        // The `/W` width of CIDFontType0 goes through the FontMatrix of the glyph.
+        //
         let cid_matrix = match width {
             Some((_, Source::Cid)) if !font.single_byte() && !vertical => {
                 run.sink.cid_matrix(&font, code)
@@ -1721,8 +1721,8 @@ pub(crate) fn resume(run: &mut Run<'_, '_>, mut show: Show) -> Result<(), Error>
         };
         let state = &mut frame.state;
         let text = &state.text;
-        // `Tw` applies to a one-byte code 32 (`research/25` §10.2 item 2; for a CMap, measurement
-        // of S1-41, step 2.1).
+        // `Tw` applies to a one-byte code 32 (for a CMap).
+        //
         let space = !next.partial && next.len == 1 && next.raw == 32;
         let mut trm = params(text).then(&text.matrix).then(&state.ctm);
         if let Some(v) = vmetrics {
@@ -1764,9 +1764,9 @@ pub(crate) fn resume(run: &mut Run<'_, '_>, mut show: Show) -> Result<(), Error>
         };
         // The position shift is also for a hidden show (ISO 32000-1 §8.11.3.1: 'the current text
         // position shall be updated even for text wrapped in optional content'; gs does not shift
-        // for hidden: the standard is stronger than gs, diff review of step 4, N2). A hidden glyph
-        // without a width does not shift the position, as gs does, with a warning (short repeated
-        // review, N2).
+        // for hidden: the standard is stronger than gs). A hidden glyph without a width does not
+        // shift the position, as gs does, with a warning.
+        //
         let mut unknown_hidden = false;
         let at_glyph = state.text.matrix.exact;
         {
@@ -1866,7 +1866,7 @@ pub(crate) fn resume(run: &mut Run<'_, '_>, mut show: Show) -> Result<(), Error>
                 Some(GlyphGs { origin, matrix }) => {
                     let [a, b, c, d, ..] = matrix;
                     // The origin is saturated (`Chain::origin`): the addition is saturated too
-                    // (diff review of S1-18, item 4; principle 7).
+                    // (principle 7).
                     let ox = (origin[0].saturating_add(128) >> 8) as f32;
                     let oy = (origin[1].saturating_add(128) >> 8) as f32;
                     [a, b, c, d, ox, oy]
@@ -1909,7 +1909,7 @@ pub(crate) fn resume(run: &mut Run<'_, '_>, mut show: Show) -> Result<(), Error>
                 });
             }
             // A direct Type 3 dictionary is by the place of the entry: two direct fonts of one
-            // holder do not share `/Resources` (diff review of S1-12, item 10).
+            // holder do not share `/Resources`.
             let owner = match font.value.id() {
                 Some(id) => Owner::Object(id),
                 None => Owner::Font(font.place.clone()),
@@ -1922,17 +1922,17 @@ pub(crate) fn resume(run: &mut Run<'_, '_>, mut show: Show) -> Result<(), Error>
             let mut state: GState<'_> = frame.state.clone();
             state.ctm = ctm;
             state.base = ctm;
-            // D3e of S1-118 (measures `s1118_more`, `i_glyph_keep`; `s1118_review`,
-            // `i_glyph2_start`): every glyph procedure starts with the text matrix of the show
-            // start, as gs does for text outside a text object.
+            // Every glyph procedure starts with the text matrix of the show start, as gs does
+            // for text outside a text object.
+            //
             (state.text.matrix, state.text.known) = show.before;
             let mut mode = frame.mode;
             mode.paint_off |= degenerate;
             let key = run.key_for(Level::Glyph, id, code, inherited.map(|_| context));
             let font_value = font.value.clone();
             // A deferred show carries the operands away for the time of a glyph: their weight at
-            // all levels together is within the limit of one operand stack (re-check of the diff
-            // review, N3).
+            // all levels together is within the limit of one operand stack.
+            //
             let (items, weight) = *show.weight.get_or_insert_with(|| {
                 show.operands
                     .iter()

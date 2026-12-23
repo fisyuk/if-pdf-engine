@@ -1,6 +1,6 @@
-//! The A3 synthetic set: a row of the brief table — a file and the expectation of the 'Model'
-//! column. The field `gs` is the 'gs 10.08.0' column of the brief: 'chisto' or a substring of the
-//! complaint; `ink` — magenta in print (`inkcov -dPrinted`).
+//
+//
+//
 use ifpdf_model::{Document, ObjId, Version};
 
 use super::Step::*;
@@ -57,7 +57,7 @@ impl Case {
 }
 
 pub const CLEAN: &str = "чисто";
-/// Rows beyond the brief tables: a contract rule, Ghostscript was not measured.
+/// A contract rule, Ghostscript was not measured.
 pub const UNMEASURED: &str = "not measured";
 pub const NONE: &[(super::Step, &str)] = &[];
 
@@ -501,7 +501,7 @@ fn tree() -> Vec<Case> {
             "kids_null",
             T,
             tree_pdf(&[(2, "<< /Type /Pages /Count 2 /Kids [3 0 R null] >>"), (3, &p2)]),
-            // S1-157 D1 (a): skipped in every reading.
+            // Skipped in every reading.
             Expect::Accept(&[(Open, "pdf.gs_repair")]),
             "page not found",
         ),
@@ -516,7 +516,7 @@ fn tree() -> Vec<Case> {
             "kids_missing_ref",
             T,
             tree_pdf(&[(2, "<< /Type /Pages /Count 2 /Kids [3 0 R 500 0 R] >>"), (3, &p2)]),
-            // S1-157 D1 (a): skipped in every reading.
+            // Skipped in every reading.
             Expect::Accept(&[(Open, "pdf.gs_repair"), (Open, "pdf.missing_object")]),
             "page not found",
         ),
@@ -527,7 +527,7 @@ fn tree() -> Vec<Case> {
                 &[(2, "<< /Type /Pages /Count 2 /Kids [3 0 R 9 1 R] >>"), (3, &p2)],
                 &[9],
             ),
-            // S1-157 D1 (a): skipped in every reading.
+            // Skipped in every reading.
             Expect::Accept(&[(Open, "pdf.gs_repair"), (Open, "pdf.missing_object")]),
             "page not found",
         ),
@@ -539,7 +539,7 @@ fn tree() -> Vec<Case> {
                 (5, "<< /Type /Pages /Parent 2 0 R /Count 1 /Kids [500 0 R] >>"),
                 (3, &p2),
             ]),
-            // S1-157 D1 (a): skipped in every reading; the root's item after it is read.
+            // Skipped in every reading; the root's item after it is read.
             Expect::Accept(&[
                 (Open, "pdf.beyond_gs"),
                 (Open, "pdf.gs_repair"),

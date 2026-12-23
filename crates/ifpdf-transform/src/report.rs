@@ -1,4 +1,4 @@
-//! The result of `run` (`design.md`, 'API'): counts by kind, removed references, warnings.
+//! The result of `run`: counts by kind, removed references, warnings.
 use std::fmt;
 
 /// Streams without calls, walked lexically (T9), by kind.
@@ -18,8 +18,8 @@ pub struct Uncalled {
     pub hidden: usize,
 }
 
-/// Annotation entries found on page annotations (item 9 of the brief S1-52 P1a); the
-/// conversion leaves them untouched.
+/// Annotation entries found on page annotations; the conversion leaves them
+/// untouched.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AnnotationEntries {
     pub da: usize,
@@ -28,7 +28,7 @@ pub struct AnnotationEntries {
     pub ic: usize,
 }
 
-/// Transparency groups outside masks (brief S1-52 P1v, item 5).
+/// Transparency groups outside masks.
 #[non_exhaustive]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Groups {
@@ -114,27 +114,27 @@ pub struct Report {
     pub removed_refs: usize,
     /// Warnings by code, then by text.
     pub warnings: Vec<Warning>,
-    /// The `BlackPaint` step (S1-54, Ch2).
+    /// The `BlackPaint` step.
     pub black: crate::black::BlackReport,
-    /// The annotation step (S1-57 P3, R3); `None` means there is no step. The `/PieceInfo` warnings
-    /// of the
-    /// shared `touch_contents` are in its `warnings`.
+    /// The annotation step; `None` means there is no step. The `/PieceInfo` warnings of the shared
+    /// `touch_contents` are in its `warnings`.
+    ///
     pub annotations: Option<ifpdf_content::edit::annots::Report>,
-    /// Flattening of transparency (S1-59 P3, R6): always `Some` with `Plan::flatten`, even if
-    /// nothing is flattened; the flattening warnings are in it.
+    /// Flattening of transparency: always `Some` with `Plan::flatten`, even if nothing is
+    /// flattened; the flattening warnings are in it.
     pub flatten: Option<ifpdf_flatten::Report>,
-    /// The step of spot colourants to process (S1-52 P1g); `None` means there is no step. The
-    /// warnings of the shared
-    /// `Rewrite` and `/PieceInfo` are in the shared [`Report::warnings`].
+    /// The step of spot colourants to process; `None` means there is no step. The warnings of
+    /// the shared `Rewrite` and `/PieceInfo` are in the shared [`Report::warnings`].
+    ///
     pub inks: Option<crate::inks::Inks>,
 }
 
 impl Report {
     /// Do not write what is unreachable (`SaveOptions { strip_unreachable: true, .. }`): the
     /// conversion
-    /// removed references; annotations were removed or flattened, `/AcroForm` was removed (S1-57
-    /// T11); flattening
-    /// replaced the content, neutralized keys, removed annotations (S1-59 T11).
+    /// removed references; annotations were removed or flattened, `/AcroForm` was removed;
+    /// flattening replaced the content, neutralized keys, removed annotations.
+    ///
     pub fn strip_unreachable(&self) -> bool {
         self.removed_refs > 0
             || self

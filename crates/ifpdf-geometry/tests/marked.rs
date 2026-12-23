@@ -1,5 +1,5 @@
-//! Brief S1-262 (T1–T3): the marked content in effect at each painted object, under
-//! `Options::marked`. Synthetic pages with generic tags and keys only.
+//! The marked content in effect at each painted object, under `Options::marked`.
+//! Synthetic pages with generic tags and keys only.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
 mod support;
@@ -293,7 +293,7 @@ fn broken_marked_content() {
 
 /// The deep stack of T3 (a), its time bound in seconds, as `paints_under_a_deep_neutral_stack`'s:
 /// the clean debug time is 0.24 s, and twice it (0.5 s) was passed under load; a walk of the
-/// whole stack per paint takes 5.8 s (`docs/tasks/S1-262/measurements.md`, T3 (a)).
+/// whole stack per paint takes 5.8 s.
 const DEEP_BOUND: f64 = 2.0;
 
 /// T3 (a): the shape of `paints_under_a_deep_neutral_stack` with the switch on, on a 256 KiB

@@ -1,11 +1,11 @@
 //! XMP (ISO 16684-1:2012): packet decoding (§7.1), a linear pre-check, `roxmltree` parsing, the
 //! property model of the top `rdf:Description` elements with spans (§7.4–7.9), in-place value edit
-//! and property removal (brief S1-53, R6, T33, T35).
+//! and property removal.
 //!
-//! Decoding, the pre-check and parsing were moved from `ifpdf-info` (brief S1-42, R3) without a
-//! change of behaviour: the same limits ([`XMP_BUDGET`] … [`XMP_NS_LEN`]) and failure texts. The
-//! error is [`ifpdf_cos::Error`]: `Limit` — the pre-check and the node limit, `Malformed` — encoding
-//! and XML, `Unsupported` — a write the packet does not accept. `roxmltree` types do not leave the
+//! Decoding, the pre-check and parsing were moved from `ifpdf-info` without a change of behaviour:
+//! the same limits ([`XMP_BUDGET`] … [`XMP_NS_LEN`]) and failure texts. The error is
+//! [`ifpdf_cos::Error`]: `Limit` — the pre-check and the node limit, `Malformed` — encoding and
+//! XML, `Unsupported` — a write the packet does not accept. `roxmltree` types do not leave the
 //! crate.
 //!
 //! The offsets `span` and `whole` are in input bytes (with the byte order mark), not in the text
@@ -38,7 +38,7 @@ pub use edit::{remove, set_text};
 pub use shape::{Fault, Shape, Violation, shape};
 pub use write::{empty, property, within_model, write};
 
-/// No more than this many decompressed packet bytes (25 × the corpus maximum 637 329; brief S1-42).
+/// No more than this many decompressed packet bytes (25 × the corpus maximum 637 329).
 pub const XMP_BUDGET: usize = 16 << 20;
 /// No more than this many `roxmltree` nodes and `<` characters in the packet.
 pub const XMP_NODES: u32 = 1 << 20;
@@ -52,8 +52,8 @@ pub const XMP_ATTRS: usize = 256;
 pub const XMP_NS_LEN: usize = 1024;
 /// The nesting of model values is no deeper than this: a property value deeper than this level is a
 /// `Struct` without fields, and the packet is marked [`Packet::truncated`] (parsing does not fail:
-/// a packet with nesting 500 000 is read, as in S1-42, `xmp_deep_nesting`; the recursion of
-/// building and dropping the model stays within the stack).
+/// a packet with nesting 500 000 is read; the recursion of building and dropping the model stays
+/// within the stack).
 pub const XMP_DEPTH: usize = 256;
 
 /// The URI of the RDF namespace.

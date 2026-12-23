@@ -1,5 +1,5 @@
-//! A new document without an original (brief S1-27, R5, A3): `Document::new`, an empty tree only
-//! for a document without an original, a refusal to write without pages, the instance number.
+//! A new document without an original: `Document::new`, an empty tree only for a document
+//! without an original, a refusal to write without pages, the instance number.
 mod common;
 
 use common::{build, objects, pdf};

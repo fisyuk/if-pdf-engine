@@ -1,13 +1,13 @@
-//! The set 'annotations and field nodes of the source' (brief S1-35, R4) and the actions that a
-//! page transfer removes (R5, re-review Zh2).
+//! The set 'annotations and field nodes of the source' and the actions that a page transfer
+//! removes.
 //!
 //! The set is built once per registry from raw references: the `/Annots` arrays of pages, the
 //! descent along the `/Kids` of the `/AcroForm /Fields` tree, the ascent along the `/Parent` of
 //! widgets. Broken things (a non-dictionary, a dangling reference, depth) are skipped without an
 //! error: errors are only for transferred pages and widgets. The objects of the set are not walked
 //! by `walk`, the copies are built by `pages` (annotations) or by the caller's step in the same
-//! session (widgets and field nodes — S1-63), the references to them are led by `Rewriter` by the
-//! key (object, k).
+//! session, the references to them are led by `Rewriter` by the key (object, k).
+//!
 use std::collections::{BTreeMap, BTreeSet};
 
 use ifpdf_cos::{Body, Dict, Error, ErrorKind, ObjId, Object};
@@ -33,9 +33,9 @@ impl Members {
     }
 }
 
-/// The end of the reference chain of `id` (ISO 32000-2 §7.3.10; S1-180 D3); a chain that loops or
-/// an error — `None`: the scan skips broken things (the module rule above), and a transferred
-/// page's items are read by `Page::annotations`, which refuses a loop outside the gs reading.
+/// The end of the reference chain of `id` (ISO 32000-2 §7.3.10); a chain that loops or an error —
+/// `None`: the scan skips broken things (the module rule above), and a transferred page's items
+/// are read by `Page::annotations`, which refuses a loop outside the gs reading.
 fn end_of(doc: &Document, id: ObjId) -> Option<ObjId> {
     match doc.follow(id).ok()? {
         Chain::End(end) => Some(end),
@@ -93,8 +93,8 @@ fn limit(count: usize, limits: usize) -> Result<(), Error> {
 }
 
 impl Members {
-    /// The build (R4, re-review Zh1): without recursion, with a set of visited ones; more than
-    /// `limits.entries` items — `Limit`.
+    /// The build: without recursion, with a set of visited ones; more than `limits.entries`
+    /// items — `Limit`.
     pub(crate) fn build(source: &Document) -> Result<Members, Error> {
         let limits = source.limits;
         let mut members = Members::default();
@@ -176,7 +176,7 @@ impl Members {
     }
 }
 
-/// Why an action is removed whole (R5, re-review Zh2).
+/// Why an action is removed whole.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Death {
     /// `GoTo` without a destination: the count `page_refs`.

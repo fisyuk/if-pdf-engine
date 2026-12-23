@@ -1,5 +1,5 @@
-//! Rules without gs on internal functions (brief S1-18, A3, R5, R6, R15): programs and FontMatrix,
-//! the map, AGL, encodings, the threshold and the decomposition.
+//! Rules without gs on internal functions: programs and FontMatrix, the map, AGL, encodings, the
+//! threshold and the decomposition.
 
 #[path = "../../../ifpdf-render/tests/text/bombfonts.rs"]
 mod bombfonts;

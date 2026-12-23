@@ -38,8 +38,8 @@ fn tree(kids: &str, count: usize, bodies: &[(u32, Vec<u8>)]) -> Vec<u8> {
 }
 
 /// 300,000 pages without `/Parent` — 300,000 different `pdf.page_tree`: the warning repeat is
-/// looked up in a set, open is not quadratic (security review of S1-11; as with 300,000 dictionary
-/// keys in S1-10).
+/// looked up in a set, open is not quadratic (as with 300).
+///
 #[test]
 fn hundreds_of_thousands_of_warnings_are_collected_in_linear_time() {
     const PAGES: u32 = 300_000;
@@ -196,7 +196,7 @@ fn print_off_groups() -> Vec<(u32, String)> {
 }
 
 /// 100,000 `/AS` entries — references to one dictionary with `/OCGs` of 1,000 OCGs: the entry and
-/// the OCG state are read once, not 10^8 times (security review of S1-11).
+/// the OCG state are read once, not 10^8 times.
 #[test]
 fn as_entries_sharing_one_dictionary_are_read_once() {
     let mut bodies = print_off_groups();
@@ -255,11 +255,11 @@ fn as_pairs_beyond_items_are_a_limit() {
     assert!(error.message.contains("too many pairs"), "{error}");
 }
 
-/// The `/Order` walk of `Layers::config` (brief S1-195, M1): an array that holds itself is a loop
-/// skipped with a note; arrays that each hold the next one twice are bounded by `Limits::items`,
-/// not walked 2^20 times; a chain of one-element arrays deeper than `Limits::depth` is a limit, not
-/// a stack overflow; the bytes of one shared label taken once per entry are bounded by
-/// `Limits::file_bytes` (diff review P1, item 1).
+/// The `/Order` walk of `Layers::config`: an array that holds itself is a loop skipped with a note;
+/// arrays that each hold the next one twice are bounded by `Limits::items`, not walked 2^20 times;
+/// a chain of one-element arrays deeper than `Limits::depth` is a limit, not a stack overflow; the
+/// bytes of one shared label taken once per entry are bounded by `Limits::file_bytes`.
+///
 #[test]
 fn layer_order_bombs() {
     let ocg = (20, String::from("<< /Type /OCG /Name (A) >>"));
@@ -367,7 +367,7 @@ fn layer_order_bombs() {
 }
 
 /// 200,000 references in `/Annots` to one widget with a `/Parent` chain of 60 nodes: the annotation
-/// is parsed once (security review of S1-11).
+/// is parsed once.
 #[test]
 fn a_repeated_annotation_is_read_once() {
     let mut bodies = Vec::new();
@@ -421,9 +421,9 @@ const CONTENT: &str = "<< /Length 18 >>\nstream\n0 g 0 0 20 20 re f\nendstream";
 const FORM: &str =
     "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Length 0 >>\nstream\n\nendstream";
 
-/// Diff review of S1-11, item 1: a `/Contents` of 50,000 references after 50,000 keys in the page
-/// dictionary. Each item is a path step in the page dictionary: with the `ifpdf-cos` key index it
-/// is O(log n), without it — 1.25·10⁹ name comparisons.
+/// A `/Contents` of 50,000 references after 50,000 keys in the page dictionary. Each item is a
+/// path step in the page dictionary: with the `ifpdf-cos` key index it is O(log n), without it —
+/// 1.25·10⁹ name comparisons.
 #[test]
 fn contents_after_many_keys_are_read_in_linear_time() {
     let page = format!("{} /Contents [{}]", junk(50_000), "4 0 R ".repeat(50_000));
@@ -437,9 +437,9 @@ fn contents_after_many_keys_are_read_in_linear_time() {
     assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
 }
 
-/// S1-102 P2, H1: under the gs reading a `/Contents` of one stream and 200,000 null items is read
-/// in one pass with one `pdf.gs_repair`: a test of "no stream follows" that rescans the rest of
-/// the array at each null item is 2·10¹⁰ steps.
+/// Under the gs reading a `/Contents` of one stream and 200,000 null items is read in one pass
+/// with one `pdf.gs_repair`: a test of "no stream follows" that rescans the rest of the array at
+/// each null item is 2·10¹⁰ steps.
 #[test]
 fn contents_null_items_are_read_in_one_pass() {
     let page = format!("/Contents [4 0 R {}]", "null ".repeat(200_000));
@@ -460,8 +460,8 @@ fn contents_null_items_are_read_in_one_pass() {
     assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
 }
 
-/// Diff review of S1-11, item 2: the `entries` of a category of 100,000 names — one pass over the
-/// pairs of the subdictionary.
+/// The `entries` of a category of 100,000 names — one pass over the pairs of the subdictionary.
+///
 #[test]
 fn entries_of_a_large_category_are_read_in_one_pass() {
     let names = (0..100_000)
@@ -494,8 +494,8 @@ fn entries_of_a_large_category_are_read_in_one_pass() {
     assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
 }
 
-/// Diff review of S1-11, item 3: 5,000 `/OutputIntents` items — references to one intent with
-/// 50,000 keys; no cache. The intent is read once per call.
+/// 5,000 `/OutputIntents` items — references to one intent with 50,000 keys; no cache. The
+/// intent is read once per call.
 #[test]
 fn a_shared_output_intent_is_read_once_per_call() {
     let intent = format!(
@@ -517,8 +517,8 @@ fn a_shared_output_intent_is_read_once_per_call() {
     assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
 }
 
-/// Diff review of S1-11, item 3: 5,000 direct widgets with a shared `/Parent` of 50,000 keys; no
-/// cache. The `/Parent` chain is passed once per call.
+/// 5,000 direct widgets with a shared `/Parent` of 50,000 keys; no cache. The `/Parent` chain is
+/// passed once per call.
 #[test]
 fn a_shared_widget_parent_is_read_once_per_call() {
     let parent = format!("<< {} /FT /Tx /T (f) >>", junk(50_000));
@@ -534,8 +534,8 @@ fn a_shared_widget_parent_is_read_once_per_call() {
     assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
 }
 
-/// Diff review of S1-11, item 3: 5,000 annotations with a shared `/AP` whose `/N` has 50,000
-/// states; no cache. The `/AP` and the state are read once per call.
+/// 5,000 annotations with a shared `/AP` whose `/N` has 50,000 states; no cache. The `/AP`
+/// and the state are read once per call.
 #[test]
 fn a_shared_appearance_is_read_once_per_call() {
     let states = (0..50_000)
@@ -563,9 +563,9 @@ fn a_shared_appearance_is_read_once_per_call() {
     assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
 }
 
-/// Diff review of S1-11, item 4: 1,000 pages, the `/Rotate` and `/UserUnit` of each are references
-/// to arrays of 200,000 zeros; no cache. The references are dereferenced at open once per object;
-/// no refusal — `pdf.rotate` and `pdf.user_unit` at the `page` step.
+/// 1,000 pages, the `/Rotate` and `/UserUnit` of each are references to arrays of 200,000 zeros;
+/// no cache. The references are dereferenced at open once per object; no refusal — `pdf.rotate`
+/// and `pdf.user_unit` at the `page` step.
 #[test]
 fn attribute_references_are_read_once_at_open() {
     let heavy = format!("[{}]", "0 ".repeat(200_000));
@@ -616,10 +616,10 @@ fn small_copies() -> Limits {
     }
 }
 
-/// Found on the way (diff review of S1-11): a repeat of a reference to an annotation with a
-/// `/Subtype` of 200,000 bytes copies the name into each item of the result. 4 repeats — 800,000
-/// bytes, within the limit; 100 repeats — 20 MB at `file_bytes` of 1,000,000 — `Limit`, not memory
-/// by the number of items.
+/// Found on the way: a repeat of a reference to an annotation with a `/Subtype` of 200,000 bytes
+/// copies the name into each item of the result. 4 repeats — 800,000 bytes, within the limit; 100
+/// repeats — 20 MB at `file_bytes` of 1,000,000 — `Limit`, not memory by the number of items.
+///
 #[test]
 fn copies_of_a_repeated_annotation_are_bounded() {
     let name = "A".repeat(200_000);
@@ -673,9 +673,9 @@ fn copies_of_a_repeated_output_intent_are_bounded() {
     }
 }
 
-/// Recheck of diff review of S1-11, item 1: direct annotations with `/Subtype` as a reference to
-/// one name of 200,000 bytes. Each annotation copies the name into its result: 4 — within the
-/// limit, 100 — `Limit` at `file_bytes` of 1,000,000, not 20 MB of copies.
+/// Direct annotations with `/Subtype` as a reference to one name of 200,000 bytes. Each
+/// annotation copies the name into its result: 4 — within the limit, 100 — `Limit` at
+/// `file_bytes` of 1,000,000, not 20 MB of copies.
 #[test]
 fn copies_of_a_shared_subtype_are_bounded() {
     let name = format!("/{}", "A".repeat(200_000));
@@ -697,8 +697,8 @@ fn copies_of_a_shared_subtype_are_bounded() {
     }
 }
 
-/// Recheck of diff review of S1-11, item 1: direct output intents with `/OutputConditionIdentifier`
-/// as a reference to one string of 200,000 bytes.
+/// Direct output intents with `/OutputConditionIdentifier` as a reference to one string of 200,000
+/// bytes.
 #[test]
 fn copies_of_a_shared_condition_identifier_are_bounded() {
     let identifier = format!("({})", "x".repeat(200_000));
@@ -759,8 +759,8 @@ fn open_all_pages(pdf: Vec<u8>) -> Duration {
     started.elapsed()
 }
 
-/// Recheck of diff review of S1-11, item 2: the root's `/Rotate` is a name of 10,000,000 bytes,
-/// 20,000 pages. The attribute is taken from the entry without a copy: otherwise 200 GB of copies.
+/// The root's `/Rotate` is a name of 10,000,000 bytes, 20,000 pages. The attribute is taken from
+/// the entry without a copy: otherwise 200 GB of copies.
 #[test]
 fn a_huge_inherited_name_is_not_copied_per_page() {
     let name = format!("/Rotate /{}", "A".repeat(10_000_000));
@@ -768,9 +768,9 @@ fn a_huge_inherited_name_is_not_copied_per_page() {
     assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
 }
 
-/// Recheck of diff review of S1-11, item 2: the `/Rotate` of each of 20,000 pages is a reference to
-/// one name of 10,000,000 bytes. The object is read at `open` once and is copied neither to the
-/// entry nor to the page.
+/// The `/Rotate` of each of 20,000 pages is a reference to one name of 10,000,000 bytes. The object
+/// is read at `open` once and is copied neither to the entry nor to the page.
+///
 #[test]
 fn a_huge_referenced_name_is_not_copied_per_record() {
     let name = format!("/{}", "A".repeat(10_000_000));
@@ -779,9 +779,9 @@ fn a_huge_referenced_name_is_not_copied_per_record() {
     assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
 }
 
-/// Recheck of diff review of S1-11, item 2: a page under two nodes with an equal `/Rotate` — a name
-/// of 10,000,000 bytes; 49,990 repeats of the pair. A node pair is compared once, otherwise 500 GB
-/// of comparisons.
+/// A page under two nodes with an equal `/Rotate` — a name of 10,000,000 bytes; 49,990 repeats of
+/// the pair. A node pair is compared once, otherwise 500 GB of comparisons.
+///
 #[test]
 fn equal_huge_attributes_are_compared_once() {
     let name = format!("/{}", "A".repeat(10_000_000));
@@ -883,11 +883,11 @@ fn page_under_nodes() -> Vec<u8> {
     flat_file(&bodies)
 }
 
-/// Diff review of S1-103 P1, item 1: a chain of 20,000 passed entries over a page repeated 20,000
-/// times. Each entry is judged once at open and a page read takes its holder by one pointer, not
-/// by a walk of the chain per repeat: otherwise 400,000,000 steps per key at open and as many at
-/// the page reads. `/Resources` only at open: its page-read walk is S1-95's. The last file: a
-/// `/Resources` reference judged on 20,000 paths is read once.
+/// A chain of 20,000 passed entries over a page repeated 20,000 times. Each entry is judged once
+/// at open and a page read takes its holder by one pointer, not by a walk of the chain per
+/// repeat: otherwise 400,000,000 steps per key at open and as many at the page reads.
+///
+///
 #[test]
 fn a_chain_of_passed_entries_is_judged_once() {
     let started = Instant::now();
@@ -913,10 +913,10 @@ fn a_chain_of_passed_entries_is_judged_once() {
         "open and pages: {elapsed:?}"
     );
 
-    // Each node's entry refers to the undefined object 11 (coordinator ruling on the stop of
-    // S1-103 P1): a page read gives one `pdf.missing_object` per key, the nearest entry with the
-    // count of the other 19,999, not one note per passed entry (20,000 notes per key and page
-    // read, 1,200,000,000 in all). Decided by the notes, not by the time.
+    // Each node's entry refers to the undefined object 11: a page read gives one
+    // `pdf.missing_object` per key, the nearest entry with the count of the other 19,999, not
+    // one note per passed entry (20,000 notes per key and page read, 1,200,000,000 in all).
+    // Decided by the notes, not by the time.
     let pdf = passed_chain("/Rotate 11 0 R /CropBox 11 0 R /MediaBox 11 0 R");
     let document = Document::open(Bytes::from(pdf), &Limits::default()).unwrap();
     let nearest = Some(ObjId::new(100 + 20_000 - 1, 0));
@@ -938,9 +938,9 @@ fn a_chain_of_passed_entries_is_judged_once() {
         }
     }
 
-    // Second diff review of S1-103 P1, finding 1: the page's `/Resources 5 0 R` is judged on each
-    // of its 20,000 paths, yet read once: a read per path is charged 20,000 times against
-    // `Limits::open_items` and the open is refused. Decided by the refusal.
+    // The page's `/Resources 5 0 R` is judged on each of its 20,000 paths, yet read once: a read
+    // per path is charged 20,000 times against `Limits::open_items` and the open is refused.
+    // Decided by the refusal.
     let document = Document::open(Bytes::from(page_under_nodes()), &Limits::default()).unwrap();
     assert_eq!(document.page_count(), 20_000);
 }
@@ -980,10 +980,10 @@ fn chained_box() -> Vec<u8> {
     flat_file(&bodies)
 }
 
-/// T2 of S1-125 P1 (D2): a reference chain of 20,000 objects in the `/MediaBox` of 20,000 nested
-/// nodes over a page repeated 20,000 times. The chain is walked once at open and its end recorded,
-/// so each node's entry and each page read looks the end up: a walk per node visit or page read is
-/// 400,000,000 steps.
+/// A reference chain of 20,000 objects in the `/MediaBox` of 20,000 nested nodes over a page
+/// repeated 20,000 times. The chain is walked once at open and its end recorded, so each node's
+/// entry and each page read looks the end up: a walk per node visit or page read is 400,000,000
+/// steps.
 #[test]
 fn a_reference_chain_is_walked_once() {
     let started = Instant::now();
@@ -1006,11 +1006,11 @@ fn a_reference_chain_is_walked_once() {
     );
 }
 
-/// T2 of S1-131 P1 (D1): the root's `/Kids` holds 20,000 references to the objects 30000 to 49999,
-/// each referring to the next, 49999 to the page 50000; the page's `/Contents` and the root's
-/// `/Resources` are chains of 20,000 links. The chains are walked once per document and their
-/// ends remembered: a walk per `/Kids` item is 2 x 10^8 reads at open, a memo per read and not
-/// per document 8 x 10^8 over the page reads.
+/// The root's `/Kids` holds 20,000 references to the objects 30000 to 49999, each referring to the
+/// next, 49999 to the page 50000; the page's `/Contents` and the root's `/Resources` are chains of
+/// 20,000 links. The chains are walked once per document and their ends remembered: a walk per
+/// `/Kids` item is 2 x 10^8 reads at open, a memo per read and not per document 8 x 10^8 over the
+/// page reads.
 fn chained_keys() -> Vec<u8> {
     const LINKS: u32 = 20_000;
     let kids = (30_000..30_000 + LINKS)
@@ -1085,9 +1085,9 @@ fn reference_chains_under_tree_and_page_keys_are_walked_once() {
     );
 }
 
-/// Recheck of diff review of S1-11, the same class in the model: the `/Type` of an `/OC` dictionary
-/// is a reference to a name of 5,000,000 bytes; 50,000 `visible` calls do not copy it, otherwise
-/// 250 GB of copies.
+//
+//
+//
 #[test]
 fn a_huge_oc_type_name_is_not_copied_per_call() {
     let name = format!("/{}", "A".repeat(5_000_000));
@@ -1107,9 +1107,9 @@ fn a_huge_oc_type_name_is_not_copied_per_call() {
     assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
 }
 
-/// Recheck of diff review of S1-11, the same class in the model: 20,000 annotations with a shared
-/// `/AP` and `/AS` as a reference to one name of 20,000,000 bytes. The state is looked up once per
-/// pair '`/N` dictionary, `/AS` object', not by comparing the name on each annotation.
+/// The state is looked up once per pair '`/N` dictionary, `/AS` object', not by comparing the name
+/// on each annotation.
+///
 #[test]
 fn a_huge_shared_state_name_is_looked_up_once() {
     let name = format!("/{}", "A".repeat(20_000_000));
@@ -1137,9 +1137,9 @@ fn a_huge_shared_state_name_is_looked_up_once() {
     assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
 }
 
-/// Recheck of diff review of S1-11, the same class in the model: the `/OCGs` of an OCMD dictionary
-/// is an array by reference with a string of 5,000,000 bytes. 50,000 `visible` calls refuse without
-/// copying the array, otherwise 250 GB of copies.
+/// 50,000 `visible` calls refuse without copying the array, otherwise 250 GB of copies.
+///
+///
 #[test]
 fn ocgs_items_are_not_copied_per_call() {
     let text = format!("({})", "x".repeat(5_000_000));
@@ -1163,9 +1163,9 @@ fn ocgs_items_are_not_copied_per_call() {
     assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
 }
 
-/// Recheck of diff review of S1-11, the same class in the model: 50,000 direct `/AS` entries in
-/// `/D` with `/Event` as a reference to one name of 5,000,000 bytes. The name is compared without a
-/// copy, otherwise 250 GB of copies.
+/// The name is compared without a copy, otherwise 250 GB of copies.
+///
+///
 #[test]
 fn a_huge_shared_event_name_is_not_copied_per_entry() {
     let name = format!("/{}", "A".repeat(5_000_000));
@@ -1183,10 +1183,10 @@ fn a_huge_shared_event_name_is_not_copied_per_entry() {
     assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
 }
 
-/// Recheck of diff review of S1-11, the coordinator's decision: the `/Resources` of 20,000 pages is
-/// a reference to an object with a repeated key of 10,000,000 bytes. The lazy object's
-/// `pdf.duplicate_key` warning goes into each page; the key quote in it is limited to 64 bytes,
-/// otherwise 200 GB of copies of text.
+/// The `/Resources` of 20,000 pages is a reference to an object with a repeated key of 10,000,000
+/// bytes. The lazy object's `pdf.duplicate_key` warning goes into each page; the key quote in it is
+/// limited to 64 bytes, otherwise 200 GB of copies of text.
+///
 #[test]
 fn a_huge_duplicate_key_is_not_quoted_per_page() {
     let key = format!("/{}", "K".repeat(10_000_000));
@@ -1203,9 +1203,9 @@ fn a_huge_duplicate_key_is_not_quoted_per_page() {
     assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
 }
 
-/// Recheck of diff review of S1-11, bomb `b13`: the shared `/Resources` of 1,000 pages is a
-/// dictionary with the key `/A` 499,000 times. Warnings about a repeat in the value — 16 and one
-/// summary one; otherwise each page would repeat 498,999 warnings.
+/// The shared `/Resources` of 1,000 pages is a dictionary with the key `/A` 499,000 times.
+/// Warnings about a repeat in the value — 16 and one summary one; otherwise each page would
+/// repeat 498,999 warnings.
 #[test]
 fn duplicate_key_warnings_of_shared_resources_are_capped() {
     let pages = 1_000;

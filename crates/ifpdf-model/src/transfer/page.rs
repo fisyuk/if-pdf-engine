@@ -1,6 +1,6 @@
-//! Page transfer (brief S1-35, R2–R5, R11–R13): the page dictionary, annotations as annotations.
-//! The field widgets are not transferred by the engine transfer, as in gs (`strict-fields-merge`,
-//! S1-63): their list goes to the caller's step in the same session.
+//! Page transfer: the page dictionary, annotations as annotations. The field widgets are not
+//! transferred by the engine transfer, as in gs (`strict-fields-merge`): their list goes to the
+//! caller's step in the same session.
 //!
 //! The call goes in passes. The plan: the copy number k of each page and the fate of each `/Annots`
 //! entry — without indices, so that the walk knows which objects of the R4 set and which pages will
@@ -138,7 +138,7 @@ impl PageCopy {
 /// The fate of an `/Annots` entry in the plan.
 #[derive(Clone, Debug)]
 enum Fate {
-    /// A field widget: the engine transfer does not transfer it (S1-63), there is no entry.
+    /// A field widget: the engine transfer does not transfer it, there is no entry.
     Widget,
     /// An annotation copy.
     Copy { id: Option<ObjId>, dict: Dict },
@@ -156,8 +156,8 @@ pub(crate) struct PagePlan {
     has_annots: bool,
 }
 
-/// A field widget of a page of the call that the engine's transfer does not transfer (S1-63, P-TM;
-/// as gs `strict-fields-merge`): it can be transferred by a step of the caller in the same session
+/// A field widget of a page of the call that the engine's transfer does not transfer (as gs
+/// `strict-fields-merge`): it can be transferred by a step of the caller in the same session
 /// ([`super::PagesStep`]).
 #[derive(Clone, Debug)]
 pub struct PageWidget {
@@ -203,7 +203,7 @@ pub(crate) fn plan(
             .ok_or_else(|| argument(format!("no page {number}")))?
             .clone();
         let record = entry.record;
-        // The holders below are taken over the occurrence's own path, not the run's (S1-134 D1).
+        // The holders below are taken over the occurrence's own path, not the run's.
         if let Some(repeat) = source.tree.repeats.get(&record)
             && let Some(key) = repeat.keys.iter().position(|differs| *differs)
         {
@@ -246,7 +246,7 @@ pub(crate) fn plan(
         let mut dict = page.dict().clone();
         let mut inherited = Vec::new();
         for key in [RESOURCES, MEDIA, CROP, ROTATE] {
-            // The entry the page takes, past passed entries, as `Page` does (S1-103 P1, P4).
+            // The entry the page takes, past passed entries, as `Page` does.
             let holder = source.tree.taken(&entry, key, &source.store);
             if holder == Some(record) {
                 continue;

@@ -1,5 +1,5 @@
-//! The band decode of brief S1-203 (D2–D4): [`decode_bands`] gives what [`decode`] gives, on the
-//! band path and on every gate and damage that sends an image back to [`decode`].
+//! [`decode_bands`] gives what [`decode`] gives, on the band path and on every gate and damage
+//! that sends an image back to [`decode`].
 
 use super::XorShift;
 use std::ffi::c_long;
@@ -251,11 +251,11 @@ fn bands_on_damaged_data() {
     }
 }
 
-/// The libjpeg memory limit on the band path (security review of brief S1-203): under a limit that
-/// `decode` passes, the band path still keeps its B bands and gives the `Decoded` of `decode`; the
-/// band decoders that run at once get the limit together, each at least 1 byte (0 is no limit in
-/// libjpeg). Catches a split that refuses the band path under a small limit, and band decoders
-/// that each get the whole limit.
+/// The libjpeg memory limit on the band path: under a limit that `decode` passes, the band path
+/// still keeps its B bands and gives the `Decoded` of `decode`; the band decoders that run at once
+/// get the limit together, each at least 1 byte (0 is no limit in libjpeg). Catches a split that
+/// refuses the band path under a small limit, and band decoders that each get the whole limit.
+///
 #[test]
 fn bands_share_the_memory_limit() {
     let data = jpeg(YCCK, 131, 0, 8);

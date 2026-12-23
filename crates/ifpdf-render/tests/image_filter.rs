@@ -1,7 +1,7 @@
-//! [`Options::image_filter`] (briefs S1-240, D2, D3, and S1-241), own relations, without gs: `Off`
-//! draws a file with `/Interpolate true` as the file without the key, a reduction in a tiling pattern
-//! cell keeps the sample values, and the sites where a stencil mask is not filtered by default. Pages
-//! of 48 × 48 pt at 72 ppi.
+//! [`Options::image_filter`], own relations, without gs: `Off` draws a file with `/Interpolate
+//! true` as the file without the key, a reduction in a tiling pattern cell keeps the sample values,
+//! and the sites where a stencil mask is not filtered by default. Pages of 48 × 48 pt at 72 ppi.
+//!
 
 mod common;
 
@@ -212,8 +212,8 @@ fn cell() -> Vec<u8> {
 }
 
 /// T2. A reduction of an image in a tiling pattern cell is filtered without the key too, a stencil
-/// mask there never (S1-241); under `Off` both paint sample values only. Catches `Off` written as the
-/// key cleared, which leaves the filter of the image, and the rule of the mask applied to images.
+/// mask there never; under `Off` both paint sample values only. Catches `Off` written as the key
+/// cleared, which leaves the filter of the image, and the rule of the mask applied to images.
 #[test]
 fn off_in_a_pattern_cell_keeps_sample_values() {
     type Build = fn(usize, bool) -> Vec<u8>;
@@ -310,7 +310,7 @@ fn site(name: &str, mask: Vec<u8>, composed: bool) -> Pdf {
     page(content, &format!("{resources} {sign}"), objects)
 }
 
-/// T6 (S1-241). The sites where gs does not filter a stencil mask: the default draws there as
+/// T6. The sites where gs does not filter a stencil mask: the default draws there as
 /// `OffMasksSmoothed`, and the same under the compositor as without it. Catches a filter left at a
 /// site, with the key or without; the mask that vanished without a note under the compositor (its
 /// coverage went past it); the filter taken from every Type 3 glyph, also from one that the glyph
@@ -347,9 +347,9 @@ fn stencil_masks_not_filtered_at_their_sites() {
     }
 }
 
-// Brief S1-280-P3i, I5: the stream filters of an image that reached the `unmodelled` record are
-// broken input, drawn as gs draws them (measure `i5_filters`): an 8 × 8 gray image on a 64 pt page.
-// Each case catches a record of the `unmodelled` class.
+// The stream filters of an image that reached the `unmodelled` record are broken input, drawn as
+// gs draws them (measure `i5_filters`): an 8 × 8 gray image on a 64 pt page. Each case catches a
+// record of the `unmodelled` class.
 
 /// The records of a page drawing `/Im` of the dictionary `filter` and the data `data`.
 fn filter_records(filter: &str, data: &[u8]) -> Vec<&'static str> {

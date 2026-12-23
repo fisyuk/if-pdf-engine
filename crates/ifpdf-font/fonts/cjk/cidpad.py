@@ -1,4 +1,4 @@
-"""Substitution TTF for CIDs with empty glyphs 1…N (decision 3 of the S1-41 review, the 'advocate' trick):
+"""Substitution TTF for CIDs with empty glyphs 1…N:
 in gs the fallback path 'GID = CID' then draws nothing, the real glyphs come after N.
 A preparation tool, not a dependency of the product: fontTools (MIT) from a separate venv.
 

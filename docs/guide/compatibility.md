@@ -50,7 +50,7 @@ same synthetic files, recorded in the repository:
   line endings, `Line` with every `/LE` ending, `Ink`, `Underline`, `StrikeOut` and
   `Squiggly` shapes, the Note icon of a `Text`, the `/MK` border of a `Widget` and the
   background and border of a `FreeText` without text, drawn as Ghostscript draws its own
-  appearance of each (measure `s1171_twins`: Ghostscript draws each equal to its twin content at
+  appearance of each (measured: Ghostscript draws each equal to its twin content at
   72 ppi, the engine draws the twin as Ghostscript draws the annotation at 150 ppi), with a
   `pdf.gs_reading` note; the `Link` with `/RD`, and with a number or a name for its dash.
   Also the `Highlight` (one group per quadrilateral, the second and later composited
@@ -59,56 +59,63 @@ same synthetic files, recorded in the repository:
   or 1), an open `Popup`, the caption of a `Stamp` of one of the 14 names, the `PolyLine`
   endings, the endings of an `/IC` of a wrong form without their fill, and what an
   annotation draws before a colour key of a wrong form, where Ghostscript then ends it with
-  an error (measure `s1171_p2_twins`: Ghostscript draws each equal to its twin content at 72
+  an error (measured: Ghostscript draws each equal to its twin content at 72
   ppi, and so does the engine; at 150 ppi the engine draws each as Ghostscript within one
   level per channel but a `Highlight` with an anticlockwise arc, `hl_ccw`, at one pixel, and
   the `Stamp` captions `Draft`, `Confidential` and `ForPublicRelease` at one pixel each, by
   up to 63 levels; Ghostscript's own twin differs from it there too). A text of a size above
   30 points, the `0 Tf` widget among them, is drawn up to 45 points in any font, and from 58
   to 97 points in a font that is not embedded and whose name the engine's font map holds,
-  where Ghostscript places it by the glyph outlines (measures `s1179_p1`, `s1179_p1b`,
-  `s1179_p1c`: the engine places "Hy" at Ghostscript's height to 0.0005 point there). Between
+  where Ghostscript places it by the glyph outlines (measured: the engine places "Hy" at Ghostscript's height to 0.0005 point there). Between
   45 and 58 points, where the engine's height of some faces is one 720 ppi pixel off, above 97
   points, where Ghostscript places the text on the top line, above 45 points in another font,
   and a widget text with `Tz` other than 100 above 30 points are not drawn yet.
-  Keys Ghostscript does not read there are read as absent, as it reads them (measures
-  `s1179_p2`, `s1179_p2b`: Ghostscript draws each equal to its twin without the key): `/BE`,
+  Keys Ghostscript does not read there are read as absent, as it reads them (measured: Ghostscript draws each equal to its twin without the key): `/BE`,
   `/RD` outside `Square`, `Circle`, `FreeText` and `Link`, `/MK /R`, an `/IT` other than
-  `/FreeTextCallout`, an empty `/C` or `/IC`, `/CA` and `/ca` without an ending fill, `w`, `d`,
-  `J` and `j` in a `FreeText` `/DA` (with `/CL` only `j`), the first of two `Tf`, the comb
+  `/FreeTextCallout`, an empty `/C` or `/IC`, `/CA` and `/ca` of a `Line` or an `Ink` without an
+  ending fill, `w`, `d`, `J` and `j` in a `FreeText` `/DA`, the first of two `Tf`, the comb
   flag of a field; a `FreeText` `/Rotate` real of
   an integral value is read as that integer, with a `pdf.gs_repair` note. Also drawn as
   Ghostscript draws them: the `PolyLine` `/Path` and the `Ink` `/Path`, a `PolyLine` `/LE`
   that is one name (its ending at the first point only, with a `pdf.gs_reading` note), the
   ending fills of a `Line` under `/CA` or `/ca`, the `cm` and text state operators of a
   `FreeText` `/DA`, the `TL`, `Ts` and `Tr` of a widget `/DA`, a widget with no `/DA` font
-  (Helvetica 12), a widget kid without its own `/T`, a `Polygon` vertex outside `/Rect` and a
-  widget value with the UTF-8 mark (its three bytes as codes). The multi-line flag of a field
+  (Helvetica 12), a widget kid without its own `/T` and a `Polygon` vertex outside `/Rect`. The multi-line flag of a field
   is obeyed, also from its `/Parent`. A `Widget` takes `/DA`, `/Q` and `/Ff` it does not have
   from its `/Parent` chain, then `/DA` and `/Q` from `/AcroForm` (ISO 32000-2 Tables 226,
-  228), as Ghostscript does (measure `s308_wd`). With a `/Parent`, a `Widget` of its own `/FT`
-  `/Tx` or `/Ch` draws its `/MK` and the text of its own `/V`; one of `/Btn` or `/Sig` without
-  its own `/T`, and one without its own `/FT`, draw the `/MK` alone. Where the field has a
-  value with a text that Ghostscript does not show (a `/V` only on the `/Parent` chain, or a
-  `/V` of a widget without its own `/FT`; not of a `Btn` or `Sig` field), the engine draws the
-  `/MK` colours as Ghostscript does, reports the annotation with `render.unmodelled`, and
-  flattening refuses it (`annots.own_view`); measure `s308_wd`. The text of a `FreeText` or
-  `Widget` whose `/DA` font is a Type 0 font is drawn as Ghostscript draws it (measure
-  `s308_t0`): a `FreeText` and a multi-line `Widget` pass each byte to the CMap as a string of
+  228), as Ghostscript does (measured). The value of a
+  `Tx` or `Ch` field is drawn also where its `/V` or `/FT` stands on the `/Parent` chain (ISO
+  32000-2 Table 226: inheritable), with a `pdf.by_standard` note; Ghostscript draws the `/MK`
+  colours alone there (measured). One of `/Btn` or `/Sig` without its own `/T` draws
+  the `/MK` alone. The value of a text field with
+  the Password flag in `/Ff`, own or inherited, is not drawn and not flattened (ISO 32000-2,
+  Table 231: not to be shown in a readable form), with a `pdf.by_standard` note that does not
+  hold it; the `/MK` colours are. Ghostscript draws the value (measured). The text of
+  a `FreeText` or
+  `Widget` whose `/DA` font is a Type 0 font is drawn as Ghostscript draws it (measured): a `FreeText` and a multi-line `Widget` pass each byte to the CMap as a string of
   its own, so under a two-byte CMap such as `Identity-H` each byte is an incomplete code
-  (CID 0); a one-line `Widget` passes the whole string, split by the CMap. A Type 3 font in
-  `/DA` is not drawn yet. Where Ghostscript ends an
+  (CID 0); a one-line `Widget` passes the whole string, split by the CMap. The text in a
+  Type 3 font is placed by the height of the `d1` boxes of its "H" and "y", or of `/FontBBox`,
+  up to 194 points (measured). A `/DA` font found nowhere whose name the
+  engine's font map holds is drawn in that face (`nm_*`), a negative size at the height of the
+  positive one, and a colour set by `cs` and `scn` in the named space of the
+  resources the font is looked up in; a name not found there and a `Pattern` space are not
+  drawn. After a hidden marked-content sequence the page leaves open the graphics are drawn and
+  the text is not (`oc_*`, `ocb_*`). Where Ghostscript ends an
   annotation on a key of a wrong type (a `FreeText` `/Contents`, `/CL` or `/Rotate`, a widget
   `/Q` or `/Ff` that is not an integer, a `Popup` `/Contents` or `/T` that is not a string, a
   `PolyLine` with `/Path` beside `/Vertices`, a `Stamp` `/Name` that is a string), what it drew
   before the key is drawn, with a `pdf.gs_repair` note, and under `-dPDFSTOPONERROR` the page
   refuses; a `Stamp` of another name and a `Polygon` with `/Path` alone draw nothing, with a
-  note. A `FreeText` with `/CL` and `w`, `d` or `J` in its `/DA`, a `PolyLine` with `/CA` and
-  filled endings, and a `/Path` with `/LE` endings are not drawn yet.
+  note. A key whose reference chain loops ends the drawing so too ([the
+  kinds](codes.md#the-kinds-of-pdfgs_repair); measured). A `PolyLine`
+  `/Path` with `/LE` is the path at width 1, then each ending as on a `Line`; a `Line` of width
+  0 from `/Border` has its ending fills alone, at size 1; a `Squiggly` has up to 1,000,000 teeth;
+  under `-dNOTRANSPARENCY` a `Highlight` is its contours, stroked (measured).
   Flattening (`-dPreserveAnnots=false`) writes each own appearance into the page as a new form,
   as the render draws it, up to where the render stops, and under `-dPDFSTOPONERROR` refuses
   where the render refuses (Ghostscript `pdfwrite` writes every measured own appearance and
-  stops where `png16m` stops, measure `s1179_p2`); a text in a font of a name (Helvetica for a
+  stops where `png16m` stops, measured); a text in a font of a name (Helvetica for a
   `/DA` font not found, Times-Bold for a `Stamp` caption) is written in a new non-embedded font
   dictionary with the widths it was laid out with and the published metrics of that font.
   Through the API, flattening without a glyph gauge (`ifpdf_transform::run`) refuses an own
@@ -120,14 +127,13 @@ same synthetic files, recorded in the repository:
   the size of the page raster; outside the page it holds the device's unpainted value. The
   moved page box clips outward: every pixel a moved side ends inside is painted, nothing
   past the box is; on the page raster its own clip of the unmoved page stays as well
-  (measures `s177_pageoffset`, `s177_rotate`, `s177_cli`, `s177_edge`, `s177_clip`,
-  `s177_half`, `s177_canvas`: `png16m`, `pnggray`, `pngalpha` and the `tiffsep` plates,
+  (measured: `png16m`, `pnggray`, `pngalpha` and the `tiffsep` plates,
   also on a `/Rotate 90` page). The print proof (`-difPDFProof`) takes the same canvas
   and offset (test `offset_as_gs`). With anti-aliasing (`pngalpha`, or `-dGraphicsAlphaBits` on
   `png16m` and `pnggray`) the pixels a moved side ends inside are smoothed, where
   Ghostscript inks them fully, as on a page side inside a pixel without the offset: the
   anti-aliasing departure of the RGB and gray devices under
-  [Differs by decision](#differs-by-decision) (measures `s177_alpha`, `s177_canvas_dev`
+  [Differs by decision](#differs-by-decision) (measured
   `alpha6`).
 - A name of the `/ColorSpace` resources given as the `/ColorSpace` of a shading (at `sh` or
   in a shading pattern) or of an image XObject, or as the group `/CS` of the page or of a
@@ -135,13 +141,11 @@ same synthetic files, recorded in the repository:
   the devices): outside a content stream a colour space is given directly, not by a
   resource name (ISO 32000-2, 8.6.3), and Ghostscript reads such a name as the resource,
   so the engine reads it so with `pdf.gs_reading` and never stops, also under
-  `-dPDFSTOPONERROR` (measures `s1194` `rs_sh`, `rs_pat`, `rs_shform`, `rs_im`, `rs_pgrp`,
-  `s1194_more` `rs_pgrpt`, `rs_fgrpp`). A shading or image looks the name up as `cs`
+  `-dPDFSTOPONERROR` (measured). A shading or image looks the name up as `cs`
   does, in the stream that paints it and then its callers; the page group in the page
   resources; a form group in the stream that runs its `Do`, not in the form's own
   resources. A form group name outside the families that the calling stream does not
-  hold leaves the form undrawn (`pdf.gs_repair`, a stop under `-dPDFSTOPONERROR`; measures
-  `s1194` `rs_fgrp`, `s1194_more` `nb_fgrp_foo`). A luminosity soft mask group whose
+  hold leaves the form undrawn (`pdf.gs_repair`, a stop under `-dPDFSTOPONERROR`; measured). A luminosity soft mask group whose
   `/CS` is a name outside the families drops the soft mask, as `/SMask /None` would, with
   no lookup (`pdf.gs_reading`; `rs_mgrp`, `nb_mgrp_foo`). A page group name not found
   stays absent; an annotation appearance group, an alpha soft mask group and the
@@ -153,8 +157,7 @@ same synthetic files, recorded in the repository:
   read as Ghostscript reads it: a colour space defined in terms of another is given
   directly (ISO 32000-2, 8.6.3), and Ghostscript reads the resource silently, so the
   engine reads it so with `pdf.gs_reading` (silent at a shading) and never stops, also
-  under `-dPDFSTOPONERROR` (measures `s1198` `ix_*`, `sep_*`, `dn_cs`, `pat_cs`,
-  `nch_col`, `nch_proc`, `top_chain`, `s1198_dev`; `s1194_more` `rs_imix`). The name is
+  under `-dPDFSTOPONERROR` (measured). The name is
   looked up as `cs` looks it up, and each resolved name is one level of nesting.
   `/G`, `/RGB` and `/CMYK` there, valid only in inline images (8.9.7), read as their
   device family before any lookup, with a drawn `pdf.gs_repair` (`ab_*`). A `/Colorants`
@@ -170,17 +173,15 @@ same synthetic files, recorded in the repository:
   `-dPDFSTOPONERROR`; so does the engine, with a drawn `pdf.gs_repair` ("page group: /CS
   /<name> gives no colour space on a page with transparency: the page group is ignored")
   that stops under the switch on every device that checks, `pdfwrite` and
-  `nullpage` included (measures `s1198` `pg_unused`, `pg_null`, `pg_bad`, `pg_knock`,
-  `s1198_dev`; `s1194_more` `nb_pgrpt_foo`). Without a sign Ghostscript does not read the
+  `nullpage` included (measured). Without a sign Ghostscript does not read the
   page group, and the engine keeps it, silently (`nb_pgrp_foo`).
 - `-dNOINTERPOLATE`, `-dDOINTERPOLATE=false` and `-dInterpolateControl=0` or `1` on the raster
   devices: the first of `-dNOINTERPOLATE`, `-dDOINTERPOLATE` and `-dInterpolateControl` that
-  is given decides, whatever their order, by its last value (measure `s240_keys`). Without
+  is given decides, whatever their order, by its last value (measured). Without
   the filter (`-dNOINTERPOLATE`, `-dInterpolateControl=0`) each pixel of an image takes one
   sample, also where a tiling pattern cell reduces the image, but a stencil mask with
-  `/Interpolate true` at more than 2 pixels per sample is still smoothed (measure
-  `s240_devices`: `tiffsep`, `tiff32nc`, `pnggray`, `png16m`, `tiffsep1` and `pngmono`), with
-  anti-aliasing too (measure `s240_aa`: `pngalpha`, and `png16m` with the alpha bits). ISO
+  `/Interpolate true` at more than 2 pixels per sample is still smoothed (measured: `tiffsep`, `tiff32nc`, `pnggray`, `png16m`, `tiffsep1` and `pngmono`), with
+  anti-aliasing too (measured: `pngalpha`, and `png16m` with the alpha bits). ISO
   32000-2, 8.9.5.3 calls the key a hint and leaves the filter to the processor. Not applied,
   with a `switch.ignored` warning: `-dDOINTERPOLATE`, with which Ghostscript filters every
   image, and the other values of `-dInterpolateControl`, with which it filters every image or
@@ -192,8 +193,8 @@ same synthetic files, recorded in the repository:
 - A stencil mask in a tiling pattern cell, painted with a tiling pattern, or in a Type 3 glyph
   with `d1` that the glyph cache of Ghostscript takes (by its size, and not under `-dNOCACHE`),
   a glyph it shows included, is drawn by default as with `-dNOINTERPOLATE`, with
-  `/Interpolate true` and without it, under transparency too (measures `s241_sites`:
-  `tiffsep`, `tiff32nc`, `pnggray`, `png16m`, `tiffsep1` and `pngmono`, and `s241_nocache`).
+  `/Interpolate true` and without it, under transparency too (measured:
+  `tiffsep`, `tiff32nc`, `pnggray`, `png16m`, `tiffsep1` and `pngmono`).
   On the page itself, in a glyph with `d0` and in a larger one with `d1` the key filters the
   mask; an image, unlike a mask, is filtered where a cell reduces it. With anti-aliasing the
   size of the glyph counts at k times the resolution here, at the output resolution in
@@ -201,7 +202,7 @@ same synthetic files, recorded in the repository:
   raster is over 10,000,000 bytes (width × height × channels; for `tiff32nc` a square of 1,582
   pixels) and in a cell whose resources name a blend mode other than `/Normal`, not on `tiffsep`;
   here a mask in a cell is drawn the same way at every cell size, on every device and beside
-  every blend mode (measure `s241_borders`: the edge is hard instead of soft).
+  every blend mode (measured: the edge is hard instead of soft).
 - A stroke, of a path or of text, in a Pattern space with no pattern set paints nothing,
   silently, as ISO 32000-2 Table 73 asks and Ghostscript draws; a fill and stroke still
   fills.
@@ -235,6 +236,9 @@ same synthetic files, recorded in the repository:
   - an ICCBased `/N` that disagrees with its Gray profile: read with the profile's component
     and the operand nearest the operator (Table 65); an ICCBased stream without an ICC header
     and with `/Alternate /Pattern`: read as that Pattern space at every site;
+  - an annotation whose `/AP /N` is null beside a `/D` stream: the `/D` stream is drawn, with a
+    `pdf.content` note (Table 170 requires `/N`; 7.3.7); Ghostscript draws nothing and stops under
+    `-dPDFSTOPONERROR` (measure `p2_flat`, `ap_n_null`);
   - an annotation whose `/AP` has no `/N`, or whose `/AP /N` state dictionary has no `/AS`
     (Tables 170, 166): drawn as the annotation without `/AP`; an
     annotation without `/AP` in a PDF 2.0 file is drawn with a `pdf.content` note (Table 166);
@@ -273,7 +277,7 @@ same synthetic files, recorded in the repository:
   for luminosity masks), as Ghostscript does in 21 of 21 measured cases, with no note;
   outside a mask the intent at `Do` applies.
 - Embedded font programs that Ghostscript repairs, drawn as it draws them, with
-  `pdf.gs_repair` (measures `p3f`, `p3f_rev`): a simple TrueType font whose `loca` table
+  `pdf.gs_repair` (measured): a simple TrueType font whose `loca` table
   holds more glyphs than `maxp.numGlyphs` says draws those glyphs, noted when the page uses
   one of them; a symbolic font keeps its own bound (a glyph at or past it is glyph 0, and so
   is a composite with a component past it), with no note. A `/FontFile2` stream of a
@@ -344,8 +348,7 @@ what the engine did; what Ghostscript does is listed on this page.
   - Paint inside a coloured tiling cell is screened at the device-space phase, as every
     other paint ("All halftones are defined in device space", 10.6.1; 10.6.4). Ghostscript
     anchors each plate's screen at the cell's own raster, so cells that do not lie on
-    whole screen tiles from the page origin differ (measured on `s1166_p2`, `s1154_kind`:
-    `k_pat1` 43,255 pixels on `pngmono` at 150 ppi, `c_c48` 693,687 on `tiffsep1` at
+    whole screen tiles from the page origin differ (measured: 43,255 pixels on `pngmono` at 150 ppi, `c_c48` 693,687 on `tiffsep1` at
     300 ppi).
 - A transfer function in an ExtGState (`/TR` or `/TR2`, alone or an array of four) is
   ignored on every device, as deprecated in PDF 2.0 (ISO 32000-2, Table 57, 10.5, 3.15):
@@ -364,9 +367,9 @@ what the engine did; what Ghostscript does is listed on this page.
 - A function-based (type 1) shading: each pixel takes the value of the function at its
   centre (ISO 32000-2, 8.7.4.5.2), whatever the smoothness `/SM`. Ghostscript divides the
   domain and interpolates; at `/SM 0.2` its colour differs from its own `/SM 0` render by
-  up to 81 of 255 levels (measured on `s197_sm`, a 21 × 2 table with a bump, 72 ppi).
+  up to 81 of 255 levels (measured on a 21 × 2 table with a bump, 72 ppi).
   A type 1 shading may also differ from Ghostscript in the colour at the end of one of
-  its division lists (measured on `s197_f1`: one pixel, 20 of 255 levels against
+  its division lists (measured: one pixel, 20 of 255 levels against
   Ghostscript at `/SM 0`).
 - DeviceGray on CMYK plates: Ghostscript passes the gray level through a tone curve
   before it becomes K; the engine writes K = 1 − gray and leaves C, M and Y empty,
@@ -462,13 +465,13 @@ what the engine did; what Ghostscript does is listed on this page.
   With the symbolic flag the engine reads such a `/Type1` font by StandardEncoding too
   (9.6.5.1 and table 112: the built-in encoding of the font, here of the Type 1 Latin-text
   substitute), and notes `pdf.by_standard`; the measured differences in rendering are codes
-  27 and 60 (measure `s1168_syn`, `e_f4_q`), codes 21–7E otherwise draw as Ghostscript
+  27 and 60 (measured), codes 21–7E otherwise draw as Ghostscript
   draws them (`e_f4_rest`), and codes 80–FF with the flag are not measured. The exact names
   Symbol and ZapfDingbats take their own programs, with their own built-in encodings.
 - Rendering, a Type 1 program whose encrypted part puts a `/FontMatrix` into the font
   dictionary after the glyphs (Adobe Type 1 Font Format; ISO 32000-2, 9.9.1): the engine
   takes the last definition in the font dictionary and notes `pdf.by_standard`. Ghostscript
-  takes the matrix of the clear text where there is one (measure `p3f`, `fm_put`), and draws
+  takes the matrix of the clear text where there is one (measured), and draws
   nothing of a program whose only `/FontMatrix` is put so (`fm_putonly`). With no such
   definition after the glyphs, the matrix of the clear text is taken over one in the
   encrypted part. Without a matrix in the clear text, definitions in several places of the
@@ -476,29 +479,28 @@ what the engine did; what Ghostscript does is listed on this page.
   as `render.unmodelled`.
 - Rendering, a Type 1 or CFF program with `/PaintType` other than 0 (ISO 32000-2, 9.9.1):
   the entry is ignored and the text rendering mode paints the glyphs. Ghostscript strokes
-  those of a Type 1 program (measure `s296`, `pt_col`, `pt_t1_1`), where the engine notes
+  those of a Type 1 program (measured), where the engine notes
   `pdf.by_standard`, and fills those of a CFF program (`pt_cff_1`), with no note.
 - CMap streams (ISO 32000-2, 9.7.5). Streams whose `/UseCMap` chain is a circle of two or
   more are refused (`pdf.content`, 9.7.5.3); Ghostscript 10.08 crashes on such a file
-  (measure `s296b`, `cy_own`). A valid CMap with a codespace range and no mapping is read
+  (measured). A valid CMap with a codespace range and no mapping is read
   by its codespace range, where Ghostscript reads codes of 4 bytes (`em_4`); the page notes
   `pdf.by_standard` where the two differ.
 - Rendering, an embedded OpenType `CFF2` font program (ISO 32000-2, Table 125): the engine
   draws it through FreeType and notes `pdf.by_standard`; Ghostscript 10.08 rejects OpenType
-  `CFF2` and draws the font without its program (measures `p3f`, `c2_tt`, `c2_t1`). A bare
+  `CFF2` and draws the font without its program (measured). A bare
   `CFF2` stream outside an OpenType container is refused as broken (`9.9`, `pdf.content`).
 - Rendering, a font that is not embedded and is substituted by its flags with width
   fitting: a shown code outside FirstChar…LastChar takes `/MissingWidth` as it is (ISO
   32000-2, table 109, `Widths`); Ghostscript scales it by the fitting factor, so the glyphs
-  after such a code stand elsewhere (measure `s1168_syn`, `w_fit_mw`). The page notes
+  after such a code stand elsewhere (measured). The page notes
   `pdf.by_standard`. A code inside FirstChar…LastChar past the end of a short `/Widths`
   draws as Ghostscript draws it (`w_short`).
 - Rendering, a font that is not embedded and is substituted by its flags, with a `/Widths`
   sum that makes the width fitting factor negative: the glyphs are fitted and drawn as
   Ghostscript draws them (scaled by the factor, so turned by 180°), and each glyph advances
   by its `/Widths` width (ISO 32000-2 9.4.4 and table 109); Ghostscript reverses the
-  advance, so the following glyphs stand elsewhere (measure `s1168_fit`, `wn_follow`,
-  `wf_n5000`). The page notes `pdf.by_standard`.
+  advance, so the following glyphs stand elsewhere (measured). The page notes `pdf.by_standard`.
 - Indexed colour: Ghostscript drops the fractional part of an index that is not a whole
   number, for example one that an image sample gives through `/Decode`; the engine
   rounds it to the nearest whole number (ISO 32000-2, 8.6.6.3). For an index a colour
@@ -526,7 +528,7 @@ what the engine did; what Ghostscript does is listed on this page.
   it, since a page has a TrimBox or an ArtBox (same clauses). A TrimBox, ArtBox or
   BleedBox that is not an array is removed, or replaced where the engine writes that box,
   under every `-dPDFACompatibilityPolicy`; Ghostscript writes none either, under policies
-  1 and 2 too (measures `s1142_pdfx_box`, `s1144_pdfx_box`, `s1144_pdfx_policy`).
+  1 and 2 too (measured).
 - `-dPDFX=4`: the engine writes the PDF/X-4 claim only when the written file passes its
   PDF/X-4 check. It invents no `/Trapped` (ISO 15930-7, 6.9), and device colour other
   than that of the output intent is a violation (ISO 15930-7, 6.4.3.2): such a file gets
@@ -544,7 +546,7 @@ what the engine did; what Ghostscript does is listed on this page.
   does, not as the special name: `All` is an ink with its own plate, a Separation `None` paints
   through its alternate colour space, a DeviceN `None` paints nothing. `pdfwrite` copies the
   colour space object unchanged (principle 1), where Ghostscript `pdfwrite` writes the cut name,
-  so its output renders as the special name (measure `s1138_k`, `sep_allnul`, `sep_nonenul`).
+  so its output renders as the special name (measured).
 - An `/Indexed` `hival` written as a real with an integer value (ISO 32000-2, 8.6.6.3: an
   integer): read as that integer, as Ghostscript does, with `pdf.gs_reading` at `cs`, `CS` and
   an image ("Indexed hival is the real R (ISO 32000-2 §8.6.6.3: an integer): read as N, as gs
@@ -558,7 +560,7 @@ what the engine did; what Ghostscript does is listed on this page.
   and on the RGB and gray devices, the engine paints a spot colorant through its own
   `/Colorants` Separation (Table 70), a process component as its process colorant, and
   mixes the two. Ghostscript paints the whole colour through the DeviceN alternate
-  (measure `s1200` `nc_spot_t`, `nc_mix_t`). Where the document is read as Ghostscript
+  (measured). Where the document is read as Ghostscript
   reads it, a `/Colorants` entry that is a name of the `/ColorSpace` resources reads as
   the value the resource holds, as if written there (`nc_spot`, `nc_mix`). Painted as
   Ghostscript paints them, through the alternate:
@@ -590,25 +592,23 @@ what the engine did; what Ghostscript does is listed on this page.
   Table 73); Ghostscript keeps K at 1.0 there, so a CMYK profile under `/N` 1 or 3 is
   drawn with more black in Ghostscript. Under `-dPDFSTOPONERROR`, `cs` or `CS` of such a
   space with no `/Alternate` that parses keeps the current colour where the current space is
-  the device space of `/N` and else sets every component to 0, as Ghostscript does (measures
-  `s1148` `k_*`, `s1148b` `kc_*`); with an `/Alternate` it sets the initial colour, as
-  Ghostscript does, after an ICCBased current space of every `/N` too (measure `s1184`,
-  `kp_*`).
+  the device space of `/N` and else sets every component to 0, as Ghostscript does (measured); with an `/Alternate` it sets the initial colour, as
+  Ghostscript does, after an ICCBased current space of every `/N` too (measured).
 - A `cs` operand `/RGB`, `/G` or `/CMYK` that names a `/ColorSpace` resource: the engine
   reads the resource, since the operand of `cs` is a family without parameters or a
   resource name (ISO 32000-2, 8.6.8, Table 73) and the abbreviations are for inline images
   only (8.9.7, Table 92). Ghostscript reads it as DeviceRGB, DeviceGray, DeviceCMYK, with
   "used inline colour space inappropriately", also where the resources define that name,
-  and stops on `/CMYK` so under `-dPDFSTOPONERROR` (measure `s1184_ab`, `ab_*_res`). So a
+  and stops on `/CMYK` so under `-dPDFSTOPONERROR` (measured). So a
   current ICCBased space named `/RGB` gives another colour at a later `cs` of a space read
-  by `/N` (measure `s1184_ab`, `ab_rgb_icc`); the same file with another name is drawn as
+  by `/N` (measured); the same file with another name is drawn as
   Ghostscript draws it. With no resource of that name (absent, null or referring to an object
   the file does not define, at any level), the engine reads DeviceRGB, DeviceGray or
   DeviceCMYK at `cs` and `CS` as Ghostscript does, with `pdf.gs_repair`, and never stops,
-  also under `-dPDFSTOPONERROR` (measures `s1189`, `s1189_ab`, `ab_*`). Two shapes keep the
+  also under `-dPDFSTOPONERROR` (measured). Two shapes keep the
   reading of a name the resources do not hold: an entry on the search path above `/Size`
   (`pdf.by_standard`), and, under `-dPDFSTOPONERROR`, a null own `/Resources` (on the page a
-  stop, as Ghostscript stops there whatever the operator, measure `s1189_ab`, `ab_resnull`;
+  stop, as Ghostscript stops there whatever the operator, measured;
   in other streams the rows of a name the resources do not hold, not measured). `/I` is not
   read so: it stays a name the resources do not hold, as in Ghostscript (`ab_i`). As the
   `/ColorSpace` of a shading (at `sh` or in a shading pattern) or of an image XObject, and
@@ -616,16 +616,14 @@ what the engine did; what Ghostscript does is listed on this page.
   `/G` and `/CMYK` are read as DeviceRGB, DeviceGray and DeviceCMYK even where a resource
   holds the name, where the document is read as Ghostscript reads it: there the standard
   and Ghostscript agree, since the abbreviations never name resources (8.9.7, NOTE 3); the
-  engine gives a drawn `pdf.gs_repair` and never stops (measures `s1194`, `s1194_more`,
-  `s1194_gc`, `nb_*`).
+  engine gives a drawn `pdf.gs_repair` and never stops (measured).
 - A page group whose `/CS` differs from the output colour space: the engine composes the
   page in that space, with or without transparency (ISO 32000-2, 11.4.7); Ghostscript
   uses the page group's `/CS` only on a page with transparency.
 - A reference to a number with no cross-reference entry at or above `/Size`, where a body
   of that number lies outside the cross-reference sections: the engine reads null (ISO
   32000-2, 7.3.10; Table 15) and counts such bodies in one `pdf.by_standard` warning at
-  open; Ghostscript rebuilds the table at the reference and reads the body (measure
-  `s1194_fr`, `fr_above`). A free entry, or a number below `/Size` with no entry, reads
+  open; Ghostscript rebuilds the table at the reference and reads the body (measured). A free entry, or a number below `/Size` with no entry, reads
   null in both, whatever body of that number lies outside the sections (`fr_free`,
   `fr_free0`, `fr_hole`, `fr_xo`).
 - Device colour in a transparency group with an ICCBased `/CS`: DeviceGray, DeviceRGB
@@ -642,11 +640,10 @@ what the engine did; what Ghostscript does is listed on this page.
   `/Rotate` is then inherited from the nearest ancestor with a value (7.7.3.4), and the
   page reports `pdf.by_standard` where the result differs. Ghostscript does not inherit
   past such an entry: no resources, no crop, rotation 0, and for `/MediaBox` its current
-  page size, the size of the page it drew before in the run, with an error (measure
-  `s1122_size`, `n2_ukroot`: 100 × 60 after a 100 × 60 page, where the engine inherits the
+  page size, the size of the page it drew before in the run, with an error (measured: 100 × 60 after a 100 × 60 page, where the engine inherits the
   root's 80 × 80). So a page that stands in the page tree under two nodes, with its own
   `/Rotate null` and the nodes' `/Rotate 90` and `/Rotate 180`, is rotated by 90 twice by
-  the engine and by 0 by Ghostscript (measure `s1119_tree`, `rp_rotnull`). A form XObject (an annotation appearance and a soft mask group
+  the engine and by 0 by Ghostscript (measured). A form XObject (an annotation appearance and a soft mask group
   included) or a Type 3 font whose `/Resources` is such an entry takes the page
   resources (7.8.3, 9.6.4) with `pdf.by_standard`, where Ghostscript takes none and
   skips the operator. In optional content, `/BaseState` of the default configuration is
@@ -656,16 +653,16 @@ what the engine did; what Ghostscript does is listed on this page.
   and hides such a group when it is in `/OFF`. An OCMD whose `/OCGs` is such an entry, is
   empty, or names only null or undefined objects is visible, since `/P` then has no effect
   (table 97), with `pdf.by_standard` where the result differs; Ghostscript reads it by
-  `/BaseState` and hides it under `/BaseState /OFF` (measure `s1315_oc`, `gr_*`). A key of an ExtGState that is such an entry is
+  `/BaseState` and hides it under `/BaseState /OFF` (measured). A key of an ExtGState that is such an entry is
   absent, with `pdf.by_standard` where the result differs: Ghostscript stops reading the
   ExtGState there, so the keys after it in its order are not applied (under `/HT` only
   where the reference names a number with no cross-reference entry, under `/SMask` only
   where the number at its end has none), and paints nothing with a shading pattern whose
-  `/ExtGState`, or such a key in it, is one (measures `s245_gone`, `s245_later`).
+  `/ExtGState`, or such a key in it, is one (measured).
 - An optional content membership dictionary with a visibility expression `/VE` is drawn by
   it, in preference to `/OCGs` and `/P` (ISO 32000-2, 8.11.2.2), with `pdf.by_standard`
   where the result differs; Ghostscript reads only `/OCGs` and `/P` and gives no message on
-  `/VE` (measure `s1315_oc`, `ve_*`). An operand that is null, refers to an undefined
+  `/VE` (measured). An operand that is null, refers to an undefined
   object, or is a group without the `View` intent where that intent rule applies (8.11.2.3)
   is left out; an expression with nothing left is visible. A `/VE` that is not a visibility
   expression is passed over, so that `/OCGs` and `/P` decide, as Ghostscript draws it, with
@@ -675,22 +672,19 @@ what the engine did; what Ghostscript does is listed on this page.
   null or refers to an undefined object is no `/OC` (7.3.10): the content is drawn, with
   `pdf.missing_object` for the undefined one. Under `-dPDFSTOPONERROR` Ghostscript stops on
   an undefined `/OC` of a form XObject (`tiff32nc` and `pdfwrite`), of an appearance stream
-  (`tiff32nc`) and of an annotation (`pdfwrite`), where the engine goes on (measure
-  `s1315_stop`, `xo_miss`, `ap_miss`, `an_miss`).
+  (`tiff32nc`) and of an annotation (`pdfwrite`), where the engine goes on (measured).
 - An object numbered above `/Size` of a trailer or of a cross-reference stream is missing
   (ISO 32000-2, Table 15, Table 17), with and without `-dPDFSTOPONERROR`: a reference to it
   is read as one to an undefined object, with `pdf.size`, and never stops the reading, also
   with `-dPDFSTOPONERROR` (a resource name missing under a page's inherited `/Resources`
   that refers to it still stops under the switch; with the switch `pdfwrite` writes a page
-  tree whose `/Kids` items are such objects without them: measure `s1157_stop`,
-  `s133-sz_kids`, 1 page where Ghostscript writes 2); an array item, a resource name or a colour-space member
+  tree whose `/Kids` items are such objects without them: measured, 1 page where Ghostscript writes 2); an array item, a resource name or a colour-space member
   (an `/Indexed` base or lookup, an ICCBased profile, a Separation or DeviceN alternate: the
   space is skipped at `cs` and `CS`, an image in it is not drawn) that refers to it reports
   `pdf.by_standard`. Ghostscript
-  reads and draws such an object (measure `s1133_m`). After such a skipped `cs` or `CS`, an
+  reads and draws such an object (measured). After such a skipped `cs` or `CS`, an
   `sc` or `scn` with too few operands for the colour kept is skipped with `pdf.by_standard`
-  and never stops, as Ghostscript sets the colour in the member's space (measure `s1184`,
-  `sz_icc`, `sz_sep1`); for an ICCBased member, whose `/N` the engine does not read, also
+  and never stops, as Ghostscript sets the colour in the member's space (measured); for an ICCBased member, whose `/N` the engine does not read, also
   where the operands are too few for its profile, where Ghostscript stops under the switch
   (`sz_icc2`). So is a compressed object of an
   object stream numbered above `/Size`, whatever its own number, the stream listed by the
@@ -699,7 +693,7 @@ what the engine did; what Ghostscript does is listed on this page.
   entry whose next free number is above `/Size` is read silently (Table 18). Ghostscript
   draws such a page, silently or with "xref table was repaired" and then exit 1 under the
   switch; the engine draws one page fewer and exits 0, with and without the switch, and
-  `pdfwrite` drops the `/Kids` item (measures `s1157_now`, `s1157_stop`: `n-os_size`,
+  `pdfwrite` drops the `/Kids` item (measured: `n-os_size`,
   `n-os_size_x`, `n-os_size_far`, 1 page where Ghostscript draws and writes 2).
 - An entry that refers to an object whose value is itself a reference, a chain the
   standard permits outside an object stream: the value is the object at the chain's end
@@ -709,15 +703,14 @@ what the engine did; what Ghostscript does is listed on this page.
   past it, but follows the chain in an ancestor's entry; the page reports
   `pdf.by_standard` where its own entry is a chain. So a page whose `/MediaBox 20 0 R`
   leads through object 20 to `[0 0 50 100]` is 50 × 100 in the engine, and in Ghostscript
-  the current page size with an error (measure `s1125_box`, `ch_mb`: 100 × 60 after a
+  the current page size with an error (measured: 100 × 60 after a
   100 × 60 page). `pdfwrite` writes a page whose own `/CropBox` is such a chain as the
   engine draws it, clipped to the box at the chain's end, where Ghostscript reads no
-  `/CropBox` (measure `s1157_now`, `s125-ch_crop`). An item of the `/CropBox` a page
+  `/CropBox` (measured). An item of the `/CropBox` a page
   takes, or of its own `/BleedBox`, `/TrimBox` or `/ArtBox`, that is such a chain the
   engine reads at the chain's end, with `pdf.by_standard`; Ghostscript reads no such box
   for the page's own, and none on the first page of a run that takes an ancestor's
-  `/CropBox` with such an item, later pages at the crop (measure `s1180_box`,
-  `box_ci_crop`, `box_ci_anc_crop`: with `-dUseCropBox` page 2 at 20 × 25 in the engine,
+  `/CropBox` with such an item, later pages at the crop (measured: with `-dUseCropBox` page 2 at 20 × 25 in the engine,
   at 50 × 30 in Ghostscript; the engine does not follow the run there and notes every
   page that takes it). The engine follows such a chain in the page tree, under `/Contents`,
   `/Resources`, `/Annots` and in the resource entries a content stream names too, where
@@ -726,9 +719,8 @@ what the engine did; what Ghostscript does is listed on this page.
   intermediate node, reads no page from a root `/Kids` that is a chain and no page of a
   node from that node's `/Kids` that is a chain, and draws no stream of `/Contents` from an
   item that is a chain on; the engine reads them by the standard, with `pdf.by_standard`
-  (measure `s1131_keys`, `ch_kid`: page 2 of 50 × 100 drawn by the engine, not by
-  Ghostscript; `ch_kids_key`, `ch_cont_item`; measure `s1180_keys`, `key_ch_mkid_mid`,
-  `key_ch_mkids_key`). In a page content stream Ghostscript does not follow such a chain
+  (measured: page 2 of 50 × 100 drawn by the engine, not by
+  Ghostscript; `ch_kids_key`, `ch_cont_item`; measured). In a page content stream Ghostscript does not follow such a chain
   under the ExtGState values `/LW`, `/LC`, `/LJ`, `/ML`, `/D`, `/RI`, `/OP`, `/op`, `/OPM`,
   `/Font`, `/BG`, `/BG2`, `/UCR`, `/UCR2`, `/TR`, `/TR2`, `/FL`, `/SM`, `/SA` (it stops
   reading the ExtGState there: that key and those after it in its order are not applied),
@@ -746,26 +738,24 @@ what the engine did; what Ghostscript does is listed on this page.
   catalog `/OCProperties`, its `/D`, `/OFF` or an `/OFF` item is one. The engine reads them
   all by the standard, with one `pdf.by_standard` per page at the first operator that
   applies the value (for optional content, the note of the reading of the layers)
-  (measures `s1180_extg`, all 26 keys; `s1180_keys`, `key_ch_lw`: the stroke at width 8 in
-  the engine, 1 in Ghostscript; `key_ch_dash`, `key_ch_fmat`, `key_ch_fbbox`; `s1180_p2`,
-  `nest_*`, `apk_*`, `smk_bbox`, `im_*`, `pt_*`, `sh_*`, `oc_*`). Whether a page has
+  (measured, all 26 keys: the stroke at width 8 in
+  the engine, 1 in Ghostscript; `key_ch_dash`, `key_ch_fmat`, `key_ch_fbbox`). Whether a page has
   transparency Ghostscript finds past two references at one place on the path to a value,
   not past three, nor past two at two places (the ExtGState entry and its `/ca`): there it
   paints the page opaque, and the engine composes it, with `pdf.by_standard` where every
   transparency value of the page stands behind three or more at one place; a name in a `/BM`
-  array behind two it does not read (measures `s245_keys`, `s245_holders`, `s245_paths`). It does not read an ExtGState `/OP`, `/op`, `/SA`,
+  array behind two it does not read (measured). It does not read an ExtGState `/OP`, `/op`, `/SA`,
   `/AIS` or `/TK` whose reference leads to a boolean outside an object stream; the engine
-  does, with the same code (measure `s245_flags`). An item of `/Contents`
+  does, with the same code (measured). An item of `/Contents`
   that refers to a chain that loops: Ghostscript draws no stream from it on, the engine
-  skips it and draws the streams after it, with `pdf.beyond_gs` (measure `s1180_p2`,
-  `cy_cont_item`). With `-dPDFSTOPONERROR` the engine reads a `/Kids` item
+  skips it and draws the streams after it, with `pdf.beyond_gs` (measured). With `-dPDFSTOPONERROR` the engine reads a `/Kids` item
   and a box item that are chains the same, where Ghostscript exits 1 on them, in the raster
-  and in `pdfwrite` (measures `s1130_pw125` for Ghostscript, `s1134_k2` for the engine;
+  and in `pdfwrite` (measured for Ghostscript and for the engine;
   `ch_kid`, `ch_mb_item`).
 - An `/AS` item of the default optional content configuration that refers to an object
   number with no cross-reference entry is null (ISO 32000-2, 7.3.10): where array items
   are read as Ghostscript reads them, the engine skips it and applies the later entries,
-  with `pdf.by_standard`; Ghostscript applies no later entry (measure `s1102_p2_items`).
+  with `pdf.by_standard`; Ghostscript applies no later entry (measured).
   With `-dPDFSTOPONERROR` Ghostscript also applies no later entry after a reference to a
   free entry; the engine reads the array the same with and without the key. A boolean
   before another item of an `/AS` entry's `/OCGs` refuses the document in every reading,
@@ -773,30 +763,29 @@ what the engine did; what Ghostscript does is listed on this page.
 - With `-dPDFSTOPONERROR` before an input, a null item of `/Kids`, or one that refers to an
   object the file does not define, gives exit 1 and no page: the engine refuses the input
   when it opens it, where Ghostscript writes the pages before the item, then exits 1
-  (measure `s1119_tree`, `kids_*`). Such an item of a page's `/MediaBox` also gives exit 1
+  (measured). Such an item of a page's `/MediaBox` also gives exit 1
   and no page: the engine refuses the page, where Ghostscript writes the pages before it,
-  then exits 1 (measure `s1119_more`, `mi_n_mid`, `mi_b_mid`). A null or undefined item of
+  then exits 1 (measured). A null or undefined item of
   `/Contents` or `/Annots` gives exit 1 in both, with no page where it stands on the first
   page.
 - Inside `BX`…`EX` a name that is two or more operators written together is skipped with its
   operands and never stops, as ISO 32000-2 7.8.2 has an unrecognised operator there ignored
   without error; Ghostscript runs `fQ` and `EXQ` there as their operators and stops on `reS`
-  under `-dPDFSTOPONERROR` (measure `s1149_a`, `g_bx_fq`, `g_exq`, `g_bx_res`). The note is
+  under `-dPDFSTOPONERROR` (measured). The note is
   `pdf.by_standard`.
 - With `-dPDFSTOPONERROR` before an input (every device but `pdfwrite`), the content kinds
   Ghostscript stops on refuse the page: exit 1 and no page, where Ghostscript writes the
-  pages before it, then exits 1 (measures `s1121_stop`, `s1121_stop2`; the list is in
+  pages before it, then exits 1 (measured; the list is in
   `codes.md`, "The kinds of `pdf.gs_repair`"): a colour operator fault, an operand fault
-  of `Tj`, `TJ`, `'` or `"` (measures `s1153_shapes`, `s1153_mark`; where the page content
+  of `Tj`, `TJ`, `'` or `"` (measured; where the page content
   ends at a `TJ` item that is neither a string nor a number, both show the items before it
-  first, measure `s1160_more`, `s_*`), `re` with too few operands, `m`, `l`, `c`, `v` or
+  first, measured), `re` with too few operands, `m`, `l`, `c`, `v` or
   `y` with too few operands or an operand that is not a number, `d` with too few operands
   or a dash item that is not a number, a content word that starts like a number and is no
   number read as gs stops on it, an integer beyond 64 bits, an unsigned integer token beyond
   the 64-bit float range read from what follows its first 256·k characters, a reference
   beyond 4294967299, a token of the rest of a hexadecimal string read past its `>` and a
-  hexadecimal string left open at the end of a `/Contents` part (measures `s1160_main`,
-  `s1160_more`, `s1160_words`, `s1165_main`, `s1165_more`), an inline image dictionary in a
+  hexadecimal string left open at the end of a `/Contents` part (measured), an inline image dictionary in a
   text object whose items do not pair or that holds such a string (exit 1 there, not a
   cut), a form that calls itself, a form with an undrawn filter (any unknown filter name but `/BrotliDecode`),
   a page content stream or form read up to a deflate data error or a PNG row tag of 5 or
@@ -804,56 +793,50 @@ what the engine did; what Ghostscript does is listed on this page.
   object, the two `/BBox` XObject kinds, an XObject of unknown `/Subtype` without `/BBox`,
   drawn as an image with `/Width` and `/Height` or skipped without them, an unknown `/BM`, an ExtGState `/TR` or `/TR2`
   with a name that ISO 32000-2, Table 57 does not allow, `sh` of a Lab space whose `/Range` is not 4
-  numbers (measures `s1172_main`, `s1172_more`) or of an unknown colour space family (measure
-  `s1184`, `sh_*`), a fill, a stroke or a text show that fills or strokes in a Separation or
+  numbers (measured) or of an unknown colour space family (measured), a fill, a stroke or a text show that fills or strokes in a Separation or
   DeviceN colour painted through a tint transform that leaves fewer results than outputs at
-  that colour (measures `s1184`, `s1184_dev`): on `png16m`, `pnggray`, `tiff24nc`, `txtwrite`
+  that colour (measured): on `png16m`, `pnggray`, `tiff24nc`, `txtwrite`
   and `pdfwrite` for every colourant, on `tiff32nc` for the spot colourants it lacks and,
   inside a soft mask group, where every colour is converted into the group's colour space (ISO
   32000-2 11.7.2; gray and CMYK groups measured), for every colourant on every device but
-  `nullpage` (measures `s1184_mb`, `tf_maskb`, `s1189_dev`, `s1189_dev2`, `s1189_mbc`);
+  `nullpage` (measured);
   outside a soft mask group not on the plate devices (`tiffsep`, `tiffsep1`, `psdcmyk`,
   `psdcmyk16`) nor on `nullpage`, an `/Indexed` space without a
   table at `cs` or `CS`, and a name the resources do not hold, by the shape of the entry and
   the stream kind. Inside a soft mask group set on the page or in its forms both paint the
-  objects under that soft mask as with no soft mask, exit 0 on every device (measures
-  `s1149_mask`, `s1149_more`). Inside a text object of the page or of a
+  objects under that soft mask as with no soft mask, exit 0 on every device (measured). Inside a text object of the page or of a
   form, and in a Type 3 glyph procedure shown there, Ghostscript ends the page content at such
   a kind and stops only when it then runs an annotation's appearance stream: not on an
   annotation it does not draw in the reading mode, one without `/AP` of any subtype
-  (measure `s1162_cut`, 25 kinds) or one whose `/AS` names no state (measure
-  `s1150_annots`); without one both
-  draw the page cut, exit 0, on the raster devices, `nullpage` and `txtwrite` (measures
-  `s1139_cut`, `s1139_cut2`, `s1139_cut4`); `pdfwrite` writes it whole, where Ghostscript
+  (measured, 25 kinds) or one whose `/AS` names no state (measured); without one both
+  draw the page cut, exit 0, on the raster devices, `nullpage` and `txtwrite` (measured); `pdfwrite` writes it whole, where Ghostscript
   writes it cut. So a page with a `BDC` whose property list is neither a name nor a
   dictionary, which only `pdfwrite` stops on under the switch: without it Ghostscript
   `pdfwrite` writes the page without the content after that `BDC`, the engine writes it whole
-  (measures `s1149_bdc`, `s1149_a`, `s_`). An annotation whose `/OC` is off is not drawn
+  (measured). An annotation whose `/OC` is off is not drawn
   (ISO 32000-2 §8.11.3.3), so it does not stop the engine, exit 0, where Ghostscript, which
-  reads no annotation `/OC`, stops, exit 1 (measure `s1150_annots`, `oc`; test `cut_page` of
+  reads no annotation `/OC`, stops, exit 1 (measured; test `cut_page` of
   `crates/ifpdf-content/tests/gs_stop.rs`, row `oc`).
   Inside a text object of a print annotation's appearance or of a form it calls, and in a
   Type 3 glyph shown there, both end that appearance at such a kind and draw no later
-  annotation of the page, exit 0 on every device (measure `s1145_sites`); `pdfwrite` writes
+  annotation of the page, exit 0 on every device (measured); `pdfwrite` writes
   the page whole, as for the page cut.
   `nullpage` and `txtwrite` stop where Ghostscript does, `nullpage` not in a pattern cell
-  (measure `s1139_dev`). So do the page
+  (measured). So do the page
   `/Group`, `/Contents`, `/Annots`, an annotation's `/Rect` and `/AP`, the trailer `/Info`
   and an inherited `/Rotate`, null or undefined where Ghostscript stops on them (ISO
   32000-2, 7.3.10 reads them as null). So do the page's own `/Resources`, `/Annots` and an
   `/Annots` item that refer to a reference chain: Ghostscript follows the chain there,
-  reports an error and stops on it (measure `s1131_keys`, `ch_res`, `ch_annots`,
-  `ch_annot`); a chain in an ancestor's `/Resources` is followed silently and does not stop
+  reports an error and stops on it (measured); a chain in an ancestor's `/Resources` is followed silently and does not stop
   (`ch_res_root`). Without the switch both draw these pages. An annotation's null or
   undefined `/Rect`, and a shown widget's `/Parent` that refers to an undefined or null
   object, stop where the device reaches the annotation in `/Annots` order, whatever its
   flags, reading mode and `/OC`, so not after an annotation appearance cut, as in
-  Ghostscript (measures `s1162_cut`, `re_s1150_after`).
+  Ghostscript (measured).
 - With `-dPDFSTOPONERROR` before an input, `pdfwrite` checks the pages it writes as the
   raster devices read them under the switch and refuses the run where Ghostscript
   `pdfwrite` stops: exit 1 and no file, where Ghostscript writes its file all the same (the
-  pages before the error, or one Letter page), then exits 1 (measures `s1130_pw`,
-  `s1130_pw2`, `s1130_pw125`; the rule is in `codes.md`, "The kinds of `pdf.gs_repair`").
+  pages before the error, or one Letter page), then exits 1 (measured; the rule is in `codes.md`, "The kinds of `pdf.gs_repair`").
   An annotation Ghostscript `pdfwrite` keeps stops it only on its own entries, on an `/F`
   that refers to an undefined object and on a name its appearance misses where the
   appearance's `/Resources` holds the category entry null; a flattened one
@@ -861,33 +844,31 @@ what the engine did; what Ghostscript does is listed on this page.
   none does. After a cut in a flattened annotation's appearance no later annotation of the
   page stops it; after a cut in a kept one's appearance a later null or undefined `/Rect`
   still does, a kept one's `/F` and a widget `/Parent` that refer to an undefined object do
-  not (measures `s1162_cut`, `re_s1150_after`).
+  not (measured).
 - A page `pdfwrite` writes whose `/MediaBox` or `/CropBox`, its own, inherited or by
   reference, is an array of other than four items (ISO 32000-2, 7.9.5: a rectangle is an
   array of four numbers) refuses the run: exit 1 and no file, the input and the page named,
   also with `-dPreserveAnnots=false`, `-dShowAnnots=false` and `-dPDFSTOPONERROR`, where
   Ghostscript writes its file all the same (the pages before it, or one Letter page), then
   exits 1. A page outside the selection is not read: both write the selected pages, exit 0
-  (measure `s1143_pw`). The raster devices refuse such a page too: exit 1 and no page, where
-  Ghostscript draws the pages before it, then exits 1 (measures `s1143_pw`, `png16m`;
-  `s1147_pw`, `tiff32nc`).
+  (measured). The raster devices refuse such a page too: exit 1 and no page, where
+  Ghostscript draws the pages before it, then exits 1 (measured, `tiff32nc`).
 - `pdfwrite` writes, as Ghostscript `pdfwrite` does, a page object that stands in the page
   tree more than once with values differing on its paths (ISO 32000-2, Table 31 gives a page
   one parent): one page object per occurrence, with the values Ghostscript reads along the
-  selected pages. That reading was measured on trees of two and three pages (`s1119_tree`).
+  selected pages. That reading was measured on trees of two and three pages.
   Ghostscript, in the raster and in `pdfwrite` alike, gives an occurrence the earlier
   occurrence's value while fewer than about 200 objects were read since it (190 filler pages
   that share one content stream, 75 with their own) and its own path's value after that, as
-  on the 20,000-page tree of `s1134_k3` (measure `s1143_tree`); the engine keeps the run value
+  measured on the 20,000-page tree; the engine keeps the run value
   at every distance: the switch follows how Ghostscript reads objects, not a reading of the
   standard, which gives a page one parent. With `-o out%d.pdf` each file's page takes the
-  run of the whole selection, in both (measure `s1143_split`). By the standard the page's
+  run of the whole selection, in both (measured). By the standard the page's
   own null `/Rotate` passes to the value of its path (7.3.7): on `s119-rp_rotnull` the
-  engine writes rotation 90 on both pages, Ghostscript rotation 0 (measures `s1119_tree`,
-  `s1134_k`). A member of an object stream that is a single reference (7.5.7 forbids it),
+  engine writes rotation 90 on both pages, Ghostscript rotation 0 (measured). A member of an object stream that is a single reference (7.5.7 forbids it),
   referred to only from page boxes, `/Rotate` or `/UserUnit`, directly or, from a box, a
   node's `/Rotate` or an item of a node's box, through a reference chain, is written as the
-  integer Ghostscript reads (measures `s1180_pw`, `s1180_pw157`); one at the end of a chain
+  integer Ghostscript reads (measured); one at the end of a chain
   from a page's own `/Rotate`, `/UserUnit` or box item keeps the refusal, where Ghostscript
   writes the page with the key read as absent. A page the engine cannot read counts as a
   node here: its own chains are written as a node's, with the note, though the page itself
@@ -903,9 +884,8 @@ what the engine did; what Ghostscript does is listed on this page.
   appearance that takes the page resources (7.3.10, 7.8.3). Ghostscript reads no resources
   there and, with `-dPDFSTOPONERROR`, stops at the lookup (exit 1, no page); the engine draws
   the name it finds, with `pdf.by_standard`, also under the switch, and `pdfwrite` writes
-  such a page where Ghostscript `pdfwrite` exits 1 (measures `s1121_stop`, `res_m_anc`,
-  `form_res_m`, `ap_res_m`; `s1130_pw`). On `p95-oc_as_ocgs_m` of that measure Ghostscript
-  ends by signal 11 under the switch; the engine exits 0.
+  such a page where Ghostscript `pdfwrite` exits 1 (measured). On one of the measured files
+  Ghostscript ends by signal 11 under the switch; the engine exits 0.
 - The border of a print `Link` without `/AP` whose `/BS`, `/BS /S`, `/Border` or `/C` is
   null or refers to an object the file does not define: the key is absent (ISO 32000-2,
   7.3.9, 7.3.10), so a null `/BS` reads `/Border`, a null `/BS /S` is the solid style
@@ -915,8 +895,7 @@ what the engine did; what Ghostscript does is listed on this page.
   the page placed as a form, with one `pdf.by_standard` note naming the first null key
   read, also under `-dPDFSTOPONERROR` (exit 0). Ghostscript draws no border, reports an
   error, stops under the switch (exit 1), and its `pdfwrite -dPreserveAnnots=false` writes
-  nothing (measures `s1156_bs`, `s1156_b0`, `s1156_pwbs`; for `/BS /S`, `s1162_link_rev`,
-  `bs_s_null`). A null key the border does not read (`/Border` beside a `/BS` dictionary,
+  nothing (measured; for `/BS /S`). A null key the border does not read (`/Border` beside a `/BS` dictionary,
   `/C` with a width of 0) gives no note.
 - A print `Link` with `/AP` whose `/BS` is absent or null, whose `/C` is absent or of 1, 3 or
   4 numbers, and whose `/Border` is absent, null or an array of 3 or more items with a width
@@ -926,20 +905,19 @@ what the engine did; what Ghostscript does is listed on this page.
   Ghostscript strokes a border first (with `/Border` absent too, `k_noborder`), then the
   appearance; for a null `/Border`, which the engine reads as absent (7.3.9,
   with a note at the annotation), Ghostscript draws nothing, reports an error and stops
-  under `-dPDFSTOPONERROR` (measures `s1179_p1`, `k_` cases, `s1179_p1b`, `k_b_dname`,
-  `k_b_dempty`). So for a null `/C` with such a `/Border` or none: the engine reads it as
+  under `-dPDFSTOPONERROR` (measured cases). So for a null `/C` with such a `/Border` or none: the engine reads it as
   absent and draws the appearance alone, with one `pdf.by_standard` note at the annotation,
   also under `-dPDFSTOPONERROR` (exit 0); Ghostscript draws nothing, reports an error and stops
-  under the switch, on `png16m` and on flattening `pdfwrite` (measure `s1179_p2`, `k_cnull_*`).
+  under the switch, on `png16m` and on flattening `pdfwrite` (measured).
   After a cut of the page content, Ghostscript runs no appearance stream of a `Link` with a
   null `/Border`, a null `/C`, a `/Border` that is a number or a dash with a negative item, so
   it does not stop on it; the engine does not stop there either and draws its appearance
-  (measures `s1179_p2`, `cut_k_null`, `cut_k_num`, `cut_k_dneg`; `s1179_p2b`, `cut_k_cnull`).
+  (measured).
 - A print `Link` without `/AP` whose `/BS /S` is `/U` (ISO 32000-2, Table 168) draws one line of
   the width `/W` along the bottom of its `/Rect`, from side to side, and one whose `/Border`
   holds corner radii both above 0 (Table 166) draws the frame with rounded corners, each radius
   at most half the side; each with one `pdf.by_standard` note naming the table. Ghostscript
-  draws the solid frame in both cases (measures `s1109_link`, `ln_bs_under`, `ln_round`). With
+  draws the solid frame in both cases (measured). With
   one radius 0 the engine draws the solid frame too, with no note. With `/S /B` or
   `/S /I` the engine draws the solid frame too, with a `pdf.gs_reading` note, as Table 168 names
   no shades. Before, such a `Link` was left out (`render.unmodelled`). Flattening writes these
@@ -950,81 +928,101 @@ what the engine did; what Ghostscript does is listed on this page.
   `pdf.by_standard` note per page; it was left out (`render.unmodelled`). For a `/Border`
   array with a name or a string item Ghostscript draws the appearance with a border over it
   (936 pixels differ in the measured case); for the other shapes it draws nothing of the
-  annotation and reports an error (measure `m5_linkap`).
+  annotation and reports an error (measured).
 - The `/RD` of a `Square` or `Circle` without `/AP` is read as left, top, right, bottom
   (ISO 32000-2 Table 180). Ghostscript reads it as left, bottom, right, top, so where top
-  and bottom differ its shape lies elsewhere (measure `s1171_twins`, `sq_rd_asym`,
-  `p0_ci_rd_asym`); the engine draws it by the standard with one `pdf.by_standard` note. The
+  and bottom differ its shape lies elsewhere (measured); the engine draws it by the standard with one `pdf.by_standard` note. The
   `/RD` of a `FreeText` without `/AP` is read so too (Table 177), for its background, its
-  border and its text field (measure `s1179_p2`, `rd_ft_std`, `rd_ft_gs`).
+  border and its text field (measured).
 - A one-line text `Widget` without `/AP` with `/Q 2` is right-justified (ISO 32000-2 Table
   228) at x₁ − 2 minus the advance of its text, the inset of 2 mirroring Ghostscript's left one
   at `/Q 0`, with one `pdf.by_standard` note; Ghostscript places it at x₀ + x₁ minus the
-  advance, outside the field where x₀ is above 0 (measure `s1179_p2`, `wd_q2`).
-- A value of a `Widget` without `/AP` that begins with FE FF, the UTF-16BE byte order mark (ISO
-  32000-2 7.9.2.2.1), does not show the mark, in any font. The rest is not decoded from
-  UTF-16BE: the font takes its bytes, a one-line field as one string, a multi-line one two
-  bytes at a time (an odd last byte completed with 00; 0D and 0A break no line there).
-  Ghostscript does the same where the value ends after the mark or the next byte is 00;
-  otherwise it shows FE FF as text, and the engine gives a `pdf.by_standard` note (measure
-  `s308_t0`). A `FreeText` shows all its bytes, as Ghostscript does.
+  advance, outside the field where x₀ is above 0 (measured).
+- A text string of an annotation without `/AP` that begins with FE FF or EF BB BF is decoded from
+  UTF-16BE or UTF-8, without the mark and without language escape sequences (ISO 32000-2
+  7.9.2.2): `/Contents` of a `FreeText` and a `Popup`, `/T` of a `Popup`, `/V` of a `Widget`. Each
+  character is shown by the first code the font has for it: by `/ToUnicode`, the glyph names of a
+  simple font, a predefined Unicode CMap, or WinAnsiEncoding in the stand-in Helvetica.
+  Ghostscript shows the bytes or pairs of bytes as codes, and the engine gives a
+  `pdf.by_standard` note (measured). A string without a mark
+  stays the codes of the found font, as in Ghostscript; in the stand-in Helvetica it is
+  PDFDocEncoding (7.9.2.2), where Ghostscript shows the byte in WinAnsiEncoding, with a note where
+  the two differ (measured). A character without a code is left out, as white
+  space where it is one; the annotation is then reported with `render.unmodelled` unless the
+  character is white space or invisible, and flattening refuses it (`annots.own_view`).
+- `/CA` and `/ca` of an `Underline`, `StrikeOut`, `Squiggly`, `Text` or `Widget` without `/AP`, of
+  the filled endings of a `PolyLine` and of a `FreeText` callout with an ending, give the opacity
+  of the strokes and of all else, `/ca` absent being `/CA` (ISO 32000-2 Table 166). Ghostscript
+  reads neither key there; the engine gives a `pdf.by_standard` note (measured).
+- `w`, `d` and `J` in the `/DA` of a `FreeText` with a callout do not style the callout line:
+  `/DA` formats the text, `/BS` the lines (ISO 32000-2 Table 177). Ghostscript draws the callout
+  with them; the engine gives a `pdf.by_standard` note (measured).
+- A key of an annotation without `/AP` that is null or refers to a missing object is an absent key
+  (ISO 32000-2 7.3.7, 7.3.10). Ghostscript ends the annotation at it, keeping what it drew before,
+  and exits 1 under `-dPDFSTOPONERROR`; the engine draws the annotation as without the key, exits
+  0, and gives a `pdf.by_standard` note where the pictures differ (measured). So too for a `/Border` beside a `/BS` dictionary, which the standard ignores
+  (Table 166); one whose reference chain loops is ignored there with a `pdf.gs_repair` note
+  (measured). A `Widget` whose own `/FT` or `/T` is a direct null, with nothing on a `/Parent`
+  chain, is not drawn, where Ghostscript draws it (`wd_ft_n`, `wd_t_n`).
+- A `3D` annotation without the Print flag is not printed (ISO 32000-2 Table 167) and not written
+  into the page by flattening, with one `pdf.by_standard` note per page in both; Ghostscript
+  draws and writes it (measured).
 - A null or undefined `/CA` or `/ca` of an annotation without `/AP` is an absent key (ISO
   32000-2 7.3.7, 7.3.10). On a drawing with a fill under the opacity (a `Square`, `Circle` or
   `Polygon` with an `/IC` colour, a `FreeText`, a `Line` with filled endings), Ghostscript
   draws nothing for `/ca` null alone (a `Line` without its endings) where the engine draws it
   opaque, and draws it opaque for `/CA` null beside `/ca` 0.5 where the engine draws it at
   0.5, each with a `pdf.by_standard` note. Under `-dPDFSTOPONERROR` Ghostscript exits 1 on a
-  null or undefined `/CA` or `/ca`, except on a `Highlight`, and the engine exits 0 (measures
-  `s308_loop`, `s308_kinds`).
+  null or undefined `/CA` or `/ca`, except on a `Highlight`, and the engine exits 0 (measured).
 - A `/CA`, `/ca` or `/BM` of an annotation whose reference chain loops is drawn as Ghostscript
   draws it, with a `pdf.gs_repair` note ([the kinds](codes.md#the-kinds-of-pdfgs_repair)), and
   refuses under `-dPDFSTOPONERROR`, where Ghostscript exits 1. Ghostscript exits 1 and the
   engine 0 where the engine does not read the key: with `/AP` in a PDF 1.x file, and for `/BM`
   of an annotation without `/AP` there; and in a PDF 2.0 file for a `/BM` array with a looping
-  item, which the engine reads as `/Normal` with a `pdf.content` note (measure `s308_loop`).
+  item, which the engine reads as `/Normal` with a `pdf.content` note (measured).
   Flattening writes what rendering draws, with the same notes and the same exit codes (measure
   `p2_flat`).
+- An appearance stream without `/BBox`, or with a null one, is drawn without scaling and clipped to
+  [0 0 1 1], as in Ghostscript, and flattening writes one copy of the stream with that `/BBox`, the
+  original untouched (measured). Without `/Resources` flattening refuses it.
 - The `/DA` font of a `FreeText` without `/AP`, and of a `Widget` without `/AP` with its own
   `/DR`, is looked up first in the `/DR` of the interactive form dictionary (ISO 32000-2
   12.7.4.3; Table 177 names it for `/DA`). Ghostscript looks first in the annotation's own
   dictionaries and the page resources, so where both name the font differently it draws
-  another font (measure `s1171_p2_twins`, `ft_dr_std`, `wd_dr_std`: Courier in
+  another font (measured: Courier in
   `/AcroForm /DR`, Helvetica where Ghostscript looks; the engine draws Courier, with no font
   note).
 - A `FreeText` without `/AP` with `/CL` and `/IT` absent, `/FreeText` or `/FreeTextTypeWriter`
   is drawn without the callout line and its ending (ISO 32000-2 Table 177: `/CL` is meaningful only
-  with `/IT /FreeTextCallout`); Ghostscript draws the callout whatever `/IT` says (measure
-  `s1171_p2`, `t_ft_cl`).
+  with `/IT /FreeTextCallout`); Ghostscript draws the callout whatever `/IT` says (measured).
 - A reference whose generation differs from that of the object in use, as an item of
   `/Annots`, `/AS`, `/OutputIntents`, `/Contents` or `/Kids`: the object is not defined,
   so the item is null (ISO 32000-2, 7.3.10) and is read as a null item, with
-  `pdf.by_standard`; Ghostscript reads the object by its number (measures
-  `s1102_p2_items`, `s1102_p2_kids` and `s1102_p2_oi`). In `/Contents` and `/Kids` the
+  `pdf.by_standard`; Ghostscript reads the object by its number (measured). In `/Contents` and `/Kids` the
   items after it are read, so the page lacks a stream Ghostscript draws, or the document
-  a page, and the pages after it have lower numbers than in Ghostscript (cases `g_mid`,
-  `g_hole` and `c3_g_mid` of the measures `s1102_p3_kids` and `s1102_p3_ci`).
+  a page, and the pages after it have lower numbers than in Ghostscript
+  (measured).
 - A stream whose first filter is `/Crypt` naming the crypt filter `/Identity`, or none, in a
   file without `/Encrypt`: the data pass unchanged (ISO 32000-2, 7.4.10, Table 26), with
   `pdf.by_standard`; Ghostscript reads no data from such a stream, so it draws a page
   content stream as an empty page, draws no such image and finds no object in such an
-  object stream (measure `s1159_kinds`, `cr_cont`, `cr_cont_np`, `cr_cont_arr`, `cr_img`,
-  `cr_os`). A `/Crypt` that is not first or names another crypt filter gives no data, as
+  object stream (measured). A `/Crypt` that is not first or names another crypt filter gives no data, as
   in Ghostscript (`cr_cont_late`, `cr_cont_std`).
 - A `/Prev` that points to no cross-reference section, after at least one whole section:
   the sections read before it are kept, and an object a later kept section frees reads as
   null (ISO 32000-2, 7.5.6), with `pdf.by_standard`; Ghostscript rebuilds the table and
-  reads the earlier body of that object (measure `s1159_kinds`, `pv_del`: the engine
+  reads the earlier body of that object (measured: the engine
   draws the page 100 × 50, Ghostscript 50 × 100 by the freed `/Rotate 90`).
 - A stream with `/F` reads its data from the external file it names, decoded by
   `/FFilter` and `/FDecodeParms` (ISO 32000-2, 7.3.8.2), with `pdf.by_standard`; a
   relative path resolves against the folder of the input (7.11.2.2), only local files
   inside that folder are read (see "Differs by decision"), and a file that gives no data
   skips the stream with `pdf.external_file`. Ghostscript reads none by default, also in
-  the input's own folder (measure `s1167_bare`), and never resolves a relative
-  specification against the input's folder (measure `s1167_safer`, `in_rel`: "Failed to
+  the input's own folder (measured), and never resolves a relative
+  specification against the input's folder (measured: "Failed to
   open file" with the file beside the input, where the engine draws the square it holds);
   it draws a page content stream it does not read as an empty page and no such form or
-  image (measure `s1159_kinds`). Standard input and memory input have no folder: no
+  image (measured). Standard input and memory input have no folder: no
   relative specification is read there, an absolute one only under the gs file-access
   keys (see "Differs by decision"). Saving and `pdfwrite` copy such a stream as it is,
   never its file's data. In every stream, an image, an image mask, a `/Mask` and an
@@ -1040,8 +1038,7 @@ what the engine did; what Ghostscript does is listed on this page.
   Lab (ISO 32000-2, 8.6.5.5, Table 65): the engine passes those boxes over and, when no other box decides, reads the image as DeviceGray,
   DeviceRGB or DeviceCMYK by its 1, 3 or 4 colour channels (7.4.9), with the
   `/DefaultGray`, `/DefaultRGB` or `/DefaultCMYK` of the resources applied (8.6.5.6), and
-  `pdf.by_standard`; Ghostscript draws nothing for EnumCS 19 and method 4 (measure
-  `s1172_main`, `jpx_jab*`, `jpx_m4*`) and applies a profile of another data space. With
+  `pdf.by_standard`; Ghostscript draws nothing for EnumCS 19 and method 4 (measured) and applies a profile of another data space. With
   another channel count the image is left out, with an omitted-object
   record of the reason `image_data` and `pdf.gs_repair`.
 - A JPEG 2000 image without `/ColorSpace` whose `colr` box is of EnumCS 18 (sYCC, allowed
@@ -1057,7 +1054,7 @@ what the engine did; what Ghostscript does is listed on this page.
 - A JPEG 2000 image without `/ColorSpace` whose `colr` box is of EnumCS 14 (CIELab,
   illuminant D50) takes L\*, a\* and b\* in the ranges the box gives, or in the default ones
   of ITU-T T.801 (ISO 32000-2, 7.4.9). Ghostscript reads L\* 0 to 100 and a\*, b\* -128 to
-  127 whatever the box says (measure `m_j1_enum`); where the ranges differ from these, the
+  127 whatever the box says (measured); where the ranges differ from these, the
   page reports `pdf.by_standard`. A box with another illuminant is left out (`unmodelled`),
   as are EnumCS 20 and 24.
 - A soft mask `/G` group whose `/BBox` comes out turned or skewed on the page clips to the
@@ -1109,7 +1106,7 @@ what the engine did; what Ghostscript does is listed on this page.
   scaled onto that rectangle, not turned, and moved by `/H` times the media width and `/V`
   times its height, with one `pdf.by_standard` note. A `/Matrix` that leaves the rectangle
   without area draws nothing, with the note. Ghostscript ignores `/FixedPrint` and draws
-  the annotation at its `/Rect` (measure `s1172_p2`). The text listing includes the text of
+  the annotation at its `/Rect` (measured). The text listing includes the text of
   the appearance and the geometry walk its objects, placed the same way. Flattening writes it
   placed on the page's `MediaBox`: Table 193 has the drawing relative to it where the target
   media is unknown, and a flattened file knows no media. So on a page with `/Rotate` or
@@ -1124,7 +1121,7 @@ what the engine did; what Ghostscript does is listed on this page.
   upper-left corner of its `/Rect`, with one `pdf.by_standard` note per page.
   Ghostscript draws it as if the flag were not set (measure `pb_norot`). The same turn
   applies to what the engine draws of an annotation without `/AP` (the icon of a `Text`, the
-  border of a `Link`); Ghostscript does not turn it either (measure `m5_other2`, `tx_norot`).
+  border of a `Link`); Ghostscript does not turn it either (measured).
   An annotation placed by `/FixedPrint` keeps its own placement. The text listing and the geometry walk
   include it, and flattening writes it turned; the page placed as a form still refuses it.
   Before, the page was refused as not ready.
@@ -1210,8 +1207,7 @@ what the engine did; what Ghostscript does is listed on this page.
   - Fonts the engine cannot draw: the show is left out with a record of the reason `font`
     (or `font_missing` for a non-embedded font missing from the environment). Among them is
     a Type0 font whose CMap, with its `/UseCMap` chain, takes more than 129 streams
-    (`render.unmodelled`; the chains of 40 and 100 that Ghostscript draws are read, measure
-    `s296b`, `de_40`, `de_100`). Font input the standard forbids is left out the
+    (`render.unmodelled`; the chains of 40 and 100 that Ghostscript draws are read, measured). Font input the standard forbids is left out the
     same way, with a `pdf.content` note
     that names the clause (and sets `clause` on the record for ISO 32000-2 9.7.4.3, 9.7.5.3,
     9.9 and Table 110) and no `render.unmodelled` warning: a font program outside the
@@ -1232,7 +1228,7 @@ what the engine did; what Ghostscript does is listed on this page.
     `/BM` (288 samples on `tiffsep`, 144 pixels on `png16m` in the measured case). What the
     engine draws of an annotation without `/AP` takes its `/BM` in a PDF 2.0 file too; in an
     older file `/BM` is no annotation key and is not applied, and Ghostscript paints in
-    `/Normal` (measure `m5_other2`, `sq_bm`). In a PDF 2.0 file the note that such an annotation
+    `/Normal` (measured). In a PDF 2.0 file the note that such an annotation
     is drawn from its other entries is `pdf.gs_repair` (Table 166 requires `/AP` there), in an
     older file `pdf.gs_reading`. Flattening writes the annotation in its blend mode.
 - A Type 3 glyph with `d0` shown at `/TK false` is one object (ISO 32000-2, 9.3.8): its paints
@@ -1325,21 +1321,19 @@ what the engine did; what Ghostscript does is listed on this page.
 - A run interrupted by SIGINT or SIGTERM removes every file it has written, as any
   failed run does. Ghostscript 10.08 leaves the file of the page in progress truncated
   (`tiffsep`: the plates it writes while it renders; `png16m`: the part written) and,
-  with one file per page, the complete files of the earlier pages (measure
-  `s174_gs_sig`). Both end by the signal and print nothing.
+  with one file per page, the complete files of the earlier pages (measured). Both end by the signal and print nothing.
 - External stream files (`/F`) are read only from inside the folder of the input
   (decision of 2026-12-11): an absolute specification ("absolute path"), a `..` that
   would leave the folder and a symbolic link whose target lies outside it ("outside the
   folder of the input") give no data, with `pdf.external_file`, where ISO 32000-2,
   7.11.2.2 reads them. Through the Rust API no external file is read until
   `Document::set_external_files` names the folder of the input. The three gs file-access
-  keys widen reading as in Ghostscript (decision of 2026-12-12, measures `s1169_after`,
-  `s1169_order`, `s1169_keys`): `--permit-file-read` and `--permit-file-all` also read at
+  keys widen reading as in Ghostscript (decision of 2026-12-12, measured): `--permit-file-read` and `--permit-file-all` also read at
   the paths they name, a folder given with a trailing solidus for the files directly
   inside it, not those of its subfolders, and act on the inputs after them; `-dNOSAFER`
   reads any local path, only before the first input. On Windows an absolute
   specification stays refused. `-dDELAYSAFER`, with which Ghostscript reads any path too
-  (measure `s1169_delaysafer`), is not mapped, and a permit `<folder>/*`, which the
+  (measured), is not mapped, and a permit `<folder>/*`, which the
   Ghostscript documentation gives for a folder and its subfolders, is not mapped and
   permits nothing (`TO MEASURE` against Ghostscript 10.08). A permit value that lists
   several paths, joined by the platform's list separator (":" on Unix, ";" on Windows) as
@@ -1348,9 +1342,9 @@ what the engine did; what Ghostscript does is listed on this page.
 - Without an annotation key (`-dPreserveAnnots`, `-dShowAnnots`, `-dPrinted`,
   `-dShowAcroForm`) `pdfwrite` copies every annotation as it is (change only what was
   asked), where Ghostscript `pdfwrite` writes the types outside its kept set into the page
-  content, one without `/AP` by its own drawing (measure `s1156_pw`, `an_polygon_c`). So with
+  content, one without `/AP` by its own drawing (measured). So with
   `-dPDFSTOPONERROR` the engine does not refuse such an annotation for its missing
-  appearance, exit 0, as Ghostscript (measure `s1162_cut`, `n_polygon`, `n_tx`); with an
+  appearance, exit 0, as Ghostscript (measured); with an
   annotation key, which flattens it, it refuses the one it cannot draw.
 - Limits of Ghostscript's own making are not repeated. Where the standard allows what
   Ghostscript refuses only because of an internal limit, the engine reads by the
@@ -1362,33 +1356,30 @@ what the engine did; what Ghostscript does is listed on this page.
   the page, and leaves a colourant beyond that count off its separation, with a
   complaint. The engine registers such a colourant like any other (ISO 32000-2, 8.6.6.5):
   its own plate on `tiffsep`, its alternate on a composite device, as Ghostscript paints
-  it there, with one `pdf.gs_limit` note per colourant (measure `s1172_more`, `ink_*`). A
+  it there, with one `pdf.gs_limit` note per colourant (measured). A
   colourant that a DeviceN naming `All`, which 8.6.6.5 does not allow, pushes beyond that
   count keeps the Ghostscript drop, drawn with a `pdf.gs_repair` note, also under
   `-dPDFSTOPONERROR`: no plate on `tiffsep`, its alternate on `tiff32nc` and the RGB and gray
-  devices, as Ghostscript paints it (measures `s1184`, `s1184_mb`, `all_*`). So does, where
+  devices, as Ghostscript paints it (measured). So does, where
   the document is read as Ghostscript reads it, a colourant of a colour space written in an
   inline image beyond that count (Ghostscript counts the resources only, so such a space can
   take a slot it did not count; ISO 32000-2 8.9.7 allows there only a device space, an
   Indexed over one or a `/ColorSpace` resource name): no plate on `tiffsep`, no channel on
   `psdcmyk`, painted
   through its alternate on a composite device, with one `pdf.gs_reading` note per colourant
-  and no stop under `-dPDFSTOPONERROR` (measures `s1201`, `inl_ix`, `inl_sep`, `inl_dn`, and
-  `s1201_d`, `inl_ixres_beyond`); a colourant beyond the count that an inline image reaches
+  and no stop under `-dPDFSTOPONERROR` (measured); a colourant beyond the count that an inline image reaches
   through a resource name given as its `/CS` keeps its own plate and `pdf.gs_limit` note, as
-  above (`s1201`, `inl_res_beyond`).
+  above (measure `inl_res_beyond`).
   Ghostscript reads a content number token of 256 characters or more from what follows its
   first 256 characters and stops on it under `-dPDFSTOPONERROR`; the engine keeps the value
   of a valid number by ISO 32000-2 7.3.3 (the representation limits of Annex C are
-  informative), with one `pdf.gs_limit` note per operator and no stop (measures
-  `s1165_main`, `s1165_more`, `kq_*`, `ki_*`, `pl_*`; an unsigned integer beyond the 64-bit
+  informative), with one `pdf.gs_limit` note per operator and no stop (measured; an unsigned integer beyond the 64-bit
   float range is read as Ghostscript reads it, `codes.md`). A path point beyond ±2²³ device
   pixels is drawn by its exact geometry through the guard frame, with `pdf.gs_limit`; a
   `re` there takes the corners of ISO 32000-2 8.5.2.1, Table 58, so a rectangle of width
   1e17 or more draws as the same `m`/`l` path, where Ghostscript draws widths of 1e15,
   1e18, 1e19 and 1e38, and `-1e30 20 2e30 60 re`, otherwise than the rectangle cut at 1000
-  and stops on a content real of 1e10 or more under `-dPDFSTOPONERROR` (measures
-  `s1165_main`, `s1165_more`, `r_*`).
+  and stops on a content real of 1e10 or more under `-dPDFSTOPONERROR` (measured).
 - 1-bit devices (`tiffsep1`, `pbmraw`, `pngmono`, `pngmonod`, `tiffscaled`,
   `tiffscaled4`) screen or diffuse the 8-bit image of their family. Ghostscript works
   from the colour before it is stored in 8 bits: on fills whose colour is not a multiple
@@ -1506,17 +1497,17 @@ what the engine did; what Ghostscript does is listed on this page.
   object list reads no longer stops the run at open: the file opens with
   `pdf.flate_broken`, and the run stops only where a lost object is read, the message
   naming the kind `objstm`; Ghostscript reads such an object as undefined and draws the
-  page (measures `s1111`, `os_end_sp`, `oe_flip_mid`; `s1159_kinds`, `osd_*`). A direct
+  page (measured). A direct
   body of the same number elsewhere in the file is never taken for a lost object, as
   Ghostscript does not take it (`osd_after`, `osd_before`). The `info` subcommand reads
   such a file with the warning `pdf.flate_broken` ("reading another needs kind objstm")
-  and stops only where it reads a lost object (measure `s1111`, variant `info`). An object
+  and stops only where it reads a lost object (measured, variant `info`). An object
   stream under `/FlateDecode` alone, with no predictor, whose data breaks with every
   object read whole from the data before the break is read without the key, with the
   warning `pdf.flate_broken` on every device and in `info`. Flate data whose adler32
   checksum differs from the data is read whole without the key, with
   `pdf.repair_adler32`, also with `-dPDFSTOPONERROR`, as Ghostscript takes it with a
-  warning (measure `s1133_m`); inline image data keeps the refusal.
+  warning (measured); inline image data keeps the refusal.
   The `info` subcommand repairs the
   same way. Null and undefined items of the `/Annots`, `/AS`, `/OutputIntents`,
   `/Contents` and `/Kids` arrays are read as Ghostscript reads them where it loses
@@ -1535,11 +1526,10 @@ what the engine did; what Ghostscript does is listed on this page.
   or none. The command-line `pdfwrite` writes the pages so found: it drops such `/Kids`
   items and sets `/Count` to the pages found (`Document::drop_null_kids`, `pdf.page_tree`),
   so its output holds no such item and Ghostscript reads in it the pages the engine wrote
-  (measure `s1157_now`, `s119-kids_n_mid`: 2 pages, where Ghostscript `pdfwrite` writes 1);
+  (measured: 2 pages, where Ghostscript `pdfwrite` writes 1);
   a PDF/X or PDF/A claim of such an input is dropped (`conform.dropped`) and the pages are
   written. This does not cover a reference of another generation, which Ghostscript
-  reads (`pdf.by_standard`, under "Differs by the standard"). Measures `s1102_p3_kids`
-  and `s1102_p3_ci`.
+  reads (`pdf.by_standard`, under "Differs by the standard").
 - `-dPDFACompatibilityPolicy=2` with `-dPDFX` or `-dPDFA`: a file that cannot conform
   stops the run with exit code 1 and no file; Ghostscript writes the file with the claim
   and exit code 0.
@@ -1554,28 +1544,25 @@ what the engine did; what Ghostscript does is listed on this page.
   five test files: RC4 (`/V 2`, `/R 3`), AES-128 (`/AESV2`, `/R 4`) and AES-256
   (`/AESV3`, `/R 6`)).
 - With `-dPDFSTOPONERROR` before an input, a `-sPageList` page past the page count gives
-  exit 1 and no page, where Ghostscript writes the pages before it, then exits 1 (measure
-  `s1126_pages`, `glstop`). Without the switch both skip it: Ghostscript prints an error
+  exit 1 and no page, where Ghostscript writes the pages before it, then exits 1 (measured). Without the switch both skip it: Ghostscript prints an error
   block for each such number, the engine one warning per input.
 - A `-sPageList` number above 2147483647 is refused with `pages.list`. Ghostscript reads
   the number modulo 2^32 as signed: `2147483648` is refused there too, `4294967298` draws
-  page 2 (measure `s1126_more`).
+  page 2 (measured).
 - `pdfwrite` leaves out a selected page whose `/MediaBox` has a null or undefined item, as
   Ghostscript does, with the `pdf.gs_repair` note. Where that leaves no page the run is
   `pages.none`, exit 1 and no file, as for an empty selection, where Ghostscript writes one
-  empty Letter page (with `-o out%d.pdf` no file) and exits 0 (measure `s1147_pw`).
+  empty Letter page (with `-o out%d.pdf` no file) and exits 0 (measured).
 - `-c "<</PageOffset [x y]>> setpagedevice" -f` before the first input moves the page as
   Ghostscript does ([Matches](#matches)). `PageOffset` is the only `setpagedevice` key
-  taken, once; `Margins`, which changes nothing in Ghostscript (measure
-  `s177_pageoffset`), stays refused. `postscript.setpagedevice` refuses the offset on the
+  taken, once; `Margins`, which changes nothing in Ghostscript (measured), stays refused. `postscript.setpagedevice` refuses the offset on the
   1-bit devices, `inkcov`, `ink_cov`, `nullpage`, `pdfwrite` and `txtwrite`, with
   `-dDownScaleFactor` above 1 and with `-dPDFFitPage` or `-dFitPage`.
 - A `/ColorSpace` resource whose space names itself inside its array, directly or through
   other resources (`/CS0 [/Indexed /CS0 0 <ff>]`), where the document is read as
   Ghostscript reads it: Ghostscript ends the whole run ("Unrecoverable error"), exit code 1
   also without `-dPDFSTOPONERROR`; the engine refuses only that space, nested too deeply
-  through resource names, so `cs` is skipped, a stop under the switch (measure `s1198`
-  `ix_loop`): a bad value fails only the object that holds it ([Principles](#principles)).
+  through resource names, so `cs` is skipped, a stop under the switch (measured): a bad value fails only the object that holds it ([Principles](#principles)).
 
 ## CPU requirements
 

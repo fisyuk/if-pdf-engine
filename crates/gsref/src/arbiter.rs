@@ -1,9 +1,9 @@
-//! The 'lazy arbiter' of the single-pass reference (brief S1-36, R8 (b)): a single-pass gs frame
-//! (`frame=single`) silently loses content on some large pages (`docs/tasks/S1-36/ measurements.md`
-//! §4), while the gs bands (`frame=bands`) are intact but differ from the single-pass one by an
-//! edge shift of 1 (§2). The arbiter compares two gs outputs of one page by plates:
+//! The 'lazy arbiter' of the single-pass reference: a single-pass gs frame (`frame=single`)
+//! silently loses content on some large pages, while the gs bands (`frame=bands`) are intact but
+//! differ from the single-pass one by an edge shift of 1 (§2). The arbiter compares two gs outputs
+//! of one page by plates:
 //! - differences that are only an 'edge shift' (the pixel value is in the 3 × 3 window of the other
-//!   output, and vice versa — the rule of `method/shiftcheck.py`) — the single-pass one is intact;
+//!   output) — the single-pass one is intact;
 //! - **sign of loss** — the plate is missing in the single-pass one or the single-pass one is
 //!   'flatter' than the bands: among the pixels outside the shift, the share of zero or flat ones
 //!   (3 × 3 window of one value) in it is greater than in the bands by [`FLATTER`] — the
@@ -15,9 +15,9 @@ use crate::{Plane, Rendered, Samples};
 
 pub mod rows;
 
-/// The 'flatter' threshold (brief S1-36, R8 (b)): the share of zero or flat pixels outside the
-/// shift in the single-pass output is greater than in the bands by at least this share (measurement
-/// `prod-2` at 1200 dpi, `docs/tasks/S1-36/measurements.md`, 'Part 1', step 1).
+/// The 'flatter' threshold: the share of zero or flat pixels outside the shift in the single-pass
+/// output is greater than in the bands by at least this share (measurement `prod-2` at 1200 dpi).
+///
 pub const FLATTER: f64 = 0.25;
 
 /// A plate: single-pass against bands.
@@ -60,8 +60,8 @@ pub struct Arbitration {
     pub planes: Vec<PlaneCheck>,
 }
 
-/// The arbiter's decision and other reasons for choosing the reference of the result (diff review
-/// of part 1 of S1-36, Zh8 and question 1).
+/// The arbiter's decision and other reasons for choosing the reference of the result.
+///
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Decision {
     /// Only 'edge shift': the single-pass one is intact, the page result is by it.
@@ -108,8 +108,8 @@ impl Decision {
         Self::ALL.into_iter().find(|d| d.code() == code)
     }
 
-    /// A refusal of the single-pass gs after which the reference is the bands (diff review of part
-    /// 1, question 1; R8 (g)): `gs.error` and `gs.memory`. Other codes — 'no reference'.
+    /// A refusal of the single-pass gs after which the reference is the bands (R8 (g)): `gs.error`
+    /// and `gs.memory`. Other codes — 'no reference'.
     pub fn after_single(code: &str) -> Option<Self> {
         match code {
             "gs.error" => Some(Self::Error),
@@ -183,11 +183,11 @@ pub fn check(single: &Rendered, bands: &Rendered) -> Arbitration {
     out
 }
 
-/// Whole plates of the single-pass output (diff review of part 1, question 2; coordinator's
-/// decision 6): the bands have one under the same name and they differ from it by no more than an
-/// 'edge shift' — they are compared with the single-pass one (gs bands against the single-pass one
-/// shift edges with a sign skew, `measurements.md`, 'Question 2'). The plates are carried over from
+/// Whole plates of the single-pass output: the bands have one under the same name and they differ
+/// from it by no more than an 'edge shift' — they are compared with the single-pass one (gs bands
+/// against the single-pass one shift edges with a sign skew). The plates are carried over from
 /// `single`; with different raster sizes — none.
+///
 pub fn intact(single: Rendered, bands: &Rendered, check: &Arbitration) -> Vec<Plane> {
     if !check.size_equal || single.bits != bands.bits {
         return Vec::new();
@@ -401,7 +401,7 @@ mod tests {
     }
 
     /// The 'flatter' threshold is by the share outside the shift: a difference of 0.26 — a loss,
-    /// 0.24 — not (diff review of part 1, Zh3).
+    /// 0.24 — not.
     #[test]
     fn flatter_boundary() {
         let at = |flat_single: u64| PlaneCheck {
@@ -423,7 +423,7 @@ mod tests {
     }
 
     /// A refusal of the single-pass gs: the refusal line and the watchdog — the bands; other codes
-    /// — 'no reference' (diff review of part 1, question 1). The decision codes are read back.
+    /// — 'no reference'. The decision codes are read back.
     #[test]
     fn single_failure_goes_to_bands() {
         assert_eq!(Decision::after_single("gs.error"), Some(Decision::Error));

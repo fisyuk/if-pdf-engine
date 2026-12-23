@@ -1,7 +1,7 @@
 //! K10 — `nullpage` against gs on the step 0 synthetics (codes and the presence of an error) and
-//! the duplicate of the error in stdout (brief S1-47, P1, R10). gs — by the `gsref` path and
-//! manifest, only on macOS; without gs — the check against the recorded expectation
-//! (`measurements.md`: P1 step 0, Table A; part P1, Tables E and G).
+//! the duplicate of the error in stdout. gs — by the `gsref` path and manifest, only on macOS;
+//! without gs — the check against the recorded expectation (P1 step 0, Table A; part P1, Tables
+//! E and G).
 
 mod common;
 
@@ -44,7 +44,7 @@ fn cases() -> Vec<Case> {
         // A broken file: gs — 0 and `**** Error` in stdout; ours — 1 (R7).
         with(&["bad.pdf"], (0, true), (1, true)),
         // A broken xref: gs repairs silently, code 0; ours — a repair with the line
-        // `Warning: pdf.repair_xref`, code 0 (S1-61 P4).
+        // `Warning: pdf.repair_xref`, code 0.
         with(&["brokenxref.pdf"], (0, false), (0, false)),
         // No file: 1 in both.
         with(&["nosuch.pdf"], (1, true), (1, true)),
@@ -133,7 +133,7 @@ fn nullpage_ours() {
     ] {
         assert_eq!(call(&bin(), a, &d).status.code(), Some(0), "{a:?}");
     }
-    // An empty page selection — a warning with the text of the brief (R5), without the file name.
+    //
     let o = call(
         &bin(),
         &[
@@ -228,7 +228,7 @@ fn error_duplicate() {
 }
 
 /// An `@`-file case: the files of the `@`-files, arguments; gs and ours — the code, the banner in
-/// stdout, the error in stdout, stdout is empty (`measurements.md`, part P1, Table G).
+/// stdout, the error in stdout, stdout is empty (Table G).
 struct Streamed {
     args: &'static [&'static str],
     gs: (i32, bool, bool, bool),
@@ -291,8 +291,8 @@ fn look(o: &std::process::Output, banner: &str) -> (i32, bool, bool, bool) {
     )
 }
 
-/// Stream keys from an `@`-file (diff review P1, item 2): our side by the recorded
-/// expectation.
+/// Stream keys from an `@`-file: our side by the recorded expectation.
+///
 #[test]
 fn args_file_streams_ours() {
     let d = streams_dir("streams-ours");
@@ -327,9 +327,9 @@ fn args_file_streams_gs() {
     }
 }
 
-/// The shapes of the measure `s1102_p2_items` and `s1102_p2_kids` with object 9 a free entry:
-/// `page` — the keys of page 3 after its MediaBox, `kids` — the `/Kids` items of the root after
-/// `3 0 R`, `count` — its `/Count`. Objects 5 and 6 are two print annotations with the form 7.
+/// Objects 5 and 6 are two print annotations with the form 7.
+///
+///
 fn item_pdf(page: &str, kids: &str, count: u32) -> Vec<u8> {
     item_pdf_with("", "4 0 R", page, kids, count)
 }
@@ -369,10 +369,10 @@ fn item_pdf_with(catalog: &str, contents: &str, page: &str, kids: &str, count: u
         .into_bytes()
 }
 
-/// S1-102 P2, C1: the opens of the command line. A raster-class device and `info` read a null
-/// array item as gs reads it (`an_n_mid`, `kids_m_last`); `pdfwrite` converts and keeps the
-/// default reading, which skips a `/Kids` item and drops it from the output (S1-157 D1 (a), (d),
-/// T2 (a)).
+/// The opens of the command line. A raster-class device and `info` read a null array item as gs
+/// reads it (`an_n_mid`, `kids_m_last`); `pdfwrite` converts and keeps the default reading,
+/// which skips a `/Kids` item and drops it from the output.
+///
 #[test]
 fn null_items_by_device() {
     let d = dir("null_items");
@@ -426,12 +426,12 @@ fn null_items_by_device() {
     assert!(out.contains("\"page_count\": 1"), "{out}");
 }
 
-/// S1-102 P2, C2: a raster run that edits its document before it draws (`-dBlackVector`, which
-/// repaints the coloured fills of the files, and `-dNoUserUnit`) reads a null item of `/Annots`
+/// A raster run that edits its document before it draws (`-dBlackVector`, which repaints the
+/// coloured fills of the files, and `-dNoUserUnit`) reads a null item of `/Annots`
 /// (`an_n_mid`), a trailing null item of `/Contents` and a trailing missing item of `/Kids`
-/// (read at the open and again when the view is rebuilt after the edit) as gs reads them:
-/// code 0, `pdf.gs_repair`, and the raster of the control file without the item under the same
-/// key. The notes of the `/OutputIntents` read of `-dUsePDFX3Profile` reach stderr.
+/// (read at the open and again when the view is rebuilt after the edit) as gs reads them: code
+/// 0, `pdf.gs_repair`, and the raster of the control file without the item under the same key.
+/// The notes of the `/OutputIntents` read of `-dUsePDFX3Profile` reach stderr.
 #[test]
 fn null_items_with_the_keys_that_edit_before_drawing() {
     let d = dir("null_items_edit");
@@ -544,11 +544,11 @@ fn leaf(parent: u32, keys: &str) -> String {
     format!("<< /Type /Page /Parent {parent} 0 R {keys} /Resources << >> /Contents 4 0 R >>")
 }
 
-/// S1-119 T2: the gs command line reads a page tree as gs 10.08 draws it (`s1119_more`,
-/// `s1119_rev`): the selection is the run of a repeated page, a page with a null `/MediaBox` item
-/// leaves the selection after the run without renumbering the others, and `-dPDFSTOPONERROR`
-/// before the input opens the stop variant. Page sizes from the PNG header at 9 ppi: 60 × 100 pt
-/// → 8 × 13, 100 × 100 → 13 × 13.
+/// The gs command line reads a page tree as gs 10.08 draws it (`s1119_more`, `s1119_rev`): the
+/// selection is the run of a repeated page, a page with a null `/MediaBox` item leaves the
+/// selection after the run without renumbering the others, and `-dPDFSTOPONERROR` before the
+/// input opens the stop variant. Page sizes from the PNG header at 9 ppi: 60 × 100 pt → 8 × 13,
+/// 100 × 100 → 13 × 13.
 #[test]
 fn page_tree_as_gs_draws_it() {
     let d = dir("page_tree_as_gs");
@@ -633,11 +633,11 @@ fn page_tree_as_gs_draws_it() {
     }
 }
 
-/// S1-147 T1 (D2): the command-line `pdfwrite` leaves out a selected page whose `/MediaBox` has a
-/// null item, by the run of the selection, with the note the raster prints, as gs 10.08 `pdfwrite`
-/// leaves it out (`s1147_pw`: `mi_n_mid` pages 1 and 3; `rp_mi_first` page 2 alone written, both
-/// pages left out of the whole selection); where every selected page leaves, the refusal of an
-/// empty selection (R8) follows the notes; under `-dPDFSTOPONERROR` the page refuses.
+/// The command-line `pdfwrite` leaves out a selected page whose `/MediaBox` has a null item, by
+/// the run of the selection, with the note the raster prints, as gs 10.08 `pdfwrite` leaves it out
+/// (`s1147_pw`: `mi_n_mid` pages 1 and 3; `rp_mi_first` page 2 alone written, both pages left out
+/// of the whole selection); where every selected page leaves, the refusal of an empty selection
+/// (R8) follows the notes; under `-dPDFSTOPONERROR` the page refuses.
 #[test]
 fn pdfwrite_leaves_out_pages_gs_does_not_draw() {
     let d = dir("pdfwrite_gs_skip");
@@ -748,11 +748,11 @@ fn pnggray(
     (o.status.code(), sizes, err)
 }
 
-/// S1-122 T2: the gs command line gives a page with no `/MediaBox` the current page size: the
-/// start size of the size keys before the first input (`-sPAPERSIZE` ignored beside a POINTS
-/// key), the box the device took on the previous page (`-dUseCropBox`, `-dNoUserUnit`), and the
-/// start again on each input (`s1122_size`, `s1122_start`, `s1122_inputs`). Each size is that of a
-/// control file of the expected box drawn the same way.
+/// The gs command line gives a page with no `/MediaBox` the current page size: the start size of
+/// the size keys before the first input (`-sPAPERSIZE` ignored beside a POINTS key), the box the
+/// device took on the previous page (`-dUseCropBox`, `-dNoUserUnit`), and the start again on each
+/// input (`s1122_size`, `s1122_start`, `s1122_inputs`). Each size is that of a control file of the
+/// expected box drawn the same way.
 #[test]
 fn page_with_no_media_box_on_the_command_line() {
     let d = dir("no_media_box");
@@ -807,9 +807,9 @@ fn page_with_no_media_box_on_the_command_line() {
     assert_eq!(sizes, [control[0], control[0]], "{err}");
 }
 
-/// T5 of S1-150 (D5; measure `s1150_list`: gs `nullpage` reads `-sPageList=6,2` with exit 0,
-/// `tiff32nc` refuses it, 255 "Bad PageList"): the decreasing list is walked on `nullpage` only;
-/// `tiff32nc` keeps `pages.list`, exit 1.
+/// The decreasing list is walked on `nullpage` only; `tiff32nc` keeps `pages.list`, exit 1.
+///
+///
 #[test]
 fn decreasing_page_list_on_nullpage_only() {
     let d = dir("s1150-t5");

@@ -1,5 +1,5 @@
-//! A flat 8-bit image and its files (brief S1-47, P5b, item 3): PNG, JPEG and TIFF of the proof by
-//! device. There are no writers of our own for grey and TIFF — `ifpdf_plates`:
+//! A flat 8-bit image and its files: PNG, JPEG and TIFF of the proof by device. There are no
+//! writers of our own for grey and TIFF — `ifpdf_plates`:
 //!
 //! - PNG RGB and RGBA — as [`Preview::png`](crate::Preview::png);
 //! - PNG and JPEG grey — `ifpdf_plates::png_gray_with_icc`, `jpeg_gray_with_icc` of 255 − L (they
@@ -8,14 +8,14 @@
 //! - TIFF RGB and grey — `ifpdf_plates::tiff_image_at`: the samples as is, the profile — by tag
 //!   34675, the resolution per axis.
 //!
-//! The profile of the pixels goes into PNG and JPEG by [`FileProfile`] (brief S1-71 P2b, item 5);
-//! without it the files are as before.
+//! The profile of the pixels goes into PNG and JPEG by [`FileProfile`]; without it the files are
+//! as before.
 
 use crate::encode::{EncodeError, jpeg_rgb};
 
 pub use ifpdf_plates::{TiffCompression, png_keyword};
 
-/// Profile the pixels of a PNG or JPEG file are in (brief S1-71 P2b, item 5).
+/// Profile the pixels of a PNG or JPEG file are in.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FileProfile<'a> {
     /// Built-in sRGB of RGB pixels (`sRGB.icc`, these bytes): PNG — `sRGB` with intent 1 and
@@ -79,11 +79,11 @@ pub(crate) fn srgb_on_gray(format: &str) -> EncodeError {
     ))
 }
 
-/// JFIF without density, as RGB at ppi above 65,535 (brief S1-47, P7, item 2): in APP0 units 0 and
-/// density 1 × 1 (bytes 13–17; JFIF 1.02: units 0 — only the aspect ratio). gs writes ppi modulo
-/// 65,536 (measurement V, `docs/tasks/S1-47/measurements.md`), at 65,536 — zero density, and JFIF
-/// 1.02 requires non-zero ('should'). The file must begin with SOI and APP0 `JFIF\0`; otherwise —
-/// an error, the bytes are not touched.
+/// JFIF without density, as RGB at ppi above 65,535: in APP0 units 0 and density 1 × 1 (bytes
+/// 13–17; JFIF 1.02: units 0 — only the aspect ratio). gs writes ppi modulo 65,536 (measurement
+/// V), at 65,536 — zero density, and JFIF 1.02 requires non-zero ('should'). The file must begin
+/// with SOI and APP0 `JFIF\0`; otherwise — an error, the bytes are not touched.
+///
 fn no_density(jpeg: &mut [u8]) -> Result<(), EncodeError> {
     let jfif = jpeg.get(..4) == Some(&[0xFF, 0xD8, 0xFF, 0xE0][..])
         && jpeg.get(6..11) == Some(&b"JFIF\0"[..]);
@@ -128,7 +128,7 @@ impl Image {
     /// chunks follow `profile` ([`FileProfile`]), `None` means none.
     pub fn png(&self, ppi: u32, profile: Option<FileProfile<'_>>) -> Result<Vec<u8>, EncodeError> {
         self.check("PNG")?;
-        // Every 8-bit PNG of the crate through one row writer (brief S1-181 P2, D6).
+        // Every 8-bit PNG of the crate through one row writer.
         crate::encode::png_rows(
             self.width,
             self.height,
@@ -141,8 +141,8 @@ impl Image {
 
     /// JPEG of quality `quality` (1…100), JFIF density `ppi`: gray has one component, RGB has
     /// `S420`; a ppi above 65 535 means no density (units 0, density 1 × 1), for gray and for RGB
-    /// alike (brief S1-47, P7, item 2). Alpha is a refusal. The profile `profile` goes into APP2
-    /// `ICC_PROFILE` markers ([`FileProfile`]), `None` means none.
+    /// alike. Alpha is a refusal. The profile `profile` goes into APP2 `ICC_PROFILE` markers
+    /// ([`FileProfile`]), `None` means none.
     pub fn jpeg(
         &self,
         ppi: u32,
@@ -178,12 +178,12 @@ impl Image {
         }
     }
 
-    /// The image downscaled by factor `n` (brief S1-78 P5a, decision 2): output pixel (x, y) takes
-    /// the block [xN, xN + N) × [yN, yN + N) of this image, rows counted from the top; each stored
-    /// sample (255 is white) becomes (Σ + ⌊N²/2⌋) div N², the rule of
-    /// `ifpdf_plates::downscale_add` and `downscale_mean` the CMYK plates follow. The right and
-    /// bottom remainders are dropped: the output is ⌊W/N⌋ × ⌊H/N⌋. `n` 0 or 1 gives a copy; an
-    /// empty output (a side shorter than `n`) is an error.
+    /// The image downscaled by factor `n`: output pixel (x, y) takes the block [xN, xN + N) × [yN,
+    /// yN + N) of this image, rows counted from the top; each stored sample (255 is white) becomes
+    /// (Σ + ⌊N²/2⌋) div N², the rule of `ifpdf_plates::downscale_add` and `downscale_mean` the
+    /// CMYK plates follow. The right and bottom remainders are dropped: the output is ⌊W/N⌋ ×
+    /// ⌊H/N⌋. `n` 0 or 1 gives a copy; an empty output (a side shorter than `n`) is an error.
+    ///
     pub fn downscale(&self, n: u32) -> Result<Image, EncodeError> {
         self.check("downscale")?;
         let n = n.max(1);
@@ -237,9 +237,9 @@ impl Image {
         self.tiff_at([f64::from(ppi); 2], compression, icc, cap)
     }
 
-    /// [`Image::tiff`] with a resolution per axis (rx, ry) in ppi (brief S1-78 P5a, decision 2):
-    /// tags 282 and 283 hold r to 1/1000, as the CMYK files; an integer r gives the bytes of
-    /// [`Image::tiff`].
+    /// [`Image::tiff`] with a resolution per axis (rx, ry) in ppi: tags 282 and 283 hold r to
+    /// 1/1000, as the CMYK files; an integer r gives the bytes of [`Image::tiff`].
+    ///
     pub fn tiff_at(
         &self,
         resolution: [f64; 2],

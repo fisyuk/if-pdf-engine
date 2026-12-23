@@ -1,4 +1,4 @@
-//! List of inputs and the input store (brief, R11).
+//! List of inputs and the input store.
 //!
 //! The list is a TSV, lines `path[\tlabel[\tpages[\ttags[\tsha256]]]]`; lines with `#` and extra
 //! columns are skipped, so `baseline.tsv` serves as a list. An input is copied to the store as
@@ -184,8 +184,8 @@ impl Store {
         }
         let stored = self.path_of(&actual);
         if stored.is_file() {
-            // The copy in the store is checked even without the sha256 column (diff review,
-            // decision 8).
+            // The copy in the store is checked even without the sha256 column.
+            //
             let copy = fs::read(&stored)
                 .map_err(|e| Error::new("inputs", format!("{}: {e}", stored.display())))?;
             if sha256(&copy) != actual {
@@ -245,7 +245,7 @@ mod tests {
         let source = dir.join("a.pdf");
         fs::write(&source, b"%PDF-1.7 a").unwrap();
         // The store is assembled without `Store::open`: the test checks `resolve`, and `open`
-        // forbids `:` in the path, which is always present on Windows (`C:`) (brief S0-15).
+        // forbids `:` in the path, which is always present on Windows (`C:`).
         let store = Store {
             dir: dir.join("store"),
             counter: AtomicU64::new(0),

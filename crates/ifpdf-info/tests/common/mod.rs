@@ -349,9 +349,9 @@ pub fn rich() -> Vec<u8> {
     .bytes()
 }
 
-/// A2 of brief S1-38: page 2 of 3 has an RGB fill, then a form `/Fm` with a broken Flate stream;
-/// pages 1 and 3 have no RGB. The form is decompressed at run time, after the fill: a broken part
-/// of `/Contents` would have dropped the page before the first operator (diff review, Zh1).
+/// Page 2 of 3 has an RGB fill, then a form `/Fm` with a broken Flate stream; pages 1 and 3 have
+/// no RGB. The form is decompressed at run time, after the fill: a broken part of `/Contents`
+/// would have dropped the page before the first operator.
 pub fn broken_second_page() -> Vec<u8> {
     let mut pages = vec![Page::new(b"0 0 10 10 re f", "<<>>"); 3];
     pages[1] = Page::new(
@@ -370,15 +370,15 @@ pub fn broken_second_page() -> Vec<u8> {
 }
 
 /// `/Title` of the file [`raw_strings`]: `a`, ESC, `b`, DEL, `c`, CSI U+009B, `d`, U+202E, `e`,
-/// U+2028, `f` (A4 of brief S1-38).
+/// U+2028, `f`.
 pub const RAW_TITLE: &str = "a\u{1b}b\u{7f}c\u{9b}d\u{202e}e\u{2028}f";
 
 /// Spot ink name of the file [`raw_strings`]: `/A#c2#9bB`.
 pub const RAW_INK: &str = "A\u{9b}B";
 
-/// Strings with control characters and a direction mark (A4 of brief S1-38): `/Info /Title` in
-/// UTF-8 with a BOM (ESC survives only this way: in PDFDocEncoding 0x1B is U+02D9, in UTF-16BE
-/// U+001B is a language tag) and the spot ink `/A#c2#9bB`.
+/// Strings with control characters and a direction mark: `/Info /Title` in UTF-8 with a BOM
+/// (ESC survives only this way: in PDFDocEncoding 0x1B is U+02D9, in UTF-16BE U+001B is a
+/// language tag) and the spot ink `/A#c2#9bB`.
 pub fn raw_strings() -> Vec<u8> {
     Doc::one(
         b"/S cs 1 scn 0 0 10 10 re f",
@@ -430,9 +430,9 @@ pub fn data(bytes: &[u8]) -> Data {
     report(bytes).data
 }
 
-/// Invariants of `page_count` and `unread` (A2 of brief S1-38): `page_count` is the sum of the
-/// lengths of the groups `pages[].numbers`; `unread` is the union of the groups of records with
-/// `error`, ascending.
+/// Invariants of `page_count` and `unread`: `page_count` is the sum of the lengths of the
+/// groups `pages[].numbers`; `unread` is the union of the groups of records with `error`,
+/// ascending.
 pub fn invariants(data: &Data) {
     let length = |groups: &Pages| -> u64 {
         groups
@@ -461,8 +461,8 @@ pub fn invariants(data: &Data) {
         }
     }
     assert_eq!(data.unread, expected, "unread = entries with error");
-    // S1-42: `declared` — MediaBox and the non-empty fields of `declared_boxes` in the order of
-    // kinds.
+    // `declared` — MediaBox and the non-empty fields of `declared_boxes` in the order of kinds.
+    //
     for page in &data.pages {
         match (&page.declared, &page.declared_boxes) {
             (Some(declared), Some(own)) => {
@@ -490,9 +490,9 @@ pub fn invariants(data: &Data) {
             "document_info {key}: {kind:?}"
         );
     }
-    // S1-191: each profile of drawing has the `ICCBased` entry of `color_spaces` with its
-    // components, whose contexts and pages include its own. The groups of `pages` are maximal, so
-    // a group of a profile lies in one group of the space.
+    // Each profile of drawing has the `ICCBased` entry of `color_spaces` with its components,
+    // whose contexts and pages include its own. The groups of `pages` are maximal, so a group of
+    // a profile lies in one group of the space.
     for profile in &data.profiles {
         let space = data
             .color_spaces

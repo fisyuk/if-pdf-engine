@@ -1,6 +1,6 @@
-//! S1-246: a transparency value given by a reference is read as the direct one, at the end of its
-//! chain of references (ISO 32000-2 §7.3.10); a `null` and a reference to an undefined object are
-//! an absent key (§7.3.7). `common` checks every outcome: the output drawn is the source drawn.
+//! A transparency value given by a reference is read as the direct one, at the end of its chain
+//! of references (ISO 32000-2 §7.3.10); a `null` and a reference to an undefined object are an
+//! absent key (§7.3.7). `common` checks every outcome: the output drawn is the source drawn.
 mod common;
 
 use common::{id, limits, obj, open, params, single};

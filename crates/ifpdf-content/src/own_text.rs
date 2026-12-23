@@ -1,9 +1,9 @@
-//! The text of own appearances (S1-171 P2, `docs/tasks/S1-171/design.md` "Text piece: model →
-//! run"): the glyphs of the marked-box query.
+//! The text of own appearances: the glyphs of the marked-box query.
+//!
 use crate::font::{Glyph, GlyphGs};
 
 /// The resolution of the space in which the height h of "Hy" and the width W of a caption are
-/// measured: 720 ppi with no page matrix (`docs/research/29` §1.6.17).
+/// measured: 720 ppi with no page matrix.
 pub const MARK_PPI: f64 = 720.0;
 
 /// One code of a [`crate::Sink::marked`] query.
@@ -39,9 +39,9 @@ pub fn marking_glyphs(codes: &[u8], widths: &[f64], size: f64, tz: f64) -> Vec<G
 }
 
 /// [`marking_glyphs`] of the codes of any font; `shift` the shift of a glyph origin under a
-/// vertical font ([`crate::Font::vertical_shift`]). The gs chain as the interpreter keeps it
-/// (`research/25` §3, §10, §10.4): the show matrix in `f32`, each origin `round½↑(v·256)` of the
-/// current point, each advance truncated to 24.8.
+/// vertical font ([`crate::Font::vertical_shift`]). The gs chain as the interpreter keeps it:
+/// the show matrix in `f32`, each origin `round½↑(v·256)` of the current point, each advance
+/// truncated to 24.8.
 pub(crate) fn mark_codes(
     codes: &[MarkCode],
     size: f64,
@@ -88,8 +88,8 @@ pub(crate) fn mark_codes(
 }
 
 /// A number of a text piece as gs prints it, 6 significant digits (`%g`); a value whose `%g`
-/// form has an exponent is written as its rounding in plain decimal (brief S1-171 P2 step 0,
-/// outcome (a): gs draws it at the value).
+/// form has an exponent is written as its rounding in plain decimal (gs draws it at the
+/// value).
 pub fn own_number(value: f64) -> String {
     if value == 0.0 || !value.is_finite() {
         return "0".into();
@@ -122,26 +122,41 @@ fn hex(bytes: &[u8]) -> String {
     text
 }
 
-/// The bytes one show of a text piece takes (brief S1-308 P1, D1–D3; measures `s308_t0`,
-/// `s308b_t0`): each show is a string of its own for the CMap of the font.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// The bytes one show of a text piece takes (measures `s308_t0`, `s308b_t0`): each show
+/// is a string of its own for the CMap of the font.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum OwnUnit {
     /// The whole string: a one-line text.
     Whole,
-    /// One byte: a formatted text.
+    /// One byte: a formatted text of codes.
     Byte,
-    /// Two bytes: the formatted value of a field that begins with FE FF.
-    Pair,
+    /// The code of one character, by the lengths listed, 0 a line break: a formatted text of
+    /// characters.
+    Codes(Vec<u8>),
 }
 
 impl OwnUnit {
     /// The shows of `bytes`.
-    pub(crate) fn parts(self, bytes: &[u8]) -> std::slice::Chunks<'_, u8> {
-        bytes.chunks(match self {
-            OwnUnit::Whole => bytes.len().max(1),
-            OwnUnit::Byte => 1,
-            OwnUnit::Pair => 2,
-        })
+    pub(crate) fn parts<'b>(&self, bytes: &'b [u8]) -> Vec<&'b [u8]> {
+        match self {
+            OwnUnit::Whole => bytes.chunks(bytes.len().max(1)).collect(),
+            OwnUnit::Byte => bytes.chunks(1).collect(),
+            OwnUnit::Codes(lengths) => {
+                let mut rest = bytes;
+                (lengths.iter())
+                    .map(|length| {
+                        let (part, after) = rest.split_at(rest.len().min(usize::from(*length)));
+                        rest = after;
+                        part
+                    })
+                    .collect()
+            }
+        }
+    }
+
+    /// Whether the unit `part` ends a line of a formatted text.
+    fn breaks(&self, part: &[u8]) -> bool {
+        part.is_empty() || (*self == OwnUnit::Byte && matches!(part, [b'\r' | b'\n']))
     }
 }
 
@@ -155,58 +170,20 @@ pub(crate) struct OwnShow {
     pub word: f64,
 }
 
-/// The value of a `Widget` as its text shows it.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct OwnValue {
-    pub(crate) bytes: Vec<u8>,
-    pub(crate) unit: OwnUnit,
-    /// Whether [`WIDGET_MARK`] is due: gs takes the mark for text.
-    pub(crate) note: bool,
-}
-
-/// The `pdf.by_standard` note of [`OwnValue::note`].
-pub(crate) const WIDGET_MARK: &str =
-    "Widget /V begins with FE FF, the UTF-16BE byte order mark (ISO 32000-2 7.9.2.2.1): not shown";
-
-/// The bytes to show of a widget's `/V`, `lines` a multi-line field (brief S1-308 P1, D3). FE FF
-/// at the start is the UTF-16BE mark (`/V` is a text string, ISO 32000-2 7.9.2.2.1), never shown;
-/// after it a one-line field shows the rest as one string, a multi-line one the rest by pairs, an
-/// incomplete last pair filled with 00. gs 10.08 does the same where the string ends after the
-/// mark or its next byte is 00, else it shows the mark too: the note.
-pub(crate) fn own_value(value: &[u8], lines: bool) -> OwnValue {
-    let Some(rest) = value.strip_prefix(&[0xFE, 0xFF]) else {
-        return OwnValue {
-            bytes: value.to_vec(),
-            unit: if lines { OwnUnit::Byte } else { OwnUnit::Whole },
-            note: false,
-        };
-    };
-    let mut bytes = rest.to_vec();
-    if lines && bytes.len() % 2 == 1 {
-        bytes.push(0);
-    }
-    OwnValue {
-        bytes,
-        unit: if lines { OwnUnit::Pair } else { OwnUnit::Whole },
-        note: rest.first().is_some_and(|byte| *byte != 0),
-    }
-}
-
-/// The lines of a formatted text (`design.md`, "Text piece: model → run"): unit by unit; CR or LF
-/// on an empty line writes a break with no character at once, else ends the line, but is no break
-/// in pairs (`wm_id_bom_cr`); a unit whose advance takes x beyond `width` starts a new line unless
-/// it is the first of its line.
-pub(crate) fn formatted_lines(
-    bytes: &[u8],
-    unit: OwnUnit,
+/// The lines of a formatted text: unit by unit; CR or LF on an empty line writes a break with no
+/// character at once, else ends the line; a unit whose advance takes x beyond `width` starts a new
+/// line unless it is the first of its line.
+pub(crate) fn formatted_lines<'b>(
+    bytes: &'b [u8],
+    unit: &OwnUnit,
     width: f64,
     advance: &dyn Fn(&[u8]) -> f64,
-) -> Vec<Vec<u8>> {
+) -> Vec<Vec<&'b [u8]>> {
     let mut lines = Vec::new();
     let mut line = Vec::new();
     let mut x = 0.0;
     for part in unit.parts(bytes) {
-        if unit == OwnUnit::Byte && matches!(part, [b'\r' | b'\n']) {
+        if unit.breaks(part) {
             lines.push(std::mem::take(&mut line));
             x = 0.0;
             continue;
@@ -216,7 +193,7 @@ pub(crate) fn formatted_lines(
             lines.push(std::mem::take(&mut line));
             x = 0.0;
         }
-        line.extend_from_slice(part);
+        line.push(part);
         x += step;
     }
     if !line.is_empty() || lines.is_empty() {
@@ -225,15 +202,52 @@ pub(crate) fn formatted_lines(
     lines
 }
 
-/// The content text of a text piece (`design.md`, "Text piece: model → run", step 5): `h` the
-/// height of "Hy" and `marked` the width W of the line's marked box (a caption), both from
-/// [`crate::Sink::marked`]; `show` what the show of a string does to the position. A formatted text
-/// has one show per `unit`; in bytes of a `simple` font one per line: the same picture, and
-/// flattened files do not grow (brief S1-308 P1, D1). The text has no `Tf`: the run sets the
-/// piece's font and size in its initial state, so that no resource name of the page is involved.
+/// The longest number of [`own_number`]: the smallest `f64` has 329 decimals.
+const NUMBER_MAX: usize = 340;
+
+/// A bound of the length of [`own_text_content`] of the same arguments: every unit of a formatted
+/// text on a line of its own.
+pub(crate) fn own_text_bound(
+    text: &ifpdf_model::OwnText,
+    unit: &OwnUnit,
+    h: f64,
+    show: &dyn Fn(&[u8]) -> OwnShow,
+) -> usize {
+    use ifpdf_model::OwnLayout;
+    let number = |value: f64| own_number(value).len() + 1;
+    let numbers = (text.color.iter().flatten().copied())
+        .chain(text.state.iter().map(|(value, _)| *value))
+        .map(|value| number(value) + 3);
+    let position = 2 * NUMBER_MAX + 40;
+    let shown = 2 * text.bytes.len();
+    let shows = match &text.layout {
+        OwnLayout::Caption { .. } => 2 * (position + shown),
+        OwnLayout::Formatted { .. } => {
+            let line = number(-h) + 16;
+            let words = unit.parts(&text.bytes).into_iter().map(|part| {
+                let word = show(part).word;
+                line + if word == 0.0 {
+                    0
+                } else {
+                    number(-1000.0 * word / text.size)
+                }
+            });
+            position + shown + words.sum::<usize>()
+        }
+        _ => position + shown,
+    };
+    text.prefix.len() + numbers.sum::<usize>() + shows
+}
+
+/// The content text of a text piece: `h` the height of "Hy" and `marked` the width W of the line's
+/// marked box (a caption), both from [`crate::Sink::marked`]; `show` what the show of a string does
+/// to the position. A formatted text has one show per `unit`; of a `simple` font one per line: the
+/// same picture, and flattened files do not grow. The text has no `Tf`: the run sets the piece's
+/// font and size in its initial state, so that no resource name of the page is involved.
+///
 pub(crate) fn own_text_content(
     text: &ifpdf_model::OwnText,
-    unit: OwnUnit,
+    unit: &OwnUnit,
     simple: bool,
     h: f64,
     marked: f64,
@@ -306,19 +320,18 @@ pub(crate) fn own_text_content(
         OwnLayout::Formatted { field } => {
             let [x0, _, x1, y1] = *field;
             let lines = formatted_lines(&text.bytes, unit, x1 - x0, &width);
-            let joined = simple && unit == OwnUnit::Byte;
             for (index, line) in lines.iter().enumerate() {
                 if index == 0 {
                     out.push_str(&format!("{} {} Td ", n(x0), n(y1 - h)));
                 } else {
                     out.push_str(&format!("0 {} Td ", n(-h)));
                 }
-                if joined {
-                    out.push_str(&hex(line));
+                if simple {
+                    out.push_str(&hex(&line.concat()));
                     out.push_str(" Tj ");
                     continue;
                 }
-                for part in unit.parts(line) {
+                for part in line {
                     let word = show(part).word;
                     out.push_str(&if word == 0.0 {
                         format!("{} Tj ", hex(part))
@@ -334,10 +347,10 @@ pub(crate) fn own_text_content(
     out
 }
 
-/// T3 of brief S1-171 P2: the layout with given h and advances, no font.
+/// The layout with given h and advances, no font.
 #[cfg(test)]
 mod tests {
-    use super::{OwnShow, OwnUnit, formatted_lines, own_number, own_text_content, own_value};
+    use super::{OwnShow, OwnUnit, formatted_lines, own_number, own_text_content};
     use ifpdf_model::{OwnLayout, OwnText, OwnTextFont};
 
     fn piece(layout: OwnLayout, bytes: &[u8]) -> OwnText {
@@ -345,6 +358,7 @@ mod tests {
             font: OwnTextFont::Named("Helvetica"),
             size: 12.0,
             color: None,
+            space: None,
             state: Vec::new(),
             prefix: String::new(),
             layout,
@@ -358,7 +372,10 @@ mod tests {
     #[test]
     fn lines_break_as_gs_breaks_them() {
         let six = |_: &[u8]| 6.0;
-        let lines = |bytes: &[u8], width: f64| formatted_lines(bytes, OwnUnit::Byte, width, &six);
+        let lines = |bytes: &[u8], width: f64| -> Vec<Vec<u8>> {
+            let lines = formatted_lines(bytes, &OwnUnit::Byte, width, &six);
+            lines.iter().map(|line| line.concat()).collect()
+        };
         assert_eq!(lines(b"A\rB", 100.0), [b"A".to_vec(), b"B".to_vec()]);
         assert_eq!(
             lines(b"AB\r\nC", 100.0),
@@ -402,7 +419,7 @@ mod tests {
         };
         let text = own_text_content(
             &line,
-            OwnUnit::Whole,
+            &OwnUnit::Whole,
             true,
             10.8,
             0.0,
@@ -419,7 +436,7 @@ mod tests {
         );
         let text = own_text_content(
             &title,
-            OwnUnit::Whole,
+            &OwnUnit::Whole,
             true,
             8.1,
             0.0,
@@ -432,49 +449,18 @@ mod tests {
             },
             b"Hy\rAB",
         );
-        let text = own_text_content(&formatted, OwnUnit::Byte, true, 10.8, 0.0, &each(6.0));
+        let text = own_text_content(&formatted, &OwnUnit::Byte, true, 10.8, 0.0, &each(6.0));
         assert_eq!(text, "q BT 42 147.2 Td <4879> Tj 0 -10.8 Td <4142> Tj ET Q");
     }
 
-    /// T1 of brief S1-308 P1 (D3): the strings a widget's `/V` shows, one-line and multi-line, and
-    /// whether the mark not shown is noted (measures `s308_t0`, `s308b_t0`, `w?_*_bom*`).
-    #[test]
-    fn the_mark_of_a_widget_value_is_never_shown() {
-        type Strings = &'static [&'static [u8]];
-        let table: [(&[u8], Strings, Strings, bool); 6] = [
-            (b"\xFE\xFF", &[], &[], false),
-            (b"\xFE\xFF\x00A", &[b"\x00A"], &[b"\x00A"], false),
-            (b"\xFE\xFF\x01B", &[b"\x01B"], &[b"\x01B"], true),
-            (b"\xFE\xFF\x81A", &[b"\x81A"], &[b"\x81A"], true),
-            (
-                b"\xFE\xFF\x00AB",
-                &[b"\x00AB"],
-                &[b"\x00A", b"B\x00"],
-                false,
-            ),
-            (b"\x00A", &[b"\x00A"], &[b"\x00", b"A"], false),
-        ];
-        for (value, one, multi, note) in table {
-            for (lines, strings) in [(false, one), (true, multi)] {
-                let shown = own_value(value, lines);
-                let parts: Vec<&[u8]> = shown.unit.parts(&shown.bytes).collect();
-                assert_eq!(
-                    (parts.as_slice(), shown.note),
-                    (strings, note),
-                    "{value:02X?} {lines}"
-                );
-            }
-        }
-    }
-
-    /// T2 of brief S1-308 P1 (D1, D3): a formatted text under a two-byte CMap, whose one-byte
-    /// strings are incomplete codes (width 5) and whose pairs are whole ones (width 10), has one
-    /// show per unit and breaks by its advance (`ft_wrap`, `wm_id_bom_cr`); the `Tw` of a byte 20
-    /// is in the content (`ft_id_tw`: n = −1000 · 3 / 12); a simple font keeps one show per line.
+    /// A formatted text under a two-byte CMap, whose one-byte strings are incomplete codes (width 5)
+    /// and whose pairs are whole ones (width 10), has one show per unit and breaks by its advance
+    /// (`ft_wrap`), a text of characters at a listed length 0; the `Tw` of a byte 20 is in the content
+    /// (`ft_id_tw`: n = −1000 · 3 / 12); a simple font keeps one show per line.
+    ///
     #[test]
     fn a_formatted_text_shows_unit_by_unit() {
-        let text = |value: &[u8], tw: f64, simple: bool| {
-            let shown = own_value(value, true);
+        let text = |value: &[u8], unit: &OwnUnit, tw: f64, simple: bool| {
             let layout = OwnLayout::Formatted {
                 field: [0.0, 0.0, 14.0, 100.0],
             };
@@ -485,23 +471,27 @@ mod tests {
                     word: if simple { 0.0 } else { word },
                 }
             };
-            let piece = piece(layout, &shown.bytes);
-            own_text_content(&piece, shown.unit, simple, 10.0, 0.0, &show)
+            own_text_content(&piece(layout, value), unit, simple, 10.0, 0.0, &show)
         };
         assert_eq!(
-            text(b"ABC\rD", 0.0, false),
+            text(b"ABC\rD", &OwnUnit::Byte, 0.0, false),
             "q BT 0 90 Td <41> Tj <42> Tj 0 -10 Td <43> Tj 0 -10 Td <44> Tj ET Q"
         );
         assert_eq!(
-            text(b"\xFE\xFF\x00A\x00\r\x00B", 0.0, false),
-            "q BT 0 90 Td <0041> Tj 0 -10 Td <000D> Tj 0 -10 Td <0042> Tj ET Q"
+            text(
+                b"\x00A\x00\r\x00B",
+                &OwnUnit::Codes(vec![2, 0, 2, 0, 0, 2]),
+                0.0,
+                false
+            ),
+            "q BT 0 90 Td <0041> Tj 0 -10 Td <000D> Tj 0 -10 Td 0 -10 Td <0042> Tj ET Q"
         );
         assert_eq!(
-            text(b"A BC", 3.0, false),
+            text(b"A BC", &OwnUnit::Byte, 3.0, false),
             "q BT 0 90 Td <41> Tj [<20> -250] TJ 0 -10 Td <42> Tj <43> Tj ET Q"
         );
         assert_eq!(
-            text(b"A BC", 3.0, true),
+            text(b"A BC", &OwnUnit::Byte, 3.0, true),
             "q BT 0 90 Td <4120> Tj 0 -10 Td <4243> Tj ET Q"
         );
     }

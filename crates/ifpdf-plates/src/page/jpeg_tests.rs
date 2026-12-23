@@ -1,6 +1,6 @@
-//! Composite CMYK JPEG `jpegcmyk` (brief S1-78, P1, item 4 and the checks 'K3-P1', 'Format',
-//! 'Comparison with gs'): the [`PageWriter`] file is the `ifpdf_jpeg` output of 255 − the PAM
-//! composite; after the decoder — 255 − ink; against gs — ±2 after the decoder.
+//! Composite CMYK JPEG `jpegcmyk`: the [`PageWriter`] file is the `ifpdf_jpeg` output of 255
+//! − the PAM composite; after the decoder — 255 − ink; against gs — ±2 after the decoder.
+//!
 
 use std::io::Cursor;
 use std::path::Path;

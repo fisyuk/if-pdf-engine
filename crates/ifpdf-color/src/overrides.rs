@@ -1,7 +1,7 @@
-//! Colour keys of a run (brief S1-78-P3, item 5, item 9): an intent that replaces the intents of
-//! the page, and the output profile, intent, black point compensation and black mode of the objects
-//! of one kind. Printer's options: without them ([`Options::overrides`] `None`, or every field
-//! `None`) the conversion is the one of the standard.
+//! Colour keys of a run: an intent that replaces the intents of the page, and the output profile,
+//! intent, black point compensation and black mode of the objects of one kind. Printer's options:
+//! without them ([`Options::overrides`] `None`, or every field `None`) the conversion is the one of
+//! the standard.
 //!
 //! The rule of a kind: an object of the kind gets the values it would get in a run whose page-wide
 //! output profile, intent key, `bpc` and `keep_black.cmyk` are the values of the kind. It acts
@@ -63,13 +63,13 @@ pub struct Overrides {
     pub intent: Option<Intent>,
     /// By kind, at [`Kind::index`].
     pub kinds: [KindColor; 3],
-    /// Proof profile (brief S1-78-P3, item 6): the colour of an object goes from its ICC
-    /// source S to the output profile D of its kind through this profile R, S → R → R → D.
-    /// S byte-equal to R goes by the ordinary link; DeviceGray, and ICCBased with the gray
-    /// profile of the set, go as without it; spot inks on their plates do not change.
-    /// Acts where a kind acts. A profile that cannot be read, or cannot stand in the
-    /// middle of a chain: [`Error::Profile`](crate::Error) from
-    /// [`Converter::new`](crate::Converter::new) or a refused link.
+    /// Proof profile: the colour of an object goes from its ICC source S to the output
+    /// profile D of its kind through this profile R, S → R → R → D. S byte-equal to R goes
+    /// by the ordinary link; DeviceGray, and ICCBased with the gray profile of the set, go
+    /// as without it; spot inks on their plates do not change. Acts where a kind acts. A
+    /// profile that cannot be read, or cannot stand in the middle of a chain:
+    /// [`Error::Profile`](crate::Error) from [`Converter::new`](crate::Converter::new) or
+    /// a refused link.
     pub proof: Option<Arc<[u8]>>,
 }
 
@@ -94,8 +94,8 @@ impl Overrides {
 }
 
 /// A proof profile ([`Overrides::proof`]) can stand in the middle of a chain: it is read,
-/// its data is RGB, CMYK or Gray, and the library takes it as an output, then as an input
-/// (brief S1-78-P3, item 6).
+/// its data is RGB, CMYK or Gray, and the library takes it as an output, then as an
+/// input.
 ///
 /// # Examples
 ///
@@ -176,10 +176,10 @@ impl LinkSample for u16 {
     }
 }
 
-/// A device link profile applied to the finished process plates (brief S1-78-P3, item 7): an
-/// ICC profile of class `link`, CMYK → CMYK (ICC.1:2022, 8.6). A printer's option, no part
-/// of ISO 32000-2. The transform is built without precalculation, so the tables of the
-/// link itself are applied.
+/// A device link profile applied to the finished process plates: an ICC profile of class
+/// `link`, CMYK → CMYK (ICC.1:2022, 8.6). A printer's option, no part of ISO 32000-2. The
+/// transform is built without precalculation, so the tables of the link itself are applied.
+///
 pub struct DeviceLink {
     transform: ifpdf_icc::Transform,
 }

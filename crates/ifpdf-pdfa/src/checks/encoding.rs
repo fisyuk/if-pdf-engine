@@ -1,5 +1,5 @@
 //! The encoding of an XMP packet by the decompressed bytes, without parsing (T38): the recognition
-//! (brief S1-60 P2b-1) and the rule 6.6.2.1-5 'packet in UTF-8' (P2b-2; called from `xmp::read`).
+//! and the rule 6.6.2.1-5 'packet in UTF-8' (P2b-2; called from `xmp::read`).
 //!
 //! The XMP serialization is Unicode, the reader takes the U+FEFF mark into account (ISO 16684-1,
 //! 7.1). The mark `EF BB BF` — UTF-8; `00 00 FE FF`, `FF FE 00 00` — UTF-32; `FE FF`, `FF FE` —
@@ -231,10 +231,10 @@ mod tests {
         assert_eq!(declared("<?xmlx encoding=\"a\"?>", Form::Utf8, false), None);
     }
 
-    /// The invariant with `ifpdf_xmp::shape` (review of P2b, devil's advocate 10): `Unsupported` by
-    /// Annex F.1 ⇔ T38 sees UTF-16 or UTF-32 without a mark. The inputs — the four F.1 prefixes,
-    /// `3C 3F 78 6D` and the byte order marks, without UTF-32 with a mark and a DTD (`shape`
-    /// rejects them for another reason).
+    /// The invariant with `ifpdf_xmp::shape`: `Unsupported` by Annex F.1 ⇔ T38 sees UTF-16 or
+    /// UTF-32 without a mark. The inputs — the four F.1 prefixes, `3C 3F 78 6D` and the byte order
+    /// marks, without UTF-32 with a mark and a DTD (`shape` rejects them for another reason).
+    ///
     #[test]
     fn agrees_with_shape_on_unmarked_wide() {
         let declared = format!("<?xml version=\"1.0\"?>{PACKET}");

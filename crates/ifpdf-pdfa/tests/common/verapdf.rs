@@ -7,12 +7,12 @@ use std::sync::Mutex;
 use ifpdf_conform::testing::verapdf::VeraPdf;
 
 /// veraPDF with the UTC process time zone (`TZ` and `-Duser.timezone`): veraPDF reads a date
-/// without a zone in the JVM zone, and the verdict of 6.7.3 would depend on the machine (the
-/// measurement — `measurements.md`, 'The veraPDF zone'). UTC is the only zone the standard gives to
-/// a date without a zone (ISO 32000-1 and -2, 7.9.4: 'shall be considered to be GMT');
-/// `-Duser.timezone` goes last, over an outer `JAVA_TOOL_OPTIONS`. The wrapper is a script in
-/// folder `root`; the veraPDF build is checked by `VeraPdf::find` against the real script — once
-/// per process, the wrapper does not repeat it.
+/// without a zone in the JVM zone, and the verdict of 6.7.3 would depend on the machine. UTC is the
+/// only zone the standard gives to a date without a zone (ISO 32000-1 and -2, 7.9.4: 'shall be
+/// considered to be GMT'); `-Duser.timezone` goes last, over an outer `JAVA_TOOL_OPTIONS`. The
+/// wrapper is a script in folder `root`; the veraPDF build is checked by `VeraPdf::find` against
+/// the real script — once per process, the wrapper does not repeat it.
+///
 ///
 /// The wrapper is written once per process and folder: to a temporary name, made executable, then
 /// renamed. Tests call this from parallel threads; rewriting a script that another thread executes,

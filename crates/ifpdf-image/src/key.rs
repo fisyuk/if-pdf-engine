@@ -1,4 +1,4 @@
-//! A colour key — `/Mask` as an array (`research/24` §5.3).
+//! A colour key — `/Mask` as an array.
 
 use std::sync::{Arc, OnceLock};
 
@@ -75,9 +75,9 @@ impl Hidden {
 /// (int64)(v + 0.5) (M16); for 1-bit Indexed — the first number out of range cancels the key, the
 /// second — 1 (M24); for 1 bit — a pair with a number out of range: different ones cancel the key,
 /// equal ones are taken & 1 (M19, M20); otherwise — v & (2^bits − 1) (M15). `None` — the key is
-/// cancelled. Shared by the native path and JPX precision p (`jpx::key_numbers`; short review of
-/// the JPX precision fixes, item 2). The numbers are non-negative and not NaN (checked by
-/// [`ColorKey::new`]).
+/// cancelled. Shared by the native path and JPX precision p (`jpx::key_numbers`). The numbers are
+/// non-negative and not NaN (checked by [`ColorKey::new`]).
+///
 pub(crate) fn pair_of(lo: f64, hi: f64, bits: u8, indexed: bool) -> Option<(u64, u64)> {
     let max = (1u64 << bits.clamp(1, 31)) - 1;
     let whole = |v: f64| -> u64 {

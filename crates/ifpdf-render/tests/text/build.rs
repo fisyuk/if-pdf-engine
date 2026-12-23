@@ -1,6 +1,6 @@
-//! The builder of the PDF of the text synthetics (brief S1-18, A5): fonts from the `ifpdf-font`
-//! fixtures and the map's Liberation, a page with the `/Font` resources, the `/Widths` widths from
-//! the program.
+//! The builder of the PDF of the text synthetics: fonts from the `ifpdf-font` fixtures and the
+//! map's Liberation, a page with the `/Font` resources, the `/Widths` widths from the program.
+//!
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;
@@ -571,10 +571,10 @@ fn cff_index(items: &[Vec<u8>]) -> Vec<u8> {
     out
 }
 
-/// A CID-keyed CFF (TN 5176) for the width `/W` of CIDFontType0 (`research/25` §25): `glyphs`
-/// glyphs (glyph 0 is empty, the others are a stem of 80 × 700 units with the left edge 100), CID =
-/// GID; the FontMatrix of the top dictionary is `top` (`None` means no entry), of the FDs it is
-/// `fds` (`None` means none), FDSelect of format 3 is ranges (first GID, FD) in ascending order.
+/// A CID-keyed CFF (TN 5176) for the width `/W` of CIDFontType0: `glyphs` glyphs (glyph 0 is empty,
+/// the others are a stem of 80 × 700 units with the left edge 100), CID = GID; the FontMatrix of
+/// the top dictionary is `top` (`None` means no entry), of the FDs it is `fds` (`None` means none),
+/// FDSelect of format 3 is ranges (first GID, FD) in ascending order.
 pub fn cid_cff_fm(
     glyphs: u16,
     top: Option<[f64; 6]>,

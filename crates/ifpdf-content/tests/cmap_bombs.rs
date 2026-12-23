@@ -1,5 +1,5 @@
-//! CMap stream bombs (brief S1-41, R13): overlapping unsorted ranges and a long string are within
-//! the time limit; rectangles and `usecmap` are not expanded.
+//! CMap stream bombs: overlapping unsorted ranges and a long string are within the time limit;
+//! rectangles and `usecmap` are not expanded.
 mod common;
 #[path = "../../ifpdf-cos/tests/cpu_time/mod.rs"]
 mod cpu_time;
@@ -29,10 +29,10 @@ fn body(records: &str) -> Vec<u8> {
     .into_bytes()
 }
 
-/// The thresholds are the measurement of the first version × 3 (`measurements.md`, 'Step 2.2';
-/// debug build, load 10): 0.51 s and 1.64 s. The limits bound the CPU time of the test thread
-/// (`cpu_time`), not the wall clock, so that other processes loading the machine do not count
-/// (brief S1-81-P3).
+/// The thresholds are the measurement of the first version × 3 (debug build, load 10): 0.51 s
+/// and 1.64 s. The limits bound the CPU time of the test thread (`cpu_time`), not the wall
+/// clock, so that other processes loading the machine do not count.
+///
 const OVERLAP_LIMIT: Duration = Duration::from_millis(1600);
 const WIDE_LIMIT: Duration = Duration::from_secs(5);
 const CHAIN_LIMIT: Duration = Duration::from_secs(5);
@@ -57,8 +57,8 @@ fn overlapping_ranges_long_string() {
     }
     let data = body(&records);
     let text: Vec<u8> = (0..2_000_000).map(|_| (rng.next() % 256) as u8).collect();
-    // The least of `cpu_time::ROUNDS` samples (brief S1-106): the limit is 3 × the idle time,
-    // too close for one sample on a loaded machine.
+    // The least of `cpu_time::ROUNDS` samples: the limit is 3 × the idle time, too close for
+    // one sample on a loaded machine.
     let [spent] = cpu_time::least(cpu_time::ROUNDS, |_| {
         let start = cpu_time::now();
         let cmap = load_stream(&data).unwrap();
@@ -99,8 +99,8 @@ fn wide_rectangles() {
     assert!(load_stream(more.as_bytes()).is_err());
 }
 
-/// More body records than `MAX_RECORDS` is a parse error (a font refusal), the index is not built
-/// (diff review of part 2, Zh2).
+/// More body records than `MAX_RECORDS` is a parse error (a font refusal), the index is not
+/// built.
 #[test]
 fn too_many_records() {
     let n = MAX_RECORDS + 1;
@@ -124,10 +124,10 @@ fn whole_space_is_one_record() {
     assert_eq!(split(&cmap, &[0, 0, 1, 2]), [(258, 4)]);
 }
 
-/// The first access to the blob (B3 of the brief): unpacking all 141 CMaps and parsing one: once
-/// per process; the second access is the same `Arc` from the cache. The time is printed
-/// (`measurements.md`, 'Step 2.5'; release: `cargo test --release -p ifpdf-content --test
-/// cmap_bombs first_access -- --nocapture`).
+/// The first access to the blob: unpacking all 141 CMaps and parsing one: once per process; the
+/// second access is the same `Arc` from the cache. The time is printed (release: `cargo test
+/// --release -p ifpdf-content --test cmap_bombs first_access -- --nocapture`).
+///
 #[test]
 fn first_access() {
     use ifpdf_content::cmap::load_predefined;
@@ -145,9 +145,9 @@ fn first_access() {
     assert_eq!(other.wmode(), 1);
 }
 
-/// The `/ToUnicode` of the CID substitution (brief S1-41, R7): `bfchar` and `bfrange` (a string and
-/// an array) give the same code mapping; 1–2 bytes are Unicode, longer is not; a repeat is a later
-/// entry.
+/// The `/ToUnicode` of the CID substitution: `bfchar` and `bfrange` (a string and an array) give
+/// the same code mapping; 1–2 bytes are Unicode, longer is not; a repeat is a later entry.
+///
 #[test]
 fn tounicode_entries() {
     let body = b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n\

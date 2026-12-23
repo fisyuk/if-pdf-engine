@@ -1,4 +1,4 @@
-//! C2–C7 of S1-75-P4b: the stream against the whole path on pages made in the test.
+//! The stream against the whole path on pages made in the test.
 use super::*;
 use crate::classes::{compare, compare_masked};
 use crate::smooth::Smooth;

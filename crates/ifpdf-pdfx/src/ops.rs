@@ -1,6 +1,6 @@
-//! Operators, `ri`, inline images and limits of P4 (brief P3v–P6, decisions B4–B6; design "P4",
-//! step 3): `edit::each_operator` over the streams the census ran in printing scopes (pages, forms,
-//! cells, Type 3 glyphs, soft-mask groups, printing appearances).
+//! Operators, `ri`, inline images and limits of P4 (design "P4", step 3): `edit::each_operator`
+//! over the streams the census ran in printing scopes (pages, forms, cells, Type 3 glyphs,
+//! soft-mask groups, printing appearances).
 use ifpdf_conform::{Cause, Collector, Level, Place};
 use ifpdf_content::ColorSpace;
 use ifpdf_content::edit::{OpTarget, each_operator};
@@ -264,7 +264,7 @@ pub(crate) fn read(facts: &Facts<'_>) -> Ops {
 }
 
 /// `pdfx.limits.objects`: counts `walk::live` only, without the content census, so a page whose
-/// census fails leaves it checked (diff review P3v–P6, DD6).
+/// census fails leaves it checked.
 pub(crate) fn objects(facts: &Facts<'_>, out: &mut Collector) {
     if let Some(found) = objects_over(walk::live(facts.doc.store()).len()) {
         out.finding(OBJECTS, found.level, Place::default(), found.text);

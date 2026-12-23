@@ -1,5 +1,5 @@
-//! Additions of S1-19 (R5): the monotonicity of a function on a segment (`research/26` §6.8) — by
-//! function types; relations, not numbers from output.
+//! The monotonicity of a function on a segment — by function types; relations, not numbers from
+//! output.
 
 mod common;
 
@@ -49,9 +49,9 @@ fn degenerate_segment() {
     let peak = parse(sampled(&[5], 8, &[0, 255, 0, 255, 0], 1, ""), Reading::Gs).unwrap();
     assert_eq!(peak.monotonic(&[0.0], &[0.5]), Ok(1));
     assert_eq!(peak.monotonic(&[0.25], &[0.25]), Ok(0));
-    // Two inputs `Order 1` — §22.1 items 2–6 (S1-28, R3): for a 2 × 2 saddle each guide is
-    // monotonic — monotonic (before S1-28 — 'unknown' on both inputs, `Ok(3)`); a pit along x is
-    // non-monotonic.
+    // Two inputs `Order 1` — §22.1 items 2–6: for a 2 × 2 saddle each guide is monotonic —
+    // monotonic; a pit along x is non-monotonic.
+    //
     let saddle = parse(sampled(&[2, 2], 8, &[0, 255, 255, 0], 1, ""), Reading::Gs).unwrap();
     assert_eq!(saddle.monotonic(&[0.0, 0.0], &[1.0, 1.0]), Ok(0));
     let two = parse(
@@ -76,7 +76,7 @@ fn stitching_boundary_is_a_kink() {
 }
 
 /// Sampled, one input, `Order 1`: by the samples of the whole cells inside the segment; a 'lattice'
-/// (`Order 3`) — by cells (`research/26` §6.8, §21.7 item 3; `lattice_by_cells`).
+/// (`Order 3`) — by cells (`lattice_by_cells`).
 #[test]
 fn sampled_by_samples() {
     // Samples 0, 255, 0, 255, 0: a peak at node 1.
@@ -100,9 +100,9 @@ fn sampled_by_samples() {
     assert_eq!(f.monotonic(&[-1.0], &[3.0]), Ok(1));
 }
 
-/// Sampled, one input: the kinks at parsing and the binary search (diff review of part 2, item 1)
-/// give the same answer as a walk over the node samples i0…i1 for each output — on all segments
-/// between nodes of random samples with repeats.
+/// Sampled, one input: the kinks at parsing and the binary search give the same answer as a walk
+/// over the node samples i0…i1 for each output — on all segments between nodes of random samples
+/// with repeats.
 #[test]
 fn sampled_turns_match_scan() {
     let mut state = 0x5119_0001u64;
@@ -138,9 +138,9 @@ fn sampled_turns_match_scan() {
     }
 }
 
-/// A 'lattice' with one input (`research/26` §6.8, the 'otherwise' branch; §21.7 item 3): the cells
-/// touched by the segment narrow to their part; the answer — by the order of the cell's Bézier
-/// poles.
+/// A 'lattice' with one input (§21.7 item 3): the cells touched by the segment narrow to their
+/// part; the answer — by the order of the cell's Bézier poles.
+///
 #[test]
 fn lattice_by_cells() {
     let order3 = |samples: &[u32]| {
@@ -201,10 +201,10 @@ fn lattice_order1_matches_scan() {
     }
 }
 
-/// A markup larger than the limit remainder — 'unknown' (delta review of part 2, item 2): a 'saw'
-/// with a kink at each node; `used` — the bytes of its markup with an unlimited remainder. With a
-/// remainder of `used` the markup is built and the remainder is 0; with `used − 1` — 'unknown', the
-/// remainder is not touched, and stays so for this function.
+/// A markup larger than the limit remainder — 'unknown': a 'saw' with a kink at each node; `used` —
+/// the bytes of its markup with an unlimited remainder. With a remainder of `used` the markup is
+/// built and the remainder is 0; with `used − 1` — 'unknown', the remainder is not touched, and
+/// stays so for this function.
 #[test]
 fn marks_over_budget_unknown() {
     let n = 4096u32;
@@ -237,10 +237,10 @@ fn marks_over_budget_unknown() {
     assert_eq!(budget, usize::MAX);
 }
 
-/// The markup limit shared per page (delta review of part 2, item 2): in a conversion with `cache`
-/// for one and a half markups of the 'saw' the first function answers by the samples, the second,
-/// the same — 'unknown' (no remainder), a fresh conversion — by the samples again; the conversion
-/// memory (`Spent::memory`) grows by the markup.
+/// The markup limit shared per page: in a conversion with `cache` for one and a half markups of
+/// the 'saw' the first function answers by the samples, the second, the same — 'unknown' (no
+/// remainder), a fresh conversion — by the samples again; the conversion memory (`Spent::memory`)
+/// grows by the markup.
 #[test]
 fn page_marks_budget_shared() {
     let n = 4096u32;
@@ -266,10 +266,10 @@ fn page_marks_budget_shared() {
     assert_eq!(again.monotonic(&fresh(), &[0.0], &[cell]), Ok(0));
 }
 
-/// `/Order 3` with `/Size` less than 4 does not apply (ISO 32000-1 §7.10.2; repeated diff review of
-/// part 2, item 4): the values are bit for bit those of the function with `/Order 1`, and it is not
-/// a 'lattice'; the oddity `ORDER3_SMALL` (gs computes a cubic) — where the cubic would differ from
-/// the straight line (`/Size [3]`), not at `/Size [2]`. At `/Size [4]` the cubic applies.
+/// `/Order 3` with `/Size` less than 4 does not apply (ISO 32000-1 §7.10.2): the values are bit for
+/// bit those of the function with `/Order 1`, and it is not a 'lattice'; the oddity `ORDER3_SMALL`
+/// (gs computes a cubic) — where the cubic would differ from the straight line (`/Size [3]`), not
+/// at `/Size [2]`. At `/Size [4]` the cubic applies.
 #[test]
 fn order3_small_size_is_linear() {
     let nodes = [0u32, 200, 30, 120];
@@ -307,11 +307,11 @@ fn order3_small_size_is_linear() {
     }));
 }
 
-/// `/Order 3` with `/Size` less than 4 for part of the inputs (delta review of part 2, item 3): the
-/// standard is read two ways — as gs, a cubic over all inputs (`pdf.gs_reading`). A function `/Size
-/// [3 4]`, constant in the first input, coincides with the cubic of `/Size [4]` in the second input
-/// and differs from its twin with `/Order 1`; `/Size [3 3]` (less than 4 at both) — by the
-/// standard, bit for bit as `/Order 1`.
+/// `/Order 3` with `/Size` less than 4 for part of the inputs: the standard is read two ways — as
+/// gs, a cubic over all inputs (`pdf.gs_reading`). A function `/Size [3 4]`, constant in the first
+/// input, coincides with the cubic of `/Size [4]` in the second input and differs from its twin
+/// with `/Order 1`; `/Size [3 3]` (less than 4 at both) — by the standard, bit for bit as `/Order
+/// 1`.
 #[test]
 fn order3_mixed_size_is_cubic() {
     let nodes = [0u32, 200, 30, 120];
@@ -357,10 +357,10 @@ fn order3_mixed_size_is_cubic() {
     }
 }
 
-/// `Order 3` (`research/26` §21.7 item 1): `Decode` and the clamp into `Range` — after the
-/// interpolation over the raw samples. With `Decode [0 2]` and `Range [0 1]` the function is the
-/// same curve, doubled and clamped; with `Decode` before the interpolation the sample 170 would
-/// clamp to 1 earlier.
+/// `Order 3`: `Decode` and the clamp into `Range` — after the interpolation over the raw
+/// samples. With `Decode [0 2]` and `Range [0 1]` the function is the same curve, doubled and
+/// clamped; with `Decode` before the interpolation the sample 170 would clamp to 1 earlier.
+///
 #[test]
 fn order3_decode_after_interpolation() {
     let samples = [0, 85, 170, 255];
@@ -384,9 +384,9 @@ fn order3_decode_after_interpolation() {
     }
 }
 
-/// F1 (S1-28, R3; `research/26` §22.1 item 13): two inputs `Order 1`, `Size [3 2]`, both rows of
-/// nodes — a hump 0, 1, 0 or a pit 1, 0, 1; the work of the query (R7) — rows × cells × guides ×
-/// `cost` (4 cell nodes × outputs × sample reads, [`f1_work_counts_reads`]).
+/// Two inputs `Order 1`, `Size [3 2]`, both rows of nodes — a hump 0, 1, 0 or a pit 1, 0, 1; the
+/// work of the query (R7) — rows × cells × guides × `cost` (4 cell nodes × outputs × sample
+/// reads, [`f1_work_counts_reads`]).
 #[test]
 fn f1_rows_guides_early_exit() {
     let two = |rows: [u32; 3], extra: &str| {
@@ -420,11 +420,11 @@ fn f1_rows_guides_early_exit() {
     assert_eq!(tiny.monotonic(&[0.0, 0.5], &[1.0, 0.5]), Ok(0));
 }
 
-/// A finding of the security review of S1-28 (R7): the work of the F1 monotonicity query — rows ×
-/// cells × guides × outputs × 4 cell nodes × sample reads; the reads — by the same rule as the
-/// `cost` of the evaluation (per byte at a width that is a multiple of 8, otherwise per bit): 1 at
-/// 8 bits, 12 at 12, 4 at 32. Per row, cell and guide — exactly the `cost` of one evaluation (the
-/// same 4 nodes for each output), at any width.
+/// The work of the F1 monotonicity query — rows × cells × guides × outputs × 4 cell nodes × sample
+/// reads; the reads — by the same rule as the `cost` of the evaluation (per byte at a width that
+/// is a multiple of 8, otherwise per bit): 1 at 8 bits, 12 at 12, 4 at 32. Per row, cell and guide
+/// — exactly the `cost` of one evaluation (the same 4 nodes for each output), at any width.
+///
 #[test]
 fn f1_work_counts_reads() {
     // `Size [5 4]`, 2 outputs; rows × cells × guides by windows: the whole domain (x — 4 cells, y —
@@ -457,9 +457,9 @@ fn eval_quirks(function: &ifpdf_color::function::Function) -> Quirks {
     function.quirks() | function.eval(&input, &mut out, Reading::Gs).unwrap()
 }
 
-/// R1 S1-28: the oddity `ORDER3_DECODE` — only when the cubic function has a node whose value after
-/// `Decode` is outside `Range` (by the samples, like `ORDER3_SMALL`). The check — at evaluation
-/// (diff review, item 5): parsing does not set it.
+/// The oddity `ORDER3_DECODE` — only when the cubic function has a node whose value after `Decode`
+/// is outside `Range` (by the samples, like `ORDER3_SMALL`). The check — at evaluation: parsing
+/// does not set it.
 #[test]
 fn order3_decode_quirk_by_nodes() {
     let quirk = |samples: &[u32], extra: &str| {
@@ -484,11 +484,11 @@ fn order3_decode_quirk_by_nodes() {
     assert!(!quirk(&[0, 255, 0], "/Order 3 /Decode [-0.5 1.5]"));
 }
 
-/// Diff review of S1-28, item 5: the walk over the samples of the `ORDER3_DECODE` check — at the
-/// first evaluation, its work — in `cost` before it (the caller subtracts `cost` from the remainder
-/// of `function_ops` before the evaluation): the sample reads at the outputs where `Decode` is
-/// wider than `Range`. After the check `cost` is the old one; without such an output there is no
-/// check. For a stitching function — the work of all subfunctions, the check — of all at once.
+/// The walk over the samples of the `ORDER3_DECODE` check — at the first evaluation, its work — in
+/// `cost` before it (the caller subtracts `cost` from the remainder of `function_ops` before the
+/// evaluation): the sample reads at the outputs where `Decode` is wider than `Range`. After the
+/// check `cost` is the old one; without such an output there is no check. For a stitching function
+/// — the work of all subfunctions, the check — of all at once.
 #[test]
 fn order3_decode_scan_in_cost() {
     // `Size [5 4]`, 3 outputs, one (the second) has `Decode` wider than `Range`.
@@ -538,10 +538,10 @@ fn order3_decode_scan_in_cost() {
     assert_eq!(before - f.cost(), 2 * 20 + 3);
 }
 
-/// A finding of the security review of S1-28: a stitching function of depth 30, at each level
-/// `/Functions [F F]` with one and the same subfunction (one object): the work of the node check —
-/// the samples of the sampled function once and 2 walk steps per level (without accounting for the
-/// shared nodes it would be 2³⁰ times); `cost` and the evaluation — without a walk over paths.
+/// A stitching function of depth 30, at each level `/Functions [F F]` with one and the same
+/// subfunction (one object): the work of the node check — the samples of the sampled function once
+/// and 2 walk steps per level (without accounting for the shared nodes it would be 2³⁰ times);
+/// `cost` and the evaluation — without a walk over paths.
 #[test]
 fn order3_decode_scan_shared_dag() {
     let samples: Vec<u32> = (0..60).map(|k| (k * 37 % 256) as u32).collect();
@@ -570,10 +570,10 @@ fn order3_decode_scan_shared_dag() {
     assert_eq!(before - f.cost(), 20 + 2 * 30);
 }
 
-/// R1 S1-28: `Order 3` with a narrow `Range` and a wider `Decode` — by ISO 32000-1 §7.10.2 the
-/// value of the interpolation over the samples after `Decode` is clamped into `Range` only at the
-/// end: the same function with `Range [0 1]` (its `Decode` = `Range`), clamped to [0.2, 0.8], bit
-/// for bit.
+/// `Order 3` with a narrow `Range` and a wider `Decode` — by ISO 32000-1 §7.10.2 the value of the
+/// interpolation over the samples after `Decode` is clamped into `Range` only at the end: the
+/// same function with `Range [0 1]` (its `Decode` = `Range`), clamped to [0.2, 0.8], bit for bit.
+///
 #[test]
 fn order3_narrow_range_clips_result() {
     let samples = [0u8, 255, 255, 0, 64];
@@ -641,7 +641,7 @@ fn linearity(
     let page = doc.page(1).expect("page 1").expect("page");
     let inks = interpreter.inks(&page).expect("colourants");
     let options = Options::default();
-    // `/No` (S1-50 Ts5a) — a means of the alternate path: the colourant is not on the device.
+    // `/No` — a means of the alternate path: the colourant is not on the device.
     let planes = planes_status(&inks.inks, &options.limits, &[b"No".to_vec()]).expect("plates");
     let mut first = First(None);
     interpreter.run(&page, &mut first).expect("run");
@@ -661,7 +661,7 @@ fn linearity(
 }
 
 /// Separation with a DeviceCMYK alternate and a type 2 function with exponent `n`; the colourant
-/// `/No` — in `unavailable` ([`linearity`]), via the alternate (S1-15 R5; S1-50 Ts5a).
+/// `/No` — in `unavailable` ([`linearity`]), via the alternate.
 fn separation(n: &str) -> String {
     format!(
         "[/Separation /No /DeviceCMYK <</FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] \
@@ -669,7 +669,7 @@ fn separation(n: &str) -> String {
     )
 }
 
-/// §6.9 (diff review of part 2, item 7): the device colourants directly — 'linear always'.
+/// §6.9: the device colourants directly — 'linear always'.
 #[test]
 fn device_cmyk_is_always_linear() {
     let (kind, answers) = linearity(
@@ -717,9 +717,9 @@ fn icc_based_by_link() {
     assert_eq!(answers, [false, true, false]);
 }
 
-/// §22.2 item 2 (S1-28 R4): Lab and ICCBased with `Range` outside [0, 1] are checked via the link,
-/// like ICC (was 'undetermined', the R11 (a) branch); for ICCBased with `Range` wider than [0, 1]
-/// at values inside [0, 1] the answers are the same as for the same profile without `Range`.
+/// §22.2 item 2: Lab and ICCBased with `Range` outside [0, 1] are checked via the link, like ICC
+/// (was 'undetermined', the R11 (a) branch); for ICCBased with `Range` wider than [0, 1] at values
+/// inside [0, 1] the answers are the same as for the same profile without `Range`.
 #[test]
 fn lab_and_wide_range_icc_by_link() {
     let (lab, _) = linearity(

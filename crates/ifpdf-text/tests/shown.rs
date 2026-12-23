@@ -1,6 +1,6 @@
-//! `Options::shown` and `Options::shown_within` (brief S1-265, T1 to T4, T7). Every page is built
-//! here; expected shares come from each case's construction, partial ones from a 200 × 200
-//! sampling of the glyph's area against the case's own shapes (±0.02).
+//! `Options::shown` and `Options::shown_within`. Every page is built here; expected shares come
+//! from each case's construction, partial ones from a 200 × 200 sampling of the glyph's area
+//! against the case's own shapes (±0.02).
 use ifpdf_model::{Bytes, Document};
 use ifpdf_text::{Error, Options, PageText, Rect, page_text};
 
@@ -763,7 +763,7 @@ fn flag_off_and_list_unchanged() {
     ));
     // The next two pages are where the walks' `substitute_type1` and `font_matrix` answers differ.
     // They guard only: the list's origins and quads take the exact chain, so a leak of either
-    // answer from the follower leaves the list as it is (`result.md` of S1-265, deviation 2).
+    // answer from the follower leaves the list as it is.
     docs.push(simple("", "BT /F 12 Tf 10 10 Td (Helvetica) Tj ET", &[]));
     let t1 = [
         b"<< /Type /Font /Subtype /Type1 /BaseFont /PdfeTestT1 /FirstChar 65 /LastChar 66 \
@@ -958,10 +958,10 @@ fn one_warning(list: &PageText, code: &str) {
     assert!(warnings[0].contains(code), "{warnings:?}");
 }
 
-/// The caller's geometry limits reach the test (security review, finding a). A page of six paints
-/// under `objects` 2, and a glyph under a circle clip, whose flattening makes more than one point,
-/// under `flattened` 1: every glyph `None` and one `text.shown` warning naming `geometry.limit`.
-/// The default limits judge both pages.
+/// The caller's geometry limits reach the test. A page of six paints under `objects` 2, and a
+/// glyph under a circle clip, whose flattening makes more than one point, under `flattened` 1:
+/// every glyph `None` and one `text.shown` warning naming `geometry.limit`. The default limits
+/// judge both pages.
 #[test]
 fn caller_geometry_limits() {
     let doc = halves(3);
@@ -988,11 +988,11 @@ fn caller_geometry_limits() {
     one_warning(&cut, "geometry.limit");
 }
 
-/// Each glyph's scan of the covers is charged (security review, finding b). One run of `N`
-/// glyphs, then a white 1 × 1 box in each of the `N - 1` gaps between their quads: every box
-/// lies in the run's working box and meets no glyph, so every share stays 1, and each glyph's
-/// scan visits every box: at least `N (N - 1)` units. A budget of half that stops the test, with
-/// one `text.shown` warning naming the budget.
+/// Each glyph's scan of the covers is charged. One run of `N` glyphs, then a white 1 × 1 box in
+/// each of the `N - 1` gaps between their quads: every box lies in the run's working box and
+/// meets no glyph, so every share stays 1, and each glyph's scan visits every box: at least `N
+/// (N - 1)` units. A budget of half that stops the test, with one `text.shown` warning naming
+/// the budget.
 #[test]
 fn cover_scan_is_charged() {
     const N: usize = 100;
@@ -1036,10 +1036,10 @@ fn cover_scan_is_charged() {
     one_warning(&half, "budget");
 }
 
-/// Each run's walk up its clip chain is charged (diff review D10). A chain of `D` rectangle
-/// clips, each holding the page, then `R` one-glyph runs apart from each other: each run's
-/// region walks the whole chain, so the work is at least `R D` units while every share stays 1.
-/// A budget of half that stops the test, with one `text.shown` warning naming the budget.
+/// Each run's walk up its clip chain is charged. A chain of `D` rectangle clips, each holding
+/// the page, then `R` one-glyph runs apart from each other: each run's region walks the whole
+/// chain, so the work is at least `R D` units while every share stays 1. A budget of half that
+/// stops the test, with one `text.shown` warning naming the budget.
 #[test]
 fn clip_chain_is_charged() {
     const D: usize = 1000;
@@ -1070,11 +1070,11 @@ fn clip_chain_is_charged() {
     one_warning(&half, "budget");
 }
 
-/// The group frames the test keeps are capped at `geometry.objects` (security review, finding b).
-/// A coloured tiling cell, which stores no form record, draws a group form ten times; the page
-/// then has two objects (the patterned box and a run) and eleven group frames. Under `objects` 4
-/// every glyph is `None`, with one `text.shown` warning naming `geometry.limit`; under the
-/// default the run is judged.
+/// The group frames the test keeps are capped at `geometry.objects`. A coloured tiling cell,
+/// which stores no form record, draws a group form ten times; the page then has two objects (the
+/// patterned box and a run) and eleven group frames. Under `objects` 4 every glyph is `None`,
+/// with one `text.shown` warning naming `geometry.limit`; under the default the run is judged.
+///
 #[test]
 fn group_frames_capped() {
     let page = format!(
@@ -1139,10 +1139,10 @@ fn chain_page(nested: bool) -> Document {
     file("", &page, &content, &forms)
 }
 
-/// The group-chain walk of a cover is charged (security review, finding b). The same box, forms
-/// and run, with the box's group 50 frames deep (nested) or one frame deep (siblings): the walk
-/// from the box's group out to the glyph's costs at least one unit a frame, so the nested page
-/// takes at least 49 more units, and the siblings' work as budget stops it.
+/// The group-chain walk of a cover is charged. The same box, forms and run, with the box's
+/// group 50 frames deep (nested) or one frame deep (siblings): the walk from the box's group
+/// out to the glyph's costs at least one unit a frame, so the nested page takes at least 49
+/// more units, and the siblings' work as budget stops it.
 #[test]
 fn group_chain_is_charged() {
     let mut options = shown_on();
@@ -1179,12 +1179,12 @@ fn big_glyph() -> ([f64; 4], &'static str) {
     )
 }
 
-/// The crossings among the covers of a glyph are charged before the difference (security review,
-/// finding c). Thirty white horizontal and thirty white vertical bars 0.4 pt wide across a glyph,
-/// in one fill (`one`) or in sixty: the same area, so the same share. In one fill the crossings
-/// among the bars are counted by the fill's own normalisation; in sixty the union of the covers
-/// counts the same crossings, and its input costs more, so the sixty fills take no less work. The
-/// one fill's work as budget stops the test on the sixty.
+/// The crossings among the covers of a glyph are charged before the difference. Thirty white
+/// horizontal and thirty white vertical bars 0.4 pt wide across a glyph, in one fill (`one`) or
+/// in sixty: the same area, so the same share. In one fill the crossings among the bars are
+/// counted by the fill's own normalisation; in sixty the union of the covers counts the same
+/// crossings, and its input costs more, so the sixty fills take no less work. The one fill's work
+/// as budget stops the test on the sixty.
 #[test]
 fn crossing_covers_are_charged() {
     const N: usize = 30;
@@ -1227,9 +1227,9 @@ fn crossing_covers_are_charged() {
     one_warning(&stopped, "budget");
 }
 
-/// The covers of one glyph are capped (security review, finding c): 4,097 white boxes of
-/// 0.2 pt, apart, within a glyph's box stop the test without a budget, with one `text.shown`
-/// warning naming `geometry.limit`.
+/// The covers of one glyph are capped: 4,097 white boxes of 0.2 pt, apart, within a glyph's
+/// box stop the test without a budget, with one `text.shown` warning naming
+/// `geometry.limit`.
 #[test]
 fn covers_per_glyph_capped() {
     const COVERS: usize = 4096 + 1;
@@ -1251,9 +1251,9 @@ fn covers_per_glyph_capped() {
     assert!(shown_warnings(&capped)[0].contains("covers of one glyph"));
 }
 
-/// S1-296 P2: text in a font with an unknown `/Encoding` name and a `/ToUnicode` reads the same
-/// with `shown` on, where the geometry walk follows. Catches the pair answering for its follower:
-/// the text of the render's stand-in, Helvetica.
+/// Text in a font with an unknown `/Encoding` name and a `/ToUnicode` reads the same with `shown`
+/// on, where the geometry walk follows. Catches the pair answering for its follower: the text of
+/// the render's stand-in, Helvetica.
 #[test]
 fn unknown_cmap_reads_the_same_with_shown_on() {
     let cmap = b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /T def \

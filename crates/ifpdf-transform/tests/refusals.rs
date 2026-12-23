@@ -1,6 +1,6 @@
-//! S1-52 P1a: refusals of items 2, 5, 9, 10 (own code and place, the document after a failed `run`
-//! — the old one), bombs (`pdf.limit`, no panic or hang) and determinism: two processes give the
-//! same bytes and the same text of `Report` and `Error` with ≥ 8 places (principle 5).
+//! Refusals of items 2, 5, 9, 10 (own code and place, the document after a failed `run` — the old
+//! one), bombs (`pdf.limit`, no panic or hang) and determinism: two processes give the same bytes
+//! and the same text of `Report` and `Error` with ≥ 8 places (principle 5).
 use std::sync::Arc;
 
 use ifpdf_color::Profiles;
@@ -117,7 +117,7 @@ fn based_spaces_refused() {
     let plan = plan();
     // Indexed, `[/Pattern base]`, Separation and DeviceN are converted by P1b (`tests/spaces.rs`);
     // a short table, a function not by the alternate and DeviceN with more than 20 components — a
-    // refusal (brief P1b, items 2, 4).
+    // refusal.
     let names: Vec<String> = (0..21).map(|i| format!("/S{i}")).collect();
     let ones = vec!["1"; 21].join(" ");
     let cases = [
@@ -198,7 +198,7 @@ fn images_shadings_groups_refused() {
         b"0.1 0.2 0.3 rg 0 0 1 1 re f",
         vec![],
     );
-    // `blend: None` (brief P1v, item 2).
+    // `blend: None`.
     refused(
         "group",
         group,
@@ -439,7 +439,7 @@ fn outcome() -> String {
         &pages,
         profiles,
     );
-    // The intents go by `Drop`: the bytes and the report text are compared (S1-211: the
+    // The intents go by `Drop`: the bytes and the report text are compared (the
     // `transform.output_intent` warning of `Keep` is gone with that rule).
     let report = run(&mut doc, &plan(), &Limits::default()).expect("run");
     let bytes = saved(&doc);
@@ -524,10 +524,10 @@ fn form(resources: &str, content: &[u8]) -> Vec<u8> {
 /// kind of the refusal.
 type UncalledCase<'a> = (&'a str, &'a [u8], String, Vec<u8>, &'a str);
 
-/// Diff review P1a, P1: an unused form (object 5) with an image, `sh`, a pattern, a Type 3 font or
-/// `BI` with a named ICC-RGB — `transform.not_ready` with a place in the form, the document is the
-/// old one (item 10 of the brief); P1c: a form in the resources of a called form, itself not
-/// called, is converted as unused.
+/// An unused form (object 5) with an image, `sh`, a pattern, a Type 3 font or `BI` with a named
+/// ICC-RGB — `transform.not_ready` with a place in the form, the document is the old one; P1c: a
+/// form in the resources of a called form, itself not called, is converted as unused.
+///
 #[test]
 fn uncalled_streams_refuse_what_they_cannot_translate() {
     let srgb = stream("/N 3", &profile("ifpdf-color/profiles/sRGB.icc"));
@@ -712,8 +712,8 @@ fn identity_default_cmyk_and_page_intents() {
     );
 }
 
-// S1-263 P6: `Plan::keep_unconverted` leaves what colour conversion cannot convert as
-// written (P6-2), each refusal a warning with its own code (P6-4).
+// `Plan::keep_unconverted` leaves what colour conversion cannot convert as written
+// (P6-2), each refusal a warning with its own code (P6-4).
 
 fn keep(mut plan: Plan) -> Plan {
     plan.keep_unconverted = true;
@@ -850,9 +850,9 @@ fn kept_page_shares_inherited_resources() {
     }
 }
 
-/// K7 (diff review P6, 1): page 3 (content 4) sets DeviceRGB and calls form 5, kept by K1's
-/// DeviceN 6 (ICCBased 7, profile 8); the form's `sc` reads the page's space (§8.6.8), so the
-/// page is kept too, not converted under the form's three operands.
+/// Page 3 (content 4) sets DeviceRGB and calls form 5, kept by K1's DeviceN 6 (ICCBased 7,
+/// profile 8); the form's `sc` reads the page's space (§8.6.8), so the page is kept too, not
+/// converted under the form's three operands.
 #[test]
 fn kept_form_keeps_caller_of_inherited_color() {
     let doc = || {

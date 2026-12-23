@@ -1,12 +1,12 @@
-//! Channel values of a pixel and the planes of a buffer row without a heap allocation per call
-//! (brief S1-286 P1, D2): inline storage up to [`MAX_PLANES`] planes, the heap above it. A wider
-//! [`crate::Layout`] costs only speed: nothing is truncated and no error is returned.
+//! Channel values of a pixel and the planes of a buffer row without a heap allocation per call:
+//! inline storage up to [`MAX_PLANES`] planes, the heap above it. A wider [`crate::Layout`]
+//! costs only speed: nothing is truncated and no error is returned.
 
 use std::ops::{Deref, DerefMut};
 
 /// The most colour channels held inline: four process colourants and nine spot colourants. The
-/// set is kept short because every call fills and moves the whole array (S1-286 P1, V1). Wider
-/// layouts, up to the engine's `ifpdf_color::MAX_SPOTS` (60) spots, take the heap.
+/// set is kept short because every call fills and moves the whole array. Wider layouts, up to
+/// the engine's `ifpdf_color::MAX_SPOTS` (60) spots, take the heap.
 pub(crate) const MAX_CHANNELS: usize = 4 + 9;
 
 /// The most planes of a buffer row held inline: [`MAX_CHANNELS`] colour planes and the alpha,

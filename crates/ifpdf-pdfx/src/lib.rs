@@ -1,12 +1,12 @@
-//! The PDF/X check by ISO 15930 (brief S1-53, R1–R4): the set of rules of parts 1, 3, 4, 6, 7 over
-//! the shared mechanism of `ifpdf-conform`.
+//! The PDF/X check by ISO 15930: the set of rules of parts 1, 3, 4, 6, 7 over the shared mechanism
+//! of `ifpdf-conform`.
 //!
 //! The parts are constants ([`X4`], [`X4p`], [`X1a2001`] …); the claims of a file are by T1
 //! ([`SET`]`.claims`); the table of rules is [`RULES`]: all identifiers of
-//! `docs/tasks/S1-53/requirements.md` (sections 1–4, except the queue rows) with the clauses by
-//! part, the force, the walk and the status. A rule without a function is `NotImplemented` (task
-//! part), a 'not checked' row is `NotChecked` (a reason). The check writes nothing; the same input
-//! gives the same report (principle 5). No rule needs the render (principle 2).
+//! the requirements with the clauses by part, the force, the walk and the status. A rule without a
+//! function is `NotImplemented` (task part), a 'not checked' row is `NotChecked` (a reason). The
+//! check writes nothing; the same input gives the same report (principle 5). No rule needs the
+//! render (principle 2).
 //!
 //! The conversion ([`convert()`], then [`write()`]) is `-dPDFX` of the command line: PDF/X-1a and
 //! PDF/X-3 modes write PDF 1.3, PDF/X-4 writes PDF 1.6 and its claim when the file conforms.
@@ -103,30 +103,30 @@ const fn part(name: &'static str, standard: &'static str, supported: bool) -> Pa
 /// PDF/X-1:2001 (ISO 15930-1:2001, the level without OPI; the OPI level is in the queue).
 pub static X1_2001: Part = part("PDF/X-1:2001", "ISO 15930-1:2001", true);
 /// PDF/X-1a:2001 (ISO 15930-1:2001).
-#[allow(non_upper_case_globals)] // name — by the brief (R3)
+#[allow(non_upper_case_globals)] //
 pub static X1a2001: Part = part("PDF/X-1a:2001", "ISO 15930-1:2001", true);
 /// PDF/X-3:2002 (ISO 15930-3:2002).
 pub static X3_2002: Part = part("PDF/X-3:2002", "ISO 15930-3:2002", true);
 /// PDF/X-1a:2003 (ISO 15930-4:2003).
-#[allow(non_upper_case_globals)] // name — by the brief (R3)
+#[allow(non_upper_case_globals)] //
 pub static X1a2003: Part = part("PDF/X-1a:2003", "ISO 15930-4:2003", true);
 /// PDF/X-3:2003 (ISO 15930-6:2003).
 pub static X3_2003: Part = part("PDF/X-3:2003", "ISO 15930-6:2003", true);
 /// PDF/X-4 (ISO 15930-7:2010).
 pub static X4: Part = part("PDF/X-4", "ISO 15930-7:2010", true);
 /// PDF/X-4p (ISO 15930-7:2010, Annex A).
-#[allow(non_upper_case_globals)] // name — by the brief (R3)
+#[allow(non_upper_case_globals)] //
 pub static X4p: Part = part("PDF/X-4p", "ISO 15930-7:2010", true);
 /// PDF/X-2:2003 (ISO 15930-5:2003): recognized, there are no rules (in the queue).
 pub static X2_2003: Part = part("PDF/X-2:2003", "ISO 15930-5:2003", false);
 /// PDF/X-5g (ISO 15930-8:2010): recognized, there are no rules (in the queue).
-#[allow(non_upper_case_globals)] // name — by the brief (R3)
+#[allow(non_upper_case_globals)] //
 pub static X5g: Part = part("PDF/X-5g", "ISO 15930-8:2010", false);
 /// PDF/X-5pg (ISO 15930-8:2010): recognized, there are no rules (in the queue).
-#[allow(non_upper_case_globals)] // name — by the brief (R3)
+#[allow(non_upper_case_globals)] //
 pub static X5pg: Part = part("PDF/X-5pg", "ISO 15930-8:2010", false);
 /// PDF/X-5n (ISO 15930-8:2010): recognized, there are no rules (in the queue).
-#[allow(non_upper_case_globals)] // name — by the brief (R3)
+#[allow(non_upper_case_globals)] //
 pub static X5n: Part = part("PDF/X-5n", "ISO 15930-8:2010", false);
 
 static PARTS: [&Part; 11] = [
@@ -149,10 +149,10 @@ pub(crate) fn base13(part: &Part) -> bool {
         .any(|old| **old == *part)
 }
 
-/// Rules whose old-part variant is written (brief P3v–P6, D1: the gate was lifted rule by rule).
-/// Since stage D the list holds every rule with an old-part clause; the gate in `run` stays as a
-/// guard: a future rule with an old-part clause and no entry here gives `unchecked` "landing P6"
-/// under that part, which `no_rule_not_implemented` (all five old parts) catches.
+/// Rules whose old-part variant is written (the gate was lifted rule by rule). Since stage D the
+/// list holds every rule with an old-part clause; the gate in `run` stays as a guard: a future
+/// rule with an old-part clause and no entry here gives `unchecked` "landing P6" under that
+/// part, which `no_rule_not_implemented` (all five old parts) catches.
 const OLD_READY: [&str; 55] = [
     color::DEVICE_SPACE,
     color::COLORIMETRIC_FORBIDDEN,
@@ -212,8 +212,8 @@ const OLD_READY: [&str; 55] = [
 ];
 
 /// The rule `id` runs under the old parts (X-1:2001, X-1a:2001, X-3:2002, X-1a:2003,
-/// X-3:2003): its variant by part is written (brief P3v–P6, stage D). Since stage D every
-/// rule with an old-part clause has it; a rule without one is gated (see `OLD_READY`).
+/// X-3:2003): its variant by part is written. Since stage D every rule with an old-part
+/// clause has it; a rule without one is gated (see `OLD_READY`).
 pub fn old_variant(id: &str) -> bool {
     OLD_READY.contains(&id)
 }

@@ -1,9 +1,9 @@
-//! Per-line results of a run with resuming after an interruption (brief S1-36, R8 (v)): each
-//! finished task 'page × resolution' is appended as a JSON line to `progress.jsonl` of the report
-//! directory; a run with `--resume` and the same `--out` takes the finished lines and does not
-//! repeat their tasks. The first line is the run header (command, side, recipes): a foreign header
-//! is an error, not a mixed report. A line that could not be read (cut off by a write) counts as
-//! not done.
+//! Per-line results of a run with resuming after an interruption: each finished task 'page ×
+//! resolution' is appended as a JSON line to `progress.jsonl` of the report directory; a run with
+//! `--resume` and the same `--out` takes the finished lines and does not repeat their tasks. The
+//! first line is the run header (command, side, recipes): a foreign header is an error, not a
+//! mixed report. A line that could not be read (cut off by a write) counts as not done.
+//!
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -23,7 +23,7 @@ use crate::smooth::{SmoothStats, Source};
 use crate::{Bits, Error, Frame, hex, inks, parse_sha256};
 
 /// File format: `2` — a header with the limits of the run, a line with `gate`, `side_bands` and
-/// `plates_single` (diff review of part 1 of S1-36, Zh2, questions 2–3; rebase risk 2).
+/// `plates_single` (rebase risk 2).
 pub const FORMAT: &str = "gsref-progress-2";
 /// File name in the report directory.
 pub const FILE: &str = "progress.jsonl";
@@ -46,8 +46,8 @@ const NO_REFERENCE: [&str; 14] = [
     "stand.spool",
 ];
 
-/// Reasons why a twin is not accepted (`DpiResult::twin_refusal`, brief S1-41, R8): the codes of
-/// 'no reference' and `gs.bands`.
+/// Reasons why a twin is not accepted (`DpiResult::twin_refusal`): the codes of 'no reference'
+/// and `gs.bands`.
 const TWIN_REFUSAL: [&str; 1] = ["gs.bands"];
 
 /// Codes of a comparison refusal (`UnitResults::refusal`).
@@ -466,12 +466,12 @@ pub fn dpi_from(v: &Value) -> Option<DpiResult> {
             .map(|g| g.as_str().map(str::to_string))
             .collect::<Option<Vec<_>>>()?,
         twin: verdict_of(v.get("twin")?)?,
-        // Fields of S1-41, part 3 (R8): the lines of the earlier stand do not have them — default.
+        // The lines of the earlier stand do not have them — default.
         twin_cid: match v.get("twin_cid") {
             None => false,
             Some(b) => b.as_bool()?,
         },
-        // Fields of S1-74, P2 (R2): the lines of the earlier stand do not have them — default.
+        // The lines of the earlier stand do not have them — default.
         twin_symbol: match v.get("twin_symbol") {
             None => false,
             Some(b) => b.as_bool()?,
@@ -790,7 +790,7 @@ mod tests {
             result(
                 Outcome::Refused(Refusal {
                     kind: RefusalKind::NotReady,
-                    reason: "S1-99: x".into(),
+                    reason: "kept: x".into(),
                     detail: String::new(),
                 }),
                 Vec::new(),
@@ -812,8 +812,8 @@ mod tests {
         assert_eq!(dpi_from(&json!({"dpi": 1})), None);
     }
 
-    /// A `stand.spool` line (S1-75-P4b, E7) reads back, as a twin refusal too, so `--resume`
-    /// keeps the outcome.
+    /// A `stand.spool` line reads back, as a twin refusal too, so `--resume` keeps the
+    /// outcome.
     #[test]
     fn stand_spool_round_trip() {
         let mut twin = result(Outcome::NoReference("gs.memory"), Vec::new());
@@ -828,8 +828,8 @@ mod tests {
         }
     }
 
-    /// A journal line before S1-74, P2 (without `twin_symbol` and `symbol_fonts`) is read with
-    /// default values; the other fields — as written.
+    //
+    //
     #[test]
     fn line_without_symbol_fields() {
         let case = result(Outcome::NoReference("gs.memory"), Vec::new());

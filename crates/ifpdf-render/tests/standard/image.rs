@@ -1,6 +1,6 @@
-//! The image cells (brief S1-252 P3a, "Image keys"): each key branch of unpacking and masking,
-//! the forbidden decoding rows, the inline abbreviations, and the places where the image painter
-//! branches. Every image is drawn on the square 2…14 pt.
+//! The image cells: each key branch of unpacking and masking, the forbidden decoding rows, the
+//! inline abbreviations, and the places where the image painter branches. Every image is drawn
+//! on the square 2…14 pt.
 use crate::common::{SRGB, stream};
 use crate::standard::colour::{M, Space, hex, mask_gs, quant, space, uncoloured};
 use crate::{Objs, Page, SQUARE, page};
@@ -440,7 +440,7 @@ fn masks() -> Vec<Page> {
         "",
         "",
     ));
-    // A colour key mask longer than 2·n (8.9.6.4: 2·n numbers): the image left out (S1-263 P5-5).
+    // A colour key mask longer than 2·n (8.9.6.4: 2·n numbers): the image left out.
     out.push(img(
         "img.keymask.long",
         "/Width 2 /Height 2 /BitsPerComponent 8 /ColorSpace /DeviceGray /Mask [0 0 0 0]",
@@ -536,10 +536,10 @@ fn smasks() -> Vec<Page> {
     out
 }
 
-/// S1-263 P1-3: an image whose `/SMask` dictionary is no soft-mask image (Tables 87, 143, 5);
-/// P1-4: the plain DeviceGray image of [`depths`] with an `/SMask` that is a name (Table 87).
-/// `no_bpc` (read at 1 bit, as gs: its twin `img.twin.smask1`) has samples that tell 1 bit from 8.
-/// S1-263 P2-5: `no_height`, `width0`, `bpc_name`, one per return of `soft_mask` without a row.
+/// An image whose `/SMask` dictionary is no soft-mask image (Tables 87, 143, 5); P1-4: the plain
+/// DeviceGray image of [`depths`] with an `/SMask` that is a name (Table 87). `no_bpc` (read at 1
+/// bit, as gs: its twin `img.twin.smask1`) has samples that tell 1 bit from 8. `no_height`,
+/// `width0`, `bpc_name`, one per return of `soft_mask` without a row.
 fn smask_dicts() -> Vec<Page> {
     let gray = |keys: &str| image(&format!("/ColorSpace /DeviceGray {keys}"), &[255; 4]);
     let bad: [(&str, Vec<u8>); 8] = [
@@ -1048,9 +1048,9 @@ fn places() -> Vec<Page> {
 /// The mask samples of `img.smask_bad.no_bpc`: columns at 8 bits, rows at 1 bit.
 const NO_BPC: [u8; 4] = [0x00, 0xFF, 0x00, 0xFF];
 
-/// The natural twins of forbidden image cells (diff review of P3a, item 5): the image without its
-/// broken key, the JBIG2 data as a one-bit mask and gray image, the RunLength samples unpacked;
-/// the mask without `/BitsPerComponent` read at 1 bit (S1-263 P1-3).
+/// The natural twins of forbidden image cells: the image without its broken key, the JBIG2 data
+/// as a one-bit mask and gray image, the RunLength samples unpacked; the mask without
+/// `/BitsPerComponent` read at 1 bit.
 fn twins() -> Vec<Page> {
     let mut o = Objs::default();
     let s = o.add(image(

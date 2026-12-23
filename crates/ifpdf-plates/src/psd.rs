@@ -1,12 +1,12 @@
-//! PSD CMYK 8 and 16 bit — devices `psdcmyk`, `psdcmyk16` (brief S1-78, P1, item 2).
+//! PSD CMYK 8 and 16 bit — devices `psdcmyk`, `psdcmyk16`.
 //!
 //! The format is the Adobe Photoshop File Format Specification: the header `8BPS`, version 1, mode
 //! 4 (CMYK), the colour mode and layer sections of length 0, compression 0, channel planes in a
-//! row, big-endian. Where the description leaves a choice — as the gs measurement
-//! (`docs/tasks/S1-78/measurements.md`, 'P1'): resources 1006, 1007, 1005, 1039 in this order, spot
-//! ink channels in ascending bytes of the name. The resource size is by the format description: the
-//! padding byte to even comes after the data and is not in the size (in gs it is — we do not repeat
-//! that).
+//! row, big-endian. Where the description leaves a choice — as the gs measurement: resources 1006,
+//! 1007, 1005, 1039 in this order, spot ink channels in ascending bytes of the name. The resource
+//! size is by the format description: the padding byte to even comes after the data and is not in
+//! the size (in gs it is — we do not repeat that).
+//!
 //!
 //! The channel value is 255 − ink (65535 − ink): an inverted plate. The plane of channel k, row y —
 //! at the offset `data start + (k·H + y)·W·b`: rows accumulate by channels and are written as a
@@ -25,8 +25,8 @@ pub const PSD_MAX_SIDE: u32 = 30_000;
 pub const PSD_MAX_CHANNELS: usize = 56;
 /// The largest channel name length: a Pascal string, the length is a byte.
 pub const PSD_NAME_MAX: usize = 255;
-/// The threshold of accumulated bytes (all channels): beyond it — writes in blocks (diff review of
-/// P1, D1).
+/// The threshold of accumulated bytes (all channels): beyond it — writes in blocks.
+///
 pub const PSD_FLUSH_BYTES: usize = 8 << 20;
 
 /// A spot ink channel: the plate, the ink name from the PDF as is, and the CMYK equivalent (frac
@@ -108,7 +108,7 @@ pub fn psd_size(w: u32, h: u32, bits: Bits, names: &[&[u8]], icc: Option<usize>)
     (26 + 4 + 4 + resources + 4 + 2).saturating_add(data)
 }
 
-/// The value of 1007 by the equivalent: 65535 − ⌊e·65535/32760 + ½⌋ (gs measurement, brief item 2).
+/// The value of 1007 by the equivalent: 65535 − ⌊e·65535/32760 + ½⌋ (gs measurement).
 fn display_value(e: u16) -> u16 {
     let scaled = (2 * u64::from(e) * 65_535 + u64::from(FULL)) / (2 * u64::from(FULL));
     65_535 - u16::try_from(scaled.min(65_535)).unwrap_or(u16::MAX)
@@ -138,8 +138,8 @@ fn head(
 ) -> Result<Vec<u8>, Error> {
     let channels = u16::try_from(4 + spots.len())
         .map_err(|_| Error::Usage(format!("channels {}", 4 + spots.len())))?;
-    // Resource 1005: round(r·65,536) in 16.16 per axis, as gs (brief S1-78 P2b, decision 3;
-    // measured with and without a downscale: trunc misses 5 of 12 axis values).
+    // Resource 1005: round(r·65,536) in 16.16 per axis, as gs (measured with and without a
+    // downscale: trunc misses 5 of 12 axis values).
     let fixed = |r: f64| {
         let v = (r * 65_536.0).round();
         if v >= 0.0 && v <= f64::from(u32::MAX) {
@@ -299,7 +299,7 @@ mod tests {
 
     #[test]
     fn display_value_matches_gs_measure() {
-        // `Gold` [0 0.2 0.8 0.1] in frac 32760 → `ffff cccc 3333 e665` (measurements.md, P1).
+        // `Gold` [0 0.2 0.8 0.1] in frac 32760 → `ffff cccc 3333 e665`.
         let e = [0u16, 6552, 26208, 3276];
         let got: Vec<u16> = e.iter().map(|&v| display_value(v)).collect();
         assert_eq!(got, [0xffff, 0xcccc, 0x3333, 0xe665]);

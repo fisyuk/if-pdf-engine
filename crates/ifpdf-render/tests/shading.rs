@@ -1,17 +1,17 @@
-//! A3 S1-19: shadings of types 2 and 3 against gs. The reference plate hashes are in
-//! `tests/shading.tsv` (one row per case × device × resolution, like `synthetic.tsv` of S1-14).
+//! Shadings of types 2 and 3 against gs. The reference plate hashes are in `tests/shading.tsv`
+//! (one row per case × device × resolution).
 //!
 //! - `hashes`: everywhere, without gs: the own render against the file.
 //! - `with_gs`: on macOS: the gs reference (the stand recipe with the profiles `gsref.txt`) against
 //!   the file and the own render; the file is recomputed with `PDFE_RENDER_REGEN=1`.
-//! - `built_as_described`: on macOS: gs run by the command line of the description (`research/26`,
-//!   'Sources') gives the `sha` of the §17 row (a check of the build, R15).
+//! - `built_as_described`: on macOS: gs run by the command line of the description gives the `sha`
+//!   of the §17 row (a check of the build, R15).
 //! - `PDFE_SHADE_ONLY=<substring>`: only the cases with the substring in the name (debugging).
-//! - Check A2 of S1-36 (`common::render_with`): the full set of band heights (1, 2, 3, 7, 64,
-//!   random) and the passes are for all jobs of the cases in [`full_a2`] (the first case with each
-//!   feature of [`A2_FEATURES`]); for the others, bands of 7 rows on the jobs of the first
-//!   resolution, without the 'draft' at 8 and 16 bits; an input with the same settings is checked
-//!   once per process, with the deepest of the requested depths ([`render_case`]).
+//! - The full set of band heights (1, 2, 3, 7, 64, random) and the passes are for all jobs of the
+//!   cases in [`full_a2`] (the first case with each feature of [`A2_FEATURES`]); for the others,
+//!   bands of 7 rows on the jobs of the first resolution, without the 'draft' at 8 and 16 bits; an
+//!   input with the same settings is checked once per process, with the deepest of the requested
+//!   depths ([`render_case`]).
 //! - The list of known differences `tests/shading_known.tsv`: [`KNOWN_DEFAULT`],
 //!   `PDFE_SHADE_KNOWN=1|0`; the rules are in [`settle`].
 
@@ -45,9 +45,9 @@ const HINT: &str = "recompute: PDFE_RENDER_REGEN=1 cargo test -p ifpdf-render --
 const KNOWN_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/shading_known.tsv");
 
 /// Whether the list of known differences of types 2 and 3 (`KNOWN_FILE`) is on by default. Until
-/// Ilya has decided whether to land part 2 with the remainder (the coordinator's answer to
-/// `stop.md` c90860ac, item 5): no, A3 requires all jobs to match. `PDFE_SHADE_KNOWN=1` turns the
-/// list on, `PDFE_SHADE_KNOWN=0` turns it off; any other value is an error.
+/// the maintainer has decided whether to land part 2 with the remainder: no, A3 requires all jobs
+/// to match. `PDFE_SHADE_KNOWN=1` turns the list on, `PDFE_SHADE_KNOWN=0` turns it off; any other
+/// value is an error.
 const KNOWN_DEFAULT: bool = false;
 
 /// A3 job: case, device, resolution.
@@ -211,8 +211,8 @@ impl Job<'_> {
             Device::Tiffsep => Bits::Eight,
             Device::Psd16 => Bits::Sixteen,
         };
-        // The names (a) in the set are only a means (146–148, the tints and tones of `branches.rs`,
-        // S1-50 Ts5a).
+        // The names (a) in the set are only a means (146–148, the tints and tones of
+        // `branches.rs`).
         o.unavailable = common::names_means();
         o
     }
@@ -244,21 +244,21 @@ fn all_cases() -> Vec<Case> {
         .chain(meshes::research26())
         .chain(mesh_families::all())
         .chain(meshes::review())
-        // The R11 branches (S1-28).
+        // The R11 branches.
         .chain(branches::all())
-        // The start of a shading pattern (brief S1-73 P1, T3).
+        // The start of a shading pattern.
         .chain(cases::starts())
-        // Text with a shading pattern (brief S1-73 P2, step 1).
+        // Text with a shading pattern.
         .chain(cases::text_patterns())
-        // Fill and stroke with a shading part in the implicit group (brief S1-85, check 2).
+        // Fill and stroke with a shading part in the implicit group.
         .chain(cases::fill_strokes())
         .map(drawn_since_p5)
         .collect()
 }
 
-/// The gs complaint kinds (R8, 'Ilya') refused the page before S1-263 P5 and are drawn since: the
-/// normal mode is 'matched' with gs, but the cases whose shading is left out with its record where
-/// gs draws (`with_gs` at S1-263 P5: own 0 where gs paints); the 'draft' rows stay as they were.
+//
+//
+//
 fn drawn_since_p5(mut case: Case) -> Case {
     const LEFT_OUT: &[&str] = &["r26-167", "r26-168", "r26-169", "ос-024"];
     if matches!(case.expect, Expect::NotReady("Ilya")) {
@@ -271,14 +271,14 @@ fn drawn_since_p5(mut case: Case) -> Case {
     case
 }
 
-/// Cases rendered at every resolution of [`Case::ppis`] (S1-81-P4, step (e)); every other case only
-/// at its first resolution, with its A2 depth. The cases whose gs rows changed at 150, 300 or 600
-/// ppi while their 72 ppi rows did not (`pdf-e` history of `shading.tsv`, `f8be8bbdd` and
-/// `9d2b5f81a`; `docs/tasks/S1-81-P4/measurements.md`), then one case per shading type and per
-/// mechanism that reads the device pixel size: type 1 (`f-000`), type 2 with a sampled function and
-/// `Extend` (`os-002`), type 3 with `Extend` (`r-002`), type 4 (`s-000`), type 5 (`s-001`; types 6
-/// and 7: the first list, patch subdivision), smoothness `/SM` (`r11-f-r1`), the draft path
-/// (`os-041`).
+/// Cases rendered at every resolution of [`Case::ppis`]; every other case only at its first
+/// resolution, with its A2 depth. The cases whose gs rows changed at 150, 300 or 600 ppi while
+/// their 72 ppi rows did not (`pdf-e` history of `shading.tsv`, `f8be8bbdd` and `9d2b5f81a`), then
+/// one case per shading type and per mechanism that reads the device pixel size: type 1 (`f-000`),
+/// type 2 with a sampled function and `Extend` (`os-002`), type 3 with `Extend` (`r-002`), type 4
+/// (`s-000`), type 5 (`s-001`; types 6 and 7: the first list, patch subdivision), smoothness `/SM`
+/// (`r11-f-r1`), the draft path (`os-041`).
+///
 const ALL_PPIS: [&str; 18] = [
     "с-002",
     "с-007",
@@ -406,8 +406,8 @@ fn own_smooth(
     own_smooth_with(job, twin, &job.options())
 }
 
-/// [`own_smooth`] with the parameters `base` (a row of the variant: with the kind in the set, brief
-/// S1-50).
+/// [`own_smooth`] with the parameters `base` (a row of the variant: with the kind in the set).
+///
 fn own_smooth_with(
     job: &Job<'_>,
     twin: &[u8],
@@ -442,9 +442,9 @@ fn own_smooth_on(
 
 /// The page of the own side in the comparison with gs. A type 1 [`Expect::SmoothStandard`] case
 /// draws its `equivalent`, the page of the gs side: the strip count of the page `/SM` moves single
-/// edge pixels in gs and in the engine alike, so both sides draw one page (S1-197, measure
-/// `s197_f1`; coordinator ruling of 2026-12-14). The twin and the blank of such a case are at the
-/// `/SM` of the equivalent. The file row keeps the own hash of the case page.
+/// edge pixels in gs and in the engine alike, so both sides draw one page. The twin and the blank
+/// of such a case are at the `/SM` of the equivalent. The file row keeps the own hash of the case
+/// page.
 fn compared_page<'a>(job: &Job<'a>) -> &'a [u8] {
     let pdf = &job.case.pdf;
     let type1 = pdf
@@ -457,8 +457,8 @@ fn compared_page<'a>(job: &Job<'a>) -> &'a [u8] {
 }
 
 /// A type 1 [`Expect::SmoothStandard`] job of [`random_r11::LIST_COLORS`]: it may differ from gs
-/// without `pdf.by_standard`, which the type 1 paint pass does not write (case 2 of `f1` in `random_r11.rs`, the gs
-/// list-end colour of `research/26` §20.4 item 4; coordinator ruling of 2026-12-14 on S1-197).
+/// without `pdf.by_standard`, which the type 1 paint pass does not write (case 2 of `f1` in
+/// `random_r11.rs`).
 fn listed(job: &Job<'_>, device: &str, ppi: u32) -> bool {
     !std::ptr::eq(compared_page(job), job.case.pdf.as_slice())
         && random_r11::LIST_COLORS
@@ -481,7 +481,7 @@ fn smooth_value(own: &ifpdf_render::Rendered, twin: &ifpdf_render::Rendered) -> 
 /// each depth that is deeper than the one already passed: `with_gs` draws a job twice, `hashes` and
 /// `with_gs` use the same jobs, and the input of the 'smooth colour' twin can be a job of another
 /// case with another depth. The result is the deepest of the requested depths in any order of
-/// requests (decision of the coordinator, narrow review of landing 3, item 5).
+/// requests.
 fn render_case(pdf: &[u8], options: &Options, depth: A2) -> Result<ifpdf_render::Rendered, Error> {
     render_at(pdf, options, a2_depth(pdf, options, depth))
 }
@@ -522,8 +522,8 @@ fn render_at(pdf: &[u8], options: &Options, depth: A2) -> Result<ifpdf_render::R
     render_with(&doc, &page, options, depth)
 }
 
-/// What the checks take from a render (S1-81-P4): the plate hash, the size, the warning and
-/// repair codes, «by the standard», the counts.
+/// What the checks take from a render: the plate hash, the size, the warning and repair
+/// codes, «by the standard», the counts.
 #[derive(Clone, Debug, PartialEq)]
 struct Seen {
     hash: String,
@@ -557,9 +557,9 @@ impl Seen {
 /// Cell of [`render_seen`]: filled once, the other callers wait for it.
 type SeenCell = std::sync::Arc<std::sync::OnceLock<Result<Seen, Error>>>;
 
-/// [`render_case`] reduced to [`Seen`], once per process for an input with the same options
-/// (S1-81-P4): `hashes` and `with_gs` render the same jobs, `with_gs` some of them twice;
-/// the same input with the same options gives the same render (principle 5), so the second
+/// [`render_case`] reduced to [`Seen`], once per process for an input with the same
+/// options: `hashes` and `with_gs` render the same jobs, `with_gs` some of them twice; the
+/// same input with the same options gives the same render (principle 5), so the second
 /// caller takes the first one's result. The key is the input bytes and the whole `Options`.
 /// The A2 check is not cached: a depth [`a2_depth`] still asks for renders again with it.
 /// `seen_cache_equals_render` compares the cache with a render without it.
@@ -592,9 +592,9 @@ fn render_seen(pdf: &[u8], options: &Options, depth: A2) -> Result<Seen, Error> 
     seen
 }
 
-/// Features that select the full A2 set ([`a2_features`]; coordinator's decision 'A10 and the time
-/// of `shading`', item 3, and narrow review of landing 3, item 2): the kind of shading (types 1–7)
-/// and the band code branches that the case sets.
+/// Features that select the full A2 set ([`a2_features`]): the kind of shading (types 1–7) and the
+/// band code branches that the case sets.
+///
 const A2_FEATURES: [&str; 20] = [
     "тип 1",
     "тип 2",
@@ -624,10 +624,10 @@ const A2_FEATURES: [&str; 20] = [
 /// CMYK: bands and assembly with spot colourants); a fill: without the compositor, a content stream
 /// with a path-fill operator (`f`, `f*`, `F`, `B`, `B*`, `b`, `b*`) and a device colour (`k`, `g`,
 /// `rg`): the band command `Put`; 'draft'; a 'smooth colour' mask with a twin; a shading left out
-/// with its record (an expected refusal before S1-263 P5);
-/// a warning. The operators are searched only in streams (the word `f` is in the `xref` table). 8
-/// and 16 bits, the resolutions of the case and a result-error are jobs of the case: the full set
-/// runs on all of them.
+/// with its record; a warning. The operators are searched only in streams (the word `f` is in the
+/// `xref` table). 8 and 16 bits, the resolutions of the case and a result-error are jobs of the
+/// case: the full set runs on all of them.
+///
 fn a2_features(case: &Case) -> Vec<&'static str> {
     let has = |pattern: &[u8]| case.pdf.windows(pattern.len()).any(|w| w == pattern);
     let streams = content_streams(&case.pdf);
@@ -708,8 +708,8 @@ fn full_a2(cases: &[Case]) -> Vec<bool> {
 
 /// The full A2 set covers every selection feature of [`A2_FEATURES`], the shading kind (types 1–7)
 /// and the band code branches: a feature that is no longer found in the bytes and fields of the
-/// cases fails the test instead of silently moving its cases to the light check (narrow review of
-/// landing 3, item 4).
+/// cases fails the test instead of silently moving its cases to the light check.
+///
 #[test]
 fn full_a2_covers_kinds_and_branches() {
     let cases = all_cases();
@@ -740,8 +740,8 @@ static GS_LOCK: Mutex<()> = Mutex::new(());
 fn parallel<T: Send>(jobs: &[Job<'_>], f: impl Fn(&Job<'_>) -> T + Sync) -> Vec<T> {
     let next = AtomicUsize::new(0);
     let out: Mutex<Vec<Option<T>>> = Mutex::new((0..jobs.len()).map(|_| None).collect());
-    // Threads: by `RUST_TEST_THREADS` if it is set (on the Mac the Claude Code environment sets it,
-    // the load rule), otherwise by the number of cores: in CI the jobs take all the cores.
+    // Threads: by `RUST_TEST_THREADS` if it is set, otherwise by the number of cores: in CI the
+    // jobs take all the cores.
     let threads = std::env::var("RUST_TEST_THREADS")
         .ok()
         .and_then(|v| v.trim().parse::<usize>().ok())
@@ -786,9 +786,9 @@ fn not_ready_result<T>(result: Result<T, Error>, label: &str) -> Result<(String,
     }
 }
 
-/// The rows that left 'matched' by the S1-50 kind (brief S1-50, 'Sets with gs references'; a
-/// variant by row, [`common::KindRow`]): the file holds the gs hash; own ≠ it, the kind count > 0,
-/// the render with the kind in the set = it.
+//
+//
+//
 const KIND_ROWS: &[KindRow] = &[
     KindRow {
         case: "c-005",
@@ -1531,7 +1531,7 @@ fn kind_hash(job: &Job<'_>, row: &KindRow) -> Result<String, String> {
         .map_err(|e| format!("render with the kind: {e}"))
 }
 
-/// Parameters of the comparison with gs: for a variant row, with the kind in the set (brief S1-50).
+/// Parameters of the comparison with gs: for a variant row, with the kind in the set.
 fn compared_options(job: &Job<'_>) -> Options {
     match kind_of(job) {
         Some(row) => with_kind(&job.options(), row),
@@ -1630,8 +1630,8 @@ fn hashes() {
     let only = std::env::var_os("PDFE_SHADE_ONLY").is_some();
     let (jobs, sampled) = common::shared::sample("shading hashes", jobs(&cases), only);
     let file = read_file();
-    // `PDFE_SHADE_DUMP=<file>`: the own hashes of all jobs (rollbacks of A2,
-    // `method/rollbacks.py`).
+    // `PDFE_SHADE_DUMP=<file>`: the own hashes of all jobs (rollbacks of
+    // A2).
     let dump_to = std::env::var_os("PDFE_SHADE_DUMP");
     let own: Mutex<Vec<String>> = Mutex::new(Vec::new());
     let verdicts: Vec<Verdict> = parallel(&jobs, |job| {
@@ -1834,7 +1834,7 @@ fn with_gs() {
             _ => reference,
         };
         if let Some((twin, blank)) = job.case.expect.smooth(job.draft) {
-            // By the standard where gs is wrong in colour (S1-28): the own render writes
+            // By the standard where gs is wrong in colour: the own render writes
             // `pdf.by_standard`: a difference from gs is allowed, the size is `std`.
             let or_standard = matches!(job.case.expect, Expect::SmoothOrStandard { .. })
                 && own_smooth(job, twin).is_ok_and(|(own, _)| by_standard(&own));
@@ -1853,7 +1853,7 @@ fn with_gs() {
                     return (None, verdict);
                 }
             };
-            // A difference only in the jobs of the measurement list (diff review of S1-28, item 4).
+            // A difference only in the jobs of the measurement list.
             let allowed = match &job.case.expect {
                 Expect::SmoothOrStandard { allowed, .. } => allowed.contains(&(device, ppi)),
                 _ => false,
@@ -1924,8 +1924,8 @@ fn with_gs() {
                 None => other.push(format!("no row in the file; {HINT}")),
             }
         }
-        // A variant row (brief S1-50): the render with the kind in the set is compared with gs, and
-        // the own one must differ.
+        // A variant row: the render with the kind in the set is compared with gs, and the own one
+        // must differ.
         let kind = kind_of(job);
         let options = match kind {
             Some(row) => with_kind(&job.options(), row),
@@ -1993,10 +1993,10 @@ fn with_gs() {
     );
 }
 
-/// The 'smooth colour' comparison (brief R12, A3): the side's twin = the gs twin ('matched'), the
-/// side's mask M = the pixels where the gs twin differs from the page without shading, the own
-/// render against gs with the mask: 'matched' or 'matched within tolerance'. The result is the
-/// value of the file row and a summary (the largest |Δ| in M, the 'smooth colour' pixels).
+/// The 'smooth colour' comparison: the side's twin = the gs twin ('matched'), the side's mask M =
+/// the pixels where the gs twin differs from the page without shading, the own render against gs
+/// with the mask: 'matched' or 'matched within tolerance'. The result is the value of the file
+/// row and a summary (the largest |Δ| in M, the 'smooth colour' pixels).
 fn smooth_against(
     job: &Job<'_>,
     twin: &[u8],
@@ -2131,8 +2131,8 @@ fn smooth_against(
 }
 
 /// Pixels with M ≠ M gs forgiven by the rule of item 1 (a) ([`mask_against`]) are admissible only
-/// with the verdict 'matched' (decision of the coordinator on the diff review of part 3, item 3):
-/// otherwise it is an error.
+/// with the verdict 'matched': otherwise it is an error.
+///
 fn forgiven_needs_match(check: &MaskCheck, v: gsref::Verdict) -> Option<String> {
     (check.forgiven > 0 && v != gsref::Verdict::Match).then(|| {
         format!(
@@ -2188,13 +2188,13 @@ fn equal_at(a: &gsref::Rendered, b: &gsref::Rendered, k: usize) -> bool {
     one_way(a, b) && one_way(b, a)
 }
 
-/// The side's mask M against M gs (brief R12; the coordinator's decision on `stop.md` 5ce74640,
-/// item 1 (a)). M gs is the pixels where the gs twin `twin_ref` differs from the page without
-/// shading `blank_ref` (any plate). A pixel with M ≠ M gs is an error if the own render of the case
-/// `side` there is not equal byte for byte to the gs render `reference` on all plates; if equal, it
-/// is not an error: in gs the division of a folded piece of a patch depends on the colour, and the
-/// coverage of the coloured case there ≠ the coverage of the twin (`measurements.md`, 'A3 of part
-/// 3').
+/// The side's mask M against M gs. M gs is the pixels where the gs twin `twin_ref` differs from the
+/// page without shading `blank_ref` (any plate). A pixel with M ≠ M gs is an error if the own
+/// render of the case `side` there is not equal byte for byte to the gs render `reference` on all
+/// plates; if equal, it is not an error: in gs the division of a folded piece of a patch depends on
+/// the colour, and the coverage of the coloured case there ≠ the coverage of the twin.
+///
+///
 fn mask_against(
     mask: &gsref::Smooth,
     twin_ref: &gsref::Rendered,
@@ -2242,7 +2242,7 @@ fn in_gs_m(twin_ref: &gsref::Rendered, blank_ref: &gsref::Rendered, k: usize) ->
 /// (`/Type /Mask`), which runs under the compositor, and the compositor keeps no 'smooth colour'
 /// mask (`shading/fill.rs`). The answer is the source of the shading's pixels (types 6, 7: the
 /// patches, else the shading, as the render's own mask). Decided by the case's setup, never by an
-/// empty own M (coordinator's ruling on the S1-263 P3 stop, (A)).
+/// empty own M.
 fn soft_masked(pdf: &[u8]) -> Option<gsref::Source> {
     let has = |pattern: &[u8]| pdf.windows(pattern.len()).any(|w| w == pattern);
     has(b"/SMask << /Type /Mask").then(|| {
@@ -2395,9 +2395,9 @@ fn built_as_described() {
     eprintln!("construction: {checked} of {checked} = §17");
 }
 
-/// The shared render cache ([`render_seen`]) gives what a render without it gives (S1-81-P4,
-/// addition 1, p. 3): all jobs up to 150 ppi of every 31st case — one input with different
-/// options (device, resolution, draft), refusals among them; the second call takes the cache.
+/// The shared render cache ([`render_seen`]) gives what a render without it gives: all jobs
+/// up to 150 ppi of every 31st case — one input with different options (device, resolution,
+/// draft), refusals among them; the second call takes the cache.
 #[test]
 fn seen_cache_equals_render() {
     let cases: Vec<Case> = all_cases().into_iter().step_by(31).collect();
@@ -2416,9 +2416,9 @@ fn seen_cache_equals_render() {
     eprintln!("render cache: {checked} jobs = render without it");
 }
 
-/// The mask rule ([`mask_against`]; the coordinator's decision on `stop.md` 5ce74640, item 1 (a)):
-/// a pixel with M ≠ M gs (in either direction) is not an error only if the own render of the case
-/// there equals the gs render byte for byte on all plates; otherwise it is an error.
+/// The mask rule ([`mask_against`]): a pixel with M ≠ M gs (in either direction) is not an error
+/// only if the own render of the case there equals the gs render byte for byte on all plates;
+/// otherwise it is an error.
 #[test]
 fn mask_rule_forgives_only_equal_pixels() {
     // A row of four pixels: 0 is in M of both, 1 only in M gs, 2 only in the side's M, 3 in
@@ -2479,9 +2479,9 @@ fn forgiven_pixels_need_match() {
     assert_eq!(own_part("smooth:a:b:c"), "smooth:a:b:c");
 }
 
-/// A case drawn inside a soft mask takes M gs as the class area whatever its own M ([`class_area`];
-/// ruling (A) on the S1-263 P3 stop): a difference within the threshold there passes, one over it
-/// fails; a case without a soft mask whose own M is empty fails by the mask.
+/// A case drawn inside a soft mask takes M gs as the class area whatever its own M
+/// ([`class_area`]): a difference within the threshold there passes, one over it fails; a case
+/// without a soft mask whose own M is empty fails by the mask.
 #[test]
 fn soft_mask_takes_gs_area() {
     let raster = |v: [u8; 4]| gsref::Rendered {
@@ -2662,11 +2662,11 @@ fn known_list_rules() {
     );
 }
 
-/// T3, diff review of S1-73 P1 (finding 1): the `/SM` of a shading pattern without `/SM` in its
-/// `/ExtGState` is taken from the start of the frame where the pattern is set as a colour (ISO
-/// 32000-2 §8.7.4.1, Table 75; §11.6.7). Two paths to one answer: `/SM 0.5` in `gs` before the `Do`
-/// of the form and `/SM 0.5` in the pattern's `/ExtGState` give the same plates; without `/SM` they
-/// give different ones (the tolerance 0.5 changes the steps).
+/// The `/SM` of a shading pattern without `/SM` in its `/ExtGState` is taken from the start of the
+/// frame where the pattern is set as a colour (ISO 32000-2 §8.7.4.1, Table 75; §11.6.7). Two paths
+/// to one answer: `/SM 0.5` in `gs` before the `Do` of the form and `/SM 0.5` in the pattern's
+/// `/ExtGState` give the same plates; without `/SM` they give different ones (the tolerance 0.5
+/// changes the steps).
 #[test]
 fn shading_pattern_smoothness_from_frame_start() {
     let sh = "<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 100 0] /Function << \

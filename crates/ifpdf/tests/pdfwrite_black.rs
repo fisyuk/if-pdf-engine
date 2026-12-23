@@ -1,7 +1,7 @@
-//! `pdfwrite`, `-dBlackText` and `-dBlackVector` (brief S1-54, CLI part, 'Checks'): thresholds, the
-//! effective value, profiles, refusals, errors. The expectations are the colour operators of the
-//! decompressed output stream, written by hand; the threshold numbers are gs and lcms measurements
-//! (`docs/tasks/S1-54/measurements.md`, 'Threshold expectations', 'CLI, step 0').
+//! `pdfwrite`, `-dBlackText` and `-dBlackVector`: thresholds, the effective value, profiles,
+//! refusals, errors. The expectations are the colour operators of the decompressed output stream,
+//! written by hand; the threshold numbers are gs and lcms measurements.
+//!
 
 mod common;
 
@@ -352,8 +352,8 @@ fn default_cmyk_profile_sets_class() {
     let cgats = ["-dBlackText", "-sDefaultCMYKProfile={d}/cgats.icc"];
     assert_eq!(after(&d, content, "", vec![], &cgats), ["Tj 0 g"]);
     assert_eq!(after(&d, content, "", vec![], &["-dBlackText"]), ["Tj 1 g"]);
-    // An earlier value of another space is not checked, only the last one acts (S1-132 P1; gs
-    // measure `s1132_twice`, `pw_bt_dcmyk_su`: code 0, as the last value alone).
+    // An earlier value of another space is not checked, only the last one acts (code 0, as
+    // the last value alone).
     let twice = [
         "-dBlackText",
         "-sDefaultCMYKProfile={srgb}",
@@ -390,8 +390,8 @@ fn threshold_values() {
     }
 }
 
-/// A key after the first input is not applied (brief P6b, item 1 (a)): code 0, `switch.ignored`,
-/// the output byte for byte as without the key.
+/// A key after the first input is not applied: code 0, `switch.ignored`, the output byte for
+/// byte as without the key.
 #[test]
 fn after_first_input() {
     let d = folder("after");
@@ -440,18 +440,18 @@ fn transform_error_code() {
         &pdf("0.8 0 0 rg /X Do /S0 cs 1 sc /X Do", resources, vec![form]),
     );
     let err = fails(&d, &["-dBlackText"], "transform.context");
-    // One code in the line, then the input label (`<label>: <text without the code>`, the 'Seam'
-    // with S1-55).
+    // One code in the line, then the input label (`<label>: <text without the code>`).
+    //
     assert_eq!(err.matches("transform.").count(), 1, "{err}");
     assert!(err.contains("/in.pdf: "), "input label: {err}");
 }
 
 #[test]
 fn outlines_after_black() {
-    // `-dNoOutputFonts` with `-dBlackText` or `-dBlackVector` (brief, 'Seam'; CLI, step 0: in gs
-    // the glyph outlines are `0 g` at `-dBlackText`, the text colour at `-dBlackVector`). `run`
-    // goes before text to outlines, the outlines are forms without their own colour: at their `Do`
-    // the fill colour is the same as at `Tj` without `-dNoOutputFonts`.
+    // `-dNoOutputFonts` with `-dBlackText` or `-dBlackVector` (CLI, step 0: in gs the glyph
+    // outlines are `0 g` at `-dBlackText`, the text colour at `-dBlackVector`). `run` goes before
+    // text to outlines, the outlines are forms without their own colour: at their `Do` the fill
+    // colour is the same as at `Tj` without `-dNoOutputFonts`.
     let d = folder("outlines");
     let content = format!("0.8 0 0 rg {TEXT_PATH}");
     for key in ["-dBlackText", "-dBlackVector"] {
@@ -470,9 +470,9 @@ fn outlines_after_black() {
 
 #[test]
 fn unreadable_form_refused_with_black() {
-    // Coordinator decision 2026-12-06 (`review-CLI.md`), difference (g): a form stream with a
-    // filter that the engine does not unpack, under `black` — `pdf.unsupported` ('a refusal, not
-    // half'); without keys the stream is copied as is, code 0.
+    // A form stream with a filter that the engine does not unpack, under `black` —
+    // `pdf.unsupported` ('a refusal, not half'); without keys the stream is copied as is, code 0.
+    //
     let d = folder("filter");
     let form = stream(
         "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Filter /XXXDecode",

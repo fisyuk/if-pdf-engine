@@ -1,4 +1,4 @@
-//! A3 of brief S1-9: 'Layers', 'Text and names', 'File', 'Refusals'.
+//! 'Layers', 'Text and names', 'File', 'Refusals'.
 mod common;
 
 use common::*;
@@ -84,10 +84,10 @@ fn order(report: &ifpdf_info::Report) -> Vec<(u32, Option<usize>, Option<&str>)>
         .collect()
 }
 
-/// I1 (brief S1-195): the `/Order` walk by ISO 32000-2 §8.11.4.3, Examples 1 and 2 (objects 101…
-/// for 1…, `/OCGs` in number order), and Example 2 with an OCG outside `/OCGs`, a text string that
-/// does not open an array, a repeat and a labelled array after an OCG. Catches a wrong sublayer,
-/// label or skip rule.
+/// The `/Order` walk by ISO 32000-2 §8.11.4.3, Examples 1 and 2 (objects 101… for 1…, `/OCGs` in
+/// number order), and Example 2 with an OCG outside `/OCGs`, a text string that does not open an
+/// array, a repeat and a labelled array after an OCG. Catches a wrong sublayer, label or skip
+/// rule.
 #[test]
 fn layer_order_examples() {
     let ocg = |name: &str| format!("<</Type /OCG /Name ({name})>>").into_bytes();
@@ -151,9 +151,9 @@ fn layer_order_examples() {
     );
 }
 
-/// I2 (brief S1-195): `/Name`, `/Locked`, `/RBGroups`, `id` and `counts`. Catches `counts` by the
-/// bare standard, a kept empty radio array, a radio repeat listed twice, a wrong `id` or `locked`,
-/// and a `counts()` refusal that refuses the call.
+/// `/Name`, `/Locked`, `/RBGroups`, `id` and `counts`. Catches `counts` by the bare standard, a
+/// kept empty radio array, a radio repeat listed twice, a wrong `id` or `locked`, and a `counts()`
+/// refusal that refuses the call.
 #[test]
 fn layer_config_keys() {
     let objects: [(u32, &[u8]); 6] = [
@@ -212,14 +212,14 @@ fn layer_config_keys() {
     assert!(view.iter().all(|layer| layer.counts), "{view:?}");
 }
 
-/// T1 (brief S1-259): the processing step of each layer (ISO 19593-1:2018 §6.2, Tables 1 and 2),
-/// one OCG per row a…l of the brief and row m of its diff review, objects 101… in that order, and
-/// one `info.value` note per broken row, naming its layer. Catches keys swapped or misspelt (a),
-/// the type made required (b), a reference not followed (c), noise notes on plain layers (d, e), a
-/// non-dictionary skipped without a note (f), a stream's dictionary taken as `/GTS_Metadata` (g),
-/// a step without its required group (h), a lenient string reading or a second note (i), the step
-/// dropped on a broken type (j), a missing object read as a step (k), a lossy spelling of a name
-/// (l), a group reference not followed noted twice, as missing and as absent (m).
+/// Catches keys swapped or misspelt (a), the type made required (b), a reference not followed (c),
+/// noise notes on plain layers (d, e), a non-dictionary skipped without a note (f), a stream's
+/// dictionary taken as `/GTS_Metadata` (g), a step without its required group (h), a lenient
+/// string reading or a second note (i), the step dropped on a broken type (j), a missing object
+/// read as a step (k), a lossy spelling of a name (l), a group reference not followed noted twice,
+/// as missing and as absent (m).
+///
+///
 #[test]
 fn processing_steps() {
     let rows = [
@@ -471,10 +471,10 @@ fn encrypted_and_broken() {
 }
 
 /// A `/OCProperties` the core refuses is read as absent: all optional content visible, a note
-/// with the refusal code. gs hides the square of this shape under `/OFF` (measure
-/// `s1191_p2_catalog`, `ocgs_int`); the test pins the core's absent reading (ISO 32000-2
-/// §8.11.4.2). A hidden `BDC` sets `plates` and leaves `painted` empty (`tests/inks.rs`,
-/// `hidden_bdc_sets_but_does_not_paint`), so `painted` tells the readings apart.
+/// with the refusal code. gs hides the square of this shape under `/OFF`; the test pins the
+/// core's absent reading (ISO 32000-2 §8.11.4.2). A hidden `BDC` sets `plates` and leaves
+/// `painted` empty (`tests/inks.rs`, `hidden_bdc_sets_but_does_not_paint`), so `painted`
+/// tells the readings apart.
 #[test]
 fn refused_layers_read_as_absent() {
     let resources = format!(
@@ -571,9 +571,9 @@ fn edited_documents_refuse() {
     );
 }
 
-/// Page 2 of 3 is a Flate stream with a bad zlib header (RFC 1950, 2.2: FCHECK fails), which
-/// brief S1-165 D5 leaves refused. A data error after a valid header is read up to the fault with
-/// a `pdf.gs_repair` note instead (D5 (b)).
+/// A data error after a valid header is read up to the fault with a `pdf.gs_repair` note instead
+/// (D5 (b)).
+///
 #[test]
 fn broken_page_is_a_record() {
     let second = |data: &[u8]| {
@@ -604,10 +604,10 @@ fn broken_page_is_a_record() {
     assert!(report.notes.iter().any(|note| note.page == Some(2)));
 }
 
-/// A2 of brief S1-38: page 2 of 3 has an RGB fill before a form with a broken Flate stream — the
-/// number is in `unread`, there is no RGB in the lists, pages 1 and 3 are complete; a file without
-/// errors — `unread` is empty. The form is decompressed at run time, after the fill; its stream has
-/// a bad zlib header, which brief S1-165 D5 leaves refused.
+/// Page 2 of 3 has an RGB fill before a form with a broken Flate stream — the number is in
+/// `unread`, there is no RGB in the lists, pages 1 and 3 are complete; a file without errors —
+/// `unread` is empty.
+///
 #[test]
 fn broken_page_is_unread() {
     let mut pages = vec![Page::new(b"0 0 10 10 re f", "<<>>"); 3];

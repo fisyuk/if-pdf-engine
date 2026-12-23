@@ -1,10 +1,10 @@
 //! `-dBlackText`, `-dBlackVector`, `-dBlackThresholdL`, `-dBlackThresholdC` on the CMYK
-//! raster devices (brief S1-78-P3, item 8; check K10 and the rows of K8 for these keys).
+//! raster devices (check K10 and the rows of K8 for these keys).
 //!
-//! The step is the black step of the `pdfwrite` path, run on the document before the
-//! render: (a) compares the two paths of the engine, (b) compares with gs on the pages of
-//! the request `docs/tasks/S1-78-P3/method/p4_black.json`. K10 (h) is a unit test of
-//! `src/gs/black.rs`.
+//! K10 (h) is a unit test of `src/gs/black.rs`.
+//!
+//!
+//!
 
 mod common;
 
@@ -326,11 +326,10 @@ fn k8_values_and_other_families() {
     }
 }
 
-/// T10 (brief S1-308 P2, D6; in place of the test of brief S1-109 P2, E8): what the engine draws
-/// for an annotation without `/AP` is page content for the black step, as in gs (measure
-/// `p2_black`), and each page is decided alone. Page 1: a red `Link` border beside a `Link` whose
-/// `/C [1 0]` draws nothing and a `Square` on a layer switched off, over page content that ends in
-/// an open path. Page 2: a red border beside a field whose value the render cannot
+/// What the engine draws for an annotation without `/AP` is page content for the black step, as in
+/// gs (measure `p2_black`), and each page is decided alone. Page 1: a red `Link` border beside a
+/// `Link` whose `/C [1 0]` draws nothing and a `Square` on a layer switched off, over page content
+/// that ends in an open path. Page 2: a red border beside a field whose value the render cannot
 /// show, so the page is left as it was: refused, and in the draft drawn without the border, as
 /// with `-dShowAnnots=false`. Page 3: a red border with a looping `/CA`. The frame is read at one
 /// pixel of its left side. Catches the border left in its colour, lines about a file nobody
@@ -338,6 +337,7 @@ fn k8_values_and_other_families() {
 /// does not show, the note on the end of the content lost with the fault, the border drawn though
 /// switched off, one refused page taking the others with it, and a note or a stop gone with the
 /// annotation.
+///
 #[test]
 fn s1308_annotations_drawn_by_the_engine_are_content_of_the_black_step() {
     const BLACK: [u8; 4] = [0, 0, 0, 255];
@@ -365,7 +365,9 @@ fn s1308_annotations_drawn_by_the_engine_are_content_of_the_black_step() {
         link("/C [1 0]"),
         link("/C [1 0 0]"),
         b"<< /FT /Tx /T (f) /V (Abc) /Kids [10 0 R] >>".to_vec(),
-        b"<< /Type /Annot /Subtype /Widget /Rect [80 80 120 120] /F 4 /Parent 9 0 R >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Widget /Rect [80 80 120 120] /F 4 /Parent 9 0 R \
+          /DA (/Pattern cs /Helv 10 Tf) >>"
+            .to_vec(),
         link("/C [1 0 0] /CA 12 0 R"),
         b"12 0 R".to_vec(),
         b"<< /Length 15 >>\nstream\n10 10 m 20 20 l\nendstream".to_vec(),
@@ -445,4 +447,59 @@ fn s1308_annotations_drawn_by_the_engine_are_content_of_the_black_step() {
         &["-o", "h%d.pam", "in.pdf"],
         "render.not_ready",
     );
+}
+
+/// The operands a page leaves at its end meet the first operator the step writes after them, `Q`,
+/// `ET` or `q`: no line about that operator, the line about the end of the content stays. The same
+/// text of the page's own content in another place, of the same stream or of another, is its fault
+/// and stays, once. Catches the line of the engine's own operator, and a filter by the text, by the
+/// stream, or after equal lines are merged.
+#[test]
+fn s1316_leftover_operands_are_no_fault_of_the_operator_the_step_adds() {
+    let d = dir("s1316_black_operands");
+    for (name, content, own) in [
+        ("q open", "q 5 6", 0),
+        ("BT open", "BT 5 6", 0),
+        ("nothing open", "5 6", 0),
+        ("a colour the step rewrites", "1 0 0 rg q 5 6", 0),
+        ("an own extra operand", "q 1 Q q 5 6", 1),
+        ("one across two streams", "q 1|Q q 5 6", 1),
+        ("one in an earlier stream", "q 1 Q|q 5 6", 1),
+    ] {
+        let (first, second) = content.split_once('|').unwrap_or((content, ""));
+        let list = if second.is_empty() {
+            "4 0 R"
+        } else {
+            "4 0 R 6 0 R"
+        };
+        let part = |text: &str| {
+            format!("<< /Length {} >>\nstream\n{text}\nendstream", text.len()).into_bytes()
+        };
+        let pdf = raw(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << >> >>".to_vec(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents [{list}] \
+                 /Annots [5 0 R] >>"
+            )
+            .into_bytes(),
+            part(first),
+            b"<< /Type /Annot /Subtype /Link /Rect [40 40 160 160] /F 4 /Border [0 0 8] \
+              /C [1 0 0] >>"
+                .to_vec(),
+            part(second),
+        ]);
+        std::fs::write(d.join("in.pdf"), pdf).unwrap();
+        let tail = ["-o", "a%d.pam", "in.pdf"];
+        let done = ours(&d, "pamcmyk32", &["-dBlackVector"], &tail);
+        let err = String::from_utf8_lossy(&done.stderr).into_owned();
+        assert_eq!(done.status.code(), Some(0), "{name}: {err}");
+        let lines = |text: &str| err.lines().filter(|line| line.contains(text)).count();
+        assert_eq!(lines("extra operands for"), own, "{name}: {err}");
+        assert_eq!(
+            lines("operands without an operator at the end of the stream"),
+            1,
+            "{name}: {err}"
+        );
+    }
 }

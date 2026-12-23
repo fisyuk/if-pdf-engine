@@ -1,34 +1,34 @@
-//! Whether the gs compositor is on for a page (brief S1-20, R2; `research/27` §1): before
-//! the page runs, its resources are looked through with nothing executed or decoded. The
-//! compositor is on when a transparency sign lies in the resources, whether the content
-//! uses it or not.
+//! Whether the gs compositor is on for a page: before the page runs, its resources are
+//! looked through with nothing executed or decoded. The compositor is on when a
+//! transparency sign lies in the resources, whether the content uses it or not.
+//!
 //!
 //! The walk covers `/Resources` of the page and, recursively, the resources of forms, of
 //! patterns (for a shading pattern its `/ExtGState`) and of Type 3 fonts; with
 //! `annotations` also the annotations of the page (subtype `/Highlight`; `/BM`, `/CA`,
-//! `/ca` of the dictionary) and the resources of their appearance `/AP /N` (`research/29`
-//! §1.9; the `/Group` of the appearance is not a sign). Every indirect object is visited
-//! once; every entry of the dictionaries is read. The page group is not a sign (§1, last
-//! row of the table).
+//! `/ca` of the dictionary) and the resources of their appearance `/AP /N` (the `/Group`
+//! of the appearance is not a sign). Every indirect object is visited once; every entry
+//! of the dictionaries is read. The page group is not a sign (§1, last row of the table).
+//!
 //!
 //! A broken entry is not a sign. A reference to an undefined object ends the walk of its
 //! category sub-dictionary: the entries after it in file order are not read, those before it
-//! and the other categories are (S1-95 measure `s195_walk`, gs 10.08.0: `/A 999 0 R` before
-//! `/G << /CA 0.5 >>` gives no compositor, after it the compositor). A number or a `null`
-//! where a dictionary is needed does not stop the walk (the same measurement). Work: the elements of the objects read count against `items`, the memory of the
-//! set of visited objects against `held` of the interpreter limits.
+//! and the other categories are (`/A 999 0 R` before `/G << /CA 0.5 >>` gives no compositor, after
+//! it the compositor). A number or a `null` where a dictionary is needed does not stop the walk
+//! (the same measurement). Work: the elements of the objects read count against `items`, the memory
+//! of the set of visited objects against `held` of the interpreter limits.
 //!
 //! A value by a reference is the value (ISO 32000-2 §7.3.10): every key is read at the end of its
 //! reference chain. gs passes two references at one place and not three, so the walk first reads
 //! each key past two; only where it met a longer chain and no sign does it run again to the end of
-//! every chain ([`signs_and_gs`]). That is gs with one chain on the path to the value (S1-245
-//! measures `s245_keys`, `s245_holders`, gs 10.08.0). With two chains of two on one path (category
-//! and entry, entry and `/ca`) gs finds no sign either, and it passes three at the `/Resources` of
-//! the page (measure `s245_paths`); the first walk does not know that.
+//! every chain ([`signs_and_gs`]). That is gs with one chain on the path to the value. With two
+//! chains of two on one path (category and entry, entry and `/ca`) gs finds no sign either, and it
+//! passes three at the `/Resources` of the page (measure `s245_paths`); the first walk does not
+//! know that.
 //!
 //! One implementation for the render (`ifpdf-render`, `gs_compositor::enabled`) and for the
-//! transform (`ifpdf-transform`: whether the render honours the page group; S1-54 Ch3a,
-//! ruling on D2-A).
+//! transform (`ifpdf-transform`: whether the render honours the page group).
+//!
 
 use std::collections::BTreeSet;
 
@@ -50,8 +50,8 @@ pub fn signs(
 }
 
 /// [`signs`] and whether gs finds a sign too: `false` beside a found one where each sign of the
-/// page lies past a reference chain longer than gs follows (S1-245). The page composes there by
-/// the standard, and gs paints it opaque.
+/// page lies past a reference chain longer than gs follows. The page composes there by the
+/// standard, and gs paints it opaque.
 #[doc(hidden)]
 pub fn signs_and_gs(
     doc: &Document,
@@ -85,12 +85,12 @@ pub fn signs_and_gs(
 }
 
 /// The transparency sign in the own resources of a tiling pattern cell, at any depth, used or
-/// not: by it gs places the images of the cell (S1-243, measure `s243_img`: the rule of the page,
-/// the place of a reference to an undefined object included). A cell without `/Resources` has
-/// none. With `blend`: whether gs meets a blend mode among the signs (measure `s243_mask`): it
-/// reads on past a sign, but after one in a sub-dictionary no ExtGState of it, a shading pattern's
-/// either. The items count from 0 for every cell, and a walk over a limit finds none: the answer
-/// depends on no other cell. Beside it, the elements the walk read, for the caller's own count.
+/// not: by it gs places the images of the cell (the rule of the page, the place of a reference to
+/// an undefined object included). A cell without `/Resources` has none. With `blend`: whether gs
+/// meets a blend mode among the signs (measure `s243_mask`): it reads on past a sign, but after
+/// one in a sub-dictionary no ExtGState of it, a shading pattern's either. The items count from 0
+/// for every cell, and a walk over a limit finds none: the answer depends on no other cell. Beside
+/// it, the elements the walk read, for the caller's own count.
 #[doc(hidden)]
 pub fn cell_sign(doc: &Document, cell: &Value, blend: bool, limits: &Limits) -> (bool, usize) {
     let mut walk = Walk {
@@ -151,8 +151,8 @@ enum Seen {
     Object(ObjId),
 }
 
-/// The references gs passes from a key to its value (S1-245 measures `s245_keys`,
-/// `s245_holders`): at a third one it reads no value.
+/// The references gs passes from a key to its value: at a third one it reads no
+/// value.
 const GS_CHAIN: usize = 2;
 
 /// Bytes per entry of the set of visited objects (an estimate of a `BTreeSet` node).
@@ -276,8 +276,8 @@ impl Walk<'_, '_> {
                 continue;
             };
             self.count(entries.value.len())?;
-            // The model skips an entry that refers to an undefined object (S1-95 P2, B3); gs
-            // reads no entry after it.
+            // The model skips an entry that refers to an undefined object; gs reads no entry
+            // after it.
             let names = self.names(resources, category);
             let read = entries
                 .value
@@ -458,8 +458,8 @@ impl Walk<'_, '_> {
     /// than Normal, `/CA` or `/ca` ≠ 1 in the dictionary; the resources of the stream
     /// `/AP /N` (its `/Group` is not a sign).
     fn annotations(&mut self, page: &Page<'_>) -> Result<bool, Exceeded> {
-        // The page run's list (brief S1-263 P2-1): an entry without `/Subtype` stays in it,
-        // marked, where the page draws, so a sibling's sign is still found.
+        // The page run's list: an entry without `/Subtype` stays in it, marked, where the
+        // page draws, so a sibling's sign is still found.
         let Ok((read, _)) = page.annotations_omitted() else {
             return Ok(false);
         };
@@ -485,7 +485,7 @@ impl Walk<'_, '_> {
             }
             // Only the resources of `/AP /N`, and only of a stream: gs does not look at a
             // dictionary of states, at `/R`, `/D`, or at the `/Group` of the appearance itself
-            // (`research/29` §1.9, §1.11; brief S1-21, R4; measurement `z2_view.py`, `group_only`).
+            // (measurement `z2_view.py`, `group_only`).
             let normal = self.key(value, b"AP").and_then(|ap| self.key(&ap, b"N"));
             if let Some(normal) = normal
                 && normal.stream().is_some()

@@ -1,5 +1,5 @@
-//! Tensor patch division (`research/26` §6): curve samples (§6.4), the fill order (§6.5), the
-//! quadrilateral (§6.6), the triangle, the edge bands (§4.2) and wedges (§6.7).
+//! Tensor patch division: curve samples (§6.4), the fill order (§6.5), the quadrilateral
+//! (§6.6), the triangle, the edge bands (§4.2) and wedges (§6.7).
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -9,10 +9,10 @@ use super::fill::{self, Canvas, Edge};
 use super::num::{P, mid_p};
 use crate::Error;
 
-/// The nesting of shading recursions, one for all (brief S1-19, R13; diff review of part 2,
-/// item 14): splitting a band, a patch, a quadrilateral and a triangle, closing lists, an edge
-/// band and the §7.6 fallback path together. On A3, A2 and A6 at most 35; a frame is
-/// about 5 KB without optimization and 1.3 KB in release (`measurements.md` §17).
+/// The nesting of shading recursions, one for all: splitting a band, a patch, a quadrilateral
+/// and a triangle, closing lists, an edge band and the §7.6 fallback path together. On A3, A2
+/// and A6 at most 35; a frame is about 5 KB without optimization and 1.3 KB in release.
+///
 pub const SHADE_DEPTH: u32 = 64;
 
 /// A pixel in `fixed`.
@@ -238,7 +238,7 @@ impl Drop for Nest {
 
 impl Filler<'_, '_, '_> {
     /// The draw stops: an error, a function or conversion refusal, or a probe that found a segment
-    /// leaving the frame ([`super::fill::Canvas::stopped`]; brief S1-231 P1, D1).
+    /// leaving the frame ([`super::fill::Canvas::stopped`]).
     pub(crate) fn stopped(&self) -> bool {
         self.error.is_some() || self.canvas.stopped() || self.colors.stopped()
     }
@@ -260,10 +260,10 @@ impl Filler<'_, '_, '_> {
         true
     }
 
-    /// Entry into a shading recursion (diff review of part 2, item 14): one nesting counter for all
-    /// recursions of a piece (band, patch, quadrilateral and triangle division, closing lists, edge
-    /// band, the fallback path of the axial), the limit — [`SHADE_DEPTH`] frames. Beyond the limit
-    /// or after an error — `None`; exit — on drop of [`Nest`].
+    /// Entry into a shading recursion: one nesting counter for all recursions of a piece (band,
+    /// patch, quadrilateral and triangle division, closing lists, edge band, the fallback path of
+    /// the axial), the limit — [`SHADE_DEPTH`] frames. Beyond the limit or after an error — `None`;
+    /// exit — on drop of [`Nest`].
     pub(crate) fn enter(&mut self) -> Option<Nest> {
         if self.stopped() {
             return None;
@@ -516,8 +516,8 @@ impl Filler<'_, '_, '_> {
             self.close(sides.v0, c00, c01, stripe);
             self.close(sides.u1, c01, c11, stripe);
             self.close(sides.v1.rev(), c11, c10, stripe);
-            // §20.4 item 4: gs closes this side with the colours (C10, C01). An uncut operation
-            // (brief S1-230 P1, D1): its `pixels` growth is the uncut draw's.
+            // §20.4 item 4: gs closes this side with the colours (C10, C01). An uncut
+            // operation: its `pixels` growth is the uncut draw's.
             let drawing = self.canvas.uncut();
             let before = self.canvas.pixels;
             self.close(sides.u0.rev(), c10, c00, stripe);
@@ -635,8 +635,8 @@ impl Filler<'_, '_, '_> {
     }
 
     /// The wedges of a list closed with the colours by the standard drew something, and in gs the
-    /// colour there is `gs` instead of `own` (§20.4 item 4; coordinator decision of the third
-    /// round, item 5: we do not repeat) — `pdf.by_standard`.
+    /// colour there is `gs` instead of `own` (§20.4 item 4; we do not repeat) —
+    /// `pdf.by_standard`.
     fn list_colors_by_standard(&mut self, before: u64, gs: &Col, own: &Col) {
         if self.canvas.pixels > before && gs.c != own.c && self.by_standard.is_none() {
             self.by_standard = Some(STANDARD_LIST_COLORS);
@@ -888,7 +888,7 @@ impl Filler<'_, '_, '_> {
             self.close_side(sides.u0, c00, c10, fl);
         }
         // §20.4 item 4: gs closes the cut by v with the colours permuted by its direction. An uncut
-        // operation (brief S1-230 P1, D1): its `pixels` growth is the uncut draw's.
+        // operation: its `pixels` growth is the uncut draw's.
         let drawing = self.canvas.uncut();
         let before = self.canvas.pixels;
         self.close(cut, &c0, &c1, fl);
@@ -1401,8 +1401,8 @@ mod tests {
         assert_eq!(samples(&line(1024), 256, PX), 4);
     }
 
-    /// §4.2: the band of a vertical edge at x paints the columns with the centre in [x − 0.5; x +
-    /// 0.5) — the edges of cases 19–22 of `research/26`.
+    //
+    //
     #[test]
     fn band_columns() {
         let columns = |x: f64| {

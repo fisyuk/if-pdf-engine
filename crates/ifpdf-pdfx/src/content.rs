@@ -1,5 +1,5 @@
-//! Content receiver of P4 (brief P3v–P6, decision B1; design "P4", step 1): one
-//! `Interpreter::census` per page, with annotations, feeds every `Content` rule. Built lazily
+//! Content receiver of P4 (design "P4", step 1): one `Interpreter::census` per page, with
+//! annotations, feeds every `Content` rule. Built lazily
 //! ([`Facts::content`](crate::facts::Facts::content)) when the first such rule runs.
 //!
 //! Printing class by scope (T2, decision B2): the page and what hangs from it (forms, patterns,
@@ -58,7 +58,7 @@ pub(crate) struct DefaultSpace {
 /// Most distinct codes kept per font: a Type0 font has at most 65 536 (two-byte CIDs).
 const CODES: usize = 1 << 16;
 
-/// A font of printing text (brief P3v–P6, decision C2; design "P5", step 1).
+/// A font of printing text (design "P5", step 1).
 #[derive(Clone, Debug)]
 pub(crate) struct TextFont {
     pub(crate) font: Arc<Font>,
@@ -91,9 +91,9 @@ pub(crate) struct Content {
     /// `/TrapNet` or `/PrinterMark` without the Print flag: the interpreter does not run
     /// them (T2) — page and subtype.
     pub(crate) unprinted: Vec<(u32, String)>,
-    /// Old parts only (T2, diff review DD8): pages whose annotation list cannot be read, and
-    /// appearances the interpreter does not run (no Print flag); `unchecked` for the rules
-    /// over all objects (operators, fonts), not for colour — page, reason, cause.
+    /// Old parts only: pages whose annotation list cannot be read, and appearances the
+    /// interpreter does not run (no Print flag); `unchecked` for the rules over all objects
+    /// (operators, fonts), not for colour — page, reason, cause.
     pub(crate) unrun: Vec<(u32, String, Cause)>,
     /// Fonts of printing text, under hidden optional content too (§6.24), in order of
     /// first use.
@@ -340,8 +340,8 @@ impl Receiver<'_> {
 
 impl Receiver<'_> {
     /// A text show: its font, codes and rendering mode (decision C2). The Helvetica drawn for a
-    /// `Tf` whose name is not found is a repair of the rendering, no font of the document
-    /// (S1-118 D1): no font rule sees it.
+    /// `Tf` whose name is not found is a repair of the rendering, no font of the document: no
+    /// font rule sees it.
     fn text(&mut self, font: &Arc<Font>, glyphs: &[ifpdf_content::Glyph], render: u8) {
         if font.stands_in() {
             return;
@@ -404,7 +404,7 @@ impl Sink for Receiver<'_> {
             };
         }
         let group = match scope {
-            // The `/CS` of a soft-mask group is a use too (15930-7 §6.20; diff review DD1).
+            // The `/CS` of a soft-mask group is a use too (15930-7 §6.20).
             Scope::Page { group } | Scope::Form { group, .. } | Scope::SoftMask { group, .. } => {
                 *group
             }

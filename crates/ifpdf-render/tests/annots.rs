@@ -1,19 +1,19 @@
-//! A3: annotations at printing against gs (brief S1-21, R2–R4). The hashes — `tests/annots.tsv`
-//! (the stand — `tests/r11/harness.rs`).
+//! A3: annotations at printing against gs. The hashes — `tests/annots.tsv` (the stand —
+//! `tests/r11/harness.rs`).
 //!
 //! Inputs:
 //! - the 'Show' and `/Annots` rows of `crates/ifpdf-model/tests/common/annot_cases.rs`;
-//! - the rows of measurement Z2 (`docs/tasks/S1-21/method/z2.py`, `z2_view.py`) and Z3
-//!   (`z3_synth.py`; `measurements.md`);
-//! - the inputs of the annotation tests of S1-8 `crates/ifpdf-preview/src/tests.rs`;
+//! - the rows of measurement Z2 and Z3 (`z3_synth.py`);
+//!
+//!
 //! - the AM family: `/Rect`, `/BBox`, `/Matrix` × `/Rotate`;
-//! - the appearance group and turning the compositor on (`research/29` §1.9), appearance spot
-//!   colourants without annotations (§1.11).
+//! - the appearance group and turning the compositor on, appearance spot colourants without
+//!   annotations (§1.11).
 //!
 //! Catches: a printed annotation raster ≠ gs (appearance choice, `/Rect`–`/BBox`–`/Matrix` fit,
 //! `/Rotate`, flags, appearance groups); axes: `normal`/`draft` — the draft path;
 //! `tiffsep`/`psdcmyk16` — 8- and 16-bit samples; 72 ppi, a case's own ppi only where a rule is not
-//! seen at 72 (`Case::at_ppi`) (S1-81-P6).
+//! seen at 72 (`Case::at_ppi`).
 
 mod common;
 #[path = "r11/harness.rs"]
@@ -30,11 +30,11 @@ const TITLE: &str = "аннотации S1-21";
 
 const R11_PLUS: &str = "R11+";
 /// The own `Stamp` `/Draft` on `psdcmyk16` against gs: |Δ| ≤ 2 per plate, the file holds its own
-/// hash (S1-171 measure `s1171_z3`: `over=252 max=2` on `psdcmyk16`, equal on `tiffsep`).
+/// hash (`over=252 max=2` on `psdcmyk16`, equal on `tiffsep`).
 const STAMP_CMYK_16: u16 = 2;
-/// The compositor in 16 bits is in the neighbour (S1-20).
-/// Part of the text of `pdf.by_standard` of the S1-24 stroke count (`/SA` by default is `false`,
-/// ISO 32000-2 table 51 and 10.7.5; gs adjusts it itself below 150 ppi; brief S1-151, D2).
+/// The compositor in 16 bits is in the neighbour.
+///
+///
 const STROKE_SA: &str = "table 51 and 10.7.5";
 
 /// The standard clauses of the 'by the standard' rows.
@@ -193,11 +193,11 @@ const FIXED_ROT_PAGE: &str = "/MediaBox [0 0 100 50] /UserUnit 2 /Rotate 90 /Ann
                               R >> /FixedPrint << /Type /FixedPrint /Matrix [1 0 0 1 -30 0] /H \
                               0.5 /V 0.5 >> >>]";
 
-/// S2 of S1-280 P1 (ISO 32000-2 Table 193): a `Media::Fixed` canvas is known target media. The
-/// page of [`fixed_print_rot`] on a 160 × 240 pt canvas places R′ = [−30 0 10 40] moved by
-/// (0.5·160, 0.5·240) on [50 120 90 160], inside the page region [0 0 100 200] at the canvas's
-/// lower left (its page-box clip stays). The twin draws the appearance there by content on an
-/// upright 160 × 240 page. It catches the page box taken instead of the canvas ([20 100 60 140]).
+/// A `Media::Fixed` canvas is known target media. The page of [`fixed_print_rot`] on a 160 × 240
+/// pt canvas places R′ = [−30 0 10 40] moved by (0.5·160, 0.5·240) on [50 120 90 160], inside the
+/// page region [0 0 100 200] at the canvas's lower left (its page-box clip stays). The twin draws
+/// the appearance there by content on an upright 160 × 240 page. It catches the page box taken
+/// instead of the canvas ([20 100 60 140]).
 #[test]
 fn fixed_print_on_fixed_canvas() {
     let render = |pdf: &[u8], media: ifpdf_render::Media| {
@@ -245,11 +245,11 @@ fn fixed_print_on_fixed_canvas() {
     assert!(own.omitted.list.is_empty(), "{:?}", own.omitted.list);
 }
 
-/// S2 of S1-280 P1 (ISO 32000-2 Table 193): a page-space render has no target media, so the
-/// `Watermark` is placed on the page's `MediaBox`; the `Media::Page` render places it on the page box,
-/// the same box here. The page of [`fixed_print_rot`] without `/Rotate` (page space ignores it) on
-/// `MediaBox` [40 30 140 80] with `/UserUnit 2`: both renders equal byte for byte, both with the
-/// note. It catches the box shift or `/UserUnit` of the fallback applied twice or not at all.
+/// A page-space render has no target media, so the `Watermark` is placed on the page's `MediaBox`;
+/// the `Media::Page` render places it on the page box, the same box here. The page of
+/// [`fixed_print_rot`] without `/Rotate` (page space ignores it) on `MediaBox` [40 30 140 80] with
+/// `/UserUnit 2`: both renders equal byte for byte, both with the note. It catches the box shift or
+/// `/UserUnit` of the fallback applied twice or not at all.
 #[test]
 fn fixed_print_in_page_space_on_media_box() {
     let render = |pdf: &[u8], page_space: bool| {
@@ -291,11 +291,11 @@ fn fixed_print_in_page_space_on_media_box() {
     }
 }
 
-/// T2 of S1-172 P2 (D10a, D10b): a printed `Watermark` with a valid `/FixedPrint` on a page with
-/// `/UserUnit 2` and `/Rotate 90` (MediaBox [0 0 100 50], the target media 100 × 200 pt) is placed
-/// by ISO 32000-2 §12.5.6.22: R′ = [−30 0 10 40] moved by (0.5·100, 0.5·200) lands on
-/// [20 100 60 140] of the media, unscaled. The twin draws the appearance there by content on an
-/// upright 100 × 200 page. gs ignores the key. One `tiffsep` job: the placement adds no 16-bit code.
+/// A printed `Watermark` with a valid `/FixedPrint` on a page with `/UserUnit 2` and `/Rotate 90`
+/// (MediaBox [0 0 100 50], the target media 100 × 200 pt) is placed by ISO 32000-2 §12.5.6.22: R′ =
+/// [−30 0 10 40] moved by (0.5·100, 0.5·200) lands on [20 100 60 140] of the media, unscaled. The
+/// twin draws the appearance there by content on an upright 100 × 200 page. gs ignores the key. One
+/// `tiffsep` job: the placement adds no 16-bit code.
 fn fixed_print_rot() -> Case {
     let objects = fixed_objects;
     let fill = "0.2 0 0 0 k 0 0 200 200 re f";
@@ -351,8 +351,8 @@ fn z2_rows() -> Vec<Case> {
                 ..Page::default()
             }),
         ),
-        // An empty appearance is not drawn by gs either: `pdf.by_standard` is not needed (diff
-        // review of part 1, item 7).
+        // An empty appearance is not drawn by gs either: `pdf.by_standard` is not needed.
+        //
         case(
             "З2-oc_hidden_c_empty",
             with(Page {
@@ -363,7 +363,7 @@ fn z2_rows() -> Vec<Case> {
             }),
         ),
         // An own appearance without `/AP` is empty by the data (R3: a `Link` of width 0): for an
-        // annotation hidden by a layer `pdf.by_standard` is not needed (diff review of part 2, N1).
+        // annotation hidden by a layer `pdf.by_standard` is not needed.
         case(
             "З2-oc_hidden_own_empty",
             with(Page {
@@ -392,18 +392,18 @@ fn z2_rows() -> Vec<Case> {
         case("З2-link_ap_bs", link("/F 4 /BS << /W 2 >>"))
             .standard_as(LINK_BS, link("/F 4 /BS << /W 0 >>")),
         case("З2-link_ap_bs_w0", link("/F 4 /BS << /W 0 >>")),
-        // Brief S1-179, D1 (a): the appearance only, by the standard.
+        // The appearance only, by the standard.
         case("З2-link_ap_default", link("/F 4")).standard_as(LINK_BS, link("/F 4 /Border [0 0 0]")),
         case("З2-link_ap_border0", link("/F 4 /Border [0 0 0]")),
         case("З2-link_ap_border2", link("/F 4 /Border [0 0 2]"))
             .standard_as(LINK_BS, link("/F 4 /Border [0 0 0]")),
         case("З2-link_ap_c_empty", link("/F 4 /C []")).warns("pdf.gs_reading"),
         case("З2-link_ap_c_empty_bs", link("/F 4 /C [] /BS << /W 2 >>")).warns("pdf.gs_reading"),
-        // Brief S1-179, D1 (d): the appearance, as gs draws it, with its warning; the drawn
-        // `pdf.gs_repair` note is in `repairs`, which the harness does not read (T3 of S1-179 in
-        // `ifpdf-content` `gs_stop.rs` checks it).
+        // The appearance, as gs draws it, with its warning; the drawn `pdf.gs_repair` note is in
+        // `repairs`, which the harness does not read.
+        //
         case("З2-link_ap_border_short", link("/F 4 /Border [0 0]")).complaint(),
-        // S1-263 P1-5 (measure `p1`, `link_c2`, `link_c5`): nothing of the Link drawn, the page is.
+        // Nothing of the Link drawn, the page is.
         case("З2-link_ap_c2", link("/F 4 /C [1 0]")).complaint(),
         case("З2-link_ap_c5", link("/F 4 /C [1 0 0 0 0]")).complaint(),
         case("З2-link_noprint", link("/F 0")),
@@ -413,9 +413,9 @@ fn z2_rows() -> Vec<Case> {
             "З2-popup_open_noprint",
             a("/Subtype /Popup /F 0 /Open true"),
         ),
-        // Brief S1-252 P3d, D9 (measure `p3d`, `non.*`, `noas.*`): `/AP` without `/N` and an
-        // `/AP /N` state dictionary without `/AS` are drawn as gs draws them, with the
-        // `pdf.content` note naming the clause; the page is no longer refused.
+        // `/AP` without `/N` and an `/AP /N` state dictionary without `/AS` are drawn as gs
+        // draws them, with the `pdf.content` note naming the clause; the page is no longer
+        // refused.
         case(
             "З2-no_n_d",
             annotated(&format!("/Subtype /Square /F 4 {R} /AP << /D 5 0 R >>")),
@@ -478,8 +478,8 @@ fn z2_rows() -> Vec<Case> {
             )),
         ),
         case("З2-nozoom", a("/Subtype /Square /F 12")).warns("pdf.gs_reading"),
-        // S1-263 P3-6: NoRotate turns the square about the upper-left corner of `/Rect` (100, 100)
-        // onto x 100–200, y 100–200, off the page; gs draws it as without the flag. The twin: the
+        // NoRotate turns the square about the upper-left corner of `/Rect` (100, 100) onto x
+        // 100–200, y 100–200, off the page; gs draws it as without the flag. The twin: the
         // annotation hidden (`/F 22`), nothing of it on the page.
         case(
             "З2-norotate_rot90",
@@ -506,7 +506,7 @@ fn z2_rows() -> Vec<Case> {
             }),
         ),
         // Without `/Type` the fixed print dictionary is broken (Table 194): ignored as gs does, with
-        // a `pdf.content` note (brief S1-172 P2, D10c).
+        // a `pdf.content` note.
         case(
             "З2-fixedprint",
             a("/Subtype /Watermark /F 4 /FixedPrint << /Matrix [1 0 0 1 30 0] /H 0.5 /V 0.5 >>"),
@@ -517,7 +517,7 @@ fn z2_rows() -> Vec<Case> {
         case("З2-trapnet", a("/Subtype /TrapNet /F 4")),
         case("З2-unknown_subtype", a("/Subtype /Foo /F 4")),
         // `/CA` does not apply in PDF 1.x (Table 170, gs likewise). The compositor turns `/CA` on,
-        // as in gs (`research/27` §1), also in 16 bits (S1-30).
+        // as in gs, also in 16 bits.
         case("З2-ca_17", a("/Subtype /Square /F 4 /CA 0.5")),
         case(
             "З2-ca_20",
@@ -545,8 +545,8 @@ fn z2_rows() -> Vec<Case> {
                 ..Page::default()
             }),
         )
-        // S1-263 P5-7: the appearance painted with `/BM` (Table 166), over a white page the
-        // same picture as gs's, which paints it without the mode; the note counted.
+        // The appearance painted with `/BM` (Table 166), over a white page the same picture
+        // as gs's, which paints it without the mode; the note counted.
         .draft_too()
         .match_counted("/BM /Multiply"),
         case("З2-widget_bare", a("/Subtype /Widget /F 4")).expect(Expect::Error),
@@ -554,7 +554,7 @@ fn z2_rows() -> Vec<Case> {
     ]
 }
 
-/// The Z2 rows by R4 (`method/z2_view.py`): numbers, special cases, state.
+/// The Z2 rows by R4: numbers, special cases, state.
 fn z2_view_rows() -> Vec<Case> {
     let sq = |annot: &str| format!("/Subtype /Square /F 4 {annot}");
     let with = |page: Page<'_>| page.pdf();
@@ -597,13 +597,13 @@ fn z2_view_rows() -> Vec<Case> {
             "З2в-rect_zero_width",
             annotated(&sq(&format!("/Rect [150 0 150 100] {AP}"))),
         )
-        // Drawn as gs draws it (S1-96, R2: measure `s196_repair_kinds`, `annot_zero_w`).
+        // Drawn as gs draws it.
         .complaint(),
         case(
             "З2в-rect_zero_height",
             annotated(&sq(&format!("/Rect [100 50 200 50] {AP}"))),
         )
-        // Drawn as gs draws it (S1-96, R2: measure `s196_repair_kinds`, `annot_zero_w`).
+        // Drawn as gs draws it.
         .complaint(),
         case(
             "З2в-no_bbox",
@@ -671,8 +671,8 @@ fn z2_view_rows() -> Vec<Case> {
                 ..Page::default()
             }),
         ),
-        // M3 of the part 2 diff review: not all integers above 2²⁴ fit float32; the half-appearance
-        // edge is 67 with float32 and 66.5 without it (`z2_view.py`, `rect_int24`).
+        // Not all integers above 2²⁴ fit float32; the half-appearance edge is 67 with float32 and
+        // 66.5 without it (`z2_view.py`, `rect_int24`).
         case(
             "З2в-rect_int24",
             with(Page {
@@ -683,9 +683,9 @@ fn z2_view_rows() -> Vec<Case> {
                 ..Page::default()
             }),
         ),
-        // The scale rule (M2 of the part 2 diff review; `measurements.md`, 'The scale rule'): xx·sx
-        // in double stored to float32, not xx·f32(sx). At 600 ppi the left edge of the fill is
-        // 680.25 px, by the second rule — 679.75: pixel 679 is empty in gs.
+        // The scale rule: xx·sx in double stored to float32, not xx·f32(sx). At 600 ppi the left
+        // edge of the fill is 680.25 px, by the second rule — 679.75: pixel 679 is empty in gs.
+        //
         case(
             "З2в-scale_rule",
             with(Page {
@@ -707,7 +707,7 @@ fn z2_view_rows() -> Vec<Case> {
             }),
         )
         .expect(Expect::Own),
-        // N4 of the part 2 diff review: an appearance + 511 forms is drawn by gs (`z2_forms.py`).
+        // An appearance + 511 forms is drawn by gs (`z2_forms.py`).
         case("З2в-forms_511", nested_view(511)),
         case(
             "З2в-rot90_page",
@@ -752,10 +752,10 @@ fn z2_view_rows() -> Vec<Case> {
             }),
         )
         .complaint(),
-        // The appearance line is a stroke: ready since S1-24 (its brief, R12). Without `/SA` below
-        // 150 ppi gs adjusts it itself by the rule, the standard does not: the S1-24 count and
-        // `pdf.by_standard`; the pixels matched gs meanwhile — 'matched' with the declared warning
-        // (the S1-24 coordinator's decision by `stop.md` 410c38ba).
+        //
+        //
+        //
+        //
         case(
             "З2в-state_width",
             with(Page {
@@ -778,7 +778,7 @@ fn z2_view_rows() -> Vec<Case> {
     ]
 }
 
-/// The Z3 rows (`method/z3_synth.py`): subtypes without `/AP` and the R3 branches.
+/// The Z3 rows: subtypes without `/AP` and the R3 branches.
 fn z3_rows() -> Vec<Case> {
     const HELV: &str = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
     let dr = "/DR << /Font << /Helv 6 0 R >> >>";
@@ -816,9 +816,9 @@ fn z3_rows() -> Vec<Case> {
     let wp = "/Subtype /Widget /Parent 8 0 R";
     let parent_tx = "<< /FT /Tx /T (p) /Kids [7 0 R] >>";
     let mut v = Vec::new();
-    // Subtypes: gs draws its own appearance; brief S1-171 P2 (E9, E10): drawn as gs draws it.
-    // The `Stamp` on `psdcmyk16`: |Δ| ≤ 2 in the magenta plate at 252 pixels, `tiffsep` equal
-    // (S1-171 measure `s1171_z3`).
+    // The `Stamp` on `psdcmyk16`: |Δ| ≤ 2 in the magenta plate at 252 pixels, `tiffsep`
+    // equal.
+    //
     for (name, keys, complaint, psd) in [
         (
             "highlight",
@@ -842,8 +842,8 @@ fn z3_rows() -> Vec<Case> {
         }
         v.push(c);
     }
-    // Brief S1-109, D1 (rows N1–N3; measures `s1109_kinds`, `s1109_shapes`): gs draws nothing and
-    // prints nothing, the own appearance is empty: 'matched' with gs.
+    // gs draws nothing and prints nothing, the own appearance is empty: 'matched' with gs.
+    //
     for (name, keys) in [
         ("square_bare", "/Subtype /Square"),
         ("stamp", "/Subtype /Stamp"),
@@ -863,8 +863,8 @@ fn z3_rows() -> Vec<Case> {
             plain(&format!("{w} /FT /Tx {da} {dr}")),
         ),
         case("З3-w_tx_noda", plain(&format!("{w} /FT /Tx"))),
-        // The `/DA` font is a reference to a missing object: not found (diff review of part 2, N2);
-        // gs repairs the xref table with a message.
+        // The `/DA` font is a reference to a missing object: not found; gs repairs the xref table
+        // with a message.
         case(
             "З3-w_tx_da_font_broken",
             page(
@@ -881,21 +881,76 @@ fn z3_rows() -> Vec<Case> {
         )
         .warns("pdf.content")
         .complaint(),
-        // Brief S1-171 P2 (E7): the widget value is drawn as gs draws it.
+        // The widget value is drawn as gs draws it.
         case(
             "З3-w_tx_v",
             page(&format!("{w} /FT /Tx {da} /V (Abc)"), dr, None),
         ),
-        // Brief S1-171, D2 (e): the `/MK` border.
+        // A Type 3 font of `/DA`, placed by the `d1` boxes of its H and y, and the face of the
+        // engine map whose name `/DA` gives where no dictionary has the font. Catches a face not
+        // reaching the device, the height by `/FontBBox`.
+        //
+        case(
+            "S316-t3",
+            model::build(
+                "1.7",
+                &[
+                    (
+                        1,
+                        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /DR << /Font \
+                         << /T3 6 0 R >> >> >> >>"
+                            .to_string(),
+                    ),
+                    (2, "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_string()),
+                    (
+                        3,
+                        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R \
+                         /Annots [5 0 R] >>"
+                            .to_string(),
+                    ),
+                    (4, model::stream("", "")),
+                    (
+                        5,
+                        "<< /Type /Annot /Subtype /Widget /F 4 /Rect [10 10 190 90] /FT /Tx /T (f) \
+                         /V (Hy) /DA (/T3 20 Tf 0 0 1 rg) >>"
+                            .to_string(),
+                    ),
+                    (
+                        6,
+                        "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix \
+                         [0.001 0 0 0.001 0 0] /FirstChar 72 /LastChar 73 /Widths [1000 0] \
+                         /Encoding << /Type /Encoding /Differences [72 /a 121 /a] >> /CharProcs \
+                         << /a 7 0 R >> /Resources << >> >>"
+                            .to_string(),
+                    ),
+                    (
+                        7,
+                        model::stream("", "1000 0 0 0 750 750 d1 0 0 750 750 re f"),
+                    ),
+                ],
+                "",
+                &[],
+            ),
+        ),
+        case(
+            "S316-face",
+            page(
+                &format!("{w} /FT /Tx /DA (/Times-Bold 20 Tf 0 0 1 rg) /V (Hy)"),
+                dr,
+                None,
+            ),
+        )
+        .complaint(),
+        // The `/MK` border.
         case(
             "З3-w_tx_mk_bg",
             page(&format!("{w} /FT /Tx {da} /MK << /BG [0 0 1] >>"), dr, None),
         ),
-        // T4, brief S1-179 P2, D8: `/Q 2` right-justified by ISO 32000-2 Table 228 at
-        // x₁ − 2 − the advance, as the twin at `/Q 0` whose `/Rect` starts 2 before that x (gs
-        // places it at x₀ + x₁ − the advance). The advance of "Hello Hy" in Helvetica 12 is
-        // 45.345703125 (`ifpdf-content` `own_text.rs`, `positions_are_the_gauge_positions`):
-        // x = 200 − 2 − 45.345703125 = 152.654296875.
+        // `/Q 2` right-justified by ISO 32000-2 Table 228 at x₁ − 2 − the advance, as the twin
+        // at `/Q 0` whose `/Rect` starts 2 before that x (gs places it at x₀ + x₁ − the
+        // advance). The advance of "Hello Hy" in Helvetica 12 is 45.345703125 (`ifpdf-content`
+        // `own_text.rs`, `positions_are_the_gauge_positions`): x = 200 − 2 − 45.345703125 =
+        // 152.654296875.
         case(
             "З3-w_tx_q2",
             page(&format!("{w} /FT /Tx {da} /V (Hello Hy) /Q 2"), dr, None),
@@ -912,7 +967,7 @@ fn z3_rows() -> Vec<Case> {
         case("З3-w_ch_da", page(&format!("{w} /FT /Ch {da}"), dr, None)),
         // With `/Parent` and a found `/DA` gs writes `circular reference`; without `/V` and the
         // `/MK` colours, with the `/DA` font, the appearance is empty and by the standard is not
-        // drawn, `pdf.content` (diff review of part 2, item 6; corpus — 96 pages).
+        // drawn, `pdf.content` (corpus — 96 pages).
         case(
             "З3-w_parent_da_self",
             page(&format!("{wp} /FT /Tx {da}"), dr, Some(parent_tx)),
@@ -951,21 +1006,21 @@ fn z3_rows() -> Vec<Case> {
         )
         .warns("pdf.content")
         .complaint(),
-        // Font not found: nothing to draw, a note (brief S1-308 P1, D11).
+        // Font not found: nothing to draw, a note.
         case(
             "З3-w_parent_da_nofont",
             page(&format!("{wp} /FT /Tx {da}"), "", Some(parent_tx)),
         )
         .warns("pdf.content")
         .complaint(),
-        // Brief S1-179 P2, D8 (`wd_kid_ft_tx` `eq`): a kid without its own `/T`, with its own
-        // `/V`, is drawn as gs draws it, after gs's `circular reference` message.
+        // A kid without its own `/T`, with its own `/V`, is drawn as gs draws it, after gs's
+        // `circular reference` message.
         case(
             "З3-w_parent_v",
             page(&format!("{wp} /FT /Tx {da} /V (Abc)"), dr, Some(parent_tx)),
         )
         .complaint(),
-        // Brief S1-308 P1, D6: `/DA`, `/Q` and `/Ff` (multi-line) inherited from the parent.
+        // `/DA`, `/Q` and `/Ff` (multi-line) inherited from the parent.
         case(
             "З3-w_parent_da_q_ff",
             page(
@@ -977,7 +1032,7 @@ fn z3_rows() -> Vec<Case> {
             ),
         )
         .complaint(),
-        // Brief S1-308 P1, D7: the `/MK /BG` background as gs draws it.
+        // The `/MK /BG` background as gs draws it.
         case(
             "З3-w_parent_mk_bg",
             page(
@@ -987,7 +1042,8 @@ fn z3_rows() -> Vec<Case> {
             ),
         )
         .complaint(),
-        // `/V` only in the parent: by the standard the field value, gs does not draw it — 'R11+'.
+        // `/V` only in the parent is the field value (Table 226), gs draws none: the twin has it as
+        // its own.
         case(
             "З3-w_parent_v_parent",
             page(
@@ -996,7 +1052,15 @@ fn z3_rows() -> Vec<Case> {
                 Some("<< /FT /Tx /T (p) /Kids [7 0 R] /V (Abc) >>"),
             ),
         )
-        .complaint(),
+        .complaint()
+        .standard_as(
+            "ISO 32000-2 Table 226",
+            page(
+                &format!("/Subtype /Widget /F 4 /FT /Tx /T (p) {da} /V (Abc)"),
+                dr,
+                None,
+            ),
+        ),
         case(
             "З3-w_parent_ch",
             page(
@@ -1026,11 +1090,11 @@ fn z3_rows() -> Vec<Case> {
         ));
     }
     v.push(case("З3-link_c_empty", plain("/Subtype /Link /C []")).warns("pdf.gs_reading"));
-    // Brief S1-109 P2, E5: the border of a print `Link` without `/AP` is drawn (ISO 32000-2
-    // §12.5.4, Tables 166 and 168). gs adjusts the stroke below 150 ppi and the engine strokes
-    // by Table 52 (`/SA` false), so gs differs on the input and draws as the engine on the twin:
-    // the same page without the annotation, the border as content after an ExtGState
-    // `/SA false` (measure `s1109_p2_rows`; the twin of `method/s1109_p2_gen.py`).
+    // The border of a print `Link` without `/AP` is drawn (ISO 32000-2 §12.5.4, Tables 166 and
+    // 168). gs adjusts the stroke below 150 ppi and the engine strokes by Table 52 (`/SA`
+    // false), so gs differs on the input and draws as the engine on the twin: the same page
+    // without the annotation, the border as content after an ExtGState `/SA false`.
+    //
     let twin_page = |content: &str| {
         model::build(
             "1.7",
@@ -1067,13 +1131,13 @@ fn z3_rows() -> Vec<Case> {
             case(format!("З3-{name}"), plain(annot)).standard_as(STROKE_SA, border_twin(border)),
         );
     }
-    // Brief S1-280 P3, M5 (coordinator ruling 2): the border styles of a `Link` without `/AP`
-    // where gs 10.08 draws the plain solid frame (`docs/FACTS.md`, measure `s1109_link`). By
-    // Table 168, `/S /U` is one line of the width along the bottom of `/Rect` (catches the full
-    // border); by Table 166, corner radii round the frame (quarter ellipses on the stroked
+    // The border styles of a `Link` without `/AP` where gs 10.08 draws the plain solid frame.
+    // By Table 168, `/S /U` is one line of the width along the bottom of `/Rect` (catches the
+    // full border); by Table 166, corner radii round the frame (quarter ellipses on the stroked
     // path). `/S /B` and `/S /I` name no shades: the solid frame, as gs draws it, noted. Each
     // twin is the drawing as page content with `/SA false`, as the rows above; each catches its
     // shape left not drawn.
+    //
     v.push(
         case(
             "З3-link_bs_under",
@@ -1111,18 +1175,18 @@ fn z3_rows() -> Vec<Case> {
             .warns("pdf.gs_reading"),
         );
     }
-    // Brief S1-171, D2 (measure `s1171_twins`): gs draws its own appearance of a `Text` (the
-    // Note icon at the top-left corner of `/Rect`) as this content; at 72 ppi it adjusts its
-    // strokes, so the twin is drawn with `/SA false`, as the border of a `Link` above. The
-    // contour of a `Square /C` on whole points gives the same pixels either way.
+    // gs draws its own appearance of a `Text` (the Note icon at the top-left corner of
+    // `/Rect`) as this content; at 72 ppi it adjusts its strokes, so the twin is drawn with
+    // `/SA false`, as the border of a `Link` above. The contour of a `Square /C` on whole
+    // points gives the same pixels either way.
     let note_icon = "1 0 0 1 100.5 81.5 cm 1 w 0.75 G 0.5 -1 m 10 -1 l 15 4 l 15 17.5 l S 0.5 g \
                      0 G 0 0 m 9 0 l 14 5 l 14 18 l 0 18 l h B 3 8 m 7.5 8 l S 3 11 m 10 11 l S \
                      3 14 m 10 14 l S 9 0 m 9 5 l 14 5 l S";
     v.push(case("З3-text", plain("/Subtype /Text")).standard_as(STROKE_SA, twin_page(note_icon)));
     v.push(case("З3-square_c", plain("/Subtype /Square /C [0 0 1]")).match_counted(STROKE_SA));
-    // Brief S1-280 P3, M5 (measure `m5_other2`): gs draws a `Square` with `/Path` (not a `Square`
-    // key, Table 180) and a `Line` with `/IT` (an intent, Table 178) as without the key; each
-    // row catches its shape left not drawn.
+    // gs draws a `Square` with `/Path` (not a `Square` key, Table 180) and a `Line` with `/IT`
+    // (an intent, Table 178) as without the key; each row catches its shape left not drawn.
+    //
     v.push(
         case(
             "З3-square_path",
@@ -1134,9 +1198,9 @@ fn z3_rows() -> Vec<Case> {
         "З3-line_it",
         plain("/Subtype /Line /L [110 10 190 90] /C [0 0 1] /IT /LineArrow"),
     ));
-    // Brief S1-280 P3, M5 (measure `m5_other2`: gs applies neither). A page of the version, the
-    // `/MediaBox`, the extra page keys and the content (none: no `/Contents`), with the
-    // annotation `annot` as object 7, or none.
+    // A page of the version, the `/MediaBox`, the extra page keys and the content (none: no
+    // `/Contents`), with the annotation `annot` as object 7, or none.
+    //
     let built = |version: &str, page: &str, content: Option<&str>, annot: Option<&str>| {
         let annots = if annot.is_some() {
             " /Annots [7 0 R]"
@@ -1243,11 +1307,11 @@ fn z3_rows() -> Vec<Case> {
             ),
         ),
     );
-    // Brief S1-280 P3, M5 (measure `m5_linkap`): a print `Link` with an appearance stream that gs
-    // draws its own border over (a `/Border` corner that is a name) or nothing of (a `/BS` that is
-    // not a dictionary, with an error: the complaint flag): by §12.5.5 the appearance only. The
-    // twin: the same `Link` with `/Border [0 0 0]`, which gs draws as the appearance only (`ap0`).
-    // Each catches its shape left out.
+    // A print `Link` with an appearance stream that gs draws its own border over (a `/Border`
+    // corner that is a name) or nothing of (a `/BS` that is not a dictionary, with an error: the
+    // complaint flag): by §12.5.5 the appearance only. The twin: the same `Link` with `/Border [0
+    // 0 0]`, which gs draws as the appearance only (`ap0`). Each catches its shape left out.
+    //
     let link = |keys: &str| {
         Page {
             annot: &format!("/Subtype /Link /F 4 {keys} {R} {AP}"),
@@ -1267,9 +1331,9 @@ fn z3_rows() -> Vec<Case> {
     v
 }
 
-/// The inputs of the S1-8 annotation tests (`crates/ifpdf-preview/src/tests.rs`): after the content
-/// — a gray colour, a blue stroke, width 3, `cm` and an unclosed `q`; appearances with a rotation
-/// in `/Matrix`, a state dictionary, `/CA`, `PrinterMark`.
+/// After the content — a gray colour, a blue stroke, width 3, `cm` and an unclosed `q`; appearances
+/// with a rotation in `/Matrix`, a state dictionary, `/CA`, `PrinterMark`.
+///
 fn s18_rows() -> Vec<Case> {
     const DIRTY: &str = "q 0.9 0.9 0.9 rg 0 0 200 200 re f Q 0 0 1 RG 3 w 0 0 1 rg 2 0 0 2 5 5 cm \
                          q 0 0 20 20 re f";
@@ -1279,8 +1343,8 @@ fn s18_rows() -> Vec<Case> {
     const TRANSLUCENT: &str =
         "/Subtype /Stamp /Rect [120 120 180 180] /F 4 /CA 0.5 /AP << /N 8 0 R >>";
     const MARK: &str = "/Subtype /PrinterMark /Rect [150 5 190 15] /F 4 /AP << /N 9 0 R >>";
-    // The S1-8 `WIDGET` has no `/T`: the model does not let such a widget pass (gs does not draw
-    // it, with a message). With `/T` — the same input, which is drawn.
+    // The model does not let such a widget pass (gs does not draw it, with a message). With `/T`
+    // — the same input, which is drawn.
     let widget_t = WIDGET.replace("/FT /Btn", "/FT /Btn /T (w)");
     let source = |catalog: &str, page: &str, annots: &[&str]| {
         let list = annots
@@ -1352,9 +1416,9 @@ fn s18_rows() -> Vec<Case> {
     let stamp_oc = format!("{STAMP} /OC 10 0 R");
     let hidden = "/OCProperties << /OCGs [10 0 R] /D << /OFF [10 0 R] >> >>";
     let shown = "/OCProperties << /OCGs [10 0 R] /D << >> >>";
-    // The stroke in the `STAMP` and `WIDGET` appearances is ready since S1-24 (its brief, R12),
-    // under the compositor (`/CA` turns it on) — since step 5v of S1-20; the compositor in 16 bits
-    // is in S1-20. The unclosed `q` of the content is a gs complaint.
+    // The unclosed `q` of the content is a gs complaint.
+    //
+    //
     vec![
         case(
             "S18-printable",
@@ -1481,8 +1545,8 @@ fn am_rows() -> Vec<Case> {
     v
 }
 
-/// The appearance group (R4, `research/29` §1.5, §1.9) and appearance spot colourants without
-/// annotations (§1.11).
+/// The appearance group and appearance spot colourants without annotations (§1.11).
+///
 fn group_rows() -> Vec<Case> {
     // Two fills with `ca 0.5` overlapping: with a knockout group the second does not lie on the
     // first.
@@ -1508,7 +1572,7 @@ fn group_rows() -> Vec<Case> {
     .pdf();
     // Spot colourant `B` and `All` of the content, spot colourant `A` of the appearance: without
     // annotations there is no place for `A` in the capacity — `psdcmyk16` has no free place that `All` paints either
-    // (§1.11, A50; `research/23` §1.4).
+    // (§1.11, A50).
     let separation = |name: &str| {
         format!(
             "[/Separation /{name} /DeviceCMYK << /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] \
@@ -1532,9 +1596,9 @@ fn group_rows() -> Vec<Case> {
     }
     .pdf();
     // A view group without transparency in the resources does not turn the compositor on (§1.9;
-    // diff review of part 2, M1; measurement `z2_view.py`, `group_only`): in gs the page group `/CS
-    // /DeviceRGB` does not act, the view's K stays K. By the standard (S1-50 C9) the page group
-    // acts always: the row is a `KindRow` of kind `page_cs` (`r11/harness.rs`).
+    // measurement `z2_view.py`, `group_only`): in gs the page group `/CS /DeviceRGB` does not act,
+    // the view's K stays K. By the standard the page group acts always: the row is a `KindRow` of
+    // kind `page_cs` (`r11/harness.rs`).
     let group_only = Page {
         annot: &format!("/Subtype /Square /F 4 {R} {AP}"),
         page: "/Group << /S /Transparency /CS /DeviceRGB >>",
@@ -1559,8 +1623,8 @@ fn group_rows() -> Vec<Case> {
 /// `Print` — by the standard with the twin `Hidden`; a null `/Annots` or one referring to an
 /// undefined object — as the twin without the entry. The gs complaint — by the row column.
 fn model_rows() -> Vec<Case> {
-    // Absent by ISO 32000-2 §7.3.7, §7.3.10 (S1-95 P2): gs draws the page as without the key but
-    // says `Page drawing error occurred`, so `gsref` has no reference.
+    // Absent by ISO 32000-2 §7.3.7, §7.3.10: gs draws the page as without the key but says `Page
+    // drawing error occurred`, so `gsref` has no reference.
     let absent = [
         ("annots_ref_missing", "/Annots 500 0 R"),
         ("annots_null_key", "/Annots null"),
@@ -1573,8 +1637,8 @@ fn model_rows() -> Vec<Case> {
         let name = format!("модель-{}", row.name);
         let complained = ![model::cases::CLEAN, model::cases::UNMEASURED].contains(&row.gs);
         let mut c = case(name, row.bytes.clone());
-        // Brief S1-263 P2-1: the page run leaves out the entry without `/Subtype` (Table 166) with
-        // a `pdf.content` note and its record, the page drawn; the model's list still refuses.
+        // The page run leaves out the entry without `/Subtype` (Table 166) with a `pdf.content`
+        // note and its record, the page drawn; the model's list still refuses.
         let drawn = row.name == "annots_no_subtype";
         if !drawn
             && matches!(
@@ -1592,11 +1656,11 @@ fn model_rows() -> Vec<Case> {
         let standard = matches!(row.expect, model::Expect::Accept(codes) if codes
             .iter()
             .any(|(_, code)| *code == "pdf.by_standard"));
-        // `Highlight` turns the gs compositor on even when non-printable (`research/27` §1); in 16
-        // bits it is not ready yet.
+        // `Highlight` turns the gs compositor on even when non-printable; in 16 bits it is not
+        // ready yet.
         c = if standard && row.name == "link_print" {
-            // Brief S1-179, D1 (a): the twin — a `Text` with the same appearance, which gs draws
-            // alone: a replacement of the same length, the xref does not shift.
+            // The twin — a `Text` with the same appearance, which gs draws alone: a replacement
+            // of the same length, the xref does not shift.
             let twin = String::from_utf8_lossy(&row.bytes)
                 .replace("/Subtype /Link /F 4", "/Subtype /Text /F 4");
             c.standard_as(LINK_BS, twin.into_bytes())
@@ -1662,11 +1726,11 @@ fn selected(pdf: &[u8]) -> (bool, bool) {
     )
 }
 
-/// T3 of brief S1-308 P1 (measures `s308_t0`, `s308b_t0`): the text of an own appearance in an
-/// embedded Type 0 font whose CID is the glyph (ASCII minus 31), over a CMap of one-byte and
-/// two-byte codes (`mix`), `Identity-H`, and a vertical one-byte one. Catches a string split into
-/// other codes than gs splits it into, a line centred by bytes, "Hy" measured side by side under a
-/// vertical font or an advance along x there.
+/// The text of an own appearance in an embedded Type 0 font whose CID is the glyph (ASCII minus
+/// 31), over a CMap of one-byte and two-byte codes (`mix`), `Identity-H`, and a vertical one-byte
+/// one. Catches a string split into other codes than gs splits it into, a line centred by bytes,
+/// "Hy" measured side by side under a vertical font or an advance along x there.
+///
 fn type0_rows() -> Vec<Case> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../ifpdf-font/tests/fixtures/pdfetest-sans.ttf");
@@ -1783,10 +1847,10 @@ fn all() -> Vec<Case> {
     cases
 }
 
-/// The annotation appearance is not counted in the form nesting level (N4 of the part 2 diff
-/// review): in gs an appearance with a chain of 511 forms is drawn, with 512 — `Unrecoverable
-/// error` (`z2_forms.py`), like a chain of 511 and 512 forms in the page content (FACTS,
-/// measurement S1-12 P1).
+/// The annotation appearance is not counted in the form nesting level: in gs an appearance
+/// with a chain of 511 forms is drawn, with 512 — `Unrecoverable error` (`z2_forms.py`), like
+/// a chain of 511 and 512 forms in the page content.
+///
 #[test]
 fn view_form_levels() {
     let limit = |n| {
@@ -1797,9 +1861,9 @@ fn view_form_levels() {
     assert!(limit(512), "appearance + 512 forms — the gs limit");
 }
 
-/// 'Matched' with the declared `pdf.by_standard` (`Case::match_counted`; the S1-24 coordinator's
-/// decision by `stop.md` 410c38ba): exactly one declared — yes; declared but not issued — an error;
-/// another or an extra one — an error; without a declaration — none.
+/// 'Matched' with the declared `pdf.by_standard` (`Case::match_counted`): exactly one declared —
+/// yes; declared but not issued — an error; another or an extra one — an error; without a
+/// declaration — none.
 #[test]
 fn match_counted_needs_exactly_declared_warning() {
     let stroke = format!("by the standard (ISO 32000-2: {STROKE_SA}, …): 1 stroke");
@@ -1819,10 +1883,10 @@ fn match_counted_needs_exactly_declared_warning() {
     assert!(check(None, &[stroke]).is_err(), "without a declaration");
 }
 
-/// S1-263 P3-6 (ISO 32000-2 12.5.3, Table 167): a `Square` with NoRotate, `/Rect [5 5 25 15]`,
-/// on a 40 × 40 page with `/Rotate 90` keeps its orientation: its 20 × 10 blue bar stays wider
-/// than tall, and its upper-left pixel is where the upper-left corner of `/Rect`, (5, 15) of
-/// default user space, lands on the turned page: x = 15, y = 5 at 72 ppi. One note.
+/// A `Square` with NoRotate, `/Rect [5 5 25 15]`, on a 40 × 40 page with `/Rotate 90` keeps
+/// its orientation: its 20 × 10 blue bar stays wider than tall, and its upper-left pixel is
+/// where the upper-left corner of `/Rect`, (5, 15) of default user space, lands on the turned
+/// page: x = 15, y = 5 at 72 ppi. One note.
 #[test]
 fn no_rotate_keeps_orientation() {
     let pdf = model::build(
@@ -1882,9 +1946,9 @@ fn no_rotate_keeps_orientation() {
     assert!(notes[0].text.contains(NO_ROTATE), "{notes:?}");
 }
 
-/// Brief S1-280 P3, M5: an own appearance of a subtype for which Table 166 requires `/AP` is
-/// noted `pdf.gs_repair` in a PDF 2.0 file (broken input, drawn as gs draws it) and
-/// `pdf.gs_reading` in a PDF 1.7 file (the reader's look). Catches the 2.0 note left a reading.
+/// An own appearance of a subtype for which Table 166 requires `/AP` is noted `pdf.gs_repair`
+/// in a PDF 2.0 file (broken input, drawn as gs draws it) and `pdf.gs_reading` in a PDF 1.7
+/// file (the reader's look). Catches the 2.0 note left a reading.
 #[test]
 fn own_appearance_note_by_version() {
     for (version, code) in [("2.0", "pdf.gs_repair"), ("1.7", "pdf.gs_reading")] {
@@ -1921,12 +1985,12 @@ fn own_appearance_note_by_version() {
     }
 }
 
-/// S1-280 P3 M5 (D21): with `Options::viewer_appearances` off the render leaves out the
-/// appearances a reader draws by its own means, as a gs raster draft draws none, with no record and
-/// no `render.unmodelled` note: a `Text` and a `Link` with `/BS /S /U` without `/AP` (an own
-/// view of no drawing), a `Link` with `/AP` and a `/Border` corner that is a string (the border
-/// over the appearance). Catches
-/// the `annotation_appearance` record of the run left.
+/// With `Options::viewer_appearances` off the render leaves out the appearances a reader draws by
+/// its own means, as a gs raster draft draws none, with no record and no `render.unmodelled` note:
+/// a `Text` and a `Link` with `/BS /S /U` without `/AP` (an own view of no drawing), a `Link` with
+/// `/AP` and a `/Border` corner that is a string (the border over the appearance). Catches the
+/// `annotation_appearance` record of the run left.
+///
 #[test]
 fn viewer_appearances_off_records_nothing() {
     let pdf = model::build(

@@ -1,12 +1,12 @@
 //! The stroke path in `fixed` (§2 items 3–6): the subpaths of the device path, curve flattening for
-//! the stroke (§9), the dash (§10), the segment count before generation (brief R14) and our own
-//! rule beyond the gs working range (brief R13).
+//! the stroke (§9), the dash (§10), the segment count before generation and our own rule beyond the
+//! gs working range.
 
 use super::dash::{Dasher, Pattern};
 use std::cell::{Cell, RefCell};
 
 use super::geom::{Matrix, P, miter_bound, trunc};
-use super::walk::{Ctx, Marks, Stream, Walker};
+use super::walk::{Ctx, Marks, Search, Stream, Walker};
 use super::{Gradient, Join, Kind, STROKE_WIDTH, Stroke, StrokeKinds, StrokeWork};
 use crate::fill::Variant;
 use crate::fixed::{FIXED_LIMIT, to_fixed};
@@ -52,8 +52,8 @@ pub(crate) struct Flat {
 impl Flat {
     fn new(m: &Matrix, hw: f32, tolerance: i64) -> Flat {
         // The sum, products and truncation — in `double` from the f32 elements of the matrix and
-        // `hw`: the measurement Z5 (`measurements.md` §5), gs refuted the model's reading (a sum in
-        // f32).
+        // `hw`: the measurement Z5, gs refuted the model's reading (a sum in f32).
+        //
         let band = |a: f32, b: f32| {
             trunc((f64::from(a.abs()) + f64::from(b.abs())) * f64::from(hw) * 256.0) * 2
         };
@@ -112,8 +112,8 @@ impl Flat {
                 }
             };
             total = total.saturating_add(n);
-            // The sum is already greater than the remainder — do not count further (security review
-            // of part 1).
+            // The sum is already greater than the remainder — do not count further.
+            //
             if total > left {
                 return total;
             }
@@ -167,9 +167,9 @@ impl Flat {
 
 /// A path stroke: parameters, the limit R, subpaths.
 /// `window` — the rows of the painting fills and, with its columns, the pieces and thin segments
-/// the stroke builds (S1-238 (S)), `cut` — what it left out, accumulated (brief S1-215 P2,
-/// [`crate::fill_rows`]). `marks` — the marks entry ([`super::stroke_marks`]): no clip test, no
-/// fill; each piece and thin segment goes to its callback.
+/// the stroke builds, `cut` — what it left out, accumulated. `marks` — the marks entry
+/// ([`super::stroke_marks`]): no clip test, no fill; each piece and thin segment goes to its
+/// callback.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run(
     path: &Path,
@@ -177,12 +177,12 @@ pub(crate) fn run(
     gradient: &mut Gradient,
     spent: &mut StrokeWork,
     (window, cut): (crate::fill::Held, &mut crate::fill::RowCut),
-    search: Option<&Cell<bool>>,
+    search: Option<Search<'_>>,
     marks: Option<Marks<'_>>,
     out: &mut dyn FnMut(&Runs) -> Result<(), Error>,
 ) -> Result<(), Error> {
     spent.thin_frame = None;
-    // The need is the stroke's own (brief S1-232, step 1): its comparisons start here.
+    // The need is the stroke's own: its comparisons start here.
     spent.need = Need::default();
     let m = path.matrix();
     // R13, Z6: a CTM with ∞ or NaN — the stroke is not drawn.
@@ -215,8 +215,8 @@ pub(crate) fn run(
     // A non-zero width that is thin for gs (§4.1) goes by the thin path of §4.2, as in gs: with
     // adjustment (ISO 32000-1 §10.6.5: 'less than half a pixel … single-pixel line'), in a Type 3
     // glyph (§10.6.4, last paragraph: glyph rasterization is not defined) and in gs mode. Without
-    // them it paints every touched pixel (§10.6.4), even when thinner than a pixel (diff review of
-    // steps 4–5, items 1 and 3).
+    // them it paints every touched pixel (§10.6.4), even when thinner than a pixel.
+    //
     let thin_as_gs = s.adjust || s.glyph || s.gs;
     let ctx = Ctx {
         s,
@@ -246,14 +246,14 @@ pub(crate) fn run(
         spent.beyond_gs = true;
     }
     // A stroke whose box does not reach the clip box is not drawn at all in gs: no pixels, no
-    // recording and no erasing of the recognizer memory (§5.4; measurement Z7 `measurements.md`).
-    // The marks entry has no clip: every stroke is generated.
+    // recording and no erasing of the recognizer memory (§5.4). The marks entry has no clip:
+    // every stroke is generated.
     if marks.is_none() && !reaches_clip(path, (s.cap, s.join, s.miter), &m, hw, s.clip.outer()) {
         return Ok(());
     }
     // The dash array is walked entirely on every stroke (the initial state §10.1, the largest
     // element §10.2): its length goes to `stroke_segments` before parsing, so a repeated `S` with a
-    // long array runs into the page limit (interim diff review, item 2).
+    // long array runs into the page limit.
     if let Some(dash) = &s.dash {
         super::charge(
             "stroke_segments",
@@ -263,8 +263,8 @@ pub(crate) fn run(
         )?;
     }
     // §2 item 6: the dash — if set. Finer than half a pixel (§10.2) gs draws solid; by ISO 32000-1
-    // §8.4.3.6 the dashes go at any length — the standard overrides gs (Ilya's decision of
-    // 2026-11-29): dashes and a divergence count; in gs mode — solid.
+    // §8.4.3.6 the dashes go at any length — the standard overrides gs: dashes and a divergence
+    // count; in gs mode — solid.
     let pattern = s.dash.as_ref().and_then(Pattern::new);
     let small = pattern.as_ref().is_some_and(|p| p.small(&matrix, hw));
     let pattern = if small && s.gs { None } else { pattern };
@@ -298,10 +298,10 @@ pub(crate) fn run(
         spent.kinds = spent.kinds.union(kinds);
     }
     result?;
-    // `research/27` §17.3: under transparency the pieces and polygons of thin segments are one
-    // path, one fill at the end (non-zero rule, row by row); for an 'all thin' stroke — at the
-    // pixel centre (expansion 0). The path lives while the fill goes on: its memory is in the fill
-    // memory, the fill gets the remainder of the limit (diff review of step 5v, item 3).
+    // Under transparency the pieces and polygons of thin segments are one path, one fill at the
+    // end (non-zero rule, row by row); for an 'all thin' stroke — at the pixel centre (expansion
+    // 0). The path lives while the fill goes on: its memory is in the fill memory, the fill gets
+    // the remainder of the limit.
     let Some((all, bytes)) = ctx.combined.borrow_mut().take() else {
         return Ok(());
     };
@@ -329,10 +329,9 @@ pub(crate) fn run(
         frame: s.frame,
         limits: &limits,
     };
-    if let Some(found) = search {
-        if !found.get() {
-            let (any, work) = crate::fill::fill_search(&union, &fill, rows)?;
-            found.set(any);
+    if let Some(search) = search {
+        if !search.found.get() {
+            let work = search.fill(&union, &fill, rows)?;
             // Unread today (no shortcut replays a search); kept so it never reads as 0.
             spent.need = spent
                 .need
@@ -400,9 +399,9 @@ fn strokes(
             continue;
         }
         let cut = Cut::new(s, reach, tolerance);
-        // The count — before generation, without walking the points (security review, item 1): each
-        // element, including the points of distant curves outside the box; then two passes as a
-        // stream, without a copy.
+        // The count — before generation, without walking the points: each element, including the
+        // points of distant curves outside the box; then two passes as a stream, without a copy.
+        //
         let left = stream.left(s.limits.segments);
         stream.charge(cut.count(sub, flat, left), s.limits.segments)?;
         let scan = cut.scan(sub)?;
@@ -412,12 +411,12 @@ fn strokes(
     Ok(())
 }
 
-/// The exact segment count of a curve (§9.1, `flatten::exact_count`) at the limit remainder `left`
-/// (security review of part 1). The exact count halves the curve at k > 10 — 2^(k−10) calls, in the
-/// branch `f == 0` of `split_depth` inside ±2³¹ `fixed` k up to 25, beyond the gs limit (the R13
-/// box) — up to ~45. It is no less than 2^k: at each subdivision level the sum of the leaves is no
-/// less than 2^k. Therefore at `k ≥ 63` or `2^k > left` the curve is certainly larger than the
-/// remainder: `Err` with the lower bound 2^k, without counting.
+/// The exact segment count of a curve (§9.1, `flatten::exact_count`) at the limit remainder `left`.
+/// The exact count halves the curve at k > 10 — 2^(k−10) calls, in the branch `f == 0` of
+/// `split_depth` inside ±2³¹ `fixed` k up to 25, beyond the gs limit (the R13 box) — up to ~45. It
+/// is no less than 2^k: at each subdivision level the sum of the leaves is no less than 2^k.
+/// Therefore at `k ≥ 63` or `2^k > left` the curve is certainly larger than the remainder: `Err`
+/// with the lower bound 2^k, without counting.
 ///
 /// The work of the subpath count: the sum is cut off as soon as it exceeds `left`, so the counted
 /// curves together give no more than `left` plus one last (with 2^k ≤ `left`), and a curve has no
@@ -461,7 +460,7 @@ struct Cut {
     tolerance: i64,
 }
 
-/// ±∞ — ±2¹⁰⁰, NaN — 0 (as the guard box of S1-14).
+/// ±∞ — ±2¹⁰⁰, NaN — 0.
 fn sanitize(p: DPoint) -> DPoint {
     let fix = |v: f64| {
         if v.is_nan() {
@@ -475,14 +474,14 @@ fn sanitize(p: DPoint) -> DPoint {
     (fix(p.0), fix(p.1))
 }
 
-/// Whether the stroke reaches the clip box (measurement Z7, `measurements.md`; there is no
-/// description in `research/22`). The box of the path points (with the control points of curves) in
-/// device pixels, extended by `hw · k` and by another 0.5 px, strictly intersects the outer clip
-/// box. `k` is the larger of the end (√2 for a square one, otherwise 1) and the join (`M` for a
-/// miter, 2 for a triangular one, otherwise 1); the join does not extend a path of one segment and
-/// a path where all subpaths are closed and all segments are axial. The extension along an axis is
-/// the image of a circle of radius `hw · k`: `√(xx² + yx²)` along x, `√(xy² + yy²)` along y; for a
-/// rotation and a non-uniform matrix not measured.
+/// Whether the stroke reaches the clip box (measurement Z7). The box of the path points (with the
+/// control points of curves) in device pixels, extended by `hw · k` and by another 0.5 px, strictly
+/// intersects the outer clip box. `k` is the larger of the end (√2 for a square one, otherwise 1)
+/// and the join (`M` for a miter, 2 for a triangular one, otherwise 1); the join does not extend a
+/// path of one segment and a path where all subpaths are closed and all segments are axial. The
+/// extension along an axis is the image of a circle of radius `hw · k`: `√(xx² + yx²)` along x,
+/// `√(xy² + yy²)` along y; for a rotation and a non-uniform matrix not measured.
+///
 ///
 /// The measurement (72 ppi, `4 w`): a round point with the edge at −0.45 px erases the memory, at
 /// −0.5 — not; a square end with the edge at −0.6 px erases, a flat one — not; a right angle at
@@ -549,7 +548,7 @@ fn reaches_clip(
     let ex = k * axis(m[0], m[2]) + 0.5;
     let ey = k * axis(m[1], m[3]) + 0.5;
     // `0 w` with `M` beyond f32 — 0·∞ = NaN (principle 7: an error, not a quiet loss): the box is
-    // not known — the stroke goes on (diff review of steps 4–5, item 5).
+    // not known — the stroke goes on.
     if !(ex.is_finite() && ey.is_finite()) {
         return true;
     }
@@ -559,10 +558,10 @@ fn reaches_clip(
         && y0 - ey < f64::from(clip.y1)
 }
 
-/// S1-215 P4 (B): whether a stroke of `path` with the width, cap, join and miter limit `pen`
-/// reaches a clip whose outer box lies in `clip` by the test of [`run`] (`reaches_clip`). Where it
-/// does not, the stroke under that clip is not drawn at all (§5.4, measurement Z7), whatever the
-/// area. A matrix with ∞ or NaN answers true (the stroke ends before the test).
+/// Whether a stroke of `path` with the width, cap, join and miter limit `pen` reaches a clip whose
+/// outer box lies in `clip` by the test of [`run`] (`reaches_clip`). Where it does not, the stroke
+/// under that clip is not drawn at all (§5.4, measurement Z7), whatever the area. A matrix with ∞
+/// or NaN answers true (the stroke ends before the test).
 pub fn stroke_reaches(
     path: &Path,
     pen: (f32, super::Cap, Join, f32),
@@ -628,8 +627,8 @@ impl Cut {
     }
 
     /// The subpath elements in `f64` in order, with the closing one: a curve in the box — as a
-    /// curve, with a control point beyond the box — as a polyline (`research/21`, S1-14 R4). `out`
-    /// returned `false` — the walk stops.
+    /// curve, with a control point beyond the box — as a polyline. `out` returned `false` — the
+    /// walk stops.
     fn elements(
         &self,
         sub: &crate::path::Subpath,
@@ -713,9 +712,9 @@ impl Cut {
         }
     }
 
-    /// The subpath segments before generation (R14): a segment — 1, a curve in the box — by §9.1, a
-    /// distant one — 2^k points of `research/21`; the points are not enumerated. The limit
-    /// remainder is `left`: more than it — a lower bound without a full count ([`curve_pieces`]).
+    /// The limit remainder is `left`: more than it — a lower bound without a full count
+    /// ([`curve_pieces`]).
+    ///
     fn count(&self, sub: &crate::path::Subpath, flat: &Flat, left: u64) -> u64 {
         let mut total = u64::from(sub.closed);
         let mut at = sanitize(sub.start);

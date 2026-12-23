@@ -1,6 +1,6 @@
-//! The interpreter edits by brief S1-14: the features `stroke` and `intent` (R2), `i` and an
-//! unknown rendering intent (R14), numbers by the gs reading (R15). The expectations are relations:
-//! the same as `Real::gs` of `ifpdf-cos`, the same as another path to the same state.
+//! The features `stroke` and `intent` (R2), `i` and an unknown rendering intent (R14), numbers by
+//! the gs reading (R15). The expectations are relations: the same as `Real::gs` of `ifpdf-cos`, the
+//! same as another path to the same state.
 mod common;
 
 use common::*;
@@ -107,7 +107,7 @@ fn stroke_feature_marks_visible_stroke_only() {
         assert_eq!(run.features.contains(&Feature::Stroke), stroke, "{text}");
         assert_eq!(inks.features.contains(&Feature::Stroke), stroke, "{text}");
     }
-    // Brief S1-24, R10 item 7: since step 4 the stroke is ready (R4).
+    // Since step 4 the stroke is ready (R4).
     assert_eq!(Feature::Stroke.task(), "R4");
     assert_eq!(Feature::Stroke.name(), "stroke");
 }
@@ -151,12 +151,12 @@ fn intent_feature_from_ri_and_ext_state() {
     assert_eq!(Feature::Intent.task(), "R4");
 }
 
-/// The new features are at the end of the enumeration: the order of the old ones in the CSV of
-/// S1-12 is the same.
+//
+//
 #[test]
 fn new_features_come_last() {
     let all = Feature::ALL;
-    // S1-24, R10 item 8: `stroke_pattern` after the features of S1-14.
+    //
     assert_eq!(
         &all[all.len() - 3..],
         &[Feature::Stroke, Feature::Intent, Feature::StrokePattern]
@@ -166,7 +166,7 @@ fn new_features_come_last() {
 
 // ---- R14 ----
 
-/// `i` greater than 1 is as `1 i` (`research/21` §3.1); less is as is; `/FL` is not clamped to one.
+/// `i` greater than 1 is as `1 i`; less is as is; `/FL` is not clamped to one.
 #[test]
 fn flatness_above_one_is_one() {
     let resources = b"<</ExtGState <</F <</FL 5>>>>>>";
@@ -276,9 +276,9 @@ fn form_matrix_reads_like_cm() {
     );
 }
 
-/// A clip node carries the flattening tolerance of the moment when the clip was set (intermediate
-/// diff review of S1-14, item 5): for `W n` the state at `n`, for a form BBox the state at `Do`; a
-/// later `i` does not change it.
+/// A clip node carries the flattening tolerance of the moment when the clip was set: for `W n` the
+/// state at `n`, for a form BBox the state at `Do`; a later `i` does not change it.
+///
 #[test]
 fn clip_node_keeps_flatness_of_its_moment() {
     let resources = b"<</ExtGState <</F <</FL 5>>>>>>";

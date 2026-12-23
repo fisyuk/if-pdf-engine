@@ -1,4 +1,4 @@
-//! Fixtures of gs 10.08.0 output for downsampling and compression (brief S1-56, P1, step 0).
+//! Fixtures of gs 10.08.0 output for downsampling and compression.
 //!
 //! Run — on a Mac with the reference gs (the `gsref` manifest, `GS_VERSION` 10.08.0): `cargo run -p
 //! ifpdf-image --example gs_fixtures -- [folder]`, the default folder is
@@ -22,7 +22,7 @@ pub mod synth {
     use ifpdf_model::{Bytes, Document, Limits as DocLimits};
     use sha2::{Digest, Sha256};
 
-    /// gs keys of all runs (as in the `measurements.md` header).
+    /// gs keys of all runs.
     pub const BASE: [&str; 12] = [
         "-q",
         "-dNOPAUSE",
@@ -95,7 +95,7 @@ pub mod synth {
         bytes.iter().map(|b| format!("{b:02x}")).collect()
     }
 
-    /// The libc `rand()` generator (as in `method/s156_gs_probe.py`, `lcg`).
+    /// The libc `rand()` generator.
     struct Lcg(u32);
 
     impl Iterator for Lcg {
@@ -123,7 +123,7 @@ pub mod synth {
         out
     }
 
-    /// Gray noise without a ramp, amplitude ±20 (the reviewer's noise, `measurements.md` §9).
+    /// Gray noise without a ramp, amplitude ±20.
     fn gray_flat_noise(w: u32, h: u32) -> Vec<u8> {
         let mut r = Lcg(5);
         (0..w * h)
@@ -170,7 +170,7 @@ pub mod synth {
         out
     }
 
-    /// The xorshift64 of the probes of diff review P1 (`zz_probe_auto.rs`, `zz_probe_low.rs`).
+    //
     struct XorShift(u64);
 
     impl XorShift {
@@ -187,9 +187,9 @@ pub mod synth {
         }
     }
 
-    /// A random 8-bit input of the diff review P1 probe (`zz_probe_auto.rs`, M7): gray, RGB or
-    /// CMYK; a ramp, cells, a sawtooth or a 'pattern'; noise up to ±30. `big` — 66…420 × 20…160,
-    /// otherwise W·H·n < 10 000.
+    /// `big` — 66…420 × 20…160, otherwise W·H·n < 10 000.
+    ///
+    ///
     fn mixed(seed: u64, big: bool) -> (u32, u32, Space, Vec<u8>) {
         let mut r = XorShift::new(seed);
         let space = match r.below(3) {
@@ -233,8 +233,8 @@ pub mod synth {
         (w as u32, h as u32, space, pixels)
     }
 
-    /// Gray of 2 or 4 bits of the diff review P1 probe (`zz_probe_low.rs`, M2): an even seed — 4
-    /// bits, an odd one — 2; a ramp, cells or a sawtooth with noise up to ±3 levels.
+    //
+    //
     fn low(seed: u64) -> (u32, u32, u8, Vec<u8>) {
         let mut r = XorShift::new(seed);
         let bits: u8 = if seed.is_multiple_of(2) { 4 } else { 2 };
@@ -375,9 +375,9 @@ pub mod synth {
         }
     }
 
-    /// Downsampling cases (brief, P1, step 0): synthetics, three types, f ≈ 2, 3, 4, 2.057, 2.4,
-    /// 4.17 and 1.04 at threshold 1.0; the sides are binary fractions (pdfi reads the numbers
-    /// exactly).
+    /// Downsampling cases: synthetics, three types, f ≈ 2, 3, 4, 2.057, 2.4, 4.17 and 1.04 at
+    /// threshold 1.0; the sides are binary fractions (pdfi reads the numbers exactly).
+    ///
     pub fn cases() -> Vec<Case> {
         let mut out = Vec::new();
         let mut add = |input: &str, side: f64, kinds: &[&str], threshold: f64| {
@@ -423,10 +423,10 @@ pub mod synth {
     /// 1 2]`).
     pub const DCT: [&str; 4] = ["photo300", "grayramp300", "cmyk300", "lab300"];
 
-    /// Inputs of the filter choice without keys (M§7, §9; S1-52 §11). `mix…` — random inputs of the
-    /// diff review P1 probe (M7) with W·n not a multiple of 4, where the choice is decided as
-    /// 'photo' only with the skew of the estimator's rows (§10.10.3): without the skew the choice
-    /// is different.
+    /// Inputs of the filter choice without keys (M§7, §9).
+    ///
+    ///
+    ///
     pub const AUTO: [&str; 15] = [
         "photo300",
         "flat300",
@@ -446,7 +446,7 @@ pub mod synth {
     ];
 
     /// Gray of 2 and 4 bits: gs's filter choice with ×2 downsampling (Subsample) and
-    /// `-dGrayImageDepth=8` — the only path of 1–4 bits to DCT (diff review P1, M2).
+    /// `-dGrayImageDepth=8` — the only path of 1–4 bits to DCT.
     pub const AUTO_LOW: [&str; 1] = ["low14"];
 
     /// The gs filter-choice keys for [`AUTO_LOW`].

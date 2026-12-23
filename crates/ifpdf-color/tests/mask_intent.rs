@@ -1,9 +1,9 @@
-//! Ts4 in a soft mask (brief S1-50, part Ts4m, step 0 (1)): the links of the service profiles of
-//! the mask under Perceptual and Relative on the group buffer path. The input — `b·257`, b = 17·i,
-//! i = 0…15 per component (gray → RGB — all 65,536 u16 inputs). 8 bit — the link output is reduced
-//! ⌊(o·65281 + 2²³) / 2²⁴⌋, as in `BufferConvert::convert`; 16 bit — the output as is, as in
-//! `BufferConvert::convert16`. The relation: P and R are two intents of one link; for RGB and gray
-//! the outputs are equal, for CMYK → gray they differ at both depths.
+//! Ts4 in a soft mask: the links of the service profiles of the mask under Perceptual and Relative
+//! on the group buffer path. The input — `b·257`, b = 17·i, i = 0…15 per component (gray → RGB —
+//! all 65,536 u16 inputs). 8 bit — the link output is reduced ⌊(o·65281 + 2²³) / 2²⁴⌋, as in
+//! `BufferConvert::convert`; 16 bit — the output as is, as in `BufferConvert::convert16`. The
+//! relation: P and R are two intents of one link; for RGB and gray the outputs are equal, for CMYK
+//! → gray they differ at both depths.
 
 use ifpdf_color::Intent;
 use ifpdf_color::link::Model;

@@ -1,5 +1,5 @@
-//! ICC and the spaces other than Separation and DeviceN (brief R7, R8; `research/23` §4,
-//! measurements L1–L4, O6): 'two paths to one answer' relations on the §10 resources.
+//! ICC and the spaces other than Separation and DeviceN: 'two paths to one answer'
+//! relations on the §10 resources.
 mod common;
 
 use common::cells::{BASE, Cell, cell, cell_of, gray_curve, options, resources};
@@ -15,8 +15,8 @@ fn run_in(content: &str, draft: bool) -> Cell {
     run_opts(content, options(Profiles::builtin(), draft, Reading::Gs))
 }
 
-/// A cell by the gs rule of kind Ts1 (`gray_curve`, brief S1-50, part 1): the K curve by the
-/// intent, the link of the 'first event', ICCBased with `gray` bytes as DeviceGray.
+/// A cell by the gs rule of kind Ts1 (`gray_curve`): the K curve by the intent, the link of
+/// the 'first event', ICCBased with `gray` bytes as DeviceGray.
 fn run_gs(content: &str) -> Cell {
     run_opts(
         content,
@@ -52,7 +52,7 @@ const INTENTS: [&str; 4] = [
 /// ISOcoated = `k` (identity) under all intents; sGrey = `g` (the K curve) under Relative, under
 /// the others — the link of the page gray (measurement V1, [`gray_link_is_built_by_first_event`]).
 /// The sGrey pair is the gs rule of kind Ts1 (`gray_curve`); by the standard sGrey goes by its own
-/// profile (brief S1-50, part 1; `color_standard.rs`, scene 3).
+/// profile (`color_standard.rs`, scene 3).
 #[test]
 fn default_profiles_are_device_spaces() {
     let values = [0.0, 0.003921569, 0.25, 0.5, 0.75, 0.999, 1.0];
@@ -80,14 +80,14 @@ fn default_profiles_are_device_spaces() {
     }
 }
 
-/// The link of the page gray (measurement V1 of `measurements.md`, gs 10.08.0, `gsref.txt`): with
-/// an intent other than Relative it is built by the first event — painting DeviceGray (the K
-/// curve), painting ICCBased equal to `gray`, or registering a spot colourant with a gray alternate
-/// (the link `gray` → `output`); further it is common to DeviceGray, the Indexed base and the
-/// alternate, ICCBased and the spot colourant equivalent. The expectations are relations: a
-/// painting after the first event equals the same painting when the first event is the painting
-/// itself. The gs rule of kind Ts1 (`gray_curve`; brief S1-50, part 1): by the standard there is no
-/// event order.
+/// The link of the page gray: with an intent other than Relative it is built by the first event —
+/// painting DeviceGray (the K curve), painting ICCBased equal to `gray`, or registering a spot
+/// colourant with a gray alternate (the link `gray` → `output`); further it is common to
+/// DeviceGray, the Indexed base and the alternate, ICCBased and the spot colourant equivalent. The
+/// expectations are relations: a painting after the first event equals the same painting when the
+/// first event is the painting itself. The gs rule of kind Ts1 (`gray_curve`): by the standard
+/// there is no event order.
+///
 #[test]
 fn gray_link_is_built_by_first_event() {
     let process = |content: &str| process(&run_gs(content));
@@ -154,7 +154,7 @@ fn gray_link_is_built_by_first_event() {
 /// The equivalent of a spot colourant with a DeviceGray alternate — by the link of the gray at the
 /// moment of registration (measurement V1, `%%SeparationColor`: `0 0 0 32646` after painting
 /// `0.5625 g` under Perceptual, `27749 25496 23711 31089` without it). The gs rule of kind Ts1
-/// (`gray_curve`; brief S1-50, part 1).
+/// (`gray_curve`).
 #[test]
 fn gray_equivalent_follows_page_link() {
     use ifpdf_color::Equivalent;
@@ -174,11 +174,11 @@ fn gray_equivalent_follows_page_link() {
     );
 }
 
-/// The colour cache (diff review of step 4, item 1): 130 times ICCBased RGB with its own profile
-/// and 300 different `rg` each — without a refusal, one link of the file; the cache memory is less
-/// than two links: the file link is computed once (at the holder), the default link sRGB →
-/// ISOcoated is not computed (R7), `rg` — one cache entry by the kind of the space, not by the
-/// address.
+/// The colour cache: 130 times ICCBased RGB with its own profile and 300 different `rg` each —
+/// without a refusal, one link of the file; the cache memory is less than two links: the file link
+/// is computed once (at the holder), the default link sRGB → ISOcoated is not computed (R7), `rg`
+/// — one cache entry by the kind of the space, not by the address.
+///
 #[test]
 fn color_cache_counts_links_once() {
     // sRGB with another creator signature (header bytes 80–83): the same profile, not equal to
@@ -224,11 +224,11 @@ fn color_cache_counts_links_once() {
     );
 }
 
-/// Lab and `/WhitePoint` (brief S1-50, part 2; ISO 32000-2 §8.6.5.4). By the gs rule of kind Ts2
-/// (the kind in the set) the white is not taken into account — D65 and D50 give the same, no notes
-/// and no count. By the standard the white D50 is the old path, and Lab D65 is relative to its own
-/// white (Bradford to D50): the cell diverges from the gs rule at the depth (8 or 16 bit) where the
-/// Ts2 count > 0; the `pdf.gs_reading` note is no more — the count took its place.
+/// Lab and `/WhitePoint` (ISO 32000-2 §8.6.5.4). By the gs rule of kind Ts2 (the kind in the set)
+/// the white is not taken into account — D65 and D50 give the same, no notes and no count. By the
+/// standard the white D50 is the old path, and Lab D65 is relative to its own white (Bradford to
+/// D50): the cell diverges from the gs rule at the depth (8 or 16 bit) where the Ts2 count > 0; the
+/// `pdf.gs_reading` note is no more — the count took its place.
 #[test]
 fn lab_white_point_by_standard_and_gs_rule() {
     let gs = |content: &str| {
@@ -293,9 +293,9 @@ fn lab_range_clamps() {
 
 /// Lab with an inverted `/Range` (§8.6.5.4 requires min ≤ max) — broken input, gs is silent: as gs,
 /// `pdf.content`. Directly — a clamp by order: a value below the minimum — the minimum, otherwise
-/// the maximum (the measurement of the diff review of part 4: 12 gs cells of 12 equal Lab with the
-/// encoding `/Range` at these points); the Indexed base — b/255 straight into the encoding (as gs,
-/// without S6).
+/// the maximum (12 gs cells of 12 equal Lab with the encoding `/Range` at these points); the
+/// Indexed base — b/255 straight into the encoding (as gs, without S6).
+///
 #[test]
 fn lab_reversed_range_as_gs() {
     let spaces = "/Lrev [/Lab << /WhitePoint [0.9642 1 0.8249] /Range [50 -50 60 -60] >>] \
@@ -437,7 +437,7 @@ fn intent_reaches_the_link() {
 
 /// The result cache key (R7, D9, O6): the intent and OPM are taken at the moment of painting — a
 /// second painting with the same colour after a change gives a new value. Gray depends on the
-/// intent only by the gs rule of kind Ts1 (`gray_curve`; brief S1-50, part 1).
+/// intent only by the gs rule of kind Ts1 (`gray_curve`).
 #[test]
 fn result_cache_keys_intent_and_mode() {
     let cell = run_gs(&format!("0.5625 g{F} /Perceptual ri{F}"));
@@ -458,12 +458,12 @@ fn result_cache_keys_intent_and_mode() {
 }
 
 /// gs complaints (R11). `/N` not matching the profile: outside the stop variant the fill is left
-/// out, its kind a drawn `pdf.gs_repair` note (brief S1-263 P5-5; a refusal with the kind in
-/// `repairs` only under the stop variant, S1-50 int. 3, which these cells do not open); the draft
-/// takes Device by `/N`. A profile the engine does not process (garbage
+/// out, its kind a drawn `pdf.gs_repair` note (a refusal with the kind in `repairs` only under the
+/// stop variant); the draft takes Device by `/N`. A profile the engine does not process (garbage
 /// bytes, a profile stream that does not decode) gives way to `/Alternate`, else Device by `/N`, in
-/// both modes: painted as that space directly, one `pdf.content` note (S1-50 C7; ISO 32000-2
-/// §8.6.5.5, Table 65).
+/// both modes: painted as that space directly, one `pdf.content` note (ISO 32000-2 §8.6.5.5, Table
+/// 65).
+///
 #[test]
 fn broken_profiles() {
     let case = "/INw cs 0.25 0.5 0.75 sc";
@@ -513,10 +513,10 @@ fn cal_spaces_use_built_profiles() {
     }
 }
 
-/// Security review of step 5: a copy of the profile stream without a filter chain (no `/Filter`,
-/// `null`, `[]`, `null` by reference) counts into `decoded`. Two different profiles of 360 bytes
-/// each (sGrey-v4 and the same with another byte of the `desc` string): with a remainder of 800
-/// both paint, with 500 the second gives `Limit decoded`.
+/// A copy of the profile stream without a filter chain (no `/Filter`, `null`, `[]`, `null` by
+/// reference) counts into `decoded`. Two different profiles of 360 bytes each (sGrey-v4 and the
+/// same with another byte of the `desc` string): with a remainder of 800 both paint, with 500
+/// the second gives `Limit decoded`.
 #[test]
 fn raw_profile_streams_are_charged() {
     let mut other = common::cells::GREY.to_vec();
@@ -550,12 +550,12 @@ fn raw_profile_streams_are_charged() {
     }
 }
 
-/// D:209 (S1-50 C7, coordinator ruling 2026-12-06; ISO 32000-2 §8.6.5.5, Table 65): the
-/// census asks [`ifpdf_color::Converter::icc_alternate_plates`], the check of the painting,
-/// for an ICCBased `/N 1` with `/Alternate [/Separation /SpotQ …]`. Not processed by a
-/// valid-input reason (major version 5.0): SpotQ registered under both readings; garbage
-/// (invalid input): under `Reading::Standard` only (gs 10.08 `tiffsep` writes no SpotQ
-/// plate, `measurements.md` step 3); a processed profile (sGrey-v4): none.
+/// D:209 (ISO 32000-2 §8.6.5.5, Table 65): the census asks
+/// [`ifpdf_color::Converter::icc_alternate_plates`], the check of the painting, for an
+/// ICCBased `/N 1` with `/Alternate [/Separation /SpotQ …]`. Not processed by a valid-input
+/// reason (major version 5.0): SpotQ registered under both readings; garbage (invalid
+/// input): under `Reading::Standard` only (gs 10.08 `tiffsep` writes no SpotQ plate); a
+/// processed profile (sGrey-v4): none.
 #[test]
 fn icc_alternate_registers_plates_by_reading() {
     use ifpdf_content::Interpreter;

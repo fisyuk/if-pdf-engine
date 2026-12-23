@@ -1,9 +1,9 @@
-//! Where the ink names live (brief S1-43, R3): a pass over all live objects of the document in the
-//! order of numbers. It finds the container places of names: the Separation and DeviceN arrays, the
-//! dictionary keys under `/Colorants`, `/MixingHints` (`/Solidities`, `/DotGain`,
-//! `/PrintingOrder`), the `/Process /Components` of an NChannel, the halftones of type 5,
-//! `/SeparationInfo /DeviceColorant`. The values under `/PieceInfo` and the objects reachable only
-//! through them are not read (private application data).
+//! Where the ink names live: a pass over all live objects of the document in the order of numbers.
+//! It finds the container places of names: the Separation and DeviceN arrays, the dictionary keys
+//! under `/Colorants`, `/MixingHints` (`/Solidities`, `/DotGain`, `/PrintingOrder`), the `/Process
+//! /Components` of an NChannel, the halftones of type 5, `/SeparationInfo /DeviceColorant`. The
+//! values under `/PieceInfo` and the objects reachable only through them are not read (private
+//! application data).
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -38,7 +38,7 @@ pub enum Role {
     Order,
     /// `/Process /Components` of an NChannel: only the names `names` change (the spot inks of the
     /// array of names of the same NChannel), the process ones never. The set is a membership check
-    /// without a pass over the list (item 16 of the diff review of part 1).
+    /// without a pass over the list.
     Components { names: BTreeSet<Vec<u8>> },
     /// The `/SeparationInfo` dictionary: the value of `/DeviceColorant` is a name or a string.
     DeviceColorant,
@@ -54,7 +54,7 @@ pub struct Container {
     /// The order of the walk: the object number, then the order inside the object.
     pub order: (u32, usize),
     /// For a Separation, the alternate and the function (elements 2 and 3), as in the file: one
-    /// shared value per definition, not a copy per ink (diff review of part 1, C1).
+    /// shared value per definition, not a copy per ink.
     pub definition: Option<Arc<(Object, Object)>>,
     /// For `/DeviceColorant` as a string, the UTF-16BE encoding.
     pub utf16: Option<bool>,
@@ -68,9 +68,9 @@ pub struct PieceForm {
     pub resources: Object,
 }
 
-/// A DeviceN space (brief S1-44, R4): the holder of the array and the path to it; an array of names
-/// by reference is its object. The elements are not copied (the memory of the walk, Zh4 S1-43): the
-/// plan reads them at the holder, only for the spaces with names to remove.
+/// A DeviceN space: the holder of the array and the path to it; an array of names by reference is
+/// its object. The elements are not copied (the memory of the walk): the plan reads them at the
+/// holder, only for the spaces with names to remove.
 #[derive(Clone, Debug)]
 pub struct Space {
     pub id: ObjId,
@@ -82,10 +82,10 @@ pub struct Space {
 #[derive(Debug, Default)]
 pub struct Walk {
     pub containers: Vec<Container>,
-    /// The DeviceN spaces in the order of the walk (the removal of a plate, S1-44).
+    /// The DeviceN spaces in the order of the walk (the removal of a plate).
     pub spaces: Vec<Space>,
-    /// `/SeparationInfo /ColorSpace` by reference: the removal of a plate does not change them
-    /// (S1-44, R4, re-review M4).
+    /// `/SeparationInfo /ColorSpace` by reference: the removal of a plate does not change
+    /// them.
     pub separation_spaces: BTreeSet<ObjId>,
     pub warnings: Vec<Warning>,
     /// The forms with `/PieceInfo`.
@@ -196,7 +196,7 @@ fn private(doc: &Document, ids: &[ObjId]) -> Result<BTreeSet<ObjId>, Error> {
         .filter(|id| !reached.contains(id))
         .collect();
     // `/Root` and `/Info` of the trailer are always public: a reference from `/PieceInfo` to the
-    // catalog does not make the document private (diff review of part 1, M3).
+    // catalog does not make the document private.
     let trailer = doc.store().trailer();
     roots.extend(
         [&b"Root"[..], b"Info"]
@@ -210,7 +210,7 @@ fn private(doc: &Document, ids: &[ObjId]) -> Result<BTreeSet<ObjId>, Error> {
 /// The walk: the name containers of all live objects, except the private ones. The reference
 /// resolutions of the places (the attributes and the DeviceN names, `/Process /Components`,
 /// `/MixingHints`, the objects by reference) go once per `ObjId`, the elements read go into the
-/// shared work budget `budget` (diff review of part 1, C5).
+/// shared work budget `budget`.
 pub fn walk(doc: &Document, budget: &mut Budget) -> Result<Walk, Error> {
     let ids = live(doc)?;
     let private = private(doc, &ids)?;
@@ -234,8 +234,8 @@ pub fn walk(doc: &Document, budget: &mut Budget) -> Result<Walk, Error> {
         if private.contains(&id) {
             continue;
         }
-        // An unreadable object is a warning, the walk goes on (R3, the four-case rule; diff review
-        // of part 1, Zh5).
+        // An unreadable object is a warning, the walk goes on (R3, the four-case rule).
+        //
         let Some(parsed) = walker.fetch_live(id) else {
             continue;
         };
@@ -276,7 +276,7 @@ pub fn walk(doc: &Document, budget: &mut Budget) -> Result<Walk, Error> {
         walker.place(id, Vec::new(), object, role);
     }
     // `/Components` names leave their containers: one pass over the containers, each looks
-    // up its own place and its parent's (security review of `ef48b958`: no pass per entry).
+    // up its own place and its parent's (no pass per entry).
     let process = std::mem::take(&mut walker.process);
     if !process.is_empty() {
         walker.budget.spend(walker.walk.containers.len())?;
@@ -304,7 +304,7 @@ pub fn walk(doc: &Document, budget: &mut Budget) -> Result<Walk, Error> {
         });
     }
     // One place — one container (a place can be found by the walk, by a reference and in two
-    // roles): an edit by the final name map goes once (diff review of part 1, Zh2).
+    // roles): an edit by the final name map goes once.
     walk.containers
         .sort_by(|a, b| (a.id.num, &a.path, a.order).cmp(&(b.id.num, &b.path, b.order)));
     walk.containers = collapse(std::mem::take(&mut walk.containers));
@@ -355,7 +355,7 @@ const COMPONENTS: &[&[u8]] = &[b"Process", b"Components"];
 /// Place of a container: holder object and path in it.
 type Place = (ObjId, Vec<Step>);
 
-/// `/Components` names to drop at one place (S1-50 C5b).
+/// `/Components` names to drop at one place.
 #[derive(Default)]
 struct Dropped {
     /// Names leaving the names array or `/Colorants` container at the place.
@@ -443,8 +443,8 @@ struct Walker<'d, 'b> {
     /// Accounted pairs (the `/Components` place, the names array by reference).
     spots: BTreeSet<(ObjId, Vec<Step>, ObjId)>,
     /// Places (names array, `/Colorants`) of NChannels with a CMYK `/Process` and the
-    /// `/Components` names to drop from their containers (S1-50 C5b), by holder and path;
-    /// several NChannels at one place merge.
+    /// `/Components` names to drop from their containers, by holder and path; several
+    /// NChannels at one place merge.
     process: BTreeMap<ObjId, BTreeMap<Vec<Step>, Dropped>>,
     /// [`cmyk_components`] by reference: (`ObjId`, level), level 2 — the attributes, 1 —
     /// the `/Process` of inline attributes.
@@ -469,7 +469,7 @@ fn is_nchannel(object: &Object) -> bool {
 /// Names of the array elements.
 /// First four `/Process /Components` names of DeviceN attributes whose `/Process /ColorSpace` is
 /// CMYK ([`ifpdf_content::cmyk_process_space`]), in order; else empty. These names are process
-/// components by place, never plan inks (S1-50 C5b; ISO 32000-2 §8.6.6.5).
+/// components by place, never plan inks (ISO 32000-2 §8.6.6.5).
 pub(crate) fn cmyk_components(doc: &Document, attributes: &Object) -> Result<Vec<Vec<u8>>, Error> {
     let mut fetch = |id: ObjId| doc.get(id).map_err(Error::from);
     attributes_components(&mut fetch, attributes)
@@ -605,7 +605,7 @@ impl Walker<'_, '_> {
     }
 
     /// An object by reference (without a copy); the elements go to the work budget. An unreadable
-    /// one — the warning `inks.malformed` and `None` (diff review of part 1, Zh5).
+    /// one — the warning `inks.malformed` and `None`.
     fn fetch(&mut self, id: ObjId) -> Result<Option<Arc<Parsed>>, Error> {
         let parsed = match self.doc.get(id) {
             Ok(parsed) => parsed,
@@ -686,7 +686,7 @@ impl Walker<'_, '_> {
                     at.push(Step::Index(4));
                     // Names at a `/Components` place of a CMYK `/Process` are process
                     // components, not inks: they leave the names array and `/Colorants`
-                    // containers of this NChannel (S1-50 C5b; ISO 32000-2 §8.6.6.5).
+                    // containers of this NChannel (ISO 32000-2 §8.6.6.5).
                     self.budget.spend(1)?;
                     let cmyk = self.cmyk_components(attributes)?;
                     if !cmyk.is_empty() {
@@ -912,7 +912,7 @@ impl Walker<'_, '_> {
             .cloned()
             .collect();
         if let Some(&index) = self.components.get(&place) {
-            // Membership — by the role set, not by walking the list (item 16 of the diff review).
+            // Membership — by the role set, not by walking the list.
             if let Some(Container {
                 role: Role::Components { names: set },
                 names: list,

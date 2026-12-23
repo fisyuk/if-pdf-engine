@@ -1,10 +1,10 @@
-//! Image clip (diff review of S1-17 part 3, items 1, 4). The input row of the `/Interpolate` filter
-//! — only the samples of the weights of the visible columns: the pixels inside a rectangular clip
-//! equal the pixels of the same image without a clip — for a colour image (with a row flip,
-//! reduction, Indexed, 16 bit), for an `ImageMask` by the filter and for an `ImageMask` through the
-//! mask enlargement. A clip by a comb of bands (search of the row segment): the pixels of the bands
-//! — as without a clip, the others — empty; the same cases and nearest-neighbour sampling with a
-//! slope. Without gs.
+//! Image clip. The input row of the `/Interpolate` filter — only the samples of the weights of the
+//! visible columns: the pixels inside a rectangular clip equal the pixels of the same image without
+//! a clip — for a colour image (with a row flip, reduction, Indexed, 16 bit), for an `ImageMask` by
+//! the filter and for an `ImageMask` through the mask enlargement. A clip by a comb of bands
+//! (search of the row segment): the pixels of the bands — as without a clip, the others — empty;
+//! the same cases and nearest-neighbour sampling with a slope. Without gs.
+//!
 
 mod common;
 
@@ -231,8 +231,8 @@ fn comb_clip_equals_whole() {
     assert!(inked > 1000, "painted {inked}");
 }
 
-/// The 'smooth colour' mask (diff review of part 3, item 9; R9, R14) — only for DeviceGray with
-/// `/Interpolate`: RGB, CMYK, Indexed and `ImageMask` do not have it.
+/// The 'smooth colour' mask (R9, R14) — only for DeviceGray with `/Interpolate`: RGB, CMYK,
+/// Indexed and `ImageMask` do not have it.
 #[test]
 fn smooth_mask_only_for_device_gray() {
     for case in cases() {

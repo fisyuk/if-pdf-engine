@@ -1,13 +1,13 @@
-//! The own appearances with text (S1-171 P2; `docs/research/29` §1.6.12, §1.6.14–§1.6.17;
-//! `design.md`, "Content by subtype (P2)"): `FreeText` with its callout and `/Rotate` (E4–E6), the
-//! `Widget` field text (E7), `Popup` (E8), `Stamp` (E9).
+//! The own appearances with text: `FreeText` with its callout and `/Rotate` (E4–E6), the `Widget`
+//! field text (E7), `Popup` (E8), `Stamp` (E9).
+//!
 use ifpdf_cos::{Error, Object};
 
 use super::{
     BorderNote, Da, Fill, Key, OWN_FREETEXT_DA, OWN_FREETEXT_FONT, OWN_FREETEXT_IC,
-    OWN_FREETEXT_LE, OWN_POPUP_PAGE, OWN_STAMP, OWN_TEXT_TZ_MAX_SIZE, OWN_WIDGET_FONT, OwnDrawing,
-    OwnFont, OwnKind, OwnLayout, OwnPiece, OwnText, OwnTextFont, Paint, Reader, Resolve, Text,
-    da_scan, ending, numbers_of, own_text_size_drawn, read,
+    OWN_FREETEXT_LE, OWN_POPUP_PAGE, OWN_STAMP, OWN_TEXT_TZ_MAX_SIZE, OWN_WIDGET_FONT, Opacities,
+    OwnDrawing, OwnFont, OwnKind, OwnLayout, OwnPiece, OwnText, OwnTextFont, Paint, Reader,
+    Resolve, Text, da_scan, ending, ending_split, numbers_of, own_text_size_drawn,
 };
 use crate::value::Value;
 
@@ -18,13 +18,13 @@ fn marked(bytes: &[u8]) -> bool {
 
 /// The `pdf.gs_repair` note of a `FreeText` without `/AP` whose `/Rotate` is a real of an integral
 /// value (ISO 32000-2 Table 166: an integer): read as that integer, as gs 10.08 draws it, which
-/// warns and never stops on it (brief S1-179 P2, D5; measure `s1179_p2`, `ft_rot_real`).
+/// warns and never stops on it.
 pub const OWN_FREETEXT_ROTATE: &str = "FreeText without /AP: /Rotate is a real, not an integer (ISO 32000-2 Table 166): read as its integral value";
 
 impl OwnText {
-    /// Whether a font of a name may show the bytes (P2 E2): 0x20–0x7E but 0x27 and 0x60, CR and
-    /// LF in a formatted text, no byte order mark (the encoding of a font loaded by name is not
-    /// measured).
+    /// Whether the bytes are the same characters in every encoding of a font of a name (P2 E2):
+    /// 0x20–0x7E but 0x27 and 0x60, CR and LF in a formatted text, no byte order mark. The engine does
+    /// not ask it: a text in such a font is its characters.
     pub fn plain_bytes(&self) -> bool {
         let lines = matches!(self.layout, OwnLayout::Formatted { .. });
         !marked(&self.bytes)
@@ -59,16 +59,14 @@ pub struct OwnField {
 
 impl OwnField {
     /// The text piece of the field with `da`, `q`, `ff` completed, its bytes the whole value: the
-    /// run drops a UTF-16BE mark and checks the bytes for a font of a name
-    /// ([`OwnText::plain_bytes`]). `None`: not drawn here (`/Q` other than 0, 1 or 2, a `/DA`
-    /// operator outside `Tf`, `g`, `rg`, `k`, `G`, `RG`, `K`, `Tz`, `Tc`, `Tw`, more than one `Tf`,
-    /// a font operand that is not a name, a size < 0, or, once `0 Tf` is 0.75 · the height, a size
-    /// the model's limits do not draw ([`own_text_size_drawn`]) or a `Tz` other than 100 above
-    /// [`OWN_TEXT_TZ_MAX_SIZE`]).
+    /// run makes them the codes of the font where they are characters. `None`: not drawn here (`/Q`
+    /// other than 0, 1 or 2, a `/DA` operator outside `Tf`, `g`, `rg`, `k`, `G`, `RG`, `K`, `Tz`,
+    /// `Tc`, `Tw`, more than one `Tf`, a font operand that is not a name, a size 0 but `0`, which is
+    /// 0.75 · the height, a size the model's limits do not draw ([`own_text_size_drawn`]) or a `Tz`
+    /// other than 100 above [`OWN_TEXT_TZ_MAX_SIZE`]).
     pub fn text(&self, da: &[u8], q: i64, ff: i64) -> Option<OwnText> {
-        // Brief S1-179 P2, D5: a comb field is one line (`wd_comb`); a multi-line one the
-        // `FreeText` layout in `/Rect` minus 2 (`wd_ml`); a UTF-8 mark is shown as its three codes
-        // (D9, `wd_bom8_t`).
+        // A comb field is one line (`wd_comb`); a multi-line one the `FreeText` layout in
+        // `/Rect` minus 2 (`wd_ml`).
         let lines = ff & (1 << 12) != 0;
         if !matches!(q, 0..=2) {
             return None;
@@ -77,28 +75,29 @@ impl OwnField {
         if da.unknown || da.other || da.line_other {
             return None;
         }
-        // Brief S1-179 P2, D8 (`wd_noda_t`, `wd_da_notf_t`, `wd_da_tfstr_t`): no font of `/DA`,
-        // Helvetica 12 in the `/DA` colour, black without one.
+        // No font of `/DA`, Helvetica 12 in the `/DA` colour, black without one.
+        //
         let (font, (size, zero)) = match da.font {
             Some(name) => (OwnTextFont::Da { name, widget: true }, da.size?),
             None => (OwnTextFont::Named("Helvetica"), (12.0, false)),
         };
         let [l, b, r, t] = self.rect;
         let size = if zero { 0.75 * (t - b) } else { size };
-        if size <= 0.0 || !own_text_size_drawn(size) {
+        if size == 0.0 || !own_text_size_drawn(size) {
             return None;
         }
         let scaled = da
             .state
             .iter()
             .any(|&(value, op)| op == "Tz" && value != 100.0);
-        if scaled && size > OWN_TEXT_TZ_MAX_SIZE {
+        if scaled && size.abs() > OWN_TEXT_TZ_MAX_SIZE {
             return None;
         }
         Some(OwnText {
             font,
             size,
             color: da.fill,
+            space: da.space,
             state: da.state,
             prefix: String::new(),
             layout: if lines {
@@ -120,9 +119,9 @@ impl OwnField {
     }
 }
 
-/// The stamp names of `docs/research/29` §1.6.14 with their caption lines (text, baseline y), size
-/// and colour (RGB in 255ths).
 /// A stamp name, its caption lines, size and colour.
+///
+///
 type Stamp = (
     &'static [u8],
     &'static [(&'static [u8], f64)],
@@ -179,27 +178,33 @@ fn rounded(text: &mut Text, [x0, y0, x1, y1]: [f64; 4], r: f64) {
 }
 
 impl Reader<'_> {
-    /// A string key of `value`: absent `Some(None)`; another type `None`.
+    /// A string key of `value`: absent or a loop `Some(None)`; another type `None`.
     fn string(
+        &self,
         reads: &mut dyn Resolve,
         value: &Value,
-        key: &[u8],
+        key: &'static [u8],
     ) -> Result<Option<Option<Vec<u8>>>, Error> {
-        Ok(match read(reads, value, key)? {
-            Key::Absent => Some(None),
-            Key::Null => None,
+        Ok(match self.at(reads, value, key)? {
+            Key::Absent | Key::Loop => Some(None),
             Key::Found(found) => match found.object() {
-                Some(Object::Str(bytes)) if found.stream().is_none() => Some(Some(bytes.clone())),
+                Some(Object::Str(bytes)) if found.stream().is_none() => {
+                    reads.charge(bytes.len())?;
+                    Some(Some(bytes.clone()))
+                }
                 _ => None,
             },
         })
     }
 
-    /// An integer key: absent `Some(None)`; another type `None`.
-    fn integer(&self, reads: &mut dyn Resolve, key: &[u8]) -> Result<Option<Option<i64>>, Error> {
+    /// An integer key: absent or a loop `Some(None)`; another type `None`.
+    fn integer(
+        &self,
+        reads: &mut dyn Resolve,
+        key: &'static [u8],
+    ) -> Result<Option<Option<i64>>, Error> {
         Ok(match self.key(reads, key)? {
-            Key::Absent => Some(None),
-            Key::Null => None,
+            Key::Absent | Key::Loop => Some(None),
             Key::Found(found) => match found.object() {
                 Some(Object::Int(value)) if found.stream().is_none() => Some(Some(*value)),
                 _ => None,
@@ -207,15 +212,15 @@ impl Reader<'_> {
         })
     }
 
-    /// `FreeText` (P2 E4–E6; `docs/research/29` §1.6.12): at `/CA` (else `/ca`) the `/C`
-    /// background, the border and the callout in the colour T, then the `/Contents` text in T.
+    /// `FreeText` (P2 E4–E6): at `/CA` (else `/ca`) the `/C` background, the border and the
+    /// callout in the colour T, then the `/Contents` text in T.
     pub(super) fn free_text(&self, reads: &mut dyn Resolve) -> Result<Option<OwnDrawing>, Error> {
-        // Brief S1-179 P2, D8: `/RD` in ISO 32000-2 Table 177 order (left, top, right, bottom) for
-        // the background, the border and the text field; gs reads left, bottom, right, top
-        // (`rd_ft_gs`), a departure by the standard with a note where top and bottom differ.
+        // `/RD` in ISO 32000-2 Table 177 order (left, top, right, bottom) for the background, the
+        // border and the text field; gs reads left, bottom, right, top (`rd_ft_gs`), a departure
+        // by the standard with a note where top and bottom differ.
         let (rect, rd_note) = match self.key(reads, b"RD")? {
             Key::Absent => (self.rect, false),
-            Key::Null => return Ok(None),
+            Key::Loop => return Ok(None),
             Key::Found(found) => match numbers_of(reads, &found)? {
                 Some(rd)
                     if let &[left, top, right, bottom] = rd.as_slice()
@@ -231,25 +236,26 @@ impl Reader<'_> {
                 _ => return Ok(None),
             },
         };
-        let (Some(background), Some((w, dash)), Some(opacity)) = (
-            self.paint(reads, b"C")?,
-            self.style(reads)?,
-            self.opacity(reads)?,
-        ) else {
+        let background = self.paint(reads, b"C")?;
+        // `/BS` that loops, the background alone.
+        let style = match self.style(reads)? {
+            None if self.loops(b"BS") => Some((0.0, Vec::new())),
+            style => style,
+        };
+        let (Some((w, dash)), Some(opacity)) = (style, self.opacity(reads)?) else {
             return Ok(None);
         };
-        self.fills.set(true);
-        // Brief S1-179 P2, D6: a `/Contents` not a string (`ft_ct_num`), a `/CL` not 4 or 6
-        // numbers (`ft_cl5`), a `/Rotate` not a number (`ft_rot_name`) stop gs; what came before
-        // stays. The index of the text in `OWN_STOP`.
+        self.marks.fills.set(true);
+        // A `/Contents` not a string (`ft_ct_num`), a `/CL` not 4 or 6 numbers (`ft_cl5`), a
+        // `/Rotate` not a number (`ft_rot_name`) stop gs; what came before stays. The index of
+        // the text in `OWN_STOP`.
         let mut stops = Vec::new();
-        let contents = match Self::string(reads, self.value, b"Contents")? {
+        let contents = match self.string(reads, self.value, b"Contents")? {
             Some(contents) => contents,
-            None if matches!(self.key(reads, b"Contents")?, Key::Found(_)) => {
+            None => {
                 stops.push(0);
                 None
             }
-            None => return Ok(None),
         };
         if let Key::Found(found) = self.key(reads, b"CL")?
             && numbers_of(reads, &found)?.is_some_and(|points| !matches!(points.len(), 4 | 6))
@@ -257,32 +263,26 @@ impl Reader<'_> {
             stops.push(1);
         }
         let (da, has_da) = match self.key(reads, b"DA")? {
-            Key::Absent => (Da::default(), false),
-            Key::Null => return Ok(None),
+            Key::Absent | Key::Loop => (Da::default(), false),
             Key::Found(found) => match found.object() {
-                Some(Object::Str(bytes)) => match da_scan(
-                    bytes,
-                    if self.value.key(b"CL").is_some() {
-                        &[b"j"]
-                    } else {
-                        &[b"w", b"d", b"J", b"j"]
-                    },
-                    true,
-                ) {
-                    Some(da) => (da, true),
-                    None => return Ok(None),
-                },
+                Some(Object::Str(bytes)) => {
+                    reads.charge(bytes.len())?;
+                    match da_scan(bytes, &[b"w", b"d", b"J", b"j"], true) {
+                        Some(da) => (da, true),
+                        None => return Ok(None),
+                    }
+                }
                 _ => return Ok(None),
             },
         };
-        // `cm`, `w`, `d`, `J`, `j` and the other operators change gs's border: not measured;
+        // The other operators change gs's border: not measured;
         // with text the text state operators are not measured either.
-        // Brief S1-179 P2, D8 (`ft_da_tc_t`): the text state operators are kept for the text.
+        // The text state operators are kept for the text.
         if da.other || (contents.is_some() && da.line_other) {
             return Ok(None);
         }
-        // E6: an integer, 90, 180, 270 rotate the text about the page origin; brief S1-179 P2,
-        // D5: a real of an integral value is that integer, with a note (`ft_rot_real`).
+        //
+        //
         let mut rotate_real = false;
         let rotate = match self.integer(reads, b"Rotate")? {
             Some(rotate) => rotate,
@@ -300,10 +300,14 @@ impl Reader<'_> {
                         .and_then(super::number)
                         .map(|value| value as i64)
                 }
+                // A real with a fraction as no number.
                 Key::Found(found)
                     if contents.is_some()
                         && (found.stream().is_some()
-                            || found.object().and_then(super::number).is_none()) =>
+                            || found
+                                .object()
+                                .and_then(super::number)
+                                .is_none_or(|value| value.fract() != 0.0)) =>
                 {
                     stops.push(2);
                     None
@@ -314,7 +318,7 @@ impl Reader<'_> {
         if stops.len() > 1 {
             return Ok(None);
         }
-        let callout = if stops.first() == Some(&1) {
+        let callout = if stops.first() == Some(&1) || self.loops(b"CL") {
             Some(None)
         } else {
             self.callout(reads)?
@@ -322,23 +326,37 @@ impl Reader<'_> {
         let Some(callout) = callout else {
             return Ok(None);
         };
+        // With an ending, by Table 166.
+        let mut opacities = Opacities {
+            stroke: opacity,
+            fill: opacity,
+        };
+        let mut split = false;
         if callout
             .as_ref()
             .is_some_and(|callout| callout.name != b"None")
-            && (self.looped(reads)?.is_some() || self.has_opacity(reads)?)
         {
-            return Ok(None);
+            if self.looped(reads)?.is_some() {
+                return Ok(None);
+            }
+            match self.opacities(reads)? {
+                Some(found) => opacities = found,
+                None => return Ok(None),
+            }
+            split = opacities.split();
         }
         // E11: a wrong `/C` is read first, nothing is drawn.
         let background = match background {
             Paint::Wrong => return Ok(self.halted(Vec::new(), b"C")),
             background => background,
         };
+        // Ended before the border.
+        let ended = self.loops(b"BS") || self.loops(b"DA");
         // The colour T (P2 E4, A60): the last fill colour of `/DA`; without one, the `/C`
         // colour; without `/C` or without `/DA`, the initial black.
         let color = match (&da.fill, &background) {
             (Some(fill), _) => Some(fill.clone()),
-            (None, Paint::Set(color)) if has_da => Some(color.clone()),
+            (None, Paint::Set(color)) if has_da && da.space.is_none() => Some(color.clone()),
             _ => None,
         };
         let [l, b, r, t] = rect;
@@ -348,7 +366,22 @@ impl Reader<'_> {
                 .nums(&[l, b, r - l, t - b])
                 .op("re f");
         }
-        // D8 (`ft_da_cm_t`; `docs/research/29` §1.6.17): a `cm` of `/DA` applies to all after it.
+        if ended {
+            return Ok(Some(OwnDrawing {
+                pieces: text.piece(opacities.fill).into_iter().collect(),
+                note: None,
+                font: None,
+            }));
+        }
+        // gs styles the lines by them beside `/CL`.
+        self.marks
+            .da_line
+            .set(da.line_style && self.has(reads, b"CL")?);
+        let mut pieces = Vec::new();
+        if split {
+            pieces.extend(std::mem::take(&mut text).piece(opacities.fill));
+        }
+        // A `cm` of `/DA` applies to all after it.
         let mut cm = String::new();
         if let Some(matrix) = &da.cm {
             let mut written = Text::default();
@@ -378,26 +411,60 @@ impl Reader<'_> {
                 return Ok(None);
             };
             let alpha = libm::atan2(y2 - y1, x2 - x1).to_degrees() + 180.0;
-            text.op("q")
-                .at(x1, y1, alpha)
-                .dash(&dash)
-                .nums(&[w])
-                .op("w");
+            let mut at = Text::default();
+            at.at(x1, y1, alpha).dash(&dash).nums(&[w]).op("w");
             let fill = match (&callout.fill, callout.fill_wrong) {
                 (_, true) => Fill::Wrong,
                 (Some(fill), _) => Fill::Set(fill),
                 (None, _) => Fill::No,
             };
-            ending(&mut text, &callout.name, callout.size, fill, None);
-            text.op("Q");
+            if split {
+                pieces.extend(std::mem::take(&mut text).piece(opacities.stroke));
+                let mut prefix = Text(cm.clone());
+                if let Some(color) = &color {
+                    prefix.color(color, true);
+                }
+                prefix.0.push_str(&at.0);
+                ending_split(
+                    &mut pieces,
+                    &prefix,
+                    &callout.name,
+                    callout.size,
+                    fill,
+                    None,
+                    opacities,
+                );
+            } else {
+                text.op("q").0.push_str(&at.0);
+                ending(&mut text, &callout.name, callout.size, fill, None);
+                text.op("Q");
+            }
             note = callout.note;
         }
-        let mut pieces: Vec<OwnPiece> = text.piece(opacity).into_iter().collect();
-        if let Some(&index) = stops.first() {
+        pieces.extend(text.piece(opacities.stroke));
+        // T in a named space: nothing before set the colour of strokes, no piece fills without
+        // its own.
+        if let Some(space) = &da.space {
+            for piece in &mut pieces {
+                piece.kind = OwnKind::Stroked(space.clone());
+            }
+        }
+        // The text is not drawn.
+        let cut = [b"Contents".as_slice(), b"Rotate", b"CL", b"LE"]
+            .iter()
+            .any(|key| self.loops(key));
+        if cut || !stops.is_empty() {
             if note.is_some() || rotate_real || da.unknown || rd_note {
                 return Ok(None);
             }
-            return Ok(self.stopped(pieces, index));
+            return Ok(match stops.first() {
+                Some(&index) => self.stopped(pieces, index),
+                None => Some(OwnDrawing {
+                    pieces,
+                    note: None,
+                    font: None,
+                }),
+            });
         }
         if let Some(bytes) = contents {
             let (font, size) = match (&da.font, da.size) {
@@ -411,14 +478,14 @@ impl Reader<'_> {
                 (Some(_), None) => return Ok(None),
                 (None, _) => (OwnTextFont::Named("Helvetica"), 12.0),
             };
-            if !(size == 0.0 || (size > 0.0 && own_text_size_drawn(size))) {
+            if !own_text_size_drawn(size) {
                 return Ok(None);
             }
             let scaled = da
                 .state
                 .iter()
                 .any(|&(value, op)| op == "Tz" && value != 100.0);
-            if scaled && size > OWN_TEXT_TZ_MAX_SIZE {
+            if scaled && size.abs() > OWN_TEXT_TZ_MAX_SIZE {
                 return Ok(None);
             }
             let (prefix, field) = match rotate.unwrap_or(0) {
@@ -428,20 +495,18 @@ impl Reader<'_> {
                 _ => ("", [l + 2.0, b + 2.0, r - 2.0, t - 2.0]),
             };
             // A size 0 shows no text (A53).
-            if size > 0.0 {
+            if size != 0.0 {
                 let shown = OwnText {
                     font,
                     size,
                     color: color.clone(),
+                    space: da.space.clone(),
                     state: da.state.clone(),
                     prefix: format!("{cm}{prefix}"),
                     layout: OwnLayout::Formatted { field },
                     bytes,
                 };
-                if matches!(shown.font, OwnTextFont::Named(_)) && !shown.plain_bytes() {
-                    return Ok(None);
-                }
-                pieces.push(piece(shown, opacity));
+                pieces.push(piece(shown, opacities.fill));
             }
         }
         if rd_note {
@@ -486,10 +551,7 @@ impl Reader<'_> {
     /// note), size (`/BS /W`, 1 without `/BS`) and `/IC`; any other shape `None`.
     fn callout(&self, reads: &mut dyn Resolve) -> Result<Option<Option<Callout>>, Error> {
         let Key::Found(found) = self.key(reads, b"CL")? else {
-            return Ok(match self.value.key(b"CL") {
-                None => Some(None),
-                Some(_) => None,
-            });
+            return Ok(Some(None));
         };
         let points = match numbers_of(reads, &found)? {
             Some(points)
@@ -499,8 +561,8 @@ impl Reader<'_> {
             }
             _ => return Ok(None),
         };
-        // Brief S1-179 P2, D5 (`ft_it_foo`): an `/IT` other than `/FreeTextCallout` is read as
-        // absent.
+        // An `/IT` other than `/FreeTextCallout` is read as absent.
+        //
         match self.key(reads, b"IT")? {
             Key::Found(it) if it.object().and_then(Object::as_name) == Some(b"FreeTextCallout") => {
             }
@@ -508,8 +570,7 @@ impl Reader<'_> {
         }
         let mut notes = Vec::new();
         let name = match self.key(reads, b"LE")? {
-            Key::Absent => b"None".to_vec(),
-            Key::Null => return Ok(None),
+            Key::Absent | Key::Loop => b"None".to_vec(),
             Key::Found(le) => match le.object() {
                 Some(Object::Name(name)) => name.as_bytes().to_vec(),
                 Some(Object::Array(items)) if !items.is_empty() => {
@@ -529,17 +590,25 @@ impl Reader<'_> {
             },
         };
         let (fill, fill_wrong) = match self.paint(reads, b"IC")? {
-            Some(Paint::Set(color)) => (Some(color), false),
-            Some(Paint::Not) if self.value.key(b"IC").is_none() => (None, false),
-            Some(Paint::Wrong) => {
+            Paint::Set(color) => (Some(color), false),
+            Paint::Not if !self.has(reads, b"IC")? => (None, false),
+            Paint::Not => return Ok(None),
+            Paint::Wrong if self.loops(b"IC") => (None, false),
+            Paint::Wrong => {
                 notes.push(OWN_FREETEXT_IC);
                 (None, true)
             }
-            _ => return Ok(None),
+        };
+        // An `/IC` that loops, all but the ending.
+        let name = if self.loops(b"IC") {
+            notes.clear();
+            b"None".to_vec()
+        } else {
+            name
         };
         let size = match self.key(reads, b"BS")? {
-            Key::Absent => 1.0,
-            _ => match self.style(reads)? {
+            Key::Absent | Key::Loop => 1.0,
+            Key::Found(_) => match self.style(reads)? {
                 Some((w, _)) => w,
                 None => return Ok(None),
             },
@@ -567,43 +636,32 @@ impl Reader<'_> {
         reads: &mut dyn Resolve,
         mk: Option<Value>,
         value: Vec<u8>,
+        opacities: Opacities,
     ) -> Result<Option<OwnDrawing>, Error> {
-        let Some(da) = Self::string(reads, self.value, b"DA")? else {
+        let Some(da) = self.string(reads, self.value, b"DA")? else {
             return Ok(None);
         };
-        // Brief S1-179 P2, D6 (`wd_q_real`, `wd_ff_real`; a real of an integral value included):
-        // a `/Q` or `/Ff` not an integer stops gs after the `/MK` parts.
+        // A `/Q` or `/Ff` not an integer stops gs after the `/MK` parts.
+        //
         let mut stops = Vec::new();
-        let mut integer = |reads: &mut dyn Resolve, key: &[u8], index| -> Result<_, Error> {
-            Ok(match self.integer(reads, key)? {
-                Some(value) => Some(value),
-                None if matches!(self.key(reads, key)?, Key::Found(_)) => {
+        let mut integer = |reads: &mut dyn Resolve, key: &'static [u8], index| {
+            self.integer(reads, key).map(|value| {
+                value.unwrap_or_else(|| {
                     stops.push(index);
-                    Some(None)
-                }
-                None => None,
+                    None
+                })
             })
         };
-        let (Some(q), Some(ff)) = (integer(reads, b"Q", 3)?, integer(reads, b"Ff", 4)?) else {
-            return Ok(None);
-        };
+        let (q, ff) = (integer(reads, b"Q", 3)?, integer(reads, b"Ff", 4)?);
         if stops.len() > 1 {
             return Ok(None);
         }
         let mut pieces = Vec::new();
         if let Some(mk) = mk {
-            let mk = Reader {
-                value: &mk,
-                rect: self.rect,
-                subtype: self.subtype,
-                halt: Default::default(),
-                empty: Default::default(),
-                fills: Default::default(),
-            };
-            let Some(drawing) = mk.mk(reads, self)? else {
+            let Some(drawing) = self.on(&mk).mk(reads, opacities)? else {
                 return Ok(None);
             };
-            if self.halt.get().is_some() {
+            if self.marks.halt.get().is_some() || self.loops(b"BG") || self.loops(b"BC") {
                 return Ok(Some(drawing));
             }
             pieces = drawing.pieces;
@@ -611,13 +669,21 @@ impl Reader<'_> {
         if let Some(&index) = stops.first() {
             return Ok(self.stopped(pieces, index));
         }
+        // The `/MK` colours alone.
+        if self.loops(b"DA") || self.loops(b"Q") || self.loops(b"Ff") {
+            return Ok(Some(OwnDrawing {
+                pieces,
+                note: None,
+                font: None,
+            }));
+        }
         let note = (q == Some(2)).then_some(BorderNote {
             code: "pdf.by_standard",
             text: super::OWN_WIDGET_Q2,
         });
         pieces.push(OwnPiece {
             text: String::new(),
-            opacity: None,
+            opacity: opacities.fill,
             kind: OwnKind::Field(Box::new(OwnField {
                 value,
                 da,
@@ -636,9 +702,9 @@ impl Reader<'_> {
         }))
     }
 
-    /// `Popup` with `/Open true` (P2 E8; `docs/research/29` §1.6.15): the white window and its
-    /// frame, the `/Contents` of D, the title bar in the colour of D, the `/T` of D; D the page:
-    /// the window and its frame, then the stop (A65).
+    /// `Popup` with `/Open true` (P2 E8): the white window and its frame, the `/Contents` of D,
+    /// the title bar in the colour of D, the `/T` of D; D the page: the window and its frame,
+    /// then the stop (A65).
     pub(super) fn popup(&self, reads: &mut dyn Resolve) -> Result<Option<OwnDrawing>, Error> {
         match self.key(reads, b"Open")? {
             Key::Found(open) if matches!(open.object(), Some(Object::Bool(true))) => {}
@@ -648,26 +714,21 @@ impl Reader<'_> {
             Key::Found(found) if found.stream().is_none() && found.dict().is_some() => Some(found),
             _ => None,
         };
-        let (source, page) = match dict(self.key(reads, b"Parent")?) {
+        let parent = self.key(reads, b"Parent")?;
+        if matches!(parent, Key::Loop) {
+            return Ok(None);
+        }
+        let (source, page) = match dict(parent) {
             Some(parent) => (parent, false),
             None => match dict(self.key(reads, b"P")?) {
                 Some(page) => (page, true),
                 None => (self.value.clone(), false),
             },
         };
-        let d = Reader {
-            value: &source,
-            rect: self.rect,
-            subtype: self.subtype,
-            halt: Default::default(),
-            empty: Default::default(),
-            fills: Default::default(),
-        };
-        let color = match d.paint(reads, b"C")? {
-            None => return Ok(None),
-            Some(Paint::Wrong) => return Ok(self.halted(Vec::new(), b"C")),
-            Some(Paint::Not) => vec![1.0, 1.0, 0.0],
-            Some(Paint::Set(color)) => color,
+        let color = match self.on(&source).paint(reads, b"C")? {
+            Paint::Wrong => return Ok(self.halted(Vec::new(), b"C")),
+            Paint::Not => vec![1.0, 1.0, 0.0],
+            Paint::Set(color) => color,
         };
         let [l, b, r, t] = self.rect;
         let mut window = Text::default();
@@ -678,18 +739,18 @@ impl Reader<'_> {
             .nums(&[l, b, r - l, t - b])
             .op("re S");
         let window = window.piece(None).into_iter().collect();
-        let contents = match read(reads, &source, b"Contents")? {
+        let contents = match self.at(reads, &source, b"Contents")? {
             Key::Found(found) if page && found.stream().is_some() => {
-                self.halt.set(Some(OWN_POPUP_PAGE));
+                self.marks.halt.set(Some(OWN_POPUP_PAGE));
                 return Ok(Some(OwnDrawing {
                     pieces: window,
                     note: None,
                     font: None,
                 }));
             }
-            // Brief S1-179 P2, D6 (`pp_page_arr`): the page `/Contents` an array, as a stream.
+            // The page `/Contents` an array, as a stream.
             Key::Found(found) if page && matches!(found.object(), Some(Object::Array(_))) => {
-                self.halt.set(Some(OWN_POPUP_PAGE));
+                self.marks.halt.set(Some(OWN_POPUP_PAGE));
                 return Ok(Some(OwnDrawing {
                     pieces: window,
                     note: None,
@@ -698,18 +759,25 @@ impl Reader<'_> {
             }
             _ if page => return Ok(None),
             // D6 (`pp_ct_num`): a `/Contents` not a string, the window, then the stop.
-            Key::Found(_) if Self::string(reads, &source, b"Contents")?.is_none() => {
+            Key::Found(_) if self.string(reads, &source, b"Contents")?.is_none() => {
                 return Ok(self.stopped(window, 5));
             }
-            _ => Self::string(reads, &source, b"Contents")?,
+            //
+            Key::Loop => {
+                return Ok(Some(OwnDrawing {
+                    pieces: window,
+                    note: None,
+                    font: None,
+                }));
+            }
+            _ => self.string(reads, &source, b"Contents")?,
         };
         // D6 (`pp_t_num`): a `/T` not a string, all but the title, then the stop.
-        let (title, title_stop) = match Self::string(reads, &source, b"T")? {
-            Some(title) => (Some(title), false),
-            None if matches!(read(reads, &source, b"T")?, Key::Found(_)) => (Some(None), true),
-            None => (None, false),
+        let (title, title_stop) = match self.string(reads, &source, b"T")? {
+            Some(title) => (title, false),
+            None => (None, true),
         };
-        let (Some(contents), Some(title)) = (contents, title) else {
+        let Some(contents) = contents else {
             return Ok(None);
         };
         let mut pieces: Vec<OwnPiece> = window;
@@ -718,6 +786,7 @@ impl Reader<'_> {
             font: OwnTextFont::Named("Helvetica"),
             size: 9.0,
             color: black.clone(),
+            space: None,
             state: Vec::new(),
             prefix: String::new(),
             layout,
@@ -730,9 +799,6 @@ impl Reader<'_> {
                     field: [l + 3.0, b + 3.0, r - 3.0, t - 18.0],
                 },
             );
-            if !shown.plain_bytes() {
-                return Ok(None);
-            }
             pieces.push(piece(shown, None));
         }
         let mut bar = Text::default();
@@ -755,9 +821,6 @@ impl Reader<'_> {
                     y: t - 11.0,
                 },
             );
-            if !shown.plain_bytes() {
-                return Ok(None);
-            }
             pieces.push(piece(shown, None));
         }
         Ok(Some(OwnDrawing {
@@ -767,19 +830,19 @@ impl Reader<'_> {
         }))
     }
 
-    /// `Stamp` (P2 E9; `docs/research/29` §1.6.14): one of the 14 names drawn under the stamp
-    /// matrix, the frames and the captions; no `/Name`: nothing to draw.
+    /// `Stamp` (P2 E9): one of the 14 names drawn under the stamp matrix, the frames and the
+    /// captions; no `/Name`: nothing to draw.
     pub(super) fn stamp(&self, reads: &mut dyn Resolve) -> Result<Option<OwnDrawing>, Error> {
         let found = match self.key(reads, b"Name")? {
             Key::Absent => {
-                self.empty.set(true);
+                self.marks.empty.set(true);
                 return Ok(Some(OwnDrawing {
                     pieces: Vec::new(),
                     note: None,
                     font: None,
                 }));
             }
-            Key::Null => return Ok(None),
+            Key::Loop => return Ok(None),
             Key::Found(found) => found,
         };
         let Some(&(_, lines, size, rgb)) = found
@@ -787,13 +850,13 @@ impl Reader<'_> {
             .and_then(Object::as_name)
             .and_then(|name| STAMPS.iter().find(|stamp| stamp.0 == name))
         else {
-            // Brief S1-179 P2, D7 (`st_unk`): a name outside the 14, nothing, a note.
-            // D6 (`st_name_str`): a string, nothing, then the stop.
+            // A name outside the 14, nothing, a note. D6 (`st_name_str`): a string,
+            // nothing, then the stop.
             if matches!(found.object(), Some(Object::Str(_))) && found.stream().is_none() {
                 return Ok(self.stopped(Vec::new(), 8));
             }
             if found.object().and_then(Object::as_name).is_some() {
-                self.empty.set(true);
+                self.marks.empty.set(true);
                 return Ok(Some(OwnDrawing {
                     pieces: Vec::new(),
                     note: Some(BorderNote {
@@ -837,6 +900,7 @@ impl Reader<'_> {
                     font: OwnTextFont::Named("Times-Bold"),
                     size,
                     color: Some(color.clone()),
+                    space: None,
                     state: Vec::new(),
                     prefix: prefix.clone(),
                     layout: OwnLayout::Caption { y },

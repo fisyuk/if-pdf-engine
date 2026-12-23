@@ -1,5 +1,5 @@
-//! Reading an image dictionary: an XObject (with references) or an inline one (with abbreviations;
-//! `research/24` §8).
+//! Reading an image dictionary: an XObject (with references) or an inline one (with
+//! abbreviations).
 
 use ifpdf_content::Src;
 use ifpdf_model::{Chain, Dict, Document, ErrorKind, Object, Value};
@@ -44,9 +44,9 @@ pub(crate) fn resolve(doc: &Document, object: &Object) -> Result<Option<Item>, E
     }
 }
 
-/// [`resolve`] past a reference chain (ISO 32000-2 §7.3.10; S1-180 D2): the object at the chain's
-/// end; a loop refuses. Only for `/Decode` and the colour-key `/Mask`, whose gs reading is
-/// measured (`s1180_p2`, `im_decode`, `im_mask`); the other keys stay one level ([`resolve`]).
+/// [`resolve`] past a reference chain (ISO 32000-2 §7.3.10): the object at the chain's end; a
+/// loop refuses. Only for `/Decode` and the colour-key `/Mask`, whose gs reading is measured
+/// (`s1180_p2`, `im_decode`, `im_mask`); the other keys stay one level ([`resolve`]).
 pub(crate) fn resolve_end(doc: &Document, object: &Object) -> Result<Option<Item>, Error> {
     let Object::Ref(id) = object else {
         return resolve(doc, object);

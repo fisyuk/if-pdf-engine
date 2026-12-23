@@ -1,14 +1,14 @@
-//! The engine profiles and the default links (brief R7, R13).
+//! The engine profiles and the default links.
 //!
 //! Four profiles as bytes: `gray` (DeviceGray and ICCBased equal to it — only K, §4.4), `rgb`
 //! (DeviceRGB), `cmyk` (DeviceCMYK and the source profile of the link §2.4), `output` (the output).
 //! Identity — byte-for-byte equal profiles (§4.1).
 //!
 //! The default links (`rgb`, `cmyk`, Lab, `gray` → `output` by intent; `gray` — only for the
-//! equivalent of a gray alternate with an intent other than Relative, interim diff review of S1-15,
-//! item 3) are immutable and built once per profile set (`OnceLock`) with
-//! `ifpdf_icc::Limits::default()`, not with the limits of the page: the result does not depend on
-//! which thread built the link first. They do not enter the work and memory count of the page.
+//! equivalent of a gray alternate with an intent other than Relative) are immutable and built once
+//! per profile set (`OnceLock`) with `ifpdf_icc::Limits::default()`, not with the limits of the
+//! page: the result does not depend on which thread built the link first. They do not enter the
+//! work and memory count of the page.
 use std::sync::{Arc, Mutex, OnceLock};
 
 use ifpdf_icc::BpcMode;
@@ -79,7 +79,7 @@ pub fn builtin_romm_rgb_profile() -> &'static [u8] {
 }
 
 /// The built-in CMYK profile `ISOcoated_v2_bas.ICC` (basICColor, Zlib; based on FOGRA39L;
-/// `profiles/README`): the `FOGRA39` output intent profile (brief S1-45, R10).
+/// `profiles/README`): the `FOGRA39` output intent profile.
 pub const fn builtin_cmyk_profile() -> &'static [u8] {
     CMYK
 }
@@ -122,7 +122,7 @@ pub struct Profiles {
     cmyk: Bytes,
     output: Bytes,
     /// Proof profile of the set ([`Profiles::with_proof`]): the links of an object's colour
-    /// to the output go through it (brief S1-78-P3, item 6).
+    /// to the output go through it.
     proof: Option<Bytes>,
     /// The proof profile parsed once.
     proof_profile: OnceLock<Result<Profile, &'static str>>,
@@ -130,16 +130,16 @@ pub struct Profiles {
     cmyk_identity: bool,
     /// The parsed output profile (for the file links).
     output_profile: OnceLock<Result<Profile, &'static str>>,
-    /// The default links: black mode × kind × intent × black point compensation mode (brief
-    /// S1-50, part 1, 'Infrastructure' (a): the set is shared per run, while `bpc` and the mode
-    /// belong to the renderer; S1-54 Ch1a). The index is [`cache_index`].
+    /// The default links: black mode × kind × intent × black point compensation mode. The index
+    /// is [`cache_index`].
+    ///
     links: [OnceLock<Built>; LINK_KINDS * 12 * KeepCmyk::COUNT],
-    /// The parsed recipe profiles: gray, rgb, cmyk (group targets, brief S1-20, R9).
+    /// The parsed recipe profiles: gray, rgb, cmyk (group targets).
     parsed: [OnceLock<Result<Profile, &'static str>>; 3],
-    /// The links between the recipe profiles for group targets (brief S1-20, R9): source (gray,
-    /// rgb, cmyk, output, Lab) × destination (gray, rgb, cmyk, output) × intent × black point
-    /// compensation mode (brief S1-50, part 1) × black mode (S1-54 Ch1a). The index is
-    /// [`cache_index`].
+    /// The links between the recipe profiles for group targets: source (gray, rgb, cmyk,
+    /// output, Lab) × destination (gray, rgb, cmyk, output) × intent × black point compensation
+    /// mode × black mode. The index is [`cache_index`].
+    ///
     group_links: [OnceLock<Built>; GROUP_PAIRS * 12 * KeepCmyk::COUNT],
     /// Sets that differ from this one by the output profile or the proof profile
     /// ([`Profiles::with_output`], [`Profiles::with_proof`]), at most [`OUTPUT_SETS`], the
@@ -178,11 +178,11 @@ const LINK_KINDS: usize = 4;
 /// The pairs of profiles of the set for group targets: source (5) × destination (4).
 const GROUP_PAIRS: usize = 20;
 
-/// The index of the `Profiles` link caches (`links`, `group_links`) — one function for both (brief
-/// S1-54 Ch1a): `code` — the kind of the default link or the pair of profiles of the set from
-/// `codes`, then the intent, the black point compensation and the black mode. The mode is the most
-/// significant dimension: with `Off` the indices are the earlier ones. A code outside `codes` —
-/// `None`.
+/// The index of the `Profiles` link caches (`links`, `group_links`) — one function for both:
+/// `code` — the kind of the default link or the pair of profiles of the set from `codes`, then the
+/// intent, the black point compensation and the black mode. The mode is the most significant
+/// dimension: with `Off` the indices are the earlier ones. A code outside `codes` — `None`.
+///
 pub(crate) fn cache_index(
     code: usize,
     codes: usize,
@@ -194,7 +194,7 @@ pub(crate) fn cache_index(
         .then(|| keep.code() * codes * 12 + (code * 4 + intent_index(intent)) * 3 + bpc_index(bpc))
 }
 
-/// Place of the link mode in the cache index (S1-50 landing 8): none, lcms, ISO 18619.
+/// Place of the link mode in the cache index: none, lcms, ISO 18619.
 pub(crate) fn bpc_index(bpc: BpcMode) -> usize {
     match bpc {
         BpcMode::None => 0,
@@ -204,8 +204,8 @@ pub(crate) fn bpc_index(bpc: BpcMode) -> usize {
 }
 
 /// The parameters of the gs link (§4.1): the intent, BPC, `HIGHRESPRECALC`. The black point
-/// compensation is the `bpc` option of the conversion (brief S1-50, part 1; ISO 32000-2 §8.6.5.9:
-/// without the key `/UseBlackPtComp` the choice is up to the processor).
+/// compensation is the `bpc` option of the conversion (ISO 32000-2 §8.6.5.9: without the key
+/// `/UseBlackPtComp` the choice is up to the processor).
 pub(crate) fn icc_options(intent: Intent, bpc: bool) -> IccOptions {
     IccOptions {
         intent: match intent {
@@ -267,9 +267,9 @@ impl Profiles {
     }
 
     /// The set with the same gray, RGB and CMYK profiles and the output profile `output`
-    /// (brief S1-78-P3, item 5: the output profile of an object kind). Bytes equal to the
-    /// output of this set give this set; a set built once is shared, with its default
-    /// links, by every page of the run.
+    /// (the output profile of an object kind). Bytes equal to the output of this set give
+    /// this set; a set built once is shared, with its default links, by every page of the
+    /// run.
     pub(crate) fn with_output(self: &Arc<Profiles>, output: &Arc<[u8]>) -> Arc<Profiles> {
         if output[..] == self.output[..] {
             return self.clone();
@@ -277,8 +277,8 @@ impl Profiles {
         self.variant(Bytes::Shared(output.clone()), self.proof.clone())
     }
 
-    /// The set with the same profiles and the proof profile `proof` (brief S1-78-P3,
-    /// item 6); built once and shared, with its default links, by every page of the run.
+    /// The set with the same profiles and the proof profile `proof`; built once and
+    /// shared, with its default links, by every page of the run.
     pub(crate) fn with_proof(self: &Arc<Profiles>, proof: &Arc<[u8]>) -> Arc<Profiles> {
         self.variant(self.output.clone(), Some(Bytes::Shared(proof.clone())))
     }
@@ -366,9 +366,9 @@ impl Profiles {
     }
 
     /// A source with the bytes `bytes` reaches the output without a link: byte-equal to
-    /// the output profile and, under a proof profile, to the proof as well (brief
-    /// S1-78-P3, item 6: S equal to D is no skip, S equal to R is). The set's own default CMYK
-    /// profile was compared when the set was made ([`Profiles::cmyk_identity`]; S1-238 (D)).
+    /// the output profile and, under a proof profile, to the proof as well (S equal to D is no
+    /// skip, S equal to R is). The set's own default CMYK profile was compared when the set
+    /// was made ([`Profiles::cmyk_identity`]).
     pub(crate) fn direct(&self, bytes: &[u8]) -> bool {
         let same = if std::ptr::eq(bytes, self.cmyk()) {
             self.cmyk_identity
@@ -428,7 +428,7 @@ impl Profiles {
             .get_or_init(|| {
                 let profile = Profile::from_bytes(&self.output, &ifpdf_icc::Limits::default())
                     .map_err(|_| "output profile is unreadable")?;
-                // A CMYK device (plates), RGB or gray (brief S1-71, R1).
+                // A CMYK device (plates), RGB or gray.
                 if !matches!(
                     profile.color_space(),
                     ifpdf_icc::ColorSpace::Cmyk
@@ -443,8 +443,8 @@ impl Profiles {
             .map_err(|message| *message)
     }
 
-    /// The device profile model (brief S1-71, R1): CMYK is the plates, RGB or gray is an RGB or
-    /// gray device. An error means the profile is unreadable or not of these models.
+    /// The device profile model: CMYK is the plates, RGB or gray is an RGB or gray device. An
+    /// error means the profile is unreadable or not of these models.
     pub fn output_model(&self) -> Result<crate::link::Model, &'static str> {
         Ok(match self.output_profile()?.color_space() {
             ifpdf_icc::ColorSpace::Rgb => crate::link::Model::Rgb,
@@ -463,7 +463,7 @@ impl Profiles {
     }
 
     /// The default link of the kind `kind` with the intent `intent`, compensation mode `bpc` (R7)
-    /// and black mode `keep` (S1-54 Ch1a; for a source that is not CMYK, `Off`).
+    /// and black mode `keep` (for a source that is not CMYK, `Off`).
     pub(crate) fn link(
         &self,
         kind: LinkKind,
@@ -542,7 +542,7 @@ impl Profiles {
     }
 }
 
-/// The profile of the set for group targets (brief S1-20, R9).
+/// The profile of the set for group targets.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Own {
     Gray,
@@ -586,7 +586,7 @@ impl Profiles {
         }
     }
 
-    /// The parsed profile of the set (brief S1-20, R9).
+    /// The parsed profile of the set.
     pub(crate) fn own_profile(&self, own: Own) -> Result<Profile, &'static str> {
         let index = match own {
             Own::Gray => 0,
@@ -607,8 +607,8 @@ impl Profiles {
     }
 
     /// The link between the profiles of the set `src` → `dst` with the intent, the compensation
-    /// `bpc` (16 bits, HIGHRES) and the black mode `keep` (S1-54 Ch1a; for a non-CMYK → CMYK pair —
-    /// `Off`): a constant of the set, outside the page count (brief S1-20, R9).
+    /// `bpc` (16 bits, HIGHRES) and the black mode `keep` (for a non-CMYK → CMYK pair — `Off`): a
+    /// constant of the set, outside the page count.
     pub(crate) fn group_link(
         &self,
         src: Own,
@@ -663,9 +663,9 @@ mod tests {
     use crate::Intent;
     use crate::keep::KeepCmyk;
 
-    /// The index function of the `Profiles` caches (brief S1-54 Ch1a): all combinations of the kind
-    /// or pair, the intent, BPC and the mode give different indices within the arrays; with `Off` —
-    /// the earlier indices `((code·4 + intent)·2 + bpc)`.
+    /// The index function of the `Profiles` caches: all combinations of the kind or pair, the
+    /// intent, BPC and the mode give different indices within the arrays; with `Off` — the earlier
+    /// indices `((code·4 + intent)·2 + bpc)`.
     #[test]
     fn cache_index_is_injective() {
         let intents = [

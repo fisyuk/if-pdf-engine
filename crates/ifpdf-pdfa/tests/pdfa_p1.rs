@@ -1,8 +1,8 @@
-//! The P1 rules on synthetics (brief S1-60, P1, step 3): for each rule a file that violates it; the
-//! files of the other cases satisfy it. Relations:
+//! The P1 rules on synthetics: for each rule a file that violates it; the files of the other cases
+//! satisfy it. Relations:
 //! - our set of violated P1 rules = the set the case is built for (all three parts);
-//! - with veraPDF (`PDFE_VERAPDF`): our verdict on each pair 'file, P1 rule' = the veraPDF verdict,
-//!   except the pairs of the T rows of the brief (`EXCEPTIONS`).
+//!
+//!
 mod common;
 #[path = "../../ifpdf-cos/tests/cpu_time/mod.rs"]
 mod cpu_time;
@@ -340,8 +340,8 @@ fn cases() -> Vec<Case> {
         case("full", full(), &["6.3.2-1", "6.3.2-2", "6.5.1-1"], &["6.5.3-2", "6.6.1-1"]),
         // 1: header
         case("header_2_0", patch(base.clone(), b"%PDF-1.7", b"%PDF-2.0"), &["6.1.2-1"], &[]),
-        // Bytes before `%PDF-`: the parser reads offsets from `%` (S1-61), the header is not at
-        // byte 0 (ISO 19005-2, 6.1.2); the comment after the header line is in place.
+        // Bytes before `%PDF-`: the parser reads offsets from `%`, the header is not at byte 0
+        // (ISO 19005-2, 6.1.2); the comment after the header line is in place.
         case("header_junk", [b"SomeData\n".as_slice(), &base].concat(), &["6.1.2-1"], &["6.1.2-1"]),
         // The same, but the offsets are from byte 0 of the input: the parser does not cut the bytes
         // before `%PDF-`, the header line for 6.1.2-2 still starts with `%PDF-`.
@@ -443,8 +443,8 @@ fn cases() -> Vec<Case> {
             &["6.1.4-2"],
         ),
         case("xref_stream", xref_stream(), &["6.1.2-2", "6.1.3-1"], &["6.1.2-2", "6.1.3-1", "6.1.4-3"]),
-        // A scalar and a short array as an indirect object are read as direct (S1 of the diff
-        // review).
+        // A scalar and a short array as an indirect object are read as direct.
+        //
         case(
             "annot_flags_indirect",
             doc(
@@ -524,8 +524,8 @@ fn cases() -> Vec<Case> {
             &[],
             &["6.1.13-1"],
         ),
-        // `/FT /Sig` on the parent of a field (note 5 of the diff review): the signature is on the
-        // descendant field.
+        // `/FT /Sig` on the parent of a field: the signature is on the descendant field.
+        //
         case(
             "sig_ft_inherited",
             sig_family("/T (k) /V 5 0 R", "/FT /Sig /T (s)"),
@@ -912,8 +912,8 @@ fn patch_xref(bytes: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
     [&bytes[..at], to, &bytes[at + from.len()..]].concat()
 }
 
-/// Pairs 'file, rule' where our verdict and the veraPDF verdict differ by a T row of the brief:
-/// (case, part number, rule, T).
+//
+//
 const EXCEPTIONS: &[(&str, u8, &str, &str)] = &[
     // T24: an empty /ID string, either one, is a violation; veraPDF 2b catches only both, 1b
     // neither.
@@ -1266,7 +1266,7 @@ fn bombs_end_in_linear_time() {
         doc("/OpenAction 4 0 R", "", &extra)
     };
     // The least of `cpu_time::ROUNDS` thread-CPU samples per length, the two lengths taking
-    // turns (brief S1-106).
+    // turns.
     let chains = [chain(20_000), chain(40_000)];
     let [short, long] = cpu_time::least(cpu_time::ROUNDS, |index| {
         cpu_time::spent(|| ours(&chains[index], &A2B)).0
@@ -1348,9 +1348,9 @@ fn layer_bomb_is_bounded() {
         "budget 100: {:?}",
         small.unchecked
     );
-    // The time is the least of `cpu_time::ROUNDS` thread-CPU samples (brief S1-152): one
-    // wall-clock sample also measures the load of the machine. The check runs on the calling
-    // thread.
+    // The time is the least of `cpu_time::ROUNDS` thread-CPU samples: one wall-clock sample
+    // also measures the load of the machine. The check runs on the calling thread.
+    //
     let mut last = None;
     let [elapsed] = cpu_time::least(cpu_time::ROUNDS, |_| {
         let (spent, tails) = cpu_time::spent(|| ours(&bytes, &A2B));
@@ -1404,9 +1404,9 @@ fn order_bomb_keeps_other_layer_rules() {
 /// traversals do not run (`Collector::wants`).
 struct Landings(&'static [&'static str]);
 
-/// Rules P1–P2b-2: the subject of the annotations bomb test is the annotation handling of P1
-/// (coordinator's answer of 2026-12-06 in `docs/tasks/S1-60/stop.md`); the content pass of P3a-1a
-/// has its own test by the work count (`checks/content/tests.rs`).
+/// Rules P1–P2b-2: the subject of the annotations bomb test is the annotation handling of P1; the
+/// content pass of P3a-1a has its own test by the work count (`checks/content/tests.rs`).
+///
 static EARLIER: Landings = Landings(&["P1", "P2a", "P2b-1", "P2b-2"]);
 
 impl RuleSet for Landings {
@@ -1512,9 +1512,9 @@ fn annotation_bomb_is_bounded() {
     for rule in ["pdfa2:6.5.1-1", "pdfa2:6.5.1-2"] {
         assert!(is_unchecked(&small, rule), "budget 200, {rule}");
     }
-    // The time of the open and the check is the least of `cpu_time::ROUNDS` thread-CPU samples
-    // (brief S1-152): one wall-clock sample also measures the load of the machine. Both run on
-    // the calling thread.
+    // The time of the open and the check is the least of `cpu_time::ROUNDS` thread-CPU
+    // samples: one wall-clock sample also measures the load of the machine. Both run on the
+    // calling thread.
     let options = Options {
         part: Some(&A2B),
         ..Options::default()
@@ -1588,8 +1588,8 @@ fn intent_bomb_is_bounded() {
     );
 }
 
-/// A broken annotation object — the annotation and action rules are 'unchecked', not a silent skip
-/// (note 1 of the diff review).
+/// A broken annotation object — the annotation and action rules are 'unchecked', not a silent
+/// skip.
 #[test]
 fn broken_object_is_unchecked() {
     let bytes = doc(
@@ -1608,9 +1608,9 @@ fn broken_object_is_unchecked() {
     }
 }
 
-/// Byte ceiling (note 2 of the diff review): a file over the ceiling — 'unchecked' for all the body
-/// traversal rules, including frames and the object count; a file of two xref sections exactly at
-/// the ceiling is checked (the body is read once, however many sections there are).
+/// Byte ceiling: a file over the ceiling — 'unchecked' for all the body traversal rules, including
+/// frames and the object count; a file of two xref sections exactly at the ceiling is checked (the
+/// body is read once, however many sections there are).
 #[test]
 fn bytes_ceiling_covers_every_body_rule() {
     let bytes = update(doc("/X <0A1>", "", &[]), 4, 1, ID);
@@ -1649,8 +1649,8 @@ fn bytes_ceiling_covers_every_body_rule() {
 }
 
 /// The best of three check times for part 2, in seconds. CPU time of the test thread (`cpu_time`),
-/// not the wall clock (brief S1-81-P3); each of the three samples repeats the check up to
-/// `cpu_time::FLOOR`, so a coarse clock cannot read 0.
+/// not the wall clock; each of the three samples repeats the check up to `cpu_time::FLOOR`, so a
+/// coarse clock cannot read 0.
 fn best_time(bytes: &[u8]) -> f64 {
     (0..3)
         .map(|_| {
@@ -1672,9 +1672,9 @@ fn assert_linear(what: &str, make: impl Fn(u32) -> Vec<u8>, size: u32) {
     );
 }
 
-/// Flat tree bomb (S3a of the diff review): N pages under one `/Pages`, the pages have no `CropBox`
-/// — the search for the inherited box goes to the root on every page. The `/Pages` dictionary with
-/// `/Kids` of N references is not copied.
+/// Flat tree bomb: N pages under one `/Pages`, the pages have no `CropBox` — the search for the
+/// inherited box goes to the root on every page. The `/Pages` dictionary with `/Kids` of N
+/// references is not copied.
 #[test]
 fn flat_page_tree_scales_linearly() {
     let flat = |pages: u32| {
@@ -1717,11 +1717,11 @@ fn steps(bytes: &[u8]) -> u64 {
     high
 }
 
-/// Layers bomb (S3b of the diff review): N different configurations with one `/Order` by reference
-/// to N OCGs — the comparison of `/OCGs` with `/Order` is done once per array, not once per
-/// configuration. Work is counted in steps of the check budget ([`steps`], brief S1-81-P3, no
-/// time): the comparison costs OCGs plus `/Order` members, once per array; once per configuration
-/// it would be N times that.
+/// Layers bomb: N different configurations with one `/Order` by reference to N OCGs — the
+/// comparison of `/OCGs` with `/Order` is done once per array, not once per configuration. Work is
+/// counted in steps of the check budget ([`steps`]): the comparison costs OCGs plus `/Order`
+/// members, once per array; once per configuration it would be N times that.
+///
 #[test]
 fn shared_order_scales_linearly() {
     let shared = |count: u32| {

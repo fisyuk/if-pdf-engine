@@ -1,9 +1,9 @@
-//! The t5 scenes of `docs/tasks/S1-73/method/s173_syn.py` (`TK` set by `gs` inside a text
-//! object; brief S1-73-P3, D2) with the transparency scene font instead of the script's
-//! unembedded Helvetica: embedded Liberation Sans 2.1.5, WinAnsi, widths from the program.
 //! `I` advances 278, so `-27.8 Tc` at 100 pt puts the second `I` on the first: their overlap
-//! shows whether the text object is a knockout group. Page 100 × 100 pt; `/A` is
-//! `ca 0.5 CA 0.5`, `/N` is `TK false`, `/Y` is `TK true`.
+//! shows whether the text object is a knockout group. Page 100 × 100 pt; `/A` is `ca 0.5 CA
+//! 0.5`, `/N` is `TK false`, `/Y` is `TK true`.
+//!
+//!
+//!
 
 /// (name, content).
 pub const T5: [(&str, &str); 5] = [

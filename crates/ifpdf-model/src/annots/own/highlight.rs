@@ -1,17 +1,22 @@
-//! `Highlight` without `/AP` (S1-171 P2, E10; `docs/research/29` §1.6.9; `design.md`, "Content by
-//! subtype (P2)"): one grouped piece per quadrilateral, its contour two arcs cut at every multiple
-//! of 90°.
+//! `Highlight` without `/AP`: one grouped piece per quadrilateral, its contour two arcs cut at
+//! every multiple of 90°.
+//!
 use ifpdf_cos::Error;
 
 use super::{Key, OwnDrawing, OwnKind, OwnPiece, Paint, Reader, Resolve, Text, numbers_of};
 
-/// The arc from `a` to `b` clockwise along the circle of `docs/research/29` §1.6.9, one `c` per
-/// piece; every point written or used is added to `points`. `None`: `a` and `b` coincide.
+/// An arc of length 0 is its point (measure `s316_shapes`, `sh_hl_*`). `None`: a length past the
+/// numbers.
+///
 fn arc(text: &mut Text, a: [f64; 2], b: [f64; 2], points: &mut Vec<[f64; 2]>) -> Option<()> {
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
     let length = libm::hypot(dx, dy);
-    if length == 0.0 || !length.is_finite() {
+    if !length.is_finite() {
         return None;
+    }
+    if length == 0.0 {
+        text.nums(&b).op("l");
+        return Some(());
     }
     let (cx, cy) = (
         (a[0] + b[0]) / 2.0 + 15.0 / 16.0 * dy,
@@ -61,18 +66,40 @@ fn arc(text: &mut Text, a: [f64; 2], b: [f64; 2], points: &mut Vec<[f64; 2]>) ->
     Some(())
 }
 
+impl OwnPiece {
+    /// A grouped piece without transparency (`-dNOTRANSPARENCY`): its contour stroked in its
+    /// colour at width 1 with round caps, no group (measure `s316_shapes`, `sh_hls_*`).
+    /// `None`: a piece of another kind.
+    pub fn opaque(&self) -> Option<OwnPiece> {
+        let OwnKind::Group { .. } = self.kind else {
+            return None;
+        };
+        let text = self.text.trim_end().strip_suffix("h f Q")?;
+        let (color, contour) = [(" g ", "G"), (" rg ", "RG"), (" k ", "K")]
+            .into_iter()
+            .find_map(|(fill, stroke)| {
+                let (numbers, contour) = text.split_once(fill)?;
+                Some((format!("{numbers} {stroke}"), contour))
+            })?;
+        Some(OwnPiece {
+            text: format!("{color} 1 w 1 J {contour}h S Q"),
+            opacity: self.opacity,
+            kind: OwnKind::Plain,
+        })
+    }
+}
+
 impl Reader<'_> {
     /// `Highlight`: per group of 8 numbers of `/QuadPoints` (the rest dropped), Q₀…Q₃ in array
     /// order, the contour `Q₁ m`, the arc Q₁ → Q₃, `Q₂ l`, the arc Q₂ → Q₀, `h`, filled with `/C`
     /// inside a group whose bbox holds every point, widened by 1 and rounded out. `/CA`, `/ca`
     /// are not read (A27b); no `/C` or `/C []`: nothing to draw.
     pub(super) fn highlight(&self, reads: &mut dyn Resolve) -> Result<Option<OwnDrawing>, Error> {
-        // Brief S1-179 P2, D5: `/RD` is read as absent (`rd_hl`).
+        // `/RD` is read as absent (`rd_hl`).
         let color = match self.paint(reads, b"C")? {
-            Some(Paint::Set(color)) => Some(color),
-            Some(Paint::Not) => None,
-            Some(Paint::Wrong) => return Ok(self.halted(Vec::new(), b"C")),
-            None => return Ok(None),
+            Paint::Set(color) => Some(color),
+            Paint::Not => None,
+            Paint::Wrong => return Ok(self.halted(Vec::new(), b"C")),
         };
         let Key::Found(found) = self.key(reads, b"QuadPoints")? else {
             return Ok(None);
@@ -83,7 +110,7 @@ impl Reader<'_> {
             return Ok(None);
         };
         let Some(color) = color else {
-            self.empty.set(true);
+            self.marks.empty.set(true);
             return Ok(Some(OwnDrawing {
                 pieces: Vec::new(),
                 note: None,
@@ -119,6 +146,7 @@ impl Reader<'_> {
                 bbox[2].ceil() + 1.0,
                 bbox[3].ceil() + 1.0,
             ];
+            reads.hold(text.0.len())?;
             if let Some(piece) = text.piece(None) {
                 pieces.push(OwnPiece {
                     kind: OwnKind::Group {

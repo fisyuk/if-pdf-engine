@@ -1,5 +1,5 @@
-//! Font and colorant names (brief P3v–P6, stage C; design "P5", step 4; 15930-7 §6.6):
-//! `pdfx.name.utf8`, `pdfx.name.escaped`.
+//! Font and colorant names (design "P5", step 4; 15930-7 §6.6): `pdfx.name.utf8`,
+//! `pdfx.name.escaped`.
 //!
 //! The names are those the object walk holds ([`crate::walk::Objects::names`]): `/BaseFont`,
 //! `/FontName`, Separation colorants, DeviceN components and `/Colorants` keys of printing objects,
@@ -58,8 +58,8 @@ pub(crate) fn escaped(facts: &Facts<'_>, out: &mut Collector) {
     let Some(file) = store.file() else {
         return;
     };
-    // Per object, the first held name of each spelling after `#xx` (security review
-    // 2026-12-06: no scan of the held names per raw name).
+    // Per object, the first held name of each spelling after `#xx` (no scan of the
+    // held names per raw name).
     let mut by_object: BTreeMap<ObjId, BTreeMap<&[u8], &HeldName>> = BTreeMap::new();
     for held in &objects.names {
         by_object
@@ -144,8 +144,8 @@ enum Frame {
 /// of `/BaseFont` or `/FontName`, the colorant of `[/Separation name …]`, the components of
 /// `[/DeviceN [names] …]`, the keys of `/Colorants`; in an object that is a holder as a whole
 /// (`whole`: an indirect name, array of names or `/Colorants` dictionary), its own name, array
-/// elements or keys. A name elsewhere is not a §6.6 name, even with the value of a held one (diff
-/// review P5+P6, D2).
+/// elements or keys. A name elsewhere is not a §6.6 name, even with the value of a held one.
+///
 fn raw_names(body: &[u8], whole: bool) -> Result<Vec<Spelled>, String> {
     let mut lexer = Lexer::new(body, 0);
     let mut names = Vec::new();

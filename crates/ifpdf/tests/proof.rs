@@ -1,6 +1,6 @@
-//! P5a: the `-difPDFProof` colour proof on `png16m`, `pngalpha`, `png16malpha` (brief S1-47, P5a:
-//! K5, antialiasing, R5 classes and their action). The output is checked against the
-//! `ifpdf_preview` API in the same run; K8 with the `gsref` side — `tests/proof_k8.rs`.
+//! P5a: the `-difPDFProof` colour proof on `png16m`, `pngalpha`, `png16malpha` (K5, antialiasing,
+//! R5 classes and their action). The output is checked against the `ifpdf_preview` API in the
+//! same run; K8 with the `gsref` side — `tests/proof_k8.rs`.
 mod common;
 
 use std::path::Path;
@@ -64,9 +64,9 @@ fn two_spots() -> Vec<u8> {
 }
 
 /// Two pages: the second is an annotation without an appearance, one a reader draws by its own
-/// means (since S1-263 P5-7 left out by the render with its `render.unmodelled` note, before that
-/// 'not ready'): a `Link` with a `/Border` of six items (a `Square` with `/BM` before S1-280 P3 M5,
-/// drawn since).
+/// means: a `Link` with a `/Border` of six items.
+///
+///
 fn second_left_out() -> Vec<u8> {
     let page = |content: u32, annots: &str| {
         format!(
@@ -104,8 +104,8 @@ fn ihdr(png: &[u8]) -> (u32, u32, u8) {
     (be(16), be(20), png[25])
 }
 
-/// The proof API PNG with the CLI parameters (brief P5a, R3): page 1, box `media`; profile in
-/// the file — built-in sRGB (brief S1-71 P2b, item 5).
+/// The proof API PNG with the CLI parameters: page 1, box `media`; profile in the file —
+/// built-in sRGB.
 fn api(pdf: &[u8], ppi: u32, k: u8, transparent: bool, profiles: Profiles) -> Vec<u8> {
     let rgb = profiles.bytes().rgb.to_vec();
     api_preview(pdf, ppi, k, transparent, profiles)
@@ -139,8 +139,8 @@ fn api_preview(
     preview_max_k(&doc, &page, &o, k).unwrap()
 }
 
-/// K5: without a key and with a key after an input — output in the device space (S1-71 P2b); `%d`,
-/// PNGs in a row, stdout; an annotation left out on the second page; a key on `tiffsep`.
+/// K5: without a key and with a key after an input — output in the device space; `%d`, PNGs in a
+/// row, stdout; an annotation left out on the second page; a key on `tiffsep`.
 #[test]
 fn k5_codes_and_streams() {
     let d = dir("p5a_k5");
@@ -149,8 +149,8 @@ fn k5_codes_and_streams() {
         &["-sDEVICE=png16m", "-o", "x.png", "one.pdf"][..],
         &["-sDEVICE=pngalpha", "-o", "x.png", "one.pdf", PROOF],
     ] {
-        // S1-71 P2b: without the proof (the switch after the input does not turn it on) —
-        // output in the device colour space.
+        // Without the proof (the switch after the input does not turn it on) — output in
+        // the device colour space.
         let o = run(&d, args);
         assert_eq!(code(&o), 0, "{args:?}: {}", stderr(&o));
         assert!(d.join("x.png").exists());
@@ -187,9 +187,9 @@ fn k5_codes_and_streams() {
     assert!(png.stdout.ends_with(&all) && pam.stdout.ends_with(&pam_q.stdout));
     assert_eq!(head(&png.stdout, &all), head(&pam.stdout, &pam_q.stdout));
     assert_eq!(png.stderr, pam.stderr);
-    // S1-263 P5-7: the annotation of page 2 gs draws by its own means is left out with its
-    // `render.unmodelled` note (it was 'not ready': code 1, the page 1 file deleted). Code 0, both
-    // pages written; the 'draft' has nothing left to skip and writes the same files.
+    // The annotation of page 2 gs draws by its own means is left out with its `render.unmodelled`
+    // note (it was 'not ready': code 1, the page 1 file deleted). Code 0, both pages written; the
+    // 'draft' has nothing left to skip and writes the same files.
     std::fs::write(d.join("nr.pdf"), second_left_out()).unwrap();
     let pages = |o: &std::process::Output| -> Vec<Vec<u8>> {
         assert_eq!(code(o), 0, "{}", stderr(o));
@@ -261,7 +261,7 @@ fn alpha_devices_are_transparent() {
 }
 
 /// The page warning (no `/Resources`) is printed as many times as for
-/// `pamcmyk32` — once (brief P5a, R7; diff review P5a, item 1).
+/// `pamcmyk32` — once.
 #[test]
 fn page_warning_once_as_cmyk() {
     let d = dir("p5a_warn_once");
@@ -289,7 +289,7 @@ fn page_warning_once_as_cmyk() {
     }
 }
 
-/// Antialiasing (brief P5a, R4): device defaults, k = 2, one `switch.alpha`.
+/// Antialiasing: device defaults, k = 2, one `switch.alpha`.
 #[test]
 fn antialias_by_alpha_bits() {
     let d = dir("p5a_aa");
@@ -462,10 +462,10 @@ fn rgb_switches_act() {
     assert!(!d.join("w.png").exists());
 }
 
-/// Brief S1-252 P3d (coordinator's ruling): a page under one pixel on the `png16m` writer is
-/// `separate.size` with the text of the CMYK devices, never `internal.encode`: gs 10.08 draws no
-/// page for a 2 × 2 pt page at `-r10` (`docs/tasks/S1-252-P3d/measurements.md`, measure
-/// `p3d_tiny`).
+/// A page under one pixel on the `png16m` writer is `separate.size` with the text of the CMYK
+/// devices, never `internal.encode`: gs 10.08 draws no page for a 2 × 2 pt page at `-r10`.
+///
+///
 ///
 /// The census shape, 2 × 2 pt at `-r10` (0.28 px a side): `png16m` and `tiffsep` give the same
 /// code and text, exit 1, and no file; at `-r72` (2 px a side) `png16m` writes its file.

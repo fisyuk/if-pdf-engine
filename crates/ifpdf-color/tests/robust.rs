@@ -1,6 +1,6 @@
-//! A6 (brief S1-15): the robustness of colour conversion — no panic and no process crash, the
-//! result `Ok` or `Err`; and painting without allocations per call (R2, D13; interim diff review of
-//! steps 0–3, item 5).
+//! The robustness of colour conversion — no panic and no process crash, the result `Ok` or `Err`;
+//! and painting without allocations per call (R2, D13).
+//!
 //!
 //! The allocator of this binary counts allocations only in a thread where counting is on
 //! (`COUNTING`) — the other tests of the binary do not interfere.
@@ -167,7 +167,7 @@ fn allocations(content: &str) -> (u64, Vec<Painted>) {
     let page = doc.page(1).expect("page 1").expect("page");
     let inks = interpreter.inks(&page).expect("colourants");
     let options = options(Profiles::builtin(), false, Reading::Gs);
-    // The names (a) of S1-50 Ts5a — a means of the alternate path (`cells::MEANS`).
+    //
     let means: Vec<Vec<u8>> = cells::MEANS.iter().map(|name| name.to_vec()).collect();
     let planes = planes_status(&inks.inks, &options.limits, &means).expect("planes");
     let mut converter = Converter::new(&doc, &planes, &options).expect("colour conversion");
@@ -267,16 +267,16 @@ fn kept<T>(f: impl FnOnce() -> T) -> (T, Duration, i64) {
     )
 }
 
-/// Brief S1-15, 'What to record': the time and memory of the default links. The sets `gsref.txt`
-/// (cmyk = output — DeviceCMYK is the identity, no link), `gsref-foreign.txt` (cmyk — CGATS) and
-/// cmyk = PSO Uncoated (the largest CMYK profile of the A3 synthetics). For each kind and intent:
-/// the build in the engine — a cell with one fill on a fresh profile set minus the same cell once
-/// more (the link is already in the set); memory — the lcms pool of the same link built by
-/// `ifpdf_icc` with the parameters of the default links (§4.1: intent, BPC, `HIGHRESPRECALC`); held
-/// in the Rust heap after the first cell — the parsed output profile of the set. The `icc_memory`
-/// margin over the largest pool of one link — at least 16× (the coordinator's answer in `review.md`
-/// of S1-15). `#[ignore]`, release: `cargo test --release -p ifpdf-color --test robust -- --ignored
-/// default_links --nocapture`.
+/// The time and memory of the default links. The sets `gsref.txt` (cmyk = output — DeviceCMYK is
+/// the identity, no link), `gsref-foreign.txt` (cmyk — CGATS) and cmyk = PSO Uncoated (the largest
+/// CMYK profile of the A3 synthetics). For each kind and intent: the build in the engine — a cell
+/// with one fill on a fresh profile set minus the same cell once more (the link is already in the
+/// set); memory — the lcms pool of the same link built by `ifpdf_icc` with the parameters of the
+/// default links (§4.1: intent, BPC, `HIGHRESPRECALC`); held in the Rust heap after the first cell
+/// — the parsed output profile of the set. The `icc_memory` margin over the largest pool of one
+/// link — at least 16×. `#[ignore]`, release: `cargo test --release -p ifpdf-color --test robust --
+/// --ignored default_links --nocapture`.
+///
 #[test]
 #[ignore]
 fn default_links_time_and_memory() {
@@ -572,12 +572,12 @@ fn random_function(rng: &mut Lcg, objects: &mut BTreeMap<u32, Vec<u8>>, id: u32,
 /// Random functions (the seed is in the test): parsing under both readings and evaluation at four
 /// random inputs — no panic, the result `Ok` or `Err`.
 ///
-/// The count (S1-81-P7, decision 3): 10,000 in a debug build — the count of every test run
-/// (`full.sh` and CI test in debug), 100,000 in release — run only by hand, `cargo test --release
-/// -p ifpdf-color --test robust -- --exact random_functions`. The floor of the outcomes scales with
-/// the count (at 100,000: parsed > 10,000, evaluated > 20,000, errors > 1,000, as before);
-/// measured in debug (S1-81-P7, `measurements.md`): at 10,000 parsed 1,272, evaluated 4,220,
-/// errors 868; at 100,000 parsed 12,922, evaluated 43,148, errors 8,540.
+/// The count: 10,000 in a debug build — the count of every test run (`full.sh` and CI test in
+/// debug), 100,000 in release — run only by hand, `cargo test --release -p ifpdf-color --test
+/// robust -- --exact random_functions`. The floor of the outcomes scales with the count (at
+/// 100,000: parsed > 10,000, evaluated > 20,000, errors > 1,000, as before); measured in debug: at
+/// 10,000 parsed 1,272, evaluated 4,220, errors 868; at 100,000 parsed 12,922, evaluated 43,148,
+/// errors 8,540.
 #[test]
 fn random_functions() {
     const FUNCTIONS: u32 = if cfg!(debug_assertions) {
@@ -694,7 +694,7 @@ fn replaced(rng: &mut Lcg, profile: &[u8]) -> Vec<u8> {
 
 /// All prefixes of three profiles and 70 byte replacements per profile inside ICCBased — no panic,
 /// the result `Ok` or `Err`; a whole profile — `Ok`. A profile the engine does not process gives
-/// way to Device by `/N` (S1-50 C7; ISO 32000-2 Table 65): no prefix or replacement is refused.
+/// way to Device by `/N` (ISO 32000-2 Table 65): no prefix or replacement is refused.
 #[test]
 fn icc_prefixes_and_replacements() {
     let mut rng = Lcg(0x5115_1cc0);

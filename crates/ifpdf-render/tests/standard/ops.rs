@@ -1,11 +1,11 @@
-//! Pages of the `op.` rows (brief S1-263, P5-3): content operators the standard forbids in a
-//! shape the engine skips with its note, drawing the rest of the page. `op.j_frac` and `op.tr9`
-//! are the `jfrac` and `tr9` pages of measure `p5` (`docs/tasks/S1-263/method/p5.json`) on the
-//! table's media, each beside its twin without the operator; `op.inline_noid` is a `BI` with
-//! nothing after it, its inline image left out; `op.sh_nocoords` is `sh` of a type 2 shading
-//! without `/Coords`, the shading left out; `op.cmap_unknown` is a Type0 show whose `/Encoding`
-//! names no predefined CMap (9.7.5.2), drawn in the stand-in of a missing font, beside its twin in
-//! Helvetica (S1-296 P2).
+//! Pages of the `op.` rows: content operators the standard forbids in a shape the engine skips
+//! with its note, drawing the rest of the page. `op.j_frac` and `op.tr9` are the `jfrac` and `tr9`
+//! pages of measure `p5` on the table's media, each beside its twin without the operator;
+//! `op.inline_noid` is a `BI` with nothing after it, its inline image left out; `op.sh_nocoords`
+//! is `sh` of a type 2 shading without `/Coords`, the shading left out; `op.cmap_unknown` is a
+//! Type0 show whose `/Encoding` names no predefined CMap (9.7.5.2), drawn in the stand-in of a
+//! missing font, beside its twin in Helvetica.
+//!
 
 use crate::{Objs, Page, page};
 
@@ -45,7 +45,7 @@ pub fn pages() -> Vec<Page> {
             "",
         ),
         // `sh` of a type 2 shading without `/Coords` (8.7.4.5.3: required): the shading left out
-        // with its `pdf.gs_repair` note (S1-263 P5-5).
+        // with its `pdf.gs_repair` note.
         page(
             "op.sh_nocoords".into(),
             "/Shading << /S << /ShadingType 2 /ColorSpace /DeviceGray \
@@ -55,7 +55,7 @@ pub fn pages() -> Vec<Page> {
             "",
         ),
         // A Type0 font whose `/Encoding` names no predefined CMap (9.7.5.2): Helvetica with
-        // WinAnsiEncoding in its place, with the `pdf.gs_repair` note naming the clause (S1-296 P2).
+        // WinAnsiEncoding in its place, with the `pdf.gs_repair` note naming the clause.
         cmap_unknown(),
     ]
 }

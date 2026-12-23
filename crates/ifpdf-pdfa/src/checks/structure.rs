@@ -1,7 +1,7 @@
-//! Logical structure of level A (S1-86, D7): catalog `/MarkInfo` (6.7.2.2-1; part 1:
-//! 6.8.2.2-1), `/StructTreeRoot` (6.7.3.3-1; 6.8.3.3-1) and the role mapping of structure
-//! types (6.7.3.4-1, -2, -3; 6.8.3.4-1, -2), `/Lang` of the catalog and of structure
-//! elements (6.7.4-1; 6.8.4-1; property lists: `marked.rs`).
+//! Logical structure of level A: catalog `/MarkInfo` (6.7.2.2-1; part 1: 6.8.2.2-1),
+//! `/StructTreeRoot` (6.7.3.3-1; 6.8.3.3-1) and the role mapping of structure types
+//! (6.7.3.4-1, -2, -3; 6.8.3.4-1, -2), `/Lang` of the catalog and of structure elements
+//! (6.7.4-1; 6.8.4-1; property lists: `marked.rs`).
 //!
 //! The walk follows `/K` from the structure tree root through dictionaries, arrays and
 //! references (integers, `/MCR` and `/OBJR` end a branch), with a visited set on object
@@ -70,7 +70,7 @@ const STANDARD: [&[u8]; 49] = [
 
 /// Types of [`STANDARD`] that PDF Reference 1.6, 10.7.3 marks as PDF 1.5 or later
 /// (Tables 10.24, 10.25, 10.26): not standard in part 1 (ISO 19005-1 refers to PDF Reference
-/// 1.4; S1-86 T141).
+/// 1.4).
 const LATER: [&[u8]; 11] = [
     b"THead", b"TBody", b"TFoot", b"Annot", b"Ruby", b"RB", b"RT", b"RP", b"Warichu", b"WT", b"WP",
 ];

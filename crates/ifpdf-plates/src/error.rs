@@ -26,7 +26,7 @@ pub enum Error {
     Usage(String),
     /// Codec error.
     Codec(String),
-    /// Error writing to the file sink (disk, volume; brief S1-36, R5).
+    /// Error writing to the file sink (disk, volume).
     Io(String),
 }
 

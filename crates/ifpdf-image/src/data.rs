@@ -1,4 +1,4 @@
-//! Opening an image and data rows (`research/24` §7, §8; brief S1-17, R4, R13).
+//! Opening an image and data rows.
 //!
 //! Without a codec the rows go as the data is decompressed: the whole image is not held in memory.
 //! A codec delivers the whole image, within R13. The output of any codec is a byte stream that the
@@ -41,7 +41,7 @@ enum CodecState {
 }
 
 /// What opening needs from the image: an interpreter event or the dictionary of a `/Mask` mask as a
-/// stream (`research/24` §5.2).
+/// stream.
 struct Info<'a> {
     /// A dictionary: an XObject stream or an inline image's dictionary.
     src: &'a Src,
@@ -60,8 +60,8 @@ pub struct Opened<'a> {
     /// No filters: the data is the stream itself.
     raw: bool,
     inline: Option<&'a [u8]>,
-    /// The data of the external file of an image XObject (D8 of S1-159), decoded here as inline
-    /// data are.
+    /// The data of the external file of an image XObject, decoded here as inline data are.
+    ///
     external: Option<Vec<u8>>,
     limits: Limits,
     layout: Layout,
@@ -76,8 +76,8 @@ pub struct Opened<'a> {
     input: Option<Vec<u8>>,
     /// The kinds found at open.
     notes: Notes,
-    /// A soft mask or a stencil `/Mask`: its data is decoded without the partial switch (brief
-    /// S1-165, D6; not measured).
+    /// A soft mask or a stencil `/Mask`: its data is decoded without the partial switch (not
+    /// measured).
     mask: bool,
     /// The threads of the codec's decode ([`Opened::with_threads`]).
     threads: usize,
@@ -89,8 +89,8 @@ pub struct Opened<'a> {
     build: bool,
     /// The index the decode built and kept.
     built: Option<FlateIndex>,
-    /// The default `/Decode` of an ICCBased `/N 3` image waiting for its profile header (brief
-    /// S1-252, I1): [`Opened::settle`].
+    /// The default `/Decode` of an ICCBased `/N 3` image waiting for its profile header:
+    /// [`Opened::settle`].
     pending: Option<Pending>,
     /// The header's answer once [`Opened::settle`] ran over a pending header: `Lab ` or not.
     answer: Option<bool>,
@@ -120,15 +120,15 @@ struct Pending {
     rules: Rules,
 }
 
-/// The least decoded size of an image whose data a decode indexes (S1-212 P1, design "The
-/// build"): below it a window's rows cost little to inflate whole.
+/// The least decoded size of an image whose data a decode indexes: below it a window's
+/// rows cost little to inflate whole.
 const INDEX_MIN: u64 = 2 << 20;
 
 impl Opened<'_> {
-    /// The opened image marked as a mask: its decoding faults keep the refusing kinds of a mask
-    /// (S1-165 D6 is not applied to masks). Set by [`crate::open_mask`] and
-    /// [`crate::smask::open_smask`]; a renderer that opens a soft mask with [`crate::open`] calls
-    /// it itself.
+    /// The opened image marked as a mask: its decoding faults keep the refusing kinds of a mask.
+    /// Set by [`crate::open_mask`] and [`crate::smask::open_smask`]; a renderer that opens a soft
+    /// mask with [`crate::open`] calls it itself.
+    ///
     pub fn marked_mask(mut self) -> Self {
         self.mask = true;
         self
@@ -137,19 +137,19 @@ impl Opened<'_> {
     /// The opened image with `threads` threads for its decode (1 when not set): a baseline
     /// `DCTDecode` image with restart markers decodes in bands on them
     /// ([`ifpdf_jpeg::decode_threaded`]). The rows, notes and errors are those of one thread, byte
-    /// for byte (brief S1-203, D1). A band that fails decodes the image a second time, charged to
-    /// the page's `image_work` too; the bands run only when the work left covers that decode.
+    /// for byte. A band that fails decodes the image a second time, charged to the page's
+    /// `image_work` too; the bands run only when the work left covers that decode.
     pub fn with_threads(mut self, threads: usize) -> Self {
         self.threads = threads.max(1);
         self
     }
 
-    /// The room of the next decode (brief S1-226, decision 4): `used`, the caller's live bytes
-    /// with this image's output held, and `limit`, its memory limit. A DCT or JPX codec then takes
-    /// at most min(`codec_memory`, the room) of working memory, every allocation checked; DCT
-    /// checks its working memory W by the frame before it starts. A stop by the room is
-    /// `Limit memory` (`need` above `limit`, `limit`); a stop by `codec_memory` is as without a
-    /// room. Without a room the codecs keep their `Limits`.
+    /// The room of the next decode: `used`, the caller's live bytes with this image's output held,
+    /// and `limit`, its memory limit. A DCT or JPX codec then takes at most min(`codec_memory`,
+    /// the room) of working memory, every allocation checked; DCT checks its working memory W by
+    /// the frame before it starts. A stop by the room is `Limit memory` (`need` above `limit`,
+    /// `limit`); a stop by `codec_memory` is as without a room. Without a room the codecs keep
+    /// their `Limits`.
     pub fn set_room(&mut self, used: u64, limit: u64) {
         self.room = Some(Room { used, limit });
     }
@@ -161,11 +161,11 @@ impl Opened<'_> {
     }
 
     /// The next decode of [`Opened::rows`] also builds the Flate restart index of the image's
-    /// data (S1-212 P1): an image XObject of at least 2 MiB decoded whose data `Document`
-    /// indexes (its chain one `/FlateDecode`, a predictor's row the image row). The rows, notes,
-    /// errors and work are those of the decode without it. The index is kept when the decode
-    /// ended without an error or a fault and no incomplete predictor row was passed inside the
-    /// `/Height` rows; [`Opened::take_index`] gives it.
+    /// data: an image XObject of at least 2 MiB decoded whose data `Document` indexes (its chain
+    /// one `/FlateDecode`, a predictor's row the image row). The rows, notes, errors and work
+    /// are those of the decode without it. The index is kept when the decode ended without an
+    /// error or a fault and no incomplete predictor row was passed inside the `/Height` rows;
+    /// [`Opened::take_index`] gives it.
     #[doc(hidden)]
     pub fn build_index(&mut self) {
         self.build = true;
@@ -224,10 +224,10 @@ fn from_model(error: ifpdf_model::Error, what: &'static str, limit: u64) -> Erro
 }
 
 /// `/DecodeParms` by filters: one entry per filter (`None` — absent or not a dictionary). With
-/// `external` (D8 of S1-159) the parameters are `/FDecodeParms`, which apply to the external file's
-/// data (ISO 32000-2, Table 5). D3 of S1-159: with no filter the parameters are not read; extra
-/// items that are all null are ignored with the `pdf.gs_reading` image warning, as the chain of
-/// `ifpdf-cos` reads them.
+/// `external` the parameters are `/FDecodeParms`, which apply to the external file's data (ISO
+/// 32000-2, Table 5). With no filter the parameters are not read; extra items that are all null are
+/// ignored with the `pdf.gs_reading` image warning, as the chain of `ifpdf-cos` reads them.
+///
 fn parms_list(
     doc: &Document,
     dict: &Dict,
@@ -276,21 +276,21 @@ fn parms_list(
     Ok(out)
 }
 
-/// The `pdf.gs_reading` text of extra null `/DecodeParms` items, as `ifpdf-cos` gives it (D3 of
-/// S1-159).
+/// The `pdf.gs_reading` text of extra null `/DecodeParms` items, as `ifpdf-cos` gives it.
+///
 const EXTRA_NULL_PARMS: &str = "/DecodeParms has more items than /Filter: the extra null items \
      ignored (ISO 32000-2, Table 5: one item per filter)";
 
-/// The `pdf.by_standard` text of a dropped `/Crypt /Identity`, as `ifpdf-cos` gives it (D1 of
-/// S1-159).
+/// The `pdf.by_standard` text of a dropped `/Crypt /Identity`, as `ifpdf-cos` gives it.
+///
 const CRYPT_IDENTITY: &str = "/Crypt /Identity passes the data unchanged (ISO 32000-2, 7.4.10, \
      Table 26)";
 
-/// D1 of S1-159 in the image chain: a `/Crypt` that is the first filter, with parameters that name
-/// `/Identity` or no `/Name` (ISO 32000-2, Table 14), is dropped with its parameters item (Table 26:
-/// the data pass unchanged), with the `pdf.by_standard` note. A `/Crypt` elsewhere (§7.4.10: "shall
-/// be the first filter") or naming another crypt filter (none is defined without `/Encrypt`) is
-/// R7+, as the image chain refused every `/Crypt` before.
+/// A `/Crypt` that is the first filter, with parameters that name `/Identity` or no `/Name` (ISO
+/// 32000-2, Table 14), is dropped with its parameters item (Table 26: the data pass unchanged),
+/// with the `pdf.by_standard` note. A `/Crypt` elsewhere (§7.4.10: "shall be the first filter") or
+/// naming another crypt filter (none is defined without `/Encrypt`) is R7+, as the image chain
+/// refused every `/Crypt` before.
 fn crypt_identity(
     doc: &Document,
     names: &mut Vec<&[u8]>,
@@ -333,15 +333,15 @@ fn crypt_identity(
     Ok(())
 }
 
-/// D8 of S1-159: the data of an image XObject whose `/F` is a file specification come from that
-/// file (ISO 32000-2, 7.3.8.2), with the `pdf.by_standard` note `ifpdf-cos` gives. `None` for
-/// inline data and a stream without `/F` (a null one is none). The file is read within what `work`
-/// (the page's `image_work`) has left, and its bytes are charged to it (coordinator ruling 6 (b)
-/// of S1-159). A file that gives no data, or an `/F` that is no file specification, is
-/// [`Error::External`] (briefs S1-263 P2-2 and S1-309-P2), the refusal of the decode (R7+) as `was`:
+/// The data of an image XObject whose `/F` is a file specification come from that file (ISO
+/// 32000-2, 7.3.8.2), with the `pdf.by_standard` note `ifpdf-cos` gives. `None` for inline data and
+/// a stream without `/F` (a null one is none). The file is read within what `work` (the page's
+/// `image_work`) has left, and its bytes are charged to it. A file that gives no data, or an `/F`
+/// that is no file specification, is [`Error::External`], the refusal of the decode (R7+) as `was`:
 /// `ifpdf-content` skips such an image with `pdf.external_file` before it reaches the image chain,
 /// the render skips one whose file is over the remainder of `work` and one whose `/Mask` or
 /// `/SMask` stream has no data.
+///
 fn external_data(
     doc: &Document,
     src: &Src,
@@ -375,9 +375,9 @@ fn external_data(
     Ok(Some(bytes))
 }
 
-/// Brief S1-263 P2-2: a [`Error::Limit`] of the page's image work raised while decoding the data of
-/// an external file (`external`: the data source, not the text) is [`Error::External`], the limit
-/// as `was`; any other error as it is.
+/// A [`Error::Limit`] of the page's image work raised while decoding the data of an external file
+/// (`external`: the data source, not the text) is [`Error::External`], the limit as `was`; any
+/// other error as it is.
 fn external_limit(error: Error, external: bool) -> Error {
     match error {
         Error::Limit {
@@ -428,11 +428,11 @@ fn link_params(
 /// A filter the model does not know (outside ISO 32000-2 Table 6): broken input, G drawn on every
 /// path ([`Error::Drawn`], the R7+ error in `was`): a sampled image, an `/ImageMask` image, a
 /// `/Mask`, an `/SMask`, an inline image. gs 10.08 draws the page without the image whatever the
-/// name: six names on every path (brief S1-96, R2, measures `s196_repair_kinds`, `xxx_image`,
-/// `s196_review_filters`; S1-102, K7, `s1102_kinds`, `imask_*`, `mask_*`, `smask_*`, `inline_*`),
-/// `/FooDecode` on an image XObject (brief S1-280-P3i, I5, measure `i5_filters`). `/BrotliDecode`
-/// stays R7+: gs 10.08 decodes Brotli data (S1-165, measure `s1165_brotli`), as a form with it stays
-/// refused.
+/// name: six names on every path, `/FooDecode` on an image XObject. `/BrotliDecode` stays R7+: gs
+/// 10.08 decodes Brotli data, as a form with it stays refused.
+///
+///
+///
 fn unknown_filter(name: &[u8]) -> Error {
     let quoted = ifpdf_cos::quote(name);
     if name == b"BrotliDecode" {
@@ -465,11 +465,11 @@ pub(crate) fn open<'a>(
     open_info(doc, &info, inline, limits, work, settle)
 }
 
-/// A `/Mask` as a stream (`research/24` §5.2): a one-bit image with its own `/Width`, `/Height`,
-/// `/Decode` and filters, a sample 0 opens (with `/Decode [1 0]` — 1). `src` is the mask stream: its
-/// `/F` is a file specification (Table 5), the abbreviation of `/Filter` is for inline images only
-/// (§8.9.7).
-/// BPC other than 1 — [`Error::Forbidden`] (Table 87: an image mask; brief S1-263 P6-6).
+/// A `/Mask` as a stream: a one-bit image with its own `/Width`, `/Height`, `/Decode` and filters,
+/// a sample 0 opens (with `/Decode [1 0]` — 1). `src` is the mask stream: its `/F` is a file
+/// specification (Table 5), the abbreviation of `/Filter` is for inline images only (§8.9.7). BPC
+/// other than 1 — [`Error::Forbidden`] (Table 87: an image mask).
+///
 pub(crate) fn open_mask<'a>(
     doc: &'a Document,
     src: &'a Src,
@@ -509,7 +509,7 @@ pub(crate) fn open_mask<'a>(
                     }
                 }
             }
-            // `null` — no filter, as for image data (diff review of part 3, item 11).
+            // `null` — no filter, as for image data.
             None | Some(Object::Null) => {}
             Some(_) => return Err(not_ready("/Mask: /Filter is neither a name nor an array")),
         }
@@ -580,9 +580,9 @@ fn open_info<'a>(
         links.push(Link { filter, params });
     }
     // A chain of more general filters than `ifpdf-cos` decodes: gs 10.08 draws the page without
-    // the image of five `/ASCIIHexDecode` (measure `i5_filters` of S1-280-P3i, `chain5`): G drawn,
-    // for the own data of an image XObject (the measured path); a `/Mask` or `/SMask` keeps the
-    // R7+ kind (brief S1-280-P3i, I5).
+    // the image of five `/ASCIIHexDecode`: G drawn, for the own data of an image XObject (the
+    // measured path); a `/Mask` or `/SMask` keeps the R7+ kind.
+    //
     if links.len() > filter::MAX_FILTERS {
         let text = format!(
             "decompression: filter chain longer than {}",
@@ -657,11 +657,11 @@ fn open_info<'a>(
         };
         let planes = ifpdf_jpx::planes_memory(&header, &options);
         // The facade limit — before decompression and before the page memory count (as for CCITT):
-        // a header bomb is `codec_memory`, not the general `memory`. On the planes, as before
-        // S1-226: no image that decoded is refused at open. The output of the codestream size
-        // is under `image_bytes` here, the one of the dictionary below.
+        // a header bomb is `codec_memory`, not the general `memory`. No image that decoded is
+        // refused at open. The output of the codestream size is under `image_bytes` here, the one
+        // of the dictionary below.
         plan.size.check(planes, limits)?;
-        // OpenJPEG's working memory W (S1-226, decision 4): held with the output.
+        // OpenJPEG's working memory W: held with the output.
         plan.working = ifpdf_jpx::working_memory(&header, &options);
         plan.planes = planes;
         input = Some(bytes);
@@ -690,8 +690,8 @@ fn open_info<'a>(
     // For JPX that is not a mask `/Decode` has no effect (ISO 32000-1 §7.4.9, Table 89; gs applies
     // it, K9 — a known divergence, decision 2026-11-29).
     let jpx_decode = codec == Codec::Jpx && !stencil;
-    // Past a reference chain (S1-180 D2, `im_decode`). Without it the default pairs are the
-    // `/Decode`: only then do they wait for an ICCBased profile's header (brief S1-252, I1).
+    // Past a reference chain. Without it the default pairs are the `/Decode`: only then do
+    // they wait for an ICCBased profile's header.
     let written = dict::get_end(doc, dict, b"Decode", b"D")?.filter(|_| !jpx_decode);
     let defaults = written.is_none();
     let mut pairs = match space {
@@ -756,7 +756,7 @@ fn open_info<'a>(
         _ => None,
     };
 
-    // The colour key (§5.3), past a reference chain (S1-180 D2, `im_mask`).
+    // The colour key (§5.3), past a reference chain.
     let mut key = None;
     if !stencil
         && let Some(item) = dict
@@ -851,8 +851,8 @@ fn open_info<'a>(
                             charge(work, data.len())?;
                             let globals_scan = jbig2::scan(&data)?;
                             globals_headers = globals_scan.headers();
-                            // Its dictionaries: kept through the page, decoded once a parse
-                            // (brief S1-280-P3i, I4).
+                            // Its dictionaries: kept through the page, decoded once a
+                            // parse.
                             scan = scan.with_globals(&globals_scan);
                             if globals_scan.truncated {
                                 notes.warn("JBIG2: /JBIG2Globals truncated or garbage: skipped");
@@ -865,8 +865,8 @@ fn open_info<'a>(
                 None => None,
             };
             // The memory of `hayro-jbig2`: 3 page rasters, region rasters, the headers of data and
-            // global segments, the global data (diff review of part 1, items 3, 4; re-review of the
-            // fixes, findings 2, 3). Without a page there is no decompression.
+            // global segments, the global data. Without a page there is no decompression.
+            //
             if scan.page.is_some() {
                 let page = scan.page_bytes();
                 if page > limits.image_bytes {
@@ -988,10 +988,10 @@ fn ccitt_params(doc: &Document, parms: Option<&Dict>) -> Result<ccitt::Params, E
 }
 
 /// The codec input: the data after the filters before it, whole, within the `image_bytes` limit and
-/// the remainder `left` of the page counter (re-review of the part 1 fixes, finding 4): with
-/// `image_work` almost exhausted, decompression stops at the remainder. The caller charges the
-/// length of the input. `here`: the inline or external data, decoded here with the document's
-/// repair kind `adler32` (D4 of S1-159), whose note goes to `notes`.
+/// the remainder `left` of the page counter: with `image_work` almost exhausted, decompression
+/// stops at the remainder. The caller charges the length of the input. `here`: the inline or
+/// external data, decoded here with the document's repair kind `adler32`, whose note goes to
+/// `notes`.
 #[allow(clippy::too_many_arguments)]
 fn codec_input(
     doc: &Document,
@@ -1069,7 +1069,7 @@ struct Cut<'f, F: FnMut(u32, &[u8]) -> Flow> {
 
 impl<F: FnMut(u32, &[u8]) -> Flow> Cut<'_, F> {
     /// A row the block holds whole goes to the callback straight from the block; the row buffer
-    /// takes only a row split across blocks (brief S1-203, D6).
+    /// takes only a row split across blocks.
     fn feed(&mut self, mut block: &[u8]) {
         while !block.is_empty() {
             if self.y >= self.height {
@@ -1102,8 +1102,8 @@ impl<F: FnMut(u32, &[u8]) -> Flow> Cut<'_, F> {
 }
 
 /// The length of the gap between stream data and the keyword `endstream` when it is one of the
-/// sequences measured against gs 10.08 (brief S1-96 P2, rule T; `s196_e1_edges`): LF, CR, CR LF,
-/// SP LF, SP CR LF.
+/// sequences measured against gs 10.08 (`s196_e1_edges`): LF, CR, CR LF, SP LF, SP CR LF.
+///
 fn before_endstream(after: &[u8]) -> Option<usize> {
     [&b"\n"[..], b"\r", b"\r\n", b" \n", b" \r\n"]
         .into_iter()
@@ -1115,12 +1115,12 @@ fn before_endstream(after: &[u8]) -> Option<usize> {
         .map(<[u8]>::len)
 }
 
-/// A decompression warning → kind R3 (M1, M9). `pdf.gs_repair` (a passed predictor tail, brief
-/// S1-96 P2, rule P) is drawn as gs draws it; `excess` — the tail lies past the image: class 2.
-/// `pdf.repair_adler32` gives no note for data `Document::decode` decodes: it records it for the
-/// source file, whose repair warnings carry it once (brief S1-133, D3). For data decoded `here`
-/// (inline or external, D4 of S1-159) it is the image warning "pdf.repair_adler32: …".
-/// `pdf.by_standard` is the image note of that kind.
+/// A decompression warning → kind R3 (M1, M9). `pdf.gs_repair` (a passed predictor tail) is
+/// drawn as gs draws it; `excess` — the tail lies past the image: class 2. `pdf.repair_adler32`
+/// gives no note for data `Document::decode` decodes: it records it for the source file, whose
+/// repair warnings carry it once. For data decoded `here` (inline or external) it is the image
+/// warning "pdf.repair_adler32: …". `pdf.by_standard` is the image note of that kind.
+///
 fn note_warning(notes: &mut Notes, warning: &Warning, excess: bool, here: bool) {
     match warning.code {
         "pdf.repair_adler32" if !here => {}
@@ -1135,7 +1135,7 @@ fn note_warning(notes: &mut Notes, warning: &Warning, excess: bool, here: bool) 
     }
 }
 
-/// The repair kind `adler32` of the document's set (D4 of S1-159).
+/// The repair kind `adler32` of the document's set.
 fn adler32(doc: &Document) -> bool {
     doc.repair().contains(RepairKind::Adler32)
 }
@@ -1159,10 +1159,10 @@ impl Opened<'_> {
         self.layout.clone()
     }
 
-    /// Settles the default `/Decode` of an ICCBased `/N 3` image without `/Decode` (brief S1-252,
-    /// I1; [`crate::open_deferred`]): a profile header naming the `Lab ` data colour space gives
-    /// the Lab range of the profile ([`ifpdf_content::LAB_RANGE`]), whatever `/Range`. `answer`,
-    /// the answer of a record of the same reading ([`Opened::header_answer`]), is taken as it is:
+    /// Settles the default `/Decode` of an ICCBased `/N 3` image without `/Decode`
+    /// ([`crate::open_deferred`]): a profile header naming the `Lab ` data colour space gives the
+    /// Lab range of the profile ([`ifpdf_content::LAB_RANGE`]), whatever `/Range`. `answer`, the
+    /// answer of a record of the same reading ([`Opened::header_answer`]), is taken as it is:
     /// nothing is read. Without it the header is read within `ifpdf-image`'s cap and the
     /// remainder of `work`, charged to it. Any other image, or a settled one: no effect.
     pub fn settle(&mut self, answer: Option<bool>, work: &mut Work) {
@@ -1211,9 +1211,9 @@ impl Opened<'_> {
     }
 
     /// As [`Opened::rows`], then the incomplete last row completed with `fill` bytes and every
-    /// missing row as `row_bytes` bytes of `fill`: the callback sees all `/Height` rows (brief
-    /// S1-96 P2, rule U: gs uses the present part of the incomplete row of a short smoothed
-    /// `ImageMask` and takes every missing sample as 1). The E1 note is as in [`Opened::rows`].
+    /// missing row as `row_bytes` bytes of `fill`: the callback sees all `/Height` rows (gs
+    /// uses the present part of the incomplete row of a short smoothed `ImageMask` and takes
+    /// every missing sample as 1). The E1 note is as in [`Opened::rows`].
     pub fn rows_padded(
         &mut self,
         work: &mut Work,
@@ -1244,17 +1244,17 @@ impl Opened<'_> {
             stopped: false,
             callback: &mut row,
         };
-        // D6 of S1-165: a fault of `Work::fault` in the image XObject's own data.
+        // A fault of `Work::fault` in the image XObject's own data.
         let mut fault = false;
-        // Brief S1-263 P2-2: the data of an external file, whose decode over the image work left
-        // is [`Error::External`] ([`external_limit`]); the work left at the start tells the limit,
-        // as for the codec input ([`codec_input_error`]).
+        // The data of an external file, whose decode over the image work left is
+        // [`Error::External`] ([`external_limit`]); the work left at the start tells the limit, as
+        // for the codec input ([`codec_input_error`]).
         let external = self.inline.is_none() && self.external.is_some();
         let left = work.left();
         let failure = match &self.codec {
             CodecState::None => {
                 // Data without a filter is not charged by `ifpdf-cos` (no decompression): it is
-                // charged here, as much as the image takes (diff review of part 1, item 4).
+                // charged here, as much as the image takes.
                 let here = self.inline.or(self.external.as_deref());
                 if self.raw {
                     let len = match (here, self.src) {
@@ -1275,9 +1275,9 @@ impl Opened<'_> {
                     (Some(data), _) => {
                         let filters: Vec<Filter> = self.links.iter().map(|l| l.filter).collect();
                         let params: Vec<Params> = self.links.iter().map(|l| l.params).collect();
-                        // Brief S1-263 P2-2: external data are decoded whole before a row is
-                        // painted, so an image left out for a decode over the image work paints
-                        // nothing; the bytes past W·H are counted, not kept, as `Cut` does.
+                        // External data are decoded whole before a row is painted, so an image
+                        // left out for a decode over the image work paints nothing; the bytes
+                        // past W·H are counted, not kept, as `Cut` does.
                         let need = usize::try_from(
                             self.layout.row_bytes as u64 * u64::from(self.layout.height),
                         )
@@ -1314,18 +1314,18 @@ impl Opened<'_> {
                         let stream = value
                             .stream()
                             .ok_or_else(|| not_ready("image XObject is not a stream"))?;
-                        // Rule P (brief S1-96 P2): the incomplete last predictor row of image
-                        // XObject data without a codec is passed, as gs does; only here.
+                        // Rule P: the incomplete last predictor row of image XObject data
+                        // without a codec is passed, as gs does; only here.
                         work.set_tail(true);
-                        // D6 of S1-165 (measure `s1165_main`, `im_flbad`, `im_png5`: gs draws
-                        // the rows before a Flate data error or a PNG row tag of 5, `gsstop` 0):
-                        // the bytes inflated before the fault are passed; not for a mask.
+                        // The bytes inflated before the fault are passed; not for a mask.
+                        //
+                        //
                         work.set_partial(!self.mask);
                         let mut append = |b: &[u8]| {
                             decoded += b.len() as u64;
                             cut.feed(b)
                         };
-                        // S1-212 P1: the build of the Flate restart index, the same decode.
+                        // The build of the Flate restart index, the same decode.
                         let need = self.layout.row_bytes as u64 * u64::from(self.layout.height);
                         let mut index = None;
                         let result = if self.build && !self.raw && need >= INDEX_MIN {
@@ -1347,9 +1347,9 @@ impl Opened<'_> {
                         self.built = index.filter(|index| {
                             result.is_ok() && !fault && !(index.tail() && index.rows() < height)
                         });
-                        // Rule T (brief S1-96 P2): data without a filter shorter than W·H takes the
-                        // measured end-of-line bytes before `endstream`, as gs does; never past
-                        // the shortfall. Another gap is not measured: E1 stays G.
+                        // Rule T: data without a filter shorter than W·H takes the measured
+                        // end-of-line bytes before `endstream`, as gs does; never past the
+                        // shortfall. Another gap is not measured: E1 stays G.
                         if self.raw && result.is_ok() && cut.y < cut.height {
                             let missing = u64::from(cut.height - cut.y)
                                 .saturating_mul(cut.row_bytes as u64)
@@ -1393,8 +1393,8 @@ impl Opened<'_> {
             }
             codec => {
                 // The codec input is the output of the filters before it: into `image_work`, as for
-                // decompression without a codec (diff review of part 1, item 4). JPX and JBIG2 read
-                // and charged it (and `/JBIG2Globals`) at opening.
+                // decompression without a codec. JPX and JBIG2 read and charged it (and
+                // `/JBIG2Globals`) at opening.
                 let input = match self.input.take() {
                     Some(bytes) => bytes,
                     None => {
@@ -1413,9 +1413,9 @@ impl Opened<'_> {
                         bytes
                     }
                 };
-                // Every codec charges its work before decompression: DCT output × scans itself
-                // (diff review of steps 4–5, item 2), JBIG2 and CCITT pixels (diff review of part
-                // 3, item 3), JPX its output of the codestream size ([`jpx::Size::work`]).
+                // Every codec charges its work before decompression: DCT output × scans itself,
+                // JBIG2 and CCITT pixels, JPX its output of the codestream size
+                // ([`jpx::Size::work`]).
                 let output = match codec {
                     CodecState::Jpx(plan) => {
                         charge_pixels(work, plan.size.work())?;
@@ -1502,7 +1502,7 @@ impl Opened<'_> {
                 _ => {
                     let text =
                         format!("decompression error, the rows before it: {}", error.message);
-                    // D6 of S1-165: drawn (rule R of S1-96), in every reading.
+                    // Drawn, in every reading.
                     if fault {
                         notes.drawn(text);
                     } else {
@@ -1514,8 +1514,8 @@ impl Opened<'_> {
         let (y, extra) = (cut.y, cut.extra);
         if y < self.layout.height {
             let text = format!("data is less than W·H: rows {y} of {}", self.layout.height);
-            // Rule R (brief S1-96 P2): measured against gs without a codec (the standard filters
-            // and predictors), with DCT and CCITT; JBIG2 and JPX output is not measured.
+            // Rule R: measured against gs without a codec (the standard filters and predictors),
+            // with DCT and CCITT; JBIG2 and JPX output is not measured.
             match self.codec {
                 CodecState::Jbig2 { .. } | CodecState::Jpx(_) => notes.repair(text),
                 _ if unmeasured_gap => {
@@ -1546,8 +1546,8 @@ impl Opened<'_> {
 }
 
 /// The decoded bytes an ICCBased profile stream may take for reading its header in
-/// [`default_pairs`] (brief S1-252, I1: `ifpdf-image`'s own cap). Past it the header is unknown
-/// and the `/Range` reads as written.
+/// [`default_pairs`] (`ifpdf-image`'s own cap). Past it the header is unknown and the `/Range`
+/// reads as written.
 const ICC_HEADER_BYTES: usize = 4 << 20;
 
 /// Whether an ICCBased space of `/N` `n` has a profile whose header names the `Lab ` data colour
@@ -1575,8 +1575,8 @@ fn lab_header(doc: &Document, value: &ifpdf_model::Value, work: &mut Work) -> bo
 /// `header`, the page's decompression counter ([`lab_profile`]), an ICCBased `/N 3` space whose
 /// profile header names the `Lab ` data colour space takes
 /// the Lab range of the profile ([`ifpdf_content::LAB_RANGE`]), whatever `/Range` (ISO 32000-2
-/// §8.6.5.5, Table 65: the `/Range` 'shall match' the profile; brief S1-252, R2, I1); the
-/// `pdf.content` note of a `/Range` that differs is the colour conversion's.
+/// §8.6.5.5, Table 65: the `/Range` 'shall match' the profile); the `pdf.content` note of a
+/// `/Range` that differs is the colour conversion's.
 pub(crate) fn default_pairs(
     doc: &Document,
     space: &ColorSpace,
@@ -1655,10 +1655,10 @@ mod tests {
         (rows, y, extra, stopped)
     }
 
-    /// T4 (brief S1-203, D6): blocks with the tail of a row, whole rows and the head of the next,
-    /// a stop in the middle of a block, and bytes past the last row give the rows, row numbers,
-    /// extra bytes and stop of a byte-by-byte feed. Catches the direct path skipping a buffered
-    /// head or miscounting the extra bytes after the last row.
+    /// Blocks with the tail of a row, whole rows and the head of the next, a stop in the middle
+    /// of a block, and bytes past the last row give the rows, row numbers, extra bytes and stop
+    /// of a byte-by-byte feed. Catches the direct path skipping a buffered head or miscounting
+    /// the extra bytes after the last row.
     #[test]
     fn cut_whole_and_split_rows() {
         let data: Vec<u8> = (0..37).collect();

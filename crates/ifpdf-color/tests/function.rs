@@ -1,6 +1,6 @@
-//! Functions (brief R6, A2): the cases F01–F18 of `research/23` §10 (the reference output, 16 bit,
-//! C of the DeviceCMYK alternate) and the relations of §3 and the measurements F1–F4 of
-//! `measurements.md`.
+//
+//
+//
 
 mod common;
 
@@ -153,10 +153,10 @@ fn order3_encode_applies() {
     assert!(!plain.quirks().contains(Quirks::ORDER3_ENCODE));
 }
 
-/// The code and text of the part 4 warnings (coordinator's decision of 2026-11-29): 'by the
-/// standard, gs differs' — `pdf.by_standard` and the text 'by the standard (ISO 32000-1 §…), gs
-/// differs: …'; the oddities of invalid input and of the gs reading have their own codes, neither
-/// `pdf.by_standard` nor `pdf.gs_limit`.
+/// The code and text of the part 4 warnings: 'by the standard, gs differs' — `pdf.by_standard`
+/// and the text 'by the standard (ISO 32000-1 §…), gs differs: …'; the oddities of invalid input
+/// and of the gs reading have their own codes, neither `pdf.by_standard` nor `pdf.gs_limit`.
+///
 #[test]
 fn by_standard_warnings() {
     assert_eq!(ifpdf_color::BY_STANDARD, "pdf.by_standard");
@@ -261,7 +261,7 @@ fn calculator_is_float() {
     }
 }
 
-/// `bitshift`: to the right — a logical shift (reviewer: 252 right by 1 = 126, C 32381).
+/// `bitshift`: to the right — a logical shift (252 right by 1 = 126, C 32381).
 #[test]
 fn bitshift() {
     let shifted = c16(t4("{ pop 252 -1 bitshift 255 div 0 0 0 }"), "0.5");
@@ -409,8 +409,8 @@ fn own_range_clips() {
     assert_eq!(out[0], 0.0);
     assert!(quirks.contains(Quirks::RANGE));
     // An inverted `/Range` (Table 38 requires min ≤ max) — broken input; gs complains and does not
-    // build the space (the measurement of the diff review of part 4, types 0, 2, 3, 4): rule (3) —
-    // a function creation error, as with an inverted `/Domain`.
+    // build the space: rule (3) — a function creation error, as with an inverted `/Domain`.
+    //
     let reversed3 = String::from_utf8(t3())
         .expect("text")
         .replace(
@@ -503,8 +503,8 @@ fn calculator_domain_clamped() {
     assert!(!quirks.contains(Quirks::DOMAIN4));
 }
 
-/// The work estimate (brief R6): 2^m with `/Order 1`, 4^m with `/Order 3`, the type 4 operators,
-/// type 3 — 1 and the largest subfunction.
+/// The work estimate: 2^m with `/Order 1`, 4^m with `/Order 3`, the type 4 operators, type 3 — 1
+/// and the largest subfunction.
 #[test]
 fn costs() {
     let order1 = parse(sampled(&[2, 2, 2], 8, &[0; 8], 1, ""), Reading::Gs).expect("function");
@@ -543,10 +543,10 @@ fn calculator_control() {
 }
 
 /// S5, ISO 32000-1 §7.10.5.1: the type 4 operators — as in PostScript, `not` of a boolean — logical
-/// negation; so under any reading. The gs measurement V2 (`measurements.md`, `m_not.py`, 20 of 20):
-/// a boolean is the integer 0/1, `not` is bitwise, the condition is 'not 0'; `true not` — true.
-/// Where gs would decide otherwise — the oddity `NOT_BOOL`. The gs column is the output of the
-/// measurement, the standard column is the logic.
+/// negation; so under any reading. The gs measurement V2: a boolean is the integer 0/1, `not` is
+/// bitwise, the condition is 'not 0'; `true not` — true. Where gs would decide otherwise — the
+/// oddity `NOT_BOOL`. The gs column is the output of the measurement, the standard column is the
+/// logic.
 #[test]
 fn calculator_not_of_bool() {
     for (program, gs, standard) in [
@@ -584,7 +584,7 @@ fn calculator_not_of_bool() {
 }
 
 /// `eq`, `ne` of a boolean with a number — the evaluation error `Fault::Type` (gs: 'error executing
-/// PDF token', the painting is cancelled; the reviewer's programs, diff review of step 4, item 3).
+/// PDF token', the painting is cancelled).
 #[test]
 fn calculator_bool_with_number_is_type_error() {
     for program in ["true 1 eq", "1 true eq", "true 0 ne"] {
@@ -612,13 +612,13 @@ fn outcome(program: &str, reading: Reading) -> (Result<f32, Fault>, Quirks) {
     }
 }
 
-/// `and`, `or`, `xor` of a boolean with an integer (measurement V4 of `measurements.md`,
-/// `m_logic.py`; the queue line of step 5): with a boolean below and an integer above gs silently
-/// computes over integers — true is 1, `true not` is −2, — the result is a boolean (as an output —
-/// an error, in `eq` with a number — an error, with a boolean — a comparison); an integer below and
-/// a boolean above, a real with a boolean — an evaluation error (gs: 'error executing PDF token').
-/// The expectation is the output of the measurement; the oddity `BOOL_INT` (`pdf.content`) — only
-/// for the accepted ones.
+/// `and`, `or`, `xor` of a boolean with an integer: with a boolean below and an integer above gs
+/// silently computes over integers — true is 1, `true not` is −2, — the result is a boolean (as an
+/// output — an error, in `eq` with a number — an error, with a boolean — a comparison); an integer
+/// below and a boolean above, a real with a boolean — an evaluation error (gs: 'error executing PDF
+/// token'). The expectation is the output of the measurement; the oddity `BOOL_INT` (`pdf.content`)
+/// — only for the accepted ones.
+///
 #[test]
 fn calculator_bool_with_int_on_top() {
     let branch = |b: &str| format!("{b} {{ 1 }} {{ 0 }} ifelse 0 0 0");
@@ -680,12 +680,12 @@ fn calculator_bool_with_int_on_top() {
     }
 }
 
-/// `if`, `ifelse` without procedures (measurement V4; the queue line of step 5): gs silently skips
-/// the operator, the stack does not change — the result is the top n values (`… 0.25 0.75 ifelse 0
-/// 0 0` — C 0.75, the reviewer's program: C 49151); a boolean left on top by the skip — a boolean
-/// result error. The oddity `BARE_IF` (`pdf.content`). The wrong forms with procedures (one at
-/// `ifelse`, two at `if`, a number between the procedure and `if`) gs paints too, but the engine
-/// does not accept them (the queue line) — a creation error.
+/// `if`, `ifelse` without procedures (measurement V4): gs silently skips the operator, the stack
+/// does not change — the result is the top n values (`… 0.25 0.75 ifelse 0 0 0` — C 0.75); a
+/// boolean left on top by the skip — a boolean result error. The oddity `BARE_IF` (`pdf.content`).
+/// The wrong forms with procedures (one at `ifelse`, two at `if`, a number between the procedure
+/// and `if`) gs paints too, but the engine does not accept them — a creation error.
+///
 #[test]
 fn calculator_bare_if_is_skipped() {
     let skipped = [
@@ -731,7 +731,7 @@ fn calculator_bare_if_is_skipped() {
     }
 }
 
-// ---------- security review S1-15, finding 1: repeats of subfunctions ----------
+// Repeats of subfunctions ----------
 
 /// A type 3 with one input: `/Functions` — `refs`, the segments j/k and `/Encode` [j/k, (j+1)/k]
 /// (the identity on [0, 1]).
@@ -896,7 +896,7 @@ fn parse_budget_counts_inline_nodes() {
     }
 }
 
-// ---------- security review S1-15, finding 2: the work of type 0 ----------
+// The work of type 0 ----------
 
 /// The work of type 0 grows with the number of outputs and with the cost of reading a sample (a
 /// bitwise read with a width that is not a multiple of a byte — a step per bit, otherwise a step
@@ -961,11 +961,11 @@ fn sampled_outputs_reach_function_ops() {
     }
 }
 
-/// Security review of step 5: a copy of the function stream without a filter chain (no `/Filter`,
-/// `null`, `[]`, `null` by reference — `ifpdf-cos` returns the data as is and does not charge)
-/// counts into `decoded`. A type 3 of two subfunctions with 100 bytes of data (type 0) and 60 bytes
-/// of program (type 4) each: with a remainder equal to the sum, both are parsed, with a remainder
-/// one byte less the second gives `Limit decoded`.
+/// A copy of the function stream without a filter chain (no `/Filter`, `null`, `[]`, `null` by
+/// reference — `ifpdf-cos` returns the data as is and does not charge) counts into `decoded`. A
+/// type 3 of two subfunctions with 100 bytes of data (type 0) and 60 bytes of program (type 4)
+/// each: with a remainder equal to the sum, both are parsed, with a remainder one byte less the
+/// second gives `Limit decoded`.
 #[test]
 fn raw_function_streams_are_charged() {
     let kinds = [
@@ -1013,10 +1013,10 @@ fn raw_function_streams_are_charged() {
     }
 }
 
-/// Diff review of steps 5–6, item 5: a type 4 program is read with a budget min(`function_bytes` +
-/// 1, the remainder of `decoded`) — a short program does not hit a remainder smaller than
-/// `function_bytes`, and a program longer than the remainder gives `Limit decoded`, not a truncated
-/// text. A stream without a filter and Flate.
+/// A type 4 program is read with a budget min(`function_bytes` + 1, the remainder of `decoded`) — a
+/// short program does not hit a remainder smaller than `function_bytes`, and a program longer than
+/// the remainder gives `Limit decoded`, not a truncated text. A stream without a filter and Flate.
+///
 #[test]
 fn calculator_budget_is_left_decoded() {
     let program = format!("{{ {} }}", "dup pop ".repeat(7)).into_bytes();
@@ -1065,8 +1065,8 @@ fn zlib_stored(data: &[u8]) -> Vec<u8> {
 }
 
 /// Whether page 1 of `bytes`, opened with the stop variant of the gs reading and run with the
-/// tint check of `target`, stops on the tint of its fill (brief S1-184, T2b): `Some(true)` a
-/// stop, `Some(false)` no note of the kind, `None` anything else.
+/// tint check of `target`, stops on the tint of its fill: `Some(true)` a stop, `Some(false)`
+/// no note of the kind, `None` anything else.
 fn tint_stops(bytes: Vec<u8>, target: ifpdf_color::function::TintTarget) -> Option<bool> {
     let doc = ifpdf_model::Document::open_gs_reading_stop(
         ifpdf_model::Bytes::from(bytes),
@@ -1096,12 +1096,12 @@ fn tint_stops(bytes: Vec<u8>, target: ifpdf_color::function::TintTarget) -> Opti
     }
 }
 
-/// T2b of S1-184 (D2; measures `s1184` `tf_*`, `s1184_dev` `tf2_*`): the tint check stops on a
-/// type 4 tint function that leaves fewer results than outputs at the components painted, by the
-/// value, not by `/Range`; on a list target only for a colourant of the list; never for the
-/// special name `All`, always for a name cut to it. Each row: the space (`/CS0`, function 10), the
-/// operands, the target, whether it stops. Catches the evaluation by `/Range` instead of the
-/// value, every colourant painted on a list target, the special-name rule by bytes without `cut`.
+/// The tint check stops on a type 4 tint function that leaves fewer results than outputs at the
+/// components painted, by the value, not by `/Range`; on a list target only for a colourant of the
+/// list; never for the special name `All`, always for a name cut to it. Each row: the space
+/// (`/CS0`, function 10), the operands, the target, whether it stops. Catches the evaluation by
+/// `/Range` instead of the value, every colourant painted on a list target, the special-name rule
+/// by bytes without `cut`.
 #[test]
 fn tint_check_by_value_and_target() {
     use ifpdf_color::function::TintTarget;

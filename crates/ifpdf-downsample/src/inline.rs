@@ -1,6 +1,6 @@
-//! Inline images (brief S1-56, T10): the whole `BI … EI` as one span replacement in place of the
-//! stream (`Rewrite` with `Scope::Object`), keys — the abbreviations of Tables 91–92, a check of a
-//! false `EI` before writing, re-reading the `operators` of the stream after the transaction.
+//! Inline images: the whole `BI … EI` as one span replacement in place of the stream (`Rewrite`
+//! with `Scope::Object`), keys — the abbreviations of Tables 91–92, a check of a false `EI` before
+//! writing, re-reading the `operators` of the stream after the transaction.
 use std::collections::BTreeMap;
 
 use ifpdf_content::edit::{OpTarget, Prepared, Rewrite, Scope, operators};
@@ -12,7 +12,7 @@ use ifpdf_model::{Dict, Document, Name, ObjId, Object};
 use crate::{Error, Place, Reason, Target, codes};
 
 /// The dictionary and the data length of an inline image in the input; document version 2.0 (`/L`,
-/// §8.9.7); why new data cannot be written back, if they cannot (S1-309-P2).
+/// §8.9.7); why new data cannot be written back, if they cannot.
 pub(crate) struct InlineSrc {
     pub dict: Dict,
     pub before: u64,
@@ -31,11 +31,11 @@ pub(crate) struct InlineChange {
     pub tail: Vec<u8>,
 }
 
-/// The inline image end rule of `ifpdf-content` (T10, coordinator decision 6): in data with a
-/// filter the end is the first `EI` preceded by white space (or the start of the data) and followed
-/// by white space, a delimiter or the end of the data (the writer puts an LF after the data).
-/// Without a filter the end is by length `H · ⌈W · components · BPC / 8⌉`, and an `EI` in the data
-/// does not move it.
+/// The inline image end rule of `ifpdf-content`: in data with a filter the end is the first `EI`
+/// preceded by white space (or the start of the data) and followed by white space, a delimiter or
+/// the end of the data (the writer puts an LF after the data). Without a filter the end is by
+/// length `H · ⌈W · components · BPC / 8⌉`, and an `EI` in the data does not move it.
+///
 pub(crate) fn false_ei(data: &[u8], filtered: bool) -> bool {
     filtered
         && data.windows(2).enumerate().any(|(at, pair)| {

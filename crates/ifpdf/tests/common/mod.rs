@@ -12,7 +12,7 @@ pub fn bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_ifpdf"))
 }
 
-/// Run a program without the gs environment (brief, 'Common checks').
+/// Run a program without the gs environment.
 pub fn call(program: &Path, args: &[&str], cwd: &Path) -> Output {
     Command::new(program)
         .args(args)
@@ -144,7 +144,7 @@ pub fn annot_pdf(flags: Option<u32>, subtype: &str, ap: bool) -> Vec<u8> {
     )
 }
 
-/// Synthetics of step 0 (`method/s147_gs_cli.py`, `synth`): files in `d`.
+/// Synthetics of step 0: files in `d`.
 pub fn synth(d: &Path) {
     let rect = |c: &str| format!("{c} 10 10 30 10 re f");
     let mut broken = pdf(&[&rect("1 0 0 0 k")]);
@@ -312,9 +312,9 @@ pub fn raws(bytes: &[u8]) -> std::collections::BTreeMap<u32, Vec<u8>> {
     out
 }
 
-/// Untouched objects — byte for byte with the old numbers (principle 1; check of S1-25):
-/// the output object with the input's number equals it, except tree and page nodes and the numbers
-/// `changed`. The result is the number of equal ones.
+/// Untouched objects — byte for byte with the old numbers (principle 1): the output object with
+/// the input's number equals it, except tree and page nodes and the numbers `changed`. The result
+/// is the number of equal ones.
 pub fn untouched(input: &[u8], output: &[u8], changed: &[u32]) -> usize {
     let (a, b) = (raws(input), raws(output));
     let doc = open(output);
@@ -354,8 +354,8 @@ pub fn plates(bytes: &[u8], page: usize, options: &ifpdf_render::Options) -> ifp
 }
 
 /// A 72 × 36 pt page with a spot ink: a CMYK rectangle and a rectangle of the ink `/Orange`
-/// (Separation, alternate DeviceCMYK). The input of the documentation examples (brief S1-48 P1,
-/// R5).
+/// (Separation, alternate DeviceCMYK). The input of the documentation examples.
+///
 pub fn spot_pdf() -> Vec<u8> {
     page_pdf(
         "0 0 0 1 k 4 4 30 28 re f /CS0 cs 1 scn 38 4 30 28 re f",
@@ -366,8 +366,8 @@ pub fn spot_pdf() -> Vec<u8> {
     )
 }
 
-// Brief S1-78 P2b, step 4: moved from `geometry.rs`, bodies unchanged (`stream` is now
-// `stream_bytes`).
+// Moved from `geometry.rs`, bodies unchanged (`stream` is now `stream_bytes`).
+//
 
 pub const GS: &str = gsref::manifest::DEFAULT_GS;
 
@@ -513,10 +513,10 @@ pub fn boxed(x0: f64, y0: f64, w: f64, h: f64, extra: &str, content: Option<&str
     raw(&objs)
 }
 
-/// The eight-slot pages of the render-key requests (`docs/tasks/S1-78-P3/method/`) and
-/// "= gs" on them: 240 × 100 pt at `-r72`, slots 30 pt wide, the probe of slot i is pixel
-/// (14 + 30·i, 50). Both programs name the profiles of the repository; gs takes the font
-/// map of the engine (`gsref::fonts`).
+/// The eight-slot pages of the render-key requests and "= gs" on them: 240 × 100 pt at
+/// `-r72`, slots 30 pt wide, the probe of slot i is pixel (14 + 30·i, 50). Both programs
+/// name the profiles of the repository; gs takes the font map of the engine
+/// (`gsref::fonts`).
 pub mod slots {
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
@@ -541,11 +541,11 @@ pub mod slots {
 
     pub const MAX: u64 = 1 << 24;
     pub const WIDTH: usize = 240;
-    /// The folder of the measurement requests of S1-78-P3.
+    //
     pub const METHOD: &str = "docs/tasks/S1-78-P3/method";
 
-    /// A measurement request of `METHOD`: the pages gs was measured on and the keys of its
-    /// variants, so a test runs both programs on what the tables of `measurements.md` hold.
+    //
+    //
     pub struct Request(serde_json::Value);
 
     impl Request {
@@ -606,8 +606,8 @@ pub mod slots {
                 .collect()
         }
 
-        /// A path of the request as it is now: the requests were written before S1-90
-        /// moved the crate folders `crates/pdfe-<name>` to `crates/ifpdf-<name>`.
+        //
+        //
         fn moved(path: &str) -> String {
             match path.strip_prefix("crates/pdfe-") {
                 Some(rest) => format!("crates/ifpdf-{rest}"),
@@ -657,8 +657,8 @@ pub mod slots {
         raw(&objs)
     }
 
-    /// Whether the closed directory `path` starts with (`docs/tasks/` or `docs/research/`) is
-    /// absent, as in the public tree; if so, prints the skip line.
+    /// Whether the closed directory `path` starts with is absent, as in the public tree; if
+    /// so, prints the skip line.
     pub fn closed_absent(path: &str) -> bool {
         let dir: String = path.split_inclusive('/').take(2).collect();
         let absent = !Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -850,8 +850,8 @@ pub mod slots {
     }
 }
 
-/// 1-bit readers (brief S1-78 P5b): `gsref::read` decodes 8 and 16 bit only. Pixels come out
-/// one byte per sample, 0 or 1 as stored; padding bits are not compared.
+/// 1-bit readers: `gsref::read` decodes 8 and 16 bit only. Pixels come out one byte per
+/// sample, 0 or 1 as stored; padding bits are not compared.
 pub mod onebit {
     use std::collections::BTreeMap;
 
@@ -1041,10 +1041,10 @@ pub mod onebit {
     }
 }
 
-/// The stderr lines whose text names another program, an embedded library or an internal label
-/// (brief S1-255, T3a): the `Error: ` or `Warning: ` prefix and the code are cut, then the names
-/// and label shapes of the `Prog` rule are looked for, with the operator `gs` (ISO 32000-2 Table
-/// 57) left alone. Catches a text assembled at run time, which `Prog` cannot see.
+/// The stderr lines whose text names another program, an embedded library or an internal label:
+/// the `Error: ` or `Warning: ` prefix and the code are cut, then the names and label shapes of
+/// the `Prog` rule are looked for, with the operator `gs` (ISO 32000-2 Table 57) left alone.
+/// Catches a text assembled at run time, which `Prog` cannot see.
 pub fn foreign_lines(err: &str) -> Vec<String> {
     err.lines()
         .filter(|line| foreign(text_of(line)))
@@ -1125,10 +1125,10 @@ fn gs_word(text: &str) -> bool {
     })
 }
 
-/// The label shapes of the `Prog` rule (brief S1-255, I10): `(` with one or two capitals and digits
-/// closed by a later `)` (`(K20)`, `(E8, E9)`, `(SG8)`, `(M8, class 2)`, `(T6 a)`,
-/// `(M8, see (x))`), `S1-<digits>`, `R5:` or `R5+:`, `task R<digits>`, `tasks R<digits>`,
-/// `queue line <digits>`, `research/<digits>`, `Ilya`.
+/// The label shapes of the `Prog` rule: `(` with one or two capitals and digits closed by a later
+/// `)` (`(K20)`, `(E8, E9)`, `(SG8)`, `(M8, class 2)`, `(T6 a)`, `(M8, see (x))`), `S1-<digits>`,
+/// `R5:` or `R5+:`, `task R<digits>`, `tasks R<digits>`, `queue line <digits>`,
+/// `research/<digits>`, `Ilya`.
 fn label(text: &str) -> bool {
     let b = text.as_bytes();
     let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';

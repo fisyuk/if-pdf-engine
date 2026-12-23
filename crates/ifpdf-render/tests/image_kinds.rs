@@ -1,5 +1,5 @@
-//! Image kinds by the gs measurement for the diff review of S1-17 part 3, item 10
-//! (`docs/tasks/S1-17/method/m_short.py`). Relations:
+//! Relations:
+//!
 //! - an invisible image (a clip without pixels) with short data gives the same kind as a visible
 //!   one (gs: 'recoverable image error' in both cases);
 //! - a `/Mask` mask with kind G does not draw the image partially: in the 'draft' the sheet is
@@ -7,9 +7,9 @@
 //! - a mask enlargement with short data — R7+ without G 'less data' (gs is silent), in the 'draft'
 //!   it is not drawn.
 //! - JPX `colr` 18 (sYCC) without `/ColorSpace` is drawn by IEC 61966-2-1/Amd 1, Annex F: the plates
-//!   of the same image as `/DeviceRGB` samples of the Annex F values (brief S1-280 S6).
+//!   of the same image as `/DeviceRGB` samples of the Annex F values.
 //! - JPX without `/ColorSpace` whose `colr` boxes are EnumCS 19 (CIEJab) or method 4 only: the
-//!   Device space of its channel count (ISO 32000-2 §7.4.9; brief S1-172, D2, T2).
+//!   Device space of its channel count (ISO 32000-2 §7.4.9).
 //! - `/Matte` over a parent space the compositor holds no group of: the pre-blended image is its
 //!   twin before pre-blending ([`matte`]).
 //! - JPX without `/ColorSpace` beyond the gs tables (`colr` 16 under another RGB profile, `colr` 17
@@ -40,8 +40,8 @@ fn go(bytes: &[u8], draft: bool) -> Result<Rendered, Error> {
     render(&doc, &page, &options)
 }
 
-/// The refusal kinds as `(task, kind)`; on a drawn page (S1-263 P5-5: an `R7+` kind leaves its
-/// image out) the records as `(reason, text)`.
+/// The refusal kinds as `(task, kind)`; on a drawn page (an `R7+` kind leaves its image out)
+/// the records as `(reason, text)`.
 fn kinds(result: &Result<Rendered, Error>) -> Vec<(String, String)> {
     match result {
         Err(Error::NotReady(missing)) => missing
@@ -55,8 +55,8 @@ fn kinds(result: &Result<Rendered, Error>) -> Vec<(String, String)> {
     }
 }
 
-/// The refusal kinds, or (S1-96 P2: a short image is drawn as gs draws it) the `pdf.gs_repair`
-/// texts of a drawn page as `("drawn", text)`.
+/// The refusal kinds, or (a short image is drawn as gs draws it) the `pdf.gs_repair` texts of
+/// a drawn page as `("drawn", text)`.
 fn marks(result: &Result<Rendered, Error>) -> Vec<(String, String)> {
     match result {
         Ok(rendered) => rendered
@@ -142,8 +142,8 @@ fn short_mask_paints_under_whole_rows_only() {
         &[0u8; 64],
         Some(mask(&[0; 4])),
     );
-    // S1-96 P2 (rules R on masks and T): the mask rows 0–3 and the row 4 completed by the LF
-    // before `endstream` (0x0A: 6 of 8 samples 0) open; rows 5–7 do not: 38 of 64 samples.
+    // The mask rows 0–3 and the row 4 completed by the LF before `endstream` (0x0A: 6 of 8
+    // samples 0) open; rows 5–7 do not: 38 of 64 samples.
     for draft in [false, true] {
         let drawn = go(&short, draft).unwrap();
         assert_eq!(inked(&drawn) * 64, inked(&full) * 38, "draft {draft}");
@@ -160,9 +160,9 @@ fn short_mask_upscale_pads_missing_samples_with_ones() {
             None,
         )
     };
-    // S1-96 P2 (rules T and U): the LF before `endstream` (0x0A) completes row 4, every missing
-    // sample is 1: drawn as the whole mask with those samples; the E1 kind among the repairs, no
-    // refusal.
+    // The LF before `endstream` (0x0A) completes row 4, every missing sample is 1: drawn as the
+    // whole mask with those samples; the E1 kind among the repairs, no refusal.
+    //
     let drawn = go(&mask(b"\xff\x00\xff\x00"), false).unwrap();
     assert!(
         drawn
@@ -199,13 +199,13 @@ fn jpx_page(jp2: &[u8], dict: &str) -> Vec<u8> {
     )
 }
 
-/// JPX `colr` 18 (sYCC, ISO 32000-2 §7.4.9) without `/ColorSpace` is drawn (brief S1-280 S6): Y, Cb,
-/// Cr into sR′G′B′ by IEC 61966-2-1/Amd 1:2003, Annex F, (F.2) and (F.3), then the `colr` 16 path.
-/// The lossless 2 × 1 fixture (`jpx_sycc_2x1.jp2`: Y 128 128, Cb 128 64, Cr 255 192) gives the
-/// plates of the same image as 8-bit `/DeviceRGB` samples of the Annex F values, rounded: R 128 +
-/// 1.402·127 clamped to 255, G 128 − 0.7141·127 = 37.3, B 128; R 128 + 1.402·64 = 217.7, G 128 +
-/// 0.3441·64 − 0.7141·64 = 104.3, B 128 − 1.772·64 = 14.6. gs draws 255 37 128 and 217 104 14
-/// (S1-280 measure `jpx_sycc_gs`): within 1.
+/// JPX `colr` 18 (sYCC, ISO 32000-2 §7.4.9) without `/ColorSpace` is drawn: Y, Cb, Cr into sR′G′B′
+/// by IEC 61966-2-1/Amd 1:2003, Annex F, (F.2) and (F.3), then the `colr` 16 path. The lossless 2 ×
+/// 1 fixture (`jpx_sycc_2x1.jp2`: Y 128 128, Cb 128 64, Cr 255 192) gives the plates of the same
+/// image as 8-bit `/DeviceRGB` samples of the Annex F values, rounded: R 128 + 1.402·127 clamped to
+/// 255, G 128 − 0.7141·127 = 37.3, B 128; R 128 + 1.402·64 = 217.7, G 128 + 0.3441·64 − 0.7141·64 =
+/// 104.3, B 128 − 1.772·64 = 14.6. gs draws 255 37 128 and 217 104 14: within 1.
+///
 #[test]
 fn jpx_sycc_is_drawn_by_annex_f() {
     let path =
@@ -231,9 +231,9 @@ fn jpx_sycc_is_drawn_by_annex_f() {
     assert_eq!(drawn.plates.planes, twin.plates.planes);
 }
 
-/// T2 (brief S1-172, D2): `colr` boxes of EnumCS 19 or method 4 are passed over in file order. With
-/// no other box, 3 colour channels read as `/DeviceRGB`, with the `pdf.by_standard` note; with a
-/// `colr` 16 after them, that box decides; 2 colour channels keep a refusal that names them.
+/// `colr` boxes of EnumCS 19 or method 4 are passed over in file order. With no other box, 3 colour
+/// channels read as `/DeviceRGB`, with the `pdf.by_standard` note; with a `colr` 16 after them,
+/// that box decides; 2 colour channels keep a refusal that names them.
 #[test]
 fn jpx_unsupported_colr_is_passed_over() {
     let (original, at) = jp2_fixture("rgb8_97_ict.jp2");
@@ -308,7 +308,7 @@ fn jpx_unsupported_colr_is_passed_over() {
 #[test]
 fn image_repair_is_marked_in_both_modes() {
     let bytes = page("q 64 0 0 64 0 0 cm /Im0 Do Q", GRAY, &[0u8; 32], None);
-    // S1-96 P2: short data is drawn as gs draws it, the kind in the repairs of both modes.
+    // Short data is drawn as gs draws it, the kind in the repairs of both modes.
     let refused = marks(&go(&bytes, false));
     let image: Vec<&String> = refused
         .iter()
@@ -343,11 +343,11 @@ fn image_repair_is_marked_in_both_modes() {
     );
 }
 
-/// S1-180 P2 T3 N4 (D2, `s1180_p2`, `im_width`, `im_decode`, `im_mask`, `im_smask`): a 2 x 2 RGB
-/// image (red, green / blue, white) whose key is the chain 6 -> 7 -> value: the `pdf.by_standard`
-/// note; `/Decode`, the colour-key `/Mask` and `/SMask` drawn as their twins with the value written
-/// in place (ISO 32000-2 §7.3.10). Catches the `/Decode` refusal and the three one-level reads
-/// (`data.rs` twice, `image.rs` `soft_mask`).
+/// A 2 x 2 RGB image (red, green / blue, white) whose key is the chain 6 -> 7 -> value: the
+/// `pdf.by_standard` note; `/Decode`, the colour-key `/Mask` and `/SMask` drawn as their twins with
+/// the value written in place (ISO 32000-2 §7.3.10). Catches the `/Decode` refusal and the three
+/// one-level reads (`data.rs` twice, `image.rs` `soft_mask`).
+///
 #[test]
 fn image_keys_by_a_chain_read_at_the_end() {
     const RGB: &[u8] = &[255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255];
@@ -405,13 +405,13 @@ fn image_keys_by_a_chain_read_at_the_end() {
     }
 }
 
-/// `/Matte` over a parent space the compositor holds no group of (brief S1-252, P3c, D8): by ISO
-/// 32000-2 11.6.5.2 the parent's colours c were pre-blended with the matte m by the mask's α,
-/// c′ = m + α·(c − m), and the de-matte c = m + (c′ − m)/α runs on the component values after
-/// Filter and Decode, before conversion; for an Indexed parent on the base colours of its table.
-/// Relation: the pre-blended image with `/Matte` and its twin, the image of the colours before
-/// pre-blending with the same `/SMask` and no `/Matte`, give the same plates. Every pixel has its
-/// own colour and no α is 1, so a de-matte after conversion, on the index or none misses it.
+/// `/Matte` over a parent space the compositor holds no group of: by ISO 32000-2 11.6.5.2 the
+/// parent's colours c were pre-blended with the matte m by the mask's α, c′ = m + α·(c − m), and
+/// the de-matte c = m + (c′ − m)/α runs on the component values after Filter and Decode, before
+/// conversion; for an Indexed parent on the base colours of its table. Relation: the pre-blended
+/// image with `/Matte` and its twin, the image of the colours before pre-blending with the same
+/// `/SMask` and no `/Matte`, give the same plates. Every pixel has its own colour and no α is 1,
+/// so a de-matte after conversion, on the index or none misses it.
 mod matte {
     use super::common::*;
     use ifpdf_render::{Options, Process, Profiles, Samples, render};
@@ -680,9 +680,9 @@ mod matte {
         }
     }
 
-    /// A DeviceRGB parent in the content of a luminosity soft mask (S1-280 P2, D7; ISO 32000-2
-    /// 11.6.5.2): the pre-blended image with `/Matte` is its twin there, the colours before
-    /// pre-blending under the same α without `/Matte`.
+    /// A DeviceRGB parent in the content of a luminosity soft mask (ISO 32000-2 11.6.5.2): the
+    /// pre-blended image with `/Matte` is its twin there, the colours before pre-blending
+    /// under the same α without `/Matte`.
     #[test]
     fn matte_in_a_soft_mask_is_the_image_before_preblending() {
         let matte = [0.9, 0.1, 0.4];
@@ -694,10 +694,10 @@ mod matte {
         );
     }
 
-    /// An ICCBased parent whose profile has Lab data (S1-280 P2, D8): no image group builds over
-    /// it, the pre-blended image with `/Matte` is its twin outside any mask. The components and
-    /// the matte are in the Lab range of the profile, the default `/Decode` of such a space
-    /// (`ifpdf_image::default_decode`, S1-252 I1).
+    /// An ICCBased parent whose profile has Lab data: no image group builds over it, the
+    /// pre-blended image with `/Matte` is its twin outside any mask. The components and the
+    /// matte are in the Lab range of the profile, the default `/Decode` of such a space
+    /// (`ifpdf_image::default_decode`).
     #[test]
     fn matte_over_an_icc_lab_profile_is_the_image_before_preblending() {
         let profile = lab_profile();
@@ -728,8 +728,8 @@ mod matte {
     /// An 8-bit image with `/SMask` over an ICCBased space whose profile has Lab data (ISO 32000-2
     /// Table 66 allows Lab data for `/N` 3), drawn on the RGB process as `png16m`, against the same samples in a
     /// `/Lab` space with the profile's white point and the default range of such a space
-    /// (`ifpdf_image::default_decode`): within 1 at every pixel (S1-280 P3 M4; P2's `matte` tests
-    /// draw this space on CMYK only).
+    /// (`ifpdf_image::default_decode`): within 1 at every pixel (P2's `matte` tests draw this space on
+    /// CMYK only).
     #[test]
     fn icc_lab_data_image_on_rgb_is_its_lab_twin() {
         let profile = lab_profile();
@@ -805,10 +805,10 @@ mod matte {
         }
     }
 
-    /// A `/Matte` DeviceRGB image whose image group builds (S1-280 P2, D8), on the CMYK page under
-    /// `/Perceptual ri`: the group's buffer link is built once, so the Ts4 count (a buffer
-    /// conversion at an intent other than relative colorimetric, `ifpdf_render::ColorKind::IntentDo`)
-    /// is exactly 1.
+    /// A `/Matte` DeviceRGB image whose image group builds, on the CMYK page under `/Perceptual ri`:
+    /// the group's buffer link is built once, so the Ts4 count (a buffer conversion at an intent
+    /// other than relative colorimetric, `ifpdf_render::ColorKind::IntentDo`) is exactly 1.
+    ///
     #[test]
     fn matte_image_group_is_built_once() {
         let (preblended, _) = samples(&RGB, &[(0.0, 1.0); 3], &[1.0, 1.0, 1.0]);
@@ -831,7 +831,7 @@ mod matte {
 
     /// The image of [`matte_image_group_is_built_once`] with file profiles, its `/SMask` of a kind
     /// gs does not draw (Flate data that do not inflate): the image is consumed, not drawn, so no
-    /// image group's buffer link builds and no `intent_do` event counts (S1-280 P3 M4).
+    /// image group's buffer link builds and no `intent_do` event counts.
     #[test]
     fn matte_image_of_an_undrawn_mask_builds_no_group() {
         let (preblended, _) = samples(&RGB, &[(0.0, 1.0); 3], &[1.0, 1.0, 1.0]);
@@ -933,9 +933,9 @@ mod matte {
         assert_eq!(notes(Some(lab.matte)), twin);
     }
 
-    /// A `/Matte` that is not an array is read as absent (Table 144; gs draws it so, S1-252-P3c
-    /// measure `review`): the page gives the plates of its twin without `/Matte`, and a
-    /// `pdf.content` note naming Table 144.
+    /// A `/Matte` that is not an array is read as absent (Table 144; gs draws it so): the page
+    /// gives the plates of its twin without `/Matte`, and a `pdf.content` note naming Table 144.
+    ///
     #[test]
     fn matte_not_an_array_is_absent() {
         let sep = &PARENTS[1];
@@ -967,11 +967,11 @@ mod matte {
     }
 }
 
-/// S1-280 P3 M4.4: a JPX image without `/ColorSpace` that the gs tables do not cover is drawn in its
-/// JPX space (ISO 32000-2 §7.4.9: sRGB, the gray of the sRGB curve, the file's `colr` profile), as
-/// the same codestream with that space given by the dictionary as a file `/ICCBased` (a JPX
-/// `colr` has no effect beside `/ColorSpace`, §7.4.9). Each test catches its image left out (a
-/// record) and a space other than the twin's.
+/// A JPX image without `/ColorSpace` that the gs tables do not cover is drawn in its JPX space (ISO
+/// 32000-2 §7.4.9: sRGB, the gray of the sRGB curve, the file's `colr` profile), as the same
+/// codestream with that space given by the dictionary as a file `/ICCBased` (a JPX `colr` has no
+/// effect beside `/ColorSpace`, §7.4.9). Each test catches its image left out (a record) and a
+/// space other than the twin's.
 mod jpx_space {
     use super::common::*;
     use ifpdf_render::{Options, Process, Profiles, Samples, render};
@@ -1042,8 +1042,8 @@ mod jpx_space {
         )
     }
 
-    /// `colr` 16 under an RGB profile that is not the recipe's sRGB is sRGB, not DeviceRGB (gs
-    /// draws it so: S1-280 measure `m4_jpx2` `c16`, 0 px against the twin).
+    /// `colr` 16 under an RGB profile that is not the recipe's sRGB is sRGB, not DeviceRGB.
+    ///
     #[test]
     fn colr16_under_another_rgb_profile_is_srgb() {
         let jp2 = fixture("rgb8_97_ict.jp2");
@@ -1103,7 +1103,7 @@ mod jpx_space {
 
     /// M4.5: `/DefaultRGB` replaces DeviceRGB only (ISO 32000-2 §8.6.5.6); a `colr` 18 (sYCC) image
     /// is not DeviceRGB, so the page with a `/DefaultRGB` draws it as the page without, and notes
-    /// that gs replaces it (S1-280 measure `m4_jpx2` `d18`: gs 576 px off on `tiffsep`).
+    /// that gs replaces it (gs 576 px off on `tiffsep`).
     #[test]
     fn colr18_is_not_replaced_by_default_rgb() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1285,7 +1285,7 @@ mod jpx_space {
     /// by ISO 22028-2 (the curve, the primaries under D50) and CIE 1976 L*a*b*, so the profile of
     /// the engine is not checked against itself. Within 2 levels: 3 of the 256 pixels are 2 off
     /// next to the zero of a plate, where the two spaces fall between other nodes of the output
-    /// profile's table (gs off its own twin alike: S1-295 `m_j1_enum`).
+    /// profile's table.
     #[test]
     fn colr21_is_romm_rgb_twin() {
         let jp2 = with_colr(SUB_420, &enumerated(21, &[]));
@@ -1419,8 +1419,8 @@ mod jpx_space {
         pdf.bytes()
     }
 
-    /// Subsampled components are replicated to the image grid (S1-295 measure `m_j3_sub`: gs gives
-    /// the replicated twin exactly, not an interpolated one).
+    /// Subsampled components are replicated to the image grid (gs gives the replicated twin
+    /// exactly, not an interpolated one).
     #[test]
     fn jpx_sub420_matches_gs() {
         same(

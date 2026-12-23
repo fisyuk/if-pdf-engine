@@ -1,4 +1,4 @@
-# Синтетика цвета S1-15 (бриф A3): имя	режим	устройство	ppi	набор	sha256 входа	размер	хеш пластин или ожидание. Пересчёт — только из эталонов gs.
+# имя	режим	устройство	ppi	набор	sha256 входа	размер	хеш пластин или ожидание. Пересчёт — только из эталонов gs.
 §10-A	normal	tiffsep	72	gsref	47fa17dd8d53ee776e7e062f24166fe04a9478be86e69730fab076c443042553	32x2	59f4c8ddc5ddc95ada2a5a8f8d80c5677d57894c408dc1e2f30943320c6a055b
 §10-A	normal	psdcmyk16	72	gsref	47fa17dd8d53ee776e7e062f24166fe04a9478be86e69730fab076c443042553	32x2	b10aab60e6edc9953239fd9c79a3a4582adbcb3f19d7e23d4a3ef9fe23425958
 §10-F	normal	tiffsep	72	gsref	ed3b43d4548e30eefb42f4cd701e65ce021aa6fc620db5f25c5decba86bfced3	32x2	e05ff4e84ccfeecbd68e453c53deb9a97d93431a64d76d4e39a60d49fafa315a

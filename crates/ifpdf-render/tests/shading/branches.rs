@@ -1,7 +1,7 @@
-//! The cases of the R11 branches (S1-28; `research/26` §22.1 item 15, §22.2 item 6): the
-//! measurements Os-r1, F-r1, F-r2, L-r1…L-r4 and the probes of the type 1 rule
-//! (`docs/tasks/S1-28/measurements.md`). The inputs are fixed by this file before the first
-//! comparison with gs.
+//! The cases of the R11 branches: the measurements Os-r1, F-r1, F-r2, L-r1…L-r4 and the
+//! probes of the type 1 rule. The inputs are fixed by this file before the first comparison
+//! with gs.
+//!
 
 use crate::cases::{Case, Expect, sh_page, t2, t3};
 use crate::common::{Pdf, stream};
@@ -11,10 +11,10 @@ use crate::meshes::{Mesh, Record, rect_points, triangles};
 
 const CMYK: &str = "/DeviceCMYK";
 
-/// A cubic kind of types 2–7 (brief S1-263 P3-2: drawn by the engine's cubic function and its own
-/// subdivision, Os3 in the former 'draft' ≠ gs on 3 jobs of 160, S1-28 `measurements.md` §3): the
-/// 'smooth colour' class, `twin` the same page with a constant function ([`constant`]), `blank` the
-/// page without the shading.
+/// A cubic kind of types 2–7: the 'smooth colour' class, `twin` the same page with a constant
+/// function ([`constant`]), `blank` the page without the shading.
+///
+///
 fn cubic_smooth(name: &str, pdf: Vec<u8>, twin: Vec<u8>, blank: Vec<u8>, ppis: &[u32]) -> Case {
     Case {
         expect: Expect::Smooth { twin, blank },
@@ -73,9 +73,9 @@ fn table_c(size: &[u32], c: &[u8], extra: &str) -> Vec<u8> {
 
 /// Os-r1 (§22.1 item 15): `Order 3`, `Decode` wider than `Range`: clamping of the nodes before
 /// interpolation (item 10) or after it (§21.7 item 1). By the standard (ISO 32000-2 7.10.2: the
-/// interpolated output is decoded, then clipped to `Range`; ruling on the S1-263 P3 step 2 stop):
-/// `pdf.by_standard`, own = gs on the twin whose function's `Range` covers `Decode` (gs clamps the
-/// nodes, `ORDER3_DECODE`).
+/// interpolated output is decoded, then clipped to `Range`): `pdf.by_standard`, own = gs on the
+/// twin whose function's `Range` covers `Decode` (gs clamps the nodes, `ORDER3_DECODE`).
+///
 fn os_r1() -> Case {
     let f = table_c(
         &[5],
@@ -115,13 +115,13 @@ fn type1_sm(function: Vec<u8>, sh: bool, sm: &str) -> Vec<u8> {
     pdf.bytes()
 }
 
-/// Kind F1 (S1-28, R3): type 1 as the 'smooth colour' class (R12 of S1-19), the twin is a constant
-/// type 4 function. The page sets `/SM 0.2`: by the standard (brief S1-197, D4, D8) the reference
-/// is gs on the same page at `/SM 0`, where gs is nearest to the value of the function at each
-/// pixel (ISO 32000-2 8.7.4.5.2, 10.7.3; measure `s197_sm`). The twin and the blank are at `/SM 0`
-/// too, and the own side is compared on the equivalent (`tests/shading.rs`, `compared_page`): the
-/// strip count of `/SM` moves single edge pixels in gs and in the engine alike (S1-197, measure
-/// `s197_f1`, coordinator ruling of 2026-12-14).
+/// Kind F1: type 1 as the 'smooth colour' class, the twin is a constant type 4 function. The page
+/// sets `/SM 0.2`: by the standard the reference is gs on the same page at `/SM 0`, where gs is
+/// nearest to the value of the function at each pixel (ISO 32000-2 8.7.4.5.2, 10.7.3). The twin
+/// and the blank are at `/SM 0` too, and the own side is compared on the equivalent
+/// (`tests/shading.rs`, `compared_page`): the strip count of `/SM` moves single edge pixels in gs
+/// and in the engine alike.
+///
 fn smooth1(name: &str, function: Vec<u8>, ppis: &[u32]) -> Case {
     Case {
         name: format!("р11-{name}"),
@@ -190,7 +190,7 @@ fn f_rows() -> Vec<Case> {
     ] {
         out.push(smooth1(name, cm(&row), &[72, 300]));
     }
-    // A dip at x ∈ (0.2; 0.3): a probe of the §6.8 monotonicity once; by the standard since S1-197.
+    //
     let ps = stream(
         "/FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1 0 1]",
         b"{ pop dup 0.2 gt 1 index 0.3 lt and { pop 0.1 } { 1 exch sub 0.94118 mul } ifelse \
@@ -223,9 +223,9 @@ fn lab() -> Vec<Case> {
     let f132 = lab_f("90 -60 40", "30 60 -40");
     let same_sign = lab_f("90 10 20", "30 60 70");
     let wide = "[/Lab << /WhitePoint [0.9505 1 1.089] /Range [-200 200 -200 200] >>]";
-    // The R11 branch (a) is lifted (S1-28 R4): L-r1, L-r2 are byte for byte with gs; L-r3 (`Range`
-    // wider than ±128) is by the standard: own = the gs of the twin, where the function is limited
-    // by `/Range`.
+    // The R11 branch (a) is lifted: L-r1, L-r2 are byte for byte with gs; L-r3 (`Range` wider than
+    // ±128) is by the standard: own = the gs of the twin, where the function is limited by
+    // `/Range`.
     let r3 = |range: &str| {
         let f = format!(
             "<< /FunctionType 2 /Domain [0 1] /C0 [50 -150 0] /C1 [50 150 0] /N 1{range} >>"
@@ -247,10 +247,10 @@ fn lab() -> Vec<Case> {
     ]
 }
 
-/// A7 S1-28 (R4, `icc.rs::lab_input`): a solid Lab fill, 308 triples × 2 `Range` (616 cells of 4 ×
-/// 4 pt). For half of the triples a or b are such that the sum a + 128 in float and in double gives
-/// a different 16-bit input of the link (`research/26` §22.2 item 2 against `research/23` §4.3);
-/// for random values this is rare (6 in 10,000).
+/// A solid Lab fill, 308 triples × 2 `Range` (616 cells of 4 × 4 pt). For half of the triples a or
+/// b are such that the sum a + 128 in float and in double gives a different 16-bit input of the
+/// link; for random values this is rare (6 in 10,000).
+///
 fn lab_solid() -> Case {
     let differs = |v: f64| {
         let a = v as f32;
@@ -305,8 +305,8 @@ fn lab_solid() -> Case {
 
 /// R5 (`/ExtGState` of a pattern): the allowed keys are 'matched' (`/TR /Default` with
 /// `pdf.content`); the pattern's `/SM` takes effect, the state's `/SM` does not, neither before
-/// `scn` (S12) nor after it (S14) (Z5 of S1-19); a key outside the list is `NotReady` 'R9 ExtGState
-/// of a pattern'.
+/// `scn` (S12) nor after it (S14); a key outside the list is `NotReady` 'R9 ExtGState of a
+/// pattern'.
 fn pattern_ext() -> Vec<Case> {
     let page = |ext: &str, before: &str, after: &str| {
         let mut pdf = Pdf::new(
@@ -347,8 +347,8 @@ fn pattern_ext() -> Vec<Case> {
         exact("пэ-с12", page("", "/S1 gs", ""), &ppis),
         exact("пэ-с14", page("", "", "/S1 gs"), &ppis),
     ];
-    // S1-263 P3-1 (§11.6.7): `/TR`, `/TR2` are read as the page reads them (gs applies a function
-    // on png16m, not on the plates: `pe_tr`); the overprint keys of the pattern are not used.
+    // `/TR`, `/TR2` are read as the page reads them (gs applies a function on png16m, not on the
+    // plates: `pe_tr`); the overprint keys of the pattern are not used.
     let f = "<< /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 2 >>";
     for (name, ext) in [
         ("пэ-tr-x2", format!("/TR {f}")),
@@ -394,9 +394,9 @@ fn l_r4() -> Vec<Case> {
     ]
 }
 
-/// The `Order 3` path on a fill (S1-15, the tint transform): Separation or DeviceN through the
-/// alternate DeviceCMYK (`/Non…` are not device colourants), a grid of `re f` cells with tints at
-/// `n` levels per input.
+/// The `Order 3` path on a fill: Separation or DeviceN through the alternate DeviceCMYK (`/Non…`
+/// are not device colourants), a grid of `re f` cells with tints at `n` levels per input.
+///
 fn tint_page(names: &[&str], function: Vec<u8>, n: u32) -> Vec<u8> {
     let m = names.len();
     let space = if m == 1 {
@@ -460,11 +460,11 @@ fn tints() -> Vec<Case> {
         &[0, 128, 255, 128, 0],
         " /Order 3 /Decode [-0.5 1.5 0 1 0 1 0 1]",
     );
-    // `/Non`, `/No`, `/N` are colourants not on the device (`unavailable` of the set, S1-50 Ts5a):
-    // Separation goes through the alternate, as in gs (`research/23` §1.3, §2.3). `Decode` wider
-    // than `Range` (R1): by the standard, `pdf.by_standard`; own = the gs of the twin whose
-    // function's `Range` covers `Decode` (the expectation was changed after the comparison of step
-    // 5).
+    // `/Non`, `/No`, `/N` are colourants not on the device (`unavailable` of the set): Separation
+    // goes through the alternate, as in gs. `Decode` wider than `Range` (R1): by the standard,
+    // `pdf.by_standard`; own = the gs of the twin whose function's `Range` covers `Decode` (the
+    // expectation was changed after the comparison of step 5).
+    //
     let standard = |name: &str, names: &[&str], f: Vec<u8>, range: &str| Case {
         expect: Expect::Standard {
             equivalent: tint_page(names, ranged(&f, range), 101),
@@ -509,9 +509,9 @@ fn ranged(f: &[u8], range: &str) -> Vec<u8> {
     out
 }
 
-/// A table function `Order 3` with one input on a Separation fill `/Non` (122 tones, like
-/// `research/23` §3.1): `Size`, bit depth, `Decode` and `Range` (4 outputs); the C samples with
-/// sharp drops (cubic overshoots), M smooth.
+/// A table function `Order 3` with one input on a Separation fill `/Non` (122 tones): `Size`,
+/// bit depth, `Decode` and `Range` (4 outputs); the C samples with sharp drops (cubic
+/// overshoots), M smooth.
 fn tone(name: &str, size: u32, bits: u32, decode: &str, range: &str) -> Case {
     let top = (1u64 << bits) - 1;
     let sharp = [0.0, 1.0, 0.0, 1.0, 0.0, 0.78, 0.12];
@@ -579,14 +579,14 @@ fn tone_standard(name: &str, size: u32, bits: u32, decode: &str) -> Case {
     }
 }
 
-/// Seeds of the grid kinds (coordinator's decisions, item 2): fixed before the first comparison.
+/// Seeds of the grid kinds: fixed before the first comparison.
 const SEED_OS3: u64 = 0x5128_0003;
 const SEED_C9: u64 = 0x5128_0009;
 const PPIS: [u32; 4] = [72, 150, 300, 600];
 
 /// Os3: a table function with one input `Order 3` (`Decode` = `Range`), axial and radial with
 /// random geometry, `Extend`, `Domain`; 4 outputs (C, M random, Y, K are 0); `Size` 4…10. The
-/// 'smooth colour' class (brief S1-263 P3-2).
+/// 'smooth colour' class.
 fn os3() -> Vec<Case> {
     let mut rng = Rng(SEED_OS3);
     let mut out = Vec::new();
@@ -677,8 +677,8 @@ fn c9() -> Vec<Case> {
     let mut out = Vec::new();
     for i in 0..20 {
         // 9 or 10 colourants: at 11 and more, for `psdcmyk16` the plates differ from gs even
-        // without the table function (measurement, `measurements.md` §3; a queue line). The
-        // generator was changed after the first comparison (it was 9…12).
+        // without the table function (measurement). The generator was changed after the
+        // first comparison (it was 9…12).
         let inks = 9 + rng.pick(2);
         let size = 3 + rng.pick(10) as u32;
         let names: Vec<String> = (0..inks).map(|j| format!("/C9i{i}x{j}")).collect();
@@ -722,12 +722,12 @@ fn c9() -> Vec<Case> {
     out
 }
 
-/// The other cubic kinds of R2 (brief S1-28, A3: '2 per other kind'): S3 (meshes 4 and 6), Ts9-3
-/// (axial and radial), `Order 3` with a non-default `Encode`, a pattern with `Order 3`. Drawn
-/// (brief S1-263 P3-2): the 'smooth colour' class; `Order 3` with `Encode` 'matched' or by the
-/// standard (its `pdf.by_standard`: 7.10.2, `/Encode` in effect). The two type 1 cases with a cubic table (`Size [4 4]` and `[5 2]`, the cubic
-/// by one input of two) are ready (brief S1-199, D1) and compared as the 'smooth colour' class
-/// (D4); `[5 2]` carries the `pdf.gs_reading` warning of a cubic with `Size` below 4 on one input.
+/// The other cubic kinds of R2: S3 (meshes 4 and 6), Ts9-3 (axial and radial), `Order 3` with a
+/// non-default `Encode`, a pattern with `Order 3`. Drawn: the 'smooth colour' class; `Order 3` with
+/// `Encode` 'matched' or by the standard (its `pdf.by_standard`: 7.10.2, `/Encode` in effect). The
+/// two type 1 cases with a cubic table (`Size [4 4]` and `[5 2]`, the cubic by one input of two)
+/// are ready and compared as the 'smooth colour' class (D4); `[5 2]` carries the `pdf.gs_reading`
+/// warning of a cubic with `Size` below 4 on one input.
 fn kinds() -> Vec<Case> {
     let cubic = |size: &[u32], extra: &str| {
         let count = size.iter().product::<u32>() as usize;
@@ -845,12 +845,12 @@ fn kinds() -> Vec<Case> {
     out
 }
 
-/// Diff review of S1-28, item 1 (`measurements.md` §14): an Indexed mesh (type 4, two solid
-/// triangles, the reviewer's table). gs takes the byte as the value of a base component (b/255). A
-/// Lab base is by the standard, `pdf.by_standard`, own = the gs of the twin with direct colours in
-/// the base's `/Range`; ICCBased with `/Range` wider or narrower than [0, 1] is as in gs (b/255,
-/// not clamped: brief S1-172, D7), `pdf.content`; ICCBased on Lab is `NotReady`; ICCBased
-/// without `/Range` is the control. The inputs and expectations are before the comparison with gs.
+/// An Indexed mesh (type 4, two solid triangles). gs takes the byte as the value of a base
+/// component (b/255). A Lab base is by the standard, `pdf.by_standard`, own = the gs of the twin
+/// with direct colours in the base's `/Range`; ICCBased with `/Range` wider or narrower than [0,
+/// 1] is as in gs (b/255), `pdf.content`; ICCBased on Lab is `NotReady`; ICCBased without `/Range`
+/// is the control. The inputs and expectations are before the comparison with gs.
+///
 fn indexed() -> Vec<Case> {
     use crate::common::SRGB;
     use crate::meshes::{indexed_pair, sh_page as mesh_page};
@@ -894,10 +894,10 @@ fn indexed() -> Vec<Case> {
         warning: Some("pdf.content"),
         ..exact("инд-icc-узкий", icc("0.2 0.8 0.2 0.8 0.2 0.8"), &ppis)
     });
-    // An ICCBased Lab base is drawn (brief S1-252, R3, D3): a table byte goes into the Lab range of
-    // the profile. gs reads it otherwise (`docs/tasks/S1-252-P3b/measurements.md`): by the
-    // standard, the reference is gs on the twin of the base colours in the same space, its
-    // `/Range` the profile's.
+    // An ICCBased Lab base is drawn: a table byte goes into the Lab range of the profile. gs reads
+    // it otherwise: by the standard, the reference is gs on the twin of the base colours in the
+    // same space, its `/Range` the profile's.
+    //
     let lab_range = [(0.0, 100.0), (-128.0, 127.0), (-128.0, 127.0)];
     let (shading, twin) = indexed_pair("[/ICCBased 6 0 R]", "[/ICCBased 6 0 R]", &lab_range);
     let profile = crate::random_r11::lab_profile();
@@ -918,9 +918,9 @@ fn indexed() -> Vec<Case> {
     out
 }
 
-/// Diff review of S1-28, item 2 (`measurements.md` §14): Lab with a `/Range` that is not 4 numbers:
-/// the input is broken, gs complains and does not draw; the space does not parse and `sh` draws
-/// nothing, 'matched' (brief S1-172, D6). The axial of case 132, 72 ppi.
+/// Lab with a `/Range` that is not 4 numbers: the input is broken, gs complains and does not draw;
+/// the space does not parse and `sh` draws nothing, 'matched'. The axial of case 132, 72 ppi.
+///
 fn lab_broken() -> Vec<Case> {
     let f132 = lab_f("90 -60 40", "30 60 -40");
     [
@@ -951,13 +951,13 @@ fn icc_wide_axial(range: &str) -> (String, Vec<u8>) {
     )
 }
 
-/// Diff review of S1-28, items 3, 6: Lab (case 132 and 'one sign') and ICC wider, in a soft mask
-/// `/S /Luminosity` with a group `/CS /DeviceGray` and under a compositor (`/ca 0.5`, `/BM
-/// /Multiply`, both), 72 and 300 ppi. Lab is 'matched', ICC wider is own = the gs of the twin
-/// (`/Range [0 1 …]` of the function), `pdf.gs_limit`, in the mask the same restriction in the
-/// 'smooth colour' class (brief S1-263 P3-3); at 16 bits the same
-/// expectations (the 16-bit label of the compositor of S1-20 was removed by S1-30, R8). The inputs
-/// and expectations are before the comparison with gs (except ICC wider in the mask).
+/// Lab (case 132 and 'one sign') and ICC wider, in a soft mask `/S /Luminosity` with a group `/CS
+/// /DeviceGray` and under a compositor (`/ca 0.5`, `/BM /Multiply`, both), 72 and 300 ppi. Lab is
+/// 'matched', ICC wider is own = the gs of the twin (`/Range [0 1 …]` of the function),
+/// `pdf.gs_limit`, in the mask the same restriction in the 'smooth colour' class; at 16 bits the
+/// same expectations. The inputs and expectations are before the comparison with gs (except ICC
+/// wider in the mask).
+///
 fn composed() -> Vec<Case> {
     let ppis = [72, 300];
     let mb = "0 0 200 200";
@@ -987,9 +987,9 @@ fn composed() -> Vec<Case> {
         ),
     ];
     // ICC wider in a mask (the profile is object 7): read as gs, restricted into [0, 1] as outside
-    // a mask (brief S1-263 P3-3; S1-28 `measurements.md` §14: own ≠ the gs of the twin by a few
-    // pixels of at most 3 levels, so the 'smooth colour' class); the reference is gs on the twin
-    // with the function's `/Range [0 1 …]`, the solid twin a constant function.
+    // a mask (own ≠ the gs of the twin by a few pixels of at most 3 levels, so the 'smooth colour'
+    // class); the reference is gs on the twin with the function's `/Range [0 1 …]`, the solid twin
+    // a constant function.
     let icc_masked = |range: &str| {
         let (shading, profile) = icc_wide_axial(range);
         masked(&shading.replace("6 0 R", "7 0 R"), vec![profile])

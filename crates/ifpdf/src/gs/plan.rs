@@ -1,7 +1,7 @@
-//! The plan: the device, the output, the inputs with their keys, the keys by class, `-c` (brief
-//! S1-47, R2,
-//! R5, R6). The order of checks is R10: the device → the keys and `-c` in line order; inputs and
-//! pages — at execution.
+//! The plan: the device, the output, the inputs with their keys, the keys by class, `-c`. The
+//! order of checks is R10: the device → the keys and `-c` in line order; inputs and pages — at
+//! execution.
+//!
 
 use super::devices::{self, Device, Family};
 use super::output::{self, Output};
@@ -17,17 +17,17 @@ pub struct InputKeys {
     pub last: Option<i64>,
     pub list: Option<String>,
     /// Named boxes with `true`: a set, a repeat with `false` removes the key; the page box is
-    /// chosen by `super::boxes` (brief P7, item 1).
+    /// chosen by `super::boxes`.
     pub boxes: Vec<String>,
     pub hide_annots: bool,
     pub screen: bool,
-    /// `-dPreserveAnnots=false` before an input (S1-57 P3, R6).
+    /// `-dPreserveAnnots=false` before an input.
     pub flatten_annots: bool,
     pub no_user_unit: bool,
-    /// `-dPDFSTOPONERROR` (any value, the `-s` form) is before an input (S1-61 P4, G15,
-    /// G16).
+    /// `-dPDFSTOPONERROR` (any value, the `-s` form) is before an input.
+    ///
     pub stop: bool,
-    /// `--repair` anywhere in the line: acts on all inputs (S1-61 P4).
+    /// `--repair` anywhere in the line: acts on all inputs.
     pub repair: bool,
 }
 
@@ -56,43 +56,43 @@ pub struct Plan {
     pub output: Option<Output>,
     pub inputs: Vec<Source>,
     /// By input: the switches before it, in command-line order; a definition file reads
-    /// its `systemdict` defines and permitted paths from them (brief S1-86, C5).
+    /// its `systemdict` defines and permitted paths from them.
     pub before: Vec<Vec<Switch>>,
     pub checks: Vec<Check>,
     /// `-r` as an integer; without the key — by the device.
     pub ppi: u32,
-    /// `-r` with a fraction or X ≠ Y (brief S1-78 P2a, item 5): (X, Y); then `ppi` does not act.
+    /// `-r` with a fraction or X ≠ Y: (X, Y); then `ppi` does not act.
     pub resolution: Option<[f64; 2]>,
     /// The canvas of the keys `-g`, `-dFIXEDMEDIA`, `-dPDFFitPage`, `-sPAPERSIZE` and the sizes
-    /// (brief S1-78 P2a, item 5) — on CMYK, `txtwrite`, RGB and gray (brief S1-177 P2, decision
-    /// 6); otherwise `Page`.
+    /// — on CMYK, `txtwrite`, RGB and gray; otherwise `Page`.
+    ///
     pub media: ifpdf_separate::Media,
-    /// The start size in pt (S1-122, item 1), on every device: the size a page with no
-    /// `/MediaBox` as gs reads it takes when it opens an input's run; the canvas of `media` has
-    /// the same sides ([`Canvas::size`]).
+    /// The start size in pt, on every device: the size a page with no `/MediaBox` as gs reads
+    /// it takes when it opens an input's run; the canvas of `media` has the same sides
+    /// ([`Canvas::size`]).
     pub start: [f64; 2],
     /// Profile keys [`PROFILE_KEYS`] and, on CMYK, [`COLOR_PROFILE_KEYS`]: (key name, the key as in
     /// the line, path), the last value of each key before the first input, once. The file is
-    /// checked before the inputs on any device, also on `nullpage` (gs: 255 and 1 —
-    /// `measurements.md`, part P1, Table G).
+    /// checked before the inputs on any device, also on `nullpage` (Table G).
+    ///
     pub profiles: Vec<(String, String, String)>,
     pub draft: bool,
     pub strict: bool,
     /// `Warning: …` in order.
     pub warnings: Vec<String>,
     /// All keys in line order: `pdfwrite` takes the write parameters and the steps of
-    /// `plan::apply` from them ('Junction with S1-52').
+    /// `plan::apply` from them.
     pub switches: Vec<Switch>,
-    /// The translation of every page from `-c "<</PageOffset [x y]>> setpagedevice"` (brief
-    /// S1-177 P2, decision 5): [x, −y] pt for [`ifpdf_render::Options::translate`], on the canvas
-    /// of `media`.
+    /// The translation of every page from `-c "<</PageOffset [x y]>> setpagedevice"`: [x, −y] pt
+    /// for [`ifpdf_render::Options::translate`], on the canvas of `media`.
+    ///
     pub translate: Option<[f64; 2]>,
     /// `-s<PREFIX>Omitted=<file>`: the file of the records of what each drawn page leaves out
     /// (JSON Lines, one line per page).
     pub omitted: Option<String>,
 }
 
-/// The devices whose output is 1 bit (brief S1-177 P1, W5): `PageOffset` is refused there.
+/// The devices whose output is 1 bit: `PageOffset` is refused there.
 const ONE_BIT: [&str; 6] = [
     "tiffsep1",
     "tiffscaled",
@@ -110,9 +110,9 @@ pub const PROFILE_KEYS: [&str; 4] = [
     "OutputICCProfile",
 ];
 
-/// Profile keys of the render keys (brief S1-78-P3, item 10): the output profile of an object
-/// kind, the proof profile and the device link. Checked as [`PROFILE_KEYS`], on the CMYK
-/// devices only: the other families refuse the keys or take no action.
+/// Profile keys of the render keys: the output profile of an object kind, the proof profile
+/// and the device link. Checked as [`PROFILE_KEYS`], on the CMYK devices only: the other
+/// families refuse the keys or take no action.
 pub const COLOR_PROFILE_KEYS: [&str; 5] = [
     "VectorICCProfile",
     "TextICCProfile",
@@ -179,7 +179,7 @@ pub fn plan(items: &[Item], gs_device: Option<&str>) -> Result<Plan, CliError> {
     let mut raw_output = None;
     let mut canvas = Canvas::default();
     // A non-input key after the first input has no effect, as in gs (measurement A, 'P6, brief
-    // author'; brief P6a, item 4): the last value is looked up before the first input.
+    // author'): the last value is looked up before the first input.
     let first_input = items
         .iter()
         .position(|i| matches!(i, Item::Input(_)))
@@ -187,13 +187,13 @@ pub fn plan(items: &[Item], gs_device: Option<&str>) -> Result<Plan, CliError> {
     let before = &items[..first_input];
     // `-dNOSAFER` or `-dDELAYSAFER` with any value before the first input lift the refusal of `**`
     // in the output name, after an input they do not, `-dSAFER` does not bring it back (measurement
-    // D3, `measurements.md`, 'P6b, executor').
+    // D3).
     let safer = !before.iter().any(|i| {
         matches!(i, Item::Switch(s) if s.form == Form::D
             && matches!(s.name.as_str(), "NOSAFER" | "DELAYSAFER"))
     });
-    // `PageOffset` of `-c` (brief S1-177 P1, W5), found before the switches, which it may follow;
-    // a `-c` refusal stays in line order (below).
+    // `PageOffset` of `-c`, found before the switches, which it may follow; a `-c` refusal stays
+    // in line order (below).
     let offsets: Vec<(usize, [f64; 2])> = items
         .iter()
         .enumerate()
@@ -230,17 +230,17 @@ pub fn plan(items: &[Item], gs_device: Option<&str>) -> Result<Plan, CliError> {
         let input_key = INPUT_KEYS.contains(&switch.name.as_str());
         let acts =
             matches!(decision.class, Class::Supported | Class::Refused) || decision.cond.is_some();
-        // `--repair` applies to all inputs, wherever it stands (S1-61 P4).
+        // `--repair` applies to all inputs, wherever it stands.
         let anywhere = input_key || switch.form == Form::Repair;
         // Own keys as before, except `-d<PREFIX>Proof`: the proof device is not turned on after an
-        // input, like `-sDEVICE` (brief P5a, R1).
+        // input, like `-sDEVICE`.
         let own = switch
             .name
             .strip_prefix(PREFIX)
             .is_some_and(|name| name != "Proof");
-        // A device key after the first input is not applied, as in gs (measurement A; brief P6b,
-        // item 1 (a)): a `switch.ignored` warning once per name, with `-d<PREFIX>Strict` an error;
-        // it does not reach the write parameters. Input keys, `--repair` and own keys as before.
+        // A device key after the first input is not applied, as in gs (measurement A): a
+        // `switch.ignored` warning once per name, with `-d<PREFIX>Strict` an error; it does not
+        // reach the write parameters. Input keys, `--repair` and own keys as before.
         if !plan.inputs.is_empty() && !anywhere && !own {
             if acts || decision.class != Class::NoAction {
                 if plan.strict {
@@ -268,7 +268,7 @@ pub fn plan(items: &[Item], gs_device: Option<&str>) -> Result<Plan, CliError> {
                     format!("{}: {}", switch.raw, decision.hint),
                 ));
             }
-            // 'Not ready' of `pdfwrite` — by the owner of the row ('Seam with S1-52', item 6).
+            // 'Not ready' of `pdfwrite` — by the owner of the row.
             Class::NotReady if kind == Kind::Pdfwrite => {
                 crate::pdfwrite::plan::check(std::slice::from_ref(switch))?;
             }
@@ -296,8 +296,8 @@ pub fn plan(items: &[Item], gs_device: Option<&str>) -> Result<Plan, CliError> {
             }
             Class::Supported | Class::NoAction => {}
         }
-        // The last value of the named key before the first input applies, as in gs (diff review
-        // P2, item 9; brief P6a, item 4).
+        // The last value of the named key before the first input applies, as in gs.
+        //
         if let Some((name, value)) = decision.with
             && before
                 .iter()
@@ -330,8 +330,8 @@ pub fn plan(items: &[Item], gs_device: Option<&str>) -> Result<Plan, CliError> {
             }
         }
         match (switch.name.as_str(), &switch.value) {
-            // The output template and stdout for a rewinding file are at the place of `-o` (R10;
-            // diff review P1, item 6).
+            // The output template and stdout for a rewinding file are at the place of `-o`
+            // (R10).
             ("OutputFile", v) => {
                 raw_output = v.text().map(str::to_owned);
                 if kind != Kind::Null
@@ -345,7 +345,7 @@ pub fn plan(items: &[Item], gs_device: Option<&str>) -> Result<Plan, CliError> {
                     || (kind == Kind::Cmyk && COLOR_PROFILE_KEYS.contains(&name)) =>
             {
                 // Only the last switch of the name before the first input is opened and checked,
-                // as in gs; an earlier one is dropped silently (S1-132 P1).
+                // as in gs; an earlier one is dropped silently.
                 plan.profiles.retain(|(key, _, _)| key != name);
                 if let Some(path) = v.text() {
                     plan.profiles
@@ -361,22 +361,22 @@ pub fn plan(items: &[Item], gs_device: Option<&str>) -> Result<Plan, CliError> {
                 }
             }
             // The size keys before the first input: the canvas on CMYK and `txtwrite`, the start
-            // size on every device (S1-122).
+            // size on every device.
             _ if plan.inputs.is_empty() => canvas.take(switch),
             _ => {}
         }
     }
     let axes = plan.resolution.unwrap_or([f64::from(plan.ppi); 2]);
     plan.start = canvas.size(axes);
-    // The canvas on CMYK, `txtwrite`, and RGB and gray (brief S1-177 P2, decision 6).
+    // The canvas on CMYK, `txtwrite`, and RGB and gray.
     if matches!(
         kind,
         Kind::Cmyk | Kind::Text | Kind::Rgb | Kind::Gray | Kind::RgbDevice | Kind::GrayDevice
     ) {
         plan.media = canvas.media(axes);
     }
-    // Route (B) of `PageOffset` (brief S1-177 P2, decision 5): the page translated on the plan's
-    // own canvas.
+    // Route (B) of `PageOffset`: the page translated on the plan's own canvas.
+    //
     if !offsets.is_empty() {
         plan.translate = Some(page_offset(&offsets, first_input, &plan, &canvas)?);
     }
@@ -400,10 +400,10 @@ pub fn plan(items: &[Item], gs_device: Option<&str>) -> Result<Plan, CliError> {
     Ok(plan)
 }
 
-/// The translation of `PageOffset` [x y] (brief S1-177 P2, decision 5): [x, −y] pt, y > 0 moving
-/// the page down, after its refusals (brief S1-177 P1, W5), each `postscript.setpagedevice`: a
-/// second fragment, one after the first input, a device that is not a contone raster,
-/// `-dDownScaleFactor` above 1, `-dPDFFitPage`.
+/// The translation of `PageOffset` [x y]: [x, −y] pt, y > 0 moving the page down, after its
+/// refusals, each `postscript.setpagedevice`: a second fragment, one after the first input, a
+/// device that is not a contone raster, `-dDownScaleFactor` above 1, `-dPDFFitPage`.
+///
 fn page_offset(
     offsets: &[(usize, [f64; 2])],
     first_input: usize,
@@ -451,8 +451,8 @@ fn page_offset(
     Ok([*x, -*y])
 }
 
-/// Canvas keys in line order (brief S1-78 P2a, item 5; ruling of the coordinator on
-/// `stop.md` — `docs/tasks/S1-78/review.md`; measurement — `measurements.md`, 'P2a, step 0').
+/// Canvas keys in line order.
+///
 #[derive(Clone, Copy, Debug, Default)]
 struct Canvas {
     /// `-dFIXEDMEDIA` or `-g` — any value.
@@ -470,7 +470,7 @@ struct Canvas {
     paper: Option<[f64; 2]>,
 }
 
-/// The default gs medium is Letter (measurement; FACTS, 'gs CLI').
+/// The default gs medium is Letter (measurement).
 const LETTER: [f64; 2] = [612.0, 792.0];
 
 impl Canvas {
@@ -504,9 +504,9 @@ impl Canvas {
         }
     }
 
-    /// The size at resolution `axes` (S1-122, item 1 and C1): per axis the POINTS key, then pixels
-    /// · 72 / r, then Letter's side; `-sPAPERSIZE` only when none of these keys is given, on
-    /// either axis, in any order (`s1122_start`, `s1122_keys`).
+    /// The size at resolution `axes`: per axis the POINTS key, then pixels · 72 / r, then Letter's
+    /// side; `-sPAPERSIZE` only when none of these keys is given, on either axis, in any order
+    /// (`s1122_start`, `s1122_keys`).
     fn size(&self, axes: [f64; 2]) -> [f64; 2] {
         let keyed = self.points.iter().chain(&self.pixels).any(Option::is_some);
         let paper = self.paper.filter(|_| !keyed).unwrap_or(LETTER);
@@ -535,7 +535,7 @@ impl Canvas {
 }
 
 /// Output by name: template (`output::parse`), stdout of a rewinding device and `**` at
-/// `-dSAFER` (`output::stars`; brief P6b, item 1 (v)).
+/// `-dSAFER` (`output::stars`).
 fn output_of(raw: &str, device: &Device, kind: Kind, safer: bool) -> Result<Output, CliError> {
     let out = output::parse(raw)?;
     if let Output::File(t) = &out
@@ -564,7 +564,7 @@ fn output_of(raw: &str, device: &Device, kind: Kind, safer: bool) -> Result<Outp
 /// The device (R2, R3): `-dNODISPLAY` is stronger than `-sDEVICE` (`Use.html`; measurement P1,
 /// Table E); of several `-sDEVICE` before the first input the last (§1, §2 E); else `GS_DEVICE`.
 /// The proof — with `-d<PREFIX>Proof` before the first input; after an input the key does not turn
-/// it on, like `-sDEVICE` (brief P5a, R1). Also whether the proof is on.
+/// it on, like `-sDEVICE`. Also whether the proof is on.
 fn device(items: &[Item], gs_device: Option<&str>) -> Result<(&'static Device, bool), CliError> {
     let mut name = None;
     let mut null = false;
@@ -615,7 +615,7 @@ fn device(items: &[Item], gs_device: Option<&str>) -> Result<(&'static Device, b
 
 /// Record an input key. `FirstPage` below 1 — from the first page, `LastPage` below 1 — no
 /// pages (`pages::select`): as gs when `FirstPage` comes after `LastPage`
-/// (`measurements.md`, part P1, Table G; the help is silent on numbers below 1).
+/// (Table G; the help is silent on numbers below 1).
 fn input_keys(keys: &mut InputKeys, switch: &Switch) -> Result<(), CliError> {
     let bad = || {
         CliError::new(
@@ -661,8 +661,8 @@ mod tests {
     use super::super::parse::parse;
     use super::plan;
 
-    /// T3 (S1-122, C1): on the fixed canvas `-sPAPERSIZE` is ignored beside a POINTS key; the
-    /// other axis is Letter's (`s1122_start` `gscfw`: 300 × 792).
+    /// On the fixed canvas `-sPAPERSIZE` is ignored beside a POINTS key; the other axis is
+    /// Letter's (`s1122_start` `gscfw`: 300 × 792).
     #[test]
     fn paper_size_is_ignored_beside_a_size_key_on_the_canvas() {
         let line = "-sDEVICE=tiff32nc -dFIXEDMEDIA -sPAPERSIZE=a4 -dDEVICEWIDTHPOINTS=300 -o Out.tif In.pdf";

@@ -1,6 +1,6 @@
-//! S1-52 P1g: spot colourants to process by the `run` step (`Plan::inks`) — without colour as
-//! `ifpdf_inks` with `touch_contents`, with colour — one transaction, the rule 'ICC in the file =
-//! P', refusals of the P1e kinds, combinations, atomicity, determinism.
+//! Spot colourants to process by the `run` step (`Plan::inks`) — without colour as `ifpdf_inks`
+//! with `touch_contents`, with colour — one transaction, the rule 'ICC in the file = P', refusals
+//! of the P1e kinds, combinations, atomicity, determinism.
 use std::sync::Arc;
 
 use ifpdf_content::edit::resolve;
@@ -438,8 +438,8 @@ fn combinations_with_black() {
         let report = result.expect("black and inks");
         assert_eq!(report.inks.as_ref().map(|i| i.definitions), Some(1));
         assert_eq!(space_entry(&bytes, 3, "CS1"), cmyk());
-        // Diff review P1d–P3, G3: the black step ran too. The near-black RGB fill beside
-        // the spot is its one vector paint, with the black mark in the content.
+        // The black step ran too. The near-black RGB fill beside the spot is its one
+        // vector paint, with the black mark in the content.
         let with_colors = colors.is_some();
         assert_eq!(report.black.vector, (1, 0), "colors: {with_colors}");
         let after = Document::open(Bytes::from(bytes), &OpenLimits::default()).expect("open");
@@ -448,10 +448,10 @@ fn combinations_with_black() {
     }
 }
 
-/// Diff review P1d–P3, G6: at a gray target the Separation over DeviceCMYK painted as `/CS1` is in
-/// the alternate map with g of one output, and the `/Colorants` entry of the NChannel is the same
-/// definition (alternate and tint record 6). The NChannel mix sums CMYK, so `ifpdf-inks` refuses
-/// the mix itself instead of adding a gray value into the cyan slot. Bytes unchanged.
+/// At a gray target the Separation over DeviceCMYK painted as `/CS1` is in the alternate map with
+/// g of one output, and the `/Colorants` entry of the NChannel is the same definition (alternate
+/// and tint record 6). The NChannel mix sums CMYK, so `ifpdf-inks` refuses the mix itself instead
+/// of adding a gray value into the cyan slot. Bytes unchanged.
 #[test]
 fn nchannel_colorant_mix_refused_off_cmyk() {
     let spot = "[/Separation /SpotA /DeviceCMYK 6 0 R]";
@@ -511,8 +511,8 @@ fn paint_color(text: &str) -> Vec<f64> {
 /// Step 4.3 (decision 5): at gray and RGB every replaced definition leaves in the model's
 /// Device space, no DeviceN. The numbers are those of the colors step alone on the tint
 /// function's value painted directly in the alternate (a second road to the same answer:
-/// the vector conversion, checked against lcms constants by S1-72), within the sampling
-/// of g (1024 nodes, 16 bits).
+/// the vector conversion), within the sampling of g (1024 nodes, 16 bits).
+///
 #[test]
 fn gray_and_rgb_targets_compose() {
     let lab = "[/Lab << /WhitePoint [0.9505 1 1.089] >>]";
@@ -540,7 +540,7 @@ fn gray_and_rgb_targets_compose() {
             let report = result.expect(&what);
             assert_eq!(report.inks.as_ref().map(|i| i.definitions), Some(1));
             assert!(!bytes.windows(7).any(|w| w == b"DeviceN"), "{what}");
-            // DeviceGray is left as it is at every model (S1-72 V1 (A)).
+            // DeviceGray is left as it is at every model.
             let left = match alternate {
                 "/DeviceGray" => "DeviceGray",
                 _ => device,
@@ -570,15 +570,15 @@ fn gray_and_rgb_targets_compose() {
     }
 }
 
-/// Coordinator ruling 2026-12-06 (S1-52 P1d–P3, question 2, option (b)): a replaced
-/// definition the pass does not reach, with its alternate off the target, is converted in
-/// the context of uncalled streams (the default intent), not refused. Here: an unused
-/// resource entry (`/CS2`) and the entry of a form nobody calls (`/CS3`), both over Lab,
-/// beside a spot painted under `/Perceptual`. At every model the run succeeds and both
-/// entries leave in the model's Device space. The form's content is a second road to one
-/// answer: it equals the page content of a document that paints the same definition with
-/// the default intent (at CMYK that page painted under `/Perceptual` has other numbers, so
-/// the painted spot's intent is not carried over).
+/// A replaced definition the pass does not reach, with its alternate off the target, is
+/// converted in the context of uncalled streams (the default intent), not refused. Here:
+/// an unused resource entry (`/CS2`) and the entry of a form nobody calls (`/CS3`), both
+/// over Lab, beside a spot painted under `/Perceptual`. At every model the run succeeds
+/// and both entries leave in the model's Device space. The form's content is a second road
+/// to one answer: it equals the page content of a document that paints the same definition
+/// with the default intent (at CMYK that page painted under `/Perceptual` has other
+/// numbers, so the painted spot's intent is not carried over).
+///
 #[test]
 fn unreached_definition_composed_with_default_intent() {
     let lab = "[/Lab << /WhitePoint [0.9505 1 1.089] >>]";
@@ -936,10 +936,10 @@ fn overprint_zero_not_wrapped() {
     assert_eq!(report.devicen + report.devicen_settings, 0, "{report:?}");
     let out = Document::open(Bytes::from(bytes), &OpenLimits::default()).expect("open");
     assert!(!content(&out).contains("DeviceN"));
-    // Decision 5: a composed definition (alternate DeviceRGB, white at tint 0, so every
-    // channel of g is zero there) under `OP` + `OPM 1`: the S1-43 rule on g — the page is
-    // that of the colors step alone (alternate DeviceCMYK with g) and then S1-43 alone —
-    // and no T5 DeviceN.
+    //
+    //
+    //
+    //
     let composed = || {
         doc(
             "/Resources << /ExtGState << /GS1 << /OP true /op true /OPM 1 >> >> \
@@ -958,8 +958,8 @@ fn overprint_zero_not_wrapped() {
     assert_eq!(text, two_step(composed(), &target(P, P)).1);
     assert!(!text.contains("DeviceN"));
     // ICC in the file = P = PSO: the count and the stream output — as for DeviceCMYK at the same
-    // target (the rule '= P' is also carried by the preliminary walk of `ifpdf-inks`: otherwise the
-    // colourant trace and the overprint wrappers diverge from the write — brief review, A6).
+    // target.
+    //
     let pso = target(PSO, PSO);
     let (device, device_bytes) = ran(make("/DeviceCMYK"), &plan(Some(pso.clone())));
     let device = device.expect("DeviceCMYK");
@@ -1247,7 +1247,7 @@ fn spot_in_soft_mask() {
 
 /// NChannel `[/Cyan /SpotA]`: the process components are interpreted in `/Process /ColorSpace`
 /// (ISO 32000-2, Table 71). Not on P (ICC PSO) — the refusal 'not on destination' with a place,
-/// bytes are the old ones; `/DeviceCMYK` — DeviceCMYK (diff review P1g, D1).
+/// bytes are the old ones; `/DeviceCMYK` — DeviceCMYK.
 #[test]
 fn nchannel_process_space_on_destination() {
     let make = |process: &str| {
@@ -1279,7 +1279,7 @@ fn nchannel_process_space_on_destination() {
 
 /// A soft mask with `/DefaultGray` in its own resources and a spot colourant with a DeviceGray
 /// alternate: the colour leaves the mask's `/DefaultGray` byte for byte, the region does not change
-/// — conversion with no refusal (diff review P1g, D3; ISO 32000-2 §8.6.5.6).
+/// — conversion with no refusal (ISO 32000-2 §8.6.5.6).
 #[test]
 fn mask_default_gray_kept() {
     let d = doc(
@@ -1314,9 +1314,9 @@ fn mask_default_gray_kept() {
 }
 
 /// An ICC alternate = P under a PSO `/DefaultCMYK` in the same region: a refusal — by the alternate
-/// after substitution, not by the region (`result-P1g.md`, 'Deviations'): conversion with no
-/// refusal, `/DefaultCMYK` is removed by the colour step, the spot colourant — f(t) in DeviceCMYK
-/// (diff review P1g, D5).
+/// after substitution, not by the region: conversion with no refusal, `/DefaultCMYK` is removed by
+/// the colour step, the spot colourant — f(t) in DeviceCMYK.
+///
 #[test]
 fn icc_p_alternate_under_default_cmyk() {
     let d = doc(
@@ -1452,11 +1452,11 @@ fn composed_and_as_is_contexts_refused() {
     );
 }
 
-/// Security review 2026-12-06 (engine principle 7): the pass looks a colour space up among
-/// the replaced inks spaces met so far, so many definitions times many operators must count
-/// against `Limits::work`. Two pages of the same operators: one definition used 1 000 times
-/// passes a work limit that 200 definitions used 5 times each exceed — `pdf.limit`, the
-/// document bytes unchanged.
+/// The pass looks a colour space up among the replaced inks spaces met so far, so many
+/// definitions times many operators must count against `Limits::work`. Two pages of the
+/// same operators: one definition used 1 000 times passes a work limit that 200 definitions
+/// used 5 times each exceed — `pdf.limit`, the document bytes unchanged.
+///
 #[test]
 fn replaced_spaces_scan_is_charged() {
     let page = |definitions: usize| {
@@ -1485,11 +1485,11 @@ fn replaced_spaces_scan_is_charged() {
     run(&mut many, &plan(Some(target(P, P))), &Limits::default()).expect("default limits");
 }
 
-/// The alternate map is keyed by the definition (coordinator ruling 2026-12-07, option
-/// (a)): two definitions with equal direct tint dictionaries and different alternates
-/// (DeviceCMYK, kept as it is; ICC off P, composed), painted from two holders (the page and
-/// a form it calls), convert each by its own alternate. Each paints the numbers it has in
-/// a document without the other definition, and the two differ.
+/// The alternate map is keyed by the definition: two definitions with equal direct tint
+/// dictionaries and different alternates (DeviceCMYK, kept as it is; ICC off P, composed),
+/// painted from two holders (the page and a form it calls), convert each by its own
+/// alternate. Each paints the numbers it has in a document without the other definition,
+/// and the two differ.
 #[test]
 fn equal_tint_records_of_two_holders_do_not_share_a_composition() {
     let c1 = "[0.34 1 0 0]";
@@ -1562,7 +1562,7 @@ fn strips() -> String {
     text
 }
 
-/// The refusal of «Ruling 5, replaced after the measurement» (`review.md`, 2026-12-07).
+/// The refusal of «Ruling 5, replaced after the measurement».
 const KEPT_FRAME: &str = "not supported yet: replaced ink with an alternate off the target inside a kept \
                           non-target frame";
 
@@ -1616,18 +1616,18 @@ const MASK_CONTENT: &[u8] = b"/GS1 gs 0 0 0 1 k 0 0 8 8 re f";
 /// The frame's own colour operator: the colours step leaves it byte for byte.
 const OWN: &str = "1 0 0 rg 0 0 8 1 re f ";
 
-/// «Ruling 5, replaced after the measurement» (`review.md`, 2026-12-07), (i): a replaced
-/// definition whose alternate is off the target (Lab), painted inside a luminosity mask
-/// over a gray or an RGB group, is refused by name before any edit: composed there, its
-/// numbers would be converted once more by the reader and the colour would move
-/// (`measurements.md`: up to 88 levels in a mask). The refusal wins when the page paints
-/// the same definition too.
+/// «Ruling 5, replaced after the measurement», (i): a replaced definition whose
+/// alternate is off the target (Lab), painted inside a luminosity mask over a gray or an
+/// RGB group, is refused by name before any edit: composed there, its numbers would be
+/// converted once more by the reader and the colour would move (up to 88 levels in a
+/// mask). The refusal wins when the page paints the same definition too.
 ///
-/// Second delta review (`review.md`, rulings of 2026-12-07). S1: the same for an ink
-/// colour the caller set and the frame paints by inheritance (the place is the frame's
-/// operator). M1: the roads other than `cs` in the frame's own stream (`sh`, an isolated
-/// group of another space inside a mask over a DeviceCMYK group). M2: at a gray target a
-/// DeviceCMYK group is not the target's own space.
+///
+/// S1: the same for an ink colour the caller set and the frame paints by inheritance
+/// (the place is the frame's operator). M1: the roads other than `cs` in the frame's own
+/// stream (`sh`, an isolated group of another space inside a mask over a DeviceCMYK
+/// group). M2: at a gray target a DeviceCMYK group is not the target's own space.
+///
 #[test]
 fn composed_ink_in_kept_frame_of_another_space_refused() {
     let spot = sep(LAB, "[55 60 20]");
@@ -1799,7 +1799,7 @@ fn composed_ink_in_kept_frame_of_the_target_space() {
     // render is not compared: ISO 32000-2 §11.5.3 converts the group's colour «to
     // luminosity … depending on the group's colour space», and `ifpdf-render` takes the
     // luminosity of the source's Lab paint without the group's DeviceCMYK (measured 57
-    // levels; `measurements.md`, a `For QUEUE` line of `result.md`).
+    // levels).
     let body = format!("{OWN}{}", strips());
     let mask = || framed(MASK_PAGE, MASK_CONTENT, "/CS /DeviceCMYK", &body, &spot, "");
     let (result, bytes) = ran(mask(), &plan(Some(target(P, P))));
@@ -1812,9 +1812,9 @@ fn composed_ink_in_kept_frame_of_the_target_space() {
         format!("{OWN}{on_page}")
     );
 
-    // Second delta review, M2: «the target's own space» is the model's, not DeviceCMYK. At
-    // a gray target a mask over a DeviceGray group is composed: the ink's part of the
-    // mask's stream is what the page case writes at that target.
+    // «the target's own space» is the model's, not DeviceCMYK. At a gray target a mask
+    // over a DeviceGray group is composed: the ink's part of the mask's stream is what the
+    // page case writes at that target.
     let gray = || plan(Some(model_target(Model::Gray)));
     let (result, bytes) = ran(page(), &gray());
     result.expect("the page case at gray");
@@ -1839,9 +1839,9 @@ fn composed_ink_in_kept_frame_of_the_target_space() {
 /// Whether the raster sample at (row from the top, column) is inside a box.
 type Inside = fn(usize, usize) -> bool;
 
-/// Coordinator ruling 2026-12-07 on question 6 (diff review G4): an image and a type 2
-/// shading of a composed spot over Lab against the source composite (the ink without a
-/// plate), by T13 in the box of each object, as written for sampled data.
+/// An image and a type 2 shading of a composed spot over Lab against the source
+/// composite (the ink without a plate), by T13 in the box of each object, as written
+/// for sampled data.
 #[test]
 fn image_and_shading_of_composed_lab_spot() {
     for c1 in ["[55 60 20]", "[70 -40 50]", "[30 20 -60]", "[90 0 0]"] {
@@ -1898,11 +1898,11 @@ fn image_and_shading_of_composed_lab_spot() {
     }
 }
 
-/// Coordinator ruling 2026-12-07 on question 3 (deviation 16): a form sets a tint in the
-/// caller's ink space (`scn` without `cs`); the definition has a DeviceGray alternate under
-/// the page's `/DefaultGray`, so the inherited space carries the substituted alternate and
-/// the map holds the definition by the file's one. The definition cannot be told: the
-/// named refusal, not a guess; the document bytes stay.
+/// A form sets a tint in the caller's ink space (`scn` without `cs`); the definition has a
+/// DeviceGray alternate under the page's `/DefaultGray`, so the inherited space carries the
+/// substituted alternate and the map holds the definition by the file's one. The definition
+/// cannot be told: the named refusal, not a guess; the document bytes stay.
+///
 #[test]
 fn inherited_ink_color_of_unknown_definition_refused() {
     let d = doc(

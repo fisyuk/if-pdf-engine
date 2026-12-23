@@ -1,16 +1,16 @@
-//! Rows of real gs callers (brief S1-47 P6a, item 6; `design.md`, table 'P6'):
-//! verbatim from the sources, file places are `{in}`, `{in2}`, `{in3}`, `{ps}` (a file of one
-//! space), `{x3}` (the dummy `PDFX_def.ps`). Shared by the `callers` test and the stand.
+//! Rows of real gs callers: verbatim from the sources, file places are `{in}`, `{in2}`,
+//! `{in3}`, `{ps}` (a file of one space), `{x3}` (the dummy `PDFX_def.ps`). Shared by the
+//! `callers` test and the stand.
 
 /// A caller row: table number, device, arguments with the file places `{in}`,
 /// `{in2}`, `{in3}`, `{ps}`, `{x3}`.
 pub struct Row {
     pub n: &'static str,
     pub device: &'static str,
-    /// Codes of the 'Expectation' column (`design.md`, 'P6'): our code 1 is allowed only with them,
-    /// empty: only outcome (a) (brief item 6, A-6). Row 1 is `switch.unsupported` on a page with an
-    /// annotation that the modes paint differently; row 14 is `pages.none` on an input shorter than
-    /// 5 pages.
+    /// Codes of the 'Expectation' column: our code 1 is allowed only with them, empty: only outcome
+    /// (a). Row 1 is `switch.unsupported` on a page with an annotation that the modes paint
+    /// differently; row 14 is `pages.none` on an input shorter than 5 pages.
+    ///
     pub codes: &'static [&'static str],
     pub args: &'static [&'static str],
 }
@@ -185,8 +185,8 @@ pub const ROWS: &[Row] = &[
     },
     // The same file, `generate_pdfa`, lines 510–534: `pdf_version` is `1.5` by default, compression
     // is the `else` branch (lines 451–454), `jpeg_quality` is 95 by default, `pdfa_part` is `2`,
-    // `stop_on_error`, `jpeg_maxdpi`, `subset_fonts=False` are not set. S1-88: the level 1.5 lowers
-    // the 1.7 input; the code comes from the PDF/A-2 rules on its DeviceRGB (pdfa2:6.2.4.3-2) under
+    // `stop_on_error`, `jpeg_maxdpi`, `subset_fonts=False` are not set. The level 1.5 lowers the
+    // 1.7 input; the code comes from the PDF/A-2 rules on its DeviceRGB (pdfa2:6.2.4.3-2) under
     // policy 1, the same at level 1.7.
     Row {
         n: "9",
@@ -214,8 +214,8 @@ pub const ROWS: &[Row] = &[
     },
     // https://ghostscript.readthedocs.io/en/gs10.08.0/VectorDevices.html (PDF/X-3):
     // `PDFX_def.ps` is the dummy `x3def.ps`, `input.ps` is the input.
-    // S1-88: `-dPDFX=3` is accepted; the dummy `{x3}` (`%!PS` alone, no `pdfmark`) is not
-    // a definition file the engine reads, so the run stops on it.
+    // `-dPDFX=3` is accepted; the dummy `{x3}` (`%!PS` alone, no `pdfmark`) is not a
+    // definition file the engine reads, so the run stops on it.
     Row {
         n: "10",
         device: "pdfwrite",
@@ -296,8 +296,8 @@ pub const ROWS: &[Row] = &[
     Row {
         n: "15",
         device: "pdfwrite",
-        // Conversion to gray (S1-72 P4): images and shadings until S1-52 P2, P3; a group and
-        // a context are `run` refusals.
+        //
+        //
         codes: &[
             "transform.not_ready",
             "transform.context",

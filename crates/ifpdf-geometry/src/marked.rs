@@ -1,6 +1,6 @@
-//! Marked content by the walker (brief S1-262, D2–D9; ISO 32000-2, 14.6): the run-wide `BMC`/`BDC`
-//! stack mirrored from the operator events, the distinct levels some object is painted under, and
-//! the raw trees of their property lists.
+//! Marked content by the walker (ISO 32000-2, 14.6): the run-wide `BMC`/`BDC` stack mirrored from
+//! the operator events, the distinct levels some object is painted under, and the raw trees of
+//! their property lists.
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;

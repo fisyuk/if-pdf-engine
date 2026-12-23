@@ -1,6 +1,6 @@
 /*
- * Shim of ifpdf-icc over LittleCMS 2.19.1 (brief S1-23, item 8) — the only
- * thing that Rust calls. There is no global mutable state.
+ * Shim of ifpdf-icc over LittleCMS 2.19.1 — the only thing that Rust
+ * calls. There is no global mutable state.
  *
  * Context scheme (R1): every transform has its own lcms2 context with a memory
  * plug-in and an error handler. Both profiles are opened in it, the transform
@@ -15,16 +15,16 @@
  * built-in lcms2 limit of 512 MB per allocation (cmserr.c). A request of zero
  * size is NULL without a flag, as in lcms2.
  *
- * Reserve (diff review, item 2): a request over the budget raises the limit
- * flag, and the result of the call is the refusal 'limit'. But a small request
- * (up to PDFE_ICC_SMALL bytes) still gets memory from the reserve — not more
- * than PDFE_ICC_RESERVE bytes over the budget per context. lcms2 2.19.1 does
- * not check some small allocations for NULL: the profile mutex (defMtxCreate,
- * cmserr.c:592; defMtxDestroy, cmserr.c:600) and the copy of a stage matrix
- * (MatrixElemDup, cmslut.c:352); NULL there is a process crash (SIGSEGV at
- * budgets of 3 979 and 38 362 bytes). A large request over the budget and a
- * request over the reserve are NULL.
- */
+ * Reserve: a request over the budget raises the limit flag, and the result of
+ * the call is the refusal 'limit'. But a small request (up to PDFE_ICC_SMALL
+ * bytes) still gets memory from the reserve — not more than PDFE_ICC_RESERVE
+ * bytes over the budget per context. lcms2 2.19.1 does not check some small
+ * allocations for NULL: the profile mutex (defMtxCreate, cmserr.c:592;
+ * defMtxDestroy, cmserr.c:600) and the copy of a stage matrix (MatrixElemDup,
+ * cmslut.c:352); NULL there is a process crash (SIGSEGV at budgets of 3 979
+ * and 38 362 bytes). A large request over the budget and a request over the
+ * reserve are NULL.
+*/
 
 #include <limits.h>
 #include <math.h>
@@ -320,7 +320,7 @@ static cmsHPROFILE open_profile(cmsContext ctx, const uint8_t *bytes, size_t len
   return cmsOpenProfileFromMemTHR(ctx, bytes, (cmsUInt32Number)len);
 }
 
-/* Models of the facade → lcms2 formats, always 16 bit (brief, item 9). */
+/* Models of the facade → lcms2 formats, always 16 bit. */
 static cmsUInt32Number model_format(int model) {
   switch (model) {
   case 0: return TYPE_GRAY_16;
@@ -331,7 +331,7 @@ static cmsUInt32Number model_format(int model) {
   }
 }
 
-/* ---- black point compensation modes (S1-50 landing 8) --------------------
+/* ---- black point compensation modes --------------------
  *
  * `bpc` of pdfe_icc_transform_new and pdfe_icc_transform_chain: 0 none, 1 the
  * lcms flag, 2 ISO 18619 (per pair: chains of three and more profiles take the
@@ -360,7 +360,7 @@ static cmsUInt32Number model_format(int model) {
  * Gray, RGB, CMYK, Lab, device link and named colour classes and a
  * destination without a PCS -> data transform are outside ISO 18619 §4.1:
  * the lcms flag. Black preserving intents (10-15) keep the lcms flag
- * semantics. Reference: docs/tasks/S1-50/method/s150_bpc_iso.py. */
+ * semantics. */
 
 #define PDFE_ICC_BPC_NONE 0
 #define PDFE_ICC_BPC_LCMS 1
@@ -855,8 +855,8 @@ static int transform_build(const pdfe_icc_side *sides, int count, int multi,
          lcms flag at every step when `bpc` is not 0. The mode is defined per
          source/destination pair; for three and more profiles the shim builds no
          per-pair mode, and at Perceptual and Saturation with compensation on such
-         a chain carries the "differs from lcms" mark (kind C12; S1-50 ruling of
-         2026-12-07). */
+         a chain carries the "differs from lcms" mark (kind C12).
+*/
       xf = cmsCreateMultiprofileTransformTHR(t->context, profiles, (cmsUInt32Number)count,
                                              in_format, out_format,
                                              (cmsUInt32Number)intent, t->flags);

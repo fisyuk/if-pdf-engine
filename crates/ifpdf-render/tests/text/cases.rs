@@ -1,7 +1,7 @@
-//! The cases of the text synthetics (brief S1-18, A5): a generator by the columns of the table §19
-//! of `research/25` and own families P, R, Sh, K, O, T, N. The seeds and the number of cases of
-//! each family are here; a change of the generator after the first comparison is a row of
-//! `result.md`.
+//
+//
+//
+//
 #![allow(dead_code)]
 
 use std::sync::Arc;
@@ -9,7 +9,7 @@ use std::sync::Arc;
 use crate::build::{FontDef, Page, Program, fixture, fmt, ls, pdf_string, stream};
 use crate::common::Lcg;
 
-/// Before S1-24 for cases 118 and 119; since S1-24 the stroke is ready (brief S1-24, R12).
+//
 pub const STROKE_T3: &str = "R4 обводка (S1-24)";
 
 /// The expectation of a case.
@@ -17,15 +17,15 @@ pub const STROKE_T3: &str = "R4 обводка (S1-24)";
 pub enum Expect {
     /// 'Matched' with gs, `missing() == []`.
     Match,
-    /// The show left out with its `font` record where gs draws (S1-263 P5-6, as the r11 harness
-    /// after the coordinator's ruling on the P5 step 4 stop): the file holds the own hash with
-    /// `left:`; `with_gs` reports the difference from gs, and the line is stale when the own
-    /// equals gs.
+    /// The show left out with its `font` record where gs draws: the file holds the own hash
+    /// with `left:`; `with_gs` reports the difference from gs, and the line is stale when the
+    /// own equals gs.
+    ///
     LeftOut,
 }
 
-/// The gs result from the table §19 (one more check, brief A5): the number of painted pixels of the
-/// plate and the box of K (columns and rows inclusive) at `ppi`.
+/// The gs result from the table §19 (one more check): the number of painted pixels of the plate and
+/// the box of K (columns and rows inclusive) at `ppi`.
 #[derive(Clone, Debug, Default)]
 pub struct Check {
     pub ppi: u32,
@@ -50,17 +50,17 @@ pub struct Case {
     pub same: Option<String>,
     /// MediaBox, pt: the gs frame at ppi is [`Case::frame`].
     pub size: (f64, f64),
-    /// A known difference of gs from the standard (Ilya's decision of 2026-11-29 'the standard wins
-    /// over gs'): the reference is gs on an equivalent input where the behaviour by the standard is
-    /// written explicitly, and the clause of the standard.
+    /// A known difference of gs from the standard: the reference is gs on an equivalent input where
+    /// the behaviour by the standard is written explicitly, and the clause of the standard.
+    ///
     pub standard: Option<(Equivalent, &'static str)>,
-    /// The symbolic fonts of the engine in the reference recipe (brief S1-74, R6): the map rows
-    /// `/Symbol`, `/ZapfDingbats` to the Type 1 programs of the substitution. Only for these cases:
-    /// for the others the cache key is as before.
+    /// The symbolic fonts of the engine in the reference recipe: the map rows `/Symbol`,
+    /// `/ZapfDingbats` to the Type 1 programs of the substitution. Only for these cases: for the
+    /// others the cache key is as before.
     pub symbolic: bool,
-    /// The gs reading without a gs mode of glyph choice (brief S1-74, A3): the page that the own
-    /// render draws by the standard as gs does is the original file (for a Type 1 substitution gs
-    /// does not apply the encoding name: the same page without `/Encoding`).
+    /// The gs reading without a gs mode of glyph choice: the page that the own render draws by
+    /// the standard as gs does is the original file (for a Type 1 substitution gs does not apply
+    /// the encoding name: the same page without `/Encoding`).
     pub gs_reading: Option<Vec<u8>>,
 }
 
@@ -69,14 +69,14 @@ pub struct Case {
 pub enum Equivalent {
     /// The own file.
     Page(Vec<u8>),
-    /// The contour of the pieces of its own stroke as a fill at 72 ppi (`stroke/contour.rs`,
-    /// S1-24): a page in device pixels has in gs the same grid at any resolution of the case. The
-    /// case is only a text stroke in one colourant K without a clip; the equivalence is checked by
+    /// The contour of the pieces of its own stroke as a fill at 72 ppi (`stroke/contour.rs`): a
+    /// page in device pixels has in gs the same grid at any resolution of the case. The case is
+    /// only a text stroke in one colourant K without a clip; the equivalence is checked by
     /// `hashes` (the own render of the contour = the own render of the case).
     Contour,
 }
 
-/// Four resolutions for pages of at most 100 × 100 pt (brief A5).
+/// Four resolutions for pages of at most 100 × 100 pt.
 pub const PPIS: [u32; 4] = [72, 150, 300, 600];
 
 pub fn ppis(own: &[u32], page: &Page) -> Vec<u32> {
@@ -107,7 +107,7 @@ pub fn case(name: impl Into<String>, page: &Page, own: &[u32], expect: Expect) -
 
 /// Bytes per pixel of the page frame: 4 channels × 2 bytes (`psdcmyk16`; `tiffsep` has fewer).
 pub const FRAME_BYTES: u64 = 8;
-/// The largest gs frame, bytes (the coordinator's load rule of 2026-11-29: at most 4 GB).
+/// The largest gs frame, bytes (at most 4 GB).
 pub const FRAME_LIMIT: u64 = 4_000_000_000;
 /// The components of the gs frame of the plate recipe: 4 + `-dMaxSpots=60`.
 pub const GS_COMPONENTS: u64 = 64;
@@ -164,12 +164,12 @@ impl Case {
         pixels(self.size.0, self.size.1, ppi) * GS_COMPONENTS * bytes
     }
 
-    /// The memory of the gs frames by the plate recipe, bytes (the measurement of
-    /// `measurements.md`, 'gs memory' and 'The gsref recipe: variant 3, the full comparison'): gs
-    /// opens the device on Letter (612 × 792 pt), then on the page; a frame of at most
-    /// [`gs_max_bitmap`] it keeps whole, a larger one it cuts into bands (their memory is tens of
-    /// MB, here 0). The sum is an upper bound: the measured peak is closer to the larger of the
-    /// two.
+    /// The memory of the gs frames by the plate recipe, bytes: gs opens the device on Letter (612
+    /// × 792 pt), then on the page; a frame of at most [`gs_max_bitmap`] it keeps whole, a larger
+    /// one it cuts into bands (their memory is tens of MB, here 0). The sum is an upper bound:
+    /// the measured peak is closer to the larger of the two.
+    ///
+    ///
     pub fn gs_frame(&self, ppi: u32, bytes: u64) -> u64 {
         let whole = |frame: u64| if frame <= gs_max_bitmap() { frame } else { 0 };
         whole(pixels(612.0, 792.0, ppi) * GS_COMPONENTS * bytes) + whole(self.gs_page(ppi, bytes))
@@ -241,11 +241,11 @@ pub fn ls_font() -> FontDef {
     FontDef::tt(ls())
 }
 
-/// The standard's clauses for the known differences of gs (Ilya's decision of 2026-11-29 'the
-/// standard wins over gs', `result.draft.md`, the table of the comparison of rules).
+/// The standard's clauses for the known differences of gs.
+///
 pub const CLIP_NO_GLYPHS: &str = "ISO 32000-1 §9.3.6";
-/// A CID without a glyph in the CIDFont is the notdef record of the code, otherwise CID 0 (brief
-/// S1-41, R2).
+/// A CID without a glyph in the CIDFont is the notdef record of the code, otherwise CID 0.
+///
 pub const CID_NOTDEF: &str = "ISO 32000-1 §9.7.6.3";
 pub const TT_ENCODING: &str = "ISO 32000-1 §9.6.6.4";
 pub const MAC_OS_ROMAN: &str = "ISO 32000-1 §9.6.6.4, Table 115";
@@ -254,23 +254,23 @@ pub const T1_NAMED: &str = "ISO 32000-1 Table 111";
 pub const T1_NOTDEF: &str = "ISO 32000-1 §9.6.6.2";
 pub const T1_BUILTIN: &str = "ISO 32000-2 9.6.5.1, Table 112, Annex D.1";
 pub const T3_NO_PROC: &str = "ISO 32000-1 §9.6.5";
-/// A hidden show shifts the position, its glyphs enter the clip (diff review of step 4, N2).
+/// A hidden show shifts the position, its glyphs enter the clip.
 pub const OC_HIDDEN: &str = "ISO 32000-1 §8.11.3.1";
-/// A code outside FirstChar…LastChar in a Type 3 has width 0 (diff review of step 4, N12).
+/// A code outside FirstChar…LastChar in a Type 3 has width 0.
 pub const T3_WIDTH: &str = "ISO 32000-1 Table 112";
 /// A code outside FirstChar…LastChar under the width fitting of a substitution by flags takes
-/// `/MissingWidth` as it is; gs scales it (brief S1-168, D5).
+/// `/MissingWidth` as it is; gs scales it.
 pub const MISSING_WIDTH: &str = "ISO 32000-2 Table 109";
 /// A listed width under the width fitting of a substitution by flags with a negative factor: the
-/// glyph advances by it; gs reverses the advance (brief S1-168, D7).
+/// glyph advances by it; gs reverses the advance.
 pub const NEGATIVE_FIT: &str = "ISO 32000-2 §9.4.4";
-/// The text stroke: the line parameters in user space, fill and stroke along the glyph (brief
-/// S1-18, step 5). The clause is the same as for the clip without glyphs: the words 'glyphs
-/// stroked' tell the case apart (the gs mode is only for the stroke; brief S1-151, D2).
+/// The text stroke: the line parameters in user space, fill and stroke along the glyph. The
+/// clause is the same as for the clip without glyphs: the words 'glyphs stroked' tell the
+/// case apart (the gs mode is only for the stroke).
 pub const TEXT_STROKE: &str = "9.3.6, glyphs stroked one at a time";
 
 /// The clause of the standard: a show in mode 3 shifts the position by the glyph widths, `Tc` and
-/// `Tw` (Ilya's decision of 2026-11-29; gs 10.08.0 does not shift, `measurements.md`, 'Mode 3').
+/// `Tw` (gs 10.08.0 does not shift).
 pub const TR3_ADVANCE: &str = "ISO 32000-1 §9.4.4";
 
 /// The shift of the show `text` in the font `font` of size `size` without `Tc`, `Tw` and `Tz`: the
@@ -348,7 +348,7 @@ fn e1() -> Vec<Case> {
         (3, 12.0, 72, Some(329)),
         (4, 33.0, 72, Some(2354)),
         // 5, 9, 80: K on our page is the string in it whole; the §19 table is at 600 and 500 pt
-        // (`research/25` §23 item 7: the rule is the same, gs on our pages gives these numbers).
+        // (the rule is the same, gs on our pages gives these numbers).
         (5, 72.0, 72, Some(11_181)),
         (6, 4.0, 150, Some(180)),
         (7, 9.0, 150, Some(828)),
@@ -935,16 +935,16 @@ fn e7() -> Vec<Case> {
         },
         {
             let (n, p) = show(118, "40", "10", "20", "1 w", "(D) Tj", "");
-            // The stroke has been ready since S1-24 (brief S1-24, R12): 'matched' with gs; `1 w` in
-            // a glyph is thinner than a pixel, in a glyph by a thin path, as in gs (ISO 32000-1
-            // §10.6.4, the last paragraph).
+            //
+            //
+            //
             (n, p, Expect::Match, none())
         },
         {
             let (n, p) = show(119, "40", "10", "20", "1 w", "(E) Tj", "");
-            // The stroke has been ready since S1-24 (brief S1-24, R12): 'matched' with gs; `1 w` in
-            // a glyph is thinner than a pixel, in a glyph by a thin path, as in gs (ISO 32000-1
-            // §10.6.4, the last paragraph).
+            //
+            //
+            //
             (n, p, Expect::Match, none())
         },
         {
@@ -1324,7 +1324,7 @@ fn e10() -> Vec<Case> {
             Expect::Match,
         ));
     }
-    // 169: an own CMap stream (brief S1-41, landing 2).
+    // 169: an own CMap stream.
     let cmap = b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap \
 /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> def \
 /CMapName /PdfeTest def /CMapType 1 def 2 begincodespacerange <00> <7F> <8000> <FFFF> \
@@ -1505,9 +1505,9 @@ fn e11_e12() -> Vec<Case> {
     for (n, font, ppi, expect) in rows {
         v.push(case(format!("§19-{n}"), &show(font), &[ppi], expect).unembedded());
     }
-    // 181: not a font program (cut inside its table directory), drawn as substitute as gs
-    // (`S1-280-P3f` D14 / `S1-296`); 182 (truncated) and 183 (empty) are read as not embedded and
-    // draw the substitute as gs (S1-168 D1); 184 is a TrueType in FontFile.
+    // 181: not a font program (cut inside its table directory), drawn as substitute as gs; 182
+    // (truncated) and 183 (empty) are read as not embedded and draw the substitute as gs; 184 is
+    // a TrueType in FontFile.
     let data = ls();
     let broken: Vec<(u32, Program, Expect)> = vec![
         (
@@ -1777,12 +1777,12 @@ fn families() -> Vec<Case> {
     crate::families::all()
 }
 
-/// Substitution of non-embedded simple fonts outside the map (brief S1-41, R6, A4): the map file by
-/// flags, the alias `Helv`, the subset prefix by flags, width fitting with narrow `/Widths` (the
-/// Liberation Sans widths × f), without `/Widths`; a fitting width sum of 0 means no fitting (diff
-/// review of landing 1, M1); `Symbol` is the S1-74 Type 1 substitution (the reference with the
-/// symbolic fonts in the recipe; gs does not apply the encoding name: an equivalent file with a
-/// `/BaseEncoding` dictionary), `ABCDEF+ZapfDingbats` by flags (brief S1-74, R5).
+//
+//
+//
+//
+//
+//
 fn s141_substitute() -> Vec<Case> {
     let FontDef::Simple { keys, .. } = ls_font() else {
         unreachable!()
@@ -1797,10 +1797,10 @@ fn s141_substitute() -> Vec<Case> {
             .collect();
         format!("{head}/Widths [{}]{rest}", list.join(" "))
     };
-    // Fitting widths with the sum 0 (diff review of landing 1, M1): codes 97…122 have 500, code 96
-    // (it is not in the show) has −13 000, the others are Liberation Sans. The widths are multiples
-    // of 1/8 of the size: the sum 0 is exact in fractions of the size too (`measurements.md`, 'Diff
-    // review of landing 1').
+    // Fitting widths with the sum 0: codes 97…122 have 500, code 96 (it is not in the show) has −13
+    // 000, the others are Liberation Sans. The widths are multiples of 1/8 of the size: the sum 0
+    // is exact in fractions of the size too.
+    //
     let zero_sum = || -> String {
         let (head, tail) = keys.split_once("/Widths [").unwrap();
         let (list, rest) = tail.split_once(']').unwrap();
@@ -1899,15 +1899,15 @@ fn s141_substitute() -> Vec<Case> {
             Expect::Match,
         ),
     ];
-    // Symbol (brief S1-74, step 6): gs does not apply `/Encoding /WinAnsiEncoding` for a Type 1
-    // substitution (`measurements.md` S1-74, §1.1), and a dictionary with `/BaseEncoding` it does
-    // apply.
+    // Symbol: gs does not apply `/Encoding /WinAnsiEncoding` for a Type 1 substitution, and a
+    // dictionary with `/BaseEncoding` it does apply.
+    //
     let base = scaled(1.0).replace(
         "/Encoding /WinAnsiEncoding",
         "/Encoding << /Type /Encoding /BaseEncoding /WinAnsiEncoding >>",
     );
     let symbol = show(font("Type1", "Symbol", base, None));
-    // The gs reading (S1-74, A3 (b)): the same page without `/Encoding`.
+    // The gs reading: the same page without `/Encoding`.
     let no_encoding = scaled(1.0).replace("/Encoding /WinAnsiEncoding", "");
     let reading = show(font("Type1", "Symbol", no_encoding, None));
     rows.into_iter()
@@ -1930,7 +1930,7 @@ fn s141_substitute() -> Vec<Case> {
         .collect()
 }
 
-// ---------- S1-41, landing 2: CMap (A2, A3) ----------
+// CMap (A2, A3) ----------
 
 /// The CMap of a case: the name `/X` or a stream (the dictionary keys beyond the mandatory ones,
 /// the body; `{5}` in the keys is the second stream `base`, the base of `/UseCMap`).
@@ -2022,9 +2022,9 @@ fn hexs(codes: &str) -> String {
     format!("<{}>", codes.replace(' ', ""))
 }
 
-/// A2, A3 of the S1-41 brief: splitting of the string, streams, `usecmap`, `Tw`, WMode, widths by
-/// CID are byte for byte as gs (the measurements 2.1); wrong codes are by the standard, the gs
-/// reference is the same CID text in `Identity-H`.
+/// Splitting of the string, streams, `usecmap`, `Tw`, WMode, widths by CID are byte for byte as
+/// gs (the measurements 2.1); wrong codes are by the standard, the gs reference is the same CID
+/// text in `Identity-H`.
 fn cmaps() -> Vec<Case> {
     let mixed = "2 begincodespacerange <00> <7F> <8040> <9FFC> endcodespacerange \
                  3 begincidrange <00> <7F> 1 <8040> <80FC> 200 <8140> <81FC> 400 endcidrange";
@@ -2135,8 +2135,8 @@ fn cmaps() -> Vec<Case> {
             "",
             "41 824F 8140",
         ),
-        // The base `Identity-H` (ISO 32000-1, tables 118, 120; diff review of landing 2, Zh1): gs
-        // takes it and overrides it with a stream entry.
+        // The base `Identity-H` (ISO 32000-1, tables 118, 120): gs takes it and overrides it with
+        // a stream entry.
         (
             "use-identity",
             stream_of("/Identity-H usecmap 1 begincidchar <0025> 40 endcidchar"),
@@ -2279,16 +2279,16 @@ fn cmaps() -> Vec<Case> {
             vertical(font, format!("{} Tj", hexs(codes))),
             Expect::Match,
         );
-        // At 150 ppi the vertical with the default `/DW2` differs from gs on edge pixels ('with a
-        // tolerance'), and so does `Identity-V` of the same CIDs: before S1-41 this path was not
-        // compared at 150 ppi (the queue row of 2026-12-02); here it is 72, 300, 600.
+        //
+        //
+        //
         if let Some(last) = v.last_mut() {
             last.ppis.retain(|&ppi| ppi != 150);
         }
     }
-    // An unknown CMap and a broken stream, both as gs (S1-296 P2): `unknown` is drawn in the
-    // stand-in of a `Tf` name found nowhere, Helvetica with WinAnsiEncoding; `broken`, a stream
-    // that maps nothing, reads `<4142>` as one code of 4 bytes, CID 0.
+    // An unknown CMap and a broken stream, both as gs: `unknown` is drawn in the stand-in of a
+    // `Tf` name found nowhere, Helvetica with WinAnsiEncoding; `broken`, a stream that maps
+    // nothing, reads `<4142>` as one code of 4 bytes, CID 0.
     let unknown = cmap_font(CMapSrc::Name("UniAKR-UTF16-H"), IDENTITY, "");
     push(
         &mut v,

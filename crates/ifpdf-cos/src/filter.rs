@@ -5,8 +5,8 @@
 //! output exceeds the budget. Beyond that the output of all filters is limited by the work counter
 //! [`Work`] held by the caller.
 //!
-//! zlib defects follow the Flate table of brief S1-10: case 2 — a warning (`pdf.flate_truncated`,
-//! `pdf.flate_checksum`, `pdf.flate_tail`, `pdf.flate_padding`), a wrong adler32 — a failure.
+//!
+//!
 use std::borrow::Cow;
 
 use crate::error::{Error, Warning, limit, malformed, unsupported};
@@ -71,17 +71,17 @@ impl Default for Params {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Work {
     left: usize,
-    /// Pass the incomplete last predictor row (brief S1-96 P2, rule P); off in [`Work::new`].
+    /// Pass the incomplete last predictor row; off in [`Work::new`].
     tail: bool,
-    /// Pass the bytes inflated before a data error (brief S1-165, D5 (b)); off in [`Work::new`].
+    /// Pass the bytes inflated before a data error; off in [`Work::new`].
     partial: bool,
     /// The fault of the last decode with [`Work::set_partial`] on.
     fault: Option<Fault>,
 }
 
 /// The fault that ended a decode with the switch of [`Work::set_partial`] on, for a chain of one
-/// `/FlateDecode` with or without a predictor (brief S1-165, D5 (b)); the error returned keeps its
-/// kind and message.
+/// `/FlateDecode` with or without a predictor; the error returned keeps its kind and message.
+///
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Fault {
     /// Deflate data that does not decode after a valid zlib header.
@@ -104,19 +104,19 @@ impl Work {
         self.left
     }
 
-    /// The switch of the incomplete last predictor row (brief S1-96 P2, rule P): on, a Flate or
-    /// LZW predictor passes the bytes of a last row that ends inside the row, decoded over its own
-    /// bytes, with the warning `pdf.gs_repair`; off (the default), the row is dropped. Measured for
-    /// image data with `/Colors 1`: its caller is the image reader only.
+    /// The switch of the incomplete last predictor row: on, a Flate or LZW predictor passes the
+    /// bytes of a last row that ends inside the row, decoded over its own bytes, with the warning
+    /// `pdf.gs_repair`; off (the default), the row is dropped. Measured for image data with
+    /// `/Colors 1`: its caller is the image reader only.
     pub fn set_tail(&mut self, on: bool) {
         self.tail = on;
     }
 
-    /// The switch of a decode fault (brief S1-165, D5 (b)): on, for a chain of one `/FlateDecode`
-    /// (with or without a predictor), the inflater passes the bytes of the call that meets a data
-    /// error before it, and the fault is recorded for [`Work::fault`]: a data error after a valid
-    /// zlib header or a PNG row tag of 5 or more. A bad zlib header records nothing. Off (the
-    /// default), the bytes of that call are dropped. Setting it clears the recorded fault.
+    /// The switch of a decode fault: on, for a chain of one `/FlateDecode` (with or without a
+    /// predictor), the inflater passes the bytes of the call that meets a data error before it,
+    /// and the fault is recorded for [`Work::fault`]: a data error after a valid zlib header or a
+    /// PNG row tag of 5 or more. A bad zlib header records nothing. Off (the default), the bytes
+    /// of that call are dropped. Setting it clears the recorded fault.
     pub fn set_partial(&mut self, on: bool) {
         self.partial = on;
         self.fault = None;
@@ -145,10 +145,10 @@ pub fn decode(
     decode_predicted(data, filters, params, None, budget, work, append)
 }
 
-/// The same with a predictor on the output of the last filter (Flate or LZW; brief S1-17, R4): rows
-/// go to `append` as decompression proceeds, a row error comes after the rows already delivered. A
-/// row longer than `budget` is a failure before allocation. An incomplete last row is passed only
-/// with the switch of [`Work::set_tail`] on.
+/// The same with a predictor on the output of the last filter (Flate or LZW): rows go to `append`
+/// as decompression proceeds, a row error comes after the rows already delivered. A row longer than
+/// `budget` is a failure before allocation. An incomplete last row is passed only with the switch
+/// of [`Work::set_tail`] on.
 pub fn decode_predicted(
     data: &[u8],
     filters: &[Filter],
@@ -164,8 +164,8 @@ pub fn decode_predicted(
 }
 
 /// The same; `adler32` is the repair kind of that name for every FlateDecode link: a wrong sum is
-/// `pdf.repair_adler32` and the data whole (S1-133 P1, D3). The callers set it from the repair set
-/// of the file the data belongs to.
+/// `pdf.repair_adler32` and the data whole. The callers set it from the repair set of the file the
+/// data belongs to.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn decode_predicted_with(
     data: &[u8],
@@ -215,7 +215,7 @@ pub(crate) fn decode_predicted_with(
     let mut unpredict = predictor
         .map(|p| predictor::Unpredict::new(p, budget))
         .transpose()?;
-    // D5 (b) of S1-165: the fault is recorded only for a chain of one `/FlateDecode`.
+    // The fault is recorded only for a chain of one `/FlateDecode`.
     let single = work.partial && filters.len() == 1 && *last == Filter::Flate;
     let result = charged(budget, work, |cap| {
         let mut produced = 0;
@@ -258,7 +258,7 @@ pub(crate) fn decode_predicted_with(
 
 /// [`decode_predicted`] with `adler32`, the repair kind of that name in the caller's set, for every
 /// FlateDecode link: a wrong sum is `pdf.repair_adler32` and the data whole. For data that belong
-/// to no stream object, such as inline image data (D4 of S1-159).
+/// to no stream object, such as inline image data.
 #[allow(clippy::too_many_arguments)]
 pub fn decode_predicted_repair(
     data: &[u8],
@@ -304,7 +304,7 @@ pub(crate) fn inflater_error(error: &Error) -> bool {
 }
 
 /// The structural entry: an xref stream or an `/ObjStm` under any chain of the general filters,
-/// over [`decode`] and [`decode_predicted`] (ISO 32000-2 §7.5.7, §7.5.8.2; brief S1-107, D1).
+/// over [`decode`] and [`decode_predicted`] (ISO 32000-2 §7.5.7, §7.5.8.2).
 ///
 /// `work` is the remainder of `Limits::structural`: the output of every link, the intermediate ones
 /// included, is subtracted from it. A link before the last is capped by that remainder only, since
@@ -389,9 +389,9 @@ pub(crate) fn decode_structural(
     Ok((out, warnings))
 }
 
-/// D5 of S1-159: the chains of an `/ObjStm` whose broken deflate data gs reads as plain
-/// FlateDecode, both measured: FlateDecode last, under no predictor or a PNG one, after nothing or
-/// ASCIIHexDecode, and not FlateDecode alone with no predictor (the present path).
+/// The chains of an `/ObjStm` whose broken deflate data gs reads as plain FlateDecode, both
+/// measured: FlateDecode last, under no predictor or a PNG one, after nothing or ASCIIHexDecode,
+/// and not FlateDecode alone with no predictor (the present path).
 pub(crate) fn breaks_like_flate(filters: &[Filter], predictor: Option<Predictor>) -> bool {
     let png = predictor.is_none_or(|predictor| predictor.kind == PredictorKind::Png);
     let shape = match filters {
@@ -408,7 +408,7 @@ pub(crate) type Broken = (Vec<u8>, Vec<Warning>, Option<Error>);
 
 /// [`decode_structural`] of an `/ObjStm` for a chain of [`breaks_like_flate`]: an inflater data
 /// error of the last link after whole predictor rows answers the bytes before it and that error;
-/// a break inside a row, and every other error, is the refusal (D5 of S1-159).
+/// a break inside a row, and every other error, is the refusal.
 pub(crate) fn decode_structural_broken(
     data: &[u8],
     filters: &[Filter],

@@ -1,7 +1,7 @@
-//! Tests of `ifpdf-jpx` (brief S1-17, Contract 7, A2, A6, A7, Z1, Z2). The fixtures are in
-//! `tests/fixtures/` (the generator `docs/tasks/S1-17/method/jpx_fixtures.py`); the reference for
-//! parsing and decompression is `tests/fixtures/jp2h.tsv` (Homebrew libopenjp2, harness
-//! `method/jpx_ref.c`).
+//! Tests of `ifpdf-jpx`. The fixtures are in `tests/fixtures/`; the reference for parsing and
+//! decompression is `tests/fixtures/jp2h.tsv` (Homebrew libopenjp2).
+//!
+//!
 
 mod boxes;
 mod golden;
@@ -32,7 +32,7 @@ pub(crate) fn fixture_files() -> Vec<(String, Vec<u8>)> {
     out
 }
 
-/// FNV-1a 64 over int32 LE samples, as `method/jpx_ref.c`.
+//
 pub(crate) fn fnv(plane: &[i32]) -> u64 {
     let mut h: u64 = 1469598103934665603;
     for v in plane {
@@ -53,7 +53,7 @@ pub(crate) fn fnv_bytes(bytes: &[u8]) -> u64 {
     h
 }
 
-/// A reference row: as `method/jpx_ref.c` prints it (without the raw field).
+//
 pub(crate) fn describe(name: &str, decoded: &Decoded, color_space: i32, icc: &[u8]) -> String {
     let mut line = format!(
         "{name}\t{color_space}\t{}\t{:016x}\t{}",

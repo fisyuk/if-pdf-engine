@@ -1,5 +1,5 @@
-//! The P3a-1b graphics dictionaries by the result of the pass (brief P3a-1b, 'How', items 3–5;
-//! `design.md`, T12, T44, T50–T53).
+//! The P3a-1b graphics dictionaries by the result of the pass.
+//!
 //!
 //! Only what is used is judged (T50): the `ExtGState` of the set (with the `/ExtGState` of a
 //! shading pattern) and its halftone — one level; the images of the set, their `/SMask` and the
@@ -46,7 +46,7 @@ pub(crate) struct Tails {
     pub jpx: Option<&'static str>,
 }
 
-/// The tails of part `number` (the 'What' table of brief P3a-1b).
+/// The tails of part `number`.
 pub(crate) fn tails(number: u8) -> Tails {
     if number == 1 {
         Tails {
@@ -313,8 +313,8 @@ pub(crate) fn run(cx: &mut Ctx<'_>, pass: &Pass) {
     skipped.emit(cx);
 }
 
-/// Pass refusals (brief P3a-1b, 'How', item 4): a page census, a stream lexing stop, a name
-/// resolution refusal T53 — all P3a-1b rules are 'unchecked'.
+/// Pass refusals: a page census, a stream lexing stop, a name resolution refusal T53 — all
+/// P3a-1b rules are 'unchecked'.
 fn refusals(judge: &mut Judge<'_>, pass: &Pass) {
     let rules = judge.rules;
     for (page, reason, cause) in &pass.cut {

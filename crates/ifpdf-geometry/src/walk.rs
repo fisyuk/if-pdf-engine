@@ -33,7 +33,7 @@ struct Frame {
     clip: Option<Arc<Clip>>,
     /// Inside a `Watermark` with `/FixedPrint`.
     fixed: bool,
-    /// The innermost group frame of the follower (brief S1-265, D3.1).
+    /// The innermost group frame of the follower.
     group: u32,
 }
 
@@ -55,9 +55,9 @@ pub(crate) struct Walked {
     pub(crate) clips: Vec<Node>,
     pub(crate) outlines: Vec<GlyphOutline>,
     pub(crate) warnings: Vec<Warning>,
-    /// The distinct marked-content levels (brief S1-262); empty with `Options::marked` off.
+    /// The distinct marked-content levels; empty with `Options::marked` off.
     pub(crate) marked: Vec<crate::Marked>,
-    /// The follower's looks and outcomes (brief S1-265); `None` for [`crate::PageGeometry::new`].
+    /// The follower's looks and outcomes; `None` for [`crate::PageGeometry::new`].
     pub(crate) follow: Option<follow::Looks>,
 }
 
@@ -79,7 +79,7 @@ struct Part {
 pub(crate) struct Walk<'d, 'l> {
     pub(crate) fonts: Fonts<'d, 'l>,
     oc: Oc<'d>,
-    /// The marked-content mirror under `Options::marked` (brief S1-262); `None`: off.
+    /// The marked-content mirror under `Options::marked`; `None`: off.
     marks: Option<Marks<'d>>,
     options: Options,
     pub(crate) error: Option<Error>,
@@ -107,8 +107,8 @@ pub(crate) struct Walk<'d, 'l> {
     direct: HashMap<usize, Arc<Font>>,
     /// The fonts already warned about (`geometry.font`).
     refused: BTreeSet<FontKey>,
-    /// The follower of `ifpdf-text` (brief S1-265): light text, the looks of the paints, the
-    /// outcomes of the text paints. `None` for [`crate::PageGeometry::new`].
+    /// The follower of `ifpdf-text`: light text, the looks of the paints, the outcomes of
+    /// the text paints. `None` for [`crate::PageGeometry::new`].
     pub(crate) follow: Option<Box<follow::State<'d>>>,
 }
 
@@ -400,7 +400,7 @@ impl<'d, 'l> Walk<'d, 'l> {
     }
 
     /// A drawing of the page; for the follower, the look of its object and the outcome of a text
-    /// paint (brief S1-265, D2.5).
+    /// paint.
     fn paint(&mut self, paint: &Painted<'_>) -> Result<(), Error> {
         let Some(follow) = self.follow.as_deref_mut() else {
             return self.paint_one(paint);
@@ -462,7 +462,7 @@ impl<'d, 'l> Walk<'d, 'l> {
                         let line = line_state(&state.line);
                         let grow = reach(&line, &ctm);
                         if !grow.is_finite() {
-                            // A CTM whose singular value overflows (diff review A5).
+                            // A CTM whose singular value overflows.
                             self.infinite();
                             return Ok(());
                         }
@@ -620,8 +620,8 @@ impl<'d, 'l> Walk<'d, 'l> {
             return Ok(());
         }
         if self.follow.is_some() {
-            // Light text (brief S1-265, D2.6): its clip, parts and look; no glyph, no bounds, out
-            // of the index.
+            // Light text: its clip, parts and look; no glyph, no bounds, out of the index.
+            //
             let stroke_data = stroke.is_some().then(|| Stroke {
                 user: Arc::from(Vec::new()),
                 ctm,
@@ -957,15 +957,15 @@ impl<'d, 'l> Walk<'d, 'l> {
     }
 }
 
-/// The follower's looks and outcomes without the objects `drop` (brief S1-265, D2.5).
+/// The follower's looks and outcomes without the objects `drop`.
 fn renumber(follow: &mut follow::Looks, drop: &BTreeSet<usize>) {
     let mut at = 0;
     follow.looks.retain(|_| {
         at += 1;
         !drop.contains(&(at - 1))
     });
-    // The dropped objects below each index up to the count of objects, in one pass (diff review
-    // D11: no count of the drops per outcome).
+    // The dropped objects below each index up to the count of objects, in one pass (no count of
+    // the drops per outcome).
     let mut below = Vec::with_capacity(at + 1);
     let mut count = 0usize;
     for index in 0..=at {
@@ -1069,7 +1069,7 @@ impl Sink for Walk<'_, '_> {
             b"BDC" => {
                 // An entry carries a membership only where the interpreter evaluates one: a
                 // `/OC /name` whose `/Properties` search found a dictionary (D3). The interpreter
-                // takes the last two operands (S1-315 D14).
+                // takes the last two operands.
                 let entry = match (op.operands, lookup) {
                     ([.., Obj::Name(tag), Obj::Name(name)], Some((searched, Some(found))))
                         if tag.as_bytes() == b"OC" && name.as_bytes() == searched.as_slice() =>

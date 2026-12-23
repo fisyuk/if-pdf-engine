@@ -1,7 +1,7 @@
-//! The S1-10 synthetic set (97 cases) in all kinds of writing (brief S1-25, A3): every file that
-//! opens is written, the output opens by its own parse and converges with the input; the
-//! expectations by names are from the brief. Appending (without edits and with the trial edit A4)
-//! belongs to the product (brief S1-51, T1): `pdfe-incremental/tests/save_synthetic.rs`.
+//! Appending (without edits and with the trial edit A4) belongs to the product:
+//! `pdfe-incremental/tests/save_synthetic.rs`.
+//!
+//!
 use std::collections::BTreeSet;
 
 use ifpdf_cos::testing::compare::{Failure, roundtrip};
@@ -74,7 +74,7 @@ fn every_synthetic_file_that_opens_is_written() {
                     counts.not_live += 1;
                 }
                 // A body under a free entry is not an object: the reference to it reads null and
-                // is written as it is (S1-194, D4).
+                // is written as it is.
                 "body_noentry_ref" => {
                     let done = result
                         .unwrap_or_else(|failure| panic!("{} {kind}: {failure:?}", case.name));
@@ -97,7 +97,7 @@ fn every_synthetic_file_that_opens_is_written() {
             }
         }
     }
-    // All cases open, except the refusals at open by the S1-10 expectations.
+    //
     let refused_open = synthetic()
         .iter()
         .filter(|case| case.step == Step::Open && matches!(case.outcome, Outcome::Refuse(..)))

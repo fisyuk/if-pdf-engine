@@ -15,9 +15,9 @@
 //! its own warnings and the `Parsed::warnings` of the objects it read, except those read on
 //! opening.
 //!
-//! Editing (brief S1-25, part 4): the document reads objects through the change layer [`Store`];
-//! `add`, `put`, `edit`, `free`, `set_trailer` and [`Document::batch`] edit it, the opening view is
-//! rebuilt when an edit touches it; [`Document::save`] is the write with signature warnings.
+//! Editing: the document reads objects through the change layer [`Store`]; `add`, `put`, `edit`,
+//! `free`, `set_trailer` and [`Document::batch`] edit it, the opening view is rebuilt when an edit
+//! touches it; [`Document::save`] is the write with signature warnings.
 //!
 //! # Examples
 //!
@@ -58,6 +58,7 @@ mod read;
 mod repaired;
 mod resources;
 pub mod sign;
+mod textstring;
 mod transfer;
 mod tree;
 mod value;
@@ -73,9 +74,9 @@ pub use annots::{
     LINK_RD as ANNOT_LINK_RD, LINK_RD_FORM as ANNOT_LINK_RD_FORM,
     LINK_ROUNDED as ANNOT_LINK_ROUNDED, LINK_UNDERLINE as ANNOT_LINK_UNDERLINE, LinkApBorder,
     LinkBorder, LinkView, NO_AS as ANNOT_NO_AS, NO_N as ANNOT_NO_N, NO_SUBTYPE as ANNOT_NO_SUBTYPE,
-    NO_SUBTYPE_NO_AP as ANNOT_NO_SUBTYPE_NO_AP, OWN_CIRCLE as ANNOT_OWN_CIRCLE,
-    OWN_FREETEXT as ANNOT_OWN_FREETEXT, OWN_FREETEXT_DA as ANNOT_OWN_FREETEXT_DA,
-    OWN_FREETEXT_FONT as ANNOT_OWN_FREETEXT_FONT,
+    NO_SUBTYPE_NO_AP as ANNOT_NO_SUBTYPE_NO_AP, NOT_PRINTED_3D as ANNOT_NOT_PRINTED_3D,
+    OWN_CIRCLE as ANNOT_OWN_CIRCLE, OWN_FREETEXT as ANNOT_OWN_FREETEXT,
+    OWN_FREETEXT_DA as ANNOT_OWN_FREETEXT_DA, OWN_FREETEXT_FONT as ANNOT_OWN_FREETEXT_FONT,
     OWN_FREETEXT_RD_ORDER as ANNOT_OWN_FREETEXT_RD_ORDER,
     OWN_FREETEXT_ROTATE as ANNOT_OWN_FREETEXT_ROTATE, OWN_INK as ANNOT_OWN_INK,
     OWN_LINE as ANNOT_OWN_LINE, OWN_POLYGON as ANNOT_OWN_POLYGON,
@@ -88,13 +89,16 @@ pub use annots::{
     OwnDrawing, OwnFont, OwnPiece, Pending, Place, Purpose, Resolve, WIDGET_NO_FIELD,
 };
 pub use annots::{
-    OWN_FREETEXT_IC as ANNOT_OWN_FREETEXT_IC, OWN_FREETEXT_LE as ANNOT_OWN_FREETEXT_LE,
-    OWN_HIGHLIGHT as ANNOT_OWN_HIGHLIGHT, OWN_LINE_IC as ANNOT_OWN_LINE_IC,
-    OWN_NULL_ALPHA as ANNOT_OWN_NULL_ALPHA, OWN_POLYLINE_IC as ANNOT_OWN_POLYLINE_IC,
+    OWN_FREETEXT_DA_LINE as ANNOT_OWN_FREETEXT_DA_LINE, OWN_FREETEXT_IC as ANNOT_OWN_FREETEXT_IC,
+    OWN_FREETEXT_LE as ANNOT_OWN_FREETEXT_LE, OWN_HIGHLIGHT as ANNOT_OWN_HIGHLIGHT,
+    OWN_LINE_IC as ANNOT_OWN_LINE_IC, OWN_LINE_NEGATIVE as ANNOT_OWN_LINE_NEGATIVE,
+    OWN_LOOP as ANNOT_OWN_LOOP, OWN_LOOP_DRAWN as ANNOT_OWN_LOOP_DRAWN,
+    OWN_NULL_ALPHA as ANNOT_OWN_NULL_ALPHA, OWN_NULL_KEY as ANNOT_OWN_NULL_KEY,
+    OWN_OPACITY as ANNOT_OWN_OPACITY, OWN_POLYLINE_IC as ANNOT_OWN_POLYLINE_IC,
     OWN_POLYLINE_LE as ANNOT_OWN_POLYLINE_LE, OWN_POPUP_PAGE as ANNOT_OWN_POPUP_PAGE,
     OWN_STAMP as ANNOT_OWN_STAMP, OWN_STOP as ANNOT_OWN_STOP, OWN_WIDGET_Q2 as ANNOT_OWN_WIDGET_Q2,
-    OWN_WRONG_COLOR as ANNOT_OWN_WRONG_COLOR, OwnField, OwnKind, OwnLayout, OwnText, OwnTextFont,
-    own_form,
+    OWN_WRONG_COLOR as ANNOT_OWN_WRONG_COLOR, OwnField, OwnKind, OwnLayout, OwnSpace, OwnText,
+    OwnTextFont, own_form,
 };
 pub use document::{Chain, Document};
 pub use edit::{Batch, EditOptions, Edited, PageEdit, Removed, free_pdfe, largest_pdfe};
@@ -107,16 +111,17 @@ pub use layers::{
 pub use layers::{IntentHandle, IntentMemo};
 pub use omitted::{Omissions, Omitted, Painted, REASONS};
 pub use page::{BoxKind, Corners, GsBox, Page, PageDict, Rect};
-/// The tail of the drawn note of a fault where gs ends the page content under the stop variant
-/// (brief S1-139, D1).
+/// The tail of the drawn note of a fault where gs ends the page content under the stop
+/// variant.
 pub use read::CUT as GS_CUT;
 /// The tail of a refusal of the stop variant of the gs reading
-/// ([`Document::open_gs_reading_stop`]): the model's and the content interpreter's (brief S1-121,
-/// D5).
+/// ([`Document::open_gs_reading_stop`]): the model's and the content interpreter's.
+///
 pub use read::STOP as GS_STOP;
 pub use read::loop_refusal;
 pub use repaired::{REPAIR_REASONS, Repaired, RepairedSet};
 pub use resources::{Category, ResourceCategory, Resources};
+pub use textstring::{marked_text, text};
 pub use transfer::steps as transfer_steps;
 pub use transfer::{Moved, Report, Transfer};
 pub use value::{Step, Value};

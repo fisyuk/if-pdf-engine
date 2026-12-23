@@ -1,5 +1,5 @@
-//! Source colour (brief S1-12, item 4): its own enumeration of spaces, the fields are the values of
-//! the file. There is no colour conversion (`research/19` §4.5).
+//! Source colour: its own enumeration of spaces, the fields are the values of the file. There is no
+//! colour conversion.
 use std::sync::Arc;
 
 use ifpdf_model::{Name, ObjId, Object, Resources, Value};
@@ -13,13 +13,13 @@ pub enum Src {
     Value(Value),
     /// Not a file object: the parameters of an inline image (`BI /CS [/I /RGB 1 <…>]`), or the
     /// ICC profile bytes the engine holds for the space of a JPX image without `/ColorSpace`, a
-    /// string (`ifpdf_color::held_profile`; S1-280 P3 M4).
+    /// string (`ifpdf_color::held_profile`).
     Inline(Object),
 }
 
 impl Src {
     /// The same value of the file (place and content) or the same inline object: two runs of one
-    /// page give equal ones (brief S1-15, R10 item 11).
+    /// page give equal ones.
     pub fn same(&self, other: &Src) -> bool {
         match (self, other) {
             (Src::Value(a), Src::Value(b)) => {
@@ -60,10 +60,10 @@ pub enum ColorSpace {
         n: u8,
         /// The number of components of the profile's data colour space (ICC.1:2022 §7.2.6, header
         /// bytes 16–19: `GRAY` 1, `RGB ` 3, `CMYK` 4), set only where it differs from `n` and the
-        /// space is read as gs reads it (brief S1-138, D6): the space has `p` components.
+        /// space is read as gs reads it: the space has `p` components.
         p: Option<u8>,
         alternate: Option<Box<ColorSpace>>,
-        /// The `/Alternate` did not parse and was dropped (brief S1-138, D5).
+        /// The `/Alternate` did not parse and was dropped.
         alternate_dropped: bool,
         profile: Src,
     },
@@ -79,9 +79,9 @@ pub enum ColorSpace {
         name: Name,
         alternate: Box<ColorSpace>,
         tint: Src,
-        /// The name was read from a name cut at byte 0 to `All` or `None` (ISO 32000-2 §7.3.5;
-        /// brief S1-148, D5): a spot colourant `All`, or a colourant `None` drawn through the
-        /// alternate with no plate; never the special name ([`ColorSpace::cut_name`]).
+        /// The name was read from a name cut at byte 0 to `All` or `None` (ISO 32000-2
+        /// §7.3.5): a spot colourant `All`, or a colourant `None` drawn through the alternate
+        /// with no plate; never the special name ([`ColorSpace::cut_name`]).
         cut: bool,
     },
     DeviceN {
@@ -100,9 +100,9 @@ pub enum ColorSpace {
     },
 }
 
-/// DeviceN facts that are computed once at parse time, not at every setting of the space (diff
-/// review S1-12, item 4): otherwise a DeviceN of N names cost O(N²) and a copy of N components at
-/// every `cs`.
+/// DeviceN facts that are computed once at parse time, not at every setting of the space:
+/// otherwise a DeviceN of N names cost O(N²) and a copy of N components at every `cs`.
+///
 #[derive(Clone, Debug)]
 pub struct Derived {
     /// Spot colourants in registration order, without repeats.
@@ -112,7 +112,7 @@ pub struct Derived {
     /// The array of names has a repeat (class 2).
     pub(crate) repeated: bool,
     /// The facts of each name of the array ([`Slot`]): one slice for two, so that the held
-    /// `/Colorants` values add no size to [`ColorSpace`] (brief S1-200, D2).
+    /// `/Colorants` values add no size to [`ColorSpace`].
     pub(crate) slots: Arc<[Slot]>,
     /// NChannel with a CMYK `/Process` (`/DeviceCMYK` or ICCBased `/N 4`,
     /// [`cmyk_process_space`]).
@@ -120,17 +120,17 @@ pub struct Derived {
     /// A name of the array sits at `/Components` place i but is not the i-th of Cyan,
     /// Magenta, Yellow, Black: gs makes it a spot (count of kind C5).
     pub(crate) by_place: bool,
-    /// Spot colourants of a space setting (brief S1-15, R10 items 3, 11; S1-50 Ts5a): the
-    /// `/Colorants` entries, then the names of the array; without `None` ([`no_ink`]), `All` only
-    /// among several names.
+    /// Spot colourants of a space setting: the `/Colorants` entries, then the names of the array;
+    /// without `None` ([`no_ink`]), `All` only among several names.
+    ///
     pub(crate) plates: Arc<[Plate]>,
     /// The name `All` in the array: gs warns about the colourant name `All` in DeviceN (G); among
     /// several names `All` is a spot colourant, a lone one acts as Separation `All`. A name read
     /// from a cut to `All` is not it.
     pub(crate) all_name: bool,
-    /// The `/Colorants` entries that are a name the parse looked up under the gs reading (brief
-    /// S1-198, D1): the dictionary key and the value the `/ColorSpace` resource holds for the
-    /// name, not parsed, in dictionary order (brief S1-200, D2; [`ColorSpace::held_colorant`]).
+    /// The `/Colorants` entries that are a name the parse looked up under the gs reading: the
+    /// dictionary key and the value the `/ColorSpace` resource holds for the name, not parsed,
+    /// in dictionary order ([`ColorSpace::held_colorant`]).
     pub(crate) held: Arc<[(Name, Value)]>,
 }
 
@@ -138,11 +138,11 @@ pub struct Derived {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Slot {
     /// Process plane (0…3 = C, M, Y, K) of a name that is a component of a CMYK `/Process` of an
-    /// NChannel, by its place in `/Components` (ISO 32000-2 §8.6.6.5, Table 71; S1-50 C5b): place
-    /// wins over name.
+    /// NChannel, by its place in `/Components` (ISO 32000-2 §8.6.6.5, Table 71): place wins over
+    /// name.
     pub(crate) place: Option<u8>,
-    /// The name was read from a name cut at byte 0 to `All` (brief S1-148, D5): a spot colourant
-    /// `All` whatever the count of names ([`ColorSpace::cut_name`]).
+    /// The name was read from a name cut at byte 0 to `All`: a spot colourant `All` whatever the
+    /// count of names ([`ColorSpace::cut_name`]).
     pub(crate) cut: bool,
 }
 
@@ -157,7 +157,7 @@ pub(crate) struct Plate {
 
 impl Derived {
     /// Data by the names of the array, the keys of `/Colorants` and the names of `/Process`;
-    /// `held`: the held `/Colorants` values of the attributes parse (brief S1-200, D2).
+    /// `held`: the held `/Colorants` values of the attributes parse.
     pub(crate) fn new(
         names: &[Name],
         cut: &[bool],
@@ -255,8 +255,8 @@ pub fn process(name: &[u8]) -> bool {
 pub const PROCESS_NAMES: [&[u8]; 4] = [b"Cyan", b"Magenta", b"Yellow", b"Black"];
 
 /// The one test "the `/Process` colour space of DeviceN attributes is CMYK" (ISO 32000-2
-/// §8.6.6.5, Table 71; S1-50 C5b): family `DeviceCMYK`, or `ICCBased` whose profile stream
-/// has `/N 4` (`n`). Parsing, `ifpdf-color` and `ifpdf-inks` read it.
+/// §8.6.6.5, Table 71): family `DeviceCMYK`, or `ICCBased` whose profile stream has `/N 4`
+/// (`n`). Parsing, `ifpdf-color` and `ifpdf-inks` read it.
 pub fn cmyk_process_space(family: &[u8], n: Option<f64>) -> bool {
     family == b"DeviceCMYK" || (family == b"ICCBased" && n == Some(4.0))
 }
@@ -276,27 +276,27 @@ pub fn process_place<'a>(
 
 /// The name of a spot colourant: not process, not `All`, not `None` (K1). The empty name, `N`,
 /// `No`, `Non` are spot colourants (ISO 32000-2 §8.6.6.4: the special names are only `All` and
-/// `None`; S1-50 Ts5a).
+/// `None`).
 pub fn spot(name: &[u8]) -> bool {
     !process(name) && name != b"All" && !no_ink(name)
 }
 
-/// The name of a colourant that is not applied: only `None` (ISO 32000-2 §8.6.6.4; S1-50 Ts5a). The
-/// other names, including the empty one, `N`, `No`, `Non`, are colourants with their own plate. One
-/// check of the name for the render plates, the facts and the plan.
+/// The name of a colourant that is not applied: only `None` (ISO 32000-2 §8.6.6.4). The other
+/// names, including the empty one, `N`, `No`, `Non`, are colourants with their own plate. One check
+/// of the name for the render plates, the facts and the plan.
 pub fn no_ink(name: &[u8]) -> bool {
     name == b"None"
 }
 
 /// The ink of a colourant name of a Separation or DeviceN (the names, the `/Colorants` keys, the
 /// `/Process /Components`): the name up to its first byte 0. ISO 32000-2 §7.3.5 forbids byte 0 in
-/// a name; the object parser reads `#00` as that byte with `pdf.name_nul` (brief S1-95, R4), and
-/// gs draws such a colourant as the name up to the byte (`research/23` §1.3; measure s195_p02 of
-/// S1-95: `/Spot#00X` is the plate `Spot`), case 2. The one place where a colourant name becomes
-/// an ink name: the parse of a space and the readers of colourant names take it from here. The
-/// file keeps the name object as it is. A Separation or DeviceN name whose cut is `All`, and a
-/// Separation name whose cut is `None`, are marked by the parse ([`ColorSpace::cut_name`]): gs
-/// draws neither as the special name (s195_p02; brief S1-148, D5).
+/// a name; the object parser reads `#00` as that byte with `pdf.name_nul`, and gs draws such a
+/// colourant as the name up to the byte (`/Spot#00X` is the plate `Spot`), case 2. The one place
+/// where a colourant name becomes an ink name: the parse of a space and the readers of colourant
+/// names take it from here. The file keeps the name object as it is. A Separation or DeviceN name
+/// whose cut is `All`, and a Separation name whose cut is `None`, are marked by the parse
+/// ([`ColorSpace::cut_name`]): gs draws neither as the special name (s195_p02).
+///
 pub fn ink_name(name: &Name) -> Name {
     match ink_bytes(name.as_bytes()) {
         bytes if bytes.len() == name.as_bytes().len() => name.clone(),
@@ -315,21 +315,21 @@ fn ink_bytes(bytes: &[u8]) -> &[u8] {
     bytes.split(|&byte| byte == 0).next().unwrap_or_default()
 }
 
-/// A name that is a prefix of the word `None` (`research/23` §1.3): the empty one, `N`, `No`,
-/// `Non`, `None` are not a colourant in gs. Obsolete: the engine does not call it, see [`no_ink`].
+/// A name that is a prefix of the word `None`: the empty one, `N`, `No`, `Non`, `None` are not a
+/// colourant in gs. Obsolete: the engine does not call it, see [`no_ink`].
 pub fn none_prefix(name: &[u8]) -> bool {
     name.len() <= 4 && b"None".starts_with(name)
 }
 
-/// The name that is registered as a spot colourant (brief S1-15, R10 item 3; `research/23` §1.4;
-/// S1-50 Ts5a): not a process name, not `None` ([`no_ink`]); `All` only among several DeviceN names
-/// (`many`).
+/// The name that is registered as a spot colourant: not a process name, not `None` ([`no_ink`]);
+/// `All` only among several DeviceN names (`many`).
+///
 pub(crate) fn plate(name: &[u8], many: bool) -> bool {
     !process(name) && !no_ink(name) && (name != b"All" || many)
 }
 
-/// The name that gs counts into the capacity S (`research/23` §1.1): all except the exact `Cyan`,
-/// `Magenta`, `Yellow`, `Black`, `None`, `All`; the empty one, `N`, `No`, `Non` are included.
+/// The name that gs counts into the capacity S: all except the exact `Cyan`, `Magenta`, `Yellow`,
+/// `Black`, `None`, `All`; the empty one, `N`, `No`, `Non` are included.
 pub(crate) fn counted(name: &[u8]) -> bool {
     !process(name) && name != b"None" && name != b"All"
 }
@@ -367,11 +367,11 @@ impl ColorSpace {
         }
     }
 
-    /// The names of the spot colourants in registration order (brief S1-12, item 7): for DeviceN,
-    /// the `/Colorants` keys in dictionary order, then the names of the array; for Indexed and
-    /// Pattern, the base. Without process ones, `All` and `None`; the empty name is a spot
-    /// colourant (S1-50 Ts5a); without repeats. No computation: for DeviceN the list is ready from
-    /// parsing.
+    /// The names of the spot colourants in registration order: for DeviceN, the `/Colorants` keys
+    /// in dictionary order, then the names of the array; for Indexed and Pattern, the base.
+    /// Without process ones, `All` and `None`; the empty name is a spot colourant; without
+    /// repeats. No computation: for DeviceN the list is ready from parsing.
+    ///
     pub fn spots(&self) -> &[Name] {
         match self {
             ColorSpace::Separation { name, cut, .. }
@@ -420,9 +420,9 @@ impl ColorSpace {
 
     /// Whether the colourant name `index` of a Separation or DeviceN was read from a name cut at
     /// byte 0 to `All` (both families) or `None` (a Separation): a colourant of that name, never
-    /// the special one (ISO 32000-2 §7.3.5; brief S1-148, D5). A cut `All` is a spot colourant
-    /// with its plate whatever the count of names; a cut Separation `None` is drawn through its
-    /// alternate with no plate. Every check of a name against `All` or `None` takes it.
+    /// the special one (ISO 32000-2 §7.3.5). A cut `All` is a spot colourant with its plate
+    /// whatever the count of names; a cut Separation `None` is drawn through its alternate with
+    /// no plate. Every check of a name against `All` or `None` takes it.
     pub fn cut_name(&self, index: usize) -> bool {
         match self {
             ColorSpace::Separation { cut, .. } => index == 0 && *cut,
@@ -433,8 +433,8 @@ impl ColorSpace {
         }
     }
 
-    /// Separation `/All` or DeviceN with one name `All` (`research/23` §1.4); a name read from a
-    /// cut to `All` is not it ([`ColorSpace::cut_name`]).
+    /// Separation `/All` or DeviceN with one name `All`; a name read from a cut to `All` is not
+    /// it ([`ColorSpace::cut_name`]).
     pub fn is_all(&self) -> bool {
         match self {
             ColorSpace::Separation { name, cut, .. } => name.as_bytes() == b"All" && !cut,
@@ -452,9 +452,9 @@ impl ColorSpace {
     /// The value a `/ColorSpace` resource holds for the name written as the `/Colorants` entry
     /// `key` of a DeviceN (`key` as the attributes dictionary writes it), dereferenced and not
     /// parsed. The space parse looks such a name up only under the gs reading, at a site with the
-    /// member lookup (brief S1-198, D1); the composite reads the value as an entry written there
-    /// (brief S1-200, D2). `None` for any other space or key, an entry that is not a name, and
-    /// wherever no lookup was made.
+    /// member lookup; the composite reads the value as an entry written there. `None` for any
+    /// other space or key, an entry that is not a name, and wherever no lookup was made.
+    ///
     pub fn held_colorant(&self, key: &Name) -> Option<&Value> {
         match self {
             ColorSpace::DeviceN { derived, .. } => derived
@@ -480,10 +480,10 @@ impl ColorSpace {
         }
     }
 
-    /// Process plane (0…3 = C, M, Y, K) of colorant `index` of a Separation or DeviceN
-    /// (S1-50 C5b): a component of a CMYK `/Process` by its place in `/Components`,
-    /// otherwise the names Cyan…Black; `None` for a spot or another space. The one rule
-    /// that render, `ifpdf-info` and `ifpdf-inks` read.
+    /// Process plane (0…3 = C, M, Y, K) of colorant `index` of a Separation or DeviceN:
+    /// a component of a CMYK `/Process` by its place in `/Components`, otherwise the
+    /// names Cyan…Black; `None` for a spot or another space. The one rule that render,
+    /// `ifpdf-info` and `ifpdf-inks` read.
     pub fn process_plane(&self, index: usize) -> Option<usize> {
         let by_name = |name: &Name| {
             PROCESS_NAMES
@@ -503,13 +503,13 @@ impl ColorSpace {
     }
 
     /// A DeviceN name at a `/Components` place of a CMYK `/Process` that is not the
-    /// process name of that place: gs reads it as a spot (count of kind C5, S1-50 C5b).
+    /// process name of that place: gs reads it as a spot (count of kind C5).
     pub fn names_by_place(&self) -> bool {
         matches!(self, ColorSpace::DeviceN { derived, .. } if derived.by_place)
     }
 
-    /// The spot colourants that the setting of a space registers in gs (brief S1-15, R10 items 1,
-    /// 3): for Indexed and Pattern, the base.
+    /// The spot colourants that the setting of a space registers in gs: for Indexed and Pattern,
+    /// the base.
     pub(crate) fn plates(&self) -> Plates<'_> {
         match self {
             ColorSpace::Separation { name, cut, .. }
@@ -534,7 +534,7 @@ impl ColorSpace {
     }
 
     /// The same space by content: family, names and values of the file (`Src::same`). Two runs of
-    /// one page give equal spaces (brief S1-15, R10 item 11).
+    /// one page give equal spaces.
     pub fn same(&self, other: &ColorSpace) -> bool {
         use ColorSpace as S;
         let boxed = |a: &Option<Box<ColorSpace>>, b: &Option<Box<ColorSpace>>| match (a, b) {
@@ -698,39 +698,39 @@ pub struct PatternRef<'d> {
     /// The space and the shading type of a shading pattern.
     pub shading: Option<(Arc<ColorSpace>, u8)>,
     /// The state at the start of the frame where the pattern is set as a colour (`scn`, `SCN`): the
-    /// parent stream of the pattern (ISO 32000-2 §8.7.3.1 b, §8.7.4.1 Table 75, §11.6.7; brief
-    /// S1-73 P1, T1). The start of the cell of a tiling pattern (T2) and the base of the state of a
-    /// shading pattern (T3) are built from it.
+    /// parent stream of the pattern (ISO 32000-2 §8.7.3.1 b, §8.7.4.1 Table 75, §11.6.7). The start
+    /// of the cell of a tiling pattern (T2) and the base of the state of a shading pattern (T3) are
+    /// built from it.
     pub start: Arc<crate::state::GState<'d>>,
     /// The number of frames of the run at `scn`: the loop of a pattern is its cell among these
-    /// frames (brief S1-73 P1, T6).
+    /// frames.
     pub(crate) depth: usize,
 }
 
 /// A colour: the space and the components, the pattern and the span of the operator that set it
-/// (decision 19). The components are the operand numbers as Ghostscript reads them
-/// (`docs/research/21_gs_fill_rules.md` §1.1; brief S1-14, R15), for the render reference; the
-/// exact values are in the operands of the operator.
+/// (decision 19). The components are the operand numbers as Ghostscript reads them, for the
+/// render reference; the exact values are in the operands of the operator.
+///
 #[derive(Clone, Debug)]
 pub struct Color<'d> {
     pub space: Arc<ColorSpace>,
     pub components: Arc<[f64]>,
     pub pattern: Option<Arc<PatternRef<'d>>>,
     pub set_by: Option<Span>,
-    /// The place of DeviceRGB is replaced (or not replaced) by `/DefaultRGB` differently from gs
-    /// (brief S1-34, R10): painting with this colour counts in `Outcome::default_gs_differs`.
+    /// The place of DeviceRGB is replaced (or not replaced) by `/DefaultRGB` differently from
+    /// gs: painting with this colour counts in `Outcome::default_gs_differs`.
     pub(crate) gs_differs: bool,
     /// The space is an `/Indexed` whose table is shorter than (hival + 1)·m bytes, set at `cs` or
-    /// `CS` where gs reads the missing bytes as 0 (brief S1-148, D7): [`Color::short_table`].
+    /// `CS` where gs reads the missing bytes as 0: [`Color::short_table`].
     pub(crate) short_table: bool,
-    /// The colour was kept by a `cs` or `CS` skipped by the standard, its member above `/Size`
-    /// (brief S1-184, D5): [`SizeSkip`]. Only a space change of its side clears it.
+    /// The colour was kept by a `cs` or `CS` skipped by the standard, its member above
+    /// `/Size`: [`SizeSkip`]. Only a space change of its side clears it.
     pub(crate) size_skip: Option<SizeSkip>,
 }
 
 /// The mark of a colour kept by a `cs` or `CS` whose space has a member above `/Size`, skipped by
-/// the standard where gs reads the member and sets its space (brief S1-184, D5; measure `s1184`
-/// `sz_icc`, `sz_sep1`, `sz_icc2`).
+/// the standard where gs reads the member and sets its space (measure `s1184` `sz_icc`,
+/// `sz_sep1`, `sz_icc2`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SizeSkip {
     /// gs's operand count where the resource's space array gives it without another object:
@@ -739,9 +739,9 @@ pub(crate) struct SizeSkip {
     pub(crate) count: Option<usize>,
 }
 
-/// S1-215 P4 (C): the owned form of a [`PatternRef`] that the render store keeps (a prepared
-/// page), without its resources: the render
-/// reads none of them, and a replay binds the page's ([`PatternOwned::bind`]).
+/// The owned form of a [`PatternRef`] that the render store keeps (a prepared page), without
+/// its resources: the render reads none of them, and a replay binds the page's
+/// ([`PatternOwned::bind`]).
 #[doc(hidden)]
 #[derive(Clone, Debug)]
 pub struct PatternOwned {
@@ -757,7 +757,7 @@ pub struct PatternOwned {
 }
 
 impl PatternRef<'_> {
-    /// S1-215 P4 (C): the owned form of the pattern ([`PatternOwned`]).
+    /// The owned form of the pattern ([`PatternOwned`]).
     #[doc(hidden)]
     pub fn owned(&self) -> PatternOwned {
         PatternOwned {
@@ -775,7 +775,7 @@ impl PatternRef<'_> {
 }
 
 impl PatternOwned {
-    /// S1-215 P4 (C): the pattern with `resources` as its own (a replay binds the page's).
+    /// The pattern with `resources` as its own (a replay binds the page's).
     #[doc(hidden)]
     pub fn bind<'d>(&self, resources: &Resources<'d>) -> PatternRef<'d> {
         PatternRef {
@@ -793,8 +793,8 @@ impl PatternOwned {
     }
 }
 
-/// S1-215 P4 (C): the owned form of a [`Color`] that the render store keeps (a prepared
-/// page), its pattern a [`PatternOwned`].
+/// The owned form of a [`Color`] that the render store keeps (a prepared page), its
+/// pattern a [`PatternOwned`].
 #[doc(hidden)]
 #[derive(Clone, Debug)]
 pub struct ColorOwned {
@@ -808,7 +808,7 @@ pub struct ColorOwned {
 }
 
 impl Color<'_> {
-    /// S1-215 P4 (C): the owned form of the colour ([`ColorOwned`]).
+    /// The owned form of the colour ([`ColorOwned`]).
     #[doc(hidden)]
     pub fn owned(&self) -> ColorOwned {
         ColorOwned {
@@ -824,7 +824,7 @@ impl Color<'_> {
 }
 
 impl ColorOwned {
-    /// S1-215 P4 (C): the colour with its pattern bound to `resources`.
+    /// The colour with its pattern bound to `resources`.
     #[doc(hidden)]
     pub fn bind<'d>(&self, resources: &Resources<'d>) -> Color<'d> {
         Color {
@@ -858,7 +858,7 @@ impl<'d> Color<'d> {
     /// Whether this colour's space is an `/Indexed` whose table is shorter than (hival + 1)·m
     /// bytes (ISO 32000-2 §8.6.6.3) and the colour is drawn as Ghostscript draws it, the missing
     /// bytes read as 0: the space was set by `cs` or `CS` outside a soft mask and a `d1` glyph,
-    /// with the note `pdf.gs_repair` (brief S1-148, D7). Elsewhere such a table is refused.
+    /// with the note `pdf.gs_repair`. Elsewhere such a table is refused.
     #[doc(hidden)]
     pub fn short_table(&self) -> bool {
         self.short_table

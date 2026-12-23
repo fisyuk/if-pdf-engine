@@ -1,7 +1,7 @@
-//! S1-109 P2: the render draws the border of a print `Link` without `/AP` as the page content
-//! `q <colour> <w> w <dash> d x y a b re S Q` in the initial graphics state with the resources of
-//! the page. The cases repeat measure `s1109_link` (`docs/tasks/S1-109/method/s1109_link_gen.py`),
-//! where gs 10.08 draws the annotation page byte-equal to that twin content.
+//! The render draws the border of a print `Link` without `/AP` as the page content `q <colour> <w>
+//! w <dash> d x y a b re S Q` in the initial graphics state with the resources of the page.
+//!
+//!
 
 mod common;
 
@@ -64,13 +64,13 @@ fn cmyk(plates: &Plates, x: u32, y: u32) -> [u8; 4] {
     })
 }
 
-/// T3 (brief S1-109 P2, E3). `ln_dirty`: the frame is the 1 pt line centred on x = 40.5 (pixel
-/// column 40), black by `0 G`; inside and outside it the 0.2 cyan background (51 of 255) stays.
-/// The page content leaves a scaled matrix and a wide dashed cyan stroke state: the border starts
-/// from the initial graphics state. `ln_dg_plain`: the page `/DefaultGray` remaps `0 G`, so the
-/// frame pixel is not black and equals the twin page, where the border is written as content.
-/// Catches the border not executed, executed in the state the page content left, or without the
-/// resources of the page.
+/// T3. `ln_dirty`: the frame is the 1 pt line centred on x = 40.5 (pixel column 40), black by `0
+/// G`; inside and outside it the 0.2 cyan background (51 of 255) stays. The page content leaves a
+/// scaled matrix and a wide dashed cyan stroke state: the border starts from the initial graphics
+/// state. `ln_dg_plain`: the page `/DefaultGray` remaps `0 G`, so the frame pixel is not black
+/// and equals the twin page, where the border is written as content. Catches the border not
+/// executed, executed in the state the page content left, or without the resources of the page.
+///
 #[test]
 fn link_border_is_drawn_as_the_twin_content() {
     const BACKGROUND: [u8; 4] = [51, 0, 0, 0];
@@ -123,16 +123,16 @@ fn samples(plates: &Plates) -> Vec<(Vec<u8>, Vec<u8>)> {
         .collect()
 }
 
-/// T3 of brief S1-171 P1 (D1, D2; measure `s1171_twins`, whose generator writes the twins): the
-/// own appearance of an annotation without `/AP` draws equal to its twin content at 72 ppi,
-/// tolerance 0, one row per run path. `ci_ca`: two pieces, the opacity on the first only;
-/// `sq_ca`: one piece, the stroke at the opacity too; a gray `Square /C` on a page whose content
-/// leaves `cm`, `w`, `d`, a colour and a clip unrestored and whose `/DefaultGray` remaps the gray
-/// (the twin keeps that state inside `q … Q`); `ft_da_bad_c` and `lk_dash_num`, whose drawn
+/// The own appearance of an annotation without `/AP` draws equal to its twin content at 72 ppi,
+/// tolerance 0, one row per run path. `ci_ca`: two pieces, the opacity on the first only; `sq_ca`:
+/// one piece, the stroke at the opacity too; a gray `Square /C` on a page whose content leaves
+/// `cm`, `w`, `d`, a colour and a clip unrestored and whose `/DefaultGray` remaps the gray (the
+/// twin keeps that state inside `q … Q`); `ft_da_bad_c` and `lk_dash_num`, whose drawn
 /// `pdf.gs_repair` notes, from the `FreeText` and the `Link` arm of the builder, both go through
 /// the drawing branch of the run. Catches the opacity leaking to the next piece or set on the fill
 /// only, the pieces run in the page's leftover state or without its resources, and a note branch
 /// that drops the drawing or fails the page.
+///
 #[test]
 fn own_appearance_is_drawn_as_the_twin_content() {
     const CI_CA: &str = "q /Ga gs 1 1 0 0 k 40 100 m 40 133.110085 66.889915 160 100 160 c 133.110085 160 160 133.110085 160 100 c 160 66.889915 133.110085 40 100 40 c 66.889915 40 40 66.889915 40 100 c f Q 0 1 1 0 K 4 w 40 100 m 40 133.110085 66.889915 160 100 160 c 133.110085 160 160 133.110085 160 100 c 160 66.889915 133.110085 40 100 40 c 66.889915 40 40 66.889915 40 100 c S";
@@ -180,17 +180,17 @@ fn own_appearance_is_drawn_as_the_twin_content() {
     }
 }
 
-/// The resources of both pages of measure `s1171_p2_twins` (`docs/tasks/S1-171/method/
-/// s1171_p2_twins_gen.py`, `RES`).
+//
+//
 const P2_RES: &str = "/ExtGState << /Ga << /CA 0.5 /ca 0.5 >> /Gm << /BM /Multiply >> >>";
 /// The `/Helv` font of the generator (`HELV`).
 const P2_HELV: &str =
     "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>";
 
-/// One case of measure `s1171_p2_twins` as its generator writes it, at 72 ppi: page 1 the print
-/// annotation `annot` (with `/F 4`) without `/AP` on the cyan background, the catalog keys
-/// `catalog`; page 2 the twin content `twin` inside `q … Q` with Helvetica, Times-Bold (`/TB`)
-/// and the generator's `/Helv` as fonts, `xobjects` its forms (objects 5, 6, … as `/X0`, `/X1`).
+//
+//
+//
+//
 fn p2_case(annot: &str, catalog: &str, twin: &str, xobjects: &[String]) -> (Plates, Plates) {
     let mut drawn = Pdf::new("0 0 200 200", BACK);
     drawn.resources = P2_RES.into();
@@ -210,20 +210,20 @@ fn p2_case(annot: &str, catalog: &str, twin: &str, xobjects: &[String]) -> (Plat
     (plates(&drawn), plates(&model))
 }
 
-/// T4 of brief S1-171 P2 (measure `s1171_p2_twins`, where gs 10.08 with the reference font map
-/// draws each annotation page equal to its twin at 72 ppi): the engine draws the annotation page
-/// equal to the twin page, tolerance 0, one row per run path. `ft_text_ca`: a `FreeText` text whose
-/// font is in its `/DR`, at `/CA 0.5`; `wd_q1_acro`: a `Widget` `/Q 1` whose font is only in
-/// `/AcroForm /DR`; `pp_own`: an open `Popup`, fonts of a name; `st_draft`: the `Stamp` caption
-/// centred by its marked box W, two text objects under the stamp matrix; `ft_rot90`: the
-/// rotation before the text only; `hl_two`: two overlapping `Highlight` quadrilaterals on the
-/// cyan background, the second group composited with Multiply onto what the first left;
-/// `w_tf0_50` (T4 of brief S1-179 P1, measure `s1179_p1`): a `0 Tf` widget of height 50, its text at
-/// 37.5 pt placed by the bitmap gauge h 34.3, as the census page `a762cfbef95692c8`. Each text row
-/// is a page whose only text is the own appearance: the font library is made for it. Catches the
-/// piece's font not reached, h or W not applied, the opacity not on the text, the rotation on the
-/// border, the groups nested or composited Normal, a size limit lifted in the model but not end to
-/// end.
+/// The engine draws the annotation page equal to the twin page, tolerance 0, one row per run path.
+/// `ft_text_ca`: a `FreeText` text whose font is in its `/DR`, at `/CA 0.5`; `wd_q1_acro`: a
+/// `Widget` `/Q 1` whose font is only in `/AcroForm /DR`; `pp_own`: an open `Popup`, fonts of a
+/// name; `st_draft`: the `Stamp` caption centred by its marked box W, two text objects under the
+/// stamp matrix; `ft_rot90`: the rotation before the text only; `hl_two`: two overlapping
+/// `Highlight` quadrilaterals on the cyan background, the second group composited with Multiply
+/// onto what the first left; `w_tf0_50`: a `0 Tf` widget of height 50, its text at 37.5 pt placed
+/// by the bitmap gauge h 34.3, as the census page `a762cfbef95692c8`. Each text row is a page whose
+/// only text is the own appearance: the font library is made for it. Catches the piece's font not
+/// reached, h or W not applied, the opacity not on the text, the rotation on the border, the groups
+/// nested or composited Normal, a size limit lifted in the model but not end to end.
+///
+///
+///
 #[test]
 fn own_appearance_text_and_groups_are_drawn_as_the_twin() {
     let hex = |text: &[u8]| -> String { text.iter().map(|b| format!("{b:02X}")).collect() };
@@ -339,10 +339,10 @@ fn own_appearance_text_and_groups_are_drawn_as_the_twin() {
             ),
             &[][..],
         ),
-        // Brief S1-179 P2, T5 (measures `s1179_p2`, `wd_ml`; `s1179_p2b`, `ft_da_tc_wrap`,
-        // `wd_da_ts_t`): a multi-line widget in the `FreeText` layout of `/Rect` minus 2; `2 Tc`
-        // in the advance of the break (13 + 7 of 20 "a" at 6.672 + 2 in 116); `5 Ts` kept, the
-        // baseline at the h of "Hy" without the rise (96.28).
+        // A multi-line widget in the `FreeText` layout of `/Rect` minus 2; `2 Tc` in the advance
+        // of the break (13 + 7 of 20 "a" at 6.672 + 2 in 116); `5 Ts` kept, the baseline at the
+        // h of "Hy" without the rise (96.28).
+        //
         (
             "wd_ml",
             format!(

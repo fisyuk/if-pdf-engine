@@ -9,8 +9,8 @@ pub(crate) struct Capped {
     buf: Vec<u8>,
     cap: u64,
     over: bool,
-    /// The write position of `Write` (brief S1-36, R5: writers write into `Write + Seek`): the end
-    /// of the buffer, except an edit of what is already written after `Seek`.
+    /// The write position of `Write` (writers write into `Write + Seek`): the end of the buffer,
+    /// except an edit of what is already written after `Seek`.
     at: usize,
 }
 

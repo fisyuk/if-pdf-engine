@@ -1,4 +1,4 @@
-//! The file names of plates (brief S1-16, R5).
+//! The file names of plates.
 //!
 //! - A process plate is `<P><N>(Cyan).<ext>`, `(Magenta)`, `(Yellow)`, `(Black)`; a spot ink is
 //!   `<P><N>s<k>(<ink>).<ext>`; the composite is `<P><N>.tif`. P is the `prefix` of the ticket, N

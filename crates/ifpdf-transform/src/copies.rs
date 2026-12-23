@@ -1,4 +1,4 @@
-//! Copy on write along references (P1d, decision 3; design T6).
+//! Copy on write along references (P1d, decision 3).
 //!
 //! An object the translatable region edits that a soft mask also reaches is copied, and the
 //! region's holders point at the copy. A shared holder is copied too, up to the first holder
@@ -87,8 +87,8 @@ impl Copies {
 
     /// New data of the copied streams with content edits. `left`: what the run has left of
     /// `Limits::memory`. Each stream is decoded up to what is still left, and the running
-    /// total of new data past it stops at once with `pdf.limit` (security review
-    /// 2026-12-06, principle 7).
+    /// total of new data past it stops at once with `pdf.limit`.
+    ///
     pub(crate) fn splice(&mut self, doc: &Document, left: usize) -> Result<(), Error> {
         let mut bytes = 0usize;
         for (id, edits) in std::mem::take(&mut self.edits) {
@@ -157,7 +157,7 @@ impl Copies {
 
 /// Plan the copies of `seeds` (numbers from `next`); a shared region root or an object
 /// without a region holder refuses with `transform.context`. The walk over the region's
-/// holders counts against `work_limit` (`pdf.limit` past it; security review 2026-12-06).
+/// holders counts against `work_limit` (`pdf.limit` past it).
 pub(crate) fn plan(
     doc: &Document,
     out: &mut Collected,

@@ -1,10 +1,10 @@
-//! The blob of predefined CMaps of `ifpdf-content` (brief S1-41, R1, R11, R13, check G): file sums,
-//! size threshold, licence. Here, not in `ifpdf-content`: this crate already has SHA-256 (`sha2`),
-//! while `ifpdf-content` has no new dependencies.
+//! The blob of predefined CMaps of `ifpdf-content`: file sums, size threshold, licence. Here, not
+//! in `ifpdf-content`: this crate already has SHA-256 (`sha2`), while `ifpdf-content` has no new
+//! dependencies.
 use ifpdf_content::cmap::{blob, compressed, index};
 use sha2::{Digest, Sha256};
 
-/// The R11 threshold: 694 571 × 1.1 (release 20171205, `measurements.md`, 'Step 2.1').
+/// The R11 threshold: 694 571 × 1.1 (release 20171205).
 const LIMIT: usize = 764_028;
 
 #[test]

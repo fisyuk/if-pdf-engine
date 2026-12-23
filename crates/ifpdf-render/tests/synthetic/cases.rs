@@ -1,7 +1,7 @@
-//! The cases of the A3 synthetics (brief S1-14): `research/21` §9.3, the inputs of `research/22`
-//! §15 (the stroke is 'matched' since S1-24, R12), own families G, K, Z, O. The ranges, seeds and
-//! the number of cases of each family are here; a fix after the first comparison with gs is a row
-//! in `result.md` (brief A3, 'The synthetics must not be fitted').
+//
+//
+//
+//
 
 use ifpdf_model::BoxKind;
 
@@ -12,15 +12,15 @@ use crate::common::{GREY, Lcg, Pdf, component_for, fmt, stream};
 pub enum Expect {
     /// 'Matched' with gs, `missing() == []`.
     Match,
-    /// The refusal `NotReady`, the list holds the label of the task. No case takes it since
-    /// S1-263 P5 (the 'Ilya' cases are drawn); `ifpdf-separate` matches on it.
+    /// The refusal `NotReady`, the list holds the label of the task.
+    ///
     #[allow(dead_code)]
     NotReady(&'static str),
     /// A relation (R4): the same planes as the input cut beforehand by the test.
     Relation(Vec<u8>),
-    /// A known difference from gs without an equivalent input (S1-24: the standard wins over gs,
-    /// Ilya's decision of 2026-11-29): a render without refusal, the stroke is counted in
-    /// `Spent::stroke_gs_differs`.
+    /// A known difference from gs without an equivalent input: a render without refusal, the
+    /// stroke is counted in `Spent::stroke_gs_differs`.
+    ///
     Standard,
 }
 
@@ -36,7 +36,7 @@ pub struct Case {
     pub group: Option<String>,
 }
 
-/// Four resolutions only for pages of at most 100 × 100 pt (brief A3).
+/// Four resolutions only for pages of at most 100 × 100 pt.
 const PPIS: [u32; 4] = [72, 150, 300, 600];
 
 fn ppis(own: u32, small: bool) -> Vec<u32> {
@@ -72,7 +72,7 @@ pub fn all() -> Vec<Case> {
     cases
 }
 
-// ---------- research/21 §9.3 ----------
+//
 
 const CASES21: &str = include_str!("cases21.tsv");
 const CASES22: &str = include_str!("cases22.tsv");
@@ -136,12 +136,12 @@ fn research21() -> Vec<Case> {
         let list = ppis(own, small);
         match name {
             "D13" => cases.push(case(name, &pdf, vec![own], Expect::Match)),
-            // C04 (`1e20`) is read as a number under the gs reading (S1-102 K5) and drawn: gs
-            // 10.08 draws it at its own resolution as the engine does (`tiffsep` over=0,
-            // `docs/tasks/S1-102/measurements.md`, measure `s1102_c04`).
+            // C04 (`1e20`) is read as a number under the gs reading and drawn: gs 10.08 draws
+            // it at its own resolution as the engine does (`tiffsep` over=0).
+            //
             "C04" => cases.push(case(name, &pdf, vec![own], Expect::Match)),
-            // H26 (DeviceRGB) is R5: S1-15 draws it (the expectation changed by A1 of the S1-15
-            // brief).
+            //
+            //
             "H26" => cases.push(case(name, &pdf, vec![own], Expect::Match)),
             _ => {
                 if let Some(short) = clipped21(name) {
@@ -172,9 +172,9 @@ fn research21() -> Vec<Case> {
     cases
 }
 
-/// The result of the table `research/21` §9.3 at its own resolution: name, input, resolution,
-/// result (A3: the own render repeats it, otherwise the description and gs differ). Without cases
-/// with the expectation `NotReady` and with a coordinate beyond 2²³ px at their own resolution.
+/// Without cases with the expectation `NotReady` and with a coordinate beyond 2²³ px at their own
+/// resolution.
+///
 pub fn table21() -> Vec<(String, Vec<u8>, u32, String)> {
     let mut rows = Vec::new();
     for line in CASES21.lines().filter(|l| !l.starts_with('#')) {
@@ -196,29 +196,29 @@ pub fn table21() -> Vec<(String, Vec<u8>, u32, String)> {
     rows
 }
 
-/// The §15 cases with a gs complaint about line operators (brief S1-24, R10 items 4, 5).
+/// The §15 cases with a gs complaint about line operators.
 pub const REPAIRS22: [&str; 6] = ["В14", "В15", "Г23", "Ж15", "Ж16", "Ж17"];
 
 /// The §15 cases with a thin non-zero stroke at their own resolution: by ISO 32000-1 §10.6.4 every
-/// touched pixel, in gs a thin path (the coordinator's answer of S1-24, 2026-11-29). Here is the
-/// count `stroke_gs_differs`; the drawing is compared with gs on the contour of the pieces by a
-/// fill in `tests/stroke.rs` (S1-24: `S-<name>` at 72 and 300 ppi) and in `ifpdf-raster`
-/// `tests/stroke_table.rs` (at their own resolution).
+/// touched pixel, in gs a thin path. Here is the count `stroke_gs_differs`; the drawing is
+/// compared with gs on the contour of the pieces by a fill in `tests/stroke.rs` (`S-<name>` at 72
+/// and 300 ppi) and in `ifpdf-raster` `tests/stroke_table.rs` (at their own resolution).
+///
 const THIN22: [&str; 18] = [
     "А18", "А19", "А21", "А22", "А24", "А25", "А27", "А28", "А30", "А36", "З8", "И3", "И5", "И6",
     "И11", "Г25", "Г26", "И16",
 ];
 
-/// The §15 cases where S1-24 draws by the standard and gs otherwise (Ilya's decision of 2026-11-29
-/// 'the standard wins over gs'; `docs/tasks/S1-24/measurements.md` §8): a replacement in the stream
-/// giving an equivalent input (on which gs draws the drawing of the standard), or `None`. The case
-/// is compared by a relation with its own equivalent input, and that one with gs (`S-<name>-ravn`).
+/// The case is compared by a relation with its own equivalent input, and that one with gs
+/// (`S-<name>-ravn`).
 ///
-/// The √2 band of the bevel limit is as in gs (diff review of steps 4–5, the coordinator's decision
-/// item 3): G9 and G10 are 'matched' with gs directly.
+///
+///
+/// The √2 band of the bevel limit is as in gs: G9 and G10 are 'matched' with gs directly.
+///
 const STANDARD22: [(&str, Option<(&str, &str)>); 7] = [
-    // §8.4.3.6: a dash finer than the gs threshold (research/22 §10.2) gives strokes; the input is
-    // the strokes as subpaths.
+    // §8.4.3.6: a dash finer than the gs threshold gives strokes; the input is the strokes as
+    // subpaths.
     (
         "Ж23",
         Some((
@@ -251,20 +251,20 @@ const STANDARD22: [(&str, Option<(&str, &str)>); 7] = [
              10 l",
         )),
     ),
-    // §8.4.3.6: the array in order; in gs after a gap a[0] at a vertex it is a[0] instead of a[1]
-    // (research/22 §10.3 item 4). The input is the same array twice.
+    // §8.4.3.6: the array in order; in gs after a gap a[0] at a vertex it is a[0] instead of
+    // a[1]. The input is the same array twice.
     ("Ж41", Some(("[2 1 3] 0 d", "[2 1 3 2 1 3] 0 d"))),
     // §8.4.3.6: a dash finer than the gs threshold at 300 ppi gives strokes, the pixels are the
-    // same as for the gs solid line (`ifpdf-raster` `stroke_table.rs` is 'matched' with gs; S1-24
-    // `stroke.rs` is the contour at 72 ppi): here the count.
+    // same as for the gs solid line (`ifpdf-raster` `stroke_table.rs` is 'matched' with gs): here
+    // the count.
     ("Ж31", None),
     // A fine dash on a rotation: the subpaths of the strokes do not lie exactly on the `fixed`
     // grid.
     ("Ж49", None),
 ];
 
-/// The inputs of `research/22` §15 at their own resolution are 'matched' with gs (brief S1-24, R12:
-/// before S1-24 it was `NotReady` 'R4 stroke (S1-24)'), except [`STANDARD22`].
+//
+//
 fn research22() -> Vec<Case> {
     let mut cases = Vec::new();
     for line in CASES22.lines().filter(|l| !l.starts_with('#')) {
@@ -282,9 +282,9 @@ fn research22() -> Vec<Case> {
         let standard = STANDARD22.iter().find(|(n, _)| *n == name);
         let ppi: u32 = ppi.parse().unwrap();
         // The initial `/SA` is `false` (ISO 32000-1, table 52); gs below 150 ppi turns the
-        // adjustment on itself (the coordinator's answer of S1-24, 2026-11-29): a case without
-        // `/SA` is compared by a relation with the same stream after an explicit `/SA false`, and
-        // that one with gs (`S-<name>-SA`).
+        // adjustment on itself: a case without `/SA` is compared by a relation with the same
+        // stream after an explicit `/SA false`, and that one with gs (`S-<name>-SA`).
+        //
         if !REPAIRS22.contains(&name) && !gstate.contains("/SA") && ppi < 150 {
             assert!(standard.is_none(), "{name}");
             let mut sa = pdf.clone();
@@ -371,8 +371,8 @@ fn box_name(b: BoxKind) -> &'static str {
 }
 
 fn geometry() -> Vec<Case> {
-    // The rows of FACTS 'Ghostscript: page size by boxes': MediaBox [0 0 200 100] unless said
-    // otherwise; page keys, `/Pages` keys, the boxes of the recipe.
+    // Page size by boxes': MediaBox [0 0 200 100] unless said otherwise; page keys, `/Pages`
+    // keys, the boxes of the recipe.
     let facts: [(&str, &str, &str, &str, &[BoxKind]); 14] = [
         (
             "bleed_beyond_crop",
@@ -617,7 +617,7 @@ fn quantization() -> Vec<Case> {
         pdf.resources = intent_states();
         cases.push(case(format!("К-{name}"), &pdf, vec![72], Expect::Match));
     }
-    // `research/23` §10, G08–G19, G24, G25: a cell of 10 × 10 pt.
+    // A cell of 10 × 10 pt.
     let g: [(&str, &str); 14] = [
         ("G08", "/Perceptual ri 0 g"),
         ("G09", "/Perceptual ri 0.003921569 g"),
@@ -644,12 +644,12 @@ fn quantization() -> Vec<Case> {
             Expect::Match,
         ));
     }
-    // G20–G23: path C (the fallback DeviceGray, Indexed, ICCBased) is R5, S1-15 draws it (the
-    // expectation changed by A1 of the S1-15 brief). G23 is ICCBased with the profile `gray` of the
-    // set, as G23 of `research/23` §10; the former 4-byte stub is a broken profile, a gs complaint
-    // (a refusal by R11 of the S1-15 brief), as a separate case `K-icc-broken`: a profile the
-    // engine does not process gives way to its Device `/Alternate`, as gs paints it (S1-50 C7; ISO
-    // 32000-2 Table 65).
+    //
+    //
+    //
+    //
+    //
+    //
     let lookup: String = (0..=255u8).map(|i| format!("{i:02x}")).collect();
     let spaces = format!(
         "/ColorSpace << /XG [/Separation /N /DeviceGray 5 0 R] \
@@ -702,7 +702,7 @@ fn quantization() -> Vec<Case> {
     }
     let pdf = Pdf::new("0 0 2001 8", &strips);
     cases.push(case("К-strips", &pdf, vec![72], Expect::Match));
-    // A fill in Separation is R5 (instead of I04); S1-15 draws it (A1 of the S1-15 brief).
+    //
     let mut pdf = Pdf::new("0 0 10 10", "/S1 cs 1 scn 0 0 10 10 re f");
     pdf.resources = "/ColorSpace << /S1 [/Separation /Spot1 /DeviceCMYK \
                      << /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0 0 1] /N 1 >>] >>"
@@ -713,7 +713,7 @@ fn quantization() -> Vec<Case> {
 
 // ---------- Z: fill ----------
 
-/// The seed of the family Z; one more seed, the diff reviewer's, is `PDFE_RENDER_SEED` (brief A3).
+/// The seed of the family Z; one more seed, is `PDFE_RENDER_SEED`.
 pub const FILL_SEED: u64 = 14;
 /// The seed of the family O.
 pub const CLIP_SEED: u64 = 15;
@@ -907,10 +907,10 @@ pub fn fills(seed: u64, family: &str) -> Vec<Case> {
         }
         items.push((format!("long-{i}"), String::new(), format!("{body}h f")));
     }
-    // A huge CTM: points beyond ±2²³ px: gs clamps there (`research/21` §1.5, 'outside the
-    // reference'), we have exact geometry (R4). A relation with the path cut beforehand by the test
-    // to the box ±10⁵ pt. Two triangles of the coordinator's decision (the whole page and empty, as
-    // in gs) are compared with gs. A fix after the first comparison (`result.md`).
+    // A huge CTM: points beyond ±2²³ px: gs clamps there, we have exact geometry (R4). A relation
+    // with the path cut beforehand by the test to the box ±10⁵ pt. A fix after the first
+    // comparison.
+    //
     let huge = [
         (
             format!("{C}{C}{C}{C}0 0 m 1 0 l 1 1 l h f"),
@@ -1016,11 +1016,11 @@ fn probes(count: usize) -> Vec<String> {
     pages
 }
 
-/// Family Ch was added after the first comparison (`result.md`): the rollbacks of A2 '`re` by
-/// accumulation → four independent points' and 'concatenation §1.4 → `f32` at each multiplication'
-/// were not caught by the families G, K, Z, O. The pages are from the 3 000 search pages [`probes`]
-/// on which the rollback changes the planes of the own render at 72, 150 or 300 ppi; the reference
-/// is gs.
+/// Family Ch was added after the first comparison: the rollbacks of A2 '`re` by accumulation → four
+/// independent points' and 'concatenation §1.4 → `f32` at each multiplication' were not caught by
+/// the families G, K, Z, O. The pages are from the 3 000 search pages [`probes`] on which the
+/// rollback changes the planes of the own render at 72, 150 or 300 ppi; the reference is gs.
+///
 fn probe_cases() -> Vec<Case> {
     // Page numbers: `re` is 385, 538, 925, 1786, 2827, 2845; concatenation is 38, 82, 107, 301,
     // 569, 2585, 2845.
@@ -1105,9 +1105,9 @@ fn clips() -> Vec<Case> {
         body.push_str(if rng.below(2) == 0 { "f" } else { "f*" });
         push(&mut cases, format!("poly-{i}"), Pdf::new(page, &body), None);
     }
-    // The BBox of a form against `re W n` and `m l l l h W n` (the reviewer's measurement). The
-    // numbers are thousandths: the width and height of `re` are exact differences in the file
-    // notation.
+    // The BBox of a form against `re W n` and `m l l l h W n`. The numbers are thousandths: the
+    // width and height of `re` are exact differences in the file notation.
+    //
     for g in 0..3 {
         let mut milli = |lo: u64, hi: u64| lo * 1000 + rng.below((hi - lo) * 1000);
         let (x0, y0, x1, y1) = (milli(2, 20), milli(2, 20), milli(30, 58), milli(30, 58));

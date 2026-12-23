@@ -1,6 +1,6 @@
-//! Synthetics of `run` (brief S1-56, P2, 'Checks'): the drawings pass (T1), write in place, freeing
-//! the unreachable (T18). Expectations — from the formulas of the brief (T2: size ⌊W/f⌋ at f = ppi
-//! / target, the drawing ppi — W / (side in pt / 72)), not from the output of `run`.
+//! Synthetics of `run`: the drawings pass (T1), write in place, freeing the unreachable (T18).
+//!
+//!
 use std::collections::BTreeSet;
 use std::io::Write as _;
 
@@ -499,12 +499,12 @@ fn inline_in_form_twice_by_smallest_ppi() {
     assert_eq!(int(&d, b"W"), Some(150));
 }
 
-/// S1-309-P2: the data of an inline image end one part of `/Contents` and its `EI` starts the next
-/// (Table 31): the image is kept, since its new text would have to replace a span of two streams;
-/// the one after it in the second part is reduced. Such an image that needs no downsampling passes
-/// without `keep_unconverted`, also under `Recompress::Auto`, which reads it to choose. Catches the
-/// offsets of the two streams taken as places of one, the kept image counted as reduced, and a
-/// valid page refused though the image does not change.
+/// The data of an inline image end one part of `/Contents` and its `EI` starts the next (Table 31):
+/// the image is kept, since its new text would have to replace a span of two streams; the one after
+/// it in the second part is reduced. Such an image that needs no downsampling passes without
+/// `keep_unconverted`, also under `Recompress::Auto`, which reads it to choose. Catches the offsets
+/// of the two streams taken as places of one, the kept image counted as reduced, and a valid page
+/// refused though the image does not change.
 #[test]
 fn inline_in_two_parts_kept() {
     let two = |side: u32| {
@@ -575,9 +575,9 @@ fn false_ei_samples() -> Vec<u8> {
         .collect()
 }
 
-/// T10, coordinator decision 6: new data with an `EI` end inside — the inline image is not touched
-/// (stream byte for byte), the reason 'false `EI`'. Input 32×32 of 2×2 blocks at 16 pt (144 ppi),
-/// target 72 → f = 2 → 16×16 with the samples `false_ei_samples`.
+/// New data with an `EI` end inside — the inline image is not touched (stream byte for byte), the
+/// reason 'false `EI`'. Input 32×32 of 2×2 blocks at 16 pt (144 ppi), target 72 → f = 2 → 16×16
+/// with the samples `false_ei_samples`.
 #[test]
 fn inline_false_ei_kept() {
     let small = false_ei_samples();
@@ -667,7 +667,7 @@ fn unpainted_counted_and_kept() {
 
 /// T17: damaged — byte for byte, the reason 'damaged': Flate with a wrong checksum (all rows,
 /// decompression with repair) and truncated Flate. Without `keep_unconverted` the run refuses,
-/// naming the image (brief S1-263 P6-8, DS1).
+/// naming the image.
 #[test]
 fn damaged_kept() {
     for cut in [false, true] {
@@ -704,15 +704,15 @@ fn damaged_case(cut: bool) {
     );
 }
 
-/// The plan with `keep_unconverted` (brief S1-263 P6-1).
+/// The plan with `keep_unconverted`.
 fn keeping(mut plan: ImagePlan) -> ImagePlan {
     plan.keep_unconverted = true;
     plan
 }
 
-/// Brief S1-263 P6-7, P6-8 (DS2): an `/SMask` with `/ColorSpace /DeviceRGB` (Table 143) leaves
-/// the parent not drawn, as the render does, without a refusal: no target for the mask, both byte
-/// for byte.
+/// An `/SMask` with `/ColorSpace /DeviceRGB` (Table 143) leaves the parent not drawn, as the
+/// render does, without a refusal: no target for the mask, both byte for byte.
+///
 #[test]
 fn forbidden_smask_not_drawn() {
     let img = "/Type /XObject /Subtype /Image /Width 300 /Height 300 /ColorSpace /DeviceRGB /BitsPerComponent 8 /SMask 6 0 R";
@@ -734,8 +734,8 @@ fn forbidden_smask_not_drawn() {
     );
 }
 
-/// Brief S1-263 P6-7 (DS3): a `/Matte` that is not an array reads as absent (Table 144): the mask
-/// takes its own decision, no pair, and the reading's note is in `notes`.
+/// A `/Matte` that is not an array reads as absent (Table 144): the mask takes its own decision,
+/// no pair, and the reading's note is in `notes`.
 #[test]
 fn matte_not_array_reads_as_absent() {
     let img = "/Type /XObject /Subtype /Image /Width 300 /Height 300 /ColorSpace /DeviceRGB /BitsPerComponent 8 /SMask 6 0 R";
@@ -762,8 +762,8 @@ fn matte_not_array_reads_as_absent() {
     );
 }
 
-/// Brief S1-263 P6-6, P6-8 (DS4): a `/Mask` stream of 8 bits (Table 87: an image mask) leaves the
-/// parent not drawn, without a refusal, both byte for byte.
+/// A `/Mask` stream of 8 bits (Table 87: an image mask) leaves the parent not drawn, without a
+/// refusal, both byte for byte.
 #[test]
 fn mask_stream_of_8_bits_not_drawn() {
     let img = "/Type /XObject /Subtype /Image /Width 300 /Height 300 /ColorSpace /DeviceGray /BitsPerComponent 8 /Mask 6 0 R";
@@ -785,8 +785,8 @@ fn mask_stream_of_8_bits_not_drawn() {
     );
 }
 
-// ---- Geometry of drawings (gs measurement: `measurements.md`, '§2. Resolution by drawings': input
-// 300×300, target 72, Average) ----
+// ---- Geometry of drawings ----
+//
 
 fn avg_plan(target: f64) -> ImagePlan {
     let mut p = plan(target);
@@ -1174,9 +1174,9 @@ fn document_limit_counts_all_changes() {
     assert_eq!(report.gray.downsampled, 4, "{report:?}");
 }
 
-/// Coordinator ruling 2026-12-05, variant (a): an image XObject with `/OC` off on itself (all `Do`
-/// hidden, no image event) — byte for byte, the reason 'hidden layer'; a visible image of the same
-/// run is downsampled.
+/// An image XObject with `/OC` off on itself (all `Do` hidden, no image event) — byte for byte,
+/// the reason 'hidden layer'; a visible image of the same run is downsampled.
+///
 #[test]
 fn hidden_image_xobject_kept() {
     let objs = vec![
@@ -1230,8 +1230,8 @@ fn auto_rule(target: f64) -> ClassRule {
     r
 }
 
-/// Indexed and a colour key with `Auto` — `Flate` (T7, coordinator decision 2); DCT with a key with
-/// `reencode_dct: Masked` — recompressed to `Flate` of the same dimensions, `/Mask` as before.
+/// Indexed and a colour key with `Auto` — `Flate`; DCT with a key with `reencode_dct: Masked` —
+/// recompressed to `Flate` of the same dimensions, `/Mask` as before.
 #[test]
 fn indexed_and_key_flate_under_auto_and_masked() {
     let lookup: String = (0..256).map(|i| format!("{i:02x}{i:02x}{i:02x}")).collect();
@@ -1406,9 +1406,9 @@ fn shared_matte_different_f_keeps_all() {
     assert_matte_kept(&doc, &plain, &report);
 }
 
-/// T4, `research/24` §10.2: `/SMask` — class G at 1 bit too. The parent RGB 300×300 at 100 pt (216
-/// ppi), the mask DeviceGray 1 bit 300×300; target G 54, M has no downsampling: the mask — by the G
-/// rule, f = 216 / 54 = 4 → 75×75 (by the M rule it would stay 300×300).
+/// `/SMask` — class G at 1 bit too. The parent RGB 300×300 at 100 pt (216 ppi), the mask DeviceGray
+/// 1 bit 300×300; target G 54, M has no downsampling: the mask — by the G rule, f = 216 / 54 = 4 →
+/// 75×75 (by the M rule it would stay 300×300).
 #[test]
 fn one_bit_smask_is_gray_class() {
     let img = "/Type /XObject /Subtype /Image /Width 300 /Height 300 /ColorSpace /DeviceRGB /BitsPerComponent 8 /SMask 6 0 R";
@@ -1544,11 +1544,11 @@ const SRGB_D50: [[f64; 3]; 3] = [
     [0.1431, 0.0606, 0.7141],
 ];
 
-/// Sampling and the Adobe byte of the output DCT (`research/24` §10.10.2): for 3 components — by
-/// the output space class ('RGB' — by the plan, byte 1 at any `transform`; 'Lab' — by the plan,
-/// byte 0; 'other' — 1×1 for all, the byte by `transform`, without it 1); for 4 — by the plan, YCCK
-/// (byte 2) only at `transform` `Some(true)`; for 1 — `transform` does not apply. The plan — `[2 1
-/// 1 2]` (`S420`).
+/// Sampling and the Adobe byte of the output DCT: for 3 components — by the output space class
+/// ('RGB' — by the plan, byte 1 at any `transform`; 'Lab' — by the plan, byte 0; 'other' — 1×1 for
+/// all, the byte by `transform`, without it 1); for 4 — by the plan, YCCK (byte 2) only at
+/// `transform` `Some(true)`; for 1 — `transform` does not apply. The plan — `[2 1 1 2]` (`S420`).
+///
 #[test]
 fn dct_sampling_by_space_class() {
     let calrgb = "/WhitePoint [0.9505 1 1.089]";
@@ -1705,9 +1705,9 @@ fn dct_sampling_by_space_class() {
     }
 }
 
-/// The same rule for JPX on input (`research/24` §10.10.2, the stand cases K4, K5): ICCBased with a
-/// profile whose red and green colourants are swapped — 'other', 1×1; the same stream with sRGB
-/// colourants — 2×2.
+/// The same rule for JPX on input: ICCBased with a profile whose red and green colourants are
+/// swapped — 'other', 1×1; the same stream with sRGB colourants — 2×2.
+///
 #[test]
 fn dct_sampling_jpx_icc() {
     let jp2 = include_bytes!("../../ifpdf-jpx/tests/fixtures/rgb8_97_ict.jp2");

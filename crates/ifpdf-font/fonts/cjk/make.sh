@@ -1,7 +1,7 @@
 #!/bin/bash
-# Build of the CJK substitution font `PDFECJKSans-Regular.ttf.br` (brief S1-41, R9; docs/tasks/S1-41/measurements.md §9).
-# A preparation tool, not part of the engine build: fontTools 4.60.1 (MIT) — in a venv outside the repository,
-# compression — the brotli CLI (version — in UPSTREAM).
+# Build of the CJK substitution font `PDFECJKSans-Regular.ttf.br`. A preparation tool, not part of
+# the engine build: fontTools 4.60.1 (MIT) — in a venv outside the repository, compression — the
+# brotli CLI (version — in UPSTREAM).
 #
 #   make.sh <venv> <downloads> <working folder> [<output folder>]
 #

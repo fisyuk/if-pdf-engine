@@ -1,6 +1,6 @@
-# Source of the slice vendor/libjpeg-turbo-3.2.1 (brief S1-23, item 2). The slice is byte for byte
+# Source of the slice vendor/libjpeg-turbo-3.2.1. The slice is byte for byte
 # equal to the archive files; file sums — SHA256SUMS (paths from the archive root). Editing
-# the slice is forbidden: a C bug fix is a patch in vendor/patches (brief, item 3).
+# the slice is forbidden: a C bug fix is a patch in vendor/patches.
 formula jpeg-turbo
 version 3.2.1
 url https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.2.1/libjpeg-turbo-3.2.1.tar.gz

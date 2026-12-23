@@ -1,5 +1,5 @@
-//! Blend modes (`research/27` §5) on complemented values: 255 — no colourant (white), 0 — full
-//! colourant; for additive spaces — values as is.
+//! Blend modes on complemented values: 255 — no colourant (white), 0 — full colourant; for
+//! additive spaces — values as is.
 
 use crate::depth::{D8, Depth, Sample};
 use crate::num::{clamp8, d128, mul};
@@ -18,7 +18,7 @@ pub enum Mode {
     ColorDodge,
     ColorBurn,
     HardLight,
-    /// ISO 32000-1 §11.3.5, Table 136 (brief S1-49, part 1; [`crate::softlight`]).
+    /// ISO 32000-1 §11.3.5, Table 136 ([`crate::softlight`]).
     SoftLight,
     Overlay,
     Difference,
@@ -169,11 +169,11 @@ pub(crate) fn non_separable8(mode: Mode, bt: [i32; 3], st: [i32; 3], rules: &Rul
     }
 }
 
-/// Non-separable mode per ISO 32000-2 §11.3.5.3 and Table 135 (Ts8 S1-50) at both depths: `b` is
-/// the backdrop Cb, `s` the source Cs, complemented values 0…`max` (for CMYK C, M, Y are
-/// complemented like R, G, B; K and spot colourants are in [`blend_with`]). Lum, SetLum, ClipColor,
-/// Sat, SetSat — in `f64` on `v / max`; one rounding, at the end: `round(B·max)` (half away from
-/// zero), then clamping to 0…`max`.
+/// Non-separable mode per ISO 32000-2 §11.3.5.3 and Table 135 at both depths: `b` is the backdrop
+/// Cb, `s` the source Cs, complemented values 0…`max` (for CMYK C, M, Y are complemented like R, G,
+/// B; K and spot colourants are in [`blend_with`]). Lum, SetLum, ClipColor, Sat, SetSat — in `f64`
+/// on `v / max`; one rounding, at the end: `round(B·max)` (half away from zero), then clamping to
+/// 0…`max`.
 pub(crate) fn non_separable_iso(mode: Mode, b: [i32; 3], s: [i32; 3], max: i32) -> [i32; 3] {
     let m = f64::from(max);
     let cb = b.map(|v| f64::from(v) / m);
@@ -247,12 +247,12 @@ mod iso {
     }
 }
 
-/// Count Ts8 (S1-50): for a blended pixel, β of the non-separable mode per ISO
-/// ([`non_separable_iso`], `rules.luminosity_int == false`) and per the gs rule (§5.3, §16.4)
-/// differ in at least one of the first three channels at the buffer depth. `b`, `s` are
-/// complemented values, `beta` is the output of [`blend_with`]. The caller checks the backdrop
-/// alpha > 0 and a non-empty blend set. An upper bound of pixels with a different result, like the
-/// O13 count.
+/// Count Ts8: for a blended pixel, β of the non-separable mode per ISO ([`non_separable_iso`],
+/// `rules.luminosity_int == false`) and per the gs rule (§5.3, §16.4) differ in at least one of
+/// the first three channels at the buffer depth. `b`, `s` are complemented values, `beta` is the
+/// output of [`blend_with`]. The caller checks the backdrop alpha > 0 and a non-empty blend set.
+/// An upper bound of pixels with a different result, like the O13 count.
+///
 pub(crate) fn nonsep_differs<D: Depth>(
     mode: Mode,
     [b, s, beta]: [&[D::S]; 3],
@@ -325,7 +325,7 @@ pub(crate) fn separable(mode: Mode, b: u8, s: u8, rules: &Rules) -> u8 {
 
 /// HardLight by backdrop `b` and source `s` (branch on `s`); Overlay — the same with swapped
 /// arguments. `#[inline]`: the generic `D8` path is instantiated in the consumer crate, and without
-/// it the call from the span loop is not inlined (A8 S1-30).
+/// it the call from the span loop is not inlined.
 #[inline]
 fn hard(b: i32, s: i32, rules: &Rules) -> i32 {
     if s < 128 {
@@ -418,7 +418,7 @@ mod tests {
         assert_eq!(cmyk(out), [0, 131, 0, 0]);
     }
 
-    /// Standard: operation without the gs integer-luminosity rule (Ts8 S1-50).
+    /// Standard: operation without the gs integer-luminosity rule.
     const ISO: Rules = Rules {
         luminosity_int: false,
         ..Rules::ENGINE

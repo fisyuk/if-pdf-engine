@@ -1,5 +1,5 @@
-//! Info data (brief S1-9, R13, 'Contract'): one type hierarchy with `Serialize` and `JsonSchema`,
-//! `deny_unknown_fields` on every struct; doc comments are the descriptions of the schema fields.
+//! Info data: one type hierarchy with `Serialize` and `JsonSchema`, `deny_unknown_fields` on
+//! every struct; doc comments are the descriptions of the schema fields.
 use std::collections::BTreeMap;
 
 use schemars::JsonSchema;

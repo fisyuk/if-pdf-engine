@@ -1,5 +1,5 @@
-//! Report of a run (brief, R10): `report.json` (full and deterministic), `report.md` (summary) and
-//! excerpts of the real regions.
+//! Report of a run: `report.json` (full and deterministic), `report.md` (summary) and excerpts of
+//! the real regions.
 //!
 //! The stand does not read `/Info` and does not write the gs output text; inputs with a label are
 //! named by the label.
@@ -40,7 +40,7 @@ pub struct Window {
     pub height: u32,
     pub bits: Bits,
     pub rgb: bool,
-    /// The channels are C, M, Y, K of the composite (brief S1-16, R14).
+    /// The channels are C, M, Y, K of the composite.
     pub cmyk: bool,
     pub side: Vec<Vec<u16>>,
     pub reference: Vec<Vec<u16>>,
@@ -138,9 +138,9 @@ pub struct Meta<'a> {
     pub warnings: Vec<String>,
     pub recipes: &'a [Recipe],
     pub thresholds: &'a Thresholds,
-    /// Limits and settings of the run that are not the default (diff review of part 1 of S1-36,
-    /// Zh2): in `report.json` under the key `settings`, only if not empty, so that the earlier
-    /// reports stay byte for byte.
+    /// Limits and settings of the run that are not the default: in `report.json` under the key
+    /// `settings`, only if not empty, so that the earlier reports stay byte for byte.
+    ///
     pub settings: serde_json::Map<String, Value>,
 }
 
@@ -199,7 +199,7 @@ fn unit_json(unit: &UnitResult) -> Value {
         "hash_side": hashes(&unit.hash_side),
         "hash_ref": hashes(&unit.hash_ref),
     });
-    // 'Smooth colour' (R12 of S1-19) — only with a mask: without it the report is as before.
+    // 'Smooth colour' — only with a mask: without it the report is as before.
     if !unit.smooth.is_empty()
         && let Some(map) = value.as_object_mut()
     {
@@ -228,8 +228,8 @@ fn unit_json(unit: &UnitResult) -> Value {
                 .collect(),
         );
     }
-    // Sign test of the class 'anti-aliasing edge' (S1-21, R13) — only with anti-aliasing: without
-    // it the report is as before; it does not affect the result.
+    // Sign test of the class 'anti-aliasing edge' — only with anti-aliasing: without it the
+    // report is as before; it does not affect the result.
     if let Some(sign) = &unit.marks.aa_sign
         && let Some(map) = value.as_object_mut()
     {
@@ -257,8 +257,8 @@ fn dpi_json(result: &DpiResult) -> Value {
     let Some(object) = entry.as_object_mut() else {
         return entry;
     };
-    // Reference frame and arbiter (S1-36, R8) — only for the frame `single`: the report of the
-    // earlier recipe is as before.
+    // Reference frame and arbiter — only for the frame `single`: the report of the earlier
+    // recipe is as before.
     if let Some(note) = result.frame {
         object.insert(
             "frame".into(),
@@ -322,13 +322,13 @@ fn dpi_json(result: &DpiResult) -> Value {
             );
             object.insert("dims_equal".into(), json!(u8::from(results.size_equal)));
             object.insert("plates_equal".into(), json!(u8::from(results.plates_equal)));
-            // The 'by the standard' count of the side (S1-24) — only if present: the report without
-            // it is as before.
+            // The 'by the standard' count of the side — only if present: the report without it is
+            // as before.
             if result.by_standard > 0 {
                 object.insert("by_standard".into(), json!(result.by_standard));
             }
-            // Substitution of non-embedded simple fonts outside the map (brief S1-41, R6) — only if
-            // there was one: the report without it is as before.
+            // Substitution of non-embedded simple fonts outside the map — only if there was one:
+            // the report without it is as before.
             if result.substituted > 0 {
                 object.insert("substituted".into(), json!(result.substituted));
             }
@@ -336,21 +336,21 @@ fn dpi_json(result: &DpiResult) -> Value {
             if let Some(gs) = result.gs_mode {
                 object.insert("gs_mode".into(), json!(gs.code()));
             }
-            // Result of the comparison with the twin reference (`research/25` §24) — only if there
-            // was one.
+            // Result of the comparison with the twin reference — only if there was one.
+            //
             if let Some(twin) = result.twin {
                 object.insert("twin".into(), json!(twin.code()));
             }
-            // Substitution of non-embedded CID fonts (brief S1-41, R8): the names, the twin with
-            // its TTF and the reason why the twin is not accepted — only if they are present.
+            // Substitution of non-embedded CID fonts: the names, the twin with its TTF and the
+            // reason why the twin is not accepted — only if they are present.
             if !result.cid_fonts.is_empty() {
                 object.insert("cid_fonts".into(), json!(result.cid_fonts));
             }
             if result.twin_cid {
                 object.insert("twin_cid".into(), json!(true));
             }
-            // Symbol substitution of `Symbol` and `ZapfDingbats` (brief S1-74, P2, R2): the map
-            // names and the twin with its programs — only if they are present.
+            // Symbol substitution of `Symbol` and `ZapfDingbats`: the map names and the twin
+            // with its programs — only if they are present.
             if !result.symbol_fonts.is_empty() {
                 object.insert("symbol_fonts".into(), json!(result.symbol_fonts));
             }
@@ -360,11 +360,11 @@ fn dpi_json(result: &DpiResult) -> Value {
             if let Some(code) = result.twin_refusal {
                 object.insert("twin_refusal".into(), json!(code));
             }
-            // Result 'by the standard' (brief S1-39, R6): the result of comparing the render of the
-            // standard mode (before the gs mode and the twin) and `diff` — the sum of differences
-            // over the units (plates and composite), as in `report.md`, — and the kinds that opened
-            // the gate of the gs mode — only for it and only non-empty: the report of other
-            // resolutions is as before.
+            // Result 'by the standard': the result of comparing the render of the standard mode
+            // (before the gs mode and the twin) and `diff` — the sum of differences over the units
+            // (plates and composite), as in `report.md`, — and the kinds that opened the gate of
+            // the gs mode — only for it and only non-empty: the report of other resolutions is as
+            // before.
             if result.verdict() == Some(Verdict::Standard) {
                 object.insert(
                     "standard_side".into(),
@@ -386,7 +386,7 @@ fn dpi_json(result: &DpiResult) -> Value {
     entry
 }
 
-/// Tasks with the single-pass reference 'incomplete' (`gs.single_incomplete`, S1-36, R8 (b)).
+/// Tasks with the single-pass reference 'incomplete' (`gs.single_incomplete`).
 pub fn single_incomplete(pages: &[PageResult]) -> usize {
     pages
         .iter()
@@ -395,8 +395,8 @@ pub fn single_incomplete(pages: &[PageResult]) -> usize {
         .count()
 }
 
-/// Section 'Comparison with gs at 600 dpi and above' (S1-36, R8): the reference, the arbiter, the
-/// time and the peak RSS of gs and of the side — only in `report.md`.
+/// Section 'Comparison with gs at 600 dpi and above': the reference, the arbiter, the time and
+/// the peak RSS of gs and of the side — only in `report.md`.
 fn frame_section(out: &mut String, pages: &[PageResult]) {
     let rows: Vec<(&PageResult, &DpiResult)> = pages
         .iter()
@@ -453,9 +453,9 @@ fn frame_section(out: &mut String, pages: &[PageResult]) {
     out.push('\n');
 }
 
-/// Section 'By the standard' (S1-24): resolutions with the result 'by the standard' — the side drew
-/// by the standard where gs does otherwise, and the difference from the reference is explained by
-/// this; without them — 'No'.
+/// Section 'By the standard': resolutions with the result 'by the standard' — the side drew by the
+/// standard where gs does otherwise, and the difference from the reference is explained by this;
+/// without them — 'No'.
 fn standard_section(out: &mut String, pages: &[PageResult]) {
     out.push_str(
         "## По стандарту
@@ -501,11 +501,11 @@ fn standard_section(out: &mut String, pages: &[PageResult]) {
     out.push('\n');
 }
 
-/// Section 'By decision' (brief S1-41, R8; brief S1-74, P2, R2): resolutions with the result 'by
-/// decision' — the page, dpi, the substituted CID fonts and symbol fonts (`Symbol`,
-/// `ZapfDingbats`); then resolutions with such a substitution and another result — the result of
-/// the twin, the reason why it is not accepted, or '—' if no twin was built (including the symbol
-/// twin for a recipe without a font map).
+/// Section 'By decision': resolutions with the result 'by decision' — the page, dpi, the
+/// substituted CID fonts and symbol fonts (`Symbol`, `ZapfDingbats`); then resolutions with such
+/// a substitution and another result — the result of the twin, the reason why it is not accepted,
+/// or '—' if no twin was built (including the symbol twin for a recipe without a font map).
+///
 fn decision_section(out: &mut String, pages: &[PageResult]) {
     out.push_str("## По решению\n\n");
     let rows: Vec<(&PageResult, &DpiResult)> = pages
@@ -534,7 +534,7 @@ fn decision_section(out: &mut String, pages: &[PageResult]) {
         .partition(|(_, d)| d.verdict() == Some(Verdict::Decision));
     if !decided.is_empty() {
         out.push_str(
-            "Сторона подставила невстроенный CID-шрифт своим TTF (решение Ильи 2026-12-01), а \
+            "Сторона подставила невстроенный CID-шрифт своим TTF (решение 2026-12-01), а \
              её рендер побайтно равен эталону-двойнику — gs с тем же TTF \
              (`-sCIDFSubstFont`), или подставила невстроенные Symbol или ZapfDingbats своей \
              программой Type 1, а её рендер побайтно равен двойнику — gs с той же программой \
@@ -627,8 +627,8 @@ pub fn json(meta: &Meta<'_>, pages: &[PageResult]) -> String {
             "dpi": page.dpis.iter().map(dpi_json).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
     });
-    // The count `gs.single_incomplete` (S1-36, R8 (b)) — only if not 0: the report of earlier
-    // stands is as before.
+    // The count `gs.single_incomplete` — only if not 0: the report of earlier stands is as
+    // before.
     let incomplete = single_incomplete(pages);
     let mut value = value;
     if incomplete > 0
@@ -783,8 +783,8 @@ fn summary_table(out: &mut String, dpi: u32, compared: &[(&PageResult, &UnitResu
     let rounding = sum(|t| t.rounding);
     let shift = sum(|t| t.shift);
     let real = sum(|t| t.real);
-    // The result of a resolution — taking into account the 'by the standard' count (S1-24), if the
-    // page knows it.
+    // The result of a resolution — taking into account the 'by the standard' count, if the page
+    // knows it.
     let verdict = |page: &PageResult, r: &UnitResults| {
         page.dpis
             .iter()
@@ -933,7 +933,7 @@ fn summary_table(out: &mut String, dpi: u32, compared: &[(&PageResult, &UnitResu
     for (name, value) in rows {
         out.push_str(&format!("| {} | {value} |\n", name.replace('|', "\\|")));
     }
-    // 'Smooth colour' (R12 of S1-19) — only if some page has a mask.
+    // 'Smooth colour' — only if some page has a mask.
     let masked: Vec<&PageTotals> = all.iter().filter(|t| t.smooth_units > 0).collect();
     if !masked.is_empty() {
         let smooth = sum(|t| t.smooth);
@@ -1058,7 +1058,7 @@ pub fn markdown(meta: &Meta<'_>, pages: &[PageResult], timing: &Timing) -> Strin
         if substituted > 0 {
             out.push_str(&format!(
                 "\nТекст подстановкой (невстроенный простой шрифт вне карты нарисован \
-                 подставленным файлом карты, бриф S1-41, Р6) — страниц: {substituted}; итог \
+                 подставленным файлом карты) — страниц: {substituted}; итог \
                  страниц он не меняет.\n"
             ));
         }
@@ -1438,8 +1438,8 @@ mod tests {
         assert_eq!(fixed(0.123_456_789), json!(0.123457));
     }
 
-    /// Fields of 'smooth colour' (R12 of S1-19): with a mask — in `report.json` and the summary,
-    /// without a mask — no key and no line, the report is as before.
+    /// Fields of 'smooth colour': with a mask — in `report.json` and the summary, without a mask
+    /// — no key and no line, the report is as before.
     #[test]
     fn smooth_fields_only_with_mask() {
         use crate::smooth::{Levels, Smooth, Source, compare_smooth};
@@ -1509,9 +1509,9 @@ mod tests {
         assert!(text.contains("| Наибольшая \\|Δ\\| в M (пикселей на ней) | 30 (1) |"));
     }
 
-    /// Blob fields (Ilya's decisions 2026-11-29, (A) and (1)): two pages with different blobs have
-    /// their own `spots` and `spot_max` in `report.json`; in the summary — the sum of blobs and the
-    /// largest.
+    /// Blob fields: two pages with different blobs have their own `spots` and `spot_max` in
+    /// `report.json`; in the summary — the sum of blobs and the largest.
+    ///
     #[test]
     fn smooth_spot_fields_two_pages() {
         use crate::smooth::{Levels, Smooth, Source, compare_smooth};
@@ -1577,8 +1577,8 @@ mod tests {
         );
     }
 
-    /// The result 'by the standard' (S1-24) in the report: in `report.json` — the code `standard`
-    /// and `by_standard` only for a resolution with a count; in `report.md` — its own line of
+    /// The result 'by the standard' in the report: in `report.json` — the code `standard` and
+    /// `by_standard` only for a resolution with a count; in `report.md` — its own line of
     /// results, the section 'By the standard' and the count in the summary of the resolution; a
     /// 'divergence' without a count — as before, in 'Unresolved'.
     #[test]
@@ -1667,9 +1667,9 @@ mod tests {
         );
     }
 
-    /// Substitution outside the map (brief S1-41, R6): `substituted` in `report.json` — only for a
-    /// resolution with a count; in `report.md` — the line 'Text by substitution' with a counter of
-    /// pages; the page result is as before ('match').
+    /// Substitution outside the map: `substituted` in `report.json` — only for a resolution with a
+    /// count; in `report.md` — the line 'Text by substitution' with a counter of pages; the page
+    /// result is as before ('match').
     #[test]
     fn substituted_line_keeps_verdict() {
         use crate::run::Times;
@@ -1738,11 +1738,11 @@ mod tests {
         );
     }
 
-    /// Fields of the result 'by the standard' (brief S1-39, R6): `standard_side` (the result of the
-    /// standard mode and the sum of differences over the units — plates and composite, as in
-    /// `report.md`) and `gate` (the kinds of gate) — only for a resolution with this result, `gate`
-    /// — only non-empty; for other resolutions the kinds of gate do not get into the report, and it
-    /// is byte for byte the same as without them.
+    /// Fields of the result 'by the standard': `standard_side` (the result of the standard mode and
+    /// the sum of differences over the units — plates and composite, as in `report.md`) and `gate`
+    /// (the kinds of gate) — only for a resolution with this result, `gate` — only non-empty; for
+    /// other resolutions the kinds of gate do not get into the report, and it is byte for byte the
+    /// same as without them.
     #[test]
     fn standard_fields_only_at_standard() {
         use crate::run::Times;
@@ -1829,9 +1829,9 @@ mod tests {
         }
     }
 
-    /// Fields of symbol substitution (brief S1-74, P2, R2): `symbol_fonts` — only non-empty,
-    /// `twin_symbol` — only `true`; for a resolution without substitution the record is byte for
-    /// byte the same as before them.
+    /// Fields of symbol substitution: `symbol_fonts` — only non-empty, `twin_symbol` — only
+    /// `true`; for a resolution without substitution the record is byte for byte the same as
+    /// before them.
     #[test]
     fn symbol_fields_only_with_substitution() {
         use crate::run::Times;

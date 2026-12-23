@@ -1,10 +1,10 @@
-//! S1-52 P1v: overprint `overprint: Visible` (T5) — a write of DeviceN
-//! `[/Cyan /Magenta /Yellow /Black]` instead of `k` under `OP` + `OPM 1`.
+//! Overprint `overprint: Visible` (T5) — a write of DeviceN `[/Cyan
+//! /Magenta /Yellow /Black]` instead of `k` under `OP` + `OPM 1`.
 //!
 //! Step 0a: the engine render (`ifpdf-render`) paints such a DeviceN like the source — the C plate
 //! under the object is knocked out, as for an RGB source, while for `k` with the same numbers C
-//! stays (`measurements.md` §2a: gs paints the same way; ISO 32000-2 §11.7.4.3 — the non-zero
-//! overprint mode only for DeviceCMYK).
+//! stays (gs paints the same way; ISO 32000-2 §11.7.4.3 — the non-zero overprint mode only for
+//! DeviceCMYK).
 use std::sync::Arc;
 
 use ifpdf_model::{Bytes, Document, Limits as OpenLimits};
@@ -117,7 +117,7 @@ fn render_devicen_process_inks_knock_out_like_source() {
     assert_eq!(opm0, devicen, "`k` under OPM 0 = DeviceN");
 }
 
-// --- Step 2: the DeviceN write (brief P1v, item 4) ---
+// --- Step 2: the DeviceN write ---
 
 use ifpdf_content::edit::{OpTarget, operators};
 use ifpdf_model::{ObjId, Object, SaveOptions};
@@ -422,11 +422,11 @@ fn visible_form_called_with_both_modes() {
     assert_eq!((report.devicen, report.devicen_settings), (1, 0));
 }
 
-/// A form paints with an inherited colour (diff review P1v, D1): the wrapper lies in the shared
-/// form, the numbers come from the caller's setting. A second caller with another colour (an
-/// untouched `k`, another RGB) — the refusal 'overprint mode 1 with zero tone (DeviceN)' with a
-/// place in the form, the document is the old one; both calls under one setting — a wrapper, the
-/// plates ±1.
+/// A form paints with an inherited colour: the wrapper lies in the shared form, the numbers come
+/// from the caller's setting. A second caller with another colour (an untouched `k`, another
+/// RGB) — the refusal 'overprint mode 1 with zero tone (DeviceN)' with a place in the form, the
+/// document is the old one; both calls under one setting — a wrapper, the plates ±1.
+///
 #[test]
 fn visible_inherited_form_two_callers() {
     let make = |second: &str| {
@@ -524,7 +524,7 @@ fn visible_deterministic_and_bounded() {
 }
 
 /// A document with a form group `/CS /DeviceRGB` (`Replace`) and a DeviceN under `OPM 1` with a
-/// zero in it (`Visible`): `Report` and the written bytes (brief P1v, 'Determinism').
+/// zero in it (`Visible`): `Report` and the written bytes.
 fn p1v_outcome() -> String {
     let form = stream(
         "/Type /XObject /Subtype /Form /BBox [0 0 100 100] \

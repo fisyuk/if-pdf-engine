@@ -1,4 +1,4 @@
-//! `Fix` steps that edit keys of one object (S1-60 design, P4a/P4b step 2, "other `Fix`"):
+//! `Fix` steps that edit keys of one object:
 //!
 //! - rendering intent name outside the four in a dictionary (row 22; parts 2/3 6.2.6-1, part 1
 //!   6.2.9-1): `/RI` of an ExtGState, `/Intent` of an image → `/RelativeColorimetric` (ISO 32000-1,
@@ -6,15 +6,15 @@
 //!   `ri` in a content stream stays class `Cannot`;
 //! - parts 2/3 `CharSet`, `CIDSet` that do not list the program (row 31; 6.2.11.4.2-1, -2): the key
 //!   is removed from the font descriptor (ISO 19005-2, 6.2.11.4.2 asks for them only "if" present).
-//!   Part 1 builds them from the program (S1-60 T14): not here, class `Cannot`;
+//!   Part 1 builds them from the program: not here, class `Cannot`;
 //! - part 1 `/C`, `/IC` of an annotation with an appearance stream (row 38; 6.5.3-3): the keys are
 //!   removed, the appearance is drawn from `/AP`;
-//! - parts 2/3 a page that inherits `/Resources` from `/Pages` (row 14; 6.2.2-2; S1-60 T8): the
-//!   page gets the same reference, which is the value it inherited (ISO 32000-1, 7.7.3.4). A direct
-//!   dictionary of an ancestor is copied once into a new indirect object, and every page that
-//!   inherits it gets the reference to that object: the output grows by one dictionary per
-//!   ancestor, not per page (principle 3). A form, pattern or Type 3 glyph without its own stays
-//!   class `Cannot`;
+//! - parts 2/3 a page that inherits `/Resources` from `/Pages` (row 14; 6.2.2-2): the page gets the
+//!   same reference, which is the value it inherited (ISO 32000-1, 7.7.3.4). A direct dictionary of
+//!   an ancestor is copied once into a new indirect object, and every page that inherits it gets
+//!   the reference to that object: the output grows by one dictionary per ancestor, not per page
+//!   (principle 3). A form, pattern or Type 3 glyph without its own stays class `Cannot`;
+//!
 //! - part 1 `/N` of the `DestOutputProfile` of an output intent that does not match the profile
 //!   (6.2.3.2-2; T130): `/N` is written from the data colour space of the profile header (ISO
 //!   32000-1, 8.6.5.5, Table 66). The intent profile colours nothing on the page, so the page

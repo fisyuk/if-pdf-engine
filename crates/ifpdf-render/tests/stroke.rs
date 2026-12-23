@@ -1,27 +1,27 @@
-//! A3 of the stroke (brief S1-24, R16): the reference plate hashes are in `tests/stroke.tsv`, a row
-//! per case × device × resolution: name, device, ppi, sha256 of the input, size, hash of the plate
-//! set (as `synthetic.rs` of S1-14). The cases are in `tests/stroke/cases.rs`.
+//! A3 of the stroke: the reference plate hashes are in `tests/stroke.tsv`, a row per case × device
+//! × resolution: name, device, ppi, sha256 of the input, size, hash of the plate set. The cases are
+//! in `tests/stroke/cases.rs`.
 //!
 //! - `hashes`: everywhere, without gs: the own render against the file.
 //! - `with_gs`: on macOS: the gs reference (the cache of the main copy or `PDFE_GSREF_CACHE`)
 //!   against the file and against the own render; a difference gives the classes of
 //!   `gsref::compare` and the rasters in a temporary folder. Outside macOS it is skipped;
 //!   `PDFE_GSREF_SKIP=1` is an explicit skip. gs is one process at a time, the own render is in
-//!   four threads (Ilya's decision of 2026-11-29).
+//!   four threads.
 //! - The file is recomputed only from the gs references: `PDFE_RENDER_REGEN=1 cargo test --release
 //!   -p ifpdf-render --test stroke`.
 //! - A gs input (the sha256 in the file) below 150 ppi is the case with an explicit `/SA false` at
 //!   the start ([`sa_false`]: the initial `/SA` by ISO 32000-1 is `false`, gs turns the adjustment
 //!   on by itself there); for a known difference, the equivalent input `cases::Standard` (for a
 //!   thin non-zero stroke, the contour of the pieces by a fill at 72 ppi, [`contour`]).
-//! - The reviewer's seed for the family L: `PDFE_RENDER_SEED=<n>`: its cases are compared with gs
-//!   without a file.
+//! - `PDFE_RENDER_SEED=<n>`: its cases are compared with gs without a file.
+//!
 //!
 //! Relations without gs (A2) and determinism (A7) are the tests below.
 //!
 //! Catches: a stroke raster of the own render ≠ gs (widths, dashes, joins, stroke adjust); axes:
 //! every case's resolutions on `tiffsep` — stroke adjust reads the scale; `psdcmyk16` for the first
-//! case of every family — 16-bit samples (S1-81-P6).
+//! case of every family — 16-bit samples.
 
 #[path = "stroke/cases.rs"]
 mod cases;
@@ -107,9 +107,9 @@ fn family(name: &str) -> &str {
     name.split('-').next().unwrap_or(name)
 }
 
-/// The jobs (S1-81-P6, audit A): `psdcmyk16` only for the first case of every family, at all
-/// its resolutions — a stroke in K changes only the sample type at 16 bits; `tiffsep` for every
-/// case and resolution (stroke adjust below 150 ppi reads the scale).
+/// The jobs: `psdcmyk16` only for the first case of every family, at all its resolutions — a
+/// stroke in K changes only the sample type at 16 bits; `tiffsep` for every case and resolution
+/// (stroke adjust below 150 ppi reads the scale).
 fn jobs(cases: &[Case]) -> Vec<Job<'_>> {
     let mut jobs = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
@@ -168,7 +168,7 @@ fn ours(pdf: &[u8], options: &Options) -> Result<gsref::Rendered, Error> {
 }
 
 /// [`rendered`] reduced to what the checks take, once per process for an input and options
-/// (S1-81-P6, pattern 1: `hashes` and `with_gs` share it).
+/// (`hashes` and `with_gs` share it).
 fn own(pdf: &[u8], options: &Options) -> Result<common::shared::Seen, Error> {
     common::shared::seen(pdf, options, rendered)
 }
@@ -393,8 +393,8 @@ fn with_gs() {
         let sha = gsref::hex(&gsref::sha256(&gs_pdf));
         let in_file = base_names.contains(&name);
         let input = input(&inputs.0, &format!("{name}-{ppi}"), &gs_pdf);
-        // gs is one process at a time (Ilya's decision of 2026-11-29); from the cache also one at a
-        // time.
+        // gs is one process at a time; from the cache also one at a time.
+        //
         let reference = common::shared::reference(&cache, &input, &job.recipe(gs_ppi), &GS_ONE);
         let reference = match reference {
             Ok((r, _)) => r,
@@ -420,8 +420,8 @@ fn with_gs() {
         if let Err(e) = own_result(job) {
             errors.push(e);
         }
-        // The own render once per job (S1-81-P6, pattern 1); the raster again only for a
-        // difference to dump (principle 5).
+        // The own render once per job; the raster again only for a difference to dump
+        // (principle 5).
         let side = match own(&job.case.pdf, &job.options()) {
             Ok(seen) if unmatched(job) || seen.hash == gs_hash => Ok(None),
             Ok(_) => ours(&job.case.pdf, &job.options()).map(Some),
@@ -505,7 +505,7 @@ const PATHS: [&str; 3] = [
     "5 30 m 30 5 55 55 30 55 c 20 50 l",
 ];
 
-/// `B` = `f`, then `S`; `b` = `h`, `f`, `S` (and `*`): pixel by pixel (brief A2).
+/// `B` = `f`, then `S`; `b` = `h`, `f`, `S` (and `*`): pixel by pixel.
 #[test]
 fn fill_stroke_equals_fill_then_stroke() {
     for path in PATHS {
@@ -528,10 +528,10 @@ fn fill_stroke_equals_fill_then_stroke() {
 }
 
 /// Stroke adjust by default is `/SA false` at any resolution (ISO 32000-1, Table 52: 'Initial
-/// value: false', the parameter does not depend on the device; the coordinator's answer of
-/// 2026-11-29). Below 150 ppi gs turns the adjustment on by itself: a stroke where the adjustment
-/// applies (an axial transverse vector) is counted in `stroke_gs_differs`; with an explicit `/SA`,
-/// it is not.
+/// value: false', the parameter does not depend on the device). Below 150 ppi gs turns the
+/// adjustment on by itself: a stroke where the adjustment applies (an axial transverse vector) is
+/// counted in `stroke_gs_differs`; with an explicit `/SA`, it is not.
+///
 #[test]
 fn default_stroke_adjust_is_false() {
     for ppi in [72, 100, 149, 150, 151, 300] {
@@ -558,10 +558,10 @@ fn default_stroke_adjust_is_false() {
     }
 }
 
-/// The 'smooth colour' mask (S1-17, `Options::smooth_mask`): a record by another drawing removes
-/// the pixel's source. A stroke over a gray image with `/Interpolate` removes it exactly at its own
-/// pixels (the stroke pixels are by the page with one stroke), at the others the mask is the same
-/// as for the page without the stroke.
+/// The 'smooth colour' mask: a record by another drawing removes the pixel's source. A stroke over
+/// a gray image with `/Interpolate` removes it exactly at its own pixels (the stroke pixels are by
+/// the page with one stroke), at the others the mask is the same as for the page without the
+/// stroke.
 #[test]
 fn stroke_clears_smooth_mask() {
     let image = |content: &str| {
@@ -613,15 +613,15 @@ fn stroke_clears_smooth_mask() {
     }
 }
 
-/// The stroke's `pdf.by_standard` (the coordinator's answer of 2026-11-29; brief S1-151, D2):
-/// once per page, the number in the text is `Spent::stroke_gs_differs`; without strokes by the
-/// standard, none. Axial strokes at 72 ppi without `/SA`: gs adjusts, the engine does not (ISO
-/// 32000-2 table 51): each is in the count, the note names the adjustment and nothing else; with
-/// an explicit `/SA false`, none. A fine dash and a `0.2 w` stroke with `/SA false`, the dash
-/// first: the thin item, then the dash item, no adjustment item.
+/// The stroke's `pdf.by_standard`: once per page, the number in the text is
+/// `Spent::stroke_gs_differs`; without strokes by the standard, none. Axial strokes at 72 ppi
+/// without `/SA`: gs adjusts, the engine does not (ISO 32000-2 table 51): each is in the count,
+/// the note names the adjustment and nothing else; with an explicit `/SA false`, none. A fine
+/// dash and a `0.2 w` stroke with `/SA false`, the dash first: the thin item, then the dash
+/// item, no adjustment item.
 #[test]
 fn by_standard_warning_once_per_page() {
-    // The items of the note, word for word by brief S1-151, D2.
+    //
     const LEAD: &str = "by the standard (ISO 32000-2: ";
     const ADJUST: &str = "table 51 and 10.7.5, no stroke adjustment unless /SA is set";
     const THIN: &str = "10.7.4, a stroke thinner than a pixel marks every pixel it touches";
@@ -665,10 +665,10 @@ fn by_standard_warning_once_per_page() {
     assert_eq!(notes(&r), [format!("{LEAD}{THIN}; {DASH}): 2 strokes")]);
 }
 
-/// Dash `[]` = no dash (brief A2). `[x]` below the gs threshold §10.2 is solid in gs, in the engine
-/// dashes by ISO 32000-1 §8.4.3.6 (the standard is stronger than gs, Ilya's decision of
-/// 2026-11-29): the stroke is counted in `stroke_gs_differs`; the drawing of the dashes is compared
-/// with gs by the family 'St' of the synthetics (`cases::standard_cases`).
+/// Dash `[]` = no dash. `[x]` below the gs threshold §10.2 is solid in gs, in the engine dashes by
+/// ISO 32000-1 §8.4.3.6 (the standard is stronger than gs): the stroke is counted in
+/// `stroke_gs_differs`; the drawing of the dashes is compared with gs by the family 'St' of the
+/// synthetics (`cases::standard_cases`).
 #[test]
 fn empty_dash_equals_solid_small_dash_counted() {
     let body = "0 G 1 w 2 J 1 j 5 5 m 40 12 l 30 50 l S";
@@ -812,10 +812,10 @@ fn draft_of_ready_page_equals_render() {
     }
 }
 
-/// A stroke under the compositor of S1-20 (step 5v): a page with an unused `/CA 0.5` in the
-/// resources goes through the compositor, and an opaque stroke in it is the same as without it:
-/// `S`, `B`, `b` with dashes and joins, without gaps both in the 'draft' and without it. The
-/// rollback (a stroke under the compositor is not drawn, as before step 5v) fails the test.
+/// A page with an unused `/CA 0.5` in the resources goes through the compositor, and an opaque
+/// stroke in it is the same as without it: `S`, `B`, `b` with dashes and joins, without gaps
+/// both in the 'draft' and without it. The rollback (a stroke under the compositor is not
+/// drawn, as before step 5v) fails the test.
 #[test]
 fn opaque_stroke_under_compositor_equals_plain() {
     let with = |content: &str, compositor: bool| {
@@ -843,11 +843,11 @@ fn opaque_stroke_under_compositor_equals_plain() {
     }
 }
 
-/// The count of gs adjustment for a thin line (S1-20, diff review of step 5v, item 1; `research/27`
-/// §17.4 item 2, §17.6): at 72 ppi without `/SA` gs adjusts by itself, but a thin line without the
-/// 'transparent painting' feature never, and with the feature it moves only the axial polygon.
-/// Without the compositor, and with the feature for a slanted one: neither a count nor
-/// `pdf.by_standard`; for an axial with the feature: a count.
+/// The count of gs adjustment for a thin line: at 72 ppi without `/SA` gs adjusts by itself, but a
+/// thin line without the 'transparent painting' feature never, and with the feature it moves only
+/// the axial polygon. Without the compositor, and with the feature for a slanted one: neither a
+/// count nor `pdf.by_standard`; for an axial with the feature: a count.
+///
 #[test]
 fn thin_adjust_counted_only_axial_with_flag() {
     let with = |content: &str, compositor: bool| {
@@ -872,11 +872,11 @@ fn thin_adjust_counted_only_axial_with_flag() {
     assert_eq!(count(&with(&format!("/T gs {axial}"), true)), (1, true));
 }
 
-/// Under a soft mask the box of the gs temporary group is the box of the whole stroke contour
-/// (`research/27` §17.5; S1-20, diff review of step 5v, item 2): a thin line outside it disappears,
-/// while the thick pieces of the same stroke are not cut by the box. A stroke with a non-uniform
-/// matrix and `/SA true`: a vertical is a piece of 2 px, a horizontal is a thin segment (§3 item
-/// 6). Under a white mask all the pixels of the piece (the same vertical alone) stay.
+/// Under a soft mask the box of the gs temporary group is the box of the whole stroke contour: a
+/// thin line outside it disappears, while the thick pieces of the same stroke are not cut by the
+/// box. A stroke with a non-uniform matrix and `/SA true`: a vertical is a piece of 2 px, a
+/// horizontal is a thin segment (§3 item 6). Under a white mask all the pixels of the piece (the
+/// same vertical alone) stay.
 #[test]
 fn masked_thin_frame_keeps_thick_pieces() {
     let page = |path: &str| {
@@ -917,11 +917,11 @@ fn masked_thin_frame_keeps_thick_pieces() {
     }
 }
 
-/// Double application (`research/27` §17.2 item 3, §17.3): a U-stroke `2 w` with a slit of 0.03 pt
-/// between the legs: gs applies the slit column twice; by the standard (ISO 32000-1 §11.6.2) once,
-/// with the record `pdf.by_standard` where a repeat would change the result. In the temporary group
-/// of a mask (S1-20, diff review of step 5v, item 8) it is the same: with Multiply the record is
-/// there, as without the mask; under a mask with Normal there is no feature: no double application.
+/// Double application: a U-stroke `2 w` with a slit of 0.03 pt between the legs: gs applies the
+/// slit column twice; by the standard (ISO 32000-1 §11.6.2) once, with the record `pdf.by_standard`
+/// where a repeat would change the result. In the temporary group of a mask it is the same: with
+/// Multiply the record is there, as without the mask; under a mask with Normal there is no feature:
+/// no double application.
 #[test]
 fn double_paint_noted_in_temporary_group() {
     let page = |gs: &str| {
@@ -951,10 +951,10 @@ fn double_paint_noted_in_temporary_group() {
     assert!(!noted(mask));
 }
 
-/// `B` with a shading pattern fill under the compositor (step 5g of S1-20): without the implicit
-/// group of ISO 32000-1 §11.7.4.4 (`ca` = `CA` = 1, Normal): the shading, then the stroke: the same
-/// plates as `f` with the pattern and `S` separately; in the group (`CA 0.5`) it draws (brief
-/// S1-85).
+/// `B` with a shading pattern fill under the compositor: without the implicit group of ISO 32000-1
+/// §11.7.4.4 (`ca` = `CA` = 1, Normal): the shading, then the stroke: the same plates as `f` with
+/// the pattern and `S` separately; in the group (`CA 0.5`) it draws.
+///
 #[test]
 fn shaded_fill_stroke_under_compositor() {
     let page = |gs: &str, ops: &str| {
@@ -981,8 +981,8 @@ fn shaded_fill_stroke_under_compositor() {
         plates_hash(&to_gsref(&b.plates)),
         plates_hash(&to_gsref(&apart.plates))
     );
-    // In the group (`CA 0.5`) the `B` draws (brief S1-85, R1, R2): its stroke covers the
-    // pixels of the stroke without the group; the draft skips nothing.
+    // In the group (`CA 0.5`) the `B` draws: its stroke covers the pixels of the stroke
+    // without the group; the draft skips nothing.
     let magenta = |r: &ifpdf_render::Rendered| {
         let plane = r
             .plates
@@ -1134,7 +1134,7 @@ fn draft_marks_match_readiness() {
     assert!(errors.is_empty(), "{}", errors.join("\n"));
 }
 
-/// The number of cases of the families is not less than the brief's (A3: L is 30, P is 15).
+//
 #[test]
 fn family_sizes() {
     let all = cases::all();

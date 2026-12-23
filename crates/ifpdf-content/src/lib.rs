@@ -6,17 +6,17 @@
 //! One pass over a page: the content, then the printable annotations. The events go to the sink
 //! [`Sink`]; at the entry into a region it may answer 'skip'.
 //!
-//! The defect rule is 'four cases' and the reading of 'outside the structure' (brief
-//! S1-12, item 8): 1 is executed; 1≠ is as gs, `pdf.gs_reading`; 2 is as gs,
-//! `pdf.content`; A is as the standard, `pdf.content`; G is `pdf.gs_repair` in
-//! [`Outcome::repairs`], the operator is skipped; P is `pdf.gs_limit`, by the standard; C is a
-//! valid input where gs contradicts the standard: by the standard, [`BY_STANDARD`]
-//! (`pdf.by_standard`; Ilya's decision of 2026-11-29 'the standard outranks gs'). A gs repair kind
-//! measured on synthetics is drawn as gs draws it:
-//! `pdf.gs_repair` in [`Outcome::repairs`], its text in [`Outcome::drawn`], the page does
-//! not refuse; among them a name that is not in the form resources, taken from the calling streams
-//! (decision 2026-11-28; [`caller_resources`]). A page refusal (`Err`) is only object-reading
-//! errors, decompression errors and the [`Limits`] limits.
+//! The defect rule is 'four cases' and the reading of 'outside the structure': 1 is executed; 1≠
+//! is as gs, `pdf.gs_reading`; 2 is as gs, `pdf.content`; A is as the standard, `pdf.content`; G
+//! is `pdf.gs_repair` in [`Outcome::repairs`], the operator is skipped; P is `pdf.gs_limit`, by
+//! the standard; C is a valid input where gs contradicts the standard: by the standard,
+//! [`BY_STANDARD`] (`pdf.by_standard`). A gs repair kind measured on synthetics is drawn as gs
+//! draws it: `pdf.gs_repair` in [`Outcome::repairs`], its text in [`Outcome::drawn`], the page
+//! does not refuse; among them a name that is not in the form resources, taken from the calling
+//! streams (decision 2026-11-28; [`caller_resources`]). A page refusal (`Err`) is only
+//! object-reading errors, decompression errors and the [`Limits`] limits.
+//!
+//!
 #![deny(unsafe_code)]
 #![cfg_attr(
     not(test),
@@ -31,6 +31,8 @@
     )
 )]
 
+#[doc(hidden)]
+pub mod agl;
 mod census;
 mod cie;
 #[doc(hidden)]
@@ -47,6 +49,7 @@ mod inks;
 mod matrix;
 mod memo;
 mod ops;
+mod own_codes;
 mod own_run;
 mod own_text;
 mod read;
@@ -61,42 +64,42 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ifpdf_model::{Annotation, Document, Error, Layers, Name, Page, Read, Warning};
 
-/// The code of class C 'by the standard, gs differs' (Ilya's decision of 2026-11-29 'the standard
-/// outranks gs'; the code is the coordinator's decision, `docs/tasks/S1-15/review.md`): on
-/// a valid input the engine does what ISO 32000 says, and gs 10.08.0 does otherwise. The text is
-/// 'by the standard (ISO 32000-1 §…), gs differs: …'. `pdf.gs_limit` is only for the limits and
-/// refusals of gs itself.
+/// The code of class C 'by the standard, gs differs': on a valid input the engine does what ISO
+/// 32000 says, and gs 10.08.0 does otherwise. The text is 'by the standard (ISO 32000-1 §…), gs
+/// differs: …'. `pdf.gs_limit` is only for the limits and refusals of gs itself.
+///
+///
 pub const BY_STANDARD: &str = "pdf.by_standard";
 
 /// The note of a `PolyLine` annotation without `/AP` and `/Path` and without usable `/Vertices`
 /// (absent; null, a number, a name, a string or a dictionary; an odd count of numbers; an item
 /// that is a name or a string; ISO 32000-2 Table 181: required unless `/Path` is present), with
 /// or without `/IC`, code `pdf.gs_repair`: nothing is drawn, as gs 10.08 draws it, which stops on
-/// it under `-dPDFSTOPONERROR` but when `pdfwrite` keeps the annotation (briefs S1-145, D4,
-/// S1-179, D2; measures `s1145_polyline`, `s1179_p1`). With the switch the note refuses with
-/// [`ifpdf_model::GS_STOP`] after it.
+/// it under `-dPDFSTOPONERROR` but when `pdfwrite` keeps the annotation. With the switch the note
+/// refuses with [`ifpdf_model::GS_STOP`] after it.
+///
 pub const ANNOT_NO_VERTICES: &str =
     "PolyLine without /AP and without usable /Vertices: nothing drawn";
 
 /// The note of a `Polygon` annotation without `/AP` and `/Path` whose `/Vertices` is null, a
 /// number, a name, a string or a dictionary, an odd count of numbers or has an item that is a name
 /// or a string (ISO 32000-2 Table 181), with or without `/IC`, code `pdf.gs_repair`: nothing is
-/// drawn, as gs 10.08 draws it, which stops on it under `-dPDFSTOPONERROR` (brief S1-179, D2;
-/// measure `s1179_p1`, `v_pg_` cases). With the switch the note refuses with
-/// [`ifpdf_model::GS_STOP`] after it. A `Polygon` without `/Vertices`, with `[]` or one point is
-/// empty, silently.
+/// drawn, as gs 10.08 draws it, which stops on it under `-dPDFSTOPONERROR`. With the switch the
+/// note refuses with [`ifpdf_model::GS_STOP`] after it. A `Polygon` without `/Vertices`, with `[]`
+/// or one point is empty, silently.
+///
 pub const ANNOT_NO_POLYGON_VERTICES: &str =
     "Polygon without /AP and without usable /Vertices: nothing drawn";
 
 /// Whether the annotation stops, under `-dPDFSTOPONERROR`, a page whose content gs ended at a fault
-/// ([`Outcome::cut`]; brief S1-150, D3, measure `s1150_annots`): gs stops where it runs an
-/// annotation's appearance stream. An empty appearance and every own appearance pass, whatever
-/// the subtype (brief S1-162, D1; measure `s1162_cut`, `c_`: gs exits 0 on 25 kinds); an
-/// appearance stream stops, but a `Link` gs runs no appearance stream for (brief S1-179 P2, D4;
-/// measures `s1179_p2`, `cut_k_num`, `cut_k_dneg`, `cut_k_null`; `s1179_p2b`, `cut_k_cnull`): one
-/// whose `/Border` gs stops on ([`ifpdf_model::LinkApBorder::Stop`]) and one of
+/// ([`Outcome::cut`]): gs stops where it runs an annotation's appearance stream. An empty
+/// appearance and every own appearance pass, whatever the subtype (gs exits 0 on 25 kinds); an
+/// appearance stream stops, but a `Link` gs runs no appearance stream for (`s1179_p2b`,
+/// `cut_k_cnull`): one whose `/Border` gs stops on ([`ifpdf_model::LinkApBorder::Stop`]) and one of
 /// [`Annotation::gs_runs_no_stream`]. The reading mode and `/OC` are the caller's: the run of a
 /// page and the `pdfwrite` check of the command line call it.
+///
+///
 pub fn stops_after_cut(annotation: &Annotation) -> bool {
     matches!(annotation.appearance(), ifpdf_model::Appearance::Stream(_))
         && annotation.link_ap_border() != Some(ifpdf_model::LinkApBorder::Stop)
@@ -144,26 +147,26 @@ pub use state::{
 pub use substitute::Substitute;
 pub use text::{CLIP_NO_GLYPHS, CMAP_CODE_TEXT, cid_gx};
 
-/// The limits of a page run (brief S1-12, item 9). All are inclusive: the limit value is `Ok`, one
-/// more is `ErrorKind::Limit`.
+/// The limits of a page run. All are inclusive: the limit value is `Ok`, one more is
+/// `ErrorKind::Limit`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Limits {
     /// Executed operators, including form repeats: 2^28.
     pub operators: u64,
     /// The items read: `Parsed::items` of each object that the run read in full, the subtree of a
     /// direct page value in a foreign holder (the dictionary of a direct page in `/Kids`, an
-    /// inherited direct `/Resources`; brief S1-31, R1), the lengths of the `/OCGs` and `/VE` arrays
-    /// read at `visible` memory misses (S1-315) and, under the census layers, the lengths of the
-    /// layer sets a new set is built from (S1-259 P2, diff review SR1): 4 000 000.
+    /// inherited direct `/Resources`), the lengths of the `/OCGs` and `/VE` arrays read at
+    /// `visible` memory misses and, under the census layers, the lengths of the layer sets a new
+    /// set is built from: 4 000 000.
     pub items: usize,
     /// The bytes of decompressed streams, each once: 256 MiB.
     pub decoded: usize,
     /// The segments in open paths, clip chains and text clip glyphs of all regions of the run
-    /// together (diff review of S1-12, item 8): 2^20. A repeated `W`/`W*` in one path is a segment
-    /// (item 6). It was 2^22: a clip node costs about 400 bytes, and 2^22 nodes are 1.6 GB
-    /// (re-check of the diff review, N5); the corpus has up to 13 803, a margin of 76×. The nodes
-    /// of the clip chains of all frames are in the same limit as a separate count: a text clip node
-    /// without glyphs carries no segments.
+    /// together: 2^20. A repeated `W`/`W*` in one path is a segment (item 6). It was 2^22: a clip
+    /// node costs about 400 bytes, and 2^22 nodes are 1.6 GB; the corpus has up to 13 803, a margin
+    /// of 76×. The nodes of the clip chains of all frames are in the same limit as a separate
+    /// count: a text clip node without glyphs carries no segments.
+    ///
     pub segments: usize,
     /// The nesting of regions: 1 024.
     pub depth: usize,
@@ -174,26 +177,26 @@ pub struct Limits {
     /// The limits of operand values: `items`, `value_items`, `depth` of `ifpdf-cos`.
     pub operands: ifpdf_model::Limits,
     /// The bytes that passed through the lexer, including the repeats of forms, cells, glyphs and
-    /// annotations and the data of inline images: a region repeat costs in proportion to its size
-    /// (security review of S1-12, item 3). 2^34: the corpus has up to 7.3 MB (`prod-1`), a margin
-    /// of 2 300×, as for the operators.
+    /// annotations and the data of inline images: a region repeat costs in proportion to its
+    /// size. 2^34: the corpus has up to 7.3 MB (`prod-1`), a margin of 2 300×, as for the
+    /// operators.
     pub bytes: u64,
     /// The glyphs shown, including hidden ones and those in repeats: 2^28; the corpus has up to 102
     /// 034, a margin of 2 600×.
     pub glyphs: u64,
     /// The distinct entries in [`Outcome::warnings`] and [`Outcome::repairs`] together; beyond
-    /// that, only a count by code, one entry per code (security review of S1-12, item 2): 4 096;
-    /// the corpus has up to 38.
+    /// that, only a count by code, one entry per code: 4 096; the corpus has up to 38.
+    ///
     pub warnings: usize,
     /// The bytes (an estimate) that the run holds in its own structures by file data: the memory of
     /// the contexts and found resources, the caches of what was parsed (spaces, ExtGState, fonts,
     /// patterns, shadings, forms, images), the `visible` and repeat-skip keys, the registration of
-    /// colourants (diff review of S1-12, the coordinator's decision). The parsed objects (`items`),
-    /// decompressed streams (`decoded`), segments and stacks are not included: they have their own
-    /// limits. 256 MiB.
+    /// colourants. The parsed objects (`items`), decompressed streams (`decoded`), segments and
+    /// stacks are not included: they have their own limits. 256 MiB.
+    ///
     pub held: usize,
-    /// The executions of tiling pattern cells per page (brief S1-49, part 3, rule 8): 2^24. The
-    /// number of fill tiles is counted before they are executed.
+    /// The executions of tiling pattern cells per page: 2^24. The number of fill tiles is
+    /// counted before they are executed.
     pub tiles: u64,
 }
 
@@ -238,8 +241,8 @@ impl Default for Options {
 }
 
 /// The target media of a print (ISO 32000-2 §12.5.6.22, Table 193): the output page of a render,
-/// upright as printed. A `Watermark` with `/FixedPrint` is placed relative to it (brief S1-172 P2,
-/// D10a).
+/// upright as printed. A `Watermark` with `/FixedPrint` is placed relative to it.
+///
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TargetMedia {
     /// The sides (width, height), pt.
@@ -256,7 +259,7 @@ pub struct Spent {
     /// The items read, see [`Limits::items`]. A foreign holder, the nearest indirect object with
     /// the direct page value, a `/Pages` node or an indirect `/Kids` array, is not charged by the
     /// run unless it came to it by a reference: its parse is the work of the model, so the count is
-    /// a function of one page, not of the layout of the tree (brief S1-31, R1–R2).
+    /// a function of one page, not of the layout of the tree.
     pub items: usize,
     pub decoded: usize,
     /// The largest number of segments per run.
@@ -268,15 +271,15 @@ pub struct Spent {
     /// The bytes held (an estimate), see [`Limits::held`].
     pub held: usize,
     /// The largest estimate of the run memory per run, in bytes: the held (`held`), the objects
-    /// read (for a direct page value in a foreign holder, an estimate of its subtree, brief S1-31,
-    /// R4), the `/Contents` join and the live structures: the operand stack, deferred showings,
-    /// saved states, frames, paths, clips, text clip glyphs. Without decompressed streams
-    /// (`decoded`). It is compared with what was really allocated in the A6 bombs (re-check of the
-    /// diff review of S1-12).
+    /// read (for a direct page value in a foreign holder, an estimate of its subtree), the
+    /// `/Contents` join and the live structures: the operand stack, deferred showings, saved
+    /// states, frames, paths, clips, text clip glyphs. Without decompressed streams (`decoded`).
+    /// It is compared with what was really allocated in the A6 bombs.
+    ///
     pub memory: usize,
 }
 
-/// The page colourants: the `tiffsep` plates (brief S1-12, item 7).
+/// The page colourants: the `tiffsep` plates.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Inks {
     /// The spot colourants in order of the first registration.
@@ -287,9 +290,9 @@ pub struct Inks {
     pub all: bool,
     /// The capacity N; `None` means there were no registrations.
     pub capacity: Option<usize>,
-    /// The first registration of each spot colourant of `spots`, in the same order (brief S1-15,
-    /// R10 item 11): the space, the component, the intent. `None` is a `/Colorants` entry that did
-    /// not parse as a Separation.
+    /// The first registration of each spot colourant of `spots`, in the same order: the space, the
+    /// component, the intent. `None` is a `/Colorants` entry that did not parse as a Separation.
+    ///
     pub first: Vec<Option<First>>,
 }
 
@@ -313,96 +316,96 @@ pub struct Outcome {
     /// `gs_repair`), without repeats: the notes of [`Outcome::repairs`] that fail the page. A
     /// `pdf.gs_repair` warning of the model read is not one of them.
     pub refused: Vec<String>,
-    /// Those of [`Outcome::refused`] that gs never stops on under `-dPDFSTOPONERROR` (brief
-    /// S1-130, D4: the rows 3, 5, 6 and 8 of its table and the absent `/AP /N` and `/AS`, of row 7
-    /// only a `BT` while a nested one is pending, the operators of row 7 being drawn by brief
-    /// S1-145, D1; brief S1-139: a glued token of shape (c), the kinds that refuse in a soft mask
-    /// group, whose texts end with `GS_STOP`); a text also written by another refused shape is
-    /// left out. Only the checks of the gs devices under the switch read it.
+    /// Those of [`Outcome::refused`] that gs never stops on under `-dPDFSTOPONERROR` (a glued
+    /// token of shape (c), the kinds that refuse in a soft mask group, whose texts end with
+    /// `GS_STOP`); a text also written by another refused shape is left out. Only the checks of
+    /// the gs devices under the switch read it.
+    ///
+    ///
     pub lenient: Vec<String>,
     pub features: BTreeSet<Feature>,
     /// Optional content hid something on the page (ISO 32000-2 §8.11.3): some `/OC` the run
-    /// evaluated, of a `BDC`, an XObject, an annotation or its appearance, was hidden (brief
-    /// S1-259 P2, D6).
+    /// evaluated, of a `BDC`, an XObject, an annotation or its appearance, was hidden.
+    ///
     pub hidden_oc: bool,
     pub spent: Spent,
-    /// The base text of the first fault where gs ends the page content under `-dPDFSTOPONERROR`
-    /// (brief S1-139, D1): inside a text object of the page, of a form XObject or of an annotation
-    /// appearance (brief S1-145, D2: then the appearance ends there and no later annotation is
-    /// drawn), or in a Type 3 glyph procedure; its drawn note ends with [`ifpdf_model::GS_CUT`].
-    /// `None` without the stop variant of the document.
+    /// The base text of the first fault where gs ends the page content under `-dPDFSTOPONERROR`:
+    /// inside a text object of the page, of a form XObject or of an annotation appearance (then
+    /// the appearance ends there and no later annotation is drawn), or in a Type 3 glyph
+    /// procedure; its drawn note ends with [`ifpdf_model::GS_CUT`]. `None` without the stop
+    /// variant of the document.
     pub cut: Option<String>,
     /// The texts, each with [`ifpdf_model::GS_STOP`], of the shapes gs `pdfwrite` alone stops on
-    /// under `-dPDFSTOPONERROR` (brief S1-149, D2 (d): `BDC` or `DP` with a property list that is
-    /// neither a name nor a dictionary, `BDC` with an array tag and a number property; measure
-    /// `s1149_bdc`), without repeats. Their notes are class 2; only the `pdfwrite` check reads
-    /// this list.
+    /// under `-dPDFSTOPONERROR` (`BDC` or `DP` with a property list that is neither a name nor a
+    /// dictionary, `BDC` with an array tag and a number property), without repeats. Their notes
+    /// are class 2; only the `pdfwrite` check reads this list.
+    ///
     pub pdfwrite_stops: Vec<String>,
     /// The paint operations where the space by `/DefaultGray`, `/DefaultRGB`, `/DefaultCMYK` by the
     /// standard (the resources of the current stream, ISO 32000-2 §8.6.5.6; Gray and CMYK in a soft
-    /// mask group do not replace) is not the same as in gs (the stream chain, measurement Sh0.6 of
-    /// brief S1-34; step 0 of part 2 of S1-49): their pixels may differ from the gs reference. For
-    /// JPX without `/ColorSpace` it is an upper estimate. In gs mode ([`Interpreter::set_gs_mode`])
-    /// it is 0.
+    /// mask group do not replace) is not the same as in gs (the stream chain): their pixels may
+    /// differ from the gs reference. For JPX without `/ColorSpace` it is an upper estimate. In gs
+    /// mode ([`Interpreter::set_gs_mode`]) it is 0.
+    ///
     pub default_gs_differs: u64,
     /// The executions of a pattern cell inside a cell of the same object (a pattern colour at the
-    /// start of the cell, ISO 32000-2 §8.7.3.1 b; brief S1-73 P1, T6): there is no cycle, the
-    /// pattern is set above its cell, and by the standard the cell is painted; gs leaves it empty
-    /// (measurement t6s, `docs/tasks/S1-73/method/s173_syn.py`). In gs mode
-    /// ([`Interpreter::set_gs_mode`]) it is 0: the cell is empty, as in gs.
+    /// start of the cell, ISO 32000-2 §8.7.3.1 b): there is no cycle, the pattern is set above
+    /// its cell, and by the standard the cell is painted; gs leaves it empty (measurement t6s).
+    /// In gs mode ([`Interpreter::set_gs_mode`]) it is 0: the cell is empty, as in gs.
+    ///
     pub pattern_nested: u64,
     /// `gs` operators executed inside the current stream's open text object whose `TK`
     /// differs from the current value: by ISO 32000-2 §9.3.8 that `TK` "shall be ignored
     /// between the BT and ET operators", so the value stays; gs applies it at once
-    /// (measurement t5, `docs/tasks/S1-73/method/s173_syn.py`; brief S1-73-P3, D1). Other keys
-    /// of the same `ExtGState` apply. In gs mode ([`Interpreter::set_gs_mode`]) the value is
-    /// applied at once and the count is 0.
+    /// (measurement t5). Other keys of the same `ExtGState` apply. In gs mode
+    /// ([`Interpreter::set_gs_mode`]) the value is applied at once and the count is 0.
+    ///
     pub tk_in_text: u64,
     /// The searches of a resource by name in a form without its own `/Resources` or in a stream
     /// above it, where by the standard (a form without its own `/Resources` takes the page
     /// dictionary, ISO 32000-2 §7.8.3; decision 2026-12-05) something other is found than by the gs
-    /// rule (the dictionary of the calling stream, measurement S1-22): the objects differ, only one
-    /// search missed, or the search by the gs rule ends with a read error (part Ts6 of S1-50; diff
-    /// review of Ts6). With the gs rule ([`Interpreter::set_form_resources_gs`]) it is 0. A form
-    /// whose `/Resources` is null or refers to an undefined object is not counted: its difference
-    /// is its own `pdf.by_standard` (brief S1-117, D2).
+    /// rule (the dictionary of the calling stream): the objects differ, only one search missed, or
+    /// the search by the gs rule ends with a read error. With the gs rule
+    /// ([`Interpreter::set_form_resources_gs`]) it is 0. A form whose `/Resources` is null or
+    /// refers to an undefined object is not counted: its difference is its own `pdf.by_standard`.
+    ///
     pub form_resources_differs: u64,
     /// The run read a value of [`Options::device`] that its outcome may depend on: the placement
     /// of a valid `/FixedPrint` of a `Watermark` (ISO 32000-2 §12.5.6.22). Without it the outcome
-    /// of a census is the same at every resolution (brief S1-304 P2, D2).
+    /// of a census is the same at every resolution.
     #[doc(hidden)]
     pub device_read: bool,
     /// The replaced `/DefaultGray` and `/DefaultCMYK` with a profile (ICCBased, CalGray): the key
-    /// and the default space, once per space, in order of the first replacement (brief S1-49, part
-    /// 2; Ilya's decision of 2026-12-03): the renderer writes the note `render.default_applied` by
-    /// them, after comparing the CMYK profile with the output one. JPX without `/ColorSpace` is not
-    /// included (`colr` is known to the renderer, `Image::default_cmyk`).
+    /// and the default space, once per space, in order of the first replacement: the renderer
+    /// writes the note `render.default_applied` by them, after comparing the CMYK profile with the
+    /// output one. JPX without `/ColorSpace` is not included (`colr` is known to the renderer,
+    /// `Image::default_cmyk`).
     pub default_applied: Vec<(DefaultKey, std::sync::Arc<ColorSpace>)>,
     /// The colour space of the page group (`/Group` with `/S /Transparency`): `/CS`, else the
     /// non-standard `/ColorSpace` gs reads, as read; `None` — no such group or key, or a space
     /// that does not parse. The render decides by it whether the page group acts without
-    /// transparency in the resources (S1-50 C9, ISO 32000-2 §11.4.7, Table 145).
+    /// transparency in the resources (ISO 32000-2 §11.4.7, Table 145).
     pub page_cs: Option<std::sync::Arc<ColorSpace>>,
     pub inks: Inks,
 }
 
 /// Whether `warning` is one of the two notes of a name taken from the resources of the calling
-/// stream (decision 2026-11-28; one warning code for every drawn gs repair; brief
-/// S1-102, K15): a nested stream without `/Resources` that takes the caller's, and a name missing
-/// from a form's resources found in a calling stream. A drawn `pdf.gs_repair`; the search that went
-/// below the frame of a cell, glyph or mask is not one of them. The rule changes what no program
-/// accepts, so a converter that refuses a repair inside a text object may let these pass.
+/// stream (decision 2026-11-28; one warning code for every drawn gs repair): a nested stream
+/// without `/Resources` that takes the caller's, and a name missing from a form's resources found
+/// in a calling stream. A drawn `pdf.gs_repair`; the search that went below the frame of a cell,
+/// glyph or mask is not one of them. The rule changes what no program accepts, so a converter that
+/// refuses a repair inside a text object may let these pass.
 pub fn caller_resources(warning: &Warning) -> bool {
     warning.code == "pdf.gs_repair" && warning.text.contains(ops::search::CALLER)
 }
 
 /// The work of one page shared by several runs of it, as if they were one run (the
-/// `-dPDFSTOPONERROR` check of `pdfwrite`, brief S1-130: the page content, then each annotation
-/// alone): the objects read and measured, the decoded streams and the work spent (`Spent`) go on
-/// from run to run, so the page limits ([`Limits`]) bound all of them together, as they bound the
-/// one run of [`Interpreter::inks`] with its annotations. The run caches and the repeat skip keys
-/// go on between the runs of the same kind: a kept annotation's run refuses less than the others,
-/// so a region it ran is not skipped in them. A new value starts each page.
+/// page content, then each annotation alone): the objects read and measured, the decoded streams
+/// and the work spent (`Spent`) go on from run to run, so the page limits ([`Limits`]) bound all
+/// of them together, as they bound the one run of [`Interpreter::inks`] with its annotations. The
+/// run caches and the repeat skip keys go on between the runs of the same kind: a kept
+/// annotation's run refuses less than the others, so a region it ran is not skipped in them. A
+/// new value starts each page.
 #[derive(Default)]
 pub struct PageWork<'d> {
     pub(crate) memo: Option<memo::Memo<'d>>,
@@ -440,7 +443,7 @@ impl std::fmt::Debug for PageWork<'_> {
     }
 }
 
-/// The detail of the census repeat key ([`Interpreter::set_census_detail`], brief S1-213, D6).
+/// The detail of the census repeat key ([`Interpreter::set_census_detail`]).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum CensusDetail {
     /// The keys of [`Interpreter::census`] as they are: a region repeated with an equal key is
@@ -462,16 +465,16 @@ pub struct Interpreter<'d> {
     doc: &'d Document,
     layers: Layers<'d>,
     options: Options,
-    /// The gs mode (brief S1-34, R10; brief S1-49, part 2): `/DefaultGray`, `/DefaultRGB`,
-    /// `/DefaultCMYK` by the gs chain.
+    /// The gs mode: `/DefaultGray`, `/DefaultRGB`, `/DefaultCMYK` by the gs chain.
+    ///
     pub(crate) gs_mode: bool,
-    /// The gs rule for a form without its own `/Resources` (part Ts6 of S1-50): the dictionary of
-    /// the calling stream instead of the page.
+    /// The gs rule for a form without its own `/Resources`: the dictionary of the calling stream
+    /// instead of the page.
     pub(crate) form_resources_gs: bool,
     /// The gs reading of what gs draws ([`Interpreter::set_gs_reading`]).
     pub(crate) gs_reading: bool,
     /// The stop variant of the document ([`Document::gs_stop`]): a content kind gs stops on under
-    /// `-dPDFSTOPONERROR` refuses ([`crate::run::Run::stop_repair`]; brief S1-121, D5).
+    /// `-dPDFSTOPONERROR` refuses ([`crate::run::Run::stop_repair`]).
     pub(crate) gs_stop: bool,
     /// The appearances a viewer makes ([`Interpreter::set_viewer_appearances`]).
     pub(crate) viewer_appearances: bool,
@@ -497,14 +500,14 @@ pub struct Interpreter<'d> {
     pub(crate) marked_properties: bool,
 }
 
-/// The tint check of a target (brief S1-184, D2): whether a Separation or DeviceN space of the
-/// document, at these components, is painted through its tint function on the target and the
-/// function leaves fewer results than outputs. The content run asks it only under
-/// `-dPDFSTOPONERROR`, at a path paint and a text show that fills or strokes; a `true` is a kind gs
-/// stops on ([`crate::run::Run::stop_repair`]). Built by the colour crate for a target; any cache
-/// lives inside the closure. The document comes with each call, not captured: a function that
-/// borrows the document would keep it borrowed until the interpreter is dropped. Not `Clone`: one
-/// check serves the one document of its interpreter.
+/// The tint check of a target: whether a Separation or DeviceN space of the document, at these
+/// components, is painted through its tint function on the target and the function leaves fewer
+/// results than outputs. The content run asks it only under `-dPDFSTOPONERROR`, at a path paint and
+/// a text show that fills or strokes; a `true` is a kind gs stops on
+/// ([`crate::run::Run::stop_repair`]). Built by the colour crate for a target; any cache lives
+/// inside the closure. The document comes with each call, not captured: a function that borrows the
+/// document would keep it borrowed until the interpreter is dropped. Not `Clone`: one check serves
+/// the one document of its interpreter.
 #[doc(hidden)]
 pub struct TintCheck(std::sync::Arc<Fewer>, Option<std::sync::Arc<FaultOf>>);
 
@@ -512,9 +515,9 @@ pub struct TintCheck(std::sync::Arc<Fewer>, Option<std::sync::Arc<FaultOf>>);
 /// paint lies inside a soft mask group.
 type Fewer = dyn Fn(&Document, &ColorSpace, &[f64], bool) -> bool + Send + Sync;
 
-/// The second question of a [`TintCheck`] (brief S1-263 P5-4): the fault of the tint function
-/// of a Separation or DeviceN space of the document, `None` where it parses and its outputs
-/// cover the alternate's components.
+/// The second question of a [`TintCheck`]: the fault of the tint function of a Separation or
+/// DeviceN space of the document, `None` where it parses and its outputs cover the
+/// alternate's components.
 type FaultOf = dyn Fn(&Document, &ColorSpace) -> Option<String> + Send + Sync;
 
 impl TintCheck {
@@ -525,8 +528,8 @@ impl TintCheck {
         TintCheck(std::sync::Arc::new(fewer), None)
     }
 
-    /// The check with the second question `fault` (brief S1-263 P5-4), asked at `cs` and `CS`
-    /// in every reading ([`TintCheck::fault`]).
+    /// The check with the second question `fault`, asked at `cs` and `CS` in every reading
+    /// ([`TintCheck::fault`]).
     #[must_use]
     pub fn with_fault(
         self,
@@ -546,8 +549,8 @@ impl TintCheck {
     /// Whether the tint function of `space` of `doc` at `components` leaves fewer results than
     /// outputs where the target paints the space through it. `mask`: the paint lies inside a soft
     /// mask group, where every colour is converted into the group's colour space (ISO 32000-2
-    /// §11.7.2), so the tint function paints every colourant whatever the target (the S1-184 P1
-    /// ruling of 2026-12-13, measure `s1184_mb` `tf_maskb`).
+    /// §11.7.2), so the tint function paints every colourant whatever the target.
+    ///
     pub fn fewer(
         &self,
         doc: &Document,
@@ -612,54 +615,54 @@ impl<'d> Interpreter<'d> {
         }
     }
 
-    /// The gs mode is only for comparison with the reference (the test stand, tests; brief S1-34,
-    /// R10; brief S1-49, part 2): where `/DefaultGray`, `/DefaultRGB`, `/DefaultCMYK` by the
-    /// standard differ from gs ([`Outcome::default_gs_differs`]), the gs rule (the stream chain up
-    /// to the page) applies, the count is 0. Form repeats are not skipped.
+    /// The gs mode is only for comparison with the reference (the test stand, tests): where
+    /// `/DefaultGray`, `/DefaultRGB`, `/DefaultCMYK` by the standard differ from gs
+    /// ([`Outcome::default_gs_differs`]), the gs rule (the stream chain up to the page) applies,
+    /// the count is 0. Form repeats are not skipped.
     #[doc(hidden)]
     pub fn set_gs_mode(&mut self, on: bool) {
         self.gs_mode = on;
     }
 
     /// The gs rule for a form without its own `/Resources` is only for comparison with the
-    /// reference (the test stand, tests; part Ts6 of S1-50): the form takes the dictionary of the
-    /// calling stream (as gs, measurement S1-22), a find at a caller with resources is a drawn
-    /// `pdf.gs_repair` ([`caller_resources`]); the count [`Outcome::form_resources_differs`] is 0.
-    /// A form whose `/Resources` is null or refers to an undefined object takes no resources under
-    /// this rule, not the caller's: its names are undefined (brief S1-117, D2). By default the
-    /// standard applies: the page dictionary (ISO 32000-2 §7.8.3).
+    /// reference (the test stand, tests): the form takes the dictionary of the calling stream (as
+    /// gs), a find at a caller with resources is a drawn `pdf.gs_repair` ([`caller_resources`]);
+    /// the count [`Outcome::form_resources_differs`] is 0. A form whose `/Resources` is null or
+    /// refers to an undefined object takes no resources under this rule, not the caller's: its
+    /// names are undefined. By default the standard applies: the page dictionary (ISO 32000-2
+    /// §7.8.3).
     #[doc(hidden)]
     pub fn set_form_resources_gs(&mut self, on: bool) {
         self.form_resources_gs = on;
     }
 
     /// The gs reading of the content kinds that gs draws and the standard does not define
-    /// (a measured gs repair kind is drawn as gs; brief S1-102, D4), off by default: a
-    /// number in exponent form in content is read as its value (K5), and a form XObject whose
-    /// first filter is `/XXXDecode`, `/BCPDecode`, `/TBCPDecode`, `/ReusableStreamDecode`,
-    /// `/PixelDifferenceDecode` or `/NullEncode` is skipped (K6), each with a `pdf.gs_repair` note
-    /// in [`Outcome::repairs`] whose text is in [`Outcome::drawn`]. Off, the operand is not parsed
-    /// (a refusing `pdf.gs_repair`) and the form fails the page (`pdf.unsupported`), as before.
-    /// The renderer, `info` and the gs command-line devices that draw or read the page set it;
-    /// editing, conversion and checks keep the default.
+    /// (a measured gs repair kind is drawn as gs), off by default: a number in exponent form in
+    /// content is read as its value (K5), and a form XObject whose first filter is `/XXXDecode`,
+    /// `/BCPDecode`, `/TBCPDecode`, `/ReusableStreamDecode`, `/PixelDifferenceDecode` or
+    /// `/NullEncode` is skipped (K6), each with a `pdf.gs_repair` note in [`Outcome::repairs`]
+    /// whose text is in [`Outcome::drawn`]. Off, the operand is not parsed (a refusing
+    /// `pdf.gs_repair`) and the form fails the page (`pdf.unsupported`), as before. The renderer,
+    /// `info` and the gs command-line devices that draw or read the page set it; editing,
+    /// conversion and checks keep the default.
     pub fn set_gs_reading(&mut self, on: bool) {
         self.gs_reading = on;
     }
 
     /// The appearance a viewer makes for a print annotation without `/AP`, where ISO 32000-2
-    /// defines it and gs 10.08 draws the same (brief S1-109 P2), off by default: the border of a
-    /// `Link` (ISO 32000-2 §12.5.4, Tables 166 and 168; the shapes of measure `s1109_link`). It
-    /// is executed after the page content as operators whose spans point to the annotation
-    /// dictionary, which is not a stream. So only a consumer that draws the page turns it on,
-    /// never one that checks, converts or edits by span: off, such an annotation stays
-    /// [`Feature::AnnotationSynth`] and no operator of it reaches the sink, as before.
+    /// defines it and gs 10.08 draws the same, off by default: the border of a `Link` (ISO
+    /// 32000-2 §12.5.4, Tables 166 and 168). It is executed after the page content as operators
+    /// whose spans point to the annotation dictionary, which is not a stream. So only a consumer
+    /// that draws the page turns it on, never one that checks, converts or edits by span: off,
+    /// such an annotation stays [`Feature::AnnotationSynth`] and no operator of it reaches the
+    /// sink, as before.
     pub fn set_viewer_appearances(&mut self, on: bool) {
         self.viewer_appearances = on;
     }
 
-    /// The target media of the print (ISO 32000-2 §12.5.6.22, Table 193; brief S1-172 P2, D10d),
-    /// none by default: a printed `Watermark` with a valid `/FixedPrint` is placed on it by the
-    /// standard, with a `pdf.by_standard` note (gs ignores the key), and without one it stays
+    /// The target media of the print (ISO 32000-2 §12.5.6.22, Table 193), none by default: a
+    /// printed `Watermark` with a valid `/FixedPrint` is placed on it by the standard, with a
+    /// `pdf.by_standard` note (gs ignores the key), and without one it stays
     /// [`Feature::AnnotationFixedPrint`], as before. Only a render that prints one page per sheet
     /// sets it, after its page geometry; a media whose sides are not positive and finite, or whose
     /// matrix or the page device matrix [`Options::device`] is singular, places nothing.
@@ -667,56 +670,56 @@ impl<'d> Interpreter<'d> {
         self.target_media = media;
     }
 
-    /// The cancel flag of the runs (brief S1-174, D4 item 1), a new unset one by default. A run
-    /// polls it at every 1024th counted operator (the count of [`Limits::operators`]) and stops
-    /// with an error of kind [`ErrorKind::Limit`], `the run is cancelled`, once it is set; every
-    /// recovery of the interpreter passes a `Limit` error through. The caller maps the error by
-    /// the flag, not by the text. An unset flag changes nothing.
+    /// The cancel flag of the runs, a new unset one by default. A run polls it at every 1024th
+    /// counted operator (the count of [`Limits::operators`]) and stops with an error of kind
+    /// [`ErrorKind::Limit`], `the run is cancelled`, once it is set; every recovery of the
+    /// interpreter passes a `Limit` error through. The caller maps the error by the flag, not by
+    /// the text. An unset flag changes nothing.
     pub fn set_cancel(&mut self, cancel: ifpdf_host::Cancel) {
         self.cancel = cancel;
     }
 
-    /// What a census repeat key knows beyond the default (brief S1-213, D6). Only
-    /// [`Interpreter::census`] and [`Interpreter::census_measured`] read it; the other runs keep
-    /// their keys.
+    /// What a census repeat key knows beyond the default. Only [`Interpreter::census`] and
+    /// [`Interpreter::census_measured`] read it; the other runs keep their keys.
+    ///
     pub fn set_census_detail(&mut self, detail: CensusDetail) {
         self.census_detail = detail;
     }
 
-    /// The layers in effect at each paint of a census (brief S1-259 P2, D3), off by default: on,
-    /// every [`Paint`] carries [`Paint::layers`], the census repeat key holds the layer context at
-    /// a region's entry, so a region repeated under another context runs again, and each new
-    /// context set is charged to [`Limits::held`]. Only [`Interpreter::census`] and
-    /// [`Interpreter::census_measured`] read it.
+    /// The layers in effect at each paint of a census, off by default: on, every [`Paint`] carries
+    /// [`Paint::layers`], the census repeat key holds the layer context at a region's entry, so a
+    /// region repeated under another context runs again, and each new context set is charged to
+    /// [`Limits::held`]. Only [`Interpreter::census`] and [`Interpreter::census_measured`] read
+    /// it.
     pub fn set_census_layers(&mut self, on: bool) {
         self.census_layers = on;
     }
 
-    /// The property list of every named `BDC` searched (brief S1-262, D5), off by default: on, a
-    /// `BDC` whose tag is not `/OC` and whose property operand is a name (not one holding `#00`)
-    /// searches `/Properties` as `BDC /OC` does and sends its [`Sink::lookup`] event, so a sink
-    /// can read the property list of each level it mirrors. The search runs quiet: it hides
-    /// nothing, sets no layer, and gives none of its own notes (gs never looks these names up);
-    /// the level is read with one `pdf.content` note when the standard is violated (§14.6.2): the
-    /// name found outside the stream's own `/Resources`, not found, not a dictionary, or not read.
-    /// A limit or a cancel ends the run as anywhere. Every run kind reads it.
+    /// The property list of every named `BDC` searched, off by default: on, a `BDC` whose tag is
+    /// not `/OC` and whose property operand is a name (not one holding `#00`) searches
+    /// `/Properties` as `BDC /OC` does and sends its [`Sink::lookup`] event, so a sink can read
+    /// the property list of each level it mirrors. The search runs quiet: it hides nothing, sets
+    /// no layer, and gives none of its own notes (gs never looks these names up); the level is
+    /// read with one `pdf.content` note when the standard is violated (§14.6.2): the name found
+    /// outside the stream's own `/Resources`, not found, not a dictionary, or not read. A limit or
+    /// a cancel ends the run as anywhere. Every run kind reads it.
     pub fn set_marked_properties(&mut self, on: bool) {
         self.marked_properties = on;
     }
 
-    /// The form regions of each census (brief S1-261, D2), off by default: on, the run sends
-    /// [`Sink::form_region`] at the `Do` of a form and at an annotation's `/AP` appearance stream,
-    /// and [`Sink::oc_mark`] and [`Sink::oc_unmark`] at each push and pop of its marked content
-    /// stack. Repeat keys, skipped regions and outcomes stay as they are. Only
-    /// [`Interpreter::census`] and [`Interpreter::census_measured`] read it.
+    /// The form regions of each census, off by default: on, the run sends [`Sink::form_region`] at
+    /// the `Do` of a form and at an annotation's `/AP` appearance stream, and [`Sink::oc_mark`]
+    /// and [`Sink::oc_unmark`] at each push and pop of its marked content stack. Repeat keys,
+    /// skipped regions and outcomes stay as they are. Only [`Interpreter::census`] and
+    /// [`Interpreter::census_measured`] read it.
     pub fn set_census_forms(&mut self, on: bool) {
         self.census_forms = on;
     }
 
-    /// The narrow view of the viewer appearances (brief S1-171, D1), off by default: with
+    /// The narrow view of the viewer appearances, off by default: with
     /// [`Interpreter::set_viewer_appearances`] on, only the border of a `Link`
     /// ([`ifpdf_model::Annotation::link_view`]) is drawn, and every other annotation without `/AP`
-    /// answers as with the switch off, as before brief S1-171: the own appearances of
+    /// answers as with the switch off: the own appearances of
     /// [`ifpdf_model::Annotation::own_appearance`] stay [`Feature::AnnotationSynth`]. The
     /// `pdfwrite` `-dPDFSTOPONERROR` check sets it for the annotations that stay annotations. The
     /// census of flattening does not: it writes every own appearance the render draws.
@@ -726,8 +729,8 @@ impl<'d> Interpreter<'d> {
 
     /// Every refusing `pdf.gs_repair` note raised with a pattern cell in the stack gets the
     /// never-stops mark ([`Outcome::lenient`]), off by default: gs `nullpage` under
-    /// `-dPDFSTOPONERROR` does not stop on a kind in a pattern cell where its other devices do
-    /// (brief S1-139, D4; measure `s1139_dev`). Only the `nullpage` check turns it on.
+    /// `-dPDFSTOPONERROR` does not stop on a kind in a pattern cell where its other devices
+    /// do. Only the `nullpage` check turns it on.
     pub fn set_patterns_never_stop(&mut self, on: bool) {
         self.patterns_never_stop = on;
     }
@@ -739,10 +742,10 @@ impl<'d> Interpreter<'d> {
         self.force = force;
     }
 
-    /// The tint check of the target of every later run of this interpreter (brief S1-184, D2):
-    /// `census`, `inks` and `run` ask it, so they end the page content at the same place. Asked
-    /// only with the stop variant of the document ([`Document::gs_stop`]); without a check nothing
-    /// changes.
+    /// The tint check of the target of every later run of this interpreter: `census`, `inks` and
+    /// `run` ask it, so they end the page content at the same place. Asked only with the stop
+    /// variant of the document ([`Document::gs_stop`]); without a check nothing changes.
+    ///
     #[doc(hidden)]
     pub fn set_tint_check(&mut self, check: TintCheck) {
         self.tint_check = Some(check);
@@ -759,18 +762,18 @@ impl<'d> Interpreter<'d> {
 
     /// The page colourants: a run where the repeats of regions with the same input are skipped
     /// (decision 9). `inks` equal `run`; `warnings` and `features` too, except the repeats of soft
-    /// mask groups (`inks` runs them once per input, R3 item 7 of brief S1-20).
+    /// mask groups (`inks` runs them once per input).
     pub fn inks(&self, page: &Page<'d>) -> Result<Outcome, Error> {
         self.inks_measured(page).0
     }
 
-    /// The census of a page with a sink (brief S1-9, R2): the repeats of regions are skipped, as
-    /// with [`Interpreter::inks`], but the repeat key also knows the signature of the fill and
-    /// stroke space, the root of the region (a page or an annotation) and 'inside a Type 3 glyph
-    /// shown in `Tr 3`/`Tr 7`'. The set of event facts (the context, the kind of painting, the
-    /// visibility, the colours, the images, the fonts) equals that of [`Interpreter::run`]; the
-    /// `inks` equal those of `inks`; `features`, `warnings` and `repairs` as sets lie between those
-    /// of `inks` and `run`.
+    /// The census of a page with a sink: the repeats of regions are skipped, as with
+    /// [`Interpreter::inks`], but the repeat key also knows the signature of the fill and stroke
+    /// space, the root of the region (a page or an annotation) and 'inside a Type 3 glyph shown in
+    /// `Tr 3`/`Tr 7`'. The set of event facts (the context, the kind of painting, the visibility,
+    /// the colours, the images, the fonts) equals that of [`Interpreter::run`]; the `inks` equal
+    /// those of `inks`; `features`, `warnings` and `repairs` as sets lie between those of `inks`
+    /// and `run`.
     pub fn census(&self, page: &Page<'d>, sink: &mut dyn Sink) -> Result<Outcome, Error> {
         self.census_measured(page, sink).0
     }
@@ -796,13 +799,13 @@ impl<'d> Interpreter<'d> {
 
     /// The annotation `index` of `list`, the annotations of `page` its caller read once for all of
     /// them, alone, as [`Interpreter::inks`] runs it after the page content, with no page content
-    /// (brief S1-130, D3: the `pdfwrite` check of `-dPDFSTOPONERROR`). The notes of the list read
-    /// are the caller's; the run holds the picked annotation alone. It is drawn if it is visible in
-    /// the reading mode of the list ([`Annotation::shown`]). `kept`: the annotation stays an
-    /// annotation in the output, and nothing of its appearance refuses as gs stops on it
-    /// ([`ifpdf_model::GS_STOP`]) but a name missing where the appearance's own `/Resources` holds
-    /// its category null (measure `s1130_pw`, `n117-ap_cat_n`). The run goes on with `work`, the
-    /// page's runs before it: one budget for the page ([`PageWork`]).
+    /// (the `pdfwrite` check of `-dPDFSTOPONERROR`). The notes of the list read are the caller's;
+    /// the run holds the picked annotation alone. It is drawn if it is visible in the reading mode
+    /// of the list ([`Annotation::shown`]). `kept`: the annotation stays an annotation in the
+    /// output, and nothing of its appearance refuses as gs stops on it ([`ifpdf_model::GS_STOP`])
+    /// but a name missing where the appearance's own `/Resources` holds its category null. The run
+    /// goes on with `work`, the page's runs before it: one budget for the page ([`PageWork`]).
+    ///
     pub fn annotation_inks(
         &self,
         page: &Page<'d>,
@@ -825,12 +828,12 @@ impl<'d> Interpreter<'d> {
         run::Run::new(self, page, &mut sink, run::Repeats::Inks).execute()
     }
 
-    /// As [`Interpreter::inks_measured`], with the ICCBased check `icc` (S1-50 C7, ISO
-    /// 32000-2 §8.6.5.5, Table 65): an ICCBased that registers no plates itself, whose
-    /// `/Alternate` chain (≤ 8 deep, the alternate with `/N` components, not Pattern) ends in a
-    /// space with plates, asks `icc` at the capacity scan and once per space set; `true` —
-    /// its profile is not processed, the alternate paints and its plates count and register.
-    /// Without the check (the other runs) such an ICCBased registers none.
+    /// As [`Interpreter::inks_measured`], with the ICCBased check `icc` (ISO 32000-2 §8.6.5.5,
+    /// Table 65): an ICCBased that registers no plates itself, whose `/Alternate` chain (≤ 8
+    /// deep, the alternate with `/N` components, not Pattern) ends in a space with plates, asks
+    /// `icc` at the capacity scan and once per space set; `true` — its profile is not
+    /// processed, the alternate paints and its plates count and register. Without the check
+    /// (the other runs) such an ICCBased registers none.
     pub fn inks_measured_icc(
         &self,
         page: &Page<'d>,
@@ -843,9 +846,9 @@ impl<'d> Interpreter<'d> {
     }
 
     /// As [`Interpreter::census`] over the annotations `list` the caller has read, keeping the
-    /// run's answer to each it reaches (brief S1-179 P2, D10; S1-308 P2, D1): the flattening
-    /// census, whose writer writes what the run drew. `ended` gets the notes on what the page
-    /// content left open at its end.
+    /// run's answer to each it reaches: the flattening census, whose writer writes what the
+    /// run drew. `ended` gets the notes on what the page content left open at its end.
+    ///
     pub(crate) fn census_kept(
         &self,
         page: &Page<'d>,
@@ -917,10 +920,10 @@ mod page_work {
         Document::open(Bytes::from(out), &ifpdf_model::Limits::default()).expect("file")
     }
 
-    /// The coordinator's ruling before landing of S1-130: the runs of a page that share one
-    /// [`PageWork`] (its content, then each annotation alone) spend one page budget, and refuse
-    /// with the error of the one run of the raster route ([`Interpreter::inks`] with the
-    /// annotations), though each annotation's run alone stays within it.
+    /// The runs of a page that share one [`PageWork`] (its content, then each annotation alone)
+    /// spend one page budget, and refuse with the error of the one run of the raster route
+    /// ([`Interpreter::inks`] with the annotations), though each annotation's run alone stays
+    /// within it.
     #[test]
     fn annotation_runs_share_the_page_budget() {
         let limits = Limits {

@@ -192,8 +192,8 @@ fn used_set_and_stream_list_with_owners() {
 
 /// 10⁴ pages with one form: the lexis of the form — once (check 6).
 ///
-/// Size (S1-81-P5, audit B5): 10² pages. The assertion is a count (`lexed` = pages + 1), so a form
-/// lexed per page fails at any page count above 1.
+/// Size: 10² pages. The assertion is a count (`lexed` = pages + 1), so a form lexed per page fails
+/// at any page count above 1.
 #[test]
 fn shared_form_is_lexed_once() {
     const PAGES: usize = 100;
@@ -238,9 +238,9 @@ fn content_lexer_has_no_object_stop_words() {
     assert!(scan.top.is_empty());
 }
 
-/// The T27 lexer of a content stream: the stack of open arrays and dictionaries is bounded (diff
-/// review of P3a-1a, item 1) — a stream of only `[` ends the pass at the limit, `deep` is the
-/// offset of the excess one.
+/// The T27 lexer of a content stream: the stack of open arrays and dictionaries is bounded — a
+/// stream of only `[` ends the pass at the limit, `deep` is the offset of the excess one.
+///
 #[test]
 fn content_lexer_depth_is_bounded() {
     let bytes = vec![b'['; 1 << 20];
@@ -252,9 +252,9 @@ fn content_lexer_depth_is_bounded() {
     assert_eq!(content_depth(&Limits::default()), 65);
 }
 
-/// 'Unchecked' of the pass without repeats (diff review of P3a-1a, item 7): 10⁴ refusals of one
-/// rule with one reason — one entry with the first reason and the number, another reason — an entry
-/// of its own.
+/// 'Unchecked' of the pass without repeats: 10⁴ refusals of one rule with one reason — one entry
+/// with the first reason and the number, another reason — an entry of its own.
+///
 #[test]
 fn skipped_keeps_one_record_per_rule_and_cause() {
     let mut skipped = Skipped::default();
@@ -334,10 +334,10 @@ fn step_budget_runs_out() {
     assert_eq!(budget, 0);
 }
 
-/// The repeated decompression of `each_operator` is charged to the call budget (diff review of
-/// P3a-1a, item 4): the census and the decompression of the pass fit (100,000 bytes each under
-/// Flate), nothing is left for a third copy — no records, the lexis of the stream — `Unpack`
-/// (`Engine`).
+/// The repeated decompression of `each_operator` is charged to the call budget: the census and
+/// the decompression of the pass fit (100,000 bytes each under Flate), nothing is left for a
+/// third copy — no records, the lexis of the stream — `Unpack` (`Engine`).
+///
 #[test]
 fn second_unpack_is_charged_before_each_operator() {
     let data = ifpdf_cos::testing::zlib("0 g ".repeat(25_000).as_bytes());
@@ -419,10 +419,10 @@ fn spent(bytes: Vec<u8>, budget: u64) -> (u64, Pass) {
     (budget - left, pass)
 }
 
-/// The annotation bomb by the work count (the coordinator's answer of 2026-12-06 in `stop.md`): the
-/// work of the pass is linear in the number of `/Annots` entries — 300 × 2,000 has 100 times more
-/// entries than 30 × 200, and no more than 100 times more steps; a form appearance is lexed once.
-/// The budget ran out — a refusal of the page census (`Engine`), not a panic.
+/// The annotation bomb by the work count: the work of the pass is linear in the number of `/Annots`
+/// entries — 300 × 2,000 has 100 times more entries than 30 × 200, and no more than 100 times more
+/// steps; a form appearance is lexed once. The budget ran out — a refusal of the page census
+/// (`Engine`), not a panic.
 #[test]
 fn annotation_bomb_work_is_linear() {
     // No step cap: the work count is not cut by the budget.
@@ -445,10 +445,10 @@ fn annotation_bomb_work_is_linear() {
     );
 }
 
-/// P3a-1b: the set, the appearances and the list (brief P3a-1b, step 1). An `ExtGState` in a form's
-/// `/G` and in an annotation appearance; a shading pattern with an `/ExtGState` whose soft mask has
-/// a `/G`; a form with `/OC` OFF with `gs`, `Do` of an image and of a nested form; names in a
-/// hidden `BDC /OC`; a form of two kinds (`Do` and an annotation appearance).
+/// P3a-1b: the set, the appearances and the list. An `ExtGState` in a form's `/G` and in an
+/// annotation appearance; a shading pattern with an `/ExtGState` whose soft mask has a `/G`; a form
+/// with `/OC` OFF with `gs`, `Do` of an image and of a nested form; names in a hidden `BDC /OC`; a
+/// form of two kinds (`Do` and an annotation appearance).
 #[test]
 fn graphics_set_kinds_and_list() {
     let bytes = pdf(&[
@@ -555,7 +555,7 @@ struct Count {
     unchecked: usize,
     /// The 'unchecked' reasons, in order.
     causes: Vec<Cause>,
-    /// Rules and reasons of 'unchecked', in order (S1-60-P3b, K6).
+    /// Rules and reasons of 'unchecked', in order.
     reasons: Vec<(&'static str, String)>,
 }
 
@@ -587,8 +587,8 @@ impl super::super::Out for Count {
 /// set entry once: the sink counts one finding).
 #[test]
 fn one_state_on_many_pages() {
-    // Size (S1-81-P5, audit B5): 10² pages; the assertions are counts (one record, one
-    // finding), a state judged per page fails at any page count above 1.
+    // Size: 10² pages; the assertions are counts (one record, one finding), a state
+    // judged per page fails at any page count above 1.
     let pages = 100usize;
     let kids: String = (0..pages)
         .map(|index| format!("{} 0 R ", index + 6))
@@ -961,8 +961,8 @@ fn gate_opens_for_color_rules() {
     assert!(gated(3, |tail| tail == "6.2.10-2"));
 }
 
-/// The outcome of the judgement of the P3a-2 rules (check 6 of brief P3a-2): the sink, the
-/// judgement counters, the steps and the decompression bytes spent by the judgement.
+/// The outcome of the judgement of the P3a-2 rules: the sink, the judgement counters, the
+/// steps and the decompression bytes spent by the judgement.
 struct Judged {
     count: Count,
     counts: super::super::color::Counts,
@@ -1082,8 +1082,8 @@ fn color_space_cycles_end() {
 /// are exactly the budget, the rules are 'unchecked' (`Engine`), the finding of the colourant count
 /// stays.
 ///
-/// Size (S1-81-P5, audit B5): 10⁴ names, not 10⁶ — still ten times the budget of 1 000 and far
-/// above the colorant limit, so both the full walk and the cut one are reached.
+/// Size: 10⁴ names, not 10⁶ — still ten times the budget of 1 000 and far above the colorant
+/// limit, so both the full walk and the cut one are reached.
 #[test]
 fn device_n_with_a_million_names() {
     const NAMES: u64 = 10_000;
@@ -1116,8 +1116,8 @@ fn device_n_with_a_million_names() {
 /// entries (an entry is a loop step and a space step), the Separation mask — once; with a budget of
 /// 1,000 — 'unchecked' (`Engine`), no panic.
 ///
-/// Size (S1-81-P5, audit B5): 10⁴ entries, not 10⁵ — the step count is asserted per entry, and 10⁴
-/// is still ten times the budget of 1 000.
+/// Size: 10⁴ entries, not 10⁵ — the step count is asserted per entry, and 10⁴ is still ten times
+/// the budget of 1 000.
 #[test]
 fn colorants_with_a_hundred_thousand_entries() {
     let entries = 10_000u64;
@@ -1184,9 +1184,9 @@ fn separations_of_one_name_are_compared_with_the_first() {
     assert_eq!(judged.count.unchecked, 0);
 }
 
-/// Review of the P3a-2 diff, remark 2: two Separations of one name whose tint functions differ only
-/// past the comparison depth give 6.2.4.4-2 "unchecked" (`File`), not a pass; the same pair nested
-/// 4 levels is compared and is a finding.
+/// Two Separations of one name whose tint functions differ only past the comparison depth give
+/// 6.2.4.4-2 "unchecked" (`File`), not a pass; the same pair nested 4 levels is compared and is a
+/// finding.
 #[test]
 fn deep_tint_functions_are_unchecked() {
     let pair = |levels: usize, number: u8| {
@@ -1285,8 +1285,8 @@ fn jp2_box(length: u32, kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
 /// Check 6: a JPX with 10⁵ `colr` boxes — a step per box, all specifications read (none has APPROX
 /// 1 — 6.2.8.3-2); with a budget of 1,000 — 'unchecked' (`Engine`).
 ///
-/// Size (S1-81-P5, audit B5): 10⁴ boxes, not 10⁵ — the step count is asserted per box, and 10⁴ is
-/// still ten times the budget of 1 000.
+/// Size: 10⁴ boxes, not 10⁵ — the step count is asserted per box, and 10⁴ is still ten times the
+/// budget of 1 000.
 #[test]
 fn jpx_with_a_hundred_thousand_colr_boxes() {
     let boxes = 10_000u64;
@@ -1348,7 +1348,7 @@ fn many_pages(
 /// Check 6: 10⁴ pages with one shared `/DefaultRGB` and one profile — the profile is read once,
 /// there is no Device colour.
 ///
-/// Size (S1-81-P5, audit B5): 10² pages; the assertion is a count (one profile read).
+/// Size: 10² pages; the assertion is a count (one profile read).
 #[test]
 fn one_default_profile_on_many_pages_is_read_once() {
     let profile = icc_header(b"prtr", b"RGB ");
@@ -1374,7 +1374,7 @@ fn one_default_profile_on_many_pages_is_read_once() {
 /// DeviceRGB — the Indexed mask is counted once, the profile is read once, there are no Device
 /// colour findings.
 ///
-/// Size (S1-81-P5, audit B5): 10² pages; the assertions are counts (one mask, one profile).
+/// Size: 10² pages; the assertions are counts (one mask, one profile).
 #[test]
 fn shared_indexed_under_direct_defaults_is_masked_once() {
     let profile = icc_header(b"prtr", b"RGB ");
@@ -1397,11 +1397,11 @@ fn shared_indexed_under_direct_defaults_is_masked_once() {
     assert_eq!(judged.count.unchecked, 0);
 }
 
-/// Review of the diff (coordinator, 2026-12-06): a chain of Indexed spaces, each the base
-/// of the one before, ending in DeviceRGB. 8 levels are judged as one Indexed over
-/// DeviceRGB; 50 000 levels end without a stack overflow, the colour rules of the part are
-/// "unchecked" (`File`).
-/// Selection only, as in `color_space_cycles_end`.
+/// A chain of Indexed spaces, each the base of the one before, ending in DeviceRGB. 8
+/// levels are judged as one Indexed over DeviceRGB; 50 000 levels end without a stack
+/// overflow, the colour rules of the part are "unchecked" (`File`). Selection only, as in
+/// `color_space_cycles_end`.
+///
 #[test]
 fn deep_color_space_chain_is_cut() {
     let page = |extra: &[Vec<u8>]| color_page("/ColorSpace << /I0 5 0 R >>", "/I0 cs", extra);
@@ -1439,9 +1439,9 @@ fn deep_color_space_chain_is_cut() {
     }
 }
 
-/// Font facts of P3b (S1-60-P3b, step 1): shows by font object with the codes of the strings shown,
-/// split by render mode 3; a direct font by the name of its lookup; a font only referenced by `Tf`
-/// is in the used set and not shown.
+/// Font facts of P3b: shows by font object with the codes of the strings shown, split by render
+/// mode 3; a direct font by the name of its lookup; a font only referenced by `Tf` is in the used
+/// set and not shown.
 #[test]
 fn font_facts_follow_the_shows() {
     let helvetica = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
@@ -1493,7 +1493,7 @@ fn font_facts_follow_the_shows() {
     assert_eq!(facts.code_bytes, bytes);
 }
 
-/// A set with only P3b rules runs the pass (S1-60-P3b, step 1 gate).
+/// A set with only P3b rules runs the pass.
 #[test]
 fn font_rules_open_the_gate() {
     assert!(gated(2, |tail| tail == "6.2.11.4.1-1"));
@@ -1504,8 +1504,8 @@ fn font_rules_open_the_gate() {
 
 mod fonts;
 
-/// S1-251: a Type 3 font `/T` with its own `/Resources` of `forms` forms (each with its own) and
-/// `glyphs` glyph streams of its own, each drawing every form; `pages` pages, each with its own
+/// A Type 3 font `/T` with its own `/Resources` of `forms` forms (each with its own) and `glyphs`
+/// glyph streams of its own, each drawing every form; `pages` pages, each with its own
 /// `/Resources`, only select `/T`; page 1 draws a form without `/Resources`, so pages lend theirs.
 fn walk_bomb(glyphs: usize, forms: usize, pages: usize) -> Vec<u8> {
     let first_form = 5;
@@ -1558,9 +1558,9 @@ fn walk_bomb(glyphs: usize, forms: usize, pages: usize) -> Vec<u8> {
     pdf(&objects)
 }
 
-/// S1-251, diff review finding 1: a page that meets the font again with a dictionary of its own
-/// walks the glyph pairs judged before, `glyphs × forms` resources, and pays a step for each, so
-/// the step budget bounds the walk; a budget short of it cuts the page (`Engine`).
+/// A page that meets the font again with a dictionary of its own walks the glyph pairs judged
+/// before, `glyphs × forms` resources, and pays a step for each, so the step budget bounds the
+/// walk; a budget short of it cuts the page (`Engine`).
 #[test]
 fn walk_of_judged_pairs_is_paid() {
     const GLYPHS: usize = 20;

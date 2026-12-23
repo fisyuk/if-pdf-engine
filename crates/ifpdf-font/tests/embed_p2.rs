@@ -1,5 +1,5 @@
-//! Font embedding, part 2 — CID fonts (brief S1-58, P2, 'Checks'): a Type0 with a non-embedded
-//! descendant → CIDFontType2 + a subset of PDFE CJK Sans (T13).
+//! Font embedding, part 2 — CID fonts: a Type0 with a non-embedded descendant → CIDFontType2 +
+//! a subset of PDFE CJK Sans (T13).
 
 mod embed;
 
@@ -212,13 +212,13 @@ fn shows(doc: &ifpdf_model::Document, page: usize) -> Vec<(u32, Arc<Font>, Vec<G
     sink.0
 }
 
-/// (a), conditions (ii) and (iii) of the class 'subset autohinter without bytecode' (coordinator
-/// ruling 2 of 2026-12-05), on every shown CID: (ii) the outline of the output glyph (embedded
-/// subset) is exactly equal to the outline of the input glyph (substitution) — `Fonts::outline`,
-/// the `ifpdf-text-paths` path, without hinting, the CID's glyph by the first code of the page
-/// (`Fonts::cid_code`, as in the render); (iii) the width with which the output's render places the
-/// next character equals `/W` (`/DW`) of the input, and the output glyph's `hmtx` is the same width
-/// in program units, rounded.
+/// (a), conditions (ii) and (iii) of the class 'subset autohinter without bytecode', on every shown
+/// CID: (ii) the outline of the output glyph (embedded subset) is exactly equal to the outline of
+/// the input glyph (substitution) — `Fonts::outline`, the `ifpdf-text-paths` path, without hinting,
+/// the CID's glyph by the first code of the page (`Fonts::cid_code`, as in the render); (iii) the
+/// width with which the output's render places the next character equals `/W` (`/DW`) of the input,
+/// and the output glyph's `hmtx` is the same width in program units, rounded.
+///
 fn glyphs_same(name: &str, input: &[u8], output: &[u8], pages: usize) {
     let (din, dout) = (open(input), open(output));
     let limits = ifpdf_font::Limits::default();
@@ -284,15 +284,15 @@ fn glyphs_same(name: &str, input: &[u8], output: &[u8], pages: usize) {
 /// numbers of the input dictionaries whose descendant carries the program in the output (CIDFont or
 /// Type0).
 fn engine_a(name: &str, input: &[u8], output: &[u8], pages: usize, children: &[u32]) {
-    // (a) by pages: 0 differing, except the temporary class 'subset autohinter without bytecode'
-    // (brief, 'Principle', coordinator rulings 2026-12-05, the 1st and the 2nd): the output program
-    // is a TrueType without bytecode, which `ifpdf-font` loads by the CID TrueType path
-    // (CIDFontType2 + `FontFile2`) without `NO_AUTOHINT`. There is no pixel threshold; the class
-    // conditions: (i) a check of the cause — the same input with the whole substitution file in the
-    // output (`Limits::whole_cid`) gives 0 differing (without the check there is no class); (ii)
-    // outlines and (iii) widths — `glyphs_same`, on every input. Differing and far ones — as
-    // numbers on stderr. Temporary: removed when `ifpdf-font` loads CID TrueType the same way as
-    // simple TrueType.
+    // (a) by pages: 0 differing, except the temporary class 'subset autohinter without bytecode':
+    // the output program is a TrueType without bytecode, which `ifpdf-font` loads by the CID
+    // TrueType path (CIDFontType2 + `FontFile2`) without `NO_AUTOHINT`. There is no pixel
+    // threshold; the class conditions: (i) a check of the cause — the same input with the whole
+    // substitution file in the output (`Limits::whole_cid`) gives 0 differing (without the check
+    // there is no class); (ii) outlines and (iii) widths — `glyphs_same`, on every input. Differing
+    // and far ones — as numbers on stderr. Temporary: removed when `ifpdf-font` loads CID TrueType
+    // the same way as simple TrueType.
+    //
     glyphs_same(name, input, output, pages);
     let free = children
         .iter()
@@ -375,9 +375,9 @@ fn check(name: &str, input: &[u8], pages: usize, used: &[u32], empty: &[u32]) ->
         engine_a(name, input, &output, pages, &[4]);
         return (output, report);
     }
-    // (b) for CID — by the report (coordinator ruling 2026-12-05, item 4): gs 10.08.0 draws the
-    // input with its own CIDFont substitution, `-sCIDFSUBSTPATH`/`-sCIDFSUBSTFONT` have no effect
-    // on a PDF input (`measurements.md`, 'Part 2, (b) on CID'); gs opens and draws the output.
+    // (b) for CID — by the report: gs 10.08.0 draws the input with its own CIDFont substitution,
+    // `-sCIDFSUBSTPATH`/`-sCIDFSUBSTFONT` have no effect on a PDF input; gs opens and draws the
+    // output.
     for page in 1..=pages {
         for (ppi, n, far, ink) in gs_diff_cid(name, input, &output, page) {
             eprintln!(
@@ -513,8 +513,8 @@ fn cidset_rewritten() {
     let mut used = cids.to_vec();
     used.sort_unstable();
     let (output, _) = check("cid_cidset", &input, 1, &used, &[]);
-    // `CIDSet` — all CIDs that the `CIDToGIDMap` covers (ISO 19005-2 §6.2.11.4.2; coordinator
-    // ruling 2026-12-05, item 2): bits 0…N, the rest of the last byte — 0.
+    // `CIDSet` — all CIDs that the `CIDToGIDMap` covers (ISO 19005-2 §6.2.11.4.2): bits 0…N,
+    // the rest of the last byte — 0.
     let n = stream_of(&output, 4, false, b"CIDToGIDMap").len() / 2;
     let set = stream_of(&output, 4, true, b"CIDSet");
     assert_eq!(set.len(), n.div_ceil(8), "CIDSet length");
@@ -546,9 +546,9 @@ fn big_cid(big: u32, cid: u32) -> Vec<u8> {
     )
 }
 
-/// The CID limit (coordinator ruling 2026-12-05, item 3): a CID above 65 535 — the font is not
-/// embedded, the reason is in the report, no panic and no allocation of a `CIDToGIDMap` by the CID;
-/// the sizes of `CIDToGIDMap` and `CIDSet` count into `Limits::bytes`.
+/// The CID limit: a CID above 65 535 — the font is not embedded, the reason is in the report, no
+/// panic and no allocation of a `CIDToGIDMap` by the CID; the sizes of `CIDToGIDMap` and `CIDSet`
+/// count into `Limits::bytes`.
 #[test]
 fn cid_limit() {
     let cid = cid_of(0x4E00);
@@ -799,8 +799,8 @@ fn unreachable(bytes: &[u8]) -> Vec<u32> {
         .collect()
 }
 
-/// Diff review P2, D1: the same characters through `UniGB-UCS2-H` and `GBK-EUC-H` (1 and 2 bytes) —
-/// the first has a `ToUnicode` with two-byte spaces, the second has no `ToUnicode` (§9.10.3).
+/// The same characters through `UniGB-UCS2-H` and `GBK-EUC-H` (1 and 2 bytes) — the first has a
+/// `ToUnicode` with two-byte spaces, the second has no `ToUnicode` (§9.10.3).
 #[test]
 fn tounicode_only_full_two_byte_cmap() {
     let gb1 = |encoding: &str, content: String| {
@@ -844,8 +844,8 @@ fn tounicode_only_full_two_byte_cmap() {
     engine_a("cid_gbk", &gbk_in, &gbk, 1, &[3]);
 }
 
-/// Diff review P2, D2: a shared descendant of two Type0 with identical glyphs — edited in place
-/// once; no new objects without references.
+/// A shared descendant of two Type0 with identical glyphs — edited in place once; no new
+/// objects without references.
 #[test]
 fn shared_child_same_glyphs() {
     let a = cid_of(0x4E00);
@@ -869,8 +869,8 @@ fn shared_child_same_glyphs() {
     engine_a("cid_shared_same", &input, &output, 1, &[3, 6]);
 }
 
-/// Diff review P2, D4: `DescendantFonts` as an indirect array — as many unreachable ones in the
-/// report as the walk from the trailer gives.
+/// `DescendantFonts` as an indirect array — as many unreachable ones in the report as the walk
+/// from the trailer gives.
 #[test]
 fn indirect_descendants_unreachable() {
     let input = cid_pdf(

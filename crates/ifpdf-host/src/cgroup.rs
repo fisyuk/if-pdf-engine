@@ -1,6 +1,6 @@
-//! The cgroup memory limit of the process on Linux (brief S1-94, decision 6), as functions over the
-//! contents of `/proc/self/cgroup` and `/proc/self/mountinfo` and a reader of the limit files: the
-//! reads themselves are in [`crate::physical_memory`] (Linux only), the tests feed fake contents.
+//! The cgroup memory limit of the process on Linux, as functions over the contents of
+//! `/proc/self/cgroup` and `/proc/self/mountinfo` and a reader of the limit files: the reads
+//! themselves are in [`crate::physical_memory`] (Linux only), the tests feed fake contents.
 //!
 //! Sources: the line formats of `/proc/self/cgroup` — cgroups(7),
 //! https://man7.org/linux/man-pages/man7/cgroups.7.html; of `/proc/self/mountinfo` —

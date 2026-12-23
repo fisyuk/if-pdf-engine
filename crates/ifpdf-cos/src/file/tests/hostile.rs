@@ -1,5 +1,5 @@
-//! A hostile input at `open` (diff review of S1-10): time and memory do not grow as the product of
-//! the sizes of the parts of the file (principle 7).
+//! A hostile input at `open`: time and memory do not grow as the product of the sizes of the parts
+//! of the file (principle 7).
 use std::time::Duration;
 
 #[allow(unsafe_code)]
@@ -8,9 +8,9 @@ mod cpu_time;
 
 use super::*;
 
-/// Streams per one indirect `/Length` and the white space in its body. In `--release` the review
-/// measurement is 20 000 streams × 1 MiB; here it is less, so that an ordinary `cargo test` does
-/// not wait.
+/// Streams per one indirect `/Length` and the white space in its body.
+///
+///
 const STREAMS: u32 = 4_000;
 const PAD: usize = 256 * 1024;
 
@@ -53,9 +53,9 @@ fn shared_length(packed: bool) -> Vec<u8> {
 fn indirect_length_shared_by_many_streams_is_parsed_once() {
     for packed in [false, true] {
         let pdf = shared_length(packed);
-        // The time is the least of `cpu_time::ROUNDS` thread-CPU samples (brief S1-152): one
-        // wall-clock sample also measures the load of the machine. The work runs on the calling
-        // thread.
+        // The time is the least of `cpu_time::ROUNDS` thread-CPU samples: one wall-clock sample
+        // also measures the load of the machine. The work runs on the calling thread.
+        //
         let mut last = None;
         let [elapsed] = cpu_time::least(cpu_time::ROUNDS, |_| {
             let (spent, file) = cpu_time::spent(|| open(&pdf).unwrap());
@@ -167,7 +167,7 @@ fn bodies_outside_sections_are_limited_and_reported_once_per_gap() {
     let open_with = |pdf: Vec<u8>| File::open(Bytes::from(pdf), &limits);
     for count in [1, 1_000] {
         let file = open_with(orphans(count)).unwrap();
-        // The bodies are above /Size with no entry: one `pdf.by_standard` (S1-194, D4).
+        // The bodies are above /Size with no entry: one `pdf.by_standard`.
         assert_eq!(codes(file.warnings()), ["pdf.gap", "pdf.by_standard"]);
         let text = &file.warnings()[0].text;
         assert!(text.contains(&format!("in them: {count},")), "{text}");
@@ -218,9 +218,9 @@ fn extreme_limits_do_not_overflow() {
     assert!(File::open(Bytes::from(pdf), &limits).is_ok());
 }
 
-/// The value `[[0 0 …×500 000] ×20]` (an input of the S1-10 review, finding 4): each array is
-/// within the `items` limit, but the whole value is 10 000 000 items. `get` gives `Limit` with the
-/// object and the offset, the cache does not hold it (S1-11, item 12).
+/// The value `[[0 0 …×500 000] ×20]`: each array is within the `items` limit, but the whole value
+/// is 10 000 000 items. `get` gives `Limit` with the object and the offset, the cache does not
+/// hold it.
 #[test]
 fn a_value_of_many_large_arrays_is_a_limit() {
     let mut value = b"[".to_vec();

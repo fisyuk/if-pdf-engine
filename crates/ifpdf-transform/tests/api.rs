@@ -1,5 +1,5 @@
-//! S1-52 P1a, step 1: the `run` API — an empty plan, the destination profile, atomicity of a
-//! refusal (T14).
+//! The `run` API — an empty plan, the destination profile, atomicity of a refusal (T14).
+//!
 use std::sync::Arc;
 
 use ifpdf_model::{Bytes, Document, Limits as OpenLimits, SaveOptions};
@@ -84,7 +84,7 @@ fn destination_must_be_cmyk_output() {
     }
 }
 
-/// `ColorTarget::new` sets the values by the standard (`design.md`, 'API').
+/// `ColorTarget::new` sets the values by the standard.
 #[test]
 fn color_target_defaults() {
     let target = ColorTarget::new(p(), sources());

@@ -1,7 +1,7 @@
-//! S1-52 P1v, step 1: groups (brief P1v, items 1–2) — which group is in effect (the page at any
-//! `/I`, a form — with `/I true`, outside masks; the space — `/CS`, without it `/ColorSpace`),
-//! `blend: None` — `transform.group_space` with a place, `Keep` — the group dictionary is the old
-//! one, T6 (a) — conversion under the nearest CIE group of the model ≠ P.
+//! Groups — which group is in effect (the page at any `/I`, a form — with `/I true`, outside
+//! masks; the space — `/CS`, without it `/ColorSpace`), `blend: None` — `transform.group_space`
+//! with a place, `Keep` — the group dictionary is the old one, T6 (a) — conversion under the
+//! nearest CIE group of the model ≠ P.
 use std::sync::Arc;
 
 use ifpdf_model::{Bytes, Document, Limits as OpenLimits, SaveOptions};
@@ -458,8 +458,8 @@ fn replace_writes_device_name() {
     run(&mut doc, &replace, &Limits::default()).expect("indirect");
     assert_eq!(page_group(&doc).0, "ref");
     assert_eq!(body(&doc, 5), ("DeviceCMYK".to_string(), false));
-    // A form without `/I` — `/CS` is edited (the visible one is the old one, brief P1v, item 1);
-    // gray — `/DeviceGray`.
+    // A form without `/I` — `/CS` is edited (the visible one is the old one); gray —
+    // `/DeviceGray`.
     for (model, device) in [(Model::Cmyk, "DeviceCMYK"), (Model::Gray, "DeviceGray")] {
         let mut doc = one(
             "/Resources << /XObject << /F 5 0 R >> >>",
@@ -842,7 +842,7 @@ fn uncalled_form_group_by_blend() {
         "Keep: CIE group",
         "obj 5 0",
     );
-    // Without `/I` — without a space (brief P1v, item 1): `Keep` converts.
+    // Without `/I` — without a space: `Keep` converts.
     let mut doc = unused("/CS [/ICCBased 6 0 R]");
     run(
         &mut doc,
@@ -853,8 +853,8 @@ fn uncalled_form_group_by_blend() {
     assert!(names(&doc, 5).contains(&b"k".to_vec()));
 }
 
-/// S1-246: the `/Group` of a form without a call, behind two references, is judged and written as
-/// behind one. Catches its `/CS` left in RGB.
+/// The `/Group` of a form without a call, behind two references, is judged and written as behind
+/// one. Catches its `/CS` left in RGB.
 #[test]
 fn uncalled_form_group_behind_a_chain() {
     let unused = |group: &str| {
@@ -949,8 +949,8 @@ fn nested(n: usize, called: bool) -> Document {
     one("/Resources << /XObject << /F 5 0 R >> >>", call, rest)
 }
 
-/// A nesting bomb (brief P1v, 'Bombs'): at `depth` 8 seven forms with a group one inside another —
-/// no refusal, ten — `pdf.limit`, the bytes are the old ones; the same for streams without calls.
+/// A nesting bomb: at `depth` 8 seven forms with a group one inside another — no refusal, ten —
+/// `pdf.limit`, the bytes are the old ones; the same for streams without calls.
 #[test]
 fn nested_groups_bounded_by_depth() {
     let mut limits = Limits::default();

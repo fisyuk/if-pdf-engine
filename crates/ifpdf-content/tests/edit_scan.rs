@@ -1,6 +1,6 @@
-//! The operator scanner (brief S1-26, R10, A4): the stream end classes are the same as the
-//! interpreter's; inline images; 'whether the stream touches the state at the top level'; the
-//! resource operand names.
+//! The operator scanner: the stream end classes are the same as the interpreter's; inline
+//! images; 'whether the stream touches the state at the top level'; the resource operand
+//! names.
 mod common;
 
 use common::{Page, has, open, run};
@@ -211,9 +211,9 @@ fn unknown_operators_and_parts() {
     assert_eq!(second.from.offset, b"BX bar EX 1 g ".len() as u64);
 }
 
-/// The data length of an inline image is the interpreter's count (security review): an unusual bit
-/// depth, zero, huge sizes: the data boundary is the same as the interpreter's (it writes 'unknown
-/// operator z' if it cuts the data at the first ' EI '), without a panic.
+/// The data length of an inline image is the interpreter's count: an unusual bit depth, zero, huge
+/// sizes: the data boundary is the same as the interpreter's (it writes 'unknown operator z' if it
+/// cuts the data at the first ' EI '), without a panic.
 #[test]
 fn inline_length_matches_the_interpreter() {
     let dicts: [&str; 9] = [
@@ -249,11 +249,11 @@ fn inline_length_matches_the_interpreter() {
     }
 }
 
-/// An unfiltered inline image of 12 W·H bytes whose `EI` is not at them (rule I of S1-96 P2, rows of
-/// S1-309-P2): the scanner resumes where the interpreter resumes, so the name and the operator
-/// inside the image bytes are neither a resource use nor an operator for either, and what follows
-/// is content for both. Where `EI` is glued to an operator the interpreter goes on and the scanner
-/// refuses the edit: under the gs reading the span of the image takes in that operator.
+/// An unfiltered inline image of 12 W·H bytes whose `EI` is not at them: the scanner resumes where
+/// the interpreter resumes, so the name and the operator inside the image bytes are neither a
+/// resource use nor an operator for either, and what follows is content for both. Where `EI` is
+/// glued to an operator the interpreter goes on and the scanner refuses the edit: under the gs
+/// reading the span of the image takes in that operator.
 #[test]
 fn inline_read_past_ei_resumes_with_the_interpreter() {
     let cases: [(&str, &str, &str, bool); 4] = [

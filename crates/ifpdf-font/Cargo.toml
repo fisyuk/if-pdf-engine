@@ -14,10 +14,6 @@ include = [
     "/src/**/*.rs",
     "/LICENSE",
     "/NOTICE",
-    "/fonts/agl/glyphlist.txt",
-    "/fonts/agl/LICENSE.md",
-    "/fonts/agl/SHA256SUMS",
-    "/fonts/agl/UPSTREAM",
     "/fonts/cjk/PDFECJKSans-Regular.ttf.br",
     "/fonts/cjk/gs-cid2unicode.txt",
     "/fonts/cjk/LICENSE",
@@ -36,10 +32,10 @@ include = [
 ]
 
 [dependencies]
-# Decompression of the CJK substitution font (brief S1-41, R9, R11); BSD-3/MIT, already in Cargo.lock.
+# Decompression of the CJK substitution font; BSD-3/MIT, already in Cargo.lock.
 brotli-decompressor = "5.0.3"
-# Embedding (brief S1-58): font program compression, tag, subset; MIT/Apache-2.0, already in
-# Cargo.lock.
+# Embedding: font program compression, tag, subset; MIT/Apache-2.0, already in Cargo.lock.
+#
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 libm = "0.2.16"
 ifpdf-content = { workspace = true }
@@ -50,17 +46,17 @@ subsetter = { version = "=0.2.6", default-features = false }
 
 [dev-dependencies]
 gsref = { path = "../gsref" }
-# Embedding checks (brief S1-58, 'Principle'): render and info — a cycle only in dev.
+# Embedding checks: render and info — a cycle only in dev.
 ifpdf-info = { path = "../ifpdf-info" }
 ifpdf-render = { path = "../ifpdf-render" }
 
 [features]
-# Builds the probe-only test files below (S1-81-P5, audit B9).
+# Builds the probe-only test files below.
 probes = []
 
-# Probe-only test files: every test in them is `#[ignore]` (S1-81-P5, audit B9). Built only
-# with `--features probes`, so a plain `cargo test` neither compiles nor links them; run one
-# with `cargo test -p ifpdf-font --features probes --test <name> -- --ignored`.
+# Probe-only test files: every test in them is `#[ignore]`. Built only with `--features
+# probes`, so a plain `cargo test` neither compiles nor links them; run one with `cargo test
+# -p ifpdf-font --features probes --test <name> -- --ignored`.
 
 [[test]]
 name = "bombs"

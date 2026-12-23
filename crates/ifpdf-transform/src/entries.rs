@@ -1,7 +1,7 @@
-//! The colour entries of annotations, fields and the form (brief S1-72 P2, items 2–6; design R9):
-//! `/C`, `/IC`, `/MK /BC`, `/MK /BG` — arrays of 1, 3, 4 numbers, `/DA` — a string of operators
-//! (§12.7.4.3). The conversion leaves them untouched; [`appearances_refused`] — the refusal of
-//! `/NeedAppearances true` (item 6).
+//! The colour entries of annotations, fields and the form: `/C`, `/IC`, `/MK /BC`, `/MK /BG` —
+//! arrays of 1, 3, 4 numbers, `/DA` — a string of operators (§12.7.4.3). The conversion leaves
+//! them untouched; [`appearances_refused`] — the refusal of `/NeedAppearances true` (item 6).
+//!
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 

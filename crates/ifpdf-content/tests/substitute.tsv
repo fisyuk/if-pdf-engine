@@ -1,4 +1,4 @@
-# Сетка 1.1 брифа S1-41 (Р6): ответ gs 10.08.0 с картой эталона — файл из лога «Loading font X (or substitute) from …»; генератор и прогон — docs/tasks/S1-41/method/grid1.py, measurements.md «Шаг 1.1».
+#
 # id	subtype	base	flags	italic	widths	gs_file
 g001	Type1	FooBar	0	0	wide	LiberationSans-Regular.ttf
 g002	TrueType	FooBar	0	0	wide	LiberationSans-Regular.ttf

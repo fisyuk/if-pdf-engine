@@ -1,7 +1,7 @@
-//! Detection per Annex Q of ISO 32000-2 (brief S1-59, P1a, step 2; T1, T15) and the outcome of
-//! flattening: a transparent page — a raster (P1b) with checks (a) and (b), with a drawn
-//! transparent annotation and `Keep` — `flatten.annotation`; an opaque one — neutralization with
-//! checks (a′) and (b). The §2 cases of `measurements.md` and the P1a 'Checks'.
+//! Detection per Annex Q of ISO 32000-2 (T1, T15) and the outcome of flattening: a transparent
+//! page — a raster (P1b) with checks (a) and (b), with a drawn transparent annotation and `Keep`
+//! — `flatten.annotation`; an opaque one — neutralization with checks (a′) and (b).
+//!
 mod common;
 
 use common::{id, limits, neutralized, obj, open, params, refused, single};
@@ -452,9 +452,9 @@ fn shared_transparent_form_is_seen_on_every_page() {
 
 #[test]
 fn repeated_form_under_alpha_is_transparent() {
-    // Diff review of P1a, Sr1 (deviation 5): a repeat of a form under a transparent state is
-    // skipped by the census (the scope key without `alpha`) — the transparency is given by the
-    // record at `Do`.
+    // A repeat of a form under a transparent state is skipped by the census (the scope key
+    // without `alpha`) — the transparency is given by the record at `Do`.
+    //
     let objects = single(
         "",
         "/Resources << /XObject << /F 5 0 R >> /ExtGState << /G 6 0 R >> >>",
@@ -475,8 +475,8 @@ fn repeated_form_under_alpha_is_transparent() {
 
 #[test]
 fn empty_form_under_alpha_is_opaque() {
-    // Diff review of P1a, M1: the form was executed and drew nothing — there is no transparent
-    // element; the state is neutralized.
+    // The form was executed and drew nothing — there is no transparent element; the state is
+    // neutralized.
     let objects = single(
         "",
         "/Resources << /XObject << /E 5 0 R >> /ExtGState << /G 6 0 R >> >>",

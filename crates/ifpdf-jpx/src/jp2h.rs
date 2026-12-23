@@ -1,6 +1,6 @@
 //! Own parsing of JP2 boxes (ISO/IEC 15444-1 = T.800, Annex I): `ihdr`, `colr`, `pclr`, `cmap`,
-//! `cdef` inside `jp2h`. The public OpenJPEG API reduces them to `OPJ_CLRSPC_*` (brief S1-17, R1).
-//! No `unsafe`, no allocations by file numbers beyond the length of the data itself.
+//! `cdef` inside `jp2h`. The public OpenJPEG API reduces them to `OPJ_CLRSPC_*`. No `unsafe`, no
+//! allocations by file numbers beyond the length of the data itself.
 
 use crate::{ChannelDef, Colr, Error, ErrorKind, Palette};
 

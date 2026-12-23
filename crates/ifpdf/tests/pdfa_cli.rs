@@ -1,7 +1,7 @@
-//! E8 (brief S1-86): `-dPDFA` through the process. (d) A definition file before and after
-//! the input: both outputs meet PDF/A-2b by veraPDF. (e) The policy on a hidden annotation:
-//! 0 — no claim and `pdfa.no_claim`, 1 — claim without the annotation, 2 — exit 1,
-//! `pdfa.cannot_conform` and no file.
+//! `-dPDFA` through the process. (d) A definition file before and after the input: both
+//! outputs meet PDF/A-2b by veraPDF. (e) The policy on a hidden annotation: 0 — no claim
+//! and `pdfa.no_claim`, 1 — claim without the annotation, 2 — exit 1, `pdfa.cannot_conform`
+//! and no file.
 
 mod common;
 
@@ -10,7 +10,7 @@ use std::path::Path;
 use common::{bin, call, dir, page_pdf, pdf};
 use ifpdf_conform::testing::verapdf::{Flavour, Outcome, VeraPdf};
 
-/// The own definition sample (`docs/tasks/S1-86/method/def-sample.ps`).
+/// The own definition sample.
 const SAMPLE: &[u8] = include_bytes!("pdfa_cli/def-sample.ps");
 /// The profile the sample names, relative to the current folder.
 const PROFILE: &[u8] = include_bytes!("../../ifpdf-color/profiles/sRGB.icc");
@@ -83,8 +83,8 @@ fn definition_file_before_and_after_the_input() {
 }
 
 /// (d) Under `-q` the sample's failure text (its two `print` strings, `def-sample.ps`
-/// lines 56–57) is on stdout when the profile cannot be opened, as gs prints it under `-q`
-/// (research/33, run S and the failure row). Catches the text sent the progress way.
+/// lines 56–57) is on stdout when the profile cannot be opened, as gs prints it under
+/// `-q`. Catches the text sent the progress way.
 #[test]
 fn definition_file_failure_text_under_quiet() {
     let d = dir("s186-pdfa-def-quiet");

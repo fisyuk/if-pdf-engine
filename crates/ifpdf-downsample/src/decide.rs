@@ -1,4 +1,4 @@
-//! Decision on an image and the new bytes (brief S1-56, P2, step 3; T2, T4–T9, T16, T17).
+//! Decision on an image and the new bytes (T2, T4–T9, T16, T17).
 //!
 //! All on `&Document`, before writing: decompression (`ifpdf_image::open`) → downsampling
 //! (`Resampler`) → compression (`encode`); image refusals go to `Report::kept`, a refusal of the
@@ -62,8 +62,8 @@ fn facts(image: &Image, opened: &Opened<'_>, dict: &Dict, soft: bool) -> Facts {
     let layout = opened.layout();
     let space = image.space.as_deref();
     let indexed = matches!(space, Some(ColorSpace::Indexed { .. }));
-    // `/SMask` — class G at any bit depth (T4, `research/24` §10.2); the sample choice at 1 bit —
-    // as for the others (`action`).
+    // `/SMask` — class G at any bit depth; the sample choice at 1 bit — as for the others
+    // (`action`).
     let class = if soft && layout.components == 1 {
         Class::Gray
     } else if layout.stencil || (layout.components == 1 && layout.bits == 1 && !indexed) {
@@ -134,11 +134,11 @@ impl Held {
     }
 }
 
-/// An image refusal, sorted by cause (brief S1-263 P6-8): a limit — a document error; a shape
-/// the standard forbids ([`ifpdf_image::Error::Forbidden`]) — not drawn by any reader; anything
-/// else, repaired data included — 'damaged' (T17): the engine cannot read it, another reader may.
+/// An image refusal, sorted by cause: a limit — a document error; a shape the standard forbids
+/// ([`ifpdf_image::Error::Forbidden`]) — not drawn by any reader; anything else, repaired data
+/// included — 'damaged' (T17): the engine cannot read it, another reader may.
 fn refused(target: Target, e: ifpdf_image::Error) -> Result<Reason, Error> {
-    // S1-96: the drawn kinds of the render keep their former reason here.
+    // The drawn kinds of the render keep their former reason here.
     let e = e.undrawn();
     match e {
         ifpdf_image::Error::Limit { .. } => Err(limit_error(target, format!("{e:?}"))),
@@ -147,9 +147,9 @@ fn refused(target: Target, e: ifpdf_image::Error) -> Result<Reason, Error> {
     }
 }
 
-/// The `/SMask` event of `parent` as the render reads it (brief S1-263 P6-5), for a mask
-/// [`decide`] gave a target: only [`Soft::Image`] reaches here; another outcome is a `NotReady`
-/// error with its text.
+/// The `/SMask` event of `parent` as the render reads it, for a mask [`decide`] gave a target:
+/// only [`Soft::Image`] reaches here; another outcome is a `NotReady` error with its text.
+///
 fn smask_image(doc: &Document, parent: &Image) -> Result<Image, ifpdf_image::Error> {
     match ifpdf_image::smask::read(doc, parent)? {
         Soft::Image(image, ..) => Ok(*image),
@@ -161,9 +161,9 @@ fn smask_image(doc: &Document, parent: &Image) -> Result<Image, ifpdf_image::Err
     }
 }
 
-/// How [`decide`] takes a parent's `/SMask` or `/Mask` stream (brief S1-263 P6-7): the mask's
-/// target, with whether it has a `/Matte` the reading keeps; no target (an ignored or dropped
-/// `/SMask`); the parent not drawn (a forbidden `/SMask` or `/Mask` shape).
+/// How [`decide`] takes a parent's `/SMask` or `/Mask` stream: the mask's target, with
+/// whether it has a `/Matte` the reading keeps; no target (an ignored or dropped `/SMask`);
+/// the parent not drawn (a forbidden `/SMask` or `/Mask` shape).
 enum MaskRoute {
     Target { matte: bool },
     None,
@@ -391,8 +391,8 @@ fn samples(
     Ok(Ok((shape, out)))
 }
 
-/// Class of a three-component output space for DCT (`research/24` §10.10.2): the subsampling and
-/// the Adobe byte follow from it.
+/// Class of a three-component output space for DCT: the subsampling and the Adobe byte follow
+/// from it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tri {
     /// Primary colours in RGB are 'pure': subsampling by the plan, YCbCr at any `transform`.
@@ -404,9 +404,9 @@ enum Tri {
     Other,
 }
 
-/// DCT parameters of an image (`research/24` §10.10.2): for 3 components — by the output space
-/// class ([`Tri`]); for 1 and 4 — the plan as is (for 1 `transform` does not apply, for 4
-/// `Some(true)` — YCCK).
+/// DCT parameters of an image: for 3 components — by the output space class ([`Tri`]); for 1
+/// and 4 — the plan as is (for 1 `transform` does not apply, for 4 `Some(true)` — YCCK).
+///
 fn dct_for(doc: &Document, f: &Facts, shape: &Shape, d: Dct) -> Dct {
     if shape.components != 3 {
         return d;
@@ -428,8 +428,8 @@ fn dct_for(doc: &Document, f: &Facts, shape: &Shape, d: Dct) -> Dct {
     }
 }
 
-/// Space class (`research/24` §10.10.2). A JPX without `/ColorSpace` is written `/DeviceRGB` (T9) —
-/// 'RGB'; colour conversion failed — 'other'.
+/// Space class. A JPX without `/ColorSpace` is written `/DeviceRGB` (T9) — 'RGB'; colour conversion
+/// failed — 'other'.
 fn tri(doc: &Document, space: Option<&Arc<ColorSpace>>) -> Tri {
     match space {
         None => Tri::Rgb,
@@ -914,9 +914,9 @@ fn inline_images(
         else {
             continue;
         };
-        // S1-96, S1-309-P2: an unfiltered image whose `EI` is not at its W·H bytes is drawn but
-        // never written back, as one whose E1 `undrawn()` returns. The new text replaces one span
-        // of one stream; an image whose `EI` is in the next part of `/Contents` lies in two.
+        // An unfiltered image whose `EI` is not at its W·H bytes is drawn but never written back,
+        // as one whose E1 `undrawn()` returns. The new text replaces one span of one stream; an
+        // image whose `EI` is in the next part of `/Contents` lies in two.
         let unwritable = if image.past_ei {
             Some("inline image without a filter: its data are not W·H bytes before EI")
         } else {
@@ -1109,8 +1109,8 @@ pub(crate) fn decide(
                 continue;
             };
             let src = Src::Value(mv);
-            // Brief S1-263 P6-7: the masks as the render reads them; a forbidden shape leaves the
-            // parent not drawn and gives the mask no target of its own (D3).
+            // The masks as the render reads them; a forbidden shape leaves the parent not drawn
+            // and gives the mask no target of its own (D3).
             match mask_route(doc, image, soft, mid, &src, limits, report) {
                 Ok(MaskRoute::Target { matte }) => uses.push((mid, soft, matte, src)),
                 Ok(MaskRoute::None) => {}

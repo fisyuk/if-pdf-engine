@@ -1,14 +1,14 @@
 //! A raster preview of a PDF page.
 //!
-//! - The preview file of a page ([`preview_file`]; brief S1-21, R7, API: brief S1-46, R3) is on its
-//!   own render: `ifpdf_render` plates, the composite, sRGB and simple smoothing ([`preview`]).
-//! - The colour proof on the CLI devices (brief S1-47, P5b): gray ([`gray_from_composite`]) and a
-//!   flat image with PNG, JPEG and TIFF files ([`Image`]).
-//! - An RGB or gray device page by the standard (brief S1-71 P2b): rendering in device space and
-//!   k × k averaging ([`device_max_k`]).
-//! - The 1-bit image of the gray path (brief S1-78 P5b): screen or error diffusion of a gray
-//!   [`Image`] ([`Image::halftone`]) and its PBM, PNG and TIFF files ([`OneBitImage`]).
-//! - A viewer's inks (brief S1-190): the preview's averaged plates before the composite
+//! - The preview file of a page ([`preview_file`]) is on its own render: `ifpdf_render` plates, the
+//!   composite, sRGB and simple smoothing ([`preview`]).
+//! - The colour proof on the CLI devices: gray ([`gray_from_composite`]) and a flat image with
+//!   PNG, JPEG and TIFF files ([`Image`]).
+//! - An RGB or gray device page by the standard: rendering in device space and k × k averaging
+//!   ([`device_max_k`]).
+//! - The 1-bit image of the gray path: screen or error diffusion of a gray [`Image`]
+//!   ([`Image::halftone`]) and its PBM, PNG and TIFF files ([`OneBitImage`]).
+//! - A viewer's inks: the preview's averaged plates before the composite
 //!   ([`preview_plates_max_k`]) and one sRGB link for many composites, and one Lab colour to and
 //!   from it ([`SrgbLink`]).
 //!
@@ -40,7 +40,7 @@
     )
 )]
 
-// The preview from plates (brief S1-21, R5, R6, R11) and the preview file on it (R7).
+// The preview from plates and the preview file on it (R7).
 mod composite;
 mod device;
 mod encode;

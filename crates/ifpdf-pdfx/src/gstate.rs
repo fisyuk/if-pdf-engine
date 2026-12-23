@@ -1,7 +1,7 @@
-//! The ExtGState and intent rules of P3b (brief S1-53 P3b, item 2): 15930-7 §6.13, 6.20, 6.23.
-//! Holders and findings are from the object walk with the T41 classes ([`Facts::objects`]); a
-//! holder of the class 'non-printing only' gives no findings (15930-7 §6.2, paragraph 2). A broken
-//! or unread object — the rule is `unchecked`, cause `File` (T4).
+//! The ExtGState and intent rules of P3b: 15930-7 §6.13, 6.20, 6.23. Holders and findings are from
+//! the object walk with the T41 classes ([`Facts::objects`]); a holder of the class 'non-printing
+//! only' gives no findings (15930-7 §6.2, paragraph 2). A broken or unread object — the rule is
+//! `unchecked`, cause `File` (T4).
 use ifpdf_conform::{Cause, Collector, Level, Place};
 
 use crate::facts::Facts;
@@ -30,10 +30,10 @@ pub(crate) fn blend_mode(facts: &Facts<'_>, out: &mut Collector) {
 
 /// `pdfx.intent`: the `/RI` of ExtGState and the `/Intent` of an image are one of four names
 /// (6.23). The `ri` operand and `/Intent` of inline images come from the operator pass, which runs
-/// with the `Content` rules (brief P3v–P6, decision B5). A scope is what a check reads: without the
-/// `Content` scope no content stream is read, and this rule speaks for objects only. The
-/// conformance guard relies on this: a write leaves content streams unchanged and the guard counts
-/// only new errors and new `unchecked` results (DD5 ruling, 2026-12-06).
+/// with the `Content` rules. A scope is what a check reads: without the `Content` scope no content
+/// stream is read, and this rule speaks for objects only. The conformance guard relies on this: a
+/// write leaves content streams unchanged and the guard counts only new errors and new `unchecked`
+/// results (DD5 ruling, 2026-12-06).
 pub(crate) fn intent(facts: &Facts<'_>, out: &mut Collector) {
     streams::report(facts, out, walk::INTENT);
     if out.wants(crate::ops::UNKNOWN_OPERATOR) {

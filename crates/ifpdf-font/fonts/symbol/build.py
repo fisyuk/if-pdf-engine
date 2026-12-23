@@ -1,11 +1,11 @@
-# Build of the Symbol and ZapfDingbats substitution fonts (brief S1-74, R2–R4) — Type 1 (.pfa).
-# Run — from make.sh: python -I build.py <DejaVuSans.ttf> <LICENSE DejaVu> <fonts/> <encodings.rs> <output>
+# Build of the Symbol and ZapfDingbats substitution fonts — Type 1 (.pfa). Run — from make.sh:
+# python -I build.py <DejaVuSans.ttf> <LICENSE DejaVu> <fonts/> <encodings.rs> <output>
 #
 # Glyph: name (D.5/D.6, AFM additions) → Unicode (pua.tsv, then the AGL: Symbol — glyphlist.txt,
 # ZapfDingbats — zapfdingbats.txt, then glyphlist.txt) → DejaVu Sans 2.37 glyph. Outline × 1000/upem, points
 # rounded to integers, the x offset — the rounded half of the difference between the AFM width and its own. The
 # hsbw width — WX from the AFM (copies in the output folder). The built-in encoding — the table D.5/D.6 of encodings.rs
-# and the AFM codes (C >= 0) that the table lacks: for ZapfDingbats — 128–141 (S1-74 P3), for Symbol — none.
+# and the AFM codes (C >= 0) that the table lacks: for ZapfDingbats — 128–141, for Symbol — none.
 # The output has no dates and no random bytes: eexec and charstring are encrypted with zero seeds.
 import math
 import re
@@ -112,7 +112,7 @@ def afm(path):
 
 
 def builtin(names, codes, extra):
-    """Built-in encoding: the table D.5/D.6 and the AFM codes outside it (brief S1-74 P3, R1).
+    """Built-in encoding: the table D.5/D.6 and the AFM codes outside it.
 
     The build fails if, on a shared code, the AFM name differs from the table name or the AFM additions
     differ from the expected ones (`extra`: empty for Symbol, codes 128–141 for ZapfDingbats)."""
@@ -204,7 +204,7 @@ def main():
     for tname, afm_name, fname, full, lists, extra in FONTS:
         wx, codes, hdr = afm(out + "/" + afm_name)
         names = builtin(table(rs, tname), codes, extra)
-        maps = [agl(fonts + "/agl/" + p) for p in lists]
+        maps = [agl(fonts + "/../../ifpdf-content/fonts/agl/" + p) for p in lists]
         cs, empty, bbox = {}, [], [None] * 4
         for n in sorted(set(x for x in names if x)):
             u = pua.get(n)

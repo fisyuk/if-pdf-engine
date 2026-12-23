@@ -1,5 +1,5 @@
-//! S1-61 P2: `file.repairs` — the repair codes that `info` received (brief P2, checks (v) and (g),
-//! R6, R7).
+//! `file.repairs` — the repair codes that `info` received.
+//!
 use ifpdf_cos::testing::broken::cases;
 use ifpdf_info::info;
 use ifpdf_model::{Bytes, Document, Limits, Repair};

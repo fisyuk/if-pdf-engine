@@ -1,6 +1,6 @@
-//! The profiles of drawing (brief S1-191, E2, T2): `Data::profiles` lists the embedded ICC
-//! profiles of the `ICCBased` spaces of `color_spaces`, one entry per profile bytes and component
-//! count, read once per call within the call work.
+//! The profiles of drawing: `Data::profiles` lists the embedded ICC profiles of the `ICCBased`
+//! spaces of `color_spaces`, one entry per profile bytes and component count, read once per call
+//! within the call work.
 mod common;
 
 use common::*;

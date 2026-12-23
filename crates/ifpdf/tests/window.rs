@@ -1,6 +1,6 @@
-//! T4 of brief S1-177 P2: `-c "<</PageOffset [x y]>> setpagedevice" -f` on the command line, the
-//! page translated on its canvas as gs draws it (route (B), decision 5). The probes are those of
-//! gs 10.08.0 in the measures named at each run. Then the refusals.
+//! `-c "<</PageOffset [x y]>> setpagedevice" -f` on the command line, the page translated on its
+//! canvas as gs draws it (route (B), decision 5). The probes are those of gs 10.08.0 in the
+//! measures named at each run. Then the refusals.
 mod common;
 
 use std::collections::BTreeMap;
@@ -42,7 +42,7 @@ fn case_page(w: f64, h: f64, more: &str, content: &str) -> Vec<u8> {
     ])
 }
 
-/// The `over` page of measure `s177_clip`: 40 × 30 pt, a black fill past the page box.
+/// 40 × 30 pt, a black fill past the page box.
 fn over_page() -> Vec<u8> {
     case_page(40.0, 30.0, "", "0 g -10 -10 60 50 re f")
 }
@@ -326,8 +326,8 @@ fn offset_on_cmyk_group() {
     assert_ne!(pixel(r, 20, 25), paper, "the fill");
 }
 
-/// The canvas on RGB and gray without `PageOffset` (brief S1-177 P2, step 4), on the T2 page:
-/// `-g` on `png16m`, the side keys with `-dFIXEDMEDIA` on `pnggray`; a raster of the canvas.
+/// The canvas on RGB and gray without `PageOffset`, on the T2 page: `-g` on `png16m`, the
+/// side keys with `-dFIXEDMEDIA` on `pnggray`; a raster of the canvas.
 #[test]
 fn canvas_on_rgb_and_gray() {
     let runs: [(&str, &[&str]); 2] = [

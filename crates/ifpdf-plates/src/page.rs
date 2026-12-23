@@ -1,5 +1,5 @@
-//! The page row sink (brief S1-36, R5): the rows of all plates in order — all at once or by bands —
-//! are written to the plate files and the composite file (the caller's `Write + Seek`).
+//! The page row sink: the rows of all plates in order — all at once or by bands — are written to
+//! the plate files and the composite file (the caller's `Write + Seek`).
 //!
 //! TIFF strips of all files are compressed in parallel: a task is 'file × TIFF strip', every thread
 //! has its own LZW encoder, the write to a file is in the order of strips by one thread; the bytes
@@ -41,21 +41,21 @@ pub enum FileFormat {
     /// PNG gray.
     Png,
     /// JPEG: a plate is gray 8 bits; the composite is CMYK 8 bits, 255 − ink, an ICC profile in
-    /// APP2 (`jpegcmyk`, brief S1-78, P1).
+    /// APP2 (`jpegcmyk`).
     Jpeg {
         /// Quality 1…100.
         quality: u8,
     },
-    /// PAM CMYK 8 bits: composite only (brief S1-47, P3).
+    /// PAM CMYK 8 bits: composite only.
     Pam,
     /// PSD CMYK: the channels of all plates [`FileSpec::psd`] in one file, `FileContent::Composite`
-    /// (`psdcmyk`, `psdcmyk16`, brief S1-78, P1).
+    /// (`psdcmyk`, `psdcmyk16`).
     Psd,
 }
 
 /// What is in the file: a gray plate with a number, or a CMYK composite: TIFF, PAM and JPEG 8 bits
-/// by the equivalents; TIFF 16 bits is from the 16-bit process plates (brief S1-78, P1); for PSD,
-/// the channels of [`FileSpec::psd`].
+/// by the equivalents; TIFF 16 bits is from the 16-bit process plates; for PSD, the channels of
+/// [`FileSpec::psd`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FileContent {
     Plate(usize),
@@ -67,16 +67,16 @@ pub struct FileSpec<W> {
     pub content: FileContent,
     pub format: FileFormat,
     pub out: W,
-    /// ICC profile: TIFF uses tag 34675 (composite `tiff32nc`, brief S1-47, P3); a JPEG composite
-    /// uses APP2 markers; PSD uses resource 1039 (brief S1-78, P1); a plate JPEG uses APP2, a plate
-    /// PNG uses `iCCP` named [`FileSpec::icc_name`] (brief S1-71 P2b, item 5).
+    /// ICC profile: TIFF uses tag 34675 (composite `tiff32nc`); a JPEG composite uses APP2 markers;
+    /// PSD uses resource 1039; a plate JPEG uses APP2, a plate PNG uses `iCCP` named
+    /// [`FileSpec::icc_name`].
     pub icc: Option<Arc<[u8]>>,
     /// Name of the PNG `iCCP` profile; the keyword is made of it by [`crate::png_keyword`].
     pub icc_name: Option<Arc<[u8]>>,
     /// PSD channels: only with [`FileFormat::Psd`].
     pub psd: Option<Arc<PsdChannels>>,
-    /// Resolution pair of this file, overriding the page pair (brief S1-78 P2b, decision 3:
-    /// PSD 1005 at a downscale); each axis finite and above 0. `None` — the page pair.
+    /// Resolution pair of this file, overriding the page pair (PSD 1005 at a downscale);
+    /// each axis finite and above 0. `None` — the page pair.
     pub resolution: Option<[f64; 2]>,
     /// For tests only: BigTIFF at any size.
     #[doc(hidden)]
@@ -120,8 +120,8 @@ impl<W> FileSpec<W> {
 
     /// File with its own resolution pair (rx, ry) in ppi, overriding the page pair of
     /// [`PageWriter::with_resolution`]. Checked when the writer opens: each axis finite and
-    /// above 0 — not at least 1 as the page pair, because gs writes PSD 1005 below 1 (brief
-    /// S1-78 P2b, decision 3: Letter at `-r2`, factor 2).
+    /// above 0 — not at least 1 as the page pair, because gs writes PSD 1005 below 1
+    /// (Letter at `-r2`, factor 2).
     pub fn with_resolution(mut self, resolution: [f64; 2]) -> Self {
         self.resolution = Some(resolution);
         self
@@ -358,10 +358,10 @@ impl<W: Write + Seek + Send + 'static> PageWriter<W> {
         )
     }
 
-    /// [`PageWriter::new`] with a resolution per axis (rx, ry) in ppi, fractional (brief S1-78 P2a,
-    /// item 4): the TIFF tags 282, 283, the PSD resource 1005, the PNG `pHYs` and the JFIF density
-    /// follow the axes; for an integer r the bytes are those of `new`. Each axis is finite and at
-    /// least 1.
+    /// [`PageWriter::new`] with a resolution per axis (rx, ry) in ppi, fractional: the TIFF tags
+    /// 282, 283, the PSD resource 1005, the PNG `pHYs` and the JFIF density follow the axes; for an
+    /// integer r the bytes are those of `new`. Each axis is finite and at least 1.
+    ///
     pub fn with_resolution(
         width: u32,
         height: u32,
@@ -791,8 +791,8 @@ impl<W: Write + Seek + Send + 'static> PageWriter<W> {
 }
 
 /// The composite by plate equivalents: 8 bit — by the `tiffsep` rule (JPEG — inverted); plates with
-/// a 16-bit equivalent — only process C, M, Y, K and only TIFF (brief S1-78, P1: there is no
-/// composite formula with spot inks in 16 bits).
+/// a 16-bit equivalent — only process C, M, Y, K and only TIFF (there is no composite formula with
+/// spot inks in 16 bits).
 fn composite_fill(plates: &[PlateSpec], format: FileFormat) -> Result<(Bits, u16, Fill), Error> {
     let sixteen = plates
         .iter()
@@ -825,11 +825,11 @@ fn composite_fill(plates: &[PlateSpec], format: FileFormat) -> Result<(Bits, u16
 }
 
 /// How many finished chunks may wait for the writer beyond the written ones, per thread
-/// (plus one more share): the window is `2 × (threads + 1)` chunks (S1-87 K5).
+/// (plus one more share): the window is `2 × (threads + 1)` chunks.
 const WINDOW_PER_THREAD: usize = 2;
 
 /// Raw row bytes of one writer task: a chunk is the run of consecutive strip tasks whose
-/// raw row bytes first reach this size (S1-87 K5).
+/// raw row bytes first reach this size.
 const CHUNK_BYTES: usize = 1 << 20;
 
 /// The smallest growth of an encoded strip buffer (`Capped` in `buf.rs`): 64 KiB.
@@ -854,9 +854,9 @@ fn strip_capacity(len: u64, push: u64) -> u64 {
 
 impl<W: Write + Seek + 'static> PageWriter<W> {
     /// The most memory, bytes, a page writer holds beside the rows given to
-    /// [`PageWriter::rows`], bounded from its code (S1-94, decision 4); it does not depend on how
-    /// the rows are split into calls. `files` — the format and the row bytes (width × samples ×
-    /// sample bytes) of each file, `height` — the page rows, `threads` — as for the writer.
+    /// [`PageWriter::rows`], bounded from its code; it does not depend on how the rows are split
+    /// into calls. `files` — the format and the row bytes (width × samples × sample bytes) of
+    /// each file, `height` — the page rows, `threads` — as for the writer.
     ///
     /// - TIFF: the window of `2 × (threads + 1)` chunks of encoded strips (`WINDOW_PER_THREAD`),
     ///   a chunk at most ⌈`CHUNK_BYTES` / the smallest whole strip⌉ strips and a short last strip
@@ -946,7 +946,7 @@ fn chunk_edges(raw: &[usize], chunk: usize) -> Vec<usize> {
 }
 
 /// Strip `task` waits: the window `window` of strips above the written `written` is occupied. The
-/// sum is saturating: with a huge `threads` the window is `usize::MAX` (diff review of part 2, S1).
+/// sum is saturating: with a huge `threads` the window is `usize::MAX`.
 fn waits(task: usize, written: usize, window: usize) -> bool {
     task >= written.saturating_add(window)
 }
@@ -957,8 +957,8 @@ fn waits(task: usize, written: usize, window: usize) -> bool {
 /// raw row bytes first reach `chunk` ([`chunk_edges`]); its worker builds the strips in
 /// order and stops at the first failing one. The error of a strip or a write is the first
 /// in task order, then the first of the serial files; the order is the same at any number
-/// of threads (landing 2 diff review, M3). A panic of compression, an encoder or the sink
-/// is [`Error::Codec`], not an endless wait of the pool (Zh1).
+/// of threads. A panic of compression, an encoder or the sink is [`Error::Codec`], not an
+/// endless wait of the pool (Zh1).
 fn run<S, P, Wr>(
     threads: usize,
     chunk: usize,
@@ -1030,13 +1030,13 @@ where
     let abort = AtomicBool::new(false);
     let serial_results: Vec<Mutex<Option<Result<(), Error>>>> =
         (0..serials).map(|_| Mutex::new(None)).collect();
-    // Saturation: the library's `threads` has no upper limit (diff review of part 2, S1).
+    // Saturation: the library's `threads` has no upper limit.
     let window = WINDOW_PER_THREAD
         .saturating_mul(threads)
         .saturating_add(WINDOW_PER_THREAD);
     let lock = || shared.lock().unwrap_or_else(PoisonError::into_inner);
 
-    // The workers take the calling thread's priority class (brief S1-220).
+    // The workers take the calling thread's priority class.
     let class = ifpdf_host::ThreadClass::current();
     let worker = || {
         class.apply();
@@ -1135,8 +1135,8 @@ where
             if failed.is_some() {
                 {
                     // Under the lock: a worker that checked the window before the refusal
-                    // is already asleep and wakes from `notify_all` (landing 2 diff
-                    // review, Zh1).
+                    // is already asleep and wakes from `notify_all`.
+                    //
                     let _guard = lock();
                     abort.store(true, Ordering::Relaxed);
                 }
@@ -1179,10 +1179,10 @@ mod tests;
 #[cfg(test)]
 mod jpeg_tests;
 
-/// Brief S1-220: the strip workers of [`run`] at 4 threads, called from a thread set to
-/// `QOS_CLASS_UTILITY`, build their strips at the caller's class (a `std::thread` worker starts
-/// at `QOS_CLASS_DEFAULT` otherwise, `docs/tasks/S1-220/measurements.md`). Rollback: drop
-/// `class.apply()` in [`run`] — the test fails.
+/// The strip workers of [`run`] at 4 threads, called from a thread set to `QOS_CLASS_UTILITY`,
+/// build their strips at the caller's class (a `std::thread` worker starts at
+/// `QOS_CLASS_DEFAULT` otherwise). Rollback: drop `class.apply()` in [`run`] — the test fails.
+///
 #[cfg(all(test, target_os = "macos"))]
 mod worker_class {
     use ifpdf_host::ThreadClass;
@@ -1217,10 +1217,10 @@ mod worker_class {
         assert!(off.is_empty(), "not at the caller's class: {off:?}");
     }
 
-    /// Diff review of S1-220, finding 1: a caller at `QOS_CLASS_USER_INTERACTIVE`, above the
-    /// default, leaves the strip workers at `QOS_CLASS_DEFAULT`, the class a new thread starts
-    /// at. Rollback: drop the limit of `ThreadClass::apply` — the workers run at
-    /// `USER_INTERACTIVE`, the test fails.
+    /// A caller at `QOS_CLASS_USER_INTERACTIVE`, above the default, leaves the strip workers
+    /// at `QOS_CLASS_DEFAULT`, the class a new thread starts at. Rollback: drop the limit of
+    /// `ThreadClass::apply` — the workers run at `USER_INTERACTIVE`, the test fails.
+    ///
     #[test]
     fn workers_stay_at_default_under_a_higher_caller() {
         let high = ThreadClass::user_interactive();
@@ -1248,8 +1248,8 @@ mod worker_class {
     }
 }
 
-/// Resolution by axes (brief S1-78 P2a, item 4, K5, K7): for an integer r the bytes of
-/// `with_resolution` and `new` are the same; tags by axes.
+/// Resolution by axes: for an integer r the bytes of `with_resolution` and `new` are
+/// the same; tags by axes.
 #[cfg(test)]
 mod resolution_tests {
     use std::io::Cursor;
@@ -1411,8 +1411,8 @@ mod resolution_tests {
         assert_eq!(crate::tiff::ratio(150.125).unwrap(), (1201, 8));
     }
 
-    /// PSD 1005 is rounded to nearest, as gs (brief S1-78 P2b, decision 3; values measured,
-    /// `measurements.md`, "P2b, brief review fix"): trunc gives `…C0`, `…0C`.
+    /// PSD 1005 is rounded to nearest, as gs (values measured): trunc gives `…C0`, `…0C`.
+    ///
     #[test]
     fn psd_1005_is_rounded() {
         let files = with([10.000_194_55; 2]);

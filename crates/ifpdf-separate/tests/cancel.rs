@@ -1,5 +1,5 @@
-//! The cancel of `Separate::run` (brief S1-174, T1, T2): the run returns `render.cancelled` and
-//! commits no file. A watchdog of 60 s turns a hang into a failure of the test.
+//! The cancel of `Separate::run`: the run returns `render.cancelled` and commits no file. A
+//! watchdog of 60 s turns a hang into a failure of the test.
 
 use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};

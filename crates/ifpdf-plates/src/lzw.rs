@@ -8,24 +8,24 @@
 //! (`EarlyChange`), so the moments coincide. After the last data code the decoder will still add an
 //! entry, so the width of EOI is counted with it.
 //!
-//! Run path (brief S1-37, R5). The encoder is greedy: the prefix grows while the string 'prefix +
-//! byte' is in the table. The LZW dictionary is closed under prefixes, so if it holds `b^m` (byte
-//! `b` m times), it also holds `b^1…b^(m−1)`: the lengths of pure runs of a byte in the dictionary
-//! go in a row from 1 to the longest. A run of length `r` ahead of the prefix `b` is therefore
-//! passed without a search per byte: the prefix becomes `b^min(1 + r, m)`, and if the run is longer
-//! than `m` — code `b^m`, entry `b^(m+1)`, and again from `b`. This is the same stream of codes
-//! that the byte-by-byte pass gives. Run accounting is by code, not by byte. The entry `b^(k+1)`
-//! appears only on a miss, when the prefix is `b^k` and the byte is `b`; since `b^(k+1)` is not in
-//! the table, `k` is the longest run length of `b` in it. So a new entry is a run only if the
-//! prefix is the code of the longest run of this byte (`top`): one comparison per miss, no table by
-//! codes. The run path is switched on only at the point where a code is emitted, when the emitted
-//! code is a run of a byte of length not less than [`RUN_MIN`] and the new prefix is the same byte.
-//! The byte-by-byte path does not see runs and does no extra work per byte.
+//! Run path. The encoder is greedy: the prefix grows while the string 'prefix + byte' is in the
+//! table. The LZW dictionary is closed under prefixes, so if it holds `b^m` (byte `b` m times), it
+//! also holds `b^1…b^(m−1)`: the lengths of pure runs of a byte in the dictionary go in a row from
+//! 1 to the longest. A run of length `r` ahead of the prefix `b` is therefore passed without a
+//! search per byte: the prefix becomes `b^min(1 + r, m)`, and if the run is longer than `m` — code
+//! `b^m`, entry `b^(m+1)`, and again from `b`. This is the same stream of codes that the
+//! byte-by-byte pass gives. Run accounting is by code, not by byte. The entry `b^(k+1)` appears
+//! only on a miss, when the prefix is `b^k` and the byte is `b`; since `b^(k+1)` is not in the
+//! table, `k` is the longest run length of `b` in it. So a new entry is a run only if the prefix is
+//! the code of the longest run of this byte (`top`): one comparison per miss, no table by codes.
+//! The run path is switched on only at the point where a code is emitted, when the emitted code is
+//! a run of a byte of length not less than [`RUN_MIN`] and the new prefix is the same byte. The
+//! byte-by-byte path does not see runs and does no extra work per byte.
 //!
 //! The table is a hash of 8192 places, the slot is packed into a `u64`: generation, key 'prefix +
 //! byte' and code (chosen by measurement: a hash with a slot structure, a packed slot and a direct
-//! table `[code][byte]` on an almost empty sheet, a full-bleed image, a sheet with margins and a
-//! spot ink — brief S1-37, step 2, `measurements.md` §11).
+//! table `[code][byte]` on an almost empty sheet, a full-bleed image).
+//!
 
 use crate::buf::Capped;
 use crate::error::Error;
@@ -39,8 +39,8 @@ const SLOTS: usize = 8192;
 const MASK: usize = SLOTS - 1;
 /// No more than 4096 codes (12 bits); entry codes are less than [`LIMIT`].
 const CODES: usize = 4096;
-/// The smallest run length of the emitted code at which the run path is switched on (measured 2, 8,
-/// 32 — brief S1-37, step 2: 8 gives the smallest encoding total).
+/// The smallest run length of the emitted code at which the run path is switched on (8 gives the
+/// smallest encoding total).
 const RUN_MIN: u32 = 8;
 
 /// The encoder of one strip after another; the table is reused.

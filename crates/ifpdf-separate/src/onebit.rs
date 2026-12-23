@@ -1,5 +1,5 @@
-//! 1-bit output (brief S1-78 P5b, decisions 2, 5, 6): the halftone sits between the 8-bit plates
-//! of the render and the 1-bit files of `ifpdf_plates`.
+//! 1-bit output: the halftone sits between the 8-bit plates of the render and the 1-bit files of
+//! `ifpdf_plates`.
 //!
 //! - [`OneBit::Plates`] (`tiffsep1`): every plate, process and spot, after every render key and
 //!   the device link, through the default screen of its ink ([`Screens`]) into one bilevel TIFF;
@@ -25,9 +25,9 @@ use ifpdf_render::{Plates, Samples};
 
 use crate::{Error, Job, PROCESS, PageData, PlateData, PlateKind, names};
 
-/// The default screens of a run at one resolution (brief S1-78 P5b, decision 5): cyan, magenta,
-/// yellow, black and spot. A screen is a function of (rx, ry, ink): build it once per run and
-/// share it across pages. Two values are equal when their resolutions are.
+/// The default screens of a run at one resolution: cyan, magenta, yellow, black and spot. A
+/// screen is a function of (rx, ry, ink): build it once per run and share it across pages. Two
+/// values are equal when their resolutions are.
 #[derive(Clone, Debug)]
 pub struct Screens {
     axes: [f64; 2],
@@ -80,8 +80,8 @@ impl PartialEq for Screens {
     }
 }
 
-/// 1-bit output of a run (brief S1-78 P5b); `None` in [`crate::Options::onebit`] leaves every
-/// file as before.
+/// 1-bit output of a run; `None` in [`crate::Options::onebit`] leaves every file as before.
+///
 #[derive(Clone, Debug, PartialEq)]
 pub enum OneBit {
     /// `tiffsep1`: screened plates, each a bilevel TIFF of compression `compression`, no ICC
@@ -140,10 +140,10 @@ fn row_bytes(w: u32) -> usize {
     (w as usize).div_ceil(8)
 }
 
-/// The most memory, bytes, a 1-bit page holds beside the render rows (S1-94, decision 4): the
-/// page planes ([`OnePage`]), a plane per plate in `tiffsep1` mode, four in composite mode with the
-/// block sums, a composite render row and the diffusion rows (per component two `i64` and four
-/// `bool` per output column); `out` — the output size, `render_width` — the render width.
+/// The most memory, bytes, a 1-bit page holds beside the render rows: the page planes
+/// ([`OnePage`]), a plane per plate in `tiffsep1` mode, four in composite mode with the block sums,
+/// a composite render row and the diffusion rows (per component two `i64` and four `bool` per
+/// output column); `out` — the output size, `render_width` — the render width.
 pub(crate) fn reserve(onebit: &OneBit, plates: u64, out: (u32, u32), render_width: u32) -> u64 {
     let plane = (row_bytes(out.0) as u64).saturating_mul(u64::from(out.1));
     let width = u64::from(out.0);
@@ -296,10 +296,10 @@ impl Job<'_> {
                         let Some(out) = plane.get_mut(at..at + out_bytes) else {
                             continue;
                         };
-                        // S1-154 P1 D2: 16-bit rows are the screen input of the plate (the
-                        // render maps each paint; under a device link the link maps them,
-                        // S1-166 P2 D4); 8-bit rows (a page composed for gs) are screened by
-                        // their samples.
+                        // 16-bit rows are the screen input of the plate (the render maps
+                        // each paint; under a device link the link maps them); 8-bit rows (a
+                        // page composed for gs) are screened by their samples.
+                        //
                         match values {
                             Samples::U16(v) => {
                                 if let Some(line) = v.get(span) {
@@ -395,8 +395,8 @@ impl Job<'_> {
         match (&s.onebit, page.mode) {
             (Some(OneBit::Plates { compression, .. }), Mode::Plates { plates, planes }) => {
                 for ((name, kind, spot, _), plane) in plates.into_iter().zip(planes) {
-                    // One poll per plate file (brief S1-174, D4 item 4, M2 `tiffsep1`): the
-                    // encode of one plate (CCITT G4 by default) is the writer's longest step.
+                    // One poll per plate file: the encode of one plate (CCITT G4 by default)
+                    // is the writer's longest step.
                     self.poll()?;
                     let file = self.names.plate(number, kind, spot, &name, "tif");
                     let bytes = tiff_bilevel(w, h, &plane, [rx, ry], *compression, None, cap)
@@ -427,7 +427,7 @@ impl Job<'_> {
                 ));
             }
         }
-        // Nothing is committed once the flag is seen (brief S1-174, D3, D4 item 5).
+        // Nothing is committed once the flag is seen.
         self.poll()?;
         ifpdf_host::commit_all(commits, self.threads).map_err(|error| match error {
             CommitError::Write(name, error) => Error::sink_write(&name, &error),

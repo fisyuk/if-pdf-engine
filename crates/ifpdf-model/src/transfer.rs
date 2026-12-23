@@ -1,7 +1,7 @@
-//! Transfer between documents (brief S1-33): a copy of the source object graph into the target in
-//! one transaction, pages, layers. The session [`Session`] —
-//! transfer of objects in the caller's transaction; the steps for extensions — [`steps`] (brief
-//! S1-63).
+//! Transfer between documents: a copy of the source object graph into the target in one
+//! transaction, pages, layers. The session [`Session`] — transfer of objects in the caller's
+//! transaction; the steps for extensions — [`steps`].
+//!
 //!
 //! The registry [`Transfer`] holds the source borrow and the map 'source object → copy' per 'source
 //! → target' pair (R2): a shared subgraph is copied once, a repeated call copies nothing. The copy
@@ -44,7 +44,7 @@ pub struct Transfer<'s> {
     pages: BTreeSet<ObjId>,
     /// The source's contribution to the target's layers (R15).
     layers: layers::Contribution,
-    /// Page copies (S1-35, R2): a source tree entry → copies in order k.
+    /// Page copies: a source tree entry → copies in order k.
     page_copies: BTreeMap<usize, Vec<ObjId>>,
     /// Annotation copies (R4): (annotation, k) → the first copy; its own map, not `map`.
     annot_copies: BTreeMap<(ObjId, usize), ObjId>,
@@ -87,12 +87,12 @@ pub struct Report {
     pub page_data_left: usize,
     /// OCG put into the `/OCGs` of the target (R15).
     pub layers: usize,
-    /// New pages (S1-35, R11).
+    /// New pages.
     pub pages: usize,
     /// Copied annotations by subtype (R3).
     pub carried: BTreeMap<Name, usize>,
-    /// Field widgets that the engine's page transfer did not transfer (S1-63, as gs
-    /// `strict-fields-merge`).
+    /// Field widgets that the engine's page transfer did not transfer.
+    ///
     pub widgets_dropped: usize,
     /// References to annotations and fields without a copy (R4).
     pub annot_refs: usize,
@@ -188,8 +188,8 @@ pub fn malformed(object: Option<ObjId>, message: impl Into<String>) -> Error {
 
 impl Done {
     /// The registry copies that the call's write referred to ([`Done::used`]) are in use in the
-    /// target `batch` (R12, S1-33 R2), checked in ascending order. Returned from the batch, the
-    /// error rolls the transaction back.
+    /// target `batch`, checked in ascending order. Returned from the batch, the error rolls the
+    /// transaction back.
     ///
     /// The write notes the copies of source pages and of R4 set members it refers to; a registry
     /// copy the walk reaches is checked by the walk itself ([`Session::alive`]).
@@ -317,9 +317,9 @@ impl<'s> Transfer<'s> {
 
     /// Pages `pages` (from 1) as pages of the target before page `at` (from 1; `page_count() + 1` —
     /// at the end): the dictionary (R2), annotations as annotations (R3–R5). Field widgets are not
-    /// transferred, the target's `/AcroForm` is not touched — as in gs (`strict-fields-merge`,
-    /// S1-63): their count is `Report::widgets_dropped`. The result is the numbers of the new pages
-    /// in the order of `pages`. An empty list — no transaction (brief S1-35).
+    /// transferred, the target's `/AcroForm` is not touched — as in gs (`strict-fields-merge`):
+    /// their count is `Report::widgets_dropped`. The result is the numbers of the new pages in the
+    /// order of `pages`. An empty list — no transaction.
     pub fn pages(
         &mut self,
         target: &mut Document,
@@ -345,8 +345,8 @@ impl<'s> Transfer<'s> {
         Ok(self.absorb_pages(target, value, done))
     }
 
-    /// Checks of a `pages` call before the transaction (brief S1-35): page numbers, the insertion
-    /// place, `/NeedsRendering`, the R4 set. An empty list — `None`.
+    /// Checks of a `pages` call before the transaction: page numbers, the insertion place,
+    /// `/NeedsRendering`, the R4 set. An empty list — `None`.
     pub fn prepare_pages(
         &mut self,
         target: &Document,
@@ -486,11 +486,11 @@ pub struct PagesCall {
     insert: crate::edit::InsertPlan,
 }
 
-/// A `pages` call in steps inside the caller's transaction (S1-63, P-TM): pass 1
-/// ([`Transfer::plan_pages`]), places ([`PagesStep::place`]), the write ([`PagesStep::finish`]).
-/// Between the passes the caller transfers the widgets [`PagesStep::widgets`] with the same session
-/// ([`PagesStep::session`]): before the places — the plan ([`Session::plan_form`]), after the
-/// places — the places and values.
+/// A `pages` call in steps inside the caller's transaction: pass 1 ([`Transfer::plan_pages`]),
+/// places ([`PagesStep::place`]), the write ([`PagesStep::finish`]). Between the passes the caller
+/// transfers the widgets [`PagesStep::widgets`] with the same session ([`PagesStep::session`]):
+/// before the places — the plan ([`Session::plan_form`]), after the places — the places and values.
+///
 pub struct PagesStep<'t, 's> {
     session: Session<'t, 's>,
     /// The pass 1 plan; `None` — the places are taken.

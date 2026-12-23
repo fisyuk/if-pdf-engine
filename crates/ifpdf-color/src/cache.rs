@@ -1,5 +1,5 @@
-//! The page colour conversion cache (brief R7, R14): prepared spaces, functions, profiles and links
-//! of the file. Memory by an estimate; beyond `Limits::cache` — LRU eviction by the order of access
+//! The page colour conversion cache: prepared spaces, functions, profiles and links of the file.
+//! Memory by an estimate; beyond `Limits::cache` — LRU eviction by the order of access
 //! (deterministic: an access counter, no time); a record larger than the limit — `Limit`.
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -15,8 +15,8 @@ pub(crate) enum Key {
     /// not reused while the record is alive.
     Space(usize),
     /// A space without its own object — DeviceGray (0), DeviceRGB (1), DeviceCMYK (2): by kind, not
-    /// by address (`g`, `rg`, `k` give a new `Arc` on every operator; diff review of step 4, item
-    /// 1).
+    /// by address (`g`, `rg`, `k` give a new `Arc` on every operator).
+    ///
     Device(u8),
     Function(ObjId),
     Profile(ObjId),
@@ -24,8 +24,8 @@ pub(crate) enum Key {
     Held(Arc<[u8]>),
     /// File link: profile bytes, intent, input model.
     Link(Arc<[u8]>, u8, u8),
-    /// A record for a target other than 'plates' (brief S1-20, R9): the key of the target and the
-    /// key of the record.
+    /// A record for a target other than 'plates': the key of the target and the key of the
+    /// record.
     Targeted(Arc<[u8]>, Box<Key>),
     /// Group target link: source bytes, destination bytes, intent, input model.
     TargetLink(Arc<[u8]>, Arc<[u8]>, u8, u8),

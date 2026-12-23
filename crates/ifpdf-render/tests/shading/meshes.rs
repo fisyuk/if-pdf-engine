@@ -1,8 +1,8 @@
-//! The A3 cases of S1-19 of types 1, 4–7: `research/26` §17 (74–112, 122, 134, 166–169) by the
-//! legend 'Mesh data' and the R12 twins (the same geometry with solid colours) and pages without
-//! shading (M in gs). A mesh stream is written as in `method/shlib.py`: numbers most significant
-//! bit first, each vertex and each patch from a byte boundary, the code is `round((v − D0)/(D1 −
-//! D0)·(2^bits − 1))` (half to even, as in Python).
+//
+//
+//
+//
+//
 
 use crate::cases::{Case, Expect};
 use crate::common::{Pdf, stream};
@@ -272,13 +272,13 @@ pub fn twin(mesh: &Mesh, records: &[Record]) -> Vec<u8> {
     plain.stream(&out)
 }
 
-/// The Indexed table of the diff review of S1-28, item 1: three records of 3 bytes.
+/// Three records of 3 bytes.
 pub const INDEXED_TABLE: [u8; 9] = [0x80, 0x00, 0xFF, 0xC0, 0xFF, 0x00, 0x40, 0x80, 0x80];
 
-/// Diff review of S1-28, item 1 (`docs/tasks/S1-28/method/r11.py`, `indexed-mesh`): type 4, two
-/// solid triangles with the indices 0 and 1: an Indexed mesh stream over `base` with the table
-/// [`INDEXED_TABLE`] and a twin stream with direct colours in `twin_space`: the byte b of a record
-/// is an 8-bit code with `Decode` `twin_decode` (the value d0 + b·(d1 − d0)/255).
+/// Type 4, two solid triangles with the indices 0 and 1: an Indexed mesh stream over `base` with
+/// the table [`INDEXED_TABLE`] and a twin stream with direct colours in `twin_space`: the byte b
+/// of a record is an 8-bit code with `Decode` `twin_decode` (the value d0 + b·(d1 − d0)/255).
+///
 pub fn indexed_pair(
     base: &str,
     twin_space: &str,
@@ -899,12 +899,12 @@ pub fn research26() -> Vec<Case> {
     out
 }
 
-/// Cases of the diff review of part 3, items 7, 8 (`measurements.md`, 'Diff review of part 3'; a gs
-/// 10.08.0 measurement): `/Background` of Indexed is an index (`trunc`, clamped to [0, hival]); an
-/// invalid `/Background` (not an array, shorter than the number of components, a non-number among
-/// the first) means the shading is not drawn (`pdf.content`); type 1 with a non-invertible
-/// `/Matrix` and a reversed `/Domain` gives empty, as in gs. Under the shading there is a yellow
-/// backing: a background with index 0 covers it.
+/// `/Background` of Indexed is an index (`trunc`, clamped to [0, hival]); an invalid `/Background`
+/// (not an array, shorter than the number of components, a non-number among the first) means the
+/// shading is not drawn (`pdf.content`); type 1 with a non-invertible `/Matrix` and a reversed
+/// `/Domain` gives empty, as in gs. Under the shading there is a yellow backing: a background with
+/// index 0 covers it.
+///
 pub fn review() -> Vec<Case> {
     let indexed = Mesh {
         space: "[/Indexed /DeviceCMYK 2 <00000000 FF000000 00FF0000>]".into(),
@@ -1039,8 +1039,8 @@ pub fn review() -> Vec<Case> {
         pdf.bytes()
     };
     let functional = |extra: &str| page_of(extra, "{ 0 0 }", true);
-    // `x y 0 0`: the 'smooth colour' class (brief S1-197, D8), the twin with the constant function
-    // of the type 1 twins, the blank without `sh`.
+    // `x y 0 0`: the 'smooth colour' class, the twin with the constant function of the type 1
+    // twins, the blank without `sh`.
     let plain = "/Matrix [180 0 0 180 10 10]";
     out.push(Case {
         name: "рв-t1-plain".into(),

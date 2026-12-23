@@ -1,21 +1,21 @@
-//! Stroking by the rules of Ghostscript 10.08.0 (`docs/research/22_gs_stroke_rules.md`; brief
-//! S1-24, R1–R7, R13–R15): geometry with no knowledge of PDF.
+//! Stroking by the rules of Ghostscript 10.08.0: geometry with no knowledge of PDF.
+//!
 //!
 //! The order of one stroke is §2: the decision 'the whole stroke is thin' (§4.1), flattening of
 //! curves (§9), dash (§10), then a pass over the segments of each subpath: width vectors (§3),
 //! stroke adjust and the recognizer (§5), the piece of a segment with start and end (§6–§8, §11). A
-//! thin segment is drawn by its own drawer (§4.2), a thick piece is painted at once by the S1-14
-//! fill (§12). Segments and pieces are generated as a stream: the path of the strokes is not
+//! thin segment is drawn by its own drawer (§4.2), a thick piece is painted at once by the fill
+//! of the crate (§12). Segments and pieces are generated as a stream: the path of the strokes is not
 //! accumulated (R2). Everything that grows with data is counted before generation (R14).
 //!
-//! References `§` in this module are to the sections of `research/22`.
+//!
 
 mod adjust;
 mod dash;
 mod geom;
 mod piece;
-/// The marks of [`stroke_marks`] (S1-253 D10) and the test machinery of the gs-equivalent input
-/// (diff review of steps 4–5, item 7): `record::recorded`, hidden, is not a working API.
+/// The marks of [`stroke_marks`] and the test machinery of the gs-equivalent input:
+/// `record::recorded`, hidden, is not a working API.
 pub mod record;
 mod source;
 mod thin;
@@ -57,17 +57,17 @@ pub struct Dash<'a> {
     pub phase: f64,
 }
 
-/// Stroke limits per page (brief R14), inclusive. The count is kept by the caller in
+/// Stroke limits per page, inclusive. The count is kept by the caller in
 /// [`StrokeWork`]: the limit is checked against the accumulated count.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct StrokeLimits {
     /// Stroke segments after flattening and dash, with zero ones, and the elements of the dash
-    /// array — once per stroke (intermediate diff review, item 2).
+    /// array — once per stroke.
     pub segments: u64,
     /// Piece edges: polygons, arcs, contours 'under the join'.
     pub edges: u64,
-    /// Pixels of thin segments inside the clip box — an estimate before the enumeration (security
-    /// review of step 2, item 2).
+    /// Pixels of thin segments inside the clip box — an estimate before the enumeration.
+    ///
     pub thin_pixels: u64,
 }
 
@@ -81,8 +81,8 @@ impl Default for StrokeLimits {
     }
 }
 
-/// The largest half-width of a stroke and the reach of a sharp join in pixels (brief R13, R14:
-/// `stroke_width`); a constant.
+/// The largest half-width of a stroke and the reach of a sharp join in pixels; a constant.
+///
 pub const STROKE_WIDTH: f64 = 1_099_511_627_776.0;
 
 /// Parameters of one stroke.
@@ -99,21 +99,21 @@ pub struct Stroke<'a> {
     /// parameter is device independent). With the adjustment, a non-zero width that is thin for gs
     /// is a one-pixel line (§10.6.5), a gs thin path.
     pub adjust: bool,
-    /// The gs stroke adjust: when `/SA` is not set, gs turns the adjustment on below 150 ppi
-    /// (`research/22` §1). Only for counting [`StrokeWork::gs_differs`]: where it differs from
-    /// `adjust` and the adjustment is applicable to the segment (§5.1) — a known divergence.
+    /// The gs stroke adjust: when `/SA` is not set, gs turns the adjustment on below 150 ppi.
+    /// Only for counting [`StrokeWork::gs_differs`]: where it differs from `adjust` and the
+    /// adjustment is applicable to the segment (§5.1) — a known divergence.
     pub gs_adjust: bool,
-    /// The gs mode — only for comparison (the test stand, tests; diff review of steps 4–5 of S1-24,
-    /// item 2): where the ISO 32000-1 rule replaced the gs rule ([`StrokeWork::gs_differs`]), the
-    /// gs rule applies: a non-zero width that is thin for gs goes by the thin path at any `adjust`,
-    /// a dash finer than the gs threshold is solid, after a gap `a[0]` at a vertex it is `a[0]`.
-    /// The caller puts the gs adjustment ([`Stroke::gs_adjust`]) into `adjust` itself. The
-    /// divergence count in the gs mode is 0.
+    /// The gs mode — only for comparison (the test stand, tests): where the ISO 32000-1 rule
+    /// replaced the gs rule ([`StrokeWork::gs_differs`]), the gs rule applies: a non-zero width
+    /// that is thin for gs goes by the thin path at any `adjust`, a dash finer than the gs
+    /// threshold is solid, after a gap `a[0]` at a vertex it is `a[0]`. The caller puts the gs
+    /// adjustment ([`Stroke::gs_adjust`]) into `adjust` itself. The divergence count in the gs mode
+    /// is 0.
     pub gs: bool,
     /// A stroke in a Type 3 glyph: ISO 32000-1 does not specify glyph rasterization (§10.6.4, last
     /// paragraph) — a non-zero width that is thin for gs goes by the thin path, as in gs.
     pub glyph: bool,
-    /// The state flatness before the clamp `research/21` §3.1.
+    /// The flatness of the graphics state, before the clamp.
     pub flatness: f64,
     /// The painting variant of pieces and of a thin line ([`crate::Variant`]).
     pub variant: crate::Variant,
@@ -122,16 +122,16 @@ pub struct Stroke<'a> {
     /// The clip at the moment of drawing.
     pub clip: &'a Area,
     pub frame: &'a Frame,
-    /// The fill limits of pieces (S1-14). `work` is the remainder of the page work limit that the
-    /// caller puts: the pieces of this stroke spend it together, each next one gets the remainder
-    /// minus the work of the previous ones (`Limits::work`, `Work::total`); after the call the
-    /// caller adds the increment [`StrokeWork::fill`] to the page count. `memory` is per piece.
+    /// The fill limits of pieces. `work` is the remainder of the page work limit that the caller
+    /// puts: the pieces of this stroke spend it together, each next one gets the remainder minus
+    /// the work of the previous ones (`Limits::work`, `Work::total`); after the call the caller
+    /// adds the increment [`StrokeWork::fill`] to the page count. `memory` is per piece.
     pub fill_limits: &'a Limits,
     pub limits: &'a StrokeLimits,
 }
 
 /// The memory of the 'gradient from strokes' recognizer (§5.4): lives with the page device and
-/// outlives strokes (brief R8).
+/// outlives strokes.
 #[derive(Clone, Debug, Default)]
 pub struct Gradient {
     memory: Option<adjust::Memory>,
@@ -139,13 +139,13 @@ pub struct Gradient {
 
 impl Gradient {
     /// Erase the memory: a fill, the start of an image or of text on a page with transparency
-    /// (§5.4; brief R8).
+    /// (§5.4).
     pub fn forget(&mut self) {
         self.memory = None;
     }
 
     /// A fill, image or text on a page without transparency: the memory stays, its trigger is
-    /// counted in [`StrokeWork::gradient_after`] (brief R8).
+    /// counted in [`StrokeWork::gradient_after`].
     pub fn event(&mut self) {
         if let Some(memory) = &mut self.memory {
             memory.before_event = true;
@@ -153,9 +153,9 @@ impl Gradient {
     }
 }
 
-/// The kinds of rules of ISO 32000-2 that replaced a gs rule in strokes ([`StrokeWork::gs_differs`];
-/// brief S1-151, D2): the page note names each kind that occurred, with its clause and what gs
-/// does.
+/// The kinds of rules of ISO 32000-2 that replaced a gs rule in strokes
+/// ([`StrokeWork::gs_differs`]): the page note names each kind that occurred, with its clause and
+/// what gs does.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct StrokeKinds {
     /// No stroke adjustment where `/SA` is not set (ISO 32000-2 table 51 and 10.7.5); gs adjusts
@@ -209,8 +209,8 @@ impl StrokeKinds {
     }
 }
 
-/// The stroke count of a page (brief R14): accumulated over all strokes, the limits are checked
-/// against it.
+/// The stroke count of a page: accumulated over all strokes, the limits are checked against it.
+///
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct StrokeWork {
     /// Segments after flattening and dash, with zero ones (an estimate before generation), plus the
@@ -223,39 +223,39 @@ pub struct StrokeWork {
     pub pieces: u64,
     /// Pixels of thin segments inside the clip box (before drawing).
     pub thin_pixels: u64,
-    /// The box of the contour of the last stroke (`research/27` §17.5: pieces, contours 'under the
-    /// join' and polygons of thin segments §17.4 — 1 px across, ends by `J`, adjustment) in
-    /// `fixed`: `[x0, y0, x1, y1]`. In gs under a soft mask this is the box of the temporary group:
-    /// pixels of the thin line outside it are lost, it does not cut pieces. `None` — the stroke had
-    /// no thin line without a flag (nothing to cut).
+    /// The box of the contour of the last stroke (pieces, contours 'under the join' and polygons of
+    /// thin segments §17.4 — 1 px across, ends by `J`, adjustment) in `fixed`: `[x0, y0, x1, y1]`.
+    /// In gs under a soft mask this is the box of the temporary group: pixels of the thin line
+    /// outside it are lost, it does not cut pieces. `None` — the stroke had no thin line without a
+    /// flag (nothing to cut).
     pub thin_frame: Option<[i64; 4]>,
     /// The work of piece fills: `edges`, `records` are sums, `memory` is the largest per piece.
     pub fill: Work,
     /// The largest memory of the union of pieces ([`stroke_area`]) in bytes.
     pub memory: u64,
-    /// Recognizer triggers by the memory written before a fill, image or text (brief R8).
+    /// Recognizer triggers by the memory written before a fill, image or text.
     pub gradient_after: u64,
-    /// The need of the last stroke run with these counters against its [`Stroke::fill_limits`]
-    /// (brief S1-232, step 1): its piece fills' under the room less the earlier pieces' work, the
-    /// combined path's bytes and its fill under the room less them, the union's memory.
+    /// The need of the last stroke run with these counters against its [`Stroke::fill_limits`]:
+    /// its piece fills' under the room less the earlier pieces' work, the combined path's bytes
+    /// and its fill under the room less them, the union's memory.
     pub need: Need,
     /// The stroke went beyond the gs working range: its own rule R13 (`pdf.gs_limit`).
     pub beyond_gs: bool,
     /// Strokes where the standard's rule replaced the gs rule — a known divergence from the
-    /// reference (Ilya's decision 2026-11-29 'the standard outranks gs'; `research/22` §13): the
-    /// gap `a[0]` of an odd array ended at a vertex (ISO 32000-1 §8.4.3.6), a dash finer than the
-    /// gs threshold (§10.2; §8.4.3.6), a non-zero width that is thin for gs, without the adjustment
-    /// outside a Type 3 glyph (§4.1, §3 item 6: in gs a thin path, by ISO 32000-1 §10.6.4 every
-    /// touched pixel), the gs adjustment when `/SA` is not set ([`Stroke::gs_adjust`]; Table 52).
-    /// Pixels of such a stroke may differ from gs; analysis — `docs/tasks/S1-24/measurements.md`
-    /// §8. In the gs mode ([`Stroke::gs`]) it is 0.
+    /// reference: the gap `a[0]` of an odd array ended at a vertex (ISO 32000-1 §8.4.3.6), a dash
+    /// finer than the gs threshold (§10.2; §8.4.3.6), a non-zero width that is thin for gs, without
+    /// the adjustment outside a Type 3 glyph (§4.1, §3 item 6: in gs a thin path, by ISO 32000-1
+    /// §10.6.4 every touched pixel), the gs adjustment when `/SA` is not set
+    /// ([`Stroke::gs_adjust`]; Table 52). In the gs mode ([`Stroke::gs`]) it is 0.
+    ///
+    ///
     pub gs_differs: u64,
     /// The kinds of the rules counted in [`StrokeWork::gs_differs`], over all strokes.
     pub kinds: StrokeKinds,
 }
 
 /// A stroke of the path `path`: every piece and thin segment goes to `out` in the order of §2,
-/// already clipped (brief R7). An opaque colour paints each at once: the result is the union (§12).
+/// already clipped. An opaque colour paints each at once: the result is the union (§12).
 pub fn stroke(
     path: &Path,
     s: &Stroke<'_>,
@@ -267,12 +267,12 @@ pub fn stroke(
 }
 
 /// [`stroke`] in the window `window`: its piece fills and union under transparency build only its
-/// rows ([`crate::fill_rows`], brief S1-215 P2), a piece or a thin segment whose box misses its
-/// rows or columns builds nothing, and a thin segment lists its pixels in its rows alone (S1-238
-/// (S)). The pixels inside the window are the whole stroke's. `cut` accumulates what the window
-/// left out and what another window has to reach to leave the same. The counts of segments, edges,
-/// pieces and thin pixels, the recognizer memory, the stroke's bounds and `reaches_clip` stay
-/// uncut.
+/// rows ([`crate::fill_rows`]), a piece or a thin segment whose box misses its rows or columns
+/// builds nothing, and a thin segment lists its pixels in its rows alone. The pixels inside the
+/// window are the whole stroke's. `cut` accumulates what the window left out and what another
+/// window has to reach to leave the same. The counts of segments, edges, pieces and thin pixels,
+/// the recognizer memory, the stroke's bounds and `reaches_clip` stay uncut.
+///
 pub fn stroke_rows(
     path: &Path,
     s: &Stroke<'_>,
@@ -284,22 +284,81 @@ pub fn stroke_rows(
     source::run(path, s, memory, spent, window, None, None, out)
 }
 
-/// S1-215 P4 (A): whether the uncut [`stroke_area`] of `path` holds a span, for a stroke known to
-/// hold none in `rows`: a call with a window ([`stroke_area_rows`]) that built none tells it of the
-/// window's rows only where no piece was left out by columns. The stroker runs again on a copy
-/// of the recognizer memory `memory` as it stood before that call, with counts of its own (the
-/// call already charged the stroke to the page): each piece fill and the union under transparency
-/// are searched outside `rows` ([`crate::fill_search`]), a thin segment's pixels are read
-/// whole, and no search runs after the first span. The work: the searches' fill work.
+/// Whether the uncut [`stroke_area`] of `path` holds a span, for a stroke known to hold none in
+/// `rows`: a call with a window ([`stroke_area_rows`]) that built none tells it of the window's
+/// rows only where no piece was left out by columns. The stroker runs again on a copy of the
+/// recognizer memory `memory` as it stood before that call, with counts of its own (the call
+/// already charged the stroke to the page): each piece fill and the union under transparency are
+/// searched outside `rows` ([`crate::fill_search`]), a thin segment's pixels are read whole, and no
+/// search runs after the first span. The work: the searches' fill work and, as records, the
+/// segments and piece edges generated. `within`: only these rows are searched and read (a clip
+/// built a block of rows at a time, each a generation of its own).
 pub fn stroke_search(
     path: &Path,
     s: &Stroke<'_>,
     memory: &Gradient,
     rows: Rows,
+    within: Rows,
 ) -> Result<(bool, Work), Error> {
+    let found = std::cell::Cell::new(false);
+    let ask = walk::Search {
+        found: &found,
+        within,
+        seen: None,
+    };
+    let work = search(path, s, memory, rows, ask, &mut |runs| {
+        if !runs.is_empty() {
+            found.set(true);
+        }
+        Ok(())
+    })?;
+    Ok((found.get(), work))
+}
+
+/// The pixels of the uncut [`stroke_area`] of `path` in the rows `within` (`None`: in all of
+/// them) given to `seen` piece by piece, generated, searched and counted as by [`stroke_search`];
+/// `seen` answers with its own work, as for [`crate::fill_walk`].
+pub fn stroke_walk(
+    path: &Path,
+    s: &Stroke<'_>,
+    memory: &Gradient,
+    within: Rows,
+    seen: &mut dyn FnMut(&Runs) -> u64,
+) -> Result<Work, Error> {
+    let found = std::cell::Cell::new(false);
+    let seen = std::cell::RefCell::new(seen);
+    let own = std::cell::Cell::new(0u64);
+    let tell = |runs: &Runs| {
+        let work = (seen.borrow_mut())(runs);
+        own.set(own.get().saturating_add(work));
+        work
+    };
+    let ask = walk::Search {
+        found: &found,
+        within,
+        seen: Some(&tell),
+    };
+    // The pieces' fills count what `seen` made of them; the thin segments' pixels are counted here.
+    let mut thin = 0u64;
+    let mut work = search(path, s, memory, None, ask, &mut |runs| {
+        thin = thin.saturating_add(tell(runs));
+        check("work", own.get(), s.fill_limits.work)
+    })?;
+    work.records = work.records.saturating_add(thin);
+    Ok(work)
+}
+
+/// The run of [`stroke_search`] and [`stroke_walk`]; `out` takes the pixels of the thin segments.
+fn search(
+    path: &Path,
+    s: &Stroke<'_>,
+    memory: &Gradient,
+    rows: Rows,
+    ask: walk::Search<'_>,
+    out: &mut dyn FnMut(&Runs) -> Result<(), Error>,
+) -> Result<Work, Error> {
     let mut memory = memory.clone();
     let mut spent = StrokeWork::default();
-    let found = std::cell::Cell::new(false);
     let mut cut = RowCut::default();
     source::run(
         path,
@@ -307,19 +366,17 @@ pub fn stroke_search(
         &mut memory,
         &mut spent,
         (rows.map(|rows| (rows, (i32::MIN, i32::MAX))), &mut cut),
-        Some(&found),
+        Some(ask),
         None,
-        &mut |runs| {
-            if !runs.is_empty() {
-                found.set(true);
-            }
-            Ok(())
-        },
+        out,
     )?;
-    Ok((found.get(), spent.fill))
+    let mut work = spent.fill;
+    let generated = spent.segments.saturating_add(spent.edges);
+    work.records = work.records.saturating_add(generated);
+    Ok(work)
 }
 
-/// S1-253 D10: the pieces and thin segments of [`stroke_rows`] without a clip or a fill, each as a
+/// The pieces and thin segments of [`stroke_rows`] without a clip or a fill, each as a
 /// [`record::Mark`] to `out` in drawing order: a piece's contours in device `fixed` (at most two
 /// subpaths, the second 'under the join'), a thin segment's ends. The same generation: flattening,
 /// the dash over the whole subpath, joins, caps, thin segments, the counts and the
@@ -353,10 +410,10 @@ pub fn stroke_marks(
     )
 }
 
-/// The stroke region: the union of pieces and thin segments (brief R7) — for stroking with a
-/// pattern (S1-19) and for transparency (S1-20). The memory of the union is checked against the
-/// `memory` limit of the fill ([`Stroke::fill_limits`]) before every allocation and accumulated in
-/// [`StrokeWork::memory`] (brief R14).
+/// The stroke region: the union of pieces and thin segments — for stroking with a pattern and for
+/// transparency. The memory of the union is checked against the `memory` limit of the fill
+/// ([`Stroke::fill_limits`]) before every allocation and accumulated in [`StrokeWork::memory`].
+///
 pub fn stroke_area(
     path: &Path,
     s: &Stroke<'_>,
@@ -394,10 +451,10 @@ struct Union {
     /// Spans after the last merge.
     merged: usize,
     peak: u64,
-    /// The need of its comparisons with `limit` (brief S1-232, step 1).
+    /// The need of its comparisons with `limit`.
     need: u64,
-    /// The `memory` limit of the fill — the remainder of the page memory (brief R14; interim diff
-    /// review, item 5).
+    /// The `memory` limit of the fill — the remainder of the page memory.
+    ///
     limit: u64,
 }
 
@@ -467,7 +524,7 @@ impl Union {
             .saturating_mul(4)
             .saturating_add(self.spans.len() as u64 * 8);
         self.charge((self.spans.capacity() as u64 * SPAN).saturating_add(output))?;
-        let mut b = Builder::new(top);
+        let mut b = Builder::sized(top, (rows as usize - 1, self.spans.len()));
         let mut row = top;
         let mut buf: Vec<(i64, i64)> = Vec::new();
         for &(r, a, z) in &self.spans {
@@ -490,9 +547,9 @@ fn charge(what: &'static str, spent: &mut u64, need: u64, limit: u64) -> Result<
     Ok(())
 }
 
-/// Thread CPU time for the time bounds of the unit tests of the crate (brief S1-152): of the
-/// tests below and of `image/tests.rs`; one declaration, since a file loaded as two modules is
-/// a `clippy::duplicate_mod` error.
+/// Thread CPU time for the time bounds of the unit tests of the crate: of the tests below and
+/// of `image/tests.rs`; one declaration, since a file loaded as two modules is a
+/// `clippy::duplicate_mod` error.
 #[cfg(test)]
 #[allow(unsafe_code)]
 #[path = "../../../ifpdf-cos/tests/cpu_time/mod.rs"]
@@ -502,6 +559,7 @@ pub(crate) mod cpu_time;
 mod tests {
     use super::*;
     use crate::guard::FRAME_MARGIN;
+
     use crate::region::PixelRect;
 
     const PAGE: PixelRect = PixelRect {
@@ -555,13 +613,13 @@ mod tests {
         p
     }
 
-    /// A thin segment under transparency — a polygon with adjustment (`research/27` §17.4 item 2,
-    /// P2): a horizontal at an integer y without adjustment — in the row above, with adjustment —
-    /// in its own; the gs adjustment with `/SA` unset (`gs_adjust`) moves the polygon — a
-    /// divergence count, as for a piece. A slanted polygon is not moved by the adjustment, and a
-    /// thin line without the flag is never adjusted by gs (§17.6) — there is no count there,
-    /// although `adjust` ≠ `gs_adjust` (diff review of step 5v, item 1). The count has the kind
-    /// `adjust` and no other (brief S1-151, T1).
+    /// A thin segment under transparency — a polygon with adjustment: a horizontal at an integer
+    /// y without adjustment — in the row above, with adjustment — in its own; the gs adjustment
+    /// with `/SA` unset (`gs_adjust`) moves the polygon — a divergence count, as for a piece. A
+    /// slanted polygon is not moved by the adjustment, and a thin line without the flag is never
+    /// adjusted by gs (§17.6) — there is no count there, although `adjust` ≠ `gs_adjust`. The
+    /// count has the kind `adjust` and no other.
+    ///
     #[test]
     fn transparent_thin_adjust_counts_differs() {
         let path = device(&[(10.0, 40.0), (60.0, 40.0)]);
@@ -616,9 +674,9 @@ mod tests {
     }
 
     /// Zero segments are skipped (§11.1): a trailing zero segment does not cancel the end by `J` of
-    /// a thin polygon under transparency (`research/27` §17.4 item 3; diff review of step 5v, item
-    /// 6) — the pixels and the contour box are the same as without it; likewise with a zero segment
-    /// at the start and in the middle of the polyline.
+    /// a thin polygon under transparency — the pixels and the contour box are the same as without
+    /// it; likewise with a zero segment at the start and in the middle of the polyline.
+    ///
     #[test]
     fn transparent_thin_end_cap_survives_zero_segment() {
         let limits = StrokeLimits::default();
@@ -666,11 +724,11 @@ mod tests {
         assert_ne!(go(&line, Cap::Square, t).0, go(&line, Cap::Butt, t).0);
     }
 
-    /// T-need-raster, strokes (brief S1-232, step 1): the need of a dashed opaque polyline, whose
-    /// pieces each run under the room less the earlier pieces' work (its work need is decided by a
-    /// late piece), and of the same stroke under transparency, whose pieces go to the combined
-    /// path (its bytes against the room, then its fill under the room less them), passes at itself
-    /// and refuses one less in each kind.
+    /// T-need-raster, strokes: the need of a dashed opaque polyline, whose pieces each run under
+    /// the room less the earlier pieces' work (its work need is decided by a late piece), and of
+    /// the same stroke under transparency, whose pieces go to the combined path (its bytes against
+    /// the room, then its fill under the room less them), passes at itself and refuses one less in
+    /// each kind.
     #[test]
     fn stroke_need_is_the_least_room() {
         let limits = StrokeLimits::default();
@@ -714,10 +772,10 @@ mod tests {
         }
     }
 
-    /// The common stroke path under transparency (`research/27` §17.3) lives while its fill goes on
-    /// (diff review of step 5v, item 3): the memory in the count — the path plus the fill, the fill
-    /// gets the remainder of the limit. A limit equal to the count passes with the same pixels; one
-    /// byte less — `Limit` `memory`.
+    /// The common stroke path under transparency lives while its fill goes on: the memory in the
+    /// count — the path plus the fill, the fill gets the remainder of the limit. A limit equal to
+    /// the count passes with the same pixels; one byte less — `Limit` `memory`.
+    ///
     #[test]
     fn transparent_combined_path_memory_counted() {
         let limits = StrokeLimits::default();
@@ -781,7 +839,7 @@ mod tests {
         assert_eq!(limit_of(b + 1000).1, 1000);
     }
 
-    /// Security review, item 2: pixels of thin segments — the limit before enumeration.
+    /// Pixels of thin segments — the limit before enumeration.
     #[test]
     fn thin_pixels_limit_before_painting() {
         let limits = StrokeLimits {
@@ -806,8 +864,8 @@ mod tests {
         assert_eq!(got.unwrap().count(), 89);
     }
 
-    /// Security review, item 1: a path beyond ±2²³ px with distant curves — the segment count
-    /// before generation, without copying the points (the union memory is untouched).
+    /// A path beyond ±2²³ px with distant curves — the segment count before generation,
+    /// without copying the points (the union memory is untouched).
     #[test]
     fn far_curves_are_counted_before_points() {
         let mut p = Path::new([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
@@ -855,8 +913,8 @@ mod tests {
 
     /// A2: the dash `[]` = no dash on a polyline, a closed subpath and a curve. A dash finer than
     /// the gs threshold §10.2 (gs — solid) goes as dashes, as ISO 32000-1 §8.4.3.6 prescribes (the
-    /// standard overrides gs, Ilya's decision of 2026-11-29), and is counted in `gs_differs`; a
-    /// coarse one is not counted. The count has the kind `dash` and no other (brief S1-151, T1).
+    /// standard overrides gs), and is counted in `gs_differs`; a coarse one is not counted. The
+    /// count has the kind `dash` and no other.
     #[test]
     fn empty_dash_equals_solid() {
         let mut curve = Path::new([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
@@ -899,7 +957,7 @@ mod tests {
     /// subpaths (ISO 32000-1 §8.4.3.6): a polyline along the axes, binary numbers, the dash
     /// boundaries not at vertices; one vertex inside a dash (a join), the other in a gap (no join).
     /// The rollback (solid at a fine dash) fails the test. The count has the kind `dash` and no
-    /// other (brief S1-151, T1).
+    /// other.
     #[test]
     fn small_dash_equals_its_dashes() {
         let points: [(f64, f64); 4] = [(10.0, 20.0), (60.0, 20.0), (60.0, 70.0), (20.0, 70.0)];
@@ -966,10 +1024,10 @@ mod tests {
         }
     }
 
-    /// Interim diff review, item 2: the dash array is walked on every stroke, and its length is
-    /// written off in `stroke_segments` before parsing. A dash of 10⁶ elements and up to 10⁵
-    /// strokes `0 0 m 0 0 l S`: `Limit` no later than the stroke ⌊2²⁶ / 10⁶⌋ + 1, not after 10⁵
-    /// full walks of the array (the rollback — without writing off — makes the test fail on it).
+    /// The dash array is walked on every stroke, and its length is written off in
+    /// `stroke_segments` before parsing. A dash of 10⁶ elements and up to 10⁵ strokes `0 0 m 0 0
+    /// l S`: `Limit` no later than the stroke ⌊2²⁶ / 10⁶⌋ + 1, not after 10⁵ full walks of the
+    /// array (the rollback — without writing off — makes the test fail on it).
     #[test]
     fn long_dash_array_is_charged_per_stroke() {
         let array = vec![1.0f32; 1_000_000];
@@ -1026,11 +1084,11 @@ mod tests {
         panic!("10⁵ strokes without Limit");
     }
 
-    /// Security review of part 1: the exact count of a curve (`flatten::exact_count`) halves it —
-    /// 2^(k−10) calls, and the subpath count does not spend the work that it limits. (a) 10⁴ curves
-    /// across the whole working range in the branch `f == 0` (k = 25): without leaving the loop by
-    /// the sum — 10⁴ full counts; (b) a distant path (R13) with curves in the cut box, k = 39:
-    /// without checking 2^k before counting — 2^30 calls already on the first curve. Both — `Limit`
+    /// The exact count of a curve (`flatten::exact_count`) halves it — 2^(k−10) calls, and the
+    /// subpath count does not spend the work that it limits. (a) 10⁴ curves across the whole
+    /// working range in the branch `f == 0` (k = 25): without leaving the loop by the sum — 10⁴
+    /// full counts; (b) a distant path (R13) with curves in the cut box, k = 39: without checking
+    /// 2^k before counting — 2^30 calls already on the first curve. Both — `Limit`
     /// `stroke_segments` faster than the threshold (the rollback of any part fails the test).
     #[test]
     fn curve_count_stops_at_budget() {
@@ -1057,9 +1115,9 @@ mod tests {
                 fill_limits: &Limits::default(),
                 limits: &limits,
             };
-            // The time is the least of `cpu_time::ROUNDS` thread-CPU samples (brief S1-152): one
-            // wall-clock sample also measures the load of the machine. The stroke runs on the
-            // calling thread.
+            // The time is the least of `cpu_time::ROUNDS` thread-CPU samples: one wall-clock
+            // sample also measures the load of the machine. The stroke runs on the calling
+            // thread.
             let mut last = None;
             let [time] = cpu_time::least(cpu_time::ROUNDS, |_| {
                 let mut spent = StrokeWork::default();
@@ -1109,11 +1167,11 @@ mod tests {
         assert!(time < LIMIT, "(b): {time:?}");
     }
 
-    /// Interim diff review, item 5: the union memory `stroke_area` is checked against the `memory`
-    /// limit of the fill before the reserve. A dash across the page — many small pieces: with a
-    /// limit below the union memory but not below the piece memory, `stroke_area` gives `Limit`
-    /// `memory`, while the direct painting `stroke` with the same limit does not; with a limit
-    /// equal to the count — the same area (the rollback of the check fails the test).
+    /// The union memory `stroke_area` is checked against the `memory` limit of the fill before the
+    /// reserve. A dash across the page — many small pieces: with a limit below the union memory
+    /// but not below the piece memory, `stroke_area` gives `Limit` `memory`, while the direct
+    /// painting `stroke` with the same limit does not; with a limit equal to the count — the same
+    /// area (the rollback of the check fails the test).
     #[test]
     fn union_memory_is_limited() {
         let path = device(&[(1.0, 2.0), (99.0, 98.0), (2.0, 97.0), (98.0, 3.0)]);
@@ -1172,12 +1230,12 @@ mod tests {
         assert_eq!(go(union, true).0.unwrap(), whole);
     }
 
-    /// gs mode (diff review of steps 4–5, item 2): a dash finer than the gs threshold — solid, a
-    /// non-zero width thinner than a pixel — as a thin path, like `0 w`; no count. Without the mode
-    /// — dashes and pieces, count 1. The rollback of these two switches fails the test; the `a[0]`
-    /// error in gs mode is caught by `gs_mode_equals_gs_canon` (`tests/stroke_table.rs`, Zh41), the
-    /// device adjustment in gs mode — by the stand and the random pages A3. Without the mode the
-    /// dash count has the kind `dash`, the thin width the kind `thin` (brief S1-151, T1).
+    /// gs mode: a dash finer than the gs threshold — solid, a non-zero width thinner than a pixel —
+    /// as a thin path, like `0 w`; no count. Without the mode — dashes and pieces, count 1. The
+    /// rollback of these two switches fails the test; the `a[0]` error in gs mode is caught by
+    /// `gs_mode_equals_gs_canon` (`tests/stroke_table.rs`, Zh41), the device adjustment in gs mode
+    /// — by the stand and the random pages A3. Without the mode the dash count has the kind `dash`,
+    /// the thin width the kind `thin`.
     #[test]
     fn gs_mode_takes_gs_rules() {
         let path = device(&[(5.0, 5.0), (90.0, 40.0), (20.0, 80.0)]);
@@ -1225,10 +1283,10 @@ mod tests {
         assert_eq!(kinds, StrokeKinds { thin: true, ..none });
     }
 
-    /// Diff review of steps 4–5, item 5 (principle 7): for `0 w` with `M` beyond f32 the stroke box
-    /// extension is 0·∞ = NaN; the stroke goes the same as with `M` 10 (a thin path does not depend
-    /// on `M`). The rollback (without the finiteness check) — the stroke silently disappears, the
-    /// test fails.
+    /// For `0 w` with `M` beyond f32 the stroke box extension is 0·∞ = NaN; the stroke goes the
+    /// same as with `M` 10 (a thin path does not depend on `M`). The rollback (without the
+    /// finiteness check) — the stroke silently disappears, the test fails.
+    ///
     #[test]
     fn zero_width_with_infinite_miter_is_drawn() {
         let path = device(&[(10.0, 10.0), (80.0, 20.0), (30.0, 70.0)]);
@@ -1360,10 +1418,10 @@ mod tests {
         Some((open(w.y0, w.y1), open(w.x0, w.x1)))
     }
 
-    /// S1-238 (S): a stroke in a window against the whole stroke, for every window of one row, of
-    /// one column and of 16 x 16 pixels: the runs inside the window are the whole's, runs that
-    /// differ outside it are marked, and what does not depend on the window is the whole's. Over
-    /// 50 pieces with curves, one rectangle and zero height are the three facts the fill of the
+    /// A stroke in a window against the whole stroke, for every window of one row, of one column
+    /// and of 16 x 16 pixels: the runs inside the window are the whole's, runs that differ
+    /// outside it are marked, and what does not depend on the window is the whole's. Over 50
+    /// pieces with curves, one rectangle and zero height are the three facts the fill of the
     /// common path takes of the whole stroke.
     #[test]
     fn strokes_by_window() {
@@ -1466,8 +1524,8 @@ mod tests {
         }
     }
 
-    /// S1-238 (S): a frame round a raster of 4,000 pixels builds in a window the records of the
-    /// sides that meet it at most: no piece is walked that misses the window's rows or columns.
+    /// A frame round a raster of 4,000 pixels builds in a window the records of the sides that
+    /// meet it at most: no piece is walked that misses the window's rows or columns.
     #[test]
     fn frame_by_window() {
         const SIDE: i32 = 4_000;
@@ -1498,13 +1556,54 @@ mod tests {
             work.fill.records
         };
         assert_eq!(records(2_000, 2_000), 0, "a window no side meets");
-        // The left side alone, its chain over every row of the side: two edges a row and the rows
-        // of its two corners. The top side: its 6 rows, the pixels of two corners beyond them.
+        // The left side alone, at most its chain over every row of the side: two edges a row and
+        // the rows of its two corners. The top side: its 6 rows, the pixels of two corners beyond them.
         let (left, top) = (records(0, 2_000), records(2_000, 0));
         assert!(
             (1..=2 * 4_000 + 64).contains(&left),
             "the left side: {left}"
         );
         assert!((1..=64).contains(&top), "the top side: {top}");
+    }
+
+    /// A search in rows that the path does not meet costs what it made for them all the same, as
+    /// a clip built a block at a time asks once a block: a stroke its segments and piece edges,
+    /// a fill its edges.
+    #[test]
+    fn a_search_beside_the_path_is_counted() {
+        const SIDE: i32 = 400;
+        let line: Vec<_> = (0..100)
+            .map(|i| (10.0 + f64::from(i % 2 * 9), 200.0 + f64::from(i)))
+            .collect();
+        let path = device(&line);
+        let clip = Area::Rect(PixelRect {
+            x0: 0,
+            y0: 0,
+            x1: SIDE,
+            y1: SIDE,
+        });
+        let frame = Frame::new(SIDE as u32, SIDE as u32).unwrap();
+        let s = plain(3.0, &clip, &frame);
+        let beside = Some((0, 100));
+        let mut whole = StrokeWork::default();
+        let window = (None, &mut RowCut::default());
+        stroke_area_rows(&path, &s, &mut Gradient::default(), &mut whole, window).unwrap();
+        let (found, work) = stroke_search(&path, &s, &Gradient::default(), None, beside).unwrap();
+        assert!(!found);
+        assert!(work.records >= whole.segments + whole.edges, "{work:?}");
+        let limits = crate::Limits::default();
+        let fill = crate::Fill {
+            rule: crate::Rule::NonZero,
+            coverage: crate::Coverage::AnyPart,
+            variant: crate::Variant::Opaque,
+            flatness: 1.0,
+            clip: &clip,
+            frame: &frame,
+            limits: &limits,
+        };
+        let (_, whole) = crate::fill(&path, &fill).unwrap();
+        let (found, work) = crate::fill_search(&path, &fill, None, beside).unwrap();
+        assert!(!found);
+        assert_eq!(work.edges, whole.edges);
     }
 }

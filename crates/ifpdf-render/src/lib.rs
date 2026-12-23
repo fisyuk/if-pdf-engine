@@ -1,30 +1,30 @@
-//! Rendering of a PDF page into plates by the rules of Ghostscript 10.08.0 (briefs S1-14, S1-15,
-//! S1-24): fill, stroke and clipping by paths, colour of all PDF spaces (conversion in
-//! `ifpdf-color`), spot colourants, overprint and OPM, 8- and 16-bit plates equal to `tiffsep` and
-//! `psdcmyk16` of the reference (`docs/research/21_gs_fill_rules.md`,
-//! `docs/research/22_gs_stroke_rules.md`, `docs/research/23_gs_color_rules.md`).
+//! Rendering of a PDF page into plates by the rules of Ghostscript 10.08.0: fill, stroke and
+//! clipping by paths, colour of all PDF spaces (conversion in `ifpdf-color`), spot colourants,
+//! overprint and OPM, 8- and 16-bit plates equal to `tiffsep` and `psdcmyk16` of the reference.
 //!
-//! The page steps (brief S1-14, R2; S1-15, R3, R11): the census (`Interpreter::inks`) and the
-//! list of unfinished work, a refusal [`Error::NotReady`] before the planes are allocated if there
-//! is no
-//! 'draft'; the geometry ([`geometry`]); the planes by the colourants of the census (C, M, Y, K,
-//! spot colourants in order of registration, the common buffer of free places) and the estimate of
-//! their memory;
-//! a run of the interpreter with a device sink; the CMYK equivalents of the plates (S1-16, R10:
-//! [`Plane::equivalent`]); the gs complaints and the unfinished colour conversion kinds are a
-//! refusal after the
-//! pass; the plates. A plane is allocated at the first painting that writes a
-//! colourant into it; a plane not painted at the output is zeros.
 //!
-//! Text (brief S1-18; `docs/research/25_gs_text_rules.md`): FreeType 2.15.0 glyphs by the
-//! FAPI rules of gs: a bitmap at an integer origin or an outline with the 'centre' fill, modes `Tr`
-//! 0, 3, 4, 7, text clipping, Type 3; non-embedded fonts go by the own Liberation map
-//! (a substitution warning); a font refusal goes into the list of unfinished work after the pass.
+//!
+//! The page steps: the census (`Interpreter::inks`) and the list of unfinished work, a refusal
+//! [`Error::NotReady`] before the planes are allocated if there is no 'draft'; the geometry
+//! ([`geometry`]); the planes by the colourants of the census (C, M, Y, K, spot colourants in
+//! order of registration, the common buffer of free places) and the estimate of their memory; a
+//! run of the interpreter with a device sink; the CMYK equivalents of the plates; the gs
+//! complaints and the unfinished colour conversion kinds are a refusal after the pass; the plates.
+//! A plane is allocated at the first painting that writes a colourant into it; a plane not painted
+//! at the output is zeros.
+//!
+//!
+//!
+//!
+//! Text: FreeType 2.15.0 glyphs by the FAPI rules of gs: a bitmap at an integer origin or an
+//! outline with the 'centre' fill, modes `Tr` 0, 3, 4, 7, text clipping, Type 3; non-embedded fonts
+//! go by the own Liberation map (a substitution warning); a font refusal goes into the list of
+//! unfinished work after the pass.
 //!
 //! Everything that grows with the file data is counted before allocation and bounded by [`Limits`],
 //! [`ColorLimits`] and [`FontLimits`]; the work is in [`Spent`]. One input and one [`Options`]
 //! give the same plate bytes. The types of `ifpdf-color`, `ifpdf-font` and `ifpdf-freetype` do not
-//! leave the crate (brief S1-15, R1; S1-18, Contract 5).
+//! leave the crate.
 //!
 //! # Examples
 //!
@@ -73,8 +73,8 @@ mod keys;
 mod list;
 mod prepared;
 mod shading;
-// The tiling pattern lattice (brief S1-49, part 3): the gs axis model; tiles on the device —
-// `device/tiles.rs`.
+// The tiling pattern lattice: the gs axis model; tiles on the device — `device/tiles.rs`.
+//
 mod tiling;
 
 use std::collections::BTreeSet;
@@ -85,15 +85,15 @@ use ifpdf_content::{Feature, Interpreter};
 use ifpdf_model::{BoxKind, Document, Name, Page, Read, Warning};
 
 pub use census::{DRAFT_HINT, Missing, missing, missing_of};
-/// The printing of the census for the printers of other crates (brief S1-255, I10).
+/// The printing of the census for the printers of other crates.
 #[doc(hidden)]
 pub use census::{Entry, entries, list as missing_list, words as task_words};
 pub use composes::Composes;
 pub use device::{Gauge, GaugeFonts};
 pub use geometry::{Geometry, GsMedia, Media, geometry};
-/// The S1-50 rule kinds and their set: the type of the field [`Options::color_gs`] and of the
-/// count [`Spent::color_gs_differs`]. Tests and stands of crates that do not have `ifpdf-color`
-/// among their dependencies (`ifpdf-preview` through the common test module) call them from here.
+/// The type of the field [`Options::color_gs`] and of the count [`Spent::color_gs_differs`].
+/// Tests and stands of crates that do not have `ifpdf-color` among their dependencies
+/// (`ifpdf-preview` through the common test module) call them from here.
 pub use ifpdf_color::{COLOR_KINDS, ColorGs, ColorKind, KeepBlack, KeepCmyk, KeepGray, KeepRgb};
 /// The records of the objects a drawn page leaves out.
 pub use ifpdf_model::{
@@ -115,12 +115,12 @@ pub enum Bits {
     Sixteen,
 }
 
-/// The process space of the device (brief S1-71, step 3; ISO 32000-2 §8.6.4.1, §10.2):
-/// `Cmyk` is the C, M, Y, K plates and spot colourant plates; `Rgb` and `Gray` are the page buffer
-/// in the device space,
-/// additive, without spot colourants, with the compositor on every page; the output is the planes
-/// `Red`, `Green`, `Blue` or `Gray` (255 is white). The model of the profile `profiles.output` is
-/// the same.
+/// The process space of the device (ISO 32000-2 §8.6.4.1, §10.2): `Cmyk` is the C, M, Y, K plates
+/// and spot colourant plates; `Rgb` and `Gray` are the page buffer in the device space, additive,
+/// without spot colourants, with the compositor on every page; the output is the planes `Red`,
+/// `Green`, `Blue` or `Gray` (255 is white). The model of the profile `profiles.output` is the
+/// same.
+///
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
 pub enum Process {
     #[default]
@@ -131,31 +131,31 @@ pub enum Process {
     Gray,
 }
 
-/// The render limits of a page, inclusive (brief, R11). On a hit, [`Error::Limit`] with
-/// the estimate and the limit, except [`Limits::cut_page_bytes`], which refuses nothing.
+/// The render limits of a page, inclusive. On a hit, [`Error::Limit`] with the estimate
+/// and the limit, except [`Limits::cut_page_bytes`], which refuses nothing.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Limits {
     /// The estimate of the render memory, bytes: the planes, the clip cache and the working
     /// structures of the fill. 4 GiB. It bounds the live memory of the engine, not the process
-    /// RSS (the coordinator's decision of 2026-12-03, item 3): in [`render_rows`] at a limit of at
-    /// least the phase A ceilings and two rows, the peak of live bytes of the call (the passes,
-    /// the joined copy of a pass, the compositor and its group stack, the fills) is at most this
-    /// (S1-94); below that only the counted budgets hold it (S1-75 P3).
+    /// RSS: in [`render_rows`] at a limit of at least the phase A ceilings and two rows, the peak
+    /// of live bytes of the call (the passes, the joined copy of a pass, the compositor and its
+    /// group stack, the fills) is at most this; below that only the counted budgets hold it.
+    ///
     pub memory: u64,
     /// The edges of one fill or clip area after flattening: 2^22.
     pub edges: usize,
-    /// The line records of one fill or clip area (`research/21` §4.3): 2^25.
+    /// The line records of one fill or clip area: 2^25.
     pub records: u64,
     /// The samples written per page (a pixel is one sample for all plates): 2^38.
     pub pixels: u64,
-    /// The page work: the sum of the edges and records of all fills and clip areas
-    /// (intermediate diff review, item 4 (b)). The S1-24 stroke adds the work
-    /// of the fills of its pieces. 2^34: a margin of 114× over the heavy synthetic page A8
-    /// (10 000 fills with curves on A4 at 600 ppi: 1.5·10⁸), 437 804× over the largest
-    /// on the ready pages of the corpus at 600 ppi (`tests/corpus.rs`). Images (S1-17)
-    /// add the sampling work here (spans, slope samples) and the `/Interpolate` filter.
+    /// The page work: the sum of the edges and records of all fills and clip areas. 2^34:
+    /// a margin of 114× over the heavy synthetic page A8 (10 000 fills with curves on A4
+    /// at 600 ppi: 1.5·10⁸), 437 804× over the largest on the ready pages of the corpus at
+    /// 600 ppi (`tests/corpus.rs`). Images add the sampling work here (spans, slope
+    /// samples) and the `/Interpolate` filter.
+    ///
     pub work: u64,
-    /// The data or codec output of one image, bytes (brief S1-17, R13): 1 GiB.
+    /// The data or codec output of one image, bytes: 1 GiB.
     pub image_bytes: u64,
     /// The image codec memory: OpenJPEG, the libjpeg coefficient buffer, the JBIG2 raster,
     /// the CCITT rows. 1 GiB.
@@ -166,47 +166,47 @@ pub struct Limits {
     pub image_cache: u64,
     /// The stroke segments per page after flattening and dashing, with zero ones, and the dash
     /// array
-    /// elements, once per stroke; an estimate before generation (brief S1-24, R14).
-    /// 2^26.
+    /// elements, once per stroke; an estimate before generation. 2^26.
+    ///
     pub stroke_segments: u64,
     /// The edges of stroke pieces per page: polygons, arcs, 'under the join' outlines;
-    /// an estimate of a piece before its fill (brief S1-24, R14). 2^30.
+    /// an estimate of a piece before its fill. 2^30.
     pub stroke_edges: u64,
     /// The pixels of thin stroke segments per page inside the clip box: an estimate by
-    /// length before enumeration (security review of step 2 of S1-24). 2^32.
+    /// length before enumeration. 2^32.
     pub stroke_thin_pixels: u64,
-    /// The decompressed bytes of shading mesh streams per page, with repeats (brief
-    /// S1-19, R13). 256 MiB.
+    /// The decompressed bytes of shading mesh streams per page, with repeats. 256
+    /// MiB.
     pub shade_bytes: u64,
     /// The shading pieces per page: quadrilaterals, triangles, edge strips,
-    /// wedges (brief S1-19, R13). 2^28.
+    /// wedges. 2^28.
     pub shade_pieces: u64,
-    /// The plate samples of a page: W × H × the number of planes, before the pass (brief S1-36, R4:
-    /// 'a huge empty page at 4000 ppi'). 2^40 ≈ 1.1·10¹², independent of ppi.
+    /// The plate samples of a page: W × H × the number of planes, before the pass. 2^40 ≈ 1.1·10¹²,
+    /// independent of ppi.
     pub plate_samples: u64,
-    /// The clip area cache, bytes (brief S1-36, R3: in the memory estimate of phase A). 64 MiB.
+    /// The clip area cache, bytes (in the memory estimate of phase A). 64 MiB.
     pub clip_cache: u64,
-    /// The executions of tiling pattern cells per page (brief S1-49, part 3, rule 8):
-    /// 2²⁴; the number of painting tiles is counted before their execution, beyond the remainder
-    /// `render.limit`. Independent of ppi. The render passes it to the interpreter
-    /// (`ifpdf_content::Limits::tiles`).
+    /// The executions of tiling pattern cells per page: 2²⁴; the number of painting tiles is
+    /// counted before their execution, beyond the remainder `render.limit`. Independent of ppi.
+    /// The render passes it to the interpreter (`ifpdf_content::Limits::tiles`).
+    ///
     pub tiles: u64,
-    /// The raster of a cell sample at tile acceleration, bytes (brief S1-49, part 3, rule 7):
-    /// 8 MiB is the pattern raster threshold of gs (`-dMaxPatternBitmap`, gs documentation
-    /// `Use.html`);
-    /// above it the path is 'per tile'.
+    /// The raster of a cell sample at tile acceleration, bytes: 8 MiB is the pattern raster
+    /// threshold of gs (`-dMaxPatternBitmap`, gs documentation `Use.html`); above it the path
+    /// is 'per tile'.
+    ///
     pub tile_raster: u64,
     /// The bytes of a page record whose render left an object out or cut a draw to its window,
-    /// kept in [`Options::kept`] (brief S1-268 P1, D5): a larger record is not kept, and
+    /// kept in [`Options::kept`]: a larger record is not kept, and
     /// [`KeptStats::cut_pages_dropped`] counts it; `0` keeps none, `u64::MAX` (the default) keeps
     /// all. The bound holds while the record grows too: once something was left out or cut and the
-    /// record passes it, the render frees the record and collects no more of it (S1-301). No
-    /// refusal: the output, [`Spent`] and the warnings do not change, and the records of a
-    /// render that left nothing out and cut nothing, those of a window that holds the whole page,
-    /// which serve every repeat of that window, and the image records are not bounded by it.
-    /// A cut record kept under a value below `u64::MAX` leaves the store before every other entry.
-    /// It is not in the record's key: a record kept under one value serves renders under any.
-    /// [`Limits::for_ppi`] keeps it.
+    /// record passes it, the render frees the record and collects no more of it. No refusal: the
+    /// output, [`Spent`] and the warnings do not change, and the records of a render that left
+    /// nothing out and cut nothing, those of a window that holds the whole page, which serve every
+    /// repeat of that window, and the image records are not bounded by it. A cut record kept under
+    /// a value below `u64::MAX` leaves the store before every other entry. It is not in the
+    /// record's key: a record kept under one value serves renders under any. [`Limits::for_ppi`]
+    /// keeps it.
     pub cut_page_bytes: u64,
 }
 
@@ -237,13 +237,13 @@ impl Default for Limits {
 }
 
 impl Limits {
-    /// The limits at the resolution `ppi` (brief S1-36, R4): up to 600 ppi, [`Limits::default`];
-    /// above it the area limits (`pixels`) grow as (ppi / 600)², the line limits are counted by
-    /// length (`work`,
+    /// The limits at the resolution `ppi`: up to 600 ppi, [`Limits::default`]; above it the area
+    /// limits (`pixels`) grow as (ppi / 600)², the line limits are counted by length (`work`,
     /// `records`, `shade_pieces`, `stroke_thin_pixels`) as ppi / 600; the decompressed bytes
-    /// (`image_work`), the limits of one fill (`edges`), memory and the rest stay as before.
-    /// The resolution is in the ticket: the limits do not depend on the machine. The colour
-    /// `function_ops` grows as `pixels` by [`ColorLimits::for_ppi`] (brief S1-197, D7).
+    /// (`image_work`), the limits of one fill (`edges`), memory and the rest stay as before. The
+    /// resolution is in the ticket: the limits do not depend on the machine. The colour
+    /// `function_ops` grows as `pixels` by [`ColorLimits::for_ppi`].
+    ///
     pub fn for_ppi(ppi: u32) -> Limits {
         let base = Limits::default();
         if ppi <= 600 {
@@ -263,8 +263,8 @@ impl Limits {
     }
 }
 
-/// The colour conversion limits of a page (brief S1-15, R14), inclusive. On a hit,
-/// [`Error::Limit`] with `what` being the field name.
+/// The colour conversion limits of a page, inclusive. On a hit, [`Error::Limit`]
+/// with `what` being the field name.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ColorLimits {
     /// The spot colourant planes with their own buffer: the named ones and the common buffer of
@@ -278,9 +278,9 @@ pub struct ColorLimits {
     /// The link builds per page, with repeats after eviction; default links are
     /// not counted. 128.
     pub links: u32,
-    /// The function steps per page: an area limit (brief S1-197, D7), since a type 1 shading calls
-    /// its function once per pixel. 2^36; above 600 ppi [`ColorLimits::for_ppi`] raises it as
-    /// `pixels`.
+    /// The function steps per page: an area limit, since a type 1 shading calls its function once
+    /// per pixel. 2^36; above 600 ppi [`ColorLimits::for_ppi`] raises it as `pixels`.
+    ///
     pub function_ops: u64,
     /// The decompressed bytes of one function or Indexed table. 64 MiB.
     pub function_bytes: usize,
@@ -293,9 +293,9 @@ pub struct ColorLimits {
 }
 
 impl ColorLimits {
-    /// The colour limits at the resolution `ppi` (brief S1-197, D7): up to 600 ppi,
-    /// [`ColorLimits::default`]; above it `function_ops` grows as (ppi / 600)², as `pixels` of
-    /// [`Limits::for_ppi`], the rest stay.
+    /// The colour limits at the resolution `ppi`: up to 600 ppi, [`ColorLimits::default`];
+    /// above it `function_ops` grows as (ppi / 600)², as `pixels` of [`Limits::for_ppi`], the
+    /// rest stay.
     ///
     /// # Examples
     ///
@@ -355,9 +355,9 @@ impl ColorLimits {
     }
 }
 
-/// The font limits of a page (brief S1-18, R12), inclusive. On a hit,
-/// [`Error::Limit`] with `what` being `font_` and the field name (`font_freetype` is memory or
-/// FreeType opcodes).
+/// The font limits of a page, inclusive. On a hit, [`Error::Limit`] with `what` being `font_`
+/// and the field name (`font_freetype` is memory or FreeType opcodes).
+///
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FontLimits {
     /// The FreeType memory budget per page, bytes. 256 MiB.
@@ -378,13 +378,13 @@ pub struct FontLimits {
     pub programs: u64,
     /// The font information bytes outside the caches per page. 128 MiB.
     pub held: usize,
-    /// The A6 rollback of S1-41 'width fitting removed' (substitution by flags, `research/25` §15.1
-    /// item 6): for tests only; off.
+    //
+    //
     #[doc(hidden)]
     pub no_fit: bool,
-    /// The A6 rollback of S1-41 'the CID → Unicode table removed' (CID substitution: GID = CID):
-    /// for tests
-    /// and the test stand only; off.
+    //
+    //
+    //
     #[doc(hidden)]
     pub no_cid_table: bool,
 }
@@ -426,11 +426,11 @@ impl FontLimits {
     }
 }
 
-/// The colour conversion profiles (brief S1-15, R13): `gray`, `rgb`, `cmyk`, `output` as bytes.
-/// Opaque: the default links are built inside once per set and shared between threads
-/// and pages. By default the built-in ones (`crates/ifpdf-color/profiles/`: sGrey-v4,
-/// sRGB, ISOcoated v2 basICColor as `cmyk` and `output`). Equality is the same set
-/// (not equal bytes).
+/// The colour conversion profiles: `gray`, `rgb`, `cmyk`, `output` as bytes. Opaque: the
+/// default links are built inside once per set and shared between threads and pages. By default
+/// the built-in ones (`crates/ifpdf-color/profiles/`: sGrey-v4, sRGB, ISOcoated v2 basICColor
+/// as `cmyk` and `output`). Equality is the same set (not equal bytes).
+///
 #[derive(Clone)]
 pub struct Profiles(
     Arc<ifpdf_color::Profiles>,
@@ -438,9 +438,9 @@ pub struct Profiles(
     Option<Arc<[Arc<[u8]>; 4]>>,
 );
 
-/// The profile bytes of the set (brief S1-21, R5 item 3): the preview converts the composite by the
-/// link
-/// `output` → `rgb` with the same bytes as the render.
+/// The profile bytes of the set: the preview converts the composite by the link `output` → `rgb`
+/// with the same bytes as the render.
+///
 #[derive(Clone, Copy, Debug)]
 pub struct ProfileBytes<'a> {
     pub gray: &'a [u8],
@@ -453,8 +453,8 @@ pub struct ProfileBytes<'a> {
 /// and `output` — one file.
 const BUILTIN_GRAY: &[u8] = ifpdf_color::builtin_gray_profile();
 
-/// Which profiles of the set are the profiles of the S1-15 recipe (brief S1-17, R11): JPX `colr` 16
-/// and 17 are repeated only with them.
+//
+//
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Recipe {
     /// RGB — the recipe `sRGB.icc`.
@@ -533,10 +533,10 @@ impl fmt::Debug for Profiles {
     }
 }
 
-/// A window of a page (brief S1-177 P1, W1): a rectangle of the page raster at the chosen
-/// options, rows from the top. Columns `x … x + width − 1` and rows `y … y + height − 1` of the
-/// raster the same options give for the whole page ([`geometry`] gives its size, so a viewer
-/// plans its tiles from it).
+/// A window of a page: a rectangle of the page raster at the chosen options, rows from the top.
+/// Columns `x … x + width − 1` and rows `y … y + height − 1` of the raster the same options
+/// give for the whole page ([`geometry`] gives its size, so a viewer plans its tiles from it).
+///
 ///
 /// The grid rule: window pixel (i, j) is page raster pixel (x + i, y + j), and every sample of
 /// every plane equals the sample of the whole-page render with the same options at that pixel.
@@ -565,8 +565,8 @@ pub struct Window {
     pub height: u32,
 }
 
-/// The page raster cut by a window (brief S1-177 P1, W1): the page columns and rows inside the
-/// window, empty where it misses the page.
+/// The page raster cut by a window: the page columns and rows inside the window, empty where
+/// it misses the page.
 #[derive(Clone, Debug)]
 pub(crate) struct Cut {
     pub(crate) window: Window,
@@ -600,7 +600,7 @@ impl Cut {
         held(&self.cols, width)
     }
 
-    /// The held area in page device pixels (brief S1-207 P1, D2): the held columns and rows.
+    /// The held area in page device pixels: the held columns and rows.
     pub(crate) fn held_area(&self, geometry: &Geometry) -> ifpdf_raster::PixelRect {
         let (cols, rows) = (
             self.held_cols(geometry.width),
@@ -640,8 +640,8 @@ fn held(range: &std::ops::Range<u32>, page: u32) -> std::ops::Range<u32> {
 
 /// The window rows `out` (from its top) of `plates`, which hold page columns `cols` and page rows
 /// `rows`: a window pixel the plates do not hold is `unpainted` of its plate (the shared buffer
-/// 0; brief S1-177 P1, W1). A plane that holds exactly the window's columns and its `out` rows is
-/// moved, not copied (brief S1-234 P1, D1 (a)).
+/// 0). A plane that holds exactly the window's columns and its `out` rows is moved, not copied.
+///
 fn window_plates(
     plates: Plates,
     cols: std::ops::Range<u32>,
@@ -728,112 +728,112 @@ pub struct Options {
     /// resolution
     /// only from [`Options::axes`]: with `resolution` this field has no effect.
     pub ppi: u32,
-    /// The resolution per axis (rx, ry) in ppi, fractional as `-rXxY` of gs (brief S1-78 P2a, item
-    /// 1):
-    /// none by default, then `ppi` for both axes. Each axis is finite and not less than 1,
-    /// otherwise
-    /// `render.options`; with `page_space` it is also `render.options`. `Some([n, n])` with an
-    /// integer n
-    /// gives the same bytes as `ppi = n`. The render does not touch the limits: whoever sets `Some`
-    /// also sets `limits`, [`Limits::for_ppi`] of ⌈max(rx, ry)⌉, and `color`,
-    /// [`ColorLimits::for_ppi`] of the same.
+    /// The resolution per axis (rx, ry) in ppi, fractional as `-rXxY` of gs: none by default, then
+    /// `ppi` for both axes. Each axis is finite and not less than 1, otherwise `render.options`;
+    /// with `page_space` it is also `render.options`. `Some([n, n])` with an integer n gives the
+    /// same bytes as `ppi = n`. The render does not touch the limits: whoever sets `Some` also sets
+    /// `limits`, [`Limits::for_ppi`] of ⌈max(rx, ry)⌉, and `color`, [`ColorLimits::for_ppi`] of the
+    /// same.
+    ///
+    ///
+    ///
     pub resolution: Option<[f64; 2]>,
-    /// The canvas (brief S1-78 P2a, items 2–3): [`Media::Page`] by default, the raster equals the
-    /// page
-    /// box, as before. Anything else is not allowed with `page_space` (`render.options`).
+    /// The canvas: [`Media::Page`] by default, the raster equals the page box, as before.
+    /// Anything else is not allowed with `page_space` (`render.options`).
+    ///
     pub media: Media,
     /// The page box, as `-dUse<Box>Box` of gs; MediaBox by default.
     pub page_box: BoxKind,
-    /// The 'page space' geometry (brief S1-59, T3: the flattening raster): the box is MediaBox
-    /// (`page_box` has no effect), without the `/Rotate` rotation, without the CropBox clip; the
-    /// raster origin is
-    /// the lower left corner of MediaBox, the size grows upwards: W = ⌈w·ppi/72⌉, H = ⌈h·ppi/72⌉
-    /// (w, h are the MediaBox sides in pt with `/UserUnit`), the default clip is the whole raster.
-    /// None by default: the plates stay byte for byte the same.
+    /// The 'page space' geometry (the flattening raster): the box is MediaBox (`page_box` has no
+    /// effect), without the `/Rotate` rotation, without the CropBox clip; the raster origin is the
+    /// lower left corner of MediaBox, the size grows upwards: W = ⌈w·ppi/72⌉, H = ⌈h·ppi/72⌉ (w, h
+    /// are the MediaBox sides in pt with `/UserUnit`), the default clip is the whole raster. None
+    /// by default: the plates stay byte for byte the same.
+    ///
     pub page_space: bool,
     /// The plate bit depth: 8 bits.
     pub bits: Bits,
-    /// The samples are the input of the default screen of a 1-bit device (brief S1-154 P1, D3):
-    /// `false` by default. Valid only with [`Bits::Sixteen`] and [`Process::Gray`] (`pbmraw`,
-    /// `pngmono`) or [`Process::Cmyk`] (the `tiffsep1` plates); with [`Bits::Eight`] or
-    /// [`Process::Rgb`] it is `render.options`. Per pixel the value `w` the screen takes
-    /// (`research/35` §1.5 step 1; on a gray device 65535 is white, on a plate 0 is no ink): an
-    /// image of 8 bits per component (DCT, JPX delivered at 8 bits) by its 8-bit sample `s` as
-    /// `257·s`, every other paint (fills, strokes, glyphs, stencil masks, shadings, tiling
-    /// patterns, images of 1, 2, 4 and 16 bits) by the level of its 16-bit colour. A page the
-    /// render composes for gs (transparency in the resources, a painted `/BM` array, a page group
-    /// colour space other than the output) renders at 8 bits and comes back as `U8` samples.
+    /// The samples are the input of the default screen of a 1-bit device: `false` by default.
+    /// Valid only with [`Bits::Sixteen`] and [`Process::Gray`] (`pbmraw`, `pngmono`) or
+    /// [`Process::Cmyk`] (the `tiffsep1` plates); with [`Bits::Eight`] or [`Process::Rgb`] it is
+    /// `render.options`. Per pixel the value `w` the screen takes (on a gray device 65535 is
+    /// white, on a plate 0 is no ink): an image of 8 bits per component (DCT, JPX delivered at 8
+    /// bits) by its 8-bit sample `s` as `257·s`, every other paint (fills, strokes, glyphs,
+    /// stencil masks, shadings, tiling patterns, images of 1, 2, 4 and 16 bits) by the level of
+    /// its 16-bit colour. A page the render composes for gs (transparency in the resources, a
+    /// painted `/BM` array, a page group colour space other than the output) renders at 8 bits
+    /// and comes back as `U8` samples.
     pub screen: bool,
-    /// The image samples of a composite contone device (brief S1-166 P1, D1; rules A and B of
-    /// its design): `false` by default. Valid only with [`Bits::Eight`]; with [`Bits::Sixteen`]
-    /// it is `render.options`. Rule A: a 16-bit image with the identity `/Decode` whose space is
-    /// the device's own Device space with the output profile (no ICC transform) reads each sample
-    /// v as the 8-bit sample round(v/257). Rule B: an RGB or CMYK image (DeviceRGB, DeviceCMYK,
-    /// ICCBased of 3 or 4 components) of 1, 2, 4 or 8 bits with an arbitrary `/Decode` reads each
-    /// decoded number f as the 8-bit sample ⌊f·255⌋ (also under [`Options::screen`] with
-    /// [`Process::Gray`]). The CLI sets it on the gray, RGB and CMYK composite devices, never on
-    /// the plates, `tiff64nc`, the default screen or the print proof. With [`Process::Cmyk`] it
-    /// also makes the 8-bit sample of a 16-bit colour the nearest of the 256 levels
-    /// ([`ifpdf_color::quant::device_eight`], as gs `tiff32nc`; brief S1-196, D1, D2, D5) in the
-    /// bands and in the compositor's device and group buffers, where the plates keep cv >> 8; a
-    /// soft mask and the shadings of a page without the compositor keep cv >> 8.
+    /// The image samples of a composite contone device (rules A and B of its design): `false` by
+    /// default. Valid only with [`Bits::Eight`]; with [`Bits::Sixteen`] it is `render.options`.
+    /// Rule A: a 16-bit image with the identity `/Decode` whose space is the device's own Device
+    /// space with the output profile (no ICC transform) reads each sample v as the 8-bit sample
+    /// round(v/257). Rule B: an RGB or CMYK image (DeviceRGB, DeviceCMYK, ICCBased of 3 or 4
+    /// components) of 1, 2, 4 or 8 bits with an arbitrary `/Decode` reads each decoded number f
+    /// as the 8-bit sample ⌊f·255⌋ (also under [`Options::screen`] with [`Process::Gray`]). The
+    /// CLI sets it on the gray, RGB and CMYK composite devices, never on the plates, `tiff64nc`,
+    /// the default screen or the print proof. With [`Process::Cmyk`] it also makes the 8-bit
+    /// sample of a 16-bit colour the nearest of the 256 levels
+    /// ([`ifpdf_color::quant::device_eight`], as gs `tiff32nc`) in the bands and in the
+    /// compositor's device and group buffers, where the plates keep cv >> 8; a soft mask and the
+    /// shadings of a page without the compositor keep cv >> 8.
     pub contone_samples: bool,
     /// Print annotations: yes (the recipe `annots=print`).
     pub annotations: bool,
     /// The 'draft': unfinished work is skipped instead of a refusal; the gs colour conversion
     /// complaints go as
-    /// gs does (brief S1-15, R11).
+    /// gs does.
     pub draft: bool,
     /// The appearances a viewer makes for a print annotation without `/AP`
-    /// (`ifpdf_content::Interpreter::set_viewer_appearances`; brief S1-109 P2): the border of a
-    /// `Link` is drawn. `true` by default, the drawing a render gives. `false` only where the
-    /// caller cannot draw that border as gs does and the 'draft' skips it instead: the page run
-    /// keeps `annotation_synth` (the black step of the gs command line under `-difPDFDraft`), and
-    /// the page draws none of the appearances a reader draws by its own means and records none
-    /// (S1-280 P3 M5: a gs raster draft draws none).
+    /// (`ifpdf_content::Interpreter::set_viewer_appearances`): the border of a `Link` is drawn.
+    /// `true` by default, the drawing a render gives. `false` only where the caller cannot draw
+    /// that border as gs does and the 'draft' skips it instead: the page run keeps
+    /// `annotation_synth` (the black step of the gs command line under `-difPDFDraft`), and the
+    /// page draws none of the appearances a reader draws by its own means and records none (a gs
+    /// raster draft draws none).
     pub viewer_appearances: bool,
     pub limits: Limits,
-    /// The cancel flag of the run (brief S1-174, D1), a new unset one by default: the caller keeps
-    /// a clone and sets it from any thread; the render then stops within a fraction of a second
-    /// with [`Error::Cancelled`]. Any two flags compare equal, so the equality of `Options`
-    /// compares the settings. An unset flag changes no byte, warning or limit.
+    /// The cancel flag of the run, a new unset one by default: the caller keeps a clone and sets
+    /// it from any thread; the render then stops within a fraction of a second with
+    /// [`Error::Cancelled`]. Any two flags compare equal, so the equality of `Options` compares
+    /// the settings. An unset flag changes no byte, warning or limit.
     pub cancel: ifpdf_host::Cancel,
-    /// The store of decoded page parts kept between renders (brief S1-178): used only when the
-    /// rendered document is [`KeptDocument::document`]; `None` by default. Any two stores compare
-    /// equal, as [`Options::cancel`]. The output is that of a render without it.
+    /// The store of decoded page parts kept between renders: used only when the rendered document
+    /// is [`KeptDocument::document`]; `None` by default. Any two stores compare equal, as
+    /// [`Options::cancel`]. The output is that of a render without it.
     pub kept: Option<KeptDocument>,
-    /// The paint and write threads (brief S1-36, R3): 1. The output does not depend on the number
-    /// of threads;
-    /// the default of the operations (CLI, MCP) is all cores. The render of part 2 does not use
-    /// threads:
-    /// they are taken by the plate writer (`ifpdf-plates`). Phase A's walks of image rows over
-    /// their device pixels run ahead on `threads − 1` workers, made at the call's first such draw
-    /// and joined before it returns: on the one-band target (brief S1-269 P1) and, for `Skew`
-    /// draws, on the fill list and under a window, beside phase B's workers there (up to
-    /// 2 × `threads` − 1 threads; brief S1-277 P1). The same workers convert the colours of the
-    /// rows of a large upright or quarter-turned image draw, on the fill list and under a window
-    /// ([`Options::rough_window`] included), where its decoded rows are in memory (brief S1-302
-    /// P1). The paints and commands stay on the calling thread in content order.
+    /// The paint and write threads: 1. The output does not depend on the number of threads; the
+    /// default of the operations (CLI, MCP) is all cores. The render of part 2 does not use
+    /// threads: they are taken by the plate writer (`ifpdf-plates`). Phase A's walks of image
+    /// rows over their device pixels run ahead on `threads − 1` workers, made at the call's first
+    /// such draw and joined before it returns: on the one-band target and, for `Skew` draws, on
+    /// the fill list and under a window, beside phase B's workers there (up to 2 × `threads` − 1
+    /// threads). The same workers convert the colours of the rows of a large upright or
+    /// quarter-turned image draw, on the fill list and under a window ([`Options::rough_window`]
+    /// included), where its decoded rows are in memory. The paints and commands stay on the
+    /// calling thread in content order.
+    ///
+    ///
     pub threads: usize,
-    /// The rows in a paint band (brief S1-36, R4): 0 means by the width, the number of plates and
-    /// the bit depth (the band buffers are about 4 MiB), not by `threads`. The output does not
-    /// depend on the
+    /// The rows in a paint band: 0 means by the width, the number of plates and the bit depth
+    /// (the band buffers are about 4 MiB), not by `threads`. The output does not depend on the
     /// band height (A2); another number is for tests and measurements.
+    ///
     pub band_rows: u32,
-    /// The rows in a pass of the streaming render [`render_rows`] (brief S1-36, R2, R3): 0 means by
-    /// the plan from `limits.memory` (S1-94, decision 1: a row is the plates twice — the bands and
-    /// their joined copy — and a row of the compositor page buffer, over the phase A reserve, with
-    /// a third of a row more for what the process holds beyond its counted bytes (S1-226); below
-    /// the phase A ceilings and two rows the rows that `memory` holds). The output does not depend on the number of
-    /// passes (A2, A3); another number is for tests and measurements, and its passes keep the live
-    /// budgets of the plan's (a pass over them is retried with R / 2). [`render`] (a page in
-    /// memory) goes in one pass.
+    /// The rows in a pass of the streaming render [`render_rows`]: 0 means by the plan from
+    /// `limits.memory` (below the phase A ceilings and two rows the rows that `memory` holds). The
+    /// output does not depend on the number of passes (A2, A3); another number is for tests and
+    /// measurements, and its passes keep the live budgets of the plan's (a pass over them is retried
+    /// with R / 2). [`render`] (a page in memory) goes in one pass.
+    ///
+    ///
+    ///
     pub pass_rows: u32,
-    /// The budget of a pass of the streaming render in bytes (brief S1-181 P4, D2): 0 (the
-    /// default) keeps the memory plan alone, and nothing else changes. Read only by
-    /// [`render_rows`] and its variants, with `pass_rows` 0 and no `window`; [`render`] ignores
-    /// it. A row costs what the memory plan counts (the plates twice, the compositor page buffer,
-    /// the mask); its live part counts the plates once. Two plans serve passes from one phase A:
+    /// The budget of a pass of the streaming render in bytes: 0 (the default) keeps the memory
+    /// plan alone, and nothing else changes. Read only by [`render_rows`] and its variants, with
+    /// `pass_rows` 0 and no `window`; [`render`] ignores it. A row costs what the memory plan
+    /// counts (the plates twice, the compositor page buffer, the mask); its live part counts the
+    /// plates once. Two plans serve passes from one phase A:
     ///
     /// - the budget plan, when ⌊`pass_bytes` / row⌋ is below the memory plan's rows: the page
     ///   split evenly into passes of at most that many rows (at least 2);
@@ -855,10 +855,10 @@ pub struct Options {
     /// as it depends on the passes. Its served passes neither read nor fill [`Options::kept`]; a
     /// render started again by the memory plan uses it as with 0.
     pub pass_bytes: u64,
-    /// Band chunks (brief S1-234 P1, D1 (b)): with it, [`render_rows`] and
-    /// [`render_rows_measured`] hand a pass painted in bands to `sink` band by band, in row
-    /// order; the rows, their order and the result are as without it. Without it (the default)
-    /// a pass is one call. [`render`] and [`render_rows_masked`] do not read it.
+    /// Band chunks: with it, [`render_rows`] and [`render_rows_measured`] hand a pass painted
+    /// in bands to `sink` band by band, in row order; the rows, their order and the result are
+    /// as without it. Without it (the default) a pass is one call. [`render`] and
+    /// [`render_rows_masked`] do not read it.
     pub stream_bands: bool,
     /// The interpreter limits.
     pub content: ifpdf_content::Limits,
@@ -867,108 +867,112 @@ pub struct Options {
     /// The colour conversion limits.
     pub color: ColorLimits,
     /// Black point compensation of ICC conversions where the graphics state has no
-    /// `/UseBlackPtComp` `ON` or `OFF` (ISO 32000-2 §8.6.5.9: left to the processor; S1-50
-    /// landing 8): `false` (the default) — none; `true` — ISO 18619 (with kind C12 in the
-    /// colour set, the lcms flag, as gs). Passed to the colour conversion as is.
+    /// `/UseBlackPtComp` `ON` or `OFF` (ISO 32000-2 §8.6.5.9: left to the processor):
+    /// `false` (the default) — none; `true` — ISO 18619 (with kind C12 in the colour set,
+    /// the lcms flag, as gs). Passed to the colour conversion as is.
     pub bpc: bool,
-    /// 'Keep black' (brief S1-54 Ch1a): the lcms modes of the CMYK → CMYK links of an object
-    /// colour;
-    /// off by default. Passed to colour conversion unchanged, as `bpc`.
+    /// 'Keep black': the lcms modes of the CMYK → CMYK links of an object colour; off by
+    /// default. Passed to colour conversion unchanged, as `bpc`.
+    ///
     pub keep_black: KeepBlack,
-    /// Keep the 'smooth colour' mask ([`Rendered::smooth`]; brief S1-19, R12): no.
+    /// Keep the 'smooth colour' mask ([`Rendered::smooth`]): no.
     pub smooth_mask: bool,
     /// The font limits.
     pub fonts: FontLimits,
-    /// The transparency rule rollbacks for A3 tests (brief S1-20): all off.
+    /// The transparency rule rollbacks for A3 tests: all off.
     #[doc(hidden)]
     pub rollback: Rollback,
-    /// The gs mode is only for checking against the reference (the test stand, tests; diff review
-    /// of steps 4–5
-    /// of S1-24, item 2): where a stroke by ISO 32000-1 differs from gs
-    /// ([`Spent::stroke_gs_differs`]) it is the gs rule, the count is 0; likewise `/DefaultGray`,
-    /// `/DefaultRGB`, `/DefaultCMYK` along the gs chain ([`Spent::default_gs_differs`]; brief
-    /// S1-34, R10; brief S1-49, part 2). Not for work: no.
+    /// The gs mode is only for checking against the reference (the test stand, tests): where a
+    /// stroke by ISO 32000-1 differs from gs ([`Spent::stroke_gs_differs`]) it is the gs rule,
+    /// the count is 0; likewise `/DefaultGray`, `/DefaultRGB`, `/DefaultCMYK` along the gs chain
+    /// ([`Spent::default_gs_differs`]). Not for work: no.
+    ///
+    ///
     #[doc(hidden)]
     pub gs_mode: bool,
-    /// The S1-50 kinds with a gs rule (brief S1-50, 'gs rules as a separate set field of kinds'):
-    /// only for checking against the reference; [`Options::gs_mode`] does not turn them on. Empty
-    /// means the rules
-    /// of the standard. Works together with the rollback kinds ([`Rollback::color_gs`]).
+    /// Only for checking against the reference; [`Options::gs_mode`] does not turn them on. Empty
+    /// means the rules of the standard. Works together with the rollback kinds
+    /// ([`Rollback::color_gs`]).
+    ///
     #[doc(hidden)]
     pub color_gs: ifpdf_color::ColorGs,
     /// The colourants that are not on the device, the reference of replacing a spot colourant by a
-    /// process (brief S1-43,
-    /// R10): there is no plate, Separation and DeviceN are drawn through the alternate, NChannel by
-    /// components with blending (ISO 32000-1 §8.6.6.4–§8.6.6.5). Empty (the default) means the
+    /// process: there is no plate, Separation and DeviceN are drawn through the alternate, NChannel
+    /// by components with blending (ISO 32000-1 §8.6.6.4–§8.6.6.5). Empty (the default) means the
     /// plates stay byte for byte the same. Not read with `Rgb` and `Gray`.
+    ///
     pub unavailable: Vec<Vec<u8>>,
-    /// The process space of the device (brief S1-71): CMYK.
+    /// The process space of the device: CMYK.
     pub process: Process,
-    /// Alpha as a separate plane `Alpha` (brief S1-71, step 2 item 3): no; only with `Rgb`.
-    /// The colour is unassociated, white for an empty pixel.
+    /// Alpha as a separate plane `Alpha`: no; only with `Rgb`. The colour is unassociated,
+    /// white for an empty pixel.
     pub alpha: bool,
-    /// The glyph raster under the transparency compositor (S1-120 D1): `true` keeps a FreeType
-    /// glyph on a page with the compositor on the same bitmap as without it, the gs CMYK composite
-    /// class (`tiff32nc`, `pamcmyk32`, `tiffscaled32`, `jpegcmyk`, …); `false` (the default) is the
-    /// glyph-path fill of compositor rule T1 (S1-20), the separation class (`tiffsep`, `tiffsep1`,
+    /// The glyph raster under the transparency compositor: `true` keeps a FreeType glyph on a page
+    /// with the compositor on the same bitmap as without it, the gs CMYK composite class
+    /// (`tiff32nc`, `pamcmyk32`, `tiffscaled32`, `jpegcmyk`, …); `false` (the default) is the
+    /// glyph-path fill of compositor rule T1, the separation class (`tiffsep`, `tiffsep1`,
     /// `psdcmyk`, `psdcmyk16`). Read only with [`Process::Cmyk`]: on `Rgb` and `Gray` a glyph is
     /// always the bitmap.
     pub glyph_bitmap_in_compositor: bool,
-    /// Printer's keys (brief S1-78-P3, item 9): all off — the plates are the bytes of a
-    /// render without them.
+    /// Printer's keys: all off — the plates are the bytes of a render without them.
+    ///
     pub keys: Keys,
-    /// A window of the page raster ([`Window`]; brief S1-177 P1): `None` (the default) renders
-    /// the whole page.
+    /// A window of the page raster ([`Window`]): `None` (the default) renders the whole page. An
+    /// object whose box misses the window is in most cases left out with the records it would
+    /// give; a paint with a pattern is processed with its records, but for a fill of a path by an
+    /// axial or radial shading that is proved to give none. The proof leaves one warning aside:
+    /// `pdf.by_standard` of a stitching function met exactly on a value of `/Bounds`
+    /// (`docs/guide/omitted.md`).
     pub window: Option<Window>,
-    /// A rough first picture of a window (S1-293): `false` by default, and without a
-    /// [`Options::window`] it does nothing. For a viewer that shows something at once after a
-    /// zoom and replaces it with the exact render of the same window: the render leaves out
-    /// whatever its box puts outside the window (forms, groups, paths, shows, images, shading
-    /// patterns) and builds clips, groups and masks over the window only. Pixels, notes and
-    /// counters may differ from the exact render's: read no colour from it, and never let it be
-    /// the last picture. Every limit holds as in the exact render, but on the smaller work. A rough
-    /// render puts no page record into [`Options::kept`] and takes none.
+    /// A rough first picture of a window: `false` by default, and without a [`Options::window`] it
+    /// does nothing. For a viewer that shows something at once after a zoom and replaces it with
+    /// the exact render of the same window: the render leaves out whatever its box puts outside the
+    /// window (forms, groups, paths, shows, images, shading patterns) and builds clips, groups and
+    /// masks over the window only. Pixels, notes and counters may differ from the exact render's:
+    /// read no colour from it, and never let it be the last picture. Every limit holds as in the
+    /// exact render, but on the smaller work. A rough render puts no page record into
+    /// [`Options::kept`] and takes none.
     pub rough_window: bool,
     /// The page moved on the medium by (tx, ty) pt after `/Rotate`, x to the right and y up, as
-    /// gs `PageOffset` (brief S1-177 P2, W7): the device matrix is translated before the `/Rotate`
-    /// turn, the raster keeps the size of [`Options::media`], and the medium does not move
-    /// ([`Geometry::media`] keeps its matrix). The translated page box clips outward (every pixel
-    /// a moved side ends inside), and on [`Media::Page`] and [`Media::Paper`] the raster's own clip
-    /// of the untranslated page stays as well, so `[0, 0]` draws as `None` (the default).
+    /// gs `PageOffset`: the device matrix is translated before the `/Rotate` turn, the raster keeps
+    /// the size of [`Options::media`], and the medium does not move ([`Geometry::media`] keeps its
+    /// matrix). The translated page box clips outward (every pixel a moved side ends inside), and
+    /// on [`Media::Page`] and [`Media::Paper`] the raster's own clip of the untranslated page stays
+    /// as well, so `[0, 0]` draws as `None` (the default).
     ///
     /// Both numbers are finite and at most `MAX_SIDE` pixels at the resolution
     /// (`ifpdf_raster::MAX_SIDE`); `translate` is refused with `page_space`, [`Media::Fit`] and a
     /// [`Window`] (`render.options`).
     pub translate: Option<[f64; 2]>,
-    /// The reading of optional content the page is drawn by ([`LayerChoice`]; brief S1-195, D8):
-    /// the file's own by default. The page census runs on the page interpreter, so whatever of it
-    /// depends on visibility (the inks, the compositor signs) follows this choice, as it would on a
-    /// copy of the file with those states. The equality of `Options` compares it, so a kept page
-    /// record ([`KeptDocument`]) is kept per choice. The render applies neither `/RBGroups` nor
-    /// `/Locked`: those are rules of a viewer's user interface (ISO 32000-2 §8.11.4.3, Table 99).
+    /// The reading of optional content the page is drawn by ([`LayerChoice`]): the file's own by
+    /// default. The page census runs on the page interpreter, so whatever of it depends on
+    /// visibility (the inks, the compositor signs) follows this choice, as it would on a copy of
+    /// the file with those states. The equality of `Options` compares it, so a kept page record
+    /// ([`KeptDocument`]) is kept per choice. The render applies neither `/RBGroups` nor `/Locked`:
+    /// those are rules of a viewer's user interface (ISO 32000-2 §8.11.4.3, Table 99).
     pub layers: LayerChoice,
-    /// Which filter the images go through ([`ImageFilter`]; brief S1-240): as the file asks by
-    /// default. Under [`ImageFilter::Off`] every image and stencil mask, an `/SMask` and an inline
-    /// image included, is drawn as in a file without `/Interpolate`, with the warnings, refusals
-    /// and [`Spent`] of that file, and a reduction in a tiling pattern cell is not filtered either.
-    /// No warning tells of the option: the key is a hint a processor may ignore (ISO 32000-2
-    /// §8.9.5.3). A key that is not a boolean is refused as without the option.
+    /// Which filter the images go through ([`ImageFilter`]): as the file asks by default. Under
+    /// [`ImageFilter::Off`] every image and stencil mask, an `/SMask` and an inline image included,
+    /// is drawn as in a file without `/Interpolate`, with the warnings, refusals and [`Spent`] of
+    /// that file, and a reduction in a tiling pattern cell is not filtered either. No warning tells
+    /// of the option: the key is a hint a processor may ignore (ISO 32000-2 §8.9.5.3). A key that
+    /// is not a boolean is refused as without the option.
     ///
     /// A preview averages k × k raster pixels per output pixel, so above k = 1 an output pixel on
     /// a sample edge mixes two samples under `Off` too: sample values come from `max_k` 1.
     pub image_filter: ImageFilter,
 }
 
-/// Which filter the images of a render go through ([`Options::image_filter`]; brief S1-240).
+/// Which filter the images of a render go through ([`Options::image_filter`]).
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ImageFilter {
     /// As the file asks: `/Interpolate true`, and the reduction of an image in a tiling pattern
     /// cell. A stencil mask is not filtered but drawn as under [`ImageFilter::OffMasksSmoothed`]
-    /// where gs does so (S1-241): in a tiling pattern cell, painted with a tiling pattern, and in a
-    /// Type 3 glyph with `d1` of a size the gs glyph cache takes (none under
-    /// [`Keys::no_glyph_cache`]). Own drawing: gs does filter a mask with the key in a cell whose
-    /// raster is over 10,000,000 bytes or whose resources name a blend mode, on some devices.
+    /// where gs does so: in a tiling pattern cell, painted with a tiling pattern, and in a Type 3
+    /// glyph with `d1` of a size the gs glyph cache takes (none under [`Keys::no_glyph_cache`]).
+    /// Own drawing: gs does filter a mask with the key in a cell whose raster is over 10,000,000
+    /// bytes or whose resources name a blend mode, on some devices.
     #[default]
     Document,
     /// No filter: each painted pixel of an image or stencil mask takes one sample.
@@ -978,11 +982,11 @@ pub enum ImageFilter {
     OffMasksSmoothed,
 }
 
-/// Which states of optional content a render draws by ([`Options::layers`]; brief S1-195, D8).
+/// Which states of optional content a render draws by ([`Options::layers`]).
 pub use ifpdf_model::LayerChoice;
 
-/// Rollbacks of the transparency rules (brief S1-20, A3 'Render rollbacks'): each flag changes one
-/// rule to the 'naive' one; a render with a rollback must give a different hash.
+/// Rollbacks of the transparency rules: each flag changes one rule to the 'naive' one; a render
+/// with a rollback must give a different hash.
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Rollback {
@@ -999,56 +1003,56 @@ pub struct Rollback {
     /// Text without a `TK` group (§10; ISO 32000-1 §9.3.8): each glyph is an object of the parent.
     pub no_text_group: bool,
     /// A `B` stroke with a shading pattern fill without an implicit group — a single `S` (the
-    /// 'transparent painting' flag by `OP`), not part of `B` (brief S1-39, R1).
+    /// 'transparent painting' flag by `OP`), not part of `B`.
     pub pattern_b_stroke_alone: bool,
-    /// An image with `op` and its own `/SMask` outside the gs overprint space (brief S1-40, R1a):
-    /// in the gs mode `op` is kept (the gs rule — drop `op`).
+    /// An image with `op` and its own `/SMask` outside the gs overprint space: in the gs mode
+    /// `op` is kept (the gs rule — drop `op`).
     pub image_smask_op_space_kept: bool,
-    /// An image with `op` and its own `/SMask` in a mode other than Normal (brief S1-40, R2): in
-    /// the gs mode the mode is kept (the gs rule — Normal).
+    /// An image with `op` and its own `/SMask` in a mode other than Normal: in the gs mode the
+    /// mode is kept (the gs rule — Normal).
     pub image_smask_op_mode_kept: bool,
-    /// An image or stencil mask with `op` under a state mask (brief S1-40, R3): in the gs mode `op`
-    /// is kept (the gs rule — drop `op`).
+    /// An image or stencil mask with `op` under a state mask: in the gs mode `op` is kept (the gs
+    /// rule — drop `op`).
     pub image_state_mask_op_kept: bool,
     /// The gs mode: a fill with a shading pattern in a shading group keeps `op`, as by the standard
-    /// (brief S1-39, R2; outside the gs mode the flag has no effect).
+    /// (outside the gs mode the flag has no effect).
     pub gs_pattern_keeps_op: bool,
     /// The gs mode: the shading group frame does not clip a fill with a shading pattern, as by the
-    /// standard (brief S1-39, R3; outside the gs mode the flag has no effect).
+    /// standard (outside the gs mode the flag has no effect).
     pub gs_pattern_uncut: bool,
     /// The gs mode: a pixel touched by k segments of a fill row is painted once, as by the standard
-    /// (brief S1-39, R4; outside the gs mode the flag has no effect).
+    /// (outside the gs mode the flag has no effect).
     pub gs_single_paint: bool,
-    /// SoftLight at 16 bits — the gs formula (`research/27` §16.4) in the work too, not ISO 32000-1
-    /// §11.3.5 (brief S1-49, part 1; the gs error O13 is then not counted).
+    /// SoftLight at 16 bits — the gs formula in the work too, not ISO 32000-1 §11.3.5 (the gs error
+    /// O13 is then not counted).
     pub softlight16_iso: bool,
     /// TT 1/3 tiling patterns outside the constant spacing mode — by ⌊k·s⌋, as gs, not by the
-    /// constant step of Table 75 of ISO 32000-1 (brief S1-49, part 3, the record
-    /// `tiling_tt1_spacing`).
+    /// constant step of Table 75 of ISO 32000-1.
+    ///
     pub tiling_tt1_spacing: bool,
     /// Tiling patterns under the compositor, the pattern resources without `ca`, `CA`, `/SMask` —
     /// the gs rule (a group per tile, also when the blend mode of the painting is not Normal; with
     /// `/BM` in the resources — a cell with the `ca` of the first drawing without a group), not one
-    /// group of ISO 32000-2 §11.6.7 (brief S1-49, part 3, the record `tiling_overlap_alpha`).
+    /// group of ISO 32000-2 §11.6.7.
     pub tiling_overlap_alpha: bool,
     /// Tiling patterns under the compositor, with transparency in the pattern resources — a cell
     /// with the `ca`, `CA` of the first drawing, and the tile group, when the painting mode is not
-    /// Normal, in the Normal mode, as gs, not with 1 and the painting mode (brief S1-49, part 3,
-    /// the record `tiling_inherit_alpha`).
+    /// Normal, in the Normal mode, as gs, not with 1 and the painting mode.
+    ///
     pub tiling_inherit_alpha: bool,
-    /// A group per tile instead of one per region (brief S1-49, part 3, rule 2).
+    /// A group per tile instead of one per region.
     pub tiling_group_per_tile: bool,
-    /// Without acceleration by the cell sample raster — tiles one by one (brief S1-49, part 3, rule
-    /// 7).
+    /// Without acceleration by the cell sample raster — tiles one by one.
+    ///
     pub tiling_raster_off: bool,
-    /// The S1-50 kinds with a gs rule by the stand rollback name (brief S1-50, 'One kind switch,
-    /// which is also the rollback'): they are put into the set of every render
-    /// ([`Options::color_gs`]).
+    //
+    //
+    //
     pub color_gs: ifpdf_color::ColorGs,
 }
 
-/// The rollback flags of the briefs S1-39, S1-40 and S1-49 available to the stand by field name
-/// (`PDFE_STAND_ROLLBACK`, R6 of S1-39; R7 of S1-40; part 1 of S1-49).
+//
+//
 type StandFlag = fn(&mut Rollback) -> &mut bool;
 const STAND_ROLLBACKS: &[(&str, StandFlag)] = &[
     ("pattern_b_stroke_alone", |r| &mut r.pattern_b_stroke_alone),
@@ -1073,13 +1077,13 @@ const STAND_ROLLBACKS: &[(&str, StandFlag)] = &[
 ];
 
 impl Rollback {
-    /// A stand rollback (brief S1-39, R6): the names of this task's flags separated by commas, as
+    /// A stand rollback: the names of this task's flags separated by commas, as
     /// `PDFE_STAND_ROLLBACK`; empty names are skipped, an unknown one — an error with it.
     #[doc(hidden)]
     pub fn from_stand(names: &str) -> Result<Rollback, String> {
         let mut rollback = Rollback::default();
         for name in names.split(',').map(str::trim).filter(|n| !n.is_empty()) {
-            // An S1-50 kind with a gs rule (brief S1-50, part 1, 'Infrastructure' (v)).
+            //
             if let Some(kind) = ifpdf_color::ColorKind::from_name(name)
                 && kind.has_gs_code()
             {
@@ -1127,19 +1131,19 @@ impl Rollback {
 pub const PROOF_TASK: &str = "S1-78";
 
 /// The not-ready item of a page that goes to the compositor in a run with a proof profile
-/// ([`ifpdf_color::Overrides::proof`]): refused, not rendered (brief S1-78-P3, item 6).
+/// ([`ifpdf_color::Overrides::proof`]): refused, not rendered.
 pub const PROOF_WITH_TRANSPARENCY: &str = "proof profile with transparency";
 
-/// A substitution of a non-embedded simple font outside the map in a font note (class 2; brief
-/// S1-41, R6): by the descriptor flags. The stand counts such notes as the line 'text by
-/// substitution'.
+/// A substitution of a non-embedded simple font outside the map in a font note (class 2): by
+/// the descriptor flags. The stand counts such notes as the line 'text by substitution'.
+///
 #[doc(hidden)]
 pub const SUBSTITUTE_FLAGS: &str = " by flags";
 /// The same — a gs alias (`Helv` → `Helvetica`).
 #[doc(hidden)]
 pub const SUBSTITUTE_ALIAS: &str = " by an alias";
-/// A non-embedded CID font (brief S1-41, R7, R8): the font note ends with this text; the stand puts
-/// the class 'by decision' by it (the twin — gs with the same TTF).
+/// A non-embedded CID font: the font note ends with this text; the stand puts the class 'by
+/// decision' by it (the twin — gs with the same TTF).
 #[doc(hidden)]
 pub const SUBSTITUTE_CJK: &str = "substituted with PDFE CJK Sans (by decision)";
 
@@ -1151,8 +1155,8 @@ pub(crate) const GS_REPAIR: &str = "pdf.gs_repair";
 pub const SUBSTITUTE_CJK_BLANK: &str =
     "glyphs drawn blank: no glyph in PDFE CJK Sans (by decision)";
 
-/// The kind of a `pdf.by_standard` record that has a gs mode rule ([`Options::gs_mode`]; brief
-/// S1-39, R6).
+/// The kind of a `pdf.by_standard` record that has a gs mode rule ([`Options::gs_mode`]).
+///
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct GsModeRecord {
@@ -1162,13 +1166,13 @@ pub struct GsModeRecord {
     pub text: &'static str,
 }
 
-/// The kinds of `pdf.by_standard` records with a gs mode rule (brief S1-39, R6): only they and the
-/// stroke count [`Spent::stroke_gs_differs`] open the comparison gate for the stand in the gs mode.
-/// A record of a kind without a gs mode rule does not open the gate: otherwise an error of the
-/// standard branch would hide behind another record on the same page. A kind enters here at the
-/// step where its rule is ready. Brief S1-40 (R7): an image and stencil mask with `op` under a
-/// mask. Brief S1-39: a fill with a shading pattern in a shading group (R2, R3), a cut under a mask
-/// (R3), a pixel of k row segments — k paintings (R4).
+/// The kinds of `pdf.by_standard` records with a gs mode rule: only they and the stroke count
+/// [`Spent::stroke_gs_differs`] open the comparison gate for the stand in the gs mode. A record of
+/// a kind without a gs mode rule does not open the gate: otherwise an error of the standard branch
+/// would hide behind another record on the same page. A kind enters here at the step where its rule
+/// is ready. An image and stencil mask with `op` under a mask. A fill with a shading pattern in a
+/// shading group (R2, R3), a cut under a mask (R3), a pixel of k row segments — k paintings (R4).
+///
 #[doc(hidden)]
 pub const GS_MODE_RECORDS: &[GsModeRecord] = &[
     GsModeRecord {
@@ -1231,7 +1235,7 @@ pub const GS_MODE_RECORDS: &[GsModeRecord] = &[
         code: "mask_after_q",
         text: device::compose::MASK_AFTER_Q,
     },
-    // The two `Link` frames gs draws solid and square (S1-308, D18).
+    // The two `Link` frames gs draws solid and square.
     GsModeRecord {
         code: "link_underline",
         text: ifpdf_model::ANNOT_LINK_UNDERLINE,
@@ -1242,93 +1246,93 @@ pub const GS_MODE_RECORDS: &[GsModeRecord] = &[
     },
 ];
 
-/// A `pdf.by_standard` record of the exact sub-count of kind Ts1 (brief S1-50, part 1): the start
-/// of the text; after it — the number of events.
+/// A `pdf.by_standard` record of the exact sub-count of kind Ts1: the start of the text; after it
+/// — the number of events.
 #[doc(hidden)]
 pub const GRAY_BY_STANDARD: &str = "by the standard (ISO 32000-2 §10.3.2 → §10.4.2.3: DeviceGray → K = 1 − g; §11.7.2): DeviceGray converted to K = 1 − g; colour events: ";
-/// A `pdf.by_standard` record of the 'first event' sub-count of Ts1 — an upper estimate (brief
-/// S1-50, part 1): a set row 'matched' with it is legitimate.
+/// A `pdf.by_standard` record of the 'first event' sub-count of Ts1 — an upper estimate: a set
+/// row 'matched' with it is legitimate.
 #[doc(hidden)]
 pub const GRAY_FIRST_BY_STANDARD: &str = "by the standard (ISO 32000-2 §10.3.2 → §10.4.2.3: DeviceGray → K = 1 − g), from the first gray event of the page under an intent other than Relative (an upper estimate); colour events: ";
 
-/// A `pdf.by_standard` record of kind Ts2 (brief S1-50, part 2): the start of the text; after it —
-/// the number of events.
+/// A `pdf.by_standard` record of kind Ts2: the start of the text; after it — the number of events.
+///
 #[doc(hidden)]
 pub const LAB_BY_STANDARD: &str = "by the standard (ISO 32000-2 §8.6.5.4; ICC.1:2022 §6.2.1: Lab relative to /WhitePoint, linear Bradford to D50); colour events: ";
-/// A `pdf.by_standard` record of kind Ts3 (brief S1-50, part 2): the start of the text; after it —
-/// the number of events.
+/// A `pdf.by_standard` record of kind Ts3: the start of the text; after it — the number of events.
+///
 #[doc(hidden)]
 pub const CAL_BY_STANDARD: &str = "by the standard (ISO 32000-2 §8.6.5.2–§8.6.5.3; ICC.1:2022 §6.2.1: CalRGB and CalGray use the exact gamma, linear Bradford to D50); colour events: ";
-/// A `pdf.by_standard` record of kind Ts4 (brief S1-50, part 3): the start of the text; after it —
-/// the number of events.
+/// A `pdf.by_standard` record of kind Ts4: the start of the text; after it — the number of events.
+///
 #[doc(hidden)]
 pub const INTENT_DO_BY_STANDARD: &str = "by the standard (ISO 32000-2 §11.6.6: the group buffer is converted to the parent by the intent of the state at Do, an image group with /Matte uses its /Intent); buffer conversions: ";
 
-/// A `pdf.by_standard` record of kind T6 (brief S1-73 P1): the start of the text; after it — the
-/// number of executions of a pattern cell inside a cell of the same object with a different origin
+/// A `pdf.by_standard` record of kind T6: the start of the text; after it — the number of
+/// executions of a pattern cell inside a cell of the same object with a different origin
 /// ([`Spent::pattern_nested`]). The gs mode gate is opened by the count, not by the text of the
 /// record.
 #[doc(hidden)]
 pub const PATTERN_NESTED_BY_STANDARD: &str = "by the standard (ISO 32000-2 §8.7.3.1, step b: a pattern cell starts from the state at the start of its parent stream, a pattern colour in it paints also inside the cell of the same pattern); cells: ";
 
-/// A `pdf.by_standard` record of kind Ts5 (brief S1-50, Ts5a): the start of the text; after it —
-/// the number of events.
+/// A `pdf.by_standard` record of kind Ts5: the start of the text; after it — the number of
+/// events.
 #[doc(hidden)]
 pub const NAMES_BY_STANDARD: &str = "by the standard (ISO 32000-2 §8.6.6.4: the special colourant names are only All and None; an empty name, N, No, Non are colourants with their own plate); colour events: ";
 
-/// Record `pdf.by_standard` of T4 (brief S1-73-P3, D2): the start of the text, followed by
-/// the number of `gs` operators whose `TK` inside a text object was ignored
-/// ([`Spent::tk_in_text`]). The gs-mode gate opens by the count, not by the text.
+/// Record `pdf.by_standard` of T4: the start of the text, followed by the number of `gs`
+/// operators whose `TK` inside a text object was ignored ([`Spent::tk_in_text`]). The
+/// gs-mode gate opens by the count, not by the text.
 #[doc(hidden)]
 pub const TK_IN_TEXT_BY_STANDARD: &str = "by the standard (ISO 32000-2 §9.3.8: TK set by operator gs between \
      BT and ET is ignored); uses of operator gs: ";
 
-/// A `pdf.by_standard` record of kind Ts6 (brief S1-50, part Ts6): the start of the text; after it
-/// — the number of resource lookups.
+/// A `pdf.by_standard` record of kind Ts6: the start of the text; after it — the number of
+/// resource lookups.
 #[doc(hidden)]
 pub const FORM_RESOURCES_BY_STANDARD: &str = "by the standard (ISO 32000-2 §7.8.3: a form without /Resources takes the resources of the page, wherever it is called from); resource lookups where the resources of the calling stream give another result: ";
 
-/// Record `pdf.by_standard` of kind C7 (S1-50 C7): the start of the text; the count of
-/// spaces follows.
+/// Record `pdf.by_standard` of kind C7: the start of the text; the count of spaces
+/// follows.
 #[doc(hidden)]
 pub const ICC_ALTERNATE_BY_STANDARD: &str = "by the standard (ISO 32000-2 §8.6.5.5, Table 65: \
      a profile the engine does not process gives way to /Alternate of any valid space but \
      Pattern); spaces: ";
 
-/// Record `pdf.by_standard` of kind C8 (S1-50 C8b): the start of the text; the count of
-/// points follows.
+/// Record `pdf.by_standard` of kind C8: the start of the text; the count of points
+/// follows.
 #[doc(hidden)]
 pub const LUMINOSITY_BY_STANDARD: &str = "by the standard (ISO 32000-2 §11.3.5.3, Table 135: \
      Hue, Saturation, Color and Luminosity by Lum, SetLum, ClipColor, Sat and SetSat in real \
      numbers, rounded once); points where intermediate rounding would give another result: ";
 
-/// Record `pdf.by_standard` of kind C9 (S1-50 C9): the start of the text; the count of
-/// pages (1) follows.
+/// Record `pdf.by_standard` of kind C9: the start of the text; the count of pages (1)
+/// follows.
 #[doc(hidden)]
 pub const PAGE_CS_BY_STANDARD: &str = "by the standard (ISO 32000-2 §11.4.7, Table 145: the \
      page group colour space is honoured, the page is composed in it and converted to the \
      output relative colorimetric); pages: ";
 
-/// Record `pdf.by_standard` of S1-166 P1 D5: a transfer function of an ExtGState (a page's `gs`
-/// or a shading pattern's) is not applied, once per page.
+/// A transfer function of an ExtGState (a page's `gs` or a shading pattern's) is not applied,
+/// once per page.
 pub(crate) const TRANSFER_BY_STANDARD: &str = "by the standard (ISO 32000-2 3.15, 10.5: /TR and /TR2 are deprecated and ignored): the default transfer stays";
 
-/// Record `pdf.by_standard` of kind C11 (S1-50 landing 8): the start of the text; the count
-/// of colour events follows.
+/// Record `pdf.by_standard` of kind C11: the start of the text; the count of colour events
+/// follows.
 #[doc(hidden)]
 pub const BPC_KEY_BY_STANDARD: &str = "by the standard (ISO 32000-2 §8.6.5.9: \
      /UseBlackPtComp ON and OFF decide black point compensation over the processor default); \
      colour events whose link mode the key changed: ";
 
-/// Record `pdf.by_standard` of kind C12 (S1-50 landing 8): the start of the text; the count
-/// of colour events follows.
+/// Record `pdf.by_standard` of kind C12: the start of the text; the count of colour events
+/// follows.
 #[doc(hidden)]
 pub const BPC_ISO_BY_STANDARD: &str = "by the standard (ISO 32000-2 §8.6.5.9: black point \
      compensation follows ISO 18619; at Perceptual and Saturation its black points and mapping); \
      colour events through such a link: ";
 
-/// Record `pdf.by_standard` of kind C10 (S1-50 C10): the start of the text; the count of
-/// events follows.
+/// Record `pdf.by_standard` of kind C10: the start of the text; the count of events
+/// follows.
 #[doc(hidden)]
 pub const GROUP_CIE_BY_STANDARD: &str = "by the standard (ISO 32000-2 §11.7.2: in a group \
      whose blending space is CIE-based, a Device object or a Device group space with the \
@@ -1336,16 +1340,16 @@ pub const GROUP_CIE_BY_STANDARD: &str = "by the standard (ISO 32000-2 §11.7.2: 
      ancestors, DeviceCMYK keeps overprinting and Cyan, Magenta, Yellow, Black are the \
      components of an ICCBased CMYK group); events: ";
 
-/// The gs error codes O1–O13 by place in [`Spent::compose_gs_differs`] (brief S1-30, R4; O12 —
-/// brief S1-40; O13 — brief S1-49).
+/// The gs error codes O1–O13 by place in [`Spent::compose_gs_differs`].
+///
 const GS_ERROR_CODES: [&str; ifpdf_blend::GS_ERRORS] = [
     "O1", "O2", "O3", "O4", "O5", "O6", "O7", "O8", "O9", "O10", "O11", "O12", "O13",
 ];
 
 /// The note code: DeviceGray or DeviceCMYK replaced by `/DefaultGray` or `/DefaultCMYK` of a file
 /// with
-/// a profile that is not equal to the output one (brief S1-49, part 2; Ilya's decision of
-/// 2026-12-03).
+/// a profile that is not equal to the output one.
+///
 pub const DEFAULT_APPLIED: &str = "render.default_applied";
 
 /// The text of the note [`DEFAULT_APPLIED`] by key.
@@ -1365,7 +1369,7 @@ pub fn default_applied_text(key: ifpdf_content::DefaultKey) -> &'static str {
 /// the bytes of the output one (as `Profiles::cmyk_identity`; the comparison — by the same path as
 /// the `/CS` of a group). The interpreter's list (`Outcome::default_applied`), `/DefaultCMYK` of
 /// JPX `colr` 12 and `/DefaultGray` of a 1-channel JPX without a supported `colr` box (image
-/// render; brief S1-172, D2). In both modes; it does not open the gs mode gate.
+/// render). In both modes; it does not open the gs mode gate.
 fn default_applied(
     device: &mut device::Device<'_>,
     applied: &[(ifpdf_content::DefaultKey, Arc<ifpdf_content::ColorSpace>)],
@@ -1409,17 +1413,17 @@ fn default_applied(
         .collect())
 }
 
-/// The comparison gate in the gs mode (S1-24; brief S1-39, R6; diff review of part 1, Zh1): the 'by
-/// the standard' count of the page and the kinds that gave it, in order — strokes by the standard
-/// ([`Spent::stroke_gs_differs`], kind `stroke`), gs errors O1–O12 ([`Spent::compose_gs_differs`],
-/// the kind — the error code), `/DefaultGray`, `/DefaultRGB`, `/DefaultCMYK` by the standard
-/// ([`Spent::default_gs_differs`], kind `default_rgb` — the name from S1-34, all three keys since
-/// part 2 of S1-49), a pattern colour at the start of a cell of the same object
-/// ([`Spent::pattern_nested`], kind `pattern_nested`; brief S1-73 P1) and `pdf.by_standard` records
-/// of the kinds [`GS_MODE_RECORDS`] (the text byte for byte, the kind — its code). Records of other
-/// kinds do not open the gate. `TK` set by `gs` inside a text object opens the gate by its count
-/// [`Spent::tk_in_text`], kind `tk_in_text`, right after `pattern_nested` (brief S1-73-P3, D2); its
-/// record [`TK_IN_TEXT_BY_STANDARD`] is not in [`GS_MODE_RECORDS`].
+/// The comparison gate in the gs mode: the 'by the standard' count of the page and the kinds that
+/// gave it, in order — strokes by the standard ([`Spent::stroke_gs_differs`], kind `stroke`), gs
+/// errors O1–O12 ([`Spent::compose_gs_differs`], the kind — the error code), `/DefaultGray`,
+/// `/DefaultRGB`, `/DefaultCMYK` by the standard ([`Spent::default_gs_differs`]), a pattern colour
+/// at the start of a cell of the same object ([`Spent::pattern_nested`], kind `pattern_nested`) and
+/// `pdf.by_standard` records of the kinds [`GS_MODE_RECORDS`] (the text byte for byte, the kind —
+/// its code). Records of other kinds do not open the gate. `TK` set by `gs` inside a text object
+/// opens the gate by its count [`Spent::tk_in_text`], kind `tk_in_text`, right after
+/// `pattern_nested`; its record [`TK_IN_TEXT_BY_STANDARD`] is not in [`GS_MODE_RECORDS`].
+///
+///
 #[doc(hidden)]
 pub fn gs_mode_gate(rendered: &Rendered) -> (u64, Vec<&'static str>) {
     let mut count = 0u64;
@@ -1435,27 +1439,27 @@ pub fn gs_mode_gate(rendered: &Rendered) -> (u64, Vec<&'static str>) {
             kinds.push(code);
         }
     }
-    // `/DefaultGray`, `/DefaultRGB`, `/DefaultCMYK` by the standard (brief S1-34, R10; brief S1-49,
-    // part 2): the kind `default_rgb` (the name from S1-34).
+    // `/DefaultGray`, `/DefaultRGB`, `/DefaultCMYK` by the standard: the kind `default_rgb`.
+    //
     if rendered.spent.default_gs_differs > 0 {
         count = count.saturating_add(rendered.spent.default_gs_differs);
         kinds.push("default_rgb");
     }
-    // A pattern colour at the start of a cell of the same object (brief S1-73 P1, T6): the kind
-    // `pattern_nested` by the count, as `default_rgb`; a record with a number is not in
-    // [`GS_MODE_RECORDS`].
+    // A pattern colour at the start of a cell of the same object: the kind `pattern_nested` by
+    // the count, as `default_rgb`; a record with a number is not in [`GS_MODE_RECORDS`].
+    //
     if rendered.spent.pattern_nested > 0 {
         count = count.saturating_add(rendered.spent.pattern_nested);
         kinds.push("pattern_nested");
     }
-    // `TK` set by `gs` inside a text object (brief S1-73-P3, D2): kind `tk_in_text` by the
-    // count, like `pattern_nested`.
+    // `TK` set by `gs` inside a text object: kind `tk_in_text` by the count, like
+    // `pattern_nested`.
     if rendered.spent.tk_in_text > 0 {
         count = count.saturating_add(rendered.spent.tk_in_text);
         kinds.push("tk_in_text");
     }
-    // The S1-50 kinds with a gs rule (brief S1-50, 'The repeat render of the stand'): kinds without
-    // a gs code do not open the gate.
+    // Kinds without a gs code do not open the gate.
+    //
     for (kind, &n) in ifpdf_color::ColorKind::ALL
         .into_iter()
         .zip(&rendered.spent.color_gs_differs)
@@ -1479,7 +1483,7 @@ pub fn gs_mode_gate(rendered: &Rendered) -> (u64, Vec<&'static str>) {
     (count, kinds)
 }
 
-/// Element-wise `f` of two counts of the S1-50 kinds ([`Spent::color_gs_differs`]).
+//
 fn kinds_with(
     a: &[u64; ifpdf_color::COLOR_KINDS],
     b: &[u64; ifpdf_color::COLOR_KINDS],
@@ -1598,22 +1602,22 @@ pub struct Plane {
     pub name: Name,
     pub samples: Samples,
     /// The CMYK equivalent of a colourant in frac 0…32760, as `%%SeparationColor` of `tiffsep`
-    /// (brief
-    /// S1-16, R10; its measurements Z1, Z2): a process one is 32760 on its own channel; a spot
-    /// colourant is by its
-    /// first registration (the space, the `/Colorants` entry, the intent at the moment of `cs`).
-    /// The `tiffsep` composite is computed from it (Z3). `None` in the 'draft': the equivalent is
-    /// not computed (a function refusal or an unfinished kind of the alternate); without it those
-    /// kinds refuse the page, like a gs complaint and unfinished colour conversion, and `None` is
-    /// only the S1-172 D3 kind: a spot colourant whose tint function leaves fewer results than
-    /// outputs (brief S1-189, D4). With [`Process::Rgb`] and [`Process::Gray`] `None` is the
-    /// additive output of the device, not a draft (brief S1-71).
+    /// (its measurements Z1, Z2): a process one is 32760 on its own channel; a spot colourant is
+    /// by its first registration (the space, the `/Colorants` entry, the intent at the moment of
+    /// `cs`). The `tiffsep` composite is computed from it (Z3). With [`Process::Rgb`] and
+    /// [`Process::Gray`] `None` is the additive output of the device, not a draft.
+    ///
+    ///
+    ///
+    ///
+    ///
+    ///
     pub equivalent: Option<[u16; 4]>,
 }
 
-/// The plates of a page (brief S1-15, R3): Cyan, Magenta, Yellow, Black, spot colourants in order
-/// of
-/// registration; the capacity S and the free places.
+/// The plates of a page: Cyan, Magenta, Yellow, Black, spot colourants in order of registration;
+/// the capacity S and the free places.
+///
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Plates {
     pub width: u32,
@@ -1621,16 +1625,16 @@ pub struct Plates {
     pub bits: Bits,
     /// The named plates: the process ones, then the spot colourants.
     pub planes: Vec<Plane>,
-    /// The capacity S (`research/23` §1.1): the spot colourants and free places of `psdcmyk16`.
+    /// The capacity S: the spot colourants and free places of `psdcmyk16`.
     pub capacity: usize,
     /// The free places: min(S, 60) − the number of spot colourants, not less than 0 (§1.4).
     pub free: usize,
     /// The common buffer of the free places (they are always equal): present if there are free
     /// places
-    /// and `All` was set, or (16 bits, brief S1-30, step 6) the page went through the compositor,
-    /// where it is the plane of its free places; otherwise they are zeros. The set 'as `psdcmyk16`'
-    /// is `free` copies if the buffer holds a
-    /// colourant.
+    /// and `All` was set, or (16 bits) the page went through the compositor, where it is the plane
+    /// of its free places; otherwise they are zeros. The set 'as `psdcmyk16`' is `free` copies if
+    /// the buffer holds a colourant.
+    ///
     pub shared: Option<Samples>,
 }
 
@@ -1678,7 +1682,7 @@ pub struct Spent {
     pub image_work: u64,
     /// The largest data or codec output of one image, bytes.
     pub image_bytes: u64,
-    /// The strokes that reached the stroker (brief S1-24, R14).
+    /// The strokes that reached the stroker.
     pub strokes: u64,
     /// The stroke segments of the page ([`Limits::stroke_segments`]).
     pub stroke_segments: u64,
@@ -1687,72 +1691,72 @@ pub struct Spent {
     /// The pixels of thin stroke segments of the page ([`Limits::stroke_thin_pixels`]).
     pub stroke_thin_pixels: u64,
     /// The hits of the 'gradient from strokes' recognizer by the memory written before a fill,
-    /// an image or text (brief S1-24, R8): on a page with transparency in the resources the gs
-    /// compositor would have
-    /// erased this memory.
+    /// an image or text: on a page with transparency in the resources the gs compositor would
+    /// have erased this memory.
+    ///
     pub gradient_after: u64,
-    /// The strokes drawn by the standard where gs does otherwise (Ilya's decision of
-    /// 2026-11-29 'the standard outranks gs'; `ifpdf_raster::StrokeWork::gs_differs`): their
-    /// pixels may differ from the reference.
+    /// The strokes drawn by the standard where gs does otherwise
+    /// (`ifpdf_raster::StrokeWork::gs_differs`): their pixels may differ from the reference.
+    ///
     pub stroke_gs_differs: u64,
-    /// The kinds of the rules counted in [`Spent::stroke_gs_differs`] (brief S1-151, D2): the
-    /// page note names each with its clause and what gs does.
+    /// The kinds of the rules counted in [`Spent::stroke_gs_differs`]: the page note names
+    /// each with its clause and what gs does.
     pub stroke_kinds: ifpdf_raster::StrokeKinds,
     /// Of them, the glyph path strokes (`Tr` 1, 2, 5, 6) where the ISO 32000-1 §9.3.6 rule
     /// replaced the gs rule: the pen and the dash in user space, fill and stroke
-    /// by glyph (brief S1-18, step 5). An upper estimate: the order of fill and stroke is counted
-    /// by the intersection of boxes, not of pixels.
+    /// by glyph. An upper estimate: the order of fill and stroke is counted by the intersection
+    /// of boxes, not of pixels.
     pub text_stroke_gs_differs: u64,
     /// The font work.
     pub fonts: FontSpent,
-    /// The soft masks built (brief S1-20, Contract item 5).
+    /// The soft masks built.
     pub masks: u64,
-    /// The touched area of groups at composition, pixels (brief S1-20, R12).
+    /// The touched area of groups at composition, pixels.
     pub touched: u64,
-    /// The compositor (brief S1-30, R4): the points where a gs error would have given another
-    /// value, by
-    /// kind: index i is kind O(i+1): gray buffer, a mask outside the box, `/Matte`, overprint,
-    /// the parent shape, the alpha of a knockout group after a mask, a skip under a mask (O1–O7 are
-    /// 16 bits only); a `TK` group with `op`, a nested group of a Type 3 glyph, the text stroke
-    /// overprint
-    /// by `op`, the alpha of the temporary stroke group (O8–O10 are both bit depths, O11 is
-    /// 16 bits only, at 8 bits instead of a count there is the S1-20 stroke record; `research/27`
-    /// §21; O9–O11 are by the object area, an upper estimate); an image group with `op` under
-    /// its own `/SMask` (O12 of brief S1-40, both bit depths); SoftLight 16 bits by the formula
-    /// §16.4 (O13 of brief S1-49, 16 bits only). Counted in the work (by the standard); in the gs
-    /// mode
-    /// ([`Options::gs_mode`]) zeros.
+    /// The compositor: the points where a gs error would have given another value, by kind: index i
+    /// is kind O(i+1): gray buffer, a mask outside the box, `/Matte`, overprint, the parent shape,
+    /// the alpha of a knockout group after a mask, a skip under a mask (O1–O7 are 16 bits only); a
+    /// `TK` group with `op`, a nested group of a Type 3 glyph, the text stroke overprint by `op`,
+    /// the alpha of the temporary stroke group (O9–O11 are by the object area, an upper estimate);
+    /// an image group with `op` under its own `/SMask`; SoftLight 16 bits by the formula §16.4.
+    /// Counted in the work (by the standard); in the gs mode ([`Options::gs_mode`]) zeros.
+    ///
+    ///
+    ///
+    ///
+    ///
+    ///
     pub compose_gs_differs: [u64; ifpdf_blend::GS_ERRORS],
     /// The compositor points of shape 1 and opacity 0 of an isolated group closed into a knockout
     /// group at an alpha other than 1: by ISO 32000-2 §11.4.6 they knock out to the initial backdrop,
-    /// gs leaves them as they were (S1-295 item 11; gate kind `ko_iso_zero`, [`gs_mode_gate`]). In
-    /// the gs mode ([`Options::gs_mode`]) 0.
+    /// gs leaves them as they were (gate kind `ko_iso_zero`, [`gs_mode_gate`]). In the gs mode
+    /// ([`Options::gs_mode`]) 0.
     pub ko_iso_zero: u64,
     /// The closes of an image or stencil mask group with `op` under a mask by a set of drawn
     /// channels that is not
-    /// equal to all channels of the layer (brief S1-40, R1, decision 4): the undrawn channels are
-    /// kept.
+    /// equal to all channels of the layer: the undrawn channels are kept.
+    ///
     pub image_drawn_close: u64,
     /// The paintings where the space by `/DefaultGray`, `/DefaultRGB`, `/DefaultCMYK` by the
     /// standard (the resources of the current stream, ISO 32000-2 §8.6.5.6; Gray and CMYK in a soft
-    /// mask group do not replace) is not what gs has (the chain of streams to the page; brief
-    /// S1-34, R10; brief
-    /// S1-49, part 2): `ifpdf_content::Outcome::default_gs_differs`. In the gs mode
-    /// ([`Options::gs_mode`]) 0.
+    /// mask group do not replace) is not what gs has (the chain of streams to the page):
+    /// `ifpdf_content::Outcome::default_gs_differs`. In the gs mode ([`Options::gs_mode`]) 0.
+    ///
+    ///
     pub default_gs_differs: u64,
     /// The executions of a pattern cell inside a cell of the same object with another start (a
     /// pattern colour at the
-    /// start of the cell, ISO 32000-2 §8.7.3.1 b; brief S1-73 P1, T6): by the standard the cell
-    /// is drawn, gs leaves it empty. `ifpdf_content::Outcome::pattern_nested`; the gate kind
-    /// `pattern_nested` ([`gs_mode_gate`]). In the gs mode ([`Options::gs_mode`]) 0.
+    /// start of the cell, ISO 32000-2 §8.7.3.1 b): by the standard the cell is drawn, gs leaves
+    /// it empty. `ifpdf_content::Outcome::pattern_nested`; the gate kind `pattern_nested`
+    /// ([`gs_mode_gate`]). In the gs mode ([`Options::gs_mode`]) 0.
     pub pattern_nested: u64,
-    /// `gs` operators inside a text object whose `TK` was ignored (ISO 32000-2 §9.3.8; brief
-    /// S1-73-P3, D2): gs applies it at once. `ifpdf_content::Outcome::tk_in_text`; gate kind
-    /// `tk_in_text` ([`gs_mode_gate`]). In gs mode ([`Options::gs_mode`]) 0.
+    /// `gs` operators inside a text object whose `TK` was ignored (ISO 32000-2 §9.3.8): gs
+    /// applies it at once. `ifpdf_content::Outcome::tk_in_text`; gate kind `tk_in_text`
+    /// ([`gs_mode_gate`]). In gs mode ([`Options::gs_mode`]) 0.
     pub tk_in_text: u64,
-    /// The paintings where the S1-50 kind standard rule differs from the gs rule (brief S1-50,
-    /// 'Check against gs…', counted by the colour event); the place is the kind Ts1…Ts11
-    /// ([`ifpdf_color::ColorKind::index`]). A kind in [`Options::color_gs`] is the gs rule, 0.
+    /// A kind in [`Options::color_gs`] is the gs rule, 0.
+    ///
+    ///
     pub color_gs_differs: [u64; ifpdf_color::COLOR_KINDS],
     /// The decompressed bytes of shading mesh streams ([`Limits::shade_bytes`]).
     pub shade_bytes: u64,
@@ -1762,8 +1766,8 @@ pub struct Spent {
     pub tiles: u64,
 }
 
-/// The work of the page fonts (brief S1-18, R12): the count is logical and does not depend on
-/// cache hits.
+/// The work of the page fonts: the count is logical and does not depend on cache hits.
+///
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct FontSpent {
@@ -1798,7 +1802,7 @@ impl FontSpent {
     }
 }
 
-/// The work of colour conversion of a page (brief S1-15, R14).
+/// The work of colour conversion of a page.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ColorSpent {
@@ -1810,35 +1814,35 @@ pub struct ColorSpent {
     pub decoded: u64,
     /// The largest memory estimate of the colour caches, bytes.
     pub memory: u64,
-    /// The kind Ts1 (brief S1-50, part 1): the colour events where K = 1 − g differs from
-    /// the gs rule at the render depth, an exact sub-count.
+    /// The kind Ts1: the colour events where K = 1 − g differs from the gs rule at the
+    /// render depth, an exact sub-count.
     pub gray_exact: u64,
     /// The kind Ts1: the sub-count of the 'first event' is an upper estimate.
     pub gray_first: u64,
-    /// The kind Ts2 (brief S1-50, part 2): the colour events where Lab relative to `/WhitePoint`
-    /// differs from the Lab D50 of gs at the render depth.
+    /// The kind Ts2: the colour events where Lab relative to `/WhitePoint` differs from the Lab
+    /// D50 of gs at the render depth.
     pub lab_white: u64,
-    /// The kind Ts3 (brief S1-50, part 2): the colour events where CalRGB or CalGray by the profile
-    /// of the
-    /// standard differs from the gs profile at the render depth.
+    /// The kind Ts3: the colour events where CalRGB or CalGray by the profile of the standard
+    /// differs from the gs profile at the render depth.
+    ///
     pub cal: u64,
-    /// The kind Ts4 (brief S1-50, part 3): the group buffer conversions by a link at an intent
-    /// other than
-    /// Relative: at `Do` of a group and at an image with `/Matte` (gs always uses Relative).
+    /// The kind Ts4: the group buffer conversions by a link at an intent other than Relative:
+    /// at `Do` of a group and at an image with `/Matte` (gs always uses Relative).
+    ///
     pub intent_do: u64,
 }
 
-/// The source of the 'smooth colour' of a pixel (brief S1-19, R12; S1-17, R14): this source gave
-/// the last
-/// value of the pixel. `render_stand` converts it to `gsref::smooth::Source`.
+/// The source of the 'smooth colour' of a pixel: this source gave the last value of the pixel.
+/// `render_stand` converts it to `gsref::smooth::Source`.
+///
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum Smooth {
-    /// The `/Interpolate` filter (brief S1-17, R9, R14).
+    /// The `/Interpolate` filter.
     Interpolate,
-    /// A shading of types 1–5 (brief S1-19, R12; types 2, 3 since S1-263 P3).
+    /// A shading of types 1–5 (types 2).
     Shade,
-    /// Shading patches of types 6, 7 (brief S1-19, R12).
+    /// Shading patches of types 6, 7.
     Patch,
 }
 
@@ -1908,9 +1912,9 @@ pub enum Error {
     NotReady(Vec<Missing>),
     /// The render limit `what`: `memory`, `edges`, `records`, `pixels`, `work`, `size`;
     /// stroke: `stroke_segments`, `stroke_edges`, `stroke_thin_pixels`,
-    /// `stroke_width` (a half-width or a miter extension above 2⁴⁰ px, brief S1-24,
-    /// R13); the colour limits [`ColorLimits`] by field name; the font limits [`FontLimits`]
-    /// by `font_` and the field name.
+    /// `stroke_width` (a half-width or a miter extension above 2⁴⁰ px); the colour limits
+    /// [`ColorLimits`] by field name; the font limits [`FontLimits`] by `font_` and the
+    /// field name.
     Limit {
         what: &'static str,
         need: u64,
@@ -1918,13 +1922,13 @@ pub enum Error {
     },
     /// A model or interpreter error, as it is.
     Pdf(ifpdf_model::Error),
-    /// The render options are incompatible (brief S1-71, step 3 item 1): the model of the output
-    /// profile is not equal to
+    /// The render options are incompatible: the model of the output profile is not equal to
     /// [`Options::process`], `alpha` without `Rgb`, 16 bits with `Rgb` or `Gray`.
+    ///
     Options(String),
-    /// The caller set the cancel flag [`Options::cancel`] (brief S1-174, D2): the run stopped,
-    /// and its outputs are incomplete. A render function returns it whenever the flag is set when
-    /// it returns, whether the work inside finished, failed or stopped at a poll.
+    /// The caller set the cancel flag [`Options::cancel`]: the run stopped, and its outputs are
+    /// incomplete. A render function returns it whenever the flag is set when it returns, whether
+    /// the work inside finished, failed or stopped at a poll.
     Cancelled,
 }
 
@@ -1940,8 +1944,8 @@ impl Error {
         }
     }
 
-    /// The rule "cancel wins" (brief S1-174, D2): [`Error::Cancelled`] when `cancel` is set,
-    /// else `result` as it is. Every entry function of a cancellable run maps its result by it.
+    /// The rule "cancel wins": [`Error::Cancelled`] when `cancel` is set, else `result` as it
+    /// is. Every entry function of a cancellable run maps its result by it.
     #[doc(hidden)]
     pub fn cancel_wins<T>(
         cancel: &ifpdf_host::Cancel,
@@ -1994,11 +1998,11 @@ impl From<ifpdf_color::Error> for Error {
     }
 }
 
-/// The `pdf.by_standard` text of a stroke (S1-24; coordinator's answer of 2026-11-29; brief S1-151,
-/// D2): once per page, with the number of strokes drawn by ISO 32000-2 where gs differs
-/// ([`Spent::stroke_gs_differs`]). It names, in a fixed order, the kinds of rules that occurred on
-/// the page (`kinds`, and the glyph path strokes `text`), each with its clause and what gs does;
-/// without such strokes — `None`.
+/// The `pdf.by_standard` text of a stroke: once per page, with the number of strokes drawn by ISO
+/// 32000-2 where gs differs ([`Spent::stroke_gs_differs`]). It names, in a fixed order, the kinds
+/// of rules that occurred on the page (`kinds`, and the glyph path strokes `text`), each with its
+/// clause and what gs does; without such strokes — `None`.
+///
 fn stroke_by_standard(count: u64, kinds: ifpdf_raster::StrokeKinds, text: u64) -> Option<String> {
     // Every count has a kind: text strokes enter it together with `text`
     // (`Device::count_text_differs` and the pen of a glyph path stroke).
@@ -2017,7 +2021,7 @@ fn stroke_by_standard(count: u64, kinds: ifpdf_raster::StrokeKinds, text: u64) -
     if kinds.dash {
         items.push("8.4.3.6, dashes at any length and the array in order".into());
     }
-    // A stroke of a glyph path (brief S1-18, step 5): an upper estimate
+    // A stroke of a glyph path: an upper estimate
     // (`Spent::text_stroke_gs_differs`), 'up to N'.
     if text > 0 {
         items.push(format!(
@@ -2031,8 +2035,8 @@ fn stroke_by_standard(count: u64, kinds: ifpdf_raster::StrokeKinds, text: u64) -
     ))
 }
 
-/// The `pdf.by_standard` texts of the compositor (brief S1-30, R4): one record per gs error kind
-/// O1–O13 with a count > 0 ([`Spent::compose_gs_differs`]), once per page.
+/// The `pdf.by_standard` texts of the compositor: one record per gs error kind O1–O13 with a
+/// count > 0 ([`Spent::compose_gs_differs`]), once per page.
 fn compose_by_standard(
     differs: &[u64; ifpdf_blend::GS_ERRORS],
 ) -> impl Iterator<Item = String> + '_ {
@@ -2079,12 +2083,12 @@ const _: fn() = || {
     shared::<Document>();
 };
 
-/// Whether the compositor is on for a page (brief S1-20, R2): a transparency sign in the
-/// resources by the gs rule (`research/27` §1), or by the standard a `/BM` array in what is
-/// painted (`features`, the page's census signs), or by the standard a page group colour space
-/// not equal to the output (S1-50 C9, `page_cs_composes` with the default [`Options`]; the
-/// page group is read by an `Interpreter::inks` run of the page when the other signs are
-/// absent). For the corpus census; the render decides the same way.
+/// Whether the compositor is on for a page: a transparency sign in the resources by the gs
+/// rule, or by the standard a `/BM` array in what is painted (`features`, the page's census
+/// signs), or by the standard a page group colour space not equal to the output (the page
+/// group is read by an `Interpreter::inks` run of the page when the other signs are absent).
+/// For the corpus census; the render decides the same way.
+///
 pub fn compositor_enabled(
     doc: &Document,
     page: &Page<'_>,
@@ -2104,7 +2108,7 @@ pub fn compositor_enabled(
 /// [`compositor_enabled`] with the page group colour space already read
 /// (`ifpdf_content::Outcome::page_cs` of the caller's run, [`Composes::page`]); `None` — read
 /// it here when the other signs are absent and the page `/Group` has a colour space key. The run
-/// of that interpreter polls `cancel` (brief S1-174, D4 item 1).
+/// of that interpreter polls `cancel`.
 pub(crate) fn compositor_enabled_with(
     doc: &Document,
     page: &Page<'_>,
@@ -2137,17 +2141,17 @@ pub(crate) fn compositor_enabled_with(
                 },
             )?
             .value;
-            // The page is drawn: the gs reading of what gs draws (brief S1-102, D4).
+            // The page is drawn: the gs reading of what gs draws.
             interpreter.set_gs_reading(true);
-            // The page the render draws (brief S1-109 P2, E4), whatever the render's
-            // `Options::viewer_appearances` (brief S1-156, D8): the border of a `Link`, and the
-            // nothing of its D4 shapes, changes neither the page colour space nor the compositor
-            // signs, so the answer is the same with the switch on or off. Nor do the own
-            // appearances of brief S1-171 (D7): their `/CA` or `/ca` is already a sign of every
-            // `/Annots` entry, drawn or not (`annotations` in `ifpdf_content::compositor`;
-            // `docs/research/29` §1.5), and the page colour space is the page group's. A later
-            // viewer appearance that adds a compositor sign or sets a page colour space must
-            // carry `Options::viewer_appearances` here and in `Composes::new`.
+            // The page the render draws, whatever the render's `Options::viewer_appearances`:
+            // the border of a `Link`, and the nothing of its D4 shapes, changes neither the page
+            // colour space nor the compositor signs, so the answer is the same with the switch
+            // on or off.
+            //
+            //
+            //
+            //
+            //
             interpreter.set_viewer_appearances(true);
             interpreter.set_cancel(cancel.clone());
             let outcome = interpreter.inks(page)?;
@@ -2156,21 +2160,21 @@ pub(crate) fn compositor_enabled_with(
     }
 }
 
-/// The tint check of the target of `options` (brief S1-184, D2; measure `s1184_dev`): an RGB or
-/// gray process paints every colourant through the tint function of its space; a CMYK process
-/// the colourants of [`Options::unavailable`], and every colourant inside a soft mask group on
-/// every CMYK device, the plate devices with `unavailable` empty included (the S1-184 P1 ruling
-/// of 2026-12-13, measure `s1184_mb` `tf_maskb`; brief S1-189, D3, measures `s1189_dev`,
-/// `s1189_dev2`, `s1189_mbc`). Outside a soft mask group a CMYK process with its plates
-/// (`unavailable` empty) checks nothing. The render and the census of `ifpdf-separate` take it
-/// from here.
+/// The tint check of the target of `options`: an RGB or gray process paints every colourant
+/// through the tint function of its space; a CMYK process the colourants of
+/// [`Options::unavailable`], and every colourant inside a soft mask group on every CMYK device,
+/// the plate devices with `unavailable` empty included. Outside a soft mask group a CMYK
+/// process with its plates (`unavailable` empty) checks nothing. The render and the census of
+/// `ifpdf-separate` take it from here.
+///
+///
 #[doc(hidden)]
 pub fn tint_check(options: &Options) -> Option<ifpdf_content::TintCheck> {
     Some(tint_check_from(options, None).0)
 }
 
-/// [`tint_check`] that starts from the state a census record keeps (brief S1-304 P2, D1), with the
-/// handle of its own state.
+/// [`tint_check`] that starts from the state a census record keeps, with the handle of its own
+/// state.
 fn tint_check_from(
     options: &Options,
     state: Option<ifpdf_color::function::TintState>,
@@ -2186,15 +2190,15 @@ fn tint_check_from(
                 .collect(),
         ),
     };
-    // The second question (brief S1-263 P5-4): the fault of the tint function at `cs` and `CS`,
-    // asked in every reading.
+    // The second question: the fault of the tint function at `cs` and `CS`, asked in every
+    // reading.
     ifpdf_color::function::tint_check_from(options.color.color(), target, state)
 }
 
-/// S1-50 C9 (ISO 32000-2 §11.4.7, Table 145): the page group colour space `space`
-/// ([`ifpdf_content::Outcome::page_cs`]) turns the compositor on by itself when it is not the
-/// output; the one decision is [`ifpdf_color::page_group_composes`], shared with the
-/// `Blend::Keep` keep-black correction of `ifpdf-transform`.
+/// The page group colour space `space` ([`ifpdf_content::Outcome::page_cs`]) turns the
+/// compositor on by itself when it is not the output; the one decision is
+/// [`ifpdf_color::page_group_composes`], shared with the `Blend::Keep` keep-black correction
+/// of `ifpdf-transform`.
 fn page_cs_composes(
     doc: &Document,
     page: &Page<'_>,
@@ -2218,8 +2222,8 @@ fn color_options(options: &Options) -> ifpdf_color::Options {
     }
 }
 
-/// The planes of an RGB or gray device (brief S1-71, step 3 item 4): `Red`, `Green`, `Blue` and
-/// with `alpha` `Alpha`, or `Gray`; `None` — CMYK plates.
+/// The planes of an RGB or gray device: `Red`, `Green`, `Blue` and with `alpha` `Alpha`, or
+/// `Gray`; `None` — CMYK plates.
 fn device_planes(options: &Options) -> Option<usize> {
     match options.process {
         Process::Cmyk => None,
@@ -2228,10 +2232,10 @@ fn device_planes(options: &Options) -> Option<usize> {
     }
 }
 
-/// The geometry of the options (brief S1-78 P2a, items 1–2): the resolution axes are finite and at
-/// least 1; the page space — only with an integer `ppi` and without a canvas; the canvas sides are
-/// finite and greater than 0, for `Fixed` and `Fit` a side in pixels — no more than `MAX_SIDE`.
-/// Then [`check_translate`]. Otherwise `render.options`.
+/// The geometry of the options: the resolution axes are finite and at least 1; the page space —
+/// only with an integer `ppi` and without a canvas; the canvas sides are finite and greater than
+/// 0, for `Fixed` and `Fit` a side in pixels — no more than `MAX_SIDE`. Then [`check_translate`].
+/// Otherwise `render.options`.
 pub(crate) fn check_geometry(options: &Options) -> Result<(), Error> {
     check_canvas(options)?;
     check_translate(options)
@@ -2277,9 +2281,9 @@ fn check_canvas(options: &Options) -> Result<(), Error> {
     Ok(())
 }
 
-/// The translation (brief S1-177 P2, decision 4): both numbers finite, each at most `MAX_SIDE`
-/// pixels at its axis's resolution; none with `page_space`, a fitted canvas or a window.
-/// Otherwise `render.options`.
+/// The translation: both numbers finite, each at most `MAX_SIDE` pixels at its axis's
+/// resolution; none with `page_space`, a fitted canvas or a window. Otherwise
+/// `render.options`.
 fn check_translate(options: &Options) -> Result<(), Error> {
     let Some([tx, ty]) = options.translate else {
         return Ok(());
@@ -2309,9 +2313,9 @@ fn check_translate(options: &Options) -> Result<(), Error> {
     }
 }
 
-/// The window (brief S1-177 P1, W1): sides in 1 … `MAX_SIDE`, the origin in −`MAX_SIDE` …
-/// `MAX_SIDE`; none with `page_space`, a fixed or fitted canvas, `smooth_mask` or `screen`.
-/// Otherwise `render.options`.
+/// The window: sides in 1 … `MAX_SIDE`, the origin in −`MAX_SIDE` … `MAX_SIDE`; none with
+/// `page_space`, a fixed or fitted canvas, `smooth_mask` or `screen`. Otherwise
+/// `render.options`.
 fn check_window(options: &Options) -> Result<(), Error> {
     let Some(window) = options.window else {
         return Ok(());
@@ -2345,12 +2349,12 @@ fn check_window(options: &Options) -> Result<(), Error> {
     }
 }
 
-/// The options are compatible (brief S1-71, step 3 item 1): the model of the output profile —
-/// [`Options::process`] (a profile that cannot be read refuses by the former path), `alpha` — only
-/// with `Rgb`, 16 bit — only with `Cmyk`, or with `Gray` under [`Options::screen`]; `screen` —
-/// only with 16 bits and `Gray` or `Cmyk` (brief S1-154 P1, D3).
-/// With `Cmyk` a non-CMYK output — the former refusal `pdf.unsupported` (S1-15, R13; test
-/// `rules.rs` `engine_profiles_are_checked`), with `Rgb` and `Gray` — `render.options`.
+/// The options are compatible: the model of the output profile — [`Options::process`] (a profile
+/// that cannot be read refuses by the former path), `alpha` — only with `Rgb`, 16 bit — only with
+/// `Cmyk`, or with `Gray` under [`Options::screen`]; `screen` — only with 16 bits and `Gray` or
+/// `Cmyk`. With `Cmyk` a non-CMYK output — the former refusal `pdf.unsupported` (test `rules.rs`
+/// `engine_profiles_are_checked`), with `Rgb` and `Gray` — `render.options`.
+///
 fn check_options(options: &Options) -> Result<(), Error> {
     use ifpdf_color::link::Model;
     check_geometry(options)?;
@@ -2361,7 +2365,7 @@ fn check_options(options: &Options) -> Result<(), Error> {
             options.process
         )));
     }
-    // S1-154 P1 D3: 16 bits with `Gray` are only the screen input of `pbmraw` and `pngmono`.
+    // 16 bits with `Gray` are only the screen input of `pbmraw` and `pngmono`.
     if options.bits == Bits::Sixteen
         && (options.process == Process::Rgb
             || (options.process == Process::Gray && !options.screen))
@@ -2377,7 +2381,7 @@ fn check_options(options: &Options) -> Result<(), Error> {
             options.bits, options.process
         )));
     }
-    // S1-166 P1 D1: the samples of a composite contone device are 8-bit samples.
+    // The samples of a composite contone device are 8-bit samples.
     if options.contone_samples && options.bits != Bits::Eight {
         return Err(Error::Options(format!(
             "the composite contone samples only with 8 bits, got {:?}",
@@ -2418,9 +2422,9 @@ pub(crate) struct BandWork {
     pub(crate) pixels: u64,
     pub(crate) touched: u64,
     pub(crate) gs_differs: [u64; ifpdf_blend::GS_ERRORS],
-    /// S1-50 C8b: `ifpdf_blend::Work::luminosity_differs` of the bands.
+    /// `ifpdf_blend::Work::luminosity_differs` of the bands.
     pub(crate) luminosity_differs: u64,
-    /// `ifpdf_blend::Work::ko_iso_zero` of the bands (S1-295 item 11).
+    /// `ifpdf_blend::Work::ko_iso_zero` of the bands.
     pub(crate) ko_iso_zero: u64,
 }
 
@@ -2439,20 +2443,20 @@ impl BandWork {
     }
 }
 
-/// A render pass (brief S1-36, R2, R3): the rows of the page and the band work of the past passes;
-/// the result of a pass — its plan and the work of its bands.
+/// A render pass: the rows of the page and the band work of the past passes; the result of a pass
+/// — its plan and the work of its bands.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Pass {
     /// The rows of a pass; `None` — for [`render`] the whole page, for [`render_rows`] — the first
     /// pass by the plan.
     pub(crate) rows: Option<std::ops::Range<u32>>,
-    /// The page columns the buffers hold (brief S1-177 P1, step 3): a window's; `None` — all.
+    /// The page columns the buffers hold: a window's; `None` — all.
     pub(crate) cols: Option<std::ops::Range<u32>>,
     /// A streaming render: passes by the memory plan.
     pub(crate) streaming: bool,
-    /// S1-238 (G), (M): the render is a served call rendered again ([`KeptStats::redone`]): no page
-    /// record is looked up (the first attempt found none) and no shading draw or image reading is
-    /// answered from its record.
+    /// The render is a served call rendered again ([`KeptStats::redone`]): no page record is looked
+    /// up (the first attempt found none) and no shading draw or image reading is answered from its
+    /// record.
     pub(crate) redo: bool,
     /// The band work of the past passes.
     pub(crate) carry: BandWork,
@@ -2463,9 +2467,9 @@ pub(crate) struct Pass {
     unpainted: Vec<u16>,
     /// The result: the band work of this pass.
     bands: BandWork,
-    /// The image decompression cache between the passes of a page (S1-75 P3, R2).
+    /// The image decompression cache between the passes of a page.
     pub(crate) cache: image::Cache,
-    /// A served plan of a streaming render (brief S1-181 P4, D2): set by its first pass.
+    /// A served plan of a streaming render: set by its first pass.
     pub(crate) budget: Option<Budget>,
     /// The served plans are off for this render: it starts again after an overflow (D3).
     pub(crate) memory_plan: bool,
@@ -2476,17 +2480,17 @@ pub(crate) struct Pass {
     chunks: Vec<Plates>,
 }
 
-/// α of the budget plan's capture limit (brief S1-181 P4, D2, D7): the share of the live bytes
-/// that the memory plan's larger passes would hold, as numerator and denominator. 1: a record of
-/// M1's pages at 256 MiB reaches 0.51 of C at α = 1, above ½ (`measurements.md`, P4 step 3).
+/// α of the budget plan's capture limit: the share of the live bytes that the memory plan's
+/// larger passes would hold, as numerator and denominator. 1: a record of M1's pages at 256 MiB
+/// reaches 0.51 of C at α = 1, above ½.
 const CAPTURE_SHARE: (u64, u64) = (1, 1);
 
-/// α_m of the served memory plan (brief S1-181 P4, D2, D7): the share of the memory plan's rows
-/// a pass gives up so that its record fits, as numerator and denominator. ¼: grid G2 passes at ¼
-/// and ½, ¼ with the smaller mean wall (`measurements.md`, P4 step 4).
+/// α_m of the served memory plan: the share of the memory plan's rows a pass gives up so that
+/// its record fits, as numerator and denominator. ¼: grid G2 passes at ¼ and ½, ¼ with the
+/// smaller mean wall.
 const MEMORY_SHARE: (u64, u64) = (1, 4);
 
-/// The plan of a streaming render's passes (brief S1-181 P4, D2; `design.md` §3.6).
+/// The plan of a streaming render's passes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PlanKind {
     /// Today's memory plan: phase A in every pass.
@@ -2510,10 +2514,10 @@ pub(crate) struct PassPlan {
     pub(crate) limit: u64,
 }
 
-/// The plan of a streaming render's passes (brief S1-181 P4, D2): `pass_bytes` B, the page
-/// `height` H, the memory plan's rows R_m with whether they come from [`plan_rows`]' main rule
-/// (M ≥ a + R_m·`row`), the bytes of a row and of its live part ([`row_cost`]), α and α_m as
-/// numerator and denominator.
+/// The plan of a streaming render's passes: `pass_bytes` B, the page `height` H, the memory
+/// plan's rows R_m with whether they come from [`plan_rows`]' main rule (M ≥ a + R_m·`row`),
+/// the bytes of a row and of its live part ([`row_cost`]), α and α_m as numerator and
+/// denominator.
 ///
 /// - The budget plan when ⌊B / `row`⌋ < R_m: n = ⌈H / max(⌊B / `row`⌋, 2)⌉ passes of the even
 ///   split R_b = ⌈H / n⌉ rows, C = α·(R_m − R_b)·`live`; it needs R_b < R_m.
@@ -2584,7 +2588,7 @@ pub(crate) fn pass_plan(
     }
 }
 
-/// A served plan's render between its passes (brief S1-181 P4, D2).
+/// A served plan's render between its passes.
 #[derive(Clone, Default)]
 pub(crate) struct Budget {
     /// The capture limit C.
@@ -2615,8 +2619,8 @@ impl fmt::Debug for Budget {
     }
 }
 
-/// A served plan may apply to this pass (brief S1-181 P4, D2): the first pass of a streaming
-/// render with `pass_bytes`, without `pass_rows` or a window, not started again.
+/// A served plan may apply to this pass: the first pass of a streaming render with
+/// `pass_bytes`, without `pass_rows` or a window, not started again.
 fn budget_applies(options: &Options, pass: &Pass) -> bool {
     pass.streaming
         && !pass.memory_plan
@@ -2627,13 +2631,13 @@ fn budget_applies(options: &Options, pass: &Pass) -> bool {
         && options.window.is_none()
 }
 
-/// The phase A reserve of the main rule (brief S1-226, decision 1; `docs/tasks/S1-226/design.md`,
-/// "The rule"): the ceilings of the phase A parts the live checks do not see — the glyph cache,
-/// FreeType, the colour caches — and `limits.image_bytes`, the room of image data (a draw's data
-/// and the decompression cache, which persists over passes). The clip cache, the image colour
-/// cache and codec memory are counted live and checked before each allocation, so a refusal is a
-/// memory refusal the R / 2 retry takes; they are not reserved. The working memory of a fill is
-/// not in it either: its limit is live.
+/// The phase A reserve of the main rule: the ceilings of the phase A parts the live checks do not
+/// see — the glyph cache, FreeType, the colour caches — and `limits.image_bytes`, the room of
+/// image data (a draw's data and the decompression cache, which persists over passes). The clip
+/// cache, the image colour cache and codec memory are counted live and checked before each
+/// allocation, so a refusal is a memory refusal the R / 2 retry takes; they are not reserved. The
+/// working memory of a fill is not in it either: its limit is live.
+///
 fn a_memory(options: &Options) -> u64 {
     [
         options.fonts.cache as u64,
@@ -2645,10 +2649,10 @@ fn a_memory(options: &Options) -> u64 {
     .fold(0u64, |a, b| a.saturating_add(*b))
 }
 
-/// The phase A ceilings C (brief S1-36, R3, decision 8): the ceilings of the caches and buffers by
-/// the limits — the clip, glyphs, FreeType, the image colour cache, the colour cache, the image
-/// data and codec. The main rule of [`plan_rows`] applies from C and two rows (brief S1-226,
-/// decision 2).
+/// The phase A ceilings C: the ceilings of the caches and buffers by the limits — the clip,
+/// glyphs, FreeType, the image colour cache, the colour cache, the image data and codec. The main
+/// rule of [`plan_rows`] applies from C and two rows.
+///
 fn ceilings(options: &Options) -> u64 {
     let l = &options.limits;
     [
@@ -2665,25 +2669,25 @@ fn ceilings(options: &Options) -> u64 {
 }
 
 /// What the process holds for a pass row beyond the row's counted bytes: the row's bytes divided
-/// by this, a third (S1-226, the coordinator's ruling Q1: `limits.memory` binds the process's peak footprint;
-/// `docs/tasks/S1-226/design.md`, "The resident share"). The main rule of [`plan_rows`] divides
-/// by a row and this share of it; one pass and the fallbacks below C and two rows do not.
+/// by this, a third (`limits.memory` binds the process's peak footprint). The main rule of
+/// [`plan_rows`] divides by a row and this share of it; one pass and the fallbacks below C and two
+/// rows do not.
 const RESIDENT_SHARE: u64 = 3;
 
-/// Rows per pass by the plan (S1-36 R3; S1-75 P3, R3; S1-94, decision 1). One cost model: a row
-/// is the plates twice (the bands of the pass and their joined copy at the output) and a row of
-/// the compositor page buffer by [`device::compose::pixel_bytes`] (`compose` — its channels,
-/// [`compose_channels`]; `None` — no compositor), with [`Options::smooth_mask`] the mask's byte
-/// per pixel too (S1-75 P4c: the mask goes by passes); `a` is the phase A reserve
-/// ([`a_memory`]). One pass when `a` and the rows of the page fit `memory`; else, from the phase A
-/// ceilings and two rows (`memory` ≥ C + 2 · row bytes, C [`ceilings`]),
-/// R = ⌊(memory − a) / (row bytes + ⌊row bytes / [`RESIDENT_SHARE`]⌋)⌋ rows: a pass row also
-/// costs what the process holds beyond its counted bytes. Below C and two rows (S1-75 P3: phase A is a sum of
-/// ceilings, not what the page holds; the live
-/// checks of the device and the R / 2 retry hold the limit): R′ = ⌊memory / row bytes⌋ rows
-/// when R′ ≥ 2 (one pass when the rows of the page fit); R′ < 2 — one pass when the page
-/// buffers (plates, compositor and mask) fit `memory`, else a refusal before the pass, `need` —
-/// two rows or the page buffers, whichever is less.
+/// Rows per pass by the plan. One cost model: a row is the plates twice (the bands of the pass and
+/// their joined copy at the output) and a row of the compositor page buffer by
+/// [`device::compose::pixel_bytes`] (`compose` — its channels, [`compose_channels`]; `None` — no
+/// compositor), with [`Options::smooth_mask`] the mask's byte per pixel too (the mask goes by
+/// passes); `a` is the phase A reserve ([`a_memory`]). One pass when `a` and the rows of the page
+/// fit `memory`; else, from the phase A ceilings and two rows (`memory` ≥ C + 2 · row bytes, C
+/// [`ceilings`]), R = ⌊(memory − a) / (row bytes + ⌊row bytes / [`RESIDENT_SHARE`]⌋)⌋ rows: a pass
+/// row also costs what the process holds beyond its counted bytes. Below C and two rows (phase A is
+/// a sum of ceilings, not what the page holds; the live checks of the device and the R / 2 retry
+/// hold the limit): R′ = ⌊memory / row bytes⌋ rows when R′ ≥ 2 (one pass when the rows of the page
+/// fit); R′ < 2 — one pass when the page buffers (plates, compositor and mask) fit `memory`, else a
+/// refusal before the pass, `need` — two rows or the page buffers, whichever is less.
+///
+///
 fn plan_rows(
     options: &Options,
     geometry: &Geometry,
@@ -2694,8 +2698,8 @@ fn plan_rows(
 }
 
 /// [`plan_rows`], and whether its rows come from the main rule (one pass, or M ≥ C + 2 · row,
-/// C [`ceilings`]), not from the fallbacks below C and two rows (brief S1-181 P4, D2; S1-226,
-/// decision 2).
+/// C [`ceilings`]), not from the fallbacks below C and two rows.
+///
 fn plan_rows_main(
     options: &Options,
     geometry: &Geometry,
@@ -2715,8 +2719,8 @@ fn plan_rows_main(
     if a.saturating_add(u64::from(height).saturating_mul(row)) <= memory {
         return Ok((height, true));
     }
-    // The main rule from C and two rows (S1-226, decision 2); a pass row with its resident share
-    // (the coordinator's ruling Q1).
+    // The main rule from C and two rows; a pass row with its resident share.
+    //
     if memory >= ceilings(options).saturating_add(row.saturating_mul(2)) {
         let resident = row.saturating_add(row / RESIDENT_SHARE);
         return Ok((rows_of(memory.saturating_sub(a) / resident), true));
@@ -2752,10 +2756,10 @@ fn pixel_costs(options: &Options, compose: Option<usize>) -> (u64, u64) {
     (compose_pixel, u64::from(options.smooth_mask))
 }
 
-/// The bytes of a pass row by the plan ([`plan_rows`]) and its live part (brief S1-181 P2, D2):
-/// a row is the plates twice — the bands and their joined copy (S1-94, decision 1) — and the
-/// compositor buffer once (S1-75 P3, R3: `docs/tasks/S1-75/measurements.md`, 'P3, step 5'), with
-/// the mask; the live part counts the plates once (the joined copy is transient plane by plane).
+/// The bytes of a pass row by the plan ([`plan_rows`]) and its live part: a row is the plates
+/// twice — the bands and their joined copy — and the compositor buffer once, with the mask; the
+/// live part counts the plates once (the joined copy is transient plane by plane).
+///
 fn row_cost(options: &Options, width: u32, planes: usize, compose: Option<usize>) -> (u64, u64) {
     let (compose_pixel, mask_pixel) = pixel_costs(options, compose);
     let sample = match options.bits {
@@ -2799,14 +2803,14 @@ fn plan_of(
     ))
 }
 
-/// The streaming render of a page (brief S1-36, R2, R3, R5): the plate rows go to `sink` by
-/// passes in row order, `sink(y0, rows)`, where the rows have `height` rows of the pass. A page
-/// that does not fit in `limits.memory` takes several passes, and phase A is repeated in each; a
-/// `memory` refusal of a pass at R > 1 is a retry with R / 2. The output (rows, counters,
-/// warnings, errors) does not depend on the number of passes; the result is as for [`render`],
-/// without the plate samples (the names and equivalents are the same). With
-/// [`Options::smooth_mask`] the mask is dropped and [`Rendered::smooth`] is `None`:
-/// [`render_rows_masked`] hands it out.
+/// The streaming render of a page: the plate rows go to `sink` by passes in row order, `sink(y0,
+/// rows)`, where the rows have `height` rows of the pass. A page that does not fit in
+/// `limits.memory` takes several passes, and phase A is repeated in each; a `memory` refusal of
+/// a pass at R > 1 is a retry with R / 2. The output (rows, counters, warnings, errors) does not
+/// depend on the number of passes; the result is as for [`render`], without the plate samples
+/// (the names and equivalents are the same). With [`Options::smooth_mask`] the mask is dropped
+/// and [`Rendered::smooth`] is `None`: [`render_rows_masked`] hands it out.
+///
 pub fn render_rows(
     doc: &Document,
     page: &Page<'_>,
@@ -2819,20 +2823,20 @@ pub fn render_rows(
 /// As [`render_rows`], and the work of the render and the interpreter, also on a refusal.
 ///
 /// The work (the second and third values) is the sum over all passes, including those repeated
-/// with R / 2 (coordinator's decision of 2026-12-02): phase A is repeated in each pass and
-/// spends the page work limits from one budget. Before each pass after the first,
-/// the sum with the work of the pass is checked against the work limits: an excess is a refusal
-/// `render.limit` before the pass; after the pass the same by the fact. The result
-/// `Rendered::spent` and
-/// `Rendered::content` is the work of the page, independent of the number of passes (A2).
+/// with R / 2: phase A is repeated in each pass and spends the page work limits from one
+/// budget. Before each pass after the first, the sum with the work of the pass is checked
+/// against the work limits: an excess is a refusal `render.limit` before the pass; after the
+/// pass the same by the fact. The result `Rendered::spent` and `Rendered::content` is the work
+/// of the page, independent of the number of passes (A2).
 ///
-/// The decompression cache (S1-75 P3, R2): with several passes, image streams without a codec
-/// are decompressed once per page. The work of a pass and the limits are counted as without the
-/// cache
-/// (a read from the cache charges the saved `image_work` count); in the second value
-/// `image_work` is only the actual decompression. A `memory` refusal with a busy cache resets
-/// the cache until the end of the page and retries the pass with the same R; R / 2 is only without
-/// the cache.
+///
+/// The decompression cache: with several passes, image streams without a codec are decompressed
+/// once per page. The work of a pass and the limits are counted as without the cache (a read from
+/// the cache charges the saved `image_work` count); in the second value `image_work` is only the
+/// actual decompression. A `memory` refusal with a busy cache resets the cache until the end of
+/// the page and retries the pass with the same R; R / 2 is only without the cache.
+///
+///
 pub fn render_rows_measured(
     doc: &Document,
     page: &Page<'_>,
@@ -2849,11 +2853,11 @@ pub fn render_rows_measured(
     (Error::cancel_wins(&options.cancel, result), spent, content)
 }
 
-/// [`render_rows`] with the mask of "smooth colour" by passes (S1-75 P4c, E2):
-/// `sink(y0, rows, mask)`, the mask covering the rows of its pass (`mask.height` is
-/// `rows.height`), `None` without [`Options::smooth_mask`]. The masks of the passes, joined
-/// in the order of the calls, are the mask of [`render`]. The returned
-/// [`Rendered::smooth`] is `None`.
+/// [`render_rows`] with the mask of "smooth colour" by passes: `sink(y0, rows, mask)`, the
+/// mask covering the rows of its pass (`mask.height` is `rows.height`), `None` without
+/// [`Options::smooth_mask`]. The masks of the passes, joined in the order of the calls, are
+/// the mask of [`render`]. The returned [`Rendered::smooth`] is `None`.
+///
 pub fn render_rows_masked(
     doc: &Document,
     page: &Page<'_>,
@@ -2898,20 +2902,20 @@ fn rows_masked_measured(
     // The page row of the next pass and the row of the receiver (from the window's top).
     let mut y0 = 0u32;
     let mut out = 0u32;
-    // A window (brief S1-177 P1, W1): its rows past the page raster go to the receiver as
-    // unpainted rows, above the page before the first pass, below it after the last.
+    // A window: its rows past the page raster go to the receiver as unpainted rows, above
+    // the page before the first pass, below it after the last.
     let window = options.window;
     let mut top = window.is_some();
     let mut memory = 0u64;
-    // The `image_work` count read from the cache (S1-75 P3, R2): in the sum over passes — only the
-    // actual decompression.
+    // The `image_work` count read from the cache: in the sum over passes — only the actual
+    // decompression.
     let mut replayed = 0u64;
     let actual = |total: &Spent, replayed: u64| Spent {
         image_work: total.image_work.saturating_sub(replayed),
         ..*total
     };
     loop {
-        // A poll per pass (brief S1-174, D4 item 4).
+        // A poll per pass.
         if options.cancel.is_cancelled() {
             return (
                 Err(Error::Cancelled),
@@ -2919,8 +2923,8 @@ fn rows_masked_measured(
                 total_content,
             );
         }
-        // A served pass (brief S1-181 P4, D4) repeats no phase A: the check before it is the sum
-        // so far.
+        // A served pass repeats no phase A: the check before it is the sum so far.
+        //
         let served = pass
             .budget
             .as_ref()
@@ -2947,11 +2951,11 @@ fn rows_masked_measured(
         let result = run(doc, page, options, &mut spent, &mut content, &mut pass);
         let chunks = std::mem::take(&mut pass.chunks);
         let read = std::mem::take(&mut pass.cache.replayed);
-        // The first pass of a served plan stopped by its capture (brief S1-181 P4, D3): the
-        // attempt is charged, and the render starts again by the memory plan from its totals,
-        // which every later check sees. Its work stands for the restarted pass's in the check
-        // before it: the attempt is phase A cut short, at most a whole one. No row of it went
-        // to the sink.
+        // The first pass of a served plan stopped by its capture: the attempt is charged, and
+        // the render starts again by the memory plan from its totals, which every later check
+        // sees. Its work stands for the restarted pass's in the check before it: the attempt
+        // is phase A cut short, at most a whole one. No row of it went to the sink.
+        //
         if pass.budget.as_ref().is_some_and(Budget::over) {
             replayed = replayed.saturating_add(read);
             total = pass_sum(&total, &spent);
@@ -2985,7 +2989,7 @@ fn rows_masked_measured(
         }
         let rendered = match result {
             Ok(rendered) => rendered,
-            // The cache held memory (S1-75 P3, R2): a reset until the end of the page, the same R.
+            // The cache held memory: a reset until the end of the page, the same R.
             Err(Error::Limit { what: "memory", .. }) if pass.cache.used() => {
                 pass.cache.close();
                 continue;
@@ -3047,9 +3051,9 @@ fn rows_masked_measured(
                 return (Err(error), actual(&total, replayed), total_content);
             }
         } else {
-            // The pass's bands, in row order, as passes are (brief S1-234 P1, D1 (b)): a poll
-            // before each, a sink error ends the render. The mask goes nowhere, as in
-            // `render_rows`.
+            // The pass's bands, in row order, as passes are: a poll before each, a sink error
+            // ends the render. The mask goes nowhere, as in `render_rows`.
+            //
             rendered.smooth = None;
             let mut at = if window.is_some() { out } else { y0 };
             for chunk in chunks {
@@ -3075,9 +3079,9 @@ fn rows_masked_measured(
         pass.carry = pass.carry.plus(&pass.bands);
         let end = plan.map_or(y0, |(_, end, _)| end);
         if y0 >= end || held.is_empty() {
-            // A render started again (D3; diff review P4, finding 1): the check before its first
-            // pass took the attempt for that pass, so its last pass is checked on the sum, the
-            // attempt's work included: one set of work limits bounds the whole render.
+            // A render started again (D3): the check before its first pass took the attempt for
+            // that pass, so its last pass is checked on the sum, the attempt's work included:
+            // one set of work limits bounds the whole render.
             if pass.memory_plan
                 && let Some((what, need, limit)) = pass_work_over(options, &total, &total_content)
             {
@@ -3117,7 +3121,7 @@ fn rows_masked_measured(
 }
 
 /// The unpainted window rows `rows` (from the window's top) to `sink` in pieces of at most `piece`
-/// rows, a pass's rows: the padding past the page is never held whole (diff review P1, finding 1).
+/// rows, a pass's rows: the padding past the page is never held whole.
 fn pad_pieces(
     sink: &mut dyn FnMut(u32, Plates, Option<SmoothMask>) -> Result<(), Error>,
     head: &Plates,
@@ -3136,8 +3140,8 @@ fn pad_pieces(
     Ok(())
 }
 
-/// `rows` unpainted rows of a window (brief S1-177 P1, W1): the plates of `head` (names,
-/// equivalents, bit depth), every sample `unpainted` of its plate, the shared buffer 0.
+/// `rows` unpainted rows of a window: the plates of `head` (names, equivalents, bit
+/// depth), every sample `unpainted` of its plate, the shared buffer 0.
 fn pad_rows(head: &Plates, window: &Window, rows: u32, unpainted: &[u16]) -> Plates {
     window_plates(
         Plates {
@@ -3156,7 +3160,7 @@ fn pad_rows(head: &Plates, window: &Window, rows: u32, unpainted: &[u16]) -> Pla
     )
 }
 
-/// Channels of the compositor page buffer for the pass plan (S1-75 P3, diff review 1):
+/// Channels of the compositor page buffer for the pass plan:
 /// [`device::compose::page_channels`] of the page group bound by [`page_group_channels`]
 /// (not below the output: a group space without a model falls back to the output) and of
 /// [`device::compose::spot_channels`] — the buffers the compositor allocates.
@@ -3197,14 +3201,14 @@ fn page_group_channels(page: &Page<'_>) -> Option<usize> {
     )
 }
 
-/// The passes of the streaming render of a page by the memory plan (brief S1-36, R3), for the
-/// estimate of
-/// the work before rendering ([`render_rows`]: phase A in each pass). The page census is
-/// the caller's (`Interpreter::inks` with the same limits and the device matrix); the number
-/// excludes the R / 2 retries after a memory refusal. The plan is the render's (S1-94,
-/// decision 1: rows of twice the plates and a compositor row, and a third of a row the process
-/// holds beyond them (S1-226), over the phase A reserve, below the phase A ceilings and two rows
-/// the fallback); a plan refusal is the same as the render's.
+/// The passes of the streaming render of a page by the memory plan, for the estimate of the work
+/// before rendering ([`render_rows`]: phase A in each pass). The page census is the caller's
+/// (`Interpreter::inks` with the same limits and the device matrix); the number excludes the R /
+/// 2 retries after a memory refusal. The plan is the render's; a plan refusal is the same as the
+/// render's.
+///
+///
+///
 pub fn passes(
     doc: &Document,
     page: &Page<'_>,
@@ -3213,8 +3217,8 @@ pub fn passes(
 ) -> Result<u32, Error> {
     check_options(options)?;
     let layout = geometry::layout(page, options)?.value;
-    // The plan does not account for `unavailable`, the render ([`run`]) does (queue line S1-51,
-    // P-U). An RGB or gray device (brief S1-71): no spot colourant planes.
+    // The plan does not account for `unavailable`, the render ([`run`]) does. An RGB or gray
+    // device: no spot colourant planes.
     let planes = match device_planes(options) {
         Some(_) => ifpdf_color::Planes::default(),
         None => ifpdf_color::planes(&census.inks, &options.color.color())?,
@@ -3223,12 +3227,12 @@ pub fn passes(
     let channels = compose_channels(options, page, &planes);
     let geometry = plan_geometry(options, &layout.geometry);
     let height = geometry.height;
-    // A page in memory and with a compositor buffer — one pass without a resource walk (S1-75 P3,
-    // R3: otherwise the compositor decides whether it is one pass). One pass only when the plan
-    // without the compositor is one pass too: in the fallback below two rows (S1-94, decision 1)
-    // the plan with the compositor can be one pass (fewer than two rows of `memory`, the page
-    // buffers fit) while the plan without it has two rows or more (S1-75 P3, second diff
-    // review, 1).
+    // A page in memory and with a compositor buffer — one pass without a resource walk (otherwise
+    // the compositor decides whether it is one pass). One pass only when the plan without the
+    // compositor is one pass too: in the fallback below two rows the plan with the compositor can
+    // be one pass (fewer than two rows of `memory`, the page buffers fit) while the plan without
+    // it has two rows or more.
+    //
     let one_pass = |compose: Option<usize>| {
         plan_rows(options, &geometry, count, compose).is_ok_and(|rows| rows >= height)
     };
@@ -3249,7 +3253,7 @@ pub fn passes(
         walked.found
     };
     let blend = census.features.contains(&Feature::BlendMode);
-    // S1-50 C9: as the render ([`run`]) decides.
+    // As the render ([`run`]) decides.
     let page_cs = !found
         && !blend
         && !options
@@ -3267,8 +3271,8 @@ pub fn passes(
     Ok(height.div_ceil(rows.max(1)).max(1))
 }
 
-/// The raster the pass plan sizes (brief S1-177 P1, W4): the page, or the page rows a window
-/// holds ([`Cut::held_rows`]).
+/// The raster the pass plan sizes: the page, or the page rows a window holds
+/// ([`Cut::held_rows`]).
 fn plan_geometry(options: &Options, geometry: &Geometry) -> Geometry {
     match options.window {
         Some(window) => {
@@ -3314,7 +3318,7 @@ fn pass_sum(a: &Spent, b: &Spent) -> Spent {
         stroke_thin_pixels: a.stroke_thin_pixels.saturating_add(b.stroke_thin_pixels),
         gradient_after: a.gradient_after.saturating_add(b.gradient_after),
         stroke_gs_differs: a.stroke_gs_differs.saturating_add(b.stroke_gs_differs),
-        // For consistency only: the note is built per pass in `run` (brief S1-151, D2).
+        // For consistency only: the note is built per pass in `run`.
         stroke_kinds: a.stroke_kinds.union(b.stroke_kinds),
         text_stroke_gs_differs: a
             .text_stroke_gs_differs
@@ -3347,9 +3351,9 @@ fn pass_sum(a: &Spent, b: &Spent) -> Spent {
     }
 }
 
-/// The work after a served pass of a budget render (brief S1-181 P2, D2): its phase A is the first
-/// pass's, already in `a`; the pass adds what its bands carry — `pixels`, `touched` and the
-/// compositor's differences, which hold the bands of the past passes — and its memory peak.
+/// The work after a served pass of a budget render: its phase A is the first pass's, already in
+/// `a`; the pass adds what its bands carry — `pixels`, `touched` and the compositor's differences,
+/// which hold the bands of the past passes — and its memory peak.
 fn served_sum(a: &Spent, b: &Spent) -> Spent {
     Spent {
         pixels: b.pixels,
@@ -3494,8 +3498,8 @@ pub fn render_measured(
     (Error::cancel_wins(&options.cancel, result), spent, content)
 }
 
-/// What a fresh render derives before the window (brief S1-178 P2, D9): the interpreter, the census,
-/// the compositor walk, the geometry and the planes.
+/// What a fresh render derives before the window: the interpreter, the census, the compositor walk,
+/// the geometry and the planes.
 struct Fresh<'d> {
     head: Head,
     interpreter: Interpreter<'d>,
@@ -3515,13 +3519,13 @@ struct Head {
     planes: ifpdf_color::Planes,
     composing: bool,
     gs_composing: bool,
-    /// The content `Spent` that [`fresh_head`] leaves: the census with the walk's items and held
-    /// (diff review P2, finding 1).
+    /// The content `Spent` that [`fresh_head`] leaves: the census with the walk's items and
+    /// held.
     content: ifpdf_content::Spent,
 }
 
-/// What `run` derives from phase A and the steps after it that read no window, pass or band layout
-/// (brief S1-178 P2, D9), assembled with phase B's outputs by [`assemble`].
+/// What `run` derives from phase A and the steps after it that read no window, pass or band
+/// layout, assembled with phase B's outputs by [`assemble`].
 struct Tail {
     /// The warnings before those counted from the page's `Spent`.
     warnings: Vec<Warning>,
@@ -3557,9 +3561,9 @@ fn repaired_bytes(set: &RepairedSet) -> u64 {
     kept::block(set.bytes() as u64)
 }
 
-/// What [`fresh_head`] keeps of a page's census for a render at another resolution (brief S1-304
-/// P2, D2): the answers it reads of the census and of the compositor walk, and the two states the
-/// census hands to the page run (D1).
+/// What [`fresh_head`] keeps of a page's census for a render at another resolution: the answers
+/// it reads of the census and of the compositor walk, and the two states the census hands to the
+/// page run (D1).
 pub(crate) struct CensusRecord {
     /// Of the census only `inks`, `features`, `page_cs`, `repairs` and `drawn`.
     census: ifpdf_content::Outcome,
@@ -3598,10 +3602,10 @@ impl CensusRecord {
     }
 }
 
-/// A prepared page (brief S1-215 P4 (C), `design.md`, 'The prepared page (C)'): what a fresh
-/// render of a window derives before its walk ([`Fresh`] without its interpreter), the walk's
-/// outcome and every call it made to the device, for the page key of one level. A window of that
-/// level that no page record serves replays the calls instead of walking the content.
+/// A prepared page: what a fresh render of a window derives before its walk ([`Fresh`] without
+/// its interpreter), the walk's outcome and every call it made to the device, for the page key
+/// of one level. A window of that level that no page record serves replays the calls instead of
+/// walking the content.
 pub(crate) struct PreparedPage {
     head: Head,
     warnings: Vec<Warning>,
@@ -3622,7 +3626,7 @@ impl PreparedPage {
         let warnings = (self.warnings.iter())
             .map(|w| (std::mem::size_of::<Warning>() + w.code.len() + w.text.len()) as u64)
             .sum::<u64>();
-        // The page's `Arc` and its warning list as the allocator's blocks (brief S1-234 P1, D3).
+        // The page's `Arc` and its warning list as the allocator's blocks.
         (kept::arc_block::<PreparedPage>())
             .saturating_add(kept::vec_block(&self.warnings))
             .saturating_add(warnings)
@@ -3630,33 +3634,33 @@ impl PreparedPage {
     }
 }
 
-/// A page record (brief S1-178 P2, D9, `design.md` I7): what a render derives from phase A alone,
-/// for one page and key; with the fill list's commands when it captured them for a store.
+/// A page record: what a render derives from phase A alone, for one page and key; with the fill
+/// list's commands when it captured them for a store.
 pub(crate) struct PageRecord {
     head: Head,
     tail: Tail,
     a: device::StateA,
     content: ifpdf_content::Spent,
     cmds: Option<list::Capture>,
-    /// E of brief S1-207 P1, D4: the bounding box of the areas the eligible image draws of phase A
-    /// sampled uncut and of the uncut drawing rectangles of its eligible shading draws (brief
-    /// S1-230 P1, D3); `None` when there were none.
+    /// The bounding box of the areas the eligible image draws of phase A sampled uncut and of the
+    /// uncut drawing rectangles of its eligible shading draws; `None` when there were none.
+    ///
     extent: Option<ifpdf_raster::PixelRect>,
     /// What the eligible paths phase A did not cut ask of a window ([`device::PathExtent`]).
     paths: device::PathExtent,
     /// Whether phase A's counters hold the boxes of unbuilt clips, where an eligible path met one
-    /// ([`device::ImageCut::unbuilt`]; brief S1-215 P4 (B), the coordinator's decision 7 (d)):
-    /// whether its eligible paths took the window's rows. Such counters serve only a render that
-    /// does the same.
+    /// ([`device::ImageCut::unbuilt`]): whether its eligible paths took the window's rows. Such
+    /// counters serve only a render that does the same.
+    ///
     unbuilt: Option<bool>,
-    /// S1-276 D4: the held area of the window render that put it; `None` for a render without a
-    /// window. A put's records are those of what its render processed.
+    /// The held area of the window render that put it; `None` for a render without a window. A
+    /// put's records are those of what its render processed.
     window: Option<ifpdf_raster::PixelRect>,
 }
 
 impl PageRecord {
-    /// The allocator's blocks of the record beyond its captured commands (brief S1-234 P1, D3):
-    /// its `Arc`, the tail's tables and phase A's.
+    /// The allocator's blocks of the record beyond its captured commands: its `Arc`, the tail's
+    /// tables and phase A's.
     fn tables(&self) -> u64 {
         let tail = &self.tail;
         kept::arc_block::<PageRecord>()
@@ -3671,20 +3675,20 @@ impl PageRecord {
     }
 
     /// A record serves a render with the held area `held` (`None`: the whole page) when its
-    /// eligible image draws sampled inside it (brief S1-207 P1, D4), its eligible shading draws'
-    /// uncut drawing rectangles lie inside it (brief S1-230 P1, D3), and its eligible paths'
-    /// range rows lie inside its rows (brief S1-215 P2) and every piece of its strokes meets it
-    /// (S1-238 (S)): a fresh render there cuts none of them.
-    /// A held area of at least half the page's rows cuts no path ([`device::half`], variant
-    /// (B)). Its phase A took its paths to the window's rows exactly where the render's does
-    /// (brief S1-215 P4, the coordinator's decision 7 (d)) where the boxes of unbuilt clips went
-    /// into its counters. It serves only a render of `threads` its phase A's memory holds
-    /// ([`PageRecord::serves_threads`]).
+    /// eligible image draws sampled inside it, its eligible shading draws' uncut drawing
+    /// rectangles lie inside it, and its eligible paths' range rows lie inside its rows and
+    /// every piece of its strokes meets it: a fresh render there cuts none of them. A held area
+    /// of at least half the page's rows cuts no path ([`device::half`], variant (B)). Its phase
+    /// A took its paths to the window's rows exactly where the render's does where the boxes of
+    /// unbuilt clips went into its counters. It serves only a render of `threads` its phase A's
+    /// memory holds ([`PageRecord::serves_threads`]).
     ///
-    /// S1-276 D4: a window render reports only what it processes, so a put without a window
-    /// serves no window, and a window's put (one that culled and cut nothing: a cut one lies
-    /// under the cut key) serves only windows whose held area contains its own, where nothing is
-    /// culled or cut either.
+    ///
+    ///
+    /// A window render reports only what it processes, so a put without a window serves no
+    /// window, and a window's put (one that culled and cut nothing: a cut one lies under the cut
+    /// key) serves only windows whose held area contains its own, where nothing is culled or cut
+    /// either.
     pub(crate) fn serves(&self, held: Option<ifpdf_raster::PixelRect>, threads: usize) -> bool {
         if !self.serves_threads(threads) {
             return false;
@@ -3703,17 +3707,17 @@ impl PageRecord {
     }
 
     /// Whether a render of [`Options::threads`] `threads` charges phase A's tile sample raster as
-    /// this record's phase A did (brief S1-215 P4, the coordinator's decision 8 (A)): the raster
-    /// is charged once per thread, at least one ([`device::StateA::tiles`]), so a record that
-    /// charged one serves only that count, a record cut for a held area included
-    /// ([`kept::KeptDocument::page`]); every other record serves any count.
+    /// this record's phase A did: the raster is charged once per thread, at least one
+    /// ([`device::StateA::tiles`]), so a record that charged one serves only that count, a record
+    /// cut for a held area included ([`kept::KeptDocument::page`]); every other record serves any
+    /// count.
     pub(crate) fn serves_threads(&self, threads: usize) -> bool {
         self.a.tiles().is_none_or(|tiles| tiles == threads.max(1))
     }
 }
 
-/// The layers of [`Options::layers`] and their warnings (brief S1-195, D8): an id of the caller's
-/// states that is not an OCG of the catalog `/OCGs` is `render.options`.
+/// The layers of [`Options::layers`] and their warnings: an id of the caller's states that is not
+/// an OCG of the catalog `/OCGs` is `render.options`.
 fn page_layers<'d>(
     doc: &'d Document,
     choice: &LayerChoice,
@@ -3725,8 +3729,8 @@ fn page_layers<'d>(
 }
 
 /// The head of a fresh render. `kept`: the store whose census record of the page serves the census
-/// and the compositor walk, and which keeps theirs (brief S1-304 P2, D2); the rest is computed per
-/// call, so refusals and warnings keep their order.
+/// and the compositor walk, and which keeps theirs; the rest is computed per call, so refusals and
+/// warnings keep their order.
 fn fresh_head<'d>(
     doc: &'d Document,
     page: &Page<'d>,
@@ -3741,7 +3745,7 @@ fn fresh_head<'d>(
         Ok(read) => read.value.geometry.device,
         Err(_) => [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
     };
-    // The reading of optional content the caller chose (brief S1-195, D8).
+    // The reading of optional content the caller chose.
     let (layers, mut warnings) = page_layers(doc, &options.layers)?;
     let intents = layers.intents_handle();
     // The census of the page at another resolution. None for a document whose data may lie in
@@ -3765,45 +3769,45 @@ fn fresh_head<'d>(
             device,
         },
     );
-    // The target media of the print (brief S1-172 P2, D10d): a `Watermark` with `/FixedPrint` is
-    // placed on it; none when the layout failed.
+    // The target media of the print: a `Watermark` with `/FixedPrint` is placed on it; none when
+    // the layout failed.
     interpreter.set_target_media(
         layout
             .as_ref()
             .ok()
             .and_then(|read| read.value.geometry.media),
     );
-    // The gs mode: `/DefaultGray`, `/DefaultRGB`, `/DefaultCMYK` by the gs chain (brief S1-34, R10;
-    // brief S1-49, part 2).
+    // The gs mode: `/DefaultGray`, `/DefaultRGB`, `/DefaultCMYK` by the gs chain.
+    //
     interpreter.set_gs_mode(options.gs_mode);
-    // What gs draws is read as gs (a measured gs repair kind is drawn as gs; brief S1-102,
-    // D4): a number in exponent form in content, a form with a filter gs does not draw.
+    // What gs draws is read as gs (a measured gs repair kind is drawn as gs): a number in
+    // exponent form in content, a form with a filter gs does not draw.
     interpreter.set_gs_reading(true);
-    // The appearance a viewer makes is drawn here (brief S1-109 P2, E4): the border of a print
-    // `Link` without `/AP`.
+    // The appearance a viewer makes is drawn here: the border of a print `Link` without `/AP`.
+    //
     interpreter.set_viewer_appearances(options.viewer_appearances);
-    // The cancel flag (brief S1-174, D4 item 1): the census and the page run poll it.
+    // The cancel flag: the census and the page run poll it.
     interpreter.set_cancel(options.cancel.clone());
-    // Ts6 (brief S1-50, part Ts6): a form without its own `/Resources` takes the page dictionary by
-    // the standard (ISO 32000-2 §7.8.3); the kind in the set (and in the rollback) — the caller's
-    // dictionary, as gs.
+    // Ts6: a form without its own `/Resources` takes the page dictionary by the standard (ISO
+    // 32000-2 §7.8.3); the kind in the set (and in the rollback) — the caller's dictionary, as gs.
+    //
     interpreter.set_form_resources_gs(
         options
             .color_gs
             .union(options.rollback.color_gs)
             .has(ifpdf_color::ColorKind::FormResources),
     );
-    // Printer's keys (brief S1-78-P3, item 9): the census below takes `opaque` and `overprint_off`
-    // by itself and drops nothing.
+    // Printer's keys: the census below takes `opaque` and `overprint_off` by itself and drops
+    // nothing.
     interpreter.set_force(options.keys.force);
-    // The tint check of the target (brief S1-184, D2): the census and the page run ask it under
-    // `-dPDFSTOPONERROR` only; its second question (S1-263 P5-4) at `cs` and `CS` in every
-    // reading. The page run goes on from the state the census leaves, a kept census's too.
+    // The tint check of the target: the census and the page run ask it under `-dPDFSTOPONERROR`
+    // only; its second question at `cs` and `CS` in every reading. The page run goes on from
+    // the state the census leaves, a kept census's too.
     let (check, tint) = tint_check_from(options, record.as_ref().map(|kept| kept.tint.clone()));
     interpreter.set_tint_check(check);
     // 1. The census: not-ready — a refusal before allocation. An ICCBased whose `/Alternate` has
-    //    plates asks the converter whether its profile is processed (S1-50 C7, ruling 2026-12-06):
-    //    one check with the painting; a converter only if asked.
+    //    plates asks the converter whether its profile is processed: one check with the painting;
+    //    a converter only if asked.
     let mut checker: Option<ifpdf_color::Converter<'_>> = None;
     let no_planes = ifpdf_color::Planes::default();
     let mut icc = |space: &ifpdf_content::ColorSpace| {
@@ -3825,7 +3829,7 @@ fn fresh_head<'d>(
             let (census, census_spent) = interpreter.inks_measured_icc(page, &mut icc);
             *content = census_spent;
             let census = census?;
-            // The compositor (brief S1-20, R2): by the page resources, as gs (`research/27` §1).
+            // The compositor: by the page resources, as gs.
             let (walked, by_gs) = gs_compositor::enabled_and_gs(
                 doc,
                 page,
@@ -3858,7 +3862,7 @@ fn fresh_head<'d>(
             (census, census_spent, walked, by_gs)
         }
     };
-    // S1-245: each sign of the page lies past a reference chain longer than gs follows.
+    // Each sign of the page lies past a reference chain longer than gs follows.
     let by_chain = walked.found && !by_gs;
     let walked = if options.rollback.by_drawn {
         gs_compositor::Walked {
@@ -3871,12 +3875,12 @@ fn fresh_head<'d>(
     content.items = content.items.max(walked.items);
     content.held = content.held.max(walked.held);
     // By the standard (ISO 32000-1 §11.3.5, §11.6.3): `/BM` as an array in the content blends,
-    // although gs does not enable the compositor for it (`research/27` §1; measurement R2). Without
-    // a flag in the resources there is no other transparency on the page: `/AIS`, `/TK`, `/I` and
-    // `/K` of groups without alpha and mode change nothing by the standard (V1, V11, P6).
+    // although gs does not enable the compositor for it (measurement R2). Without a flag in the
+    // resources there is no other transparency on the page: `/AIS`, `/TK`, `/I` and `/K` of groups
+    // without alpha and mode change nothing by the standard (V1, V11, P6).
     let by_standard = !walked.found && census.features.contains(&Feature::BlendMode);
-    // S1-50 C9: the page group colour space acts by itself ([`page_cs_composes`]); kind
-    // `page_cs` in the set — the gs rule, only with transparency in the resources.
+    // The page group colour space acts by itself ([`page_cs_composes`]); kind `page_cs`
+    // in the set — the gs rule, only with transparency in the resources.
     let page_cs = !walked.found
         && !by_standard
         && !color.color_gs.has(ifpdf_color::ColorKind::PageCs)
@@ -3885,13 +3889,13 @@ fn fresh_head<'d>(
     if composing {
         census.features.insert(Feature::GsCompositor);
     }
-    // An RGB or gray device (brief S1-71, step 3 item 2): the compositor on every page; the census
-    // flag is not set (the compositor has no not-ready of its own, brief S1-73 P2).
+    // An RGB or gray device: the compositor on every page; the census flag is not set (the
+    // compositor has no not-ready of its own).
     let gs_composing = composing;
     let composing = composing || device_planes.is_some();
     let mut missing = census::missing_of(&census);
-    // A proof profile on a page that goes to the compositor is refused in this part (brief
-    // S1-78-P3, item 6); under `opaque` the page does not go there.
+    // A proof profile on a page that goes to the compositor is refused in this part; under
+    // `opaque` the page does not go there.
     let proof = options
         .keys
         .color
@@ -3920,9 +3924,9 @@ fn fresh_head<'d>(
                 .into(),
         ));
     }
-    // S1-166 P1 D5: a transfer function of an ExtGState (`/TR`, `/TR2`, alone or in an array) is
-    // deprecated in PDF 2.0 and ignored (ISO 32000-2 Table 57, 10.5, 3.15): the default transfer
-    // stays, one record per page.
+    // A transfer function of an ExtGState (`/TR`, `/TR2`, alone or in an array) is deprecated in
+    // PDF 2.0 and ignored (ISO 32000-2 Table 57, 10.5, 3.15): the default transfer stays, one
+    // record per page.
     if census.features.contains(&Feature::Transfer) {
         warnings.push(warning(
             ifpdf_content::BY_STANDARD,
@@ -3935,10 +3939,10 @@ fn fresh_head<'d>(
         warnings: geometry_warnings,
     } = layout?;
     warnings.extend(geometry_warnings);
-    // 3. Planes by the colourants of the census (brief S1-15, R3): the `spots` limit and the memory
-    //    estimate of the planes — before the run.
-    //    An RGB or gray device (brief S1-71, step 3 item 3): no spot colourant planes,
-    //    `unavailable` is not read.
+    // 3. Planes by the colourants of the census: the `spots` limit and the memory estimate of the
+    //    planes — before the run. An RGB or gray device: no spot colourant planes, `unavailable` is
+    //    not read.
+    //
     let color_limits = options.color.color();
     let planes = match device_planes {
         Some(_) => ifpdf_color::Planes::default(),
@@ -3973,8 +3977,8 @@ fn run(
     if !pass.redo {
         return result;
     }
-    // S1-238 (G), (M): a served call that took a shading or image record and refused is rendered
-    // again without them, and that outcome is returned.
+    // A served call that took a shading or image record and refused is rendered again without
+    // them, and that outcome is returned.
     let result = run_attempt(doc, page, options, spent, content, pass);
     pass.redo = false;
     result
@@ -3985,7 +3989,7 @@ fn run(
 const ANNOT_SYNTH: &str = "an annotation appearance a reader draws by its own means";
 
 /// Whether a note or record (`code`, `text`) is the run's [`ANNOT_SYNTH`] one, which a render with
-/// [`Options::viewer_appearances`] off drops (S1-280 P3 M5).
+/// [`Options::viewer_appearances`] off drops.
 pub(crate) fn own_appearance_out(code: &str, text: &str) -> bool {
     code == device::UNMODELLED && text == device::unmodelled_text(ANNOT_SYNTH)
 }
@@ -4000,28 +4004,28 @@ fn run_attempt(
     pass: &mut Pass,
 ) -> Result<Rendered, Error> {
     check_options(options)?;
-    // An RGB or gray device (brief S1-71, step 3): the device planes.
+    // An RGB or gray device: the device planes.
     let device_planes = device_planes(options);
-    // The store of kept page parts (brief S1-178, D1): only for its own document; the page record
-    // of this page and key (P2, D10), looked up before the census it replaces.
-    // A budget render (brief S1-181 P2, D2) neither reads nor fills the store: its later passes
-    // are served from the pass-local record, and its first pass looks the store up only once the
-    // plan below shows the memory plan. A render started again has no budget: it uses the store
-    // as with 0.
+    // The store of kept page parts: only for its own document; the page record of this page and
+    // key (P2, D10), looked up before the census it replaces. A budget render neither reads nor
+    // fills the store: its later passes are served from the pass-local record, and its first pass
+    // looks the store up only once the plan below shows the memory plan. A render started again
+    // has no budget: it uses the store as with 0.
+    //
     let budget_first = budget_applies(options, pass);
     let budget_record = pass
         .budget
         .as_ref()
         .and_then(|budget| budget.record.clone());
     let mut kept = kept::of(doc, options).filter(|_| pass.budget.is_none());
-    // S1-293: a rough window render has no page key: it is served by no page record or prepared
-    // page and puts none; the store's decoded images and links are used as in any render.
+    // A rough window render has no page key: it is served by no page record or prepared page
+    // and puts none; the store's decoded images and links are used as in any render.
     let rough = options.rough_window && options.window.is_some();
     let mut key = kept
         .as_ref()
         .filter(|_| !rough)
         .map(|_| kept::PageKey::of(page, options, pass.streaming));
-    // The window's held area (brief S1-207 P1, D2, D4): the lookup key of a record cut for it.
+    // The window's held area: the lookup key of a record cut for it.
     let held_area = match (&kept, options.window) {
         (Some(_), Some(window)) => geometry::layout(page, options)
             .ok()
@@ -4036,8 +4040,8 @@ fn run_attempt(
         _ => None,
     };
     let color = color_options(options);
-    // The prepared page of this level (brief S1-215 P4 (C)): a window render that no page record
-    // serves replays its calls instead of the walk; never a budget render.
+    // The prepared page of this level: a window render that no page record serves replays its
+    // calls instead of the walk; never a budget render.
     let prepared = match (&kept, &key, options.window) {
         (Some(kept), Some(key), Some(_)) if !budget_first && pass.budget.is_none() => {
             kept.prepared(key)
@@ -4075,8 +4079,8 @@ fn run_attempt(
         ..
     } = &head;
     let (composing, gs_composing) = (*composing, *gs_composing);
-    // The spot ceiling is in no key of the store (brief S1-301 P1, D4): a head from a page record or
-    // a prepared page is checked here as `fresh_head` checks its planes.
+    // The spot ceiling is in no key of the store: a head from a page record or a prepared page is
+    // checked here as `fresh_head` checks its planes.
     let own = planes.count().saturating_sub(4);
     if fresh.is_none() && own > options.color.spots {
         return Err(Error::Limit {
@@ -4086,8 +4090,8 @@ fn run_attempt(
         });
     }
     let first = options;
-    // S1-154 P1 D3: the screen input (`Options::screen`, gray or CMYK) on a page the render
-    // composes for gs is its 8-bit composite — the page renders at 8 bits and comes back `U8`.
+    // The screen input (`Options::screen`, gray or CMYK) on a page the render composes for gs
+    // is its 8-bit composite — the page renders at 8 bits and comes back `U8`.
     let eight_bit;
     let options = if gs_composing && options.screen {
         eight_bit = Options {
@@ -4100,7 +4104,7 @@ fn run_attempt(
         options
     };
     let count = device_planes.unwrap_or_else(|| planes.count());
-    // A window (brief S1-177 P1, W1): the rows it holds, its output size.
+    // A window: the rows it holds, its output size.
     let cut = options
         .window
         .map(|window| Cut::new(window, &layout.geometry));
@@ -4141,8 +4145,8 @@ fn run_attempt(
                         _ => None,
                     };
                 }
-                // A served plan (brief S1-181 P4, D2, D4): the walk bound lets the served
-                // passes walk at most one operators limit.
+                // A served plan: the walk bound lets the served passes walk at most one
+                // operators limit.
                 PlanKind::Budget | PlanKind::Memory => {
                     rows = planned.rows;
                     let served = u64::from(planned.passes.saturating_sub(1)).max(1);
@@ -4163,8 +4167,8 @@ fn run_attempt(
     if !pass.streaming && pass.rows.is_none() && cut.is_some() {
         pass.rows = Some(held_rows.clone());
     }
-    // The decompression cache (S1-75 P3, R2): filled only if the pass plan has more than one pass,
-    // and not on the last.
+    // The decompression cache: filled only if the pass plan has more than one pass, and not on the
+    // last.
     let filling = pass.streaming
         && pass.budget.is_none()
         && pass
@@ -4183,8 +4187,8 @@ fn run_attempt(
             ..layout.geometry
         },
     };
-    // A page in memory with a window also holds the window's plates beside the held area (diff
-    // review P1, finding 1): its padding past the page is checked here, before it is allocated.
+    // A page in memory with a window also holds the window's plates beside the held area: its
+    // padding past the page is checked here, before it is allocated.
     let window_memory = match (options.window, pass.streaming) {
         (Some(window), false) => device::planes_memory(
             &Geometry {
@@ -4208,13 +4212,13 @@ fn run_attempt(
         });
     }
     // A page record serves only a render whose fresh path is the fill list in one pass, and whose
-    // planes' memory with the record's phase A need is within the limit (brief S1-178 P2, D11),
-    // under a limit that passes phase A's checks (brief S1-215 P4, the coordinator's decision 7).
+    // planes' memory with the record's phase A need is within the limit, under a limit that
+    // passes phase A's checks.
     let one_pass = pass.rows.as_ref().is_none_or(|rows| *rows == held_rows);
     let shape = device::shape(&layout.geometry, options, planes, composing, pass);
-    // A later pass of a served plan is served from its pass-local record (brief S1-181 P4, D4):
-    // its planes, phase A's need and the record within the limit, else a refusal the caller
-    // retries with R / 2.
+    // A later pass of a served plan is served from its pass-local record: its planes, phase A's
+    // need and the record within the limit, else a refusal the caller retries with R / 2.
+    //
     let budget_served = budget_record.is_some();
     if let (true, Some(record)) = (budget_served, &found) {
         let need = shape.memory.saturating_add(record.a.need_held());
@@ -4248,8 +4252,8 @@ fn run_attempt(
         )?);
     }
     // 4. The run with the device receiver (`color` — before the census).
-    // Fonts (brief S1-18, R14): the FreeType library is created by the page render if the census
-    // gave text; it does not live between pages.
+    // Fonts: the FreeType library is created by the page render if the census gave text; it does
+    // not live between pages.
     let text = (fresh.as_ref().map(|fresh| fresh.text))
         .or(prepared.as_ref().map(|prepared| prepared.text));
     let library = match text.unwrap_or(false) {
@@ -4284,14 +4288,14 @@ fn run_attempt(
             .hold(cut.held_area(&layout.geometry), rough);
     }
     // The bytes of a cut page record the store keeps: a window that holds the whole page has no
-    // bound, its record serves every repeat of it (S1-301 P1).
+    // bound, its record serves every repeat of it.
     let cut_bound = match device.image_cut.holds_page() {
         true => u64::MAX,
         false => options.limits.cut_page_bytes,
     };
-    // The capture of the fill list for the store (brief S1-178 P2, D12): one pass, not served.
-    // The first pass of a served plan captures into its pass-local record, stopping at either
-    // limit (brief S1-181 P4, D2, D4).
+    // The capture of the fill list for the store: one pass, not served. The first pass of a
+    // served plan captures into its pass-local record, stopping at either limit.
+    //
     let budget_limit = pass
         .budget
         .as_ref()
@@ -4305,18 +4309,18 @@ fn run_attempt(
     if let (Some(budget), Some(capture), Some(_)) = (pass.budget.as_mut(), &capture, budget_limit) {
         budget.capture = Some(Arc::clone(capture));
     }
-    // The fill list (brief S1-36, R2, device II): phase A — this thread, phase B — `threads − 1`
-    // threads and this one after A; the bands — in row order. A served render replays its
-    // record's commands through its own sinks instead of phase A (brief S1-178 P2, D9).
+    // The fill list: phase A — this thread, phase B — `threads − 1` threads and this one after
+    // A; the bands — in row order. A served render replays its record's commands through its own
+    // sinks instead of phase A.
     let mut ran = None;
     let mut replayed = true;
-    // The recording of a prepared page (brief S1-215 P4 (C)): by a fresh window render that
-    // captures its fill list for the store, charged to the store as it grows. S1-291: the walk
-    // makes every call of the page whatever the window culls (the cull is the device's, after the
-    // call), so the recording holds every object; a replay culls again for its own window. A
-    // recording keeps the answers of the skip by box of the objects its window did not cull
-    // (`prepared::Recorder::new`). S1-304 P2 (D3): one recording of a level at a time; the calls
-    // beside it only render.
+    // The recording of a prepared page: by a fresh window render that captures its fill list for
+    // the store, charged to the store as it grows. The walk makes every call of the page whatever
+    // the window culls (the cull is the device's, after the call), so the recording holds every
+    // object; a replay culls again for its own window. A recording keeps the answers of the skip
+    // by box of the objects its window did not cull (`prepared::Recorder::new`). One recording of
+    // a level at a time; the calls beside it only render.
+    //
     let mut charge = match (&kept, &capture, options.window, &fresh, &key) {
         (Some(kept), Some(_), Some(_), Some(_), Some(key)) if pass.budget.is_none() => {
             kept.claim(key, &options.cancel)
@@ -4326,10 +4330,10 @@ fn run_attempt(
     let mut calls = None;
     let mut cancelled = false;
     let resources = page.resources();
-    // S1-233 (I): the test switch that replays every call.
+    // The test switch that replays every call.
     let whole = kept.as_ref().is_some_and(KeptDocument::whole);
-    // S1-238 (G), (M): a served call answers the shading draws and the image readings that miss its
-    // window from their records; its redo runs each.
+    // A served call answers the shading draws and the image readings that miss its window from
+    // their records; its redo runs each.
     if prepared.is_some() && !pass.redo && fresh.is_none() && served.is_none() {
         device.serve_records();
     }
@@ -4351,7 +4355,7 @@ fn run_attempt(
             None
         }
         Some(pipe) => {
-            // The workers take the calling thread's priority class (brief S1-220).
+            // The workers take the calling thread's priority class.
             let class = ifpdf_host::ThreadClass::current();
             replayed = std::thread::scope(|scope| {
                 let close = list::Close(&pipe);
@@ -4397,7 +4401,7 @@ fn run_attempt(
         }
     };
     // A served call that refused and answered a shading draw or an image reading from its record
-    // (S1-238 (G), (M)) is rendered again: it refuses in another order. A cancel is not a refusal.
+    // is rendered again: it refuses in another order. A cancel is not a refusal.
     if (device.shades_taken() > 0 || device.images_taken() > 0)
         && !cancelled
         && (list_error.is_some() || device.has_error())
@@ -4408,14 +4412,14 @@ fn run_attempt(
         pass.redo = true;
         return Err(Error::Cancelled);
     }
-    // The replay's sites served by the shortcut (brief S1-232, step 1), a refused call's included.
+    // The replay's sites served by the shortcut, a refused call's included.
     if let Some(kept) = &kept {
         kept.shortcuts_taken(device.take_shortcuts());
         kept.clip_areas_taken(device.take_areas_served());
         kept.records_taken(device.shades_taken(), device.images_taken());
     }
-    // A pass-local capture past a limit stopped phase A (brief S1-181 P4, D3): the attempt ends
-    // here with its work, and the caller starts the render again by the memory plan.
+    // A pass-local capture past a limit stopped phase A: the attempt ends here with its work,
+    // and the caller starts the render again by the memory plan.
     if pass.budget.as_ref().is_some_and(Budget::over) {
         *spent = device.spent();
         if let (Some(fresh), Some((_, run_spent))) = (&fresh, &ran) {
@@ -4423,7 +4427,7 @@ fn run_attempt(
         }
         return Err(Error::Cancelled);
     }
-    // A replay stopped by the cancel flag (brief S1-215 P4 (C)): as a cancelled walk, nothing kept.
+    // A replay stopped by the cancel flag: as a cancelled walk, nothing kept.
     if cancelled {
         *spent = device.spent();
         return Err(Error::Cancelled);
@@ -4436,8 +4440,8 @@ fn run_attempt(
         pass.stream_bands.then_some(&mut pass.chunks),
     );
     if let Some(record) = served {
-        // A served render (brief S1-178 P2, D9, D13): phase A's counters and memory from the
-        // record, nothing decoded.
+        // A served render: phase A's counters and memory from the record, nothing decoded.
+        //
         if let Some(kept) = &kept {
             kept.served();
         }
@@ -4535,48 +4539,48 @@ fn run_attempt(
     if device.stroke_beyond_gs() {
         warnings.push(warning("pdf.gs_limit", STROKE_BEYOND_GS.into()));
     }
-    // 5. CMYK equivalents of the plates (brief S1-16, R10) — before taking off the colour
-    //    conversion records: their refusal, and the note of an alternate of a not-ready kind
-    //    (brief S1-252, part 2), go into the same records.
-    //    An RGB or gray device (brief S1-71, step 3 item 4): no equivalents.
+    // 5. CMYK equivalents of the plates — before taking off the colour conversion records:
+    //    their refusal, and the note of an alternate of a not-ready kind, go into the same
+    //    records. An RGB or gray device: no equivalents.
+    //
     let equivalents = match device_planes {
         Some(_) => Ok(()),
         None => device.equivalents(planes),
     };
     *spent = device.spent();
     equivalents?;
-    // The `/Default*` note of the file (brief S1-49, part 2) — before taking off the converter: the
-    // CMYK profile is compared with the output one.
+    // The `/Default*` note of the file — before taking off the converter: the CMYK profile is
+    // compared with the output one.
     let applied = default_applied(&mut device, &outcome.default_applied)?;
     // 6. The gs complaints and not-ready kinds of the colour conversion — a refusal after the pass,
-    //    the planes are discarded (brief S1-15, R11; 'draft' — as gs).
+    //    the planes are discarded ('draft' — as gs).
     let color_notes = device.take_notes();
     let unready = device.unready();
     let unexpected = device.unexpected();
     let refused = device.refused();
-    // The embedded programs read as not embedded, as gs does (brief S1-168, D1): drawn kinds,
-    // never a refusal; into `repairs` below.
+    // The embedded programs read as not embedded, as gs does: drawn kinds, never a refusal;
+    // into `repairs` below.
     let text_notes = device.take_text_warnings();
     let (text_repairs, text_warnings): (Vec<Warning>, Vec<Warning>) =
         (text_notes.into_iter()).partition(|w| w.code == GS_REPAIR);
     let unready_kinds = kinds(&color_notes.skipped);
     let mut repair_kinds = kinds(&color_notes.repairs);
-    // The image kinds along the way (brief S1-17, R3, R16): G — to the gs complaints with the
-    // prefix 'image: ' (the census of the corpus kinds tells them from the complaints of content
-    // and colour), R7+ — its own group.
+    // The image kinds along the way: G — to the gs complaints with the prefix 'image: ' (the
+    // census of the corpus kinds tells them from the complaints of content and colour), R7+ —
+    // its own group.
     let mut images = device.images.take_notes();
     for text in &mut images.repairs {
         text.insert_str(0, "image: ");
     }
-    // An image 'Ilya' kind leaves its image out with the note drawn (S1-263 P5-5); only the stop
-    // variant keeps the page refusal (gs stops on its errors there).
+    // An image 'Ilya' kind leaves its image out with the note drawn; only the stop variant keeps
+    // the page refusal (gs stops on its errors there).
     if doc.gs_stop() {
         repair_kinds.extend(images.repairs.iter().cloned());
     }
-    // The compositor (brief S1-20, R13): gs complaints — 'Ilya'; a kind without a model leaves
-    // its object out with a record, the page's note naming it (S1-263 P5-2).
-    // Its 'Ilya' kind (the soft mask group without `/Group`) is drawn as the draft draws, a drawn
-    // kind (S1-263 P5-5); only the stop variant keeps the page refusal.
+    // The compositor: gs complaints — 'Ilya'; a kind without a model leaves its object out with a
+    // record, the page's note naming it. Its 'Ilya' kind (the soft mask group without `/Group`)
+    // is drawn as the draft draws, a drawn kind; only the stop variant keeps the page refusal.
+    //
     if let Some(compose) = &device.compose {
         if doc.gs_stop() {
             repair_kinds.extend(compose.repairs.iter().cloned());
@@ -4587,19 +4591,19 @@ fn run_attempt(
                 .warn(device::UNMODELLED, device::unmodelled_text(kind));
         }
     }
-    // The gs complaints of shadings (brief S1-19, R8) — to the gs complaints.
+    // The gs complaints of shadings — to the gs complaints.
     let shade_repairs = std::mem::take(&mut device.shading.repairs);
-    // A shading 'Ilya' kind leaves its paint out with the note drawn (S1-263 P5-5); only the stop
-    // variant keeps the page refusal.
+    // A shading 'Ilya' kind leaves its paint out with the note drawn; only the stop variant keeps
+    // the page refusal.
     if doc.gs_stop() {
         repair_kinds.extend(shade_repairs.iter().cloned());
     }
     let shade_warnings = device.shading.take_warnings();
-    // The refusing gs repair kinds of the content (QUEUE line 1032) — in both lists below.
+    // The refusing gs repair kinds of the content — in both lists below.
     let content_kinds = census::refusing_kinds(&outcome);
     if !options.draft {
-        // `R5+` and `R7+` leave their object out (S1-263 P5-5): no page refusal; the draft's list
-        // below keeps them all.
+        // `R5+` and `R7+` leave their object out: no page refusal; the draft's list below keeps
+        // them all.
         let missing = census::after_pass(
             &unexpected,
             &BTreeSet::new(),
@@ -4614,7 +4618,7 @@ fn run_attempt(
         }
     }
     // The gs complaints of the compositor (R13): in a 'draft' drawing goes as in gs, the complaint
-    // — into `repairs` (diff review of step 4, item 6).
+    // — into `repairs`.
     let compose_repairs: Vec<String> = device
         .compose
         .as_ref()
@@ -4625,24 +4629,24 @@ fn run_attempt(
         .as_ref()
         .map(|compose| compose.standard.clone())
         .unwrap_or_default();
-    // Tiling patterns (brief S1-49, part 3): 'by the standard, gs differently' records.
+    // Tiling patterns: 'by the standard, gs differently' records.
     compose_standard.extend(device.tiling_standard.iter().cloned());
-    // A group the standard forbids (brief S1-252, D2, D6): ignored or its form not drawn.
+    // A group the standard forbids: ignored or its form not drawn.
     let compose_content: Vec<String> = device
         .compose
         .as_ref()
         .map(|compose| compose.content.clone())
         .unwrap_or_default();
-    // A group the standard forbids, drawn as gs repairs it (brief S1-252, D2, R7): never a
-    // refusal.
+    // A group the standard forbids, drawn as gs repairs it: never a refusal.
+    //
     let compose_repaired: Vec<String> = device
         .compose
         .as_ref()
         .map(|compose| compose.repaired.clone())
         .unwrap_or_default();
-    // S1-280 P3 M5 (D21): with the viewer appearances off the page leaves out the appearances a
-    // reader draws by its own means, as a gs raster draft draws none: nothing of them is drawn,
-    // and the run's note of each goes (its record: `Device`'s `Sink::omitted`).
+    // With the viewer appearances off the page leaves out the appearances a reader draws by its
+    // own means, as a gs raster draft draws none: nothing of them is drawn, and the run's note
+    // of each goes (its record: `Device`'s `Sink::omitted`).
     warnings.extend(
         (outcome.warnings.into_iter())
             .filter(|w| options.viewer_appearances || !own_appearance_out(w.code, &w.text)),
@@ -4650,22 +4654,22 @@ fn run_attempt(
     warnings.extend(applied);
     warnings.extend(color_notes.warnings);
     warnings.extend(images.warnings.into_iter().map(|t| warning("pdf.image", t)));
-    // An `R7+` image kind of an allowed shape, the image left out (S1-263 P5-5).
+    // An `R7+` image kind of an allowed shape, the image left out.
     warnings.extend(
         std::mem::take(&mut images.unmodelled)
             .into_iter()
             .map(|t| warning(device::UNMODELLED, t)),
     );
-    // An image left out for an external file without data: its own over the image work (brief
-    // S1-263 P2-2), its mask's for any reason (S1-309-P2).
+    // An image left out for an external file without data: its own over the image work, its
+    // mask's for any reason.
     warnings.extend(
         images
             .external
             .into_iter()
             .map(|t| warning("pdf.external_file", t)),
     );
-    // An image key the standard forbids (brief S1-252, D2): the image not drawn or drawn as its
-    // twin, the note naming the clause.
+    // An image key the standard forbids: the image not drawn or drawn as its twin, the note
+    // naming the clause.
     warnings.extend(
         images
             .content
@@ -4696,7 +4700,7 @@ fn run_attempt(
             .map(|t| warning("pdf.gs_repair", t)),
     );
     repairs.extend(color_notes.repairs);
-    // The colour kinds drawn as gs draws them (brief S1-172, D3): never a refusal.
+    // The colour kinds drawn as gs draws them: never a refusal.
     repairs.extend(color_notes.drawn);
     repairs.extend(
         compose_repairs
@@ -4737,8 +4741,8 @@ fn run_attempt(
             &content_kinds,
         );
     }
-    // The page record (brief S1-178 P2, D9): the render assembles its `Rendered` from it as a
-    // served render does.
+    // The page record: the render assembles its `Rendered` from it as a served render does.
+    //
     let tail = Tail {
         warnings,
         shade_warnings: shade_warnings
@@ -4751,7 +4755,7 @@ fn run_attempt(
         pattern_nested: outcome.pattern_nested,
         tk_in_text: outcome.tk_in_text,
         form_resources_differs: outcome.form_resources_differs,
-        // S1-263 P5: not where the page group's `/CS` took its fallback or has no model.
+        // Not where the page group's `/CS` took its fallback or has no model.
         page_cs: page_cs && !device.page_cs_dropped(),
         unpainted: device.unpainted(device_planes.unwrap_or_else(|| planes.count()) + 1),
         omitted: std::mem::take(&mut device.omitted),
@@ -4761,7 +4765,7 @@ fn run_attempt(
     let a = device.take_a(early);
     let cmds = capture.map(|capture| {
         let mut cmds = std::mem::take(&mut *capture.lock().unwrap_or_else(|e| e.into_inner()));
-        // Its lists shrunk to their length (brief S1-181 P3, D5).
+        // Its lists shrunk to their length.
         cmds.shrink();
         cmds
     });
@@ -4786,8 +4790,8 @@ fn run_attempt(
         out,
         spent,
     );
-    // The first pass of a served plan keeps its record for the later passes (brief S1-181 P4,
-    // D2); never in the store.
+    // The first pass of a served plan keeps its record for the later passes; never in the
+    // store.
     if let (Some(budget), Some(_)) = (pass.budget.as_mut(), budget_limit) {
         budget.capture = None;
         if result.is_ok() {
@@ -4795,18 +4799,18 @@ fn run_attempt(
         }
         return result;
     }
-    // The put (brief S1-178 P2, D12): an `Ok` render in one pass on the list path, not cancelled,
-    // whose capture stayed within the store limit; under the held area when phase A cut an image
-    // draw (brief S1-207 P1, D4) or a shading draw (brief S1-230 P1, D3). A capture that dropped
-    // itself past the bound of a cut record leaves its prepared page and a count (S1-301 P1).
+    // The put: an `Ok` render in one pass on the list path, not cancelled, whose capture stayed
+    // within the store limit; under the held area when phase A cut an image draw or a shading
+    // draw. A capture that dropped itself past the bound of a cut record leaves its prepared page
+    // and a count.
     let bytes = record.cmds.as_ref().and_then(list::Capture::bytes);
     let past_bound = (record.cmds.as_ref()).is_some_and(list::Capture::past_bound);
     if let (Ok(_), Some(kept), Some(key)) = (&result, &kept, key)
         && (bytes.is_some() || past_bound)
         && !options.cancel.is_cancelled()
     {
-        // The prepared page of the level beside the record (brief S1-215 P4 (C)), under the key
-        // without the cut.
+        // The prepared page of the level beside the record, under the key without the cut.
+        //
         if let Some((prepared, charge)) = calls {
             let bytes = prepared.bytes();
             kept.put_prepared(key.clone(), Arc::new(prepared), bytes, charge);
@@ -4826,8 +4830,8 @@ fn run_attempt(
     result
 }
 
-/// The walk of a fresh render (brief S1-215 P4 (C)): with a `charge`, through a recorder that
-/// keeps the calls for a prepared page in `calls`.
+/// The walk of a fresh render: with a `charge`, through a recorder that keeps the calls for a
+/// prepared page in `calls`.
 fn walk<'d>(
     fresh: &mut Fresh<'d>,
     page: &Page<'d>,
@@ -4849,9 +4853,9 @@ fn walk<'d>(
     }
 }
 
-/// The `Rendered` of a page from its page record and phase B's outputs (brief S1-178 P2, D9): one
-/// function for a fresh and a served render. Everything that reads the window, the pass or the
-/// band layout is phase B's: the bands, the plates, the window cut and padding.
+/// The `Rendered` of a page from its page record and phase B's outputs: one function for a fresh
+/// and a served render. Everything that reads the window, the pass or the band layout is phase
+/// B's: the bands, the plates, the window cut and padding.
 fn assemble(
     record: &PageRecord,
     mut device: device::Device<'_>,
@@ -4870,8 +4874,8 @@ fn assemble(
     let (head, done, list) = device.finish(stream)?;
     let mut plates = (head, done);
     if !list.is_empty() {
-        // A pass by bands to the sink band by band (brief S1-234 P1, D1 (b)): each band cut to
-        // its window rows; the plates keep the planes without samples.
+        // A pass by bands to the sink band by band: each band cut to its window rows; the
+        // plates keep the planes without samples.
         let mut cut_list = Vec::with_capacity(list.len());
         for (rows, band) in list {
             cut_list.push(match cut {
@@ -4891,8 +4895,8 @@ fn assemble(
             *chunks = cut_list;
         }
     } else if let Some(cut) = cut {
-        // A window (brief S1-177 P1, W1): its columns and rows, unpainted past the page raster; a
-        // page in memory gets all its rows, a pass the rows it holds (the stream pads the others).
+        // A window: its columns and rows, unpainted past the page raster; a page in memory gets
+        // all its rows, a pass the rows it holds (the stream pads the others).
         let out = if streaming {
             cut.window_rows(&rows_held)
         } else {
@@ -4911,8 +4915,8 @@ fn assemble(
     {
         *slot = tail.form_resources_differs;
     }
-    // S1-50 C9: one per page where the page group colour space alone turned the compositor on
-    // (a rule for the whole page: no colour event to compare, D, "count by the rule").
+    // One per page where the page group colour space alone turned the compositor on (a rule
+    // for the whole page: no colour event to compare, D, "count by the rule").
     if let Some(slot) = spent
         .color_gs_differs
         .get_mut(ifpdf_color::ColorKind::PageCs.index())
@@ -4927,8 +4931,8 @@ fn assemble(
     ) {
         warnings.push(warning(ifpdf_content::BY_STANDARD, text));
     }
-    // The kinds Ts1 (brief S1-50, part 1), Ts2, Ts3 (part 2), Ts4 (part 3), Ts5 (Ts5a), Ts6 (part
-    // Ts6), T6 (brief S1-73 P1): a record for each sub-count > 0, with the number.
+    // The kinds Ts1, Ts2, Ts3 (part 2), Ts4 (part 3), Ts5 (Ts5a), Ts6 (part Ts6), T6: a record
+    // for each sub-count > 0, with the number.
     for (text, n) in [
         (GRAY_BY_STANDARD, spent.color.gray_exact),
         (GRAY_FIRST_BY_STANDARD, spent.color.gray_first),
@@ -5107,8 +5111,8 @@ fn dedup(warnings: &mut Vec<Warning>) {
 /// The flags that the device met without a census (guard: the census did not give them).
 pub(crate) type Features = BTreeSet<Feature>;
 
-/// T1 of brief S1-226: the main rule's reserve and its threshold, at a geometry no limit below
-/// takes in one pass (a + H · `row` > M).
+/// The main rule's reserve and its threshold, at a geometry no limit below takes in one pass
+/// (a + H · `row` > M).
 #[cfg(test)]
 mod plan_reserve {
     use super::*;
@@ -5185,7 +5189,7 @@ mod plan_reserve {
 
     /// T1 (b): below C + 2 · `row` (at a + 2 · `row` too) today's fallback, ⌊M / `row`⌋ rows;
     /// from C + 2 · `row` the main rule, ⌊(M − a) / (`row` + ⌊`row` / 3⌋)⌋ rows (the resident
-    /// share, the coordinator's ruling Q1).
+    /// share).
     #[test]
     fn main_rule_starts_at_the_ceilings() {
         let mut options = Options::default();
@@ -5203,8 +5207,8 @@ mod plan_reserve {
     }
 }
 
-/// The plans of a streaming render's passes and an overflow at its first paint (brief S1-181 P4,
-/// T7, T3 (f)).
+/// The plans of a streaming render's passes and an overflow at its first paint.
+///
 #[cfg(test)]
 mod pass_plans {
     use super::*;
@@ -5377,10 +5381,10 @@ mod pass_plans {
         );
     }
 
-    /// D3 (diff review P4, finding 1): a render started again into a one-pass plan stays within
-    /// one set of work limits. The image is drawn twice, the page fits one pass; `image_work` at
-    /// B = 0's count draws the page at B = 0, and refuses it at B > 0, where the attempt's image
-    /// work is charged on top.
+    /// A render started again into a one-pass plan stays within one set of work limits. The
+    /// image is drawn twice, the page fits one pass; `image_work` at B = 0's count draws the
+    /// page at B = 0, and refuses it at B > 0, where the attempt's image work is charged on top.
+    ///
     #[test]
     fn budget_restart_keeps_the_work_limit() {
         let (w, h) = (100usize, 150usize);
@@ -5428,9 +5432,9 @@ mod pass_plans {
     }
 }
 
-/// Brief S1-220: the engine's workers run at the calling thread's priority class. The worker
-/// bodies (`list::Pipeline::work`, the copy of `band::gather`) note their thread and class here
-/// while the test's child process arms the record; other tests leave it unarmed.
+/// The engine's workers run at the calling thread's priority class. The worker bodies
+/// (`list::Pipeline::work`, the copy of `band::gather`) note their thread and class here while
+/// the test's child process arms the record; other tests leave it unarmed.
 #[cfg(test)]
 mod worker_class {
     use std::sync::{Mutex, PoisonError};
@@ -5443,7 +5447,7 @@ mod worker_class {
     /// `Some` — armed: (site, thread, class) of each entry into a worker body.
     static SEEN: Mutex<Option<Seen>> = Mutex::new(None);
 
-    /// Arms the record (brief S1-269 P1, T1c: the workers of phase A; that test runs on macOS).
+    /// Arms the record (the workers of phase A; that test runs on macOS).
     #[cfg(target_os = "macos")]
     pub(crate) fn arm() {
         *SEEN.lock().unwrap_or_else(PoisonError::into_inner) = Some(Vec::new());
@@ -5467,9 +5471,9 @@ mod worker_class {
     /// A render with `threads` 4 (bands of 100 rows, so that the page is not one band) from a
     /// thread set to `QOS_CLASS_UTILITY`: the fill-list workers and the band-copy workers run,
     /// each at the caller's class (a `std::thread` worker starts at
-    /// `QOS_CLASS_DEFAULT` otherwise, `docs/tasks/S1-220/measurements.md`). Run in a child process
-    /// of its own, so that no other test's render adds its workers to the record. Rollback: drop
-    /// `class.apply()` at one site — the test fails.
+    /// `QOS_CLASS_DEFAULT` otherwise). Run in a child process of its own, so that no other test's
+    /// render adds its workers to the record. Rollback: drop `class.apply()` at one site — the
+    /// test fails.
     #[cfg(target_os = "macos")]
     #[test]
     fn workers_take_the_caller_class() {
@@ -5568,8 +5572,8 @@ mod worker_class {
 mod omitted_tail {
     use super::*;
 
-    /// Brief S1-254, "Unit, empty set": a page that leaves nothing out keeps a set with no heap
-    /// and no count, and its term in the page record's charge ([`PageRecord::tables`]) is 0.
+    /// A page that leaves nothing out keeps a set with no heap and no count, and its term in
+    /// the page record's charge ([`PageRecord::tables`]) is 0.
     #[test]
     fn empty_set_holds_nothing() {
         let content = "0 0 1 0 k 10 10 50 50 re f 1 0 0 0 k 100 100 50 50 re f";

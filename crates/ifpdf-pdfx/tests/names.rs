@@ -1,6 +1,6 @@
-//! Name rules of P5 (brief P3v–P6, stage C; design "P5", "Checks"; 15930-7 §6.6, T9): font and
-//! colorant names are UTF-8 after `#xx`, and their bytes outside 33–126 are written `#xx`. Pairs —
-//! Principle (a): rules with an `error` in the mutation minus those of the base = E_r.
+//! Name rules of P5 (design "P5", "Checks"; 15930-7 §6.6, T9): font and colorant names are UTF-8
+//! after `#xx`, and their bytes outside 33–126 are written `#xx`. Pairs — Principle (a): rules
+//! with an `error` in the mutation minus those of the base = E_r.
 use std::collections::BTreeSet;
 
 use ifpdf_conform::{Level, Report};
@@ -98,8 +98,8 @@ fn holders() {
 
 #[test]
 fn names_outside_holders() {
-    // Diff review P5+P6, D2: a raw `/Café` that is not a §6.6 name, beside an escaped colorant of
-    // the same value in the same object, is not read as its spelling.
+    // A raw `/Café` that is not a §6.6 name, beside an escaped colorant of the same value in the
+    // same object, is not read as its spelling.
     let mut base = painted();
     spot(&mut base, "/Caf#C3#A9");
     pair(&base, &[], |m| {
@@ -117,9 +117,9 @@ fn with_entry(entry: &str) -> Base {
 
 #[test]
 fn held_key_segments_are_cut() {
-    // Security review 2026-12-06 (S1-53 P5+P6, 1): a key path of a held name is cut per segment to
-    // 127 bytes plus `…`, as a name in a finding text (PDF Reference 1.6, table C.1). The colorant
-    // of a Separation under a 300-byte resource name.
+    // A key path of a held name is cut per segment to 127 bytes plus `…`, as a name in a finding
+    // text (PDF Reference 1.6, table C.1). The colorant of a Separation under a 300-byte resource
+    // name.
     let long = "A".repeat(300);
     let mut base = painted();
     swap(
@@ -140,10 +140,10 @@ fn held_key_segments_are_cut() {
 
 #[test]
 fn held_names_are_capped() {
-    // Security review 2026-12-06 (S1-53 P5+P6, 1): many names under a long key path. 50 levels of
-    // 300-byte keys (cut to 127 bytes plus `…`, about 6.5 KB of path per name) and 4000 colorants
-    // with byte 0x80 (not UTF-8) are about 26 MB of held names, past the 16 MiB cap: every name is
-    // either found or counted in the `unchecked` text.
+    // Many names under a long key path. 50 levels of 300-byte keys (cut to 127 bytes plus `…`,
+    // about 6.5 KB of path per name) and 4000 colorants with byte 0x80 (not UTF-8) are about 26 MB
+    // of held names, past the 16 MiB cap: every name is either found or counted in the `unchecked`
+    // text.
     const COUNT: usize = 4000;
     let colorants: String = (0..COUNT).map(|i| format!("/#80{i} 0 ")).collect();
     let mut entry = format!("<< /Colorants << {colorants}>> >>");
@@ -177,18 +177,18 @@ fn held_names_are_capped() {
 
 #[test]
 fn escaped_names_in_one_object_are_linear() {
-    // Security review 2026-12-06 (S1-53 P5+P6, 2): 40 000 colorants of one object written with raw
-    // bytes C3 A9: each is found once, and a lookup per raw name is not a scan of the held names.
-    // The check of 40 000 names takes about twice the time of 20 000 (under 2.5, as the bomb
-    // tests of `ifpdf-pdfa` `pdfa_levels`); a scan gives about 4. The times are the least of
-    // `cpu_time::ROUNDS` thread-CPU samples per size, the sizes taking turns (brief S1-106). On
-    // the wall clock the ratio passed 2.5 with more runnable threads than cores (second diff
-    // review of S1-106, 36 copies of this test on 18 cores: up to 4.69), and the 1 s bound of
-    // one sample asserted before reached 0.74 s there. On the thread CPU clock the least pair
-    // still reached 2.74 on Linux CI under four CI runs on one node (93.3 ms and 255.4 ms,
-    // S1-158), so a ratio at or above 2.5 is measured again, up to `cpu_time::TRIES` pairs
-    // (`cpu_time::assert_ratio_below`): a stretch of load passes, a scan is red on every try.
-    // The check runs on the calling thread.
+    // 40 000 colorants of one object written with raw bytes C3 A9: each is found once, and a
+    // lookup per raw name is not a scan of the held names. The check of 40 000 names takes about
+    // twice the time of 20 000 (under 2.5, as the bomb tests of `ifpdf-pdfa` `pdfa_levels`); a
+    // scan gives about 4. The times are the least of `cpu_time::ROUNDS` thread-CPU samples per
+    // size, the sizes taking turns. On the wall clock the ratio passed 2.5 with more runnable
+    // threads than cores (up to 4.69), and the 1 s bound of one sample asserted before reached
+    // 0.74 s there. On the thread CPU clock the least pair still reached 2.74 on Linux CI under
+    // four CI runs on one node (93.3 ms and 255.4 ms), so a ratio at or above 2.5 is measured
+    // again, up to `cpu_time::TRIES` pairs (`cpu_time::assert_ratio_below`): a stretch of load
+    // passes, a scan is red on every try. The check runs on the calling thread.
+    //
+    //
     const COUNT: usize = 40_000;
     let sizes = [COUNT / 2, COUNT];
     let bases = sizes.map(|count| {
@@ -205,9 +205,9 @@ fn escaped_names_in_one_object_are_linear() {
     });
 }
 
-/// A §6.6 name past a reference chain (S1-144 P1, T1, row S11): a Separation name given through a
-/// link (object 16, whose value is `15 0 R`, ISO 32000-2 §7.3.10) is spelled in the object at the
-/// chain's end, the holder of its finding, as when given straight.
+/// A §6.6 name past a reference chain: a Separation name given through a link (object 16, whose
+/// value is `15 0 R`, ISO 32000-2 §7.3.10) is spelled in the object at the chain's end, the
+/// holder of its finding, as when given straight.
 #[test]
 fn held_name_reference_chains() {
     let findings = |reference: &str, link: &str| {

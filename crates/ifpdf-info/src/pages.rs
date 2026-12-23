@@ -1,5 +1,5 @@
-//! Pages and lists of the document (brief S1-9, R3–R8, R11–R13): page record, census, page groups,
-//! call limit.
+//! Pages and lists of the document: page record, census, page groups, call limit.
+//!
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -49,16 +49,16 @@ struct InkAcc {
     dropped: Option<Pages>,
     /// Definitions in the order of first registration: the key of the value and the record.
     definitions: Vec<(Key, InkDefData)>,
-    /// Key of the value → number in `definitions` (diff review S1-43 part 1, M2a: no pass over the
-    /// list for every page).
+    /// Key of the value → number in `definitions` (no pass over the list for every page).
+    ///
     positions: BTreeMap<Key, usize>,
 }
 
 /// Definition key by value: SHA-256 of the canonical record.
 type Key = [u8; 32];
 
-/// Ink definition of the first registration on a page (brief S1-43, R2): the key by value and the
-/// record without pages.
+/// Ink definition of the first registration on a page: the key by value and the record without
+/// pages.
 pub type Def = (Key, InkDefData);
 
 fn mark(pages: &mut Option<Pages>, number: u32) {
@@ -81,11 +81,11 @@ pub struct Book {
     /// same shortest round-trip form that `serde_json` writes.
     index: BTreeMap<String, usize>,
     inks: BTreeMap<(InkKind, Vec<u8>), InkAcc>,
-    /// Spot inks by the first registration in the document: page by page (R2 S1-43).
+    /// Spot inks by the first registration in the document: page by page.
     registered: Vec<Vec<u8>>,
     registered_set: BTreeSet<Vec<u8>>,
     spaces: BTreeMap<(&'static str, u32), (BTreeSet<Context>, Pages)>,
-    /// The profiles of drawing by `(sha256, components)` (brief S1-191, D4).
+    /// The profiles of drawing by `(sha256, components)`.
     profiles: BTreeMap<(String, u32), (ProfileData, BTreeSet<Context>, Pages)>,
     fonts: BTreeMap<FontKey, (BTreeSet<Context>, Pages)>,
     images: BTreeMap<ObjId, ImageAcc>,
@@ -101,27 +101,27 @@ pub struct Lists {
     pub profiles: Vec<ProfileUseData>,
     pub fonts: Vec<FontData>,
     pub images: Vec<ImageData>,
-    /// The pages' `/PieceInfo` trees (brief S1-213, D3), with `trees`.
+    /// The pages' `/PieceInfo` trees, with `trees`.
     pub piece_info: Option<Vec<crate::data::PieceInfoData>>,
-    /// The halftones in effect (brief S1-213, D4), with screening.
+    /// The halftones in effect, with screening.
     pub screening: Option<Vec<crate::data::ScreenData>>,
-    /// The inks painted under each set of layers (brief S1-259 P2), with `layer_inks`.
+    /// The inks painted under each set of layers, with `layer_inks`.
     pub layer_inks: Option<Vec<crate::data::LayerInks>>,
-    /// The forms the pages paint (brief S1-261), with `forms`.
+    /// The forms the pages paint, with `forms`.
     pub forms: Option<Vec<crate::data::FormData>>,
-    /// The features with every optional content shown (brief S1-313, D1), with `features_shown`.
+    /// The features with every optional content shown, with `features_shown`.
     pub features_shown: Option<Vec<ShownFeatures>>,
 }
 
-/// What a collection asks beyond the lists (brief S1-213, D1).
+/// What a collection asks beyond the lists.
 pub struct Ask<'a> {
-    /// The evaluator of the equivalents of ink definitions (R2 S1-43).
+    /// The evaluator of the equivalents of ink definitions.
     pub hook: Option<Equivalent>,
     /// The sampler of the `/DotGain` functions.
     pub sample: Option<crate::Sample>,
     /// The profiles of drawing are read (`info`; `inks_with` reads none). Every route, `inks_with`
     /// included, reads the output intents and the profiles of ICCBased CMYK colours and groups
-    /// compared with the first intent's profile (brief S1-264, D1 (g)), into `decoded`.
+    /// compared with the first intent's profile, into `decoded`.
     pub profiles: bool,
     /// The output intents whose `/MixingHints` are read (`inks_with`: none).
     pub intents: &'a [ifpdf_model::OutputIntent],
@@ -129,27 +129,27 @@ pub struct Ask<'a> {
     pub trees: bool,
     /// The screening level.
     pub screening: crate::Screening,
-    /// The layer inks (brief S1-259 P2), with `Request::layer_inks`.
+    /// The layer inks, with `Request::layer_inks`.
     pub layer_inks: Option<LayerAsk<'a>>,
-    /// The forms (brief S1-261), with `Request::forms`.
+    /// The forms, with `Request::forms`.
     pub forms: Option<FormsAsk<'a>>,
     /// The interpreter of the run with every optional content shown, with
-    /// `Request::features_shown` (brief S1-313, D2).
+    /// `Request::features_shown`.
     pub features_shown: Option<&'a Interpreter<'a>>,
 }
 
-/// What the forms need of the call (brief S1-261, D3, D8).
+/// What the forms need of the call.
 pub struct FormsAsk<'a> {
     /// The interpreter of the run with every optional content shown, with `forms_hidden`.
     pub second: Option<&'a Interpreter<'a>>,
     /// The groups of `layers`, in order.
     pub groups: &'a [ObjId],
-    /// The layers as the first run reads them, in a reading of their own (brief S1-313, D3).
+    /// The layers as the first run reads them, in a reading of their own.
     pub verdicts: &'a ifpdf_model::Layers<'a>,
 }
 
-/// The runs with every optional content shown a page read may make (brief S1-259 P2, D6; brief
-/// S1-261, D8; brief S1-313, D2): one interpreter, and who asks for its run.
+/// The runs with every optional content shown a page read may make: one interpreter, and who
+/// asks for its run.
 #[derive(Clone, Copy)]
 struct Seconds<'a> {
     all: Option<&'a Interpreter<'a>>,
@@ -160,14 +160,14 @@ struct Seconds<'a> {
 }
 
 /// What the runs with every optional content shown spent without `layer_inks`, apart from the
-/// call's work (brief S1-261, D8).
+/// call's work.
 struct Hidden {
     spent: Work,
     /// The ceiling notes were given: no further run.
     said: bool,
 }
 
-/// What the layer inks need of the call (brief S1-259 P2, D5, D6).
+/// What the layer inks need of the call.
 pub struct LayerAsk<'a> {
     /// The interpreter of the run with every optional content shown.
     pub second: &'a Interpreter<'a>,
@@ -176,7 +176,7 @@ pub struct LayerAsk<'a> {
 }
 
 /// The state a page read borrows from the call: the tree budget, the screening, the `/PieceInfo`
-/// groups, the output intent's profile (brief S1-264, D1 (g)).
+/// groups, the output intent's profile.
 pub struct Carry<'a> {
     pub budget: crate::tree::Budget,
     screen: Option<crate::screen::Screen>,
@@ -188,7 +188,7 @@ pub struct Carry<'a> {
     hidden: Hidden,
 }
 
-/// The features with every optional content shown, grouped by the list (brief S1-313, D1).
+/// The features with every optional content shown, grouped by the list.
 #[derive(Default)]
 struct Shown {
     list: Vec<ShownFeatures>,
@@ -224,7 +224,7 @@ struct Pieces {
     by: BTreeMap<[u8; 32], usize>,
 }
 
-/// The profile objects of drawing read in a call (brief S1-191, D5): a failed read is `None`.
+/// The profile objects of drawing read in a call: a failed read is `None`.
 type Read = BTreeMap<ObjId, Option<ProfileData>>;
 
 impl Book {
@@ -297,7 +297,7 @@ impl Book {
         for key in facts.painted {
             mark(&mut self.inks.entry(key).or_default().painted, number);
         }
-        // The process inks of any other space (brief S1-264, D1).
+        // The process inks of any other space.
         for (plane, name) in ifpdf_content::PROCESS_NAMES.iter().enumerate() {
             if facts.process & (1 << plane) != 0 {
                 let key = (InkKind::Process, name.to_vec());
@@ -384,7 +384,7 @@ impl Book {
                 },
             )
             .collect();
-        // Name first, as `fonts` (brief S1-191, D4): `null` first, then the bytes, then the count.
+        // Name first, as `fonts`: `null` first, then the bytes, then the count.
         profiles.sort_by(|a, b| {
             (&a.profile.description, &a.profile.sha256, a.components).cmp(&(
                 &b.profile.description,
@@ -443,9 +443,9 @@ impl Book {
     }
 }
 
-/// Plate order of the document (R2 S1-43): `Cyan` 1, `Magenta` 2, `Yellow` 3, `Black` 4; spot inks
-/// by first registration from 5; spot inks without a registration — by the bytes of the name; `All`
-/// — last.
+/// Plate order of the document: `Cyan` 1, `Magenta` 2, `Yellow` 3, `Black` 4; spot inks by first
+/// registration from 5; spot inks without a registration — by the bytes of the name; `All` — last.
+///
 fn order<'k>(
     registered: &[Vec<u8>],
     keys: impl Iterator<Item = &'k (InkKind, Vec<u8>)>,
@@ -479,7 +479,7 @@ fn order<'k>(
     order
 }
 
-/// Definitions of first registrations of a page in the order of `outcome.inks.spots` (R2 S1-43).
+/// Definitions of first registrations of a page in the order of `outcome.inks.spots`.
 fn definitions(
     doc: &Document,
     page: u32,
@@ -488,8 +488,8 @@ fn definitions(
     hook: Option<Equivalent>,
     sigs: &mut Sigs,
 ) -> Vec<Option<Def>> {
-    // Signatures of bases by name — once per page (security review: a set by signature instead of
-    // pairwise comparison).
+    // Signatures of bases by name — once per page (a set by signature instead of pairwise
+    // comparison).
     let mut bases: BTreeMap<&Name, BTreeSet<Vec<u8>>> = BTreeMap::new();
     for (name, list) in &facts.bases {
         let set = list
@@ -563,7 +563,7 @@ fn definition(
     };
     // Value of a definition: number of components, component, alternate, function; the record key —
     // also the kind of the source. Unknown part of a signature (depth limit, budget, read error) —
-    // the equivalent is not taken from the cache and not put into it (diff review part 1, Zh3).
+    // the equivalent is not taken from the cache and not put into it.
     sigs.unknown = false;
     sigs.direct = false;
     let mut hasher = Sha256::new();
@@ -580,8 +580,8 @@ fn definition(
     });
     hasher.update(value);
     // Unknown part of the signature of a direct value (deeper than the limit, a value without an
-    // object): the key is the registration's own (page, number), such definitions are not merged
-    // (re-review of the fixes, M2).
+    // object): the key is the registration's own (page, number), such definitions are not
+    // merged.
     if sigs.direct {
         hasher.update(format!(" ?{} {}", at.0, at.1));
     }
@@ -627,21 +627,21 @@ const SIG_DECODED: usize = 256 << 20;
 /// Common budget of bytes of the canonical record for all signatures of a call.
 const SIG_BYTES: usize = 64 << 20;
 
-/// Common decompression budget of the equivalent hook for the whole collection (security review).
+/// Common decompression budget of the equivalent hook for the whole collection.
 const EQUIVALENT_DECODED: usize = 256 << 20;
 
 /// Signature of a reference closed in a cycle.
 const SIG_CYCLE: &[u8] = b"@";
 
 /// Signature of an unknown part (beyond the depth or the budget, a read error) of the object `id`:
-/// own for each object, so that different objects do not coincide (diff review of part 1, Zh3).
+/// own for each object, so that different objects do not coincide.
 fn unknown_sig(id: ObjId) -> Vec<u8> {
     format!("?{} {}", id.num, id.r#gen).into_bytes()
 }
 
-/// Canonical record of values by value (R2 S1-43): dictionaries — by keys, streams — the dictionary
-/// without the encoding keys and the SHA-256 of the decompressed data; a reference — the SHA-256 of
-/// the object's record (fixed size: a DAG of references does not inflate the record), records of
+/// Canonical record of values by value: dictionaries — by keys, streams — the dictionary without
+/// the encoding keys and the SHA-256 of the decompressed data; a reference — the SHA-256 of the
+/// object's record (fixed size: a DAG of references does not inflate the record), records of
 /// objects — in the call cache. Decompression and the record — in the common budgets of the call,
 /// beyond them — `?`.
 pub struct Sigs {
@@ -650,7 +650,7 @@ pub struct Sigs {
     /// The signature since the last reset has an unknown part.
     pub(crate) unknown: bool,
     /// The unknown part is in a direct value, outside references (a reference has its own for the
-    /// object): the definition key is the registration's own (re-review of the fixes, M2).
+    /// object): the definition key is the registration's own.
     pub(crate) direct: bool,
     /// Signature limit: the record or decompression budget ran out, the depth exceeds `SIG_DEPTH`
     /// (note `info.limit`).
@@ -691,8 +691,8 @@ fn digest(out: Vec<u8>) -> Vec<u8> {
 }
 
 impl Sigs {
-    /// The decompression budget of the hooks for the whole collection (brief S1-213, D2: the
-    /// `/DotGain` samples share it with the equivalents).
+    /// The decompression budget of the hooks for the whole collection (the `/DotGain`
+    /// samples share it with the equivalents).
     pub(crate) fn hook_work(&mut self) -> &mut ifpdf_model::filter::Work {
         &mut self.hook_work
     }
@@ -932,8 +932,8 @@ const KINDS: [(BoxKind, BoxName); 5] = [
     (BoxKind::Art, BoxName::ArtBox),
 ];
 
-/// Boxes, given and given as in the file (R8; S1-42 R5 — the corners of `Page::declared` from the
-/// same read, ascending, without clamping); model warnings — in `warnings`.
+/// Boxes, given and given as in the file (R8); model warnings — in `warnings`.
+///
 fn boxes(
     page: &Page<'_>,
     notes: &mut Vec<(&'static str, String)>,
@@ -992,7 +992,7 @@ fn read<'a>(
             return (data, None);
         }
         // A number from `1..=page_count()`: the page always exists, but an empty record without
-        // `error` must not happen (diff review S1-9, item 6).
+        // `error` must not happen.
         None => {
             let error = Error::new(
                 ErrorKind::Malformed,
@@ -1003,9 +1003,9 @@ fn read<'a>(
         }
     };
     let page_number = u32::try_from(number).unwrap_or(u32::MAX);
-    // The page's own `/PieceInfo` (not inheritable, ISO 32000-2 Table 31; brief S1-213, D3): read
-    // before anything that may fail the page, as only a page in `unread` is not read (diff review
-    // S1-213, DR1).
+    // The page's own `/PieceInfo` (not inheritable, ISO 32000-2 Table 31): read before anything
+    // that may fail the page, as only a page in `unread` is not read.
+    //
     if let Some(pieces) = carry.pieces.as_mut()
         && let Some(found) = page.dict().get(b"PieceInfo")
     {
@@ -1068,8 +1068,8 @@ fn read<'a>(
                 printed: 0,
             });
         entry.count = entry.count.saturating_add(1);
-        // A widget with no field, marked under the gs reading, gs draws nothing of (brief S1-150,
-        // D1; measure `s1150_widget`): counted, not printed. The run notes it.
+        // A widget with no field, marked under the gs reading, gs draws nothing of: counted, not
+        // printed. The run notes it.
         if annotation.printed() && !annotation.no_field() {
             entry.printed = entry.printed.saturating_add(1);
         }
@@ -1109,8 +1109,8 @@ fn read<'a>(
     let mut forms = census.forms.take();
     // Optional content hid something: the layer inks of the page, with `forms_hidden` its forms,
     // and with `features_shown` the features beside the printed ones come from the run with every
-    // optional content shown, and nothing else of that run is kept (brief S1-259 P2, D6; brief
-    // S1-261, D8; brief S1-313, D2).
+    // optional content shown, and nothing else of that run is kept.
+    //
     let layers_shown = hidden && layered.is_some() && second.layers;
     let mut forms_shown = hidden && forms.is_some() && second.forms;
     let features_asked = hidden && carry.shown.is_some() && second.features;
@@ -1150,7 +1150,7 @@ fn read<'a>(
             if layers_shown && let Some(mut lent) = layered.take() {
                 lent.drop_page();
                 all.layered = Some(lent);
-                // The layer inks take the rule of the other lists (brief S1-264, D3).
+                // The layer inks take the rule of the other lists.
                 all.intent = carry.intent.take();
             }
             if forms_shown && let Some(mut lent) = forms.take() {
@@ -1255,12 +1255,12 @@ fn read<'a>(
 }
 
 /// All pages: the call limit is checked before each one (R12). `hook` — the evaluator of the
-/// equivalent of ink definitions (R2 S1-43). `cancel` is polled at the top of each page, before the
-/// call limit, and before each profile read (brief S1-191, D2): a set flag stops the loop, and the
-/// caller turns the call into `info.cancelled`. `profiles` — the profiles of drawing are read
-/// (`info`; `inks_with` reads none). Every route reads the output intents, and the profiles that
-/// D1 (g) of brief S1-264 compares with the first intent's, each page within the room the call's
-/// `decoded` ceiling leaves; those reads count into `decoded`.
+/// equivalent of ink definitions. `cancel` is polled at the top of each page, before the call
+/// limit, and before each profile read: a set flag stops the loop, and the caller turns the call
+/// into `info.cancelled`. `profiles` — the profiles of drawing are read (`info`; `inks_with` reads
+/// none). Every route reads the output intents, and the profiles compared with the first intent's,
+/// each page within the room the call's `decoded` ceiling leaves; those reads count into `decoded`.
+///
 pub fn collect<'a>(
     doc: &'a Document,
     interpreter: &Interpreter<'_>,
@@ -1272,8 +1272,8 @@ pub fn collect<'a>(
 ) -> Lists {
     let hook = ask.hook;
     let profiles = ask.profiles;
-    // The output intent of D1 (g) of brief S1-264: the profile of the item at place 0. A refused
-    // set or a missing profile gives none, with no note: `info` notes the intents.
+    // The profile of the item at place 0. A refused set or a missing profile gives none, with no
+    // note: `info` notes the intents.
     let intent = doc.output_intents().ok().and_then(|intents| {
         intents
             .value
@@ -1474,9 +1474,9 @@ pub fn collect<'a>(
     lists
 }
 
-/// A profile object of drawing read as the output intents read theirs (brief S1-191, D5): the
-/// profile or `None` on a failure, and the decoded bytes. The notes go to page `number`, the page
-/// of its first use.
+/// A profile object of drawing read as the output intents read theirs: the profile or `None` on a
+/// failure, and the decoded bytes. The notes go to page `number`, the page of its first use.
+///
 fn profile(
     doc: &Document,
     id: ObjId,
@@ -1499,7 +1499,7 @@ fn profile(
     read
 }
 
-/// Thread CPU time for the time bound of the tests below (brief S1-152).
+/// Thread CPU time for the time bound of the tests below.
 #[cfg(test)]
 #[allow(unsafe_code)]
 #[path = "../../ifpdf-cos/tests/cpu_time/mod.rs"]
@@ -1552,9 +1552,9 @@ pub(crate) mod tests {
         .expect("file")
     }
 
-    /// S2 of the diff review of part 1: `count` times `/DeviceRGB cs` (a new colour space for each
-    /// operator) and one `/S cs` — among the installed spaces of the page there is one Separation:
-    /// addresses of device spaces are not kept.
+    /// `count` times `/DeviceRGB cs` (a new colour space for each operator) and one `/S cs` —
+    /// among the installed spaces of the page there is one Separation: addresses of device spaces
+    /// are not kept.
     #[test]
     fn device_cs_does_not_grow_set() {
         let count = 1_000_000;
@@ -1606,9 +1606,9 @@ pub(crate) mod tests {
         assert_eq!(facts.set.len(), 1);
     }
 
-    /// Zh3 of the diff review of part 1: the budget of the signature record ran out — the
-    /// signatures of two different functions differ (the unknown part is the object's own), the
-    /// limit mark is present.
+    /// The budget of the signature record ran out — the signatures of two different functions
+    /// differ (the unknown part is the object's own), the limit mark is present.
+    ///
     #[test]
     fn unknown_signature_is_per_object() {
         let doc = file(&[
@@ -1678,9 +1678,9 @@ pub(crate) mod tests {
         assert_eq!(sigs.equivalents.len(), 1);
     }
 
-    /// M2a of the diff review S1-43 of part 1: 4·10⁴ pages, each with its own ink definition X —
-    /// the page definition is found by the key map, not by a pass over the list (by a pass — 8·10⁸
-    /// key comparisons). The time threshold — with a margin ×20.
+    /// 4·10⁴ pages, each with its own ink definition X — the page definition is found by the key
+    /// map, not by a pass over the list (by a pass — 8·10⁸ key comparisons). The time threshold —
+    /// with a margin ×20.
     #[test]
     fn book_definitions_by_map() {
         let count = 40_000u32;
@@ -1691,9 +1691,9 @@ pub(crate) mod tests {
             },
             ..Outcome::default()
         };
-        // The time is the least of `cpu_time::ROUNDS` thread-CPU samples (brief S1-152): one
-        // wall-clock sample also measures the load of the machine. The work runs on the calling
-        // thread.
+        // The time is the least of `cpu_time::ROUNDS` thread-CPU samples: one wall-clock sample
+        // also measures the load of the machine. The work runs on the calling thread.
+        //
         let mut last = None;
         let [elapsed] = cpu_time::least(cpu_time::ROUNDS, |_| {
             let mut book = Book::default();
@@ -1740,9 +1740,9 @@ pub(crate) mod tests {
         file(&objects)
     }
 
-    /// DAG bomb (security review of part 1): the signature of a reference has a fixed size, the
-    /// whole record is linear in the number of objects, not 2^depth copies of the leaf; the
-    /// signature still distinguishes values and repeats on the same input.
+    /// DAG bomb: the signature of a reference has a fixed size, the whole record is linear in
+    /// the number of objects, not 2^depth copies of the leaf; the signature still distinguishes
+    /// values and repeats on the same input.
     #[test]
     fn bomb_signature_dag_is_linear() {
         let doc = dag(b'a');
@@ -1777,10 +1777,10 @@ pub(crate) mod tests {
         None
     }
 
-    /// Item 1 of the diff review of S1-191 P1: the hook sets the flag in `definitions`, after the
-    /// census and before the profile reads of the page, so the poll before each read leaves the
-    /// 1-byte profile unread and no note names it; with no flag the same page reads it and notes
-    /// that it is shorter than the ICC header.
+    /// The hook sets the flag in `definitions`, after the census and before the profile reads of
+    /// the page, so the poll before each read leaves the 1-byte profile unread and no note names
+    /// it; with no flag the same page reads it and notes that it is shorter than the ICC header.
+    ///
     #[test]
     fn profile_reads_poll_the_flag() {
         let content = b"/S cs 1 scn 0 0 1 1 re f /P cs 0.5 sc 0 0 1 1 re f";

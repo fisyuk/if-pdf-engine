@@ -1,7 +1,7 @@
-//! A5 of the S1-17 brief (the `ifpdf-image` part): bombs at `image_bytes` = `codec_memory` = 256
-//! MiB. `#[ignore]`, release: `cargo test --release -p ifpdf-image --test bombs -- --ignored`. The
-//! heap peak — by a counting allocator per thread: the tests run in parallel, `ifpdf-image` starts
-//! no threads of its own.
+//! Bombs at `image_bytes` = `codec_memory` = 256 MiB. `#[ignore]`, release: `cargo test --release
+//! -p ifpdf-image --test bombs -- --ignored`. The heap peak — by a counting allocator per thread:
+//! the tests run in parallel, `ifpdf-image` starts no threads of its own.
+//!
 mod common;
 #[path = "../../ifpdf-cos/tests/cpu_time/mod.rs"]
 mod cpu_time;
@@ -15,7 +15,7 @@ use ifpdf_image::{Error, Limits};
 
 /// Counts the allocations of only the thread where counting is on (`peak_of`): allocations of other
 /// threads — of other tests and of libtest itself — do not enter the peak (as in
-/// `ifpdf-plates/tests/rules.rs`; queue line S1-16 2026-11-29).
+/// `ifpdf-plates/tests/rules.rs`).
 struct Counting;
 
 thread_local! {
@@ -248,7 +248,7 @@ fn png_predictor_streams() {
 }
 
 /// Data of 10 bytes for an unfiltered row of 2^31 bytes: no row, the E1 note, the row is not
-/// allocated. E1 without a codec is drawn as gs draws it, in `drawn` (brief S1-96 P2, decision R).
+/// allocated. E1 without a codec is drawn as gs draws it, in `drawn`.
 #[test]
 #[ignore]
 fn short_data_of_huge_width_is_repair() {
@@ -411,8 +411,8 @@ fn refusal(
     );
     let doc = open(&bytes);
     let image = images(&doc).remove(0);
-    // The time is thread CPU time (brief S1-152): the open and the rows run on the calling
-    // thread, and the wall clock also measures the load of the machine.
+    // The time is thread CPU time: the open and the rows run on the calling thread, and
+    // the wall clock also measures the load of the machine.
     let (time, (error, used)) = cpu_time::spent(|| {
         peak_of(|| {
             let mut work = ifpdf_model::filter::Work::new(work);
@@ -448,17 +448,17 @@ fn jbig2_refusal(
     refusal(&dict, data, objects, &limits, usize::MAX)
 }
 
-/// JBIG2 bypassing `codec_memory` (diff review of part 1, item 3): `hayro-jbig2` allocates the
-/// region raster by its sides and takes the page with the smallest segment number. Both bombs are
-/// R7+ by the segment scan, before `hayro-jbig2`. The peak and the time go to stderr. The texts
-/// are English since S1-79 (part P3–P9: user-visible messages in English).
+/// JBIG2 bypassing `codec_memory`: `hayro-jbig2` allocates the region raster by its sides and
+/// takes the page with the smallest segment number. Both bombs are R7+ by the segment scan,
+/// before `hayro-jbig2`. The peak and the time go to stderr.
+///
 #[test]
 #[ignore]
 fn jbig2_region_and_page_bombs_are_r7_plus() {
     let region = jbig2_huge_tpgdon_region();
     let cases = [
         // Page 1 × 1 and region 65 535²: refused by the sum of region areas since a region larger
-        // than the page is drawn clipped, as gs draws it (brief S1-280-P3i, I4).
+        // than the page is drawn clipped, as gs draws it.
         (
             "sum of region areas",
             [jbig2_page(0, 1, 1), jbig2_segment(1, 39, &region)].concat(),
@@ -498,11 +498,11 @@ fn jbig2_region_and_page_bombs_are_r7_plus() {
     }
 }
 
-/// A `hayro-jbig2` raster is u32 words, 4·⌈w/32⌉ bytes per row (re-review of the part 1 fixes,
-/// finding 2): 256 intermediate regions 1 × 65 535 on a page of 4096² (the sum of areas 16 776 960
-/// is less than the page area, the area rule does not act) at `codec_memory` 64 MiB — by ⌈w/8⌉ the
-/// estimate is 23 117 760 B within the limit, by words — 73 448 640 B, a refusal before
-/// decompression.
+/// A `hayro-jbig2` raster is u32 words, 4·⌈w/32⌉ bytes per row: 256 intermediate regions 1 × 65
+/// 535 on a page of 4096² (the sum of areas 16 776 960 is less than the page area, the area rule
+/// does not act) at `codec_memory` 64 MiB — by ⌈w/8⌉ the estimate is 23 117 760 B within the
+/// limit, by words — 73 448 640 B, a refusal before decompression.
+///
 #[test]
 #[ignore]
 fn jbig2_word_rasters_are_codec_memory() {
@@ -529,9 +529,9 @@ fn jbig2_word_rasters_are_codec_memory() {
     assert!(used < 16 << 20, "peak {used}");
 }
 
-/// JBIG2 time by the number of regions (re-review of the part 1 fixes, finding 1; k = 4 — the
-/// coordinator's decision): a page of 4096² and 40 immediate regions of 4096² with TPGDON (~180
-/// bytes each; without the rule — `Ok` in seconds) — R7+ by the segment scan, before `hayro-jbig2`.
+/// JBIG2 time by the number of regions: a page of 4096² and 40 immediate regions of 4096² with
+/// TPGDON (~180 bytes each; without the rule — `Ok` in seconds) — R7+ by the segment scan, before
+/// `hayro-jbig2`.
 #[test]
 #[ignore]
 fn jbig2_many_regions_are_r7_plus() {
@@ -552,11 +552,11 @@ fn jbig2_many_regions_are_r7_plus() {
     assert!(used < 16 << 20, "peak {used}");
 }
 
-/// The memory of `hayro-jbig2` segment headers — 192 bytes per segment and 4 per reference
-/// (re-review of the part 1 fixes, finding 3; measurement — `measurements.md`, M5): a page 1 × 1
-/// and 4·10⁶ empty segments of kind 52 in the data or in `/JBIG2Globals`, a segment with 2^26
+/// The memory of `hayro-jbig2` segment headers — 192 bytes per segment and 4 per reference: a page
+/// 1 × 1 and 4·10⁶ empty segments of kind 52 in the data or in `/JBIG2Globals`, a segment with 2^26
 /// references — at `codec_memory` 256 MiB a refusal before decompression, the peak is a copy of the
 /// input.
+///
 #[test]
 #[ignore]
 fn jbig2_segment_headers_are_codec_memory() {
@@ -606,10 +606,10 @@ fn jbig2_segment_headers_are_codec_memory() {
     }
 }
 
-/// The codec input is decompressed within the page's `image_work` remainder (re-review of the part
-/// 1 fixes, finding 4): Flate of 256 MiB of zeros before DCT (the input is read in rows), JBIG2 and
-/// JPX (the input and `/JBIG2Globals` are read at opening) with a page remainder of 1 MiB — `Limit
-/// image_work` without decompression up to `image_bytes`.
+/// The codec input is decompressed within the page's `image_work` remainder: Flate of 256 MiB of
+/// zeros before DCT (the input is read in rows), JBIG2 and JPX (the input and `/JBIG2Globals` are
+/// read at opening) with a page remainder of 1 MiB — `Limit image_work` without decompression up to
+/// `image_bytes`.
 #[test]
 #[ignore]
 fn codec_input_stops_at_page_work() {
@@ -725,8 +725,8 @@ fn dct_progressive_bombs_are_facade_limits() {
         usize::MAX,
     );
     eprintln!("20,000²: {error:?}, peak {used} B, {elapsed:?}");
-    // `need` is libjpeg's coefficient buffer (diff review of steps 4–5, item 8): 2 500 × 2 500
-    // blocks of 64 coefficients of 2 bytes (`jdcoefct.c`, `jinit_d_coef_controller`).
+    // `need` is libjpeg's coefficient buffer: 2 500 × 2 500 blocks of 64 coefficients of 2
+    // bytes (`jdcoefct.c`, `jinit_d_coef_controller`).
     assert_eq!(
         error,
         Some(Error::Limit {
@@ -738,11 +738,11 @@ fn dct_progressive_bombs_are_facade_limits() {
     assert!(used < 1 << 20, "peak {used}");
 }
 
-/// A5 (diff review of steps 4–5, item 2): a progressive gray 23 000², 499 empty DC scans, 5 KB of
-/// input, default limits and `image_work` 2^35 (R13). Each libjpeg scan passes through the whole
-/// coefficient buffer: without the charge before decompression — `Ok` in 12.8 s and RSS 1.59 GB
-/// (the reviewer's measurement). The charge of output × scans — `Limit image_work` before
-/// decompression.
+/// A progressive gray 23 000², 499 empty DC scans, 5 KB of input, default limits and `image_work`
+/// 2^35 (R13). Each libjpeg scan passes through the whole coefficient buffer: without the charge
+/// before decompression — `Ok` in 12.8 s and RSS 1.59 GB. The charge of output × scans — `Limit
+/// image_work` before decompression.
+///
 #[test]
 #[ignore]
 fn dct_many_scans_are_image_work() {
@@ -757,7 +757,7 @@ fn dct_many_scans_are_image_work() {
         "/Width {side} /Height {side} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /DCTDecode"
     );
     let page = 1usize << 35;
-    // The least of `cpu_time::ROUNDS` samples (brief S1-152).
+    // The least of `cpu_time::ROUNDS` samples.
     let mut last = None;
     let [elapsed] = cpu_time::least(cpu_time::ROUNDS, |_| {
         let (error, used, time) =

@@ -334,9 +334,9 @@ fn psd_names_and_values() {
     }
 }
 
-/// An unnamed channel with colourant is free space with the plate `All` (`research/23` §1.4): a
-/// plane with an empty name in channel order (brief S1-15, R13; the expectation was changed — it
-/// was 'read error').
+/// An unnamed channel with colourant is free space with the plate `All`: a plane with an empty
+/// name in channel order (the expectation was changed — it was 'read error').
+///
 #[test]
 fn psd_empty_name_with_ink_is_a_plane() {
     let channels = cmyk_channels(
@@ -736,8 +736,8 @@ fn composite_refusals() {
     assert_eq!(tiff_composite(&plate, MAX).unwrap_err().kind, Unsupported);
 }
 
-/// BigTIFF (version 43, brief S1-36, R8 (z)) with the same strips as `write_tiff`: the strip
-/// offsets are LONG8 (type 16), the IFD has 8-byte counts and values.
+/// BigTIFF (version 43) with the same strips as `write_tiff`: the strip offsets are LONG8
+/// (type 16), the IFD has 8-byte counts and values.
 pub(crate) fn write_bigtiff(spec: TiffSpec, values: &[u16]) -> Vec<u8> {
     let classic = write_tiff(spec, values);
     let rd = |at: usize| u32::from_le_bytes(classic[at..at + 4].try_into().unwrap());
@@ -799,8 +799,8 @@ pub(crate) fn write_bigtiff(spec: TiffSpec, values: &[u16]) -> Vec<u8> {
     out
 }
 
-/// Brief S1-36, R8 (z): BigTIFF is read into the same as classic TIFF (one and several strips, with
-/// LZW and without); a truncated BigTIFF is a refusal, not a panic.
+/// BigTIFF is read into the same as classic TIFF (one and several strips, with LZW and without); a
+/// truncated BigTIFF is a refusal, not a panic.
 #[test]
 fn bigtiff_equals_classic() {
     for lzw in [false, true] {
@@ -823,8 +823,8 @@ fn bigtiff_equals_classic() {
 }
 
 /// BigTIFF offsets at the edge of `u64` (the IFD and the list of strip offsets) — a refusal, not a
-/// panic (diff review of part 1 of S1-36, principle 7: the sum of the offset and the length
-/// overflowed).
+/// panic (the sum of the offset and the length overflowed).
+///
 #[test]
 fn bigtiff_offsets_near_u64_max() {
     let s = spec(false, 3, 2, false, 1);

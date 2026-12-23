@@ -1,4 +1,4 @@
-"""OTF (CFF) → TTF (glyf) for the 'TrueType' variant of the delivery (brief S1-41): gs accepts
+"""OTF (CFF) → TTF (glyf) for the 'TrueType' variant of the delivery: gs accepts
 a CID font substitution (-sCIDFSubstFont) only as TrueType — the twin of the reference.
 Third-order curves → second-order (fontTools.cu2qu, error of MAX_ERR em units).
 Run: <venv>/bin/python -I otf2ttf.py IN.otf OUT.ttf [MAX_ERR]

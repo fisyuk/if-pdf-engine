@@ -1,7 +1,7 @@
-//! Substitution fonts for the non-embedded Symbol and ZapfDingbats (brief S1-74, step 2, A2):
-//! `fonts/symbol/*.pfa` through FreeType against the engine's D.5/D.6 tables and the Core 14 AFM
-//! beside them. Without `build.py`: the built-in encoding (the table and the AFM codes outside it,
-//! S1-74 P3, R1), width, non-empty outline, licence notices.
+//! Substitution fonts for the non-embedded Symbol and ZapfDingbats: `fonts/symbol/*.pfa` through
+//! FreeType against the engine's D.5/D.6 tables and the Core 14 AFM beside them. Without
+//! `build.py`: the built-in encoding, width, non-empty outline, licence notices.
+//!
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -61,8 +61,8 @@ fn codes(afm: &str) -> Vec<(usize, &str)> {
     v
 }
 
-/// AFM additions to D.6 — codes 128–141 of the Core 14 metrics (decision 2026-12-06; S1-74 P3, R1,
-/// `measurements.md` §3.0).
+/// AFM additions to D.6 — codes 128–141 of the Core 14 metrics (decision 2026-12-06).
+///
 const DINGBATS_EXTRA: [(usize, &str); 14] = [
     (0x80, "a89"),
     (0x81, "a90"),

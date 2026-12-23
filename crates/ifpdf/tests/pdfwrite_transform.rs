@@ -1,9 +1,9 @@
-//! `pdfwrite`, `-sColorConversionStrategy=Gray` and `=RGB` in gs mode (brief S1-72 P4, 'Checks'):
-//! one road with the direct `ifpdf_transform::run` (T1), key → `ColorTarget` field (T2), refusals
-//! (T3), PDF/X and PDF/A claims (T4), annotations (T5), the table and determinism (T6). The
-//! expectations are relations: the CLI output equals the output of `run` with a `ColorTarget` that
-//! the test builds itself from the fields of item 2 of the brief, and differs from the output
-//! without the key.
+//! `pdfwrite`, `-sColorConversionStrategy=Gray` and `=RGB` in gs mode: one road with the direct
+//! `ifpdf_transform::run` (T1), key → `ColorTarget` field (T2), refusals (T3), PDF/X and PDF/A
+//! claims (T4), annotations (T5), the table and determinism (T6).
+//!
+//!
+//!
 
 mod common;
 
@@ -30,7 +30,7 @@ struct Ran {
 }
 
 /// `gs -q -sDEVICE=pdfwrite -o {d}/out.pdf … {d}/in.pdf` in process; `{d}` is the test folder,
-/// `{g18}`, `{wide}`, `{pso}` are the repository profiles (brief, 'Checks').
+/// `{g18}`, `{wide}`, `{pso}` are the repository profiles.
 fn pdfwrite(d: &Path, args: &[&str]) -> Ran {
     let _ = std::fs::remove_file(d.join("out.pdf"));
     let dir = d.to_str().expect("UTF-8 path");
@@ -134,9 +134,9 @@ fn converted(d: &Path, input: &[u8], args: &[&str]) -> Vec<u8> {
     output(d)
 }
 
-/// The gs-mode `ColorTarget` by the fields of item 2 of the brief (without `plan::colors`): the
-/// built-in bytes `ifpdf_render::Profiles`, `bpc`, `Blend::Replace`, `Overprint::Gs`, `Drop`,
-/// `Flate`, claim confirmation; `edit` is the key field.
+/// The built-in bytes `ifpdf_render::Profiles`, `bpc`, `Blend::Replace`, `Overprint::Gs`,
+/// `Drop`, `Flate`, claim confirmation; `edit` is the key field.
+///
 fn target(model: Model, edit: impl FnOnce(&mut ColorTarget)) -> ColorTarget {
     let builtin = ifpdf_render::Profiles::default();
     let b = builtin.bytes();
@@ -477,7 +477,7 @@ fn t3_refusals() {
         profiles_dir.as_str(),
     ] {
         let err = fails(&d, &input, &[gray, switch], "switch.unsupported");
-        // The text names the strategy of the run (S1-52 'P1d–P3', decision 7).
+        // The text names the strategy of the run.
         assert!(
             err.contains("with -sColorConversionStrategy=Gray: "),
             "{err}"
@@ -499,8 +499,8 @@ fn t3_refusals() {
         fails(&d, &input, &[gray, switch], code);
         converted(&d, &input, &[switch]);
     }
-    // An earlier value of another space is not checked, only the last one acts (S1-132 P1; gs
-    // measure `s1132_twice`, `pw_cv_drgb_xw`, there with `=CMYK`).
+    // An earlier value of another space is not checked, only the last one acts.
+    //
     let twice = ["-sDefaultRGBProfile={pso}", "-sDefaultRGBProfile={wide}"];
     assert_eq!(
         converted(&d, &input, &[gray, twice[0], twice[1]]),
@@ -514,7 +514,7 @@ fn t3_refusals() {
         "transform.not_ready",
     );
     assert!(err.contains("black paint with gray or RGB target"), "{err}");
-    // An RGB image converts (S1-52 'P1d–P3', decision 1): the page of `run` at gray.
+    // An RGB image converts: the page of `run` at gray.
     assert_eq!(
         page(&converted(&d, &image_input(), &[gray])),
         page(&direct(&image_input(), target(Model::Gray, |_| {})))
@@ -553,7 +553,7 @@ fn t6_table_and_determinism() {
         .collect();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].state, State::Base);
-    assert_eq!(rows[0].owner, "S1-72/P4");
+    assert_eq!(rows[0].owner, "gray-rgb");
     let d = dir("s172-t6");
     let input = t1_input();
     let first = converted(&d, &input, &["-sColorConversionStrategy=Gray"]);
@@ -609,8 +609,8 @@ impl Claim {
         }
     }
 
-    /// XMP and `/Info` dates: the guard maintains the claim also without conversion (S1-53 P2v), so
-    /// under conversion it can be dropped only by the preliminary drop.
+    /// XMP and `/Info` dates: the guard maintains the claim also without conversion, so under
+    /// conversion it can be dropped only by the preliminary drop.
     fn dates() -> Claim {
         Claim {
             xmp: vec![
@@ -760,8 +760,8 @@ fn t4_claims() {
     assert!(parts(&open(&x9)).is_empty());
     let err = fails(&d, &x9, &[gray], "transform.not_ready");
     assert!(err.contains("conformance guard"), "{err}");
-    // Without conversion the guard maintains X-4 with dates: the edit does not break the claim
-    // (S1-53 P2v).
+    // Without conversion the guard maintains X-4 with dates: the edit does not break the
+    // claim.
     write(&d, &Claim::x4().and(Claim::dates()).bytes());
     let r = pdfwrite(&d, &[]);
     assert_eq!(r.code, 0, "{}", r.err);
@@ -835,11 +835,11 @@ fn scope(separation: bool, device_n: bool) -> InksScope {
 
 const CMYK: &str = "-sColorConversionStrategy=CMYK";
 
-/// S1-52 'P1d–P3', decision 7 (the P1a list). `=CMYK` in both forms is one road with `run`
-/// and the gs-mode `ColorTarget`: `1 0 0 rg` leaves as `k`, the output intent is gone; an
-/// RGB image converts (code 0; its plates are held by the `ifpdf-transform` image tests on
-/// the same `run`); a key gives its field; profile keys without the strategy change
-/// nothing; refusals.
+/// `=CMYK` in both forms is one road with `run` and the gs-mode `ColorTarget`: `1 0 0 rg`
+/// leaves as `k`, the output intent is gone; an RGB image converts (code 0; its plates are
+/// held by the `ifpdf-transform` image tests on the same `run`); a key gives its field;
+/// profile keys without the strategy change nothing; refusals.
+///
 #[test]
 fn p_cmyk_one_road() {
     let d = dir("s152-cmyk");
@@ -937,9 +937,9 @@ fn spots_input(names: &[&str]) -> Vec<u8> {
     )
 }
 
-/// The pair rows (decision 7; ruling 5b; `measurements.md`, «Step 0.4»): with a strategy
-/// the output is `run` with the inks step over all inks and the scope of the keys; each
-/// key converts only its kind; a Lab spot stays a spot; without a strategy: code 1.
+/// The pair rows (decision 7; ruling 5b): with a strategy the output is `run` with the
+/// inks step over all inks and the scope of the keys; each key converts only its kind; a
+/// Lab spot stays a spot; without a strategy: code 1.
 #[test]
 fn p_preserve_pair() {
     let d = dir("s152-pair");
@@ -1007,10 +1007,10 @@ fn p_preserve_pair() {
     );
 }
 
-/// C1 (S1-263 P6): K1's file of `ifpdf-transform` `tests/refusals.rs`: two pages share the
-/// resource dictionary 7 with the RGB ICCBased space 8; page 1 also paints with the DeviceN 10
-/// whose `/Process` is space 8. Without `-difPDFKeepUnconverted` the run fails; with it page 1
-/// is left as written, named in a warning.
+/// K1's file of `ifpdf-transform` `tests/refusals.rs`: two pages share the resource dictionary
+/// 7 with the RGB ICCBased space 8; page 1 also paints with the DeviceN 10 whose `/Process` is
+/// space 8. Without `-difPDFKeepUnconverted` the run fails; with it page 1 is left as written,
+/// named in a warning.
 #[test]
 fn c1_keep_unconverted() {
     let d = dir("s263-c1");

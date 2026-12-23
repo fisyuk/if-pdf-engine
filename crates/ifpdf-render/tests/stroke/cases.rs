@@ -1,9 +1,9 @@
-//! The cases of the stroke synthetics of A3 (brief S1-24): `research/22` §15 at 72 and 300 ppi (the
-//! own resolution is in `synthetic.rs` of S1-14), the rows of the author's measurements and of step
-//! 0 from the table of the `ifpdf-raster` harness (`stroke_table.tsv`, except §15), the own
-//! families L (stroke) and P (dash). The ranges, seeds and the number of cases of each family are
-//! here; a change after the first comparison with gs is a line in `result.md` (brief A3, 'The
-//! synthetics cannot be fitted').
+//
+//
+//
+//
+//
+//
 
 use crate::common::{Lcg, Pdf, fmt, gs_number};
 
@@ -14,14 +14,14 @@ pub struct Case {
     pub pdf: Vec<u8>,
     pub ppis: Vec<u32>,
     /// A render by the 'draft': the page has something not ready that gs does not draw (text in
-    /// mode 3, an image outside the page) or a gs complaint about a line operator (G, brief R10).
+    /// mode 3, an image outside the page) or a gs complaint about a line operator (G).
     pub draft: bool,
     /// A known difference from gs ([`STANDARD`]).
     pub standard: Option<Standard>,
 }
 
-/// A known difference from gs (Ilya's decision of 2026-11-29 'the standard is stronger than gs';
-/// `docs/tasks/S1-24/measurements.md` §8).
+/// A known difference from gs.
+///
 #[derive(Clone, Debug)]
 pub struct Standard {
     pub reason: &'static str,
@@ -60,12 +60,12 @@ enum Change {
     None,
 }
 
-/// A thin non-zero stroke (the coordinator's answer of 2026-11-29, `review.md`).
+/// A thin non-zero stroke.
 const THIN: &str = "ISO 32000-1 §10.6.4: non-zero width — every touched pixel; gs has a thin path (research/22 §4.1, §4.2, §3 item 6); gs input — a contour of pieces by fill";
 
-/// Diff review of steps 4–5 (the coordinator's decisions): a thin non-zero stroke with adjustment
-/// is the thin path, as in gs (ISO 32000-1 §10.6.5), the √2 band is as in gs: S-B53, S-B54 (`/SA
-/// true`), L-os-72-S1, L-styki-0, S-G9, S-G10 are 'matched' with gs directly.
+/// A thin non-zero stroke with adjustment is the thin path, as in gs (ISO 32000-1 §10.6.5), the
+/// √2 band is as in gs: S-B53, S-B54 (`/SA true`), L-os-72-S1, L-styki-0, S-G9, S-G10 are
+/// 'matched' with gs directly.
 const STANDARD: [(&str, Change, Option<&[u32]>, &str); 42] = [
     ("S-Ж31", Change::Contour, None, SAME),
     ("П-порог-72", Change::Contour, None, SAME),
@@ -148,7 +148,7 @@ pub fn standard_names() -> impl Iterator<Item = &'static str> {
     STANDARD.iter().map(|(n, ..)| *n)
 }
 
-/// The seeds of the families (brief A3).
+/// The seeds of the families.
 pub const SEED_L: u64 = 0x5124_1a00;
 pub const SEED_P: u64 = 0x5124_9a00;
 
@@ -165,9 +165,9 @@ pub fn all() -> Vec<Case> {
 }
 
 /// The family 'St-tonk': a non-zero width thinner than a pixel at 72 ppi (ISO 32000-1 §10.6.4:
-/// every touched pixel; in gs it is the thin path, `research/22` §4). The equivalent gs input is
-/// the stroke contour written out here by hand as a fill (the numbers are binary: at 72 ppi they
-/// land on the `fixed` grid exactly), without the own stroker.
+/// every touched pixel; in gs it is the thin path). The equivalent gs input is the stroke
+/// contour written out here by hand as a fill (the numbers are binary: at 72 ppi they land on
+/// the `fixed` grid exactly), without the own stroker.
 pub fn thin_cases() -> Vec<Case> {
     // A circle of radius r by four Bézier curves (κ = 0.5522847).
     let circle = |x: f64, y: f64, r: f64| {
@@ -335,16 +335,16 @@ pub fn standard_cases() -> Vec<Case> {
         .collect()
 }
 
-// ---------- research/22 §15 ----------
+//
 
 const CASES22: &str = include_str!("../synthetic/cases22.tsv");
 
-/// Cases §15 with a gs complaint about line operators (`J`, `j` outside the codes, a fractional
-/// `J`, `d` with a negative element or of zeros): 'Ilya' without the 'draft' before S1-263 P5,
-/// drawn since (`synthetic.rs` at their own resolution, here also at it, without the 'draft').
+//
+//
+//
 const REPAIRS22: [&str; 6] = ["В14", "В15", "Г23", "Ж15", "Ж16", "Ж17"];
 
-/// The page size `0 0 W H` is at most 100 × 100 pt (brief A3: also 72 and 300 ppi).
+/// The page size `0 0 W H` is at most 100 × 100 pt (also 72 and 300 ppi).
 fn small(media: &str) -> bool {
     let v: Vec<f64> = media
         .split_whitespace()
@@ -447,10 +447,10 @@ fn measured() -> Vec<Case> {
 
 // ---------- measurement of step 4: the recognizer memory for a stroke without colourant ----------
 
-/// Z7 (`measurements.md`): the recognizer memory for strokes that paint nothing. The pair B70 (`2.4
-/// w 0 J`, x = 10.95 and 12.95, 72 ppi): whether the recognizer fired on the second shows in column
-/// 14. Between them is an insertion; the first stroke is a visible one, `Separation /None` or an
-/// overprint without drawable planes (`OP`, OPM 1, `0 0 0 0 K`).
+/// The recognizer memory for strokes that paint nothing. The pair B70 (`2.4 w 0 J`, x = 10.95 and
+/// 12.95, 72 ppi): whether the recognizer fired on the second shows in column 14. Between them is
+/// an insertion; the first stroke is a visible one, `Separation /None` or an overprint without
+/// drawable planes (`OP`, OPM 1, `0 0 0 0 K`).
 fn step4() -> Vec<Case> {
     const A: &str = "0 G 2.4 w 0 J 10.95 25 m 10.95 5 l S ";
     const B: &str = "0 G 2.4 w 0 J 12.95 25 m 12.95 5 l S";
@@ -628,7 +628,7 @@ fn circle(cx: f64, cy: f64, r: f64) -> String {
     )
 }
 
-/// Family L: stroke (brief A3: at least 30 cases).
+/// Family L: stroke (at least 30 cases).
 pub fn family_l(seed: u64, family: &str) -> Vec<Case> {
     let mut rng = Lcg(seed);
     let mut b = Builder {
@@ -751,7 +751,7 @@ pub fn family_l(seed: u64, family: &str) -> Vec<Case> {
             // breaks the touch (item 4), and the firing shifts the far edge across the pixel
             // boundary. A fix after the first comparison with gs: with a step equal to the
             // thickness and random fractions the recognizer did not fire or fired invisibly, and
-            // the family did not catch memory rollbacks (the row of `result.md`).
+            // the family did not catch memory rollbacks.
             let scale = f64::from(ppi) / 72.0;
             let w = fmt(2.4 / scale);
             // The adjustment is an explicit `/SA true` (`/S1`): by default `/SA` is `false`.
@@ -768,8 +768,8 @@ pub fn family_l(seed: u64, family: &str) -> Vec<Case> {
                     fmt(z)
                 ));
             }
-            // The horizontal comb: the same along device y (the page top, 60 pt, is row 0 in
-            // `research/21` §1.6; at 100 ppi the offset of the top is in the fraction).
+            // The horizontal comb: the same along device y (the page top, 60 pt; at 100 ppi
+            // the offset of the top is in the fraction).
             let y0 = 2.0 + rng.below(4) as f64 + 0.95;
             for i in 0..4 {
                 let y = 60.0 - (y0 + 2.0 * i as f64) / scale;
@@ -782,8 +782,8 @@ pub fn family_l(seed: u64, family: &str) -> Vec<Case> {
                     fmt(y)
                 ));
             }
-            // No 'draft': the inline image is ready since S1-17 (part 3), invisible text since
-            // S1-18 (step 4).
+            //
+            //
             let draft = false;
             b.push_with(
                 &format!("гребёнка-{k}{}", if dir { "-вверх" } else { "" }),
@@ -968,7 +968,7 @@ pub fn family_l(seed: u64, family: &str) -> Vec<Case> {
         );
         b.push(&format!("край-{k}"), "0 0 60 60", "", c, &[[72, 300][k]]);
     }
-    // 13. Stroke colour: grey, CMYK, RGB, a spot colourant with overprint (the S1-15 conversion).
+    // 13. Stroke colour: grey, CMYK, RGB, a spot colourant with overprint.
     for k in 0..2 {
         let c = format!(
             "1 0 0 0 k 5 5 50 50 re f 4 w 0.5 G 10 10 m 50 12 l S 0 0.3 0.7 0.1 K 10 20 m 50 22 l S \
@@ -1024,7 +1024,7 @@ fn small_dash_pair(ppi: u32) -> Option<(String, String)> {
     ))
 }
 
-/// Family P: dash (brief A3: at least 15 cases).
+/// Family P: dash (at least 15 cases).
 pub fn family_p(seed: u64, family: &str) -> Vec<Case> {
     let mut rng = Lcg(seed);
     let mut b = Builder {

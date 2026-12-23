@@ -1,10 +1,10 @@
-//! A2 of brief S1-9: the census (`census`) against a full run (`run`). The sink collects a set of
-//! tuples of drawing events: the context (the root `page` or `annotation`, inside a soft mask group
-//! `smask`), the kind of drawing, `visible`, 'inside a Type 3 glyph shown in `Tr 3`/`Tr 7`', the
-//! colours by R5 (the family with `/N` for ICCBased and for the Indexed and Pattern base, the
-//! Separation and DeviceN names), the image and font object. The `census` and `run` sets are equal;
-//! `census` without a sink gives the colourants of `inks`, and the features, warnings and repairs
-//! as sets lie between `inks` and `run` (R2).
+//! The census (`census`) against a full run (`run`). The sink collects a set of tuples of drawing
+//! events: the context (the root `page` or `annotation`, inside a soft mask group `smask`), the
+//! kind of drawing, `visible`, 'inside a Type 3 glyph shown in `Tr 3`/`Tr 7`', the colours by R5
+//! (the family with `/N` for ICCBased and for the Indexed and Pattern base, the Separation and
+//! DeviceN names), the image and font object. The `census` and `run` sets are equal; `census`
+//! without a sink gives the colourants of `inks`, and the features, warnings and repairs as sets
+//! lie between `inks` and `run` (R2).
 mod common;
 
 use std::collections::BTreeSet;
@@ -269,8 +269,8 @@ const ANNOT: &[u8] = b" /Annots [7 0 R]";
 const ANNOT_OBJ: &[u8] =
     b"<</Type /Annot /Subtype /Square /Rect [100 0 150 50] /F 4 /AP <</N 11 0 R>>>>";
 
-/// K1–K6 of the review of 2026-11-30 and other cases of a colour, root and glyph passing through a
-/// repeat.
+//
+//
 fn k_cases() -> Vec<(&'static str, Vec<u8>)> {
     let icc = |n: u32| stream(format!("/N {n}").as_bytes(), b"x");
     let mask_gs = b"/ExtGState <</GS <</SMask <</S /Luminosity /G 12 0 R>>>>>>";
@@ -553,7 +553,7 @@ fn mask_rows_census_equals_run() {
     assert!(rows > 0);
 }
 
-/// The form region and marked content events of brief S1-261 (D2): what a census sink sees.
+//
 #[derive(Default)]
 struct Regions {
     /// The region stack: an annotation with its object, a form, or another region.
@@ -610,9 +610,9 @@ impl Sink for Regions {
     }
 }
 
-/// T5 of brief S1-261: the form region events come from a form's `Do` and an annotation's `/AP`
-/// stream only, not from the grouped own appearance of a `Highlight` (S1-171), and only under
-/// the switch; the `BDC /OC` level gives one mark and one unmark.
+/// The form region events come from a form's `Do` and an annotation's `/AP` stream only, not
+/// from the grouped own appearance of a `Highlight`, and only under the switch; the `BDC /OC`
+/// level gives one mark and one unmark.
 #[test]
 fn form_region_sites() {
     let id = |num: u32| Some(ifpdf_model::ObjId::new(num, 0));

@@ -1,5 +1,5 @@
-//! The preview through the store of kept page parts (brief S1-178, P1, K7): `preview_max_k` takes
-//! the store from `PreviewOptions::render` and gives the fresh preview.
+//! The preview through the store of kept page parts: `preview_max_k` takes the store from
+//! `PreviewOptions::render` and gives the fresh preview.
 
 #[path = "../../ifpdf-render/tests/common/mod.rs"]
 mod common;
@@ -46,9 +46,9 @@ fn preview_through_kept() {
     }
 }
 
-/// K10 (brief S1-178 P2): the preview's output link is a store entry. The page has DeviceCMYK
-/// fills only, so the render keeps no link and no image record: the one entry is the preview's
-/// link, built at 72 ppi and served at 150.
+/// The preview's output link is a store entry. The page has DeviceCMYK fills only, so the
+/// render keeps no link and no image record: the one entry is the preview's link, built at 72
+/// ppi and served at 150.
 #[test]
 fn preview_link_kept() {
     let pdf = Pdf::new(

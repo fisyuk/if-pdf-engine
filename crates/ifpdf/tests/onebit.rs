@@ -1,10 +1,10 @@
-//! The halftoned 1-bit devices of the gs CLI (brief S1-78 P5b): K2 (`tiffsep1` against gs),
-//! K4 (device wiring against gs), K5 (engine only). The pages are built here as
-//! `docs/tasks/S1-78/method/s178_p5b/gen_fix.py` writes them for the render pre-check `p5b_pre`:
-//! every image's samples are the LCG of `gen_ds.py` (seed 1, restarted per image), no ExtGState
-//! in the resources (decision 4). Before the bits of a row, the engine's 8-bit raster of the
+//! The halftoned 1-bit devices of the gs CLI: K2 (`tiffsep1` against gs), K4 (device wiring
+//! against gs), K5 (engine only). Before the bits of a row, the engine's 8-bit raster of the
 //! same family equals gs's on the same page and switches: a difference there is a render
 //! difference, not a halftone one.
+//!
+//!
+//!
 mod common;
 
 use std::collections::BTreeMap;
@@ -250,11 +250,11 @@ fn tiff_diff(
     diff
 }
 
-/// K2 at 800 ppi, coordinator ruling (B): the 8-bit `tiffsep` plates equal gs's, yet the SpotA
-/// plate of gs `tiffsep1` is not the 45° screen of its 8-bit plate (cause `TO MEASURE`, FACTS
-/// R43). Measured (`measurements.md`, P5b step 4): 25 of 80 000 pixels of `o(SpotA).tif` differ,
-/// all where the 8-bit plate has one of six levels. The bound is that measurement; the process
-/// plates of the same run stay exact.
+/// The 8-bit `tiffsep` plates equal gs's, yet the SpotA plate of gs `tiffsep1` is not the 45°
+/// screen of its 8-bit plate (cause `TO MEASURE`). Measured: 25 of 80 000 pixels of
+/// `o(SpotA).tif` differ, all where the 8-bit plate has one of six levels. The bound is that
+/// measurement; the process plates of the same run stay exact.
+///
 const SPOT_800_MAX: usize = 25;
 /// The ink levels of the 8-bit SpotA plate where the measured 800 ppi pixels differ: the file
 /// samples 135, 165, 190, 195, 225, 235 of the measurement (Photometric 1, ink = 255 − sample).
@@ -479,13 +479,13 @@ fn k5_gray_path() {
     assert_ne!(file(&["-r72"]), two, "M = 2 changes this page");
 }
 
-/// U2 of brief S1-136 P1 (D1, D2) and S1-154 P1 (D1), engine only: one 16 × 16 dither tile (a
-/// 16 × 16 pt page at `-r72` on `pngmono`, 1 = white). The white pixels are the level k =
-/// ⌊n·257 / 32761⌋ of `research/35` §1.5, n = ⌊w/2⌋ − ⌊w/8192⌋: a solid `0.5 g` fill, a
-/// constant shading, 16-bit and 4-bit images and a coloured tiling cell of 0.5 go by the 16-bit
-/// colour (u = 32767, n = 16380, k = 128); a composed page and an 8-bit image go by their 8-bit
-/// sample 127 (w = 257·127, n = 16316, k = 127). Each S1-154 row catches its kind left at the
-/// 8-bit sample.
+/// One 16 × 16 dither tile (a 16 × 16 pt page at `-r72` on `pngmono`, 1 = white).
+///
+///
+///
+///
+///
+///
 #[test]
 fn k6_screen_takes_16_bits() {
     let d = dir("s1136-k6");
@@ -567,11 +567,11 @@ fn k6_screen_takes_16_bits() {
     }
 }
 
-/// U3 of brief S1-154 P1 (D2), engine only: one 16 × 16 dither tile of the Black plate of
-/// `tiffsep1` (a 16 × 16 pt page at `-r72`), its ink pixels by the level k of `k6`: a `0.5` K
-/// fill by its 16-bit plate value (n = 16380, k = 128); the same on a page the render composes
-/// for gs by its 8-bit plate sample 127 (`tiffsep`; n = 16316, k = 127). Catches `tiffsep1`
-/// screening 8-bit plates and the 16-bit arm on a composed page.
+/// One 16 × 16 dither tile of the Black plate of `tiffsep1` (a 16 × 16 pt page at `-r72`), its
+/// ink pixels by the level k of `k6`: a `0.5` K fill by its 16-bit plate value (n = 16380, k =
+/// 128); the same on a page the render composes for gs by its 8-bit plate sample 127
+/// (`tiffsep`; n = 16316, k = 127). Catches `tiffsep1` screening 8-bit plates and the 16-bit
+/// arm on a composed page.
 #[test]
 fn k8_sep1_screen_takes_16_bits() {
     let d = dir("s1154-k8");
@@ -608,20 +608,20 @@ fn k8_sep1_screen_takes_16_bits() {
     }
 }
 
-/// U2 of brief S1-166 P1 (D3, D4), engine only: the screen input of an 8-bit image by its space,
-/// 16 × 16 pt pages at `-r72`, one image over the page, each against its twin of the other
-/// candidate. (a) `pngmono`: a DeviceGray image, sample 0, `/Decode [c 1]` with c·255 = 100.7,
-/// gives the white pixels of the plain image of ⌊f·255⌋ = 100 (rule B; the number f would round
-/// to 101). (b) `pngmono`: a Separation image of sample s = 100 gives those of the fill of s/255
-/// in that Separation (rule C, `Solid`). (c) `tiffsep1 -sCompression=none`: a plain DeviceRGB
-/// image of (75, 100, 50) gives the ink pixels, per plate, of the fill of its colour (rule C,
-/// `Solid`). The values of (b) and (c) are ones where the 8-bit sample (`Eight`) gives other
-/// counts on this tile (the engine before S1-166: 218 against 219; 171, 85, 222, 99 against 171,
-/// 86, 222, 100; `docs/tasks/S1-166/measurements.md`). (d) `pngmono`: a
-/// DeviceRGB image, samples 128, `/Decode [0.1 0.9 …]`, gives the white pixels of the plain image
-/// of ⌊f·255⌋ = 127 (rule B on the screen input of `Process::Gray`; f by `research/24` §3.3).
-/// Catches each kind left at its value before S1-166 and rule B gated as `contone_samples ||
-/// (screen && Gray model)`.
+/// The screen input of an 8-bit image by its space, 16 × 16 pt pages at `-r72`, one image over
+/// the page, each against its twin of the other candidate. (a) `pngmono`: a DeviceGray image,
+/// sample 0, `/Decode [c 1]` with c·255 = 100.7, gives the white pixels of the plain image of
+/// ⌊f·255⌋ = 100 (rule B; the number f would round to 101). (b) `pngmono`: a Separation image of
+/// sample s = 100 gives those of the fill of s/255 in that Separation (rule C, `Solid`). (c)
+/// `tiffsep1 -sCompression=none`: a plain DeviceRGB image of (75, 100, 50) gives the ink pixels,
+/// per plate, of the fill of its colour (rule C, `Solid`). The values of (b) and (c) are ones
+/// where the 8-bit sample (`Eight`) gives other counts on this tile (218 against 219; 171, 85,
+/// 222, 99 against 171, 86, 222, 100). (d) `pngmono`: a DeviceRGB image, samples 128, `/Decode
+/// [0.1 0.9 …]`, gives the white pixels of the plain image of ⌊f·255⌋ = 127 (rule B on the screen
+/// input of `Process::Gray`).
+///
+///
+///
 #[test]
 fn k9_image_screen_by_space() {
     let d = dir("s1166-k9");
@@ -697,16 +697,16 @@ fn k9_image_screen_by_space() {
     }
 }
 
-/// The coordinator's ruling on the S1-154 P1 stop at K1, engine only: on `tiffsep1` (the 16-bit
-/// screen input of D2) the 'by the standard' sub-counts of the colour conversion count at 8 bits,
-/// as its 8-bit plates did before. A DeviceGray fill whose K by the standard and by the gs curve
-/// differ at 16 bits (the note on `tiff64nc`) and agree at 8 (none on `tiffsep`) gives no
-/// `GRAY_BY_STANDARD` note on `tiffsep1`. Catches the sub-counts taken at the render depth.
+/// A DeviceGray fill whose K by the standard and by the gs curve differ at 16 bits (the note on
+/// `tiff64nc`) and agree at 8 (none on `tiffsep`) gives no `GRAY_BY_STANDARD` note on `tiffsep1`.
+/// Catches the sub-counts taken at the render depth.
+///
+///
 #[test]
 fn k8_sep1_notes_at_8_bits() {
     let d = dir("s1154-k8-notes");
-    // The stripe i = 5 of `s1154_kind` (`docs/tasks/S1-154/method/s1154_gen.py`): the 16-bit
-    // value v = round((i + 0.37) / 60 · 65535), the fill component (v + 0.5) / 65535.
+    // The stripe i = 5 of `s1154_kind`: the 16-bit value v = round((i + 0.37) / 60 · 65535),
+    // the fill component (v + 0.5) / 65535.
     let v = ((5.0 + 0.37) / 60.0 * 65535.0_f64).round();
     let content = format!("{:.9} g 0 0 16 16 re f", (v + 0.5) / 65535.0);
     std::fs::write(d.join("g.pdf"), page(16, 16, &content, "")).expect("input");
@@ -775,12 +775,12 @@ fn ink(plates: &BTreeMap<String, (u32, u32, Vec<u8>)>, columns: u32) -> Vec<usiz
         .collect()
 }
 
-/// U1 of brief S1-166 P2 (D1), engine only, 72 ppi: paint inside a coloured tiling cell is
-/// screened at the device-space phase (ISO 32000-2 10.6.1: "All halftones are defined in device
-/// space"; 10.6.4). `c_g10` of `docs/tasks/S1-166/method/s1166_p2_gen.py` (a 10 pt cell of
-/// `0.3 g`) on `pngmono` and `c_c8` (an 8 pt cell of `0.3 0.5 0.7 0.2 k`) on `tiffsep1` equal
-/// their fill pages pixel for pixel, every plate. Catches a cell screened at its own raster
-/// origin, as gs does (2,060 and 300 px off on these pages, `measurements.md`).
+/// Paint inside a coloured tiling cell is screened at the device-space phase (ISO 32000-2
+/// 10.6.1: "All halftones are defined in device space"; 10.6.4). Catches a cell screened at its
+/// own raster origin, as gs does (2, 060 and 300 px off on these pages).
+///
+///
+///
 #[test]
 fn k10_cell_page_phase() {
     let d = dir("s1166-k10");
@@ -838,21 +838,21 @@ fn ref_keys() -> Vec<String> {
     common::slots::profile_keys()
 }
 
-/// U2 of brief S1-166 P2 (D2, D3), engine only: `tiffsep1 -sCompression=none` with the reference
-/// profiles, one 1 × 1 image over a 16 × 16 pt page, ink pixels per plate C, M, Y, K. The counts
-/// are gs's (`docs/tasks/S1-166/method/s1166_p2u_summary.tsv`, cases `u2*`, engine equal).
-/// (a) 72 ppi, DeviceGray 127 (K byte 128): 129 by the 8-bit plate screen (`research/36` §3.1
-/// item 4: C − k(B(127)) with C = 256), where the fill rule gives 128. (b) 72 ppi, `Indexed`
-/// DeviceRGB of the entry (0, 255, 0): the palette bytes round(u′/257) (`cv >> 8` gives 140,
-/// 239). (c) 300 ppi, `Indexed` DeviceCMYK of the `i_c` entry (172, 4, 92, 180): Cyan byte 172,
-/// where the 8-bit plate screen and the fill rule differ on C. (d) 72 ppi, the image of (a)
-/// with a colour-key `/Mask [0 0]`, and beside a 1 × 16 pt Separation fill (a spot plate on the
-/// page): both off the 8-bit path, K 128 in the image area. The other two gate conditions of
-/// brief D2 (engine only): (dt) the image of (a) under an ExtGState `/TR` function (the identity
-/// as a Type 2 function), off the path as (dm), K 128; (dr) the image of (a) rotated by 30° over
-/// a 64 × 64 pt page equals, pixel for pixel, the same page with the mask of (dm). Catches the
-/// fill rule kept for gated bytes, the palette byte kept at `cv >> 8`, the transfer in the plate
-/// direction for codes, and the gate dropped.
+/// `tiffsep1 -sCompression=none` with the reference profiles, one 1 × 1 image over a 16 × 16 pt
+/// page, ink pixels per plate C, M, Y, K. The counts are gs's. (a) 72 ppi, DeviceGray 127 (K
+/// byte 128): 129 by the 8-bit plate screen (C − k(B(127)) with C = 256), where the fill rule
+/// gives 128. (b) 72 ppi, `Indexed` DeviceRGB of the entry (0, 255, 0): the palette bytes
+/// round(u′/257) (`cv >> 8` gives 140, 239). (c) 300 ppi, `Indexed` DeviceCMYK of the `i_c`
+/// entry (172, 4, 92, 180): Cyan byte 172, where the 8-bit plate screen and the fill rule differ
+/// on C. (d) 72 ppi, the image of (a) with a colour-key `/Mask [0 0]`, and beside a 1 × 16 pt
+/// Separation fill (a spot plate on the page): both off the 8-bit path, K 128 in the image area.
+/// Catches the fill rule kept for gated bytes, the palette byte kept at `cv >> 8`, the transfer
+/// in the plate direction for codes, and the gate dropped.
+///
+///
+///
+///
+///
 #[test]
 fn k11_sep1_eight_bit_screen() {
     let d = dir("s1166-k11");
@@ -940,15 +940,15 @@ fn k11_sep1_eight_bit_screen() {
     );
 }
 
-/// U3 of brief S1-166 P2 (D4), engine only: `tiffsep1 -r72 -sCompression=none` with
-/// `-sDeviceLinkProfile=link_swap.icc` and the reference profiles, 16 × 16 pt pages. (a) A
-/// DeviceCMYK fill C = (w + 0.5)/65535, w = 33032, whose plate value path_k(w) is its own screen
-/// input (`quant::screen_w`): the linked plates equal the plates without the link of the fill of
-/// the 16-bit link outputs o of `psdcmyk16` with the link, (o + 0.5)/65535 per component (the
-/// plate screens o at its level, `research/36` §2.1 item 2). With 8-bit rows under the link the
-/// Magenta plate has 130 ink pixels, not 129. (b) The DeviceGray 8-bit image of 127: K 129, gs's
-/// count (`s1166_p2u_summary.tsv`, `u2a` on `s1l`), the 8-bit link of its byte (§2.1 item 4).
-/// Catches 8-bit rows kept under the link and codes sent through the 16-bit link as values.
+/// `tiffsep1 -r72 -sCompression=none` with `-sDeviceLinkProfile=link_swap.icc` and the reference
+/// profiles, 16 × 16 pt pages. (a) A DeviceCMYK fill C = (w + 0.5)/65535, w = 33032, whose plate
+/// value path_k(w) is its own screen input (`quant::screen_w`): the linked plates equal the
+/// plates without the link of the fill of the 16-bit link outputs o of `psdcmyk16` with the
+/// link, (o + 0.5)/65535 per component (the plate screens o at its level). With 8-bit rows under
+/// the link the Magenta plate has 130 ink pixels, not 129. (b) The DeviceGray 8-bit image of
+/// 127: K 129, gs's count (`s1166_p2u_summary.tsv`, `u2a` on `s1l`), the 8-bit link of its byte
+/// (§2.1 item 4). Catches 8-bit rows kept under the link and codes sent through the 16-bit link
+/// as values.
 #[test]
 fn k12_sep1_link_16_bits() {
     let d = dir("s1166-k12");

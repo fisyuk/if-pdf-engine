@@ -1,7 +1,7 @@
-//! Facade of FreeType 2.15.0 (brief S1-18, R2–R4): a face from memory, cmap selection, size and
-//! transform, glyph loading, outline and a monochrome bitmap — the same calls that Ghostscript
-//! 10.08.0 makes (`docs/research/25_gs_text_rules.md` §2, §4–§6). The facade knows nothing about
-//! PDF: the gs rules are in `ifpdf-font`.
+//! Facade of FreeType 2.15.0: a face from memory, cmap selection, size and transform, glyph
+//! loading, outline and a monochrome bitmap — the same calls that Ghostscript 10.08.0 makes. The
+//! facade knows nothing about PDF: the gs rules are in `ifpdf-font`.
+//!
 //!
 //! FreeType is built from the embedded slice `vendor/freetype-2.15.0` with the Homebrew settings
 //! (the gs reference is linked with the Homebrew FreeType), except external libraries and
@@ -176,7 +176,7 @@ pub struct Spent {
 }
 
 /// A FreeType library with its own allocator, modules R2, the bytecode hook and interpreter version
-/// 35 (research/25 §2). `Send`, not `Sync`.
+/// 35. `Send`, not `Sync`.
 pub struct Library {
     handle: ffi::LibraryHandle,
     limits: Limits,
@@ -201,7 +201,7 @@ impl Library {
 
     /// The bytecode hook: `true` — one instruction at a time with an opcode count (how
     /// [`Library::new`] works); `false` — `TT_RunIns` as a whole, only runs are counted. The second
-    /// is for measuring the share of the hook (brief, A11).
+    /// is for measuring the share of the hook.
     #[doc(hidden)]
     pub fn with_stepping(limits: &Limits, stepping: bool) -> Result<Library, Error> {
         let handle = ffi::library_new(limits.memory, limits.call_opcodes, limits.opcodes, stepping)
@@ -245,9 +245,9 @@ impl Library {
     /// more than 256 points counts unread) or left another scan mode; a CVT program that defined
     /// functions or has its graphics state set back; a font program that ran more than
     /// definitions. Loads of charstrings: one that used the CFF operator `random` (counted still,
-    /// though [`Face::load`] sets its numbers back, brief S1-239); one after which
-    /// a Multiple Master Type 1 font's `BuildCharArray` is not zero (over 256 elements: every
-    /// one). Never set back, so it covers every size of every face of the library.
+    /// though [`Face::load`] sets its numbers back); one after which a Multiple Master Type 1
+    /// font's `BuildCharArray` is not zero (over 256 elements: every one). Never set back, so it
+    /// covers every size of every face of the library.
     pub fn remembered(&self) -> u64 {
         self.handle.stats().remembered
     }
@@ -277,7 +277,7 @@ pub struct CharMap {
     pub encoding: u32,
 }
 
-/// `FT_Load_Glyph` flags (research/25 §5.1).
+/// `FT_Load_Glyph` flags.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct LoadFlags(u32);
 
@@ -472,7 +472,7 @@ impl<'l> Face<'l> {
         self.handle.info().face_flags & (1 << 13) != 0
     }
 
-    /// Clears `FT_FACE_FLAG_TRICKY` (research/25 §5.2).
+    /// Clears `FT_FACE_FLAG_TRICKY`.
     pub fn untrick(&mut self) {
         self.handle.untrick();
     }
@@ -532,8 +532,8 @@ impl<'l> Face<'l> {
 
     /// `FT_Set_Char_Size(width, height, xres, yres)`, sizes in 26.6. On LLP64 (`FT_Long` of 32
     /// bits) a request for which [`request_overflows_long`] holds does not reach FreeType: the
-    /// answer is `Invalid_Pixel_Size` (0x17), as in FreeType with a 64-bit `FT_Long` (diff review
-    /// S1-18, LLP64).
+    /// answer is `Invalid_Pixel_Size` (0x17), as in FreeType with a 64-bit `FT_Long`.
+    ///
     pub fn set_size(&mut self, width: i64, height: i64, xres: u32, yres: u32) -> Result<(), Error> {
         self.slot = Slot::Empty;
         if long_bits() == 32 && request_overflows_long(width, height, xres, yres) {
@@ -557,7 +557,7 @@ impl<'l> Face<'l> {
     }
 
     /// `FT_Load_Glyph(gid, flags)`. The charstring operator `random` starts each load anew: from the
-    /// `initialRandomSeed` of a CFF font, in Type 1 from a fixed number (brief S1-239).
+    /// `initialRandomSeed` of a CFF font, in Type 1 from a fixed number.
     pub fn load(&mut self, gid: u32, flags: LoadFlags) -> Result<Loaded, Error> {
         self.slot = Slot::Empty;
         let flags = i32::try_from(flags.bits()).map_err(|_| Error::usage("load flags"))?;
@@ -615,8 +615,8 @@ impl<'l> Face<'l> {
             .collect())
     }
 
-    /// `FT_Render_Glyph(MONO)` with `x_ppem = y_ppem = ppem` for the duration of the call
-    /// (research/25 §6.3). After the bitmap the slot has no outline.
+    /// `FT_Render_Glyph(MONO)` with `x_ppem = y_ppem = ppem` for the duration of the
+    /// call. After the bitmap the slot has no outline.
     pub fn render_mono(&mut self, ppem: u16) -> Result<Bitmap, Error> {
         if self.slot != Slot::Outline {
             return Err(Error::usage("bitmap without a loaded outline glyph"));

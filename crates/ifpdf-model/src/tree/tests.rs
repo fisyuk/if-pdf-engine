@@ -1,5 +1,5 @@
-//! The pinned holder of an entry (brief S1-32, R3, A2): all entries of one holder have one `Arc`
-//! from the open view build memory, at any `cache_items`.
+//! The pinned holder of an entry: all entries of one holder have one `Arc` from the open view
+//! build memory, at any `cache_items`.
 use std::sync::Arc;
 
 use ifpdf_cos::testing::{Builder, Row};

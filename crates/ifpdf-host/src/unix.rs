@@ -122,7 +122,7 @@ pub(crate) fn real_path(file: &std::fs::File) -> Option<PathBuf> {
     path.is_absolute().then_some(path)
 }
 
-// --- Signals (brief S1-174, D5) ---
+// --- Signals ---
 
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, Ordering};
 
@@ -196,7 +196,7 @@ pub(crate) fn install(cancel: &crate::Cancel) -> Installed {
                 continue;
             }
             if old.sa_sigaction == libc::SIG_IGN {
-                continue; // an inherited "ignore" stays (measure `s174_gs_sig`)
+                continue; // an inherited "ignore" stays
             }
             let mut action: libc::sigaction = std::mem::zeroed();
             let handler: extern "C" fn(libc::c_int) = on_signal;
@@ -249,7 +249,7 @@ pub(crate) fn raise_default(signal: i32) {
     }
 }
 
-// --- The priority class of a thread (brief S1-220) ---
+// --- The priority class of a thread ---
 
 #[cfg(target_os = "macos")]
 unsafe extern "C" {

@@ -19,22 +19,26 @@ include = [
     "/cmaps/LICENSE.txt",
     "/cmaps/UPSTREAM",
     "/data/fontmap.txt",
+    "/fonts/agl/glyphlist.txt",
+    "/fonts/agl/LICENSE.md",
+    "/fonts/agl/SHA256SUMS",
+    "/fonts/agl/UPSTREAM",
 ]
 
 [dependencies]
 ifpdf-model = { workspace = true }
-# The cancel flag of a run (brief S1-174, D1).
+# The cancel flag of a run.
 ifpdf-host = { workspace = true }
 ifpdf-cos = { workspace = true }
-# Unpacking the blob of predefined CMaps (brief S1-41, R1, R11); BSD-3/MIT, already in Cargo.lock.
+# Unpacking the blob of predefined CMaps; BSD-3/MIT, already in Cargo.lock.
 brotli-decompressor = "5.0.3"
 
 [dev-dependencies]
 ifpdf-cos = { path = "../ifpdf-cos", features = ["testing"] }
-# The cache of gs text runs of `tests/table.rs` (S1-81-P7, decision 2).
+# The cache of gs text runs of `tests/table.rs`.
 gsref = { path = "../gsref" }
 
-# Thread CPU clock of the linearity tests (`ifpdf-cos/tests/cpu_time`, brief S1-81-P3).
+# Thread CPU clock of the linearity tests (`ifpdf-cos/tests/cpu_time`).
 [target.'cfg(unix)'.dev-dependencies]
 libc = "0.2.191"
 
@@ -42,12 +46,12 @@ libc = "0.2.191"
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_WindowsProgramming"] }
 
 [features]
-# Builds the probe-only test files below (S1-81-P5, audit B9).
+# Builds the probe-only test files below.
 probes = []
 
-# Probe-only test files: every test in them is `#[ignore]` (S1-81-P5, audit B9). Built only
-# with `--features probes`, so a plain `cargo test` neither compiles nor links them; run one
-# with `cargo test -p ifpdf-content --features probes --test <name> -- --ignored`.
+# Probe-only test files: every test in them is `#[ignore]`. Built only with `--features
+# probes`, so a plain `cargo test` neither compiles nor links them; run one with `cargo test
+# -p ifpdf-content --features probes --test <name> -- --ignored`.
 
 [[test]]
 name = "edit_annots_bombs"

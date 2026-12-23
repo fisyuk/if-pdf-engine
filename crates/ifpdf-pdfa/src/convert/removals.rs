@@ -1,5 +1,5 @@
-//! Removals of class `Remove` that take a key out of one dictionary (S1-60 design, P4a/P4b step 3;
-//! rows 9, 40, 43, 49, 50, 51), under `Remove` only, a `pdfa.removed` warning per object:
+//! Removals of class `Remove` that take a key out of one dictionary (rows 9, 40, 43, 49, 50, 51),
+//! under `Remove` only, a `pdfa.removed` warning per object:
 //!
 //! - catalog `/AA` (part 1 6.6.2-3; parts 2/3 6.5.2-1), page `/AA` (6.5.2-2);
 //! - widget `/A`, `/AA` (part 1 6.6.1-3, 6.6.2-1; parts 2/3 6.4.1-1), field `/AA` (part 1 6.6.2-2;

@@ -1,7 +1,7 @@
-//! Raster `-dKPreserve` (brief S1-54 Ch1a, 'Checks', CLI). The expectations are gs 10.08.0 pixels
-//! on the same synthetics (`docs/tasks/S1-54/method/s154_ch1a_gs.py --dump`, the row `icc_cgats`
-//! without `/ri`; DeviceCMYK under `-sDefaultCMYKProfile` in gs coincided with it,
-//! `measurements.md` §3), ±1.
+//! Raster `-dKPreserve`. The expectations are gs 10.08.0 pixels on the same synthetics
+//! (DeviceCMYK under `-sDefaultCMYKProfile` in gs coincided with it), ±1.
+//!
+//!
 mod common;
 
 use std::path::{Path, PathBuf};
@@ -44,8 +44,8 @@ const PAM: [[[u8; 4]; 8]; 2] = [
     ],
 ];
 
-/// gs `pamcmyk32`: `-dKPreserve=1 -dBlackPtComp=0` (measurement of the diff review Ch1a,
-/// `measurements.md`).
+/// gs `pamcmyk32`: `-dKPreserve=1 -dBlackPtComp=0`.
+///
 const PAM_NO_BPC: [[u8; 4]; 8] = [
     [0, 0, 0, 255],
     [0, 0, 0, 140],

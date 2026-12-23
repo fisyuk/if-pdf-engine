@@ -1,6 +1,6 @@
-//! Packet encoding (ISO 16684-1:2012 §7.1) and a linear pre-check of the bytes before `roxmltree`
-//! (brief S1-42, R3; moved from `ifpdf-info/src/xmp.rs` with no change of behaviour: brief S1-53,
-//! R6).
+//! Packet encoding (ISO 16684-1:2012 §7.1) and a linear pre-check of the bytes before
+//! `roxmltree`.
+//!
 //!
 //! Pre-check: in `roxmltree` 0.21.2 the check for repeated attributes of an element and the
 //! inheritance of namespaces are quadratic (issue #153, CVE-2026-92987), the reservation of vectors
@@ -155,7 +155,7 @@ fn scan(text: &[u8]) -> (usize, usize, bool) {
     (most_eq, most_ns, prefixed)
 }
 
-/// Limits of R3 of S1-42 before `roxmltree`; over them `Limit` with the note text.
+//
 pub(crate) fn precheck(text: &[u8]) -> Result<(), Error> {
     let limit = |message: String| Err(Error::new(ErrorKind::Limit, message));
     let count = |byte: u8| text.iter().filter(|&&b| b == byte).count();
@@ -181,7 +181,7 @@ pub(crate) fn precheck(text: &[u8]) -> Result<(), Error> {
     }
     // `p:xmlns` is not a declaration (Namespaces in XML 1.0 §3 [2]–[3]: only `xmlns` and
     // `xmlns:NCName`), but `roxmltree` 0.21.2 takes it for the default namespace and bypasses
-    // `XMP_NS_LEN` (diff review of S1-42, M1).
+    // `XMP_NS_LEN`.
     if prefixed {
         return limit("xmlns with a prefix".into());
     }

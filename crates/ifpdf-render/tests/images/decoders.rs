@@ -1,8 +1,8 @@
-//! D — decoders (brief A3 S1-17: at least 80): DCT (4:2:0, 4:2:2, 4:4:4, gray, progressive,
-//! arithmetic, restart, CMYK and YCCK with Adobe, JFIF), JPX (5/3 and 9/7; gray, RGB, CMYK; 8, 12,
-//! 16 bit; tiles; `colr` 16, 17), CCITT (G3 1D/2D, G4), JBIG2 generic region, predictors, LZW,
-//! RunLength, ASCIIHex, ASCII85. The fixtures — `ifpdf-image`, `ifpdf-jpx` and own
-//! (`tests/fixtures/`, `method/render_dct.py`).
+//! D — decoders (at least 80): DCT (4:2:0, 4:2:2, 4:4:4, gray, progressive, arithmetic, restart,
+//! CMYK and YCCK with Adobe, JFIF), JPX (5/3 and 9/7; gray, RGB, CMYK; 8, 12, 16 bit; tiles;
+//! `colr` 16, 17), CCITT (G3 1D/2D, G4), JBIG2 generic region, predictors, LZW, RunLength,
+//! ASCIIHex, ASCII85. The fixtures — `ifpdf-image`, `ifpdf-jpx` and own (`tests/fixtures/`).
+//!
 
 use std::path::{Path, PathBuf};
 
@@ -328,8 +328,8 @@ pub fn all() -> Vec<Case> {
         ));
     }
     // `/ColorTransform 0` without the Adobe marker — without the YCbCr conversion (ISO 32000-1,
-    // Table 13; gs does not read it, `research/24` §6.1): equivalent — the same stream with the
-    // APP0 JFIF replaced by APP14 Adobe with transform 0 (gs converts by it, §6.1).
+    // Table 13; gs does not read it): equivalent — the same stream with the APP0 JFIF replaced
+    // by APP14 Adobe with transform 0 (gs converts by it, §6.1).
     let jfif = fixture("tests/fixtures", "dct_rgb_restart_444.jpg");
     assert_eq!(jfif[..4], [0xFF, 0xD8, 0xFF, 0xE0]);
     let app0 = 4 + usize::from(u16::from_be_bytes([jfif[4], jfif[5]]));
@@ -445,10 +445,10 @@ pub fn all() -> Vec<Case> {
     );
     out.push(colr17);
     // The standard against gs (decision of 2026-11-29), the equivalent inputs — raw samples and a
-    // one-component JPX (`docs/tasks/S1-17/method/jpx_equiv.py`): `cdef` with opacity first — the
-    // colour of channel 1 (§7.4.9; gs — 'Ignoring extra components'); `pclr` 12, 12, 10 bits — each
-    // component to 16 bits by its own shift (§7.4.9: the component precisions differ; gs —
-    // 'recoverable image error', measurement `m_std_jpx.py`).
+    // one-component JPX: `cdef` with opacity first — the colour of channel 1 (§7.4.9; gs —
+    // 'Ignoring extra components'); `pclr` 12, 12, 10 bits — each component to 16 bits by its own
+    // shift (§7.4.9: the component precisions differ; gs — 'recoverable image error').
+    //
     let fixtures = "../ifpdf-image/tests/fixtures";
     let alpha_equiv = page(
         "24×12",
@@ -495,19 +495,19 @@ pub fn all() -> Vec<Case> {
         .pdf(),
     );
     out.push(gray12);
-    // S1-280 P3 M4.4: `colr` 17 beyond 8 bits without `/ColorSpace` (12 bits `gray12.jp2`, 4 bits
-    // `gray4.jp2`) is drawn in its JPX space, the gray of the sRGB curve (§7.4.9); gs draws neither
-    // (K11). The twin: the same samples over `[/ICCBased sGrey-v4.icc]` (that space); `gray12`'s
-    // as 16 bits by the shift v << 4 (as the 12-bit case with `/ColorSpace`), `gray4`'s the `opj_decompress`
-    // (OpenJPEG 2.5.4) output of the fixture, packed 4 bits each.
+    // `colr` 17 beyond 8 bits without `/ColorSpace` (12 bits `gray12.jp2`, 4 bits `gray4.jp2`) is
+    // drawn in its JPX space, the gray of the sRGB curve (§7.4.9); gs draws neither (K11). The twin:
+    // the same samples over `[/ICCBased sGrey-v4.icc]` (that space); `gray12`'s as 16 bits by the
+    // shift v << 4 (as the 12-bit case with `/ColorSpace`), `gray4`'s the `opj_decompress` (OpenJPEG
+    // 2.5.4) output of the fixture, packed 4 bits each.
     const GRAY4: &str = "322323333355889902442443554775662124435557456898023434634556668a11255345666789a913445657675697973226654667787998254637788779aa9b";
     let gray4: Vec<u8> = (0..GRAY4.len() / 2)
         .map(|k| u8::from_str_radix(&GRAY4[2 * k..2 * k + 2], 16).unwrap())
         .collect();
     let grey: &[u8] = include_bytes!("../../../ifpdf-color/profiles/sGrey-v4.icc");
     // `colr` 14 (CIELab) without parameters: a* = 170·(v − 128)/255, b* = 200·(v − 96)/255 (ITU-T
-    // T.801 Annex M); gs reads −128…127 whatever the box or `/Range` says (S1-295 `m_j1_enum`), so
-    // the twin holds the same numbers in that range, 16 bits.
+    // T.801 Annex M); gs reads −128…127 whatever the box or `/Range` says, so the twin holds the
+    // same numbers in that range, 16 bits.
     let lab: Vec<u8> = samples(
         &fixture("../ifpdf-jpx/tests/fixtures", "enum14.jp2"),
         96,
@@ -587,10 +587,10 @@ pub fn all() -> Vec<Case> {
     );
     c.gs_pdf = Some(page("40×30", "40 0 0 30 0 0", cmyk_dict, &cmyk53).pdf());
     out.push(c);
-    // Precision 3, 5 and mixed (1, 8, 8, 8) (repeated review of part 3, item 4.2): gs does not draw
-    // it ('recoverable image error', `method/m_jpx_prec.py`) — the full scale round(v·65,535/(2^p −
-    // 1)) (§7.4.9, §8.9.5.2 NOTE 4); the equivalent input — DeviceCMYK 16 bit of the same numbers.
-    // The samples — `method/jpx_prec_fixtures.py`.
+    // Precision 3, 5 and mixed (1, 8, 8, 8): gs does not draw it ('recoverable image error') — the
+    // full scale round(v·65,535/(2^p − 1)) (§7.4.9, §8.9.5.2 NOTE 4); the equivalent input —
+    // DeviceCMYK 16 bit of the same numbers.
+    //
     let full_scale = |v: u32, p: u32| -> u16 {
         let max = (1u32 << p) - 1;
         ((v * 65_535 + max / 2) / max) as u16
@@ -647,11 +647,11 @@ pub fn all() -> Vec<Case> {
         );
         out.push(c);
     }
-    // `colr` 18 (sYCC) without `pclr` (diff review of part 3, item 13): drawn since S1-280 S6, Y, Cb,
-    // Cr into sRGB by IEC 61966-2-1 Amd 1 Annex F, then the `colr` 16 path. gs converts too, up to
-    // one 8-bit level off Annex F (S1-280 `measurements.md`, `jpx_sycc_gs`): by the standard, the
-    // file holds the own hash `std:`; Annex F is checked by `image_kinds`
-    // `jpx_sycc_is_drawn_by_annex_f`.
+    // gs converts too, up to one 8-bit level off Annex F: by the standard, the file holds the own
+    // hash `std:`; Annex F is checked by `image_kinds` `jpx_sycc_is_drawn_by_annex_f`.
+    //
+    //
+    //
     let rgb97 = fixture("../ifpdf-jpx/tests/fixtures", "rgb8_97_ict.jp2");
     let at = rgb97
         .windows(5)
@@ -847,11 +847,11 @@ pub fn all() -> Vec<Case> {
         &ascii85(&zlib(&cmyk)),
         vec![72],
     ));
-    // Expectations by the own rules of `ifpdf-image` (M4, M5, M6, K16–K21): G — the 'draft' is
-    // compared with gs (both modes since S1-263 P5); R7+ — left out with its record, but
-    // the JPX `icc_colr` case 21, drawn as gs since S1-263 P5. `colr` 16 without `/ColorSpace` — R11.
-    // The CCITT cases K21 and M6 `columns_lt_width` (output shorter than the image, E1) are drawn
-    // as gs draws them since S1-96 P2 (rule R): matched.
+    // `colr` 16 without `/ColorSpace` — R11.
+    //
+    //
+    //
+    //
     const REPAIR: &[&str] = &[
         "Д-ccitt-K16-",
         "Д-ccitt-K18-",
@@ -898,8 +898,8 @@ pub fn all() -> Vec<Case> {
         }
         // `colr` 14 against its twin: the twin's a*, b* round to 16 bits.
         c.close = matches!(c.name.as_str(), "Д-jpx12-rgb8_97_ict" | "Д-jpx22-enum14");
-        // `colr` 18 with 2 × 2 chroma, drawn since S1-295 P1: the replication is gs's (`m_j3_sub`,
-        // `image_kinds` `jpx_sub420_matches_gs`), the conversion as at the 4:4:4 `colr` 18 above.
+        //
+        //
         if c.name.starts_with("Д-jpx14-sub420") {
             c.standard = Some(
                 "gs's sYCC to sRGB lands up to one 8-bit level off IEC 61966-2-1 Amd 1 Annex F; a \

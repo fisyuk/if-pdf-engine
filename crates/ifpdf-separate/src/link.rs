@@ -1,17 +1,17 @@
-//! Device link of the finished process plates (brief S1-78-P3, item 7; `-sDeviceLinkProfile`): a
-//! printer's option outside ISO 32000-2, off by default. The page is rendered to the output profile
-//! as without it; then every pixel (C, M, Y, K) of the process plates goes through the link — an
-//! ICC profile of class `link`, CMYK → CMYK (ICC.1:2022, 8.6). Spot plates do not change. A pixel
-//! whose four process samples are all 0 is left as it is.
+//! Device link of the finished process plates (`-sDeviceLinkProfile`): a printer's option outside
+//! ISO 32000-2, off by default. The page is rendered to the output profile as without it; then
+//! every pixel (C, M, Y, K) of the process plates goes through the link — an ICC profile of class
+//! `link`, CMYK → CMYK (ICC.1:2022, 8.6). Spot plates do not change. A pixel whose four process
+//! samples are all 0 is left as it is.
 //!
 //! The filter sits between the render and the downscale reducer: it changes render rows in place
 //! and holds nothing.
 //!
-//! On the 16-bit screen input of `tiffsep1` (brief S1-166 P2, D4; `docs/research/36_gs_s1166_screens.md`
-//! §2.1 items 2 and 4) the link maps each pixel's four process values at 16 bits and the plate
-//! screens its output `o` as a fill, at the level ⌊o/2⌋ − ⌊o/8192⌋; a pixel whose four process
-//! values are codes of 8-bit plate bytes (`ifpdf_plates::Screen::byte_code`) takes the 8-bit link
-//! of its bytes and stays codes.
+//! On the 16-bit screen input of `tiffsep1` the link maps each pixel's four process values at 16
+//! bits and the plate screens its output `o` as a fill, at the level ⌊o/2⌋ − ⌊o/8192⌋; a pixel
+//! whose four process values are codes of 8-bit plate bytes (`ifpdf_plates::Screen::byte_code`)
+//! takes the 8-bit link of its bytes and stays codes.
+//!
 
 use ifpdf_plates::Screen;
 use ifpdf_render::{DeviceLink, DeviceLinkError, Plates, Samples};
@@ -62,12 +62,12 @@ pub(crate) fn apply(link: &DeviceLink, rows: &mut Plates, screen: bool) -> Resul
     }
 }
 
-/// The link on the 16-bit screen input of `tiffsep1` (brief S1-166 P2, D4): a pixel whose four
-/// process values are codes takes the 8-bit link of their bytes and is written back as codes
-/// (`research/36` §2.1 item 4); every other pixel takes the 16-bit link of its values, a code
-/// among them read as 257·b (brief I4), and each output `o` is written as the least value of its
-/// level ([`level_floor`]), which is never a code. The all-zero pixel is left as it is, as by
-/// [`DeviceLink::apply`].
+/// The link on the 16-bit screen input of `tiffsep1`: a pixel whose four process values are
+/// codes takes the 8-bit link of their bytes and is written back as codes; every other pixel
+/// takes the 16-bit link of its values, a code among them read as 257·b, and each output `o` is
+/// written as the least value of its level ([`level_floor`]), which is never a code. The
+/// all-zero pixel is left as it is, as by [`DeviceLink::apply`].
+///
 fn screen_input(link: &DeviceLink, planes: [&mut [u16]; 4]) -> Result<(), Error> {
     let [c, m, y, k] = planes;
     let len = c.len();
@@ -154,8 +154,8 @@ fn with_codes(link: &DeviceLink, planes: [&mut [u16]; 4]) -> Result<(), Error> {
     Ok(())
 }
 
-/// The least 16-bit value `w` whose screen level ⌊w/2⌋ − ⌊w/8192⌋ (`research/35` §1.5 step 1)
-/// equals that of `o`: the plate screens it at the level of `o`, and it is even, so never a code.
+/// The least 16-bit value `w` whose screen level ⌊w/2⌋ − ⌊w/8192⌋ equals that of `o`: the plate
+/// screens it at the level of `o`, and it is even, so never a code.
 fn level_floor(o: u16) -> u16 {
     let n = |w: u32| w / 2 - w / 8192;
     let level = n(u32::from(o));
@@ -205,13 +205,13 @@ mod tests {
             .collect()
     }
 
-    /// A CMYK → CMYK link built here (S1-166 P2, coordinator ruling 1 Q2): ICC version 2.4, class
-    /// `link`, one `A2B0` tag of type `lut8Type` (`mft1`; ICC.1:2022,
-    /// <https://www.color.org/specification/ICC.1-2022-05.pdf>) with a CLUT of 2 points per
-    /// channel. Its 8-bit input tables square each channel (entry i is
+    /// A CMYK → CMYK link built here: ICC version 2.4, class `link`, one `A2B0` tag of type
+    /// `lut8Type` (`mft1`; ICC.1:2022, <https://www.color.org/specification/ICC.1-2022-05.pdf>)
+    /// with a CLUT of 2 points per channel. Its 8-bit input tables square each channel (entry i is
     /// ⌊i²/255 + ½⌋), its CLUT and output tables are the identity. The 16-bit link reads a code
     /// between two input-table entries, so it differs from the code of the 8-bit link of its byte,
     /// unlike `link_swap.icc`, whose tables are the identity.
+    ///
     fn squared_link() -> Vec<u8> {
         let mut lut = b"mft1\0\0\0\0".to_vec();
         lut.extend_from_slice(&[4, 4, 2, 0]);
@@ -256,10 +256,10 @@ mod tests {
         profile
     }
 
-    /// S1-166 P2 U6: on 16-bit rows of the 256 codes the screen-input flag decides: without it
-    /// each pixel is the 16-bit link of its values (`psdcmyk16`); with it the code of byte b
-    /// becomes the code of the 8-bit link output of b. Run with `link_swap.icc` and with
-    /// [`squared_link`], where the two differ, so that a flag-less decode shows.
+    /// On 16-bit rows of the 256 codes the screen-input flag decides: without it each pixel is
+    /// the 16-bit link of its values (`psdcmyk16`); with it the code of byte b becomes the
+    /// code of the 8-bit link output of b. Run with `link_swap.icc` and with [`squared_link`],
+    /// where the two differ, so that a flag-less decode shows.
     #[test]
     fn codes_take_the_eight_bit_link_on_the_screen_input_only() {
         let swap = std::fs::read(concat!(

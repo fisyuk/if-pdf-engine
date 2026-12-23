@@ -1,6 +1,6 @@
-//! Signatures at write (brief S1-25, R11): when a document is signed and which `pdf.signature`
-//! warnings `Document::save` (the full write) gives. Appending and its signature rules belong to
-//! the product (brief S1-51, T1): `pdfe-incremental/tests/sign.rs`.
+//! Signatures at write: when a document is signed and which `pdf.signature` warnings
+//! `Document::save` (the full write) gives. Appending and its signature rules belong to the
+//! product: `pdfe-incremental/tests/sign.rs`.
 mod common;
 
 use common::{MARK, build, objects, stream};
@@ -224,7 +224,7 @@ fn docmdp_p1_is_named_in_the_full_write_warning() {
 }
 
 /// `null` is the same as no key (ISO 32000-1 §7.3.7), and a reference to a `null` object or to a
-/// missing one is too (§7.3.10): `/Perms null` is not a signature (diff review of part 4, item 6).
+/// missing one is too (§7.3.10): `/Perms null` is not a signature.
 #[test]
 fn null_is_an_absent_key() {
     assert!(full("/Perms null", &[]).is_empty());
@@ -275,10 +275,10 @@ fn dict(pairs: Vec<(&str, Object)>) -> Object {
     )
 }
 
-/// The signature rule reads the original revision (a finding of the security review of part 4): an
-/// edit that removed `/Perms`, changed P or replaced the catalog does not lift the P = 1 text of
-/// the full write; the 'signed' sign is also by the original, and an edit that added `/Perms` does
-/// not create a signature. The appending ban under the same edits belongs to the product.
+/// The signature rule reads the original revision: an edit that removed `/Perms`, changed P or
+/// replaced the catalog does not lift the P = 1 text of the full write; the 'signed' sign is also
+/// by the original, and an edit that added `/Perms` does not create a signature. The appending ban
+/// under the same edits belongs to the product.
 #[test]
 fn signatures_are_read_from_the_source() {
     let bytes = certified(&docmdp("/TransformParams << /P 1 >>"), &[]);
@@ -356,9 +356,9 @@ fn unreadable_docmdp_keeps_the_full_write_warning() {
     }
 }
 
-/// S1-180 P2 T4 F1 (D3): `/Perms` and its `/DocMDP` by the chain 20 -> 21 read at the end (ISO
-/// 32000-2 §7.3.10): the warning of the value written in place, P = 1 named. F4: a field by a
-/// chain that loops: the fields are not checked, with the loop text.
+/// `/Perms` and its `/DocMDP` by the chain 20 -> 21 read at the end (ISO 32000-2 §7.3.10): the
+/// warning of the value written in place, P = 1 named. F4: a field by a chain that loops: the
+/// fields are not checked, with the loop text.
 #[test]
 fn chains_in_signature_keys_are_read_at_the_end() {
     let params = docmdp("/TransformParams << /P 1 >>");

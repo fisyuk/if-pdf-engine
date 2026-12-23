@@ -1,5 +1,5 @@
-//! Values written directly in one object (S1-250): each is judged, whatever others of its name stand
-//! in that object.
+//! Values written directly in one object: each is judged, whatever others of its name stand in that
+//! object.
 mod common;
 
 use common::content::{file, page, report, stream};

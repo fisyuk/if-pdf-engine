@@ -1,6 +1,6 @@
-//! A stoppable `info` (brief S1-191, E1, T1): `info_cancellable` polls the cancel flag between
-//! pages and inside each page's census, and a flag set when the call returns gives
-//! `info.cancelled`.
+//! A stoppable `info`: `info_cancellable` polls the cancel flag between pages and inside each
+//! page's census, and a flag set when the call returns gives `info.cancelled`.
+//!
 mod common;
 
 use std::cell::{Cell, RefCell};
@@ -186,11 +186,11 @@ fn peak_mib() -> u64 {
     0
 }
 
-/// M1 of brief S1-191 (release: `cargo test --release -p ifpdf-info --test cancel -- --ignored
-/// --nocapture`): the time from the flag to the return where only the polls of the profile reads
-/// stop the call, the census apart, and the 240-profile page with no flag.
+/// The time from the flag to the return where only the polls of the profile reads stop the call,
+/// the census apart, and the 240-profile page with no flag.
+///
 #[test]
-#[ignore = "M1 of brief S1-191: a release measurement"]
+#[ignore = "a release measurement"]
 fn latency() {
     let profile = stream(
         "/N 3 /Filter /FlateDecode",

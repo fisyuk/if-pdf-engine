@@ -1,14 +1,14 @@
-//! The P2b-1 rules (descriptions of XMP extensions, row 45) on synthetics (brief S1-60 P2b-1,
-//! checks 1, 5, 7). The packets have no properties of XMP schemas: only `pdfaid:*`,
-//! `pdfaExtension:schemas` and the descriptions of their own schemas, so that P2b-2 does not change
-//! the totals. Relations:
+//! The P2b-1 rules (descriptions of XMP extensions, row 45) on synthetics. The packets have no
+//! properties of XMP schemas: only `pdfaid:*`, `pdfaExtension:schemas` and the descriptions of
+//! their own schemas, so that P2b-2 does not change the totals. Relations:
+//!
 //! - our set of violated P2b-1 rules = the set the case is built for (parts 1–3);
 //!   rules outside `DONE` of the table script are not compared (the mechanism discards their
 //!   findings);
 //! - 'unchecked' by the P2b-1 rules — exactly on the cases with a cause, and on all the rules;
 //! - with veraPDF (`PDFE_VERAPDF`): our verdict on each pair 'file, P2b-1 rule' = the veraPDF
-//!   verdict, except the pairs of the T rows (`EXCEPTIONS`); 'unchecked' is not compared. The
-//!   veraPDF totals on the measurement cases are printed (`--nocapture`) for `measurements.md`.
+//!   verdict, except the pairs of the T rows (`EXCEPTIONS`); 'unchecked' is not compared.
+//!
 mod common;
 #[path = "../../ifpdf-cos/tests/cpu_time/mod.rs"]
 mod cpu_time;
@@ -60,7 +60,7 @@ fn case(name: &'static str, build: impl Fn(u8) -> Vec<u8>, rules: Rules) -> Case
     }
 }
 
-/// 'Unchecked' of rules `rules` with cause `Engine` (rollback 1 of the brief).
+/// 'Unchecked' of rules `rules` with cause `Engine`.
 fn engine(rules: Rules) -> [Vec<(String, Cause)>; 3] {
     rules.map(|part| part.into_iter().map(|rule| (rule, Cause::Engine)).collect())
 }
@@ -1264,9 +1264,9 @@ fn cases() -> Vec<Case> {
             none(),
         )
     });
-    // T39, brief item 4: the catalog is not read, the page's own description names type `Point`,
-    // which is not in the page packet — -8 is not violated, 'unchecked' (`File`): the type could
-    // have been in the catalog.
+    // The catalog is not read, the page's own description names type `Point`, which is not in
+    // the page packet — -8 is not violated, 'unchecked' (`File`): the type could have been in
+    // the catalog.
     cases.push(Case {
         cause: [Some(Cause::File); 3],
         ..case(
@@ -1280,8 +1280,8 @@ fn cases() -> Vec<Case> {
             none(),
         )
     });
-    // Rollback 1 of the brief: a value shape outside the `ifpdf-xmp` model — the description rules
-    // are 'unchecked'; the flag is `parseType` not `Resource`, or `datatype` (brief, rollback 1).
+    // A value shape outside the `ifpdf-xmp` model — the description rules are 'unchecked'; the
+    // flag is `parseType` not `Resource`, or `datatype`.
     for (name, attribute) in [
         ("unmodelled_literal", "rdf:parseType=\"Literal\""),
         (
@@ -1485,8 +1485,8 @@ fn ucs4_orders_violate_encoding_and_shape() {
 fn every_p2b_rule_has_a_violating_case() {
     let cases = cases();
     for (index, part) in PARTS.into_iter().enumerate() {
-        // 51 P2b-1 rules — 17 per part (`design.md`, 'P2b-1 — without external texts'); P2b-2 — as
-        // `DONE` grows.
+        // 51 P2b-1 rules — 17 per part; P2b-2 — as `DONE` grows.
+        //
         let p2b1 = RULES
             .iter()
             .filter(|entry| entry.landing == "P2b-1" && entry.rule.clause(part).is_some())
@@ -1669,7 +1669,7 @@ fn exceptions() -> Vec<(&'static str, u8, String, &'static str)> {
     out
 }
 
-/// Items whose veraPDF total is printed for `measurements.md`.
+//
 const MEASURED: [&str; 6] = [
     "6.6.2.1",
     "6.6.2.3.1",
@@ -1799,16 +1799,16 @@ fn many_pages(catalog: &[u8], count: usize) -> Vec<u8> {
 /// only adds to the bound. Descriptions: one `=` each (`rdf:parseType`); bytes below
 /// `XMP_BUDGET`.
 ///
-/// The rollback — the catalog index rebuilt per stream — costs ≈ 93 ms a page in debug at
-/// `XMP_EQ` less 64 descriptions, 5.6 s at 100 pages (`docs/tasks/S1-81-P5/measurements.md`),
-/// against a one-off parse of ≈ 3.5 s. The brief S1-106 takes the least of
-/// `cpu_time::ROUNDS` samples per time (a single sample of the 3.5 s parse moved by 1.28 s
-/// under load on Linux CI); to keep that short, the catalog has an eighth of those
-/// descriptions and the file `PAGES` pages: the parse is an eighth, the rollback an eighth
-/// a page on twice the pages (`docs/tasks/S1-106/measurements.md`).
 ///
-/// The time is the CPU time of the test thread (`cpu_time::per_run`, S1-81-P6), not the
-/// wall clock: a run below `cpu_time::FLOOR` (the small catalog) repeats up to it.
+///
+///
+///
+///
+///
+///
+///
+/// The time is the CPU time of the test thread (`cpu_time::per_run`), not the wall
+/// clock: a run below `cpu_time::FLOOR` (the small catalog) repeats up to it.
 #[test]
 fn catalog_index_is_built_once() {
     const PAGES: usize = 200;
@@ -1901,21 +1901,21 @@ fn half_described(count: usize) -> Vec<u8> {
 /// -1 and -2 decided, a -1 finding for exactly half of its properties. The time is measured on
 /// smaller packets of N and 2N properties, 2N an eighth of the limit's: the `check` time of 2N to
 /// N is below ×2.5, while a scan of the descriptions per property gives ×3.5 at these sizes (it grows
-/// towards ×4 with the size, `docs/tasks/S1-281/measurements.md`). The time is the CPU time of the
-/// test thread (`cpu_time`), not the wall clock (brief S1-81-P3); a sample repeats the check up to
-/// `cpu_time::FLOOR`, so a coarse clock cannot read 0.
+/// towards ×4 with the size). The time is the CPU time of the test thread (`cpu_time`), not the
+/// wall clock; a sample repeats the check up to `cpu_time::FLOOR`, so a coarse clock cannot read 0.
+///
 ///
 /// The ratio is asserted by `cpu_time::assert_ratio_below`: the least of `cpu_time::ROUNDS` samples
 /// per size, the sizes alternating, and a ratio at or above the bound measured again, up to
 /// `cpu_time::TRIES` times in all, so a stretch of load passes and a scan fails every try. A sample
 /// of N is two checks of the N file (the time per check is its half), so under linear growth both
-/// samples last about as long (brief S1-281): the least of five favours the shorter sample under
-/// load that comes and goes, because a short run fits a quiet stretch more often. On View's Linux
-/// CI, with N and 2N at the limit and one check per sample, the least samples were 2.366 s and
-/// 7.063 s (×2.98) in a run of the test binary of 119 s against 36.5–37.4 s in its nine other runs
-/// on that host. The sizes bound the run: at most `TRIES` × `ROUNDS` × 3 checks of at most 2N
-/// before the one check at the limit, so a scan ends in a verdict within minutes in a debug build,
-/// not in an hour as with N and 2N at the limit.
+/// samples last about as long: the least of five favours the shorter sample under load that comes
+/// and goes, because a short run fits a quiet stretch more often. On View's Linux CI, with N and 2N
+/// at the limit and one check per sample, the least samples were 2.366 s and 7.063 s (×2.98) in a
+/// run of the test binary of 119 s against 36.5–37.4 s in its nine other runs on that host. The
+/// sizes bound the run: at most `TRIES` × `ROUNDS` × 3 checks of at most 2N before the one check at
+/// the limit, so a scan ends in a verdict within minutes in a debug build, not in an hour as with N
+/// and 2N at the limit.
 #[test]
 fn properties_scale_linearly() {
     let base = half_described(2).len();
@@ -2039,8 +2039,8 @@ fn page_properties_stop_at_the_step_ceiling() {
 
 /// Check 5: the step ceiling runs out on the value of a predefined property (`dc:subject` — a Bag
 /// of 400), after it comes an undescribed `q:foo`. At every ceiling where -2 is 'unchecked'
-/// (`Engine`), -1 is 'unchecked' or violated too: exhaustion does not count -1 as met (T41, brief
-/// item 7). There are at least 400 ceilings with -2 'unchecked': a step per value node.
+/// (`Engine`), -1 is 'unchecked' or violated too: exhaustion does not count -1 as met. There are
+/// at least 400 ceilings with -2 'unchecked': a step per value node.
 #[test]
 fn value_exhaustion_leaves_both_rules_undecided() {
     let items: String = (0..400)

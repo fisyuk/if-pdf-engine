@@ -4,11 +4,12 @@ This page says how a change gets into ifPDF Engine and what it must keep.
 
 ## How changes get in
 
-Development happens in a private repository; this public repository receives a daily export of
-it. A pull request is not merged here: once it is accepted, its commits are applied to the
-development repository with you kept as their author, and the pull request is closed with a
-link to the exported commit that carries the change. An exported commit is a snapshot of the
-whole public tree, so the public history shows the change, not your individual commits.
+Development happens in a private repository; this public repository receives an export of it
+after each change. A pull request is not merged here: once it is accepted, its commits are
+applied to the development repository with you kept as their author, and the pull request is
+closed with a link to the exported commit that carries the change. An exported commit is a
+snapshot of the whole public tree, so the public history shows the change, not your individual
+commits.
 
 ## Licence
 

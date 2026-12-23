@@ -1,6 +1,6 @@
-//! The `txtwrite` device (brief S1-77): the text of the selected pages in the formats 0–4 of
-//! `-dTextFormat` (default 3), by research/34. Positions are device coordinates of the page
-//! geometry at the plan's resolution and box, as for the raster devices (decision 8).
+//! The `txtwrite` device: the text of the selected pages in the formats 0–4 of
+//! `-dTextFormat` (default 3). Positions are device coordinates of the page geometry at the
+//! plan's resolution and box, as for the raster devices (decision 8).
 mod collect;
 mod layout;
 mod xml;
@@ -47,7 +47,7 @@ fn options(device: [f64; 6]) -> Options {
     }
 }
 
-/// The tint check of `txtwrite` (brief S1-184, D2; measure `s1184_dev`): every colourant.
+/// The tint check of `txtwrite`: every colourant.
 fn every_colourant() -> ifpdf_content::TintCheck {
     ifpdf_color::function::tint_check(
         ifpdf_color::Limits::default(),
@@ -55,11 +55,11 @@ fn every_colourant() -> ifpdf_content::TintCheck {
     )
 }
 
-/// With `-dPDFSTOPONERROR` before an input, before anything is written (brief S1-139, D4; measure
-/// `s1139_dev`: gs `txtwrite` stops where `tiff32nc` does): a census run of each written page
-/// with the settings of the extraction run but the annotations, read only without
-/// `-dShowAnnots=false` (`s1139_cut4` `gtxtstop_hide_p1`), decided as `pdfwrite`
-/// ([`super::stop`]). Its notes are not printed: the extraction run prints them.
+/// With `-dPDFSTOPONERROR` before an input, before anything is written (gs `txtwrite` stops where
+/// `tiff32nc` does): a census run of each written page with the settings of the extraction run
+/// but the annotations, read only without `-dShowAnnots=false` (`s1139_cut4` `gtxtstop_hide_p1`),
+/// decided as `pdfwrite` ([`super::stop`]). Its notes are not printed: the extraction run prints
+/// them.
 fn stops(plan: &Plan, opened: &[Opened]) -> Result<(), CliError> {
     for (source, o) in plan.inputs.iter().zip(opened) {
         let Some(doc) = &o.doc else { continue };
@@ -161,7 +161,7 @@ fn pages(
                 .map_err(model)?;
             let geometry = geometry(plan, source, doc, number, &page, &label)?;
             let mut read = Interpreter::new(doc, options(geometry.value.device)).map_err(model)?;
-            // The gs reading of what gs draws (brief S1-102, D4).
+            // The gs reading of what gs draws.
             read.value.set_gs_reading(true);
             read.value.set_tint_check(every_colourant());
             let fonts = ifpdf_font::Fonts::new(doc, &library, &font_limits)

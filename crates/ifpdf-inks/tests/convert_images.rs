@@ -1,8 +1,8 @@
-//! Replacing a spot ink with process: images and Indexed (brief S1-43, R13, V5; Ilya's answer (B),
-//! decisions of the coordinator 2026-12-02). The relation without overprint — output = input on a
-//! device without the ink (`unavailable`), class ±1 (quantization of the table and samples); under
-//! overprint — the channels not identically zero = the reference, the others — a page without the
-//! image.
+//! Replacing a spot ink with process: images and Indexed. The relation without overprint — output =
+//! input on a device without the ink (`unavailable`), class ±1 (quantization of the table and
+//! samples); under overprint — the channels not identically zero = the reference, the others — a
+//! page without the image.
+//!
 #[path = "../../ifpdf-info/tests/common/mod.rs"]
 mod common;
 #[path = "../../ifpdf-cos/tests/cpu_time/mod.rs"]
@@ -84,7 +84,7 @@ fn image(cs: &str, extra: &str, data: &[u8]) -> Vec<u8> {
     )
 }
 
-/// Dump for comparison with gs (`method/gs_convert.py`): `S143_DUMP=<directory>` — pairs
+/// Dump for comparison with gs: `S143_DUMP=<directory>` — pairs
 /// `c_<kind><number>_<in|out>.pdf`.
 fn dump(kind: &str, input: &[u8], output: &[u8]) {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -149,9 +149,9 @@ fn b5_separation_images() {
         };
         assert!(tail(&input) && tail(&output), "{extra}");
     }
-    // `/SMask` with `/Matte` — refusal (decision of the coordinator on step 2.4, item 4: gs(output)
-    // with `/Matte′` an index is not equal to gs(twin in DeviceCMYK); `measurements.md` 'Step
-    // 2.5').
+    // `/SMask` with `/Matte` — refusal (gs(output) with `/Matte′` an index is not equal to gs(twin
+    // in DeviceCMYK)).
+    //
     let (extra, objects) = &cases[4];
     assert!(extra.contains("Decode [0.2 1]"));
     let input = page_doc(false, &image(X, extra, &[0, 85, 170, 255]), objects);
@@ -212,9 +212,9 @@ fn b5_devicen_and_refusals() {
     }
 }
 
-/// Diff review of part 2, B-M1: the colour key `/Mask` of a Separation (→ Indexed) and of an
-/// Indexed over X — the data is as before, the key is valid (§8.9.6.4): conversion, output = the
-/// reference ±1, `/Mask` as before; for DeviceN — `inks.convert_unsupported`.
+/// The colour key `/Mask` of a Separation (→ Indexed) and of an Indexed over X — the data is as
+/// before, the key is valid (§8.9.6.4): conversion, output = the reference ±1, `/Mask` as
+/// before; for DeviceN — `inks.convert_unsupported`.
 #[test]
 fn color_key_mask_kept_unless_devicen() {
     let data = [0u8, 255, 85, 170];
@@ -268,11 +268,11 @@ fn color_key_mask_kept_unless_devicen() {
     );
 }
 
-/// G3 (decision of the coordinator on step 2.6, item 1): the sample cache of a DeviceN image — a
-/// u64 key up to 8 components and bytes for 9; repeats and new samples mixed — output = the
-/// reference `unavailable` (±1) by both paths. A repeat in a row (diff review of part 2, B-M6: 'as
-/// the previous pixel' before the table) — runs, a zero sample after a nonzero one, a return to the
-/// earlier one.
+/// The sample cache of a DeviceN image — a u64 key up to 8 components and bytes for 9; repeats and
+/// new samples mixed — output = the reference `unavailable` (±1) by both paths. A repeat in a row —
+/// runs, a zero sample after a nonzero one, a return to the earlier one.
+///
+///
 #[test]
 fn devicen_image_cache_paths() {
     let four = stream(
@@ -344,10 +344,10 @@ fn devicen_image_cache_paths() {
     like_unavailable(&input, &["X", "Y"]);
 }
 
-/// Security review of step 2.6: samples are set by the author of the file — 100,000 different
-/// samples of eight components for which the former fixed cache hash (`x = k·0x9E3779B97F4A7C15`,
-/// `h = x ^ (x >> 29)`) gives one bucket and one tag (the low 32 and high 7 bits of `h` are equal):
-/// with it — quadratic time; with the `RandomState` hash — the edit is within the time limit.
+/// Samples are set by the author of the file — 100,000 different samples of eight components for
+/// which the former fixed cache hash (`x = k·0x9E3779B97F4A7C15`, `h = x ^ (x >> 29)`) gives one
+/// bucket and one tag (the low 32 and high 7 bits of `h` are equal): with it — quadratic time; with
+/// the `RandomState` hash — the edit is within the time limit.
 #[test]
 fn bomb_image_cache_collisions() {
     const C: u64 = 0x9E37_79B9_7F4A_7C15;
@@ -380,10 +380,10 @@ fn bomb_image_cache_collisions() {
     assert!(edited.is_ok(), "{:?}", edited.err());
 }
 
-/// Security review of step 2.6: an access to the sample cache is from the `function_ops` budget.
-/// The function is expensive (10⁵ operators in a non-executed branch): the largest number u of
-/// different samples at which the edit passes — by search; u different ones and as many repeats of
-/// one sample as two evaluations cost (no new evaluations) — `pdf.limit`.
+/// An access to the sample cache is from the `function_ops` budget. The function is expensive (10⁵
+/// operators in a non-executed branch): the largest number u of different samples at which the
+/// edit passes — by search; u different ones and as many repeats of one sample as two evaluations
+/// cost (no new evaluations) — `pdf.limit`.
 #[test]
 fn bomb_image_cache_budget() {
     let mut program = String::from("{ 0 1 eq {");
@@ -533,7 +533,7 @@ fn b6_inline_overprint() {
         .extra(" /MediaBox [0 0 100 100]")
     };
     // One process ink (Yellow) and several — a DeviceN is needed, and a special space is not
-    // written in `BI` (§8.9.7; diff review of part 2, B-Zh1) — refusal.
+    // written in `BI` (§8.9.7) — refusal.
     for cs in [yellow, X] {
         let input = Doc::new(vec![body(cs)]).bytes();
         assert_eq!(
@@ -562,9 +562,9 @@ fn bomb_devicen_image_limited() {
         ),
         &[(40, function)],
     );
-    // The time is the least of `cpu_time::ROUNDS` thread-CPU samples (brief S1-152): one
-    // wall-clock sample also measures the load of the machine. The plan and the edit run on
-    // the calling thread.
+    // The time is the least of `cpu_time::ROUNDS` thread-CPU samples: one wall-clock sample
+    // also measures the load of the machine. The plan and the edit run on the calling
+    // thread.
     let mut last = None;
     let [elapsed] = cpu_time::least(cpu_time::ROUNDS, |_| {
         let (spent, code) = cpu_time::spent(|| refused(&input, &convert(&["X"])));
@@ -602,8 +602,8 @@ fn bomb_new_image_bytes_limited() {
     assert_eq!(code, "pdf.limit");
 }
 
-/// Bomb (security review): DeviceN samples are counted from the `function_ops` budget — 65,536
-/// different pairs with a function of 10⁵ operators in a non-executed branch — `pdf.limit`.
+/// Bomb: DeviceN samples are counted from the `function_ops` budget — 65,536 different pairs
+/// with a function of 10⁵ operators in a non-executed branch — `pdf.limit`.
 #[test]
 fn bomb_image_function_work_limited() {
     let mut program = String::from("{ 0 1 eq {");
@@ -634,9 +634,9 @@ fn bomb_image_function_work_limited() {
             ),
         )],
     );
-    // The time is the least of `cpu_time::ROUNDS` thread-CPU samples (brief S1-152): one
-    // wall-clock sample also measures the load of the machine. The plan and the edit run on
-    // the calling thread.
+    // The time is the least of `cpu_time::ROUNDS` thread-CPU samples: one wall-clock sample
+    // also measures the load of the machine. The plan and the edit run on the calling
+    // thread.
     let mut last = None;
     let [elapsed] = cpu_time::least(cpu_time::ROUNDS, |_| {
         let (spent, code) = cpu_time::spent(|| refused(&input, &convert(&["X"])));
@@ -681,10 +681,10 @@ fn dct_image(devicen: &str, jpeg: &[u8]) -> Vec<u8> {
     )
 }
 
-/// DeviceN `[/X /Y /Z]` with DCT (decision of the coordinator on step 2.4, item 2): unpacking by
-/// `ifpdf-image` (YCbCr and without a transform), the samples converted and written anew — output =
-/// the reference `unavailable` ±1, Flate and DeviceCMYK in the output; under overprint — a DeviceN
-/// of the nonzero ones; never painted — nothing to unpack with, `inks.convert_unsupported`.
+/// DeviceN `[/X /Y /Z]` with DCT: unpacking by `ifpdf-image` (YCbCr and without a transform), the
+/// samples converted and written anew — output = the reference `unavailable` ±1, Flate and
+/// DeviceCMYK in the output; under overprint — a DeviceN of the nonzero ones; never painted —
+/// nothing to unpack with, `inks.convert_unsupported`.
 #[test]
 fn b5_devicen_dct() {
     let devicen = "[/DeviceN [/X /Y /Z] /DeviceCMYK 40 0 R]";
@@ -723,10 +723,10 @@ fn b5_devicen_dct() {
     overprint(&input, &without, &["Yellow"]);
 }
 
-/// T5 (brief S1-96 P2): a DCT image whose output (8 rows) is shorter than its `/Height` (10) is
-/// drawn by the render as gs draws it (E1 in `ifpdf_image::Notes::drawn`); for the conversion it
-/// stays damaged, `inks.malformed`. Catches a missing `undrawn()`: the short image converted with
-/// its missing rows made up.
+/// A DCT image whose output (8 rows) is shorter than its `/Height` (10) is drawn by the render as
+/// gs draws it (E1 in `ifpdf_image::Notes::drawn`); for the conversion it stays damaged,
+/// `inks.malformed`. Catches a missing `undrawn()`: the short image converted with its missing
+/// rows made up.
 #[test]
 fn s196_short_dct_is_malformed() {
     let devicen = "[/DeviceN [/X /Y /Z] /DeviceCMYK 40 0 R]";
@@ -762,9 +762,9 @@ fn bomb_devicen_dct_header() {
         b"{ pop pop pop 0 0 0 0 }",
     );
     let input = page_doc(false, &dct_image(devicen, &jpeg), &[(40, function)]);
-    // The time is the least of `cpu_time::ROUNDS` thread-CPU samples (brief S1-152): one
-    // wall-clock sample also measures the load of the machine. The plan and the edit run on
-    // the calling thread.
+    // The time is the least of `cpu_time::ROUNDS` thread-CPU samples: one wall-clock sample
+    // also measures the load of the machine. The plan and the edit run on the calling
+    // thread.
     let mut last = None;
     let [elapsed] = cpu_time::least(cpu_time::ROUNDS, |_| {
         let (spent, code) = cpu_time::spent(|| refused(&input, &convert(&["X"])));
@@ -798,9 +798,9 @@ fn a9_convert_twice_same_bytes() {
     }
 }
 
-/// Security review B-S1: the Indexed table of a converted image (256 × 4 bytes at 8 bits) — new
-/// data (R15): 60 images X 1 × 1 at `file_bytes` 40,000 — 61,440 bytes of tables beyond the limit,
-/// `pdf.limit` on the plan; at the default limit — a plan.
+/// The Indexed table of a converted image (256 × 4 bytes at 8 bits) — new data (R15): 60 images X
+/// 1 × 1 at `file_bytes` 40,000 — 61,440 bytes of tables beyond the limit, `pdf.limit` on the
+/// plan; at the default limit — a plan.
 #[test]
 fn indexed_tables_over_file_bytes() {
     let mut names = String::new();
@@ -830,13 +830,13 @@ fn indexed_tables_over_file_bytes() {
     assert!(ifpdf_inks::plan(&open(&bytes), &convert(&["X"])).is_ok());
 }
 
-/// Re-review of the diff of part 2, V-Zh2 (reviewer's probe `q6`; brief, R16: the converted space —
-/// one object per source key): a shared indirect Indexed over X (object 901, base — Separation 900)
-/// at `n` resource dictionaries and Separation 900 at `n` images. All dictionaries have `/I` — one
-/// reference to the new object, all images have `/ColorSpace` — one reference; the output is no
-/// larger than the input plus one value record and the rewrite of holders (by a copy into each
-/// holder — about 2 KB per dictionary and per image); the source 900 and 901 — byte for byte;
-/// plates = the input without X.
+/// A shared indirect Indexed over X (object 901, base — Separation 900) at `n` resource
+/// dictionaries and Separation 900 at `n` images. All dictionaries have `/I` — one reference to the
+/// new object, all images have `/ColorSpace` — one reference; the output is no larger than the
+/// input plus one value record and the rewrite of holders (by a copy into each holder — about 2 KB
+/// per dictionary and per image); the source 900 and 901 — byte for byte; plates = the input
+/// without X.
+///
 #[test]
 fn shared_space_one_object() {
     let n = 200u32;

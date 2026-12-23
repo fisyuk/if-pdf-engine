@@ -1,5 +1,5 @@
 //! A thin segment (§4.2) and a thin line point (§4.3): exactly one pixel per row or column by the
-//! centre rule, in integers; the exact abscissa — in `i128` (brief R6).
+//! centre rule, in integers; the exact abscissa — in `i128`.
 
 use super::geom::P;
 use crate::region::{PixelRect, Runs};

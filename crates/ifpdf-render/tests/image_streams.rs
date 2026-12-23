@@ -1,16 +1,16 @@
-//! A3, 'corpus streams' (brief S1-17): each DCT and JPX stream of the corpus page images
-//! (`corpus-private/s112/stand_list.txt`; each image stream object, without inline ones) — as an
-//! image on a synthetic page, without `/SMask`, `/Mask` and `SMaskInData`, at 1:1 (72 ppi, sample =
-//! pixel) and at a random matrix (the seed — from the hash of the 1:1 page). The own render against
-//! gs: the recipe with the profiles `gsref.txt`, `tiffsep` and `psdcmyk16`.
+//! A3, 'corpus streams': each DCT and JPX stream of the corpus page images (each image stream
+//! object, without inline ones) — as an image on a synthetic page, without `/SMask`, `/Mask` and
+//! `SMaskInData`, at 1:1 (72 ppi, sample = pixel) and at a random matrix (the seed — from the hash
+//! of the 1:1 page). The own render against gs: the recipe with the profiles `gsref.txt`, `tiffsep`
+//! and `psdcmyk16`.
 //!
-//! Expectation (brief; diff review of step 8, item 4): DCT and JPX — only 'matched', 1,324 works at
-//! the current corpus (331 streams × 2 pages × 2 devices); 'we cannot', 'matched within tolerance',
-//! a discrepancy — a test error.
-//! The output — only the count and the first 16 characters of the sha256 of the synthetic page: no
+//! Expectation: DCT and JPX — only 'matched', 1,324 works at the current corpus (331 streams × 2
+//! pages × 2 devices); 'we cannot', 'matched within tolerance', a discrepancy — a test error. The
+//! output — only the count and the first 16 characters of the sha256 of the synthetic page: no
 //! corpus file names, `/Info` or colourant names. `#[ignore]`: the corpus and gs are needed; the
 //! references — one gs process each, then the comparison in 2 threads. The cache —
 //! `PDFE_GSREF_CACHE` or `target/tmp/gsref-streams`.
+//!
 //!
 //! ```sh
 //! cargo test --release -p ifpdf-render --test image_streams -- --ignored --nocapture --test-threads=1
@@ -29,7 +29,7 @@ use ifpdf_model::filter::Work;
 use ifpdf_model::{Body, Bytes, Dict, Document, Limits, ObjId, Object};
 use ifpdf_render::{Bits, Error, Rendered, render};
 
-/// Stand list: `corpus-private/s112/stand_list.txt` of the main checkout (S1-82).
+//
 fn stand_list() -> std::path::PathBuf {
     gsref::cli::main_checkout()
         .expect("main checkout")
@@ -506,8 +506,8 @@ fn smooth_of(rendered: &Rendered) -> Option<gsref::Smooth> {
     Some(out)
 }
 
-/// The largest by works: the `Spent` field → value and work (brief S1-17, 'limits, the largest and
-/// the reserve' in `result.md`).
+/// The largest by works: the `Spent` field → value and work.
+///
 type Maxima = Mutex<BTreeMap<&'static str, (u64, String)>>;
 
 fn note(maxima: &Maxima, job: &Job<'_>, spent: &ifpdf_render::Spent) {
@@ -733,11 +733,11 @@ fn kind_of(text: &str) -> String {
     out
 }
 
-/// A census of the corpus images (brief S1-17, 'Census' in `result.md`): the pages of the stand
-/// list with the `image` flag — ready and not ready by tasks (R10 only because of `/SMask` —
-/// separately) and the 'draft' at 72 ppi: the kinds R7+ and G of images with the page count (G —
-/// complaints with the prefix 'image: '). The output — only the count and the kinds without
-/// numbers.
+/// A census of the corpus images: the pages of the stand list with the `image` flag — ready and
+/// not ready by tasks (R10 only because of `/SMask` — separately) and the 'draft' at 72 ppi: the
+/// kinds R7+ and G of images with the page count (G — complaints with the prefix 'image: '). The
+/// output — only the count and the kinds without numbers.
+///
 #[test]
 #[ignore]
 fn corpus_image_pages_draft() {

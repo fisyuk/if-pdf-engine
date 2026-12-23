@@ -1,5 +1,5 @@
-//! 'Bytes → bytes' codecs: the known answers of the standard, reversibility of the encoders, the
-//! Flate defect table of brief S1-10 and the budgets.
+//
+//
 use super::*;
 use crate::ErrorKind;
 use crate::testing::{BitWriter, ascii_hex, ascii85, lzw_encode, noise, run_length, zlib};
@@ -160,7 +160,7 @@ fn broken_codecs_are_malformed() {
     assert_eq!(clean(b"s8W-! ~ >", &[Filter::Ascii85]), [0xff; 4]);
 }
 
-/// The Flate table of brief S1-10: the warning code and the result for each zlib defect.
+/// The warning code and the result for each zlib defect.
 #[test]
 fn flate_defects_follow_the_table() {
     let data = noise(20_000, 7, 11);
@@ -172,7 +172,7 @@ fn flate_defects_follow_the_table() {
     let (out, warnings) = flate(packed.get(..packed.len() / 2).unwrap()).unwrap();
     assert!(!out.is_empty() && data.starts_with(&out), "{}", out.len());
     assert_eq!(warnings, ["pdf.flate_truncated"]);
-    // Shorter than the 2-byte header: empty, like no data (brief S1-95, U7).
+    // Shorter than the 2-byte header: empty, like no data.
     for short in [&b""[..], b"\r"] {
         assert_eq!(
             flate(short).unwrap(),
@@ -329,8 +329,8 @@ fn work_counter_is_charged_by_every_link() {
     );
 }
 
-// Predictors (brief S1-17, R4; `research/24` §6.5): the encoding is here, the reverse is the
-// adapter; relations, not numbers.
+// Predictors: the encoding is here, the reverse is the adapter; relations, not numbers.
+//
 
 fn pred(kind: i64, colors: i64, bits: i64, columns: i64) -> Predictor {
     Predictor::new(kind, colors, bits, columns).unwrap()
@@ -501,8 +501,8 @@ fn incomplete_last_row_is_not_given() {
     assert_eq!(out, raw[..10]);
 }
 
-/// The 12 × 6 pattern of `docs/tasks/S1-96/method/s196_e1_gen.py` (`value`, gray): 8 bits, or 16
-/// bits as the high byte `v` and the low byte `v ^ 0x5A`.
+/// 8 bits, or 16 bits as the high byte `v` and the low byte `v ^ 0x5A`.
+///
 fn s196_pattern(bits: usize) -> Vec<u8> {
     let mut out = Vec::new();
     for r in 0..6usize {
@@ -535,11 +535,11 @@ fn run_tail(data: &[u8], predictor: Predictor, tail: bool) -> (Vec<u8>, Vec<&'st
     (out, warnings.iter().map(|warning| warning.code).collect())
 }
 
-/// T1 (brief S1-96 P2, rule P): the predictor rows of a stream that ends inside a row. With the
-/// switch on, the tail is passed decoded over its own bytes (Paeth: the left, up and up-left
-/// neighbours; TIFF 16: two-byte samples, an odd byte dropped) with one `pdf.gs_repair`; with the
-/// switch off, it is dropped without a warning. Encoding a padded row and cutting the encoded bytes
-/// equals encoding the partial row over its own bytes (each byte depends on bytes before it only).
+/// The predictor rows of a stream that ends inside a row. With the switch on, the tail is passed
+/// decoded over its own bytes (Paeth: the left, up and up-left neighbours; TIFF 16: two-byte
+/// samples, an odd byte dropped) with one `pdf.gs_repair`; with the switch off, it is dropped
+/// without a warning. Encoding a padded row and cutting the encoded bytes equals encoding the
+/// partial row over its own bytes (each byte depends on bytes before it only).
 #[test]
 fn incomplete_last_predictor_row_is_passed_with_the_switch() {
     let raw = s196_pattern(8);

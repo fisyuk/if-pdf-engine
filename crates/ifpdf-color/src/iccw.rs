@@ -1,18 +1,18 @@
-//! Writing ICC v4.2 profiles for profiles built in code (brief S1-20, R8; `research/27` §8.3). Only
-//! what they need: a header, `XYZ `, `curv` with one gamma and `mft2` (lut16) with linear curves.
-//! The format — ICC.1:2010 (v4), §7 and §10.
+//! Writing ICC v4.2 profiles for profiles built in code. Only what they need: a header, `XYZ `,
+//! `curv` with one gamma and `mft2` (lut16) with linear curves. The format — ICC.1:2010 (v4), §7
+//! and §10.
 //!
 //! The header fields that lcms2 does not read in a conversion (date, creator, ID) are zeros: the
 //! profile bytes are deterministic.
 
 /// An s15Fixed16 number: ⌊v·65536 + ½⌋, most significant byte first.
 ///
-/// Rounding, not the truncation of `icc::s15`: that rule (`research/23` §4.6) is how gs builds a
-/// CalRGB and CalGray profile from the parameters of the file, while the gs mask profiles are
-/// ready-made (`research/27` §8.3), their numbers are profile data. The Y row of the RGB mask by
-/// rounding gives 20388, 41003, 4143 (of 65536), by truncation — each one less and 9 of the 2 304
-/// RGB fills Z1 broken; a neighbour ±1/65536 of any of the three — 3–6 (`measurements.md`, 'Step
-/// 3').
+/// Rounding, not the truncation of `icc::s15`: that rule is how gs builds a CalRGB and CalGray
+/// profile from the parameters of the file, while the gs mask profiles are ready-made, their
+/// numbers are profile data. The Y row of the RGB mask by rounding gives 20388, 41003, 4143 (of
+/// 65536), by truncation — each one less and 9 of the 2 304 RGB fills Z1 broken; a neighbour
+/// ±1/65536 of any of the three — 3–6.
+///
 pub(crate) fn s15(v: f64) -> [u8; 4] {
     ((v * 65536.0 + 0.5).floor() as i32).to_be_bytes()
 }

@@ -1,6 +1,6 @@
-//! Shadings (brief S1-19, R5; `docs/research/26_gs_shading_rules.md`): the shading function with
-//! the same parsing and work count as in the colour conversion, and the linearity of the space on a
-//! segment and in a triangle (§6.9). The behaviour of S1-15 does not change.
+//! Shadings: the shading function with the same parsing and work count as in the colour conversion,
+//! and the linearity of the space on a segment and in a triangle (§6.9).
+//!
 
 use std::sync::Arc;
 
@@ -20,7 +20,7 @@ use crate::quant::{self, Intent};
 /// point).
 type Check = ([u16; 4], Vec<[u16; 4]>, u8);
 
-/// How to check the linearity of a shading space (`research/26` §6.9).
+/// How to check the linearity of a shading space.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Linearity {
     /// 'Always linear': the ICC link is the identity, or colourants directly, without an alternate.
@@ -43,15 +43,15 @@ impl ShadeSpace {
         self.linearity
     }
 
-    /// The link input is a profile on Lab (`research/26` §22.2 item 1: the component ranges are [0,
-    /// 100], [−128, 127], [−128, 127], the dictionary `Range` does not apply).
+    /// The link input is a profile on Lab (the component ranges are [0, 100], [−128, 127], [−128,
+    /// 127], the dictionary `Range` does not apply).
     pub fn lab_profile(&self) -> bool {
         matches!(&self.prepared, Prepared::Leaf(leaf) if matches!(leaf.input, Input::LabProfile(_)))
     }
 }
 
-/// X = T(f32(v·65535)) (`research/26` §22.2 item 2): the product in f32, truncation toward zero
-/// into a signed 32-bit integer, beyond ±2³¹ — saturation (NaN — 0). The link input is lo(X).
+/// X = T(f32(v·65535)): the product in f32, truncation toward zero into a signed 32-bit
+/// integer, beyond ±2³¹ — saturation (NaN — 0). The link input is lo(X).
 fn wide(v: f32) -> i32 {
     (v * 65535.0) as i32
 }
@@ -109,8 +109,8 @@ fn prepared_linearity(prepared: &Prepared) -> Linearity {
     match prepared {
         Prepared::Leaf(leaf) => leaf_linearity(leaf),
         Prepared::Alternate(_) => Linearity::Alternate,
-        // NChannel with a colourant that is not on the device (brief S1-43, R9, R10): mixing by
-        // components is nonlinear — the check is in plate levels, as for the alternate.
+        // NChannel with a colourant that is not on the device: mixing by components is
+        // nonlinear — the check is in plate levels, as for the alternate.
         Prepared::Direct(direct) if direct.mix.is_some() => Linearity::Alternate,
         Prepared::Indexed(indexed) => prepared_linearity(&indexed.base),
         Prepared::Nothing
@@ -123,9 +123,9 @@ fn prepared_linearity(prepared: &Prepared) -> Linearity {
     }
 }
 
-/// Linearity under a group with its own space (`research/27` §18.2): identity — only when the
-/// source profile equals the group profile (DeviceCMYK and DeviceGray in an RGB group, DeviceCMYK
-/// in a Gray group are checked by the link); otherwise — the check, as for ICC.
+/// Linearity under a group with its own space: identity — only when the source profile equals the
+/// group profile (DeviceCMYK and DeviceGray in an RGB group, DeviceCMYK in a Gray group are
+/// checked by the link); otherwise — the check, as for ICC.
 fn group_linearity(
     prepared: &Prepared,
     group: &crate::GroupSpace,
@@ -136,8 +136,8 @@ fn group_linearity(
             if same_space(&leaf_from(leaf), group) || device_direct(leaf, group, profiles) {
                 return Linearity::Always;
             }
-            // Lab and ICC with a `Range` outside [0, 1] — the same check by the 32-bit X (S1-28
-            // R4).
+            // Lab and ICC with a `Range` outside [0, 1] — the same check by the 32-bit X.
+            //
             Linearity::Icc
         }
         Prepared::Indexed(indexed) => group_linearity(&indexed.base, group, profiles),
@@ -145,12 +145,12 @@ fn group_linearity(
     }
 }
 
-/// Linearity in a soft mask (`research/27` §18.3 items 1–4): the target is the service gray of the
-/// mask, the source is the service profile by the leaf model (ICCBased — by the number of
-/// components). Gray — identity ('always linear'); RGB and CMYK — a check by the link into the mask
-/// gray, one channel at a time; Lab and ICC with a `Range` outside [0, 1] — the same check by the
-/// link by the 32-bit X (S1-28 R4, §22.2 item 2). Separation and DeviceN in a mask — always through
-/// the alternate (`prepare`), the check — in the levels of the mask gray.
+/// Linearity in a soft mask: the target is the service gray of the mask, the source is the service
+/// profile by the leaf model (ICCBased — by the number of components). Gray — identity ('always
+/// linear'); RGB and CMYK — a check by the link into the mask gray, one channel at a time; Lab and
+/// ICC with a `Range` outside [0, 1] — the same check by the link by the 32-bit X (§22.2 item 2).
+/// Separation and DeviceN in a mask — always through the alternate (`prepare`), the check — in the
+/// levels of the mask gray.
 fn mask_linearity(prepared: &Prepared) -> Linearity {
     match prepared {
         Prepared::Leaf(leaf) => match mask_model(&leaf_from(leaf)) {
@@ -185,9 +185,9 @@ impl Converter<'_> {
     }
 
     /// A call of a shading function whose value the caller kept from an earlier
-    /// [`Converter::shading_eval`] of the same arguments (brief S1-193, D5): the same
-    /// `function_ops` charge and limit, then the warnings of the `quirks` that call returned,
-    /// without evaluating.
+    /// [`Converter::shading_eval`] of the same arguments: the same `function_ops` charge and
+    /// limit, then the warnings of the `quirks` that call returned, without evaluating.
+    ///
     pub fn shading_replay(&mut self, function: &Function, quirks: Quirks) -> Result<(), Error> {
         self.charge_function(function)?;
         self.quirks(quirks);
@@ -196,7 +196,7 @@ impl Converter<'_> {
 
     /// The `function_ops` charge of the shading function calls of a whole draw at once, `ops` the
     /// sum of their costs ([`Function::cost`]): beyond the limit the error of the one call that
-    /// would pass it, and nothing is charged (S1-238 P1, (G)).
+    /// would pass it, and nothing is charged.
     pub fn shading_sum(&mut self, ops: u64) -> Result<(), Error> {
         if ops > self.ops_left {
             return Err(Error::Limit {
@@ -211,8 +211,8 @@ impl Converter<'_> {
     }
 
     /// The warnings of `times` shading function calls that met `quirks`, without the calls: past
-    /// the limit of notes each repeat counts ([`crate::Notes::dropped`]), so each is given
-    /// (S1-238 P1, (G)).
+    /// the limit of notes each repeat counts ([`crate::Notes::dropped`]), so each is given.
+    ///
     pub fn shading_quirks(&mut self, quirks: Quirks, times: u32) {
         for _ in 0..times {
             self.quirks(quirks);
@@ -220,7 +220,7 @@ impl Converter<'_> {
     }
 
     /// The shading space for the §6.9 checks; under a group with its own space, by the group
-    /// profile (`research/27` §18.2).
+    /// profile.
     pub fn shade_space(&mut self, space: &ColorSpace) -> Result<ShadeSpace, Error> {
         let before = self.enter();
         let result = self.shade_space_set(space);
@@ -251,11 +251,11 @@ impl Converter<'_> {
         intent: Intent,
     ) -> Result<Option<[u16; 4]>, Error> {
         // Under a group with its own space the shading colours go by the link into the group space
-        // (brief S1-20, R9; `research/27` §6.7) — the check is by the same link: 'the same link as
-        // for the colour' (`research/26` §6.9; `research/27` §18.2): for any source, identity —
-        // only for equal profiles; gray in a CMYK group — the curve K, as for the colour. In a soft
-        // mask — the link of the service profile of the source into the service gray of the mask,
-        // by the same path as the colour (`research/27` §18.3 item 3): one channel, 16 bits.
+        // — the check is by the same link: 'the same link as for the colour': for any source,
+        // identity — only for equal profiles; gray in a CMYK group — the curve K, as for the
+        // colour. In a soft mask — the link of the service profile of the source into the service
+        // gray of the mask, by the same path as the colour: one channel, 16 bits.
+        //
         if matches!(self.target, Target::MaskGray) {
             let model = mask_model(&leaf_from(leaf));
             if model == crate::link::Model::Gray {
@@ -281,8 +281,8 @@ impl Converter<'_> {
             && !group.is_plates()
         {
             let group = group.clone();
-            // A Device space of the RGB or gray device (brief S1-71, R2) does not get here: its
-            // linearity is 'always' (`group_linearity`).
+            // A Device space of the RGB or gray device does not get here: its linearity is
+            // 'always' (`group_linearity`).
             let gray = matches!(leaf.way, Way::Gray | Way::GrayProfile | Way::Curve)
                 || (group.is_mask() && mask_model(&leaf_from(leaf)) == crate::link::Model::Gray);
             if gray && group.model() == crate::link::Model::Cmyk {
@@ -292,8 +292,8 @@ impl Converter<'_> {
                 return Ok(Some([0, 0, 0, quant::gray_v(u[0], intent)]));
             }
             let from = leaf_from(leaf);
-            // S1-280 P1 S9, C1: Lab in a nested mask group of the service RGB, by the values of the
-            // colour.
+            // Lab in a nested mask group of the service RGB, by the values of the colour.
+            //
             if group.is_mask()
                 && group.model() == crate::link::Model::Rgb
                 && let Some(values) = mask_rgb_unlinked(
@@ -340,11 +340,11 @@ impl Converter<'_> {
         }
     }
 
-    /// Monotonicity of a shading function on the segment `a` → `b` (`research/26` §6.8; brief
-    /// S1-19, R5): [`Function::monotonic_within`] under the marking limit shared by the page (delta
-    /// review of part 2, item 2): the marking bytes of all table functions of the page together
-    /// with the occupied cache are not more than `Limits::cache`; if it does not fit, 'unknown'.
-    /// The marking is counted by [`Converter::spent`] in `memory`.
+    /// Monotonicity of a shading function on the segment `a` → `b`: [`Function::monotonic_within`]
+    /// under the marking limit shared by the page: the marking bytes of all table functions of the
+    /// page together with the occupied cache are not more than `Limits::cache`; if it does not fit,
+    /// 'unknown'. The marking is counted by [`Converter::spent`] in `memory`.
+    ///
     pub fn monotonic(
         &mut self,
         function: &Function,
@@ -356,7 +356,7 @@ impl Converter<'_> {
 
     /// [`Converter::monotonic`]; `decided` is set where the question settled a table's marking
     /// ([`Function::monotonic_marked`]): a caller that answers a draw from its record asks these
-    /// questions again (S1-238 P1, (G)).
+    /// questions again.
     pub fn monotonic_marked(
         &mut self,
         function: &Function,
@@ -375,8 +375,8 @@ impl Converter<'_> {
         result
     }
 
-    /// The work count of the monotonicity question of a two-input grid before the scan (brief
-    /// S1-28, R7): into `function_ops`, beyond the limit a `Limit` error.
+    /// The work count of the monotonicity question of a two-input grid before the scan: into
+    /// `function_ops`, beyond the limit a `Limit` error.
     pub fn monotonic_ops(
         &mut self,
         function: &Function,
@@ -401,9 +401,9 @@ impl Converter<'_> {
     /// through the same link, the threshold M = max(1, ⌊65535·S′⌋); an alternate is the points 0.3
     /// and 0.7 (for a triangle, the midpoints and the point ⅔ toward the third vertex) in device
     /// plate levels 0…`max_level` (255 for 8 bits, 65535 for 16), the threshold max(1,
-    /// max_level·S′) (`research/26` §6.9, §18.4). The ICC link input is the low 16 bits X =
-    /// T(f32(v·65535)), the midpoints are by the 32-bit X (§22.2 item 2; for Lab and ICC with
-    /// `Range` outside [0, 1] they are 'garbage' codes, as in gs).
+    /// max_level·S′). The ICC link input is the low 16 bits X = T(f32(v·65535)), the midpoints are
+    /// by the 32-bit X (§22.2 item 2; for Lab and ICC with `Range` outside [0, 1] they are
+    /// 'garbage' codes, as in gs).
     pub fn shade_linear(
         &mut self,
         shade: &mut ShadeSpace,
@@ -567,8 +567,8 @@ impl Converter<'_> {
     }
 }
 
-/// DeviceGray by the standard (brief S1-50, part 1) for the linearity check: u′ from f32(1 −
-/// u/65535), C = M = Y = 0.
+/// DeviceGray by the standard for the linearity check: u′ from f32(1 − u/65535), C = M = Y = 0.
+///
 fn gray_standard_u(u: u16) -> [u16; 4] {
     [0, 0, 0, quant::unit(1.0 - f32::from(u) / 65535.0)]
 }
@@ -577,9 +577,9 @@ fn gray_standard_u(u: u16) -> [u16; 4] {
 mod tests {
     use super::*;
 
-    /// `research/26` §22.2 item 3 (case 132): the X of the vertices, their low 16 bits and the
-    /// midpoint by the 32-bit sum; for a and b crossing 0 it is 0, not 32 768 ('16 bits first');
-    /// with one sign the rules coincide.
+    /// The X of the vertices, their low 16 bits and the midpoint by the 32-bit sum; for a and b
+    /// crossing 0 it is 0, not 32 768 ('16 bits first'); with one sign the rules coincide.
+    ///
     #[test]
     fn wide_codes_case_132() {
         let x0 = [90.0f32, -60.0, 40.0].map(wide);

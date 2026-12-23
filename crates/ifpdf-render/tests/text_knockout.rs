@@ -1,6 +1,6 @@
-//! S1-73-P3, D2: `TK` set by `gs` inside a text object is ignored (ISO 32000-2 §9.3.8), so
-//! t5_in, t5_mid and t5_after render as t5_def, plates byte for byte; gs mode applies it at
-//! once, so there t5_in and t5_after render as t5_out. The record
+//! `TK` set by `gs` inside a text object is ignored (ISO 32000-2 §9.3.8), so t5_in, t5_mid
+//! and t5_after render as t5_def, plates byte for byte; gs mode applies it at once, so
+//! there t5_in and t5_after render as t5_out. The record
 //! [`ifpdf_render::TK_IN_TEXT_BY_STANDARD`] carries the count. No gs here: the set rows of
 //! `transparency.rs` compare with gs.
 mod common;

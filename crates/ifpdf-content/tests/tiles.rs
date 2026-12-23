@@ -1,6 +1,6 @@
-//! Pattern tiles by the sink's course (brief S1-49, part 3, rule 1): the cell is executed for every
-//! tile from [`Sink::tiles`], [`Sink::tile`] with its own initial CTM, number and shift; without
-//! the sink's answer once, as before; the number of tiles is within `Limits::tiles`.
+//! Pattern tiles by the sink's course: the cell is executed for every tile from [`Sink::tiles`],
+//! [`Sink::tile`] with its own initial CTM, number and shift; without the sink's answer once, as
+//! before; the number of tiles is within `Limits::tiles`.
 mod common;
 
 use common::*;
@@ -207,7 +207,7 @@ fn then_stroke_marks_fill_and_stroke() {
         let outcome =
             run_on(&mut sink, Limits::default(), &page_of(content)).expect("the page runs");
         assert_eq!(sink.then, want, "{}", String::from_utf8_lossy(content));
-        // A tiling pattern stroke is without the feature `stroke_pattern` (review Zh4).
+        // A tiling pattern stroke is without the feature `stroke_pattern`.
         assert!(
             !outcome
                 .features

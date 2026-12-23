@@ -1,6 +1,6 @@
-//! The colour of an image sample (brief S1-17, R8; `research/24` §8): [`Converter::image`] — the
-//! same pipeline as for a fill (a number outside the range — the nearest permitted one, ISO 32000-1
-//! §8.9.5.2), the overprint flag and OPM are explicit.
+//! The colour of an image sample: [`Converter::image`] — the same pipeline as for a fill (a number
+//! outside the range — the nearest permitted one, ISO 32000-1 §8.9.5.2), the overprint flag and OPM
+//! are explicit.
 //!
 //! Relations: equals [`Converter::convert`] inside [0, 1] and outside; OPM is explicit.
 mod common;
@@ -49,8 +49,8 @@ fn both(space: ColorSpace, c: &[f32], flag: bool, mode: u8) -> ([u16; 4], [u16; 
 
 /// The image input equals the fill input both inside [0, 1] (V26) and outside: a value outside the
 /// range — the nearest permitted one (ISO 32000-1 §8.9.5.2; decision of 2026-11-29 'the standard is
-/// stronger than gs'). gs wraps u mod 2¹⁶ (`research/24` §3.6 item 1; V4, V5: f = −0.1 → K 19, f =
-/// 1.05 → K F3) — a known divergence, `docs/tasks/S1-17/measurements.md`.
+/// stronger than gs'). gs wraps u mod 2¹⁶ (V4, V5: f = −0.1 → K 19, f = 1.05 → K F3) — a known
+/// divergence.
 #[test]
 fn image_equals_fill_inside_and_outside_unit_range() {
     for c in [

@@ -1,7 +1,7 @@
-//! The 'page space' geometry (brief S1-59, P1b, step 1; T3): the field `Options::page_space`.
-//! Without the field the plates are the old ones; with the field on a page without `/Rotate` and
-//! with CropBox = MediaBox — the same, except the rounding band (the last column and the top row);
-//! `/Rotate` and CropBox do not act, `/UserUnit` and the MediaBox origin — as for a page.
+//! The 'page space' geometry (T3): the field `Options::page_space`. Without the field the plates
+//! are the old ones; with the field on a page without `/Rotate` and with CropBox = MediaBox — the
+//! same, except the rounding band (the last column and the top row); `/Rotate` and CropBox do not
+//! act, `/UserUnit` and the MediaBox origin — as for a page.
 
 use ifpdf_cos::testing::{document, stream_object};
 use ifpdf_model::{Bytes, Document};

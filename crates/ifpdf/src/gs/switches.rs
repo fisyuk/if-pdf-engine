@@ -1,6 +1,6 @@
-//! The tables of keys of the gs mode (brief S1-47, R5): the key classes are data, the snapshot is
-//! `DOC_KEYS`.
-//! The `-h` help and the tests K1 are built from the tables.
+//! The tables of keys of the gs mode: the key classes are data, the snapshot is `DOC_KEYS`. The
+//! `-h` help and the tests K1 are built from the tables.
+//!
 
 use super::parse::{Form, Switch, Value};
 use crate::PREFIX;
@@ -11,10 +11,10 @@ use crate::PREFIX;
 /// no `-d`/`-s`; the string ones are `-s`) are the 'help keys' of R5: a name with no row in the
 /// class table is a 'refusal' (`switch.unsupported … not classified yet`), a name outside the
 /// snapshot is 'not
-/// applied'. The snapshot is `docs/tasks/S1-47/method/s147_gs_cli.py --doc-keys` over the
-/// pages downloaded with `curl` from `https://ghostscript.readthedocs.io/en/gs10.08.0/` on
-/// 2026-12-03; non-keys (examples `-dXYZ`, the template `-dAutoFilterxxxImages`, the joined
-/// `-dTumbleswitches`) are removed (diff review of P1, item 3).
+/// applied'. The snapshot is taken from the pages downloaded with `curl` from
+/// `https://ghostscript.readthedocs.io/en/gs10.08.0/` on 2026-12-03; non-keys (examples `-dXYZ`,
+/// the template `-dAutoFilterxxxImages`, the joined `-dTumbleswitches`) are removed.
+///
 pub const DOC_KEYS_DATE: &str = "2026-12-03";
 
 pub const DOC_KEYS: &[&str] = &[
@@ -355,7 +355,7 @@ pub enum Class {
     Ignored,
     /// No capability; without it the output is of another kind. Code 1, nothing written.
     Refused,
-    /// A key of the S1-52 table whose `Plan` field is not yet in `main` (P2). Code 1.
+    /// A `pdfwrite` key whose step is not there yet. Code 1.
     NotReady,
 }
 
@@ -365,10 +365,10 @@ pub enum Kind {
     Cmyk,
     /// RGB.
     Rgb,
-    /// Gray (brief P5b, item 6): the class is the `gray` of the row, and without it `rgb`.
+    /// Gray: the class is the `gray` of the row, and without it `rgb`.
     Gray,
-    /// RGB device without `-d<PREFIX>Proof`: output in the device colour space (brief S1-71
-    /// P2b, item 6); class — `device` of the row, else as [`Kind::Rgb`].
+    /// RGB device without `-d<PREFIX>Proof`: output in the device colour space; class —
+    /// `device` of the row, else as [`Kind::Rgb`].
     RgbDevice,
     /// Grey device without `-d<PREFIX>Proof`; class — `device` of the row, else as
     /// [`Kind::Gray`].
@@ -377,10 +377,10 @@ pub enum Kind {
     /// measurement P1:
     /// gs on `nullpage` with `-dPrinted=false`, `-dNoUserUnit`, `-r72.5` — code 0, nothing).
     Null,
-    /// `pdfwrite`: its own table `crate::pdfwrite::keys` ('Junction with S1-52').
+    /// `pdfwrite`: its own table `crate::pdfwrite::keys`.
     Pdfwrite,
-    /// `txtwrite` (brief S1-77, decision 12): as [`Kind::Null`], except the keys of page geometry
-    /// ([`GEOMETRY_KEYS`]), which act as on the CMYK devices.
+    /// `txtwrite`: as [`Kind::Null`], except the keys of page geometry ([`GEOMETRY_KEYS`]), which
+    /// act as on the CMYK devices.
     Text,
 }
 
@@ -414,10 +414,10 @@ pub enum Cond {
     /// The output profile is the output intent of the file: not CMYK.
     OutputIntent,
     /// `pdfwrite`, `-dPreserveHalftoneInfo=false`: the `ExtGState` of the selected pages has
-    /// `/HT` (gs removes it; S1-52 table, refusal — queue 11).
+    /// `/HT` (gs removes it).
     Halftone,
     /// `-dNOCACHE`: a selected page has a font whose Type 0 descendant is `CIDFontType0` (gs draws
-    /// its glyphs without the glyph cache in a shape not described yet; S1-123 D5).
+    /// its glyphs without the glyph cache in a shape not described yet).
     CidType0,
 }
 
@@ -435,7 +435,7 @@ pub enum When {
     Names(&'static [&'static str]),
     /// `-r`: an integer and X = Y.
     Whole,
-    /// `-r`: X and Y in 1…10⁶, any (brief S1-78 P2a, item 5).
+    /// `-r`: X and Y in 1…10⁶, any.
     Res,
     /// Any boolean.
     Boolean,
@@ -444,7 +444,7 @@ pub enum When {
     /// A number in a range, in thousandths, ends included.
     Range(i64, i64),
     /// An integer in a range, ends included; only the integer form (`50`), `50.0` and `1e1` are not
-    /// (gs on `-dJPEGQ=50.0` — code 255, diff review of P5b, D-1).
+    /// (gs on `-dJPEGQ=50.0` — code 255).
     IntIn(i64, i64),
 }
 
@@ -495,21 +495,21 @@ pub struct Row {
     pub look: bool,
     pub cond: Option<Cond>,
     /// The condition `cond` also acts on RGB devices; if not — the class `rgb` there has no
-    /// condition
-    /// (brief P5a, R5). Gray — as RGB.
+    /// condition. Gray — as RGB.
+    ///
     pub rgb_cond: bool,
-    /// The class on gray devices, if not as on RGB (brief P5b, item 6).
+    /// The class on gray devices, if not as on RGB.
     pub gray: Option<Class>,
-    /// Class and hint on RGB and grey devices without `-d<PREFIX>Proof` (brief S1-71 P2b,
-    /// item 6), if not as with it; an empty hint — the row's.
+    /// Class and hint on RGB and grey devices without `-d<PREFIX>Proof`, if not as with
+    /// it; an empty hint — the row's.
     pub device: Option<(Class, &'static str)>,
-    /// The devices of the row (brief P5b, item 5); empty — all.
+    /// The devices of the row; empty — all.
     pub devices: &'static [&'static str],
     /// The gs default and its source: the value at which the class is the absence of the key (C-4).
     pub default: Option<(&'static str, &'static str)>,
     pub hint: &'static str,
-    /// The hint on RGB and gray devices, with or without `-d<PREFIX>Proof`, if not the row's
-    /// (S1-122): what the key does there.
+    /// The hint on RGB and gray devices, with or without `-d<PREFIX>Proof`, if not the
+    /// row's: what the key does there.
     pub rgb_hint: Option<&'static str>,
 }
 
@@ -551,7 +551,7 @@ const fn by_default(row: Row, value: &'static str, source: &'static str) -> Row 
     }
 }
 
-/// The hint on RGB and gray devices, with or without the proof (S1-122).
+/// The hint on RGB and gray devices, with or without the proof.
 const fn rgb_hint(row: Row, hint: &'static str) -> Row {
     Row {
         rgb_hint: Some(hint),
@@ -563,7 +563,7 @@ const fn split(row: Row, cmyk: Class, rgb: Class) -> Row {
     Row { cmyk, rgb, ..row }
 }
 
-/// A class on gray devices different from that on RGB (brief P5b, item 6).
+/// A class on gray devices different from that on RGB.
 const fn gray(row: Row, gray: Class) -> Row {
     Row {
         gray: Some(gray),
@@ -571,8 +571,8 @@ const fn gray(row: Row, gray: Class) -> Row {
     }
 }
 
-/// Class on RGB and grey devices without `-d<PREFIX>Proof`, other than with it (brief S1-71
-/// P2b, item 6); `hint` — empty: the row's.
+/// Class on RGB and grey devices without `-d<PREFIX>Proof`, other than with it; `hint` —
+/// empty: the row's.
 const fn device(row: Row, class: Class, hint: &'static str) -> Row {
     Row {
         device: Some((class, hint)),
@@ -580,31 +580,31 @@ const fn device(row: Row, class: Class, hint: &'static str) -> Row {
     }
 }
 
-/// A row only for the devices `devices` (brief P5b, item 5).
+/// A row only for the devices `devices`.
 const fn on(row: Row, devices: &'static [&'static str]) -> Row {
     Row { devices, ..row }
 }
 
-/// The banding switches on RGB and gray devices (brief S1-181 P4, D6).
+/// The banding switches on RGB and gray devices.
 const BANDING_HINT: &str = "memory: the pass budget of the streaming render, at least 256 MiB, -dBandBufferSpace before -dBufferSpace; a page whose output bitmap is at most -dMaxBitmap renders in one pass; the pixels do not depend on it, except that a page near a work limit may be drawn at a smaller k";
 
-/// JPEG devices: `-dJPEGQ` is the file quality on them (brief P5b, item 5).
+/// JPEG devices: `-dJPEGQ` is the file quality on them.
 pub const JPEG_DEVICES: &[&str] = &["jpeg", "jpeggray", "jpegcmyk"];
 
-/// Devices without a compression to choose: `-sCompression` does not change the output (brief
-/// S1-78, P1, item 5;
-/// measurement: `psdcmyk` with `lzw` — compression 0, `jpegcmyk` with `lzw` and `none` — equal
-/// files).
+/// Devices without a compression to choose: `-sCompression` does not change the output
+/// (measurement: `psdcmyk` with `lzw` — compression 0, `jpegcmyk` with `lzw` and `none` —
+/// equal files).
+///
 pub const NO_COMPRESSION_DEVICES: &[&str] = &["psdcmyk", "psdcmyk16", "jpegcmyk"];
 
-/// The error diffusion devices (brief S1-78 P5b, decision 6).
+/// The error diffusion devices.
 pub const ONEBIT_DIFFUSED: &[&str] = &["tiffscaled", "pngmonod", "tiffscaled4"];
 
-/// The screened devices (brief S1-78 P5b, decision 5).
+/// The screened devices.
 pub const ONEBIT_SCREENED: &[&str] = &["pbmraw", "pngmono", "tiffsep1"];
 
-/// A condition only on CMYK: on RGB devices the class is `rgb` without the condition (brief P5a,
-/// R5).
+/// A condition only on CMYK: on RGB devices the class is `rgb` without the condition.
+///
 const fn cmyk_cond(row: Row, rgb: Class) -> Row {
     Row {
         rgb,
@@ -620,12 +620,12 @@ const ALPHA: &[&str] = &["TextAlphaBits", "GraphicsAlphaBits"];
 const FILTERS: &[&str] = &["FILTERIMAGE", "FILTERTEXT", "FILTERVECTOR"];
 
 /// Input keys: allowed anywhere and act on the inputs after them (R2; measurement P1,
-/// step 0, Table B). `PreserveAnnots` is an input key of `pdfwrite` (S1-57 `measurements.md`
-/// §4 item 1); `ShowAcroForm` is there for the position: the gs output does not depend on it (same
-/// place, §1 item 6),
-/// and after an input it is not `switch.ignored` (brief P6b, item 1 (a)). The list is shared with
-/// the raster: there
-/// `-dShowAcroForm=false` after an input is a refusal of its own row (S1-57 P3, R6).
+/// step 0, Table B). `PreserveAnnots` is an input key of `pdfwrite`; `ShowAcroForm` is there for
+/// the position: the gs output does not depend on it (same place, §1 item 6), and after an input
+/// it is not `switch.ignored`. The list is shared with the raster: there `-dShowAcroForm=false`
+/// after an input is a refusal of its own row.
+///
+///
 pub const INPUT_KEYS: [&str; 13] = [
     "FirstPage",
     "LastPage",
@@ -644,8 +644,8 @@ pub const INPUT_KEYS: [&str; 13] = [
 
 /// The `pdfwrite` keys (`VectorDevices.html`, from `DOC_KEYS`) and the names of the Distiller
 /// table: on
-/// the raster gs does not apply them — no action (R5; measurement — `measurements.md`, part P1,
-/// Table F).
+/// the raster gs does not apply them — no action (R5; Table F).
+///
 pub const PDFWRITE_KEYS: &[&str] = &[
     "AutoRotatePages",
     "CompatibilityLevel",
@@ -763,8 +763,8 @@ pub const PDFWRITE_KEYS: &[&str] = &[
     "sRGBProfile",
 ];
 
-/// gs debugging (`Use.html`, 'Debug switches'): like `-Z`, `-T` — no action, silently
-/// (part P1, `measurements.md`).
+/// gs debugging (`Use.html`, 'Debug switches'): like `-Z`, `-T` — no action,
+/// silently.
 pub const DEBUG_KEYS: &[&str] = &[
     "CCFONTDEBUG",
     "CFFDEBUG",
@@ -820,8 +820,8 @@ pub const ROWS: &[Row] = &[
         Refused,
     ),
     all(&["r"], When::Any, Refused, true, "resolution above 1000000"),
-    // Canvas (brief S1-78 P2a, item 5): supported on every raster device (brief S1-177 P2,
-    // decision 6), but fitting only on CMYK: on RGB and gray it is refused as before.
+    // Canvas: supported on every raster device, but fitting only on CMYK: on RGB and gray
+    // it is refused as before.
     all(
         &["g"],
         When::Any,
@@ -861,9 +861,9 @@ pub const ROWS: &[Row] = &[
         true,
         "a canvas side is a whole number of pixels",
     ),
-    // Coordinator's ruling on K1j (S1-78 P2b, `review.md`), outcome (b): gs `jpegcmyk` at
-    // N = 2 does not write the JPEG of the `tiffscaled32` raster (probe13 measurement), so
-    // N 2…8 is refused there; other values are checked in `raster.rs` (`switch.value`).
+    // gs `jpegcmyk` at N = 2 does not write the JPEG of the `tiffscaled32` raster (probe13
+    // measurement), so N 2…8 is refused there; other values are checked in `raster.rs`
+    // (`switch.value`).
     on(
         all(
             &["DownScaleFactor"],
@@ -874,8 +874,8 @@ pub const ROWS: &[Row] = &[
         ),
         &["jpegcmyk"],
     ),
-    // `txtwrite` (brief S1-77, decision 12): formats 0–4; for another value gs reports a page
-    // drawing error and writes nothing for the page (research/34 §7).
+    // `txtwrite`: formats 0–4; for another value gs reports a page drawing error and writes
+    // nothing for the page.
     on(
         all(
             &["TextFormat"],
@@ -896,9 +896,9 @@ pub const ROWS: &[Row] = &[
         ),
         &["txtwrite"],
     ),
-    // Brief S1-78 P5b, decisions 6 and 8: the error diffusion devices sum the N x N blocks
-    // (the value is checked in `raster.rs`); the screened devices write full size, as gs
-    // (`p5_dev`).
+    // The error diffusion devices sum the N x N blocks (the value is checked in
+    // `raster.rs`); the screened devices write full size, as gs (`p5_dev`).
+    //
     on(
         all(
             &["DownScaleFactor"],
@@ -929,8 +929,8 @@ pub const ROWS: &[Row] = &[
         ),
         ONEBIT_DIFFUSED,
     ),
-    // Brief S1-78 P5a, decision 2: the gray and RGB devices that apply the switch; the value
-    // is checked in `raster.rs` (`switch.value`), as on CMYK.
+    // The gray and RGB devices that apply the switch; the value is checked in `raster.rs`
+    // (`switch.value`), as on CMYK.
     on(
         all(
             &["DownScaleFactor"],
@@ -941,7 +941,7 @@ pub const ROWS: &[Row] = &[
         ),
         &["tiffscaled8", "tiffscaled24"],
     ),
-    // Brief S1-78 P2b, item 4: on CMYK the device decides the class (`raster.rs`).
+    // On CMYK the device decides the class (`raster.rs`).
     split(
         all(
             &["DownScaleFactor"],
@@ -1024,7 +1024,7 @@ pub const ROWS: &[Row] = &[
             "print mode of annotations and layers",
         ),
         "true",
-        "measurements.md §3 A",
+        "measured",
     ),
     cond(
         &["Printed"],
@@ -1147,11 +1147,11 @@ pub const ROWS: &[Row] = &[
         Supported,
         "",
     ),
-    // `=1`: on CMYK the default (measurements.md, P1 step 0); on RGB supported: `pngalpha` has
-    // default 4 (Devices.html, PNG), `png16m`, `png16malpha` 1 (measurement of the brief author
-    // P5a). There is no single default on RGB, so the row has no `default` field (S-4), the
-    // defaults are in the hint (diff review P5a, item 3).
-    // Brief S1-78 P5b, decision 8: gs output on pbmraw and pngmono does not change (`p5b_src`).
+    // `=1`: on CMYK the default; on RGB supported: `pngalpha` has default 4 (Devices.html,
+    // PNG), `png16m`, `png16malpha` 1. There is no single default on RGB, so the row has no
+    // `default` field (S-4), the defaults are in the hint. gs output on pbmraw and pngmono does
+    // not change (`p5b_src`).
+    //
     on(
         all(
             ALPHA,
@@ -1202,9 +1202,9 @@ pub const ROWS: &[Row] = &[
         true,
         "plates overprint by themselves; the proof always simulates",
     ),
-    // Brief S1-78-P3, items 3, 10: on the CMYK devices `/OP`, `/op`, `/OPM` of ExtGState
-    // are not applied; RGB and gray keep their classes: the refusal with the print proof, no
-    // action without it (S1-71 P2b).
+    // On the CMYK devices `/OP`, `/op`, `/OPM` of ExtGState are not applied; RGB and gray
+    // keep their classes: the refusal with the print proof, no action without it.
+    //
     device(
         split(
             all(
@@ -1220,8 +1220,8 @@ pub const ROWS: &[Row] = &[
         NoAction,
         "RGB and gray devices without the print proof do not overprint anyway (ISO 32000-2 8.6.7)",
     ),
-    // Brief S1-78-P3, items 2, 4, 10: printer's options, CMYK devices; `false` — the
-    // gs default.
+    // Printer's options, CMYK devices; `false` — the gs default.
+    //
     split(
         all(
             FILTERS,
@@ -1261,9 +1261,9 @@ pub const ROWS: &[Row] = &[
         NoAction,
         Refused,
     ),
-    // Brief S1-78-P3, items 8, 10: the black step of the `pdfwrite` path runs on the
-    // document before the render (`black.rs`). No `default` field: on RGB and gray the
-    // rows keep the refusal of the family.
+    // The black step of the `pdfwrite` path runs on the document before the render
+    // (`black.rs`). No `default` field: on RGB and gray the rows keep the refusal of
+    // the family.
     split(
         all(
             &["BlackText", "BlackVector"],
@@ -1307,7 +1307,7 @@ pub const ROWS: &[Row] = &[
             "spot plates per page",
         ),
         "10",
-        "measurements.md §2 F",
+        "measured",
     ),
     cmyk_cond(
         cond(
@@ -1325,7 +1325,7 @@ pub const ROWS: &[Row] = &[
         true,
         "threads",
     ),
-    // Brief S1-78 P5b, decisions 7 and 8: the 1-bit TIFF devices.
+    // The 1-bit TIFF devices.
     on(
         all(
             &["Compression"],
@@ -1390,8 +1390,8 @@ pub const ROWS: &[Row] = &[
         true,
         "TIFF compression: lzw or none",
     ),
-    // Brief P5b, item 5: on JPEG devices 1…100, 0 as without the key (75); anything else is a
-    // refusal (gs — code 255, measurement A). On other devices the row is as before.
+    // On JPEG devices 1…100, 0 as without the key (75); anything else is a refusal (gs — code
+    // 255, measurement A). On other devices the row is as before.
     on(
         all(
             &["JPEGQ"],
@@ -1440,7 +1440,7 @@ pub const ROWS: &[Row] = &[
         false,
         "service switch",
     ),
-    // S1-61 P4 (G15, G16): any value and the `-s` form; applies to the inputs after it.
+    // Any value and the `-s` form; applies to the inputs after it.
     all(
         &["PDFSTOPONERROR"],
         When::Any,
@@ -1480,9 +1480,9 @@ pub const ROWS: &[Row] = &[
         true,
         "no time in TIFF (same input, same bytes)",
     ),
-    // The banding switches (brief S1-181 P4, D6): the pass budget of the streaming render on RGB
-    // and gray devices; no action on CMYK, on `-dBandHeight` and on the device path of the
-    // screened 1-bit devices, whose default screen does not stream.
+    // The banding switches: the pass budget of the streaming render on RGB and gray devices; no
+    // action on CMYK, on `-dBandHeight` and on the device path of the screened 1-bit devices,
+    // whose default screen does not stream.
     on(
         device(
             split(
@@ -1525,10 +1525,10 @@ pub const ROWS: &[Row] = &[
         false,
         "memory: the output does not depend on it",
     ),
-    // Paper size (brief S1-78 P2a, item 5): the canvas at `-dFIXEDMEDIA` and `-g`, on CMYK also at
-    // fitting, without them the raster follows the page. On every device the start size of a
-    // page with no `/MediaBox` (S1-122). RGB and gray refuse fitting, so their hints leave it out
-    // (brief S1-177 P2, decision 6).
+    // Paper size: the canvas at `-dFIXEDMEDIA` and `-g`, on CMYK also at fitting, without them the
+    // raster follows the page. On every device the start size of a page with no `/MediaBox`. RGB
+    // and gray refuse fitting, so their hints leave it out.
+    //
     rgb_hint(
         all(
             &["PAPERSIZE"],
@@ -1570,7 +1570,7 @@ pub const ROWS: &[Row] = &[
         true,
         "pdfwrite switch: not applied on raster devices",
     ),
-    // Brief S1-240 D7: the first of the three names that is given decides (`keys::image_filter`).
+    // The first of the three names that is given decides (`keys::image_filter`).
     all(
         &["NOINTERPOLATE"],
         When::Boolean,
@@ -1629,8 +1629,8 @@ pub const ROWS: &[Row] = &[
         Cond::Fonts,
         "substitute fonts: refused if a selected page has a font that is not embedded",
     ),
-    // Brief S1-123 D1, D5, I1: any value turns the switch on; the condition is pushed for the
-    // `Supported` class too (`plan.rs`).
+    // Any value turns the switch on; the condition is pushed for the `Supported` class too
+    // (`plan.rs`).
     Row {
         cond: Some(Cond::CidType0),
         ..all(
@@ -1655,10 +1655,10 @@ pub const ROWS: &[Row] = &[
         true,
         "changes objects or plate colour: not supported",
     ),
-    // Brief S1-78-P3, items 5, 6, 10: colour keys of the render on the CMYK devices.
-    // Every value comes here; one outside the list is `switch.value` in `keys.rs`, a wrong
-    // profile file is `profile.*` in `exec.rs`. No `default` field: on RGB and gray the
-    // rows keep the refusal of the family.
+    // Colour keys of the render on the CMYK devices. Every value comes here; one outside
+    // the list is `switch.value` in `keys.rs`, a wrong profile file is `profile.*` in
+    // `exec.rs`. No `default` field: on RGB and gray the rows keep the refusal of the
+    // family.
     split(
         all(
             &["RenderIntent", "VectorIntent", "TextIntent", "ImageIntent"],
@@ -1714,7 +1714,7 @@ pub const ROWS: &[Row] = &[
         Supported,
         Refused,
     ),
-    // Brief S1-78-P3, item 7: the device link of the finished process plates.
+    // The device link of the finished process plates.
     split(
         all(
             &["DeviceLinkProfile"],
@@ -1726,10 +1726,10 @@ pub const ROWS: &[Row] = &[
         Supported,
         Refused,
     ),
-    // `-dKPreserve=1|2` (S1-54 Ch1a): on CMYK the lcms modes K only and K plane in CMYK → CMYK
-    // links of the object colour, as gs (measurement Ch1a, `docs/tasks/S1-54/measurements.md` §3);
-    // on RGB and gray a refusal. Other values are not measured in gs — a refusal with a 'value'
-    // line.
+    // `-dKPreserve=1|2`: on CMYK the lcms modes K only and K plane in CMYK → CMYK links of the
+    // object colour, as gs (measurement Ch1a); on RGB and gray a refusal. Other values are not
+    // measured in gs — a refusal with a 'value' line.
+    //
     split(
         all(
             &["KPreserve"],
@@ -1762,7 +1762,7 @@ pub const ROWS: &[Row] = &[
     // The gs default (`Use.html`): the gs output with the key equals the output without the key,
     // our output without the key equals the gs output without the key (a field with a kind —
     // matched on the stand; a field without a kind — render 'not ready' at any key): the class of a
-    // missing key (S-4; `measurements.md`, part P1, Table G).
+    // missing key (S-4; Table G).
     by_default(
         all(
             &["ShowAcroForm"],
@@ -1772,7 +1772,7 @@ pub const ROWS: &[Row] = &[
             "form fields shown",
         ),
         "true",
-        "Use.html; measurements.md, part P1, Table G",
+        "Use.html; measured",
     ),
     all(&["PDFINFO"], When::Any, Refused, false, "use ifpdf info"),
     all(
@@ -1791,7 +1791,7 @@ pub const ROWS: &[Row] = &[
     ),
 ];
 
-/// The meaning of `-d<PREFIX>KeepUnconverted` (brief S1-263 P6-1, Q10).
+/// The meaning of `-d<PREFIX>KeepUnconverted`.
 const KEEP_UNCONVERTED_HINT: &str = "objects that colour conversion or downsampling cannot convert are left as written, each named in a warning; without the switch such an object fails the run (exit 1)";
 
 /// Own keys: `-d<PREFIX>Draft`, `-d<PREFIX>Strict`, `-d<PREFIX>Proof`,
@@ -1851,10 +1851,10 @@ pub const OWN_S_ROWS: &[Row] = &[all(
     "records of what each drawn page leaves out: one JSON line per page appended to <file>; raster devices only",
 )];
 
-/// The meaning of `--repair` (S1-61 P4): the help and the class.
+/// The meaning of `--repair`: the help and the class.
 pub const REPAIR_HINT: &str = "also repair the kinds with several candidates (bodies, trailers, catalogs), unreadable bodies at a correct entry and object streams with an unknown filter or broken Flate data that loses an object (every device and info)";
 
-/// The meaning of `--memory=<size>` (S1-75 P3, R1): the help and the class.
+/// The meaning of `--memory=<size>`: the help and the class.
 pub const MEMORY_HINT: &str = "memory limit of page rendering (4GiB, 512MiB); \
      by default 3/4 of physical memory, or of the cgroup memory limit on Linux when it is lower; \
      output does not depend on it";
@@ -1870,8 +1870,8 @@ pub struct Decision {
     pub hint: &'static str,
 }
 
-/// The class of a key on a device family (R5) and on the device `device` (rows with
-/// devices, brief P5b, item 5).
+/// The class of a key on a device family (R5) and on the device `device`.
+///
 pub fn classify(switch: &Switch, kind: Kind, device: &str) -> Decision {
     let decide = |class, hint| Decision {
         class,

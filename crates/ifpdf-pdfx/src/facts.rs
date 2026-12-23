@@ -73,9 +73,9 @@ impl Got {
 }
 
 /// Dereference a key value past a reference chain, as the document model reads it (ISO 32000-2
-/// §7.3.10; S1-142 P1): the value is the object at the chain's end ([`got_past`]). A chain that
-/// loops is [`Got::Broken`] with the text "object N G: a reference chain that loops at object
-/// M G", N G the entry's own reference, M G the object the chain loops at.
+/// §7.3.10): the value is the object at the chain's end ([`got_past`]). A chain that loops is
+/// [`Got::Broken`] with the text "object N G: a reference chain that loops at object M G", N G
+/// the entry's own reference, M G the object the chain loops at.
 pub(crate) fn got(doc: &Document, object: Option<&Object>) -> Got {
     match (object, got_past(doc, object)) {
         (_, Ok(found)) => found,
@@ -105,11 +105,11 @@ fn got_one(doc: &Document, object: Option<&Object>) -> Got {
     }
 }
 
-/// Dereference a key value past a reference chain (ISO 32000-2 §7.3.10; S1-140 P1, D1): as
-/// [`got_one`], but when the referred object's value is itself a reference, the value of the object
-/// at the end of its chain, walked by the document model ([`Document::follow`] of the first
-/// link). A `null` or undefined end is [`Got::Missing`]. `Err` — the chain loops at that object.
-/// A failed walk is [`Got::Broken`] naming the first link; a failed read of the end, the end.
+/// Dereference a key value past a reference chain (ISO 32000-2 §7.3.10): as [`got_one`], but when
+/// the referred object's value is itself a reference, the value of the object at the end of its
+/// chain, walked by the document model ([`Document::follow`] of the first link). A `null` or
+/// undefined end is [`Got::Missing`]. `Err` — the chain loops at that object. A failed walk is
+/// [`Got::Broken`] naming the first link; a failed read of the end, the end.
 pub(crate) fn got_past(doc: &Document, object: Option<&Object>) -> Result<Got, ObjId> {
     let found = got_one(doc, object);
     let (Some(Object::Ref(id)), Some(Object::Ref(_))) = (object, found.object()) else {
@@ -137,7 +137,7 @@ pub(crate) fn text_of(object: Option<&Object>) -> Option<String> {
 /// Longest name shown whole in a finding text: 127 bytes (PDF Reference 1.6, table C.1).
 const NAME_SHOWN: usize = 127;
 
-/// A name in a finding text: cut to [`NAME_SHOWN`] bytes plus `…` (brief P3v–P6, A6 (c)).
+/// A name in a finding text: cut to [`NAME_SHOWN`] bytes plus `…`.
 pub(crate) fn named(bytes: &[u8]) -> String {
     match bytes.get(..NAME_SHOWN) {
         Some(head) if bytes.len() > NAME_SHOWN => {
@@ -353,7 +353,7 @@ pub struct Facts<'a> {
     /// Leaves of the page tree with their boxes ([`Facts::pages`]).
     pages: OnceCell<Vec<crate::boxes::Page>>,
     /// Census of the content of all pages ([`Facts::content`]): once per check, only if a `Content`
-    /// or `Fonts` rule runs (brief P3v–P6, decision B1).
+    /// or `Fonts` rule runs.
     content: OnceCell<crate::content::Content>,
     /// Operator pass over the streams of the census ([`Facts::ops`]).
     ops: OnceCell<crate::ops::Ops>,
@@ -442,9 +442,9 @@ impl<'a> Facts<'a> {
         }
     }
 
-    /// Data of a `JPXDecode` image: the stream decoded up to that filter, in the pass budget (brief
-    /// P3v–P6, C2). A decode cut by a limit is the engine's (`Cause::Engine`), not a broken file
-    /// (diff review P5+P6, D7).
+    /// Data of a `JPXDecode` image: the stream decoded up to that filter, in the pass budget. A
+    /// decode cut by a limit is the engine's (`Cause::Engine`), not a broken file.
+    ///
     pub(crate) fn jpx_data(&self, stream: &Stream) -> Result<Vec<u8>, (Cause, String)> {
         match self.decode(stream) {
             (out, Ok(decoded))
@@ -546,14 +546,14 @@ impl<'a> Facts<'a> {
         }
     }
 
-    /// The object walk with the T41 classes (brief P3a, items 1–5): built at the first call.
+    /// The object walk with the T41 classes: built at the first call.
     pub(crate) fn objects(&self) -> &crate::walk::Objects {
         self.objects.get_or_init(|| {
             crate::walk::Objects::read(self.doc, self.part, self.items, self.colorant_space())
         })
     }
 
-    /// Census of the content of all pages (brief P3v–P6, decision B1): run once per check.
+    /// Census of the content of all pages: run once per check.
     pub(crate) fn content(&self) -> &crate::content::Content {
         self.content
             .get_or_init(|| crate::content::read(self.doc, crate::old(self.part)))
@@ -570,14 +570,14 @@ impl<'a> Facts<'a> {
         self.ops.get_or_init(|| crate::ops::read(self))
     }
 
-    /// Leaves of the page tree with their boxes (brief P3v–P6, A1): read once per check.
+    /// Leaves of the page tree with their boxes: read once per check.
     pub(crate) fn pages(&self) -> &[crate::boxes::Page] {
         self.pages.get_or_init(|| crate::boxes::read(self))
     }
 
-    /// The colourant space for the `/TransferFunction` of halftones (T12, brief P3b, item 2): for
-    /// X-4p — the `/ProfileCS` string in the `/DestOutputProfileRef` of the only `GTS_PDFX` intent
-    /// (15930-7 Annex A.2; read as in `pdfx.x4p.profile_ref`), otherwise — the profile header
+    /// The colourant space for the `/TransferFunction` of halftones: for X-4p — the `/ProfileCS`
+    /// string in the `/DestOutputProfileRef` of the only `GTS_PDFX` intent (15930-7 Annex A.2;
+    /// read as in `pdfx.x4p.profile_ref`), otherwise — the profile header
     /// ([`Facts::condition_space`]). A code outside GRAY, RGB, CMYK — as 'no space' (T43).
     pub(crate) fn colorant_space(&self) -> Result<[u8; 4], String> {
         let space = if *self.part == crate::X4p {

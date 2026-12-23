@@ -1,12 +1,12 @@
-//! The gray of a soft mask against the measurement of gs 10.08.0 (Z1 of brief S1-20): `z1.tsv`
-//! (`method/m_z1.py`, 15 042 tiles), `z1b.tsv` (`method/m_z1b.py`, 2 560 random images) and
-//! `z1c.tsv` (`method/m_z1c.py`, 28 gray points near the thresholds of path K). The mask value is K
-//! of an object K 100 % under the mask (`research/27` §8.3). gs is not run in the tests.
+//! The gray of a soft mask against the measurement of gs 10.08.0: `z1.tsv`, `z1b.tsv` and
+//! `z1c.tsv`. The mask value is K of an object K 100 % under the mask. gs is not run in the tests.
 //!
-//! The nodes of the mask CMYK profile — the PostScript formula without corrections (brief S1-70,
-//! R8): the rows going through this profile match gs ±1, the others — exactly. Rollbacks — the rule
-//! of step 3 is turned off, and more rows of the measurement break than with the profiles by the
-//! rules.
+//!
+//!
+//! The nodes of the mask CMYK profile — the PostScript formula without corrections: the rows going
+//! through this profile match gs ±1, the others — exactly. Rollbacks — the rule of step 3 is turned
+//! off, and more rows of the measurement break than with the profiles by the rules.
+//!
 
 use std::collections::BTreeMap;
 
@@ -17,8 +17,8 @@ use crate::testing::{self, gs_f32};
 const Z1: &str = include_str!("z1.tsv");
 const Z1B: &str = include_str!("z1b.tsv");
 const Z1C: &str = include_str!("z1c.tsv");
-/// Separation and DeviceN tones where the paths C and K diverge at 8 bits (S1-70, coordinator's
-/// decision 3): without them the AlternateC rollback is indistinguishable on the measurement.
+/// Separation and DeviceN tones where the paths C and K diverge at 8 bits: without them the
+/// AlternateC rollback is indistinguishable on the measurement.
 const Z1D: &str = include_str!("z1d.tsv");
 
 fn intent(name: &str) -> Intent {
@@ -30,8 +30,8 @@ fn intent(name: &str) -> Intent {
     }
 }
 
-/// `/Range` of a and b of the Lab space of the generator (`method/m_z1.py`); the link input —
-/// [`crate::icc::lab_input`] (`research/23` §4.3).
+/// `/Range` of a and b of the Lab space of the generator; the link input —
+/// [`crate::icc::lab_input`].
 const LAB_RANGE: (f32, f32) = (-100.0, 100.0);
 
 /// What is turned off (rollbacks); `Gs` — everything by the rules.
@@ -246,8 +246,8 @@ fn through_cmyk(kind: &str, comps: usize) -> bool {
 
 /// All kinds of fills and images matched gs: CMYK (nodes, random, kink, four intents), RGB, gray,
 /// Separation and DeviceN through the alternate, ICCBased, Lab, images (ramps and random). The rows
-/// through the CMYK profile of the mask — ±1 (nodes without corrections, brief S1-70, R8), the
-/// others — exactly; the number of inexact ones equals the measurement.
+/// through the CMYK profile of the mask — ±1 (nodes without corrections), the others — exactly; the
+/// number of inexact ones equals the measurement.
 #[test]
 fn mask_gray_matches_gs() {
     let ctx = Ctx::gs();
@@ -266,7 +266,7 @@ fn mask_gray_matches_gs() {
         );
         inexact += 1;
     }
-    // The number of inexact rows — the measurement of S1-70 (`docs/tasks/S1-70/measurements.md`).
+    //
     assert_eq!(inexact, 20, "inexact rows (±1, via CMYK)");
     assert_eq!(total, 15_042 + 2_560 + 28 + 85);
 }
@@ -305,11 +305,11 @@ fn rollback_black_point() {
     assert!(n > base);
 }
 
-/// The inverse table of the internal CMYK profile and the X, Z of the RGB primaries (`research/38`
-/// §1, §3, §6; S1-280 P2): RGB objects into the internal CMYK by the 16-bit link at relative
-/// intent, stored as `device_eight(path_k(v))` (§2 step 2), give research 38's bytes exactly; the
-/// 8-bit buffer link of the C1b fill (230, 40, 10) gives gs's (33, 214, 238, 0) within one per
-/// channel (gs's 8-bit link against the engine's ×257, 16-bit link and rounding, §4).
+/// The inverse table of the internal CMYK profile and the X, Z of the RGB primaries: RGB objects
+/// into the internal CMYK by the 16-bit link at relative intent, stored as
+/// `device_eight(path_k(v))` (§2 step 2), give research 38's bytes exactly; the 8-bit buffer link
+/// of the C1b fill (230, 40, 10) gives gs's (33, 214, 238, 0) within one per channel (gs's 8-bit
+/// link against the engine's ×257, 16-bit link and rounding, §4).
 #[test]
 fn inverse_cmyk_table_matches_research_38() {
     let p = profiles().unwrap();
@@ -343,11 +343,11 @@ fn inverse_cmyk_table_matches_research_38() {
     }
 }
 
-/// The forward table of the internal CMYK profile is chromatic (`research/39` §2, §3; S1-280 P2):
-/// CMYK objects into the internal RGB by the 16-bit link at relative intent, stored as
-/// `device_eight(path_k(v))` (`research/38` §2 step 2), give research 39's bytes of the §3 table
-/// (gs's channel rows `rgb*R`, `rgb*G`, `rgb*B` of sheet `e1`); a neutral table (X and Z from Y)
-/// gives a gray of the same luminosity there, (38, 38, 38) for the first.
+/// The forward table of the internal CMYK profile is chromatic: CMYK objects into the internal
+/// RGB by the 16-bit link at relative intent, stored as `device_eight(path_k(v))`, give research
+/// 39's bytes of the §3 table (gs's channel rows `rgb*R`, `rgb*G`, `rgb*B` of sheet `e1`); a
+/// neutral table (X and Z from Y) gives a gray of the same luminosity there, (38, 38, 38) for the
+/// first.
 #[test]
 fn cmyk_forward_table_is_chromatic() {
     let p = profiles().unwrap();
@@ -385,8 +385,8 @@ fn rollback_rgb_row() {
     assert!(n > base);
 }
 
-/// R9 (brief S1-70): [`Y_ROW`] — the measurement. With it all RGB rows of Z1 are exact, and each
-/// neighbour ±1/65536 of any of the three components breaks at least one.
+/// [`Y_ROW`] — the measurement. With it all RGB rows of Z1 are exact, and each neighbour
+/// ±1/65536 of any of the three components breaks at least one.
 #[test]
 fn y_row_neighbours_break_rgb() {
     let rgb_broken = |y: [f64; 3]| {
@@ -426,10 +426,10 @@ fn rollback_paths_and_links() {
     }
 }
 
-/// The 16-bit compositor (brief S1-30, R3; measurement M2g): the mask value from a 16-bit colour
-/// sample — the same link as for 8-bit, without reduction. On the samples s = b·257 the reduced
-/// output [`image_value16`] equals [`image_value`] of b — two paths to one answer; for RGB and CMYK
-/// over all intents, the samples — edges and random.
+/// The 16-bit compositor (measurement M2g): the mask value from a 16-bit colour sample — the same
+/// link as for 8-bit, without reduction. On the samples s = b·257 the reduced output
+/// [`image_value16`] equals [`image_value`] of b — two paths to one answer; for RGB and CMYK over
+/// all intents, the samples — edges and random.
 #[test]
 fn image_value16_widens_image_value() {
     let p = profiles().unwrap();

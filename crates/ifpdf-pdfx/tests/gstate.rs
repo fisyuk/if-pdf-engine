@@ -1,6 +1,6 @@
-//! ExtGState, halftones and intents of P3b (brief S1-53 P3b, checks 1–5): 15930-7 §6.13, 6.20, 6.23
-//! on the walk of P3a. Pairs — Principle (a): rules with an `error` in the mutation minus those of
-//! the base = E_r.
+//! ExtGState, halftones and intents of P3b: 15930-7 §6.13, 6.20, 6.23 on the walk of P3a. Pairs —
+//! Principle (a): rules with an `error` in the mutation minus those of the base = E_r.
+//!
 use std::collections::BTreeSet;
 
 use ifpdf_conform::{Cause, Level, Limits, Report, Status, Verdict};
@@ -186,7 +186,7 @@ fn halftone() {
     pair(&b, &X4, &[HALFTONE], |m| {
         gstate(m, "/HT << /Frequency 60 >>")
     });
-    // A real number is not 'not a name' (diff review of P3b, DD5).
+    // A real number is not 'not a name'.
     let report = pair(&b, &X4, &[HALFTONE], |m| {
         gstate(
             m,
@@ -293,8 +293,8 @@ fn blend_mode() {
     });
     pair(&b, &X4, &[], |m| gstate(m, "/BM /Compatible"));
     pair(&b, &X4, &[], |m| gstate(m, "/BM [/Luminosity /Normal]"));
-    // An element that is not a name in the middle of an array and as the last one (diff review of
-    // P3b, DD1: one pass).
+    // An element that is not a name in the middle of an array and as the last one.
+    //
     pair(&b, &X4, &[BLEND], |m| gstate(m, "/BM [/Normal 5 /Normal]"));
     pair(&b, &X4, &[BLEND], |m| gstate(m, "/BM [/Normal null]"));
 }
@@ -388,8 +388,8 @@ fn exemption() {
         pair(&w, &X4, &[], |m| mutate(m, &named));
         // b. And in the resources of the page.
         pair(&shared, &X4, &[rule], |m| mutate(m, &named));
-        // d. (b) in X-1a:2001: 'landing P6', no findings of P3b. Brief P3v–P6, D1: a rule whose old
-        // variant is written finds it in X-1a:2001 (T2: only colour is exempt).
+        // d. (b) in X-1a:2001: 'landing P6', no findings of P3b. A rule whose old variant is
+        // written finds it in X-1a:2001 (T2: only colour is exempt).
         let mut old = shared.clone();
         mutate(&mut old, &named);
         let report = old.report(Some(&X1a2001));
@@ -579,10 +579,10 @@ fn shared_indirect() {
 
 #[test]
 fn linear_time() {
-    // Diff review of P3b, DD1–DD2: one object with n elements: the full check takes < 1 s
-    // (rollbacks: the search of a `/BM` element by enumeration, the places of a halftone by a list
-    // with `contains`). The input is one array or dictionary, so that the linear part is small; the
-    // sizes are in `measurements.md`.
+    // One object with n elements: the full check takes < 1 s (rollbacks: the search of a `/BM`
+    // element by enumeration, the places of a halftone by a list with `contains`).
+    //
+    //
     let (n, s) = (100_000, 20_000);
     let mut cases: Vec<(&str, Base, &str, Vec<u32>)> = Vec::new();
     // `/BM` of n valid names: no findings.
@@ -596,9 +596,9 @@ fn linear_time() {
     tones.extra.push(format!("<< {TONE} /HalftoneName (x) >>"));
     cases.push(("tones", tones, HALFTONE, vec![13]));
     for (name, base, rule, expected) in cases {
-        // The time is the least of `cpu_time::ROUNDS` thread-CPU samples (brief S1-152): one
-        // wall-clock sample also measures the load of the machine. The check runs on the
-        // calling thread.
+        // The time is the least of `cpu_time::ROUNDS` thread-CPU samples: one wall-clock
+        // sample also measures the load of the machine. The check runs on the calling
+        // thread.
         let mut last = None;
         let [elapsed] = cpu_time::least(cpu_time::ROUNDS, |_| {
             let (spent, report) = cpu_time::spent(|| base.report(Some(&X4)));
@@ -760,8 +760,8 @@ fn past_chain(
     }
 }
 
-/// Graphics state entries past reference chains (S1-144 P1, T1, rows S7–S9): a value, an
-/// ExtGState and a halftone at the chain's end (ISO 32000-2 §7.3.10) are judged as given straight.
+/// Graphics state entries past reference chains: a value, an ExtGState and a halftone at the
+/// chain's end (ISO 32000-2 §7.3.10) are judged as given straight.
 #[test]
 fn gs_reference_chains() {
     let b = gs();

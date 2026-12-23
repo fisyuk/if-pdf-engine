@@ -1,7 +1,7 @@
 //! Copies of the `pdfe-doc` cases (`xref_stream/tests.rs`, `xref_stream/chain/tests.rs`) at the
-//! `File` level: the same inputs, the expectation is the live entries and their bodies. Where the
-//! rule of `ifpdf-cos` differs from `pdfe-doc`, the expectation is taken from the tables of brief
-//! S1-10; such places are marked 'Divergence from pdfe-doc'.
+//! `File` level: the same inputs, the expectation is the live entries and their bodies.
+//!
+//!
 use super::*;
 use Row::{At, Free, Packed};
 
@@ -262,8 +262,8 @@ fn office_hybrid_hides_packed_objects_behind_free_entries_of_same_table() {
     assert_latest(&file.0, &flat_of("1.5", &four(&page3, &paint(RED))));
 }
 
-/// Divergence from pdfe-doc: the stream section of an old revision without `endobj` — `pdf.endobj`
-/// (case 2), not the silent relaxation of S1-6.
+//
+//
 #[test]
 fn old_stream_section_without_endobj() {
     let mut file = Builder::new("1.7");
@@ -508,7 +508,7 @@ fn broken_chains_fail_on_open() {
         &flat_of("1.4", &four(&page("4 0 R", ""), &paint(BLUE))),
     );
     // One warning per gap, the bodies in it as a number in the text; the body above /Size with
-    // no entry is counted by `pdf.by_standard` (S1-194, D4).
+    // no entry is counted by `pdf.by_standard`.
     assert_eq!(codes(opened.warnings()), ["pdf.gap", "pdf.by_standard"]);
     assert!(
         opened.warnings()[0]

@@ -1,9 +1,9 @@
-//! Own write cases by §7.5 (brief S1-25, A3): sections and numbers, xref streams and `/ObjStm`,
-//! linearization, unreachable and defective numbers, `/ID`, tail and version, generations, an
-//! indirect `/Length`, the trailer. Each case in all kinds of the full write: the output opens with
-//! the same limits and converges with the input (A3 (a)–(g)); free entries and their generations
-//! (d) — by the output table. Appending (without edits and with the trial edit A4) belongs to the
-//! product (brief S1-51, T1): `pdfe-incremental/tests/save_cases.rs`.
+//! Own write cases by §7.5: sections and numbers, xref streams and `/ObjStm`, linearization,
+//! unreachable and defective numbers, `/ID`, tail and version, generations, an indirect `/Length`,
+//! the trailer. Each case in all kinds of the full write: the output opens with the same limits and
+//! converges with the input (A3 (a)–(g)); free entries and their generations (d) — by the output
+//! table. Appending (without edits and with the trial edit A4) belongs to the product:
+//! `pdfe-incremental/tests/save_cases.rs`.
 use std::collections::BTreeSet;
 
 use ifpdf_cos::testing::compare::{Failure, Roundtrip, roundtrip};

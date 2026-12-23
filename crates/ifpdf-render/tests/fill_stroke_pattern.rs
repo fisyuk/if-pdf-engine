@@ -1,9 +1,9 @@
-//! Fill and stroke as one object with a pattern under transparency (brief S1-85): relations
-//! without gs on the scenes of `docs/tasks/S1-85/method/s185_fs.py`, `s185_fs2.py`,
-//! `s185_ops.py` (`tests/fixtures/s185/`). Case `<state>_<fill><stroke>`: C solid cyan,
-//! h shading pattern (cyan, axial, C > 0 everywhere), t tiling pattern (solid cyan cell);
-//! K solid black, h shading (black, K > 0 everywhere), t tiling (solid black cell). The
-//! left half is the `B`, the right half its ISO 32000-2 §11.7.4.4 twin.
+//! Case `<state>_<fill><stroke>`: C solid cyan, h shading pattern (cyan, axial, C > 0
+//! everywhere), t tiling pattern (solid cyan cell); K solid black, h shading (black, K > 0
+//! everywhere), t tiling (solid black cell). The left half is the `B`, the right half its
+//! ISO 32000-2 §11.7.4.4 twin.
+//!
+//!
 
 mod common;
 
@@ -117,10 +117,10 @@ fn shading_operators_cover_like_solid() {
     }
 }
 
-/// Check 1b, text (R4): `Tr` 2 under `ca` = `CA` = 0.5 on the page of S1-73 d4 (`HH`,
-/// `Tc` −25). With a shading stroke (d4) the pixels with C > 0 and with K > 0 equal those of
-/// the solid stroke (t1); with a shading fill (d6) the pixels with C > 0 equal t1's K > 0
-/// together with its C > 0.
+/// With a shading stroke (d4) the pixels with C > 0 and with K > 0 equal those of the solid
+/// stroke (t1); with a shading fill (d6) the pixels with C > 0 equal t1's K > 0 together
+/// with its C > 0.
+///
 #[test]
 fn text_shading_covers_like_solid() {
     let s173 = |name: &str| {
@@ -148,7 +148,7 @@ fn text_shading_covers_like_solid() {
 
 /// Check 1c: the grouped pattern scenes rendered in passes at a small memory give the rows of the
 /// whole page (as `bands.rs::passes_by_memory_give_same_rows`); the tiling and text ones hold the
-/// group open across the cells (diff review P1, item 2).
+/// group open across the cells.
 #[test]
 fn passes_give_same_rows() {
     let names = [
@@ -203,8 +203,8 @@ fn passes_give_same_rows() {
 }
 
 /// Check 1e (R5): with `/BM /CompatibleOverprint` a `B` by a shading pattern is drawn as the
-/// solid `B` of the same state, the fill, then the stroke (ISO 32000-2 11.6.3; S1-263 P4-5):
-/// equal plates, notes (the 11.6.3 one among them) and records.
+/// solid `B` of the same state, the fill, then the stroke (ISO 32000-2 11.6.3): equal
+/// plates, notes (the 11.6.3 one among them) and records.
 #[test]
 fn compatible_overprint_drawn_as_solid() {
     let shading = "<< /PatternType 2 /Shading << /ShadingType 2 /ColorSpace /DeviceCMYK \
@@ -320,7 +320,7 @@ fn assert_within(a: &Rendered, b: &Rendered, tol: i64, at: &str) {
 /// 77 at 8 bit, brief "Measurement") only at 16 bit; not in O (the cell paints without
 /// `op`). Byte-equal at 8 bit and, at 16 bit, in S, SM, G1; at 16 bit in A, M, G2, U, SU and
 /// the operator cases (the tiles group nested in the non-isolated knockout implicit group)
-/// |Δ| ≤ [`QUANT16`] per sample, records equal (coordinator ruling 2026-12-07, `review.md`).
+/// |Δ| ≤ [`QUANT16`] per sample, records equal.
 #[test]
 fn tiling_paints_like_solid() {
     for how in every_how() {
@@ -349,8 +349,8 @@ fn tiling_paints_like_solid() {
     }
 }
 
-/// 16-bit tolerance of check 1a where a tiles group is nested in the non-isolated knockout
-/// implicit group: S1-49's `Quant16` of the coloured tiles group (brief R6).
+//
+//
 const QUANT16: i64 = 2;
 
 /// Check 1a, text (R4): `Tr` 2 under `ca` = `CA` = 0.5 with a tiling stroke (t2) or a tiling
@@ -366,10 +366,10 @@ fn text_tiling_paints_like_solid() {
     }
 }
 
-/// S1-243: text of `Tr` 2, 6 at `ca` 1 and `CA` 0.4 (`/S`; `/N` the same with `TK` false), a tiling
-/// fill with a solid cell against the solid fill. The stroke alone asks for the `TK` group of the
-/// text; opened at the late stroke, inside the implicit group of the fill and the stroke, it was an
-/// error of the page.
+/// Text of `Tr` 2, 6 at `ca` 1 and `CA` 0.4 (`/S`; `/N` the same with `TK` false), a tiling fill
+/// with a solid cell against the solid fill. The stroke alone asks for the `TK` group of the text;
+/// opened at the late stroke, inside the implicit group of the fill and the stroke, it was an error
+/// of the page.
 #[test]
 fn text_tiling_fill_under_transparent_stroke() {
     let cells = [("PC", "1 0 0 0 k"), ("PK", "0 0 0 1 k")];
@@ -526,9 +526,9 @@ fn tiling_group_closes_once() {
     }
 }
 
-/// Diff review P1, item 1: the watch's glyphs of a show painted for a tiling part (`Tr` 2, `ca` =
-/// `CA` = 0.5) leave the memory count at the end of the show, so the memory peak of many such shows
-/// is that of one.
+/// The watch's glyphs of a show painted for a tiling part (`Tr` 2, `ca` = `CA` = 0.5) leave the
+/// memory count at the end of the show, so the memory peak of many such shows is that of one.
+///
 #[test]
 fn tiling_text_memory_does_not_grow_with_shows() {
     let page = |paint: &str, shows: usize| {

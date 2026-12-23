@@ -1,5 +1,5 @@
-//! A4 of brief S1-9: the `Data` schema with the settings of `pdfe-ops` (`schema_value`) and the
-//! check of data against it.
+//! The `Data` schema with the settings of `pdfe-ops` (`schema_value`) and the check of data
+//! against it.
 use std::sync::OnceLock;
 
 use schemars::generate::SchemaSettings;

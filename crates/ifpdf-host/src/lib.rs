@@ -1,13 +1,13 @@
-//! Machine information (brief S1-36, R3): physical memory — for the default of the operation memory
-//! limit, free space of the destination volume — for `output_bytes` (R4), peak RSS of the process —
-//! for the report of the test stand. The only place of platform code (`unsafe`, `#[cfg]`) outside
-//! the codec shims; the `libc` and `windows-sys` types do not leak out. If it cannot be found out —
-//! `None`: the caller decides (a default and a warning).
+//! Machine information: physical memory — for the default of the operation memory limit, free space
+//! of the destination volume — for `output_bytes` (R4), peak RSS of the process — for the report of
+//! the test stand. The only place of platform code (`unsafe`, `#[cfg]`) outside the codec shims;
+//! the `libc` and `windows-sys` types do not leak out. If it cannot be found out — `None`: the
+//! caller decides (a default and a warning).
 //!
-//! Here also is what the mechanism and the product share without product concepts (brief S1-46,
-//! R3): run resources ([`Resources`]), the output file name ([`check_output_name`]) and the output
-//! sink ([`OutputSink`]: a file by name, a streamed write, batch commit [`commit_all`], an
-//! in-memory sink [`MemorySink`]).
+//! Here also is what the mechanism and the product share without product concepts: run resources
+//! ([`Resources`]), the output file name ([`check_output_name`]) and the output sink
+//! ([`OutputSink`]: a file by name, a streamed write, batch commit [`commit_all`], an in-memory
+//! sink [`MemorySink`]).
 //!
 //! Sources of the calls: Unix — `sysconf(_SC_PHYS_PAGES)`, `sysconf(_SC_PAGESIZE)`,
 //! `statvfs`/`statfs` (`f_bavail` — available to an unprivileged user), `getrusage` (`ru_maxrss`:
@@ -16,16 +16,16 @@
 //! Windows — `GlobalMemoryStatusEx`, `GetDiskFreeSpaceExW`, `GetProcessMemoryInfo`
 //! (`PeakWorkingSetSize`), the Win32 API documentation.
 //!
-//! The real path of an opened file and of a folder (brief S1-167, I3, I4): [`open_read`],
-//! [`real_path`], [`real_folder`]; the calls per platform are in their documentation.
+//! The real path of an opened file and of a folder: [`open_read`], [`real_path`],
+//! [`real_folder`]; the calls per platform are in their documentation.
 //!
-//! The cancel of a run (brief S1-174): the flag [`Cancel`] in [`Resources::cancel`], and for the
-//! command line on Unix the handler of SIGINT and SIGTERM ([`cancel_on_signals`],
-//! [`end_by_signal`]).
+//! The cancel of a run: the flag [`Cancel`] in [`Resources::cancel`], and for the command line
+//! on Unix the handler of SIGINT and SIGTERM ([`cancel_on_signals`], [`end_by_signal`]).
 //!
-//! The priority class of the engine's worker threads (brief S1-220): [`ThreadClass`] — each worker
-//! a call spawns takes the calling thread's class (macOS: `qos_class_self()`,
-//! `pthread_set_qos_class_self_np`, the SDK headers `sys/qos.h` and `pthread/qos.h`).
+//!
+//! The priority class of the engine's worker threads: [`ThreadClass`] — each worker a call spawns
+//! takes the calling thread's class (macOS: `qos_class_self()`, `pthread_set_qos_class_self_np`,
+//! the SDK headers `sys/qos.h` and `pthread/qos.h`).
 #![cfg_attr(
     not(test),
     deny(
@@ -65,8 +65,8 @@ pub use output::{CommitError, Error, HostFile, MemorySink, OutputSink, SinkKind,
 pub use resources::{LIBRARY_MEMORY, MACHINE_SHARE, MAX_THREADS, Resources};
 
 /// Physical memory of the machine, in bytes; on Linux the least of it and the memory limit of the
-/// process's cgroup (brief S1-94, decision 6), so that a container's limit is not taken for the
-/// host's memory.
+/// process's cgroup, so that a container's limit is not taken for the host's memory.
+///
 pub fn physical_memory() -> Option<u64> {
     #[cfg(any(unix, windows))]
     {

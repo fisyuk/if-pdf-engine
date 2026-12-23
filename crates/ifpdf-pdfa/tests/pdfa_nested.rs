@@ -1,5 +1,5 @@
-//! Nested PDF (part 2, 6.8-5; S1-60 design T19, S1-60-P3b T104; brief S1-60-P3b, steps 5 and 6, the
-//! nested parts of K1, K6, K7). Relations:
+//! Nested PDF (part 2, 6.8-5). Relations:
+//!
 //! - the verdict of the outer file follows the verdict of the nested one checked alone (`Conforms`
 //!   — 6.8-5 holds, `Fails` — violated, the rules of the nested file named);
 //! - depth: a chain of depth 3 is judged as its leaf, deeper is "unchecked" (`Engine`);
@@ -236,10 +236,10 @@ fn within(bytes: &[u8], decoded: u64, items: u64) -> Report {
     check_bytes(Bytes::from(bytes.to_vec()), &options).expect("check")
 }
 
-/// T137 (security review of 2026-12-06, principle 7): the nested checks share one budget
-/// of decoded bytes. Each of 8 nested files holds the same compressed PDF and decodes
-/// `size` bytes when checked; under a ceiling of 4 × `size` every level conforms alone
-/// and the nest is "unchecked" (`Engine`); under 16 × `size` the nest conforms.
+/// The nested checks share one budget of decoded bytes. Each of 8 nested files holds the
+/// same compressed PDF and decodes `size` bytes when checked; under a ceiling of 4 ×
+/// `size` every level conforms alone and the nest is "unchecked" (`Engine`); under 16 ×
+/// `size` the nest conforms.
 #[test]
 fn nested_checks_share_the_decoding_budget() {
     let leaf = good(2, &[]);

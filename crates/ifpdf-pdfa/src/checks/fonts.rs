@@ -1,4 +1,4 @@
-//! Font facts of the content pass and the font rules of P3b (S1-60-P3b, brief D1; `design.md` §2).
+//! Font facts of the content pass and the font rules of P3b.
 //!
 //! The pass (`content`) gathers, per font object, whether it is shown in a text render mode other
 //! than 3, the set of codes shown and the first place; referenced fonts are the `Font` entries of
@@ -20,8 +20,8 @@ pub(crate) mod cmap;
 pub(crate) mod sfnt;
 
 /// Type0 codes kept in a hash set up to this count; above it the two-byte codes move to a
-/// 65 536-bit set (brief D1: memory grows with the codes shown, not with the font
-/// objects).
+/// 65 536-bit set (memory grows with the codes shown, not with the font objects).
+///
 const FEW: usize = 4096;
 
 /// Words of the bit set of a simple font: 256 codes.
@@ -191,16 +191,16 @@ pub(crate) struct Shown {
     /// First show in a mode other than 3.
     pub first_drawn: Option<First>,
     /// A string shown in a mode other than 3 ended inside a two-byte code of an
-    /// `Identity-*` CMap (S1-60-P3b T135): the interpreter reports it as CID 0.
+    /// `Identity-*` CMap: the interpreter reports it as CID 0.
     pub cut: bool,
-    /// Codes of the string with their byte length, every mode (levels A and U; S1-86, D4).
+    /// Codes of the string with their byte length, every mode (levels A and U).
     pub raw: Option<Box<Raw>>,
-    /// Those of them shown outside any `/ActualText` (level A; S1-86, D6).
+    /// Those of them shown outside any `/ActualText` (level A).
     pub bare: Option<Box<Raw>>,
 }
 
-/// Codes of the strings by byte length 1 to 4 (S1-86, D4): the `ToUnicode` CMap maps
-/// bytes, so `<41>` and `<0041>` are two codes.
+/// Codes of the strings by byte length 1 to 4: the `ToUnicode` CMap maps bytes, so
+/// `<41>` and `<0041>` are two codes.
 #[derive(Debug)]
 pub(crate) struct Raw([Codes; 4]);
 
@@ -254,7 +254,7 @@ impl FontFacts {
         first: First,
         covered: bool,
     ) {
-        // The font of a `Tf` whose name is not found is no font of the document (S1-118 D1).
+        // The font of a `Tf` whose name is not found is no font of the document.
         if glyphs.is_empty() || font.stands_in() {
             return;
         }
@@ -400,11 +400,11 @@ impl CidRules {
     }
 }
 
-/// Decoding budget of one CMap stream (brief D1: its own call budget, as the ICC header).
+/// Decoding budget of one CMap stream (its own call budget, as the ICC header).
 pub(crate) const CMAP_BUDGET: usize = 1 << 22;
 
-/// Facts of embedded CMaps read once per object (brief D1); `None` — not read (its rules
-/// were made `unchecked` at the first read).
+/// Facts of embedded CMaps read once per object; `None` — not read (its rules were made
+/// `unchecked` at the first read).
 type CMaps = HashMap<ObjId, Option<cmap::Facts>>;
 
 fn wanted(cx: &Ctx<'_>, tails: &[&'static str]) -> bool {
@@ -413,8 +413,8 @@ fn wanted(cx: &Ctx<'_>, tails: &[&'static str]) -> bool {
         .any(|tail| cx.id(tail).is_some_and(|id| cx.out.wants(id)))
 }
 
-/// Font judges after the pass (brief D1); the number of program streams decoded is
-/// returned (K6 counter).
+/// Font judges after the pass; the number of program streams decoded is returned
+/// (K6 counter).
 pub(crate) fn run(cx: &mut Ctx<'_>, pass: &Pass) -> u64 {
     if !pass
         .used
@@ -423,8 +423,8 @@ pub(crate) fn run(cx: &mut Ctx<'_>, pass: &Pass) -> u64 {
     {
         return 0;
     }
-    // One `ifpdf_font::Fonts` per check (brief D1); its program budget is the call budget
-    // of one program.
+    // One `ifpdf_font::Fonts` per check; its program budget is the call budget of one
+    // program.
     let limits = ifpdf_font::Limits {
         programs: u64::try_from(PROGRAM_BUDGET).unwrap_or(u64::MAX),
         ..ifpdf_font::Limits::default()
@@ -834,8 +834,8 @@ fn char_set(
 
 /// The program of a shown font as the rules read it (`Fonts::program`). An embedded program of a
 /// measured broken shape that `ifpdf_font` reads as not embedded, drawing the substitute as gs
-/// does (`Program::unread`, S1-168 D1), is refused as before that rule: the glyphs, names and
-/// widths `ifpdf_font` gives for it are the substitute's, not those of the file.
+/// does (`Program::unread`), is refused as before that rule: the glyphs, names and widths
+/// `ifpdf_font` gives for it are the substitute's, not those of the file.
 pub(crate) fn readable(
     fonts: &mut ifpdf_font::Fonts<'_, '_>,
     font: &Arc<Font>,
@@ -959,7 +959,7 @@ fn stream_bytes(cx: &mut Ctx<'_>, object: &Object, cap: usize, rule: &str) -> Op
 }
 
 /// A CID-keyed CFF program decoded once per object: its CIDs (`ifpdf_font::probe::cids`,
-/// in ascending order) and its `FontMatrix` facts (S1-60-P3b T125).
+/// in ascending order) and its `FontMatrix` facts.
 struct Cff {
     cids: Vec<u32>,
     facts: Option<cff::Facts>,
@@ -1030,7 +1030,7 @@ fn cff_of(cx: &mut Ctx<'_>, id: ObjId, programs: &mut Programs, rule: &str) -> O
 
 /// CIDs of a CID-keyed CFF program (`FontFile3`). No CID besides 0 is read as a program
 /// `ifpdf_font` cannot read (a broken charset gives none): `rule` is `unchecked`
-/// (`Engine`; brief, rollback 2).
+/// (`Engine`).
 fn cff_cids(
     cx: &mut Ctx<'_>,
     object: &Object,
@@ -1055,9 +1055,9 @@ fn cff_cids(
     Some(cff.cids.clone())
 }
 
-/// Whether the widths `ifpdf_font` gives for the program are judged (S1-60-P3b T125): a
-/// CID-keyed CFF without a Top DICT `FontMatrix` and with a Font DICT `FontMatrix` other
-/// than the default is the case `ifpdf_font` scales wrongly; its width rule is `unchecked`
+/// Whether the widths `ifpdf_font` gives for the program are judged: a CID-keyed CFF
+/// without a Top DICT `FontMatrix` and with a Font DICT `FontMatrix` other than the
+/// default is the case `ifpdf_font` scales wrongly; its width rule is `unchecked`
 /// (`Engine`) for that font, as rollback 2 says for a program `ifpdf_font` cannot read.
 fn widths_judged(
     cx: &mut Ctx<'_>,
@@ -1216,7 +1216,7 @@ fn predefined(name: &[u8], number: u8) -> bool {
     cmap::identity(name) || (number != 1 && cmap::TABLE_118.contains(&name))
 }
 
-/// Facts of the embedded CMap `id`, read once (brief D1).
+/// Facts of the embedded CMap `id`, read once.
 fn embedded_cmap(
     cx: &mut Ctx<'_>,
     id: ObjId,
@@ -1463,11 +1463,11 @@ impl GlyphRules {
     }
 }
 
-/// Decoding budget of one font program (brief D1: its own call budget; K6 Flate bomb).
+/// Decoding budget of one font program (its own call budget; K6 Flate bomb).
 pub(crate) const PROGRAM_BUDGET: usize = 1 << 25;
 
-/// Program facts read once per object (brief D1); `None` — not of the kind or not read
-/// (its rules were made `unchecked` at the first read).
+/// Program facts read once per object; `None` — not of the kind or not read (its rules
+/// were made `unchecked` at the first read).
 #[derive(Default)]
 struct Programs {
     sfnt: HashMap<ObjId, Option<sfnt::Facts>>,
@@ -1673,8 +1673,8 @@ fn shown(
 }
 
 /// The CID-keyed bare CFF program (`FontFile3 /CIDFontType0C` with `ROS` in its Top DICT)
-/// of a Type0 font, for the charset judge of [`glyphs`] (S1-60-P3b T134); `None` — another
-/// program kind or a program not read, judged by `ifpdf_font` alone.
+/// of a Type0 font, for the charset judge of [`glyphs`]; `None` — another program kind or
+/// a program not read, judged by `ifpdf_font` alone.
 fn charset_of(
     cx: &mut Ctx<'_>,
     program: &(&'static [u8], Object),
@@ -1707,13 +1707,13 @@ fn charset_of(
 /// (`Fonts::metrics`) differ by more than 1/1000 em (ISO 19005-2, 6.2.11.5; part 1 —
 /// 6.3.6). One finding per rule and font: first place and count of codes.
 ///
-/// `charset` — the CID-keyed CFF program of a Type0 font (S1-60-P3b T134): a CID other
-/// than 0 the charset lacks has no glyph (ISO 32000-1, 9.7.4.2: the charset table gives
-/// the GID), whatever `ifpdf_font` picks; its width is judged against the advance of CID 0,
-/// the glyph drawn for it. A program whose charset gives no CID is one
-/// `ifpdf_font` cannot read (as for `CIDSet`): glyph present and `.notdef` are `unchecked`.
-/// An incomplete code of an `Identity-*` CMap (`Shown::cut`) matches no codespace range
-/// (9.7.6.3): the glyph of CID 0 is a substitute, the code has no glyph (T135).
+/// `charset` — the CID-keyed CFF program of a Type0 font: a CID other than 0 the charset
+/// lacks has no glyph (ISO 32000-1, 9.7.4.2: the charset table gives the GID), whatever
+/// `ifpdf_font` picks; its width is judged against the advance of CID 0, the glyph drawn
+/// for it. A program whose charset gives no CID is one `ifpdf_font` cannot read (as for
+/// `CIDSet`): glyph present and `.notdef` are `unchecked`. An incomplete code of an
+/// `Identity-*` CMap (`Shown::cut`) matches no codespace range (9.7.6.3): the glyph of CID
+/// 0 is a substitute, the code has no glyph (T135).
 #[allow(clippy::too_many_arguments)]
 fn glyphs(
     cx: &mut Ctx<'_>,
@@ -1757,7 +1757,7 @@ fn glyphs(
             cx.exhausted(&rules.picked(), "fonts: glyphs");
             return;
         }
-        // S1-60-P3b T134: a CID the charset of a CID-keyed CFF lacks has no glyph.
+        // A CID the charset of a CID-keyed CFF lacks has no glyph.
         let lacking =
             charset.is_some_and(|cff| code != 0 && cff.cids.binary_search(&code).is_err());
         let picked = if lacking {
@@ -1769,9 +1769,9 @@ fn glyphs(
         };
         match picked {
             Ok(true) => {
-                // S1-60-P3b T121: CID 0 of a CIDFont and a code the encoding names
-                // `.notdef` select the `.notdef` glyph the program defines, so the glyph
-                // is present; only `.notdef` judges it.
+                // CID 0 of a CIDFont and a code the encoding names `.notdef` select the
+                // `.notdef` glyph the program defines, so the glyph is present; only
+                // `.notdef` judges it.
                 let notdef_named = if drawing && shown.font.kind != FontKind::Type0 {
                     if named.is_none() {
                         named = match shown.font.value.dict() {
@@ -1793,8 +1793,8 @@ fn glyphs(
                 } else {
                     false
                 };
-                // S1-60-P3b T135: with an incomplete code shown, CID 0 stands for a
-                // code without a glyph too.
+                // With an incomplete code shown, CID 0 stands for a code without a
+                // glyph too.
                 let defined =
                     notdef_named || (shown.font.kind == FontKind::Type0 && code == 0 && !shown.cut);
                 if drawing && !defined {
@@ -1817,9 +1817,9 @@ fn glyphs(
         }
         if drawing && widths {
             let listed = shown.font.width(code).map(|width| width * 1000.0);
-            // S1-60-P3b T134: a CID the program lacks is drawn with the glyph of CID 0
-            // (ISO 32000-1, 9.7.6.3), so its width is compared with that advance, as a
-            // simple font's code reaching GID 0 is (T102).
+            // A CID the program lacks is drawn with the glyph of CID 0 (ISO 32000-1,
+            // 9.7.6.3), so its width is compared with that advance, as a simple font's
+            // code reaching GID 0 is (T102).
             let glyph = if lacking { 0 } else { code };
             match readable(fonts, &shown.font).and_then(|_| fonts.metrics(&shown.font, glyph)) {
                 Ok(metrics) => {
@@ -1863,9 +1863,9 @@ fn glyphs(
     }
 }
 
-/// Glyph present of a Type 3 font (S1-60-P3b T122): a code shown in a mode other than 3
-/// whose glyph name (`/Differences`, else `/BaseEncoding`) has no `/CharProcs` entry is a
-/// glyph the font does not define (ISO 19005-2, 6.2.11.4.1; part 1 — 6.3.5).
+/// Glyph present of a Type 3 font: a code shown in a mode other than 3 whose glyph name
+/// (`/Differences`, else `/BaseEncoding`) has no `/CharProcs` entry is a glyph the font
+/// does not define (ISO 19005-2, 6.2.11.4.1; part 1 — 6.3.5).
 #[allow(clippy::too_many_arguments)]
 fn type3_glyphs(
     cx: &mut Ctx<'_>,

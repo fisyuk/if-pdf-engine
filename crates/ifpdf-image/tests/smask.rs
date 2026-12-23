@@ -1,6 +1,6 @@
-//! The `/SMask` mask (brief S1-56, P1, step 4): the samples, sizes and `/Decode` numbers of a mask
-//! opened by `open_smask` are the same as for the same stream drawn as a separate DeviceGray image;
-//! a dictionary not per ISO 32000-2 Table 143 reads as the render reads it (brief S1-263 P6-5).
+//! The `/SMask` mask: the samples, sizes and `/Decode` numbers of a mask opened by `open_smask` are
+//! the same as for the same stream drawn as a separate DeviceGray image; a dictionary not per ISO
+//! 32000-2 Table 143 reads as the render reads it.
 
 mod common;
 
@@ -161,7 +161,7 @@ fn mask_is_the_same_stream_as_gray_image() {
 
 /// A mask dictionary not per Table 143 (the space is not DeviceGray, `/Mask`, `/SMask`, `/ImageMask
 /// true`) leaves the image out, naming the table; one without `/BitsPerComponent` reads at 1 bit with
-/// the note, as the render reads them (brief S1-263 P6-5).
+/// the note, as the render reads them.
 #[test]
 fn mask_dict_outside_table_143_reads_as_the_render() {
     for (dict, table) in [

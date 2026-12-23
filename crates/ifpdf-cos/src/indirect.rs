@@ -22,7 +22,7 @@ pub(crate) enum Length {
     Missing,
 }
 
-/// Repairs of the body boundary and the stream frame enabled by the set (S1-61, R4, T2).
+/// Repairs of the body boundary and the stream frame enabled by the set.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Fix {
     pub(crate) length: bool,
@@ -518,9 +518,9 @@ pub(crate) fn missing_length(head: &Head) -> Error {
 ///   the end of the file.
 ///
 /// `table` — the body was read by an entry of a readable table, and `limit` is the next table
-/// offset or the start of a section (the coordinator's decision of 2026-12-04, T9): the body does
-/// not go past `limit`, an `endstream` beyond it is foreign. Then with the kind `truncated` for a
-/// stream without `endstream`:
+/// offset or the start of a section: the body does not go past `limit`, an `endstream` beyond it
+/// is foreign. Then with the kind `truncated` for a stream without `endstream`:
+///
 /// - there is `endobj` before `limit` — the data up to it, without one EOL (so does gs);
 /// - no `endobj` — the data up to `limit`, without one EOL; but a whole `/Length` and neither
 ///   `endstream` nor `endobj` to the end of the file — the data is empty (so gs reads:
@@ -758,7 +758,7 @@ pub(crate) fn parse(
 }
 
 /// The same counted in `items_left` — the remainder of the items of a value or of the shared open
-/// counter; `numbers` — the set holds `RepairKind::Number` (brief S1-95, R2).
+/// counter; `numbers` — the set holds `RepairKind::Number`.
 pub(crate) fn parse_counted(
     bytes: &Bytes,
     head: &Head,

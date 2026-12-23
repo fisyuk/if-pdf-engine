@@ -18,11 +18,11 @@ pub enum FillRule {
 /// A path segment in user coordinates (§8.5.2). `v` and `y` are expanded to `Curve` per Table 59;
 /// `re` is a rectangle.
 ///
-/// Numbers follow the Ghostscript parse (`docs/research/21_gs_fill_rules.md` §1.1; brief S1-14,
-/// R15): a real is the `float32` value of the gs parse, an integer is exact; past the gs parse
-/// limit it is exact, with `pdf.gs_limit`. These are numbers for the render reference. The exact
-/// values are in the operands of the operator ([`crate::Operator::operands`]): edit and writing
-/// take them.
+/// Numbers follow the Ghostscript parse: a real is the `float32` value of the gs parse, an
+/// integer is exact; past the gs parse limit it is exact, with `pdf.gs_limit`. These are numbers
+/// for the render reference. The exact values are in the operands of the operator
+/// ([`crate::Operator::operands`]): edit and writing take them.
+///
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Segment {
     Move(f64, f64),
@@ -39,7 +39,7 @@ pub struct Path {
     pub segments: Vec<Segment>,
 }
 
-/// The clip is a chain of immutable nodes (brief S1-12, item 3). The area is not computed.
+/// The clip is a chain of immutable nodes. The area is not computed.
 #[derive(Debug)]
 pub enum Clip {
     Page,
@@ -49,8 +49,8 @@ pub enum Clip {
         ctm: Matrix,
         rule: FillRule,
         /// The flatness tolerance of the state at the moment the clip was set
-        /// ([`GState::flatness`]): the clip curves are flattened with it (`research/21` §5.3; brief
-        /// S1-14, intermediate review, item 5).
+        /// ([`GState::flatness`]): the clip curves are flattened with it.
+        ///
         flatness: f64,
     },
     /// The text clip up to `ET` at `Tr` 4–7. Without glyphs no node is set (ISO 32000-1 §9.3.6); it
@@ -59,11 +59,11 @@ pub enum Clip {
         parent: Arc<Clip>,
         glyphs: Arc<[(Arc<Font>, Glyph)]>,
         /// The flatness tolerance of the state at `ET`, when the clip was set: the glyph paths are
-        /// flattened with it, as the clip paths are (`research/25` §11.1; brief S1-18, R9).
+        /// flattened with it, as the clip paths are.
         flatness: f64,
         /// The clip was set by an implicit `ET` at a change of `Tr` inside `BT`, a broken input
-        /// (ISO 32000-1 §9.3.6): glyphs without an outline are all clipped away, as gs does (diff
-        /// review of S1-18 step 4, N10); an explicit `ET` gives no clip from such glyphs.
+        /// (ISO 32000-1 §9.3.6): glyphs without an outline are all clipped away, as gs does; an
+        /// explicit `ET` gives no clip from such glyphs.
         implicit: bool,
     },
 }
@@ -106,18 +106,18 @@ impl Drop for Clip {
 }
 
 /// The dash of `d` or `/D`: the elements and the phase are numbers as the Ghostscript parse reads
-/// them, like those of [`Segment`] (`research/22` §1, §10.1; brief S1-24, R10): the elements are
-/// not less than 0 and not all zeros, an empty array is a solid line; the phase may have any sign.
-/// These are numbers for the render reference; the exact ones are in the operands of the operator.
+/// them, like those of [`Segment`]: the elements are not less than 0 and not all zeros, an empty
+/// array is a solid line; the phase may have any sign. These are numbers for the render reference;
+/// the exact ones are in the operands of the operator.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Dash {
     pub array: Vec<f64>,
     pub phase: f64,
 }
 
-/// The line parameters (Table 52; `research/22` §1; brief S1-24, R10). The numbers are as the
-/// Ghostscript parse reads them, like those of [`Segment`]: the exact ones are in the operands of
-/// the operator.
+/// The line parameters (Table 52). The numbers are as the Ghostscript parse reads them, like
+/// those of [`Segment`]: the exact ones are in the operands of the operator.
+///
 #[derive(Clone, Debug)]
 pub struct Line {
     /// `w`, `/LW` by absolute value.
@@ -213,7 +213,7 @@ pub struct SoftMask {
 
 /// The `/Group` dictionary of a form, a page or a mask group (§11.6.6). By the standard a
 /// transparency group exists only with `/S /Transparency` (`transparency`); gs takes any `/Group`
-/// dictionary as a group (the reviewer's measurement of S1-20): the painter applies this rule.
+/// dictionary as a group: the painter applies this rule.
 #[derive(Clone, Debug)]
 pub struct Group {
     pub value: Value,
@@ -223,14 +223,14 @@ pub struct Group {
     pub knockout: bool,
     /// `/CS`.
     pub space: Option<Arc<ColorSpace>>,
-    /// `/ColorSpace` is a key outside the standard; gs reads it (the reviewer's measurement of
-    /// S1-20).
+    /// `/ColorSpace` is a key outside the standard; gs reads it.
+    ///
     pub color_space: Option<Arc<ColorSpace>>,
 }
 
-/// The numbers of the text state as the gs parse reads them (`research/21` §1.1; brief S1-18, R7):
-/// gs keeps them in `float32` (`research/25` §10.1). The gs position chain takes them, not the
-/// exact values of [`TextState`].
+/// The numbers of the text state as the gs parse reads them: gs keeps them in `float32`. The gs
+/// position chain takes them, not the exact values of [`TextState`].
+///
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TextGs {
     pub size: f32,
@@ -273,7 +273,7 @@ pub struct TextState {
     /// `Tlm`.
     pub line: Matrix,
     /// Whether the positions are known: after a glyph without a width they are not, until `Td`,
-    /// `TD`, `Tm`, `T*`, `BT` (brief S1-12, item 5).
+    /// `TD`, `Tm`, `T*`, `BT`.
     pub known: bool,
     pub gs: TextGs,
 }
@@ -317,30 +317,30 @@ pub struct GState<'d> {
     pub base: Matrix,
     pub clip: Arc<Clip>,
     /// The fill and stroke colour: the components are as the gs parse reads them, like the numbers
-    /// of [`Segment`] (brief S1-14, R15); the exact ones are in the operands of the operator.
+    /// of [`Segment`]; the exact ones are in the operands of the operator.
     pub fill: Color<'d>,
     pub stroke: Color<'d>,
     pub line: Line,
-    /// The intent of `ri` or `/RI`; an unknown name is `RelativeColorimetric` (brief S1-14, R14).
+    /// The intent of `ri` or `/RI`; an unknown name is `RelativeColorimetric`.
     pub intent: Name,
     /// `/UseBlackPtComp` of `ExtGState` (ISO 32000-2 §8.6.5.9, Table 57).
     pub black_point: BlackPoint,
     /// The flatness tolerance as the gs parse reads it: `i` above 1 is 1, `/FL` as it is; the
-    /// common clamp 0.2…100 belongs to the renderer (`research/21` §3.1; brief S1-14, R14).
+    /// common clamp 0.2…100 belongs to the renderer.
     pub flatness: f64,
     /// `/SM` as the gs parse reads it, as it is; `None` means `/SM` was not set: the default
-    /// belongs to the device (ISO 32000-1 §10.6.3; brief S1-19, R6: the renderer takes 0.02, as gs
-    /// does).
+    /// belongs to the device (ISO 32000-1 §10.6.3; the renderer takes 0.02, as gs does).
+    ///
     pub smoothness: Option<f64>,
     pub stroke_adjust: Option<bool>,
     pub overprint: Overprint,
     /// `/BM` as in the file: a name or an array; `/Normal` by default. One `Arc` per ExtGState:
-    /// `q`, `gs`, `Do` and a Type 3 glyph do not copy the array (diff review of S1-12, item 1).
+    /// `q`, `gs`, `Do` and a Type 3 glyph do not copy the array.
     pub blend: Arc<Object>,
     pub alpha: Alpha,
     pub soft_mask: Option<Arc<SoftMask>>,
-    /// S1-295 item 10: `/SMask` missing `/G` (or non-stream `/G`) leaves no active soft mask and
-    /// sets stroke alpha to `CA` by Table 57 (gs paints with `ca`).
+    /// `/SMask` missing `/G` (or non-stream `/G`) leaves no active soft mask and sets stroke
+    /// alpha to `CA` by Table 57 (gs paints with `ca`).
     pub mask_no_g: bool,
     /// A soft mask occurrence the run does not apply: the first
     /// paint drawn under it births its record. `q`, `Q` and forms carry it with the rest of the
@@ -365,16 +365,16 @@ pub struct GState<'d> {
     /// The nodes of the clip chain: the memory estimate (`Spent::memory`).
     pub(crate) clip_nodes: usize,
     /// For a saved copy in the `q` stack: the dash numbers and the estimate of the bytes it holds
-    /// beyond the previous copy (re-check of the diff review, N7).
+    /// beyond the previous copy.
     pub(crate) saved_dash: usize,
     pub(crate) saved_bytes: usize,
 }
 
-/// S1-215 P4 (C): the owned form of a [`GState`] that the render store keeps (a prepared
-/// page), its patterns without their resources
-/// ([`crate::PatternOwned`]): the render reads none of them, and a replay binds the page's
-/// ([`GStateOwned::bind`]). Every `Arc` is the state's own, so a bound state shares its nodes,
-/// masks, fonts and spaces with the recorded one.
+/// The owned form of a [`GState`] that the render store keeps (a prepared page), its patterns
+/// without their resources ([`crate::PatternOwned`]): the render reads none of them, and a
+/// replay binds the page's ([`GStateOwned::bind`]). Every `Arc` is the state's own, so a bound
+/// state shares its nodes, masks, fonts and spaces with the recorded one.
+///
 #[doc(hidden)]
 #[derive(Clone, Debug)]
 pub struct GStateOwned {
@@ -404,7 +404,7 @@ pub struct GStateOwned {
 }
 
 impl GState<'_> {
-    /// S1-215 P4 (C): the owned form of the state ([`GStateOwned`]).
+    /// The owned form of the state ([`GStateOwned`]).
     #[doc(hidden)]
     pub fn owned(&self) -> GStateOwned {
         GStateOwned {
@@ -436,7 +436,7 @@ impl GState<'_> {
 }
 
 impl GStateOwned {
-    /// S1-215 P4 (C): the state with its patterns bound to `resources` (a replay binds the page's).
+    /// The state with its patterns bound to `resources` (a replay binds the page's).
     #[doc(hidden)]
     pub fn bind<'d>(&self, resources: &Resources<'d>) -> GState<'d> {
         GState {
@@ -512,7 +512,7 @@ impl<'d> GState<'d> {
 
     /// The parts of the state of its own beyond `previous` (the dash, the fill and stroke colour
     /// components: not the same `Arc`): the dash numbers and the estimate of bytes. The rest of the
-    /// state is shared `Arc`s of the run memory (re-check of the diff review, N7 and N8).
+    /// state is shared `Arc`s of the run memory.
     pub(crate) fn own(&self, previous: &GState<'_>) -> (usize, usize) {
         let mut dash = 0;
         let mut bytes = 0;

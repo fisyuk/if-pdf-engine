@@ -71,8 +71,8 @@ pub(crate) struct Line {
 }
 
 /// The geometry of one call: its working box `Q′`, its flattening, its count of points, the work
-/// of an edges query (every charge of the query goes through it, brief S1-260) and the clip
-/// regions it computed (D7: memoised for the call by node id).
+/// of an edges query (every charge of the query goes through it) and the clip regions it
+/// computed (D7: memoised for the call by node id).
 pub(crate) struct Query<'g> {
     clips: &'g [Node],
     outlines: &'g [GlyphOutline],

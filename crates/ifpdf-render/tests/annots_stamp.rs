@@ -1,8 +1,8 @@
-//! The render of the output of the annotations operation (brief S1-57, P1, the check 'Render (a)'):
-//! the removed annotations disappear from the print, the kept ones are drawn as before. The inputs
-//! — the synthetic `crates/ifpdf-content/tests/edit_annots_inputs/mod.rs` without compositor flags
-//! (no `Highlight`, `/CA`, `/ca`, `/BM` in the annotations); the test asserts the equality of the
-//! sides' `compositor_enabled`.
+//! The render of the output of the annotations operation: the removed annotations disappear from
+//! the print, the kept ones are drawn as before. The inputs — the synthetic
+//! `crates/ifpdf-content/tests/edit_annots_inputs/mod.rs` without compositor flags (no `Highlight`,
+//! `/CA`, `/ca`, `/BM` in the annotations); the test asserts the equality of the sides'
+//! `compositor_enabled`.
 #[path = "../../ifpdf-content/tests/edit_annots_inputs/mod.rs"]
 mod inputs;
 
@@ -204,7 +204,7 @@ fn stamp(bytes: &[u8], purpose: Purpose) -> (Document, annots::Report) {
 }
 
 /// The compositor flag of the sides: equal — the plates are equal; otherwise — the class
-/// 'compositor' (brief S1-57, P2 step 6), the test asserts exactly the pair `(input, output)`.
+/// 'compositor', the test asserts exactly the pair `(input, output)`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Sides {
     Same,
@@ -274,7 +274,7 @@ fn single(page_extra: &str, ap_dict: &str, data: &[u8], annot_extra: &str) -> Ve
 }
 
 /// One annotation of the keys `annot` with the appearance `ap_dict`, `data`, over a filled part of
-/// the page, in a file of `version` (S1-308 P2, T6).
+/// the page, in a file of `version`.
 fn marked(version: &str, page_extra: &str, ap_dict: &str, data: &[u8], annot: &str) -> Vec<u8> {
     let mut d = inputs::Doc::with_content(b"0.2 0.6 0.9 rg 20 30 120 80 re f");
     d.version = version.to_string();
@@ -290,8 +290,8 @@ const SQUARE: &[u8] = b"0.25 0.5 0.75 rg 2 2 16 16 re f";
 
 /// The page and the appearance: `/Rotate`, `/UserUnit`, `/CropBox`, `/Matrix` with `/BBox` away
 /// from the origin, an appearance from `/AS`, an appearance without `/Subtype` (T8), `BM /Multiply`
-/// inside the appearance, the page `/Group /CS`, `/OC` on and off. S1-308 P2, T6: what the page run
-/// places: `NoRotate`, `/BM` of PDF 2.0, `/FixedPrint`.
+/// inside the appearance, the page `/Group /CS`, `/OC` on and off. What the page run places:
+/// `NoRotate`, `/BM` of PDF 2.0, `/FixedPrint`.
 #[test]
 fn stamp_cases_render_as_input() {
     let mut cases: Vec<(String, Vec<u8>, Sides)> = Vec::new();
@@ -688,10 +688,10 @@ fn part_stamp_keeps_order() {
     }
 }
 
-/// T6, diff review of P2 (D1, R3): a `Tx` field without an appearance and without `/V` — its own
-/// appearance `Empty`, `stamped_empty`, the output print equals the input print (nothing to draw).
-/// The same field with `/V` the render would draw (the input print is `NotReady`, the pixels cannot
-/// be compared) — the refusal `annots.own_view`, not removal as an empty one.
+/// A `Tx` field without an appearance and without `/V` — its own appearance `Empty`,
+/// `stamped_empty`, the output print equals the input print (nothing to draw). The same field with
+/// `/V` the render would draw (the input print is `NotReady`, the pixels cannot be compared) — the
+/// refusal `annots.own_view`, not removal as an empty one.
 #[test]
 fn own_without_marks_renders_as_input() {
     for value in ["", "/V (Abc)"] {
@@ -755,9 +755,9 @@ fn own_without_marks_renders_as_input() {
             Err(error) => panic!("{name}: {error:?}"),
         }
     }
-    // T4 of brief S1-308 P2: the flattening writes the run's drawing with its turn and its mode.
-    // The rectangles of the turned ones reach over the page edge and are turned onto the page: a
-    // `/BBox` turned with them would clip.
+    // The flattening writes the run's drawing with its turn and its mode. The rectangles of the
+    // turned ones reach over the page edge and are turned onto the page: a `/BBox` turned with
+    // them would clip.
     let highlight = |rect: [i32; 4], keys: &str| {
         let [l, b, r, t] = rect;
         format!(
@@ -844,15 +844,15 @@ fn own_without_marks_renders_as_input() {
     }
 }
 
-/// T3 (brief S1-156 P1, D6): `-dPreserveAnnots=false` on one page whose `/Annots` are a `Stamp`
-/// with `/AP`, a plain print `Link` without `/AP` with the `/OC` of a layer that is on and a
-/// `Stamp` with `/AP`, the three overlapping, then a `/BS 5` `Link` (D4) and a `/BS null` `Link`
-/// (D3) apart. The output render equals the input render at 72 ppi, tolerance 0 (the order does
-/// not change with resolution), `/Annots` is gone, the content holds the plain border's twin
-/// operators inside `/OC … BDC … EMC`, and the D3 note is in the report. Catches the `Link`
-/// removed with nothing written, the border written after the stamps, the D4 `Link` refused as
-/// a gs repair of its own appearance, the wrapper left out (a layer that is on draws the same:
-/// only the bytes show it), the note dropped.
+/// `-dPreserveAnnots=false` on one page whose `/Annots` are a `Stamp` with `/AP`, a plain print
+/// `Link` without `/AP` with the `/OC` of a layer that is on and a `Stamp` with `/AP`, the three
+/// overlapping, then a `/BS 5` `Link` (D4) and a `/BS null` `Link` (D3) apart. The output render
+/// equals the input render at 72 ppi, tolerance 0 (the order does not change with resolution),
+/// `/Annots` is gone, the content holds the plain border's twin operators inside `/OC … BDC …
+/// EMC`, and the D3 note is in the report. Catches the `Link` removed with nothing written, the
+/// border written after the stamps, the D4 `Link` refused as a gs repair of its own appearance,
+/// the wrapper left out (a layer that is on draws the same: only the bytes show it), the note
+/// dropped.
 #[test]
 fn link_border_is_flattened_in_its_place() {
     let mut d = inputs::Doc::new();
@@ -916,13 +916,13 @@ fn link_border_is_flattened_in_its_place() {
         .expect("write")
         .bytes;
     // The twin of `/Rect [50 60 110 100]`, width 1, no `/C`: the rectangle reduced by 0.5 on each
-    // side (S1-109 P2, measure `s1109_link`).
+    // side.
     let wrapped = b"BDC\nq 0 G 1 w [] 0 d 50.5 60.5 59 39 re S Q\nEMC\n";
     assert!(
         saved.windows(wrapped.len()).any(|window| window == wrapped),
         "the border inside /OC … BDC … EMC"
     );
-    // T4 of brief S1-308 P2: the border the page run draws, turned or of its style.
+    // The border the page run draws, turned or of its style.
     for (name, page_extra, keys) in [
         ("NoRotate, /Rotate 90", "/Rotate 90", "/F 20 /BS << /W 3 >>"),
         ("an underline", "", "/F 4 /BS << /S /U /W 3 >>"),

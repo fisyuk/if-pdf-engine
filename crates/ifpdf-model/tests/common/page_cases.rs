@@ -1,4 +1,4 @@
-//! The 'Page attributes' and 'Boksy' tables of the brief.
+//
 use ifpdf_model::{BoxKind, Category, Corners, Document, Object, Page, Rect, Resources};
 
 use super::Step as S;
@@ -50,7 +50,7 @@ fn rotation(
     want: u16,
     codes: &'static [(super::Step, &'static str)],
 ) -> Case {
-    // Where Ghostscript writes `integer overflowed`, the brief row expects this complaint.
+    //
     let overflow = [
         "rot_4294967386",
         "rot_i64_max",
@@ -200,7 +200,7 @@ pub fn attributes() -> Vec<Case> {
             CLEAN,
         ),
         // In a `float` 524,292.01 and 524,292.03 are 524,292, gs is clean: the model compares the
-        // threshold in a `float`, as gs does (item 5 of the contract; the coordinator's answer).
+        // threshold in a `float`, as gs does (item 5 of the contract).
         Case::new(
             "w524292_01",
             T,
@@ -248,7 +248,7 @@ pub fn attributes() -> Vec<Case> {
             "/undefined in --runpdf--",
         ),
         // Ghostscript subtracts the corners in a `float`: 524,292.03 in `f64`, but 524,292.0625 in
-        // a `float` (diff review of S1-11, item 5).
+        // a `float`.
         Case::new(
             "sub_003_06",
             T,

@@ -1,5 +1,5 @@
-# S1-30, шаг 0: набор random16 в нотации §15 и ответ gs 10.08.0 (psdcmyk16, 72 dpi, рецепт
-# gsref, профили gsref.txt). Пишет docs/tasks/S1-30/method/s130_sets.py.
+# набор random16 в нотации §15 и ответ gs 10.08.0 (psdcmyk16, 72 dpi, рецепт gsref,
+# профили gsref.txt).
 # набор	зерно	вариант	сцена	краска C M Y K [A B] (0…65535)
 random16	30201	plain/in	f(cmyk[54 254 28 0], ca 0.08, Saturation); g[f(cmyk[24 118 0 207], ca 0.7, Exclusion); f(cmyk[114 255 255 0], ca 0.85); I ca 0.7]	18254 42954 39184 3910
 random16	30201	plain/out	f(cmyk[54 254 28 0], ca 0.08, Saturation); g[f(cmyk[24 118 0 207], ca 0.7, Exclusion); f(cmyk[114 255 255 0], ca 0.85); I ca 0.7]	18254 42954 39184 3910

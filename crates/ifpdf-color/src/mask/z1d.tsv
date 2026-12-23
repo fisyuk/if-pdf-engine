@@ -1,5 +1,5 @@
-# S1-70, решение координатора 3: серый в маске у тонов Separation и DeviceN, где путь C и путь K запасного CMYK по модели без поправок узлов расходятся на 8 битах.
-# Источник — gs 10.08.0, плитки `docs/tasks/S1-20/method/m_z1.py` (`build`), 85 случаев, отбор и генератор — `docs/tasks/S1-70/measurements.md`, «Откат AlternateC»; команда: gs -dSAFER -dBATCH -dNOPAUSE -dNONATIVEFONTMAP -r72 -sDEVICE=tiffsep -dTIFFDateTime=false -dPrintSpotCMYK=true -dMaxSpots=60 -dMaxBitmap=1000000000000000 -sCompression=none -sDefaultGrayProfile=sGrey-v4.icc -sDefaultRGBProfile=sRGB.icc -sDefaultCMYKProfile=ISOcoated_v2_bas.ICC -sOutputICCProfile=ISOcoated_v2_bas.ICC -sOutputFile=out.tif in.pdf
+# серый в маске у тонов Separation и DeviceN, где путь C и путь K запасного CMYK по модели без
+# поправок узлов расходятся на 8 битах.
 # вид	намерение	компоненты	K в центре плитки
 sepC	RelativeColorimetric	0.237650	237
 sepC	RelativeColorimetric	0.250150	236

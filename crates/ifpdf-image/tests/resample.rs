@@ -1,7 +1,7 @@
-//! Downsampling (brief S1-56, P1): the sizes of [`plan`] against the gs 10.08.0 output
-//! (`docs/tasks/S1-56/measurements.md` §1, §2, 'Part 1, step 0'; `research/24` §10.4), the sample
-//! relations of [`Resampler`] without gs. The comparison of samples with gs is in
-//! `tests/gs_fixtures.rs`.
+//! Downsampling: the sizes of [`plan`] against the gs 10.08.0 output, the sample relations of
+//! [`Resampler`] without gs. The comparison of samples with gs is in `tests/gs_fixtures.rs`.
+//!
+//!
 
 #[path = "../../ifpdf-cos/tests/cpu_time/mod.rs"]
 mod cpu_time;
@@ -213,7 +213,7 @@ fn rounding_boundary() {
 
 /// Step 0 of P1, threshold 1.0 and f = 1.04 (gray 104×104 in 72 pt, target 100): Subsample and
 /// Average downsample with k = 1 and the former size (gs rewrote the image, the samples equal the
-/// input; coordinator decision on §10.12, item 2), Bicubic is 100×100.
+/// input), Bicubic is 100×100.
 #[test]
 fn factor_rounded_to_one() {
     let matrix = square(72.0);
@@ -429,9 +429,9 @@ fn limits() {
     assert!(Resampler::new(3000, 3000, 1, 8, &size, None, &small).is_err());
     for kind in [Kind::Bicubic, Kind::Average, Kind::Subsample] {
         let size = sized(3000, 3000, 1000.0, kind);
-        // The time is the least of `cpu_time::ROUNDS` thread-CPU samples (brief S1-152): one
-        // wall-clock sample also measures the load of the machine. The filter runs on the calling
-        // thread.
+        // The time is the least of `cpu_time::ROUNDS` thread-CPU samples: one wall-clock sample
+        // also measures the load of the machine. The filter runs on the calling thread.
+        //
         let mut last = 0;
         let [elapsed] = cpu_time::least(cpu_time::ROUNDS, |_| {
             let (spent, rows) = cpu_time::spent(|| {
@@ -512,8 +512,8 @@ fn checked(w: u32, h: u32, n: u8, bits: u8, size: &Size) -> u64 {
 
 /// The whole heap of the run (creation, all rows, the end) is at most the memory the limit checked
 /// at creation; with a limit below it, a refusal, and the heap before the refusal is at most the
-/// limit (the Bicubic weights by x and by y together). The cases are a probe of the diff review of
-/// P1 (M1): all types, a large F, wide rows, 8 and 16 bits, 1, 3, 4 components.
+/// limit (the Bicubic weights by x and by y together).
+///
 #[test]
 fn heap_within_checked_memory() {
     let cases: [(u32, u32, u8, u8, f64, Kind); 8] = [
@@ -573,7 +573,7 @@ fn heap_within_checked_memory() {
 }
 
 /// A `Size` assembled by the caller with block 0 or a factor not in [1, ∞) is an error of
-/// `Resampler::new`, not a panic in `push` and not an output (diff review of P1, M8).
+/// `Resampler::new`, not a panic in `push` and not an output.
 #[test]
 fn bad_size_refused() {
     for method in [

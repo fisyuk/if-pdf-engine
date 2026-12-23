@@ -12,8 +12,8 @@ repository = "https://github.com/fisyuk/if-pdf-engine"
 keywords = ["pdf", "prepress", "printing", "separation", "rendering"]
 categories = ["graphics", "rendering", "multimedia::images"]
 
-# The published crates (S1-91 D2): one exact pin each; a version bump edits only these lines
-# and `version` above. Dev-dependencies on members stay path-only and never use these.
+# The published crates: one exact pin each; a version bump edits only these lines and
+# `version` above. Dev-dependencies on members stay path-only and never use these.
 [workspace.dependencies]
 ifpdf = { path = "crates/ifpdf", version = "=0.5.0" }
 ifpdf-blend = { path = "crates/ifpdf-blend", version = "=0.5.0" }
@@ -51,9 +51,9 @@ ifpdf-xmp = { path = "crates/ifpdf-xmp", version = "=0.5.0" }
 overflow-checks = true
 debug-assertions = true
 
-# Test builds (S1-164): line tables only, for every crate of the build. A backtrace keeps file and
-# line; variables and types are gone from the debug info, which made every test binary link and
-# store the whole debug info of the engine (measured in docs/tasks/S1-164/measurements.md).
+# Test builds: line tables only, for every crate of the build. A backtrace keeps file and line;
+# variables and types are gone from the debug info, which made every test binary link and store
+# the whole debug info of the engine.
 [profile.test]
 debug = "line-tables-only"
 
@@ -73,8 +73,8 @@ debug = "line-tables-only"
 opt-level = 2
 debug = "line-tables-only"
 
-# S1-297 (result.md): with these seven, five slow test programs of ifpdf-render take 768 s of
-# processor time instead of 1112 (`synthetic` 393 → 99).
+# With these seven, five slow test programs of ifpdf-render take 768 s of processor time
+# instead of 1112 (`synthetic` 393 → 99).
 [profile.test.package.ifpdf-content]
 opt-level = 2
 debug = "line-tables-only"
@@ -103,26 +103,26 @@ debug = "line-tables-only"
 opt-level = 2
 debug = "line-tables-only"
 
-# S1-81-P7 step 14 (measurements.md): sha2, zlib-rs and flate2 together cut the step 14 test set
-# 495.03 → 336.95 s (debug, libtest time); external, built once per target folder: sha2 −0.12 s compile.
+# sha2, zlib-rs and flate2 together cut the step 14 test set 495.03 → 336.95 s (debug, libtest
+# time); external, built once per target folder: sha2 −0.12 s compile.
 [profile.test.package.sha2]
 opt-level = 2
 debug = "line-tables-only"
 
-# S1-81-P7 step 14 (measurements.md): test set 336.95 → 293.67 s over the external three (−43.3 s);
-# +17.55 s compile × rebuilt by 10 of the last 20 bundles = +8.8 s per full run.
+# Test set 336.95 → 293.67 s over the external three (−43.3 s); +17.55 s compile × rebuilt by 10
+# of the last 20 bundles = +8.8 s per full run.
 [profile.test.package.ifpdf-cos]
 opt-level = 2
 debug = "line-tables-only"
 
-# S1-81-P7 step 14 (measurements.md): sha2, zlib-rs and flate2 together cut the step 14 test set
-# 495.03 → 336.95 s (debug, libtest time); external, built once per target folder: zlib-rs +0.35 s compile.
+# sha2, zlib-rs and flate2 together cut the step 14 test set 495.03 → 336.95 s (debug, libtest
+# time); external, built once per target folder: zlib-rs +0.35 s compile.
 [profile.test.package.zlib-rs]
 opt-level = 2
 debug = "line-tables-only"
 
-# S1-81-P7 step 14 (measurements.md): sha2, zlib-rs and flate2 together cut the step 14 test set
-# 495.03 → 336.95 s (debug, libtest time); external, built once per target folder: flate2 +0.19 s compile.
+# sha2, zlib-rs and flate2 together cut the step 14 test set 495.03 → 336.95 s (debug, libtest
+# time); external, built once per target folder: flate2 +0.19 s compile.
 [profile.test.package.flate2]
 opt-level = 2
 debug = "line-tables-only"

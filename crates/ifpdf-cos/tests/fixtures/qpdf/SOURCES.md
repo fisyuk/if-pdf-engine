@@ -1,9 +1,9 @@
 # qpdf fixtures
 
-Six test files of the qpdf project, unchanged. Downloaded by the coordinator on 2026-11-24 with Ilya's permission (the list is in `docs/research/12_s0-5_public_pdfs.md`); in git as fixtures under the Apache-2.0 licence of qpdf. `sample-form.pdf` is not included: it embeds a subset of the Arial font (Monotype), which the Apache-2.0 licence of qpdf does not cover; it stays in `corpus-private/pdf/qpdf/`.
+Six test files of the qpdf project, unchanged. Downloaded on 2026-11-24; in git as fixtures under the Apache-2.0 licence of qpdf. `sample-form.pdf` is not included: it embeds a subset of the Arial font (Monotype), which the Apache-2.0 licence of qpdf does not cover.
 
 - Source: https://github.com/qpdf/qpdf, commit `4eba95899886e851cc41d76886483b347612f2a8`, folder `qpdf/qtest/qpdf/`.
-- Licence: Apache-2.0 (https://api.github.com/repos/qpdf/qpdf/license; `README.md` of qpdf, section 'Copyright, License'; there is no separate reservation about the test files — `docs/research/12_s0-5_public_pdfs.md`); a copy of the text is `LICENSE-APACHE` next to it (taken from `hayro-syntax` 0.9.0 without downloading, the licence text is the same).
+- Licence: Apache-2.0 (https://api.github.com/repos/qpdf/qpdf/license; `README.md` of qpdf, section 'Copyright, License'; there is no separate reservation about the test files); a copy of the text is `LICENSE-APACHE` next to it (taken from `hayro-syntax` 0.9.0 without downloading, the licence text is the same).
 - qpdf notice (Apache-2.0 §4(d)): https://github.com/qpdf/qpdf/blob/4eba95899886e851cc41d76886483b347612f2a8/NOTICE.md checked: it concerns qpdf's library and its qtest test driver, not these six files.
 - Copyright holder by `README.md` of qpdf: 2005–2021 Jay Berkenbilt, 2022–2026 Jay Berkenbilt and Manfred Holger.
 - `.gitattributes` next to it (`*.pdf binary`): without it a clone with `core.autocrlf=true` changes the line endings, the xref offsets shift, and hayro silently repairs the file.

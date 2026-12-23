@@ -1,8 +1,8 @@
-//! The annotation cells (brief S1-252 P3a, "Annotations"; D9): each subtype the engine draws with
-//! its own appearance, without `/AP`, in a PDF 1.7 file and one in a PDF 2.0 file; `/AP` without
-//! `/N`; `/N` a state dictionary with, without and with a wrong `/AS`; `/N` a stream; an entry
-//! without a usable `/Subtype` (brief S1-263 P2-1); in a PDF 2.0 file, `/CA` and `/BM` of an
-//! annotation with an appearance stream beside their twins (brief S1-263 P5-7, Table 166).
+//! The annotation cells (D9): each subtype the engine draws with its own appearance, without
+//! `/AP`, in a PDF 1.7 file and one in a PDF 2.0 file; `/AP` without `/N`; `/N` a state
+//! dictionary with, without and with a wrong `/AS`; `/N` a stream; an entry without a usable
+//! `/Subtype`; in a PDF 2.0 file, `/CA` and `/BM` of an annotation with an appearance stream
+//! beside their twins (Table 166).
 //!
 //! The engine has no enum of annotation subtypes: `Annotation::own_appearance`
 //! (`ifpdf-model/src/annots/own.rs`) matches the `/Subtype` bytes, and `Link` goes through
@@ -73,7 +73,7 @@ fn annot_page_on(
     objs.0.extend(extra);
     pdf.objects = objs.0;
     pdf.page = format!("{} /Annots [{annot}]", pdf.page);
-    // Only a Widget is a field (diff review of P3a, item 9); every page keeps the `/DR` fonts.
+    // Only a Widget is a field; every page keeps the `/DR` fonts.
     let fields = if body.contains("/Subtype /Widget") {
         annot.clone()
     } else {
@@ -146,10 +146,10 @@ pub fn pages() -> Vec<Page> {
             "",
         ));
     }
-    // S1-263 P2-1: an entry whose `/Subtype` is absent, undefined (object 9 is not defined) or a
-    // number (Table 166: required, a name), one per return of the read, each with an appearance
-    // stream; and the bare shape without `/AP`, `/C` or `/Border`, with nothing to draw (S1-171
-    // `p0_ns_none_noap`).
+    // An entry whose `/Subtype` is absent, undefined (object 9 is not defined) or a number
+    // (Table 166: required, a name), one per return of the read, each with an appearance stream;
+    // and the bare shape without `/AP`, `/C` or `/Border`, with nothing to draw.
+    //
     let nosub = [
         ("absent", "/Rect [2 2 14 14] /AP << /N 6 0 R >>"),
         (
@@ -162,10 +162,10 @@ pub fn pages() -> Vec<Page> {
     for (id, body) in nosub {
         out.push(annot_page(format!("ann.nosub.{id}"), body, aps(), ""));
     }
-    // S1-263 P5-7 (Table 166, PDF 2.0): `/CA` is not used with an appearance stream (`v2.ca`
-    // beside the same annotation without it); `/BM` is the mode the appearance is painted onto
-    // the page with (`v2.bm`, a magenta appearance over a cyan page fill, beside the appearance
-    // setting `/Multiply` itself).
+    // `/CA` is not used with an appearance stream (`v2.ca` beside the same annotation without
+    // it); `/BM` is the mode the appearance is painted onto the page with (`v2.bm`, a magenta
+    // appearance over a cyan page fill, beside the appearance setting `/Multiply` itself).
+    //
     let v2 = " /Version /2.0";
     let stream_ap = format!("{square} /AP << /N 6 0 R >>");
     out.push(annot_page(

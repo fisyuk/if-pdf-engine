@@ -1,6 +1,6 @@
-//! Brief S1-213: `info_request` — mixing hints per ink (T1), raw object trees (T2), screening per
-//! painted object (T3). Brief S1-259 P2: the inks painted under each set of layers (T2). The files
-//! are synthetic; the private keys are invented.
+//! `info_request` — mixing hints per ink (T1), raw object trees (T2), screening per painted object
+//! (T3). The inks painted under each set of layers (T2). The files are synthetic; the private keys
+//! are invented.
 mod common;
 #[path = "../../ifpdf-cos/tests/cpu_time/mod.rs"]
 mod cpu_time;
@@ -21,11 +21,11 @@ fn run(bytes: &[u8], request: &Request) -> ifpdf_info::Report {
     report
 }
 
-/// `call`'s result, once `call` has spent less than `bound` of the test thread's CPU time (brief
-/// S1-273). The info calls run on the calling thread, so the work of other processes on a loaded
-/// machine does not enter this clock as it enters the wall clock. A sample at or above the bound
-/// is taken again, up to `cpu_time::TRIES` samples, and the first below passes: a stretch of load
-/// passes, work that grows fails every sample.
+/// `call`'s result, once `call` has spent less than `bound` of the test thread's CPU time. The
+/// info calls run on the calling thread, so the work of other processes on a loaded machine does
+/// not enter this clock as it enters the wall clock. A sample at or above the bound is taken
+/// again, up to `cpu_time::TRIES` samples, and the first below passes: a stretch of load passes,
+/// work that grows fails every sample.
 fn cpu_below<T>(bound: Duration, mut call: impl FnMut() -> T) -> T {
     let mut samples = Vec::new();
     for _ in 0..cpu_time::TRIES {
@@ -297,9 +297,9 @@ fn gains(data: &Data, count: usize) -> Vec<Option<Vec<f64>>> {
         .collect()
 }
 
-/// Coordinator fix (DotGain hook budget): the samples share the call's hook budget; past it the
-/// call completes, the samples are `null` and the hook limit is the `info.limit` note of the
-/// equivalents; the samples before it are those of a call whose hook spends nothing.
+/// The samples share the call's hook budget; past it the call completes, the samples are `null`
+/// and the hook limit is the `info.limit` note of the equivalents; the samples before it are
+/// those of a call whose hook spends nothing.
 #[test]
 fn dot_gain_hook_budget() {
     const COUNT: usize = 6;
@@ -750,10 +750,10 @@ fn screening_per_object() {
     }
 }
 
-/// Brief S1-259 P2, T2: the file of `layer_inks`. `/OCGs` lists A (100), B (101), C (102) and D
-/// (103); A and D are off for print. X (104) is an OCG outside `/OCGs`. Each painting is a `re f`
-/// in its own Separation `S<n>` unless a row says otherwise. Page 4 hides nothing: it keeps the
-/// layer facts of its one run.
+/// The file of `layer_inks`. `/OCGs` lists A (100), B (101), C (102) and D (103); A and D are off
+/// for print. X (104) is an OCG outside `/OCGs`. Each painting is a `re f` in its own Separation
+/// `S<n>` unless a row says otherwise. Page 4 hides nothing: it keeps the layer facts of its one
+/// run.
 fn layer_file() -> Vec<u8> {
     let painting = |n: u32| format!("/CS{n} cs 1 scn 0 0 5 5 re f");
     let spaces = |list: &[u32]| {
@@ -892,13 +892,13 @@ fn layer_file() -> Vec<u8> {
     .bytes()
 }
 
-/// Brief S1-259 P2, T2: the inks painted under each set of layers, every painting whatever its
-/// print state (rows a–o of the brief), and the switch changes no other field of the report.
+/// The inks painted under each set of layers, every painting whatever its print state, and the
+/// switch changes no other field of the report.
 #[test]
 fn layer_inks() {
     let bytes = layer_file();
-    // The test thread's CPU time, not the wall clock (brief S1-273): the calls run on this
-    // thread, so the load of the machine does not enter it.
+    // The test thread's CPU time, not the wall clock: the calls run on this thread, so the
+    // load of the machine does not enter it.
     let started = cpu_time::now();
     let off = run(&bytes, &Request::default());
     let mut request = Request::default();
@@ -966,8 +966,8 @@ fn layer_inks() {
     assert!(spent < Duration::from_secs(1), "{spent:?}");
 }
 
-/// Brief S1-259 P2, T4: 2000 listed OCGs, all on, nested `BDC /OC` 2000 deep with one painting at
-/// each level.
+/// 2000 listed OCGs, all on, nested `BDC /OC` 2000 deep with one painting at each level.
+///
 fn contexts_file() -> Vec<u8> {
     const DEPTH: u32 = 2000;
     let properties: Vec<String> = (0..DEPTH)
@@ -993,9 +993,9 @@ fn contexts_file() -> Vec<u8> {
     doc.bytes()
 }
 
-/// Diff review SR1 of S1-259 P2 (a T4 row): a chain of `depth` nested `BDC /OC` contexts
-/// S1 ⊂ … ⊂ Sk, all on, with a `BDC /OC` of each earlier group inside each later context, so each
-/// such union is a new pair whose result is a set that exists.
+/// A chain of `depth` nested `BDC /OC` contexts S1 ⊂ … ⊂ Sk, all on, with a `BDC /OC` of each
+/// earlier group inside each later context, so each such union is a new pair whose result is a
+/// set that exists.
 fn unions_file(depth: u32) -> Vec<u8> {
     let properties: Vec<String> = (0..depth)
         .map(|i| format!("/L{i} {} 0 R", 100 + i))
@@ -1023,9 +1023,9 @@ fn unions_file(depth: u32) -> Vec<u8> {
     doc.bytes()
 }
 
-/// Diff review SR2 of S1-259 P2 (a T4 row): `depth` nested `BDC /OC` contexts, all on, with a
-/// `0 0 1 1 re f` at each level, whose sets pass [`ifpdf_info::LAYER_ITEMS`]; then, under the
-/// deepest context, `paints` times `0 0 1 1 re f` and `/Sh sh` of a shading in `S1`.
+/// `depth` nested `BDC /OC` contexts, all on, with a `0 0 1 1 re f` at each level, whose sets
+/// pass [`ifpdf_info::LAYER_ITEMS`]; then, under the deepest context, `paints` times `0 0 1 1
+/// re f` and `/Sh sh` of a shading in `S1`.
 fn capped_file(depth: u32, paints: usize) -> Vec<u8> {
     let properties: Vec<String> = (0..depth)
         .map(|i| format!("/L{i} {} 0 R", 100 + i))
@@ -1062,7 +1062,7 @@ fn capped_file(depth: u32, paints: usize) -> Vec<u8> {
     doc.bytes()
 }
 
-/// Brief S1-259 P2, T5: a form hidden by its own `/OC` (D, off) holds 4000 `re f` in `S1`.
+/// A form hidden by its own `/OC` (D, off) holds 4000 `re f` in `S1`.
 fn run_two_file() -> Vec<u8> {
     let body = format!("/CS1 cs 1 scn {}", "0 0 1 1 re f ".repeat(4000));
     Doc::one(b"/Fm Do", "<</XObject <</Fm 101 0 R>>>>")
@@ -1079,18 +1079,18 @@ fn run_two_file() -> Vec<u8> {
         .bytes()
 }
 
-/// Brief S1-259 P2, T4: the context sets of a hostile nesting are charged to the run's memory, so
-/// it ends at `held` instead of growing quadratically, and the unions that build them to the
-/// page's elements, so it ends at `items` instead of copying about depth^3 / 3 groups (diff review
-/// SR1). Past the call's cap, a painting operator under a long context does not copy and look up
-/// its set again (SR2). Principle 7.
+/// The context sets of a hostile nesting are charged to the run's memory, so it ends at `held`
+/// instead of growing quadratically, and the unions that build them to the page's elements, so it
+/// ends at `items` instead of copying about depth^3 / 3 groups. Past the call's cap, a painting
+/// operator under a long context does not copy and look up its set again (SR2). Principle 7.
+///
 #[test]
 fn layer_contexts_bounded() {
     let bytes = contexts_file();
     let mut request = Request::default();
     // `Spent::held` of `Interpreter::census_measured` on this page, set up as `info_request` sets
-    // it up (scratch run of S1-259 P2, step 2): 640 832 with the layers switch off, 17 432 632
-    // with it on.
+    // it up: 640 832 with the layers switch off, 17 432 632 with it on.
+    //
     request.limits.content.held = 4 << 20;
     let off = run(&bytes, &request);
     assert!(off.data.pages[0].error.is_none());
@@ -1098,16 +1098,16 @@ fn layer_contexts_bounded() {
     let on = run(&bytes, &request);
     let error = on.data.pages[0].error.as_ref().expect("the limit error");
     assert_eq!(error.code, ifpdf_cos::ErrorKind::Limit.code());
-    // The kind of the limit is the bound of the work, a counter of the engine, not the clock
-    // (brief S1-273): the sets are charged to `held` as they are built, so the run stops there.
+    // The kind of the limit is the bound of the work, a counter of the engine, not the clock:
+    // the sets are charged to `held` as they are built, so the run stops there.
     assert!(error.text.contains("retained-memory limit"), "{error:?}");
-    // Diff review SR1: the union of each later context with each earlier group is a new pair
-    // whose result is a set that exists, so it holds little; its copy is charged to the page's
-    // elements by the length of both sets. `Spent::items` of `Interpreter::census_measured` on
-    // this page, set up as `info_request` sets it up (scratch run of the SR1 fix): 491 with the
-    // layers switch off, 1 391 530 with it on; by calculation, 491 + 160 member sets of one
-    // group + the nesting's unions (sum of j + 1, j = 1..159) + the earlier groups' (sum of
-    // j * (j + 2), j = 0..159).
+    // The union of each later context with each earlier group is a new pair whose result is a
+    // set that exists, so it holds little; its copy is charged to the page's elements by the
+    // length of both sets. `Spent::items` of `Interpreter::census_measured` on this page, set
+    // up as `info_request` sets it up (scratch run of the SR1 fix): 491 with the layers switch
+    // off, 1 391 530 with it on; by calculation, 491 + 160 member sets of one group + the
+    // nesting's unions (sum of j + 1, j = 1..159) + the earlier groups' (sum of j * (j + 2), j =
+    // 0..159).
     let bytes = unions_file(160);
     let mut request = Request::default();
     request.limits.content.items = 1_000_000;
@@ -1117,16 +1117,16 @@ fn layer_contexts_bounded() {
     let on = run(&bytes, &request);
     let error = on.data.pages[0].error.as_ref().expect("the limit error");
     assert_eq!(error.code, ifpdf_cos::ErrorKind::Limit.code());
-    // As above, the kind of the limit bounds the work (brief S1-273): the unions stop at `items`.
+    // As above, the kind of the limit bounds the work: the unions stop at `items`.
     assert!(error.text.contains("limit on the elements"), "{error:?}");
-    // Diff review SR2: the sets of 1500 nested contexts pass the call's cap (the sum of j + 3,
-    // j = 1..1500, is above 2^20), so the 200 000 `re f` and 200 000 `sh` under the deepest
-    // context, of 1500 groups, are not recorded. Each (context, space) is tried once on the page,
-    // a shading's space by its ink, not at every painting operator. No counter of the engine sees
-    // the sink's copies and lookups, so the bound is on the test thread's CPU time (brief S1-273).
-    // In debug on the Mac: 2.1 s with the fix, 0.9 s of it the nesting. The count of paintings
-    // sets the gap between the defect and the slowest CI host, about 2.3 times slower than the Mac
-    // (`docs/tasks/S1-273/measurements.md`).
+    // The sets of 1500 nested contexts pass the call's cap (the sum of j + 3, j = 1..1500, is
+    // above 2^20), so the 200 000 `re f` and 200 000 `sh` under the deepest context, of 1500
+    // groups, are not recorded. Each (context, space) is tried once on the page, a shading's space
+    // by its ink, not at every painting operator. No counter of the engine sees the sink's copies
+    // and lookups, so the bound is on the test thread's CPU time. In debug on the Mac: 2.1 s with
+    // the fix, 0.9 s of it the nesting. The count of paintings sets the gap between the defect and
+    // the slowest CI host, about 2.3 times slower than the Mac.
+    //
     let bytes = capped_file(1500, 200_000);
     let mut request = Request::default();
     request.layer_inks = true;
@@ -1140,15 +1140,15 @@ fn layer_contexts_bounded() {
     assert_eq!(capped, 1, "{:?}", on.notes);
 }
 
-/// Brief S1-259 P2, T5: the run with every optional content shown has the page limits of a run;
-/// past one it gives the page a note, not an error, and nothing else.
+/// The run with every optional content shown has the page limits of a run; past one it gives
+/// the page a note, not an error, and nothing else.
 #[test]
 fn layer_run_two_bounded() {
     let bytes = run_two_file();
     let mut request = Request::default();
-    // `Spent::operators` of `Interpreter::census_measured` on this page (scratch run of S1-259 P2,
-    // step 2): 1 in the first run, where the form is hidden; 8003 in the run with every optional
-    // content shown.
+    // `Spent::operators` of `Interpreter::census_measured` on this page: 1 in the first run, where
+    // the form is hidden; 8003 in the run with every optional content shown.
+    //
     request.limits.content.operators = 4000;
     let off = run(&bytes, &request);
     request.layer_inks = true;
@@ -1165,7 +1165,7 @@ fn layer_run_two_bounded() {
     assert_eq!(found.len(), 1, "{:?}", on.notes);
     assert_eq!(found[0].code, ifpdf_cos::ErrorKind::Limit.code());
     // Run 2 stops at the page's operator limit, 4000 of its 8003: the kind of the limit bounds its
-    // work, a counter of the engine, not the clock (brief S1-273).
+    // work, a counter of the engine, not the clock.
     assert!(
         found[0].text.contains("page operator limit exceeded"),
         "{:?}",
@@ -1184,7 +1184,7 @@ fn form_with(dict: &str, body: &[u8]) -> Vec<u8> {
 /// Each listed form's id and placements: (page, matrix, oc).
 type Listed = Vec<([u32; 2], Vec<(u32, [f64; 6], Vec<ifpdf_info::FormOc>)>)>;
 
-/// Each form's placements by their enclosing placement (brief S1-274, D1): its form and index.
+/// Each form's placements by their enclosing placement: its form and index.
 type Parents = Vec<([u32; 2], Vec<Option<([u32; 2], usize)>>)>;
 
 fn parents(data: &Data) -> Parents {
@@ -1242,8 +1242,8 @@ fn same_placements(found: &Listed, other: &Listed) {
     }
 }
 
-/// T1 of brief S1-261: one file, two pages, the rows A, I, P, H, G, S, N and Z, each in its own
-/// `q … Q` (objects: A 100…, I 110…, P 120…, H 130…, G 140…, S 150…, N 160…, Z 170…).
+/// One file, two pages, the rows A, I, P, H, G, S, N and Z, each in its own `q … Q` (objects: A
+/// 100…, I 110…, P 120…, H 130…, G 140…, S 150…, N 160…, Z 170…).
 fn forms_file() -> Vec<u8> {
     let leaf = |extra: &str| form_with(&format!("/BBox [0 0 100 100] {extra}"), b"0 0 1 1 re f");
     let calling = |extra: &str, resources: &str, body: &[u8]| {
@@ -1344,8 +1344,8 @@ impl ifpdf_content::Sink for Skips {
 
 #[test]
 fn forms_placements() {
-    // The test thread's CPU time, not the wall clock (brief S1-273): the calls run on this
-    // thread, so the load of the machine does not enter it.
+    // The test thread's CPU time, not the wall clock: the calls run on this thread, so the
+    // load of the machine does not enter it.
     let started = cpu_time::now();
     let bytes = forms_file();
     let at = |page: u32, matrix: [f64; 6]| (page, matrix, Vec::new());
@@ -1431,10 +1431,10 @@ fn forms_placements() {
         ),
     ];
     assert_eq!(found, expected);
-    // The enclosing placements (brief S1-274): the nested forms of a repeat link to the repeat's
-    // own placement (B under A's second, R1 under N's second), the index counts over the pages (B
-    // on page 2 under A's third), no link passes through the pattern cell (R under the page-level
-    // W), and the appearance's nested form links to the appearance (K).
+    // The enclosing placements: the nested forms of a repeat link to the repeat's own placement
+    // (B under A's second, R1 under N's second), the index counts over the pages (B on page 2
+    // under A's third), no link passes through the pattern cell (R under the page-level W), and
+    // the appearance's nested form links to the appearance (K).
     let up = |form: u32, placement: usize| Some(([form, 0], placement));
     let expected_parents: Parents = vec![
         ([100, 0], vec![None, None, None]),
@@ -1509,8 +1509,8 @@ fn forms_placements() {
     assert!(spent < Duration::from_secs(1), "{spent:?}");
 }
 
-/// T2 of brief S1-261: forms `F0`…`F19` (objects 200…219), `Fj` painting `F(j−1)` twice; page 1
-/// paints `F19` (2^20 − 1 placements), page 2 `F1` (3), page 3 `F6` (127).
+/// Forms `F0`…`F19` (objects 200…219), `Fj` painting `F(j−1)` twice; page 1 paints `F19` (2^20
+/// − 1 placements), page 2 `F1` (3), page 3 `F6` (127).
 fn bounded_file() -> Vec<u8> {
     let mut doc = Doc::new(
         [219, 201, 206]
@@ -1539,11 +1539,11 @@ fn forms_bounded() {
     let mut request = Request::default();
     request.forms = true;
     // The census runs each form once per key, the second `/P Do` of each a repeat, so the page
-    // runs of pages 1, 2 and 3 have 1 + 5k + 2 operators, k the forms above `F0` (98, 8, 33;
-    // `Spent::operators` of `census_measured` in a scratch run of S1-273 agrees). A census that
-    // runs every repeat runs `F(j)` 2^(19 − j) times on page 1: 1 + 5 (2^19 − 1) + 2 · 2^19 =
-    // 3 670 012 operators. The operator limit of a page is the bound of that work, a counter of
-    // the engine, not the clock (brief S1-273).
+    // runs of pages 1, 2 and 3 have 1 + 5k + 2 operators, k the forms above `F0` (98, 8, 33). A
+    // census that runs every repeat runs `F(j)` 2^(19 − j) times on page 1: 1 + 5 (2^19 − 1) +
+    // 2 · 2^19 = 3 670 012 operators. The operator limit of a page is the bound of that work, a
+    // counter of the engine, not the clock.
+    //
     request.limits.content.operators = 1000;
     let doc = open(&bounded_file());
     let report = info_request(&doc, &request, &ifpdf_host::Cancel::new()).expect("no refusal");
@@ -1589,11 +1589,11 @@ fn forms_bounded() {
     assert_eq!(limit(None, &call_note), 1, "{:?}", report.notes);
 }
 
-/// T6 of brief S1-261: `L1` (300) off, `L2` (301) on, `LX` (302) outside `/OCGs`, `M` (303) an
-/// OCMD of `L2` and `L1` that `/AllOn` hides; the rows S, H, O and N. T3 of brief S1-313: two
-/// forms that print, 350 under an OCMD (304) of `L1` with `/AnyOff` and a `/VE` that refers to a
-/// missing object, 351 under an OCMD (305) of `L1` whose `/VE`
-/// asks for `L2`, with its `/Type` by reference (S1-315).
+//
+//
+//
+//
+//
 fn hidden_file() -> Vec<u8> {
     let leaf = |extra: &str| form_with(&format!("/BBox [0 0 100 100] {extra}"), b"0 0 1 1 re f");
     let content = b"q q 1 0 0 1 10 0 cm /OC /L2 BDC /A Do EMC Q q 1 0 0 1 60 0 cm /A Do Q Q \
@@ -1643,8 +1643,8 @@ q /H2 Do Q q /V Do Q q /W Do Q";
 
 #[test]
 fn forms_hidden_layers() {
-    // The test thread's CPU time, not the wall clock (brief S1-273): the calls run on this
-    // thread, so the load of the machine does not enter it.
+    // The test thread's CPU time, not the wall clock: the calls run on this thread, so the
+    // load of the machine does not enter it.
     let started = cpu_time::now();
     let bytes = hidden_file();
     let entry =
@@ -1694,7 +1694,7 @@ fn forms_hidden_layers() {
     every.push(([341, 0], vec![vec![l1.clone()]]));
     every.extend(last);
     assert_eq!(ocs(&hidden.data), every);
-    // The placements whose entries all print are those of (a) (brief S1-313, D3).
+    // The placements whose entries all print are those of (a).
     let mut printed = listed(&hidden.data);
     for (_, placements) in &mut printed {
         placements.retain(|(_, _, oc)| oc.iter().all(|entry| entry.printed == Some(true)));
@@ -1720,9 +1720,9 @@ fn forms_hidden_layers() {
     assert!(spent < Duration::from_secs(1), "{spent:?}");
 }
 
-/// T4 of brief S1-313: page 1 paints a form under `L1` (off) with two forms in it, one under `G`,
-/// a group outside `/OCGs` whose `/Intent` is a reference loop, and `K` under `G2`, a group that
-/// is on, whose `/Intent` refers to a missing object. Page 2 paints `K`.
+/// Page 1 paints a form under `L1` (off) with two forms in it, one under `G`, a group outside
+/// `/OCGs` whose `/Intent` is a reference loop, and `K` under `G2`, a group that is on, whose
+/// `/Intent` refers to a missing object. Page 2 paints `K`.
 #[test]
 fn forms_printed_not_read() {
     let started = cpu_time::now();
@@ -1804,8 +1804,8 @@ fn forms_printed_not_read() {
     assert!(spent < Duration::from_secs(1), "{spent:?}");
 }
 
-/// T7 of brief S1-261: page 1 paints `F1` and the hidden `H2` of 200 operators, page 2 the hidden
-/// `H3`.
+/// Page 1 paints `F1` and the hidden `H2` of 200 operators, page 2 the hidden `H3`.
+///
 fn hidden_bounded_file() -> Vec<u8> {
     let leaf = |extra: &str, body: &[u8]| form_with(&format!("/BBox [0 0 100 100] {extra}"), body);
     Doc::new(vec![
@@ -1825,8 +1825,8 @@ fn hidden_bounded_file() -> Vec<u8> {
 
 #[test]
 fn forms_hidden_bounded() {
-    // The test thread's CPU time, not the wall clock (brief S1-273): the calls run on this
-    // thread, so the load of the machine does not enter it.
+    // The test thread's CPU time, not the wall clock: the calls run on this thread, so the
+    // load of the machine does not enter it.
     let started = cpu_time::now();
     let bytes = hidden_bounded_file();
     let mut request = Request::default();
@@ -1872,7 +1872,7 @@ fn forms_hidden_bounded() {
     request.limits.ceiling = ifpdf_info::Limits::default().ceiling;
     let free = run(&bytes, &request);
     assert_eq!(ids(&free.data), vec![(1, [400, 0]), (2, [402, 0])]);
-    // T2 of brief S1-313: `features_shown` alone has the same bound and says both gaps.
+    // `features_shown` alone has the same bound and says both gaps.
     let shown_failed = |note: &ifpdf_info::Note| {
         note.page == Some(1)
             && note.code == ifpdf_cos::ErrorKind::Limit.code()
@@ -1929,10 +1929,10 @@ fn forms_hidden_bounded() {
     assert!(spent < Duration::from_secs(1), "{spent:?}");
 }
 
-/// T1 of brief S1-313: `L1` (600) in `/OFF` when `off`, `L2` (601) on. Pages 1 and 3 paint an
-/// interpolated image with an interpolated `/SMask` under its own `/OC` `L1`, page 2 a plain image
-/// in a `BDC` of `L2`, page 4 a plain image and a form under `L1` that fills with a coloured
-/// tiling cell without an image.
+/// `L1` (600) in `/OFF` when `off`, `L2` (601) on. Pages 1 and 3 paint an interpolated image with
+/// an interpolated `/SMask` under its own `/OC` `L1`, page 2 a plain image in a `BDC` of `L2`,
+/// page 4 a plain image and a form under `L1` that fills with a coloured tiling cell without an
+/// image.
 fn features_file(off: bool) -> Vec<u8> {
     let image = |extra: &str| {
         let dict = "/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray";
@@ -2031,7 +2031,7 @@ fn features_shown_pages() {
     assert!(spent < Duration::from_secs(1), "{spent:?}");
 }
 
-/// S1-305: a digest the host holds is carried as given, and the rest of the report stays the same.
+/// A digest the host holds is carried as given, and the rest of the report stays the same.
 #[test]
 fn file_digest_of_the_host() {
     let bytes = Doc::one(b"0 0 10 10 re f", "<<>>").bytes();

@@ -1,6 +1,6 @@
-//! T8 (brief S1-174): `cancel_on_signals` keeps an inherited "ignore" of SIGINT, as Ghostscript
-//! 10.08 does (it runs on: measure `s174_gs_sig`), and the drop restores the actions. The only
-//! test of this file: signal actions are per process.
+//! `cancel_on_signals` keeps an inherited "ignore" of SIGINT, as Ghostscript 10.08 does, and
+//! the drop restores the actions. The only test of this file: signal actions are per process.
+//!
 #![cfg(unix)]
 #![allow(unsafe_code)]
 

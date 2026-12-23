@@ -1,4 +1,4 @@
-# КП (бриф S1-21, A4): имя	sha256 входа	размер	хеш композита tiffsep	sha256 альфы «пластина tiffsep > 0». Пересчёт — только из эталонов gs.
+# КП: имя	sha256 входа	размер	хеш композита tiffsep	sha256 альфы «пластина tiffsep > 0». Пересчёт — только из эталонов gs.
 КП-process	6011282695a7500379cb4e02a925b214afaffee059e6ac1248a8cf2f7e5a1d0b	120x80	def4b740e9287bcb2f6e4f6f2ab9edaf02c927b162aeb34f8fa97a02045c2fba	5226694256f8efee51c8057365e3dc58c5f386f65e3d3dadab7b37a660feeed3
 КП-process_b	177dc357a691bfb081a8c2222bbb93fdc48c7f28da0bcd9df9aa33a8e4a18dc7	120x80	1f5a5fe03be8798139470a88e482e8e647e917be7ab5d0bb57a47139a8342583	5226694256f8efee51c8057365e3dc58c5f386f65e3d3dadab7b37a660feeed3
 КП-spots1	8000b9ff5d61abfd3241cc0a20738a8f03f3d29a4cfba90a4b84d758fc964043	120x80	493735e10fb152783a2b99a9f28c60f9a91616f544083ff92fd24f3f55824c21	5226694256f8efee51c8057365e3dc58c5f386f65e3d3dadab7b37a660feeed3

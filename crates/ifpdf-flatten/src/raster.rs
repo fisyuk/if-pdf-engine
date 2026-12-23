@@ -1,4 +1,4 @@
-//! Raster of a page to flatten (brief S1-59, P1b, steps 2–5; T3, T5, T6, T8, T13, T16, T18).
+//! Raster of a page to flatten (T3, T5, T6, T8, T13, T16, T18).
 //!
 //! Preparation — on `&Document`: the colourant census of the page with the same annotations as the
 //! render (a spot colourant beyond the capacity — `flatten.spots` before the render, T13), the
@@ -17,18 +17,18 @@ use ifpdf_render::{Bits, Plates, Samples};
 use crate::error::{Error, LIMIT, RENDER, SPOTS};
 use crate::{Flatten, Limits};
 
-/// The share of the render's `limits.memory` for the raster of one pass (the coordinator's ruling
-/// on step 0 of P1b): the render's memory peak with one pass ≈ 2.4 × the pass raster (measurement
-/// of step 0 of P1b, `measurements.md`: b2-05, 22,485 × 12,519 × 9 at 300 ppi — raster 2.53 GB,
+/// The share of the render's `limits.memory` for the raster of one pass: the render's memory peak
+/// with one pass ≈ 2.4 × the pass raster (b2-05, 22,485 × 12,519 × 9 at 300 ppi — raster 2.53 GB,
 /// peak 6.10 GB), so the pass raster is at most a quarter of the limit.
+///
 const PASS_SHARE: u64 = 4;
 
 /// Names and CMYK equivalents of the raster channels.
 type Head = (Vec<Name>, Vec<[u16; 4]>);
 
-/// Rows per render pass (the coordinator's ruling on step 0 of P1b): the largest number at which
-/// the pass raster (W × `max_channels` bytes per row) is at most `memory / PASS_SHARE`, but at
-/// least 1.
+/// Rows per render pass: the largest number at which the pass raster (W × `max_channels` bytes
+/// per row) is at most `memory / PASS_SHARE`, but at least 1.
+///
 fn per_pass(memory: u64, width: u32, flatten: &Flatten) -> u32 {
     let row = u64::from(width).saturating_mul(u64::from(flatten.max_channels));
     let rows = (memory / PASS_SHARE) / row.max(1);
@@ -186,8 +186,8 @@ pub(crate) fn render(
 }
 
 /// [`render`]; `rows` — rows per render pass instead of the calculation from the memory limit (a
-/// test of output equality at different numbers of passes, the coordinator's ruling on step 0 of
-/// P1b).
+/// test of output equality at different numbers of passes).
+///
 fn render_in_passes(
     doc: &Document,
     page: &Page<'_>,
@@ -202,7 +202,7 @@ fn render_in_passes(
     options.bits = Bits::Eight;
     // P2, R1: with `Render` drawn annotations are stamped in; the census — with them too.
     options.annotations = flatten.annotations == crate::Annotations::Render;
-    // P2, R5: the plan's spot colourants — through the alternate (reference S1-43, R10).
+    // P2, R5: the plan's spot colourants — through the alternate.
     options.unavailable = crate::unavailable(flatten);
     // T8: the sources' CMYK is P itself, DeviceCMYK goes into the plates without conversion.
     options.profiles = ifpdf_render::Profiles::new(
@@ -241,7 +241,7 @@ fn render_in_passes(
         },
     )?
     .value;
-    // The views the engine draws, as in the render (brief S1-308 P2, D7).
+    // The views the engine draws, as in the render.
     interpreter.set_viewer_appearances(options.annotations);
     let census = interpreter.inks(page)?;
     if census.features.contains(&Feature::InkDrop) {
@@ -271,18 +271,18 @@ fn render_in_passes(
         .collect::<BTreeSet<Name>>()
         .into_iter()
         .collect();
-    // An annotation the render draws itself is painted and removed (brief S1-308 P2, D7): ISO
-    // 32000-2 §12.5.4 has the border of a `Link` printed, and gs `pdfwrite
-    // -dHaveTransparency=false` loses it (measure `s1109_p2_flatten`). A view the render does not
-    // draw refuses the page: painted without it, the page would lose it.
+    // An annotation the render draws itself is painted and removed: ISO 32000-2 §12.5.4 has the
+    // border of a `Link` printed, and gs `pdfwrite -dHaveTransparency=false` loses it. A view the
+    // render does not draw refuses the page: painted without it, the page would lose it.
+    //
     if census.features.contains(&Feature::AnnotationSynth) {
         let synth = BTreeSet::from([Feature::AnnotationSynth]);
         let missing = ifpdf_render::missing(&synth);
         return Err(fail(ifpdf_render::Error::NotReady(missing).to_string()));
     }
 
-    // The coordinator's ruling on step 0 of P1b: rows per pass — so that the pass raster (W ×
-    // max_channels bytes per row) is at most `limits.memory / PASS_SHARE`.
+    // Rows per pass — so that the pass raster (W × max_channels bytes per row) is at most
+    // `limits.memory / PASS_SHARE`.
     options.pass_rows = rows.unwrap_or_else(|| per_pass(options.limits.memory, width, flatten));
 
     let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
@@ -529,8 +529,8 @@ mod tests {
 
     #[test]
     fn output_does_not_depend_on_passes() {
-        // The coordinator's ruling on step 0 of P1b, check (a): one pass (all rows) and at least
-        // three passes give the same bytes; synthetic data with spot colourants.
+        // One pass (all rows) and at least three passes give the same bytes; synthetic data with
+        // spot colourants.
         let objects = vec![
             b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
             b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_vec(),

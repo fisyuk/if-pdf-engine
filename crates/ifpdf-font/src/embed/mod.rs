@@ -1,9 +1,9 @@
-//! Font embedding (brief S1-58): the substitution the engine draws with is written into the
-//! document: a subset of the same file (`Program::substitute`), the glyphs are the render's choice
-//! (`Fonts::pick_glyph`), the widths are those with which the render places the next character. The
-//! form is a symbolic TrueType with one `cmap` subtable (3,0) (T1). Part 1 is simple fonts; part 2
-//! is CID fonts: Type0 with a non-embedded descendant becomes CIDFontType2 with a `CIDToGIDMap` and
-//! a PDFE CJK Sans subset (T13).
+//! Font embedding: the substitution the engine draws with is written into the document: a subset of
+//! the same file (`Program::substitute`), the glyphs are the render's choice (`Fonts::pick_glyph`),
+//! the widths are those with which the render places the next character. The form is a symbolic
+//! TrueType with one `cmap` subtable (3,0) (T1). Part 1 is simple fonts; part 2 is CID fonts: Type0
+//! with a non-embedded descendant becomes CIDFontType2 with a `CIDToGIDMap` and a PDFE CJK Sans
+//! subset (T13).
 //!
 //! The preparation works on `&Document` ([`prepare`]), the write is one transaction
 //! ([`Prepared::apply`] in `Document::batch`); on an error the document stays as it was.
@@ -23,7 +23,7 @@ use ifpdf_model::{Batch, Bytes, Dict, Document, Name, ObjId, Object, Put, Stream
 use sha2::{Digest, Sha256};
 
 use crate::select::{SYMBOLIC_NAMES, Selector};
-use crate::{Fonts, Refusal, agl, cjk, fontmap, key_of};
+use crate::{Fonts, Refusal, cjk, fontmap, key_of};
 
 use sfnt::Slot;
 
@@ -86,14 +86,14 @@ pub struct Limits {
     /// The sum of bytes of new programs and of the `CIDToGIDMap` and `CIDSet` streams (for `CIDSet`
     /// with a margin: it is counted at every CID target).
     pub bytes: u64,
-    /// The lever of test (a) '`hmtx` of the source' (`measurements.md`, 'Part 1, step 0'): none.
+    /// The lever of test (a) '`hmtx` of the source': none.
     #[doc(hidden)]
     pub keep_hmtx: bool,
     /// The lever of test (a) for CID: a control of the cause of the temporary class 'subset
-    /// autohinter without byte code' (brief S1-58, 'Principle', the coordinator's ruling
-    /// 2026-12-05): the whole substitution file is written to the output, the `CIDToGIDMap` holds
-    /// the source glyphs. It goes away together with the class, when `ifpdf-font` loads a CID
-    /// TrueType the same way as a simple TrueType.
+    /// autohinter without byte code': the whole substitution file is written to the output, the
+    /// `CIDToGIDMap` holds the source glyphs. It goes away together with the class, when
+    /// `ifpdf-font` loads a CID TrueType the same way as a simple TrueType.
+    ///
     #[doc(hidden)]
     pub whole_cid: bool,
 }
@@ -124,8 +124,8 @@ pub enum Class {
 pub enum Reason {
     /// In `never` (not a warning).
     Never,
-    /// Symbol, ZapfDingbats (`Substitute::Symbolic`; embedding the Type 1 substitution is a queue
-    /// line, brief S1-74, R5) and `Substitute::Refused`.
+    /// Symbol, ZapfDingbats (`Substitute::Symbolic`) and `Substitute::Refused`.
+    ///
     Symbol,
     /// A non-embedded MMType1: there is no substitution.
     MmType1,
@@ -133,11 +133,11 @@ pub enum Reason {
     Cmap,
     /// CJK `Identity-V` without a substitution.
     Vertical,
-    /// The font dictionary is not indirect (queue line 8).
+    /// The font dictionary is not indirect.
     Direct,
     /// A `subsetter` or FreeType failure on the subset.
     Subset(String),
-    /// Width fitting (T12, queue line 9).
+    /// Width fitting.
     Fit,
     /// Another refusal of `Fonts::program`.
     Refusal(String),
@@ -198,7 +198,7 @@ pub struct Report {
     pub empty: Vec<(ObjId, Vec<u8>)>,
     /// CID fonts: the used CIDs without a substitution glyph: an empty glyph (T2).
     pub empty_cids: Vec<(ObjId, Vec<u32>)>,
-    /// Embedded fonts referenced by `/AcroForm /DR` (queue line 11).
+    /// Embedded fonts referenced by `/AcroForm /DR`.
     pub acroform: Vec<ObjId>,
     /// Indirect objects that became unreachable (T14).
     pub unreachable: usize,
@@ -376,7 +376,7 @@ impl Prepared {
             batch.put(id, Put::Object(Object::Dict(d)))?;
         }
         // A shared descendant in place (T7) of targets with one key is one: the descendant, its
-        // descriptor and `CIDToGIDMap` are written once (diff review of P2, D2).
+        // descriptor and `CIDToGIDMap` are written once.
         let mut written: BTreeSet<ObjId> = BTreeSet::new();
         for plan in plans {
             let mut dict = plan.dict;
@@ -755,9 +755,9 @@ pub fn prepare(doc: &Document, embed: &Embed, limits: &Limits) -> Result<Prepare
                 one,
                 postscript,
             )?;
-            // The target's `CIDToGIDMap` and `CIDSet` — into the count of `Limits::bytes`
-            // (coordinator ruling 2026-12-05, item 3); the CID of the map is at most
-            // `dict::CID_MAX`.
+            // The target's `CIDToGIDMap` and `CIDSet` — into the count of
+            // `Limits::bytes`; the CID of the map is at most `dict::CID_MAX`.
+            //
             let last = map.keys().next_back().copied().unwrap_or(0);
             total = dict::cid_bytes(last)
                 .and_then(|n| total.checked_add(n))
@@ -901,7 +901,7 @@ pub fn prepare(doc: &Document, embed: &Embed, limits: &Limits) -> Result<Prepare
                         .filter_map(|(c, n)| {
                             Some((u8::try_from(c).ok()?, {
                                 let n = n.as_ref()?;
-                                agl::unicode(n)?
+                                ifpdf_content::agl::unicode(n)?
                             }))
                         })
                         .collect();
@@ -1235,7 +1235,7 @@ pub fn prepare(doc: &Document, embed: &Embed, limits: &Limits) -> Result<Prepare
         .filter(|id| !in_place.contains_key(id) && !edited.contains(id) && orphan(id, &edited))
         .copied()
         .collect();
-    // Everything that only the unreachable held — up to a fixed point (diff review of P2, D4).
+    // Everything that only the unreachable held — up to a fixed point.
     loop {
         let children: Vec<ObjId> = graph
             .parents

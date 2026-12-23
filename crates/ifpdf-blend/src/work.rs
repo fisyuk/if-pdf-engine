@@ -69,25 +69,25 @@ pub struct Work {
     pub masks: u64,
     /// The touched area of groups and masks (rows created in buffers), in pixels.
     pub touched: u64,
-    /// Points where a gs error would give another value, by kind: index i — kind O(i+1) of brief
-    /// S1-30 (R4; O1–O7 — 16 bits only, O8–O10 — both bit depths, O11 — 16 bits only, at 8 bits
-    /// instead of a count — the record of S1-20; `research/27` §21; O12 of brief S1-40 — both bit
-    /// depths; O13 of brief S1-49 — SoftLight, 16 bits only). Counted only while the error is off
-    /// (work, [`crate::Rules::ENGINE`]); in the gs mode — zeros. O9–O11 are counted by the caller
-    /// by the object area (an upper estimate).
+    /// Points where a gs error would give another value, by kind: index i — kind O(i+1)
+    /// (O1–O7 — 16 bits only, O8–O10 — both bit depths, O11 — 16 bits only, at 8 bits instead of a
+    /// count — a record; O12 — both bit depths; O13 — SoftLight, 16 bits only). Counted only while
+    /// the error is off (work, [`crate::Rules::ENGINE`]); in the gs mode — zeros. O9–O11 are counted
+    /// by the caller by the object area (an upper estimate).
+    ///
     pub gs_differs: [u64; GS_ERRORS],
-    /// The Ts8 count (S1-50): blended points of non-separable modes (backdrop alpha > 0, the blend
-    /// set is not empty) where β by ISO 32000-2 §11.3.5.3 and by the gs rule (`research/27` §5.3,
-    /// §16.4) differ in at least one of the first three channels at the buffer bit depth. An upper
-    /// estimate of pixels with another result, like O13. Counted only while the gs rule is off
-    /// ([`crate::Rules::luminosity_int`] = `false`); otherwise 0.
+    /// The Ts8 count: blended points of non-separable modes (backdrop alpha > 0, the blend set is
+    /// not empty) where β by ISO 32000-2 §11.3.5.3 and by the gs rule differ in at least one of
+    /// the first three channels at the buffer bit depth. An upper estimate of pixels with another
+    /// result, like O13. Counted only while the gs rule is off ([`crate::Rules::luminosity_int`] =
+    /// `false`); otherwise 0.
     pub luminosity_differs: u64,
     /// The pixels of shape 1 and opacity 0 of an isolated group closed into a knockout group at an
     /// alpha (group alpha × mask) other than 1: by ISO 32000-2 §11.4.6 they knock out to the initial
-    /// backdrop, gs leaves the pixel as it was (S1-295 item 11, measure `m6_ko_ca0`; at alpha 1 gs
-    /// knocks out as well). Only the pixels the two rules leave different, and only while the gs
-    /// rule is off
+    /// backdrop, gs leaves the pixel as it was (at alpha 1 gs knocks out as well). Only the pixels
+    /// the two rules leave different, and only while the gs rule is off
     /// ([`crate::Rules::gs_ko_iso_zero`] = `false`); otherwise 0.
+    ///
     pub ko_iso_zero: u64,
     /// A budget shared with the counts of other stacks that live at the same time (the band stacks
     /// of a pass): every growth of [`Work::peak`] is charged there before the allocation.
@@ -95,9 +95,9 @@ pub struct Work {
 }
 
 /// A memory budget shared by the counts of several stacks that live at the same time (the band
-/// stacks of a pass, S1-94): the sum of their peaks, each growth charged before its allocation, so
-/// that the live memory of the stacks stays within `limit` on any number of threads. A refused
-/// charge stays in the sum: every later growth is refused too.
+/// stacks of a pass): the sum of their peaks, each growth charged before its allocation, so that
+/// the live memory of the stacks stays within `limit` on any number of threads. A refused charge
+/// stays in the sum: every later growth is refused too.
 #[derive(Debug)]
 pub struct Shared {
     used: AtomicU64,
@@ -197,8 +197,8 @@ impl Work {
     }
 }
 
-/// OS refusal of memory for `count` values of `T` — the `memory` limit (R12 of brief S1-20), not a
-/// process abort; `limit` 0 — the limit was set by the OS, not by [`Work`].
+/// OS refusal of memory for `count` values of `T` — the `memory` limit, not a process abort;
+/// `limit` 0 — the limit was set by the OS, not by [`Work`].
 fn refused<T>(count: usize) -> Error {
     Error::Limit {
         what: "memory",

@@ -1,8 +1,8 @@
-//! Keep black and grey in the document transform (brief S1-54 Ch1b, Ch3a; `design.md`, 'Ch3'):
-//! `ColorTarget::keep_black`. Method (a) of S1-52: plates of `render(transform(doc, X), OFF)` =
-//! plates of `render(doc, X)` ±1 on 8 bits; outputs of a mode against the output at `OFF`; `gray:
-//! KOnly` in `keep_gray.rs` (part Ch3b). Profiles: `gray` sGrey, `rgb` sRGB, P = ISO Coated v2;
-//! `<CGATS>`, `<PSO>` are CMYK ≠ P; `<G>` is the grey γ 1.0 profile of CalGray.
+//! Keep black and grey in the document transform: `ColorTarget::keep_black`. Plates of
+//! `render(transform(doc, X), OFF)` = plates of `render(doc, X)` ±1 on 8 bits; outputs of a mode
+//! against the output at `OFF`; `gray: KOnly` in `keep_gray.rs` (part Ch3b). Profiles: `gray`
+//! sGrey, `rgb` sRGB, P = ISO Coated v2; `<CGATS>`, `<PSO>` are CMYK ≠ P; `<G>` is the grey γ 1.0
+//! profile of CalGray.
 use std::sync::Arc;
 
 use ifpdf_color::Intent;
@@ -12,7 +12,7 @@ use ifpdf_transform::{
     Model, Plan, Sources, code, run,
 };
 
-/// T13 of S1-52 (only `t13` and what it calls are used here).
+//
 #[allow(dead_code)]
 #[path = "common/delta_e.rs"]
 mod delta_e;
@@ -148,9 +148,9 @@ impl Page {
     }
 }
 
-/// The synthetics of the brief (Ch3a, 'Checks', 'Conversion'): vector and text in ICC
-/// `<CGATS>`; `rg`; ICC grey `<G>`; DeviceCMYK under `/DefaultCMYK` `<CGATS>`; Indexed over
-/// `<CGATS>`, spots with alternates, a `PaintType 2` cell.
+/// Vector and text in ICC `<CGATS>`; `rg`; ICC grey `<G>`; DeviceCMYK under `/DefaultCMYK`
+/// `<CGATS>`; Indexed over `<CGATS>`, spots with alternates, a `PaintType 2` cell.
+///
 fn synthetics() -> Vec<Page> {
     let cgats = icc(&profile(CGATS), 4);
     let g = icc(&g_profile(), 1);
@@ -425,7 +425,7 @@ fn override_embedded_gray_pure() {
 
 /// Gray and RGB targets: the destination is not CMYK, the modes do nothing — the output
 /// equals the output at `OFF` byte for byte, or both refuse alike (kinds not ready for these
-/// models, S1-72).
+/// models).
 #[test]
 fn gray_and_rgb_targets_as_off() {
     for model in [Model::Gray, Model::Rgb] {
@@ -463,15 +463,15 @@ fn pixels_of(plates: &[Vec<u8>]) -> Vec<[u16; 4]> {
         .collect()
 }
 
-/// S1-52 decision 1, step 1.4, under the coordinator's ruling of 2026-12-07 on the seam with
-/// S1-52 P1d–P3: an image or a shading under a keep-black mode is converted in the mode where
-/// its conversion path takes it. The lcms modes are links of `Colors::plates`, which images
-/// and shadings take: method (a), an image within ±1, a shading by T13 of S1-52 (the
-/// tolerance it holds for converted shadings). The own modes act on paint colours only, not
-/// on images and shadings, which go as at `OFF` (`design.md`, the rule of the own modes,
-/// decision 21): the output equals the output at `OFF` byte for byte. The ICC CMYK
-/// fixtures are K-only (C = M = Y = 0), what the own modes would correct and what the lcms
-/// modes render otherwise than `OFF`.
+/// The own modes act on paint colours only, not on images and shadings, which go as at `OFF`:
+/// the output equals the output at `OFF` byte for byte. The ICC CMYK fixtures are K-only (C =
+/// M = Y = 0), what the own modes would correct and what the lcms modes render otherwise than
+/// `OFF`.
+///
+///
+///
+///
+///
 #[test]
 fn image_and_shading_mode_or_refusal() {
     let image = |space: &str, samples: &[u8]| {
@@ -506,10 +506,10 @@ fn image_and_shading_mode_or_refusal() {
     let rgb_image = || image("/DeviceRGB", &[0, 0, 0, 255, 255, 255]);
     let cmyk_image = || image(ICC, &[0, 0, 0, 255, 0, 0, 0, 128]);
     let rgb_shading = || shading("/DeviceRGB", "0 0 0", "1 1 1");
-    // A type 2 shading over `<CGATS>` (`0 0 0 1` → `0.5 0 0 1`, the shading of the image and
-    // shading checks in `design.md`, decision 21) is not rendered by the source side
-    // (`ifpdf-render`: `NotReady`, `GsRepair`),
-    // so the ICC CMYK image is the fixture the mode changes.
+    // A type 2 shading over `<CGATS>` (`0 0 0 1` → `0.5 0 0 1`) is not rendered by the
+    // source side (`ifpdf-render`: `NotReady`, `GsRepair`), so the ICC CMYK image is the
+    // fixture the mode changes.
+    //
     let fixtures: [(&str, &dyn Fn() -> Document, bool); 3] = [
         ("RGB image", &rgb_image, false),
         ("ICC CMYK image", &cmyk_image, false),
@@ -561,9 +561,9 @@ fn image_and_shading_mode_or_refusal() {
     }
 }
 
-/// Flattened pages are rasterized at `OFF` (S1-59 P3, R4 (6)): with a page to flatten every
-/// mode is refused with `transform.not_ready`, the document untouched; `OFF` flattens the
-/// same page.
+/// Flattened pages are rasterized at `OFF`: with a page to flatten every mode is refused
+/// with `transform.not_ready`, the document untouched; `OFF` flattens the same page.
+///
 #[test]
 fn flatten_with_a_mode_refused() {
     let make = || {
@@ -681,14 +681,14 @@ fn blended(mut doc: Document, keep_black: KeepBlack, mode: Blend) -> Document {
     doc
 }
 
-/// Coordinator's ruling on diff review D2, item 1 (`review.md`): inside a group kept by
-/// `Blend::Keep` whose space is not CMYK the render in a mode converts paint colours by the
-/// ordinary link, so the transform writes the operands as at `OFF`. Own modes: the output equals
-/// the output at `OFF` byte for byte and the source renders in the mode as at `OFF`, so method (a)
-/// in the mode is method (a) at `OFF` (what `Keep` itself costs in such a group, not ±1). lcms
-/// modes: a CMYK operand is refused by name, an RGB one goes as at `OFF`. The nearest effective
-/// group decides: in a DeviceCMYK group nested in the kept one the modes act on both sides (method
-/// (a) ±1). A colour set outside and painted on both sides has two results: `transform.context`.
+/// Inside a group kept by `Blend::Keep` whose space is not CMYK the render in a mode converts
+/// paint colours by the ordinary link, so the transform writes the operands as at `OFF`. Own
+/// modes: the output equals the output at `OFF` byte for byte and the source renders in the mode
+/// as at `OFF`, so method (a) in the mode is method (a) at `OFF` (what `Keep` itself costs in such
+/// a group, not ±1). lcms modes: a CMYK operand is refused by name, an RGB one goes as at `OFF`.
+/// The nearest effective group decides: in a DeviceCMYK group nested in the kept one the modes act
+/// on both sides (method (a) ±1). A colour set outside and painted on both sides has two results:
+/// `transform.context`.
 #[test]
 fn kept_non_cmyk_group_as_off() {
     let off = blend(KeepBlack::OFF, Blend::Keep);
@@ -856,17 +856,17 @@ fn page_grouped_state() -> Document {
     page_grouped_with("/Annots [6 0 R]", "", "", &[annotation, state])
 }
 
-/// A kept RGB page group takes the keep-black correction away on every page that has it:
-/// since S1-50 C9 (ISO 32000-2 §11.4.7, Table 145; this replaces the
-/// gs-like rule of the S1-54 ruling on D2-A) a page group `/CS` not equal to the output turns
-/// the compositor on by itself, so a page with no sign, one with a blend mode set by the
-/// content (`/BM` as an array) and one with a blend mode the resource walk does not reach
-/// (ruling on D2-Zh: the drawn state of an annotation whose `/AP /N` is a dictionary of
-/// states) behave alike. The sign walk and the content census of `run.rs` `composed` are not
-/// pinned here: C9 composes every page of this fixture, and a page group C9 leaves alone
-/// (CalRGB) is refused by the render (`GroupSpace`). On every page: the source renders in the
-/// mode as at `OFF`, the output of the own modes equals the output at `OFF`, the lcms modes
-/// are refused by name (a CMYK operand in a kept non-CMYK group).
+/// The sign walk and the content census of `run.rs` `composed` are not pinned here: C9
+/// composes every page of this fixture, and a page group C9 leaves alone (CalRGB) is refused
+/// by the render (`GroupSpace`). On every page: the source renders in the mode as at `OFF`,
+/// the output of the own modes equals the output at `OFF`, the lcms modes are refused by name
+/// (a CMYK operand in a kept non-CMYK group).
+///
+///
+///
+///
+///
+///
 #[test]
 fn kept_page_group_takes_the_correction_away() {
     const ARRAY: &str = "/ExtGState << /B << /BM [/Multiply /Normal] >> >>";
@@ -929,11 +929,11 @@ fn kept_page_group_takes_the_correction_away() {
     }
 }
 
-/// S1-245: a transparency value by a reference makes the page a composed one here as in the render:
-/// the group of an annotation appearance then takes the correction away, as beside the direct value.
+/// A transparency value by a reference makes the page a composed one here as in the render: the
+/// group of an annotation appearance then takes the correction away, as beside the direct value.
 /// Catches a sign read as a direct object only: the group was not honoured and its black went to K
 /// alone. The witness is the page with no sign, where the correction stays. The chain of three is
-/// composed by the standard (gs composes none; `docs/tasks/S1-245/measurements.md`).
+/// composed by the standard (gs composes none).
 #[test]
 fn a_sign_by_a_reference_composes_the_page() {
     let page = |state: &str| {
@@ -970,11 +970,11 @@ fn a_sign_by_a_reference_composes_the_page() {
     }
 }
 
-/// Coordinator's ruling on D2-B: under an lcms mode the table of an Indexed space over a CMYK base,
-/// and the tint function of a spot over a CMYK alternate, are built through the black-preserving
-/// link, while the render in the mode converts into a kept non-CMYK group by the ordinary one.
-/// Painted inside such a group they are refused by the same name; set and not painted there, or
-/// painted in a form with no group, they pass.
+/// Under an lcms mode the table of an Indexed space over a CMYK base, and the tint function of a
+/// spot over a CMYK alternate, are built through the black-preserving link, while the render in the
+/// mode converts into a kept non-CMYK group by the ordinary one. Painted inside such a group they
+/// are refused by the same name; set and not painted there, or painted in a form with no group,
+/// they pass.
 #[test]
 fn lcms_indexed_and_spot_in_kept_group_refused() {
     let form = |group: &str, content: &str| {
@@ -1032,11 +1032,11 @@ fn lcms_indexed_and_spot_in_kept_group_refused() {
     }
 }
 
-/// Coordinator's ruling of 2026-12-07 on the open question of the seam with S1-52 P1d–P3:
-/// under an lcms mode an image or a shading in a translated ICC CMYK space inside a kept
+/// Under an lcms mode an image or a shading in a translated ICC CMYK space inside a kept
 /// non-CMYK group is refused by the D2-B name before any edit; with no group, and under an
 /// own mode (decision 21: images and shadings as at `OFF`), it is converted; in a soft mask
 /// it is not converted at all.
+///
 #[test]
 fn lcms_image_and_shading_in_kept_group_refused() {
     // Object 5: a form with `group` drawing `content`; 6: `<CGATS>`; 7: a K-only image over it.
@@ -1096,9 +1096,9 @@ fn lcms_image_and_shading_in_kept_group_refused() {
         keep(KeepCmyk::LcmsKPlane, KeepGray::Off, KeepRgb::Off),
     ] {
         for (name, drawn) in [("image", IMAGE), ("shading", SHADING)] {
-            // In a soft mask images and shadings are not converted (S1-52: the mask's
-            // objects stay as they are), so no black-preserving link is taken there: the
-            // run passes and the document is unchanged.
+            // In a soft mask images and shadings are not converted (the mask's objects
+            // stay as they are), so no black-preserving link is taken there: the run
+            // passes and the document is unchanged.
             let mut doc = mask(drawn);
             let before = saved(&doc);
             run(&mut doc, &target(keep_black), &Limits::default())
@@ -1134,12 +1134,12 @@ fn lcms_image_and_shading_in_kept_group_refused() {
     }
 }
 
-/// Coordinator's ruling of 2026-12-07 on the seam with S1-52 P1d–P3, item 2: D2-B covers the inks
-/// step's composition. Under an lcms mode, `Blend::Keep` and a CMYK target, a replaced ink whose
-/// CMYK alternate is composed (S1-52 decision 5, through the black-preserving link) inside a kept
-/// non-CMYK group is refused before any edit, in a plain frame and in a soft mask; in a soft mask
-/// whose group is CMYK too, since the render applies no mode inside soft masks (diff review of the
-/// seam, ruling 1); in a form with no group, and under an own mode, it is composed.
+/// D2-B covers the inks step's composition. Under an lcms mode, `Blend::Keep` and a CMYK target, a
+/// replaced ink whose CMYK alternate is composed inside a kept non-CMYK group is refused before
+/// any edit, in a plain frame and in a soft mask; in a soft mask whose group is CMYK too, since
+/// the render applies no mode inside soft masks; in a form with no group, and under an own mode,
+/// it is composed.
+///
 #[test]
 fn lcms_composed_ink_in_kept_group_refused() {
     const SPOT: &str = "/S [/Separation /Spot [/ICCBased 6 0 R] << /FunctionType 2 \

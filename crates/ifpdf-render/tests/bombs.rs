@@ -1,14 +1,14 @@
-//! A5: limits, bombs, memory check (brief S1-14). `#[ignore]`, release, one at a time:
+//! A5: limits, bombs, memory check. `#[ignore]`, release, one at a time:
 //!
 //! ```sh
 //! cargo test --release -p ifpdf-render --test bombs -- --ignored --test-threads=1
 //! ```
 //!
 //! The counting allocator is only in this binary: `realloc` is counted as `alloc(new)`, then
-//! `dealloc(old)` (row O1 of the final recheck of S1-12). Each render checks the peak: for `Ok` —
-//! no more than K × (`Spent::memory` + `content.memory` + `content.decoded`) + C; for a refusal
-//! before the planes are allocated — no more than K × (`content.memory` + `content.decoded`) + C,
-//! there were no planes (`pixels` = 0).
+//! `dealloc(old)`. Each render checks the peak: for `Ok` — no more than K × (`Spent::memory` +
+//! `content.memory` + `content.decoded`) + C; for a refusal before the planes are allocated — no
+//! more than K × (`content.memory` + `content.decoded`) + C, there were no planes (`pixels` = 0).
+//!
 //!
 //! The RSS peak is measured from outside: `/usr/bin/time -l <binary> --ignored --exact <test>`.
 #![allow(unsafe_code)]
@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use common::*;
 use ifpdf_render::{Bits, Error, Options, Rendered, Spent, render_measured};
 
-/// The multiplier and the reserve of the peak formula (brief A5; initial, as in S1-12).
+/// The multiplier and the reserve of the peak formula (initial).
 const K: u64 = 3;
 const C: u64 = 16 << 20;
 
@@ -330,8 +330,8 @@ fn million_fills_hit_pixel_limit_deterministically() {
     check_peak("10^6 fills", &a, true);
 }
 
-/// A huge CTM — the whole page and `pdf.gs_limit` (R4); a degenerate one — by the measurement
-/// (`measurements.md`, section 4: zero1, zero3).
+/// A huge CTM — the whole page and `pdf.gs_limit` (R4); a degenerate one — by the
+/// measurement.
 #[test]
 #[ignore]
 fn huge_and_zero_ctm() {
@@ -361,7 +361,7 @@ fn huge_and_zero_ctm() {
 }
 
 /// A `NotReady` refusal on a page whose planes would take ≈ 10 GB: a refusal before allocation, the
-/// peak is in the formula without planes (brief A2, 'The `NotReady` refusal').
+/// peak is in the formula without planes.
 #[test]
 #[ignore]
 fn not_ready_before_planes() {
@@ -377,7 +377,7 @@ fn not_ready_before_planes() {
     before_planes("NotReady, 6000 pt, 600 ppi", &r);
 }
 
-// ---------- S1-15: colour conversion limits (brief A5, R14) ----------
+// Colour conversion limits ----------
 
 /// The peak in the formula with the unpacked colour conversion: for `Ok` — K × (`Spent::memory`
 /// (the colour caches are in it) + the interpreter + unpacked by colour) + C; for a refusal before
@@ -563,8 +563,8 @@ fn profile_flate_bomb() {
 
 /// A type 4 of 10⁶ operators, 10⁵ drawings with different tints (Separation `/Non` — through the
 /// alternate): `Limit function_ops` before the evaluation — at the first drawing whose estimate
-/// does not fit the remainder. The limit is set to 2³² explicitly (brief S1-197, D7): under the
-/// default of 2³⁶ the trip takes 16 times longer.
+/// does not fit the remainder. The limit is set to 2³² explicitly: under the default of 2³⁶ the
+/// trip takes 16 times longer.
 #[test]
 #[ignore]
 fn calculator_million_operators() {
@@ -758,10 +758,10 @@ fn million_rgb_fills_keep_cache_small() {
     eprintln!("10⁶ RGB fills: {elapsed:?}, colour caches {small_memory} bytes");
 }
 
-/// A text clip of 2^20 'H' (brief A8, '`Tr 7` with 2^20 glyphs'; diff review of step 4, N1): the
-/// clip path accumulates up to the `edges` limits and the render memory — `Limit` before the clip
-/// raster; the allocator peak — no more than 600 MiB (short repeated review, N1; the RSS peak is
-/// from outside, `result.draft.md`).
+/// A text clip of 2^20 'H': the clip path accumulates up to the `edges` limits and the render
+/// memory — `Limit` before the clip raster; the allocator peak — no more than 600 MiB (the RSS
+/// peak is from outside, `result.draft.md`).
+///
 #[test]
 #[ignore]
 fn text_clip_of_million_glyphs_is_limit() {
@@ -783,9 +783,9 @@ fn text_clip_of_million_glyphs_is_limit() {
     assert!(r.peak <= 600 << 20, "peak {} MiB", r.peak >> 20);
 }
 
-/// A text clip by glyphs of [`DOTS`] one-point contours (short repeated review, N1): a subpath per
-/// segment; more than 2^22 segments — `Limit` `edges` on the way, before the raster, the allocator
-/// peak no more than 600 MiB.
+/// A text clip by glyphs of [`DOTS`] one-point contours: a subpath per segment; more than 2^22
+/// segments — `Limit` `edges` on the way, before the raster, the allocator peak no more than 600
+/// MiB.
 #[test]
 #[ignore]
 fn text_clip_of_dot_glyphs_is_limit() {
@@ -808,11 +808,11 @@ fn text_clip_of_dot_glyphs_is_limit() {
     assert!(r.peak <= 600 << 20, "peak {} MiB", r.peak >> 20);
 }
 
-/// Empty text clips (security review of step 5 of S1-18): 2 × 10⁶ objects `q BT 7 Tr ET … f Q`
-/// (without glyphs — a read record) and `q BT … 7 Tr( )Tj ET … f Q` (a glyph without an outline — a
-/// render record; the clip area is counted at the fill under it). There is no clip (ISO 32000-1
-/// §9.3.6), `pdf.by_standard` — one per page: the peak is in the formula, the time — seconds. The
-/// rollback 'a record per clip' — the peak above the formula.
+/// Empty text clips: 2 × 10⁶ objects `q BT 7 Tr ET … f Q` (without glyphs — a read record) and `q
+/// BT … 7 Tr( )Tj ET … f Q` (a glyph without an outline — a render record; the clip area is counted
+/// at the fill under it). There is no clip (ISO 32000-1 §9.3.6), `pdf.by_standard` — one per page:
+/// the peak is in the formula, the time — seconds. The rollback 'a record per clip' — the peak
+/// above the formula.
 #[test]
 #[ignore]
 fn empty_text_clips_say_once() {
@@ -842,10 +842,10 @@ fn empty_text_clips_say_once() {
     assert!(took.as_secs() < 60, "{took:?}");
 }
 
-// ---- Text: bombs A8 of S1-18 ----
+//
 
-/// The peak in the formula of brief S1-18 A8: K × (`Spent::memory` + the font memory + the
-/// interpreter's memory and unpacked) + C.
+/// K × (`Spent::memory` + the font memory + the interpreter's memory and unpacked) + C.
+///
 fn check_text_peak(name: &str, run: &Run) {
     let content = run.content.memory as u64 + run.content.decoded as u64;
     let fonts = run.spent.fonts.memory;
@@ -895,9 +895,9 @@ fn font_limit(run: &Run) -> &'static str {
     what
 }
 
-/// Brief A8: a TrueType whose `prep` and the program of each glyph are ≈ 9.3·10⁵ opcodes each (a
-/// `CALL` tree, [`bombfonts::call_tree`]), and a string of 10⁵ different sizes: each size change —
-/// `prep` and a glyph, ≈ 1.86·10⁶ opcodes per call; at the 538th size — the page opcode limit 10⁹
+/// A TrueType whose `prep` and the program of each glyph are ≈ 9.3·10⁵ opcodes each (a `CALL`
+/// tree, [`bombfonts::call_tree`]), and a string of 10⁵ different sizes: each size change — `prep`
+/// and a glyph, ≈ 1.86·10⁶ opcodes per call; at the 538th size — the page opcode limit 10⁹
 /// (`Limit` `font_freetype`). The time of one call is in stderr.
 #[test]
 #[ignore]
@@ -934,7 +934,7 @@ fn bytecode_sizes_hit_page_opcodes() {
     check_text_peak("type sizes with bytecode", &r);
 }
 
-/// Brief A8: a composite glyph of 8,000 glyph references whose program is ≈ 9.3·10⁵ opcodes
+/// A composite glyph of 8,000 glyph references whose program is ≈ 9.3·10⁵ opcodes
 /// (`FT_LOAD_PEDANTIC` is not set here: a part up to 10⁶ passes, and FreeType hints each part,
 /// `ttgload.c`): at the 11th part — the single-call opcode limit 10⁷ (`Limit` `font_freetype`). The
 /// time of the worst call is in stderr.
@@ -963,8 +963,8 @@ fn composite_parts_hit_call_opcodes() {
     check_text_peak("composite of 8 000", &r);
 }
 
-/// Brief A8: `maxp` with 65,535 in all fields — `Ok` or an error, the FreeType memory is within the
-/// budget, the peak is in the formula.
+/// `maxp` with 65,535 in all fields — `Ok` or an error, the FreeType memory is within the budget,
+/// the peak is in the formula.
 #[test]
 #[ignore]
 fn maxp_all_max() {
@@ -989,8 +989,8 @@ fn maxp_all_max() {
     check_text_peak("maxp 65 535", &r);
 }
 
-/// Brief A8: a 100 MB program (a Flate bomb in `/FontFile2`) — the limit before FreeType: the
-/// model's FlateDecode budget or `font_program_bytes`.
+/// A 100 MB program (a Flate bomb in `/FontFile2`) — the limit before FreeType: the model's
+/// FlateDecode budget or `font_program_bytes`.
 #[test]
 #[ignore]
 fn program_flate_bomb_is_limit() {
@@ -1053,9 +1053,9 @@ fn many_fonts_page(n: usize) -> Vec<u8> {
     pdf.bytes()
 }
 
-/// Brief A8: 10⁵ fonts with their own programs on a page — `Limit` `font_held` (or `font_sizes`),
-/// the face cache in capacity, the peak in the formula. At 5,000 fonts — `Ok` and the font warnings
-/// are 100 different and a count line (diff review of step 5, item 6).
+/// 10⁵ fonts with their own programs on a page — `Limit` `font_held` (or `font_sizes`), the face
+/// cache in capacity, the peak in the formula. At 5,000 fonts — `Ok` and the font warnings are 100
+/// different and a count line.
 #[test]
 #[ignore]
 fn hundred_thousand_programs() {
@@ -1092,7 +1092,7 @@ fn hundred_thousand_programs() {
     check_text_peak("10⁵ fonts, limit", &r);
     drop(doc);
     // The warning count — at 5,000 fonts: the font information ≈ 15 KiB, the `held` limit (128 MiB)
-    // — at ≈ 9,000th (the step 6 measurement, the queue line).
+    // — at ≈ 9,000th.
     let n = 5_000;
     let options = Options::new(72);
     let start = std::time::Instant::now();
@@ -1127,9 +1127,9 @@ fn hundred_thousand_programs() {
     check_text_peak("5 000 fonts", &r);
 }
 
-/// Brief A8: 10⁶ glyphs, every line of 1,000 glyphs has its own Tm (1,000 font sizes from 4 to 54
-/// pt) — `Ok`: `loads` 10⁶ within the 2^22 limit, the glyph cache within capacity, the peak within
-/// the formula.
+/// 10⁶ glyphs, every line of 1,000 glyphs has its own Tm (1,000 font sizes from 4 to 54 pt) —
+/// `Ok`: `loads` 10⁶ within the 2^22 limit, the glyph cache within capacity, the peak within the
+/// formula.
 #[test]
 #[ignore]
 fn million_glyphs_keep_glyph_cache() {
@@ -1190,9 +1190,9 @@ fn cid_page(program: &[u8], content: &str) -> Pdf {
     pdf
 }
 
-/// Brief A8: the FreeType budget of 1 MiB on a large CID program (a CID-keyed CFF of 65 535 glyphs
-/// and 65 535 local and global subroutines each) — `Limit` `font_freetype`, without a partial
-/// result; with the default budget the same page — `Ok`.
+/// The FreeType budget of 1 MiB on a large CID program (a CID-keyed CFF of 65 535 glyphs and 65
+/// 535 local and global subroutines each) — `Limit` `font_freetype`, without a partial result;
+/// with the default budget the same page — `Ok`.
 #[test]
 #[ignore]
 fn freetype_budget_on_big_cid() {
@@ -1216,7 +1216,7 @@ fn freetype_budget_on_big_cid() {
     check_text_peak("CID 65 535, 1 MiB", &r);
 }
 
-/// Brief A8: text of 10⁵ pt (16.16 overflow, outline) — `Ok` or `Limit` `edges`, no panic.
+/// Text of 10⁵ pt (16.16 overflow, outline) — `Ok` or `Limit` `edges`, no panic.
 #[test]
 #[ignore]
 fn huge_text_size() {
@@ -1229,8 +1229,8 @@ fn huge_text_size() {
     for ppi in [72, 300] {
         let r = run(&pdf.bytes(), &Options::new(ppi));
         eprintln!("10⁵ pt at {ppi} ppi: {:?}", r.result.as_ref().err());
-        // The 16.16 overflow of the glyph matrix draws through `Fonts::overflow` (`S1-296`, F2.6):
-        // either `Ok` or `Limit` `edges`, never a panic or `NotReady`.
+        // The 16.16 overflow of the glyph matrix draws through `Fonts::overflow`: either `Ok` or
+        // `Limit` `edges`, never a panic or `NotReady`.
         match &r.result {
             Ok(_) => {}
             Err(Error::Limit { what, .. }) => assert_eq!(*what, "edges"),
@@ -1240,8 +1240,8 @@ fn huge_text_size() {
     }
 }
 
-/// Brief A8: a chain of 100 Type 3 fonts (B2 S1-12: the glyph of each shows the glyph of the next)
-/// and the last one has a `d1` with a box of 10⁹ — `Ok`, the peak in the formula.
+/// A chain of 100 Type 3 fonts (the glyph of each shows the glyph of the next) and the last one
+/// has a `d1` with a box of 10⁹ — `Ok`, the peak in the formula.
 #[test]
 #[ignore]
 fn type3_chain_and_huge_d1() {
@@ -1284,11 +1284,11 @@ fn type3_chain_and_huge_d1() {
     check_text_peak("Type 3 chain", &r);
 }
 
-/// Brief A8: a CFF with a `CharStrings` INDEX of 65 535 elements and the last offset beyond the end
-/// — `Broken` before FreeType: under the stop variant of the gs reading the page 'we cannot' 'Ilya:
+/// A CFF with a `CharStrings` INDEX of 65 535 elements and the last offset beyond the end —
+/// `Broken` before FreeType: under the stop variant of the gs reading the page 'we cannot' 'Ilya:
 /// broken font program', FreeType was not called (the RSS peak — outside, < 64 MB). Without it the
-/// font is read as not embedded, as gs does (brief S1-168, D1, measure `s1168_bk`, `bk_c0_trunc`):
-/// the page is drawn with the D1 note in `repairs`, within the same peak bound.
+/// font is read as not embedded, as gs does: the page is drawn with the D1 note in `repairs`,
+/// within the same peak bound.
 #[test]
 #[ignore]
 fn cff_index_beyond_end_is_broken() {
@@ -1330,16 +1330,16 @@ fn cff_index_beyond_end_is_broken() {
     check_text_peak("CFF beyond the end, read as not embedded", &r);
 }
 
-/// A9 (brief S1-36, R4): a 200 × 200 in page at 4000 ppi — empty and with one fill — the refusal
-/// `plate_samples` before the pass: 800 000² pixels × 4 planes more than 2⁴⁰, without planes,
-/// faster than a second.
+/// A 200 × 200 in page at 4000 ppi — empty and with one fill — the refusal `plate_samples`
+/// before the pass: 800 000² pixels × 4 planes more than 2⁴⁰, without planes, faster than a
+/// second.
 #[test]
 fn plate_samples_refuses_huge_page_before_pass() {
     let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     for content in ["", "0 g 0 0 14400 14400 re f"] {
-        // The time is the least of `cpu_time::ROUNDS` thread-CPU samples (brief S1-152): one
-        // wall-clock sample also measures the load of the machine. The render runs on the calling
-        // thread (`threads` 1).
+        // The time is the least of `cpu_time::ROUNDS` thread-CPU samples: one wall-clock sample
+        // also measures the load of the machine. The render runs on the calling thread (`threads`
+        // 1).
         let mut last = None;
         let [elapsed] = cpu_time::least(cpu_time::ROUNDS, |_| {
             let (spent, r) =
@@ -1388,7 +1388,7 @@ fn limits_grow_with_ppi() {
     assert_eq!(u128::from(odd.work), u128::from(base.work) * 2540 / 600);
     assert_eq!(Options::new(2540).limits, odd);
     assert_eq!(Options::new(300).limits, base);
-    // Brief S1-197, D7: the colour `function_ops` grows as `pixels`, the other colour limits stay.
+    // The colour `function_ops` grows as `pixels`, the other colour limits stay.
     let color = ifpdf_render::ColorLimits::default();
     for ppi in [1, 72, 300, 600] {
         assert_eq!(ifpdf_render::ColorLimits::for_ppi(ppi), color, "{ppi}");
@@ -1409,7 +1409,7 @@ fn limits_grow_with_ppi() {
     );
 }
 
-// ---------- brief S1-36: A7 and A9 with bands and passes ----------
+// A7 and A9 with bands and passes ----------
 
 /// A streaming render of page 1 ([`ifpdf_render::render_rows_measured`]) with a sink that discards
 /// the rows: the peak over the memory before the render, the passes, the time.
@@ -1461,9 +1461,9 @@ fn small_a(options: &mut Options) {
     options.limits.clip_cache = 1 << 10;
 }
 
-/// A9 (brief S1-36): 10⁵ fills over the full height of a 1000 × 1000 pt page at 2540 ppi (35 278²
-/// px, 4 planes — more than the `memory` of 4 GiB: passes), all threads — a refusal or a result,
-/// the peak of live bytes not above `memory`.
+/// 10⁵ fills over the full height of a 1000 × 1000 pt page at 2540 ppi (35 278² px, 4 planes —
+/// more than the `memory` of 4 GiB: passes), all threads — a refusal or a result, the peak of
+/// live bytes not above `memory`.
 #[test]
 #[ignore]
 fn hundred_thousand_fills_through_height_at_2540() {
@@ -1515,8 +1515,8 @@ fn nested_groups(depth: usize) -> Vec<u8> {
     pdf.bytes()
 }
 
-/// A9 (brief S1-36): 1 000 nested groups crossing all bands, — A2 (bands 1, 2, 3, 7, 64 and a
-/// random one, 1 and 4 threads, 2–3 passes — `common::render`) and the peak by the formula.
+/// 1 000 nested groups crossing all bands, — A2 (bands 1, 2, 3, 7, 64 and a random one, 1 and
+/// 4 threads, 2–3 passes — `common::render`) and the peak by the formula.
 #[test]
 #[ignore]
 fn thousand_nested_groups_cross_all_bands() {
@@ -1537,9 +1537,9 @@ fn thousand_nested_groups_cross_all_bands() {
     check_peak("1 000 групп", &r, r.result.is_ok());
 }
 
-/// A9 (brief S1-36): a 16 384 × 16 383 CMYK 8-bit image (1 GiB decompressed) on a 100 × 100 pt page
-/// at 300 ppi — decompressed and walked once per page: `image_work` and the other work with bands
-/// of 7 rows and 4 threads — the same as with one band.
+/// A 16 384 × 16 383 CMYK 8-bit image (1 GiB decompressed) on a 100 × 100 pt page at 300 ppi —
+/// decompressed and walked once per page: `image_work` and the other work with bands of 7 rows and
+/// 4 threads — the same as with one band.
 #[test]
 #[ignore]
 fn one_gib_image_is_decoded_once_per_page() {
@@ -1590,8 +1590,8 @@ fn one_gib_image_is_decoded_once_per_page() {
     check_peak("1 GiB image", &b, true);
 }
 
-/// A9 (brief S1-36): the time to the refusal by the work limit at 4000 ppi — 10⁶ fills over a whole
-/// 100 × 100 pt page, all threads.
+/// The time to the refusal by the work limit at 4000 ppi — 10⁶ fills over a whole 100 × 100 pt
+/// page, all threads.
 #[test]
 #[ignore]
 fn work_limit_time_at_4000() {
@@ -1613,17 +1613,17 @@ fn work_limit_time_at_4000() {
     check_peak("10⁶ fills, 4000 ppi", &r, true);
 }
 
-/// A7 (brief S1-36, review-2 Zh1, Zh2): a dense path over the full height of a 10 × 1000 pt page at
-/// 4000 ppi. The border — the memory named by the `memory` refusal (the rasterizer's request before
-/// the allocation, not the actual peak of the render in memory; coordinator decision, end of step
-/// 13, item 1). The refusal names the memory of the first failed check, a repeat with it reaches
-/// the next one; the last one named — the border. Below the border (from the least memory: memory A
-/// and two rows with a twofold reserve) — a `memory` refusal before the pass, `need` — the nearest
-/// link of the chain above the limit, at any number of threads; at a limit ≥ the border — it is
-/// drawn, the rows of the passes — as the render in memory; the peak is not above the limit. The
-/// work limits of a page, which each pass spends (the interpreter and `work`), are removed here: at
-/// the border there are hundreds of passes, and with the defaults the page runs into them — this is
-/// a work refusal, not a memory one (checked at the end).
+/// A dense path over the full height of a 10 × 1000 pt page at 4000 ppi. The border — the memory
+/// named by the `memory` refusal (the rasterizer's request before the allocation, not the actual
+/// peak of the render in memory). The refusal names the memory of the first failed check, a repeat
+/// with it reaches the next one; the last one named — the border. Below the border (from the least
+/// memory: memory A and two rows with a twofold reserve) — a `memory` refusal before the pass,
+/// `need` — the nearest link of the chain above the limit, at any number of threads; at a limit ≥
+/// the border — it is drawn, the rows of the passes — as the render in memory; the peak is not
+/// above the limit. The work limits of a page, which each pass spends (the interpreter and `work`),
+/// are removed here: at the border there are hundreds of passes, and with the defaults the page
+/// runs into them — this is a work refusal, not a memory one (checked at the end).
+///
 #[test]
 #[ignore]
 fn dense_path_through_height_at_4000() {
@@ -1751,9 +1751,9 @@ fn dense_path_through_height_at_4000() {
     );
 }
 
-/// A7 (brief S1-36): a limit smaller than a row — a wide 14 400 × 10 pt page at 4000 ppi (800 000
-/// px), `memory` of 1 MiB — a `memory` refusal before the pass faster than a second, the peak less
-/// than 100 MB (RSS — outside, `/usr/bin/time -l … --exact`).
+/// A limit smaller than a row — a wide 14 400 × 10 pt page at 4000 ppi (800 000 px), `memory` of 1
+/// MiB — a `memory` refusal before the pass faster than a second, the peak less than 100 MB (RSS —
+/// outside, `/usr/bin/time -l … --exact`).
 #[test]
 #[ignore]
 fn memory_below_one_row_refuses_fast() {
@@ -1762,9 +1762,9 @@ fn memory_below_one_row_refuses_fast() {
     let mut o = Options::new(4000);
     o.limits.memory = 1 << 20;
     o.threads = all_threads();
-    // The least of `cpu_time::ROUNDS` wall-clock samples (brief S1-152): the render spawns its
-    // workers (`threads` = all cores), so the thread clock would undercount, and one wall-clock
-    // sample also measures the load of the machine.
+    // The least of `cpu_time::ROUNDS` wall-clock samples: the render spawns its workers
+    // (`threads` = all cores), so the thread clock would undercount, and one wall-clock sample
+    // also measures the load of the machine.
     let mut last = None;
     let [least] = cpu_time::least(cpu_time::ROUNDS, |_| {
         let (r, passes, seconds) = run_rows(&doc, &o);
@@ -1782,18 +1782,18 @@ fn memory_below_one_row_refuses_fast() {
     assert!(seconds < 1.0 && r.peak < 100_000_000);
 }
 
-/// Render parameters where the names (a) S1-50 Ts5a (`/Non`) — a means of the alternate path: the
-/// colourant is not on the device (`unavailable`), the alternate function is computed as before.
+//
+//
 fn means(ppi: u32) -> Options {
     let mut options = Options::new(ppi);
     options.unavailable = common::names_means();
     options
 }
 
-// ---------- brief S1-94: the live peak of a streaming render within `memory` ----------
+// The live peak of a streaming render within `memory` ----------
 
-/// Phase A ceilings of 1 MiB each (S1-94, T1): at the default ceilings phase A reserves about
-/// 2.9 GiB and hides the copies of a pass at any limit a test can afford.
+/// Phase A ceilings of 1 MiB each: at the default ceilings phase A reserves about 2.9 GiB and
+/// hides the copies of a pass at any limit a test can afford.
 fn mib_a(options: &mut Options) {
     for ceiling in [
         &mut options.limits.clip_cache,
@@ -1857,11 +1857,11 @@ fn groups_over_page(width: u32, height: u32) -> Vec<u8> {
     pdf.bytes()
 }
 
-/// T1 (S1-94): `render_rows` on 4 threads with phase A's ceilings at 1 MiB and `memory` 40 MiB,
-/// on a page that the plan of the base put in one pass: the live peak of the call is within
-/// `memory`, the outcome is `Ok`, and the page goes in passes (else the case proves nothing).
-/// (a) catches the join copy of the bands outside the plan and the fills' budget; (b) catches
-/// the compositor budget that ignores the join copy.
+/// `render_rows` on 4 threads with phase A's ceilings at 1 MiB and `memory` 40 MiB, on a page
+/// that the plan of the base put in one pass: the live peak of the call is within `memory`, the
+/// outcome is `Ok`, and the page goes in passes (else the case proves nothing). (a) catches the
+/// join copy of the bands outside the plan and the fills' budget; (b) catches the compositor
+/// budget that ignores the join copy.
 #[test]
 fn streaming_peak_within_memory() {
     let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());

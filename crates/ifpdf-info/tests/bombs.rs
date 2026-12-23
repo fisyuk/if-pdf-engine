@@ -1,6 +1,6 @@
-//! A7 of brief S1-9: bombs. The heavy ones — `#[ignore]`, release, one at a time under
-//! `/usr/bin/time -l`: `cargo test --release -p ifpdf-info --test bombs -- --ignored --exact
-//! <name>`. Peak RSS and time — in `result.md`.
+//! Bombs. The heavy ones — `#[ignore]`, release, one at a time under `/usr/bin/time -l`:
+//! `cargo test --release -p ifpdf-info --test bombs -- --ignored --exact <name>`.
+//!
 //!
 //! The allocator of this binary counts bytes only in the thread where counting is on
 //! (`allocated_peak`) — the other tests of the binary do not disturb it.
@@ -158,8 +158,8 @@ fn timed(label: &str, bytes: &[u8]) -> (Report, f64) {
     timed_with(label, bytes, &file_limits())
 }
 
-/// FNV-1a 64 of the `Debug` of the data: two runs of a bomb are compared by the hash (A9 of brief
-/// S1-31).
+/// FNV-1a 64 of the `Debug` of the data: two runs of a bomb are compared by the hash.
+///
 fn digest(report: &Report) -> u64 {
     let mut hash = 0xcbf2_9ce4_8422_2325_u64;
     for byte in format!("{:?}", report.data).bytes() {
@@ -202,10 +202,10 @@ fn numbers(report: &Report) -> Vec<(Vec<[u32; 2]>, Option<String>)> {
         .collect()
 }
 
-/// 100 000 identical pages with their own `/Resources`: one record. Before S1-31 resources at
-/// `/Pages` were unsuitable here: the run charged each page the whole `/Pages` node with `/Kids` of
-/// 100 000 references. Now an inherited direct `/Resources` costs its subtree (brief S1-31, R1),
-/// which [`hundred_thousand_pages_inherited_resources`] holds; the test stays as it is.
+/// 100 000 identical pages with their own `/Resources`: one record. Now an inherited direct
+/// `/Resources` costs its subtree, which [`hundred_thousand_pages_inherited_resources`] holds; the
+/// test stays as it is.
+///
 #[test]
 #[ignore]
 fn hundred_thousand_equal_pages() {
@@ -221,8 +221,8 @@ fn hundred_thousand_equal_pages() {
     assert_eq!(numbers(&report), [(vec![[1, 100_000]], None)]);
 }
 
-/// Elements of pages 1 and `last`: census, then `inks`. Compared with the number from the
-/// calculation of brief S1-31 (R7), not derived from a measurement.
+/// Elements of pages 1 and `last`: census, then `inks`.
+///
 fn page_items(bytes: &[u8], limits: &ifpdf_model::Limits, last: usize) -> [u64; 4] {
     let doc = Document::open(Bytes::from(bytes.to_vec()), limits).expect("file");
     let interpreter = Interpreter::new(&doc, Options::default())
@@ -239,10 +239,10 @@ fn page_items(bytes: &[u8], limits: &ifpdf_model::Limits, last: usize) -> [u64; 
     items
 }
 
-/// Elements of a page with `/Resources <<>>` at `/Pages` (brief S1-31, R7): the page dictionary
-/// `<</Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R>>` — 4 pairs and 4
-/// elements, 8; the stream dictionary `<</Length …>>` — 1; the subtree `<<>>` — 1 (not less than
-/// 1). The `/Pages` node with `/Kids` is not charged by the run (it was 100 013).
+/// Elements of a page with `/Resources <<>>` at `/Pages`: the page dictionary `<</Type /Page
+/// /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R>>` — 4 pairs and 4 elements, 8; the
+/// stream dictionary `<</Length …>>` — 1; the subtree `<<>>` — 1 (not less than 1). The `/Pages`
+/// node with `/Kids` is not charged by the run (it was 100 013).
 const INHERITED_ITEMS: u64 = 8 + 1 + 1;
 
 /// 100 000 equal pages with resources at `/Pages`: 100 000 × 10 = 10⁶ elements ≤ the cap 16 × 4 000
@@ -268,9 +268,9 @@ fn hundred_thousand_pages_inherited_resources() {
 
 /// The same without the object cache (`cache_items: 0`): the work of the run is the same. The
 /// `/Pages` node with an inherited direct `/Resources` is pinned at open, `Page::read` does not
-/// parse it again (brief S1-32, R3; before S1-32 — 681.6 s, almost all of it `doc.page`). The
-/// threshold of 30 s is a coarse watchdog of the bomb, as in [`shared_separations`]; the time is
-/// expected to be close to the variant with the cache.
+/// parse it again. The threshold of 30 s is a coarse watchdog of the bomb, as in
+/// [`shared_separations`]; the time is expected to be close to the variant with the cache.
+///
 #[test]
 #[ignore]
 fn hundred_thousand_pages_inherited_resources_uncached() {
@@ -282,15 +282,15 @@ fn hundred_thousand_pages_inherited_resources_uncached() {
     assert!(seconds <= 30.0, "{seconds}");
 }
 
-/// Elements of a page with shared 10 000 Separation (brief S1-31, R7): page 8, stream dictionary 1,
-/// subtree `<< /ColorSpace 3 0 R >>` 1 and object 3 as a whole, 140 000. In object 3 for each of
-/// the 10 000 spaces: a pair, 4 array elements, 5 function pairs, `/Domain` 2, `/C0` 1 and `/C1` 1
-/// — 14. It was 240 014: the `/Pages` node with `/Kids` of 100 000 references.
+/// Elements of a page with shared 10 000 Separation: page 8, stream dictionary 1, subtree `<<
+/// /ColorSpace 3 0 R >>` 1 and object 3 as a whole, 140 000. In object 3 for each of the 10 000
+/// spaces: a pair, 4 array elements, 5 function pairs, `/Domain` 2, `/C0` 1 and `/C1` 1 — 14. It
+/// was 240 014: the `/Pages` node with `/Kids` of 100 000 references.
 const SEPARATION_ITEMS: u64 = 8 + 1 + 1 + 10_000 * (1 + 4 + 5 + 2 + 1 + 1);
 
-/// `method/revision/shared_seps.py`: 100 000 pages, shared resources of 10 000 Separation, `cs` on
-/// each; the limit — elements (16 × P). The sum before page k — (k − 1) × 140 010: 457 × 140 010 =
-/// 63 984 570 ≤ 64 000 000 < 458 × 140 010 = 64 124 580, hence `info.limit` — from the 459th.
+/// 100 000 pages, shared resources of 10 000 Separation, `cs` on each; the limit — elements (16 ×
+/// P). The sum before page k — (k − 1) × 140 010: 457 × 140 010 = 63 984 570 ≤ 64 000 000 < 458 ×
+/// 140 010 = 64 124 580, hence `info.limit` — from the 459th.
 #[test]
 #[ignore]
 fn shared_separations() {
@@ -331,10 +331,10 @@ fn shared_separations() {
     assert!(seconds <= 30.0, "{seconds}");
 }
 
-/// Elements of a direct page in `/Kids` with its own `/Resources <<>>` (brief S1-31, R7): the
-/// subtree of the page dictionary — 5 pairs and 4 elements of `/MediaBox`, 9 (`<<>>` inside is
-/// empty); the stream dictionary — 1. A node with 10 000 page dictionaries is not charged by the
-/// run (it was 100 004).
+/// Elements of a direct page in `/Kids` with its own `/Resources <<>>`: the subtree of the page
+/// dictionary — 5 pairs and 4 elements of `/MediaBox`, 9 (`<<>>` inside is empty); the stream
+/// dictionary — 1. A node with 10 000 page dictionaries is not charged by the run (it was 100
+/// 004).
 const DIRECT_ITEMS: u64 = 9 + 1;
 
 /// 10 000 direct page dictionaries in `/Kids` of node 2 (Table 29 requires references, the model
@@ -364,8 +364,8 @@ fn ten_thousand_direct_pages() {
     assert_eq!(numbers(&report), [(vec![[1, 10_000]], None)]);
 }
 
-/// Re-review, item 2: DeviceN of 100 000 names, `/D cs`, then `/F Do` × 10⁶ — the signature by the
-/// `Arc` address, not by the bytes of the names: `census` takes no longer than 2 × `inks`.
+/// DeviceN of 100 000 names, `/D cs`, then `/F Do` × 10⁶ — the signature by the `Arc` address, not
+/// by the bytes of the names: `census` takes no longer than 2 × `inks`.
 #[test]
 #[ignore]
 fn devicen_names_repeated_form() {
@@ -396,8 +396,8 @@ fn devicen_names_repeated_form() {
         b"<</FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0 0 1] /N 1>>".to_vec(),
     );
     let bytes = build(&objects, "");
-    // The least of five wall-clock samples of each time, the two taking turns (brief S1-106),
-    // on a fresh document and interpreter each; this crate has no thread CPU clock (`ifpdf-cos`
+    // The least of five wall-clock samples of each time, the two taking turns, on a fresh
+    // document and interpreter each; this crate has no thread CPU clock (`ifpdf-cos`
     // `tests/cpu_time` needs `libc` or `windows-sys`).
     let (mut inks_seconds, mut seconds) = (f64::INFINITY, f64::INFINITY);
     let mut last = None;
@@ -425,8 +425,8 @@ fn devicen_names_repeated_form() {
     );
 }
 
-/// `method/revision/numbers_bomb.py`: a form of 10⁷ numbers, 72 distinct repeat keys on a page, 16
-/// such pages; the limit — lexer bytes (1 × P): from the 13th page.
+/// A form of 10⁷ numbers, 72 distinct repeat keys on a page, 16 such pages; the limit — lexer
+/// bytes (1 × P): from the 13th page.
 #[test]
 #[ignore]
 fn numbers_form_sixteen_pages() {
@@ -564,7 +564,7 @@ fn forms_deeper_than_limit() {
     assert_eq!(error.code, "pdf.limit");
 }
 
-// ---- S1-42, V: XMP and output intent profiles ----
+// XMP and output intent profiles ----
 
 const RDF_NS: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 const MIB: usize = 1 << 20;
@@ -800,9 +800,9 @@ fn xmp_at_limits() {
     );
 }
 
-/// The prefix lookup in `roxmltree` is a pass over the spaces in scope for every element (diff
-/// review S1-42, M2): 250 declarations on `rdf:Description` and 1 048 512 elements with a prefix
-/// that is looked up last; `<` and `xmlns` — at the limits.
+/// The prefix lookup in `roxmltree` is a pass over the spaces in scope for every element: 250
+/// declarations on `rdf:Description` and 1 048 512 elements with a prefix that is looked up
+/// last; `<` and `xmlns` — at the limits.
 #[test]
 #[ignore]
 fn xmp_prefix_lookup_at_limits() {
@@ -975,9 +975,9 @@ fn sixteen_whole_profiles() {
 
 /// A 64 MiB profile whose description string is the whole profile: v2 `desc` of 0xFF bytes and v4
 /// `mluc` of unpaired surrogates 0xD800 (each — U+FFFD, 3 UTF-8 bytes). The description is built no
-/// longer than `TEXT + 1` characters (diff review S1-42, Zh1): the peak allocated during `info` —
-/// one profile and the constant C = 16 MiB (A7 of brief S1-16), not a string three times longer
-/// than the profile.
+/// longer than `TEXT + 1` characters: the peak allocated during `info` — one profile and the
+/// constant C = 16 MiB, not a string three times longer than the profile.
+///
 #[test]
 #[ignore]
 fn profile_description_whole_profile() {
@@ -1087,9 +1087,9 @@ fn mluc_record_count_max() {
     assert_eq!(found.description.as_deref(), Some("first"));
 }
 
-/// Bomb of definition signatures (security review S1-43, part 1): the Separation function refers to
-/// a chain of 20 arrays, each with 1 000 references to the next; the leaf is a 64 KB string. The
-/// signature of a reference — 32 bytes: the record is linear in objects, not 1000^depth.
+/// Bomb of definition signatures: the Separation function refers to a chain of 20 arrays, each with
+/// 1 000 references to the next; the leaf is a 64 KB string. The signature of a reference — 32
+/// bytes: the record is linear in objects, not 1000^depth.
 #[test]
 #[ignore]
 fn definition_signature_dag() {
@@ -1121,8 +1121,8 @@ fn definition_signature_dag() {
     assert!(seconds <= 5.0, "{seconds}");
 }
 
-/// Diff review S1-43 of part 1, S2 (heavy, release): 15·10⁶ times `/DeviceRGB cs` on a page, Flate
-/// (before the fix — 5.44 GB peak: every space was kept in `set`).
+/// 15·10⁶ times `/DeviceRGB cs` on a page, Flate (before the fix — 5.44 GB peak: every space was
+/// kept in `set`).
 #[test]
 #[ignore]
 fn device_cs_15m() {

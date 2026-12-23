@@ -1,9 +1,9 @@
-//! The 'spot colourants into process' step of `run` (brief S1-52 P1g): the S1-43 mechanism
-//! (`ifpdf-inks`) as a step before colour conversion (T1). Preparation is on the source `&Document`
-//! ([`prepare`]); the write is in the `run` transaction: the objects and entries of
-//! [`ifpdf_inks::write`] after the colour writes, the stream edits in the shared `Rewrite` after
-//! the colour edits (T14). An ICCBased N = 4 alternate is compared with P (T3), without colour —
-//! with the render profile, as in S1-43.
+//! The 'spot colourants into process' step of `run`: the mechanism of `ifpdf-inks` as a step
+//! before colour conversion (T1). Preparation is on the source `&Document` ([`prepare`]); the
+//! write is in the `run` transaction: the objects and entries of [`ifpdf_inks::write`] after the
+//! colour writes, the stream edits in the shared `Rewrite` after the colour edits (T14). An
+//! ICCBased N = 4 alternate is compared with P (T3), without colour — with the render profile, as
+//! in `ifpdf-inks`.
 use std::collections::{BTreeMap, BTreeSet};
 
 use ifpdf_content::{ColorSpace, Span, Src};
@@ -112,10 +112,10 @@ fn report_of(plan: &ifpdf_inks::Plan) -> Inks {
     report
 }
 
-/// The `ifpdf-inks` plan on the source document (items 1–3): the ticket is the S1-43 default with
-/// `convert`; the rule 'ICC in the file = P' is `same_profile(·, destination)`, with
-/// `override_embedded` the known answer `same_profile(sources.cmyk, destination)`; without colour —
-/// the render profile.
+//
+//
+//
+//
 pub(crate) fn prepare(
     doc: &Document,
     convert: &ifpdf_inks::Convert,
@@ -171,8 +171,8 @@ fn plan(
 /// Decision 5: the alternate map from the colors pass's compositions (one written result
 /// per definition, else `transform.context`), then the plan with it. A composition is
 /// a function into the model's Device space: DeviceCMYK plates, at gray and RGB the target
-/// group's values (S1-72 R5). Definitions the pass did not reach join the map by
-/// [`unreached`]. `bytes`: the new bytes counted against `Limits::memory` so far.
+/// group's values. Definitions the pass did not reach join the map by [`unreached`].
+/// `bytes`: the new bytes counted against `Limits::memory` so far.
 pub(crate) fn compose(
     doc: &Document,
     step: &mut Prepared,
@@ -296,17 +296,17 @@ fn alternate_space(doc: &Document, object: &Object) -> Option<ColorSpace> {
     }
 }
 
-/// Coordinator ruling 2026-12-06 (question 2, option (b)): a replaced definition the pass
-/// did not reach (an unused resource entry, a stream nobody calls) whose output is off the
-/// target is composed in the context of uncalled streams: the default intent (§8.4.1,
-/// RelativeColorimetric), Device alternates by the target's sources, no `/Default*` (an
-/// uncalled stream that selects a replaced entry under `/Default*` is refused by
-/// `crate::lexical`). A converted document then holds no such definition off the target,
-/// and content nobody paints refuses nothing. A definition the pass met keeps the
-/// pass's result. An alternate the conversion leaves as it is, an alternate
-/// [`alternate_space`] does not read and a composition that fails stay out of the map: the
-/// check of [`alternates`] judges them. Sampling is charged to `out.work`, the samples to
-/// `bytes`; past the limits: `pdf.limit`. Returns whether the map grew.
+/// A replaced definition the pass did not reach (an unused resource entry, a stream nobody
+/// calls) whose output is off the target is composed in the context of uncalled streams:
+/// the default intent (§8.4.1, RelativeColorimetric), Device alternates by the target's
+/// sources, no `/Default*` (an uncalled stream that selects a replaced entry under
+/// `/Default*` is refused by `crate::lexical`). A converted document then holds no such
+/// definition off the target, and content nobody paints refuses nothing. A definition the
+/// pass met keeps the pass's result. An alternate the conversion leaves as it is, an
+/// alternate [`alternate_space`] does not read and a composition that fails stay out of
+/// the map: the check of [`alternates`] judges them. Sampling is charged to `out.work`,
+/// the samples to `bytes`; past the limits: `pdf.limit`. Returns whether the map grew.
+///
 fn unreached(
     doc: &Document,
     step: &Prepared,
@@ -340,7 +340,7 @@ fn unreached(
         let translated = match colors.kind(&space) {
             Kind::Translate => true,
             Kind::Identity => model != Model::Cmyk,
-            // Inks are refused with `gray: KOnly` (brief S1-54-Ch3b, decision 7).
+            // Inks are refused with `gray: KOnly`.
             Kind::GrayDevice => false,
             _ => false,
         };
@@ -465,9 +465,9 @@ pub(crate) fn key_of(
 /// reach (no painting in a converted context) keeps its alternate, `transform.not_ready`
 /// with places. At CMYK the output must be DeviceCMYK (or its DeviceN); at gray also
 /// DeviceGray; at RGB DeviceGray and the file's alternates are left to the reader as the
-/// colors step leaves them ('as is', S1-72 R7). NChannel with its process space off P —
-/// too (diff review of P1g); its holders that did not get into the writes are places as whole
-/// objects.
+/// colors step leaves them ('as is'). NChannel with its process space off P — too; its
+/// holders that did not get into the writes are places as whole objects.
+///
 fn alternates(
     doc: &Document,
     prepared: &Prepared,
@@ -834,10 +834,10 @@ mod tests {
         })
     }
 
-    /// Security review 2026-12-06 (engine principle 7): the check answers as the pair scan
-    /// on every pair of small lists (spans, insertions, spans across `/Contents` parts,
-    /// nested paths), is charged to the work limit, and does not cost the product of the
-    /// list lengths.
+    /// The check answers as the pair scan on every pair of small lists (spans, insertions,
+    /// spans across `/Contents` parts, nested paths), is charged to the work limit, and
+    /// does not cost the product of the list lengths.
+    ///
     #[test]
     fn conflict_index_equals_the_pair_scan_and_is_charged() {
         let cross = |a: u32, b: u32| {

@@ -1,9 +1,9 @@
-//! The page geometry (brief S1-14, R3; `research/21` §1.2, §1.3, §1.6): the box by `-dUse<Box>Box`,
-//! the raster size, the initial device matrix, the rotation, the shift to the box origin,
-//! `/UserUnit`, the default clip and CropBox. The gs fit of a page to a format (`research/25` §24)
-//! is only recognized: the raster size is from the page box (ISO 32000-1 Table 30, §14.11.2), a
-//! `pdf.by_standard` record. The canvas [`Media`] — as `-g`, `-dFIXEDMEDIA` and `-dPDFFitPage` of
-//! gs (brief S1-78 P2a, items 2–3).
+//! The page geometry: the box by `-dUse<Box>Box`, the raster size, the initial device matrix, the
+//! rotation, the shift to the box origin, `/UserUnit`, the default clip and CropBox. The gs fit of
+//! a page to a format is only recognized: the raster size is from the page box (ISO 32000-1 Table
+//! 30, §14.11.2), a `pdf.by_standard` record. The canvas [`Media`] — as `-g`, `-dFIXEDMEDIA` and
+//! `-dPDFFitPage` of gs.
+//!
 
 use ifpdf_content::Matrix;
 use ifpdf_model::{BoxKind, Page, Read, Warning};
@@ -17,8 +17,8 @@ pub struct Geometry {
     /// The raster size in pixels (§1.2).
     pub width: u32,
     pub height: u32,
-    /// The default device matrix [r 0 0 f32(−ppi/72) 0 H], `f32` values (§1.3
-    /// item 1); S1-24 takes the stroke mirroring flag from it.
+    //
+    //
     pub default: [f64; 6],
     /// The initial CTM of the page, after the rotation, the shift to the box origin and `/UserUnit`
     /// (§1.3), `f32` values: the interpreter gets it in `Options::device`.
@@ -27,25 +27,25 @@ pub struct Geometry {
     /// reading
     /// limit): drawn by the standard, with `pdf.gs_limit`.
     pub beyond_gs: bool,
-    /// The format to which gs fits the page (`research/25` §24) and the engine does not.
+    /// The format to which gs fits the page and the engine does not.
     pub gs_media: Option<GsMedia>,
-    /// The target media of the print (ISO 32000-2 §12.5.6.22, Table 193; brief S1-172 P2, D10a):
-    /// the box the render maps, with its sides after `/UserUnit` and the `/Rotate` swap, upright as
-    /// printed, its matrix [`Geometry::default`] (the origin at the lower left corner of the
-    /// raster). None on a canvas ([`Media::Fixed`], [`Media::Fit`]), whose default clip stays the
-    /// page box, and in the page space.
+    /// The target media of the print (ISO 32000-2 §12.5.6.22, Table 193): the box the render maps,
+    /// with its sides after `/UserUnit` and the `/Rotate` swap, upright as printed, its matrix
+    /// [`Geometry::default`] (the origin at the lower left corner of the raster). None on a canvas
+    /// ([`Media::Fixed`], [`Media::Fit`]), whose default clip stays the page box, and in the page
+    /// space.
     pub media: Option<ifpdf_content::TargetMedia>,
 }
 
-/// The page canvas (brief S1-78 P2a, items 2–3); the sides are in pt.
+/// The page canvas; the sides are in pt.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Media {
     /// The raster equals the page box.
     #[default]
     Page,
     /// The raster equals the page box; this size is entry 0 of the candidates of the §24 warning
-    /// instead of Letter (`research/25` §24.1, §24.3), as `-sPAPERSIZE` and
-    /// `-dDEVICEWIDTHPOINTS`/`-dDEVICEHEIGHTPOINTS` of gs without `-dFIXEDMEDIA`.
+    /// instead of Letter, as `-sPAPERSIZE` and `-dDEVICEWIDTHPOINTS`/`-dDEVICEHEIGHTPOINTS` of
+    /// gs without `-dFIXEDMEDIA`.
     Paper { width: f64, height: f64 },
     /// The canvas: the page box after `/Rotate` sits in the lower left corner, without a scale; the
     /// part
@@ -80,12 +80,12 @@ impl Media {
     }
 }
 
-/// The rotation when fitting (ruling of the coordinator on `stop.md` of S1-78, `design.md`;
-/// measurement `s0b`): a quarter turn is needed if the box before `/Rotate` (w0 × h0) is strictly
-/// landscape and the canvas strictly portrait, or the other way round; if needed — 270 at `/Rotate`
-/// 270, otherwise 90; if not — 180 at `/Rotate` 180, otherwise 0. The standard defines only
-/// `/Rotate` (ISO 32000-2, Table 31), the rotation when fitting is behaviour of the gs command
-/// line.
+/// The rotation when fitting (measurement `s0b`): a quarter turn is needed if the box before
+/// `/Rotate` (w0 × h0) is strictly landscape and the canvas strictly portrait, or the other way
+/// round; if needed — 270 at `/Rotate` 270, otherwise 90; if not — 180 at `/Rotate` 180, otherwise 0.
+/// The standard defines only `/Rotate` (ISO 32000-2, Table 31), the rotation when fitting is
+/// behaviour of the gs command line.
+///
 pub(crate) fn fit_turn(w0: f64, h0: f64, cw: f64, ch: f64, rotate: u16) -> u16 {
     let quarter = (w0 > h0 && cw < ch) || (w0 < h0 && cw > ch);
     match (quarter, rotate) {
@@ -96,12 +96,12 @@ pub(crate) fn fit_turn(w0: f64, h0: f64, cw: f64, ch: f64, rotate: u16) -> u16 {
     }
 }
 
-/// The gs fitting of a page to a format of its table (`research/25` §24): the medium is the format,
-/// the raster size follows it, and the content is shifted by ((mw − Pw)/2, (mh − Ph)/2) pt. By ISO
-/// 32000-1 the medium size is the page box (Table 30: MediaBox 'shall define the boundaries
-/// of the physical medium'; §14.11.2), and the engine does not fit (coordinator's decision of S1-18
-/// on §24): the page is a `pdf.by_standard` record, and the test stand checks it against the twin
-/// reference.
+/// The gs fitting of a page to a format of its table: the medium is the format, the raster size
+/// follows it, and the content is shifted by ((mw − Pw)/2, (mh − Ph)/2) pt. By ISO 32000-1 the
+/// medium size is the page box (Table 30: MediaBox 'shall define the boundaries of the physical
+/// medium'; §14.11.2), and the engine does not fit: the page is a `pdf.by_standard` record, and the
+/// test stand checks it against the twin reference.
+///
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GsMedia {
     /// The name of the gs table format (the first of the names of this size).
@@ -113,9 +113,9 @@ pub struct GsMedia {
     pub page: [f32; 2],
 }
 
-/// The formats of the gs table (`research/25` §24.3), width × height in pt: one name per size;
-/// entry 0 (Letter 612 × 792) — the same as `letter`. The other names of the table — repeats of
-/// these sizes: the choice goes by size.
+/// The formats of the gs table, width × height in pt: one name per size; entry 0 (Letter 612 × 792)
+/// — the same as `letter`. The other names of the table — repeats of these sizes: the choice
+/// goes by size.
 const GS_FORMATS: [(&str, u16, u16); 49] = [
     ("11x17", 792, 1224),
     ("ledger", 1224, 792),
@@ -171,11 +171,11 @@ const GS_FORMATS: [(&str, u16, u16); 49] = [
 /// The name of entry 0 in [`GsMedia::name`] when its size is set by [`Media::Paper`].
 const PAPER: &str = "media from the keys";
 
-/// The gs fit to a format (`research/25` §24.4): a candidate m if f32((Pw − mw)² + (Ph − mh)²) ≤
-/// f32(0.001) — the mismatch of 'any size'; of the suitable ones — the smallest mismatch, on a tie
-/// — the smaller number. Entry 0 — `paper` ([`Media::Paper`]) or Letter (the same as `letter` of
-/// the table), then the formats of the table. The sum — in `f64` of P in `f32`. A rotated match
-/// (+0.01) never wins; P equal to the winner — without a record (no shift).
+/// The gs fit to a format: a candidate m if f32((Pw − mw)² + (Ph − mh)²) ≤ f32(0.001) — the
+/// mismatch of 'any size'; of the suitable ones — the smallest mismatch, on a tie — the smaller
+/// number. Entry 0 — `paper` ([`Media::Paper`]) or Letter (the same as `letter` of the table),
+/// then the formats of the table. The sum — in `f64` of P in `f32`. A rotated match (+0.01) never
+/// wins; P equal to the winner — without a record (no shift).
 pub(crate) fn gs_media(page: [f32; 2], paper: Option<[f64; 2]>) -> Option<GsMedia> {
     let [pw, ph] = page.map(f64::from);
     let any = 0.001f32;
@@ -287,11 +287,11 @@ pub(crate) fn layout(page: &Page<'_>, options: &Options) -> Result<Read<Layout>,
     let unit = media.user_unit;
     let scaled = |c: [f64; 4]| c.map(|v| v * unit);
     let m = normalized(scaled(media.corners));
-    // §1.2 item 1 and FACTS 'Ghostscript: page size by boxes': no needed box or it has zero area —
-    // MediaBox; otherwise along each axis lo = max(the first, the bottom of MediaBox), hi = min(the
-    // second, the top of MediaBox), the box — from the smaller to the larger.
+    // Page size by boxes': no needed box or it has zero area — MediaBox; otherwise along each axis
+    // lo = max(the first, the bottom of MediaBox), hi = min(the second, the top of MediaBox), the
+    // box — from the smaller to the larger.
     let mut chosen = None;
-    // The page space (brief S1-59, T3): only MediaBox, without rotation and CropBox.
+    // The page space: only MediaBox, without rotation and CropBox.
     let page_space = options.page_space;
     if options.page_box != BoxKind::Media && !page_space {
         let read = page.gs_box(options.page_box)?;
@@ -322,7 +322,7 @@ pub(crate) fn layout(page: &Page<'_>, options: &Options) -> Result<Read<Layout>,
         (w, h)
     };
     // §24: gs would fit the page to a format — by the standard no, only a record. On the canvas
-    // (`Fixed`, `Fit`) there is no fit in gs either (`research/25` §24.1).
+    // (`Fixed`, `Fit`) there is no fit in gs either.
     let gs_media = match options.media {
         Media::Page => gs_media([w as f32, h as f32], None),
         Media::Paper { width, height } => gs_media([w as f32, h as f32], Some([width, height])),
@@ -337,13 +337,13 @@ pub(crate) fn layout(page: &Page<'_>, options: &Options) -> Result<Read<Layout>,
             ),
         ));
     }
-    // The resolution by axes (brief S1-78 P2a, item 1): W = trunc(Pw·rx/72 + ½), H — the same by
-    // ry.
+    // The resolution by axes: W = trunc(Pw·rx/72 + ½), H — the same by ry.
+    //
     let [rx, ry] = options.axes();
-    // The size — to the nearest (§1.2); in the page space — up (brief S1-59, T3): the raster covers
-    // MediaBox entirely. A side in `f32` carries an error of up to 2⁻²⁴ of the value: a whole
-    // number of pixels with an error of no more than 10⁻⁶ of the value is whole (100.3 pt at 720
-    // ppi — 1003, not 1004; measurement of step 0 P1b of S1-59).
+    // The size — to the nearest (§1.2); in the page space — up: the raster covers MediaBox
+    // entirely. A side in `f32` carries an error of up to 2⁻²⁴ of the value: a whole number of
+    // pixels with an error of no more than 10⁻⁶ of the value is whole (100.3 pt at 720 ppi — 1003,
+    // not 1004).
     let side = |v: f64, ppi: f64| {
         let v = v * ppi / 72.0;
         if !page_space {
@@ -382,8 +382,8 @@ pub(crate) fn layout(page: &Page<'_>, options: &Options) -> Result<Read<Layout>,
         0.0,
         height as f32,
     ];
-    // The target media (brief S1-172 P2, D10a): the page box sides before a canvas match; a canvas
-    // (`Fixed`, `Fit`) is known media itself, its sides and its raster matrix (brief S1-280 P1, S2).
+    // The target media: the page box sides before a canvas match; a canvas (`Fixed`, `Fit`) is known
+    // media itself, its sides and its raster matrix.
     let target = match options.media {
         Media::Page | Media::Paper { .. } if !page_space => Some(ifpdf_content::TargetMedia {
             size: [w, h],
@@ -397,9 +397,9 @@ pub(crate) fn layout(page: &Page<'_>, options: &Options) -> Result<Read<Layout>,
         }
         _ => None,
     };
-    // Fitting (brief S1-78 P2a, item 3): the rotation R′ instead of `/Rotate`, the box after it —
-    // Pw′ × Ph′; s = min(Cw/Pw′, Ch/Ph′), the translation ((Cw − s·Pw′)/2, (Ch − s·Ph′)/2) pt. The
-    // matrix 'scale × translation × initial' — `base`; from it and Pw′ × Ph′ — the default clip.
+    // Fitting: the rotation R′ instead of `/Rotate`, the box after it — Pw′ × Ph′; s = min(Cw/Pw′,
+    // Ch/Ph′), the translation ((Cw − s·Pw′)/2, (Ch − s·Ph′)/2) pt. The matrix 'scale ×
+    // translation × initial' — `base`; from it and Pw′ × Ph′ — the default clip.
     let (base, rotate, w, h) = match options.media {
         Media::Fit {
             width: cw,
@@ -420,8 +420,8 @@ pub(crate) fn layout(page: &Page<'_>, options: &Options) -> Result<Read<Layout>,
             let moved = translate(initial, (cw - s * pw) / 2.0, (ch - s * ph) / 2.0);
             (scale(moved, s), turned, pw, ph)
         }
-        // A translated page (brief S1-177 P2, decision 2): the page moves on the medium, before
-        // the `/Rotate` turn, by the same rule as the centring of `Fit`.
+        // A translated page: the page moves on the medium, before the `/Rotate` turn, by the
+        // same rule as the centring of `Fit`.
         _ => match options.translate {
             Some([tx, ty]) => (translate(initial, tx, ty), rotate, w, h),
             None => (initial, rotate, w, h),
@@ -436,9 +436,9 @@ pub(crate) fn layout(page: &Page<'_>, options: &Options) -> Result<Read<Layout>,
     };
     // §1.3 item 3, §1.6: the CropBox clip when the page box is MediaBox. The rectangle — CropBox
     // minus the origin of the normalized MediaBox, both without `/UserUnit`, then × UserUnit
-    // (measurement S1-14, `measurements.md`: at UserUnit 2 and 2.5, with the MediaBox origin not at
-    // zero and with `/Rotate 90` — so; the description by the code in `research/21` §1.6 is refined
-    // by this).
+    // (at UserUnit 2 and 2.5, with the MediaBox origin not at zero and with `/Rotate 90` — so).
+    //
+    //
     let mut crop = None;
     if from_media && !page_space {
         let read = page.gs_box(BoxKind::Crop)?;
@@ -474,11 +474,11 @@ pub(crate) fn layout(page: &Page<'_>, options: &Options) -> Result<Read<Layout>,
         }
     } else {
         // The canvas (fitting and fixed) — outward: the pixel that the box touches (gs measurement:
-        // edges at fractional pixels, `measurements.md`, 'P2a, steps 4–6').
+        // edges at fractional pixels).
         let outward = matches!(options.media, Media::Fit { .. } | Media::Fixed { .. });
-        // A translated page (brief S1-177 P2, decision 3; gs measures `s177_clip`, `s177_half`):
-        // the moved box clips outward; on `Page` and `Paper` the raster's own clip of the
-        // untranslated page stays as well.
+        // A translated page: the moved box clips outward; on `Page` and `Paper` the raster's own
+        // clip of the untranslated page stays as well.
+        //
         let moved = default_clip(
             &base,
             w,
@@ -561,7 +561,7 @@ fn turn(m: [f32; 6], k: i32) -> [f32; 6] {
 
 /// The default clip (§1.6): the corners (0, 0) and (w, h) by the initial matrix in `f32`, into
 /// `fixed` with the fraction dropped toward zero, then to the nearest whole pixel (a half up);
-/// `outward` — the start down, the end up (canvas, measurement S1-78 P2a); within the raster.
+/// `outward` — the start down, the end up (canvas); within the raster.
 fn default_clip(m: &[f32; 6], w: f64, h: f64, width: u32, height: u32, outward: bool) -> PixelRect {
     let [xx, _, _, yy, tx, ty] = *m;
     let x = |v: f64| (v * f64::from(xx)) as f32 + tx;

@@ -1,8 +1,8 @@
-//! A1 of brief S1-32: the work of the open view build. The count of `File::get` parses at
-//! `cache_items: 0` (the build parses each object, except leaf objects, at most once), the budget
-//! `Limits::open_items` — logical reads without leaf objects, an overflow is not swallowed, lazy
-//! steps carry no budget, the view rebuild after an edit does. The expected numbers are by
-//! calculation in the comments.
+//! The work of the open view build. The count of `File::get` parses at `cache_items: 0` (the
+//! build parses each object, except leaf objects, at most once), the budget `Limits::open_items`
+//! — logical reads without leaf objects, an overflow is not swallowed, lazy steps carry no
+//! budget, the view rebuild after an edit does. The expected numbers are by calculation in the
+//! comments.
 use ifpdf_cos::testing::{Builder, Row};
 use ifpdf_model::{Bytes, Document, Error, ErrorKind, Limits, Name, ObjId, Object, Put, Warning};
 
@@ -129,8 +129,8 @@ fn round_robin_leaves_are_parsed_once() {
     assert_eq!(doc.page_count(), (K * R) as usize);
 }
 
-/// The budget fixture (table A1 of the brief). The weight is `Parsed::items`: a dictionary pair and
-/// an array item — 1.
+/// The budget fixture. The weight is `Parsed::items`: a dictionary pair and an array item — 1.
+///
 ///
 /// | No. | Body | Weight |
 /// |---|---|---|
@@ -251,10 +251,10 @@ fn rebuild_after_edit_spends_the_budget() {
     }
 }
 
-/// After an overflow the build reads nothing more (diff review of S1-32, S1): `derefs` swallows the
-/// read error, but the next entries do not parse their values and do not hold them in the build
-/// memory. K = 5 indirect pages, the i-th has `/MediaBox Bi 0 R`, Bi = `[0 0 1 1]` (numbers 3 + K …
-/// 2 + 2K).
+/// After an overflow the build reads nothing more: `derefs` swallows the read error, but the next
+/// entries do not parse their values and do not hold them in the build memory. K = 5 indirect
+/// pages, the i-th has `/MediaBox Bi 0 R`, Bi = `[0 0 1 1]` (numbers 3 + K … 2 + 2K).
+///
 ///
 /// Weight: the catalog 2, the root 3 + K, the pages are leaves, Bi 4 each. Open with `open_items` =
 /// P = 2 + (3 + K) + 4K = 5 + 5K = 30 passes. An edit of the catalog — `/Foo` with an array of 4K −

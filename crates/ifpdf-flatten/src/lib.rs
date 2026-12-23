@@ -1,4 +1,4 @@
-//! Flattening of document transparency (brief S1-59): the behaviour of `pdfwrite` with
+//! Flattening of document transparency: the behaviour of `pdfwrite` with
 //! `-dHaveTransparency=false` and `-dCompatibilityLevel` < 1.4, by the standard where gs departs
 //! from it (decisions 2026-11-29, 2026-12-03 'the standard outranks gs').
 //!
@@ -110,8 +110,8 @@ pub struct Limits {
 }
 
 impl Limits {
-    /// Limits at raster resolution `ppi` (T16; decision from the review of P1a, item 9; values in
-    /// `measurements.md` of S1-59, 'Part 1b', 'Values T16'):
+    /// Limits at raster resolution `ppi` (T16):
+    ///
     /// - `content`: `ifpdf_content::Limits::default()`;
     /// - `walk`: 2²⁴: the census of the P1a corpus ran with this limit, no limit refusals;
     /// - `bytes`: 1 GiB: the threshold of step 0 of P1b; the largest compressed page raster of the

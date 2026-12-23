@@ -1,10 +1,10 @@
-//! Shadings of shading patterns under a `/Default*` space (T132; coordinator ruling of 2026-12-06
-//! on the stop at `1e84b804`, cause 3). ISO 32000-1, 8.6.5.6 remaps a device space selected for
-//! painting through the `/Default*` entry of the current resource dictionary, the shading
-//! dictionary's space included; the check takes the `/Default*` of the resources that name the
-//! pattern for the shading of a shading pattern (S1-60 T61), veraPDF 1.30.4 does not. So the
-//! shading gets that `/Default*` space as its own `/ColorSpace`: the colour a conforming reader
-//! paints is the same.
+//! Shadings of shading patterns under a `/Default*` space (T132). ISO 32000-1, 8.6.5.6 remaps a
+//! device space selected for painting through the `/Default*` entry of the current resource
+//! dictionary, the shading dictionary's space included; the check takes the `/Default*` of the
+//! resources that name the pattern for the shading of a shading pattern, veraPDF 1.30.4 does not.
+//! So the shading gets that `/Default*` space as its own `/ColorSpace`: the colour a conforming
+//! reader paints is the same.
+//!
 //!
 //! Runs on every converted file, after the fields: a shading pattern (`/PatternType 2`) named in
 //! the `/Pattern` resources of a resource dictionary whose `/ColorSpace` holds the `/Default*` of

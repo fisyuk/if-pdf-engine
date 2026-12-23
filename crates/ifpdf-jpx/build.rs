@@ -1,12 +1,12 @@
-//! Building OpenJPEG 2.5.4 from the `vendor/` slice (the patches applied in advance, brief S1-17,
-//! R1) and the `csrc/` shim: `shim.c` and the counting allocator `alloc.c` instead of
-//! `opj_malloc.c`. Exactly `OPENJPEG_SRCS` without JPIP are compiled; no threads (`MUTEX_stub`),
-//! `OPJ_STATIC`, `NDEBUG` (as CMake `Release`), `-O2` in any cargo profile, flags from `RUSTFLAGS`
-//! are not inherited.
+//! Building OpenJPEG 2.5.4 from the `vendor/` slice (the patches applied in advance) and the
+//! `csrc/` shim: `shim.c` and the counting allocator `alloc.c` instead of `opj_malloc.c`. Exactly
+//! `OPENJPEG_SRCS` without JPIP are compiled; no threads (`MUTEX_stub`), `OPJ_STATIC`, `NDEBUG`
+//! (as CMake `Release`), `-O2` in any cargo profile, flags from `RUSTFLAGS` are not inherited.
 //!
-//! The flags that contract `a·b + c` into an FMA are chosen by target and compiler (brief, R15):
-//! the goal is the 9/7 hashes as in Homebrew arm64. This is an explicit exception to item 4 of
-//! S1-23.
+//!
+//! The flags that contract `a·b + c` into an FMA are chosen by target and compiler: the goal is
+//! the 9/7 hashes as in Homebrew arm64.
+//!
 
 use std::env;
 use std::fs;
@@ -159,8 +159,8 @@ fn main() {
             .unwrap_or_else(|e| panic!("{header}: {e}"));
     }
 
-    // FMA (brief, R15). The flags are a measurement: aarch64 clang = Homebrew (Z1); x86_64 clang
-    // with -mfma -ffp-contract=fast = arm64 on 18 of 18 9/7 files (the D2 review measurement).
+    // FMA. The flags are a measurement: aarch64 clang = Homebrew (Z1); x86_64 clang with -mfma
+    // -ffp-contract=fast = arm64 on 18 of 18 9/7 files.
     let fma: &[&str] = match (arch.as_str(), msvc, clang, gnu) {
         ("aarch64", false, true, _) => &["-ffp-contract=on"],
         ("x86_64", false, true, _) => &["-mfma", "-ffp-contract=fast"],

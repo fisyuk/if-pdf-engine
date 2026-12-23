@@ -101,7 +101,7 @@ fn coefficients(v0: i64, v1: i64, v2: i64, v3: i64) -> (i64, i64, i64) {
 
 /// Exact sampling (§3.4) of the curve `p` with 2^k segments: the polyline points after P₀ go to
 /// `out`. Long curves are halved (item 1); a piece whose k became less than 0 is a segment to its
-/// end (our own rule: in gs it stays a curve, `research/21` §10).
+/// end (our own rule: in gs it stays a curve).
 pub(crate) fn exact(p: &[FPoint; 4], k: i32, out: &mut impl FnMut(FPoint)) {
     if k < 0 {
         out(p[3]);

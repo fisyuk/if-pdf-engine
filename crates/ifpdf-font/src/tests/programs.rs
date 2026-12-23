@@ -329,13 +329,13 @@ fn with_inserts(cipher: &[u8], inserts: &[(At, &str)]) -> Vec<u8> {
     plain
 }
 
-/// A `/FontMatrix` in the encrypted part of a Type 1 program (S1-296 measures `s296` and `s296b`),
-/// 0.002, against the programs with one matrix in the clear text: with 0.001 there the clear one
-/// stays; without it a `def` is taken with the repair, a `dup … put` before the glyphs is broken as
-/// gs draws nothing of it, and definitions in two places are refused. One program is hexadecimal
-/// (PFA) and one a PFB whose encrypted part is in two segments: the two ways the key FreeType reads
-/// is hidden. Catches the matrix applied twice, by FreeType and by the engine, a place or a form
-/// taken for another, and a program re-encrypted wrongly.
+/// A `/FontMatrix` in the encrypted part of a Type 1 program, 0.002, against the programs with one
+/// matrix in the clear text: with 0.001 there the clear one stays; without it a `def` is taken with
+/// the repair, a `dup … put` before the glyphs is broken as gs draws nothing of it, and definitions
+/// in two places are refused. One program is hexadecimal (PFA) and one a PFB whose encrypted part
+/// is in two segments: the two ways the key FreeType reads is hidden. Catches the matrix applied
+/// twice, by FreeType and by the engine, a place or a form taken for another, and a program
+/// re-encrypted wrongly.
 #[test]
 fn encrypted_font_matrix_by_place_and_form() {
     const BROKEN: Fault =
@@ -415,11 +415,11 @@ fn short_hexadecimal_part_defines_nothing() {
     assert_eq!(read(&pfb(&clear, b"abcd")), twin);
 }
 
-/// `PaintType` is ignored (ISO 32000-2 9.9.1; S1-296 measure `s296`): a program that gives 1, 2 or 3
-/// has the outlines and the matrix of its `PaintType 0` twin. A Type 1 names the clause, since gs
-/// strokes it (`pt_t1_1`, `pt_col`, `pt_t1_3`), beside the one of a `/FontMatrix` put after the
-/// glyphs; a CFF does not (`pt_cff_1`). Catches one note overwriting the other and a FreeType that
-/// acts on the key.
+/// `PaintType` is ignored (ISO 32000-2 9.9.1): a program that gives 1, 2 or 3 has the outlines and
+/// the matrix of its `PaintType 0` twin. A Type 1 names the clause, since gs strokes it (`pt_t1_1`,
+/// `pt_col`, `pt_t1_3`), beside the one of a `/FontMatrix` put after the glyphs; a CFF does not
+/// (`pt_cff_1`). Catches one note overwriting the other and a FreeType that acts on the key.
+///
 #[test]
 fn paint_type_is_that_of_the_filled_twin() {
     let (clear, cipher) = parts(&fixture("t1.pfb"));

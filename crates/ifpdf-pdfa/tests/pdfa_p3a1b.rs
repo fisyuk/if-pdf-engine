@@ -1,10 +1,10 @@
-//! The P3a-1b rules (graphics dictionaries, intents, inline image keys; brief S1-60 P3a-1b, check
+//!
 //! 1) on synthetics of parts 1–3.
 //!
 //! Relation 1: the violated P3a-1a and P3a-1b rules = the targets of the case (the rules with
 //! status `Checked` are compared; the rules outside `DONE` are skipped). Relation 2: the same as
 //! for veraPDF 1.30.4 (`PDFE_VERAPDF`), except the pairs of T rows (`exceptions`); 'unchecked' is
-//! not compared. The veraPDF total by the graphics items is printed for `measurements.md`.
+//! not compared.
 mod common;
 
 use std::collections::BTreeSet;
@@ -462,7 +462,7 @@ fn cases() -> Vec<Case> {
             inline("/IM true /BPC 2"),
             t(&["6.2.4-5"], &["6.2.8-5"]),
         ),
-        // Inline image lexis: the bits are not a mask, JPX (diff review of P3a-1b, item 2).
+        // Inline image lexis: the bits are not a mask, JPX.
         case(
             "inline_bpc3",
             inline("/CS /G /BPC 3"),
@@ -529,7 +529,7 @@ fn cases() -> Vec<Case> {
             drawn(vec![stream("/Type /XObject /Subtype /PS", b"0 0 moveto")]),
             t(&["6.2.7-1"], &["6.2.9-3"]),
         ),
-        // Unused PostScript XObjects and `/Ref` — measurement T50 (diff review of P3a-1b, item 3).
+        // Unused PostScript XObjects and `/Ref` — measurement T50.
         case(
             "unused_ps_xobject",
             unused(vec![stream("/Type /XObject /Subtype /PS", b"0 0 moveto")]),
@@ -809,7 +809,7 @@ fn own(part: &'static Part, tail: &str) -> bool {
     })
 }
 
-/// Items whose veraPDF total is printed for `measurements.md`.
+//
 const MEASURED: [&str; 9] = [
     "6.2.2", "6.2.4", "6.2.5", "6.2.6", "6.2.7", "6.2.8", "6.2.9", "6.2.10", "6.4",
 ];
@@ -948,7 +948,7 @@ fn image_masks_are_judged_one_level() {
     ]);
     assert_eq!(graphics_findings(&mask), (BTreeSet::new(), 0));
     // Image 6 is drawn and serves as `/SMask` of image 5 with a smaller number: its `/Mask` is
-    // judged as for a drawn image alone (diff review of P3a-1b, item 1).
+    // judged as for a drawn image alone.
     let alone = page(
         "/XObject << /X1 6 0 R >>",
         b"q 10 0 0 10 0 0 cm /X1 Do Q",

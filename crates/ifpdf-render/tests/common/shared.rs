@@ -1,6 +1,6 @@
-//! Work shared by the jobs of one test process (S1-81-P4): the gs reference read from the
-//! cache without the one-gs lock, and the sample of rows ([`gsref::sample`]); the own render
-//! reduced to [`Seen`], once per input and options ([`seen`], S1-81-P6).
+//! Work shared by the jobs of one test process: the gs reference read from the cache without
+//! the one-gs lock, and the sample of rows ([`gsref::sample`]); the own render reduced to
+//! [`Seen`], once per input and options ([`seen`]).
 
 use std::any::Any;
 use std::collections::BTreeMap;
@@ -8,13 +8,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use ifpdf_render::{Error, Options, Rendered, Spent};
 
-/// The gs reference of `input` (page 1) by `recipe`. gs runs one process at a time
-/// (Ilya's decision of 2026-11-29): `lock` is taken only when the cache has no
-/// entry for the job, i.e. when gs may run; a cache hit reads the entry without it, so the
-/// jobs of a suite read their references in parallel. An entry that the cache itself
-/// rejects on a hit (a «gs.memory» refusal recorded under a smaller memory budget than the
-/// cache now has) is rebuilt without the lock — the test caches use one budget, so it
-/// does not happen in a suite run.
+/// The gs reference of `input` (page 1) by `recipe`. gs runs one process at a time: `lock`
+/// is taken only when the cache has no entry for the job, i.e. when gs may run; a cache
+/// hit reads the entry without it, so the jobs of a suite read their references in
+/// parallel. An entry that the cache itself rejects on a hit (a «gs.memory» refusal
+/// recorded under a smaller memory budget than the cache now has) is rebuilt without the
+/// lock — the test caches use one budget, so it does not happen in a suite run.
+///
 pub fn reference(
     cache: &gsref::Cache,
     input: &gsref::Input,
@@ -38,14 +38,14 @@ pub fn reference_full(
     gsref::reference_full(cache, input, 1, recipe)
 }
 
-/// The rows of a suite that run (addition 2 of S1-81-P4): all, or the sample of
-/// `PDFE_SUITE_SAMPLE` ([`gsref::sample::Sample`]) by the row's index in `rows` — the
-/// suite's stable order, the order of its file of rows. `filtered` — the suite's own filter
-/// by name (`PDFE_SHADE_ONLY` and the like) is set: it decides alone, every row it names
-/// runs. Under a sample the count of rows run is printed. Returns the rows and whether the
-/// sample left some out (then checks of the whole file, such as «a row of the file without a
-/// job», do not apply). A rewrite of the file of rows (`PDFE_RENDER_REGEN=1`) needs every
-/// row: under a sample it stops.
+/// The rows of a suite that run: all, or the sample of `PDFE_SUITE_SAMPLE`
+/// ([`gsref::sample::Sample`]) by the row's index in `rows` — the suite's stable order, the
+/// order of its file of rows. `filtered` — the suite's own filter by name (`PDFE_SHADE_ONLY`
+/// and the like) is set: it decides alone, every row it names runs. Under a sample the count
+/// of rows run is printed. Returns the rows and whether the sample left some out (then
+/// checks of the whole file, such as «a row of the file without a job», do not apply). A
+/// rewrite of the file of rows (`PDFE_RENDER_REGEN=1`) needs every row: under a sample it
+/// stops.
 pub fn sample<T>(suite: &str, rows: Vec<T>, filtered: bool) -> (Vec<T>, bool) {
     let sample = if filtered {
         gsref::sample::Sample::ALL
@@ -64,9 +64,9 @@ pub fn sample<T>(suite: &str, rows: Vec<T>, filtered: bool) -> (Vec<T>, bool) {
     (rows, cut)
 }
 
-/// What the checks of a suite take from its own render (S1-81-P6, pattern 1): the plate hash
-/// ([`super::plates_hash`] of [`super::to_gsref`]), the size, the warning and repair codes, the
-/// texts of the `pdf.by_standard` warnings and the counts.
+/// What the checks of a suite take from its own render: the plate hash ([`super::plates_hash`]
+/// of [`super::to_gsref`]), the size, the warning and repair codes, the texts of the
+/// `pdf.by_standard` warnings and the counts.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Seen {
     pub hash: String,
@@ -117,13 +117,13 @@ pub fn seen(pdf: &[u8], options: &Options, render: RenderFn) -> Result<Seen, Err
 }
 
 /// `own(pdf, options)` — a suite's own render reduced to what its checks take — once per
-/// process for one path, input and options (S1-81-P6, pattern 1): `hashes` and `with_gs` of a
-/// suite render the same jobs; the same input with the same options gives the same render
-/// (principle 5), so the second caller takes the first one's result. The key is the path
-/// (`own` as a function pointer, which gets the same bytes and options the key holds), the
-/// input bytes and the whole `Options`. A caller that needs the raster itself (a difference
-/// dump) renders again. `seen_cache_equals_render` (`synthetic.rs`) compares the cache with
-/// renders without it.
+/// process for one path, input and options: `hashes` and `with_gs` of a suite render the same
+/// jobs; the same input with the same options gives the same render (principle 5), so the
+/// second caller takes the first one's result. The key is the path (`own` as a function
+/// pointer, which gets the same bytes and options the key holds), the input bytes and the
+/// whole `Options`. A caller that needs the raster itself (a difference dump) renders again.
+/// `seen_cache_equals_render` (`synthetic.rs`) compares the cache with renders without it.
+///
 pub fn memo<T: Clone + Send + Sync + 'static>(
     pdf: &[u8],
     options: &Options,

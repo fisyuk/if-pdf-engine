@@ -1,11 +1,11 @@
 /*
- * The ifpdf-jpx shim over OpenJPEG 2.5.4 (brief S1-17, R1, R11, R13).
+ * The ifpdf-jpx shim over OpenJPEG 2.5.4.
  *
  * The stream is from memory; OpenJPEG messages are collected into the report (errors into
  * message, warnings — the first 16 and a count); the memory budget — the counting
  * allocator alloc.c. OpenJPEG types do not leave this file:
  * the flat pdfe_jpx_* structures go outside.
- */
+*/
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -204,8 +204,8 @@ static int pdfe_open(pdfe_session *s, const uint8_t *data, size_t len, int is_jp
     }
     /* Strict mode is on by default in OpenJPEG 2.5.4 (j2k.c, opj_j2k_create_decompress).
      * A call with OPJ_TRUE also switches off the TPsot==TNsot fix (j2k.c,
-     * opj_j2k_decoder_set_strict_mode); reference Z1 (method/jpx_ref.c) does not call it.
-     * So the call is made only for the non-strict mode (diff review of part 1 of S1-17, item 1). */
+     * opj_j2k_decoder_set_strict_mode); reference Z1 does not call it. So the call is made only
+     * for the non-strict mode. */
     if (!strict && !opj_decoder_set_strict_mode(s->codec, OPJ_FALSE)) {
         pdfe_fail(report, PDFE_KIND_MALFORMED, "OpenJPEG: opj_decoder_set_strict_mode");
         return -1;

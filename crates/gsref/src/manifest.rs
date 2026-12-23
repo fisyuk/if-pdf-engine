@@ -1,4 +1,4 @@
-//! Manifest of the reference Ghostscript build (brief, R3). `brew` is not called.
+//! Manifest of the reference Ghostscript build. `brew` is not called.
 //!
 //! The hashed part is the lines `bin`, `lib`, `share` in byte order; its sha256 is the manifest
 //! hash. Paths are from the root of `Cellar`, so the same code computes the manifest also for kegs
@@ -19,7 +19,7 @@ pub const GS_VERSION: &str = "10.08.0";
 pub const DEFAULT_GS: &str = "/opt/homebrew/bin/gs";
 /// `Cellar` of the Homebrew installation.
 const LIVE_CELLAR: &str = "/opt/homebrew/Cellar";
-/// The expected manifest from git. A change of the file is only by Ilya's decision.
+/// The expected manifest from git. A change of the file is only by the maintainer's decision.
 pub const EXPECTED: &str = include_str!("../manifest.txt");
 /// Path of `manifest.txt` in the sources (for `gsref manifest --write`).
 pub const EXPECTED_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/manifest.txt");
@@ -44,10 +44,10 @@ pub const IGNORED_LIBS: [&str; 5] = [
     "libarchive",
 ];
 
-/// Hint on a manifest mismatch: recovery steps (FACTS, brief R12).
+/// Hint on a manifest mismatch: recovery steps.
 pub const RESTORE_HINT: &str = "\
 Эталонная сборка gs изменилась. Восстановление — docs/FACTS.md, «Восстановление эталонной \
-сборки Ghostscript» (бриф S1-13, Р12):
+сборки Ghostscript»:
   основной путь — архивы кегов corpus-private/brew-kegs/ основной копии:
     1) shasum -a 256 -c SHA256SUMS в папке кегов;
     2) для формулы, у которой при той же версии разошлись файлы или пропал кег:
@@ -108,8 +108,8 @@ impl Manifest {
     /// Text of `manifest.txt`.
     pub fn text(&self) -> String {
         let mut text = String::from(
-            "# Манифест эталонной сборки Ghostscript (бриф S1-13, Р3). Пишет `gsref manifest --write`.\n\
-             # Смена файла — только решением Ильи. Хешируются строки bin, lib, share.\n",
+            "# Manifest of the reference Ghostscript build. Written by `gsref manifest --write`.\n\
+             # Changed only by the maintainer's decision. The lines bin, lib and share are hashed.\n",
         );
         for line in self.hashed.iter().chain(&self.ignored).chain(&self.os) {
             text.push_str(line);
@@ -213,7 +213,7 @@ pub fn verify(gs: &Path) -> Result<(Manifest, Vec<String>), Error> {
 
 fn build(gs: &Path, cellar_override: Option<&Path>) -> Result<Manifest, Error> {
     if !cfg!(target_os = "macos") {
-        return Err(fail("the manifest is computed only on macOS (brief, R1)"));
+        return Err(fail("the manifest is computed only on macOS"));
     }
     let version = capture(gs, &["--version"], true)?;
     if version.trim() != GS_VERSION {
@@ -470,9 +470,9 @@ fn capture(program: &Path, args: &[impl AsRef<OsStr>], clean: bool) -> Result<St
 mod tests {
     use super::*;
 
-    /// The versions of `manifest.txt` equal Ilya's decision on the reference build: 'The reference build
-    /// of Ghostscript is Homebrew of this machine: `ghostscript` 10.08.0 … freetype 2.15.0,
-    /// jpeg-turbo 3.2.1, libpng 1.6.59, libtiff 4.7.2, little-cms2 2.19.1, openjpeg 2.5.4_1;
+    /// The versions of `manifest.txt` equal the maintainer's decision on the reference build: 'The
+    /// reference build of Ghostscript is Homebrew of this machine: `ghostscript` 10.08.0 … freetype
+    /// 2.15.0, jpeg-turbo 3.2.1, libpng 1.6.59, libtiff 4.7.2, little-cms2 2.19.1, openjpeg 2.5.4_1;
     /// jbig2dec 0.20 …'.
     #[test]
     fn expected_versions_follow_decisions() {

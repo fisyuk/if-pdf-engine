@@ -1,5 +1,5 @@
-//! Colour keys of a run (brief S1-78-P3, item 5, item 9): `Options::overrides` and
-//! `Converter::set_kind`.
+//! Colour keys of a run: `Options::overrides` and `Converter::set_kind`.
+//!
 //!
 //! Every test is the relation of the rule of a kind: an object of the kind gets the values of a run
 //! whose page-wide output profile, intent, `bpc` or black mode is the value of the kind, and an
@@ -172,8 +172,8 @@ fn kind_profile_equal_to_the_cmyk_profile_is_the_identity() {
 /// with them.
 #[test]
 fn kind_bpc_and_keep_give_the_values_of_the_page_wide_run() {
-    // Compensation on in the base run, so that the key `bpc = false` acts: the engine default
-    // is off since S1-50 landing 8.
+    //
+    //
     let base = Options {
         bpc: true,
         ..options(profiles(PSO, ISOCOATED))
@@ -205,10 +205,10 @@ fn kind_bpc_and_keep_give_the_values_of_the_page_wide_run() {
     );
 }
 
-/// An own black mode (S1-54 Ch1b: `KeepCmyk::KOnly` keeps a colour of K alone on the K plate, by a
-/// correction of the paint colour and not by the link) follows the rule of a kind too: as the mode
-/// of a kind it gives the objects of the kind the values of the page-wide run with it, and a
-/// page-wide own mode does not reach the objects of a kind whose mode is `Off`.
+/// An own black mode (`KeepCmyk::KOnly` keeps a colour of K alone on the K plate, by a correction
+/// of the paint colour and not by the link) follows the rule of a kind too: as the mode of a kind
+/// it gives the objects of the kind the values of the page-wide run with it, and a page-wide own
+/// mode does not reach the objects of a kind whose mode is `Off`.
 #[test]
 fn kind_own_black_mode_gives_the_values_of_the_page_wide_run() {
     let base = options(profiles(PSO, ISOCOATED));
@@ -368,7 +368,7 @@ fn proof_that_cannot_be_read_is_an_error() {
     assert!(matches!(with(&options, |_| ()), Err(Error::Profile(_))));
 }
 
-// ---- the device link (brief S1-78-P3, item 7) ------------------------------------
+// ---- the device link ------------------------------------
 
 fn link_bytes(name: &str) -> Vec<u8> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

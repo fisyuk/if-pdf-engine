@@ -1,4 +1,4 @@
-//! Type 2, axial (`research/26` §7): a patch by the frame `R`, extensions, trimming of §7.4.
+//! Type 2, axial: a patch by the frame `R`, extensions, trimming of §7.4.
 
 use super::color::Col;
 use super::num::{Inverse, P, mid, to_fixed};
@@ -16,6 +16,54 @@ pub(crate) struct Axial {
     pub(crate) extend: [bool; 2],
 }
 
+/// The strip of an axial shading over the drawing rectangle (§7.1): its frame, the range `tp`…`tq`
+/// of the axis over the rectangle, and `t0`…`t1`, the main region's part of it.
+struct Strip {
+    geo: Geo,
+    tp: f64,
+    tq: f64,
+    t0: f64,
+    t1: f64,
+}
+
+/// The strip of `a` over `rect_user`; `None` — a zero axis (§7.5).
+fn strip(a: &Axial, rect_user: [f64; 4]) -> Option<Strip> {
+    let [x0, y0, x1, y1] = a.coords;
+    let dx = x1 - x0;
+    let dy = y1 - y0;
+    let inv = Inverse::of(&[dy, -dx, dx, dy, x0, y0])?;
+    let [u0, tp, u1, tq] = inv.rect(rect_user[0], rect_user[1], rect_user[2], rect_user[3]);
+    Some(Strip {
+        geo: Geo {
+            x0: f64::from(x0),
+            y0: f64::from(y0),
+            dx: f64::from(dx),
+            dy: f64::from(dy),
+            u0,
+            u1,
+        },
+        tp,
+        tq,
+        // t0 = min(max(tp, 0), 1), t1 = max(min(tq, 1), 0) (§7.1 item 3; NaN — 0 and 1).
+        t0: if tp.is_nan() { 0.0 } else { tp.clamp(0.0, 1.0) },
+        t1: if tq.is_nan() { 1.0 } else { tq.clamp(0.0, 1.0) },
+    })
+}
+
+/// The axis is not zero and every corner of the strip of `a` over `rect_user`, extensions
+/// included, is in the fixed range. The regions of a drawing rectangle inside `rect_user` lie in
+/// the hull of these corners, so none takes [`far_region`].
+pub(crate) fn within_fixed(a: &Axial, m: &[f32; 6], rect_user: [f64; 4]) -> bool {
+    strip(a, rect_user).is_some_and(|s| {
+        [(s.tp, s.tq), (s.t0, s.t1)].iter().all(|&(v0, v1)| {
+            s.geo
+                .corners(v0, v1)
+                .iter()
+                .all(|&(x, y)| to_fixed(m, x, y).is_some())
+        })
+    })
+}
+
 /// Drawing (§7.1–7.3): the main region, then the extensions.
 pub(crate) fn draw(
     f: &mut Filler<'_, '_, '_>,
@@ -24,33 +72,24 @@ pub(crate) fn draw(
     rect_user: [f64; 4],
     standard: bool,
 ) {
-    let [x0, y0, x1, y1] = a.coords;
-    let dx = x1 - x0;
-    let dy = y1 - y0;
-    let frame = [dy, -dx, dx, dy, x0, y0];
-    let Some(inv) = Inverse::of(&frame) else {
+    let Some(Strip {
+        geo,
+        tp,
+        tq,
+        t0,
+        t1,
+    }) = strip(a, rect_user)
+    else {
         // A zero axis (§7.5): nothing even with `Extend`, as gs; the standard does not define the
         // result (x' in ISO 32000-1 §8.7.4.5.3 is a division by zero).
         f.gs_reading = Some(GS_ZERO_AXIS);
         return;
     };
-    let [u0, tp, u1, tq] = inv.rect(rect_user[0], rect_user[1], rect_user[2], rect_user[3]);
-    // t0 = min(max(tp, 0), 1), t1 = max(min(tq, 1), 0) (§7.1 item 3; NaN — 0 and 1).
-    let t0 = if tp.is_nan() { 0.0 } else { tp.clamp(0.0, 1.0) };
-    let t1 = if tq.is_nan() { 1.0 } else { tq.clamp(0.0, 1.0) };
     let [d0, d1] = a.domain;
     let dd = d1 - d0;
     // §7.1 item 5 [2026-11-29]: t·dd + d0 fused (§18.5).
     let ta = t0.mul_add(f64::from(dd), f64::from(d0)) as f32;
     let tb = t1.mul_add(f64::from(dd), f64::from(d0)) as f32;
-    let geo = Geo {
-        x0: f64::from(x0),
-        y0: f64::from(y0),
-        dx: f64::from(dx),
-        dy: f64::from(dy),
-        u0,
-        u1,
-    };
     region(f, &geo, m, t0, t1, ta, tb, standard);
     if a.extend[0] && t0 > tp {
         region(f, &geo, m, tp, t0, ta, ta, standard);
@@ -69,6 +108,21 @@ struct Geo {
     u1: f64,
 }
 
+impl Geo {
+    /// The corners of the region v0…v1 in the shading space (§7.1 item 4).
+    fn corners(&self, v0: f64, v1: f64) -> [(f64, f64); 4] {
+        // §18.2 item 5: the axis points — fused; the transverse shifts and sums — ordinary.
+        let (px0, py0) = (self.dx.mul_add(v0, self.x0), self.dy.mul_add(v0, self.y0));
+        let (px1, py1) = (self.dx.mul_add(v1, self.x0), self.dy.mul_add(v1, self.y0));
+        [
+            (px0 + self.dy * self.u0, py0 - self.dx * self.u0),
+            (px1 + self.dy * self.u0, py1 - self.dx * self.u0),
+            (px1 + self.dy * self.u1, py1 - self.dx * self.u1),
+            (px0 + self.dy * self.u1, py0 - self.dx * self.u1),
+        ]
+    }
+}
+
 /// The region v0…v1 (§7.1 item 4).
 #[allow(clippy::too_many_arguments)]
 fn region(
@@ -84,15 +138,7 @@ fn region(
     if f.stopped() {
         return;
     }
-    // §18.2 item 5: the axis points — fused; the transverse shifts and sums — ordinary.
-    let (px0, py0) = (g.dx.mul_add(v0, g.x0), g.dy.mul_add(v0, g.y0));
-    let (px1, py1) = (g.dx.mul_add(v1, g.x0), g.dy.mul_add(v1, g.y0));
-    let user = [
-        (px0 + g.dy * g.u0, py0 - g.dx * g.u0),
-        (px1 + g.dy * g.u0, py1 - g.dx * g.u0),
-        (px1 + g.dy * g.u1, py1 - g.dx * g.u1),
-        (px0 + g.dy * g.u1, py0 - g.dx * g.u1),
-    ];
+    let user = g.corners(v0, v1);
     let k = [ta, tb, tb, ta];
     let mut c = [P::default(); 4];
     for (slot, &(x, y)) in c.iter_mut().zip(&user) {
@@ -143,8 +189,8 @@ fn far_region(f: &mut Filler<'_, '_, '_>, m: &[f32; 6], user: [(f64, f64); 4], m
     let r = f.r.map(|v| v as f64 / 256.0);
     // §19.7 item 2: gs takes here the frame `R` in fixed (256 per pixel) and compares it with the
     // corners in pixels; where this frame drops the whole piece and by the standard it is drawn —
-    // `pdf.by_standard` (coordinator decision of the second round, `review.md`: we do not repeat
-    // the error).
+    // `pdf.by_standard` (we do not repeat the error).
+    //
     let stretched = f.r.map(|v| v as f64);
     let (mut gc, mut gk) = (c, k);
     let gs_drops = !trim(&mut gc, &mut gk, stretched, false);
@@ -154,16 +200,16 @@ fn far_region(f: &mut Filler<'_, '_, '_>, m: &[f32; 6], user: [(f64, f64); 4], m
     if !gs_drops && gs_split_too_deep(&gc, stretched) {
         f.far = true;
     }
-    // §20.6 (coordinator decision of the third round, item 7): the gs trimming (in `f64` and for
-    // parts in `fixed`) assigns `t` to the corners not by their place, and the colour diverges from
-    // the exact one (s76-003, s76-004); we draw by the standard — `t` follows the point, across — a
-    // quarter, `pdf.by_standard`, where the gs corners are different and the part drew something.
+    // §20.6: the gs trimming (in `f64` and for parts in `fixed`) assigns `t` to the corners not by
+    // their place, and the colour diverges from the exact one (s76-003, s76-004); we draw by the
+    // standard — `t` follows the point, across — a quarter, `pdf.by_standard`, where the gs corners
+    // are different and the part drew something.
     let gs_differs = gs_trim_off(f, c, k, r);
     if !trim(&mut c, &mut k, r, true) {
         return;
     }
-    // An uncut operation (brief S1-230 P1, D1): the `pixels` growth of the path and of each of its
-    // parts is the uncut draw's.
+    // An uncut operation: the `pixels` growth of the path and of each of its parts is the uncut
+    // draw's.
     let drawing = f.canvas.uncut();
     let before = f.canvas.pixels;
     let parts_differ = far_parts(f, (c, k), r);
@@ -523,13 +569,13 @@ const Y_STEPS: [(Side, bool); 4] = [
 /// from looping on an arbitrary quadruple of corners.
 const TRIM_ROUNDS: u32 = 4096;
 
-/// Trimming a patch by the frame `r` = `[x0, y0, x1, y1]` (`research/26` §7.4; in `f64` — §7.6 item
-/// 2): bands lying entirely beyond an edge are cut off the patch. `false` — nothing to draw.
-/// `standard` — the variant by the standard (R6): at the quarter step the parameter follows the
-/// point (¼), the second coordinate also ¼; otherwise — as gs, with errors (a) and (b).
+/// Trimming a patch by the frame `r` = `[x0, y0, x1, y1]` (in `f64` — §7.6 item 2): bands lying
+/// entirely beyond an edge are cut off the patch. `false` — nothing to draw. `standard` — the
+/// variant by the standard (R6): at the quarter step the parameter follows the point (¼), the
+/// second coordinate also ¼; otherwise — as gs, with errors (a) and (b).
 fn trim<T: Point>(c: &mut [T; 4], k: &mut [f32; 4], r: [T::N; 4], standard: bool) -> bool {
     // An empty `R` is not checked separately: there are no pixels beyond it, and the result of the
-    // trimming is given by the round checks (the 'before' snapshot, `measurements.md`, step 4–5).
+    // trimming is given by the round checks (the 'before' snapshot).
     let [x0, y0, x1, y1] = r;
     for _ in 0..TRIM_ROUNDS {
         let mut moved = false;
@@ -552,8 +598,8 @@ fn trim<T: Point>(c: &mut [T; 4], k: &mut [f32; 4], r: [T::N; 4], standard: bool
 /// which are beyond the frame edge is moved to the partners — first by half, then by a quarter,
 /// while the new points are beyond the edge with a reserve. The parameter is computed by the same
 /// formula for a longitudinal patch edge too: for a patch its partners have the same parameter, and
-/// it does not change (the 'before' snapshot — `measurements.md`, step 4–5). The result — a corner
-/// moved.
+/// it does not change. The result — a corner moved.
+///
 fn trim_side<T: Point>(
     c: &mut [T; 4],
     k: &mut [f32; 4],

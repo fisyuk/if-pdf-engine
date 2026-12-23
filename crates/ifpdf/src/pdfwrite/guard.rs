@@ -1,7 +1,7 @@
-//! The guard of PDF/X and PDF/A claims in `pdfwrite` (brief S1-53, P2v; S1-47, 'Junction with
-//! neighbouring tasks',
-//! item 6): the claims of a file are maintained (dates, T31) or dropped (T35) with the warning
-//! `conform.dropped`.
+//! The guard of PDF/X and PDF/A claims in `pdfwrite`: the claims of a file are maintained
+//! (dates, T31) or dropped (T35) with the warning `conform.dropped`.
+//!
+//!
 //!
 //! [`begin`] — on the document of the first part right after opening, before the edits; [`save`] —
 //! the write
@@ -14,11 +14,11 @@
 //!   maintenance or
 //!   the check by writing): the claims are dropped, the document is written without them, one
 //!   `conform.dropped` line
-//!   per claim with the original error (coordinator's rulings of 2026-12-06).
+//!   per claim with the original error.
 //!
-//! On colour conversion (brief S1-72 P4, item 4) [`converted`] is used instead of [`begin`]: the
-//! identified
-//! PDF/X and PDF/A claims are dropped before the edits, the guard does not start.
+//! On colour conversion [`converted`] is used instead of [`begin`]: the identified PDF/X and
+//! PDF/A claims are dropped before the edits, the guard does not start.
+//!
 //!
 //! Code 1 — only `conform.guard` (the order of calls), `Err` of `identify`, of `drop_claim`
 //! or its transaction, a claim after dropping, `conform.writer` and a document write error.
@@ -36,8 +36,8 @@ use crate::CliError;
 /// Guarded rule sets: PDF/X, then PDF/A (claims are identified in this order).
 pub const SETS: [&'static dyn RuleSet; 2] = [&ifpdf_pdfx::SET, &ifpdf_pdfa::SET];
 
-/// Rule sets whose claims colour conversion drops (S1-72 P4 brief, item 4; design V3 (B));
-/// the same sets as [`SETS`].
+/// Rule sets whose claims colour conversion drops; the same sets as [`SETS`].
+///
 const CONVERTED: [&'static dyn RuleSet; 2] = [&ifpdf_pdfx::SET, &ifpdf_pdfa::SET];
 
 /// The policy on a broken claim: drop and write, as gs without `-dPDFX`, `-dPDFA` (measurement
@@ -55,11 +55,11 @@ pub enum Watch {
     Dropped(Vec<String>),
 }
 
-/// Guard starts by input (S1-53 diff review DD7): the date and the full "before" check of
-/// [`begin`] run once per input; another piece of the same input (`%d`: one document per
-/// page) takes the guard through [`Guard::reuse`] and the same date, or the same error.
-/// The key is the input index (the same bytes, limits and repair set, which `reuse` checks)
-/// and the names of the rule sets.
+/// Guard starts by input: the date and the full "before" check of [`begin`] run once per
+/// input; another piece of the same input (`%d`: one document per page) takes the guard
+/// through [`Guard::reuse`] and the same date, or the same error. The key is the input
+/// index (the same bytes, limits and repair set, which `reuse` checks) and the names of the
+/// rule sets.
 #[derive(Default)]
 pub struct Starts(Vec<(usize, Vec<&'static str>, Started)>);
 
@@ -149,10 +149,10 @@ fn drop_all(
     Ok(())
 }
 
-/// Begin the guard on the unedited document `doc` (items 2–4 of the brief P2v): the claims by
-/// `sets`,
-/// the maintenance date, the reports 'before'. If the guard broke, the claims are dropped at once,
-/// before the edits.
+/// Begin the guard on the unedited document `doc`: the claims by `sets`, the maintenance date, the
+/// reports 'before'. If the guard broke, the claims are dropped at once, before the edits.
+///
+///
 pub fn begin(
     doc: &mut Document,
     sets: &[&'static dyn RuleSet],
@@ -210,17 +210,17 @@ pub fn start(
     }
 }
 
-/// Drop the claims of the unedited document `doc` before the colour conversion (brief S1-72 P4,
-/// item 4).
-/// The conversion of the gs mode drops the catalog intents, and without an intent the claim is
-/// false: PDF/X —
-/// ISO 15930-1 §6.3.2, 15930-3, -4, -6 §6.2.2, X-2 — 15930-5 §6.1, X-4 — 15930-7 §6.4.2.1,
-/// X-5 — the requirements of X-4 (15930-8); PDF/A with Device colour — ISO 19005-2 §6.2.4.3,
-/// 19005-1
-/// §6.2.3.3. All claims that [`CONVERTED`] identifies (`Limits::default()`) are dropped by one
-/// transaction [`drop_all`] with its check 'no claims left'; the result is [`Watch::Dropped`]
-/// with a line per claim in the order of identification (PDF/X, then PDF/A), no claims —
-/// [`Watch::Plain`]. Unidentified claims remain: with an intent their refusal is `run`.
+/// Drop the claims of the unedited document `doc` before the colour conversion. The conversion
+/// of the gs mode drops the catalog intents, and without an intent the claim is false: PDF/X —
+/// ISO 15930-1 §6.3.2, 15930-3, -4, -6 §6.2.2, X-2 — 15930-5 §6.1, X-4 — 15930-7 §6.4.2.1, X-5
+/// — the requirements of X-4 (15930-8); PDF/A with Device colour — ISO 19005-2 §6.2.4.3,
+/// 19005-1 §6.2.3.3. All claims that [`CONVERTED`] identifies (`Limits::default()`) are dropped
+/// by one transaction [`drop_all`] with its check 'no claims left'; the result is
+/// [`Watch::Dropped`] with a line per claim in the order of identification (PDF/X, then PDF/A),
+/// no claims — [`Watch::Plain`]. Unidentified claims remain: with an intent their refusal is
+/// `run`.
+///
+///
 pub fn converted(doc: &mut Document, label: &str) -> Result<Watch, CliError> {
     let limits = Limits::default();
     let found = claims(doc, &CONVERTED, &limits, label)?;
@@ -244,9 +244,9 @@ pub fn converted(doc: &mut Document, label: &str) -> Result<Watch, CliError> {
     ))
 }
 
-/// Write the document by the result of [`begin`]: the write and the `conform.dropped` lines (items
-/// 3, 6
-/// of the brief P2v).
+/// Write the document by the result of [`begin`]: the write and the `conform.dropped` lines.
+///
+///
 pub fn save(
     watch: Watch,
     doc: &mut Document,

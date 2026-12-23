@@ -1,9 +1,9 @@
-//! A11 (brief S1-18): text speed against gs. Two A4 pages: 10 000 TrueType glyphs of different
-//! sizes; 5 000 Type 1 and CFF glyphs with rotations: at 300 and 600 ppi, release, the best of
-//! three. gs is the reference recipe (`tiffsep`, the profiles `gsref.txt`), one process each. Twice
-//! as slow as gs is a failure. Separately: the font load of a page (a page with one glyph of each
-//! font) and the share of the bytecode hook (the glyphs of a TrueType page through `Fonts::glyph`
-//! with the hook and without).
+//! Text speed against gs. Two A4 pages: 10 000 TrueType glyphs of different sizes; 5 000 Type 1 and
+//! CFF glyphs with rotations: at 300 and 600 ppi, release, the best of three. gs is the reference
+//! recipe (`tiffsep`, the profiles `gsref.txt`), one process each. Twice as slow as gs is a
+//! failure. Separately: the font load of a page (a page with one glyph of each font) and the share
+//! of the bytecode hook (the glyphs of a TrueType page through `Fonts::glyph` with the hook and
+//! without).
 //!
 //!     cargo test --release -p ifpdf-render --test text_speed -- --ignored --nocapture
 

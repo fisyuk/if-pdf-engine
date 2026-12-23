@@ -1,8 +1,8 @@
-//! Colour by the standard (brief S1-50): scenes of the parts with constant expectations from
-//! `docs/tasks/S1-50/measurements.md` ('Synthetics', 'Step 0 of the task', (4)). They were computed
-//! by lcms 2.19.1 through ctypes (`method/s150_std.py`), not by `ifpdf-icc`; the test holds both
+//! They were computed by lcms 2.19.1 through ctypes, not by `ifpdf-icc`; the test holds both
 //! branches of black point compensation — `bpc: true` and `bpc: false`. A page of 72 × 72 pt, 72
 //! ppi, the value is at the centre of the fill; C, M, Y, K are the first four plates.
+//!
+//!
 mod common;
 #[path = "../../ifpdf-cos/tests/cpu_time/mod.rs"]
 mod cpu_time;
@@ -75,10 +75,10 @@ fn group_page(cs: &str, body: &str) -> Pdf {
 /// Part 1, 'Infrastructure' (a): the profile set's links are cached by the triple (kind, intent,
 /// BPC). In one process `bpc: true`, `false`, `true` give the numbers of both branches, as in
 /// separate processes: the file link (scene 3, profile 'mod' — the page cache), the DeviceRGB
-/// default link (`Profiles::link`) and the `/DeviceRGB` group buffer (`group_link`). The
-/// expectations are in `measurements.md`: scene 3; 'Step 0 of the task', (4), the rows 's5
-/// /DeviceRGB 0.2 0.7 0.4 rg' and 's5 /DeviceRGB 0.5 g' (sGrey → sRGB → ISOcoated; ±1 — the 8-bit
-/// group buffer). A scene with the expectations of both BPC branches.
+/// default link (`Profiles::link`) and the `/DeviceRGB` group buffer (`group_link`). Scene 3;
+/// 'Step 0 of the task', (4), the rows 's5 /DeviceRGB 0.2 0.7 0.4 rg' and 's5 /DeviceRGB 0.5 g'
+/// (sGrey → sRGB → ISOcoated; ±1 — the 8-bit group buffer). A scene with the expectations of both
+/// BPC branches.
 struct Case {
     pdf: Pdf,
     with_bpc: [u16; 4],
@@ -145,8 +145,8 @@ fn stand_rollback_kinds() {
     }
 }
 
-// ---- Part 1: gray by the standard (scenes 1–5, 'Synthetics'; the constants — the brief and
-// `measurements.md`, 'Step 0 of the task', (4)) ----
+// ---- Part 1: gray by the standard (scenes 1–5, 'Synthetics') ----
+//
 
 /// Render of the page `pdf` with the rule Ts1 by the standard or by gs (`gray_curve`).
 fn rendered(pdf: &Pdf, bpc: bool, bits: Bits, gray_curve: bool) -> ifpdf_render::Rendered {
@@ -266,8 +266,8 @@ fn gray_scene2_no_first_event() {
     // The gs rule (`gray_curve`): the 'first event' link — the old numbers.
     assert_eq!(eight(&icc_then_gray, true), (sgrey, sgrey), "(b) gs");
     assert_eq!(eight(&gray_then_icc, true), (k127, k127), "(v) gs");
-    // 16 bit: `measurements.md` has no 16-bit constant of sGrey at P — sGrey equals the same single
-    // fill on the page, its high 8 bits are the 8-bit constant; K — 32767.
+    //
+    //
     let alone = icc("/Perceptual ri /G cs 0.5 scn 0 0 72 72 re f");
     let alone = at(&alone, true, Bits::Sixteen, false);
     assert_eq!(alone.map(|v| v >> 8), sgrey, "sGrey, 16 bits ≫ 8");
@@ -277,15 +277,15 @@ fn gray_scene2_no_first_event() {
     assert_eq!(sixteen(&gray_then_icc), (k16, alone), "(v), 16 bits");
 }
 
-/// The 16-bit constant of the neutral sGrey 0.5 → ISOcoated (with BPC, without BPC) — the row 's5
-/// /DeviceRGB 0.5 g: sGrey → sRGB → ISOcoated' of `measurements.md`, 'Step 0 of the task', (4) (the
-/// repeated review of part 1, M3). The tolerance ±2 in a plate = ±1 in u before the K path
-/// (deviation 10 of 'The outcome of part 1'): the constant is an lcms chain of links.
+/// The tolerance ±2 in a plate = ±1 in u before the K path (deviation 10 of 'The outcome of part
+/// 1'): the constant is an lcms chain of links.
+///
+///
 const GREY_HALF_16: ([u16; 4], [u16; 4]) =
     ([31933, 25644, 25368, 13319], [32525, 26170, 25854, 14201]);
 
 /// Scene 3: ICCBased sGrey — by its own profile, byte-for-byte equal to `Profiles::gray` and with a
-/// zeroed Profile ID give equal plates (the coordinator's decision 5).
+/// zeroed Profile ID give equal plates.
 #[test]
 fn gray_scene3_icc_grey_own_profile() {
     for (fill, with_bpc, without_bpc, sixteen) in [
@@ -306,9 +306,9 @@ fn gray_scene3_icc_grey_own_profile() {
                 exact, modified,
                 "sGrey {fill}: bytes and Profile ID, bpc {bpc}"
             );
-            // 16 bit: for `0.5` — the constant of the neutral sGrey 0.5 ([`GREY_HALF_16`], ±2); for
-            // `0` `measurements.md` has no 16-bit constant — the high 8 bits equal the 8-bit
-            // constant. Both profiles give equal plates.
+            // Both profiles give equal plates.
+            //
+            //
             let exact = at(&icc_page(GREY, 1, fill), bpc, Bits::Sixteen, false);
             let modified = at(&icc_page(&grey_mod(), 1, fill), bpc, Bits::Sixteen, false);
             match sixteen {
@@ -358,8 +358,8 @@ fn form(cs: &str, body: &str, profile: Option<(&str, &[u8])>) -> Pdf {
 
 /// Scene 4: the `/DeviceGray` group buffer into the device CMYK — K = 1 − g (ISO 32000-2 §11.7.2,
 /// §10.4.2.3); `/CS [/ICCBased sGrey]` — by its own profile; `/DeviceCMYK`, `/DeviceRGB` and
-/// `[/ICCBased sRGB]` — unchanged. The constants — the brief and `measurements.md` ('Synthetics',
-/// scene 4; 'Step 0 of the task', (4), the rows 's4').
+/// `[/ICCBased sRGB]` — unchanged.
+///
 #[test]
 fn gray_scene4_group_buffer() {
     let k = |v: u16| [0, 0, 0, v];
@@ -377,8 +377,8 @@ fn gray_scene4_group_buffer() {
         assert_eq!(at(&cmyk_half, bpc, Bits::Eight, false), k(64), "bpc {bpc}");
         // `/ca 0.5`: by the standard K = ½ · (1 − 0.5) = 0.25 — 0.25·255 = 63.75 → K64 and
         // 0.25·65535 = 16383.75 → K16384; the numbers of the row 's4 /DeviceGray and /DeviceCMYK'
-        // (K63, K16383) — rounding down (deviation 9 of 'The outcome of part 1'; the repeated
-        // review, M2).
+        // (K63, K16383) — rounding down (deviation 9 of 'The outcome of part 1').
+        //
         let half = form("/DeviceGray", "/A gs 0.5 g", None);
         assert_eq!(
             at(&half, bpc, Bits::Eight, false),
@@ -701,8 +701,8 @@ fn bands_and_passes_kinds(pages: Vec<(&'static str, Pdf)>, kinds: &[ifpdf_render
 }
 
 /// A11: two renders of one input in a process and `threads` 1 against 18 — the plates and the kind
-/// count are byte-for-byte equal; the count of the kind `kind` > 0 at least at one depth (the
-/// determinism between processes — `measurements.md`, A11 of the parts).
+/// count are byte-for-byte equal; the count of the kind `kind` > 0 at least at one depth.
+///
 fn deterministic(name: &str, pdf: &Pdf, kind: ifpdf_render::ColorKind) {
     deterministic_with(name, pdf, &[kind], || Options::new(72));
 }
@@ -830,7 +830,7 @@ fn gray_event_is_one_paint() {
 
 // ---- Part 2: Lab `/WhitePoint`, CalRGB, CalGray (scenes 7–8) ----
 
-/// Lab with the D65 white of scene 7 (`measurements.md`, 'Synthetics').
+/// Lab with the D65 white of scene 7.
 const LAB_D65: &str = "[/Lab << /WhitePoint [0.9505 1 1.089] >>]";
 /// Lab with a white exactly equal to the D50 PCS (ICC.1:2022 §7.2.16).
 const LAB_D50: &str = "[/Lab << /WhitePoint [0.9642 1 0.8249] >>]";
@@ -842,8 +842,8 @@ fn space_page(space: &str, fill: &str) -> Pdf {
     pdf
 }
 
-/// Render with the compensation `bpc`, the bit depth `bits` and the kind set `kinds`: C, M, Y, K at
-/// the centre and the S1-50 kind count.
+//
+//
 fn center_kinds(
     pdf: &Pdf,
     bpc: bool,
@@ -870,12 +870,12 @@ struct Scene {
     gs: [u16; 4],
 }
 
-/// Scenes by the standard and by the gs rule of the kind `kind` (brief S1-50, part 2): 8 bit —
-/// constants with a tolerance of ±1 level (to 'Lab D50 with recomputed values'), both BPC branches;
-/// the gs rule (the kind in the set, BPC) — the old number exactly, the kind count 0. The kind
-/// count by the standard is 1 if the value by the standard ≠ the gs value of the same branch at the
-/// render depth, else 0; 16 bit ≫ 8 — the same as 8 bit (the K path: the 8-bit plate is the high
-/// byte of cv).
+/// Scenes by the standard and by the gs rule of the kind `kind`: 8 bit — constants with a tolerance
+/// of ±1 level (to 'Lab D50 with recomputed values'), both BPC branches; the gs rule (the kind in
+/// the set, BPC) — the old number exactly, the kind count 0. The kind count by the standard is 1 if
+/// the value by the standard ≠ the gs value of the same branch at the render depth, else 0; 16 bit
+/// ≫ 8 — the same as 8 bit (the K path: the 8-bit plate is the high byte of cv).
+///
 fn check_scenes(scenes: &[Scene], kind: ifpdf_color::ColorKind) {
     use ifpdf_color::ColorGs;
     let gs_set = ColorGs::NONE.with(kind);
@@ -962,12 +962,12 @@ fn lab_white_point_scene7() {
     );
 }
 
-/// Part 2: the white `[0.96422 1 0.82521]` is not exactly D50 (there is no 'almost D50' tolerance,
-/// the coordinator's decision 9): Bradford, as for any white. Lab D50 by the standard for (30, 20,
-/// −60) — 29.9988 19.9916 −60.0015 (`s150_std.py`, `lab_std`): the shift against D50 −0.0012
-/// −0.0084 −0.0015. In 16 bit the plates = Lab D50 with recomputed values (±2: the values are to
-/// four digits) and ≠ the same values as Lab D50; a white exactly equal to D50 is a short path (=
-/// the values as Lab D50, without a count).
+/// Part 2: the white `[0.96422 1 0.82521]` is not exactly D50 (there is no 'almost D50'
+/// tolerance): Bradford, as for any white. Lab D50 by the standard for (30, 20, −60) — 29.9988
+/// 19.9916 −60.0015 (`s150_std.py`, `lab_std`): the shift against D50 −0.0012 −0.0084 −0.0015. In
+/// 16 bit the plates = Lab D50 with recomputed values (±2: the values are to four digits) and ≠
+/// the same values as Lab D50; a white exactly equal to D50 is a short path (= the values as Lab
+/// D50, without a count).
 #[test]
 fn lab_near_d50_is_adapted() {
     use ifpdf_color::{ColorGs, ColorKind};
@@ -1006,8 +1006,8 @@ fn lab_near_d50_is_adapted() {
 /// 0.7 0.4) → 65.092 −49.950 29.136; (1 0 0) → 54.285 80.832 69.909; neutrals → 53.775 0 0; D50 —
 /// the same Lab ± 0.01. The gs rule (`cal`) — CAT02 and γ ⌊γ·256⌋/256: the old numbers (CalGray 0.5
 /// with BPC — C123, the 'now' model gives C124: not an lcms input but a link — a gray profile γ
-/// 563/256 → ISOcoated with BPC gives C123, Lab D50 of the same L — C124; the lcms measurement,
-/// `measurements.md`, 'Part 2').
+/// 563/256 → ISOcoated with BPC gives C123, Lab D50 of the same L — C124; the lcms measurement).
+///
 #[test]
 fn cal_scene8() {
     const RGB_D65: &str = "[/CalRGB << /WhitePoint [0.9505 1 1.089] /Gamma [2.2 2.2 2.2] \
@@ -1064,12 +1064,12 @@ fn cal_scene8() {
     );
 }
 
-/// Part 2, the equivalent of the Lab alternate (reviewer Zh7, advocate M8; the reviewer's M6): a
-/// spot colourant with an alternate Lab D65 and tint 1 → (30, 20, −60) — the equivalent by the same
-/// rule as drawing: = the equivalent of a spot colourant with an alternate Lab D50 and recomputed
-/// values; the step 0 constants (`measurements.md`, 'Step 0 of the task', (4), 'p2 equivalent'):
-/// frac C32760 M24082 without BPC, C32722 M23986 with BPC (cv C65535 M48175 and C65459 M47983); the
-/// Ts2 count — 1 per colourant registration.
+/// Part 2, the equivalent of the Lab alternate: a spot colourant with an alternate Lab D65 and tint
+/// 1 → (30, 20, −60) — the equivalent by the same rule as drawing: = the equivalent of a spot
+/// colourant with an alternate Lab D50 and recomputed values; the step 0 constants: frac C32760
+/// M24082 without BPC, C32722 M23986 with BPC (cv C65535 M48175 and C65459 M47983); the Ts2 count —
+/// 1 per colourant registration.
+///
 #[test]
 fn lab_alternate_equivalent() {
     use ifpdf_color::{ColorGs, ColorKind};
@@ -1126,10 +1126,10 @@ fn lab_alternate_equivalent() {
 /// whites (each has its own profile and its own gs twin). The profiles and links are within the old
 /// `links` limit (the twin's links are in the same count): `Ok` or `render.limit` `links`; the time
 /// by the standard is at most 1.5 times the time of the gs rules (the kinds Ts2, Ts3 in the set —
-/// the old code; measured 1.17 under load). The old code does not hold the '≤ 5 s' term (a link
-/// CalRGB → ISOcoated with the exact lcms precompute — ~0.2 s, 128 links — ~28 s;
-/// `measurements.md`, 'Part 2', B5) — the brief's term is replaced by this (the coordinator's
-/// decision 1, stop `88282fc`). Release, one at a time:
+/// the old code; measured 1.17 under load). Release, one at a time:
+///
+///
+///
 ///
 /// ```sh
 /// cargo test --release -p ifpdf-render --test color_standard -- --ignored lab_cal_bomb
@@ -1171,7 +1171,7 @@ fn lab_cal_bomb() {
         spent.as_secs_f64()
     };
     // The least of five wall-clock samples of each of the two compared modes, the modes taking
-    // turns (brief S1-106); this crate has no thread CPU clock.
+    // turns; this crate has no thread CPU clock.
     let mut times = [f64::INFINITY; 2];
     for _ in 0..5 {
         for (best, kinds) in times
@@ -1189,7 +1189,7 @@ fn lab_cal_bomb() {
 
 // ---- Part 3: the intent on `Do` (Ts4), the unknown `/Intent`, Indexed and OPM ----
 
-/// The colour of scene 6 (`measurements.md`, 'Synthetics', scene 6; 'Part 3', step 0).
+/// The colour of scene 6 ('Part 3', step 0).
 const SCENE6: &str = "0.15 0.55 0.85 rg";
 
 /// Render with the compensation `bpc`, the bit depth `bits` and the profile set `profiles` (`None`
@@ -1212,8 +1212,8 @@ fn render_set(
 }
 
 /// The tolerance of the group buffer conversion against the same colour directly: 8 bit — a level
-/// of the 8-bit buffer (±1); 16 bit — 16 levels (`measurements.md`, (4) of step 0, the row 'p3 … in
-/// an isolated /DeviceRGB group': a chain with a 16-bit buffer — up to 16 levels).
+/// of the 8-bit buffer (±1); 16 bit — 16 levels.
+///
 fn buffer_tol(bits: Bits) -> u16 {
     if bits == Bits::Sixteen { 16 } else { 1 }
 }
@@ -1306,11 +1306,11 @@ fn intent_do_records(rendered: &ifpdf_render::Rendered) -> usize {
         .count()
 }
 
-/// Scene 6, (8 bit, 16 bit) sRGB (0.15 0.55 0.85) → ISOcoated at P (`measurements.md`, 'Part 3',
-/// step 0, lcms).
+/// Scene 6, (8 bit, 16 bit) sRGB (0.15 0.55 0.85) → ISOcoated at P.
+///
 const SCENE6_P: ([u16; 4], [u16; 4]) = ([193, 88, 0, 0], [49522, 22535, 130, 0]);
 
-/// The same at R: with BPC or without (`measurements.md`, 'Part 3', step 0, lcms).
+/// The same at R: with BPC or without.
 fn scene6_r(bpc: bool) -> ([u16; 4], [u16; 4]) {
     if bpc {
         ([197, 88, 0, 0], [50572, 22783, 30, 0])
@@ -1345,12 +1345,12 @@ fn intent_check(
     assert_eq!(intent_do_records(got), usize::from(perceptual), "{what}");
 }
 
-/// Scene 6, Ts4 (ISO 32000-2 §11.6.6, 'Final compositing'; interpretation T1 of the brief): the
-/// group buffer is converted into the parent by the state's intent on `Do`, an image group with
-/// `/Matte` — by its `/Intent`. The expectations — `measurements.md`, 'Part 3', step 0 (lcms), and
-/// the relation 'group = the same colour directly' with the group buffer tolerance; 8 and 16 bit,
-/// both BPC branches. Under P — the Ts4 count > 0 and one kind entry; under R — no count and no
-/// entry.
+/// Scene 6, Ts4 (ISO 32000-2 §11.6.6, 'Final compositing'): the group buffer is converted into the
+/// parent by the state's intent on `Do`, an image group with `/Matte` — by its `/Intent`. Under P
+/// — the Ts4 count > 0 and one kind entry; under R — no count and no entry.
+///
+///
+///
 #[test]
 fn intent_do_scene6() {
     let kind = ifpdf_render::ColorKind::IntentDo;
@@ -1476,13 +1476,13 @@ fn pso_set() -> ifpdf_render::Profiles {
 }
 
 /// The 'as now' guard of part 3 (Ts4 changes the buffer conversion, at Relative the output is the
-/// old one): the set with PSO, ri R, both BPC branches. The expectations — `measurements.md`, (4)
-/// of step 0, the rows 'p3' (lcms): `0.2 0.4 0.6 0.1 k` directly; the same in an isolated
-/// `/DeviceRGB` group — 8 bit the same (±1: the 8-bit group buffer); the background `1 0 0 0 k`, on
-/// top OPM 1 `0 0 0 0.5 k`. The group in 16 bit — the engine's numbers before part 3 (the brief:
-/// 'write down its numbers and hold them'; `measurements.md`, 'Part 3', step 1): lcms by a chain
-/// without buffer quantization gives with BPC C16149 M27292 Y38729 K7733 — up to 16 levels from
-/// direct, the engine with a 16-bit buffer — up to 18.
+/// old one): the set with PSO, ri R, both BPC branches. `0.2 0.4 0.6 0.1 k` directly; the same in
+/// an isolated `/DeviceRGB` group — 8 bit the same (±1: the 8-bit group buffer); the background `1
+/// 0 0 0 k`, on top OPM 1 `0 0 0 0.5 k`. The group in 16 bit — the engine's numbers before part 3:
+/// lcms by a chain without buffer quantization gives with BPC C16149 M27292 Y38729 K7733 — up to 16
+/// levels from direct, the engine with a 16-bit buffer — up to 18.
+///
+///
 #[test]
 fn intent_do_guard_as_now() {
     let set = pso_set();
@@ -1525,7 +1525,7 @@ fn intent_do_guard_as_now() {
 
 /// Two small pages of scene 6 with the Ts4 count: a `/DeviceRGB` group under P and an image with
 /// `/Matte` and `/Intent /Perceptual`. The groups in a mask left the list with the count there
-/// (S1-280 P2: the end link in a mask is relative whatever the intent at the `Do`).
+/// (the end link in a mask is relative whatever the intent at the `Do`).
 fn intent_do_pages() -> Vec<(&'static str, Pdf)> {
     vec![
         ("group under P", intent_group("/DeviceRGB", "Perceptual")),
@@ -1664,7 +1664,7 @@ fn intent_image(intent: &str) -> Pdf {
 /// 'shall use the RelativeColorimetric intent by default'), not the state's intent; one
 /// `pdf.content` entry, no refusal. `/Intent /Foo` under `/Perceptual ri` = `/Intent
 /// /RelativeColorimetric`; RGB 38 140 217 → ISOcoated at R — C197 M89 with BPC, C203 M91 without
-/// (`measurements.md`, 'Part 3', step 0; 16 bit ≫ 8 — the same).
+/// (16 bit ≫ 8 — the same).
 #[test]
 fn image_unknown_intent_is_relative() {
     for bits in [Bits::Eight, Bits::Sixteen] {
@@ -1764,9 +1764,9 @@ fn spot_space(name: &str) -> String {
     )
 }
 
-/// Scene 10 (part Ts6, `measurements.md`): the page has `/CS0` — PageSpot, F1 (object 5) with its
-/// own `/Resources` — `/CS0` FormSpot, F2 (object 6) without `/Resources` paints the page `/CS0`.
-/// `own` — whether F1 has its own `/Resources` (otherwise F1 and F2 have none).
+/// Scene 10: the page has `/CS0` — PageSpot, F1 (object 5) with its own `/Resources` — `/CS0`
+/// FormSpot, F2 (object 6) without `/Resources` paints the page `/CS0`. `own` — whether F1 has
+/// its own `/Resources` (otherwise F1 and F2 have none).
 fn scene10(own: bool) -> Pdf {
     let mut pdf = Pdf::new("0 0 72 72", "/F1 Do");
     pdf.resources = format!(
@@ -1789,9 +1789,9 @@ fn scene10(own: bool) -> Pdf {
     pdf
 }
 
-/// The twin of scene 10 with the kind in the set (diff review Ts6, item 3): F2 with its own
-/// `/Resources` equal to the `/Resources` of F1 — by the standard paints with what F2 without them
-/// paints with the gs rule (before part Ts6 — always).
+/// The twin of scene 10 with the kind in the set: F2 with its own `/Resources` equal to the
+/// `/Resources` of F1 — by the standard paints with what F2 without them paints with the gs rule
+/// (before part Ts6 — always).
 fn scene10_twin() -> Pdf {
     let mut pdf = scene10(true);
     pdf.objects[1] = stream(
@@ -1924,8 +1924,8 @@ fn form_resources_count_bands_and_deterministic() {
 }
 
 /// CMYK nodes (b over C M Y K) with K = 0 for which the mask link CMYK → gray on the buffer path
-/// gives P ≠ R at 8 bit (`measurements.md`, 'Part Ts4m', step 0 (1);
-/// `ifpdf-color/tests/mask_intent.rs`).
+/// gives P ≠ R at 8 bit (`ifpdf-color/tests/mask_intent.rs`).
+///
 const C4M_CMYK: [[u8; 4]; 8] = [
     [136, 102, 0, 0],
     [153, 170, 0, 0],
@@ -1950,9 +1950,9 @@ const C4M_RGB: [[u8; 3]; 8] = [
 ];
 
 /// CMYK colours (b over C M Y K) whose CMYK → gray mask link at P and at R differs by one 8-bit
-/// level for an object straight in the mask (found with `ifpdf_color::mask::value`, S1-280 P2):
-/// the patches of [`c4m_scene`] without a group. The colours of [`C4M_CMYK`] differ there only at 16
-/// bits.
+/// level for an object straight in the mask (found with `ifpdf_color::mask::value`): the patches of
+/// [`c4m_scene`] without a group. The colours of [`C4M_CMYK`] differ there only at 16 bits.
+///
 const C4M_STRAIGHT: [[u8; 4]; 8] = [
     [17, 102, 0, 51],
     [17, 136, 51, 153],
@@ -1970,12 +1970,12 @@ fn c4m_patch(i: usize) -> (u32, u32) {
     (2 + 18 * (i as u32 % 4), 6 + 36 * (i as u32 / 4))
 }
 
-/// Scene Ts4m (as `method/s150_c4m_gs.py`): `0 0 0 1 k` over the whole page under a `/Luminosity`
-/// soft mask with `/CS /DeviceGray`; the mask content has `{inside} /F Do` of an isolated group
-/// `/CS cs` with the spot colourants. `before` — the page operators before `/M gs`, `ext` — the
-/// mask's `ExtGState` keys on top of `/SMask`. The spot colourant colour is `b/255` as a decimal
-/// fraction with 6 digits. `group` false: the form has no `/Group`, the patches paint straight in
-/// the mask content, CMYK ones with the colours of [`C4M_STRAIGHT`] (S1-280 P2).
+/// Scene Ts4m: `0 0 0 1 k` over the whole page under a `/Luminosity` soft mask with `/CS
+/// /DeviceGray`; the mask content has `{inside} /F Do` of an isolated group `/CS cs` with the
+/// spot colourants. `before` — the page operators before `/M gs`, `ext` — the mask's `ExtGState`
+/// keys on top of `/SMask`. The spot colourant colour is `b/255` as a decimal fraction with 6
+/// digits. `group` false: the form has no `/Group`, the patches paint straight in the mask
+/// content, CMYK ones with the colours of [`C4M_STRAIGHT`].
 fn c4m_scene(cmyk: bool, group: bool, before: &str, ext: &str, inside: &str) -> Pdf {
     let mut body = String::new();
     for i in 0..8 {
@@ -2050,13 +2050,13 @@ fn c4m_count(got: &ifpdf_render::Rendered) -> (u64, usize) {
     )
 }
 
-/// The end link of a nested group in a soft mask (S1-280 P2; `research/38` §2 step 4, `held`
-/// `ri_at_do`; the exception of 2026-12-01, a luminosity mask without colour management): the
-/// buffer of a `/DeviceCMYK` group called by `Do` in the mask content goes into the mask gray
-/// relative colorimetric with compensation whatever the intent at `Do`. The plates under
-/// `/Perceptual ri` before the `Do` equal those under `/RelativeColorimetric ri`, though the CMYK →
-/// gray mask link differs between the two intents (`ifpdf-color` `tests/mask_intent.rs`); the Ts4
-/// count is 0 and there is no entry under either.
+/// The end link of a nested group in a soft mask (the exception of 2026-12-01, a luminosity mask
+/// without colour management): the buffer of a `/DeviceCMYK` group called by `Do` in the mask
+/// content goes into the mask gray relative colorimetric with compensation whatever the intent at
+/// `Do`. The plates under `/Perceptual ri` before the `Do` equal those under `/RelativeColorimetric
+/// ri`, though the CMYK → gray mask link differs between the two intents (`ifpdf-color`
+/// `tests/mask_intent.rs`); the Ts4 count is 0 and there is no entry under either.
+///
 #[test]
 fn intent_do_in_soft_mask_cmyk_group() {
     for bits in [Bits::Eight, Bits::Sixteen] {
@@ -2077,12 +2077,12 @@ fn intent_do_in_soft_mask_cmyk_group() {
 }
 
 /// Ts4m, `ri` inheritance: there is no `ri` in the mask content, the intent comes from the state at
-/// the `gs` with the mask (`research/27` §18.3 item 6): (a) `/Perceptual ri` before `gs`, (b) `/RI
-/// /Perceptual` in the same `ExtGState` as `/SMask`. The CMYK patches paint straight in the mask
-/// content, where the CMYK → gray object link depends on the intent (S1-280 P2: the end link of a
-/// nested group no longer does). The plates of both are byte-for-byte equal to the variant with
-/// `/Perceptual ri` in the mask content and differ from the variant with `/RelativeColorimetric ri`
-/// there.
+/// the `gs` with the mask: (a) `/Perceptual ri` before `gs`, (b) `/RI /Perceptual` in the same
+/// `ExtGState` as `/SMask`. The CMYK patches paint straight in the mask content, where the CMYK →
+/// gray object link depends on the intent (the end link of a nested group no longer does). The
+/// plates of both are byte-for-byte equal to the variant with `/Perceptual ri` in the mask content
+/// and differ from the variant with `/RelativeColorimetric ri` there.
+///
 #[test]
 fn intent_do_in_soft_mask_inherits_ri() {
     for bits in [Bits::Eight, Bits::Sixteen] {
@@ -2112,8 +2112,8 @@ fn intent_do_in_soft_mask_inherits_ri() {
     }
 }
 
-/// Ts4m, a `/DeviceRGB` group in the mask (S1-280 P2, as the CMYK group): the plates under P and
-/// under R are byte-for-byte equal; the Ts4 count is 0 and there is no entry under either.
+/// Ts4m, a `/DeviceRGB` group in the mask: the plates under P and under R are byte-for-byte
+/// equal; the Ts4 count is 0 and there is no entry under either.
 #[test]
 fn intent_do_in_soft_mask_rgb_group() {
     for bits in [Bits::Eight, Bits::Sixteen] {
@@ -2136,15 +2136,15 @@ fn intent_do_in_soft_mask_rgb_group() {
     }
 }
 
-/// The black point of a nested `/DeviceCMYK` group in a soft mask (S1-280 P2; `research/38` §2,
-/// §3, §5; gs `p1` `ref` `cmyk` rows `rgb 0 0 0` and `lab 0 0 0`: pixel 254, mask 1): `0 g` over the
-/// white CMYK page under a luminosity mask (`/CS /DeviceGray`, `/BC [0]`) whose content is a nested
-/// isolated `/DeviceCMYK` group with three patches: RGB 0 0 0, Lab 0 0 0 (each its own object
-/// link into the internal CMYK, with compensation) and the twin CMYK 254/255 254/255 254/255 0.
-/// Under `0 g` the K plate is the mask value. Each object patch equals the twin on all plates,
-/// and there K = 1, C = M = Y = 0: the store of the nested buffer rounds (§2 step 2: with `cv ≫
-/// 8` the bytes are 255, mask 0), the object link compensates (§2 step 1) and black does not go
-/// into K by 10.4.2.4 (§5).
+/// The black point of a nested `/DeviceCMYK` group in a soft mask (gs `p1` `ref` `cmyk` rows `rgb 0
+/// 0 0` and `lab 0 0 0`: pixel 254, mask 1): `0 g` over the white CMYK page under a luminosity mask
+/// (`/CS /DeviceGray`, `/BC [0]`) whose content is a nested isolated `/DeviceCMYK` group with three
+/// patches: RGB 0 0 0, Lab 0 0 0 (each its own object link into the internal CMYK, with
+/// compensation) and the twin CMYK 254/255 254/255 254/255 0. Under `0 g` the K plate is the mask
+/// value. Each object patch equals the twin on all plates, and there K = 1, C = M = Y = 0: the
+/// store of the nested buffer rounds (§2 step 2: with `cv ≫ 8` the bytes are 255, mask 0), the
+/// object link compensates (§2 step 1) and black does not go into K by 10.4.2.4 (§5).
+///
 #[test]
 fn mask_nested_cmyk_black_point() {
     let twin = 254.0 / 255.0;
@@ -2179,8 +2179,8 @@ fn mask_nested_cmyk_black_point() {
     }
 }
 
-// ---- Ts5a: colourant names `""`, `N`, `No`, `Non` (scene 9; `measurements.md`, 'Scene 9', 'Part
-// Ts5a') ----
+// ---- Ts5a: colourant names `""`, `N`, `No`, `Non` (scene 9) ----
+//
 
 /// A Separation tint: the alternate DeviceCMYK, M 100.
 const S9_TINT: &str = "<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 1 0 0] /N 1 >>";
@@ -2307,8 +2307,8 @@ fn names_scene9() {
 }
 
 /// Ts5a, the 'as now' guard, 8 and 16 bit: `/Nx` — Nx full, `[/Cyan /Nx]` — C153 Nx:204, no Ts5
-/// count; `All` in a DeviceN among several names — a gs complaint, drawn as gs draws it (brief
-/// S1-184, D3): the plate `All`, no plate for the colourant beyond the capacity.
+/// count; `All` in a DeviceN among several names — a gs complaint, drawn as gs draws it: the
+/// plate `All`, no plate for the colourant beyond the capacity.
 #[test]
 fn names_guard_as_now() {
     for bits in [Bits::Eight, Bits::Sixteen] {
@@ -2326,8 +2326,8 @@ fn names_guard_as_now() {
         );
         assert_eq!((count, records), (0, 0), "{bits:?} [/Cyan /Nx]");
         // `All` among several DeviceN names — a spot colourant `All` and a gs complaint (G): `Nx`
-        // beyond the capacity has no plate on the plate target (brief S1-184, D3; measure `s1184`
-        // `all_fill`, `gssep:draftsep`), and the page renders.
+        // beyond the capacity has no plate on the plate target (measure `s1184` `all_fill`,
+        // `gssep:draftsep`), and the page renders.
         let (plates, _, _) = s9_render(&s9_device_n("/All /Nx"), bits, &[]);
         let inked = s9_inked(&plates);
         assert!(
@@ -2431,8 +2431,8 @@ fn names_none_prefix_page() {
     }
 }
 
-// ---- C5b: NChannel `/Process /Components` by place (ISO 32000-2 §8.6.6.5, Table 71; S1-50 part
-// Ts5b–Ts12, `docs/tasks/S1-50/measurements.md` scene 9, M:300–310) ----
+// ---- C5b: NChannel `/Process /Components` by place (ISO 32000-2 §8.6.6.5, Table 71) ----
+//
 
 /// Names and tones of scene 9 row "NChannel" (M:310).
 const C5B_NAMES: [&str; 5] = ["Cy", "Ma", "Ye", "Bk", "SpotA"];
@@ -2696,16 +2696,16 @@ fn nchannel_components_guard_as_now() {
     }
 }
 
-/// C5b, a reserved name and a `/Components` name on one plane (diff review Ts5b–Ts12, finding 6;
-/// coordinator answer to the stop at `f9eace73`): in an NChannel over CMYK `/Components [/Cy /Ma
-/// /Ye /Bk]`, `/Black` is plane K by name and `/Bk` plane K by place (ISO 32000-2 §8.6.6.5, Table
-/// 71), and the collision is read as a repeated name: the first component in order writes the plane
-/// (`research/23` §2.2, row N02). 8 and 16 bit, both BPC branches, separation and RGB device: each
-/// page paints the planes of the same page with names `[/Black /Black]` and the same operands. K is
-/// tone path T of the first operand, 255 · 0.2 = 51 and 255 · 0.6 = 153 (`measurements.md`,
-/// "Coordinator rulings on findings 6 and 2"): the same operands in both orders give the same
-/// pixels, the tints swapped with the names do not. C5 count > 0 and one record (gs: `/Bk` is a
-/// spot).
+/// C5b, a reserved name and a `/Components` name on one plane: in an NChannel over CMYK
+/// `/Components [/Cy /Ma /Ye /Bk]`, `/Black` is plane K by name and `/Bk` plane K by place (ISO
+/// 32000-2 §8.6.6.5, Table 71), and the collision is read as a repeated name: the first component
+/// in order writes the plane. 8 and 16 bit, both BPC branches, separation and RGB device: each page
+/// paints the planes of the same page with names `[/Black /Black]` and the same operands. K is tone
+/// path T of the first operand, 255 · 0.2 = 51 and 255 · 0.6 = 153: the same operands in both
+/// orders give the same pixels, the tints swapped with the names do not. C5 count > 0 and one
+/// record (gs: `/Bk` is a spot).
+///
+///
 #[test]
 fn nchannel_reserved_and_place_as_repeated_name() {
     const COMPONENTS: [&str; 4] = ["Cy", "Ma", "Ye", "Bk"];
@@ -2742,8 +2742,8 @@ fn nchannel_reserved_and_place_as_repeated_name() {
     }
 }
 
-// ---- C5c: process names when `cmyk` ≠ `output` (S1-50 review-C5a.md:3–11, ruling (A); ISO 32000-2
-// §8.6.6.4, §11.7.3; M:506–561, rows p3) ----
+// ---- C5c: process names when `cmyk` ≠ `output` (ISO 32000-2 §8.6.6.4, §11.7.3; M:506–561, rows
+// p3) ----
 
 /// Separation `/Cyan`: alternate DeviceCMYK C 100.
 const C5C_CYAN: &str = "[/Separation /Cyan /DeviceCMYK << /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [1 0 0 0] /N 1 >>]";
@@ -2849,8 +2849,8 @@ fn process_names_count_deterministic() {
     }
 }
 
-// ---- C7: a profile the engine does not process → `/Alternate` (S1-50 C7; ISO 32000-2
-// §8.6.5.5, Tables 65–67; scene 11, D:209) ----
+// ---- C7: a profile the engine does not process → `/Alternate` (ISO 32000-2 §8.6.5.5,
+// Tables 65–67; scene 11, D:209) ----
 
 /// Page filled with `fill` in `/G [/ICCBased 5 0 R]`: stream dictionary `dict`, profile
 /// bytes `profile`.
@@ -3031,14 +3031,14 @@ fn icc_alternate_range_first_separation() {
     }
 }
 
-/// Scene 11, D:209 (coordinator ruling 2026-12-06; ISO 32000-2 §8.6.5.5, Table 65: the
-/// alternate is used when the profile is not processed): an ICCBased `/N 1` with
-/// `/Alternate [/Separation /SpotQ …]`, the render's reading (`Reading::Gs`), both BPC
-/// branches. Major version 5.0 (not processed, valid input): the SpotQ plate, all plates
-/// equal those of the Separation painted directly (SpotQ 255 at tint 1), counted. Garbage
-/// (invalid input): no SpotQ plate, as gs 10.08 `tiffsep` (`measurements.md`, step 3); the
-/// Separation goes through its own alternate (= `0 1 0 0 k`), counted. sGrey-v4
-/// (processed): no SpotQ plate, = the profile without `/Alternate`, not counted.
+/// Scene 11, D:209 (ISO 32000-2 §8.6.5.5, Table 65: the alternate is used when the profile
+/// is not processed): an ICCBased `/N 1` with `/Alternate [/Separation /SpotQ …]`, the
+/// render's reading (`Reading::Gs`), both BPC branches. Major version 5.0 (not processed,
+/// valid input): the SpotQ plate, all plates equal those of the Separation painted
+/// directly (SpotQ 255 at tint 1), counted. Garbage (invalid input): no SpotQ plate, as gs
+/// 10.08 `tiffsep`; the Separation goes through its own alternate (= `0 1 0 0 k`),
+/// counted. sGrey-v4 (processed): no SpotQ plate, = the profile without `/Alternate`, not
+/// counted.
 #[test]
 fn icc_alternate_separation_plates() {
     let spot = "[/Separation /SpotQ /DeviceCMYK << /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] \
@@ -3080,9 +3080,9 @@ fn icc_alternate_separation_plates() {
     }
 }
 
-/// Scene 11: `/N` ≠ the profile channels, a refusal by S1-50 int. 3, is drawn since S1-138 (D6;
-/// measures `s1138_spaces` `icc_n4rgbalt`, `s1138_third`): the space has the profile's 3
-/// components, `scn` takes the last 3 operands, as the same profile with `/N 3`.
+/// The space has the profile's 3 components, `scn` takes the last 3 operands, as the same
+/// profile with `/N 3`.
+///
 #[test]
 fn icc_alternate_n_mismatch_read_by_profile() {
     let page = icc_alt_page("/N 4 /Alternate /DeviceCMYK", SRGB, "0.2 0.4 0.6 0.1");
@@ -3111,11 +3111,11 @@ fn zlib_stored(data: &[u8], flip: u32) -> Vec<u8> {
     out
 }
 
-/// Scene 11, coordinator ruling 2026-12-06 (option (A); ISO 32000-2 §8.6.5.5): a profile
-/// stream that does not read — FlateDecode with a wrong Adler-32, which gs 10.08 inflates
-/// and paints by the profile (`measurements.md`, "Landing point after step 3") — paints as
-/// the `/Alternate` and is counted. The same stream with the right checksum paints as the
-/// profile, not counted.
+/// A profile stream that does not read — FlateDecode with a wrong Adler-32, which gs 10.08
+/// inflates and paints by the profile — paints as the `/Alternate` and is counted. The
+/// same stream with the right checksum paints as the profile, not counted.
+///
+///
 #[test]
 fn icc_alternate_stream_unread_counted() {
     const DICT: &str = "/N 3 /Alternate /DeviceRGB";
@@ -3183,9 +3183,9 @@ fn icc_alternate_chain_bomb() {
         pdf.objects
             .push(stream(&format!("/N 3 {alternate}"), b"not an ICC profile"));
     }
-    // The time is the least of `cpu_time::ROUNDS` thread-CPU samples (brief S1-152): one
-    // wall-clock sample also measures the load of the machine. The render runs on the calling
-    // thread (`threads` 1).
+    // The time is the least of `cpu_time::ROUNDS` thread-CPU samples: one wall-clock sample
+    // also measures the load of the machine. The render runs on the calling thread (`threads`
+    // 1).
     let [elapsed] = cpu_time::least(cpu_time::ROUNDS, |_| {
         let (spent, ()) = cpu_time::spent(|| {
             let doc = open(&pdf.bytes());
@@ -3198,7 +3198,7 @@ fn icc_alternate_chain_bomb() {
     assert!(elapsed.as_secs_f64() < 1.0, "{elapsed:?}");
 }
 
-// ---- Diff review Ts5b–Ts12, finding 1: C7 branches without a test ----
+// C7 branches without a test ----
 
 /// sRGB of the set with the tags a link needs renamed (ICC.1:2022 §7.3: the tag table at
 /// byte 128 is a count and 12-byte entries, the signature first): the header stays an
@@ -3295,10 +3295,10 @@ fn icc_alternate_range_first_tint_function() {
     }
 }
 
-/// Pages with a C8 count (S1-50 C8b, A10 and A11): DeviceCMYK fills with a non-separable
-/// mode over a backdrop that covers part of the page (so bands and passes cut through it) —
-/// Hue (the §15 S73 inks), Luminosity (S85), Color with `ca 0.5` over a part of the backdrop
-/// inside an isolated form group.
+/// Pages with a C8 count: DeviceCMYK fills with a non-separable mode over a backdrop that
+/// covers part of the page (so bands and passes cut through it) — Hue (the §15 S73 inks),
+/// Luminosity (S85), Color with `ca 0.5` over a part of the backdrop inside an isolated form
+/// group.
 fn luminosity_pages() -> Vec<(&'static str, Pdf)> {
     let page = |mode: &str, ca: &str, body: &str| {
         let mut pdf = Pdf::new(
@@ -3337,8 +3337,8 @@ fn luminosity_count_deterministic() {
     }
 }
 
-// ---- S1-50 C9: the page group `/CS` acts always (scene 5, D:243; ISO 32000-2 §11.4.7,
-// Table 145) ----
+// The page group `/CS` acts always (scene 5, D:243; ISO 32000-2 §11.4.7, Table 145) ----
+//
 
 /// Scene 5 page: page group `/S /Transparency /CS cs`, `body` filled over the page; `ca` —
 /// an unused `ExtGState` `/ca 0.999` in the resources (the old rule and gs compose then);
@@ -3384,12 +3384,12 @@ fn page_cs_count(rendered: &ifpdf_render::Rendered) -> (u64, usize) {
 
 /// Scene 5, `/CS /DeviceRGB` (D:243): without transparency the page is composed in the group space
 /// as with an unused `/ca 0.999` — plates byte-equal (two paths to one answer). The values are lcms
-/// chains (`method/s150_c9_buf8.py`, Relative, "without BPC" and "with BPC"): at 16 bit the link
-/// without a buffer (`measurements.md` M:506–561, rows `s5`), at 8 bit the same chain through the
-/// 8-bit RGB group buffer (the 16-bit RGB value `>> 8`, back as `× 257`), ±1; at 16 bit ±2 levels
-/// of 8 bit (D:243, the group buffer). The count is 1 with its record without `/ca`, 0 with it; the
-/// gs rule (`page_cs` in the set) gives the page without its group: the plates of the same body
-/// without `/Group`, count 0.
+/// chains: at 16 bit the link without a buffer, at 8 bit the same chain through the 8-bit RGB group
+/// buffer (the 16-bit RGB value `>> 8`, back as `× 257`), ±1; at 16 bit ±2 levels of 8 bit (D:243,
+/// the group buffer). The count is 1 with its record without `/ca`, 0 with it; the gs rule
+/// (`page_cs` in the set) gives the page without its group: the plates of the same body without
+/// `/Group`, count 0.
+///
 #[test]
 fn page_cs_scene5_device_rgb() {
     // (body, 8 bit without BPC, with BPC, 16 bit without BPC, with BPC)
@@ -3540,9 +3540,9 @@ fn page_cs_scene5_other_spaces() {
     }
 }
 
-/// S1-50 C9, step 5.3: `Composes` (the sheet decision) and `compositor_enabled` (the census)
-/// keep a page group `/CS /DeviceRGB` without transparency, and not a `/CS /DeviceCMYK` one (the
-/// output) or a page without a group.
+/// `Composes` (the sheet decision) and `compositor_enabled` (the census) keep a page group `/CS
+/// /DeviceRGB` without transparency, and not a `/CS /DeviceCMYK` one (the output) or a page
+/// without a group.
 #[test]
 fn page_cs_composes_keeps_group() {
     for (cs, want) in [
@@ -3566,8 +3566,8 @@ fn page_cs_composes_keeps_group() {
     }
 }
 
-/// Scene 15 (S1-50 C10, ISO 32000-2 §11.7.2): RGB-γ1,8 and Gray-γ1,8, the CalRGB and CalGray
-/// of `measurements.md` M:506–561 built by the landing-2 builder (`cal_profile_bytes`).
+//
+//
 fn s15_profiles() -> (Vec<u8>, Vec<u8>) {
     let white = [0.9642, 1.0, 0.8249];
     let rgb = ifpdf_color::transform_api::cal_profile_bytes(
@@ -3642,15 +3642,15 @@ fn s15_render(pdf: &Pdf, bpc: bool, bits: Bits) -> (ifpdf_render::Rendered, u64,
     (rendered, count, records)
 }
 
-/// Scene 15 (a)–(i) (S1-50 C10, D:244–254; ISO 32000-2 §11.7.2): the values are the lcms chains of
-/// `measurements.md` M:506–561, rows `s15…` (8 bit without, with BPC; 16 bit without, with BPC);
-/// tolerance D:244 — ±1 level of 8 bit (the builder's s15Fixed16 and `para` against the lcms
-/// profile) plus ±2 of the group buffer (every case goes through a page or form group buffer), at
-/// 16 bit in levels of 8 bit. The C10 count and its record are > 0 where a Device object or a
-/// Device group space takes the rule (gs: the former link, variants V1, V3 of step 5.0), 0 where
-/// the object is an ICCBased (by `/Default*` too) and where gs does the same (V2: Cyan…Black as
-/// components of the ICC CMYK group, no OPM for an ICCBased CMYK). (g) OPM 1: an ICCBased CMYK (by
-/// `/DefaultCMYK`) has no OPM — the same as `0 0 0 0.5 k` alone, byte for byte.
+/// The C10 count and its record are > 0 where a Device object or a Device group space takes the
+/// rule (gs: the former link, variants V1, V3 of step 5.0), 0 where the object is an ICCBased (by
+/// `/Default*` too) and where gs does the same (V2: Cyan…Black as components of the ICC CMYK
+/// group, no OPM for an ICCBased CMYK). (g) OPM 1: an ICCBased CMYK (by `/DefaultCMYK`) has no OPM
+/// — the same as `0 0 0 0.5 k` alone, byte for byte.
+///
+///
+///
+///
 #[test]
 fn group_cie_scene15() {
     const K1: [[u16; 4]; 4] = [
@@ -4179,13 +4179,13 @@ fn bpc_key_scene13() {
     }
 }
 
-/// C12 and C11 under a proof profile (S1-50 diff review Ts8b–Ts12, second round, findings 1 and 2):
-/// `[/ICCBased PSO]` `0 0 0 1` with the proof sRGB-v4 over the default output. At Perceptual the
-/// first leg PSO → sRGB-v4 takes ISO 18619, which differs from the lcms flag on that pair (scene 17
-/// (c); `crates/ifpdf-icc/src/tests/bpc.tsv`): at `bpc: true` C12 counts the fill (one event, one
-/// record), at `false` nothing. At Absolute the return leg sRGB-v4 → output runs at
-/// RelativeColorimetric and takes the mode: `/ON` at `bpc: false` changes the plates against the
-/// page without the key, and C11 counts it (one event, one record).
+/// C12 and C11 under a proof profile: `[/ICCBased PSO]` `0 0 0 1` with the proof sRGB-v4 over the
+/// default output. At Perceptual the first leg PSO → sRGB-v4 takes ISO 18619, which differs from
+/// the lcms flag on that pair (scene 17 (c); `crates/ifpdf-icc/src/tests/bpc.tsv`): at `bpc: true`
+/// C12 counts the fill (one event, one record), at `false` nothing. At Absolute the return leg
+/// sRGB-v4 → output runs at RelativeColorimetric and takes the mode: `/ON` at `bpc: false` changes
+/// the plates against the page without the key, and C11 counts it (one event, one record).
+///
 #[test]
 fn bpc_counts_under_a_proof() {
     let render_proofed = |ri: &str, key: Option<&str>, bpc: bool| {
@@ -4496,10 +4496,10 @@ fn bpc_scene17_group_modes() {
 
 /// The grey destination (D:343): `[/ICCBased ISOcoated]` and `[/ICCBased PSO]` `0 0 0 1` in an
 /// isolated group `/CS /DeviceGray` (sGrey-v4, matrix/TRC: no §6.3.4.3 correction); the group
-/// buffer goes to the CMYK output as K = 1 − g, so K16 = 65535 − the 16-bit link output of D:343
-/// (`measurements.md`, "Fourth brief revision", E): R 11001 without BPC, 6561 with (ISO 18619 at R
-/// = the lcms flag); P and S without BPC and with the lcms flag (C12 in the set) one value, ISO
-/// 18619 another.
+/// buffer goes to the CMYK output as K = 1 − g, so K16 = 65535 − the 16-bit link output of D:343:
+/// R 11001 without BPC, 6561 with (ISO 18619 at R = the lcms flag); P and S without BPC and with
+/// the lcms flag (C12 in the set) one value, ISO 18619 another.
+///
 #[test]
 fn bpc_grey_destination() {
     let page = |profile: &[u8], ri: &str| {

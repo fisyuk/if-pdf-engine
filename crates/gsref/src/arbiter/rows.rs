@@ -1,6 +1,6 @@
-//! The arbiter by row bands (S1-75-P4b, D8): [`check_rows`] equals [`super::check`] read
-//! through two row sources, and [`Mix`] is the reference by plates, a row source equal to
-//! `mix(bands, intact(single, bands, check))`.
+//! The arbiter by row bands: [`check_rows`] equals [`super::check`] read through two row
+//! sources, and [`Mix`] is the reference by plates, a row source equal to `mix(bands,
+//! intact(single, bands, check))`.
 use super::{Arbitration, PlaneCheck, in_window_all, intact, mix};
 use crate::classes::stream::RowSource;
 use crate::read::ReadError;

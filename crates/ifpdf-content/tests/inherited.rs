@@ -1,7 +1,7 @@
-//! S1-22, P2: a name that is not in the `/Resources` of the stream. The mask value in ours and in
-//! gs (the mask gives no spot colourants, so pixels), the count of lookup steps into operators and
-//! the memory of misses. The bombs are `#[ignore]`:
-//! `cargo test --release -p ifpdf-content --test inherited -- --ignored --nocapture`.
+//! A name that is not in the `/Resources` of the stream. The mask value in ours and in gs (the
+//! mask gives no spot colourants, so pixels), the count of lookup steps into operators and the
+//! memory of misses. The bombs are `#[ignore]`: `cargo test --release -p ifpdf-content --test
+//! inherited -- --ignored --nocapture`.
 mod common;
 
 #[path = "../../ifpdf-cos/tests/cpu_time/mod.rs"]
@@ -14,8 +14,8 @@ use common::*;
 use ifpdf_content::{Interpreter, Options, Outcome};
 use ifpdf_model::{Error, ErrorKind, ObjId};
 
-/// The `/Fw` bodies (brief S1-22, P2): the page has white on a quarter of the width, the caller on
-/// three quarters; the areas differ, and the sum of the Black plate tells them apart.
+/// The `/Fw` bodies: the page has white on a quarter of the width, the caller on three quarters;
+/// the areas differ, and the sum of the Black plate tells them apart.
 const PAGE_FW: &[u8] = b"1 g 0 0 25 100 re f";
 const CALLER_FW: &[u8] = b"1 g 0 0 75 100 re f";
 
@@ -34,8 +34,8 @@ fn streams_in_masks(sink: &Recorder) -> Vec<ObjId> {
     found
 }
 
-/// A run of the first page; `gs_rule`: a form without its own `/Resources` by the gs rule (part Ts6
-/// of S1-50).
+/// A run of the first page; `gs_rule`: a form without its own `/Resources` by the gs rule.
+///
 fn run_rule(bytes: &[u8], gs_rule: bool) -> Recorder {
     let doc = open(bytes);
     let mut interpreter = Interpreter::new(&doc, Options::default())
@@ -49,8 +49,8 @@ fn run_rule(bytes: &[u8], gs_rule: bool) -> Recorder {
 }
 
 /// The value in ours: inside the mask region the operators of the stream of the `/Fw` that gs finds
-/// were executed (with the gs rule, part Ts6 of S1-50), and none of the other; by the standard for
-/// the rows of [`cases::FORM_RESOURCES_ROWS`] it is the `/Fw` of the page.
+/// were executed (with the gs rule), and none of the other; by the standard for the rows of
+/// [`cases::FORM_RESOURCES_ROWS`] it is the `/Fw` of the page.
 #[test]
 fn mask_takes_the_value_gs_takes() {
     let rows = cases::mask_rows(PAGE_FW, CALLER_FW);
@@ -206,9 +206,9 @@ fn glyph_through_form() -> Vec<u8> {
         .bytes()
 }
 
-/// Change 4 through the frames of a cell and a glyph (diff review, item 1): the cell key goes to
-/// `never`, the feature passes through the glyph frame to the form: `inks` = `run`; the page
-/// refuses (G). A relation of two paths to one answer, gs is not needed.
+/// Change 4 through the frames of a cell and a glyph: the cell key goes to `never`, the feature
+/// passes through the glyph frame to the form: `inks` = `run`; the page refuses (G). A relation
+/// of two paths to one answer, gs is not needed.
 #[test]
 fn repeats_through_cell_and_glyph_keep_inks_equal_to_run() {
     for (name, bytes) in [
@@ -366,12 +366,12 @@ fn deep_chain(length: u32, searches: usize) -> Vec<u8> {
 /// lookup). A pass over a frame is hundreds of times cheaper than a finding, and the ratio
 /// 'rollback / fix' does not depend on the number of findings, only on the depth: with 1,000 forms
 /// the rollback added to 0.5 s only 0.14 s, with 10,000 6.4 s, with 30,000 22 s against 0.8 s
-/// (release, `result.md`). The depth is beyond the default nesting limit; the limit is raised only
-/// here.
+/// (release). The depth is beyond the default nesting limit; the limit is raised only here.
+///
 const DEEP: u32 = 30_000;
 
-/// Repeated review, item 2: the mark 'took from the callers' is O(1) per lookup. A deep chain and
-/// 10^6 findings at the nearest frame: `run` and `inks` are `Ok`, each under 2 s.
+/// The mark 'took from the callers' is O(1) per lookup. A deep chain and 10^6 findings at the
+/// nearest frame: `run` and `inks` are `Ok`, each under 2 s.
 #[test]
 #[ignore]
 fn deep_chain_with_a_million_finds() {
@@ -381,8 +381,8 @@ fn deep_chain_with_a_million_finds() {
         options.limits.depth = DEEP as usize + 24;
         options
     };
-    // The least of `cpu_time::ROUNDS` thread-CPU samples of each (brief S1-106): the bound is
-    // 2 × the idle time, too close for one wall-clock sample on a loaded machine.
+    // The least of `cpu_time::ROUNDS` thread-CPU samples of each: the bound is 2 × the idle
+    // time, too close for one wall-clock sample on a loaded machine.
     let mut rounds: Vec<_> = (0..cpu_time::ROUNDS)
         .map(|_| timed(&bytes, options()))
         .collect();
@@ -411,7 +411,7 @@ fn deep_chain_with_a_million_finds() {
 
 /// A fan of 40 levels, the leaf `<<>>` takes the name from the page: the outcome of each form
 /// depends on the callers, a repeat in `inks` is not skipped, and `inks`, like `run`, hits the
-/// operator limit (brief S1-22, change 4: a key with a chain of contexts is rejected).
+/// operator limit (a key with a chain of contexts is rejected).
 #[test]
 #[ignore]
 fn fan_of_forty_levels_with_inherited_leaf() {

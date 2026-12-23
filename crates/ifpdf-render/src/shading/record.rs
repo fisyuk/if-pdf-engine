@@ -1,10 +1,10 @@
-//! S1-238 P1 (G): the record of a shading draw in the prepared page. The evaluation of a shading
-//! of types 2 to 7 does not depend on the window (S1-230 D1), so a draw whose drawing rectangle
-//! misses the window leaves in every such window the same beside its pixels, and the put keeps it:
-//! the work of its fill and of its `/BBox` clip, the emptiness of its area, the uncut drawing
-//! rectangle, the sums of pieces and function calls, the notes, and what it asked the converter,
-//! in order. A served call takes it in place of the fill, the clip and the evaluation; all else
-//! of the draw runs as in a fresh render (`docs/tasks/S1-238/measurements.md`, the audits).
+//! The record of a shading draw in the prepared page. The evaluation of a shading of types 2 to 7
+//! does not depend on the window, so a draw whose drawing rectangle misses the window leaves in
+//! every such window the same beside its pixels, and the put keeps it: the work of its fill and of
+//! its `/BBox` clip, the emptiness of its area, the uncut drawing rectangle, the sums of pieces
+//! and function calls, the notes, and what it asked the converter, in order. A served call takes
+//! it in place of the fill, the clip and the evaluation; all else of the draw runs as in a fresh
+//! render.
 
 use std::sync::Arc;
 
@@ -16,11 +16,12 @@ use ifpdf_raster::{PixelRect, Work};
 use super::color::Funcs;
 use crate::Error;
 use crate::device::Device;
+use crate::device::areas::Tally;
 
 /// The most words of [`Run::asked`], 64 KiB: a draw that asks more keeps no record. A colour takes
 /// two words or more, so a recorded draw met fewer colours than its own cache holds (`CACHE` of
-/// `color.rs`), which then was never cleared: the probe of a cut draw (S1-231 P1, D1), which a
-/// fresh render runs and the put may not have, asked the converter nothing the draw had not.
+/// `color.rs`), which then was never cleared: the probe of a cut draw, which a fresh render runs
+/// and the put may not have, asked the converter nothing the draw had not.
 const WORDS: usize = 16 << 10;
 
 /// The kinds of an entry of [`Run::asked`], the low bits of its first word; the other bits are the
@@ -34,11 +35,11 @@ const KIND_BITS: u32 = 2;
 /// The record of a draw.
 pub(crate) struct Kept {
     /// The fill of the pattern's path and whether the path left the fixed range; `None` for `sh`.
-    pub(super) fill: Option<(Work, bool)>,
+    pub(super) fill: Option<(Tally, bool)>,
     /// The frame of the gs shading group of a pattern fill ([`super::gs_frame`]).
     pub(super) frame: Option<PixelRect>,
     /// The `/BBox` clip.
-    pub(super) clip: Option<Work>,
+    pub(super) clip: Option<Tally>,
     pub(super) left: Left,
 }
 
@@ -77,6 +78,13 @@ pub(super) struct Facts {
 }
 
 impl Kept {
+    /// A fresh render builds the fill in the window's rows alone. One that misses the window has no
+    /// pixel there, so no span of it leaves the frame, whatever the put's rows told
+    /// ([`Facts::outside`]).
+    pub(super) fn in_rows(&self, dev: &mut Device<'_>) -> bool {
+        matches!(self.fill, Some((_, false))) && dev.region_rows(None).is_some()
+    }
+
     /// The allocator's blocks of the record in an `Arc`.
     pub(crate) fn blocks(&self) -> u64 {
         let lists = match &self.left {
@@ -93,9 +101,9 @@ impl Kept {
 /// A put's draw in hand.
 pub(crate) struct Put {
     at: usize,
-    pub(super) fill: Option<(Work, bool)>,
+    pub(super) fill: Option<(Tally, bool)>,
     pub(super) frame: Option<PixelRect>,
-    pub(super) clip: Option<Work>,
+    pub(super) clip: Option<Tally>,
 }
 
 /// The start of a draw, its site: in a put its record is begun; in a served call the record to
@@ -112,7 +120,8 @@ pub(super) fn begin(dev: &mut Device<'_>, state: &GState<'_>) -> Option<Arc<Kept
     let kept = kept?;
     let room = dev.raster_limits();
     let fits = |work: &Work| work.need.work <= room.work && work.need.memory <= room.memory;
-    if !(kept.fill.iter().all(|(work, _)| fits(work)) && kept.clip.iter().all(fits)) {
+    let mut tallies = (kept.fill.iter().map(|(tally, _)| tally)).chain(&kept.clip);
+    if !tallies.all(|tally| fits(&tally.peak)) {
         return None;
     }
     if let Left::Drawn(run) = &kept.left {
@@ -149,13 +158,13 @@ fn gives_way() -> Error {
     }
 }
 
-/// The recorded fill or clip `work` in place of its run.
-pub(super) fn charge(dev: &mut Device<'_>, work: &Work) -> Result<(), Error> {
-    let room = dev.raster_limits();
-    if work.need.work > room.work || work.need.memory > room.memory {
+/// The recorded blocks of the fill's area, or of the clip by the box, in place of their run.
+pub(super) fn charge_blocks(dev: &mut Device<'_>, tally: &Tally) -> Result<(), Error> {
+    let (need, room) = (tally.peak.need, dev.raster_limits());
+    if need.work > room.work || need.memory > room.memory {
         return Err(gives_way());
     }
-    dev.account(work)
+    dev.account_tally(tally)
 }
 
 impl Run {

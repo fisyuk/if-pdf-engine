@@ -1,5 +1,5 @@
-//! The walk of a page (brief S1-253, step 2): each object of page S1 with its kind, inks,
-//! optional content and visibility.
+//! The walk of a page: each object of page S1 with its kind, inks, optional content and
+//! visibility.
 mod support;
 
 use ifpdf_geometry::{Kind, OcEntry, Options, PageGeometry, Paint};
@@ -94,8 +94,8 @@ fn objects_of_page_s1() {
     assert!(std::sync::Arc::ptr_eq(&objects[13].oc, &objects[15].oc));
 }
 
-/// Review fix 1 (principle 7): the marked-content stack of the interpreter's depth limit, 100 000
-/// nested `BDC`, is released without recursion, on a small stack.
+/// The marked-content stack of the interpreter's depth limit, 100 000 nested `BDC`, is released
+/// without recursion, on a small stack.
 #[test]
 fn a_deep_marked_content_stack_is_released() {
     let mut content = "/OC /Off BDC\n".repeat(100_000);
@@ -113,9 +113,9 @@ fn a_deep_marked_content_stack_is_released() {
     assert_eq!(walk.join().expect("no overflow"), (1_000, Some(100_000)));
 }
 
-/// Diff review A1: a paint does not walk the neutral entries of the stack: 99 999 nested `BMC`,
-/// then 10 000 paints each in a `BMC` of its own, within 2 s in a debug build (a walk of the stack
-/// per paint: 5.8 s).
+/// A paint does not walk the neutral entries of the stack: 99 999 nested `BMC`, then 10 000 paints
+/// each in a `BMC` of its own, within 2 s in a debug build (a walk of the stack per paint: 5.8 s).
+///
 #[test]
 fn paints_under_a_deep_neutral_stack() {
     let mut content = "/T BMC\n".repeat(99_999);
@@ -131,8 +131,8 @@ fn paints_under_a_deep_neutral_stack() {
     assert!(took.as_secs_f64() < 2.0, "the walk took {took:?}");
 }
 
-/// Review fix 2: the interned membership lists are charged to `Limits::points`, and a run of
-/// paints under one stack shares one list.
+/// The interned membership lists are charged to `Limits::points`, and a run of paints under
+/// one stack shares one list.
 #[test]
 fn membership_lists_are_charged() {
     let nested = "/OC /Off BDC\n".repeat(1_000);
@@ -160,9 +160,9 @@ fn membership_lists_are_charged() {
     assert_eq!(error.code(), "geometry.limit");
 }
 
-/// S1-263 P3-6 (ISO 32000-2 12.5.3, Table 167): a `Square` with NoRotate on a page with
-/// `/Rotate 90` follows the run's matrix: its 20 × 10 bar at `/Rect [5 5 25 15]` turns about the
-/// upper-left corner (5, 15) into x 5–15, y 15–35 of default user space; nothing is left out.
+/// A `Square` with NoRotate on a page with `/Rotate 90` follows the run's matrix: its 20 × 10
+/// bar at `/Rect [5 5 25 15]` turns about the upper-left corner (5, 15) into x 5–15, y 15–35 of
+/// default user space; nothing is left out.
 #[test]
 fn no_rotate_annotation_is_placed() {
     let doc = support::open(&[
@@ -225,21 +225,21 @@ fn walked_and_painted(content: &str) -> (PageGeometry, usize) {
     (geometry, painted)
 }
 
-/// T6 of S1-265 (D7, QUEUE S1-260 U1): text filled under a text clip of the same glyphs at the
-/// same places gets the box of its glyphs within the clip, and its edges. The relation: its bounds
-/// lie within those of the same show filled without a clip (the box of the clip glyphs), and are
-/// not the empty box `[inf, inf, -inf, -inf]`, which a containment check alone would pass. A
-/// variant whose render paints nothing has no defect (D7): there the walk gives no filled show or
-/// an empty box. The implicit form (`7 Tr … Tj 0 Tr … Tj` in one `BT`) is not here: the render
-/// refuses that page, which leaves nothing to agree with (U1).
+/// Text filled under a text clip of the same glyphs at the same places gets the box of its glyphs
+/// within the clip, and its edges. The relation: its bounds lie within those of the same show
+/// filled without a clip (the box of the clip glyphs), and are not the empty box `[inf, inf, -inf,
+/// -inf]`, which a containment check alone would pass. A variant whose render paints nothing has
+/// no defect (D7): there the walk gives no filled show or an empty box. The implicit form (`7 Tr …
+/// Tj 0 Tr … Tj` in one `BT`) is not here: the render refuses that page, which leaves nothing to
+/// agree with (U1).
 #[test]
 fn text_under_its_own_text_clip() {
     let place = "/CX cs 1 scn 1 0 0 1 100 100 cm";
     let (alone, _) = walked_and_painted(&format!("q {place} BT /F 48 Tf (HI) Tj ET Q"));
     let clip = alone.objects().first().expect("the show alone").bounds;
     // `Tr` is a parameter of the graphics state: set inside the second `BT`, it changes 7 to 0
-    // there, which the interpreter reads as an implicit `ET` with no glyph, a clip of nothing
-    // (`measurements.md` of S1-265, U1).
+    // there, which the interpreter reads as an implicit `ET` with no glyph, a clip of nothing.
+    //
     for (name, content) in [
         (
             "standard",
@@ -288,9 +288,9 @@ fn text_under_its_own_text_clip() {
     }
 }
 
-/// S1-296 P2: text in a font with an unknown `/Encoding` name, which the render draws in a
-/// stand-in, has the bounds of the page whose `Tf` name is found nowhere. Catches the walk leaving
-/// the show out.
+/// Text in a font with an unknown `/Encoding` name, which the render draws in a stand-in, has the
+/// bounds of the page whose `Tf` name is found nowhere. Catches the walk leaving the show out.
+///
 #[test]
 fn text_of_an_unknown_cmap_has_the_bounds_of_its_stand_in() {
     let bounds = |name: &str| {
@@ -318,8 +318,8 @@ fn text_of_an_unknown_cmap_has_the_bounds_of_its_stand_in() {
     assert_eq!(unknown, bounds("Nope"));
 }
 
-/// S1-315, T10: an entry names the groups the model reads (ISO 32000-2 8.11.2.2), the last two
-/// operands of `BDC` carry it, and the reading of the memberships is bounded.
+/// An entry names the groups the model reads (ISO 32000-2 8.11.2.2), the last two operands of
+/// `BDC` carry it, and the reading of the memberships is bounded.
 #[test]
 fn membership_entries() {
     // 5 and 6: the groups `Off` and `On`; 7 and 8: the OCMDs `/A` and `/B`; from 10 on the OCMDs

@@ -1,10 +1,10 @@
-//! Input repair (brief S1-61): reading by the standard with any set (P1, step 2) and writing the
-//! inputs of step 2 (step 6, check (zh)).
+//! Input repair: reading by the standard with any set (P1, step 2) and writing the inputs of
+//! step 2 (step 6, check (zh)).
 //!
 //! Catches: a repaired file whose objects or kinds ≠ gs, and repair work that grows faster than
 //! the input; axes: the repair set (standard, gs) — the reading path; the damage kind (header
 //! offset, zero offsets, startxref, truncated bodies) — the repair branch; input size ×2–×4 — the
-//! work of that branch, by the CPU time of the test thread (S1-81-P7).
+//! work of that branch, by the CPU time of the test thread.
 mod cpu_time;
 
 use std::collections::BTreeSet;
@@ -130,11 +130,11 @@ fn header_window_is_the_limit() {
     assert!(open(at(limits.header_window), &wider).is_ok());
 }
 
-/// T9 (brief S1-172, D9): a `%PDF-` header whose version does not read as M.m (ISO 32000-2 §7.5.2).
-/// With the default set the four measured shapes open as 1.0: `1.` with `pdf.header`, `a.4`, `x`
-/// and the empty version with `pdf.repair_header`; with the set of the `stop()` kinds the three
-/// refuse with `pdf.malformed`, as gs stops, and `1.` opens. Catches a shape missed by the parse,
-/// a default set without the kind, and the kind put into `stop()`.
+/// A `%PDF-` header whose version does not read as M.m (ISO 32000-2 §7.5.2). With the default set
+/// the four measured shapes open as 1.0: `1.` with `pdf.header`, `a.4`, `x` and the empty version
+/// with `pdf.repair_header`; with the set of the `stop()` kinds the three refuse with
+/// `pdf.malformed`, as gs stops, and `1.` opens. Catches a shape missed by the parse, a default set
+/// without the kind, and the kind put into `stop()`.
 #[test]
 fn header_without_version_digits() {
     let clean = pdf(b"", false, &four(), 5);
@@ -398,8 +398,8 @@ fn rebuild_reads_like_gs() {
     }
 }
 
-/// R2: the default CLI set is the `by_default()` kinds (S1-95, R1); a 'Choice' kind is needed — a
-/// refusal with the name of the kind (R1).
+/// R2: the default CLI set is the `by_default()` kinds; a 'Choice' kind is needed — a refusal
+/// with the name of the kind (R1).
 #[test]
 fn rebuild_without_choice_kinds() {
     let no_choice = Repair::only(Repair::gs().kinds().filter(|kind| kind.by_default()));
@@ -500,7 +500,7 @@ fn zero_offset_is_read_by_scan() {
 /// A rebuild bomb: one `/XRef` stream with a dictionary of `n` pairs and `n` lines `startxref` to
 /// it. The dictionary is parsed once in the shared open budget, the time is linear: size ×4 — time
 /// at most ×6 (the minimum of 3 runs; M7). The time is the CPU time of the test thread
-/// (`cpu_time::per_run`, S1-81-P7). The result is the same — root 1.
+/// (`cpu_time::per_run`). The result is the same — root 1.
 #[test]
 fn startxref_bomb_is_linear() {
     let bomb = |n: usize| -> Vec<u8> {
@@ -666,8 +666,8 @@ fn zero_offset_length_target_is_parsed_once() {
 
 /// Principle 7: reading `n` bodies at offset 0 is linear — the body of a number is looked up in the
 /// scan index, not by walking all the headers: bodies ×4 — time at most ×6 (the minimum of 3 runs).
-/// The time is the CPU time of the test thread (`cpu_time`, brief S1-81-P3), one run on a freshly
-/// opened file, repeated up to `cpu_time::FLOOR`.
+/// The time is the CPU time of the test thread (`cpu_time`), one run on a freshly opened file,
+/// repeated up to `cpu_time::FLOOR`.
 #[test]
 fn zero_offset_reads_are_linear() {
     let _timing = timing();
@@ -802,8 +802,8 @@ fn body_kinds_read_like_gs() {
         assert!(codes(&gs).contains(code), "{name}: {:?}", codes(&gs));
         assert!(!codes(&gs).contains("pdf.repair_xref"), "{name}: rebuild");
         assert_eq!(data4(&gs, id), Ok(Some(DATA.to_vec())), "{name}");
-        // A kind outside the set — a refusal, as in `off()` (without `body` too: S1-95, R5 makes
-        // a body the boundary kinds cannot read unreadable).
+        // A kind outside the set — a refusal, as in `off()`.
+        //
         let kind = RepairKind::ALL
             .into_iter()
             .find(|kind| kind.code() == code)
@@ -919,11 +919,11 @@ fn first_endstream_and_truncated() {
     assert_eq!(file.unreadable().collect::<Vec<_>>(), [ObjId::new(4, 0)]);
 }
 
-/// A stream without `endstream` with a readable table (the coordinator's decision of 2026-12-04,
-/// T9; the gs measurement `tt_*`): the body is limited by the next table offset, the rest is read.
-/// If there is `endobj` — the data up to it; if not — up to the boundary; a whole `/Length` and
-/// neither `endstream` nor `endobj` to the end of the file — the data is empty. One EOL before the
-/// boundary is not part of the data.
+/// A stream without `endstream` with a readable table (the gs measurement `tt_*`): the body is
+/// limited by the next table offset, the rest is read. If there is `endobj` — the data up to it;
+/// if not — up to the boundary; a whole `/Length` and neither `endstream` nor `endobj` to the end
+/// of the file — the data is empty. One EOL before the boundary is not part of the data.
+///
 #[test]
 fn truncated_with_table_is_bounded() {
     const NEXT: &str = "<< /Length 9 >>\nstream\n1 0 0 0 k\nendstream";
@@ -1056,8 +1056,8 @@ type Timed = (Duration, Result<(), ErrorKind>);
 type Clock = fn(&mut dyn FnMut()) -> Duration;
 
 /// CPU time of the test thread in one `run` (`cpu_time`): other processes loading the
-/// machine do not count (brief S1-81-P3); `run` repeats until the sample reaches
-/// `cpu_time::FLOOR`, so a coarse clock cannot read 0.
+/// machine do not count; `run` repeats until the sample reaches `cpu_time::FLOOR`, so
+/// a coarse clock cannot read 0.
 fn cpu(run: &mut dyn FnMut()) -> Duration {
     cpu_time::per_run(|| (), |()| run()).0
 }
@@ -1111,9 +1111,9 @@ fn after_stream(body: &[u8]) -> Vec<u8> {
 
 /// P1, step 7 (R8, check (d)): size ×4 — time at most ×8; the result at both sizes is the same. The
 /// bombs give `pdf.limit` or a read, not a hang.
-/// The time is the CPU time of the test thread ([`cpu`], brief S1-81-P3), the least of
-/// `cpu_time::ROUNDS` samples per size. The bound ×8 lies a factor 2 from a linear rebuild (×4;
-/// up to ×4.7 measured, `docs/tasks/S1-146/measurements.md`) and from a quadratic one (×16).
+/// The time is the CPU time of the test thread ([`cpu`]), the least of `cpu_time::ROUNDS` samples
+/// per size. The bound ×8 lies a factor 2 from a linear rebuild (×4; up to ×4.7 measured) and from
+/// a quadratic one (×16).
 #[test]
 fn rebuild_bombs_are_linear() {
     let _timing = timing();
@@ -1158,7 +1158,7 @@ fn rebuild_bombs_are_linear() {
         ),
         // After `endstream` — a long string or a comment with `endobj` and `stream` inside: the
         // look-ahead of the scan goes only to the first `endobj` by bytes, otherwise the tail would
-        // be read again at every `stream` (diff review of part 1, item 1).
+        // be read again at every `stream`.
         (
             "endstream_hex",
             16_000,
@@ -1274,7 +1274,7 @@ fn entries_in_trivia(n: usize, m: usize, filler: u8, endobj_entry: bool) -> Vec<
 /// the body parse leads the lexer from each entry only to the next boundary, like the body parse.
 /// Otherwise `n` entries inside one stretch of white space or a comment of length `m` give n·m; in
 /// one section such entries are one number, `n` — up to `Limits::sections`. Input ×2 — CPU time
-/// of the test thread less than ×3 (S1-81-P7); the result at both sizes is a rebuild.
+/// of the test thread less than ×3; the result at both sizes is a rebuild.
 #[test]
 fn entry_checks_are_linear() {
     let _timing = timing();
@@ -1293,8 +1293,8 @@ fn entry_checks_are_linear() {
 /// Deviation 10 (pass 7): without entry 6 reason 4 is given only by the boundary. The entry of
 /// number 5 of the first section stands at the start of the stretch, the entry of the second in its
 /// middle: the header `5 0 obj` of the first is closed by the boundary of the second. With the kind
-/// `xref` — a rebuild; without it a refusal, as before (a body error at the entry boundary; the
-/// kind `body` of S1-95, R5, which would make that body unreadable, is left out too).
+/// `xref` — a rebuild; without it a refusal, as before (a body error at the entry boundary).
+///
 #[test]
 fn entry_check_stops_at_boundary() {
     let without = Repair::only(
@@ -1335,8 +1335,8 @@ fn startxrefs_in_trivia(n: usize, m: usize, filler: u8) -> Vec<u8> {
 /// R8, before part 1: the rebuild looks for the xref stream after white space and comments from the
 /// number of each `startxref` — in one pass forward, not by a lexer from each number anew: `n`
 /// numbers inside one stretch of length `m` would give n·m (`n` — up to `Limits::chain_entries`).
-/// Input ×2 — CPU time of the test thread less than ×3 (S1-81-P7); the result at both sizes is
-/// the same.
+/// Input ×2 — CPU time of the test thread less than ×3; the result at both sizes is the same.
+///
 #[test]
 fn rebuild_startxrefs_are_linear() {
     let _timing = timing();
@@ -1350,10 +1350,10 @@ fn rebuild_startxrefs_are_linear() {
     }
 }
 
-/// Repeated diff review of part 1, item 2: the inputs of
-/// `scan::tests::comment_after_endstream_is_whitespace` on open. A comment after `endstream` is
-/// white space both in the scan and in the parse of the rebuild bodies (`skip_gap`): the catalog is
-/// 3 by the trailer, there is no body 7 from the comment.
+/// The inputs of `scan::tests::comment_after_endstream_is_whitespace` on open. A comment after
+/// `endstream` is white space both in the scan and in the parse of the rebuild bodies (`skip_gap`):
+/// the catalog is 3 by the trailer, there is no body 7 from the comment.
+///
 #[test]
 fn comment_after_endstream_on_open() {
     for tail in [
@@ -1372,9 +1372,9 @@ fn comment_after_endstream_on_open() {
     }
 }
 
-/// Brief S1-95, U5: a body at a correct entry that cannot be read. With `body` the open goes on with
-/// `pdf.repair_body` naming the number, `get` of it is `Malformed`, every other number reads; without
-/// the kind the refusal of `off()`.
+/// A body at a correct entry that cannot be read. With `body` the open goes on with
+/// `pdf.repair_body` naming the number, `get` of it is `Malformed`, every other number reads;
+/// without the kind the refusal of `off()`.
 #[test]
 fn unreadable_bodies_at_correct_entries() {
     use ifpdf_cos::testing::broken::cases;
@@ -1409,10 +1409,10 @@ fn unreadable_bodies_at_correct_entries() {
     }
 }
 
-/// Brief S1-95, U2: `Number` through `File`. The warning reaches `repair_warnings()` once after
-/// `get` of the form; an untouched body is written as its source bytes, and in `Compact` the
-/// non-stream body holding `5e1` stays a direct body (`verify` reads members in `off()`); without
-/// the kind `get` refuses.
+/// `Number` through `File`. The warning reaches `repair_warnings()` once after `get` of the form;
+/// an untouched body is written as its source bytes, and in `Compact` the non-stream body holding
+/// `5e1` stays a direct body (`verify` reads members in `off()`); without the kind `get` refuses.
+///
 #[test]
 fn exponent_numbers_are_read_and_written_as_source_bytes() {
     let bytes = ifpdf_cos::testing::broken::cases::exp_bbox();
@@ -1449,9 +1449,9 @@ fn exponent_numbers_are_read_and_written_as_source_bytes() {
     assert!(error.message.contains("1e2"), "{error}");
 }
 
-/// Brief S1-95, U6: `Objstm` and the `Xref` cause. (a) A readable xref stream, the `/ObjStm` 7 with
-/// `/XXXDecode`: with the kind its object 9 reads as an undefined object, one `pdf.repair_objstm`,
-/// the other objects read, a full save refuses by R8 (page 4 refers to 9); without the kind
+/// `Objstm` and the `Xref` cause. (a) A readable xref stream, the `/ObjStm` 7 with `/XXXDecode`:
+/// with the kind its object 9 reads as an undefined object, one `pdf.repair_objstm`, the other
+/// objects read, a full save refuses by R8 (page 4 refers to 9); without the kind
 /// `pdf.unsupported`. (b) The xref stream with `/XXXDecode`: with `xref` a rebuild, with
 /// `/DCTDecode` `pdf.unsupported`. (c) The rebuild finds the `/XXXDecode` `/ObjStm`: with `objstm`
 /// no members and no refusal, without it the refusal as before; a full save refuses as in (a),
@@ -1518,7 +1518,7 @@ fn object_streams_with_an_unknown_filter() {
     assert_eq!(save(file), saved);
 }
 
-// --- S1-107: structural streams under the general filters (D1, D2) ---
+// Structural streams under the general filters (D1, D2) ---
 
 /// What two encodings of one content share: per number the kind of the index entry and the value.
 /// The `/ObjStm` 7 and the xref stream 8 differ by their data, a direct body by its offset, the
@@ -1690,8 +1690,8 @@ fn xref_stream_under_general_filters_reads_as_the_flate_control() {
 
 /// T1: an image filter on an `/ObjStm` refuses with every set, naming the filter and the stream;
 /// `/Crypt` with no `/DecodeParms` on an `/ObjStm` is `/Identity` and its members read with every
-/// set, with `pdf.by_standard` (S1-159, D1); `/Crypt` on an xref stream (F3, §7.5.8.2) refuses
-/// with `off()` and is a rebuild with `pdf.repair_xref` under `gs()`.
+/// set, with `pdf.by_standard`; `/Crypt` on an xref stream (F3, §7.5.8.2) refuses with `off()`
+/// and is a rebuild with `pdf.repair_xref` under `gs()`.
 #[test]
 fn image_and_crypt_filters_on_structural_streams() {
     use ifpdf_cos::testing::broken::cases::objstm_filter;
@@ -1881,7 +1881,7 @@ fn structural_budget_counts_every_link_of_a_chain() {
     assert_eq!(chained.structural_used(), control.structural_used() + texts);
 }
 
-// --- S1-107: an object stream whose FlateDecode data breaks (D3) ---
+// An object stream whose FlateDecode data breaks (D3) ---
 
 /// The `pdf.repair_objstm` texts of an opened file.
 fn objstm_texts(file: &File) -> Vec<String> {
@@ -1905,8 +1905,8 @@ const BREAKS: &str = "object stream 7 0: FlateDecode data breaks";
 
 /// T3, the two entries (`os_brk_mid`, `os_trunc_mid`): the data breaks after the compressed object
 /// 10 and its line feed. With `off()`, a data error and data that end early open, and the first
-/// read of 11 refuses naming the kind `objstm` (S1-159, D9); with `gs()` 9 and 10 read as in the
-/// whole stream, 11 and 12 are undefined, one warning. The rebuild route reads the same.
+/// read of 11 refuses naming the kind `objstm`; with `gs()` 9 and 10 read as in the whole stream,
+/// 11 and 12 are undefined, one warning. The rebuild route reads the same.
 #[test]
 fn object_stream_broken_in_the_middle_keeps_the_members_before_the_break() {
     use ifpdf_cos::testing::broken::cases::{
@@ -1951,13 +1951,13 @@ fn object_stream_broken_in_the_middle_keeps_the_members_before_the_break() {
     check(&file);
 }
 
-/// T3 of S1-107 and T1 of S1-111, the boundary: the data breaks right after the body of the last
-/// compressed object, 10. After an inflater error an integer or a real there is lost: with `off()`
-/// the file opens and its read refuses naming `objstm` (S1-159, D9), `pdf.repair_objstm` with
-/// `gs()`. A name, a dictionary or an
-/// integer with one byte of white space inflated after it is kept: nothing is lost, so every set
-/// reads the stream as the whole one, with `pdf.flate_broken` and no repair. Data that ends early
-/// there reads the integer with every set and no `pdf.repair_objstm`.
+/// The data breaks right after the body of the last compressed object, 10. After an inflater error
+/// an integer or a real there is lost: with `off()` the file opens and its read refuses naming
+/// `objstm`, `pdf.repair_objstm` with `gs()`. A name, a dictionary or an integer with one byte of
+/// white space inflated after it is kept: nothing is lost, so every set reads the stream as the
+/// whole one, with `pdf.flate_broken` and no repair. Data that ends early there reads the integer
+/// with every set and no `pdf.repair_objstm`.
+///
 #[test]
 fn object_stream_broken_after_its_last_member() {
     use ifpdf_cos::testing::broken::cases::{objstm_broken, objstm_raw, structural_flate};
@@ -1979,7 +1979,7 @@ fn object_stream_broken_after_its_last_member() {
             .map(|warning| (warning.code, warning.text.clone(), warning.offset))
             .collect()
     };
-    // S1-159, D9: the file opens; the read of 10 refuses naming the kind.
+    // The file opens; the read of 10 refuses naming the kind.
     let refused = |bytes: &[u8], name: &str| {
         let file = open(bytes, Repair::off())
             .map_err(|e| e.to_string())
@@ -2161,7 +2161,7 @@ fn object_stream_broken_in_its_pairs_or_before_the_catalog() {
     let lost_catalog = objstm_broken(&members, keep, true);
     let unencoded = objstm_filter("LZWDecode", "FlateDecode");
     for repair in sets() {
-        // S1-159, D9: without `objstm` the file opens and the catalog's read refuses.
+        // Without `objstm` the file opens and the catalog's read refuses.
         let error = match open(&lost_catalog, repair) {
             Ok(file) if !repair.contains(RepairKind::Objstm) => {
                 file.get(ObjId::new(1, 0)).map(|_| ()).unwrap_err()

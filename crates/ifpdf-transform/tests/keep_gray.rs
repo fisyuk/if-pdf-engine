@@ -1,12 +1,12 @@
-//! `gray: KOnly` in the document transform (brief S1-54-Ch3b; `docs/tasks/S1-54/design.md`,
-//! part 3, T6): an ICCBased N = 1 or CalGray space the render replaces
-//! (`ifpdf_color::Converter::gray_replaced`) is written as `/DeviceGray` with the same
-//! numbers. Relations: (1) the plates of `render(transform(doc, gray: KOnly), OFF)` equal
-//! those of `render(transform(twin, OFF), OFF)`, the twin being the same page with the grey
-//! spaces written by hand as DeviceGray; (2) method (a): they equal `render(doc, gray: KOnly)`;
-//! (3) no ICC grey, CalGray or `/DefaultGray` left outside masks; (4) data, functions, tables
-//! and operands byte for byte; (5) no `image_encode` needed. Profiles: P = ISO Coated v2,
-//! `<G>` the grey γ 1.0 profile of CalGray, `<CGATS>` CMYK ≠ P.
+//! `gray: KOnly` in the document transform: an ICCBased N = 1 or CalGray space the render
+//! replaces (`ifpdf_color::Converter::gray_replaced`) is written as `/DeviceGray` with the same
+//! numbers. Relations: (1) the plates of `render(transform(doc, gray: KOnly), OFF)` equal those
+//! of `render(transform(twin, OFF), OFF)`, the twin being the same page with the grey spaces
+//! written by hand as DeviceGray; (2) method (a): they equal `render(doc, gray: KOnly)`; (3) no
+//! ICC grey, CalGray or `/DefaultGray` left outside masks; (4) data, functions, tables and
+//! operands byte for byte; (5) no `image_encode` needed. Profiles: P = ISO Coated v2, `<G>` the
+//! grey γ 1.0 profile of CalGray, `<CGATS>` CMYK ≠ P.
+//!
 use std::sync::Arc;
 
 use std::collections::BTreeSet;
@@ -240,9 +240,9 @@ fn max_diff(a: &[Vec<u16>], b: &[Vec<u16>]) -> u16 {
         .unwrap_or(0)
 }
 
-/// The inputs of the class question (brief, step 0): the render reads a replaced space as
-/// DeviceGray also where the class of the space matters — overprint and blending over a
-/// cyan path inside a page group, a type 4 mesh, an Indexed image with `/Interpolate`.
+/// The inputs of the class question: the render reads a replaced space as DeviceGray also
+/// where the class of the space matters — overprint and blending over a cyan path inside
+/// a page group, a type 4 mesh, an Indexed image with `/Interpolate`.
 fn class_pages() -> Vec<Page> {
     let group = "/Group << /S /Transparency /CS /DeviceCMYK >>";
     let over = |name: &'static str, bm: &str| {
@@ -282,9 +282,9 @@ fn class_pages() -> Vec<Page> {
     ]
 }
 
-/// Step 0, the class question (QUEUE line of S1-54 Ch1b): a replaced object keeps no class
-/// of its ICC or CalGray space in the render — `render(doc, gray: KOnly)` equals
-/// `render(twin, OFF)` exactly on these inputs, so method (a) covers them.
+/// Step 0, the class question: a replaced object keeps no class of its ICC or CalGray
+/// space in the render — `render(doc, gray: KOnly)` equals `render(twin, OFF)` exactly on
+/// these inputs, so method (a) covers them.
 #[test]
 fn render_reads_replaced_grey_as_device_gray() {
     let plan = plan(Model::Cmyk, KONLY, |_| {});
@@ -318,7 +318,7 @@ fn saved(doc: &Document) -> Vec<u8> {
 
 const FONT: &str = "/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>";
 
-/// The inputs of the brief («Checks», transform): at the CMYK target, `Blend::Keep`.
+/// At the CMYK target, `Blend::Keep`.
 fn inputs() -> Vec<Page> {
     let image = |space: &str, bits: u8, width: u32, data: &[u8]| {
         stream(
@@ -616,9 +616,9 @@ fn relations(page: &Page, model: Model, eight: bool) -> Result<(), String> {
             (true, true) => 1,
             (true, false) => 257,
         };
-        // S1-50 C9 (ISO 32000-2 §11.4.7, Table 145): a page group
-        // `/CS` not equal to the output composes the page, so the extras convert into the
-        // page group, `<G>` in the source and DeviceGray in the output: (2) must not hold.
+        // A page group `/CS` not equal to the output composes the page, so the extras
+        // convert into the page group, `<G>` in the source and DeviceGray in the output:
+        // (2) must not hold.
         let c9 = page.extras && page.page.contains("/Group");
         if c9 && d2 <= tolerance {
             failed.push(format!(
@@ -648,9 +648,9 @@ fn relations(page: &Page, model: Model, eight: bool) -> Result<(), String> {
 
 /// The inputs at the CMYK target, alone and with an RGB and an ICC `<CGATS>` fill;
 /// 8 bits, and 16 bits on the 16-bit image (the transform of the twin at `OFF` is the
-/// hand-written expectation). On the two page group pages with the fills relation (2) is
-/// expected to fail: since S1-50 C9 the page group composes the page and the fills blend
-/// in `<G>` in the source, in the DeviceGray written for it in the output.
+/// hand-written expectation).
+///
+///
 #[test]
 fn replaced_grey_written_as_device_gray() {
     let mut failed = Vec::new();
@@ -1094,7 +1094,7 @@ fn combinations() {
     assert!(d <= 1, "method (a): max {d}");
 }
 
-/// A two-page input with every kind of the brief, transformed under `gray: KOnly`.
+//
 fn two_pages() -> Vec<u8> {
     let g = G_SPACE;
     let content1 = "/G cs 0.5 sc 0 0 1 10 re f /S cs 0.5 sc 1 0 1 10 re f /C cs 0.5 sc 2 0 1 10 re f \

@@ -1,6 +1,6 @@
-//! The seeds of the charstring operator `random` (brief S1-239): FreeType's own are made of memory
-//! addresses, the shim sets others. The page tests of CFF and Type 1 are in `ifpdf-render`
-//! (`tests/window.rs`, `random_two_processes`).
+//! The seeds of the charstring operator `random`: FreeType's own are made of memory addresses, the
+//! shim sets others. The page tests of CFF and Type 1 are in `ifpdf-render` (`tests/window.rs`,
+//! `random_two_processes`).
 
 #[path = "../../../ifpdf-render/tests/text/bombfonts.rs"]
 mod bombfonts;

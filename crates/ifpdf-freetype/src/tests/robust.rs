@@ -1,5 +1,5 @@
-//! Facade robustness (brief S1-18, R4, A9 for the facade): truncated and corrupted programs, small
-//! memory budgets — an error, not a crash.
+//! Facade robustness: truncated and corrupted programs, small memory budgets — an error, not a
+//! crash.
 
 use std::sync::Arc;
 

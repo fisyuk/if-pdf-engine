@@ -1,4 +1,4 @@
-//! Refusals and warnings of flattening (brief S1-59, 'P1a', API).
+//! Refusals and warnings of flattening.
 use std::borrow::Cow;
 
 use ifpdf_model::ObjId;
@@ -40,7 +40,7 @@ pub const STRUCTURE: &str = "flatten.structure";
 /// at `Render`; whether `/AcroForm` was removed (P4, D8).
 pub const FORM: &str = "flatten.form";
 /// A widget is painted into the raster while `/AcroForm /NeedAppearances` is true: the
-/// code of the S1-57 edit, same condition and meaning (P4, D8).
+/// code, the condition and the meaning are those of the edit of annotations.
 pub const NEED_APPEARANCES: &str = "annots.need_appearances";
 
 /// Refusal: code (`flatten.*` or a core code `pdf.*`), text, object and, for
@@ -64,8 +64,8 @@ impl Error {
         }
     }
 
-    /// Address of the refusal — page `page` (from 0), if it has no pages yet (diff review of P1a,
-    /// M5).
+    /// Address of the refusal — page `page` (from 0), if it has no pages yet.
+    ///
     pub(crate) fn on_page(mut self, page: u32) -> Error {
         if self.pages.is_empty() {
             self.pages.push((page, self.text.clone()));

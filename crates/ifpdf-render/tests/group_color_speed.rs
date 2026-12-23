@@ -1,13 +1,13 @@
-//! A8 of S1-29 (brief): the own render against gs (`tiffsep`, the whole process) on A4 pages at 300
-//! ppi — 10,000 Separation `/Black` fills and 1,000 `/All` fills in a page group `/CS /DeviceRGB`.
-//! `#[ignore]`, release, one at a time; gs — one process each:
+//! The own render against gs (`tiffsep`, the whole process) on A4 pages at 300 ppi — 10,000
+//! Separation `/Black` fills and 1,000 `/All` fills in a page group `/CS /DeviceRGB`. `#[ignore]`,
+//! release, one at a time; gs — one process each:
 //!
 //! ```sh
 //! cargo test --release -p ifpdf-render --test group_color_speed -- --ignored --nocapture --test-threads=1
 //! ```
 //!
-//! The time is the best of three runs; the gs keys are as in `transparency_speed.rs` (S1-20). Twice
-//! as slow as gs or worse — the test fails.
+//! The time is the best of three runs; the gs keys are as in `transparency_speed.rs`. Twice as slow
+//! as gs or worse — the test fails.
 
 mod common;
 // The shared A3 builder: part of it is needed only by `group_color.rs`.

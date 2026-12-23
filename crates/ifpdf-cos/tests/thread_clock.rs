@@ -1,5 +1,5 @@
-//! The thread CPU clock of the linearity tests (`cpu_time`, brief S1-81-P3) counts the
-//! work of the calling thread only: time asleep or waiting for another thread is not in it.
+//! The thread CPU clock of the linearity tests (`cpu_time`) counts the work of the calling
+//! thread only: time asleep or waiting for another thread is not in it.
 mod cpu_time;
 
 use std::time::{Duration, Instant};

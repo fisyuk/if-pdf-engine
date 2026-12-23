@@ -1,15 +1,15 @@
-//! The probe of brief S1-280-P3i, I4: the heap peak of `hayro-jbig2` 0.4 on two symbol dictionary
-//! bombs, for a bound of symbol dictionaries from their header. A counting global allocator aborts
-//! the process once the live heap passes the page's image work limit (`ifpdf-render`
-//! `Limits::image_work`, 2^35), a watchdog thread after 300 s. `#[ignore]`, release, one bomb a
-//! process, in the background:
+//! The heap peak of `hayro-jbig2` 0.4 on two symbol dictionary bombs, for a bound of symbol
+//! dictionaries from their header. A counting global allocator aborts the process once the live
+//! heap passes the page's image work limit (`ifpdf-render` `Limits::image_work`, 2^35), a watchdog
+//! thread after 300 s. `#[ignore]`, release, one bomb a process, in the background:
+//!
 //!
 //! ```sh
 //! cargo test --release -p ifpdf-image --test jbig2_probe -- --ignored --exact one_huge_symbol
 //! cargo test --release -p ifpdf-image --test jbig2_probe -- --ignored --exact many_tall_symbols
 //! ```
 //!
-//! The figures go to stderr and to `docs/tasks/S1-280-P3i/measurements.md`.
+//!
 
 #![allow(unsafe_code)]
 

@@ -1,7 +1,7 @@
-//! Bombs and limits of writing (brief S1-25, A8, R13): the own output always opens with the same
-//! limits. The time measurements on 10⁶ objects are the stand `save_stand --bombs` (release). The
-//! limits of appending belong to the product (brief S1-51, T1):
-//! `pdfe-incremental/tests/save_limits.rs`.
+//! Bombs and limits of writing: the own output always opens with the same limits. The time
+//! measurements on 10⁶ objects are the stand `save_stand --bombs` (release). The limits of
+//! appending belong to the product: `pdfe-incremental/tests/save_limits.rs`.
+//!
 use std::collections::BTreeSet;
 
 mod cpu_time;
@@ -45,9 +45,9 @@ fn refusal(
 fn hostile_size_is_a_limit_without_a_table() {
     // /Size 4·10⁹ with a couple of objects: the full write is Limit, the table is not built.
     let bytes = base("/Size 4000000000 /Root 1 0 R", |_, _| {});
-    // The time is the least of `cpu_time::ROUNDS` thread-CPU samples (brief S1-152): one
-    // wall-clock sample also measures the load of the machine. The write runs on the calling
-    // thread.
+    // The time is the least of `cpu_time::ROUNDS` thread-CPU samples: one wall-clock sample
+    // also measures the load of the machine. The write runs on the calling thread.
+    //
     let mut last = None;
     let [elapsed] = cpu_time::least(cpu_time::ROUNDS, |_| {
         let (spent, error) =

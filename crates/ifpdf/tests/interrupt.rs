@@ -1,8 +1,8 @@
-//! The end of a raster run by a signal (brief S1-174, T6, T7): the binary removes its files and
-//! ends by the same signal, as Ghostscript 10.08 does (measure `s174_gs_sig`). The child starts
-//! with SIGINT and SIGTERM at their default action: a background job of a non-interactive shell
-//! inherits SIGINT ignored, and the binary keeps an inherited ignore. A child wait of 60 s turns a
-//! hang into a failure of the test.
+//! The end of a raster run by a signal: the binary removes its files and ends by the same signal,
+//! as Ghostscript 10.08 does. The child starts with SIGINT and SIGTERM at their default action: a
+//! background job of a non-interactive shell inherits SIGINT ignored, and the binary keeps an
+//! inherited ignore. A child wait of 60 s turns a hang into a failure of the test.
+//!
 #![cfg(unix)]
 #![allow(unsafe_code)]
 

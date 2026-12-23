@@ -1,5 +1,5 @@
-//! JPX (`research/24` §6.2; brief S1-17, R11; measurement M4): the space, the bit depth and the
-//! component choice by an own parse of the boxes, decompression by `ifpdf-jpx` in strict mode.
+//! JPX (measurement M4): the space, the bit depth and the component choice by an own parse of
+//! the boxes, decompression by `ifpdf-jpx` in strict mode.
 
 use ifpdf_jpx::{Colr, Header};
 
@@ -163,9 +163,9 @@ fn icc_components(profile: &[u8]) -> Option<usize> {
 /// A JPX sample `v` of precision `p` → an image sample of `bits` bits ([`Plan::bits`]). An Indexed
 /// index (`raw`) — as is (ISO 32000-1 §8.6.6.3: 'treat each sample value as an index'); at `bits` =
 /// p — as is. To 16 bits: p = 12 — v << 4, as in gs (K10); other p — the full scale round(v·65
-/// 535/(2^p − 1)): gs does not draw such ('recoverable image error', `method/m_jpx_prec.py`),
-/// §7.4.9 leaves the mapping to the reader — by the sense of §8.9.5.2 NOTE 4 (coordinator decision
-/// at the re-review, item 2).
+/// 535/(2^p − 1)): gs does not draw such ('recoverable image error'), §7.4.9 leaves the mapping to
+/// the reader — by the sense of §8.9.5.2 NOTE 4.
+///
 pub(crate) fn sample(v: u32, p: u8, bits: u8, raw: bool) -> u32 {
     if raw || bits != 16 || p == 16 {
         return v;
@@ -275,7 +275,7 @@ pub(crate) fn plan(header: &Header, space: Option<usize>, indexed: bool) -> Resu
     let mut notes = Notes::default();
     if header.codestream_only {
         // Without /ColorSpace gs does not draw ('error in image colour'); with it gs draws what it
-        // draws of the same codestream in a JP2 (S1-295, `m_j2_raw`).
+        // draws of the same codestream in a JP2.
         if space.is_none() {
             return Err(repair("JPX: raw J2K codestream, not drawn"));
         }
@@ -333,7 +333,7 @@ pub(crate) fn plan(header: &Header, space: Option<usize>, indexed: bool) -> Resu
         None => {
             let channels: Vec<usize> = (0..comps.len()).filter(|i| !alpha.contains(i)).collect();
             // Boxes of a space no PDF processor supports ([`unsupported`]) are passed over in file
-            // order, the first other one decides (brief S1-172, D2).
+            // order, the first other one decides.
             let passed: Vec<&Colr> = header
                 .boxes
                 .colr
@@ -349,9 +349,9 @@ pub(crate) fn plan(header: &Header, space: Option<usize>, indexed: bool) -> Resu
                 Some(Colr::Enumerated(16)) => (JpxColor::SRgb, 3),
                 Some(Colr::Enumerated(17)) => (JpxColor::SGray, 1),
                 // sYCC (ISO 32000-2 §7.4.9 allows it; IEC 61966-2-1/Amd 1:2003, Annex F
-                // (normative)): Y, Cb, Cr into sR′G′B′ in the decoder, then the `colr` 16 path
-                // (brief S1-280 S6; gs converts so: S1-17 `method/m_std_jpx.py`, S1-280
-                // `measurements.md`).
+                // (normative)): Y, Cb, Cr into sR′G′B′ in the decoder, then the `colr` 16
+                // path.
+                //
                 Some(Colr::Enumerated(18)) => {
                     sycc = true;
                     (JpxColor::SYcc, 3)
@@ -430,8 +430,8 @@ pub(crate) fn plan(header: &Header, space: Option<usize>, indexed: bool) -> Resu
     };
     // A precision that gs does not draw — by the standard (ISO 32000-1 §7.4.9: 1…38, different per
     // component), a known divergence (decision 2026-11-29): 12 bits with `/ColorSpace` (K11), one
-    // other than 1, 2, 4, 8, 12, 16, and a differing one — 'recoverable image error' (M4,
-    // `method/m_jpx_prec.py`: p = 3, 5 and (1, 8, 8, 8)).
+    // other than 1, 2, 4, 8, 12, 16, and a differing one — 'recoverable image error' (p = 3, 5 and
+    // (1, 8, 8, 8)).
     let gs_draws = match uniform {
         Some(1 | 2 | 4 | 8 | 16) => true,
         Some(12) => space.is_none(),
@@ -458,8 +458,8 @@ pub(crate) fn plan(header: &Header, space: Option<usize>, indexed: bool) -> Resu
     })
 }
 
-/// `pdf.by_standard` of a `colr` 14 image that gs reads in another range (S1-295, `m_j1_enum`: L*
-/// 0…100, a*, b* −128…127, whatever the box says).
+/// `pdf.by_standard` of a `colr` 14 image that gs reads in another range (L* 0…100, a*, b*
+/// −128…127, whatever the box says).
 const LAB_BY_BOX: &str =
     "JPX colr 14 (CIELab): L*, a*, b* in the range of the colr box (ISO 32000-2 §7.4.9)";
 
@@ -543,8 +543,8 @@ fn sycc_to_srgb(v: [u32; 3], p: [u8; 3]) -> [u32; 3] {
 
 /// A `colr` box no PDF processor supports: EnumCS 19 (CIEJab, excluded by ISO 32000-2 §7.4.9), a
 /// method other than the enumerated space and the ICC profile (the vendor space, 4), a profile whose
-/// colour space an ICCBased space does not allow (ISO 32000-2 §8.6.5.5, Table 65; gs applies it
-/// all the same: S1-295, `m_j2_colr`).
+/// colour space an ICCBased space does not allow (ISO 32000-2 §8.6.5.5, Table 65).
+///
 fn unsupported(colr: &Colr) -> bool {
     match colr {
         Colr::Enumerated(19) | Colr::Other { .. } => true,
@@ -591,7 +591,7 @@ fn fallback(
 }
 
 /// A decoded component seen on the image grid. A subsampled one repeats each sample over its
-/// `dx × dy` cell (T.800, B.2; gs the same: S1-295, `m_j3_sub`), one row at a time.
+/// `dx × dy` cell (T.800, B.2), one row at a time.
 struct Plane<'a> {
     samples: &'a [i32],
     /// Columns and rows of the component.
@@ -664,7 +664,7 @@ impl<'a> Plane<'a> {
 ///
 /// `room`: the room of the decode and W, OpenJPEG's working memory held with the output
 /// ([`ifpdf_jpx::working_memory`]); OpenJPEG's budget is then min(`codec_memory`, W + the room
-/// left), a stop by the room `memory` (S1-226, decision 4).
+/// left), a stop by the room `memory`.
 pub(crate) fn decode(
     data: &[u8],
     plan: &Plan,
@@ -712,8 +712,8 @@ pub(crate) fn decode(
                 not_ready(format!("JPX: {}", error.message))
             }
         })?;
-    // OpenJPEG warnings are class 2: gs is silent about them (TPsot==TNsot, 'misplaced 'cmap' box';
-    // diff review of part 1, item 2). G for JPX — only the M4 kinds from `plan`.
+    // OpenJPEG warnings are class 2: gs is silent about them (TPsot==TNsot, 'misplaced 'cmap'
+    // box'). G for JPX — only the M4 kinds from `plan`.
     if decoded.warning_count > 0 {
         let first = decoded.warnings.first().cloned().unwrap_or_default();
         notes.warn(format!("JPX: JPEG 2000 decoder warning: {first}"));
@@ -790,7 +790,7 @@ pub(crate) fn decode(
                 let v = plane.at(x, y).max(0) as u32;
                 let p = plan.precisions.get(c).copied().unwrap_or(plan.bits);
                 // A value larger than the component's precision (a `pclr` entry, T.800 I.5.3.4) — a
-                // broken input; gs complains about such a file (measurement `m_std_jpx.py`): G.
+                // broken input; gs complains about such a file: G.
                 if p < 32 && v >> p != 0 {
                     return Err(repair(format!(
                         "JPX: value {v} is greater than the precision of {p} bits, not drawn"
@@ -971,9 +971,9 @@ mod tests {
         assert_eq!(same(&[3.0, 9.0], &plan(vec![8], 8, false)), [3.0, 9.0]);
     }
 
-    /// A broken JPX key — as a native key of the same bit depth p (short review, item 2): the JPX
-    /// key is cancelled ⇔ the native one is cancelled; otherwise the pairs match (after conversion
-    /// — for JPX).
+    /// A broken JPX key — as a native key of the same bit depth p: the JPX key is cancelled ⇔ the
+    /// native one is cancelled; otherwise the pairs match (after conversion — for JPX).
+    ///
     #[test]
     fn broken_key_as_native_of_same_precision() {
         // A 1-bit component of mixed precision (1, 8): [2 3] and [300 400] are different out of

@@ -1,9 +1,9 @@
-//! Bombs of the annotations operation (brief S1-57, P1, 'Bombs'): 10⁵ annotations on one page and
-//! 10⁴ pages of 10 each: the time is linear (the ratio of time to N for two sizes ≤ 2.5); `/Annots`
-//! is a reference to an array of 10⁶ `null`; a `/Parent` loop among popups; 0 panics. Release only,
-//! one at a time:
+//! Bombs of the annotations operation: 10⁵ annotations on one page and 10⁴ pages of 10 each: the
+//! time is linear (the ratio of time to N for two sizes ≤ 2.5); `/Annots` is a reference to an
+//! array of 10⁶ `null`; a `/Parent` loop among popups; 0 panics. Release only, one at a time:
 //! `cargo test --release -p ifpdf-content --test edit_annots_bombs -- --ignored --exact <name>`;
 //! the peak memory is `/usr/bin/time -l` on the test binary with the same filter.
+//!
 #[path = "../../ifpdf-cos/tests/cpu_time/mod.rs"]
 mod cpu_time;
 
@@ -161,8 +161,8 @@ fn plan() -> Annotations {
 }
 
 /// The time of the operation `plan` on a small and a large input, and the outcome of each: the
-/// least of `cpu_time::ROUNDS` thread-CPU samples per input, the two inputs taking turns (brief
-/// S1-106), the input opened anew for each sample, outside the measurement.
+/// least of `cpu_time::ROUNDS` thread-CPU samples per input, the two inputs taking turns, the
+/// input opened anew for each sample, outside the measurement.
 fn timed(
     inputs: [&[u8]; 2],
     plan: &Annotations,
@@ -485,7 +485,7 @@ fn alternating(n: u32, views: bool) -> Vec<u8> {
     })
 }
 
-/// Diff review of P2 (D3): the operation time on `alternating` for two sizes; the ratio to N.
+/// The operation time on `alternating` for two sizes; the ratio to N.
 fn alternating_ratio(views: bool, small: u32, large: u32) -> f64 {
     let limits = limits();
     let [(t1, report, _), (t2, large_report, _)] = timed(
@@ -509,8 +509,8 @@ fn alternating_ratio(views: bool, small: u32, large: u32) -> f64 {
     r
 }
 
-/// P2, diff review (D3): the kept and flattened ones alternate, the `/Rect`s do not intersect
-/// (`annots.order` checks every pair): the time is linear.
+/// The kept and flattened ones alternate, the `/Rect`s do not intersect (`annots.order`
+/// checks every pair): the time is linear.
 #[test]
 #[ignore = "bomb: release, one by one"]
 fn order_check_linear() {
@@ -518,8 +518,8 @@ fn order_check_linear() {
     assert!(r <= 2.5, "the time is not linear: {r:.2}");
 }
 
-/// P2, diff review (D3): each flattened one has its own appearance (`add_resource` for each): the
-/// time is linear (the sizes are within the number of xref entries of `limits()`).
+/// Each flattened one has its own appearance (`add_resource` for each): the time is linear (the
+/// sizes are within the number of xref entries of `limits()`).
 #[test]
 #[ignore = "bomb: release, one by one"]
 fn many_views_linear() {

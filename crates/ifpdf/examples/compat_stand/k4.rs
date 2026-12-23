@@ -1,13 +1,13 @@
-//! K4 lines of the stand (brief S1-47 P6b, items 4, 5): the `inkcov`, `ink_cov` numbers of the
-//! sides against the `tiff32nc` composite of the same side, and the tolerance of the difference by
-//! pair classes. Shared by the example `compat_stand` and the test `compat_stand` (`#[path]`);
-//! needs the sibling module `check`.
+//! K4 lines of the stand: the `inkcov`, `ink_cov` numbers of the sides against the `tiff32nc`
+//! composite of the same side, and the tolerance of the difference by pair classes. Shared by the
+//! example `compat_stand` and the test `compat_stand` (`#[path]`); needs the sibling module
+//! `check`.
 #![allow(dead_code)]
 
 use gsref::classes::{Thresholds, compare};
 use gsref::{Bits, Plane, Rendered, Samples};
 
-/// A page larger than this number of pixels goes without classes (brief P6b, item 4).
+/// A page larger than this number of pixels goes without classes.
 pub const BIG: u64 = 50_000_000;
 
 /// Plates of the composite in channel order.
@@ -46,7 +46,7 @@ pub fn stats(cmyk: &[u8]) -> ([u64; 4], [u64; 4]) {
     (nonzero, sum)
 }
 
-/// `z` per channel (brief P6b, item 4): pixels where one side has 0 and the other 1.
+/// `z` per channel: pixels where one side has 0 and the other 1.
 pub fn zero_one(a: &[u8], b: &[u8]) -> [u64; 4] {
     let mut z = [0u64; 4];
     for (pa, pb) in a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0) {
@@ -57,8 +57,8 @@ pub fn zero_one(a: &[u8], b: &[u8]) -> [u64; 4] {
     z
 }
 
-/// The device number from the composite in units of 10⁻⁵ (check of the formula, brief P6b, item 5):
-/// the same f64 and the same `{:8.5}` as `coverage` (`src/gs/raster.rs`); `None`: `n` = 0.
+/// The device number from the composite in units of 10⁻⁵: the same f64 and the same `{:8.5}` as
+/// `coverage` (`src/gs/raster.rs`); `None`: `n` = 0.
 pub fn formula(dev: Dev, nonzero: u64, sum: u64, n: u64) -> Option<i64> {
     if n == 0 {
         return None;
@@ -71,11 +71,11 @@ pub fn formula(dev: Dev, nonzero: u64, sum: u64, n: u64) -> Option<i64> {
     crate::check::fixed5(format!("{v:8.5}").trim())
 }
 
-/// K4 tolerance (brief P6b, item 5) in integers: `delta` is ours minus gs in 10⁻⁵, `shift` (k) and
-/// `z` are per channel, `n` = W × H. `slack`: with the `z` term for `inkcov` and 1/255 for
-/// `ink_cov`.
-/// `inkcov`: |Δ| ≤ (shift + z) / N + 10⁻⁵ ⇔ |Δ| · N ≤ (shift + z) · 10⁵ + N.
-/// `ink_cov`: |Δ| ≤ 100 · (shift / N + 1/255) + 10⁻⁵ ⇔
+/// K4 tolerance in integers: `delta` is ours minus gs in 10⁻⁵, `shift` (k) and `z` are per
+/// channel, `n` = W × H. `slack`: with the `z` term for `inkcov` and 1/255 for `ink_cov`.
+/// `inkcov`: |Δ| ≤ (shift + z) / N + 10⁻⁵ ⇔ |Δ| · N ≤ (shift + z) · 10⁵ + N. `ink_cov`: |Δ| ≤ 100
+/// · (shift / N + 1/255) + 10⁻⁵ ⇔
+///
 /// |Δ| · 255 · N ≤ 255 · 10⁷ · shift + 10⁷ · N + 255 · N.
 pub fn bound(dev: Dev, delta: i64, shift: u64, z: u64, n: u64, slack: bool) -> bool {
     let d = u128::from(delta.unsigned_abs());
@@ -99,7 +99,7 @@ pub struct Side {
 /// Classes of the pair per channel: `rounding`, `shift`, `real`.
 pub type Classes = [[u64; 3]; 4];
 
-/// Verdict of a K4 page (brief P6b, item 5).
+/// Verdict of a K4 page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Page {
     /// Within tolerance; `slack` only thanks to `z` (`inkcov`) or 1/255 (`ink_cov`).
@@ -173,8 +173,8 @@ pub fn page(
     Page::Within { slack }
 }
 
-/// The 'pages' file (brief P6b, item 5): a side has not as many device lines as frames of the
-/// composite, or the sides have a different number of pages.
+/// The 'pages' file: a side has not as many device lines as frames of the composite, or the
+/// sides have a different number of pages.
 pub fn pages_differ(
     gs_frames: usize,
     our_frames: usize,

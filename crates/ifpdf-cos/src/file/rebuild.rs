@@ -1,4 +1,4 @@
-//! Rebuilding the xref table by scanning the file (brief S1-61, R3, kind `xref`).
+//! Rebuilding the xref table by scanning the file.
 //!
 //! The chain is unreadable (a closed list of reasons, [`Cause`]) — the table is built anew from the
 //! lexical scan ([`crate::scan`]) and replaces the chain entirely: the last body of a number, the
@@ -114,7 +114,7 @@ impl Opener {
         // The boundary of a body is the start of the next scan header or the end of the file.
         let bound = |i: usize| headers.get(i + 1).map_or(length, |next| next.start);
         let span = |i: usize, header: &Header| header.start..header.end.unwrap_or_else(|| bound(i));
-        // D7 of S1-159: the entry a kept section lists for a number (§7.5.6).
+        // The entry a kept section lists for a number (§7.5.6).
         let listed = |num: u32| kept.and_then(|kept| kept.entries.get(&num).copied());
 
         // Index, item 1: the last body of a number; the bodies differ — the kind `duplicate`.
@@ -320,9 +320,9 @@ impl Opener {
                 let container = containers.get(&member.container);
                 let packed_bytes =
                     container.and_then(|container| container.member(num, member.index).ok());
-                // D9 of S1-159, coordinator ruling 5 (1): without the kind `objstm` a lost member
-                // keeps its number against a direct body, with no `duplicate`; its first read is
-                // refused naming `objstm`, and the direct body is never taken.
+                // Without the kind `objstm` a lost member keeps its number against a direct body,
+                // with no `duplicate`; its first read is refused naming `objstm`, and the direct
+                // body is never taken.
                 let unkinded_lost = container.is_some_and(|container| {
                     container.unkinded && container.lost.contains(&member.index)
                 });
@@ -534,11 +534,11 @@ impl Opener {
         }
         // R3, 'Index', item 5: after a rebuild `/Size` cuts no numbers.
         let size = declared.unwrap_or(0).max(highest);
-        // D7, coordinator ruling 10: a kept compressed object whose object stream number does not
-        // fit a `u32` (`Raw::Beyond`) reads as the chain reads it (S1-157 D3 (b)): missing by ISO
-        // 32000-2 Table 15, never a member of the stream of its low 32 bits, kept only in its
-        // section, with the same `pdf.size` line. Its number is listed, so no scanned body or
-        // member takes it.
+        // A kept compressed object whose object stream number does not fit a `u32`
+        // (`Raw::Beyond`) reads as the chain reads it: missing by ISO 32000-2 Table 15, never a
+        // member of the stream of its low 32 bits, kept only in its section, with the same
+        // `pdf.size` line. Its number is listed, so no scanned body or member takes it.
+        //
         let far = kept
             .map(|kept| &kept.entries)
             .into_iter()

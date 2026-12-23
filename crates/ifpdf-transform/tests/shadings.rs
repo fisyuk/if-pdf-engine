@@ -1,7 +1,7 @@
-//! Shadings in translatable spaces (S1-52 P3, decision 2, step 2.1): types 2 and 3 and
-//! their functions are converted to type-0 pieces, `/Background` converted, Separation and
-//! ICC = P shadings change only their space. Acceptance: ΔE00 (T13) on the shading field
-//! against the source render on P; structure of the written function.
+//! Shadings in translatable spaces: types 2 and 3 and their functions are converted to
+//! type-0 pieces, `/Background` converted, Separation and ICC = P shadings change only
+//! their space. Acceptance: ΔE00 (T13) on the shading field against the source render on
+//! P; structure of the written function.
 
 use std::sync::Arc;
 
@@ -835,9 +835,9 @@ fn direct_resource_entries() {
     }
 }
 
-/// A pattern shading inside a soft mask (brief, decision 1: masks keep their originals byte
-/// for byte): the mask group, its pattern and its RGB shading stay as they were, while the
-/// RGB shading the page paints under that mask converts (ΔE, T13).
+/// A pattern shading inside a soft mask (masks keep their originals byte for byte): the
+/// mask group, its pattern and its RGB shading stay as they were, while the RGB shading the
+/// page paints under that mask converts (ΔE, T13).
 #[test]
 fn soft_mask_shading_untouched() {
     let shading = format!(
@@ -878,11 +878,11 @@ fn soft_mask_shading_untouched() {
 }
 
 /// Brief «Checks», shadings: «a profile linear in CMYK: ±1». P is
-/// `tests/data/s152_cmyk_linear.icc` (`method/s152_linear_icc_p2.py`: A2B0 and B2A0 inverse
-/// affine maps, K = 0 out), the source an `ICCBased` copy of it with other bytes, so the
-/// conversion is the identity on CMY with K = 0 and the written pieces must reproduce the source
-/// function: plates ±1 at 8 bits against the source render over the whole field, for a type 2
-/// with a nonlinear (N = 2) function, a type 3 and a stitched hard stop.
+/// `tests/data/s152_cmyk_linear.icc` (A2B0 and B2A0 inverse affine maps, K = 0 out), the source
+/// an `ICCBased` copy of it with other bytes, so the conversion is the identity on CMY with K =
+/// 0 and the written pieces must reproduce the source function: plates ±1 at 8 bits against the
+/// source render over the whole field, for a type 2 with a nonlinear (N = 2) function, a type 3
+/// and a stitched hard stop.
 #[test]
 fn cmyk_linear_profile() {
     let linear = profile("ifpdf-transform/tests/data/s152_cmyk_linear.icc");
@@ -946,11 +946,11 @@ fn cmyk_linear_profile() {
     }
 }
 
-/// Security review 2026-12-06 (engine principle 7): the type 1 grid evaluates the colour
-/// function at 512 × 512 nodes, so nodes × the function's cost counts against
-/// `Limits::work` before the sampling starts. The same shading passes a work limit with a
-/// short program and exceeds it with a program 200 operators longer: `pdf.limit`, the
-/// document bytes unchanged.
+/// The type 1 grid evaluates the colour function at 512 × 512 nodes, so nodes × the
+/// function's cost counts against `Limits::work` before the sampling starts. The same
+/// shading passes a work limit with a short program and exceeds it with a program 200
+/// operators longer: `pdf.limit`, the document bytes unchanged.
+///
 #[test]
 fn shading_sampling_is_charged() {
     let make = |extra: usize| {
@@ -978,13 +978,13 @@ fn shading_sampling_is_charged() {
     assert_eq!(saved(&long), before);
 }
 
-/// Security review 2026-12-06, `ShadingAt::Entry` key: a direct entry of an indirect
-/// `/Shading` subdictionary is one place whichever resource dictionary names the
-/// subdictionary. The page and a form name object 5 as `/Shading`: painted in one context
-/// by both, `/Sh0` is one shading converted once; painted with another rendering intent in
-/// the form, the two contexts meet at the entry (`transform.context`), the document bytes
-/// unchanged. The same entry named `/Pattern` by the form and `/Shading` by the page (two
-/// edits of one place) refuses alike.
+/// A direct entry of an indirect `/Shading` subdictionary is one place whichever resource
+/// dictionary names the subdictionary. The page and a form name object 5 as `/Shading`:
+/// painted in one context by both, `/Sh0` is one shading converted once; painted with
+/// another rendering intent in the form, the two contexts meet at the entry
+/// (`transform.context`), the document bytes unchanged. The same entry named `/Pattern` by
+/// the form and `/Shading` by the page (two edits of one place) refuses alike.
+///
 #[test]
 fn shared_subdictionary_is_one_place() {
     let shading = format!(
@@ -1047,11 +1047,11 @@ fn shared_subdictionary_is_one_place() {
     }
 }
 
-/// Security review 2026-12-06, direct entries per paint: a paint names no resource, so a
-/// direct shading is found by comparing it with the direct entries of its dictionary. The
-/// compare counts against `Limits::work`: the same 200 paints of `/Sh0` pass a work limit
-/// beside no other entry and exceed it beside 2 000 unpainted direct entries (`pdf.limit`,
-/// the document bytes unchanged).
+/// The compare counts against `Limits::work`: the same 200 paints of `/Sh0` pass a work
+/// limit beside no other entry and exceed it beside 2 000 unpainted direct entries
+/// (`pdf.limit`, the document bytes unchanged).
+///
+///
 #[test]
 fn direct_entry_scan_is_charged() {
     let make = |others: u32| {

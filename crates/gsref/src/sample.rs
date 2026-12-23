@@ -1,8 +1,8 @@
-//! Sampled runs of row-driven test suites (S1-81-P4, addition 2): with
-//! `PDFE_SUITE_SAMPLE=<n>` a suite renders and compares only every n-th row — the rows whose
-//! index in the suite's stable order (the order of its file of rows) is a multiple of n;
-//! without the variable — every row, as before. The quick checks of executors set it; the
-//! full run and CI never do. One rule for every suite: [`Sample::keeps`].
+//! Sampled runs of row-driven test suites: with `PDFE_SUITE_SAMPLE=<n>` a suite renders and
+//! compares only every n-th row — the rows whose index in the suite's stable order (the
+//! order of its file of rows) is a multiple of n; without the variable — every row, as
+//! before. The quick checks of executors set it; the full run and CI never do. One rule for
+//! every suite: [`Sample::keeps`].
 
 /// The environment variable of the sample.
 pub const VAR: &str = "PDFE_SUITE_SAMPLE";

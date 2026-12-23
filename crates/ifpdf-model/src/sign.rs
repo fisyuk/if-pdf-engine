@@ -1,7 +1,7 @@
-//! Signatures on save (brief S1-25, R11): whether the document is signed and the `pdf.signature`
-//! warnings of the full save in `Saved::warnings`. Checking signatures and signing are out of the
-//! task. Reading signatures and permissions (`Source`, `signed`, `perms`, `docmdp`, `present`) is
-//! an API for the product's appending rules (`pdfe-incremental`, brief S1-51, T1).
+//! Signatures on save: whether the document is signed and the `pdf.signature` warnings of the
+//! full save in `Saved::warnings`. Checking signatures and signing are out of the task. Reading
+//! signatures and permissions (`Source`, `signed`, `perms`, `docmdp`, `present`) is an API for
+//! the product's appending rules (`pdfe-incremental`).
 //!
 //! A document is signed if the catalog has `/Perms` (§12.8.4), `/AcroForm /SigFlags` has bit 2
 //! AppendOnly (Table 219), or the tree `/AcroForm /Fields` has a field `/FT /Sig` with a `/V`
@@ -74,10 +74,10 @@ impl<'a> Source<'a> {
         source.map_err(|error| failed(id, &error))
     }
 
-    /// The end of the reference chain of `id` in the source (ISO 32000-2 §7.3.10; S1-180 D3): its
-    /// number and the object read there (`None` — absent); a chain that loops — the loop text.
-    /// `chains` remembers where the chain of every object of a walked path ends: the walks of one
-    /// call are linear in the file.
+    /// The end of the reference chain of `id` in the source (ISO 32000-2 §7.3.10): its number and
+    /// the object read there (`None` — absent); a chain that loops — the loop text. `chains`
+    /// remembers where the chain of every object of a walked path ends: the walks of one call are
+    /// linear in the file.
     fn reach(self, id: ObjId, chains: &mut Chains) -> Result<(ObjId, Option<Arc<Parsed>>), String> {
         let mut path = Vec::new();
         let mut seen = BTreeSet::new();
@@ -131,10 +131,10 @@ fn warning(text: String) -> Warning {
     }
 }
 
-/// A value after dereferencing, a reference chain to its end (§7.3.10; S1-180 D3): `null` (§7.3.7:
-/// the same as no key) and a reference to a missing or free object (§7.3.10) — `None`; a read
-/// error or a chain that loops — the text for the warning. A stream — `Some(Object::Null)`: 'not
-/// that type' at every call site (a dictionary, array, name or number is expected).
+/// A value after dereferencing, a reference chain to its end (§7.3.10): `null` (§7.3.7: the same
+/// as no key) and a reference to a missing or free object (§7.3.10) — `None`; a read error or a
+/// chain that loops — the text for the warning. A stream — `Some(Object::Null)`: 'not that type'
+/// at every call site (a dictionary, array, name or number is expected).
 fn resolve(
     src: Source<'_>,
     chains: &mut Chains,
@@ -310,7 +310,7 @@ fn fields(
                 if !visited.insert(id) {
                     continue;
                 }
-                // A field by a reference chain: the one at its end, once (S1-180 D3).
+                // A field by a reference chain: the one at its end, once.
                 let (end, parsed) = src.reach(id, chains)?;
                 if end != id && !visited.insert(end) {
                     continue;

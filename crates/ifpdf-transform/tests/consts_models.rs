@@ -1,8 +1,8 @@
-//! S1-72 P1, 'Constants': the written gray and RGB numbers against an independent lcms count —
-//! `tests/data/s172_consts.txt` — the output of `docs/tasks/S1-72/method/s172_consts.py` (lcms 2
-//! through ctypes, floating point, no optimization). The engine's value — `quant::unit` of the
-//! written number; the tolerance — S1-52 'Principle' (b): 2/65535 or ΔE00 ≤ 0.1 (Lab through P,
-//! Relative).
+//
+//
+//
+//
+//
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -164,10 +164,10 @@ fn check(mode: &str, space: &str, set: &str, rest: Vec<Vec<u8>>, plan: &Plan) {
 }
 
 /// DeviceCMYK (`sources.cmyk` = ISOcoated) → P with `bpc: true`. At Perceptual and
-/// Saturation `bpc: true` is the ISO 18619 mode (S1-50 landing 8, ISO 32000-2 §8.6.5.9):
-/// where the ISO 18619 matrix of the pair differs from the one of the lcms2 flag, the
-/// expectation is the facade link ISOcoated → P in that mode on the same inputs, not the
-/// lcms2 count of `s172_consts.txt`; elsewhere the two links are one (S1-50 scene 17 (b)).
+/// Saturation `bpc: true` is the ISO 18619 mode (ISO 32000-2 §8.6.5.9): where the ISO
+/// 18619 matrix of the pair differs from the one of the lcms2 flag, the expectation is the
+/// facade link ISOcoated → P in that mode on the same inputs, not the lcms2 count of
+/// `s172_consts.txt`; elsewhere the two links are one.
 fn check_cmyk_bpc(mode: &str, plan: &Plan) {
     let table = constants();
     let mut rows = table

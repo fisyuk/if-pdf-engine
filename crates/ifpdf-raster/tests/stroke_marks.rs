@@ -1,4 +1,4 @@
-//! T3 of S1-253 (D10): the marks entry [`ifpdf_raster::stroke_marks`] hands out the pieces and thin segments the
+//! The marks entry [`ifpdf_raster::stroke_marks`] hands out the pieces and thin segments the
 //! stroker paints. The reference is the stroker's own recording of the same stroke painted
 //! ([`recorded`] around [`stroke_area`]): no PDF, no render, no fill of the marks.
 
@@ -27,8 +27,8 @@ fn curve() -> Path {
     p
 }
 
-/// A closed subpath whose curve starts with `P1 = P0` (the shape of `research/22` §11.1): its
-/// vertices from a curve carry a contour 'under the join' (§7.3).
+/// A closed subpath whose curve starts with `P1 = P0`: its vertices from a curve carry a
+/// contour 'under the join' (§7.3).
 fn closed_curve() -> Path {
     let mut p = polyline(&[(2.0, 19.0)]);
     p.curve_to(2.0, 19.0, 2.5, 18.0, 6.0, 44.0);

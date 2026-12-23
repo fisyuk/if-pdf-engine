@@ -1,9 +1,9 @@
-//! Checking the bundled C slice (brief S1-17, R1; the mechanism is S1-23, item 2):
-//! `vendor/SHA256SUMS` lists the files of the patched slice with SHA-256 sums, paths from the
-//! archive root. The set of files on disk must equal the list exactly; names with a leading dot
-//! (`.DS_Store`) are skipped. The patch sums are checked against the list in `vendor/UPSTREAM`. The
-//! code is as in `ifpdf-jpeg`, plus the patch address lines and a restoration test 'archive +
-//! patches = slice' (`#[ignore]`, network).
+//! Checking the bundled C slice: `vendor/SHA256SUMS` lists the files of the patched slice with
+//! SHA-256 sums, paths from the archive root. The set of files on disk must equal the list exactly;
+//! names with a leading dot (`.DS_Store`) are skipped. The patch sums are checked against the list
+//! in `vendor/UPSTREAM`. The code is as in `ifpdf-jpeg`, plus the patch address lines and a
+//! restoration test 'archive + patches = slice' (`#[ignore]`, network).
+//!
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -261,7 +261,7 @@ fn vendor_slice_matches_archive() {
 }
 
 /// Whether the comparison with Homebrew runs: outside macOS and with `PDFE_GSREF_SKIP=1` it is
-/// skipped with a line in stderr; on macOS without Homebrew the test fails (brief S1-23, A3).
+/// skipped with a line in stderr; on macOS without Homebrew the test fails.
 pub(crate) fn homebrew_ready(test: &str) -> bool {
     if !cfg!(target_os = "macos") {
         eprintln!("{test}: skipped — the Homebrew reference libraries exist only on macOS");
@@ -386,9 +386,9 @@ fn homebrew_formula_lists_the_same_patches() {
     );
 }
 
-/// Restoring the slice (brief S1-17, R1): the archive by `UPSTREAM`, sum and size, unpacking, the
-/// `patch -p1` patches, a byte-for-byte comparison of the slice files. External `curl`, `tar`,
-/// `patch`; the folder is a temporary one outside the repository. Needs the network.
+/// Restoring the slice: the archive by `UPSTREAM`, sum and size, unpacking, the `patch -p1`
+/// patches, a byte-for-byte comparison of the slice files. External `curl`, `tar`, `patch`; the
+/// folder is a temporary one outside the repository. Needs the network.
 #[test]
 #[ignore = "needs the network: curl of the archive and patches"]
 fn vendor_slice_restores_from_archive() {

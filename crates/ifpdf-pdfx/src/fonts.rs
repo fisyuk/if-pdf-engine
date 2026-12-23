@@ -1,5 +1,5 @@
-//! Fonts of printing text (brief P3v–P6, stage C; design "P5", steps 1–3; 15930-7 §6.5):
-//! `pdfx.font.embedded`, `notdef`, `widths`, `truetype_encoding`.
+//! Fonts of printing text (design "P5", steps 1–3; 15930-7 §6.5): `pdfx.font.embedded`,
+//! `notdef`, `widths`, `truetype_encoding`.
 //!
 //! The fonts come from the P4 receiver ([`Facts::content`]): every font shown in printing content,
 //! under hidden optional content too (§6.24). Only the embedded program answers (`ifpdf-font`),
@@ -118,8 +118,8 @@ fn program(fonts: &mut Fonts<'_, '_>, text: &TextFont) -> Program {
         }
     }
     // `ifpdf-font` metrics of a CID-keyed CFF whose `FontMatrix` sits only in the FDArray scale the
-    // advance by 1000 (Ghent V50, `For QUEUE` S1-53 P5): a disagreement there is no answer (C1), an
-    // agreement stays checked (diff review P5+P6, D1).
+    // advance by 1000 (Ghent V50): a disagreement there is no answer (C1), an agreement stays
+    // checked.
     let cid_cff = program.cid && program.format == Format::Cff;
     if cid_cff && widths.as_ref().is_ok_and(|list| !list.is_empty()) {
         widths = Err(
@@ -196,7 +196,7 @@ const EMBEDDABLE: &str = "pdfx.font.embeddable";
 /// an embedded font whose `OS/2.fsType` (OpenType spec, OS/2 table, offset 8) is Restricted
 /// License embedding (bit 1 without the less restrictive bits 2 and 3), or Bitmap embedding
 /// only (bit 9) for an outline program. Only `FontFile2` and `FontFile3 /OpenType` carry
-/// `OS/2`; Type 1 and bare CFF have none: no finding (brief, C1).
+/// `OS/2`; Type 1 and bare CFF have none: no finding.
 pub(crate) fn embeddable(facts: &Facts<'_>, out: &mut Collector) {
     let content = facts.content();
     failed(content, EMBEDDABLE, out);
@@ -354,10 +354,10 @@ pub(crate) fn notdef(facts: &Facts<'_>, out: &mut Collector) {
 
 /// `pdfx.font.widths` (6.5.3, T8): the widths of the font dictionary agree with the program; Type 3
 /// `/Widths` with the `wx` of `d0`/`d1`. A rule of PDF/X-4 only: ISO 15930-1, -3, -4 and -6 hold no
-/// clause on glyph widths (S1-144 P1). It skips a font shown only in rendering mode 3: §6.5.3
-/// covers fonts "used for rendering", and mode 3 neither fills, strokes nor clips (ISO 32000-1
-/// §9.3.6; coordinator ruling on the diff review P5+P6, D4). Every other mode renders, 7 included
-/// (it clips).
+/// clause on glyph widths. It skips a font shown only in rendering mode 3: §6.5.3 covers fonts
+/// "used for rendering", and mode 3 neither fills, strokes nor clips (ISO 32000-1 §9.3.6). Every
+/// other mode renders, 7 included (it clips).
+///
 pub(crate) fn widths(facts: &Facts<'_>, out: &mut Collector) {
     let content = facts.content();
     failed(content, WIDTHS, out);
@@ -394,7 +394,7 @@ pub(crate) fn widths(facts: &Facts<'_>, out: &mut Collector) {
                     continue;
                 };
                 // `/Widths` and `wx` are in glyph space: to 1/1000 em by the `FontMatrix` (T8, the
-                // same tolerance; diff review P5+P6, D6).
+                // same tolerance).
                 let scale = type3_scale(facts, text);
                 let list: Vec<(u32, f64, f64)> = text
                     .codes

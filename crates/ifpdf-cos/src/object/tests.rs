@@ -74,9 +74,9 @@ fn duplicate_key_keeps_the_first_value_and_warns() {
     );
 }
 
-/// Brief S1-95, U1: with `RepairKind::Number` the six exponent forms gs reads are reals of the
-/// `f64` that `str::parse` gives for the token, one `pdf.repair_number`; without the kind the
-/// refusal as before; what gs does not read as a number and an infinite value stay refusals.
+/// With `RepairKind::Number` the six exponent forms gs reads are reals of the `f64` that
+/// `str::parse` gives for the token, one `pdf.repair_number`; without the kind the refusal as
+/// before; what gs does not read as a number and an infinite value stay refusals.
 #[test]
 fn exponent_numbers_with_the_kind() {
     let numbers = |source: &[u8]| {
@@ -118,8 +118,8 @@ fn exponent_numbers_with_the_kind() {
     }
 }
 
-/// Brief S1-95, R3, R4: unsigned references out of range are `null`, `#00` is the byte 0x00; one
-/// warning of each code per value, at the first place.
+/// Unsigned references out of range are `null`, `#00` is the byte 0x00; one warning of each code
+/// per value, at the first place.
 #[test]
 fn references_out_of_range_and_nul_names_are_read() {
     for (source, read, code, at) in [
@@ -224,7 +224,7 @@ fn items_beyond_the_limit_are_a_limit() {
 
 /// `Limits::value_items` is the sum of the items of arrays and the pairs of dictionaries of the
 /// whole value, the bound is inclusive; beyond it — `Limit` with the object and the offset of the
-/// item (S1-11, item 12).
+/// item.
 #[test]
 fn value_items_bound_the_whole_value() {
     let limits = Limits {
@@ -324,9 +324,9 @@ fn key_lookup_in_a_large_dictionary_is_logarithmic() {
     assert!(elapsed < std::time::Duration::from_secs(5), "{elapsed:?}");
 }
 
-/// A key quote in the text of a warning is at most 64 bytes (a re-check of the diff review of
-/// S1-11): a key of 64 bytes — whole; of 65 and of 1 000 000 — the first 64 bytes, '…' and the full
-/// length; a UTF-8 character at the boundary is not cut.
+/// A key quote in the text of a warning is at most 64 bytes: a key of 64 bytes — whole; of 65 and
+/// of 1 000 000 — the first 64 bytes, '…' and the full length; a UTF-8 character at the boundary is
+/// not cut.
 #[test]
 fn a_long_duplicate_key_is_quoted_with_its_length() {
     let warned = |key: &str| {
@@ -355,7 +355,7 @@ fn a_long_duplicate_key_is_quoted_with_its_length() {
 }
 
 /// At most 16 warnings about a repeated key in one value, the rest — in one summary warning with
-/// the same code and their number (a re-check of the diff review of S1-11, `b13`).
+/// the same code and their number.
 #[test]
 fn duplicate_key_warnings_are_capped_per_value() {
     for repeats in [16, 17, 1_000] {
@@ -385,8 +385,8 @@ fn first_operand(source: &[u8]) -> (Result<(Object, Vec<Warning>), Error>, usize
     (result, lexer.position())
 }
 
-/// A content operand is parsed by the rules of values (brief S1-12, item 11): the same value as
-/// that of `Values`, and the lexer stands after the operand.
+/// A content operand is parsed by the rules of values: the same value as that of `Values`, and
+/// the lexer stands after the operand.
 #[test]
 fn operands_follow_the_value_rules() {
     for source in [
@@ -450,7 +450,7 @@ fn real(lexeme: &[u8]) -> Real {
     real
 }
 
-/// `Real::gs`: the examples of `research/21` §1.1 and §9.3 (B01, B21, B22) are gs measurements.
+//
 #[test]
 fn gs_reading_examples() {
     assert_eq!(real(b"1000010.97").gs(), (1_000_011.0, false));
@@ -466,9 +466,9 @@ fn gs_reading_examples() {
     assert_eq!(real(b"+5.").gs(), (5.0, false));
 }
 
-/// Long fractions (`research/23` §5.1, a gs measurement): u = ⌊v·65535⌋ — 4625 for `0.070588235`
-/// and 5140 for `0.078431373`; for `f32` of the exact `0.070588235` — 4626. `0.261699855` and
-/// `0.261715114` — u 17 150 and 17 151 (`research/21` §6, H22, H23).
+/// Long fractions: u = ⌊v·65535⌋ — 4625 for `0.070588235` and 5140 for `0.078431373`; for `f32`
+/// of the exact `0.070588235` — 4626. `0.261699855` and `0.261715114` — u 17 150 and 17 151.
+///
 #[test]
 fn gs_reading_long_fractions() {
     let u = |lexeme: &[u8]| (f64::from(real(lexeme).gs().0) * 65535.0).floor() as u32;
@@ -481,8 +481,8 @@ fn gs_reading_long_fractions() {
     assert_eq!((f64::from(exact.0) * 65535.0).floor(), 4626.0);
 }
 
-/// The integer part is a signed 32-bit one (brief S1-14, R15): from 2³¹ — the gs limit, the value
-/// by the standard.
+/// The integer part is a signed 32-bit one: from 2³¹ — the gs limit, the value by the standard.
+///
 #[test]
 fn gs_reading_limits() {
     assert_eq!(
@@ -505,7 +505,7 @@ fn gs_reading_limits() {
     assert_eq!(real(b"0000000000002.5").gs(), (2.5, false));
 }
 
-/// A real token: a sign, digits before the point, the point, digits after (brief S1-37, B3).
+/// A real token: a sign, digits before the point, the point, digits after.
 fn random_real(state: &mut u64) -> Vec<u8> {
     let mut next = || {
         *state ^= *state << 13;
@@ -539,8 +539,8 @@ fn random_real(state: &mut u64) -> Vec<u8> {
     out
 }
 
-/// The fast parse of a real (S1-37, R8): bit for bit the same `f64` as `str::parse`, the same token
-/// and the same `Real::gs` — for the value from the parse and for the fast path separately.
+/// The fast parse of a real: bit for bit the same `f64` as `str::parse`, the same token and the
+/// same `Real::gs` — for the value from the parse and for the fast path separately.
 #[test]
 fn real_fast_path_equals_parse() {
     let fixed: [&[u8]; 12] = [
@@ -644,14 +644,14 @@ fn first_hex(source: &[u8]) -> usize {
         .unwrap()
 }
 
-/// T1 (brief S1-127, D1; measures `s1127_inner`, `s1127_gt`): under the gs reading a
-/// hexadecimal string with an invalid character inside an array or a dictionary operand is no
-/// item; the tokens after its bad pair are items of the same array or dictionary, the `>` met
-/// later nothing, `>>` there at a key position the closer of the dictionary. Each shape is read
-/// as its twin (the page 2 of the measured cases): the same value, the lexer at the end of the
-/// shape, one warning `pdf.gs_repair` at the first bad string, the twin's limits and errors. The
-/// shapes outside the measured reading fail at the string. `operand` and object values of a file
-/// keep the error.
+/// Under the gs reading a hexadecimal string with an invalid character inside an array or a
+/// dictionary operand is no item; the tokens after its bad pair are items of the same array or
+/// dictionary, the `>` met later nothing, `>>` there at a key position the closer of the
+/// dictionary. Each shape is read as its twin (the page 2 of the measured cases): the same
+/// value, the lexer at the end of the shape, one warning `pdf.gs_repair` at the first bad
+/// string, the twin's limits and errors. The shapes outside the measured reading fail at the
+/// string. `operand` and object values of a file keep the error.
+///
 #[test]
 fn gs_reading_of_a_bad_hexadecimal_string_inside_a_composite() {
     let gs = Object::operand_gs;
@@ -712,8 +712,8 @@ fn gs_reading_of_a_bad_hexadecimal_string_inside_a_composite() {
     assert_eq!(error.offset, Some(5));
     assert_eq!(position, 12);
 
-    // Outside the measured reading: the S1-112 refusal at the string. (`<< /A [<G1>> 2] >>`
-    // reads as `[/A 2]` since S1-149 D2 (a), (b): its T1.)
+    //
+    //
     for shape in [
         &b"<< /A <G/B /C>>>"[..],
         b"[(A) <G]> (B)]",
@@ -722,8 +722,8 @@ fn gs_reading_of_a_bad_hexadecimal_string_inside_a_composite() {
         b"[(A) <G<4Z>> (B)]",
         b"[(A) <G[<H1> ] (B)]",
         b"[(A) <G[1> 2] (B)]",
-        // The diff review of `P1`: a token of the rest the reader rejects (item 2); the
-        // reference lookahead past the `>` (item 3).
+        // A token of the rest the reader rejects (item 2); the reference lookahead past
+        // the `>` (item 3).
         b"[(A) <G)> (B)]",
         b"[<G1 %>\n0 R]",
     ] {
@@ -757,13 +757,13 @@ fn gs_reading_of_a_bad_hexadecimal_string_inside_a_composite() {
     );
 }
 
-/// T1 (brief S1-137, D1, D2; measures `s1137_twin`, `s1137_skip`, `s1137_pair`): under the gs
-/// reading a dictionary whose items do not pair is no item of its array or dictionary, read as
-/// its twin (the page 2 of the measured cases) with one warning at its first `<<`; as the operand
-/// itself it fails with its own message at its `<<`, the lexer after its last `>>`. `>>` at the
-/// `>` of a bad string in an array held only by arrays drops that array where its items do not
-/// pair (S1-149 D2 (b) widens it to any holder and reads pairing items as a dictionary: the
-/// S1-149 T1 rows). Every other fault and `operand` as before.
+/// Under the gs reading a dictionary whose items do not pair is no item of its array or
+/// dictionary, read as its twin (the page 2 of the measured cases) with one warning at its first
+/// `<<`; as the operand itself it fails with its own message at its `<<`, the lexer after its
+/// last `>>`. `>>` at the `>` of a bad string in an array held only by arrays drops that array
+/// where its items do not pair. Every other fault and `operand` as before.
+///
+///
 #[test]
 fn gs_reading_drops_an_unpaired_dictionary() {
     let gs = Object::operand_gs;
@@ -851,7 +851,7 @@ fn gs_reading_drops_an_unpaired_dictionary() {
         );
     }
 
-    // An array held by a dictionary and nested items that pair: S1-149 D2 (b), its T1.
+    //
 
     // Kept: an unclosed dictionary, any other fault of an item.
     let error = first_with(b"<< /A", &all, gs).0.unwrap_err();
@@ -887,15 +887,15 @@ fn gs_reading_drops_an_unpaired_dictionary() {
     }
 }
 
-/// T1 (brief S1-149, D2 (a) to (c); measures `s1149_more` `t_dash`, `t_tj`, `s1149_a` `s_*`):
-/// under the gs reading a `]` closes the innermost open dictionary as an array of the items read
+/// Under the gs reading a `]` closes the innermost open dictionary as an array of the items read
 /// since its `<<`, at any depth, the lexer after it (a `>>` written for that dictionary is left to
 /// the holder, here the run); `>>` at the `>` of a bad string in an array below the operand's own
 /// drops the array whose items do not pair and reads one whose items pair as a dictionary,
 /// whatever its holders; a `]` at the own level of an inline image dictionary is no item. One
-/// warning per value; `operand` refuses as before. Catches the close at the top level only, the
-/// S1-137 holder restriction kept, items lost or reordered, the `>>` after the close eaten, the
-/// pairing case still refusing, the inline `]` refusing.
+/// warning per value; `operand` refuses as before.
+///
+///
+///
 #[test]
 fn gs_reading_closes_the_innermost_composite() {
     let gs = Object::operand_gs;
@@ -930,8 +930,8 @@ fn gs_reading_closes_the_innermost_composite() {
         assert_eq!(shape[position..].trim_ascii_start(), after, "{name}");
         assert_eq!(closed(&warnings), warned, "{name}: {warnings:?}");
     }
-    // T2 of S1-153, D8 (a): the repeated key of the pairing items is warned once, as a
-    // dictionary's (`duplicate_key_keeps_the_first_value_and_warns`).
+    // The repeated key of the pairing items is warned once, as a dictionary's
+    // (`duplicate_key_keeps_the_first_value_and_warns`).
     let (result, _) = first_with(b"[12 [/A 1 /A <G6>> 3]] d", &all, gs);
     let warnings = result.unwrap().1;
     let repeats = warnings.iter().filter(|w| w.code == "pdf.duplicate_key");
@@ -953,13 +953,13 @@ fn gs_reading_closes_the_innermost_composite() {
     }
 }
 
-/// T1 of S1-153 (D5 (a), D6, D7; measures `s1153_shapes`, `s1153_fix`, `s1153_more`): under the
-/// gs reading a content name holding `#00` and a reference out of range up to 4294967299 are read
-/// as in an object (the warnings of `references_out_of_range_and_nul_names_are_read`), and a word
-/// in exponent form beyond the 32-bit float range is the real 0 (`3e38`, within it, keeps its
-/// value). `operand` and the object path keep their errors. Catches the content flag kept under
-/// the gs reading, the D6 bounds off by one or open, the f64 bound instead of the f32 one, the
-/// object path changed.
+/// Under the gs reading a content name holding `#00` and a reference out of range up to
+/// 4294967299 are read as in an object (the warnings of
+/// `references_out_of_range_and_nul_names_are_read`), and a word in exponent form beyond the
+/// 32-bit float range is the real 0 (`3e38`, within it, keeps its value). `operand` and the
+/// object path keep their errors. Catches the content flag kept under the gs reading, the D6
+/// bounds off by one or open, the f64 bound instead of the f32 one, the object path changed.
+///
 #[test]
 fn gs_reading_of_names_references_and_exponents() {
     let all = Limits::default();
@@ -985,8 +985,8 @@ fn gs_reading_of_names_references_and_exponents() {
         assert_eq!(object, Object::Array(vec![Object::Null]), "{name}");
         assert_eq!(codes(&warnings), ["pdf.reference_range"], "{name}");
     }
-    // D3 of S1-160 (measures `s1160_main`, `s1160_more`, `r_*`): beyond 4294967299, bare or an
-    // item of an array operand, null with its own warning; nested or in a dictionary an error.
+    // Beyond 4294967299, bare or an item of an array operand, null with its own warning;
+    // nested or in a dictionary an error.
     let beyond = |warnings: &[Warning]| {
         warnings.len() == 1
             && warnings[0].code == "pdf.gs_repair"
@@ -1023,8 +1023,8 @@ fn gs_reading_of_names_references_and_exponents() {
     assert!(error.message.contains("invalid reference N G R"), "{error}");
     assert!(read(b"[1 70000 R]", operand).is_err());
 
-    // D2 of S1-160 (measures `s1160_main`, `l_*`): an integer beyond 64 bits that is the operand
-    // itself is the real of its value; inside an array or a dictionary an error, as with `operand`.
+    // An integer beyond 64 bits that is the operand itself is the real of its value; inside an
+    // array or a dictionary an error, as with `operand`.
     let long = format!("1{}", "0".repeat(30));
     let (object, warnings) = read(long.as_bytes(), Object::operand_gs).unwrap();
     assert!(
@@ -1067,14 +1067,14 @@ fn gs_reading_of_names_references_and_exponents() {
     );
 }
 
-/// T2 (brief S1-165, D2; measures `s1165_main`, `kq_*`, `pl_*`; `s1165_more`, `pl_i357r5`,
-/// `pl_i512`, `pl_i600`; gs drops the first 256 characters of a content number token, repeating
-/// while 256 or more remain). (a) A valid number of 256 characters keeps its value under both
-/// readers, with the length warning; 255 characters have none. (b) Under `operand_gs` an unsigned
-/// integer token beyond the f64 range is read from what follows its first 256·(N div 256)
-/// characters; nothing left is null with the drop warning. A signed token, an array item and
-/// `operand` keep the refusal. Catches the bound off by one, the chunk count wrong, (b) applied to
-/// signed tokens, inside arrays or without the gs reading.
+/// T2 (`s1165_more`, `pl_i357r5`, `pl_i512`, `pl_i600`; gs drops the first 256 characters of a
+/// content number token, repeating while 256 or more remain). (a) A valid number of 256 characters
+/// keeps its value under both readers, with the length warning; 255 characters have none. (b)
+/// Under `operand_gs` an unsigned integer token beyond the f64 range is read from what follows its
+/// first 256·(N div 256) characters; nothing left is null with the drop warning. A signed token,
+/// an array item and `operand` keep the refusal. Catches the bound off by one, the chunk count
+/// wrong, (b) applied to signed tokens, inside arrays or without the gs reading.
+///
 #[test]
 fn long_number_tokens() {
     let all = Limits::default();

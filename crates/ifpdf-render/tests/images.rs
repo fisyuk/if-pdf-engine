@@ -1,11 +1,11 @@
-//! A3: gs synthetics of images (brief S1-17). The plate hashes are in `tests/images.tsv`: a row per
-//! case × mode × device × resolution — the name, the mode (`normal`, `draft`), the device, ppi, the
-//! sha256 of the input, the size, the hash of the plate set (as in `tests/synthetic.rs`; for
-//! `psdcmyk16` — with the free slots of the shared buffer, as in `tests/color.rs`) or the
-//! expectation (`not_ready`). A hash with the prefix `smooth:` is own: for a case with
-//! `/Interpolate` the own raster is not byte-equal to gs, but 'matched within tolerance' by the
-//! 'smooth colour' class of S1-19 with the source 'interpolation' (brief R14, A3: DeviceGray on
-//! `psdcmyk16` — |Δ| ≤ 2).
+//! A3: gs synthetics of images. The plate hashes are in `tests/images.tsv`: a row per case × mode ×
+//! device × resolution — the name, the mode (`normal`, `draft`), the device, ppi, the sha256 of the
+//! input, the size, the hash of the plate set (as in `tests/synthetic.rs`; for `psdcmyk16` — with
+//! the free slots of the shared buffer, as in `tests/color.rs`) or the expectation (`not_ready`).
+//!
+//!
+//!
+//!
 //!
 //! - `hashes` — everywhere, without gs: the own render against the file.
 //! - `with_gs` — on macOS: the gs reference (the recipe with the profiles `gsref.txt`, the cache
@@ -14,14 +14,14 @@
 //! - Regeneration of the file — only from the gs references: `PDFE_RENDER_REGEN=1 cargo test
 //!   --release -p ifpdf-render --test images`.
 //!
-//! The cases — `images/cases.rs`: the table of `research/24` §9 and the families G, Z, M, I, D with
-//! a seed (brief A3). A case `Expect::StandardAs` is drawn by the standard where gs contradicts it:
-//! the file row is the hash of the gs reference of the twin (equal to the own), and `with_gs`
-//! additionally requires that the gs reference of the page itself differ from the own.
+//! A case `Expect::StandardAs` is drawn by the standard where gs contradicts it: the file row is
+//! the hash of the gs reference of the twin (equal to the own), and `with_gs` additionally requires
+//! that the gs reference of the page itself differ from the own.
+//!
 //!
 //! Catches: an image raster of the own render ≠ gs (decode, masks, `/Matte`, colour key,
 //! interpolation); axes: 72/150/300/600 ppi — image resampling and interpolation read the scale;
-//! `psdcmyk16` — 16-bit samples of the image colour path (S1-81-P6).
+//! `psdcmyk16` — 16-bit samples of the image colour path.
 
 #[path = "images/cases.rs"]
 mod cases;
@@ -157,7 +157,7 @@ fn ours_with(
 /// Page 1 of `pdf` rendered with `options`.
 fn rendered(pdf: &[u8], options: &Options) -> Result<Rendered, Error> {
     // An open error is the job's outcome; an opened document is opened again through
-    // `common::open`, so the kept check of `common::render` reaches it (brief S1-178 P2).
+    // `common::open`, so the kept check of `common::render` reaches it.
     ifpdf_model::Document::open(
         ifpdf_model::Bytes::from(pdf.to_vec()),
         &ifpdf_model::Limits::default(),
@@ -168,9 +168,9 @@ fn rendered(pdf: &[u8], options: &Options) -> Result<Rendered, Error> {
     render(&doc, &page, options)
 }
 
-/// The own render of a job as the checks take it (S1-81-P6, pattern 1): plate hash, size,
-/// plate names, warning codes and counts. `hashes` and `with_gs` share one render per input
-/// and options ([`common::shared::memo`]); a difference renders again for its dump.
+/// The own render of a job as the checks take it: plate hash, size, plate names, warning
+/// codes and counts. `hashes` and `with_gs` share one render per input and options
+/// ([`common::shared::memo`]); a difference renders again for its dump.
 #[derive(Clone)]
 struct Seen {
     hash: String,
@@ -215,10 +215,10 @@ fn seen(job: &Job<'_>, smooth: bool, mut options: Options) -> Result<Seen, Error
     common::shared::memo(&job.case.pdf, &options, own)
 }
 
-/// Rows that left 'matched' by the S1-50 kind (brief S1-50, 'Sets with gs references'; the variant
-/// by row, [`common::KindRow`]; the rows with a gs reference — `normal`, for the G kinds —
-/// `draft`): the file holds the gs hash; own ≠ it, the kind count > 0, the render with the kind in
-/// the set = it.
+//
+//
+//
+//
 const KIND_ROWS: &[KindRow] = &[
     KindRow {
         case: "Д-jpx07-gray12",
@@ -2238,16 +2238,16 @@ const KIND_ROWS: &[KindRow] = &[
     },
 ];
 
-/// Reason for the `tiffsep` rows (kind Ts1; brief S1-50, part 1).
+/// Reason for the `tiffsep` rows (kind Ts1).
 const WHY8: &str = "DeviceGray of images (samples, Indexed base, alternate) — K = 1 − g (ISO 32000-2 §10.3.2 → §10.4.2.3); gs — the K curve: at 8 bits they differ on the samples of 16 bits, on interpolation and at an intent other than Relative";
-/// Reason for the JPX `colr` 17 rows beyond the gs table (kind Ts1; S1-280 P3 M4.4).
+/// Reason for the JPX `colr` 17 rows beyond the gs table (kind Ts1).
 const WHY_JPX17: &str = "JPX colr 17 beyond 8 bits drawn in its space (ISO 32000-2 §7.4.9), an ICCBased of sGrey-v4.icc by its profile; gs draws no such JPX (K11), and its twin over the gray profile's bytes as DeviceGray, the K curve";
 /// Reason for the `psdcmyk16` rows (kind Ts1).
 const WHY16: &str = "DeviceGray of images (samples, Indexed base, alternate) — K = 1 − g (ISO 32000-2 §10.3.2 → §10.4.2.3); gs — the K curve, at 16 bits it differs from the light edge and at an intent other than Relative";
 
-/// 'Matched' rows with an exact Ts1 sub-count (brief S1-50; coordinator's decision 4 of the third
-/// stop of part 1): an 8-bit DeviceGray image — an event by the table of 2^bpc tones, and the
-/// visible samples by the gs curve and by K = 1 − g are equal.
+/// 'Matched' rows with an exact Ts1 sub-count: an 8-bit DeviceGray image — an event by the table
+/// of 2^bpc tones, and the visible samples by the gs curve and by K = 1 − g are equal.
+///
 const GRAY_SAME: &[SameRow] = &[
     SameRow {
         case: "Г051",
@@ -2354,8 +2354,8 @@ fn own_result(job: &Job<'_>) -> Result<(String, String), String> {
                 r.codes
             ))
         }
-        // 'Matched' — without the S1-50 kind count, except the 'first event' of Ts1 (brief S1-50);
-        // for the rows of [`GRAY_SAME`] the exact Ts1 sub-count is mandatory.
+        //
+        //
         (None, Ok(r))
             if matches!(job.case.expect, Expect::Match | Expect::Repair)
                 && !job.draft
@@ -2491,8 +2491,8 @@ fn selected() -> Vec<Case> {
         .collect()
 }
 
-/// The families are not smaller than in the A3 brief: G ≥ 600, Z ≥ 80, M ≥ 40, I ≥ 60, D ≥ 80; the
-/// names are distinct.
+//
+//
 #[test]
 fn families_have_brief_sizes() {
     let all = cases::all();
@@ -2558,7 +2558,7 @@ fn hashes() {
 /// 'matched within tolerance' by the 'smooth colour' (the own hash), `Err` — a discrepancy.
 fn against(job: &Job<'_>, reference: &gsref::Rendered) -> Result<Option<String>, String> {
     let thresholds = gsref::Thresholds::default();
-    // A variant row (brief S1-50): the render with the kind in the set is compared with gs.
+    // A variant row: the render with the kind in the set is compared with gs.
     let options = match kind_of(job) {
         Some(row) => with_kind(&job.options(), row),
         None => job.options(),
@@ -2580,8 +2580,8 @@ fn against(job: &Job<'_>, reference: &gsref::Rendered) -> Result<Option<String>,
     if job.case.smooth && results.verdict() == gsref::Verdict::Tolerance {
         return Ok(Some(own));
     }
-    // JPX `colr` 16 (brief R11): 'rounding' on `tiffsep`, on `psdcmyk16` — a discrepancy of at most
-    // 257 (measurement M4 of step 7: 1 and 20).
+    // JPX `colr` 16: 'rounding' on `tiffsep`, on `psdcmyk16` — a discrepancy of at most 257
+    // (measurement M4 of step 7: 1 and 20).
     let close = match job.device {
         Device::Tiffsep => results.verdict() == gsref::Verdict::Tolerance,
         Device::Psd16 => results.units.iter().all(|u| u.real_maxd <= 257),
@@ -2653,8 +2653,8 @@ fn with_gs() {
     let cache = images_cache();
     let inputs = Temp::new("images-inputs");
     let file = read_file();
-    // References — one gs process at a time (load rules, Ilya's decision of 2026-11-29): first all
-    // in order, then the comparison of the own render in 4 threads.
+    // References — one gs process at a time (load rules): first all in order, then the comparison
+    // of the own render in 4 threads.
     let references: Vec<Option<Result<gsref::Rendered, String>>> = jobs
         .iter()
         .map(|job| {
@@ -2745,8 +2745,8 @@ fn with_gs() {
                             Some((format!("{prefix}:{own}"), size))
                         }
                         // By the standard there is no equivalent input: a known discrepancy.
-                        // A variant row (brief S1-50): the file holds the own hash with the kind in
-                        // the set.
+                        // A variant row: the file holds the own hash with the kind in the set.
+                        //
                         Err(_) if job.case.standard.is_some() => match kind_of(job) {
                             Some(row) => match kind_hash(job, row) {
                                 Ok(own) => Some((format!("std:{own}"), size)),

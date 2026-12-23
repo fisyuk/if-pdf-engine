@@ -1,7 +1,7 @@
-//! The PDF version change of a whole document (brief S1-88, design T303–T306): the census of the
-//! features above a target version ([`census`]), lowering to PDF 1.3–1.6 ([`lower`]) and raising
-//! to PDF 2.0 ([`raise_to_2`]). Shared by the CLI (`pdfwrite -dCompatibilityLevel`) and
-//! `ifpdf-pdfx` (the PDF/X-1a and X-3 modes write PDF 1.3).
+//! The PDF version change of a whole document: the census of the features above a target version
+//! ([`census`]), lowering to PDF 1.3–1.6 ([`lower`]) and raising to PDF 2.0 ([`raise_to_2`]).
+//! Shared by the CLI (`pdfwrite -dCompatibilityLevel`) and `ifpdf-pdfx` (the PDF/X-1a and X-3
+//! modes write PDF 1.3).
 //!
 //! A feature introduced after the target stays when a reader of the target, ignoring it, prints the
 //! same page (ISO 15930-3, D.1); else the change converts it where the engine has the conversion
@@ -264,7 +264,7 @@ pub fn lower(doc: &mut Document, change: &Lower, limits: &Limits) -> Result<Lowe
 
 /// Raises the document to PDF 2.0 (T305): the header becomes 2.0 and nothing else changes. An
 /// `ExtGState` reachable from a page with `/TR`, or with `/TR2` other than `/Default`, refuses
-/// ([`LOWER`]): applying transfer functions is the queue line of `-dTransferFunctionInfo=/Apply`.
+/// ([`LOWER`]): applying transfer functions is the open item of `-dTransferFunctionInfo=/Apply`.
 pub fn raise_to_2(doc: &mut Document) -> Result<(), Error> {
     if let Some((id, key)) = transfer(doc)? {
         return Err(Error {

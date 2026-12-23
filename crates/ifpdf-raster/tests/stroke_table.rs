@@ -1,11 +1,11 @@
-//! A harness of the `research/22` §15 table without the device (brief S1-24, R16): the stream —
-//! through the `ifpdf-content` interpreter (numbers and `cm` as in the engine), the path, clip,
-//! fill and stroke — through `ifpdf-raster`. The result is the Black plate canon of §15 (a painted
-//! pixel — colourant ≥ 1; in all cases the colour is `0 G`/`0 g`), compared with the table. The
-//! inputs — `stroke_table.tsv`: the rows of §15 and of the measurements (`method/cases22.py`, numbers
-//! without editing). The cases where the engine by the standard diverges from gs are [`STANDARD`]:
-//! the expectation there is the gs result on the equivalent input. gs is not needed by the harness:
-//! it runs in CI on Linux and Windows too.
+//! The stream — through the `ifpdf-content` interpreter (numbers and `cm` as in the engine), the
+//! path, clip, fill and stroke — through `ifpdf-raster`. The result is the Black plate canon of §15
+//! (a painted pixel — colourant ≥ 1; in all cases the colour is `0 G`/`0 g`), compared with the
+//! table. The inputs — `stroke_table.tsv`: the rows of §15 and of the measurements. The cases where
+//! the engine by the standard diverges from gs are [`STANDARD`]: the expectation there is the gs
+//! result on the equivalent input. gs is not needed by the harness: it runs in CI on Linux and
+//! Windows too.
+//!
 
 use std::sync::Arc;
 
@@ -51,7 +51,7 @@ fn cases() -> Vec<Case> {
         .collect()
 }
 
-/// The body of `/G0` by the SA column (`research/22` §15; `cases22.py`, `extg_of`).
+/// The body of `/G0` by the SA column (`cases22.py`, `extg_of`).
 fn extg(sa: &str) -> Option<String> {
     match sa {
         "true" | "false" => Some(format!("<< /SA {sa} >>")),
@@ -87,9 +87,9 @@ fn pdf(case: &Case) -> Vec<u8> {
     ])
 }
 
-/// The page geometry `MediaBox [0 0 W H]` without `/Rotate` (`research/21` §1.2, §1.3, §1.6): the
-/// raster size, the device matrix, the default clip. In step 4 — compared with
-/// `ifpdf_render::geometry`.
+/// The page geometry `MediaBox [0 0 W H]` without `/Rotate`: the raster size, the device matrix,
+/// the default clip. In step 4 — compared with `ifpdf_render::geometry`.
+///
 struct Geometry {
     width: u32,
     height: u32,
@@ -165,7 +165,7 @@ struct Painter {
     frame: Frame,
     ppi: u32,
     mode: Mode,
-    /// gs mode (`Stroke::gs`, diff review of steps 4–5, item 2).
+    /// gs mode (`Stroke::gs`).
     gs: bool,
     plane: Vec<bool>,
     gradient: Gradient,
@@ -204,7 +204,7 @@ impl Painter {
     }
 
     /// The clip chain area; the flattening tolerance is each node's own, from the moment the clip
-    /// was set (S1-14).
+    /// was set.
     fn area(&self, node: &Arc<Clip>) -> Area {
         match &**node {
             Clip::Page => Area::Rect(self.geo.clip),
@@ -453,32 +453,32 @@ fn polyline(case: &Case) -> bool {
 enum Equivalent {
     /// A stream of the same size and resolution; the gs result is in [`STANDARD`].
     Ops(&'static str),
-    /// A 'contour' table row (the dump `contour_rows` that built it is deleted, S1-81-P5): its own
-    /// piece contour fill at 72 ppi; the gs result is in the row itself.
+    /// A 'contour' table row (the dump `contour_rows` that built it is deleted): its own piece
+    /// contour fill at 72 ppi; the gs result is in the row itself.
     Row(&'static str),
     /// No: only the count.
     None,
 }
 
-/// The reason for a thin non-zero stroke (the coordinator's answer of 2026-11-29, `review.md`).
-const THIN: &str = "ISO 32000-1 §10.6.4: non-zero width — every touched pixel; gs has a thin path (research/22 §4.1, §4.2); gs input — a contour of pieces by fill";
-/// The same for an axial segment with a non-uniform matrix (`research/22` §3 item 6).
-const THIN_AXIS: &str = "ISO 32000-1 §10.6.4: non-zero width — every touched pixel; in gs an axial segment of a non-uniform matrix is thin (research/22 §3 item 6); gs input — a contour of pieces by fill";
+/// The reason for a thin non-zero stroke.
+const THIN: &str = "ISO 32000-1 §10.6.4: non-zero width — every touched pixel; gs has a thin path; gs input — a contour of pieces by fill";
+/// The same for an axial segment with a non-uniform matrix.
+const THIN_AXIS: &str = "ISO 32000-1 §10.6.4: non-zero width — every touched pixel; in gs an axial segment of a non-uniform matrix is thin; gs input — a contour of pieces by fill";
 
-/// Known divergences from gs (Ilya's decision of 2026-11-29 'the standard overrides gs';
-/// `docs/tasks/S1-24/measurements.md` §8): the case, the gs-equivalent input (the same picture by
-/// the standard, no divergence in gs), the gs result on it (`method/gs.py`, `page_summary`, the run
-/// of 2026-11-29; for [`Equivalent::Row`] — in the row), the reason. Our own result on the case and
-/// on the equivalent input must equal the gs result; in `StrokeWork::gs_differs` the case is
-/// counted, and `StrokeWork::kinds` has the kind of its reason (brief S1-151, T1): `dash` for the
-/// §8.4.3.6 rows, `thin` for [`THIN`] and [`THIN_AXIS`]. No equivalent input —
-/// [`Equivalent::None`]: then only the count and the kind.
+/// Known divergences from gs: the case, the gs-equivalent input (the same picture by the standard,
+/// no divergence in gs), the gs result on it (for [`Equivalent::Row`] — in the row), the reason.
+/// Our own result on the case and on the equivalent input must equal the gs result; in
+/// `StrokeWork::gs_differs` the case is counted, and `StrokeWork::kinds` has the kind of its
+/// reason: `dash` for the §8.4.3.6 rows, `thin` for [`THIN`] and [`THIN_AXIS`]. No equivalent input
+/// — [`Equivalent::None`]: then only the count and the kind.
 ///
-/// Diff review of steps 4–5 (the coordinator's decisions): a thin non-zero width with adjustment —
-/// a thin path, as in gs (§10.6.5), the √2 band — as in gs; the cases A18, A19, A30, A36, I3, I5,
-/// I11, TL-1, TL-2 (the harness adjustment below 150 ppi), G9 and G10 are compared with the gs
-/// canon directly. The 'contour' rows of the first nine remain ordinary cases: the contour fill
-/// against gs.
+///
+///
+/// A thin non-zero width with adjustment — a thin path, as in gs (§10.6.5), the √2 band — as in
+/// gs; the cases A18, A19, A30, A36, I3, I5, I11, TL-1, TL-2 (the harness adjustment below 150
+/// ppi), G9 and G10 are compared with the gs canon directly. The 'contour' rows of the first nine
+/// remain ordinary cases: the contour fill against gs.
+///
 const STANDARD: [(&str, Equivalent, &str, &str); 16] = [
     (
         "Ж23",
@@ -550,7 +550,7 @@ fn check(select: impl Fn(&Case) -> bool) -> (usize, Vec<String>) {
             STANDARD.iter().find(|(name, ..)| *name == case.name)
         {
             let ours = render(case, Mode::Direct);
-            // The kind of the reason (brief S1-151, T1); a row may carry a second kind.
+            // The kind of the reason; a row may carry a second kind.
             let kind = |work: &StrokeWork| {
                 if reason.starts_with("§8.4.3.6") {
                     work.kinds.dash
@@ -633,11 +633,11 @@ fn table_polylines() {
     );
 }
 
-/// Diff review of steps 4–5, item 1: with adjustment a non-zero width thinner than a pixel is a
-/// single-pixel line (ISO 32000-1 §10.6.5), the gs thin path. The diagonal A30 (`0.9999 w` at 53°,
-/// 72 ppi, harness adjustment) — a pixel per row, the gs canon §15, no count. The same stream
-/// without adjustment (`/SA false`) — every touched pixel (§10.6.4): more than a pixel in a row,
-/// count 1. The rollback (the thin path only for `0 w`) fails the test.
+/// With adjustment a non-zero width thinner than a pixel is a single-pixel line (ISO 32000-1
+/// §10.6.5), the gs thin path. The diagonal A30 (`0.9999 w` at 53°, 72 ppi, harness adjustment) —
+/// a pixel per row, the gs canon §15, no count. The same stream without adjustment (`/SA false`) —
+/// every touched pixel (§10.6.4): more than a pixel in a row, count 1. The rollback (the thin path
+/// only for `0 w`) fails the test.
 #[test]
 fn thin_with_adjust_is_single_pixel_line() {
     let all = cases();
@@ -667,12 +667,12 @@ fn thin_with_adjust_is_single_pixel_line() {
     assert_eq!(counted, 1);
 }
 
-/// gs mode (diff review of steps 4–5, item 2; repeated review, item 2): each table row — both the
-/// [`STANDARD`] cases and the 'contour' rows — in gs mode equals the gs canon from the table,
-/// count 0. The rasterizer switches: a fine dash (Zh23, Zh25, Zh27, Zh29, Zh49), the `a[0]`
-/// error (Zh41), a thin path without adjustment (A21, A22 at 150 ppi, A24…A28 above, Z8, G25,
-/// G26, I16 — with `/SA false` or without `/SA` at 150 ppi and above). The rollback of any of
-/// the three fails the test (`a[0]` — on Zh41).
+/// gs mode: each table row — both the [`STANDARD`] cases and the 'contour' rows — in gs mode
+/// equals the gs canon from the table, count 0. The rasterizer switches: a fine dash (Zh23, Zh25,
+/// Zh27, Zh29, Zh49), the `a[0]` error (Zh41), a thin path without adjustment (A21, A22 at 150
+/// ppi, A24…A28 above, Z8, G25, G26, I16 — with `/SA false` or without `/SA` at 150 ppi and
+/// above). The rollback of any of the three fails the test (`a[0]` — on Zh41).
+///
 #[test]
 fn gs_mode_equals_gs_canon() {
     let all = cases();

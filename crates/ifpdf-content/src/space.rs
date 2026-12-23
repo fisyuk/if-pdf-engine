@@ -23,55 +23,55 @@ const INDEXED_NO_TABLE: &str = "Indexed has no table";
 const INDEXED_NOT_A_TABLE: &str = "Indexed table is neither a string nor a stream";
 
 /// The parse refusal past the nesting limit [`DEPTH`]: not measured, it keeps refusing at every
-/// site (brief S1-138, D1).
+/// site.
 const NESTED_TOO_DEEPLY: &str = "colour space is nested too deeply";
 
 /// The parse refusal of a Separation or DeviceN alternate that is Pattern (ISO 32000-2 §8.6.6.4):
-/// gs skips `cs` and does not draw an image in such a space (S1-138 measures `s1138_more`
-/// `o_sepaltpat`, `s1138_gap` `dn_altpat`).
+/// gs skips `cs` and does not draw an image in such a space.
+///
 const ALTERNATE_PATTERN: &str = "alternate colour space is Pattern";
 
 /// The parse refusal of a Separation or DeviceN alternate that is a Separation outside the reading
 /// of [`Reading::inner`] (ISO 32000-2 §8.6.6.4): a Separation alternate below the top of the
 /// space, a chain of special alternates, an outer `All` or `None` (an inner one is read). Not
-/// measured, it keeps refusing at every site (brief S1-148, D1); it is also the refusal the other sites keep
-/// for that reading, and the one of a `/Colorants` entry ([`parse_entry`]).
+/// measured, it keeps refusing at every site; it is also the refusal the other sites keep for that
+/// reading, and the one of a `/Colorants` entry ([`parse_entry`]).
 const ALTERNATE_NOT_DEVICE_OR_CIE: &str = "alternate colour space is neither device nor CIE";
 
 /// The parse refusal of a Separation or DeviceN alternate that is `/Indexed` or DeviceN (ISO
-/// 32000-2 §8.6.6.4): gs skips `cs` and does not draw an image in such a space (brief S1-148, D1;
-/// measures `s1148` `alt_sepdn`, `alt_sepix`, `alt_dndn`, `s1148b` `alt_dnix_*`).
+/// 32000-2 §8.6.6.4): gs skips `cs` and does not draw an image in such a space (measures `s1148`
+/// `alt_sepdn`, `alt_sepix`, `alt_dndn`, `s1148b` `alt_dnix_*`).
 const ALTERNATE_INDEXED_OR_DEVICEN: &str = "alternate colour space is Indexed or DeviceN";
 
 /// The part of the parse refusal of an inner Separation `/All` or `/None` over a broken CalRGB or
-/// CalGray that follows the fault's text (brief S1-252, P3h H2).
+/// CalGray that follows the fault's text.
 const INNER_CAL_FAULT: &str = ", under the inner Separation /";
 
 /// The start of the parse refusal of a DeviceN `/Process /ColorSpace` that is, or is an `/All`
-/// over, a broken CalRGB or CalGray (brief S1-252, P3h H2), and the words before the fault's text.
+/// over, a broken CalRGB or CalGray, and the words before the fault's text.
 const PROCESS_CAL_FAULT: (&str, &str) =
     ("DeviceN /Process /ColorSpace", " a broken CIE dictionary: ");
 
 /// The refusal an image or an inline image gives in a space read as the inner Separation of its
-/// Separation alternate ([`Reading::inner`]): gs does not draw it (brief S1-148, D1; measure
-/// `s1148` `alt_*_img`).
+/// Separation alternate ([`Reading::inner`]): gs does not draw it (measure `s1148`
+/// `alt_*_img`).
 pub(crate) const ALTERNATE_SEPARATION_IMAGE: &str = "Separation alternate of a Separation or DeviceN (ISO 32000-2 §8.6.6.4): the image is not drawn";
 
 /// The refusal of a Lab space whose `/Range` is not an array of four numbers (ISO 32000-2
-/// §8.6.5.4): gs reads it as a space of an unknown family at every measured site (brief S1-172,
-/// D6; measure `s1172_more` `lab_*`).
+/// §8.6.5.4): gs reads it as a space of an unknown family at every measured site.
+///
 pub(crate) const LAB_RANGE_BROKEN: &str =
     "Lab /Range is not an array of 4 numbers (ISO 32000-2 8.6.5.4)";
 
 /// The note of an `/Indexed` space whose table is shorter than (hival + 1)·m bytes (ISO 32000-2
 /// §8.6.6.3), the text of the converter's refusal: at `cs`, `CS` and an image gs reads the missing
-/// bytes as 0 and stops on it under `-dPDFSTOPONERROR` (brief S1-148, D7; measure `s1148` `sh_*`).
+/// bytes as 0 and stops on it under `-dPDFSTOPONERROR` (measure `s1148` `sh_*`).
 pub(crate) const SHORT_TABLE: &str =
     "Indexed table is shorter than (hival + 1)·m bytes (ISO 32000-2 §8.6.6.3)";
 
-/// Whether the top of `space` is an `/Indexed` whose table is shorter than (hival + 1)·m bytes
-/// (brief S1-148, D7): a string by its length, a stream by its decoded length through
-/// [`Reads::table_len`]. A length that is not learnt is not short: the use keeps refusing.
+/// Whether the top of `space` is an `/Indexed` whose table is shorter than (hival + 1)·m
+/// bytes: a string by its length, a stream by its decoded length through [`Reads::table_len`].
+/// A length that is not learnt is not short: the use keeps refusing.
 pub(crate) fn short_table(reads: &mut dyn Reads, space: &ColorSpace) -> bool {
     let ColorSpace::Indexed {
         base,
@@ -95,17 +95,17 @@ pub(crate) fn short_table(reads: &mut dyn Reads, space: &ColorSpace) -> bool {
 
 /// The start of a parse refusal for a member of the space (an `/Indexed` base or lookup, an
 /// ICCBased profile, a Separation or DeviceN alternate) whose reference leads to an object above
-/// `/Size`: missing by ISO 32000-2 Table 15, where gs reads the object (brief S1-148, D4).
+/// `/Size`: missing by ISO 32000-2 Table 15, where gs reads the object.
 const ABOVE_SIZE: &str = "is above /Size: missing (ISO 32000-2 Table 15), ";
 
 /// Whether a parse refusal is a member above `/Size` ([`ABOVE_SIZE`]): at `cs`, `CS` and an image
-/// a `pdf.by_standard` note, never a stop (brief S1-148, D4).
+/// a `pdf.by_standard` note, never a stop.
 pub(crate) fn above_size(refusal: &str) -> bool {
     refusal.starts_with("object ") && refusal.contains(ABOVE_SIZE)
 }
 
 /// A parse refusal as the sites outside `cs`, `CS` and an image give it: without the above-`/Size`
-/// start of [`above_size`] (brief S1-148, D4: they keep their refusal text).
+/// start of [`above_size`] (they keep their refusal text).
 fn plain(refusal: Refusal) -> Refusal {
     if above_size(&refusal)
         && let Some(at) = refusal.find(ABOVE_SIZE)
@@ -117,26 +117,26 @@ fn plain(refusal: Refusal) -> Refusal {
 
 /// Whether a parse refusal of [`parse`] keeps refusing where a space that does not parse is
 /// otherwise skipped (`cs`, `CS`) or not drawn (an image): the kinds gs does not draw that way or
-/// that are not measured (brief S1-138, D1). A nested refusal is passed up unchanged, so the text
-/// names the kind wherever it is nested.
+/// that are not measured. A nested refusal is passed up unchanged, so the text names the kind
+/// wherever it is nested.
 pub(crate) fn kept(refusal: &str) -> bool {
     refusal == NESTED_TOO_DEEPLY || refusal == ALTERNATE_NOT_DEVICE_OR_CIE
 }
 
-/// The `pdf.content` note of a Pattern space whose underlying space is a Pattern space (brief
-/// S1-252, P3h H4).
+/// The `pdf.content` note of a Pattern space whose underlying space is a Pattern space.
+///
 pub(crate) const PATTERN_UNDER_PATTERN: &str = "Pattern colour space over a Pattern colour space (ISO 32000-2 §8.7.3.3: the scn operands shall include a colour value in the underlying colour space): an uncoloured pattern paints nothing";
 
 /// The `pdf.content` note of an ICCBased stream without an ICC profile header whose `/Alternate`
-/// is a Pattern space (brief S1-252, P3h H5).
+/// is a Pattern space.
 const ICC_PATTERN_ALTERNATE: &str = "ICCBased stream without an ICC profile header and with a Pattern /Alternate (ISO 32000-2 Table 65): read as that Pattern space";
 
 /// The largest nesting of spaces: the base, the alternate.
 const DEPTH: usize = 8;
 
 /// The parse refusal past [`DEPTH`] reached through `/ColorSpace` resource names of the gs reading
-/// (brief S1-198, D3; measure `s1198` `ix_loop`): a space that does not parse, not a kept kind, so
-/// `cs` skips it and stops on it under `-dPDFSTOPONERROR`.
+/// (measure `s1198` `ix_loop`): a space that does not parse, not a kept kind, so `cs` skips it and
+/// stops on it under `-dPDFSTOPONERROR`.
 const NAMES_TOO_DEEPLY: &str =
     "colour space is nested too deeply through /ColorSpace resource names";
 
@@ -208,31 +208,31 @@ pub(crate) fn device(name: &[u8], inline: bool) -> Option<ColorSpace> {
     })
 }
 
-/// A reading of a space whose parse or drawing refused before S1-138 and which gs draws (brief
-/// S1-138, D4, D5, D6): its notes at `cs`, `CS` and an image, and the refusal the other sites keep.
+//
+//
 #[derive(Clone, Debug)]
 pub(crate) struct Reading {
     pub(crate) notes: Vec<DictNote>,
-    /// The refusal of the space before S1-138 (of its first reading that has one); `None`: the
-    /// other sites read the space silently (an `/Indexed` hival written as a real; brief S1-148,
-    /// D2).
+    /// The other sites read the space silently (an `/Indexed` hival written as a real).
+    ///
+    ///
     pub(crate) refusal: Option<Refusal>,
     /// The space is the inner Separation of a Separation or DeviceN whose alternate is that
-    /// Separation (brief S1-148, D1): at `cs` and `CS` its note is a stop kind, an image in it is
-    /// not drawn ([`ALTERNATE_SEPARATION_IMAGE`]).
+    /// Separation: at `cs` and `CS` its note is a stop kind, an image in it is not drawn
+    /// ([`ALTERNATE_SEPARATION_IMAGE`]).
     pub(crate) inner: bool,
     /// The space itself is the ICCBased read as the device space of its `/N` under
-    /// `-dPDFSTOPONERROR` (brief S1-138, D6): at `cs` and `CS` the colour is kept or zero (brief
-    /// S1-148, D6).
+    /// `-dPDFSTOPONERROR`: at `cs` and `CS` the colour is kept or zero.
+    ///
     pub(crate) by_n: bool,
-    /// The space as read before S1-138 when D6 is its only reading (the ICCBased by `/N` with its
-    /// profile, also under `-dPDFSTOPONERROR`): a group `/CS` draws with it ([`as_before`]).
+    //
+    //
     pub(crate) before: Option<Arc<ColorSpace>>,
     /// Every reading taken is D6's.
     only_d6: bool,
-    /// The readings of a name inside the colour space (brief S1-198, D1, D2), without the site
-    /// prefix: `cs`, `CS`, an image and an inline image give them with theirs, the other sites
-    /// read the space silently.
+    /// The readings of a name inside the colour space, without the site prefix: `cs`, `CS`, an
+    /// image and an inline image give them with theirs, the other sites read the space
+    /// silently.
     pub(crate) named: Vec<DictNote>,
     /// The text of a note among `notes` whose fault makes the space paint nothing (a Separation
     /// `/None` as an alternate): at `cs` and `CS` the colour carries it
@@ -241,7 +241,7 @@ pub(crate) struct Reading {
 }
 
 /// The refusal of an ICCBased space whose `/N` disagrees with its profile, as the render gives it
-/// on a space read by `/N` (S1-50 int. 3): the sites outside D6 keep it (brief S1-138, "Shape").
+/// on a space read by `/N`: the sites outside D6 keep it.
 pub(crate) const N_NOT_PROFILE: &str =
     "ICCBased: /N is not equal to the number of profile channels";
 
@@ -283,8 +283,8 @@ impl Reading {
     }
 }
 
-/// Add a reading of a name inside the colour space (brief S1-198, D1, D2): its note, without a
-/// refusal.
+/// Add a reading of a name inside the colour space: its note, without a refusal.
+///
 fn read_named(reading: &mut Option<Reading>, kind: NoteKind, text: String) {
     reading
         .get_or_insert_with(Reading::empty)
@@ -312,14 +312,14 @@ fn merge(reading: &mut Option<Reading>, found: Option<Reading>) {
 }
 
 /// A parsed space and the readings it took: at the top of the space, at depth 1 in an `/Indexed`
-/// base, a Separation or DeviceN alternate and a Pattern base (brief S1-148, D3), an `/Indexed`
-/// hival at any depth (D2); a deeper shape is not measured and keeps refusing.
+/// base, a Separation or DeviceN alternate and a Pattern base, an `/Indexed` hival at any depth
+/// (D2); a deeper shape is not measured and keeps refusing.
 pub(crate) type Parsed = (Arc<ColorSpace>, Option<Arc<Reading>>);
 
-/// The space of a parse at a site outside `cs`, `CS` and an image (brief S1-138, "Sites"): a space
-/// read by D4 or D5 keeps the refusal it had before.
-/// A reading without a refusal (D2 of S1-148) passes, silently; a member above `/Size` keeps the
-/// refusal text it had (D4).
+/// The space of a parse at a site outside `cs`, `CS` and an image: a space read by D4 or D5 keeps
+/// the refusal it had before. A reading without a refusal passes, silently; a member above `/Size`
+/// keeps the refusal text it had (D4).
+///
 pub(crate) fn strict(found: Result<Parsed, Refusal>) -> Result<Arc<ColorSpace>, Refusal> {
     match found {
         Ok((space, None)) => Ok(space),
@@ -331,9 +331,9 @@ pub(crate) fn strict(found: Result<Parsed, Refusal>) -> Result<Arc<ColorSpace>, 
     }
 }
 
-/// The space of a group `/CS` (brief S1-138, "Sites"; diff review P1, F1): a space whose only
-/// reading is D6's draws as before S1-138, by its profile; a reading of D4 or D5 keeps its refusal
-/// ([`strict`]).
+//
+//
+//
 pub(crate) fn as_before(found: Result<Parsed, Refusal>) -> Result<Arc<ColorSpace>, Refusal> {
     if let Ok((_, Some(reading))) = &found
         && let Some(before) = &reading.before
@@ -362,7 +362,7 @@ pub(crate) fn parse_read(
         && reading.only_d6
         && reading.refusal.is_some()
     {
-        // Without D6 (`top` false) the parse is the one before S1-138.
+        //
         reading.before = parse_in(reads, node, 0, Pos { top: false, ..at }, &mut None)?
             .ok()
             .map(Arc::new);
@@ -370,9 +370,9 @@ pub(crate) fn parse_read(
     Ok(found.map(|space| (Arc::new(space), reading.map(Arc::new))))
 }
 
-/// Parse a space: a family name or an array; its readings are not reported. A shape of D4 or D5 of
-/// S1-138 below depth 1 refuses; at depth 0 the space reads as a site reads it (its inks, its
-/// operands), D1 of S1-148 included.
+/// Parse a space: a family name or an array; its readings are not reported.
+///
+///
 pub(crate) fn parse(
     reads: &mut dyn Reads,
     node: Node,
@@ -389,13 +389,13 @@ pub(crate) fn parse(
 }
 
 /// [`parse`] of an entry of DeviceN `/Colorants`, not a site: a Separation alternate keeps
-/// `ALTERNATE_NOT_DEVICE_OR_CIE` (D1 of S1-148 holds at the sites only; diff review P1).
+/// `ALTERNATE_NOT_DEVICE_OR_CIE`.
 pub(crate) fn parse_entry(
     reads: &mut dyn Reads,
     node: Node,
 ) -> Result<Result<ColorSpace, Refusal>, Error> {
-    // S1-198 D1: at the inks' first setting a name entry is resolved where the reader looks
-    // names up.
+    // At the inks' first setting a name entry is resolved where the reader looks names up.
+    //
     let at = Pos {
         top: false,
         reach: true,
@@ -406,7 +406,7 @@ pub(crate) fn parse_entry(
     parse_in(reads, node, 0, at, &mut None)
 }
 
-/// What a name node of a space is for the member lookup of the gs reading (brief S1-198, D1, D2).
+/// What a name node of a space is for the member lookup of the gs reading.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Member {
     /// Not looked up: a space read without the lookup, an ICCBased `/Alternate`.
@@ -420,12 +420,12 @@ enum Member {
 }
 
 /// Where a node of [`parse_in`] stands. `top`: the space parsed at a site ([`parse_read`]) or the
-/// base of an `/Indexed` space there, where D6 holds (measures `s1138_more` `n_ixicc`,
-/// `s1138_third`). `reach`: the readings of D4 and D5 of S1-138 hold here, at the top of the space
-/// and at depth 1 in an `/Indexed` base, a Separation or DeviceN alternate and a Pattern base
-/// (brief S1-148, D3; measure `s1148` `n_*`). `d1`: the reading of D1 of S1-148 holds at depth 0
-/// (not in a `/Colorants` entry, [`parse_entry`]). `member`: the node for the member lookup;
-/// `names`: the names resolved on the way here, each a level of [`DEPTH`] (brief S1-198, D1, D3).
+/// base of an `/Indexed` space there, where D6 holds. `member`: the node for the member lookup;
+/// `names`: the names resolved on the way here, each a level of [`DEPTH`].
+///
+///
+///
+///
 #[derive(Clone, Copy, Debug)]
 struct Pos {
     top: bool,
@@ -436,8 +436,8 @@ struct Pos {
 }
 
 impl Pos {
-    /// A member of the array at `depth` (brief S1-198, D1): `top` as given, the readings of S1-148
-    /// D3 at depth 1, the member lookup.
+    //
+    //
     fn member(self, depth: usize, top: bool) -> Pos {
         Pos {
             top,
@@ -487,10 +487,10 @@ fn parse_in(
                 None => return Ok(Err("unknown colour space".into())),
             }
         }
-        // S1-138 D4 (measures `s1138_more` `o_devarg`, `s1138_third` `dev_gray1`, `dev_cmyk2`):
-        // gs reads a device family array whose further members are numbers as the family; only
-        // number members were measured, only at the top of the space and at depth 1 of S1-148 D3
-        // (measure `s1148` `n_ixdev`, `n_sepdev`, `n_dndev`, `n_patdev`).
+        //
+        //
+        //
+        //
         b"DeviceGray" | b"DeviceRGB" | b"DeviceCMYK"
             if reach && numbers_after(reads, &node, len)? =>
         {
@@ -578,8 +578,8 @@ fn parse_in(
             let mut alternate_dropped = false;
             let mut alternate = None;
             let found = match profile.key(b"Alternate") {
-                // The `/Alternate` chain ends at the depth limit: Device by `/N` there (S1-50
-                // C7; ISO 32000-2 Table 65).
+                // The `/Alternate` chain ends at the depth limit: Device by `/N` there (ISO
+                // 32000-2 Table 65).
                 Some(_) if depth >= DEPTH => None,
                 Some(child) => resolve(reads, child)?,
                 None => None,
@@ -587,7 +587,7 @@ fn parse_in(
             if let Some(found) = found {
                 // The readings of an alternate that does not parse are not taken.
                 let mut own = None;
-                // Not a member: no lookup, no D2 (brief S1-198, D1).
+                // Not a member: no lookup, no D2.
                 let alternate_at = Pos {
                     top: false,
                     reach: false,
@@ -600,10 +600,10 @@ fn parse_in(
                         merge(reading, own);
                         alternate = Some(Box::new(space));
                     }
-                    // S1-138 D5 (measures `s1138_more` `n_iccaltbad`, `n_iccaltix`,
-                    // `s1138_third` `iccbad_altfoo`): read as without `/Alternate`; only at the
-                    // top of the space and at depth 1 of S1-148 D3 (measure `s1148`
-                    // `n_ixiccalt`, `n_sepiccalt`, `n_paticcalt`), the kept kinds keep refusing.
+                    //
+                    //
+                    //
+                    //
                     Err(refusal) if reach && !kept(&refusal) => {
                         read_as(
                             reading,
@@ -619,12 +619,12 @@ fn parse_in(
                     Err(refusal) => return Ok(Err(refusal)),
                 }
             }
-            // P3h H5 (measure `p3h_review` `icc_fill`, `icc_image`, `icc_idx`; `research/23` §4.5):
             // gs reads a stream without an ICC header and with the `/Alternate /Pattern` as that
-            // Pattern space at every site; a header or an unknown answer keeps the reading by
-            // `/N` (S1-138 D5, D6). Only the measured shape: an uncoloured `[/Pattern <base>]`
-            // alternate stays read by `/N`, where gs draws the table cell `col.iccalt.pat_unc` as
-            // its twin `col.twin.rgb0` (measure `table`).
+            // Pattern space at every site; a header or an unknown answer keeps the reading by `/N`.
+            // Only the measured shape: an uncoloured `[/Pattern <base>]` alternate stays read by
+            // `/N`, where gs draws the table cell `col.iccalt.pat_unc` as its twin `col.twin.rgb0`
+            // (measure `table`).
+            //
             if let Some(pattern @ ColorSpace::Pattern { base: None }) = alternate.as_deref()
                 && reads.profile_header(&profile) == IccHeader::NoHeader
             {
@@ -637,10 +637,10 @@ fn parse_in(
                 );
                 return Ok(Ok(pattern.clone()));
             }
-            // S1-138 D6 (measures `s1138_spaces`, `s1138_more`, `s1138_third`, `s1138_gap`): under
-            // the gs reading a profile whose data space has P ≠ `/N` components is read with P;
-            // under `-dPDFSTOPONERROR` the space is the device space of `/N` (the coordinator's
-            // ruling, option A). Only at a site's top and an `/Indexed` base there.
+            // Under the gs reading a profile whose data space has P ≠ `/N` components is read with
+            // P; under `-dPDFSTOPONERROR` the space is the device space of `/N`. Only at a site's
+            // top and an `/Indexed` base there.
+            //
             let mut p = None;
             if top
                 && let Some(count) = reads.profile_count(&profile)
@@ -656,9 +656,9 @@ fn parse_in(
                         Some(N_NOT_PROFILE.into()),
                         true,
                     );
-                    // S1-148 D6 only for a space with no `/Alternate` that parses: with one gs
-                    // reads the space through it ("using alternate") and sets its initial colour
-                    // (S1-138 K1 `cs-icc_n4rgbalt`; S1-148 K2).
+                    //
+                    //
+                    //
                     if depth == 0
                         && alternate.is_none()
                         && let Some(reading) = reading.as_mut()
@@ -718,9 +718,9 @@ fn parse_in(
                     ));
                 }
             };
-            // S1-148 D2 (measure `s1148` `hr_1`, `hr_255`, `hr_img1`): gs reads an integral real
-            // with a warning, also under the switch; at any depth, with no refusal at the other
-            // sites.
+            // gs reads an integral real with a warning, also under the switch; at any depth,
+            // with no refusal at the other sites.
+            //
             if let Some(Object::Real(real)) = &raw {
                 read_as(
                     reading,
@@ -753,7 +753,7 @@ fn parse_in(
             };
             let (name, cut) = colorant(&name);
             let cut = matches!(name.as_bytes(), b"All" | b"None") && cut;
-            // D1 of S1-148 not under an outer `All` or `None` (not measured).
+            //
             let inner = d1 && depth == 0 && !matches!(name.as_bytes(), b"All" | b"None");
             let (alternate, tint) =
                 match alternate_and_tint(reads, &node, (depth, at), inner, "§8.6.6.4", reading)? {
@@ -783,8 +783,8 @@ fn parse_in(
             for index in 0..count {
                 match names.item(reads, index)?.and_then(|name| name.name()) {
                     Some(name) => {
-                        // S1-148 D5 (measure `s1148` `b0_dnnone1`): a DeviceN name cut to `None`
-                        // is `None`; one cut to `All` is a spot colourant `All`.
+                        // A DeviceN name cut to `None` is `None`; one cut to `All` is a spot
+                        // colourant `All`.
                         let (name, cut) = colorant(&name);
                         cuts.push(cut && name.as_bytes() == b"All");
                         list.push(name);
@@ -792,7 +792,7 @@ fn parse_in(
                     None => return Ok(Err("DeviceN colourant name is not a name".into())),
                 }
             }
-            // D1 of S1-148 with no name `All` or `None` (not measured).
+            //
             let inner = d1
                 && depth == 0
                 && !list
@@ -831,11 +831,11 @@ fn parse_in(
     Ok(Ok(space))
 }
 
-/// A name that is no device family at the node standing at `at` (brief S1-198): in the gs reading
-/// at a site with the member lookup ([`Reads::members`]), a member `/G`, `/RGB`, `/CMYK` reads as
-/// its device family before any lookup (D2), and a name outside the families and the
-/// abbreviations is looked up as `cs` looks it up and its value parsed in place of it, one level
-/// of [`DEPTH`] more (D1); any other name, and a name not held, refuses as before (D3).
+/// A name that is no device family at the node standing at `at`: in the gs reading at a site with
+/// the member lookup ([`Reads::members`]), a member `/G`, `/RGB`, `/CMYK` reads as its device
+/// family before any lookup (D2), and a name outside the families and the abbreviations is looked
+/// up as `cs` looks it up and its value parsed in place of it, one level of [`DEPTH`] more (D1);
+/// any other name, and a name not held, refuses as before (D3).
 fn member_name(
     reads: &mut dyn Reads,
     name: &Name,
@@ -881,7 +881,7 @@ fn member_name(
     parse_in(reads, Node::File(found), depth, found_at, reading)
 }
 
-/// The `pdf.gs_reading` note of a held name `/quoted` inside the colour space (brief S1-198, D1).
+/// The `pdf.gs_reading` note of a held name `/quoted` inside the colour space.
 fn read_resource(reading: &mut Option<Reading>, quoted: &str) {
     read_named(
         reading,
@@ -895,7 +895,7 @@ fn read_resource(reading: &mut Option<Reading>, quoted: &str) {
 }
 
 /// The value a `/ColorSpace` resource holds for the member name `name` ([`Reads::space_name`]),
-/// dereferenced; `None`: not held, held as null or dangling (brief S1-198, D3).
+/// dereferenced; `None`: not held, held as null or dangling.
 fn held(reads: &mut dyn Reads, name: &Name) -> Result<Option<Value>, Error> {
     let found = match reads.space_name(name)? {
         Some(found) => resolve(reads, found)?,
@@ -905,9 +905,9 @@ fn held(reads: &mut dyn Reads, name: &Name) -> Result<Option<Value>, Error> {
 }
 
 /// A name of the DeviceN attributes (`/Colorants` entry, `/Process /ColorSpace`) looked up where
-/// the reader looks member names up (brief S1-198, D1, D3): `Ok(None)` not looked up (no lookup,
-/// not a name, a family or an abbreviation), `Ok(Some(value))` the held value, `Err` the refusal of
-/// a name not held. A held name gives D1's note ([`read_resource`]).
+/// the reader looks member names up: `Ok(None)` not looked up (no lookup, not a name, a family or
+/// an abbreviation), `Ok(Some(value))` the held value, `Err` the refusal of a name not held. A held
+/// name gives D1's note ([`read_resource`]).
 fn attribute_name(
     reads: &mut dyn Reads,
     node: &Node,
@@ -930,7 +930,7 @@ fn attribute_name(
 }
 
 /// Whether `value` is an array whose first item is a name outside the colour space families and
-/// the abbreviations (brief S1-198, D5; measure `s1198` `pg_bad`).
+/// the abbreviations (measure `s1198` `pg_bad`).
 pub(crate) fn unknown_family_array(reads: &mut dyn Reads, value: &Value) -> Result<bool, Error> {
     let node = Node::File(value.clone());
     if !matches!(node.object(), Some(Object::Array(_))) {
@@ -974,20 +974,20 @@ fn known_family(name: &[u8]) -> bool {
     )
 }
 
-/// The kind of a shading's `/ColorSpace` that does not parse (brief S1-184, D1).
+/// The kind of a shading's `/ColorSpace` that does not parse.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ShadingRefusal {
     /// An unknown family at a measured position: a name or the family of an array at the top of
     /// the space, or the family of an array that is the base of an `/Indexed` at the top (measure
     /// `s1184` `sh_fooname`, `sh_foo`, `sh_ixfoo`): at `sh` gs paints nothing and stops on it
     /// under `-dPDFSTOPONERROR`; at `scn` or `SCN` of a shading pattern gs skips the operator and
-    /// keeps the colour, never a stop (brief S1-189, D1; measure `s1189` `pt_*`). Outside the gs
-    /// reading a name at the top that the `/ColorSpace` resources hold is not one (the caller's
-    /// lookup); under it the name reads as that resource (brief S1-194, D1).
+    /// keeps the colour, never a stop (measure `s1189` `pt_*`). Outside the gs reading a name at
+    /// the top that the `/ColorSpace` resources hold is not one (the caller's lookup); under it
+    /// the name reads as that resource.
     UnknownFamily,
     /// Any other refusal, an unknown family elsewhere (a Separation alternate, a Pattern base)
     /// and, outside the gs reading, a top-level name the `/ColorSpace` resources hold (gs resolves
-    /// it and paints, S1-184 P1 diff review, item 1) among them: it keeps refusing.
+    /// it and paints) among them: it keeps refusing.
     Other,
 }
 
@@ -1023,7 +1023,7 @@ pub(crate) fn shading_refusal(reads: &mut dyn Reads, node: Node) -> Result<Shadi
     Ok(ShadingRefusal::Other)
 }
 
-/// Whether the members 1… of an array of `len` members are all numbers (S1-138 D4).
+/// Whether the members 1… of an array of `len` members are all numbers.
 fn numbers_after(reads: &mut dyn Reads, node: &Node, len: usize) -> Result<bool, Error> {
     for index in 1..len {
         let item = node.item(reads, index)?;
@@ -1035,7 +1035,7 @@ fn numbers_after(reads: &mut dyn Reads, node: &Node, len: usize) -> Result<bool,
 }
 
 /// Whether the Lab dictionary `dict` has a `/Range` that is not an array of four numbers (ISO
-/// 32000-2 §8.6.5.4); a `/Range` that is absent or null takes the default (brief S1-172, D6).
+/// 32000-2 §8.6.5.4); a `/Range` that is absent or null takes the default.
 fn lab_range_broken(reads: &mut dyn Reads, dict: &Node) -> Result<bool, Error> {
     let range = match dict {
         Node::File(value) => match value.key(b"Range") {
@@ -1065,9 +1065,9 @@ fn lab_range_broken(reads: &mut dyn Reads, dict: &Node) -> Result<bool, Error> {
 
 /// The ink of a Separation or DeviceN colourant name ([`ink_name`]) and whether byte 0 cut it.
 /// gs draws a Separation or DeviceN `/All#00X` on a spot plate `All` and a Separation `/None#00X`
-/// through the alternate, silently (measure s195_p02 of S1-95; brief S1-148, D5, measure `s1148`
-/// `b0_*`): the parse marks such a name ([`ColorSpace::cut_name`]), the warning is the parser's
-/// `pdf.name_nul`.
+/// through the alternate, silently: the parse marks such a name ([`ColorSpace::cut_name`]), the
+/// warning is the parser's `pdf.name_nul`.
+///
 fn colorant(name: &Name) -> (Name, bool) {
     let ink = ink_name(name);
     let cut = ink.as_bytes().len() != name.as_bytes().len();
@@ -1075,8 +1075,8 @@ fn colorant(name: &Name) -> (Name, bool) {
 }
 
 /// The parse refusal `refusal` of a member `index` of an array space that is missing, with the
-/// start of [`ABOVE_SIZE`] when its reference leads to an object above `/Size` (brief S1-148,
-/// D4).
+/// start of [`ABOVE_SIZE`] when its reference leads to an object above `/Size`.
+///
 fn missing(reads: &mut dyn Reads, node: &Node, index: usize, refusal: &str) -> Refusal {
     let end = match node {
         Node::File(value) => value
@@ -1095,7 +1095,7 @@ enum Alternate {
     /// The alternate and the tint transform.
     Space(Box<ColorSpace>, Src),
     /// At the top of the space, a forbidden alternate read as a Separation of its own: the space
-    /// is read as that Separation (brief S1-148, D1; brief S1-252, P3e).
+    /// is read as that Separation.
     Inner(Box<ColorSpace>, Inner),
 }
 
@@ -1109,13 +1109,13 @@ enum Inner {
     Colorant,
 }
 
-/// The reading of D1 of S1-148 (measures `s1148` `alt_sepsep`, `alt_dnsep`, `s1148b`
-/// `alt_sepsep_st`; S1-252 P3e measures `p3e_alt` and `p3e_cie`, the inner `/All`, `/None` and
-/// the DeviceN alternate with one `/Colorants` entry): gs sets the inner Separation as the current space with its initial colour and
-/// does not apply the outer tint transform, and stops on it under `-dPDFSTOPONERROR`; the other
-/// sites keep the refusal. `clause`: the clause of the outer family (ISO 32000-2 §8.6.6.4 for a
-/// Separation, §8.6.6.5 for a DeviceN). An inner `/None` paints nothing: the object is not drawn,
-/// with a `pdf.content` note naming the clause (brief S1-252, D2).
+/// `clause`: the clause of the outer family (ISO 32000-2 §8.6.6.4 for a Separation, §8.6.6.5 for a
+/// DeviceN). An inner `/None` paints nothing: the object is not drawn, with a `pdf.content` note
+/// naming the clause.
+///
+///
+///
+///
 fn read_inner(
     reading: &mut Option<Reading>,
     inner: ColorSpace,
@@ -1167,11 +1167,11 @@ fn read_inner(
 }
 
 /// The alternate (member 2) and the tint transform (member 3) of a Separation or DeviceN space at
-/// `depth` standing at `pos`, with the readings of the alternate in `reading`. `inner`: the
-/// reading of D1 of S1-148 holds here (depth 0, not a `/Colorants` entry, no outer name `All` or
-/// `None`). `clause`: the clause of the outer family (§8.6.6.4, §8.6.6.5), appended to the
-/// refusal of a special alternate (brief S1-252, P3h H1) and named by the fault of an inner `/All`
-/// or `/None` over a broken CalRGB or CalGray (H2).
+/// `depth` standing at `pos`, with the readings of the alternate in `reading`. `clause`: the
+/// clause of the outer family (§8.6.6.4, §8.6.6.5), appended to the refusal of a special alternate
+/// and named by the fault of an inner `/All` or `/None` over a broken CalRGB or CalGray (H2).
+///
+///
 fn alternate_and_tint(
     reads: &mut dyn Reads,
     node: &Node,
@@ -1210,10 +1210,10 @@ fn alternate_and_tint(
         alternate,
         ColorSpace::Indexed { .. } | ColorSpace::DeviceN { .. }
     ) {
-        // S1-252 P3e (measures `p3e_alt` `nch_*`, `p3e_cie` `dnsub_*`; diff review S1): at the
-        // top of the space, a DeviceN alternate, NChannel or not, with one `/Colorants` entry that
-        // is a Separation: gs sets that Separation, whatever the outer names, with its initial
-        // colour; without `/Colorants` it skips the operator.
+        // At the top of the space, a DeviceN alternate, NChannel or not, with one `/Colorants`
+        // entry that is a Separation: gs sets that Separation, whatever the outer names, with its
+        // initial colour; without `/Colorants` it skips the operator.
+        //
         if inner
             && let ColorSpace::DeviceN { colorants, .. } = &alternate
             && colorants.len() == 1
@@ -1233,11 +1233,11 @@ fn alternate_and_tint(
         ..
     } = &alternate
     {
-        // S1-252 P3e (measures `p3e_alt` `all_*`, `none_*`, `dn_*`, `p3e_cie`; diff review M1):
-        // an inner `/All` or `/None` is read as any inner Separation, over a device or a
-        // CIE-based space alike (the inner space parsed, its own alternate is one of these).
-        // P3h H2 (measure `p3h_review` `allbad_pre`, `nonebad_pre` and the other Cal faults): over
-        // a broken CalRGB or CalGray gs skips the operator: the space refuses, not kept.
+        // An inner `/All` or `/None` is read as any inner Separation, over a device or a CIE-based
+        // space alike (the inner space parsed, its own alternate is one of these). P3h H2 (measure
+        // `p3h_review` `allbad_pre`, `nonebad_pre` and the other Cal faults): over a broken CalRGB
+        // or CalGray gs skips the operator: the space refuses, not kept.
+        //
         if inner && tint.is_some() {
             if matches!(name.as_bytes(), b"All" | b"None")
                 && let Some(fault) = cal_fault(reads, under)?
@@ -1280,8 +1280,8 @@ fn dict_numbers(reads: &mut dyn Reads, dict: &Node, key: &[u8]) -> Result<Option
     Ok(Some(out))
 }
 
-/// The fault of the dictionary `dict` of a CalRGB (`rgb`) or CalGray space by [`crate::cal_check`]
-/// (brief S1-252, P3h H2), read here as the converter reads it.
+/// The fault of the dictionary `dict` of a CalRGB (`rgb`) or CalGray space by
+/// [`crate::cal_check`], read here as the converter reads it.
 fn cal_dict_fault(
     reads: &mut dyn Reads,
     dict: &Node,
@@ -1372,24 +1372,24 @@ fn cal_array_fault(reads: &mut dyn Reads, space: &Node) -> Result<Option<CalFaul
 }
 
 /// Whether a parse refusal is a Separation or DeviceN alternate that is Indexed, Pattern or
-/// DeviceN (ISO 32000-2 §8.6.6.4, §8.6.6.5): `sh` takes only its object (brief S1-252, P3h H9).
+/// DeviceN (ISO 32000-2 §8.6.6.4, §8.6.6.5): `sh` takes only its object.
 pub(crate) fn special_alternate(refusal: &str) -> bool {
     refusal.starts_with(ALTERNATE_PATTERN) || refusal.starts_with(ALTERNATE_INDEXED_OR_DEVICEN)
 }
 
-/// Whether a parse refusal is a CIE fault of P3h H2 (brief S1-252): an inner Separation `/All` or
-/// `/None` over a broken CalRGB or CalGray (ISO 32000-2 §8.6.6.4, §8.6.6.5), or a DeviceN
-/// `/Process /ColorSpace` that is, or is an `/All` over, one (Table 71). Such a space drew at `sh`
-/// and a shading pattern's `scn` before H2; there it takes only its object (the diff review of
-/// P3h, ruling 1). A nested refusal is passed up unchanged, so the text is found at any depth.
+/// Whether a parse refusal is a CIE fault of P3h H2: an inner Separation `/All` or `/None` over a
+/// broken CalRGB or CalGray (ISO 32000-2 §8.6.6.4, §8.6.6.5), or a DeviceN `/Process /ColorSpace`
+/// that is, or is an `/All` over, one (Table 71). Such a space drew at `sh` and a shading
+/// pattern's `scn` before H2; there it takes only its object. A nested refusal is passed up
+/// unchanged, so the text is found at any depth.
 pub(crate) fn cal_alternate(refusal: &str) -> bool {
     let (start, words) = PROCESS_CAL_FAULT;
     refusal.contains(INNER_CAL_FAULT) || (refusal.starts_with(start) && refusal.contains(words))
 }
 
-/// The Separation of the one `/Colorants` entry of the DeviceN array `node` (S1-252 P3e, measure
-/// `p3e_alt` `nch_*`): `None` where there is not exactly one entry, or it does not parse as a
-/// Separation of a colourant other than `All` and `None`.
+/// The Separation of the one `/Colorants` entry of the DeviceN array `node`: `None` where there
+/// is not exactly one entry, or it does not parse as a Separation of a colourant other than
+/// `All` and `None`.
 fn only_colorant(reads: &mut dyn Reads, node: &Node) -> Result<Option<ColorSpace>, Error> {
     let Some(attributes) = node.item(reads, 4)? else {
         return Ok(None);
@@ -1437,11 +1437,11 @@ fn dict_get(reads: &mut dyn Reads, node: &Node, key: &[u8]) -> Result<Option<Nod
 
 /// The DeviceN attributes (Table 71): the `/Colorants` keys in dictionary order, whether it is
 /// NChannel, the names of `/Process /Components`, whether `/Process /ColorSpace` is CMYK
-/// ([`cmyk_process_space`]), the held `/Colorants` values. Where the reader looks member names up
-/// (brief S1-198, D1, D3), a `/Colorants` entry or a `/Process /ColorSpace` that is a name is
-/// looked up: not held, the space refuses; a held `/Colorants` value is not parsed here but kept
-/// with its dictionary key, in dictionary order (brief S1-200, D2); a held `/Process /ColorSpace`
-/// value is read as a direct one; a held name gives D1's note.
+/// ([`cmyk_process_space`]), the held `/Colorants` values. Where the reader looks member names
+/// up, a `/Colorants` entry or a `/Process /ColorSpace` that is a name is looked up: not held,
+/// the space refuses; a held `/Colorants` value is not parsed here but kept with its dictionary
+/// key, in dictionary order; a held `/Process /ColorSpace` value is read as a direct one; a held
+/// name gives D1's note.
 #[allow(clippy::type_complexity)]
 fn attributes(
     reads: &mut dyn Reads,
@@ -1457,9 +1457,9 @@ fn attributes(
         Some(found) => match found.object() {
             Some(Object::Dict(dict)) => {
                 let keys: Vec<Name> = dict.iter().map(|(name, _)| name.clone()).collect();
-                // S1-198 D3 (measure `s1198` `nch_colfoo`): an entry name no resource holds
-                // refuses the space; a held one is not parsed here (D1), its value is kept for the
-                // composite (S1-200 D2).
+                // An entry name no resource holds refuses the space; a held one is not parsed here
+                // (D1), its value is kept for the composite.
+                //
                 if reads.members() {
                     for key in &keys {
                         if let Some(entry) = get(reads, &found, key.as_bytes())? {
@@ -1481,7 +1481,7 @@ fn attributes(
     let mut cmyk = false;
     if let Some(found) = get(reads, node, b"Process")? {
         if let Some(mut space) = get(reads, &found, b"ColorSpace")? {
-            // S1-198 D1, D3 (measure `s1198` `nch_proc`, `nch_procfoo`).
+            //
             match attribute_name(reads, &space, reading)? {
                 Ok(Some(held)) => space = Node::File(held),
                 Ok(None) => {}
@@ -1522,8 +1522,8 @@ fn attributes(
 }
 
 /// The refusal of a DeviceN `/Process /ColorSpace` that is, or is a Separation `/All` over, a
-/// CalRGB or CalGray with a fault of [`crate::cal_check`] (brief S1-252, P3h H2): the fault's text
-/// and Table 71.
+/// CalRGB or CalGray with a fault of [`crate::cal_check`]: the fault's text and Table 71.
+///
 fn process_cal_fault(reads: &mut dyn Reads, space: &Node) -> Result<Option<Refusal>, Error> {
     let family = space.item(reads, 0)?.and_then(|family| family.name());
     let under_all = family
@@ -1551,9 +1551,9 @@ fn process_cal_fault(reads: &mut dyn Reads, space: &Node) -> Result<Option<Refus
 }
 
 /// The note of a DeviceN `/Process /ColorSpace` that is not a device or CIE-based space other than
-/// Lab (ISO 32000-2 Table 71; brief S1-252, D7): an entry that only informs, ignored with a
-/// `pdf.content` note; the colour goes through the alternate (D2). An ICCBased space is allowed
-/// whatever its profile (D5, D7).
+/// Lab (ISO 32000-2 Table 71): an entry that only informs, ignored with a `pdf.content` note; the
+/// colour goes through the alternate (D2). An ICCBased space is allowed whatever its profile (D5,
+/// D7).
 fn process_space_note(
     reads: &mut dyn Reads,
     space: &Node,
@@ -1576,7 +1576,7 @@ fn process_space_note(
         )
     });
     // P3h H6: an ICCBased `/Process /ColorSpace` with a Lab profile whose `/Range` differs from
-    // the profile's Lab range: the R2 note (brief S1-252, R2; Table 65).
+    // the profile's Lab range: the R2 note (Table 65).
     if family
         .as_ref()
         .is_some_and(|family| family.as_bytes() == b"ICCBased")
@@ -1616,9 +1616,9 @@ fn process_space_note(
 
 /// Whether the ICCBased stream `profile` of a Lab profile is read with the Lab range of the
 /// profile ([`crate::LAB_RANGE`]), as the converter reads its `/Range` (`ifpdf-color`, the
-/// ICCBased profile; the diff review of P3h, ruling 2): with `/N` 3, the first six numbers of a
-/// `/Range` of at least six; an absent `/Range`, one that is not an array of numbers, one of
-/// fewer than six numbers, or another `/N` reads as the Lab range.
+/// ICCBased profile): with `/N` 3, the first six numbers of a `/Range` of at least six; an
+/// absent `/Range`, one that is not an array of numbers, one of fewer than six numbers, or
+/// another `/N` reads as the Lab range.
 fn lab_range_matches(reads: &mut dyn Reads, profile: &Node) -> Result<bool, Error> {
     let n = dict_get(reads, profile, b"N")?.and_then(|n| n.object().and_then(number));
     let Some(range) = dict_numbers(reads, profile, b"Range")? else {
@@ -1656,8 +1656,8 @@ pub(crate) fn declared(space: &ColorSpace, out: &mut BTreeSet<Name>) {
     }
 }
 
-/// The key of a default space (ISO 32000-2 §8.6.5.6): `/DefaultGray`, `/DefaultRGB`, `/DefaultCMYK`
-/// (brief S1-34, R10; brief S1-49, part 2).
+/// The key of a default space (ISO 32000-2 §8.6.5.6): `/DefaultGray`, `/DefaultRGB`,
+/// `/DefaultCMYK`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub enum DefaultKey {
     Gray,
@@ -1723,15 +1723,15 @@ impl DefaultKey {
         }
     }
 
-    /// Whether the key replaces in a soft mask group: `/DefaultRGB` does (brief S1-34, R10),
-    /// `/DefaultGray` and `/DefaultCMYK` do not (brief S1-49, part 2: as the `/CS` of the mask
-    /// group and by the decision of 2026-12-01 'a luminosity mask is without colour management').
+    /// Whether the key replaces in a soft mask group: `/DefaultRGB` does, `/DefaultGray` and
+    /// `/DefaultCMYK` do not (as the `/CS` of the mask group and by the decision of 2026-12-01 'a
+    /// luminosity mask is without colour management').
     fn in_mask(self) -> bool {
         self == DefaultKey::Rgb
     }
 }
 
-/// The `/Default*` of the resources of one stream (ISO 32000-2 §8.6.5.6; brief S1-34, R10).
+/// The `/Default*` of the resources of one stream (ISO 32000-2 §8.6.5.6).
 #[derive(Clone, Debug)]
 pub(crate) enum DefaultValue {
     /// There is no key.
@@ -1742,13 +1742,13 @@ pub(crate) enum DefaultValue {
     /// A valid space with the number of components of the key.
     Space(Arc<ColorSpace>),
     /// An invalid value (Lab, Indexed, Pattern, a wrong number of components, not a space): gs
-    /// draws as without it and complains (measurement Sh0.9 of S1-34; §5 and step 0 of part 2 of
-    /// S1-49): drawn as without it with `pdf.content` on entry into the stream (brief S1-252,
-    /// D2; [`Run::entered_defaults`]) and in a Type 3 glyph, whose resources gs does not look at.
-    /// gs registers Separation and DeviceN: `inks`. `space`: the value was parsed as a space (measurement: gs
-    /// gives a warning for such a `/Default*` value); no: not a space at all: the reaction of gs
-    /// differs by kind (`[/Separation /SpotA]` is silent and draws as without it; diff review of
-    /// part 2, M5).
+    /// draws as without it and complains: drawn as without it with `pdf.content` on entry into the
+    /// stream ([`Run::entered_defaults`]) and in a Type 3 glyph, whose resources gs does not look at.
+    /// gs registers Separation and DeviceN: `inks`. `space`: the value was parsed as a space
+    /// (measurement: gs gives a warning for such a `/Default*` value); no: not a space at all: the
+    /// reaction of gs differs by kind (`[/Separation /SpotA]` is silent and draws as without it).
+    ///
+    ///
     Broken {
         what: String,
         inks: Option<Arc<ColorSpace>>,
@@ -1756,17 +1756,17 @@ pub(crate) enum DefaultValue {
     },
 }
 
-/// What was said about the `/Default*` of a context (diff review of S1-34, S1): a complaint (or
-/// `pdf.content` for a Device space) on entry into a stream and `pdf.content` for a Type 3 glyph or
-/// a pattern cell, separately, once per context and key each: one does not silence the other.
+/// What was said about the `/Default*` of a context: a complaint (or `pdf.content` for a Device
+/// space) on entry into a stream and `pdf.content` for a Type 3 glyph or a pattern cell,
+/// separately, once per context and key each: one does not silence the other.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Said {
     pub(crate) entered: bool,
     pub(crate) inside: bool,
 }
 
-/// The `/Default*` along the gs chain of a frame (diff review of S1-34, S2): the space and its
-/// context; `None`: there is no valid one (or, in a mask group, no replacement).
+/// The `/Default*` along the gs chain of a frame: the space and its context; `None`: there is
+/// no valid one (or, in a mask group, no replacement).
 pub(crate) type GsDefault = Option<(Arc<ColorSpace>, usize)>;
 
 impl DefaultValue {
@@ -1803,7 +1803,7 @@ impl DefaultValue {
     }
 }
 
-/// The space at selection (brief S1-34, R10).
+/// The space at selection.
 pub(crate) struct Selected {
     pub(crate) space: Arc<ColorSpace>,
     /// The space by the gs model (measurement Sh0.6) is not the one by the standard: the painting
@@ -1816,8 +1816,8 @@ pub(crate) struct Selected {
 
 /// The place of a Device space in the tree that `/Default*` replaces (§8.6.5.6): itself, the
 /// Indexed base, the Separation and DeviceN alternate, the lower space of Pattern (an uncoloured
-/// pattern; brief S1-49, part 3, M3: gs replaces it in the same way, scene `pt2_gray_default`), and
-/// the replacement key. The `/Alternate` of ICCBased does not: it is not selected in the PDF.
+/// pattern; gs replaces it in the same way, scene `pt2_gray_default`), and the replacement key. The
+/// `/Alternate` of ICCBased does not: it is not selected in the PDF.
 pub(crate) fn slot(space: &ColorSpace) -> Option<DefaultKey> {
     match space {
         ColorSpace::Indexed { base, .. } | ColorSpace::Pattern { base: Some(base) } => slot(base),
@@ -1842,8 +1842,8 @@ fn special_slot(space: &ColorSpace) -> bool {
 }
 
 /// The tree with the Device space place of the key `key` replaced by `default`. Inside `default`
-/// there is no replacement: its alternate and base are not replaced a second time (R10; brief
-/// S1-49, part 2: 'the replacement acts once').
+/// there is no replacement: its alternate and base are not replaced a second time (R10).
+///
 fn substitute(space: &ColorSpace, key: DefaultKey, default: &ColorSpace) -> ColorSpace {
     match space {
         ColorSpace::Indexed {
@@ -1883,8 +1883,8 @@ pub(crate) fn not_blending(space: &ColorSpace) -> bool {
 }
 
 /// The default space converts the colour through its profile: ICCBased and CalGray (the note
-/// `render.default_applied`, Ilya's decision 2026-12-03; for CMYK the render still checks the
-/// profile against the output one).
+/// `render.default_applied`; for CMYK the render still checks the profile against the output
+/// one).
 fn profiled(space: &ColorSpace) -> bool {
     matches!(space, ColorSpace::IccBased { .. } | ColorSpace::CalGray(_))
 }
@@ -1893,9 +1893,9 @@ impl Run<'_, '_> {
     /// The `/Default*` of the key `key` of the resources of the context `context` of the frame
     /// `frame`: the parse is one per context and key per run. It is looked up only in the
     /// dictionary of the context, not in the callers' (R10). The lookup event comes at every
-    /// access, from the cache too (fourth review of the changes of part 1a of S1-44, S2): this is
-    /// the only place of the event of the `/Default*` spaces (three keys): the key here, the rest
-    /// is [`Run::resolve_in`] and [`Run::report`].
+    /// access, from the cache too: this is the only place of the event of the `/Default*` spaces
+    /// (three keys): the key here, the rest is [`Run::resolve_in`] and [`Run::report`].
+    ///
     pub(crate) fn default_of(
         &mut self,
         context: usize,
@@ -1932,9 +1932,9 @@ impl Run<'_, '_> {
     /// The `/Default*` of the key `key` of the context for the gs chain ([`Run::gs_default`]): a
     /// parsed one comes from the cache without an event (its value was reported on entry into the
     /// stream or at the substitution in it, on the side of that stream; a chain outside gs mode
-    /// does not change the drawing, only the census count; S1-44, the coordinator's decisions on
-    /// the check of the changes of the fourth review, item 3), an unparsed one comes from
+    /// does not change the drawing, only the census count), an unparsed one comes from
     /// [`Run::default_of`] with an event.
+    ///
     fn default_known(
         &mut self,
         context: usize,
@@ -1965,15 +1965,15 @@ impl Run<'_, '_> {
     }
 
     /// Entry into a stream with its own resources (a page, a form, an annotation appearance, a soft
-    /// mask group; brief S1-34, R10; measurement Sh0.9; S1-49 §5): gs parses the `/Default*` of the
-    /// stream resources on entry, not when a Device space is selected. The Separation and DeviceN
-    /// colourants are registered even without painting (empty plates; in a mask group they are not,
-    /// as with any spot colourant); for an invalid value gs reports that the default space is wrong
-    /// and skipped: drawn as without it, `pdf.content` naming §8.6.5.6, once per context and key
-    /// (brief S1-252, D2). For `/DefaultRGB /DeviceRGB` and `/DefaultCMYK /DeviceCMYK` gs complains in the same
-    /// way but draws as the standard says: `pdf.content` once per context (the interpretation of
-    /// 2026-11-27 on 'outside the structure'; diff review M1); for `/DefaultGray /DeviceGray` gs is
-    /// silent (S1-49 §5). A Type 3 glyph does not come here: gs does not look at its resources.
+    /// mask group; measurement Sh0.9): gs parses the `/Default*` of the stream resources on entry, not
+    /// when a Device space is selected. The Separation and DeviceN colourants are registered even
+    /// without painting (empty plates; in a mask group they are not, as with any spot colourant); for
+    /// an invalid value gs reports that the default space is wrong and skipped: drawn as without it,
+    /// `pdf.content` naming §8.6.5.6, once per context and key. For `/DefaultRGB /DeviceRGB` and
+    /// `/DefaultCMYK /DeviceCMYK` gs complains in the same way but draws as the standard says:
+    /// `pdf.content` once per context (the interpretation of 2026-11-27 on 'outside the structure');
+    /// for `/DefaultGray /DeviceGray` gs is silent. A Type 3 glyph does not come here: gs does not look
+    /// at its resources.
     pub(crate) fn entered_defaults(&mut self, context: usize) -> Result<(), Error> {
         let top = self.frames.len().saturating_sub(1);
         if !self.frame().is_some_and(|frame| frame.mode.mask) {
@@ -2013,8 +2013,8 @@ impl Run<'_, '_> {
                     );
                 }
             }
-            // S1-252 P3e (brief D2, D5): broken input that only informs; the Device space stays,
-            // with a `pdf.content` note naming the clause, once per context and key.
+            // Broken input that only informs; the Device space stays, with a `pdf.content` note
+            // naming the clause, once per context and key.
             DefaultValue::Broken { what, inks, space } => {
                 if !self.said(context, key, |said| &mut said.entered) {
                     let n = key.components();
@@ -2038,16 +2038,16 @@ impl Run<'_, '_> {
         Ok(())
     }
 
-    /// The `/Default*` by the gs model (measurement Sh0.6 of S1-34; S1-49 §5, §8.3, step 0 of part
-    /// 2): the chain of streams from the frame `top` to the page, like the names among the callers;
-    /// a Type 3 glyph adds no resources of its own to the chain; a Device space and an invalid
-    /// value are skipped. In a soft mask group the `/DefaultGray` and `/DefaultCMYK` of its own
-    /// frame are without replacement, except Separation and DeviceN (step 0: gs does not apply the
-    /// own ICCBased of a mask, and applies the own Separation). The frame outcome is held in it
-    /// until exit (`Frame::gs_default`; diff review S2): for a frame with a valid own one it is its
-    /// own, otherwise the outcome of the frame below, at the bottom the page one. The frames are
-    /// counted from the top down to the first ready or valid own one (the same parse order as
-    /// without remembering), each once per life: the selection costs O(1) on average.
+    /// The `/Default*` by the gs model (§8.3): the chain of streams from the frame `top` to the
+    /// page, like the names among the callers; a Type 3 glyph adds no resources of its own to the
+    /// chain; a Device space and an invalid value are skipped. In a soft mask group the
+    /// `/DefaultGray` and `/DefaultCMYK` of its own frame are without replacement, except
+    /// Separation and DeviceN (step 0: gs does not apply the own ICCBased of a mask, and applies
+    /// the own Separation). The frame outcome is held in it until exit (`Frame::gs_default`): for a
+    /// frame with a valid own one it is its own, otherwise the outcome of the frame below, at the
+    /// bottom the page one. The frames are counted from the top down to the first ready or valid
+    /// own one (the same parse order as without remembering), each once per life: the selection
+    /// costs O(1) on average.
     fn gs_default(&mut self, top: Option<usize>, key: DefaultKey) -> Result<GsDefault, Error> {
         let page = self.page_context;
         let page_default = |run: &mut Self| -> Result<GsDefault, Error> {
@@ -2073,7 +2073,7 @@ impl Run<'_, '_> {
             if let Some(known) = frame.gs_default.get(at).and_then(Option::as_ref) {
                 break known.clone();
             }
-            // The gs model is the gs context of the frame (part Ts6 of S1-50).
+            // The gs model is the gs context of the frame.
             let (level, context, mask) = (frame.level, frame.gs_context, frame.mode.mask);
             low = below;
             if level != Level::Glyph
@@ -2108,11 +2108,11 @@ impl Run<'_, '_> {
         (context, top)
     }
 
-    /// The space selection (§8.6.5.6; brief S1-34, R10; brief S1-49, part 2): the places
-    /// DeviceGray, DeviceRGB, DeviceCMYK take the `/Default*` of the resources of the top frame; in
-    /// gs mode along its chain. A replaced ICCBased or CalGray at Gray and CMYK is remembered for
-    /// the note `render.default_applied`. `shared`: `space` is the common `Arc` of the run: the
-    /// replacement is remembered.
+    /// The space selection (§8.6.5.6): the places DeviceGray, DeviceRGB, DeviceCMYK take the
+    /// `/Default*` of the resources of the top frame; in gs mode along its chain. A replaced
+    /// ICCBased or CalGray at Gray and CMYK is remembered for the note `render.default_applied`.
+    /// `shared`: `space` is the common `Arc` of the run: the replacement is remembered.
+    ///
     pub(crate) fn select(
         &mut self,
         space: &Arc<ColorSpace>,
@@ -2123,7 +2123,7 @@ impl Run<'_, '_> {
         let selected = self.select_in(space, shared, at, context, top)?;
         // The Separation and DeviceN alternate is not selected at selection: the colourant exists
         // (§8.6.5.6: the replacement 'only if the alternate colour space is actually selected');
-        // there is no note (diff review of part 2, M1).
+        // there is no note.
         if !special_slot(space)
             && let Some((key, default)) = &selected.applied
         {
@@ -2155,8 +2155,8 @@ impl Run<'_, '_> {
     /// The selection in the stream `context` with the gs chain from the frame `top`. An invalid
     /// `/Default*` is as without it (`pdf.content` and the colourants on entry into the stream,
     /// `entered_defaults`; for a Type 3 glyph and a pattern cell, where there is no entry,
-    /// `pdf.content`, no colourants: diff review S1, Zh1). In a soft mask group `/DefaultGray` and
-    /// `/DefaultCMYK` do not replace; where gs replaces, the count is `differs`.
+    /// `pdf.content`). In a soft mask group `/DefaultGray` and `/DefaultCMYK` do not replace;
+    /// where gs replaces, the count is `differs`.
     pub(crate) fn select_in(
         &mut self,
         space: &Arc<ColorSpace>,
@@ -2207,19 +2207,19 @@ impl Run<'_, '_> {
         }
         let gs = self.gs_default(top, key)?;
         let gs_mode = self.it.gs_mode;
-        // In a soft mask group by the standard `/DefaultGray` and `/DefaultCMYK` do not replace
-        // (brief S1-49, part 2; coordinator's decision 6 on the repeated review).
+        // In a soft mask group by the standard `/DefaultGray` and `/DefaultCMYK` do not
+        // replace.
         let standard = if masked && !key.in_mask() {
             None
         } else {
             own.space().cloned()
         };
         // The Separation and DeviceN alternate is not selected (the colourant exists, §8.6.5.6):
-        // its replacement is visible neither by the standard nor in gs: no count (diff review of
-        // part 2, M1). One thing is visible: the `/Default*` of the gs chain is Separation or
-        // DeviceN, and gs refuses the operator with the complaint 'error executing PDF token' (step
-        // 0, the DeviceN twin; measurement `s149p2f_spotdn_form_dn`: the spot colourant of the form
-        // is not drawn by gs), while by the standard the spot colourant is drawn.
+        // its replacement is visible neither by the standard nor in gs: no count. One thing is
+        // visible: the `/Default*` of the gs chain is Separation or DeviceN, and gs refuses the
+        // operator with the complaint 'error executing PDF token' (step 0, the DeviceN twin;
+        // measurement `s149p2f_spotdn_form_dn`: the spot colourant of the form is not drawn by gs),
+        // while by the standard the spot colourant is drawn.
         let inks = |space: Option<&Arc<ColorSpace>>| space.is_some_and(|s| not_blending(s));
         let differs = !gs_mode
             && if special_slot(space) {
@@ -2257,8 +2257,8 @@ impl Run<'_, '_> {
         // 32000-2 §8.6.5.6 substitutes it as a default of the mask's own stream is; the spot colour
         // goes through its alternate into the group space (§11.7.3), then the luminosity (§11.5.3).
         // gs draws the luminosity otherwise than for the same space given in the group explicitly
-        // (measurement Sh0.9, `dr-smask-nores`; S1-49 step 0 of part 2, `m_g_sep_page`): no rule to
-        // repeat, so the gs mode draws it by the standard too (brief S1-280 P1, S1).
+        // (measurement Sh0.9, `dr-smask-nores`): no rule to repeat, so the gs mode draws it by the
+        // standard too.
         if not_blending(&default) && masked && self.cache.default_outside_mask.contains(&from) {
             self.note(
                 crate::BY_STANDARD,
@@ -2268,12 +2268,12 @@ impl Run<'_, '_> {
                 at,
             );
         }
-        // Separation or DeviceN as the alternate of Separation and DeviceN (coordinator's ruling on
-        // the S1-263 P5 step 4 stop, item 2): ISO 32000-2 §8.6.5.6 substitutes a default space for
-        // an alternate only where the alternate is actually selected, and §8.6.6.4, §8.6.6.5 do not
-        // allow a special space as an alternate: the alternate is used as written. gs refuses the
-        // operator with a complaint (measurement Sh0.9, `dr-spot-alt-rgb`; S1-49 step 0 of part 2,
-        // the DeviceN twin).
+        // Separation or DeviceN as the alternate of Separation and DeviceN: ISO 32000-2 §8.6.5.6
+        // substitutes a default space for an alternate only where the alternate is actually
+        // selected, and §8.6.6.4, §8.6.6.5 do not allow a special space as an alternate: the
+        // alternate is used as written. gs refuses the operator with a complaint (measurement
+        // Sh0.9, `dr-spot-alt-rgb`).
+        //
         if not_blending(&default) && special_slot(space) {
             self.note(
                 crate::BY_STANDARD,
@@ -2291,14 +2291,14 @@ impl Run<'_, '_> {
         })
     }
 
-    /// The `/CS` and `/ColorSpace` of a group in a Device space (Table 147; brief S1-34, R10;
-    /// measurement Sh0.6; S1-49 step 0 of part 2): for a page group (`page`, no frames yet) the
-    /// `/Default*` of the page, for a form and appearance group that of the calling stream (the top
-    /// frame), as gs does; in gs mode the chain from it. A soft mask group does not come here: the
-    /// gs outcome does not depend on its `/CS`. Separation and DeviceN are not a blending space
-    /// (§11.3.4): for a page, the blending is in a Device space, the colourants are registered (as
-    /// gs does, Sh0.6) and the call returns them, the frame for registration is not yet open; for a
-    /// form, a replacement that is not ready is marked by `group_space`.
+    /// The `/CS` and `/ColorSpace` of a group in a Device space (Table 147; measurement Sh0.6): for
+    /// a page group (`page`, no frames yet) the `/Default*` of the page, for a form and appearance
+    /// group that of the calling stream (the top frame), as gs does; in gs mode the chain from it.
+    /// A soft mask group does not come here: the gs outcome does not depend on its `/CS`.
+    /// Separation and DeviceN are not a blending space (§11.3.4): for a page, the blending is in a
+    /// Device space, the colourants are registered (as gs does, Sh0.6) and the call returns them,
+    /// the frame for registration is not yet open; for a form, a replacement that is not ready is
+    /// marked by `group_space`.
     pub(crate) fn group_select(
         &mut self,
         group: &mut Group,
@@ -2335,7 +2335,7 @@ impl Run<'_, '_> {
             }
             // The replacement of the `/CS` of a group is the application of the file's `/Default*`
             // (ISO 32000-2, Table 145, `CS`): the blending goes in its profile, pure K may become
-            // composite: a note, as at selection (diff review of part 2, Zh1).
+            // composite: a note, as at selection.
             if let Some((key, default)) = &selected.applied {
                 self.note_applied(*key, default)?;
             }

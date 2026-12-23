@@ -1,7 +1,7 @@
-//! Render keys of the gs command line on the CMYK raster devices (brief S1-78-P3, item 9,
-//! item 10): switches → `ifpdf_render::Keys`. Of several switches of one name the last
-//! wins, as gs does; the table (`switches.rs`) has refused every value this file does not
-//! read.
+//! Render keys of the gs command line on the CMYK raster devices: switches →
+//! `ifpdf_render::Keys`. Of several switches of one name the last wins, as gs does; the
+//! table (`switches.rs`) has refused every value this file does not read.
+//!
 
 use std::sync::Arc;
 
@@ -29,15 +29,15 @@ pub(super) fn keys(switches: &[Switch]) -> Keys {
         },
         // The colour keys are read by `color`: they open files and can fail.
         color: None,
-        // S1-123 I1: any value turns it on, `=false` and `=0` too, as gs.
+        // Any value turns it on, `=false` and `=0` too, as gs.
         no_glyph_cache: last(switches, "NOCACHE").is_some(),
     }
 }
 
-/// The image filter of the command line (brief S1-240 D7, measure `s240_keys`): the first of
-/// `-dNOINTERPOLATE`, `-dDOINTERPOLATE` and `-dInterpolateControl` that is given decides,
-/// whatever the order, by its last value. A value that would filter more than the file asks
-/// is ignored with a warning (`switches.rs`): the filter is the file's.
+/// The image filter of the command line: the first of `-dNOINTERPOLATE`, `-dDOINTERPOLATE`
+/// and `-dInterpolateControl` that is given decides, whatever the order, by its last value.
+/// A value that would filter more than the file asks is ignored with a warning
+/// (`switches.rs`): the filter is the file's.
 pub(super) fn image_filter(switches: &[Switch]) -> ImageFilter {
     let given = |name: &str| last(switches, name).map(|s| &s.value);
     let off = if let Some(value) = given("NOINTERPOLATE") {
@@ -61,12 +61,12 @@ const KINDS: [(Kind, &str); 3] = [
     (Kind::Image, "Image"),
 ];
 
-/// The colour keys of the command line (brief S1-78-P3, items 5, 6, 10):
-/// `-dRenderIntent`, `-d{Vector,Text,Image}Intent` (0…3), `-d{…}BlackPt` (0, 1),
-/// `-d{…}KPreserve` (0, 1, 2), `-s{…}ICCProfile` and `-sProofProfile`. Without any of them
-/// — `None`. Another value is `switch.value`; a profile file that cannot be read is
-/// `profile.read`, a proof profile the library cannot chain is `profile.class` (the
-/// header of every profile file is checked before, `exec::profile`).
+/// The colour keys of the command line: `-dRenderIntent`, `-d{Vector,Text,Image}Intent`
+/// (0…3), `-d{…}BlackPt` (0, 1), `-d{…}KPreserve` (0, 1, 2), `-s{…}ICCProfile` and
+/// `-sProofProfile`. Without any of them — `None`. Another value is `switch.value`; a
+/// profile file that cannot be read is `profile.read`, a proof profile the library cannot
+/// chain is `profile.class` (the header of every profile file is checked before,
+/// `exec::profile`).
 pub(super) fn color(switches: &[Switch]) -> Result<Option<Arc<Overrides>>, CliError> {
     let mut overrides = Overrides::default();
     overrides.intent = intent(switches, "RenderIntent")?;
@@ -133,11 +133,11 @@ fn read(switches: &[Switch], name: &str) -> Result<Option<Arc<[u8]>>, CliError> 
         .map_err(|e| CliError::new("profile.read", format!("{}: {e}", switch.raw)))
 }
 
-/// The device link of the command line (brief S1-78-P3, item 7): the bytes of the file of
-/// the last `-sDeviceLinkProfile`, `None` without the key. The header of the file is
-/// checked before (`exec::profile`); a file the library does not take as a CMYK → CMYK
-/// link is refused here, before any file is written: `profile.class`, `profile.space`,
-/// or `profile.not_icc` when it cannot be read as a profile.
+/// The device link of the command line: the bytes of the file of the last
+/// `-sDeviceLinkProfile`, `None` without the key. The header of the file is checked
+/// before (`exec::profile`); a file the library does not take as a CMYK → CMYK link is
+/// refused here, before any file is written: `profile.class`, `profile.space`, or
+/// `profile.not_icc` when it cannot be read as a profile.
 pub(super) fn device_link(switches: &[Switch]) -> Result<Option<Arc<[u8]>>, CliError> {
     let Some(bytes) = read(switches, "DeviceLinkProfile")? else {
         return Ok(None);
@@ -161,8 +161,8 @@ mod tests {
     use super::super::parse::{Form, Switch, Value};
     use super::{ImageFilter, image_filter};
 
-    /// T5 of brief S1-240: the value by the measured combinations (`s240_keys`). Catches the last
-    /// switch deciding whatever its name.
+    /// The value by the measured combinations (`s240_keys`). Catches the last switch deciding
+    /// whatever its name.
     #[test]
     fn image_filter_by_the_three_keys() {
         const NO: &str = "NOINTERPOLATE";

@@ -1,5 +1,5 @@
-//! T1 `ink_vs_plate` (brief S1-253): item 1 against the engine's plate of the ink, rendered at
-//! 144 ppi with the layers of the document and with every layer on.
+//! T1 `ink_vs_plate`: item 1 against the engine's plate of the ink, rendered at 144 ppi with
+//! the layers of the document and with every layer on.
 mod support;
 
 use ifpdf_geometry::{InkPaths, Kind, LayerChoice, OcEntry, Options, PageGeometry, Ring, Shape};

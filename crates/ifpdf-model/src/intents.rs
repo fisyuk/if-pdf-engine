@@ -31,20 +31,20 @@ pub struct OutputIntent {
     /// The intent dictionary.
     pub value: Value,
     /// The place of the item in the `/OutputIntents` array, from 0. In a document with the gs
-    /// reading a null item keeps its place and gives no intent, so the places may have gaps
-    /// (S1-102 P2, I3); otherwise the place is the index in the list.
+    /// reading a null item keeps its place and gives no intent, so the places may have gaps;
+    /// otherwise the place is the index in the list.
     pub place: usize,
 }
 
-/// The malformed `/OutputIntents` parts of S1-192 (O1–O5) are read as Ghostscript reads them:
-/// only under the gs reading, its stop variant included (D2; gs exits 0 on them under
-/// `-dPDFSTOPONERROR`).
+//
+//
+//
 pub(crate) fn gs_reads(reader: &Reader<'_>) -> bool {
     reader.gs_reading
 }
 
-/// The note of the `/OutputIntents` items counted in `wrong` (S1-192 O2–O5): `many` and `one`
-/// say what they are, `tail` what the reading does for one item and for several.
+/// The note of the `/OutputIntents` items counted in `wrong`: `many` and `one` say what they
+/// are, `tail` what the reading does for one item and for several.
 fn wrong_note(wrong: &Wrong<usize>, many: &str, one: &str, tail: [&str; 2]) -> Option<String> {
     wrong.text(
         many,
@@ -81,7 +81,7 @@ impl Document {
         let mut reader = self.reader();
         let catalog = self.catalog_value();
         let array = match reader.key(catalog, b"OutputIntents")? {
-            // S1-95, R7: null is the absent key; a missing object — absent with a warning.
+            // Null is the absent key; a missing object — absent with a warning.
             Got::Found(array) if matches!(array.object(), Some(Object::Null)) => {
                 return Ok(reader.finish(Vec::new()));
             }
@@ -102,7 +102,7 @@ impl Document {
         };
         let len = match array.object() {
             Some(Object::Array(items)) => items.len(),
-            // S1-192 O1: no output intents, noted at open (`output_intents_kind`).
+            // No output intents, noted at open (`output_intents_kind`).
             _ if gs_reads(&reader) => return Ok(reader.finish(Vec::new())),
             other => {
                 return Err(malformed(
@@ -114,15 +114,15 @@ impl Document {
         };
         let mut intents: Vec<OutputIntent> = Vec::with_capacity(len);
         // A repeat of one indirect entry is a copy of the one already parsed: a shared object is
-        // read once per call, even if the cache evicted it (diff review of S1-11, item 3). Beside
-        // it the kinds of its wrong `/S`, `/OutputConditionIdentifier` and `/DestOutputProfile`,
-        // counted again at each place (S1-192 diff review P1, finding 3).
+        // read once per call, even if the cache evicted it. Beside it the kinds of its wrong
+        // `/S`, `/OutputConditionIdentifier` and `/DestOutputProfile`, counted again at each
+        // place.
         let mut known: BTreeMap<ObjId, (usize, [Option<&'static str>; 3])> = BTreeMap::new();
         let mut copies = Copies::new(self.limits.file_bytes);
-        // The null items under the gs reading: no intent at their places (S1-102 P2, I3).
+        // The null items under the gs reading: no intent at their places.
         let mut nulls = Nulls::new("/OutputIntents");
-        // S1-192 O2–O5 under the gs reading: the items that are not dictionaries, and the items
-        // whose `/DestOutputProfile`, `/S` or `/OutputConditionIdentifier` is of another kind.
+        // The items that are not dictionaries, and the items whose `/DestOutputProfile`, `/S`
+        // or `/OutputConditionIdentifier` is of another kind.
         let mut items = Wrong::default();
         let mut profiles = Wrong::default();
         let mut subtypes = Wrong::default();
@@ -197,7 +197,7 @@ impl Document {
             };
             let mut kinds: [Option<&'static str>; 3] = [None; 3];
             // `/S`, `/OutputConditionIdentifier`, `/DestOutputProfile`: null and a reference to a
-            // missing object are the absent key (§7.3.7, §7.3.10; S1-95 P2, G1).
+            // missing object are the absent key (§7.3.7, §7.3.10).
             let got = reader.key(&value, b"S")?;
             let subtype = match reader.absent(got, place, "/S of the output intent") {
                 Got::Absent => {
@@ -271,7 +271,7 @@ impl Document {
                 place: index,
             };
             // Own copies of `/S` and `/OutputConditionIdentifier` in each item: by a reference to a
-            // shared string they repeat (diff review of S1-11, recheck).
+            // shared string they repeat.
             copies.spend(file, at, copied(&intent), "/OutputIntents items")?;
             intents.push(intent);
         }
@@ -327,12 +327,12 @@ impl Document {
 const KEY_STAGES: usize = 4;
 
 impl Document {
-    /// The key of profile `id` by the 'same profile' rule of S1-33 (brief S1-45, R3): the length
-    /// and SHA-256 of the decompressed bytes, decompression as a stream into the hash through
-    /// [`Document::decode`] no further than `max` bytes; references in `/Filter` and `/DecodeParms`
-    /// are resolved. `None` — 'not equal to any': a stream with external data (`/F`, `/FFilter`,
-    /// `/FDecodeParms`) and any decompression error, `Limit` on `max` included. A missing object or
-    /// a non-stream — `pdf.malformed`, as for the set of intents.
+    /// The key of profile `id` by the 'same profile' rule: the length and SHA-256 of the
+    /// decompressed bytes, decompression as a stream into the hash through [`Document::decode`] no
+    /// further than `max` bytes; references in `/Filter` and `/DecodeParms` are resolved. `None` —
+    /// 'not equal to any': a stream with external data (`/F`, `/FFilter`, `/FDecodeParms`) and any
+    /// decompression error, `Limit` on `max` included. A missing object or a non-stream —
+    /// `pdf.malformed`, as for the set of intents.
     pub fn profile_key(&self, id: ObjId, max: usize) -> Result<Option<(usize, [u8; 32])>, Error> {
         let parsed = self
             .get(id)?

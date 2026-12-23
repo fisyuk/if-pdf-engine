@@ -1,5 +1,5 @@
-//! The full `Classic` write on small files (brief S1-25, R4, R6, R14); the synthetics by §7.5 are
-//! in `tests/save_*.rs`.
+//! The full `Classic` write on small files; the synthetics by §7.5 are in `tests/save_*.rs`.
+//!
 use super::*;
 use crate::error::{ErrorKind, Limits};
 use crate::file::File;
@@ -159,8 +159,8 @@ fn strip_queue_holds_each_object_once() {
     assert!(peak <= reached.len(), "queue {peak}");
 }
 
-/// S1-95 P2, N7: the `/ObjStm` containers and the xref stream of a compact save take no number the
-/// source refers to: object 5 refers to 9 beyond `/Size 9`, the output defines no object 9.
+/// The `/ObjStm` containers and the xref stream of a compact save take no number the source refers
+/// to: object 5 refers to 9 beyond `/Size 9`, the output defines no object 9.
 #[test]
 fn compact_save_numbers_skip_referenced_ones() {
     let mut builder = Builder::new("1.7");
@@ -188,10 +188,10 @@ fn compact_save_numbers_skip_referenced_ones() {
     assert!(output.get(ObjId::new(9, 0)).unwrap().is_none());
 }
 
-/// Brief S1-107, T4: the full save of a file whose `/ObjStm` lost compressed objects where its
-/// FlateDecode data breaks (opened with `gs()`). (a) A written object refers to a lost one: the R8
-/// refusal. (b) Only unreferenced ones are lost: the kept ones are written with equal values, the
-/// lost numbers are free, and the output opens with `off()` without warnings.
+/// The full save of a file whose `/ObjStm` lost compressed objects where its FlateDecode data
+/// breaks (opened with `gs()`). (a) A written object refers to a lost one: the R8 refusal. (b)
+/// Only unreferenced ones are lost: the kept ones are written with equal values, the lost numbers
+/// are free, and the output opens with `off()` without warnings.
 #[test]
 fn broken_object_stream_saves_kept_members_and_refuses_a_reference_to_a_lost_one() {
     use crate::repair::Repair;

@@ -1,5 +1,5 @@
-//! Common to the `ifpdf-color` tests: a PDF builder (like `docs/tasks/S1-15/method/lib.py`),
-//! reading of functions, number parsing by the gs rule (§5.1).
+//! Common to the `ifpdf-color` tests: a PDF builder, reading of functions, number parsing by
+//! the gs rule (§5.1).
 #![allow(dead_code)]
 
 pub mod cells;

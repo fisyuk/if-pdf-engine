@@ -1,6 +1,6 @@
-//! A6 of transparency (brief S1-20): no panic, the outcome is `Ok` or `Err`. Random scenes R15
-//! (modes, `ca` out of range, degenerate matrices, empty frames, nesting, masks) and byte
-//! replacements of the A3 synthetics. 100 000 scenes: `#[ignore]`, release:
+//! A6 of transparency: no panic, the outcome is `Ok` or `Err`. Random scenes R15 (modes, `ca`
+//! out of range, degenerate matrices, empty frames, nesting, masks) and byte replacements of
+//! the A3 synthetics. 100 000 scenes: `#[ignore]`, release:
 //!
 //! ```sh
 //! cargo test --release -p ifpdf-render --test transparency_robust -- --ignored
@@ -116,8 +116,8 @@ fn bbox(rng: &mut Lcg) -> Option<String> {
     }
 }
 
-/// The state entries for a mask (step 6, `research/27` §18.3 item 6): `/SM` (also outside [0, 1]),
-/// `/RI`.
+/// The state entries for a mask: `/SM` (also outside [0, 1]), `/RI`.
+///
 fn state_keys(rng: &mut Lcg) -> String {
     match rng.below(5) {
         0 => "/SM 0.2".into(),
@@ -215,10 +215,10 @@ fn items(rng: &mut Lcg, depth: u32) -> Vec<Item> {
     out
 }
 
-/// The shading of a scene (diff review of step 5g, item 7): `sh` or a pattern of any kind of the
-/// scene, the path is the default one, a skewed triangle or an empty one; for a pattern sometimes
-/// `B` with a stroke. The modes, `ca`, `op`, the mask and the group depend on the state and the
-/// place in the scene.
+/// The shading of a scene: `sh` or a pattern of any kind of the scene, the path is the default
+/// one, a skewed triangle or an empty one; for a pattern sometimes `B` with a stroke. The modes,
+/// `ca`, `op`, the mask and the group depend on the state and the place in the scene.
+///
 fn shading(rng: &mut Lcg) -> Shading {
     let kinds: Vec<Shade> = Shade::ALL.into_iter().chain(Shade::OWN).collect();
     let shade = kinds[rng.below(kinds.len() as u64) as usize];
@@ -235,10 +235,10 @@ fn shading(rng: &mut Lcg) -> Shading {
     }
 }
 
-/// The text of a scene (diff review of steps 5a and 5b, items 2, 5, 9): Type 3 with an overlap, a
-/// nested `BT…ET`, an image, a group and a mask in a Type 3 glyph, TrueType; a stroke in a Type 3
-/// glyph and a text with a stroke in it (step 5g); `TK`, `Tr`, the stroke colour and width, the
-/// clip are random.
+/// The text of a scene: Type 3 with an overlap, a nested `BT…ET`, an image, a group and a mask in
+/// a Type 3 glyph, TrueType; a stroke in a Type 3 glyph and a text with a stroke in it (step 5g);
+/// `TK`, `Tr`, the stroke colour and width, the clip are random.
+///
 fn text(rng: &mut Lcg) -> Text {
     let (face, glyphs): (Face, &[&str]) = match rng.below(11) {
         0 => (
@@ -323,7 +323,7 @@ fn random_scenes() {
     scenes(5_000, 0x5120_a6a6);
 }
 
-/// 100 000 random scenes (brief A6): release.
+/// 100 000 random scenes: release.
 #[test]
 #[ignore]
 fn random_scenes_100k() {

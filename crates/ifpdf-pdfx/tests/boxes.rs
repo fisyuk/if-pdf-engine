@@ -1,6 +1,6 @@
-//! Boxes, annotations against boxes and `ViewerPreferences` (brief S1-53 P3v–P6, A1–A4, checks "A.
-//! Pairs"): 15930-7 §6.12, 6.17, 6.21. Pairs follow Principle (a): `error` rules of the mutation
-//! minus those of the base = E_r.
+//! Boxes, annotations against boxes and `ViewerPreferences`: 15930-7 §6.12, 6.17, 6.21. Pairs
+//! follow Principle (a): `error` rules of the mutation minus those of the base = E_r.
+//!
 use std::collections::BTreeSet;
 
 use ifpdf_conform::{Cause, Level, Limits, Report};
@@ -280,9 +280,9 @@ fn viewer_prefs() {
     pair(&both, &[], &[], |m| prefs(m, "/ViewClip /BleedBox"));
 }
 
-/// Reference chains in page boxes (S1-140 P1, T1): a value at a chain's end is the value of the
-/// key (ISO 32000-2 §7.3.10), as the document model reads it. A chain is two links unless a row
-/// says otherwise: 10 `11 0 R`, 11 the value.
+/// Reference chains in page boxes: a value at a chain's end is the value of the key (ISO
+/// 32000-2 §7.3.10), as the document model reads it. A chain is two links unless a row says
+/// otherwise: 10 `11 0 R`, 11 the value.
 #[test]
 fn box_reference_chains() {
     /// The four box rules of the page are `unchecked` `File` with a reason holding every one of
@@ -436,9 +436,9 @@ fn box_reference_chains() {
     );
 }
 
-/// Reference chains in the page tree (S1-142 P1, T1): the catalog `/Pages`, a `/Kids` key and a
-/// `/Kids` item lead to the object at the chain's end (ISO 32000-2 §7.3.10), as the document
-/// model reads them, so the page there is checked.
+/// Reference chains in the page tree: the catalog `/Pages`, a `/Kids` key and a `/Kids` item
+/// lead to the object at the chain's end (ISO 32000-2 §7.3.10), as the document model reads
+/// them, so the page there is checked.
 #[test]
 fn page_tree_reference_chains() {
     /// A `trim_xor_art` error at object `num` 0.
@@ -492,9 +492,9 @@ fn page_tree_reference_chains() {
     assert!(trim_xor_art_at(&report, 3), "{:#?}", report.findings);
 }
 
-/// Reference chains in the keys the check reads through one dereference (S1-142 P1, T3): the
-/// value is the object at the chain's end (ISO 32000-2 §7.3.10); a chain that loops leaves the
-/// rule `unchecked`.
+/// Reference chains in the keys the check reads through one dereference: the value is the
+/// object at the chain's end (ISO 32000-2 §7.3.10); a chain that loops leaves the rule
+/// `unchecked`.
 #[test]
 fn key_reference_chains() {
     // 1. A /ViewClip chained to a name.
@@ -532,10 +532,10 @@ fn key_reference_chains() {
     );
 }
 
-/// A page object that stands in the page tree more than once (S1-144 P1, D5, T5): root 2 has nodes
-/// 11 and 12, each with page 3 as its only kid; page 3 has neither TrimBox nor ArtBox nor its own
-/// MediaBox. With `/MediaBox` or `/CropBox` written differently on its two paths the standard gives
-/// the page no box (ISO 32000-2 Table 31 gives a page one parent): its box rules are unchecked.
+/// A page object that stands in the page tree more than once: root 2 has nodes 11 and 12, each with
+/// page 3 as its only kid; page 3 has neither TrimBox nor ArtBox nor its own MediaBox. With
+/// `/MediaBox` or `/CropBox` written differently on its two paths the standard gives the page no
+/// box (ISO 32000-2 Table 31 gives a page one parent): its box rules are unchecked.
 #[test]
 fn repeated_page_paths() {
     let tree = |eleven: &str, twelve: &str| {

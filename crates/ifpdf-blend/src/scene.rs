@@ -1,9 +1,9 @@
-//! Scenes in the notation of §15 of `research/27` (R15 of brief S1-20): parsing and the pixel
-//! model.
+//! Parsing and the pixel model.
+//!
 //!
 //! One scene record serves two levels: the model here computes the sample pixel without gs and
 //! without PDF, `ifpdf-render` builds a PDF from the same record and checks the render. The
-//! measurement script is `docs/tasks/S1-20/method/scene.py` (the same grammar):
+//! grammar:
 //!
 //! ```text
 //! scene   := [page[param]';'] element (';' element)*
@@ -27,10 +27,10 @@
 //! is the first page operation (a white fill or an empty form with a group at `Gfirst`), as in the
 //! PDF generator.
 //!
-//! Bit depth (brief S1-30, step 3): [`model`] — 8 bits, [`model16`] — 16 bits. A colour holds the
-//! 16-bit value of the gs chain (path K or T, §19.4) from the number written in the PDF: for byte b
-//! — `num(b/255)` with six digits (as the generator writes it), for a fraction — itself. 8 bits
-//! take cv ≫ 8 (for a byte that is the byte itself, the test `byte_is_cv_shifted`).
+//! Bit depth: [`model`] — 8 bits, [`model16`] — 16 bits. A colour holds the 16-bit value of the gs
+//! chain (path K or T, §19.4) from the number written in the PDF: for byte b — `num(b/255)` with
+//! six digits (as the generator writes it), for a fraction — itself. 8 bits take cv ≫ 8 (for a byte
+//! that is the byte itself, the test `byte_is_cv_shifted`).
 
 use std::fmt;
 
@@ -221,7 +221,7 @@ fn split_top(text: &str, sep: char) -> Result<Vec<String>, SceneError> {
     Ok(out)
 }
 
-/// c16 of the gs path K (`research/23`, §19.4): u = ⌊f32(c)·65535⌋, frac, cv.
+/// c16 of the gs path K: u = ⌊f32(c)·65535⌋, frac, cv.
 pub fn path_k16(c: f32) -> u16 {
     let u = (f64::from(c.clamp(0.0, 1.0)) * 65535.0).floor() as i64;
     let frac = (u >> 1) - (u >> 13);
@@ -240,8 +240,8 @@ pub fn path_t16(t: f32) -> u16 {
     (2 * frac + (frac >> 11)).clamp(0, 65535) as u16
 }
 
-/// The number the generator writes into the PDF for byte b: `num(b/255)` — six digits
-/// (`docs/tasks/S1-20/method/lib.py`, `byte_value`), as gs will read it (f32).
+/// The number the generator writes into the PDF for byte b: `num(b/255)` — six
+/// digits, as gs will read it (f32).
 pub fn byte_number(b: u8) -> f32 {
     format!("{:.6}", f64::from(b) / 255.0)
         .parse::<f64>()
@@ -440,8 +440,8 @@ impl Raw {
 }
 
 /// The largest nesting of groups and masks in a scene record: parsing and the model are recursive,
-/// deeper gives [`SceneError`], not a stack overflow (intermediate diff review of S1-20, item 7).
-/// In §15 and `sweeps.tsv` — not deeper than 4.
+/// deeper gives [`SceneError`], not a stack overflow. In §15 and `sweeps.tsv` — not deeper than 4.
+///
 pub const MAX_NESTING: usize = 256;
 
 fn is_item(t: &str) -> bool {
@@ -590,13 +590,13 @@ struct Eval<'r, D: Depth> {
     work: Work,
     rules: &'r Rules,
     spots: usize,
-    /// An object with `op` has already been drawn on the page (measurement S1-20, R8: after it
-    /// `CompatibleOverprint` without `op` is drawn as Normal).
+    /// An object with `op` has already been drawn on the page (after it `CompatibleOverprint`
+    /// without `op` is drawn as Normal).
     op_seen: bool,
     /// `/AIS true` is in effect: `ExtGState` sets it before `Do` of a form, and pdfi inside a form
-    /// with a group resets `ca`, `CA`, the mode and the mask, but not `AIS` (`research/27` §3.2,
-    /// measurement S1-30, `measurements.md`) — for nested objects and groups `ca` goes into the
-    /// form.
+    /// with a group resets `ca`, `CA`, the mode and the mask, but not `AIS` — for nested objects
+    /// and groups `ca` goes into the form.
+    ///
     ais: bool,
 }
 
@@ -696,7 +696,7 @@ impl<D: Depth> Eval<'_, D> {
                     let drawn = self.fill(c, p, mask.as_ref())?;
                     if drawn && let Some(m) = mask.take() {
                         // Each element is in its own `q … Q`: a mask built inside `q` is lost after
-                        // `Q` (measurement S1-20, `measurements.md`).
+                        // `Q`.
                         m.release(&mut self.work);
                     }
                 }
@@ -778,7 +778,7 @@ impl<D: Depth> Eval<'_, D> {
         let mut mode = mode_of(&p.mode)?;
         // `/BM /CompatibleOverprint` without `op`: the set of drawn channels is empty — the object
         // is not drawn (§14, Q3) until an object with `op` has been drawn on the page; after that —
-        // as Normal (measurement S1-20, R8, Q3c, Q3d).
+        // as Normal.
         if mode == Mode::CompatibleOverprint && !p.op {
             if !self.op_seen {
                 return Ok(false);
@@ -938,8 +938,8 @@ mod tests {
     use super::*;
 
     /// A byte b written in the PDF as `num(b/255)` gives, by paths K and T, c16 with `cv ≫ 8 = b`:
-    /// the 8-bit model (the byte as is) and the reduction of a 16-bit input coincide (brief S1-30,
-    /// step 3; §19.4).
+    /// the 8-bit model (the byte as is) and the reduction of a 16-bit input coincide (§19.4).
+    ///
     #[test]
     fn byte_is_cv_shifted() {
         for b in 0..=255u8 {
@@ -949,10 +949,10 @@ mod tests {
         }
     }
 
-    /// OPM 1 threshold (brief S1-30, R6): per ISO 32000-1 §8.6.7 with OPM 1 a DeviceCMYK component
-    /// equal to 0 does not change the backdrop, a non-zero one is drawn. C 0.001 (f64: 0.001·65535
-    /// ≈ 66) over C + M with `op` is drawn, M stays; gs at 16 bits does not draw it (threshold
-    /// 0.5/255, §19.12).
+    /// OPM 1 threshold: per ISO 32000-1 §8.6.7 with OPM 1 a DeviceCMYK component equal to 0 does
+    /// not change the backdrop, a non-zero one is drawn. C 0.001 (f64: 0.001·65535 ≈ 66) over C +
+    /// M with `op` is drawn, M stays; gs at 16 bits does not draw it (threshold 0.5/255, §19.12).
+    ///
     #[test]
     fn opm1_faint_component_is_drawn() {
         let sc = parse("f(cmyk[255 255 0 0]); f(cmyk[0.001 0 0 0], op, OPM 1)").expect("scene");

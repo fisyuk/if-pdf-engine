@@ -1,4 +1,4 @@
-//! The mode compatible with the Ghostscript 10.08.0 command line (brief S1-47, R1, R2, R10).
+//! The mode compatible with the Ghostscript 10.08.0 command line.
 
 mod black;
 pub mod boxes;
@@ -44,8 +44,8 @@ pub struct Streams {
 }
 
 impl Streams {
-    /// By the parsed items, with the keys from `@` files (diff review of P1, item 2): `-q`,
-    /// `-dQUIET`; `-sstdout=%stderr`; the last output — `-`, `%stdout`.
+    /// By the parsed items, with the keys from `@` files: `-q`, `-dQUIET`;
+    /// `-sstdout=%stderr`; the last output — `-`, `%stdout`.
     pub fn of_items(items: &[Item]) -> Streams {
         let mut s = Streams::default();
         for item in items {
@@ -106,7 +106,7 @@ pub fn report(error: &CliError, streams: Streams, out: &mut dyn Write, err: &mut
 }
 
 /// Execute a gs command line. `env` is the gs environment: `GS_OPTIONS` goes before the
-/// arguments, `GS_DEVICE` is the device if the line has none (brief P4, T1).
+/// arguments, `GS_DEVICE` is the device if the line has none.
 pub fn run(
     args: &[OsString],
     env: &GsEnv,
@@ -117,10 +117,10 @@ pub fn run(
     run_signals(args, env, stdin, out, err, false).0
 }
 
-/// [`run`], with `signals` the raster run installs the handler of SIGINT and SIGTERM (brief
-/// S1-174, D5): the exit code and the signal that cancelled the run. After such a cancel nothing
-/// is printed of the error, as Ghostscript 10.08 prints nothing on these signals (measure
-/// `s174_gs_sig`).
+/// [`run`], with `signals` the raster run installs the handler of SIGINT and SIGTERM: the exit
+/// code and the signal that cancelled the run. After such a cancel nothing is printed of the
+/// error, as Ghostscript 10.08 prints nothing on these signals.
+///
 pub(crate) fn run_signals(
     args: &[OsString],
     env: &GsEnv,
@@ -205,7 +205,7 @@ fn run_in(
             exec::run(&plan, stdin, &mut progress)
         });
     // Definition file text keeps its place among the progress lines and is not hidden by
-    // `-q` (brief S1-86, C5).
+    // `-q`.
     let mut printed = progress.printed.iter().peekable();
     for (i, line) in progress.progress.iter().enumerate() {
         while let Some((_, text)) = printed.next_if(|(at, _)| *at <= i) {
@@ -291,8 +291,8 @@ fn pdfwrite_help() -> String {
     s
 }
 
-/// Values of a help line: ` (value: …)`; any value — empty (diff review P2,
-/// item 11: without Rust debug printing).
+/// Values of a help line: ` (value: …)`; any value — empty (without Rust
+/// debug printing).
 fn values(name: &str, when: switches::When) -> String {
     use switches::When;
     let s_key = spelled(name).starts_with("-s");
@@ -330,9 +330,9 @@ fn spelled(name: &str) -> String {
     }
 }
 
-/// The help (R12; brief P4, T5): the top is in our own words; the devices and the keys by class are
-/// from
-/// the same tables as the parse. Printed on `-h`, `-?`, `--help` and without arguments.
+/// The help (R12): the top is in our own words; the devices and the keys by class are from the same
+/// tables as the parse. Printed on `-h`, `-?`, `--help` and without arguments.
+///
 pub fn help() -> String {
     use switches::{Class, ROWS};
     let mut s = format!(
@@ -425,13 +425,13 @@ pub fn help() -> String {
             .default
             .map(|(v, _)| format!("; gs default {v}"))
             .unwrap_or_default();
-        // Gray devices and rows of separate devices (brief P5b, items 5, 6).
+        // Gray devices and rows of separate devices.
         let gray = row
             .gray
             .filter(|&g| g != row.rgb)
             .map(|g| format!("; on gray devices: {}", class(g)))
             .unwrap_or_default();
-        // Without a colour proof (brief S1-71 P2b, item 6).
+        // Without a colour proof.
         let device = row
             .device
             .map(|(c, hint)| {
@@ -448,7 +448,7 @@ pub fn help() -> String {
         } else {
             format!(" on {}", row.devices.join(", "))
         };
-        // What the key does on RGB and gray devices, if not the row's hint (S1-122).
+        // What the key does on RGB and gray devices, if not the row's hint.
         let additive = row
             .rgb_hint
             .map(|hint| format!("; on RGB and gray devices: {hint}"))

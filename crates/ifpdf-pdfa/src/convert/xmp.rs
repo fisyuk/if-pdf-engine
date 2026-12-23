@@ -1,6 +1,6 @@
-//! XMP steps of `convert` and the claim of `write`: the packet is written anew from its model
-//! (S1-60-P3b T105), part 1 `/Info` and XMP are brought together (S1-60 T18), the dates of the
-//! `date` field.
+//! XMP steps of `convert` and the claim of `write`: the packet is written anew from its model,
+//! part 1 `/Info` and XMP are brought together, the dates of the `date` field.
+//!
 use ifpdf_conform::{Date, Error};
 use ifpdf_cos::filter::Work;
 use ifpdf_cos::{
@@ -221,8 +221,8 @@ fn set(
 }
 
 /// One `/Info` key and its XMP property brought to one value: `xmp_first` — the XMP text wins where
-/// there is one (S1-60 T18); `raw` — the value of the key at the end of its references. Dates are
-/// compared and written as dates.
+/// there is one; `raw` — the value of the key at the end of its references. Dates are compared and
+/// written as dates.
 fn bring_together(
     packet: &mut Packet,
     dict: &mut Dict,
@@ -275,7 +275,7 @@ fn bring_together(
 /// What the XMP step does to the catalog packet.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Edits<'a> {
-    /// Part 1: `/Info` and XMP brought together (S1-60 T18).
+    /// Part 1: `/Info` and XMP brought together.
     pub reconcile: bool,
     /// `/ModDate`, `xmp:ModifyDate`, `xmp:MetadataDate` set to one value.
     pub date: Option<&'a Date>,
@@ -435,7 +435,7 @@ pub(crate) fn rewrite_catalog(
     Ok(info_changed)
 }
 
-/// `/ModDate` of `/Info` later than `xmp:MetadataDate` (S1-60 T18): `/Info` is the source.
+/// `/ModDate` of `/Info` later than `xmp:MetadataDate`: `/Info` is the source.
 fn info_later(packet: &Packet, date: Option<Object>) -> bool {
     let Some(Object::Str(raw)) = date else {
         return false;

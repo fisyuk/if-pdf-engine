@@ -1,5 +1,5 @@
-//! Transparency detection per Annex Q of ISO 32000-2 (brief S1-59, P1a, step 2; T1, T10, T15): an
-//! own event sink on top of `Interpreter::census` with printed annotations.
+//! Transparency detection per Annex Q of ISO 32000-2 (T1, T10, T15): an own event sink on top of
+//! `Interpreter::census` with printed annotations.
 //!
 //! An element that is drawn (`visible`: the content of a hidden layer is not a flag, Q.2 'to be
 //! rendered') is transparent if its state has a soft mask, `ca` < 1 or `CA` < 1 (either of the two,
@@ -23,7 +23,7 @@
 //! (§12.5.2).
 //!
 //! The state of the page is that of the interpreter; what is read here from a dictionary is read at
-//! the end of its references ([`crate::read`], S1-246).
+//! the end of its references ([`crate::read`]).
 use std::collections::{BTreeMap, BTreeSet};
 
 use ifpdf_blend::Mode;
@@ -77,9 +77,9 @@ pub struct Detection {
     /// Transparency only in hidden content (layers, T15): not a sign; its keys
     /// are neutralized with `flatten.layers`.
     pub hidden: Vec<Reason>,
-    /// Those of `hidden` that were found in the drawn appearances of annotations (diff review of
-    /// P2, item 1): on a
-    /// flattened page with `Keep` their neutralization stays.
+    /// Those of `hidden` that were found in the drawn appearances of annotations: on a flattened
+    /// page with `Keep` their neutralization stays.
+    ///
     pub hidden_views: Vec<Reason>,
     /// A transparent state was set by `gs`, but there is no transparent drawing on the page (for
     /// the census: '`gs` without drawing').
@@ -324,7 +324,7 @@ impl<'d> Detector<'d> {
         if !found {
             // The traversal reached the end without an edit: each of its places is clean together
             // with its subtree. One at a time: `append` merges both sets whole — O(clean places)
-            // per stream (diff review of P1a, S1 (b)).
+            // per stream.
             self.clean.extend(std::mem::take(&mut walker.seen));
         }
         self.presence.insert(stream, found);
@@ -376,9 +376,9 @@ struct Probe<'a, 'd> {
     mask: usize,
     /// Visibility of the last `Do` operator: the form's scope is entered right after it.
     last_do: Option<bool>,
-    /// Reasons for a transparent state at `Do` 'pending' (diff review of P1a, M1): entered the
-    /// form's scope right after `Do` — reset, the form is judged by its events; otherwise (a repeat
-    /// of the scope that the census skips, a form with a zero `BBox`) — recorded by the next event.
+    /// Reasons for a transparent state at `Do` 'pending': entered the form's scope right after `Do`
+    /// — reset, the form is judged by its events; otherwise (a repeat of the scope that the census
+    /// skips, a form with a zero `BBox`) — recorded by the next event.
     pending: Vec<(bool, Reason)>,
     content: BTreeSet<Reason>,
     hidden: BTreeSet<Reason>,
@@ -488,7 +488,7 @@ impl Probe<'_, '_> {
             return Ok(known.then_some(Reason::PatternState { pattern: Some(id) }));
         }
         // The state dictionary is read in place, without a copy: a direct pattern has no number,
-        // and memory by number does not hold it (diff review of P1a, beyond S1 (v)).
+        // and memory by number does not hold it.
         let pattern = pattern.pattern.dict();
         let state = held(self.doc, pattern.and_then(|dict| dict.get(b"ExtGState")))?;
         let transparent = match state.as_ref().and_then(Held::dict) {
@@ -556,7 +556,7 @@ impl Probe<'_, '_> {
         };
         let mask = held(self.doc, dict.get(b"SMask"))?;
         let mut masked = mask.as_ref().and_then(Held::stream).is_some();
-        // As the renderer (S1-245): the key has a meaning for a JPX alone (Table 87).
+        // As the renderer: the key has a meaning for a JPX alone (Table 87).
         let filter = image.filters.last().map(Name::as_bytes);
         if !masked && filter == Some(b"JPXDecode") {
             let flag = held(self.doc, dict.get(b"SMaskInData"))?;

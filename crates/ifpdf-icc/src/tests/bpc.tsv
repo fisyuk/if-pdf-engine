@@ -1,4 +1,4 @@
-# S1-50 step 6.0: docs/tasks/S1-50/method/s150_l8_s0.py (Homebrew lcms 2.19.1); src dst intent mode differs input output, 16-bit words, HIGHRESPRECALC
+#
 sRGB	sGrey-v4	P	none		0,0,0	0
 sRGB	sGrey-v4	P	none		3277,3277,3277	3273
 sRGB	sGrey-v4	P	none		16384,8192,4096	10471

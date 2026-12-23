@@ -1,5 +1,5 @@
-//! Helpers of the embedding tests (brief S1-58, 'Principle', checks (a)–(e)). A common module for
-//! the tests of parts 1 and 2: each takes its own part of the helpers.
+//! Helpers of the embedding tests. A common module for the tests of parts 1 and 2: each takes its
+//! own part of the helpers.
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
@@ -185,7 +185,7 @@ fn planes_at(doc: &Document, number: usize, ppi: u32) -> (usize, usize, Vec<Vec<
 }
 
 /// Raster difference: (differing, far, colourant `a`); a far pixel — its value is not among the 3×3
-/// neighbours in the other raster (`measurements.md`, 'Part 1, step 0').
+/// neighbours in the other raster.
 pub fn diff_rasters(w: usize, h: usize, a: &[Vec<u8>], b: &[Vec<u8>]) -> (u64, u64, u64) {
     let at = |p: &[Vec<u8>], i: usize| -> Vec<u8> { p.iter().map(|x| x[i]).collect() };
     let ink = (0..w * h).filter(|&i| a.iter().any(|p| p[i] != 0)).count() as u64;
@@ -349,7 +349,7 @@ pub fn gs_diff(name: &str, input: &[u8], output: &[u8]) -> Vec<(u32, u64, u64, u
 
 /// (b) for CID, by report: the gs render (engine map) of the input and the output, page `page`. The
 /// input's CIDFont substitution is gs's own: `-sCIDFSUBSTPATH`/`-sCIDFSUBSTFONT` of gs 10.08.0 do
-/// not change the raster on a PDF input (`measurements.md`, 'Part 2, (b) on CID').
+/// not change the raster on a PDF input.
 pub fn gs_diff_cid(
     name: &str,
     input: &[u8],
@@ -404,7 +404,7 @@ pub fn pdffonts(name: &str, bytes: &[u8]) -> Vec<(String, String, String, String
         .collect()
 }
 
-/// (d): `method/s158_check.py` on the file; `args` — the font objects and the expectations.
+//
 pub fn check_py(name: &str, bytes: &[u8], args: &[String]) -> (bool, String) {
     let script_path = "docs/tasks/S1-58/method/s158_check.py";
     if !Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -639,8 +639,8 @@ pub fn advance_of(font: &[u8], gid: usize) -> usize {
 
 /// No hinting bytecode (OpenType, tables `fpgm`, `prep`, `glyf`): no `fpgm` and `prep`, simple
 /// glyphs have `instructionLength` = 0, composite ones lack the flag `WE_HAVE_INSTRUCTIONS`
-/// (0x0100). The condition of the temporary class (a) 'subset autohinter without bytecode' (brief
-/// S1-58, 'Principle', coordinator ruling 2026-12-05).
+/// (0x0100). The condition of the temporary class (a) 'subset autohinter without bytecode'.
+///
 pub fn bytecode_free(font: &[u8]) -> bool {
     let has = |tag: &[u8; 4]| (0..be16(font, 4)).any(|i| &font[12 + 16 * i..16 + 16 * i] == tag);
     if has(b"fpgm") || has(b"prep") {

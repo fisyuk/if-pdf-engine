@@ -1,9 +1,9 @@
-//! PackBits (TIFF 6.0, section 9; brief S1-78 P5a, decision 4): each row is packed separately.
-//! The encoder follows the note of section 9: a run of 3 or more equal bytes is a replicate run;
-//! a run of 2 is a replicate run except when a literal run precedes and a literal run follows
-//! it, then the three merge into one literal run. A replicate run holds at most 128 bytes and a
-//! literal run at most 128 bytes; a longer repeat continues as further replicate runs. Where the
-//! note leaves a choice, the bytes of gs 10.08.0 decide (`measurements.md`, measure `p5_fix`).
+//! PackBits (TIFF 6.0, section 9): each row is packed separately. The encoder follows the note
+//! of section 9: a run of 3 or more equal bytes is a replicate run; a run of 2 is a replicate
+//! run except when a literal run precedes and a literal run follows it, then the three merge
+//! into one literal run. A replicate run holds at most 128 bytes and a literal run at most 128
+//! bytes; a longer repeat continues as further replicate runs. Where the note leaves a choice,
+//! the bytes of gs 10.08.0 decide.
 
 /// Runs of equal bytes of `row`: (byte, length).
 fn runs(row: &[u8]) -> Vec<(u8, usize)> {

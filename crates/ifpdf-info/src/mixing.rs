@@ -1,6 +1,6 @@
-//! Mixing hints per ink (brief S1-213, D2; ISO 32000-2 §8.6.6.5, Tables 70 and 72; §14.11.5,
-//! Table 401): the `/MixingHints` of the DeviceN and NChannel spaces installed on the pages and of
-//! the output intents, read once per attributes dictionary, resolved per ink at the end of the call.
+//! Mixing hints per ink (ISO 32000-2 §8.6.6.5, Tables 70 and 72; §14.11.5, Table 401): the
+//! `/MixingHints` of the DeviceN and NChannel spaces installed on the pages and of the output
+//! intents, read once per attributes dictionary, resolved per ink at the end of the call.
 use std::collections::{BTreeMap, BTreeSet};
 
 use ifpdf_content::{ColorSpace, Src, no_ink};

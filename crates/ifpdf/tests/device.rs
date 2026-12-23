@@ -1,7 +1,7 @@
 //! RGB and gray devices without `-difPDFProof`: output in the device colour space through the
-//! CLI (brief S1-71 P2b, step 4). Values M1–M17 — gs 10.08.0 (`docs/tasks/S1-71/design.md`,
-//! 'gs measurement'); classes — brief item 6; file profile — item 5 (PNG 3rd ed. §11.3.2.3,
-//! §11.3.2.5; ICC.1:2010, B.4; TIFF tag 34675).
+//! CLI.
+//!
+//!
 mod common;
 
 use std::path::Path;
@@ -390,9 +390,9 @@ fn profile_errors() {
 }
 
 /// `-sOutputICCProfile` given twice before the input: only the last value is opened and checked,
-/// as in gs (S1-132 P1, measure `s1132_twice`: `rgb_o_xp2`, `rgb_o_mp2` code 0, the raster of the
-/// last value alone). An earlier profile of another space and an earlier missing file each give
-/// the bytes of the last value alone, its `iCCP` name included.
+/// as in gs (`rgb_o_xp2`, `rgb_o_mp2` code 0, the raster of the last value alone). An earlier
+/// profile of another space and an earlier missing file each give the bytes of the last value
+/// alone, its `iCCP` name included.
 #[test]
 fn profile_last_value() {
     let d = dir("s1132_last");
@@ -526,10 +526,10 @@ fn api_device(pdf: &[u8], k: u8, transparent: bool, bpc: bool) -> Vec<u8> {
         .unwrap()
 }
 
-/// `-dBlackPtComp=0` and `-sDefaultCMYKProfile` act on the device path (brief S1-71 P2b,
-/// item 3; diff review P2b, finding 1): a `0 0 0 1 k` page on `png16m` without compensation
-/// differs from the default run and equals the API page with `bpc = false`; another CMYK
-/// source profile changes it too.
+/// `-dBlackPtComp=0` and `-sDefaultCMYKProfile` act on the device path: a `0 0 0 1 k` page
+/// on `png16m` without compensation differs from the default run and equals the API page
+/// with `bpc = false`; another CMYK source profile changes it too.
+///
 #[test]
 fn bpc_and_cmyk_profile_act() {
     let d = dir("s171_bpc");
@@ -567,10 +567,10 @@ fn pngalpha_antialias() {
     assert_ne!(one, four);
 }
 
-/// `--memory` on the device path (diff review P2b, ruling 2): on `png16m` and `pnggray` a limit
-/// the page fits gives the bytes of the run without the switch; one byte below the memory of
-/// the device page (`device_memory` of the output size and channels) is the `memory` refusal
-/// before rendering: the need is that memory, the limit the switch value, exit 1, no file.
+/// `--memory` on the device path: on `png16m` and `pnggray` a limit the page fits gives the
+/// bytes of the run without the switch; one byte below the memory of the device page
+/// (`device_memory` of the output size and channels) is the `memory` refusal before rendering:
+/// the need is that memory, the limit the switch value, exit 1, no file.
 #[test]
 fn memory_switch_on_device() {
     let d = dir("s171_memory");
@@ -597,10 +597,10 @@ fn memory_switch_on_device() {
     }
 }
 
-/// `-sPageList` past the page count on a raster device (brief S1-126, D1–D3): (a) the numbers
-/// past it are skipped with one warning per input, code 0; (b) under `-dPDFSTOPONERROR` they are
-/// the `pages.not_found` error, code 1, no file; (c) an open item walking down repeats a page,
-/// drawn twice, also under `-dNoUserUnit`, whose edit takes each page once.
+/// `-sPageList` past the page count on a raster device: (a) the numbers past it are skipped with
+/// one warning per input, code 0; (b) under `-dPDFSTOPONERROR` they are the `pages.not_found`
+/// error, code 1, no file; (c) an open item walking down repeats a page, drawn twice, also under
+/// `-dNoUserUnit`, whose edit takes each page once.
 #[test]
 fn page_list_past_count() {
     let sizes = [(100, 60), (80, 80), (60, 100)];
@@ -638,11 +638,11 @@ fn page_list_past_count() {
     assert!(files[0] == files[1], "the repeated page differs");
 }
 
-/// T2c of S1-184 (D2; measures `s1184` `tf_fill`, `s1184_dev`): a fill in a spot Separation whose
-/// type 4 tint function `{ dup dup }` leaves 2 results for 4 outputs, at `0.7 scn`, under
-/// `-dPDFSTOPONERROR`: `tiff32nc` (a CMYK target that lacks the spot), `png16m` (RGB), `txtwrite`
-/// and `pdfwrite` stop, code 1; `tiffsep` (the spot has its plate) draws, code 0. Catches a caller
-/// or a target mapping that sets no check, or one set on a plate device.
+/// A fill in a spot Separation whose type 4 tint function `{ dup dup }` leaves 2 results for 4
+/// outputs, at `0.7 scn`, under `-dPDFSTOPONERROR`: `tiff32nc` (a CMYK target that lacks the
+/// spot), `png16m` (RGB), `txtwrite` and `pdfwrite` stop, code 1; `tiffsep` (the spot has its
+/// plate) draws, code 0. Catches a caller or a target mapping that sets no check, or one set on a
+/// plate device.
 #[test]
 fn tint_function_short_stops_by_device() {
     let pdf = square(
@@ -677,16 +677,16 @@ fn tint_function_short_stops_by_device() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// T2c of S1-184, the mask row (D2 by the P1 ruling of 2026-12-13; measure `s1184_mb`
-/// `tf_maskb`): the spot fill of `tint_function_short_stops_by_device` inside a luminosity soft
-/// mask group over a black fill, the page filling yellow through the mask, under
-/// `-dPDFSTOPONERROR` on `tiff32nc`. The spot lies only in the group, so `unavailable` is empty;
-/// inside the group every colourant is painted through the tint function, the mask is dropped:
-/// code 0 and the raster of the same page whose mask group is a white fill alone (a mask that
-/// lets everything through), within 1. Catches the check missing on a CMYK composite target with
-/// an empty `unavailable` (the square stays masked out). T3 of S1-189 (D3; measures `s1189_dev`,
-/// `s1189_dev2`, `s1189_mbc`): the same on the plate device `tiffsep`, its composite `out.tif`
-/// uncompressed. Catches the plate class without a check.
+/// The spot fill of `tint_function_short_stops_by_device` inside a luminosity soft mask group
+/// over a black fill, the page filling yellow through the mask, under `-dPDFSTOPONERROR` on
+/// `tiff32nc`. The spot lies only in the group, so `unavailable` is empty; inside the group
+/// every colourant is painted through the tint function, the mask is dropped: code 0 and the
+/// raster of the same page whose mask group is a white fill alone (a mask that lets everything
+/// through), within 1. Catches the check missing on a CMYK composite target with an empty
+/// `unavailable` (the square stays masked out). The same on the plate device `tiffsep`, its
+/// composite `out.tif` uncompressed. Catches the plate class without a check.
+///
+///
 #[test]
 fn tint_function_short_in_mask_group_drops_mask() {
     let page = |group: &str| {
@@ -736,11 +736,11 @@ fn tint_function_short_in_mask_group_drops_mask() {
     );
 }
 
-/// T3 of S1-184 (D3; measure `s1184` `all_fill`, `twin:gs` on `tiff32nc`): a DeviceN `[/All
-/// /SpotB]` fills, then a Separation `SpotB` fills; `SpotB` is beyond the capacity the `All` name
-/// leaves. On `tiff32nc` the page draws, code 0, as its twin `[/SpotA /SpotB]` draws, within 1:
-/// the dropped `SpotB` is painted through its alternate. Catches the dropped colourant not put
-/// into `unavailable` (the `SpotB` square knocked out).
+/// A DeviceN `[/All /SpotB]` fills, then a Separation `SpotB` fills; `SpotB` is beyond the
+/// capacity the `All` name leaves. On `tiff32nc` the page draws, code 0, as its twin `[/SpotA
+/// /SpotB]` draws, within 1: the dropped `SpotB` is painted through its alternate. Catches the
+/// dropped colourant not put into `unavailable` (the `SpotB` square knocked out).
+///
 #[test]
 fn all_named_devicen_drop_painted_through_alternate() {
     let page = |names: &str| {

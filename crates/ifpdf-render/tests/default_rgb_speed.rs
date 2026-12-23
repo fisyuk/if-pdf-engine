@@ -1,4 +1,4 @@
-//! A8 S1-34 (brief): `/DefaultRGB` speed. `#[ignore]`, release, one at a time:
+//! `/DefaultRGB` speed. `#[ignore]`, release, one at a time:
 //!
 //! ```sh
 //! cargo test --release -p ifpdf-render --test default_rgb_speed -- --ignored --nocapture --test-threads=1

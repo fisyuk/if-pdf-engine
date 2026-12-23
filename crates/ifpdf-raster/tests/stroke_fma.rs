@@ -1,10 +1,10 @@
-//! A table of hard `mul_add` triples (brief S1-24, A7; 'devil's advocate', 6): exact products, sums
-//! at half an ulp, overflow, underflow, the sign of zero, the §0.1 numbers and double-rounding
-//! traps (interim diff review, item 3: `fmaf` through `double` and `fma` with a 64-bit mantissa
-//! pass all other rows). The expected bits are an exact rational count with one rounding
-//! (`docs/tasks/S1-24/method/fma_table.py`); on arm64 (hardware FMA) all matched. On Windows FMA3
-//! is switched off before the table (`_set_FMA3_enable(0)`, UCRT): the software branch of
-//! `fma`/`fmaf` is checked. The file is separate: the flag acts on the whole process.
+//! A table of hard `mul_add` triples: exact products, sums at half an ulp, overflow, underflow, the
+//! sign of zero, the §0.1 numbers and double-rounding traps (`fmaf` through `double` and `fma` with
+//! a 64-bit mantissa pass all other rows). The expected bits are an exact rational count with one
+//! rounding; on arm64 (hardware FMA) all matched. On Windows FMA3 is switched off before the table
+//! (`_set_FMA3_enable(0)`, UCRT): the software branch of `fma`/`fmaf` is checked. The file is
+//! separate: the flag acts on the whole process.
+//!
 
 use std::hint::black_box;
 

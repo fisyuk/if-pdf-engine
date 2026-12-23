@@ -4,8 +4,8 @@ Release: tag 20171205, commit 727f4119d16016d34dca031cb9bff81c98396ea7
 Archive: https://codeload.github.com/adobe-type-tools/cmap-resources/tar.gz/727f4119d16016d34dca031cb9bff81c98396ea7
 SHA-256 of the archive: 8a0b5309f9291005184475f59ef9f3c287f3ba78fa2da34b392b7aa74f7f92a8
 Downloaded: 2026-12-02
-Why this release: the tables of gs 10.08.0 matched it entirely, and did not match 20231115 (brief S1-41, R4;
-docs/tasks/S1-41/measurements.md, 'Step 2.1').
+Why this release: the tables of gs 10.08.0 matched it entirely, and did not match 20231115.
+
 Contents: Adobe-{CNS1-7,GB1-5,Japan1-6,Korea1-2}/CMap/* without the files Adobe-<ROS>-<N>: 141 files,
 5 958 510 bytes; the checksums of the files are in index.txt.
 Build: python3 -I make.py <unpacked archive> .  (brotli 1.2.1: brotli -q 11 -w 24)

@@ -1,5 +1,5 @@
-//! Render robustness inputs (brief S1-14, A6): random paths and spaces. Shared by `robust.rs` and
-//! `device_rgb.rs` (brief S1-71, K6).
+//! Render robustness inputs: random paths and spaces. Shared by `robust.rs` and `device_rgb.rs`.
+//!
 
 use super::*;
 
@@ -236,7 +236,7 @@ pub fn random_space(rng: &mut Lcg, objects: &mut Vec<Vec<u8>>, depth: u32) -> (S
     }
 }
 
-/// Replacement bytes (as A4 of S1-12).
+/// Replacement bytes.
 pub const REPLACEMENTS: [u8; 6] = [0x00, b'(', b'[', b'<', b'9', b'/'];
 
 /// Five synthetics files for byte replacements and their resources.
@@ -253,8 +253,8 @@ pub const BYTE_FILES: [&str; 5] = [
 
 pub const BYTE_RESOURCES: &str = "/ExtGState << /G0 << /FL 5 >> /RP << /RI /Perceptual >> >>";
 
-/// Parameters `base` on the device `process` (brief S1-71, K6): profiles sGrey, sRGB, ISOcoated;
-/// the output profile is sGrey for `Gray`, sRGB for `Rgb`, for `Cmyk` the old one.
+/// Parameters `base` on the device `process`: profiles sGrey, sRGB, ISOcoated; the output
+/// profile is sGrey for `Gray`, sRGB for `Rgb`, for `Cmyk` the old one.
 pub fn on_device(
     base: &ifpdf_render::Options,
     process: ifpdf_render::Process,

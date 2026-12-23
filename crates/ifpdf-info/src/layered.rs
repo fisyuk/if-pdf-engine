@@ -1,5 +1,5 @@
-//! The inks painted under each set of layers, by page (`Data::layer_inks`; brief S1-259 P2, D5,
-//! D7). The census sink feeds it page by page, as it feeds the screening.
+//! The inks painted under each set of layers, by page (`Data::layer_inks`). The census sink
+//! feeds it page by page, as it feeds the screening.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -111,7 +111,7 @@ impl Layered {
     }
 
     /// A counted paint under the groups `groups` (D5): its inks, by the screening's rule, with the
-    /// process components `opm` leaves unmarked (brief S1-264, D3).
+    /// process components `opm` leaves unmarked.
     pub(crate) fn paint(&mut self, paint: &Paint<'_>, groups: &Arc<[ObjId]>, opm: Opm) {
         let Some(Painted { spaces, .. }) = painted(paint, opm) else {
             return;
@@ -153,8 +153,8 @@ impl Layered {
             // ends, and what would lower a failed record's cost (its set, its pair, its range)
             // costs as much as itself. So a space is done under a context once its inks are
             // handled, recorded or not, and no later painting operator repeats the copy and the
-            // lookup of the context's set (diff review SR2). A space without a hold is done by
-            // the names of its inks.
+            // lookup of the context's set. A space without a hold is done by the names of its
+            // inks.
             if seen.is_none() {
                 inks.retain(|ink| self.named.insert((context, ink.clone())));
                 if inks.is_empty() {
@@ -261,8 +261,8 @@ impl Layered {
 mod tests {
     use super::*;
 
-    /// U1 (brief S1-259 P2): the cap of [`LAYER_ITEMS`], a set charged 1 + its length, a growing
-    /// range free, a painting recorded whole, a failed page's items given back, one note.
+    /// The cap of [`LAYER_ITEMS`], a set charged 1 + its length, a growing range free, a
+    /// painting recorded whole, a failed page's items given back, one note.
     #[test]
     fn layer_items_capped() {
         let mut layered = Layered::new(&[]);

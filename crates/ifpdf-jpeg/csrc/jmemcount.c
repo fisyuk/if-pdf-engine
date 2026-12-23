@@ -1,17 +1,17 @@
 /*
- * The ifpdf-jpeg memory layer, built in place of the vendored jmemnobs.c (brief S1-226, decision
- * 4): the system-dependent memory interface of libjpeg (jmemsys.h) over the Rust global allocator
- * (ifpdf_jpeg_alloc and ifpdf_jpeg_free in src/ffi.rs), so a counting global allocator sees every
- * libjpeg byte. A session's count and budget live behind cinfo->client_data (pdfe_jpeg_count,
- * set by the shim before jpeg_create_decompress, which keeps client_data): per session, never per
- * thread. With a budget every block is checked before it is made, and jpeg_mem_available gives
- * at most the budget left, so the virtual arrays of a multi-scan frame stop at
- * jpeg_open_backing_store; both record which limit bound. Without a counter or a budget the
- * behaviour is jmemnobs.c's: max_memory_to_use alone bounds the virtual arrays.
+ * The ifpdf-jpeg memory layer, built in place of the vendored jmemnobs.c: the system-dependent
+ * memory interface of libjpeg (jmemsys.h) over the Rust global allocator (ifpdf_jpeg_alloc and
+ * ifpdf_jpeg_free in src/ffi.rs), so a counting global allocator sees every libjpeg byte. A
+ * session's count and budget live behind cinfo->client_data (pdfe_jpeg_count, set by the shim
+ * before jpeg_create_decompress, which keeps client_data): per session, never per thread. With a
+ * budget every block is checked before it is made, and jpeg_mem_available gives at most the
+ * budget left, so the virtual arrays of a multi-scan frame stop at jpeg_open_backing_store; both
+ * record which limit bound. Without a counter or a budget the behaviour is jmemnobs.c's:
+ * max_memory_to_use alone bounds the virtual arrays.
  *
  * The Rust functions return normally before libjpeg raises any error: no longjmp crosses a Rust
  * frame.
- */
+*/
 #define JPEG_INTERNALS
 #include "jinclude.h"
 #include "jpeglib.h"
@@ -41,7 +41,7 @@ static void *get(j_common_ptr cinfo, size_t size) {
     count->used += (uint64_t)size;
     if (count->used > count->peak) count->peak = count->used;
     /* A refusal libjpeg got past (the small pool asks again with less slop) is no stop: only a
-       refusal that ends the decode names its limit (S1-226 diff review P1, item 3). */
+       refusal that ends the decode names its limit. */
     count->stop = PDFE_STOP_NONE;
     count->refused = 0;
   }

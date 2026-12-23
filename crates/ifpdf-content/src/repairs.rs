@@ -1,4 +1,4 @@
-//! What a repair left in the graphics state: the marks of S1-300 (its `design.md`, §3).
+//! What a repair left in the graphics state: the marks.
 //!
 //! An operator that was skipped, or read another way, changes nothing by itself: the paints after
 //! it look different. It leaves a [`Mark`] on each parameter it would have set
@@ -123,9 +123,9 @@ const PARAMS: [Param; 22] = [
 ];
 
 impl Param {
-    /// What the operator `name` does to the marks of this parameter (`design.md` §3.1). `"` is
-    /// not here: it sets two parameters and shows in one operator, so it ends its marks itself
-    /// (`crate::text`).
+    /// What the operator `name` does to the marks of this parameter. `"` is not here: it sets
+    /// two parameters and shows in one operator, so it ends its marks itself (`crate::text`).
+    ///
     pub(crate) fn set_by(self, name: &[u8]) -> Sets {
         let both = |holds: bool| if holds { Sets::Both } else { Sets::No };
         let marks = |holds: bool| if holds { Sets::Marks } else { Sets::No };
@@ -172,7 +172,7 @@ impl Param {
         }
     }
 
-    /// Whether the paint `paint` uses this parameter (`design.md` §3.2).
+    /// Whether the paint `paint` uses this parameter.
     pub(crate) fn uses(self, paint: Use) -> bool {
         let show = matches!(paint, Use::Show { .. } | Use::Glyphs);
         match self {
@@ -320,7 +320,7 @@ fn paints(name: &[u8]) -> bool {
 }
 
 // The functions of a note are out of line: no operator of a page without repairs calls them, and
-// inside the operators they cost instructions at each (`docs/tasks/S1-300/measurements.md`).
+// inside the operators they cost instructions at each.
 impl Run<'_, '_> {
     /// The note `note` gives marks `params` for `reason` in the state of the top frame, beside
     /// what the note does today: the mark takes that note's code, text and place. A note `note`

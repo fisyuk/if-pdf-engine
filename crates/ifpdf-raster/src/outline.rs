@@ -290,8 +290,8 @@ impl Plan {
 }
 
 /// Counting edges — without writing points; curves are counted in closed form. The box of the
-/// source path is finished counting even beyond the `edges` limit (diff review of the part 1 fixes,
-/// item 3).
+/// source path is finished counting even beyond the `edges` limit.
+///
 pub(crate) fn plan(
     path: &Path,
     method: Method,

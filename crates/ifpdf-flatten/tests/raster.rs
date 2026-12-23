@@ -1,6 +1,6 @@
-//! Raster of a page to flatten (brief S1-59, P1b, 'Checks'): (a) equality of plates, (b) no
-//! transparency, (v) composite without spot colourants, 'K stays K', predictor, 'spot colourants
-//! are not lost', untouched, unreachable, version, determinism.
+//! Raster of a page to flatten: (a) equality of plates, (b) no transparency, (v) composite
+//! without spot colourants, 'K stays K', predictor, 'spot colourants are not lost', untouched,
+//! unreachable, version, determinism.
 mod common;
 
 use std::sync::Arc;
@@ -358,11 +358,11 @@ fn spots_are_not_lost() {
     };
     assert_eq!(channels.len(), 9);
 
-    // A spot colourant beyond the render capacity (T13): since S1-172 D8 only a colourant of a
-    // DeviceN that names `All` is dropped (S1-148). `All` does not enter the capacity (the spot
-    // colourant names of the static traversal of resources, here SpotB alone), while setting the
-    // space registers `All` first, and SpotB does not fit (`Feature::InkDrop`). The refusal is
-    // `flatten.spots` with its name before the render, not a render refusal (`flatten.render`).
+    // `All` does not enter the capacity (the spot colourant names of the static traversal of
+    // resources, here SpotB alone), while setting the space registers `All` first, and SpotB
+    // does not fit (`Feature::InkDrop`). The refusal is `flatten.spots` with its name before the
+    // render, not a render refusal (`flatten.render`).
+    //
     let objects = doc(
         "/MediaBox [0 0 100 100] /Resources << /ExtGState << /G 5 0 R >> /ColorSpace \
          << /DN [/DeviceN [/All /SpotB] /DeviceCMYK 6 0 R] >> >>",
@@ -382,10 +382,10 @@ fn spots_are_not_lost() {
 
 #[test]
 fn shading_pattern_state_is_flattened() {
-    // T1: the `/ExtGState` of a used shading pattern with transparency keys is a flag. The brief
-    // expected `flatten.render` (the renderer held them unsupported), but the renderer's white list
-    // (S1-28 R5) already admits `CA`, `ca`, `BM`, `SMask`: the page is flattened, (a) and (b) — as
-    // for the others (deviation P1b, `landing-P1b.md`).
+    // T1: the `/ExtGState` of a used shading pattern with transparency keys is a flag.
+    //
+    //
+    //
     let objects = doc(
         "/MediaBox [0 0 100 100] /Resources << /Pattern << /P 5 0 R >> >>",
         "/Pattern cs /P scn 0 0 100 100 re f",

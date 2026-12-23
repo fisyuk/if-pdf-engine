@@ -1,7 +1,7 @@
-# Font fixtures of S1-18
+# Font fixtures
 
 Derivatives of Liberation Sans 2.1.5 (SIL OFL 1.1, text — `OFL.txt`) for the
-text rules (brief S1-18, R15). Written by `docs/tasks/S1-18/method/fixtures.py`
+text rules (own scenes). Written by a script
 (fontTools 4.55.3 in a venv, `python3 -I`); the output is reproducible byte for byte, sums —
 `SHA256SUMS`. Names — `PdfeTest…`, without the Reserved Font Names 'Liberation',
 'Arimo', 'Tinos', 'Cousine'; `tricky.ttf` has the family `DFKaiShu` from the list

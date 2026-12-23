@@ -35,24 +35,24 @@ pub enum Context {
     Page,
     /// A Type 3 glyph: no fit.
     Glyph,
-    /// A pattern accumulator: fit of all orthogonal images except masks, on all sides (measurement
-    /// S1-49, part 3: `docs/tasks/S1-49/method/s149_img.py`); on reduction — interpolation (§2.7,
-    /// 'Where else there is a fit').
+    /// A pattern accumulator: fit of all orthogonal images except masks, on all sides; on
+    /// reduction — interpolation (§2.7, 'Where else there is a fit').
+    ///
     Pattern,
     /// The fit of gs under a soft mask: an image and a `/Mask` stream — on all sides of an orthogonal
     /// placement, an `ImageMask` — only sides of 1 sample, as on a page. The engine takes it for an
     /// image with its own `/SMask`, for that mask and, in some tiling pattern cells, under a mask
     /// around the pattern; under a mask of the state it lays by [`Context::Page`] and
-    /// [`Context::Glyph`], the pixel centres of ISO 32000-2, 10.7.4 (S1-247). Measurement S1-20,
-    /// step 5a: an image in portrait — `docs/tasks/S1-20/method/m_img.py` (30 of 30); `/Mask` in a
-    /// fractional `cm` and landscape, and an `ImageMask` — the A3 cases of an image under a soft mask
-    /// in `crates/ifpdf-render/tests/transparency.tsv` (the case names are in Russian).
+    /// [`Context::Glyph`], the pixel centres of ISO 32000-2, 10.7.4.
+    ///
+    ///
+    ///
     SoftMask,
 }
 
 impl Context {
     /// Whether the kind `kind` is fitted to the grid (§2.7). Masks in a pattern — no; in a soft
-    /// mask — all (the sides: `Placement::new`, measurement S1-20 step 5a).
+    /// mask — all (the sides: `Placement::new`).
     pub fn grid_fit(self, kind: Kind) -> bool {
         match (self, kind) {
             (Context::Page, Kind::Stencil) => true,
@@ -72,7 +72,7 @@ pub enum Orientation {
     Skew,
 }
 
-/// The gs rules with a fallback (brief S1-17, A2): by default — as gs.
+/// The gs rules with a fallback: by default — as gs.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Rules {
     /// The §2.8 branches; fallback — [a, b) for all.
@@ -152,9 +152,9 @@ fn clamp64(v: i128) -> i64 {
 }
 
 /// ⌊n / den⌋ at n = `num` + k·`step`, k = 0, 1, …, and den > 0: the quotient and the remainder
-/// advance by increments, the division happens only at creation (brief S1-37, R10). The remainder
-/// is always in [0, den), so the carry per step is at most one, and the quotient is the same as
-/// [`floor_div`].
+/// advance by increments, the division happens only at creation. The remainder is always in [0,
+/// den), so the carry per step is at most one, and the quotient is the same as [`floor_div`].
+///
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct FloorSteps {
     q: i128,
@@ -209,7 +209,7 @@ impl FloorSteps {
         }
     }
 
-    /// The same steps from another numerator, by one division (S1-266 step 2).
+    /// The same steps from another numerator, by one division.
     fn restart(&self, num: i128) -> FloorSteps {
         let q = floor_div(num, self.den);
         FloorSteps {
@@ -272,8 +272,8 @@ impl RowCorners {
         }
     }
 
-    /// The y (`y`) or the x of the corner `k` steps on, the other coordinate not computed (S1-266
-    /// step 2).
+    /// The y (`y`) or the x of the corner `k` steps on, the other coordinate not computed.
+    ///
     fn along_at(&self, k: u32, y: bool) -> i64 {
         let k = i128::from(k);
         if y {
@@ -283,7 +283,7 @@ impl RowCorners {
         }
     }
 
-    /// The x of the corners as a line, as [`Self::y_line`] (S1-266 A1).
+    /// The x of the corners as a line, as [`Self::y_line`].
     fn x_line(&self) -> Option<FloorLine> {
         let (n, step) = self.x.line()?;
         Some(FloorLine {
@@ -307,7 +307,7 @@ impl RowCorners {
     }
 }
 
-/// v(k) = base + ⌊(n + k·step)/den⌋, den > 0: the y of a row's corners (S1-266 A1).
+/// v(k) = base + ⌊(n + k·step)/den⌋, den > 0: the y of a row's corners.
 #[derive(Clone, Copy, Debug)]
 struct FloorLine {
     base: i128,
@@ -422,8 +422,8 @@ pub struct Placement {
 }
 
 /// The device rows of a `Landscape` placement inside a visible rectangle and the sample each one
-/// takes (S1-87 P3): the same rows and samples as the paints of [`Placement::row_spans`], which
-/// depend on y only, so one plan serves every image row.
+/// takes: the same rows and samples as the paints of [`Placement::row_spans`], which depend on y
+/// only, so one plan serves every image row.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RowPlan {
     /// The first device row.
@@ -432,9 +432,9 @@ pub struct RowPlan {
     pub samples: Vec<Option<u32>>,
 }
 
-/// The plan of a `Portrait` placement inside a visible rectangle (S1-215 P3): the spans of one
-/// device row, which [`Placement::row_spans`] paints in the same order on every device row of an
-/// image row ([`Placement::portrait_rows`]), so one plan serves every image row.
+/// The plan of a `Portrait` placement inside a visible rectangle: the spans of one device row,
+/// which [`Placement::row_spans`] paints in the same order on every device row of an image row
+/// ([`Placement::portrait_rows`]), so one plan serves every image row.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PortraitPlan {
     /// The spans `[x0, x1)` of a device row inside the columns of the visible rectangle with the
@@ -555,9 +555,9 @@ fn shift_origin(o: i64, a: i64, b: i64) -> i64 {
 }
 
 impl Placement {
-    /// The placement of an image `width` × `height` with matrix `ctm` (the `f32` chain of S1-14):
-    /// branch `branch`, kind `kind`, place `context`. A width or height of 0 gives an empty
-    /// placement (the caller does not draw it).
+    /// The placement of an image `width` × `height` with matrix `ctm`: branch `branch`, kind
+    /// `kind`, place `context`. A width or height of 0 gives an empty placement (the caller does
+    /// not draw it).
     pub fn new(
         ctm: &[f32; 6],
         width: u32,
@@ -573,8 +573,8 @@ impl Placement {
             Kind::Mask { .. } if !rules.mask_unfitted => true,
             _ => context.grid_fit(kind),
         } && rules.grid_fit;
-        // In a soft mask the image and `/Mask` are fitted on all sides (S1-20, step 5); in a
-        // pattern — the image (S1-49, part 3: the measurement `method/s149_img.py`).
+        // In a soft mask the image and `/Mask` are fitted on all sides; in a pattern — the
+        // image.
         let all = matches!(
             (context, kind),
             (Context::SoftMask, Kind::Image | Kind::Mask { .. }) | (Context::Pattern, Kind::Image)
@@ -666,9 +666,9 @@ impl Placement {
         }
     }
 
-    /// The same placement shifted by a whole number of pixels `(dx, dy)` (brief S1-49, part 3, rule
-    /// 3, Zh2; pair [`crate::Path::with_offset`]): the origin in `fixed` by 256·d, the shift of M
-    /// by d; rows, columns and samples are the same as without a shift, moved by `(dx, dy)`.
+    /// The same placement shifted by a whole number of pixels `(dx, dy)` (pair
+    /// [`crate::Path::with_offset`]): the origin in `fixed` by 256·d, the shift of M by d; rows,
+    /// columns and samples are the same as without a shift, moved by `(dx, dy)`.
     pub fn with_offset(mut self, dx: i32, dy: i32) -> Placement {
         self.m[4] += f64::from(dx);
         self.m[5] += f64::from(dy);
@@ -810,10 +810,10 @@ impl Placement {
     }
 
     /// The distinct samples that [`Self::row_spans`] paints on every image row that paints in
-    /// `visible`, in the order of their first paint (brief S1-215 P1, the values pass): the samples
-    /// of one device row's spans for a `Portrait` placement (strictly monotone), the samples of the
-    /// device rows of `visible` for a `Landscape` one (monotone in y). Found without walking device
-    /// pixels. `None` for a `Skew` placement: its samples follow their parallelograms, row by row.
+    /// `visible`, in the order of their first paint: the samples of one device row's spans for a
+    /// `Portrait` placement (strictly monotone), the samples of the device rows of `visible` for a
+    /// `Landscape` one (monotone in y). Found without walking device pixels. `None` for a `Skew`
+    /// placement: its samples follow their parallelograms, row by row.
     pub fn row_samples(&self, visible: &PixelRect) -> Option<Vec<u32>> {
         let mut samples: Vec<u32> = Vec::new();
         if self.empty() || visible.is_empty() {
@@ -840,9 +840,9 @@ impl Placement {
         Some(samples)
     }
 
-    /// Whether [`Self::row_spans`] of image row `j` in `visible` calls its `paint` at least once
-    /// (brief S1-215 P1, the values pass), without walking device pixels for a `Portrait` or
-    /// `Landscape` placement.
+    /// Whether [`Self::row_spans`] of image row `j` in `visible` calls its `paint` at least
+    /// once, without walking device pixels for a `Portrait` or `Landscape` placement.
+    ///
     pub fn row_paints(&self, j: u32, visible: &PixelRect) -> bool {
         if self.empty() || j >= self.height || visible.is_empty() {
             return false;
@@ -877,11 +877,11 @@ impl Placement {
         }
     }
 
-    /// The image rows `[j0, j1)` outside which [`Self::row_spans`] paints nothing in `visible`
-    /// (brief S1-238 P2, (W)): for a `Portrait` or `Landscape` placement from the first to the last
-    /// row whose device cells meet those of `visible`, found by halving, since the rows' cells abut
-    /// in one direction; for a `Skew` one the rows whose band box meets `visible` (S1-276 D6 (a),
-    /// `skew_rows_meeting`). Empty for an empty `visible`.
+    /// The image rows `[j0, j1)` outside which [`Self::row_spans`] paints nothing in `visible`: for
+    /// a `Portrait` or `Landscape` placement from the first to the last row whose device cells meet
+    /// those of `visible`, found by halving, since the rows' cells abut in one direction; for a
+    /// `Skew` one the rows whose band box meets `visible`. Empty for an empty `visible`.
+    ///
     pub fn rows_meeting(&self, visible: &PixelRect) -> (u32, u32) {
         if self.empty() {
             return (0, 0);
@@ -917,14 +917,14 @@ impl Placement {
         (j0, j1.max(j0))
     }
 
-    /// The rows of a `Skew` placement whose band box (S1-266 A1: the cells of the box of the row's
-    /// four end corners) meets `visible` (S1-276 D6 (a)), by halving. Each end corner coordinate
-    /// is a floor of a linear function of j, so each end of the box moves one way in j, with the
-    /// sign of the column vector's coordinate: "the box lies before `visible`" in a coordinate
-    /// holds on a prefix of the rows and "after it" on a suffix, the other way round for a
-    /// negative coordinate. A row outside paints nothing (S1-266 A3: every quad lies in the band
-    /// box). `(0, height)` where a band is `None` (a corner at the `i64` clamp, a line past
-    /// `i128`).
+    /// The rows of a `Skew` placement whose band box (the cells of the box of the row's four end
+    /// corners) meets `visible`, by halving. Each end corner coordinate is a floor of a linear
+    /// function of j, so each end of the box moves one way in j, with the sign of the column
+    /// vector's coordinate: "the box lies before `visible`" in a coordinate holds on a prefix of
+    /// the rows and "after it" on a suffix, the other way round for a negative coordinate. A row
+    /// outside paints nothing (every quad lies in the band box). `(0, height)` where a band is
+    /// `None` (a corner at the `i64` clamp, a line past `i128`).
+    ///
     fn skew_rows_meeting(&self, visible: &PixelRect) -> (u32, u32) {
         if visible.is_empty() {
             return (0, 0);
@@ -976,9 +976,9 @@ impl Placement {
         (j0, xb.min(yb).max(j0))
     }
 
-    /// The plan of a `Landscape` placement in `visible` (S1-87 P3): for each device row y of the
-    /// image cut to the rows of `visible`, the sample that [`Self::row_spans`] paints on it. `None`
-    /// unless the placement is `Landscape`, the image is not empty and `visible` is not empty.
+    /// The plan of a `Landscape` placement in `visible`: for each device row y of the image cut to
+    /// the rows of `visible`, the sample that [`Self::row_spans`] paints on it. `None` unless the
+    /// placement is `Landscape`, the image is not empty and `visible` is not empty.
     pub fn row_plan(&self, visible: &PixelRect) -> Option<RowPlan> {
         let (along, _) = self.landscape(visible)?;
         let (ya, yb) = self.landscape_rows(&along, visible);
@@ -998,8 +998,8 @@ impl Placement {
     }
 
     /// The device columns `[x0, x1)` that image row `j` of a `Landscape` placement paints in
-    /// `visible` (S1-87 P3), the same as in [`Self::row_spans`]. `None` when they are empty, when `j`
-    /// is not a row of the image, or when [`Self::row_plan`] is `None`.
+    /// `visible`, the same as in [`Self::row_spans`]. `None` when they are empty, when `j` is not a
+    /// row of the image, or when [`Self::row_plan`] is `None`.
     pub fn row_extent(&self, j: u32, visible: &PixelRect) -> Option<(i32, i32)> {
         let (_, across) = self.landscape(visible)?;
         if j >= self.height {
@@ -1009,8 +1009,8 @@ impl Placement {
         (x0 < x1).then_some((x0 as i32, x1 as i32))
     }
 
-    /// The plan of a `Portrait` placement in `visible` (S1-215 P3): `None` unless the placement is
-    /// `Portrait`, the image is not empty and `visible` is not empty.
+    /// The plan of a `Portrait` placement in `visible`: `None` unless the placement is `Portrait`,
+    /// the image is not empty and `visible` is not empty.
     pub fn portrait_plan(&self, visible: &PixelRect) -> Option<PortraitPlan> {
         if self.orientation != Orientation::Portrait || self.empty() || visible.is_empty() {
             return None;
@@ -1024,9 +1024,9 @@ impl Placement {
         Some(PortraitPlan { spans })
     }
 
-    /// The device rows `[y0, y1)` of image row `j` of a `Portrait` placement in `visible` (S1-215
-    /// P3): the rows on which [`Self::row_spans`] paints the spans of [`Self::portrait_plan`].
-    /// `None` when they are empty, when `j` is not a row of the image or when the plan is `None`.
+    /// The device rows `[y0, y1)` of image row `j` of a `Portrait` placement in `visible`: the
+    /// rows on which [`Self::row_spans`] paints the spans of [`Self::portrait_plan`]. `None` when
+    /// they are empty, when `j` is not a row of the image or when the plan is `None`.
     pub fn portrait_rows(&self, j: u32, visible: &PixelRect) -> Option<(i32, i32)> {
         if self.orientation != Orientation::Portrait
             || self.empty()
@@ -1045,7 +1045,7 @@ impl Placement {
     }
 
     /// Whether `other`, the same image placed by another rule, paints the same pixels of `visible`
-    /// with the same samples (S1-247). The axes are compared one by one: O(w + h) of the painted box.
+    /// with the same samples. The axes are compared one by one: O(w + h) of the painted box.
     pub fn paints_as(&self, other: &Placement, visible: &PixelRect) -> bool {
         let cut = self.bounds().intersect(visible);
         let theirs = other.bounds().intersect(visible);
@@ -1166,7 +1166,7 @@ impl Placement {
                 }
             }
             Orientation::Landscape => {
-                // The ranges of `row_plan` and `row_extent` (S1-87 P3): the same helpers.
+                // The ranges of `row_plan` and `row_extent`: the same helpers.
                 let (x0, x1) = Self::landscape_columns(&across, j, visible);
                 if x0 >= x1 {
                     return Ok(0);
@@ -1179,18 +1179,18 @@ impl Placement {
                     }
                 }
             }
-            // The same paints and result by every walk (S1-266 A, S1-276 D6).
+            // The same paints and result by every walk.
             Orientation::Skew => return self.skew_row(j, visible, left, paint).0,
         }
         Ok(work)
     }
 
-    /// The skew row `j` of [`Self::row_spans`] and the way it went (S1-276 D6, counted by T-a1): a
-    /// band whose box misses `visible` gives the lattice walk's work before A3 with no paint,
-    /// before A6's choice (D6 (b)), its Clamp and OverLeft routes falling to the sample walk as
-    /// there; the lattice walk where it pays (S1-266 A6); else the sample walk over the samples
-    /// whose rows meet `visible`'s ([`Self::skew_cut_walk`], D6 (c)); the whole sample walk
-    /// without a band.
+    /// The skew row `j` of [`Self::row_spans`] and the way it went: a band whose box misses
+    /// `visible` gives the lattice walk's work before A3 with no paint, before A6's choice (D6
+    /// (b)), its Clamp and OverLeft routes falling to the sample walk as there; the lattice walk
+    /// where it pays; else the sample walk over the samples whose rows meet `visible`'s
+    /// ([`Self::skew_cut_walk`], D6 (c)); the whole sample walk without a band.
+    ///
     pub(crate) fn skew_row(
         &self,
         j: u32,
@@ -1202,7 +1202,7 @@ impl Placement {
             return (Ok(0), SpanRoute::Nothing);
         }
         match self.skew_band(j, visible) {
-            // No quad meets `visible` (S1-266 A3): the work, no paint.
+            // No quad meets `visible`: the work, no paint.
             Some(band) if band.misses() => (
                 self.lattice_walk(&band, visible, left, |_, _, _, _| {}).0,
                 SpanRoute::Missed,
@@ -1219,8 +1219,8 @@ impl Placement {
         }
     }
 
-    /// The sample walk of a band that meets `visible` (S1-276 D6 (c)): the paints, the work and
-    /// the error of [`Self::skew_walk`], walking only the samples from the first to the last whose
+    /// The sample walk of a band that meets `visible`: the paints, the work and the error of
+    /// [`Self::skew_walk`], walking only the samples from the first to the last whose
     /// parallelogram's rows meet `visible`'s, found by halving over i (each corner's y moves one
     /// way along the row, with the sign of `row.1`). The corners at the first come by
     /// [`RowCorners::skip`] (exact integers, the same as stepping); each sample outside is charged
@@ -1297,8 +1297,8 @@ impl Placement {
     }
 
     /// The skew row `j` sample by sample: every sample's parallelogram, its rows tested — the
-    /// paints, the work and the error of [`Self::row_spans`] (the walk before S1-266; the fallback
-    /// and the oracle of [`Self::skew_lattice`]).
+    /// paints, the work and the error of [`Self::row_spans`] (the fallback and the oracle of
+    /// [`Self::skew_lattice`]).
     pub(crate) fn skew_walk(
         &self,
         j: u32,
@@ -1315,8 +1315,8 @@ impl Placement {
         };
         let mut work = 0u64;
         check("work", u64::from(self.width), left)?;
-        // the corners of rows j and j + 1 by increment over i (R10 of S1-37), not by
-        // division
+        // the corners of rows j and j + 1 by increment over i, not by division
+        //
         let (mut top, mut bottom) = (self.row_corners(j), self.row_corners(j + 1));
         let (mut a, mut d) = (top.corner(), bottom.corner());
         for i in 0..self.width {
@@ -1332,9 +1332,9 @@ impl Placement {
         Ok(work)
     }
 
-    /// The skew row `j` by the pixel lattice (S1-266 A): the same paints and result as
-    /// [`Self::skew_walk`], whatever the choice of A6 (T1 calls it directly). The trace says which
-    /// way it went. `row_spans` takes the same band and walk after the choice.
+    /// The skew row `j` by the pixel lattice: the same paints and result as [`Self::skew_walk`],
+    /// whatever the choice of A6 (T1 calls it directly). The trace says which way it went.
+    /// `row_spans` takes the same band and walk after the choice.
     #[cfg(test)]
     pub(crate) fn skew_lattice(
         &self,
@@ -1355,9 +1355,9 @@ impl Placement {
         }
     }
 
-    /// The band of skew row `j` (S1-266 A1, A3): the corners of rows j and j + 1, their lines and
-    /// the box of the end corners. `None` when an end corner is at the `i64` clamp (then no corner
-    /// is between them, each coordinate being monotone in i) or a line is past `i128`.
+    /// The band of skew row `j`: the corners of rows j and j + 1, their lines and the box of the
+    /// end corners. `None` when an end corner is at the `i64` clamp (then no corner is between
+    /// them, each coordinate being monotone in i) or a line is past `i128`.
     fn skew_band(&self, j: u32, visible: &PixelRect) -> Option<Band> {
         let (top, bottom) = (self.row_corners(j), self.row_corners(j + 1));
         // With the row DDA both rows step alike: B(i) = T(i) + the difference of their bases.
@@ -1402,8 +1402,8 @@ impl Placement {
         })
     }
 
-    /// The lattice walk of one band (S1-266 A2–A5): the work first, then the claims of the pixels
-    /// of `visible`, painted in ascending order of the samples.
+    /// The lattice walk of one band: the work first, then the claims of the pixels of `visible`,
+    /// painted in ascending order of the samples.
     fn lattice_walk(
         &self,
         band: &Band,
@@ -1487,12 +1487,12 @@ impl Placement {
         (Ok(work), trace)
     }
 
-    /// The rows the parallelograms of a band examine in `visible`, summed over its samples (S1-266
-    /// A2): rows_i = g(ymax_i) − g(ymin_i), g(v) = ⌈(v − 128)/256⌉ clamped to the rows of
-    /// `visible`. B − T has the sign of `column.1`, so L, the lower of the two corner lines, and U,
-    /// the upper, are the same at every i; both move as `row.1`: for a step ≥ 0 ymin_i = L(i) and
-    /// ymax_i = U(i + 1), else L(i + 1) and U(i). `None` past `i128`. `telescope` is marked for
-    /// T1 with the row DDA and a whole-pixel y step ([`SkewTrace::telescope`]).
+    /// The rows the parallelograms of a band examine in `visible`, summed over its samples: rows_i =
+    /// g(ymax_i) − g(ymin_i), g(v) = ⌈(v − 128)/256⌉ clamped to the rows of `visible`. B − T has
+    /// the sign of `column.1`, so L, the lower of the two corner lines, and U, the upper, are the
+    /// same at every i; both move as `row.1`: for a step ≥ 0 ymin_i = L(i) and ymax_i = U(i + 1),
+    /// else L(i + 1) and U(i). `None` past `i128`. `telescope` is marked for T1 with the row DDA
+    /// and a whole-pixel y step ([`SkewTrace::telescope`]).
     fn band_rows(
         &self,
         band: &Band,
@@ -1535,9 +1535,9 @@ impl Placement {
         u64::try_from(upper.checked_sub(lower)?).ok()
     }
 
-    /// Whether a sample holds one pixel centre at most (S1-266 A5): its x- and y-extent are at most
-    /// a pixel by the possible steps, (|⌊row / width⌋| + 1) + (|⌊column / height⌋| + 1) ≤ 256 in x
-    /// and in y.
+    /// Whether a sample holds one pixel centre at most: its x- and y-extent are at most a pixel by
+    /// the possible steps, (|⌊row / width⌋| + 1) + (|⌊column / height⌋| + 1) ≤ 256 in x and in y.
+    ///
     fn single_cell(&self) -> bool {
         let (w, h) = (
             i128::from(self.width.max(1)),
@@ -1550,15 +1550,15 @@ impl Placement {
     }
 }
 
-/// The `k` of the lattice walk's choice (S1-266 A6).
+/// The `k` of the lattice walk's choice.
 const LATTICE_K: i128 = 4;
 
-/// The farthest a pair's first candidate is reached by increments rather than by division (S1-266
-/// A4, speed only).
+/// The farthest a pair's first candidate is reached by increments rather than by division.
+///
 const SEEK: u32 = 8;
 
-/// One row band of a skew placement for the lattice walk (S1-266 A): the corners of rows j and
-/// j + 1, their x and y lines, and the cells of the box of the end corners, whole and cut to
+/// One row band of a skew placement for the lattice walk: the corners of rows j and j + 1,
+/// their x and y lines, and the cells of the box of the end corners, whole and cut to
 /// `visible`.
 struct Band {
     j: u32,
@@ -1584,20 +1584,20 @@ fn span((a, b): (i64, i64)) -> i128 {
 }
 
 impl Band {
-    /// Whether the minor family is the rows (S1-266 A3): the columns when they are no more than
-    /// the rows of the box cut to `visible`.
+    /// Whether the minor family is the rows: the columns when they are no more than the rows of
+    /// the box cut to `visible`.
     fn rows_minor(&self) -> bool {
         span(self.cut_columns) > span(self.cut_rows)
     }
 
-    /// Whether the box misses `visible` (S1-266 A3).
+    /// Whether the box misses `visible`.
     fn misses(&self) -> bool {
         self.cut_columns.0 >= self.cut_columns.1 || self.cut_rows.0 >= self.cut_rows.1
     }
 
-    /// The choice of S1-266 A6, speed only: k·(m + p) < width, m the minor lines of the box cut to
-    /// `visible`, p the band's area in pixels (|row × column| / height / 65 536 + 1) times the
-    /// share of its major lines inside `visible`.
+    /// k·(m + p) < width, m the minor lines of the box cut to `visible`, p the band's area in
+    /// pixels (|row × column| / height / 65 536 + 1) times the share of its major lines inside
+    /// `visible`.
     fn pays(&self, p: &Placement, k: i128) -> bool {
         let h = i128::from(p.height.max(1));
         let (rx, ry) = (i128::from(p.row.0), i128::from(p.row.1));
@@ -1630,13 +1630,13 @@ impl Band {
         }
     }
 
-    /// The claims of the lattice walk (S1-266 A4): `claim(i, x, y)` for each sample i that holds
-    /// the pixel (x, y) of the box cut to `visible`, each (line, line) pair visited once. For each
-    /// line of the minor family, the run of samples whose extent across it holds its centre
-    /// ([`sample_range`]); the lines of the other family between the run's end corners; on each,
-    /// the samples of the run whose extent holds that centre too (the ranges by increments of the
-    /// inverse, in the order that moves them up the samples), tested by [`quad_holds`] with corners
-    /// by increments. `None` past `i128`.
+    /// The claims of the lattice walk: `claim(i, x, y)` for each sample i that holds the pixel (x,
+    /// y) of the box cut to `visible`, each (line, line) pair visited once. For each line of the
+    /// minor family, the run of samples whose extent across it holds its centre ([`sample_range`]);
+    /// the lines of the other family between the run's end corners; on each, the samples of the run
+    /// whose extent holds that centre too (the ranges by increments of the inverse, in the order
+    /// that moves them up the samples), tested by [`quad_holds`] with corners by increments. `None`
+    /// past `i128`.
     fn claims(&self, width: u32, mut claim: impl FnMut(u32, i64, i64)) -> Option<()> {
         let rows_minor = self.rows_minor();
         let (outer, inner) = if rows_minor {
@@ -1724,7 +1724,7 @@ impl Band {
     }
 }
 
-/// The corners T(i) and B(i) of a band at sample `at`, moved by increments (S1-266 A4).
+/// The corners T(i) and B(i) of a band at sample `at`, moved by increments.
 #[derive(Clone, Copy)]
 struct Cursor {
     at: u32,
@@ -1753,16 +1753,16 @@ impl Cursor {
 }
 
 /// [`first_above`] (a step ≥ 0) or [`first_at_most`] (a step < 0) of a line at c, c + dc, … by
-/// increments (S1-266 A4): the goal (c − base + 1)·den − n moves by dc·den, and ⌈goal/step⌉
-/// (or ⌊−goal/−step⌋ + 1) with it.
+/// increments: the goal (c − base + 1)·den − n moves by dc·den, and ⌈goal/step⌉ (or
+/// ⌊−goal/−step⌋ + 1) with it.
 #[derive(Clone, Copy)]
 enum Inverse {
     Steps { f: FloorSteps, plus: i128 },
     Flat { goal: i128, dgoal: i128 },
 }
 
-/// The part of [`Inverse`] fixed for one line and one direction: the step's quotient, divided once
-/// (S1-266 step 2).
+/// The part of [`Inverse`] fixed for one line and one direction: the step's quotient, divided
+/// once.
 #[derive(Clone, Copy)]
 struct InverseLine {
     line: FloorLine,
@@ -1836,9 +1836,9 @@ impl Inverse {
     }
 }
 
-/// Σ of g(v(k)) clamped to [lo, hi] over k in [from, from + count), g(v) = ⌈(v − 128)/256⌉
-/// (S1-266 A2): g(v(k)) = ⌊(n + (base + 127)·den + k·step)/(256·den)⌋ is monotone, so the parts
-/// below lo and above hi are constant and the middle is a floor sum. `None` past `i128`.
+/// Σ of g(v(k)) clamped to [lo, hi] over k in [from, from + count), g(v) = ⌈(v − 128)/256⌉:
+/// g(v(k)) = ⌊(n + (base + 127)·den + k·step)/(256·den)⌋ is monotone, so the parts below lo and
+/// above hi are constant and the middle is a floor sum. `None` past `i128`.
 fn clamped_sum(
     v: &FloorLine,
     from: i128,
@@ -1874,8 +1874,8 @@ fn clamped_sum(
     Some(sum)
 }
 
-/// F(n, m, a, b) = Σ_{k<n} ⌊(a·k + b)/m⌋, m > 0 (S1-266 A2): in `i64`, on an overflow again in
-/// `i128` (`wide` set). `None` past `i128`.
+/// F(n, m, a, b) = Σ_{k<n} ⌊(a·k + b)/m⌋, m > 0: in `i64`, on an overflow again in `i128`
+/// (`wide` set). `None` past `i128`.
 fn floor_sum(n: i128, m: i128, a: i128, b: i128, wide: &mut bool) -> Option<i128> {
     let narrow = || {
         let t = |v: i128| i64::try_from(v).ok();
@@ -1917,14 +1917,14 @@ macro_rules! floor_sum_in {
 floor_sum_in!(floor_sum_i64, i64);
 floor_sum_in!(floor_sum_i128, i128);
 
-/// How [`Placement::skew_row`] went (S1-276 D6, counted by T-a1).
+/// How [`Placement::skew_row`] went.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SpanRoute {
     /// An empty image or `visible`, or a row past the image: nothing.
     Nothing,
     /// The band's box misses `visible` (D6 (b)).
     Missed,
-    /// The lattice walk (S1-266 A6).
+    /// The lattice walk.
     Lattice,
     /// The sample walk cut to the samples whose rows meet `visible`'s (D6 (c)).
     Cut,
@@ -1932,7 +1932,7 @@ pub(crate) enum SpanRoute {
     Walk,
 }
 
-/// How [`Placement::skew_lattice`] went (S1-266 A, counted by T1).
+/// How [`Placement::skew_lattice`] went.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SkewRoute {
     /// The claims by the columns, the minor family.
@@ -1947,7 +1947,7 @@ pub(crate) enum SkewRoute {
     OverLeft,
 }
 
-/// The route of [`Placement::skew_lattice`] and its marks (S1-266 A, counted by T1).
+/// The route of [`Placement::skew_lattice`] and its marks.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SkewTrace {
     pub(crate) route: SkewRoute,
@@ -1972,11 +1972,11 @@ impl SkewTrace {
     }
 }
 
-/// The samples `[a, b)` of a skew row whose rows hold the centre row `c` (S1-266 A1): sample i
-/// has the rows ymin ≤ c < ymax of its corners T(i), T(i + 1), B(i), B(i + 1) ([`parallelogram`],
-/// [`interval_cells`]). Both corner lines move in y the same way, so with a step ≥ 0
-/// c < ymax ⟺ i + 1 ≥ min(fT, fB) and ymin ≤ c ⟺ i < max(fT, fB), f the least k with y(k) > c;
-/// with a step < 0 the same with f the least k with y(k) ≤ c. `None` past `i128`.
+/// The samples `[a, b)` of a skew row whose rows hold the centre row `c`: sample i has the rows
+/// ymin ≤ c < ymax of its corners T(i), T(i + 1), B(i), B(i + 1) ([`parallelogram`],
+/// [`interval_cells`]). Both corner lines move in y the same way, so with a step ≥ 0 c < ymax ⟺ i +
+/// 1 ≥ min(fT, fB) and ymin ≤ c ⟺ i < max(fT, fB), f the least k with y(k) > c; with a step < 0
+/// the same with f the least k with y(k) ≤ c. `None` past `i128`.
 fn sample_range(top: &FloorLine, bottom: &FloorLine, c: i128, width: u32) -> Option<(u32, u32)> {
     let first = if top.step >= 0 {
         first_above
@@ -2059,10 +2059,10 @@ pub(crate) fn quad_cells(quad: &[(i64, i64); 4], y: i64) -> Option<(i128, i128)>
     ))
 }
 
-/// Whether `quad` holds the pixel (x, y) by the rule of [`quad_cells`], without a division (S1-266
-/// A4): X_l ≤ xc < X_r ⟺ some side crossing the row centre meets it at I ≤ xc and some at I > xc
-/// (a horizontal side skipped, both ends of a side's y-range included). I − xc has the sign of
-/// (px − xc)·(qy − py) + (yc − py)·(qx − px) times that of qy − py.
+/// Whether `quad` holds the pixel (x, y) by the rule of [`quad_cells`], without a division: X_l ≤
+/// xc < X_r ⟺ some side crossing the row centre meets it at I ≤ xc and some at I > xc (a
+/// horizontal side skipped, both ends of a side's y-range included). I − xc has the sign of (px −
+/// xc)·(qy − py) + (yc − py)·(qx − px) times that of qy − py.
 pub(crate) fn quad_holds(quad: &[(i64, i64); 4], x: i64, y: i64) -> bool {
     let (xc, yc) = (256 * i128::from(x) + 128, 256 * i128::from(y) + 128);
     let (mut at_most, mut past) = (false, false);

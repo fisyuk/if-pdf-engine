@@ -1,16 +1,16 @@
-//! Embedded files (row 48; brief S1-60 P2a, T33, T19): part 1 — 6.1.11; part 2 — 6.8-2, -5; part 3
-//! — 6.8-1…-4.
+//! Embedded files (row 48): part 1 — 6.1.11; part 2 — 6.8-2, -5; part 3 — 6.8-1…-4.
+//!
 //!
 //! A file specification is a reachable dictionary with `/EF` (ISO 19005-3, 6.8; Annex E, E.2, Note
 //! 2), recognized by place, and outside the places — by type (T33, P2b-1); an embedded file is each
 //! stream of the `/EF` dictionary, once per object. The dictionaries, the `/AF` arrays and the
 //! places are gathered by the traversal of the reachable (`objects::reachable`).
 //!
-//! Nested PDF (part 2, 6.8-5; T19, S1-60-P3b T104): the stream is opened in memory and its claim is
-//! read: it does not open or claims neither part 1 nor part 2 — a violation; with a claim of part 1
-//! or 2 it is checked by level B of that part (`checks/nested.rs`): `Conforms` — the rule holds,
-//! `Fails` — a violation that names the rules of the nested file, `Undetermined` or deeper than
-//! `nested::DEPTH` — "unchecked" (`Engine`). Nothing is written to disk.
+//! Nested PDF (part 2, 6.8-5): the stream is opened in memory and its claim is read: it does not
+//! open or claims neither part 1 nor part 2 — a violation; with a claim of part 1 or 2 it is
+//! checked by level B of that part (`checks/nested.rs`): `Conforms` — the rule holds, `Fails` — a
+//! violation that names the rules of the nested file, `Undetermined` or deeper than `nested::DEPTH`
+//! — "unchecked" (`Engine`). Nothing is written to disk.
 use std::collections::{BTreeMap, BTreeSet};
 
 use ifpdf_conform::Cause;

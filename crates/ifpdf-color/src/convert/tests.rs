@@ -1,5 +1,5 @@
-//! The shared link table of the converter (S1-178, K9): the weak file link record lives only as
-//! long as the leaves of its converter, with a table as without one.
+//! The shared link table of the converter: the weak file link record lives only as long as the
+//! leaves of its converter, with a table as without one.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -10,7 +10,7 @@ use ifpdf_model::{Bytes, Document};
 use super::*;
 use crate::testing;
 
-/// The rows of image samples and the forks of the converter (S1-302).
+/// The rows of image samples and the forks of the converter.
 mod image_rows;
 
 /// A store of a test: a map and the hits.
@@ -189,9 +189,9 @@ fn lab_file() -> Vec<u8> {
     out
 }
 
-/// S1-280 P3, security review of M4.4 (a): a held profile ([`held_profile`]) is cached by its
-/// bytes, so the cache charge covers them also when the profile does not load (bytes that are
-/// no ICC profile). Catches the 64-byte charge of the unloaded record that held 64 KiB.
+/// A held profile ([`held_profile`]) is cached by its bytes, so the cache charge covers them
+/// also when the profile does not load (bytes that are no ICC profile). Catches the 64-byte
+/// charge of the unloaded record that held 64 KiB.
 #[test]
 fn held_profile_charge_covers_its_key_bytes() {
     let doc = Document::open(Bytes::from(lab_file()), &ifpdf_model::Limits::default()).unwrap();
@@ -215,10 +215,10 @@ fn held_profile_charge_covers_its_key_bytes() {
     );
 }
 
-/// S1-280 P3, diff review (item 1): a space over a held profile owns its bytes, and the record of
-/// the space keeps it alive, so each separate `Arc` of such a space (a new one per paint past the
-/// page's held spaces) is charged with them: the cache's limit then evicts them. The profile's own
-/// record is charged before. Catches the record charged without its space.
+/// A space over a held profile owns its bytes, and the record of the space keeps it alive, so each
+/// separate `Arc` of such a space (a new one per paint past the page's held spaces) is charged
+/// with them: the cache's limit then evicts them. The profile's own record is charged before.
+/// Catches the record charged without its space.
 #[test]
 fn a_space_over_a_held_profile_is_charged_with_it() {
     let doc = Document::open(Bytes::from(lab_file()), &ifpdf_model::Limits::default()).unwrap();
@@ -253,12 +253,12 @@ fn a_space_over_a_held_profile_is_charged_with_it() {
     }
 }
 
-/// T2 of S1-197 (lever (c)): a row of shading colours through
-/// [`Converter::convert_shade_row`] gives the values, notes, marks and `spent` of the same colours
-/// through [`Converter::convert_shade`] one by one: `DeviceRGB` to the CMYK planes and to an RGB
-/// target, Lab beyond its `/Range` (a space with marks) and Indexed with fractional indices (a
-/// space with a note, `pdf.by_standard`). The row repeats colours
-/// (the last result of the record, another record memory) and changes them.
+/// A row of shading colours through [`Converter::convert_shade_row`] gives the values, notes,
+/// marks and `spent` of the same colours through [`Converter::convert_shade`] one by one:
+/// `DeviceRGB` to the CMYK planes and to an RGB target, Lab beyond its `/Range` (a space with
+/// marks) and Indexed with fractional indices (a space with a note, `pdf.by_standard`). The row
+/// repeats colours (the last result of the record, another record memory) and changes them.
+///
 #[test]
 fn shade_row_equals_single_calls() {
     let doc = Document::open(Bytes::from(lab_file()), &ifpdf_model::Limits::default()).unwrap();

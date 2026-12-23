@@ -1,7 +1,7 @@
-//! S1-75-P4b step 1: release timing of the whole `compare` on a large page (`#[ignore]`).
+//! Release timing of the whole `compare` on a large page (`#[ignore]`).
 //!
 //! Run: `cargo test --release -p gsref --test timing_compare -- --ignored --nocapture`.
-//! The time goes to `docs/tasks/S1-75-P4b/measurements.md`, before and after D1.
+//!
 use std::time::Instant;
 
 use gsref::{Bits, Plane, Rendered, Samples, Thresholds, compare};
@@ -54,7 +54,7 @@ fn page(dx: u32, spots: bool) -> Rendered {
 }
 
 #[test]
-#[ignore = "release timing, S1-75-P4b step 1"]
+#[ignore = "release timing"]
 fn whole_compare_timing() {
     let reference = page(0, false);
     let side = page(1, true);

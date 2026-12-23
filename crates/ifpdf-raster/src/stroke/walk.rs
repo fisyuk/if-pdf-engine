@@ -11,14 +11,38 @@ use super::piece::{self, End, Outline, Seg, Shape, Start};
 use super::record::Mark;
 use super::thin;
 use super::{Cap, Gradient, Join, Kind, Stroke, StrokeKinds, StrokeWork, charge};
-use crate::fill::{Coverage, Fill, Reach, RowCut, Rule, Variant};
-use crate::limits::{Error, Limits, Need};
+use crate::fill::{Coverage, Fill, Reach, RowCut, Rows, Rule, Variant};
+use crate::limits::{Error, Limits, Need, Work};
 use crate::path::{Item, Path, Subpath};
 use crate::region::{PixelRect, Runs};
 
 /// The direction of a point and of a zero tangent — 1 px along device x at any `/Rotate` (§11.2,
-/// §14; measurement of the author of brief 1, Z1 of step 0).
+/// §14).
 const DOT: P = (256, 0);
+
+/// The search of a stroke's first span ([`super::stroke_search`]).
+#[derive(Clone, Copy)]
+pub(crate) struct Search<'a> {
+    /// A span was found.
+    pub(crate) found: &'a Cell<bool>,
+    /// The rows searched; `None`: every one.
+    pub(crate) within: Rows,
+    /// What takes the pixels that the search meets, for one that ends at no span
+    /// ([`super::stroke_walk`]).
+    pub(crate) seen: Option<&'a dyn Fn(&Runs) -> u64>,
+}
+
+impl Search<'_> {
+    /// The search of one fill of the stroke, outside `rows`.
+    pub(crate) fn fill(&self, path: &Path, fill: &Fill<'_>, rows: Rows) -> Result<Work, Error> {
+        let Some(seen) = self.seen else {
+            let (any, work) = crate::fill::fill_search(path, fill, rows, self.within)?;
+            self.found.set(any);
+            return Ok(work);
+        };
+        crate::fill::fill_walk(path, fill, self.within, &mut |runs| seen(runs))
+    }
+}
 
 /// The constants of one stroke.
 pub(crate) struct Ctx<'a> {
@@ -39,23 +63,23 @@ pub(crate) struct Ctx<'a> {
     pub(crate) differs: Cell<StrokeKinds>,
     /// The clip box: the body of a thin segment is enumerated only in it.
     pub(crate) bounds: PixelRect,
-    /// The flattening tolerance of the piece arcs (`research/21` §3.1).
+    /// The flattening tolerance of the piece arcs.
     pub(crate) tolerance: i64,
-    /// The common stroke path under transparency ([`crate::Variant::Transparent`], `research/27`
-    /// §17.3): the pieces and polygons of thin segments are not painted at once but accumulate by
-    /// subpaths and are filled once at the end of the stroke; with it — its memory in bytes (the
-    /// `memory` limit of the fill). `None` — without transparency.
+    /// The common stroke path under transparency ([`crate::Variant::Transparent`]): the pieces
+    /// and polygons of thin segments are not painted at once but accumulate by subpaths and are
+    /// filled once at the end of the stroke; with it — its memory in bytes (the `memory` limit of
+    /// the fill). `None` — without transparency.
     pub(crate) combined: RefCell<Option<(Vec<Subpath>, u64)>>,
-    /// The window: its rows are every painting fill's (brief S1-215 P2, [`crate::fill_rows`]); a
-    /// piece or a thin segment that misses its rows or its columns is left out (S1-238 (S)).
+    /// The window: its rows are every painting fill's; a piece or a thin segment that misses its
+    /// rows or its columns is left out.
     pub(crate) window: crate::fill::Held,
     /// The facts of every piece, left out or not, for the fill of the common path.
     pub(crate) whole: Cell<crate::fill::Whole>,
     /// What the window left out of the stroke's fills, accumulated.
     pub(crate) cut: Cell<crate::fill::RowCut>,
-    /// S1-215 P4 (A), [`crate::stroke_search`]: the piece fills search outside the rows of `window`
-    /// ([`crate::fill_search`]) instead of building rows, and set the flag at a span.
-    pub(crate) search: Option<&'a Cell<bool>>,
+    /// The piece fills search outside the rows of `window` ([`crate::fill_search`]) instead of
+    /// building rows, and set the flag at a span.
+    pub(crate) search: Option<Search<'a>>,
 }
 
 impl Ctx<'_> {
@@ -179,8 +203,8 @@ pub(crate) struct Walker<'w, 'a> {
     first: Option<Seg>,
     /// The vertex type before `prev`.
     prev_end: Option<End>,
-    /// The stroke contour box in `fixed` (`research/27` §17.5: the 'strokepath' contour — the
-    /// pieces, the contours 'under the join' and the polygons of thin segments §17.4).
+    /// The stroke contour box in `fixed` (the 'strokepath' contour — the pieces, the contours
+    /// 'under the join' and the polygons of thin segments §17.4).
     contour: Option<[i64; 4]>,
     /// There was a thin segment without the flag (a thin line of §4.2): the contour box is in
     /// [`StrokeWork::thin_frame`].
@@ -237,8 +261,8 @@ impl<'w, 'a> Walker<'w, 'a> {
     }
 
     /// The end of the stroke: the contour box is in [`StrokeWork::thin_frame`] if the stroke had a
-    /// thin line without the flag (in gs under a soft mask this is the box of the temporary group,
-    /// `research/27` §17.5).
+    /// thin line without the flag (in gs under a soft mask this is the box of the temporary
+    /// group).
     pub(crate) fn finish(&mut self) {
         self.spent.thin_frame = if self.thin_plain { self.contour } else { None };
     }
@@ -298,7 +322,7 @@ impl<'w, 'a> Walker<'w, 'a> {
             self.raw(last, true)?;
         }
         // The last segment of an 'all thin' stroke, followed only by zero ones (§11.1), — with the
-        // end by `J` (diff review of step 5v, item 6).
+        // end by `J`.
         if let Some((o, e, index, start)) = self.thin_held.take() {
             let closed = self.closed && !self.all_zero;
             self.thin(o, e, index >= 1, start, !closed, false)?;
@@ -570,8 +594,8 @@ impl<'w, 'a> Walker<'w, 'a> {
         self.fill(outline)
     }
 
-    /// Painting a piece by the S1-14 fill (§12; brief R6): the non-zero rule, 'any part of the
-    /// pixel'.
+    //
+    //
     fn fill(&mut self, outline: Outline) -> Result<(), Error> {
         let ctx = self.ctx;
         let edges = outline.edges(ctx.tolerance);
@@ -601,8 +625,8 @@ impl<'w, 'a> Walker<'w, 'a> {
         let subpaths = outline.subpaths();
         if let Some((all, bytes)) = ctx.combined.borrow_mut().as_mut() {
             // The memory of the common path: the subpath elements and the subpath record — twice,
-            // for the growth of the subpath vector (diff review of step 5v, item 3). The limit —
-            // before adding.
+            // for the growth of the subpath vector. The limit — before adding.
+            //
             let more: u64 = subpaths
                 .iter()
                 .map(|sub| {
@@ -620,7 +644,7 @@ impl<'w, 'a> Walker<'w, 'a> {
                     limit,
                 });
             }
-            // Compared with the room itself: its need is the bytes (brief S1-232, step 1).
+            // Compared with the room itself: its need is the bytes.
             self.spent.need.memory = self.spent.need.memory.max(*bytes);
             self.spent.fill.memory = self.spent.fill.memory.max(*bytes);
             all.extend(subpaths);
@@ -628,7 +652,7 @@ impl<'w, 'a> Walker<'w, 'a> {
         }
         let path = Path::device(subpaths);
         // The remainder of the work limit given by the caller — less the work of the earlier pieces
-        // of this stroke (S1-14, `Limits::work`).
+        // of this stroke.
         let used = self.spent.fill.total().saturating_sub(self.work_start);
         let limits = Limits {
             work: ctx.s.fill_limits.work.saturating_sub(used),
@@ -644,10 +668,9 @@ impl<'w, 'a> Walker<'w, 'a> {
             limits: &limits,
         };
         let rows = ctx.window.map(|(rows, _)| rows);
-        if let Some(found) = ctx.search {
-            if !found.get() {
-                let (any, work) = crate::fill::fill_search(&path, &fill, rows)?;
-                found.set(any);
+        if let Some(search) = ctx.search {
+            if !search.found.get() {
+                let work = search.fill(&path, &fill, rows)?;
                 // Unread today (no shortcut replays a search); kept so it never reads as 0.
                 let need = Need::within(ctx.s.fill_limits, &limits, work.need);
                 self.spent.need = self.spent.need.max(need);
@@ -659,7 +682,7 @@ impl<'w, 'a> Walker<'w, 'a> {
             return Ok(());
         }
         let (runs, work, cut) = crate::fill::fill_rows(&path, &fill, rows)?;
-        // The piece ran under the room less the earlier pieces' work (brief S1-232, step 1).
+        // The piece ran under the room less the earlier pieces' work.
         let need = Need::within(ctx.s.fill_limits, &limits, work.need);
         self.spent.need = self.spent.need.max(need);
         ctx.cuts(cut);
@@ -674,9 +697,9 @@ impl<'w, 'a> Walker<'w, 'a> {
         (self.out)(&runs)
     }
 
-    /// S1-238 (S): a piece or a thin segment with the box `reach` misses the window and is left
-    /// out: a closed outline whose box misses a band gives its points winding number zero. A
-    /// search asks for the uncut runs and leaves nothing out.
+    /// A piece or a thin segment with the box `reach` misses the window and is left out: a
+    /// closed outline whose box misses a band gives its points winding number zero. A search
+    /// asks for the uncut runs and leaves nothing out.
     fn misses(&self, reach: &Reach) -> bool {
         let out = self.ctx.search.is_none()
             && (self.ctx.window).is_some_and(|(rows, cols)| !reach.met(rows, cols));
@@ -724,20 +747,23 @@ impl<'w, 'a> Walker<'w, 'a> {
         if bounds.is_empty() {
             return Ok(());
         }
-        // The limit — before enumeration (security review, item 2).
+        // The limit — before enumeration.
         charge(
             "stroke_thin_pixels",
             &mut self.spent.thin_pixels,
             thin::estimate(a, b, &bounds),
             self.ctx.s.limits.thin_pixels,
         )?;
-        // S1-238 (S): the pixel of a row or a column is computed for it alone, so the list over
-        // the window's rows is the whole list cut.
+        // The pixel of a row or a column is computed for it alone, so the list over the
+        // window's rows is the whole list cut.
         let reach = Reach::of([a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)]);
         if self.misses(&reach) {
             return Ok(());
         }
-        let rows = (self.ctx.window.map(|(rows, _)| rows)).filter(|_| self.ctx.search.is_none());
+        let rows = match self.ctx.search {
+            Some(search) => search.within,
+            None => self.ctx.window.map(|(rows, _)| rows),
+        };
         let (y0, y1) = (reach.rows.0.max(bounds.y0), reach.rows.1.min(bounds.y1));
         (self.ctx).cuts(RowCut::of(i64::from(y0), i64::from(y1), rows));
         if let Some((w0, w1)) = rows {
@@ -756,11 +782,11 @@ impl<'w, 'a> Walker<'w, 'a> {
         (self.out)(&runs)
     }
 
-    /// The polygon of a thin segment (`research/27` §17.4 items 1–2): for a 'horizontal' one
-    /// (|dx| > |dy|) the half-width is ½ px in y and the extension ½ px in x, otherwise the
-    /// reverse; adjustment — §5.2–§5.3 with F2 = 0. The polygon under transparency (`memory`)
-    /// writes and erases the recognizer memory (§5.4) as a piece does; without it, it does not
-    /// touch it. A zero-length segment with a non-round end — `None` (§11.2).
+    /// The polygon of a thin segment: for a 'horizontal' one (|dx| > |dy|) the half-width is ½
+    /// px in y and the extension ½ px in x, otherwise the reverse; adjustment — §5.2–§5.3 with
+    /// F2 = 0. The polygon under transparency (`memory`) writes and erases the recognizer
+    /// memory (§5.4) as a piece does; without it, it does not touch it. A zero-length segment
+    /// with a non-round end — `None` (§11.2).
     fn polygon_seg(&mut self, o: P, e: P, single: bool, memory: bool, forget: bool) -> Option<Seg> {
         let ctx = self.ctx;
         if o == e && ctx.s.cap != Cap::Round {
@@ -792,8 +818,8 @@ impl<'w, 'a> Walker<'w, 'a> {
         let flat = ctx.s.cap == Cap::Butt;
         // The gs adjustment with `/SA` unset (below 150 ppi) moves only a polygon with the flag
         // (without it a thin line is not adjusted, §17.6) and only an axial one: §17.4 item 2 —
-        // across, if the transverse coordinate of the ends is one; along — also for an axial one
-        // (diff review of step 5v, item 1). There — a divergence count, as for a piece.
+        // across, if the transverse coordinate of the ends is one; along — also for an axial
+        // one. There — a divergence count, as for a piece.
         if memory && ctx.s.adjust != ctx.s.gs_adjust && (o.0 == e.0 || o.1 == e.1) {
             self.mark_differs(Kind::Adjust);
         }
@@ -841,8 +867,8 @@ impl<'w, 'a> Walker<'w, 'a> {
         Some(seg)
     }
 
-    /// The polygon of a thin segment (`research/27` §17.4 item 3): the ends by `J` only at the
-    /// start and end of an open subpath, between segments — flat ends; into the common stroke path.
+    /// The polygon of a thin segment: the ends by `J` only at the start and end of an open subpath,
+    /// between segments — flat ends; into the common stroke path.
     fn polygon(&mut self, seg: &Seg, cap_first: bool, cap_last: bool) -> Result<(), Error> {
         let ctx = self.ctx;
         let shape = Shape {

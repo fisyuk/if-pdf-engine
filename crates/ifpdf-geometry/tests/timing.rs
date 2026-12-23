@@ -1,11 +1,11 @@
-//! T8 `dense_query_time` (brief S1-253): `edges` queries on a dense A4 page built here, timed;
-//! the K-row `budget_tracks_time` (brief S1-260): units of work per ms over a batch of pages and
-//! synthetic ones. Release only, one per run:
-//! `cargo test --release -p ifpdf-geometry --test timing -- --ignored --exact dense_query_time --nocapture`,
-//! `cargo test --release -p ifpdf-geometry --test timing -- --ignored --exact budget_tracks_time --nocapture`
-//! (the batch directory in `IFPDF_GEOMETRY_BATCH`: its top-level PDFs, page 1 each); T9
-//! `marked_prepare_time` (brief S1-262): `PageGeometry::new` with `Options::marked` off and on,
-//! `sh docs/ci/timed.sh cargo test --offline --release -p ifpdf-geometry --test timing -- --ignored --exact marked_prepare_time --nocapture`.
+//! T8 `dense_query_time`: `edges` queries on a dense A4 page built here, timed; the K-row
+//! `budget_tracks_time`: units of work per ms over a batch of pages and synthetic ones. Release
+//! only, one per run: `cargo test --release -p ifpdf-geometry --test timing -- --ignored --exact
+//! dense_query_time --nocapture`, `cargo test --release -p ifpdf-geometry --test timing --
+//! --ignored --exact budget_tracks_time --nocapture` (the batch directory in
+//! `IFPDF_GEOMETRY_BATCH`: its top-level PDFs, page 1 each); T9 `marked_prepare_time`:
+//! `PageGeometry::new` with `Options::marked` off and on.
+//!
 mod support;
 
 use std::fmt::Write as _;
@@ -203,9 +203,9 @@ fn dense_marked(marked: bool) -> String {
     c
 }
 
-/// T9 (brief S1-262): `PageGeometry::new` on T8's dense page with each painted object in its own
-/// `BDC` (one distinct level and one tree per object), with `Options::marked` off and on,
-/// interleaved twice; the smaller of each pair counts, and on/off is at most 1.25.
+/// `PageGeometry::new` on T8's dense page with each painted object in its own `BDC` (one
+/// distinct level and one tree per object), with `Options::marked` off and on, interleaved
+/// twice; the smaller of each pair counts, and on/off is at most 1.25.
 #[test]
 #[ignore = "timing: release only"]
 fn marked_prepare_time() {
@@ -483,7 +483,7 @@ fn strips(points: &[[f64; 2]], ppi: f64, angle: f64) -> Vec<Query> {
 }
 
 /// The shapes of the K-row whose rates over the batch are held to a factor of 3; the strips at
-/// 600 ppi to 3.3 (the coordinator's rulings after run 4: 3.04x, 3.11x and 3.22x measured).
+/// 600 ppi to 3.3 (3.04x, 3.11x and 3.22x measured).
 const PPI: [f64; 3] = [50.0, 150.0, 600.0];
 const ANGLES: [f64; 2] = [0.0, 24.0];
 

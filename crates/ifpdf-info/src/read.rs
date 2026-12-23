@@ -1,6 +1,6 @@
-//! Reading of the values that `info` reads itself (brief S1-9, R11): a reference to a missing
-//! object, a wrong type or a `get` error give a skip and a note — `info.value` or the core code of
-//! the `get` error.
+//! Reading of the values that `info` reads itself: a reference to a missing object, a wrong type
+//! or a `get` error give a skip and a note — `info.value` or the core code of the `get` error.
+//!
 use ifpdf_model::{Document, Object, Value};
 
 /// Code of a value of the wrong type where `info` reads a dictionary itself.

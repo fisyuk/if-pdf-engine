@@ -1,27 +1,23 @@
-//! The `pdfwrite` keys (brief S1-47, 'Junction with S1-52', R5, R8): the rows of the table 'gs keys
-//! →
-//! `Plan`' (`docs/tasks/S1-52/design.md`) as data — key, values, state, gs default (C-4), owner —
-//! and the common keys `U` on `pdfwrite` (R5 'On `pdfwrite`'; measurements `measurements.md`, P2,
-//! step 0). The classes, the `-h` help and the tests are built from the table.
+//! The `pdfwrite` keys: the rows of the table 'gs keys → `Plan`' as data — key, values, state, gs
+//! default (C-4), owner — and the common keys `U` on `pdfwrite` (R5 'On `pdfwrite`'). The classes,
+//! the `-h` help and the tests are built from the table.
 //!
-//! The owner of a row:
-//! - 'S1-47' — P2 itself executes it (the base of R8, no action, a write parameter, a refusal with
-//!   no
-//!   queue);
-//! - 'S1-52 P1a' … 'P3' — a part of S1-52 with a `Plan` field; until the field is in `main` —
-//!   'not ready' (`switch.not_ready`), connected by the one who lands second;
-//! - 'queue N' — a row of the section 'Queue lines' of `docs/tasks/S1-52/design.md`; 'S1-5x' —
-//!   a task with a brief: until connected — the refusal `switch.unsupported` (item 6 of the
-//!   'Junction
-//!   with S1-47' there).
+//!
+//!
+//! The owner of a row names the work that executes it:
+//! - 'base' — this table itself (no action, a write parameter, a refusal);
+//! - 'cmyk', 'gray-rgb', 'black', 'images', 'fonts', 'annotations', 'text-paths', 'flattening',
+//!   'repair', 'one-bit', 'pdfa', 'pdfx' — the step of that name; a row whose `Plan` field is
+//!   missing is 'not ready' (`switch.not_ready`);
+//! - 'open' — not done: the refusal `switch.unsupported`.
 
 use crate::gs::parse::{Switch, Value};
 use crate::gs::switches::{Class, Cond, Decision, When};
 
-/// The state of a row (R5, 'Junction with S1-52').
+/// The state of a row.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum State {
-    /// The S1-47 base (R8): the pipeline executes it.
+    /// The pipeline executes it.
     Base,
     /// No action, code 0.
     NoAction,
@@ -86,7 +82,7 @@ const fn key(
     }
 }
 
-/// A 'no action' row of the S1-47 owner with the gs default.
+//
 const fn same(
     names: &'static [&'static str],
     when: When,
@@ -102,25 +98,25 @@ const fn same(
 
 use State::{Base, Classic, Ignored, NoAction, Refused, Version};
 
-const S147: &str = "S1-47";
-/// Owner of the annotation rows (brief S1-57 P3, R5).
-const S157: &str = "S1-57";
-const S156: &str = "S1-56";
-const S158: &str = "S1-58";
-/// Hint `-dEmbedAllFonts`, `-dEmbedSubstituteFonts=true` (S1-58 P3, R8).
+const S147: &str = "base";
+/// Owner of the annotation rows.
+const S157: &str = "annotations";
+const S156: &str = "images";
+const S158: &str = "fonts";
+/// Hint `-dEmbedAllFonts`, `-dEmbedSubstituteFonts=true`.
 const EMBED: &str = "embeds the substitutes the engine draws with, except the base 14; warnings for fonts left unembedded";
 const ANY: When = When::Any;
-const S154: &str = "S1-54";
-/// Hint `-dBlackText`, `-dBlackVector` (brief S1-54, CLI part): the class, the record and the
-/// differences from gs (a)–(e) and (zh) — a refusal on a stream the step cannot read (coordinator
-/// decision 2026-12-06, `review-CLI.md`, 'Coordinator decision (2026-12-06)').
+const S154: &str = "black";
+/// Hint `-dBlackText`, `-dBlackVector`: the class, the record and the differences from gs (a)–(e)
+/// and (zh) — a refusal on a stream the step cannot read.
+///
 const BLACK: &str = "text (-dBlackText) or paths (-dBlackVector) in gray, RGB, CMYK, CalGray, CalRGB, Lab or ICC colour become black 0 g, or white 1 g when L* >= -dBlackThresholdL and |a*|, |b*| <= -dBlackThresholdC; under overprint with /OPM 1 an object in DeviceCMYK or in an ICC CMYK equal to the output profile is written 0 0 0 1 k (0 0 0 0 k) and does not knock out; under /DefaultGray it is written 0 0 0 1 k; the white area is centred on a* = b* = 0; without -sDefault*Profile the thresholds use the built-in profiles (the DeviceCMYK boundary is K 0.155); transform.context, exit 1 and no output file where an object colour cannot be written in place, the error names the kind; a non-CMYK -sOutputICCProfile is profile.space, exit 1; a stream with a filter the engine cannot decode is pdf.unsupported, exit 1 and no output file";
 /// Thresholds: any number, as in gs (§6); |v| ≥ 10¹² is a value refusal.
 const THRESHOLD: When = When::Range(-999_999_999_999_999, 999_999_999_999_999);
 const THRESHOLD_HINT: &str = "any number; acts only with -dBlackText or -dBlackVector";
 /// Profile keys: the sources of the `-dBlackText`/`-dBlackVector` thresholds, the output one is P
 /// (T9);
-/// on conversion to gray and RGB — the sources of Device colour and P (`plan::colors`, S1-72 P4).
+/// on conversion to gray and RGB — the sources of Device colour and P (`plan::colors`).
 pub const PROFILES: [&str; 4] = [
     "DefaultGrayProfile",
     "DefaultRGBProfile",
@@ -129,7 +125,8 @@ pub const PROFILES: [&str; 4] = [
 ];
 /// Keys of 'colour management' without profiles: no action, with `-dBlackText` or
 /// `-dBlackVector` — a refusal (`plan::black`). The table rows are by class on conversion to
-/// gray and RGB (S1-72 P4): `OverrideICC`, `UseFastColor`, [`COLOUR_QUEUE`], [`COLOUR_INERT`].
+/// gray and RGB: `OverrideICC`, `UseFastColor`, [`COLOUR_UNSUPPORTED`], [`COLOUR_INERT`].
+///
 pub const COLOUR_MANAGEMENT: &[&str] = &[
     "OverrideICC",
     "UseFastColor",
@@ -158,9 +155,8 @@ pub const COLOUR_MANAGEMENT: &[&str] = &[
     "DeviceGrayToK",
 ];
 
-/// The keys of queue 12 of S1-52: on conversion — a refusal (`plan::colors`), without it — no
-/// action.
-pub const COLOUR_QUEUE: &[&str] = &[
+/// Keys not supported yet: on conversion — a refusal (`plan::colors`), without it — no action.
+pub const COLOUR_UNSUPPORTED: &[&str] = &[
     "ProofProfile",
     "DeviceLinkProfile",
     "NamedProfile",
@@ -182,7 +178,7 @@ pub const COLOUR_QUEUE: &[&str] = &[
     "ICCOutputColors",
 ];
 
-/// Keys without action also under conversion to gray and RGB (S1-72 P4, item 3).
+/// Keys without action also under conversion to gray and RGB.
 const COLOUR_INERT: &[&str] = &[
     "UseCIEColor",
     "NOCIE",
@@ -190,40 +186,38 @@ const COLOUR_INERT: &[&str] = &[
     "DeviceGrayToK",
 ];
 
-/// The reason for refusing a key of queue 12 on conversion (`plan::colors`).
+/// The reason for refusing a key of [`COLOUR_UNSUPPORTED`] on conversion (`plan::colors`).
 /// The text follows 'with -sColorConversionStrategy=<value>: '.
-pub const QUEUE_WITH_CONVERSION: &str =
-    "not supported yet: proofing, device links and per-object ICC settings (engine queue)";
+pub const UNSUPPORTED_WITH_CONVERSION: &str =
+    "not supported yet: proofing, device links and per-object ICC settings";
 
 /// Owner of the rows of conversion to gray and RGB.
-const S172: &str = "S1-72/P4";
-/// Hint `-sColorConversionStrategy=Gray`, `=RGB` (brief S1-72 P4, item 1).
+const S172: &str = "gray-rgb";
+/// Hint `-sColorConversionStrategy=Gray`, `=RGB`.
 const GRAY_RGB: &str = "converts colour to DeviceGray or DeviceRGB through ICC profiles: the target is -sOutputICCProfile, without it the built-in sGrey or sRGB; output intents are dropped, PDF/X and PDF/A claims are dropped with conform.dropped warnings; a claim the engine cannot identify is transform.not_ready, exit 1, while there is an output intent";
 
-/// Owner of the `=CMYK` row and of the Preserve pair (S1-52 'P1d–P3', decision 7).
-const S152: &str = "S1-52/P1d–P3";
+/// Owner of the `=CMYK` row and of the Preserve pair.
+const S152: &str = "cmyk";
 /// Hint of `-sColorConversionStrategy=CMYK`.
 const CMYK: &str = "converts colour to DeviceCMYK through ICC profiles: the target is -sOutputICCProfile, without it the built-in output profile; DeviceCMYK and DeviceGray stay as they are; output intents are dropped, PDF/X and PDF/A claims are dropped with conform.dropped warnings; a claim the engine cannot identify is transform.not_ready, exit 1, while there is an output intent; with it -dKPreserve=1 and =2 preserve black where ICC CMYK colour other than the output profile is converted (black-preserving K only and K plane)";
-/// Hint of `-dPreserveSeparation=false`, `-dPreserveDeviceN=false` (S1-52 `measurements.md`,
-/// «Step 0.4»; ruling 5b).
+/// Hint of `-dPreserveSeparation=false`, `-dPreserveDeviceN=false` (ruling 5b).
+///
 const PAIR: &str = "with -sColorConversionStrategy=CMYK, Gray or RGB: spot colours of this kind whose alternate is the Device space of the strategy are converted to it, other spots are kept; without a strategy: refused";
 
-/// The 'not ready' text of an S1-52 part ('Junction with S1-52', item 6).
+/// The 'not ready' text of a colour conversion key.
 pub const TRANSFORM_NOT_READY: &str = "pdfwrite transform not available yet";
 
-// Refusal causes by owner (item 6 of the 'Seam' of S1-52): a task or a queue row.
-const Q4: &str =
-    "not supported yet: device-independent colour and CMYK images to RGB (engine queue)";
-const Q11: &str =
-    "not supported yet: removing overprint, transfer, UCR/BG and halftone settings (engine queue)";
-const Q13: &str = "not supported yet: filtering object kinds (engine queue)";
-const Q14: &str = "not supported yet (engine queue: other pdfwrite features)";
-const FIT: &str = "not supported yet: fitting, N-up and auto-rotation (engine queue)";
-const S159: &str = "not supported yet: transparency flattening (engine queue)";
-/// Owner of the `-dPDFA` rows (brief S1-86, C1–C3, C8).
-const S186: &str = "S1-86";
-/// Owner of the PDF/X and version rows (brief S1-88, C1).
-const S188: &str = "S1-88";
+// Refusal causes of the rows not done.
+const Q4: &str = "not supported yet: device-independent colour and CMYK images to RGB";
+const Q11: &str = "not supported yet: removing overprint, transfer, UCR/BG and halftone settings";
+const Q13: &str = "not supported yet: filtering object kinds";
+const Q14: &str = "not supported yet";
+const FIT: &str = "not supported yet: fitting, N-up and auto-rotation";
+const S159: &str = "not supported yet: transparency flattening";
+/// Owner of the `-dPDFA` rows.
+const S186: &str = "pdfa";
+/// Owner of the PDF/X and version rows.
+const S188: &str = "pdfx";
 const PDFX: &str = "PDF/X: =1 PDF/X-1a mode, =3 (also no value, true, false, 2) PDF/X-3 mode, \
      both PDF 1.3, transparency flattened; =4 PDF/X-4, PDF 1.6; =1 and =3 write no claim of \
      their own (a pdfmark definition file's /DOCINFO gives GTS_PDFXVersion), =4 writes it when \
@@ -240,7 +234,7 @@ const ALPHA: &[&str] = &["TextAlphaBits", "GraphicsAlphaBits"];
 /// The `pdfwrite` key table. The order matters: the first row whose name and value fit is taken;
 /// a named key with no fitting row is 'value not supported' (R5).
 pub const KEYS: &[Key] = &[
-    // The S1-47 base (R8) and the common keys `U` (R5 'On `pdfwrite`').
+    //
     key(
         &["OutputFile"],
         ANY,
@@ -327,13 +321,7 @@ pub const KEYS: &[Key] = &[
         S147,
         "resolution of rasterized parts; nothing is rasterized",
     ),
-    same(
-        ALPHA,
-        When::Int(1),
-        "1",
-        "measurements.md, P1 step 0",
-        "no anti-aliasing",
-    ),
+    same(ALPHA, When::Int(1), "1", "measured", "no anti-aliasing"),
     key(
         ALPHA,
         When::Ints(&[2, 4]),
@@ -378,7 +366,7 @@ pub const KEYS: &[Key] = &[
         &["MinFeatureSize"],
         ANY,
         Refused,
-        "S1-78/P5b",
+        "one-bit",
         "rendering switch of the error diffusion devices; not measured on pdfwrite",
     ),
     key(
@@ -399,7 +387,7 @@ pub const KEYS: &[Key] = &[
         &["DOINTERPOLATE"],
         When::Bool(false),
         "false",
-        "measurements.md, edits of P2, P2-E",
+        "measured",
         "/Interpolate kept",
     ),
     key(
@@ -461,7 +449,7 @@ pub const KEYS: &[Key] = &[
         S147,
         "no effect on the output",
     ),
-    // Colour (the S1-52 table).
+    // Colour.
     key(
         &["ColorConversionStrategy"],
         When::Name("CMYK"),
@@ -491,14 +479,14 @@ pub const KEYS: &[Key] = &[
             "sRGB",
         ]),
         Refused,
-        "queue 4",
+        "open",
         Q4,
     ),
     key(
         &["ConvertCMYKImagesToRGB"],
         When::Bool(true),
         Refused,
-        "queue 4",
+        "open",
         Q4,
     ),
     same(
@@ -508,9 +496,9 @@ pub const KEYS: &[Key] = &[
         "VectorDevices.html",
         "CMYK images unchanged",
     ),
-    // Profiles (S1-54, CLI part): `Base` — `plan::black` reads them; after the first input they are
-    // not applied (`switch.ignored`, brief S1-47 P6b, item 1 (a)); without `-dBlackText`/
-    // `-dBlackVector` there is no action.
+    // Profiles: `Base` — `plan::black` reads them; after the first input they are not applied
+    // (`switch.ignored`); without `-dBlackText`/ `-dBlackVector` there is no action.
+    //
     key(
         &PROFILES,
         ANY,
@@ -540,11 +528,11 @@ pub const KEYS: &[Key] = &[
          -dBlackText or -dBlackVector",
     ),
     key(
-        COLOUR_QUEUE,
+        COLOUR_UNSUPPORTED,
         ANY,
         NoAction,
         S147,
-        "refused with -sColorConversionStrategy=CMYK, Gray or RGB (engine queue); no effect without \
+        "refused with -sColorConversionStrategy=CMYK, Gray or RGB; no effect without \
          colour conversion; refused with -dBlackText or -dBlackVector",
     ),
     key(
@@ -572,8 +560,8 @@ pub const KEYS: &[Key] = &[
         "with -sColorConversionStrategy=CMYK, Gray or RGB: 0 turns off black point compensation where \
          the document does not set it, without it on; no effect without colour conversion",
     ),
-    // Brief S1-54-Ch3b, decision 8: the last value at `=CMYK` sets the lcms mode
-    // (`plan::colors`); no effect elsewhere, as before.
+    // The last value at `=CMYK` sets the lcms mode (`plan::colors`); no effect
+    // elsewhere, as before.
     key(
         &["KPreserve"],
         When::Ints(&[0, 1, 2]),
@@ -585,8 +573,8 @@ pub const KEYS: &[Key] = &[
         &["UsePDFX3Profile", "UseOutputIntent"],
         ANY,
         Refused,
-        "queue 'DeviceCMYK through the intent profile'",
-        "not supported yet: DeviceCMYK through the output intent profile (engine queue)",
+        "open",
+        "not supported yet: DeviceCMYK through the output intent profile",
     ),
     same(
         &["ICCProfilesDir"],
@@ -630,14 +618,14 @@ pub const KEYS: &[Key] = &[
         &["BlendConversionStrategy"],
         When::Name("Managed"),
         Refused,
-        "queue 4",
-        "not supported yet: ICC-managed blending space conversion (engine queue)",
+        "open",
+        "not supported yet: ICC-managed blending space conversion",
     ),
     same(
         &["PreserveSeparation", "PreserveDeviceN"],
         When::Bool(true),
         "true",
-        "VectorDevices.html;S1-51/measurements.md",
+        "VectorDevices.html;measured",
         "spot colours kept",
     ),
     key(
@@ -651,14 +639,14 @@ pub const KEYS: &[Key] = &[
         &["PreserveOverprintSettings"],
         When::Bool(true),
         "true",
-        "S1-52/measurements.md§9a",
+        "measured",
         "overprint kept",
     ),
     key(
         &["PreserveOverprintSettings"],
         When::Bool(false),
         Refused,
-        "queue 11",
+        "open",
         Q11,
     ),
     same(
@@ -672,21 +660,21 @@ pub const KEYS: &[Key] = &[
         &["TransferFunctionInfo"],
         When::Names(&["Remove", "Apply"]),
         Refused,
-        "queue 11",
+        "open",
         Q11,
     ),
     same(
         &["UCRandBGInfo"],
         When::Name("Preserve"),
         "/Preserve",
-        "S1-52/measurements.md§11",
+        "measured",
         "UCR and BG kept",
     ),
     key(
         &["UCRandBGInfo"],
         When::Name("Remove"),
         Refused,
-        "queue 11",
+        "open",
         Q11,
     ),
     key(
@@ -697,12 +685,12 @@ pub const KEYS: &[Key] = &[
         "halftones kept",
     ),
     Key {
-        default: Some(("false", "VectorDevices.html;S1-52/measurements.md§11")),
+        default: Some(("false", "VectorDevices.html;measured")),
         ..key(
             &["PreserveHalftoneInfo"],
             When::Bool(false),
             State::Cond(Cond::Halftone),
-            "S1-47;refusal:queue-11",
+            "base;refusal:open",
             "removing /HT: refused if a selected page has one",
         )
     },
@@ -729,11 +717,11 @@ pub const KEYS: &[Key] = &[
             "AbsoluteColorimetric",
         ]),
         Refused,
-        "queue 14",
+        "open",
         Q14,
     ),
-    // Black (S1-54, CLI part): `plan::black` → `ifpdf_transform::Plan::black`. `Base` for both
-    // `false` and the thresholds: the plan reads them, after the first input — `switch.ignored`.
+    // Black: `plan::black` → `ifpdf_transform::Plan::black`. `Base` for both `false` and the
+    // thresholds: the plan reads them, after the first input — `switch.ignored`.
     key(
         &["BlackText", "BlackVector"],
         When::Bool(true),
@@ -759,7 +747,7 @@ pub const KEYS: &[Key] = &[
         default: Some(("3", "Use.html")),
         ..key(&["BlackThresholdC"], THRESHOLD, Base, S154, THRESHOLD_HINT)
     },
-    // Images (brief S1-56, 'gs keys → `ImagePlan`'; the plan is collected in `images.rs`).
+    // Images (the plan is collected in `images.rs`).
     key(
         &[
             "DownsampleColorImages",
@@ -969,8 +957,8 @@ pub const KEYS: &[Key] = &[
         &["PDFSETTINGS"],
         When::Names(&["default", "screen", "ebook", "printer", "prepress"]),
         Refused,
-        "queue-1/S1-56",
-        "a set of defaults that change the content; not supported yet (engine queue: PDFSETTINGS sets)",
+        "open/images",
+        "a set of defaults that change the content; not supported yet",
     ),
     key(
         &[
@@ -986,11 +974,11 @@ pub const KEYS: &[Key] = &[
         ],
         ANY,
         Refused,
-        "S1-47/R6",
+        "base",
         PS,
     ),
     // Fonts and text.
-    // Embedding fonts (S1-58 P3, R1, R8): `pdfwrite::plan::embed`.
+    // Embedding fonts: `pdfwrite::plan::embed`.
     key(&["EmbedAllFonts"], When::Boolean, Base, S158, EMBED),
     key(
         &["EmbedSubstituteFonts"],
@@ -1000,8 +988,8 @@ pub const KEYS: &[Key] = &[
         EMBED,
     ),
     // `Base`, not `NoAction`: `plan::embed` reads `false`, so after the first input —
-    // `switch.ignored`, like `true`; gs does not apply it there (diff review P3, item 1; brief
-    // S1-47 P6b, item 1 (a)).
+    // `switch.ignored`, like `true`; gs does not apply it there.
+    //
     key(
         &["EmbedSubstituteFonts"],
         When::Bool(false),
@@ -1009,7 +997,7 @@ pub const KEYS: &[Key] = &[
         S158,
         "substitutes not embedded; cancels -dEmbedAllFonts",
     ),
-    // Not `Ignored`: the `switch.ignored` line only at embedding (S1-58 P3, R4).
+    // Not `Ignored`: the `switch.ignored` line only at embedding.
     key(
         &["SubsetFonts"],
         When::Boolean,
@@ -1042,7 +1030,7 @@ pub const KEYS: &[Key] = &[
         &["NoOutputFonts"],
         When::Bool(true),
         Base,
-        "S1-55",
+        "text-paths",
         "text to outlines",
     ),
     same(
@@ -1063,13 +1051,13 @@ pub const KEYS: &[Key] = &[
         &["UseOCR"],
         When::Names(&["AsNeeded", "Always"]),
         Refused,
-        "queue 14",
+        "open",
         Q14,
     ),
-    // Annotations — S1-57 rows (its 'Seam with S1-52 and S1-47', item 2; brief P3, R5). Any of the
-    // four keys anywhere in the line turns on the `annotations` operation (R7); without them — a
-    // copy (S-3). A default value is also a request for the action (S-4): without a key gs stamps
-    // or removes annotations outside D and removes `/AcroForm`.
+    // Any of the four keys anywhere in the line turns on the `annotations` operation (R7); without
+    // them — a copy (S-3). A default value is also a request for the action (S-4): without a key
+    // gs stamps or removes annotations outside D and removes `/AcroForm`.
+    //
     key(
         &["PreserveAnnots", "ShowAnnots", "Printed", "ShowAcroForm"],
         When::Bool(true),
@@ -1133,8 +1121,8 @@ pub const KEYS: &[Key] = &[
         &["CompatibilityLevel"],
         When::Range(1701, 1999),
         Refused,
-        "queue 8",
-        "writing PDF 2.0 with transfer functions applied; not supported yet (engine queue)",
+        "open",
+        "writing PDF 2.0 with transfer functions applied; not supported yet",
     ),
     same(
         &["HaveTransparency"],
@@ -1147,7 +1135,7 @@ pub const KEYS: &[Key] = &[
         &["HaveTransparency"],
         When::Bool(false),
         Refused,
-        "S1-59/queue-7;CLI-keys:S1-47",
+        "flattening/open;keys:base",
         S159,
     ),
     key(
@@ -1209,7 +1197,7 @@ pub const KEYS: &[Key] = &[
         &["PDFSTOPONERROR"],
         ANY,
         Base,
-        "S1-61;content-check:S1-130",
+        "repair;content-check",
         "any value: inputs after it are repaired only by the repair kinds this switch keeps, and refused where a written page holds damage this switch stops on (exit 1, nothing is written)",
     ),
     key(
@@ -1260,14 +1248,14 @@ pub const KEYS: &[Key] = &[
         &["AutoRotatePages"],
         When::Names(&["PageByPage", "All"]),
         Refused,
-        "queue 'Fitting, N-up, auto-rotation'",
+        "open",
         FIT,
     ),
     key(
         &["PDFFitPage", "FitPage", "NupControl"],
         ANY,
         Refused,
-        "queue 'Fitting, N-up, auto-rotation'",
+        "open",
         FIT,
     ),
     same(
@@ -1281,7 +1269,7 @@ pub const KEYS: &[Key] = &[
         &["ModifiesPageSize", "ModifiesPageOrder"],
         When::Bool(true),
         Refused,
-        "queue 14",
+        "open",
         Q14,
     ),
     same(
@@ -1295,8 +1283,8 @@ pub const KEYS: &[Key] = &[
         &["FastWebView"],
         When::Bool(true),
         Refused,
-        "queue 'Linearization'",
-        "not supported yet: linearization (engine queue)",
+        "open",
+        "not supported yet: linearization",
     ),
     key(
         &[
@@ -1322,7 +1310,7 @@ pub const KEYS: &[Key] = &[
         ],
         ANY,
         Refused,
-        "queue 14",
+        "open",
         Q14,
     ),
     same(
@@ -1336,21 +1324,21 @@ pub const KEYS: &[Key] = &[
         &["PreserveMarkedContent", "WantsOptionalContent"],
         When::Bool(false),
         Refused,
-        "queue 14",
+        "open",
         Q14,
     ),
     key(
         &["NO_PDFMARK_OUTLINES", "NOTRANSPARENCY"],
         ANY,
         Refused,
-        "queue 14",
+        "open",
         Q14,
     ),
     key(
         &["FILTERIMAGE", "FILTERTEXT", "FILTERVECTOR"],
         ANY,
         Refused,
-        "queue 13",
+        "open",
         Q13,
     ),
     key(
@@ -1417,12 +1405,12 @@ pub const KEYS: &[Key] = &[
         S147,
         "switch of another device",
     ),
-    // Brief S1-123 D1: measure s1123_font, `gs_pw:nc_pw`.
+    //
     key(
         &["NOCACHE"],
         ANY,
         NoAction,
-        "S1-123",
+        "fonts",
         "no effect on the written pages",
     ),
 ];

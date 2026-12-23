@@ -1,11 +1,11 @@
-//! Annotation removal of class `Remove` (S1-60 design, P4a/P4b step 3; rows 36–39, 48; T107), under
-//! `Remove` only. The module holds no removal logic of its own: it names the annotations and takes
-//! their entries out of `/Annots`; the form field tree, `/CO`, `/AcroForm` and the `/Popup` key of
-//! a staying parent are edited by `ifpdf_content::edit::annots::unlink` (S1-59 P4) in the same
-//! transaction.
+//! Annotation removal of class `Remove` (rows 36–39, 48; T107), under `Remove` only. The module
+//! holds no removal logic of its own: it names the annotations and takes their entries out of
+//! `/Annots`; the form field tree, `/CO`, `/AcroForm` and the `/Popup` key of a staying parent are
+//! edited by `ifpdf_content::edit::annots::unlink` in the same transaction.
+//!
 //!
 //! - wrong type (part 1 6.5.2-1; parts 2/3 6.3.1-1), wrong or missing flags (6.5.3-2; 6.3.2-1, -2;
-//!   flags are not edited, S1-60 T15), no appearance (6.9-2; 6.3.3-1);
+//!   flags are not edited), no appearance (6.9-2; 6.3.3-1);
 //! - part 1: `/CA` other than 1 without the `flatten` field (6.5.3-1, row 38); a `FileAttachment`
 //!   annotation holding a direct file specification with `/EF` (6.1.11-1, row 48);
 //! - a removed markup annotation takes along the `Popup` annotation its `/Popup` names.

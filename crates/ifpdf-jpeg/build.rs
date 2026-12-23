@@ -1,8 +1,8 @@
-//! Building libjpeg-turbo 3.2.1 from the `vendor/` slice and the `csrc/shim.c` shim (brief S1-23,
-//! items 4 and 5). The settings are as in the Homebrew CMake with `-DWITH_JPEG8=1`, except SIMD:
-//! the headers `jconfig.h`, `jconfigint.h`, `jversion.h` are generated in `OUT_DIR` from the
-//! bundled `.in` templates. `-O2` in any cargo profile; no precision flags are passed, flags from
-//! `RUSTFLAGS` are not inherited.
+//! Building libjpeg-turbo 3.2.1 from the `vendor/` slice and the `csrc/shim.c` shim. The settings
+//! are as in the Homebrew CMake with `-DWITH_JPEG8=1`, except SIMD: the headers `jconfig.h`,
+//! `jconfigint.h`, `jversion.h` are generated in `OUT_DIR` from the bundled `.in` templates.
+//! `-O2` in any cargo profile; no precision flags are passed, flags from `RUSTFLAGS` are not
+//! inherited.
 
 use std::collections::BTreeMap;
 use std::env;
@@ -140,10 +140,10 @@ fn main() {
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
     let vendor = root.join("vendor");
     let upstream = read_upstream(&vendor);
-    // The patch mechanism (brief, item 3) is written together with the first patch.
+    // The patch mechanism is written together with the first patch.
     assert!(
         upstream.patches == 0,
-        "vendor/UPSTREAM has patches, but build.rs does not apply them yet (brief S1-23, item 3)"
+        "vendor/UPSTREAM has patches, but build.rs does not apply them yet"
     );
     warn_env_flags();
 
@@ -237,8 +237,8 @@ fn main() {
 
 /// Compiled files: `JPEG_SOURCES` of the `jpeg-static` target in the 3.2.1 `CMakeLists.txt` (the
 /// 8/12/16-bit wrappers from `src/wrapper/`) plus arithmetic coding (`jaricom.c`, `jcarith.c`,
-/// `jdarith.c`), but `jmemnobs.c`: `csrc/jmemcount.c` takes its place (brief S1-226, decision 4).
-/// The other `.c` files of the slice are included by these.
+/// `jdarith.c`), but `jmemnobs.c`: `csrc/jmemcount.c` takes its place. The other `.c` files of
+/// the slice are included by these.
 fn jpeg_sources(src: &Path) -> Vec<PathBuf> {
     const TOP: [&str; 29] = [
         "jcapimin.c",

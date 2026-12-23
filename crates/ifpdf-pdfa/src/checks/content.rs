@@ -1,4 +1,4 @@
-//! The P3a-1a content pass (brief P3a-1a, 'How', items 2, 3; `design.md`, T3, T27, T43, T45–T47).
+//! The P3a-1a content pass.
 //!
 //! 1. A census of every page of the tree (`ifpdf_content::Interpreter::census_measured`, printed
 //!    annotations) with a sink: the set of used — the found names of the categories XObject,
@@ -16,14 +16,14 @@
 //!    and go into the set and the list as found by the census; new streams are lexed in the same
 //!    pass, each once. A pattern fill: its `/ExtGState` — into the set, the `/G` of its soft mask —
 //!    into the list (T46, T50); the font `/Font` of a used `ExtGState` sets — into the set.
-//!    S1-251: the names and the Device operators of a stream are judged once per resource
-//!    dictionary it is read with, also one met on a later page or through another font; a used
-//!    resource met again leads to the streams read with that page's.
+//!    The names and the Device operators of a stream are judged once per resource dictionary it is
+//!    read with, also one met on a later page or through another font; a used resource met again
+//!    leads to the streams read with that page's.
 //!
 //! 5. The P3a-2 colour facts (`facts`): the Device colour of streams by lexing and drawing, uses of
 //!    colour objects with the stream masks, the `/CS` of groups, OPM, page transparency.
 //!
-//! 6. Font facts of P3b (`fonts`; S1-60-P3b, D1): shows of every font object, any visibility.
+//! 6. Font facts of P3b (`fonts`): shows of every font object, any visibility.
 //!
 //! The result is [`Pass`]: it is taken by the rules P3a-1a, P3a-1b and P3a-2.
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -54,7 +54,7 @@ use facts::{Families, Painter, Pending, ResKey, res_key, same_as, target_of};
 /// The resource key of the used set: an indirect object; a direct value — the holder, the name and
 /// the whole way inside the holder, the name its last step. One holder can have many values of one
 /// name (the `/ExtGState` of each shading pattern, the resources of each Type 3 font): the way tells
-/// them apart, and the name stands before it for the order of the findings (S1-250).
+/// them apart, and the name stands before it for the order of the findings.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub(crate) enum Key {
     Object(ObjId),
@@ -92,8 +92,8 @@ pub(crate) enum Target {
     Object(ObjId),
 }
 
-/// The kinds of a stream of the list — flags (brief P3a-1b, 'How', item 2): by them the form rules
-/// select forms (T50).
+/// The kinds of a stream of the list — flags: by them the form rules select forms (T50).
+///
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct Kinds(u8);
 
@@ -146,20 +146,20 @@ pub(crate) struct Used {
     pub page: usize,
 }
 
-/// What a used resource leads to (S1-251): a stream of the list with its owner, whether that has
-/// its own `/Resources`, and the kind; a further resource (the `/ExtGState` of a shading pattern,
-/// the font of a state).
+/// What a used resource leads to: a stream of the list with its owner, whether that has its own
+/// `/Resources`, and the kind; a further resource (the `/ExtGState` of a shading pattern, the
+/// font of a state).
 #[derive(Clone, Debug)]
 enum Lead {
     Stream(Target, Owner, bool, Kinds),
     Resource(Category, Value),
 }
 
-/// A stream and the resource dictionary it is read with (S1-251); `None` — the owner's own could
-/// not be read.
+/// A stream and the resource dictionary it is read with; `None` — the owner's own could not be
+/// read.
 type Pair = (Target, Option<ResKey>);
 
-/// An item of the walk of used resources met again (S1-251): a used resource, whose leads are
+/// An item of the walk of used resources met again: a used resource, whose leads are
 /// followed; a judged pair, whose resources are walked.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 enum Visit {
@@ -167,8 +167,8 @@ enum Visit {
     Pair(Pair),
 }
 
-/// A stream to judge with one resource dictionary (S1-251); `Err` — the owner's own could not be
-/// read.
+/// A stream to judge with one resource dictionary; `Err` — the owner's own could not be read.
+///
 struct Read<'r> {
     target: Target,
     resources: Result<Resources<'r>, Stop>,
@@ -258,10 +258,10 @@ pub(crate) struct Pass {
     /// references to one annotation is parsed once.
     annotations: BTreeSet<ObjId>,
     /// The resource names of each lexed stream (T53), kept for the dictionaries it is read with
-    /// later (S1-251).
+    /// later.
     named: BTreeMap<Target, BTreeSet<(Category, Vec<u8>)>>,
-    /// The pairs of a stream and the dictionary it is read with (S1-251): queued — `None`, judged —
-    /// the used resources its names gave that lead somewhere, in order.
+    /// The pairs of a stream and the dictionary it is read with: queued — `None`, judged — the used
+    /// resources its names gave that lead somewhere, in order.
     pairs: BTreeMap<Pair, Option<Vec<(Category, Key)>>>,
     /// What each used resource leads to.
     leads: BTreeMap<(Category, Key), Vec<Lead>>,
@@ -273,13 +273,13 @@ pub(crate) struct Pass {
     walked: BTreeSet<Visit>,
     walk_key: Option<ResKey>,
     /// Lexed streams without names and Device operators: no dictionary gives them a fact, so a new
-    /// one is not queued (S1-251).
+    /// one is not queued.
     inert: BTreeSet<Target>,
     /// The P3a-2 colour facts.
     pub colors: Colors,
     /// Font facts of P3b.
     pub fonts: FontFacts,
-    /// Marked content of a level A part (S1-86, D6, D7).
+    /// Marked content of a level A part.
     pub marked: Marked,
 }
 
@@ -307,8 +307,8 @@ pub(crate) fn t27_rules(number: u8) -> &'static [&'static str] {
     }
 }
 
-/// The P3a-1b rules of part `number`: graphics dictionaries, intents, inline image keys (brief
-/// P3a-1b, 'What').
+/// The P3a-1b rules of part `number`: graphics dictionaries, intents, inline image keys.
+///
 pub(crate) fn graphics_rules(number: u8) -> &'static [&'static str] {
     if number == 1 {
         &[
@@ -325,7 +325,7 @@ pub(crate) fn graphics_rules(number: u8) -> &'static [&'static str] {
     }
 }
 
-/// The P3a-2 rules of part `number`: colour (brief P3a-2, 'What').
+/// The P3a-2 rules of part `number`: colour.
 pub(crate) fn color_rules(number: u8) -> &'static [&'static str] {
     if number == 1 {
         &[
@@ -357,7 +357,7 @@ pub(crate) fn color_rules(number: u8) -> &'static [&'static str] {
 }
 
 /// The pass gate: the check has a P3a-1a, P3a-1b or P3a-2 rule of part `number` (`wants` — by the
-/// id tail; brief P3a-1b, 'How', item 2; brief P3a-2, 'How', item 2). T27 does not start the pass.
+/// id tail). T27 does not start the pass.
 pub(crate) fn gated(number: u8, wants: impl Fn(&str) -> bool) -> bool {
     own_rules(number)
         .iter()
@@ -391,7 +391,7 @@ pub(crate) fn run(cx: &mut Ctx<'_>, limits: &Limits) {
 }
 
 /// The pass's 'unchecked': one entry per pair 'rule, reason' — the first reason and the number of
-/// refusals (diff review of P3a-1a, item 7): the report does not grow with the number of streams.
+/// refusals: the report does not grow with the number of streams.
 #[derive(Default)]
 pub(crate) struct Skipped(BTreeMap<(&'static str, Cause), (String, usize)>);
 
@@ -421,8 +421,8 @@ impl Skipped {
 }
 
 /// The limit of open arrays and dictionaries of the T27 lexer in a content stream: the call's
-/// operand nesting limit, not more than the default, plus one — not shorter than `each_operator`
-/// (diff review of P3a-1a, item 1).
+/// operand nesting limit, not more than the default, plus one — not shorter than
+/// `each_operator`.
 fn content_depth(limits: &Limits) -> usize {
     limits
         .content
@@ -432,7 +432,7 @@ fn content_depth(limits: &Limits) -> usize {
         .saturating_add(1)
 }
 
-/// Findings and 'unchecked' by the result of the pass (brief P3a-1a, 'How', items 2–5).
+/// Findings and 'unchecked' by the result of the pass.
 fn judge(cx: &mut Ctx<'_>, pass: &Pass, limits: &Limits) {
     let number = cx.number;
     let lexical: Vec<&str> = own_rules(number)
@@ -732,9 +732,9 @@ pub(crate) fn pass(doc: &Document, number: u8, limits: &Limits, meter: &mut Mete
     timed(doc, number, Conformance::B, limits, meter, None)
 }
 
-/// The time of one page (brief P3a-1a, check 5): the pass — the census with a sink, list
-/// replenishment, decompression, records with facts, the T27 lexer; the base — the census without a
-/// sink and the `each_operator` records without facts over the same streams.
+/// The time of one page: the pass — the census with a sink, list replenishment, decompression,
+/// records with facts, the T27 lexer; the base — the census without a sink and the `each_operator`
+/// records without facts over the same streams.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PageTime {
     /// Page number from 1.
@@ -779,23 +779,23 @@ impl PageTime {
     }
 }
 
-/// Document pass time (brief P3a-1b, check 5): the pages of the pass and of the base, the P3a-1b
-/// rules by the result of the pass.
+/// Document pass time: the pages of the pass and of the base, the P3a-1b rules by the result of
+/// the pass.
 #[derive(Clone, Debug, Default)]
 pub struct ContentTimes {
     pub pages: Vec<PageTime>,
     /// The P3a-1b rules (`graphics`) by the result of the pass, per file.
     pub graphics: Duration,
-    /// The P3a-2 rules (`color`) by the result of the pass, per file (brief P3a-2, check 5).
+    /// The P3a-2 rules (`color`) by the result of the pass, per file.
     pub color: Duration,
-    /// Font judges of P3b (`fonts`) after the pass, per file (S1-60-P3b, K5).
+    /// Font judges of P3b (`fonts`) after the pass, per file.
     pub fonts: Duration,
 }
 
-/// Pass time over the pages of a document of part `part` (its number and level: S1-86, K5), of the
-/// base and of the rules of P3a-1b and P3a-2: the best of three for each share (briefs P3a-1a,
-/// P3a-1b and P3a-2, check 5). Limits are the defaults, as in `check`; rule findings are dropped
-/// ([`Silent`]).
+/// Pass time over the pages of a document of part `part`, of the base and of the rules of P3a-1b
+/// and P3a-2: the best of three for each share. Limits are the defaults, as in `check`; rule
+/// findings are dropped ([`Silent`]).
+///
 pub fn times(doc: &Document, part: &ifpdf_conform::Part) -> ContentTimes {
     let number = crate::parts::number(part).unwrap_or(2);
     let level = crate::parts::conformance(part);
@@ -891,7 +891,7 @@ fn timed(
     mut times: Option<&mut Vec<(PageTime, Vec<Target>)>>,
 ) -> Pass {
     let mut pass = Pass::default();
-    // Level facts (S1-86, D4, D6): a level B pass keeps none of them.
+    // Level facts: a level B pass keeps none of them.
     pass.fonts.keep_raw = level != Conformance::B;
     pass.fonts.keep_bare = level == Conformance::A;
     pass.marked.on = level == Conformance::A;
@@ -1008,7 +1008,7 @@ fn timed(
         } = sink;
         let pending = painter.pending;
         let unselected = painter.unselected;
-        // The walk from one used resource depends on the page dictionary alone (S1-251).
+        // The walk from one used resource depends on the page dictionary alone.
         let walk_key = Some(res_key(page.resources()));
         if pass.walk_key != walk_key {
             pass.walked.clear();
@@ -1048,7 +1048,7 @@ fn timed(
         time.list = start.elapsed();
         // T53: the names of a stream add to the set and the list; new pairs of a stream and the
         // dictionary it is read with go to the queue of the same page, each pair once; a stream is
-        // lexed once (S1-251).
+        // lexed once.
         let mut queue: VecDeque<Read<'_>> = list.fresh.drain(..).collect();
         let mut lexed = Vec::new();
         let mut names = BTreeMap::new();
@@ -1278,7 +1278,7 @@ struct List<'l> {
 impl<'l> List<'l> {
     /// Stream `target` of owner `owner` (`own` — with its own `/Resources`): into the list; the pair
     /// of the stream and the dictionary it is read with on this page — into the queue the first
-    /// time, its resources to walk after (S1-251).
+    /// time, its resources to walk after.
     fn add(&mut self, target: Target, owner: Owner, own: bool, kind: Kinds) {
         let page = self.page;
         let listed = self.streams.entry(target).or_insert_with(|| Listed {
@@ -1360,10 +1360,10 @@ impl<'l> List<'l> {
         }
     }
 
-    /// The used resources and judged pairs met again on this page (S1-251): what a resource leads
-    /// to is followed and the resources of a pair walked, each once per page dictionary, so a
-    /// stream read with the page's resources gets the pair of this page. A budget step per item,
-    /// per lead and per resource of a pair, paid before they are looked at; the budget ran out —
+    /// The used resources and judged pairs met again on this page: what a resource leads to is
+    /// followed and the resources of a pair walked, each once per page dictionary, so a stream
+    /// read with the page's resources gets the pair of this page. A budget step per item, per
+    /// lead and per resource of a pair, paid before they are looked at; the budget ran out —
     /// `over`, the walk stops.
     fn settle(&mut self, meter: &mut Meter<'_>) {
         while !self.over {
@@ -1412,7 +1412,7 @@ impl<'l> List<'l> {
     /// T53: the names `names` of stream `read.target` in the dictionary it is read with (the own
     /// `/Resources` of an owner, without them — the page's, ISO 32000-2, 7.8.3); a budget step per
     /// name. The budget ran out — `Halt::Budget`; a refusal to read resources —
-    /// `Lexis::unresolved`. The used resources found are the pair's (S1-251).
+    /// `Lexis::unresolved`. The used resources found are the pair's.
     fn names(
         &mut self,
         read: &Read<'l>,
@@ -1458,7 +1458,7 @@ impl<'l> List<'l> {
                             );
                         }
                         self.found(*category, value);
-                        // Only a resource that leads somewhere is walked again (S1-251).
+                        // Only a resource that leads somewhere is walked again.
                         if self
                             .leads
                             .get(&(*category, key.clone()))
@@ -1569,9 +1569,9 @@ impl<'l> List<'l> {
         }
     }
 
-    /// Restoring a colour selected in another stream (brief P3a-2, 'How', item 2): the lexis of the
-    /// selecting stream has a Device operator of the family, and the node equals the `/Default*`
-    /// entry of the painting stream or of the selecting stream.
+    /// Restoring a colour selected in another stream: the lexis of the selecting stream has a
+    /// Device operator of the family, and the node equals the `/Default*` entry of the painting
+    /// stream or of the selecting stream.
     fn restore(&mut self, page: &Page<'l>, pending: Vec<Pending>, lexes: &BTreeMap<Target, Lexis>) {
         for item in pending {
             if !lexes
@@ -1683,8 +1683,8 @@ impl<'l> List<'l> {
     }
 
     /// A resource from the set of used: a form, a pattern cell, Type 3 `/CharProcs`, the `/G` of an
-    /// `ExtGState` soft mask and the font its `/Font` sets (ISO 32000-1, Table 58; S1-251). What it
-    /// leads to is kept for the pages that meet it again.
+    /// `ExtGState` soft mask and the font its `/Font` sets (ISO 32000-1, Table 58). What it leads
+    /// to is kept for the pages that meet it again.
     fn resource(&mut self, category: Category, key: Key, value: &Value) {
         let leads = self.leads_of(category, &key, value);
         self.walked.insert(Visit::Resource(category, key.clone()));
@@ -1951,7 +1951,7 @@ fn lex_stream(
     time.unpack += start.elapsed();
     let start = Instant::now();
     // The decompression of `each_operator` is the same volume once more; its budget is its own, so
-    // the rest of the call is checked before it (diff review of P3a-1a, item 4).
+    // the rest of the call is checked before it.
     if meter.work.left() < decoded {
         lexis.halt = Some(Halt::Unpack(Stop {
             reason: format!(

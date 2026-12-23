@@ -6,10 +6,10 @@
 //! `Predictor`, `SubfileType`, `PageNumber` are not written. `RowsPerStrip` = max(1, ⌊65,536 / row
 //! bytes⌋). 16 bit — little-endian.
 //!
-//! BigTIFF (brief S1-36, R5) — if the worst-case size estimate ([`worst_size`]) is larger than 2³²
-//! − 1: the header `II`, 43, 8, 0 and a 64-bit IFD offset; the IFD — a 64-bit entry count, entries
-//! of 20 bytes (tag, type, a 64-bit count, 8 bytes of value or offset), a 64-bit offset of the next
-//! IFD; strip offsets and lengths are LONG8 (16). The source is the BigTIFF description of libtiff:
+//! BigTIFF — if the worst-case size estimate ([`worst_size`]) is larger than 2³² − 1: the header
+//! `II`, 43, 8, 0 and a 64-bit IFD offset; the IFD — a 64-bit entry count, entries of 20 bytes
+//! (tag, type, a 64-bit count, 8 bytes of value or offset), a 64-bit offset of the next IFD; strip
+//! offsets and lengths are LONG8 (16). The source is the BigTIFF description of libtiff:
 //! <http://www.simplesystems.org/libtiff/bigtiffdesign.html>. A value up to 8 bytes is in the
 //! entry. The choice is by the estimate, not by the fact, — it is deterministic.
 //!
@@ -113,10 +113,10 @@ pub enum TiffSamples {
     Rgb,
 }
 
-/// A flat 8-bit image (brief S1-47, P5b, item 3): the samples `data` as is, rows top to bottom, `w
-/// × h × (1 or 3)` bytes, without 332. The layout, bands, LZW and BigTIFF are as for plates and the
-/// composite; the profile `icc` goes in tag 34675. The file cap is `cap`. The same as
-/// [`tiff_image_at`] with `ppi` on both axes.
+/// A flat 8-bit image: the samples `data` as is, rows top to bottom, `w × h × (1 or 3)` bytes,
+/// without 332. The layout, bands, LZW and BigTIFF are as for plates and the composite; the profile
+/// `icc` goes in tag 34675. The file cap is `cap`. The same as [`tiff_image_at`] with `ppi` on both
+/// axes.
 #[allow(clippy::too_many_arguments)]
 pub fn tiff_image(
     w: u32,
@@ -132,9 +132,9 @@ pub fn tiff_image(
     tiff_image_at(w, h, samples, data, resolution, compression, icc, cap)
 }
 
-/// [`tiff_image`] with a resolution per axis (rx, ry) in ppi, fractional (brief S1-78 P5a,
-/// decision 2): tags 282 and 283 as the CMYK files write them, r to 1/1000; for an integer r
-/// the bytes are those of [`tiff_image`]. Each axis is finite and at least 1.
+/// [`tiff_image`] with a resolution per axis (rx, ry) in ppi, fractional: tags 282 and 283
+/// as the CMYK files write them, r to 1/1000; for an integer r the bytes are those of
+/// [`tiff_image`]. Each axis is finite and at least 1.
 #[allow(clippy::too_many_arguments)]
 pub fn tiff_image_at(
     w: u32,
@@ -219,9 +219,9 @@ pub(crate) struct Layout {
     /// The resolution by axes (rx, ry), ppi.
     pub ppi: [f64; 2],
     pub inkset: bool,
-    /// 1-bit samples (brief S1-78 P5a, decision 4): the Compression tag value, which replaces
-    /// `bits` and `compression`; rows are `w × samples` bits padded to a byte. The caller
-    /// chooses BigTIFF (`force_big`).
+    /// 1-bit samples: the Compression tag value, which replaces `bits` and `compression`;
+    /// rows are `w × samples` bits padded to a byte. The caller chooses BigTIFF
+    /// (`force_big`).
     pub one_bit: Option<u16>,
 }
 
@@ -282,10 +282,10 @@ fn long8s(values: &[u64]) -> Vec<u8> {
     values.iter().flat_map(|v| v.to_le_bytes()).collect()
 }
 
-/// XResolution, YResolution (brief S1-78 P2a, item 4): by TIFF 6.0 (section 8) — a number of pixels
-/// per ResolutionUnit, so a fractional r is an irreducible fraction round(r·1000)/1000 (100.7 →
-/// 1007/10, 100.5 → 201/2), an integer — r/1. gs writes trunc(r)/1 (a deliberate difference, FACTS
-/// 'CLI gs').
+/// XResolution, YResolution: by TIFF 6.0 (section 8) — a number of pixels per ResolutionUnit, so a
+/// fractional r is an irreducible fraction round(r·1000)/1000 (100.7 → 1007/10, 100.5 → 201/2), an
+/// integer — r/1. gs writes trunc(r)/1 (a deliberate difference).
+///
 fn rational(r: f64) -> Result<Vec<u8>, Error> {
     let (numerator, denominator) = ratio(r)?;
     let mut data = numerator.to_le_bytes().to_vec();
@@ -335,7 +335,7 @@ fn offset(at: u64) -> Result<u32, Error> {
 /// A TIFF file being written: the layout, the strips in order, then the IFD.
 pub(crate) struct TiffFile {
     layout: Layout,
-    /// The ICC profile by tag 34675 (composite `tiff32nc`, brief S1-47, P3).
+    /// The ICC profile by tag 34675 (composite `tiff32nc`).
     icc: Option<Arc<[u8]>>,
     big: bool,
     rps: usize,
@@ -499,8 +499,8 @@ impl TiffFile {
             ));
         }
         // BigTIFF: the IFD and values outside an entry — from an 8-byte boundary (BigTIFF Design:
-        // 'All values must begin at an 8-byte-aligned address'; diff review of part 2 of S1-36,
-        // M1). Classic TIFF — as it was: values from an even offset.
+        // 'All values must begin at an 8-byte-aligned address'). Classic TIFF — as it was: values
+        // from an even offset.
         if self.big {
             out.write(zeros(gap8(out.len())))?;
         }

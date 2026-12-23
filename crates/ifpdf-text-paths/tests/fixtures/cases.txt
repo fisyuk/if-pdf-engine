@@ -1,8 +1,8 @@
-# Случаи синтетики S1-55 (бриф, Р10): имя|страниц|вид|содержимое страницы.
+# Случаи синтетики: имя|страниц|вид|содержимое страницы.
 # Вид: - (свой прямой /Resources), annot, shared (общий косвенный /Resources у всех
 # страниц случая), inherit (/Resources наследуется от узла /Pages), widget.
 # {gid:XY} — коды Identity-H/V: GID Liberation Sans букв X, Y (по 4 hex-цифры).
-# Скрипт — docs/tasks/S1-55/method/s155_gs_fixture.py; страницы идут по порядку строк.
+# Страницы идут по порядку строк.
 fill|1|-|BT /F1 24 Tf 10 100 Td (AAB AAB) Tj ET
 fill-twice|1|-|BT /F1 24 Tf 10 100 Td (A) Tj ET BT /F1 24 Tf 10 50 Td (A) Tj ET
 stroke-tz|1|-|BT /F1 48 Tf 50 Tz 2 w 1 Tr 0 0 1 RG 10 100 Td (AB) Tj ET

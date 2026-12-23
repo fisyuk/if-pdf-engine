@@ -1,6 +1,6 @@
-//! A toy rule set (brief S1-53, P1a step 4): the mechanism [`check`](crate::check) on rules of all
-//! statuses and strengths without a standard. It is used by the tests of `ifpdf-conform` and the P2
-//! test 'two claims'.
+//! A toy rule set: the mechanism [`check`](crate::check) on rules of all statuses and strengths
+//! without a standard. It is used by the tests of `ifpdf-conform` and the P2 test 'two claims'.
+//!
 //!
 //! A claim is the line `/Info /ToyPart` equal to the part name. The traversals read `/Info`:
 //! - `/ToyError [n …]` — finding `toy.error` (`Shall`, `Document`) on every page `n`;

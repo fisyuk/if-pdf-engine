@@ -1,10 +1,10 @@
-//! The gs `/Interpolate` filter (§4.4; variant (A) of brief S1-17, Ilya's decision of 2026-11-28):
-//! separable, per component of the source space, before colour conversion. The axis kernel —
-//! Mitchell B = C = 1/3 for enlargement and 1:1, the step 1 − 3t² + 2|t|³ of width ±1/s for
-//! reduction (item 2); centres, window, normalization, edge repeat (item 3); integer weights in
-//! 1/4096 with error carry (item 4); the x pass rounded to a byte, then y in `frac` (item 5); FMA
-//! in the Mitchell polynomial — `f64::mul_add` (item 8). The `ImageMask` coverage blend — [`blend`]
-//! (item 7). The input (item 1) and the output (item 6) are numbers of `ifpdf-image`.
+//! The gs `/Interpolate` filter (§4.4): separable, per component of the source space, before colour
+//! conversion. The axis kernel — Mitchell B = C = 1/3 for enlargement and 1:1, the step 1 − 3t² +
+//! 2|t|³ of width ±1/s for reduction (item 2); centres, window, normalization, edge repeat (item
+//! 3); integer weights in 1/4096 with error carry (item 4); the x pass rounded to a byte, then y in
+//! `frac` (item 5); FMA in the Mitchell polynomial — `f64::mul_add` (item 8). The `ImageMask`
+//! coverage blend — [`blend`] (item 7). The input (item 1) and the output (item 6) are numbers of
+//! `ifpdf-image`.
 //!
 //! The value of an output depends only on its own window, so the filter computes only the visible
 //! columns and rows (item 9: clipping does not affect the values).
@@ -31,7 +31,7 @@ pub enum Target {
     Mask,
 }
 
-/// The gs filter rules with a fallback (brief S1-17, A2, only variant (A)).
+/// The gs filter rules with a fallback.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FilterRules {
     /// The step when reducing (item 2); fallback — Mitchell stretched by 1/s.
@@ -430,7 +430,7 @@ impl Filter {
     }
 
     /// Samples of an input row (numbers in the stream) that the weights of the visible output
-    /// columns touch: [`Filter::push_window`] takes only them (diff review S1-17 part 3, item 1).
+    /// columns touch: [`Filter::push_window`] takes only them.
     pub fn columns(&self) -> Range<u32> {
         self.columns.clone()
     }

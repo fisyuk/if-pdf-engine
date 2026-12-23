@@ -1,5 +1,5 @@
-//! The layer of changes (brief S1-25, R2, R3, R13; A2): copy on write, numbers, service streams,
-//! trailer, rollback log, edit limits.
+//! The layer of changes (A2): copy on write, numbers, service streams, trailer, rollback log,
+//! edit limits.
 use super::*;
 use crate::testing::{Builder, CATALOG, PAGES, RED, Row, flat, object_stream, page, paint};
 use crate::{ErrorKind, Repair, RepairKind};
@@ -590,8 +590,8 @@ fn file_value_bytes_and_length_holders() {
     );
 }
 
-/// `next_id` is the number of the next `add`, `live` — the live objects (brief S1-33, R3, R5): both
-/// follow `add` and `free`, a transaction rollback returns them.
+/// `next_id` is the number of the next `add`, `live` — the live objects: both follow `add` and
+/// `free`, a transaction rollback returns them.
 #[test]
 fn next_id_and_live_follow_add_free_and_rollback() {
     let mut store = Store::from_file(open(simple()));
@@ -650,8 +650,8 @@ fn sized_packed(five: &[u8]) -> Vec<u8> {
     builder.0
 }
 
-/// S1-95 P2, N7: a new object takes no number the source refers to. Each row reads `next_id()`
-/// first and `add` returns that id.
+/// A new object takes no number the source refers to. Each row reads `next_id()` first and
+/// `add` returns that id.
 #[test]
 fn new_numbers_skip_referenced_ones() {
     let zero = File::open_with(
@@ -710,10 +710,10 @@ fn new_numbers_skip_referenced_ones() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// S1-95 P2, N7, the floor scan on broken input (principle 7): thousands of orphan headers, each
-/// in a comment of one gap, before a long region of tokens without `endobj`. An unbounded orphan
-/// scan runs to the end of the file from each header (orphans × file size); the bounded one reads
-/// each byte of the gap once, and still finds the reference at the end of the region.
+/// An unbounded orphan scan runs to the end of the file from each header (orphans × file size);
+/// the bounded one reads each byte of the gap once, and still finds the reference at the end of
+/// the region.
+///
 #[test]
 fn floor_scan_of_many_orphans_is_linear() {
     let mut file = Builder::new("1.4");

@@ -1,9 +1,9 @@
 //! Low-level transfer steps for extensions that add their own objects to the same target
-//! transaction (brief S1-63, the coordinator's decisions on `stop.md` of step 4). The engine does
-//! not call the extension: the extension calls the steps itself, in order, inside its own
-//! [`Document::batch`](crate::Document::batch) of the target, and plans and writes its own between
-//! them. The first consumer is the product (form fields on page transfer, merging the output
-//! intents of the inputs on assembly).
+//! transaction. The engine does not call the extension: the extension calls the steps itself, in
+//! order, inside its own [`Document::batch`](crate::Document::batch) of the target, and plans and
+//! writes its own between them. The first consumer is the product (form fields on page transfer,
+//! merging the output intents of the inputs on assembly).
+//!
 //!
 //! # Transferring objects: [`Session`]
 //!
@@ -61,9 +61,9 @@
 //! objects before [`PagesStep::finish`] — only `reserve` + `fill`.
 //!
 //! Names that serve form fields: `form_exists`, `form_copy_exists` — from the engine before the
-//! extraction; `field_copy`, `plan_form`, `place_form` were introduced by the extraction (S1-63).
-//! Their
-//! revision is before the engine's publication (S1-46).
+//! extraction; `field_copy`, `plan_form`, `place_form` were introduced by the extraction. Their
+//! revision is before the engine's publication.
+//!
 pub use super::page::PageWidget;
 pub use super::walk::{Build, Done, ExtraBuild, Rewriter, Session, external, refuse_external};
 pub use super::{Budget, PagesCall, PagesStep, malformed, warning};

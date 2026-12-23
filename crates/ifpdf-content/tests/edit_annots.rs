@@ -1,7 +1,7 @@
-//! The operation 'annotations of the document' (brief S1-57, 'Checks P1'): the selection against
-//! the gs 10.08.0 `pdfwrite` measurement (the expectations (b) are the constants of
-//! `measurements.md` of S1-57 §1, §3 and 'Part 1', step 0), popups (T9), a model error, structure,
-//! the unreachable, determinism (two processes).
+//! The operation 'annotations of the document': the selection against the gs 10.08.0 `pdfwrite`
+//! measurement, popups (T9), a model error, structure, the unreachable, determinism (two
+//! processes).
+//!
 #[path = "edit_annots_inputs/mod.rs"]
 mod inputs;
 
@@ -17,8 +17,8 @@ use ifpdf_model::{
 };
 use inputs::{Doc, Input, TYPES};
 
-/// Set D: `measurements.md` of S1-57 §1 item 1 (a copy of the measurement, not from the code of the
-/// operation).
+//
+//
 const D: [&str; 18] = [
     "Text",
     "Link",
@@ -202,9 +202,9 @@ fn run_case(label: &str, input: &Input, keys: &GsKeys, expect: &Expect) {
             let report = result.unwrap_or_else(|e| panic!("{label}: {e:?}"));
             assert_eq!(&listed(&doc), kept, "{label}: kept");
             let drawn = page_xobjects(&doc);
-            // An annotation without an appearance flattened inline (the border of a `Link`, brief
-            // S1-156, D6) calls no form, so it is left out of both sets here; `kept` above (it
-            // left `/Annots`) and `report.stamped` below are its checks.
+            // An annotation without an appearance flattened inline (the border of a `Link`) calls
+            // no form, so it is left out of both sets here; `kept` above (it left `/Annots`) and
+            // `report.stamped` below are its checks.
             let got: BTreeSet<u32> = before_listed
                 .iter()
                 .copied()
@@ -529,8 +529,8 @@ fn selection_matches_gs() {
                     .collect(),
             ),
         ),
-        // §3 item 7: appearance 12 (`/Rect` of zero width) gs draws without scaling: stamped so
-        // (S1-134 D7); appearance 13 (`/BBox` of zero width) is not flattened.
+        // §3 item 7: appearance 12 (`/Rect` of zero width) gs draws without scaling: stamped
+        // so; appearance 13 (`/BBox` of zero width) is not flattened.
         (
             "zero -dPreserveAnnots=false",
             inputs::zero(),
@@ -545,8 +545,8 @@ fn selection_matches_gs() {
         ),
         // Step 0 of 'Part 2': `flags` at `-dPreserveAnnots=false`: a `Link` without an appearance
         // gets its own appearance drawn by gs; ours flattens it as the border the render draws
-        // (brief S1-156, D6: before it a refusal, `annots.own_view`); without it 1, 4, 6, 7 and
-        // 8, 11, 13, 14 are flattened.
+        // (before it a refusal, `annots.own_view`); without it 1, 4, 6, 7 and 8, 11, 13, 14 are
+        // flattened.
         (
             "flags -dPreserveAnnots=false",
             get("flags"),
@@ -646,9 +646,9 @@ fn selection_matches_gs() {
                 (5..=11).map(|place| pairs.by_view(place)).collect(),
             ),
         ),
-        // Brief S1-109, D1 (T1; measure `s1109_kinds`, `an_fileattachment`): gs draws nothing for
-        // a `FileAttachment` without `/AP`, so its own appearance is empty: removed as empty, not
-        // refused.
+        // gs draws nothing for a `FileAttachment` without `/AP`, so its own appearance is empty:
+        // removed as empty, not refused.
+        //
         (
             "FileAttachment without /AP -dPreserveAnnots=false",
             {
@@ -795,8 +795,8 @@ fn model_error_only_on_candidate_pages() {
     );
 }
 
-/// S1-134 D6: under flattening a `null` `/Annots` item is skipped as the gs reading skips it: it
-/// stays in `/Annots` with `annots.not_annotation`, the annotation after it is stamped.
+/// Under flattening a `null` `/Annots` item is skipped as the gs reading skips it: it stays in
+/// `/Annots` with `annots.not_annotation`, the annotation after it is stamped.
 #[test]
 fn null_item_stays_under_flattening() {
     let mut d = Doc::new();
@@ -831,9 +831,9 @@ fn null_item_stays_under_flattening() {
     );
 }
 
-/// S1-134 D5: the operation reads a page with no `/MediaBox` only where it flattens there: with no
-/// annotation it applies under both plans and leaves the page as written; a `/Square` to flatten
-/// keeps the refusal of the page model.
+/// The operation reads a page with no `/MediaBox` only where it flattens there: with no annotation
+/// it applies under both plans and leaves the page as written; a `/Square` to flatten keeps the
+/// refusal of the page model.
 #[test]
 fn page_without_media_box() {
     let bare = || patched(Doc::new(), "/MediaBox [0 0 200 200] ", "");
@@ -868,8 +868,8 @@ fn page_without_media_box() {
     assert!(changed(&doc).is_empty());
 }
 
-/// S1-134 D7: appearances without `/Resources` take the page resources (ISO 32000-2 §7.8.3) and are
-/// stamped; an annotation with no `/Rect` leaves `/Annots` with nothing stamped.
+/// Appearances without `/Resources` take the page resources (ISO 32000-2 §7.8.3) and are stamped;
+/// an annotation with no `/Rect` leaves `/Annots` with nothing stamped.
 #[test]
 fn page_entry_of_the_placement() {
     let mut d = Doc::new();
@@ -1041,8 +1041,8 @@ fn repeated_page_is_refused() {
     assert_eq!(listed(&doc), [square]);
 }
 
-/// The refusal list `annots.unsupported`: 52 visible candidates whose appearance has no `/BBox`
-/// (S1-308 P2, D9): a heading with the number, 50 lines and '… and 2 more'.
+/// The refusal list `annots.unsupported`: 52 visible candidates whose appearance has no
+/// `/BBox`: a heading with the number, 50 lines and '… and 2 more'.
 #[test]
 fn refusal_list_is_cut() {
     let mut d = Doc::new();
@@ -1073,11 +1073,11 @@ fn refusal_list_is_cut() {
     assert!(changed(&doc).is_empty());
 }
 
-/// A broken `/Annots` and subtype under the hide plan (S1-134 D6): `/Annots` null or undefined is
-/// no annotations (§7.3.7, §7.3.10), the page untouched; a dictionary with no `/Subtype` or one
-/// that is not a name leaves `/Annots`, where the type decides nothing; `/Annots` of another type
-/// is a `Malformed` error with a code, the document unchanged. Under flattening a missing
-/// `/Subtype` keeps `annots.subtype`.
+/// A broken `/Annots` and subtype under the hide plan: `/Annots` null or undefined is no
+/// annotations (§7.3.7, §7.3.10), the page untouched; a dictionary with no `/Subtype` or one that
+/// is not a name leaves `/Annots`, where the type decides nothing; `/Annots` of another type is a
+/// `Malformed` error with a code, the document unchanged. Under flattening a missing `/Subtype`
+/// keeps `annots.subtype`.
 #[test]
 fn broken_annots_are_errors() {
     let annot = |body: &str| {
@@ -1253,12 +1253,12 @@ fn view_of(doc: &Document, id: u32) -> Option<u32> {
     }
 }
 
-/// Non-interference after writing ('Common checks', the check as in S1-25): `Store::changed` is
-/// exactly the page, the catalog and the T9 parents; the output of the full write and of the write
-/// without the unreachable (T11) is compared with the edited document by
-/// `ifpdf_cos::testing::compare`: the untouched objects with the former numbers, byte for byte;
-/// without the unreachable exactly the removed annotations and their appearances leave (by the case
-/// expectation, not by the output).
+/// Non-interference after writing: `Store::changed` is exactly the page, the catalog and the T9
+/// parents; the output of the full write and of the write without the unreachable (T11) is compared
+/// with the edited document by `ifpdf_cos::testing::compare`: the untouched objects with the former
+/// numbers, byte for byte; without the unreachable exactly the removed annotations and their
+/// appearances leave (by the case expectation, not by the output).
+///
 #[test]
 fn untouched_objects_survive_write() {
     let pairs = inputs::pairs();
@@ -1481,14 +1481,14 @@ fn report_of_plain_document() {
     assert_eq!(report, Report::default());
 }
 
-/// T7 of S1-162 (D4; measures `s1162_widget`, `s1162_wkeep`: gs `pdfwrite` writes nothing of a
-/// print widget with no `/FT` or `/T` along its `/Parent` chain, with a warning, and exits 0).
-/// S1-150 `w_bare` (no `/Parent`) and `w_pm` (a `/Parent` to an undefined object, where the walk of
-/// the default reading ends) beside a `Stamp`: under the gs plan with `-dPreserveAnnots=false` the
-/// widget leaves `/Annots`, nothing of its appearance is written, the `Stamp` is stamped and the
-/// raster's note is in `report.warnings`; `w_bare` under a plan keeping widgets and stamping the
-/// rest stays as copied, the `Stamp` stamped. Catches the widget's appearance stamped (gs writes
-/// nothing), the refusal kept, and a kept widget dropped.
+/// Under the gs plan with `-dPreserveAnnots=false` the widget leaves `/Annots`, nothing of its
+/// appearance is written, the `Stamp` is stamped and the raster's note is in `report.warnings`;
+/// `w_bare` under a plan keeping widgets and stamping the rest stays as copied, the `Stamp`
+/// stamped. Catches the widget's appearance stamped (gs writes nothing), the refusal kept, and a
+/// kept widget dropped.
+///
+///
+///
 #[test]
 fn widget_without_field_is_written_as_nothing() {
     let build = |parent: &str| {
@@ -1571,11 +1571,11 @@ fn widget_without_field_is_written_as_nothing() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// S1-162 P1, D5 (c), diff review DR1 (measure `s1162_link`: gs `pdfwrite` writes nothing for a
-/// print `Link` without `/AP` with a `/Border` of 0–2 items, exits 0): such a `Link` with
-/// `/Border [0 0]` beside a `Stamp`, under the gs plan with `-dPreserveAnnots=false`, leaves
-/// `/Annots` with nothing written and its `ANNOT_LINK_BORDER_SHORT` note in `report.warnings`; the
-/// `Stamp` is stamped. Catches that note taken as a repair of its own appearance (a refusal).
+/// Such a `Link` with `/Border [0 0]` beside a `Stamp`, under the gs plan with
+/// `-dPreserveAnnots=false`, leaves `/Annots` with nothing written and its
+/// `ANNOT_LINK_BORDER_SHORT` note in `report.warnings`; the `Stamp` is stamped. Catches that note
+/// taken as a repair of its own appearance (a refusal).
+///
 #[test]
 fn short_border_link_is_written_as_nothing() {
     let mut d = Doc::new();
@@ -1675,19 +1675,21 @@ fn forms(doc: &Document) -> Vec<(ifpdf_model::Dict, String)> {
         .collect()
 }
 
-/// T10 of brief S1-308 P1 (D17, D8): the flattening writes what the render draws. A `FreeText`
-/// whose `/DA` font is a Type 0 one refers to that same font object and shows byte by byte; the
-/// same with an embedded font named as one of the engine's font map, above the size its gauge is
-/// measured to, is refused. A `Widget` whose field value is on its parent alone is refused: the page
-/// has a record for it. A filled `Square` whose `/CA` refers to itself is written opaque, with the
-/// note the page has. Catches the font dropped or replaced, a text the page does not show, a value
-/// lost, a drawing of the page refused.
+/// The flattening writes what the render draws. A `FreeText` whose `/DA` font is a Type 0 one
+/// refers to that same font object and shows byte by byte; the same with an embedded font named as
+/// one of the engine's font map, above the size its gauge is measured to, is refused. A `Widget`
+/// whose field value is on its parent alone is written with that text; one whose value there is no
+/// string, or has a character the font has no code for (D9), is refused: the page has a record for
+/// it. A password field is written as one without a value, with a note that does not hold it. A
+/// filled `Square` whose `/CA` refers to itself is written opaque, with the note the page has.
+/// Catches the font dropped or replaced, a text the page does not show, a value lost, a drawing of
+/// the page refused.
 ///
-/// T5 of brief S1-308 P2 (D1): the notes at the annotations written are those of the page, each
-/// once: of the run for an underlined `Link`, for a looping `/CA` in a PDF 2.0 file and for two
-/// direct dictionaries, of the read for a `Square` of PDF 2.0 without `/AP`. A kept `Link` with a
-/// border over its appearance and a `3D` without Print, both noted without an object, give no
-/// line. Catches a note lost, doubled or given for an annotation that stays or is dropped.
+/// The notes at the annotations written are those of the page, each once: of the run for an
+/// underlined `Link`, for a looping `/CA` in a PDF 2.0 file and for two direct dictionaries, of
+/// the read for a `Square` of PDF 2.0 without `/AP`. A kept `Link` with a border over its
+/// appearance and a `3D` without Print, both noted without an object, give no line. Catches a
+/// note lost, doubled or given for an annotation that stays or is dropped.
 #[test]
 fn own_drawings_are_written_as_the_page_shows_them() {
     let type0 = |base: &str, file: &str| {
@@ -1738,13 +1740,68 @@ fn own_drawings_are_written_as_the_page_shows_them() {
     let refusal = report.expect_err("above the measured size").message;
     assert!(refusal.starts_with("annots.own_view: "), "{refusal}");
 
-    let (_, report) = flattened(
-        "1.7",
-        "/Subtype /Widget /FT /Tx /Parent 6 0 R /MK << /BG [0 1 0] >>",
-        &[b"<< /FT /Tx /T (f) /V (Abc) /Kids [5 0 R] >>".to_vec()],
+    let of_field = |field: &str| {
+        flattened(
+            "1.7",
+            "/Subtype /Widget /FT /Tx /Parent 6 0 R /MK << /BG [0 1 0] >>",
+            &[format!("<< /FT /Tx /T (f) {field} /Kids [5 0 R] >>").into_bytes()],
+        )
+    };
+    let of_parent = |value: &str| of_field(&format!("/V {value}"));
+    let (doc, report) = of_field("/V (Abc) /Ff 8192");
+    let report = report.expect("a password");
+    let (blank, _) = of_field("");
+    assert_eq!(forms(&doc), forms(&blank), "the field without its value");
+    let by_standard = |note: &&Warning| note.code == "pdf.by_standard";
+    assert_eq!(report.warnings.iter().filter(by_standard).count(), 1);
+    assert!(!format!("{report:?}").contains("Abc"), "{report:?}");
+    let (doc, report) = of_parent("(Abc)");
+    report.expect("the value of the parent");
+    let written = forms(&doc);
+    assert!(
+        written.iter().any(|(_, text)| text.contains("<416263> Tj")),
+        "{written:?}"
     );
-    let refusal = report.expect_err("the value of the parent").message;
+    for value in ["[(Abc)]", "<FEFF00410142>"] {
+        let (_, report) = of_parent(value);
+        let refusal = report.expect_err(value).message;
+        assert!(refusal.starts_with("annots.own_view: "), "{refusal}");
+    }
+
+    // The named space of a `/DA` stands in the resources of the form, for the border and the
+    // text once.
+    let spot = b"[/Separation /Spot /DeviceCMYK << /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] \
+                 /C1 [0 1 0 0] /N 1 >>]";
+    let (doc, report) = flattened(
+        "1.7",
+        "/Subtype /FreeText /Border [0 0 2] /Contents (H) /DA (/S cs 0.5 scn) \
+         /DR << /ColorSpace << /S 6 0 R >> >>",
+        &[spot.to_vec()],
+    );
+    report.expect("a named space");
+    let written = forms(&doc);
+    let [(dict, content)] = written.as_slice() else {
+        panic!("{written:?}");
+    };
+    assert!(content.contains("/C0 CS 0.5 SCN "), "{content}");
+    assert!(content.contains("/C0 cs 0.5 scn "), "{content}");
+    let Some(Object::Dict(resources)) = dict.get(b"Resources") else {
+        panic!("{dict:?}");
+    };
+    let Some(Object::Dict(spaces)) = resources.get(b"ColorSpace") else {
+        panic!("{resources:?}");
+    };
+    let spaces: Vec<_> = spaces.iter().map(|(_, space)| space.clone()).collect();
+    assert_eq!(spaces, [Object::Ref(ObjId::new(6, 0))]);
+
+    // A character the font has no code for would be lost, U+00A0 is a blank (D9).
+    let free = |text: &str| {
+        let keys = format!("/Subtype /FreeText /Border [0 0 0] /Contents {text} /DA (0 g)");
+        flattened("1.7", &keys, &[]).1
+    };
+    let refusal = free("<FEFF00410416>").expect_err("U+0416").message;
     assert!(refusal.starts_with("annots.own_view: "), "{refusal}");
+    free("<FEFF004100A0>").expect("U+00A0");
 
     let square = "/Subtype /Square /IC [1 1 0] /C [1 0 0]";
     let (opaque, report) = flattened("1.7", square, &[]);
@@ -1841,6 +1898,203 @@ fn own_drawings_are_written_as_the_page_shows_them() {
     let bare = |lines: &[(Option<ObjId>, &'static str, String)]| {
         lines.iter().filter(|line| line.0.is_none()).count()
     };
+    // The render notes the flat `Link` and the `3D` without Print; the flattening leaves the first
+    // to the page and passes on the second, whose annotation leaves the file.
     assert_eq!(bare(&page), 2, "{page:?}");
-    assert_eq!(bare(&report), 0, "{report:?}");
+    let passed: Vec<_> = report.iter().filter(|line| line.0.is_none()).collect();
+    assert_eq!(passed.len(), 1, "{report:?}");
+    assert_eq!(passed[0].2, ifpdf_model::ANNOT_NOT_PRINTED_3D);
+}
+
+/// Two annotations of one appearance stream without `/BBox` call one new form, its bytes and
+/// dictionary with the `/BBox [0 0 1 1]` the run clips by, each at its own `/Rect` corner; the
+/// original stays as it was and the note of the render is passed on. A `/BBox` of another form and
+/// a stream without `/Resources` stay refused. A `3D` without Print leaves the file with one note
+/// for the page. Catches the shared stream changed or copied per call, and an annotation removed in
+/// silence.
+#[test]
+fn an_appearance_without_a_box_is_copied_once_with_one() {
+    const REPAIR: &str = "annotation appearance has no /BBox: the appearance drawn without scaling, clipped to [0 0 1 1]";
+    let build = |keys: &str| {
+        let mut d = Doc::new();
+        let ap = d.add(inputs::stream(
+            &format!("/Type /XObject /Subtype /Form {keys}"),
+            b"1 0 0 rg 0 0 1 1 re f",
+        ));
+        for corner in [40, 90] {
+            d.annot(
+                format!(
+                    "<< /Type /Annot /Subtype /Stamp /F 4 /Rect [{corner} 40 160 160] \
+                     /AP << /N {ap} 0 R >> >>"
+                ),
+                "Stamp",
+                None,
+                true,
+            );
+        }
+        for _ in 0..2 {
+            let keys = "<< /Type /Annot /Subtype /3D /F 0 /Rect [0 0 9 9] >>";
+            d.annot(keys.into(), "3D", None, true);
+        }
+        let doc = open(&d.build("").bytes);
+        (doc, ap)
+    };
+    for absent in ["", "/BBox null"] {
+        let keys = format!("/Matrix [30 0 0 30 0 0] /Resources << >> {absent}");
+        let (mut doc, ap) = build(&keys);
+        let before = format!("{:?}", body(&doc, ap));
+        let plan = Annotations::gs(&flat());
+        let report = annots::apply(&mut doc, &plan, &EditOptions::default()).expect(absent);
+        assert_eq!(report.stamped.values().sum::<usize>(), 2, "{report:?}");
+        assert_eq!(format!("{:?}", body(&doc, ap)), before, "the original");
+
+        let called = page_xobjects(&doc);
+        assert_eq!(called.len(), 1, "{called:?}");
+        assert!(!called.contains(&ap), "{called:?}");
+        let written = forms(&doc);
+        let [(dict, content)] = written.as_slice() else {
+            panic!("{written:?}");
+        };
+        assert_eq!(content, "1 0 0 rg 0 0 1 1 re f");
+        let ints = |key: &[u8]| match dict.get(key) {
+            Some(Object::Array(items)) => items
+                .iter()
+                .map(|item| match item {
+                    Object::Int(value) => *value,
+                    other => panic!("{other:?}"),
+                })
+                .collect::<Vec<_>>(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(ints(b"BBox"), [0, 0, 1, 1]);
+        assert_eq!(ints(b"Matrix"), [30, 0, 0, 30, 0, 0]);
+
+        let page = doc.page(1).expect("page 1").expect("page");
+        let mut content = String::new();
+        for part in page.contents().expect("content").value {
+            let stream = part.stream().expect("a content part").clone();
+            let mut work = ifpdf_model::filter::Work::new(1 << 20);
+            doc.decode(&stream, 1 << 20, &mut work, |chunk| {
+                content.push_str(&String::from_utf8_lossy(chunk));
+            })
+            .expect("decoded");
+        }
+        for corner in ["1 0 0 1 40 40 cm", "1 0 0 1 90 40 cm"] {
+            assert_eq!(content.matches(corner).count(), 1, "{content}");
+        }
+        let notes = |text: &str| {
+            let same = report.warnings.iter().filter(|note| note.text == text);
+            same.map(|note| note.code).collect::<Vec<_>>()
+        };
+        assert_eq!(notes(REPAIR), ["pdf.gs_repair"; 2]);
+        assert_eq!(
+            notes(ifpdf_model::ANNOT_NOT_PRINTED_3D),
+            ["pdf.by_standard"]
+        );
+    }
+    // The warnings are those of the appearance with the box.
+    for (code, typed, keys) in [
+        ("annots.opacity_1x", "/Subtype /Form", "/CA 0.5"),
+        ("annots.dr", "/Subtype /Form", ""),
+        ("annots.appearance_subtype", "", ""),
+    ] {
+        let warned = |bbox: &str| {
+            let mut d = Doc::new();
+            d.version = "1.7".into();
+            let ap = d.add(inputs::stream(
+                &format!("/Type /XObject {typed} /Resources << >> {bbox}"),
+                if code == "annots.dr" {
+                    b"BT /Helv 1 Tf (H) Tj ET".as_slice()
+                } else {
+                    b"0 0 1 1 re f"
+                },
+            ));
+            let body = format!(
+                "<< /Type /Annot /Subtype /Stamp /F 4 /Rect [40 40 41 41] {keys} \
+                 /AP << /N {ap} 0 R >> >>"
+            );
+            d.annot(body, "Stamp", None, true);
+            let form = "/DR << /Font << /Helv << /Type /Font /Subtype /Type1 \
+                        /BaseFont /Helvetica >> >> >>";
+            let mut doc = open(&d.build(form).bytes);
+            let plan = Annotations::gs(&flat());
+            let report = annots::apply(&mut doc, &plan, &EditOptions::default()).expect(code);
+            let codes = report
+                .warnings
+                .iter()
+                .map(|note| (note.code, note.text.clone()));
+            codes
+                .filter(|(code, _)| code.starts_with("annots."))
+                .collect::<Vec<_>>()
+        };
+        let boxed = warned("/BBox [0 0 1 1]");
+        assert!(boxed.iter().any(|(found, _)| *found == code), "{boxed:?}");
+        assert_eq!(warned(""), boxed, "{code}");
+    }
+    for keys in ["/BBox [0 0 1] /Resources << >>", ""] {
+        let (mut doc, _) = build(keys);
+        let plan = Annotations::gs(&flat());
+        let refusal = annots::apply(&mut doc, &plan, &EditOptions::default()).expect_err(keys);
+        assert!(
+            refusal.message.starts_with("annots.unsupported"),
+            "{refusal:?}"
+        );
+    }
+}
+
+/// The form of a drawing holds the colour space and the font of a direct `/DR`, the space once for
+/// the border and the text, and what the copies take counts in the limit of memory (256 MiB) before
+/// they are made. Catches 300 copies of a megabyte that no limit knows, and a resource lost on the
+/// way to the form.
+#[test]
+fn the_copies_of_a_direct_dr_count_before_they_are_made() {
+    let run = |count: usize, space: usize, font: usize| {
+        let mut d = Doc::new();
+        let keys = "/Subtype /FreeText /Border [0 0 2] /Contents (H) /DA (/F 12 Tf /S cs 1 scn)";
+        for _ in 0..count {
+            let body = format!("<< /Type /Annot /F 4 /Rect [40 40 160 160] {keys} >>");
+            d.annot(body, "", None, true);
+        }
+        let [space, font] = [space, font].map(|length| "a".repeat(length));
+        let form = format!(
+            "/DR << /ColorSpace << /S [/Indexed /DeviceRGB 255 ({space})] >> /Font << /F << /Type \
+             /Font /Subtype /Type1 /BaseFont /Helvetica /Long ({font}) >> >> >>"
+        );
+        let mut doc = open(&d.build(&form).bytes);
+        let options = EditOptions::default();
+        let mut gauge = Gauge;
+        let plan = Annotations::gs(&flat());
+        let report = annots::prepare_gauged(&doc, &plan, &options, Some(&mut gauge))
+            .and_then(|prepared| doc.edit_pages(|edit| prepared.commit(edit, &options)));
+        (doc, report)
+    };
+    let (doc, report) = run(2, 1_000, 1_000);
+    report.expect("two copies");
+    let written = forms(&doc);
+    assert_eq!(written.len(), 2);
+    for (dict, content) in &written {
+        assert!(content.contains("/C0 CS 1 SCN "), "{content}");
+        assert!(content.contains("/C0 cs 1 scn "), "{content}");
+        let Some(Object::Dict(resources)) = dict.get(b"Resources") else {
+            panic!("{dict:?}");
+        };
+        for key in [b"ColorSpace".as_slice(), b"Font"] {
+            let Some(Object::Dict(entries)) = resources.get(key) else {
+                panic!("{resources:?}");
+            };
+            let copies: Vec<_> = (entries.iter())
+                .map(|(_, entry)| match entry {
+                    Object::Array(items) => items.last(),
+                    Object::Dict(font) => font.get(b"Long"),
+                    _ => None,
+                })
+                .map(|long| matches!(long, Some(Object::Str(bytes)) if bytes.len() == 1_000))
+                .collect();
+            assert_eq!(copies, [true], "{entries:?}");
+        }
+    }
+    for (space, font) in [(1 << 20, 0), (1_000, 1 << 20)] {
+        let refusal = run(300, space, font).1.expect_err("300 MB").message;
+        assert!(refusal.contains("retained-memory limit"), "{refusal}");
+    }
 }

@@ -1,16 +1,16 @@
 //! The page decision of `-dPDFSTOPONERROR` before an input, shared by the devices that check a
-//! page before they write (brief S1-130, D4; brief S1-139, D4): `pdfwrite`, `nullpage` and
-//! `txtwrite`. A model error stops (the caller's `?`); so does a note whose text ends with
-//! [`GS_STOP`] or any other refusing `pdf.gs_repair` note, but those with the never-stops mark
-//! ([`Outcome::lenient`]), the same for every device (measure `s1139_dev`: on the 606 rows where
-//! gs `tiff32nc` does not stop, neither `nullpage` nor `txtwrite` does).
+//! page before they write: `pdfwrite`, `nullpage` and `txtwrite`. A model error stops (the
+//! caller's `?`); so does a note whose text ends with [`GS_STOP`] or any other refusing
+//! `pdf.gs_repair` note, but those with the never-stops mark ([`Outcome::lenient`]), the same
+//! for every device (on the 606 rows where gs `tiff32nc` does not stop, neither `nullpage` nor
+//! `txtwrite` does).
 
 use ifpdf_content::Outcome;
 use ifpdf_model::{GS_STOP, Warning};
 
 use crate::CliError;
 
-/// An interpreter note that stops: `pdf.malformed` with the note's text (S1-130 D2).
+/// An interpreter note that stops: `pdf.malformed` with the note's text.
 pub(crate) fn note(label: &str, number: u32, text: &str) -> CliError {
     CliError::new("pdf.malformed", format!("{label}: page {number}: {text}"))
 }
@@ -23,8 +23,8 @@ fn base(warning: &Warning) -> &str {
         .map_or(warning.text.as_str(), |(base, _)| base)
 }
 
-/// The first note of the outcome that ends with [`GS_STOP`] (S1-130 D4 (a)) and has no
-/// never-stops mark ([`Outcome::lenient`]).
+/// The first note of the outcome that ends with [`GS_STOP`] and has no never-stops
+/// mark ([`Outcome::lenient`]).
 pub(crate) fn stopped(outcome: &Outcome) -> Option<String> {
     outcome
         .warnings
@@ -40,8 +40,8 @@ pub(crate) fn known(list: &[String], text: &str) -> bool {
     list.iter().any(|t| t == text)
 }
 
-/// The first note of the outcome that stops the device (S1-130 D4 (a), (b)): one that ends with
-/// [`GS_STOP`], or a refused gs repair kind that is not lenient.
+/// The first note of the outcome that stops the device: one that ends with [`GS_STOP`], or a
+/// refused gs repair kind that is not lenient.
 pub(crate) fn refusal(outcome: &Outcome) -> Option<String> {
     stopped(outcome).or_else(|| {
         outcome

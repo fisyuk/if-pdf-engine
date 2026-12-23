@@ -1,25 +1,25 @@
-//! Pages of the `blend.` rows (brief S1-263 P4-5): a fill and stroke by one operator under `/BM
+//! Pages of the `blend.` rows: a fill and stroke by one operator under `/BM
 //! /CompatibleOverprint`, a name none of ISO 32000-2 Tables 134 and 135 holds (11.6.3), drawn as
-//! its fill, then its stroke, with the 11.6.3 note (`co_b` of
-//! `docs/tasks/S1-263/method/p3_pages.py`, on the table's square).
+//! its fill, then its stroke, with the 11.6.3 note.
+//!
 
 use crate::{Objs, Page, common::stream, page};
 
 /// `blend.compat.b`: `B` with a cyan fill and a magenta `4 w` stroke under `/BM
 /// /CompatibleOverprint`; the stroke's outer edge is the square 2…14 pt.
 ///
-/// S1-295 item 10: `mask.nog.stroke` — `/SMask` without `/G` with `CA != ca` strokes with `CA`
-/// (Table 57) in default mode and emits `pdf.by_standard`; twin `mask.nog.twin_stroke` has no
-/// `/SMask`.
+/// `mask.nog.stroke` — `/SMask` without `/G` with `CA != ca` strokes with `CA` (Table 57) in
+/// default mode and emits `pdf.by_standard`; twin `mask.nog.twin_stroke` has no `/SMask`.
 ///
-/// S1-295 item 11: an isolated group with only a `ca 0` fill inside a knockout group knocks out to
-/// the initial backdrop (`blend.ko.twin_bd`, §11.4.6): painted at `ca 0.5` (`blend.ko.iso_ca0`), where
-/// gs keeps the pixel before it, and at `ca 1` (`blend.ko.iso_ca0_ca1`), where gs does the same, so
-/// there is no note (measure `m6_ko_ca0`).
 ///
-/// S1-295 item 12: a soft mask first used under `q … Q` holds for the next object
-/// (`mask.q.stay`, §8.4.2, §11.6.4.3); its twin has the same objects without that `q … Q`. gs loses
-/// the mask at the `Q` (measurement S1-20, rule 2).
+/// An isolated group with only a `ca 0` fill inside a knockout group knocks out to the initial
+/// backdrop (`blend.ko.twin_bd`, §11.4.6): painted at `ca 0.5` (`blend.ko.iso_ca0`), where gs keeps
+/// the pixel before it, and at `ca 1` (`blend.ko.iso_ca0_ca1`), where gs does the same, so there is
+/// no note (measure `m6_ko_ca0`).
+///
+/// A soft mask first used under `q … Q` holds for the next object (`mask.q.stay`, §8.4.2,
+/// §11.6.4.3); its twin has the same objects without that `q … Q`. gs loses the mask at the `Q`.
+///
 pub fn pages() -> Vec<Page> {
     vec![
         page(
@@ -109,12 +109,12 @@ fn mask_page(cell: &str, content: &[u8]) -> Page {
     page(cell.into(), &res, content, o, "")
 }
 
-/// S1-295 item 11: under `/AIS true` the alpha of the isolated group is its shape, and the default
-/// mode keeps the gs reading of opacity 0, with no note, in both depths. Without `/AIS` the same
-/// page tells the modes apart. ISO 32000-2, 11.4.6 asks for a partial knockout under `/AIS true`:
-/// a known departure, so it is not a cell of the table. The fill takes `/AIS false`: a group
-/// inherits `/AIS` (11.6.6 resets only the blend mode, the constants and the mask), and under
-/// `/AIS true` the fill would have shape 0 and never reach the rule.
+/// Under `/AIS true` the alpha of the isolated group is its shape, and the default mode keeps the
+/// gs reading of opacity 0, with no note, in both depths. Without `/AIS` the same page tells the
+/// modes apart. ISO 32000-2, 11.4.6 asks for a partial knockout under `/AIS true`: a known
+/// departure, so it is not a cell of the table. The fill takes `/AIS false`: a group inherits
+/// `/AIS` (11.6.6 resets only the blend mode, the constants and the mask), and under `/AIS true`
+/// the fill would have shape 0 and never reach the rule.
 #[test]
 fn ko_iso_ca0_ais_as_gs() {
     for bits in [ifpdf_render::Bits::Eight, ifpdf_render::Bits::Sixteen] {
@@ -138,8 +138,8 @@ fn ko_iso_ca0_ais_as_gs() {
     }
 }
 
-/// S1-295 item 12: under `gs_mode` the mask of `mask.q.stay` is lost at the `Q`, as in gs
-/// (measurement S1-20, rule 2): the magenta box paints as after `/SMask /None`, with no note.
+/// Under `gs_mode` the mask of `mask.q.stay` is lost at the `Q`, as in gs: the magenta box
+/// paints as after `/SMask /None`, with no note.
 #[test]
 fn mask_after_q_gs_mode() {
     let mut options = crate::options(crate::Target::Plates);
@@ -153,8 +153,8 @@ fn mask_after_q_gs_mode() {
     assert_eq!(lost.warnings, none.warnings);
 }
 
-/// S1-295 item 10: `/SMask /None` and `Q` clear `mask_no_g` (no `pdf.by_standard`); prepared-page
-/// windowed `render_rows` preserves `mask_no_g`; `gs_mode` paints `mask.nog.stroke` and `B`
+/// `/SMask /None` and `Q` clear `mask_no_g` (no `pdf.by_standard`); prepared-page windowed
+/// `render_rows` preserves `mask_no_g`; `gs_mode` paints `mask.nog.stroke` and `B`
 /// fill-and-stroke with `ca`.
 #[test]
 fn mask_nog_cleared_and_gs_mode() {

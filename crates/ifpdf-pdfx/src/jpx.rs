@@ -1,6 +1,6 @@
-//! JPEG 2000 images (brief P3v–P6, stage C; design "P5", step 5; 15930-7 §6.27, T17):
-//! `pdfx.jpx.channels`, `colr_count`, `ciejab`, `depth`, by the `jp2h` boxes and the codestream
-//! header (`ifpdf_jpx::read_header`).
+//! JPEG 2000 images (design "P5", step 5; 15930-7 §6.27, T17): `pdfx.jpx.channels`,
+//! `colr_count`, `ciejab`, `depth`, by the `jp2h` boxes and the codestream header
+//! (`ifpdf_jpx::read_header`).
 //!
 //! The images are the printing image XObjects with `JPXDecode` of the object walk
 //! ([`crate::walk::Objects::jpx`]). A JPX image without `/ColorSpace` whose `colr` is EnumCS 12
@@ -139,7 +139,7 @@ pub(crate) fn channels(facts: &Facts<'_>, out: &mut Collector) {
 
 /// `pdfx.jpx.colr_count` (§6.27): at most one colour specification box ("the maximum number of
 /// colour spaces … shall be 1"). A raw codestream is not the JPX file format §6.27 asks for; with
-/// no rule of its own, it is reported here under its own text (diff review P5+P6, D5).
+/// no rule of its own, it is reported here under its own text.
 pub(crate) fn colr_count(facts: &Facts<'_>, out: &mut Collector) {
     each(facts, out, COLR_COUNT, |summary| {
         if summary.codestream_only {

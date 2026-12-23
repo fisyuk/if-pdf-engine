@@ -1,12 +1,12 @@
-//! The ink manager of native PDF (brief S1-43): the list of inks and the replacement of a spot ink
-//! by process inks (`convert`, R9–R14). The order: [`plan()`] reads the document and changes
-//! nothing: the census of the name places (R3), the selection of the ticket's inks (R4), the
-//! conversion edits; [`apply()`] makes the edits in one `Document::edit_pages` transaction (R8,
-//! R12): the `/ColorSpace` entries of the resources in place and the stream edits; an error or a
-//! panic inside rolls back and the document stays as it was. [`equivalent`] is the evaluator of the
-//! equivalent of an ink definition for `ifpdf_info` (the `Equivalent` hook, R2). The walk over the
-//! name places ([`walk`]) and the edit of a value by a path ([`apply::update`]) are open to the
-//! caller.
+//! The ink manager of native PDF: the list of inks and the replacement of a spot ink by process
+//! inks (`convert`, R9–R14). The order: [`plan()`] reads the document and changes nothing: the
+//! census of the name places (R3), the selection of the ticket's inks (R4), the conversion edits;
+//! [`apply()`] makes the edits in one `Document::edit_pages` transaction (R8, R12): the
+//! `/ColorSpace` entries of the resources in place and the stream edits; an error or a panic inside
+//! rolls back and the document stays as it was. [`equivalent`] is the evaluator of the equivalent
+//! of an ink definition for `ifpdf_info` (the `Equivalent` hook, R2). The walk over the name places
+//! ([`walk`]) and the edit of a value by a path ([`apply::update`]) are open to the caller.
+//!
 #![deny(unsafe_code)]
 #![cfg_attr(
     not(test),
@@ -21,8 +21,8 @@
     )
 )]
 
-// `apply`, `plan`, `walk` — open to the caller (brief S1-51, section 'U'): it makes its
-// own edits of ink name places by a walk and the engine edit.
+// `apply`, `plan`, `walk` — open to the caller: it makes its own edits of ink name
+// places by a walk and the engine edit.
 pub mod apply;
 mod convert;
 mod equivalent;
@@ -65,23 +65,23 @@ pub struct Convert {
     pub inks: Vec<String>,
     /// Painting under overprint whose channel of the conversion trace is zero (in the input it
     /// erases the plate of its own ink and leaves the others; after the conversion there is no
-    /// exact equivalent): `keep` (the default, Ilya's decision of 2026-12-03: a zero tint under
-    /// overprint paints nothing) — the zero does not paint, `erase` erases the channel for all
-    /// objects, `erase_vector` erases only for the vector paintings with a constant colour
-    /// (outline, text, stencil mask). Indexed and a pattern, and at `/OPM` ≠ 1 a vector too, erase
-    /// at any value. The count of such paintings by kinds is the warning
+    /// exact equivalent): `keep` (the default) — the zero does not paint, `erase` erases the
+    /// channel for all objects, `erase_vector` erases only for the vector paintings with a
+    /// constant colour (outline, text, stencil mask). Indexed and a pattern, and at `/OPM` ≠ 1 a
+    /// vector too, erase at any value. The count of such paintings by kinds is the warning
     /// `inks.convert_overprint_zero` (an image is in the count if a zero sample is possible by its
     /// colour table).
+    ///
     #[serde(default)]
     pub overprint_zero: OverprintZero,
 }
 
-/// The zero of the trace under overprint (diff review of part 2, section 8, decision 2). The
-/// conversion trace is the process channels that the inks of the space go to (over all spaces of
-/// the document where they are named) and the process inks named in it. The named process inks are
-/// always painted, with a zero too (the input paints them explicitly); a painting by Indexed or a
-/// pattern, and at `/OPM` ≠ 1 by a vector, is the DeviceN of the trace, and the zero erases the
-/// channel at any value (otherwise the space would have to change for every painting).
+/// The zero of the trace under overprint. The conversion trace is the process channels that the
+/// inks of the space go to (over all spaces of the document where they are named) and the process
+/// inks named in it. The named process inks are always painted, with a zero too (the input paints
+/// them explicitly); a painting by Indexed or a pattern, and at `/OPM` ≠ 1 by a vector, is the
+/// DeviceN of the trace, and the zero erases the channel at any value (otherwise the space would
+/// have to change for every painting).
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum OverprintZero {
@@ -90,8 +90,8 @@ pub enum OverprintZero {
     /// DeviceN of the channels that are not zero somewhere in the object. A reservation: a painting
     /// by a DeviceN with a named process ink whose named one is zero under `/OPM 1` converts the
     /// space to the DeviceN of the whole trace, and its zeros erase as with `erase` (the set of
-    /// inks is chosen when the space is written, not when painting). The default (Ilya's decision
-    /// of 2026-12-03).
+    /// inks is chosen when the space is written, not when painting). The default.
+    ///
     #[default]
     Keep,
     /// The zero of the trace erases the channel for all objects: vector, image, shading, pattern,
@@ -103,10 +103,10 @@ pub enum OverprintZero {
     EraseVector,
 }
 
-/// A warning: the code `inks.*`, `edit.*`, the text and the object (brief S1-44, R13).
+/// A warning: the code `inks.*`, `edit.*`, the text and the object.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Warning {
-    /// The object the warning is about; for the warnings of S1-43, `None`. In the data of an operation the object is named in the text.
+    /// The object the warning is about; for the warnings of a conversion, `None`. In the data of an operation the object is named in the text.
     pub object: Option<ObjId>,
     pub code: &'static str,
     pub text: String,
@@ -159,14 +159,14 @@ impl From<ifpdf_model::Error> for Error {
 pub struct Limits {
     /// The estimate of the memory of the stream edits per document, in bytes: the colour edits, the
     /// places without an edit, the places of `Do`/`sh`/`BI` calls and the places collected by the
-    /// interpreter, for the whole document at once (the part is atomic; diff review of part 2, the
-    /// coordinator's decisions, section 2, item 1). 256 MiB is about 1.6·10⁶ colour edits or
-    /// 2.4·10⁶ call places. Above it, `pdf.limit` before the growth.
+    /// interpreter, for the whole document at once (the part is atomic). 256 MiB is about 1.6·10⁶
+    /// colour edits or 2.4·10⁶ call places. Above it, `pdf.limit` before the growth.
+    ///
     pub edit_memory: usize,
     /// The repeated decompression of the streams that the edit passes more than once (a shared part
     /// of the `/Contents` of several pages, a glyph of several fonts), in bytes decompressed above
-    /// the first pass, shared per document (diff review of part 2, A-M4). Above it, `pdf.limit`
-    /// before the pass. 1 GiB is, for example, a shared part of 1 MiB on 1,024 pages.
+    /// the first pass, shared per document. Above it, `pdf.limit` before the pass. 1 GiB is, for
+    /// example, a shared part of 1 MiB on 1,024 pages.
     pub repeat_decoded: usize,
     /// The census of overprint (item 10; `examples/overprint.rs`): the overprint pass for every
     /// document with a conversion, the result is [`Plan::overprint_census`].
@@ -197,7 +197,7 @@ pub struct Applied {
     pub touched: Touched,
 }
 
-/// The pages (numbers from 1) and forms that need `/LastModified` (brief S1-44, R1).
+/// The pages (numbers from 1) and forms that need `/LastModified`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Touched {
     pub pages: Vec<usize>,

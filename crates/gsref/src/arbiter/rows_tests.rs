@@ -1,4 +1,4 @@
-//! C8 of S1-75-P4b: the arbiter by bands against the whole one.
+//! The arbiter by bands against the whole one.
 use super::*;
 use crate::arbiter::check;
 use crate::classes::stream::RenderedRows;

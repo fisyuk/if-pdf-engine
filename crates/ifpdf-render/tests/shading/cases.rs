@@ -1,5 +1,5 @@
-//! The A3 cases of S1-19: `research/26` §17 (types 2 and 3) follow the legend of §17, the `sha` of
-//! the §17 row is a check of the build (R15); own families are below.
+//
+//
 
 use crate::common::{Pdf, stream};
 
@@ -20,13 +20,13 @@ pub enum Expect {
     /// Families: 'matched'; if the own render writes `pdf.by_standard`, by the standard, without a
     /// comparison with gs (the file holds the own hash with the size `std`).
     MatchOrStandard,
-    /// Types 1, 4–7 (brief R12, A3): 'matched' or 'matched within tolerance' in the 'smooth colour'
-    /// class with the side's mask M; `twin` is the same geometry with solid colours (against gs:
-    /// 'matched'), `blank` is the same page without shading (M in gs is the pixels where the gs
-    /// page of the twin differs from it; the side's M must equal it). The file holds the own hash
-    /// of the plates, the mask and the twin: `smooth:<plates>:<mask>:<twin>`.
+    /// Types 1, 4–7: 'matched' or 'matched within tolerance' in the 'smooth colour' class with the
+    /// side's mask M; `twin` is the same geometry with solid colours (against gs: 'matched'),
+    /// `blank` is the same page without shading (M in gs is the pixels where the gs page of the
+    /// twin differs from it; the side's M must equal it). The file holds the own hash of the
+    /// plates, the mask and the twin: `smooth:<plates>:<mask>:<twin>`.
     Smooth { twin: Vec<u8>, blank: Vec<u8> },
-    /// Types 1, 4–7 'by the standard' (brief S1-28, R4: Lab and ICC wider than the encoding): like
+    /// Types 1, 4–7 'by the standard' (Lab and ICC wider than the encoding): like
     /// [`Expect::Smooth`], but the reference is gs on `equivalent` (a twin where the output is
     /// limited and gs does not wrap); in the file, as for [`Expect::Smooth`].
     SmoothStandard {
@@ -35,19 +35,19 @@ pub enum Expect {
         blank: Vec<u8>,
     },
     /// Types 1, 4–7: like [`Expect::Smooth`], but where the own render writes `pdf.by_standard` (gs
-    /// colour errors at the ends of the lists, `research/26` §20.4 item 4, we do not repeat them),
-    /// the size in the file is `std`, and a difference from gs is allowed only in the jobs
-    /// `allowed` (device, ppi) from the measurement; in the others it is a stand error (brief
-    /// S1-28: cases where a trial repeat of the gs error gives 'matched', `measurements.md` §8, §9;
-    /// diff review, item 4).
+    /// colour errors at the ends of the lists), the size in the file is `std`, and a difference
+    /// from gs is allowed only in the jobs `allowed` (device, ppi) from the measurement; in the
+    /// others it is a stand error.
+    ///
+    ///
     SmoothOrStandard {
         twin: Vec<u8>,
         blank: Vec<u8>,
         allowed: Vec<(&'static str, u32)>,
     },
-    /// A gs complaint kind (R8, 'Ilya') whose shading is left out with its record since S1-263 P5
-    /// (the ruling on its step 4 stop, option A): a gap where gs draws, named in its `result.md`.
     /// The file holds the own hash; the render keeps a record, and the gs reference differs.
+    ///
+    ///
     LeftOut,
 }
 
@@ -89,12 +89,12 @@ pub struct Case {
     /// Check of the build (§17): the plate and the first 12 characters of the sha256 of the
     /// colourant by rows.
     pub built: Option<(&'static str, &'static str)>,
-    /// The 'draft' is compared with gs (brief A3: the R8 kinds and the R11 branch (b)) by separate
-    /// jobs `<name>:draft`.
+    /// The 'draft' is compared with gs (the R8 kinds and the R11 branch (b)) by separate jobs
+    /// `<name>:draft`.
     pub draft: bool,
     /// At 16 bits (`psdcmyk16`): `NotReady` with this label instead of the expectation `expect`.
-    /// Now it is set for no case: S1-30 removed the 16-bit label of the compositor of S1-20 (R8);
-    /// the compositor draws at 16 bits too.
+    ///
+    ///
     pub sixteen: Option<&'static str>,
 }
 
@@ -211,7 +211,7 @@ fn not_ready(mut c: Case, label: &'static str) -> Case {
     c
 }
 
-/// The §17 cases of types 2 and 3 (brief A3): 1–73, 113–121, 123, 125–133, 135–165.
+/// The §17 cases of types 2 and 3: 1–73, 113–121, 123, 125–133, 135–165.
 pub fn research26() -> Vec<Case> {
     let mut out = Vec::new();
     let s2 = |coords: &str, ext: &str, f: &str| t2(CMYK, coords, ext, f, "");
@@ -627,8 +627,8 @@ pub fn research26() -> Vec<Case> {
         "Cyan",
         "b009ebf090db",
     ));
-    // Stroking with a shading pattern: the stroke area of S1-24 (`stroke_area`) is the area of the
-    // pattern (§3.4; the coordinator's addition of 2026-11-28).
+    //
+    //
     out.push(case(
         120,
         72,
@@ -755,7 +755,7 @@ pub fn research26() -> Vec<Case> {
     ));
     let lab = "[/Lab << /WhitePoint [0.9505 1 1.089] /Range [-100 100 -100 100] >>]";
     let labf = "<< /FunctionType 2 /Domain [0 1] /C0 [90 -60 40] /C1 [30 60 -40] /N 1 >>";
-    // The R11 branch (a) is lifted (S1-28 R4): L-r1.
+    // The R11 branch (a) is lifted: L-r1.
     out.push(case(
         132,
         72,
@@ -858,7 +858,7 @@ pub fn research26() -> Vec<Case> {
         "d46c48e4791c",
     ));
     // 146–148: `/No` instead of `/Spot1` (A3): a colourant not on the device (`unavailable` of the
-    // set, S1-50 Ts5a) goes through the alternate.
+    // set) goes through the alternate.
     let tt = |n: u32| {
         format!(
             "[/Separation /No /DeviceCMYK << /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [1 0 0 0] /N {n} >>]"
@@ -1035,7 +1035,7 @@ pub fn research26() -> Vec<Case> {
         ),
         "Ilya",
     ));
-    // R7 and the decision of 2026-11-29 'The standard is stronger than gs' (`measurements.md` §9).
+    // R7 and the decision of 2026-11-29 'The standard is stronger than gs'.
     for c in &mut out {
         match c.name.as_str() {
             "r26-032" | "r26-033" | "r26-064" => c.warning = Some("pdf.gs_reading"),
@@ -1079,9 +1079,9 @@ fn nobuild(mut c: Case) -> Case {
     c
 }
 
-/// §7.6 (huge coordinates; measurement in `research/26` §7.6): a CTM with large mutually cancelling
-/// terms; the summands of §1.1 are outside `fixed`, the sum is on the page. Outside the A3 stand
-/// until the describer has analysed the measurement (`measurements.md` §11).
+/// §7.6 (huge coordinates): a CTM with large mutually cancelling terms; the summands of §1.1 are
+/// outside `fixed`, the sum is on the page. Outside the A3 stand until the describer has analysed
+/// the measurement.
 #[allow(dead_code)]
 pub fn far() -> Vec<Case> {
     let list: [(&str, &str, &str, &str); 4] = [
@@ -1126,12 +1126,12 @@ pub fn far() -> Vec<Case> {
         .collect()
 }
 
-/// Cases of the third round of the describer (`research/26` §20; the coordinator's decisions on
-/// it):
+/// Cases of the third round of the describer:
+///
 /// - `fl-001`: §19.2 item 2 (row wedges v = 0, 3), the input of §20.7 item 1: nested circles with
 ///   `/FL 10`;
 /// - `rot-004`, `rot-010`: a CTM rotation with division down to the pixel (§19.9, §20.2), shortened
-///   repeats of pages 556–559 of the corpus (`method/a4_rotated.py` v4 and v10, 300 ppi).
+///   repeats of pages 556–559 of the corpus.
 pub fn third_round() -> Vec<Case> {
     let plain = |name: &str, pdf: Vec<u8>, ppi: u32| Case {
         name: name.into(),
@@ -1196,9 +1196,9 @@ pub fn third_round() -> Vec<Case> {
     ]
 }
 
-/// `/Order 3` with `/Size [3]` (repeated diff review of part 2, item 4): by the standard (ISO
-/// 32000-1 §7.10.2) it does not apply, the function is linear; gs computes a cubic. The twin is the
-/// same function with `/Order 1`.
+/// `/Order 3` with `/Size [3]`: by the standard (ISO 32000-1 §7.10.2) it does not apply, the
+/// function is linear; gs computes a cubic. The twin is the same function with `/Order 1`.
+///
 fn order3_small() -> Case {
     let function = |order: &str| {
         stream(
@@ -1232,10 +1232,10 @@ pub fn all() -> Vec<Case> {
     out
 }
 
-/// The start of a shading pattern (brief S1-73 P1, T3; scenes s1–s3 are
-/// `docs/tasks/S1-73/method/s173_syn.py`, a page of 100 × 100 pt, 72 ppi): the intent of the
-/// pattern is taken from the start of the frame where it is set as a colour (ISO 32000-2 §8.7.4.1,
-/// Table 75); for `sh` it is the current state. 'Matched' with gs.
+/// The start of a shading pattern: the intent of the pattern is taken from the start of the frame
+/// where it is set as a colour (ISO 32000-2 §8.7.4.1, Table 75); for `sh` it is the current state.
+/// 'Matched' with gs.
+///
 pub fn starts() -> Vec<Case> {
     const MEDIA: &str = "0 0 100 100";
     let sh = "<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 100 0] /Function << \
@@ -1283,13 +1283,13 @@ pub fn starts() -> Vec<Case> {
         .collect()
 }
 
-/// Text with a shading pattern (brief S1-73 P2, step 1; scenes
-/// `docs/tasks/S1-73/method/s173_p2.py`, `tests/fixtures/s173_p2/`; Helvetica 60 pt, 'HH', `3 w`,
-/// Ph is an axial C 0 → 1). The area is as for a solid colour (T1), the layout box of the shading
-/// is by the gs measurement (`measurements.md`, 'P2, step 1'): a5, h1, c2, e3 are 'matched' at 72
-/// and 300 ppi. b3, b5 (`Tr` 2): fill and stroke by glyph (ISO 32000-2 §9.3.6, T2) are by the
-/// standard, the own render writes `pdf.by_standard`; the gs mode = gs is
+/// Text with a shading pattern (Helvetica 60 pt, 'HH', `3 w`, Ph is an axial C 0 → 1). The area
+/// is as for a solid colour (T1), the layout box of the shading is by the gs measurement: a5, h1,
+/// c2, e3 are 'matched' at 72 and 300 ppi. b3, b5 (`Tr` 2): fill and stroke by glyph (ISO 32000-2
+/// §9.3.6, T2) are by the standard, the own render writes `pdf.by_standard`; the gs mode = gs is
 /// `text_pattern.rs::fill_stroke_gs_mode_is_gs`.
+///
+///
 pub fn text_patterns() -> Vec<Case> {
     let scene = |name: &str| {
         let path = format!(
@@ -1309,7 +1309,7 @@ pub fn text_patterns() -> Vec<Case> {
         // fill.
         ("p2_path_shade_ca", Expect::Match),
         ("p3_path_shade_cmp", Expect::Match),
-        // 72 ppi is by the standard by the stroke rule of S1-24 (Table 52 `/SA`), 300 is 'matched'.
+        //
         ("p4_path_B_shade", Expect::MatchOrStandard),
         // Text (T4): `CA` 0.5 with `Tr` 1; `Tr` 0 with `ca` 0.5; `TK` true with overlap; b3 in the
         // compositor (as b3 is by glyph, T2). f6 (`TK` false, overlap) is by the standard: the
@@ -1319,9 +1319,9 @@ pub fn text_patterns() -> Vec<Case> {
         ("f3_shade_tk", Expect::Match),
         ("f6_shade_nk", Expect::MatchOrStandard),
         ("p5_text_shade_cmp", Expect::MatchOrStandard),
-        // `Tr` 2 in the implicit group §11.7.4.4 (`ca` = `CA` = 0.5) with a shading pattern
-        // (brief S1-85, R4): one group per glyph by the standard (§9.3.6), per show in gs
-        // mode (`text_pattern.rs::fill_stroke_gs_mode_is_gs`).
+        // `Tr` 2 in the implicit group §11.7.4.4 (`ca` = `CA` = 0.5) with a shading
+        // pattern: one group per glyph by the standard (§9.3.6), per show in gs mode
+        // (`text_pattern.rs::fill_stroke_gs_mode_is_gs`).
         ("d4_shade_ca2", Expect::MatchOrStandard),
         ("d6_shfill_ca", Expect::MatchOrStandard),
     ]
@@ -1339,12 +1339,12 @@ pub fn text_patterns() -> Vec<Case> {
     .collect()
 }
 
-/// Scenes of brief S1-85 (`docs/tasks/S1-85/method/`, `tests/fixtures/s185/`): a `B` with a
-/// shading part in the implicit group §11.7.4.4 (left) beside its explicit twin (right), case
-/// `<state>_<fill><stroke>` as in `fill_stroke_pattern.rs`. At 300 ppi: at 72 the solid twin
-/// is "by the standard" by the stroke rule S1-24 (table 52 `/SA`). "Match"; SU by the
+/// A `B` with a shading part in the implicit group §11.7.4.4 (left) beside its explicit twin
+/// (right), case `<state>_<fill><stroke>` as in `fill_stroke_pattern.rs`. "Match"; SU by the
 /// standard with the record of its solid twin (`ca` ≠ `CA` under a mask,
 /// `FILL_STROKE_MASK_CA`).
+///
+///
 pub fn fill_strokes() -> Vec<Case> {
     let scene = |name: &str| {
         let path = format!(

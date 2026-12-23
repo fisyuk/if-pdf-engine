@@ -1,12 +1,12 @@
-//! A6 S1-34 (brief): `/DefaultRGB` bombs. `#[ignore]`, release, one at a time:
+//! `/DefaultRGB` bombs. `#[ignore]`, release, one at a time:
 //!
 //! ```sh
 //! cargo test --release -p ifpdf-render --test default_rgb_bombs -- --ignored --nocapture --test-threads=1
 //! ```
 //!
-//! The counting allocator and the peak formula — as `shading_bombs.rs` (S1-28 A5): for `Ok` the
-//! peak is at most K × (`Spent::memory` + `content.memory` + `content.decoded`) + C, for a refusal
-//! — K × (`content.memory` + `content.decoded`) + C; a peak below 1 GiB is an RSS substitute.
+//! The counting allocator and the peak formula — as `shading_bombs.rs`: for `Ok` the peak is at
+//! most K × (`Spent::memory` + `content.memory` + `content.decoded`) + C, for a refusal — K ×
+//! (`content.memory` + `content.decoded`) + C; a peak below 1 GiB is an RSS substitute.
 #![allow(unsafe_code)]
 
 mod common;
@@ -19,10 +19,10 @@ use common::*;
 use ifpdf_model::{Bytes, Document, ErrorKind, Limits};
 use ifpdf_render::{Error, Options, Rendered, Spent, render_measured};
 
-/// The multiplier and the margin of the peak formula (A5 S1-20, S1-28).
+/// The multiplier and the margin of the peak formula.
 const K: u64 = 3;
 const C: u64 = 16 << 20;
-/// An RSS substitute: the counting allocator's peak below 1 GiB (brief S1-28 A5).
+/// An RSS substitute: the counting allocator's peak below 1 GiB.
 const GIB: u64 = 1 << 30;
 
 struct Counting;
@@ -457,10 +457,10 @@ fn best_time(bytes: &[u8], options: &Options) -> (std::time::Duration, Run) {
     (best.unwrap(), last.unwrap())
 }
 
-/// Diff review S1-34, S2: choosing DeviceRGB does not walk gs's stream chain at each `rg` — 1,000
-/// nested forms and 10⁶ `rg` in the innermost are drawn in no more than two times of the same page
-/// with one form; without `/DefaultRGB` and with the page's DeviceN `/DefaultRGB` (for gs — at the
-/// bottom of the chain).
+/// Choosing DeviceRGB does not walk gs's stream chain at each `rg` — 1,000 nested forms and 10⁶
+/// `rg` in the innermost are drawn in no more than two times of the same page with one form;
+/// without `/DefaultRGB` and with the page's DeviceN `/DefaultRGB` (for gs — at the bottom of the
+/// chain).
 #[test]
 #[ignore]
 fn nested_forms_select_in_constant_time() {

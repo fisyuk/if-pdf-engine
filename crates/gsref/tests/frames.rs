@@ -1,6 +1,6 @@
-//! Comparison with gs at 600 dpi and above (brief S1-36, R8): the frame `single` is chosen before
-//! gs, the 'lazy arbiter', the budget and the watchdog of gs, the mark 'incomplete', per-line
-//! totals with a continuation after an interruption.
+//! Comparison with gs at 600 dpi and above: the frame `single` is chosen before gs, the 'lazy
+//! arbiter', the budget and the watchdog of gs, the mark 'incomplete', per-line totals with a
+//! continuation after an interruption.
 mod common;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -234,8 +234,8 @@ fn bands_over_budget_and_incomplete_mark() {
     let note = d.frame.unwrap();
     assert!(note.single_incomplete && !note.over_budget);
     assert_eq!(note.reference, Frame::Bands);
-    // The mark is the saved decision of the arbiter (diff review of part 1, Zh1); the key is that
-    // of the bands.
+    // The mark is the saved decision of the arbiter; the key is that of the bands.
+    //
     assert_eq!(note.arbiter, Some(gsref::arbiter::Decision::Incomplete));
     assert_eq!(d.key, s.recipes[0].with_frame(Frame::Bands).key());
     assert_eq!(d.verdict(), Some(Verdict::Bands));
@@ -243,9 +243,9 @@ fn bands_over_budget_and_incomplete_mark() {
     assert!(json.contains("\"gs_single_incomplete\": 1"), "{json}");
 }
 
-/// Brief S1-36, A10 (diff review of part 1, Zh3): the stand path with the bands reference holds the
-/// sign test — a side 'bands + right edges 1 px wider' (a shift of one sign) gives 'divergence',
-/// not 'checked against gs bands'; the same side without the shift gives 'checked'.
+/// The stand path with the bands reference holds the sign test — a side 'bands + right edges 1 px
+/// wider' (a shift of one sign) gives 'divergence', not 'checked against gs bands'; the same side
+/// without the shift gives 'checked'.
 #[test]
 fn bands_reference_keeps_sign_test() {
     if !gs_ready("bands_reference_keeps_sign_test") {
@@ -270,9 +270,9 @@ fn bands_reference_keeps_sign_test() {
 }
 
 /// Watchdog: gs above the budget is killed; the single-pass one — the mark `gs.memory` with the
-/// budget and a switch to the bands (diff review of part 1, question 1), the bands are killed too —
-/// the result is `gs.memory`, there is no record of them. A run with a larger budget builds the
-/// single-pass one anew.
+/// budget and a switch to the bands, the bands are killed too — the result is `gs.memory`, there is
+/// no record of them. A run with a larger budget builds the single-pass one anew.
+///
 #[test]
 fn watchdog_kills_gs_over_budget() {
     if !gs_ready("watchdog_kills_gs_over_budget") {

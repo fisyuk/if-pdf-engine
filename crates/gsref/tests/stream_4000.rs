@@ -1,7 +1,7 @@
-//! S1-75-P4b C10: comparison by bands at 4000 dpi, A4 `tiffsep` with `Die` and the
-//! composite, frame `bands` (the page of S1-75-P4a P9), `#[ignore]`, release. Check
-//! folder: `GSREF_CHECK_DIR`. The first run builds the reference in its cache (one gs
-//! process); peak RSS is measured on a run that reads it from the cache:
+//! Comparison by bands at 4000 dpi, A4 `tiffsep` with `Die` and the composite, frame
+//! `bands`, `#[ignore]`, release. Check folder: `GSREF_CHECK_DIR`. The first run
+//! builds the reference in its cache (one gs process); peak RSS is measured on a run
+//! that reads it from the cache:
 //!
 //! `cargo test --release -p gsref --test stream_4000 --no-run`, then the binary under
 //! `/usr/bin/time -l … --exact c10_4000 --ignored --test-threads=1 --nocapture`.
@@ -25,7 +25,7 @@ const MAX_BYTES: u64 = 1 << 28;
 /// The check folder: `GSREF_CHECK_DIR`.
 fn check_dir() -> PathBuf {
     let Some(dir) = std::env::var_os("GSREF_CHECK_DIR") else {
-        panic!("set GSREF_CHECK_DIR to the check folder (S1-75-P4b, C9 and C10)");
+        panic!("set GSREF_CHECK_DIR to the check folder");
     };
     let dir = PathBuf::from(dir);
     fs::create_dir_all(&dir).expect("check folder");
@@ -228,7 +228,7 @@ fn stream(
     streamed
 }
 
-/// A4 with a process fill and a spot `Die`: the page of S1-75-P4a P8 and P9.
+//
 fn a4_pdf() -> Vec<u8> {
     let content = format!(
         "0.2 0.4 0 0.1 k 40 60 500 700 re f\n0 0 0 1 k 300 100 200 200 re f\n{}",

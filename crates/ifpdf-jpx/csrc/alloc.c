@@ -1,17 +1,17 @@
 /*
- * A counting OpenJPEG allocator in place of opj_malloc.c (brief S1-17, R13).
+ * A counting OpenJPEG allocator in place of opj_malloc.c.
  *
  * The nine functions of opj_malloc.h. Every block is size + 48 bytes of the Rust
- * global allocator (ifpdf_jpx_raw_alloc in src/ffi.rs, brief S1-226, decision 4), so a
- * counting global allocator sees OpenJPEG's memory: before the user pointer lie the
- * block's pointer and the size. An ordinary
- * block is aligned to 16, 'aligned' — to 16, 'aligned_32' — to 32; the release
- * is the same for all, so mixing opj_free and opj_aligned_free is safe.
+ * global allocator (ifpdf_jpx_raw_alloc in src/ffi.rs), so a counting global allocator
+ * sees OpenJPEG's memory: before the user pointer lie the block's pointer and the
+ * size. An ordinary block is aligned to 16, 'aligned' — to 16, 'aligned_32' — to 32;
+ * the release is the same for all, so mixing opj_free and opj_aligned_free is safe.
+ *
  *
  * The counter and the budget are thread-local: with MUTEX_stub OpenJPEG runs in
  * the calling thread. Exceeding the budget gives NULL (OpenJPEG reports an error) and
  * a flag for the facade: it tells 'no memory by budget' from other errors.
- */
+*/
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>

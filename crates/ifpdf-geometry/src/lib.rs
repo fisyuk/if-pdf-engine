@@ -775,7 +775,7 @@ pub struct PageGeometry {
     limits: Limits,
     /// The objects by their bounds (D19).
     index: index::Grid,
-    /// The distinct marked-content levels (brief S1-262).
+    /// The distinct marked-content levels.
     marked: Vec<Marked>,
 }
 

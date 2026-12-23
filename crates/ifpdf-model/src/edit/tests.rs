@@ -84,8 +84,8 @@ fn page_content_edits_keep_the_view() {
     assert!(!affects(|store| store.free(id(6)).unwrap()));
 }
 
-/// S1-308 P2, T3: two transactions inside [`Document::all_or_nothing`] change one object, then an
-/// error: the value of before the first, the next free number and the page count are back.
+/// Two transactions inside [`Document::all_or_nothing`] change one object, then an error: the
+/// value of before the first, the next free number and the page count are back.
 #[test]
 fn error_after_two_commits_takes_both_back() {
     let mut doc = doc();

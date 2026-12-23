@@ -84,14 +84,14 @@ pub struct Real {
 }
 
 /// `size_of::<Object>()` is part of the memory estimate of the parsed value (`ifpdf-content`,
-/// `read.rs`): the token inside `Real` itself (brief S1-37, R8) does not increase it.
+/// `read.rs`): the token inside `Real` itself does not increase it.
 const _: () = assert!(std::mem::size_of::<Object>() <= 48);
 
 /// The longest real token that is stored in the value itself, without the heap.
 const SHORT: usize = 22;
 
-/// The token bytes: a short one in the value itself, a long one on the heap (brief S1-37, R8: no
-/// allocation per real content).
+/// The token bytes: a short one in the value itself, a long one on the heap (no allocation per
+/// real content).
 #[derive(Clone)]
 enum Lexeme {
     Short { len: u8, bytes: [u8; SHORT] },
@@ -137,10 +137,10 @@ impl std::fmt::Debug for Real {
 }
 
 impl Real {
-    /// A new real (brief S1-25, R5): the token is Rust `Display`, the shortest form with an exact
-    /// round trip and without an exponent (§7.3.3, note 1; measurement — brief S1-25, 'Facts'); an
-    /// integral value gets `.0`, so that reading it back gives a real. NaN and ∞ are `Malformed`.
-    /// No rounding.
+    /// A new real: the token is Rust `Display`, the shortest form with an exact round trip and
+    /// without an exponent (§7.3.3, note 1); an integral value gets `.0`, so that reading it back
+    /// gives a real. NaN and ∞ are `Malformed`. No rounding.
+    ///
     pub fn new(value: f64) -> Result<Real, Error> {
         if !value.is_finite() {
             return Err(malformed("real number is not finite"));
@@ -163,15 +163,15 @@ impl Real {
         self.value
     }
 
-    /// The value as Ghostscript 10.08.0 reads it (`docs/research/21_gs_fill_rules.md` §1.1,
-    /// `docs/research/23_gs_color_rules.md` §5.1): in `float32` by its own parsing, not `f32` of
+    /// The value as Ghostscript 10.08.0 reads it: in `float32` by its own parsing, not `f32` of
     /// the exact value. The integer part is a signed 32-bit; the fraction is the quotient of two
     /// `float32`, where each step `10·n + digit` is rounded once, as in the reference arm64 build;
     /// then an addition in `float32`. The render reference needs it.
     ///
+    ///
     /// The second value is the gs reading limit: |integer part| ≥ 2³¹ (gs silently reads a negative
     /// one, and from 2³² modulo 2³² with a message). Then the value is `f32` of the exact
-    /// [`Real::value`]: by the standard (decision on the gs limits, brief S1-14, R15).
+    /// [`Real::value`]: by the standard.
     pub fn gs(&self) -> (f32, bool) {
         gs_real(self.lexeme.as_bytes()).unwrap_or((self.value as f32, true))
     }
@@ -179,7 +179,7 @@ impl Real {
 
 /// Parsing a real from its token by the gs rule; `None` — |integer part| ≥ 2³¹.
 fn gs_real(lexeme: &[u8]) -> Option<(f32, bool)> {
-    // The accumulation of the fraction stops when n > (FLT_MAX − 9)/10 (`research/21` §1.1).
+    // The accumulation of the fraction stops when n > (FLT_MAX − 9)/10.
     const STOP: f32 = (f32::MAX - 9.0) / 10.0;
     let mut bytes = lexeme.iter().copied().peekable();
     let mut negative = false;
@@ -210,8 +210,8 @@ fn gs_real(lexeme: &[u8]) -> Option<(f32, bool)> {
 }
 
 /// A name after expanding `#xx`. The bytes are behind an `Arc`: a clone does not copy the name,
-/// however many times call results hand out one shared name (result of S1-11, open question 3;
-/// brief S1-12, item 11).
+/// however many times call results hand out one shared name.
+///
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct Name {
     bytes: Arc<[u8]>,
@@ -319,8 +319,8 @@ impl Dict {
         self.get(key).is_some()
     }
 
-    /// A dictionary from pairs in their order; a repeated key is `Malformed` (brief S1-25,
-    /// contract).
+    /// A dictionary from pairs in their order; a repeated key is `Malformed`.
+    ///
     pub fn from_pairs(pairs: Vec<(Name, Object)>) -> Result<Dict, Error> {
         let mut keys = BTreeSet::new();
         for (name, _) in &pairs {
@@ -407,10 +407,10 @@ pub struct Parsed {
 }
 
 /// One content operand (§7.8.2) starting at the token `token`, already taken from `lexer`: the same
-/// rules and limits as for object values (S1-10) — `Limits::items`, `value_items` per operand and
-/// `depth`; in a dictionary the first value of a repeated key stays, with the warning
-/// `pdf.duplicate_key`. The lexer moves past the operand. Offsets of errors and warnings are
-/// positions in the lexer's slice, there is no object.
+/// rules and limits as for object values — `Limits::items`, `value_items` per operand and `depth`;
+/// in a dictionary the first value of a repeated key stays, with the warning `pdf.duplicate_key`.
+/// The lexer moves past the operand. Offsets of errors and warnings are positions in the lexer's
+/// slice, there is no object.
 pub fn operand(
     lexer: &mut Lexer<'_>,
     token: Token,
@@ -421,15 +421,15 @@ pub fn operand(
 
 impl Object {
     /// [`operand`] under the gs reading of content (a measured gs repair kind is drawn
-    /// as gs; brief S1-102, K5): a word in exponent form (`5e1`, `5E+1`, `.5e2`, `5.e1`) is read
-    /// as the real of its value, as an object value is read with `RepairKind::Number`, with the
-    /// warning `pdf.repair_number`, and one beyond the 32-bit float range as 0 (brief S1-153, D7);
-    /// a name holding `#00` and a reference out of range up to the gs integer range are read as in
-    /// an object (brief S1-153, D5 (a), D6); an integer beyond 64 bits that is the operand itself is
-    /// a real, with the warning [`lexer::INTEGER_AS_REAL`], and a reference beyond the gs integer
-    /// range, bare or an item of an array operand, null with the warning ending in
-    /// [`lexer::REFERENCE_BEYOND`] (brief S1-160, D2, D3). An associated function, so that the
-    /// entry point sits next to [`operand`].
+    /// as gs): a word in exponent form (`5e1`, `5E+1`, `.5e2`, `5.e1`) is read as the real of its
+    /// value, as an object value is read with `RepairKind::Number`, with the warning
+    /// `pdf.repair_number`, and one beyond the 32-bit float range as 0; a name holding `#00` and a
+    /// reference out of range up to the gs integer range are read as in an object; an integer beyond
+    /// 64 bits that is the operand itself is a real, with the warning [`lexer::INTEGER_AS_REAL`],
+    /// and a reference beyond the gs integer range, bare or an item of an array operand, null with
+    /// the warning ending in [`lexer::REFERENCE_BEYOND`]. An associated function, so that the entry
+    /// point sits next to [`operand`].
+    ///
     pub fn operand_gs(
         lexer: &mut Lexer<'_>,
         token: Token,
@@ -438,11 +438,11 @@ impl Object {
         content_operand(lexer, token, limits, true, true, false)
     }
 
-    /// The dictionary of an inline image under the gs reading of content (brief S1-127, D1): the
-    /// hexadecimal strings of [`Object::operand_gs`], not its words in exponent form (not measured
-    /// there). A `]` at the dictionary's own level is a stray closer (brief S1-149, D2 (c);
-    /// measure `s1149_a`, `s_bi`: gs draws the image): no item, the reading goes on, with the
-    /// warning [`lexer::STRAY_ARRAY_CLOSE`] once. Otherwise [`operand`].
+    /// The dictionary of an inline image under the gs reading of content: the hexadecimal strings
+    /// of [`Object::operand_gs`], not its words in exponent form (not measured there). A `]` at
+    /// the dictionary's own level is a stray closer (gs draws the image): no item, the reading
+    /// goes on, with the warning [`lexer::STRAY_ARRAY_CLOSE`] once. Otherwise [`operand`].
+    ///
     pub fn inline_dict_gs(
         lexer: &mut Lexer<'_>,
         token: Token,
@@ -500,10 +500,10 @@ pub(crate) struct Values<'a, F: Fn(usize) -> usize> {
     duplicates: usize,
     summary: Option<usize>,
     /// A content operand ([`operand`]): `#00` in a name and a reference out of range stay errors
-    /// (brief S1-95, R3, R4: content keeps its class), but under the gs reading (`hex`, brief
-    /// S1-153, D5 (a), D6).
+    /// (content keeps its class), but under the gs reading (`hex`).
+    ///
     content: bool,
-    /// The set holds `RepairKind::Number`: a word in exponent form is a real (brief S1-95, R2).
+    /// The set holds `RepairKind::Number`: a word in exponent form is a real.
     numbers: bool,
     /// The gs reading of a hexadecimal string with an invalid character inside an array or a
     /// dictionary of a content operand ([`Values::gs_hex`]).
@@ -513,22 +513,22 @@ pub(crate) struct Values<'a, F: Fn(usize) -> usize> {
     /// The first such string of the value: the position of its `<` and its token end.
     first: Option<(usize, usize)>,
     /// The codes already warned in this value: `pdf.name_nul`, `pdf.reference_range` — once per
-    /// parsed object (brief S1-95, R3, R4).
+    /// parsed object.
     warned: BTreeSet<&'static str>,
     /// The place in `warnings` of the warning [`lexer::DICT_UNPAIRED_ITEM`], once per value,
-    /// apart from the `pdf.gs_repair` of [`Values::gs_hex`] (brief S1-137, D1).
+    /// apart from the `pdf.gs_repair` of [`Values::gs_hex`].
     unpaired: Option<usize>,
     /// The dictionary of an inline image ([`Object::inline_dict_gs`]).
     inline: bool,
-    /// The warnings of brief S1-149, D2 given in this value: [`lexer::DICT_CLOSED_BY_ARRAY_CLOSE`],
-    /// [`lexer::STRAY_ARRAY_CLOSE`]; each once per value.
+    //
+    //
     closers: BTreeSet<&'static str>,
-    /// The operand is an array (brief S1-160, D3: its own items are read as the bare operand).
+    /// The operand is an array (its own items are read as the bare operand).
     array_operand: bool,
 }
 
 /// A dictionary key of [`Values::dict`]: its bytes, or under the gs reading its place among the
-/// kept items (brief S1-153, D8 (b)).
+/// kept items.
 enum Key {
     Own(Vec<u8>),
     Kept(usize),
@@ -536,10 +536,10 @@ enum Key {
 
 /// What [`Values::dict`] read after a `<<`.
 enum Closed {
-    /// A dictionary closed by `>>`; `None`: its items do not pair (brief S1-137, D1).
+    /// A dictionary closed by `>>`; `None`: its items do not pair.
     Dict(Option<Dict>),
-    /// A dictionary closed by `]` (brief S1-149, D2 (a)): an array of its items, the position of
-    /// the `]`.
+    /// A dictionary closed by `]`: an array of its items, the position of the `]`.
+    ///
     Array(Vec<Object>, usize),
 }
 
@@ -562,13 +562,13 @@ enum Read {
     Nothing,
     /// The `>>` that closes a rest at a key position: the dictionary closes.
     Close,
-    /// The `>>` that closes a rest in an array below the operand's own (brief S1-137, D2; brief
-    /// S1-149, D2 (b): whatever its holders): the array judges its items.
+    /// The `>>` that closes a rest in an array below the operand's own (whatever its holders):
+    /// the array judges its items.
     Nested,
 }
 
 /// Whether `items` pair as the items of a dictionary (ISO 32000-2 7.3.7): an even number, a name
-/// at every key position (brief S1-137).
+/// at every key position.
 fn pair(items: &[Object]) -> bool {
     items.len().is_multiple_of(2)
         && items
@@ -579,7 +579,7 @@ fn pair(items: &[Object]) -> bool {
 
 /// The dictionary of `items` that pair ([`pair`]), by move, without the pairs whose flag in
 /// `repeats` is set (a repeated key, warned when read): [`Values::nested`] and [`Values::dict`]
-/// under the gs reading (brief S1-153, D8).
+/// under the gs reading.
 fn paired_dict(items: Vec<Object>, repeats: &[bool]) -> Dict {
     let mut entries = Vec::with_capacity(items.len() / 2);
     let mut items = items.into_iter();
@@ -604,8 +604,8 @@ struct Rest {
     level: usize,
 }
 
-/// The greatest unsigned integer of a content reference that gs 10.08 reads silently (brief S1-153,
-/// D6; measure `s1153_fix`: `4294967299` read, `4294967300` an error).
+/// The greatest unsigned integer of a content reference that gs 10.08 reads silently (`4294967299`
+/// read, `4294967300` an error).
 const GS_INTEGER_MAX: i64 = 4_294_967_299;
 
 /// Whether `token` is an unsigned integer of at most [`GS_INTEGER_MAX`].
@@ -616,8 +616,8 @@ fn gs_integer(token: &Token, source: &[u8]) -> bool {
 
 /// The greatest number of `pdf.duplicate_key` warnings about a repeated key in one value; beyond it
 /// — one summary warning with the same code. The model hands out the warnings of an object at every
-/// lazy step, and half a million repeats in a shared `/Resources` would be repeated on every page
-/// (a re-check of the diff review of S1-11, `b13`).
+/// lazy step, and half a million repeats in a shared `/Resources` would be repeated on every page.
+///
 const DUPLICATES: usize = 16;
 
 impl<'a, F: Fn(usize) -> usize> Values<'a, F> {
@@ -651,10 +651,10 @@ impl<'a, F: Fn(usize) -> usize> Values<'a, F> {
     }
 
     /// A word in exponent form with `RepairKind::Number`: the real of its decimal value rounded once
-    /// to `f64`, `pdf.repair_number` once per value (brief S1-95, R2); `None` — not such a word.
-    /// In content only under the gs reading ([`Object::operand_gs`]), where a value beyond the
-    /// 32-bit float range is 0 (brief S1-153, D7; measures `s1153_shapes`, `s1153_more`: gs
+    /// to `f64`, `pdf.repair_number` once per value; `None` — not such a word. In content only under
+    /// the gs reading ([`Object::operand_gs`]), where a value beyond the 32-bit float range is 0 (gs
     /// 10.08 reads `1e39` and `1e400` as 0, `3e38` as its value).
+    ///
     fn exponent(&mut self, bytes: &[u8], at: usize) -> Option<Result<Object, Error>> {
         if !self.numbers || !lexer::exponent_syntax(bytes) {
             return None;
@@ -685,11 +685,11 @@ impl<'a, F: Fn(usize) -> usize> Values<'a, F> {
         Some(Ok(Object::Real(real)))
     }
 
-    /// D2 (b) of S1-165 (measures `s1165_main`, `pl_i401`; `s1165_more`, `pl_i357r5`, `pl_i512`,
-    /// `pl_i600`; S1-160 `s1160_words`, `w_19`): an unsigned integer token of N characters beyond
-    /// the f64 range, as gs reads it: its first 256·(N div 256) characters dropped, the rest read
-    /// as an integer token (§7.3.3, then D2 of S1-160 beyond 64 bits), with the warning of
-    /// [`lexer::BEYOND_F64`]; nothing left is null with [`lexer::NUMBER_DROPPED`].
+    /// An unsigned integer token of N characters beyond the f64 range, as gs reads it: its first
+    /// 256·(N div 256) characters dropped, the rest read as an integer token (§7.3.3), with the
+    /// warning of [`lexer::BEYOND_F64`]; nothing left is null with [`lexer::NUMBER_DROPPED`].
+    ///
+    ///
     fn chunked(&mut self, bytes: &[u8], at: usize) -> Object {
         let length = bytes.len();
         let dropped = length / lexer::LONG_NUMBER_LEN * lexer::LONG_NUMBER_LEN;
@@ -716,7 +716,7 @@ impl<'a, F: Fn(usize) -> usize> Values<'a, F> {
         object
     }
 
-    /// D2 (a) of S1-165: the warning `pdf.gs_limit` of a valid content number token of
+    /// The warning `pdf.gs_limit` of a valid content number token of
     /// [`lexer::LONG_NUMBER_LEN`] characters or more ([`lexer::LONG_NUMBER`]), once per value.
     fn long_number(&mut self, length: usize, at: usize) {
         if self.content
@@ -732,14 +732,14 @@ impl<'a, F: Fn(usize) -> usize> Values<'a, F> {
         }
     }
 
-    /// A content operand read by [`Object::operand_gs`] (brief S1-160, D2, D3), not by
+    /// A content operand read by [`Object::operand_gs`], not by
     /// [`Object::inline_dict_gs`] (`hex` alone).
     fn gs_operand(&self) -> bool {
         self.content && self.numbers && self.hex
     }
 
-    /// The warning `pdf.gs_repair` with `text` once per parsed value for the key `key` (brief
-    /// S1-160, D2, D3: apart from the other `pdf.gs_repair` warnings of the value).
+    /// The warning `pdf.gs_repair` with `text` once per parsed value for the key `key` (apart
+    /// from the other `pdf.gs_repair` warnings of the value).
     fn gs_once(&mut self, key: &'static str, text: String, at: usize) {
         if self.warned.insert(key) {
             self.warnings
@@ -756,8 +756,8 @@ impl<'a, F: Fn(usize) -> usize> Values<'a, F> {
     }
 
     /// The warning [`lexer::DICT_UNPAIRED_ITEM`] for a dictionary dropped at `at` below the
-    /// operand (brief S1-137, D1): once per value, at the first such `<<` (an outer dictionary
-    /// closes after the inner ones it holds).
+    /// operand: once per value, at the first such `<<` (an outer dictionary closes after the
+    /// inner ones it holds).
     fn unpaired_item(&mut self, at: usize) {
         let offset = (self.locate)(at);
         match self.unpaired.and_then(|index| self.warnings.get_mut(index)) {
@@ -774,8 +774,8 @@ impl<'a, F: Fn(usize) -> usize> Values<'a, F> {
         }
     }
 
-    /// The warning `pdf.gs_repair` with `text`, one of brief S1-149, D2, once per value at its
-    /// first place.
+    //
+    //
     fn closer(&mut self, text: &'static str, at: usize) {
         if self.closers.insert(text) {
             self.warnings
@@ -784,8 +784,8 @@ impl<'a, F: Fn(usize) -> usize> Values<'a, F> {
     }
 
     /// Name bytes of the token `bytes` (with the leading `/`): in an object and under the gs reading
-    /// of content (`hex`, brief S1-153, D5 (a)) `#00` is the byte 0x00 with `pdf.name_nul` (brief
-    /// S1-95, R4, case 2); in other content an error as before.
+    /// of content (`hex`) `#00` is the byte 0x00 with `pdf.name_nul`; in other content an error as
+    /// before.
     fn name(&mut self, bytes: &[u8], at: usize) -> Result<Vec<u8>, Error> {
         let raw = bytes.get(1..).unwrap_or_default();
         if self.content && !self.hex {
@@ -902,8 +902,8 @@ impl<'a, F: Fn(usize) -> usize> Values<'a, F> {
     }
 
     /// The value of `token` at depth `depth`. Under the gs reading a dictionary whose items do not
-    /// pair (brief S1-137, D1) is no value: as the operand itself it fails with
-    /// [`lexer::DICT_UNPAIRED`] at its `<<`, the lexer after its `>>`.
+    /// pair is no value: as the operand itself it fails with [`lexer::DICT_UNPAIRED`] at its `<<`,
+    /// the lexer after its `>>`.
     fn token_value(&mut self, token: Token, depth: usize) -> Result<Object, Error> {
         let at = token.span.start;
         self.item(token, depth)?
@@ -911,9 +911,9 @@ impl<'a, F: Fn(usize) -> usize> Values<'a, F> {
     }
 
     /// [`Values::token_value`] for an item of an array or a dictionary; `None`, only under the gs
-    /// reading: no item (brief S1-137) — a dictionary whose items do not pair (D1; below the
-    /// operand with the warning of [`Values::unpaired_item`]), an array dropped at the `>>` of
-    /// [`Read::Nested`] (D2, and brief S1-149, D2 (b)).
+    /// reading: no item — a dictionary whose items do not pair (D1; below the operand with the
+    /// warning of [`Values::unpaired_item`]), an array dropped at the `>>` of [`Read::Nested`].
+    ///
     fn item(&mut self, token: Token, depth: usize) -> Result<Option<Object>, Error> {
         let bytes = self.bytes(&token);
         let at = token.span.start;
@@ -928,10 +928,10 @@ impl<'a, F: Fn(usize) -> usize> Values<'a, F> {
                         self.long_number(bytes.len(), at);
                         Ok(Object::Int(value))
                     }
-                    // D2 of S1-160 (measures `s1160_main`, `l_*`; `s1160_words`, `w_17`): under
-                    // the gs reading an integer beyond 64 bits that is the operand itself is the
-                    // real of its decimal value, as gs reads it. Inside an array or a dictionary
-                    // operand, in an inline image dictionary and in an object: the error.
+                    // Under the gs reading an integer beyond 64 bits that is the operand itself
+                    // is the real of its decimal value, as gs reads it. Inside an array or a
+                    // dictionary operand, in an inline image dictionary and in an object: the
+                    // error.
                     Err(error) if self.gs_operand() && depth == 0 => match lexer::real(bytes) {
                         Ok(value) => {
                             self.gs_once(lexer::INTEGER_AS_REAL, lexer::INTEGER_AS_REAL.into(), at);
@@ -941,7 +941,7 @@ impl<'a, F: Fn(usize) -> usize> Values<'a, F> {
                                 value,
                             }))
                         }
-                        // D2 (b) of S1-165: an unsigned token beyond the f64 range.
+                        // An unsigned token beyond the f64 range.
                         Err(_) if bytes.first().is_some_and(u8::is_ascii_digit) => {
                             return Ok(Some(self.chunked(bytes, at)));
                         }
@@ -1038,12 +1038,12 @@ impl<'a, F: Fn(usize) -> usize> Values<'a, F> {
         value.map(Some)
     }
 
-    /// D2 of S1-137 (measures `s1137_skip`, `n_dash_pop`; `s1137_pair`) and D2 (b) of S1-149
-    /// (measure `s1149_a`, `s_nbdc_*`): the array at `>>` of [`Read::Nested`], holding `items`,
-    /// whatever its holders. The rest closes, the lexer after the `>>`. Items that do not pair
-    /// ([`pair`]) — the array is no item of its holder; items that pair (none included) — the
-    /// array is a dictionary of them, the first value of a repeated key kept, with
-    /// `pdf.duplicate_key` at the repeated key's place in `places` (brief S1-153, D8 (a)).
+    /// The array at `>>` of [`Read::Nested`], holding `items`, whatever its holders. The rest
+    /// closes, the lexer after the `>>`. Items that do not pair ([`pair`]) — the array is no
+    /// item of its holder; items that pair (none included) — the array is a dictionary of them,
+    /// the first value of a repeated key kept, with `pdf.duplicate_key` at the repeated key's
+    /// place in `places`.
+    ///
     fn nested(&mut self, items: Vec<Object>, places: &[usize]) -> Option<Object> {
         self.rest = None;
         if !pair(&items) {
@@ -1064,22 +1064,22 @@ impl<'a, F: Fn(usize) -> usize> Values<'a, F> {
         Some(Object::Dict(paired_dict(items, &repeats)))
     }
 
-    /// D1 of S1-127 (measures `s1127_inner`, `s1127_levels`, `s1127_gt`), under the gs reading of
-    /// hexadecimal strings (`hex`; otherwise every token is an item): the token `token` of an
-    /// array or a dictionary whose items stand at depth `level` (1: the operand's own), read from
-    /// the lexer position `step` (the white space and the comments before it included), at the
-    /// place `slot`. A hexadecimal string with an invalid character is no item: the reading goes
-    /// on at its go-on point ([`lexer::hex_go_on`]); one inside the string opens its rest, the
-    /// bytes up to the string's `>` at `p`, read as items of the same array or dictionary. While
-    /// the rest is open, at the depth of the string the token at `p` closes it: the word `>` is
-    /// nothing, `>>` at a key position closes the dictionary, `>>` in the array that is the
-    /// operand fails the value with [`lexer::HEX_CLOSED_BY_DICT_CLOSE`] (gs skips the operator),
-    /// `>>` in an array below it is [`Read::Nested`] (S1-137, D2; S1-149, D2 (b): whatever its
-    /// holders). Every other token at `p`, a token whose step starts before `p` and that ends
-    /// after it, and the array or dictionary that holds the string closing before `p` (a
-    /// dictionary also by `]`, S1-149, D2 (a)) fail the value with "invalid character in a
-    /// hexadecimal string" (not measured). Neither the string nor the `>`
+    /// A hexadecimal string with an invalid character is no item: the reading goes on at its
+    /// go-on point ([`lexer::hex_go_on`]); one inside the string opens its rest, the bytes up to
+    /// the string's `>` at `p`, read as items of the same array or dictionary. While the rest is
+    /// open, at the depth of the string the token at `p` closes it: the word `>` is nothing, `>>`
+    /// at a key position closes the dictionary, `>>` in the array that is the operand fails the
+    /// value with [`lexer::HEX_CLOSED_BY_DICT_CLOSE`] (gs skips the operator), `>>` in an array
+    /// below it is [`Read::Nested`] (whatever its holders). Every other token at `p`, a token
+    /// whose step starts before `p` and that ends after it, and the array or dictionary that
+    /// holds the string closing before `p` (a dictionary also by `]`) fail the value with
+    /// "invalid character in a hexadecimal string" (not measured). Neither the string nor the `>`
     /// is an item; the warning `pdf.gs_repair` comes once per value.
+    ///
+    ///
+    ///
+    ///
+    ///
     fn gs_hex(
         &mut self,
         token: &Token,
@@ -1104,7 +1104,7 @@ impl<'a, F: Fn(usize) -> usize> Values<'a, F> {
                     (TokenKind::DictClose, Slot::Item) if level == 1 => {
                         Err(bad(self, lexer::HEX_CLOSED_BY_DICT_CLOSE))
                     }
-                    // D2 of S1-137 and D2 (b) of S1-149: below the operand's own array.
+                    // Below the operand's own array.
                     (TokenKind::DictClose, Slot::Item) => Ok(Read::Nested),
                     (TokenKind::DictClose, _) => Err(bad(self, lexer::HEX_CHARACTER)),
                     // The only other token at a `>`: the word `>`.
@@ -1152,13 +1152,13 @@ impl<'a, F: Fn(usize) -> usize> Values<'a, F> {
         Ok(Read::Nothing)
     }
 
-    /// D1 of S1-127, the diff review of `P1`, items 1 and 2 (not measured;
-    /// such a shape refuses, naming its kind): a value with the warning of [`Values::gs_hex`]
-    /// that fails, not by a limit and not by [`lexer::HEX_CLOSED_BY_DICT_CLOSE`], while a rest
-    /// is open or unclosed at the end of the slice, fails as [`operand`] fails it: "invalid
-    /// character in a hexadecimal string" at the string (the open rest's, else the first one),
-    /// the lexer after its token. So the run never takes the read-on for an operand unclosed at
-    /// the end of the stream. Any other error stays (the twin's errors).
+    /// A value with the warning of [`Values::gs_hex`] that fails, not by a limit and not by
+    /// [`lexer::HEX_CLOSED_BY_DICT_CLOSE`], while a rest is open or unclosed at the end of the
+    /// slice, fails as [`operand`] fails it: "invalid character in a hexadecimal string" at the
+    /// string (the open rest's, else the first one), the lexer after its token. So the run
+    /// never takes the read-on for an operand unclosed at the end of the stream. Any other
+    /// error stays (the twin's errors).
+    ///
     fn as_operand(&mut self, error: Error) -> Error {
         if error.kind == ErrorKind::Limit || error.message == lexer::HEX_CLOSED_BY_DICT_CLOSE {
             return error;
@@ -1193,14 +1193,14 @@ impl<'a, F: Fn(usize) -> usize> Values<'a, F> {
 
     /// A reference `N G R`: N from 0 to `u32::MAX`, G from 0 to 65 535. `0 0 R` is a reference.
     /// Unsigned N and G out of these ranges (N beyond `i64` too) in an object: a reference to an
-    /// undefined object, `null` with `pdf.reference_range` (§7.3.10; brief S1-95, R3); the number is
-    /// never truncated into range. In content the same under the gs reading (`hex`) for N and G up
-    /// to [`GS_INTEGER_MAX`] (brief S1-153, D6; measures `s1153_shapes`, `s1153_fix`). Brief S1-160,
-    /// D3 (measures `s1160_main`, `s1160_more`, `r_*`): read by [`Object::operand_gs`], unsigned N
-    /// and G with one above [`GS_INTEGER_MAX`] (beyond `i64` included), the operand itself at
-    /// `depth` 0 or an item of an array operand, are null with the warning ending in
-    /// [`lexer::REFERENCE_BEYOND`]. A signed N or G and any other such reference in content (in a
-    /// nested array, a dictionary operand, an inline image dictionary): an error.
+    /// undefined object, `null` with `pdf.reference_range` (§7.3.10); the number is never truncated
+    /// into range. In content the same under the gs reading (`hex`) for N and G up to
+    /// [`GS_INTEGER_MAX`]. Read by [`Object::operand_gs`], unsigned N and G with one above
+    /// [`GS_INTEGER_MAX`] (beyond `i64` included), the operand itself at `depth` 0 or an item of an
+    /// array operand, are null with the warning ending in [`lexer::REFERENCE_BEYOND`]. A signed N or
+    /// G and any other such reference in content (in a nested array, a dictionary operand, an inline
+    /// image dictionary): an error.
+    ///
     fn reference(&mut self, first: &Token, depth: usize) -> Result<Option<Object>, Error> {
         let source = self.lexer.source();
         let mut ahead = self.lexer.clone();
@@ -1216,7 +1216,7 @@ impl<'a, F: Fn(usize) -> usize> Values<'a, F> {
         if !third.is_word(source, b"R") {
             return Ok(None);
         }
-        // D1 of S1-127: tokens past the `>` of an open rest are checked one by one.
+        // Tokens past the `>` of an open rest are checked one by one.
         if self.rest.is_some_and(|rest| ahead.position() > rest.close) {
             return Ok(None);
         }
@@ -1271,26 +1271,26 @@ impl<'a, F: Fn(usize) -> usize> Values<'a, F> {
         }
     }
 
-    /// The items of a dictionary after its `<<`. D1 of S1-137 (measures `s1137_twin`,
-    /// `s1137_skip`), under the gs reading (`hex`): two faults wait for the closer — an item at a
-    /// key position that is not a name (read whole, and the reading goes on) and `>>` at a value
+    /// The items of a dictionary after its `<<`. Two faults wait for the closer — an item at a key
+    /// position that is not a name (read whole, and the reading goes on) and `>>` at a value
     /// position (the closer itself); with either the dictionary does not pair, `None`. An item
-    /// that is no item ([`Values::item`]) leaves its key or value position to the next one.
-    /// D2 (a) of S1-149 (measures `s1149_more`, `t_dash`, `t_tj`; `s1149_a`, `s_*`): under the gs
-    /// reading a `]` at a key or a value position closes the dictionary as an array of the items
-    /// read since its `<<`, in order (a key without its value included), the lexer after the `]`;
-    /// at the own level of an inline image dictionary (D2 (c)) it is no item, with the warning
-    /// [`lexer::STRAY_ARRAY_CLOSE`]. Every other fault fails the value at once, as without the gs
-    /// reading. Under the gs reading the items are kept once, in order, and the dictionary is made
-    /// of them at its `>>` ([`paired_dict`], brief S1-153, D8 (b)).
+    /// that is no item ([`Values::item`]) leaves its key or value position to the next one. Under
+    /// the gs reading a `]` at a key or a value position closes the dictionary as an array of the
+    /// items read since its `<<`, in order (a key without its value included), the lexer after the
+    /// `]`; at the own level of an inline image dictionary (D2 (c)) it is no item, with the
+    /// warning [`lexer::STRAY_ARRAY_CLOSE`]. Every other fault fails the value at once, as without
+    /// the gs reading. Under the gs reading the items are kept once, in order, and the dictionary
+    /// is made of them at its `>>` ([`paired_dict`]).
+    ///
+    ///
     fn dict(&mut self, depth: usize) -> Result<Closed, Error> {
         let mut entries: Vec<(Name, Object)> = Vec::new();
         // A repeat is looked up in a set of keys: the check is not quadratic in their number.
         let mut keys = BTreeSet::new();
         let mut pairs = 0;
         let mut paired = true;
-        // The items in order and the repeated keys among them, kept only under the gs reading (D2
-        // (a) of S1-149; D8 (b) of S1-153).
+        // The items in order and the repeated keys among them, kept only under the gs reading.
+        //
         let mut items: Vec<Object> = Vec::new();
         let mut repeats: Vec<bool> = Vec::new();
         let stray = self.inline && depth == 1;

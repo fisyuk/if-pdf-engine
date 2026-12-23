@@ -1,4 +1,4 @@
-//! P3: `tiffsep`, `tiff32nc`, `pamcmyk32`, `inkcov`, `ink_cov` (brief S1-47, K2–K5).
+//! P3: `tiffsep`, `tiff32nc`, `pamcmyk32`, `inkcov`, `ink_cov`.
 mod common;
 
 use std::collections::BTreeMap;
@@ -331,8 +331,8 @@ fn k4_coverage() {
             })
             .collect();
         assert_eq!(String::from_utf8_lossy(&line.stdout), want, "{dev} {r:?}");
-        // Gate 2 on CI — by the recorded gs 10.08.0 lines (measurement P3, part 2: edits from the
-        // diff review P3; in the table of part 1 page 2 wrongly has C = 0).
+        // Gate 2 on CI — by the recorded gs 10.08.0 lines (measurement P3; in the table of part 1
+        // page 2 wrongly has C = 0).
         let recorded = match (dev, r) {
             ("inkcov", None) => Some(
                 " 0.12351  0.00000  0.00000  0.85018 CMYK OK\n \
@@ -497,8 +497,8 @@ fn spots_pdf(names: &[&str]) -> Vec<u8> {
 fn p3_plate_names() {
     let cases: [(&[&str], &[&str]); 4] = [
         (&["cyan", "Black0", "BLACK"], &["BLACK2", "Black0", "cyan0"]),
-        // The number does not match the entry of another ink of the page (diff review P3, item 1):
-        // in gs `(GOLD0).tif` is the ink `GOLD0`, in ours too.
+        // The number does not match the entry of another ink of the page: in gs `(GOLD0).tif` is
+        // the ink `GOLD0`, in ours too.
         (&["Gold", "GOLD", "GOLD0"], &["GOLD0", "GOLD1", "Gold"]),
         (&["YELLOW", "Yellow0"], &["YELLOW00", "Yellow0"]),
         (
@@ -524,8 +524,8 @@ fn p3_plate_names() {
         let got: Vec<String> = files(&d).into_keys().collect();
         assert_eq!(got, expect, "{inks:?}");
     }
-    // `* ? " < > |` in a spot ink name are written, as in gs (P3-C; brief P6b, item 1 (v)); on
-    // Windows an OS refusal is an output error.
+    // `* ? " < > |` in a spot ink name are written, as in gs (P3-C); on Windows an OS refusal
+    // is an output error.
     if cfg!(unix) {
         for ink in ["A*B", "Q?R", "S\"T", "L<M", "G>H", "P|Q"] {
             let d = dir("p6b_name_chars");
@@ -592,7 +592,7 @@ fn p3_plate_names() {
         let left: Vec<String> = files(&d).into_keys().filter(|f| f != "k.pdf").collect();
         assert!(left.is_empty(), "{ink}: {left:?}");
     }
-    // `tiff32nc`: the composite name — likewise before the render (diff review P3, item 4).
+    // `tiff32nc`: the composite name — likewise before the render.
     let d = dir("p3_bad_name_nc");
     let k = common::page_pdf("0 0 0 1 k 0 0 9 9 re f", "", "", "", &[]);
     std::fs::write(d.join("k.pdf"), k).expect("input");
@@ -614,7 +614,7 @@ fn p3_plate_names() {
 }
 
 /// `-dNoUserUnit` on a raster: a page with `/UserUnit 2` is drawn as the same page without
-/// it (R5; diff review P1, item 4); without the key — twice as large.
+/// it (R5); without the key — twice as large.
 #[test]
 fn p3_no_user_unit() {
     let d = dir("p3_uu");
@@ -775,9 +775,9 @@ fn p3_max_spots() {
     assert_eq!(code(&["-dMaxSpots=1"]), (Some(0), 11));
 }
 
-/// A file condition is answered for each input by its own file information (S1-87-P2, K7): the
-/// first input has no spot inks, the second has one; `-dMaxSpots=0` refuses the run and names the
-/// second input, nothing written.
+/// A file condition is answered for each input by its own file information: the first input has
+/// no spot inks, the second has one; `-dMaxSpots=0` refuses the run and names the second input,
+/// nothing written.
 #[test]
 fn conditions_follow_each_input() {
     let d = dir("conditions_each_input");
@@ -809,8 +809,8 @@ fn conditions_follow_each_input() {
 }
 
 /// A profile of another space given by a key on a CMYK device — `profile.space`, code 1 before the
-/// render, nothing written (diff review P3, item 3; gs — code 0); a profile of its own space —
-/// code 0.
+/// render, nothing written (gs — code 0); a profile of its own space — code 0.
+///
 #[test]
 fn p3_profile_space() {
     let d = dir("p3_space");

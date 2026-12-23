@@ -1,7 +1,7 @@
-//! Raw object trees (brief S1-213, D3): an object as stored, references followed at every
-//! occurrence within bounds, for the private data of the catalog, the output intents, the page
-//! `/PieceInfo` and the halftones. The builder writes a canonical record as it builds: its SHA-256
-//! tells equal trees apart without a second walk.
+//! Raw object trees: an object as stored, references followed at every occurrence within bounds,
+//! for the private data of the catalog, the output intents, the page `/PieceInfo` and the
+//! halftones. The builder writes a canonical record as it builds: its SHA-256 tells equal trees
+//! apart without a second walk.
 use std::borrow::Cow;
 
 use ifpdf_model::{Dict, Document, ObjId, Object, Value};
@@ -25,9 +25,9 @@ pub const CALL_NODES: usize = 1 << 20;
 /// Bytes of names and strings of all trees of one call at most.
 pub const CALL_BYTES: usize = 64 << 20;
 
-/// A PDF object as stored (brief S1-213, D3). A reference is followed at every occurrence: a
-/// reference to an object on the current path (a cycle), or one the builder must not follow, is a
-/// `ref` leaf; a reference to a missing object is `null` (ISO 32000-2 §7.3.10).
+/// A PDF object as stored. A reference is followed at every occurrence: a reference to an object
+/// on the current path (a cycle), or one the builder must not follow, is a `ref` leaf; a
+/// reference to a missing object is `null` (ISO 32000-2 §7.3.10).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Tree {
     Null,
@@ -98,8 +98,8 @@ impl JsonSchema for Tree {
         true
     }
 
-    /// Written by hand: the type is recursive, and the schema of the data holds no `$ref`
-    /// (brief S1-213, D9). The nested values are any JSON.
+    /// Written by hand: the type is recursive, and the schema of the data holds no
+    /// `$ref`. The nested values are any JSON.
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         fn tagged(tag: &str, value: Schema) -> Schema {
             json_schema!({

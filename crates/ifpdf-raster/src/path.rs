@@ -35,8 +35,8 @@ enum Current {
     Closed(DPoint),
 }
 
-/// A device path. Operators are given as user-space numbers (as gs reads them, `research/21` §1.1)
-/// and a matrix `[xx xy yx yy tx ty]` in `f32` at the moment of drawing.
+/// A device path. Operators are given as user-space numbers (as gs reads them) and a matrix `[xx
+/// xy yx yy tx ty]` in `f32` at the moment of drawing.
 #[derive(Clone, Debug)]
 pub struct Path {
     matrix: [f32; 6],
@@ -45,8 +45,8 @@ pub struct Path {
     pub(crate) curves: bool,
     /// Elements in total: an estimate of memory and of edges before flattening.
     pub(crate) items: usize,
-    /// A subpath point is beyond ±2²³ pixels or not finite: the path goes through the guard box
-    /// (brief R4).
+    /// A subpath point is beyond ±2²³ pixels or not finite: the path goes through the guard
+    /// box.
     far: bool,
     /// The pen was changed ([`Path::with_pen`]): the matrix no longer converts points, the path is
     /// not extended.
@@ -69,11 +69,11 @@ impl Path {
         }
     }
 
-    /// The same path shifted by a whole number of pixels `(dx, dy)` (brief S1-49, part 3, rule 3,
-    /// Zh2: a pattern tile — the geometry of the tile frame with a shift): the shift is added in
-    /// `f64` to the point after conversion by the matrix in `f32` (`device_point`), before `fixed`;
-    /// so `to_fixed(X + d) = to_fixed(X) + 256·d` exactly, while a new matrix with `tx + d` would
-    /// give a different rounding in `f32`. Set before the first point.
+    /// The same path shifted by a whole number of pixels `(dx, dy)` (a pattern tile — the geometry
+    /// of the tile frame with a shift): the shift is added in `f64` to the point after conversion
+    /// by the matrix in `f32` (`device_point`), before `fixed`; so `to_fixed(X + d) = to_fixed(X) +
+    /// 256·d` exactly, while a new matrix with `tx + d` would give a different rounding in `f32`.
+    /// Set before the first point.
     pub fn with_offset(mut self, dx: i32, dy: i32) -> Path {
         debug_assert!(
             self.subpaths.is_empty() && matches!(self.current, Current::None),
@@ -176,7 +176,7 @@ impl Path {
         let p2 = add(p1, h, yx, yy);
         // Beyond ±2²³ px (the guard box, its own rule) the last corner is `x y+h` of ISO 32000-2
         // 8.5.2.1, Table 58, taken from the start: `p2 - w` loses the start when `x + w` rounds
-        // it away (a width of 1e17 or more, S1-165 D7).
+        // it away (a width of 1e17 or more).
         let far = [start, p1, p2].iter().any(|p| !inside(*p));
         let p3 = if far {
             add(start, h, yx, yy)
@@ -217,21 +217,21 @@ impl Path {
     }
 
     /// A subpath point is beyond ±2²³ pixels or not finite: the path goes through the guard box —
-    /// its own rule outside the gs reference (brief R4, `pdf.gs_limit`).
+    /// its own rule outside the gs reference.
     pub fn beyond_fixed(&self) -> bool {
         self.far
     }
 
-    /// The matrix `[xx xy yx yy tx ty]` in `f32` at the moment of drawing (brief S1-24, R1): the
-    /// stroke computes the device width by it.
+    /// The matrix `[xx xy yx yy tx ty]` in `f32` at the moment of drawing: the stroke computes
+    /// the device width by it.
     pub fn matrix(&self) -> [f32; 6] {
         self.matrix
     }
 
-    /// The same path with the pen matrix `matrix` (brief S1-18, step 5): points stay in device
-    /// pixels, the matrix changes only the stroke width and dash. A glyph path is built directly in
-    /// the device (charpath, `research/25` §11.1), and the pen of its stroke is from Trm × CTM or
-    /// from the CTM of user space (ISO 32000-1 §9.3.6).
+    /// The same path with the pen matrix `matrix`: points stay in device pixels, the matrix changes
+    /// only the stroke width and dash. A glyph path is built directly in the device (charpath), and
+    /// the pen of its stroke is from Trm × CTM or from the CTM of user space (ISO 32000-1 §9.3.6).
+    ///
     ///
     /// Do not extend a path after a pen change: the new matrix would convert the points of `m`,
     /// `l`, `c`, `re` by the wrong transform (in a debug build — `debug_assert`).
@@ -241,8 +241,8 @@ impl Path {
         self
     }
 
-    /// A path from ready device subpaths (brief S1-24, R6: a stroke piece). Points are in pixels;
-    /// for a point `v/256` from `fixed`, the conversion `to_fixed` returns the same `v`.
+    /// A path from ready device subpaths (a stroke piece). Points are in pixels; for a point
+    /// `v/256` from `fixed`, the conversion `to_fixed` returns the same `v`.
     pub(crate) fn device(subpaths: Vec<Subpath>) -> Path {
         let curves = subpaths
             .iter()
@@ -255,8 +255,8 @@ impl Path {
             curves,
             items,
             // The flag is for the device report (`beyond_fixed`); the device does not see a stroke
-            // piece, the stroker itself reports gs's going out of range (`StrokeWork::beyond_gs`,
-            // brief S1-24, R13).
+            // piece, the stroker itself reports gs's going out of range (`StrokeWork::beyond_gs`).
+            //
             far: false,
             pen: false,
             offset: (0, 0),
@@ -321,8 +321,8 @@ mod tests {
         // Without conversion to `fixed` between steps: not the same as four points by §1.5.
         assert_ne!(p2, device_point(&m, 30.0, 10.0));
     }
-    /// S1-165 D7: the last corner of a far `re` is `x y+h` (ISO 32000-2 8.5.2.1, Table 58), also
-    /// when `x + w` rounds `x` away in `f64` (a width of 1e17 or more).
+    /// The last corner of a far `re` is `x y+h` (ISO 32000-2 8.5.2.1, Table 58), also when `x +
+    /// w` rounds `x` away in `f64` (a width of 1e17 or more).
     #[test]
     fn far_rect_keeps_its_last_corner() {
         let m = [1.0f32, 0.0, 0.0, 1.0, 0.0, 0.0];
@@ -333,9 +333,9 @@ mod tests {
             assert_eq!(last, Item::Line(device_point(&m, 20.0, 80.0)), "width {w}");
         }
     }
-    /// Shift by an integer number of pixels (brief S1-49, part 3, rule 3, Zh2): a path fill with a
-    /// shift is the same fill without the shift, offset by (dx, dy), also far from the origin (|X|
-    /// ≥ 2¹⁶, where the `f32` step is coarser than `fixed`).
+    /// Shift by an integer number of pixels: a path fill with a shift is the same fill without the
+    /// shift, offset by (dx, dy), also far from the origin (|X| ≥ 2¹⁶, where the `f32` step is
+    /// coarser than `fixed`).
     #[test]
     fn offset_shifts_fill_exactly() {
         use crate::fill::{Coverage, Fill, Rule, Variant, fill};

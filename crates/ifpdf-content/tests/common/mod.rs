@@ -1,5 +1,5 @@
-//! Common to the interpreter tests: the PDF builder (as `method/mk.py`), a sink with event
-//! recording, a Ghostscript `tiffsep` run.
+//! Common to the interpreter tests: the PDF builder, a sink with event recording, a
+//! Ghostscript `tiffsep` run.
 #![allow(dead_code)]
 
 pub mod cases;
@@ -351,7 +351,7 @@ pub fn has(outcome: &Outcome, code: &str, text: &str) -> bool {
 
 pub const GS: &str = "/opt/homebrew/bin/gs";
 
-/// The service lines of the gs output (`method/mk.py`, `corpus_gs.py`).
+/// The service lines of the gs output.
 const SERVICE: [&str; 12] = [
     "GPL Ghostscript",
     "Copyright (C)",
@@ -427,8 +427,8 @@ impl Gs {
     }
 }
 
-/// Where gs prints `stream inherited a resource` (brief S1-22, column W/E): in the warnings
-/// section, in the errors section.
+/// Where gs prints `stream inherited a resource`: in the warnings section, in the errors
+/// section.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Sections {
     pub warnings: bool,
@@ -456,7 +456,7 @@ impl Drop for Temp {
     }
 }
 
-/// The flags of `method/mk.py` for `tiffsep -r9`, without the output file and the input.
+//
 pub const TIFFSEP: [&str; 9] = [
     "-dSAFER",
     "-dBATCH",
@@ -469,7 +469,7 @@ pub const TIFFSEP: [&str; 9] = [
     "-r9",
 ];
 
-/// `tiffsep -r9` with the flags of `method/mk.py` on one file; the return code and both streams.
+//
 pub fn tiffsep(pdf: &[u8], dir: &Path, name: &str) -> Gs {
     let path = dir.join(format!("{name}.pdf"));
     std::fs::write(&path, pdf).expect("writing the PDF");
@@ -487,8 +487,8 @@ pub fn tiffsep(pdf: &[u8], dir: &Path, name: &str) -> Gs {
     )
 }
 
-/// [`tiffsep`] through the cache of gs text runs (`gsref::Cache::text_run`, S1-81-P7, decision
-/// 2): gs runs only on a miss; the plate files are not kept.
+/// [`tiffsep`] through the cache of gs text runs (`gsref::Cache::text_run`): gs runs only on a
+/// miss; the plate files are not kept.
 pub fn tiffsep_cached(cache: &gsref::Cache, pdf: &[u8]) -> Gs {
     let run = cache
         .text_run(pdf, &TIFFSEP, "p%d.tif")
@@ -496,7 +496,7 @@ pub fn tiffsep_cached(cache: &gsref::Cache, pdf: &[u8]) -> Gs {
     gs_text(run.code, &run.stdout, &run.stderr)
 }
 
-/// The cache of gs runs: `PDFE_GSREF_CACHE` or `corpus-private/gsref` of the main copy.
+//
 pub fn cache() -> gsref::Cache {
     let root = gsref::cli::cache_root(None).expect("cache root");
     gsref::Cache::open(&root, Path::new(GS), gsref::Options::default()).expect("gsref cache")
@@ -523,8 +523,8 @@ fn gs_text(code: i32, stdout: &[u8], stderr: &[u8]) -> Gs {
     }
 }
 
-/// The ink amount of a `tiffsep` plate is the sum of `255 − v` over the pixels (as `method/mk.py`).
-/// TIFF without compression, 8 bits per channel; the strips are tags 273 (`StripOffsets`) and 279
+/// The ink amount of a `tiffsep` plate is the sum of `255 − v` over the pixels. TIFF without
+/// compression, 8 bits per channel; the strips are tags 273 (`StripOffsets`) and 279
 /// (`StripByteCounts`).
 pub fn plate_ink(path: &Path) -> u64 {
     let data = std::fs::read(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));

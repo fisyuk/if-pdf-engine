@@ -1,9 +1,9 @@
-//! The default screen of the screened 1-bit devices `pbmraw`, `pngmono` and `tiffsep1` (brief
-//! S1-78 P5b, decision 5).
+//! The default screen of the screened 1-bit devices `pbmraw`, `pngmono` and `tiffsep1`.
+//!
 //!
 //! ISO 32000-2 §10.5 and §10.6 leave the default halftone and the default transfer function to
-//! the output device; these are gs 10.08.0's, as `docs/research/35_gs_1bit_halftone.md` (R35)
-//! describes them from measurements:
+//! the output device; these are gs 10.08.0's, from measurements:
+//!
 //!
 //! - the choice by `r = min(rx, ry)` (R35 §1.1): below 150 ppi a 16 × 16 dispersed dither for
 //!   every component; from 150 ppi a dot screen at 45° (gray, black, spot), 75° (cyan), 15°
@@ -15,14 +15,14 @@
 //!
 //! A screen is a function of (rx, ry, component): build it once per run and share it. Its
 //! input is an 8-bit sample ([`Screen::row`]) or a 16-bit component value `w`
-//! ([`Screen::row16`], brief S1-136 P1): on a gray device the stored sample (255 = white,
-//! additive), on a plate the ink amount (0 = no ink, subtractive); the 8-bit sample `s` is the
-//! component value `s/255`, so `w = 257·s`. Its output is a packed row, 1 = ink (on a gray
-//! device 1 = black), as the 1-bit writers take it.
+//! ([`Screen::row16`]): on a gray device the stored sample (255 = white, additive), on a plate
+//! the ink amount (0 = no ink, subtractive); the 8-bit sample `s` is the component value
+//! `s/255`, so `w = 257·s`. Its output is a packed row, 1 = ink (on a gray device 1 = black),
+//! as the 1-bit writers take it.
 //!
-//! On a plate the 16-bit input also carries the codes of 8-bit plate bytes ([`Screen::byte_code`],
-//! brief S1-166 P2, D2): a byte that gs screens by its 8-bit value, not as a fill of its level
-//! (`docs/research/36_gs_s1166_screens.md` §3.1 items 1 and 4).
+//! On a plate the 16-bit input also carries the codes of 8-bit plate bytes
+//! ([`Screen::byte_code`]): a byte that gs screens by its 8-bit value, not as a fill of its level.
+//!
 
 use crate::error::Error;
 
@@ -70,7 +70,7 @@ pub struct Screen {
     /// Per 8-bit sample: pixels of rank at least this carry ink.
     thresholds: [u32; 256],
     /// Per plate byte `b` of a code ([`Screen::byte_code`]): pixels of rank at least this carry
-    /// ink (brief S1-166 P2, D2).
+    /// ink.
     code_thresholds: [u32; 256],
 }
 
@@ -161,12 +161,12 @@ impl Screen {
         Ok(screen)
     }
 
-    /// The code of the plate byte `b` (0 = no ink) on the 16-bit input of a plate screen (brief
-    /// S1-166 P2, D2): the paint is screened by its 8-bit byte, as gs's 8-bit screen path does
-    /// (`docs/research/36_gs_s1166_screens.md` §3.1 items 1 and 4), not as a fill of its level.
-    /// The code is 257·b + 1 for an even `b` and 257·b − 2 for an odd one: an odd number, so never
-    /// the least value of a level (`⌊w/2⌋ − ⌊w/8192⌋` of an odd `w` equals that of `w − 1`), which
-    /// every solid paint writes, and never a multiple of 257, which the other 8-bit paints write.
+    /// The code of the plate byte `b` (0 = no ink) on the 16-bit input of a plate screen: the
+    /// paint is screened by its 8-bit byte, as gs's 8-bit screen path does, not as a fill of its
+    /// level. The code is 257·b + 1 for an even `b` and 257·b − 2 for an odd one: an odd number,
+    /// so never the least value of a level (`⌊w/2⌋ − ⌊w/8192⌋` of an odd `w` equals that of `w −
+    /// 1`), which every solid paint writes, and never a multiple of 257, which the other 8-bit
+    /// paints write.
     pub fn byte_code(b: u8) -> u16 {
         let w = 257 * u16::from(b);
         if b.is_multiple_of(2) { w + 1 } else { w - 2 }
@@ -261,9 +261,9 @@ impl Screen {
 impl Screen {
     /// Screens row `y` of 16-bit component values `w` (R35 §1.5 step 1; on a gray device 65535 =
     /// white) into the packed row `out`, as [`Screen::row`] screens 8-bit samples: `w = 257·s`
-    /// gives the bits of sample `s` (brief S1-136 P1, D2: the screen input of a solid paint
-    /// keeps the level of its 16-bit colour). On a plate a code ([`Screen::byte_code`]) is screened
-    /// by its byte (brief S1-166 P2, D2); a gray screen reads every value as a level.
+    /// gives the bits of sample `s` (the screen input of a solid paint keeps the level of its
+    /// 16-bit colour). On a plate a code ([`Screen::byte_code`]) is screened by its byte; a gray
+    /// screen reads every value as a level.
     pub fn row16(&self, y: u32, samples: &[u16], out: &mut [u8]) {
         let yy = y % self.height;
         let (q, j) = (yy % self.strip, yy / self.strip);
@@ -319,10 +319,10 @@ fn screen_threshold(screen: &Screen, w: u32) -> u32 {
     }
 }
 
-/// Pixels of rank at least this carry ink at the plate byte `b` of a code (brief S1-166 P2, D2;
-/// `docs/research/36_gs_s1166_screens.md` §3.1 item 4): the threshold at which the gray screen
-/// turns the 8-bit sample `255 − b` black, k(T(N(257·(255 − b)))) with the default transfer `T`
-/// in the gray direction. A fill of the same byte has `C − k(32760 − T(32760 − N(257·b)))`.
+/// Pixels of rank at least this carry ink at the plate byte `b` of a code: the threshold at
+/// which the gray screen turns the 8-bit sample `255 − b` black, k(T(N(257·(255 − b)))) with
+/// the default transfer `T` in the gray direction. A fill of the same byte has `C − k(32760 −
+/// T(32760 − N(257·b)))`.
 fn code_threshold(screen: &Screen, b: u8) -> u32 {
     let w = 257 * i64::from(255 - b);
     let mut n = w / 2 - w / 8192;
@@ -470,7 +470,7 @@ fn spot(s: f32, t: f32, dither: bool) -> f32 {
 
 /// The ranks ρ of the strip, `W × D` (R35 §1.3 steps 1–5). Each cell coefficient is
 /// `2·R·M'/C` (and so on) rounded once to single precision: with `G = 2/C` rounded first, the
-/// 400, 799 and 800 ppi and 300 × 600 tiles differ from gs (`measurements.md`, P5b step 1).
+/// 400, 799 and 800 ppi and 300 × 600 tiles differ from gs.
 fn ranks(cell: &Cell, c: i64, w: i64, d: i64, dither: bool) -> Vec<u32> {
     let g = 2.0 / c as f64;
     let rr = cell.r;
@@ -551,8 +551,8 @@ fn lookup(table: &[i64; 256], n: i64) -> i64 {
 mod tests {
     use super::{Screen, ScreenInk};
 
-    /// S1-166 P2 U5: every byte's code decodes to the byte, and a gray screen reads a code as the
-    /// value it is (`row16` against `ink_at`): only a plate screen decodes codes.
+    /// Every byte's code decodes to the byte, and a gray screen reads a code as the value it is
+    /// (`row16` against `ink_at`): only a plate screen decodes codes.
     #[test]
     fn codes_decode_on_plates_only() {
         for b in 0..=255u8 {

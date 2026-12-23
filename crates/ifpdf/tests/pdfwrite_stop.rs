@@ -1,7 +1,7 @@
-//! T1 of S1-130: `pdfwrite` with `-dPDFSTOPONERROR` before the input stops where gs `pdfwrite`
-//! stops (measures `s1130_pw`, `s1130_pw2`), with no output file; elsewhere it writes the file.
-//! T3 of S1-139: `nullpage` and `txtwrite` so (measure `s1139_dev`). Each row half is one input
-//! and one command line; `9 0 R` refers to an object the file does not define.
+//! `pdfwrite` with `-dPDFSTOPONERROR` before the input stops where gs `pdfwrite` stops, with no
+//! output file; elsewhere it writes the file. `nullpage` and `txtwrite` so. Each row half is
+//! one input and one command line; `9 0 R` refers to an object the file does not define.
+//!
 
 mod common;
 
@@ -85,8 +85,8 @@ fn annot(subtype: &str, keys: &str) -> String {
     format!("<< /Type /Annot /Subtype /{subtype} /Rect [20 20 120 120] {keys} >>")
 }
 
-/// A page with the annotation object 5 and its appearance object 6, `form` (S1-121 D5 kinds in
-/// it stop on a raster device).
+/// A page with the annotation object 5 and its appearance object 6, `form`.
+///
 fn annotated(annotation: &str, appearance: &str) -> Vec<u8> {
     one(
         "/Resources << >> /Annots [5 0 R]",
@@ -130,8 +130,8 @@ fn cut_with(annotation: &str) -> Vec<u8> {
     )
 }
 
-/// Rows 1 to 10 of T1, rows 10b and 10c of the diff review P1, row 10d of the catch-up with
-/// S1-127, row 11 of S1-139 (D5), row 12 of S1-150 (D3, T3).
+//
+//
 #[test]
 fn stops_where_gs_pdfwrite_stops() {
     let d = dir("s1130-t1");
@@ -143,7 +143,7 @@ fn stops_where_gs_pdfwrite_stops() {
         }
     };
 
-    // 1. A `Do` without its resource (S1-61 G17): the check runs only with the switch.
+    // 1. A `Do` without its resource: the check runs only with the switch.
     let noxobj = one("/Resources << >>", "/X1 Do", &[]);
     let ran = run_device("pdfwrite", &d, "r1", &noxobj, &[STOP]);
     assert!(
@@ -207,16 +207,16 @@ fn stops_where_gs_pdfwrite_stops() {
     ]);
     row("r6", &two, &["-dFirstPage=2", STOP], 0);
 
-    // 7. Glued tokens (S1-139 D2, measure `s1139_glued`): the parts of `ETQ` are executed; `reS`
-    // is skipped and stops.
+    // 7. Glued tokens: the parts of `ETQ` are executed; `reS` is skipped and stops.
+    //
     let font = "/Resources << /Font << /H 5 0 R >> >>";
     let etq = format!("q 0 0 0 1 k BT /H 20 Tf 20 100 Td (A) Tj ETQ {BLUE}");
     row("r7_etq", &one(font, &etq, &[HELVETICA]), &[STOP], 0);
     let res = format!("0 1 1 0 K 4 w 20 20 60 60 reS {BLUE}");
     row("r7_res", &one("/Resources << >>", &res, &[]), &[STOP], 1);
 
-    // 8. A `}` in `BX`…`EX` is ignored with its operands kept (S1-139 D3, `bx_close`); other
-    // faults of `re` stop.
+    // 8. A `}` in `BX`…`EX` is ignored with its operands kept; other faults of `re` stop.
+    //
     let bx = format!("BX 0 1 1 0 k 20 20 }} 60 60 re f {BLUE} EX");
     row("r8_bx", &one("/Resources << >>", &bx, &[]), &[STOP], 0);
     let lc = format!("0 1 1 0 k 20 20 {{ 60 60 re f {BLUE}");
@@ -235,8 +235,8 @@ fn stops_where_gs_pdfwrite_stops() {
     // 10. Every other never-stops kind of the table on one input: a hexadecimal string with an
     // invalid character, an operator inside a text object, a form
     // `/OC` null, a `}` after a `{`, a kept `/N` state dictionary without `/AS`; on page 2 a widget
-    // with no field. (`[(A) <4Z> (B)] TJ` in the text object is a cut under S1-139 D1, which the
-    // kept `Square` stops: row 10d.)
+    // with no field.
+    //
     let content = format!(
         "0 0 0 1 k BT /H 20 Tf 14 TL 20 100 Td (A) <48G (B) (C)> Tj ET \
          /F0 Do {{ 0 1 1 0 k 20 20 60 60 re f }} {BLUE}"
@@ -279,26 +279,26 @@ fn stops_where_gs_pdfwrite_stops() {
     );
     row("r10c", &screen, &["-dPrinted=false", FLAT, STOP], 1);
 
-    // 10d. The catch-up with S1-127 (the coordinator's ruling): a hexadecimal string with an
-    // invalid character inside an array operand in a text object is a cut (S1-139 D1), on a page
-    // without annotations no stop (`h112-tj_in`, gs `pdfwrite` 0, `s1130_pw`); outside one it
-    // stops (`s1127_inner` `d_drop`, gs 1, `s1127_stop`).
+    // 10d. A hexadecimal string with an invalid character inside an array operand in a text
+    // object is a cut, on a page without annotations no stop (`h112-tj_in`, gs `pdfwrite` 0,
+    // `s1130_pw`); outside one it stops (`s1127_inner` `d_drop`, gs 1, `s1127_stop`).
+    //
     let font = "/Resources << /Font << /H 5 0 R >> >>";
     let tj_in = "0 0 0 1 k BT /H 20 Tf 20 100 Td [(A) <4Z> (B)] TJ ET";
     row("r10d_text", &one(font, tj_in, &[HELVETICA]), &[STOP], 0);
     let dash = "0 0 0 1 K 6 w [<4Z> 12] 0 d 20 60 m 180 60 l S";
     row("r10d_dash", &one("/Resources << >>", dash, &[]), &[STOP], 1);
 
-    // 11. S1-139 D5 (`s1139_cut` `c_rg_text` page 1): a cut in a text object with a print
-    // `Stamp` stops kept and flattened, and writes with the annotations removed.
+    // 11. A cut in a text object with a print `Stamp` stops kept and flattened, and
+    // writes with the annotations removed.
     let cut = cut_page(true);
     row("r11", &cut, &[STOP], 1);
     row("r11", &cut, &[FLAT, STOP], 1);
     row("r11", &cut, &[HIDE, STOP], 0);
 
-    // 12. S1-150 D3 (`s1150_annots`): after the cut the check stops on an annotation gs runs an
-    // appearance stream of: kept whatever its `/F` (`hidden` 1), not on a `Link` without `/AP`
-    // kept (`link` 0) or flattened (`linkp` 0).
+    // 12. After the cut the check stops on an annotation gs runs an appearance stream of: kept
+    // whatever its `/F` (`hidden` 1), not on a `Link` without `/AP` kept (`link` 0) or
+    // flattened (`linkp` 0).
     let uri = "/Border [0 0 0] /A << /S /URI /URI (https://example.org/) >>";
     let hidden = cut_with(&annot("Stamp", "/F 2 /AP << /N 7 0 R >>"));
     row("r12_hidden", &hidden, &[STOP], 1);
@@ -306,10 +306,10 @@ fn stops_where_gs_pdfwrite_stops() {
     let linkp = cut_with(&annot("Link", &format!("/F 4 {uri}")));
     row("r12_linkp", &linkp, &[FLAT, STOP], 0);
 
-    // 13. S1-162 D2 (c) (`s1162_cut`, `re_s1150_after`), one branch of the table of marks each:
-    // after a flattened cut nothing later stops (`k_fm`); after a kept cut `/Rect null` stops
-    // (`j_rectn`), an undefined kept `/F` and a widget `/Parent` do not (`j_fm`, `j_wm`); with no
-    // cut the widget `/Parent` stops (`kc_wm`).
+    //
+    //
+    //
+    //
     let corner = "/Rect [160 0 200 40] /AP << /N 9 0 R >>";
     let stamp_fm = format!("/Subtype /Stamp /F 99 0 R {corner}");
     let widget_m = format!("/Subtype /Widget /Parent 99 0 R /F 4 {corner}");
@@ -330,9 +330,9 @@ fn stops_where_gs_pdfwrite_stops() {
         1,
     );
 
-    // 14. S1-308 P2, D8 (`p2_flat`, `p2_cut`): a flattened `Link` with `/AP` whose `/Border` is a
-    // number stops (`la_num`), but not after a cut of the page content (`cut_k_num`); `/AP` without
-    // `/N` never stops (`ap_no_n`).
+    // 14. A flattened `Link` with `/AP` whose `/Border` is a number stops (`la_num`), but not after
+    // a cut of the page content (`cut_k_num`); `/AP` without `/N` never stops (`ap_no_n`).
+    //
     let bad = "/F 4 /C [1 0 0] /Border 4";
     let la_num = annotated(
         &annot("Link", &format!("{bad} /AP << /N 6 0 R >>")),
@@ -353,14 +353,14 @@ fn stops_where_gs_pdfwrite_stops() {
 /// A row of T3: the input name and bytes, the keys, the codes of `nullpage` and `txtwrite`.
 type Row<'a> = (&'a str, &'a [u8], &'a [&'a str], Option<i32>, Option<i32>);
 
-/// T3 of S1-139 (D4; measures `s1139_dev`, `s1139_cut`, `s1139_cut4`): `nullpage` and `txtwrite`
-/// with the switch before the input stop where gs does, `txtwrite` with no file; without it every
-/// row is 0. A kind on the page stops both; in a pattern cell only `txtwrite` (gs `nullpage` does
-/// not stop there); an undefined `/Annots` item stops `txtwrite`, which reads annotations for the
-/// check; a cut page stops with an annotation read, not without one or under
-/// `-dShowAnnots=false`. Catches the check not run on a device or run without the switch, a
-/// census reading annotations under `-dShowAnnots=false`, the pattern mark on `txtwrite` or
-/// missing on `nullpage`, `txtwrite` blind to annotations, the cut decision lost at the device.
+/// `nullpage` and `txtwrite` with the switch before the input stop where gs does, `txtwrite` with
+/// no file; without it every row is 0. A kind on the page stops both; in a pattern cell only
+/// `txtwrite` (gs `nullpage` does not stop there); an undefined `/Annots` item stops `txtwrite`,
+/// which reads annotations for the check; a cut page stops with an annotation read, not without
+/// one or under `-dShowAnnots=false`. Catches the check not run on a device or run without the
+/// switch, a census reading annotations under `-dShowAnnots=false`, the pattern mark on
+/// `txtwrite` or missing on `nullpage`, `txtwrite` blind to annotations, the cut decision lost at
+/// the device.
 #[test]
 fn nullpage_and_txtwrite_stop_where_gs_stops() {
     let d = dir("s1139-t3");
@@ -402,20 +402,20 @@ fn nullpage_and_txtwrite_stop_where_gs_stops() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// A row of T4 of S1-145: the input name and bytes, the device, the keys, the exit code.
+/// The input name and bytes, the device, the keys, the exit code.
 type DeviceRow<'a> = (&'a str, &'a [u8], &'a str, &'a [&'a str], i32);
 
-/// T4 of S1-145 (D2, D4; measures `s1145_polyline`, `s1145_sites`). A print `PolyLine` without
-/// `/AP` and `/Vertices` (`pl_nov_b0`) under the switch stops `nullpage`, `txtwrite` and the
-/// flattening `pdfwrite`, not `pdfwrite` keeping it; flattened without the switch it writes. A
-/// kind gs stops on in a text object of a print `Stamp` appearance, with a second `Stamp` after it
-/// (`x_rg` page 5), stops no device: the appearance is cut, and `pdfwrite` writes the page whole.
-/// Catches the flattening exemption of D4 lost, a census not stopping on the `PolyLine`, its stop
-/// raised in a kept run or without the switch, and a device stopping on an appearance cut. T6 of
-/// S1-179 (D2; measure `s1179_p1`, `v_pg_vodd`: `pw` 0, `pw_stop` 1): a print `Polygon` without
-/// `/AP` and with an odd `/Vertices` flattened writes without the switch and stops with it.
-/// Catches the `Polygon` note missing from the flattening exemption (flattening would refuse it
-/// as a repair).
+/// A print `PolyLine` without `/AP` and `/Vertices` (`pl_nov_b0`) under the switch stops
+/// `nullpage`, `txtwrite` and the flattening `pdfwrite`, not `pdfwrite` keeping it; flattened
+/// without the switch it writes. A kind gs stops on in a text object of a print `Stamp`
+/// appearance, with a second `Stamp` after it (`x_rg` page 5), stops no device: the appearance is
+/// cut, and `pdfwrite` writes the page whole. Catches the flattening exemption of D4 lost, a
+/// census not stopping on the `PolyLine`, its stop raised in a kept run or without the switch, and
+/// a device stopping on an appearance cut. A print `Polygon` without `/AP` and with an odd
+/// `/Vertices` flattened writes without the switch and stops with it. Catches the `Polygon` note
+/// missing from the flattening exemption (flattening would refuse it as a repair).
+///
+///
 #[test]
 fn polyline_and_appearance_cut_stop_where_gs_stops() {
     let d = dir("s1145-t4");
@@ -475,10 +475,10 @@ fn polyline_and_appearance_cut_stop_where_gs_stops() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// T3 of S1-149 (D2 (d); measure `s1149_bdc`, `b_arr`: `gpwstop` 1, `gnullstop` 0, `gpw` 0): a
-/// `BDC` whose property list is an array stops `pdfwrite` alone under the switch, naming the
+/// A `BDC` whose property list is an array stops `pdfwrite` alone under the switch, naming the
 /// note; `nullpage` goes on; without the switch `pdfwrite` writes the content whole (principle 1).
 /// Catches the mark read by the shared decision (`nullpage` stops) or not read by `pdfwrite`.
+///
 #[test]
 fn bdc_with_an_array_property_stops_pdfwrite_alone() {
     let d = dir("s1149-t3");
@@ -505,11 +505,11 @@ fn bdc_with_an_array_property_stops_pdfwrite_alone() {
     );
 }
 
-/// A page of `j_` of `docs/tasks/S1-150/method/s1150_gen.py` (`after_case`, `top`): a page-sized
-/// print annotation of `subtype` (object 5) whose appearance (object 6, with `/H` object 7) has
-/// `0.5 0.5 rg` in a text object if `cut` (page 1; page 2 without it), then a corner one of
-/// `subtype` (object 8) whose appearance (object 9) has `0.5 0.5 rg` at its top level; `keys` in
-/// both annotations.
+/// A page-sized print annotation of `subtype` (object 5) whose appearance (object 6, with `/H`
+/// object 7) has `0.5 0.5 rg` in a text object if `cut` (page 1; page 2 without it), then a
+/// corner one of `subtype` (object 8) whose appearance (object 9) has `0.5 0.5 rg` at its top
+/// level; `keys` in both annotations.
+///
 fn after_top(cut: bool, subtype: &str, keys: &str) -> Vec<u8> {
     let fault = if cut { "0.5 0.5 rg " } else { "" };
     let appearance = stream(
@@ -535,10 +535,10 @@ fn after_top(cut: bool, subtype: &str, keys: &str) -> Vec<u8> {
     )
 }
 
-/// A page of `k_`, `kc_` of `docs/tasks/S1-162/method/s1162_gen.py` and `j_` of
-/// `docs/tasks/S1-150/method/s1150_gen.py`: a page-sized print annotation of `first` (object 5)
-/// whose appearance (object 6, with `/H` object 7) has `0.5 0.5 rg` in a text object if `cut`,
-/// then the annotation with the keys `second` (object 8) and the corner appearance object 9.
+/// A page-sized print annotation of `first` (object 5) whose appearance (object 6, with `/H`
+/// object 7) has `0.5 0.5 rg` in a text object if `cut`, then the annotation with the keys
+/// `second` (object 8) and the corner appearance object 9.
+///
 fn after_mark(cut: bool, first: &str, second: &str) -> Vec<u8> {
     let fault = if cut { "0.5 0.5 rg " } else { "" };
     let appearance = stream(
@@ -566,13 +566,13 @@ fn after_mark(cut: bool, first: &str, second: &str) -> Vec<u8> {
     )
 }
 
-/// T4 of S1-150 (D4; measure `s1150_after`, `top`: gs `pwflat` page 1 0, page 2 1; `pwstop` 0 on
-/// both). Under `-dPreserveAnnots=false` a cut in the first flattened appearance ends the page's
-/// check: the second appearance's top-level fault does not stop (page 1), and stops with no cut
-/// (page 2). T5 of S1-162 (D2 (c); measure `s1162_cut`, `k_flat`: gs `pwstop` 0): so does it in
-/// the keeping route, where a `Polygon` is flattened too (outside `GS_KEPT`). Catches the later
-/// annotations checked after a cut, skipped without one, and checked after a cut in the keeping
-/// route.
+/// Under `-dPreserveAnnots=false` a cut in the first flattened appearance ends the page's check:
+/// the second appearance's top-level fault does not stop (page 1), and stops with no cut (page
+/// 2). So does it in the keeping route, where a `Polygon` is flattened too (outside `GS_KEPT`).
+/// Catches the later annotations checked after a cut, skipped without one, and checked after a
+/// cut in the keeping route.
+///
+///
 #[test]
 fn flattened_appearance_cut_ends_the_page_check() {
     let d = dir("s1150-t4");
@@ -612,16 +612,38 @@ fn flattened_appearance_cut_ends_the_page_check() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// T6 of S1-162 (D3; measure `s1162_cut`, `n_polygon`: gs `pwstop` 0): without an annotation key
-/// `pdfwrite` copies a print `Polygon` without `/AP`, and its `-dPDFSTOPONERROR` check does not
-/// refuse it for the missing appearance: exit 0, the annotation in the output. With an annotation
-/// key, which stamps it, the check answers its own appearance as the write draws it (S1-179 P2
-/// D10; measure `s1179_p2_keyed`, `n_polygon`: gs `pdfwrite -dPreserveAnnots=true
-/// -dPDFSTOPONERROR` exits 0 and writes the drawing): exit 0; one it does not draw (a text field
-/// whose value is on its parent alone, S1-308 P1 D8) the check refuses
-/// as before (S1-130 D4), as the write does. Catches the copy
-/// refused on the plain route, a drawn own appearance refused on the keyed one, or the keyed
-/// refusal dropped.
+/// Whether a form XObject of the file has `text` in its content.
+fn form_shows(bytes: &[u8], text: &str) -> bool {
+    let doc = common::open(bytes);
+    (1..100).any(|number| {
+        let Ok(Some(parsed)) = doc.get(ifpdf_model::ObjId::new(number, 0)) else {
+            return false;
+        };
+        let ifpdf_model::Body::Stream(stream) = &parsed.body else {
+            return false;
+        };
+        let mut content = Vec::new();
+        let mut work = ifpdf_model::filter::Work::new(1 << 20);
+        let read = doc.decode(stream, 1 << 20, &mut work, |chunk| {
+            content.extend_from_slice(chunk)
+        });
+        read.is_ok()
+            && stream.dict.get(b"Subtype").is_some()
+            && String::from_utf8_lossy(&content).contains(text)
+    })
+}
+
+/// Without an annotation key `pdfwrite` copies a print `Polygon` without `/AP`, and its
+/// `-dPDFSTOPONERROR` check does not refuse it for the missing appearance: exit 0, the annotation
+/// in the output. With an annotation key, which stamps it, the check answers its own appearance
+/// as the write draws it (gs `pdfwrite -dPreserveAnnots=true -dPDFSTOPONERROR` exits 0 and writes
+/// the drawing): exit 0, a text field whose value is on its parent alone too, with that value;
+/// one it does not draw (that field with a `/DA` that names a `/Pattern` space) the check refuses
+/// as before, as the write does. Catches the copy refused on the plain route, a drawn own
+/// appearance refused on the keyed one, or the keyed refusal dropped.
+///
+///
+///
 #[test]
 fn plain_pdfwrite_check_keeps_what_it_copies() {
     let d = dir("s1162-t6");
@@ -659,21 +681,28 @@ fn plain_pdfwrite_check_keeps_what_it_copies() {
         &["-dPreserveAnnots=true", STOP],
     );
     assert!(keyed.code == 0, "keyed: {} {}", keyed.code, keyed.err);
-    let undrawn = one(
-        "/Resources << >> /Annots [5 0 R]",
-        "0 g",
-        &[
-            &annot("Widget", "/FT /Tx /Parent 6 0 R /MK << /BG [0 1 0] >> /F 4"),
-            "<< /FT /Tx /T (f) /V (Abc) /Kids [5 0 R] >>",
-        ],
+    let field = |da: &str| {
+        let keys = format!("/FT /Tx /Parent 6 0 R /MK << /BG [0 1 0] >> /F 4 {da}");
+        one(
+            "/Resources << >> /Annots [5 0 R]",
+            "0 g",
+            &[
+                &annot("Widget", &keys),
+                "<< /FT /Tx /T (f) /V (Abc) /Kids [5 0 R] >>",
+            ],
+        )
+    };
+    let keys = ["-dPreserveAnnots=true", STOP];
+    let parent = run_device("pdfwrite", &d, "n_widget_parent", &field(""), &keys);
+    assert!(parent.code == 0, "parent: {} {}", parent.code, parent.err);
+    let out = d.join(format!("n_widget_parent-pdfwrite-{}.out", keys.join("_")));
+    let bytes = std::fs::read(out).expect("the output");
+    assert!(
+        form_shows(&bytes, "<416263> Tj"),
+        "the value (Abc) is not in the output"
     );
-    let refused = run_device(
-        "pdfwrite",
-        &d,
-        "n_widget_lost",
-        &undrawn,
-        &["-dPreserveAnnots=true", STOP],
-    );
+    let undrawn = field("/DA (/Pattern cs /Helv 10 Tf)");
+    let refused = run_device("pdfwrite", &d, "n_widget_lost", &undrawn, &keys);
     assert!(
         refused.code == 1
             && refused.err.contains(

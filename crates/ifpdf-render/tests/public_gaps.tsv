@@ -1,4 +1,4 @@
-# пробелы публичных наборов S1-34 (бриф S1-21): имя	режим	устройство	ppi	sha256 входа	размер	хеш пластин или ожидание. Пересчёт — только из эталонов gs.
+# имя	режим	устройство	ppi	sha256 входа	размер	хеш пластин или ожидание. Пересчёт — только из эталонов gs.
 wa-t1-base-127	normal	tiffsep	72	d15c2b42c6429cc96636edd06970915c223824f687fc29474bbbee21d8bd68ef	100x80	b473515b5ed6d3c5a4e04248df5053c9c639afae7c807a40512358727293313e
 wa-t1-base-127	normal	psdcmyk16	72	d15c2b42c6429cc96636edd06970915c223824f687fc29474bbbee21d8bd68ef	100x80	7fd943fff28ccae453adfbe0c0ac4a36a7b9357028c193245faa7a585069f41b
 wa-t1-base-127@300	normal	tiffsep	300	d15c2b42c6429cc96636edd06970915c223824f687fc29474bbbee21d8bd68ef	417x333	128cde225687193e4de695bfcf75c4df6ffeaa17c17483f3faa123cf9a45fcba

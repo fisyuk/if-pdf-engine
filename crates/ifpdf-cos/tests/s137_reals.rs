@@ -1,9 +1,9 @@
-//! S1-37, B3 (R8): the fast parse of a real on all tokens of the corpus — the same `f64` as
-//! `str::parse`. Ignored: the corpus is the folders of `PDFE_REALS_CORPUS` (separated by `:`), the
-//! `.pdf` and `.ai` files; only numbers are printed (files, tokens, streams), the tokens are not.
-//! The lexer goes over the streams with PDF syntax (`syntax`): binary streams (images, fonts,
-//! profiles) hold no tokens, and an unclosed `(` in binary data with a one-byte backtrack makes the
-//! pass quadratic.
+//! The fast parse of a real on all tokens of the corpus — the same `f64` as `str::parse`. Ignored:
+//! the corpus is the folders of `PDFE_REALS_CORPUS` (separated by `:`), the `.pdf` and `.ai` files;
+//! only numbers are printed (files, tokens, streams), the tokens are not. The lexer goes over the
+//! streams with PDF syntax (`syntax`): binary streams (images, fonts, profiles) hold no tokens, and
+//! an unclosed `(` in binary data with a one-byte backtrack makes the pass quadratic.
+//!
 
 use std::path::{Path, PathBuf};
 

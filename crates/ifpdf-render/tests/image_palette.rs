@@ -1,7 +1,7 @@
-//! The Indexed table of `/Interpolate` (diff review of S1-17 part 3, item 5; reviewer's probes p1,
-//! p2): read by the same code as in the colour conversion (`ifpdf-color`). Relations: a short table
-//! with `/Interpolate` and without — drawn as the table padded with zeros, with one and the same
-//! drawn note (S1-148 D7); a long table — as a table of exactly the needed length.
+//! The Indexed table of `/Interpolate`: read by the same code as in the colour conversion
+//! (`ifpdf-color`). Relations: a short table with `/Interpolate` and without — drawn as the table
+//! padded with zeros, with one and the same drawn note; a long table — as a table of exactly the
+//! needed length.
 
 mod common;
 
@@ -35,9 +35,9 @@ fn go(bytes: &[u8], draft: bool) -> Result<Rendered, Error> {
     render(&doc, &page, &options)
 }
 
-/// A short table (S1-148 D7; the coordinator's ruling on its step 7 stop): with `/Interpolate` and
-/// without, as a string and as a stream, the image is drawn as the same page with the table padded
-/// with zeros to (hival + 1)·m bytes, and both paths carry the same drawn note; the 'draft' — `Ok`.
+/// A short table: with `/Interpolate` and without, as a string and as a stream, the image is drawn
+/// as the same page with the table padded with zeros to (hival + 1)·m bytes, and both paths carry
+/// the same drawn note; the 'draft' — `Ok`.
 #[test]
 fn short_table_is_the_same_repair_with_interpolate() {
     const NOTE: &str = "Do: image: Indexed table is shorter than (hival + 1)·m bytes";
@@ -69,11 +69,11 @@ fn short_table_is_the_same_repair_with_interpolate() {
     }
 }
 
-/// A long table — the first (hival + 1)·m bytes (S1-15, measurement V5): the drawing as for a table
-/// of exactly the needed length, with `/Interpolate` and without, as a string and as a stream; on
-/// both paths the same warning 'Indexed table longer than…' (the shared reading `lookup_table`; the
-/// coordinator's decisions on the repeated review of part 3, item 5), for the exact one — without
-/// it.
+/// A long table — the first (hival + 1)·m bytes: the drawing as for a table of exactly the needed
+/// length, with `/Interpolate` and without, as a string and as a stream; on both paths the same
+/// warning 'Indexed table longer than…' (the shared reading `lookup_table`), for the exact one —
+/// without it.
+///
 #[test]
 fn long_table_is_its_first_bytes() {
     let longer = |r: &Rendered| {
@@ -104,8 +104,8 @@ fn long_table_is_its_first_bytes() {
 
 /// `/Interpolate` of Indexed with a Lab base (and ICCBased): the entry byte is scaled to the
 /// component range of the base (ISO 32000-1 §8.6.6.3), and the filter output is in [0, 1]; the
-/// hint (ISO 32000-2 §8.9.5.3, Table 87) is not followed there (S1-280 S8): the page equals the same
-/// page without `/Interpolate`, with the `pdf.by_standard` note; with a DeviceGray base — drawn.
+/// hint (ISO 32000-2 §8.9.5.3, Table 87) is not followed there: the page equals the same page
+/// without `/Interpolate`, with the `pdf.by_standard` note; with a DeviceGray base — drawn.
 #[test]
 fn interpolate_on_lab_base_drawn_without_it() {
     let lab = |interpolate: bool| {

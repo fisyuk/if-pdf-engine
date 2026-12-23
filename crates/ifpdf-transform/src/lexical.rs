@@ -4,11 +4,11 @@
 //! §8.4.1 (RelativeColorimetric), for a hidden form and a nested form — the caller's intent, spaces
 //! and overprint ([`Caller`]).
 //!
-//! P1a converts here DeviceRGB without `/DefaultRGB` in the scope (S1-72: the Device spaces that
-//! the target's model converts — DeviceRGB at CMYK and gray, DeviceCMYK at gray and RGB); the
-//! scope's `/Default*`, other convertible spaces by resource name, images and `sh` in a convertible
-//! space, patterns, Type 3 fonts and `sc` in the caller's convertible space — `transform.not_ready`
-//! with a place (item 10 of the brief: a refusal, not a half).
+//! P1a converts here DeviceRGB without `/DefaultRGB` in the scope (the Device spaces that the
+//! target's model converts — DeviceRGB at CMYK and gray, DeviceCMYK at gray and RGB); the scope's
+//! `/Default*`, other convertible spaces by resource name, images and `sh` in a convertible space,
+//! patterns, Type 3 fonts and `sc` in the caller's convertible space — `transform.not_ready` with a
+//! place (a refusal, not a half).
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -61,7 +61,7 @@ pub(crate) type Seen = BTreeSet<(ObjId, Name, bool, Caller, Option<bool>)>;
 /// `page_defaults` — the `/Default*` of the pages from which the stream is reachable. The work is
 /// counted in `out.work`: beyond `limits.work` the traversal ends with the refusal `pdf.limit` with
 /// a place — the stream where the limit was exceeded. `chain` — the nearest effective CIE group of
-/// the traversal's model: `Some(profile P)` (T6 (a), brief P1v, item 3).
+/// the traversal's model: `Some(profile P)`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn walk(
     doc: &Document,
@@ -273,9 +273,9 @@ pub(crate) fn walk(
                     }
                     Some(b"Pattern") | None => Space::Other,
                     Some(other) => {
-                        // Spot colourants (S1-52 P1g, item 4): an entry that the spot colourants
-                        // step replaces — without colour rules; any `/Default*` of the scope is a
-                        // refusal (to be safe).
+                        // Spot colourants: an entry that the spot colourants step replaces —
+                        // without colour rules; any `/Default*` of the scope is a refusal (to be
+                        // safe).
                         let replaced = res_entry(doc, id, other).and_then(|entry| {
                             colors
                                 .inks
@@ -430,12 +430,12 @@ pub(crate) fn walk(
     }
 }
 
-/// The `/Group` of the stream `id` without calls (brief P1v, item 3) — by the value of `blend` and
-/// isolation, as in the pass: `None` — a refusal at an effective group ≠ the target; `Replace` — an
-/// edit of `/CS`; `Keep` — the T6 (a) chain. `defaults` — the `/Default*` in the scope (its own
-/// or the pages'): a Device group under them and the `Replace` write are a refusal, as the
-/// `/Default*` rule of the pass (here — by presence: a conversion in such a scope is a refusal
-/// anyway). Returns the T6 (a) chain for the stream.
+/// The `/Group` of the stream `id` without calls — by the value of `blend` and isolation, as in the
+/// pass: `None` — a refusal at an effective group ≠ the target; `Replace` — an edit of `/CS`;
+/// `Keep` — the T6 (a) chain. `defaults` — the `/Default*` in the scope (its own or the pages'): a
+/// Device group under them and the `Replace` write are a refusal, as the `/Default*` rule of the
+/// pass (here — by presence: a conversion in such a scope is a refusal anyway). Returns the T6 (a)
+/// chain for the stream.
 fn group(
     doc: &Document,
     colors: &mut Colors<'_>,

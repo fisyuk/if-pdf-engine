@@ -1,19 +1,19 @@
-//! Substitution of a non-embedded simple font (brief S1-41, R6, R12): the file of the engine map
-//! (Liberation 2.1.5, decision 2026-11-28) by the `/BaseFont` and `/Flags` of the descriptor. One
-//! function for the renderer (`ifpdf-font`) and for the information (`ifpdf-info`): the choice is
-//! made without rendering (principle 2).
+//! Substitution of a non-embedded simple font: the file of the engine map (Liberation 2.1.5,
+//! decision 2026-11-28) by the `/BaseFont` and `/Flags` of the descriptor. One function for the
+//! renderer (`ifpdf-font`) and for the information (`ifpdf-info`): the choice is made without
+//! rendering (principle 2).
 //!
-//! The rule follows the gs 10.08.0 grid with the reference map (`docs/tasks/S1-41/measurements.md`,
-//! step 1.1; 500 cases; ISO 32000-1 §9.6.1, NOTE 3: the substitution is set by the implementation):
+//! The rule follows the gs 10.08.0 grid with the reference map (500 cases; ISO 32000-1 §9.6.1, NOTE
+//! 3: the substitution is set by the implementation):
 //!
 //! 1. The exact `Symbol`, `ZapfDingbats` have their own Type 1 substitute font with the built-in
-//!    encoding D.5, D.6, and for ZapfDingbats also the AFM codes 128–141 (S1-74 P3; brief S1-74,
-//!    R5; [`SYMBOLIC`], not the map rows). With a subset prefix (`ABCDEF+Symbol`) the choice is by
-//!    flags, like other prefixed names (decision 2026-12-01; gs does the same with the symbolic map
-//!    rows, `docs/tasks/S1-74/measurements.md` §1.1, 3.3).
+//!    encoding D.5, D.6, and for ZapfDingbats also the AFM codes 128–141 ([`SYMBOLIC`], not the map
+//!    rows). With a subset prefix (`ABCDEF+Symbol`) the choice is by flags, like other prefixed
+//!    names (decision 2026-12-01; gs does the same with the symbolic map rows).
+//!
 //! 2. An exact name in the map: the map file.
-//! 3. The alias `Helv` is `Helvetica` (the gs alias table, `research/25` §15.1 item 4; other names
-//!    of the grid are not reduced by aliases).
+//! 3. The alias `Helv` is `Helvetica` (the gs alias table; other names of the grid are not reduced
+//!    by aliases).
 //! 4. Otherwise by flags (§15.1 item 5): FixedPitch gives Courier, else Serif gives Times, else
 //!    Helvetica; Italic gives oblique; bold only by ForceBold. A subset prefix is not reduced by
 //!    the map: a prefixed name is also by flags. No descriptor means flags 0.
@@ -30,13 +30,13 @@ const FORCE_BOLD: i64 = 0x40000;
 /// The gs aliases measured on grid 1.1: a name to a map name.
 const ALIASES: [(&[u8], &[u8]); 1] = [(b"Helv", b"Helvetica")];
 
-/// The substitute file of a non-embedded CID font (brief S1-41, R7, R9): PDFE CJK Sans, the bytes
-/// are in `ifpdf-font` (`fonts/cjk/`).
+/// The substitute file of a non-embedded CID font: PDFE CJK Sans, the bytes are in `ifpdf-font`
+/// (`fonts/cjk/`).
 pub const CJK_FILE: &str = "PDFECJKSans-Regular.ttf";
 
-/// The substitute fonts of non-embedded Symbol and ZapfDingbats (brief S1-74, R4, R5): the exact
-/// `/BaseFont` gives a Type 1 file of `ifpdf-font` (`fonts/symbol/`). The Liberation map does not
-/// hold them.
+/// The substitute fonts of non-embedded Symbol and ZapfDingbats: the exact `/BaseFont` gives a
+/// Type 1 file of `ifpdf-font` (`fonts/symbol/`). The Liberation map does not hold them.
+///
 pub const SYMBOLIC: [(&[u8], &str); 2] = [
     (b"Symbol", "PDFESymbol-Regular.pfa"),
     (b"ZapfDingbats", "PDFEDingbats-Regular.pfa"),
@@ -51,11 +51,11 @@ pub enum Substitute {
     Alias(&'static str),
     /// By the descriptor flags: a map file; the renderer fits the width (§15.1 item 6).
     Flags(&'static str),
-    /// The exact `Symbol`, `ZapfDingbats`: a Type 1 file of [`SYMBOLIC`] (brief S1-74, R5).
+    /// The exact `Symbol`, `ZapfDingbats`: a Type 1 file of [`SYMBOLIC`].
     Symbolic(&'static str),
     /// No substitution: a map without the names for substitution by flags.
     Refused,
-    /// A non-embedded CID font: [`CJK_FILE`] (by Ilya's decision of 2026-12-01).
+    /// A non-embedded CID font: [`CJK_FILE`].
     Cjk,
 }
 

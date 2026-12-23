@@ -1,5 +1,5 @@
-//! The transfer core (brief S1-33, A2): copy fidelity, shared objects, numbers, cycles, R4, another
-//! target, rollback, a freed copy, limits, an external stream, the target version.
+//! The transfer core: copy fidelity, shared objects, numbers, cycles, R4, another target, rollback,
+//! a freed copy, limits, an external stream, the target version.
 //!
 //! In each case the target is checked in memory and after a `Classic` write and a new open:
 //! `changed()` is exactly the expected, the untouched objects of the target are the same bytes.
@@ -486,7 +486,7 @@ fn freed_copy_is_refused() {
     assert_eq!(changed(&target), before);
 }
 
-/// S1-214 T2: the published transfer hooks give their whole refusals. `refuse_external` on each
+/// The published transfer hooks give their whole refusals. `refuse_external` on each
 /// external-data key. Then, on the source of [`freed_copy_is_refused`], in one target batch:
 /// `Session::alive` on the registry copy of 7, and `Done::check_used` of a session whose write
 /// refers to source page 3, copied before by `pages`. `Done::used` holds only such page (and R4

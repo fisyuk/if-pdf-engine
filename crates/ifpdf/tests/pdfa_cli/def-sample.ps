@@ -1,16 +1,16 @@
 %!
-% Own PDF/A definition sample for S1-86, built from the behaviour description
-% docs/research/33_gs_pdfa_def.md, sections 2-3 (own names and texts).
+% Own PDF/A definition sample built from the behaviour of Ghostscript
+% on such files (own names and texts).
 % A user edits the title, the profile path and the condition identifier.
 
 [ /Title (Own PDF/A definition sample) /DOCINFO pdfmark
 
-% Profile path, relative to the current folder (research/33, section 4.2).
+% Profile path, relative to the current folder.
 /OwnProfilePath (crates/ifpdf-color/profiles/sRGB.icc) def
 
 [ /_objdef {own_icc} /type /stream /OBJ pdfmark
 
-% /N computed from the command line (research/33, section 3.1).
+% /N computed from the command line.
 [ {own_icc} <<
   systemdict /ColorConversionStrategy known {
     systemdict /ColorConversionStrategy get cvn
@@ -51,7 +51,7 @@
   } if
 >> /PUT pdfmark
 
-% The profile under an error trap (research/33, section 3.2).
+% The profile under an error trap.
 [ {own_icc} { OwnProfilePath (r) file } stopped {
   (Own sample: cannot open the profile named by OwnProfilePath;\n) print
   (the output intent is not written.\n) print

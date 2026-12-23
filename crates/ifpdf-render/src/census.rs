@@ -1,7 +1,7 @@
-//! The not-ready by task (brief S1-14, R2, R10; S1-15, R11; S1-18, R11; S1-24, R12): the census
-//! flags whose task is not ready (R4 with stroke, R5, R7 and R8 are ready), the not-ready kinds of
-//! colour conversion (`R5+`), the gs colour conversion complaints ('Ilya') and the refusals of font
-//! drawing — with kinds.
+//! The not-ready by task: the census flags whose task is not ready (R4 with stroke, R5, R7 and R8
+//! are ready), the not-ready kinds of colour conversion (`R5+`), the gs colour conversion
+//! complaints ('Ilya') and the refusals of font drawing — with kinds.
+//!
 
 use std::collections::BTreeSet;
 
@@ -13,42 +13,42 @@ pub struct Missing {
     /// 'R5+', 'R6', …, 'Ilya', 'font not drawn': an internal key, never printed ([`words`]).
     pub task: &'static str,
     pub features: Vec<Feature>,
-    /// The kinds after the pass (brief S1-15, R11): the unfinished colour conversion kinds of
-    /// `R5+`,
-    /// gs colour conversion complaints of 'Ilya'; the text has no file lines. For census features
-    /// it is
-    /// empty. At most 16 kinds, then 'N more' (diff review of S1-18 step 4, N6).
+    /// The kinds after the pass: the unfinished colour conversion kinds of `R5+`, gs colour
+    /// conversion complaints of 'Ilya'; the text has no file lines. For census features it is
+    /// empty. At most 16 kinds, then 'N more'.
+    ///
+    ///
     pub kinds: Vec<String>,
 }
 
-/// The key of the font refusals the engine does not draw, and its words (brief S1-255, I10).
+/// The key of the font refusals the engine does not draw, and its words.
 pub(crate) const FONT: &str = "font not drawn";
 /// The words of every work key.
 const NOT_SUPPORTED: &str = "not supported yet";
 /// The words of the 'Ilya' group: the repairs that fail the page.
 const NOT_REPAIRED: &str = "not repaired";
-/// The words of the work keys that name a subject: what is not drawn stays named (the
-/// coordinator's ruling after run 2 of S1-255). In this order after [`NOT_SUPPORTED`].
+/// The words of the work keys that name a subject: what is not drawn stays named. In
+/// this order after [`NOT_SUPPORTED`].
 const SUBJECTS: [(&str, &str); 1] = [(
     crate::device::TILING_LATER,
     "not supported yet: tiling pattern",
 )];
-/// The end of every `render.not_ready` text (brief S1-255, I9): in draft mode the not-ready
-/// features are skipped and the 'Ilya' group is drawn repaired. Never in `render.draft`.
+/// The end of every `render.not_ready` text: in draft mode the not-ready features are
+/// skipped and the 'Ilya' group is drawn repaired. Never in `render.draft`.
 pub const DRAFT_HINT: &str = "; draft mode draws the page (-difPDFDraft on the command line)";
 
-/// The place of a task key in the list: `R5+` (the R5 kinds not measured by step 0 of S1-15),
-/// R6…R11 and `R11+` (the numbers S — `research/19` §7 and the board), then 'Ilya', then the keys
-/// that are not here, by the key. `None` — the flag is ready (R4 with stroke S1-24, R5, R7, R8;
-/// R11 — layers from part 1 of S1-21, the annotations kind — from part 2).
+/// The place of a task key in the list: `R5+`, R6…R11 and `R11+`, then 'Ilya', then the keys that
+/// are not here, by the key. `None` — the flag is ready.
+///
+///
 fn rank(task: &str) -> Option<u8> {
     Some(match task {
         "R4" | "R5" | "R7" | "R8" | "R11" | "R11 layers" => return None,
         "R5+" => 5,
         "R6" => 6,
         "R7+" => 7,
-        // R10 is ready (brief S1-20, step 4; 16 bit — S1-30); the kinds without a model and step 5
-        // — their own keys.
+        // R10 is ready; the kinds without a model and step 5 — their own keys.
+        //
         "R9" | "R9 tiling" => 9,
         "R10" => return None,
         "R10+" => 10,
@@ -58,9 +58,9 @@ fn rank(task: &str) -> Option<u8> {
     })
 }
 
-/// The user words of a task key (brief S1-255, I10): "not repaired" for the 'Ilya' group, "font
-/// not drawn" for the font refusals, "not supported yet" for every other key, with its subject
-/// where the key names one (the tiling pattern's). The only source of the printed group names.
+/// The user words of a task key: "not repaired" for the 'Ilya' group, "font not drawn" for the
+/// font refusals, "not supported yet" for every other key, with its subject where the key names
+/// one (the tiling pattern's). The only source of the printed group names.
 pub fn words(task: &str) -> &'static str {
     match task {
         "Ilya" => NOT_REPAIRED,
@@ -86,8 +86,8 @@ pub struct Entry {
 /// The groups `missing` joined by their [`words`], in the order "not supported yet" (the
 /// groups with a subject after it), "not repaired", "font not drawn"; the features and kinds of
 /// each entry keep the order of the groups, and their `<n> more` counts are summed into one kind
-/// at the end of the entry (diff review B4): `up to <n> more` where the entry joins several
-/// groups, whose hidden kinds may repeat each other or a kind shown (re-review F6).
+/// at the end of the entry: `up to <n> more` where the entry joins several groups, whose hidden
+/// kinds may repeat each other or a kind shown.
 pub fn entries(missing: &[Missing]) -> Vec<Entry> {
     let mut out: Vec<Entry> = Vec::new();
     let order = std::iter::once(NOT_SUPPORTED)
@@ -132,10 +132,10 @@ fn more_count(kind: &str) -> Option<usize> {
     kind.strip_suffix(" more")?.parse().ok()
 }
 
-/// The R9 flags that are ready after part 3 of S1-19 (brief S1-19, R9): the shadings of all seven
-/// types and the shading pattern (the type of its shading — by its own flag). In the compositor a
-/// shading is drawn since step 5g of S1-20: the segments of the painter (`shading::fill::Canvas`)
-/// of all types go to the compositor — a new type drawn through it is ready there too.
+//
+//
+//
+//
 const READY_R9: [Feature; 10] = [
     Feature::ShadingFunction,
     Feature::ShadingAxial,
@@ -145,7 +145,7 @@ const READY_R9: [Feature; 10] = [
     Feature::ShadingCoons,
     Feature::ShadingTensor,
     Feature::ShadingPattern,
-    // The tiling patterns (brief S1-49, part 3).
+    // The tiling patterns.
     Feature::TilingColored,
     Feature::TilingUncolored,
 ];
@@ -153,22 +153,22 @@ const READY_R9: [Feature; 10] = [
 /// The unfinished work of `features` by task; empty means a page with them is ready to render,
 /// but for the kinds the page's run leaves out: they are named here, so that a
 /// caller refusing by its own flag (the black step of the gs raster command, the flattening's
-/// census) names its kind, and the page's own census ([`missing_of`]) skips them. Under the
-/// compositor
-/// there is no unfinished work of its own: it composes images, text, path strokes and shadings
-/// (steps 5a–5d of S1-20), tiling patterns since part 3 of S1-49, and the stroke with a shading
-/// pattern since P2 of S1-73 (brief, T4); its kinds without a model come after the pass.
+/// census) names its kind, and the page's own census ([`missing_of`]) skips them.
+///
+///
+///
+///
 pub fn missing(features: &BTreeSet<Feature>) -> Vec<Missing> {
     group(features.iter().map(|&feature| (feature.task(), feature)))
 }
 
-/// S1-263 P5-6, P5-7: a show whose CMap the font engine refuses is left out by the render (record
-/// `font`); an annotation drawn by gs's own means, a `/FixedPrint` without usable media, and the
-/// `/CA`, `/ca`, `/BM` of a PDF 2.0 annotation are handled by the run (left out with
-/// `annotation_appearance`, or `/BM` set and `/CA`, `/ca` ignored by Table 166). The page's census
-/// skips them before and after the pass; the flags stay for `info`, the census CSV and the crates
-/// that read them, and [`missing`] names them (the coordinator's ruling of S1-263 P5: a refusal
-/// with an empty reason is a defect).
+/// A show whose CMap the font engine refuses is left out by the render (record `font`); an
+/// annotation drawn by gs's own means, a `/FixedPrint` without usable media, and the `/CA`, `/ca`,
+/// `/BM` of a PDF 2.0 annotation are handled by the run (left out with `annotation_appearance`, or
+/// `/BM` set and `/CA`, `/ca` ignored by Table 166). The page's census skips them before and after
+/// the pass; the flags stay for `info`, the census CSV and the crates that read them, and
+/// [`missing`] names them (a refusal with an empty reason is a defect).
+///
 fn left_out(feature: Feature) -> bool {
     matches!(
         feature,
@@ -179,11 +179,11 @@ fn left_out(feature: Feature) -> bool {
     )
 }
 
-/// The unfinished work of a page by its run `outcome` (QUEUE line 1032): [`missing`] of its
-/// features, the 'Ilya' group with the kinds of its gs repairs that fail the page
-/// (`default_space (<kind>)` of brief S1-34, R10, among them), at most the `KINDS` limit (16),
+/// The unfinished work of a page by its run `outcome`: [`missing`] of its features, the 'Ilya'
+/// group with the kinds of its gs repairs that fail the page, at most the `KINDS` limit (16),
 /// then 'N more'. The group exists only by the flag `gs_repair`; a drawn kind (a measured gs
 /// repair kind is drawn as gs) neither sets it nor is named.
+///
 pub fn missing_of(outcome: &ifpdf_content::Outcome) -> Vec<Missing> {
     let page: BTreeSet<Feature> = (outcome.features.iter().copied())
         .filter(|&feature| !left_out(feature))
@@ -238,20 +238,20 @@ fn group(items: impl IntoIterator<Item = (&'static str, Feature)>) -> Vec<Missin
         if task == "R9" && READY_R9.contains(&feature) {
             continue;
         }
-        // A stroke with a pattern (brief S1-24, R10 item 8) — S1-19 paints the stroke region with
-        // the shading; a tiling pattern stays 'R9 tiles' through its own flag.
+        //
+        //
         if task == "S1-19" && feature == Feature::StrokePattern {
             continue;
         }
-        // S1-166 P1 D5: a transfer function in an ExtGState is ignored by the standard (ISO
-        // 32000-2 3.15, 10.5); the page function turns the feature into `pdf.by_standard`.
+        // A transfer function in an ExtGState is ignored by the standard (ISO 32000-2 3.15,
+        // 10.5); the page function turns the feature into `pdf.by_standard`.
         if feature == Feature::Transfer {
             continue;
         }
-        // S1-184 D3, S1-201 D1: the colourant a DeviceN naming `All` pushes beyond the capacity,
-        // and a colourant of a colour space written in an inline image beyond it, is drawn as gs
-        // draws it (no plate on a plate target, through its alternate where the target lacks it);
-        // the feature stays for the flattening raster, `info` and the census CSV.
+        // The colourant a DeviceN naming `All` pushes beyond the capacity, and a colourant of a
+        // colour space written in an inline image beyond it, is drawn as gs draws it (no plate on
+        // a plate target, through its alternate where the target lacks it); the feature stays for
+        // the flattening raster, `info` and the census CSV.
         if feature == Feature::InkDrop {
             continue;
         }
@@ -275,8 +275,8 @@ fn group(items: impl IntoIterator<Item = (&'static str, Feature)>) -> Vec<Missin
     groups.into_iter().map(|(_, group)| group).collect()
 }
 
-/// A drawing refusal (brief S1-18, R11): the task key ('Ilya', 'R8+', [`FONT`]), the flag and the
-/// kind without file lines. The drawing is skipped, the pass runs to the end.
+/// A drawing refusal: the task key ('Ilya', 'R8+', [`FONT`]), the flag and the kind without file
+/// lines. The drawing is skipped, the pass runs to the end.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub(crate) struct Refused {
     pub(crate) task: &'static str,
@@ -288,12 +288,12 @@ pub(crate) struct Refused {
 /// outside the map every one has its own kind).
 pub(crate) const KINDS: usize = 16;
 
-/// The not-ready after the pass (brief S1-15, R11; S1-18, R11): the flags met by the device; the
-/// not-ready kinds of colour conversion — `R5+` with the colour space flag and the kinds `unready`;
-/// the gs colour conversion complaints `repairs` — 'Ilya', `gs_repair`, with the kinds; the
-/// not-ready kinds of images `images` (brief S1-17, R3, R16) — 'R7+ (S1-17)' with the flag `image`;
-/// the drawing refusals `refused` — by their own label with the kind. The refusing gs repair kinds
-/// of the content `content` ([`refusing_kinds`]) fill the 'Ilya' group, never create it.
+/// The not-ready after the pass: the flags met by the device; the not-ready kinds of colour
+/// conversion — `R5+` with the colour space flag and the kinds `unready`; the gs colour conversion
+/// complaints `repairs` — 'Ilya', `gs_repair`, with the kinds; the not-ready kinds of images
+/// `images` — 'R7+' with the flag `image`; the drawing refusals `refused` — by their own label with
+/// the kind. The refusing gs repair kinds of the content `content` ([`refusing_kinds`]) fill the
+/// 'Ilya' group, never create it.
 pub(crate) fn after_pass(
     features: &BTreeSet<Feature>,
     unready: &BTreeSet<Feature>,
@@ -359,8 +359,8 @@ pub(crate) fn kind_text(task: &'static str, feature: Feature, kind: Option<&str>
 }
 
 /// The list as a line, by [`entries`]: `not supported yet: icc, page_group (kind); not repaired:
-/// (kind)`. A feature name starting `gs_` is not printed (brief S1-255, I10). The source of
-/// `render.not_ready` (with [`DRAFT_HINT`] after it) and of `render.draft` (without).
+/// (kind)`. A feature name starting `gs_` is not printed. The source of `render.not_ready` (with
+/// [`DRAFT_HINT`] after it) and of `render.draft` (without).
 pub fn list(missing: &[Missing]) -> String {
     entries(missing)
         .iter()
@@ -388,9 +388,9 @@ pub fn list(missing: &[Missing]) -> String {
 mod tests {
     use super::*;
 
-    /// The order of the known tasks — `R5+`, R6…R11, 'Ilya'; the flags R4 and R5 are not included
-    /// (S1-15 draws them; the expectation of S1-14 was changed by A1 of the brief S1-15), the
-    /// stroke too (S1-24 draws it; the expectation was changed by R12 of the brief S1-24).
+    /// The order of the known tasks — `R5+`, R6…R11, 'Ilya'; the flags R4 and R5 are not
+    /// included, the stroke too.
+    ///
     #[test]
     fn order_and_labels() {
         let features: BTreeSet<Feature> = [
@@ -425,9 +425,9 @@ mod tests {
         assert!(super::missing(&ready).is_empty());
     }
 
-    /// The compositor is on: text, images, stroke of paths and text, shadings of all types are
-    /// ready (steps 5a–5g), tiling patterns — since part 3 of S1-49, a stroke with a shading
-    /// pattern — since P2 of S1-73 (T4); without the compositor — only its own task.
+    //
+    //
+    //
     #[test]
     fn compositor_holds_tiling() {
         let plain: BTreeSet<Feature> = [
@@ -443,8 +443,8 @@ mod tests {
         let mut composing = plain.clone();
         composing.insert(Feature::GsCompositor);
         assert!(missing(&composing).is_empty());
-        // Shadings of all seven types and the shading pattern are ready since part 3 of S1-19, in
-        // the compositor — since step 5g.
+        //
+        //
         let shadings = [
             Feature::ShadingFunction,
             Feature::ShadingAxial,
@@ -464,8 +464,8 @@ mod tests {
             "{}",
             list(&missing(&composing))
         );
-        // Tiling patterns in the compositor are ready (brief S1-49, part 3), a stroke with a
-        // shading pattern — since P2 of S1-73 (T4).
+        //
+        //
         composing.insert(Feature::TilingColored);
         composing.insert(Feature::TilingUncolored);
         assert!(
@@ -479,8 +479,8 @@ mod tests {
             "{}",
             list(&missing(&composing))
         );
-        // A stroke of paths (S1-24) in the compositor is ready (step 5v), a stroke of text — step
-        // 5g.
+        // A stroke of paths in the compositor is ready (step 5v), a stroke of text — step 5g.
+        //
         let mut stroked = plain.clone();
         stroked.insert(Feature::Stroke);
         stroked.insert(Feature::TextStroke);
@@ -489,8 +489,8 @@ mod tests {
         assert!(missing(&stroked).is_empty(), "{}", list(&missing(&stroked)));
     }
 
-    /// An item with kinds and no feature (the proof refusal of S1-78-P3) prints one space
-    /// before the bracket; an item with features prints as before.
+    /// An item with kinds and no feature prints one space before the bracket; an item
+    /// with features prints as before.
     #[test]
     fn item_without_features_has_one_space() {
         let item = |features: Vec<Feature>| Missing {
@@ -532,8 +532,8 @@ mod tests {
         assert!(after_pass(&BTreeSet::new(), &BTreeSet::new(), &[], &[], &[], &[], &[]).is_empty());
     }
 
-    /// The font drawing refusals (brief S1-18, R11): the own label, the flag and the kind; 'Ilya'
-    /// shares a group with the gs complaints, the kinds are not doubled.
+    /// The font drawing refusals: the own label, the flag and the kind; 'Ilya' shares a group
+    /// with the gs complaints, the kinds are not doubled.
     #[test]
     fn refused_fonts_keep_kinds() {
         let refused = |task, feature, kind: &str| Refused {
@@ -564,10 +564,10 @@ mod tests {
         );
     }
 
-    /// T2 of S1-96 (QUEUE line 1032): the refusal before the pass names the refusing gs repair
-    /// kinds of the page, at most [`KINDS`] and 'N more', each once, `default_space (…)` among
-    /// them; a drawn kind and its summary are not named. Catches an unbounded or repeated refusal
-    /// text on a page with 10⁵ repairs and the summary of a drawn kind leaking in.
+    /// The refusal before the pass names the refusing gs repair kinds of the page, at most
+    /// [`KINDS`] and 'N more', each once, `default_space (…)` among them; a drawn kind and its
+    /// summary are not named. Catches an unbounded or repeated refusal text on a page with 10⁵
+    /// repairs and the summary of a drawn kind leaking in.
     #[test]
     fn missing_of_names_refusing_kinds() {
         let note = |text: &str| ifpdf_model::Warning {
@@ -602,9 +602,9 @@ mod tests {
         assert_eq!(missing[0].kinds, expected);
     }
 
-    /// 10⁵ fonts outside the map — 10⁵ different kinds (diff review of S1-18 step 4, N6): the list
-    /// has the first [`KINDS`] in order of refusals and 'N more'; a repeat of a kind is not
-    /// counted.
+    /// 10⁵ fonts outside the map — 10⁵ different kinds: the list has the first [`KINDS`] in order
+    /// of refusals and 'N more'; a repeat of a kind is not counted.
+    ///
     #[test]
     fn many_kinds_are_counted() {
         let n = 100_000;
@@ -629,9 +629,9 @@ mod tests {
         assert_eq!(kinds[KINDS], format!("{} more", n - KINDS));
     }
 
-    /// B4 of the S1-255 diff review: groups joined into one entry sum their `<n> more` counts,
-    /// equal ones included, into one kind at the end of the entry, an upper bound there (their
-    /// hidden kinds may repeat each other, re-review F6); one group keeps its exact count.
+    /// Groups joined into one entry sum their `<n> more` counts, equal ones included, into one
+    /// kind at the end of the entry, an upper bound there (their hidden kinds may repeat each
+    /// other); one group keeps its exact count.
     #[test]
     fn joined_more_counts_are_summed() {
         let m = |task, kind: &str| Missing {
@@ -647,9 +647,9 @@ mod tests {
     }
 
     /// A task that is not in the label list (a neighbour's flag, for example `"R9+"`): the label is
-    /// the task line, the place — after 'Ilya'; two such tasks — two groups (diff review of steps
-    /// 4–5 S1-14, item 2; `R5+` of S1-15 and `R7+` of S1-17 are now known — the example was changed
-    /// by A1 of the briefs S1-15 and S1-17).
+    /// the task line, the place — after 'Ilya'; two such tasks — two groups.
+    ///
+    ///
     #[test]
     fn unknown_task_keeps_its_name() {
         assert_eq!(rank("R9+"), Some(25));
@@ -668,10 +668,10 @@ mod tests {
         );
     }
 
-    /// T3b of S1-255: the printed words hold no task key, no label and no `gs_` name; equal
-    /// words join into one entry; the image kinds and every refusal kind are printed, the font
-    /// refusals (`Unmapped` and `Broken` among them) under "font not drawn"; `render.not_ready`
-    /// ends with the draft words, the `render.draft` source holds none of them.
+    /// The printed words hold no task key, no label and no `gs_` name; equal words join into
+    /// one entry; the image kinds and every refusal kind are printed, the font refusals
+    /// (`Unmapped` and `Broken` among them) under "font not drawn"; `render.not_ready` ends
+    /// with the draft words, the `render.draft` source holds none of them.
     #[test]
     fn printed_words_hide_keys() {
         use ifpdf_font::Refusal;
@@ -737,7 +737,7 @@ mod tests {
         ] {
             assert!(fonts.iter().any(|k| k == kind), "{kind}: {fonts:?}");
         }
-        // S1-263 P5-6: the flag refuses no page; the render leaves the show out.
+        // The flag refuses no page; the render leaves the show out.
         assert!(!entries[2].features.contains(&Feature::TextType0CMapRefused));
         let not_ready = crate::Error::NotReady(missing.clone()).to_string();
         assert!(not_ready.ends_with(DRAFT_HINT), "{not_ready}");

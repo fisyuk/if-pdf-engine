@@ -11,7 +11,7 @@ use super::{Cap, Dash, Kind};
 use crate::limits::Error;
 
 /// The initial dash state (§10.1). The array is not copied: its length is written off by the caller
-/// in `stroke_segments` before parsing (interim diff review, item 2).
+/// in `stroke_segments` before parsing.
 #[derive(Clone, Debug)]
 pub(crate) struct Pattern<'a> {
     a: &'a [f32],
@@ -82,9 +82,9 @@ impl<'a> Pattern<'a> {
         // Item 4: a pass over the elements. A remainder below two periods ends it within
         // `PASSES` passes; a larger one comes only from a phase beyond the precision of items 1–3
         // (|φ| ≳ 2⁷⁷·P), where a step below half an f32 unit of the remainder never ends the pass
-        // (S1-263 P5: `[0 0.0075] -3.96e29 d`). There the pass starts again from the phase
-        // reduced exactly, `φ mod P` (ISO 32000-2 8.4.3.6: the phase is the distance into the
-        // pattern), so the pass ends in time proportional to the array, not to the phase.
+        // (`[0 0.0075] -3.96e29 d`). There the pass starts again from the phase reduced exactly,
+        // `φ mod P` (ISO 32000-2 8.4.3.6: the phase is the distance into the pattern), so the
+        // pass ends in time proportional to the array, not to the phase.
         let (i, ink, r) = match pass(a, r, ink) {
             Ok(state) => state,
             Err(_) => {
@@ -108,8 +108,8 @@ impl<'a> Pattern<'a> {
     }
 
     /// §10.2: in gs a fine dash is a solid stroke. Here only for counting divergences: by ISO
-    /// 32000-1 §8.4.3.6 the dashes are drawn at any length (§13; the standard overrides gs, Ilya's
-    /// decision of 2026-11-29).
+    /// 32000-1 §8.4.3.6 the dashes are drawn at any length (§13; the standard overrides gs).
+    ///
     pub(crate) fn small(&self, m: &Matrix, hw: f32) -> bool {
         let max = self.a.iter().copied().fold(0.0f32, f32::max);
         let mut g = 128.0f32;
@@ -307,8 +307,8 @@ impl<'d, 'w, 'a> Dasher<'d, 'w, 'a> {
                 } else if self.idx == 0 && size >= 3 {
                     // The index stays (ISO 32000-1 §8.4.3.6: the array goes in order). gs has an
                     // error here: the index becomes n − 1, and the next one taken is a[0] instead
-                    // of a[1] (§10.3 item 4, §13). The standard overrides gs (Ilya's decision of
-                    // 2026-11-29) — count; in gs mode — as gs.
+                    // of a[1] (§10.3 item 4, §13). The standard overrides gs — count; in gs mode
+                    // — as gs.
                     if self.walker.gs() {
                         self.idx = size - 1;
                     } else {
@@ -424,10 +424,10 @@ mod tests {
         assert_eq!((p.idx, p.ink, p.rem), (0, true, 0.0));
     }
 
-    /// S1-263 P5: the shape of `ifpdf-render` `stroke_robust.rs` `random_strokes` (page 5576 of
-    /// its seed), `[0 0.0075] -395696352182308259274090872832 d`: items 1–3 leave the remainder
-    /// 272297.25, where a step of 0.0075 is below half an f32 unit, and the pass of item 4 never
-    /// ended. It ends within the bound, at the state of the phase given as `φ mod P` directly.
+    /// The shape of `ifpdf-render` `stroke_robust.rs` `random_strokes` (page 5576 of its seed),
+    /// `[0 0.0075] -395696352182308259274090872832 d`: items 1–3 leave the remainder 272297.25,
+    /// where a step of 0.0075 is below half an f32 unit, and the pass of item 4 never ended. It
+    /// ends within the bound, at the state of the phase given as `φ mod P` directly.
     #[test]
     fn huge_phase_ends() {
         const PHASE: f64 = -395_696_352_182_308_259_274_090_872_832.0;

@@ -1,14 +1,14 @@
-//! A7 (brief S1-18): the fonts of the ready corpus pages with text: a dry run of `Fonts::program`
-//! (without a render) and the count of fonts when a page is rendered. `#[ignore]`: it needs the
-//! list `corpus-private/s118/ready.tsv` of the main copy (`docs/tasks/S1-18/method/corpus.sh
-//! census`).
+//! The fonts of the ready corpus pages with text: a dry run of `Fonts::program` (without a
+//! render) and the count of fonts when a page is rendered.
+//!
+//!
 //!
 //! ```sh
 //! cargo test --release -p ifpdf-render --test text_corpus -- --ignored --nocapture --test-threads=1
 //! ```
 //!
-//! For the report, only numbers and the labels `<sha256, 12>-p<N>` (brief A12): no names of fonts
-//! and files.
+//! For the report, only numbers and the labels `<sha256, 12>-p<N>`: no names of fonts and files.
+//!
 
 mod common;
 
@@ -279,8 +279,8 @@ fn cid_type0_program(doc: &ifpdf_model::Document, font: &Font) -> Option<Vec<u8>
     Some(data)
 }
 
-/// A fractional number in `/W` of a CIDFontType0 descendant of a Type0 (diff review of step 6, item
-/// 2: gs reads it as `f32`); not CIDFontType0 gives `None`.
+/// A fractional number in `/W` of a CIDFontType0 descendant of a Type0 (gs reads it as `f32`); not
+/// CIDFontType0 gives `None`.
 fn cid_type0_fractional_w(doc: &ifpdf_model::Document, font: &Font) -> Option<bool> {
     let descendant = deref(doc, deref(doc, font.value.key(b"DescendantFonts"))?.item(0))?;
     let subtype = deref(doc, descendant.key(b"Subtype"))?;
@@ -325,11 +325,11 @@ fn matrix_text(m: &Option<Option<[f64; 6]>>) -> String {
     }
 }
 
-/// Diff review of step 6, items 1–2: the CIDFontType0 (CFF) programs on all pages of the census
-/// `corpus-private/s118/pages.tsv`: the FontMatrix of the top dictionary (present or not), the FD
-/// matrices, and the result of `Fonts::program` (the program's FontMatrix for the glyph matrix, or
-/// a failure). A program is counted by content; pages are where its font is shown. Also the
-/// CIDFontType0 fonts with a fractional number in `/W` (item 2). Numbers only.
+/// A program is counted by content; pages are where its font is shown. Also the CIDFontType0 fonts
+/// with a fractional number in `/W` (item 2). Numbers only.
+///
+///
+///
 ///
 /// ```sh
 /// cargo test --release -p ifpdf-render --test text_corpus cid_font_matrices -- --ignored --nocapture

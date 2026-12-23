@@ -1,6 +1,6 @@
-//! In-place edit of a packet (brief S1-53, T33, T35): only the bytes of `span` (a value) or `whole`
-//! (a whole property) change; the packet is not serialized again, the padding before `<?xpacket
-//! end` is not touched.
+//! In-place edit of a packet: only the bytes of `span` (a value) or `whole` (a whole property)
+//! change; the packet is not serialized again, the padding before `<?xpacket end` is not touched.
+//!
 use ifpdf_cos::{Error, ErrorKind};
 
 use crate::{Encoding, Packet, Property, Value};

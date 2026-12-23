@@ -1,9 +1,9 @@
 //! Fill (§4): the row range from the clip (§4.2), row records (§4.3), a zero-height path (§4.4),
 //! sorting and the fill rule (§4.5), painting row by row or in chains with trapezoids (§4.6). The
-//! coverage rule is 'any part of the pixel' by §4 or 'centre' (brief R6, R16).
+//! coverage rule is 'any part of the pixel' by §4 or 'centre'.
 //!
-//! Everything that grows with the data is counted before allocation (brief R11): edges — at
-//! flattening ([`crate::outline`]), row records — here, before they are built.
+//! Everything that grows with the data is counted before allocation: edges — at flattening
+//! ([`crate::outline`]), row records — here, before they are built.
 
 use crate::flatten::{self, FPoint};
 use crate::guard::Frame;
@@ -23,24 +23,24 @@ pub enum Rule {
     EvenOdd,
 }
 
-/// The coverage rule (brief R6, R16).
+/// The coverage rule.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Coverage {
     /// 'Any part of the pixel' — the gs fill in PDF by §4.
     AnyPart,
-    /// The pixel centre — the gs fill with adjustment 0 (`research/25` §20): an outline glyph
-    /// outside the cache and the text clip. Edge points are at row centres (§20.5); per row a pixel
-    /// is painted when L < x_c ≤ R (§20.6), by trapezoids when X_L ≤ x_c < X_R (§20.7).
+    /// The pixel centre — the gs fill with adjustment 0: an outline glyph outside the cache and the
+    /// text clip. Edge points are at row centres (§20.5); per row a pixel is painted when L < x_c ≤
+    /// R (§20.6), by trapezoids when X_L ≤ x_c < X_R (§20.7).
     Center,
 }
 
-/// A variant of painting an object (measurement S1-20, step 5v, `measurements.md` 'Coverage under
-/// transparency'): gs paints an object in a transparent state differently from an opaque one. The
-/// caller knows the state and chooses; without transparency — [`Variant::Opaque`].
+/// A variant of painting an object: gs paints an object in a transparent state differently from
+/// an opaque one. The caller knows the state and chooses; without transparency —
+/// [`Variant::Opaque`].
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Variant {
     /// As without transparency: the area by §4.1 (trapezoids, except a path with curves at flatness
-    /// < 1), a thin line by `research/22` §4.2.
+    /// < 1), a thin line drawn as thin.
     #[default]
     Opaque,
     /// Under transparency: the area per row (§4.6) for any path; a thin line without extra pixels
@@ -73,17 +73,17 @@ pub fn fill(path: &Path, fill: &Fill<'_>) -> Result<(Runs, Work), Error> {
     fill_keep(path, fill, None, None, None).map(|(runs, work, _)| (runs, work))
 }
 
-/// A row window: the device rows [a, z) whose pixels a fill builds; `None`: every row (brief
-/// S1-215 P2, `design.md`, 'The raster rule').
+/// A row window: the device rows [a, z) whose pixels a fill builds; `None`: every row.
+///
 pub type Rows = Option<(i32, i32)>;
 
-/// S1-238 (S): the window of a stroke: the device rows [y0, y1) and columns [x0, x1) it holds;
-/// `None`: the whole stroke. A fill takes its rows alone ([`Rows`]).
+/// The window of a stroke: the device rows [y0, y1) and columns [x0, x1) it holds; `None`: the
+/// whole stroke. A fill takes its rows alone ([`Rows`]).
 pub type Held = Option<((i32, i32), (i32, i32))>;
 
-/// What a row window left out of a fill or a stroke's fills ([`fill_rows`], brief S1-215 P2,
-/// `design.md`, 'The raster rule', item 5), and what a window must reach to leave the same out of
-/// a stroke (S1-238 (S)).
+/// What a row window left out of a fill or a stroke's fills ([`fill_rows`]), and what a window
+/// must reach to leave the same out of a stroke.
+///
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct RowCut {
     /// A fill range held a row outside the window: only the rows it needs were built; or a piece
@@ -96,9 +96,9 @@ pub struct RowCut {
     pub reach: Option<Reach>,
 }
 
-/// S1-238 (S): the box of a stroke's piece or thin segment in device pixels, outside which it
-/// paints nothing, or what stands for several boxes: the greatest first side and the least end on
-/// each axis, so a window meets every one of them exactly where it meets this one.
+/// The box of a stroke's piece or thin segment in device pixels, outside which it paints nothing,
+/// or what stands for several boxes: the greatest first side and the least end on each axis, so a
+/// window meets every one of them exactly where it meets this one.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Reach {
     /// The first row and the end.
@@ -139,7 +139,7 @@ impl Reach {
 }
 
 /// What the choices of a fill read of a whole stroke where its common path holds the pieces that
-/// meet the window alone (S1-238 (S)): each choice moves pixels of the pieces left.
+/// meet the window alone: each choice moves pixels of the pieces left.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Whole {
     /// The subpaths of every piece.
@@ -175,9 +175,9 @@ impl RowCut {
         };
     }
 
-    /// S1-215 P4 (A): the uncut runs' nonemptiness from the runs `runs` a row call built and its
-    /// facts: `Some(true)` where they hold a span, `Some(false)` where no range was cut (they are
-    /// the uncut runs), `None` where only a search tells ([`fill_search`]).
+    /// The uncut runs' nonemptiness from the runs `runs` a row call built and its facts:
+    /// `Some(true)` where they hold a span, `Some(false)` where no range was cut (they are the
+    /// uncut runs), `None` where only a search tells ([`fill_search`]).
     pub fn nonempty(&self, runs: &Runs) -> Option<bool> {
         if !runs.is_empty() {
             Some(true)
@@ -204,8 +204,8 @@ impl RowCut {
 
 /// [`fill`] building only the rows of the window `rows`: each built row equals the uncut fill's
 /// row (principle 5), rows outside it are empty; the range, the walker's rounding at its edges and
-/// the chains' trapezoids keep their uncut inputs (brief S1-215 P2). Records, memory and the
-/// limits follow the built rows.
+/// the chains' trapezoids keep their uncut inputs. Records, memory and the limits follow the built
+/// rows.
 pub fn fill_rows(path: &Path, fill: &Fill<'_>, rows: Rows) -> Result<(Runs, Work, RowCut), Error> {
     fill_keep(path, fill, None, rows, None)
 }
@@ -225,16 +225,16 @@ pub(crate) fn fill_common(
 /// adjustment ([`reach_rows`], [`Reach`]).
 const WIDEN: i32 = 2;
 
-/// S1-215 P4 (C): the device rows `[y0, y1)` outside which a drawing of `path` paints nothing
-/// (the prepared page's box of a drawing): the rows of its points (a curve lies in the hull of its
-/// control points) or of its lone point, widened on each side by `reach` pixels (a stroke's) and
-/// by [`WIDEN`] more for rounding, snapping and stroke adjustment. `None` for a path with no point or
-/// beyond the fixed range, or a `reach` not finite: such a drawing has no box.
+/// The device rows `[y0, y1)` outside which a drawing of `path` paints nothing (the prepared page's
+/// box of a drawing): the rows of its points (a curve lies in the hull of its control points) or of
+/// its lone point, widened on each side by `reach` pixels (a stroke's) and by [`WIDEN`] more for
+/// rounding, snapping and stroke adjustment. `None` for a path with no point or beyond the fixed
+/// range, or a `reach` not finite: such a drawing has no box.
 pub fn reach_rows(path: &Path, reach: f64) -> Option<(i32, i32)> {
     reach_axis(path, reach, |p| p.1)
 }
 
-/// S1-232 (C): the device columns `[x0, x1)` outside which a drawing of `path` paints nothing:
+/// The device columns `[x0, x1)` outside which a drawing of `path` paints nothing:
 /// [`reach_rows`] on the column side (the columns of its points or of its lone point, widened on
 /// each side by `reach` and 2 pixels); `None` where [`reach_rows`] is.
 pub fn reach_cols(path: &Path, reach: f64) -> Option<(i32, i32)> {
@@ -263,14 +263,55 @@ fn reach_axis(path: &Path, reach: f64, axis: fn((f64, f64)) -> f64) -> Option<(i
     (v0.is_finite() && v1.is_finite()).then_some((v0 as i32, v1 as i32))
 }
 
-/// S1-215 P4 (A): whether the uncut [`fill`] of `path` holds a span, for a fill whose row call
-/// with the window `rows` ([`fill_rows`]) built none. The range rows outside the window are
-/// searched from the range's top row down in rounds of 64 rows, doubled each round; each round is
-/// built as a window of its rows (each row equals the uncut fill's row, through the clip), and the
-/// search stops at the first round with a span. Its start does not depend on the window, so a
-/// window that misses the range gives the same rounds and work. The work: the rounds' records
-/// summed, edges and memory as maxima.
-pub fn fill_search(path: &Path, fill: &Fill<'_>, rows: Rows) -> Result<(bool, Work), Error> {
+/// Whether the uncut [`fill`] of `path` holds a span, for a fill whose row call with the window
+/// `rows` ([`fill_rows`]) built none. The range rows outside the window are searched from the
+/// range's top row down in rounds of 64 rows, doubled up to a work block ([`next_rows`]); each
+/// round is built as a window of its rows (each row equals the uncut fill's row, through the
+/// clip), and the search stops at the first round with a span. Its start does not depend on the
+/// window, so a window that misses the range gives the same rounds and work. The work: the rounds'
+/// records summed, edges and memory as maxima. `within`: only these rows are searched (a clip
+/// built a block of rows at a time).
+pub fn fill_search(
+    path: &Path,
+    fill: &Fill<'_>,
+    rows: Rows,
+    within: Rows,
+) -> Result<(bool, Work), Error> {
+    search(path, fill, (rows, within), &mut |runs| {
+        runs.is_empty().then_some(0)
+    })
+}
+
+/// An estimate of the bytes of `path`.
+pub fn path_memory(path: &Path) -> u64 {
+    let items = (path.items as u64).saturating_mul(size_of::<crate::path::Item>() as u64);
+    let own = size_of::<crate::path::Subpath>() as u64;
+    items.saturating_add((path.subpaths.len() as u64).saturating_mul(own))
+}
+
+/// The pixels of the uncut [`fill`] of `path` in the rows `within` (`None`: in all of them) given
+/// to `seen` a round at a time, built and counted as those of [`fill_search`]. `seen` answers
+/// with the work of its own on them, which counts as records: the walk ends with an error once
+/// its rounds and what `seen` made of them take more than the limit of work.
+pub fn fill_walk(
+    path: &Path,
+    fill: &Fill<'_>,
+    within: Rows,
+    seen: &mut dyn FnMut(&Runs) -> u64,
+) -> Result<Work, Error> {
+    let (_, work) = search(path, fill, (None, within), &mut |runs| Some(seen(runs)))?;
+    Ok(work)
+}
+
+/// The rounds of [`fill_search`] outside the first rows and inside the second ones, each given to
+/// `seen`; the first one it answers `None` ends the search, and the answer is `true`. Otherwise it
+/// answers with its own work.
+fn search(
+    path: &Path,
+    fill: &Fill<'_>,
+    rows: (Rows, Rows),
+    seen: &mut dyn FnMut(&Runs) -> Option<u64>,
+) -> Result<(bool, Work), Error> {
     let method = if path.subpaths_len() <= 50 {
         Method::Exact
     } else {
@@ -297,7 +338,7 @@ pub fn fill_search(path: &Path, fill: &Fill<'_>, rows: Rows) -> Result<(bool, Wo
     } else {
         Paint::Chains
     };
-    let (found, mut work) = search_outline(&outline, rect.as_ref(), fill, paint, rows)?;
+    let (found, mut work) = search_outline(&outline, rect.as_ref(), fill, paint, rows, seen)?;
     // A search's need is unread today (no shortcut replays a search); kept so it never reads as
     // 0, below the least room.
     work.need = work.need.max(need);
@@ -305,7 +346,7 @@ pub fn fill_search(path: &Path, fill: &Fill<'_>, rows: Rows) -> Result<(bool, Wo
 }
 
 /// The plan's comparisons with the limits of `fill` (the edges of [`Plan::check`], the points as
-/// work, the plan's memory) and their need (brief S1-232, step 1).
+/// work, the plan's memory) and their need.
 fn plan_need(path: &Path, plan: &Plan, fill: &Fill<'_>) -> Result<Need, Error> {
     let mut need = Need::default();
     plan.check()?;
@@ -320,17 +361,20 @@ fn plan_need(path: &Path, plan: &Plan, fill: &Fill<'_>) -> Result<Need, Error> {
 }
 
 /// [`fill_search`] of the outline `o` (`rect`: its rectangle under transparency) painted by
-/// `paint`.
+/// `paint`, outside the first rows and inside the second ones.
 pub(crate) fn search_outline(
     o: &Outline,
     rect: Option<&FBox>,
     fill: &Fill<'_>,
     paint: Paint,
-    rows: Rows,
+    (rows, within): (Rows, Rows),
+    seen: &mut dyn FnMut(&Runs) -> Option<u64>,
 ) -> Result<(bool, Work), Error> {
-    let round = |window: (i32, i32)| match rect {
+    // One for all rounds: a chain that several of them cut is walked to its ends once.
+    let mut closing = Closing::default();
+    let mut round = |window: (i32, i32)| match rect {
         Some(r) => rect_pixels(o, r, fill, Some(window)),
-        None => pixels_keep(o, fill, paint, None, Some(window), true),
+        None => pixels_keep(o, fill, paint, None, (Some(window), &mut closing), true),
     };
     // An empty window builds no row and gives the range; its work is not counted, its
     // comparisons' need is.
@@ -342,6 +386,11 @@ pub(crate) fn search_outline(
     let Some((b, end)) = probe.rows else {
         return Ok((false, total));
     };
+    let (b, end) = within.map_or((b, end), |(a, z)| (b.max(a), end.min(z)));
+    if within.is_some() && b >= end {
+        // The outline was made for these rows all the same.
+        total.edges = probe_work.edges;
+    }
     let (b, end) = (i64::from(b), i64::from(end));
     let (s0, s1) = rows.map_or((b, b), |(a, z)| {
         (i64::from(a).max(b), i64::from(z).min(end))
@@ -359,11 +408,16 @@ pub(crate) fn search_outline(
         total.records = total.records.saturating_add(work.records);
         total.memory = total.memory.max(work.memory);
         total.need = total.need.max(work.need);
-        if !runs.is_empty() {
+        let Some(own) = seen(&runs) else {
             return Ok((true, total));
-        }
+        };
+        total.records = total.records.saturating_add(own);
+        // The rounds of a tall path and `seen` on each: every one alone is within the limit.
+        let spent = total.total();
+        check_need("work", spent, fill.limits.work, &mut total.need.work)?;
+        let bytes = work.memory.saturating_sub(o.memory());
+        m = next_rows(m, bytes, hi - lo, BLOCK_BYTES);
         lo = hi;
-        m = m.saturating_mul(2);
     }
     Ok((false, total))
 }
@@ -371,11 +425,11 @@ pub(crate) fn search_outline(
 /// The pixels of double painting ([`fill_twice`]): `(row, column)`.
 pub type Twice = Vec<(i32, i32)>;
 
-/// [`fill`] and the pixels that the per-row variant paints more than once (`research/27` §17.2 item
-/// 3, §17.3; brief S1-39, R4 — for the gs mode): `(row, column)` once for each extra hit of a row
-/// segment (a triple one — two entries), in ascending order, only inside the clip. Outside the
-/// per-row variant the list is empty. The pixels and the work are as in [`fill`]; the list memory
-/// is no more than the number of row segments.
+/// [`fill`] and the pixels that the per-row variant paints more than once: `(row, column)` once for
+/// each extra hit of a row segment (a triple one — two entries), in ascending order, only inside
+/// the clip. Outside the per-row variant the list is empty. The pixels and the work are as in
+/// [`fill`]; the list memory is no more than the number of row segments.
+///
 pub fn fill_twice(path: &Path, fill: &Fill<'_>) -> Result<(Runs, Work, Twice), Error> {
     fill_twice_rows(path, fill, None).map(|(runs, work, twice, _)| (runs, work, twice))
 }
@@ -437,12 +491,13 @@ fn fill_keep(
         Paint::Chains
     };
     let flat = whole.is_none_or(|whole| whole.flat());
-    pixels_keep(&outline, fill, paint, keep, rows, flat).map(with_plan)
+    let closing = &mut Closing::default();
+    pixels_keep(&outline, fill, paint, keep, (rows, closing), flat).map(with_plan)
 }
 
-/// A path under transparency is a rectangle (`research/27` §17.2 item 1): one subpath of four
-/// points with sides along the axes and a non-zero area (repeated points are skipped); its bounding
-/// box in `fixed`.
+/// A path under transparency is a rectangle: one subpath of four points with sides along the axes
+/// and a non-zero area (repeated points are skipped); its bounding box in `fixed`.
+///
 fn rectangle(o: &Outline) -> Option<FBox> {
     if o.ends.len() != 1 {
         return None;
@@ -485,9 +540,9 @@ fn rectangle(o: &Outline) -> Option<FBox> {
 }
 
 /// Pixels of a rectangle under transparency: 'any part' — [⌊x₀⌋, ⌈x₁⌉) × [⌊y₀⌋, ⌈y₁⌉); by centre —
-/// the centre in [x₀, x₁) × [y₀, y₁) (`research/27` §17.2 item 1, §17.4 item 4). Rows are built
-/// only inside the outer clip box and the window `rows`, memory — under the `memory` limit before
-/// allocation.
+/// the centre in [x₀, x₁) × [y₀, y₁). Rows are built only inside the outer clip box and the window
+/// `rows`, memory — under the `memory` limit before allocation.
+///
 fn rect_pixels(
     o: &Outline,
     r: &FBox,
@@ -562,18 +617,164 @@ pub(crate) enum Paint {
 }
 
 /// Pixels of the flattened path inside the clip `fill.clip`.
+#[cfg(test)]
 pub(crate) fn pixels(o: &Outline, fill: &Fill<'_>, paint: Paint) -> Result<(Runs, Work), Error> {
-    pixels_keep(o, fill, paint, None, None, true).map(|(runs, work, _)| (runs, work))
+    let window = (None, &mut Closing::default());
+    pixels_keep(o, fill, paint, None, window, true).map(|(runs, work, _)| (runs, work))
+}
+
+/// The bytes of records, spans and rows that a round of rows walked past the window may take:
+/// what is held there does not grow with the resolution.
+const BLOCK_BYTES: u64 = 1 << 20;
+/// The rows a round may take whatever their bytes.
+const BLOCK_ROWS: i64 = 256;
+
+/// How the chains that a window cuts are walked to their ends ([`rounds`]), and the last of them:
+/// one value for the calls over other rows of the same fill.
+#[derive(Clone, Debug)]
+pub(crate) struct Closing {
+    /// The bytes of a round, [`BLOCK_BYTES`].
+    block: u64,
+    /// The last chain painted: the rows of it that a later call asks for are painted from its ends,
+    /// without a walk.
+    chain: Option<Chain<Span>>,
+    /// The same of the centre rule, whose groups are its chains.
+    group: Option<Chain<CenterSpan>>,
+}
+
+impl Default for Closing {
+    fn default() -> Closing {
+        Closing {
+            block: BLOCK_BYTES,
+            chain: None,
+            group: None,
+        }
+    }
+}
+
+/// A whole chain (§4.6; a group of §20.7) by what its painting reads: its first and last row, the
+/// spans of the first two and the last two rows, the same number in each.
+#[derive(Clone, Debug)]
+struct Chain<S> {
+    top: i64,
+    bottom: i64,
+    ends: [Vec<S>; 4],
+}
+
+impl<S: Copy> Chain<S> {
+    /// The chain of the rows `top` to `bottom` with a copy of its end rows.
+    fn copy((top, bottom): (i64, i64), rows: [&[S]; 4]) -> Result<Chain<S>, Error> {
+        let mut ends = [const { Vec::new() }; 4];
+        for (own, row) in ends.iter_mut().zip(rows) {
+            reserve(own, row.len())?;
+            own.extend_from_slice(row);
+        }
+        Ok(Chain { top, bottom, ends })
+    }
+
+    fn memory(&self) -> u64 {
+        let spans: usize = self.ends.iter().map(Vec::len).sum();
+        (spans * size_of::<S>()) as u64
+    }
+
+    fn holds(&self, row: i64) -> bool {
+        (self.top..=self.bottom).contains(&row)
+    }
+}
+
+/// The rows of a window beside a chain known whole ([`Closing`]).
+struct Rest {
+    /// The rows to build.
+    rows: (i64, i64),
+    /// The chain lies above them, below them: no chain of theirs goes on there.
+    above: bool,
+    below: bool,
+}
+
+impl Rest {
+    fn of<S: Copy>(chain: Option<&Chain<S>>, (w0, w1): (i64, i64)) -> Rest {
+        let above = chain.is_some_and(|chain| chain.holds(w0));
+        let below = !above && chain.is_some_and(|chain| chain.holds(w1 - 1));
+        let rows = match chain {
+            Some(chain) if above => ((chain.bottom + 1).min(w1), w1),
+            Some(chain) if below => (w0, chain.top),
+            _ => (w0, w1),
+        };
+        Rest { rows, above, below }
+    }
+}
+
+/// The rows of the round after one of `m` rows, `rows` of them built in `bytes`: twice as many, up
+/// to the greater of [`BLOCK_ROWS`] and the rows of that density that `block` bytes hold.
+fn next_rows(m: i64, bytes: u64, rows: i64, block: u64) -> i64 {
+    let per_row = (bytes / rows.max(1) as u64).max(1);
+    let most = i64::try_from(block / per_row).unwrap_or(i64::MAX);
+    m.saturating_mul(2).min(most.max(BLOCK_ROWS))
+}
+
+/// The rows of the block of a clip or a region after one of `rows` rows that took `bytes`: those of
+/// that density that [`BLOCK_BYTES`] hold, at least [`BLOCK_ROWS`].
+///
+pub fn block_rows(bytes: u64, rows: i32) -> i32 {
+    let per_row = (bytes / u64::from(rows.max(1).unsigned_abs())).max(1);
+    i32::try_from(BLOCK_BYTES / per_row)
+        .unwrap_or(i32::MAX)
+        .max(FIRST_BLOCK)
+}
+
+/// The rows of the first block of a clip or a region, and the least of the later ones.
+pub const FIRST_BLOCK: i32 = BLOCK_ROWS as i32;
+
+/// Walks the rows from `edge` away from the window to `stop` in rounds of 64 rows, doubled up to a
+/// work block of `block` bytes ([`next_rows`]). `round` builds the rows it is given, keeps what it
+/// needs of them and tells whether the chain runs through them all; the first one it does not run
+/// through is the last round. One round lives at a time, so `work.memory` grows by the largest.
+/// `jump` is asked before each round of `m` rows where the rows that the chain surely runs through
+/// end, seen from the edge ([`straight`]).
+fn rounds(
+    (mut edge, stop): (i64, i64),
+    block: u64,
+    work: &mut Work,
+    mut jump: impl FnMut(i64, i64, &mut Work) -> Result<i64, Error>,
+    mut round: impl FnMut((i64, i64), &mut Work) -> Result<bool, Error>,
+) -> Result<(), Error> {
+    let base = work.memory;
+    let (mut peak, mut m) = (base, 64i64);
+    while edge != stop {
+        work.memory = base;
+        edge = jump(edge, m, work)?;
+        peak = peak.max(work.memory);
+        if edge == stop {
+            break;
+        }
+        let next = if stop < edge {
+            edge.saturating_sub(m).max(stop)
+        } else {
+            edge.saturating_add(m).min(stop)
+        };
+        let (lo, hi) = (edge.min(next), edge.max(next));
+        work.memory = base;
+        let through = round((lo, hi), work)?;
+        peak = peak.max(work.memory);
+        if !through {
+            break;
+        }
+        m = next_rows(m, work.memory.saturating_sub(base), hi - lo, block);
+        edge = next;
+    }
+    work.memory = peak;
+    Ok(())
 }
 
 /// [`pixels`]; `keep` — pixels of the double painting ([`fill_twice`]); `rows` — the window
-/// ([`fill_rows`]); `flat` — a path of zero height is drawn as one ([`Whole`]).
-fn pixels_keep(
+/// ([`fill_rows`]), `closing` — how its chains are closed; `flat` — a path of zero height is drawn
+/// as one ([`Whole`]).
+pub(crate) fn pixels_keep(
     o: &Outline,
     fill: &Fill<'_>,
     paint: Paint,
     keep: Option<&mut Vec<(i32, i32)>>,
-    rows: Rows,
+    (rows, closing): (Rows, &mut Closing),
     flat: bool,
 ) -> Result<(Runs, Work, RowCut), Error> {
     let mut work = Work {
@@ -586,9 +787,10 @@ fn pixels_keep(
     // An edge number is 32 bits; the limit lets through no more than 2³² − 1 edges.
     check("edges", o.edges() as u64, u64::from(u32::MAX))?;
     let mut cut = RowCut::default();
+    let window = (rows, &mut cut, closing);
     let runs = match fill.coverage {
-        Coverage::AnyPart => any_part(o, fill, paint, &mut work, keep, (rows, &mut cut), flat)?,
-        Coverage::Center => center(o, fill, paint, &mut work, (rows, &mut cut))?,
+        Coverage::AnyPart => any_part(o, fill, paint, &mut work, keep, window, flat)?,
+        Coverage::Center => center(o, fill, paint, &mut work, window)?,
     };
     let runs = fill.clip.cut(&runs);
     work.memory = work.memory.saturating_add(runs.memory());
@@ -666,7 +868,7 @@ fn any_part(
     paint: Paint,
     work: &mut Work,
     keep: Option<&mut Vec<(i32, i32)>>,
-    (rows, cut): (Rows, &mut RowCut),
+    (rows, cut, closing): (Rows, &mut RowCut, &mut Closing),
     flat: bool,
 ) -> Result<Runs, Error> {
     let (Some(bounds), Some(source)) = (o.bounds(), o.source) else {
@@ -697,34 +899,53 @@ fn any_part(
         return Ok(Runs::default());
     }
     let range = Range { b, end: b + n };
-    // S1-215 P2: the window W filters rows; the range stays uncut.
+    // The window W filters rows; the range stays uncut.
     *cut = RowCut::of(range.b, range.end, rows);
     let (w0, w1) = held(&range, rows);
     if w0 >= w1 {
         return Ok(Runs::default());
     }
-    let mut spans = row_spans(o, fill, &range, (w0, w1), work)?;
-    if paint == Paint::Chains {
-        // The chains that W cuts are closed by rows above and below it ('The raster rule', item 3).
-        let (mut n0, mut n1, mut m) = (w0, w1, 64i64);
-        while n0 > range.b && chain_reaches(&spans, w0, n0) {
-            let lo = grow(n0 - m, (n0, n1), &range).max(range.b);
-            let mut more = row_spans(o, fill, &range, (lo, n0), work)?;
-            more.append(&mut spans);
-            spans = more;
-            n0 = lo;
-            m = m.saturating_mul(2);
-        }
-        m = 64;
-        while n1 < range.end && chain_reaches(&spans, w1 - 1, n1 - 1) {
-            let hi = grow(n1 + m, (n0, n1), &range).min(range.end);
-            let more = row_spans(o, fill, &range, (n1, hi), work)?;
-            spans.extend(more);
-            n1 = hi;
-            m = m.saturating_mul(2);
+    let known = closing.chain.take().filter(|_| paint == Paint::Chains);
+    if let Some(known) = &known {
+        work.memory = work.memory.saturating_add(known.memory());
+    }
+    let window = (w0, w1);
+    let Rest {
+        rows: (w0, w1),
+        above,
+        below,
+    } = Rest::of(known.as_ref(), window);
+    if let Some(known) = known.as_ref().filter(|_| above || below) {
+        let rows = (window.1 - window.0) - (w1 - w0);
+        painted_rows(known, rows, (4, 2 * (PER_RECORD + 8)), fill, work)?;
+    }
+    let mut spans = Vec::new();
+    if w0 < w1 {
+        spans = row_spans(o, fill, &range, (w0, w1), work)?;
+    }
+    if paint == Paint::Chains && w0 < w1 {
+        // The chains that W cuts are closed by rows above and below it ('The raster rule', item 3):
+        // of those rows only the two at each end of a chain are read, and kept. One side's rows
+        // live at a time.
+        let base = work.memory;
+        let up = (w0, if above { w0 } else { range.b });
+        let up = chain_end(o, fill, &range, row_of(&spans, w0), up, closing.block, work)?;
+        let peak = std::mem::replace(&mut work.memory, base);
+        let down = (w1, if below { w1 } else { range.end });
+        let head = row_of(&spans, w1 - 1);
+        let down = chain_end(o, fill, &range, head, down, closing.block, work)?;
+        work.memory = work.memory.max(peak);
+        let ends = up.len() + down.len();
+        if ends > 0 {
+            reserve(&mut spans, ends)?;
+            work.memory = work
+                .memory
+                .saturating_add((ends * size_of::<Span>()) as u64);
+            spans.splice(0..0, up);
+            spans.extend(down);
         }
     }
-    let mut out = Builder::new(w0 as i32);
+    let mut out = Builder::new(window.0 as i32);
     match paint {
         Paint::Rows => {
             // The row spans after merging (§4.5) do not overlap: neighbours share at most one
@@ -733,9 +954,9 @@ fn any_part(
             paint_rows(&spans, &mut out, &mut twice);
             let cut = fill.clip.cut(&Runs::from_pixels(&mut twice));
             work.double = cut.count();
-            // gs mode (brief S1-39, R4): `twice` is already ascending (`from_pixels`), with
-            // repeats; the pixels inside the clip remain. The spans of the row `cut` are ascending
-            // too: a merge pass, linear (diff review of part 2, Zh1).
+            // gs mode: `twice` is already ascending (`from_pixels`), with repeats; the pixels
+            // inside the clip remain. The spans of the row `cut` are ascending too: a merge pass,
+            // linear.
             if let Some(keep) = keep {
                 let (mut row, mut spans, mut j) = (None, &[][..], 0);
                 for &(r, c) in &twice {
@@ -754,9 +975,46 @@ fn any_part(
                 }
             }
         }
-        Paint::Chains => paint_chains(&spans, &mut out, (w0, w1))?,
+        Paint::Chains => {
+            let mut buf = Vec::new();
+            if let Some(known) = known.as_ref().filter(|_| above) {
+                paint_chain(&Ends::of(known), &mut buf, &mut out, window);
+            }
+            let last = paint_chains(&spans, &mut out, (w0, w1))?;
+            if let Some(known) = known.as_ref().filter(|_| below) {
+                paint_chain(&Ends::of(known), &mut buf, &mut out, window);
+            }
+            closing.chain = last.or(known);
+        }
     }
     Ok(out.finish())
+}
+
+/// The bytes that a record of [`row_spans`] takes with its span and its row.
+const PER_RECORD: u64 = (size_of::<Rec>() + size_of::<Span>() + size_of::<&[Span]>()) as u64;
+
+/// Charges `rows` rows painted from the chain `known` as walked ones, two records a span, `row`
+/// bytes each and `span` more a span: the caller sizes its next rows, which are walked, by it.
+fn painted_rows<S: Copy>(
+    known: &Chain<S>,
+    rows: i64,
+    (row, span): (u64, u64),
+    fill: &Fill<'_>,
+    work: &mut Work,
+) -> Result<(), Error> {
+    let spans = known.ends.first().map_or(0, Vec::len) as u64;
+    let rows = rows.unsigned_abs();
+    let records = rows.saturating_mul(2).saturating_mul(spans);
+    work.records = work.records.saturating_add(records);
+    let most = fill.limits.records.min(u64::from(u32::MAX));
+    check("records", work.records, most)?;
+    check_need("work", work.total(), fill.limits.work, &mut work.need.work)?;
+    let bytes = row.saturating_add(spans.saturating_mul(span));
+    let bytes = bytes.saturating_mul(rows);
+    let memory = work.memory.saturating_add(bytes);
+    check_need("memory", memory, fill.limits.memory, &mut work.need.memory)?;
+    work.memory = memory;
+    Ok(())
 }
 
 /// The rows of the range that the window `rows` holds, [w0, w1); the whole range without one.
@@ -770,17 +1028,6 @@ fn held(range: &Range, rows: Rows) -> (i64, i64) {
     }
 }
 
-/// A closure round's far row `to` for the need set [n0, n1): once N would pass half of the range,
-/// the rest of that side in one step (`design.md`, 'The raster rule', item 3).
-fn grow(to: i64, (n0, n1): (i64, i64), range: &Range) -> i64 {
-    let width = n1.max(to) - n0.min(to);
-    if width.saturating_mul(2) > range.end - range.b {
-        if to < n0 { range.b } else { range.end }
-    } else {
-        to
-    }
-}
-
 /// The spans of the rows [lo, hi) of the range (§4.3–§4.5): the walk of every edge writes records
 /// only in these rows; records and memory are charged to `work` before allocation (R11).
 fn row_spans(
@@ -790,8 +1037,26 @@ fn row_spans(
     (lo, hi): (i64, i64),
     work: &mut Work,
 ) -> Result<Vec<Span>, Error> {
+    let (records, mut spans) = row_records(o, fill, range, (lo, hi), work)?;
+    apply_rule(&records, fill.rule, &mut spans);
+    Ok(spans)
+}
+
+/// Records of rows with their spans, or the room for them.
+type RowRecords = (Vec<Rec>, Vec<Span>);
+/// What [`straight`] finds.
+type Straight = (i64, [Vec<Span>; 2]);
+
+/// The records of [`row_spans`] in their order, and the empty room for the spans.
+fn row_records(
+    o: &Outline,
+    fill: &Fill<'_>,
+    range: &Range,
+    (lo, hi): (i64, i64),
+    work: &mut Work,
+) -> Result<RowRecords, Error> {
     // R11: records — before building; a record is a 32-bit index.
-    let need = count_records(o, (lo, hi));
+    let need = count_records(o, range, (lo, hi));
     let total = work.records.saturating_add(need);
     work.records = total;
     check(
@@ -801,7 +1066,7 @@ fn row_spans(
     )?;
     check_need("work", work.total(), fill.limits.work, &mut work.need.work)?;
     // Records, spans, chain rows and the result: the result has no more spans than records.
-    let per_record = (size_of::<Rec>() + size_of::<Span>() + size_of::<&[Span]>()) as u64;
+    let per_record = PER_RECORD;
     let output = need
         .saturating_mul(8)
         .saturating_add(((hi - lo) as u64).saturating_mul(4));
@@ -820,8 +1085,74 @@ fn row_spans(
     work.memory = work.memory.saturating_add(need.saturating_mul(per_record));
     walk(o, range, (lo, hi), &mut records);
     order(&mut records, &mut spans, (lo, hi))?;
-    apply_rule(&records, fill.rule, &mut spans);
-    Ok(spans)
+    Ok((records, spans))
+}
+
+/// The gap in `fixed` between two edges in a row past which rounding does not make them meet in a
+/// row between two such rows ([`straight`]).
+const APART: i64 = 8;
+
+/// The rows from `edge` up (`up`) or down that hold no vertex of the path, up to `stop`: the last
+/// of them, exclusive.
+///
+/// In such rows every edge that meets one crosses them all, with one record a row, whose L and R
+/// are linear in the row but for a rounding by less than one unit.
+fn free_rows(o: &Outline, (edge, stop): (i64, i64), up: bool) -> i64 {
+    let mut free = stop;
+    for sub in o.subpaths() {
+        for &p in sub {
+            let y = wide(p).1;
+            // A vertex on the edge of two rows counts to both.
+            let (above, below) = ((y - 1).div_euclid(256), y.div_euclid(256));
+            if up && above < edge {
+                free = free.max(below.min(edge - 1) + 1);
+            } else if !up && below >= edge {
+                free = free.min(above.max(edge));
+            }
+        }
+    }
+    free
+}
+
+/// The end of the rows from `edge` on that the chain of the row `head` surely runs through, and
+/// the spans of the last of them and of the one before it; `None` where fewer than `least` rows
+/// are sure. It is so for rows without a vertex ([`free_rows`]) where the edges come in one order
+/// in the first row and in the last, apart from one another in both: the gap of two edges is
+/// linear, so they stay in that order and apart in every row between, and the fill rule reads
+/// nothing else.
+fn straight(
+    o: &Outline,
+    fill: &Fill<'_>,
+    range: &Range,
+    head: &[Span],
+    ((edge, stop), least): ((i64, i64), i64),
+    work: &mut Work,
+) -> Result<Option<Straight>, Error> {
+    let up = stop < edge;
+    let free = free_rows(o, (edge, stop), up);
+    if (free - edge).abs() < least.max(3) {
+        return Ok(None);
+    }
+    // The row `at` and its spans, where its records are apart.
+    let mut row = |at: i64| -> Result<Option<RowRecords>, Error> {
+        let (records, mut spans) = row_records(o, fill, range, (at, at + 1), work)?;
+        let apart = (records.windows(2))
+            .all(|pair| matches!(pair, [a, b] if i64::from(b.l) - i64::from(a.r) >= APART));
+        apply_rule(&records, fill.rule, &mut spans);
+        Ok((apart && same_chain(head, &spans)).then_some((records, spans)))
+    };
+    let (first, last, before) = match up {
+        true => (edge - 1, free, free + 1),
+        false => (edge, free - 1, free - 2),
+    };
+    let (Some((near, _)), Some((far, last)), Some((_, before))) =
+        (row(first)?, row(last)?, row(before)?)
+    else {
+        return Ok(None);
+    };
+    let edges = |rec: &Rec| (rec.nl, rec.dir);
+    let same = near.iter().map(edges).eq(far.iter().map(edges));
+    Ok(same.then_some((free, [last, before])))
 }
 
 /// Puts the records in the order the fill rule reads them (§4.5): by row, then L, R, the number of
@@ -844,7 +1175,7 @@ fn order(records: &mut [Rec], spans: &mut Vec<Span>, rows: (i64, i64)) -> Result
 }
 
 /// [`by_rows`] takes a list of at least so many records: a shorter one is sorted in the time the
-/// table of rows costs (the four thresholds are measured, `docs/tasks/S1-237/measurements.md`).
+/// table of rows costs (the four thresholds are measured).
 const BY_ROWS_RECORDS: usize = 48;
 /// [`by_rows`] takes a list of at least so many rows: over two rows the distribution gains nothing.
 const BY_ROWS_ROWS: usize = 3;
@@ -949,23 +1280,72 @@ fn row_of(spans: &[Span], row: i64) -> &[Span] {
     spans.get(a..z).unwrap_or_default()
 }
 
-/// The chain of the row `w` (§4.6) runs without a break through every row up to the row `edge` of
-/// the built rows: its end beyond `edge` is unknown.
-fn chain_reaches(spans: &[Span], w: i64, edge: i64) -> bool {
-    let head = row_of(spans, w);
+/// The spans of the last two rows of the chain (§4.6) of the row `head` in the rows `side` walks
+/// away from the window ([`rounds`]; none where both are one), in the order of rows: fewer where the chain has fewer
+/// rows past the window.
+fn chain_end(
+    o: &Outline,
+    fill: &Fill<'_>,
+    range: &Range,
+    head: &[Span],
+    side: (i64, i64),
+    block: u64,
+    work: &mut Work,
+) -> Result<Vec<Span>, Error> {
     if head.is_empty() {
-        return false;
+        return Ok(Vec::new());
     }
-    let step = if edge < w { -1 } else { 1 };
-    let mut r = w;
-    while r != edge {
-        r += step;
-        let next = row_of(spans, r);
-        if next.is_empty() || !same_chain(head, next) {
-            return false;
+    let up = side.1 < side.0;
+    let copy = |row: &[Span]| -> Result<Vec<Span>, Error> {
+        let mut own = Vec::new();
+        reserve(&mut own, row.len())?;
+        own.extend_from_slice(row);
+        Ok(own)
+    };
+    // The chain's last row so far and the one before it.
+    let ends = std::cell::RefCell::new((Vec::new(), Vec::new()));
+    let jump = |edge: i64, m: i64, work: &mut Work| {
+        let found = straight(o, fill, range, head, ((edge, side.1), m), work)?;
+        Ok(found.map_or(edge, |(edge, [last, before])| {
+            ends.replace((last, before));
+            edge
+        }))
+    };
+    rounds(side, block, work, jump, |(lo, hi), work| {
+        let (far, beside) = &mut *ends.borrow_mut();
+        let part = row_spans(o, fill, range, (lo, hi), work)?;
+        let mut rows = part.chunk_by(|a, b| a.row == b.row);
+        let (mut last, mut before) = (None, None);
+        let mut through = true;
+        for k in 0..hi - lo {
+            let (row, next) = if up {
+                (hi - 1 - k, rows.next_back())
+            } else {
+                (lo + k, rows.next())
+            };
+            let next = next.filter(|next| {
+                next.first().is_some_and(|s| i64::from(s.row) == row) && same_chain(head, next)
+            });
+            if next.is_none() {
+                through = false;
+                break;
+            }
+            (before, last) = (last, next);
         }
-    }
-    true
+        if let Some(last) = last {
+            *beside = match before {
+                Some(before) => copy(before)?,
+                None => std::mem::take(far),
+            };
+            *far = copy(last)?;
+        }
+        Ok(through)
+    })?;
+    let (far, beside) = ends.into_inner();
+    let (mut first, second) = if up { (far, beside) } else { (beside, far) };
+    reserve(&mut first, second.len())?;
+    first.extend(second);
+    Ok(first)
 }
 
 /// §4.4: the whole flattened path on one y — each subpath paints in the row ⌊y/256⌋ the span
@@ -1019,17 +1399,21 @@ fn edges(sub: &[Stored]) -> impl Iterator<Item = (FPoint, FPoint)> + '_ {
 
 /// There are no more records than edge pieces (one piece per row the edge touches in the range, and
 /// per horizontal) plus two per subpath (§4.3, the end of the subpath); the pieces are counted in
-/// the rows [lo, hi) the walk writes.
-fn count_records(o: &Outline, (lo, hi): (i64, i64)) -> u64 {
+/// the rows [lo, hi) the walk writes. In a part of the range a piece of another row writes nothing
+/// and is not counted, so that the rounds of a chain count no more than one walk over their rows.
+fn count_records(o: &Outline, range: &Range, (lo, hi): (i64, i64)) -> u64 {
+    let part = lo > range.b || hi < range.end;
+    let last = if hi < range.end { hi - 1 } else { hi };
     let mut total = 0u64;
     for sub in o.subpaths() {
         total = total.saturating_add(2);
         for (s, e) in edges(sub) {
             let rows = if s.1 == e.1 {
-                1
+                let row = s.1.div_euclid(256);
+                u64::from(!part || (lo..=last).contains(&row))
             } else {
                 let from = s.1.min(e.1).div_euclid(256).max(lo);
-                let to = s.1.max(e.1).div_euclid(256).min(hi);
+                let to = s.1.max(e.1).div_euclid(256).min(last);
                 (to - from + 1).max(0) as u64
             };
             total = total.saturating_add(rows);
@@ -1040,7 +1424,7 @@ fn count_records(o: &Outline, (lo, hi): (i64, i64)) -> u64 {
 
 /// Row records of all subpaths (§4.3). The edge number runs from 1 through the path order; a
 /// subpath of m points has m edges: m − 1 segments and the implicit closing. Only the records of
-/// the rows `need` are written (brief S1-215 P2); the walk itself reads the range alone.
+/// the rows `need` are written; the walk itself reads the range alone.
 fn walk(o: &Outline, range: &Range, need: (i64, i64), out: &mut Vec<Rec>) {
     let mut number: u32 = 0;
     for sub in o.subpaths() {
@@ -1286,21 +1670,30 @@ impl<'a> Walker<'a> {
         } else {
             (0, 0, 0)
         };
-        let step = if down { 256 } else { -256 };
-        let (mut prev, mut y) = (x0, first);
-        for j in 1..=n {
+        // The x where the edge leaves its row `j`, counted from 1 at the first boundary.
+        let x_at = |j: i64| {
             let carry = if j * rho > e0 {
                 (j * rho - e0 + n - 1) / n
             } else {
                 0
             };
-            let xj = x0 + sigma * (q * j + carry);
-            self.piece(row_after(y), prev, xj, dir, number);
-            prev = xj;
-            y += step;
+            x0 + sigma * (q * j + carry)
+        };
+        let row_at = |j: i64| row_after(first) + if down { j - 1 } else { 1 - j };
+        // The first two rows close the record before the edge and a first one, which may be held;
+        // past them a row outside the needed ones writes nothing and leaves nothing to the next,
+        // so those are stepped over (a chain is walked in many parts).
+        let (lo, hi) = self.need;
+        let (from, to) = if down {
+            (lo - row_at(1) + 1, hi - row_at(1))
+        } else {
+            (row_at(1) - hi + 2, row_at(1) - lo + 1)
+        };
+        for j in (1..=n.min(2)).chain(from.max(3)..=to.min(n)) {
+            self.piece(row_at(j), x_at(j - 1), x_at(j), dir, number);
         }
         if p3 > 0 {
-            self.piece(row_after(y), prev, ex, dir, number);
+            self.piece(row_at(n + 1), x_at(n), ex, dir, number);
         } else {
             // The edge ended on a boundary: the record is closed and empty.
             self.close();
@@ -1407,7 +1800,7 @@ fn apply_rule(records: &[Rec], rule: Rule, out: &mut Vec<Span>) {
 
 /// The row-by-row variant: each row with its own spans (§4.6). The spans of a row are painted one
 /// by one — a pixel touched by two spans (a notch narrower than a pixel) is painted twice: it is in
-/// `twice` as `(row, column)` (measurement of S1-20, step 5v: gs composes it twice).
+/// `twice` as `(row, column)` (gs composes it twice).
 fn paint_rows(spans: &[Span], out: &mut Builder, twice: &mut Vec<(i64, i64)>) {
     let mut buf = Vec::new();
     for row in spans.chunk_by(|a, b| a.row == b.row) {
@@ -1440,76 +1833,108 @@ fn same_chain(a: &[Span], b: &[Span]) -> bool {
 
 /// The trapezoid variant (§4.6): the first and last rows of the chain — as row spans, the inner
 /// ones — a trapezoid at each place by the centre rule. Only the rows [w0, w1) of `held` are
-/// written.
-fn paint_chains(spans: &[Span], out: &mut Builder, held: (i64, i64)) -> Result<(), Error> {
+/// written; `spans` holds beside them the two rows at each end of a chain that they cut
+/// ([`chain_end`]). Returns the last chain where it goes past them and all its end rows are known.
+fn paint_chains(
+    spans: &[Span],
+    out: &mut Builder,
+    (w0, w1): (i64, i64),
+) -> Result<Option<Chain<Span>>, Error> {
     let mut rows: Vec<&[Span]> = Vec::new();
     reserve(&mut rows, spans.len())?;
     rows.extend(spans.chunk_by(|a, b| a.row == b.row));
     let mut buf = Vec::new();
     let mut g = 0;
+    let mut ends = None;
     while let Some(&first) = rows.get(g) {
         let mut h = g + 1;
         while let (Some(&prev), Some(&next)) = (rows.get(h - 1), rows.get(h)) {
-            let adjacent =
-                matches!((prev.first(), next.first()), (Some(a), Some(b)) if b.row == a.row + 1);
+            let adjacent = matches!((prev.first(), next.first()), (Some(a), Some(b))
+                if joined(i64::from(a.row), i64::from(b.row), (w0, w1)));
             if !adjacent || !same_chain(first, next) {
                 break;
             }
             h += 1;
         }
-        let chain = rows.get(g..h).unwrap_or_default();
-        paint_chain(chain, &mut buf, out, held);
+        ends = Ends::in_rows(rows.get(g..h).unwrap_or_default());
+        if let Some(ends) = &ends {
+            paint_chain(ends, &mut buf, out, (w0, w1));
+        }
         g = h;
     }
-    Ok(())
+    match ends {
+        // The second row is not at hand where the window ends at the first.
+        Some(Ends { rows, spans }) if rows.1 >= w1 && rows.0 < w1 - 1 => {
+            Chain::copy(rows, spans).map(Some)
+        }
+        _ => Ok(None),
+    }
 }
 
+/// The rows `a` < `b` follow one another in a list of the window's rows [w0, w1) and of the end
+/// rows of the chains it cuts: rows past the window are there only as the ends of such a chain.
+fn joined(a: i64, b: i64, (w0, w1): (i64, i64)) -> bool {
+    b == a + 1 || (a < w0 && b == w0) || (a == w1 - 1 && b >= w1)
+}
+
+/// What the painting of a chain reads of it ([`Chain`]).
+struct Ends<'a> {
+    rows: (i64, i64),
+    spans: [&'a [Span]; 4],
+}
+
+impl<'a> Ends<'a> {
+    fn of(chain: &'a Chain<Span>) -> Ends<'a> {
+        let [first, second, before, last] = &chain.ends;
+        Ends {
+            rows: (chain.top, chain.bottom),
+            spans: [first, second, before, last],
+        }
+    }
+
+    /// Those of the chain `chain`: its rows inside the window and the two at each end.
+    fn in_rows(chain: &[&'a [Span]]) -> Option<Ends<'a>> {
+        let (&first, &last) = (chain.first()?, chain.last()?);
+        let row = |spans: &[Span]| spans.first().map(|s| i64::from(s.row));
+        Some(Ends {
+            rows: (row(first)?, row(last)?),
+            spans: [
+                first,
+                chain.get(1).copied().unwrap_or(first),
+                (chain.len().checked_sub(2))
+                    .map_or(last, |at| chain.get(at).copied().unwrap_or(last)),
+                last,
+            ],
+        })
+    }
+}
+
+/// The rows of one chain inside the window [w0, w1).
 fn paint_chain(
-    chain: &[&[Span]],
+    &Ends {
+        rows: (top, bottom),
+        spans: [first, second, before, last],
+    }: &Ends<'_>,
     buf: &mut Vec<(i64, i64)>,
     out: &mut Builder,
     (w0, w1): (i64, i64),
 ) {
-    let len = chain.len();
-    let (Some(&first), Some(&last)) = (chain.first(), chain.last()) else {
-        return;
-    };
-    let top = first.first().map_or(0, |s| i64::from(s.row));
-    let inside = |k: usize| (w0..w1).contains(&(top + k as i64));
-    if inside(0) {
+    let inside = |row: i64| (w0..w1).contains(&row);
+    if inside(top) {
         paint_row(first, buf, out);
     }
-    if len >= 3 {
-        let (Some(&second), Some(&before)) = (chain.get(1), chain.get(len - 2)) else {
-            return;
-        };
-        // The rows of a chain are adjacent: the inner rows inside the window by index.
-        let from = (w0 - top).clamp(1, len as i64 - 1) as usize;
-        let to = (w1 - top).clamp(1, len as i64 - 1) as usize;
-        for &row in chain.get(from..to.max(from)).unwrap_or_default() {
-            let Some(span) = row.first() else {
-                continue;
-            };
-            let y = 256 * i64::from(span.row) + 128;
-            for k in 0..row.len() {
-                let place = |s: &[Span]| s.get(k).copied();
-                let (Some(a), Some(b), Some(c), Some(d)) =
-                    (place(first), place(second), place(before), place(last))
-                else {
-                    continue;
-                };
-                let i = i64::from(a.row);
-                let j = i64::from(d.row) + 1;
-                let (l0, l1) = left_side(&a, &b, &c, &d, i, j);
-                let (r0, r1) = right_side(&a, &b, &c, &d, i, j);
-                let from = column_at(l0, l1, y);
-                let to = column_at(r0, r1, y);
-                buf.push((from, to));
-            }
-            out.row(span.row, buf);
-        }
+    let (i, j) = (top, bottom + 1);
+    for row in w0.max(top + 1)..w1.min(bottom) {
+        let y = 256 * row + 128;
+        let sides = first.iter().zip(second).zip(before.iter().zip(last));
+        buf.extend(sides.map(|((a, b), (c, d))| {
+            let (l0, l1) = left_side(a, b, c, d, i, j);
+            let (r0, r1) = right_side(a, b, c, d, i, j);
+            (column_at(l0, l1, y), column_at(r0, r1, y))
+        }));
+        out.row(row as i32, buf);
     }
-    if len >= 2 && inside(len - 1) {
+    if top < bottom && inside(bottom) {
         paint_row(last, buf, out);
     }
 }
@@ -1554,8 +1979,8 @@ fn ceil_div(a: i128, b: i128) -> i128 {
     -(-a).div_euclid(b)
 }
 
-/// Edge points at the row centres (`research/25` §20.5): the first row, X per row (Bresenham), the
-/// direction. `None` — the edge touches no row centre of the range [b, e).
+/// Edge points at the row centres: the first row, X per row (Bresenham), the direction. `None` —
+/// the edge touches no row centre of the range [b, e).
 fn center_edge(s: FPoint, e: FPoint, b: i64, end: i64) -> Option<(i64, i64, i64, i64, i8)> {
     let (dir, (x0, y0), (x1, y1)) = if s.1 > e.1 { (1i8, e, s) } else { (-1i8, s, e) };
     if y0 == y1 {
@@ -1599,16 +2024,16 @@ fn bresenham(xa: i64, xb: i64, n: i64, j: i64) -> i64 {
     xa + sigma * ceil_div(i128::from(j) * d - n / 2, n) as i64
 }
 
-/// The 'centre' rule — a gs fill with expansion 0 (`research/25` §20): the row range §20.4, edge
-/// points §20.5, the row-by-row variant §20.6 or trapezoids §20.7. Splitting into parts by a table
-/// larger than 1 MiB (§20.8 item 1) is not repeated: not measured in gs, no such paths in the
-/// synthetic A5.
+/// The 'centre' rule — a gs fill with expansion 0: the row range §20.4, edge points §20.5, the
+/// row-by-row variant §20.6 or trapezoids §20.7. Splitting into parts by a table larger than 1 MiB
+/// (§20.8 item 1) is not repeated: not measured in gs, no such paths in the synthetic A5.
+///
 fn center(
     o: &Outline,
     fill: &Fill<'_>,
     paint: Paint,
     work: &mut Work,
-    (rows, cut): (Rows, &mut RowCut),
+    (rows, cut, closing): (Rows, &mut RowCut, &mut Closing),
 ) -> Result<Runs, Error> {
     let clip = fixed_box(&fill.clip.outer());
     let (mut y_min, mut y_max) = (i64::MAX, i64::MIN);
@@ -1629,49 +2054,65 @@ fn center(
     if end <= b {
         return Ok(Runs::default());
     }
-    // S1-215 P2: the window filters the rows of the hits; the range [b, end) stays uncut.
+    // The window filters the rows of the hits; the range [b, end) stays uncut.
     *cut = RowCut::of(b, end, rows);
     let range = Range { b, end };
     let (w0, w1) = held(&range, rows);
     if w0 >= w1 {
         return Ok(Runs::default());
     }
-    let mut lines = center_rows(o, fill, paint, &range, (w0, w1), work)?;
-    if paint == Paint::Chains {
+    let known = closing.group.take().filter(|_| paint == Paint::Chains);
+    if let Some(known) = &known {
+        work.memory = work.memory.saturating_add(known.memory());
+    }
+    let window = (w0, w1);
+    let Rest {
+        rows: (w0, w1),
+        above,
+        below,
+    } = Rest::of(known.as_ref(), window);
+    if let Some(known) = known.as_ref().filter(|_| above || below) {
+        let rows = (window.1 - window.0) - (w1 - w0);
+        let row = (
+            2 * CENTER_ROW + 4,
+            2 * (CENTER_HIT + 8) + size_of::<CenterSpan>() as u64,
+        );
+        painted_rows(known, rows, row, fill, work)?;
+    }
+    let mut lines = Vec::new();
+    if w0 < w1 {
+        lines = center_rows(o, fill, paint, &range, (w0, w1), work)?;
+    }
+    if paint == Paint::Chains && w0 < w1 {
         // §20.7: spans with R = L are dropped; a group is consecutive rows with the same list of
-        // edge pairs. The groups that W cuts are closed as the chains of `any_part`.
+        // edge pairs. The groups that W cuts are closed as the chains of `any_part`; of the rows
+        // past W the first and the last row of a group are read.
         for (_, list) in &mut lines {
             list.retain(|s| s.1 != s.0);
         }
-        let (mut n0, mut n1, mut m) = (w0, w1, 64i64);
-        while n0 > b && group_reaches(&lines, w0, n0) {
-            let lo = grow(n0 - m, (n0, n1), &range).max(b);
-            let mut more = center_rows(o, fill, paint, &range, (lo, n0), work)?;
-            for (_, list) in &mut more {
-                list.retain(|s| s.1 != s.0);
-            }
-            more.append(&mut lines);
-            lines = more;
-            n0 = lo;
-            m = m.saturating_mul(2);
-        }
-        m = 64;
-        while n1 < end && group_reaches(&lines, w1 - 1, n1 - 1) {
-            let hi = grow(n1 + m, (n0, n1), &range).min(end);
-            let mut more = center_rows(o, fill, paint, &range, (n1, hi), work)?;
-            for (_, list) in &mut more {
-                list.retain(|s| s.1 != s.0);
-            }
-            lines.append(&mut more);
-            n1 = hi;
-            m = m.saturating_mul(2);
-        }
+        let end_of =
+            |head: Option<&CenterRow>, w: i64, side: (i64, i64), work: &mut Work| match head {
+                Some((row, head)) if i64::from(*row) == w => {
+                    group_end(o, fill, &range, head, side, closing.block, work)
+                }
+                _ => Ok(None),
+            };
+        let base = work.memory;
+        let up = (w0, if above { w0 } else { b });
+        let up = end_of(lines.first(), w0, up, work)?;
+        let peak = std::mem::replace(&mut work.memory, base);
+        let down = (w1, if below { w1 } else { end });
+        let down = end_of(lines.last(), w1 - 1, down, work)?;
+        work.memory = work.memory.max(peak);
+        let ends = usize::from(up.is_some()) + usize::from(down.is_some());
+        reserve(&mut lines, ends)?;
+        lines.splice(0..0, up);
+        lines.extend(down);
     }
     // Row by row: L < x_c ≤ R — the columns ⌊(L − 128)/256⌋ + 1 … ⌊(R − 128)/256⌋.
     let row_cols = |l: i64, r: i64| ((l - 128).div_euclid(256) + 1, (r - 128).div_euclid(256) + 1);
-    let mut out = Builder::new(w0 as i32);
+    let mut out = Builder::new(window.0 as i32);
     let mut buf = Vec::new();
-    let inside = |r: i32| (w0..w1).contains(&i64::from(r));
     match paint {
         Paint::Rows => {
             for (r, list) in &lines {
@@ -1687,38 +2128,52 @@ fn center(
                 let joins = groups
                     .last()
                     .and_then(|g| g.first().zip(g.last()))
-                    .is_some_and(|((_, head), (last, _))| r == last + 1 && same_pairs(head, &list));
+                    .is_some_and(|((_, head), (last, _))| {
+                        joined(i64::from(*last), i64::from(r), (w0, w1)) && same_pairs(head, &list)
+                    });
                 match groups.last_mut() {
                     Some(group) if joins => group.push((r, list)),
                     _ => groups.push(vec![(r, list)]),
                 }
             }
-            for group in &groups {
-                let (Some((ri, first)), Some((rj, last))) = (group.first(), group.last()) else {
-                    continue;
-                };
-                if ri == rj {
-                    if inside(*ri) {
-                        buf.extend(first.iter().map(|&(l, r, ..)| row_cols(l, r)));
-                        out.row(*ri, &mut buf);
-                    }
-                    continue;
-                }
+            let mut paint = |(ri, first): (i64, &[CenterSpan]),
+                             (rj, last): (i64, &[CenterSpan])| {
                 let den = 256 * i128::from(rj - ri) + 1;
                 let col = |a: i64, z: i64, k: i128| -> i64 {
                     let num = i128::from(a) * den + i128::from(z - a) * 256 * k;
                     ceil_div(num - 128 * den, 256 * den) as i64
                 };
-                let from = i64::from(*ri).max(w0) as i32;
-                let to = i64::from(*rj).min(w1 - 1) as i32;
-                for r in from..=to {
-                    let k = i128::from(r - ri);
-                    for (s, t) in first.iter().zip(last) {
-                        buf.push((col(s.0, t.0, k), col(s.1, t.1, k)));
+                for r in ri.max(window.0)..=rj.min(window.1 - 1) {
+                    if ri == rj {
+                        buf.extend(first.iter().map(|&(l, r, ..)| row_cols(l, r)));
+                    } else {
+                        let k = i128::from(r - ri);
+                        let sides = first.iter().zip(last);
+                        buf.extend(sides.map(|(s, t)| (col(s.0, t.0, k), col(s.1, t.1, k))));
                     }
-                    out.row(r, &mut buf);
+                    out.row(r as i32, &mut buf);
+                }
+            };
+            if let Some(known) = known.as_ref().filter(|_| above) {
+                let [first, .., last] = &known.ends;
+                paint((known.top, first), (known.bottom, last));
+            }
+            let mut end_rows = None;
+            for group in &groups {
+                if let (Some((ri, first)), Some((rj, last))) = (group.first(), group.last()) {
+                    let rows = (i64::from(*ri), i64::from(*rj));
+                    paint((rows.0, first), (rows.1, last));
+                    end_rows = Some((rows, [&first[..], &[], &[], &last[..]]));
                 }
             }
+            if let Some(known) = known.as_ref().filter(|_| below) {
+                let [first, .., last] = &known.ends;
+                paint((known.top, first), (known.bottom, last));
+            }
+            closing.group = match end_rows {
+                Some((rows, spans)) if rows.1 >= w1 => Some(Chain::copy(rows, spans)?),
+                _ => known,
+            };
         }
     }
     Ok(out.finish())
@@ -1728,6 +2183,12 @@ fn center(
 type CenterSpan = (i64, i64, u32, u32);
 /// A row of the centre rule with its own spans.
 type CenterRow = (i32, Vec<CenterSpan>);
+/// A hit of an edge with a row: the row, X, the number of the edge, the direction.
+type Hit = (i32, i64, u32, i8);
+/// The bytes of a hit.
+const CENTER_HIT: u64 = size_of::<Hit>() as u64;
+/// The bytes of a row of the centre rule with its group, by the upper estimate of [`center_rows`].
+const CENTER_ROW: u64 = (4 * size_of::<CenterRow>() + size_of::<Vec<CenterRow>>()) as u64;
 
 /// The same list of edge pairs (§20.7).
 fn same_pairs(a: &[CenterSpan], z: &[CenterSpan]) -> bool {
@@ -1736,28 +2197,42 @@ fn same_pairs(a: &[CenterSpan], z: &[CenterSpan]) -> bool {
         .eq(z.iter().map(|s| (s.2, s.3)))
 }
 
-/// The group of the row `w` (§20.7) runs without a break through every row up to the row `edge`
-/// of the built rows `lines` (sorted, one per row).
-fn group_reaches(lines: &[CenterRow], w: i64, edge: i64) -> bool {
-    let find = |r: i64| {
-        lines
-            .binary_search_by_key(&r, |(row, _)| i64::from(*row))
-            .ok()
-            .and_then(|i| lines.get(i))
-    };
-    let Some((_, head)) = find(w) else {
-        return false;
-    };
-    let step = if edge < w { -1 } else { 1 };
-    let mut r = w;
-    while r != edge {
-        r += step;
-        match find(r) {
-            Some((_, next)) if same_pairs(head, next) => {}
-            _ => return false,
+/// The last row of the group (§20.7) of the row `head` in the rows `side` walks away from the window
+/// ([`rounds`]); `None` where the group ends at the window's edge.
+fn group_end(
+    o: &Outline,
+    fill: &Fill<'_>,
+    range: &Range,
+    head: &[CenterSpan],
+    side: (i64, i64),
+    block: u64,
+    work: &mut Work,
+) -> Result<Option<CenterRow>, Error> {
+    let up = side.1 < side.0;
+    let mut far = None;
+    let jump = |edge, _, _: &mut Work| Ok(edge);
+    rounds(side, block, work, jump, |(lo, hi), work| {
+        let mut part = center_rows(o, fill, Paint::Chains, range, (lo, hi), work)?;
+        for (_, list) in &mut part {
+            list.retain(|s| s.1 != s.0);
         }
-    }
-    true
+        let mut part = part.into_iter();
+        for k in 0..hi - lo {
+            let (row, next) = if up {
+                (hi - 1 - k, part.next_back())
+            } else {
+                (lo + k, part.next())
+            };
+            match next {
+                Some(next) if i64::from(next.0) == row && same_pairs(head, &next.1) => {
+                    far = Some(next);
+                }
+                _ => return Ok(false),
+            }
+        }
+        Ok(true)
+    })?;
+    Ok(far)
 }
 
 /// The rows [lo, hi) of the centre rule (§20.5, §20.6): the hits of every edge computed from the
@@ -1792,14 +2267,13 @@ fn center_rows(
         fill.limits.records.min(u64::from(u32::MAX)),
     )?;
     check_need("work", work.total(), fill.limits.work, &mut work.need.work)?;
-    type Hit = (i32, i64, u32, i8);
     let output = need
         .saturating_mul(8)
         .saturating_add(((hi - lo) as u64).saturating_mul(4));
-    // Rows, trapezoid groups and the row buffer (diff review of S1-18 step 4, N9) — by an upper
-    // estimate before allocation: no more rows than the height and points; no more spans in a row
-    // than half its points (the room for them is exact); the row and group lists have a growth
-    // reserve ×2 and a smallest size of 4; the row buffer has no more spans than edges.
+    // Rows, trapezoid groups and the row buffer — by an upper estimate before allocation: no more
+    // rows than the height and points; no more spans in a row than half its points (the room for
+    // them is exact); the row and group lists have a growth reserve ×2 and a smallest size of 4;
+    // the row buffer has no more spans than edges.
     let rows_max = need.min((hi - lo) as u64);
     let lists = rows_max.saturating_mul(2).saturating_add(4);
     let mut layout = lists

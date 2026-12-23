@@ -1,8 +1,8 @@
-//! The `pdfwrite` annotation keys (brief S1-57 P3, Pr7–Pr15). The expectations are triples 'kept /
-//! stamped / removed' by the appearance numbers of the gs measurements
-//! (`docs/tasks/S1-57/measurements.md` §1, §3, §4), except the classes 'by the standard' (`/OC`,
-//! popup, links) — those by our rule (S1-57 `design.md`, 'Our rule'). The inputs are the
-//! `ifpdf-content` synthetics module without edits: appearance N is the fill `N/64 0.5 0.25 rg`.
+//! The `pdfwrite` annotation keys. The expectations are triples 'kept / stamped / removed' by the
+//! appearance numbers of the gs measurements, except the classes 'by the standard' (`/OC`, popup,
+//! links) — those by our rule. The inputs are the `ifpdf-content` synthetics module without edits:
+//! appearance N is the fill `N/64 0.5 0.25 rg`.
+//!
 
 #[path = "../../ifpdf-content/tests/edit_annots_inputs/mod.rs"]
 mod inputs;
@@ -512,22 +512,62 @@ fn widgets_of_second_input() {
     assert!(f.acroform);
 }
 
-/// Pr12: refusals — a text field without an appearance whose value is on its parent alone (the
-/// render has a record for it, S1-308 P1) and `/PreserveAnnotTypes`.
+/// Whether a form XObject of the file has `text` in its content.
+fn form_shows(bytes: &[u8], text: &str) -> bool {
+    let doc = common::open(bytes);
+    (1..100).any(|number| {
+        let Ok(Some(parsed)) = doc.get(ifpdf_model::ObjId::new(number, 0)) else {
+            return false;
+        };
+        let ifpdf_model::Body::Stream(stream) = &parsed.body else {
+            return false;
+        };
+        let mut content = Vec::new();
+        let mut work = ifpdf_model::filter::Work::new(1 << 20);
+        let read = doc.decode(stream, 1 << 20, &mut work, |chunk| {
+            content.extend_from_slice(chunk)
+        });
+        read.is_ok()
+            && stream.dict.get(b"Subtype").is_some()
+            && String::from_utf8_lossy(&content).contains(text)
+    })
+}
+
+/// Pr12: refusals — a text field without an appearance whose `/DA` names a `/Pattern` space (the
+/// render has a record for it) and `/PreserveAnnotTypes`. The same field without that `/DA`, its
+/// value on its parent alone, is written with the value.
 #[test]
 fn refusals() {
     let d = dir("pw-annots-refusals");
-    let mut input = inputs::Doc::new();
-    let parent = input.add(b"<< /FT /Tx /T (f) /V (Abc) /Kids [6 0 R] >>".to_vec());
-    let keys = format!("/FT /Tx /Parent {parent} 0 R /MK << /BG [0 1 0] >>");
-    let widget = input.annot(
-        format!("<< /Type /Annot /Subtype /Widget /F 4 /Rect [40 40 160 60] {keys} >>"),
-        "Widget",
-        None,
-        true,
+    let field = |da: &str| {
+        let mut input = inputs::Doc::new();
+        let parent = input.add(b"<< /FT /Tx /T (f) /V (Abc) /Kids [6 0 R] >>".to_vec());
+        let keys = format!("/FT /Tx /Parent {parent} 0 R /MK << /BG [0 1 0] >> {da}");
+        let widget = input.annot(
+            format!("<< /Type /Annot /Subtype /Widget /F 4 /Rect [40 40 160 60] {keys} >>"),
+            "Widget",
+            None,
+            true,
+        );
+        assert_eq!(widget, 6);
+        input.build("").bytes
+    };
+    write(&d, "parent.pdf", &field(""));
+    let r = pdfwrite(
+        &d,
+        &[
+            "-dPreserveAnnots=false",
+            "-o",
+            "{d}/parent-o.pdf",
+            "{d}/parent.pdf",
+        ],
     );
-    assert_eq!(widget, 6);
-    write(&d, "lost.pdf", &input.build("").bytes);
+    assert_eq!(r.code, 0, "{}", r.err);
+    assert!(
+        form_shows(&read(&d, "parent-o.pdf"), "<416263> Tj"),
+        "the value (Abc) is not in the output"
+    );
+    write(&d, "lost.pdf", &field("/DA (/Pattern cs /Helv 10 Tf)"));
     let r = pdfwrite(
         &d,
         &["-dPreserveAnnots=false", "-o", "{d}/o.pdf", "{d}/lost.pdf"],
@@ -547,7 +587,7 @@ fn refusals() {
         ],
     );
     assert_eq!(r.code, 1, "{}", r.err);
-    // The earlier R6 refusal of S1-47: `-c` with definitions is not parsed.
+    // `-c` with definitions is not parsed.
     assert!(
         r.err
             .starts_with("Error: postscript.unsupported: -c /PreserveAnnotTypes"),
@@ -610,10 +650,10 @@ fn page_files() {
     assert_eq!((two.kept, two.stamped), (set(&[]), set(&[21, 23])));
 }
 
-/// Pr15: a printable widget without `/FT` and `/T` (the `QUEUE.md` line 2026-12-04 on
-/// `pdf.malformed`) with `-dPreserveAnnots=true`. S1-162 D4 (measure `s1162_wkeep`: gs writes
-/// nothing of it, with a warning, and exits 0): code 0, the file written with no annotation and
-/// nothing stamped.
+/// Pr15: a printable widget without `/FT` and `/T` with `-dPreserveAnnots=true`. Code 0, the
+/// file written with no annotation and nothing stamped.
+///
+///
 #[test]
 fn widget_without_field_keys() {
     let d = dir("pw-annots-bare-widget");
@@ -643,8 +683,8 @@ fn widget_without_field_keys() {
     );
 }
 
-/// S1-134 T7 (D5): each annotation key on a page with no `/MediaBox` and no `/Annots`: written,
-/// the page dictionary as in the input (the key path reads no page model there).
+/// Each annotation key on a page with no `/MediaBox` and no `/Annots`: written, the page
+/// dictionary as in the input (the key path reads no page model there).
 #[test]
 fn page_without_media_box() {
     let d = dir("pwa-nomedia");
@@ -673,8 +713,8 @@ fn page_without_media_box() {
     }
 }
 
-/// A page 200 × 200 pt with a tinted background and black text under one annotation `annot`
-/// (measure `s1179_p2`, `method/s1179_p2_gen.py` `doc`).
+/// A page 200 × 200 pt with a tinted background and black text under one annotation
+/// `annot`.
 fn own_page(annot: &str) -> Vec<u8> {
     let content = "0.2 0 0 0 k 0 0 200 200 re f 0 0 0 1 k BT /H 20 Tf 20 100 Td (AB) Tj ET";
     raw_pdf(&[
@@ -718,14 +758,14 @@ fn png16m(d: &Path, name: &str) -> Vec<u8> {
     read(d, &format!("{name}.png"))
 }
 
-/// T7 of brief S1-179 P2 (D10): `pdfwrite -dPreserveAnnots=false` writes an own appearance as the
-/// render draws it: the flattened file's `png16m` at 72 ppi equals the input's, tolerance 0 (the
-/// engine's PNG writer is deterministic, so equal pixels are equal bytes), for a `Highlight` (a
-/// group piece composited by Multiply over the page) and a `FreeText` with text (its font found,
-/// direct in `/DR`). Under `-dPDFSTOPONERROR` the `FreeText` with text exits 0, a `FreeText` with a
-/// `/CL` of 5 numbers (`ft_cl5`) flattens with exit 0 and stops with exit 1 (measure `s1179_p2`:
-/// `pw_stop` = `gs_stop`). Catches a group written without its blend, a text written at another
-/// place or in another font, the stop check not following the run or refusing text.
+/// `pdfwrite -dPreserveAnnots=false` writes an own appearance as the render draws it: the flattened
+/// file's `png16m` at 72 ppi equals the input's, tolerance 0 (the engine's PNG writer is
+/// deterministic, so equal pixels are equal bytes), for a `Highlight` (a group piece composited by
+/// Multiply over the page) and a `FreeText` with text (its font found, direct in `/DR`). Under
+/// `-dPDFSTOPONERROR` the `FreeText` with text exits 0, a `FreeText` with a `/CL` of 5 numbers
+/// (`ft_cl5`) flattens with exit 0 and stops with exit 1 (`pw_stop` = `gs_stop`). Catches a group
+/// written without its blend, a text written at another place or in another font, the stop check
+/// not following the run or refusing text.
 #[test]
 fn own_appearances_are_written_as_drawn() {
     let d = dir("pw-annots-own");

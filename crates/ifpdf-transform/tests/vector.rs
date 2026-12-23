@@ -1,5 +1,5 @@
-//! S1-52 P1a: vector operators, the initial colour, identity ICC = P, non-interference,
-//! context (T9), streams without calls, masks (T6), overprint (T5), output intent (T10).
+//! Vector operators, the initial colour, identity ICC = P, non-interference, context
+//! (T9), streams without calls, masks (T6), overprint (T5), output intent (T10).
 use std::sync::Arc;
 
 use ifpdf_content::edit::{OpTarget, operators};
@@ -581,10 +581,10 @@ fn mask_form(content: &[u8]) -> Vec<u8> {
     )
 }
 
-/// Security review 2026-12-06 (principle 7), copy on write: the walk over the region's
-/// holders counts against `Limits::work`. Form 5 is the mask's group and drawn by the page,
-/// so it is copied; `refs` more references in the page dictionary (a holder of the walk)
-/// take at least `refs` more work.
+/// The walk over the region's holders counts against `Limits::work`. Form 5 is the mask's
+/// group and drawn by the page, so it is copied; `refs` more references in the page
+/// dictionary (a holder of the walk) take at least `refs` more work.
+///
 #[test]
 fn copy_walk_is_charged() {
     let make = |refs: usize| {
@@ -608,11 +608,11 @@ fn copy_walk_is_charged() {
     assert!(many >= few + 5_000, "copy walk: {few} and {many}");
 }
 
-/// Security review 2026-12-06 (principle 7), copy on write: the new data of a copied stream
-/// counts against `Limits::memory` together with the other new bytes of the run, not apart
-/// from them. A page that converts an RGB shading needs `a` bytes (the form is the mask's
-/// group only: no copy), a page whose form (4 000 bytes of content) is also drawn by the
-/// page and so copied needs `b`; a page doing both needs `a + b`.
+/// The new data of a copied stream counts against `Limits::memory` together with the other
+/// new bytes of the run, not apart from them. A page that converts an RGB shading needs `a`
+/// bytes (the form is the mask's group only: no copy), a page whose form (4 000 bytes of
+/// content) is also drawn by the page and so copied needs `b`; a page doing both needs `a +
+/// b`.
 #[test]
 fn copied_stream_counts_with_other_new_bytes() {
     let mut content = b"1 0 0 rg 0 0 5 5 re f".to_vec();

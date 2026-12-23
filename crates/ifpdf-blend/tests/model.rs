@@ -1,5 +1,5 @@
-//! Model without render (A2 of brief S1-20): the §15 cases of `research/27` and `sweeps.tsv` — the
-//! output of the gs 10.08.0 reference — as the expectation; relations.
+//
+//
 
 use ifpdf_blend::scene::{model, model_work, parse};
 use ifpdf_blend::{GS_ERRORS, Rules};
@@ -18,9 +18,9 @@ fn values(text: &str) -> Vec<u8> {
         .collect()
 }
 
-/// The §15 cases (S1–S155 except O, MK, F1, Q, knockout scenes with a spot colourant; SoftLight —
-/// since S1-49): model = the §15 expectation. Rows with '-' — without an expectation (grey outside
-/// the mask, profile).
+/// The §15 cases (S1–S155 except O, MK, F1, Q, knockout scenes with a spot colourant): model = the
+/// §15 expectation. Rows with '-' — without an expectation (grey outside the mask, profile).
+///
 #[test]
 fn scenes_15() {
     let text = include_str!("scenes.tsv");
@@ -74,14 +74,14 @@ fn sweeps() {
     );
 }
 
-/// 8 bits (brief S1-30, R4): gs errors O1–O7 are 16-bit only, and O8–O11 (text, Type 3 glyphs,
-/// stroke) do not occur in the model scenes, so `Rules::ENGINE` = `Rules::GS` — on all scenes of
-/// `scenes.tsv` and `sweeps.tsv` and on the scenes of the eight 16-bit sets (they hold the
-/// conditions O1–O7: overprint over a semi-transparent backdrop, masks, `/Matte`, knockout) one
-/// output and an error count of 0.
+/// 8 bits: gs errors O1–O7 are 16-bit only, and O8–O11 (text, Type 3 glyphs, stroke) do not
+/// occur in the model scenes, so `Rules::ENGINE` = `Rules::GS` — on all scenes of `scenes.tsv`
+/// and `sweeps.tsv` and on the scenes of the eight 16-bit sets (they hold the conditions O1–O7:
+/// overprint over a semi-transparent backdrop, masks, `/Matte`, knockout) one output and an
+/// error count of 0.
 ///
-/// S1-50 C8b: the engine takes the non-separable modes by ISO 32000-2 §11.3.5.3; a scene with a C8
-/// count of 0 still gives the gs output, a scene with a C8 count > 0 gives it with the gs rule
+/// The engine takes the non-separable modes by ISO 32000-2 §11.3.5.3; a scene with a C8 count of 0
+/// still gives the gs output, a scene with a C8 count > 0 gives it with the gs rule
 /// `luminosity_int` switched back on.
 #[test]
 fn d8_engine_is_gs() {
@@ -234,9 +234,9 @@ fn limits_before_allocation() {
 }
 
 /// The finished mask is built next to the build buffer (R12: frame area × 2 at build): the memory
-/// of each row — before allocation, the peak holds both buffers (diff review of step 4, item 9).
-/// Without a limit the peak grows by the memory of the finished mask on top of the build buffer; a
-/// limit one byte below this peak — `Limit` `memory`, and memory does not go beyond the limit.
+/// of each row — before allocation, the peak holds both buffers. Without a limit the peak grows by
+/// the memory of the finished mask on top of the build buffer; a limit one byte below this peak —
+/// `Limit` `memory`, and memory does not go beyond the limit.
 #[test]
 fn mask_build_counts_both_buffers() {
     use ifpdf_blend::{Error, Ink, Layout, Mode, Rect, Source, Stack, Work};
@@ -305,7 +305,7 @@ fn os_refusal_is_memory_limit() {
 }
 
 /// Nesting of a scene record: at the limit — parse and model, deeper (20,000 `g[`) — `SceneError`,
-/// not a stack overflow (intermediate diff review of S1-20, item 7).
+/// not a stack overflow.
 #[test]
 fn scene_nesting_is_limited() {
     use ifpdf_blend::scene::MAX_NESTING;
@@ -415,10 +415,10 @@ fn scene_sets() -> Vec<(&'static str, Vec<&'static str>)> {
     sets
 }
 
-/// T5 (a) Ts8a of brief S1-50-C8: 8 bits, non-separable modes per ISO 32000-2 §11.3.5.3
-/// (`luminosity_int` switched off) on the scenes of [`d8_engine_is_gs`]. An output different from
-/// [`Rules::GS`] — only at a Ts8 count > 0; at count 0 the output and `gs_differs` — as for `GS`.
-/// Scenes with a different output exist (otherwise the test would pass empty).
+/// 8 bits, non-separable modes per ISO 32000-2 §11.3.5.3 (`luminosity_int` switched off) on the
+/// scenes of [`d8_engine_is_gs`]. An output different from [`Rules::GS`] — only at a Ts8 count >
+/// 0; at count 0 the output and `gs_differs` — as for `GS`. Scenes with a different output exist
+/// (otherwise the test would pass empty).
 #[test]
 fn d8_iso_differs_only_by_c8() {
     let iso = Rules {

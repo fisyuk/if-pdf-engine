@@ -1,4 +1,4 @@
-//! The edit of streams by span (brief S1-26, R14, R15, A4 'Edit by span', '/PieceInfo').
+//! The edit of streams by span.
 mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -417,7 +417,7 @@ fn argument_errors_leave_the_document() {
             Box::new(|r: &mut Rewrite| r.insert(Scope::Object, part(0, 100, 999), b"q".to_vec())),
         ),
         (
-            // The offset u64::MAX is not 'to the end of the data' (diff review of part 2, item 7).
+            // The offset u64::MAX is not 'to the end of the data'.
             "end u64::MAX",
             Box::new(|r: &mut Rewrite| r.replace(Scope::Object, s(4, u64::MAX), b"1 g".to_vec())),
         ),
@@ -575,9 +575,9 @@ fn piece_info_after_rewrite() {
 
 /// The `/CS0` space of an inline image in a form with its own `/Resources` that lack it is taken
 /// from the callers, starting from the nearest to the page, by the first path of the index
-/// (decision 2026-11-28; diff review of part 2, item 3): the stream tokens are the same as the
-/// interpreter's, and an edit after the image goes through. A search for `EI` (or the page
-/// resources before the nearest caller) would end the data otherwise: a cut-off string, a refusal.
+/// (decision 2026-11-28): the stream tokens are the same as the interpreter's, and an edit after
+/// the image goes through. A search for `EI` (or the page resources before the nearest caller)
+/// would end the data otherwise: a cut-off string, a refusal.
 #[test]
 fn inline_space_of_a_form_from_callers() {
     let rgb = "[/CalRGB << /WhitePoint [0.9505 1 1.089] >>]";
@@ -621,12 +621,12 @@ fn inline_space_of_a_form_from_callers() {
     }
 }
 
-/// The edit parse limits are those of the document, with which it is open (diff review of part 2,
-/// item 13), and the new data of all streams of the call is not more than its `file_bytes`
-/// (security review of part 2, item 1): two streams of 904 bytes each at a limit of 1,500 is
-/// `Limit` before the transaction, at the preparation of the new data (not by the memory of the
-/// `Store` edits after all the new data has been collected); each alone, and both at the default
-/// limits, the edit goes through.
+/// The edit parse limits are those of the document, with which it is open, and the new data of
+/// all streams of the call is not more than its `file_bytes`: two streams of 904 bytes each at a
+/// limit of 1,500 is `Limit` before the transaction, at the preparation of the new data (not by
+/// the memory of the `Store` edits after all the new data has been collected); each alone, and
+/// both at the default limits, the edit goes through.
+///
 #[test]
 fn limits_of_the_document() {
     let data = "0 g ".repeat(225);
@@ -666,9 +666,9 @@ fn limits_of_the_document() {
     assert_eq!(run(&Limits::default(), &[30, 31]), Ok(2));
 }
 
-/// S1-159 D8 (coordinator ruling 4 (1)): an edit of a page whose `/Contents` holds a part read
-/// from an external file keeps that part: the page still lists it, and the saved file holds its
-/// object byte for byte, the file's data not embedded (engine principle 1).
+/// An edit of a page whose `/Contents` holds a part read from an external file keeps that part:
+/// the page still lists it, and the saved file holds its object byte for byte, the file's data
+/// not embedded (engine principle 1).
 #[test]
 fn edit_keeps_an_external_contents_part() {
     let folder = std::env::temp_dir().join(format!(
@@ -704,8 +704,8 @@ fn edit_keeps_an_external_contents_part() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
-/// Removes a test's temporary folder when the test ends, also when an assertion fails first
-/// (a rollback run of the S1-159 tests fails them on purpose).
+/// Removes a test's temporary folder when the test ends, also when an assertion fails
+/// first.
 struct Cleanup(std::path::PathBuf);
 
 impl Drop for Cleanup {

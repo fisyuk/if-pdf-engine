@@ -1,12 +1,12 @@
-//! Documentation from code (brief S1-48 P1, R4, R5; `design.md` §4):
+//! Documentation from code:
 //! - D1 — `docs/guide/cli-help.txt` is byte-equal to the `-h` help; with `PDFE_DOCS_BLESS=1`
 //!   the file is rewritten first;
 //! - D2 — every `ifpdf` command of the ` ```sh ` blocks in `README.md` and
 //!   `docs/guide/*.md` is executed: code 0, output on disk, the `info` output is JSON;
 //! - D3 — block lines outside the rules are an error with file and line; the `-r` resolution in an
-//!   example is not above [`MAX_PPI`] (`design.md` §4);
-//! - D4 (brief P2a, R6) — every example is executed twice: the second run after deleting
-//!   what the first created gives the same files and the same stdout (principle 5);
+//!   example is not above [`MAX_PPI`];
+//! - Every example is executed twice: the second run after deleting what the first
+//!   created gives the same files and the same stdout (principle 5);
 //! - D5 (R4, R10) — the names in backticks of the `###` headings of the page `output.md` are the
 //!   same as in the `available:` line of the help (without `*`);
 //! - D6 (R10) — code in backticks of the pages is in `docs/guide/codes.md`;
@@ -26,7 +26,7 @@ const HELP_FILE: &str = "docs/guide/cli-help.txt";
 const PROGRAM: &str = "ifpdf";
 /// The ` ```sh ` lines that are not executed: installation and changing into a directory.
 const SKIPPED: [&str; 3] = ["cargo ", "git clone ", "cd "];
-/// The resolution limit in the examples, ppi: the example run stays fast (`design.md` §4).
+/// The resolution limit in the examples, ppi: the example run stays fast.
 const MAX_PPI: f64 = 150.0;
 /// The code catalog from the repository root.
 const CODES_FILE: &str = "docs/guide/codes.md";

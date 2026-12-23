@@ -1,5 +1,5 @@
-//! The 'Sloi' table of the brief: the left half of the page is OCG L1 (cyan), the right is the
-//! `/OC` under test (magenta), the entry `/Properties /X`.
+//! The left half of the page is OCG L1 (cyan), the right is the `/OC` under test (magenta),
+//! the entry `/Properties /X`.
 use ifpdf_model::{Category, Document, ObjId};
 
 use super::Step as S;
@@ -95,8 +95,8 @@ fn row(
         })
 }
 
-/// A 'by the standard' row (brief S1-21, R1): the model sees `visible`, gs in print — the opposite
-/// (`ink`); the twin and the pixel comparison — `ifpdf-render/tests/layers.rs`.
+/// A 'by the standard' row: the model sees `visible`, gs in print — the opposite (`ink`); the twin
+/// and the pixel comparison — `ifpdf-render/tests/layers.rs`.
 fn standard(
     name: &'static str,
     bytes: Vec<u8>,
@@ -431,7 +431,7 @@ pub fn layers() -> Vec<Case> {
             VISIBLE_OC,
             CLEAN,
         ),
-        // Brief S1-21, R1: an intent without View — by the standard (§8.11.2.3), gs hides.
+        // An intent without View — by the standard (§8.11.2.3), gs hides.
         standard(
             "oc_intent_design",
             layered(
@@ -458,8 +458,8 @@ pub fn layers() -> Vec<Case> {
             OC,
             CLEAN,
         ),
-        // Diff review of part 1, item 6: `/D /Intent` not `/View` — a violation (Table 99), the
-        // OCG intents are not taken into account, as in gs.
+        // `/D /Intent` not `/View` — a violation (Table 99), the OCG intents are not taken into
+        // account, as in gs.
         row(
             "oc_d_intent_design_ocg_design",
             layered(
@@ -730,8 +730,8 @@ pub fn layers() -> Vec<Case> {
             CLEAN,
         ));
     }
-    // `/P` and `/Type` of an OCG inside an OCMD — by reference: dereferenced, as everywhere (diff
-    // review of S1-11, item 7).
+    // `/P` and `/Type` of an OCG inside an OCMD — by reference: dereferenced, as everywhere.
+    //
     cases.extend([
         row(
             "ocmd_p_ref",
@@ -913,7 +913,7 @@ pub fn layers() -> Vec<Case> {
             VISIBLE_OC,
             CLEAN,
         ),
-        // Brief S1-21, R1: without /OCProperties — by the standard (§8.11.4.2), gs hides.
+        // Without /OCProperties — by the standard (§8.11.4.2), gs hides.
         standard(
             "oc_no_ocproperties_ocg_off",
             layered(
@@ -926,8 +926,8 @@ pub fn layers() -> Vec<Case> {
             true,
             &[(S::Visible, "pdf.oc"), (S::Visible, "pdf.by_standard")],
         ),
-        // Brief S1-21, R1, Z1: an OCMD as a dictionary with /Usage /Print without /AS (S1) — by the
-        // standard.
+        // An OCMD as a dictionary with /Usage /Print without /AS (S1) — by the standard.
+        //
         standard(
             "ocmd_dict_usage_no_as",
             layered(
@@ -940,8 +940,8 @@ pub fn layers() -> Vec<Case> {
             true,
             VISIBLE_STANDARD,
         ),
-        // Diff review of part 1, item 3: an OCG from /AS without /PrintState — the state does not
-        // change (§8.11.4.4), an OCMD as a dictionary is hidden, as in gs.
+        // An OCG from /AS without /PrintState — the state does not change (§8.11.4.4), an OCMD as
+        // a dictionary is hidden, as in gs.
         row(
             "ocmd_dict_as_no_print_state",
             layered(
@@ -956,8 +956,8 @@ pub fn layers() -> Vec<Case> {
             LAYERS_READING,
             CLEAN,
         ),
-        // Diff review of part 1, item 5: an OCG from /AS of an OCMD as a dictionary — as gs, /Usage
-        // over /P (by the standard /P /AllOff from OFF — visible).
+        // An OCG from /AS of an OCMD as a dictionary — as gs, /Usage over /P (by the standard /P
+        // /AllOff from OFF — visible).
         row(
             "ocmd_dict_as_alloff",
             layered(
@@ -993,9 +993,9 @@ pub fn layers() -> Vec<Case> {
             ],
             CLEAN,
         ),
-        // S7, S1-103: /OCGs null with /BaseState /OFF — the absent key, /P has no effect, the OCMD
-        // is visible (ISO 32000-2 §7.3.7, Table 97); gs reads it by /BaseState and hides it
-        // (`s1103_oc` `ocgs_n`).
+        // /OCGs null with /BaseState /OFF — the absent key, /P has no effect, the OCMD is visible
+        // (ISO 32000-2 §7.3.7, Table 97); gs reads it by /BaseState and hides it (`s1103_oc`
+        // `ocgs_n`).
         standard(
             "ocmd_null_base_off",
             layered(

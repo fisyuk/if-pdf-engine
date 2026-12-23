@@ -1,7 +1,7 @@
-//! Diff review of part 1 of S1-43: the work and memory of an edit — deterministically, by the
-//! counting allocator of this binary. The allocated per call (the sum, bytes) and the peak of the
-//! live allocated grow with the work of copies: the square of copies is seen as a number, not as a
-//! time. The tests go one at a time (`serial`): the counter is shared per process.
+//! The work and memory of an edit — deterministically, by the counting allocator of this binary.
+//! The allocated per call (the sum, bytes) and the peak of the live allocated grow with the work
+//! of copies: the square of copies is seen as a number, not as a time. The tests go one at a time
+//! (`serial`): the counter is shared per process.
 #[path = "../../ifpdf-info/tests/common/mod.rs"]
 mod common;
 mod support;

@@ -1,8 +1,8 @@
-//! LZW streams of `pdfx.filter.allowed` (brief S1-88, D7; design T309): an own copy of the
-//! `ifpdf-pdfa` step (S1-60), since `ifpdf-pdfa` depends on this crate. A stream whose `/Filter`
-//! chain holds `LZWDecode` is decoded and laid as `StreamData::Plain` without `/Filter` and
-//! `/DecodeParms`; the writer compresses it with Flate. Both codecs are lossless (ISO 32000-2,
-//! 7.4.4), so a reader gets the same decoded bytes and the page renders the same.
+//! LZW streams of `pdfx.filter.allowed`: an own copy of the `ifpdf-pdfa` step, since
+//! `ifpdf-pdfa` depends on this crate. A stream whose `/Filter` chain holds `LZWDecode` is
+//! decoded and laid as `StreamData::Plain` without `/Filter` and `/DecodeParms`; the writer
+//! compresses it with Flate. Both codecs are lossless (ISO 32000-2, 7.4.4), so a reader gets the
+//! same decoded bytes and the page renders the same.
 //!
 //! Only chains of the general codecs are decoded (`ASCIIHexDecode`, `ASCII85Decode`,
 //! `LZWDecode`, `FlateDecode`, `RunLengthDecode`): an image codec, `Crypt`, an external

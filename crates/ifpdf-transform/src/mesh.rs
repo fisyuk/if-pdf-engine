@@ -1,5 +1,5 @@
-//! Meshes without `/Function` (types 4–7; P3 decision 2, `design.md` T8): vertex colours
-//! converted in the stream, cells split until ΔE00 ≤ 1.0 at the control points; type kept.
+//! Meshes without `/Function` (types 4–7): vertex colours converted in the stream, cells
+//! split until ΔE00 ≤ 1.0 at the control points; type kept.
 //!
 //! - Layout (ISO 32000-2 §8.7.4.5.5–8): a type 4 vertex is flag, x, y and n components,
 //!   padded to a byte; type 5 the same without the flag, `/VerticesPerRow` vertices per

@@ -17,18 +17,18 @@ fn warning(code: &'static str, text: &str) -> Warning {
 #[test]
 fn not_ready_list_is_by_pages_and_capped() {
     let r8 = [Missing {
-        task: "R8 (S1-18)",
+        task: "R8",
         features: vec![Feature::TextTrueType],
         kinds: vec![],
     }];
     let two = [
         Missing {
-            task: "R8 (S1-18)",
+            task: "R8",
             features: vec![Feature::TextTrueType],
             kinds: vec![],
         },
         Missing {
-            task: "R10 (S1-20)",
+            task: "R10",
             features: vec![Feature::FormGroup, Feature::BlendMode],
             kinds: vec![],
         },
@@ -158,8 +158,8 @@ fn files(options: &Options) -> Result<Vec<(String, Vec<u8>)>, Error> {
         .collect())
 }
 
-/// Brief S1-78 P2a, K5: `resolution: Some([300, 300])` and `ppi = 300` — the same bytes (`tiffsep`,
-/// `psdcmyk16`, `tiff32nc`).
+/// `resolution: Some([300, 300])` and `ppi = 300` — the same bytes (`tiffsep`, `psdcmyk16`,
+/// `tiff32nc`).
 #[test]
 fn integer_pair_equals_ppi() {
     let tiffsep = Options::default();

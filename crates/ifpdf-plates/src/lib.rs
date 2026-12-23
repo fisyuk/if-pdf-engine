@@ -1,17 +1,17 @@
-//! Plate files without knowing PDF (brief S1-16, R1, R6–R10, R12): a gray TIFF plate (LZW or
-//! uncompressed), PNG and JPEG, a CMYK composite in TIFF by the `tiffsep` rule, worst-case size
-//! estimates.
+//! Plate files without knowing PDF: a gray TIFF plate (LZW or uncompressed), PNG and JPEG, a
+//! CMYK composite in TIFF by the `tiffsep` rule, worst-case size estimates.
+//!
 //!
 //! The input is the plate ink (0 is no ink), rows top to bottom. In a plate file 'black is ink':
 //! 255 − v or 65535 − v; in a composite the ink is as is. The types of the `png` and `ifpdf-jpeg`
 //! crates do not leak out.
 //!
-//! Writing (brief S1-36, R5) is [`PageWriter`]: the rows of all plates in order, at once or in
-//! bands, into the caller's `Write + Seek`; the TIFF bands of all files are compressed in parallel;
-//! a TIFF over 2³² − 1 bytes by the worst-case estimate is BigTIFF. The cap `cap` is the sum of the
-//! bytes of the page files: exceeding it is [`Error::Cap`] by the actual size. The single-file
-//! functions ([`tiff_gray`], [`png_gray`], [`jpeg_gray`], [`tiff_composite`]) are the same path
-//! into a buffer with a cap, one thread.
+//! Writing is [`PageWriter`]: the rows of all plates in order, at once or in bands, into the
+//! caller's `Write + Seek`; the TIFF bands of all files are compressed in parallel; a TIFF over 2³²
+//! − 1 bytes by the worst-case estimate is BigTIFF. The cap `cap` is the sum of the bytes of the
+//! page files: exceeding it is [`Error::Cap`] by the actual size. The single-file functions
+//! ([`tiff_gray`], [`png_gray`], [`jpeg_gray`], [`tiff_composite`]) are the same path into a buffer
+//! with a cap, one thread.
 #![deny(unsafe_code)]
 #![cfg_attr(
     not(test),
@@ -143,7 +143,7 @@ pub enum Format {
 }
 
 /// CMYK equivalent of a plate: frac 0…32760 per channel, like the numbers of `%%SeparationColor` of
-/// `tiffsep` (FACTS, S1-16).
+/// `tiffsep`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Equivalent(pub [u16; 4]);
 

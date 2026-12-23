@@ -1,9 +1,9 @@
-//! 'Keep black' in colour conversion (brief S1-54 Ch1a, Ch1b; `design.md`, 'Ch1').
+//! 'Keep black' in colour conversion.
 //!
 //! `cmyk: LcmsKOnly | LcmsKPlane` — the CMYK → CMYK link from the colour of an object to the target
 //! is built in the lcms mode K only or K plane (codes 10–15, `ifpdf_icc::BlackPreservation`): this
-//! is the gs mode `-dKPreserve=1|2` (`measurements.md` S1-54 §3, 'Ch1a'). The standard does not
-//! define K modes; the option is off by default: keeping black is an explicit choice, never a default.
+//! is the gs mode `-dKPreserve=1|2`. The standard does not define K modes; the option is off by
+//! default: keeping black is an explicit choice, never a default.
 //!
 //! Where it acts: the default links and ICCBased links to the output ([`crate::Profiles`], the file
 //! link), the links of an object to the group space. Where it does not act: a group buffer →
@@ -50,10 +50,10 @@ impl KeepBlack {
     }
 
     /// The own correction of a paint colour ([`fix`]) for a caller that converts it past
-    /// [`crate::Converter`] (`ifpdf-transform`: ICC grey under `override_embedded`, brief S1-54
-    /// Ch3a); `model` and `u` as in [`fix`]. The caller keeps the conditions of the converter: a
-    /// paint colour of the top leaf, a CMYK destination, not in a soft mask, an intent other
-    /// than Absolute.
+    /// [`crate::Converter`] (`ifpdf-transform`: ICC grey under `override_embedded`); `model` and
+    /// `u` as in [`fix`]. The caller keeps the conditions of the converter: a paint colour of
+    /// the top leaf, a CMYK destination, not in a soft mask, an intent other than Absolute.
+    ///
     #[doc(hidden)]
     pub fn paint_fix(self, model: Model, u: &[u16]) -> Option<[u16; 4]> {
         fix(self, model, u)
@@ -134,7 +134,7 @@ impl KeepCmyk {
 }
 
 /// lcms link with the mode `keep`, the one place where object colour links are built: `Off` is
-/// [`Transform::with_bpc`] with the black point mode `bpc` (S1-50 landing 8), otherwise
+/// [`Transform::with_bpc`] with the black point mode `bpc`, otherwise
 /// [`Transform::new_preserving_black`] (a plain link where the mode does not act).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn transform(
@@ -155,18 +155,18 @@ pub(crate) fn transform(
     Transform::new_preserving_black(src, src_model, dst, dst_model, options, mode, limits)
 }
 
-/// The link of an object's colour under a proof profile (brief S1-78-P3, item 6; the gs rule is
-/// `docs/research/32_gs_proof_rules.md`): source `src` → proof `proof` → `proof` → output `dst`, as
-/// one transform.
+/// The link of an object's colour under a proof profile: source `src` → proof `proof` → `proof` →
+/// output `dst`, as one transform.
+///
 ///
 /// - `options.intent` RelativeColorimetric: the chain `[src, proof, proof, dst]` at that intent
 ///   with the black point compensation of `options` (at Relative every mode of `bpc` is the lcms2
 ///   flag or none); `keep` is not used.
 /// - Another intent: the first leg is the ordinary link `src` → `proof` with the intent, the
-///   compensation mode `bpc` (S1-50 landing 8) and, at Perceptual and Saturation, the black mode
-///   `keep` (where it acts: `src` and `proof` both CMYK); it is frozen into a device link. The
-///   return leg is the chain `[frozen, proof, dst]` at RelativeColorimetric with the same
-///   compensation, whatever the intent of the object.
+///   compensation mode `bpc` and, at Perceptual and Saturation, the black mode `keep` (where it
+///   acts: `src` and `proof` both CMYK); it is frozen into a device link. The return leg is the
+///   chain `[frozen, proof, dst]` at RelativeColorimetric with the same compensation, whatever
+///   the intent of the object.
 ///
 /// Every transform is built as the ordinary link (`options.precalc`).
 #[allow(clippy::too_many_arguments)]
@@ -227,10 +227,10 @@ pub(crate) fn proofed(
     .map(|link| link.marked(first.differs_from_lcms()))
 }
 
-/// Correction of the paint colour by the own modes (brief S1-54 Ch1b, 'Decision'): input — the leaf
-/// model and its u16 inputs after `quant::unit` (one per channel, values of the source before the
-/// link); output — C, M, Y, K u16 before the path quantisation, or `None`: the colour goes by the
-/// link. The comparison is exact (`design.md`, 'Ch1', 'The comparison is exact').
+/// Correction of the paint colour by the own modes: input — the leaf model and its u16 inputs after
+/// `quant::unit` (one per channel, values of the source before the link); output — C, M, Y, K u16
+/// before the path quantisation, or `None`: the colour goes by the link. The comparison is exact.
+///
 pub(crate) fn fix(keep: KeepBlack, model: Model, u: &[u16]) -> Option<[u16; 4]> {
     const BLACK: [u16; 4] = [0, 0, 0, u16::MAX];
     match (model, u) {
@@ -272,8 +272,8 @@ mod tests {
         out
     }
 
-    /// The rule of the brief (Ch1b, 'Decision'), written per field: what each field gives on one
-    /// input; the other fields do not act on it.
+    /// What each field gives on one input; the other fields do not act on it.
+    ///
     fn expected(keep: KeepBlack, model: Model, u: &[u16]) -> Option<[u16; 4]> {
         let process_zero = u.len() == 4 && u[..3] == [0, 0, 0];
         match model {

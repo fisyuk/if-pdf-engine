@@ -1,7 +1,7 @@
-//! The PDF/X guard relations after `Guard::save` (brief S1-53 P2b, 'Checks'): one function for the
-//! tests (`tests/guard.rs`) and the stand (`examples/guard_stand.rs`, via `#[path]`). Each relation
-//! is computed by a second path — from the input, the write without the guard and the output, not
-//! from the `keep.rs` code.
+//! The PDF/X guard relations after `Guard::save`: one function for the tests (`tests/guard.rs`) and
+//! the stand (`examples/guard_stand.rs`, via `#[path]`). Each relation is computed by a second path
+//! — from the input, the write without the guard and the output, not from the `keep.rs` code.
+//!
 #![allow(dead_code)]
 
 use std::collections::BTreeSet;

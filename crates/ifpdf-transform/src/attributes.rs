@@ -1,10 +1,10 @@
-//! DeviceN attributes (§8.6.6.5, Tables 70–71): `/Colorants` entries and `/Process /ColorSpace`
-//! (brief P1b, item 4). `ifpdf_content::ColorSpace` does not parse the entries (`colorants` is only
-//! names, `attributes` is `Src`), so the raw values are parsed here: a `/Colorants` entry is a
-//! Separation with a Device* alternate, ICCBased, Lab, CalGray, CalRGB; `/Process /ColorSpace` —
-//! the same without Separation. The values are dereferenced, as in `ifpdf-content` (`Src::Value` of
-//! the dereferenced element), so that the `Src` of an entry's function compares with the one that
-//! the same array has as a resource.
+//! DeviceN attributes (§8.6.6.5, Tables 70–71): `/Colorants` entries and `/Process /ColorSpace`.
+//! `ifpdf_content::ColorSpace` does not parse the entries (`colorants` is only names, `attributes`
+//! is `Src`), so the raw values are parsed here: a `/Colorants` entry is a Separation with a
+//! Device* alternate, ICCBased, Lab, CalGray, CalRGB; `/Process /ColorSpace` — the same without
+//! Separation. The values are dereferenced, as in `ifpdf-content` (`Src::Value` of the dereferenced
+//! element), so that the `Src` of an entry's function compares with the one that the same array has
+//! as a resource.
 use std::sync::Arc;
 
 use ifpdf_content::{ColorSpace, Src};
@@ -92,7 +92,7 @@ pub(crate) fn separation(
             name,
             alternate: Box::new(alternate),
             tint: Src::Value(tint),
-            // A `/Colorants` entry by its key: no name read from a cut (brief S1-148, D5).
+            // A `/Colorants` entry by its key: no name read from a cut.
             cut: false,
         }),
         device,

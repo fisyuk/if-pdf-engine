@@ -1,7 +1,7 @@
-//! Comparison with the gs 10.08.0 output (brief S1-56, P1, step 5): the sizes and samples of
-//! the downsampling against the fixtures `tests/fixtures/downsample/` (always); the fixtures
-//! against a live gs, if `gsref` found a reference build (otherwise a skip with a message). The
-//! inputs and the format are in `examples/gs_fixtures.rs` (the `synth` module).
+//! Comparison with the gs 10.08.0 output: the sizes and samples of the downsampling against the
+//! fixtures `tests/fixtures/downsample/` (always); the fixtures against a live gs, if `gsref`
+//! found a reference build (otherwise a skip with a message). The inputs and the format are in
+//! `examples/gs_fixtures.rs` (the `synth` module).
 
 #[allow(dead_code)]
 #[path = "../examples/gs_fixtures.rs"]
@@ -70,8 +70,8 @@ fn ours(fixture: &Fixture) -> (u32, u32, Vec<u8>) {
     (ow, oh, out)
 }
 
-/// The sizes are as in gs on all cases; the samples: Subsample, Average and Bicubic byte for byte
-/// (δ = 0: the description of `research/24` §10.5–§10.7 is exact).
+/// The sizes are as in gs on all cases; the samples: Subsample, Average and Bicubic byte for
+/// byte.
 #[test]
 fn downsample_matches_gs() {
     let all = fixtures();

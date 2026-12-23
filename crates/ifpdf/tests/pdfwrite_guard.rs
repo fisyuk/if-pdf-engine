@@ -1,6 +1,6 @@
-//! `pdfwrite` and the PDF/X claims guard (brief S1-53 P2v, 'Checks' 1–11): maintenance dates,
-//! dropping claims that cannot be checked or maintained, `%d`, merge, help, policy and output on a
-//! toy set. The synthetics — `common::raw_pdf` with `/Info` in the trailer.
+//! `pdfwrite` and the PDF/X claims guard: maintenance dates, dropping claims that cannot be
+//! checked or maintained, `%d`, merge, help, policy and output on a toy set. The synthetics —
+//! `common::raw_pdf` with `/Info` in the trailer.
 
 mod common;
 
@@ -472,13 +472,13 @@ fn per_page_files() {
     );
 }
 
-/// `%d` checks each input once (S1-53 diff review DD7, P4-DD7 DD7.1): a many-page X-4
-/// against its twin without the claim. The guard adds one full check of the input and a
-/// check of each one-page output, a cost per page like the write itself; a full check of
-/// the input per page would add `PAGES` full checks, quadratic in pages. Measured ratio
-/// (debug build, `measurements.md`, P4-DD7 diff review): 3.0 with one check per input, 80
-/// with one per page; the bound 10 sits between. A time ratio, not seconds: it holds under
-/// any load that slows both runs alike.
+/// `%d` checks each input once: a many-page X-4 against its twin without the claim. The
+/// guard adds one full check of the input and a check of each one-page output, a cost per
+/// page like the write itself; a full check of the input per page would add `PAGES` full
+/// checks, quadratic in pages. Measured ratio (debug build): 3.0 with one check per input,
+/// 80 with one per page; the bound 10 sits between. A time ratio, not seconds: it holds
+/// under any load that slows both runs alike.
+///
 #[test]
 fn per_page_guard_checks_each_input_once() {
     const PAGES: usize = 100;
@@ -869,7 +869,7 @@ fn keys_without_break() {
     assert_eq!(info(&out, "ModDate"), d_pdf());
 }
 
-// --- PDF/A (S1-60 P3a-2, step 3 e) ---
+// --- PDF/A ---
 
 /// A-2b on two pages: page content `0 0 0 1 k` / `1 0 0 0 k` (DeviceCMYK), a `GTS_PDFA1`
 /// output intent with a CMYK profile, the claim and the dates of the X4 base in XMP, the
@@ -946,9 +946,9 @@ fn pdfa_findings(bytes: &[u8]) -> std::collections::BTreeSet<&'static str> {
         .collect()
 }
 
-/// Brief S1-60 P3a-2, step 3 e): `pdfwrite` guards PDF/A as well. A-2b with DeviceCMYK
-/// under a CMYK intent (ISO 19005-2 §6.2.4.3), page 1 of 2: the claim stays, `ifpdf_pdfa::check`
-/// finds no rule broken on the output that was kept on the input, no `conform.` lines.
+/// `pdfwrite` guards PDF/A as well. A-2b with DeviceCMYK under a CMYK intent (ISO 19005-2
+/// §6.2.4.3), page 1 of 2: the claim stays, `ifpdf_pdfa::check` finds no rule broken on the
+/// output that was kept on the input, no `conform.` lines.
 #[test]
 fn pdfa_claim_is_kept() {
     let input = a2b_cmyk();
@@ -977,10 +977,10 @@ fn pdfa_claim_is_kept() {
     assert!(after.is_subset(&before), "{before:?} -> {after:?}");
 }
 
-/// T5, S1-157 P2 D2 (b): a PDF/X claimed input whose first `/Kids` item is `null` (padded to the
-/// item's length: the offsets hold): the check lists the tree unchecked (`conform.page_tree`), the
-/// write drops the item, the output adds no violation, so the guard keeps the claim, as gs writes
-/// the file; the pages found are written.
+/// A PDF/X claimed input whose first `/Kids` item is `null` (padded to the item's length: the
+/// offsets hold): the check lists the tree unchecked (`conform.page_tree`), the write drops the
+/// item, the output adds no violation, so the guard keeps the claim, as gs writes the file; the
+/// pages found are written.
 #[test]
 fn claimed_input_with_null_kids_keeps_its_claim() {
     let d = common::dir("guard-null-kids");

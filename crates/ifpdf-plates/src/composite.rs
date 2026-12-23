@@ -1,5 +1,5 @@
-//! CMYK 8 bit composite by the `tiffsep` rule (FACTS, S1-16; measurement Z3, Z4): K_c = min(255,
-//! ⌊Σᵢ vᵢ·eᵢ,c / 32760⌋) — the sum entirely in `u64`, one division.
+//! CMYK 8 bit composite by the `tiffsep` rule (measurement Z3, Z4): K_c = min(255, ⌊Σᵢ vᵢ·eᵢ,c /
+//! 32760⌋) — the sum entirely in `u64`, one division.
 
 use crate::Equivalent;
 
@@ -10,7 +10,7 @@ pub const FULL: u16 = 32760;
 /// `out` is 4·w bytes of C, M, Y, K. Places without a name are not passed here.
 pub fn composite_row8(rows: &[(&[u8], Equivalent)], out: &mut [u8]) {
     let pixels = out.as_chunks_mut::<4>().0;
-    // A row without ink in all plates — zeros without counting by pixels (brief S1-37, R6).
+    // A row without ink in all plates — zeros without counting by pixels.
     let width = pixels.len();
     if rows
         .iter()

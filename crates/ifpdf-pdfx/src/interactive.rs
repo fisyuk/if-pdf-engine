@@ -1,8 +1,8 @@
-//! The rules for actions, presentations and XFA of P3b (brief S1-53 P3b, items 2, 5): 15930-7
-//! §6.18, 6.22, 6.26. Actions and presentations are from the walk ([`Facts::objects`]) without
-//! filtering by class: 6.2, paragraph 1 does not exempt actions and JavaScript; the catalog and
-//! pages are not appearances. `/AlternatePresentations` and `/XFA` are read through `Document::get`
-//! (as in P1b).
+//! The rules for actions, presentations and XFA of P3b: 15930-7 §6.18, 6.22, 6.26. Actions and
+//! presentations are from the walk ([`Facts::objects`]) without filtering by class: 6.2, paragraph
+//! 1 does not exempt actions and JavaScript; the catalog and pages are not appearances.
+//! `/AlternatePresentations` and `/XFA` are read through `Document::get` (as in P1b).
+//!
 use ifpdf_conform::{Cause, Collector, Level, Place};
 use ifpdf_model::{Dict, ObjId};
 

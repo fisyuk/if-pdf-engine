@@ -1,6 +1,6 @@
-//! Type0 CMap (brief S1-41, R1, R2, R13): the predefined CMaps from the Adobe `cmap-resources` blob
-//! (release 20171205, with which the gs 10.08.0 tables matched entirely, `measurements.md`, 'Step
-//! 2.1') and CMap streams share one parser.
+//! Type0 CMap: the predefined CMaps from the Adobe `cmap-resources` blob (release 20171205, with
+//! which the gs 10.08.0 tables matched entirely) and CMap streams share one parser.
+//!
 //!
 //! The division of a string into codes follows ISO 32000-1 §9.7.6.2 (a match with a codespace range
 //! is byte by byte) and §9.7.6.3 (an invalid code: a is the length of the shortest range, b is the
@@ -12,11 +12,11 @@
 //! §9.7.6.2); we read up to 8 bytes the same way, with a note; for longer ones the entry is
 //! dropped.
 //!
-//! A CMap stream that breaks the rules of ISO 32000-2 9.7.5.4 is read as gs reads it (S1-296,
-//! measures `s296`…`s296c`), with a `pdf.gs_repair` note: the sections closed before it breaks off
-//! stay, a name drops the record it stands in, `bfchar` and `bfrange` entries with 2-byte
-//! destinations are CID entries, and without a codespace range the entries give the code lengths.
-//! What stays unreadable is a [`CMapFault`].
+//! A CMap stream that breaks the rules of ISO 32000-2 9.7.5.4 is read as gs reads it, with a
+//! `pdf.gs_repair` note: the sections closed before it breaks off stay, a name drops the record it
+//! stands in, `bfchar` and `bfrange` entries with 2-byte destinations are CID entries, and without
+//! a codespace range the entries give the code lengths. What stays unreadable is a [`CMapFault`].
+//!
 //!
 //! The index of entries is sorted pieces without overlaps, searched by bisection (R13); a range is
 //! stored as a range. The base of `usecmap` is a shared `Arc`.
@@ -24,7 +24,7 @@ use std::collections::BTreeMap;
 use std::io::Read;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use ifpdf_model::Warning;
+use ifpdf_model::{Error, Warning};
 
 /// Longest code length, in bytes (gs reads longer ones too; the standard allows up to 4).
 pub(crate) const MAX_CODE: usize = 8;
@@ -32,18 +32,18 @@ pub(crate) const MAX_CODE: usize = 8;
 pub(crate) const MAX_SPACES: usize = 64;
 /// Limit on rectangles where more than the last byte changes and which cannot be split into rows
 /// (Adobe has 0): CID entries and notdef entries each have their own, over the whole chain of bases
-/// (diff review of part 2, M1: the code lookup goes along the chain).
+/// (the code lookup goes along the chain).
 pub(crate) const MAX_WIDE: usize = 64;
 /// Depth of `usecmap` among the predefined CMaps (Adobe has at most 2).
 pub(crate) const MAX_DEPTH: usize = 8;
-/// Depth of the `/UseCMap` chain of CMap streams: gs reads chains of 40 and 100 streams (S1-296
-/// measure `s296b`, `de_*`). [`CMap::hops`] is held to it too, since a code lookup recurses along
-/// the chain.
+/// Depth of the `/UseCMap` chain of CMap streams: gs reads chains of 40 and 100 streams.
+/// [`CMap::hops`] is held to it too, since a code lookup recurses along the chain.
+///
 pub(crate) const MAX_STREAM_DEPTH: usize = 128;
-/// Limit on the CID and notdef entries of one CMap body (diff review of part 2, Zh2): Adobe's
-/// largest is `UniCNS-UTF8-H` with 18 569 entry lines; the headroom is 56×. The index is built
-/// fully before the count in `held`; the limit holds the build memory (~220 MB per 1 million
-/// entries, review measurement).
+/// Limit on the CID and notdef entries of one CMap body: Adobe's largest is `UniCNS-UTF8-H`
+/// with 18 569 entry lines; the headroom is 56×. The index is built fully before the count in
+/// `held`; the limit holds the build memory (~220 MB per 1 million entries).
+///
 pub const MAX_RECORDS: usize = 1 << 20;
 /// Lines of one rectangle that are expanded into one-dimensional pieces.
 const SPLIT_ROWS: u64 = 256;
@@ -67,7 +67,7 @@ pub(crate) enum Kind {
     Unmapped,
     /// An invalid code (§9.7.6.3): a notdef entry or CID 0.
     Invalid,
-    /// An incomplete last code: CID 0, as gs does (`research/25` §12.4, measurement e10).
+    /// An incomplete last code: CID 0, as gs does.
     Partial,
 }
 
@@ -80,12 +80,12 @@ pub(crate) struct Decoded {
     pub(crate) len: usize,
     pub(crate) cid: u32,
     pub(crate) kind: Kind,
-    /// gs may divide or map differently (measurement S1-41, step 2.1): a code with no entries and
-    /// an invalid code, except where the measurement gave the same as the standard.
+    /// gs may divide or map differently: a code with no entries and an invalid code, except where
+    /// the measurement gave the same as the standard.
     pub(crate) gs_differs: bool,
 }
 
-/// Why a Type0 font has no CMap of its own (S1-296).
+/// Why a Type0 font has no CMap of its own.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CMapFaultKind {
     /// The font's `/Encoding`: absent, neither a name nor a stream, or a name outside the
@@ -389,7 +389,7 @@ pub struct CMap {
     wide: [usize; 2],
     /// The notes of the parse (dropped entries, violations), without repeats.
     pub(crate) notes: Vec<String>,
-    /// What was read past ISO 32000-2 9.7.5.3 and 9.7.5.4 as gs reads it (S1-296): its own,
+    /// What was read past ISO 32000-2 9.7.5.3 and 9.7.5.4 as gs reads it: its own,
     /// [`CMap::repairs`] adds those of the bases.
     repairs: Vec<String>,
     /// A CID or notdef entry, its own or of a base.
@@ -399,9 +399,9 @@ pub struct CMap {
 }
 
 impl CMap {
-    /// What gs reads a broken CMap stream without any mapping as (S1-296 measure `s296b`, `jk_*`,
-    /// `cut_4`, `uu_4`): codes of 4 bytes, the last one of the bytes left, each CID 0, horizontal
-    /// whatever `/WMode` says.
+    /// What gs reads a broken CMap stream without any mapping as: codes of 4 bytes, the last one
+    /// of the bytes left, each CID 0, horizontal whatever `/WMode` says.
+    ///
     pub(crate) fn unmapped() -> CMap {
         CMap {
             wmode: 0,
@@ -439,15 +439,15 @@ impl CMap {
         self.decode_with(bytes, true)
     }
 
-    /// The same; `partial = false` is the A6 rollback of the brief: without the partial match of
-    /// §9.7.6.3 b) (an invalid code is always the length of the shortest range).
+    /// Without the partial match of §9.7.6.3 b) (an invalid code is always the length of the
+    /// shortest range).
     fn decode_with(&self, bytes: &[u8], partial: bool) -> Decoded {
         let avail = bytes.len();
         if self.by_four {
             let head = bytes.get(..4).unwrap_or(bytes);
             return self.decoded(value(head), head.len(), 0, Kind::Unmapped, false);
         }
-        // gs reads a CMap without any mapping by codes of 4 bytes (S1-296 measure `s296`, `em_4`).
+        // gs reads a CMap without any mapping by codes of 4 bytes.
         let shorter = |n: usize| n < avail.min(4);
         // §9.7.6.2: the first byte goes with the 1-byte ranges, then 2 bytes with the 2-byte ones,
         // and so on.
@@ -467,8 +467,8 @@ impl CMap {
                         Some(cid) => self.decoded(code, n, cid, Kind::Notdef, false),
                         // gs divides a code with no entry differently (byte by byte and so on) only
                         // for a multi-byte code with different code lengths; a 1-byte one (`05 41
-                        // 80`, measurement 2.1) and a single code length are as the standard (diff
-                        // review of part 2, M2).
+                        // 80`, measurement 2.1) and a single code length are as the standard.
+                        //
                         None => {
                             let differs = if self.mapped {
                                 n > 1 && self.lens.len() > 1
@@ -603,8 +603,8 @@ impl CMap {
     }
 
     /// The CID of the code `bytes` by a CID entry (with the `usecmap` base), without codespace
-    /// ranges and notdef entries: the Uni-CMap inversion for the CID font substitution (brief
-    /// S1-41, R7).
+    /// ranges and notdef entries: the Uni-CMap inversion for the CID font substitution.
+    ///
     #[doc(hidden)]
     pub fn mapped(&self, bytes: &[u8]) -> Option<u32> {
         if !(1..=MAX_CODE).contains(&bytes.len()) {
@@ -615,7 +615,7 @@ impl CMap {
     }
 
     /// The notdef entry of a code of length `len` (with the base): a CID without a glyph in the
-    /// CIDFont (§9.7.6.3, paragraph 1; brief S1-41, R2).
+    /// CIDFont (§9.7.6.3, paragraph 1).
     pub fn notdef_of(&self, len: usize, code: u64) -> Option<u32> {
         self.notdef(len, code)
             .and_then(|cid| u32::try_from(cid).ok())
@@ -623,14 +623,14 @@ impl CMap {
 }
 
 /// `/ToUnicode` of a font (ISO 32000-2 §9.10.3). Two readings of one stream:
-/// - [`ToUnicode::get`], for choosing the glyph that substitutes a non-embedded CID font (brief
-///   S1-41, R7; gs measurement, `measurements.md`, 'Step 3.2'): a destination of 1–2 bytes is
-///   Unicode (the value); for a longer one (a surrogate pair, several characters) gs finds no
-///   glyph (GID 0); a `bfrange` string grows as a number, with carry;
-/// - [`ToUnicode::text`], for text extraction (brief S1-77, decisions 2 and 5): a destination of
-///   2–512 bytes, even, is UTF-16BE; a `bfrange` string grows byte by byte without carry; broken
-///   destinations and ranges are read as gs 10.08 (research/34 §2.1), with a `pdf.gs_reading`
-///   warning per kind (`warnings`).
+/// - [`ToUnicode::get`], for choosing the glyph that substitutes a non-embedded CID font (gs
+///   measurement): a destination of 1–2 bytes is Unicode (the value); for a longer one (a
+///   surrogate pair, several characters) gs finds no glyph (GID 0); a `bfrange` string grows as
+///   a number, with carry;
+/// - [`ToUnicode::text`], for text extraction: a destination of 2–512 bytes, even, is UTF-16BE;
+///   a `bfrange` string grows byte by byte without carry; broken destinations and ranges are
+///   read as gs 10.08, with a `pdf.gs_reading` warning per kind (`warnings`).
+///
 ///
 /// Only `bfchar`/`bfrange` are read; a repeated code is a later entry. Ranges are stored as
 /// ranges, so the stored entries are bounded by the stream.
@@ -766,7 +766,7 @@ impl ToUnicode {
 
     /// The Unicode scalars of the code `code` of length `len` for text extraction, appended to
     /// `out`. `None` means no entry (the code goes on down the chain of §9.10.2); `Some(true)`
-    /// means a lone surrogate was written as U+FFFD (brief S1-77, D3).
+    /// means a lone surrogate was written as U+FFFD.
     pub fn text(&self, len: usize, code: u64, out: &mut Vec<char>) -> Option<bool> {
         let (offset, entry) = self.text.get(key(len, code))?;
         Some(match entry {
@@ -799,6 +799,39 @@ impl ToUnicode {
             }?;
             Some((at as u64, (at >> 64) as usize))
         })
+    }
+
+    /// The answers of [`ToUnicode::find`] for every scalar, made in one pass in code order, the
+    /// first code of a scalar kept; `spend` takes the work and the bytes of each run as it is
+    /// tried, so that a limit ends the map while it grows.
+    pub(crate) fn inverted(&self, spend: &mut Spend<'_>) -> Result<Inverse, Error> {
+        let mut out = Inverse::default();
+        for &(first, last, index) in &self.text.pieces {
+            spend(1, 0)?;
+            let Some((start, dest)) = self.text.starts.get(index as usize) else {
+                continue;
+            };
+            match dest {
+                Dest::Fixed(chars, false) => {
+                    if let [c] = **chars {
+                        out.add(u32::from(c), u32::from(c), first, spend)?;
+                    }
+                }
+                Dest::Fixed(_, true) => {}
+                Dest::Grow(bytes) => {
+                    grown_runs(
+                        bytes,
+                        first - start,
+                        last - start,
+                        &mut |offset, run| match run {
+                            Some((a, b)) => out.add(a, b, start + offset, spend),
+                            None => spend(1, 0),
+                        },
+                    )?;
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// The `pdf.gs_reading` warnings of the load: one per kind of broken destination or range,
@@ -842,7 +875,7 @@ fn unit(dest: &[u8]) -> Option<u32> {
 }
 
 /// UTF-16 units of stored bytes: pairs, big-endian; an odd count gives the first byte as a unit
-/// of its own (one byte, today's meaning; three bytes, gs's 0x00hh, research/34 §2.1g).
+/// of its own (one byte, today's meaning; three bytes, gs's 0x00hh).
 fn units(bytes: &[u8]) -> Vec<u16> {
     let (head, pairs) = if bytes.len() % 2 == 1 {
         bytes.split_at(1)
@@ -884,6 +917,105 @@ fn grown_offset(bytes: &[u8], least: u128, c: char) -> Option<u128> {
     Some((offset + period - least % period) % period)
 }
 
+/// Takes the items of work and the bytes held of one step of [`ToUnicode::inverted`].
+pub(crate) type Spend<'s> = dyn FnMut(usize, usize) -> Result<(), Error> + 's;
+
+/// The first code of each scalar of a [`ToUnicode`]: the first scalar of a run → its last scalar
+/// and the code key of the first one; the codes of a run are consecutive, as its scalars are.
+#[derive(Debug, Default)]
+pub(crate) struct Inverse {
+    runs: BTreeMap<u32, (u32, u128)>,
+}
+
+impl Inverse {
+    /// The answer of [`ToUnicode::find`].
+    pub(crate) fn find(&self, c: char) -> Option<(u64, usize)> {
+        let c = u32::from(c);
+        let (&first, &(last, code)) = self.runs.range(..=c).next_back()?;
+        let at = code + u128::from(c - first);
+        (c <= last).then_some((at as u64, (at >> 64) as usize))
+    }
+
+    /// The scalars `first..=last` from the code key `code` on, those without a code yet.
+    fn add(
+        &mut self,
+        first: u32,
+        last: u32,
+        code: u128,
+        spend: &mut Spend<'_>,
+    ) -> Result<(), Error> {
+        let mut at = first;
+        while at <= last {
+            spend(1, 0)?;
+            if let Some((_, &(known, _))) = self.runs.range(..=at).next_back()
+                && known >= at
+            {
+                at = known + 1;
+                continue;
+            }
+            let end = (self.runs.range(at..=last).next()).map_or(last, |(&next, _)| next - 1);
+            spend(0, crate::memo::ENTRY)?;
+            self.runs.insert(at, (end, code + u128::from(at - first)));
+            at = end + 1;
+        }
+        Ok(())
+    }
+}
+
+/// The offsets `least..=end` of a growing destination of `bytes` that give one scalar, in order, as
+/// runs of consecutive scalars: `each` takes the first offset of a run and its scalars, or `None`
+/// for offsets passed over. A byte grows without carry, so a run ends where the last one wraps, and
+/// the answers repeat with the period of the length, past which no offset is tried. A pair of
+/// units is walked by its valid surrogate pairs only.
+fn grown_runs(
+    bytes: &[u8],
+    least: u128,
+    end: u128,
+    each: &mut dyn FnMut(u128, Option<(u32, u32)>) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let stored = match *bytes {
+        [d] => [0, 0, 0, d],
+        [c, d] => [0, 0, c, d],
+        [a, b, c, d] => [a, b, c, d],
+        _ => return Ok(()),
+    };
+    let end = end.min(least + (1u128 << (8 * bytes.len())) - 1);
+    let mut at = least;
+    while at <= end {
+        let grow = (at as u32).to_be_bytes();
+        let [a, b, c, d] = std::array::from_fn(|i| {
+            let (stored, grow): (Option<&u8>, Option<&u8>) = (stored.get(i), grow.get(i));
+            (stored.copied().unwrap_or(0)).wrapping_add(grow.copied().unwrap_or(0))
+        });
+        let low = u32::from(d);
+        // The next offset to try where this one gives no scalar.
+        let (scalar, next) = match bytes.len() {
+            1 => (Some(low), 0),
+            2 if !(0xD8..=0xDF).contains(&c) => (Some(u32::from(c) << 8 | low), 0),
+            2 => (None, ((at >> 8) + 1) << 8),
+            _ if !(0xD8..=0xDB).contains(&a) => (None, ((at >> 24) + 1) << 24),
+            _ if !(0xDC..=0xDF).contains(&c) => {
+                let there = ((at >> 8) + u128::from(0xDCu8.wrapping_sub(c))) << 8;
+                (None, there.min(((at >> 16) + 1) << 16))
+            }
+            _ => {
+                let high = u32::from(a & 3) << 8 | u32::from(b);
+                let low = u32::from(c & 3) << 8 | low;
+                (Some(0x1_0000 + (high << 10 | low)), 0)
+            }
+        };
+        let Some(first) = scalar else {
+            each(at, None)?;
+            at = next;
+            continue;
+        };
+        let room = (0xFF - (at & 0xFF)).min(u128::from(0xFF - d)).min(end - at);
+        each(at, Some((first, first + room as u32)))?;
+        at += room + 1;
+    }
+    Ok(())
+}
+
 /// Unicode scalars of UTF-16 units (§9.10.3): a surrogate pair is one scalar, a lone surrogate
 /// U+FFFD; `true` when one was replaced.
 fn scalars(units: &[u16], out: &mut Vec<char>) -> bool {
@@ -897,8 +1029,8 @@ fn scalars(units: &[u16], out: &mut Vec<char>) -> bool {
     replaced
 }
 
-/// A kind of broken destination or range, read as gs with a `pdf.gs_reading` warning (brief
-/// S1-77, decisions 2, 5 and 14).
+/// A kind of broken destination or range, read as gs with a `pdf.gs_reading` warning.
+///
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Broken {
     /// D5: an empty destination.
@@ -912,11 +1044,11 @@ enum Broken {
     /// A `bfrange` whose first code is above its last, or whose array has other than
     /// srcCode2 − srcCode1 + 1 elements.
     Shape,
-    /// A `bfrange` destination, or an item of its destination array, that is a name (brief S1-168,
-    /// D4, measure `s1168_syn`, `tu_range`): skipped, as gs does.
+    /// A `bfrange` destination, or an item of its destination array, that is a name: skipped, as
+    /// gs does.
     Name,
     /// An item of a `bfrange` destination array that is neither a hexadecimal string nor a name, a
-    /// nested array as one item: skipped, as gs does (S1-296 measure `s296b`, `tu_int`, `tu_nest`).
+    /// nested array as one item: skipped, as gs does.
     Item,
 }
 
@@ -934,7 +1066,7 @@ const KINDS: [Broken; 7] = [
 #[derive(Debug, Default)]
 struct Tally {
     kinds: [(usize, Vec<u8>); 7],
-    /// The map breaks off: its closed sections are read (S1-296 measure `s296b`, `tu_cut`).
+    /// The map breaks off: its closed sections are read.
     cut: bool,
 }
 
@@ -1064,14 +1196,14 @@ enum Obj {
     Hex(Vec<u8>),
     /// The items of an array without its empty strings.
     Array(Items),
-    /// A name (brief S1-168, D4).
+    /// A name.
     Name,
     Other,
 }
 
-/// One 32-bit number of a broken destination (research/34 §2.1b–c): bytes grouped by four from
-/// the end, the groups added modulo 2³² (`bfchar`) or OR-ed (`bfrange`); the stored bytes by the
-/// value: 2 up to 0xFFFF, 3 up to 0xFFFFFF, else 4.
+/// One 32-bit number of a broken destination: bytes grouped by four from the end, the groups
+/// added modulo 2³² (`bfchar`) or OR-ed (`bfrange`); the stored bytes by the value: 2 up to
+/// 0xFFFF, 3 up to 0xFFFFFF, else 4.
 fn fold(bytes: &[u8], sum: bool) -> Vec<u8> {
     let mut v = 0u32;
     for group in bytes.rchunks(4) {
@@ -1113,9 +1245,9 @@ fn fixed(bytes: &[u8]) -> Dest {
     Dest::Fixed(chars.into_boxed_slice(), replaced)
 }
 
-/// The `text` entries of one block (research/34 §2.1e–f): the objects are taken in pairs or
-/// triples from the end of the block; leftover objects at its start are dropped; `bfchar` with
-/// an odd count applies nothing.
+/// The `text` entries of one block: the objects are taken in pairs or triples from the end of
+/// the block; leftover objects at its start are dropped; `bfchar` with an odd count applies
+/// nothing.
 fn block(
     objs: &[Obj],
     range: bool,
@@ -1189,7 +1321,7 @@ fn block(
                     }
                     None
                 }
-                // A name destination falls back for every code of the range (brief S1-168, D4).
+                // A name destination falls back for every code of the range.
                 _ => None,
             };
             let Some(dest) = string else {
@@ -1213,7 +1345,7 @@ fn block(
     Ok(())
 }
 
-/// The `text` entries and warnings of a ToUnicode stream (research/34 §2.1).
+/// The `text` entries and warnings of a ToUnicode stream.
 fn text_entries(data: &[u8]) -> Result<(Spans<Dest>, Vec<Warning>), String> {
     let mut lex = Lexer { data, at: 0 };
     let mut tally = Tally::default();
@@ -1285,8 +1417,8 @@ fn objects(lex: &mut Lexer<'_>, end: &[u8], tally: &mut Tally) -> Result<Option<
 
 /// Parse `/ToUnicode` (`bfchar`, `bfrange` with a string or array destination): the entries of
 /// `get` (for a string, the value of the range grows, as in a CID range) and of `text`. A map that
-/// breaks off gives its closed sections (S1-296 measure `s296b`, `tu_cut`). More than
-/// [`MAX_RECORDS`] entries is an error.
+/// breaks off gives its closed sections. More than [`MAX_RECORDS`] entries is an error.
+///
 pub fn load_tounicode(data: &[u8]) -> Result<ToUnicode, String> {
     let mut lex = Lexer { data, at: 0 };
     let mut runs: Vec<(u128, u128, Subst)> = Vec::new();
@@ -1577,7 +1709,7 @@ impl Parsed {
 
     /// The dictionary's `/UseCMap` is not taken for the reason `why`. When it is a name or a
     /// stream (`base`), a CMap without any mapping is then [`CMapFaultKind::NoMapping`]; any other
-    /// object is as no key (S1-296 measure `s296`, `uu_*`).
+    /// object is as no key.
     pub(crate) fn ignore_base(&mut self, why: String, base: bool) {
         self.ignored = Some(why);
         self.baseless = base;
@@ -1599,7 +1731,7 @@ enum Entry {
     Space,
     Cid,
     Notdef,
-    /// `bfchar` or `bfrange`: a CID entry when its destination is 2 bytes (S1-296).
+    /// `bfchar` or `bfrange`: a CID entry when its destination is 2 bytes.
     Bf,
 }
 
@@ -1669,8 +1801,8 @@ fn entries(
 
 /// Parse the body of a CMap stream; the base (`usecmap` of the body or `/UseCMap` of the
 /// dictionary) is looked up by the caller, then [`assemble`]. The data that stops being tokens, or
-/// ends inside a section, ends the parse: the sections closed before stay (S1-296 measure `s296`,
-/// `cut_*`).
+/// ends inside a section, ends the parse: the sections closed before stay.
+///
 pub(crate) fn parse_body(data: &[u8]) -> Result<Parsed, CMapFault> {
     let mut lex = Lexer { data, at: 0 };
     let mut out = Parsed::default();
@@ -1820,9 +1952,9 @@ fn too_many_spaces() -> CMapFault {
     CMapFault::limit(format!("more than {MAX_SPACES} code spaces"))
 }
 
-/// The codespace ranges of a CMap that has none, from its entries (S1-296 measure `s296b`, `ns_*`,
-/// `nd_*`): with one code length all codes of it; with several, for each length the first bytes of
-/// its entries, touching ones together, before any bytes.
+/// The codespace ranges of a CMap that has none, from its entries: with one code length all codes
+/// of it; with several, for each length the first bytes of its entries, touching ones together,
+/// before any bytes.
 fn spaces_of<'r>(records: impl Iterator<Item = &'r Record>) -> Vec<Space> {
     // Per length, how many entries more begin than have ended at a first byte.
     let mut firsts: BTreeMap<usize, [i64; 257]> = BTreeMap::new();
@@ -2023,10 +2155,10 @@ fn file(name: &[u8]) -> Option<Result<&'static [u8], String>> {
     }))
 }
 
-/// `Identity-H`, `Identity-V` as built-in text (diff review of part 2, Zh1): the base of `usecmap`
-/// and `/UseCMap` (ISO 32000-2, Table 116: predefined; Table 118: 'the name of a predefined CMap'),
-/// 2 bytes, CID = code; `-V` is `/WMode 1`. The path of the font's `/Encoding /Identity-H|V` does
-/// not take them: there the CID is two bytes of the string.
+/// `Identity-H`, `Identity-V` as built-in text: the base of `usecmap` and `/UseCMap` (ISO 32000-2,
+/// Table 116: predefined; Table 118: 'the name of a predefined CMap'), 2 bytes, CID = code; `-V` is
+/// `/WMode 1`. The path of the font's `/Encoding /Identity-H|V` does not take them: there the CID
+/// is two bytes of the string.
 fn identity(name: &[u8]) -> Option<&'static [u8]> {
     match name {
         b"Identity-H" => Some(
@@ -2041,12 +2173,12 @@ fn identity(name: &[u8]) -> Option<&'static [u8]> {
     }
 }
 
-/// D3 of brief S1-168 (measure `s1168_cmap`, `docs/tasks/S1-168/measurements.md`): the Type 0
-/// `/Encoding` names outside ISO 32000-2 Table 116 that gs 10.08 reads exactly as `Identity-H`,
-/// silently, at 72 and 300 ppi, on codes below 0x0100, at or above it and `<FFFF>`. Every other
-/// unknown name keeps its refusal: gs draws `Adobe-CNS1-8`, `Adobe-Identity-0`, `Identity` and the
-/// `-UCS2` names otherwise, with the font that stands in for a font name the resources lack
-/// (S1-296 measure `s296`, `n_*`; [`CMapFaultKind::UnknownName`]).
+/// The Type 0 `/Encoding` names outside ISO 32000-2 Table 116 that gs 10.08 reads exactly as
+/// `Identity-H`, silently, at 72 and 300 ppi, on codes below 0x0100, at or above it and `<FFFF>`.
+/// Every other unknown name keeps its refusal: gs draws `Adobe-CNS1-8`, `Adobe-Identity-0`,
+/// `Identity` and the `-UCS2` names otherwise, with the font that stands in for a font name the
+/// resources lack ([`CMapFaultKind::UnknownName`]).
+///
 const READ_AS_IDENTITY_H: [&str; 24] = [
     "Adobe-CNS1-0",
     "Adobe-CNS1-1",
@@ -2074,8 +2206,8 @@ const READ_AS_IDENTITY_H: [&str; 24] = [
     "Adobe-Korea1-2",
 ];
 
-/// An unknown Type 0 `/Encoding` name that is read as `Identity-H`, as gs does (brief S1-168,
-/// D3).
+/// An unknown Type 0 `/Encoding` name that is read as `Identity-H`, as gs does.
+///
 pub(crate) fn read_as_identity_h(name: &[u8]) -> bool {
     READ_AS_IDENTITY_H.iter().any(|n| n.as_bytes() == name)
 }

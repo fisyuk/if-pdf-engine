@@ -1,7 +1,7 @@
-//! Layers (§8.11) — for print only, by the Ghostscript 10.08.0 rule (measurement S1-11, the
-//! 'Layers' table of the brief; `docs/research/29_gs_annot_oc_aa_rules.md` §2), and where gs on a
-//! valid input contradicts the standard — by the standard (brief S1-21, R1; decision 2026-11-29
-//! 'the standard outranks gs').
+//! Layers (§8.11) — for print only, by the Ghostscript 10.08.0 rule, and where gs on a valid
+//! input contradicts the standard — by the standard (decision 2026-11-29 'the standard outranks
+//! gs').
+//!
 //!
 //! The OCG state: `/BaseState /OFF` turns off all OCGs, then `/ON`; otherwise all are `ON`, and
 //! `/ON` is not read; then `/OFF`, and with `/BaseState /OFF` too; then each `/AS` with `/Event
@@ -15,11 +15,11 @@
 //! OCG state, `/Usage` without `/AS` does not act (§8.11.4.4). An OCG from `/AS` of such an OCMD —
 //! as gs (`/Usage` over `/P`, `pdf.gs_reading`). A direct OCG dictionary is 'object 0', as in gs
 //! (measurement Z1). An entry that is null or refers to a null or a missing object is the absent
-//! key (§7.3.7, §7.3.10; S1-103): `/BaseState` of `/D` is ON, OCMD `/P` is AnyOn, and an OCMD
-//! without `/OCGs` is visible, where gs draws the groups of `/OFF` or reads the OCMD by
-//! `/BaseState`; so is an OCMD whose `/OCGs` names no group (Table 97). An OCMD with a visibility
-//! expression is drawn by it (§8.11.2.2, [`read_expression`]), where gs reads `/OCGs` and `/P`; a `/VE`
-//! that is no expression is passed over, as in gs (S1-315).
+//! key (§7.3.7, §7.3.10): `/BaseState` of `/D` is ON, OCMD `/P` is AnyOn, and an OCMD without
+//! `/OCGs` is visible, where gs draws the groups of `/OFF` or reads the OCMD by `/BaseState`; so is
+//! an OCMD whose `/OCGs` names no group (Table 97). An OCMD with a visibility expression is drawn
+//! by it (§8.11.2.2, [`read_expression`]), where gs reads `/OCGs` and `/P`; a `/VE` that is no
+//! expression is passed over, as in gs.
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -54,8 +54,8 @@ enum Absence {
     Ignored,
 }
 
-/// Which states of optional content a page is read by (brief S1-195, D8): the choice of a render
-/// and of the text list. [`Document::chosen_layers`] gives the layers of a choice.
+/// Which states of optional content a page is read by: the choice of a render and of the text
+/// list. [`Document::chosen_layers`] gives the layers of a choice.
 #[non_exhaustive]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum LayerChoice {
@@ -129,7 +129,7 @@ pub struct Evaluation {
 }
 
 /// The caller's budget of one reading: asked before the elements of an array are read. Its refusal
-/// is remembered, so that it is told from a refusal of the file (S1-315 D9).
+/// is remembered, so that it is told from a refusal of the file.
 struct Meter<'s> {
     spend: &'s mut dyn FnMut(usize) -> Result<(), Error>,
     refused: bool,
@@ -164,13 +164,13 @@ pub struct Layers<'a> {
     /// `/AS` states with `/Event /Print` in order: the last one applies.
     print: BTreeMap<ObjId, bool>,
     /// The §8.11.2.3 rule applies: there is no `/Intent` in `/D` or it is exactly `/View` (Table
-    /// 99; diff review part 1, item 6).
+    /// 99).
     intents: bool,
     /// `/Intent` in `/D` is null or refers to a null or an undefined object: the absent key, View
-    /// (Table 99, §7.3.7, §7.3.10; S1-103).
+    /// (Table 99, §7.3.7, §7.3.10).
     intent_passed: bool,
     /// OCG intents by number and `/Intent` values by reference — once per document: otherwise the
-    /// time is the `/Intent` length × the number of OCMD (diff review part 1, item 4).
+    /// time is the `/Intent` length × the number of OCMD.
     intent_memo: Arc<Mutex<BTreeMap<IntentKey, Intent>>>,
     warnings: Vec<Warning>,
     /// Why an absent reading has no `/OCProperties`: [`Absence::File`] in every reading of
@@ -201,10 +201,10 @@ impl Document {
         let file = reader.file();
         let catalog = self.catalog_value();
         let place = Some(catalog.holder());
-        // S1-95, R7: a null value is the absent key (§7.3.7); a reference to a missing object is
-        // null (§7.3.10), the key absent with a warning. S1-192 L1: under the gs reading a chain
-        // that loops is the absent key, as gs reads it; a member that is a single reference
-        // refuses.
+        // A null value is the absent key (§7.3.7); a reference to a missing object is null
+        // (§7.3.10), the key absent with a warning. Under the gs reading a chain that loops is
+        // the absent key, as gs reads it; a member that is a single reference refuses.
+        //
         let got = match reader.key_or_unusable(catalog, b"OCProperties")? {
             Ok(got) => got,
             Err(Unusable::Loop(at)) => {
@@ -233,7 +233,7 @@ impl Document {
                 return Ok(layers);
             }
             Got::Found(found) if found.stream().is_none() && found.dict().is_some() => found,
-            // S1-192 L1: any other kind is the absent key under the gs reading.
+            // Any other kind is the absent key under the gs reading.
             Got::Found(found) if gs_reads(&reader) => {
                 let kind = kind_of(found.object());
                 let text = format!("/OCProperties is not a dictionary: {kind}: {READ_ABSENT}");
@@ -255,7 +255,7 @@ impl Document {
         layers.declared = true;
         layers.read_groups(&mut reader, &properties)?;
         // The OCGs read by a step are one set for the whole call: `/ON`, `/OFF` and `/OCGs` of each
-        // `/AS` entry do not read them again (brief S1-32, R1, places 7, 11).
+        // `/AS` entry do not read them again.
         let mut read = layers.listed.clone();
         layers.configuration(&mut reader, &properties, &mut read)?;
         layers.differences(&mut reader);
@@ -338,26 +338,26 @@ impl Document {
 /// reading of gs for a refused key differs by its shape, so no gs clause.
 const REFUSED: &str = "/OCProperties is refused: optional content has no effect (§8.11.4.2)";
 
-/// The tail of the L1 note (S1-192): the catalog `/OCProperties` read as the absent key.
+/// The tail of the L1 note: the catalog `/OCProperties` read as the absent key.
 const READ_ABSENT: &str = "read as absent";
 
-/// The items of `/OCGs` in an `/AS` entry (S1-192 L8, D3).
+/// The items of `/OCGs` in an `/AS` entry.
 const AS_OCGS: &str = "/OCGs in /AS";
 
-/// The malformed catalog parts of S1-192 are read as Ghostscript reads them: only under the gs
-/// reading, its stop variant included (D2; gs exits 0 on them under `-dPDFSTOPONERROR`).
+//
+//
 fn gs_reads(reader: &Reader<'_>) -> bool {
     reader.gs_reading
 }
 
-/// A `pdf.gs_repair` note of a malformed catalog part (S1-192 D2) in `object`.
+/// A `pdf.gs_repair` note of a malformed catalog part in `object`.
 fn repair(reader: &mut Reader<'_>, object: Option<ObjId>, text: String) {
     reader.warn(warning(reader.file(), GS_REPAIR, object, text));
 }
 
-/// The parts of one site of a wrong kind, read as Ghostscript reads them (S1-192 D2): counted, so
-/// that one note per site and array, or per key and call, names their count and the first of them
-/// with its kind; a file cannot buy notes by items.
+/// The parts of one site of a wrong kind, read as Ghostscript reads them: counted, so that one
+/// note per site and array, or per key and call, names their count and the first of them with its
+/// kind; a file cannot buy notes by items.
 pub(crate) struct Wrong<At> {
     count: usize,
     first: Option<(At, &'static str)>,
@@ -403,8 +403,8 @@ fn at_index(index: usize) -> String {
     format!("at index {index}")
 }
 
-/// The note of the direct items of `array` that are not references, skipped under the gs reading
-/// (S1-192 L3, L4), in `object`.
+/// The note of the direct items of `array` that are not references, skipped under the gs
+/// reading, in `object`.
 fn skipped(reader: &mut Reader<'_>, object: Option<ObjId>, array: &str, wrong: &Wrong<usize>) {
     if let Some(text) = wrong.text(
         "items are not references",
@@ -417,16 +417,16 @@ fn skipped(reader: &mut Reader<'_>, object: Option<ObjId>, array: &str, wrong: &
 }
 
 /// A direct OCG dictionary: Ghostscript compares OCGs by object number, for a direct dictionary it
-/// is 0 (`research/29` §2.1; measurement Z1 `off_direct_*`, `x_direct_ocg_*`).
+/// is 0 (measurement Z1 `off_direct_*`, `x_direct_ocg_*`).
 pub(crate) const DIRECT: ObjId = ObjId { num: 0, r#gen: 0 };
 
 /// The items of the array `value` are references to objects. A missing one — a refusal, `null` is
 /// skipped. A direct dictionary with `direct` — [`DIRECT`] with `pdf.oc` (Table 98: an OCG — by an
 /// indirect reference; gs is silent, measurement Z1), otherwise a refusal; anything else — a
 /// refusal. `read` — the numbers the step has already read as objects: a repeat is not read, the
-/// number goes into the result (brief S1-32, R1, places 7, 11). Under the gs reading a direct item
-/// of another kind is skipped and passed to `skip` with its index and kind (S1-192 L4, L8), except
-/// a boolean before another item of `/OCGs` in `/AS`, which refuses (D3: gs crashes on it).
+/// number goes into the result. Under the gs reading a direct item of another kind is skipped and
+/// passed to `skip` with its index and kind, except a boolean before another item of `/OCGs` in
+/// `/AS`, which refuses (D3: gs crashes on it).
 fn references(
     reader: &mut Reader<'_>,
     value: &Value,
@@ -450,8 +450,8 @@ fn references(
             continue;
         }
         let got = reader.item(value, index)?;
-        // S1-180 D2 (`oc_off_item`): an `/OFF` item by a chain; gs reads `/OCGs` items and the
-        // others as the standard (`oc_ocgs_item`).
+        // An `/OFF` item by a chain; gs reads `/OCGs` items and the others as the standard
+        // (`oc_ocgs_item`).
         if key == "/OFF" {
             oc_chain_got(reader, Some(item), &got, place, "an /OFF item");
         }
@@ -492,7 +492,7 @@ fn references(
                     ));
                 }
             },
-            // A null item: skipped, as a `null` item (§7.3.10; S1-95 P2, N3).
+            // A null item: skipped, as a `null` item (§7.3.10).
             Got::Missing(target) => {
                 reader.missing(place, &format!("{key} item"), target, SKIPPED);
             }
@@ -506,8 +506,8 @@ fn is_array(value: &Value) -> bool {
     matches!(value.object(), Some(Object::Array(_)))
 }
 
-/// The object at the end of the reference chain of `id` and its number (ISO 32000-2 §7.3.10;
-/// S1-180 D2, D3); a loop refuses, naming `what`. Where the chain has a link past `id`, the
+/// The object at the end of the reference chain of `id` and its number (ISO 32000-2
+/// §7.3.10); a loop refuses, naming `what`. Where the chain has a link past `id`, the
 /// `pdf.by_standard` note on `what` (D2: gs reads the content as visible).
 fn reach_noted(
     reader: &mut Reader<'_>,
@@ -520,8 +520,8 @@ fn reach_noted(
     Ok((end, parsed))
 }
 
-/// The object at the end of the reference chain of `id` and its number (ISO 32000-2 §7.3.10;
-/// S1-180 D3), no note; a loop refuses, naming `what`.
+/// The object at the end of the reference chain of `id` and its number (ISO 32000-2
+/// §7.3.10), no note; a loop refuses, naming `what`.
 fn reach_end(
     reader: &mut Reader<'_>,
     id: ObjId,
@@ -535,7 +535,7 @@ fn reach_end(
 }
 
 /// The `pdf.by_standard` note of `what`, which refers to the object `first`, read at the chain's
-/// end `end` (S1-180 D2: gs reads the content as visible); none where `first` is the end.
+/// end `end` (gs reads the content as visible); none where `first` is the end.
 fn oc_chain_note(
     reader: &mut Reader<'_>,
     place: Option<ObjId>,
@@ -605,7 +605,7 @@ impl<'a> Layers<'a> {
                 return Ok(());
             }
             Got::Found(found) if is_array(&found) => found,
-            // S1-192 L2: under the gs reading no group is listed and `/D` applies.
+            // Under the gs reading no group is listed and `/D` applies.
             Got::Found(found) if gs_reads(reader) => {
                 let kind = kind_of(found.object());
                 let text = format!("/OCGs is not an array: {kind}: no group listed, /D applies");
@@ -624,11 +624,11 @@ impl<'a> Layers<'a> {
             Some(Object::Array(items)) => items.len(),
             _ => 0,
         };
-        // S1-192 L3: the direct items of another kind, skipped under the gs reading.
+        // The direct items of another kind, skipped under the gs reading.
         let mut wrong = Wrong::default();
         for index in 0..len {
-            // A repeat in `/OCGs` is recognized by number before reading (brief S1-32, R1, place
-            // 6).
+            // A repeat in `/OCGs` is recognized by number before reading.
+            //
             let raw = match array.object() {
                 Some(Object::Array(items)) => items.get(index).and_then(Object::as_ref_id),
                 _ => None,
@@ -717,7 +717,7 @@ impl<'a> Layers<'a> {
         self.config = Some(config.clone());
         let place = Some(config.holder());
         // `/BaseState` that is null or refers to a null or an undefined object is the absent key:
-        // ON (ISO 32000-2 Table 99), then `/OFF` (§7.3.7, §7.3.10; S1-95 P2, N5 F5; S1-103 P5).
+        // ON (ISO 32000-2 Table 99), then `/OFF` (§7.3.7, §7.3.10).
         let mut base_passed = None;
         match reader.key(&config, b"BaseState")? {
             Got::Absent => {}
@@ -746,7 +746,7 @@ impl<'a> Layers<'a> {
             },
         }
         // `/Intent`, `/ON`, `/OFF` that are null or refer to a null or an undefined object are the
-        // absent key: View, no group ON, no group OFF (Table 99; §7.3.7, §7.3.10; S1-103).
+        // absent key: View, no group ON, no group OFF (Table 99; §7.3.7, §7.3.10).
         let got = reader.key(&config, b"Intent")?;
         let passed = match &got {
             Got::Missing(_) => true,
@@ -831,7 +831,7 @@ impl<'a> Layers<'a> {
     /// The state of an OCG depends only on it, so the order of entries does not matter. A shared
     /// reference does not multiply the work: an indirect `/AS` entry and an indirect `/OCGs` array
     /// are walked once, the state of an OCG is read once; the (entry, OCG) pairs are no more than
-    /// `Limits::items` (security review S1-11).
+    /// `Limits::items`.
     fn usage(
         &mut self,
         reader: &mut Reader<'_>,
@@ -841,12 +841,12 @@ impl<'a> Layers<'a> {
         let file = reader.file();
         let place = Some(config.holder());
         // `/AS` and the `/OCGs` of its entry: null and a reference to a missing object are the
-        // absent key (§7.3.7, §7.3.10; S1-95 P2, F4).
+        // absent key (§7.3.7, §7.3.10).
         let got = reader.key(config, b"AS")?;
         let array = match reader.absent(got, place, "/AS in /D") {
             Got::Absent | Got::Missing(_) => return Ok(()),
             Got::Found(found) if is_array(&found) => found,
-            // S1-192 L5: under the gs reading no entry applies.
+            // Under the gs reading no entry applies.
             Got::Found(found) if gs_reads(reader) => {
                 let kind = kind_of(found.object());
                 let text = format!("/AS in /D is not an array: {kind}: no entry applies");
@@ -869,18 +869,18 @@ impl<'a> Layers<'a> {
         let mut arrays = BTreeSet::new();
         let mut states: BTreeMap<ObjId, bool> = BTreeMap::new();
         let mut pairs = 0usize;
-        // The null items under the gs reading: skipped, the later entries apply (S1-102 P2, I2).
+        // The null items under the gs reading: skipped, the later entries apply.
         let mut nulls = Nulls::of_as();
-        // S1-192 L6–L9 under the gs reading: the items that are not dictionaries, the entries whose
-        // `/OCGs` is not an array, the items of such an `/OCGs` that are not references (by entry
-        // and index), the OCG keys of another kind.
+        // The items that are not dictionaries, the entries whose `/OCGs` is not an array, the items
+        // of such an `/OCGs` that are not references (by entry and index), the OCG keys of another
+        // kind.
         let mut items = Wrong::default();
         let mut entry_groups = Wrong::default();
         let mut group_items = Wrong::default();
         let mut keys = Keys::default();
         for index in 0..len {
-            // A repeat of an entry is recognized by number before reading (brief S1-32, R1, place
-            // 8).
+            // A repeat of an entry is recognized by number before reading.
+            //
             let raw = match array.object() {
                 Some(Object::Array(items)) => items.get(index).and_then(Object::as_ref_id),
                 _ => None,
@@ -923,11 +923,11 @@ impl<'a> Layers<'a> {
                 continue;
             }
             let at = Some(entry.holder());
-            // The `/Event` name is compared without a copy: by reference it may be shared and huge
-            // (diff review of S1-11, recheck, same class).
-            // `/Event` null or by reference to a null or an undefined object is the absent key:
-            // the required key is missing, the entry does not apply (Table 101; §7.3.7, §7.3.10;
-            // S1-103).
+            // The `/Event` name is compared without a copy: by reference it may be shared and
+            // huge. `/Event` null or by reference to a null or an undefined object is the absent
+            // key: the required key is missing, the entry does not apply (Table 101; §7.3.7,
+            // §7.3.10).
+            //
             let got = reader.key(&entry, b"Event")?;
             let print = match reader.absent(got, at, "/Event in /AS") {
                 Got::Found(found) => found.object().and_then(Object::as_name) == Some(b"Print"),
@@ -936,8 +936,8 @@ impl<'a> Layers<'a> {
             if !print {
                 continue;
             }
-            // A shared `/OCGs` array by reference — by number before reading (brief S1-32, R1,
-            // place 12).
+            // A shared `/OCGs` array by reference — by number before reading.
+            //
             let shared = entry
                 .dict()
                 .and_then(|dict| dict.get(b"OCGs"))
@@ -1124,9 +1124,9 @@ impl<'a> Layers<'a> {
         Ok(!matches!(intent, Intent::Other))
     }
 
-    /// The OCG state by `/D` as Ghostscript reads it (`research/29` §2.1): without `/AS`. This is
-    /// the state of an OCG inside an OCMD given as an array and before `/Usage` for an OCMD given
-    /// as a dictionary.
+    /// The OCG state by `/D` as Ghostscript reads it: without `/AS`. This is the state of an OCG
+    /// inside an OCMD given as an array and before `/Usage` for an OCMD given as a dictionary.
+    ///
     pub(crate) fn base(&self, ocg: ObjId) -> bool {
         if !self.declared {
             return true;
@@ -1336,8 +1336,8 @@ impl<'a> Layers<'a> {
         }
     }
 
-    /// The state of an OCG by [`Layers::is_on`] as an operand of a visibility expression (S1-315
-    /// D3, D4); `None`: the group has no effect.
+    /// The state of an OCG by [`Layers::is_on`] as an operand of a visibility expression;
+    /// `None`: the group has no effect.
     fn operand(
         &self,
         reader: &mut Reader<'_>,
@@ -1382,9 +1382,9 @@ impl<'a> Layers<'a> {
     }
 
     /// OCMD (§8.11.2.2, Table 97): `/VE`, and without a visibility expression `/OCGs` as a
-    /// dictionary or array and `/P`. The gs rule is `research/29` §2.2; where the standard decides
-    /// — [`Why`]. Without `/OCProperties` optional content has no effect (§8.11.4.2), so `/VE` is
-    /// not read (S1-315 D3).
+    /// dictionary or array and `/P`. Without `/OCProperties` optional content has no effect
+    /// (§8.11.4.2), so `/VE` is not read.
+    ///
     fn membership(
         &self,
         reader: &mut Reader<'_>,
@@ -1447,7 +1447,7 @@ impl<'a> Layers<'a> {
         let policy = match policy {
             Policy::Known(name) => name,
             // `/P` that is null or refers to a null or an undefined object: the absent key, AnyOn
-            // (ISO 32000-2 Table 97); gs draws such an OCMD (S1-95 P2, N5 F5; S1-103 P6).
+            // (ISO 32000-2 Table 97); gs draws such an OCMD.
             Policy::Passed => {
                 why.policy = true;
                 ANY_ON
@@ -1489,8 +1489,8 @@ impl<'a> Layers<'a> {
                     why.ocgs = true;
                     true
                 }
-                // An empty array, or one of null items only, in gs by `/BaseState` too (S1-315 D10,
-                // `s1315_oc` `gr_*`).
+                // An empty array, or one of null items only, in gs by `/BaseState` too.
+                //
                 (_, []) => {
                     why.no_group = true;
                     true
@@ -1501,16 +1501,16 @@ impl<'a> Layers<'a> {
                         why.intent_passed = self.intent_passed;
                     }
                     if kept.is_empty() {
-                        // The reading of brief R1: the groups without `View` all dropped out — the
-                        // OCMD is visible.
+                        // The groups without `View` all dropped out — the OCMD is visible.
+                        //
                         true
                     } else if let (Shape::Single, [(group, usage)]) = (shape, all) {
                         if self.printed(*group) {
                             // An OCG from `/AS` with `/Event /Print` — as gs: `/Usage /Print
-                            // /PrintState` over `/P` (the coordinator's decision on the diff review
-                            // of part 1, item 5). By the standard `/P` is from the state after
+                            // /PrintState` over `/P`. By the standard `/P` is from the state after
                             // `/AS`, and without `PrintState` the state does not change
                             // (§8.11.4.4).
+                            //
                             let standard = applies(policy, [usage.unwrap_or(self.base(*group))]);
                             if standard != gs {
                                 reader.warn(warning(
@@ -1549,10 +1549,10 @@ impl<'a> Layers<'a> {
         Ok(Seen { ours, gs: Some(gs) })
     }
 
-    /// The gs answer for an OCMD (`research/29` §2.2) from the shape of its `/OCGs`, the groups
-    /// with their `/Usage /Print /PrintState`, and `/P`: no `/OCGs` — visible; no dictionary at all
-    /// — by `/BaseState`; a dictionary — `/P` from base(G), then `/Usage` over it; an array — `/P`
-    /// from base(·) without `/AS`. A `/P` that is no name — visible (measurement Z1 `p_not_name_*`,
+    /// The gs answer for an OCMD from the shape of its `/OCGs`, the groups with their `/Usage
+    /// /Print /PrintState`, and `/P`: no `/OCGs` — visible; no dictionary at all — by `/BaseState`;
+    /// a dictionary — `/P` from base(G), then `/Usage` over it; an array — `/P` from base(·)
+    /// without `/AS`. A `/P` that is no name — visible (measurement Z1 `p_not_name_*`,
     /// `dict_p_int_*`).
     fn gs_visible(&self, shape: Shape, groups: &[(ObjId, Option<bool>)], policy: &Policy) -> bool {
         let policy = match policy {
@@ -1571,8 +1571,8 @@ impl<'a> Layers<'a> {
     }
 
     /// The gs answer for an OCMD drawn by its `/VE`, which gs does not read: `/OCGs` and `/P`, in
-    /// silence and without the intents, whose first read carries a note (S1-315 D9). `None`: they
-    /// are refused, which does not refuse the page; a refusal of the meter goes out.
+    /// silence and without the intents, whose first read carries a note. `None`: they are
+    /// refused, which does not refuse the page; a refusal of the meter goes out.
     fn gs_membership(
         &self,
         meter: &mut Meter<'_>,
@@ -1627,7 +1627,7 @@ fn applies(policy: &[u8], states: impl IntoIterator<Item = bool>) -> bool {
 /// is recursive.
 const EXPRESSION_DEPTH: usize = 256;
 
-/// What the `/VE` of an OCMD is (§8.11.2.2; S1-315 D2, D5, D6).
+/// What the `/VE` of an OCMD is (§8.11.2.2).
 enum Expression {
     /// No key, null, a reference to null or to a missing object.
     Absent,
@@ -1960,7 +1960,7 @@ impl Walk<'_, '_, '_> {
 }
 
 /// The dictionary of the `/OC` value `oc` with its object; `None`: no dictionary, which hides
-/// nothing (S1-315 D11), with its note when `notes`. A loop refuses.
+/// nothing, with its note when `notes`. A loop refuses.
 fn oc_dictionary<'o>(
     reader: &mut Reader<'_>,
     oc: &'o Object,
@@ -1978,7 +1978,7 @@ fn oc_dictionary<'o>(
             }
             (end, Some(parsed)) => match &parsed.body {
                 Body::Object(Object::Dict(_)) => {
-                    // Past a reference chain (S1-180 D2, `oc_xo`).
+                    // Past a reference chain.
                     oc_chain_note(reader, None, "/OC", *first, end);
                     return Ok(Some((Some(end), Holder::Parsed(parsed))));
                 }
@@ -1996,7 +1996,7 @@ fn oc_dictionary<'o>(
 }
 
 /// `/Type` of the `/OC` dictionary `dict` (object `id`): `OCG`, `OCMD` or `None`. A reference to a
-/// missing object is the absent key (§7.3.7, §7.3.10; S1-315 D12).
+/// missing object is the absent key (§7.3.7, §7.3.10).
 fn oc_type(
     reader: &mut Reader<'_>,
     dict: &Dict,
@@ -2048,7 +2048,7 @@ fn member_usage(
 }
 
 /// The `/OC` result: by the engine rule and by the gs rule (`None`: gs reads what the engine
-/// refuses, so the answers are not compared; S1-315 D9).
+/// refuses, so the answers are not compared).
 #[derive(Clone, Copy, Debug)]
 struct Seen {
     ours: bool,
@@ -2070,15 +2070,15 @@ struct Why {
     properties: bool,
     intent: bool,
     usage: bool,
-    /// OCMD `/P` is null or refers to a null or a missing object (S1-95 P2, N5 F5; S1-103 P6).
+    /// OCMD `/P` is null or refers to a null or a missing object.
     policy: bool,
-    /// The OCG intent rule applies past an `/Intent` of `/D` that is null or missing (S1-103).
+    /// The OCG intent rule applies past an `/Intent` of `/D` that is null or missing.
     intent_passed: bool,
-    /// OCMD `/OCGs` is null or refers to a null or a missing object (S1-103).
+    /// OCMD `/OCGs` is null or refers to a null or a missing object.
     ocgs: bool,
-    /// OCMD `/OCGs` is an array without a group (S1-315 D10).
+    /// OCMD `/OCGs` is an array without a group.
     no_group: bool,
-    /// The OCMD is read by its visibility expression (S1-315 D1).
+    /// The OCMD is read by its visibility expression.
     expression: bool,
 }
 
@@ -2155,16 +2155,16 @@ fn ocgs_members<'o>(
 ) -> Result<(Shape, Vec<Member<'o>>), Error> {
     let file = reader.file();
     // Without a copy: an OCG by number; a direct dictionary is object 0, as in gs (measurement
-    // Z1 `on_direct_base_off`). Items that are not dictionaries (except `null`) and an `/OCGs`
-    // that is not a dictionary, not an array and not `null` gs skips silently and looks at
-    // `/BaseState` (measurement Z1 `arr_*`, `ocgs_int_*`); the model, as before S1-21, refuses:
-    // the rule is held by `tests/hostile.rs` (a queue line and a question to the coordinator).
+    // Z1 `on_direct_base_off`).
+    //
+    //
+    //
     let mut members: Vec<Member<'_>> = Vec::new();
     let mut shape = Shape::Absent;
     // A reference to a missing object at `/OCGs` is its null (§7.3.10), and a null `/OCGs` is
-    // the absent key (§7.3.7; S1-103); an array item that refers to one is a null item: skipped
-    // (S1-95 P2, N1, N3, F3).
-    // Past a reference chain (S1-180 D2, `oc_ocmd`).
+    // the absent key (§7.3.7); an array item that refers to one is a null item: skipped. Past a
+    // reference chain.
+    //
     let ocgs = match dict.get(b"OCGs") {
         Some(Object::Ref(first)) => match reach_noted(reader, *first, id, "/OCGs of an OCMD")? {
             (target, None) => {
@@ -2208,8 +2208,8 @@ fn ocgs_members<'o>(
         Some(Object::Array(items)) => {
             shape = Shape::Array;
             meter.spend(items.len())?;
-            // An array member by reference — once (brief S1-32, R1, place 9): a repeat would be
-            // removed by the `retain` below anyway.
+            // An array member by reference — once: a repeat would be removed by the `retain`
+            // below anyway.
             let mut taken = BTreeSet::new();
             for item in items {
                 match item {
@@ -2222,7 +2222,7 @@ fn ocgs_members<'o>(
                     Object::Ref(target) => {
                         taken.insert(*target);
                         // A reference chain to its end, read as the standard reads it, as
-                        // gs does (S1-180 D2, D3: `oc_ocgs_item`, no note).
+                        // gs does (`oc_ocgs_item`, no note).
                         let what = "/OCGs item of the OCMD dictionary";
                         let (end, parsed) = reach_end(reader, *target, id, what)?;
                         let Some(parsed) = parsed else {
@@ -2281,8 +2281,8 @@ enum Policy {
     Unknown,
     /// Not a name.
     NotName,
-    /// `null` or a reference to a null or a missing object: the absent key (S1-95 P2, N5 F5;
-    /// S1-103 P6).
+    /// `null` or a reference to a null or a missing object: the absent key.
+    ///
     Passed,
 }
 
@@ -2304,7 +2304,7 @@ fn policy_of(
     Ok(match object {
         Object::Name(name) => of(name.as_bytes()),
         Object::Null => Policy::Passed,
-        // A reference chain to its end (S1-180 D3).
+        // A reference chain to its end.
         Object::Ref(target) => {
             match reach_end(reader, *target, place, "/P of the OCMD dictionary")? {
                 (_, Some(parsed)) => match &parsed.body {
@@ -2342,8 +2342,8 @@ enum IntentKey {
     Target(ObjId),
 }
 
-/// The intent memory of a [`Layers`] at one moment (brief S1-304 P2, D1). What it holds changes an
-/// answer: a missing `/Intent` target gives its note on the first read only.
+/// The intent memory of a [`Layers`] at one moment. What it holds changes an answer: a missing
+/// `/Intent` target gives its note on the first read only.
 #[doc(hidden)]
 #[derive(Clone, Debug)]
 pub struct IntentMemo(BTreeMap<IntentKey, Intent>);
@@ -2407,7 +2407,7 @@ fn intent_names(object: &Object) -> Intent {
 
 impl Layers<'_> {
     /// A handle of the intent memory, which stays good once the layers have moved into an
-    /// interpreter (brief S1-304 P2, D1).
+    /// interpreter.
     #[doc(hidden)]
     pub fn intents_handle(&self) -> IntentHandle {
         IntentHandle(Arc::clone(&self.intent_memo))
@@ -2449,7 +2449,7 @@ impl Layers<'_> {
             return Ok(found);
         }
         // `/Intent` null or by reference to a null or an undefined object is the absent key: View
-        // (Table 96; §7.3.7, §7.3.10; S1-103).
+        // (Table 96; §7.3.7, §7.3.10).
         let intent = match dict.get(b"Intent") {
             None | Some(Object::Null) => Intent::View,
             Some(Object::Ref(target)) => match self.remembered(IntentKey::Target(*target)) {
@@ -2500,8 +2500,8 @@ fn usage_state(reader: &mut Reader<'_>, id: ObjId, dict: &Dict) -> Result<Option
     let Some(print) = print.dict() else {
         return Ok(None);
     };
-    // Null and a reference to a null or a missing object are the absent key (§7.3.7, §7.3.10;
-    // S1-95 P2, N5 F5).
+    // Null and a reference to a null or a missing object are the absent key (§7.3.7,
+    // §7.3.10).
     match print.get(b"PrintState") {
         None | Some(Object::Null) => return Ok(None),
         Some(Object::Ref(target)) => match reach_end(reader, *target, place, "/PrintState OCG")? {
@@ -2535,7 +2535,7 @@ fn usage_state(reader: &mut Reader<'_>, id: ObjId, dict: &Dict) -> Result<Option
 }
 
 /// A dictionary direct or by reference; no key, `null` and a reference to a null or a missing
-/// object — `None` (§7.3.7, §7.3.10; S1-95 P2, N5 F5); anything else — a refusal.
+/// object — `None` (§7.3.7, §7.3.10); anything else — a refusal.
 fn sub_dict<'o>(
     reader: &mut Reader<'_>,
     object: Option<&'o Object>,
@@ -2593,9 +2593,9 @@ impl Holder<'_> {
     }
 }
 
-/// A name from the list `known` — direct or by reference, as everywhere in the model (diff review
-/// of S1-11, item 7); another name or a non-name — `None`. The name is compared without a copy: by
-/// reference it may be shared and huge. A reference to a missing one — a refusal.
+/// A name from the list `known` — direct or by reference, as everywhere in the model; another name
+/// or a non-name — `None`. The name is compared without a copy: by reference it may be shared and
+/// huge. A reference to a missing one — a refusal.
 fn name_of(
     reader: &mut Reader<'_>,
     object: Option<&Object>,
@@ -2623,7 +2623,7 @@ fn name_of(
     })
 }
 
-/// The OCG keys of another kind read as ON under the gs reading (S1-192 L9): counted per
+/// The OCG keys of another kind read as ON under the gs reading: counted per
 /// [`Document::layers`] call, the note in the OCG met first.
 #[derive(Default)]
 struct Keys {
@@ -2656,7 +2656,7 @@ impl Keys {
 
 /// The OCG `id` state in print by its `/Usage /Print /PrintState`; none — `ON`. Under the gs
 /// reading a key of another kind, and a `/PrintState` name other than `/ON` and `/OFF`, is ON as the
-/// absent key, counted in `keys` (S1-192 L9).
+/// absent key, counted in `keys`.
 fn print_state(reader: &mut Reader<'_>, id: ObjId, keys: &mut Keys) -> Result<bool, Error> {
     let file = reader.file();
     let place = Some(id);
@@ -2677,7 +2677,7 @@ fn print_state(reader: &mut Reader<'_>, id: ObjId, keys: &mut Keys) -> Result<bo
         return Err(refuse("dictionary", &Got::Found(group)));
     }
     // `/Usage`, `/Print`, `/PrintState`: null and a reference to a missing object are the absent
-    // key, ON (§7.3.7, §7.3.10; S1-95 P2, N5 F5).
+    // key, ON (§7.3.7, §7.3.10).
     let got = reader.key(&group, b"Usage")?;
     let usage = match reader.absent(got, place, "/Usage OCG") {
         Got::Absent => return Ok(true),

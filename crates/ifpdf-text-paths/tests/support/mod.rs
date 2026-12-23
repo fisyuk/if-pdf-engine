@@ -1,5 +1,5 @@
-//! Shared part of the `ifpdf-text-paths` tests (brief S1-55, R10): the `cases.txt` synthetics, the
-//! pages of a case, the `ifpdf-render` plates and the 'edge shift' relation E(r).
+//! Shared part of the `ifpdf-text-paths` tests: the `cases.txt` synthetics, the pages of a case,
+//! the `ifpdf-render` plates and the 'edge shift' relation E(r).
 #![allow(dead_code)]
 
 use std::path::PathBuf;
@@ -53,8 +53,8 @@ pub fn open(bytes: &[u8]) -> Document {
 /// Document `file` with only the pages of the case `name` (`Document::remove_pages`: the objects of
 /// the other pages stay unreachable in the input). The catalog `/AcroForm` holds the widget of the
 /// case `annot-shared` (the `/D` appearance with text is an unexecuted holder, R7): in the other
-/// cases it is removed, otherwise the font of this widget would stay reachable in their output
-/// (decision 5 of the coordinator, `review.md`, the stop of P1 at step 6).
+/// cases it is removed, otherwise the font of this widget would stay reachable in their output.
+///
 pub fn only(file: &str, name: &str) -> Document {
     only_many(file, &[name])
 }
@@ -288,9 +288,9 @@ pub fn try_plates(doc: &Document, page: usize, ppi: u32) -> Result<Vec<Plate>, S
         .collect())
 }
 
-/// 'Edge shift' (S1-27 A7): the number of
-/// differing samples and the largest Chebyshev distance to a sample of the same value in the other
-/// raster (0 means equal; not found within 8 gives 99).
+/// 'Edge shift': the number of differing samples and the largest Chebyshev distance to a sample of
+/// the same value in the other raster (0 means equal; not found within 8 gives 99).
+///
 pub fn shift(a: &[u8], b: &[u8], w: usize, h: usize) -> (usize, u32) {
     let (w, h) = (w as i64, h as i64);
     let at = |x: i64, y: i64| (y * w + x) as usize;

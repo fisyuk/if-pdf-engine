@@ -1,6 +1,6 @@
-//! PDF dates (ISO 32000-1 §7.9.4) for `/LastModified` and `/ModDate` (brief S1-26, R15): parsing
-//! into UTC seconds, writing `D:YYYYMMDDHHmmSSZ`. The calendar is Gregorian, without the system
-//! clock (principle 5).
+//! PDF dates (ISO 32000-1 §7.9.4) for `/LastModified` and `/ModDate`: parsing into UTC seconds,
+//! writing `D:YYYYMMDDHHmmSSZ`. The calendar is Gregorian, without the system clock (principle
+//! 5).
 
 /// Seconds since 1970-01-01T00:00:00Z.
 pub(crate) type Moment = i64;
@@ -87,8 +87,8 @@ pub(crate) fn parse(text: &[u8]) -> Option<Moment> {
 const FIRST: Moment = -62_167_219_200;
 const LAST: Moment = 253_402_300_799;
 
-/// `D:YYYYMMDDHHmmSSZ`; a moment outside [`FIRST`]…[`LAST`] — the nearer edge (diff review of part
-/// 2, item 8: otherwise a five-digit or signed year).
+/// `D:YYYYMMDDHHmmSSZ`; a moment outside [`FIRST`]…[`LAST`] — the nearer edge (otherwise a
+/// five-digit or signed year).
 pub(crate) fn format(instant: Moment) -> Vec<u8> {
     let instant = instant.clamp(FIRST, LAST);
     let days = instant.div_euclid(86_400);

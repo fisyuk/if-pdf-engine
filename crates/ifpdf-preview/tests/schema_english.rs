@@ -1,5 +1,5 @@
-//! The JSON schema of every public type with `JsonSchema` has no Cyrillic text (S1-79 P8,
-//! design §9): the descriptions of the schema are the doc comments of the types and fields.
+//! The JSON schema of every public type with `JsonSchema` has no Cyrillic text: the
+//! descriptions of the schema are the doc comments of the types and fields.
 
 use schemars::JsonSchema;
 

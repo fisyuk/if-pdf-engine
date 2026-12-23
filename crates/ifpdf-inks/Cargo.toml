@@ -7,7 +7,7 @@ publish = true
 license.workspace = true
 description = "Native PDF ink manager: list of inks, replacing a spot ink with process, walk and edit of ink name places in all objects"
 
-# Synthetic data of the comparison criterion of `plates --compare` (diff review of part 2, item 4) — by a test.
+# Synthetic data of the comparison criterion of `plates --compare` — by a test.
 repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
@@ -39,7 +39,7 @@ ifpdf-render = { path = "../ifpdf-render" }
 serde_json = "1"
 sha2 = "0.11"
 
-# Thread CPU clock of the timing tests (`ifpdf-cos/tests/cpu_time`, brief S1-152).
+# Thread CPU clock of the timing tests (`ifpdf-cos/tests/cpu_time`).
 [target.'cfg(unix)'.dev-dependencies]
 libc = "0.2.191"
 

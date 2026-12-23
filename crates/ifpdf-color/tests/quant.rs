@@ -1,6 +1,6 @@
-//! S1-15 quantization (brief R4, A2): paths C and T, gray by path C. The relations are two forms of
-//! one rule of `research/23` §5.3, §5.4; the numbers — rows of §5.6 and §10 (the reference output).
-//! The S1-14 tests (path K, the gray curve) — in `src/quant/tests.rs`.
+//! In `src/quant/tests.rs`.
+//!
+//!
 
 use ifpdf_color::Intent;
 use ifpdf_color::quant::{

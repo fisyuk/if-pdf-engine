@@ -1,12 +1,12 @@
-//! Building FreeType 2.15.0 from the `vendor/` slice and the shim `csrc/shim.c` (brief S1-18, R2;
-//! model — brief S1-23, item 4).
+//! Building FreeType 2.15.0 from the `vendor/` slice and the shim `csrc/shim.c`.
 //!
-//! `ftoption.h` is generated from the bundled template by the Homebrew edits (brief, Z5), except
-//! external libraries and modules not included, and by removing
-//! `FT_CONFIG_OPTION_ENVIRONMENT_PROPERTIES` (gs does not call `FT_Set_Default_Properties`,
-//! research/25 §2). Each edit finds its line exactly once, otherwise `panic!`. `ftmodule.h` — its
-//! own module list in Homebrew order. Both go to `OUT_DIR/cfg` and are substituted through
-//! `FT_CONFIG_OPTIONS_H` and `FT_CONFIG_MODULES_H`.
+//!
+//! `ftoption.h` is generated from the bundled template by the Homebrew edits, except external
+//! libraries and modules not included, and by removing `FT_CONFIG_OPTION_ENVIRONMENT_PROPERTIES`
+//! (gs does not call `FT_Set_Default_Properties`). Each edit finds its line exactly once,
+//! otherwise `panic!`. `ftmodule.h` — its own module list in Homebrew order. Both go to
+//! `OUT_DIR/cfg` and are substituted through `FT_CONFIG_OPTIONS_H` and `FT_CONFIG_MODULES_H`.
+//!
 //!
 //! `-O2` in any cargo profile, `warnings(false)`, `inherit_rustflags(false)`, no precision flags
 //! are passed; set `CC`/`CFLAGS` — a warning.
@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 const FLAG_VARS: [&str; 3] = ["CC", "CFLAGS", "CRATE_CC_NO_DEFAULTS"];
 const COMPILER_VARS: [&str; 2] = ["CL", "_CL_"];
 
-/// The compiled files of the slice (brief, R2): the base, the needed extensions and modules.
+/// The compiled files of the slice: the base, the needed extensions and modules.
 const SOURCES: [&str; 17] = [
     "src/base/ftsystem.c",
     "src/base/ftinit.c",
@@ -40,7 +40,7 @@ const SOURCES: [&str; 17] = [
     "src/psnames/psnames.c",
 ];
 
-/// Modules in the order of Homebrew's `ftmodule.h`, without formats outside PDF (brief, R2).
+/// Modules in the order of Homebrew's `ftmodule.h`, without formats outside PDF.
 const MODULES: [&str; 11] = [
     "FT_Driver_ClassRec, tt_driver_class",
     "FT_Driver_ClassRec, t1_driver_class",
@@ -57,7 +57,7 @@ const MODULES: [&str; 11] = [
 
 /// Edits of the `ftoption.h` template: a template line → a result line.
 const OPTION_EDITS: [(&str, &str); 5] = [
-    // Our own: gs does not call FT_Set_Default_Properties (research/25 §2).
+    // Our own: gs does not call FT_Set_Default_Properties.
     (
         "#define FT_CONFIG_OPTION_ENVIRONMENT_PROPERTIES",
         "/* #define FT_CONFIG_OPTION_ENVIRONMENT_PROPERTIES */",
@@ -162,9 +162,8 @@ fn generate_options(template: &str) -> String {
 }
 
 fn generate_modules() -> String {
-    let mut out = String::from(
-        "/* ifpdf-freetype modules in Homebrew order (brief S1-18, R2); written by build.rs. */\n",
-    );
+    let mut out =
+        String::from("/* ifpdf-freetype modules in Homebrew order; written by build.rs. */\n");
     for module in MODULES {
         out.push_str(&format!("FT_USE_MODULE( {module} )\n"));
     }
@@ -176,10 +175,10 @@ fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
     let vendor = root.join("vendor");
     let upstream = read_upstream(&vendor);
-    // The patch mechanism (brief S1-23, item 3) is written together with the first patch.
+    // The patch mechanism is written together with the first patch.
     assert!(
         upstream.patches == 0,
-        "vendor/UPSTREAM has patches, but build.rs does not apply them yet (brief S1-23, item 3)"
+        "vendor/UPSTREAM has patches, but build.rs does not apply them yet"
     );
     warn_env_flags();
 

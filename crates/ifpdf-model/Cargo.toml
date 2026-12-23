@@ -18,7 +18,7 @@ include = [
 
 [dependencies]
 ifpdf-cos = { workspace = true }
-# Key of the profile `Document::profile_key` (S1-33, S1-45, security review): the package is already in the graph.
+# Key of the profile `Document::profile_key`: the package is already in the graph.
 sha2 = "0.11"
 libm = "0.2"
 
@@ -26,12 +26,12 @@ libm = "0.2"
 ifpdf-cos = { path = "../ifpdf-cos", features = ["testing"] }
 
 [features]
-# Builds the probe-only test files below (S1-81-P5, audit B9).
+# Builds the probe-only test files below.
 probes = []
 
-# Probe-only test files: every test in them is `#[ignore]` (S1-81-P5, audit B9). Built only
-# with `--features probes`, so a plain `cargo test` neither compiles nor links them; run one
-# with `cargo test -p ifpdf-model --features probes --test <name> -- --ignored`.
+# Probe-only test files: every test in them is `#[ignore]`. Built only with `--features
+# probes`, so a plain `cargo test` neither compiles nor links them; run one with `cargo test
+# -p ifpdf-model --features probes --test <name> -- --ignored`.
 
 [[test]]
 name = "limits"

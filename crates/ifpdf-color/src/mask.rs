@@ -1,30 +1,30 @@
-//! The gray of a soft mask (brief S1-20, R8; `research/27` §8.3).
+//! The gray of a soft mask.
 //!
 //! For the time of building the mask the content is converted to gray by the mask's own profiles,
 //! not by the recipe profiles. The mask profiles are its own: built by the PostScript CMYK → RGB
 //! formula and the measurement of the gs output (§8.3):
 //! - **gray** is v4.2 `mntr`, PCS XYZ, white D50, `kTRC` gamma 1;
-//! - **RGB** is a matrix with the Y row [`Y_ROW`] and the X and Z of each primary of
-//!   `research/38` §1 ([`RGB_XZ`]), the curves are gamma 1;
+//! - **RGB** is a matrix with the Y row [`Y_ROW`] and the X and Z of each primary
+//!   ([`RGB_XZ`]), the curves are gamma 1;
 //! - **CMYK** is `prtr`, A2B0 is `mft2` 4 → 3, grid 5⁴, linear curves; X, Y and Z of a node are
-//!   those of its PostScript RGB through the RGB mask matrix (`research/39` §2; Y alone is the
-//!   §8.3 formula); B2A0 is the inverse table of `research/38` §3
-//!   ([`inverse_nodes`]): `mft2` 3 → 4, grid 5³ over XYZ divided by the white and clipped to
-//!   [0, 1], K = 0. By its v4 perceptual round trip lcms finds the black point for BPC.
+//!   those of its PostScript RGB through the RGB mask matrix (Y alone is the §8.3 formula); B2A0 is
+//!   the inverse table ([`inverse_nodes`]): `mft2` 3 → 4, grid 5³ over XYZ divided by the white and
+//!   clipped to [0, 1], K = 0. By its v4 perceptual round trip lcms finds the black point for BPC.
+//!
 //!
 //! The conversion is an lcms link of 16 bits, `HIGHRESPRECALC | BLACKPOINTCOMPENSATION`, the intent
 //! from the graphics state inside the mask group; the input u = ⌊f32(c)·65535⌋, the output v
 //! becomes the mask value by path K (`m₁₆` = cv of path K from v, in an 8-bit buffer `m₁₆ ≫ 8`).
 //! DeviceGray is the identity (the mask gray profile into itself).
 //!
-//! Beyond §8.3, by the measurement of step 3 (`docs/tasks/S1-20/measurements.md`, Z1):
+//! Beyond §8.3, by the measurement of step 3:
 //! - **ICCBased** is not by its own profile but by the mask Device profile by the number of
 //!   components (1 is gray, 3 is RGB, 4 is CMYK), whatever the stream profile is;
 //! - **Separation and DeviceN through the alternate**: the alternate colour by the mask Device
-//!   profile, but by path C ([`Path::C`]), as outside a mask (`research/23` §5.3);
+//!   profile, but by path C ([`Path::C`]), as outside a mask;
 //! - **images**: a 16-bit link from b·257 and reduction to 8 bits, without path K
-//!   ([`image_value`]); in the 16-bit compositor (S1-30, M2g) a 16-bit colour sample is the link as
-//!   it is ([`image_value16`]).
+//!   ([`image_value`]); in the 16-bit compositor a 16-bit colour sample is the link as it is
+//!   ([`image_value16`]).
 //!
 //! The profiles are one per process: they do not depend on the recipe and document profiles (§8.3).
 
@@ -40,9 +40,9 @@ use crate::quant::{Intent, path_c, path_k};
 /// `y_row_neighbours_break_rgb`).
 pub(crate) const Y_ROW: [f64; 3] = [0.311096, 0.625656, 0.063217];
 
-/// X and Z of the R, G and B primaries of the RGB mask matrix (`research/38` §1, S1-280 P2); Y is
-/// [`Y_ROW`]. They do not affect the gray of an object straight in the mask (§8.3), only links into
-/// a nested RGB or CMYK group and out of it.
+/// X and Z of the R, G and B primaries of the RGB mask matrix; Y is [`Y_ROW`]. They do not affect
+/// the gray of an object straight in the mask (§8.3), only links into a nested RGB or CMYK group
+/// and out of it.
 pub(crate) const RGB_XZ: [[f64; 2]; 3] = [
     [0.609726, 0.019455],
     [0.205276, 0.060867],
@@ -124,10 +124,10 @@ fn rgb_inverse() -> [[f64; 3]; 3] {
     ]
 }
 
-/// The nodes of the inverse table of the internal CMYK profile (`research/38` §3, S1-280 P2): a
-/// 5 × 5 × 5 grid over XYZ divided by the white, node (i, j, k) the colour XYZ = (0.9642·i/4, j/4,
-/// 0.8249·k/4); its R, G, B by the inverse of the RGB mask matrix; C, M, Y = 1 − clip₀₁ of R, G, B,
-/// K = 0; 16 bits ⌊65535·v + ½⌋. The nodes come from this formula, not from gs's profile.
+/// The nodes of the inverse table of the internal CMYK profile: a 5 × 5 × 5 grid over XYZ divided
+/// by the white, node (i, j, k) the colour XYZ = (0.9642·i/4, j/4, 0.8249·k/4); its R, G, B by the
+/// inverse of the RGB mask matrix; C, M, Y = 1 − clip₀₁ of R, G, B, K = 0; 16 bits ⌊65535·v + ½⌋.
+/// The nodes come from this formula, not from gs's profile.
 pub(crate) fn inverse_nodes() -> Vec<u16> {
     let inverse = rgb_inverse();
     let mut nodes = Vec::with_capacity(125 * 4);
@@ -169,9 +169,9 @@ fn inverse_b2a() -> Vec<u8> {
 }
 
 /// The CMYK profile of the mask: a node is the X, Y, Z of its PostScript RGB through the RGB mask
-/// matrix ([`RGB_XZ`], [`Y_ROW`]; `research/39` §2: chromatic, so a CMYK colour entering a nested
-/// RGB group keeps its hue), each as 32768·v rounded; `inverse` — with the B2A0 of
-/// [`inverse_b2a`] (`false` — without B2A0, a rollback).
+/// matrix ([`RGB_XZ`], [`Y_ROW`]; chromatic, so a CMYK colour entering a nested RGB group keeps
+/// its hue), each as 32768·v rounded; `inverse` — with the B2A0 of [`inverse_b2a`] (`false` —
+/// without B2A0, a rollback).
 pub(crate) fn cmyk_bytes(inverse: bool) -> Vec<u8> {
     let mut clut = Vec::with_capacity(625 * 3);
     let level = |i: usize| i as f64 / 4.0;
@@ -220,11 +220,11 @@ fn intent_index(intent: Intent) -> usize {
     INTENTS.iter().position(|&i| i == intent).unwrap_or(1)
 }
 
-/// The mask profiles and the links between them by intent (`OnceLock`, outside the page count, as
-/// the S1-15 default links): the source is gray, RGB, CMYK or Lab, the destination is the mask gray
-/// or the internal profile of a nested isolated group with `/CS` (`research/27` §18.3 item 5). The
-/// stream profiles have no links of their own: ICCBased goes by a Device link by the number of
-/// components (measurement of step 3).
+/// The mask profiles and the links between them by intent (`OnceLock`, outside the page count): the
+/// source is gray, RGB, CMYK or Lab, the destination is the mask gray or the internal profile of a
+/// nested isolated group with `/CS`. The stream profiles have no links of their own: ICCBased goes
+/// by a Device link by the number of components (measurement of step 3).
+///
 pub struct MaskProfiles {
     gray: Space,
     rgb: Space,
@@ -281,9 +281,9 @@ impl MaskProfiles {
     }
 
     /// The link into the mask gray with an intent: DeviceGray is the identity, DeviceRGB and
-    /// DeviceCMYK by the mask profiles, Lab by the built-in Lab D50 (the input is `research/23`
-    /// §4.3). ICCBased by the link of the Device model with the same number of components
-    /// (measurement of step 3), Separation and DeviceN by the link of the alternate space.
+    /// DeviceCMYK by the mask profiles, Lab by the built-in Lab D50. ICCBased by the link of
+    /// the Device model with the same number of components (measurement of step 3), Separation
+    /// and DeviceN by the link of the alternate space.
     pub fn device(&self, model: Model, intent: Intent) -> Result<&Link, LinkError> {
         self.link(model, Model::Gray, intent)
     }
@@ -291,7 +291,7 @@ impl MaskProfiles {
     /// The link of the internal profile `from` into the internal profile `to` (gray, RGB or CMYK)
     /// with the intent and BPC: the colour of an object in a nested mask group by the intent of the
     /// graphics state, the conversion of a nested group's buffer into its parent always relative
-    /// colorimetric (`research/38` §2 steps 1 and 4; S1-280 P2). One model is the identity.
+    /// colorimetric. One model is the identity.
     pub fn link(&self, from: Model, to: Model, intent: Intent) -> Result<&Link, LinkError> {
         if from == to {
             return Ok(&self.identity);
@@ -332,13 +332,13 @@ pub fn profiles() -> Result<&'static MaskProfiles, LinkError> {
         .map_err(Clone::clone)
 }
 
-/// The path from the link output v to the mask value (`research/23` §5.2, §5.3).
+/// The path from the link output v to the mask value.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum Path {
     /// Colour in an ICC space (Device*, ICCBased, Lab): frac = (v ≫ 1) − (v ≫ 13).
     K,
     /// The alternate space of Separation and DeviceN (through the function):
-    /// frac = ⌊v·32760/65535 + ½⌋ (measurement of step 3, `measurements.md`).
+    /// frac = ⌊v·32760/65535 + ½⌋ (measurement of step 3).
     C,
 }
 
@@ -355,8 +355,8 @@ fn through(link: &Link, u: &[u16]) -> Result<u16, LinkError> {
 }
 
 /// The mask value `m₁₆` of a fill (and stroke, shading) for the input u (by the link channels; u =
-/// ⌊f32(c)·65535⌋, for Lab `research/23` §4.3): v = link(u), then the path `path` (§8.3). In an
-/// 8-bit mask buffer `m₁₆ ≫ 8`.
+/// ⌊f32(c)·65535⌋): v = link(u), then the path `path` (§8.3). In an 8-bit mask buffer `m₁₆ ≫ 8`.
+///
 pub fn value(link: &Link, u: &[u16], path: Path) -> Result<u16, LinkError> {
     let v = through(link, u)?;
     Ok(match path {
@@ -366,17 +366,17 @@ pub fn value(link: &Link, u: &[u16], path: Path) -> Result<u16, LinkError> {
 }
 
 /// The 8-bit mask value from an 8-bit image sample (measurement of step 3: ramps and random RGB and
-/// CMYK, `measurements.md`): v = link(b·257) in 16 bits, the value is ⌊(v·65281 + 2²³) / 2²⁴⌋, not
-/// path K. Images in masks are drawn by step 5 (S1-17).
+/// CMYK): v = link(b·257) in 16 bits, the value is ⌊(v·65281 + 2²³) / 2²⁴⌋, not path K. Images in
+/// masks are drawn by step 5.
 pub fn image_value(link: &Link, samples: &[u8]) -> Result<u8, LinkError> {
     let u: Vec<u16> = samples.iter().map(|&b| crate::group::widen(b)).collect();
     Ok(crate::group::narrow(through(link, &u)?))
 }
 
-/// The mask value of the 16-bit compositor from a 16-bit sample of a colour image (brief S1-30, R3;
-/// measurement M2g, `docs/tasks/S1-30/measurements.md`): link(s) by 16-bit formats as they are,
-/// without path K and without reduction. From an 8-bit sample at 16 bits it is 257·[`image_value`]
-/// (the same measurement).
+/// The mask value of the 16-bit compositor from a 16-bit sample of a colour image (measurement
+/// M2g): link(s) by 16-bit formats as they are, without path K and without reduction. From an 8-bit
+/// sample at 16 bits it is 257·[`image_value`] (the same measurement).
+///
 pub fn image_value16(link: &Link, samples: &[u16]) -> Result<u16, LinkError> {
     through(link, samples)
 }

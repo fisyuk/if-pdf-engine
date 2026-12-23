@@ -12,11 +12,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use ifpdf_model::{Bytes, Document, Limits};
 use ifpdf_render::{Bits, Plates, Samples};
 
-/// Names (a) of S1-50 Ts5a — empty, `N`, `No`, `Non`. In the sets with gs references they are a
-/// means of the alternate path (`/Separation /Non …`): by the standard they are colourants with
-/// their own plate (ISO 32000-2 §8.6.6.4), in gs — the alternate. The row leads them by a colourant
-/// that is not on the device (`Options::unavailable`): the engine path is the same as gs's, the
-/// numbers are the old ones. Where a name is the row's subject, `unavailable` is not set.
+/// In the sets with gs references they are a means of the alternate path (`/Separation /Non …`): by
+/// the standard they are colourants with their own plate (ISO 32000-2 §8.6.6.4), in gs — the
+/// alternate. The row leads them by a colourant that is not on the device (`Options::unavailable`):
+/// the engine path is the same as gs's, the numbers are the old ones. Where a name is the row's
+/// subject, `unavailable` is not set.
 pub const NAMES_MEANS: [&[u8]; 4] = [b"", b"N", b"No", b"Non"];
 
 /// [`NAMES_MEANS`] for `Options::unavailable`.
@@ -24,22 +24,22 @@ pub fn names_means() -> Vec<Vec<u8>> {
     NAMES_MEANS.iter().map(|name| name.to_vec()).collect()
 }
 
-/// Render parameters in the gs setup (brief S1-50, part 1, 'Infrastructure' (b)): everything
-/// compared with the gs reference renders with them — `Options::new(ppi)` and `bpc: true` (gs has
-/// black point compensation on at Relative and Saturation, the group buffer — with it at any key;
-/// `docs/tasks/S1-50/measurements.md`, scene 13). Where there is no gs reference — the
+/// Render parameters in the gs setup: everything compared with the gs reference renders with them
+/// — `Options::new(ppi)` and `bpc: true` (gs has black point compensation on at Relative and
+/// Saturation, the group buffer — with it at any key). Where there is no gs reference — the
 /// `Options::new` default.
+///
 pub fn gs_options(ppi: u32) -> ifpdf_render::Options {
     let mut options = ifpdf_render::Options::new(ppi);
     options.bpc = true;
     options
 }
 
-/// A row of a set with a gs reference that left 'matched' by the S1-50 kind (brief S1-50,
-/// 'Principle', 'Sets with gs references'; the expectation variant by row): the TSV row keeps the
-/// gs hash. The check ([`kind_row_check`]): the own hash ≠ the file's hash;
-/// `color_gs_differs[kind] > 0`; the render with this kind in the set (the other fields as in the
-/// row) = the file's hash.
+/// The check ([`kind_row_check`]): the own hash ≠ the file's hash; `color_gs_differs[kind] > 0`;
+/// the render with this kind in the set (the other fields as in the row) = the file's hash.
+///
+///
+///
 #[allow(dead_code)]
 pub struct KindRow {
     /// The case name (the page) of the set.
@@ -56,10 +56,10 @@ pub struct KindRow {
     pub why: &'static str,
 }
 
-/// The reason of a Ts2 kind row (brief S1-50, part 2).
+/// The reason of a Ts2 kind row.
 #[allow(dead_code)]
 pub const LAB_WHITE_WHY: &str = "Lab с /WhitePoint ≠ D50: XYZ по белой, линейный Bradford к D50 (ISO 32000-2 §8.6.5.4; ICC.1:2022 приложение E); gs — значения Lab как D50 без адаптации";
-/// The reason of a Ts3 kind row (brief S1-50, part 2).
+/// The reason of a Ts3 kind row.
 #[allow(dead_code)]
 pub const CAL_WHY: &str = "CalRGB and CalGray: exact gamma, linear Bradford to D50 (ISO 32000-2 §8.6.5.2–§8.6.5.3; ICC.1:2022 Annex E); gs — CAT02 and gamma ⌊γ·256⌋/256";
 
@@ -111,17 +111,17 @@ pub fn kind_row_check(
             ));
         }
     }
-    // A kind without gs code (S1-50 C10, variant V3): no switch — the row is "by the
-    // standard without gs reproduction", own ≠ gs with a count.
+    // A kind without gs code: no switch — the row is "by the standard without gs
+    // reproduction", own ≠ gs with a count.
     if row.kind.has_gs_code() && kind_hash != file {
         return Err(format!("с видом {kind} в наборе {kind_hash} ≠ gs {file}"));
     }
     Ok(())
 }
 
-/// Narrowing the rule 'a matched row has no `pdf.by_standard` entry' to S1-50 entries (brief S1-50,
-/// 'Sets with gs references'): only the 'first event' Ts1 entry is lawful (an upper estimate); the
-/// exact Ts1 sub-count and the count of other kinds on a 'matched' row are an error.
+//
+//
+//
 #[allow(dead_code)]
 pub fn kinds_on_match(spent: &ifpdf_render::Spent) -> Option<String> {
     let gray = ifpdf_render::ColorKind::Gray.index();
@@ -138,9 +138,9 @@ pub fn kinds_on_match(spent: &ifpdf_render::Spent) -> Option<String> {
     })
 }
 
-/// A 'matched' row with the exact Ts1 sub-count (brief S1-50, 'Sets with gs references';
-/// coordinator's decision 4 of the third stop of part 1): the count is by the rule, and the pixels
-/// matched gs — a reason is required. The pixels are compared as for any 'matched' row.
+/// A 'matched' row with the exact Ts1 sub-count: the count is by the rule, and the pixels matched
+/// gs — a reason is required. The pixels are compared as for any 'matched' row.
+///
 #[allow(dead_code)]
 pub struct SameRow {
     pub case: &'static str,
@@ -185,7 +185,7 @@ pub fn kinds_on_same(spent: &ifpdf_render::Spent) -> Option<String> {
 }
 
 /// Whether there is a `pdf.by_standard` entry other than the 'first event' Ts1 entry (with it a
-/// 'matched' row is lawful; brief S1-50, 'Sets with gs references').
+/// 'matched' row is lawful).
 #[allow(dead_code)]
 pub fn by_standard_beyond_first(warnings: &[ifpdf_model::Warning]) -> bool {
     warnings.iter().any(|w| {
@@ -205,9 +205,9 @@ pub fn by_standard_beyond_gray(warnings: &[ifpdf_model::Warning]) -> bool {
     })
 }
 
-/// The 'gs mode = gs' of the sets (brief S1-50, 'Principle', 'The gs rules — a separate field-set
-/// of kinds'): when on it sets **both** — the old gs rules (`gs_mode`) and all S1-50 kinds with a
-/// gs code ([`ifpdf_render::ColorGs::all_gs`]); when off — neither.
+//
+//
+//
 pub fn gs_rules(options: &mut ifpdf_render::Options, on: bool) {
     options.gs_mode = on;
     options.color_gs = if on {
@@ -280,8 +280,8 @@ impl Pdf {
     }
 }
 
-/// Contours in the glyph 'A' of the `dots.ttf` fixture (`docs/tasks/S1-18/method/fixtures.py`,
-/// `dots`): each is one point, the path has one `Move`.
+/// Contours in the glyph 'A' of the `dots.ttf` fixture: each is one point, the path has one
+/// `Move`.
 pub const DOTS: u64 = 4_000;
 
 /// A page with an embedded TrueType `/F1` from the fixture
@@ -323,8 +323,8 @@ pub fn open(bytes: &[u8]) -> Document {
     doc
 }
 
-/// The bytes of the documents [`open`] opened, by `Document::instance` (brief S1-178): the kept
-/// check of [`render_with`] reopens them into an `Arc<Document>` for its store.
+/// The bytes of the documents [`open`] opened, by `Document::instance`: the kept check of
+/// [`render_with`] reopens them into an `Arc<Document>` for its store.
 fn opened() -> &'static std::sync::Mutex<std::collections::HashMap<u64, Bytes>> {
     static OPENED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<u64, Bytes>>> =
         std::sync::OnceLock::new();
@@ -342,11 +342,11 @@ fn kept_log(outcome: &str) {
     }
 }
 
-/// L5, the kept check of a served replay (brief S1-178 P2), in the suites whose pages only they
-/// hold (knockout, isolated and soft-masked groups, codec images): the reopened document renders
-/// with the job's options, `threads` 4 and `band_rows` the random rows of [`A2::Full`], through a
-/// new store; that render equals the one-band `want`. When the store then holds a page record, the
-/// same options render through it again and equal the capturing render: [`banded_view`],
+/// L5, the kept check of a served replay, in the suites whose pages only they hold (knockout,
+/// isolated and soft-masked groups, codec images): the reopened document renders with the job's
+/// options, `threads` 4 and `band_rows` the random rows of [`A2::Full`], through a new store; that
+/// render equals the one-band `want`. When the store then holds a page record, the same options
+/// render through it again and equal the capturing render: [`banded_view`],
 /// `Rendered::spent.memory` and the second value, whose `image_work` may only be lower.
 fn served_check(
     doc: &Document,
@@ -432,13 +432,13 @@ fn served_check(
     });
 }
 
-/// The kept check of [`A2::Full`] (brief S1-178): the document reopened from the bytes [`open`]
-/// read, a store without a limit warmed by the same options at half the resolution, then the asked
-/// options served by the store give the result of the one-band render `one`: what
-/// [`banded_view`] holds and `Rendered::spent.memory`. The actual work of a served render (the
-/// second value) may show less `image_work` (a record replaces a decode), never more. A document
-/// not opened by [`open`] and a warm-up that left no entry end the check. With the environment
-/// variable `S178_KEPT_LOG`, a line per job (crate, test, outcome) is appended to that file.
+/// The kept check of [`A2::Full`]: the document reopened from the bytes [`open`] read, a store
+/// without a limit warmed by the same options at half the resolution, then the asked options
+/// served by the store give the result of the one-band render `one`: what [`banded_view`] holds
+/// and `Rendered::spent.memory`. The actual work of a served render (the second value) may show
+/// less `image_work` (a record replaces a decode), never more. A document not opened by [`open`]
+/// and a warm-up that left no entry end the check. With the environment variable `S178_KEPT_LOG`,
+/// a line per job (crate, test, outcome) is appended to that file.
 fn kept_check<C: std::fmt::Debug>(
     doc: &Document,
     page: &ifpdf_model::Page<'_>,
@@ -501,7 +501,7 @@ fn kept_check<C: std::fmt::Debug>(
     );
     got.1.image_work = one.1.image_work;
     // `Spent::memory` counts what the render holds: a served image is not decoded, so its codec
-    // memory is not in it (S1-226, the coordinator's ruling Q2); every other field is equal.
+    // memory is not in it; every other field is equal.
     let memory = |r: &Result<ifpdf_render::Rendered, ifpdf_render::Error>| {
         r.as_ref().ok().map(|r| r.spent.memory)
     };
@@ -525,8 +525,8 @@ fn kept_check<C: std::fmt::Debug>(
     });
 }
 
-/// A real number from a stream by `research/21` §1.1: the integer part is 32 bits, the fraction is
-/// the quotient of two `f32` with one rounding at the step 10·n + digit, the sum in `f32`.
+//
+//
 pub fn gs_number(token: &str) -> f32 {
     let Some((int, frac)) = token.split_once('.') else {
         return token.parse::<i64>().unwrap() as f32;
@@ -548,7 +548,7 @@ pub fn gs_number(token: &str) -> f32 {
     if negative { -v } else { v }
 }
 
-/// u = ⌊c·65535⌋ (`research/23` §5.2 item 1) of a number read as gs reads it.
+/// u = ⌊c·65535⌋ of a number read as gs reads it.
 pub fn unit_of(token: &str) -> u32 {
     let c = gs_number(token).clamp(0.0, 1.0);
     (f64::from(c) * 65535.0).floor() as u32
@@ -618,7 +618,7 @@ pub fn fmt(v: f64) -> String {
     if s == "-0" { "0".into() } else { s }
 }
 
-// ---------- profiles (brief S1-15, R13) ----------
+// ---------- profiles ----------
 
 pub const GREY: &[u8] = include_bytes!("../../../ifpdf-color/profiles/sGrey-v4.icc");
 pub const SRGB: &[u8] = include_bytes!("../../../ifpdf-color/profiles/sRGB.icc");
@@ -708,9 +708,9 @@ pub fn to_gsref(plates: &Plates) -> gsref::Rendered {
     }
 }
 
-/// The raster of the `gsref` side at `psdcmyk16` (brief S1-15, R13): as [`to_gsref`] and, if the
-/// shared buffer has free slots for a colourant, its nameless copies for each free slot — as the
-/// `pdfe` side of the stand.
+/// The raster of the `gsref` side at `psdcmyk16`: as [`to_gsref`] and, if the shared buffer has
+/// free slots for a colourant, its nameless copies for each free slot — as the `pdfe` side of
+/// the stand.
 pub fn to_gsref_psd(plates: &Plates) -> gsref::Rendered {
     let mut rendered = to_gsref(plates);
     if let Some(shared) = &plates.shared {
@@ -730,8 +730,8 @@ pub fn to_gsref_psd(plates: &Plates) -> gsref::Rendered {
     rendered
 }
 
-/// The plate set hash (brief A3): sha256 of the `gsref::plane_hash` of the plates in order — C, M,
-/// Y, K, then the spot colourants in `tiffsep` order.
+/// The plate set hash: sha256 of the `gsref::plane_hash` of the plates in order — C, M, Y, K, then
+/// the spot colourants in `tiffsep` order.
 pub fn plates_hash(rendered: &gsref::Rendered) -> String {
     let mut all = Vec::new();
     for plane in &rendered.plates {
@@ -761,7 +761,7 @@ pub fn gs_ready(test: &str) -> bool {
 
 pub const GS: &str = "/opt/homebrew/bin/gs";
 
-/// The reference cache: `PDFE_GSREF_CACHE` or `corpus-private/gsref` of the main copy.
+//
 pub fn cache() -> gsref::Cache {
     let root = gsref::cli::cache_root(None).expect("cache root");
     gsref::Cache::open(&root, Path::new(GS), gsref::Options::default()).expect("gsref cache")
@@ -812,9 +812,9 @@ pub fn input(dir: &Path, name: &str, pdf: &[u8]) -> gsref::Input {
 /// The same file with an explicit `/SA false` at the start of the content: an increment (new
 /// objects 3 — the page with `/PDFE_SA0` in `/ExtGState` — and the stream `/PDFE_SA0 gs`,
 /// `/Contents [N 0 R 4 0 R]`). The initial `/SA` by ISO 32000-1 (Table 52) is `false`, gs turns
-/// stroke adjustment on itself below 150 ppi (the coordinator's answer of 2026-11-29, `review.md`):
-/// this is an equivalent gs input. The files are from `Pdf::bytes` and `Page::bytes` of the text
-/// synthetics (the catalog is object 1, the page — 3, the stream — 4).
+/// stroke adjustment on itself below 150 ppi: this is an equivalent gs input. The files are from
+/// `Pdf::bytes` and `Page::bytes` of the text synthetics (the catalog is object 1, the page — 3,
+/// the stream — 4).
 pub fn sa_false(pdf: &[u8]) -> Vec<u8> {
     let find = |from: usize, what: &[u8]| {
         pdf[from..]
@@ -880,9 +880,9 @@ pub fn sa_false(pdf: &[u8]) -> Vec<u8> {
     out
 }
 
-/// The A2 check depth of [`render_with`] (the coordinator's decision 'A10 and the `shading` time',
-/// item 3: the case coverage is the same, the way is cheaper; the narrow review of part 3, items
-/// 1–3). Ordered by depth: `Off` < `Light` < `Full`.
+/// The A2 check depth of [`render_with`]. Ordered by depth: `Off` < `Light` < `Full`.
+///
+///
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum A2 {
     /// No check: this input with these settings has already been checked in the process, not
@@ -900,14 +900,14 @@ pub enum A2 {
     Full,
 }
 
-/// The band height of the light A2 check (the coordinator's decision, the narrow review of part 3,
-/// item 3).
+/// The band height of the light A2 check.
+///
 pub const LIGHT_ROWS: u32 = 7;
 
-/// A render with the A2 check of the S1-36 brief: the same render by bands (heights 1, 2, 3, 7, 64
-/// rows and a random one; threads 1 and 4) and by passes gives the same plates, `Spent` (except
-/// `memory`), warnings, complaints and errors as the one-band render (the caller's `band_rows`). A
-/// refusal by the additive limit `pixels` or `memory` — only the kind and the limit (R4).
+/// The same render by bands (heights 1, 2, 3, 7, 64 rows and a random one; threads 1 and 4) and by
+/// passes gives the same plates, `Spent` (except `memory`), warnings, complaints and errors as the
+/// one-band render (the caller's `band_rows`). A refusal by the additive limit `pixels` or
+/// `memory` — only the kind and the limit (R4).
 pub fn render(
     doc: &Document,
     page: &ifpdf_model::Page<'_>,
@@ -986,11 +986,11 @@ pub fn render_with(
     // An error in the first pass — the work of bands (`pixels`, `touched`, the compositor's 'gs
     // differs') only of its rows: with an error it is not compared.
     let mut rows = rows_measured(doc, page, &passed);
-    // Work per pass (the coordinator's decision of 2026-12-02): phase A repeats at each pass out of
-    // the page budget, and a page whose work in one pass is within the limit can be refused by the
-    // work limit in passes — `need`, the sum over passes, a multiple of the pass work, is above the
-    // limit. Then — the same passes with the work limits × 64: the rows and the outcome as with one
-    // pass.
+    // Work per pass: phase A repeats at each pass out of the page budget, and a page whose work in
+    // one pass is within the limit can be refused by the work limit in passes — `need`, the sum
+    // over passes, a multiple of the pass work, is above the limit. Then — the same passes with the
+    // work limits × 64: the rows and the outcome as with one pass.
+    //
     if let (Err(ifpdf_render::Error::Limit { what, need, limit }), Ok(_)) = (&rows.0, &one.0) {
         let each = pass_work(what, &one.1, &format!("{:?}", one.2));
         assert!(
@@ -1110,8 +1110,8 @@ pub fn scale_work(o: &mut ifpdf_render::Options, k: u64) {
 }
 
 /// A streaming render ([`ifpdf_render::render_rows_masked_measured`]) with plates assembled from
-/// the rows of the passes; the masks of the passes are joined into `Rendered::smooth` (S1-75 P4c:
-/// every test that sets `smooth_mask` compares the mask of 2–3 passes with that of `render`). The
+/// the rows of the passes; the masks of the passes are joined into `Rendered::smooth` (every test
+/// that sets `smooth_mask` compares the mask of 2–3 passes with that of `render`). The
 /// interpreter's work — without a type name: the module is included also by crates without
 /// `ifpdf-content` in their dependencies (`ifpdf-preview`).
 pub fn rows_measured(
@@ -1215,8 +1215,8 @@ fn banded_view<C: std::fmt::Debug>(
     }
 }
 
-/// An ICC v2 GRAY γ 2.2 profile (like `gray_icc` in `docs/tasks/S1-49/method/s149_default.py`): not
-/// the output gray of step 0.
+/// An ICC v2 GRAY γ 2.2 profile: not the output gray of step 0.
+///
 pub fn g22_icc() -> Vec<u8> {
     fn s15(x: f64) -> [u8; 4] {
         ((x * 65536.0).round() as i32).to_be_bytes()

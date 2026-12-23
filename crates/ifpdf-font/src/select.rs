@@ -1,14 +1,14 @@
-//! Glyph choice (brief S1-18, R6; research/25 §12.2–§12.4).
+//! Glyph choice.
 
 use std::sync::Arc;
 
-use ifpdf_content::cmap::ToUnicode;
+use ifpdf_content::{agl, cmap::ToUnicode};
 use ifpdf_freetype::Face;
 
+use crate::Refusal;
 use crate::cidtable::Lists;
 use crate::encodings::{MAC_EXPERT, MAC_ROMAN, STANDARD, WIN_ANSI};
 use crate::info::{EncodingSpec, Info};
-use crate::{Refusal, agl};
 
 /// FreeType `FT_ENCODING_*` of the built-in encodings of Type 1 and CFF
 /// (`include/freetype/freetype.h`): ADOB, ADBE, ADBC, lat1.
@@ -49,8 +49,8 @@ fn names_of(t: &[&str; 256]) -> Vec<Option<Vec<u8>>> {
 }
 
 /// Symbolic by `/BaseFont` name — the whole name: with a subset prefix (`ABCDEF+Symbol`) gs does
-/// not make a font symbolic, for TrueType or Type 1 (measurement, `measurements.md`, 'Families A5:
-/// encoding rules'; `research/25` §12.2 item 3 says the opposite).
+/// not make a font symbolic, for TrueType or Type 1 (measurement).
+///
 pub(crate) fn symbolic_name(info: &Info) -> bool {
     SYMBOLIC_NAMES.contains(&info.base_font.as_slice())
 }
@@ -73,31 +73,31 @@ pub(crate) enum Selector {
         /// The ISO 32000-1 §9.6.6.4 rules prescribe the choice unambiguously (flags by Table 123,
         /// the paragraphs of §9.6.6.4 do not conflict): Mac OS Roman of Table 115 on the path 'name
         /// → code → (1,0)', a `.notdef` from `post` is drawn, (3,0) — all four ranges. Otherwise —
-        /// gs's reading (Ilya's decision 2026-11-29 'the standard beats gs').
+        /// gs's reading.
         standard: bool,
     },
     Simple {
         slots: Vec<Slot>,
         builtin: Option<u32>,
-        /// The name is not in the program — a name of the same Unicode by AGL (gs's reading,
-        /// `research/25` §12.3 item 2); by the standard — `.notdef` (§9.6.6.2).
+        /// The name is not in the program — a name of the same Unicode by AGL (gs's
+        /// reading); by the standard — `.notdef` (§9.6.6.2).
         agl: bool,
     },
     CidTrueType {
         map: Option<Arc<[u8]>>,
     },
     CidCff,
-    /// A non-embedded CID font — PDFE CJK Sans (brief S1-41, R7; gs's rule by measurement,
-    /// `measurements.md`, 'Step 3.2'): the code's `/ToUnicode` → the CID Unicode lists by the
-    /// descendant's ROS ([`crate::cidtable`]) → GID = CID.
+    /// A non-embedded CID font — PDFE CJK Sans (gs's rule by measurement): the code's
+    /// `/ToUnicode` → the CID Unicode lists by the descendant's ROS ([`crate::cidtable`]) →
+    /// GID = CID.
     CidSubst {
         lists: Option<Arc<Lists>>,
         tounicode: Option<Arc<ToUnicode>>,
     },
 }
 
-/// The string code for a CID font's glyph choice (brief S1-41, R2, R7): the value and length of the
-/// code before the CMap and the CMap's notdef entry for it. No code (`None`) — choice by CID.
+/// The string code for a CID font's glyph choice: the value and length of the code before the CMap
+/// and the CMap's notdef entry for it. No code (`None`) — choice by CID.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Hint {
     pub raw: Option<(u64, u8)>,
@@ -106,8 +106,8 @@ pub(crate) struct Hint {
 
 /// The standard's clause for a CID without a glyph in the CIDFont (R2): the standard — the glyph of
 /// the code's notdef entry, otherwise CID 0; gs draws glyph 0, and even with notdef-CID 0 not the
-/// way it draws its own glyph of CID 0 (the edge differs by a pixel at 72–300 ppi; measurement
-/// S1-41, step 3.5, `Sh-gid-past-end`).
+/// way it draws its own glyph of CID 0 (the edge differs by a pixel at 72–300 ppi).
+///
 pub(crate) const CID_NOTDEF_CLAUSE: &str = "CID without a glyph in the CIDFont is the notdef entry of the code, otherwise CID 0 (ISO 32000-1 §9.7.6.3)";
 
 /// The GID of a CID by `CIDToGIDMap` (no map or the CID beyond the map — the CID itself, Table
@@ -161,9 +161,9 @@ impl Selector {
     /// Unicode table FreeType synthesizes from `post` (gs does not see it, measurement of family K:
     /// `K-mac-currency`, `K-sym-10-winansi`).
     ///
-    /// `gs` — gs's reading rules where the standard's rule differs (Ilya's decision 2026-11-29 'the
-    /// standard beats gs'): the gs choice is needed only to learn where the glyph by the standard
-    /// is not the gs one (`pdf.by_standard`, brief S1-18, step 5).
+    /// `gs` — gs's reading rules where the standard's rule differs: the gs choice is needed only to
+    /// learn where the glyph by the standard is not the gs one (`pdf.by_standard`).
+    ///
     pub(crate) fn new(
         info: &Info,
         face: &mut Face<'_>,
@@ -197,7 +197,7 @@ impl Selector {
             let flag_sym = info.flags & 4 != 0;
             let flag_non = info.flags & 32 != 0;
             // Exactly one of flags 4 and 32 (ISO 32000-1, Table 123): otherwise the input violates
-            // the standard, and the flags are read as gs does (`research/25` §12.2 items 1–3).
+            // the standard, and the flags are read as gs does.
             let well_formed = flag_sym != flag_non;
             let named = matches!(&info.encoding, EncodingSpec::Name(n)
                 if n == b"WinAnsiEncoding" || n == b"MacRomanEncoding");
@@ -209,7 +209,7 @@ impl Selector {
             if substitute1 {
                 symbolic = false;
             } else if !well_formed || gs {
-                // gs reads the flags this way with any flags (`research/25` §12.2 items 1–3).
+                // gs reads the flags this way with any flags.
                 if info.encoding.present() && flag_non {
                     symbolic = false;
                 }
@@ -235,9 +235,9 @@ impl Selector {
             // §9.6.6.4: for an `/Encoding` dictionary the empty places after `/BaseEncoding` and
             // `/Differences` come from StandardEncoding ('Finally, any undefined entries in the
             // table shall be filled using StandardEncoding'): 12 MacRoman codes, 34 MacExpert. gs
-            // does not fill them (measurement `K-fill-*`; diff review of step 4, N4). A broken
-            // `/Differences` (`None`) is input outside the standard: as gs, without filling (short
-            // re-review, N4).
+            // does not fill them (measurement `K-fill-*`). A broken `/Differences` (`None`) is
+            // input outside the standard: as gs, without filling.
+            //
             let filled = matches!(
                 info.encoding,
                 EncodingSpec::Dict {
@@ -287,12 +287,12 @@ impl Selector {
             .map(|c| c.encoding);
         // The program is embedded (a non-embedded one goes through the map — TrueType). ISO
         // 32000-1: an encoding name replaces the built-in one for any font (Table 111, §9.6.6.1;
-        // for Symbol, ZapfDingbats and Wingdings gs takes the built-in one — `research/25` §12.3);
-        // a dictionary without `/BaseEncoding` for an embedded font — differences from the built-in
-        // one (Table 114; for nonsymbolic gs takes StandardEncoding).
-        // gs (`research/25` §12.3): an encoding name for a symbolic font by `/BaseFont` — the
-        // built-in one; a dictionary without `/BaseEncoding` for nonsymbolic — StandardEncoding
-        // (flags 4 and 32 together — as symbolic: to measure).
+        // for Symbol); a dictionary without `/BaseEncoding` for an embedded font — differences from
+        // the built-in one (Table 114; for nonsymbolic gs takes StandardEncoding). gs: an encoding
+        // name for a symbolic font by `/BaseFont` — the built-in one; a dictionary without
+        // `/BaseEncoding` for nonsymbolic — StandardEncoding (flags 4 and 32 together — as
+        // symbolic: to measure).
+        //
         let symbolic = info.flags & 4 != 0 || symbolic_name(info);
         let slots: Vec<Slot> = match &info.encoding {
             EncodingSpec::None => vec![Slot::Builtin; 256],
@@ -362,7 +362,7 @@ impl Selector {
         }
     }
 
-    /// Rollback A6 of S1-41 'the CID → Unicode table removed': for a CID substitution, GID = CID.
+    //
     pub(crate) fn drop_cid_table(&mut self) {
         if let Selector::CidSubst { lists, .. } = self {
             *lists = None;
@@ -370,7 +370,7 @@ impl Selector {
     }
 
     /// Whether the rules read a simple TrueType as nonsymbolic: gs then draws a GID at or past
-    /// `maxp.numGlyphs` that `loca` holds (S1-280-P3f F1, measure `p3f`, `f1_tt`).
+    /// `maxp.numGlyphs` that `loca` holds.
     pub(crate) fn nonsymbolic(&self) -> bool {
         matches!(
             self,
@@ -401,10 +401,10 @@ impl Selector {
     }
 
     /// The glyph of a code. `GsOnly` — the GID of a simple TrueType ≥ `num_glyphs` (R6): a guard,
-    /// FreeType's lookups return 0 past it (S1-280-P3f, G9). The second
-    /// — the glyph by the standard is not the gs one (a CID without a glyph,
-    /// [`CID_NOTDEF_CLAUSE`]). `said` — the glyph count of the program before its repair
-    /// ([`crate::GLYPHS_RAISED`]): the bound of symbolic rules, as gs (measure `p3f`, `f1_sy`).
+    /// FreeType's lookups return 0 past it. The second — the glyph by the standard is not the gs
+    /// one (a CID without a glyph, [`CID_NOTDEF_CLAUSE`]). `said` — the glyph count of the
+    /// program before its repair ([`crate::GLYPHS_RAISED`]): the bound of symbolic rules, as gs
+    /// (measure `p3f`, `f1_sy`).
     pub(crate) fn pick(
         &self,
         face: &mut Face<'_>,
@@ -445,8 +445,8 @@ impl Selector {
                 let gid = mapped_gid(map.as_deref(), code);
                 if gid >= n {
                     // A CID without a glyph (§9.7.6.3, para 1): the code's notdef entry, otherwise
-                    // CID 0; gs draws glyph 0 (measurement S1-41, step 2.1) differently from its
-                    // own CID 0 (step 3.5): the 'by the standard' entry — always.
+                    // CID 0; gs draws glyph 0 differently from its own CID 0 (step 3.5): the 'by
+                    // the standard' entry — always.
                     let gid = [hint.notdef, Some(0)]
                         .into_iter()
                         .flatten()
@@ -501,7 +501,7 @@ impl Selector {
     }
 }
 
-/// FreeType lookup: a refusal of the memory budget — `Limit` (diff review S1-18, item 8).
+/// FreeType lookup: a refusal of the memory budget — `Limit`.
 fn found<T>(result: Result<T, ifpdf_freetype::Error>) -> Result<T, Refusal> {
     result.map_err(|e| crate::face_error(&e))
 }
@@ -516,9 +516,9 @@ fn by_name(face: &mut Face<'_>, name: &[u8]) -> Result<Option<u32>, Refusal> {
 }
 
 /// A name in the `post` of a TrueType: as [`by_name`], but `.notdef` counts as found only if the
-/// face has glyph names (diff review of step 4, N7). Without names (`post` 3.0, the face flag
-/// `GLYPH_NAMES` cleared) `FT_Get_Name_Index` gives 0 for any name; gs then goes on, to the code
-/// itself (measurement `K-notdef-post3`: the glyph of code 0x41).
+/// face has glyph names. Without names (`post` 3.0, the face flag `GLYPH_NAMES` cleared)
+/// `FT_Get_Name_Index` gives 0 for any name; gs then goes on, to the code itself (measurement
+/// `K-notdef-post3`: the glyph of code 0x41).
 fn post_name(face: &mut Face<'_>, name: &[u8]) -> Result<Option<u32>, Refusal> {
     if name == b".notdef" && !face.has_glyph_names() {
         return Ok(None);
@@ -615,8 +615,8 @@ fn tt_gid(
             }
             if agl::uni(&name).is_some() {
                 // `uniXXXX` not in cmap: gs — glyph 0, without `post` and without the code itself
-                // (`research/25` §23 item 3; measurement `K-agl-uniE000`). ISO 32000-1 §9.6.6.4
-                // tells to look for the name in `post`; further the reader's choice — as gs.
+                // (measurement `K-agl-uniE000`). ISO 32000-1 §9.6.6.4 tells to look for the name
+                // in `post`; further the reader's choice — as gs.
                 if standard && let Some(gid) = post_name(face, &name)? {
                     return Ok((gid, true));
                 }
@@ -689,8 +689,8 @@ fn ps_pick(
         return Ok(Pick { gid, draw: true });
     }
     // The name is not in the program — `.notdef` (ISO 32000-1 §9.6.6.2: 'the .notdef glyph shall be
-    // substituted'; gs also looks for names of the same Unicode by AGL — `research/25` §12.3 item
-    // 2, e14: `/uni00C0` and `/Agrave` with the glyph `uni00c0`).
+    // substituted').
+    //
     if agl && let Some(u) = agl::unicode(&name) {
         let upper = format!("uni{u:04X}");
         let lower = format!("uni{u:04x}");

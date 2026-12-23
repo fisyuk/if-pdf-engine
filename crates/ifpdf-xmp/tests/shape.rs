@@ -1,7 +1,7 @@
-//! The RDF shape (brief S1-60 P2a, T32; ISO 16684-1:2012, §7.4–7.9): own packets of the shapes of
-//! the examples of the standard have no violations; each violation is exactly its own and in its
-//! own place; UTF-32 and DTD are an engine limit (`Unsupported`), not `Malformed`; the model is the
-//! same as that of `parse`.
+//! The RDF shape (ISO 16684-1:2012, §7.4–7.9): own packets of the shapes of the examples of the
+//! standard have no violations; each violation is exactly its own and in its own place; UTF-32 and
+//! DTD are an engine limit (`Unsupported`), not `Malformed`; the model is the same as that of
+//! `parse`.
 use ifpdf_xmp::{ErrorKind, Fault, RDF, XMP_ATTRS, XMP_DEPTH, parse, shape};
 
 const NS: &str = "http://ns.example/a/";

@@ -1,16 +1,16 @@
-//! A member of an object stream whose value is a single reference, under a page key (brief S1-134,
-//! D4). ISO 32000-2 §7.5.7: "An object in an object stream shall not consist solely of an object
-//! reference." gs reads such a member as the integer N under `/CropBox`, `/BleedBox`, `/TrimBox`,
-//! `/ArtBox`, `/Rotate`, `/UserUnit` and a box item, and as no `/MediaBox` under `/MediaBox`,
-//! where an integer also reads as no `/MediaBox` (S1-122, S1-125). So the member referred to only
-//! from those page tree entries is written as the integer N, with a note; a reference from
-//! anywhere else keeps the refusal of the read. Under `/MediaBox` and `/CropBox` gs reads such a
-//! member so also at the end of a reference chain (S1-157 D3, `s1157_now`: `cos_mb`, `cos_crop`,
-//! `rp_os1`, `rp_os2`): the objects on that chain are the key's own reach. S1-180 D4: also at the
-//! end of a chain from any box key of any page tree object (the integer N there is no rectangle,
-//! read as absent as on the input), and from a node's `/Rotate` or an item of a node's box (gs and
-//! the engine read N there on the input); a page's own `/Rotate`, `/UserUnit` or box item chain
-//! keeps the refusal: written, it would end at a valid N where the input reads as absent.
+//! A member of an object stream whose value is a single reference, under a page key. ISO 32000-2
+//! §7.5.7: "An object in an object stream shall not consist solely of an object reference." gs
+//! reads such a member as the integer N under `/CropBox`, `/BleedBox`, `/TrimBox`, `/ArtBox`,
+//! `/Rotate`, `/UserUnit` and a box item, and as no `/MediaBox` under `/MediaBox`, where an
+//! integer also reads as no `/MediaBox`. So the member referred to only from those page tree
+//! entries is written as the integer N, with a note; a reference from anywhere else keeps the
+//! refusal of the read. Under `/MediaBox` and `/CropBox` gs reads such a member so also at the end
+//! of a reference chain (`cos_mb`, `cos_crop`, `rp_os1`, `rp_os2`): the objects on that chain are
+//! the key's own reach. Also at the end of a chain from any box key of any page tree object (the
+//! integer N there is no rectangle, read as absent as on the input), and from a node's `/Rotate`
+//! or an item of a node's box (gs and the engine read N there on the input); a page's own
+//! `/Rotate`, `/UserUnit` or box item chain keeps the refusal: written, it would end at a valid N
+//! where the input reads as absent.
 use std::collections::{BTreeMap, BTreeSet};
 
 use ifpdf_model::{Body, Document, ObjId, Object, Put};
@@ -33,11 +33,11 @@ const KEYS: [&[u8]; 7] = [
 /// The box keys whose array items may be a candidate.
 const BOXES: [&[u8]; 5] = [b"MediaBox", b"CropBox", b"BleedBox", b"TrimBox", b"ArtBox"];
 
-/// The keys whose reference chain may end at a candidate on any page tree object (S1-157 D3,
-/// S1-180 D4).
+/// The keys whose reference chain may end at a candidate on any page tree object.
+///
 const CHAINED: [&[u8]; 5] = [b"MediaBox", b"CropBox", b"BleedBox", b"TrimBox", b"ArtBox"];
 
-/// The key whose reference chain may end at a candidate on a node, not on a page (S1-180 D4).
+/// The key whose reference chain may end at a candidate on a node, not on a page.
 const NODE_CHAINED: &[u8] = b"Rotate";
 
 /// The objects on walked reference chains from [`CHAINED`] keys, each with the candidate member
@@ -46,19 +46,19 @@ type Ends = BTreeMap<ObjId, Option<(ObjId, ObjId)>>;
 
 /// Write each candidate member as the integer it refers to (D4): the members named by a direct
 /// reference at [`KEYS`] or a box item of a page tree object of the open view, or at the end of a
-/// reference chain from [`CHAINED`] (S1-157 D3), from a node's [`NODE_CHAINED`] or an item of a
-/// node's box (S1-180 D4), whatever the selection. When there is one, one
-/// scan of every object of the document and its trailer but the objects on those chains: a
-/// reference to a candidate elsewhere keeps the refusal of the read. Without a candidate nothing is
-/// scanned. The notes go to the report once per run.
+/// reference chain from [`CHAINED`], from a node's [`NODE_CHAINED`] or an item of a node's box,
+/// whatever the selection. When there is one, one scan of every object of the document and its
+/// trailer but the objects on those chains: a reference to a candidate elsewhere keeps the refusal
+/// of the read. Without a candidate nothing is scanned. The notes go to the report once per run.
+///
 pub(super) fn integers(
     doc: &mut Document,
     label: &str,
     report: &mut Report,
 ) -> Result<(), CliError> {
     let tree = doc.page_tree_objects();
-    // The pages: the other page tree objects are nodes, whose chains of S1-180 D4 are read as the
-    // input reads them.
+    //
+    //
     let pages: BTreeSet<ObjId> = (1..=doc.page_count())
         .filter_map(|number| doc.page(number)?.ok()?.id())
         .collect();
@@ -95,7 +95,7 @@ pub(super) fn integers(
             {
                 candidates.insert(member, to);
             }
-            // The chains from an item of a node's box (S1-180 D4).
+            // The chains from an item of a node's box.
             if node
                 && let Object::Array(items) = value
                 && BOXES.contains(&key.as_bytes())
@@ -188,9 +188,9 @@ pub(super) fn integers(
 }
 
 /// The member of an object stream whose value is a single reference, and that reference, at the end
-/// of the reference chain from `start` (S1-157 D3). `None` for no chain, a loop, an object that
-/// does not read or another end. `ends` keeps the answer for every object on a walked chain: each
-/// object is walked once per run.
+/// of the reference chain from `start`. `None` for no chain, a loop, an object that does not read
+/// or another end. `ends` keeps the answer for every object on a walked chain: each object is
+/// walked once per run.
 fn chain_end(doc: &Document, start: ObjId, ends: &mut Ends) -> Option<(ObjId, ObjId)> {
     let store = doc.store();
     if store.single_reference(start).is_some() {

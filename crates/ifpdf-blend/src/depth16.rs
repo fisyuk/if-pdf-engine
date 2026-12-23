@@ -1,7 +1,7 @@
-//! 16 bits (`psdcmyk16`): numbers and modes of `research/27` §19 (§19.3–§19.14, modes — §16.4).
+//! 16 bits (`psdcmyk16`): the numbers and the blend modes.
 //!
 //! Products are in `i64`; the division '⌊·⌋' rounds down, for negative values too (`i64` shift).
-//! The `rounding` rollback (R10 of brief S1-30) — without the `+32768` and `+16384` additions.
+//! The `rounding` rollback — without the `+32768` and `+16384` additions.
 
 use crate::depth::{D16, Depth};
 use crate::mode::Mode;

@@ -1,9 +1,9 @@
-//! S1-131 P1, T3: reference chains, loops and single-reference members as the content run reads
-//! them: an XObject entry, the page's own `/Resources`, and a chain under a key the content run
-//! reads itself (an ExtGState value, a form's `/Matrix`). The cases follow
-//! `docs/tasks/S1-131/method/s1131_gen.py`: page 1 `[0 0 100 60]`, page 2 the subject; a chain is
-//! 20 -> 21 -> end, a loop 20 -> 21 -> 20, a member is member 10 of the object stream 7. No render:
+//! Reference chains, loops and single-reference members as the content run reads them: an XObject
+//! entry, the page's own `/Resources`, and a chain under a key the content run reads itself (an
+//! ExtGState value, a form's `/Matrix`). Page 1 `[0 0 100 60]`, page 2 the subject; a chain is 20
+//! -> 21 -> end, a loop 20 -> 21 -> 20, a member is member 10 of the object stream 7. No render:
 //! the run's outcome and paints say what is drawn.
+//!
 mod common;
 
 use std::cell::RefCell;
@@ -136,7 +136,7 @@ fn run_into(bytes: &[u8], reading: Reading, sink: &mut Recorder) -> Result<Outco
         Reading::Gs => Document::open_gs_reading(bytes, &limits, Repair::off()),
         Reading::Stop => Document::open_gs_reading_stop(bytes, &limits, Repair::off()),
     }?;
-    // The printable annotations run too (S1-180 P2 T3 N3).
+    // The printable annotations run too.
     let options = Options {
         annotations: true,
         ..Options::default()
@@ -176,7 +176,7 @@ fn by_standard(outcome: &Outcome) -> Vec<(Option<ObjId>, &str)> {
         .collect()
 }
 
-/// The text of the S1-180 D2 note of `what` that refers to object 20, at the chain's end `end`.
+//
 fn chain_note(what: &str, end: u32, tail: &str) -> String {
     format!(
         "standard: {what} refers to object 20 0, whose value is a reference: the value is object \
@@ -253,9 +253,9 @@ fn member_resources_skip_the_name_and_run_on() {
     assert!(!outcome.features.contains(&Feature::GsRepair), "{named:?}");
 }
 
-/// S1-180 T3 C3 (D3, `key_os_res_root_after`): the `/Resources` the page inherits from the root as
-/// a member is read as no resources under the gs reading: `Do` is skipped with the name note, the
-/// fills after it run, the page does not refuse. Catches the run's own `/Resources` read refusing.
+/// The `/Resources` the page inherits from the root as a member is read as no resources under the
+/// gs reading: `Do` is skipped with the name note, the fills after it run, the page does not
+/// refuse. Catches the run's own `/Resources` read refusing.
 #[test]
 fn member_inherited_resources_skip_the_name_and_run_on() {
     let root = "<< /Type /Pages /Kids [3 0 R 12 0 R] /Count 2 /Resources 10 0 R >>";
@@ -328,7 +328,7 @@ fn an_unusable_xobject_entry_skips_do() {
             (31, "<< /Length 7 >>\nstream\n/F0 Do\nendstream"),
         ],
     );
-    // S1-180 D1: in a form too (it was "a kind not drawn" there).
+    // In a form too (it was "a kind not drawn" there).
     let (outcome, _) = run(&page, Reading::Gs).unwrap();
     assert!(
         !outcome.features.contains(&Feature::GsRepair),
@@ -339,12 +339,12 @@ fn an_unusable_xobject_entry_skips_do() {
 
 /// D1 in the content run's own reads (`read::resolve`): an ExtGState `/LW` by a chain of two links
 /// is the number at its end, by ISO 32000-2 §7.3.10, in the default and the gs reading. Catches
-/// `read::resolve` one link. S1-180 T3 C1 (D2, `key_ch_lw`, `s1180_extg`): with one
-/// `pdf.by_standard` note at the page's `gs`; `/HT` of the class gs reports; none on `/ca`; of two
-/// chained keys the one gs stops at (`/SM` after `/HT` in gs order). S1-180 P2 T3 (D2): an
-/// ExtGState shared with a form drawn before the page's `gs`: one note, at the form's `gs`, the
-/// first that applies it (it stood at the page's before); N2: `/HT`, `/TK` with gs not applying
-/// the value, `/AIS` with P1's text.
+/// `read::resolve` one link. With one `pdf.by_standard` note at the page's `gs`; `/HT` of the
+/// class gs reports; none on `/ca`; of two chained keys the one gs stops at (`/SM` after `/HT` in
+/// gs order). An ExtGState shared with a form drawn before the page's `gs`: one note, at the
+/// form's `gs`, the first that applies it (it stood at the page's before); N2: `/HT`, `/TK` with
+/// gs not applying the value, `/AIS` with P1's text.
+///
 #[test]
 fn a_chained_ext_gstate_value_is_the_value_at_its_end() {
     let content = String::from_utf8(stream(b"", b"/G0 gs 0 0 10 10 re S")).unwrap();
@@ -429,11 +429,11 @@ fn a_chained_ext_gstate_value_is_the_value_at_its_end() {
     assert_eq!(seen(&shared), [(Some(ObjId::new(43, 0)), lw)]);
 }
 
-/// S1-245 (ISO 32000-2 §7.3.7, §7.3.10; measure `s245_gone`): an ExtGState key whose value is null or
-/// refers to an undefined object is an absent key: the run is that of the ExtGState without it, for
-/// every key gs reads, with one `pdf.by_standard` note where gs, which stops there, drops a key
-/// after it. Catches the refusal of the page (`gs_repair`), an absent `/op` that holds `/OP` off the
-/// fill, an absent `/BG2` that hides `/BG`, and a note where gs draws the same.
+/// An ExtGState key whose value is null or refers to an undefined object is an absent key: the run
+/// is that of the ExtGState without it, for every key gs reads, with one `pdf.by_standard` note
+/// where gs, which stops there, drops a key after it. Catches the refusal of the page
+/// (`gs_repair`), an absent `/op` that holds `/OP` off the fill, an absent `/BG2` that hides `/BG`,
+/// and a note where gs draws the same.
 #[test]
 fn a_null_ext_gstate_key_is_an_absent_key() {
     const KEYS: [&str; 26] = [
@@ -503,9 +503,9 @@ fn a_null_ext_gstate_key_is_an_absent_key() {
     assert_eq!(of("/BG /Default /BG2 null").1, with_bg);
 }
 
-/// S1-245 (measure `s245_flags`): a boolean ExtGState key that refers to the boolean itself, an
-/// object of its own: the value is applied, with a note, for gs cannot read it. Catches the silent
-/// departure; a number (`/LW`) and a transparency value (`/ca`) by the same reference have none.
+/// A boolean ExtGState key that refers to the boolean itself, an object of its own: the value is
+/// applied, with a note, for gs cannot read it. Catches the silent departure; a number (`/LW`) and
+/// a transparency value (`/ca`) by the same reference have none.
 #[test]
 fn a_boolean_by_a_reference_is_the_boolean() {
     let content = String::from_utf8(stream(b"", b"/G0 gs 0 0 10 10 re B")).unwrap();
@@ -548,10 +548,10 @@ fn a_boolean_by_a_reference_is_the_boolean() {
 /// D1 in the content run's own reads (`Reads::follow` of the run memory): a form's `/Matrix` by a
 /// chain of two links is the array at its end, by ISO 32000-2 §7.3.10: the form is drawn as its
 /// twin with that array written in place, in the default and the gs reading. Catches the run
-/// memory's `Reads::follow` one level. S1-180 T3 C2 (D2, `key_ch_fmat`, `key_ch_fbbox`,
-/// `key_ch_fres`): one `pdf.by_standard` note at the page's `Do` on `/Matrix` and `/BBox`, none on
-/// `/Resources`. S1-180 P2 T3 N1 (D2): the form drawn from another form, then by the page: one note,
+/// memory's `Reads::follow` one level. One `pdf.by_standard` note at the page's `Do` on `/Matrix`
+/// and `/BBox`, none on `/Resources`. The form drawn from another form, then by the page: one note,
 /// at the other form's `Do`, the first that draws it (it stood at the page's before).
+///
 #[test]
 fn a_chained_form_matrix_is_the_matrix_at_its_end() {
     const MATRIX: &str = "[1 0 0 1 30 20]";
@@ -663,9 +663,9 @@ fn seen(bytes: &[u8], reading: Reading) -> Result<(Vec<Seen>, Outcome, u64), Err
     Ok((found.take(), outcome, sink.paints))
 }
 
-/// S1-180 D1 under the gs reading: a note holding `needle` drawn, no refusal flag; the stop
-/// variant refuses with `GS_STOP` where `stops`, else draws; the default reading refuses. The
-/// paints of the gs reading.
+/// A note holding `needle` drawn, no refusal flag; the stop variant refuses with `GS_STOP`
+/// where `stops`, else draws; the default reading refuses. The paints of the gs reading.
+///
 fn as_gs(bytes: &[u8], needle: &str, stops: bool) -> (Vec<Seen>, Vec<String>, u64) {
     let (found, outcome, paints) = seen(bytes, Reading::Gs).unwrap();
     let all: Vec<String> = notes(&outcome).into_iter().map(str::to_owned).collect();
@@ -701,9 +701,9 @@ fn form_with(extra: &str, content: &str) -> String {
 
 const WIT: &str = "0 0 0 1 k 85 45 10 10 re f";
 
-/// S1-180 T1 M1 (D1, `os_gs_entry`, `cy_gs_entry`): an ExtGState entry gs reads as no value skips
-/// `gs` (its `/ca 0.5` not applied) and the fill after it runs; the stop variant refuses. Catches
-/// the refusal kept, the stop missing and `unusable_entry` reading `/XObject` only.
+/// An ExtGState entry gs reads as no value skips `gs` (its `/ca 0.5` not applied) and the fill
+/// after it runs; the stop variant refuses. Catches the refusal kept, the stop missing and
+/// `unusable_entry` reading `/XObject` only.
 #[test]
 fn an_unusable_ext_gstate_entry_skips_gs() {
     let content = body("/G0 gs 0 0 0 1 k 0 0 10 10 re f");
@@ -734,9 +734,9 @@ fn an_unusable_ext_gstate_entry_skips_gs() {
     }
 }
 
-/// S1-180 T1 M2 (D1, `os_cs_entry`): a ColorSpace entry gs reads as no value is the kind "a colour
-/// space that does not parse": `cs` skipped, the CMYK colour set before it fills. Catches the
-/// member read as the space or refused.
+/// A ColorSpace entry gs reads as no value is the kind "a colour space that does not parse": `cs`
+/// skipped, the CMYK colour set before it fills. Catches the member read as the space or refused.
+///
 #[test]
 fn an_unusable_color_space_entry_keeps_the_colour() {
     let content = body("0 0 0 1 k /C0 cs 1 sc 50 10 30 30 re f");
@@ -754,9 +754,9 @@ fn an_unusable_color_space_entry_keeps_the_colour() {
     assert_eq!(fills, [&[0.0, 0.0, 0.0, 1.0][..]]);
 }
 
-/// S1-180 T1 M3, M4 (D1, `os_pat_entry`, `os_sh_entry`): a Pattern entry gs reads as no value
-/// leaves the fill with no pattern, and gs never stops on it; a Shading entry skips `sh`, the fill
-/// after it drawn, and the stop variant refuses. Catches the stop class taken across categories.
+/// A Pattern entry gs reads as no value leaves the fill with no pattern, and gs never stops on it;
+/// a Shading entry skips `sh`, the fill after it drawn, and the stop variant refuses. Catches the
+/// stop class taken across categories.
 #[test]
 fn unusable_pattern_and_shading_entries() {
     const AXIAL: &str = "<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [50 0 80 0] /Function \
@@ -789,11 +789,11 @@ fn unusable_pattern_and_shading_entries() {
     assert_eq!(paints, twin);
 }
 
-/// S1-180 T1 M5 (D1, `os_xo_form`, `os_xo_glyph`, `b_os_xo_sm`): an XObject entry gs reads as no
-/// value skips `Do` in a form, a Type 3 glyph and a soft mask group, the fill after it inside the
-/// stream drawn. The stop variant refuses in the form; in the glyph the page content ends there,
-/// with no refusal; in the mask group the soft mask is dropped. Catches the page-level gate kept
-/// and a glyph or mask exception to `stop_repair`.
+/// An XObject entry gs reads as no value skips `Do` in a form, a Type 3 glyph and a soft mask
+/// group, the fill after it inside the stream drawn. The stop variant refuses in the form; in the
+/// glyph the page content ends there, with no refusal; in the mask group the soft mask is
+/// dropped. Catches the page-level gate kept and a glyph or mask exception to `stop_repair`.
+///
 #[test]
 fn an_unusable_xobject_entry_in_nested_streams() {
     let entry = "<< /XObject << /X1 10 0 R >> >>";
@@ -857,10 +857,10 @@ fn an_unusable_xobject_entry_in_nested_streams() {
     );
 }
 
-/// S1-180 T1 M6, M7 (D1, `os_form_res`, `os_xo_cat`): a form's `/Resources` gs reads as no value is
-/// `<< >>`, its `/X1` then not found; the page's `/XObject` category gs reads as no value is empty,
-/// its `/X0` not found; the fill after `Do` drawn, the stop variant refuses. Catches the form's
-/// `/Resources` refusing and the category read one level.
+/// A form's `/Resources` gs reads as no value is `<< >>`, its `/X1` then not found; the page's
+/// `/XObject` category gs reads as no value is empty, its `/X0` not found; the fill after `Do`
+/// drawn, the stop variant refuses. Catches the form's `/Resources` refusing and the category read
+/// one level.
 #[test]
 fn unusable_form_resources_and_xobject_category() {
     let nested = form_with("/Resources 10 0 R", &format!("/X1 Do {WIT}"));
@@ -899,11 +899,11 @@ fn unusable_form_resources_and_xobject_category() {
     );
 }
 
-/// S1-180 T1 M8 (D1, `os_gs_lw`, `cy_gs_lw`, `b_os_gs_d`; `design.md` I10): an ExtGState `/LW`
-/// member that is a single reference to 21 is the width 21, drawn under the stop variant too; a
-/// `/LW` loop and a `/D` member stop the gs parse at the key, `/LW 8` before `/D` applied, and the
-/// stop variant refuses. Catches the member read as the loop or the reverse and the unknown-`/BM`
-/// kind not reused.
+/// An ExtGState `/LW` member that is a single reference to 21 is the width 21, drawn under the
+/// stop variant too; a `/LW` loop and a `/D` member stop the gs parse at the key, `/LW 8` before
+/// `/D` applied, and the stop variant refuses. Catches the member read as the loop or the reverse
+/// and the unknown-`/BM` kind not reused.
+///
 #[test]
 fn unusable_ext_gstate_line_width_and_dash() {
     let stroke = body("/G0 gs 20 40 m 80 40 l S");
@@ -947,9 +947,9 @@ fn standard_notes(bytes: &[u8]) -> Vec<(Option<ObjId>, String)> {
         .collect()
 }
 
-/// S1-180 P2 T3 N1 (D2, `nest_form_lw`, `nest_glyph_fmat`): a chained ExtGState `/LW` in a form and
-/// a chained form `/Matrix` drawn from a Type 3 glyph: one note each, at the form's `gs` and at the
-/// glyph's `Do`. Catches the page-level gate kept.
+/// A chained ExtGState `/LW` in a form and a chained form `/Matrix` drawn from a Type 3 glyph: one
+/// note each, at the form's `gs` and at the glyph's `Do`. Catches the page-level gate kept.
+///
 #[test]
 fn chain_notes_in_nested_streams() {
     let lw = form_with(
@@ -983,9 +983,9 @@ fn chain_notes_in_nested_streams() {
     assert_eq!(standard_notes(&page), [(Some(ObjId::new(33, 0)), note)]);
 }
 
-/// S1-180 P2 T3 N3 (D2, `apk_bbox`, `smk_bbox`): an annotation appearance's own `/BBox` and a soft
-/// mask group's `/BBox` by a chain: one note each, the drawing as with the value written in place.
-/// Catches the two sites apart from the form path.
+/// An annotation appearance's own `/BBox` and a soft mask group's `/BBox` by a chain: one note
+/// each, the drawing as with the value written in place. Catches the two sites apart from the form
+/// path.
 #[test]
 fn chain_notes_of_appearance_and_soft_mask_boxes() {
     let annotated = |bbox: &str| {
@@ -1047,8 +1047,8 @@ fn chain_notes_of_appearance_and_soft_mask_boxes() {
     }
 }
 
-/// S1-180 P2 T3 N5, N6 (D2, `pt_bbox`, `pt_shading`, `sh_coords`): a tiling pattern's `/BBox`, a
-/// shading pattern's `/Shading` by a chain: the note at `scn`; a shading's `/Coords`: at `sh`.
+/// A tiling pattern's `/BBox`, a shading pattern's `/Shading` by a chain: the note at `scn`; a
+/// shading's `/Coords`: at `sh`.
 #[test]
 fn chain_notes_of_patterns_and_shadings() {
     const FUNCTION: &str = "<< /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >>";
@@ -1092,9 +1092,9 @@ fn chain_notes_of_patterns_and_shadings() {
     assert_eq!(standard_notes(&shade), [(at, note)]);
 }
 
-/// S1-180 P2 T3 N7 (D2, `oc_bdc`): a `/Properties` entry of `BDC /OC` by the chain 20 -> 22, the
-/// OCG 22 off in `/D`: hidden as with the entry written as 22, with the `Layers` note that gs reads
-/// the content as visible. Catches the entry's end passed to `visible` (no note).
+/// A `/Properties` entry of `BDC /OC` by the chain 20 -> 22, the OCG 22 off in `/D`: hidden as with
+/// the entry written as 22, with the `Layers` note that gs reads the content as visible. Catches
+/// the entry's end passed to `visible` (no note).
 #[test]
 fn a_chained_properties_entry_hides_with_the_note() {
     let catalog = "<< /Type /Catalog /Pages 2 0 R \

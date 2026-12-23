@@ -1,4 +1,4 @@
-//! Conversion to PDF/X (brief S1-88, D2, D4–D9; design T302, T307–T310, T313, T314).
+//! Conversion to PDF/X.
 //!
 //! [`convert`] judges every PDF/X claim present (and under [`Mode::X4`] the target) by its own
 //! part (R0), refuses before any edit on the plan of rule classes ([`class`]) and on the census
@@ -91,7 +91,7 @@ pub struct PdfxIntent {
     pub info: Option<String>,
 }
 
-/// The conversion target (design S1-88, "API").
+/// The conversion target.
 #[derive(Clone, Debug)]
 pub struct PdfxTarget {
     pub mode: Mode,

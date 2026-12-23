@@ -1,18 +1,18 @@
 /*
- * The ifpdf-freetype shim over FreeType 2.15.0 (brief S1-18, R3, R4) —
- * the only thing Rust calls. There is no global mutable state: all
- * state is in the library structure, which FreeType reaches through
- * FT_Memory->user.
+ * The ifpdf-freetype shim over FreeType 2.15.0 — the only thing Rust
+ * calls. There is no global mutable state: all state is in the library
+ * structure, which FreeType reaches through FT_Memory->user.
+ *
  *
  * Library: FT_New_Library with its own FT_Memory, modules from its own
  * ftmodule.h (FT_Add_Default_Modules), the TrueType debug hook before the first face,
- * then interpreter-version 35. FT_Set_Default_Properties is not called
- * (research/25 §2).
+ * then interpreter-version 35. FT_Set_Default_Properties is not called.
  *
- * Seeds of the charstring operator `random` (brief S1-239). FreeType makes its own of memory
- * addresses and moves them on from load to load. pdfe_ft_load sets them before each load, so a glyph
- * depends on its font alone: not on the process, nor on the loads before it (one of which is the box
- * probe of a 32-bit FT_Long, `glyph.rs` of ifpdf-font).
+ *
+ * Seeds of the charstring operator `random`. FreeType makes its own of memory addresses and moves
+ * them on from load to load. pdfe_ft_load sets them before each load, so a glyph depends on its
+ * font alone: not on the process, nor on the loads before it (one of which is the box probe of a
+ * 32-bit FT_Long, `glyph.rs` of ifpdf-font).
  * - CFF: the generators of the face start from `initialRandomSeed` (generators_start).
  * - Type 1, CID-keyed Type 1: the face's seed, the only one FreeType reads for them (psobjs.c,
  *   t1_make_subfont); 0 and no seed both mean an address there.
@@ -30,15 +30,15 @@
  * the instruction, as TT_RunIns does. The hook counts runs and instructions per call and per
  * library; budget exhausted — the limit flag and the error Execution_Too_Long.
  *
- * Memory between loads (brief S1-233 P3): the hook counts in `remembered` the programs after which a
- * later load may answer otherwise than it would without them, pdfe_ft_load the charstrings that do
- * (charstrings_left). A size's bytecode state lives in the size object, a size in its face, a face in
- * its library; the count lives in the library structure and is never set back, so it outlives every
- * state it speaks of.
+ * Memory between loads: the hook counts in `remembered` the programs after which a later load may
+ * answer otherwise than it would without them, pdfe_ft_load the charstrings that do
+ * (charstrings_left). A size's bytecode state lives in the size object, a size in its face, a face
+ * in its library; the count lives in the library structure and is never set back, so it outlives
+ * every state it speaks of.
  *
  * Call result: if the limit flag (memory or opcodes) was raised even once — LIMIT, whatever
  * FreeType returned.
- */
+*/
 
 #include <limits.h>
 #include <stddef.h>
@@ -614,7 +614,7 @@ int pdfe_ft_select_charmap(pdfe_ft_face *face, int32_t index,
 
 /* Lookups on a face are also under begin/finish: FreeType loads tables lazily (the names
  * `post` of TrueType — at the first FT_Get_Name_Index or FT_Get_Glyph_Name), and
- * a memory budget refusal gives LIMIT, not 'no glyph' (diff review S1-18, item 8). */
+ * a memory budget refusal gives LIMIT, not 'no glyph'. */
 int pdfe_ft_char_index(pdfe_ft_face *face, uint32_t code, uint32_t *out,
                        pdfe_ft_error *err) {
   memset(err, 0, sizeof *err);
@@ -719,8 +719,8 @@ static FT_UInt32 generators(const pdfe_ft_face *face) {
 
 /* Whether the charstrings of a load, the generators before it being `was`, left with the face what a
  * later load may read; what FreeType 2.15.0 keeps there is:
- * - the generators. No later load reads them since pdfe_ft_load sets them back (brief S1-239); they are
- *   counted as before;
+ * - the generators. No later load reads them since pdfe_ft_load sets them back; they are counted
+ *   as before;
  * - BuildCharArray of a Multiple Master Type 1 font, which othersubrs 19, 24 and 25 write and read:
  *   zero when the face opens (T1_Open_Face) and never set back by the engine compiled in. So a value
  *   other than 0 is one a glyph left. */
@@ -862,8 +862,8 @@ int pdfe_ft_outline(pdfe_ft_face *face, pdfe_ft_segment *buf, size_t cap,
 
 /* ---- bitmap -------------------------------------------------------------------- */
 
-/* FT_Render_Glyph(MONO) with x_ppem = y_ppem = ppem substituted for the duration of the call
-   (research/25 §6.3). */
+/* FT_Render_Glyph(MONO) with x_ppem = y_ppem = ppem substituted for the duration of the
+   call. */
 int pdfe_ft_render_mono(pdfe_ft_face *face, uint16_t ppem, pdfe_ft_bitmap *out,
                         pdfe_ft_error *err) {
   FT_Face f = face->face;

@@ -1,6 +1,6 @@
-//! Screening per painted object (brief S1-213, D4, D5, D7): the halftone in effect at each counted
-//! painting event (`paint.state.device.halftone`, ISO 32000-2 §10.6.5), the inks painted under it
-//! per page, and with boxes the placement of those objects in the page's default user space.
+//! Screening per painted object: the halftone in effect at each counted painting event
+//! (`paint.state.device.halftone`, ISO 32000-2 §10.6.5), the inks painted under it per page, and
+//! with boxes the placement of those objects in the page's default user space.
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -75,19 +75,19 @@ pub struct Screen {
     pending: Option<Pending>,
 }
 
-/// The `unmarked` bits (D1 (d) of brief S1-264) of a paint's fill and stroke colours, in
-/// [`PROCESS_NAMES`] order: Cyan 0, Magenta 1, Yellow 2, Black 3.
+/// The `unmarked` bits of a paint's fill and stroke colours, in [`PROCESS_NAMES`] order:
+/// Cyan 0, Magenta 1, Yellow 2, Black 3.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct Opm {
     pub fill: u8,
     pub stroke: u8,
 }
 
-/// The spaces a counted paint paints (D5), shared by the screening and the layer inks (brief
-/// S1-259 P2, D5), with whether a colour is a tiling pattern, whose cells' paints give its inks.
+/// The spaces a counted paint paints (D5), shared by the screening and the layer inks, with
+/// whether a colour is a tiling pattern, whose cells' paints give its inks.
 pub(crate) struct Painted<'p> {
     /// Each space with the `Arc` that holds it, if any, and the process components it leaves
-    /// unmarked (brief S1-264, D1 (d)).
+    /// unmarked.
     pub spaces: Vec<(&'p ColorSpace, Option<&'p Arc<ColorSpace>>, u8)>,
     pub tiling: bool,
 }
@@ -175,10 +175,10 @@ pub(crate) fn leaf(space: &ColorSpace) -> Leaf {
     }
 }
 
-/// The process inks a paint in `space` marks (brief S1-264, D1 (b), (c)), as bits in
-/// [`PROCESS_NAMES`] order, without the components of `unmarked` (D1 (d)): none for a named space
-/// or a tiling pattern without a base, `Black` for a final base DeviceGray (ISO 32000-2
-/// §10.4.2.3), the four inks for any other space (§10.2).
+/// The process inks a paint in `space` marks, as bits in [`PROCESS_NAMES`] order, without the
+/// components of `unmarked` (D1 (d)): none for a named space or a tiling pattern without a base,
+/// `Black` for a final base DeviceGray (ISO 32000-2 §10.4.2.3), the four inks for any other space
+/// (§10.2).
 pub(crate) fn process(space: &ColorSpace, unmarked: u8) -> u8 {
     bits(leaf(space), unmarked)
 }
@@ -192,12 +192,12 @@ fn bits(leaf: Leaf, unmarked: u8) -> u8 {
     }
 }
 
-/// The process components a colour leaves unmarked (brief S1-264, D1 (d)), as bits in
-/// [`PROCESS_NAMES`] order: under overprint on (`overprint`, the flag of the paint's side) and
-/// `/OPM 1` (`mode`), in a CMYK blending space (`cmyk_group`, D2), the components of a DeviceCMYK
-/// or CalCMYK colour, or of an ICCBased one with 4 components whose profile is the output
-/// intent's (`equal`, D1 (g)), that are not `> 0` (ISO 32000-2 §8.6.7). A pattern colour, an
-/// Indexed space and any other space leave none; a missing component is marked.
+/// The process components a colour leaves unmarked, as bits in [`PROCESS_NAMES`] order: under
+/// overprint on (`overprint`, the flag of the paint's side) and `/OPM 1` (`mode`), in a CMYK
+/// blending space (`cmyk_group`, D2), the components of a DeviceCMYK or CalCMYK colour, or of an
+/// ICCBased one with 4 components whose profile is the output intent's (`equal`, D1 (g)), that
+/// are not `> 0` (ISO 32000-2 §8.6.7). A pattern colour, an Indexed space and any other space
+/// leave none; a missing component is marked.
 pub(crate) fn unmarked(
     color: &Color<'_>,
     overprint: bool,
@@ -230,7 +230,7 @@ pub(crate) fn unmarked(
 }
 
 /// The ink names `space`, of leaf kind `leaf`, paints (D5), into `out`; the process inks without
-/// the components of `unmarked` (brief S1-264, D1).
+/// the components of `unmarked`.
 pub(crate) fn names(space: &ColorSpace, leaf: Leaf, unmarked: u8, out: &mut BTreeSet<Vec<u8>>) {
     match leaf {
         Leaf::Named => {
@@ -414,7 +414,7 @@ impl Screen {
     fn halftone(&mut self, reader: &mut Reader<'_>, value: Option<&Value>) -> Option<usize> {
         let ident = match value {
             None => Ident::Default,
-            // The name first: an indirect `/Default` is the default too (diff review S1-213, DR2).
+            // The name first: an indirect `/Default` is the default too.
             Some(value) => match (value.id(), value.object()) {
                 (_, Some(Object::Name(name))) if name.as_bytes() == b"Default" => Ident::Default,
                 (Some(id), _) => Ident::Object(id),

@@ -1,13 +1,13 @@
-//! Comparison of glyph bitmaps with gs (brief S1-18, A5, step 2): `glyph_at` on an empty plate
-//! against the Black plate of `tiffsep` through the `gsref` library, pixel by pixel (threshold 127,
-//! research/25 §2). The cases — `tests/gs_bitmap.tsv`.
+//! Comparison of glyph bitmaps with gs: `glyph_at` on an empty plate against the Black plate of
+//! `tiffsep` through the `gsref` library, pixel by pixel (threshold 127). The cases —
+//! `tests/gs_bitmap.tsv`.
 //!
 //! `cargo test -p ifpdf-font --test gs_bitmap -- --ignored --nocapture`; macOS only (the gs
 //! reference), `PDFE_GSREF_SKIP=1` — skipped.
 //!
 //! `gs_bitmap_corpus` reads the corpus of the main checkout and writes `gs_bitmap_corpus.tsv` into
-//! `PDFE_GS_BITMAP_OUT`, else `<copy>/target/tmp/gs_bitmap` (`CARGO_TARGET_TMPDIR`, S1-82); the
-//! output path goes to stderr, run with `-- --no-capture` to see it. `cargo clean` and removing the
+//! `PDFE_GS_BITMAP_OUT`, else `<copy>/target/tmp/gs_bitmap` (`CARGO_TARGET_TMPDIR`); the output
+//! path goes to stderr, run with `-- --no-capture` to see it. `cargo clean` and removing the
 //! worktree erase `target/`: for long runs set `PDFE_GS_BITMAP_OUT` outside it. The former layout —
 //! `PDFE_GS_BITMAP_OUT=<main checkout>/corpus-private/s118`.
 
@@ -373,7 +373,7 @@ fn gs_bitmap() {
     assert!(failed.is_empty(), "did not match: {failed:#?}");
 }
 
-/// The repository's main checkout (the corpus is `corpus-private/` in it).
+/// The repository's main checkout.
 fn main_checkout() -> PathBuf {
     let out = std::process::Command::new("git")
         .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])

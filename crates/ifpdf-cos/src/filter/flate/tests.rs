@@ -1,5 +1,5 @@
-//! adler32 of `zlib-rs` = the byte-by-byte count of RFC 1950 (brief S1-37, R12, B3); a wrong
-//! adler32 with and without the repair kind `adler32` (S1-133 P1, T1).
+//! adler32 of `zlib-rs` = the byte-by-byte count of RFC 1950; a wrong adler32 with and
+//! without the repair kind `adler32`.
 
 use super::{Adler, Tail, inflate_with};
 use crate::error::{Error, Warning};
@@ -11,7 +11,7 @@ const ADLER_MOD: u32 = 65_521;
 /// The largest portion after which the adler32 sums still do not overflow `u32`.
 const ADLER_RUN: usize = 5_552;
 
-/// The count before S1-37: byte by byte, the remainder once per [`ADLER_RUN`] bytes.
+/// Byte by byte, the remainder once per [`ADLER_RUN`] bytes.
 fn reference(start: u32, bytes: &[u8]) -> u32 {
     let (mut low, mut high) = (start & 0xFFFF, start >> 16);
     for run in bytes.chunks(ADLER_RUN) {

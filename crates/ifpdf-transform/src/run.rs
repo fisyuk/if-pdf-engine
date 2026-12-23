@@ -1,6 +1,6 @@
 //! `run` (T14): preparation of all steps on `&Document` — the context pass, checks and
 //! refusals, new bytes; then the write by one `commit` with no refusals except memory. Annotations
-//! that a later step must see are written before that preparation (S1-308 P2, D5).
+//! that a later step must see are written before that preparation.
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -24,21 +24,21 @@ use crate::plan::{ColorTarget, Model, OutputIntentRule, Plan};
 use crate::report::{Report, Warning};
 use ifpdf_content::{Pos, Span};
 
-/// Whether the render composes the page (S1-54 Ch3a): only then it builds group spaces, the page
-/// group included, so only then a group kept by `Blend::Keep` takes the keep-black correction away
-/// (`Pass::kept_non_cmyk`). The render's condition, by its implementations: a transparency sign in
-/// the page resources ([`ifpdf_content::compositor::signs`], annotations looked through as the
-/// render does by default); with no sign found there, a blend mode other than Normal set by the
-/// content (the census of [`Interpreter::inks`], the one the render asks); and since S1-50 C9 (ISO
-/// 32000-2 §11.4.7, Table 145; this replaces the sign-only rule of the S1-54
-/// ruling on D2-A) a page group colour space not equal to the output
-/// ([`ifpdf_color::page_group_composes`], the render's decision, here with `color`, the colour
-/// options of the transform's target). The walk does not find every blend mode: `/BM` as an array
-/// is no sign to it (ISO 32000-1 §11.3.5), and it does not enter an appearance given as a
-/// dictionary of states, which the content run does draw. So the census is not guessed from the
-/// resources: whenever the walk finds no sign the content is run once more, within the interpreter
-/// limits. Asked only where the answer is used: a keep-black mode, a CMYK target, `Blend::Keep`;
-/// elsewhere `true`.
+/// Whether the render composes the page: only then it builds group spaces, the page group
+/// included, so only then a group kept by `Blend::Keep` takes the keep-black correction away
+/// (`Pass::kept_non_cmyk`). The walk does not find every blend mode: `/BM` as an array is no sign
+/// to it (ISO 32000-1 §11.3.5), and it does not enter an appearance given as a dictionary of
+/// states, which the content run does draw. So the census is not guessed from the resources:
+/// whenever the walk finds no sign the content is run once more, within the interpreter limits.
+/// Asked only where the answer is used: a keep-black mode, a CMYK target, `Blend::Keep`; elsewhere
+/// `true`.
+///
+///
+///
+///
+///
+///
+///
 fn composed<'d>(
     doc: &'d Document,
     page: &Page<'d>,
@@ -75,19 +75,19 @@ pub struct Limits {
     /// New bytes (streams and objects) that `commit` writes. P1a does not count against this limit.
     pub memory: usize,
     /// Nesting depth of forms (forms in forms): for the lexical walk and for the called forms
-    /// of the walk (`pdf.limit` 'form nesting'; brief P1v, 'Bombs'). `ifpdf-content` itself allows
-    /// deeper: this limit is stricter for the called forms.
+    /// of the walk (`pdf.limit` 'form nesting'). `ifpdf-content` itself allows deeper: this limit
+    /// is stricter for the called forms.
     pub depth: usize,
     /// The colour conversion limits.
     pub color: ifpdf_color::Limits,
-    /// Flattening limits (S1-59 P3, R5); `None` is `ifpdf_flatten::Limits::for_ppi(ppi)`.
-    /// Flattening does not count against `work` and `memory`: it has its own `bytes` and `pixels`.
+    /// Flattening limits; `None` is `ifpdf_flatten::Limits::for_ppi(ppi)`. Flattening does not
+    /// count against `work` and `memory`: it has its own `bytes` and `pixels`.
     pub flatten: Option<ifpdf_flatten::Limits>,
-    /// Limits of spot colourants to process (S1-52 P1g); `None` is `ifpdf_inks::Limits::default()`.
+    /// Limits of spot colourants to process; `None` is `ifpdf_inks::Limits::default()`.
     pub inks: Option<ifpdf_inks::Limits>,
-    /// Split rounds of a mesh without `/Function` (types 4–7, `design.md` T8): each round
-    /// splits every cell of the mesh into four; more needed: `transform.not_ready` 'mesh
-    /// subdivision limit'.
+    /// Split rounds of a mesh without `/Function` (types 4–7): each round splits every
+    /// cell of the mesh into four; more needed: `transform.not_ready` 'mesh subdivision
+    /// limit'.
     pub mesh_rounds: u32,
 }
 
@@ -116,10 +116,10 @@ struct Prepared {
     patterns: BTreeMap<ResEntry, Option<Object>>,
     shading_entries: BTreeMap<ResEntry, Option<Object>>,
     /// Direct entries of indirect `/Pattern` and `/Shading` subdictionaries: the
-    /// subdictionary object, the name and the new value (security review 2026-12-06).
+    /// subdictionary object, the name and the new value.
     sub_entries: BTreeMap<(ObjId, Name), Option<Object>>,
     /// New bytes counted against `Limits::memory` so far (`decide`, the output intent
-    /// `Replace`); the copies of streams take what is left (security review 2026-12-06).
+    /// `Replace`); the copies of streams take what is left.
     bytes: usize,
     /// Indirect objects of P1b spaces — a new value in place under the same number.
     objects: BTreeMap<ObjId, Object>,
@@ -130,27 +130,27 @@ struct Prepared {
     images: Vec<crate::images::ImageEdit>,
     /// Remove `/OutputIntents` of the catalog and pages (numbers from 1).
     drop_intents: Option<Vec<usize>>,
-    /// Prepared flatten (S1-59 P3, R3).
+    /// Prepared flatten.
     flatten: Option<ifpdf_flatten::Prepared>,
-    /// Groups for which `Replace` writes `/CS` with the Device name of the model (brief P1v, item
-    /// 2).
+    /// Groups for which `Replace` writes `/CS` with the Device name of the model.
+    ///
     groups: BTreeSet<GroupAt>,
     group_cs: Option<Name>,
-    /// `gray: KOnly` (brief S1-54-Ch3b, decision 4): kept groups whose `/CS` is written
-    /// `/DeviceGray`.
+    /// `gray: KOnly`: kept groups whose `/CS` is written `/DeviceGray`.
+    ///
     gray_groups: BTreeSet<GroupAt>,
-    /// DeviceN under `OPM 1` (brief P1v, item 4).
+    /// DeviceN under `OPM 1`.
     devicen: Option<DeviceN>,
-    /// Spot colourants to process (S1-52 P1g): objects and entries — after the colour entries.
+    /// Spot colourants to process: objects and entries — after the colour entries.
     inks: Option<ifpdf_inks::Plan>,
     /// Copies on write (P1d, decision 3): numbered after DeviceN, written before the rest.
     copies: crate::copies::Copies,
     report: Report,
 }
 
-/// The DeviceN space of the process colourants (brief P1v, item 4): a type 4 function `{}` and the
-/// array with new numbers (after the P1b functions), the name in the dictionaries, setting edits
-/// and insertions.
+/// The DeviceN space of the process colourants: a type 4 function `{}` and the array with new
+/// numbers (after the P1b functions), the name in the dictionaries, setting edits and insertions.
+///
 struct DeviceN {
     function: ObjId,
     array: ObjId,
@@ -194,13 +194,13 @@ impl DeviceN {
 }
 
 impl Prepared {
-    /// Written by one `edit_pages` if at least one step is non-empty (S1-59 P3, R3): resource
-    /// entries and output intent, colour streams, then flatten — `put_raster` writes after the
-    /// colour at the page level, then annotations, unless they are written already (S1-308 P2, D5).
-    /// `/LastModified` — one `touch_contents` per run ([`crate::annots::touch`]): pages rewritten by colour,
-    /// flattenable pages and annotation pages. New objects with numbers predicted at preparation
-    /// (the spot colourant functions of S1-52 P1b) are written first; the `commit` of flatten and
-    /// annotations creates objects and goes after them (diff review P3, F5).
+    /// Written by one `edit_pages` if at least one step is non-empty: resource entries and output
+    /// intent, colour streams, then flatten — `put_raster` writes after the colour at the page level,
+    /// then annotations, unless they are written already. `/LastModified` — one `touch_contents` per
+    /// run ([`crate::annots::touch`]): pages rewritten by colour, flattenable pages and annotation
+    /// pages. New objects with numbers predicted at preparation are written first; the `commit` of
+    /// flatten and annotations creates objects and goes after them.
+    ///
     fn commit(self, doc: &mut Document, annotations: Option<Stage>) -> Result<Report, Error> {
         let Prepared {
             streams,
@@ -328,7 +328,7 @@ impl Prepared {
                 if let Some(pages) = &drop_intents {
                     drop_output_intents(page_edit, pages)?;
                 }
-                // Spot colourants (S1-52 P1g, item 4): by the current state of the transaction.
+                // Spot colourants: by the current state of the transaction.
                 if let Some(plan) = &inks {
                     ifpdf_inks::write(page_edit, plan)?;
                 }
@@ -341,7 +341,7 @@ impl Prepared {
                     Some(Stage::Written(report)) => Some(report),
                     None => None,
                 };
-                // The common `touch` sets the date on flattenable pages (S1-59 P3, 'Seam', item 2).
+                // The common `touch` sets the date on flattenable pages.
                 rewritten.pages.extend(flat_pages);
                 let annotated = crate::annots::touch(
                     page_edit,
@@ -369,9 +369,9 @@ impl Prepared {
 /// Executes the plan on the document in one pass (principle 6). A refusal leaves the document
 /// unchanged.
 ///
-/// With flattening (S1-59 P3, R3) preparation goes in order: combinations by the plan (R4 (2),
-/// (3)), annotations (S1-57 P3; written at once, S1-308 P2), `BlackPaint` and colour, `ifpdf_flatten::prepare` (render),
-/// combinations by the prepared state (R4 (1), (4), (6)); on two refusals the first is returned.
+/// With flattening preparation goes in order: combinations by the plan (R4 (2), (3)), annotations
+/// (written at once), `BlackPaint` and colour, `ifpdf_flatten::prepare` (render), combinations by
+/// the prepared state (R4 (1), (4), (6)); on two refusals the first is returned.
 ///
 /// # Examples
 ///
@@ -403,8 +403,8 @@ pub fn run(doc: &mut Document, plan: &Plan, limits: &Limits) -> Result<Report, E
     run_with(doc, plan, limits, None)
 }
 
-/// [`run`] whose annotations step lays out the text of own appearances with `gauge` (brief S1-179
-/// P2, D10): flattening writes such a drawing, which [`run`] refuses with `annots.own_view`.
+/// [`run`] whose annotations step lays out the text of own appearances with `gauge`: flattening
+/// writes such a drawing, which [`run`] refuses with `annots.own_view`.
 pub fn run_gauged(
     doc: &mut Document,
     plan: &Plan,
@@ -420,8 +420,8 @@ fn run_with(
     limits: &Limits,
     gauge: Option<&dyn crate::annots::GlyphGauge>,
 ) -> Result<Report, Error> {
-    // `gray: KOnly` (brief S1-54-Ch3b, decision 7): not combined with the inks step or the
-    // black paint in this part — refused before any step.
+    // `gray: KOnly`: not combined with the inks step or the black paint in this part —
+    // refused before any step.
     if plan
         .colors
         .as_ref()
@@ -473,7 +473,7 @@ fn run_rest(
         None => None,
     };
     // T1: flatten before colors; the pages its raster replaces are skipped by the colors
-    // pass (decision 5, QUEUE 2026-12-06).
+    // pass.
     let flattening = match &plan.flatten {
         Some(flatten) => {
             let flatten_limits = limits
@@ -500,8 +500,8 @@ fn run_rest(
     prepared.commit(doc, annotations)
 }
 
-/// Combinations of flatten with other steps by the plan (S1-59 P3, R4 (2), (3)) — before the
-/// render.
+/// Combinations of flatten with other steps by the plan — before the render.
+///
 fn planned_combinations(plan: &Plan, flatten: &ifpdf_flatten::Flatten) -> Result<(), Error> {
     let Some(target) = &plan.colors else {
         return Ok(());
@@ -534,8 +534,8 @@ fn planned_combinations(plan: &Plan, flatten: &ifpdf_flatten::Flatten) -> Result
     Ok(())
 }
 
-/// Combinations by the prepared flatten (S1-59 P3, R4 (1), (4), (6)): only with flatten
-/// rasters. Without rasters, flatten only neutralizes keys — combining is allowed.
+/// Combinations by the prepared flatten: only with flatten rasters. Without rasters,
+/// flatten only neutralizes keys — combining is allowed.
 fn prepared_combinations(plan: &Plan, flattening: &ifpdf_flatten::Prepared) -> Result<(), Error> {
     let pages = flattening.pages();
     if pages.is_empty() {
@@ -543,14 +543,14 @@ fn prepared_combinations(plan: &Plan, flattening: &ifpdf_flatten::Prepared) -> R
     }
     let places = || pages.iter().map(|page| format!("page {}", page + 1));
     let refuse = |message: &str| Err(Error::new(code::NOT_READY, message).with_places(places()));
-    // (1): gs blackens text and paths inside the raster before the transparency is composed
-    // (`docs/tasks/S1-59/measurements.md`, 'Part 3'); a raster from the source document does not
-    // give that.
+    // (1): gs blackens text and paths inside the raster before the transparency is composed; a
+    // raster from the source document does not give that.
+    //
     if plan.black.is_some() {
         return refuse("black paint with flattened pages");
     }
-    // S1-52 decision 5, as (1) for black: the raster comes from the source document, the
-    // inks step does not reach it.
+    // The raster comes from the source document, the inks step does not reach it.
+    //
     if plan.inks.is_some() {
         return refuse("inks with flattened pages");
     }
@@ -570,7 +570,7 @@ fn prepared_combinations(plan: &Plan, flattening: &ifpdf_flatten::Prepared) -> R
     {
         return refuse("rendering intent or BPC of colors differ from flattened pages");
     }
-    // (6), keep-black (S1-54 Ch3a): the raster is built at `KeepBlack::OFF`.
+    // (6), keep-black: the raster is built at `KeepBlack::OFF`.
     if plan
         .colors
         .as_ref()
@@ -616,17 +616,17 @@ fn prepare(
     };
     check_destination(target)?;
     if plan.black.is_some() && target.model != Model::Cmyk {
-        // The `BlackPaint` step writes DeviceCMYK (S1-54): it does not combine with a gray or RGB
-        // target.
+        // The `BlackPaint` step writes DeviceCMYK: it does not combine with a gray or RGB target.
+        //
         return Err(Error::new(
             code::NOT_READY,
             "black paint with gray or RGB target",
         ));
     }
     let sources = &target.sources;
-    // S1-72 item 6: for gray and RGB the model slot is P, the output O is a copy of `sources.cmyk`
-    // with a zero byte at the end: the same profile but not equal to `cmyk` by bytes, and
-    // DeviceCMYK goes into the target group by an ICC link, not by the formula of §10.4.2.3.
+    // For gray and RGB the model slot is P, the output O is a copy of `sources.cmyk` with a zero
+    // byte at the end: the same profile but not equal to `cmyk` by bytes, and DeviceCMYK goes into
+    // the target group by an ICC link, not by the formula of §10.4.2.3.
     let output = || -> Arc<[u8]> { [&sources.cmyk[..], &[0u8][..]].concat().into() };
     let profiles = Arc::new(match target.model {
         Model::Cmyk => Profiles::new(
@@ -664,7 +664,7 @@ fn prepare(
     let planes =
         ifpdf_color::planes(&ifpdf_content::Inks::default(), &limits.color).map_err(color_error)?;
     let mut converter = Converter::new(doc, &planes, &options).map_err(color_error)?;
-    // Gray and RGB (S1-72 R5): the value is in an isolated group `/CS` of the target model.
+    // Gray and RGB: the value is in an isolated group `/CS` of the target model.
     let group = match target.model {
         Model::Cmyk => None,
         Model::Gray => Some(ifpdf_content::ColorSpace::DeviceGray),
@@ -703,8 +703,8 @@ fn prepare(
     let (mut spent, mut black_spent) = (0u64, 0u64);
     let (mut out, mut prepared, mut report, mut black) = loop {
         let mut report = Report::default();
-        // The `BlackPaint` step goes first (T12 of S1-54): the conversion does not see the paintings of
-        // its class.
+        // The `BlackPaint` step goes first: the conversion does not see the paintings of its class.
+        //
         let mut black = plan.black.as_ref().map(|options| {
             let mut black = Black::new(doc, options, target.destination.clone(), limits.work);
             black.out.work = black_spent;
@@ -773,9 +773,9 @@ fn prepare(
             refusal(&out)?;
             return Err(Error::new(code::LIMIT, "work limit exceeded"));
         }
-        // S1-72 P2, item 6: a refusal only if the widget appearance rebuilt by the reader would give a
-        // colour outside the model; `/AcroForm` removes the annotation step at `Widget` ∉ keep (S1-57
-        // T3).
+        // A refusal only if the widget appearance rebuilt by the reader would give a colour outside
+        // the model; `/AcroForm` removes the annotation step at `Widget` ∉ keep.
+        //
         let acroform_dropped = plan
             .annotations
             .as_ref()
@@ -883,7 +883,7 @@ fn prepare(
     report
         .warnings
         .sort_by(|a, b| (&a.code, &a.message).cmp(&(&b.code, &b.message)));
-    // Insertions and setting edits of DeviceN — counted against `Limits::work` (brief P1v, item 4).
+    // Insertions and setting edits of DeviceN — counted against `Limits::work`.
     if let Some(dn) = &prepared.devicen {
         out.work = out
             .work
@@ -895,11 +895,11 @@ fn prepare(
     let mut rewrite = Rewrite::new();
     // Content edits of copied streams go to the copies (P1d, decision 3).
     let mut copies = std::mem::take(&mut prepared.copies);
-    // Colour entries for the comparison with spot colourants (S1-52 P1g, item 4). The entries of
-    // the objects `write_groups` (`/Group /CS`, only where it is absent), `write_devicen` (the new
-    // DeviceN name in `/ColorSpace`) and `drop_output_intents` (`/OutputIntents` of the catalog)
-    // are not included: `ifpdf-inks` does not write these keys, and both sides write the objects by
-    // the current state of the transaction (diff review P1g, D7).
+    // Colour entries for the comparison with spot colourants. The entries of the objects
+    // `write_groups` (`/Group /CS`, only where it is absent), `write_devicen` (the new DeviceN name
+    // in `/ColorSpace`) and `drop_output_intents` (`/OutputIntents` of the catalog) are not
+    // included: `ifpdf-inks` does not write these keys, and both sides write the objects by the
+    // current state of the transaction.
     let mut writes: Vec<crate::inks::Write> = Vec::new();
     for (span, place) in &out.places {
         let Some(Some(edit)) = place.results().iter().next() else {
@@ -1056,7 +1056,7 @@ fn route_writes(prepared: &mut Prepared, copies: &crate::copies::Copies) {
     }
 }
 
-/// `BlackPaint` without conversion (S1-54, Ch2): P is the output profile of `sources` (T9).
+/// `BlackPaint` without conversion: P is the output profile of `sources` (T9).
 fn black_alone(
     doc: &Document,
     options: &crate::black::BlackPaint,
@@ -1157,8 +1157,8 @@ fn decide(
             report.removed_refs += 1;
         }
     }
-    // Objects of P1b spaces (brief P1b, items 1–3, 6): an Indexed table — one per object.
-    // T14: the object is kept in all its calls: every stream that paints with it.
+    // Objects of P1b spaces: an Indexed table — one per object. T14: the object is kept
+    // in all its calls: every stream that paints with it.
     type Differ = Vec<(BTreeSet<String>, BTreeSet<Unit>)>;
     let differ = |uses: &[crate::pass::TableUse]| -> Differ {
         uses.iter()
@@ -1194,7 +1194,7 @@ fn decide(
     let mut rewrite =
         crate::spaces::Rewrite::new(doc, &tables, &functions, doc.store().next_id().num);
     // New functions — by the number of the nearest indirect object of the source, then by the key
-    // path (brief P1b, item 4).
+    // path.
     let mut order: Vec<_> = spaces.iter().collect();
     order.sort_by_key(|(entry, (id, _, _))| (id.unwrap_or(entry.0.holder), (*entry).clone()));
     for (entry, (id, value, space)) in order {
@@ -1277,15 +1277,15 @@ fn decide(
             places: out.coarse.iter().cloned().collect(),
         });
     }
-    // New bytes of tables and functions — counted against `Limits::memory` (brief P1b, item 8).
+    // New bytes of tables and functions — counted against `Limits::memory`.
     let table_bytes: usize = tables
         .iter()
         .flat_map(|used| used.results().iter().flatten())
         .map(Vec::len)
         .sum();
     let function_bytes: usize = rewrite.added.iter().map(|(_, s)| s.data.len()).sum();
-    // DeviceN under `OPM 1` (brief P1v, item 4): numbers — after the new P1b functions; the bytes
-    // of insertions, setting edits and two objects — counted against `Limits::memory`.
+    // DeviceN under `OPM 1`: numbers — after the new P1b functions; the bytes of insertions,
+    // setting edits and two objects — counted against `Limits::memory`.
     prepared.devicen = devicen(doc, out, report, rewrite.next);
     let copies_next = rewrite.next + if prepared.devicen.is_some() { 2 } else { 0 };
     if let Some(dn) = &prepared.devicen {
@@ -1383,7 +1383,7 @@ fn decide(
             edits.insert(entry, None);
             continue;
         }
-        // The entry of the target model (S1-72 R4): `/DefaultCMYK`, `/DefaultGray`, `/DefaultRGB`.
+        // The entry of the target model: `/DefaultCMYK`, `/DefaultGray`, `/DefaultRGB`.
         let own = entry.1.as_bytes() == model.default_name();
         if own && default_is_p(doc, colors, value) {
             continue;
@@ -1413,8 +1413,8 @@ fn decide(
     seeds
         .dicts
         .extend(edits.keys().map(|(dict, _)| (*dict, &b"ColorSpace"[..])));
-    // The Device space of the effective group under a convertible `/Default*` (brief P1v, item 1;
-    // Table 145: 'shall be subject to remapping').
+    // The Device space of the effective group under a convertible `/Default*` (Table 145: 'shall
+    // be subject to remapping').
     let mut under: Vec<(String, Unit)> = Vec::new();
     for (entry, places) in &out.group_defaults {
         // A Device group under a `/DefaultGray` removed by `gray: KOnly` reads DeviceGray,
@@ -1505,8 +1505,8 @@ pub(crate) fn default_is_p(doc: &Document, colors: &mut Colors<'_>, value: &Obje
 }
 
 /// A refusal by the seniority of codes; places — in ascending order.
-/// The refusing codes by seniority: first what the caller's confirmation does not lift (S1-72
-/// P3, item 4).
+/// The refusing codes by seniority: first what the caller's confirmation does not lift.
+///
 const SENIORITY: [&str; 9] = [
     code::LIMIT,
     code::NOT_READY,
@@ -1517,7 +1517,7 @@ const SENIORITY: [&str; 9] = [
     code::CLAIM,
     code::CONTEXT,
     code::INTENT_MISMATCH,
-    // Groups at `blend: None` and T6 (a) at `Keep` (brief P1v, item 2).
+    // Groups at `blend: None` and T6 (a) at `Keep`.
     code::GROUP_SPACE,
 ];
 
@@ -1626,10 +1626,10 @@ fn uncalled(
         let defaults = page_defaults(&page);
         let mut streams: Vec<(&'static str, ObjId)> = Vec::new();
         let mut entered_views: Vec<ObjId> = Vec::new();
-        // S1-263 P2, ruling after diff review 1: an error of the list refuses the conversion with
-        // its code, as a skip would leave the `/D`, `/R` and other-state `/N` streams of the
-        // annotations beside it unconverted, in silence (the page run leaves out an entry without
-        // `/Subtype`).
+        // An error of the list refuses the conversion with its code, as a skip would leave the
+        // `/D`, `/R` and other-state `/N` streams of the annotations beside it unconverted, in
+        // silence (the page run leaves out an entry without `/Subtype`).
+        //
         let read = page.annotations()?;
         for annotation in &read.value {
             let dict = annotation.dict();
@@ -1728,7 +1728,7 @@ fn uncalled(
                 id,
                 relative.clone(),
                 lexical::Caller::default(),
-                // The T6 (a) chain — of the walk groups (brief P1v, item 3).
+                // The T6 (a) chain — of the walk groups.
                 None,
                 !defaults.is_empty(),
                 0,
@@ -1886,7 +1886,7 @@ fn output_intent(
             }
             if doc.catalog().get(b"OutputIntents").is_some() || !pages.is_empty() {
                 // Empty arrays: `Drop` removes no intent, the claim is false already
-                // on input (item 2 of brief P3, diff review P3, item 2).
+                // on input.
                 if removed > 0 {
                     drop_claims(doc, target, &intents, out, report);
                 }
@@ -1898,12 +1898,12 @@ fn output_intent(
     Ok(())
 }
 
-/// Parts whose breakage by removing the intents the guard sees (S1-72 P3, design R10): for X-4 and
-/// X-4p — `pdfx.oi.count`; for PDF/A-1, -2, -3 of all levels — Device colour without an intent (ISO
-/// 19005-2, 6.2.4.3; part 1 — 6.2.3.3) and the intent of part 1, 6.5.3; PDF/A-4 has no rules in the
-/// engine; the old PDF/X parts — since S1-53 P6. Held by T2, T3, T5 of `tests/claims.rs`
-/// (`GUARDED_PARTS`). The old PDF/X parts have `pdfx.oi.count` from S1-53 P6 (ISO 15930-1 §6.3.2,
-/// 15930-3 and 15930-4 §6.2.2, 15930-6 §6.2.2).
+/// Held by T2, T3, T5 of `tests/claims.rs` (`GUARDED_PARTS`).
+///
+///
+///
+///
+///
 const GUARDED: [&Part; 15] = [
     &ifpdf_pdfx::X4,
     &ifpdf_pdfx::X4p,
@@ -1925,7 +1925,7 @@ const GUARDED: [&Part; 15] = [
 /// Parts that the guard removes only if the catalog's `/OutputIntents` holds exactly one
 /// intent `/S /GTS_PDFX` (ISO 15930-7 §6.4.2.1): otherwise `pdfx.oi.count` is violated already on
 /// input, and the edit gives no new violation. The old PDF/X parts ask the same (ISO 15930-1
-/// §6.3.2, 15930-3 and 15930-4 §6.2.2, 15930-6 §6.2.2; S1-53 P6).
+/// §6.3.2, 15930-3 and 15930-4 §6.2.2, 15930-6 §6.2.2).
 const ONE_GTS_PDFX: [&Part; 7] = [
     &ifpdf_pdfx::X4,
     &ifpdf_pdfx::X4p,
@@ -1943,9 +1943,9 @@ struct Found {
     part: Option<&'static Part>,
 }
 
-/// PDF/X and PDF/A claims at `Drop` that removes intents (S1-72 P3, item 4): without
-/// confirmation — the refusal `transform.claim`; with it — a warning if the guard will remove
-/// each claim, otherwise `transform.not_ready` with the places of such claims only.
+/// PDF/X and PDF/A claims at `Drop` that removes intents: without confirmation — the refusal
+/// `transform.claim`; with it — a warning if the guard will remove each claim, otherwise
+/// `transform.not_ready` with the places of such claims only.
 fn drop_claims(
     doc: &Document,
     target: &ColorTarget,
@@ -2020,10 +2020,10 @@ fn drop_claims(
     }
 }
 
-/// File claims (S1-72 P3, item 3): recognized — `identify` of the PDF/X and PDF/A sets with
-/// `Limits::default()`, the place `<part> /Info` or `<part> XMP`; unrecognized PDF/X — notes
-/// `pdfx.id.unknown` (the place is the note's text); unrecognized PDF/A — the property
-/// `pdfaid:part` in the catalog XMP without a recognized PDF/A claim, the place `XMP pdfaid:part`.
+/// File claims: recognized — `identify` of the PDF/X and PDF/A sets with `Limits::default()`, the
+/// place `<part> /Info` or `<part> XMP`; unrecognized PDF/X — notes `pdfx.id.unknown` (the place
+/// is the note's text); unrecognized PDF/A — the property `pdfaid:part` in the catalog XMP without
+/// a recognized PDF/A claim, the place `XMP pdfaid:part`.
 fn claims(doc: &Document) -> Result<Vec<Found>, ifpdf_conform::Error> {
     use ifpdf_conform::RuleSet;
     let limits = ifpdf_conform::Limits::default();
@@ -2189,9 +2189,9 @@ fn write_sub_entries(
     Ok(())
 }
 
-/// `/CS` of groups at `Replace` (brief P1v, item 2): with a single `/ColorSpace`, `/CS` is written
-/// and `/ColorSpace` is removed; a direct `/Group` — an edit of the page or form dictionary, an
-/// indirect one — in place.
+/// `/CS` of groups at `Replace`: with a single `/ColorSpace`, `/CS` is written and `/ColorSpace`
+/// is removed; a direct `/Group` — an edit of the page or form dictionary, an indirect one — in
+/// place.
 fn write_groups(
     edit: &mut PageEdit<'_>,
     groups: &BTreeSet<GroupAt>,
@@ -2218,9 +2218,9 @@ fn write_groups(
     Ok(())
 }
 
-/// The DeviceN name in the dictionaries `dn.dicts` (brief P1v, item 4): an indirect `/ColorSpace` —
-/// edited in place, a direct one — an edit of the holder; with no `/ColorSpace` (or `/Resources`) —
-/// a new dictionary.
+/// The DeviceN name in the dictionaries `dn.dicts`: an indirect `/ColorSpace` — edited in place, a
+/// direct one — an edit of the holder; with no `/ColorSpace` (or `/Resources`) — a new dictionary.
+///
 fn write_devicen(edit: &mut PageEdit<'_>, dn: &DeviceN) -> Result<(), ifpdf_model::Error> {
     let entry = [(dn.name.clone(), Some(Object::Ref(dn.array)))];
     for dict in &dn.dicts {
@@ -2305,11 +2305,11 @@ fn edit_numbers(edit: &Edit) -> Option<String> {
     (numbers.len() == 4).then(|| numbers.join(" "))
 }
 
-/// DeviceN under `OPM 1` at `Visible` (brief P1v, item 4): the name is the smallest `/DN<n>` that
-/// is not looked up by the interpreter and is free in all the dictionaries of the paintings; a
-/// setting is edited in place if all its paintings are under the rule and after it, until the next
-/// setting of the channel's space, there is no channel `sc`/`scn`, no `Do` of a form and no Type 3
-/// text; otherwise — wrappers.
+/// DeviceN under `OPM 1` at `Visible`: the name is the smallest `/DN<n>` that is not looked up by
+/// the interpreter and is free in all the dictionaries of the paintings; a setting is edited in
+/// place if all its paintings are under the rule and after it, until the next setting of the
+/// channel's space, there is no channel `sc`/`scn`, no `Do` of a form and no Type 3 text;
+/// otherwise — wrappers.
 fn devicen(doc: &Document, out: &mut Collected, report: &mut Report, next: u32) -> Option<DeviceN> {
     let uses = std::mem::take(&mut out.dn);
     if uses.is_empty() {
@@ -2404,7 +2404,7 @@ fn devicen(doc: &Document, out: &mut Collected, report: &mut Report, next: u32) 
         for (before, after, _) in &use_.wraps {
             // The wrapper's position was reached by another path too (another setting of the
             // caller, a painting without a wrapper): the wrapper in a shared stream would give it
-            // these numbers (diff review P1v, D1).
+            // these numbers.
             if out.dn_paths.get(&(*before, fill)) == Some(&DnPath::Many) {
                 out.refuse(
                     code::NOT_READY,
@@ -2454,9 +2454,9 @@ fn drop_output_intents(edit: &mut PageEdit<'_>, pages: &[usize]) -> Result<(), i
 }
 
 /// The destination profile: the ICC header (ICC.1:2022 §7.2) — class `prtr` (§7.2.5), data colour
-/// space `CMYK` (§7.2.6). For gray and RGB (S1-72 R1) — a class that is not `link`, `abst`, `nmcl`,
-/// the data space of the model, and the link `sources` of the model → P is built (the tags are not
-/// parsed: the path from the PCS is checked by the CMM).
+/// space `CMYK` (§7.2.6). For gray and RGB — a class that is not `link`, `abst`, `nmcl`, the data
+/// space of the model, and the link `sources` of the model → P is built (the tags are not parsed:
+/// the path from the PCS is checked by the CMM).
 fn check_destination(target: &ColorTarget) -> Result<(), Error> {
     let header = &target.destination;
     let class = header.get(12..16);
@@ -2504,8 +2504,8 @@ fn check_destination(target: &ColorTarget) -> Result<(), Error> {
             return Err(bad());
         }
         let limits = ifpdf_icc::Limits::default();
-        // A parse error of the source profile — with its own text, not the text of P (diff review
-        // P1, 7).
+        // A parse error of the source profile — with its own text, not the text of P.
+        //
         let from = ifpdf_icc::Profile::from_bytes(source, &limits).map_err(|e| {
             Error::new(
                 code::DESTINATION,

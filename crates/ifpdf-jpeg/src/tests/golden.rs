@@ -234,7 +234,7 @@ fn golden() {
         }
     }
 
-    // Explicit colour (re-review, item 1).
+    // Explicit colour.
     for img in images(Pixels::Rgb) {
         let case = format!("color-{}", img.name);
         let original = encode(&img.image(), &EncodeOptions::default()).unwrap();
@@ -297,7 +297,7 @@ fn golden() {
 
     if write {
         let mut text = String::from(
-            "# Эталонные хеши A6 (бриф S1-23): SHA-256 выхода фасада по случаям A5 без входов\n\
+            "# Эталонные хеши: SHA-256 выхода фасада по случаям A5 без входов\n\
              # Homebrew. Пишет только `PDFE_GOLDEN_WRITE=1 cargo test -p ifpdf-jpeg golden` на\n\
              # macOS после сверки с cjpeg/djpeg Homebrew; ручная правка запрещена.\n",
         );

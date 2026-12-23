@@ -1,5 +1,5 @@
-//! Unit tests of `ifpdf-freetype` (brief S1-18, A2, A4, A9, R4). The fonts are Liberation 2.1.5
-//! from `crates/ifpdf-font/fonts` and the fixtures `crates/ifpdf-font/tests/fixtures` (R15).
+//! Unit tests of `ifpdf-freetype`. The fonts are Liberation 2.1.5 from
+//! `crates/ifpdf-font/fonts` and the fixtures `crates/ifpdf-font/tests/fixtures` (R15).
 
 mod config;
 mod golden;
@@ -89,7 +89,7 @@ fn library_version_matches_upstream() {
     assert_eq!(format!("{a}.{b}.{c}"), upstream.version);
 }
 
-/// The slice has no GPL text, except the notice of two licences in `LICENSE.TXT` (brief, A2);
+/// The slice has no GPL text, except the notice of two licences in `LICENSE.TXT`;
 /// `docs/GPLv2.TXT` is not in the slice.
 #[test]
 fn vendor_has_no_gpl_text() {
@@ -196,10 +196,10 @@ fn usage_and_limits() {
     assert_eq!(err.code, 0x06, "Invalid_Argument");
 }
 
-/// LLP64 (diff review S1-18): the boundary of `request_overflows_long` is the first size where
-/// `size·resolution + 36` does not fit 32 bits; there and above, FreeType with a 64-bit `FT_Long`
-/// answers `Invalid_Pixel_Size` for all Liberation fonts and fixtures — the same answer the facade
-/// gives on LLP64 without FreeType (CI windows: the case `big-size-600` of `golden.txt`).
+/// LLP64: the boundary of `request_overflows_long` is the first size where `size·resolution + 36`
+/// does not fit 32 bits; there and above, FreeType with a 64-bit `FT_Long` answers
+/// `Invalid_Pixel_Size` for all Liberation fonts and fixtures — the same answer the facade gives
+/// on LLP64 without FreeType (CI windows: the case `big-size-600` of `golden.txt`).
 #[test]
 fn llp64_size_request_boundary() {
     // 3 579 139·600 + 36 = 2 147 483 436 ≤ 2³¹ − 1; 3 579 140·600 + 36 > 2³¹ − 1.
@@ -244,9 +244,9 @@ fn llp64_size_request_boundary() {
     assert!(opened > 12);
 }
 
-/// Lookups on a face under a memory budget (diff review S1-18, item 8): FreeType loads the `post`
-/// names of a TrueType at the first name lookup. A budget above the peak of opening the face but
-/// below the memory after the lookup — `Limit`, not 'no glyph'.
+/// Lookups on a face under a memory budget: FreeType loads the `post` names of a TrueType at the
+/// first name lookup. A budget above the peak of opening the face but below the memory after the
+/// lookup — `Limit`, not 'no glyph'.
 #[test]
 fn lookups_report_memory_limit() {
     let font = liberation("LiberationSans-Regular");
@@ -315,7 +315,7 @@ fn memory_budget() {
     }
 }
 
-/// `matrix_multiply` and `mul_fix` are FreeType functions (research/25 §4.3).
+/// `matrix_multiply` and `mul_fix` are FreeType functions.
 #[test]
 fn fixed_point_functions() {
     assert_eq!(crate::mul_fix(0x10000, 0x10000), 0x10000);

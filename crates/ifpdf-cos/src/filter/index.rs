@@ -1,4 +1,4 @@
-//! The Flate restart index (S1-212 P1; design "Points", "The build"): a decode of a one-link
+//! The Flate restart index (design "Points", "The build"): a decode of a one-link
 //! `/FlateDecode` chain that also records restart points, and a decode that resumes from one.
 //!
 //! Deflate blocks follow each other bit-packed, and a back-reference reaches at most 32 KiB back
@@ -8,10 +8,10 @@
 //! nothing. A point therefore also holds the first predicted row that starts at or after it and,
 //! for PNG, the row reconstructed before that one.
 //!
-//! The memory a build holds is charged as it takes points (the coordinator's ruling of
-//! 2026-12-14): a forged `/Columns` makes a row, and so each PNG prior row, as long as the data, so
-//! the points sharing a row share its prior row, the points stop at [`CAP`], and a spacing below
-//! the 32 KiB window is refused (overlapping windows would outgrow the data).
+//! The memory a build holds is charged as it takes points: a forged `/Columns` makes a row, and so
+//! each PNG prior row, as long as the data, so the points sharing a row share its prior row, the
+//! points stop at [`CAP`], and a spacing below the 32 KiB window is refused (overlapping windows
+//! would outgrow the data).
 use std::sync::Arc;
 
 use super::flate::{self, Adler, Tail, UNREADABLE};
@@ -23,10 +23,10 @@ use crate::error::{Error, Warning, limit, malformed};
 /// The output buffer of one round: that of `flate::inflate_with`, so `append` sees the same calls.
 const BUFFER: usize = 8192;
 
-/// The most an index holds ([`FlateIndex::bytes`]): 64 points of the brief's spacing hold 2 MiB of
-/// windows, which leaves rows of up to about 220 KB to their PNG prior rows. A build that reaches it
-/// takes no more points; the decode goes on as without them (the gap rule then drops the index
-/// unless the last point is within 2·`span` of the end).
+/// A build that reaches it takes no more points; the decode goes on as without them (the gap rule
+/// then drops the index unless the last point is within 2·`span` of the end).
+///
+///
 const CAP: u64 = 16 << 20;
 
 /// A restart point.
@@ -259,12 +259,12 @@ impl<A: FnMut(&[u8])> Sink for Taker<A> {
     }
 }
 
-/// `flate::inflate_with` over the zlib C API, with points (S1-212 P1, design "The build"): the
-/// same 8192-byte output calls (a call that stops at a block end goes on into the rest of the
-/// buffer), the budget test after each, the bytes before a data error with `partial`, the
-/// no-progress truncation, the adler32 sum and the tail of `flate::finish`. A point is due
-/// `span` bytes after the previous: a call's output ends there, and while one is due the inflater
-/// stops at block ends. A point the sink refuses ends the points.
+/// `flate::inflate_with` over the zlib C API, with points: the same 8192-byte output calls (a
+/// call that stops at a block end goes on into the rest of the buffer), the budget test after
+/// each, the bytes before a data error with `partial`, the no-progress truncation, the adler32
+/// sum and the tail of `flate::finish`. A point is due `span` bytes after the previous: a call's
+/// output ends there, and while one is due the inflater stops at block ends. A point the sink
+/// refuses ends the points.
 fn inflate_points(
     data: &[u8],
     budget: usize,

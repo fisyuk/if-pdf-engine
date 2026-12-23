@@ -1,11 +1,11 @@
-//! Bombs A7 of part 3b (brief S1-26): `taken_names` on 1,000 nested and 10⁴ shared forms; from the
-//! diff review of part 2: the isolation plan and `Rewrite` on 270 pages of 1 MiB (the unpacking
-//! budget per page and per stream); from the security review of part 2: a chain of 10⁵ nested
-//! forms, 1,000 streams of 1 MiB in one `Rewrite`, repeats with different answers on pages. The
-//! overlay bombs (`place`) are in the product, `pdfe-overlay/tests/bombs.rs` (brief S1-62, P-D2).
-//! Release only, one at a time:
-//! `cargo test --release -p ifpdf-content --test edit_bombs -- --ignored --exact <name>`;
-//! the peak memory is `/usr/bin/time -l` on the test binary with the same filter.
+//! The overlay bombs (`place`) are in the product, `pdfe-overlay/tests/bombs.rs`. Release only,
+//! one at a time: `cargo test --release -p ifpdf-content --test edit_bombs -- --ignored --exact
+//! <name>`; the peak memory is `/usr/bin/time -l` on the test binary with the same filter.
+//!
+//!
+//!
+//!
+//!
 use std::time::Instant;
 
 use ifpdf_content::edit::{Rewrite, Scope, plan_pages, taken_names};
@@ -79,9 +79,9 @@ fn many(
 /// 270 pages of 1 MiB of their own content (together more than the 256 MiB unpacking budget): the
 /// isolation plan with the taken names (as for an overlay on top) and the taken names alone (as for
 /// one below) for all pages in one call and `Rewrite` with an edit in each part in one `apply`:
-/// `Ok`: the budget is per page and per stream, as in the interpreter (diff review of part 2, item
-/// 1). The file is without compression (283 MB), the document parse limits are `file_bytes` 1 GiB.
-/// The same case with `place` is in the product (brief S1-62, P-D2).
+/// `Ok`: the budget is per page and per stream, as in the interpreter. The file is without
+/// compression (283 MB), the document parse limits are `file_bytes` 1 GiB. The same case with
+/// `place` is in the product.
 #[test]
 #[ignore = "bomb A7: release, one by one"]
 fn plan_and_rewrite_on_270_pages_of_1_mib() {
@@ -299,8 +299,8 @@ fn rewrite_over_file_bytes() {
 }
 
 /// A chain of 10⁵ nested forms: `taken_names` and the isolation plan with taken names: `Limit`
-/// (deeper than `Limits::depth`), no panic and no stack overflow (security review of part 2, item
-/// 3). The same case with `place` is in the product (brief S1-62, P-D2).
+/// (deeper than `Limits::depth`), no panic and no stack overflow. The same case with `place` is
+/// in the product.
 #[test]
 #[ignore = "bomb A7: release, one by one"]
 fn chain_of_100000_forms() {
@@ -350,8 +350,8 @@ fn chain_of_100000_forms() {
 
 /// 1,000 streams of 1 MiB unpacked (Flate) with an edit in each in one `apply`: the unpacked data
 /// is freed stream by stream, the new data of the call is not more than `file_bytes` (256 MiB):
-/// `Limit`, the document unchanged; the peak memory is measured outside (security review of part 2,
-/// item 1).
+/// `Limit`, the document unchanged; the peak memory is measured outside.
+///
 #[test]
 #[ignore = "bomb A7: release, one by one"]
 fn rewrite_1000_streams_of_1_mib() {
@@ -395,8 +395,8 @@ fn rewrite_1000_streams_of_1_mib() {
 
 /// A shared form without resources of its own of 1 MiB with ten inline images `/CS /CSk`, each of
 /// 1,024 pages has its own set of `/CSk` (1 or 3 components): the answers differ on pages, the form
-/// is read again: the repeats are from the shared budget of the call, beyond 256 MiB `Limit`
-/// (security review of part 2, item 2).
+/// is read again: the repeats are from the shared budget of the call, beyond 256 MiB `Limit`.
+///
 #[test]
 #[ignore = "bomb A7: release, one by one"]
 fn repeated_reads_with_other_answers_are_bounded() {
@@ -458,10 +458,10 @@ fn repeated_reads_with_other_answers_are_bounded() {
     assert!(taken_names(&doc, &[1]).is_ok() && taken_names(&doc, &[PAGES as usize]).is_ok());
 }
 
-/// The lookup of a space name among the callers through a chain of 1,000 forms (security review of
-/// part 2, item 4): one name `/CS0` of 100,000 inline images of the deepest form: the outcome is
-/// remembered on the frames, ≤ 1 s; 20,000 different names that exist nowhere: each walks the whole
-/// chain, more than 2^22 steps is `Limit`.
+/// The lookup of a space name among the callers through a chain of 1,000 forms: one name `/CS0` of
+/// 100,000 inline images of the deepest form: the outcome is remembered on the frames, ≤ 1 s;
+/// 20,000 different names that exist nowhere: each walks the whole chain, more than 2^22 steps is
+/// `Limit`.
 #[test]
 #[ignore = "bomb A7: release, one by one"]
 fn lookups_through_a_deep_chain() {

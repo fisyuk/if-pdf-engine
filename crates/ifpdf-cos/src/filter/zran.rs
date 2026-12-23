@@ -1,10 +1,10 @@
-//! A raw deflate inflater over the zlib C API of `libz-rs-sys` (S1-212 P1, design "The route"):
-//! the inflater of `flate2` with `zlib-rs`, which `flate::inflate_with` runs, with the calls that
-//! a restart index needs and `flate2` does not expose: a stop at a deflate block end (`Z_BLOCK`),
-//! the bits of the last input byte still unread, the 32 KiB window at a stop
-//! (`inflateGetDictionary`), and a fresh stream primed with them (`inflatePrime`,
-//! `inflateSetDictionary`). zlib's manual: <https://zlib.net/manual.html>; the technique is that
-//! of zlib's `examples/zran.c`.
+//! A raw deflate inflater over the zlib C API of `libz-rs-sys`: the inflater of `flate2` with
+//! `zlib-rs`, which `flate::inflate_with` runs, with the calls that a restart index needs and
+//! `flate2` does not expose: a stop at a deflate block end (`Z_BLOCK`), the bits of the last
+//! input byte still unread, the 32 KiB window at a stop (`inflateGetDictionary`), and a fresh
+//! stream primed with them (`inflatePrime`, `inflateSetDictionary`). zlib's manual:
+//! <https://zlib.net/manual.html>; the technique is that of zlib's `examples/zran.c`.
+//!
 //!
 //! The only `unsafe` code of the crate's filters. The `z_stream` is boxed and never moves after
 //! its initialisation (zlib checks the state's pointer back to it); its input and output pointers

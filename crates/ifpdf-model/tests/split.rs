@@ -1,5 +1,5 @@
-//! S1-134 T2: `Document::split_repeated_pages` (D2) and the transfer refusal of an unsplit
-//! occurrence (D1), on the S1-119 shapes (`s1119_gen.py`), each saved and opened anew.
+//
+//
 mod common;
 
 use common::{MARK, build, stream};
@@ -7,9 +7,9 @@ use ifpdf_model::{
     Body, Bytes, Document, Edited, ErrorKind, Limits, ObjId, Object, SaveOptions, Transfer, Version,
 };
 
-/// S1-119 `rp_<attr>_p<N>` (`tree` of `s1119_gen.py`): page 3 stands in the `/Kids` of the nodes 11
-/// and 12 under the root 2 (`/Kids [11 0 R 12 0 R] /Count 2`): the root keys `root`, the node keys
-/// `n11` and `n12`, the page keys `page`; 5 and 6 are forms, 7 a `/Square` annotation.
+/// Page 3 stands in the `/Kids` of the nodes 11 and 12 under the root 2 (`/Kids [11 0 R 12 0 R]
+/// /Count 2`): the root keys `root`, the node keys `n11` and `n12`, the page keys `page`; 5 and 6
+/// are forms, 7 a `/Square` annotation.
 fn rp(root: &str, n11: &str, n12: &str, page: &str) -> Vec<u8> {
     rp_in("", root, n11, n12, page)
 }
@@ -39,8 +39,8 @@ fn rp_in(catalog: &str, root: &str, n11: &str, n12: &str, page: &str) -> Vec<u8>
     build("1.7", &list, "", &[])
 }
 
-/// S1-119 `rn_media` (`node_twice` of `missing_keys.rs`): node 13 with page 3 stands under the
-/// nodes 11 and 12; the root gives `/MediaBox [0 0 100 60]`, node 12 `/MediaBox [0 0 60 100]`.
+/// Node 13 with page 3 stands under the nodes 11 and 12; the root gives `/MediaBox [0 0 100
+/// 60]`, node 12 `/MediaBox [0 0 60 100]`.
 fn rn_media() -> Vec<u8> {
     rn("/MediaBox [0 0 60 100]")
 }
@@ -342,10 +342,10 @@ fn transfer_of_an_unsplit_occurrence_refuses() {
     );
 }
 
-/// S1-143 T3 (D3): `remove_pages` removes an occurrence of a page object that stands twice with
-/// equal values (`rp_rot_same`) from its own slot, keeps the object while an occurrence stays and
-/// points its `/Parent` at a node that holds it; the first kind unsplit and an occurrence under a
-/// repeated node keep the refusal.
+/// `remove_pages` removes an occurrence of a page object that stands twice with equal values
+/// (`rp_rot_same`) from its own slot, keeps the object while an occurrence stays and points its
+/// `/Parent` at a node that holds it; the first kind unsplit and an occurrence under a repeated
+/// node keep the refusal.
 #[test]
 fn an_occurrence_of_an_equal_repeat_is_removed() {
     let same = |catalog: &str| {

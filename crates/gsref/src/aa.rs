@@ -1,26 +1,26 @@
-//! Class 'anti-aliasing edge' (brief S1-21, R13): the anti-aliased CMYK or RGB composite of the
-//! side against the gs reference with `-dGraphicsAlphaBits=4 -dTextAlphaBits=4`.
+//! Class 'anti-aliasing edge': the anti-aliased CMYK or RGB composite of the side against the
+//! gs reference with `-dGraphicsAlphaBits=4 -dTextAlphaBits=4`.
 //!
-//! Thresholds — the starting ones Ilya approved, changed only by his decision (
-//! description — `docs/research/20_render_like_ghostscript.md` §7, 'Anti-aliased composite'):
+//! Thresholds — the starting ones the maintainer approved, changed only by his decision:
+//!
 //! - an edge pixel is one where, in at least one of the rasters, the range of the 3 × 3
 //!   neighbourhood (max − min) is ≥ 16 in at least one channel;
 //! - on an edge, |Δ| ≤ 64 per channel is accepted when the difference of the 3 × 3 window sum is ≤
 //!   192 per channel;
 //! - inside — ±1, as without anti-aliasing;
 //! - everything else is 'real';
-//! - the sign test is the same as for plates (`research/20` §7): for the pixels accepted on an
-//!   edge, the sign of the sum of the channel differences; a connected (8 neighbours) group of 13
-//!   pixels or more and the whole raster fail it when |n₊ − n₋| > 3√n + 2. The test is computed and
-//!   written to the result, but does not affect the verdict (Ilya's decision
-//!   on M1 of the diff review of part 3 of S1-21): simple anti-aliasing (R6) deliberately does not
-//!   repeat the gs table (`research/29` §3.3) and gives a difference of one sign on a straight
-//!   edge.
+//! - the sign test is the same as for plates: for the pixels accepted on an edge, the sign of the
+//!   sum of the channel differences; a connected (8 neighbours) group of 13 pixels or more and the
+//!   whole raster fail it when |n₊ − n₋| > 3√n + 2. The test is computed and written to the result,
+//!   but does not affect the verdict: simple anti-aliasing (R6) deliberately does not repeat the gs
+//!   table and gives a difference of one sign on a straight edge.
+//!
+//!
 //!
 //! [`compare_aa_units`] — the same class for a page of `gsref run` with the recipe `aa 4`.
 //!
 //! [`AaResult::excuse`] accepts the real pixels that are also real in another comparison at the
-//! same place (gs against itself, coordinator's decision M2).
+//! same place (gs against itself).
 //!
 //! Rasters — channels per pixel in a row (C, M, Y, K or R, G, B), rows from top to bottom; windows
 //! at the raster border are cropped.
@@ -65,7 +65,7 @@ pub struct SignGroup {
     pub minus: u64,
 }
 
-/// Sign test of the pixels accepted on an edge (`research/20` §7).
+/// Sign test of the pixels accepted on an edge.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SignTest {
     /// Over the whole raster: '+', '−' and the failure.
@@ -86,7 +86,7 @@ impl SignTest {
     }
 }
 
-/// Sign skew greater than 3√n + 2 (`research/20` §7).
+/// Sign skew greater than 3√n + 2.
 fn skewed(plus: u64, minus: u64) -> bool {
     let n = (plus + minus) as f64;
     plus.abs_diff(minus) as f64 > 3.0 * n.sqrt() + 2.0
@@ -132,9 +132,9 @@ impl AaResult {
     }
 
     /// Real pixels that are also real in `by` at the same place are accepted (`excused`); the
-    /// others stay real. For the rule 'gs diverges from itself' (coordinator's decision M2 on the
-    /// diff review of part 3 of S1-21): `by` is the comparison of the two gs references of the same
-    /// page.
+    /// others stay real. For the rule 'gs diverges from itself': `by` is the comparison of the two
+    /// gs references of the same page.
+    ///
     pub fn excuse(&self, by: &AaResult) -> AaResult {
         let (w, h) = (self.width as usize, self.height as usize);
         let at = |x: u32, y: u32| ((x as usize) < w).then(|| y as usize * w + x as usize);
@@ -313,15 +313,15 @@ fn sign_test(signs: &[i8], w: u32, h: u32) -> SignTest {
     test
 }
 
-/// Compare a page with the class 'anti-aliasing edge' (brief S1-21, R13; `gsref run` with the
-/// recipe `aa 4`, diff review of part 3, M1): the units are RGB (of `png16m`) and the CMYK
-/// composite (of `tiffsep`), if both sides have them; plates are not compared — in gs AA4 they are
-/// anti-aliased, on the side they are not. The result of a unit is as [`AaResult::verdict`]: those
-/// accepted on an edge are 'shift' (`shift`, signs by the sign of the sum of the channel
-/// differences), inside — 'rounding', real ones — with regions (8 neighbours). The sign test is a
-/// mark [`Marks::aa_sign`]: it does not affect the result. No common unit —
-/// the refusal `side.kind`; different bit depth — `side.bits`; the raster does not agree with the
-/// header — `side.format`.
+/// Compare a page with the class 'anti-aliasing edge' (`gsref run` with the recipe `aa 4`): the
+/// units are RGB (of `png16m`) and the CMYK composite (of `tiffsep`), if both sides have them;
+/// plates are not compared — in gs AA4 they are anti-aliased, on the side they are not. The result
+/// of a unit is as [`AaResult::verdict`]: those accepted on an edge are 'shift' (`shift`, signs by
+/// the sign of the sum of the channel differences), inside — 'rounding', real ones — with regions
+/// (8 neighbours). The sign test is a mark [`Marks::aa_sign`]: it does not affect the result. No
+/// common unit — the refusal `side.kind`; different bit depth — `side.bits`; the raster does not
+/// agree with the header — `side.format`.
+///
 pub fn compare_aa_units(side: &Rendered, reference: &Rendered, t: &AaThresholds) -> UnitResults {
     let mut results = UnitResults {
         refusal: None,
@@ -561,9 +561,9 @@ mod tests {
         (side, reference)
     }
 
-    /// Sign test (`research/20` §7): a group of 13 or more accepted on an edge of one sign fails
-    /// it, an equal number of signs does not, a group of 12 is not a group; it does not affect the
-    /// verdict (M1).
+    /// Sign test: a group of 13 or more accepted on an edge of one sign fails it, an equal number
+    /// of signs does not, a group of 12 is not a group; it does not affect the verdict (M1).
+    ///
     #[test]
     fn sign_test() {
         let t = AaThresholds::default();

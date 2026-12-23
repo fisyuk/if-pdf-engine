@@ -1,8 +1,8 @@
-//! Text to curves (brief S1-55): text-showing operations become glyph outlines, one form
-//! XObject per glyph, each occurrence a reference to it (principle 3); fonts that become unneeded,
-//! and everything
-//! unreachable, are released in the same transaction (decision 2026-12-03). Only the
-//! text objects and fonts change; the rest is kept byte for byte.
+//! Text to curves: text-showing operations become glyph outlines, one form XObject per glyph, each
+//! occurrence a reference to it (principle 3); fonts that become unneeded, and everything
+//! unreachable, are released in the same transaction (decision 2026-12-03). Only the text objects
+//! and fonts change; the rest is kept byte for byte.
+//!
 //!
 //! # Examples
 //!
@@ -42,8 +42,8 @@ use std::fmt;
 
 use ifpdf_model::{Document, ObjId, Warning};
 
-/// What to do with text (brief S1-55, R1). Fields without a default (decision 2026-12-02):
-/// `None` where a choice is needed gives a refusal with its own code.
+/// What to do with text. Fields without a default (decision 2026-12-02): `None` where a
+/// choice is needed gives a refusal with its own code.
 #[derive(Clone, Debug, Default)]
 pub struct TextPaths {
     /// Text of mode 3 (§9.3.6).
@@ -350,10 +350,10 @@ pub fn run(doc: &mut Document, plan: &TextPaths, limits: &Limits) -> Result<Repo
             // Interpreter repair inside a text object (principle 7): the place is known, inside
             // BT…ET; unknown, with text on the page, is also a refusal.
             for w in &outcome.repairs {
-                // K15 (brief S1-102, D3, the coordinator's ruling on Q1): a name taken from the
-                // resources of the calling stream, as gs does, is converted as before. So is text in
-                // a font with a repaired CMap (S1-296 P2); every other repair inside a text object
-                // still refuses.
+                // A name taken from the resources of the calling stream, as gs does, is converted as
+                // before. So is text in a font with a repaired CMap; every other repair inside a
+                // text object still refuses.
+                //
                 if ifpdf_content::caller_resources(w) || ifpdf_content::cmap::repaired(w) {
                     continue;
                 }

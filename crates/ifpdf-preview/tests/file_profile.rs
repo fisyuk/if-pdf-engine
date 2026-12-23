@@ -1,7 +1,7 @@
-//! Profile of the pixels in PNG and JPEG files of [`Image`] (brief S1-71 P2b, step 3, item 5).
-//! Keyword cases A–C and the empty name are gs 10.08.0 measurements M26
-//! (`docs/tasks/S1-71/measurements.md`); chunk layout — PNG 3rd ed. §11.3.2.3, §11.3.2.5;
-//! APP2 — ICC.1:2010, B.4.
+//! Profile of the pixels in PNG and JPEG files of [`Image`]. Keyword cases A–C and the empty
+//! name are gs 10.08.0 measurements M26; chunk layout — PNG 3rd ed. §11.3.2.3, §11.3.2.5; APP2
+//! — ICC.1:2010, B.4.
+//!
 
 use ifpdf_preview::{FileProfile, Image, Samples, png_keyword};
 

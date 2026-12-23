@@ -1,8 +1,8 @@
-//! S1-50 landing 8, scene 17 (a), (b): the facade's black point compensation modes.
-//! Constants: `bpc.tsv`, written by `docs/tasks/S1-50/method/s150_l8_s0.py` (the bypass
-//! handler, the ISO 18619 points and chain of `method/s150_bpc_iso.py` on Homebrew lcms
-//! 2.19.1, the version of `vendor/`). Profiles "-v4": the fixture with version 4.3 in header
-//! bytes 8–11.
+//! The facade's black point compensation modes. Profiles "-v4": the fixture with version 4.3
+//! in header bytes 8–11.
+//!
+//!
+//!
 
 use std::collections::BTreeMap;
 
@@ -190,9 +190,9 @@ fn bypass_equals_the_version_2_destination() {
     assert!(pairs > 0);
 }
 
-/// PSO → sRGB-v4, 8 bit, K 100 %, C60 M50 Y50 K90, CMYK 400 % against the double probe of
-/// `docs/research/31_bpc/bpc_probe4_out.txt` ("off" and "by CD" rows; D:330, D:337): the
-/// bypass and ISO 18619 links equal it exactly, the lcms flag within 1 (that file is double).
+//
+//
+//
 #[test]
 fn pso_to_srgb_v4_matches_research_31() {
     let input = [
@@ -252,11 +252,11 @@ fn pso_to_srgb_v4_matches_research_31() {
     }
 }
 
-/// [`Transform::chain`] by the S1-50 ruling of 2026-12-07 (black point compensation is defined
-/// per source/destination pair): two profiles are the two-profile link of [`Transform::new`]
-/// (the same words and the same "differs from lcms" mark; PSO → sRGB-v4, a pair whose ISO 18619
-/// matrix differs from the lcms one at Perceptual); four profiles keep the lcms flag and carry
-/// the mark exactly at Perceptual and Saturation with compensation on.
+/// Two profiles are the two-profile link of [`Transform::new`] (the same words and the same
+/// "differs from lcms" mark; PSO → sRGB-v4, a pair whose ISO 18619 matrix differs from the lcms
+/// one at Perceptual); four profiles keep the lcms flag and carry the mark exactly at
+/// Perceptual and Saturation with compensation on.
+///
 #[test]
 fn chain_mode_per_pair() {
     let (pso, cmyk) = named("PSO");

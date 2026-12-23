@@ -1,5 +1,5 @@
-//! PDF checking against a standard and keeping conformance (brief S1-53, R2–R5, R7): the common
-//! mechanism of the PDF/X (`ifpdf-pdfx`) and PDF/A (`ifpdf-pdfa`) sets.
+//! PDF checking against a standard and keeping conformance: the common mechanism of the PDF/X
+//! (`ifpdf-pdfx`) and PDF/A (`ifpdf-pdfa`) sets.
 //!
 //! The mechanism does not know the parts of a particular standard: a set is plugged in by an
 //! implementation of [`RuleSet`], that is parts, rules with clauses, file claims and walks. Here

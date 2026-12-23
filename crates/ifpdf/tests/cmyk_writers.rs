@@ -1,6 +1,6 @@
-//! Writer devices of S1-78 P1: `tiff64nc`, `psdcmyk`, `psdcmyk16`, `jpegcmyk` — the CLI output
-//! against the `separate` API, file format, limits, several pages and stdout, determinism,
-//! comparison with gs (brief S1-78, P1, 'Checks').
+//! `tiff64nc`, `psdcmyk`, `psdcmyk16`, `jpegcmyk` — the CLI output against the `separate` API,
+//! file format, limits, several pages and stdout, determinism, comparison with gs.
+//!
 mod common;
 
 use std::collections::BTreeMap;
@@ -81,8 +81,8 @@ fn spot_fills(spots: &[Vec<u8>], w: usize) -> String {
         .collect()
 }
 
-/// The brief's synthetics: page 1 — C 0.3 over the whole page, M 0.4 K 0.1 in a corner, `Gold` 0.5;
-/// page 2 — K, without spot inks.
+/// Page 1 — C 0.3 over the whole page, M 0.4 K 0.1 in a corner, `Gold` 0.5; page 2 — K, without
+/// spot inks.
 fn gold_pdf() -> Vec<u8> {
     pdf(&[
         Pg {
@@ -171,7 +171,7 @@ fn psd_resources(b: &[u8]) -> Vec<(u16, u32, Vec<u8>, bool)> {
     out
 }
 
-/// The expected 14 bytes of 1007 by the frac equivalent (brief item 2).
+/// The expected 14 bytes of 1007 by the frac equivalent.
 fn display_info(e: [u16; 4]) -> Vec<u8> {
     let mut out = 2u16.to_be_bytes().to_vec();
     for c in e {
@@ -395,8 +395,8 @@ fn tiff64nc_equals_separate_and_format() {
             assert!(&got == ink, "page {page} {p}");
         }
         if page == 1 {
-            // C 0.3 in the top left corner: 16 bit — 19660, as in gs 10.08 (executor measurement,
-            // measurements.md, 'P1, executor'), not 8 bit × 257 = 77·257 = 19789.
+            // C 0.3 in the top left corner: 16 bit — 19660, as in gs 10.08, not 8 bit × 257 =
+            // 77·257 = 19789.
             assert_eq!(values[0], 19660);
             assert_ne!(values[0], 77 * 257);
         }
@@ -610,7 +610,7 @@ fn memory_limit_exact() {
             .map_err(|e| (e.code.to_string(), e.text))
     };
     // The refusal before the render names the needed size: with an underestimate the refusal would
-    // come from the write with the same code and without that size (rollback 7 of the brief).
+    // come from the write with the same code and without that size.
     let refused = |options: &Options, need: u64| {
         let (code, text) = attempt(options, need - 1).unwrap_err();
         assert_eq!(code, "separate.limit", "{text}");
@@ -659,8 +659,8 @@ fn memory_limit_exact() {
         unavailable: vec![b"Gold".to_vec()],
         ..Options::default()
     };
-    // Estimate: 2 × 121 bytes per 8 × 8 block per channel + 333 (M6 S1-16) + profile + 18 per
-    // piece.
+    // Estimate: 2 × 121 bytes per 8 × 8 block per channel + 333 + profile + 18 per piece.
+    //
     let blocks = 9 * 5 * 4;
     let estimate = 242 * blocks + 333 + icc + 18 * icc.div_ceil(65_519);
     refused(&jpeg, estimate);

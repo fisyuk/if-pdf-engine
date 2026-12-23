@@ -1,6 +1,6 @@
-//! `pdfwrite -dNoOutputFonts` (brief S1-55, P5): text to outlines in gs mode, the last
-//! value of the key, a key after an input, a conversion refusal, `Report` warnings, `%d`.
-//! Inputs are the `ifpdf-text-paths` synthetics (`cases.pdf`, the case page by `cases.txt`;
+//! `pdfwrite -dNoOutputFonts`: text to outlines in gs mode, the last value of the key, a
+//! key after an input, a conversion refusal, `Report` warnings, `%d`. Inputs are the
+//! `ifpdf-text-paths` synthetics (`cases.pdf`, the case page by `cases.txt`;
 //! `unembedded.pdf`). Untouched objects are checked by `ifpdf-text-paths` (`synthetic`).
 
 mod common;
@@ -247,7 +247,7 @@ fn refused_t3_hidden() {
     assert!(!d.join("o.pdf").exists(), "file written");
 }
 
-/// A key repeat on `fill`: the last value applies (`measurements.md`, 'Part 5').
+/// A key repeat on `fill`: the last value applies.
 #[test]
 fn last_value() {
     let d = dir("s155-last");
@@ -277,8 +277,8 @@ fn last_value() {
     }
 }
 
-/// `-dNoOutputFonts` after the first input is not applied (brief P6b, item 1 (a)): code 0,
-/// `switch.ignored`, the output byte for byte as without the key.
+/// `-dNoOutputFonts` after the first input is not applied: code 0, `switch.ignored`, the
+/// output byte for byte as without the key.
 #[test]
 fn after_input() {
     let d = dir("s155-after");

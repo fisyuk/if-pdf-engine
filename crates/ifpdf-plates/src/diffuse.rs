@@ -1,8 +1,8 @@
-//! Error diffusion of the 1-bit devices `tiffscaled`, `pngmonod` and `tiffscaled4` (brief S1-78
-//! P5b, decision 6).
+//! Error diffusion of the 1-bit devices `tiffscaled`, `pngmonod` and `tiffscaled4`.
 //!
-//! ISO 32000-2 §10.6 leaves the halftone to the device; this is gs 10.08.0's, as
-//! `docs/research/35_gs_1bit_halftone.md` (R35) §2.2 and §2.3 describe it from measurements:
+//!
+//! ISO 32000-2 §10.6 leaves the halftone to the device; this is gs 10.08.0's, from
+//! measurements:
 //!
 //! - per component, `v = Σ + e_fwd + E(x)` with `Σ` the plain sum of the N × N 8-bit samples
 //!   of the output pixel; output 1 when `v ≥ 128·N²`, then `v −= 255·N²`;

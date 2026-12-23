@@ -1,7 +1,7 @@
-//! XMP packet of the catalog `/Metadata` (brief S1-42, R3): a wrapper over `ifpdf-xmp` (brief
-//! S1-53, R6). Encoding, pre-check and parsing — `ifpdf_xmp::parse`; here — the properties
-//! [`PROPERTIES`] of the top `rdf:Description` and notes with the former codes and texts: a `Limit`
-//! refusal — note `info.limit`, any other — `info.value`.
+//! XMP packet of the catalog `/Metadata`: a wrapper over `ifpdf-xmp`. Encoding, pre-check and
+//! parsing — `ifpdf_xmp::parse`; here — the properties [`PROPERTIES`] of the top `rdf:Description`
+//! and notes with the former codes and texts: a `Limit` refusal — note `info.limit`, any other —
+//! `info.value`.
 use ifpdf_model::ErrorKind;
 use ifpdf_xmp::{Packet, Value};
 

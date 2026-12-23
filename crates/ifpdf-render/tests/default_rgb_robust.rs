@@ -1,8 +1,8 @@
-//! A7 S1-34 (brief): robustness and determinism on random inputs — `/DefaultRGB` with random
-//! values, free xref entries with a random generation, a Widget without `/AP`, an MMType1 with
-//! random program bytes. The outcome of each input is `Ok` or `Err`, no panic; two renders — equal
-//! hashes; every hundredth input in four threads — the same hashes. 100,000 inputs of each kind —
-//! `#[ignore]`, release:
+//! Robustness and determinism on random inputs — `/DefaultRGB` with random values, free xref
+//! entries with a random generation, a Widget without `/AP`, an MMType1 with random program bytes.
+//! The outcome of each input is `Ok` or `Err`, no panic; two renders — equal hashes; every
+//! hundredth input in four threads — the same hashes. 100,000 inputs of each kind — `#[ignore]`,
+//! release:
 //!
 //! ```sh
 //! cargo test --release -p ifpdf-render --test default_rgb_robust -- --ignored --nocapture --test-threads=1
@@ -822,7 +822,7 @@ fn random_inputs() {
     all(200, 0x5134_a7a7);
 }
 
-/// 100,000 inputs of each kind (brief A7) — release.
+/// 100,000 inputs of each kind — release.
 #[test]
 #[ignore]
 fn random_inputs_100k() {

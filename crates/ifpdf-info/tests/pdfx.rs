@@ -1,5 +1,5 @@
-//! Brief S1-42: facts for PDF/X over `info` — kinds of `/Info` values (A1), output intents and the
-//! ICC profile (A2), boxes as in the file (A3), XMP (A6).
+//! Facts for PDF/X over `info` — kinds of `/Info` values (A1), output intents and the ICC profile
+//! (A2), boxes as in the file (A3), XMP (A6).
 mod common;
 
 use common::*;
@@ -684,9 +684,9 @@ fn xmp_first_value_and_non_simple() {
 
 #[test]
 fn xmp_empty_element_forms() {
-    // An empty element — by ISO 16684-1 Annex C, C.2.12 (S1-53, diff review P1a, M9; S1-42 read
-    // both forms as empty text): attribute fields (rule 4) — a structure, that is 'not simple
-    // text'; `rdf:value` (rule 1) — the value, other attributes — qualifiers.
+    // An empty element — by ISO 16684-1 Annex C, C.2.12: attribute fields (rule 4) — a
+    // structure, that is 'not simple text'; `rdf:value` (rule 1) — the value, other attributes
+    // — qualifiers.
     let fields = description(r#"<pdf:Trapped pdf:a="True" pdf:b="False"/>"#);
     let (got, notes) = xmp_of(packet(&fields).as_bytes());
     assert_eq!(got, (true, None, None));
@@ -805,8 +805,8 @@ fn xmp_precheck_limits() {
             one_note(&notes, "info.limit", "declaration");
         }
     }
-    // Diff review, M1: `xmlns="…"` — the default namespace, an unprefixed `Trapped` is read;
-    // `z:xmlns="…"` is not a declaration (Namespaces in XML 1.0 §3), refused before parsing.
+    // `xmlns="…"` — the default namespace, an unprefixed `Trapped` is read; `z:xmlns="…"` is
+    // not a declaration (Namespaces in XML 1.0 §3), refused before parsing.
     let trapped = |name: &str| {
         packet(&format!(
             r#"<rdf:Description rdf:about="" {name}="http://ns.adobe.com/pdf/1.3/"><Trapped>True</Trapped></rdf:Description>"#
@@ -856,7 +856,7 @@ fn xmp_streams_and_absence() {
 }
 
 /// B3, synthetic: the profiles of A2 and `rich()` and their `ProfileData` — into the directory
-/// `PDFE_INFO_ICC_DIR` for comparison with Pillow (`docs/tasks/S1-42/method/stand.py icc`).
+/// `PDFE_INFO_ICC_DIR` for comparison with Pillow.
 #[test]
 #[ignore]
 fn icc_samples() {

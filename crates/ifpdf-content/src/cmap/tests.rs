@@ -1,5 +1,5 @@
-//! Parse of a CMap and division of a string (brief S1-41, R1, R2, R13; gs measurements:
-//! `measurements.md`, 'Step 2.1').
+//! Parse of a CMap and division of a string.
+//!
 use std::collections::BTreeSet;
 
 use super::*;
@@ -67,8 +67,8 @@ fn codes(cmap: &CMap, out: &mut BTreeSet<(usize, u64)>) {
     }
 }
 
-/// A1: each of the 141 CMaps of the blob parses; the codes with an entry and their CIDs are as in
-/// the script `method/cmapcount.py` (the count and the FNV-1a fold).
+//
+//
 #[test]
 fn predefined_match_script() {
     let want = include_str!("counts.tsv");
@@ -114,7 +114,7 @@ fn vertical_and_base_shared() {
     assert_eq!((h.wmode, v.wmode), (0, 1));
     assert!(Arc::ptr_eq(v.base.as_ref().unwrap(), &h));
     assert!(load_predefined("UniAKR-UTF16-H").is_none());
-    // `Identity-H`/`-V` are built in (diff review of part 2, Zh1): CID = code, `-V` is WMode 1.
+    // `Identity-H`/`-V` are built in: CID = code, `-V` is WMode 1.
     let ih = load_predefined("Identity-H").unwrap().unwrap();
     let iv = load_predefined("Identity-V").unwrap().unwrap();
     assert_eq!((ih.wmode, iv.wmode), (0, 1));
@@ -249,8 +249,8 @@ fn records_as_gs() {
     );
     assert_eq!(big.cids.wide.len(), 1);
     assert_eq!(cids(&big, "000102 FFFFFF"), [258, 0xFF_FFFF]);
-    // An 8-byte rectangle: the code number + a CID beyond `u64` is CID 0, no overflow (diff review
-    // of part 2, S1).
+    // An 8-byte rectangle: the code number + a CID beyond `u64` is CID 0, no overflow.
+    //
     let eight = stream(
         "1 begincodespacerange <0000000000000000> <FFFFFFFFFFFFFFFF> endcodespacerange\n\
          1 begincidrange <0000000000000000> <FFFFFFFFFFFFFFFF> 1 endcidrange",
@@ -259,7 +259,7 @@ fn records_as_gs() {
 }
 
 /// The limit on 'wide' rectangles covers the whole chain of bases: the code lookup goes along the
-/// chain (diff review of part 2, M1).
+/// chain.
 #[test]
 fn wide_limit_on_chain() {
     let wide = |from: u32, count: u32| {
@@ -279,7 +279,7 @@ fn wide_limit_on_chain() {
 }
 
 /// `usecmap` of the body and broken streams (R5): the operator is skipped; without any mapping, a
-/// truncation and garbage are an error, as an unknown base is (S1-296).
+/// truncation and garbage are an error, as an unknown base is.
 #[test]
 fn base_and_broken() {
     let rk = load_predefined("90ms-RKSJ-H").unwrap().unwrap();
@@ -306,12 +306,12 @@ fn base_and_broken() {
     assert_eq!(stream(&format!("{BYTE}/WMode 1 def")).wmode, 1);
 }
 
-/// The codespace range of the strings of the S1-296 measures.
+//
 const TWO: &str = "1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n";
 
-/// S1-296, measures `s296`…`s296c` (`cut_*`, `jk_bf*`): what stays of a broken stream, with the
-/// repairs that name it. Catches a section without its end word that keeps its complete entries, a
-/// name that ends the section or the parse, and entries lost without a note.
+/// What stays of a broken stream, with the repairs that name it. Catches a section without its end
+/// word that keeps its complete entries, a name that ends the section or the parse, and entries
+/// lost without a note.
 #[test]
 fn broken_streams() {
     let read = |text: &str, string: &str| {
@@ -396,9 +396,9 @@ fn broken_streams() {
     }
 }
 
-/// S1-296, measures `s296b`, `s296c` (`ns_*`, `nd_*`): without a codespace range the entries give
-/// the code lengths. Catches notdef entries left out, first bytes no entry has, and a range as
-/// narrow as the entry when there is one length.
+/// Without a codespace range the entries give the code lengths. Catches notdef entries left out,
+/// first bytes no entry has, and a range as narrow as the entry when there is one length.
+///
 #[test]
 fn code_spaces_from_entries() {
     let cid = |ranges: &str| format!("9 begincidrange\n{ranges}\nendcidrange\n");
@@ -443,9 +443,9 @@ fn code_spaces_from_entries() {
     }
 }
 
-/// S1-296: equal codespace ranges count once, of `[A, B, A]` the last stays, and
-/// [`Decoded::gs_differs`] of an invalid code is as with all three (gs goes by the last range with
-/// the same first byte). Catches the first of equal ranges kept.
+/// Equal codespace ranges count once, of `[A, B, A]` the last stays, and [`Decoded::gs_differs`]
+/// of an invalid code is as with all three (gs goes by the last range with the same first byte).
+/// Catches the first of equal ranges kept.
 #[test]
 fn repeated_code_spaces() {
     let (a, b) = ("<8140> <81FE>", "<813030> <8130FF>");
@@ -462,9 +462,9 @@ fn repeated_code_spaces() {
     assert_ne!(aba.decode(&string), ab.decode(&string));
 }
 
-/// S1-296, measures `s296` and `s296b`: a stream without any mapping that is an error is read by
-/// codes of 4 bytes, CID 0 (`jk_*`, `cut_4`); a valid one (`em_4`) by its codespace range, where
-/// gs differs when that code is shorter.
+/// A stream without any mapping that is an error is read by codes of 4 bytes, CID 0 (`jk_*`,
+/// `cut_4`); a valid one (`em_4`) by its codespace range, where gs differs when that code is
+/// shorter.
 #[test]
 fn no_mapping() {
     let unmapped = CMap::unmapped();
@@ -594,10 +594,10 @@ fn kinds_of(t: &ToUnicode) -> Vec<&'static str> {
         .collect()
 }
 
-/// `ToUnicode::text` (brief S1-77, decisions 2, 5, 7, 13, 14): destinations decode as UTF-16BE
-/// (§9.10.3), `bfrange` strings grow byte by byte without carry, broken destinations and ranges
-/// read as gs 10.08 (research/34 §2.1 a–g, `txt_broken`, m 13) with one `pdf.gs_reading`
-/// warning per kind and map; `get` keeps its S1-41 meaning on the same maps.
+//
+//
+//
+//
 #[test]
 fn tounicode_text() {
     let s = |v: &str| Some((v.to_string(), false));
@@ -789,10 +789,10 @@ fn tounicode_text() {
     assert!(t.weight() < 4 * entries.len(), "{}", t.weight());
 }
 
-/// T4 of brief S1-168, D3 (measure `s1168_cmap`): of the 44 measured names outside Table 116,
-/// exactly the 24 gs reads as `Identity-H` are read so, and none of them is predefined (so the D3
-/// reading is the one taken); `FooBar-Baz` and `Adobe-Korea1-2-V` (`cu_foo`, `cu_v`) stay unknown.
-/// Catches a list wider or narrower than the measured one.
+/// Of the 44 measured names outside Table 116, exactly the 24 gs reads as `Identity-H` are read
+/// so, and none of them is predefined (so the D3 reading is the one taken); `FooBar-Baz` and
+/// `Adobe-Korea1-2-V` (`cu_foo`, `cu_v`) stay unknown. Catches a list wider or narrower than the
+/// measured one.
 #[test]
 fn unknown_names_read_as_identity_h() {
     let mut measured = Vec::new();
@@ -823,10 +823,10 @@ fn unknown_names_read_as_identity_h() {
     assert_eq!(measured.iter().filter(|(_, yes)| *yes).count(), 24);
 }
 
-/// T5 of brief S1-168, D4 (measure `s1168_syn`, `tu_range`; gs `txtwrite` writes `ABXYEZQ` for
-/// `ABCDEFG`): a `bfrange` whose destination is a name, and a name item of a destination array,
-/// are skipped; the other ranges, the other item and the `bfchar` stay, with one warning. Catches
-/// the whole-map refusal and a wrong item index.
+/// A `bfrange` whose destination is a name, and a name item of a destination array, are skipped;
+/// the other ranges, the other item and the `bfchar` stay, with one warning. Catches the
+/// whole-map refusal and a wrong item index.
+///
 #[test]
 fn tounicode_name_destinations_skipped() {
     let map = |range: &str| {
@@ -867,10 +867,10 @@ fn tounicode_name_destinations_skipped() {
     );
 }
 
-/// S1-296 measure `s296b` (`tu_int`, `tu_nest`, `tu_cut`; gs `txtwrite` writes `XY` and `X`): an
-/// array item that is no string is skipped, a nested array as one item, and a map that breaks off
-/// keeps its closed sections; one warning each. Catches a refusal of the whole map, a string of a
-/// nested array taken for the next code, and an entry of the broken section kept.
+/// An array item that is no string is skipped, a nested array as one item, and a map that breaks
+/// off keeps its closed sections; one warning each. Catches a refusal of the whole map, a string
+/// of a nested array taken for the next code, and an entry of the broken section kept.
+///
 #[test]
 fn tounicode_broken_parts_skipped() {
     let char = "1 beginbfchar\n<0024> <0058>\nendbfchar\n";
@@ -906,5 +906,40 @@ fn tounicode_broken_parts_skipped() {
         }
         assert_eq!(t.warnings().len(), 1, "{name}: {:?}", t.warnings());
         assert!(t.warnings()[0].text.contains(what), "{}", t.warnings()[0]);
+    }
+}
+
+/// The inverted map answers as [`ToUnicode::find`] for every scalar: growing ranges of one unit
+/// and of a surrogate pair, from an offset inside the entry on, whose last byte wraps without a
+/// carry, entries that overlap, a scalar of two codes, a destination of two scalars. Catches a
+/// run past the wrap, a wrong order of codes, a surrogate as a scalar.
+#[test]
+fn the_inverted_map_answers_as_find() {
+    let maps = [
+        "2 beginbfrange <0010> <0FFF> <00F0> <0100> <01FF> <0410> endbfrange \
+         3 beginbfchar <0012> <0066006C> <0200> <0041> <0201> <0041> endbfchar",
+        "1 beginbfrange <0000> <FFFF> <D7F0> endbfrange 1 beginbfchar <0000> <FFFD> endbfchar",
+        "1 beginbfrange <0000> <FFFF> <D83DDE00> endbfrange \
+         1 beginbfrange <0000> <0005> <0041> endbfrange",
+        "1 beginbfrange <00000000> <000FFFFD> <D8F0DBF0> endbfrange \
+         1 beginbfrange <0000> <0001> <0061> endbfrange",
+        "1 beginbfrange <00> <FF> <80> endbfrange 1 beginbfchar <0041> <D83D> endbfchar",
+    ];
+    for entries in maps {
+        let map = load_tounicode(&body(entries)).unwrap();
+        let mut steps = 0;
+        let inverse = map
+            .inverted(&mut |items, _| {
+                steps += items;
+                Ok(())
+            })
+            .unwrap();
+        let mut found = 0;
+        for c in (0..=0x2_FFFFu32).filter_map(char::from_u32) {
+            let answer = map.find(c);
+            found += usize::from(answer.is_some());
+            assert_eq!(inverse.find(c), answer, "{entries}: U+{:04X}", u32::from(c));
+        }
+        assert!(found > 0 && steps > 0, "{entries}");
     }
 }

@@ -105,16 +105,16 @@ impl Content {
     }
 }
 
-/// How an inline image ends (S1-309-P2, measures `inline` and `ends`). ISO 32000-2 §8.9.7: `L` or
-/// `Length` is the length of the data between `ID` and `EI`, and those bytes are stream data;
-/// §7.3.8.2: too much or too little of them is an error. The rows are tried in this order.
+/// How an inline image ends. ISO 32000-2 §8.9.7: `L` or `Length` is the length of the data
+/// between `ID` and `EI`, and those bytes are stream data; §7.3.8.2: too much or too little of
+/// them is an error. The rows are tried in this order.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Row {
     /// `EI` follows the data: the W·H bytes of an unfiltered image whatever `/L` says, or the
     /// bytes before the first `EI` of a filtered image or one of unknown length (`/L` unread).
     Whole,
     /// `EI` after the W·H bytes is glued to an operator without operands, the span of that
-    /// operator (D3 (g) of S1-149, measure `s1149_a`, `g_eiq`: gs reads `EIQ` as `EI Q`).
+    /// operator (gs reads `EIQ` as `EI Q`).
     Glued { from: usize, to: usize },
     /// `/L` holds (`EI` after optional white-space at its end) and is less than W·H: the data are
     /// those bytes, drawn as short data.
@@ -123,7 +123,7 @@ pub(crate) enum Row {
     /// are data and not run as operators, as gs does.
     Excess(usize),
     /// The first `EI` comes before the W·H bytes: they are taken past it, or up to the end of the
-    /// stream (rule I of S1-96, measures `s196_e1_tail`).
+    /// stream.
     PastEi,
     /// No `EI` before the next `BI` or before the end of a stream that goes on: the content is
     /// read on right after the W·H bytes, as gs.

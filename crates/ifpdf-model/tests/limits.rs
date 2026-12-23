@@ -70,10 +70,10 @@ fn heavy_root_resources_and_fifty_thousand_pages() {
     assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
 }
 
-/// Four heavy source nodes (the advocate's measurement, item 5): a root with `/Resources` of
-/// 990,000 items, under it nodes with MediaBox, CropBox and `/Rotate`, each with `/Junk` of
-/// 990,000; 10,000 pages in intermediate nodes of 100. `page(n)` does not read the nodes anew:
-/// `open` and `page(n)` of all pages — under 5 s.
+/// Four heavy source nodes: a root with `/Resources` of 990,000 items, under it nodes with
+/// MediaBox, CropBox and `/Rotate`, each with `/Junk` of 990,000; 10,000 pages in intermediate
+/// nodes of 100. `page(n)` does not read the nodes anew: `open` and `page(n)` of all pages —
+/// under 5 s.
 #[test]
 #[ignore]
 fn four_heavy_source_nodes() {
@@ -144,10 +144,10 @@ fn four_heavy_source_nodes() {
     assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
 }
 
-/// The same four heavy nodes at `cache_items: 0` (brief S1-32, A2): the holder of the root's
-/// inherited direct `/Resources` is pinned at open, the boxes and `/Rotate` of the nodes are raw
-/// values of the entries. For `page(n)` of all pages there are exactly 10,000 `File::get` parses —
-/// the page objects, without nodes.
+/// The same four heavy nodes at `cache_items: 0`: the holder of the root's inherited direct
+/// `/Resources` is pinned at open, the boxes and `/Rotate` of the nodes are raw values of the
+/// entries. For `page(n)` of all pages there are exactly 10,000 `File::get` parses — the page
+/// objects, without nodes.
 #[test]
 #[ignore]
 fn four_heavy_source_nodes_uncached() {

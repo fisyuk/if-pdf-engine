@@ -1,5 +1,5 @@
-//! S1-57 P3, step 1: the annotation step of `run` (`Plan::annotations`) — its place among the
-//! steps (S1-308 P2, D5), one `/LastModified`, atomicity, the report (brief S1-57 P3, Pr1–Pr6).
+//! The annotation step of `run` (`Plan::annotations`) — its place among the steps, one
+//! `/LastModified`, atomicity, the report.
 #[path = "../../ifpdf-content/tests/edit_annots_inputs/mod.rs"]
 mod inputs;
 
@@ -70,7 +70,7 @@ fn colors() -> ColorTarget {
 /// A page with `/CS0` (ICCBased RGB, object 5) and the content `content`; in `/Annots` — `Polygon`
 /// (object 6, outside D) with flags `flags` and an appearance (object 7) `view` in `/CS0` and
 /// `Square` as a direct dictionary with `/C`, `/IC` and an appearance (object 8) — the gs mode
-/// leaves it (the guard of S1-72 P2).
+/// leaves it.
 fn polygon_doc(page_extra: &str, content: &str, flags: u32, view: &str) -> Vec<u8> {
     let cs = "/ColorSpace << /CS0 [/ICCBased 5 0 R] >>";
     inputs::pdf(
@@ -149,9 +149,9 @@ fn plates(doc: &Document, bits: ifpdf_render::Bits) -> Vec<Vec<u16>> {
 }
 
 /// A page with `content`, a spot space `/CS1` and `/G` (`/ca 0.5`) in its resources and, in
-/// `/Annots`, a `Link` with a border and a `Square`, both of colour `color` and without `/AP`
-/// (S1-308 P2, T1); `page` and `catalog` are extra keys, `more` further items of `/Annots` and
-/// their objects, from number 7.
+/// `/Annots`, a `Link` with a border and a `Square`, both of colour `color` and without `/AP`;
+/// `page` and `catalog` are extra keys, `more` further items of `/Annots` and their objects,
+/// from number 7.
 fn own_doc(
     color: &str,
     content: &str,
@@ -258,8 +258,8 @@ fn seen(doc: &Document) -> (Vec<ifpdf_model::Dict>, BTreeSet<String>) {
 
 /// Pr1. 'Together = in sequence': `run(colors + annotations)` gives the same bytes as
 /// `run(colors)` and then `annots::apply`; the render equals 'annotations, then colour'. The
-/// drawings of the engine's own are page content for every later step (S1-308 P2, T1): the bytes
-/// are those of `annots::apply` and then the step.
+/// drawings of the engine's own are page content for every later step: the bytes are those of
+/// `annots::apply` and then the step.
 #[test]
 fn together_equals_colors_then_annotations() {
     let input = pr1();
@@ -310,8 +310,8 @@ fn together_equals_colors_then_annotations() {
         }
     }
 
-    // S1-308 P2, T1: a row per term of the condition of D5 but `inks`: that step changes only
-    // Separation and DeviceN, and no drawing holds them, so both orders give the same bytes.
+    // A row per term of the condition of D5 but `inks`: that step changes only Separation and
+    // DeviceN, and no drawing holds them, so both orders give the same bytes.
     let spot = "/CS1 cs 1 scn 0 100 50 50 re f";
     let through = "/G gs 1 0 0 rg 60 40 60 80 re f";
     let mut rows = Vec::new();
@@ -431,7 +431,7 @@ fn one_last_modified_for_both_steps() {
 /// Pr3. Atomicity: an annotation refusal with `colors` and a colour refusal with `annotations` —
 /// the document is the old one; a refusal with an object has a place (R2). The annotation refusal:
 /// an appearance without `/BBox`. A colour refusal after the annotations are written takes them
-/// back (S1-308 P2, T2).
+/// back.
 #[test]
 fn refusal_of_either_step_leaves_document() {
     let input = own_doc(
@@ -675,10 +675,10 @@ fn annotations_alone_equal_apply() {
     }
 }
 
-/// S1-72 P2, the `false` cases of its T6, T7 and T10 (moved from `annot_colors.rs` with S1-211):
-/// the conversion leaves the colour entries of annotations, fields and the form untouched, and
+/// The conversion leaves the colour entries of annotations, fields and the form untouched, and
 /// refuses `/NeedAppearances true` where a widget's rebuilt appearance would give a colour outside
 /// the model.
+///
 mod entries {
     use std::collections::BTreeSet;
     use std::sync::Arc;
@@ -886,9 +886,9 @@ mod entries {
         }
     }
 
-    /// T10. The seam with the S1-59 P3 flatten (moved to S1-52 P1b, bundle 9): `Square` 6 stamped
-    /// into the raster is removed from the page; the hidden (`/F 2`) `Square` 8 is not drawn and
-    /// stays with its `/C` as it was.
+    /// T10. `Square` 6 stamped into the raster is removed from the page; the hidden (`/F 2`)
+    /// `Square` 8 is not drawn and stays with its `/C` as it was.
+    ///
     #[test]
     fn t10_with_flatten() {
         let input = pdf(
@@ -906,7 +906,7 @@ mod entries {
             ],
         );
         let mut target = target(Model::Cmyk);
-        // S1-59 P3, R4 (6): the flatten raster is built with BPC.
+        // The flatten raster is built with BPC.
         target.bpc = true;
         let mut plan = Plan::default();
         plan.colors = Some(target);
@@ -937,10 +937,10 @@ mod entries {
         assert_eq!(c_len(&found[0]), 3);
     }
 
-    /// S1-263 P2, ruling after diff review 1: an `/Annots` entry without `/Subtype` (Table 166),
-    /// which the page run leaves out, refuses the conversion and the black paint alone with the
-    /// error of the annotation list, not a silent skip that leaves the `/D` stream of the `Square`
-    /// beside it unconverted; the document unchanged (T14).
+    /// An `/Annots` entry without `/Subtype` (Table 166), which the page run leaves out, refuses
+    /// the conversion and the black paint alone with the error of the annotation list, not a
+    /// silent skip that leaves the `/D` stream of the `Square` beside it unconverted; the document
+    /// unchanged (T14).
     #[test]
     fn entry_without_subtype_refuses_the_walk_of_uncalled_streams() {
         let input = pdf(

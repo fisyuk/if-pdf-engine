@@ -1,4 +1,4 @@
-"""Character sets for subsetting Noto Sans CJK (brief S1-41, section 'Delivery size').
+"""Character sets for subsetting Noto Sans CJK.
 
 Writes files of Unicode code points (one per line, `U+XXXX`) into the folder OUT:
   jis0208.txt  — JIS X 0208 (all two-byte EUC-JP codes without the 0x8F prefix)

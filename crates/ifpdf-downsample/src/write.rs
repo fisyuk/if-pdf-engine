@@ -1,8 +1,8 @@
-//! Writing in one `Document::edit_pages` transaction (brief S1-56, P2, step 4; T18).
+//! Writing in one `Document::edit_pages` transaction (T18).
 //!
 //! An image XObject — `Batch::put` to the same number; then, in the same transaction, — freeing
 //! everything live outside what is reachable from the trailer by the state of `Batch::store` (what
-//! became unreachable and what was unreachable in the input), as S1-55 R7: a walk over value
+//! became unreachable and what was unreachable in the input): a walk over value
 //! references, without recursion, with a limit.
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 

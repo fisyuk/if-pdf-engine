@@ -1,7 +1,7 @@
-//! Render of an edit (brief S1-26, A4 'Annotations' — gs draws the `/AP` of a new annotation; an
-//! edit by span). The own render — always; gs 10.08.0 — on macOS through the `gsref` cache
-//! (`common::gs_ready`). The render of an overprint ('Over and under') is in the product,
-//! `pdfe-overlay/tests/render.rs` (brief S1-62, P-D2).
+//! Render of an edit (an edit by span). The own render — always; gs 10.08.0 — on macOS through
+//! the `gsref` cache (`common::gs_ready`). The render of an overprint ('Over and under') is in
+//! the product, `pdfe-overlay/tests/render.rs`.
+//!
 mod common;
 
 use ifpdf_model::{Dict, EditOptions, Name, ObjId, Object, SaveOptions};

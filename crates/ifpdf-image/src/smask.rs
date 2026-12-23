@@ -1,6 +1,6 @@
-//! The `/SMask` of an image: one reading for the render and the document transforms (brief S1-263
-//! P6-5), and the mask samples, which are those of the same stream opened as a separate DeviceGray
-//! image, with its own sizes (brief S1-56, P1, step 4; T5).
+//! The `/SMask` of an image: one reading for the render and the document transforms, and the mask
+//! samples, which are those of the same stream opened as a separate DeviceGray image, with its own
+//! sizes (T5).
 //!
 //! `/SMask` has no drawing events, and `ifpdf_content::Image` has closed fields, so the mask event
 //! is a clone of the parent's event with the image fields replaced by the mask's: the DeviceGray
@@ -41,13 +41,13 @@ pub enum Soft {
     /// Absent or not a stream, and an inline image's `/SMask` (8.9.7): gs ignores it (§8.6).
     Ignored,
     /// A name, which ISO 32000-2 Table 87 forbids (a stream): the image is drawn without a soft
-    /// mask, as gs draws it (S1-263 P1-4, measures `p1`, `p1b`, `p1e`), with the `pdf.content` note
-    /// ([`SMASK_NAME`]) and a `mask_dropped` record.
+    /// mask, as gs draws it, with the `pdf.content` note ([`SMASK_NAME`]) and a `mask_dropped`
+    /// record.
     Dropped(&'static str),
     /// A kind without a model (`R10+`): JPX `/SMaskInData`.
     Unmodeled(&'static str),
-    /// A soft-mask image the standard forbids (Tables 143, 87, 5; brief S1-252, D2): the image is
-    /// not drawn, the note names the clause (`pdf.content`).
+    /// A soft-mask image the standard forbids (Tables 143, 87, 5): the image is not drawn, the
+    /// note names the clause (`pdf.content`).
     Forbidden(String),
     /// The mask image (DeviceGray), `/Matte` as numbers and the notes of a forbidden key read as
     /// gs reads it: `/BitsPerComponent` absent ([`SMASK_NO_BPC`]), `/Matte` read as absent
@@ -57,13 +57,13 @@ pub enum Soft {
 
 /// The `/SMask` of `image` (§8.6): a stream — the mask image in DeviceGray with its own `/Width`,
 /// `/Height`, `/BitsPerComponent`, `/Filter`, `/Decode`; a name — drawn without the soft mask,
-/// as gs (S1-263 P1-4); anything else — gs ignores it. `SMaskInData` — `R10+` (the S1-17 decoder
-/// does not output the JPX alpha channel). An error is that of reading objects
-/// ([`Error::Pdf`]).
+/// as gs; anything else — gs ignores it. `SMaskInData` — `R10+`. An error is that of reading
+/// objects ([`Error::Pdf`]).
+///
 pub fn read(doc: &Document, image: &Image) -> Result<Soft, Error> {
     // ISO 32000-2 8.9.7: an inline image's entries other than those of Table 91 "shall be
-    // ignored", and `/SMask` is not among them: drawn without it, no note (brief S1-263 P2-4; gs
-    // draws it so, measures `p2`, `p2b`). The content reaches no such return today.
+    // ignored", and `/SMask` is not among them: drawn without it, no note (gs draws it so,
+    // measures `p2`, `p2b`). The content reaches no such return today.
     let Src::Value(value) = &image.dict else {
         return Ok(Soft::Ignored);
     };
@@ -85,7 +85,7 @@ pub fn read(doc: &Document, image: &Image) -> Result<Soft, Error> {
         }
     };
     let stream = match entry {
-        // Past a reference chain (ISO 32000-2 §7.3.10; S1-180 D2, `im_smask`); a loop refuses.
+        // Past a reference chain (ISO 32000-2 §7.3.10); a loop refuses.
         Object::Ref(id) => match doc.value(match doc.follow(*id)? {
             ifpdf_model::Chain::End(end) => end,
             ifpdf_model::Chain::Loop(at) => {
@@ -126,10 +126,10 @@ pub fn read(doc: &Document, image: &Image) -> Result<Soft, Error> {
         })
     };
     // Table 143: `/ColorSpace` DeviceGray, `/ImageMask` false or absent, no `/Mask` and no
-    // `/SMask`; the gs measure of each (`smask_bad.*`) draws no twin: not drawn (D2). S1-263 P1-3
-    // (measure `p1`: `smask_now`, `smask_bpc3`, `smask_fnum`, gs draws nothing): so are `/Width`,
-    // `/Height` (Table 87), `/BitsPerComponent` outside 1, 2, 4, 8, 16 (Table 87) and `/Filter`
-    // (Table 5).
+    // `/SMask`; the gs measure of each (`smask_bad.*`) draws no twin: not drawn (D2). So are
+    // `/Width`, `/Height` (Table 87), `/BitsPerComponent` outside 1, 2, 4, 8, 16 (Table 87) and
+    // `/Filter` (Table 5).
+    //
     let forbidden = |what: &str, clause: &str| {
         Ok(Soft::Forbidden(format!(
             "image /SMask: {what} (ISO 32000-2 {clause}): the image is not drawn"
@@ -161,10 +161,10 @@ pub fn read(doc: &Document, image: &Image) -> Result<Soft, Error> {
     let Some(height) = number(b"Height")? else {
         return forbidden("/Height is absent or not a number", "Table 87");
     };
-    // Table 143: `/BitsPerComponent` is required. gs reads a mask without it at 1 bit, no message
-    // (S1-263 measures `table_p1_3`, `p1h`), an allowed twin: so read, with the note, no record
-    // (D2; coordinator's ruling at the step 3 stop). Null is absent (7.3.9); another non-number is
-    // outside 1, 2, 4, 8, 16 (Table 87).
+    // Table 143: `/BitsPerComponent` is required. gs reads a mask without it at 1 bit, no message,
+    // an allowed twin: so read, with the note, no record (D2). Null is absent (7.3.9); another
+    // non-number is outside 1, 2, 4, 8, 16 (Table 87).
+    //
     let mut notes = Vec::new();
     let bits = match sdict
         .get(b"BitsPerComponent")
@@ -205,8 +205,8 @@ pub fn read(doc: &Document, image: &Image) -> Result<Soft, Error> {
         }
     }
     // Table 144: `/Matte` is an array of numbers. One holding another item, or that is no array,
-    // is read as absent, as the gs measures draw it (`matte_bad.type`; S1-252-P3c measure
-    // `review`, `matte_{num,name,dict}`; D2); null is absent (7.3.9).
+    // is read as absent, as the gs measures draw it (`matte_bad.type`; D2); null is absent
+    // (7.3.9).
     let matte = match sdict.get(b"Matte") {
         Some(object) => match resolve(object)? {
             Some(Object::Array(items)) => {

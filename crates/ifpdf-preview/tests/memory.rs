@@ -1,15 +1,15 @@
-//! T2 of brief S1-181 P1: what `proof_image_max_k` holds. The reference is `render_rows` of the
-//! same options into a sink that drops its rows, with `limits.memory` less `own_memory` as the
-//! preview's loop over k sets it (one pass in both). The new function may hold on top of it the
-//! image and buffers of a few rows: its live peak is at most the reference's plus w × h ×
-//! channels plus 1 MiB, and the blocks of at least w × h bytes allocated during the call are the
-//! reference's plus one (the image). A whole composite, ink composite, alpha or sRGB, or a copy of
-//! the image, kept or dropped before the return, is one block more.
+//! What `proof_image_max_k` holds. The reference is `render_rows` of the same options into a sink
+//! that drops its rows, with `limits.memory` less `own_memory` as the preview's loop over k sets
+//! it (one pass in both). The new function may hold on top of it the image and buffers of a few
+//! rows: its live peak is at most the reference's plus w × h × channels plus 1 MiB, and the blocks
+//! of at least w × h bytes allocated during the call are the reference's plus one (the image). A
+//! whole composite, ink composite, alpha or sRGB, or a copy of the image, kept or dropped before
+//! the return, is one block more.
 //!
-//! T2 additions of brief S1-181 P2: `proof_rows_max_k` and `device_rows_max_k` into a consumer that
-//! drops its rows hold no image. Against the same kind of reference (for the device, `render_rows`
-//! with `device_max_k`'s options and `limits.memory` less `device_memory`) the large blocks are the
-//! reference's, and the live peak is at most the reference's plus the row buffers plus 1 MiB.
+//! `proof_rows_max_k` and `device_rows_max_k` into a consumer that drops its rows hold no image.
+//! Against the same kind of reference (for the device, `render_rows` with `device_max_k`'s options
+//! and `limits.memory` less `device_memory`) the large blocks are the reference's, and the live
+//! peak is at most the reference's plus the row buffers plus 1 MiB.
 #![allow(unsafe_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};

@@ -1,6 +1,6 @@
-//! The cancel of a render (brief S1-174, T3, T4): another thread sets the flag of
-//! `Options::cancel` 50 ms after the start, and the render returns `render.cancelled` within 5 s
-//! of it. A watchdog of 60 s turns a hang into a failure of the test.
+//! The cancel of a render: another thread sets the flag of `Options::cancel` 50 ms after the
+//! start, and the render returns `render.cancelled` within 5 s of it. A watchdog of 60 s turns a
+//! hang into a failure of the test.
 
 mod common;
 
@@ -34,9 +34,9 @@ fn fills() -> Vec<u8> {
     Pdf::new("0 0 612 792", &content).bytes()
 }
 
-/// The pages of brief S1-188, T3: `r` copies of `paint` over a 612 × 792 pt page, with
-/// `resources` and the objects from number 5. With fewer than 1024 operators in all the interpreter
-/// never polls, so only a poll inside one operator stops the run.
+/// `r` copies of `paint` over a 612 × 792 pt page, with `resources` and the objects from number 5.
+/// With fewer than 1024 operators in all the interpreter never polls, so only a poll inside one
+/// operator stops the run.
 fn heavy(paint: &str, r: usize, resources: &str, objects: Vec<Vec<u8>>) -> Vec<u8> {
     let mut pdf = Pdf::new("0 0 612 792", &paint.repeat(r));
     pdf.resources = resources.into();
@@ -44,7 +44,7 @@ fn heavy(paint: &str, r: usize, resources: &str, objects: Vec<Vec<u8>>) -> Vec<u
     pdf.bytes()
 }
 
-/// A radial shading over the page, the label's path through `patch::Filler` (brief S1-188).
+/// A radial shading over the page, the label's path through `patch::Filler`.
 const RADIAL: &str = "/Shading << /Sh0 << /ShadingType 3 /ColorSpace /DeviceRGB \
                       /Coords [306 396 0 306 396 500] /Function << /FunctionType 2 /Domain [0 1] \
                       /C0 [1 0 0] /C1 [0 0 1] /N 1 >> /Extend [true true] >> >>";
@@ -99,9 +99,9 @@ fn cancel_band_pipeline_four_threads() {
     );
 }
 
-/// Brief S1-188, T3: 150 `sh` operators of type 3 over the page at 300 ppi, about 0.2 s each in a
-/// debug build (30 s in all); each is one operator whose rows the shading fill writes, so only the
-/// poll in `Canvas::count` stops it (R3).
+/// 150 `sh` operators of type 3 over the page at 300 ppi, about 0.2 s each in a debug build (30 s
+/// in all); each is one operator whose rows the shading fill writes, so only the poll in
+/// `Canvas::count` stops it (R3).
 #[test]
 fn cancel_inside_one_shading_radial() {
     let page = heavy("/Sh0 sh\n", 150, RADIAL, vec![]);
@@ -113,8 +113,8 @@ fn cancel_inside_one_shading_radial() {
     );
 }
 
-/// A tiling pattern of 3 pt cells, each holding a red circle of radius 1.2 pt (brief S1-188, the
-/// `tiling` case of step 2), as object 5.
+/// A tiling pattern of 3 pt cells, each holding a red circle of radius 1.2 pt, as object 5.
+///
 fn cells() -> Vec<u8> {
     stream(
         "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 3 3] /XStep 3 \
@@ -124,10 +124,10 @@ fn cells() -> Vec<u8> {
     )
 }
 
-/// Brief S1-188, T3: 75 full-page fills of the tiling pattern at 432 ppi (18-pixel cells), about
-/// 0.32 s each in a debug build (24 s in all), at most 825 operators with the cell's. Each fill is
-/// one replication of the cell over every row of the page, so only the poll per row of
-/// `Band::periodic` stops it (R4).
+/// 75 full-page fills of the tiling pattern at 432 ppi (18-pixel cells), about 0.32 s each in a
+/// debug build (24 s in all), at most 825 operators with the cell's. Each fill is one replication
+/// of the cell over every row of the page, so only the poll per row of `Band::periodic` stops it
+/// (R4).
 #[test]
 fn cancel_inside_one_tiling() {
     let page = heavy(

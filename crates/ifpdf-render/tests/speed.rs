@@ -1,7 +1,7 @@
-//! A8: speed (brief S1-14; the colour pages are S1-15, the image pages S1-17). Three heavy
-//! synthetic A4 pages at 300 and 600 ppi: the own render (opening, census, run, planes) against gs
-//! with the reference recipe (`tiffsep`, recipe R13, the whole process). `#[ignore]`, release, one
-//! at a time:
+//! A8: speed. Three heavy synthetic A4 pages at 300 and 600 ppi: the own render (opening, census,
+//! run, planes) against gs with the reference recipe (`tiffsep`, recipe R13, the whole process).
+//! `#[ignore]`, release, one at a time:
+//!
 //!
 //! ```sh
 //! cargo test --release -p ifpdf-render --test speed -- --ignored --nocapture --test-threads=1
@@ -121,9 +121,9 @@ fn interpreter_time() {
     }
 }
 
-/// Three pages of A8 S1-15 (A4, 10 000 fills each with random rectangles, the seed is in the test):
-/// random DeviceRGB; Separation through type 4; DeviceN with 20 spot colourants under overprint
+/// Random DeviceRGB; Separation through type 4; DeviceN with 20 spot colourants under overprint
 /// (OPM 1).
+///
 fn color_pages() -> [(&'static str, Vec<u8>); 3] {
     const A4: &str = "0 0 595.28 841.89";
     let mut rng = Lcg(0x5115_a8a8);
@@ -194,9 +194,9 @@ fn color_pages() -> [(&'static str, Vec<u8>); 3] {
     ]
 }
 
-/// A8 (brief S1-15): the colour pages at 300 and 600 ppi against `gs tiffsep` with the reference
-/// recipe and the profiles `gsref.txt` (the whole process, one gs at a time): the goal is not
-/// slower than gs; twice as slow or more is a stop with a profile.
+/// The colour pages at 300 and 600 ppi against `gs tiffsep` with the reference recipe and the
+/// profiles `gsref.txt` (the whole process, one gs at a time): the goal is not slower than gs;
+/// twice as slow or more is a stop with a profile.
 #[test]
 #[ignore]
 fn color_pages_against_gs() {
@@ -268,8 +268,8 @@ fn color_pages_against_gs() {
     );
 }
 
-/// The picture of A8 S1-17: smooth waves and noise (the seed is in the test), `n` components by
-/// rows.
+/// Smooth waves and noise (the seed is in the test), `n` components by rows.
+///
 fn picture(width: usize, height: usize, n: usize, seed: u64) -> Vec<u8> {
     let mut rng = Lcg(seed);
     let mut out = Vec::with_capacity(width * height * n);
@@ -308,11 +308,11 @@ fn jpx_97(dir: &std::path::Path, width: usize, height: usize, rgb: &[u8]) -> Vec
     std::fs::read(jp2).unwrap()
 }
 
-/// Pages of A8 S1-17 (A4): DCT 4:2:0 over the whole page (2480 × 3508, DeviceRGB); the same
-/// snapshot in JPX 9/7; CMYK 16 bits uncompressed over the whole page (2480 × 3508); 10 000 small
-/// tilted images (16 × 16 gray, random rotation and scale); an enlargement with `/Interpolate`
-/// (CMYK 128 × 180 over the whole page); 8 JPX repeats on a sheet (a 2 × 4 grid, each `Do`
-/// decompresses anew: there is no cache of the decompressed data, diff review of part 3, item 3).
+/// DCT 4:2:0 over the whole page (2480 × 3508, DeviceRGB); the same snapshot in JPX 9/7; CMYK 16
+/// bits uncompressed over the whole page (2480 × 3508); 10 000 small tilted images (16 × 16 gray,
+/// random rotation and scale); an enlargement with `/Interpolate` (CMYK 128 × 180 over the whole
+/// page); 8 JPX repeats on a sheet (a 2 × 4 grid, each `Do` decompresses anew: there is no cache
+/// of the decompressed data).
 fn image_pages(dir: &std::path::Path) -> Vec<(&'static str, Vec<u8>)> {
     const A4: &str = "0 0 595.28 841.89";
     let full = "q 595.28 0 0 841.89 0 0 cm /Im Do Q";
@@ -419,9 +419,9 @@ fn image_pages(dir: &std::path::Path) -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
-/// A8 (brief S1-17): the image pages at 300 and 600 ppi against `gs tiffsep` with the reference
-/// recipe and the profiles `gsref.txt` (the whole process, one gs at a time; the gs time is M10).
-/// The goal is not slower than gs; twice as slow or more is a stop with a profile.
+/// The image pages at 300 and 600 ppi against `gs tiffsep` with the reference recipe and the
+/// profiles `gsref.txt` (the whole process, one gs at a time; the gs time is M10). The goal is
+/// not slower than gs; twice as slow or more is a stop with a profile.
 #[test]
 #[ignore]
 fn image_pages_against_gs() {
@@ -499,12 +499,12 @@ fn image_pages_against_gs() {
     );
 }
 
-/// K5 of S1-138 (D6, "Where P is read"): a document of 20 pages, each a full-page fill in one
-/// shared ICCBased `/N 4` space with the ISO Coated v2 profile `/FlateDecode` (N = P, so the
-/// drawing is as before and the only new work is the header read, a whole decode of the profile
-/// per page), at 72 ppi: the own render of the 20 pages against `gs -sDEVICE=tiff32nc -r72` of the
-/// file with the reference profiles, best of three, and `R` = 20 × the best of three decodes of
-/// the profile stream. Prints own, gs, own/gs and (own − R)/gs.
+/// A document of 20 pages, each a full-page fill in one shared ICCBased `/N 4` space with the ISO
+/// Coated v2 profile `/FlateDecode` (N = P, so the drawing is as before and the only new work is
+/// the header read, a whole decode of the profile per page), at 72 ppi: the own render of the 20
+/// pages against `gs -sDEVICE=tiff32nc -r72` of the file with the reference profiles, best of
+/// three, and `R` = 20 × the best of three decodes of the profile stream. Prints own, gs, own/gs
+/// and (own − R)/gs.
 #[test]
 #[ignore]
 fn icc_header_read_against_gs() {

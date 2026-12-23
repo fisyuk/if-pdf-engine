@@ -1,14 +1,14 @@
-//! The page colourants are the `tiffsep` plates (brief S1-12, item 7; K1, E1).
+//! The page colourants are the `tiffsep` plates (K1, E1).
 //!
 //! A spot colourant is registered when a space with it is set. Before the first registration (or
 //! the first setting of `All`) the run looks through the page resources once and finds the capacity
 //! N: the number of different spot colourant names by the gs count. gs leaves a colourant beyond N
 //! off its separation; the engine registers it like any other, with a `pdf.gs_limit` note (ISO
-//! 32000-2 §8.6.6.5; brief S1-172, D8), except a colourant of a DeviceN that names `All`, which is
-//! discarded (class G, S1-148), and, under the gs reading, a colourant of a colour space written in
-//! an inline image, which §8.9.7 forbids there, discarded with a `pdf.gs_reading` note (brief
-//! S1-201, D1). Which names are registered and counted is the gs rules (brief S1-15, R10 items 1–3;
-//! `research/23` §1.1, §1.3, §1.4), not `color::spot()`.
+//! 32000-2 §8.6.6.5), except a colourant of a DeviceN that names `All`, which is discarded (class
+//! G), and, under the gs reading, a colourant of a colour space written in an inline image, which
+//! §8.9.7 forbids there, discarded with a `pdf.gs_reading` note. Which names are registered and
+//! counted is the gs rules, not `color::spot()`.
+//!
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -21,20 +21,20 @@ use crate::read::{number, resolve};
 use crate::run::Run;
 use crate::space::{Node, declared, parse};
 
-/// gs sets at most 60 spot colourants (`-dMaxSpots`, S1-13, Z1).
+/// gs sets at most 60 spot colourants (`-dMaxSpots`).
 const MAX_SPOTS: usize = 60;
 
 /// From what number of spot colourants a space is remembered as registered: smaller ones are
 /// registered again in O(the number of spot colourants), without memory per call.
 const REMEMBER: usize = 8;
 
-/// `/Alternate` links of not processed ICCBased spaces the registration follows (S1-50
-/// C7): as the painting, ≤ 8 deep.
+/// `/Alternate` links of not processed ICCBased spaces the registration follows: as
+/// the painting, ≤ 8 deep.
 const ICC_LINKS: usize = 8;
 
-/// The next link of an ICCBased `/Alternate` chain (S1-50 C7; ISO 32000-2 Table 65): the
-/// alternate that paints when the profile is not processed — not Pattern, with `/N`
-/// components — by its registering space.
+/// The next link of an ICCBased `/Alternate` chain (ISO 32000-2 Table 65): the alternate
+/// that paints when the profile is not processed — not Pattern, with `/N` components —
+/// by its registering space.
 fn icc_next(space: &ColorSpace) -> Option<&ColorSpace> {
     match space {
         ColorSpace::IccBased {
@@ -61,11 +61,11 @@ fn icc_follow(mut owner: &ColorSpace, links: usize) -> &ColorSpace {
     owner
 }
 
-/// The first registration of a spot colourant (brief S1-15, R10 item 11): the space, the component
-/// and the intent at the moment of setting. The CMYK equivalent of the spot colourant is taken by
-/// it; the intent is that of the setting, not of the painting (measurement
-/// `docs/tasks/S1-15/method/m_equiv.py`: `/Perceptual ri` before `cs` changes `%%SeparationColor`,
+/// The first registration of a spot colourant: the space, the component and the intent at the
+/// moment of setting. The CMYK equivalent of the spot colourant is taken by it; the intent is that
+/// of the setting, not of the painting (`/Perceptual ri` before `cs` changes `%%SeparationColor`,
 /// after `cs` it does not).
+///
 #[derive(Clone, Debug)]
 pub struct First {
     /// The Separation or DeviceN whose setting registered the spot colourant; for a `/Colorants`
@@ -75,8 +75,8 @@ pub struct First {
     pub component: usize,
     /// The intent (`ri`, `/RI`) at the moment of registration.
     pub intent: Name,
-    /// `/UseBlackPtComp` at registration (S1-50 landing 8: the BPC mode of the equivalent,
-    /// as the intent).
+    /// `/UseBlackPtComp` at registration (the BPC mode of the equivalent, as the intent).
+    ///
     pub black_point: crate::BlackPoint,
 }
 
@@ -105,8 +105,8 @@ pub(crate) struct Registrar {
     pub(crate) all: bool,
     pub(crate) capacity: Option<usize>,
     /// Spaces with more than `REMEMBER` spot colourants, all of whose spot colourants have already
-    /// been registered: a repeat changes nothing (diff review of S1-12, item 4). The key is the
-    /// address of the `Arc`, the value holds the `Arc`, so the address is not reused within a run.
+    /// been registered: a repeat changes nothing. The key is the address of the `Arc`, the value
+    /// holds the `Arc`, so the address is not reused within a run.
     registered: BTreeMap<usize, Arc<ColorSpace>>,
     /// Answers of the ICCBased check ([`Run::icc_owner`]) for spaces from the memo by place:
     /// how many `/Alternate` links the registration follows. Key — the `Arc` address, the
@@ -123,9 +123,9 @@ impl Run<'_, '_> {
 
     /// Registration; `shared` is a space from the memory by place, its `Arc` is one per run and it
     /// can be remembered. The space of an inline image is new for every `BI`: a memory of it would
-    /// hold all of them (re-check of the diff review, N2). `measured`: the space is set by `cs` or
-    /// `CS` or is the space of an image, the sites where gs draws the readings of [`Run::readings`]
-    /// measured (brief S1-138, D3).
+    /// hold all of them. `measured`: the space is set by `cs` or `CS` or is the space of an image,
+    /// the sites where gs draws the readings of [`Run::readings`] measured.
+    ///
     pub(crate) fn register_as(
         &mut self,
         space: &Arc<ColorSpace>,
@@ -137,8 +137,8 @@ impl Run<'_, '_> {
     }
 
     /// The registration of the space of an image, as [`Run::register_as`] with `measured`;
-    /// `written`: the `/CS` of an inline image is written in its dictionary as an array (brief
-    /// S1-201, D1, I1).
+    /// `written`: the `/CS` of an inline image is written in its dictionary as an array.
+    ///
     pub(crate) fn register_image(
         &mut self,
         space: &Arc<ColorSpace>,
@@ -189,14 +189,14 @@ impl Run<'_, '_> {
             }
         };
         // The copy of the base of Indexed or Pattern is one per registration, shared by its spot
-        // colourants (interim diff review of S1-15, item 6).
+        // colourants.
         let mut base = None;
         // Beyond the capacity gs leaves the colourant off its separation, a limit of its own making:
-        // the colourant is registered like any other (ISO 32000-2 §8.6.6.5; brief S1-172, D8). A
-        // colourant of a DeviceN that names `All` is broken by §8.6.6.5 and keeps the drop
-        // (S1-148), also where a later space sets it. Under the gs reading so does a colourant of a
-        // space written in an inline image, which §8.9.7 forbids there (brief S1-201, D1; measures
-        // `s1201`, `s1201_d`): gs counts the resources only.
+        // the colourant is registered like any other (ISO 32000-2 §8.6.6.5). A colourant of a
+        // DeviceN that names `All` is broken by §8.6.6.5 and keeps the drop, also where a later
+        // space sets it. Under the gs reading so does a colourant of a space written in an inline
+        // image, which §8.9.7 forbids there (measures `s1201`, `s1201_d`): gs counts the resources
+        // only.
         let all_named = matches!(owner, ColorSpace::DeviceN { derived, .. } if derived.all_name);
         let inline_written = written && self.it.gs_reading;
         for index in 0..plates.len() {
@@ -238,17 +238,17 @@ impl Run<'_, '_> {
                 self.inks.dropped.push(name.clone());
                 self.memo.feature(Feature::InkDrop);
                 if all_named {
-                    // S1-184 D3 (measures `s1184` `all_fill`, `all_sep`, `s1184_mb`): gs draws the
-                    // page, also under `-dPDFSTOPONERROR`, on every device.
+                    // gs draws the page, also under `-dPDFSTOPONERROR`, on every device.
+                    //
                     self.drawn_repair(
                         "spot colourant beyond the page capacity: no plate on a separation device, painted through its alternate on a composite one",
                         at,
                     );
                 } else {
-                    // S1-201 D1 (measures `s1201`, `s1201_b`, `s1201_d`): gs reports nothing about
-                    // the space and exits 0 under `-dPDFSTOPONERROR`. A `pdf.content` note: the
-                    // space is outside 8.9.7, gs gives only the device's plate warning (brief
-                    // S1-252, R7; P3h H8).
+                    // gs reports nothing about the space and exits 0 under `-dPDFSTOPONERROR`. A
+                    // `pdf.content` note: the space is outside 8.9.7, gs gives only the device's
+                    // plate warning (P3h H8).
+                    //
                     self.content(
                         format!(
                             "BI: spot colourant {} of a colour space written in the inline image (ISO 32000-2 8.9.7: a device space, an Indexed over one or a /ColorSpace resource name) beyond the page capacity: no plate on a separation device, painted through its alternate on a composite one",
@@ -266,11 +266,11 @@ impl Run<'_, '_> {
         Ok(())
     }
 
-    /// The space that registers the plates of `space` (S1-50 C7, coordinator ruling
-    /// 2026-12-06 on D:209): [`ColorSpace::registering`]; for an ICCBased whose profile the
-    /// check [`Run::icc`] says is not processed, its `/Alternate` (ISO 32000-2 §8.6.5.5,
-    /// Table 65: the alternate paints), link by link ([`Run::icc_links`]). Asked once per
-    /// space from the memo by place (`shared`).
+    /// The space that registers the plates of `space`: [`ColorSpace::registering`]; for an
+    /// ICCBased whose profile the check [`Run::icc`] says is not processed, its
+    /// `/Alternate` (ISO 32000-2 §8.6.5.5, Table 65: the alternate paints), link by link
+    /// ([`Run::icc_links`]). Asked once per space from the memo by place (`shared`).
+    ///
     fn icc_owner<'s>(
         &mut self,
         space: &'s Arc<ColorSpace>,
@@ -292,8 +292,8 @@ impl Run<'_, '_> {
     }
 
     /// How many `/Alternate` links of not processed ICCBased spaces the registration of
-    /// `owner` follows (S1-50 C7): the check [`Run::icc`] per link, ≤ [`ICC_LINKS`]. `None` —
-    /// no question: no check, or the chain does not end in a space with plates.
+    /// `owner` follows: the check [`Run::icc`] per link, ≤ [`ICC_LINKS`]. `None` — no
+    /// question: no check, or the chain does not end in a space with plates.
     fn icc_links(&mut self, owner: &ColorSpace) -> Option<usize> {
         self.icc.as_ref()?;
         let end = icc_follow(owner, ICC_LINKS);
@@ -316,8 +316,8 @@ impl Run<'_, '_> {
     /// (R10 item 11). For an entry of `/Colorants`, its Separation from the DeviceN attributes
     /// (pdfi sets every entry as a Separation before the DeviceN itself); `None` if it did not
     /// parse. `base` is the copy of the Indexed or Pattern base (or of the `/Alternate` of a not
-    /// processed ICCBased, S1-50 C7) of this registration, made once. `owner` is the space that
-    /// registers ([`Run::icc_owner`]).
+    /// processed ICCBased) of this registration, made once. `owner` is the space that registers
+    /// ([`Run::icc_owner`]).
     fn first(
         &mut self,
         space: &Arc<ColorSpace>,
@@ -395,10 +395,10 @@ impl Run<'_, '_> {
     }
 
     /// Where gs reads the space otherwise than the standard (1≠): `All` in a DeviceN is a gs
-    /// complaint (G, R10 item 3 and the table measurement of S1-15 R10). An empty name and `N`,
-    /// `No`, `Non` of a Separation or DeviceN are inks (S1-50 Ts5a), the `/Process /Components`
-    /// names of an NChannel with a CMYK `/Process` are process components (S1-50 C5b): the render's
-    /// count of kind C5 carries that difference, there is no note.
+    /// complaint (G). An empty name and `N`, `No`, `Non` of a Separation or DeviceN are inks, the
+    /// `/Process /Components` names of an NChannel with a CMYK `/Process` are process components:
+    /// the render's count of kind C5 carries that difference, there is no note.
+    ///
     fn readings(&mut self, space: &ColorSpace, at: usize, measured: bool) {
         match space {
             ColorSpace::DeviceN { derived, .. } => {
@@ -411,9 +411,9 @@ impl Run<'_, '_> {
                 if derived.all_name {
                     let text = "DeviceN with the name All: among several names All is a spot colourant, a lone one acts as Separation All";
                     if measured {
-                        // S1-138 D3 (measures `s1138_spaces`, `s1138_more` `dn_all`, `dn_all1`):
-                        // equal to gs at `cs`, `CS` and in an image, also under the switch;
-                        // only the space itself, not a base (not measured).
+                        // Equal to gs at `cs`, `CS` and in an image, also under the switch; only
+                        // the space itself, not a base (not measured).
+                        //
                         self.drawn_repair(text, at);
                     } else {
                         self.repair(text, at);
@@ -430,8 +430,8 @@ impl Run<'_, '_> {
     /// unpacking. It takes in `/ColorSpace`, recursively the resources of forms, images, shadings,
     /// patterns, Type 3 fonts and the `/AP /N` of all annotations, if it is a stream and
     /// annotations are drawn (`Options::annotations`); it does not take in soft mask groups and the
-    /// `/AP` state dictionaries. Each place of a value is looked through once (diff review of
-    /// S1-12, item 3): a shared space under N names is parsed once.
+    /// `/AP` state dictionaries. Each place of a value is looked through once: a shared space under
+    /// N names is parsed once.
     fn capacity(&mut self) -> Result<usize, Error> {
         let mut names = BTreeSet::new();
         let mut seen: BTreeSet<ObjId> = BTreeSet::new();
@@ -439,7 +439,7 @@ impl Run<'_, '_> {
         let mut contexts = vec![self.page_context];
         let mut done_contexts = BTreeSet::new();
         // The `/AP /N` of all page annotations, if it is a stream, only when annotations are drawn
-        // (`-dShowAnnots`, `research/29` §1.11, measurement A50).
+        // (`-dShowAnnots`).
         let list = if self.it.options.annotations {
             self.memo.annotations(self.page)?
         } else {
@@ -560,8 +560,8 @@ impl Run<'_, '_> {
         }
     }
 
-    /// The key value is the name `name`; a comparison without copying the bytes (diff review of
-    /// S1-12, item 9).
+    /// The key value is the name `name`; a comparison without copying the bytes.
+    ///
     fn name_is(&mut self, value: &Value, key: &[u8], name: &[u8]) -> Result<bool, Error> {
         Ok(self
             .scan_key(value, key)?
@@ -582,7 +582,7 @@ impl Run<'_, '_> {
         }
         match parse(&mut self.memo, Node::File(value), 0) {
             Ok(Ok(space)) => {
-                // The alternate of a not processed ICCBased registers (S1-50 C7).
+                // The alternate of a not processed ICCBased registers.
                 let owner = space.registering();
                 match self.icc_links(owner) {
                     Some(links) => declared(icc_follow(owner, links), names),

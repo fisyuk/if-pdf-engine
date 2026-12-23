@@ -1,5 +1,5 @@
-//! Test helpers: a page by `research/21` §1.2, §1.3, reading numbers by §1.1, a path from stream
-//! operators, expectations as the §9.3 table.
+//
+//
 
 use crate::clip::clip;
 use crate::fill::{Coverage, Fill, Rule, fill};
@@ -146,7 +146,7 @@ pub(crate) fn render(page: &Page, content: &str) -> Runs {
     fill(&path, &f).unwrap().0
 }
 
-/// Pixels as a line of the output of `method/gsfill.py`: `r:a-b,c-d;…`, columns [a, b).
+//
 pub(crate) fn gs_rows(text: &str) -> Runs {
     let mut b = Builder::new(0);
     for row in text.split(';').filter(|s| !s.is_empty()) {
@@ -193,10 +193,10 @@ pub(crate) fn count_and_box(runs: &Runs) -> Summary {
 pub(crate) const CIRCLE: &str = "50 10 m 72.09 10 90 27.91 90 50 c 90 72.09 72.09 90 50 90 c \
                       27.91 90 10 72.09 10 50 c 10 27.91 27.91 10 50 10 c";
 
-/// T-need-raster (brief S1-232, step 1): a walk `go` under the limits of work and memory it is
-/// given yields its answer and work, and its need. Run without limits it yields its need; under
-/// limits at the need it passes with the same answer and work; one less in a kind refuses in that
-/// kind. Returns the need.
+/// T-need-raster: a walk `go` under the limits of work and memory it is given yields its answer
+/// and work, and its need. Run without limits it yields its need; under limits at the need it
+/// passes with the same answer and work; one less in a kind refuses in that kind. Returns the
+/// need.
 pub(crate) fn need_holds<T: std::fmt::Debug + PartialEq>(
     go: impl Fn(u64, u64) -> Result<(T, Need), Error>,
 ) -> Need {

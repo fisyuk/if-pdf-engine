@@ -1,6 +1,6 @@
-//! The synthetic set of check A3 of brief S1-10: in each file one place is spoiled, the rest is
-//! correct. Each file has an expectation of `ifpdf-cos` (the step and the outcome) and the row of
-//! the brief table it belongs to.
+//! In each file one place is spoiled, the rest is correct.
+//!
+//!
 //!
 //! The file layout: 1 — the catalog, 2 — the page tree, 3 — a page with `/Contents 4 0 R`, 4 — the
 //! content (a red square), 5 — an object that nobody refers to ('unreadable'). Ghostscript draws
@@ -38,9 +38,9 @@ pub enum Outcome {
 pub struct Case {
     /// The file name without `.pdf`.
     pub name: &'static str,
-    /// The row of the brief table.
+    //
     pub defect: &'static str,
-    /// A case of the four-case rule by the brief.
+    //
     pub case: &'static str,
     pub bytes: Vec<u8>,
     pub step: Step,
@@ -712,7 +712,7 @@ pub fn synthetic() -> Vec<Case> {
         ),
         case(
             "xs_type3",
-            "type 3 entry in an xref stream — a reference to null (§7.5.8.3; S1-61, T1)",
+            "type 3 entry in an xref stream — a reference to null (§7.5.8.3)",
             "1",
             xref_stream(
                 &chunks(&[]),
@@ -726,7 +726,7 @@ pub fn synthetic() -> Vec<Case> {
         ),
         case(
             "xs_type9",
-            "type 9 entry in an xref stream — a reference to null (§7.5.8.3; S1-61, T1)",
+            "type 9 entry in an xref stream — a reference to null (§7.5.8.3)",
             "1",
             xref_stream(
                 &chunks(&[]),
@@ -868,7 +868,7 @@ pub fn synthetic() -> Vec<Case> {
         ),
         case(
             "garbage_header",
-            "garbage before %PDF-, offsets from % (§7.5.2; S1-61, T1)",
+            "garbage before %PDF-, offsets from % (§7.5.2)",
             "1",
             [&b"junk\n"[..], &plain(&[])].concat(),
             Open,
@@ -933,7 +933,7 @@ pub fn synthetic() -> Vec<Case> {
             Get(4),
             Absent,
         ),
-        // A free entry of generation 1, its body of generation 0 in a gap (S1-194, D4).
+        // A free entry of generation 1, its body of generation 0 in a gap.
         case(
             "body_free_get",
             "body under a free entry of generation 1: get of this number",
@@ -1070,7 +1070,7 @@ pub fn synthetic() -> Vec<Case> {
         ),
         case(
             "comment_endstream_endobj",
-            "комментарий между endstream и endobj — пробельный (§7.2.4; S1-61, Т1)",
+            "комментарий между endstream и endobj — пробельный (§7.2.4)",
             "1",
             content_frame(&framed(b"\nendstream % c")),
             Open,
@@ -1211,7 +1211,7 @@ pub fn synthetic() -> Vec<Case> {
         case(
             "bigref_unref",
             "reference number larger than i64 in an unreadable object",
-            "1 (S1-95, R3)",
+            "1",
             unread("<< /Pg 18446744073386459286 0 R >>"),
             Get(5),
             Warn("pdf.reference_range"),
@@ -1233,7 +1233,7 @@ pub fn synthetic() -> Vec<Case> {
         case(
             "num_u32",
             "reference number 2^32 + 1 while object 1 exists: null, not object 1",
-            "1 (S1-95, R3)",
+            "1",
             unread("<< /A 4294967297 0 R >>"),
             Get(5),
             Warn("pdf.reference_range"),
@@ -1249,7 +1249,7 @@ pub fn synthetic() -> Vec<Case> {
         case(
             "name00",
             "/A#00B",
-            "2 (S1-95, R4)",
+            "2",
             unread("<< /A#00B 1 >>"),
             Get(5),
             Warn("pdf.name_nul"),
@@ -1257,7 +1257,7 @@ pub fn synthetic() -> Vec<Case> {
         case(
             "gen70000",
             "3 70000 R",
-            "1 and 4 (S1-95, R3)",
+            "1 and 4",
             unread("<< /A 3 70000 R >>"),
             Get(5),
             Warn("pdf.reference_range"),

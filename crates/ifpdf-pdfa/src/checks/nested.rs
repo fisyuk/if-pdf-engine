@@ -1,5 +1,5 @@
-//! Nested PDF (part 2, 6.8-5; S1-60 design T19, S1-60-P3b T104): an embedded PDF that claims
-//! `pdfaid:part` 1 or 2 is checked by this crate's own rules at level B of that part.
+//! Nested PDF (part 2, 6.8-5): an embedded PDF that claims `pdfaid:part` 1 or 2 is checked
+//! by this crate's own rules at level B of that part.
 //!
 //! The nested check runs through a wrapper set that carries the depth and the counter of opened
 //! nested files, so no global state is involved: the outer document is depth 0, a file at depth 1
@@ -25,7 +25,7 @@ use super::Ctx;
 /// Deepest nested file that is judged (the outer file is depth 0).
 pub(crate) const DEPTH: u8 = 3;
 
-/// Nested PDFs opened per outer `check`, over all depths (coordinator's decision, P2a).
+/// Nested PDFs opened per outer `check`, over all depths.
 pub(crate) const OPENED: usize = 64;
 
 /// Rule ids of a failed nested file named in the text of the outer finding.

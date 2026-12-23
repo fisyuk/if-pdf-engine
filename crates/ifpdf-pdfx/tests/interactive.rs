@@ -1,6 +1,6 @@
-//! Actions, presentations and XFA of P3b (brief S1-53 P3b, checks 2, 3e): 15930-7 §6.18, 6.22,
-//! 6.26. Pairs — Principle (a): rules with an `error` in the mutation minus those of the base =
-//! E_r.
+//! Actions, presentations and XFA of P3b: 15930-7 §6.18, 6.22, 6.26. Pairs — Principle (a):
+//! rules with an `error` in the mutation minus those of the base = E_r.
+//!
 use std::collections::BTreeSet;
 
 use ifpdf_conform::{Level, Report};

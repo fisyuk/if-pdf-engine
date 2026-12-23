@@ -1,10 +1,10 @@
-//! `pdfwrite -sColorConversionStrategy=CMYK -dKPreserve=1|2` (brief S1-54-Ch3b, decision 8,
-//! «Checks», CLI). Inputs: the five pages of `docs/tasks/S1-54-Ch3b/method/kp_pdfwrite_gen.py`
-//! (ICCBased CMYK over the CGATS micro profile, which is not the output profile). Expectations:
-//! the written colour data are K only, and the output rendered by the engine (`pamcmyk32`,
-//! 72 ppi, without `-sOutputICCProfile`, so DeviceCMYK goes as written) equals at the probes
-//! the render of gs 10.08.0 `pdfwrite` with the same keys (`measurements.md`, «measure
-//! kp_pdfwrite», column `pw1` = `pw2`), ±1; the other keys by relations between runs.
+//! `pdfwrite -sColorConversionStrategy=CMYK -dKPreserve=1|2`. Expectations: the written colour
+//! data are K only, and the output rendered by the engine (`pamcmyk32`, 72 ppi, without
+//! `-sOutputICCProfile`, so DeviceCMYK goes as written) equals at the probes the render of gs
+//! 10.08.0 `pdfwrite` with the same keys, ±1; the other keys by relations between runs.
+//!
+//!
+//!
 
 mod common;
 
@@ -25,8 +25,8 @@ const OUTPUT: &str = "-sOutputICCProfile={iso}";
 /// Probes of `kp_pdfwrite.json` (x, y in pixels at 72 ppi).
 const PROBES: [(usize, usize); 2] = [(25, 50), (75, 50)];
 
-/// gs 10.08.0 `pw1` = `pw2` at the probes (C, M, Y, K), `measurements.md`, «measure
-/// kp_pdfwrite»; `None` — not gated here (`sh`, `spot` at x = 75: numbers in step 4).
+/// gs 10.08.0 `pw1` = `pw2` at the probes (C, M, Y, K), «measure kp_pdfwrite»; `None`
+/// — not gated here (`sh`, `spot` at x = 75: numbers in step 4).
 const GS: [(&str, [Option<[u8; 4]>; 2]); 5] = [
     ("vec", [Some([0, 0, 0, 255]), Some([0, 0, 0, 139])]),
     ("idx", [Some([0, 0, 0, 255]), Some([0, 0, 0, 139])]),
@@ -411,8 +411,8 @@ fn kpreserve_keeps_k_in_every_kind() {
     }
 }
 
-/// The last value counts; `-dRenderIntent=3` turns the modes off (S1-54 T13): the same
-/// outcome as without the key.
+/// The last value counts; `-dRenderIntent=3` turns the modes off: the same outcome as
+/// without the key.
 #[test]
 fn kpreserve_last_value_and_absolute_intent() {
     let d = dir("pdfwrite_kpreserve_last");

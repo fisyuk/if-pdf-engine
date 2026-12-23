@@ -1,13 +1,13 @@
 //! `-dBlackText`, `-dBlackVector`, `-dBlackThresholdL`, `-dBlackThresholdC` on the CMYK raster
-//! devices (brief S1-78-P3, item 8, path (b)): the black step of the `pdfwrite` path
-//! (`ifpdf_transform::Plan::black`, S1-54) runs on every opened document in memory, before the
-//! render. The class, the thresholds and the refusals are those of `pdfwrite::plan::black`; the
-//! profiles of the step are the ones the render of the document gets, so the output profile of the
-//! step is the output profile of the run.
+//! devices: the black step of the `pdfwrite` path (`ifpdf_transform::Plan::black`) runs on every
+//! opened document in memory, before the render. The class, the thresholds and the refusals are
+//! those of `pdfwrite::plan::black`; the profiles of the step are the ones the render of the
+//! document gets, so the output profile of the step is the output profile of the run.
+//!
 //!
 //! The step converts page content, and what the engine draws for an annotation without `/AP` is
-//! none: the annotations of a page with such a drawing are made page content first (brief
-//! S1-308 P2, D6).
+//! none: the annotations of a page with such a drawing are made page content first.
+//!
 //!
 //! The step walks the whole document whatever pages are selected: a page outside
 //! `-dFirstPage`, `-dLastPage` can refuse the run (`docs/guide/compatibility.md`).
@@ -57,7 +57,7 @@ pub(super) fn run(
             sources: Arc::new(ifpdf_color::Profiles::new(gray, rgb, cmyk, output)),
             ..paint.clone()
         });
-        // The step edits a document that is only drawn (S1-102 P2, D3).
+        // The step edits a document that is only drawn.
         doc.edits_for_drawing();
         if !source.keys.hide_annots {
             let pages = o.pages.iter().map(|&number| number as usize).collect();

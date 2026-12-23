@@ -1,5 +1,5 @@
-//! The shading colour (brief S1-19, R5; `research/26` §4.1, §6.2–6.3, §6.8–6.9): the function by
-//! the parameter, the clamp to the space, the `ifpdf-color` conversion and the division checks.
+//! The shading colour: the function by the parameter, the clamp to the space, the `ifpdf-color`
+//! conversion and the division checks.
 
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{BuildHasherDefault, Hasher};
@@ -35,9 +35,9 @@ impl Funcs {
 
     /// A cubic sampled table (after the `/Size` < 4 rule) in a shading of types 2–7, also inside a
     /// stitched function or an array. Drawn by the engine's cubic function and its own subdivision
-    /// to the smoothness tolerance (ISO 32000-2 7.10.2, 8.7.4.5.1; brief S1-263 P3-2), never by
-    /// gs's pole cache. Type 1 takes the function's value at every pixel (8.7.4.5.2) and never
-    /// subdivides for colour (brief S1-199, D1), so it is not counted.
+    /// to the smoothness tolerance (ISO 32000-2 7.10.2, 8.7.4.5.1), never by gs's pole cache. Type
+    /// 1 takes the function's value at every pixel (8.7.4.5.2) and never subdivides for colour, so
+    /// it is not counted.
     pub(crate) fn cubic(&self, kind: u8) -> bool {
         kind != 1
             && self
@@ -71,7 +71,7 @@ impl Funcs {
 const FEW: usize = 8;
 
 /// A short run of numbers (colour components, device plates): inline up to [`FEW`], on the heap
-/// above it, so that a colour is made and copied without an allocation (brief S1-193, D4).
+/// above it, so that a colour is made and copied without an allocation.
 #[derive(Clone, Debug)]
 pub(crate) enum Few<T> {
     Inline(u8, [T; FEW]),
@@ -194,8 +194,8 @@ pub(crate) enum Args {
 /// The limit of the device colour cache records by `t` (a record — several numbers per plate).
 const CACHE: usize = 1 << 14;
 
-/// A function value kept by the memo (brief S1-193, D5): the components before the clamp and the
-/// quirks of each function's call, in the order of the list.
+/// A function value kept by the memo: the components before the clamp and the quirks of each
+/// function's call, in the order of the list.
 #[derive(Clone, Debug)]
 struct Kept {
     c: Few<f32>,
@@ -233,14 +233,14 @@ pub(crate) struct Colors<'a, 'd> {
     /// The component domain after the clamp (§4.1 item 1, §22.2 item 1).
     pub(crate) ranges: Vec<(f32, f32)>,
     /// The domain by the standard (`Range` of the space): the Indexed table; a clamp narrower than
-    /// it — `pdf.gs_limit` (brief S1-28 R4).
+    /// it — `pdf.gs_limit`.
     pub(crate) standard: Vec<(f32, f32)>,
     /// The clamp diverged from the standard: the `pdf.gs_limit` text.
     pub(crate) limited: Option<&'static str>,
     /// The last clamp changed the value (the colour of a mesh vertex, `mesh::vertex_col`).
     pub(crate) changed: bool,
-    /// gs does not clamp the function value at a mesh vertex: type 5 and a function array
-    /// (`research/26` §22.2 item 1; measurement S1-28, `measurements.md` §9).
+    /// gs does not clamp the function value at a mesh vertex: type 5 and a function
+    /// array.
     pub(crate) free_vertices: bool,
     limit_text: &'static str,
     /// The width of the colour domain for normalization, no less than 1 (§6.2, §22.2 item 1).
@@ -259,10 +259,10 @@ pub(crate) struct Colors<'a, 'd> {
     pub(crate) error: Option<Error>,
     /// The function arguments.
     pub(crate) args: Args,
-    /// The coverage pass of a type 1 shading (brief S1-197, D3): no colour conversion (a device
-    /// colour of zeros) and no space linearity check.
+    /// The coverage pass of a type 1 shading: no colour conversion (a device colour of zeros)
+    /// and no space linearity check.
     pub(crate) coverage: bool,
-    /// S1-238 (G), a put: what the draw asks of the converter.
+    /// What the draw asks of the converter.
     pub(super) log: Option<Log>,
     cache: BTreeMap<Vec<u32>, Vec<i64>>,
     /// The function values by the bits of the arguments (D5): at most `CACHE`, cleared when full;
@@ -436,8 +436,8 @@ impl<'a, 'd> Colors<'a, 'd> {
     }
 
     /// The clamp to the space (§4.1 item 1, §22.2 item 1): into the component domain. Where it is
-    /// already the `Range` by the standard and the value noticed it — `pdf.gs_limit` (brief S1-28
-    /// R4).
+    /// already the `Range` by the standard and the value noticed it — `pdf.gs_limit`.
+    ///
     pub(crate) fn restrict(&mut self, c: &mut [f32]) {
         let clamp = |x: f32, (lo, hi): (f32, f32)| {
             if x.is_nan() || x < lo {
@@ -618,10 +618,10 @@ impl<'a, 'd> Colors<'a, 'd> {
             hi.get(..width).unwrap_or_default(),
         );
         // The marking of tabular functions — under the page-wide limit of the colour conversion;
-        // the work of a lattice with two inputs — in `function_ops` before the enumeration (S1-28,
-        // R7). A function array (§6.8): in order, the answer — at the first non-monotonic or
-        // erroneous one (for functions with one input this is the same as the OR of the masks; for
-        // type 1 — not).
+        // the work of a lattice with two inputs — in `function_ops` before the enumeration. A
+        // function array (§6.8): in order, the answer — at the first non-monotonic or erroneous
+        // one (for functions with one input this is the same as the OR of the masks; for type 1 —
+        // not).
         let conv = &mut *self.conv;
         let mut mask = 0;
         for (k, f) in self.funcs.list().iter().enumerate() {
@@ -684,7 +684,7 @@ impl<'a, 'd> Colors<'a, 'd> {
         let device: Few<i64> = out.iter().map(|&v| i64::from(v) << 15).collect();
         self.out = out;
         // A stopped colour is not cached: the window probe rewinds the stop and must meet the
-        // refusal again at the same piece (brief S1-231, D1).
+        // refusal again at the same piece.
         if !self.stopped() {
             if self.cache.len() >= CACHE {
                 self.cache.clear();
@@ -694,14 +694,14 @@ impl<'a, 'd> Colors<'a, 'd> {
         device
     }
 
-    /// The memo of function values is off (brief S1-197, D6): every [`Colors::at2`] evaluates.
+    /// The memo of function values is off: every [`Colors::at2`] evaluates.
     pub(crate) fn memo_off(&mut self) {
         self.memo = None;
     }
 
-    /// The device colour of the clamped components `c` (brief S1-197, D2): c16 by plates into
-    /// `out`, as [`Colors::device`] converts, without its cache; a refusal or an error stops. One
-    /// colour of a row of the converter (lever (c)), which [`Colors::row_end`] closes.
+    /// The device colour of the clamped components `c`: c16 by plates into `out`, as
+    /// [`Colors::device`] converts, without its cache; a refusal or an error stops. One colour of
+    /// a row of the converter (lever (c)), which [`Colors::row_end`] closes.
     pub(crate) fn convert(&mut self, c: &[f32], out: &mut [u16]) {
         out.iter_mut().for_each(|v| *v = 0);
         if self.stopped() {
@@ -851,11 +851,11 @@ mod tests {
         (comps, spent, conv.finish(), error)
     }
 
-    /// T2 (brief S1-193): the memo and a fresh evaluation per call give the same components,
-    /// `function_ops`, notes and, with a limit that trips on a kept call at the second function of
-    /// the list, the same error. It guards the charge, the limit and the error of a memo hit, not the
-    /// quirk replay: notes deduplicate, so a skipped replay shows only in `dropped`, past `NOTES`
-    /// distinct notes, which these calls do not reach.
+    /// The memo and a fresh evaluation per call give the same components, `function_ops`, notes and,
+    /// with a limit that trips on a kept call at the second function of the list, the same error. It
+    /// guards the charge, the limit and the error of a memo hit, not the quirk replay: notes
+    /// deduplicate, so a skipped replay shows only in `dropped`, past `NOTES` distinct notes, which
+    /// these calls do not reach.
     #[test]
     fn memo_charges_as_evaluation() {
         for ids in [&[5][..], &[6, 7][..]] {

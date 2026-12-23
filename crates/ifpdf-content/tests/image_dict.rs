@@ -1,5 +1,5 @@
-//! R2 of brief S1-17: the data slice of an inline image in the event, `/Alternates` and the task of
-//! the feature `image_soft_mask`.
+//! The data slice of an inline image in the event, `/Alternates` and the task of the feature
+//! `image_soft_mask`.
 mod common;
 
 use common::*;

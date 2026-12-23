@@ -171,10 +171,10 @@ fn distinct(count: usize, packed: &[u8]) -> Vec<u8> {
 
 #[test]
 fn failed_profile_decodes_count_against_the_pass_ceiling() {
-    // Diff review of P1b, S1: a profile larger than the single-profile ceiling (64 MiB in
-    // `ifpdf-pdfx`) is cut by the limit, and the cut decompression is also charged to the common
-    // counter. 8 different profiles at a pass ceiling of 70 MiB: the first has its own limit, after
-    // it the remainder (6 MiB) is below the profile ceiling — for the others the limit is common.
+    // A profile larger than the single-profile ceiling (64 MiB in `ifpdf-pdfx`) is cut by the
+    // limit, and the cut decompression is also charged to the common counter. 8 different profiles
+    // at a pass ceiling of 70 MiB: the first has its own limit, after it the remainder (6 MiB) is
+    // below the profile ceiling — for the others the limit is common.
     const PROFILE: usize = 64 << 20;
     let bytes = distinct(8, &zlib(&vec![0u8; PROFILE + (4 << 10)]));
     let reasons = class_reasons(&report(&bytes, 70 << 20));
@@ -287,8 +287,8 @@ fn shared_page_profile(pages: usize) -> Vec<u8> {
 
 #[test]
 fn page_profile_decodes_once_per_object() {
-    // Diff review P3v–P6, DD3: `pdfx.color.icc_same_as_oi` decides one profile object once,
-    // whatever the number of pages using it, and reports each page from that.
+    // `pdfx.color.icc_same_as_oi` decides one profile object once, whatever the number of
+    // pages using it, and reports each page from that.
     const RULE: &str = "pdfx.color.icc_same_as_oi";
     let pages = 3;
     let bytes = shared_page_profile(pages);
@@ -338,8 +338,8 @@ fn jpx_images(count: usize, packed: &[u8]) -> Vec<u8> {
 
 #[test]
 fn jpx_over_the_decode_limit_is_unchecked_engine() {
-    // Diff review P5+P6, D7: JPX data over the 64 MiB of one decode is a limit of the engine, not a
-    // broken file: the four `pdfx.jpx.*` rules give `unchecked` `Engine`.
+    // JPX data over the 64 MiB of one decode is a limit of the engine, not a broken file: the four
+    // `pdfx.jpx.*` rules give `unchecked` `Engine`.
     const ONE: usize = 64 << 20;
     let bytes = jpx_images(1, &zlib(&vec![0u8; ONE + (4 << 10)]));
     let report = report(&bytes, 1 << 30);
@@ -354,11 +354,11 @@ fn jpx_over_the_decode_limit_is_unchecked_engine() {
 
 #[test]
 fn failed_jpx_decodes_count_against_the_pass_ceiling() {
-    // Security review 2026-12-06 (S1-53 P5+P6, 3): the data of a JPXDecode image is decoded in the
-    // pass budget like a profile, and a decode cut by its own limit is charged that limit, also
-    // when the cut link is not the last one and gave nothing out. The first of two Flate links of 8
-    // images goes over the 64 MiB limit of one decode, pass ceiling 70 MiB: the first image reaches
-    // its own limit, the 6 MiB left are below it for the other seven.
+    // The data of a JPXDecode image is decoded in the pass budget like a profile, and a decode cut
+    // by its own limit is charged that limit, also when the cut link is not the last one and gave
+    // nothing out. The first of two Flate links of 8 images goes over the 64 MiB limit of one
+    // decode, pass ceiling 70 MiB: the first image reaches its own limit, the 6 MiB left are below
+    // it for the other seven.
     const ONE: usize = 64 << 20;
     let bytes = jpx_images(8, &zlib(&vec![0u8; ONE + (4 << 10)]));
     let reasons: Vec<String> = report(&bytes, 70 << 20)

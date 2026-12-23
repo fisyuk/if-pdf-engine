@@ -18,10 +18,10 @@ include = [
 
 [dependencies]
 ifpdf-content = { workspace = true }
-# The cancel flag of `info_cancellable` (brief S1-191, D1).
+# The cancel flag of `info_cancellable`.
 ifpdf-host = { workspace = true }
 ifpdf-model = { workspace = true }
-# XMP (brief S1-42, R3): parsing — `ifpdf-xmp` (brief S1-53, R6).
+# XMP: parsing — `ifpdf-xmp`.
 ifpdf-xmp = { workspace = true }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
@@ -31,7 +31,7 @@ sha2 = "0.11"
 ifpdf-cos = { path = "../ifpdf-cos", features = ["testing"] }
 serde_json = "1"
 
-# Thread CPU clock of the timing tests (`ifpdf-cos/tests/cpu_time`, brief S1-152).
+# Thread CPU clock of the timing tests (`ifpdf-cos/tests/cpu_time`).
 [target.'cfg(unix)'.dev-dependencies]
 libc = "0.2.191"
 

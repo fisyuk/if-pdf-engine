@@ -1,5 +1,5 @@
-//! Broken inputs of S1-61 (input repair): builders of the cases of `measurements.md` §1 and §5 — a
-//! byte-for-byte port of `docs/tasks/S1-61/method/s161_probe.py` (brief, P1, step 8).
+//!
+//!
 //!
 //! The base file is two pages of 100 × 100: page 1 — cyan and yellow squares of one stream (object
 //! 5), page 2 — magenta (object 6); the replacement by an update — black. '+7' — all the table
@@ -403,7 +403,7 @@ fn wrong_sum(packed: &mut [u8]) {
     }
 }
 
-/// A defect of `xref_stream_file` beyond those of `xref_stream_with` (S1-133 P1).
+/// A defect of `xref_stream_file` beyond those of `xref_stream_with`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum XsDefect {
     /// The data of the object stream 7 with a wrong adler32.
@@ -575,7 +575,7 @@ pub fn replace1(data: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
     }
 }
 
-/// Rebuild cases (R3) by the name of `measurements.md`.
+//
 pub fn rebuild_cases() -> Vec<(&'static str, Vec<u8>)> {
     let objs = base();
     let with = |extra: Vec<Obj>| [objs.clone(), extra].concat();
@@ -699,7 +699,7 @@ pub fn rebuild_cases() -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
-// Page colourants at the file level (S1-61): shared by the P1 read tests and the P2 write tests.
+// Page colourants at the file level: shared by the P1 read tests and the P2 write tests.
 
 /// The value of the dictionary key `id`; an error says what is wrong.
 pub fn entry(file: &File, id: ObjId, key: &[u8]) -> Result<Option<Object>, &'static str> {

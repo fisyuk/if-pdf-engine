@@ -1,7 +1,7 @@
-//! A `/Mask` stream mask (`research/24` §5.2): [`ifpdf_image::open_mask`] opens the mask stream as
-//! a one-bit image with its own `/Width`, `/Height`, `/Decode` and filters. The relation: the mask
-//! rows equal the rows of the same mask drawn as an `ImageMask` XObject (the same data path), and
-//! 'opens' is the number 0 by `/Decode`.
+//! A `/Mask` stream mask: [`ifpdf_image::open_mask`] opens the mask stream as a one-bit image with
+//! its own `/Width`, `/Height`, `/Decode` and filters. The relation: the mask rows equal the rows
+//! of the same mask drawn as an `ImageMask` XObject (the same data path), and 'opens' is the
+//! number 0 by `/Decode`.
 mod common;
 
 use common::{images, open, pdf, stream, zlib};
@@ -86,7 +86,7 @@ fn mask_rows_equal_stencil_rows() {
             b"/Width 4 /Height 4 /Filter /FlateDecode".as_slice(),
             zlib(&data),
         ),
-        // `/Filter null` means no filter, as for an image (diff review of part 3, item 11).
+        // `/Filter null` means no filter, as for an image.
         (b"/Width 4 /Height 4 /Filter null".as_slice(), data.to_vec()),
         (
             b"/Width 4 /Height 4 /Filter [/FlateDecode] /Decode [1 0]".as_slice(),
@@ -129,9 +129,9 @@ fn decode_inverts_open_samples() {
     assert_eq!(image(b"/Decode [1 0]"), [false, true]);
 }
 
-/// A mask that is not 1 bit is the standard's forbidden shape (Table 87: an image mask; brief
-/// S1-263 P6-6), with the render's note; without a size it is G; its `/F` is a file specification,
-/// never `/Filter` (S1-309-P2; gs agrees, measure `images`, `m_mask_*`).
+/// A mask that is not 1 bit is the standard's forbidden shape (Table 87: an image mask), with the
+/// render's note; without a size it is G; its `/F` is a file specification, never `/Filter` (gs
+/// agrees, measure `images`, `m_mask_*`).
 #[test]
 fn mask_kinds() {
     let kind = |dict: &[u8]| {
@@ -157,9 +157,9 @@ fn mask_kinds() {
     ));
 }
 
-/// A 16-bit colour key by default is compared with the sample (ISO 32000-1 §8.9.6.4; re-review of
-/// part 3): /Mask [16384 32768] hides exactly the samples 16,384…32,768 — 4000 and 8000, but not
-/// 3FFF and 8001 (gs goes through `frac` — M22, differently).
+/// A 16-bit colour key by default is compared with the sample (ISO 32000-1 §8.9.6.4): /Mask
+/// [16384 32768] hides exactly the samples 16,384…32,768 — 4000 and 8000, but not 3FFF and 8001
+/// (gs goes through `frac` — M22, differently).
 #[test]
 fn sixteen_bit_key_compares_samples_by_default() {
     let samples = [0x3FFFu16, 0x4000, 0x8000, 0x8001];
@@ -190,10 +190,10 @@ fn sixteen_bit_key_compares_samples_by_default() {
     }
 }
 
-/// A JPX colour key of precision 5 (short review of the JPX precision fixes, item 1): the `/Mask`
-/// numbers are in units of a p-bit sample (§8.9.6.4), the sample is in 16 bits of the full scale.
-/// For `prec5_cmyk.jp2` (C = 0, 1, 2, 4, 8, 16, 30, 31; `method/jpx_prec_fixtures.py`) `/Mask [8 16
-/// 0 31 0 31 0 31]` hides exactly the columns with C = 8 and 16.
+/// A JPX colour key of precision 5: the `/Mask` numbers are in units of a p-bit sample (§8.9.6.4),
+/// the sample is in 16 bits of the full scale. For `prec5_cmyk.jp2` (C = 0, 1, 2, 4, 8, 16, 30, 31)
+/// `/Mask [8 16 0 31 0 31 0 31]` hides exactly the columns with C = 8 and 16.
+///
 #[test]
 fn jpx_key_in_units_of_precision() {
     let path =

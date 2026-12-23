@@ -1,6 +1,6 @@
-//! The plan of [`convert`](super::convert) (brief S1-88, D7, D8; design T309, T310): the class
-//! of every rule of [`RULES`](crate::RULES) by mode, the items of R0 the conversion cannot fix,
-//! and the blockers of R1.
+//! The plan of [`convert`](super::convert): the class of every rule of [`RULES`](crate::RULES)
+//! by mode, the items of R0 the conversion cannot fix, and the blockers of R1.
+//!
 use std::collections::BTreeSet;
 
 use ifpdf_conform::{Level, Limits, Part, Report, Strength};
@@ -269,11 +269,11 @@ fn blocking_split<'r>(
 ///
 /// When the box step drops a TrimBox, ArtBox or BleedBox of another type than an array on some
 /// page, or an array with an item that refers to a looping chain or a chain that ends at a
-/// single-reference member (S1-157 P2 D1) ([`drops_a_box`](super::steps::drops_a_box); S1-142
-/// D3), R0's `unchecked` items of the
-/// page-box rules ([`PAGE_BOX_RULES`]) say nothing about the output and are left out of the plan,
-/// neither `cannot` nor `remove`: R1 judges these rules on the written file (S1-144 P1, D4). The
-/// items carry no object, so every such item goes, also those of other pages and causes.
+/// single-reference member ([`drops_a_box`](super::steps::drops_a_box)), R0's `unchecked` items
+/// of the page-box rules ([`PAGE_BOX_RULES`]) say nothing about the output and are left out of
+/// the plan, neither `cannot` nor `remove`: R1 judges these rules on the written file. The items
+/// carry no object, so every such item goes, also those of other pages and causes.
+///
 pub(crate) fn plan(
     doc: &Document,
     reports: &[(&'static Part, Report)],

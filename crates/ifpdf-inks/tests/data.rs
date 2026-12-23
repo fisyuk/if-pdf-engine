@@ -1,7 +1,7 @@
-//! A10 of brief S1-43: `info` with the equivalent evaluator (`order` = the order of the `separate`
-//! plates, `definitions`, `equivalent` = the equivalent of the renderer plate); A9 (determinism in
-//! a process) — in the product (`pdfe-ink-manager/tests/data.rs`), the determinism of the
-//! conversion — `convert_images.rs`.
+//! `info` with the equivalent evaluator (`order` = the order of the `separate` plates,
+//! `definitions`, `equivalent` = the equivalent of the renderer plate); A9 (determinism in a
+//! process) — in the product (`pdfe-ink-manager/tests/data.rs`), the determinism of the conversion
+//! — `convert_images.rs`.
 #[path = "../../ifpdf-info/tests/common/mod.rs"]
 mod common;
 mod support;

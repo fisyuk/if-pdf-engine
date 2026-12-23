@@ -1,12 +1,12 @@
-//! Images and Indexed (brief S1-43, R13; Ilya's answer (B), coordinator decisions of 2026-12-02):
-//! Separation X → Indexed over the alternate (`/Decode` folded, data byte for byte); Indexed over X
-//! — the table is converted; DeviceN/NChannel — the samples are converted and written anew (8 bit,
-//! no filter). Under overprint — the base is a DeviceN of process inks not identically equal to
-//! zero (by the converted table or samples). Each function evaluation — `Values::get` (the
-//! `function_ops` budget and the edit cache); decompression and new data — within the limits
-//! checked before the allocation. DeviceN with DCT (coordinator decision of step 2.4, item 2) is
-//! decompressed by `ifpdf-image` on the interpreter's draw event: the output of the DCTDecode
-//! filter (with `/ColorTransform`, Table 13), without colour conversion.
+//! Images and Indexed: Separation X → Indexed over the alternate (`/Decode` folded, data byte for
+//! byte); Indexed over X — the table is converted; DeviceN/NChannel — the samples are converted and
+//! written anew (8 bit, no filter). Under overprint — the base is a DeviceN of process inks not
+//! identically equal to zero (by the converted table or samples). Each function evaluation —
+//! `Values::get` (the `function_ops` budget and the edit cache); decompression and new data —
+//! within the limits checked before the allocation. DeviceN with DCT is decompressed by
+//! `ifpdf-image` on the interpreter's draw event: the output of the DCTDecode filter (with
+//! `/ColorTransform`, Table 13), without colour conversion.
+//!
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
@@ -20,7 +20,7 @@ use super::{Conv, Converter, Error, Out};
 pub(crate) struct Base {
     pub(crate) space: Object,
     ranges: Vec<(f32, f32)>,
-    /// Clamping of values before normalization (Lab — by `/Range` of the source, reviewer Zh7).
+    /// Clamping of values before normalization (Lab — by `/Range` of the source).
     clip: Vec<(f32, f32)>,
     pub(crate) cmyk: bool,
 }
@@ -72,8 +72,8 @@ pub(crate) struct Translated {
     /// DeviceN with DCT: the samples — after the interpreter run (`Converter::dct`).
     pub(crate) dct: Option<Dct>,
     /// Trace of the conversion of a space (for Indexed — of the bases) by evaluation, if the
-    /// document has overprint: under overprint an image paints the whole trace, a zero too (diff
-    /// review of part 2, item 7, decision 2).
+    /// document has overprint: under overprint an image paints the whole trace, a zero too.
+    ///
     pub(crate) trace: Option<u8>,
     /// Indexed over the DeviceN of the trace (item 7, decision 3): the table is already in the mask
     /// channels.
@@ -125,8 +125,8 @@ impl Translated {
     }
 
     /// There is an entry (a sample or a table entry) where the mask channel `mask` is zero: under
-    /// overprint such a sample erases the channel (re-review of the diff of part 2, M1; over the
-    /// whole table, not over the samples — a queue line).
+    /// overprint such a sample erases the channel (over the whole table).
+    ///
     pub(crate) fn zero_in(&self, mask: u8) -> bool {
         self.values.chunks(4).any(|chunk| {
             chunk
@@ -296,7 +296,7 @@ impl Converter<'_> {
         let Some((conv, object)) = found? else {
             return Ok(None);
         };
-        // The trace — for Indexed by the base (diff review of part 2, item 7, decision 2).
+        // The trace — for Indexed by the base.
         let trace = match &*conv {
             Conv::Indexed(_) => match self.deref(cs)? {
                 Object::Array(items) => match items.get(1) {
@@ -335,7 +335,7 @@ impl Converter<'_> {
         }
         // The colour key `/Mask` is compared with the samples before `/Decode` (ISO 32000-1
         // §8.9.6.4): for Separation → Indexed and Indexed over X the data is as before — the key is
-        // correct; for DeviceN the samples are rewritten — a refusal (diff review of part 2, B-M1).
+        // correct; for DeviceN the samples are rewritten — a refusal.
         let color_key = matches!(
             dict.get(b"Mask").map(|o| self.deref(o)).transpose()?,
             Some(Object::Array(_))
@@ -413,8 +413,8 @@ impl Converter<'_> {
                     base.quantize(&values, &mut table);
                 }
                 if matte.is_some() {
-                    // Coordinator decision of step 2.4, item 4: gs(output) with `/Matte′` by index
-                    // is not equal to gs(the twin in the alternate), a wrong output is not allowed.
+                    // gs(output) with `/Matte′` by index is not equal to gs(the twin in the
+                    // alternate), a wrong output is not allowed.
                     return Err(refuse("/Matte of a Separation image"));
                 }
                 Ok(Some(Translated {
@@ -456,8 +456,8 @@ impl Converter<'_> {
                 let base = self.base(&out)?;
                 let n_in = conv.inputs();
                 let (w, h) = (width.max(0) as u64, height.max(0) as u64);
-                // Sizes — by saturating multiplication (diff review of part 2, B-Zh3): a row wider
-                // than the decompression limit — `pdf.limit`, with a zero height too.
+                // Sizes — by saturating multiplication: a row wider than the decompression limit —
+                // `pdf.limit`, with a zero height too.
                 let row_in = row_bytes(w, n_in, bpc as usize);
                 let need_in = row_in.saturating_mul(h);
                 let need_out = w.saturating_mul(h).saturating_mul(base.n() as u64);
@@ -541,9 +541,9 @@ impl Converter<'_> {
         // samples (principle 5). The conversion — without the shared `Values` cache (its own cache
         // per image; the same `function_ops` budget).
         let packable = n_in <= 8;
-        // Capacity of the table at once (diff review of part 2, B-M6): no rehashing at the first
-        // growths; not more than `START` — for a large image with few colours the table does not
-        // take memory for the `PIXELS` limit in advance.
+        // Capacity of the table at once: no rehashing at the first growths; not more than
+        // `START` — for a large image with few colours the table does not take memory for the
+        // `PIXELS` limit in advance.
         let pixels = usize::try_from(w.saturating_mul(h)).unwrap_or(usize::MAX);
         let mut packed: HashMap<u64, usize> = if packable {
             HashMap::with_capacity(pixels.min(START))
@@ -608,11 +608,11 @@ impl Converter<'_> {
         Ok(samples)
     }
 
-    /// DeviceN with DCT (coordinator decision of step 2.4, item 2): decompression by `ifpdf-image`
-    /// on the draw event `image` — the limits `Limits::decoded` and the decompression counter of
-    /// the edit are checked before inflating (`ifpdf-image`: output × scans by the header), then
-    /// the conversion of the samples; `None` at `image` — the image is never drawn: there is
-    /// nothing to decompress with, `inks.convert_unsupported`.
+    /// DeviceN with DCT: decompression by `ifpdf-image` on the draw event `image` — the limits
+    /// `Limits::decoded` and the decompression counter of the edit are checked before inflating
+    /// (`ifpdf-image`: output × scans by the header), then the conversion of the samples; `None`
+    /// at `image` — the image is never drawn: there is nothing to decompress with,
+    /// `inks.convert_unsupported`.
     pub(crate) fn dct(
         &mut self,
         id: ObjId,
@@ -626,7 +626,7 @@ impl Converter<'_> {
         let Some(image) = image else {
             return Err(refuse("DCT of a DeviceN image that is not drawn"));
         };
-        // S1-96: the drawn kinds of the render are refused here as before.
+        // The drawn kinds of the render are refused here as before.
         let failed = |error: ifpdf_image::Error| match error.undrawn() {
             ifpdf_image::Error::Limit { what, need, limit } => Error::new(
                 "pdf.limit",

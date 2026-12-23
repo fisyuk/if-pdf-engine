@@ -1,8 +1,8 @@
-//! Isolation of the original page content by the scanner (brief S1-26, R10–R11): a plan without an
-//! edit ([`plan_pages`]) and the edit [`isolate`]. Overlay above and below the page is a product
-//! (`pdfe-overlay`, brief S1-51, D2): the plan and the write helpers ([`check_pages`], [`part`],
-//! [`spread`], [`PREFIX`], [`LEAD`]) are open to it, the same ones that [`isolate`] calls, so that
-//! the object numbers and the warnings do not diverge.
+//! Isolation of the original page content by the scanner: a plan without an edit ([`plan_pages`])
+//! and the edit [`isolate`]. Overlay above and below the page is a product (`pdfe-overlay`): the
+//! plan and the write helpers ([`check_pages`], [`part`], [`spread`], [`PREFIX`], [`LEAD`]) are
+//! open to it, the same ones that [`isolate`] calls, so that the object numbers and the warnings
+//! do not diverge.
 use std::collections::{BTreeMap, BTreeSet};
 
 use ifpdf_model::{
@@ -23,9 +23,9 @@ pub struct Isolated {
     pub warnings: Vec<Warning>,
 }
 
-/// The isolation plan of a page of a call without an edit ([`plan_pages`]; brief S1-51, D2):
-/// whether the prefix [`PREFIX`] is needed, the tail (without [`LEAD`]), the `edit.isolate`
-/// warnings and the taken `/XObject` names of the page.
+/// The isolation plan of a page of a call without an edit ([`plan_pages`]): whether the
+/// prefix [`PREFIX`] is needed, the tail (without [`LEAD`]), the `edit.isolate` warnings and
+/// the taken `/XObject` names of the page.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PagePlan {
     /// The page number (from 1).
@@ -35,6 +35,8 @@ pub struct PagePlan {
     pub prefix: bool,
     pub tail: Vec<u8>,
     pub warnings: Vec<Warning>,
+    /// The content ends with operands without an operator: the first operator after it gets them.
+    pub operands: bool,
     /// The taken `/XObject` names (as in [`super::taken_names`]); empty if they were not asked for.
     pub taken: BTreeSet<Name>,
 }
@@ -45,7 +47,7 @@ pub const PREFIX: &[u8] = b"q\n";
 /// The start of the tail and the parts of the form call: the original last part may end with a
 /// comment without an end-of-line (§7.2.3: a comment runs to the end of the line), and a reader may
 /// join the parts without a separator (Table 30: the parts are one stream); LF closes the comment
-/// and separates the token (diff review of part 2, item 4).
+/// and separates the token.
 pub const LEAD: &[u8] = b"\n";
 
 fn argument(message: impl Into<String>) -> Error {
@@ -158,13 +160,13 @@ fn plan(scan: &Scan, page: usize, id: ObjId) -> Result<Plan, Error> {
     })
 }
 
-/// The isolation plan of the pages `pages` without an edit (brief S1-51, D2): `isolate` is
-/// isolation by the scanner (otherwise there is no prefix and no tail), `taken` is the taken
-/// `/XObject` names (otherwise empty). One walk over the taken names per call: the stream cache is
-/// per call, the decompression budget is per page and shared by the isolation scanner and the taken
-/// names (diff review of part 2, items 1–2). The numbers are checked by [`check_pages`] first; out
-/// of range is `edit.argument`, a page that cannot be read gives its error, a refusal of the plan
-/// is `Unsupported`.
+/// The isolation plan of the pages `pages` without an edit: `isolate` is isolation by the scanner
+/// (otherwise there is no prefix and no tail), `taken` is the taken `/XObject` names (otherwise
+/// empty). One walk over the taken names per call: the stream cache is per call, the decompression
+/// budget is per page and shared by the isolation scanner and the taken names. The numbers are
+/// checked by [`check_pages`] first; out of range is `edit.argument`, a page that cannot be read
+/// gives its error, a refusal of the plan is `Unsupported`.
+///
 pub fn plan_pages(
     doc: &Document,
     pages: &[usize],
@@ -216,6 +218,7 @@ pub fn plan_pages(
             prefix: plan.prefix,
             tail: plan.tail,
             warnings: plan.warnings,
+            operands: scan.as_ref().is_some_and(|scan| scan.operands),
             taken,
         });
     }

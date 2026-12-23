@@ -1,5 +1,5 @@
-//! Unit tests of `ifpdf-jpeg` (brief S1-23, A3, A5–A8). The inputs are synthetic, built by the
-//! test; the reference is Homebrew 3.2.1 `cjpeg`/`djpeg` (macOS only).
+//! Unit tests of `ifpdf-jpeg`. The inputs are synthetic, built by the test; the reference is
+//! Homebrew 3.2.1 `cjpeg`/`djpeg` (macOS only).
 
 mod bands;
 mod golden;
@@ -87,7 +87,7 @@ fn sample(pattern: &str, x: u32, y: u32, c: usize, w: u32, h: u32, rng: &mut Xor
 }
 
 /// All synthetic images of a layout: 4 patterns × 3 sizes. For CMYK the K channel is held in
-/// 230…255 (brief, A5).
+/// 230…255.
 pub(crate) fn images(pixels: Pixels) -> Vec<Img> {
     let n = components(pixels);
     let mut out = Vec::new();
@@ -308,9 +308,9 @@ fn ppi_goes_to_jfif() {
     assert_eq!(err.kind, crate::ErrorKind::Usage, "{err}");
 }
 
-/// Row-by-row compression (brief S1-36, R5, A8): [`crate::Encoder`] with any slicing of rows gives
-/// the same bytes as [`crate::encode`] on the whole image: gray, RGB, CMYK, three samplings, with
-/// and without density, YCC and without.
+/// Row-by-row compression: [`crate::Encoder`] with any slicing of rows gives the same bytes as
+/// [`crate::encode`] on the whole image: gray, RGB, CMYK, three samplings, with and without
+/// density, YCC and without.
 #[test]
 fn rows_encoder_is_encode() {
     for pixels in [Pixels::Gray, Pixels::Rgb, Pixels::Cmyk] {

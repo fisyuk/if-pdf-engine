@@ -1,7 +1,7 @@
-//! Check of the S1-21 synthetics against gs (brief A2, A3): the shared stand `tests/layers.rs` and
-//! `tests/annots.rs`. A line of the `.tsv` file — case × mode × device at 72 ppi (or the case's
-//! ppi, [`Case::at_ppi`]): name, mode (`normal`, `draft`), device, ppi, sha256 of the input, size,
-//! hash of the plate set (as `tests/color.rs`) or an expectation (`not_ready`, `error:<code>`).
+//! The shared stand `tests/layers.rs` and `tests/annots.rs`. A line of the `.tsv` file — case ×
+//! mode × device at 72 ppi (or the case's ppi, [`Case::at_ppi`]): name, mode (`normal`, `draft`),
+//! device, ppi, sha256 of the input, size, hash of the plate set (as `tests/color.rs`) or an
+//! expectation (`not_ready`, `error:<code>`).
 //!
 //! - `hashes` — everywhere, without gs: the own render against the file.
 //! - `with_gs` — on macOS: the gs reference (the `gsref` recipe with the profiles of `gsref.txt`,
@@ -12,8 +12,8 @@
 //!   if there is one.
 //!   Outside macOS — skipped.
 //! - Regeneration of the file — only from the gs references: `PDFE_RENDER_REGEN=1`.
-//! - Preview composite (brief S1-21, A4): for `tiffsep` works where the plates matched gs, the
-//!   `ifpdf-preview` composite (the module `composite.rs` as is) equals the `tiffsep` composite.
+//! - Preview composite: for `tiffsep` works where the plates matched gs, the `ifpdf-preview`
+//!   composite (the module `composite.rs` as is) equals the `tiffsep` composite.
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;
@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::common::*;
 use ifpdf_render::{Bits, ColorKind, Error, Options, render};
 
-/// Preview composite (brief S1-21, R5 item 2): the `ifpdf-preview` module as is.
+/// Preview composite: the `ifpdf-preview` module as is.
 #[path = "../../../ifpdf-preview/src/composite.rs"]
 mod preview_composite;
 
@@ -38,31 +38,31 @@ pub enum Expect {
     /// By the standard, where gs contradicts it (R1, R2): its own hash and `pdf.by_standard`; gs on
     /// the input — differently, gs on the twin — as its own. The line — an item of the standard.
     StandardAs(&'static str),
-    /// Allowed by the standard and drawn by it, where gs draws otherwise (brief S1-252, R5: the
-    /// difference is written down, not followed): its own hash, neither `pdf.gs_*` nor
-    /// `pdf.by_standard`. `with_gs` reports the difference from gs per plate and does not fail on
-    /// it; the case is stale only when every job of it equals gs. With a twin ([`Case::allowed`])
-    /// gs on the twin equals its own ([`Case::twin_tiffsep_only`]: on `tiffsep`). The line — an
-    /// item of the standard.
+    /// Allowed by the standard and drawn by it, where gs draws otherwise (the difference is
+    /// written down, not followed): its own hash, neither `pdf.gs_*` nor `pdf.by_standard`.
+    /// `with_gs` reports the difference from gs per plate and does not fail on it; the case is
+    /// stale only when every job of it equals gs. With a twin ([`Case::allowed`]) gs on the twin
+    /// equals its own ([`Case::twin_tiffsep_only`]: on `tiffsep`). The line — an item of the
+    /// standard.
     Allowed(&'static str),
     /// Outside the reference (gs fails): its own hash and `pdf.gs_limit`.
     Own,
     /// Read by the standard where gs draws the same picture but prints a refusal line, so `gsref`
-    /// has no reference (S1-95 P2: a null `/Annots` or one referring to an undefined object, ISO
-    /// 32000-2 §7.3.7, §7.3.10): its own hash, neither `pdf.by_standard` nor `pdf.gs_limit`; gs on
-    /// the input — `gs.error` with the case's complaint flag; gs on the twin (the entry removed) —
-    /// as its own.
+    /// has no reference (a null `/Annots` or one referring to an undefined object, ISO 32000-2
+    /// §7.3.7, §7.3.10): its own hash, neither `pdf.by_standard` nor `pdf.gs_limit`; gs on the
+    /// input — `gs.error` with the case's complaint flag; gs on the twin (the entry removed) — as
+    /// its own.
     AsTwin,
     /// A refusal of the model or the interpreter with a code.
     Error,
-    /// Left out with its record where gs draws (S1-263 P5, the coordinator's rulings on the step 4
-    /// stops: a kind with no model, the masked object never drawn without its mask): its own hash
-    /// and at least one record; `with_gs` reports the difference from gs per plate, and the line
-    /// is stale when the own equals gs.
+    /// Left out with its record where gs draws (a kind with no model, the masked object never
+    /// drawn without its mask): its own hash and at least one record; `with_gs` reports the
+    /// difference from gs per plate, and the line is stale when the own equals gs.
+    ///
     LeftOut,
-    /// '16-bit quantization' (S1-49, coordinator decision at step 6, item 2): only for `psdcmyk16`
-    /// ([`Case::on_psd`]). The file holds its own hash; with gs — |Δ| not above the tolerance per
-    /// plate at every pixel (not by hash); byte-equal to gs — the line is stale.
+    /// '16-bit quantization': only for `psdcmyk16` ([`Case::on_psd`]). The file holds its own
+    /// hash; with gs — |Δ| not above the tolerance per plate at every pixel (not by hash);
+    /// byte-equal to gs — the line is stale.
     Quant16(u16),
 }
 
@@ -102,8 +102,8 @@ pub struct Case {
     pub ppi: u32,
     /// A declared `pdf.by_standard` for 'matched' ([`Case::match_counted`]): a part of its text.
     pub counted: Option<&'static str>,
-    /// A `psdcmyk16` job besides the `tiffsep` one (S1-81-P6: a suite may keep one per
-    /// family).
+    /// A `psdcmyk16` job besides the `tiffsep` one (a suite may keep one per family).
+    ///
     pub psd_job: bool,
 }
 
@@ -139,8 +139,8 @@ impl Case {
         self
     }
 
-    /// 'Matched' in both modes: a gs complaint kind ('Ilya') refused before S1-263 P5 and drawn
-    /// since; its 'draft' row is kept.
+    //
+    //
     pub fn draft_too(mut self) -> Case {
         self.expect = Expect::Match;
         self.draft = Draft::Match;
@@ -222,10 +222,10 @@ impl Case {
     }
 
     /// 'Matched' with gs with a declared `pdf.by_standard`: by the rule the standard and gs differ,
-    /// but the pixels matched (like 'with a count, matched' for the random pages of A3 S1-24). The
-    /// own hash must equal gs; `pdf.by_standard` is exactly one and contains `fragment`
-    /// (coordinator decision S1-24 on `stop.md` 410c38ba). Anything else, extra or not issued — an
-    /// error ([`standard_warnings`]).
+    /// but the pixels matched (like 'with a count). The own hash must equal gs; `pdf.by_standard`
+    /// is exactly one and contains `fragment`. Anything else, extra or not issued — an error
+    /// ([`standard_warnings`]).
+    ///
     pub fn match_counted(mut self, fragment: &'static str) -> Case {
         self.expect = Expect::Match;
         self.counted = Some(fragment);
@@ -233,14 +233,14 @@ impl Case {
     }
 }
 
-/// Lines 'matched' with an entry of the exact sub-count Ts1 (brief S1-50, 'Sets with gs
-/// references'): the count by the rule, but the pixels matched; the case name, the device, the
-/// reason.
+/// Lines 'matched' with an entry of the exact sub-count Ts1: the count by the rule, but the
+/// pixels matched; the case name, the device, the reason.
+///
 const GRAY_SAME: &[(&str, &str, &str)] = &[];
 
-/// Lines that left 'matched' by kind S1-50 (brief S1-50, 'Sets with gs references'; a variant per
-/// line, [`KindRow`]): the file holds the gs hash; the own ≠ it, the kind count > 0, the render
-/// with the kind in the set = it.
+//
+//
+//
 const KIND_ROWS: &[KindRow] = &[
     KindRow {
         case: "dgc-page-g-dev",
@@ -388,22 +388,22 @@ const KIND_ROWS: &[KindRow] = &[
     },
 ];
 
-/// S1-50 C9: the page group `/CS /DeviceRGB` acts without transparency in the resources (ISO
-/// 32000-2 §11.4.7, Table 145): K of the view is composed in RGB and converted back; gs uses
-/// the page group only with transparency in the resources.
+/// The page group `/CS /DeviceRGB` acts without transparency in the resources (ISO 32000-2
+/// §11.4.7, Table 145): K of the view is composed in RGB and converted back; gs uses the
+/// page group only with transparency in the resources.
 const PAGE_CS_WHY: &str = "page group /CS /DeviceRGB without transparency in the resources: \
      by the standard the page is composed in RGB (S1-50 C9)";
 
 /// `/DefaultGray /DeviceGray` of the page: DeviceGray (ISO 32000-2 §8.6.5.6 — replacement by the
 /// same space) — K = 1 − g (§10.3.2 → §10.4.2.3). Only Black at 16 bits differs, for the fill and
-/// for an Indexed image with a DeviceGray base, entry 0x80 (`measurements.md` S1-50, 'Step 3,
-/// ending'): the exact K = 127/255 — 32639 (given by gs and by the curve at R, 65535 − u), while u
-/// = ⌊f32(1 − g)·65535⌋ = 32638, and the path C of the Indexed base gives 32637 — quantization, not
-/// another rule.
+/// for an Indexed image with a DeviceGray base, entry 0x80: the exact K = 127/255 — 32639 (given by
+/// gs and by the curve at R, 65535 − u), while u = ⌊f32(1 − g)·65535⌋ = 32638, and the path C of
+/// the Indexed base gives 32637 — quantization, not another rule.
+///
 const GRAY16: &str = "Indexed with a DeviceGray base, entry 0x80: K = 1 − g without the curve (ISO 32000-2 §10.3.2 → §10.4.2.3), u = ⌊f32(1 − g)·65535⌋ = 32638, path C — K 32637; gs and the curve at R — 32639 (= 127/255): the unit is lost on ⌊f32⌋ before path C, at 16 bits";
 /// The isolated group of a form `/CS /DeviceGray` (the form's own `/DefaultGray` does not change
-/// the `/CS` of the group — this is how the engine draws before part 7, interpretations 13–14 of
-/// the brief S1-50).
+/// the `/CS` of the group — this is how the engine draws before part 7).
+///
 const GRAY_GROUP: &str = "буфер изолированной группы формы /CS /DeviceGray — K = 1 − b, \
      C = M = Y = 0 (ISO 32000-2 §11.7.2; §10.3.2 → §10.4.2.3); gs — связь sGrey → выход";
 
@@ -443,8 +443,8 @@ fn kind_result(job: &Job<'_>, row: &KindRow, file: &str) -> Result<(), String> {
 pub fn standard_warnings(counted: Option<&str>, texts: &[String]) -> Result<(), String> {
     match (counted, texts) {
         (None, []) => Ok(()),
-        // 'By the standard' — only where the picture differs from gs (diff review of part 1, item
-        // 7): a 'matched' one has no `pdf.by_standard`.
+        // 'By the standard' — only where the picture differs from gs: a 'matched' one has no
+        // `pdf.by_standard`.
         (None, _) => Err(format!(
             "pdf.by_standard on a row 'matched with gs': {texts:?}"
         )),
@@ -597,9 +597,9 @@ pub fn ours(
 /// The own render: the plates, the warning codes and the texts of `pdf.by_standard`.
 type Own = (gsref::Rendered, Vec<&'static str>, Vec<String>);
 
-/// The raster of the own render as the checks take it (S1-81-P6, pattern 1): plate hash,
-/// size, plate names, the render's counts and, for `tiffsep`, the preview composite (size,
-/// `sha256` of its CMYK bytes) that `composite_differs` compares.
+/// The raster of the own render as the checks take it: plate hash, size, plate names, the
+/// render's counts and, for `tiffsep`, the preview composite (size, `sha256` of its CMYK
+/// bytes) that `composite_differs` compares.
 #[derive(Clone)]
 struct Hashed {
     hash: String,
@@ -656,8 +656,8 @@ fn reduced(pdf: &[u8], options: &Options, psd: bool) -> Result<OwnSeen, Error> {
     })
 }
 
-/// [`reduced`], once per process for an input, options and depth (S1-81-P6, pattern 1:
-/// `hashes` and `with_gs` take one render).
+/// [`reduced`], once per process for an input, options and depth (`hashes` and
+/// `with_gs` take one render).
 fn own_seen(pdf: &[u8], options: &Options, psd: bool) -> Result<OwnSeen, Error> {
     if psd {
         crate::common::shared::memo(pdf, options, |pdf, options| reduced(pdf, options, true))
@@ -769,9 +769,9 @@ fn own_result(job: &Job<'_>) -> Result<(String, String), String> {
         // `pdf.by_standard` of a 'matched' one — only the declared one (`standard_warnings`); the
         // hash against gs and the file is checked by `with_gs` and `hashes`.
         (false, Expect::Match | Expect::Quant16(_), Ok((r, _, texts))) => {
-            // Entries of kind Ts1 (brief S1-50, 'Sets with gs references'): 'of the first event' on
-            // a 'matched' line is legitimate; of the exact sub-count — only for the lines of
-            // [`GRAY_SAME`].
+            // Entries of kind Ts1: 'of the first event' on a 'matched' line is legitimate; of the
+            // exact sub-count — only for the lines of [`GRAY_SAME`].
+            //
             let same = GRAY_SAME
                 .iter()
                 .any(|(name, device, _)| job.case.name == *name && job.device.name() == *device);
@@ -785,7 +785,7 @@ fn own_result(job: &Job<'_>) -> Result<(String, String), String> {
             standard_warnings(job.case.counted, &texts)?;
             Ok((r.hash.clone(), format!("{}x{}", r.width, r.height)))
         }
-        // `Allowed`: no note speaks of gs or sets the standard against it (brief S1-252, R5).
+        // `Allowed`: no note speaks of gs or sets the standard against it.
         (false, Expect::Allowed(_), Ok((r, codes, _))) => {
             let gs: Vec<&str> = codes
                 .into_iter()
@@ -976,7 +976,7 @@ pub fn with_gs(cases: &[Case], path: &str, title: &str, hint: &str) {
     let results = parallel(&jobs, |job| -> (String, Option<String>, Option<bool>) {
         let key = job.key();
         let sha = gsref::hex(&gsref::sha256(&job.case.pdf));
-        // A variant line (brief S1-50): the render with the kind in the set is checked against gs.
+        // A variant line: the render with the kind in the set is checked against gs.
         let kind = kind_of(job);
         let own = match kind {
             Some(row) => kind_hash(job, row),
@@ -1073,7 +1073,7 @@ pub fn with_gs(cases: &[Case], path: &str, title: &str, hint: &str) {
                 })
             };
             if own_hash != hash {
-                // The difference is written down, not followed (brief S1-252, R5).
+                // The difference is written down, not followed.
                 match side() {
                     Ok(side) => eprintln!(
                         "{key}: allowed ({clause}), own ≠ gs: {}",
@@ -1353,8 +1353,8 @@ fn composite_differs(
     let Some(theirs) = &reference.composite else {
         return Some("the tiffsep reference has no composite".into());
     };
-    // Failing to open a file or a page is a divergence, not 'the composite is equal' (diff review
-    // of part 3 of S1-21, N1).
+    // Failing to open a file or a page is a divergence, not 'the composite is equal'.
+    //
     let doc = match ifpdf_model::Document::open(
         ifpdf_model::Bytes::from(job.case.pdf.clone()),
         &ifpdf_model::Limits::default(),

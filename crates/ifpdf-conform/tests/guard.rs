@@ -1,7 +1,7 @@
-//! Keeping conformance (brief S1-53, P2a, 'Checks' 1–13): `Guard`, `write_checked`, the kind of
-//! edit (T31), T32, `identify`, `conform.repaired` — on `testing::toy` and two sets of this test:
-//! `layout` (a file layout rule and an `/Info` rule) and `counting` (a copy of `toy::DONE` with a
-//! counter of `identify` calls).
+//! Keeping conformance: `Guard`, `write_checked`, the kind of edit (T31), T32, `identify`,
+//! `conform.repaired` — on `testing::toy` and two sets of this test: `layout` (a file layout rule
+//! and an `/Info` rule) and `counting` (a copy of `toy::DONE` with a counter of `identify`
+//! calls).
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -437,8 +437,8 @@ fn begin_refuses_edited_sourceless_and_foreign() {
 }
 
 /// `reuse` on another open of the same bytes is `begin` on it: the same edit gives the same
-/// written bytes, dropped claims and warnings (S1-53 diff review DD7). An edited document,
-/// another source, or `save` on the document of the first `begin` is refused.
+/// written bytes, dropped claims and warnings. An edited document, another source, or
+/// `save` on the document of the first `begin` is refused.
 #[test]
 fn reuse_is_begin_on_another_open() {
     let bytes = source("", "/ToyPart (Toy-1)", &[]);
@@ -674,7 +674,7 @@ fn toy_edit(edit: impl FnOnce(&mut Document)) -> Option<Object> {
     out.info().unwrap().get(b"ToyEdit").cloned()
 }
 
-/// The catalog's `/Metadata` stream without `/Type` is metadata (T31; case 13b of brief P2b).
+/// The catalog's `/Metadata` stream without `/Type` is metadata (T31).
 #[test]
 fn edit_kind_catalog_metadata_without_type() {
     let xmp = stream_object(b"<x/>", "/Subtype /XML");
@@ -976,7 +976,7 @@ fn repaired_input_is_noted() {
     assert!(intact.notes.iter().all(|note| note.code != REPAIRED));
 }
 
-// --- Diff review of P2: a claim not dropped or lost; output reports by all rules ---
+// A claim not dropped or lost; output reports by all rules ---
 
 #[test]
 fn claim_not_dropped_or_gone_is_writer_error() {

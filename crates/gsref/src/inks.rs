@@ -1,4 +1,4 @@
-//! Colourant names: `%XX`, the `%%SeparationColor` list, the `tiffsep` file names (brief, R6; Z1).
+//! Colourant names: `%XX`, the `%%SeparationColor` list, the `tiffsep` file names (Z1).
 
 /// Process colourants in plate order.
 pub const PROCESS: [&[u8]; 4] = [b"Cyan", b"Magenta", b"Yellow", b"Black"];
@@ -61,8 +61,8 @@ pub fn separation_colors(output: &[u8]) -> Vec<Vec<u8>> {
 }
 
 /// `%%SeparationColor` entries in order: the name and four numbers — the CMYK equivalent of the
-/// spot colourant in frac 0…32760 (FACTS, S1-16, measurement Z1). A number greater than 32 760 —
-/// the entry is unreadable: `None`.
+/// spot colourant in frac 0…32760. A number greater than 32 760 — the entry is unreadable:
+/// `None`.
 pub fn separation_records(output: &[u8]) -> Vec<(Vec<u8>, Option<[u16; 4]>)> {
     records(output)
         .into_iter()
@@ -89,7 +89,7 @@ pub fn separation_records(output: &[u8]) -> Vec<(Vec<u8>, Option<[u16; 4]>)> {
         .collect()
 }
 
-/// 100 % in frac: the largest `%%SeparationColor` number (FACTS, S1-16, Z1).
+/// 100 % in frac: the largest `%%SeparationColor` number.
 pub const FRAC_MAX: u16 = 32760;
 
 /// Parts of the output taken by `%%SeparationColor` entries (start and end, including the line
@@ -197,9 +197,9 @@ pub struct TiffsepPlate {
     pub file: Vec<u8>,
 }
 
-/// Check of the composition of the `tiffsep` files (brief, R6). `files` — names from `read_dir`
-/// (bytes), `spots` — the `%%SeparationColor` list. Returns the plates in order: process ones, then
-/// spot ones; `None` — the composition is not the expected one (`gs.inks`).
+/// Check of the composition of the `tiffsep` files. `files` — names from `read_dir` (bytes),
+/// `spots` — the `%%SeparationColor` list. Returns the plates in order: process ones, then spot
+/// ones; `None` — the composition is not the expected one (`gs.inks`).
 ///
 /// First the expected names are compared with one another ignoring ASCII case: the volume of the
 /// machine does not tell them apart, and a shared file may be broken (Z1). Then the set of files
@@ -392,7 +392,7 @@ warning: something\n\
                 Some([9, 9, 9, 9])
             ]
         );
-        // More than 32 760 — unreadable (diff review of S1-16, item 7); exactly 32 760 — readable.
+        // More than 32 760 — unreadable; exactly 32 760 — readable.
         let over = separation_records(
             b"%%SeparationColor: \"A\" 100% ink = 0 32761 0 0 CMYK\n\
 %%SeparationColor: \"B\" 100% ink = 99999999999 0 0 0 CMYK\n\

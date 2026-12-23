@@ -1,7 +1,7 @@
-//! Images in translatable spaces (S1-52 P2, brief P1d–P3, decision 1, step 1.1: image
-//! XObjects): plates ±1 against the source render with `Flate`, `/Decode` folded, 1–16
-//! bits, `/Intent`, Gray and RGB targets, masks untouched, refusals and bombs; step 1.2:
-//! inline images.
+//! Images in translatable spaces: plates ±1 against the source render with `Flate`,
+//! `/Decode` folded, 1–16 bits, `/Intent`, Gray and RGB targets, masks untouched,
+//! refusals and bombs; step 1.2: inline images.
+//!
 
 use std::sync::Arc;
 
@@ -11,7 +11,7 @@ use ifpdf_model::filter::Work;
 use ifpdf_model::{Bytes, Dict, Document, Limits as OpenLimits, ObjId, Object, SaveOptions};
 use ifpdf_transform::{ColorTarget, ImageEncode, Limits, Model, Plan, Report, Sources, code, run};
 
-/// T13 of S1-52 (only `lab`, `de00` and what they call are used here).
+//
 #[allow(dead_code)]
 #[path = "common/delta_e.rs"]
 mod delta_e;
@@ -284,8 +284,8 @@ fn image_intent() {
     assert_ne!(own, relative);
 }
 
-/// Gray and RGB targets (S1-72 R11): a 16-bit image sample reads as the group value the
-/// vector path writes for the same colour (`g`, `rg` operands).
+/// Gray and RGB targets: a 16-bit image sample reads as the group value the vector path
+/// writes for the same colour (`g`, `rg` operands).
 #[test]
 fn gray_and_rgb_targets() {
     let full = |v: &[u16]| -> Vec<u8> { v.iter().flat_map(|s| s.to_be_bytes()).collect() };
@@ -397,10 +397,10 @@ fn refused(label: &str, mut d: Document, plan: &Plan, code: &str, kind: &str) {
     assert_eq!(saved(&d), before, "{label}");
 }
 
-/// T5 (brief S1-96 P2): an unfiltered DeviceRGB 2 × 1 image of 5 bytes, LF before `endstream`;
-/// the render completes it with that LF (rule T, drawn as gs), the conversion still refuses it
-/// rather than re-encode the LF into the written file as a sample. Catches the image-site `drawn`
-/// check missing.
+/// An unfiltered DeviceRGB 2 × 1 image of 5 bytes, LF before `endstream`; the render completes it
+/// with that LF (rule T, drawn as gs), the conversion still refuses it rather than re-encode the
+/// LF into the written file as a sample. Catches the image-site `drawn` check missing.
+///
 #[test]
 fn s196_short_image_completed_before_endstream_is_refused() {
     refused(
@@ -416,11 +416,11 @@ fn s196_short_image_completed_before_endstream_is_refused() {
     );
 }
 
-/// T5, rule I (diff review P2, finding 1): an unfiltered RGB inline image of W·H = 12 bytes whose
-/// first `EI` comes after 3; the render reads `abc EI defgh` as its data (rule I), the conversion
-/// refuses rather than re-encode those bytes, operator bytes included, as samples. Catches the
-/// `Image::past_ei` check missing, or its message calling the data short (S1-309-P2: they can be
-/// longer than W·H).
+/// T5, rule I: an unfiltered RGB inline image of W·H = 12 bytes whose first `EI` comes after 3;
+/// the render reads `abc EI defgh` as its data (rule I), the conversion refuses rather than
+/// re-encode those bytes, operator bytes included, as samples. Catches the `Image::past_ei` check
+/// missing, or its message calling the data short (they can be longer than W·H).
+///
 #[test]
 fn s196_inline_read_past_ei_is_refused() {
     refused(
@@ -436,10 +436,10 @@ fn s196_inline_read_past_ei_is_refused() {
     );
 }
 
-/// S1-309-P2: the data of an inline image end one part of `/Contents` and its `EI` starts the next
-/// (Table 31). To convert it is to replace a span of two streams: refused; an image the plan leaves
-/// as it is goes through. Catches both offsets stored as places of the stream of `BI`, and a valid
-/// page refused though nothing in it changes.
+/// The data of an inline image end one part of `/Contents` and its `EI` starts the next (Table 31).
+/// To convert it is to replace a span of two streams: refused; an image the plan leaves as it is
+/// goes through. Catches both offsets stored as places of the stream of `BI`, and a valid page
+/// refused though nothing in it changes.
 #[test]
 fn inline_in_two_parts_is_refused_only_when_converted() {
     let two = |space: &str, data: &[u8]| {
@@ -616,10 +616,10 @@ fn refusals() {
         code::CONTEXT,
         "inline image in different contexts",
     );
-    // Broken input (coordinator ruling 2026-12-06, question 2; engine principle 7): image
-    // data the decoder cannot read is a named refusal, the document stays as it was. As on
-    // the gate pages web:200, 201 (PNG bytes in a `DCTDecode` stream) and web:205 (an
-    // unknown filter).
+    // Broken input (engine principle 7): image data the decoder cannot read is a named
+    // refusal, the document stays as it was. As on the gate pages web:200, 201 (PNG bytes
+    // in a `DCTDecode` stream) and web:205 (an unknown filter).
+    //
     let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x02\0\0\0";
     for (label, filter, data) in [
         ("PNG in DCTDecode", "/Filter /DCTDecode", &png[..]),
@@ -734,9 +734,9 @@ fn matte_converted() {
     assert_eq!(matte.len(), 4, "{matte:?}");
 }
 
-/// Brief S1-263 P6-7 (K5): a `/Matte` holding a non-number reads as absent (ISO 32000-2 Table
-/// 144), as the render reads it: the image is converted as the same image without `/Matte`, the
-/// mask stays byte for byte, and a `pdf.content` warning at the mask names the table.
+/// A `/Matte` holding a non-number reads as absent (ISO 32000-2 Table 144), as the render reads
+/// it: the image is converted as the same image without `/Matte`, the mask stays byte for byte,
+/// and a `pdf.content` warning at the mask names the table.
 #[test]
 fn matte_not_numbers_reads_as_absent() {
     let data: Vec<u8> = (0..12u8).map(|v| v * 20).collect();
@@ -769,10 +769,10 @@ fn matte_not_numbers_reads_as_absent() {
     assert_eq!(notes, [(true, vec!["obj 6 0".to_string()])], "{report}");
 }
 
-/// S1-246: a soft mask behind two references is the mask of the image: its `/Matte` is converted
-/// with the image, as behind one, and refused where an image that is not converted shares the mask.
-/// Catches a `/Matte` left in RGB beside a CMYK image, which the renderer refuses, and one
-/// converted under an image that still needs the old one.
+/// A soft mask behind two references is the mask of the image: its `/Matte` is converted with the
+/// image, as behind one, and refused where an image that is not converted shares the mask. Catches
+/// a `/Matte` left in RGB beside a CMYK image, which the renderer refuses, and one converted under
+/// an image that still needs the old one.
 #[test]
 fn matte_behind_a_chain() {
     let data = [180, 60, 60, 90, 180, 220];
@@ -811,7 +811,7 @@ fn matte_behind_a_chain() {
     }
 }
 
-/// S1-246: `/SMaskInData` by a reference is the direct one, and has a meaning for a JPX alone (ISO
+/// `/SMaskInData` by a reference is the direct one, and has a meaning for a JPX alone (ISO
 /// 32000-2, Table 87). Catches a JPX converted without its alpha and a word, and an image of
 /// another filter refused for a key that says nothing there.
 #[test]
@@ -1144,12 +1144,12 @@ fn matte_mask_kinds() {
 }
 
 /// The image analogue of «a profile linear in CMYK: ±1» (brief «Checks», shadings): P is
-/// `tests/data/s152_cmyk_linear.icc` (`method/s152_linear_icc_p2.py`), the image space an
-/// `ICCBased` copy of it with other bytes, so the conversion is the identity on CMY with
-/// K = 0: the written samples equal the source samples, ±1 at 8 bits (principle (a)); at 16
-/// bits within 4/65535, which moves a* or b* of this profile by at most 255 · 4 / 65535 =
-/// 0.016 (ΔE76 under 0.03), inside principle (b)'s ΔE00 0.1 (lcms 16-bit pipelines are not
-/// exact to 2/65535 here: 58981 is written 58978).
+/// `tests/data/s152_cmyk_linear.icc`, the image space an `ICCBased` copy of it with other
+/// bytes, so the conversion is the identity on CMY with K = 0: the written samples equal
+/// the source samples, ±1 at 8 bits (principle (a)); at 16 bits within 4/65535, which moves
+/// a* or b* of this profile by at most 255 · 4 / 65535 = 0.016 (ΔE76 under 0.03), inside
+/// principle (b)'s ΔE00 0.1 (lcms 16-bit pipelines are not exact to 2/65535 here: 58981 is
+/// written 58978).
 #[test]
 fn cmyk_linear_profile() {
     let linear = profile("ifpdf-transform/tests/data/s152_cmyk_linear.icc");
@@ -1247,12 +1247,12 @@ fn lab_of(model: Model, values: &[u16]) -> [f64; 3] {
     ]
 }
 
-/// Brief 'Checks', images: lcms constants (`tests/data/s152_image_consts.txt`, made by
-/// `docs/tasks/S1-52/method/s152_image_consts_p2.py`: lcms 2 in floating point, no optimization, no
-/// BPC) against the written samples, not a render. Intents 0–3 by the image's `/Intent` (T7),
-/// 1/2/4/8/16 bits, `/Decode [1 0 1 0 1 0]`; CMYK on P, Gray (sGrey) and RGB (sRGB, an `ICCBased`
-/// sGrey source) targets. Tolerance: ±1 at 8 bits (principle (a)); at 16 bits 2/65535 or ΔE00 ≤ 0.1
+/// Brief 'Checks', images: lcms constants (lcms 2 in floating point, no optimization, no BPC)
+/// against the written samples, not a render. Intents 0–3 by the image's `/Intent` (T7), 1/2/4/8/16
+/// bits, `/Decode [1 0 1 0 1 0]`; CMYK on P, Gray (sGrey) and RGB (sRGB, an `ICCBased` sGrey
+/// source) targets. Tolerance: ±1 at 8 bits (principle (a)); at 16 bits 2/65535 or ΔE00 ≤ 0.1
 /// through the target's P (principle (b), as `consts.rs`).
+///
 #[test]
 fn image_constants() {
     type Pixel = (Vec<u32>, Vec<f64>);

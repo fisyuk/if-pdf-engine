@@ -1,6 +1,6 @@
-//! Decoded page parts kept between renders (brief S1-178, P1, K1–K6, K8): a render through a
-//! [`KeptDocument`] gives the result of a fresh render of the same options, and the store serves
-//! what it holds.
+//! Decoded page parts kept between renders: a render through a [`KeptDocument`] gives the result
+//! of a fresh render of the same options, and the store serves what it holds.
+//!
 
 mod common;
 
@@ -104,9 +104,9 @@ fn links_reused_across_resolutions() {
     }
 }
 
-/// T1 of S1-289 (D7): a cold store's misses by kind. One render of K1's page looks up its image
-/// record, its page record and its colour links; one [`KeptDocument::entry`] lookup of a fresh key
-/// follows. Each kind counts its own lookups, and the kinds sum to `misses`.
+/// A cold store's misses by kind. One render of K1's page looks up its image record, its page
+/// record and its colour links; one [`KeptDocument::entry`] lookup of a fresh key follows. Each
+/// kind counts its own lookups, and the kinds sum to `misses`.
 #[test]
 fn misses_by_kind() {
     let doc = icc_page();
@@ -171,8 +171,8 @@ fn jpeg_size(data: &[u8]) -> (u32, u32) {
 /// image XObject `C` over the whole page, drawn after `A`. Each Flate image has 256 KiB of rows,
 /// large beside the plates: in a render in passes the peak is `C`'s decode while `A`'s pass record
 /// is held, so a pass record that a store hit leaves unfilled lowers `Rendered::spent.memory`
-/// (rollback 7 of the brief; one large image alone holds its record's reservation during its own
-/// draw either way, `measurements.md`).
+/// (one large image alone holds its record's reservation during its own draw either way).
+///
 fn image_page() -> Arc<Document> {
     let jpeg = std::fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -394,9 +394,9 @@ fn other_document_ignored() {
     assert_eq!(kept.stats(), before);
 }
 
-/// Security review of P1: a raw image (no filter, so `ifpdf-image` does not hold its declared size
-/// to `image_bytes`) that declares 16 MiB of rows over `limits.image_bytes` and carries 3 rows. The
-/// kept render equals fresh and the store holds nothing for it (no record reserved for its size).
+/// A raw image (no filter, so `ifpdf-image` does not hold its declared size to `image_bytes`) that
+/// declares 16 MiB of rows over `limits.image_bytes` and carries 3 rows. The kept render equals
+/// fresh and the store holds nothing for it (no record reserved for its size).
 #[test]
 fn short_stream_of_a_huge_image_not_held() {
     let side = 4096u32;
@@ -431,12 +431,12 @@ impl Drop for Cleanup {
     }
 }
 
-/// An image with its data in an external file (`/F`, ISO 32000-2, 7.3.8.2; D8 of S1-159) is not
-/// kept: after the file changes, the kept render equals the fresh render of the new data. Nor is
-/// the record of its reading (S1-238 P2 (M)): after a window over the image, the file then
-/// replaced by a short one, a second window over the image shows the new note. S1-276 D4: no
-/// prepared page is put and the first window's page record serves no window inside it; a window
-/// that misses the image culls it (D1) and reads nothing.
+/// An image with its data in an external file (`/F`, ISO 32000-2, 7.3.8.2) is not kept: after
+/// the file changes, the kept render equals the fresh render of the new data. Nor is the record
+/// of its reading: after a window over the image, the file then replaced by a short one, a
+/// second window over the image shows the new note. No prepared page is put and the first
+/// window's page record serves no window inside it; a window that misses the image culls it (D1)
+/// and reads nothing.
 #[test]
 fn external_image_data_not_kept() {
     let folder = std::env::temp_dir().join(format!("s178_external-{}", std::process::id()));
@@ -490,7 +490,7 @@ fn external_image_data_not_kept() {
         "the short data show"
     );
     let stats = kept.stats();
-    // S1-291: the window's prepared page serves the second call; it keeps no image record.
+    // The window's prepared page serves the second call; it keeps no image record.
     assert_eq!((stats.prepared_hits, stats.images), (1, 0), "{stats:?}");
 }
 
@@ -555,10 +555,10 @@ fn broken_flate_pages() -> Arc<Document> {
     ]))
 }
 
-/// K11 (brief S1-178 P2): one broken Flate stream used as an image (page 1) and as a soft mask
-/// (page 2). In both orders every render through one store equals fresh, and the first render puts
-/// an image record (the probe of step 3: the record of a partial decode is put in both orders,
-/// `measurements.md`). A key without the use would serve one use the other's rows and notes.
+/// One broken Flate stream used as an image (page 1) and as a soft mask (page 2). In both orders
+/// every render through one store equals fresh, and the first render puts an image record (the
+/// probe of step 3: the record of a partial decode is put in both orders). A key without the use
+/// would serve one use the other's rows and notes.
 #[test]
 fn broken_flate_as_image_and_smask() {
     for order in [[1, 2], [2, 1]] {
@@ -655,9 +655,9 @@ fn page_record_memory_and_passes() {
         format!("{result:?} {spent:?} {content:?}")
     };
     // Memory part: the limit is one byte below the least at which the fresh whole page renders
-    // (its `Spent::memory` holds peaks no check reads, `measurements.md`). The image colour cache
-    // is held before it is made (S1-226, decision 3): at 64 KiB of `image_cache` it is under the
-    // page buffers, which set the least memory and which the tile does not need.
+    // (its `Spent::memory` holds peaks no check reads). The image colour cache is held before it
+    // is made: at 64 KiB of `image_cache` it is under the page buffers, which set the least
+    // memory and which the tile does not need.
     let mut base = banded(150);
     base.limits.image_cache = 64 << 10;
     let mut options = base.clone();
@@ -712,7 +712,7 @@ fn page_record_memory_and_passes() {
         );
     };
     // Passes of 100 rows: the whole page (300 rows) in several, the tile in one. A limit of
-    // `memory` that forces passes also fails I9's proof for the tile's record (`measurements.md`).
+    // `memory` that forces passes also fails I9's proof for the tile's record.
     let mut options = banded(150);
     options.pass_rows = 100;
     let mut tile = options.clone();
@@ -735,8 +735,8 @@ fn page_record_memory_and_passes() {
     assert_eq!(kept.stats().page_hits, 0, "{:?}", kept.stats());
 }
 
-/// Diff review P2, finding 1: a window refused by `plate_samples`, a check before the serving
-/// decision, returns all three values as fresh also when the store holds a record of its key.
+/// A window refused by `plate_samples`, a check before the serving decision, returns all
+/// three values as fresh also when the store holds a record of its key.
 #[test]
 fn refusal_before_serving_as_fresh() {
     let doc = open(
@@ -798,8 +798,8 @@ fn spot_page_bytes() -> Vec<u8> {
     pdf.bytes()
 }
 
-/// T5 of brief S1-301 P1 (D4): a render at another spot ceiling is served by the page record, and
-/// at another resolution by the links.
+/// A render at another spot ceiling is served by the page record, and at another resolution by
+/// the links.
 #[test]
 fn spots_ceiling_shares_records() {
     let doc = spot_page();
@@ -824,8 +824,8 @@ fn spots_ceiling_shares_records() {
     );
 }
 
-/// T6 of brief S1-301 P1 (D4): a page past the spot ceiling is refused with all three values as
-/// fresh, also when the head comes from a page record or from a prepared page.
+/// A page past the spot ceiling is refused with all three values as fresh, also when the head
+/// comes from a page record or from a prepared page.
 #[test]
 fn spots_refusal_as_fresh() {
     let doc = spot_page();
@@ -933,16 +933,16 @@ fn served_render_cancelled() {
     assert_eq!(result, Err("render.cancelled"));
 }
 
-/// L4's fill count (`measurements.md`).
+/// L4's fill count.
 const FILLS: usize = 30000;
 
 /// L6. A cheap page served: the one-band repeat of the whole page and a window across the band
-/// boundary replay a record captured by a window without it. Brief S1-215 P2 (coordinator's
-/// decision, `review.md`): the windows hold every row and cut columns only, so no path is cut;
-/// they are wider than 1,048 columns, so their 1,000 rows take two bands of the fill list, as the
-/// render without a window does (a window of fewer columns takes the list with one band, brief
-/// S1-301 P1, D1). A window over rows 0 to 64 (under half of the rows) cuts the page's paths and
-/// its record serves no whole page (the trade-off of `design.md`, 'The store').
+/// boundary replay a record captured by a window without it. The windows hold every row and cut
+/// columns only, so no path is cut; they are wider than 1,048 columns, so their 1,000 rows take
+/// two bands of the fill list, as the render without a window does (a window of fewer columns
+/// takes the list with one band). A window over rows 0 to 64 (under half of the rows) cuts the
+/// page's paths and its record serves no whole page.
+///
 #[test]
 fn cheap_page_served() {
     let (sender, receiver) = mpsc::channel();
@@ -1014,9 +1014,9 @@ fn cheap_page_served() {
     let hits = receiver
         .recv_timeout(Duration::from_secs(60))
         .expect("L6 returns within 60 s");
-    // S1-276 D4: the first window's put (it culls and cuts nothing) serves the render without a
-    // window; the third window's held area does not contain the first's, and a put without a
-    // window serves no window.
+    // The first window's put (it culls and cuts nothing) serves the render without a window;
+    // the third window's held area does not contain the first's, and a put without a window
+    // serves no window.
     assert_eq!(hits, (1, 0));
 }
 
@@ -1028,9 +1028,9 @@ fn cut_page() -> Arc<Document> {
 
 /// The page of `cut_page` with `more` painted last.
 fn cut_page_with(more: &str) -> Arc<Document> {
-    // Brief S1-215 P2: a window that cuts a fill's rows cuts the record too, so both fills lie
-    // inside B's rows [60, 120) with a margin (rows 70 to 108 and 80 to 101): A holds them whole
-    // and its record's row extent lets B be served.
+    // A window that cuts a fill's rows cuts the record too, so both fills lie inside B's rows
+    // [60, 120) with a margin (rows 70 to 108 and 80 to 101): A holds them whole and its
+    // record's row extent lets B be served.
     let mut pdf = Pdf::new(
         "0 0 144 108",
         &format!(
@@ -1059,8 +1059,8 @@ fn cut_window(x: i32, y: i32, width: u32, height: u32) -> Options {
     options
 }
 
-/// T3 of brief S1-207 P1: the page of `cut_page`. Windows A and B hold the image's visible area,
-/// C cuts through it.
+/// The page of `cut_page`. Windows A and B hold the image's visible area, C cuts through it.
+///
 #[test]
 fn page_records_follow_the_cut() {
     let doc = cut_page();
@@ -1077,15 +1077,15 @@ fn page_records_follow_the_cut() {
         same(&doc, &kept, options).expect("renders");
         served.push(kept.stats().page_hits - before);
     }
-    // S1-276 D4: a window's put that neither culled nor cut serves only windows whose held area
-    // contains its own: A's does not serve B, which lies inside it; C's serves C.
+    // A window's put that neither culled nor cut serves only windows whose held area contains
+    // its own: A's does not serve B, which lies inside it; C's serves C.
     assert_eq!(served, [0, 0, 0, 1], "{:?}", kept.stats());
 }
 
-/// T4 of brief S1-268 P1: `Limits::cut_page_bytes` on the page and windows A and C of
-/// `page_records_follow_the_cut`. Under 0, C's cut record is not kept but counted, and C renders
-/// as with the default and no store; A, which cuts nothing, is kept; a record kept under the
-/// default serves C under 0.
+/// `Limits::cut_page_bytes` on the page and windows A and C of `page_records_follow_the_cut`.
+/// Under 0, C's cut record is not kept but counted, and C renders as with the default and no
+/// store; A, which cuts nothing, is kept; a record kept under the default serves C under 0.
+///
 #[test]
 fn cut_page_bytes_bounds_cut_records() {
     let doc = cut_page();
@@ -1124,10 +1124,10 @@ fn cut_page_bytes_bounds_cut_records() {
     assert_eq!(kept.stats().page_hits, 1, "{:?}", kept.stats());
 }
 
-/// T4 of brief S1-301 P1 (D2): a cut record is kept under `cut_page_bytes` equal to the bytes the
-/// store charges for it and dropped under one byte less, with a step list whose unused capacity
-/// is larger than the record's tables. The charge: what the store holds of window C less what it
-/// holds without the record.
+/// A cut record is kept under `cut_page_bytes` equal to the bytes the store charges for it and
+/// dropped under one byte less, with a step list whose unused capacity is larger than the
+/// record's tables. The charge: what the store holds of window C less what it holds without the
+/// record.
 #[test]
 fn cut_page_bytes_exact() {
     // 5,000 fills of 1 × 1 px inside C's columns and rows.
@@ -1156,12 +1156,12 @@ fn cut_page_bytes_exact() {
     }
 }
 
-/// T1 of brief S1-301 P1 (D1): a window of the whole page in one default band is served by the
-/// record of its first render, also at one thread, on a plain and on a composed page; it is the
-/// render without a window, but for `Spent::memory` on the composed page, and serves none. The
-/// third page, plain, has objects no window of the page holds, off the page and outside their
-/// clip: its record, of this window only, is not bounded by `cut_page_bytes` (D2), and the window
-/// reports only what it processed.
+/// A window of the whole page in one default band is served by the record of its first render,
+/// also at one thread, on a plain and on a composed page; it is the render without a window, but
+/// for `Spent::memory` on the composed page, and serves none. The third page, plain, has objects
+/// no window of the page holds, off the page and outside their clip: its record, of this window
+/// only, is not bounded by `cut_page_bytes` (D2), and the window reports only what it processed.
+///
 #[test]
 fn whole_window_served() {
     let content = "0 0.5 0 0 k 20 30 120 90 re f 0.2 0 0.7 0 k 60 80 110 100 re f \
@@ -1235,8 +1235,8 @@ fn whole_window() -> Options {
     options
 }
 
-/// T4 of brief S1-207 P1: a 400 × 400 px page covered by one image; the page record of a window
-/// of 1/16 of the page is at most 1/4 of the record of the window covering it, per cut loop.
+/// A 400 × 400 px page covered by one image; the page record of a window of 1/16 of the page is
+/// at most 1/4 of the record of the window covering it, per cut loop.
 #[test]
 fn page_records_by_cut_area() {
     // One sample per pixel, scattered values: the record's commands outweigh its fixed part.
@@ -1320,17 +1320,17 @@ fn page_records_by_cut_area() {
     }
 }
 
-/// T3 of brief S1-212 P1: a page of four Flate images of at least 2 MiB decoded, in stored blocks
-/// of 64 KiB (a point every `S` = 1 MiB, no gap above 2·`S`): A, DeviceCMYK, 8 MiB, its rows
-/// differing, over the page's left two thirds; its `/SMask`, Gray with a PNG predictor (Up and
-/// Paeth rows); B, in the `ICCBased` space of S1-207's `image_notes_first_evaluation` (its first
-/// evaluation gives a note), top right; C, bottom right, a 1 × 1 DeviceCMYK image whose `/SMask`
-/// is Gray with a PNG predictor whose data end inside the last row (rule P): a soft mask is drawn
-/// to the mask's gray, a plain draw that a window cuts, whose index, were one kept, would serve it (R4; its data end inside the last row, so none is kept) (onto the plates a Gray
-/// draw is valued and decodes in full: S1-215 `design.md`, 'With S1-212'). W1 holds only A's
-/// first rows; W2 holds A's last quarter of rows (past its fifth point) and C's last rows, not B.
-/// The store's limit lies below every Flate image's record (A's `/SMask`'s 2 MiB): it keeps the indexes,
-/// the page record and the links. Every render equals the same render without a store.
+/// W1 holds only A's first rows; W2 holds A's last quarter of rows (past its fifth point) and C's
+/// last rows, not B. The store's limit lies below every Flate image's record (A's `/SMask`'s 2
+/// MiB): it keeps the indexes, the page record and the links. Every render equals the same render
+/// without a store.
+///
+///
+///
+///
+///
+///
+///
 #[test]
 fn flate_index_serves_windows() {
     let w = 1024usize;
@@ -1428,8 +1428,8 @@ fn flate_index_serves_windows() {
     );
     check(&w2);
     let second = kept.stats();
-    // A and its `/SMask`. W2 misses B: S1-276 D1 culls it, so no record of its reading is read
-    // and its stream is not asked for (D4: no prepared page is put).
+    // A and its `/SMask`.
+    //
     assert_eq!((second.resumed, second.images), (2, 0), "{second:?}");
     // W2's lookups (the page record, five image records, the links) equal those of W2 on a store
     // that holds every record, after W1: there no record misses, so no index is looked up. (W1's
@@ -1451,15 +1451,15 @@ fn flate_index_serves_windows() {
     check(&refused);
 }
 
-/// T3-kept of brief S1-215 P1 (step 5; S1-215 `design.md`, 'With S1-212'): a Flate DeviceGray
-/// image of 1024 × 2048 in stored blocks, `/Intent /Perceptual`, white except 128 in the first
-/// column of its last 8 rows (under `/Perceptual` every tone but white raises the K = 1 − g mark),
-/// drawn onto the plates of the CMYK device: a valued draw, cut with the values pass. The store's
-/// limit lies below its record (2 MiB): it keeps the index, not the record. The page at 71 ppi
-/// builds the index; at 72 ppi, where no page record serves them, a window missing the image, then
-/// one over its top rows (after the second, a page record of its cut could serve the first).
-/// Each served window equals the same window without a store, and the page at 72 ppi holds the
-/// mark.
+/// A Flate DeviceGray image of 1024 × 2048 in stored blocks, `/Intent /Perceptual`, white except
+/// 128 in the first column of its last 8 rows (under `/Perceptual` every tone but white raises the
+/// K = 1 − g mark), drawn onto the plates of the CMYK device: a valued draw, cut with the values
+/// pass. The store's limit lies below its record (2 MiB): it keeps the index, not the record. The
+/// page at 71 ppi builds the index; at 72 ppi, where no page record serves them, a window missing
+/// the image, then one over its top rows (after the second, a page record of its cut could serve
+/// the first). Each served window equals the same window without a store, and the page at 72 ppi
+/// holds the mark.
+///
 #[test]
 fn flate_index_valued_draw() {
     let w = 1024usize;
@@ -1500,12 +1500,12 @@ fn flate_index_valued_draw() {
     }
 }
 
-/// Diff review P1 of S1-212, finding 1: a Gray image whose `/Height` (10^9) far exceeds its data
-/// (64 KiB of stored Flate blocks, one byte a row) keeps its index; a later window served from it
-/// looks only at the rows the data hold (counted by the store's test hook, not timed: a scan of
-/// every `/Height` row looks at 10^9) and equals the fresh W2. The Gray image is the `/SMask` of a
-/// 1 × 1 DeviceCMYK image (the mask's gray: a plain draw; onto the plates it is valued and
-/// decodes in full, S1-215 `design.md`, 'With S1-212').
+/// A Gray image whose `/Height` (10^9) far exceeds its data (64 KiB of stored Flate blocks, one
+/// byte a row) keeps its index; a later window served from it looks only at the rows the data hold
+/// (counted by the store's test hook, not timed: a scan of every `/Height` row looks at 10^9) and
+/// equals the fresh W2. The Gray image is the `/SMask` of a 1 × 1 DeviceCMYK image (the mask's
+/// gray: a plain draw; onto the plates it is valued and decodes in full).
+///
 #[test]
 fn forged_height_served_by_data_rows() {
     // One byte a row (`/Width 1`, 8 bits, one component): the data hold `data.len()` rows.
@@ -1549,9 +1549,9 @@ fn forged_height_served_by_data_rows() {
     assert_eq!(kept.scanned_rows() - before, data.len() as u64);
 }
 
-/// Brief S1-238 P1, (Q): an operator whose state the device does not read keeps none, and a run of
-/// them is one call of the prepared page: 2,000 `w`, `J`, `gs` and `cm` each between two fills
-/// hold what one of each does.
+/// An operator whose state the device does not read keeps none, and a run of them is one call of
+/// the prepared page: 2,000 `w`, `J`, `gs` and `cm` each between two fills hold what one of each
+/// does.
 #[test]
 fn quiet_operators_kept() {
     let held = |count: usize| {
@@ -1571,16 +1571,16 @@ fn quiet_operators_kept() {
         same(&doc, &kept, &options).expect("the window renders");
         kept.stats().prepared_held
     };
-    // S1-291: a window render puts a prepared page again.
+    // A window render puts a prepared page again.
     let one = held(1);
     assert!(one > 0);
     assert_eq!(held(2000), one);
 }
 
-/// T1's pages (brief S1-266-P2): page 1 draws two image XObjects (objects 7 and 8) of equal Flate
-/// data and equal defined entries, each with its own private key value and its own `/SMask`
-/// (objects 9 and 10) of equal content, whose private keys differ too; page 2, the twin, draws
-/// object 7 twice at the same places.
+/// T1's pages: page 1 draws two image XObjects (objects 7 and 8) of equal Flate data and equal
+/// defined entries, each with its own private key value and its own `/SMask` (objects 9 and 10)
+/// of equal content, whose private keys differ too; page 2, the twin, draws object 7 twice at the
+/// same places.
 fn equal_contents_pages() -> Arc<Document> {
     let side = 64usize;
     let gray = "/Type /XObject /Subtype /Image /Width 64 /Height 64 /ColorSpace /DeviceGray \
@@ -1609,10 +1609,10 @@ fn equal_contents_pages() -> Arc<Document> {
     ]))
 }
 
-/// T1 (brief S1-266-P2): images of one content in two objects share one record. (a) The kept
-/// render equals fresh. (b) One thread, a fresh store each: the actual `image_work` and the
-/// store's `items` of page 1 equal those of its twin, which draws one object twice. (c) A second
-/// render of page 1 through the same store hashes nothing.
+/// Images of one content in two objects share one record. (a) The kept render equals fresh. (b)
+/// One thread, a fresh store each: the actual `image_work` and the store's `items` of page 1
+/// equal those of its twin, which draws one object twice. (c) A second render of page 1 through
+/// the same store hashes nothing.
 #[test]
 fn equal_contents_share_one_record() {
     let doc = equal_contents_pages();
@@ -1640,8 +1640,8 @@ fn equal_contents_share_one_record() {
     assert_eq!(again.key_bytes, stats.key_bytes, "{again:?}");
 }
 
-/// The hook of T1 (brief S1-266-P4): the bytes `write_to` gives, by key; the puts and the
-/// rejects (S1-276 D4: no part counts the gets per key any more). Each `get` and `put` reads the stats of the store it serves, so a call
+/// The hook of T1: the bytes `write_to` gives, by key; the puts and the rejects (no part counts the
+/// gets per key any more). Each `get` and `put` reads the stats of the store it serves, so a call
 /// made under the store's lock hangs (the watchdog of [`watched`]).
 #[derive(Default)]
 struct Records {
@@ -1735,17 +1735,17 @@ fn kept_watched(doc: &Arc<Document>, kept: &KeptDocument, options: &Options) -> 
     watched(move || render(&doc, &doc.page(1).unwrap().unwrap(), &options))
 }
 
-/// The rows' bytes of a record (D4 of S1-266-P4: the head's length at bytes 12..16, a 4-byte
-/// trailer).
+/// The rows' bytes of a record (the head's length at bytes 12..16, a 4-byte trailer).
+///
 fn record_rows(bytes: &[u8]) -> usize {
     let head = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
     bytes.len() - head - 4
 }
 
-/// T1's page (brief S1-266-P4), 144 × 432 pt, in draw order: `W`, an 8 × 16 Flate gray image whose
-/// decode warns (top left); `V`, an object of `W`'s content (top right); `D`, a DCT image (below
-/// them); `S`, a Flate CMYK image with an `/SMask` (bottom left); `I`, an `ICCBased` `/N 3` image
-/// without `/Decode` (bottom right). With the DCT image's size.
+/// T1's page, 144 × 432 pt, in draw order: `W`, an 8 × 16 Flate gray image whose decode warns (top
+/// left); `V`, an object of `W`'s content (top right); `D`, a DCT image (below them); `S`, a Flate
+/// CMYK image with an `/SMask` (bottom left); `I`, an `ICCBased` `/N 3` image without `/Decode`
+/// (bottom right). With the DCT image's size.
 fn records_page() -> (Vec<u8>, (u32, u32)) {
     let jpeg = std::fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -1796,10 +1796,10 @@ fn records_page() -> (Vec<u8>, (u32, u32)) {
     (pdf.bytes(), (w, h))
 }
 
-/// T1 (brief S1-266-P4): renders through the hook of image records equal fresh ones; a reopened
-/// document reads every record and decodes nothing; a stopped decode offers nothing; a damaged or
-/// misplaced record is rejected and decoded again; a draw a prepared page answers reads no record.
-/// S1-276 D4: a window render puts no prepared page, so (f) holds that none is put or serves.
+/// Renders through the hook of image records equal fresh ones; a reopened document reads every
+/// record and decodes nothing; a stopped decode offers nothing; a damaged or misplaced record is
+/// rejected and decoded again; a draw a prepared page answers reads no record. A window render
+/// puts no prepared page, so (f) holds that none is put or serves.
 #[test]
 fn records_render_as_fresh() {
     let (bytes, (w, h)) = records_page();
@@ -1826,7 +1826,7 @@ fn records_render_as_fresh() {
         assert_eq!(found.len(), 1, "one record of {rows} row bytes");
         found[0]
     };
-    // Both images have a record (S1-276 D4: (f) no longer counts their gets).
+    // Both images have a record ((f) no longer counts their gets).
     by_rows(8 * 16);
     by_rows((w * 3 * h) as usize);
 
@@ -1937,7 +1937,7 @@ fn records_render_as_fresh() {
     // (f) A window over `S` and `I` only prepares the page; a second window over part of them,
     // which the first one's page record does not serve, is served by the prepared page with no
     // image record in memory: the DCT image's window miss asks, `W`'s answered draw does not.
-    // S1-276 D4: no prepared page is put under a window, so this part holds that none is.
+    // No prepared page is put under a window, so this part holds that none is.
     let mut window = options.clone();
     window.band_rows = 16;
     window.window = Some(Window {
@@ -1949,8 +1949,8 @@ fn records_render_as_fresh() {
     let doc_g = open(bytes.clone());
     let probe = KeptDocument::new(doc_g.clone(), u64::MAX);
     kept_watched(&doc_g, &probe, &window).expect("renders");
-    // S1-291: the window puts a prepared page that keeps no record, so no draw is answered by
-    // one; the second window, whose held area does not hold the first's, is served by it and
+    // The window puts a prepared page that keeps no record, so no draw is answered by one;
+    // the second window, whose held area does not hold the first's, is served by it and
     // equals its fresh render.
     assert_eq!(probe.stats().prepared, 1, "{:?}", probe.stats());
     let mut part = window.clone();
@@ -1972,8 +1972,8 @@ fn records_render_as_fresh() {
     hook.done();
 }
 
-/// S1-296 P2: a page record of text in a font with an unknown `/Encoding` name holds the stand-in,
-/// as a render without a record. Catches the recorder answering for itself, not for its device.
+/// A page record of text in a font with an unknown `/Encoding` name holds the stand-in, as a
+/// render without a record. Catches the recorder answering for itself, not for its device.
 #[test]
 fn unknown_cmap_is_recorded_as_drawn() {
     let mut pdf = Pdf::new("0 0 144 144", "BT /U 48 Tf 20 60 Td (HI) Tj ET");
@@ -1996,14 +1996,14 @@ fn unknown_cmap_is_recorded_as_drawn() {
     assert!(served.omitted.is_empty(), "{:?}", served.omitted);
 }
 
-/// T1 of brief S1-304 P2 (D1): the tint check's state passes from a kept census to the page run.
-/// `N` Separation spaces, each over a type 4 function of its own that does not parse, `l` bytes
-/// long. A parse needs `color.cache` to hold a function's own size first, and a broken function
-/// counts 64 bytes in it: `cache` holds `N` - 1 of them, so each pass over the page parses all `N`
-/// again and spends `N` `l` of `color.decoded`. Half an `l` short of two passes, the page run of a
-/// fresh render is over the budget at the last space and does not skip its `cs`; half an `l` above
-/// them both runs parse all, and a state shared with the first call, not copied, would be spent at
-/// the second.
+/// The tint check's state passes from a kept census to the page run. `N` Separation spaces, each
+/// over a type 4 function of its own that does not parse, `l` bytes long. A parse needs
+/// `color.cache` to hold a function's own size first, and a broken function counts 64 bytes in it:
+/// `cache` holds `N` - 1 of them, so each pass over the page parses all `N` again and spends `N`
+/// `l` of `color.decoded`. Half an `l` short of two passes, the page run of a fresh render is over
+/// the budget at the last space and does not skip its `cs`; half an `l` above them both runs parse
+/// all, and a state shared with the first call, not copied, would be spent at the second.
+///
 #[test]
 fn census_state_reaches_the_page_run() {
     const N: usize = 8;
@@ -2041,10 +2041,10 @@ fn census_state_reaches_the_page_run() {
     }
 }
 
-/// T2 of brief S1-304 P2 (D2): the census of a page is kept across resolutions. (a) One record
-/// serves another level and a rough window at a third one. (b) An OCG whose `/Intent` refers to a
-/// missing object: the note of its first read is the census's, which a render drops. (c) A valid
-/// `/FixedPrint`, placed through the device matrix, and (d) the stop variant keep no record.
+/// The census of a page is kept across resolutions. (a) One record serves another level and a
+/// rough window at a third one. (b) An OCG whose `/Intent` refers to a missing object: the note
+/// of its first read is the census's, which a render drops. (c) A valid `/FixedPrint`, placed
+/// through the device matrix, and (d) the stop variant keep no record.
 #[test]
 fn census_record_across_levels() {
     let levels = |doc: &Arc<Document>| {

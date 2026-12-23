@@ -1,11 +1,11 @@
 //! Type 1 (PFB, PFA, a `FontFile` stream): bounds before FreeType and an identity FontMatrix in the
-//! clear-text part (brief S1-18, R5; research/25 §4.4).
+//! clear-text part.
 //!
 //! The `/FontMatrix` of the clear-text part (an array or a procedure) is replaced by `[1 0 0 1 0
 //! 0]`; with no key, the line `/FontMatrix [1 0 0 1 0 0] readonly def` is inserted at the start of
 //! the line with `eexec`. For PFB the first segment's length is adjusted. A `/FontMatrix` in the
-//! encrypted part is read by the PostScript execution of the program ([`encrypted_matrices`],
-//! S1-280-P3f F2, S1-296). FreeType skips one after `/Private` and reads one before it
+//! encrypted part is read by the PostScript execution of the program ([`encrypted_matrices`]).
+//! FreeType skips one after `/Private` and reads one before it
 //! (`vendor/freetype-2.15.0/src/type1/t1load.c`, `parse_dict`): the latter is hidden from it
 //! ([`hide_keys`]), so the identity of the clear text stays. Broken: no `eexec`, a PFB segment past
 //! the end, an encrypted part shorter than 4 bytes, a matrix put where gs reports an error and
@@ -29,20 +29,20 @@ pub(crate) struct Normalized {
 }
 
 /// The repair of a Type 1 program whose clear text has no `/FontMatrix` and whose encrypted part
-/// defines one: in `Private` (S1-280-P3f F2, measure `p3f`, `fm_only`), before it or after the
-/// glyphs (S1-296 measures `s296`, `fm_before_c0`, and `s296b`, `fm_adef_c0`).
+/// defines one: in `Private`, before it or after the glyphs.
+///
 pub const PRIVATE_MATRIX: &str = "no FontMatrix in the clear text of the Type 1 program: the one \
      defined in its encrypted part taken";
 
 /// The clause of a `/FontMatrix` put into the font dictionary after the glyphs, where gs takes the
-/// clear-text one (S1-280-P3f F2, measure `p3f`, `fm_put`) and draws nothing without one
-/// (`fm_putonly`, measure `p3f_f1`).
+/// clear-text one and draws nothing without one (`fm_putonly`, measure `p3f_f1`).
+///
 pub(crate) const MATRIX_CLAUSE: &str = "Type 1 FontMatrix: the last definition in the font \
      dictionary (ISO 32000-2 §9.9.1, Adobe Type 1 Font Format)";
 
 /// The clause of a `/PaintType` other than 0: the glyphs are those of `PaintType` 0, painted by the
-/// text rendering mode, where gs strokes them (S1-296 measure `s296`, `pt_col`, `pt_t1_1`,
-/// `pt_t1_3`).
+/// text rendering mode, where gs strokes them.
+///
 pub(crate) const PAINT_CLAUSE: &str =
     "Type 1 PaintType: ignored, the text rendering mode paints (ISO 32000-2 §9.9.1)";
 
@@ -249,8 +249,8 @@ struct Encrypted {
 /// The `/FontMatrix` definitions of the decrypted part `plain`, by the layout of a Type 1 program
 /// (Adobe Type 1 Font Format): the clear text leaves the font dictionary on the operand stack,
 /// `/Private` begins a dictionary of its own that ends after the glyphs. A `def` and a `dup … put`
-/// are read in each of the three places (measures `p3f` of S1-280-P3f, `s296` and `s296b` of
-/// S1-296); another form, or a program without `/Private`, is not measured (`Later`).
+/// are read in each of the three places; another form, or a program without `/Private`, is not
+/// measured (`Later`).
 fn encrypted_matrices(plain: &[u8]) -> Result<Encrypted, Fault> {
     const LATER: Fault = Fault::Later("FontMatrix in the encrypted part of Type 1");
     let mut found = Encrypted::default();
@@ -328,11 +328,11 @@ fn check_private(cipher: &[u8]) -> Result<Encrypted, Fault> {
 
 /// The program with the matrix chosen. One put into the font dictionary after the glyphs is its
 /// last definition ([`MATRIX_CLAUSE`]), whatever stands before it. Otherwise the clear-text one,
-/// as gs (S1-296 measures `s296`, `fm_before_c1`, `fm_privput_c1`, and `s296b`, `fm_adef_c1`,
-/// `fm_bput_c1`); without it the one defined in the encrypted part, as gs ([`PRIVATE_MATRIX`]);
-/// without any the default. A matrix put before the glyphs with none in the clear text: gs reports
-/// errors and draws nothing (`fm_bput_c0`, `fm_privput_c0`). Definitions in several places with
-/// none in the clear text are not measured.
+/// as gs; without it the one defined in the encrypted part, as gs ([`PRIVATE_MATRIX`]); without
+/// any the default. A matrix put before the glyphs with none in the clear text: gs reports errors
+/// and draws nothing (`fm_bput_c0`, `fm_privput_c0`). Definitions in several places with none in
+/// the clear text are not measured.
+///
 fn with_matrix(
     bytes: Vec<u8>,
     clear: Option<[f64; 6]>,
@@ -423,9 +423,9 @@ pub(crate) fn normalize(data: &[u8]) -> Result<Normalized, Fault> {
     with_matrix(out, matrix, &inside, paints_otherwise(clear))
 }
 
-/// The program's own name (brief S1-129, D2): in the clear-text part (the first PFB segment, else
-/// the bytes before `eexec`), the name literal after the first `/FontName` token, without its `/`,
-/// up to PostScript white space or a delimiter `()<>[]{}/%`; `None` without a non-empty one.
+/// The program's own name: in the clear-text part (the first PFB segment, else the bytes before
+/// `eexec`), the name literal after the first `/FontName` token, without its `/`, up to PostScript
+/// white space or a delimiter `()<>[]{}/%`; `None` without a non-empty one.
 pub(crate) fn font_name(data: &[u8]) -> Option<Vec<u8>> {
     let clear = if slice(data, 0, 2) == Some(&[0x80, 0x01]) {
         pfb_segments(data).ok()?.first()?.1

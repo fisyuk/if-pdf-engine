@@ -1,13 +1,13 @@
-//! Work bombs of flattening (diff review of P1a, S1): the work on hostile input grows ~linearly
-//! with its size. The threshold is a ratio, not seconds (as `bomb_walk_warnings_rename_convert` of
-//! S1-51): the time of an input of size 8n is less than 24 × the time of an input of size n in the
-//! same run. Linear work is ~8× (with the logarithm of trees, cache misses and the long run being
-//! displaced under load — up to ~12×), quadratic — ~64× (measurements — `measurements.md`, 'Edits
-//! of the diff review of P1a'); the threshold is twice above the linear and more than twice below
-//! the quadratic. After warming up with a large input the runs of the small and the large
-//! alternate, the time of each is the smallest of three; the bombs of the file go one at a time (a
-//! lock), so that neighbouring tests do not disturb the measurement. The time is the CPU time of
-//! the test thread (`cpu_time`, S1-81-P7): the load of other processes does not enter the ratio.
+//! Work bombs of flattening: the work on hostile input grows ~linearly with its size. The
+//! threshold is a ratio, not seconds: the time of an input of size 8n is less than 24 × the time
+//! of an input of size n in the same run. Linear work is ~8× (with the logarithm of trees, cache
+//! misses and the long run being displaced under load — up to ~12×), quadratic — ~64×; the
+//! threshold is twice above the linear and more than twice below the quadratic. After warming up
+//! with a large input the runs of the small and the large alternate, the time of each is the
+//! smallest of three; the bombs of the file go one at a time (a lock), so that neighbouring tests
+//! do not disturb the measurement. The time is the CPU time of the test thread (`cpu_time`): the
+//! load of other processes does not enter the ratio.
+//!
 //!
 //! Catches: flattening work that grows faster than the input (a rescan or an edit per element);
 //! axes: the bomb kind (annotations, appearance states, `/Font` and `/Group` references, direct
@@ -39,9 +39,9 @@ fn open(objects: &[Vec<u8>]) -> Document {
 type Clock = fn(&[Vec<u8>], &dyn Fn(&mut Document)) -> Duration;
 
 /// CPU time of the test thread in `run` (`cpu_time`): other processes loading the machine
-/// do not count (brief S1-81-P3). The run repeats on fresh documents until the sample
-/// reaches `cpu_time::FLOOR`, so a coarse clock cannot read 0. The document is returned: it
-/// is dropped outside the measurement.
+/// do not count. The run repeats on fresh documents until the sample reaches
+/// `cpu_time::FLOOR`, so a coarse clock cannot read 0. The document is returned: it is
+/// dropped outside the measurement.
 fn cpu(objects: &[Vec<u8>], run: &dyn Fn(&mut Document)) -> Duration {
     let run = |mut doc: Document| {
         run(&mut doc);
@@ -207,9 +207,9 @@ fn bomb_resolved_font_and_group() {
     });
 }
 
-/// Beyond the review (the same flaw as S1 (v)): `n` fills with a direct shading pattern (the
-/// pattern has no number — memory by number does not help), its `/ExtGState` is a reference to a
-/// dictionary of n pairs: the transparency judgement reads the keys, the dictionary is not copied.
+/// `n` fills with a direct shading pattern (the pattern has no number — memory by number does not
+/// help), its `/ExtGState` is a reference to a dictionary of n pairs: the transparency judgement
+/// reads the keys, the dictionary is not copied.
 #[test]
 fn bomb_direct_shading_pattern_state() {
     let build = |n: u32| {
@@ -233,10 +233,10 @@ fn bomb_direct_shading_pattern_state() {
     });
 }
 
-/// Repeated review of P1a, N1: a page's direct `/Resources` with a direct `/ExtGState` of `n`
-/// entries `<< /ca 0.5 >>` — `n` edits of one holder with the path `/Resources /ExtGState /Gi`:
-/// intermediate dictionaries are edited in place, without a copy per edit. The time is the CPU time
-/// of the test thread ([`cpu`], brief S1-81-P3).
+/// A page's direct `/Resources` with a direct `/ExtGState` of `n` entries `<< /ca 0.5 >>` — `n`
+/// edits of one holder with the path `/Resources /ExtGState /Gi`: intermediate dictionaries are
+/// edited in place, without a copy per edit. The time is the CPU time of the test thread ([`cpu`]).
+///
 #[test]
 fn bomb_direct_ext_g_state_entries() {
     let build = |n: u32| {
@@ -268,9 +268,9 @@ fn bomb_direct_ext_g_state_entries() {
     });
 }
 
-/// Repeated review of P1a, N1 (variant Sr2): an indirect `/Annots` of `n` direct annotations `/CA
-/// 0.5` and one to remove — the array edits move into the page with the path `/Annots i`: the array
-/// is not copied per edit.
+/// An indirect `/Annots` of `n` direct annotations `/CA 0.5` and one to remove — the array edits
+/// move into the page with the path `/Annots i`: the array is not copied per edit.
+///
 #[test]
 fn bomb_direct_annotations_in_rewritten_annots() {
     let build = |n: u32| {

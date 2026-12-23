@@ -1,14 +1,14 @@
-//! CCITT encoders of 1-bit rows (brief S1-78 P5a, decision 4): Modified Huffman rows of ITU-T
-//! T.4 (one-dimensional coding, section 4.1; TIFF 6.0 Compression 3 without T4Options) and the
-//! two-dimensional coding of ITU-T T.6 (TIFF 6.0 Compression 4). The code tables are T.4 Tables
-//! 1, 2 and 3 (terminating, make-up and extended make-up codes) and T.4 Table 4 (pass,
-//! horizontal and vertical mode codes, shared by T.6).
+//! CCITT encoders of 1-bit rows: Modified Huffman rows of ITU-T T.4 (one-dimensional coding,
+//! section 4.1; TIFF 6.0 Compression 3 without T4Options) and the two-dimensional coding of
+//! ITU-T T.6 (TIFF 6.0 Compression 4). The code tables are T.4 Tables 1, 2 and 3 (terminating,
+//! make-up and extended make-up codes) and T.4 Table 4 (pass, horizontal and vertical mode
+//! codes, shared by T.6).
 //!
-//! Where the texts leave a choice, the bytes of gs 10.08.0 decide (`measurements.md`, measure
-//! `p5_fix`): bit 0 of a row is the colour T.4 calls white and a row starts with it; on
-//! Compression 3 every row is preceded by EOL, rows are not byte-aligned and a strip ends with
-//! zero fill to a byte, without RTC; on Compression 4 each strip starts from an all-white
-//! reference line and ends with EOFB and zero fill to a byte.
+//! Where the texts leave a choice, the bytes of gs 10.08.0 decide: bit 0 of a row is the
+//! colour T.4 calls white and a row starts with it; on Compression 3 every row is preceded by
+//! EOL, rows are not byte-aligned and a strip ends with zero fill to a byte, without RTC; on
+//! Compression 4 each strip starts from an all-white reference line and ends with EOFB and
+//! zero fill to a byte.
 
 /// White terminating codes, run 0…63 (T.4 Table 2).
 const WHITE_TERM: [&str; 64] = [
@@ -296,9 +296,9 @@ pub(crate) fn g3_strip(rows: &[u8], row_bytes: usize, w: u32) -> Vec<u8> {
     bits.finish()
 }
 
-/// A strip of Compression 2 (TIFF 6.0 section 10, Modified Huffman; S1-166 P1, D6): the
-/// Modified Huffman codes of each row of `row_bytes` bytes, `w` pixels wide, each row from a byte
-/// boundary, no EOL; zero fill to a byte after each row.
+/// A strip of Compression 2 (TIFF 6.0 section 10, Modified Huffman): the Modified Huffman codes
+/// of each row of `row_bytes` bytes, `w` pixels wide, each row from a byte boundary, no EOL; zero
+/// fill to a byte after each row.
 pub(crate) fn mh_strip(rows: &[u8], row_bytes: usize, w: u32) -> Vec<u8> {
     let mut bits = BitWriter::new();
     for row in rows.chunks(row_bytes.max(1)) {
@@ -359,10 +359,10 @@ pub(crate) fn g4_strip(rows: &[u8], row_bytes: usize, w: u32) -> Vec<u8> {
 mod tests {
     use super::mh_strip;
 
-    /// U4 (a) of brief S1-166 P1: two rows of 10 pixels, all white, then 3 black and 7 white
-    /// (bit 0 = white), give the T.4 codes white 10 `00111`, then white 0 `00110101`, black 3
-    /// `10`, white 7 `1111`, each row padded to a byte (TIFF 6.0 section 10). Catches an EOL, a
-    /// missing byte alignment between rows and a wrong first colour.
+    /// Two rows of 10 pixels, all white, then 3 black and 7 white (bit 0 = white), give the T.4
+    /// codes white 10 `00111`, then white 0 `00110101`, black 3 `10`, white 7 `1111`, each row
+    /// padded to a byte (TIFF 6.0 section 10). Catches an EOL, a missing byte alignment between
+    /// rows and a wrong first colour.
     #[test]
     fn mh_rows_from_byte_boundaries() {
         let rows = [0x00, 0x00, 0xE0, 0x00];

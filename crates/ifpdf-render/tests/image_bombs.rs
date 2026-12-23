@@ -1,6 +1,6 @@
-//! A5 of the S1-17 brief (the `ifpdf-render` part): image bombs through the render with
-//! `image_bytes` = `codec_memory` = 256 MiB and a calibration of the work weight of the slope row
-//! (coordinator's answer (A), `review.md`). `#[ignore]`, release, one at a time:
+//! Image bombs through the render with `image_bytes` = `codec_memory` = 256 MiB and a calibration
+//! of the work weight of the slope row. `#[ignore]`, release, one at a time:
+//!
 //!
 //! ```sh
 //! cargo test --release -p ifpdf-render --test image_bombs -- --ignored --test-threads=1
@@ -9,8 +9,8 @@
 //! The heap peak — by a counting allocator per thread (as `ifpdf-image/tests/bombs.rs`): at most K
 //! × (`Spent::memory` + `content.memory` + `content.decoded`) + C; for a refusal, `Spent::memory`
 //! is what was occupied before it. The C codecs (OpenJPEG, libjpeg) allocate through this allocator
-//! (S1-226, decision 4) within a budget of at most `codec_memory`; where a codec's bytes are
-//! outside the render's estimate (the JPX header bombs), the bound adds that budget.
+//! within a budget of at most `codec_memory`; where a codec's bytes are outside the render's
+//! estimate (the JPX header bombs), the bound adds that budget.
 
 #![allow(unsafe_code)]
 
@@ -105,7 +105,7 @@ fn run(bytes: &[u8], options: &Options) -> Run {
     }
 }
 
-/// The render defaults with `image_bytes` = `codec_memory` = 256 MiB (brief A5).
+/// The render defaults with `image_bytes` = `codec_memory` = 256 MiB.
 fn options(ppi: u32) -> Options {
     let mut o = Options::new(ppi);
     o.limits.image_bytes = 256 * MIB;
@@ -216,9 +216,9 @@ fn zeros_zlib(n: u64) -> Vec<u8> {
 const PAGE: &str = "0 0 10 10";
 const FULL: &str = "q 10 0 0 10 0 0 cm /Im0 Do Q";
 
-/// An XObject 2^31 × 1 without a filter, 10 bytes: E1 'less data', drawn as gs draws it (brief
-/// S1-96 P2, decision R: E1 without a codec goes to `drawn`, a `pdf.gs_repair` of the default
-/// run), W·H is not allocated; the 'draft' — `Ok`, as gs.
+/// An XObject 2^31 × 1 without a filter, 10 bytes: E1 'less data', drawn as gs draws it (E1
+/// without a codec goes to `drawn`, a `pdf.gs_repair` of the default run), W·H is not
+/// allocated; the 'draft' — `Ok`, as gs.
 #[test]
 #[ignore]
 fn short_data_of_huge_width_is_repair() {
@@ -405,7 +405,7 @@ fn jpx_header_bombs() {
             r.elapsed
         );
         // OpenJPEG's counted bytes are outside the estimate on these refusals, bounded by its
-        // budget, at most `codec_memory` (S1-226, decision 4).
+        // budget, at most `codec_memory`.
         check_peak_codec(name, &r, 256 * MIB);
     }
 }
@@ -451,7 +451,7 @@ fn dct_progressive_is_facade_limit() {
 
 /// JBIG2: a page of 2^32 − 1 on both sides — R7+ by inspecting the segments, nothing decoded; an
 /// R7+ kind of an allowed shape: the image left out with its `render.unmodelled` note, the page
-/// drawn (S1-263 P5-5).
+/// drawn.
 #[test]
 #[ignore]
 fn jbig2_huge_page_is_r7_plus() {
@@ -492,8 +492,8 @@ fn jbig2_segment(number: u32, kind: u8, data: &[u8]) -> Vec<u8> {
 }
 
 /// A JBIG2 stream: an n × n page and a generic n × n region — the region body of the `ifpdf-image`
-/// fixture with TPGDON and a substituted size (reviewer's probe p4): the decoder reads the stream
-/// to the end by ones and returns the whole page.
+/// fixture with TPGDON and a substituted size: the decoder reads the stream to the end by ones and
+/// returns the whole page.
 fn jbig2_generic(n: u32) -> Vec<u8> {
     let mut info = n.to_be_bytes().to_vec();
     info.extend_from_slice(&n.to_be_bytes());
@@ -513,10 +513,10 @@ fn jbig2_generic(n: u32) -> Vec<u8> {
     data
 }
 
-/// The codec output is in `Spent::memory` and under `memory` before the rows (diff review of part
-/// 3, item 2): JBIG2 4096² (2 MiB) and a JPX 8192 × 4096 gray (32 MiB, `method/jpx_big.py`) —
-/// `Limit memory` at `memory` 1 MiB and 16 MiB, at the defaults — `Ok` with a peak under the
-/// estimate.
+/// The codec output is in `Spent::memory` and under `memory` before the rows: JBIG2 4096² (2 MiB)
+/// and a JPX 8192 × 4096 gray (32 MiB) — `Limit memory` at `memory` 1 MiB and 16 MiB, at the
+/// defaults — `Ok` with a peak under the estimate.
+///
 #[test]
 #[ignore]
 fn codec_output_counts_in_memory() {
@@ -555,11 +555,11 @@ fn codec_output_counts_in_memory() {
     }
 }
 
-/// The input row of the `/Interpolate` filter (diff review of part 3, item 1). Indexed with a
-/// DeviceN base of 32 colourants, W = 2^20 in 1,000 pixels in full: an input of 64 MiB on top of
-/// the weights of 32 MiB at `memory` 64 MiB — `Limit memory` before the row allocation. Gray 1 bit,
-/// W = 2^24 in 1,000 pixels, 10 visible: the row is only the samples of the weights of the visible
-/// columns, `Ok` with a peak below `memory` 16 MiB (the whole row would be 32 MiB).
+/// The input row of the `/Interpolate` filter. Indexed with a DeviceN base of 32 colourants, W =
+/// 2^20 in 1,000 pixels in full: an input of 64 MiB on top of the weights of 32 MiB at `memory` 64
+/// MiB — `Limit memory` before the row allocation. Gray 1 bit, W = 2^24 in 1,000 pixels, 10
+/// visible: the row is only the samples of the weights of the visible columns, `Ok` with a peak
+/// below `memory` 16 MiB (the whole row would be 32 MiB).
 #[test]
 #[ignore]
 fn interpolate_input_row_counts_in_memory() {
@@ -610,14 +610,14 @@ fn interpolate_input_row_counts_in_memory() {
     check_peak("1 bit W = 2^24", &r);
 }
 
-/// The work of the codecs and of the mask enlargement (diff review of part 3, item 3). JBIG2 4096²
-/// (page and region) and CCITT G4 4096² white rows charge `image_work` with pixels, not output
-/// bytes, before unpacking: a limit one unit below the total — `Limit image_work` without
-/// unpacking. JBIG2: the refusal takes under 1/10 of the full run's time. CCITT, whose whole
-/// decode costs a few page set-ups, by memory instead of time (S1-228): the full run holds the
-/// codec output, w·h/8 bytes (1 bit per pixel), the refused run's heap peak stays below it. A
-/// mask enlargement 64² at s = 5 — 16·w·h in `work` before the rows. Printed — ns per unit for
-/// JBIG2, CCITT and Flate (calibration, `measurements.md`).
+/// The work of the codecs and of the mask enlargement. JBIG2 4096² (page and region) and CCITT G4
+/// 4096² white rows charge `image_work` with pixels, not output bytes, before unpacking: a limit
+/// one unit below the total — `Limit image_work` without unpacking. JBIG2: the refusal takes under
+/// 1/10 of the full run's time. CCITT, whose whole decode costs a few page set-ups, by memory
+/// instead of time: the full run holds the codec output, w·h/8 bytes (1 bit per pixel), the
+/// refused run's heap peak stays below it. A mask enlargement 64² at s = 5 — 16·w·h in `work`
+/// before the rows. Printed — ns per unit for JBIG2, CCITT and Flate (calibration).
+///
 #[test]
 #[ignore]
 fn codec_work_is_pixels() {
@@ -699,9 +699,9 @@ fn codec_work_is_pixels() {
     );
 }
 
-/// Descent of the bands (diff review of part 3, item 3; case A8): N repeats of one JPX on a sheet
-/// are decompressed N times — there is no cache of the decompressed ones (queue line), `image_work`
-/// grows N times. Printed — the time at N = 1 and 4.
+/// Descent of the bands (case A8): N repeats of one JPX on a sheet are decompressed N times — there
+/// is no cache of the decompressed ones, `image_work` grows N times. Printed — the time at N = 1
+/// and 4.
 #[test]
 #[ignore]
 fn jpx_repeats_decode_each_time() {
@@ -723,11 +723,11 @@ fn jpx_repeats_decode_each_time() {
     assert_eq!(works[1].1, works[0].1 * works[1].0, "{works:?}");
 }
 
-/// Clip by a comb (diff review of part 3, item 4): an image 1,600 × 1,000 at 1:1 under combs of 4,
-/// 100, 400 and 800 bands of the same area — a row segment is found by search. The image time is
-/// net of the same sheet with a 1 pt image (parsing and clip): for 800 bands at most 2 × that of
-/// 100 (by scanning the bands of the row it grows with their number). Gray by nearest neighbour
-/// (`span`) and an `ImageMask` with `/Interpolate` at s = 1.6 (`inside`). Printed — the time.
+/// Clip by a comb: an image 1,600 × 1,000 at 1:1 under combs of 4, 100, 400 and 800 bands of the
+/// same area — a row segment is found by search. The image time is net of the same sheet with a 1
+/// pt image (parsing and clip): for 800 bands at most 2 × that of 100 (by scanning the bands of
+/// the row it grows with their number). Gray by nearest neighbour (`span`) and an `ImageMask` with
+/// `/Interpolate` at s = 1.6 (`inside`). Printed — the time.
 #[test]
 #[ignore]
 fn comb_clip_is_searched() {
@@ -897,9 +897,9 @@ fn rot(deg: f64, sx: f64, sy: f64, tx: f64, ty: f64) -> String {
     )
 }
 
-/// Time per unit of page work, ns: a slanted `ImageMask` row against fills with curves (A8 of
-/// S1-14: heavy synthetic — fills). The weight of a unit at the slope (coordinator's answer (A)) is
-/// chosen so that the `work` limit = 2^34 means the same time for both.
+/// Time per unit of page work, ns: a slanted `ImageMask` row against fills with curves (heavy
+/// synthetic — fills). The weight of a unit at the slope is chosen so that the `work` limit = 2^34
+/// means the same time for both.
 fn ns_per_unit(r: &Run) -> f64 {
     r.elapsed.as_nanos() as f64 / r.spent.work.max(1) as f64
 }
@@ -957,11 +957,11 @@ fn zigzag_run() -> Run {
     run(&page_of("0 0 10 10", &content), &options(72))
 }
 
-/// Calibration of the work weight at the slope (coordinator's answer (A)): ns per unit of the
-/// slanted `ImageMask` row (samples smaller than a pixel — work with almost no pixels) against
-/// fills with almost no pixels (zigzags) and heavy fills with curves (A8 of S1-14). A weight of 1
-/// is right if the slope costs no more than four times the fills without pixels. The numbers go in
-/// the report.
+/// Calibration of the work weight at the slope: ns per unit of the slanted `ImageMask` row
+/// (samples smaller than a pixel — work with almost no pixels) against fills with almost no pixels
+/// (zigzags) and heavy fills with curves. A weight of 1 is right if the slope costs no more than
+/// four times the fills without pixels. The numbers go in the report.
+///
 #[test]
 #[ignore]
 fn skew_work_weight_matches_fills() {
@@ -991,7 +991,7 @@ fn skew_work_weight_matches_fills() {
     );
 }
 
-/// A JBIG2 page 1 × 1 (brief S1-280-P3i, I4).
+/// A JBIG2 page 1 × 1.
 fn jbig2_page_1x1() -> Vec<u8> {
     let mut info = 1u32.to_be_bytes().to_vec();
     info.extend_from_slice(&1u32.to_be_bytes());
@@ -1037,11 +1037,11 @@ fn jbig2_1x1(data: &[u8]) -> Vec<u8> {
     )
 }
 
-/// The pattern dictionary and the halftone grid admitted by brief S1-280-P3i, I4, at
-/// `codec_memory` 256 MiB: over it, `render.limit` before `hayro-jbig2` (65 535 patterns 1 × 32,
-/// whose shifted copies take 512 MiB; a grid 65 535², 16 GiB of gray values); under it, decoded
-/// with the peak under the bound (16 384 patterns 1 × 32, 128 MiB of shifted copies; a grid 2048²).
 /// A kind refused again fails both: `render.not_ready` is neither.
+///
+///
+///
+///
 #[test]
 #[ignore]
 fn jbig2_pattern_and_halftone_bombs() {
@@ -1060,7 +1060,7 @@ fn jbig2_pattern_and_halftone_bombs() {
             .concat(),
         ),
         // A halftone region of 7 bytes, which `hayro-jbig2` skips, before a dictionary without
-        // data: 66 bytes in all (diff review of S1-280-P3i, finding 1).
+        // data: 66 bytes in all.
         (
             "patterns 65 535 × 1 × 32 after a short halftone",
             [

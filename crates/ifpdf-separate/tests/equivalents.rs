@@ -1,29 +1,29 @@
-//! Spot ink equivalents and the composite with spot inks (brief S1-16, R10, A5; step 4).
+//! Spot ink equivalents and the composite with spot inks (step 4).
 //!
 //! - `failing_equivalent_keeps_the_plates` — without gs: an equivalent that cannot be computed (a
-//!   function error of the alternate; brief S1-263 P2-3) — the page is drawn without 'draft', the
-//!   ink is on its plate, it has no `Plane::equivalent`, the composite is without it, with a
-//!   `pdf.content` note.
+//!   function error of the alternate) — the page is drawn without 'draft', the ink is on its
+//!   plate, it has no `Plane::equivalent`, the composite is without it, with a `pdf.content`
+//!   note.
 //! - `unready_alternate_keeps_the_plates` — without gs: an alternate of a kind that is not ready
-//!   at an ink with its own plate (brief S1-252, part 2) — the page is drawn without 'draft', the
-//!   ink has no `Plane::equivalent`, the composite is without it, with a `pdf.content` note.
+//!   at an ink with its own plate — the page is drawn without 'draft', the ink has no
+//!   `Plane::equivalent`, the composite is without it, with a `pdf.content` note.
 //! - `few_results_equivalent_draws_the_draft_composite` — without gs: a tint function that leaves
-//!   fewer results than outputs (S1-172 D3, the `tint_spot` page) — the page is drawn without
-//!   'draft', and its composite is the 'draft' composite.
+//!   fewer results than outputs — the page is drawn without 'draft', and its composite is the
+//!   'draft' composite.
 //! - `equivalents_and_composite_follow_gs` — on macOS with gs: `Plane::equivalent` of the spot inks
 //!   = the numbers of `%%SeparationColor` of `tiffsep` (the recipe with the profiles `gsref.txt`),
 //!   the operation composite = gs `p1.tif` byte for byte; the plates of all pages equal the
-//!   reference. Pages: the colour synthetics of S1-15 (`color.tsv`, 'matched', the `gsref` set) and
-//!   the cases of the step 0 measurements (`measurements.md` M1–M5: Z1, Z2, the first registration,
-//!   ICCBased alternates, Lab, CalRGB, intent, `All` before the spot ink registration). The cases
-//!   'by the standard' (`Expect::StandardAs`, S1–S10 of S1-15, decision 2026-11-29 'the standard is
-//!   stronger than gs') — likewise, but the gs reference is taken from the twin: a file that gs
-//!   draws by the standard. Outside macOS — skipped; `PDFE_GSREF_SKIP=1` — an explicit skip.
+//!   reference. The cases 'by the standard' (`Expect::StandardAs`) — likewise, but the gs reference
+//!   is taken from the twin: a file that gs draws by the standard. Outside macOS — skipped;
+//!   `PDFE_GSREF_SKIP=1` — an explicit skip.
+//!
+//!
+//!
 //!
 //! Catches: spot ink equivalents ≠ `%%SeparationColor` of gs, plates or the operation composite ≠
 //! gs, an unready alternate refusing the plates of its ink; axes: the page (colour synthetics,
 //! measurements, twins) — the alternate space and its conversion path; spot plates present or
-//! not — the composite with spot inks (S1-81-P7: process-only pages, the first of each family).
+//! not — the composite with spot inks (process-only pages, the first of each family).
 
 #[allow(dead_code)]
 #[path = "../../ifpdf-render/tests/color/cases.rs"]
@@ -45,8 +45,8 @@ use util::*;
 const PPI: u32 = 72;
 
 /// A type 4 with division by zero: the alternate function is not computed (as the case `EqT` of
-/// `ifpdf-color`; gs is silent and writes `0 0 0 0`; by brief S1-263 P2-3 the ink is left out of
-/// the composite only).
+/// `ifpdf-color`; gs is silent and writes `0 0 0 0`).
+///
 fn broken() -> Vec<u8> {
     stream(
         "/FunctionType 4 /Domain [0 1] /Range [0 1 0 1 0 1 0 1]",
@@ -58,13 +58,13 @@ fn render_page(pdf: &[u8], draft: bool) -> Result<Rendered, Error> {
     render_page_with(pdf, draft, &[])
 }
 
-/// [`render_page`]; `kinds` — the S1-50 kinds in the set (gs rules: Ts1 grey, Ts2 Lab, Ts3 Cal).
+//
 fn render_page_with(pdf: &[u8], draft: bool, kinds: &[ColorKind]) -> Result<Rendered, Error> {
     let doc = common::open(pdf);
     let page = doc.page(1).expect("page").expect("the page reads");
     let mut options = common::gs_options(PPI);
     options.draft = draft;
-    // S1-50 Ts5a: the names (a) in the set are a means of the alternate path
+    // The names (a) in the set are a means of the alternate path
     // (`common::NAMES_MEANS`).
     options.unavailable = common::names_means();
     for &kind in kinds {
@@ -73,13 +73,13 @@ fn render_page_with(pdf: &[u8], draft: bool, kinds: &[ColorKind]) -> Result<Rend
     render(&doc, &page, &options)
 }
 
-/// Colour synthetics pages that left 'matched' by kind Ts1 (brief S1-50, part 1, 'Sets with gs
-/// references'; the same lines as `KIND_ROWS` of the set `ifpdf-render/tests/color.rs` on
-/// `tiffsep`, the reasons are there): by the standard DeviceGray → K = 1 − g without a curve and
-/// without an intent, ICCBased sGrey — by its own profile; gs — the K curve by the intent and the
-/// link of the 'first event'. Our plates ≠ gs, the Ts1 count > 0; with kind Ts1 in the set the
-/// plates and equivalents = gs. The composite of the `separate` operation is not compared with gs:
-/// the operation API has no kind switch (brief S1-50: in the API — only `bpc`).
+/// Colour synthetics pages that left 'matched' by kind Ts1 (the same lines as `KIND_ROWS` of the
+/// set `ifpdf-render/tests/color.rs` on `tiffsep`, the reasons are there): by the standard
+/// DeviceGray → K = 1 − g without a curve and without an intent, ICCBased sGrey — by its own
+/// profile; gs — the K curve by the intent and the link of the 'first event'. Our plates ≠ gs, the
+/// Ts1 count > 0; with kind Ts1 in the set the plates and equivalents = gs. The composite of the
+/// `separate` operation is not compared with gs: the operation API has no kind switch (in the API
+/// — only `bpc`).
 const GRAY_ROWS: &[&str] = &[
     "§10-G",
     "§10-G18",
@@ -101,12 +101,12 @@ const GRAY_ROWS: &[&str] = &[
     "О-cache-intent",
 ];
 
-/// Pages that left 'matched' by kinds Ts2 and Ts3 (brief S1-50, part 2; the same `tiffsep` lines as
-/// `KIND_ROWS` of the set `ifpdf-render/tests/color.rs`, and the page of measurement M3): page,
-/// kind and reason. By the standard the plates or equivalents ≠ gs, the count of each kind of the
-/// line > 0; with the kinds of the line in the set (and Ts1, if the page is in [`GRAY_ROWS`]) the
-/// plates and equivalents = gs; the operation composite is not compared with gs (as for
-/// [`GRAY_ROWS`]).
+/// Pages that left 'matched' by kinds Ts2 and Ts3 (the same `tiffsep` lines as `KIND_ROWS` of the
+/// set `ifpdf-render/tests/color.rs`, and the page of measurement M3): page, kind and reason. By
+/// the standard the plates or equivalents ≠ gs, the count of each kind of the line > 0; with the
+/// kinds of the line in the set (and Ts1, if the page is in [`GRAY_ROWS`]) the plates and
+/// equivalents = gs; the operation composite is not compared with gs (as for [`GRAY_ROWS`]).
+///
 const LAB_CAL_ROWS: &[(&str, ColorKind, &str)] = &[
     // §10, family G: and CalGray (Ts1 — by `GRAY_ROWS`).
     ("§10-G", ColorKind::Cal, common::CAL_WHY),
@@ -119,8 +119,8 @@ const LAB_CAL_ROWS: &[(&str, ColorKind, &str)] = &[
     ("О-lab-OP1", ColorKind::LabWhite, common::LAB_WHITE_WHY),
     // The CalRGB D65 γ 2.2 alternate of spot ink `C0`: plates = gs, equivalent ≠.
     ("М3 icc lab calrgb", ColorKind::Cal, common::CAL_WHY),
-    // S1-50 landing 8 (D:312): C12 in the set of this row — ISO 18619 at Saturation from PSO
-    // leaves gs (the lcms black point compensation); the `tiffsep` row of `color.rs`.
+    // C12 in the set of this row — ISO 18619 at Saturation from PSO leaves gs (the lcms
+    // black point compensation); the `tiffsep` row of `color.rs`.
     (
         "И-icc-pso-saturation",
         ColorKind::BpcIso,
@@ -128,7 +128,7 @@ const LAB_CAL_ROWS: &[(&str, ColorKind, &str)] = &[
     ),
 ];
 
-/// The S1-50 kinds of the line `name`: Ts1 by [`GRAY_ROWS`], Ts2 and Ts3 by [`LAB_CAL_ROWS`].
+/// Ts1 by [`GRAY_ROWS`], Ts2 and Ts3 by [`LAB_CAL_ROWS`].
 fn kinds_of(name: &str) -> Vec<ColorKind> {
     let gray = GRAY_ROWS.contains(&name).then_some(ColorKind::Gray);
     gray.into_iter()
@@ -156,11 +156,11 @@ fn two_spots(bad: &str, bad_ops: &str, objects: Vec<Vec<u8>>) -> Vec<u8> {
     pdf.bytes()
 }
 
-/// An alternate function error (brief S1-263 P2-3; gs is silent and writes `0 0 0 0`, S1-263
-/// measure `p2` `eqv_err1`): the page is drawn without 'draft', the ink `Bad` is on its plate, it
-/// has no `Plane::equivalent`, one `pdf.content` note names it, the operation gives neither
-/// `render.not_ready` nor `render.draft`, and its composite is that of the plates with an
-/// equivalent. Catches the page refusal kept and the ink put back into the composite.
+/// An alternate function error (gs is silent and writes `0 0 0 0`): the page is drawn without
+/// 'draft', the ink `Bad` is on its plate, it has no `Plane::equivalent`, one `pdf.content` note
+/// names it, the operation gives neither `render.not_ready` nor `render.draft`, and its composite
+/// is that of the plates with an equivalent. Catches the page refusal kept and the ink put back
+/// into the composite.
 #[test]
 fn failing_equivalent_keeps_the_plates() {
     let pdf = two_spots(
@@ -227,10 +227,10 @@ fn failing_equivalent_keeps_the_plates() {
 }
 
 /// A not-ready kind of the alternate (CalRGB without nine numbers of `/Matrix`) at a spot ink with
-/// its own plate, only registered (`cs`, Z4) or painted (brief S1-252, part 2; ISO 32000-2
-/// §8.6.6.4: with the colourant available the alternate is not used): the page is drawn without
-/// 'draft', the ink is on its plate if painted, it has no `Plane::equivalent`, a `pdf.content`
-/// note names it, and the operation composite is that of the plates with an equivalent.
+/// its own plate, only registered (`cs`, Z4) or painted (ISO 32000-2 §8.6.6.4: with the colourant
+/// available the alternate is not used): the page is drawn without 'draft', the ink is on its
+/// plate if painted, it has no `Plane::equivalent`, a `pdf.content` note names it, and the
+/// operation composite is that of the plates with an equivalent.
 #[test]
 fn unready_alternate_keeps_the_plates() {
     let engine = engine();
@@ -298,10 +298,10 @@ fn unready_alternate_keeps_the_plates() {
     }
 }
 
-/// S1-172 D3: the `tint_spot` page of `docs/tasks/S1-172/method/s1172_gen.py`, a Separation
-/// whose tint function leaves three results for four outputs. gs `tiffsep` draws it as the
-/// engine 'draft' does (`gssep` = `draftsep` in `docs/tasks/S1-172/measurements.md`); without
-/// 'draft' the operation gives no error, and its composite is the 'draft' composite.
+/// gs `tiffsep` draws it as the engine 'draft' does; without 'draft' the operation gives no
+/// error, and its composite is the 'draft' composite.
+///
+///
 #[test]
 fn few_results_equivalent_draws_the_draft_composite() {
     let mut pdf = Pdf::new(
@@ -340,12 +340,12 @@ fn few_results_equivalent_draws_the_draft_composite() {
     );
 }
 
-/// S1-189 D4 (measure `s1189_psd`): the page of
-/// [`few_results_equivalent_draws_the_draft_composite`] written as PSD without 'draft'. gs
-/// `psdcmyk` writes that spot plate as the same page whose tint function is `{ pop 0 0 0 1 }`
-/// (`ps_fill` and `eq_rgbshort` have the bytes of `eq_0001`): the operation gives no error, and
-/// `p1.psd` equals that page's. Catches the refusal and the 'draft' white or another value in
-/// resource 1007.
+/// The page of [`few_results_equivalent_draws_the_draft_composite`] written as PSD without
+/// 'draft'. gs `psdcmyk` writes that spot plate as the same page whose tint function is `{ pop
+/// 0 0 0 1 }` (`ps_fill` and `eq_rgbshort` have the bytes of `eq_0001`): the operation gives no
+/// error, and `p1.psd` equals that page's. Catches the refusal and the 'draft' white or another
+/// value in resource 1007.
+///
 #[test]
 fn few_results_equivalent_writes_psd_black() {
     let page = |function: &[u8]| {
@@ -540,10 +540,10 @@ fn measured_pages() -> Vec<(String, Vec<u8>)> {
     pages
 }
 
-/// Pages 'by the standard' for the equivalent (S1–S5 of S1-15, decision 2026-11-29 'the standard is
-/// stronger than gs'): a spot ink has a tint function that gs computes not by the standard at tone
-/// 1 (Separation) or at the unit vector (DeviceN). Name, page, twin — the same spot ink with a
-/// function that gs computes by the standard.
+/// Pages 'by the standard' for the equivalent: a spot ink has a tint function that gs computes not
+/// by the standard at tone 1 (Separation) or at the unit vector (DeviceN). Name, page, twin — the
+/// same spot ink with a function that gs computes by the standard.
+///
 fn standard_pages() -> Vec<(String, Vec<u8>, Vec<u8>)> {
     let cell = |k: usize| format!("{} 0 4 4 re f", 4 * k);
     let page = |space: &str, content: &str, objects: Vec<Vec<u8>>| {
@@ -576,7 +576,7 @@ fn standard_pages() -> Vec<(String, Vec<u8>, Vec<u8>)> {
         ),
     ));
     // S5 by registration only (`cs` without painting, the plate is empty): `pdf.by_standard` gives
-    // one equivalent path (diff review of step 4, item 6).
+    // one equivalent path.
     let only_cs = "0.2 0 0 0 k 0 0 8 8 re f /S cs";
     pages.push((
         "С5 not, только cs".to_string(),
@@ -592,8 +592,8 @@ fn standard_pages() -> Vec<(String, Vec<u8>, Vec<u8>)> {
         ),
     ));
     // S2: type 3 with `/Domain [0 2] /Bounds [1]` — tone 1 exactly on the boundary: by the standard
-    // the right subfunction (`0 0.6 0 0`), in gs the left (`0.4 0 0 0`; diff review of step 4, item
-    // 2). The twin — type 4 with the same value on [0, 1].
+    // the right subfunction (`0 0.6 0 0`), in gs the left (`0.4 0 0 0`). The twin — type 4 with the
+    // same value on [0, 1].
     let bounds = "[/Separation /SpotBounds /DeviceCMYK << /FunctionType 3 /Domain [0 2] \
                   /Functions [5 0 R 6 0 R] /Bounds [1] /Encode [0 1 0 1] >>]";
     let sub = |c0: &str, c1: &str| {
@@ -932,12 +932,12 @@ fn against_gs(
     Some((errors, spots))
 }
 
-/// Whether a page runs (S1-81-P7, decision 6), decided from its gs reference, taken before our
-/// render: a page whose reference has spot plates (more than 4) always runs; of the others, the
-/// first of each family — the page name up to its first `-` or space, so a twin (the original's
-/// name with a suffix) falls into the original's family. The spot plates, the equivalents and the
-/// composite with spot inks are the paths this test exists for; a process-only page differs from
-/// the first of its family only in the colour path, which `ifpdf-render` tests against gs.
+/// Whether a page runs, decided from its gs reference, taken before our render: a page whose
+/// reference has spot plates (more than 4) always runs; of the others, the first of each family —
+/// the page name up to its first `-` or space, so a twin (the original's name with a suffix)
+/// falls into the original's family. The spot plates, the equivalents and the composite with spot
+/// inks are the paths this test exists for; a process-only page differs from the first of its
+/// family only in the colour path, which `ifpdf-render` tests against gs.
 fn kept(name: &str, reference: &gsref::Rendered, families: &mut BTreeSet<String>) -> bool {
     if reference.plates.len() > 4 {
         return true;
@@ -947,10 +947,10 @@ fn kept(name: &str, reference: &gsref::Rendered, families: &mut BTreeSet<String>
 }
 
 /// The pages run by a rule decided at run time from the gs reference, taken before our render
-/// (S1-81-P7, decision 6; [`kept`]): every page whose reference has spot plates (more than 4);
-/// of the others, the first of each family, the family being the page name up to its first `-`
-/// or space. A skipped page is not rendered; the printed counts give pages, rendered and with
-/// spot inks.
+/// ([`kept`]): every page whose reference has spot plates (more than 4); of the others, the
+/// first of each family, the family being the page name up to its first `-` or space. A
+/// skipped page is not rendered; the printed counts give pages, rendered and with spot inks.
+///
 #[test]
 fn equivalents_and_composite_follow_gs() {
     if !gs_ready("equivalents_and_composite_follow_gs") {

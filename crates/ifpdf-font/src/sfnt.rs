@@ -1,9 +1,9 @@
-//! sfnt (TrueType, OpenType): the bounds before FreeType (brief S1-18, R5) and a bare CFF from
-//! OpenType.
+//! sfnt (TrueType, OpenType): the bounds before FreeType and a bare CFF from OpenType.
 //!
-//! FreeType opens a truncated TrueType (brief, Z7), so the table directory and the table records
-//! that FreeType reads for this format are checked here. FreeType accepts `hmtx`/`vmtx` truncated
-//! and skips extra records past the end (`src/sfnt/ttload.c`, `ttmtx.c`) — their bounds are not
+//!
+//! FreeType opens a truncated TrueType, so the table directory and the table records that
+//! FreeType reads for this format are checked here. FreeType accepts `hmtx`/`vmtx` truncated and
+//! skips extra records past the end (`src/sfnt/ttload.c`, `ttmtx.c`) — their bounds are not
 //! checked.
 
 use crate::bytes::{be, byte, slice};
@@ -74,8 +74,8 @@ pub(crate) fn check_truetype(data: &[u8]) -> Result<(), Fault> {
     Ok(())
 }
 
-/// A TrueType program whose `loca` holds more glyphs than `maxp.numGlyphs` says (S1-280-P3f F1):
-/// the count to raise.
+/// A TrueType program whose `loca` holds more glyphs than `maxp.numGlyphs` says: the count to
+/// raise.
 pub(crate) struct Raise {
     /// The place of `numGlyphs` in the program.
     at: usize,
@@ -127,8 +127,8 @@ pub(crate) fn glyph_count(data: &[u8]) -> Option<Raise> {
 ///
 /// Needed to tell the file's subtables from the Unicode table FreeType synthesizes from `post`
 /// names if the file has no Unicode of its own (`sfnt_load_face`, `src/sfnt/sfobjs.c` 2.15.0,
-/// `FT_CONFIG_OPTION_POSTSCRIPT_NAMES`): gs does not see it (`measurements.md`, 'Families A5:
-/// encoding rules').
+/// `FT_CONFIG_OPTION_POSTSCRIPT_NAMES`): gs does not see it.
+///
 pub(crate) fn cmap_records(data: &[u8]) -> Option<Vec<(u16, u16)>> {
     let Ok(found) = table(data, b"cmap") else {
         return None;

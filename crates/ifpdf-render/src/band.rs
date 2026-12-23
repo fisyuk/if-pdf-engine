@@ -1,7 +1,7 @@
-//! A band of the output rows (brief S1-36, R1): the buffers of the plate planes and of the 'smooth
-//! colour' mask on the rows [y0, y1) of the page. The buffers are private: written only by the
-//! methods of the band, a row outside [y0, y1) is not written (the row filter). A new place that
-//! writes pixels bypassing the band is a build error, not a silent divergence (R7).
+//! A band of the output rows: the buffers of the plate planes and of the 'smooth colour' mask on
+//! the rows [y0, y1) of the page. The buffers are private: written only by the methods of the
+//! band, a row outside [y0, y1) is not written (the row filter). A new place that writes pixels
+//! bypassing the band is a build error, not a silent divergence (R7).
 
 use std::ops::Range;
 
@@ -11,7 +11,7 @@ use ifpdf_raster::Runs;
 use crate::device::compose::screen_w;
 use crate::{Bits, Error, Plane, Samples, Smooth};
 
-/// The buffer of a band plane: allocated at the first painting with non-0 (`research/21` §7, R16).
+/// The buffer of a band plane: allocated at the first painting with non-0.
 enum Buffer {
     None,
     U8(Vec<u8>),
@@ -26,11 +26,11 @@ pub(crate) enum Row<'a> {
 
 /// The plate planes by names, in hash order: the process colourants, then the spot colourants
 /// (R16), then the shared buffer of the free slots (the name is empty) — on the band rows. The
-/// values are cv (16 bit); 8 bit — by the rule of the writing place (`research/23` §5.5).
+/// values are cv (16 bit); 8 bit — by the rule of the writing place.
 pub(crate) struct Band {
-    /// The columns the band holds: `width` of them from the page column `x0` (brief S1-177 P1,
-    /// step 3: a window holds only its columns inside the page; otherwise the whole row). A write
-    /// outside them is dropped, as a write outside the rows.
+    /// The columns the band holds: `width` of them from the page column `x0` (a window holds only
+    /// its columns inside the page; otherwise the whole row). A write outside them is dropped, as
+    /// a write outside the rows.
     width: usize,
     x0: usize,
     /// The page width and height: the text of an allocation refusal — in the numbers of the page,
@@ -40,20 +40,20 @@ pub(crate) struct Band {
     y0: usize,
     y1: usize,
     bits: Bits,
-    /// The page's `memory` limit — into the OS refusal at the allocation of a plane (R11 S1-15).
+    /// The page's `memory` limit — into the OS refusal at the allocation of a plane.
     limit: u64,
     list: Vec<(Name, Buffer)>,
-    /// The 'smooth colour' mask of the band rows (brief S1-19, R12; S1-17, R14); `None` — not kept.
+    /// The 'smooth colour' mask of the band rows; `None` — not kept.
     smooth: Option<Vec<Option<Smooth>>>,
     /// The 16-bit planes are the screen input of `tiffsep1` (`Options::screen` on a page without
-    /// the compositor; brief S1-154 P1, D1): [`Band::level`].
+    /// the compositor): [`Band::level`].
     screen: bool,
-    /// The cancel flag of the run ([`Band::with_cancel`]; brief S1-188, step 4, a tiling pattern):
-    /// [`Band::periodic`] reads it once per row.
+    /// The cancel flag of the run ([`Band::with_cancel`]): [`Band::periodic`] reads it once per
+    /// row.
     cancel: ifpdf_host::Cancel,
     /// cv → the 8-bit sample of [`Band::put_runs`], [`Band::span`], [`Band::cover`] and
-    /// [`Band::periodic`] (brief S1-196, D1): [`ifpdf_color::quant::device_eight`] on the composite CMYK device,
-    /// otherwise [`ifpdf_color::quant::eight`]; [`Band::solid`] and [`Band::linear`] keep cv >> 8 (D4).
+    /// [`Band::periodic`]: [`ifpdf_color::quant::device_eight`] on the composite CMYK device, otherwise
+    /// [`ifpdf_color::quant::eight`]; [`Band::solid`] and [`Band::linear`] keep cv >> 8 (D4).
     eight: fn(u16) -> u8,
 }
 
@@ -64,7 +64,7 @@ fn eight(cv: u16) -> u8 {
 
 impl Band {
     /// The band [y0, y1) of a page `width × height`; `smooth` — keep the 'smooth colour' mask;
-    /// `eight` — cv → the 8-bit sample of the writers of a paint (brief S1-196, D1).
+    /// `eight` — cv → the 8-bit sample of the writers of a paint.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         width: u32,
@@ -96,14 +96,14 @@ impl Band {
         }
     }
 
-    /// The cancel flag [`Band::periodic`] polls once per row (brief S1-188, D3); unset by default.
+    /// The cancel flag [`Band::periodic`] polls once per row; unset by default.
     pub(crate) fn with_cancel(mut self, cancel: ifpdf_host::Cancel) -> Band {
         self.cancel = cancel;
         self
     }
 
-    /// The band holds only the page columns `cols` (brief S1-177 P1, step 3: a window), cut to the
-    /// page; the buffers are `cols` wide, a write is shifted by `cols.start`.
+    /// The band holds only the page columns `cols`, cut to the page; the buffers are `cols` wide,
+    /// a write is shifted by `cols.start`.
     pub(crate) fn with_cols(mut self, cols: Range<u32>) -> Band {
         let end = (cols.end as usize).min(self.page_width);
         let start = (cols.start as usize).min(end);
@@ -135,11 +135,11 @@ impl Band {
         self
     }
 
-    /// S1-154 P1 D1: on the screen input a fill, a stroke, a glyph, a shading and a tiling cell
-    /// write the level of their 16-bit cv, [`ifpdf_color::quant::screen_w`] (`research/35` §1.5 step 1); the
-    /// spans and coverage of images and stencil masks come mapped by their producer
-    /// (`Device::plate_screen`; [`Band::span`] and [`Band::cover`] do not map). Elsewhere the cv
-    /// itself.
+    /// On the screen input a fill, a stroke, a glyph, a shading and a tiling cell write the level of
+    /// their 16-bit cv, [`ifpdf_color::quant::screen_w`]; the spans and coverage of images and stencil
+    /// masks come mapped by their producer (`Device::plate_screen`; [`Band::span`] and [`Band::cover`]
+    /// do not map). Elsewhere the cv itself.
+    ///
     fn level(&self, cv: u16) -> u16 {
         if self.screen { screen_w(cv) } else { cv }
     }
@@ -166,7 +166,7 @@ impl Band {
     }
 
     /// An OS refusal at the allocation of a plane: the page's `memory` limit and the bytes of the
-    /// page's plane (diff review of steps 4–5 S1-15, item 7).
+    /// page's plane.
     fn fail(&self) -> Error {
         Error::Limit {
             what: "memory",
@@ -180,10 +180,10 @@ impl Band {
         allocate(self.bits, self.width * (self.y1 - self.y0), &self.fail())
     }
 
-    /// The painting of a set (`research/21` §7, R16) in the band rows: the values and the mask — by
-    /// planes in hash order. A plane with a mask gets its value in every pixel of the band's
-    /// `runs`, 0 included; a plane without a mask does not change and is not allocated; 8 bit —
-    /// the band's `eight` ([`Band::new`]).
+    /// The painting of a set in the band rows: the values and the mask — by planes in hash order. A
+    /// plane with a mask gets its value in every pixel of the band's `runs`, 0 included; a plane
+    /// without a mask does not change and is not allocated; 8 bit — the band's `eight`
+    /// ([`Band::new`]).
     pub(crate) fn put_runs(
         &mut self,
         runs: &Runs,
@@ -335,10 +335,10 @@ impl Band {
         Ok(())
     }
 
-    /// A segment [x0, x1) of the row `y` with a colour per pixel (brief S1-197, D2): `values`
-    /// holds the 16-bit cv of every plane per pixel, the plane takes it as [`Band::solid`] does
-    /// (16 bit — its level; 8 bit — [`eight`]) in the drawn planes `drawn`; `smooth` — as
-    /// [`Band::solid`].
+    /// A segment [x0, x1) of the row `y` with a colour per pixel: `values` holds the 16-bit cv
+    /// of every plane per pixel, the plane takes it as [`Band::solid`] does (16 bit — its
+    /// level; 8 bit — [`eight`]) in the drawn planes `drawn`; `smooth` — as [`Band::solid`].
+    ///
     pub(crate) fn pixels(
         &mut self,
         y: i32,
@@ -390,8 +390,8 @@ impl Band {
         Ok(())
     }
 
-    /// A segment [x0, x1) of the row `y` in the linear shading colour (`research/26` §5 item 6): c
-    /// = c0 + ⌊(i − il)·(c1 − c0)/den⌋, the sample — c ≫ 15 (16 bit), c ≫ 23 (8 bit).
+    /// A segment [x0, x1) of the row `y` in the linear shading colour: c = c0 + ⌊(i − il)·(c1 −
+    /// c0)/den⌋, the sample — c ≫ 15 (16 bit), c ≫ 23 (8 bit).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn linear(
         &mut self,
@@ -415,7 +415,7 @@ impl Band {
             let held = self.cols_of(i64::from(x0), i64::from(x1));
             let off = self.x0 as i64;
             let first = (held.start as i64 + off) as i32;
-            // The value of the page column `i` steps from the first held one (brief S1-193, D3).
+            // The value of the page column `i` steps from the first held one.
             let ramp = crate::shading::Ramp::new(ca, cb, i64::from(first) - i64::from(il), den);
             match self.row(k, y, nonzero)? {
                 Some(Row::U8(s)) => {
@@ -455,20 +455,20 @@ impl Band {
         Ok(())
     }
 
-    /// A periodic fill (brief S1-49, part 3, rule 7): the raster of the sample — the sets of the
-    /// sublist in the tile frame in order (the value and 'written' by planes, the coverage); a
-    /// pixel of the region in the band rows takes the sample of the tile drawn last among those
-    /// whose clip touches it and whose sample writes this plane (the order of rule 4: later — more
-    /// to the right and lower), with an offset by a whole number of pixels. The same as tiles one
-    /// at a time: each tile is the same raster with its own whole offset (rule 3).
+    /// A periodic fill: the raster of the sample — the sets of the sublist in the tile frame in
+    /// order (the value and 'written' by planes, the coverage); a pixel of the region in the band
+    /// rows takes the sample of the tile drawn last among those whose clip touches it and whose
+    /// sample writes this plane (the order of rule 4: later — more to the right and lower), with
+    /// an offset by a whole number of pixels. The same as tiles one at a time: each tile is the
+    /// same raster with its own whole offset (rule 3).
     pub(crate) fn periodic(&mut self, p: &crate::list::Periodic) -> Result<(), Error> {
         let outer = p.region.outer();
         let (Ok(top), Ok(bottom)) = (i32::try_from(self.y0), i32::try_from(self.y1)) else {
             return Ok(());
         };
         let (y0, y1) = (outer.y0.max(top), outer.y1.min(bottom));
-        // The page columns of the region the band holds (a window: brief S1-177 P1, step 3); `off`
-        // — the page column of the first buffer column.
+        // The page columns of the region the band holds; `off` — the page column of the first
+        // buffer column.
         let (Ok(off), Ok(end)) = (i32::try_from(self.x0), i32::try_from(self.x0 + self.width))
         else {
             return Ok(());
@@ -514,9 +514,9 @@ impl Band {
                 }
             }
         }
-        // The offsets of the sample along the axes (the coordinator's decision from the safety
-        // review, item 2): the windows of the distinct tile origins — for the band row and for the
-        // pixels of the row, by descending origin (the later drawn — first).
+        // The offsets of the sample along the axes: the windows of the distinct tile origins — for
+        // the band row and for the pixels of the row, by descending origin (the later drawn —
+        // first).
         let (xs, ys) = (&p.starts.0, &p.starts.1);
         let mut vs: Vec<usize> = Vec::new();
         let mut cols: Vec<(i64, &[i64])> = Vec::new();
@@ -524,8 +524,8 @@ impl Band {
         let mut found: Vec<u16> = Vec::new();
         let mut hit: Vec<bool> = Vec::new();
         for y in y0..y1 {
-            // One poll per row of the replication (brief S1-188, D3): one region over many rows is
-            // one command, which the pipeline's poll per command does not split.
+            // One poll per row of the replication: one region over many rows is one command, which
+            // the pipeline's poll per command does not split.
             if self.cancel.is_cancelled() {
                 return Err(Error::Cancelled);
             }
@@ -543,7 +543,7 @@ impl Band {
             row_px.clear();
             match &*p.region {
                 ifpdf_raster::Area::Rect(r) => row_px.push((r.x0, r.x1)),
-                ifpdf_raster::Area::Runs(runs) => {
+                ifpdf_raster::Area::Runs(runs) | ifpdf_raster::Area::Cut { runs, .. } => {
                     row_px.extend(runs.row(y).iter().map(|&[a, b]| (a, b)));
                 }
             }
@@ -693,8 +693,8 @@ impl Band {
             .get_mut(local * width..(local + 1) * width)
     }
 
-    /// The planes of the compositor buffer (output in place, brief S1-20, R4) — the band buffers in
-    /// order; the extra ones stay with the caller.
+    /// The planes of the compositor buffer (output in place) — the band buffers in order; the extra
+    /// ones stay with the caller.
     pub(crate) fn adopt_u8(&mut self, planes: &mut std::vec::IntoIter<Vec<u8>>) {
         for (_, buffer) in &mut self.list {
             match planes.next() {
@@ -754,7 +754,7 @@ impl Band {
 
     /// The band planes for assembling the page ([`join`]), like [`Band::finish`], but an unpainted
     /// plane is `None`: the assembly writes the zeros, the band buffer is not allocated and not
-    /// copied (the coordinator's decision, part 3: empty bands).
+    /// copied.
     pub(crate) fn part(self, shared: bool, equivalents: &[Option<[u16; 4]>]) -> Part {
         let area = self.width * (self.y1 - self.y0);
         let (bits, fail) = (self.bits, self.fail());
@@ -952,7 +952,7 @@ fn gather<T: Copy + Default + Send + Sync>(
     if !group.is_empty() {
         groups.push(group);
     }
-    // The workers take the calling thread's priority class (brief S1-220).
+    // The workers take the calling thread's priority class.
     let class = ifpdf_host::ThreadClass::current();
     std::thread::scope(|scope| {
         for group in groups {
@@ -1069,7 +1069,7 @@ mod tests {
     }
 
     /// A plane without a mask does not change: neither one painted earlier nor one not yet
-    /// allocated (R16; diff review of steps 4–5 S1-15, item 1).
+    /// allocated (R16).
     #[test]
     fn mask_leaves_plane_untouched() {
         let mut planes = band(4, 3, 0..3, Bits::Sixteen);
@@ -1115,8 +1115,8 @@ mod tests {
         );
     }
 
-    /// An OS refusal at the allocation of a plane names the page's `memory` limit, not 0 (diff
-    /// review of steps 4–5 S1-15, item 7).
+    /// An OS refusal at the allocation of a plane names the page's `memory` limit, not 0.
+    ///
     #[test]
     fn refused_allocation_names_memory_limit() {
         // Bytes above isize::MAX — `try_reserve_exact` refuses without calling the OS.

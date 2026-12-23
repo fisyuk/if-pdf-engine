@@ -1,9 +1,9 @@
-# Source of the slice vendor/freetype-2.15.0 (brief S1-18, R2). The slice is byte for byte equal to
+# Source of the slice vendor/freetype-2.15.0. The slice is byte for byte equal to
 # the archive files: LICENSE.TXT, docs/FTL.TXT (we take FreeType under the FTL; docs/GPLv2.TXT
 # is not in the slice), the template include/freetype/config/ftoption.h, the compiled
 # .c files and the closure of their includes (clang -MM). File sums — SHA256SUMS (paths from
 # the archive root). Editing the slice is forbidden: a C bug fix is a patch in
-# vendor/patches (brief S1-23, item 3; brief S1-18, R2).
+# vendor/patches.
 formula freetype
 version 2.15.0
 url https://downloads.sourceforge.net/project/freetype/freetype2/2.15.0/freetype-2.15.0.tar.xz

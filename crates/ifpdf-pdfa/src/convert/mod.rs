@@ -1,4 +1,4 @@
-//! Conversion to PDF/A level B (S1-60 design, Principle (d)–(z), "API", P4a; S1-60-P3b D3).
+//! Conversion to PDF/A level B.
 //!
 //! [`convert`] edits the document in memory and never writes a claim: R0 checks the input by the
 //! target part, the plan refuses before any edit, then the steps run, each in its own
@@ -6,12 +6,12 @@
 //! claim when R1 allows it.
 //!
 //! Steps of this landing: the earlier `pdfaid` is dropped, the XMP packet is written anew from its
-//! model (T105; a packet from `/Info` when there is none; part 1 brings `/Info` and XMP together,
-//! S1-60 T18), the `date` field, the other `Fix` steps (embedded files, key edits of one object,
-//! LZW streams, actions of unknown type, part 1 `CIDSet`, one profile stream, optional content),
-//! the fields `output_intent` and `device_defaults`, and last the rewrite by value of live objects
-//! with byte violations. Removals and the fields of neighbours are class `Cannot` until their
-//! landing.
+//! model (T105; a packet from `/Info` when there is none), the `date` field, the other `Fix` steps
+//! (embedded files, key edits of one object, LZW streams, actions of unknown type, part 1
+//! `CIDSet`, one profile stream, optional content), the fields `output_intent` and
+//! `device_defaults`, and last the rewrite by value of live objects with byte violations. Removals
+//! and the fields of neighbours are class `Cannot` until their landing.
+//!
 mod actions;
 mod annotations;
 mod cidset;
@@ -34,13 +34,13 @@ use ifpdf_model::{Batch, Document};
 pub use fields::{DeviceDefaults, FIELD, PdfaIntent};
 pub use plan::Item;
 
-/// The target is not a part of PDF/A-1, -2 or -3 (S1-86, D8: part 4 is not a target).
+/// The target is not a part of PDF/A-1, -2 or -3 (part 4 is not a target).
 pub const TARGET: &str = "pdfa.target";
-/// The input is PDF 2.0 (S1-60 T5).
+/// The input is PDF 2.0.
 pub const VERSION: &str = "pdfa.version";
-/// The input is signed (S1-60 T16).
+/// The input is signed.
 pub const SIGNED: &str = "pdfa.signed";
-/// The input claims PDF/X (S1-60 T26).
+/// The input claims PDF/X.
 pub const OTHER_CLAIM: &str = "pdfa.other_claim";
 /// The file cannot conform under the policy.
 pub const CANNOT_CONFORM: &str = "pdfa.cannot_conform";
@@ -57,8 +57,8 @@ pub const PART_CHANGED: &str = "pdfa.part_changed";
 /// Warning: the earlier claim named another conformance level.
 pub const LEVEL_CHANGED: &str = "pdfa.level_changed";
 
-/// What to do with what is not always fixed (S1-60 design, Principle (d)); the gs value of
-/// `-dPDFACompatibilityPolicy` in brackets.
+/// What to do with what is not always fixed; the gs value of `-dPDFACompatibilityPolicy`
+/// in brackets.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum Policy {
     /// (0) Violations of classes `Remove` and `Cannot` stay (`pdfa.kept`); the file gets the
@@ -70,30 +70,30 @@ pub enum Policy {
     Fail,
 }
 
-/// The conversion target (S1-60 design, "API").
+/// The conversion target.
 #[derive(Clone, Debug)]
 pub struct PdfaTarget {
     /// A part of PDF/A-1, -2 or -3 at any level ([`A1B`](crate::A1B), [`A2A`](crate::A2A),
     /// [`A2U`](crate::A2U), …); else `pdfa.target`. A level A or U target converts what level
-    /// B converts and claims the level only where R1 has no level finding (S1-86, D8, D9).
+    /// B converts and claims the level only where R1 has no level finding.
     pub part: &'static Part,
     /// Required: there is no default.
     pub policy: Policy,
     /// The PDF/A output intent written where the file has none or a broken one and a rule
-    /// of class `P:output_intent` needs it (S1-60 T62).
+    /// of class `P:output_intent` needs it.
     pub output_intent: Option<PdfaIntent>,
     /// `/DefaultGray`, `/DefaultRGB`, `/DefaultCMYK` for streams painting with device
-    /// colour no output intent allows (S1-60 T10, T11).
+    /// colour no output intent allows.
     pub device_defaults: Option<DeviceDefaults>,
     /// `/ModDate`, `xmp:ModifyDate`, `xmp:MetadataDate`; `None` leaves the dates as they are.
     pub date: Option<Date>,
-    /// Transparency flattening (S1-59) for the part 1 rules of class `P:flatten`
-    /// (S1-60-P3b T109): `max_channels` is taken down to the part limit (8 for part 1, 32
-    /// for parts 2 and 3) and `force` gets the part 1 pages with a `/S /Transparency` group
-    /// (S1-60 T12). The raster is DeviceCMYK or DeviceN: without a fitting output intent
-    /// R1 keeps the claim back.
+    /// Transparency flattening for the part 1 rules of class `P:flatten`: `max_channels` is
+    /// taken down to the part limit (8 for part 1, 32 for parts 2 and 3) and `force` gets
+    /// the part 1 pages with a `/S /Transparency` group. The raster is DeviceCMYK or
+    /// DeviceN: without a fitting output intent R1 keeps the claim back.
+    ///
     pub flatten: Option<ifpdf_flatten::Flatten>,
-    /// Embedding of the fonts the engine substitutes (S1-58) for the rules of class
+    /// Embedding of the fonts the engine substitutes for the rules of class
     /// `P:fonts`, as the caller gives it.
     pub fonts: Option<ifpdf_font::embed::Embed>,
 }
@@ -120,7 +120,7 @@ pub struct Converted {
     pub removed: Vec<Step>,
     /// Violations kept under `Keep` and what else keeps R1 from the claim.
     pub kept: Vec<Item>,
-    /// R1 allows the claim (S1-60 design, Principle (e)).
+    /// R1 allows the claim.
     pub claimable: bool,
     pub warnings: Vec<Note>,
 }
@@ -150,9 +150,9 @@ fn target(part: &'static Part) -> Result<u8, Error> {
 }
 
 /// `claim` counts as claiming the target `part`. Level A or U target: the same part number
-/// and a level the target's identification rule accepts (S1-86, D8; D2: `A` under a U
-/// target). Level B target: the same part, as before S1-86 (T1 of the S1-60 design: an A
-/// or U claim is replaced by `B`, which R1 has checked).
+/// and a level the target's identification rule accepts (D2: `A` under a U target).
+///
+///
 fn claims_target(part: &Part, claim: &Part) -> bool {
     let level = crate::parts::conformance(part);
     if level == crate::parts::Conformance::B {
@@ -191,8 +191,8 @@ pub(crate) fn batch<T>(
     }
 }
 
-/// A page with a `/S /Transparency` group, read as the check reads it: at the end of the references
-/// (S1-246).
+/// A page with a `/S /Transparency` group, read as the check reads it: at the end of the
+/// references.
 fn grouped(doc: &Document, page: &ifpdf_cos::Dict) -> bool {
     let end = |object| crate::chain::object(doc, object);
     let Some(ifpdf_cos::Object::Dict(group)) = page.get(b"Group").and_then(end) else {
@@ -235,9 +235,9 @@ fn flatten_field(
     Ok(report.pages.len())
 }
 
-/// Convert the document to `target.part` in memory (S1-60 design, Principle (z)). A refusal
-/// on the plan leaves the document as it was; an error after the plan leaves it edited, and
-/// the caller does not write it. The claim is written only by [`write`](crate::write).
+/// Convert the document to `target.part` in memory. A refusal on the plan leaves the
+/// document as it was; an error after the plan leaves it edited, and the caller does not
+/// write it. The claim is written only by [`write`](crate::write).
 ///
 /// # Examples
 ///
@@ -281,7 +281,7 @@ pub fn convert(
         .iter()
         .any(|claim| claims_target(part, claim.part));
     if before.verdict == Verdict::Conforms && claimed {
-        // A signed input is refused also when there is nothing to change (S1-60 T16).
+        // A signed input is refused also when there is nothing to change.
         plan::signed(doc)?;
         return Ok(Converted {
             part,
@@ -318,8 +318,8 @@ pub fn convert(
             });
         }
     }
-    // 4. Fields of neighbour tasks: flattening first, embedding last (S1-60 design, Principle (z)
-    //    step 4).
+    // 4. Fields of neighbour tasks: flattening first, embedding last.
+    //
     if plan.flatten
         && let Some(flatten) = &target.flatten
     {

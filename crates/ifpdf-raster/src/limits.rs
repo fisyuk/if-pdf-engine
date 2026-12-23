@@ -1,5 +1,5 @@
-//! Limits and work of the rasterizer (brief S1-14, R11): everything that grows with the path data
-//! is counted before allocation.
+//! Limits and work of the rasterizer: everything that grows with the path data is counted before
+//! allocation.
 
 /// Limits of one fill or clip region, inclusive.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -9,10 +9,10 @@ pub struct Limits {
     /// Row records: the sum over edges of the number of rows that an edge crosses (§4.3).
     pub records: u64,
     /// The work of this fill or region: edges plus records ([`Work::total`]). The page count is
-    /// kept by the caller (brief S1-14, R11, amendment of the intermediate review, item 4 (b)): it
-    /// puts the remainder of the page limit here, and afterwards adds [`Work::total`] to its count.
-    /// The work of foreign drawing is added the same way — a stroke sums the work of the fills of
-    /// its pieces. By default — no limit.
+    /// kept by the caller: it puts the remainder of the page limit here, and afterwards adds
+    /// [`Work::total`] to its count. The work of foreign drawing is added the same way — a stroke
+    /// sums the work of the fills of its pieces. By default — no limit.
+    ///
     pub work: u64,
     /// Bytes of the working structures of this fill or region (points, records, segments, the
     /// result) — checked before allocation. The caller puts the remainder of the page memory limit.
@@ -38,19 +38,19 @@ pub struct Work {
     pub records: u64,
     /// An estimate of bytes of the working structures: points, records, rows, the result.
     pub memory: u64,
-    /// Pixels inside the clip painted twice by the per-row variant (a narrow cut-out; measurement
-    /// S1-20, step 5v): the result does not repeat them, but gs composes them twice.
+    /// Pixels inside the clip painted twice by the per-row variant (a narrow cut-out): the result
+    /// does not repeat them, but gs composes them twice.
     pub double: u64,
     /// The need of the walk against the limits it was given ([`Need`]).
     pub need: Need,
 }
 
-/// The need of a walk (brief S1-232, step 1): per kind, the least [`Limits::work`] and
-/// [`Limits::memory`] at which every comparison of the walk against a limit derived from them
-/// passes. Each comparison records its slack (its limit less its compared value) where it
-/// compares; the need is the limit given less the smallest slack. Under limits at least the need
-/// in each kind every such comparison passes with the same values, so the walk gives the same
-/// answer and work; under less in a kind, one of them refuses in that kind.
+/// The need of a walk: per kind, the least [`Limits::work`] and [`Limits::memory`] at which
+/// every comparison of the walk against a limit derived from them passes. Each comparison
+/// records its slack (its limit less its compared value) where it compares; the need is the
+/// limit given less the smallest slack. Under limits at least the need in each kind every such
+/// comparison passes with the same values, so the walk gives the same answer and work; under
+/// less in a kind, one of them refuses in that kind.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Need {
@@ -131,9 +131,9 @@ pub(crate) fn check(what: &'static str, need: u64, limit: u64) -> Result<(), Err
     }
 }
 
-/// [`check`] of `value` against `limit`, the walk's own [`Limits::work`] or [`Limits::memory`]
-/// (brief S1-232, step 1): a pass records the comparison's need in `need`, the limit less its slack
-/// `limit − value`, which is `value`.
+/// [`check`] of `value` against `limit`, the walk's own [`Limits::work`] or [`Limits::memory`]: a
+/// pass records the comparison's need in `need`, the limit less its slack `limit − value`, which is
+/// `value`.
 pub(crate) fn check_need(
     what: &'static str,
     value: u64,

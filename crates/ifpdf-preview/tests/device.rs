@@ -1,6 +1,6 @@
-//! An RGB or grey device page (brief S1-71 P2b, step 2): `device_max_k` — a render in the device
-//! space at k × ppi and k × k averaging by the grid and shift of the preview. The k × ppi raster —
-//! by ISO 32000-2 §10.7.4: a subpixel that the shape touches is painted.
+//! An RGB or grey device page: `device_max_k` — a render in the device space at k × ppi and k × k
+//! averaging by the grid and shift of the preview. The k × ppi raster — by ISO 32000-2 §10.7.4: a
+//! subpixel that the shape touches is painted.
 
 #[path = "../../ifpdf-render/tests/common/mod.rs"]
 mod common;
@@ -113,9 +113,9 @@ fn k1_is_the_render_planes() {
     }
 }
 
-/// G1 `research/29` §3.7: DeviceGray 0, x 10.3…20.6, y 5.4…14.6, page 40 × 20 pt, k = 4. Row 10 —
-/// the averaging of the k × ppi raster computed here; the edges x = 10 and 20 — not further than 17
-/// from the gs level 67 (the level step at bits 4), inside 0, as in gs.
+/// DeviceGray 0, x 10.3…20.6, y 5.4…14.6, page 40 × 20 pt, k = 4. Row 10 — the averaging of the k ×
+/// ppi raster computed here; the edges x = 10 and 20 — not further than 17 from the gs level 67
+/// (the level step at bits 4), inside 0, as in gs.
 #[test]
 fn g1_row_is_the_average_of_the_raster() {
     let pdf = page("0 0 40 20", "0 g 10.3 5.4 10.3 9.2 re f", "");

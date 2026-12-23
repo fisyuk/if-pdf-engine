@@ -1,6 +1,6 @@
-//! The work of an edges query in units that track time (brief S1-260, design "Charges"): one unit
-//! is about 10 ns of query work on the reference machine. Every charge is an integer from counts,
-//! one weight per kind of work; no charge reads a clock (principle 5).
+//! The work of an edges query in units that track time: one unit is about 10 ns of query work on
+//! the reference machine. Every charge is an integer from counts, one weight per kind of work; no
+//! charge reads a clock (principle 5).
 use ifpdf_content::FillRule;
 use ifpdf_host::Cancel;
 
@@ -30,14 +30,14 @@ pub(crate) const CROSSING: u64 = 32;
 /// An output vertex of a polygon operation (the cuts, rings and cleaning that follow), after.
 pub(crate) const OUTPUT: u64 = 6;
 /// A piece edge of the stroker (`StrokeWork::edges`), within it: `(edges · PIECE_EDGE) >>
-/// PIECE_SHIFT`, 11/8 of a unit (the coordinator's ruling after run 2: the stroker's time tracks
-/// its piece edges, 13.2 to 16.1 ns each, not its segments).
+/// PIECE_SHIFT`, 11/8 of a unit (the stroker's time tracks its piece edges, 13.2 to 16.1 ns
+/// each, not its segments).
 pub(crate) const PIECE_EDGE: u64 = 11;
 /// The shift of [`PIECE_EDGE`].
 pub(crate) const PIECE_SHIFT: u32 = 3;
 /// A segment of a thin stroke (width 0, or a reach within half the tolerance: stroked at width 0,
 /// so it makes thin segments and no piece edges), within the stroker (`StrokeWork::segments`;
-/// the coordinator's rulings after run 3, SR2: about 22 ns each in the run-3 probe).
+/// about 22 ns each in the run-3 probe).
 pub(crate) const THIN_SEGMENT: u64 = 2;
 /// A contour item of a stroke mark, as it comes.
 pub(crate) const MARK: u64 = 1;
@@ -45,8 +45,8 @@ pub(crate) const MARK: u64 = 1;
 pub(crate) const EDGE_TEST: u32 = 3;
 /// A bounds hit (an image, a form, a shading), before.
 pub(crate) const BOUNDS: u64 = 4;
-/// One comparison of the visibility test (brief S1-265, security review): a cover a glyph's scan
-/// visits, or a group frame a run's chain or a cover's class walks, before.
+/// One comparison of the visibility test: a cover a glyph's scan visits, or a group frame a
+/// run's chain or a cover's class walks, before.
 pub(crate) const SCAN: u64 = 1;
 
 /// The cancel flag is polled every this many units.
@@ -499,7 +499,7 @@ fn total(base: u64, counts: Sweep, v: u64) -> u64 {
 
 /// The largest charge of an operation over `ne` edges of its own and `no` others ([`sweep`]): every
 /// pair the count may test (`ne (ne - 1) / 2` within, `ne · no` across) tested and crossing, at the
-/// count's weights (the coordinator's rulings after run 4: the gate's pair bound).
+/// count's weights (the gate's pair bound).
 fn bound(base: u64, ne: u64, no: u64) -> u64 {
     let pairs = (ne.saturating_mul(ne.saturating_sub(1)) / 2).saturating_add(ne.saturating_mul(no));
     let v = ne.saturating_add(no);
@@ -601,10 +601,10 @@ pub(crate) fn intersect(
 }
 
 /// The part of a normalised area outside the union of normalised areas, charged like
-/// [`intersect`] (brief S1-265, D5). Two areas or more in `minus` are first united by
-/// [`union`]'s charge, which counts the crossings among them (security review, finding c); the
-/// crossings counted before the difference are then the area's own and those between the area
-/// and the edges of the one area left whose box meets the area's box.
+/// [`intersect`]. Two areas or more in `minus` are first united by [`union`]'s charge, which
+/// counts the crossings among them; the crossings counted before the difference are then the
+/// area's own and those between the area and the edges of the one area left whose box meets
+/// the area's box.
 pub(crate) fn difference(work: &mut Work, area: &Area, minus: &[&Area]) -> Result<Area, Error> {
     if minus.len() > 1 {
         let united = union_of(work, minus)?;
@@ -662,13 +662,13 @@ mod tests {
         out
     }
 
-    /// U3 (S1-260, the coordinator's SR1): the crossings between a path and its clip area are
-    /// counted and charged before the intersection. `n` horizontal bars over the `m` vertical bars
-    /// of a normalised area: the two long sides of each bar cross those of each other, `4nm`
-    /// crossings, and no other pair of sides meets across; the intersection is `nm` squares, `4nm`
-    /// vertices. A budget that pays twice every charge of the intersection but those crossings
-    /// (its input vertices, the bars' `4n` entries and `4n` pair tests, its output) refuses it
-    /// whole before it runs: the count stays 0.
+    /// The crossings between a path and its clip area are counted and charged before the
+    /// intersection. `n` horizontal bars over the `m` vertical bars of a normalised area: the two
+    /// long sides of each bar cross those of each other, `4nm` crossings, and no other pair of
+    /// sides meets across; the intersection is `nm` squares, `4nm` vertices. A budget that pays
+    /// twice every charge of the intersection but those crossings (its input vertices, the bars'
+    /// `4n` entries and `4n` pair tests, its output) refuses it whole before it runs: the count
+    /// stays 0.
     #[test]
     fn crossings_with_the_clip_area() {
         let (n, m) = (30u64, 30u64);
@@ -699,11 +699,11 @@ mod tests {
         assert_eq!(work.count, 0);
     }
 
-    /// U4 (the coordinator's rulings after run 4): the gate. A filled star {n/2}, each edge
-    /// crossing two others: with no budget its largest charge (every pair crossing) fits, so it is
-    /// normalised before its count; under a budget of its work, which its largest charge passes,
-    /// the count runs first; both give the same area and work. Under a budget one unit short of its
-    /// charge before the output it gives up before the normalisation runs.
+    /// The gate. A filled star {n/2}, each edge crossing two others: with no budget its largest
+    /// charge (every pair crossing) fits, so it is normalised before its count; under a budget of
+    /// its work, which its largest charge passes, the count runs first; both give the same area and
+    /// work. Under a budget one unit short of its charge before the output it gives up before the
+    /// normalisation runs.
     #[test]
     fn the_gate() {
         let n = 41u64;
@@ -732,11 +732,11 @@ mod tests {
         assert_eq!(run(Some(before - 1)), (None, 0, 0));
     }
 
-    /// U5 (the coordinator's SR3): the crossing count has no cap. A filled star {601/300},
-    /// even-odd: its count tests more than 256 pairs per vertex (the cap SR3 dropped) and finds
-    /// more than 256 crossings per vertex. Under a budget one unit short of its whole charge before
-    /// the output, which its charge counted to 256 pairs per vertex fits, it gives up before the
-    /// normalisation runs.
+    /// The crossing count has no cap. A filled star {601/300}, even-odd: its count tests more than
+    /// 256 pairs per vertex (the cap SR3 dropped) and finds more than 256 crossings per vertex.
+    /// Under a budget one unit short of its whole charge before the output, which its charge
+    /// counted to 256 pairs per vertex fits, it gives up before the normalisation runs.
+    ///
     #[test]
     fn the_cap() {
         let n = 601u64;
@@ -766,7 +766,7 @@ mod tests {
         assert!(out.is_err() && work.gave_up, "the star normalised");
     }
 
-    /// U2 (brief S1-260): the crossing count on segments with a count known by construction.
+    /// The crossing count on segments with a count known by construction.
     #[test]
     fn crossing_count() {
         // Over `FEW` edges: the sweep's tree, not the direct pairing.

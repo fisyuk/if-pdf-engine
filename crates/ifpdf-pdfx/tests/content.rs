@@ -1,6 +1,6 @@
-//! Content of P4 (brief P3v–P6, stage B; design "P4", "Checks"): operators (15930-7 §6.19), `ri`
-//! and inline images (§6.23, 6.8), limits (§6.25, tab. C.1) and the receiver (printing class,
-//! unreadable annotations). Pairs — Principle (a).
+//! Content of P4 (design "P4", "Checks"): operators (15930-7 §6.19), `ri` and inline images
+//! (§6.23, 6.8), limits (§6.25, tab. C.1) and the receiver (printing class, unreadable
+//! annotations). Pairs — Principle (a).
 use std::collections::BTreeSet;
 
 use ifpdf_conform::{Cause, Level, Report};
@@ -239,7 +239,7 @@ fn unreadable_annotations() {
         "{:#?}",
         report.unchecked
     );
-    // The object count does not depend on the census (diff review DD6).
+    // The object count does not depend on the census.
     assert!(
         report
             .unchecked

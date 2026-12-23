@@ -1,5 +1,5 @@
-//! The grey proof and flat image files (brief S1-47, P5b, items 2, 3): the link `output` → `gray`
-//! of the set, its relation to the RGB proof, grey PNG and JPEG, JPEG RGB.
+//! The grey proof and flat image files: the link `output` → `gray` of the set, its relation to
+//! the RGB proof, grey PNG and JPEG, JPEG RGB.
 
 use ifpdf_icc::{Limits, Model, Options, Profile, Transform};
 use ifpdf_preview::{Image, Samples, gray_from_composite, narrow, srgb_from_composite};

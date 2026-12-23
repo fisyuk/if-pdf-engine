@@ -1,24 +1,24 @@
 //! P5a, K8: the PNG of `ifpdf -difPDFProof` by the command of the `preview` side of the `gsref`
-//! stand is byte-equal to the API preview with the same parameters (brief S1-47, P5a, R3, R8). The
-//! comparison is with the API in the same run.
+//! stand is byte-equal to the API preview with the same parameters. The comparison is with the API
+//! in the same run.
 //!
 //! The same parameters include black point compensation: the CLI is the gs compatibility mode and
 //! its proof path keeps `render.bpc = true`, while the engine default and so `preview_file` have it
-//! off (coordinator ruling 2026-12-07 on S1-50 Ts5b–Ts12). `k8_synthetic`
-//! compares with `preview_file` where black point compensation does not show; on page 3 with print
-//! annotations (a DeviceRGB appearance through an ICC link at Relative) it compares with
-//! `ifpdf_preview::preview` at `render.bpc = true` ([`api_bpc`], the `preview_file` parameters
-//! copied in this test) and asserts that `preview_file` differs. `corpus_k8` compares every page
-//! with [`api_bpc`], so it relies on those copied parameters: telling a page with an ICC link apart
-//! takes a render.
+//! off. `k8_synthetic` compares with `preview_file` where black point compensation does not show;
+//! on page 3 with print annotations (a DeviceRGB appearance through an ICC link at Relative) it
+//! compares with `ifpdf_preview::preview` at `render.bpc = true` ([`api_bpc`], the `preview_file`
+//! parameters copied in this test) and asserts that `preview_file` differs. `corpus_k8` compares
+//! every page with [`api_bpc`], so it relies on those copied parameters: telling a page with an ICC
+//! link apart takes a render.
+//!
 //!
 //! - `k8_synthetic` (CI): a grid of pages × ppi × box × annotations × antialiasing, all pairs of
 //!   values (`PAIRS`), the full product — `k8_synthetic_full` (`#[ignore]`); `pngalpha`,
 //!   `png16malpha` — the same command with their device and a transparent background;
-//! - `corpus_k8` (`#[ignore]`, release): page 1 of every PDF of the corpus `PDFE_S147_CORPUS`
-//!   (by default `corpus-private/web` of the main copy), 72 ppi, `media`, `print`, `aa` 1 and
-//!   4; the gate — 0 byte divergences among the pages that both sides gave, outside the
-//!   pages opened with repair (`Warning: pdf.repair_*`).
+//! - `corpus_k8` (`#[ignore]`, release): page 1 of every PDF of the corpus
+//!   `PDFE_S147_CORPUS`, 72 ppi, `media`, `print`, `aa` 1 and 4; the gate — 0 byte
+//!   divergences among the pages that both sides gave, outside the pages opened with repair
+//!   (`Warning: pdf.repair_*`).
 //!
 //! Catches: a CLI option mapped to the wrong `preview_file` parameter, alone or with another;
 //! axes: page, ppi, box, annotations, antialiasing — the option mapping, device — the
@@ -39,9 +39,9 @@ use ifpdf_host::Resources;
 use ifpdf_model::{BoxKind, Bytes, Document, ErrorKind, Limits};
 use ifpdf_preview::{FileOptions, Format, PreviewOptions, check_input, preview, preview_file};
 
-/// The CLI PNG without its profile chunks (brief S1-71 P2b, item 5): `sRGB` with intent 1 and
-/// `gAMA` 45455 (PNG 3rd ed. §11.3.2.5), each once, cut out whole; `None` — not exactly these.
-/// The rest is the `preview_file` PNG byte for byte.
+/// The CLI PNG without its profile chunks: `sRGB` with intent 1 and `gAMA` 45455 (PNG 3rd ed.
+/// §11.3.2.5), each once, cut out whole; `None` — not exactly these. The rest is the
+/// `preview_file` PNG byte for byte.
 fn without_srgb(png: &[u8]) -> Option<Vec<u8>> {
     let mut out = png.get(..8)?.to_vec();
     let mut found = Vec::new();
@@ -229,12 +229,12 @@ fn grid_pdf() -> Vec<u8> {
     ])
 }
 
-/// The grid of `k8_synthetic` (S1-81-P5, step 5): page (1–5), ppi (72, 150), page box
-/// (`media`, `crop`, `trim`), annotations (`print`, none), antialiasing (1, 4). The CLI and the
-/// API share one code path past the options, so a defect of this test is a wrong mapping of
-/// one option or of two options together: every pair of values of every two factors appears in
-/// some row (15 rows, the least for 5 × 3 values; checked in the test). The full product, 120
-/// rows, is `k8_synthetic_full` (`#[ignore]`).
+/// The grid of `k8_synthetic`: page (1–5), ppi (72, 150), page box (`media`, `crop`, `trim`),
+/// annotations (`print`, none), antialiasing (1, 4). The CLI and the API share one code path
+/// past the options, so a defect of this test is a wrong mapping of one option or of two
+/// options together: every pair of values of every two factors appears in some row (15 rows,
+/// the least for 5 × 3 values; checked in the test). The full product, 120 rows, is
+/// `k8_synthetic_full` (`#[ignore]`).
 const PAIRS: [(u32, u32, PageBox, Annots, u8); 15] = [
     (1, 150, PageBox::Media, Annots::Print, 4),
     (1, 150, PageBox::Crop, Annots::None, 1),
@@ -356,8 +356,8 @@ fn k8_synthetic_full() {
     k8_on(&full_grid());
 }
 
-/// The corpus root: `PDFE_S147_CORPUS`, else `corpus-private/web` of the main copy —
-/// the parent of `git rev-parse --path-format=absolute --git-common-dir`.
+//
+//
 fn corpus_root() -> PathBuf {
     if let Some(root) = std::env::var_os("PDFE_S147_CORPUS") {
         return PathBuf::from(root);

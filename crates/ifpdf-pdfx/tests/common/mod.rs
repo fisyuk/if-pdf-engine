@@ -299,9 +299,9 @@ pub fn with_a2b1(mut profile: Vec<u8>) -> Vec<u8> {
     profile
 }
 
-/// Bases of the old parts (brief P3v–P6, D4): the B_X4 objects with the claim in `/Info` (T1, T28)
-/// and no `pdfxid` property; the output intent is a registry entry with its profile (2.1, `prtr`,
-/// CMYK), `/Trapped /False`.
+/// Bases of the old parts: the B_X4 objects with the claim in `/Info` (T1, T28) and no `pdfxid`
+/// property; the output intent is a registry entry with its profile (2.1, `prtr`, CMYK), `/Trapped
+/// /False`.
 pub fn old_base(version: &str, conformance: Option<&str>) -> Base {
     let mut b = Base::x4();
     b.props.remove(0);
@@ -492,8 +492,8 @@ pub fn pattern2() -> Base {
     b
 }
 
-/// Base B_X4rgb (brief P3v–P6, B4; design "P4", "Checks"): B_X4 with an RGB output intent (a
-/// monitor-class RGB profile) for DeviceGray and soft masks.
+/// Base B_X4rgb (design "P4", "Checks"): B_X4 with an RGB output intent (a monitor-class RGB
+/// profile) for DeviceGray and soft masks.
 pub fn x4rgb() -> Base {
     let mut b = Base::x4();
     b.profile = profile([2, 0x10], b"mntr", b"RGB ");

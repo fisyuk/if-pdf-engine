@@ -1,7 +1,7 @@
-//! The rows of the tables K1, E1, O1, P1 of the measurements of brief S1-12: synthetic files by the
-//! descriptions of `measurements.md`, built as in `method/*.py`; the diff review rows by the
-//! reviewer's measurements in `review.md`. A row has a class, the colourants by measurement and the
-//! expected warnings (code, text substring, stream, place in the stream).
+//! A row has a class, the colourants by measurement and the expected warnings (code, text
+//! substring, stream, place in the stream).
+//!
+//!
 use super::{Page, Sections, form, sep, stream};
 
 /// The class of the four-case rule and of the interpretation 'outside the structure'.
@@ -17,23 +17,23 @@ pub enum Class {
     A,
     /// G: gs complains and repairs.
     G,
-    /// Gp: a gs repair accepted by Ilya's decision on the appearance (decision 2026-11-28): a
-    /// drawn `pdf.gs_repair` (one warning code for every drawn gs repair; brief
-    /// S1-102, K15), its text in `Outcome::drawn`, the page does not fail.
+    /// Gp: a gs repair accepted by the maintainer's decision on the appearance (decision
+    /// 2026-11-28): a drawn `pdf.gs_repair` (one warning code for every drawn gs repair), its
+    /// text in `Outcome::drawn`, the page does not fail.
     Accepted,
     /// P: a gs limit.
     P,
-    /// 'By the standard' (decision 2026-11-29 'the standard is stronger than gs'; brief S1-21,
-    /// R1–R2): gs is silent and draws differently from the standard; its own colourants are
-    /// `own_spots`, `pdf.by_standard`.
+    /// 'By the standard' (decision 2026-11-29 'the standard is stronger than gs'): gs is
+    /// silent and draws differently from the standard; its own colourants are `own_spots`,
+    /// `pdf.by_standard`.
     Std,
-    /// StdG: valid input read by the standard, gs complains and draws otherwise (S1-118 D4): the
-    /// engine is silent or writes `pdf.by_standard`.
+    /// StdG: valid input read by the standard, gs complains and draws otherwise: the engine is
+    /// silent or writes `pdf.by_standard`.
     StdG,
-    /// A gs limit not repeated (brief S1-172, D8): gs complains and leaves a spot colourant beyond
-    /// the page capacity off its separation (`spots`, `drop` as measured, code 0); the engine
-    /// registers every colourant (`own_spots`) with `pdf.gs_limit`, no repair, `inks.dropped`
-    /// empty.
+    /// A gs limit not repeated: gs complains and leaves a spot colourant beyond the page capacity
+    /// off its separation (`spots`, `drop` as measured, code 0); the engine registers every
+    /// colourant (`own_spots`) with `pdf.gs_limit`, no repair, `inks.dropped` empty.
+    ///
     Limit,
 }
 
@@ -61,13 +61,13 @@ pub struct Case {
     pub notes: Vec<Note>,
     /// The content streams for the places: object → bytes.
     pub streams: Vec<(u32, Vec<u8>)>,
-    /// Where gs prints `stream inherited a resource` (brief S1-22, column W/E); `None`: an S1-12
-    /// row without an expectation.
+    //
+    //
     pub inherited: Option<Sections>,
-    /// The widths of the visible glyphs in order (brief S1-18, R7): the reading decisions are
-    /// shared by both chains: the shift of the gs chain is checked against the exact one.
+    /// The widths of the visible glyphs in order: the reading decisions are shared by both
+    /// chains: the shift of the gs chain is checked against the exact one.
     pub widths: Option<Vec<Option<f64>>>,
-    /// The Type 3 procedure objects executed, in order (brief S1-18, R10).
+    /// The Type 3 procedure objects executed, in order.
     pub procs: Option<Vec<u32>>,
 }
 
@@ -484,9 +484,9 @@ pub fn k1() -> Vec<Case> {
             One,
         )
         .spots(&["\u{41f}\u{430}\u{43d}\u{442}\u{43e}\u{43d}".as_bytes()]),
-        // A Separation with an empty name is a colourant by the standard (S1-50 Ts5a), gs does not
-        // count it as a colourant: the row `sep_empty_name` went to `rules.rs`
-        // (`none_prefix_names_are_inks`).
+        // A Separation with an empty name is a colourant by the standard, gs does not count it as
+        // a colourant: the row `sep_empty_name` went to `rules.rs` (`none_prefix_names_are_inks`).
+        //
     ];
     for (name, colorant, spots) in [
         ("sep_All", "All", &[][..]),
@@ -625,9 +625,9 @@ pub fn k1() -> Vec<Case> {
         .spots(&[SPOT_A])
         .stream(10, FILL)
         .note("pdf.content", "takes the page resources", 10, Some(b"/CSA cs")),
-        // The measurement of `measurements.md` ('no, not drawn') was taken from a file where the
-        // page has two /XObject keys and gs did not find the form itself; on a clean file gs takes
-        // the /CSA of the page (`method/res.py`).
+        //
+        //
+        //
         Case::new(
             "form_res_missing_name",
             t,
@@ -968,9 +968,9 @@ pub fn k1() -> Vec<Case> {
             "t3_tr7",
             t,
             text(b"0 0 0 1 k BT 7 Tr /T3 20 Tf 10 10 Td (A) Tj ET", D0, MATRIX),
-            // Brief S1-18, R10: a Type 3 glyph does not go into the clip; there is no clip without
-            // glyphs (ISO 32000-1 §9.3.6; gs: an empty one, `research/25` §11.3; Ilya's decision
-            // 2026-11-29 'the standard is stronger than gs').
+            // A Type 3 glyph does not go into the clip; there is no clip without glyphs (ISO
+            // 32000-1 §9.3.6; gs: an empty one).
+            //
             One,
         )
         .spots(&[SPOT_A]),
@@ -1043,9 +1043,9 @@ pub fn k1() -> Vec<Case> {
         Case::new("annot_print", t, page_with(annot(4, 17, b"")), One).spots(&[SPOT_A]),
         Case::new("annot_noprint", t, page_with(annot(0, 17, b"")), One),
         Case::new("annot_hidden", t, page_with(annot(6, 17, b"")), One),
-        // Brief S1-21, R2: the `/OC` of an annotation is by §8.11.3.3, an annotation of a disabled
-        // layer is not printed; gs does not read the `/OC` of annotations and paints `SpotA`
-        // (measurement K1).
+        // The `/OC` of an annotation is by §8.11.3.3, an annotation of a disabled layer is not
+        // printed; gs does not read the `/OC` of annotations and paints `SpotA` (measurement K1).
+        //
         Case::new(
             "annot_oc_off",
             t,
@@ -1202,9 +1202,9 @@ pub fn k1() -> Vec<Case> {
     all
 }
 
-/// A name that is not in the resources of the stream (`method/res.py`, `res2.py`): gs looks for it
-/// in the calling streams; for a form, `stream inherited a resource` (class Gp since S1-22,
-/// decision 2026-11-28), for a cell, a Type 3 glyph and `/AP`, silently (2).
+/// A name that is not in the resources of the stream: gs looks for it in the calling streams; for
+/// a form, `stream inherited a resource`, for a cell, a Type 3 glyph and `/AP`, silently (2).
+///
 fn missing_names() -> Vec<Case> {
     use Class::*;
     let t = "K1 resources";
@@ -1578,9 +1578,9 @@ fn hidden() -> Vec<Case> {
             .catalog_extra(OCPROPS)
     };
     all.extend([
-        // In a hidden BDC `cs` still gives a plate: an annotation with its own `cs` does. The
-        // reviewer's T7 is an annotation drawing sh; here it is an image, which is not registered
-        // when hidden.
+        // In a hidden BDC `cs` still gives a plate: an annotation with its own `cs` does.
+        //
+        //
         Case::new(
             "t7_unclosed_bdc_hides_annotation",
             t,
@@ -1858,9 +1858,9 @@ pub fn e1() -> Vec<Case> {
             &fill_dn(2),
         )
         .spots(&[SPOT_B, SPOT_A]),
-        // S1-50 C5b: the rows `nchannel_process_names`, `nchannel_process_colorants`
-        // (gs: `/Components` names of a CMYK `/Process` are spots) left this table: by
-        // ISO 32000-2 §8.6.6.5 they are process components by place; render counts the
+        // The rows `nchannel_process_names`, `nchannel_process_colorants` (gs:
+        // `/Components` names of a CMYK `/Process` are spots) left this table: by ISO
+        // 32000-2 §8.6.6.5 they are process components by place; render counts the
         // difference (kind C5, `ifpdf-render/tests/color_standard.rs`).
     ];
     // V6: V5 in a hidden BDC.
@@ -2429,8 +2429,8 @@ pub fn o1() -> Vec<Case> {
             G,
         )
         .note("pdf.gs_repair", "inline image is cut by a boundary", 40, Some(b"BI")),
-        // S1-309-P2 (measures `b_raw`, `b_ahx_crlf`): whole data in one part and `EI` in the next
-        // are divided between tokens (Table 31), also when white-space comes before that `EI`.
+        // Whole data in one part and `EI` in the next are divided between tokens (Table 31), also
+        // when white-space comes before that `EI`.
         Case::new(
             "inline_ei_in_next_stream",
             t,
@@ -2469,7 +2469,7 @@ pub fn o1() -> Vec<Case> {
             G,
         )
         .note("pdf.gs_repair", "operand not parsed", 4, Some(b"9999")),
-        // S1-95, R4: the object parser reads `#00`, a content operand keeps its class.
+        // The object parser reads `#00`, a content operand keeps its class.
         Case::new(
             "nul_name",
             t,
@@ -2505,8 +2505,8 @@ pub fn o1() -> Vec<Case> {
             .note("pdf.content", "i outside", 4, Some(b"200 i")),
         Case::new("miter_half", t, p(&cat(&[b"0.5 M ", C])), Two)
             .note("pdf.content", "M less than 1", 4, Some(b"0.5 M")),
-        // Brief S1-14, R14 (decision 2026-11-28, item 3): gs complains and draws as
-        // RelativeColorimetric: by §8.6.5.8, class A (was G).
+        // gs complains and draws as RelativeColorimetric: by §8.6.5.8, class A (was
+        // G).
         Case::new("ri_unknown", t, p(&cat(&[b"/Foo ri ", C])), A).note(
             "pdf.content",
             "unknown rendering intent ri",
@@ -2526,8 +2526,8 @@ pub fn o1() -> Vec<Case> {
             G,
         )
         .note("pdf.gs_repair", "1 bytes after its W·H bytes skipped", 4, Some(b"BI")),
-        // Brief S1-96 P2, rule I: the W·H bytes past the first `EI` are the data (`\x00\x80 E`);
-        // the content goes on at `I`, an unknown operator.
+        // The W·H bytes past the first `EI` are the data (`\x00\x80 E`); the content goes on at
+        // `I`, an unknown operator.
         Case::new(
             "inline_short",
             t,
@@ -2734,9 +2734,9 @@ pub fn o1() -> Vec<Case> {
     };
     let _ = hidden_props;
     all.extend([
-        // A hidden show shifts the position by the standard (ISO 32000-1 §8.11.3.1; gs does not:
-        // the standard is stronger than gs: diff review of S1-18 step 4, N2), class 1 without a
-        // note.
+        // A hidden show shifts the position by the standard (ISO 32000-1 §8.11.3.1), class 1
+        // without a note.
+        //
         Case::new(
             "hidden_text_advance",
             t,
@@ -2762,7 +2762,7 @@ pub fn o1() -> Vec<Case> {
             One,
         ),
         // A text clip without glyphs does not clip (ISO 32000-1 §9.3.6; gs clips everything,
-        // measurement C1; Ilya's decision 2026-11-29 'the standard is stronger than gs').
+        // measurement C1).
         Case::new(
             "c1_empty_text_clip",
             t,
@@ -2773,7 +2773,7 @@ pub fn o1() -> Vec<Case> {
             "c2_space_glyph_clip",
             t,
             p(b"BT /T3 20 Tf 7 Tr 10 10 Td ( ) Tj ET 0 0 0 1 k 0 0 100 100 re f"),
-            // Brief S1-18, R10: a Type 3 glyph does not go into the clip (`research/25` §11.3).
+            // A Type 3 glyph does not go into the clip.
             One,
         ),
         Case::new(
@@ -2782,8 +2782,8 @@ pub fn o1() -> Vec<Case> {
             p(b"BT /T3 20 Tf 7 Tr 10 10 Td /OC /oc1 BDC (A) Tj EMC ET 0 0 0 1 k 0 0 100 100 re f"),
             One,
         ),
-        // A font that is not Type 3: with Type 3, gs is silent up to the first glyph
-        // (`method/tr.py`).
+        // A font that is not Type 3: with Type 3, gs is silent up to the first
+        // glyph.
         Case::new(
             "tr7_then_tr0",
             t,
@@ -3023,10 +3023,10 @@ pub fn p1() -> Vec<Case> {
     ]
 }
 
-/// Diff review of S1-12, item 10: two Type 3 fonts with one glyph procedure and their own
-/// `/Resources`, where `/CS0` are different spot colourants; direct dictionaries in one holder and
-/// indirect ones. The reviewer's measurement (gs 10.08.0, `tiffsep`): SpotA and SpotB, no
-/// complaints.
+/// Two Type 3 fonts with one glyph procedure and their own `/Resources`, where `/CS0` are
+/// different spot colourants; direct dictionaries in one holder and indirect ones. SpotA and
+/// SpotB, no complaints.
+///
 fn review() -> Vec<Case> {
     use Class::*;
     let t = "ревью диффа";
@@ -3067,10 +3067,10 @@ fn review() -> Vec<Case> {
     ]
 }
 
-// ---- S1-22: a name that is not in the /Resources of the stream ----
+// A name that is not in the /Resources of the stream ----
 
-/// The W/E expectations (brief S1-22): the sections of the gs summary with `stream inherited a
-/// resource`.
+/// The W/E expectations: the sections of the gs summary with `stream inherited a resource`.
+///
 const IN_W: Sections = Sections {
     warnings: true,
     errors: false,
@@ -3088,7 +3088,7 @@ const IN_NONE: Sections = Sections {
     errors: false,
 };
 
-/// The substrings of the S1-22 texts by the place of the finding (the brief, change 3).
+//
 const ACCEPTED: &str =
     "taken from the calling stream (the stream inherited a resource; drawn repaired)";
 const BELOW: &str =
@@ -3193,12 +3193,12 @@ impl Fw {
     }
 }
 
-/// The S1-22 mask rows (M1, M2, M4–M6, V8, V9) with the `/Fw` bodies: object 31 is `left`, 32 is
-/// `right` (both are in each file). Under the mask the page draws `0 0 0 1 k`. The outcome: the
-/// table row, its page (for the P2 controls) and the `/Fw` that gs finds.
+/// Object 31 is `left`, 32 is `right` (both are in each file). Under the mask the page draws `0
+/// 0 0 1 k`. The outcome: the table row, its page (for the P2 controls) and the `/Fw` that gs
+/// finds.
 pub fn mask_rows(left: &[u8], right: &[u8]) -> Vec<(Case, Page, Fw)> {
     use Class::*;
-    let t = "S1-22 resources";
+    let t = "resources";
     let fw = |page: Page| {
         page.obj(31, &form(left, Some(b"<<>>"), b""))
             .obj(32, &form(right, Some(b"<<>>"), b""))
@@ -3394,12 +3394,12 @@ pub fn mask_rows(left: &[u8], right: &[u8]) -> Vec<(Case, Page, Fw)> {
         .collect()
 }
 
-/// S1-22: the rows of the measurement table `docs/tasks/S1-22/method/measure.py` (gs 10.08.0): a
-/// name that is not in the `/Resources` of the stream; the files are as in the script. Ya8, Z2, E1
-/// and M8 are outside the table (the gs cache); G4, M3, A2 do not change.
+/// Ya8, Z2, E1 and M8 are outside the table (the gs cache); G4, M3, A2 do not change.
+///
+///
 pub fn inherited() -> Vec<Case> {
     use Class::*;
-    let t = "S1-22 resources";
+    let t = "resources";
     let pa = || space("CSA", &a());
     let page_res = |parts: &[&[u8]]| res(&cat(parts));
     // F5, F6: Fi in Fo without the name (`/CSB`), the page has A.
@@ -4114,12 +4114,12 @@ pub fn inherited() -> Vec<Case> {
     all
 }
 
-/// Brief S1-14, R14: `i` greater than 1 and an unknown rendering intent in `ri` and `/RI`: by the
-/// measurements of the brief reviewer (`review.md`, repeated review, item 1): gs complains and
-/// draws as RelativeColorimetric, the other ExtGState keys act.
+//
+//
+//
 pub fn r4() -> Vec<Case> {
     use Class::*;
-    let t = "S1-14 R14";
+    let t = "intents";
     const C: &[u8] = b"1 0 0 0 k 10 10 20 20 re f\n";
     let p = |content: &[u8]| {
         Page::new(
@@ -4152,12 +4152,12 @@ pub fn r4() -> Vec<Case> {
     ]
 }
 
-/// Brief S1-24, R10: gs line cap and join codes, an integer as a real, a negative phase, ExtGState:
-/// the gs order and a stop at the first wrong key. The gs answer is measurement Z3
-/// (`docs/tasks/S1-24/measurements.md` §2.5, `step0.py z3ops`).
+/// gs line cap and join codes, an integer as a real, a negative phase, ExtGState: the gs order and
+/// a stop at the first wrong key. The gs answer is measurement Z3.
+///
 pub fn s124() -> Vec<Case> {
     use Class::*;
-    let t = "S1-24 R10";
+    let t = "strokes";
     const S: &[u8] = b"0 0 0 1 K 6 w 10 10 m 30 10 l 30 30 l S\n";
     let p = |content: &[u8]| {
         Page::new(
@@ -4268,11 +4268,11 @@ pub fn s124() -> Vec<Case> {
     ]
 }
 
-/// The rows of R3 of brief S1-20: transparency ExtGState and `/Group` dictionaries by the
-/// measurements `docs/tasks/S1-20/measurements.md` (`method/m_review.py`, `m_extg.py`).
+//
+//
 fn transparency() -> Vec<Case> {
     use Class::*;
-    let t = "S1-20 R3";
+    let t = "transparency";
     let fill: &[u8] = b"/E gs 0 0 0 1 k 10 10 30 30 re f";
     let ext = |keys: &str| format!("<</ExtGState <</E <<{keys}>> /M <</ca 0.5>>>>>>").into_bytes();
     let mask_group = |group: &[u8]| {
@@ -4314,8 +4314,8 @@ fn transparency() -> Vec<Case> {
         ),
         Case::new("smask_name_missing", t, Page::new(fill, &ext("/SMask /Nope")), G),
         Case::new("smask_number", t, Page::new(fill, &ext("/SMask 5")), Two),
-        // `research/22` §16: the mask dictionary is not checked at parse, the complaint comes at
-        // the mask.
+        // The mask dictionary is not checked at parse, the complaint comes at the mask.
+        //
         Case::new(
             "smask_subtype_unknown",
             t,
@@ -4329,8 +4329,8 @@ fn transparency() -> Vec<Case> {
             Page::new(fill, &ext("/SMask <</S /Luminosity>> /ca 0.5")),
             G,
         ),
-        // R3 item 4: outside [0, 1] gs clamps with a warning; drawn clamped, as gs (brief S1-172,
-        // D4).
+        // R3 item 4: outside [0, 1] gs clamps with a warning; drawn clamped, as gs.
+        //
         Case::new("ca_above", t, Page::new(fill, &ext("/ca 1.5")), G).note(
             "pdf.gs_repair",
             "/ca 1.5 outside [0, 1]: clamped",
@@ -4398,12 +4398,12 @@ fn transparency() -> Vec<Case> {
     ]
 }
 
-/// The rows of brief S1-15, R10: the prefix names `None`, `All` in DeviceN, `/OPM` in the gs order,
-/// device parameters. The gs answer is `research/23` §1.3, §1.4 (measurements), measurement P1
-/// (`docs/tasks/S1-15/measurements.md`), `research/22` §16 (measurements of the ExtGState order).
+/// The prefix names `None`, `All` in DeviceN, `/OPM` in the gs order, device parameters.
+///
+///
 pub fn r10() -> Vec<Case> {
     use Class::*;
-    let t = "S1-15 R10";
+    let t = "colour";
     let space = |key: &str, value: &str| format!("<</ColorSpace <</{key} {value}>>>>");
     let f1 = "<</FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0 0 1] /N 1>>";
     let separation = |name: &str| space("X", &format!("[/Separation /{name} /DeviceCMYK {f1}]"));
@@ -4422,9 +4422,9 @@ pub fn r10() -> Vec<Case> {
     let fill = |components: &str| format!("/X cs {components} scn 10 10 20 20 re f\n");
     let mut rows = Vec::new();
     // A Separation with the names `N`, `No`, `Non` (and a DeviceN `[/No /Non]` below) are
-    // colourants by the standard (S1-50 Ts5a, ISO 32000-2 §8.6.6.4), gs does not count them as
-    // colourants: the rows left the set with gs references in `rules.rs`
-    // (`none_prefix_names_are_inks`).
+    // colourants by the standard (ISO 32000-2 §8.6.6.4), gs does not count them as colourants:
+    // the rows left the set with gs references in `rules.rs` (`none_prefix_names_are_inks`).
+    //
     rows.push(
         Case::new(
             "sep_nonex",
@@ -4442,7 +4442,7 @@ pub fn r10() -> Vec<Case> {
     // R10 item 3: `All` among several names is the spot colourant `All` and a gs complaint (§1.4,
     // measurement). `All` does not enter the capacity: with one SpotZ in the resources `All` takes
     // its place, SpotZ is dropped (as O7); with one more name in the resources, both spot
-    // colourants. The drop is drawn as gs draws it (brief S1-184, D3; measure `s1184` `all_fill`).
+    // colourants. The drop is drawn as gs draws it (measure `s1184` `all_fill`).
     let (resources, function) = device_n("/All /SpotZ");
     let mut page = Page::new(fill("0.5 0.25").as_bytes(), resources.as_bytes());
     page.objects.insert(10, function);
@@ -4491,7 +4491,7 @@ pub fn r10() -> Vec<Case> {
         4,
         Some(b"/X cs"),
     ));
-    // R10 item 9 (the coordinator's replacement): `/OPM` in the gs order (`research/22` §16).
+    // R10 item 9: `/OPM` in the gs order.
     let ext = |dict: &str| format!("<</ExtGState <</E {dict}>>>>");
     let paint = b"/E gs 1 0 0 0 k 10 10 20 20 re f\n";
     for (name, dict, class) in [
@@ -4547,7 +4547,7 @@ pub fn r10() -> Vec<Case> {
             G,
             "/TransferFunction of the halftone",
         ),
-        // The stops of `research/22` §16.2 (the intermediate diff review of S1-15, item 4).
+        //
         (
             "bg2_number",
             "<</BG2 5>>",
@@ -4594,14 +4594,14 @@ pub fn r10() -> Vec<Case> {
     rows
 }
 
-/// Part Ts6 of S1-50 (decision 2026-12-05; ISO 32000-2 §7.8.3): the rows that left the gs
-/// measurement expectation by the standard. The measurement (colourants, class, notes) waits for
-/// the gs rule (`Interpreter::set_form_resources_gs`); by the standard a form without its own
-/// `/Resources` takes the page dictionary, and the page has the same name: the page value, a class
-/// A note (`PAGE_RES`). A row: the name, the colourants by the standard (`None`: as by the
-/// measurement: the page value gives the same colourant), the object and place of the note, the Ts6
-/// count > 0 (no: the gs chain also reached the page: the finding is the same, only the notes
-/// differ), the reason.
+/// The rows that left the gs measurement expectation by the standard. The measurement (colourants,
+/// class, notes) waits for the gs rule (`Interpreter::set_form_resources_gs`); by the standard a
+/// form without its own `/Resources` takes the page dictionary, and the page has the same name: the
+/// page value, a class A note (`PAGE_RES`). A row: the name, the colourants by the standard
+/// (`None`: as by the measurement: the page value gives the same colourant), the object and place
+/// of the note, the Ts6 count > 0 (no: the gs chain also reached the page: the finding is the same,
+/// only the notes differ), the reason.
+///
 pub const FORM_RESOURCES_ROWS: &[FormResourcesRow] = &[
     (
         "form_nested_inherit",
@@ -4656,9 +4656,9 @@ pub type FormResourcesRow = (
     &'static str,
 );
 
-/// A row of the tables by the standard (part Ts6 of S1-50): one that left
-/// ([`FORM_RESOURCES_ROWS`]): the colourants, class A and the page note; the others as by the
-/// measurement.
+/// A row of the tables by the standard: one that left ([`FORM_RESOURCES_ROWS`]): the
+/// colourants, class A and the page note; the others as by the measurement.
+///
 pub fn form_resources_standard(mut case: Case) -> Case {
     if let Some((_, spots, object, needle, _, _)) =
         FORM_RESOURCES_ROWS.iter().find(|row| row.0 == case.name)
@@ -4677,7 +4677,7 @@ pub fn form_resources_standard(mut case: Case) -> Case {
     case
 }
 
-/// All rows by the standard (part Ts6 of S1-50).
+/// All rows by the standard.
 pub fn all_standard() -> Vec<Case> {
     all().into_iter().map(form_resources_standard).collect()
 }
@@ -4701,11 +4701,11 @@ pub fn all() -> Vec<Case> {
     all
 }
 
-/// The rows of S1-19 (R6, R7): `/SM` by the gs reading, as is; outside [0, 1] `pdf.content` (ISO
-/// 32000-1 §10.6.3, gs is silent).
+/// `/SM` by the gs reading, as is; outside [0, 1] `pdf.content` (ISO 32000-1 §10.6.3, gs is
+/// silent).
 pub fn r9() -> Vec<Case> {
     use Class::*;
-    let t = "S1-19";
+    let t = "shadings";
     let ext = |dict: &str| format!("<</ExtGState <</E {dict}>>>>");
     let paint = b"/E gs 1 0 0 0 k 10 10 20 20 re f\n";
     let mut rows = Vec::new();
@@ -4724,12 +4724,12 @@ pub fn r9() -> Vec<Case> {
     rows
 }
 
-/// The rows of S1-17 (R2): the kinds of the image dictionary by table R3 of the brief and the
-/// measurements M8 (`docs/tasks/S1-17/measurements.md`). The image is in `SpotA`, its colourant is
-/// visible only if gs draws it.
+/// The image is in `SpotA`, its colourant is visible only if gs draws it.
+///
+///
 pub fn image_dict() -> Vec<Case> {
     use Class::*;
-    let t = "S1-17 dictionary";
+    let t = "image dictionary";
     let xo = |inner: &[u8]| res(&cat(&[&cs(), b" /XObject <<", inner, b">>"]));
     let draw: &[u8] = b"q 40 0 0 40 10 10 cm /Im1 Do Q";
     let at: Option<&'static [u8]> = Some(b"/Im1 Do");
@@ -4775,8 +4775,8 @@ pub fn image_dict() -> Vec<Case> {
                 11,
                 &stream(b"/Type /XObject /Subtype /Image /Width 4 /Height 1 /ImageMask true /BitsPerComponent 8", data4),
             ),
-            // gs complains and does not draw the image (E7); the standard reading (Table 87, brief
-            // S1-252, D2): not drawn, a `pdf.content` note naming the clause.
+            // gs complains and does not draw the image (E7); the standard reading (Table 87): not
+            // drawn, a `pdf.content` note naming the clause.
             A,
         )
         .spots(&[SPOT_A])
@@ -4850,7 +4850,7 @@ pub fn image_dict() -> Vec<Case> {
 }
 
 /// The TrueType `PdfeTestSans` from the fixtures of `ifpdf-font` (a derivative of Liberation Sans
-/// 2.1.5, OFL; brief S1-18, R15).
+/// 2.1.5, OFL).
 const SANS: &[u8] = include_bytes!("../../../ifpdf-font/tests/fixtures/pdfetest-sans.ttf");
 
 /// A Type0 (object 14) with a CIDFontType2 from [`SANS`] and the CMap `cmap`; `extra` are the keys
@@ -4911,13 +4911,13 @@ fn t3_font(head: &str, encoding: &str) -> Vec<(u32, Vec<u8>)> {
     ]
 }
 
-/// Brief S1-18, R7, R9, R10: the kinds of gs text reading: the widths of simple fonts (§13) and CID
-/// (§12.4, §10.4), an incomplete code, a `Tr` change 4–7 → 0–3 (§11.2, Z2), the Type 3 encoding
-/// (§14; measurement of S1-18, `measurements.md`). The classes are by the gs complaints
-/// (`rows_match_ghostscript`); the widths are shared by both chains.
+/// The kinds of gs text reading: the widths of simple fonts (§13) and CID (§12.4, §10.4), an
+/// incomplete code, a `Tr` change 4–7 → 0–3 (§11.2, Z2), the Type 3 encoding (§14). The classes are
+/// by the gs complaints (`rows_match_ghostscript`); the widths are shared by both chains.
+///
 pub fn r8() -> Vec<Case> {
     use Class::*;
-    let t = "S1-18 R7–R10";
+    let t = "text";
     let helv = |extra: &str| {
         format!("<</Font <</F <</Type /Font /Subtype /Type1 /BaseFont /Helvetica{extra}>>>>>>")
             .into_bytes()
@@ -4999,8 +4999,8 @@ pub fn r8() -> Vec<Case> {
         )
         .note("pdf.content", "incomplete code", 4, Some(b"<000100>"))
         .widths(&[Some(0.5), Some(0.5)]),
-        // A short `CIDToGIDMap` (GID = CID, `research/25` §12.4): gs is silent; the glyph choice is
-        // `ifpdf-font`'s.
+        // A short `CIDToGIDMap` (GID = CID): gs is silent; the glyph choice is `ifpdf-font`'s.
+        //
         Case::new(
             "cid_to_gid_short",
             t,
@@ -5072,7 +5072,7 @@ pub fn r8() -> Vec<Case> {
         )
         .procs(&[16]),
         // A wrong base name: the standard sets no behaviour, gs repairs with a complaint: G until
-        // Ilya's decision (diff review of S1-18, item 10).
+        // the maintainer's decision.
         Case::new(
             "t3_base_invalid",
             t,
@@ -5112,8 +5112,8 @@ pub fn r8() -> Vec<Case> {
                 Some(b"/F 40 Tf"),
             )
             .procs(&[]),
-        // A Type 3 width at a < 0 or b ≠ 0 (diff review of S1-18, item 3; the measurement of
-        // `measurements.md`): gs shifts in x by sign(W)·|(W·a, W·b)| and is silent.
+        // A Type 3 width at a < 0 or b ≠ 0: gs shifts in x by sign(W)·|(W·a, W·b)| and is
+        // silent.
         Case::new(
             "t3_mirrored_matrix",
             t,
@@ -5139,7 +5139,7 @@ pub fn r8() -> Vec<Case> {
         .widths(&[Some(1.0), Some(1.0)])
         .procs(&[15, 15]),
         // Without a `/FontBBox` of four numbers gs does not load the font and silently substitutes
-        // its own (diff review of S1-18, item 5).
+        // its own.
         Case::new(
             "t3_no_fontbbox",
             t,
@@ -5164,8 +5164,8 @@ pub fn r8() -> Vec<Case> {
         )
         .note("pdf.content", "Type 3 font /FontBBox", 4, Some(b"/F 40 Tf"))
         .procs(&[]),
-        // A font from the `/Font` of ExtGState has the same notes and features as `Tf` (diff review
-        // of S1-18, item 6).
+        // A font from the `/Font` of ExtGState has the same notes and features as `Tf`.
+        //
         Case::new(
             "extgstate_font_notes",
             t,

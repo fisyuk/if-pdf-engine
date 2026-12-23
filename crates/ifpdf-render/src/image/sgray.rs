@@ -1,9 +1,9 @@
-//! JPX `colr` 17 (gray) without `/ColorSpace` (brief S1-17, R11): gs converts the gray with its own
-//! profile, not the recipe's, so the conversion is the table of the black box 'gray → 4 plates'
-//! `data/jpx-sgray.tsv`, taken from gs 10.08.0 under the S1-15 recipe (`method/m4_colr.py`,
-//! measurement M4). The table is valid only with the recipe output profile
-//! (`ISOcoated_v2_bas.ICC`): the choice — by equality of the bytes of the output profile
-//! [`Options::profiles`](crate::Options).
+//! The table is valid only with the recipe output profile (`ISOcoated_v2_bas.ICC`): the choice — by
+//! equality of the bytes of the output profile [`Options::profiles`](crate::Options).
+//!
+//!
+//!
+//!
 //!
 //! Measurement M4: the table input is the number after `/Decode` (for `[1 0]` the output is
 //! reflected); 8 bit — 256 inputs; `tiffsep` = `psdcmyk16` >> 8 for all rows; the `/Intent` of the
@@ -16,7 +16,7 @@ use ifpdf_color::Intent;
 
 const TABLE: &str = include_str!("../../data/jpx-sgray.tsv");
 
-/// The output profile of the S1-15 recipe (`crates/ifpdf-color/profiles/gsref.txt`).
+//
 pub(crate) const RECIPE_OUTPUT: &[u8] = ifpdf_color::builtin_cmyk_profile();
 
 /// The RGB of the recipe: `colr` 16 — ICCBased with it (R11), in gs equal to `DeviceRGB` with it

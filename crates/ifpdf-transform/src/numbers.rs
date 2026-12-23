@@ -1,8 +1,8 @@
 //! Write numbers (T15): a 16-bit plate → a DeviceCMYK component that `ifpdf_color::quant::cmyk`
-//! reads into the same plate; for gray and RGB (S1-72 R5) — a 16-bit target group value → the
-//! component that `ifpdf_color::quant::unit` reads into the same value; an Indexed table byte and a
-//! sample of an alternate's DeviceCMYK — the nearest by the renderer's reading through path C
-//! (brief P1b, items 2, 4).
+//! reads into the same plate; for gray and RGB — a 16-bit target group value → the component that
+//! `ifpdf_color::quant::unit` reads into the same value; an Indexed table byte and a sample of an
+//! alternate's DeviceCMYK — the nearest by the renderer's reading through path C.
+//!
 use ifpdf_color::quant::{path_c, path_k};
 
 use crate::plan::Model;
@@ -50,9 +50,9 @@ pub(crate) fn plate(cv: u16) -> String {
     }
 }
 
-/// The write of the target group value v (S1-72 R5): 0 — `0`, 65535 — `1`, otherwise (v + ½)/65535
-/// with 5 digits after the point without trailing zeros: the error is ≤ 0.33 of a step,
-/// `quant::unit` gives v.
+/// The write of the target group value v: 0 — `0`, 65535 — `1`, otherwise (v + ½)/65535 with 5
+/// digits after the point without trailing zeros: the error is ≤ 0.33 of a step, `quant::unit`
+/// gives v.
 pub(crate) fn unit(v: u16) -> String {
     match v {
         0 => "0".to_string(),
@@ -128,13 +128,13 @@ fn nearest(cv: u16, max: u32, read: fn(u32, u32) -> u16) -> u32 {
     }
 }
 
-/// The Indexed table byte with a DeviceCMYK base for the plate `cv` (brief P1b, item 2).
+/// The Indexed table byte with a DeviceCMYK base for the plate `cv`.
 pub(crate) fn table_byte(cv: u16) -> u8 {
     nearest_c(cv, 255) as u8
 }
 
-/// A 16-bit sample of a sampled function with a DeviceCMYK alternate for the plate `cv` (brief P1b,
-/// item 4): the table for all 65,536 plates is built once (a sampled n = 2 — up to 4·2²⁰ samples).
+/// A 16-bit sample of a sampled function with a DeviceCMYK alternate for the plate `cv`: the table
+/// for all 65,536 plates is built once (a sampled n = 2 — up to 4·2²⁰ samples).
 pub(crate) fn sample(cv: u16) -> u16 {
     static TABLE: std::sync::OnceLock<Vec<u16>> = std::sync::OnceLock::new();
     let table = TABLE.get_or_init(|| {
@@ -208,8 +208,8 @@ mod tests {
         assert_eq!(plate(65535), "1");
     }
 
-    /// S1-72 R5: on all 65,536 v the value write is read by `quant::unit` into the same v, all
-    /// numbers are in [0, 1], v = 0 and 65535 — `0` and `1`.
+    /// On all 65,536 v the value write is read by `quant::unit` into the same v, all numbers
+    /// are in [0, 1], v = 0 and 65535 — `0` and `1`.
     #[test]
     fn every_unit_reads_back() {
         for v in 0..=65535u16 {
@@ -228,8 +228,8 @@ mod tests {
         quant::path_c(quant::unit((f64::from(x) * (1.0 / f64::from(max))) as f32))
     }
 
-    /// Brief P1b, 'Numbers': on all 65,536 plates the table byte is the smallest of the nearest by
-    /// the renderer's reading (a scan of all 256 bytes).
+    /// On all 65,536 plates the table byte is the smallest of the nearest by the renderer's
+    /// reading (a scan of all 256 bytes).
     #[test]
     fn table_byte_is_nearest_by_path_c() {
         let reads: Vec<u16> = (0..=255).map(|b| render_reads(b, 255)).collect();
@@ -244,9 +244,9 @@ mod tests {
         }
     }
 
-    /// Brief P1b, 'Numbers': on all 65,536 plates the sample is the smallest of the nearest by the
-    /// renderer's reading; the answer is a pass over the sorted readings of all samples (a
-    /// different path from the binary search of `sample`).
+    /// On all 65,536 plates the sample is the smallest of the nearest by the renderer's reading;
+    /// the answer is a pass over the sorted readings of all samples (a different path from the
+    /// binary search of `sample`).
     #[test]
     fn sample_is_nearest_by_path_c() {
         let reads: Vec<u16> = (0..=65535).map(|s| render_reads(s, 65535)).collect();

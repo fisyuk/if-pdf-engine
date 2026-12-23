@@ -1,8 +1,8 @@
-//! The file structure and the bodies from all xref sections (brief S1-60, P1; T3, T5, T24): the
-//! header (6.1.2), the trailer and `/ID` (6.1.3), xref (6.1.4), the hexadecimal strings (6.1.6),
-//! the stream frame (6.1.7.1; part 1 — 6.1.7), the indirect object frame (6.1.9; part 1 — 6.1.8),
-//! the object limits (6.1.13; part 1 — 6.1.12). The clause numbers are those of parts 2 and 3; part
-//! 1 has its own (`requirements.md`, rows 1–5, 8, 10).
+//! The file structure and the bodies from all xref sections (T3, T5, T24): the header (6.1.2), the
+//! trailer and `/ID` (6.1.3), xref (6.1.4), the hexadecimal strings (6.1.6), the stream frame
+//! (6.1.7.1; part 1 — 6.1.7), the indirect object frame (6.1.9; part 1 — 6.1.8), the object limits
+//! (6.1.13; part 1 — 6.1.12). The clause numbers are those of parts 2 and 3; part 1 has its own
+//! (`requirements.md`, rows 1–5, 8, 10).
 use std::collections::BTreeSet;
 
 use ifpdf_conform::{Cause, Limits, Place};
@@ -49,11 +49,11 @@ pub(super) fn run(cx: &mut Ctx<'_>, limits: &Limits) {
 }
 
 /// The header: parts 2/3 — exactly `%PDF-1.[0-7]` from byte 0 (and the effective version is not
-/// 2.0, T5); part 1 — `%PDF-d.d` from byte 0 (coordinator's decision 3 on T5). Byte 0 is the start
-/// of the input as given (`File::input`), not of the tail from `%PDF-` (ISO 19005-2, 6.1.2). Then
-/// after the header line — an EOL, `%` and four bytes > 127. The header line starts at the first
-/// `%PDF-` of the input: the parse accepts it only in its own window at the start of the file, and
-/// the file is open — so it is there, with any offset base (from `%` or from byte 0).
+/// 2.0, T5); part 1 — `%PDF-d.d` from byte 0. Byte 0 is the start of the input as given
+/// (`File::input`), not of the tail from `%PDF-` (ISO 19005-2, 6.1.2). Then after the header line
+/// — an EOL, `%` and four bytes > 127. The header line starts at the first `%PDF-` of the input:
+/// the parse accepts it only in its own window at the start of the file, and the file is open — so
+/// it is there, with any offset base (from `%` or from byte 0).
 fn header(cx: &mut Ctx<'_>, file: &File) {
     let input: &[u8] = file.input();
     let line = first_line(input).0;
@@ -202,9 +202,9 @@ fn trailer(cx: &mut Ctx<'_>, file: &File) {
     {
         cx.fail("6.1.3-1", at_key(None, "ID"), flaw);
     }
-    // ISO 19005-1 Cor.2, 6.1.3: equality is required when `/ID` is in both trailers (brief, T30).
-    // The comparison is by the dereferenced values; `checked_id` of a linearized file is the `/ID`
-    // of the first-page trailer.
+    // ISO 19005-1 Cor.2, 6.1.3: equality is required when `/ID` is in both trailers. The
+    // comparison is by the dereferenced values; `checked_id` of a linearized file is the `/ID` of
+    // the first-page trailer.
     if linearized
         && cx.number == 1
         && let Some(last) = last
@@ -290,8 +290,8 @@ fn xref(cx: &mut Ctx<'_>, file: &File) {
             }
             SectionKind::Hybrid { .. } => streams = true,
             SectionKind::Table => {}
-            // The table is rebuilt by scanning (S1-61 R3): there is no section in the file, nothing
-            // to check; such a form occurs only when opening with repair.
+            // The table is rebuilt by scanning: there is no section in the file, nothing to check;
+            // such a form occurs only when opening with repair.
             SectionKind::Rebuilt => continue,
         }
         let offset = revision.offset;

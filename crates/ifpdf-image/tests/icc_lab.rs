@@ -1,6 +1,6 @@
-//! The default `/Decode` of an ICCBased Lab image (brief S1-252, I1): the header read of its
-//! profile is charged to the page's decompression counter, so many images sharing one profile
-//! decode no more of it in total than the counter holds.
+//! The default `/Decode` of an ICCBased Lab image: the header read of its profile is charged
+//! to the page's decompression counter, so many images sharing one profile decode no more of
+//! it in total than the counter holds.
 mod common;
 
 use common::*;

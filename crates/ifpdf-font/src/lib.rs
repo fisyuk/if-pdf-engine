@@ -1,7 +1,7 @@
-//! PDF fonts by the Ghostscript 10.08.0 rules (brief S1-18; description:
-//! `docs/research/25_gs_text_rules.md`): the font program and the map of non-embedded fonts (R5),
-//! glyph selection (R6), widths from the program (R7), the glyph by FAPI from the 16.16 character
-//! matrix (R8), caches and limits (R12).
+//! PDF fonts by the Ghostscript 10.08.0 rules: the font program and the map of non-embedded fonts
+//! (R5), glyph selection (R6), widths from the program (R7), the glyph by FAPI from the 16.16
+//! character matrix (R8), caches and limits (R12).
+//!
 //!
 //! FreeType is used only through the facade `ifpdf-freetype`; its types do not leak out, except
 //! `Library` (created by the page render, R14). The transcendental functions come from the crate
@@ -30,7 +30,6 @@ use ifpdf_content::{Font, FontKind, Substitute};
 use ifpdf_freetype::Face;
 use ifpdf_model::{Document, Name};
 
-mod agl;
 mod bytes;
 mod cff;
 pub mod cidtable;
@@ -74,17 +73,17 @@ pub struct Limits {
     /// Changes of the (font, character matrix) pair per page.
     pub sizes: u64,
     /// The bytes of programs decompressed and prepared per page, with repeats after a face is
-    /// evicted from the cache (security review: a page where fonts in a cycle outnumber what the
-    /// cache holds would otherwise decompress them in a cycle without a limit), and the
-    /// decompression work of `CIDToGIDMap` (diff review, item 2).
+    /// evicted from the cache (a page where fonts in a cycle outnumber what the cache holds
+    /// would otherwise decompress them in a cycle without a limit), and the decompression work
+    /// of `CIDToGIDMap`.
     pub programs: u64,
     /// The bytes of font information outside the caches per page: names, `/Differences`,
-    /// `CIDToGIDMap`, rules and the glyph selection memory (diff review, items 1, 2, 9).
+    /// `CIDToGIDMap`, rules and the glyph selection memory.
     pub held: usize,
-    /// Rollback A6 of S1-41 'width fitting removed' (tests only): none.
+    /// Width fitting is left out (tests only): none.
     #[doc(hidden)]
     pub no_fit: bool,
-    /// Rollback A6 of S1-41 'CID → Unicode table removed' (CID substitution: GID = CID, tests and
+    /// The CID → Unicode table is left out: a CID substitution takes GID = CID (tests and
     /// stand only): none.
     #[doc(hidden)]
     pub no_cid_table: bool,
@@ -115,8 +114,8 @@ pub enum Refusal {
     Broken(&'static str),
     /// gs draws, we do not.
     GsOnly(&'static str),
-    /// The Type0 CMap is unknown or its stream was not parsed (brief S1-41, R5): the kind and the
-    /// text with the CMap name.
+    /// The Type0 CMap is unknown or its stream was not parsed: the kind and the text with the
+    /// CMap name.
     CMap(CMapFault),
     /// 'R8+': a kind not drawn yet, such as a FontMatrix in an unmeasured form or a glyph without
     /// an outline.
@@ -184,32 +183,32 @@ pub struct Program {
     stripped_strikes: bool,
     /// A substitution for a non-embedded font: the map file (a class 2 warning).
     pub substitute: Option<&'static str>,
-    /// How the substitution was chosen: the map name, a gs alias or the flags (brief S1-41, R6).
+    /// How the substitution was chosen: the map name, a gs alias or the flags.
     pub how: Option<Substitute>,
-    /// Width fitting of the substitution by flags (`research/25` §15.1 item 6; brief S1-168, D7):
-    /// the FontMatrix factor r = Sw/Sf < 1 on both axes, negative or tiny included; `None` means
-    /// no fitting.
+    /// Width fitting of the substitution by flags: the FontMatrix factor r = Sw/Sf < 1 on both
+    /// axes, negative or tiny included; `None` means no fitting.
+    ///
     pub fit: Option<f64>,
     /// The type by bytes did not match the descriptor key (a class 2 warning).
     pub mismatch: bool,
-    /// The width matrices `/W` of CIDFontType0 (CFF; `research/25` §25.2): `None` if it is not CFF
-    /// or FDSelect is not readable.
+    /// The width matrices `/W` of CIDFontType0 (CFF): `None` if it is not CFF or FDSelect is not
+    /// readable.
     pub cid_widths: Option<Arc<CidMatrices>>,
-    /// The program holds Multiple Master data (brief S1-34, R4): CFF (12, 24) or Type 1 `/Blend`
-    /// (brief S1-168, D9). Under `/MMType1` it is read as an ordinary Type 1 program, as gs does.
+    /// The program holds Multiple Master data: CFF (12, 24) or Type 1 `/Blend`. Under `/MMType1`
+    /// it is read as an ordinary Type 1 program, as gs does.
     pub masters: bool,
-    /// The embedded program is of a measured broken shape and is read as not embedded, as gs does
-    /// (brief S1-168, D1), or holds `/WeightVector` (D9, [`WEIGHT_VECTOR`]): the fault text. The
-    /// other fields describe the substitute.
+    /// The embedded program is of a measured broken shape and is read as not embedded, as gs
+    /// does, or holds `/WeightVector` (D9, [`WEIGHT_VECTOR`]): the fault text. The other fields
+    /// describe the substitute.
     pub unread: Option<&'static str>,
-    /// `/WeightVector` in the clear text of an embedded Type 1 program (brief S1-168, D9).
+    /// `/WeightVector` in the clear text of an embedded Type 1 program.
     weight_vector: bool,
-    /// The embedded program was read after a repair, as gs reads it (S1-280-P3f): the text of the
-    /// render's `pdf.gs_repair` note ([`PRIVATE_MATRIX`]). The raised glyph count is told by
+    /// The embedded program was read after a repair, as gs reads it: the text of the render's
+    /// `pdf.gs_repair` note ([`PRIVATE_MATRIX`]). The raised glyph count is told by
     /// [`Fonts::repairs`].
     pub repaired: Option<&'static str>,
-    /// The embedded program was read by the standard where gs reads it otherwise (S1-280-P3f F2):
-    /// the clauses, given with each glyph picked ([`Fonts::by_standard`]).
+    /// The embedded program was read by the standard where gs reads it otherwise: the clauses,
+    /// given with each glyph picked ([`Fonts::by_standard`]).
     clauses: program::Clauses,
     /// The `maxp.numGlyphs` a simple TrueType program says, where the face has it raised
     /// ([`GLYPHS_RAISED`], `Fonts::install`).
@@ -217,21 +216,21 @@ pub struct Program {
 }
 
 /// A TrueType program that holds bitmaps only: ISO 32000-2 Table 124 requires `glyf` and `loca` of a
-/// `/FontFile2`. FreeType opens it and refuses every size; gs draws nothing of it (S1-280-P3f
-/// measure `p3f`, `bm_tt` against `bm_none`). A program with `glyf` that FreeType opens the same
-/// way, its strikes beside an outline of `.notdef` alone (`src/truetype/ttobjs.c` 2.15.0,
-/// `tt_check_single_notdef`), is valid: it keeps the refusal of the size, [`Refusal::GsOnly`].
+/// `/FontFile2`. FreeType opens it and refuses every size; gs draws nothing of it. A program with
+/// `glyf` that FreeType opens the same way, its strikes beside an outline of `.notdef` alone
+/// (`src/truetype/ttobjs.c` 2.15.0, `tt_check_single_notdef`), is valid: it keeps the refusal of
+/// the size, [`Refusal::GsOnly`].
 const BITMAPS_ONLY: &str = "TrueType: no glyf table, bitmaps only";
 
 /// The [`Fonts::repairs`] text of an embedded simple TrueType program whose `loca` holds more
-/// glyphs than `maxp.numGlyphs` says (S1-280-P3f F1).
+/// glyphs than `maxp.numGlyphs` says.
 pub const GLYPHS_RAISED: &str = "maxp.numGlyphs below the glyph count of loca: raised to it";
 
-/// The [`Program::unread`] text of an embedded Type 1 program with `/WeightVector` (brief S1-168,
-/// D9, measure `s1168_mm`).
+/// The [`Program::unread`] text of an embedded Type 1 program with `/WeightVector`.
+///
 pub const WEIGHT_VECTOR: &str = "Multiple Master program: /WeightVector";
 
-/// The glyph width from the program (R7; research/25 §13).
+/// The glyph width from the program (R7).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Metrics {
     /// `linearHoriAdvance` in program units.
@@ -353,8 +352,8 @@ struct State {
     info: Option<Info>,
     outcome: Result<Program, Refusal>,
     selector: Option<Selector>,
-    /// gs's reading rules and the standard's clause where the choice by the standard differs (brief
-    /// S1-18, step 5): `None` for CID fonts (the rules are the same).
+    /// gs's reading rules and the standard's clause where the choice by the standard differs:
+    /// `None` for CID fonts (the rules are the same).
     gs: Option<(Selector, &'static str)>,
     untricked: bool,
     /// The code choice and the standard's clause, if gs's glyph is different.
@@ -379,10 +378,10 @@ struct GlyphKey {
 }
 
 /// The message of the `ifpdf-cos` inflater error for a bad zlib header and for deflate data that
-/// do not decode after a valid one; class B takes only the first (brief S1-168, D1).
+/// do not decode after a valid one; class B takes only the first.
 const FLATE_UNREADABLE: &str = "unreadable FlateDecode";
-/// The `pdf.by_standard` clauses of glyph choice (brief S1-18, step 5; Ilya's decision 2026-11-29
-/// 'the standard beats gs'): the glyph by the standard is not the one gs has.
+/// The `pdf.by_standard` clauses of glyph choice: the glyph by the standard is not the one gs
+/// has.
 const TRUETYPE_CLAUSE: &str = "TrueType glyph selection (ISO 32000-1 §9.6.6.4, Table 115)";
 const TYPE1_CLAUSE: &str = "Type 1 encoding (ISO 32000-1 §9.6.6.1, §9.6.6.2, Table 111, Table 114)";
 const SUBSTITUTE_CLAUSE: &str =
@@ -409,8 +408,8 @@ pub struct Fonts<'d, 'l> {
     /// The names of the fonts with a selected glyph past the count their program says
     /// ([`Fonts::repairs`]).
     raised: BTreeSet<String>,
-    /// The Unicode chain of text extraction (brief S1-77): per font, the `/ToUnicode` streams
-    /// whose warnings were given, the warnings not yet taken.
+    /// The Unicode chain of text extraction: per font, the `/ToUnicode` streams whose
+    /// warnings were given, the warnings not yet taken.
     text: HashMap<usize, unicode::TextFont>,
     text_streams: BTreeSet<ifpdf_model::ObjId>,
     text_notes: Vec<ifpdf_model::Warning>,
@@ -438,8 +437,8 @@ fn cmaps_of(program: &Program, bytes: &[u8]) -> Option<Vec<(u16, u16)>> {
         .flatten()
 }
 
-/// The name of a Type 1 or CFF program (brief S1-129, D2): Type 1 by `/FontName`, CFF by its Name
-/// INDEX, also when an OpenType file wraps it; none for TrueType outlines.
+/// The name of a Type 1 or CFF program: Type 1 by `/FontName`, CFF by its Name INDEX, also when
+/// an OpenType file wraps it; none for TrueType outlines.
 fn program_name(program: &Program, bytes: &[u8]) -> Option<Vec<u8>> {
     match program.format {
         Format::Type1 => type1::font_name(bytes),
@@ -454,9 +453,9 @@ fn key_of(font: &Arc<Font>) -> usize {
 
 /// A refusal of the rasteriser. A program it does not open for a missing table that ISO 32000-2
 /// Table 124 (`/FontFile2`: `glyf`, `head`, `hhea`, `hmtx`, `loca`, `maxp`) requires is outside its
-/// format: [`Refusal::Broken`] (brief S1-280 P3, F3; measure `p3f`: gs draws none of a program
-/// without `loca` or a bitmap-only one, and draws a program without `hhea` or `hmtx` as neither the
-/// program nor the font without it). The codes: FreeType `fterrdef.h`,
+/// format: [`Refusal::Broken`] (measure `p3f`: gs draws none of a program without `loca` or a
+/// bitmap-only one, and draws a program without `hhea` or `hmtx` as neither the program nor the
+/// font without it). The codes: FreeType `fterrdef.h`,
 /// https://freetype.org/freetype2/docs/reference/ft2-error_code_values.html.
 pub(crate) fn face_error(e: &ifpdf_freetype::Error) -> Refusal {
     match (e.kind, e.code) {
@@ -508,16 +507,16 @@ impl<'d, 'l> Fonts<'d, 'l> {
         })
     }
 
-    /// The standard clauses (`pdf.by_standard`, brief S1-18, step 5): the glyphs selected on the
-    /// page whose gs glyph is different, one clause per rule kind.
+    /// The standard clauses (`pdf.by_standard`): the glyphs selected on the page whose gs glyph
+    /// is different, one clause per rule kind.
     pub fn by_standard(&self) -> Vec<&'static str> {
         self.standard.iter().copied().collect()
     }
 
-    /// The repairs that changed a glyph selected on the page (`pdf.gs_repair`, S1-280-P3f F1): the
-    /// font's name as [`Fonts::base_font`] gives it and [`GLYPHS_RAISED`], for a glyph at or past
-    /// the count its program says. A font whose selected glyphs all lie within it is not here: they
-    /// are drawn as without the repair.
+    /// The repairs that changed a glyph selected on the page (`pdf.gs_repair`): the font's name as
+    /// [`Fonts::base_font`] gives it and [`GLYPHS_RAISED`], for a glyph at or past the count its
+    /// program says. A font whose selected glyphs all lie within it is not here: they are drawn as
+    /// without the repair.
     pub fn repairs(&self) -> Vec<(String, &'static str)> {
         self.raised
             .iter()
@@ -581,9 +580,9 @@ impl<'d, 'l> Fonts<'d, 'l> {
     }
 
     /// The matrix M = FD × CIDFont (the linear part xx, xy, yx, yy in `f32`) of the glyph of a code
-    /// for a CIDFontType0 with a CFF program (`research/25` §25.1–25.2): FD is by the FDSelect of
-    /// the glyph of CID `code` (Identity). `None` if it is not a CIDFontType0 or FDSelect is not
-    /// readable.
+    /// for a CIDFontType0 with a CFF program: FD is by the FDSelect of the glyph of CID `code`
+    /// (Identity). `None` if it is not a CIDFontType0 or FDSelect is not readable.
+    ///
     pub fn cid_matrix(&mut self, font: &Arc<Font>, code: u32) -> Result<Option<[f32; 4]>, Refusal> {
         let program = self.program(font)?;
         let cff = self
@@ -637,8 +636,8 @@ impl<'d, 'l> Fonts<'d, 'l> {
 
     /// The glyph of a code with the show matrix `show` = Trm × the CTM of the gs chain (`f32`):
     /// char_tm = FontMatrix × show, then char_tm × diag(f32(1/f32(rx/72)), f32(1/f32(ry/72))) by
-    /// the chaining of `research/21` §1.4, 16.16 by §4.2, then [`Fonts::glyph_at`]. A char_tm past
-    /// 16.16 gives the outline of [`Fonts::overflow`].
+    /// the chaining of the gs matrices, 16.16 by §4.2, then [`Fonts::glyph_at`]. A char_tm past 16.16
+    /// gives the outline of [`Fonts::overflow`].
     pub fn glyph(
         &mut self,
         font: &Arc<Font>,
@@ -678,7 +677,7 @@ impl<'d, 'l> Fonts<'d, 'l> {
             Some(char_tm) => self.outline_at(font, code, char_tm, res)?,
             None => self.overflow(font, code, program.matrix, show, res)?,
         };
-        // Saturating addition: the start arrives saturated (diff review S1-18, item 4).
+        // Saturating addition: the start arrives saturated.
         let shift = |p: [i64; 2]| {
             [
                 p[0].saturating_add(origin[0]),
@@ -688,10 +687,10 @@ impl<'d, 'l> Fonts<'d, 'l> {
         Ok(segments.into_iter().map(|s| map_seg(s, shift)).collect())
     }
 
-    /// The 16.16 overflow of the glyph matrix (brief S1-280 P3, F2): the outline through the
-    /// engine's own transform, with no fixed-point limit. The outline is taken at the show matrix
-    /// scaled by 2^-k, the first k whose char_tm fits 16.16 (a power of two scales the `f32`
-    /// chain exactly), and its 24.8 points are scaled back by 2^k in `i64`.
+    /// The 16.16 overflow of the glyph matrix: the outline through the engine's own transform,
+    /// with no fixed-point limit. The outline is taken at the show matrix scaled by 2^-k, the
+    /// first k whose char_tm fits 16.16 (a power of two scales the `f32` chain exactly), and its
+    /// 24.8 points are scaled back by 2^k in `i64`.
     fn overflow(
         &mut self,
         font: &Arc<Font>,
@@ -775,10 +774,10 @@ impl<'d, 'l> Fonts<'d, 'l> {
     }
 
     /// Whether an answer may depend on an earlier load beside the choice by a CID's first code
-    /// ([`Fonts::cid_code`]; brief S1-233 P3 (T2)): a face lost its tricky mark on a load, or a
-    /// program left something a later one may read ([`Library::remembered`]), as bytecode that
-    /// moved points of the twilight zone. A charstring that used the CFF operator `random` is
-    /// counted too, though a later load no longer depends on it (brief S1-239).
+    /// ([`Fonts::cid_code`]): a face lost its tricky mark on a load, or a program left
+    /// something a later one may read ([`Library::remembered`]), as bytecode that moved points
+    /// of the twilight zone. A charstring that used the CFF operator `random` is counted too,
+    /// though a later load no longer depends on it.
     pub fn loads_remembered(&self) -> bool {
         self.library.remembered() > 0 || self.states.values().any(|state| state.untricked)
     }
@@ -868,17 +867,17 @@ impl<'d, 'l> Fonts<'d, 'l> {
         }
     }
 
-    /// Width fitting of the substitution by flags (`research/25` §15.1 item 6; brief S1-41, R6;
-    /// brief S1-168, D7, `research/37` §1.1): over the codes 96…122 inside FirstChar…LastChar in
-    /// ascending order, the nonzero `/Widths` W(c) as gs reads them (single precision) of the
+    /// Width fitting of the substitution by flags: over the codes 96…122 inside FirstChar…LastChar
+    /// in ascending order, the nonzero `/Widths` W(c) as gs reads them (single precision) of the
     /// glyphs that exist in the substituted font (the glyph by the gs rules, without a page
     /// selection entry). Sw = Σ W(c)·0.001 and Sf = Σ linear advance / upem, both in `f64` in that
     /// order, both in em; r = Sw/Sf. Sw ≠ 0, Sf ≠ 0 and r < 1 mean FontMatrix × r on both axes,
     /// with no lower bound (r < 0 turns the glyph by 180° about its origin, a tiny r leaves nothing
     /// to fill); the shifts stay by `/Widths`. An Sw of exactly 0.0 means no fitting. The factor
     /// 0.001 is that of a TrueType substitute: every flags substitute of the map is a Liberation
-    /// TrueType program (`research/37` §1.1 item 2). A face error means no fitting (the glyphs of
-    /// the same font will give a refusal on show).
+    /// TrueType program. A face error means no fitting (the glyphs of the same font will give a
+    /// refusal on show).
+    ///
     fn fit(&mut self, font: &Arc<Font>, key: usize) {
         if self.limits.no_fit {
             return;
@@ -939,9 +938,9 @@ impl<'d, 'l> Fonts<'d, 'l> {
         &mut self,
         font: &Arc<Font>,
     ) -> Result<(Info, Program, Opened<'l>, Option<Vec<u8>>), (Option<Info>, Refusal)> {
-        // A non-embedded MMType1 is substituted as the same dictionary under `/Type1` (brief
-        // S1-168, D2: ISO 32000-2 §9.6.2.3; gs draws it so, measure `s1168_syn`); an embedded one
-        // is drawn like Type 1 (brief S1-34, R4).
+        // A non-embedded MMType1 is substituted as the same dictionary under `/Type1` (ISO
+        // 32000-2 §9.6.2.3; gs draws it so); an embedded one is drawn like Type 1.
+        //
         if font.kind == FontKind::Type3 {
             return Err((None, Refusal::Later("Type 3 is not a program".into())));
         }
@@ -981,11 +980,11 @@ impl<'d, 'l> Fonts<'d, 'l> {
                 };
             }
         };
-        // `/WeightVector` in an embedded Type 1 program (brief S1-168, D9, measure `s1168_mm`): gs
-        // says the embedded font is invalid and draws the same font without a program, under
-        // `/Type1` and `/MMType1` alike, whatever else the clear text holds; decided before
-        // FreeType opens the program (`mm_bb` does not open). Masters without it (`/Blend`, CFF
-        // (12, 24)) are drawn as an ordinary Type 1 program, as gs does (D9).
+        // `/WeightVector` in an embedded Type 1 program: gs says the embedded font is invalid and
+        // draws the same font without a program, under `/Type1` and `/MMType1` alike, whatever
+        // else the clear text holds; decided before FreeType opens the program (`mm_bb` does not
+        // open). Masters without it (`/Blend`, CFF (12, 24)) are drawn as an ordinary Type 1
+        // program, as gs does (D9).
         if program.weight_vector
             && info.cid.is_none()
             && matches!(font.kind, FontKind::Type1 | FontKind::MMType1)
@@ -995,8 +994,8 @@ impl<'d, 'l> Fonts<'d, 'l> {
                 return self.unembedded(font, info, WEIGHT_VECTOR, None);
             }
             // Under `-dPDFSTOPONERROR` gs draws the font without a program of an unknown name and
-            // flags 32, whatever its own name and `/Flags` (measure `s1168_mmy`: 32 and 34; S1-280-P3f
-            // measure `p3f`: 0, 4, 6, 33 and 96).
+            // flags 32, whatever its own name and `/Flags` (32 and 34; 0, 4, 6, 33 and 96).
+            //
             let unknown = ifpdf_content::substitute::choose(b"", 32);
             return self.unembedded(font, info, WEIGHT_VECTOR, Some(unknown));
         }
@@ -1067,8 +1066,8 @@ impl<'d, 'l> Fonts<'d, 'l> {
         ))
     }
 
-    /// The note text of an embedded program of a D1 shape (brief S1-168, D1), or `None` when the
-    /// refusal stays: not a listed shape, or class A under the stop variant of the gs reading.
+    /// The note text of an embedded program of a D1 shape, or `None` when the refusal stays: not
+    /// a listed shape, or class A under the stop variant of the gs reading.
     fn unread(&self, font: &Font, info: &Info, failure: program::Failure) -> Option<&'static str> {
         let (_, key) = info.program.as_ref()?;
         let holder = match (&info.cid, font.kind) {
@@ -1085,10 +1084,10 @@ impl<'d, 'l> Fonts<'d, 'l> {
         }
     }
 
-    /// A font of a D1 shape read as not embedded (brief S1-168, D1): the stored `Info` has no
-    /// program, so the substitute is that of the same font without a program, and a reopen after
-    /// an eviction opens it again. `substitute` replaces that choice (D9 under the stop variant);
-    /// a reopen takes it from [`Program::how`].
+    /// A font of a D1 shape read as not embedded: the stored `Info` has no program, so the
+    /// substitute is that of the same font without a program, and a reopen after an eviction
+    /// opens it again. `substitute` replaces that choice (D9 under the stop variant); a reopen
+    /// takes it from [`Program::how`].
     #[allow(clippy::type_complexity, clippy::result_large_err)]
     fn unembedded(
         &mut self,
@@ -1166,7 +1165,7 @@ impl<'d, 'l> Fonts<'d, 'l> {
                     },
                 ))
             }
-            // A non-embedded CID font — PDFE CJK Sans (brief S1-41, R7, decision 2026-12-01).
+            // A non-embedded CID font — PDFE CJK Sans.
             None if info.cid.is_some() => {
                 let bytes = cjk::bytes().map_err(|_| Refusal::Broken("PDFE CJK Sans blob"))?;
                 self.count_program(bytes.len())?;
@@ -1192,7 +1191,7 @@ impl<'d, 'l> Fonts<'d, 'l> {
                     },
                 ))
             }
-            // Substitution — the same function as for data (brief S1-41, R12).
+            // Substitution — the same function as for data.
             None => match substitute
                 .or_else(|| {
                     Some(ifpdf_content::substitute::choose(
@@ -1205,9 +1204,9 @@ impl<'d, 'l> Fonts<'d, 'l> {
                 Some(((file, bytes), chosen)) => {
                     self.count_program(bytes.len())?;
                     // Symbol, ZapfDingbats — a Type 1 program with the built-in encoding D.5, D.6,
-                    // and for ZapfDingbats also AFM codes 128–141 (S1-74 P3; brief S1-74, R3): the
-                    // glyph is the PS programs branch; bytes and FontMatrix as for an embedded Type
-                    // 1 (`program::prepare`, §4.1, §13).
+                    // and for ZapfDingbats also AFM codes 128–141: the glyph is the PS programs
+                    // branch; bytes and FontMatrix as for an embedded Type 1 (`program::prepare`,
+                    // §4.1, §13).
                     let (bytes, format, matrix) = match chosen {
                         Substitute::Symbolic(_) => {
                             let p = program::prepare(bytes, Key::FontFile)
@@ -1293,9 +1292,9 @@ impl<'d, 'l> Fonts<'d, 'l> {
 
     /// An open face into the cache: removing tricky, the selection rules, evicting the old. A
     /// simple TrueType whose rules come out nonsymbolic is opened again with the glyph count of
-    /// `loca` where `maxp` says less (S1-280-P3f F1). Any other keeps the program's count, for the
-    /// components of a composite too, as gs does: a symbolic font, and a CIDFontType2, whose GID
-    /// past the count is CID 0 (ISO 32000-2 9.7.6.3; brief S1-41, R2).
+    /// `loca` where `maxp` says less. Any other keeps the program's count, for the components of a
+    /// composite too, as gs does: a symbolic font, and a CIDFontType2, whose GID past the count is
+    /// CID 0 (ISO 32000-2 9.7.6.3).
     fn install(
         &mut self,
         key: usize,
@@ -1326,7 +1325,7 @@ impl<'d, 'l> Fonts<'d, 'l> {
                 // gs's rules first: the standard's rules choose the face's cmap last.
                 let gs = info.cid.is_none().then(|| {
                     // Type 1 substitution (Symbol, ZapfDingbats) — the same clause for any
-                    // `/Subtype` (brief S1-74, R3).
+                    // `/Subtype`.
                     let symbolic = matches!(program.how, Some(Substitute::Symbolic(_)));
                     let clause = if info.program.is_none() && (info.type1 || symbolic) {
                         SUBSTITUTE_CLAUSE
@@ -1356,7 +1355,7 @@ impl<'d, 'l> Fonts<'d, 'l> {
                 if self.limits.no_cid_table {
                     selector.drop_cid_table();
                 }
-                // Choice rules — once per font, counted into `held` (diff review, item 1).
+                // Choice rules — once per font, counted into `held`.
                 let weight = selector.weight() + gs.as_ref().map_or(0, |(gs, _)| gs.weight());
                 self.meter.hold(weight)?;
                 if info.program.is_some()
@@ -1397,11 +1396,11 @@ impl<'d, 'l> Fonts<'d, 'l> {
         self.pick_with(font, code, None)
     }
 
-    /// The code of a CID font string before the show (brief S1-41, R2, R7): the CID glyph is
-    /// selected by the code `raw` of length `len` (the substitution `/ToUnicode`, the notdef entry
-    /// of a CID without a glyph) and remembered to the end of the page: as in gs, the CID glyph
-    /// holds by the first code (measurement, `measurements.md`, 'Step 3.2'). `true` means the
-    /// substitution glyph is empty (`.notdef` or the empty glyphs 1…[`cjk::PAD`]).
+    /// The code of a CID font string before the show: the CID glyph is selected by the code `raw`
+    /// of length `len` (the substitution `/ToUnicode`, the notdef entry of a CID without a glyph)
+    /// and remembered to the end of the page: as in gs, the CID glyph holds by the first code
+    /// (measurement). `true` means the substitution glyph is empty (`.notdef` or the empty glyphs
+    /// 1…[`cjk::PAD`]).
     pub fn cid_code(
         &mut self,
         font: &Arc<Font>,
@@ -1469,7 +1468,7 @@ impl<'d, 'l> Fonts<'d, 'l> {
         if let Some(clause) = clause {
             self.standard.insert(clause);
         }
-        // The choice memory counts into `held` by table growth (diff review, item 9).
+        // The choice memory counts into `held` by table growth.
         let before = state.picks.capacity();
         state.picks.insert(code, (pick, clause));
         let grown = state.picks.capacity().saturating_sub(before);
@@ -1555,9 +1554,9 @@ fn size_face(
 }
 
 /// A refusal on LLP64 (`FT_Long` of `bits` bits), where FreeType would diverge from the 64-bit one
-/// already at the size ([`scale::llp64_size_overflow`]; diff review S1-18): a page is never
-/// silently drawn differently from Linux and macOS (principle 5). The glyph's coordinates are
-/// checked by [`glyph::Llp64`] before loading.
+/// already at the size ([`scale::llp64_size_overflow`]): a page is never silently drawn
+/// differently from Linux and macOS (principle 5). The glyph's coordinates are checked by
+/// [`glyph::Llp64`] before loading.
 pub(crate) fn llp64_size(bits: u32, scaled: &scale::Scaled, upem: u16) -> Result<(), Refusal> {
     if bits == 32 && scale::llp64_size_overflow(scaled, upem) {
         return Err(glyph::llp64_refusal());
@@ -1584,8 +1583,8 @@ fn map_seg(seg: Seg, f: impl Fn([i64; 2]) -> [i64; 2]) -> Seg {
 }
 
 /// The 16.16 FreeType character matrix (xx, xy, yx, yy) from the program's FontMatrix and the show
-/// matrix (§4.1–§4.2): the products are `ifpdf_content::Matrix` (the chaining of `research/21`
-/// §1.4), rounded away from zero; `None` means an int32 overflow.
+/// matrix (§4.1–§4.2): the products are `ifpdf_content::Matrix`, rounded away from zero; `None`
+/// means an int32 overflow.
 pub fn char_tm(
     font_matrix: [f64; 6],
     show: [f32; 6],
@@ -1594,9 +1593,9 @@ pub fn char_tm(
     use ifpdf_content::Matrix;
     let show = Matrix::read(show.map(f64::from), show.map(f64::from));
     // Division by resolution — by inversion in the float32 of the matrix R = diag(f32(rx/72),
-    // f32(ry/72)): multipliers f32(1/f32(r/72)), not 72/r in double (`research/25` §4.1, §21.3, §23
-    // item 5; at the point size before the jump of the box width across 64·j — R-M-150-bitmap). An
-    // axis below 1 (or not a number) is taken as 1.
+    // f32(ry/72)): multipliers f32(1/f32(r/72)), not 72/r in double (at the point size before the
+    // jump of the box width across 64·j — R-M-150-bitmap). An axis below 1 (or not a number) is
+    // taken as 1.
     let [inv_x, inv_y] = res.into().0.map(|r| {
         let axis = (r.max(1.0) / 72.0) as f32;
         f64::from((1.0 / f64::from(axis)) as f32)
@@ -1714,9 +1713,9 @@ pub mod probe {
         cff::cids(data).unwrap_or_default()
     }
 
-    /// The FontMatrix of a CFF (bare or in an OpenType wrapper) for a dry run of the corpus (diff
-    /// review S1-18, step 6, item 1): whether there is a ROS, the FontMatrix of the top dictionary
-    /// and of each FD: `None` — no entry, `Some(None)` — broken. Not CFF or broken — `None`.
+    /// The FontMatrix of a CFF (bare or in an OpenType wrapper) for a dry run of the corpus:
+    /// whether there is a ROS, the FontMatrix of the top dictionary and of each FD: `None` — no
+    /// entry, `Some(None)` — broken. Not CFF or broken — `None`.
     #[allow(clippy::type_complexity)]
     pub fn font_matrices(
         data: &[u8],

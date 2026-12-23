@@ -1,5 +1,5 @@
-//! Writing a packet anew from its model, model edits and the guard of losslessness
-//! (S1-60-P3b T105, K8).
+//! Writing a packet anew from its model, model edits and the guard of
+//! losslessness.
 use ifpdf_xmp::{
     Encoding, ErrorKind, Packet, Property, Value, XMP_BUDGET, XMP_DEPTH, empty, parse, property,
     within_model, write,

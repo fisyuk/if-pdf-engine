@@ -1,5 +1,5 @@
-//! Compression and the xref stream (brief S1-25, R7, R16): Flate by a new compressor for each
-//! stream; the xref stream entries (§7.5.8, Table 18) with PNG Up (§7.4.4.4).
+//! Compression and the xref stream: Flate by a new compressor for each stream; the xref
+//! stream entries (§7.5.8, Table 18) with PNG Up (§7.4.4.4).
 use std::io::Write as _;
 
 use flate2::{Compression, write::ZlibEncoder};

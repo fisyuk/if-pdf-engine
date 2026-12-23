@@ -1,10 +1,10 @@
-//! PNG of a grey plate (brief S1-16, R8): `png` 0.18, grey 8 or 16 bit, without alpha, `gAMA`,
-//! `iCCP`, `tIME` and text. `pHYs` is ⌊(r·10,000 + 127) / 254⌋ pixels per metre per axis.
-//! `Compression::Fast` — `fdeflate` (the bytes do not depend on the `flate2` backend), the filter
-//! is the crate default for `Fast` (`Adaptive`). The write is a `StreamWriter` with a row per
-//! `write_all` call, into the file sink (brief S1-36, R5) — the same bytes with any cutting of
-//! rows. An ICC profile in `iCCP` only from [`png_gray_with_icc`] (brief S1-71 P2b, item 5); plate
-//! files have none.
+//! PNG of a grey plate: `png` 0.18, grey 8 or 16 bit, without alpha, `gAMA`, `iCCP`, `tIME` and
+//! text. `pHYs` is ⌊(r·10,000 + 127) / 254⌋ pixels per metre per axis. `Compression::Fast` —
+//! `fdeflate` (the bytes do not depend on the `flate2` backend), the filter is the crate default
+//! for `Fast` (`Adaptive`). The write is a `StreamWriter` with a row per `write_all` call, into
+//! the file sink — the same bytes with any cutting of rows. An ICC profile in `iCCP` only from
+//! [`png_gray_with_icc`]; plate files have none.
+//!
 
 use std::io::{Seek, Write};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -29,9 +29,9 @@ pub struct PngIcc<'a> {
     pub profile: &'a [u8],
 }
 
-/// [`png_gray`] with an optional ICC profile in an `iCCP` chunk before the image data (brief
-/// S1-71 P2b, item 5); `None` gives the same bytes as [`png_gray`]. An empty keyword or an
-/// empty profile is [`Error::Usage`].
+/// [`png_gray`] with an optional ICC profile in an `iCCP` chunk before the image data;
+/// `None` gives the same bytes as [`png_gray`]. An empty keyword or an empty profile is
+/// [`Error::Usage`].
 pub fn png_gray_with_icc(
     w: u32,
     h: u32,
@@ -62,9 +62,9 @@ pub fn png_gray_with_icc(
 
 /// PNG keyword of an `iCCP` profile name (PNG 3rd ed. §11.3.2.3: 1 to 79 bytes of Latin-1
 /// 32–126 and 161–255, no leading, trailing or consecutive spaces), made in the order gs
-/// 10.08.0 makes it (`docs/tasks/S1-71/measurements.md`, M26): a byte outside 32–126 and
-/// 161–255 becomes a space; a run of spaces becomes one; leading spaces go; the rest is cut to
-/// 79 bytes; then a trailing space goes. Nothing left — `None` (gs: `invalid keyword`, no page).
+/// 10.08.0 makes it: a byte outside 32–126 and 161–255 becomes a space; a run of spaces becomes
+/// one; leading spaces go; the rest is cut to 79 bytes; then a trailing space goes. Nothing left
+/// — `None` (gs: `invalid keyword`, no page).
 pub fn png_keyword(name: &[u8]) -> Option<Vec<u8>> {
     let mut out: Vec<u8> = Vec::with_capacity(name.len().min(80));
     for &byte in name {
@@ -179,7 +179,7 @@ impl<W: Write + Seek + 'static> PngFile<W> {
             yppu: pixels_per_meter(ppi[1]),
             unit: png::Unit::Meter,
         }));
-        // `iCCP` by hand: `png` 0.18 names the profile `_` (brief S1-71 P2b, item 5).
+        // `iCCP` by hand: `png` 0.18 names the profile `_`.
         let stream = encoder.write_header().and_then(|mut writer| {
             if let Some(data) = iccp {
                 writer.write_chunk(png::chunk::ChunkType(*b"iCCP"), data)?;

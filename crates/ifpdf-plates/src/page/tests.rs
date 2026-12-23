@@ -1,4 +1,4 @@
-//! The write window of `PageWriter` (diff review of part 2 of S1-36, S1).
+//! The write window of `PageWriter`.
 
 use super::*;
 
@@ -19,7 +19,7 @@ fn unbounded_window_never_waits() {
 }
 
 /// A plate PNG with a profile and no `iCCP` name is a usage error that names the missing
-/// name, not a keyword error (S1-71 P2b diff review, finding 8); with the name it starts.
+/// name, not a keyword error; with the name it starts.
 #[test]
 fn plate_png_profile_needs_a_name() {
     let plates = vec![PlateSpec {
@@ -123,19 +123,19 @@ fn uneven_raw(seed: u64) -> Vec<usize> {
         .collect()
 }
 
-/// S1-87 K5: a pool task is a chunk of strips, for chunks of 1, 2 and 3 strips and for a
-/// chunk size whose edges fall at uneven places. A strip that fails or panics gives the
-/// same error at 1 and 4 threads (`Error::Codec` for the panic), after the same `write`
-/// calls, exactly the strips before it in task order. Catches a strip lost, doubled or
-/// reordered at a chunk edge before the error, an error reported after later strips were
-/// written, a chunk loop without the strip's panic guard and a missed wake-up of the
-/// writer (a hang, red by `within`). Without a fault, chunk 1 gives 40 chunks, above the
-/// window of `2 × (threads + 1)` = 10 chunks at 4 threads: every strip is written once,
-/// in task order, the same at 1 and 4 threads, which catches a missed wake-up of a worker
-/// waiting for room (a hang, red by `within`). Whole-call order at 4 threads against 1 is
-/// also the existing `page_writer_is_the_single_file_writers_8` (`tests/stream.rs`): its
-/// uncut page is 1 627 576 raw TIFF bytes in one call, so it already crosses a 1 MiB
-/// chunk edge.
+/// A pool task is a chunk of strips, for chunks of 1, 2 and 3 strips and for a chunk size
+/// whose edges fall at uneven places. A strip that fails or panics gives the same error
+/// at 1 and 4 threads (`Error::Codec` for the panic), after the same `write` calls,
+/// exactly the strips before it in task order. Catches a strip lost, doubled or reordered
+/// at a chunk edge before the error, an error reported after later strips were written, a
+/// chunk loop without the strip's panic guard and a missed wake-up of the writer (a hang,
+/// red by `within`). Without a fault, chunk 1 gives 40 chunks, above the window of `2 ×
+/// (threads + 1)` = 10 chunks at 4 threads: every strip is written once, in task order,
+/// the same at 1 and 4 threads, which catches a missed wake-up of a worker waiting for
+/// room (a hang, red by `within`). Whole-call order at 4 threads against 1 is also the
+/// existing `page_writer_is_the_single_file_writers_8` (`tests/stream.rs`): its uncut
+/// page is 1 627 576 raw TIFF bytes in one call, so it already crosses a 1 MiB chunk
+/// edge.
 #[test]
 fn chunk_errors_follow_the_strips_of_one_thread() {
     let seed = 0x5187_u64;

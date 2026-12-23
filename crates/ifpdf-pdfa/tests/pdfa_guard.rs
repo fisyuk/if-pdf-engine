@@ -1,9 +1,9 @@
-//! The `pdfa` set under the S1-53 `Guard` (S1-60 design, P5 step 1; S1-60-P3b K10 step 1). Inputs
-//! are outputs of `convert` and `write` (a claim the set itself judged `Conforms`), and one
+//! Inputs are outputs of `convert` and `write` (a claim the set itself judged `Conforms`), and one
 //! synthetic file with a PDF/X and a PDF/A claim. Relations: an engine edit that breaks the claim
 //! is refused (`OnBreak::Refuse`, nothing written) or the claim is dropped (`OnBreak::Drop`, the
 //! output has no claim, for our check and for veraPDF); an edit that breaks nothing keeps the claim
 //! and veraPDF accepts the output.
+//!
 mod common;
 
 use ifpdf_conform::testing::verapdf::{Flavour, Outcome, VeraPdf};
@@ -230,9 +230,9 @@ fn guard_watches_pdfx_and_pdfa_claims() {
 }
 
 /// PDF/A-1b with a catalog `/PieceInfo`: `touch_contents` writes `/Info /ModDate` and not
-/// XMP, the set's `maintain` is empty (S1-60 decision 36), so 6.7.3 breaks: `Refuse` —
-/// `conform.broken` naming 6.7.3; `Drop` — the claim is dropped, the output has no
-/// `pdfaid`, and veraPDF fails the identification clause 6.7.11 on it.
+/// XMP, the set's `maintain` is empty, so 6.7.3 breaks: `Refuse` — `conform.broken`
+/// naming 6.7.3; `Drop` — the claim is dropped, the output has no `pdfaid`, and veraPDF
+/// fails the identification clause 6.7.11 on it.
 #[test]
 fn part_one_piece_info_touch_breaks_the_claim() {
     let input = common::content::catalogued(

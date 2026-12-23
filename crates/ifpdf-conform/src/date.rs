@@ -1,5 +1,5 @@
-//! PDF and XMP dates (brief S1-53, R5, T31, T42): parsing, `/Info` ↔ XMP equality, writing, the
-//! date 'one second later than the data'. The calendar is Gregorian; the system clock is not read.
+//! PDF and XMP dates: parsing, `/Info` ↔ XMP equality, writing, the date 'one second later than
+//! the data'. The calendar is Gregorian; the system clock is not read.
 //!
 //! - A PDF date is ISO 32000-2 §7.9.4 and PDF Reference 1.6 §3.8.3: `D:` (optional per PDF
 //!   Reference 1.6), the year, then in a row the optional month, day, hours, minutes, seconds and
@@ -131,7 +131,7 @@ impl Date {
     }
 
     /// Seconds of UTC since 1970-01-01T00:00:00Z without fractions; a date without a zone is taken
-    /// as UTC (the 'later than the data' ordering, as S1-26 R15).
+    /// as UTC (the 'later than the data' ordering).
     pub fn seconds(&self) -> i64 {
         let days = days_from_civil(
             i64::from(self.year),
@@ -473,8 +473,8 @@ fn data_dates(doc: &Document) -> Result<Vec<Date>, Error> {
     Ok(dates)
 }
 
-/// The edit date by the decision of 2026-11-30 (S1-26 V1, T31): one second later than the latest
-/// data date, zone UTC; a date without a zone is ordered as UTC, fractions of a second are dropped.
+/// The edit date by the decision of 2026-11-30: one second later than the latest data date, zone
+/// UTC; a date without a zone is ordered as UTC, fractions of a second are dropped.
 ///
 /// Refusals: there are no dates, a date exists but does not parse, the XMP packet does not parse or
 /// the `/Metadata` stream has an image filter: `conform.date`; an object is unreadable or a stream

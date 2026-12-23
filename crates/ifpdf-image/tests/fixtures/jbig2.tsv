@@ -1,7 +1,7 @@
 # Растры gs 10.08.0 (tiffsep, 72 dpi, ImageMask 1:1, K > 0 — 1) по потокам
 # hayro-jbig2/tests/streams @ 3f3825c3e50bb41ed6ec6c3f4b6007978bd13def без заголовка файла и сегментов 49–51.
 # Потоки *.jb2 — из репозитория github.com/LaurenzV/hayro (лицензия Apache-2.0 OR MIT).
-# Порождает docs/tasks/S1-17/method/m_jbig2.py. Поля: имя, ширина, высота, sha256 строк.
+# Поля: имя, ширина, высота, sha256 строк.
 generic_mmr	163	109	966a35070812bba15de33b47d8517fa933571820cdd330f0965eff2c9999c953
 generic_row_ending_in_full_chunks	32	23	2946fb53eb01b425173a3136e19a0afac344254d548609398fa545a9ae34eadf
 generic_template0	163	109	966a35070812bba15de33b47d8517fa933571820cdd330f0965eff2c9999c953

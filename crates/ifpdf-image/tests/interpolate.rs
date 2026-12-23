@@ -1,8 +1,8 @@
-//! `/Interpolate` exactly by `research/24` §4.4 (variant (A) of the brief S1-17, Ilya's decision of
-//! 2026-11-28): the cases of §9 I1–I27 without gs: the filter input and the number at the output
-//! are `ifpdf-image` (item 1, item 6), the rectangle and the filter are `ifpdf-raster` (§4.2, items
+//! The cases of §9 I1–I27 without gs: the filter input and the number at the output are
+//! `ifpdf-image` (item 1, item 6), the rectangle and the filter are `ifpdf-raster` (§4.2, items
 //! 2–5, 8), the colour is `ifpdf-color::quant` (DeviceGray is the K curve, DeviceCMYK is the K
 //! path, §3.6). The 'Expected' column of §9 is a gs 10.08.0 measurement.
+//!
 
 use ifpdf_color::quant::{Intent, cmyk, eight, gray_k};
 use ifpdf_image::{Decode, Rules};
@@ -681,11 +681,11 @@ struct Measured {
     plate: Vec<u16>,
 }
 
-/// M11 (variant (A) of R9) is a gs 10.08.0 measurement (`tests/fixtures/m11.tsv`, produced by
-/// `method/m11_interp.py`): 180 random images with `/Interpolate`: DeviceCMYK 8 and 16 bits,
-/// DeviceGray 1–8 bits, `/Decode` [0 1], [1 0], [0.2 0.7]; downscaling, upscaling, 1:1 and mixed
-/// per axis, portrait and landscape, reflections, shifts, beyond the page edge; `tiffsep` and
-/// `psdcmyk16`, and 60 'thin' M11.t*: an axis extent of 1/8…6/8 pt.
+/// M11 (variant (A) of R9) is a gs 10.08.0 measurement (`tests/fixtures/m11.tsv`): 180 random
+/// images with `/Interpolate`: DeviceCMYK 8 and 16 bits, DeviceGray 1–8 bits, `/Decode` [0 1],
+/// [1 0], [0.2 0.7]; downscaling, upscaling, 1:1 and mixed per axis, portrait and landscape,
+/// reflections, shifts, beyond the page edge; `tiffsep` and `psdcmyk16`, and 60 'thin' M11.t*:
+/// an axis extent of 1/8…6/8 pt.
 fn m11() -> Vec<Measured> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/m11.tsv");
     let text = std::fs::read_to_string(path).unwrap();
@@ -838,11 +838,11 @@ fn m11_zero_output_draws_samples() {
     assert_eq!(failed, zero);
 }
 
-/// The cases of the diff reviewer of steps 4–5, a gs 10.08.0 measurement (`tests/fixtures/rev.tsv`,
-/// `method/rev_fixture.py`): B1–B3 are gray with `/Interpolate`, n up to 40,000 per axis, output up
-/// to 60,000 pixels (the plate is a SHA-256 of the bytes); N1–N4 are CMYK 1 and 2 bits with
-/// `/Decode` per component: §3.4 (a table by nibble number) in the filter input (N1, N2, N4) and in
-/// the sampling (N3). The result is the cases that differ from gs under `rules`.
+/// The result is the cases that differ from gs under `rules`.
+///
+///
+///
+///
 fn reviewer_failures(rules: &Rules) -> Vec<String> {
     use sha2::{Digest, Sha256};
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rev.tsv");
@@ -930,9 +930,9 @@ fn reviewer_failures(rules: &Rules) -> Vec<String> {
     report
 }
 
-/// The reviewer's cases equal gs; a rollback of the §3.4 nibble rule fails N1, N2 (filter input)
-/// and N3 (sampling). N4 does not tell it apart: for an 'arbitrary' `/Decode` the filter input
-/// table is identity (§4.4 item 1), the number goes by the table of its own component (item 6).
+/// N4 does not tell it apart: for an 'arbitrary' `/Decode` the filter input table is identity
+/// (§4.4 item 1), the number goes by the table of its own component (item 6).
+///
 #[test]
 fn reviewer_cases_match_ghostscript() {
     let report = reviewer_failures(&Rules::gs());

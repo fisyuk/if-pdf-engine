@@ -1,7 +1,7 @@
-//! S1-73 P1: the start of a tiling pattern cell is the start state of the parent stream of the
-//! pattern (ISO 32000-2 §8.7.3.1 b, §11.6.7; brief S1-73 P1, T1, T2, T5, T6). The scenes are as the
-//! measurement `docs/tasks/S1-73/method/s173_syn.py` (the brief table); the check is by the drawing
-//! events in the cell.
+//! The start of a tiling pattern cell is the start state of the parent stream of the pattern (ISO
+//! 32000-2 §8.7.3.1 b, §11.6.7).
+//!
+//!
 
 mod common;
 
@@ -153,7 +153,7 @@ fn gray(g: f64) -> (&'static str, Vec<f64>) {
     ("DeviceGray", vec![g])
 }
 
-// ---- T1, T2: the brief table ----
+//
 
 /// t1, t2, t3, t4, c1: the cell start is the state at the `Do` of the form where the pattern was
 /// set.

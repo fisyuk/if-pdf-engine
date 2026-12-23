@@ -1,20 +1,20 @@
-//! The CMYK devices of the gs mode (brief S1-47, P3; R3, R4, R5, R7, R10, R11): `tiffsep`,
-//! `tiff32nc`, `pamcmyk32`, `inkcov`, `ink_cov`. Each selected page is a separate call of the
-//! `separate` API (R11: the work limit is per call): it computes the plates and the composite, the
-//! CLI
-//! only names the files by the gs rule and writes the output.
+//! The CMYK devices of the gs mode (R3, R4, R5, R7, R10, R11): `tiffsep`, `tiff32nc`, `pamcmyk32`,
+//! `inkcov`, `ink_cov`. Each selected page is a separate call of the `separate` API (R11: the work
+//! limit is per call): it computes the plates and the composite, the CLI only names the files by
+//! the gs rule and writes the output.
+//!
 //!
 //! - `tiffsep` — plates and a TIFF composite; the names are R4;
 //! - `tiff32nc`, `pamcmyk32`, `inkcov`, `ink_cov` — an 8-bit CMYK composite from the process
 //!   plates of the render, all spot inks of the page go to `unavailable` (R3: ISO 32000-2 §8.6.6.4,
 //!   the alternate colour space);
-//! - `tiffscaled32` — `tiff32nc` with `-dDownScaleFactor` (brief S1-78, P2b);
+//! - `tiffscaled32` — `tiff32nc` with `-dDownScaleFactor`;
 //! - `tiffsep1` — the `tiffsep` plates through the default screens into bilevel TIFF files, no
 //!   composite; `tiffscaled4` — the `tiff32nc` composite through the error diffusion into a 1-bit
-//!   CMYK TIFF (brief S1-78 P5b);
+//!   CMYK TIFF;
 //! - `tiff64nc` — a 16-bit CMYK composite from the 16-bit process plates, spot inks go to
 //!   `unavailable`; `psdcmyk`, `psdcmyk16` — the plates of the page as channels of one PSD;
-//!   `jpegcmyk` — an 8-bit CMYK JPEG composite, spot inks go to `unavailable` (brief S1-78, P1);
+//!   `jpegcmyk` — an 8-bit CMYK JPEG composite, spot inks go to `unavailable`;
 //! - the files written by this run are deleted on failure (R10).
 
 use std::borrow::Cow;
@@ -51,7 +51,7 @@ enum Dev {
     Inkcov,
     /// Mean tone × 100.
     InkCov,
-    /// CMYK composite, 16 bit (brief S1-78, P1).
+    /// CMYK composite, 16 bit.
     Tiff64nc,
     /// PSD CMYK 8 bit: plate channels.
     Psdcmyk,
@@ -59,11 +59,11 @@ enum Dev {
     Psdcmyk16,
     /// JPEG CMYK 8 bit.
     Jpegcmyk,
-    /// `tiff32nc` with `-dDownScaleFactor` (brief S1-78, P2b, item 4).
+    /// `tiff32nc` with `-dDownScaleFactor`.
     Tiffscaled32,
-    /// Screened `tiffsep` plates, bilevel TIFF (brief S1-78 P5b).
+    /// Screened `tiffsep` plates, bilevel TIFF.
     Tiffsep1,
-    /// Diffused `tiff32nc` composite, 1-bit CMYK TIFF (brief S1-78 P5b).
+    /// Diffused `tiff32nc` composite, 1-bit CMYK TIFF.
     Tiffscaled4,
 }
 
@@ -110,11 +110,11 @@ impl Dev {
         matches!(self, Dev::Psdcmyk | Dev::Psdcmyk16)
     }
 
-    /// `-dDownScaleFactor` applies (brief S1-78, P2b, item 4); on the other CMYK devices
-    /// the switch has no effect at any value (gs measurement). `jpegcmyk` only checks the
-    /// value: N above 1 is refused there by the class table (K1j ruling, outcome (b)).
-    /// `tiffscaled4` sums the N × N blocks before the diffusion; `tiffsep1` writes full size, as
-    /// gs (brief S1-78 P5b, decision 8).
+    /// `-dDownScaleFactor` applies; on the other CMYK devices the switch has no effect at any
+    /// value (gs measurement). `jpegcmyk` only checks the value: N above 1 is refused there by
+    /// the class table (K1j ruling, outcome (b)). `tiffscaled4` sums the N × N blocks before the
+    /// diffusion; `tiffsep1` writes full size, as gs.
+    ///
     fn downscales(self) -> bool {
         matches!(
             self,
@@ -144,9 +144,9 @@ fn downscale(plan: &Plan, dev: Dev) -> Result<u32, CliError> {
 }
 
 /// `-dDownScaleFactor=N` on a device it applies to (the CMYK ones of [`Dev::downscales`];
-/// `tiffscaled8` and `tiffscaled24`, brief S1-78 P5a, decision 2): 1 without the switch; an
-/// integer 1…8 written as an integer, and -r/N at least 1 on both axes; otherwise
-/// `switch.value` before rendering (brief S1-78, P2b, items 1 and 4).
+/// `tiffscaled8` and `tiffscaled24`): 1 without the switch; an integer 1…8 written as an
+/// integer, and -r/N at least 1 on both axes; otherwise `switch.value` before rendering.
+///
 pub(super) fn downscale_factor(plan: &Plan) -> Result<u32, CliError> {
     let Some(switch) = last(&plan.switches, "DownScaleFactor") else {
         return Ok(1);
@@ -178,9 +178,9 @@ pub(super) fn downscale_factor(plan: &Plan) -> Result<u32, CliError> {
     Ok(n)
 }
 
-/// `-dMinFeatureSize=M` on the error diffusion devices (brief S1-78 P5b, decision 6): without
-/// the switch, 0 and 1 — plain diffusion (`false`); 2, 3, 4 — R35 §2.3 (`true`); any other value
-/// is `switch.value` before rendering.
+/// `-dMinFeatureSize=M` on the error diffusion devices: without the switch, 0 and 1 — plain
+/// diffusion (`false`); 2, 3, 4 — R35 §2.3 (`true`); any other value is `switch.value` before
+/// rendering.
 pub(super) fn min_feature(plan: &Plan) -> Result<bool, CliError> {
     let Some(switch) = last(&plan.switches, "MinFeatureSize") else {
         return Ok(false);
@@ -197,9 +197,9 @@ pub(super) fn min_feature(plan: &Plan) -> Result<bool, CliError> {
     }
 }
 
-/// `-sCompression` of a 1-bit TIFF device (brief S1-78 P5b, decision 7): none, lzw, pack, g3,
-/// g4, crle (S1-166 P1, D6); other values were refused by the class table. Without the switch:
-/// `default`.
+/// `-sCompression` of a 1-bit TIFF device: none, lzw, pack, g3, g4, crle; other values were
+/// refused by the class table. Without the switch: `default`.
+///
 pub(super) fn onebit_compression(plan: &Plan, default: OneBitCompression) -> OneBitCompression {
     match last(&plan.switches, "Compression").and_then(|s| s.value.text()) {
         Some("none") => OneBitCompression::None,
@@ -217,9 +217,9 @@ pub(super) fn last<'a>(switches: &'a [Switch], name: &str) -> Option<&'a Switch>
     switches.iter().rev().find(|s| s.name == name)
 }
 
-/// The writing of an ink in a plate name by gs (R4; S1-46 §3; `measurements.md`, part P1:
-/// `%` → `%25`, `:` → `%3A`, `\` → `%5C`; `(`, `)`, space — as is): bytes outside printable
-/// ASCII, `/`, `%`, `:`, `\` — `%XX` in capitals.
+/// The writing of an ink in a plate name by gs (R4; `%` → `%25`, `:` → `%3A`, `\` → `%5C`;
+/// `(`, `)`, space — as is): bytes outside printable ASCII, `/`, `%`, `:`, `\` — `%XX` in
+/// capitals.
 pub fn ink_record(name: &[u8]) -> String {
     let mut out = String::with_capacity(name.len());
     for &b in name {
@@ -253,9 +253,9 @@ pub fn plate_name(composite: &str, record: &str) -> String {
 /// `YELLOW0`, `yellow1`; `cyan`, `Black0`, `BLACK` — `cyan0`, `Black0`, `BLACK2`). A name that even
 /// after this case-insensitively matches one already given gets the smallest number from 0 at which
 /// the name case-insensitively matches neither a given one nor the entry of any ink of the page by
-/// the census (`Gold`, `GOLD`, `GOLD0` → `Gold`, `GOLD1`, `GOLD0`; diff review P3, item 1): gs
-/// leaves it as is, and on a case-insensitive volume (APFS, NTFS by default) a plate overwrites the
-/// earlier one (P3-C: `Gold`, `GOLD` — one file) — a deliberate difference.
+/// the census (`Gold`, `GOLD`, `GOLD0` → `Gold`, `GOLD1`, `GOLD0`): gs leaves it as is, and on a
+/// case-insensitive volume (APFS, NTFS by default) a plate overwrites the earlier one (P3-C:
+/// `Gold`, `GOLD` — one file) — a deliberate difference.
 struct GsNames {
     composite: String,
     used: Mutex<Vec<String>>,
@@ -311,8 +311,8 @@ impl FileNames for GsNames {
     }
 }
 
-/// Characters gs writes in a file name as they are (measurement P3, P3-C; brief P6b, item 1 (v)).
-/// On Windows an OS refusal is an ordinary output error.
+/// Characters gs writes in a file name as they are (measurement P3, P3-C). On Windows an OS
+/// refusal is an ordinary output error.
 const GS_WRITES: [char; 6] = ['*', '?', '"', '<', '>', '|'];
 
 /// The file name rule of `tiffsep` and `tiff32nc` (composite and plates): the same as
@@ -451,12 +451,12 @@ pub(super) fn profiles(plan: &Plan, doc: &Document) -> Result<ifpdf_render::Prof
     ))
 }
 
-/// Box of page `number` by the input keys (R5; brief P7, item 1: the choice on the page —
-/// [`boxes`]) and a check of side 0 of the selected box before the render ([`boxes::side`]).
-/// Without keys the page is not read; if the page cannot be read the path is as before, the render
-/// gives the error. The side check gets the `ppi`, `resolution` and `media` of `plan`, the same
-/// values the page render gets, so `-g`, `-dFIXEDMEDIA` and a fractional `-r` size the box as the
-/// render does.
+/// Box of page `number` by the input keys (R5; the choice on the page — [`boxes`]) and a check of
+/// side 0 of the selected box before the render ([`boxes::side`]). Without keys the page is not
+/// read; if the page cannot be read the path is as before, the render gives the error. The side
+/// check gets the `ppi`, `resolution` and `media` of `plan`, the same values the page render gets,
+/// so `-g`, `-dFIXEDMEDIA` and a fractional `-r` size the box as the render does.
+///
 pub(super) fn page_box(
     keys: &InputKeys,
     doc: &Document,
@@ -485,8 +485,8 @@ pub(super) fn page_box(
 struct Census {
     /// The spot inks of the page.
     spots: Vec<Vec<u8>>,
-    /// The colourants dropped beyond the capacity (`ifpdf_content::PageInks::dropped`; brief
-    /// S1-184, D3): no plate, painted through the alternate where the device lacks them.
+    /// The colourants dropped beyond the capacity (`ifpdf_content::PageInks::dropped`): no
+    /// plate, painted through the alternate where the device lacks them.
     dropped: Vec<Vec<u8>>,
     /// The census holds `annotation_synth`.
     synth: bool,
@@ -494,9 +494,9 @@ struct Census {
 
 /// Spot inks of the page by the interpreter census — the same as `separate` sees —, the
 /// colourants it dropped and whether it holds `annotation_synth`. `viewer` is the
-/// viewer-appearances switch of the run
-/// (brief S1-109 P2, E4, E8): off on a page the black step left with an annotation the engine
-/// draws itself; the spot list is the same either way.
+/// viewer-appearances switch of the run: off on a page the black step left with an annotation
+/// the engine draws itself; the spot list is the same either way.
+///
 fn spots(
     doc: &Document,
     number: u32,
@@ -526,11 +526,11 @@ fn spots(
     )
     .map_err(at)?
     .value;
-    // The census polls the cancel flag of the run (brief S1-174, D4 item 1).
+    // The census polls the cancel flag of the run.
     interpreter.set_cancel(cancel.clone());
-    // The census of the render under the same keys (brief S1-78-P3, item 9).
+    // The census of the render under the same keys.
     interpreter.set_force(force);
-    // The gs reading of what gs draws (brief S1-102, D4).
+    // The gs reading of what gs draws.
     interpreter.set_gs_reading(true);
     interpreter.set_viewer_appearances(viewer);
     let outcome = interpreter.inks(&page).map_err(at)?;
@@ -597,10 +597,10 @@ pub(super) fn put(path: &str, bytes: &[u8], created: &Mutex<Vec<PathBuf>>) -> Re
 }
 
 /// File names of `tiffsep` (composite and plates by the spot ink census) and `tiff32nc` (composite)
-/// of all selected pages — before the first render (R7; brief: a name longer than the volume limit
-/// is an error before the render). The name rule is [`gs_name`], the same as `GsNames` has at file
+/// of all selected pages — before the first render (R7; a name longer than the volume limit is an
+/// error before the render). The name rule is [`gs_name`], the same as `GsNames` has at file
 /// creation: 1…255 bytes, without `/ \ :` and control characters; `* ? " < > |` are written, as in
-/// gs (measurement P3, P3-C; brief P6b, item 1 (v)).
+/// gs (measurement P3, P3-C).
 fn check_names(
     plan: &Plan,
     output: &Output,
@@ -650,13 +650,13 @@ fn check_names(
 }
 
 /// `-dNoUserUnit`: `/UserUnit` of the selected pages is removed by an in-memory edit of the
-/// document, as in `pdfwrite` (R5; diff review P1, item 4).
+/// document, as in `pdfwrite` (R5).
 pub(super) fn remove_user_units(plan: &Plan, opened: &mut [Opened]) -> Result<(), CliError> {
     for (source, o) in plan.inputs.iter().zip(opened.iter_mut()) {
         let Some(doc) = &mut o.doc else { continue };
         if source.keys.no_user_unit {
-            // The distinct pages: a page list may draw a page twice (brief S1-126, D1), the edit
-            // takes each page once; the run keeps the repeat.
+            // The distinct pages: a page list may draw a page twice, the edit takes each page
+            // once; the run keeps the repeat.
             let mut seen = std::collections::BTreeSet::new();
             let pages: Vec<usize> = o
                 .pages
@@ -664,7 +664,7 @@ pub(super) fn remove_user_units(plan: &Plan, opened: &mut [Opened]) -> Result<()
                 .filter(|&&p| seen.insert(p))
                 .map(|&p| p as usize)
                 .collect();
-            // The edit of a document that is only drawn (S1-102 P2, D3).
+            // The edit of a document that is only drawn.
             doc.edits_for_drawing();
             doc.remove_user_units(&pages)
                 .map_err(|e| CliError::new(e.kind.code(), format!("{}: {}", o.label, e.message)))?;
@@ -676,7 +676,7 @@ pub(super) fn remove_user_units(plan: &Plan, opened: &mut [Opened]) -> Result<()
 /// Execute the CMYK device over the inputs already opened and checked (R7).
 pub fn run(plan: &Plan, opened: &mut [Opened], report: &mut Report) -> Result<(), CliError> {
     let dev = Dev::of(plan.device.name)?;
-    // Before rendering and before writing (brief S1-78, P2b, item 4).
+    // Before rendering and before writing.
     let downscale = downscale(plan, dev)?;
     let feature = if dev == Dev::Tiffscaled4 {
         min_feature(plan)?
@@ -693,7 +693,7 @@ pub fn run(plan: &Plan, opened: &mut [Opened], report: &mut Report) -> Result<()
         .map(|o| o.pages.len())
         .sum();
     // R7: before the render; gs writes page 1 for `tiffsep`, a multi-page TIFF for `tiff32nc` and
-    // `tiff64nc`, an empty file with code 0 for `psdcmyk` (brief S1-78, P1).
+    // `tiff64nc`, an empty file with code 0 for `psdcmyk`.
     let single = match output {
         Output::File(t) if t.number.is_none() && dev.disk(output) => Some(t.raw.as_str()),
         Output::Stdout if dev.psd() => Some("-"),
@@ -711,11 +711,11 @@ pub fn run(plan: &Plan, opened: &mut [Opened], report: &mut Report) -> Result<()
         ));
     }
     remove_user_units(plan, opened)?;
-    // Brief S1-78-P3, item 10: the values and the files of the colour keys, before any file
-    // is written.
+    // The values and the files of the colour keys, before any file is written.
+    //
     super::keys::color(&plan.switches)?;
     super::keys::device_link(&plan.switches)?;
-    // Brief S1-78-P3, item 8: before the census of the plate names and before the render.
+    // Before the census of the plate names and before the render.
     let drawings = super::black::run(plan, opened, report)?;
     if dev.disk(output) {
         check_names(
@@ -748,8 +748,8 @@ pub(super) fn created<T>(
 ) -> Result<T, CliError> {
     let created = Arc::new(Mutex::new(Vec::new()));
     let result = write(&created);
-    // A run that ends with its cancel flag set is cancelled, whatever it returned (brief S1-174,
-    // D3): its files go as on any failure.
+    // A run that ends with its cancel flag set is cancelled, whatever it returned: its files go
+    // as on any failure.
     let result = if cancel.is_cancelled() {
         Err(CliError::new("render.cancelled", "the run is cancelled"))
     } else {
@@ -767,8 +767,8 @@ pub(super) fn created<T>(
     result
 }
 
-/// Machine resources (brief S1-36, R3): memory and threads; threads from `-dNumRenderingThreads`,
-/// memory from `--memory=<size>` (S1-75 P3, R1; without the key — `Resources::for_machine`).
+/// Machine resources: memory and threads; threads from `-dNumRenderingThreads`, memory from
+/// `--memory=<size>` (without the key — `Resources::for_machine`).
 pub(super) fn resources(plan: &Plan) -> Resources {
     let (cores, physical) = (
         std::thread::available_parallelism().map_or(1, usize::from),
@@ -811,35 +811,35 @@ fn pages(
     // (RelativeColorimetric — on; decision 2026-12-03).
     let bpc = last(&plan.switches, "BlackPtComp").is_none_or(|s| s.value != Value::Int(0));
     // `-dKPreserve` is the effective (last) value, as in the `pdfwrite` plan: 1 — K only,
-    // 2 — K plane lcms (S1-54 Ch1a); 0 and no key — off. The table lets 1 and 2 through only
-    // on CMYK devices.
+    // 2 — K plane lcms; 0 and no key — off. The table lets 1 and 2 through only on CMYK
+    // devices.
     let cmyk = match last(&plan.switches, "KPreserve").and_then(|s| s.value.int()) {
         Some(1) => KeepCmyk::LcmsKOnly,
         Some(2) => KeepCmyk::LcmsKPlane,
         _ => KeepCmyk::Off,
     };
-    // The form of the brief (Ch1a): outside `ifpdf-color` only `..KeepBlack::OFF`, Ch1b will add
-    // fields.
+    // Outside `ifpdf-color` only `..KeepBlack::OFF`, Ch1b will add fields.
+    //
     #[allow(clippy::needless_update)]
     let keep_black = KeepBlack {
         cmyk,
         ..KeepBlack::OFF
     };
-    // Render keys (brief S1-78-P3, item 10): the table lets them through on CMYK only.
+    // Render keys: the table lets them through on CMYK only.
     let mut keys = super::keys::keys(&plan.switches);
     keys.color = super::keys::color(&plan.switches)?;
     // The device link (item 7): the process plates of every page go through it.
     let device_link = super::keys::device_link(&plan.switches)?;
     let compression = match last(&plan.switches, "Compression").and_then(|s| s.value.text()) {
-        // PSD and JPEG have no choice of compression: the key has no effect (brief S1-78, P1, item
-        // 5).
+        // PSD and JPEG have no choice of compression: the key has no effect.
+        //
         _ if dev.psd() || dev == Dev::Jpegcmyk => Compression::None,
         Some("lzw") => Compression::Lzw,
         Some("none") => Compression::None,
         _ if dev == Dev::Tiffsep => Compression::Lzw,
         _ => Compression::None,
     };
-    // `-dJPEGQ`: 1…100; 0 and no key — 75 (brief P5b, item 5).
+    // `-dJPEGQ`: 1…100; 0 and no key — 75.
     let quality = last(&plan.switches, "JPEGQ")
         .and_then(|s| s.value.int())
         .and_then(|q| u8::try_from(q).ok())
@@ -849,7 +849,7 @@ fn pages(
         Dev::Tiff64nc | Dev::Psdcmyk16 => Bits::Sixteen,
         _ => Bits::Eight,
     };
-    // 1-bit output (brief S1-78 P5b): the screens are built once per run.
+    // 1-bit output: the screens are built once per run.
     let onebit = match dev {
         Dev::Tiffsep1 => Some(OneBit::Plates {
             compression: onebit_compression(plan, OneBitCompression::G4),
@@ -892,8 +892,8 @@ fn pages(
                 )
             };
             // The black step (`gs/black.rs`) made the annotations of a page with a drawing of the
-            // engine page content: the notes the render would give of them are here (brief S1-308
-            // P2, D6). A page it left keeps that drawing in the colour of the file.
+            // engine page content: the notes the render would give of them are here. A page it
+            // left keeps that drawing in the colour of the file.
             let left = drawing.left.contains(&(number as usize));
             let notes = drawing.pages.get(&(number as usize));
             let notes = notes.map(Vec::as_slice).unwrap_or_default();
@@ -916,19 +916,19 @@ fn pages(
                 &o.label,
                 &report.cancel,
             )?;
-            // E8 (brief S1-109 P2): gs converts such a drawing with the step as page content
-            // (measures `s1109_p2_black`, `p2_black`); on a page the step left it would stay in its
-            // own colour. It is refused by its kind, with the line of the render. Under the 'draft'
-            // (the coordinator's ruling of 2026-12-09) it is skipped instead: the render of that
-            // page keeps the viewer appearances off.
+            // gs converts such a drawing with the step as page content; on a page the step left it
+            // would stay in its own colour. It is refused by its kind, with the line of the render.
+            // Under the 'draft' it is skipped instead: the render of that page keeps the viewer
+            // appearances off.
+            //
             if left && synth && !plan.draft {
                 let kinds =
                     std::collections::BTreeSet::from([ifpdf_content::Feature::AnnotationSynth]);
                 let missing = ifpdf_render::missing_list(&ifpdf_render::missing(&kinds));
                 return Err(refused(&missing));
             }
-            // S1-184 D3 (measure `s1184` `all_fill`): a device without plates paints the
-            // colourants dropped beyond the capacity through their alternate, as gs does.
+            // A device without plates paints the colourants dropped beyond the capacity
+            // through their alternate, as gs does.
             let unavailable = if dev.plates() || dev.psd() {
                 Vec::new()
             } else {
@@ -973,9 +973,17 @@ fn pages(
                     Dev::Tiffsep | Dev::Tiffsep1 | Dev::Pamcmyk32 | Dev::Inkcov | Dev::InkCov
                 ),
                 onebit: onebit.clone(),
-                // `PageOffset` (brief S1-177 P2, decision 5): the page translated on `media`.
+                // `PageOffset`: the page translated on `media`.
                 translate: plan.translate,
                 image_filter: super::keys::image_filter(&plan.switches),
+                leftover: drawing
+                    .closing
+                    .get(&(number as usize))
+                    .and_then(|&part| {
+                        ifpdf_content::edit::annots::leftover(doc, number as usize, part)
+                    })
+                    .into_iter()
+                    .collect(),
                 ..Options::default()
             };
             let separate = Separate::default();
@@ -1025,7 +1033,7 @@ fn pages(
             // The text of a note is the same whether the render gives it or the step.
             let mut seen = std::collections::BTreeSet::new();
             for (code, w) in done.warnings.into_iter().chain(own) {
-                // Repair codes — only by the end line (S1-61 P4, diff review item 1).
+                // Repair codes — only by the end line.
                 if repair_code(code) || (!notes.is_empty() && !seen.insert((code, w.clone()))) {
                     continue;
                 }
@@ -1084,12 +1092,12 @@ mod tests {
         plan::plan(&items, None)
     }
 
-    /// Ch4 S1-75 P3 (R1): without the switch — `Resources::for_machine`; `--memory=4GiB` — memory 4
-    /// GiB, threads as before, a repeat — the last one; `-dNumRenderingThreads` — threads only; a
-    /// wrong size — a refusal. After the first input the switch is not applied, as a device switch
-    /// (the plan rule of S1-47: neither an input switch, `--repair` nor an own `-dif…` switch): a
-    /// `switch.ignored` warning, machine resources. Rollback O5 (the switch does not reach
-    /// `resources()`, or without it not `for_machine`) — red.
+    /// Without the switch — `Resources::for_machine`; `--memory=4GiB` — memory 4 GiB, threads as
+    /// before, a repeat — the last one; `-dNumRenderingThreads` — threads only; a wrong size — a
+    /// refusal. After the first input the switch is not applied, as a device switch (neither an
+    /// input switch, `--repair` nor an own `-dif…` switch): a `switch.ignored` warning, machine
+    /// resources. Rollback O5 (the switch does not reach `resources()`, or without it not
+    /// `for_machine`) — red.
     #[test]
     fn memory_switch_sets_memory_only() {
         let (cores, physical) = (8usize, Some(16u64 << 30));

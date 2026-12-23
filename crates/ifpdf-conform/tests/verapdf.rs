@@ -1,5 +1,5 @@
-//! veraPDF wrapper (brief S1-53, R7; P1a, 'Checks'). Without `PDFE_VERAPDF` the comparison is
-//! skipped, with `PDFE_VERAPDF_REQUIRED=1` — a panic.
+//! veraPDF wrapper (P1a, 'Checks'). Without `PDFE_VERAPDF` the comparison is skipped, with
+//! `PDFE_VERAPDF_REQUIRED=1` — a panic.
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -83,7 +83,7 @@ fn synthetic_files() {
 
     let encrypted = folder(&root, "locked", &[("locked.pdf", locked())]);
     let run = verapdf.validate(&encrypted, Flavour::A2b);
-    assert_eq!(run.code, 8, "8: there are encrypted ones (brief S1-53, R7)");
+    assert_eq!(run.code, 8, "8: there are encrypted ones");
     assert_eq!(run.files["locked.pdf"], Outcome::Encrypted);
 
     fs::remove_dir_all(&root).unwrap();

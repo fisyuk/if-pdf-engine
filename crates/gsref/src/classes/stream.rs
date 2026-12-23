@@ -1,4 +1,4 @@
-//! Comparison by row bands (S1-75-P4b, D2–D10).
+//! Comparison by row bands.
 //!
 //! The side pushes its rows in order ([`Comparator::push`]); the comparator reads the
 //! reference itself through a [`RowSource`]. Row y is classified by the one pixel rule of

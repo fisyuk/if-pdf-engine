@@ -1,10 +1,10 @@
-//! veraPDF wrapper for tests (brief S1-53, R7; brief S1-60, 'Comparison with veraPDF', items 1–3,
-//! 6).
+//! veraPDF wrapper for tests.
+//!
 //!
 //! veraPDF is an external comparison program (decision 2026-12-03), not part of the engine's
 //! dependencies. The script is from `PDFE_VERAPDF`, Java comes from the environment. The build is
-//! pinned by the manifest `verapdf-manifest.txt`; a change — only by Ilya's decision. The verdict —
-//! only from the XML of the report.
+//! pinned by the manifest `verapdf-manifest.txt`; a change — only by the maintainer's decision. The
+//! verdict — only from the XML of the report.
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
@@ -405,7 +405,7 @@ fn verify(script: &Path) {
     let version = version.unwrap_or_else(|| panic!("veraPDF: no version in the manifest"));
     assert!(
         first == format!("veraPDF {version}"),
-        "veraPDF is not of that build; changing it is a decision of Ilya: `--version` gives {first:?}, the manifest {version}"
+        "veraPDF is not of that build; changing it is a decision of the maintainer: `--version` gives {first:?}, the manifest {version}"
     );
     assert!(!jars.is_empty(), "veraPDF: no jar in the manifest");
     let dir = script
@@ -422,7 +422,7 @@ fn verify(script: &Path) {
             .collect();
         assert!(
             actual == hash,
-            "veraPDF is not of that build; changing it is a decision of Ilya: SHA-256 {jar} = {actual}, the manifest {hash}"
+            "veraPDF is not of that build; changing it is a decision of the maintainer: SHA-256 {jar} = {actual}, the manifest {hash}"
         );
     }
 }

@@ -1,6 +1,6 @@
-//! The conversion to PDF/X (brief S1-88, E3 (a)–(e)): synthetic CMYK inputs with the
-//! repository's `ISOcoated_v2_bas.ICC` as the `GTS_PDFX` output intent. Each case checks the
-//! written bytes by the part's own rules (a second path to the claim) and the edits D4–D8 name.
+//! The conversion to PDF/X: synthetic CMYK inputs with the repository's `ISOcoated_v2_bas.ICC`
+//! as the `GTS_PDFX` output intent. Each case checks the written bytes by the part's own rules
+//! (a second path to the claim) and the edits D4–D8 name.
 use std::sync::Arc;
 
 use ifpdf_conform::{Date, Limits, Options, Part, Verdict};
@@ -308,9 +308,9 @@ fn boxes_by_mode() {
     assert!(art.is_empty());
 }
 
-/// A page with its own ArtBox under `X3` (ISO 15930-6 6.8, ISO 15930-7 6.12; S1-144 P1, T6): the
-/// step writes a BleedBox only where it writes the TrimBox, and keeps the ArtBox, where
-/// Ghostscript moves it to the TrimBox and adds a BleedBox (`s1144_pdfx_box`).
+/// A page with its own ArtBox under `X3` (ISO 15930-6 6.8, ISO 15930-7 6.12): the step writes a
+/// BleedBox only where it writes the TrimBox, and keeps the ArtBox, where Ghostscript moves it
+/// to the TrimBox and adds a BleedBox (`s1144_pdfx_box`).
 #[test]
 fn boxes_own_art() {
     let [trim, bleed, art] = boxes_after(Mode::X3, "/ArtBox [10 10 190 190]");
@@ -319,10 +319,10 @@ fn boxes_own_art() {
     assert!(bleed.is_empty(), "{bleed:?}");
 }
 
-/// A TrimBox, ArtBox or BleedBox of another type than an array (S1-142 P1, D3): ISO 32000-2
-/// Table 31 gives the boxes as rectangles, so the step removes the entry, which every reading
-/// takes as absent, or replaces it where D4 writes that box; an entry absent by the standard
-/// (`null`) stays.
+/// A TrimBox, ArtBox or BleedBox of another type than an array: ISO 32000-2 Table 31 gives
+/// the boxes as rectangles, so the step removes the entry, which every reading takes as
+/// absent, or replaces it where D4 writes that box; an entry absent by the standard (`null`)
+/// stays.
 #[test]
 fn boxes_of_another_type() {
     let given = |page: &str| input("1.6", page, "", &format!("{INFO} /Trapped /False"), &[]);
@@ -366,9 +366,9 @@ fn boxes_of_another_type() {
     assert_eq!(page_key(&doc, b"TrimBox"), Some(Object::Null));
 }
 
-/// The plan leaves R0's page-box rules to R1 when the box step drops an entry of another type
-/// (S1-144 P1, D4, T4): the input of `boxes_of_another_type` row 1 converts under every policy,
-/// and `Keep` keeps no item of these rules.
+/// The plan leaves R0's page-box rules to R1 when the box step drops an entry of another type:
+/// the input of `boxes_of_another_type` row 1 converts under every policy, and `Keep` keeps no
+/// item of these rules.
 #[test]
 fn box_rules_after_the_step() {
     let bytes = input(

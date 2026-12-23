@@ -1,5 +1,5 @@
-//! Unit tests of images: the formulas of §2 and §4 against brute force and the cases of
-//! `research/24` §9 (the 'Expected' column is a gs 10.08.0 measurement). No gs.
+//! No gs.
+//!
 
 use super::place::{
     Dda, Edge, SkewRoute, SpanRoute, ceil_div, parallelogram, quad_cells, quad_holds,
@@ -177,9 +177,9 @@ fn ortho_spans_match_brute_force() {
     assert!(checked > 2500);
 }
 
-/// Shift of the placement by an integer number of pixels (brief S1-49, part 3, rule 3, Zh2): the
-/// placement samples with the shift are the same as without it, offset by (dx, dy), for straight
-/// and slanted placements, and far from the origin (|X| ≥ 2¹⁶).
+/// Shift of the placement by an integer number of pixels: the placement samples with the shift
+/// are the same as without it, offset by (dx, dy), for straight and slanted placements, and far
+/// from the origin (|X| ≥ 2¹⁶).
 #[test]
 fn offset_shifts_placement_exactly() {
     let mut rng = Rng(0x5149);
@@ -1162,10 +1162,10 @@ fn cases() -> Vec<Case> {
         "0110",
         false,
     ));
-    // The float32 chain of the `/Mask` matrix (§5.2; diff review of steps 4–5, item 4): gray 1×1
-    // with a 7×1 mask '0101010' on [s 0 0 2 e 0], s = k/512 pt — where the chain and the exact mask
-    // matrix put different samples on a pixel. The expectation is a gs 10.08.0 measurement
-    // (`method/mask_f32.py`).
+    // The float32 chain of the `/Mask` matrix (§5.2): gray 1×1 with a 7×1 mask '0101010' on [s 0 0
+    // 2 e 0], s = k/512 pt — where the chain and the exact mask matrix put different samples on a
+    // pixel. The expectation is a gs 10.08.0 measurement.
+    //
     for (id, k, e, page, expect) in [
         ("F1", 339, 0.125, 2.0, "x0–1 y0–1: .. .. / .. .."),
         ("F2", 769, 0.0, 3.0, "x0–2 y0–1: FF FF .. / FF FF .."),
@@ -1363,9 +1363,9 @@ fn row_dda_restarts_each_row() {
     assert!(check(&joint) > 0);
 }
 
-/// R10 S1-37: the row corners by increment (`row_corners`) = `corner` by division on all cells of
-/// 10⁶ random placements — slant, rotations, reflections, degenerate matrices, the row DDA and the
-/// common rounding.
+/// The row corners by increment (`row_corners`) = `corner` by division on all cells of 10⁶ random
+/// placements — slant, rotations, reflections, degenerate matrices, the row DDA and the common
+/// rounding.
 #[test]
 fn row_corners_equal_corner_on_every_cell() {
     let mut rng = Rng(0x5137_0010);
@@ -1595,8 +1595,8 @@ fn taps_sum_and_edges() {
     assert!(sums.iter().all(|s| *s == 32 || *s == 33), "{sums:?}");
 }
 
-/// An input row only by [`Filter::columns`] (`push_window`) gives the same output as the whole row
-/// (diff review of S1-17 part 3, item 1); the columns are inside the row.
+/// An input row only by [`Filter::columns`] (`push_window`) gives the same output as the whole
+/// row; the columns are inside the row.
 #[test]
 fn window_row_equals_whole_row() {
     let mut rng = Rng(0x1717_5555);
@@ -1789,9 +1789,9 @@ fn filter_limits() {
     );
 }
 
-/// Bomb A5 (diff review of steps 4–5, item 1): `ImageMask` 10⁸ × 1 at 30° in 1 pt. The slant walks
-/// over all samples of a row although one pixel is painted: without a check before the walk a row
-/// took 8.7 s (release). The remaining work is less than `width` — `Limit work` before the walk.
+/// Bomb A5: `ImageMask` 10⁸ × 1 at 30° in 1 pt. The slant walks over all samples of a row although
+/// one pixel is painted: without a check before the walk a row took 8.7 s (release). The remaining
+/// work is less than `width` — `Limit work` before the walk.
 #[test]
 fn skew_row_work_is_checked_before_walk() {
     let width = 100_000_000u32;
@@ -1814,9 +1814,9 @@ fn skew_row_work_is_checked_before_walk() {
         y1: 2,
     };
     let left = u64::from(width) - 1;
-    // The time is the least of `cpu_time::ROUNDS` thread-CPU samples (brief S1-152): one
-    // wall-clock sample also measures the load of the machine. The work runs on the calling
-    // thread.
+    // The time is the least of `cpu_time::ROUNDS` thread-CPU samples: one wall-clock sample
+    // also measures the load of the machine. The work runs on the calling thread.
+    //
     let mut last = None;
     let [elapsed] = cpu_time::least(cpu_time::ROUNDS, |_| {
         let (spent, err) =
@@ -1859,11 +1859,11 @@ fn skew_row_work_is_checked_before_walk() {
     ));
 }
 
-/// R7, flags R9 and R10 (diff review of steps 4–5, item 3): fitting to the grid in place
-/// ([`Context::grid_fit`], §2.7 'Where else there is fitting') on the thin strip B13 — 1 × 4
-/// samples of 0.2 pixel width at x = 1.85: the fitted one masks columns 1–2 (B13 — `ImageMask` on
-/// the page), without fitting — one. An image in a pattern is fitted, an `ImageMask` in a pattern
-/// is not, a `/Mask` in a soft mask is.
+/// R7, flags R9 and R10: fitting to the grid in place ([`Context::grid_fit`], §2.7 'Where else
+/// there is fitting') on the thin strip B13 — 1 × 4 samples of 0.2 pixel width at x = 1.85: the
+/// fitted one masks columns 1–2 (B13 — `ImageMask` on the page), without fitting — one. An image
+/// in a pattern is fitted, an `ImageMask` in a pattern is not, a `/Mask` in a soft mask is.
+///
 #[test]
 fn grid_fit_by_context() {
     let columns = |kind: Kind, context: Context, rules: &Rules| {
@@ -1918,11 +1918,11 @@ fn grid_fit_by_context() {
     assert_eq!(columns(Kind::Image, Context::SoftMask, &gs), fitted);
 }
 
-/// An image in a pattern (S1-49, part 3; measurement `docs/tasks/S1-49/method/s149_img.py`, gs
-/// 10.08.0 `tiffsep`): an orthogonal image is fitted on all sides — the samples are the same as for
-/// an image in a soft mask; an `ImageMask` in a pattern — as in a glyph. The basis of the
+/// An image in a pattern: an orthogonal image is fitted on all sides — the samples are the same as
+/// for an image in a soft mask; an `ImageMask` in a pattern — as in a glyph. The basis of the
 /// measurement: 72 ppi, a black 2 × 2 under `cm` [15 0 0 15 2.3 2.3] — in the cell columns 2–17
 /// (edges 2.3…17.3, 'any part'), on the page 2–16 (the pixel centre).
+///
 #[test]
 fn pattern_image_fits_all_sides() {
     let mut rng = Rng(0x5149_0003);
@@ -1977,10 +1977,10 @@ fn pattern_image_fits_all_sides() {
     assert_eq!(columns(Context::Page), (Some(2), Some(16)), "page");
 }
 
-/// The filter work (diff review of steps 4–5, item 4): multiplications of weights by samples. The
-/// filter count equals the count by the axis weights: each needed input row — Σ over the visible
-/// columns of the number of x-axis weights × components (the x pass), each output row — the number
-/// of y-axis weights × columns × components (the y pass). Rows with no output add only the x pass.
+/// The filter work: multiplications of weights by samples. The filter count equals the count by
+/// the axis weights: each needed input row — Σ over the visible columns of the number of x-axis
+/// weights × components (the x pass), each output row — the number of y-axis weights × columns ×
+/// components (the y pass). Rows with no output add only the x pass.
 #[test]
 fn filter_work_counts_multiplications() {
     let rules = FilterRules::default();
@@ -2038,9 +2038,9 @@ fn filter_work_counts_multiplications() {
     assert_eq!(filter.work(), want);
 }
 
-/// §2.2 item 1 (diff review of steps 4–5, item 4): the linear part of the CTM equals ImageMatrix [w
-/// 0 0 −h 0 h] element by element — 'sample = pixel', M = [1 0 0 1 tx (ty − h)] exactly. The
-/// general formula of item 2 gives (1/w)·w in double, which is not 1 for some w — hence the case.
+/// §2.2 item 1: the linear part of the CTM equals ImageMatrix [w 0 0 −h 0 h] element by element —
+/// 'sample = pixel', M = [1 0 0 1 tx (ty − h)] exactly. The general formula of item 2 gives (1/w)·w
+/// in double, which is not 1 for some w — hence the case.
 #[test]
 fn sample_equals_pixel_matrix_is_exact() {
     let inexact: Vec<u32> = (1..=300u32)
@@ -2075,12 +2075,12 @@ fn sample_equals_pixel_matrix_is_exact() {
     }
 }
 
-/// Fitting on all sides in a soft mask (S1-20, step 5; measurement
-/// `docs/tasks/S1-20/method/m_img.py`): an N × 1 image under an `/SMask` of 255 in the compositor —
+/// Fitting on all sides in a soft mask: an N × 1 image under an `/SMask` of 255 in the compositor —
 /// the gs `tiffsep` plate row (the sample number per pixel, `.` — empty). A 100 × 8 pt page, `cm`
 /// [sx 0 0 4 tx 2]; `comps` 4 — CMYK (the Color branch), 1 — gray (Mono). The rows are those where
 /// gs draws differently without the mask (23 of 30). On the page an image is not fitted on all
 /// sides; an `ImageMask` in a soft mask — neither.
+///
 #[test]
 fn soft_mask_fits_all_sides() {
     let rows: [(u8, u32, u32, f64, f64, &str); 23] = [
@@ -2221,9 +2221,9 @@ fn soft_mask_fits_all_sides() {
     );
 }
 
-/// `floor_div` and `ceil_div` (the 64-bit path within `i64`, S1-87-P2 K8c) equal the 128-bit
-/// division: random operands of both signs at magnitudes up to 1, 2³⁰, 2⁶² and beyond `i64`,
-/// and the edges of `i64` with ±1 and other divisors.
+/// `floor_div` and `ceil_div` (the 64-bit path within `i64`) equal the 128-bit division:
+/// random operands of both signs at magnitudes up to 1, 2³⁰, 2⁶² and beyond `i64`, and the
+/// edges of `i64` with ±1 and other divisors.
 #[test]
 fn fast_division_matches_i128() {
     fn floor_ref(a: i128, b: i128) -> i128 {
@@ -2271,8 +2271,8 @@ fn fast_division_matches_i128() {
     }
 }
 
-/// The present Portrait loop of `Placement::row_spans` (before S1-87-P2 K8d): spans computed on
-/// every device row, each paint charged before it.
+/// The present Portrait loop of `Placement::row_spans`: spans computed on every device row,
+/// each paint charged before it.
 fn portrait_reference(
     p: &Placement,
     j: u32,
@@ -2311,10 +2311,10 @@ fn portrait_reference(
     Ok(work)
 }
 
-/// Portrait rows repeat the spans of the first device row (S1-87-P2 K8d): over random Portrait
-/// placements (scales above and below 1, either sign per axis, offsets), visible rectangles that
-/// cut the edges and work limits that run out inside a row, the paint sequence, the work and the
-/// error equal [`portrait_reference`].
+/// Portrait rows repeat the spans of the first device row: over random Portrait placements
+/// (scales above and below 1, either sign per axis, offsets), visible rectangles that cut the
+/// edges and work limits that run out inside a row, the paint sequence, the work and the error
+/// equal [`portrait_reference`].
 #[test]
 fn portrait_rows_repeat_first_row() {
     let seed = 0x5187_08D0;
@@ -2372,7 +2372,7 @@ fn portrait_rows_repeat_first_row() {
     assert!(checked > 1000, "{checked}");
 }
 
-/// T-plan of brief S1-215 P3: on every image row j of the `Portrait` placement `p`, the expansion of
+/// On every image row j of the `Portrait` placement `p`, the expansion of
 /// [`Placement::portrait_plan`] (its spans on each device row of [`Placement::portrait_rows`]) is
 /// the paints of [`Placement::row_spans`], and [`PortraitPlan::work`] its work.
 fn plan_follows_row_spans(p: &Placement, visible: &PixelRect, label: &str) {
@@ -2398,17 +2398,17 @@ fn plan_follows_row_spans(p: &Placement, visible: &PixelRect, label: &str) {
     }
 }
 
-/// T-geom of brief S1-215 P1: for Portrait and Landscape placements of either sign per axis, the
-/// edges of `Branch::Mono` and `Branch::Frac` (Low, and High in Portrait for Frac), an upscale (3
-/// samples over 20 pixels) and a downscale (20 samples over 7 pixels), and visible rectangles
-/// inside the image, crossing each of its edges by a fractional sample, holding less than half of
-/// its rows, or missing it: on every
-/// image row, [`Placement::row_paints`] says whether [`Placement::row_spans`] paints, and the
-/// distinct samples it paints, in the order of their first paint, are
+/// For Portrait and Landscape placements of either sign per axis, the edges of `Branch::Mono` and
+/// `Branch::Frac` (Low, and High in Portrait for Frac), an upscale (3 samples over 20 pixels) and
+/// a downscale (20 samples over 7 pixels), and visible rectangles inside the image, crossing each
+/// of its edges by a fractional sample, holding less than half of its rows, or missing it: on
+/// every image row, [`Placement::row_paints`] says whether [`Placement::row_spans`] paints, and
+/// the distinct samples it paints, in the order of their first paint, are
 /// [`Placement::row_samples`]; every row that paints is in [`Placement::rows_meeting`], which is
-/// empty where the rectangle misses the image's rows (S1-238 P2). A skew placement has no sample
-/// list; its range holds every row in its bounds and none in an empty rectangle (S1-276 D6 (a)).
-/// T-plan (S1-215 P3, [`plan_follows_row_spans`]) on each `Portrait` case.
+/// empty where the rectangle misses the image's rows. A skew placement has no sample list; its
+/// range holds every row in its bounds and none in an empty rectangle. T-plan on each `Portrait`
+/// case.
+///
 #[test]
 fn row_samples_follow_row_spans() {
     let mut painted = 0;
@@ -2512,7 +2512,7 @@ fn row_samples_follow_row_spans() {
     assert_eq!(skew.rows_meeting(&nothing), (0, 0));
 }
 
-// --------------------------------------------------------------- the skew lattice walk (S1-266 T1)
+// --------------------------------------------------------------- the skew lattice walk
 
 /// The paints and the result of one walk of a skew row.
 type Walk = (Vec<(i32, i32, i32, u32)>, Result<u64, crate::Error>);
@@ -2612,15 +2612,15 @@ fn t1_visible(rng: &mut Rng, p: &Placement) -> PixelRect {
     }
 }
 
-/// T1 (S1-266 A): the lattice walk called directly, `row_spans` and the sample walk give the same
-/// paints and results on every row of random skew placements: `row_dda` on and off, every sign of
-/// the row and the column, samples below and above a pixel, `visible` cutting each side or missing
-/// the band, `left` below, at and above the work, near-parallel rows and columns, corners at the
-/// clamp. One more placement, 64 × 2^19 without the row DDA and with its rows near the end of
-/// `i32`, takes the floor sums' `i128` path (an `i64` overflow needs 256·w·h times a row past 2^63,
-/// out of reach of the others); 32 of its rows are walked. Eight more, with the row DDA and a
-/// column whose y step per row is a whole number of pixels (0, ±1 or 2), take the telescoped work
-/// where `visible` holds a band's rows and the floor sums where it cuts them.
+/// The lattice walk called directly, `row_spans` and the sample walk give the same paints and
+/// results on every row of random skew placements: `row_dda` on and off, every sign of the row and
+/// the column, samples below and above a pixel, `visible` cutting each side or missing the band,
+/// `left` below, at and above the work, near-parallel rows and columns, corners at the clamp. One
+/// more placement, 64 × 2^19 without the row DDA and with its rows near the end of `i32`, takes the
+/// floor sums' `i128` path (an `i64` overflow needs 256·w·h times a row past 2^63, out of reach of
+/// the others); 32 of its rows are walked. Eight more, with the row DDA and a column whose y step
+/// per row is a whole number of pixels (0, ±1 or 2), take the telescoped work where `visible` holds
+/// a band's rows and the floor sums where it cuts them.
 #[test]
 fn skew_lattice_equals_sample_walk() {
     let mut rng = Rng(0x5126_6001);
@@ -2678,7 +2678,7 @@ fn skew_lattice_equals_sample_walk() {
                     trace = Some(t);
                     result
                 });
-                // S1-276 T-a1: `row_spans`' skew branch, with its route.
+                // `row_spans`' skew branch, with its route.
                 let mut spans = None;
                 let via: Walk = walk(|f| {
                     let (result, route) = p.skew_row(j, &visible, left, f);
@@ -2745,9 +2745,9 @@ fn skew_lattice_equals_sample_walk() {
     }
 }
 
-/// T-a2 of S1-276 (D6 (a)): on T1's placements and visible rectangles, every row outside
-/// [`Placement::rows_meeting`] gives no paint by the sample walk, and the range is empty for an
-/// empty rectangle.
+/// On T1's placements and visible rectangles, every row outside [`Placement::rows_meeting`]
+/// gives no paint by the sample walk, and the range is empty for an empty rectangle.
+///
 #[test]
 fn skew_rows_meeting_hold_every_paint() {
     let mut rng = Rng(0x5127_6002);
@@ -2778,10 +2778,10 @@ fn skew_rows_meeting_hold_every_paint() {
     );
 }
 
-/// T2 (S1-266 A4): `quad_holds` decides as `quad_cells` on every ordered quad of corners on the
-/// grid {0, 128, 256, 384}² (degenerate ones included), at the pixels x, y in {0, 1}, whose
-/// centres 128 and 384 lie on the grid's lines: corners on centres and on cell edges, ties at the
-/// intersections.
+/// `quad_holds` decides as `quad_cells` on every ordered quad of corners on the grid {0, 128,
+/// 256, 384}² (degenerate ones included), at the pixels x, y in {0, 1}, whose centres 128 and 384
+/// lie on the grid's lines: corners on centres and on cell edges, ties at the intersections.
+///
 #[test]
 fn quad_holds_equals_quad_cells() {
     let grid = [0i64, 128, 256, 384];

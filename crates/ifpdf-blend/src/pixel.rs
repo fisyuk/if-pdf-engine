@@ -40,11 +40,11 @@ pub(crate) fn blended(mode: Mode, process: u8, spots: usize, knockout: bool, rul
     Set::All
 }
 
-/// gs error O13 (brief S1-49, landing 1): SoftLight at 16 bits with backdrop alpha `a_b` > 0 and
-/// the gs §16.4 rule switched off ([`Rules::gs_softlight16`]) — a point if for a blended channel
-/// (the first `first`) β per the standard (`beta`) and per §16.4 differ. An upper bound of pixels
-/// where the result differs (at low alpha the β difference may not reach the plates); the span fast
-/// path (`span::softlight13`) counts the same way.
+/// gs error O13: SoftLight at 16 bits with backdrop alpha `a_b` > 0 and the gs §16.4 rule switched
+/// off ([`Rules::gs_softlight16`]) — a point if for a blended channel (the first `first`) β per the
+/// standard (`beta`) and per §16.4 differ. An upper bound of pixels where the result differs (at
+/// low alpha the β difference may not reach the plates); the span fast path (`span::softlight13`)
+/// counts the same way.
 fn differs13<D: Depth>(
     [bh, sh, beta]: [&[D::S]; 3],
     mode: Mode,
@@ -79,8 +79,8 @@ pub(crate) struct Ctx<D: Depth> {
     pub planes: bool,
     /// Count of points where a gs error would give another value (O1–O13).
     pub differs: [u64; GS_ERRORS],
-    /// Count Ts8 (S1-50): points where β of the non-separable mode per ISO and per the gs rule
-    /// differ ([`nonsep_differs`]; in `Work` — `luminosity_differs`).
+    /// Count Ts8: points where β of the non-separable mode per ISO and per the gs rule differ
+    /// ([`nonsep_differs`]; in `Work` — `luminosity_differs`).
     pub lum_differs: u64,
     /// Knockout by the common rule (16 bits after the mask at the level, `Level::after_mask`).
     pub general_knockout: bool,
@@ -312,9 +312,9 @@ impl<D: Depth> Ctx<D> {
         D::S::of(a_r)
     }
 
-    /// Composing group `TK` in `CompatibleOverprint` mode (gs error O8, `research/27` §21.2, item
-    /// 4): at `a_b` = 0 — a copy; otherwise aᵣ = U(a_b, aₛ), r = R(aₛ, aᵣ), drawn channels — L(ĉ,
-    /// ŝ, r), undrawn ones do not change (β = ĉ), without step m and without step 4 of §9.2.
+    /// Composing group `TK` in `CompatibleOverprint` mode (gs error O8): at `a_b` = 0 — a copy;
+    /// otherwise aᵣ = U(a_b, aₛ), r = R(aₛ, aᵣ), drawn channels — L(ĉ, ŝ, r), undrawn ones do not
+    /// change (β = ĉ), without step m and without step 4 of §9.2.
     pub fn overprint_co(
         &mut self,
         c: &mut [D::S],
@@ -348,9 +348,9 @@ impl<D: Depth> Ctx<D> {
     }
 
     /// Composing a nested Type 3 glyph group (`CompatibleOverprint`) onto a knockout parent (gs
-    /// error O9, `research/27` §21.2): `c` — the initial backdrop BD with alpha `a_b`; aᵣ = U(a_b,
-    /// aₛ), β = ŝ for drawn channels and b̂ for the others, step m for all channels (⌊e(a_b)/2⌋), ĉ
-    /// ← L(b̂, m, R(aₛ, aᵣ)).
+    /// error O9): `c` — the initial backdrop BD with alpha `a_b`; aᵣ = U(a_b, aₛ), β = ŝ for drawn
+    /// channels and b̂ for the others, step m for all channels (⌊e(a_b)/2⌋), ĉ ← L(b̂, m, R(aₛ,
+    /// aᵣ)).
     pub fn composite_drawn(
         &mut self,
         c: &mut [D::S],
@@ -563,7 +563,7 @@ mod tests {
     use super::*;
     use crate::depth::{D8, D16};
 
-    /// The standard: work without the gs integer luminosity rule (C8, S1-50).
+    /// The standard: work without the gs integer luminosity rule.
     const ISO: Rules = Rules {
         luminosity_int: false,
         ..Rules::ENGINE
@@ -622,8 +622,8 @@ mod tests {
         }
     }
 
-    /// C8 count (diff review 1): the predicate is exact on both sides, and backdrop alpha 0
-    /// is not counted, at 8 and 16 bits.
+    /// C8 count: the predicate is exact on both sides, and backdrop alpha 0 is not counted,
+    /// at 8 and 16 bits.
     #[test]
     fn c8_count_exact() {
         for mode in [Mode::Hue, Mode::Saturation, Mode::Color, Mode::Luminosity] {
@@ -634,9 +634,9 @@ mod tests {
         counted_over_backdrop::<D16>();
     }
 
-    /// O1 (brief S1-30, R4): a grey buffer without spot colourants, backdrop alpha 1, Multiply. Per
-    /// the standard (ISO 32000-1 §11.3.6, in `f64`): c = (1 − αₛ)·b + αₛ·B(b, s), alpha 1; the gs
-    /// branch — replacement (s, αₛ). The step where the branches diverge is compared.
+    /// A grey buffer without spot colourants, backdrop alpha 1, Multiply. Per the standard (ISO
+    /// 32000-1 §11.3.6, in `f64`): c = (1 − αₛ)·b + αₛ·B(b, s), alpha 1; the gs branch —
+    /// replacement (s, αₛ). The step where the branches diverge is compared.
     #[test]
     fn gray_buffer_kernel() {
         for (b, s, a_s) in [

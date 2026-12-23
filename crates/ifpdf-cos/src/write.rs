@@ -1,4 +1,4 @@
-//! Writing PDF values (§7.3) and the file (§7.5): brief S1-25, R4–R9.
+//! Writing PDF values (§7.3) and the file (§7.5).
 //!
 //! A value is written in one form (R5): a space between tokens, and if a line would reach 256
 //! characters — LF (§7.5.1, note: lines outside stream data are not longer than 255); tokens are
@@ -14,8 +14,8 @@ pub(crate) use save::save;
 pub use save::{Dropped, Layout, SaveOptions, Saved, Summary};
 
 /// Parts of the write for an update section (§7.5.6): bodies, trailer, `/ID` from the input bytes,
-/// xref stream, output check, store edits. The product's appending (`pdfe-incremental`, brief
-/// S1-51, T1) writes with them; the engine has only the full save.
+/// xref stream, output check, store edits. The product's appending (`pdfe-incremental`) writes
+/// with them; the engine has only the full save.
 pub mod update {
     pub use super::save::pack::{FLATE, Row, XrefStream, xref_stream};
     pub use super::save::verify::{Expect, Kind, check};

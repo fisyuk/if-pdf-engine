@@ -1,5 +1,5 @@
-//! Samples and numbers (`research/24` §3.2–3.5, §3.7), the colour key (§5.3): relations and
-//! measurements with a source; for the gs rules, the 'standard' rollback (A2).
+//! Samples and numbers, the colour key (§5.3): relations and measurements with a source;
+//! for the gs rules, the 'standard' rollback (A2).
 
 use ifpdf_color::indexed_index;
 use ifpdf_image::{ColorKey, Decode, DecodeKind, Rules, index};
@@ -192,10 +192,10 @@ fn indexed_index_gs() {
 
 /// The index by the standard (ISO 32000-1 §8.6.6.3: 'rounded to the nearest integer', outside
 /// 0…hival the nearest one) from [`Decode::exact`] is the same as the nearest integer to the
-/// fraction D0 + s·(D1 − D0)/(2^bpc − 1) in integers (the midpoint rounds up, as S7 of S1-15). X4
-/// `/Decode [0 1.5]`: s/170 is ⌊(s + 85)/170⌋, at s = 0x55 exactly 0.5 gives index 1 (gs: 0); X3
-/// `/Decode [0 1]` 2 bits: s/3 is ⌊(2s + 3)/6⌋; `/Decode [0 77.5]` is a midpoint without loss in
-/// double; `/Decode [3 −1]` 4 bits: 3 − 4s/15, outside [0, 3] the edges. The pairs as written
+/// fraction D0 + s·(D1 − D0)/(2^bpc − 1) in integers (the midpoint rounds up). X4 `/Decode [0
+/// 1.5]`: s/170 is ⌊(s + 85)/170⌋, at s = 0x55 exactly 0.5 gives index 1 (gs: 0); X3 `/Decode [0
+/// 1]` 2 bits: s/3 is ⌊(2s + 3)/6⌋; `/Decode [0 77.5]` is a midpoint without loss in double;
+/// `/Decode [3 −1]` 4 bits: 3 − 4s/15, outside [0, 3] the edges. The pairs as written
 /// (`with_exact`): 0.1 instead of float32(0.1).
 #[test]
 fn indexed_index_standard() {
@@ -314,10 +314,10 @@ fn interpolated_decode_is_linear_by_standard() {
     }
 }
 
-/// §3.3 (FMA, brief R15): for 8 bits of an 'arbitrary' type the number is D0 + b·F with one
-/// rounding (`f32::mul_add`), F = f32((D1 − D0)/255); the rollback is a multiplication and an
-/// addition separately. The pairs are chosen so that the paths differ in at least one b (otherwise
-/// the test does not catch the rollback).
+/// §3.3 (FMA): for 8 bits of an 'arbitrary' type the number is D0 + b·F with one rounding
+/// (`f32::mul_add`), F = f32((D1 − D0)/255); the rollback is a multiplication and an addition
+/// separately. The pairs are chosen so that the paths differ in at least one b (otherwise the test
+/// does not catch the rollback).
 #[test]
 fn arbitrary_eight_bits_fused() {
     let mut differs = 0;

@@ -1,5 +1,5 @@
-//! Brief S1-177 P1, T3: a window of the plates (W3). Where the crop cannot be met — the downscale
-//! and the 1-bit outputs — a window is refused with `separate.ticket` before any file.
+//! A window of the plates (W3). Where the crop cannot be met — the downscale and the 1-bit
+//! outputs — a window is refused with `separate.ticket` before any file.
 
 mod util;
 

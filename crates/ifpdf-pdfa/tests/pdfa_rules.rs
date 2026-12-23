@@ -1,4 +1,4 @@
-//! Coverage of the rules table (brief S1-60, P1, step 1): the list of veraPDF 1.30.4 profiles
+//! Coverage of the rules table: the list of veraPDF 1.30.4 profiles
 //! (`tests/data/verapdf-1.30.4-rules.tsv`, identifiers only) and [`ifpdf_pdfa::RULES`] match; each
 //! row has a class, a landing and a requirements row.
 use std::collections::BTreeSet;
@@ -34,7 +34,7 @@ fn every_profile_rule_has_a_row_and_every_row_a_source() {
         ids.len(),
         443,
         "rules of the profiles 1b, 2b, 3b (129 + 144 + 146) and beyond them in 1a, 2a, 2u, \
-         3a, 3u (6 + 9 + 9, S1-86 D1)"
+         3a, 3u (6 + 9 + 9)"
     );
     let unique: BTreeSet<&str> = ids.iter().map(String::as_str).collect();
     assert_eq!(unique.len(), ids.len(), "repeated id in the list");
@@ -60,7 +60,7 @@ fn every_row_has_class_landing_requirement_and_part_of_its_prefix() {
         let id = row.rule.id;
         assert!(!row.landing.is_empty(), "{id}: no landing");
         assert!(
-            // The last row of `requirements.md` after the level rows of S1-86 (D1).
+            //
             row.own || (1..=59).contains(&row.row),
             "{id}: no row of requirements.md"
         );
@@ -88,8 +88,8 @@ fn every_row_has_class_landing_requirement_and_part_of_its_prefix() {
                     .map(|(_, link)| *link)
                     .collect();
                 assert!(
-                    matches!(links.as_slice(), [link] if link.contains("queue") || names_t_line(link)),
-                    "{id}: 'not checked' without one link to a queue or T row: {links:?}"
+                    matches!(links.as_slice(), [link] if names_t_line(link)),
+                    "{id}: 'not checked' without one link to a T row: {links:?}"
                 );
             }
             Status::NotImplemented { landing } => {
@@ -116,8 +116,8 @@ fn names_t_line(link: &str) -> bool {
         .any(|pair| pair[0] == b'T' && pair[1].is_ascii_digit())
 }
 
-/// Levels of the level rules of S1-86 (D1) by part and clause: `6.2.11.7.2` of parts 2
-/// and 3 at A and U, the other level clauses at A only; `None` for a rule of every level.
+//
+//
 fn level_rule_levels(id: &str) -> Option<&'static [&'static str]> {
     let (prefix, tail) = id.split_once(':')?;
     let clause = tail.rsplit_once('-').map_or(tail, |(clause, _)| clause);

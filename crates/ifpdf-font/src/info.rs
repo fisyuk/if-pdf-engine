@@ -1,5 +1,5 @@
-//! The font dictionary's data for choosing a program and a glyph (brief S1-18, R5, R6): `/Subtype`,
-//! `/BaseFont`, `/Flags`, `/Encoding`, the program stream, the CID descendant.
+//! The font dictionary's data for choosing a program and a glyph: `/Subtype`, `/BaseFont`,
+//! `/Flags`, `/Encoding`, the program stream, the CID descendant.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -51,8 +51,8 @@ fn int_of(value: &Option<Value>) -> Option<i64> {
 }
 
 /// The codes 0…255 of `/Differences` and the names: per code the last name of the array, in
-/// ascending code order (diff review S1-18, item 1: other codes are not needed for the glyph
-/// choice).
+/// ascending code order (other codes are not needed for the glyph choice).
+///
 pub(crate) type Differences = Arc<[(u8, Vec<u8>)]>;
 
 /// The `/Encoding` of a simple font.
@@ -90,7 +90,7 @@ pub(crate) struct CidInfo {
     pub truetype: bool,
     pub cid_to_gid: Option<Arc<[u8]>>,
     /// The `/Ordering` of the descendant's `/CIDSystemInfo` when `/Registry (Adobe)`: Unicode lists
-    /// of the substitution (brief S1-41, R7).
+    /// of the substitution.
     pub ordering: Option<Vec<u8>>,
 }
 
@@ -106,15 +106,15 @@ pub(crate) struct Info {
     pub cid: Option<CidInfo>,
     /// The program stream and the key.
     pub program: Option<(Value, Key)>,
-    /// The `/ToUnicode` of a non-embedded CID font (substitution glyph choice, brief S1-41, R7);
-    /// absent, not a stream or not parsed — `None`.
+    /// The `/ToUnicode` of a non-embedded CID font (substitution glyph choice); absent, not a
+    /// stream or not parsed — `None`.
     pub tounicode: Option<Arc<ToUnicode>>,
 }
 
-/// What was parsed for the page, by object (diff review S1-18, items 1–2): an `/Encoding`,
-/// `/Differences` or `CIDToGIDMap` shared by N fonts is parsed and decompressed once; the bytes of
-/// `/Differences` and of the map are a shared `Arc` and count into `held` once, while the names of
-/// `/Encoding` and `/BaseEncoding` are copied and counted at each delivery (short check S1-18, N1).
+/// What was parsed for the page, by object: an `/Encoding`, `/Differences` or `CIDToGIDMap` shared
+/// by N fonts is parsed and decompressed once; the bytes of `/Differences` and of the map are a
+/// shared `Arc` and count into `held` once, while the names of `/Encoding` and `/BaseEncoding` are
+/// copied and counted at each delivery.
 #[derive(Default)]
 pub(crate) struct Memo {
     encodings: HashMap<ObjId, Result<EncodingSpec, Refusal>>,
@@ -162,11 +162,11 @@ pub(crate) const MAP_BYTES: usize = 2 * 65_536;
 /// The beginning of a `CIDToGIDMap` stream no longer than [`MAP_BYTES`]; the tail is dropped.
 /// Decompression is with a budget of 2·`MAP_BYTES`: for FlateDecode a chunk is at most 8 KiB, and
 /// when the budget refuses, the beginning is already collected (gs measurement: a map of 10⁶ bytes
-/// and CID 65 535 is like a map of 131 072 bytes, `measurements.md`). A shorter beginning means a
-/// chain where an intermediate filter exceeded the budget, or a stream without a filter: then the
-/// whole stream counts into `budget`, but only the beginning is stored. The work of both attempts
-/// (the output of all filters) counts into `programs`, the stored beginning into `held` (diff
-/// review S1-18, item 2).
+/// and CID 65 535 is like a map of 131 072 bytes). A shorter beginning means a chain where an
+/// intermediate filter exceeded the budget, or a stream without a filter: then the whole stream
+/// counts into `budget`, but only the beginning is stored. The work of both attempts (the output
+/// of all filters) counts into `programs`, the stored beginning into `held`.
+///
 fn map_prefix(
     doc: &Document,
     value: &Value,
@@ -410,8 +410,8 @@ fn undrawn(doc: &Document, stream: &Value) -> Result<bool, Refusal> {
 
 /// Whether the `/Filter` of the font program `stream` is exactly `/FlateDecode` or
 /// `[/FlateDecode]` and the first two bytes of its data are not a zlib header: the measured shape
-/// of a class B program whose data do not decode (brief S1-168, D1, `bk_flate_bad`). An unreadable
-/// `/Filter` is not; nor is deflate data that fail after a valid header, a shape not measured.
+/// of a class B program whose data do not decode. An unreadable `/Filter` is not; nor is deflate
+/// data that fail after a valid header, a shape not measured.
 pub(crate) fn flate_bad_header(doc: &Document, stream: &Value) -> bool {
     let Ok(Some(filter)) = get(doc, stream, b"Filter") else {
         return false;
@@ -461,9 +461,9 @@ fn program_of(doc: &Document, descriptor: &Value) -> Result<Option<(Value, Key)>
     Ok(None)
 }
 
-/// The font data read as if the descriptor had no program (brief S1-168, D1): the program is
-/// dropped and, for a CID font, its `/ToUnicode` is read as [`read`] reads it for a CID font
-/// without a program.
+/// The font data read as if the descriptor had no program: the program is dropped and, for a
+/// CID font, its `/ToUnicode` is read as [`read`] reads it for a CID font without a program.
+///
 pub(crate) fn without_program(
     doc: &Document,
     font: &Value,
@@ -519,10 +519,10 @@ pub(crate) fn read(
         Some(d) => program_of(doc, d)?,
         None => None,
     };
-    // D4 of S1-109 (measure `s1109_font`) and D2 of S1-155 (measures `s1155`, `s1155_cidf`): a
-    // simple `/Type1` or `/TrueType` font, or the CIDFont of a `/Type0` font, whose program has a
-    // filter gs cannot decode is read as a font without a program, as `ifpdf-content` reads it;
+    // A simple `/Type1` or `/TrueType` font, or the CIDFont of a `/Type0` font, whose program has
+    // a filter gs cannot decode is read as a font without a program, as `ifpdf-content` reads it;
     // the stream is never decoded.
+    //
     let gated = cid.is_some() || subtype == b"Type1" || subtype == b"TrueType";
     let program = match program {
         Some((stream, _)) if gated && undrawn(doc, &stream)? => None,

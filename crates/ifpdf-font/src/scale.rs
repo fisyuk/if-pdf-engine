@@ -1,6 +1,6 @@
-//! The size and matrix for FreeType, the 'bitmap/outline' threshold, the cache decision
-//! (research/25 §4.2–§4.3, §6.2, §9). The transcendental functions come from the crate `libm`
-//! (not std: the output must be the same on every system).
+//! The size and matrix for FreeType, the 'bitmap/outline' threshold, the cache decision. The
+//! transcendental functions come from the crate `libm` (not std: the output must be the same
+//! on every system).
 
 /// The result of the decomposition of §4.3: `FT_Set_Char_Size(size, size, xr, yr)` and
 /// `FT_Set_Transform(matrix)`.
@@ -24,8 +24,8 @@ pub fn nondegenerate(m: [i64; 4]) -> [i64; 4] {
     }
 }
 
-/// The device resolution per axis (rx, ry) in ppi, fractional (brief S1-78 P2a, item 1). An integer
-/// `ppi` is the same number on both axes. The cache keys and the pair count are by the axis bits.
+/// The device resolution per axis (rx, ry) in ppi, fractional. An integer `ppi` is the same number
+/// on both axes. The cache keys and the pair count are by the axis bits.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Resolution(pub [f64; 2]);
 
@@ -62,11 +62,11 @@ impl Resolution {
 }
 
 /// The decomposition of the character matrix into the size, the resolution and the residual matrix
-/// for FreeType (`research/25` §4.3). `m` is the 16.16 matrix of §4.2 (xx, xy, yx, yy), `res` is
-/// the device resolution per axis (FreeType gets their integer parts hx, hy, §4.2), `upem` is the
-/// units per em of the FreeType face. A degenerate `m` is first replaced by §4.2
-/// ([`nondegenerate`]). The resolutions are counted as integers without a limit; a result that does
-/// not fit `u32` is 0 (FreeType then takes the resolution of the other axis).
+/// for FreeType. `m` is the 16.16 matrix of §4.2 (xx, xy, yx, yy), `res` is the device resolution
+/// per axis (FreeType gets their integer parts hx, hy, §4.2), `upem` is the units per em of the
+/// FreeType face. A degenerate `m` is first replaced by §4.2 ([`nondegenerate`]). The resolutions
+/// are counted as integers without a limit; a result that does not fit `u32` is 0 (FreeType then
+/// takes the resolution of the other axis).
 ///
 /// The size is chosen so that FreeType stays within its limits: not less than 1 pt, not less than
 /// 35.4375 px per em by width, not more than 72·U by height; hinting and the FreeType roundings
@@ -149,18 +149,18 @@ pub fn decompose(m: [i64; 4], res: impl Into<Resolution>, upem: u16) -> Scaled {
 
 /// FreeType's `FT_MulFix` with a 64-bit `FT_Long` (`FT_MulFix_64`,
 /// `include/freetype/internal/ftcalc.h` 2.15.0): a·b with wraparound (`MUL_INT64`), plus 0x8000 and
-/// −1 for a negative one (`ADD_INT64`), an arithmetic shift by 16. In Rust on any platform (review
-/// S1-18, N3): on LLP64 `FT_Long` is 32-bit, and FreeType would truncate the inputs and the result.
-/// On Linux and macOS it is the same as `FT_MulFix`, on any inputs.
+/// −1 for a negative one (`ADD_INT64`), an arithmetic shift by 16. In Rust on any platform: on
+/// LLP64 `FT_Long` is 32-bit, and FreeType would truncate the inputs and the result. On Linux and
+/// macOS it is the same as `FT_MulFix`, on any inputs.
 pub(crate) fn mul_fix(a: i64, b: i64) -> i64 {
     let ab = a.wrapping_mul(b);
     ab.wrapping_add(0x8000 + (ab >> 63)) >> 16
 }
 
 /// `FT_Matrix_Multiply(a, b)` (`src/base/ftcalc.c` 2.15.0): b := a × b, the order xx, xy, yx, yy,
-/// each a sum of two [`mul_fix`] with wraparound (`ADD_LONG`); in Rust, not through FreeType
-/// (review S1-18, N3). The decomposition at one resolution on both axes does not need the product
-/// (§4.3); the function remains a check against FreeType in tests.
+/// each a sum of two [`mul_fix`] with wraparound (`ADD_LONG`); in Rust, not through FreeType. The
+/// decomposition at one resolution on both axes does not need the product (§4.3); the function
+/// remains a check against FreeType in tests.
 #[cfg(test)]
 pub(crate) fn multiply(a: [i64; 4], b: [i64; 4]) -> [i64; 4] {
     let [axx, axy, ayx, ayy] = a;
@@ -174,8 +174,8 @@ pub(crate) fn multiply(a: [i64; 4], b: [i64; 4]) -> [i64; 4] {
     ]
 }
 
-/// LLP64 (`FT_Long` is 32 bits, Windows; diff review of S1-18): FreeType will give a different
-/// answer than with 64 bits if the size request, the scale `FT_DivFix((size·res + 36)/72, upem)`
+/// LLP64 (`FT_Long` is 32 bits, Windows): FreeType will give a different answer than with 64
+/// bits if the size request, the scale `FT_DivFix((size·res + 36)/72, upem)`
 /// (`FT_Request_Metrics`) or an element of the 16.16 matrix does not fit in 32 bits. It does not
 /// depend on the glyph. A size request beyond 2³¹ is rejected by the facade itself, as FreeType
 /// does with 64 bits.
@@ -196,17 +196,17 @@ fn llp64_scale(scaled: &Scaled, upem: u16) -> Option<i128> {
 }
 
 /// [`llp64_size_overflow`] or a glyph coordinate after the scale and the matrix beyond 2³¹.
-/// `extent` is the largest modulus of the box, shift and metrics of the glyph in program units (a
-/// `NO_SCALE` load, review S1-18, N2: the `FontBBox` of a face may be zero). An estimate from
-/// above: 2·extent·scale/65 536 + 64 (26.6), after the matrix × the largest sum of the moduli of a
-/// row / 65 536; the limit is 2³¹.
+/// `extent` is the largest modulus of the box, shift and metrics of the glyph in program units
+/// (the `FontBBox` of a face may be zero). An estimate from above: 2·extent·scale/65 536 + 64
+/// (26.6), after the matrix × the largest sum of the moduli of a row / 65 536; the limit is 2³¹.
+///
 ///
 /// The factor 2 also holds the midpoints (a + b)/2 in `FT_Outline_Decompose` (`src/base/ftoutln.c`
-/// 2.15.0, lines 126, 200, 257; review N6): on LLP64 the sum of two points beyond 2³¹ would wrap,
-/// so an outline point is not farther than 2³⁰. For TrueType hinting at the limit half of 64
-/// remains, ≈ 0.5 px before the matrix: (2·extent·scale/65 536 + 64)/2 = extent·scale/65 536 + 32.
-/// A point that the byte code moved farther is not held by the estimate (a queue line about byte
-/// code on LLP64).
+/// 2.15.0, lines 126, 200, 257): on LLP64 the sum of two points beyond 2³¹ would wrap, so an
+/// outline point is not farther than 2³⁰. For TrueType hinting at the limit half of 64 remains, ≈
+/// 0.5 px before the matrix: (2·extent·scale/65 536 + 64)/2 = extent·scale/65 536 + 32. A point
+/// that the byte code moved farther is not held by the estimate.
+///
 pub fn llp64_overflow(scaled: &Scaled, upem: u16, extent: i64) -> bool {
     let Some(scale) = llp64_scale(scaled, upem) else {
         return true;

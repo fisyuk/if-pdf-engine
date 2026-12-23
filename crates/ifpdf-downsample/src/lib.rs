@@ -1,4 +1,4 @@
-//! Downsampling and recompression of the document images (brief S1-56, part 2).
+//! Downsampling and recompression of the document images.
 //!
 //! An image changes only if it is downsampled or explicitly asked to be recompressed; one
 //! result per object, by the lowest resolution among all its drawings (T1);
@@ -62,7 +62,7 @@ mod plan;
 mod scan;
 mod write;
 
-/// Error codes of `run` (brief S1-56, P2, 'API').
+/// Error codes of `run`.
 pub mod codes {
     /// Invalid plan: `target` ≤ 0, `depth` not 1, 2, 4, 8, `scale` outside 1…5000.
     pub const IMAGE_PLAN: &str = "transform.image_plan";
@@ -70,9 +70,9 @@ pub mod codes {
     pub const LIMIT: &str = "transform.limit";
     /// An inline image reads back differently from what was written (a code error, T10).
     pub const IMAGE_INLINE: &str = "transform.image_inline";
-    /// An image the step cannot convert (a D1, D2 or D4 [`crate::Reason`], brief S1-263 P6-8): the
-    /// run's error without [`crate::ImagePlan::keep_unconverted`]; with it the image is left as
-    /// written and named in [`crate::Report::kept`].
+    /// An image the step cannot convert (a D1): the run's error without
+    /// [`crate::ImagePlan::keep_unconverted`]; with it the image is left as written and named in
+    /// [`crate::Report::kept`].
     pub const IMAGE_KEPT: &str = "transform.image_kept";
 }
 
@@ -87,11 +87,11 @@ pub struct ImagePlan {
     pub reencode_dct: Reencode,
     /// Rewrite JPX without downsampling (T8, T9).
     pub reencode_jpx: bool,
-    /// Object numbers that `run` does not touch (flattened by S1-59, 'Junction', item 4).
+    /// Object numbers that `run` does not touch.
     pub skip: BTreeSet<ObjId>,
     /// Leave an image the step cannot convert (a D1, D2 or D4 [`Reason`]) as written, named in
-    /// [`Report::kept`]; false: such an image fails the run with [`codes::IMAGE_KEPT`] (brief
-    /// S1-263 P6-1, Q10).
+    /// [`Report::kept`]; false: such an image fails the run with [`codes::IMAGE_KEPT`].
+    ///
     pub keep_unconverted: bool,
 }
 
@@ -113,8 +113,8 @@ pub struct ClassRule {
 pub struct Downsample {
     /// Target resolution, ppi; > 0.
     pub target: f64,
-    /// Threshold: downsample if f = ppi / `target` is not less than f32(threshold), non-strict
-    /// (`research/24` §10.4, `resample::plan` P1).
+    /// Threshold: downsample if f = ppi / `target` is not less than f32(threshold),
+    /// non-strict.
     pub threshold: f64,
     pub kind: Kind,
 }
@@ -211,8 +211,8 @@ pub enum Reason {
     SMaskInData,
     /// Damaged: decompression gave `repairs` or `not_ready`, or it did not open (T17). Also an
     /// inline image that is to change and whose bytes cannot be replaced as one span: `EI` not at
-    /// its W·H bytes, or in the next part of `/Contents` (S1-309-P2); the second is valid (Table
-    /// 31), so its text does not say "damaged".
+    /// its W·H bytes, or in the next part of `/Contents`; the second is valid (Table 31), so its
+    /// text does not say "damaged".
     Damaged(String),
     /// Drawn on a page with an incomplete run (T1).
     IncompleteRun,
@@ -228,14 +228,14 @@ pub enum Reason {
     /// The encoder does not take the image (CCITT wider than 32 767, etc.; P1, 'Result', (v)).
     Unfit(String),
     /// Not drawn by any reader: its `/SMask` or `/Mask` stream is a shape the standard forbids
-    /// (Tables 143, 87, 5; brief S1-263 P6-8, D3), counted as `unpainted`.
+    /// (Tables 143, 87, 5), counted as `unpainted`.
     NotDrawn,
 }
 
 impl Reason {
-    /// An image the step cannot convert, refused without [`ImagePlan::keep_unconverted`] (brief
-    /// S1-263 P6-8: D1 `Jpx`, `SMaskInData`; D2 `Damaged`; D4 `FalseEi`, `Matte`,
-    /// `IncompleteRun`).
+    /// An image the step cannot convert, refused without [`ImagePlan::keep_unconverted`] (D1
+    /// `Jpx`, `SMaskInData`; D2 `Damaged`; D4 `FalseEi`, `Matte`, `IncompleteRun`).
+    ///
     pub fn refuses(&self) -> bool {
         matches!(
             self,
@@ -307,8 +307,8 @@ pub struct Report {
     pub inline: u64,
     /// JPX images that received `/ColorSpace` (T9).
     pub jpx_new_space: u64,
-    /// The notes of the `/SMask` reading the render shares (brief S1-263 P6-7): the render's
-    /// `pdf.content` texts at the mask, once each.
+    /// The notes of the `/SMask` reading the render shares: the render's `pdf.content` texts
+    /// at the mask, once each.
     pub notes: Vec<(Target, String)>,
     /// Objects freed that became unreachable (T18).
     pub freed_became: u64,
@@ -392,10 +392,10 @@ impl Default for Limits {
     }
 }
 
-/// Downsamples and recompresses the document images by the plan (brief S1-56, P2): a pass over the
-/// drawings (T1), decisions and new bytes on `&Document` (all refusals before writing), writing
-/// by one `edit_pages` transaction with release of the unreachable (T18). Without changes
-/// the document is not touched.
+/// Downsamples and recompresses the document images by the plan: a pass over the drawings (T1),
+/// decisions and new bytes on `&Document` (all refusals before writing), writing by one
+/// `edit_pages` transaction with release of the unreachable (T18). Without changes the document is
+/// not touched.
 ///
 /// # Examples
 ///
@@ -451,8 +451,8 @@ pub fn run(doc: &mut Document, plan: &ImagePlan, limits: &Limits) -> Result<Repo
     Ok(report)
 }
 
-/// The refusal of the images the step cannot convert (brief S1-263 P6-4, P6-8): the distinct D1,
-/// D2 and D4 reasons of `report.kept`, the images as places; `None` when there is none.
+/// The refusal of the images the step cannot convert: the distinct D1, D2 and D4 reasons of
+/// `report.kept`, the images as places; `None` when there is none.
 fn unconverted(report: &Report) -> Option<Error> {
     let mut reasons: Vec<String> = Vec::new();
     let mut places = Vec::new();

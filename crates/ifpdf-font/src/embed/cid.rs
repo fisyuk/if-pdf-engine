@@ -1,5 +1,5 @@
-//! CID fonts (brief S1-58, P2): the glyph set of a Type0 with a non-embedded descendant that the
-//! render draws by substitution with PDFE CJK Sans (`Substitute::Cjk`; T2, T4, T6, T9).
+//! CID fonts: the glyph set of a Type0 with a non-embedded descendant that the render draws by
+//! substitution with PDFE CJK Sans (`Substitute::Cjk`; T2, T4, T6, T9).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -54,7 +54,7 @@ pub(crate) fn glyphs(
         })
     };
     // The CID limit (`dict::CID_MAX`): above it — not embedded, before choosing the glyphs and
-    // before allocating `CIDToGIDMap` and `CIDSet` (coordinator ruling 2026-12-05, item 3).
+    // before allocating `CIDToGIDMap` and `CIDSet`.
     if let Some(&last) = seen.codes.last()
         && last > super::dict::CID_MAX
     {
@@ -136,10 +136,10 @@ pub(crate) fn glyphs(
 }
 
 /// The code spaces of the font's CMap, if all are two-byte: `ToUnicode` is written only with them —
-/// its space is consistent with the font's encoding (ISO 32000-2 §9.10.3, 'shall'; diff review of
-/// P2, D1). `Identity-H/V` — `<0000> <FFFF>`; a predefined one — by its text in `ifpdf-content`
-/// ([`predefined_two_byte`]); mixed lengths and a CMap stream (`ifpdf-content` does not give out
-/// its spaces) — `None`, `ToUnicode` is not written.
+/// its space is consistent with the font's encoding (ISO 32000-2 §9.10.3, 'shall'). `Identity-H/V`
+/// — `<0000> <FFFF>`; a predefined one — by its text in `ifpdf-content` ([`predefined_two_byte`]);
+/// mixed lengths and a CMap stream (`ifpdf-content` does not give out its spaces) — `None`,
+/// `ToUnicode` is not written.
 fn two_byte_spaces(kind: Option<&CMapKind>) -> Option<Vec<(u64, u64)>> {
     match kind {
         Some(CMapKind::IdentityH | CMapKind::IdentityV) => Some(vec![(0, 0xFFFF)]),

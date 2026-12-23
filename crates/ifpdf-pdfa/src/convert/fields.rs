@@ -1,5 +1,5 @@
-//! Fields `output_intent` and `device_defaults` (S1-60 design, "API", P4a/P4b step 4; T9–T11, T62;
-//! rows 15 and 18).
+//! Fields `output_intent` and `device_defaults` (T9–T11, T62; rows 15 and 18).
+//!
 //!
 //! - `output_intent` replaces the `GTS_PDFA1` intents of the catalog by one new intent
 //!   (`ifpdf_pdfx::output_intents`, `IntentEdit::Replace`) when the file has no PDF/A intent or
@@ -187,8 +187,8 @@ fn header(profile: &[u8], number: u8, what: &str) -> Result<(Model, [u8; 4]), Er
 /// Check the fields of `target` for part `number` before any edit.
 pub(crate) fn check(target: &super::PdfaTarget, number: u8) -> Result<Fields, Error> {
     let mut fields = Fields::default();
-    // S1-86, D10: flattening rasterizes a page and drops the marked content the structure
-    // tree refers to (ISO 19005-2, 6.7.3.3).
+    // Flattening rasterizes a page and drops the marked content the structure tree refers
+    // to (ISO 19005-2, 6.7.3.3).
     if target.flatten.is_some()
         && crate::parts::conformance(target.part) == crate::parts::Conformance::A
     {

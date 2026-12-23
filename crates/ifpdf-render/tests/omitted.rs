@@ -1,5 +1,5 @@
-//! The records of the objects a page leaves out (brief S1-254, "Tests"): kinds, masks, small
-//! pages, the contract and its exceptions.
+//! The records of the objects a page leaves out: kinds, masks, small pages, the contract and
+//! its exceptions.
 
 use std::sync::Arc;
 
@@ -41,8 +41,8 @@ fn at(content: &str, operator: &str, n: usize) -> usize {
 }
 
 /// Whether `text` holds an internal key, which no record text may hold: a census task
-/// key (`R5+`, `R9 tiling`, `R10+ (S1-20)`, `Ilya`) or a census feature key (`gs_repair`,
-/// `gs_compositor`).
+/// key (`R5+`, `R9 tiling`) or a census feature key (`gs_repair`, `gs_compositor`).
+///
 fn holds_key(text: &str) -> bool {
     let task = |word: &str| {
         word.strip_prefix('R').is_some_and(|rest| {
@@ -96,8 +96,8 @@ fn id(num: u32) -> ObjId {
     ObjId::new(num, 0)
 }
 
-/// The kinds and masks of the kinds page (brief, "Kinds", "Masks"): each record by hand from
-/// the page's numbers, its note among the page's notes, no internal key in its text.
+/// The kinds and masks of the kinds page: each record by hand from the page's numbers, its
+/// note among the page's notes, no internal key in its text.
 #[test]
 fn kinds() {
     let rendered = rendered(kinds_pdf(), &Options::new(72));
@@ -208,7 +208,7 @@ fn kinds() {
         Want {
             kind: Painted::XObject,
             reason: "resource_missing",
-            // The family's clause of a skipped operator (S1-263 P5-3: resource search).
+            // The family's clause of a skipped operator.
             clause: Some("ISO 32000-2 7.8.3"),
             bounds: None,
             object: None,
@@ -357,12 +357,12 @@ fn type3_pdf() -> Vec<u8> {
     )
 }
 
-/// The small pages (brief, "Small pages"): a path part and an empty path, a form drawn twice,
-/// the broken image in hidden content, a `/Contents` part the reader skips.
+/// The small pages: a path part and an empty path, a form drawn twice, the broken image in
+/// hidden content, a `/Contents` part the reader skips.
 #[test]
 fn small_pages() {
     // A `re` with a string operand refuses the page without the draft (a gs repair kind not
-    // drawn); under the draft it gives its own reason (`result.md`, "Deviations").
+    // drawn); under the draft it gives its own reason.
     let mut draft = Options::new(72);
     draft.draft = true;
     for (content, bounds, whole) in [
@@ -622,12 +622,12 @@ fn small_pages() {
     );
 }
 
-/// The two sets of `bytes`, what was left out and what was drawn with a repair (S1-300), along the
-/// axes of the contract, each `==` the render's
-/// at 72 ppi: resolution, threads 1 and 4 with bands of 16 rows, two passes by the memory plan
-/// and by a served plan, a kept store put by a render and served at a second one (`stored`: the
-/// store keeps the page), and its whole replay. S1-276 D0: the window leaves the axes (a window
-/// reports only what it processes); D4: a put without a window serves renders without one.
+/// The two sets of `bytes`, what was left out and what was drawn with a repair, along the axes of
+/// the contract, each `==` the render's at 72 ppi: resolution, threads 1 and 4 with bands of 16
+/// rows, two passes by the memory plan and by a served plan, a kept store put by a render and
+/// served at a second one (`stored`: the store keeps the page), and its whole replay. The window
+/// leaves the axes (a window reports only what it processes); D4: a put without a window serves
+/// renders without one.
 fn contract(bytes: Vec<u8>, stored: bool) {
     let doc = Arc::new(Document::open(Bytes::from(bytes), &Limits::default()).expect("open"));
     let page = doc.page(1).expect("page 1").expect("page");
@@ -664,8 +664,8 @@ fn contract(bytes: Vec<u8>, stored: bool) {
         assert!(calls >= 2, "{axis}: {calls} passes");
         check(axis, set);
     }
-    // Bands on the fill list, so that a render without a window puts a page record (S1-207's
-    // store cases).
+    // Bands on the fill list, so that a render without a window puts a page record.
+    //
     let kept = KeptDocument::new(Arc::clone(&doc), u64::MAX);
     let mut options = Options::new(72);
     options.threads = 4;
@@ -698,12 +698,12 @@ fn one_record(set: &Omissions, kind: Painted, bounds: Option<[f64; 4]>, object: 
     assert_eq!(got, bounds, "{record:#?}");
 }
 
-/// The repairs page of the contract (T4 of brief S1-300): drawn whole, each object with a repair:
-/// a fill in a space the page does not have, an image short of its last row, a mesh broken after
-/// its first triangle, two shows in a font whose program does not read, a tiling fill and a Type 3
-/// show that hold the first two, an annotation whose `/Rect` has no width. The Type 3 show runs
-/// down the page by its `Tm`, four glyphs of 40 pt from y = 190, so that they lie in different
-/// passes.
+/// The repairs page of the contract: drawn whole, each object with a repair: a fill in a space the
+/// page does not have, an image short of its last row, a mesh broken after its first triangle, two
+/// shows in a font whose program does not read, a tiling fill and a Type 3 show that hold the
+/// first two, an annotation whose `/Rect` has no width. The Type 3 show runs down the page by its
+/// `Tm`, four glyphs of 40 pt from y = 190, so that they lie in different passes.
+///
 fn repaired_pdf() -> Vec<u8> {
     let inner = "/Resources << /XObject << /Is 5 0 R >> >>";
     let mut mesh = b"\x00\x00\x00\x40\x00\xff\x00\x40\x00\x00\xff\x40".to_vec();
@@ -776,10 +776,10 @@ fn repaired_pdf() -> Vec<u8> {
     pdf(&objects)
 }
 
-/// The contract (brief, "Contract"): the kinds page with its masks, the tiling
-/// page (400 tiles, one record of the fill), the Type 3 page (the glyph shown twice, one
-/// record of the show with the box of the first glyph: `/FontBBox [0 0 1000 1000]` × 0.001 × 50
-/// at (20, 50)) and the repairs page.
+/// The contract: the kinds page with its masks, the tiling page (400 tiles, one record of the
+/// fill), the Type 3 page (the glyph shown twice, one record of the show with the box of the
+/// first glyph: `/FontBBox [0 0 1000 1000]` × 0.001 × 50 at (20, 50)) and the repairs page.
+///
 #[test]
 fn contract_holds() {
     contract(kinds_pdf(), true);
@@ -829,8 +829,8 @@ fn contract_holds() {
     contract(repaired, false);
 }
 
-/// The exceptions and the records run (brief, "Exceptions and the records run"): a cell no tile
-/// runs at 36 ppi, the `matrix` record and a page-level draft record.
+/// The exceptions and the records run: a cell no tile runs at 36 ppi, the `matrix` record and a
+/// page-level draft record.
 #[test]
 fn exceptions() {
     // A glyph clip of a 4 pt period at (100, 100): about 0.4 pt square, no pixel centre at 36
@@ -917,8 +917,8 @@ fn exceptions() {
     // A JPX image of e-sRGB (`colr` 20, patched into `rgb8_97_ict.jp2`, 96 × 64): a kind the engine
     // does not draw yet, its `unmodelled` record, equal at 36 and 300 ppi, in user words; its bounds
     // are the unit square under the `cm`. Without the draft, which leaves this image out with its
-    // own `draft` record. (Till S1-280 P2 the vehicle was an image with `/Matte` in a soft mask's
-    // content, under the draft; till S1-295 P1, a JPX with subsampled components. Both drawn since.)
+    // own `draft` record.
+    //
     let mut e_srgb = include_bytes!("../../ifpdf-jpx/tests/fixtures/rgb8_97_ict.jp2").to_vec();
     let colr = e_srgb.windows(5).position(|w| w == b"colr\x01").unwrap();
     e_srgb[colr + 7..colr + 11].copy_from_slice(&20u32.to_be_bytes());
@@ -947,9 +947,9 @@ fn exceptions() {
     assert!(!holds_key(&record.text), "{record:#?}");
     assert_eq!(low.omitted, high.omitted);
     // A `B` under `/BM /CompatibleOverprint`, a blend mode ISO 32000-2 11.6.3 does not name: the
-    // fill and then the stroke are drawn with and without the draft (S1-263 P4-5), nothing left
-    // out, no record, its `pdf.content` note naming 11.6.3; the same at 36 and 300 ppi. S1-276
-    // D0: a window off the page culls the `B`, so its note does not arise there.
+    // fill and then the stroke are drawn with and without the draft, nothing left out, no
+    // record, its `pdf.content` note naming 11.6.3; the same at 36 and 300 ppi. A window off the
+    // page culls the `B`, so its note does not arise there.
     let content = "/C gs 0 g 2 w 10 10 50 50 re B";
     let compatible = page_pdf(
         content,
@@ -1010,15 +1010,15 @@ fn image_pdf(entries: &str, data: &[u8], more: &[(String, Option<Vec<u8>>)]) -> 
     pdf(&objects)
 }
 
-/// Brief S1-263 P2-2: an image XObject whose external file (`/F`, ISO 32000-2, 7.3.8.2) is over
-/// what the page's image work has left is left out as D8 of S1-159 leaves out a file that gives no
-/// data, in every reading: the page drawn, the image's area blank, one `pdf.external_file` note,
-/// one `external_file` record. (a) The file longer than the work left (the refusal kept:
-/// `render.not_ready`); (b) a short file whose `/FFilter /FlateDecode` unpacks past it (the
-/// refusal kept: `render.limit`; rows painted before the limit: marks). (c) The bytes of (b)
-/// embedded: `render.limit`, a limit of the call (the skip widened to embedded data). (d), (e) The
-/// file of (a) as the image's `/SMask` and `/Mask` stream (S1-309-P2): the image left out the same
-/// way (the mask's refusal of the page kept, or the image painted without its mask).
+/// (a) The file longer than the work left (the refusal kept: `render.not_ready`); (b) a short file
+/// whose `/FFilter /FlateDecode` unpacks past it (the refusal kept: `render.limit`; rows painted
+/// before the limit: marks). (c) The bytes of (b) embedded: `render.limit`, a limit of the call
+/// (the skip widened to embedded data). (d), (e) The file of (a) as the image's `/SMask` and
+/// `/Mask` stream: the image left out the same way (the mask's refusal of the page kept, or the
+/// image painted without its mask).
+///
+///
+///
 #[test]
 fn external_image_over_the_image_work() {
     let folder = std::env::temp_dir().join(format!(
@@ -1105,11 +1105,11 @@ fn external_image_over_the_image_work() {
     );
 }
 
-/// S1-309-P2: two images under one `/SMask` whose `/F` is a name, no file specification (Table 5;
-/// gs draws no image under it, measure `images`, `m_smask_name`). Both are left out, each with its
-/// record, and the rest of the page is drawn, under the stop switch too. Catches the page refused
-/// for such a mask, and the second image without a record of its own: the list of notes holds
-/// their common text once.
+/// Two images under one `/SMask` whose `/F` is a name, no file specification (Table 5; gs draws no
+/// image under it, measure `images`, `m_smask_name`). Both are left out, each with its record, and
+/// the rest of the page is drawn, under the stop switch too. Catches the page refused for such a
+/// mask, and the second image without a record of its own: the list of notes holds their common
+/// text once.
 #[test]
 fn images_under_one_mask_without_data() {
     let image = "/Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceGray \
@@ -1158,14 +1158,14 @@ fn images_under_one_mask_without_data() {
     }
 }
 
-/// S4 of S1-280 P1: font input the standard forbids leaves its show out with the record `font`,
-/// code `pdf.content`, the note naming the clause: a TrueType program outside its format's bounds
+/// Font input the standard forbids leaves its show out with the record `font`, code
+/// `pdf.content`, the note naming the clause: a TrueType program outside its format's bounds
 /// (9.9; Type 1 with encrypted part shorter than 4 bytes), a Type 3 font without `/FontBBox`
 /// (Table 110), a vertical CID font whose `/W2` does not parse (9.7.4.3, Table 115), two CMap
-/// streams based on each other (9.7.5.3). A glyph of a
-/// font without a failed `/W2` whose position is unknown (a Helvetica show after that vertical
-/// show, no `Td` between: the text position is lost) keeps `render.unmodelled`. Each case catches
-/// its arm left on the other class, the last one every no-width refusal relabelled.
+/// streams based on each other (9.7.5.3). A glyph of a font without a failed `/W2` whose position
+/// is unknown (a Helvetica show after that vertical show, no `Td` between: the text position is
+/// lost) keeps `render.unmodelled`. Each case catches its arm left on the other class, the last
+/// one every no-width refusal relabelled.
 #[test]
 fn forbidden_font_input_is_pdf_content() {
     let descriptor = "/Type /FontDescriptor /FontName /Foo /Flags 4 /FontBBox [0 0 1000 1000] \

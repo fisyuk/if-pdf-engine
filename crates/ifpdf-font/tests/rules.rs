@@ -1,6 +1,6 @@
-//! Rules without gs through the `ifpdf-font` API (brief S1-18, A3): the §12 glyph choice (lines
-//! 128–152, 195–206 of the research/25 §19 table), the program and the map (R5), widths from the
-//! program (§13), the §6.2 threshold on a real glyph (e3 lines).
+//! Rules without gs through the `ifpdf-font` API: the §12 glyph choice (lines 128–152), the
+//! program and the map (R5), widths from the program (§13), the §6.2 threshold on a real glyph
+//! (e3 lines).
 
 mod common;
 
@@ -240,9 +240,9 @@ fn truetype_selection() {
             0x41,
             Want::Char('A'),
         ),
-        // 150, 151 — by ISO 32000-1 §9.6.6.4 (Ilya's decision 2026-11-29 'the standard beats gs'):
-        // the Nonsymbolic flag — the name table, the `/BaseFont` name does not count (gs — A);
-        // `.notdef` from `post` is drawn (gs — empty).
+        // 150, 151 — by ISO 32000-1 §9.6.6.4: the Nonsymbolic flag — the name table, the
+        // `/BaseFont` name does not count (gs — A); `.notdef` from `post` is drawn (gs — empty).
+        //
         (
             150,
             tt(ls, 32, "Symbol", &diff("65 /B")),
@@ -256,8 +256,8 @@ fn truetype_selection() {
             Want::Notdef,
         ),
         // 151 without glyph names (`post` 3.0): `.notdef` is not found in `post` — the gs rule, the
-        // code itself through the cmap (diff review of step 4, N7; measurement `K-notdef-post3`: gs
-        // — 'A').
+        // code itself through the cmap (measurement `K-notdef-post3`: gs — 'A').
+        //
         (
             151,
             FontSpec::simple(
@@ -277,12 +277,12 @@ fn truetype_selection() {
             0x7F,
             Want::Notdef,
         ),
-        // §9.6.6.4: an empty place of MacExpert (0xA8) — from StandardEncoding, `currency` (diff
-        // review of step 4, N4; gs — empty, measurement `K-fill-expert-a8`). A broken
-        // `/Differences` is input outside the standard, without filling (short re-review, N4): a
-        // base without `/Differences`, the empty place — the code itself through cmap (3,1), '¨'.
-        // gs rejects the font here and substitutes its own (measurement in `measurements.md`) —
+        // §9.6.6.4: an empty place of MacExpert (0xA8) — from StandardEncoding, `currency` (gs —
+        // empty, measurement `K-fill-expert-a8`). A broken `/Differences` is input outside the
+        // standard, without filling: a base without `/Differences`, the empty place — the code
+        // itself through cmap (3,1), '¨'. gs rejects the font here and substitutes its own —
         // queue.
+        //
         (
             153,
             tt(ls, 32, "PdfeTestSans", &expert("")),
@@ -306,11 +306,11 @@ fn type1_selection() {
     let cases: Vec<(u32, FontSpec, u8, Want)> = vec![
         (195, t1(32, "PdfeTestT1", ""), 0x41, Want::Name("B")),
         (196, t1(32, "PdfeTestT1", WIN), 0x41, Want::Name("A")),
-        // 197, 200, 203, 204, 206 — by ISO 32000-1 (Ilya's decision 2026-11-29): a dictionary
-        // without `/BaseEncoding` for an embedded font — differences from the built-in one (Table
-        // 114; gs — StandardEncoding: 197 — B, 206 — A); an encoding name also acts for Symbol
-        // (Table 111; gs — the built-in one, B); a name not in the program — `.notdef` (§9.6.6.2;
-        // gs — `uni00c0`).
+        // 197, 200, 203, 204, 206 — by ISO 32000-1: a dictionary without `/BaseEncoding` for an
+        // embedded font — differences from the built-in one (Table 114; gs — StandardEncoding:
+        // 197 — B, 206 — A); an encoding name also acts for Symbol (Table 111; gs — the built-in
+        // one, B); a name not in the program — `.notdef` (§9.6.6.2; gs — `uni00c0`).
+        //
         (
             197,
             t1(32, "PdfeTestT1", &diff("65 /H")),
@@ -367,8 +367,8 @@ fn type1_selection() {
             Want::Name("B"),
         ),
         // The StandardEncoding fill — only for TrueType (§9.6.6.4): for Type 1 the empty place
-        // MacRoman 0xB2 is `.notdef` (short re-review, N4), although `dagger` is both in the
-        // built-in encoding at 0xB2 and in StandardEncoding.
+        // MacRoman 0xB2 is `.notdef`, although `dagger` is both in the built-in encoding at
+        // 0xB2 and in StandardEncoding.
         (207, t1_dagger(""), 0xB2, Want::Name("dagger")),
         (207, t1_dagger(MAC), 0xB2, Want::Name(".notdef")),
     ];
@@ -420,9 +420,9 @@ fn programs_and_map() {
     );
     let p = program_of(unembedded("Arial,Bold")).unwrap();
     assert_eq!(p.substitute, Some("LiberationSans-Bold.ttf"));
-    // Outside the map — a substitution by flags, as gs (brief S1-41, R6; grid 1.1), including with
-    // a subset prefix and without a descriptor; the exact `Symbol`, `ZapfDingbats` — an own Type 1
-    // font (brief S1-74, R5), `ABCDEF+ZapfDingbats` — by flags, like other prefixes.
+    // Outside the map — a substitution by flags, as gs (grid 1.1), including with a subset prefix
+    // and without a descriptor; the exact `Symbol`, `ZapfDingbats` — an own Type 1 font,
+    // `ABCDEF+ZapfDingbats` — by flags, like other prefixes.
     let mut nodesc = unembedded("FooBarNoFD");
     nodesc.flags = None;
     for spec in [
@@ -458,7 +458,7 @@ fn programs_and_map() {
         "/Subtype /CIDFontType2 /BaseFont /Helvetica",
         None,
     );
-    // A non-embedded CID — PDFE CJK Sans (brief S1-41, R7).
+    // A non-embedded CID — PDFE CJK Sans.
     let program = program_of(cid).expect("non-embedded CID");
     assert_eq!(
         (program.substitute, program.how),
@@ -473,9 +473,9 @@ fn programs_and_map() {
             Some(Embed::new(key, "", data)),
         )
     };
-    // Brief S1-168, D1 (measure `s1168_bk`: `bk_tt_trunc`, `bk_empty`): a program cut at a third
-    // and an empty one are read as the same font without a program, with the fault; so is one whose
-    // table directory runs past its end (S1-280-P3f measure `p3f_s1`: `d14_junk`, `d14_dir`).
+    // A program cut at a third and an empty one are read as the same font without a program, with
+    // the fault; so is one whose table directory runs past its end.
+    //
     let twin = program_of(FontSpec::simple(
         &format!("/Subtype /TrueType /BaseFont /PdfeTestSans {WIN}"),
         32,
@@ -505,12 +505,12 @@ fn programs_and_map() {
     }
     let p = program_of(embed("FontFile", ls.clone())).unwrap();
     assert_eq!((p.format, p.mismatch), (Format::TrueType, true), "184");
-    // D14 of brief S1-280 P3, F3 (measure `p3f`: `d14_nohhea`, `d14_nohmtx`, `d14_noloca`): a
-    // program the rasteriser does not open for a table ISO 32000-2 Table 124 requires is broken
+    // A program the rasteriser does not open for a table ISO 32000-2 Table 124 requires is broken
     // input (the D13 class), by the FreeType error: `hhea` (the fixture without `hmtx`, 0x8F), `loca`
     // (0x90) and `hmtx` (`pdfetest-sans.ttf` without it, 0x93); under the version tag `typ1` a
     // program without `head` gives 0x8E, no table named (`src/base/ftobjs.c` 2.15.0,
     // `ft_lookup_PS_in_sfnt_stream`).
+    //
     for (file, data, why) in [
         ("nohmtx.ttf", fixture("nohmtx.ttf"), "hhea table missing"),
         ("noloca.ttf", fixture("noloca.ttf"), "loca table missing"),
@@ -532,7 +532,7 @@ fn programs_and_map() {
             other => panic!("{file}: {other:?}"),
         }
     }
-    // A TrueType of bitmaps only (S1-280-P3f F2, measure `p3f`, `bm_tt`): gs draws nothing of it.
+    // A TrueType of bitmaps only: gs draws nothing of it.
     let program = sfnt_of(&ls, &[b"glyf", b"loca"], &bitmap_tables());
     match program_of(embed("FontFile2", program)) {
         Err(Refusal::Broken(text)) => assert!(text.contains("bitmaps only"), "{text}"),
@@ -556,8 +556,8 @@ fn programs_and_map() {
         fonts.glyph_at(&font, u32::from(b'A'), [12 << 16, 0, 0, 12 << 16], 72)
     };
     assert_eq!(glyph_of(program), glyph_of(no_strikes));
-    // T3 of brief S1-168, D2 (measure `s1168_syn`, `mm_ne`): a non-embedded `/MMType1` is
-    // substituted as the same dictionary under `/Type1`, and its census sign is `text_type1`.
+    // A non-embedded `/MMType1` is substituted as the same dictionary under `/Type1`, and its
+    // census sign is `text_type1`.
     let mm = FontSpec::simple(&format!("/Subtype /MMType1 /BaseFont /X {WIN}"), 32, None);
     let t1 = FontSpec::simple(&format!("/Subtype /Type1 /BaseFont /X {WIN}"), 32, None);
     let features = features_of(&mm);
@@ -582,8 +582,8 @@ fn programs_and_map() {
     assert_eq!((p.format, p.matrix[0]), (Format::Cff, 1.0 / 2048.0));
 }
 
-/// A substitute has no program name (brief S1-129, U2b): a non-embedded `/Symbol` is drawn with
-/// the engine's own Type 1 file, yet `program_name` gives `None`, so `txtwrite` keeps BaseFont.
+/// A substitute has no program name: a non-embedded `/Symbol` is drawn with the engine's own
+/// Type 1 file, yet `program_name` gives `None`, so `txtwrite` keeps BaseFont.
 #[test]
 fn substitute_has_no_program_name() {
     let bytes = pdf(
@@ -600,8 +600,8 @@ fn substitute_has_no_program_name() {
 }
 
 /// GID ≥ `num_glyphs` for a CIDFontType2 — the glyph of CID 0 and the 'by the standard' entry
-/// (brief S1-41, R2; before part 3 — `GsOnly` before FreeType), also when `loca` holds the GID
-/// (S1-280-P3f F1). Catches the count raised for a CID font.
+/// (before part 3 — `GsOnly` before FreeType), also when `loca` holds the GID. Catches the
+/// count raised for a CID font.
 #[test]
 fn gid_past_num_glyphs() {
     let whole = fixture("pdfetest-sans.ttf");
@@ -618,8 +618,8 @@ fn gid_past_num_glyphs() {
         let font = first_font(&doc);
         let lib = Library::new(&Limits::default().freetype).unwrap();
         let mut fonts = Fonts::new(&doc, &lib, &Limits::default()).unwrap();
-        // A CID without a glyph (brief S1-41, R2): no notdef entry — CID 0, GID 0; gs draws glyph 0
-        // not as its own CID 0 (measurement of step 3.5) — the 'by the standard' entry.
+        // A CID without a glyph: no notdef entry — CID 0, GID 0; gs draws glyph 0 not as its own
+        // CID 0 (measurement of step 3.5) — the 'by the standard' entry.
         assert_eq!(
             fonts.pick_glyph(&font, cid).unwrap(),
             Pick { gid: 0, draw: true }
@@ -661,13 +661,13 @@ fn with_cmaps(program: &[u8], maps: &[(u16, u16, u16, u16)]) -> Vec<u8> {
     sfnt_of(program, &[b"cmap"], &[(b"cmap", table)])
 }
 
-/// A GID at `maxp.numGlyphs` that `loca` holds (S1-280-P3f F1, measure `p3f_f1`): a font read as
-/// nonsymbolic (`/Flags 4` with `/WinAnsiEncoding` and no (3,0) too) draws the glyph of the same
-/// program with its full count, also after its face was evicted, and the repair is told; a symbolic
-/// one draws glyph 0, for a composite within the count with a component past it too (the diff
-/// review's `co_sy`), and gs's reading of a font by its name keeps that bound at 0xF000 + code.
-/// Catches the count left as the program says it, raised by `/Flags` or for a symbolic font,
-/// lost on a reopen, and the symbolic bound lost with the repair.
+/// A GID at `maxp.numGlyphs` that `loca` holds: a font read as nonsymbolic (`/Flags 4` with
+/// `/WinAnsiEncoding` and no (3,0) too) draws the glyph of the same program with its full count,
+/// also after its face was evicted, and the repair is told; a symbolic one draws glyph 0, for a
+/// composite within the count with a component past it too, and gs's reading of a font by its name
+/// keeps that bound at 0xF000 + code. Catches the count left as the program says it, raised by
+/// `/Flags` or for a symbolic font, lost on a reopen, and the symbolic bound lost with the repair.
+///
 #[test]
 fn glyph_past_the_declared_count() {
     let full = fixture("pdfetest-sans.ttf");
@@ -804,10 +804,10 @@ fn widths_from_program() {
     assert!(tt.advance > 600.0 && tt.advance < 700.0, "{tt:?}");
 }
 
-/// Substitution of Symbol and ZapfDingbats (brief S1-74, R4–R5): without `/Widths` the width is
-/// from the Type 1 program in 1/1000 em — the WX of the code in the built-in encoding by the AFM
-/// `fonts/symbol/` (the program's FontMatrix, as for an embedded Type 1, not an identity one).
-/// ZapfDingbats 0x80 and 0x8D — AFM codes outside D.6 (S1-74 P3, R1): WX 390 (a89) and 334 (a96).
+/// Substitution of Symbol and ZapfDingbats: without `/Widths` the width is from the Type 1
+/// program in 1/1000 em — the WX of the code in the built-in encoding by the AFM `fonts/symbol/`
+/// (the program's FontMatrix, as for an embedded Type 1, not an identity one). ZapfDingbats 0x80
+/// and 0x8D — AFM codes outside D.6: WX 390 (a89) and 334 (a96).
 #[test]
 fn symbolic_substitute_widths_from_afm() {
     let wx = |afm: &str, code: u32| -> f64 {
@@ -840,8 +840,8 @@ fn symbolic_substitute_widths_from_afm() {
     }
 }
 
-/// The §6.2 threshold on a Liberation Sans glyph (research/25 §6.2, e3): the last point size by
-/// bitmap and the first by outline.
+/// The §6.2 threshold on a Liberation Sans glyph: the last point size by bitmap and the first
+/// by outline.
 #[test]
 fn threshold_on_real_glyphs() {
     let spec = FontSpec::simple(
@@ -949,9 +949,9 @@ fn limits_and_cache_capacity() {
     );
 }
 
-/// Assembling the glyph matrix (§4.1–§4.2) through the `research/21` §1.4 concatenation gives the
-/// same 16.16 as the direct formula FontMatrix × fs × diag(1, −1) for straight text (two paths to
-/// one answer); for a 90° rotation — a permutation.
+//
+//
+//
 #[test]
 fn char_tm_assembly() {
     for ppi in [72u32, 300, 600] {
@@ -1005,9 +1005,9 @@ fn char_tm_assembly() {
     );
 }
 
-/// The `sizes` limit of `charpath` (security review): 10⁵ glyph paths alternating two point sizes
-/// at `sizes` = 100 — `Limit` at the 101st pair change; `charpath` and `glyph_at` count with one
-/// counter.
+/// The `sizes` limit of `charpath`: 10⁵ glyph paths alternating two point sizes at `sizes` = 100
+/// — `Limit` at the 101st pair change; `charpath` and `glyph_at` count with one counter.
+///
 #[test]
 fn charpath_counts_sizes() {
     let spec = tt("pdfetest-sans.ttf", 32, "PdfeTestSans", WIN);
@@ -1046,9 +1046,9 @@ fn charpath_counts_sizes() {
     ));
 }
 
-/// Reopening a face after eviction counts into `programs` (security review): two fonts in turn with
-/// a cache for one face — `Limit`; with a cache for both faces each program is decompressed once
-/// per page, as with a single opening.
+/// Reopening a face after eviction counts into `programs`: two fonts in turn with a cache for one
+/// face — `Limit`; with a cache for both faces each program is decompressed once per page, as with
+/// a single opening.
 #[test]
 fn reopened_faces_count_programs() {
     let data = fixture("pdfetest-sans.ttf");
@@ -1095,9 +1095,9 @@ fn reopened_faces_count_programs() {
     assert_eq!(spent.programs, 2 * size, "one unpacking per font");
 }
 
-/// T1 of brief S1-168, D1: two fonts whose embedded programs are read as not embedded, drawn in
-/// turn with a cache for one face, reopen their substitute after each eviction, with the fault
-/// kept; a cache for both opens each once. Catches a reopen that refuses mid-page.
+/// Two fonts whose embedded programs are read as not embedded, drawn in turn with a cache for
+/// one face, reopen their substitute after each eviction, with the fault kept; a cache for both
+/// opens each once. Catches a reopen that refuses mid-page.
 #[test]
 fn unread_programs_reopen_their_substitute() {
     let data = fixture("pdfetest-sans.ttf");
@@ -1155,9 +1155,9 @@ fn run_length_map(len: usize, at: usize, value: [u8; 2]) -> Vec<u8> {
     out
 }
 
-/// A `CIDToGIDMap` is stored no longer than 2·65 536 bytes (security review): a map of 10⁸ bytes
-/// gives the same glyph of CID 65 535 and the same memory as a map of exactly 131 072 bytes (gs
-/// measurement: a map longer than 131 072 bytes and CID 65 535 — as with gs, `measurements.md`).
+/// A `CIDToGIDMap` is stored no longer than 2·65 536 bytes: a map of 10⁸ bytes gives the same
+/// glyph of CID 65 535 and the same memory as a map of exactly 131 072 bytes (gs measurement: a
+/// map longer than 131 072 bytes and CID 65 535 — as with gs).
 #[test]
 fn cid_to_gid_map_prefix() {
     let gid = 43u16;
@@ -1187,10 +1187,10 @@ fn cid_to_gid_map_prefix() {
     assert_eq!(probe(100_000_000), exact);
 }
 
-/// A FreeType memory budget refusal during the glyph lookup by name — `Limit`, not 'no glyph' (diff
-/// review S1-18, item 8): the name `/foo` is not from AGL, a TrueType (3, 1) looks for it in
-/// `post`, and FreeType loads the names at the first lookup. The budget is between the peak of
-/// opening the face and the memory after the lookup.
+/// A FreeType memory budget refusal during the glyph lookup by name — `Limit`, not 'no glyph': the
+/// name `/foo` is not from AGL, a TrueType (3, 1) looks for it in `post`, and FreeType loads the
+/// names at the first lookup. The budget is between the peak of opening the face and the memory
+/// after the lookup.
 #[test]
 fn name_lookup_reports_memory_limit() {
     let spec = FontSpec::simple(
@@ -1267,10 +1267,10 @@ fn pick_all(
     (results, fonts.spent(), held(&fonts, &lib))
 }
 
-/// `/Differences` (diff review S1-18, item 1): only codes 0…255 are stored — an array of 10⁴ names
-/// holds as much as its first 256; a shared `/Encoding` of N fonts is parsed and counts into `held`
-/// once — compared with N copies of the object; the choice rules (a table of 256 codes) count for
-/// each font.
+/// `/Differences`: only codes 0…255 are stored — an array of 10⁴ names holds as much as its first
+/// 256; a shared `/Encoding` of N fonts is parsed and counts into `held` once — compared with N
+/// copies of the object; the choice rules (a table of 256 codes) count for each font.
+///
 #[test]
 fn differences_held_once_and_bounded() {
     let names = |n: usize| (0..n).map(|i| format!("/g{i}")).collect::<String>();
@@ -1317,9 +1317,9 @@ fn differences_held_once_and_bounded() {
     );
 }
 
-/// The names of `/Encoding` and `/BaseEncoding` (short check S1-18, N1): with N fonts sharing an
-/// `/Encoding`, each font has a copy of the name and counts it in `held`; the reviewer's bomb — 256
-/// fonts, a name of 4 MiB — a `Limit` refusal at the default limits.
+//
+//
+//
 #[test]
 fn encoding_names_held_per_font() {
     let font = "<</Type /Font /Subtype /TrueType /BaseFont /PdfeTestSans /FirstChar 65 \
@@ -1361,9 +1361,9 @@ fn encoding_names_held_per_font() {
     }
 }
 
-/// A `CIDToGIDMap` by object (diff review S1-18, item 2): a shared map of N fonts is decompressed
-/// once per page; the work of both decompression attempts (the output of all filters in the chain)
-/// counts in `programs`, the stored beginning in `held`.
+/// A `CIDToGIDMap` by object: a shared map of N fonts is decompressed once per page; the work of
+/// both decompression attempts (the output of all filters in the chain) counts in `programs`, the
+/// stored beginning in `held`.
 #[test]
 fn cid_to_gid_map_once_per_object() {
     let size = fixture("pdfetest-sans.ttf").len() as u64;
@@ -1392,7 +1392,7 @@ fn cid_to_gid_map_once_per_object() {
         one.programs
     );
     // A filter of 128 KiB: the first attempt (budget 2·MAP_BYTES) succeeds, and its work is in the
-    // count (short check S1-18, N4).
+    // count.
     let small = 1 << 17;
     let (results, first, _) = run(1, small, &Limits::default());
     assert_eq!(results, vec![Ok(())]);
@@ -1448,8 +1448,8 @@ fn cid_to_gid_map_once_per_object() {
     );
 }
 
-/// The glyph choice memory counts in `held` (diff review S1-18, item 9): 1 000 different codes of a
-/// CID font hold at least 1 000 entries, and a `held` limit below that — `Limit`.
+/// The glyph choice memory counts in `held`: 1 000 different codes of a CID font hold at least 1
+/// 000 entries, and a `held` limit below that — `Limit`.
 #[test]
 fn picks_count_in_held() {
     let spec = FontSpec::type0(
@@ -1494,9 +1494,9 @@ fn picks_count_in_held() {
     );
 }
 
-/// An outline at a saturated origin (diff review S1-18, item 4; principle 7): the outline shift to
-/// the origin `i64::MAX`, `i64::MIN` (`Tm` 10³⁵ in the interpreter) saturates rather than
-/// overflows; at the origin (0, 0) — the same outline without a shift.
+/// An outline at a saturated origin (principle 7): the outline shift to the origin `i64::MAX`,
+/// `i64::MIN` (`Tm` 10³⁵ in the interpreter) saturates rather than overflows; at the origin (0, 0)
+/// — the same outline without a shift.
 #[test]
 fn charpath_at_saturated_origin() {
     let spec = tt("pdfetest-sans.ttf", 32, "PdfeTestSans", WIN);
@@ -1528,13 +1528,13 @@ fn charpath_at_saturated_origin() {
     assert_eq!(points(&far), expected);
 }
 
-/// T5 (brief S1-109, D4), the half of `ifpdf-font`: `tt_unk` of the measure `s1109_font`, a
-/// `/TrueType` font whose `/FontFile2` has the filter `/XXXDecode`, opens the substitute its twin
-/// without a program opens, and the stream is never decoded. A filter after a known one and
-/// another unknown name keep `pdf.unsupported`; a descendant of `/Type0` with the same stream
-/// opens what its twin without the program opens (T2 of S1-155, D2). Catches `ifpdf-font` still
-/// decoding the stream, the predicate applied beyond the measured shapes and the gate left for
-/// simple fonts.
+/// A filter after a known one and another unknown name keep `pdf.unsupported`; a descendant of
+/// `/Type0` with the same stream opens what its twin without the program opens. Catches
+/// `ifpdf-font` still decoding the stream, the predicate applied beyond the measured shapes and
+/// the gate left for simple fonts.
+///
+///
+///
 #[test]
 fn undecodable_program_opens_the_substitute_of_the_twin() {
     let dict = format!("/Subtype /TrueType /BaseFont /BCDEEE+Unknown-Regular {WIN}");
@@ -1566,8 +1566,8 @@ fn undecodable_program_opens_the_substitute_of_the_twin() {
         32,
         program("/YYYDecode")
     )));
-    // T2 of S1-155 (D2, measures `s1155`, `s1155_cidf`): a `/CIDFontType2` descendant with the
-    // same stream opens what its twin without the program opens.
+    // A `/CIDFontType2` descendant with the same stream opens what its twin without the
+    // program opens.
     let cid = "/Subtype /CIDFontType2 /BaseFont /Unknown \
                /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >>";
     let twin = program_of(FontSpec::type0("Unknown", cid, None)).unwrap();
@@ -1600,20 +1600,20 @@ fn program_of_stop(spec: FontSpec) -> Result<ifpdf_font::Program, Refusal> {
     fonts.program(&font)
 }
 
-/// T1 of brief S1-168, D1 (measures `s1168_bk`, `s1168_noopen`): the other measured shapes read as
-/// the same font without a program, with the fault: class A — a `/FontFile` without `eexec`, a
-/// `/Type1C` cut at a third, a `/CIDFontType2` and a `/CIDFontType0` cut at a third (the CJK
-/// substitute), a `/FontFile3 /OpenType` cut at a third; class B — an empty `/FontFile3 /Type1C`
-/// and `/FontFile`, a broken zlib header under `/FontFile2`, `/FontFile` and `/FontFile3 /Type1C`,
-/// and a `/FontFile3` of two fonts under `/Type1`, `/TrueType` and `/MMType1`, as `/Type1C`
-/// (S1-280-P3f measures `p3f`, `cff_two`, and `p3f_rev`, `cff_TrueType`; S1-296 measure `s296b`,
-/// `mf_mm`) and as `/OpenType` (S1-296 measure `s296`, `cff_otf_t1`, `cff_otf_tt`, `cff_otf_mm`).
-/// Two fonts under `/CIDFontType0`, as `/CIDFontType0C` (`cff_cid0`, `mf_j`) and as `/OpenType`
-/// (`cff_otf_cid0`), are class A. With the stop
-/// variant of the gs reading class A keeps `Broken` and class B opens the substitute. Another
-/// filter's decode error, and Flate data that fail after a valid zlib header, keep the refusal.
-/// Catches a shape left refused, given another substitute or a wider list, a wrong holder or key
-/// in a row, and D1 under the stop variant.
+/// The other measured shapes read as the same font without a program, with the fault: class A — a
+/// `/FontFile` without `eexec`, a `/Type1C` cut at a third, a `/CIDFontType2` and a
+/// `/CIDFontType0` cut at a third (the CJK substitute), a `/FontFile3 /OpenType` cut at a third;
+/// class B — an empty `/FontFile3 /Type1C` and `/FontFile`, a broken zlib header under
+/// `/FontFile2`, `/FontFile` and `/FontFile3 /Type1C`, and a `/FontFile3` of two fonts under
+/// `/Type1`, `/TrueType` and `/MMType1`, as `/Type1C` and as `/OpenType`. Two fonts under
+/// `/CIDFontType0`, as `/CIDFontType0C` (`cff_cid0`, `mf_j`) and as `/OpenType` (`cff_otf_cid0`),
+/// are class A. With the stop variant of the gs reading class A keeps `Broken` and class B opens
+/// the substitute. Another filter's decode error, and Flate data that fail after a valid zlib
+/// header, keep the refusal. Catches a shape left refused, given another substitute or a wider
+/// list, a wrong holder or key in a row, and D1 under the stop variant.
+///
+///
+///
 #[test]
 fn broken_program_shapes_open_the_substitute_of_the_twin() {
     let ls = fixture("pdfetest-sans.ttf");
@@ -1810,9 +1810,9 @@ fn broken_program_shapes_open_the_substitute_of_the_twin() {
         }
     }
     // Class B is `/FlateDecode` alone with a broken zlib header (`bk_flate_bad`): data of another
-    // filter that do not decode, Flate data under a chain (diff review P1, item 2), and a valid
-    // header followed by a stored block (RFC 1951 §3.2.4) and a block of the reserved type 3
-    // (§3.2.3), not measured (second diff review P1, item 1), keep the refusal.
+    // filter that do not decode, Flate data under a chain, and a valid header followed by a
+    // stored block (RFC 1951 §3.2.4) and a block of the reserved type 3 (§3.2.3), not measured,
+    // keep the refusal.
     let part = &ls[..4096];
     let mut late = vec![0x78, 0x01, 0x00];
     late.extend((part.len() as u16).to_le_bytes());
@@ -1832,8 +1832,8 @@ fn broken_program_shapes_open_the_substitute_of_the_twin() {
     }
 }
 
-/// `EBLC` and `EBDT` with glyph 1 as an 8 × 8 black square at 8 ppem (`bitmap_ttf` of
-/// `docs/tasks/S1-280-P3f/method/p3f_gen.py`).
+/// `EBLC` and `EBDT` with glyph 1 as an 8 × 8 black square at 8 ppem.
+///
 fn bitmap_tables() -> [(&'static [u8; 4], Vec<u8>); 2] {
     let glyph = [vec![8, 8, 0, 8, 8], vec![0xFF; 8]].concat();
     let ebdt = [vec![0, 2, 0, 0], glyph.clone()].concat();
@@ -1932,8 +1932,8 @@ fn sfnt_of(program: &[u8], drop: &[&[u8; 4]], add: &[(&[u8; 4], Vec<u8>)]) -> Ve
     out
 }
 
-/// A CFF of the fonts `names` (S1-280-P3f measure `p3f`, case `cff_two`; `cff1` of
-/// `docs/tasks/S1-280-P3f/method/p3f_gen.py`): each `.notdef` and a square `A` (SID 34) of width 600.
+/// A CFF of the fonts `names`: each `.notdef` and a square `A` (SID 34) of width 600.
+///
 fn cff_of(names: &[&[u8]]) -> Vec<u8> {
     fn index(items: &[Vec<u8>]) -> Vec<u8> {
         let mut out = (items.len() as u16).to_be_bytes().to_vec();
@@ -1994,7 +1994,7 @@ fn cff_of(names: &[&[u8]]) -> Vec<u8> {
 }
 
 /// `t1.pfb` with `block` inserted before `currentdict end` of its clear-text segment, the PFB
-/// segment length fixed (brief S1-168, T4).
+/// segment length fixed.
 fn t1_with(block: &[u8]) -> Vec<u8> {
     let data = fixture("t1.pfb");
     let n = u32::from_le_bytes(data[2..6].try_into().unwrap()) as usize;
@@ -2012,9 +2012,9 @@ fn t1_with(block: &[u8]) -> Vec<u8> {
     out
 }
 
-/// A Type 1 program (`t1` of `docs/tasks/S1-280-P3f/method/p3f_gen.py`): `.notdef` empty and `A`
-/// the square 150 250 300 300, both of width 600; `matrix` in the clear text, `inside` in
-/// `Private`, `after` after the glyphs, where the font dictionary is on the operand stack.
+/// A Type 1 program: `.notdef` empty and `A` the square 150 250 300 300, both of width 600;
+/// `matrix` in the clear text, `inside` in `Private`, `after` after the glyphs, where the font
+/// dictionary is on the operand stack.
 fn t1_program(matrix: &str, inside: &str, after: &str) -> Vec<u8> {
     fn encrypt(plain: &[u8], mut r: u16) -> Vec<u8> {
         [0; 4]
@@ -2084,13 +2084,13 @@ fn t1_program(matrix: &str, inside: &str, after: &str) -> Vec<u8> {
     out
 }
 
-/// A `/FontMatrix` in the encrypted part of a Type 1 program (S1-280-P3f F2, measure `p3f`): one
-/// defined in `Private` leaves the clear-text matrix (`fm_in`); one put into the font dictionary
-/// after the glyphs is its last definition, by the standard where gs takes the clear-text one
-/// (`fm_put`) or draws nothing without it (`fm_putonly`, measure `p3f_f1`); one in `Private` alone
-/// is taken, as gs (`fm_only`). Each against the program with that matrix in the clear text.
-/// Catches the encrypted matrix refused or read as the last one wherever it stands, and the note or
-/// the repair text lost.
+/// A `/FontMatrix` in the encrypted part of a Type 1 program: one defined in `Private` leaves the
+/// clear-text matrix (`fm_in`); one put into the font dictionary after the glyphs is its last
+/// definition, by the standard where gs takes the clear-text one (`fm_put`) or draws nothing
+/// without it (`fm_putonly`, measure `p3f_f1`); one in `Private` alone is taken, as gs (`fm_only`).
+/// Each against the program with that matrix in the clear text. Catches the encrypted matrix
+/// refused or read as the last one wherever it stands, and the note or the repair text lost.
+///
 #[test]
 fn encrypted_font_matrix_is_the_last_definition_of_the_font() {
     let m = |scale: &str, end: &str| format!("/FontMatrix [{scale} 0 0 {scale} 0 0] {end}\n");
@@ -2136,14 +2136,14 @@ fn encrypted_font_matrix_is_the_last_definition_of_the_font() {
     );
 }
 
-/// T4 of brief S1-168, D9 (measures `s1168_mm`, `s1168_mmy`): the blocks `wv` and `bo` of
-/// `docs/tasks/S1-168/method/s1168_p2_gen.py` in an embedded Type 1 program. `/WeightVector`, under
-/// `/Type1` and `/MMType1`, reads as the same font without a program; under the stop variant of the
-/// gs reading, every measured `/Flags` value takes the substitute of an unknown name with flags 32
-/// (S1-280-P3f measure `p3f`: 0, 4, 6, 33, 96 besides 32 and 34). `/Blend` alone under `/MMType1`
+/// `/WeightVector`, under `/Type1` and `/MMType1`, reads as the same font without a program; under
+/// the stop variant of the gs reading, every measured `/Flags` value takes the substitute of an
+/// unknown name with flags 32 (0, 4, 6, 33, 96 besides 32 and 34). `/Blend` alone under `/MMType1`
 /// opens the program. Catches `/Blend` taken as the trigger, the `/Type1` program still drawn, the
 /// stop variant drawing the font's own twin or refusing a flags value, and an MMType1 `/Blend`
 /// program still refused.
+///
+///
 #[test]
 fn weight_vector_programs_open_the_substitute_of_the_twin() {
     let wv = t1_with(b"/WeightVector [0.5 0.5] def\n");
@@ -2179,10 +2179,10 @@ fn weight_vector_programs_open_the_substitute_of_the_twin() {
     assert_eq!((p.format, p.masters, p.unread), (Format::Type1, true, None));
 }
 
-/// Diff review P2 of S1-168, remark 1 (D9 under the stop variant, measure `s1168_mmy`): two
-/// `/WeightVector` programs (`/Times-Bold`, flags 34) drawn in turn with a cache for one face
+/// Two `/WeightVector` programs (`/Times-Bold`, flags 34) drawn in turn with a cache for one face
 /// reopen, after each eviction, the substitute of an unknown name with flags 32, as on their first
 /// read. Catches a reopen that takes the font's own twin.
+///
 #[test]
 fn weight_vector_programs_reopen_the_unknown_substitute() {
     let wv = t1_with(b"/WeightVector [0.5 0.5] def\n");
@@ -2221,10 +2221,10 @@ fn weight_vector_programs_reopen_the_unknown_substitute() {
     assert!(reopened > once, "{reopened} > {once}");
 }
 
-/// F2 of brief S1-280 P3 (the 16.16 overflow of the glyph matrix; measure `p3f`, case `ov_4e4`): the
-/// path of `H` of a non-embedded Helvetica at 40 000 and 100 000 pt, whose char_tm is past 16.16,
-/// is the path at 20 000 and 25 000 pt, within 16.16, scaled by 2 and 4. Catches the overflow left
-/// refused or drawn at another scale.
+/// The path of `H` of a non-embedded Helvetica at 40 000 and 100 000 pt, whose char_tm is past
+/// 16.16, is the path at 20 000 and 25 000 pt, within 16.16, scaled by 2 and 4. Catches the
+/// overflow left refused or drawn at another scale.
+///
 #[test]
 fn glyph_past_16_16_is_the_outline_scaled() {
     let spec = FontSpec {
@@ -2266,8 +2266,8 @@ fn glyph_past_16_16_is_the_outline_scaled() {
     }
 }
 
-/// An OpenType `CFF2` program (`cff2_otf` of `docs/tasks/S1-280-P3f/method/p3f_gen.py`): glyph 1
-/// (`'A'` in `cmap` 3,1) is the 150 250 300 300 square matching `t1_program`.
+/// An OpenType `CFF2` program: glyph 1 (`'A'` in `cmap` 3,1) is the 150 250 300 300 square
+/// matching `t1_program`.
 fn cff2_otf() -> (Vec<u8>, Vec<u8>) {
     fn index2(items: &[Vec<u8>]) -> Vec<u8> {
         if items.is_empty() {
@@ -2435,9 +2435,9 @@ fn cff2_otf() -> (Vec<u8>, Vec<u8>) {
     (out, cff2)
 }
 
-/// S1-296 Step 2 (Row 4): OpenType `CFF2` under `/TrueType`, `/Type1`, and `/CIDFontType0` draws
-/// the same outline as `sq_t1`, records only Table 125 in `by_standard()`, and bare/truncated
-/// `CFF2` stays `Refusal::Broken`.
+/// OpenType `CFF2` under `/TrueType`, `/Type1`, and `/CIDFontType0` draws the same outline as
+/// `sq_t1`, records only Table 125 in `by_standard()`, and bare/truncated `CFF2` stays
+/// `Refusal::Broken`.
 #[test]
 fn open_type_cff2() {
     let (otf, bare_cff2) = cff2_otf();
@@ -2568,10 +2568,10 @@ fn open_type_cff2() {
     );
 }
 
-/// S1-296 Step 5 (Row 10a): a valid TrueType holding bitmap strikes (`EBLC`/`EBDT`) and a
-/// `.notdef`-only `glyf` outline (`nds_box` of `p3f_rev_gen.py`) produces the exact outline of the
-/// no-strikes twin (`ndo_box`) on initial open and after face-cache eviction; `bm_tt` (no `glyf`)
-/// still returns `Refusal::Broken("TrueType: no glyf table, bitmaps only")`.
+/// A valid TrueType holding bitmap strikes (`EBLC`/`EBDT`) and a `.notdef`-only `glyf` outline
+/// (`nds_box` of `p3f_rev_gen.py`) produces the exact outline of the no-strikes twin (`ndo_box`)
+/// on initial open and after face-cache eviction; `bm_tt` (no `glyf`) still returns
+/// `Refusal::Broken("TrueType: no glyf table, bitmaps only")`.
 #[test]
 fn notdef_only_truetype_with_bitmap_strikes_matches_no_strikes_twin() {
     fn build_sfnt(tables: &[(&[u8; 4], &[u8])]) -> Vec<u8> {

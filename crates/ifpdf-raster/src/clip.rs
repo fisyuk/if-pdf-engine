@@ -1,4 +1,4 @@
-//! Clipping (§5) and the cache of regions by node (brief R7).
+//! Clipping (§5) and the cache of regions by node.
 //!
 //! A new clip is the intersection of the old one with the path at the moment of `n` or of a paint
 //! operation (§5.1): rectangle to rectangle — by the 'any part' rule over the vertices (§5.2),
@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use crate::fill::{Coverage, Fill, Paint, Rule, Variant, pixels, reaches};
+use crate::fill::{Closing, Coverage, Fill, Paint, Rows, Rule, Variant, pixels_keep, reaches};
 use crate::fixed::to_fixed;
 use crate::flatten::FPoint;
 use crate::guard::Frame;
@@ -22,8 +22,8 @@ use crate::region::{Area, PixelRect, Runs};
 /// `None` — neither a path nor a current point: the clip does not change (G10). A path of a single
 /// `m` is an empty rectangle at the current point (G09).
 ///
-/// The work's [`Work::need`] covers every comparison of the build (brief S1-233 P3A): under limits
-/// of work and memory at least the need the build gives the same area and work.
+/// The work's [`Work::need`] covers every comparison of the build: under limits of work and memory
+/// at least the need the build gives the same area and work.
 pub fn clip(
     old: &Area,
     path: &Path,
@@ -35,13 +35,13 @@ pub fn clip(
     clip_with(old, path, rule, Coverage::AnyPart, flatness, frame, limits)
 }
 
-/// S1-215 P4 (B): what [`clip`] of `path` (an 'any part' clip) reads beside its old area, without
-/// building it, and the work of its counting (the plan's points as edges, as the build counts
-/// them). `None` where the build is needed for an answer: a path without subpaths (the old area
-/// stays, or a point's empty rectangle), or a plan over the `edges` limit (the build refuses
-/// where its path touches the old area). Otherwise the pixels that the box of the source path
-/// touches (§4.2 item 1, with the control points of curves), rounded outward by 'any part of a
-/// pixel', a pixel touching the box at an edge included: the area the build makes lies in it.
+/// What [`clip`] of `path` (an 'any part' clip) reads beside its old area, without building it,
+/// and the work of its counting (the plan's points as edges, as the build counts them). `None`
+/// where the build is needed for an answer: a path without subpaths (the old area stays, or a
+/// point's empty rectangle), or a plan over the `edges` limit (the build refuses where its path
+/// touches the old area). Otherwise the pixels that the box of the source path touches (§4.2 item
+/// 1, with the control points of curves), rounded outward by 'any part of a pixel', a pixel
+/// touching the box at an edge included: the area the build makes lies in it.
 pub fn clip_bound(
     path: &Path,
     flatness: f64,
@@ -72,9 +72,9 @@ fn plan_bound(plan: &Plan) -> Option<PixelRect> {
     })
 }
 
-/// As [`clip`], with the coverage rule `coverage`. [`Coverage::Center`] is the gs text clip (brief
-/// S1-18, R9; `research/25` §11.1: fill adjustment 0): the set of §5.3 with 'centre' coverage,
-/// without the rectangle of §5.2 — its rule is 'any part' by vertices.
+/// As [`clip`], with the coverage rule `coverage`. [`Coverage::Center`] is the gs text clip (fill
+/// adjustment 0): the set of §5.3 with 'centre' coverage, without the rectangle of §5.2 — its rule
+/// is 'any part' by vertices.
 pub fn clip_with(
     old: &Area,
     path: &Path,
@@ -84,9 +84,110 @@ pub fn clip_with(
     frame: &Frame,
     limits: &Limits,
 ) -> Result<Option<(Area, Work)>, Error> {
+    match start(old, path, rule, coverage, flatness, frame, limits)? {
+        Start::Same => Ok(None),
+        Start::Area(area, work) => Ok(Some((area, work))),
+        Start::Shape(shape) => shape.whole(old, frame, limits).map(Some),
+    }
+}
+
+/// What a clip by a path starts as ([`start`]).
+pub enum Start {
+    /// Neither a path nor a current point: the clip does not change.
+    Same,
+    /// The clip, found without a fill: a rectangle, or an empty set.
+    Area(Area, Work),
+    /// The set of §5.3, not filled yet.
+    Shape(Box<Shape>),
+}
+
+/// The path of a clip ready to fill the set of §5.3 whole or a part of its rows.
+///
+pub struct Shape {
+    outline: Outline,
+    rule: Rule,
+    coverage: Coverage,
+    flatness: f64,
+    /// The rows outside which the set has no pixel ([`clip_bound`]).
+    rows: (i32, i32),
+    /// The need of the comparisons made so far.
+    need: Need,
+}
+
+/// The chains that the row calls of one walk of a [`Shape`] share.
+#[derive(Default)]
+pub struct Chains(Closing);
+
+impl Shape {
+    /// The rows that the set may have pixels in, over an old clip of the outer box `outer`.
+    pub fn rows(&self, outer: &PixelRect) -> (i32, i32) {
+        (self.rows.0.max(outer.y0), self.rows.1.min(outer.y1))
+    }
+
+    /// An estimate of bytes.
+    pub fn memory(&self) -> u64 {
+        self.outline.memory()
+    }
+
+    /// The whole set inside `old`.
+    pub fn whole(&self, old: &Area, frame: &Frame, limits: &Limits) -> Result<(Area, Work), Error> {
+        let chains = &mut Chains::default();
+        let (runs, work) = self.fill(old, frame, limits, None, chains)?;
+        Ok((normalize(runs), work))
+    }
+
+    /// The set's pixels in the rows `rows` inside `old`, which holds those rows
+    /// ([`Area::holds`]).
+    pub fn part(
+        &self,
+        old: &Area,
+        frame: &Frame,
+        limits: &Limits,
+        rows: (i32, i32),
+        chains: &mut Chains,
+    ) -> Result<(Runs, Work), Error> {
+        self.fill(old, frame, limits, Some(rows), chains)
+    }
+
+    /// §5.3: the pixels of the path fill by §4, with the clip rule, inside the old clip.
+    fn fill(
+        &self,
+        old: &Area,
+        frame: &Frame,
+        limits: &Limits,
+        rows: Rows,
+        Chains(closing): &mut Chains,
+    ) -> Result<(Runs, Work), Error> {
+        let fill = Fill {
+            rule: self.rule,
+            coverage: self.coverage,
+            variant: Variant::Opaque,
+            flatness: self.flatness,
+            clip: old,
+            frame,
+            limits,
+        };
+        let window = (rows, closing);
+        let (runs, mut work, _) =
+            pixels_keep(&self.outline, &fill, Paint::Chains, None, window, true)?;
+        work.need = work.need.max(self.need);
+        Ok((runs, work))
+    }
+}
+
+/// The part of [`clip_with`] before the fill of §5.3. Of `old` it reads the kind and the outer box.
+pub fn start(
+    old: &Area,
+    path: &Path,
+    rule: Rule,
+    coverage: Coverage,
+    flatness: f64,
+    frame: &Frame,
+    limits: &Limits,
+) -> Result<Start, Error> {
     if path.is_empty() {
         let Some(point) = path.lone_point() else {
-            return Ok(None);
+            return Ok(Start::Same);
         };
         let (x, y) = frame.clamp(point);
         let (x, y) = (
@@ -99,7 +200,7 @@ pub fn clip_with(
             x1: x,
             y1: y,
         };
-        return Ok(Some((Area::Rect(empty), Work::default())));
+        return Ok(Start::Area(Area::Rect(empty), Work::default()));
     }
     let plan = plan(path, Method::Exact, flatness, frame, limits);
     // The §5.3 set of a path that does not touch the old clip (§4.2 item 2) is empty — before the
@@ -108,7 +209,7 @@ pub fn clip_with(
     let any_part = coverage == Coverage::AnyPart;
     let rect_case = any_part && matches!(old, Area::Rect(_)) && !path.is_curved();
     if !rect_case && !plan.source.is_some_and(|source| reaches(&source, old)) {
-        return Ok(Some((Area::Runs(Runs::default()), Work::default())));
+        return Ok(Start::Area(Area::Runs(Runs::default()), Work::default()));
     }
     plan.check()?;
     let mut need = Need::default();
@@ -127,33 +228,62 @@ pub fn clip_with(
             need,
             ..Work::default()
         };
-        return Ok(Some((Area::Rect(rect.intersect(old_rect)), work)));
+        return Ok(Start::Area(Area::Rect(rect.intersect(old_rect)), work));
     }
-    let (runs, mut work) = general(&outline, old, rule, coverage, flatness, frame, limits)?;
-    work.need = work.need.max(need);
-    Ok(Some((normalize(runs), work)))
-}
-
-/// §5.3: the pixels of the path fill by §4, with the clip rule, inside the old clip.
-fn general(
-    outline: &Outline,
-    old: &Area,
-    rule: Rule,
-    coverage: Coverage,
-    flatness: f64,
-    frame: &Frame,
-    limits: &Limits,
-) -> Result<(Runs, Work), Error> {
-    let fill = Fill {
+    Ok(Start::Shape(Box::new(Shape {
+        outline,
         rule,
         coverage,
-        variant: Variant::Opaque,
         flatness,
-        clip: old,
-        frame,
-        limits,
-    };
-    pixels(outline, &fill, Paint::Chains)
+        rows: plan_bound(&plan).map_or((0, 0), |bound| (bound.y0, bound.y1)),
+        need,
+    })))
+}
+
+/// The facts of a set found from its parts, taken in row order.
+#[derive(Default)]
+pub struct Facts {
+    outer: Option<PixelRect>,
+    /// The parts so far are more than one rectangle.
+    mixed: bool,
+}
+
+impl Facts {
+    /// One more part of the set, its rows below those of the parts before.
+    pub fn add(&mut self, runs: &Runs) {
+        let Some(own) = runs.bounds() else {
+            return;
+        };
+        let rect = runs.as_rect().is_some();
+        match &mut self.outer {
+            None => {
+                self.outer = Some(own);
+                self.mixed = !rect;
+            }
+            Some(outer) => {
+                self.mixed |= !rect || (own.x0, own.x1, own.y0) != (outer.x0, outer.x1, outer.y1);
+                outer.x0 = outer.x0.min(own.x0);
+                outer.x1 = outer.x1.max(own.x1);
+                outer.y1 = own.y1;
+            }
+        }
+    }
+
+    /// The area of the set: whole where it is empty or one rectangle, otherwise known in no row.
+    pub fn area(self) -> Area {
+        match self.outer {
+            None => Area::Runs(Runs::default()),
+            Some(outer) if !self.mixed => Area::Rect(outer),
+            Some(outer) => Area::Cut {
+                outer,
+                held: PixelRect {
+                    y1: outer.y0,
+                    ..outer
+                },
+                runs: Runs::default(),
+            },
+        }
+    }
 }
 
 /// A rectangle set is stored as a rectangle: in gs a clip that got one rectangle stays rectangular
@@ -208,7 +338,7 @@ fn rectangle(o: &Outline) -> Option<PixelRect> {
     })
 }
 
-/// A cache of clip regions by node (brief R7).
+/// A cache of clip regions by node.
 ///
 /// The key is the `Arc` of a node of the clip chain; an entry holds it, so the node address is not
 /// reused while the entry lives. An entry is removed when the cache stays the only owner of the

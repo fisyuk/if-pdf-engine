@@ -1,7 +1,7 @@
-//! Fill by `research/21` §4. Numbered cases are rows of the §9.3 table (`research/21`, gs 10.08.0
-//! measurements): the input, the raster and the result come from there; here they check that the
-//! rules of §1–§4 in the code give the same result as in the description. The rest are relations:
-//! two paths to one answer.
+//! Numbered cases are rows of the §9.3 table: the input, the raster and the result come from
+//! there; here they check that the rules of §1–§4 in the code give the same result as in the
+//! description. The rest are relations: two paths to one answer.
+//!
 
 use super::*;
 use crate::guard::Frame;
@@ -456,11 +456,11 @@ fn trapezoid_differs_from_rows() {
 /// pixel (row, column) and whether it is painted.
 type Known<'a> = (&'a str, &'a Page, &'a str, Summary, (i32, i32), bool);
 
-/// §4.3, clipping both ends by the range: the second edge — from the already clipped first. G19–G22
-/// are rows of §9.3 (`cm` 1/256 at 72 ppi — the matrix [1/256 0 0 −1/256 0 60] by §1.4); ra1…ra6
-/// are random 60 × 60 pt pages of the interim review: ra1, ra2 are its two cases, ra3…ra6 are from
-/// its own set of the same kind (`measurements.md`). By the earlier text each differs from gs at
-/// the named pixel (row, column).
+/// §4.3, clipping both ends by the range: the second edge — from the already clipped first. By the
+/// earlier text each differs from gs at the named pixel (row, column).
+///
+///
+///
 #[test]
 fn both_ends_cut_by_range() {
     let g = Page {
@@ -567,7 +567,7 @@ fn both_ends_cut_by_range() {
 
 /// §4.3, the new x at the range edge: t = trunc₀(((ex − sx)·d + trunc₀(h/2)) / h), not the nearest
 /// to (ex − sx)·d/h. An edge across the clip edge (cut1) and across the top and bottom of the page
-/// (cut2, cut3), 20 × 20 pt, 72 ppi; the gs answer — all pixels (`measurements.md`, section 2).
+/// (cut2, cut3), 20 × 20 pt, 72 ppi; the gs answer — all pixels.
 #[test]
 fn range_cut_formula() {
     let p = page(72, 20.0);
@@ -599,7 +599,7 @@ fn range_cut_formula() {
 /// §4.3, holding the first record: the first record of a subpath is deferred and at the end merges
 /// with the last if that is in the same row and of the same direction. Subpaths inside the page
 /// (hold1…hold3), across the clip edge (hold4) and the page edge (hold5), 20 × 20 pt, 72 ppi; the
-/// gs answer — all pixels (`measurements.md`, section 2).
+/// gs answer — all pixels.
 #[test]
 fn first_record_held() {
     let p = page(72, 20.0);
@@ -672,10 +672,10 @@ fn invisible_path_is_not_flattened() {
     assert!(!runs.is_empty() && work.edges > 200);
 }
 
-/// The `edges` limit — after §4.2 (diff review of the part 1 fixes, item 3): a path over the limit
-/// below the page does not touch the clip and gives no refusal; the same path on the page —
-/// `edges`. The box of the source path is still counted beyond the limit: the last curve goes far
-/// beyond the guard box, and the path is invisible all the same.
+/// The `edges` limit — after §4.2: a path over the limit below the page does not touch the clip
+/// and gives no refusal; the same path on the page — `edges`. The box of the source path is still
+/// counted beyond the limit: the last curve goes far beyond the guard box, and the path is
+/// invisible all the same.
 #[test]
 fn invisible_path_over_edge_limit_is_empty() {
     let p = page(72, 100.0);
@@ -783,7 +783,7 @@ impl Lcg {
 }
 
 /// Relation: `re` filled by §4 — the same pixel rectangle as the 'any part' rule of §5.2 by its
-/// vertices in `fixed` (`research/21` §5.3, last row).
+/// vertices in `fixed`.
 #[test]
 fn rect_fill_equals_any_part_rect() {
     let p = page(72, 100.0);
@@ -853,9 +853,9 @@ fn rows_and_chains_agree_on_rects() {
     }
 }
 
-/// Relation (guard box, brief R4, A2): a path of segments with points beyond ±2²³ — the same pixels
-/// as the same path clipped beforehand inside the range. The numbers are chosen so that the
-/// intersection points with the box and with the clipping rectangle are exact binary fractions.
+/// Relation (guard box): a path of segments with points beyond ±2²³ — the same pixels as the same
+/// path clipped beforehand inside the range. The numbers are chosen so that the intersection points
+/// with the box and with the clipping rectangle are exact binary fractions.
 #[test]
 fn far_points_equal_clipped_path() {
     let page = Page {
@@ -952,13 +952,13 @@ fn huge_points_keep_the_line() {
     }
 }
 
-/// Both ends of an edge far away and on different sides of the box (diff review of the part 1
-/// fixes, item 1): a 60 pt page at 72 ppi, CTM — C×4 and C×5, C = `1000000000 0 0 1000000000 0 0
-/// cm` (`research/21` §1.4: [10³⁶ 0 0 −10³⁶ 0 60] in `f32` and [+∞ 0 0 −∞ 0 60]). gs 10.08.0: `-1
-/// -1 m 1 1 l 1 -1 l h f` — the whole page, `-1 -1 m 1 1 l -1 1 l h f` — empty (`measurements.md`,
-/// section 4, rows big36d, big36e, inf3, inf4). The diagonal passes through the page corner: its
-/// intersection point with the box, computed as a fraction from the end, strayed from the line by
-/// hundreds of pixels or more, and the fill turned inside out.
+/// Both ends of an edge far away and on different sides of the box: a 60 pt page at 72 ppi, CTM —
+/// C×4 and C×5, C = `1000000000 0 0 1000000000 0 0 cm` ([10³⁶ 0 0 −10³⁶ 0 60] in `f32` and [+∞ 0 0
+/// −∞ 0 60]). gs 10.08.0: `-1 -1 m 1 1 l 1 -1 l h f` — the whole page, `-1 -1 m 1 1 l -1 1 l h f`
+/// — empty. The diagonal passes through the page corner: its intersection point with the box,
+/// computed as a fraction from the end, strayed from the line by hundreds of pixels or more, and
+/// the fill turned inside out.
+///
 #[test]
 fn far_ends_on_both_sides_keep_the_line() {
     let full = Runs::from_rect(&PixelRect {
@@ -1023,7 +1023,7 @@ fn records_counted_before_building() {
     let (path, _) = parse(&p, &format!("{CIRCLE} {} f", triangles(50)));
     let o = outline(&path, Method::Bisect, 1.0, &frame, &limits).unwrap();
     let range = Range { b: 0, end: 209 };
-    let need = count_records(&o, (range.b, range.end));
+    let need = count_records(&o, &range, (range.b, range.end));
     let mut out = Vec::new();
     walk(&o, &range, (range.b, range.end), &mut out);
     assert!(out.len() as u64 <= need);
@@ -1050,9 +1050,9 @@ fn records_counted_before_building() {
     ));
 }
 
-/// 'Centre' (`research/25` §20.6, §20.7): an edge exactly at the column centre. Trapezoids (a path
-/// without curves) paint at X_L ≤ x_c < X_R, the row-by-row variant (a path with a degenerate
-/// curve, flatness 0.5) — at L < x_c ≤ R: the same edges, the columns shifted by one.
+/// 'Centre': an edge exactly at the column centre. Trapezoids (a path without curves) paint at X_L
+/// ≤ x_c < X_R, the row-by-row variant (a path with a degenerate curve, flatness 0.5) — at L < x_c
+/// ≤ R: the same edges, the columns shifted by one.
 #[test]
 fn center_boundary_by_variant() {
     let p = page(72, 100.0);
@@ -1117,9 +1117,9 @@ fn center_coverage_relations() {
     }
 }
 
-/// A rectangle under transparency (`research/27` §17.2 item 1) builds rows only inside the clip
-/// box: `re` 10⁹ × 10⁹ pt — the same set as the page rectangle, and the work memory — by the page,
-/// not by the path; the memory limit — before allocation.
+/// A rectangle under transparency builds rows only inside the clip box: `re` 10⁹ × 10⁹ pt — the
+/// same set as the page rectangle, and the work memory — by the page, not by the path; the memory
+/// limit — before allocation.
 #[test]
 fn transparent_rect_is_built_inside_clip() {
     let p = page(72, 100.0);
@@ -1178,16 +1178,16 @@ fn twice_and_fill(content: &str, clip: Option<PixelRect>) -> ((Runs, Work, Twice
     (fill_twice(&path, &f).unwrap(), fill(&path, &f).unwrap())
 }
 
-/// Two parts with a gap 75.3…75.6 inside column 75, at y 20…40 (`method/divg_syn_b429.py`).
+/// Two parts with a gap 75.3…75.6 inside column 75, at y 20…40.
 const TWO_PARTS: &str =
     "70 20 m 75.3 20 l 75.3 40 l 70 40 l h 75.6 20 m 80 20 l 80 40 l 75.6 40 l h f";
-/// Three parts, gaps 75.2…75.4 and 75.6…75.8 inside column 75 (`method/brief_triple.py`).
+/// Three parts, gaps 75.2…75.4 and 75.6…75.8 inside column 75.
 const THREE_PARTS: &str = "70 20 m 75.2 20 l 75.2 40 l 70 40 l h 75.4 20 m 75.6 20 l 75.6 40 l \
      75.4 40 l h 75.8 20 m 80 20 l 80 40 l 75.8 40 l h f";
 
-/// Pixels of the double painting (brief S1-39, R4, A7): for two parts with a gap narrower than a
-/// pixel — one record per row (the gap column), for three — two records of the same pixel; pixels
-/// and work — as for [`fill`]; the number of distinct pixels of the list — [`Work::double`].
+/// Pixels of the double painting: for two parts with a gap narrower than a pixel — one record per
+/// row (the gap column), for three — two records of the same pixel; pixels and work — as for
+/// [`fill`]; the number of distinct pixels of the list — [`Work::double`].
 #[test]
 fn twice_lists_extra_row_hits() {
     for (content, per_row) in [(TWO_PARTS, 1), (THREE_PARTS, 2)] {
@@ -1278,11 +1278,15 @@ fn windows((b, end): (i32, i32), step: usize) -> Vec<(i32, i32)> {
     all
 }
 
-/// The nonemptiness of a cut call (brief S1-215 P4 (A)): from its runs `got` and facts `cut`, by
-/// the search over the outline `o` where they do not tell.
+/// The nonemptiness of a cut call: from its runs `got` and facts `cut`, by the search over the
+/// outline `o` where they do not tell.
 fn nonempty(o: &Outline, f: &Fill<'_>, paint: Paint, got: &Runs, cut: RowCut, w: Rows) -> bool {
-    cut.nonempty(got)
-        .unwrap_or_else(|| search_outline(o, None, f, paint, w).unwrap().0)
+    cut.nonempty(got).unwrap_or_else(|| {
+        let seen = &mut |runs: &Runs| runs.is_empty().then_some(0);
+        search_outline(o, None, f, paint, (w, None), seen)
+            .unwrap()
+            .0
+    })
 }
 
 /// A rectangle inside the box of `all` that holds none of its pixels: a corner of the box, a
@@ -1337,16 +1341,73 @@ fn late(all: &Runs, (b, end): (i32, i32)) -> Area {
     })
 }
 
-/// T-cut (brief S1-215 P2): a fill built for a row window W = [a, z) equals the uncut fill's
-/// rows inside W, every column, and its cut fact is 'the range holds a row outside W'. P4 (A): its
-/// nonemptiness, from its runs or by the search, equals the uncut runs'; the clips gain a
-/// rectangle inside the path's box that misses it (empty uncut runs) and, on the 300-row path, one
-/// column crossing it only near its end (a late round). Paths: a
-/// slanted quadrilateral of 300 rows (one long chain whose trapezoid rows differ from its row
-/// spans), a self-crossing star, two subpaths whose spans merge, a subpath whose first edge is
-/// horizontal inside the range, a curve at flatness 0.5; each by both rules, both coverages, both
-/// paints, under the page clip, a rectangle cutting the path and a set of runs; the rectangle and
-/// the zero-height path under transparency.
+/// The tall part of T-cut: a chain of 980 rows whose first and last rows carry its slanted sides,
+/// walked past a window in rounds of 64, 128, 256 and 256 rows (a cap of 16 KiB in place of
+/// [`BLOCK_BYTES`]): the window's rows equal the uncut fill's. The same for windows that follow one
+/// another with one [`Closing`], as a search's rounds do. The second path runs off the page at both
+/// ends and has a hole of 30 rows far past the first rounds: the chain above it and the one below
+/// have the same sides. Returns the number of calls.
+///
+fn a_tall_chain_in_work_blocks() -> usize {
+    let p = page(72, 1000.0);
+    let (frame, limits, clip) = (p.frame(), Limits::default(), p.clip());
+    let mut calls = 0;
+    let paths = [
+        "100 10 m 171 990 l 330 985 l 290 14 l h f",
+        "100 -10 m 171 1050 l 330 1040 l 290 -20 l h 200 520 m 210 550 l 220 520 l h f*",
+    ];
+    for (text, coverage) in paths
+        .into_iter()
+        .flat_map(|text| [(text, Coverage::AnyPart), (text, Coverage::Center)])
+    {
+        let (path, rule) = parse(&p, text);
+        let o = outline(&path, Method::Exact, 1.0, &frame, &limits).unwrap();
+        let f = Fill {
+            rule,
+            coverage,
+            variant: crate::Variant::Opaque,
+            flatness: 1.0,
+            clip: &clip,
+            frame: &frame,
+            limits: &limits,
+        };
+        let capped = || Closing {
+            block: 16 << 10,
+            ..Closing::default()
+        };
+        let mut built = |rows: Rows, closing: &mut Closing| {
+            calls += 1;
+            pixels_keep(&o, &f, Paint::Chains, None, (rows, closing), true).unwrap()
+        };
+        let (all, _, cut) = built(None, &mut capped());
+        let (b, end) = cut.rows.unwrap();
+        for w in windows((b, end), 61) {
+            let (got, ..) = built(Some(w), &mut capped());
+            assert_eq!(got, rows_of(&all, w), "{coverage:?} {w:?}");
+        }
+        // By one row: the first row of a chain is met with the ends of the chain above it at hand.
+        for step in [61, 1] {
+            let mut closing = capped();
+            for lo in (b..end).step_by(step) {
+                let w = (lo, lo + step as i32);
+                let (got, ..) = built(Some(w), &mut closing);
+                assert_eq!(got, rows_of(&all, w), "{coverage:?} {w:?}, one closing");
+            }
+        }
+    }
+    calls
+}
+
+/// T-cut: a fill built for a row window W = [a, z) equals the uncut fill's rows inside W, every
+/// column, and its cut fact is 'the range holds a row outside W'. P4 (A): its nonemptiness, from
+/// its runs or by the search, equals the uncut runs'; the clips gain a rectangle inside the path's
+/// box that misses it (empty uncut runs) and, on the 300-row path, one column crossing it only near
+/// its end (a late round). Paths: a slanted quadrilateral of 300 rows (one long chain whose
+/// trapezoid rows differ from its row spans), one of 980 rows walked in work blocks, a
+/// self-crossing star, two subpaths whose spans merge, a subpath whose first edge is horizontal
+/// inside the range, a curve at flatness 0.5; each by both rules, both coverages, both paints,
+/// under the page clip, a rectangle cutting the path and a set of runs; the rectangle and the
+/// zero-height path under transparency.
 #[test]
 fn a_row_window_builds_the_uncut_rows() {
     let p = page(72, 400.0);
@@ -1390,11 +1451,18 @@ fn a_row_window_builds_the_uncut_rows() {
                 frame: &frame,
                 limits: &limits,
             };
-            pixels_keep(&o, &f, Paint::Rows, None, None, true)
-                .unwrap()
-                .2
-                .rows
-                .unwrap()
+            pixels_keep(
+                &o,
+                &f,
+                Paint::Rows,
+                None,
+                (None, &mut Closing::default()),
+                true,
+            )
+            .unwrap()
+            .2
+            .rows
+            .unwrap()
         };
         let (b, end) = whole(&page_clip);
         let h = end - b;
@@ -1419,9 +1487,16 @@ fn a_row_window_builds_the_uncut_rows() {
                 frame: &frame,
                 limits: &limits,
             };
-            pixels_keep(&o, &f, Paint::Rows, None, None, true)
-                .unwrap()
-                .0
+            pixels_keep(
+                &o,
+                &f,
+                Paint::Rows,
+                None,
+                (None, &mut Closing::default()),
+                true,
+            )
+            .unwrap()
+            .0
         };
         let miss = missing(&all_page);
         let late = content
@@ -1443,14 +1518,22 @@ fn a_row_window_builds_the_uncut_rows() {
                             limits: &limits,
                         };
                         let (all, _, whole_cut) =
-                            pixels_keep(&o, &f, paint, None, None, true).unwrap();
+                            pixels_keep(&o, &f, paint, None, (None, &mut Closing::default()), true)
+                                .unwrap();
                         let Some((b, end)) = whole_cut.rows else {
                             continue;
                         };
                         assert!(!whole_cut.cut);
                         for w in windows((b, end), step) {
-                            let (got, _, cut) =
-                                pixels_keep(&o, &f, paint, None, Some(w), true).unwrap();
+                            let (got, _, cut) = pixels_keep(
+                                &o,
+                                &f,
+                                paint,
+                                None,
+                                (Some(w), &mut Closing::default()),
+                                true,
+                            )
+                            .unwrap();
                             calls += 1;
                             let what = (content, clip, rule, coverage, paint, w);
                             assert_eq!(got, rows_of(&all, w), "{what:?}");
@@ -1467,6 +1550,7 @@ fn a_row_window_builds_the_uncut_rows() {
             }
         }
     }
+    calls += a_tall_chain_in_work_blocks();
     // The rectangle and the zero-height path under transparency (`rect_pixels`, `zero_height`).
     for content in [
         "60 60 m 300 60 l 300 360 l 60 360 l h f",
@@ -1498,7 +1582,7 @@ fn a_row_window_builds_the_uncut_rows() {
                 assert_eq!(cut.cut, b < w.0 || end > w.1, "{content} {w:?}");
                 let any = cut
                     .nonempty(&got)
-                    .unwrap_or_else(|| fill_search(&path, &f, Some(w)).unwrap().0);
+                    .unwrap_or_else(|| fill_search(&path, &f, Some(w), None).unwrap().0);
                 assert!(any, "{content} {coverage:?} {w:?}");
             }
         }
@@ -1506,10 +1590,10 @@ fn a_row_window_builds_the_uncut_rows() {
     assert!(calls > 20_000, "{calls}");
 }
 
-/// T-need-raster, a fill (brief S1-232, step 1): its need passes at itself and refuses one less in
-/// each kind; the plan's points and the walk's records both compare with the work limit. The
-/// transparent rectangle paints without a work comparison (`rect_pixels`), so its work need is the
-/// plan's points alone (diff review P1, finding 3).
+/// T-need-raster, a fill: its need passes at itself and refuses one less in each kind; the plan's
+/// points and the walk's records both compare with the work limit. The transparent rectangle
+/// paints without a work comparison (`rect_pixels`), so its work need is the plan's points alone.
+///
 #[test]
 fn fill_need_is_the_least_room() {
     let page = page(72, 100.0);
@@ -1523,7 +1607,7 @@ fn fill_need_is_the_least_room() {
     let (rect, _) = parse(&page, "10 10 m 90 10 l 90 90 l 10 90 l h f");
     let frame = Frame::new(page.width, page.height).unwrap();
     let clip = page.clip();
-    // The centre rule's checks are a walk of their own (S1-233 P3: a glyph's outline).
+    // The centre rule's checks are a walk of their own (a glyph's outline).
     for (path, variant, coverage) in [
         (&comb, Variant::Opaque, Coverage::AnyPart),
         (&rect, Variant::Transparent, Coverage::AnyPart),
@@ -1552,11 +1636,11 @@ fn fill_need_is_the_least_room() {
     }
 }
 
-/// What a fill charges does not depend on how its records are put in order: [`Work`] of five
-/// outlines as the code before S1-237 counted it, by one comparison sort of all the records
-/// (`docs/tasks/S1-237/measurements.md`, "The charges"); each fill passes at its least room and
-/// refuses one less in each kind. The outlines: a curve, few rows with many records, many rows
-/// with few, all records in one row, few records at the two ends of 2000 rows.
+/// The outlines: a curve, few rows with many records, many rows with few, all records in one
+/// row, few records at the two ends of 2000 rows.
+///
+///
+///
 #[test]
 fn the_order_of_records_is_not_charged() {
     let teeth = |n: usize, y0: f64, y1: f64| -> String {
@@ -1632,8 +1716,8 @@ fn the_order_of_records_is_not_charged() {
     }
 }
 
-/// The order of the row records before S1-237, one comparison sort of the whole key: the oracle of
-/// [`order`].
+//
+//
 fn whole_sort(records: &[Rec]) -> Vec<Rec> {
     let mut sorted = records.to_vec();
     sorted.sort_unstable_by_key(|r| {
@@ -1673,9 +1757,9 @@ fn ordered(name: &str, records: &[Rec], rows: (i64, i64)) -> bool {
 /// its index and a random number, whether [`by_rows`] takes the list.
 type List = (&'static str, usize, (i64, i64), fn(u64, u64) -> i64, bool);
 
-/// Relation (S1-237): the distribution by row and the comparison sort of the whole list give one
-/// sequence, over lists whose L, R and edge numbers repeat; each threshold of [`by_rows`] holds at
-/// itself and not one past it.
+/// Relation: the distribution by row and the comparison sort of the whole list give one sequence,
+/// over lists whose L, R and edge numbers repeat; each threshold of [`by_rows`] holds at itself
+/// and not one past it.
 #[test]
 fn the_order_by_rows_is_the_whole_sort() {
     const N: usize = BY_ROWS_RECORDS;
@@ -1817,10 +1901,10 @@ fn the_order_by_rows_is_the_whole_sort() {
     }
 }
 
-/// Relation (S1-237) over the records the walk writes: generated outlines on a coarse grid, so that
-/// records meet, in the whole range and in windows of it. The order is the whole sort's; no
-/// record is without a direction, so records equal in the key are equal; no more records than
-/// counted, so they fit into the room reserved for the spans.
+/// Relation over the records the walk writes: generated outlines on a coarse grid, so that records
+/// meet, in the whole range and in windows of it. The order is the whole sort's; no record is
+/// without a direction, so records equal in the key are equal; no more records than counted, so
+/// they fit into the room reserved for the spans.
 #[test]
 fn the_order_of_walked_outlines_is_the_whole_sort() {
     let mut g = Lcg(1237);
@@ -1857,7 +1941,10 @@ fn the_order_of_walked_outlines_is_the_whole_sort() {
             let mut records = Vec::new();
             walk(&o, &range, (lo, hi), &mut records);
             assert!(records.iter().all(|r| r.dir != 0), "{i}");
-            assert!(records.len() as u64 <= count_records(&o, (lo, hi)), "{i}");
+            assert!(
+                records.len() as u64 <= count_records(&o, &range, (lo, hi)),
+                "{i}"
+            );
             took[usize::from(ordered("an outline", &records, (lo, hi)))] += 1;
         }
     }

@@ -1,6 +1,6 @@
-//! The group buffer link (brief S1-20, Z3). The Z3 rows of the gs 10.08.0 measurement
-//! (`z3.tsv`, `z3b.tsv`) are checked against the engine by `targets::tests::group_target_matches_gs`;
-//! the model of the group rules inside the test, with its rollbacks, went in S1-81-P7 (B10).
+//! The group buffer link.
+//!
+//!
 //!
 //! Catches: a buffer link that does not round-trip 8 → 16 → 8 bits, or that converts between one
 //! profile; axes: the profile pair (one, two) — the identity branch of the link.

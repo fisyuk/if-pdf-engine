@@ -1,8 +1,8 @@
-//! A6 (brief S1-25, part 4): the model sees edits. A document edited in memory (a new `/Contents`
-//! stream of the page and a new MediaBox) is rendered the same way as the same document after
-//! saving and reopening: `render(doc) == render(open(save(doc)))` byte for byte, with a full save.
-//! An incremental update belongs to the product (brief S1-51, T1):
-//! `pdfe-incremental/tests/render_save.rs`.
+//! The model sees edits. A document edited in memory (a new `/Contents` stream of the page and a
+//! new MediaBox) is rendered the same way as the same document after saving and reopening:
+//! `render(doc) == render(open(save(doc)))` byte for byte, with a full save. An incremental update
+//! belongs to the product: `pdfe-incremental/tests/render_save.rs`.
+//!
 mod common;
 
 use common::{Pdf, open, stream};
@@ -83,12 +83,12 @@ fn outcome(doc: &Document) -> Result<Plates, String> {
         })
 }
 
-/// Second kind of edit (diff review of part 4, item 8): the dictionary of the form stream `/X1` is
-/// edited without changing its data (the data stay `Encoded`, the source's ASCIIHex as is; a new
-/// `/Matrix`), form `/X2` is freed (`free`). The in-memory render equals the render after saving
-/// and reopening: the plates byte for byte, also when the content draws `/X2` too: a resource
-/// that refers to a missing object is an undefined name (S1-95 P2, B3), and `Do` of an undefined
-/// name with `/XObject` present is skipped with a gs repair, as gs draws it (S1-102 P1, K4).
+/// Second kind of edit: the dictionary of the form stream `/X1` is edited without changing its
+/// data (the data stay `Encoded`, the source's ASCIIHex as is; a new `/Matrix`), form `/X2` is
+/// freed (`free`). The in-memory render equals the render after saving and reopening: the plates
+/// byte for byte, also when the content draws `/X2` too: a resource that refers to a missing
+/// object is an undefined name, and `Do` of an undefined name with `/XObject` present is skipped
+/// with a gs repair, as gs draws it.
 #[test]
 fn render_sees_stream_dict_edits_and_freed_resources_as_the_saved_file() {
     let hex: String = b"1 0 0 0 k 0 0 20 10 re f"

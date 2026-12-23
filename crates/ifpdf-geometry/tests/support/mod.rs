@@ -1,4 +1,4 @@
-//! Synthetic pages of the tests, built here (brief S1-253, "Checks"): none is stored.
+//! Synthetic pages of the tests, built here: none is stored.
 #![allow(dead_code)]
 
 use ifpdf_model::{Bytes, Document};
@@ -50,7 +50,7 @@ pub fn circle(x: f64, y: f64, r: f64) -> String {
     )
 }
 
-/// The content of page S1 (brief S1-253, T1): spot ink `X`, its objects pairwise disjoint.
+/// The content of page S1: spot ink `X`, its objects pairwise disjoint.
 pub fn s1_content() -> String {
     let circle = circle(85.0, 85.0, 15.0);
     [
@@ -156,8 +156,8 @@ pub fn with_content(content: &str) -> Document {
     open(&objects)
 }
 
-/// The content of page S2 (brief S1-253, T4 and T5): strokes, text, an image and a form in the
-/// spot ink `X`, pairwise disjoint; one rectangle has its left side on `x = 200`.
+/// The content of page S2: strokes, text, an image and a form in the spot ink `X`, pairwise
+/// disjoint; one rectangle has its left side on `x = 200`.
 pub fn s2_content() -> String {
     let text = "il".repeat(40);
     [
@@ -179,7 +179,7 @@ pub fn s2_content() -> String {
         "q 3 0 0 1 20 80 cm /CX CS 1 SCN 2 w 0 0 m 20 15 l S Q".to_owned(),
         // 10: a stroke cut by a clip.
         "q 100 70 30 30 re W n /CX CS 1 SCN 6 w 90 85 m 140 85 l S Q".to_owned(),
-        // 11: the self-intersecting closed path of `research/22`'s case table, scaled up.
+        //
         "q 2 0 0 2 130 60 cm /CX CS 1 SCN 4 w 2 j 10 10 m 20 30 l 30 10 l 10 22 l 30 22 l h S Q"
             .to_owned(),
         // 12, 13: a text line of 80 glyphs in `Tr` 0 and one in `Tr` 1.

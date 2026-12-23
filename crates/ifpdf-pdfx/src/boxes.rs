@@ -1,20 +1,20 @@
-//! Boxes, annotations against boxes and `ViewerPreferences` (brief S1-53 P3v–P6, A1–A4): 15930-7
-//! §6.12, 6.17, 6.21. Pages are the leaves of the walk's page tree ([`Facts::objects`]); their
-//! dictionaries, ancestors and annotations are read through `Document::get`. `TrimBox`, `ArtBox`
-//! and `BleedBox` count only when explicit on the leaf; `MediaBox` and `CropBox` are inherited
-//! (T11; PDF Reference 1.6, table 3.27).
+//! Boxes, annotations against boxes and `ViewerPreferences`: 15930-7 §6.12, 6.17, 6.21. Pages
+//! are the leaves of the walk's page tree ([`Facts::objects`]); their dictionaries, ancestors
+//! and annotations are read through `Document::get`. `TrimBox`, `ArtBox` and `BleedBox` count
+//! only when explicit on the leaf; `MediaBox` and `CropBox` are inherited (T11; PDF Reference
+//! 1.6, table 3.27).
 //!
 //! A box, its items, an annotation's `/Rect` and the `/BleedBox` whose presence `ViewerPreferences`
-//! asks are read past a reference chain, as the document model reads them (ISO 32000-2 §7.3.10;
-//! S1-140 P1): the value is the object at the chain's end, a `null` or undefined end is absent. A
-//! box whose chain loops is no value: its page's box rules are `unchecked`, naming the loop.
+//! asks are read past a reference chain, as the document model reads them (ISO 32000-2 §7.3.10):
+//! the value is the object at the chain's end, a `null` or undefined end is absent. A box whose
+//! chain loops is no value: its page's box rules are `unchecked`, naming the loop.
 //!
 //! A page object that stands in the page tree more than once with its `/MediaBox` or `/CropBox`
 //! written differently on its paths (`Document::repeated_differing`) has no box by the standard
 //! (ISO 32000-2 Table 31 gives a page one parent); the model's reading of it is Ghostscript's, a
-//! drawing repair. Its box rules are `unchecked`, naming the first of the two keys that differs
-//! (S1-144 P1). Equal rectangles written differently count as differing; `/Rotate` and
-//! `/Resources` differing do not touch the boxes.
+//! drawing repair. Its box rules are `unchecked`, naming the first of the two keys that differs.
+//! Equal rectangles written differently count as differing; `/Rotate` and `/Resources` differing
+//! do not touch the boxes.
 use std::collections::BTreeMap;
 
 use ifpdf_conform::{Cause, Collector, Level, Place};
@@ -96,9 +96,9 @@ fn number(facts: &Facts<'_>, object: &Object) -> Option<f64> {
     }
 }
 
-/// Rectangle by key, the entry and each item read past a reference chain (ISO 32000-2 §7.3.10;
-/// S1-140 P1): absent (`null`, missing object, a chain ending at either) — `None`; not 4 numbers,
-/// a chain that loops or an unreadable entry — the reason.
+/// Rectangle by key, the entry and each item read past a reference chain (ISO 32000-2 §7.3.10):
+/// absent (`null`, missing object, a chain ending at either) — `None`; not 4 numbers, a chain
+/// that loops or an unreadable entry — the reason.
 fn rect(facts: &Facts<'_>, dict: &Dict, key: &str) -> Result<Option<Rect>, String> {
     let found = got_past(facts.doc, dict.get(key.as_bytes())).map_err(|at| {
         format!(
@@ -157,8 +157,8 @@ fn boxes(
 }
 
 /// Leaves of the page tree with their boxes, in tree order. A page object that stands in the tree
-/// more than once with `/MediaBox` or `/CropBox` written differently on its paths has no boxes
-/// (S1-144 P1).
+/// more than once with `/MediaBox` or `/CropBox` written differently on its paths has no boxes.
+///
 pub(crate) fn read(facts: &Facts<'_>) -> Vec<Page> {
     let mut nodes = BTreeMap::new();
     let repeated = facts.doc.repeated_differing();

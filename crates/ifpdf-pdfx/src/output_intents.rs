@@ -1,7 +1,7 @@
-//! The catalog's output intents: set, replace, remove (brief S1-45, R2, R3; ISO 32000-1, §14.11.5,
-//! Table 365). The writer of the output intent of `-dPDFX` and `-dPDFA` (S1-211; formerly in
-//! the document builder). It writes only the catalog's `/OutputIntents` key and a new profile stream, pushes
-//! no warning and hands over [`IntentFacts`]. Codes: `intents.spec` (the spec's strings and `/S`),
+//! The catalog's output intents: set, replace, remove (ISO 32000-1, §14.11.5, Table 365). The
+//! writer of the output intent of `-dPDFX` and `-dPDFA` (formerly in the document builder). It
+//! writes only the catalog's `/OutputIntents` key and a new profile stream, pushes no warning and
+//! hands over [`IntentFacts`]. Codes: `intents.spec` (the spec's strings and `/S`),
 //! `intents.profile` (the profile and its requirement), `intents.internal`; core errors keep their
 //! own code, with the object and offset in the text.
 use std::collections::{BTreeMap, BTreeSet};
@@ -96,8 +96,8 @@ pub enum IntentAction {
 pub enum ProfileUse {
     /// A new stream was written.
     New(ObjId),
-    /// A reference to an equal stream of the file (rule of S1-33, [`Document::profile_key`]); with
-    /// `Kept`, the profile of the kept element.
+    /// A reference to an equal stream of the file; with `Kept`, the profile of the kept element.
+    ///
     Existing(ObjId),
     /// No profile, nothing written, or `Remove`.
     None,
@@ -224,7 +224,7 @@ fn check_spec(spec: &OutputIntentSpec) -> Result<(), Error> {
         }
     }
     // `Custom` is by definition not a standard condition; otherwise the sign of a standard one is
-    // the specified registry (NPES PDF/X Application Notes v4 §2.16.4–2.16.5 per S1-42).
+    // the specified registry.
     let custom = spec.condition_identifier == "Custom";
     if (custom || spec.registry_name.is_none()) && (spec.profile.is_none() || spec.info.is_none()) {
         return Err(Error::new(
@@ -618,7 +618,7 @@ fn decode_text(bytes: &[u8]) -> String {
         .collect()
 }
 
-/// The PDF version an ICC profile version needs (brief S1-27, R5).
+/// The PDF version an ICC profile version needs.
 fn of_icc(major: u8, minor: u8) -> Version {
     let minor = match (major, minor) {
         (0..=1, _) | (2, 0..=1) => 3,
@@ -697,7 +697,7 @@ pub fn check_profile(bytes: &Arc<[u8]>, limits: &IntentLimits) -> Result<(), Err
     intake(bytes, limits).map(|_| ())
 }
 
-/// Sets, replaces or removes a catalog output intent (brief S1-45, R2).
+/// Sets, replaces or removes a catalog output intent.
 ///
 /// The new profile, if any, is checked first (`intents.profile`), then the spec
 /// (`intents.spec`); a refusal leaves the document unchanged.
@@ -711,9 +711,9 @@ pub fn check_profile(bytes: &Arc<[u8]>, limits: &IntentLimits) -> Result<(), Err
 /// end; `IfMissing` with an existing `/S` gives `Kept`; `Remove` removes the elements with `/S`
 /// (or all), and if none is left the key is removed. The new element is a direct dictionary,
 /// the array is a new direct array of the catalog; the profile is an equal stream of the file
-/// (rule
-/// S1-33) or a new `<< /N n >>`. If nothing changes (`Kept`, `NoMatch`), the document
-/// is not touched. The version is not raised (R3).
+/// or a new `<< /N n >>`. If nothing changes (`Kept`, `NoMatch`), the document is not touched.
+/// The version is not raised (R3).
+///
 pub fn edit(
     doc: &mut Document,
     edit: &IntentEdit,

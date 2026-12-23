@@ -1,8 +1,8 @@
-//! Downscale of render rows (brief S1-78 P2b, decision 1): output pixel (x, y) takes the render
-//! block [xN, xN + N) × [yN, yN + N), rows counted from the top; per plate, on ink values (0 — no
-//! ink), 8 and 16 bit alike: (Σ + ⌊N²/2⌋) div N². The right and bottom remainders are dropped: the
-//! output is ⌊W/N⌋ × ⌊H/N⌋. No standard describes it; the rule is a gs 10.08.0 measurement
-//! (`docs/tasks/S1-78/measurements.md`, sections "P2b, …").
+//! Downscale of render rows: output pixel (x, y) takes the render block [xN, xN + N) × [yN, yN +
+//! N), rows counted from the top; per plate, on ink values (0 — no ink), 8 and 16 bit alike: (Σ +
+//! ⌊N²/2⌋) div N². The right and bottom remainders are dropped: the output is ⌊W/N⌋ × ⌊H/N⌋. No
+//! standard describes it; the rule is a gs 10.08.0 measurement.
+//!
 //!
 //! The reducer sits between the render and the page writer: it adds incoming render rows into one
 //! accumulator row per plate and holds no render rows beyond it.
@@ -11,7 +11,7 @@ use ifpdf_render::{Plane, Plates, Samples};
 
 use crate::Error;
 
-/// The largest factor offered: gs draws garbage above it (brief S1-78 P2b, decision 2).
+/// The largest factor offered: gs draws garbage above it.
 pub const DOWNSCALE_MAX: u32 = 8;
 
 /// Output side of a render side `side` at factor `n` (n ≥ 1): the shared rule of
@@ -54,9 +54,9 @@ impl Sample for u16 {
     }
 }
 
-/// The most memory, bytes, the reducer holds beside the render rows (S1-94, decision 4): the
-/// sums of a block row (a `u32` per output column and plate) and the output rows of one call, at
-/// most the output page, doubled by the growth of their buffers; it does not depend on the passes.
+/// The most memory, bytes, the reducer holds beside the render rows: the sums of a block row (a
+/// `u32` per output column and plate) and the output rows of one call, at most the output page,
+/// doubled by the growth of their buffers; it does not depend on the passes.
 pub(crate) fn reserve(plates: u64, (width, height): (u32, u32), sample: u64) -> u64 {
     let rows = u64::from(height).saturating_mul(sample).saturating_mul(2);
     plates
@@ -242,7 +242,7 @@ mod tests {
         }
     }
 
-    /// The rule of the brief computed directly over the full raster.
+    //
     fn direct(raster: &[Vec<u32>], n: u32) -> Vec<Vec<u32>> {
         let (w, h) = (W / n, H / n);
         raster
@@ -294,7 +294,7 @@ mod tests {
     }
 
     /// Chunks of 1, 7 and all rows give the same output, equal to the rule computed directly over
-    /// the full raster (brief S1-78 P2b, step 1).
+    /// the full raster.
     #[test]
     fn chunks_equal_the_direct_rule() {
         for sixteen in [false, true] {

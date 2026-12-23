@@ -1,6 +1,6 @@
-//! `pdfwrite`: image keys (brief S1-56, P3): the rows of the table 'gs keys → `ImagePlan`' — the
-//! code and the plan field; type C by default, the sizes and the output filter against gs (live gs
-//! — via `gsref` if the manifest converges), warnings, a copy without keys.
+//! `pdfwrite`: image keys: the rows of the table 'gs keys → `ImagePlan`' — the code and the plan
+//! field; type C by default, the sizes and the output filter against gs (live gs — via `gsref` if
+//! the manifest converges), warnings, a copy without keys.
 
 mod common;
 
@@ -175,9 +175,9 @@ fn down(target: f64, threshold: f64, kind: Kind) -> Option<Downsample> {
     })
 }
 
-/// Table rows — an `ImagePlan` field (the defaults are the set `/default`, `research/24`
-/// §10.13.4; a threshold outside [1, 10] — 1.5 for C and 2.0 for G and M, a target below 1 — 1,
-/// §10.2).
+/// Table rows — an `ImagePlan` field (the defaults are the set `/default`; a threshold outside
+/// [1, 10] — 1.5 for C and 2.0 for G and M, a target below 1 — 1, §10.2).
+///
 #[test]
 fn rows_fill_plan() {
     assert!(plan_of("").is_none());
@@ -314,9 +314,9 @@ fn row_codes() {
     }
 }
 
-/// Type C without a key — Bicubic (`research/24` §10.13.4; M§4): 300×300 in 100 pt (216 ppi),
-/// target 105 — f = 2.057: Bicubic — 145×145, Subsample would be 150×150 (§1); target 72 — 100×100;
-/// sizes and filter — as in gs.
+/// Type C without a key — Bicubic (M§4): 300×300 in 100 pt (216 ppi), target 105 — f = 2.057:
+/// Bicubic — 145×145, Subsample would be 150×150 (§1); target 72 — 100×100; sizes and filter — as
+/// in gs.
 #[test]
 fn color_default_kind_is_bicubic() {
     let d = dir("pdfwrite_images_bicubic");
@@ -341,7 +341,7 @@ fn color_default_kind_is_bicubic() {
 }
 
 /// A target without `-d*ImageResolution` — as in gs without `-dPDFSETTINGS` (measurement: 150 for
-/// colour and gray, the help says 72; ruling 3 of S1-56, item 3): 600 ppi → the gs size.
+/// colour and gray, the help says 72): 600 ppi → the gs size.
 #[test]
 fn default_target_is_gs() {
     let d = dir("pdfwrite_images_default_target");
@@ -430,10 +430,10 @@ fn explicit_autofilter_recompresses_photo() {
     );
 }
 
-/// Brief S1-263 P6-4, P6-7 (C2): a cut Flate image above the threshold fails the run without
-/// `-difPDFKeepUnconverted`, the error naming the image, and is left as written with a warning
-/// naming it with the switch. An RGB image whose `/SMask` has `/Matte [/a 0 0]` (Table 144), under
-/// colour conversion and downsampling both: the note is printed once.
+/// A cut Flate image above the threshold fails the run without `-difPDFKeepUnconverted`, the error
+/// naming the image, and is left as written with a warning naming it with the switch. An RGB image
+/// whose `/SMask` has `/Matte [/a 0 0]` (Table 144), under colour conversion and downsampling
+/// both: the note is printed once.
 #[test]
 fn unconverted_images_and_notes() {
     let d = dir("s263_c2");

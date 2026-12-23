@@ -1,8 +1,8 @@
-//! The same bytes on all machines and builds (brief S1-25, A11, R16): the SHA-256 of the outputs of
-//! the fixed synthetics equal those written here. Checked by `cargo test -p ifpdf-cos` and by
-//! `cargo test --workspace` (in the workspace graph `flate2` has a different set of features) on
-//! macOS, Linux and Windows. A divergence is a stop (R16); an update of `flate2`, `zlib-rs`,
-//! `libz-rs-sys`, `miniz_oxide`, `png`, `hayro-*` recomputes these hashes in the same commit.
+//! The same bytes on all machines and builds: the SHA-256 of the outputs of the fixed synthetics
+//! equal those written here. Checked by `cargo test -p ifpdf-cos` and by `cargo test --workspace`
+//! (in the workspace graph `flate2` has a different set of features) on macOS, Linux and Windows. A
+//! divergence is a stop (R16); an update of `flate2`, `zlib-rs`, `libz-rs-sys`, `miniz_oxide`,
+//! `png`, `hayro-*` recomputes these hashes in the same commit.
 use ifpdf_cos::testing::{Builder, RED, Row, object_stream};
 use ifpdf_cos::{
     Bytes, Dict, File, Layout, Limits, Name, ObjId, Object, Put, SaveOptions, Store, StreamData,

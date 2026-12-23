@@ -1,8 +1,8 @@
-//! The cases of `measurements.md` of S1-61 by name: §1 (`cases` of the script), §5 (`review_cases`)
-//! and a stream without `endstream` with a readable table (`trunc_table_cases`). A byte-for-byte
-//! port of `docs/tasks/S1-61/method/s161_probe.py`; the compressed data (`xs_*`, `objstm_*`,
-//! `flate_badsum`, `cut_eof_flate_mid`) by the decoded content: the zlib of the script and
-//! `testing::zlib` compress differently.
+//! §1 (`cases` of the script), §5 (`review_cases`) and a stream without `endstream` with a readable
+//! table (`trunc_table_cases`).
+//!
+//!
+//!
 use std::collections::BTreeMap;
 
 use super::{
@@ -13,7 +13,7 @@ use super::{
 };
 use crate::testing::{zlib, zlib_unfinished};
 
-/// A case: the name of `measurements.md` and the bytes.
+//
 pub type Case = (&'static str, Vec<u8>);
 
 const HEAD: &[u8] = super::HEAD;
@@ -122,8 +122,8 @@ fn incremental(
     cat(&[base, &update])
 }
 
-/// Brief S1-95, U2: a form whose `/BBox` holds `1e2` (the shape of `exp_bbox`) and a non-stream
-/// body 8 holding `5e1`, both reachable from the catalog.
+/// A form whose `/BBox` holds `1e2` (the shape of `exp_bbox`) and a non-stream body 8 holding
+/// `5e1`, both reachable from the catalog.
 pub fn exp_bbox() -> Vec<u8> {
     let mut objs = base();
     if let Some(catalog) = objs.first_mut() {
@@ -142,8 +142,8 @@ pub fn exp_bbox() -> Vec<u8> {
     plain(objs)
 }
 
-/// Brief S1-95, U5 (`dict_gt_contents`): the content stream 5 of page 1 has its dictionary closed by
-/// one `>`; the table is correct.
+/// The content stream 5 of page 1 has its dictionary closed by one `>`; the table is correct.
+///
 pub fn body_gt() -> Vec<u8> {
     let mut objs = base();
     if let Some(content) = objs.iter_mut().find(|obj| obj.0 == 5) {
@@ -156,8 +156,8 @@ pub fn body_gt() -> Vec<u8> {
     plain(objs)
 }
 
-/// Brief S1-95, U5: page 1 (object 3) holds an unclosed string, bodies 4–6 follow; the table is
-/// correct.
+/// Page 1 (object 3) holds an unclosed string, bodies 4–6 follow; the table is correct.
+///
 pub fn body_unterm() -> Vec<u8> {
     let mut objs = base();
     if let Some(page) = objs.iter_mut().find(|obj| obj.0 == 3) {
@@ -176,9 +176,9 @@ fn under(filter: &str, data: &[u8]) -> Vec<u8> {
     }
 }
 
-/// Brief S1-95, U6: PDF 1.5, bodies 1–6 of the base direct, page 4 with `/Resources 9 0 R`; 9 is
-/// the only compressed object of the `/ObjStm` 7 with `/Filter /{objstm}`; the xref stream 8 with
-/// `/Filter /{xref}`. Data under a filter other than `FlateDecode` is not encoded.
+/// PDF 1.5, bodies 1–6 of the base direct, page 4 with `/Resources 9 0 R`; 9 is the only
+/// compressed object of the `/ObjStm` 7 with `/Filter /{objstm}`; the xref stream 8 with `/Filter
+/// /{xref}`. Data under a filter other than `FlateDecode` is not encoded.
 pub fn objstm_filter(objstm: &str, xref: &str) -> Vec<u8> {
     structural(
         &[(9, b"<< /ProcSet [/PDF] >>")],
@@ -193,11 +193,11 @@ pub fn objstm_filter(objstm: &str, xref: &str) -> Vec<u8> {
 /// tail of its dictionary.
 pub type Encode<'a> = &'a dyn Fn(&[u8]) -> (Vec<u8>, String);
 
-/// Brief S1-107, T1–T4: the file of [`objstm_filter`] by parts. Bodies 1–6 of the base and `extra`
-/// are direct, page 4 has `/Resources 9 0 R`; `members` (number, value; the numbers above 8) are
-/// the compressed objects of the `/ObjStm` 7, whose decoded bytes ([`objstm_raw`]) `objstm` encodes;
-/// the xref stream 8 holds what `xref` makes of the table in rows of `/W [1 4 2]` (the dictionary
-/// tail names `/W`). `gap` goes before the xref stream object, and `startxref` points at its start. A base
+/// The file of [`objstm_filter`] by parts. Bodies 1–6 of the base and `extra` are direct, page 4
+/// has `/Resources 9 0 R`; `members` (number, value; the numbers above 8) are the compressed
+/// objects of the `/ObjStm` 7, whose decoded bytes ([`objstm_raw`]) `objstm` encodes; the xref
+/// stream 8 holds what `xref` makes of the table in rows of `/W [1 4 2]` (the dictionary tail names
+/// `/W`). `gap` goes before the xref stream object, and `startxref` points at its start. A base
 /// body whose number is among `members` is left out.
 pub fn structural(
     members: &[(u32, &[u8])],
@@ -305,10 +305,10 @@ pub const FLATE_XREF: Encode<'static> = &|table| {
     )
 };
 
-/// Brief S1-107, T3–T4: [`structural`] whose `/ObjStm` 7 under `/FlateDecode` holds deflate data
-/// that breaks after the first `keep` decoded bytes of [`objstm_raw`]: with `error` a block of the
-/// reserved type follows them (RFC 1951 §3.2.3: BTYPE 11), so the inflater reports an error;
-/// without it the data ends there with no final block and no checksum.
+/// [`structural`] whose `/ObjStm` 7 under `/FlateDecode` holds deflate data that breaks after the
+/// first `keep` decoded bytes of [`objstm_raw`]: with `error` a block of the reserved type follows
+/// them (RFC 1951 §3.2.3: BTYPE 11), so the inflater reports an error; without it the data ends
+/// there with no final block and no checksum.
 pub fn objstm_broken(members: &[(u32, &[u8])], keep: usize, error: bool) -> Vec<u8> {
     structural(
         members,
@@ -325,7 +325,7 @@ pub fn objstm_broken(members: &[(u32, &[u8])], keep: usize, error: bool) -> Vec<
     )
 }
 
-/// The members of `os_brk_mid` (brief S1-107, T3): 9 is the `/Resources` of page 4.
+/// The members of `os_brk_mid`: 9 is the `/Resources` of page 4.
 pub const BROKEN_MEMBERS: [(u32, &[u8]); 4] = [
     (9, b"<< /ProcSet [/PDF] >>"),
     (10, b"90"),
@@ -333,8 +333,8 @@ pub const BROKEN_MEMBERS: [(u32, &[u8]); 4] = [
     (12, b"<< /A 1 /B [2 3] >>"),
 ];
 
-/// `os_brk_mid` (brief S1-107, T3): the data of the `/ObjStm` breaks with an inflater error after
-/// the compressed object 10 and the line feed that follows it; 11 and 12 are beyond the break.
+/// `os_brk_mid`: the data of the `/ObjStm` breaks with an inflater error after the compressed
+/// object 10 and the line feed that follows it; 11 and 12 are beyond the break.
 pub fn os_brk_mid() -> Vec<u8> {
     objstm_broken(&BROKEN_MEMBERS, objstm_upto(&BROKEN_MEMBERS, 1) + 1, true)
 }
@@ -1193,9 +1193,9 @@ pub fn all() -> Vec<Case> {
     [rebuild_cases(), section1(), section5(), trunc_table()].concat()
 }
 
-/// The cases of S1-133 P1, not part of [`all`]: an xref stream whose `/Index` lists a number above
-/// its `/Size` (ISO 32000-2 Table 15, Table 17); the data of the xref stream and of the object
-/// stream with a wrong adler32.
+/// An xref stream whose `/Index` lists a number above its `/Size` (ISO 32000-2 Table 15, Table
+/// 17); the data of the xref stream and of the object stream with a wrong adler32.
+///
 pub fn size_adler32() -> Vec<Case> {
     vec![
         (
@@ -1230,8 +1230,8 @@ fn update(base: &[u8], num: u32, value: &[u8]) -> Vec<u8> {
     cat(&[base, &update])
 }
 
-/// The write cases of P2 (S1-61, brief P2, step 4, and the diff review of P2); they are not part of
-/// [`all`].
+/// The write cases of P2; they are not part of [`all`].
+///
 pub fn save_p2() -> Vec<Case> {
     let objs = base();
     let catalog = |objs: &[Obj], extra: &str| {
@@ -1261,13 +1261,13 @@ pub fn save_p2() -> Vec<Case> {
         }
         .build()
     };
-    // The linearization dictionary as the first body (diff review of P2, item 2).
+    // The linearization dictionary as the first body.
     let lin = || {
         let dict = b"<< /Linearized 1 /L 0 /H [0 0] /O 3 /E 0 /N 2 /T 0 >>".to_vec();
         [vec![(7, 0, dict)], objs.clone()].concat()
     };
     vec![
-        // Diff review of P2, item 1: a dead 5 without `endobj`, a live 5 of the append — clean.
+        // A dead 5 without `endobj`, a live 5 of the append — clean.
         (
             "dead5_noendobj",
             update(&no_endobj(5, objs.clone()), 5, &stream(C1, b"", None)),

@@ -1,4 +1,4 @@
-# Карта невстроенных шрифтов (бриф S1-18, Р5; решение Ильи 2026-11-28, вариант (1)).
+# Карта невстроенных шрифтов (решение 2026-11-28, вариант (1)).
 # «имя файл»: точное /BaseFont → TTF из liberation-2.1.5. Одна таблица для движка и gsref.
 Helvetica LiberationSans-Regular.ttf
 Arial LiberationSans-Regular.ttf

@@ -1,7 +1,7 @@
-//! Reading the stream of mesh shadings 4–7 (`research/26` §11.1–11.2, §11.4, §12.1): numbers most
-//! significant bit first, the flag — from a new byte, after a vertex — byte alignment; coordinates
-//! and components — by `Decode` in `f64`, then `f32`. Here only parsing: the conversion to `fixed`,
-//! the vertex colour and drawing — [`draw`].
+//! Reading the stream of mesh shadings 4–7: numbers most significant bit first, the flag — from a
+//! new byte, after a vertex — byte alignment; coordinates and components — by `Decode` in `f64`,
+//! then `f32`. Here only parsing: the conversion to `fixed`, the vertex colour and drawing —
+//! [`draw`].
 
 use super::color::{Col, Funcs};
 use super::num::{self, P};
@@ -215,9 +215,9 @@ impl<'a> FreeForm<'a> {
     }
 }
 
-/// A row of a type 5 lattice (§11.4) without a `Vec` per vertex (R13; diff review of part 3, item
-/// 1): the device points and the colour components in a row, `n` per vertex. The capacity is
-/// exactly a row, allocated once ([`lattice_memory`]).
+/// A row of a type 5 lattice (§11.4) without a `Vec` per vertex (R13): the device points and the
+/// colour components in a row, `n` per vertex. The capacity is exactly a row, allocated once
+/// ([`lattice_memory`]).
 pub(crate) struct Row {
     pub(crate) points: Vec<P>,
     pub(crate) comps: Vec<f32>,
@@ -289,9 +289,9 @@ impl<'a> Lattice<'a> {
     }
 
     /// The next row — into `row` (the points — through `to_p`); after the full rows — `End`, if
-    /// less than a vertex is left after them. Otherwise, once, the cut row, as gs draws it (S1-309
-    /// measure `p1b`, `cut_*_st`): the vertices read, then the one of the row above, `above`, in
-    /// the place of the first vertex not read, where the row ends; after it `Broken`.
+    /// less than a vertex is left after them. Otherwise, once, the cut row, as gs draws it: the
+    /// vertices read, then the one of the row above, `above`, in the place of the first vertex not
+    /// read, where the row ends; after it `Broken`.
     pub(crate) fn next_row(
         &mut self,
         row: &mut Row,
@@ -471,7 +471,7 @@ pub(crate) struct Palette {
     pub(crate) width: usize,
     pub(crate) hival: u8,
     /// A record — b/255 without clamping to the space, as gs (an ICCBased base with `/Range` not
-    /// [0, 1], diff review of S1-28, item 1).
+    /// [0, 1]).
     pub(crate) raw: bool,
 }
 
@@ -492,9 +492,9 @@ fn palette_comps(p: &Palette, index: usize, ranges: &[(f32, f32)]) -> Vec<f32> {
         .collect()
 }
 
-/// The `Background` colour of Indexed (diff review of part 3, item 7; gs measurement): the index —
-/// the `trunc` of the number, clamped to [0, `hival`] (for a vertex outside the table — an error,
-/// §10.2).
+/// The `Background` colour of Indexed (gs measurement): the index — the `trunc` of the number,
+/// clamped to [0, `hival`] (for a vertex outside the table — an error, §10.2).
+///
 pub(crate) fn palette_entry(p: &Palette, value: f32, ranges: &[(f32, f32)]) -> Vec<f32> {
     let index = value.trunc().clamp(0.0, f32::from(p.hival)) as usize;
     palette_comps(p, index, ranges)
@@ -528,8 +528,8 @@ fn vertex_col(
         };
         f.colors.changed = false;
         let col = f.colors.at(t);
-        // Types 4, 5: gs clamps a vertex only for type 4 with one function (measurement S1-28 t45,
-        // L-r4); for type 5 and an array — no. We draw by the standard.
+        // Types 4, 5: gs clamps a vertex only for type 4 with one function; for type 5 and an
+        // array — no. We draw by the standard.
         if f.colors.changed && f.colors.free_vertices && f.by_standard.is_none() {
             f.by_standard = Some(VERTEX_BY_STANDARD);
         }
@@ -571,9 +571,9 @@ pub(crate) fn draw(
     palette: Option<&Palette>,
 ) -> Option<&'static str> {
     // gs does not clamp the function value at a vertex for type 5 and a function array; for
-    // DeviceGray and DeviceRGB the conversion to the device clamps itself — no difference from gs
-    // (measurement S1-28 t45, `measurements.md` §9), `pdf.by_standard` is not needed (diff review,
-    // item 8).
+    // DeviceGray and DeviceRGB the conversion to the device clamps itself — no difference from gs,
+    // `pdf.by_standard` is not needed.
+    //
     f.colors.free_vertices = matches!(mesh.kind, 4 | 5)
         && (mesh.kind == 5 || matches!(f.colors.funcs, Funcs::Many(_)))
         && !matches!(
@@ -837,10 +837,10 @@ mod tests {
         assert_eq!(rows.next_row(&mut row, &above, &mut to_p), Next::End);
         assert!(Lattice::new(&l, &data, 2_147_483_647).is_err());
         assert!(Lattice::new(&l, &data, 1).is_err());
-        // A cut row (T2 of brief S1-309 P1) against the same row whole: 9 bytes, a row of 2 (6)
-        // and a vertex more (3); 13 bytes, a row of 3 (9), a vertex more and a byte of the next. It
-        // is that vertex and the second one of the row above, whatever a full row holds, and it
-        // comes once.
+        // A cut row against the same row whole: 9 bytes, a row of 2 (6) and a vertex more (3); 13
+        // bytes, a row of 3 (9), a vertex more and a byte of the next. It is that vertex and the
+        // second one of the row above, whatever a full row holds, and it comes once.
+        //
         let data: [u8; 18] = std::array::from_fn(|i| 14 * i as u8);
         for (width, short) in [(2, 9), (3, 13)] {
             let mut whole = Lattice::new(&l, &data[..6 * width], width).unwrap();

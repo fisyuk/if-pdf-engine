@@ -1,5 +1,5 @@
-//! Chains of references (S1-249; ISO 32000-1, 7.3.10): a file whose references each lead through two
-//! more objects is judged and converted as the same file without them.
+//! Chains of references (ISO 32000-1, 7.3.10): a file whose references each lead through two more
+//! objects is judged and converted as the same file without them.
 mod common;
 
 use common::content::{catalogued, file, form, report, stream};
@@ -118,8 +118,8 @@ fn convert(bytes: &[u8], part: &'static Part, policy: Policy) -> Result<Converte
         .map_err(|error| error.message)
 }
 
-/// The annotation of the false claim of S1-246: `/Annots` lists it behind two references, and its
-/// own keys stand behind two.
+/// `/Annots` lists it behind two references, and its own keys stand behind two.
+///
 fn annotated(entry: &str) -> Vec<u8> {
     file(
         "",

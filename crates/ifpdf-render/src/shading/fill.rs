@@ -1,7 +1,7 @@
-//! The fill of shading pieces on the device (`research/26` §4.2, §5): the centre rule, the linear
-//! fill of a trapezoid and a triangle in integers (a 31-bit colour fraction), the edge band in
-//! 'wedge mode' and solid polygons. A pixel is written only if it is in the region (`Area`) and in
-//! the rectangle `R` (§3.2).
+//! The fill of shading pieces on the device: the centre rule, the linear fill of a trapezoid and a
+//! triangle in integers (a 31-bit colour fraction), the edge band in 'wedge mode' and solid
+//! polygons. A pixel is written only if it is in the region (`Area`) and in the rectangle `R`
+//! (§3.2).
 
 use ifpdf_raster::{Area, PixelRect};
 
@@ -16,16 +16,16 @@ pub(crate) struct Canvas<'a> {
     pub(crate) target: &'a mut Target,
     pub(crate) region: &'a Area,
     /// The drawing rectangle in pixels: `R` (§3.2), for an eligible draw of a window cut to the
-    /// window's held area H (brief S1-230 P1, D1, D2). Every writer clips its rows and columns to
-    /// it; the layout (the subdivision, the cuts and trims) keeps `R` (`Filler::r`).
+    /// window's held area H. Every writer clips its rows and columns to it; the layout (the
+    /// subdivision, the cuts and trims) keeps `R` (`Filler::r`).
     pub(crate) r: PixelRect,
-    /// The drawing rectangle uncut by the window: `R` (brief S1-230 P1, D1). The uncut operations
-    /// ([`Canvas::uncut`]) draw with it.
+    /// The drawing rectangle uncut by the window: `R`. The uncut operations ([`Canvas::uncut`])
+    /// draw with it.
     pub(crate) uncut: PixelRect,
     /// The uncut operations begun and not ended ([`Canvas::uncut`]).
     pub(crate) whole: u32,
     /// An uncut operation wrote pixels: in a window that misses the draw its `pixels` are not 0,
-    /// and it keeps no record (S1-238 (G)).
+    /// and it keeps no record.
     pub(crate) uncut_drew: bool,
     /// The plane is drawn (overprint at OPM 0, §10.3).
     pub(crate) drawn: Vec<bool>,
@@ -34,8 +34,8 @@ pub(crate) struct Canvas<'a> {
     /// The remainder of the page `pixels` limit.
     pub(crate) left: u64,
     /// The 'smooth colour' mask: writing a shading of types 2 and 3 clears the bit, of types 1, 4–7
-    /// — sets its own source (brief S1-19, R12). Under the compositor — `None`: the segments go
-    /// into its buffer, it does not keep the mask (as for images, `image::write`).
+    /// — sets its own source. Under the compositor — `None`: the segments go into its buffer, it
+    /// does not keep the mask (as for images, `image::write`).
     pub(crate) smooth: bool,
     /// The 'smooth colour' source of this shading's writing; `None` — types 2 and 3.
     pub(crate) source: Option<crate::Smooth>,
@@ -44,37 +44,37 @@ pub(crate) struct Canvas<'a> {
     pub(crate) limit: u64,
     /// Written before this shading (for the error text).
     pub(crate) before: u64,
-    /// Compositor (brief S1-20, step 5g): the segments — into its top buffer, not into the planes;
-    /// the object is started (`compose_shading_begin`).
+    /// Compositor: the segments — into its top buffer, not into the planes; the object is started
+    /// (`compose_shading_begin`).
     pub(crate) compose: Option<&'a mut Compose>,
     /// The per-pixel colours of a segment for the compositor.
     pub(crate) row: Vec<u8>,
-    /// The segments of a row, kept between rows (brief S1-193: no allocation per row).
+    /// The segments of a row, kept between rows (no allocation per row).
     pub(crate) spans: Vec<(i32, i32)>,
-    /// The frame of the gs shading group for a pattern (`research/27` §18.5) and the flag: the
-    /// shading drew outside it (gs does not draw there — a 'by the standard' record).
+    /// The frame of the gs shading group for a pattern and the flag: the shading drew outside
+    /// it (gs does not draw there — a 'by the standard' record).
     pub(crate) frame: Option<PixelRect>,
     pub(crate) outside: bool,
-    /// The writing shift (S3 of the diff review of part 3): a shading in a tiling pattern cell is
-    /// built in the coordinates of the cell raster (`r`, the rows and pixels of the painters),
-    /// written with the tile shift onto the device by a whole number of pixels; `region` — already
-    /// on the device. Outside a cell — (0, 0).
+    /// The writing shift: a shading in a tiling pattern cell is built in the coordinates of the
+    /// cell raster (`r`, the rows and pixels of the painters), written with the tile shift onto
+    /// the device by a whole number of pixels; `region` — already on the device. Outside a cell —
+    /// (0, 0).
     pub(crate) shift: (i32, i32),
-    /// The cancel flag of the run (brief S1-188, D3, D4): [`Canvas::count`] reads it before every
-    /// segment, on the planes and under the compositor alike.
+    /// The cancel flag of the run: [`Canvas::count`] reads it before every segment, on the planes
+    /// and under the compositor alike.
     pub(crate) cancel: &'a ifpdf_host::Cancel,
-    /// The coverage mode of a type 1 shading (brief S1-197, D3): the writers record their
-    /// region-clipped segments here instead of writing, and count no pixels.
+    /// The coverage mode of a type 1 shading: the writers record their region-clipped
+    /// segments here instead of writing, and count no pixels.
     pub(crate) coverage: Option<Coverage>,
-    /// The probe mode of a cut shading draw (brief S1-231 P1, D1): the writers take the branch of
-    /// the coverage mode (no count, no write), and the first region-clipped segment that leaves
-    /// [`Canvas::frame`] (the test of [`Canvas::compose_span`]) sets [`Canvas::outside`] and stops
-    /// the probe without an error ([`Canvas::stopped`]).
+    /// The probe mode of a cut shading draw: the writers take the branch of the coverage mode (no
+    /// count, no write), and the first region-clipped segment that leaves [`Canvas::frame`] (the
+    /// test of [`Canvas::compose_span`]) sets [`Canvas::outside`] and stops the probe without an
+    /// error ([`Canvas::stopped`]).
     pub(crate) probe: bool,
 }
 
-/// The pixels a type 1 shading covers (brief S1-197, D3): per device row, the union of the
-/// recorded segments, in device coordinates.
+/// The pixels a type 1 shading covers: per device row, the union of the recorded segments,
+/// in device coordinates.
 pub(crate) struct Coverage {
     /// The device row of `rows[0]`.
     y0: i32,
@@ -137,23 +137,23 @@ fn ceil_div(n: i128, d: i128) -> i128 {
     -((-n).div_euclid(d))
 }
 
-/// [`ceil_div`] in `i64` (S1-277 P2 D2); `None` where a step leaves `i64`. The operands are the
-/// same integers in either width, so the quotient is the same.
+/// [`ceil_div`] in `i64`; `None` where a step leaves `i64`. The operands are the same integers
+/// in either width, so the quotient is the same.
 fn ceil_div64(n: i64, d: i64) -> Option<i64> {
     n.checked_neg()?.checked_div_euclid(d)?.checked_neg()
 }
 
-/// The numerator `x·dy + t·run` of an edge's line in `i64` (S1-277 P2 D2); `None` where a step
-/// leaves `i64`.
+/// The numerator `x·dy + t·run` of an edge's line in `i64`; `None` where a step leaves `i64`.
+///
 fn line64(x: i64, dy: i64, t: i64, run: i64) -> Option<i64> {
     x.checked_mul(dy)?.checked_add(t.checked_mul(run)?)
 }
 
 impl Canvas<'_> {
-    /// An uncut operation begins (brief S1-230 P1, D1): the drawing rectangle becomes the uncut
-    /// one, and the one it replaces is returned; the caller puts it back after the operation
-    /// ([`Canvas::recut`]), so its growth of `pixels`, which a `pdf.by_standard` test reads, is the uncut draw's. Nested
-    /// operations restore the outer state.
+    /// An uncut operation begins: the drawing rectangle becomes the uncut one, and the one it replaces
+    /// is returned; the caller puts it back after the operation ([`Canvas::recut`]), so its growth of
+    /// `pixels`, which a `pdf.by_standard` test reads, is the uncut draw's. Nested operations restore
+    /// the outer state.
     pub(crate) fn uncut(&mut self) -> PixelRect {
         self.whole += 1;
         std::mem::replace(&mut self.r, self.uncut)
@@ -165,8 +165,8 @@ impl Canvas<'_> {
         self.r = drawing;
     }
 
-    /// The drawing stops: an error, or a probe that found a segment leaving the frame (brief
-    /// S1-231 P1, D1). The row loops of the writers check it per row.
+    /// The drawing stops: an error, or a probe that found a segment leaving the frame. The
+    /// row loops of the writers check it per row.
     pub(crate) fn stopped(&self) -> bool {
         self.error.is_some() || (self.probe && self.outside)
     }
@@ -189,7 +189,7 @@ impl Canvas<'_> {
         if self.error.is_some() {
             return false;
         }
-        // The poll inside one shading operator (brief S1-188, D4): one load per segment.
+        // The poll inside one shading operator: one load per segment.
         if self.cancel.is_cancelled() {
             self.error = Some(Error::Cancelled);
             return false;
@@ -234,7 +234,7 @@ impl Canvas<'_> {
                     }
                 }
             }
-            Area::Runs(runs) => {
+            Area::Runs(runs) | Area::Cut { runs, .. } => {
                 for &[s0, s1] in runs.row(row) {
                     let (x0, x1) = (a.max(s0), b.min(s1));
                     if x0 < x1 {
@@ -249,7 +249,9 @@ impl Canvas<'_> {
     fn inside(&self, x: i32, y: i32) -> bool {
         match self.region {
             Area::Rect(rect) => x >= rect.x0 && x < rect.x1 && y >= rect.y0 && y < rect.y1,
-            Area::Runs(runs) => runs.row(y).iter().any(|&[a, b]| x >= a && x < b),
+            Area::Runs(runs) | Area::Cut { runs, .. } => {
+                runs.row(y).iter().any(|&[a, b]| x >= a && x < b)
+            }
         }
     }
 
@@ -389,11 +391,11 @@ impl Canvas<'_> {
                 break;
             }
             if let Some(compose) = self.compose.as_deref() {
-                // The compositor buffer 8 bit: the sample c >> 23, as for an 8-bit plane; 16 bit
-                // (brief S1-30, R3): c >> 15, as for a 16-bit one.
+                // The compositor buffer 8 bit: the sample c >> 23, as for an 8-bit plane; 16
+                // bit: c >> 15, as for a 16-bit one.
                 let (process, spots) = compose.span_channels();
                 // The pixel-interleaved samples: the process channels, then the spots (channel 4
-                // + j); each channel's value steps along the span (brief S1-193, D3).
+                // + j); each channel's value steps along the span.
                 let width = process + spots;
                 let pixels = usize::try_from(x1 - x0).unwrap_or(0);
                 let off = i64::from(x0) - i64::from(il);
@@ -406,8 +408,8 @@ impl Canvas<'_> {
                     let screen = compose.screen_input();
                     let channel = |value: i64| {
                         let c = (value >> 15).clamp(0, 65535) as u16;
-                        // S1-154 P1 D1: the screen input takes the level of the shading's 16-bit
-                        // colour.
+                        // The screen input takes the level of the shading's 16-bit colour.
+                        //
                         if screen {
                             crate::device::compose::screen_w(c)
                         } else {
@@ -425,11 +427,11 @@ impl Canvas<'_> {
                     self.compose_span(row, x0, x1, SpanInk::Row16(&buf));
                     continue;
                 }
-                // 8 bit — `eight` of the top buffer (brief S1-71): cv ≫ 8 equals c >> 23, the
-                // buffer of an RGB or gray device — by rounding; a nested mask group — cv ≫ 8
-                // (`Compose::shading_eight`, S1-280 P2). By runs of equal pixels where they are
-                // worth it (brief S1-231 P1, D2): the same bytes; the runs' thresholds are those
-                // of `Compose::eight`, so a shading's own `eight` goes pixel by pixel.
+                // 8 bit — `eight` of the top buffer: cv ≫ 8 equals c >> 23, the buffer of an RGB
+                // or gray device — by rounding; a nested mask group — cv ≫ 8
+                // (`Compose::shading_eight`). By runs of equal pixels where they are worth it:
+                // the same bytes; the runs' thresholds are those of `Compose::eight`, so a
+                // shading's own `eight` goes pixel by pixel.
                 let own = compose.shading_eight();
                 let eight = own.unwrap_or(compose.eight());
                 let lines: Few<Line> = (0..process)
@@ -466,7 +468,7 @@ impl Canvas<'_> {
     }
 
     /// The device segment `[x0, x1)` of the device row `row`, already counted, with a colour per
-    /// pixel (brief S1-197, D2, D5): `values` holds the 16-bit `c16` of every plate per pixel.
+    /// pixel: `values` holds the 16-bit `c16` of every plate per pixel.
     pub(crate) fn pixel_row(&mut self, row: i32, x0: i32, x1: i32, values: &[u16]) {
         let planes = self.drawn.len();
         if x0 >= x1 || planes == 0 {
@@ -526,11 +528,11 @@ fn sample_eight(eight: fn(u16) -> u8, value: i64) -> u8 {
     eight((value >> 15).clamp(0, 65535) as u16)
 }
 
-/// The compositor's 8-bit linear row (brief S1-231 P1, D2): `buf` holds `width` interleaved
-/// channels per pixel, its first pixel at `off = x0 − il`, `ramp = (off, den)`; channel k is
-/// `sample_eight` of c0 + ⌊(x − il)·(c1 − c0)/den⌋ of `lines[k]`. By runs ([`eight_runs`]) when
-/// [`runs_worth`] and `thresholds` gives the thresholds of `eight`, pixel by pixel otherwise
-/// ([`eight_pixels`]): the same bytes.
+/// The compositor's 8-bit linear row: `buf` holds `width` interleaved channels per pixel, its
+/// first pixel at `off = x0 − il`, `ramp = (off, den)`; channel k is `sample_eight` of c0 + ⌊(x
+/// − il)·(c1 − c0)/den⌋ of `lines[k]`. By runs ([`eight_runs`]) when [`runs_worth`] and
+/// `thresholds` gives the thresholds of `eight`, pixel by pixel otherwise ([`eight_pixels`]):
+/// the same bytes.
 fn eight_row<'t>(
     buf: &mut [u8],
     width: usize,
@@ -549,10 +551,10 @@ fn eight_row<'t>(
     }
 }
 
-/// Runs are worth it (brief S1-231 P1, D2): a span of at least 16 pixels; no `c0`, `c1` of
-/// magnitude 2⁶² or more (checked first: below it no value of the span wraps, as [`Ramp`] may);
-/// every channel's 8-bit sample changing at most once per 4 pixels on average, 4·|c1 − c0| ≤
-/// den·2²³ (in `i128`: no overflow for any `den`).
+/// Runs are worth it: a span of at least 16 pixels; no `c0`, `c1` of magnitude 2⁶² or more
+/// (checked first: below it no value of the span wraps, as [`Ramp`] may); every channel's 8-bit
+/// sample changing at most once per 4 pixels on average, 4·|c1 − c0| ≤ den·2²³ (in `i128`: no
+/// overflow for any `den`).
 fn runs_worth(pixels: usize, den: i64, lines: &[Line]) -> bool {
     const WRAP: u64 = 1 << 62;
     pixels >= 16
@@ -624,9 +626,9 @@ impl Run {
     }
 }
 
-/// The 8-bit row by runs of equal pixels (brief S1-231 P1, D2): each channel's run end comes from
-/// one division ([`Run::at`]); a run ends at the nearest channel's end, and its pixel (all channels)
-/// is written over it. Equal to [`eight_pixels`] for the ramps [`runs_worth`] admits (T4).
+/// The 8-bit row by runs of equal pixels: each channel's run end comes from one division
+/// ([`Run::at`]); a run ends at the nearest channel's end, and its pixel (all channels) is written
+/// over it. Equal to [`eight_pixels`] for the ramps [`runs_worth`] admits (T4).
 fn eight_runs(
     buf: &mut [u8],
     width: usize,
@@ -701,7 +703,7 @@ impl Edge {
             return self.a.x - 1;
         }
         let (dy, t, run) = (self.b.y - self.a.y, yc - self.a.y, self.b.x - self.a.x);
-        // S1-277 P2 D2: in `i64` where every step fits, else in `i128`.
+        // In `i64` where every step fits, else in `i128`.
         line64(self.a.x, dy, t, run)
             .and_then(|n| ceil_div64(n, dy)?.checked_sub(1))
             .unwrap_or_else(|| {
@@ -726,7 +728,7 @@ pub(crate) fn first_pixel(xl: i64) -> i64 {
 
 /// The rows with y_from ≤ 256j + 128 < y_to.
 fn rows(y_from: i64, y_to: i64) -> (i64, i64) {
-    // S1-277 P2 D2: in `i64` where every step fits, else in `i128`.
+    // In `i64` where every step fits, else in `i128`.
     let row = |y: i64| {
         ceil_div64(y - 128, 256).unwrap_or_else(|| ceil_div(i128::from(y - 128), 256) as i64)
     };
@@ -736,7 +738,7 @@ fn rows(y_from: i64, y_to: i64) -> (i64, i64) {
 /// The edge colour in a row: c_s + ⌊(c_e − c_s)·(yc − ys)/(ye − ys)⌋ (§5 item 1).
 fn along(cs: i64, ce: i64, yc: i64, ys: i64, ye: i64) -> i64 {
     let (dc, t, h) = (ce - cs, yc - ys, ye - ys);
-    // S1-277 P2 D2: in `i64` where every step fits, else in `i128`.
+    // In `i64` where every step fits, else in `i128`.
     let q = dc
         .checked_mul(t)
         .and_then(|n| n.checked_div_euclid(h))
@@ -768,8 +770,8 @@ pub(crate) fn trapezoid(
     let mut cr = vec![0i64; n];
     let mut c0 = vec![0i64; n];
     let mut c1 = vec![0i64; n];
-    // S1-277 P2 D3: a recording canvas (the coverage or the probe) takes the rows' segments only
-    // and reads no colour, so its rows skip the colours of the edges and the row.
+    // A recording canvas (the coverage or the probe) takes the rows' segments only and reads no
+    // colour, so its rows skip the colours of the edges and the row.
     let recording = canvas.recording();
     for j in j0..j1 {
         if canvas.stopped() {
@@ -1051,13 +1053,13 @@ pub(crate) fn solid_quadrangle(
     }
 }
 
-/// The quotient with truncation toward zero (`T` in `research/26` §20.2).
+/// The quotient with truncation toward zero.
 fn quot(n: i128, d: i128) -> i64 {
     (n / d) as i64
 }
 
-/// [`quot`] of the product `a·b` by `d` (S1-277 P2 D2): the product and the quotient in `i64` where
-/// every step fits, else in `i128`; the same integers, so the same truncated quotient.
+/// [`quot`] of the product `a·b` by `d`: the product and the quotient in `i64` where every step
+/// fits, else in `i128`; the same integers, so the same truncated quotient.
 fn mul_quot(a: i64, b: i64, d: i128) -> i64 {
     i64::try_from(d)
         .ok()
@@ -1079,10 +1081,10 @@ fn upright(e: &Edge) -> bool {
 }
 
 /// The x of the exact line of the edge `e` at the height `y`, rounded outward: for the left edge —
-/// down, for the right one — up (`research/26` §20.2 item 3).
+/// down, for the right one — up.
 fn x_at(e: &Edge, y: i64, outward_right: bool) -> i64 {
     let (dy, t, run) = (e.b.y - e.a.y, y - e.a.y, e.b.x - e.a.x);
-    // S1-277 P2 D2: in `i64` where every step fits, else in `i128`.
+    // In `i64` where every step fits, else in `i128`.
     line64(e.a.x, dy, t, run)
         .and_then(|n| match outward_right {
             true => ceil_div64(n, dy),
@@ -1139,11 +1141,11 @@ fn wall_zone(e: &Edge, wall: i64, lo: i64, hi: i64, left: bool) -> (i64, i64) {
     }
 }
 
-/// A solid trapezoid under the frame `R` (`frame` — `[x0, y0, x1, y1]` in fixed) by `research/26`
-/// §20.2: `left` and `right` — the whole edges of the piece, the band — `[y_from, y_to)`. If no
-/// edge crosses the frame verticals — an ordinary fill; otherwise the edges are snapped to the band
-/// with an outward shift, the junction of the edges raises the band edge, and at the frame
+/// If no edge crosses the frame verticals — an ordinary fill; otherwise the edges are snapped to
+/// the band with an outward shift, the junction of the edges raises the band edge, and at the frame
 /// verticals the row boundary is the vertical itself in its zone.
+///
+///
 #[allow(clippy::too_many_arguments)]
 fn framed_trapezoid(
     canvas: &mut Canvas<'_>,
@@ -1295,11 +1297,11 @@ pub(crate) fn triangle(canvas: &mut Canvas<'_>, p: [P; 3], c: [&[i64]; 3]) {
 mod tests {
     use super::*;
 
-    /// S1-277 P2 T4: D2's steps against their `i128` forms (the code before D2). The operands
-    /// cover the classes of each step: fits in `i64`; a product past `i64`; a sum past `i64` (an
-    /// edge's line); negative numerators (floor against truncation); divisors ±1; `i64::MIN` by
-    /// −1. Combinations where the `i128` form itself overflows, or an `i64` step outside D2
-    /// does (an edge's end, the centre interval of `vertical`), are left out.
+    /// D2's steps against their `i128` forms (the code before D2). The operands cover the
+    /// classes of each step: fits in `i64`; a product past `i64`; a sum past `i64` (an edge's
+    /// line); negative numerators (floor against truncation); divisors ±1; `i64::MIN` by −1.
+    /// Combinations where the `i128` form itself overflows, or an `i64` step outside D2 does (an
+    /// edge's end, the centre interval of `vertical`), are left out.
     #[test]
     fn wide_steps_equal_i128() {
         let big = [
@@ -1566,7 +1568,7 @@ mod tests {
     /// A named `eight` function.
     type Eight = (&'static str, fn(u16) -> u8);
 
-    /// The compositor's `eight` functions (D2 of brief S1-231 P1).
+    /// The compositor's `eight` functions.
     const EIGHTS: [Eight; 2] = [
         ("eight", ifpdf_color::quant::eight),
         ("device_eight", ifpdf_color::quant::device_eight),
@@ -1575,8 +1577,8 @@ mod tests {
     /// The colour value of the 16-bit level 65 535.
     const FULL: i64 = 65_535 << 15;
 
-    /// T4 (a) of brief S1-231 P1: both `eight` functions are non-decreasing over all 65 536
-    /// inputs, as the binary search of the thresholds needs.
+    /// Both `eight` functions are non-decreasing over all 65 536 inputs, as the binary
+    /// search of the thresholds needs.
     #[test]
     fn eight_non_decreasing() {
         for (name, eight) in EIGHTS {
@@ -1605,8 +1607,8 @@ mod tests {
         );
     }
 
-    /// T4 (b) of brief S1-231 P1: the run builder called directly (past the 16-pixel and slope
-    /// guards) equals the per-pixel reference.
+    /// The run builder called directly (past the 16-pixel and slope guards) equals the
+    /// per-pixel reference.
     #[test]
     fn eight_runs_equal_pixels() {
         for named in EIGHTS {
@@ -1673,12 +1675,12 @@ mod tests {
         }
     }
 
-    /// T4 (c) of brief S1-231 P1: through the run decision, each case equals the per-pixel
-    /// reference without a panic. A 15-pixel span and a steep ramp take the reference itself, so
-    /// they check only that fallback and the absence of a panic (runs are exact at any slope). A
-    /// ramp that wraps in [`Ramp`] (`c0` = `i64::MAX` − 2²⁰, `den` 1: samples 255, 255, then 0 after
-    /// the wrap; runs would give 255 throughout) checks the wrap guard. The widest ramp the guard
-    /// admits, with `den` 1 and `den` at its type's maximum, checks the slope test's range.
+    /// Through the run decision, each case equals the per-pixel reference without a panic. A
+    /// 15-pixel span and a steep ramp take the reference itself, so they check only that fallback
+    /// and the absence of a panic (runs are exact at any slope). A ramp that wraps in [`Ramp`] (`c0` =
+    /// `i64::MAX` − 2²⁰, `den` 1: samples 255, 255, then 0 after the wrap; runs would give 255
+    /// throughout) checks the wrap guard. The widest ramp the guard admits, with `den` 1 and `den`
+    /// at its type's maximum, checks the slope test's range.
     #[test]
     fn eight_row_decides() {
         for named in EIGHTS {

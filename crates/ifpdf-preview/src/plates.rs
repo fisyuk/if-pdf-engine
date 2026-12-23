@@ -1,6 +1,6 @@
-//! The page preview from plates (brief S1-21, R5, R6, R11): 8-bit plates are drawn by
-//! `ifpdf_render::render` at k × the render's resolution ([`Options::axes`]), the composite and
-//! alpha — [`crate::composite`], sRGB — [`crate::srgb`].
+//! The page preview from plates: 8-bit plates are drawn by `ifpdf_render::render` at k × the
+//! render's resolution ([`Options::axes`]), the composite and alpha — [`crate::composite`],
+//! sRGB — [`crate::srgb`].
 //!
 //! The preview is a print proof by the recipe profile, not a screen view: spot inks by the
 //! equivalent, overprint always, `DeviceGray` 0 — dark grey (R5 item 8).
@@ -21,7 +21,7 @@ use crate::srgb::Link;
 
 /// Smoothing had to be switched off: the raster at k × the render's resolution
 /// ([`Options::axes`]) did not pass the limits that grow with the resolution (R6). Memory is not
-/// one of them (brief S1-36, R3): its refusal is final.
+/// one of them: its refusal is final.
 pub const NO_AA: &str = "render.aa";
 
 /// The preview parameters. `render` is the resolution, box, annotations, 'draft', limits and
@@ -80,11 +80,11 @@ pub fn own_memory(w: u32, h: u32, transparent: bool) -> u64 {
     area.saturating_mul(4 + 3 + 5 * u64::from(transparent))
 }
 
-/// The render limits that grow with the resolution: at a smaller k they may pass (R6; diff review
-/// of part 3, N2) — size, samples, edges, records and work of fills, pieces of strokes, steps of
-/// colour functions (the functions per pixel count too). The others — fonts, spot inks, profiles,
-/// images and their codecs — do not depend on k: refusal at once. Memory is not here (brief S1-36,
-/// R3): k does not depend on it, otherwise the output would depend on the machine.
+/// The render limits that grow with the resolution: at a smaller k they may pass (R6) — size,
+/// samples, edges, records and work of fills, pieces of strokes, steps of colour functions (the
+/// functions per pixel count too). The others — fonts, spot inks, profiles, images and their
+/// codecs — do not depend on k: refusal at once. Memory is not here: k does not depend on it,
+/// otherwise the output would depend on the machine.
 const BY_RESOLUTION: [&str; 10] = [
     "size",
     "pixels",
@@ -98,12 +98,12 @@ const BY_RESOLUTION: [&str; 10] = [
     "function_ops",
 ];
 
-/// The render limits at `to` ppi from the limits `base` at `from` ppi (brief S1-36, R4): every
-/// limit that grows with the resolution — in the ratio [`Limits::for_ppi`]`(to)` to
-/// [`Limits::for_ppi`]`(from)`; the default limits give exactly `for_ppi(to)`, the caller's — the
-/// same factor. The others (memory too) — as in `base`. The colour limits `color` likewise: their
-/// `function_ops` in the ratio [`ColorLimits::for_ppi`]`(to)` to `for_ppi(from)` (brief S1-197,
-/// D7), the rest as in `color`.
+/// The render limits at `to` ppi from the limits `base` at `from` ppi: every limit that grows
+/// with the resolution — in the ratio [`Limits::for_ppi`]`(to)` to [`Limits::for_ppi`]`(from)`;
+/// the default limits give exactly `for_ppi(to)`, the caller's — the same factor. The others
+/// (memory too) — as in `base`. The colour limits `color` likewise: their `function_ops` in the
+/// ratio [`ColorLimits::for_ppi`]`(to)` to `for_ppi(from)`, the rest as in `color`.
+///
 fn limits_at(base: &Limits, color: &ColorLimits, from: u32, to: u32) -> (Limits, ColorLimits) {
     let (a, b) = (Limits::for_ppi(from), Limits::for_ppi(to));
     let (ca, cb) = (ColorLimits::for_ppi(from), ColorLimits::for_ppi(to));
@@ -145,25 +145,25 @@ fn stop(k: u8, what: &str, need: u64, limit: u64) -> String {
 
 /// The preview of a page (R5, R6, R11).
 ///
-/// k comes from the parameters (brief S1-36, R3): 4 with smoothing, otherwise 1; a retry with a
-/// smaller k (2, then 1 with [`NO_AA`], the text naming the limits at which k = 4 and 2 stopped)
-/// happens only after a refusal by a limit that grows with the resolution (the size of the k-raster
-/// or the render's [`BY_RESOLUTION`] in the middle of a run). The k-raster is drawn at k × the
-/// render's resolution (rx, ry) ([`Options::axes`]: `render.resolution`, else `render.ppi` on both
-/// axes; brief S1-188, D2). The render limits at k are scaled as [`Limits::for_ppi`] of
-/// ⌈max(k·rx, k·ry)⌉ to that of ⌈max(rx, ry)⌉ (`limits_at`), the memory is `limits.memory` less the
-/// preview memory. Memory is not a choice of k: a preview memory above `limits.memory` or a render
-/// memory refusal is an error at any k (with the preview memory). The k-raster is drawn in passes
-/// by the memory plan and merged into the preview as it goes (brief S1-36, step 12): only the
-/// preview is whole in memory.
+/// k comes from the parameters: 4 with smoothing, otherwise 1; a retry with a smaller k (2, then 1
+/// with [`NO_AA`], the text naming the limits at which k = 4 and 2 stopped) happens only after a
+/// refusal by a limit that grows with the resolution (the size of the k-raster or the render's
+/// [`BY_RESOLUTION`] in the middle of a run). The k-raster is drawn at k × the render's resolution
+/// (rx, ry) ([`Options::axes`]: `render.resolution`, else `render.ppi` on both axes). The render
+/// limits at k are scaled as [`Limits::for_ppi`] of ⌈max(k·rx, k·ry)⌉ to that of ⌈max(rx, ry)⌉
+/// (`limits_at`), the memory is `limits.memory` less the preview memory. Memory is not a choice of
+/// k: a preview memory above `limits.memory` or a render memory refusal is an error at any k (with
+/// the preview memory). The k-raster is drawn in passes by the memory plan and merged into the
+/// preview as it goes: only the preview is whole in memory.
+///
 pub fn preview(doc: &Document, page: &Page<'_>, o: &PreviewOptions) -> Result<Preview, Error> {
     preview_max_k(doc, page, o, if o.antialias { 4 } else { 1 })
 }
 
-/// The preview with the largest k = `max_k` (brief S1-47, P5a, R4): k from {4, 2, 1}, not above
-/// `max_k` (0 counts as 1), with the same fallback as [`preview`], and [`NO_AA`] if k = 1 had to be
-/// taken at `max_k` > 1. The field `antialias` is not read: [`preview`] is a call with 4 when it is
-/// set, otherwise with 1.
+/// The preview with the largest k = `max_k`: k from {4, 2, 1}, not above `max_k` (0 counts as 1),
+/// with the same fallback as [`preview`], and [`NO_AA`] if k = 1 had to be taken at `max_k` > 1.
+/// The field `antialias` is not read: [`preview`] is a call with 4 when it is set, otherwise with 1.
+///
 ///
 /// # Examples
 ///
@@ -199,12 +199,12 @@ pub fn preview_max_k(
     )
 }
 
-/// The print-proof image the command line writes (brief S1-181 P1, step 4), without a whole-page
-/// composite: `Samples::Rgb` is [`Preview::rgb`], `Samples::Rgba` is [`Preview::image`] of a
-/// transparent preview, `Samples::Gray` is [`crate::gray_from_composite`] of [`Preview::cmyk`],
-/// byte for byte, with the same k, warnings and skips as [`preview_max_k`] with the same
-/// arguments. `samples` agrees with `o.transparent` (`Rgba` with it, `Rgb` and `Gray` without),
-/// otherwise `render.options`.
+/// The print-proof image the command line writes, without a whole-page composite: `Samples::Rgb`
+/// is [`Preview::rgb`], `Samples::Rgba` is [`Preview::image`] of a transparent preview,
+/// `Samples::Gray` is [`crate::gray_from_composite`] of [`Preview::cmyk`], byte for byte, with
+/// the same k, warnings and skips as [`preview_max_k`] with the same arguments. `samples` agrees
+/// with `o.transparent` (`Rgba` with it, `Rgb` and `Gray` without), otherwise `render.options`.
+///
 ///
 /// Each finished preview row goes into the image at once, so no whole composite, ink composite or
 /// sRGB is held: only the image (w·h·channels) and buffers of a few rows. The reserve of the
@@ -237,10 +237,10 @@ pub fn proof_image_max_k(
     Ok(rows.page(image.image()))
 }
 
-/// The rows of [`proof_image_max_k`] (brief S1-181 P2, `design.md` §3.3): the same k, warnings and
-/// skips, its image's rows handed to `rows` as each finishes, top to bottom, so the image is never
-/// held whole. Each attempt at a k starts with [`ImageRows::begin`]; the rows of an earlier attempt
-/// are void.
+/// The rows of [`proof_image_max_k`]: the same k, warnings and skips, its image's rows handed to
+/// `rows` as each finishes, top to bottom, so the image is never held whole. Each attempt at a k
+/// starts with [`ImageRows::begin`]; the rows of an earlier attempt are void.
+///
 ///
 /// # Examples
 ///
@@ -316,9 +316,9 @@ pub fn proof_rows_max_k(
     })
 }
 
-/// The consumer of a page image's rows (brief S1-181 P2, `design.md` §3.3): [`proof_rows_max_k`]
-/// and [`device_rows_max_k`] hand it the rows as each finishes; [`PngRows`](crate::PngRows) writes
-/// them into a PNG file.
+/// The consumer of a page image's rows: [`proof_rows_max_k`] and [`device_rows_max_k`] hand it the
+/// rows as each finishes; [`PngRows`](crate::PngRows) writes them into a PNG file.
+///
 pub trait ImageRows {
     /// A new attempt at k = `k`: an image of `width × height` pixels of `samples`. The rows of an
     /// earlier attempt are void.
@@ -408,9 +408,9 @@ impl ImageRows for Collect {
     }
 }
 
-/// The RGB or gray device page at the render's resolution ([`Options::axes`] of `render`; brief
-/// S1-71 P2b, item 1): the image in the device space, k, the warnings and skips of the render; also
-/// the print-proof image ([`proof_image_max_k`]).
+/// The RGB or gray device page at the render's resolution ([`Options::axes`] of `render`): the
+/// image in the device space, k, the warnings and skips of the render; also the print-proof image
+/// ([`proof_image_max_k`]).
 #[derive(Clone, Debug)]
 pub struct DevicePage {
     /// `Samples::Rgb`, `Rgba` (transparent background) or `Gray`.
@@ -429,11 +429,11 @@ pub struct DevicePage {
     pub repaired: ifpdf_render::RepairedSet,
 }
 
-/// The memory of a device page on top of the render, on the grid `w × h`, in bytes (brief S1-71
-/// P2b, item 1): the image w·h·`channels` and the row sums 4·w·(`channels` + 1). The raster line
-/// buffer of the averaging, k·w·`channels` bytes per pass (at most 16·w), is not counted: it is
-/// small next to the image, and counting it by k would change the cost closure of `by_k` shared
-/// with the preview.
+/// The memory of a device page on top of the render, on the grid `w × h`, in bytes: the image
+/// w·h·`channels` and the row sums 4·w·(`channels` + 1). The raster line buffer of the
+/// averaging, k·w·`channels` bytes per pass (at most 16·w), is not counted: it is small next to
+/// the image, and counting it by k would change the cost closure of `by_k` shared with the
+/// preview.
 pub fn device_memory(w: u32, h: u32, channels: usize) -> u64 {
     let channels = channels as u64;
     u64::from(w)
@@ -445,13 +445,13 @@ pub fn device_memory(w: u32, h: u32, channels: usize) -> u64 {
         )
 }
 
-/// The RGB or gray device page (brief S1-71 P2b, items 1, 2) with the largest k = `max_k`: the
-/// choice of k, the limits at k × the render's resolution, the fall-back 4 → 2 → 1 with [`NO_AA`]
-/// and the refusal by memory go by the same loop as in [`preview_max_k`]; the k-raster (k × the
-/// render's resolution) is drawn as a stream and averaged along the way in the device space
-/// ([`crate::device`]). `render.process` is `Rgb` or `Gray`; `transparent` is the alpha
-/// (`render.alpha`), only with `Rgb`; otherwise `render.options`. The field `antialias` is not
-/// read.
+/// The RGB or gray device page with the largest k = `max_k`: the choice of k, the limits at k ×
+/// the render's resolution, the fall-back 4 → 2 → 1 with [`NO_AA`] and the refusal by memory go
+/// by the same loop as in [`preview_max_k`]; the k-raster (k × the render's resolution) is drawn
+/// as a stream and averaged along the way in the device space ([`crate::device`]).
+/// `render.process` is `Rgb` or `Gray`; `transparent` is the alpha (`render.alpha`), only with
+/// `Rgb`; otherwise `render.options`. The field `antialias` is not read.
+///
 ///
 /// # Examples
 ///
@@ -480,10 +480,10 @@ pub fn device_max_k(
     Ok(rows.page(image.image()))
 }
 
-/// The rows of [`device_max_k`] (brief S1-181 P2, `design.md` §3.3): the same k, warnings and
-/// skips, its image's rows handed to `rows` as each finishes, top to bottom, so the image is never
-/// held whole. Each attempt at a k starts with [`ImageRows::begin`]; the rows of an earlier attempt
-/// are void.
+/// The rows of [`device_max_k`]: the same k, warnings and skips, its image's rows handed to `rows`
+/// as each finishes, top to bottom, so the image is never held whole. Each attempt at a k starts
+/// with [`ImageRows::begin`]; the rows of an earlier attempt are void.
+///
 ///
 /// # Examples
 ///
@@ -570,15 +570,15 @@ pub fn device_rows_max_k(
     )
 }
 
-/// The screen input of `pbmraw` and `pngmono` (brief S1-136 P1, D2): the gray device page at the
-/// render's resolution ([`Options::axes`] of `render`), rendered at k = 1 (the screened devices
-/// never anti-alias) with [`Bits::Sixteen`] and `screen` (`ifpdf_render::Options::screen`, brief
-/// S1-154 P1, D3); per pixel the value `w` the default screen takes, 65535 is white
-/// (`Options::screen` says which paint gives which value). A page the render composes for gs comes
-/// back with 8-bit samples; they are widened by 257. The limits and refusals are those of
-/// [`device_max_k`] at `max_k` 1; its own memory is 2 bytes per pixel.
-/// `render.process` is `Gray` and `transparent` is off, otherwise `render.options`. The fields
-/// `antialias`, `render.bits` and `render.screen` are not read; a window is `render.options`.
+/// The screen input of `pbmraw` and `pngmono`: the gray device page at the render's resolution
+/// ([`Options::axes`] of `render`), rendered at k = 1 (the screened devices never anti-alias) with
+/// [`Bits::Sixteen`] and `screen` (`ifpdf_render::Options::screen`); per pixel the value `w` the
+/// default screen takes, 65535 is white (`Options::screen` says which paint gives which value). A
+/// page the render composes for gs comes back with 8-bit samples; they are widened by 257. The
+/// limits and refusals are those of [`device_max_k`] at `max_k` 1; its own memory is 2 bytes per
+/// pixel. `render.process` is `Gray` and `transparent` is off, otherwise `render.options`. The
+/// fields `antialias`, `render.bits` and `render.screen` are not read; a window is
+/// `render.options`.
 ///
 /// # Examples
 ///
@@ -604,7 +604,7 @@ pub fn screen_page(
     page: &Page<'_>,
     o: &PreviewOptions,
 ) -> Result<ScreenPage, Error> {
-    // Brief S1-177 P1, W2: the screen phase of a window is out of scope.
+    // The screen phase of a window is out of scope.
     if let Some(window) = o.render.window {
         return Err(Error::Options(format!(
             "screen page: not with a window, got {window:?}"
@@ -685,14 +685,14 @@ pub fn screen_page(
     )
 }
 
-/// The loop over k (R6, brief S1-36, R3, R4) — one for the preview and the device page: k from {4,
-/// 2, 1}, not more than `max_k` (0 — as 1); the geometry at the render's resolution (rx, ry)
-/// ([`Options::axes`]; its refusal — as with the render: after the census); memory `own(w, h)`
-/// beyond the render larger than `limits.memory` — the refusal `memory` before the render at any k;
-/// `draw(options at k × (rx, ry), k, height of the k-raster, w, h)` — a streaming render with its
-/// own row sink. A repeat with a smaller k — only after a refusal by a limit that grows with the
-/// resolution ([`BY_RESOLUTION`]); the result also holds the limits at which k > 1 stopped (the
-/// text [`NO_AA`]).
+/// The loop over k — one for the preview and the device page: k from {4, 2, 1}, not more than
+/// `max_k` (0 — as 1); the geometry at the render's resolution (rx, ry) ([`Options::axes`]; its
+/// refusal — as with the render: after the census); memory `own(w, h)` beyond the render larger
+/// than `limits.memory` — the refusal `memory` before the render at any k; `draw(options at k ×
+/// (rx, ry), k, height of the k-raster, w, h)` — a streaming render with its own row sink. A repeat
+/// with a smaller k — only after a refusal by a limit that grows with the resolution
+/// ([`BY_RESOLUTION`]); the result also holds the limits at which k > 1 stopped (the text
+/// [`NO_AA`]).
 #[allow(clippy::type_complexity)]
 fn by_k<T>(
     doc: &Document,
@@ -702,7 +702,7 @@ fn by_k<T>(
     own: impl Fn(u32, u32) -> u64,
     draw: impl FnMut(&Options, u8, u32, u32, u32) -> Result<(Rendered, T), Error>,
 ) -> Result<(Rendered, T, u8, Vec<String>), Error> {
-    // The rule "cancel wins" (brief S1-174, D2) for the entry functions that draw through here.
+    // The rule "cancel wins" for the entry functions that draw through here.
     Error::cancel_wins(&base.cancel, by_k_tries(doc, page, base, max_k, own, draw))
 }
 
@@ -726,7 +726,7 @@ fn by_k_tries<T>(
             };
         }
     };
-    // A window (brief S1-177 P1, W2): the output grid is the window's.
+    // A window: the output grid is the window's.
     let (w, h) = match base.window {
         Some(window) => (window.width, window.height),
         None => (size.width, size.height),
@@ -734,17 +734,17 @@ fn by_k_tries<T>(
     let extra = own(w, h);
     let memory = base.limits.memory;
     let ks = [4u8, 2, 1].into_iter().filter(|&k| k <= max_k.max(1));
-    // Where the attempts with k > 1 stopped (diff review of part 4, M2).
+    // Where the attempts with k > 1 stopped.
     let mut stops = Vec::new();
     for k in ks {
         let last = k == 1;
         let mut options = base.clone();
-        // S1-293: only a picture asked at k 1 is a rough one; one asked at a larger k that falls
-        // back to k 1 is the exact one.
+        // Only a picture asked at k 1 is a rough one; one asked at a larger k that falls back to
+        // k 1 is the exact one.
         options.rough_window &= max_k <= 1;
         match base.resolution {
-            // The render takes its resolution from `resolution` and ignores `ppi` (brief S1-188,
-            // D2): the k-attempt scales both axes by k, and its limits follow ⌈max(rx, ry)⌉.
+            // The render takes its resolution from `resolution` and ignores `ppi`: the k-attempt
+            // scales both axes by k, and its limits follow ⌈max(rx, ry)⌉.
             Some([rx, ry]) if k > 1 => {
                 let (kx, ky) = (rx * f64::from(k), ry * f64::from(k));
                 let (from, to) = (rx.max(ry).ceil(), kx.max(ky).ceil());
@@ -787,8 +787,8 @@ fn by_k_tries<T>(
                 }
             }
         };
-        // A window (brief S1-177 P1, W2): the k-raster window (k·x, k·y + d, k·w, k·h) with the
-        // page's d = H_k − k·H, averaged with shift 0; past the k-raster it is paper.
+        // A window: the k-raster window (k·x, k·y + d, k·w, k·h) with the page's d = H_k − k·H,
+        // averaged with shift 0; past the k-raster it is paper.
         let kh = match base.window {
             Some(window) => {
                 let d = crate::composite::shift(kh, k, size.height);
@@ -818,9 +818,9 @@ fn by_k_tries<T>(
             }
             None => kh,
         };
-        // The k-raster — by render passes by the memory plan (brief S1-36, step 12): only the
-        // result is in memory whole; if its memory is not there — a refusal before the render at
-        // any k.
+        // The k-raster — by render passes by the memory plan: only the result is in memory
+        // whole; if its memory is not there — a refusal before the render at any k.
+        //
         if extra > memory {
             return Err(Error::Limit {
                 what: "memory",
@@ -877,9 +877,9 @@ fn no_aa(k: u8, max_k: u8, stops: &[String]) -> Option<Warning> {
     })
 }
 
-/// The render at k × the render's resolution as a stream (brief S1-36, step 12): the rows of the
-/// passes are combined into the preview as they go ([`Composer`]); `kh` — the height of the
-/// k-raster.
+/// The render at k × the render's resolution as a stream: the rows of the passes are combined
+/// into the preview as they go ([`Composer`]); `kh` — the height of the k-raster.
+///
 #[allow(clippy::too_many_arguments)]
 fn streamed(
     doc: &Document,
@@ -908,13 +908,13 @@ fn streamed(
     Ok((rendered, composed))
 }
 
-/// The image rows of [`proof_rows_max_k`] (brief S1-181 P1, step 4; P2): each finished preview
-/// row is converted at once, by the link and in the pieces of the whole-page path ([`finish`], the
-/// command line's `pixels`): RGB and RGBA by rows of w pixels, gray by pieces of
-/// [`crate::srgb::CHUNK`] pixels of the whole image; each converted image row goes to the
-/// consumer. Held: one row of the composite, ink composite, alpha, RGB and the image, and for gray
-/// the composite not yet converted, 4·(w + 4096) bytes, and the gray pixels not yet handed out,
-/// 2·w + 4096 bytes, both allocated once.
+/// The image rows of [`proof_rows_max_k`] (P2): each finished preview row is converted at once, by
+/// the link and in the pieces of the whole-page path ([`finish`], the command line's `pixels`):
+/// RGB and RGBA by rows of w pixels, gray by pieces of [`crate::srgb::CHUNK`] pixels of the whole
+/// image; each converted image row goes to the consumer. Held: one row of the composite, ink
+/// composite, alpha, RGB and the image, and for gray the composite not yet converted, 4·(w + 4096)
+/// bytes, and the gray pixels not yet handed out, 2·w + 4096 bytes, both allocated once.
+///
 struct ProofRows<'r> {
     w: usize,
     samples: Samples,
@@ -1049,9 +1049,9 @@ impl Out for ProofRows<'_> {
     }
 }
 
-/// The render at k × the render's resolution as a stream into the proof image's rows (brief S1-181
-/// P1, step 4; P2): as [`streamed`], the rows of the passes go through the [`Composer`] straight
-/// into [`ProofRows`] and on to `rows`; the [`crate::NO_EQUIVALENT`] warnings.
+/// The render at k × the render's resolution as a stream into the proof image's rows (P2): as
+/// [`streamed`], the rows of the passes go through the [`Composer`] straight into [`ProofRows`]
+/// and on to `rows`; the [`crate::NO_EQUIVALENT`] warnings.
 fn streamed_rows(
     doc: &Document,
     page: &Page<'_>,
@@ -1097,7 +1097,7 @@ fn streamed_rows(
     Ok((rendered, warnings))
 }
 
-/// The rows of the preview's sRGB conversion between two cancel polls (brief S1-174, D4 item 4).
+/// The rows of the preview's sRGB conversion between two cancel polls.
 const SRGB_BAND: usize = 64;
 
 fn finish(
@@ -1126,11 +1126,11 @@ fn finish(
     let mut rgb = vec![0u8; 3 * composed.cmyk.len() / 4];
     // By rows (R5 item 3); a transparent background — the ink colour without paper (S2).
     let source = composed.ink.as_deref().unwrap_or(&composed.cmyk);
-    // Through the store of `render.kept` (brief S1-178 P2, D15).
+    // Through the store of `render.kept`.
     let link = Link::kept(doc, &o.render)?;
     let row = (w as usize).max(1);
-    // In bands of `SRGB_BAND` rows with a cancel poll before each (brief S1-174, D4 item 4); the
-    // transform still gets pieces of one row, so the bytes do not depend on the band.
+    // In bands of `SRGB_BAND` rows with a cancel poll before each; the transform still gets
+    // pieces of one row, so the bytes do not depend on the band.
     for (src, dst) in source
         .chunks(4 * row * SRGB_BAND)
         .zip(rgb.chunks_mut(3 * row * SRGB_BAND))
@@ -1163,8 +1163,8 @@ fn base_options(o: &PreviewOptions) -> Options {
     base
 }
 
-/// The averaged plates of a page ([`preview_plates_max_k`]; brief S1-190, D2): the preview's
-/// plates on its output grid, before the composite.
+/// The averaged plates of a page ([`preview_plates_max_k`]): the preview's plates on its
+/// output grid, before the composite.
 #[derive(Clone, Debug)]
 pub struct PreviewPlates {
     /// The plates on the output grid of [`preview_max_k`] (the window's, or the page's), 8 bits:
@@ -1188,9 +1188,9 @@ pub struct PreviewPlates {
     pub repaired: ifpdf_render::RepairedSet,
 }
 
-/// The averaged plates of the preview with the largest k = `max_k` (brief S1-190): the plates
-/// that [`preview_max_k`] merges into its composite, on its output grid, with the same loop over
-/// k (4 → 2 → 1), limits at k, window, cancel and fall-back with [`NO_AA`]. A viewer that shows a
+/// The averaged plates of the preview with the largest k = `max_k`: the plates that
+/// [`preview_max_k`] merges into its composite, on its output grid, with the same loop over k (4
+/// → 2 → 1), limits at k, window, cancel and fall-back with [`NO_AA`]. A viewer that shows a
 /// subset of inks keeps them and recomposes on every ink change without a new render.
 ///
 /// - **The relation.** At the same k (see the memory below) and with the same arguments,
@@ -1275,9 +1275,9 @@ pub fn preview_plates_max_k(
     )
 }
 
-/// The memory bound of [`PreviewPlates::plates`] on the `w × h` grid, in bytes (brief S1-190,
-/// D4): 4 process planes and `spots` planes ([`ifpdf_render::ColorLimits::spots`]: the named spot
-/// planes and the shared buffer), one byte per pixel each.
+/// The memory bound of [`PreviewPlates::plates`] on the `w × h` grid, in bytes: 4 process planes
+/// and `spots` planes ([`ifpdf_render::ColorLimits::spots`]: the named spot planes and the shared
+/// buffer), one byte per pixel each.
 fn plates_memory(w: u32, h: u32, spots: usize) -> u64 {
     let planes = u64::try_from(spots).unwrap_or(u64::MAX).saturating_add(4);
     u64::from(w)
@@ -1345,10 +1345,10 @@ impl Out for PlateStore {
     }
 }
 
-/// The render at k × ppi as a stream into the averaged plates (brief S1-190, step 3): as
-/// [`streamed`], the rows of the passes go through the [`Composer`], here into a [`PlateStore`]
-/// made from the head of the first rows, on the threads of the call ([`Composer::with_threads`]);
-/// its [`crate::NO_EQUIVALENT`] warnings are dropped.
+/// The render at k × ppi as a stream into the averaged plates: as [`streamed`], the rows of the
+/// passes go through the [`Composer`], here into a [`PlateStore`] made from the head of the first
+/// rows, on the threads of the call ([`Composer::with_threads`]); its [`crate::NO_EQUIVALENT`]
+/// warnings are dropped.
 #[allow(clippy::too_many_arguments)]
 fn streamed_plates(
     doc: &Document,
@@ -1372,7 +1372,7 @@ fn streamed_plates(
             .feed(y0, rows);
         Ok(())
     };
-    // The bands of a pass go to the composer one by one, never joined (brief S1-234 P1, D1 (b)).
+    // The bands of a pass go to the composer one by one, never joined.
     let mut banded = options.clone();
     banded.stream_bands = true;
     let rendered = render_rows(doc, page, &banded, &mut sink)?;
@@ -1401,10 +1401,10 @@ mod tests {
         }
     }
 
-    /// N2: a repeat — only by limits that grow with the resolution; memory — no (brief S1-36, R3).
-    /// R4: the default limits at k × ppi — exactly `for_ppi(k × ppi)` (memory — its own); the given
-    /// ones — by the same factor; up to 600 ppi — as is. The colour `function_ops` likewise by
-    /// [`ColorLimits::for_ppi`] (brief S1-197, D7).
+    /// N2: a repeat — only by limits that grow with the resolution; memory — no. R4: the default
+    /// limits at k × ppi — exactly `for_ppi(k × ppi)` (memory — its own); the given ones — by the
+    /// same factor; up to 600 ppi — as is. The colour `function_ops` likewise by
+    /// [`ColorLimits::for_ppi`].
     #[test]
     fn limits_follow_for_ppi() {
         let memory = 123 << 20;

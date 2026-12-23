@@ -1,10 +1,10 @@
 //! An image: an XObject or an inline one (§8.9). The data is not unpacked.
 //!
-//! The dictionary is checked by the table R3 of brief S1-17 and the measurements M8 (`research/24`
-//! §8): a kind that gs complains about is `repair` (G), a kind outside the standard where gs is
-//! silent is `content` (class 2). An image that gs does not draw is not drawn here either; the rest
-//! goes with the gs values ('draft'). The kinds that are not visible without data, and the
-//! unmeasured ones, belong to `ifpdf-image`.
+//! The dictionary is checked by a table of kinds measured on gs: a kind that gs complains about is
+//! `repair` (G), a kind outside the standard where gs is silent is `content` (class 2). An image
+//! that gs does not draw is not drawn here either; the rest goes with the gs values ('draft'). The
+//! kinds that are not visible without data, and the unmeasured ones, belong to `ifpdf-image`.
+//!
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -43,7 +43,7 @@ pub struct Image {
     /// The filters in order, the names as in the file (for an inline image, with the
     /// abbreviations); a shared `/Filter` object is one list per run.
     pub filters: Arc<[Name]>,
-    /// The census features by filter, once per list (final re-check of the diff review, B1).
+    /// The census features by filter, once per list.
     pub(crate) filter_features: Arc<[crate::census::Feature]>,
     pub decode: bool,
     pub interpolate: bool,
@@ -53,41 +53,41 @@ pub struct Image {
     /// inline image), not one parsed from the inline image dictionary at this `BI`.
     pub(crate) shared_space: bool,
     /// The space is written in the inline image dictionary as an array, not as a family or a
-    /// `/ColorSpace` resource name (brief S1-201, D1, I1): ISO 32000-2 §8.9.7 allows only a device
-    /// space, an Indexed over one or a resource name there.
+    /// `/ColorSpace` resource name: ISO 32000-2 §8.9.7 allows only a device space, an Indexed over
+    /// one or a resource name there.
     pub(crate) written_space: bool,
     /// The bytes of the content stream of the inline image and the segment of its data in them: a
-    /// slice without a copy (brief S1-17, R2).
+    /// slice without a copy.
     pub(crate) inline_bytes: Option<(Arc<[u8]>, Range<usize>)>,
     /// The kinds of the dictionary (R3): written at every drawing.
     pub(crate) notes: Arc<[DictNote]>,
     /// gs does not draw the image (kind G 'not drawn').
     pub(crate) skip: Skip,
     /// The space is an `/Indexed` whose table is shorter than (hival + 1)·m bytes, drawn as gs
-    /// draws it (brief S1-148, D7): [`Image::short_table`].
+    /// draws it: [`Image::short_table`].
     pub(crate) short_table: bool,
     /// A JPX without `/ColorSpace`: the `/DefaultRGB` of the stream where the image is drawn
     /// (§8.6.5.6); the renderer takes it instead of DeviceRGB for `colr` 18, not for `colr` 16
-    /// (measurement Sh0.6, brief S1-34, R10). `None` means no replacement.
+    /// (measurement Sh0.6). `None` means no replacement.
     pub default_rgb: Option<Arc<ColorSpace>>,
     /// A JPX without `/ColorSpace`: the `/DefaultCMYK` of the stream; the renderer takes it instead
-    /// of DeviceCMYK for `colr` 12 (brief S1-49, part 2, step 0: `jpx_k_*`). `None` means no
-    /// replacement.
+    /// of DeviceCMYK for `colr` 12. `None` means no replacement.
+    ///
     pub default_cmyk: Option<Arc<ColorSpace>>,
     /// A JPX without `/ColorSpace`: the `/DefaultGray` of the stream (§8.6.5.6); the renderer takes
     /// it instead of the DeviceGray that ISO 32000-2 §7.4.9 selects for 1 channel without a
-    /// supported `colr` box (brief S1-172, D2). gs does not apply `/DefaultGray` to `colr` 17
-    /// (`jpx_g_*`), the enumerated grey space: there it is not taken. `None` means no replacement.
+    /// supported `colr` box. gs does not apply `/DefaultGray` to `colr` 17 (`jpx_g_*`), the
+    /// enumerated grey space: there it is not taken. `None` means no replacement.
     pub gray_default_space: Option<Arc<ColorSpace>>,
     /// `space` is the replacement of the `/ColorSpace` DeviceGray, DeviceRGB or DeviceCMYK of the
     /// dictionary by the `/Default*` of the stream (ISO 32000-2 §8.6.5.6); here it is the declared
     /// Device space: the default `/Decode` is that of it, [0 1] (Table 90), not by the `/Range` of
-    /// the ICCBased replacement (brief S1-34, R10).
+    /// the ICCBased replacement.
     pub declared_device: Option<ColorSpace>,
     /// The data of an unfiltered inline image that are its W·H bytes though `EI` does not follow
-    /// them: the first `EI` comes before their end (rule I, brief S1-96 P2), after more bytes, or
-    /// not at all (S1-309-P2, `content::Row`). A reader that writes the data back (conversion,
-    /// downsampling) keeps such an image as it is: its own data are not W·H bytes before `EI`.
+    /// them: the first `EI` comes before their end, after more bytes, or not at all. A reader
+    /// that writes the data back (conversion, downsampling) keeps such an image as it is: its own
+    /// data are not W·H bytes before `EI`.
     pub past_ei: bool,
 }
 
@@ -110,8 +110,8 @@ impl Image {
 
     /// Whether the image's space is an `/Indexed` whose table is shorter than (hival + 1)·m bytes
     /// (ISO 32000-2 §8.6.6.3) and the image is drawn as Ghostscript draws it, the missing bytes
-    /// read as 0, with the note `pdf.gs_repair` (brief S1-148, D7). Elsewhere such a table is
-    /// refused.
+    /// read as 0, with the note `pdf.gs_repair`. Elsewhere such a table is refused.
+    ///
     pub fn short_table(&self) -> bool {
         self.short_table
     }
@@ -119,8 +119,8 @@ impl Image {
     /// A copy of the image whose samples are `samples`: 16-bit components of `space`, row by row,
     /// unfiltered, read with the default `/Decode`. The `/SMask` stays; a `/Mask`, a colour key and
     /// the dictionary do not, but for the `/Intent` of an image XObject. The render's de-matted
-    /// image of ISO 32000-2 11.6.5.2 over a parent space its compositor holds no group of (brief
-    /// S1-252, D8).
+    /// image of ISO 32000-2 11.6.5.2 over a parent space its compositor holds no group of.
+    ///
     pub fn with_samples(&self, space: Arc<ColorSpace>, samples: Arc<[u8]>) -> Image {
         let mut dict = ifpdf_model::Dict::default();
         if let Src::Value(value) = &self.dict
@@ -309,8 +309,8 @@ pub(crate) fn check_dict(keys: &DictKeys<'_>, shape: &Shape) -> Checked {
             Some(object) => match crate::read::number(object) {
                 Some(1.0) => bits = Some(1),
                 // Table 87: with ImageMask true BitsPerComponent "shall be 1"; gs complains and
-                // does not draw it (E7). Read by the standard: not drawn, a `pdf.content` note
-                // (brief S1-252, D2, R7).
+                // does not draw it (E7). Read by the standard: not drawn, a `pdf.content` note.
+                //
                 _ => {
                     content(
                         &mut notes,
@@ -356,8 +356,8 @@ pub(crate) fn check_dict(keys: &DictKeys<'_>, shape: &Shape) -> Checked {
     }
     let pairs = shape.components;
     // A space of no components is a Pattern space without an underlying one: an image's space is
-    // any but Pattern (ISO 32000-2 Table 87; an inline image's, 8.9.7). The image is not drawn
-    // (brief S1-252, D2).
+    // any but Pattern (ISO 32000-2 Table 87; an inline image's, 8.9.7). The image is not drawn.
+    //
     if pairs == Some(0) && !shape.stencil && !shape.jpx {
         content(
             &mut notes,

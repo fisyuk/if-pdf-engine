@@ -1,12 +1,12 @@
-//! A PDF image down to device pixels, with no raster and no colour (brief S1-17, R1): the
-//! dictionary (`research/24` §8), the data and codecs (§6, §7), the samples and numbers (§3), the
-//! `Indexed` index (§3.7), the colour key (§5.3), the smoothing enlargement of the mask (§4.3), the
-//! scan of the JBIG2 segments (R12).
+//! A PDF image down to device pixels, with no raster and no colour: the dictionary, the data and
+//! codecs (§6, §7), the samples and numbers (§3), the `Indexed` index (§3.7), the colour key
+//! (§5.3), the smoothing enlargement of the mask (§4.3), the scan of the JBIG2 segments (R12).
+//!
 //!
 //! The defect rule has four cases (R3): G is [`Error::Repair`] or [`Notes::repairs`]; 2 is
 //! [`Notes::warnings`] (`pdf.image`); not repeated is [`Error::NotReady`] or [`Notes::not_ready`]
-//! with the text 'R7+ (S1-17): …'. The rows are delivered as gs draws them ('draft'): whether to
-//! draw at G is for the caller to decide. Drawing by the standard where gs contradicts it (decision
+//! with the text 'R7+: …'. The rows are delivered as gs draws them ('draft'): whether to draw at G
+//! is for the caller to decide. Drawing by the standard where gs contradicts it (decision
 //! 2026-11-29 'the standard outranks gs') is recorded as [`Notes::standard`] (`pdf.by_standard`).
 //!
 //! The output of any codec is a byte stream for gs: the image cuts it by its own rows; too little
@@ -44,7 +44,7 @@ use ifpdf_model::Document;
 
 pub use data::Opened;
 pub use dct::color_of as dct_color;
-/// The Flate restart index of an image's data (S1-212 P1; [`Opened::build_index`]).
+/// The Flate restart index of an image's data ([`Opened::build_index`]).
 #[doc(hidden)]
 pub use ifpdf_cos::filter::FlateIndex;
 pub use image_mask_upscale::{kernel, table_text, upscale_mask};
@@ -95,26 +95,26 @@ pub enum Error {
     /// error of the kind before the decision ([`Error::Repair`] for DCT data without SOI or
     /// without an image, [`Error::NotReady`] for a filter gs does not draw), which a caller that
     /// does not draw the kind takes ([`Error::undrawn`]). `own_only`: drawn only for the own data
-    /// of an image XObject (DCT data with SOI and no image, brief S1-102, K9); for a `/Mask` or an
-    /// `/SMask` the caller takes `was`. Otherwise drawn on every path: the own data, an
-    /// `/ImageMask` image, a `/Mask`, an `/SMask`, an inline image (K7, K8).
+    /// of an image XObject (DCT data with SOI and no image); for a `/Mask` or an `/SMask` the
+    /// caller takes `was`. Otherwise drawn on every path: the own data, an `/ImageMask` image, a
+    /// `/Mask`, an `/SMask`, an inline image (K7, K8).
     Drawn {
         text: String,
         was: Box<Error>,
         own_only: bool,
     },
-    /// The external file of an image stream (`/F`, ISO 32000-2, 7.3.8.2; D8 of S1-159) that gives
-    /// no data (missing, not permitted, not named by a file specification, or longer than what the
-    /// page's image work has left), or whose `/FFilter` chain unpacks past the work left (brief
-    /// S1-263 P2-2): gs reads no external file, so it draws the page without the image.
-    /// `text` is the note ("external stream file <reason>"); `was` is the error before the
-    /// decision ([`Error::NotReady`] of the file, [`Error::Limit`] of the decode), which a caller
-    /// that does not skip the image takes ([`Error::undrawn`]). Raised by every open, the masks'
-    /// included: the render leaves the image out on every route (S1-309-P2).
+    /// The external file of an image stream (`/F`, ISO 32000-2, 7.3.8.2) that gives no data
+    /// (missing, not permitted, not named by a file specification, or longer than what the page's
+    /// image work has left), or whose `/FFilter` chain unpacks past the work left: gs reads no
+    /// external file, so it draws the page without the image. `text` is the note ("external stream
+    /// file <reason>"); `was` is the error before the decision ([`Error::NotReady`] of the file,
+    /// [`Error::Limit`] of the decode), which a caller that does not skip the image takes
+    /// ([`Error::undrawn`]). Raised by every open, the masks' included: the render leaves the
+    /// image out on every route.
     External { text: String, was: Box<Error> },
-    /// A shape the standard forbids, which no reader draws (brief S1-263 P6-6): a `/Mask` stream
-    /// whose `/BitsPerComponent` is not 1 ([`mask_bits_text`]). `text` is the render's note,
-    /// `clause` the clause it names; the image is not drawn.
+    /// A shape the standard forbids, which no reader draws: a `/Mask` stream whose
+    /// `/BitsPerComponent` is not 1 ([`mask_bits_text`]). `text` is the render's note, `clause`
+    /// the clause it names; the image is not drawn.
     Forbidden { text: String, clause: &'static str },
 }
 
@@ -131,8 +131,8 @@ pub fn mask_bits_text(bits: f64) -> String {
 }
 
 impl Error {
-    /// The error before the S1-96 decision: `was` for [`Error::Drawn`] and [`Error::External`]
-    /// (brief S1-263 P2-2), the error itself otherwise.
+    /// `was` for [`Error::Drawn`] and [`Error::External`], the error itself otherwise.
+    ///
     pub fn undrawn(self) -> Error {
         match self {
             Error::Drawn { was, .. } | Error::External { was, .. } => *was,
@@ -202,17 +202,17 @@ pub struct Notes {
     pub standard: Vec<String>,
     /// G drawn, as gs draws it: the rows are delivered as gs draws them and the image is drawn
     /// without a refusal (the warning `pdf.gs_repair`). Two sorts, by [`DrawnNote::was`]: a kind
-    /// measured on synthetics that stands alone (brief S1-96 P2, `was` is `None`; a reader that
-    /// does not draw as gs calls [`Notes::undrawn`] first), and DCT data that end early, drawn as
-    /// decoded (brief S1-309-P2; `was` is the entry of `not_ready` it stands for, which stays
-    /// there for a caller that does not draw the kind).
+    /// measured on synthetics that stands alone (a reader that does not draw as gs calls
+    /// [`Notes::undrawn`] first), and DCT data that end early, drawn as decoded (`was` is the
+    /// entry of `not_ready` it stands for, which stays there for a caller that does not draw the
+    /// kind).
     pub drawn: Vec<DrawnNote>,
 }
 
 /// A kind of [`Notes::drawn`], of every image route: `text` is the `pdf.gs_repair` text. `was`:
-/// `None` for a kind that stands alone (brief S1-96 P2); `Some` the entry of [`Notes::not_ready`]
-/// the kind stands for (DCT data that end early, brief S1-309-P2): a caller that draws the image
-/// passes over that entry.
+/// `None` for a kind that stands alone; `Some` the entry of [`Notes::not_ready`] the kind stands
+/// for (DCT data that end early): a caller that draws the image passes over that entry.
+///
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct DrawnNote {
     pub text: String,
@@ -232,7 +232,7 @@ impl Notes {
     pub(crate) fn by_standard(&mut self, text: impl Into<String>) {
         push_once(&mut self.standard, text.into());
     }
-    /// A kind drawn as gs draws it that stands alone (brief S1-96 P2).
+    /// A kind drawn as gs draws it that stands alone.
     pub(crate) fn drawn(&mut self, text: impl Into<String>) {
         self.drawn_note(DrawnNote {
             text: text.into(),
@@ -244,10 +244,10 @@ impl Notes {
             self.drawn.push(note);
         }
     }
-    /// The notes before the S1-96 P2 decision: the kinds of `drawn` that stand alone moved into
-    /// `repairs` (the counterpart of [`Error::undrawn`]), so a short image stays damaged for a
-    /// reader that does not draw as gs. A kind that stands for a `not_ready` entry (S1-309-P2)
-    /// stays: its entry is still in `not_ready`.
+    /// The kinds of `drawn` that stand alone moved into `repairs` (the counterpart of
+    /// [`Error::undrawn`]), so a short image stays damaged for a reader that does not draw as
+    /// gs. A kind that stands for a `not_ready` entry stays: its entry is still in `not_ready`.
+    ///
     pub fn undrawn(mut self) -> Notes {
         for note in std::mem::take(&mut self.drawn) {
             match note.was {
@@ -310,15 +310,15 @@ pub enum JpxColor {
     Cmyk,
     /// DeviceRGB: 3 colour channels without a supported `colr` box (ISO 32000-2 §7.4.9).
     Rgb,
-    /// `colr` 16: ICCBased with the sRGB of the recipe (after S1-15).
+    /// `colr` 16: ICCBased with the sRGB of the recipe.
     SRgb,
-    /// `colr` 17: the black-box table (after S1-15, R11).
+    /// `colr` 17: the black-box table.
     SGray,
     /// `colr` 18 (sYCC): Y, Cb, Cr converted into sR′G′B′ in the decoder, then drawn as
     /// [`JpxColor::SRgb`]; its own variant tells it from `colr` 16 where gs does (gs replaces it by
-    /// `/DefaultRGB`, ISO 32000-2 §8.6.5.6 does not: S1-280 P3 M4.5).
+    /// `/DefaultRGB`).
     SYcc,
-    /// The ICC of the file (`colr` method 2): ICCBased from it (after S1-15).
+    /// The ICC of the file (`colr` method 2): ICCBased from it.
     Icc(Vec<u8>),
     /// `colr` 14 (CIELab): `/Lab` under D50 with this `/Range`; L* of the samples is 0…100.
     Lab(LabRange),
@@ -374,7 +374,7 @@ pub struct Layout {
 /// (`Image::inline_data`). `work` is the page's `image_work` counter, the same as for
 /// [`Opened::rows`]: the JPX and JBIG2 input (and `/JBIG2Globals`) is read here, from its
 /// remainder,
-/// and is charged to it (re-review of the part 1 edits, finding 4).
+/// and is charged to it.
 pub fn open<'a>(
     doc: &'a Document,
     image: &'a Image,
@@ -386,9 +386,9 @@ pub fn open<'a>(
 }
 
 /// [`open`] whose default `/Decode` of an ICCBased `/N 3` image without `/Decode` waits for
-/// [`Opened::settle`] (brief S1-252, I1): until then it is the `/Range` of the profile stream,
-/// and the profile header is not read. A renderer settles it where the pairs are used, from the
-/// answer of a kept record of the reading where there is one ([`Opened::header_answer`]).
+/// [`Opened::settle`]: until then it is the `/Range` of the profile stream, and the profile
+/// header is not read. A renderer settles it where the pairs are used, from the answer of a
+/// kept record of the reading where there is one ([`Opened::header_answer`]).
 pub fn open_deferred<'a>(
     doc: &'a Document,
     image: &'a Image,
@@ -401,8 +401,8 @@ pub fn open_deferred<'a>(
 
 /// The default `/Decode` pairs of a space that is not Indexed (ISO 32000-2 Table 90): Lab by its
 /// `/Range`, ICCBased by the `/Range` of the profile stream (a `Lab ` profile of `/N 3`: the Lab
-/// range of the profile, brief S1-252, I1), any other [0 1] per component. `work` is the page's
-/// `image_work` counter, as for [`open`]: reading the profile header is charged to it.
+/// range of the profile), any other [0 1] per component. `work` is the page's `image_work`
+/// counter, as for [`open`]: reading the profile header is charged to it.
 pub fn default_decode(
     doc: &Document,
     space: &ifpdf_content::ColorSpace,
@@ -411,10 +411,10 @@ pub fn default_decode(
     data::default_pairs(doc, space, space.components(), Some(work))
 }
 
-/// Opens a `/Mask` stream mask (`research/24` §5.2): a one-bit image with its own `/Width`,
-/// `/Height`, `/Decode` and filters; `src` is the mask stream. As for `ImageMask`, a sample opens
-/// the
-/// image if its number by `/Decode` is 0. `work` is the page's `image_work` counter.
+/// Opens a `/Mask` stream mask: a one-bit image with its own `/Width`, `/Height`, `/Decode` and
+/// filters; `src` is the mask stream. As for `ImageMask`, a sample opens the image if its number
+/// by `/Decode` is 0. `work` is the page's `image_work` counter.
+///
 pub fn open_mask<'a>(
     doc: &'a Document,
     src: &'a ifpdf_content::Src,

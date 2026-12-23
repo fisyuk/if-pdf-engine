@@ -1,6 +1,6 @@
 //! A7 `ifpdf-jpeg`: robustness and bombs. No panic and no process crash; the result is `Ok` or
 //! `Err`. The tests with an RSS peak are `#[ignore]`: they are run one by one on a `--release`
-//! binary under `/usr/bin/time -l` (brief S1-23, A7).
+//! binary under `/usr/bin/time -l`.
 
 use super::golden::chunks;
 use super::{XorShift, images};
@@ -309,10 +309,10 @@ fn bad_calls_are_usage() {
     );
 }
 
-/// Diff review, items 1 and 5. The `jpeg_mem_dest` buffer grows by doubling from 4,096 bytes; an
-/// output limit exactly at the needed buffer gives the same JPEG, one byte less gives a `Limit` at
-/// the next growth. The refusal comes after growths that have already freed the earlier buffers:
-/// the shim frees a buffer once (before, a double free and a process crash).
+/// The `jpeg_mem_dest` buffer grows by doubling from 4,096 bytes; an output limit exactly at the
+/// needed buffer gives the same JPEG, one byte less gives a `Limit` at the next growth. The
+/// refusal comes after growths that have already freed the earlier buffers: the shim frees a
+/// buffer once (before, a double free and a process crash).
 #[test]
 fn output_cap_is_limit_after_growth() {
     let img = image("noise-333x217", Pixels::Rgb);
@@ -359,9 +359,9 @@ fn output_cap_is_limit_after_growth() {
     }
 }
 
-/// Diff review, item 3: libjpeg-turbo does not convert colour in lossless, except RGB → RGB
-/// (`jdcolor.c:716`). Lossless with YCbCr colour from the caller is `Unsupported`, not `Malformed`;
-/// the same file as RGB decompresses.
+/// Libjpeg-turbo does not convert colour in lossless, except RGB → RGB (`jdcolor.c:716`). Lossless
+/// with YCbCr colour from the caller is `Unsupported`, not `Malformed`; the same file as RGB
+/// decompresses.
 #[test]
 fn lossless_with_ycbcr_is_unsupported() {
     let img = image("mix-64x64", Pixels::Rgb);
@@ -383,8 +383,8 @@ fn lossless_with_ycbcr_is_unsupported() {
     assert_eq!(err.kind, ErrorKind::Unsupported, "{err}");
 }
 
-/// The warning code (brief S1-17, R10; measurement M3): a data truncation and a missing EOI give
-/// `JWRN_JPEG_EOF`, a whole file gives no code; the codes and the count agree.
+/// The warning code (measurement M3): a data truncation and a missing EOI give `JWRN_JPEG_EOF`,
+/// a whole file gives no code; the codes and the count agree.
 #[test]
 fn truncation_is_told_by_warning_code() {
     let img = image("mix-64x64", Pixels::Rgb);

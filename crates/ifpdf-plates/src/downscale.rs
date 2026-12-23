@@ -1,8 +1,8 @@
-//! Block arithmetic of the downscale (brief S1-78 P2b, decision 1; P5a, decision 2): output pixel
-//! (x, y) takes the render block [xN, xN + N) × [yN, yN + N), rows counted from the top; each
-//! stored sample becomes (Σ + ⌊N²/2⌋) div N². The right and bottom remainders are dropped: the
-//! output is ⌊W/N⌋ × ⌊H/N⌋. No standard describes it; the rule is a gs 10.08.0 measurement
-//! (`docs/tasks/S1-78/measurements.md`, sections "P2b, …" and block `p5_ds`).
+//! Block arithmetic of the downscale (P5a, decision 2): output pixel (x, y) takes the render
+//! block [xN, xN + N) × [yN, yN + N), rows counted from the top; each stored sample becomes (Σ +
+//! ⌊N²/2⌋) div N². The right and bottom remainders are dropped: the output is ⌊W/N⌋ × ⌊H/N⌋. No
+//! standard describes it; the rule is a gs 10.08.0 measurement.
+//!
 //!
 //! One rule for the CMYK plates of `ifpdf-separate` (ink values, 0 is no ink) and the gray and RGB
 //! pixels of `ifpdf-preview` (stored samples, 255 is white): the caller passes the samples as

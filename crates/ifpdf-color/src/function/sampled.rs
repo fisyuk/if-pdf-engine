@@ -34,16 +34,16 @@ pub(super) struct Sampled {
     outputs: usize,
     /// Samples packed most significant bits first; the first dimension changes fastest.
     data: Vec<u8>,
-    /// The markup for monotonicity ([`Marks`]) — lazily, at the first request (repeated diff review
-    /// of part 2 of S1-19, items 1–2); `None` — the markup did not fit into the remainder of the
-    /// page-wide limit (delta review, item 2; [`crate::Converter::monotonic`]): the answer
-    /// 'unknown'. It is not part of the function memory estimate; the colour path does not build
-    /// it.
+    /// The markup for monotonicity ([`Marks`]) — lazily, at the first request; `None` — the markup
+    /// did not fit into the remainder of the page-wide limit ([`crate::Converter::monotonic`]): the
+    /// answer 'unknown'. It is not part of the function memory estimate; the colour path does not
+    /// build it.
+    ///
     marks: OnceLock<Option<Marks>>,
 }
 
-/// The markup of a sampled function with one input for monotonicity (`research/26` §6.8): a request
-/// — by binary search, without walking the samples.
+/// The markup of a sampled function with one input for monotonicity: a request — by binary search,
+/// without walking the samples.
 #[derive(Debug)]
 enum Marks {
     /// `/Order 1`, not more than 8 outputs: the breaks of each output — pairs `(k, p)`, where step
@@ -69,7 +69,7 @@ struct Block {
     up: bool,
 }
 
-/// The direction of a cell for an output (`research/26` §6.8, the 'otherwise' branch).
+/// The direction of a cell for an output.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Way {
     Flat,
@@ -120,12 +120,12 @@ pub(super) fn parse(
         Some(Some(3)) => true,
         _ => return Ok(Err(Broken("/Order is neither 1 nor 3"))),
     };
-    // ISO 32000-1 §7.10.2: with `/Size` less than 4 `/Order 3` does not apply (repeated diff review
-    // of part 2 of S1-19, item 4). Unambiguous — when it is less than 4 for all inputs: linear; gs
-    // counts a cubic, and where it differs from a straight line (there is an input with `/Size` 3)
-    // — the oddity `ORDER3_SMALL`. Less than 4 for only some inputs — two readings (does not apply
-    // at all or only on these inputs): as gs, a cubic over all inputs, the oddity `ORDER3_MIXED`
-    // (delta review of part 2, item 3).
+    // ISO 32000-1 §7.10.2: with `/Size` less than 4 `/Order 3` does not apply. Unambiguous — when
+    // it is less than 4 for all inputs: linear; gs counts a cubic, and where it differs from a
+    // straight line (there is an input with `/Size` 3) — the oddity `ORDER3_SMALL`. Less than 4 for
+    // only some inputs — two readings (does not apply at all or only on these inputs): as gs, a
+    // cubic over all inputs, the oddity `ORDER3_MIXED`.
+    //
     let small = size.iter().filter(|&&s| s < 4).count();
     let cubic = declared_cubic && small < size.len();
     if declared_cubic && !cubic && size.iter().any(|&s| s >= 3) {
@@ -180,10 +180,10 @@ pub(super) fn parse(
     if cubic && encode_given {
         base.quirks |= Quirks::ORDER3_ENCODE;
     }
-    // The work of the computation (security review of S1-15, finding 2): for each output its own
-    // walk over 2^m nodes (4^m for `/Order 3`), in each — a sample read: by a byte when the width
-    // is a multiple of 8, otherwise by a bit ([`Sampled::sample`]). The estimate — by the declared
-    // `/Order` (with a margin at `/Size` < 4; the S1-15 estimates are the same).
+    // The work of the computation: for each output its own walk over 2^m nodes (4^m for `/Order
+    // 3`), in each — a sample read: by a byte when the width is a multiple of 8, otherwise by a
+    // bit ([`Sampled::sample`]). The estimate — by the declared `/Order` (with a margin at `/Size`
+    // < 4).
     let shift = if declared_cubic { 2 * inputs } else { inputs };
     let nodes = if shift >= 64 { u64::MAX } else { 1u64 << shift };
     let reads = reads_per_sample(bits);
@@ -204,10 +204,10 @@ pub(super) fn parse(
         data,
         marks: OnceLock::new(),
     };
-    // R1 S1-28: a node after `/Decode` outside `/Range` for a cubic — by the standard, gs
-    // differently (`ORDER3_DECODE`). The enumeration of samples — at the first computation, its
-    // work (sample reads for the outputs where the `/Decode` interval is wider than `/Range`) — in
-    // `cost` before it (diff review, item 5).
+    // A node after `/Decode` outside `/Range` for a cubic — by the standard, gs differently
+    // (`ORDER3_DECODE`). The enumeration of samples — at the first computation, its work (sample
+    // reads for the outputs where the `/Decode` interval is wider than `/Range`) — in `cost`
+    // before it.
     if cubic {
         let nodes = product(sampled.size.iter().map(|&s| u64::from(s))).unwrap_or(u64::MAX);
         let wide = (0..outputs).filter(|&j| sampled.decode_wider(j)).count() as u64;
@@ -319,9 +319,9 @@ impl Sampled {
     ) -> Result<(), super::Fault> {
         let m = self.size.len();
         // Working arrays on the stack up to `SMALL` inputs, otherwise on the heap: without
-        // allocations for the computation of an ordinary function (brief R2).
-        // Up to [`CELL`] inputs the arrays are of that length: the `SMALL` ones are not zeroed per
-        // call (brief S1-197, lever (e)).
+        // allocations for the computation of an ordinary function. Up to [`CELL`] inputs the
+        // arrays are of that length: the `SMALL` ones are not zeroed per call.
+        //
         let mut cell: ([f32; CELL], [u64; CELL], [f32; CELL]);
         let mut small: ([f32; SMALL], [u64; SMALL], [f32; SMALL]);
         let mut large: (Vec<f32>, Vec<u64>, Vec<f32>);
@@ -372,8 +372,8 @@ impl Sampled {
         if self.cubic && m == 2 {
             self.cubic_pair(position, output);
         } else if self.cubic {
-            // `research/26` §21.7 item 1: interpolation over the raw samples, `Decode` and clamping
-            // into `/Range` — after it.
+            // Interpolation over the raw samples, `Decode` and clamping into `/Range` — after it.
+            //
             for j in 0..self.outputs {
                 let s = self.cubic_node(position, 0, 0, j);
                 let value = self.decoded(s, j);
@@ -403,8 +403,8 @@ impl Sampled {
         Ok(())
     }
 
-    /// Sound check that `eval` cannot fault and always yields finite outputs for any finite input
-    /// (D2 of S1-298): `domain` has positive finite width on every dimension, position scaling and
+    /// Sound check that `eval` cannot fault and always yields finite outputs for any finite input:
+    /// `domain` has positive finite width on every dimension, position scaling and
     /// `/Decode`/`/Range` differences do not overflow or produce `NaN`.
     pub(super) fn fault_free(&self, domain: &[f32]) -> bool {
         let m = self.size.len();
@@ -461,11 +461,11 @@ impl Sampled {
         true
     }
 
-    /// [`Sampled::cubic_node`] of every output for two inputs (brief S1-199, lever (f)): its
-    /// recursion written out. Per input once per call: the nodes of its level with the clamp and its
-    /// step ([`Sampled::cubic_axis`]); per output: the inner level along the second input at each
-    /// node of the first, each rounded to `f32`, then the outer level, then [`Sampled::decoded`].
-    /// The same nodes, samples, expressions and roundings, so the same values.
+    /// [`Sampled::cubic_node`] of every output for two inputs: its recursion written out. Per input
+    /// once per call: the nodes of its level with the clamp and its step ([`Sampled::cubic_axis`]);
+    /// per output: the inner level along the second input at each node of the first, each rounded to
+    /// `f32`, then the outer level, then [`Sampled::decoded`]. The same nodes, samples, expressions
+    /// and roundings, so the same values.
     fn cubic_pair(&self, position: &[f32], output: &mut [f32]) {
         let (outer, first) = self.cubic_axis(position, 0);
         let (inner, second) = self.cubic_axis(position, 1);
@@ -517,8 +517,8 @@ impl Sampled {
         (k, Step::Keys(keys_weights(f64::from(x))))
     }
 
-    /// [`Sampled::linear`] of every output for two inputs (brief S1-197, lever (e4)): its recursion
-    /// written out, the same nodes, samples and roundings.
+    /// [`Sampled::linear`] of every output for two inputs: its recursion written out, the same
+    /// nodes, samples and roundings.
     fn pair(&self, index: &[u64], phase: &[f32], output: &mut [f32]) {
         let i0 = index.first().copied().unwrap_or(0);
         let i1 = index.get(1).copied().unwrap_or(0);
@@ -549,10 +549,10 @@ impl Sampled {
         }
     }
 
-    /// [`Sampled::linear`] of every output for at most [`CELL`] inputs (brief S1-197, lever (e)):
-    /// the nodes of the cell once, then per output the steps of the recursion in its order: the
-    /// last input first, a dimension with φ = 0 keeps s₀ and reads no s₁, s₀ + (s₁ − s₀)·φ in one
-    /// rounding. The same nodes, samples and roundings, so the same values.
+    /// [`Sampled::linear`] of every output for at most [`CELL`] inputs: the nodes of the cell
+    /// once, then per output the steps of the recursion in its order: the last input first, a
+    /// dimension with φ = 0 keeps s₀ and reads no s₁, s₀ + (s₁ − s₀)·φ in one rounding. The same
+    /// nodes, samples and roundings, so the same values.
     fn cell(&self, index: &[u64], phase: &[f32], output: &mut [f32]) {
         let m = index.len().min(CELL);
         let mut strides = [0u64; CELL];
@@ -618,7 +618,7 @@ impl Sampled {
     }
 
     /// `/Order 1` (§3.1 item 5): first along the last input, the first — last; a dimension with φ =
-    /// 0 is skipped; s₀ + (s₁ − s₀)·φ — one rounding (the reference FMA, brief R15).
+    /// 0 is skipped; s₀ + (s₁ − s₀)·φ — one rounding (the reference FMA).
     fn linear(&self, index: &[u64], phase: &[f32], d: usize, base: u64, j: usize) -> f32 {
         if d == index.len() {
             return self.sample(base, j);
@@ -634,12 +634,12 @@ impl Sampled {
         (s1 - s0).mul_add(phi, s0)
     }
 
-    /// `/Order 3` (`research/26` §21.7 item 1): dimensions from the first (outer); at each level —
-    /// the raw samples as `f32`, the level result — `f32`; `φ = 0` — without interpolation; `/Size
-    /// 2` (occurs only for some inputs, [`Quirks::ORDER3_MIXED`]) — a straight line in `f32`;
-    /// otherwise the Keys cubic `a = −0.5` ([`keys`]) at the point `φ + 1` by (s₋₁, s₀, s₁, s₂),
-    /// for the first cell — (s₀, s₀, s₁, s₂), for the last — at the point `2 − φ` by (s₁, s₁, s₀,
-    /// s₋₁).
+    /// `/Order 3`: dimensions from the first (outer); at each level — the raw samples as `f32`,
+    /// the level result — `f32`; `φ = 0` — without interpolation; `/Size 2` (occurs only for some
+    /// inputs, [`Quirks::ORDER3_MIXED`]) — a straight line in `f32`; otherwise the Keys cubic `a =
+    /// −0.5` ([`keys`]) at the point `φ + 1` by (s₋₁, s₀, s₁, s₂), for the first cell — (s₀, s₀,
+    /// s₁, s₂), for the last — at the point `2 − φ` by (s₁, s₁, s₀, s₋₁).
+    ///
     fn cubic_node(&self, position: &[f32], d: usize, base: u64, j: usize) -> f32 {
         if d == position.len() {
             return self.sample(base, j);
@@ -673,16 +673,16 @@ impl Sampled {
 }
 
 impl Sampled {
-    /// The 'lattice' rule (`research/26` §6.8): `/Order 3`, several inputs or more than 8 outputs.
+    /// The 'lattice' rule: `/Order 3`, several inputs or more than 8 outputs.
     pub(super) fn lattice(&self) -> bool {
         self.cubic || self.size.len() != 1 || self.outputs > 8
     }
 
-    /// Monotonicity on a segment `a` → `b` (`research/26` §6.8): one input — by the markup
-    /// ([`Marks`]; without it — unknown), `/Order 1` and not more than 8 outputs — by the samples
-    /// of whole cells, the 'lattice' — by cells (§21.7 item 3); two `/Order 1` inputs (kind F1,
-    /// brief S1-28, R3) — §22.1 items 2–6 ([`Self::two_inputs`]); others with several inputs —
-    /// unknown for all.
+    /// Monotonicity on a segment `a` → `b`: one input — by the markup ([`Marks`]; without it —
+    /// unknown), `/Order 1` and not more than 8 outputs — by the samples of whole cells, the
+    /// 'lattice' — by cells (§21.7 item 3); two `/Order 1` inputs (kind F1) — §22.1 items 2–6
+    /// ([`Self::two_inputs`]); others with several inputs — unknown for all.
+    ///
     pub(super) fn monotonic(
         &self,
         domain: &[f32],
@@ -709,8 +709,8 @@ impl Sampled {
         }))
     }
 
-    /// The input windows (`research/26` §6.8; §22.1 item 2): w0 ≤ w1 by `/Encode`, clamping into
-    /// [0, Size − 1], noise snapping.
+    /// The input windows (§22.1 item 2): w0 ≤ w1 by `/Encode`, clamping into [0, Size − 1],
+    /// noise snapping.
     fn windows(&self, domain: &[f32], a: &[f32], b: &[f32]) -> Vec<(f32, f32)> {
         let m = self.size.len();
         let mut cells = Vec::with_capacity(m);
@@ -743,7 +743,7 @@ impl Sampled {
         cells
     }
 
-    /// The kind of a sampled function for shading readiness (brief S1-28, R2).
+    /// The kind of a sampled function for shading readiness.
     pub(super) fn tables(&self) -> super::Tables {
         super::Tables {
             cubic: self.cubic,
@@ -752,10 +752,10 @@ impl Sampled {
         }
     }
 
-    /// The work of the monotonicity question (brief S1-28, R7): for two `/Order 1` inputs — by the
-    /// queried inputs rows × cells × guides × outputs × 4 cell nodes × sample reads (`reads`, as
-    /// the `cost` of the computation; a finding of the security review); otherwise 0 (one input
-    /// answers by the markup, its memory is under the `cache` limit).
+    /// The work of the monotonicity question: for two `/Order 1` inputs — by the queried inputs
+    /// rows × cells × guides × outputs × 4 cell nodes × sample reads (`reads`, as the `cost` of
+    /// the computation); otherwise 0 (one input answers by the markup, its memory is under the
+    /// `cache` limit).
     pub(super) fn monotonic_work(&self, domain: &[f32], a: &[f32], b: &[f32]) -> u64 {
         if self.cubic {
             return 0;
@@ -784,10 +784,10 @@ impl Sampled {
         work
     }
 
-    /// Two inputs, `/Order 1` (kind F1; `research/26` §22.1 items 2–6): the outputs in order, in
-    /// each — inputs 0 and 1; inputs of nonzero length are queried; the input bit is set if at
-    /// least one row is non-monotonic ([`Self::row_monotonic`]). The enumeration ends when the bits
-    /// of both inputs are set.
+    /// Two inputs, `/Order 1` (kind F1): the outputs in order, in each — inputs 0 and 1; inputs of
+    /// nonzero length are queried; the input bit is set if at least one row is non-monotonic
+    /// ([`Self::row_monotonic`]). The enumeration ends when the bits of both inputs are set.
+    ///
     fn two_inputs(&self, x: (f32, f32), y: (f32, f32)) -> super::Monotonic {
         let spans = Spans::of(x, y);
         let mut mask = 0u32;
@@ -945,13 +945,13 @@ impl Sampled {
         })
     }
 
-    /// The direction of the cell `[k, k + 1]` for output `j` on its part `[s0, s1]` (`research/26`
-    /// §6.8, the 'otherwise' branch; §21.7 item 3): Bézier poles over the raw samples — for `/Order
-    /// 3` (one input, so `/Size` is not less than 4) the tangents of the Keys cubic `a = −0.5`, `p1
-    /// = (a·n₋₁ + 3n₀ − a·n₁)/3`, `p2 = (−a·n₀ + 3n₁ + a·n₂)/3` (at the edge the node is repeated),
-    /// otherwise thirds of the segment; narrowing — by de Casteljau subdivision. Constant — the
-    /// poles are equal with the tolerance 1e-13; grows or decreases — the poles are ordered
-    /// non-strictly; otherwise — unknown.
+    /// The direction of the cell `[k, k + 1]` for output `j` on its part `[s0, s1]` (§21.7 item 3):
+    /// Bézier poles over the raw samples — for `/Order 3` (one input, so `/Size` is not less than 4)
+    /// the tangents of the Keys cubic `a = −0.5`, `p1 = (a·n₋₁ + 3n₀ − a·n₁)/3`, `p2 = (−a·n₀ + 3n₁ +
+    /// a·n₂)/3` (at the edge the node is repeated), otherwise thirds of the segment; narrowing — by
+    /// de Casteljau subdivision. Constant — the poles are equal with the tolerance 1e-13; grows or
+    /// decreases — the poles are ordered non-strictly; otherwise — unknown.
+    ///
     fn cell_way(&self, k: i64, j: usize, s0: f64, s1: f64) -> Way {
         let [q0, q1, q2, q3] = narrow(self.cell_poles(k, j), s0, s1);
         if [q1, q2, q3].iter().all(|v| (v - q0).abs() <= 1e-13) {
@@ -1056,10 +1056,10 @@ impl Sampled {
         (unknown, blocks)
     }
 
-    /// A 'lattice' with one input on the segment `w0…w1` (`research/26` §6.8, the 'otherwise'
-    /// branch; §21.7 item 3): the two extreme cells are narrowed to their part
-    /// ([`Self::cell_way`]), the cells between them — by the markup with binary search. `true` —
-    /// non-monotonic: unknown or the output has both growth and decrease.
+    /// A 'lattice' with one input on the segment `w0…w1` (§21.7 item 3): the two extreme cells
+    /// are narrowed to their part ([`Self::cell_way`]), the cells between them — by the markup
+    /// with binary search. `true` — non-monotonic: unknown or the output has both growth and
+    /// decrease.
     fn lattice_between(&self, unknown: &[u32], blocks: &[Vec<Block>], w0: f32, w1: f32) -> bool {
         if w0 >= w1 {
             return false;
@@ -1192,9 +1192,9 @@ impl Spans {
     }
 }
 
-/// The cells of one input on the window `[w0, w1]` (`research/26` §22.1 item 4): j = ⌊w0⌋ … ⌈w1⌉ −
-/// 1, the part [max(w0 − j, 0), min(w1 − j, 1)]; zero length: at a node — no cells, otherwise one
-/// ⌊w⌋ with S0 = S1.
+/// The cells of one input on the window `[w0, w1]`: j = ⌊w0⌋ … ⌈w1⌉ − 1, the part [max(w0 − j, 0),
+/// min(w1 − j, 1)]; zero length: at a node — no cells, otherwise one ⌊w⌋ with S0 = S1.
+///
 struct Span {
     first: u64,
     last: u64,
@@ -1242,7 +1242,7 @@ impl Span {
     }
 }
 
-/// The step of one level of [`Sampled::cubic_node`] (brief S1-199, lever (f)).
+/// The step of one level of [`Sampled::cubic_node`].
 #[derive(Clone, Copy, Debug)]
 enum Step {
     /// `φ = 0`: the value of the node line.
@@ -1274,8 +1274,8 @@ impl Step {
     }
 }
 
-/// The Keys cubic with `a = −0.5` at the point `x` ∈ [1, 2] by the values at nodes 0, 1, 2, 3
-/// (`research/26` §21.7 item 1), in `f64`.
+/// The Keys cubic with `a = −0.5` at the point `x` ∈ [1, 2] by the values at nodes 0, 1, 2,
+/// 3, in `f64`.
 fn keys(f: [f64; 4], x: f64) -> f64 {
     keys_sum(keys_weights(x), f)
 }
@@ -1370,12 +1370,12 @@ mod tests {
         (x - d0) * (f.size[d] - 1) as f32 / (d1 - d0)
     }
 
-    /// T2 (brief S1-199, lever (f)): `Sampled::eval` of a two-input `/Order 3` table, the path
-    /// written out, gives the bits of the recursion `Sampled::cubic_node` on the same positions,
-    /// then `Sampled::decoded`; a NaN output stays NaN. Inputs: a 41 × 41 grid over the domain
-    /// widened by 10 % on each side, and NaN on each input. Tables: the first, inner and last cells
-    /// (`[4 4]`, `[7 5]`), a two-node input on either side (`[5 2]`, `[2 5]`), and a position above
-    /// the top node at the end of a non-unit domain (the general branch with clamped indices).
+    /// `Sampled::eval` of a two-input `/Order 3` table, the path written out, gives the bits of the
+    /// recursion `Sampled::cubic_node` on the same positions, then `Sampled::decoded`; a NaN output
+    /// stays NaN. Inputs: a 41 × 41 grid over the domain widened by 10 % on each side, and NaN on
+    /// each input. Tables: the first, inner and last cells (`[4 4]`, `[7 5]`), a two-node input on
+    /// either side (`[5 2]`, `[2 5]`), and a position above the top node at the end of a non-unit
+    /// domain (the general branch with clamped indices).
     #[test]
     fn cubic_pair_equals_recursion() {
         let unit = [0.0, 1.0, 0.0, 1.0];
@@ -1449,9 +1449,9 @@ mod tests {
         })
     }
 
-    /// `research/26` §22.1 item 13, 'one input, `Order 3`' (brief S1-28, A2): the poles of cells
-    /// 0–3 by item 7 (in raw samples — the numbers of the description × 255) and the answers of the
-    /// 'draft' — all cells are computed (there is no pole cache with stubs, R2).
+    /// The poles of cells 0–3 by item 7 (in raw samples — the numbers of the description × 255) and
+    /// the answers of the 'draft' — all cells are computed (there is no pole cache with stubs, R2).
+    ///
     #[test]
     fn order3_example_poles_and_answers() {
         let f = table(&[0, 200, 100, 50, 255], 1, true);
@@ -1478,10 +1478,10 @@ mod tests {
         assert_eq!(ask(0.3, 0.7), Ok(0));
     }
 
-    /// A 'lattice' with one input (repeated diff review of part 2 of S1-19, item 1): the answer by
-    /// the markup — the extreme cells by narrowing, the middle by binary search — is the same as
-    /// the walk over all cells. Samples 0…3 give constant cells inside blocks and overshoots of the
-    /// cubic.
+    /// A 'lattice' with one input: the answer by the markup — the extreme cells by narrowing, the
+    /// middle by binary search — is the same as the walk over all cells. Samples 0…3 give constant
+    /// cells inside blocks and overshoots of the cubic.
+    ///
     #[test]
     fn lattice_marks_match_scan() {
         let mut state = 0x5119_0031u64;

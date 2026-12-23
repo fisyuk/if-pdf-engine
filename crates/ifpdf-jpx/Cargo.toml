@@ -31,12 +31,12 @@ hayro-jpeg2000 = { version = "0.5.0", default-features = false, features = ["std
 sha2 = "0.11"
 
 [features]
-# Builds the probe-only test files below (S1-81-P5, audit B9).
+# Builds the probe-only test files below.
 probes = []
 
-# Probe-only test files: every test in them is `#[ignore]` (S1-81-P5, audit B9). Built only
-# with `--features probes`, so a plain `cargo test` neither compiles nor links them; run one
-# with `cargo test -p ifpdf-jpx --features probes --test <name> -- --ignored`.
+# Probe-only test files: every test in them is `#[ignore]`. Built only with `--features
+# probes`, so a plain `cargo test` neither compiles nor links them; run one with `cargo test
+# -p ifpdf-jpx --features probes --test <name> -- --ignored`.
 
 [[test]]
 name = "hayro"

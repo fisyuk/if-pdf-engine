@@ -1,33 +1,33 @@
-//! The print proof on the RGB and gray devices of the gs mode (brief S1-47, P5a, P5b; R3, R5,
-//! R7, R10, R11) with `-d<PREFIX>Proof`. Each selected page is a separate call of the
-//! `ifpdf_preview` API
-//! on the open document: plates → CMYK composite → print profile → sRGB
-//! or sGrey. Only it computes colour; the CLI chooses the parameters by the keys and writes files.
+//! The print proof on the RGB and gray devices of the gs mode (R3, R5, R7, R10, R11) with
+//! `-d<PREFIX>Proof`. Each selected page is a separate call of the `ifpdf_preview` API on the open
+//! document: plates → CMYK composite → print profile → sRGB or sGrey. Only it computes colour; the
+//! CLI chooses the parameters by the keys and writes files.
+//!
 //!
 //! - by device — the samples and the file format ([`DEVICES`]): `png16m`, `jpeg`, `tiff24nc` —
 //!   RGB on white; `pngalpha`, `png16malpha` — RGBA with a transparent background, as in gs;
 //!   `pnggray`, `jpeggray`, `tiffgray` — a gray proof (`gray_from_composite`); `tiffscaled24`
-//!   and `tiffscaled8` — `tiff24nc` and `tiffgray` with `-dDownScaleFactor` on the final pixels
-//!   (brief S1-78 P5a, decision 2); `pbmraw`, `pngmono` (the default screen), `pngmonod`,
-//!   `tiffscaled` (the error diffusion) — the 1-bit halftone of the `tiffgray` image (brief
-//!   S1-78 P5b, decisions 2, 5, 6);
+//!   and `tiffscaled8` — `tiff24nc` and `tiffgray` with `-dDownScaleFactor` on the final
+//!   pixels; `pbmraw`, `pngmono` (the default screen), `pngmonod`, `tiffscaled` (the error
+//!   diffusion) — the 1-bit halftone of the `tiffgray` image;
+//!
 //! - the computation of pixels ([`pixels`]) and the writing of a page ([`page_file`]) are separate:
 //!   writing
-//!   will also be called by the output in the device space (S1-71);
+//!   will also be called by the output in the device space;
 //! - one anti-aliasing for text and graphics: the larger of `-dTextAlphaBits`,
 //!   `-dGraphicsAlphaBits` (in gs they are separate);
 //! - the files written by this run are deleted on failure (R10).
 //!
-//! Without `-d<PREFIX>Proof` the same page loop writes output in the device colour space
-//! (brief S1-71 P2b, items 3–5): `ifpdf_preview::device_max_k` with `process` `Rgb` or `Gray`,
-//! the device profile ([`device_profiles`]) and the file profile of the pixels; `pbmraw` and
-//! `pngmono` screen `ifpdf_preview::screen_page` there, the 16-bit screen input (brief S1-136
-//! P1, D2).
+//! Without `-d<PREFIX>Proof` the same page loop writes output in the device colour space:
+//! `ifpdf_preview::device_max_k` with `process` `Rgb` or `Gray`, the device profile
+//! ([`device_profiles`]) and the file profile of the pixels; `pbmraw` and `pngmono` screen
+//! `ifpdf_preview::screen_page` there, the 16-bit screen input.
 //!
-//! On both paths (brief S1-181 P2, D6) `png16m`, `pngalpha`, `png16malpha` and `pnggray` hand
-//! the image's rows to `ifpdf_preview::PngRows` as each finishes (`proof_rows_max_k`,
-//! `device_rows_max_k`), so the page image is never held whole. The other formats take the
-//! whole image as before.
+//!
+//! On both paths `png16m`, `pngalpha`, `png16malpha` and `pnggray` hand the image's rows to
+//! `ifpdf_preview::PngRows` as each finishes (`proof_rows_max_k`, `device_rows_max_k`), so
+//! the page image is never held whole. The other formats take the whole image as before.
+//!
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -48,8 +48,8 @@ use super::raster::{
 use super::switches::Kind;
 use crate::CliError;
 
-/// The PNG file of a page by rows (brief S1-181 P2, D6): the writer's own error, which the render
-/// returns as an options error, is kept to be reported as the encoder's.
+/// The PNG file of a page by rows: the writer's own error, which the render returns as an options
+/// error, is kept to be reported as the encoder's.
 struct PngFile<'p> {
     png: PngRows<'p>,
     error: Option<EncodeError>,
@@ -81,18 +81,18 @@ impl ImageRows for PngFile<'_> {
     }
 }
 
-/// The format of the page file (brief P5b, item 4).
+/// The format of the page file.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Format {
     Png,
     Jpeg,
     Tiff,
-    /// PBM P4 (`pbmraw`, brief S1-78 P5b).
+    /// PBM P4 (`pbmraw`).
     Pbm,
 }
 
-/// The proof devices: the samples and the file format (brief P5b, item 4). `pngalpha`,
-/// `png16malpha` — RGBA with a transparent background, as in gs.
+/// The proof devices: the samples and the file format. `pngalpha`, `png16malpha` —
+/// RGBA with a transparent background, as in gs.
 pub const DEVICES: [(&str, Samples, Format); 14] = [
     ("png16m", Samples::Rgb, Format::Png),
     ("pngalpha", Samples::Rgba, Format::Png),
@@ -110,8 +110,8 @@ pub const DEVICES: [(&str, Samples, Format); 14] = [
     ("tiffscaled", Samples::Gray, Format::Tiff),
 ];
 
-/// `tiffgray` and `tiff24nc` with `-dDownScaleFactor` (brief S1-78 P5a, decision 2); the error
-/// diffusion devices sum the N × N blocks (brief S1-78 P5b, decision 6).
+/// `tiffgray` and `tiff24nc` with `-dDownScaleFactor`; the error diffusion devices sum the N ×
+/// N blocks.
 fn downscales(name: &str) -> bool {
     matches!(
         name,
@@ -119,8 +119,8 @@ fn downscales(name: &str) -> bool {
     )
 }
 
-/// The 1-bit halftone of a gray device (brief S1-78 P5b): `Some(true)` — the default screen,
-/// `Some(false)` — the error diffusion, `None` — an 8-bit device.
+/// The 1-bit halftone of a gray device: `Some(true)` — the default screen, `Some(false)` —
+/// the error diffusion, `None` — an 8-bit device.
 fn screened(name: &str) -> Option<bool> {
     match name {
         "pbmraw" | "pngmono" => Some(true),
@@ -143,12 +143,12 @@ fn device(name: &str) -> Result<(Samples, Format), CliError> {
         })
 }
 
-/// The parameters of the page file by the keys (brief P5b, items 3, 5).
+/// The parameters of the page file by the keys.
 #[derive(Clone, Debug)]
 pub struct FileParams {
     pub ppi: u32,
-    /// The TIFF resolution per axis: `ppi`, or `ppi`/N with `-dDownScaleFactor=N` (brief S1-78
-    /// P5a, decision 2). PNG and JPEG take `ppi`.
+    /// The TIFF resolution per axis: `ppi`, or `ppi`/N with `-dDownScaleFactor=N`. PNG and
+    /// JPEG take `ppi`.
     pub resolution: [f64; 2],
     /// The JPEG quality 1…100: `-dJPEGQ`, and `=0` and no key — 75 (measurement A).
     pub quality: u8,
@@ -165,8 +165,8 @@ pub struct FileParams {
     pub cap: u64,
 }
 
-/// The JPEG quality by `-dJPEGQ` (brief P5b, item 5): 1…100 — as is; 0 and no key — 75.
-/// The other values on JPEG devices were already rejected by the plan.
+/// The JPEG quality by `-dJPEGQ`: 1…100 — as is; 0 and no key — 75. The other values on
+/// JPEG devices were already rejected by the plan.
 pub fn quality(plan: &Plan) -> u8 {
     match last(&plan.switches, "JPEGQ").and_then(|s| s.value.int()) {
         Some(q @ 1..=100) => q as u8,
@@ -174,7 +174,7 @@ pub fn quality(plan: &Plan) -> u8 {
     }
 }
 
-/// TIFF compression by `-sCompression` (brief P5b, item 3): `lzw` — LZW, otherwise none.
+/// TIFF compression by `-sCompression`: `lzw` — LZW, otherwise none.
 fn compression(plan: &Plan) -> TiffCompression {
     match last(&plan.switches, "Compression").and_then(|s| s.value.text()) {
         Some("lzw") => TiffCompression::Lzw,
@@ -201,12 +201,12 @@ pub fn pixels(
     })
 }
 
-/// Name of the built-in grey profile in PNG `iCCP` (brief S1-71 P2b, item 5).
+/// Name of the built-in grey profile in PNG `iCCP`.
 pub const BUILTIN_GRAY_NAME: &str = "sGrey-v4.icc";
 
-/// Profile of a PNG or JPEG file of `samples` pixels (brief S1-71 P2b, item 5): from a
-/// switch — `iCCP` named by its value; built-in RGB — `sRGB`; built-in grey — `iCCP` named
-/// [`BUILTIN_GRAY_NAME`].
+/// Profile of a PNG or JPEG file of `samples` pixels: from a switch — `iCCP` named by its
+/// value; built-in RGB — `sRGB`; built-in grey — `iCCP` named [`BUILTIN_GRAY_NAME`].
+///
 pub fn file_profile(samples: Samples, o: &FileParams) -> FileProfile<'_> {
     match (&o.icc_name, samples) {
         (Some(name), _) => FileProfile::Icc {
@@ -221,8 +221,8 @@ pub fn file_profile(samples: Samples, o: &FileParams) -> FileProfile<'_> {
     }
 }
 
-/// The page file by the device format (brief P5b, item 4); the PNG and JPEG profile — by
-/// [`file_profile`].
+/// The page file by the device format; the PNG and JPEG profile — by [`file_profile`].
+///
 pub fn page_file(image: &Image, format: Format, o: &FileParams) -> Result<Vec<u8>, EncodeError> {
     let profile = Some(file_profile(image.samples, o));
     match format {
@@ -233,9 +233,9 @@ pub fn page_file(image: &Image, format: Format, o: &FileParams) -> Result<Vec<u8
     }
 }
 
-/// The 1-bit page file of a halftoned gray device (brief S1-78 P5b): the halftone of the
-/// full-size `tiffgray` image, then PBM, PNG with the profile chunks of `pnggray`, or a
-/// bilevel TIFF with the profile of `tiffgray`; resolution r/N, as the 8-bit files.
+/// The 1-bit page file of a halftoned gray device: the halftone of the full-size
+/// `tiffgray` image, then PBM, PNG with the profile chunks of `pnggray`, or a bilevel
+/// TIFF with the profile of `tiffgray`; resolution r/N, as the 8-bit files.
 fn onebit_file(
     image: &Image,
     halftone: Halftone<'_>,
@@ -261,19 +261,19 @@ fn onebit_bytes(
     }
 }
 
-/// The pass budget of the streaming render on RGB and gray devices without a banding switch
-/// (brief S1-181 P4, D6, D8 (ii)): no budget plan, so only the passes the memory limit needs are
-/// served from the first pass's record. A budget of 256 MiB or 1 GiB was slower than one pass on
-/// M1's pages; the served memory plan was faster than today's.
+/// The pass budget of the streaming render on RGB and gray devices without a banding switch: no
+/// budget plan, so only the passes the memory limit needs are served from the first pass's
+/// record. A budget of 256 MiB or 1 GiB was slower than one pass on M1's pages; the served
+/// memory plan was faster than today's.
 pub const PASS_BYTES: u64 = u64::MAX;
 
-/// The smallest pass budget a banding switch sets (brief S1-181 P4, D6): 256 MiB.
+/// The smallest pass budget a banding switch sets: 256 MiB.
 const PASS_FLOOR: u64 = 256 << 20;
 
-/// The pass budget of a page (brief S1-181 P4, D6): 0 on the device path of the screened 1-bit
-/// devices, whose default screen does not stream; 0 for an output bitmap at most
-/// `-dMaxBitmap`; else `-dBandBufferSpace`, or without it `-dBufferSpace`, at least
-/// [`PASS_FLOOR`]; else [`PASS_BYTES`]. `-dBandHeight` has no action.
+/// The pass budget of a page: 0 on the device path of the screened 1-bit devices, whose
+/// default screen does not stream; 0 for an output bitmap at most `-dMaxBitmap`; else
+/// `-dBandBufferSpace`, or without it `-dBufferSpace`, at least [`PASS_FLOOR`]; else
+/// [`PASS_BYTES`]. `-dBandHeight` has no action.
 fn pass_bytes(plan: &Plan, device_path: bool, bitmap: u64) -> u64 {
     if device_path && screened(plan.device.name) == Some(true) {
         return 0;
@@ -292,10 +292,10 @@ fn pass_bytes(plan: &Plan, device_path: bool, bitmap: u64) -> u64 {
     }
 }
 
-/// The output bitmap of a page in bytes (brief S1-181 P4, D6): width × height × output samples ×
-/// sample bytes at the output resolution (the page at `-r` over the downscale factor), a 1-bit
-/// device's sample counted in bits. A page without a geometry counts as the largest bitmap: its
-/// render refuses it.
+/// The output bitmap of a page in bytes: width × height × output samples × sample bytes at the
+/// output resolution (the page at `-r` over the downscale factor), a 1-bit device's sample
+/// counted in bits. A page without a geometry counts as the largest bitmap: its render refuses
+/// it.
 fn output_bitmap(
     page: &ifpdf_model::Page<'_>,
     render: &ifpdf_render::Options,
@@ -326,9 +326,9 @@ fn on_device(plan: &Plan) -> bool {
     matches!(plan.kind, Kind::RgbDevice | Kind::GrayDevice)
 }
 
-/// Profiles of the device path (brief S1-71 P2b, item 4): `-sDefault*Profile` or ours; the
-/// output (device) profile — `-sOutputICCProfile`, else ours `sRGB.icc` or `sGrey-v4.icc`
-/// (`gray`). Output intents are not read: with one `-dUsePDFX3Profile` is refused earlier.
+/// Profiles of the device path: `-sDefault*Profile` or ours; the output (device) profile —
+/// `-sOutputICCProfile`, else ours `sRGB.icc` or `sGrey-v4.icc` (`gray`). Output intents
+/// are not read: with one `-dUsePDFX3Profile` is refused earlier.
 pub fn device_profiles(plan: &Plan, gray: bool) -> Result<ifpdf_render::Profiles, CliError> {
     let read = |name: &str| -> Result<Option<Arc<[u8]>>, CliError> {
         let Some(switch) = last(&plan.switches, name) else {
@@ -352,8 +352,8 @@ pub fn device_profiles(plan: &Plan, gray: bool) -> Result<ifpdf_render::Profiles
     ))
 }
 
-/// Black point compensation of the device path by `-dBlackPtComp` (brief S1-71 P2b, item 3):
-/// `=0` — off; `=1` and no switch — on.
+/// Black point compensation of the device path by `-dBlackPtComp`: `=0` — off; `=1` and no
+/// switch — on.
 fn bpc(plan: &Plan) -> bool {
     last(&plan.switches, "BlackPtComp").and_then(|s| s.value.int()) != Some(0)
 }
@@ -365,17 +365,17 @@ fn output_name(plan: &Plan) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Default of `-dTextAlphaBits` and `-dGraphicsAlphaBits` of the device: for `pngalpha` 4
-/// (Devices.html, PNG), for `png16m`, `png16malpha` 1; text and graphics — the measurement of the
-/// brief author P5a (`measurements.md`).
+//
+//
+//
 fn default_alpha(device: &str) -> i64 {
     if device == "pngalpha" { 4 } else { 1 }
 }
 
-/// The largest anti-aliasing factor k and the warning `switch.alpha` (brief P5a, R4): k is the
-/// larger of the values of `-dTextAlphaBits`, `-dGraphicsAlphaBits` (given or the device
-/// default); 1 — no anti-aliasing, 2 — k not more than 2, 4 — k not more than 4. Values
-/// other than 1, 2, 4 were already rejected by the plan.
+/// The largest anti-aliasing factor k and the warning `switch.alpha`: k is the larger of the
+/// values of `-dTextAlphaBits`, `-dGraphicsAlphaBits` (given or the device default); 1 — no
+/// anti-aliasing, 2 — k not more than 2, 4 — k not more than 4. Values other than 1, 2, 4 were
+/// already rejected by the plan.
 pub fn alpha(plan: &Plan) -> (u8, Option<String>) {
     let of = |name: &str| {
         last(&plan.switches, name)
@@ -396,8 +396,8 @@ pub fn alpha(plan: &Plan) -> (u8, Option<String>) {
     (k, warning)
 }
 
-/// Preview API error (brief P5a, R7): the code is `Error::code()`, the text is `<input>: page N: `
-/// and the API text without the code prefix; for a limit — the fields.
+/// Preview API error: the code is `Error::code()`, the text is `<input>: page N: ` and the API
+/// text without the code prefix; for a limit — the fields.
 fn api(error: &ifpdf_render::Error, label: &str, number: u32) -> CliError {
     let code = error.code();
     let text = match error {
@@ -426,8 +426,8 @@ fn model(label: &str, number: u32, e: ifpdf_model::Error) -> CliError {
 /// Execute the proof device over the inputs already opened and checked (R7).
 pub fn run(plan: &Plan, opened: &mut [Opened], report: &mut Report) -> Result<(), CliError> {
     let (samples, format) = device(plan.device.name)?;
-    // Before rendering and before writing, the check of the CMYK devices (brief S1-78 P5a,
-    // decision 2).
+    // Before rendering and before writing, the check of the CMYK devices.
+    //
     let factor = if downscales(plan.device.name) {
         downscale_factor(plan)?
     } else {
@@ -461,8 +461,8 @@ pub fn run(plan: &Plan, opened: &mut [Opened], report: &mut Report) -> Result<()
             ),
         ));
     }
-    // PNG `iCCP` keyword of the device profile name — before rendering (brief S1-71 P2b,
-    // item 5; gs: `invalid keyword`, no page, M26).
+    // PNG `iCCP` keyword of the device profile name — before rendering (gs: `invalid
+    // keyword`, no page, M26).
     if on_device(plan)
         && format == Format::Png
         && let Some(name) = output_name(plan)
@@ -475,8 +475,8 @@ pub fn run(plan: &Plan, opened: &mut [Opened], report: &mut Report) -> Result<()
             ),
         ));
     }
-    // `pbmraw` and `pngmono`: the alpha switches have no action, as gs (brief S1-78 P5b,
-    // decision 8).
+    // `pbmraw` and `pngmono`: the alpha switches have no action, as gs.
+    //
     let (k, warning) = if screened(plan.device.name) == Some(true) {
         (1, None)
     } else {
@@ -491,8 +491,8 @@ pub fn run(plan: &Plan, opened: &mut [Opened], report: &mut Report) -> Result<()
     })
 }
 
-/// The page image downscaled by `n` (brief S1-78 P5a, decision 2), with or without the print
-/// proof: the render is unchanged. An empty output is `separate.size`, as on the CMYK devices.
+/// The page image downscaled by `n`, with or without the print proof: the render is unchanged.
+/// An empty output is `separate.size`, as on the CMYK devices.
 fn scaled(image: Image, n: u32, label: &str, number: u32) -> Result<Image, CliError> {
     if n < 2 {
         return Ok(image);
@@ -527,7 +527,7 @@ fn pages(
 ) -> Result<(), CliError> {
     let mut resources = resources(plan);
     resources.cancel = report.cancel.clone();
-    // The 1-bit devices (brief S1-78 P5b): the screen is built once per run.
+    // The 1-bit devices: the screen is built once per run.
     let mode = screened(plan.device.name);
     let screen = match mode {
         Some(true) => Some(
@@ -563,32 +563,32 @@ fn pages(
         report
             .progress
             .push(format!("Processing pages {first} through {last_page}."));
-        // Repair codes — only by the end line (S1-61 P4), as for a raster.
+        // Repair codes — only by the end line, as for a raster.
         for w in doc.warnings().iter().filter(|w| !repair_code(w.code)) {
             report
                 .warnings
                 .push(format!("Warning: {}: {}: {}", w.code, o.label, w.text));
         }
         let mut render = ifpdf_render::Options::new(plan.ppi);
-        // The canvas and `PageOffset` (brief S1-177 P2, decisions 5–6).
+        // The canvas and `PageOffset`.
         render.media = plan.media;
         render.translate = plan.translate;
         render.annotations = !source.keys.hide_annots;
         render.draft = plan.draft;
-        // S1-123 D4, I2: `-dNOCACHE` (any value) on the device path and the print proof alike,
-        // only without anti-aliasing: gs text with it does not change there.
+        // `-dNOCACHE` (any value) on the device path and the print proof alike, only without
+        // anti-aliasing: gs text with it does not change there.
         render.keys.no_glyph_cache = k == 1 && last(&plan.switches, "NOCACHE").is_some();
-        // S1-240 D7: at every k, as gs applies these switches with anti-aliasing too.
+        // At every k, as gs applies these switches with anti-aliasing too.
         render.image_filter = super::keys::image_filter(&plan.switches);
         if device_path {
-            // Standard mode: `gs_mode` and `color_gs` stay off (brief S1-71 P2b, item 3).
+            // Standard mode: `gs_mode` and `color_gs` stay off.
             render.process = match samples {
                 Samples::Gray => ifpdf_render::Process::Gray,
                 Samples::Rgb | Samples::Rgba => ifpdf_render::Process::Rgb,
             };
             render.bpc = bpc(plan);
-            // S1-166 P1 D1: the composite contone samples (rules A, B) on every device of this
-            // path but the default screen, whose `screen_page` renders the 16-bit screen input.
+            // The composite contone samples (rules A, B) on every device of this path but the
+            // default screen, whose `screen_page` renders the 16-bit screen input.
             render.contone_samples = screened(plan.device.name) != Some(true);
             render.profiles = device_profiles(plan, samples == Samples::Gray)?;
             file.icc = render.profiles.bytes().output.to_vec();
@@ -623,17 +623,17 @@ fn pages(
                     CliError::new("pages.not_found", format!("{}: page {number}", o.label))
                 })?
                 .map_err(|e| model(&o.label, number, e))?;
-            // The box on every page (brief P7, item 1); the selected one with a check of side 0
-            // on the same render parameters.
+            // The box on every page; the selected one with a check of side 0 on the same render
+            // parameters.
             let chosen = boxes::choose(&source.keys.boxes, |kind| boxes::drawn(&page, kind));
             options.render.page_box = chosen.kind;
             if let Some(name) = chosen.name {
                 let label = format!("{}: page {number}", o.label);
                 boxes::side(&page, &options.render, name, &label)?;
             }
-            // Brief S1-252 P3d (coordinator's ruling): a page under one pixel is
-            // `separate.size` with the text of the CMYK devices, before the render; gs 10.08
-            // draws no page there (measure `p3d_tiny`), and the encoders refuse an empty file.
+            // A page under one pixel is `separate.size` with the text of the CMYK devices,
+            // before the render; gs 10.08 draws no page there (measure `p3d_tiny`), and the
+            // encoders refuse an empty file.
             if let Ok(read) = ifpdf_render::geometry(&page, &options.render)
                 && (read.value.width == 0 || read.value.height == 0)
             {
@@ -645,7 +645,7 @@ fn pages(
                     ),
                 ));
             }
-            // The pass budget by the banding switches and the output bitmap (brief S1-181 P4, D6).
+            // The pass budget by the banding switches and the output bitmap.
             let bitmap = output_bitmap(
                 &page,
                 &options.render,
@@ -654,9 +654,9 @@ fn pages(
             );
             options.render.pass_bytes = pass_bytes(plan, device_path, bitmap);
             // The render itself puts the page warnings into `Preview::warnings` — a loop of our own
-            // over them would repeat them (diff review P5a, item 1); the document's do not, they
-            // are above.
-            // S1-136 P1 D2: the default screen on the device path takes the 16-bit screen input.
+            // over them would repeat them; the document's do not, they are above. The default
+            // screen on the device path takes the 16-bit screen input.
+            //
             if let (true, Some(screen)) = (device_path, &screen) {
                 let page = ifpdf_preview::screen_page(doc, &page, &options)
                     .map_err(|e| api(&e, &o.label, number))?;
@@ -679,8 +679,8 @@ fn pages(
                 emit(output, n, &bytes, &mut stream, created)?;
                 continue;
             }
-            // `png16m`, `pngalpha`, `png16malpha`, `pnggray`: the rows into the PNG writer
-            // (brief S1-181 P2, D6), the same bytes as `page_file`.
+            // `png16m`, `pngalpha`, `png16malpha`, `pnggray`: the rows into the PNG
+            // writer, the same bytes as `page_file`.
             if format == Format::Png && halftone.is_none() && factor < 2 {
                 let mut png = PngFile {
                     png: PngRows::new(file.ppi, Some(file_profile(samples, &file))),
@@ -717,8 +717,8 @@ fn pages(
                     .map_err(|e| api(&e, &o.label, number))?;
                 (page.image, page.warnings, page.omitted)
             } else {
-                // The image without a whole composite (brief S1-181 P1, step 4): the same pixels as
-                // `preview_max_k` and `pixels`.
+                // The image without a whole composite: the same pixels as `preview_max_k` and
+                // `pixels`.
                 let proof = ifpdf_preview::proof_image_max_k(doc, &page, &options, k, samples)
                     .map_err(|e| api(&e, &o.label, number))?;
                 (proof.image, proof.warnings, proof.omitted)
@@ -777,8 +777,8 @@ mod tests {
         plan::plan(&items, None).expect("the plan builds")
     }
 
-    /// T6 (brief S1-181 P4): the banding switches set the pass budget of a page by D6. Rollback
-    /// RB11 (`-dBandBufferSpace` read as `BandSpace`) turns the pair rows red.
+    /// The banding switches set the pass budget of a page by D6. Rollback RB11
+    /// (`-dBandBufferSpace` read as `BandSpace`) turns the pair rows red.
     #[test]
     fn banding_switches_set_the_budget() {
         let budget = |device: &str, extra: &[&str], device_path: bool, bitmap: u64| {
@@ -818,9 +818,9 @@ mod tests {
             0,
             "the device path of pbmraw"
         );
-        // The bitmap `-dMaxBitmap` is compared with (diff review P4, finding 2): the output image
-        // at `-r`, its samples, the downscale factor, a 1-bit sample in bits; k plays no part. At
-        // 72 ppi a pixel is a point of the media box.
+        // The bitmap `-dMaxBitmap` is compared with: the output image at `-r`, its samples, the
+        // downscale factor, a 1-bit sample in bits; k plays no part. At 72 ppi a pixel is a point
+        // of the media box.
         let bitmap = |media: &str, samples, factor_onebit| {
             let doc = one_page(media);
             let page = doc.page(1).expect("page 1").expect("page");

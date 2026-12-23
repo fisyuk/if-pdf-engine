@@ -1,8 +1,8 @@
-//! S1-50 Ts5a, scene 9: the names `""`, `N`, `No`, `Non` — inks of the plan and of the info, as the
-//! spot inks of the renderer (`docs/tasks/S1-50/measurements.md`, 'Scene 9', 'Landing Ts5a');
-//! `None` — not an ink. Relations: plan = info; the output of the conversion of `N` to process =
-//! the input on a device without `N`; the spot plates of the renderer = the Spot inks of the info
-//! ('one set').
+//! The names `""`, `N`, `No`, `Non` — inks of the plan and of the info, as the spot inks of the
+//! renderer; `None` — not an ink. Relations: plan = info; the output of the conversion of `N` to
+//! process = the input on a device without `N`; the spot plates of the renderer = the Spot inks of
+//! the info ('one set').
+//!
 #[path = "../../ifpdf-info/tests/common/mod.rs"]
 mod common;
 mod support;
@@ -14,7 +14,7 @@ use ifpdf_info::InkKind;
 use ifpdf_inks::{Convert, Ticket, plan};
 use support::*;
 
-/// Names (a) of brief Ts5a.
+//
 const NAMES: [&str; 4] = ["", "N", "No", "Non"];
 
 /// A scene 9 page: the space `/X space`, a fill with the tints `fill`; object 100 — the function of
@@ -108,7 +108,7 @@ fn plan_has_none_prefix_names() {
 }
 
 /// Conversion of `N` to process: the output on an ordinary device = the input on a device without
-/// `N` (R10 of brief S1-43); `N` is not in the output.
+/// `N`; `N` is not in the output.
 #[test]
 fn convert_n_equals_unavailable() {
     for (case, input) in [
@@ -156,7 +156,7 @@ fn render_plates_are_info_spots() {
     }
 }
 
-// ---- S1-50 C5b: `/Process /Components` of a CMYK `/Process` (ISO 32000-2 §8.6.6.5) ----
+// `/Process /Components` of a CMYK `/Process` (ISO 32000-2 §8.6.6.5) ----
 
 /// `/Components` names of the C5b pages.
 const C5B_COMPONENTS: [&str; 4] = ["Cy", "Ma", "Ye", "Bk"];
@@ -286,7 +286,7 @@ fn components_are_process_inks() {
 
 /// C5b, conversion never takes a `/Components` name: converting `SpotA` of the NChannel
 /// and `Cy` of a Separation on the same page gives the plates of the input on a device
-/// without that ink (S1-43 R10); the NChannel component `Cy` stays a process component.
+/// without that ink; the NChannel component `Cy` stays a process component.
 #[test]
 fn convert_skips_components() {
     let names = ["Cy", "Ma", "Ye", "Bk", "SpotA"];
@@ -310,10 +310,10 @@ fn convert_skips_components() {
     }
 }
 
-/// C5b, the plan reads the CMYK test and `/Components` as parsing does (diff review Ts5b–Ts12,
-/// finding 3): an ICCBased `/Process` whose profile has a real `/N 4.0` is CMYK, and a non-name
-/// element of `/Components` is skipped before the first four names are taken. Info spots = plan
-/// set: no `/Components` name in either, `SpotA` in both.
+/// C5b, the plan reads the CMYK test and `/Components` as parsing does: an ICCBased `/Process`
+/// whose profile has a real `/N 4.0` is CMYK, and a non-name element of `/Components` is
+/// skipped before the first four names are taken. Info spots = plan set: no `/Components` name
+/// in either, `SpotA` in both.
 #[test]
 fn components_read_as_parsing() {
     let bytes = Doc::one(

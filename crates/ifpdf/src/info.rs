@@ -1,7 +1,7 @@
 //! The `info [--repair] <file>` subcommand: the passport of `ifpdf_info::info` without a ticket
 //! (R1). `Data` is JSON on stdout; notes are `Warning: <code>: <text>` lines on stderr. The input
-//! is read with repair, as in gs mode (S1-61 P4): without the key the default kinds
-//! (`RepairKind::by_default`, brief S1-95, R1); with `--repair` all.
+//! is read with repair, as in gs mode: without the key the default kinds
+//! (`RepairKind::by_default`); with `--repair` all.
 
 use std::io::Write;
 
@@ -54,7 +54,7 @@ pub(crate) fn report(path: &str, repair: bool) -> Result<(String, Vec<String>), 
 
 /// Read and open a PDF with the repair set (`info` has no `-dPDFSTOPONERROR`). No file
 /// is `input.not_found`; it did not open — the core code. The document is for reporting: it has
-/// the gs reading (S1-102 P2, D3).
+/// the gs reading.
 pub(crate) fn open(path: &str, repair: bool) -> Result<Document, CliError> {
     let bytes = std::fs::read(path)
         .map_err(|e| CliError::new("input.not_found", format!("{path}: {e}")))?;

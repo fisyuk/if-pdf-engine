@@ -1,5 +1,5 @@
-//! Cache of the references (brief, R4) and building a reference with the result 'no reference'
-//! (R5).
+//! Cache of the references and building a reference with the result 'no reference' (R5).
+//!
 //!
 //! Layout: `<root>/<manifest hash, 12>/<sha256 of the input>/<recipe key, 16>/p<N>/`. In `p<N>/` —
 //! the gs files as they are (PSD — `p1.psd.gz`) and `index.txt`. A write is atomic: a build
@@ -45,35 +45,35 @@ pub struct Options {
     pub rebuild: bool,
     /// Limit of the sum of pixels of all planes of the page (`stand.limit`).
     pub max_pixels: u64,
-    /// RSS budget of gs, bytes (brief S1-36, R8 (v)): the watchdog kills gs above it.
+    /// RSS budget of gs, bytes: the watchdog kills gs above it.
     pub gs_memory: u64,
-    /// Root of the cache of high-resolution references (frame `single`/`bands`, brief S1-36, R8
-    /// (z)); `None` — the same entries in the common root.
+    /// Root of the cache of high-resolution references (frame `single`/`bands`); `None` — the
+    /// same entries in the common root.
     pub hi_root: Option<PathBuf>,
     /// Limit of the high-resolution root, bytes: beyond it — eviction by its own access mark.
     pub cache_max: u64,
     /// The reference is in a temporary directory, without writing to the cache or reading from it
     /// (`--no-cache`).
     pub no_cache: bool,
-    /// Memory budget of the stand process for a `single` frame task, bytes (diff review of part 1
-    /// of S1-36, S2): if the estimate 'side + reference + arbiter bands + comparison reserve' is
-    /// greater — `stand.limit` before gs.
+    /// Memory budget of the stand process for a `single` frame task, bytes: if the estimate 'side +
+    /// reference + arbiter bands + comparison reserve' is greater — `stand.limit` before gs.
+    ///
     pub stand_memory: u64,
 }
 
-/// Default limit of the high-resolution cache root (brief S1-36, R8 (z)): 200 GB.
+/// Default limit of the high-resolution cache root: 200 GB.
 pub const CACHE_MAX: u64 = 200_000_000_000;
 
 /// Access log of the high-resolution root: lines `<UNIX seconds>\t<entry directory>`.
 const ACCESS: &str = "access.tsv";
 
-/// Default RSS budget of gs (brief S1-36, R8 (v)): 32 GB — the machine RSS watchdog; more — only
-/// explicitly (`--gs-memory`), in the runs of K4.
+/// Default RSS budget of gs: 32 GB — the machine RSS watchdog; more — only explicitly
+/// (`--gs-memory`), in the runs of K4.
 pub const GS_MEMORY: u64 = 32_000_000_000;
 
-/// Default memory budget of the stand process (diff review of part 1 of S1-36, S2): 28 GB — below
-/// the machine watchdog of 32 GB (the first A4 run with the former defaults was killed by the
-/// watchdog at 38.8 GB RSS of the stand).
+/// Default memory budget of the stand process: 28 GB — below the machine watchdog of 32 GB (the
+/// first A4 run with the former defaults was killed by the watchdog at 38.8 GB RSS of the stand).
+///
 pub const STAND_MEMORY: u64 = 28_000_000_000;
 
 /// Reference of a page with what the stand knows about it.
@@ -84,7 +84,7 @@ pub struct Fetched {
     pub complaint: bool,
     /// Peak RSS of gs, bytes (0 — from the cache or not measured).
     pub peak: u64,
-    /// The single-pass reference is marked 'incomplete' by the arbiter (brief S1-36, R8 (b)).
+    /// The single-pass reference is marked 'incomplete' by the arbiter.
     pub incomplete: bool,
 }
 
@@ -96,7 +96,7 @@ pub struct FetchedRows {
     pub complaint: bool,
     /// Peak RSS of gs, bytes (0 — from the cache or not measured).
     pub peak: u64,
-    /// A one-pass reference marked incomplete by the arbiter (brief S1-36, R8 (b)).
+    /// A one-pass reference marked incomplete by the arbiter.
     pub incomplete: bool,
 }
 
@@ -127,7 +127,7 @@ pub struct Stats {
 }
 
 /// The number of the next temporary name: one counter for all caches of the process, because the
-/// names hold only its PID beside it (S1-244: two caches of one root took the same folder).
+/// names hold only its PID beside it (two caches of one root took the same folder).
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
 /// Cache of the references of one gs build.
@@ -204,8 +204,8 @@ impl Cache {
             Err(_) => cache.write_atomic(&stored, cache.manifest.text().as_bytes())?,
         }
         cache.clean_tmp();
-        // gs processes of the previous run that outlived the death of the session (brief S1-36, R8
-        // (v)).
+        // gs processes of the previous run that outlived the death of the session.
+        //
         let reaped = gs::reap(&cache.pid_dir());
         if reaped > 0 {
             warnings.push(format!("gs processes of the previous run killed: {reaped}"));
@@ -233,12 +233,12 @@ impl Cache {
         self.options.no_cache
     }
 
-    /// Mark a refusal of the single-pass gs (`gs.error`, `gs.memory`) with an 'incomplete' entry
-    /// (diff review of part 1 of S1-36, question 1): `index.txt` with the refusal code and the line
-    /// `incomplete=1`, without files; the next run takes the bands without running the single-pass
-    /// one again. For `gs.memory` the entry keeps the watchdog budget (`budget=`): a run with a
-    /// larger budget builds the single-pass one anew. `--no-cache` or the entry already exists (not
-    /// `--rebuild`) — nothing.
+    /// Mark a refusal of the single-pass gs (`gs.error`, `gs.memory`) with an 'incomplete' entry:
+    /// `index.txt` with the refusal code and the line `incomplete=1`, without files; the next run
+    /// takes the bands without running the single-pass one again. For `gs.memory` the entry keeps
+    /// the watchdog budget (`budget=`): a run with a larger budget builds the single-pass one anew.
+    /// `--no-cache` or the entry already exists (not `--rebuild`) — nothing.
+    ///
     pub fn mark_failed(
         &self,
         input: &Input,
@@ -271,8 +271,8 @@ impl Cache {
         result
     }
 
-    /// A `gs.memory` mark with a budget smaller than the current one (diff review of part 1,
-    /// question 1): the single-pass one is built anew.
+    /// A `gs.memory` mark with a budget smaller than the current one: the single-pass one is
+    /// built anew.
     fn outgrown(&self, dir: &Path) -> bool {
         fs::read_to_string(dir.join(INDEX))
             .ok()
@@ -283,9 +283,9 @@ impl Cache {
             })
     }
 
-    /// Mark the entry of the single-pass reference 'incomplete' (brief S1-36, R8 (b)): `index.txt`
-    /// gets the line `incomplete=1`; the entry stays, the next run takes the bands without running
-    /// the single-pass gs again. No entry — nothing.
+    /// Mark the entry of the single-pass reference 'incomplete': `index.txt` gets the line
+    /// `incomplete=1`; the entry stays, the next run takes the bands without running the
+    /// single-pass gs again. No entry — nothing.
     pub fn mark_incomplete(&self, input: &Input, page: u32, recipe: &Recipe) -> Result<(), Error> {
         let path = self.entry_dir(input, page, recipe).join(INDEX);
         let Ok(text) = fs::read_to_string(&path) else {
@@ -330,8 +330,8 @@ impl Cache {
         self.root_for(recipe) != self.root
     }
 
-    /// Access mark of an entry of the high-resolution root (its own, not the volume atime; review
-    /// M7).
+    /// Access mark of an entry of the high-resolution root (its own, not the volume atime).
+    ///
     fn touch(&self, dir: &Path) {
         let Some(hi) = &self.hi else { return };
         let Ok(rel) = dir.strip_prefix(hi) else {
@@ -439,9 +439,9 @@ impl Cache {
             })
     }
 
-    /// Delete from `tmp/` of the common root and of the high-resolution root (diff review of part
-    /// 1, Zh5: the gs output of a killed run — up to 25 GB per page) foreign entries older than a
-    /// day.
+    /// Delete from `tmp/` of the common root and of the high-resolution root (the gs output of a
+    /// killed run — up to 25 GB per page) foreign entries older than a day.
+    ///
     fn clean_tmp(&self) {
         for root in std::iter::once(&self.root).chain(&self.hi) {
             clean_tmp_in(&root.join("tmp"), Duration::from_secs(24 * 3600));
@@ -492,7 +492,7 @@ pub fn reference(
     reference_with(cache, input, page, recipe, false).map(|f| (f.rendered, f.complaint))
 }
 
-/// Reference with the gs peak RSS and the mark 'incomplete' (brief S1-36); `composite` — as in
+/// Reference with the gs peak RSS and the mark 'incomplete'; `composite` — as in
 /// [`reference_full`].
 pub fn fetch(
     cache: &Cache,
@@ -505,8 +505,8 @@ pub fn fetch(
 }
 
 /// The same as [`reference`], and for the recipe `tiffsep` also the composite `p1.tif` with the
-/// numbers `%%SeparationColor` in [`Rendered::composite`] (brief S1-16, R14); other devices have no
-/// composite.
+/// numbers `%%SeparationColor` in [`Rendered::composite`]; other devices have no composite.
+///
 pub fn reference_full(
     cache: &Cache,
     input: &Input,
@@ -558,11 +558,11 @@ fn reference_with(
     })
 }
 
-/// The same as [`fetch`], but the reference is a reader by rows (S1-75-P4a, R6): no file
-/// of it is read into memory whole. `max_bytes` bounds the readers and a band
-/// ([`PageRows::read`]); over it — `stand.limit`, not cached. The files are opened before
-/// any move or removal and stay open; nothing is removed on `Drop`. `png16m` is not read by
-/// rows (`args`).
+/// The same as [`fetch`], but the reference is a reader by rows: no file of it is read into
+/// memory whole. `max_bytes` bounds the readers and a band ([`PageRows::read`]); over it —
+/// `stand.limit`, not cached. The files are opened before any move or removal and stay
+/// open; nothing is removed on `Drop`. `png16m` is not read by rows (`args`).
+///
 pub fn fetch_rows(
     cache: &Cache,
     input: &Input,
@@ -691,14 +691,14 @@ fn build<P: Page>(
     for d in [&out, &log] {
         fs::create_dir_all(d).map_err(|e| io_error(d, e))?;
     }
-    // Font map (brief S1-18, R13): copies of the TTF with a sum — before each run; with symbol
-    // fonts (brief S1-74, R6) — its own map and copies of the `.pfa`.
+    // Font map: copies of the TTF with a sum — before each run; with symbol fonts — its own
+    // map and copies of the `.pfa`.
     let fonts = match recipe.fonts {
         true => Some(fonts::prepare_with(&cache.root, &recipe.symbol_fonts)?),
         false => None,
     };
-    // The TTF of the CID substitution of the twin (brief S1-41, R8): a copy with a sum — before the
-    // run.
+    // The TTF of the CID substitution of the twin: a copy with a sum — before the run.
+    //
     let cid = match &recipe.cid_font {
         Some(font) => Some(fonts::prepare_cid(&cache.root, font)?),
         None => None,
@@ -966,17 +966,17 @@ struct Index {
     complaint: bool,
     size: Option<(u32, u32)>,
     spots: Vec<Vec<u8>>,
-    /// The `%%SeparationColor` numbers in the order of `spots` (recipe `tiffsep`, brief S1-16,
-    /// R14).
+    /// The `%%SeparationColor` numbers in the order of `spots` (recipe `tiffsep`).
+    ///
     colors: Vec<[u16; 4]>,
     /// Stored file name and sha256 of the content (for `.gz` — before compression).
     files: Vec<(Vec<u8>, [u8; 32])>,
     planes: Vec<(Vec<u8>, [u8; 32])>,
-    /// The single-pass reference is 'incomplete' (brief S1-36, R8 (b)); the line is written only
-    /// for `true`.
+    /// The single-pass reference is 'incomplete'; the line is written only for `true`.
+    ///
     incomplete: bool,
-    /// Budget of the watchdog of the `gs.memory` mark (diff review of part 1, question 1); the line
-    /// is written only for `Some`.
+    /// Budget of the watchdog of the `gs.memory` mark; the line is written only for `Some`.
+    ///
     budget: Option<u64>,
 }
 
@@ -1458,8 +1458,8 @@ mod tests {
         assert!(text.lines().all(|l| l.is_ascii()));
         assert_eq!(Index::parse(&text), Some(index));
         assert_eq!(Index::parse("format=other\nresult=ok\n"), None);
-        // A colour number greater than 32 760 — the entry is not parsed (diff review of S1-16, item
-        // 7).
+        // A colour number greater than 32 760 — the entry is not parsed.
+        //
         let over = text.replacen("color 0 16380 32760 0", "color 0 16380 32761 0", 1);
         assert_ne!(over, text);
         assert_eq!(Index::parse(&over), None);
@@ -1631,7 +1631,7 @@ mod tests {
         }
     }
 
-    /// The tests of one binary open a cache each, over one root (S1-244).
+    /// The tests of one binary open a cache each, over one root.
     #[test]
     fn caches_of_one_root_share_no_scratch() {
         let root = Root::new("scratch");

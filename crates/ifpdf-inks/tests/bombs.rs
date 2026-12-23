@@ -1,7 +1,7 @@
-//! Bombs of brief S1-43 (R15, A12) and of the security review of part 1. Light ones are ordinary
-//! tests; heavy ones are `#[ignore]`, release, one at a time under `/usr/bin/time -l`: `cargo test
-//! --release -p ifpdf-inks --test bombs -- --ignored --exact <name>`. Time and memory are in
-//! `measurements.md`.
+//! Light ones are ordinary tests; heavy ones are `#[ignore]`, release, one at a time under
+//! `/usr/bin/time -l`: `cargo test --release -p ifpdf-inks --test bombs -- --ignored --exact
+//! <name>`.
+//!
 #[path = "../../ifpdf-info/tests/common/mod.rs"]
 mod common;
 mod support;
@@ -84,9 +84,9 @@ fn shared_function_file(count: u32, distinct: bool) -> Vec<u8> {
     doc.bytes()
 }
 
-/// Security review: 100 spot inks with one function of 4 MB — the equivalent hook once per
-/// definition value (cache), the common budget of 256 MB is not spent on repeats: all 100 spot inks
-/// have an equivalent.
+/// 100 spot inks with one function of 4 MB — the equivalent hook once per definition value (cache),
+/// the common budget of 256 MB is not spent on repeats: all 100 spot inks have an equivalent.
+///
 #[test]
 fn bomb_shared_function_equivalent_once() {
     let bytes = shared_function_file(100, false);
@@ -116,8 +116,8 @@ fn bomb_shared_function_equivalent_once() {
     );
 }
 
-/// Security review (heavy, release): 70 different functions of 4 MB each — the common hook budget
-/// of 256 MB per call runs out, then the equivalent is `null` and there is an `info.limit` record.
+/// 70 different functions of 4 MB each — the common hook budget of 256 MB per call runs out, then
+/// the equivalent is `null` and there is an `info.limit` record.
 #[test]
 #[ignore]
 fn equivalent_budget_is_shared() {
@@ -159,9 +159,9 @@ fn equivalent_budget_is_shared() {
     );
 }
 
-/// Security review: 300 different Indexed over Separation `X` (different functions) — the bases of
-/// one name exceed the limit (256): an `info.limit` record; the source of the first definition —
-/// `separation` (an Indexed base is the installed space).
+/// 300 different Indexed over Separation `X` (different functions) — the bases of one name exceed
+/// the limit (256): an `info.limit` record; the source of the first definition — `separation` (an
+/// Indexed base is the installed space).
 #[test]
 fn bomb_indexed_bases_limited() {
     let mut content = String::new();
@@ -197,10 +197,10 @@ fn bomb_indexed_bases_limited() {
     );
 }
 
-/// Diff review of part 1, S5: 400 DeviceN arrays `array(k)` (objects from 1000, in the page
-/// resources) and shared objects `shared`; the plan by ticket `ticket`. A shared object of 10⁵
-/// elements is resolved once per `ObjId`: 400 resolutions — 4·10⁷ elements, more than the plan work
-/// limit 2^25 (`pdf.limit`).
+/// 400 DeviceN arrays `array(k)` (objects from 1000, in the page resources) and shared objects
+/// `shared`; the plan by ticket `ticket`. A shared object of 10⁵ elements is resolved once per
+/// `ObjId`: 400 resolutions — 4·10⁷ elements, more than the plan work limit 2^25 (`pdf.limit`).
+///
 fn shared_place_plan(
     array: impl Fn(u32) -> String,
     shared: &[(u32, Vec<u8>)],
@@ -276,8 +276,8 @@ fn bomb_shared_process_components_once() {
     planned.expect("plan");
 }
 
-/// Diff review of part 1, S5 (heavy, release): a shared array of 10⁶ names at 2,000 DeviceN arrays,
-/// an empty ticket (before the fix — 39 s and 2.4 GB: an array copy per reference).
+/// A shared array of 10⁶ names at 2,000 DeviceN arrays, an empty ticket (before the fix — 39 s and
+/// 2.4 GB: an array copy per reference).
 #[test]
 #[ignore]
 fn shared_names_2000_arrays() {
@@ -294,10 +294,10 @@ fn shared_names_2000_arrays() {
     timed_plan("10⁶ names × 2,000 DeviceN", &bytes, &Ticket::default()).expect("plan");
 }
 
-/// Item 16 of the diff review of part 1: 400 NChannel with a shared `/Process 7 0 R` (`/Components`
-/// of 10⁵ names) and 250 own names each — the `/Components` place is one, its spot inks are united:
-/// membership — by set (work — the spot inks), a walk over a growing list — 250 · 250 · Σk ≈ 5·10⁹
-/// checks, more than the plan work limit.
+/// 400 NChannel with a shared `/Process 7 0 R` (`/Components` of 10⁵ names) and 250 own names each
+/// — the `/Components` place is one, its spot inks are united: membership — by set (work — the spot
+/// inks), a walk over a growing list — 250 · 250 · Σk ≈ 5·10⁹ checks, more than the plan work
+/// limit.
 #[test]
 fn bomb_components_union_by_set() {
     let mut process = b"<</ColorSpace /DeviceCMYK /Components ".to_vec();
@@ -318,12 +318,12 @@ fn bomb_components_union_by_set() {
     planned.expect("plan");
 }
 
-/// Diff review of part 1, Zh3 (heavy, release): the first spot ink has a Lab with a reference to a
-/// stream of 255.5 MB of zeros (Flate) — of the common budget for unpacking signatures (256 MB) 512
-/// KB remains; then SA and SB with type 0 functions of one dictionary on 1 MB of samples (C = t and
-/// M = t): their unpacking for a signature is refused too, the value signatures are the object's
-/// own — the equivalent of SB is its own (0, 1, 0, 0), the `info.limit` note about signatures is
-/// there.
+/// The first spot ink has a Lab with a reference to a stream of 255.5 MB of zeros (Flate) — of the
+/// common budget for unpacking signatures (256 MB) 512 KB remains; then SA and SB with type 0
+/// functions of one dictionary on 1 MB of samples (C = t and M = t): their unpacking for a
+/// signature is refused too, the value signatures are the object's own — the equivalent of SB is
+/// its own (0, 1, 0, 0), the `info.limit` note about signatures is there.
+///
 #[test]
 #[ignore]
 fn signature_budget_keeps_equivalents_apart() {
@@ -388,8 +388,8 @@ fn signature_budget_keeps_equivalents_apart() {
     );
 }
 
-/// Diff review of part 1, Zh4 (heavy, release): 5 DeviceN arrays of 999,000 different names (54
-/// MB), an empty ticket (before the fix — a 4.78 GB peak, about 950 B per name).
+/// 5 DeviceN arrays of 999,000 different names (54 MB), an empty ticket (before the fix — a
+/// 4.78 GB peak, about 950 B per name).
 #[test]
 #[ignore]
 fn plan_memory_5m_names() {
@@ -444,9 +444,9 @@ fn convert_scn_1m() {
     assert!(inks.iter().all(|ink| ink.name != "X"));
 }
 
-/// G3 (decision of the coordinator on step 2.6, item 1): a DeviceN image 2048 × 2048, four
-/// components, 2^22 different samples (the sample cache is full) — conversion of each sample by a
-/// type 4 function; the time and the rate (MB of samples per second) are in `measurements.md`.
+//
+//
+//
 #[test]
 #[ignore]
 fn convert_devicen_image_4m_colors() {
@@ -525,9 +525,9 @@ fn convert_x() -> Ticket {
     }
 }
 
-/// Diff review of part 2, A-S5: a compressed stream of 64 MiB unpacked, `n` × 2^25 after one
-/// painting of X — operator records do not accumulate (a callback pass): the plan under
-/// `/usr/bin/time -l` — the memory peak in `measurements.md` (threshold 1 GiB).
+//
+//
+//
 #[test]
 #[ignore]
 fn operators_64mb_packed() {
@@ -538,9 +538,9 @@ fn operators_64mb_packed() {
     timed_plan("64 MiB n", &bytes, &convert_x()).expect("plan");
 }
 
-/// A-S5, edits: a compressed stream of 64 MiB unpacked, `0.5 scn` × 2^23 under X — 2^23 edits
-/// beyond the edit memory estimate (256 MiB — about 1.6·10⁶): `pdf.limit` on the plan before
-/// growth, the memory peak (`/usr/bin/time -l`) in `measurements.md`.
+//
+//
+//
 #[test]
 #[ignore]
 fn edits_64mb_packed() {
@@ -564,8 +564,8 @@ fn packed_page_with(content: &[u8], extra: &str, objects: &[(u32, Vec<u8>)]) -> 
     doc.bytes()
 }
 
-/// Security review A-S5: the places of `Do` calls (a compressed stream, 4·10⁶ `Do` of a DeviceGray
-/// image after one painting of X) — in the edit memory estimate: `pdf.limit` on the plan.
+/// The places of `Do` calls (a compressed stream, 4·10⁶ `Do` of a DeviceGray image after one
+/// painting of X) — in the edit memory estimate: `pdf.limit` on the plan.
 #[test]
 #[ignore]
 fn calls_do_4m_packed() {
@@ -595,10 +595,10 @@ fn calls_sh_4m_packed() {
     assert_eq!(planned.err().map(|e| e.code), Some("pdf.limit".into()));
 }
 
-/// Security review A-S5: places with a colour from the caller, collected by the interpreter, — in
-/// the same estimate. A form of 1.3·10⁶ `0.5 scn` (compressed), called after `/DeviceGray cs`: the
-/// place records and the copy for the interpreter — within the limit, what the run collected —
-/// beyond: `pdf.limit` on the plan (no stream edits: the space is not converted).
+/// Places with a colour from the caller, collected by the interpreter, — in the same estimate. A
+/// form of 1.3·10⁶ `0.5 scn` (compressed), called after `/DeviceGray cs`: the place records and
+/// the copy for the interpreter — within the limit, what the run collected — beyond: `pdf.limit`
+/// on the plan (no stream edits: the space is not converted).
 #[test]
 #[ignore]
 fn found_1300k_packed() {
@@ -619,9 +619,9 @@ fn found_1300k_packed() {
     assert_eq!(planned.err().map(|e| e.code), Some("pdf.limit".into()));
 }
 
-/// Diff review of part 2, B-S1 (reviewer's probe): N = 400 shadings, all with g — one type 4 with a
-/// flat body of about 880 KB (compressed), f of each its own — 400 different composition programs:
-/// their length goes into the new streams (`file_bytes`, R15) — `pdf.limit` on the plan.
+/// N = 400 shadings, all with g — one type 4 with a flat body of about 880 KB (compressed), f of
+/// each its own — 400 different composition programs: their length goes into the new streams
+/// (`file_bytes`, R15) — `pdf.limit` on the plan.
 #[test]
 #[ignore]
 fn calc_programs_400() {
@@ -669,11 +669,11 @@ fn flate_dict(dict: &str, content: &[u8]) -> Vec<u8> {
     body
 }
 
-/// Diff review of part 2, B-S2 (reviewer's probe): f = T — a stitching of 256 parts S with a narrow
-/// `/Encode`, S — a stitching of 2·10⁵ references to one type 2 function; 1,024 shadings with f =
-/// T. The enumeration of parts at every entry — in the count of the expansion links (256 entries ×
-/// 2·10⁵ — beyond 2^20: `pdf.limit`), the parsing of f by reference — one per object: the total is
-/// within 60 s.
+/// f = T — a stitching of 256 parts S with a narrow `/Encode`, S — a stitching of 2·10⁵ references
+/// to one type 2 function; 1,024 shadings with f = T. The enumeration of parts at every entry — in
+/// the count of the expansion links (256 entries × 2·10⁵ — beyond 2^20: `pdf.limit`), the parsing
+/// of f by reference — one per object: the total is within 60 s.
+///
 #[test]
 fn flatten_long_stitch_1024() {
     let (k, m) = (200_000usize, 256usize);
@@ -722,10 +722,10 @@ fn flatten_long_stitch_1024() {
     assert_eq!(planned.err().map(|e| e.code), Some("pdf.limit".into()));
 }
 
-/// Security review B-S1: 100 shadings with a sampled function (g — type 0), each with its own
-/// object f — a stitching of 256 parts: the sampled function of each — 256 pieces of 1,024 CMYK
-/// samples (2 MB). The samples of the sampled functions in the composition cache (about 205 MB) —
-/// within the limit `file_bytes`, together with the written objects — not: `pdf.limit` on the plan.
+/// 100 shadings with a sampled function (g — type 0), each with its own object f — a stitching of
+/// 256 parts: the sampled function of each — 256 pieces of 1,024 CMYK samples (2 MB). The samples
+/// of the sampled functions in the composition cache (about 205 MB) — within the limit
+/// `file_bytes`, together with the written objects — not: `pdf.limit` on the plan.
 #[test]
 #[ignore]
 fn sampled_written_100() {
@@ -769,8 +769,8 @@ fn sampled_written_100() {
     assert_eq!(planned.err().map(|e| e.code), Some("pdf.limit".into()));
 }
 
-/// Diff review of part 2, B-Zh3 (probe of reviewer B): a DeviceN image of width 2^60 and height 0 —
-/// w · n · bpc overflows u64; sizes by saturating multiplication, `pdf.limit`.
+/// A DeviceN image of width 2^60 and height 0 — w · n · bpc overflows u64; sizes by saturating
+/// multiplication, `pdf.limit`.
 #[test]
 fn image_width_2_60() {
     let image = common::stream(
@@ -794,8 +794,8 @@ fn image_width_2_60() {
     assert_eq!(planned.err().map(|e| e.code), Some("pdf.limit".into()));
 }
 
-/// Decisions of the coordinator, part 2, item 1: the limit of the edit memory estimate — the field
-/// `Limits::edit_memory` of the caller; the `pdf.limit` text names the limit and what exhausted it.
+/// The limit of the edit memory estimate — the field `Limits::edit_memory` of the caller; the
+/// `pdf.limit` text names the limit and what exhausted it.
 #[test]
 fn edit_memory_from_caller() {
     let resources = "<</ColorSpace <</X [/Separation /X /DeviceCMYK 6 0 R]>>>>";
@@ -826,10 +826,10 @@ fn edit_memory_from_caller() {
     );
 }
 
-/// Diff review of part 2, A-M4: the shared part of `/Contents` of three pages — the first pass is
-/// free, each next one debits its unpacked size from the common per-document
-/// `Limits::repeat_decoded`. A limit exactly for two repeats — there is a plan; one byte less —
-/// `pdf.limit`, the text names the limit.
+/// The shared part of `/Contents` of three pages — the first pass is free, each next one debits
+/// its unpacked size from the common per-document `Limits::repeat_decoded`. A limit exactly for
+/// two repeats — there is a plan; one byte less — `pdf.limit`, the text names the limit.
+///
 #[test]
 fn repeat_decoded_shared_contents() {
     let resources = "<</ColorSpace <</X [/Separation /X /DeviceCMYK 20 0 R]>>>>";
@@ -869,12 +869,12 @@ fn repeat_decoded_shared_contents() {
     );
 }
 
-/// Re-review of the diff of part 2, V-Zh1 (reviewer's probe `b1.py`): a form 5 — `need` times `0.5
-/// scn` with a colour from the caller (`/DeviceGray cs` before the call: no edits, places for the
-/// interpreter exist), `views` annotation appearances, each also in the page `/XObject`. The check
-/// 'annotation appearance and a form with a colour from the caller' looks up the places of the
-/// stream by a key range: the time is linear (by enumerating all places for each appearance — 21 s
-/// for 8·10⁵ × 5·10³).
+/// A form 5 — `need` times `0.5 scn` with a colour from the caller (`/DeviceGray cs` before the
+/// call: no edits, places for the interpreter exist), `views` annotation appearances, each also in
+/// the page `/XObject`. The check 'annotation appearance and a form with a colour from the caller'
+/// looks up the places of the stream by a key range: the time is linear (by enumerating all places
+/// for each appearance — 21 s for 8·10⁵ × 5·10³).
+///
 fn views_and_needs(need: usize, views: u32) -> Vec<u8> {
     let names: String = (0..views)
         .map(|k| format!("/A{k} {} 0 R ", 10 + k))
@@ -954,10 +954,10 @@ fn timed_walk(bytes: &[u8]) -> (Result<ifpdf_inks::walk::Walk, ifpdf_inks::Error
     (walked, started.elapsed().as_secs_f64())
 }
 
-/// Security review of `ef48b958` (S1-50 C5b): 6 000 NChannels with a CMYK `/Process`, each
-/// with its names array and `/Colorants` in one object, give 12 000 places to drop
-/// `/Components` names from and about 30 000 containers; one pass over the containers, not
-/// one per place (before: 12 000 passes, 3.6·10⁸ container visits).
+/// 6 000 NChannels with a CMYK `/Process`, each with its names array and `/Colorants` in
+/// one object, give 12 000 places to drop `/Components` names from and about 30 000
+/// containers; one pass over the containers, not one per place (before: 12 000 passes,
+/// 3.6·10⁸ container visits).
 #[test]
 fn bomb_nchannel_process_places_one_pass() {
     let count = 6_000u32;
@@ -997,9 +997,9 @@ fn bomb_nchannel_process_places_one_pass() {
     assert!(seconds < 5.0, "{seconds:.2} s");
 }
 
-/// Security review of `ef48b958` (S1-50 C5b): 2 000 DeviceN share NChannel attributes
-/// `7 0 R` whose `/Process` holds `/Components` of 10⁵ names. They are read once, charged to
-/// the walk budget (before: an uncharged copy of the attributes per DeviceN, 2·10⁸ names).
+/// 2 000 DeviceN share NChannel attributes `7 0 R` whose `/Process` holds `/Components` of
+/// 10⁵ names. They are read once, charged to the walk budget (before: an uncharged copy of
+/// the attributes per DeviceN, 2·10⁸ names).
 #[test]
 fn bomb_shared_attributes_components_once() {
     let mut attributes =

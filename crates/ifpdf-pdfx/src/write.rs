@@ -1,5 +1,5 @@
-//! `write`: the file of a converted document (brief S1-88, D5; design T307): the PDF/X-4 claim
-//! when R1 allows it, then the output re-read and checked by the `ifpdf-conform` guard.
+//! `write`: the file of a converted document: the PDF/X-4 claim when R1 allows it, then the
+//! output re-read and checked by the `ifpdf-conform` guard.
 use ifpdf_conform::{
     Carrier, Claim, Error, Expect, Limits, Part, Report, RuleSet, WRITER, Written,
 };

@@ -1,11 +1,11 @@
-//! Command line of the stand (brief S1-13; move to the library — brief S1-14, R13): argument
-//! parsing and the run. The binary `gsref` calls [`main`] without sides of its own; the example
-//! `render_stand` of the crate `ifpdf-render` — with the side `pdfe`.
+//! Command line of the stand: argument parsing and the run. The binary `gsref` calls [`main`]
+//! without sides of its own; the example `render_stand` of the crate `ifpdf-render` — with the
+//! side `pdfe`.
 //!
 //! Exit codes of `run` — by the worst result, checked in order: 1 — there is a 'divergence' or
 //! 'side refusal'; otherwise 7 — 'review'; 3 — 'no reference'; 4 — 'not ready'; 5 — 'gs bands'; 9 —
-//! 'by decision' (brief S1-41, R8); 6 — 'by the standard'; 8 — 'checked against gs bands';
-//! otherwise 0; 2 — the run is impossible. `ref`: 0, 3, 2.
+//! 'by decision'; 6 — 'by the standard'; 8 — 'checked against gs bands'; otherwise 0; 2 — the run
+//! is impossible. `ref`: 0, 3, 2.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -49,7 +49,7 @@ gsref run  то же + --side preview|dir:R [--engine P] [--out O]
   --gs-timeout S таймаут gs, секунд, по умолчанию 300
   --rebuild      строить эталоны заново, не читая кеш
   --max-mpx N    предел суммы пикселей плоскостей страницы, млн, по умолчанию 8000 (страница
-                 пачки при 600 dpi сверяется целиком; S1-36, Р8 (ж))
+                 пачки при 600 dpi сверяется целиком)
   --cache-hi H   корень эталонов высокого разрешения (кадр single/bands); иначе
                  PDFE_GSREF_HI_CACHE, иначе <C>/hi при --cache, иначе corpus-private/gsref-hi
   --cache-max G  предел корня высокого разрешения, ГБ, по умолчанию 200 (вытеснение по
@@ -63,7 +63,7 @@ gsref run  то же + --side preview|dir:R [--engine P] [--out O]
                  арбитра + запас сравнения» после рендера стороны больше — нет эталона
                  stand.limit, gs не запускается; на macOS большие страницы — с
                  MallocLargeCache=0 (иначе освобождённые большие блоки остаются в RSS)
-  --whole        compare whole pages as before the stand by bands (S1-75-P4b, E1): the
+  --whole        compare whole pages as before the stand by bands: the
                  side renders the page first, the reference is read whole
   --spool-max G  spool limit of the stand by bands per process, GB (10⁹), by default 32:
                  over it the outcome is stand.spool
@@ -85,13 +85,13 @@ gsref run  то же + --side preview|dir:R [--engine P] [--out O]
 gs: однопроходный за бюджетом или неполон); 0 — иначе;
 2 — прогон невозможен (аргументы, манифест, кеш, не macOS). ref: 0, 3 или 2";
 
-/// Default memory limit for rendering the own side (brief S1-36, R8 (v), review Zh12): 16 GiB — not
-/// the 4 GiB of the library (`b3-11` at 600 dpi — 4.09 GB) and below the 32 GB watchdog.
+/// Default memory limit for rendering the own side: 16 GiB — not the 4 GiB of the library (`b3-11`
+/// at 600 dpi — 4.09 GB) and below the 32 GB watchdog.
 pub const SIDE_MEMORY: u64 = 16 << 30;
 
-/// Default limit of the sum of pixels of the page planes, millions (brief S1-36, R8 (zh)): for the
-/// budget of the own side and gs — `b3-11` at 600 dpi (4.07·10⁹ plate samples) is compared whole;
-/// it was 1000.
+/// Default limit of the sum of pixels of the page planes, millions: for the budget of the own side
+/// and gs — `b3-11` at 600 dpi (4.07·10⁹ plate samples) is compared whole; it was 1000.
+///
 pub const MAX_MPX: u64 = 8000;
 
 #[derive(Debug)]
@@ -277,8 +277,8 @@ fn parse(args: &[String]) -> Result<Option<Config>, Error> {
 }
 
 /// Argument parsing and the run: what the binary `gsref` does, with the additional sides of the
-/// caller (brief S1-14, R13). The side is chosen by `--side <name>` by [`Side::name`]; `preview`
-/// (before S1-21 — `hayro`) and `dir:R`. The result is the exit code.
+/// caller. The side is chosen by `--side <name>` by [`Side::name`]; `preview` and `dir:R`. The
+/// result is the exit code.
 pub fn main(args: &[String], sides: &[&dyn Side]) -> u8 {
     let config = match parse(args) {
         Ok(Some(config)) => config,
@@ -341,8 +341,8 @@ fn manifest_command(config: &Config) -> Result<u8, Error> {
     }
 }
 
-/// Root of the reference cache: the given one, otherwise `PDFE_GSREF_CACHE`, otherwise
-/// `corpus-private/gsref` of the main copy.
+//
+//
 pub fn cache_root(explicit: Option<&Path>) -> Result<PathBuf, Error> {
     match (explicit, std::env::var_os("PDFE_GSREF_CACHE")) {
         (Some(path), _) => Ok(path.to_path_buf()),
@@ -351,9 +351,9 @@ pub fn cache_root(explicit: Option<&Path>) -> Result<PathBuf, Error> {
     }
 }
 
-/// Root of the high-resolution references (brief S1-36, R8 (z)): the given one, otherwise
-/// `PDFE_GSREF_HI_CACHE`, otherwise `<cache>/hi` when `--cache` is given, otherwise
-/// `corpus-private/gsref-hi` of the main copy.
+//
+//
+//
 pub fn hi_root(explicit: Option<&Path>, cache: Option<&Path>) -> Result<PathBuf, Error> {
     match (explicit, std::env::var_os("PDFE_GSREF_HI_CACHE"), cache) {
         (Some(path), _, _) => Ok(path.to_path_buf()),
@@ -363,7 +363,7 @@ pub fn hi_root(explicit: Option<&Path>, cache: Option<&Path>) -> Result<PathBuf,
     }
 }
 
-/// Store of the inputs: the given one, otherwise `corpus-private/gsref-inputs` of the main copy.
+//
 pub fn inputs_root(explicit: Option<&Path>) -> Result<PathBuf, Error> {
     match explicit {
         Some(path) => Ok(path.to_path_buf()),
@@ -401,9 +401,9 @@ fn default_engine() -> Result<PathBuf, Error> {
     Ok(PathBuf::from(String::from_utf8_lossy(&output.stdout).trim()).join("target/release/ifpdf"))
 }
 
-/// Limits and settings of the run that change the result (diff review of part 1 of S1-36, Zh2):
-/// name, value, 'default'. All go into the header of `progress.jsonl` (continuing with other limits
-/// is an error, not a mixed report), the non-default ones — into `report.json`.
+/// Limits and settings of the run that change the result: name, value, 'default'. All go into the
+/// header of `progress.jsonl` (continuing with other limits is an error, not a mixed report), the
+/// non-default ones — into `report.json`.
 fn settings(config: &Config, side: Option<&dyn Side>) -> Vec<(&'static str, Value, bool)> {
     let side: serde_json::Map<String, Value> = side
         .map(|s| s.settings())
@@ -464,9 +464,9 @@ fn run_command(config: &Config, sides: &[&dyn Side]) -> Result<u8, Error> {
             simulate: config.simulate,
             profiles: profiles.clone(),
             // Map of the engine's non-embedded fonts: for plates always, for `png16m` — with the
-            // side `preview` (the preview draws non-embedded fonts by it; brief S1-21, part 3,
-            // deviation 2). Without it the keys of `png16m` are the former ones (the Hayro base of
-            // S1-13).
+            // side `preview` (the preview draws non-embedded fonts by it). Without it the keys of
+            // `png16m` are the former ones.
+            //
             fonts: config.device != Device::Png16m || config.side.as_deref() == Some("preview"),
             media: None,
             cid_font: None,
@@ -558,7 +558,7 @@ fn run_command(config: &Config, sides: &[&dyn Side]) -> Result<u8, Error> {
     let store = Store::open(&inputs_dir)?;
     let thresholds = Thresholds::default();
     let side_name = side.map(|s| s.name());
-    // The report directory — before the run: it holds the per-line results (S1-36, R8 (v)).
+    // The report directory — before the run: it holds the per-line results.
     let dir = match (config.resume, config.out.as_deref()) {
         (true, Some(out)) if out.is_dir() => out.to_path_buf(),
         _ => report::report_dir(
@@ -644,8 +644,8 @@ fn run_command(config: &Config, sides: &[&dyn Side]) -> Result<u8, Error> {
     } else if count(Verdict::Banded) > 0 {
         5
     } else if count(Verdict::Decision) > 0 {
-        // 'By decision' is worse than 'by the standard' (brief S1-41, R8): its check comes earlier;
-        // 7 and 8 are taken by 'review' and 'checked against gs bands' (S1-36).
+        // 'By decision' is worse than 'by the standard': its check comes earlier; 7 and 8 are taken
+        // by 'review' and 'checked against gs bands'.
         9
     } else if count(Verdict::Standard) > 0 {
         6
@@ -661,7 +661,7 @@ fn run_command(config: &Config, sides: &[&dyn Side]) -> Result<u8, Error> {
             line.push_str(&format!(", {} {n}", verdict.russian()));
         }
     }
-    // Line 'text by substitution' (brief S1-41, R6): a page counter, does not change the result.
+    // Line 'text by substitution': a page counter, does not change the result.
     let substituted = pages.iter().filter(|p| p.substituted()).count();
     if substituted > 0 {
         line.push_str(&format!(", текст подстановкой {substituted}"));

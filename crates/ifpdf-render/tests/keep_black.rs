@@ -1,9 +1,9 @@
-//! 'Keep black' by the lcms modes (brief S1-54 Ch1a, 'Checks', render). The expectations — the
-//! table `ifpdf-icc/src/tests/kpreserve.tsv`: lcms 2.19.1 Homebrew through ctypes
-//! (`docs/tasks/S1-54/method/s154_lcms_kpreserve.py`), not `ifpdf-icc`; the group chain — the
-//! output of the same script and the gs numbers (`docs/tasks/S1-54/measurements.md`, 'Ch1a, step
-//! 0'). 72 ppi; C, M, Y, K — the first four plates; tolerance ±1 (8 bit — `cv >> 8` against the
-//! table rounding).
+//! 'Keep black' by the lcms modes. The expectations — the table
+//! `ifpdf-icc/src/tests/kpreserve.tsv`: lcms 2.19.1 Homebrew through ctypes, not `ifpdf-icc`;
+//! the group chain — the output of the same script and the gs numbers. 72 ppi; C, M, Y, K — the
+//! first four plates; tolerance ±1 (8 bit — `cv >> 8` against the table rounding).
+//!
+//!
 //!
 //! Catches: a keep-black link (lcms K only, K plane) whose output ≠ the lcms table, or one that
 //! acts where the mode must be `OFF` (identity, non-CMYK sources, groups, soft masks); axes: the
@@ -51,7 +51,7 @@ fn code(keep: KeepCmyk, ri: Option<&str>) -> u32 {
         Some("Saturation") => 2,
         Some(_) => return 3,
     };
-    // No `match` on `KeepCmyk` outside `ifpdf-color` (brief: Ch1b will add variants).
+    // No `match` on `KeepCmyk` outside `ifpdf-color` (Ch1b will add variants).
     if keep == KeepCmyk::LcmsKOnly {
         intent + 10
     } else if keep == KeepCmyk::LcmsKPlane {
@@ -75,8 +75,8 @@ fn options(profiles: &Profiles, keep: KeepCmyk, bpc: bool, bits: Bits) -> Option
     options.profiles = profiles.clone();
     options.bits = bits;
     options.bpc = bpc;
-    // The brief's form (Ch1a): outside `ifpdf-color` — only `..KeepBlack::OFF`, Ch1b will add
-    // fields.
+    // Outside `ifpdf-color` — only `..KeepBlack::OFF`, Ch1b will add fields.
+    //
     #[allow(clippy::needless_update)]
     let keep_black = KeepBlack {
         cmyk: keep,
@@ -198,12 +198,12 @@ fn vector_three_sources() {
     }
 }
 
-/// `/ri` and BPC reach the keep link (ICCBased `<CGATS>`), one combination per code path
-/// (S1-81-P7, decision 5): Perceptual with BPC on — the intent (with BPC on, Perceptual and
-/// Relative differ at all 8 inputs of the table); Relative with BPC on and off — the BPC flag,
-/// both ways (in the table only Relative changes with BPC beyond ±1); Absolute with BPC on — the
-/// branch 'Absolute = `OFF`'. Saturation and the other BPC halves are cut: the per-intent values
-/// are `modes_match_lcms_table` of `ifpdf-icc`, the cache index `cache_index_is_injective`.
+/// `/ri` and BPC reach the keep link (ICCBased `<CGATS>`), one combination per code path:
+/// Perceptual with BPC on — the intent (with BPC on, Perceptual and Relative differ at all 8
+/// inputs of the table); Relative with BPC on and off — the BPC flag, both ways (in the table
+/// only Relative changes with BPC beyond ±1); Absolute with BPC on — the branch 'Absolute =
+/// `OFF`'. Saturation and the other BPC halves are cut: the per-intent values are
+/// `modes_match_lcms_table` of `ifpdf-icc`, the cache index `cache_index_is_injective`.
 #[test]
 fn intents_and_bpc() {
     let set = profiles(ISOCOATED);

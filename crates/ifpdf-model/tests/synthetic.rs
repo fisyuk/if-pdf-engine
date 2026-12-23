@@ -1,4 +1,4 @@
-//! A3: each row of the brief tables — a set file and the expectation of the 'Model' column.
+//
 mod common;
 
 use common::cases::cases;

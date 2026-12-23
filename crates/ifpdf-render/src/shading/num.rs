@@ -1,5 +1,5 @@
-//! The shading numbers (`research/26` §1): a user point into `fixed` by truncation (§1.1) and the
-//! inverse transform from the device by the gs steps (§1.2).
+//! The shading numbers: a user point into `fixed` by truncation (§1.1) and the inverse transform
+//! from the device by the gs steps (§1.2).
 
 /// A device point in `fixed` 24.8 (1 pixel = 256), in 64 bits for counting.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -179,8 +179,8 @@ pub(crate) fn mid_p(a: P, b: P) -> P {
     P::new(mid(a.x, b.x), mid(a.y, b.y))
 }
 
-/// The linear colour of a row (`research/26` §5 item 6), c = c0 + ⌊(i − il)·(c1 − c0)/den⌋, for
-/// the pixels `i = il + off, il + off + 1, …`, without a division per pixel (brief S1-193, D3).
+/// The linear colour of a row, c = c0 + ⌊(i − il)·(c1 − c0)/den⌋, for the pixels `i = il + off,
+/// il + off + 1, …`, without a division per pixel.
 ///
 /// The start ⌊off·(c1 − c0)/den⌋ and its remainder come from one `i128` division; each next pixel
 /// adds ⌊(c1 − c0)/den⌋ and the remainder of that division, with a carry of 1 when the remainders
@@ -236,8 +236,8 @@ impl Iterator for Ramp {
 mod tests {
     use super::*;
 
-    /// §1.1: each term is truncated separately, toward zero; the rounding of `research/21` §1.5
-    /// would give another number.
+    //
+    //
     #[test]
     fn truncates_each_term() {
         let m = [1.0, 0.0, 0.0, -1.0, 0.0, 200.0];
@@ -276,10 +276,10 @@ mod tests {
         );
     }
 
-    /// T1 (brief S1-193): the stepped ramp gives, on every pixel, the integer of the `i128` formula
-    /// c0 + ⌊(i − il)·(c1 − c0)/den⌋ taken modulo 2⁶⁴ (the per-pixel division's `as i64`), over
-    /// the callers' ranges with margin: c0, c1 in ±2³², `den` up to `i32::MAX`, start offsets up to
-    /// `i32::MAX`.
+    /// The stepped ramp gives, on every pixel, the integer of the `i128` formula c0 + ⌊(i − il)·(c1
+    /// − c0)/den⌋ taken modulo 2⁶⁴ (the per-pixel division's `as i64`), over the callers' ranges
+    /// with margin: c0, c1 in ±2³², `den` up to `i32::MAX`, start offsets up to `i32::MAX`.
+    ///
     #[test]
     fn ramp_steps_as_the_division() {
         let span = 2000i64;

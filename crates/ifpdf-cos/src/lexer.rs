@@ -192,9 +192,9 @@ pub fn number_syntax(word: &[u8]) -> bool {
     count > 0 && dots <= 1
 }
 
-/// A number in exponent form (brief S1-95, R2): an optional sign, a mantissa `digits`, `digits.`,
-/// `digits.digits` or `.digits`, then `e` or `E`, an optional sign and at least one digit. §7.3.3
-/// forbids it in a PDF; gs reads it as its value. `5e`, `1e+`, `16#32` are not.
+/// A number in exponent form: an optional sign, a mantissa `digits`, `digits.`, `digits.digits`
+/// or `.digits`, then `e` or `E`, an optional sign and at least one digit. §7.3.3 forbids it in a
+/// PDF; gs reads it as its value. `5e`, `1e+`, `16#32` are not.
 pub(crate) fn exponent_syntax(word: &[u8]) -> bool {
     let Some(split) = word.iter().position(|byte| matches!(byte, b'e' | b'E')) else {
         return false;
@@ -236,9 +236,9 @@ const NOT_AN_OPERATOR: [&[u8]; 8] = [
     b"true", b"false", b"null", b"BI", b"ID", b"EI", b"BX", b"EX",
 ];
 
-/// Brief S1-160, D1 (measures `s1160_main`, `s1160_more`, `s1160_words`, `s1160_place`): how gs
-/// 10.08 reads a content word (a maximal run of regular characters, §7.2.3) that is neither a
-/// number (§7.3.3) nor a word in exponent form, `None` when it is none of these rows:
+/// How gs 10.08 reads a content word (a maximal run of regular characters, §7.2.3) that is
+/// neither a number (§7.3.3) nor a word in exponent form, `None` when it is none of these rows:
+///
 ///
 /// - (a) the number prefix P (an optional sign, digits with at most one point and at least one
 ///   digit, then optionally `e` or `E`, an optional sign and digits), then a rest that starts with
@@ -251,8 +251,8 @@ const NOT_AN_OPERATOR: [&[u8]; 8] = [
 /// - (f) two signs, then digits: `++` the digits, `+-` and `-+` minus them (silent for `++`,
 ///   `+-`), `--` 0 (stops).
 ///
-/// The value of P is that of a word in exponent form in content (0 beyond the 32-bit float range,
-/// brief S1-153, D7), 0 when its exponent has no digit; without exponent that of the number P.
+/// The value of P is that of a word in exponent form in content (0 beyond the 32-bit float
+/// range), 0 when its exponent has no digit; without exponent that of the number P.
 pub fn gs_word(word: &[u8]) -> Option<GsWord> {
     if number_syntax(word) || exponent_syntax(word) {
         return None;
@@ -421,8 +421,8 @@ fn hex_length(rest: &[u8], start: usize) -> Result<usize, Error> {
 }
 
 /// The integer of a number token without a point. Greater than `i64` is an error; a content operand
-/// read by [`crate::Object::operand_gs`] reads such a token as a real instead ([`INTEGER_AS_REAL`],
-/// brief S1-160, D2).
+/// read by [`crate::Object::operand_gs`] reads such a token as a real instead
+/// ([`INTEGER_AS_REAL`]).
 pub fn integer(lexeme: &[u8]) -> Result<i64, Error> {
     std::str::from_utf8(lexeme)
         .ok()
@@ -443,11 +443,11 @@ pub fn real(lexeme: &[u8]) -> Result<f64, Error> {
         .ok_or_else(|| malformed("real number out of range"))
 }
 
-/// Clinger's fast path (brief S1-37, R8): a token `[+-]?digits[.digits]`, `[+-]?.digits` or
-/// `[+-]?digits.` with a mantissa (all digits in a row) less than 2⁵³ and at most 22 digits after
-/// the point. The mantissa and 10^k (k ≤ 22) are exact in `f64`, and the quotient of two exact
-/// numbers is rounded once — this is the same `f64` that `str::parse` gives (the correctly rounded
-/// decimal). Otherwise `None`.
+/// Clinger's fast path: a token `[+-]?digits[.digits]`, `[+-]?.digits` or `[+-]?digits.` with a
+/// mantissa (all digits in a row) less than 2⁵³ and at most 22 digits after the point. The
+/// mantissa and 10^k (k ≤ 22) are exact in `f64`, and the quotient of two exact numbers is rounded
+/// once — this is the same `f64` that `str::parse` gives (the correctly rounded decimal).
+/// Otherwise `None`.
 pub(crate) fn exact_real(lexeme: &[u8]) -> Option<f64> {
     /// Powers of 10 up to 10²², exact in `f64`.
     const POWERS: [f64; 23] = [
@@ -488,13 +488,13 @@ pub(crate) fn exact_real(lexeme: &[u8]) -> Option<f64> {
 
 /// Name bytes after `#xx` (§7.3.5); `raw` is without the leading `/`. `#` without two hexadecimal
 /// digits is an error; `#00` is an error (content operands and outside callers keep it; the object
-/// parser reads it by `name_nul`, brief S1-95, R4).
+/// parser reads it by `name_nul`).
 pub fn name(raw: &[u8]) -> Result<Vec<u8>, Error> {
     name_bytes(raw, false).map(|(out, _)| out)
 }
 
-/// Name bytes after `#xx` with `#00` read as the byte 0x00 (brief S1-95, R4: gs reads such a
-/// dictionary whole, case 2); the flag — the name held `#00`.
+/// Name bytes after `#xx` with `#00` read as the byte 0x00 (gs reads such a dictionary
+/// whole, case 2); the flag — the name held `#00`.
 pub(crate) fn name_nul(raw: &[u8]) -> Result<(Vec<u8>, bool), Error> {
     name_bytes(raw, true)
 }
@@ -584,56 +584,56 @@ pub fn literal(raw: &[u8]) -> Vec<u8> {
 /// The message of [`hex`] for a byte that is neither white space nor a hexadecimal digit.
 pub(crate) const HEX_CHARACTER: &str = "invalid character in a hexadecimal string";
 
-/// The message of a content operand read with the gs reading of hexadecimal strings (brief S1-127,
-/// D1; measure `s1127_gt`, `g_dash`): inside an array that is itself the operand, a hexadecimal
-/// string with an invalid character whose `>` begins a `>>`. Ghostscript reports an error and
-/// skips the operator.
+/// The message of a content operand read with the gs reading of hexadecimal strings: inside an
+/// array that is itself the operand, a hexadecimal string with an invalid character whose `>`
+/// begins a `>>`. Ghostscript reports an error and skips the operator.
+///
 pub const HEX_CLOSED_BY_DICT_CLOSE: &str =
     "hexadecimal string with an invalid character closed by >> inside an array";
 
-/// The message of a content operand read with the gs reading (brief S1-137, D1; measures
-/// `s1137_twin`, `s1137_skip`) that is a dictionary whose items do not pair: an odd number, or an
-/// item at a key position that is not a name, counted after the items dropped. Ghostscript drops
-/// such a dictionary and reads on after its `>>`.
+/// The message of a content operand read with the gs reading that is a dictionary whose items do
+/// not pair: an odd number, or an item at a key position that is not a name, counted after the
+/// items dropped. Ghostscript drops such a dictionary and reads on after its `>>`.
+///
 pub const DICT_UNPAIRED: &str = "dictionary whose items do not pair";
 
-/// The warning `pdf.gs_repair` of a content operand read with the gs reading (brief S1-149,
-/// D2 (a); measures `s1149_more`, `t_dash`, `t_tj`; `s1149_a`, `s_*`): a `]` closed a dictionary
-/// as an array of the items read since its `<<`, as gs does. Once per operand, at the first such
-/// `]`.
+/// The warning `pdf.gs_repair` of a content operand read with the gs reading (`s1149_a`, `s_*`):
+/// a `]` closed a dictionary as an array of the items read since its `<<`, as gs does. Once per
+/// operand, at the first such `]`.
+///
 pub const DICT_CLOSED_BY_ARRAY_CLOSE: &str =
     "dictionary closed by ]: read as an array of its items";
 
-/// The warning `pdf.gs_repair` of an inline image dictionary read with the gs reading (brief
-/// S1-149, D2 (c); measure `s1149_a`, `s_bi`): a `]` at the dictionary's own level is no item and
-/// the reading goes on. Once per dictionary, at the first such `]`.
+/// The warning `pdf.gs_repair` of an inline image dictionary read with the gs reading: a `]` at
+/// the dictionary's own level is no item and the reading goes on. Once per dictionary, at the
+/// first such `]`.
 pub const STRAY_ARRAY_CLOSE: &str =
     "closing delimiter ] in an inline image dictionary without an opening one: ignored";
 
-/// The warning `pdf.gs_repair` of a content operand read by [`crate::Object::operand_gs`] (brief
-/// S1-160, D2; measures `s1160_main`, `l_*`, `s1160_words`, `w_17`): an integer token beyond 64 bits
-/// at the operand's own level is the real of its decimal value, as gs reads it (§7.3.3: "a signed
-/// decimal integer"; the range is an implementation limit, Annex C). Once per operand.
+/// The warning `pdf.gs_repair` of a content operand read by [`crate::Object::operand_gs`]: an
+/// integer token beyond 64 bits at the operand's own level is the real of its decimal value, as gs
+/// reads it (§7.3.3: "a signed decimal integer"; the range is an implementation limit, Annex C).
+/// Once per operand.
 pub const INTEGER_AS_REAL: &str = "integer out of i64 range: read as a real";
 
 /// The length from which gs 10.08 drops the first characters of a content number token, by
-/// blocks of this length (brief S1-165, D2; measures `s1165_main`, `kq_*`, `ki_*`, `pl_*`;
-/// `s1165_more`, `pl_r2`, `pl_i357r5`, `pl_i512`, `pl_i600`).
+/// blocks of this length (`s1165_more`, `pl_r2`, `pl_i357r5`, `pl_i512`, `pl_i600`).
+///
 pub const LONG_NUMBER_LEN: usize = 256;
 
-/// The end of the warning `pdf.gs_limit` of a content operand (brief S1-165, D2 (a)): a valid
-/// number token of [`LONG_NUMBER_LEN`] characters or more whose value is finite keeps that value
-/// (§7.3.3), where gs reads what follows its first 256 characters. The warning starts with
-/// `number token of N characters: `; once per operand.
+/// The end of the warning `pdf.gs_limit` of a content operand: a valid number token of
+/// [`LONG_NUMBER_LEN`] characters or more whose value is finite keeps that value (§7.3.3), where
+/// gs reads what follows its first 256 characters. The warning starts with `number token of N
+/// characters: `; once per operand.
 pub const LONG_NUMBER: &str = "the whole token is read, its value taken by the standard (ISO 32000-2, \
                                7.3.3)";
 
 /// The middle of the warning `pdf.gs_repair` of a content operand read by
-/// [`crate::Object::operand_gs`] (brief S1-165, D2 (b)): an unsigned integer token of N
-/// characters beyond the `f64` range, at the operand's own level, is read as gs reads it: its
-/// first 256·(N div 256) characters dropped, the rest read as an integer token. The warning is
-/// `number token of N characters beyond the f64 range: the first M characters dropped`, then
-/// `, the rest read as V, as gs does` or [`NUMBER_DROPPED`].
+/// [`crate::Object::operand_gs`]: an unsigned integer token of N characters beyond the `f64`
+/// range, at the operand's own level, is read as gs reads it: its first 256·(N div 256)
+/// characters dropped, the rest read as an integer token. The warning is `number token of N
+/// characters beyond the f64 range: the first M characters dropped`, then `, the rest read as
+/// V, as gs does` or [`NUMBER_DROPPED`].
 pub const BEYOND_F64: &str = "characters beyond the f64 range: the first ";
 
 /// The end of the warning of [`BEYOND_F64`] when nothing is left after the dropped characters:
@@ -641,25 +641,25 @@ pub const BEYOND_F64: &str = "characters beyond the f64 range: the first ";
 pub const NUMBER_DROPPED: &str = " characters dropped: no operand";
 
 /// The end of the warning `pdf.gs_repair` of a content operand read by
-/// [`crate::Object::operand_gs`] (brief S1-160, D3; measures `s1160_main`, `s1160_more`, `r_*`): a
-/// reference `N G R` with N or G an unsigned integer above 4294967299, bare or an item of an
-/// array operand, is null; the run drops the operand with the operands before it. The warning
-/// starts with `reference N G R `; once per operand, at the first such reference.
+/// [`crate::Object::operand_gs`]: a reference `N G R` with N or G an unsigned integer above
+/// 4294967299, bare or an item of an array operand, is null; the run drops the operand with the
+/// operands before it. The warning starts with `reference N G R `; once per operand, at the first
+/// such reference.
 pub const REFERENCE_BEYOND: &str =
     "beyond 4294967299 in content: the operand dropped with the operands before it";
 
-/// The warning `pdf.gs_repair` of a content operand read with the gs reading (brief S1-127, D1): a
-/// hexadecimal string with an invalid character inside an array or a dictionary is no item and the
-/// reading goes on after its bad pair. Once per operand.
+/// The warning `pdf.gs_repair` of a content operand read with the gs reading: a hexadecimal string
+/// with an invalid character inside an array or a dictionary is no item and the reading goes on
+/// after its bad pair. Once per operand.
 pub const HEX_ITEM: &str = "hexadecimal string with an invalid character inside an array or a \
                             dictionary: no item, read on after its bad pair";
 
 /// The error of a value that reaches the end of the lexer slice inside an array or a dictionary.
 pub const UNCLOSED: &str = "unclosed array or dictionary";
 
-/// The warning `pdf.gs_repair` of a content operand read with the gs reading (brief S1-137, D1)
-/// that holds a dictionary of [`DICT_UNPAIRED`] inside an array or a dictionary: that dictionary
-/// is no item. Once per operand, at the first such `<<`.
+/// The warning `pdf.gs_repair` of a content operand read with the gs reading that holds a
+/// dictionary of [`DICT_UNPAIRED`] inside an array or a dictionary: that dictionary is no item.
+/// Once per operand, at the first such `<<`.
 pub const DICT_UNPAIRED_ITEM: &str =
     "dictionary whose items do not pair inside an array or a dictionary: no item";
 
@@ -684,16 +684,16 @@ pub fn hex(raw: &[u8]) -> Result<Vec<u8>, Error> {
     Ok(out)
 }
 
-/// D3 of S1-112 (measures `s1112_hexrest`, `s1112_hexmodel`, `s1112_hexlong`): where gs goes on
-/// reading after a hexadecimal string with an invalid character. `raw` is the bytes between `<`
-/// and the `>` that ends the token; white space is the six characters of ISO 32000-2 Table 1.
-/// With `k` the first byte that is neither white space nor a hexadecimal digit and `n` the count
-/// of bytes before it that are not white space, the go-on point is `k + 1` when `n` is 0 or odd
-/// (the invalid byte is the first byte of the string or the second of its pair), else right
-/// after the first byte after `k` that is not white space (the partner of the pair), or the end.
-/// `None`: only white space lies between the go-on point and the end, the string is closed and
-/// reading goes on after its `>` (also for a string without an invalid byte); `Some(offset)`:
-/// reading goes on at `raw[offset]`, inside the string.
+/// Where gs goes on reading after a hexadecimal string with an invalid character. `raw` is the
+/// bytes between `<` and the `>` that ends the token; white space is the six characters of ISO
+/// 32000-2 Table 1. With `k` the first byte that is neither white space nor a hexadecimal digit
+/// and `n` the count of bytes before it that are not white space, the go-on point is `k + 1`
+/// when `n` is 0 or odd (the invalid byte is the first byte of the string or the second of its
+/// pair), else right after the first byte after `k` that is not white space (the partner of the
+/// pair), or the end. `None`: only white space lies between the go-on point and the end, the
+/// string is closed and reading goes on after its `>` (also for a string without an invalid
+/// byte); `Some(offset)`: reading goes on at `raw[offset]`, inside the string.
+///
 pub fn hex_go_on(raw: &[u8]) -> Option<usize> {
     let white = |byte: &u8| whitespace(*byte);
     let k = raw

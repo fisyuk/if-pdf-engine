@@ -1,6 +1,6 @@
-//! The ICC profile by APP2 markers (brief S1-78, P1, step 1): the chunks assemble into the source
-//! profile, without APP2 markers the file equals the former one, the streaming encoder gives the
-//! same bytes.
+//! The ICC profile by APP2 markers: the chunks assemble into the source profile, without APP2
+//! markers the file equals the former one, the streaming encoder gives the same bytes.
+//!
 
 use ifpdf_jpeg::{
     EncodeOptions, Encoder, ErrorKind, ICC_CHUNK, ICC_CHUNKS_MAX, Image, Pixels, encode,

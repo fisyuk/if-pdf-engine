@@ -1,12 +1,12 @@
-//! Kinds of gs departures from the standard in colour conversion (brief S1-50, "Principle", the
-//! table of kinds C1…C12): the standard rule is the default, the gs rule of a kind only under a
-//! switch (the stand and the gs comparison tests). A kind's index in `color_gs_differs` is its
-//! number minus 1.
+//! Kinds of gs departures from the standard in colour conversion: the standard rule is the
+//! default, the gs rule of a kind only under a switch (the stand and the gs comparison tests).
+//! A kind's index in `color_gs_differs` is its number minus 1.
+//!
 
 /// Number of kinds (C1…C12).
 pub const COLOR_KINDS: usize = 12;
 
-/// A kind of S1-50.
+/// A kind of place where the gs colour rule differs from the standard.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub enum ColorKind {
     /// Ts1: DeviceGray → K = 1 − g (part 1).
@@ -17,8 +17,8 @@ pub enum ColorKind {
     Cal,
     /// Ts4: the intent at `Do` for the buffer of any group (part 3).
     IntentDo,
-    /// Ts5: special colourant names (part Ts5, after S1-68); Ts5a is the empty name, `N`, `No`,
-    /// `Non`: colourants with their own plate (count `Spent::names`).
+    /// Ts5: special colourant names; Ts5a is the empty name, `N`, `No`, `Non`: colourants with
+    /// their own plate (count `Spent::names`).
     Names,
     /// Ts6: a form without its own `/Resources` takes the page resources (part Ts6).
     FormResources,
@@ -28,14 +28,14 @@ pub enum ColorKind {
     Luminosity,
     /// Ts9: the `/CS` of the page group always (part 7).
     PageCs,
-    /// C10: §11.7.2 in CIE-based groups (landing 7). No gs code (S1-50 step 5.0, variant V3: gs
-    /// reproduces neither the standard nor the former engine path); count only.
+    /// C10: §11.7.2 in CIE-based groups (landing 7). No gs code (gs reproduces neither the
+    /// standard nor the former engine path); count only.
     GroupCie,
     /// Ts11: `/UseBlackPtComp` (part 8).
     Bpc,
-    /// C12: black point compensation at Perceptual and Saturation by ISO 18619 (S1-50 landing
-    /// 8); the gs rule is the lcms flag. Counted per colour event through an ISO 18619 link
-    /// whose matrix differs from the lcms one.
+    /// C12: black point compensation at Perceptual and Saturation by ISO 18619; the gs rule
+    /// is the lcms flag. Counted per colour event through an ISO 18619 link whose matrix
+    /// differs from the lcms one.
     BpcIso,
 }
 
@@ -61,7 +61,7 @@ impl ColorKind {
         self as usize
     }
 
-    /// The kind name (the 'Kind' column of the brief table; the rollback name of the stand).
+    /// The kind name (the rollback name of the stand).
     pub fn name(self) -> &'static str {
         match self {
             ColorKind::Gray => "gray",
@@ -79,8 +79,8 @@ impl ColorKind {
         }
     }
 
-    /// Whether the kind has a gs rule (the 'gs code' column of the brief table): only such a kind
-    /// is switched and opens the comparison gate.
+    /// Whether the kind has a gs rule: only such a kind is switched and opens the comparison
+    /// gate.
     pub fn has_gs_code(self) -> bool {
         matches!(
             self,

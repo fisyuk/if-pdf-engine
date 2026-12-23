@@ -9,8 +9,8 @@ const STACK: usize = 256;
 
 thread_local! {
     /// The operand stack of this thread's evaluations, kept between calls: building its 256 slots
-    /// anew per call was the cost of a type 1 shading piece (brief S1-193, D4). A call takes it
-    /// and gives it back; a nested call, if any, builds its own.
+    /// anew per call was the cost of a type 1 shading piece. A call takes it and gives it back; a
+    /// nested call, if any, builds its own.
     static SPARE: std::cell::Cell<Option<Box<Stack>>> = const { std::cell::Cell::new(None) };
 }
 
@@ -199,8 +199,8 @@ pub(super) fn parse(
     };
     let outputs = range.len() / 2;
     // The needed amount is `function_bytes` + 1, but not more than the remainder of `decoded`: a
-    // short program does not run into the remainder (diff review of steps 5–6, item 5); a `decoded`
-    // refusal — only if the program is longer than the remainder.
+    // short program does not run into the remainder; a `decoded` refusal — only if the program is
+    // longer than the remainder.
     let limit = reader.limits.function_bytes;
     let need = limit.saturating_add(1).min(reader.work.left());
     let (text, produced) = reader.decode_measured(node, need, "function_bytes")?;
@@ -354,8 +354,8 @@ fn program(
 }
 
 /// Procedures — only before `if` (one) and `ifelse` (two). `if`, `ifelse` without procedures gs
-/// silently skips (measurement V4 `measurements.md`, `m_logic.py`): the stack does not change — the
-/// oddity `BARE_IF`. Other wrong forms — a creation error.
+/// silently skips: the stack does not change — the oddity `BARE_IF`. Other wrong forms — a creation
+/// error.
 fn fold(items: Vec<Item>, quirks: &mut Quirks) -> Result<Vec<Op>, Broken> {
     let mut ops = Vec::with_capacity(items.len());
     let mut procs: Vec<Vec<Op>> = Vec::new();
@@ -398,8 +398,8 @@ fn fold(items: Vec<Item>, quirks: &mut Quirks) -> Result<Vec<Op>, Broken> {
 }
 
 /// A stack value. A boolean is a pair: as in gs (an integer: true 1, false 0, a condition — 'not
-/// 0'; `not` is bitwise, `true not` — −2, also true — measurement V2 `measurements.md`) and by the
-/// standard (logical).
+/// 0'; `not` is bitwise, `true not` — −2) and by the standard (logical).
+///
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Value {
     Int(i32),
@@ -428,7 +428,7 @@ impl Value {
     }
 }
 
-/// An operand stack of fixed depth (§3.4): without allocations for the computation (brief R2).
+/// An operand stack of fixed depth (§3.4): without allocations for the computation.
 struct Stack {
     values: [Value; STACK],
     len: usize,
@@ -721,7 +721,7 @@ impl Machine {
                     (Int(x), Int(y)) => (x == y, x == y),
                     (Bool(x, p), Bool(y, q)) => (x == y, p == q),
                     // A boolean with a number — an evaluation error: gs has 'error executing PDF
-                    // token', painting is cancelled (diff review of step 4, item 3).
+                    // token', painting is cancelled.
                     (Bool(..), _) | (_, Bool(..)) => return Err(Fault::Type),
                     _ => {
                         let equal = a.real()? == b.real()?;
@@ -886,9 +886,9 @@ impl Program {
         Ok(quirks)
     }
 
-    /// Sound abstract interpretation over `ops` on `[lo, hi]` (D2 of S1-298): returning `true`
-    /// proves `eval` cannot fault and produces finite non-boolean outputs for all inputs in
-    /// `[lo, hi]`.
+    /// Sound abstract interpretation over `ops` on `[lo, hi]`: returning `true` proves `eval`
+    /// cannot fault and produces finite non-boolean outputs for all inputs in `[lo, hi]`.
+    ///
     pub(super) fn fault_free(
         &self,
         domain: &[f32],

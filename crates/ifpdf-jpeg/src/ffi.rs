@@ -208,8 +208,8 @@ struct RawStream {
     _private: [u8; 0],
 }
 
-/// Row-by-row compression (brief S1-36, R5): the shim object, the output is in its accumulator
-/// until [`Stream::clear`].
+/// Row-by-row compression: the shim object, the output is in its accumulator until
+/// [`Stream::clear`].
 pub(crate) struct Stream {
     raw: NonNull<RawStream>,
     report: Box<Report>,
@@ -222,8 +222,8 @@ pub(crate) struct Stream {
 unsafe impl Send for Stream {}
 
 impl Stream {
-    /// Start compression with an ICC profile in APP2 (empty: no markers; brief S1-78, P1); the
-    /// arguments are checked in Rust as in [`encode`].
+    /// Start compression with an ICC profile in APP2 (empty: no markers); the arguments are
+    /// checked in Rust as in [`encode`].
     pub(crate) fn start_icc(args: &EncodeArgs, icc: &[u8]) -> Result<Stream, Box<Report>> {
         let mut report = Report::new();
         let components: usize = match args.pixels {
@@ -314,7 +314,7 @@ impl Stream {
     }
 }
 
-/// Compression arguments with table scaling (brief S1-56, T7); checked in Rust.
+/// Compression arguments with table scaling; checked in Rust.
 pub(crate) struct ScaledArgs {
     pub width: u32,
     pub height: u32,
@@ -394,8 +394,8 @@ fn block_layout(size: usize) -> Option<std::alloc::Layout> {
     std::alloc::Layout::from_size_align(size.max(1), BLOCK_ALIGN).ok()
 }
 
-/// A libjpeg block from the Rust global allocator (`csrc/jmemcount.c`, brief S1-226, decision 4):
-/// so a counting global allocator sees libjpeg's memory. NULL — no memory.
+/// A libjpeg block from the Rust global allocator (`csrc/jmemcount.c`): so a counting global
+/// allocator sees libjpeg's memory. NULL — no memory.
 #[unsafe(no_mangle)]
 pub extern "C" fn ifpdf_jpeg_alloc(size: usize) -> *mut std::ffi::c_void {
     match block_layout(size) {
@@ -510,7 +510,7 @@ impl<'a> Decoder<'a> {
 
 impl Decoder<'_> {
     /// As [`Decoder::read`], but the first `skip` rows are decoded and dropped; `out` takes the
-    /// rest (brief S1-203, D2: a band's lead-in step).
+    /// rest (a band's lead-in step).
     pub(crate) fn read_after(&mut self, skip: u32, out: &mut [u8]) -> Result<(), ()> {
         // SAFETY: `out` is a live buffer of length `out.len()`; the shim writes no more than that
         // into it, having checked the length against the rows after `skip`.
@@ -556,7 +556,7 @@ pub(crate) fn encode(data: &[u8], args: &EncodeArgs) -> Result<Vec<u8>, Box<Repo
     encode_icc(data, args, &[])
 }
 
-/// Compression with an ICC profile in APP2 (empty: no markers; brief S1-78, P1).
+/// Compression with an ICC profile in APP2 (empty: no markers).
 pub(crate) fn encode_icc(
     data: &[u8],
     args: &EncodeArgs,
@@ -565,7 +565,7 @@ pub(crate) fn encode_icc(
     encode_full(data, args, 0, icc)
 }
 
-/// Tests only: [`encode`] with a restart interval of `restart_interval` MCUs (brief S1-203, T1).
+/// Tests only: [`encode`] with a restart interval of `restart_interval` MCUs.
 #[cfg(test)]
 pub(crate) fn encode_restart(
     data: &[u8],

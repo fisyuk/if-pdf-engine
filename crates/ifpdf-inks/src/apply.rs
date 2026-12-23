@@ -1,8 +1,8 @@
-//! The edit by the plan (brief S1-43, R8, R12): one `Document::edit_pages` transaction: the
-//! resource entries and the conversion objects go through `PageEdit::batch().edit` (copy on write,
-//! the stream data byte for byte), `/LastModified` through `PageEdit::touch_contents`. An error or
-//! a panic inside rolls back and the document stays as it was. [`update`] edits a value by a path
-//! of the walk over the name places (`walk`).
+//! The edit by the plan: one `Document::edit_pages` transaction: the resource entries and the
+//! conversion objects go through `PageEdit::batch().edit` (copy on write, the stream data byte for
+//! byte), `/LastModified` through `PageEdit::touch_contents`. An error or a panic inside rolls
+//! back and the document stays as it was. [`update`] edits a value by a path of the walk over the
+//! name places (`walk`).
 use std::collections::{BTreeMap, BTreeSet};
 
 use ifpdf_content::edit::Rewrite;
@@ -22,8 +22,8 @@ pub fn apply(doc: &mut Document, plan: &Plan, options: &EditOptions) -> Result<A
 }
 
 /// As [`apply`], but without `/LastModified`: the pages and forms of the rewritten conversion
-/// streams are in [`Applied::touched`]; the caller sets the date in one call (brief S1-44, R1,
-/// R13).
+/// streams are in [`Applied::touched`]; the caller sets the date in one call.
+///
 pub fn apply_untouched(
     doc: &mut Document,
     plan: &Plan,
@@ -66,7 +66,7 @@ fn run(
     let edited = doc.edit_pages(|edit| {
         // Without `/LastModified` (`touch` = false): the pages and forms of rewritten conversion
         // streams go into `Applied::touched`, the date is set by the caller with one
-        // `touch_contents` (brief S1-44, R1, decision, item 13).
+        // `touch_contents`.
         let Some(prepared) = prepared else {
             return Ok(Vec::new());
         };
@@ -102,11 +102,11 @@ fn run(
     })
 }
 
-/// The conversion entries other than streams (S1-52 P1g): the DeviceN functions, the `/ColorSpace`
-/// entries by paths, the images and masks, the shadings: in the caller's transaction, by its
-/// current state (a holder already edited in it is edited further). The result is the new and
-/// edited objects in the order of writing. The stream edits ([`Plan::stream_edits`]) are put in by
-/// the caller.
+/// The conversion entries other than streams: the DeviceN functions, the `/ColorSpace` entries by
+/// paths, the images and masks, the shadings: in the caller's transaction, by its current state (a
+/// holder already edited in it is edited further). The result is the new and edited objects in the
+/// order of writing. The stream edits ([`Plan::stream_edits`]) are put in by the caller.
+///
 pub fn write(edit: &mut PageEdit<'_>, plan: &Plan) -> Result<Vec<ObjId>, ifpdf_model::Error> {
     let mut objects = Vec::new();
     let Some(convert) = plan.convert.as_ref() else {
@@ -184,10 +184,10 @@ fn functions(
     Ok(functions)
 }
 
-/// Converted spaces — one new object per value (brief, R16; re-review of the diff of part 2,
-/// V-Zh2): one source key and conversion variant give one value, holders and images refer to the
-/// object; the source object is not edited. A device name (`/DeviceCMYK`) stays a name. New objects
-/// — in write order.
+/// Converted spaces — one new object per value: one source key and conversion variant give one
+/// value, holders and images refer to the object; the source object is not edited. A device name
+/// (`/DeviceCMYK`) stays a name. New objects — in write order.
+///
 #[derive(Default)]
 struct Shared {
     written: BTreeMap<Vec<u8>, ObjId>,
@@ -383,8 +383,8 @@ fn update_object(
 }
 
 /// The value of a key is edited in place: it is taken from the dictionary without a copy of the
-/// subtree (`null` takes its place) and returned (diff review of part 1, S3: for a holder with N
-/// places a copy of the subtree for every place is N² work).
+/// subtree (`null` takes its place) and returned (for a holder with N places a copy of the
+/// subtree for every place is N² work).
 fn update_key(
     dict: &mut Dict,
     key: &Name,

@@ -111,7 +111,7 @@ fn paths(grab: &Grab) -> Vec<&Shot> {
 // ---- F1: a pair of matrices ----
 
 /// `cm` 3,000 times with a shift of 1/3: the gs f32 chain lags behind the exact sum, a direct shift
-/// of 1,000 equals 1,000 in both (brief S1-12, F1).
+/// of 1,000 equals 1,000 in both.
 #[test]
 fn f1_gs_chain_drifts_exact_does_not() {
     let mut content = "1 0 0 1 0.3333333333333333 0 cm\n".repeat(3000);
@@ -204,8 +204,8 @@ fn clip_applies_after_paint() {
 }
 
 /// A text clip without glyphs does not clip (ISO 32000-1 §9.3.6: 'no clipping shall occur'; gs
-/// clips everything: measurement C1, Ilya's decision 2026-11-29 'the standard is stronger than
-/// gs'): the next drawing is with the page clip, without reading by gs.
+/// clips everything: measurement C1): the next drawing is with the page clip, without reading
+/// by gs.
 #[test]
 fn empty_text_clip_does_not_clip() {
     let (outcome, sink) = grab(&Page::new(b"BT 7 Tr ET 0 0 100 100 re f", b"<<>>").bytes());
@@ -257,8 +257,8 @@ fn text_clip_keeps_all_glyphs_in_order() {
 // ---- ExtGState, operands ----
 
 /// `/OP true` without `/op` sets `op` as well (measurement G1: cyan under the fill is kept); a key
-/// `/op` with a wrong value cancels this: `/OP true /op 5` = `/OP true /op false` (`research/22`
-/// §16.1, measured on a page without the previous overprint).
+/// `/op` with a wrong value cancels this: `/OP true /op 5` = `/OP true /op false`.
+///
 #[test]
 fn op_without_lowercase_sets_both() {
     let resources =
@@ -284,7 +284,7 @@ fn excess_operands_take_the_last() {
     let (outcome, sink) =
         grab(&Page::new(b"0.5 0.2 0.4 0.6 0.8 k 99 10 10 20 20 re f", b"<<>>").bytes());
     let shot = paths(&sink)[0];
-    // The components are by the gs reading (brief S1-14, R15): for short fractions it is `f32`.
+    // The components are by the gs reading: for short fractions it is `f32`.
     assert_eq!(shot.fill, [0.2f32, 0.4, 0.6, 0.8].map(f64::from).to_vec());
     assert_eq!(shot.segments, vec![Segment::Rect(10.0, 10.0, 20.0, 20.0)]);
     assert!(has(&outcome, "pdf.content", "extra operands for k"));
@@ -359,9 +359,9 @@ fn identity_h_widths_from_w() {
     assert_eq!(codes, vec![(1, Some(0.7)), (2, Some(1.0)), (6, Some(0.3))]);
 }
 
-/// No `/Widths` in Type1 and an unknown CMap (brief S1-41, R5): the width is `None`, the position
-/// after the first glyph is unknown, the feature R8; for a CMap also the refusal 'gs draws, we do
-/// not'. A known CMap: `/W` by CID (R3).
+/// No `/Widths` in Type1 and an unknown CMap: the width is `None`, the position after the first
+/// glyph is unknown, the feature R8; for a CMap also the refusal 'gs draws, we do not'. A known
+/// CMap: `/W` by CID (R3).
 #[test]
 fn unknown_widths_are_none_with_r8_feature() {
     let type1 = b"<</Font <</F <</Type /Font /Subtype /Type1 /BaseFont /Helvetica>>>>>>";
@@ -391,8 +391,8 @@ fn unknown_widths_are_none_with_r8_feature() {
     let glyphs = text_shots(&sink);
     assert!(glyphs.iter().all(|glyph| glyph.1.is_none()), "{glyphs:?}");
     assert!(outcome.features.contains(&Feature::FontProgramMetrics));
-    // The CMap refusal is visible to the census (diff review of part 2, M3): 'gs draws, we do not',
-    // like the render font refusal (R5; the same place, item 6), not 'ready'.
+    // The CMap refusal is visible to the census: 'gs draws, we do not', like the render font
+    // refusal (R5; the same place, item 6), not 'ready'.
     assert!(outcome.features.contains(&Feature::TextType0CMapRefused));
     assert_eq!(Feature::TextType0CMapRefused.task(), "font not drawn");
 
@@ -418,9 +418,9 @@ fn hidden_page(content: &[u8]) -> Vec<u8> {
         .bytes()
 }
 
-/// A hidden show shifts the position (ISO 32000-1 §8.11.3.1; gs does not, measurement O1 of S1-12;
-/// the standard is stronger than gs: diff review of S1-18 step 4, N2): the width 500 at 10 pt is 5.
-/// A hidden `Td` acts.
+/// A hidden show shifts the position (ISO 32000-1 §8.11.3.1; gs does not): the width 500 at 10 pt
+/// is 5. A hidden `Td` acts.
+///
 #[test]
 fn hidden_text_moves_position_td_applies() {
     let (_, sink) = grab(&hidden_page(
@@ -436,7 +436,7 @@ fn hidden_text_moves_position_td_applies() {
     assert_eq!((visible[4], visible[5]), (40.0, 40.0), "a hidden Td works");
 }
 
-/// A glyph batch is not more than 65,536 (brief S1-12, item 2).
+/// A glyph batch is not more than 65,536.
 #[test]
 fn text_batches_are_bounded() {
     let mut content = b"BT /F 1 Tf (".to_vec();
@@ -542,7 +542,7 @@ fn inks_skips_repeated_scope() {
     assert_eq!(skipped.inks, run.inks);
 }
 
-// ---- Transparency: R3 of brief S1-20 ----
+//
 
 /// A snapshot for R3: the transparency state in the drawing and the region fields.
 #[derive(Default)]
@@ -646,8 +646,8 @@ fn mask_group() -> Vec<u8> {
 
 /// A form with a transparency group: inside `ca`, `CA` are 1, Normal, no mask (§11.6.6); the caller
 /// is in `Scope::Form`. A form with `/Group /S /Foo` and without a group inherits the state by the
-/// standard; the first defines no group (ISO 32000-2 Table 94; brief S1-263 P3-5): no feature
-/// `group_subtype`.
+/// standard; the first defines no group (ISO 32000-2 Table 94): no feature `group_subtype`.
+///
 #[test]
 fn form_group_resets_transparency_state() {
     let page = |group: &[u8]| {
@@ -750,7 +750,7 @@ fn extgstate_stops_at_bad_key_in_gs_order() {
             !outcome.repairs.is_empty(),
         )
     };
-    // An unknown `/BM` silences `AIS`, `TK` too (`research/22` §16).
+    // An unknown `/BM` silences `AIS`, `TK` too.
     let (_, sink) = glass(
         &Page::new(
             b"/E gs 0 0 0 1 k 0 0 50 50 re f",
@@ -775,8 +775,8 @@ fn extgstate_stops_at_bad_key_in_gs_order() {
         paint("/CA /x /BM /Multiply /ca 0.5"),
         (0.3, 1.0, "Multiply".into(), 1.0, true)
     );
-    // Outside [0, 1] is a clamp with a note, the parse goes on; the notes are drawn, not refusing
-    // (brief S1-172, D4).
+    // Outside [0, 1] is a clamp with a note, the parse goes on; the notes are drawn, not
+    // refusing.
     assert_eq!(
         paint("/ca 1.5 /CA -1"),
         (1.0, 0.0, "Screen".into(), 1.0, true)
@@ -932,8 +932,8 @@ fn transparency_features() {
 }
 
 /// `inks` executes mask groups: their features are in the census, as in `run` (R3 item 7). A mask
-/// group is drawn in the state taken at `gs` (step 6, `research/27` §18.3 item 6): a repeat with
-/// the same state `inks` skips, with another colour of the caller it does not.
+/// group is drawn in the state taken at `gs`: a repeat with the same state `inks` skips, with
+/// another colour of the caller it does not.
 #[test]
 fn inks_reads_mask_groups() {
     let page = |content: &[u8]| {
@@ -969,10 +969,10 @@ fn inks_reads_mask_groups() {
     assert_eq!(fast.spent.operators, run.spent.operators);
 }
 
-/// The kinds without a model of S1-20 are the task 'R10+', the compositor features are 'R10' (brief
-/// R13, step 4: `missing()` knows 'R10+ (S1-20)'). In part 1 the same kinds temporarily stood under
-/// the task R10 (intermediate diff review of S1-20, item 1). `image_smask_in_mask` is 'R10' since
-/// step 5a (drawn by the standard); `soft_light` is 'R10' since part 1 of S1-49.
+/// In part 1 the same kinds temporarily stood under the task R10.
+///
+///
+///
 #[test]
 fn transparency_features_tasks() {
     let feature = Feature::GroupSubtype;
@@ -991,8 +991,8 @@ fn transparency_features_tasks() {
 
 /// The keys after the place where gs stops the parse are not read: their remarks and the loading of
 /// `/Font` do not exist, the outcome is the same as for a dictionary without them, in any writing
-/// order; a font not loaded before the stop itself stops the parse at `/Font`, with its own text
-/// (`research/22` §16.1–§16.2; intermediate diff review of S1-20, item 5).
+/// order; a font not loaded before the stop itself stops the parse at `/Font`, with its own text.
+///
 #[test]
 fn extgstate_keys_after_stop_are_silent() {
     let run = |keys: &str| {
@@ -1058,7 +1058,7 @@ fn extgstate_keys_after_stop_are_silent() {
     );
 }
 
-// ---- Brief S1-15, R10 ----
+//
 
 /// The state at drawing: the line width, the stroke adjustment, the overprint (fill, stroke, OPM).
 type Snapshot = (f64, Option<bool>, (bool, bool, u8));
@@ -1096,10 +1096,10 @@ fn states(dict: &str) -> (Outcome, Vec<Snapshot>) {
     (outcome, sink.0)
 }
 
-/// `/OPM` in the gs parse order (`research/22` §16.1, measurement 225 of 225; brief S1-15, R10 item
-/// 9 in the coordinator's replacement): a wrong `/OPM` stops the parse: the keys before it in the
-/// gs order (`LW`, `OP`, `op`) act, `/OPM` and later ones (`SA`) do not, in whatever order they are
-/// written; the complaint is a repair.
+/// `/OPM` in the gs parse order: a wrong `/OPM` stops the parse: the keys before it in the gs order
+/// (`LW`, `OP`, `op`) act, `/OPM` and later ones (`SA`) do not, in whatever order they are written;
+/// the complaint is a repair.
+///
 #[test]
 fn opm_stops_extgstate_in_gs_order() {
     for dict in [
@@ -1124,8 +1124,8 @@ fn opm_stops_extgstate_in_gs_order() {
     assert_eq!(shots, [(1.0, None, (false, true, 0))]);
 }
 
-/// `/OPM` is an integer by the low 32 bits, `1.0` comes with a `pdf.content` record (`research/22`
-/// §16.2, measurement).
+/// `/OPM` is an integer by the low 32 bits, `1.0` comes with a `pdf.content` record.
+///
 #[test]
 fn opm_integer_rules() {
     for (dict, content) in [
@@ -1144,9 +1144,9 @@ fn opm_integer_rules() {
     }
 }
 
-/// The capacity S (`research/23` §1.1; brief S1-15, R10 item 2): the empty name, `N`, `No`, `Non`
-/// are included; the exact process names, `None`, `All` are not; it is counted at a first `All`
-/// too. The empty name, `N`, `No`, `Non` are spot colourants (S1-50 Ts5a, ISO 32000-2 §8.6.6.4).
+/// The capacity S: the empty name, `N`, `No`, `Non` are included; the exact process names,
+/// `None`, `All` are not; it is counted at a first `All` too. The empty name, `N`, `No`, `Non`
+/// are spot colourants (ISO 32000-2 §8.6.6.4).
 #[test]
 fn capacity_counts_like_gs() {
     let names = ["", "N", "No", "Non", "SpotA", "None", "All", "Cyan", "cyan"];
@@ -1176,11 +1176,11 @@ fn capacity_counts_like_gs() {
     assert_eq!(outcome.inks.capacity, Some(6));
 }
 
-/// S1-50 Ts5a (ISO 32000-2 §8.6.6.4: the special names are only `All` and `None`): a Separation
-/// with an empty name, `N`, `No`, `Non` and DeviceN components with such names are spot colourants,
-/// there is no `pdf.gs_reading` note about them (the difference from gs is carried by the Ts5 kind
-/// count of the render). The former rows of the set `table` are `sep_empty_name`, `sep_n`,
-/// `sep_no`, `sep_non`, `devn_none_prefixes`.
+/// A Separation with an empty name, `N`, `No`, `Non` and DeviceN components with such names are
+/// spot colourants, there is no `pdf.gs_reading` note about them (the difference from gs is carried
+/// by the Ts5 kind count of the render). The former rows of the set `table` are `sep_empty_name`,
+/// `sep_n`, `sep_no`, `sep_non`, `devn_none_prefixes`.
+///
 #[test]
 fn none_prefix_names_are_inks() {
     let f1 = "<</FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 1 0 0] /N 1>>";
@@ -1247,11 +1247,11 @@ fn none_prefix_names_are_inks() {
     }
 }
 
-/// Transfer (brief S1-15, R10 item 10, measurement P1; the coordinator's answer 1): the effective
-/// `/TR2`, and without it `/TR`, with a function is the feature `transfer` (`R5+`); `/Identity`,
-/// `/TR2 /Default` are not; `/TR2` overrides `/TR` (`research/22` §16.1); after a wrong `/OPM` the
+/// Transfer: the effective `/TR2`, and without it `/TR`, with a function is the feature `transfer`
+/// (`R5+`); `/Identity`, `/TR2 /Default` are not; `/TR2` overrides `/TR`; after a wrong `/OPM` the
 /// transfer is not read (§16.1); `/TR /Default` is a gs complaint, not a feature, drawn as without
-/// the key (brief S1-172, D5: a refusing repair only under the stop reading).
+/// the key (a refusing repair only under the stop reading).
+///
 #[test]
 fn transfer_feature() {
     let f = "<</FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 2>>";
@@ -1266,8 +1266,8 @@ fn transfer_feature() {
         ("<</TR2 /Default>>".to_string(), false, false),
         ("<</TR /Default>>".to_string(), false, false),
         (format!("<</OPM 2 /TR {f}>>"), false, true),
-        // Intermediate diff review of S1-15, item 4: an array without a function is not a transfer;
-        // a stop at `/LC` before `/TR`.
+        // An array without a function is not a transfer; a stop at `/LC` before `/TR`.
+        //
         (
             "<</TR [/Identity /Identity /Identity /Identity]>>".to_string(),
             false,
@@ -1288,7 +1288,7 @@ fn transfer_feature() {
             transfer,
             "{dict}"
         );
-        // Since brief S1-263 (P5-3) the repair is skipped with its note drawn, not refusing.
+        //
         let noted = outcome
             .repairs
             .iter()
@@ -1299,11 +1299,11 @@ fn transfer_feature() {
     assert_eq!(Feature::Transfer.task(), "R5+");
 }
 
-/// Parse stops on device parameters (`research/22` §16.2; intermediate diff review of S1-15, item
-/// 4, the reviewer's measurement): a wrong type of `BG`, `BG2`, `UCR`, `UCR2`, a function not with
-/// one output, `/HT` with a name other than `/Default`: the keys after them in the gs order (`SA`)
-/// do not act, those before them (`LW`) do; the complaint is a repair. An invalid name is a
+/// Parse stops on device parameters: a wrong type of `BG`, `BG2`, `UCR`, `UCR2`, a function not
+/// with one output, `/HT` with a name other than `/Default`: the keys after them in the gs order
+/// (`SA`) do not act, those before them (`LW`) do; the complaint is a repair. An invalid name is a
 /// complaint without a stop.
+///
 #[test]
 fn device_params_stop_like_gs() {
     let two = "<</FunctionType 2 /Domain [0 1] /C0 [0 0] /C1 [1 1] /N 1>>";
@@ -1337,8 +1337,8 @@ fn device_params_stop_like_gs() {
 }
 
 /// The first registration of the spot colourants of an Indexed base (R10 item 11): the copy of the
-/// base is one per registration, all its spot colourants share one `Arc` (intermediate diff review
-/// of S1-15, item 6); the components are in name order.
+/// base is one per registration, all its spot colourants share one `Arc`; the components are in
+/// name order.
 #[test]
 fn indexed_base_copied_once_per_registration() {
     let resources = b"<</ColorSpace <</I [/Indexed [/DeviceN [/SpotA /SpotB /SpotC] /DeviceCMYK \
@@ -1363,10 +1363,10 @@ fn indexed_base_copied_once_per_registration() {
     }
 }
 
-/// S1-95 P2, K0 `annot_rect_n`: an annotation `/Rect` that is null, or refers to an undefined
-/// object, is the absent key (ISO 32000-2 §7.3.7, §7.3.10). Three arms of one read give one
-/// answer: the events and warning codes of the annotation without `/Rect` (the missing reference
-/// adds its `pdf.missing_object`), no `pdf.gs_repair`.
+/// An annotation `/Rect` that is null, or refers to an undefined object, is the absent key (ISO
+/// 32000-2 §7.3.7, §7.3.10). Three arms of one read give one answer: the events and warning
+/// codes of the annotation without `/Rect` (the missing reference adds its
+/// `pdf.missing_object`), no `pdf.gs_repair`.
 ///
 /// Catches: a null `/Rect` read as "not 4 numbers" (a gs repair, the annotation not drawn).
 #[test]
@@ -1400,13 +1400,13 @@ fn null_or_missing_annotation_rect_is_absent() {
     assert_eq!(missing, want);
 }
 
-// ---- S1-102: the gs reading is off by default ----
+// The gs reading is off by default ----
 
-/// T7 (brief S1-102, D4): the content of `exp_forms` and a page calling a form with `/XXXDecode`
-/// (measure `s1102_kinds`), each run by an interpreter with the default options, keep today's
-/// outcome: the `pdf.gs_repair` skip (a word in exponent form is an unknown operator) and the
-/// page error `pdf.unsupported`. Catches the gs reading on by default: every conversion and check
-/// would read K5 and K6 as gs silently.
+/// The content of `exp_forms` and a page calling a form with `/XXXDecode`, each run by an
+/// interpreter with the default options, keep today's outcome: the `pdf.gs_repair` skip (a word
+/// in exponent form is an unknown operator) and the page error `pdf.unsupported`. Catches the gs
+/// reading on by default: every conversion and check would read K5 and K6 as gs silently.
+///
 #[test]
 fn gs_reading_is_off_by_default() {
     let exponent = Page::new(b"1 0 0 0 k .6e2 1E+1 3.e1 3000e-2 re f", b"<<>>").bytes();
@@ -1416,10 +1416,10 @@ fn gs_reading_is_off_by_default() {
         "{:?}",
         outcome.repairs
     );
-    // `re` is left short of operands by the unknown exponent words: the drawn skip of S1-153 D4
-    // is the only drawn note (a K5 or K6 shape read as gs would add none of its own here, but it
-    // would feed `re` its operands and drop this note).
-    // Since brief S1-263 (P5-3) the unknown words are drawn notes too (none refuses).
+    //
+    //
+    //
+    //
     assert_eq!(
         outcome.drawn,
         vec![
@@ -1445,9 +1445,9 @@ fn gs_reading_is_off_by_default() {
     assert!(error.message.contains("/XXXDecode"), "{error}");
 }
 
-/// Brief S1-263 P5-3 (measure `p5`, `tfint` = `tfnone`): `Tf` of a `/Font` entry that is not a
-/// dictionary gives the outcome of a missing entry: no refused note, the same notes and paints.
-/// Catches the `Tf` arm back to the page refusal.
+/// `Tf` of a `/Font` entry that is not a dictionary gives the outcome of a missing entry: no
+/// refused note, the same notes and paints. Catches the `Tf` arm back to the page refusal.
+///
 #[test]
 fn tf_of_a_non_dictionary_is_a_missing_font() {
     let show = b"BT /F1 12 Tf 10 10 Td (A) Tj ET".as_slice();
@@ -1468,12 +1468,12 @@ fn tf_of_a_non_dictionary_is_a_missing_font() {
     assert_eq!(seen.paints, twin.paints);
 }
 
-/// `/UseCMap` of a CMap stream dictionary (S1-296 measures `s296`, `s296b`, `s296c`): an unknown
-/// name, a number, the stream itself and a stream without a mapping are read as no base, noted; a
-/// cycle of two is refused; a chain of 128 streams, each stating the same code space, is read, one
-/// of 129 is over the limit, also when another font has read its bases before. Catches the stream
-/// itself and a cycle confused, repeated code spaces counted, a wrong limit, and a chain built from
-/// its tail past the limit, which a code lookup recurses along.
+/// `/UseCMap` of a CMap stream dictionary: an unknown name, a number, the stream itself and a
+/// stream without a mapping are read as no base, noted; a cycle of two is refused; a chain of 128
+/// streams, each stating the same code space, is read, one of 129 is over the limit, also when
+/// another font has read its bases before. Catches the stream itself and a cycle confused, repeated
+/// code spaces counted, a wrong limit, and a chain built from its tail past the limit, which a code
+/// lookup recurses along.
 #[test]
 fn use_cmap_of_the_dictionary() {
     let map = |base: &str, records: &str| {
@@ -1543,8 +1543,8 @@ fn use_cmap_of_the_dictionary() {
     }
 }
 
-/// S1-315, T7: an `/OC` that is null, a missing object or no dictionary hides nothing, on a form at
-/// `Do`, an annotation and an appearance stream: the paints of the page without the key.
+/// An `/OC` that is null, a missing object or no dictionary hides nothing, on a form at `Do`, an
+/// annotation and an appearance stream: the paints of the page without the key.
 #[test]
 fn oc_absent_or_no_dictionary() {
     // `carrier` 0: the form, 1: the annotation, 2: the appearance stream; 9 is a free entry.
@@ -1596,7 +1596,7 @@ fn oc_absent_or_no_dictionary() {
     }
 }
 
-/// S1-315, T8: two OCMDs with one `/OCGs` and `/P` and their own `/VE` are read apart.
+/// Two OCMDs with one `/OCGs` and `/P` and their own `/VE` are read apart.
 #[test]
 fn ocmds_differ_by_expression() {
     let bytes = Page::new(

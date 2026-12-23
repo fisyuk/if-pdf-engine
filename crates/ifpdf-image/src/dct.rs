@@ -1,5 +1,5 @@
-//! DCT (`research/24` §6.1; brief S1-17, R10; measurement M3): the colour is decided by the markers
-//! only, decompression — `ifpdf-jpeg` (libjpeg-turbo 3.2.1, as in gs).
+//! DCT (measurement M3): the colour is decided by the markers only, decompression — `ifpdf-jpeg`
+//! (libjpeg-turbo 3.2.1, as in gs).
 
 use ifpdf_jpeg::{ErrorKind, JpegColor};
 
@@ -11,8 +11,8 @@ use crate::{DrawnNote, Error, Limits, Notes, drawn, limit, not_ready, repair};
 
 /// Colour (ISO 32000-1, Table 13): the transform from Adobe APP14; without the marker, the
 /// dictionary's `/ColorTransform` (`dict`); without both, 1 for three components and 0 for the
-/// others. gs does not read `/ColorTransform` (`research/24` §6.1): a known discrepancy (decision
-/// 2026-11-29). JFIF and the component numbers are not taken into account.
+/// others. gs does not read `/ColorTransform`: a known discrepancy (decision 2026-11-29). JFIF
+/// and the component numbers are not taken into account.
 pub fn color_of(
     components: u8,
     adobe_transform: Option<u8>,
@@ -42,7 +42,7 @@ fn limits_of(limits: &Limits) -> ifpdf_jpeg::Limits {
 /// The facade's scan count (R13: 'DCT — facade limits, `max_scans` 500').
 const MAX_SCANS: u32 = 500;
 
-/// Marker walk data before decompression (diff review of steps 4–5, items 2 and 8).
+/// Marker walk data before decompression.
 #[derive(Debug, Default, PartialEq)]
 struct Markers {
     /// SOS markers before EOI.
@@ -185,14 +185,14 @@ fn multi_scan(found: &Markers, frame: &Frame) -> bool {
     progressive || found.first_scan.map(usize::from) < Some(frame.sampling.len())
 }
 
-/// libjpeg's working memory W by the frame (brief S1-226, decision 4; counted runs in
-/// `docs/tasks/S1-226/design.md`, step 1 (b)): per decoder 32 KiB, and per component of width
-/// wᵢ = 8·⌈X·Hᵢ/(8·Hmax)⌉ samples its main buffer of 8·Vᵢ rows (10·Vᵢ when a component is
-/// subsampled vertically: the context rows of fancy upsampling) and, when subsampled, an
-/// upsampling buffer of Vmax rows of the padded output width; with several scans (progressive, or
-/// a first scan without every component) also the coefficient buffer [`coefficient_bytes`]. The
-/// band path ([`ifpdf_jpeg::decode_threaded`]: a baseline frame without vertical subsampling, one
-/// scan and a DRI) runs up to `threads` decoders at once, each with its own working set.
+/// libjpeg's working memory W by the frame: per decoder 32 KiB, and per component of width wᵢ =
+/// 8·⌈X·Hᵢ/(8·Hmax)⌉ samples its main buffer of 8·Vᵢ rows (10·Vᵢ when a component is subsampled
+/// vertically: the context rows of fancy upsampling) and, when subsampled, an upsampling buffer
+/// of Vmax rows of the padded output width; with several scans (progressive, or a first scan
+/// without every component) also the coefficient buffer [`coefficient_bytes`]. The band path
+/// ([`ifpdf_jpeg::decode_threaded`]: a baseline frame without vertical subsampling, one scan and
+/// a DRI) runs up to `threads` decoders at once, each with its own working set.
+///
 fn working_bytes(found: &Markers, threads: usize) -> u64 {
     let Some(frame) = found.frame.as_ref() else {
         return 0;
@@ -243,8 +243,8 @@ fn working_bytes(found: &Markers, threads: usize) -> u64 {
 /// A facade refusal. `output` — W·H·components by the header: the `need` of the `image_bytes`
 /// limit. The facade checks the output limit before decompression; scans — along the way
 /// (`max_scans`); the other limits are libjpeg memory (`codec_memory`), `need` — the coefficient
-/// buffer `coefficients`. A stop by the room (S1-226) is `memory`, `need` above the room's limit
-/// (the codec's count at the refusal is not kept).
+/// buffer `coefficients`. A stop by the room is `memory`, `need` above the room's limit (the
+/// codec's count at the refusal is not kept).
 fn error_of(
     error: ifpdf_jpeg::Error,
     limits: &Limits,
@@ -280,12 +280,12 @@ fn error_of(
 
 /// Decompression: libjpeg's output rows as one stream, the output size. Before decompression,
 /// output × the number of scans is charged to `work` (the page's `image_work`): each libjpeg scan
-/// passes through the whole coefficient buffer (diff review of steps 4–5, item 2); more than
-/// `max_scans` scans — `Limit max_scans` by the marker count, without decompression.
-/// `inline`: the data of an inline image. `threads`: the threads of
-/// [`ifpdf_jpeg::decode_threaded`], the same bytes as one; its bands run only when `work` also
-/// covers a second decode, which a band that fails costs and which is then charged too (security
-/// review of brief S1-203).
+/// passes through the whole coefficient buffer; more than `max_scans` scans — `Limit max_scans`
+/// by the marker count, without decompression. `inline`: the data of an inline image. `threads`:
+/// the threads of [`ifpdf_jpeg::decode_threaded`], the same bytes as one; its bands run only when
+/// `work` also covers a second decode, which a band that fails costs and which is then charged
+/// too.
+///
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn decode(
     data: &[u8],
@@ -311,11 +311,11 @@ pub(crate) fn decode(
     Ok(decoded)
 }
 
-/// The bytes before SOI that gs drops silently (brief S1-172 D1; measure `s1172_main`, `dct_*`,
-/// `ii_l0a`; `s1172_more`, `dct_smask`): data that does not start with `FF` and whose first `FF`
-/// is followed by `D8`. Data whose first `FF` is followed by anything else (`FF 00`, `A FF A`
-/// before SOI), data without `FF`, and data that starts with `FF` keep their outcome: gs does not
-/// draw those. A scan for `FF D8` anywhere would draw `A FF A`, which gs does not.
+/// The bytes before SOI that gs drops silently (`s1172_more`, `dct_smask`): data that does not
+/// start with `FF` and whose first `FF` is followed by `D8`. Data whose first `FF` is followed by
+/// anything else (`FF 00`, `A FF A` before SOI), data without `FF`, and data that starts with
+/// `FF` keep their outcome: gs does not draw those. A scan for `FF D8` anywhere would draw `A FF
+/// A`, which gs does not.
 fn lead_before_soi(data: &[u8]) -> usize {
     if data.first() == Some(&0xFF) {
         return 0;
@@ -334,10 +334,10 @@ const NO_IMAGE: &str = "JPEG datastream contains no image";
 
 /// DCT data gs does not draw (a measured gs repair kind is drawn as gs): the page is drawn
 /// without the image ([`Error::Drawn`], the G error in `was`).
-/// - K8 (measure `s1102_kinds`, `*_png`, `*_empty`, `*_ffffd8`; S1-96 `dct_png`, `dct_empty`,
-///   `dct_ff_ff_d8`): data that starts with the PNG signature, is empty, or starts `FF FF D8`, on
-///   every path; but PNG or empty data of an inline image stays G (gs paints nothing more of that
-///   stream: `inline_after_png`, `inline_after_empty`).
+/// - Data that starts with the PNG signature, is empty, or starts `FF FF D8`, on every path; but
+///   PNG or empty data of an inline image stays G (gs paints nothing more of that stream:
+///   `inline_after_png`, `inline_after_empty`).
+///
 /// - K9 (`dct_soi`, `dct_soi_eoi`): data with SOI and no image, for the own data of an image
 ///   XObject only (`own_only`); an inline image stays G.
 ///
@@ -402,8 +402,8 @@ fn decode_jpeg(
     let mut again = false;
     let mut fallback = || again = true;
     let decoded = match room {
-        // S1-226, decision 4: W by the frame against the room before libjpeg starts, then the
-        // room as libjpeg's budget.
+        // W by the frame against the room before libjpeg starts, then the room as libjpeg's
+        // budget.
         Some(room) => {
             // The facade's output limit, which it checks before libjpeg starts, keeps its kind
             // ahead of the room's.
@@ -411,7 +411,7 @@ fn decode_jpeg(
                 return Err(limit("image_bytes", output, limits.image_bytes));
             }
             // So does libjpeg's `codec_memory` refusal of the coefficient buffer, which B gave
-            // whatever the room (diff review P1, item 1).
+            // whatever the room.
             let multi = found.frame.as_ref().is_some_and(|f| multi_scan(&found, f));
             if multi && coefficients > limits.codec_memory {
                 return Err(limit("codec_memory", coefficients, limits.codec_memory));
@@ -446,10 +446,10 @@ fn decode_jpeg(
     let decoded = decoded.map_err(|e| error_of(e, limits, Some(output), coefficients, room))?;
     let eof = ifpdf_jpeg::warning_code_eof();
     if decoded.warning_codes.contains(&eof) {
-        // Truncated data are drawn as decoded on every image route (brief S1-309-P2, decision 1;
-        // measures `images`, `ends`, `mask`): gs draws them, silently, wherever the data end after
-        // the scan began. The rows of the cut block or MCU row differ from gs where bytes follow
-        // the data in the file: gs decodes those too, past `/Length` (ISO 32000-2, 7.3.8.2).
+        // Truncated data are drawn as decoded on every image route (measures `images`, `ends`,
+        // `mask`): gs draws them, silently, wherever the data end after the scan began. The rows
+        // of the cut block or MCU row differ from gs where bytes follow the data in the file: gs
+        // decodes those too, past `/Length` (ISO 32000-2, 7.3.8.2).
         notes.not_ready(TRUNCATED);
         notes.drawn_note(DrawnNote {
             text: DRAWN_TRUNCATED.into(),
@@ -480,7 +480,7 @@ mod tests {
     use super::markers;
     use crate::{Error, Limits, Notes};
 
-    /// A valid 2 × 2 gray JPEG (`dct_ok` of measure `s196_review_dct`, 394 bytes).
+    /// A valid 2 × 2 gray JPEG.
     const JPEG: [&str; 9] = [
         "ffd8ffe000104a46494600010100000100010000ffdb0043000101010101010101010101010101010101010101",
         "0101010101010101010101010101010101010101010101010101010101010101010101010101010101010101ff",
@@ -504,15 +504,15 @@ mod tests {
     type Decoded = Result<(Vec<u8>, u32, u32), Error>;
 
     /// A baseline gray JPEG of 4096 x 2048, 8 MiB of output: two bands at the 4 MiB floor of
-    /// `decode_threaded` (brief S1-203, D3). One Huffman code of 1 bit per table (DC difference
-    /// category 0, AC EOB), so every block is flat and an MCU row of 512 blocks is 128 zero bytes;
-    /// a restart interval of one MCU row (ITU-T T.81, B.2.4.1–B.2.4.4, F.1.2). `short`: MCU row 200
-    /// lacks its last 16 bytes, so libjpeg reaches the RST marker inside it and warns.
+    /// `decode_threaded`. One Huffman code of 1 bit per table (DC difference category 0, AC EOB),
+    /// so every block is flat and an MCU row of 512 blocks is 128 zero bytes; a restart interval of
+    /// one MCU row (ITU-T T.81, B.2.4.1–B.2.4.4, F.1.2). `short`: MCU row 200 lacks its last 16
+    /// bytes, so libjpeg reaches the RST marker inside it and warns.
     fn restart_jpeg(short: bool) -> Vec<u8> {
         restart_jpeg_of(2048, short)
     }
 
-    /// [`restart_jpeg`] of `height` rows: 4096 gives four bands (T4 of brief S1-226).
+    /// [`restart_jpeg`] of `height` rows: 4096 gives four bands.
     fn restart_jpeg_of(height: u16, short: bool) -> Vec<u8> {
         let width = 4096u16;
         let [w1, w0] = width.to_be_bytes();
@@ -540,12 +540,12 @@ mod tests {
         data
     }
 
-    /// The band path's fallback is charged (security review of brief S1-203): with 4 threads the
-    /// image and its notes are those of one thread; an intact image is charged as on one thread
-    /// (output x scans, `decode`'s rule); a damaged one, whose band warns and which then decodes
-    /// whole, twice that; with a budget one short of two decodes, the work left after the first
-    /// cannot cover a second, so no band runs and the charge is that of one thread. Catches a fallback outside the page's `image_work`, a charge on a band
-    /// path that kept its bands, and a band path that could exceed the work left.
+    /// The band path's fallback is charged: with 4 threads the image and its notes are those of one
+    /// thread; an intact image is charged as on one thread (output x scans, `decode`'s rule); a damaged
+    /// one, whose band warns and which then decodes whole, twice that; with a budget one short of two
+    /// decodes, the work left after the first cannot cover a second, so no band runs and the charge is
+    /// that of one thread. Catches a fallback outside the page's `image_work`, a charge on a band path
+    /// that kept its bands, and a band path that could exceed the work left.
     #[test]
     fn band_fallback_is_charged() {
         let run = |data: &[u8], threads: usize, budget: usize| {
@@ -586,10 +586,10 @@ mod tests {
         (result, notes)
     }
 
-    /// T1 (brief S1-172, D1): non-`FF` bytes before SOI whose first `FF` starts SOI are dropped,
-    /// with one class 2 note, and the image equals the plain JPEG; `FF 00` and `A FF A` before SOI
-    /// keep the outcome of today (gs does not draw them). Catches a rule too narrow (spaces only)
-    /// or too wide (a scan for `FF D8`).
+    /// non-`FF` bytes before SOI whose first `FF` starts SOI are dropped, with one class 2 note,
+    /// and the image equals the plain JPEG; `FF 00` and `A FF A` before SOI keep the outcome of
+    /// today (gs does not draw them). Catches a rule too narrow (spaces only) or too wide (a scan
+    /// for `FF D8`).
     #[test]
     fn bytes_before_soi_are_dropped_when_the_first_ff_starts_soi() {
         let plain = decode(&jpeg());
@@ -684,11 +684,11 @@ mod tests {
             .map(|(_, peak)| peak)
     }
 
-    /// T4 (a) of brief S1-226: W ([`super::working_bytes`]) against libjpeg's counted peak, peak ≤
-    /// W ≤ 1.25 · peak + 256 KiB, on four shapes that each change libjpeg's allocation: the
-    /// upsampling buffers with subsampling, four components at 1 × 1, the coefficient buffer of a
-    /// multi-scan frame, one working set per band decoder. Catches W missing the working set
-    /// (a refusal inside the codec after partial work) and W counting coefficients for one scan.
+    /// W ([`super::working_bytes`]) against libjpeg's counted peak, peak ≤ W ≤ 1.25 · peak + 256
+    /// KiB, on four shapes that each change libjpeg's allocation: the upsampling buffers with
+    /// subsampling, four components at 1 × 1, the coefficient buffer of a multi-scan frame, one
+    /// working set per band decoder. Catches W missing the working set (a refusal inside the codec
+    /// after partial work) and W counting coefficients for one scan.
     #[test]
     fn working_bytes_bound_the_counted_peak() {
         let shapes = [
@@ -715,13 +715,13 @@ mod tests {
         }
     }
 
-    /// T4 (c) of brief S1-226: a budget of half the unbounded peak stops the decode by the limit
-    /// that set it: the room gives `memory`, `codec_memory` gives `codec_memory`, on the
-    /// progressive gray (its coefficient buffer: libjpeg asks the budget left, the shortfall stops
-    /// at the backing store) and the baseline 4:2:0 (a refused pool block). Half, not one byte
-    /// below: the baseline 4:2:0 decoded within a budget one byte below its unbounded peak, with a
-    /// lower peak (`measurements.md`, step 5). A room below W does not hide `codec_memory` of a
-    /// multi-scan frame (diff review P1, item 1).
+    /// A budget of half the unbounded peak stops the decode by the limit that set it: the room
+    /// gives `memory`, `codec_memory` gives `codec_memory`, on the progressive gray (its
+    /// coefficient buffer: libjpeg asks the budget left, the shortfall stops at the backing store)
+    /// and the baseline 4:2:0 (a refused pool block). Half, not one byte below: the baseline 4:2:0
+    /// decoded within a budget one byte below its unbounded peak, with a lower peak. A room below
+    /// W does not hide `codec_memory` of a multi-scan frame.
+    ///
     #[test]
     fn a_stop_keeps_its_limit() {
         let limits = Limits::default();
@@ -766,7 +766,7 @@ mod tests {
             );
         }
         // A room below W on a multi-scan frame whose coefficient buffer is over `codec_memory`:
-        // `codec_memory`, the limit libjpeg refuses by whatever the room (diff review P1, item 1).
+        // `codec_memory`, the limit libjpeg refuses by whatever the room.
         let data = progressive_gray(2048, 2048);
         let found = markers(&data);
         let coefficients = super::coefficient_bytes(found.frame.as_ref().expect("a frame"));
@@ -801,10 +801,10 @@ mod tests {
         );
     }
 
-    /// T4 (d) of brief S1-226: a decode refused by a room of 64 KiB leaves the thread's next
-    /// libjpeg sessions alone: `ifpdf_jpeg::encode` after it and an `Encoder` started before it and
-    /// finished after it give the bytes of the same calls without the decode. Catches a budget or
-    /// count kept per thread and not cleared.
+    /// A decode refused by a room of 64 KiB leaves the thread's next libjpeg sessions alone:
+    /// `ifpdf_jpeg::encode` after it and an `Encoder` started before it and finished after it give
+    /// the bytes of the same calls without the decode. Catches a budget or count kept per thread
+    /// and not cleared.
     #[test]
     fn a_refused_decode_leaves_encoders_alone() {
         use ifpdf_jpeg::{EncodeOptions, Encoder, Image, Pixels};

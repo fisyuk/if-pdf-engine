@@ -1,8 +1,8 @@
-//! The interpreter rules by brief S1-18 (A3): the gs position chain (R7;
-//! `docs/research/25_gs_text_rules.md` §3, §10), implicit `ET`/`BT` (R9, §11.2), a Type 3 glyph at
-//! an integer origin (R10, §14), widths from the program through the sink (R7). The expectations
-//! are the numbers of table §19 (the gs measurement) or the rule of the description, recalculated
-//! from the input.
+//! The gs position chain (R7), implicit `ET`/`BT` (R9, §11.2), a Type 3 glyph at an integer origin
+//! (R10, §14), widths from the program through the sink (R7). The expectations are the numbers of
+//! table §19 (the gs measurement) or the rule of the description, recalculated from the input.
+//!
+//!
 mod common;
 
 use std::sync::Arc;
@@ -117,12 +117,12 @@ fn steps(probe: &Probe) -> Vec<i64> {
         .collect()
 }
 
-/// `research/25` §25.1 (brief S1-18, step 6): the `/W` width of CIDFontType0 goes back through N =
-/// M⁻¹ in `f32` and forward by the symbol matrix M × S. A description example: W 275 at S.xx = 25
-/// (`Tf` 1, Tm 25) and M = [0.001 …] is 1759/256 px (N.xx = 999.99994 < 1000), the CIDFontType2
-/// path (W/1000 through S) is 1760. An M with a slant (xy ≠ 0) returns the same width in x (M⁻¹·M)
-/// to within one 24.8 unit, there is no vertical component. `Tc` is a separate vector: +
-/// trunc(Tc/fs·25·256).
+/// The `/W` width of CIDFontType0 goes back through N = M⁻¹ in `f32` and forward by the symbol
+/// matrix M × S. A description example: W 275 at S.xx = 25 (`Tf` 1, Tm 25) and M = [0.001 …] is
+/// 1759/256 px (N.xx = 999.99994 < 1000), the CIDFontType2 path (W/1000 through S) is 1760. An M
+/// with a slant (xy ≠ 0) returns the same width in x (M⁻¹·M) to within one 24.8 unit, there is no
+/// vertical component. `Tc` is a separate vector: + trunc(Tc/fs·25·256).
+///
 #[test]
 fn cid_width_through_font_matrix() {
     let font = b"<</Font <</F <</Type /Font /Subtype /Type0 /BaseFont /X /Encoding /Identity-H /DescendantFonts [<</Type /Font /Subtype /CIDFontType0 /BaseFont /X /CIDSystemInfo <</Registry (Adobe) /Ordering (Identity) /Supplement 0>> /W [79 [275]]>>]>>>>>>";
@@ -322,8 +322,8 @@ fn type3_glyph_at_integral_origin() {
     let (exact, gs) = probe.glyph_paths[0];
     assert_eq!([exact[4], exact[5]], [10.3, 10.6]);
     assert_eq!([gs[4], gs[5]], [10.0, 11.0]);
-    // FontMatrix × the show matrix by the coupling of `research/21` §1.4: the element is the `f32`
-    // of the product in `f64`.
+    //
+    //
     let scale = (f64::from(0.001f32) * 20.0) as f32;
     assert_eq!([gs[0], gs[3]], [scale, scale]);
     assert_eq!(probe.renders, vec![0, 7]);
@@ -337,8 +337,8 @@ fn type3_glyph_at_integral_origin() {
 }
 
 /// R7: the widths from the program are the sink's answer; the decision is shared by both chains; a
-/// hidden show is asked by the sink too: it shifts the position (ISO 32000-1 §8.11.3.1; diff review
-/// of step 4, N2). Without an answer the positions are unknown in both chains.
+/// hidden show is asked by the sink too: it shifts the position (ISO 32000-1 §8.11.3.1). Without an
+/// answer the positions are unknown in both chains.
 #[test]
 fn program_widths_from_sink() {
     let font = b"<</Font <</F <</Type /Font /Subtype /Type1 /BaseFont /Helvetica>>>> /Properties <</oc 20 0 R>>>>";
@@ -360,10 +360,10 @@ fn program_widths_from_sink() {
     assert!(none.glyphs[1].exact.is_none() && none.glyphs[1].gs.is_none());
 }
 
-/// N2 (short repeated review): a hidden glyph has no width: the position does not shift, as gs
-/// does, with `pdf.gs_reading`; the positions are not lost. A visible 'B' after a hidden 'A' stands
-/// where it does on a page without the hidden show; with the sink's answer it is shifted by the
-/// width.
+/// A hidden glyph has no width: the position does not shift, as gs does, with `pdf.gs_reading`; the
+/// positions are not lost. A visible 'B' after a hidden 'A' stands where it does on a page without
+/// the hidden show; with the sink's answer it is shifted by the width.
+///
 #[test]
 fn hidden_glyph_without_width_keeps_position() {
     let font = b"<</Font <</F <</Type /Font /Subtype /Type1 /BaseFont /Helvetica>>>> /Properties <</oc 20 0 R>>>>";
@@ -423,10 +423,10 @@ fn vertical_origin_shift() {
     );
 }
 
-/// §13: the shift of a Type 3 glyph is in x by sign(W)·|FontMatrix·(W, 0)| (diff review of S1-18,
-/// item 3). The gs measurement (`measurements.md`, 72 ppi, 40 pt, 'AA'): for all four matrices the
-/// second glyph is at (+40, 0) pixels at W = 1000 and at (−40, 0) at W = −1000. Both chains give
-/// the same shift: gs an integer origin in 24.8, the exact one Tm.
+/// §13: the shift of a Type 3 glyph is in x by sign(W)·|FontMatrix·(W, 0)|. The gs measurement:
+/// for all four matrices the second glyph is at (+40, 0) pixels at W = 1000 and at (−40, 0) at W =
+/// −1000. Both chains give the same shift: gs an integer origin in 24.8, the exact one Tm.
+///
 #[test]
 fn type3_advance_along_x() {
     let device = Options {
@@ -470,7 +470,7 @@ fn type3_advance_along_x() {
 
 /// The position departed from gs on two points of the standard: a hidden show (§8.11.3.1) and a
 /// show in mode 3 (§9.4.4): a visible glyph after them gives both `pdf.by_standard` records, not
-/// the last one (diff review of step 5, item 3); each once per page.
+/// the last one; each once per page.
 #[test]
 fn moved_reports_every_clause() {
     let resources = b"<</Font <</F <</Type /Font /Subtype /TrueType /BaseFont /X /FirstChar 32 /LastChar 66 /Widths [278 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 556 667] /FontDescriptor 30 0 R>>>> /Properties <</oc 20 0 R>>>>";
@@ -499,11 +499,11 @@ fn moved_reports_every_clause() {
     );
 }
 
-/// `research/25` §26.1 (brief S1-18, step 6): the `/Widths` width of Type 1 and CFF is the vector
-/// length w₀·FontMatrix·(1, 0), w₀ = f32(W·k), k = 0.001/|FontMatrix·(1, 0)|: both components enter
-/// the length. A slanted FontMatrix (xy ≠ 0) gives the same step as an upright one, W/1000·fs (ISO
-/// 32000-1 Table 111: 1000 units are 1 text unit); with xx alone the step would be shorter by √2. W
-/// 500, `Tf` 10: 5 pt = 1280/256 ± 1.
+/// The `/Widths` width of Type 1 and CFF is the vector length w₀·FontMatrix·(1, 0), w₀ = f32(W·k),
+/// k = 0.001/|FontMatrix·(1, 0)|: both components enter the length. A slanted FontMatrix (xy ≠ 0)
+/// gives the same step as an upright one, W/1000·fs (ISO 32000-1 Table 111: 1000 units are 1 text
+/// unit); with xx alone the step would be shorter by √2. W 500, `Tf` 10: 5 pt = 1280/256 ± 1.
+///
 #[test]
 fn slanted_font_matrix_width() {
     let font = b"<</Font <</F <</Type /Font /Subtype /Type1 /BaseFont /X /FirstChar 65 /LastChar 65 /Widths [500] /FontDescriptor 30 0 R>>>>>>";
@@ -516,10 +516,10 @@ fn slanted_font_matrix_width() {
     for step in slanted {
         assert!((step - 1280).abs() <= 1, "{step}");
     }
-    // The second case (diff review of step 6, item 6): the rollback 'xx in both k and the length'
-    // (k = 0.001/xx, length |w₀·xx|) cancels xx: the step is changed only by rounding. W 400, `Tf`
-    // 10: W/1000·fs = 4 pt = 1024/256 exactly; by §26.1 it is 1024, with xx alone 1023 (a search by
-    // the formulas, scratchpad).
+    // The second case: the rollback 'xx in both k and the length' (k = 0.001/xx, length |w₀·xx|)
+    // cancels xx: the step is changed only by rounding. W 400, `Tf` 10: W/1000·fs = 4 pt = 1024/256
+    // exactly; by §26.1 it is 1024, with xx alone 1023 (a search by the formulas, scratchpad).
+    //
     let font = b"<</Font <</F <</Type /Font /Subtype /Type1 /BaseFont /X /FirstChar 65 /LastChar 65 /Widths [400] /FontDescriptor 30 0 R>>>>>>";
     let bytes = Page::new(b"BT /F 10 Tf 10 10 Td (AAA) Tj ET", font)
         .obj(30, DESCRIPTOR)
@@ -539,11 +539,11 @@ fn slanted_font_matrix_width() {
     );
 }
 
-/// `research/25` §26.1 item 4 and §26.2: `Tc`/fs is a division in `f64` of the stored `f32`, the
-/// sum with the width goes to `f32` (not an `f32` division). An input where they differ by one 24.8
-/// unit (a search by the formula): W 556, `Tf` 1.5, `Tc` 0.376, Tm 100: the step
-/// trunc(f32(f32(0.556) + Tc/fs)·S·256) with S = f32(1.5·100); with an `f32` division it is one
-/// unit less.
+/// `Tc`/fs is a division in `f64` of the stored `f32`, the sum with the width goes to `f32` (not an
+/// `f32` division). An input where they differ by one 24.8 unit (a search by the formula): W 556,
+/// `Tf` 1.5, `Tc` 0.376, Tm 100: the step trunc(f32(f32(0.556) + Tc/fs)·S·256) with S =
+/// f32(1.5·100); with an `f32` division it is one unit less.
+///
 #[test]
 fn char_spacing_divides_in_f64() {
     let bytes = simple(

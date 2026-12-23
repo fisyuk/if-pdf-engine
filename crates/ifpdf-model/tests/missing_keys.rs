@@ -1,6 +1,6 @@
-//! S1-95 P2, T1: a key that is absent, `null` or a reference to an undefined object (§7.3.7,
-//! §7.3.10), where no row of the case tables sees the reader. Each row builds three documents from
-//! one template; the reader's value and warning codes are compared between them.
+//! A key that is absent, `null` or a reference to an undefined object (§7.3.7, §7.3.10), where no
+//! row of the case tables sees the reader. Each row builds three documents from one template; the
+//! reader's value and warning codes are compared between them.
 mod common;
 
 use common::{MARK, build, objects, stream};
@@ -128,8 +128,8 @@ fn rows() -> Vec<Row> {
             },
             null: Null::Absent,
         },
-        // A3 with an ancestor: null is the absent key, the page inherits (§7.3.7, §7.7.3.4;
-        // S1-103 P2); gs does not, so `pdf.by_standard`.
+        // A3 with an ancestor: null is the absent key, the page inherits (§7.3.7,
+        // §7.7.3.4); gs does not, so `pdf.by_standard`.
         Row {
             name: "A3 /Rotate, the root holds 90",
             template: |entry| doc("", "/Rotate 90", &format!("/Resources << >> {entry}"), &[]),
@@ -273,8 +273,8 @@ fn rows() -> Vec<Row> {
             read: annotations,
             null: Null::Absent,
         },
-        // F1, S1-103: `/ON` and `/OFF` in `/D`, null is the absent key: no group ON, no group OFF
-        // (Table 99); gs reads them so too (`s1103_oc` `on_*`, `off_*`).
+        // `/ON` and `/OFF` in `/D`, null is the absent key: no group ON, no group OFF (Table 99);
+        // gs reads them so too (`s1103_oc` `on_*`, `off_*`).
         Row {
             name: "F1 /ON in /D",
             template: |entry| layered(&format!("/BaseState /OFF {entry}"), OCG, &[]),
@@ -289,8 +289,8 @@ fn rows() -> Vec<Row> {
             read: |doc| group_seen(doc, 7),
             null: Null::Absent,
         },
-        // F3, S1-103: `/Intent` in `/D`, null is the absent key, View: a Design group in `/OFF`
-        // does not affect visibility (§8.11.2.3), where gs hides it (`pdf.by_standard`, `s1103_oc`
+        // `/Intent` in `/D`, null is the absent key, View: a Design group in `/OFF` does not
+        // affect visibility (§8.11.2.3), where gs hides it (`pdf.by_standard`, `s1103_oc`
         // `dint_*`).
         Row {
             name: "F3 /Intent in /D",
@@ -305,7 +305,7 @@ fn rows() -> Vec<Row> {
             read: |doc| group_seen(doc, 7),
             null: Null::Absent,
         },
-        // F3, S1-103: OCG `/Intent`, null is the absent key, View (Table 96); gs alike (`gint_*`).
+        // OCG `/Intent`, null is the absent key, View (Table 96); gs alike (`gint_*`).
         Row {
             name: "F3 OCG /Intent",
             template: |entry| layered("", &format!("<< /Type /OCG /Name (L) {entry} >>"), &[]),
@@ -313,8 +313,8 @@ fn rows() -> Vec<Row> {
             read: |doc| group_seen(doc, 7),
             null: Null::Absent,
         },
-        // F3, S1-103: `/Event` of an `/AS` entry, null is the absent key: the required key is
-        // missing, the entry is not applied (Table 101); gs alike (`ev_*`).
+        // `/Event` of an `/AS` entry, null is the absent key: the required key is missing,
+        // the entry is not applied (Table 101); gs alike (`ev_*`).
         Row {
             name: "F3 /Event of /AS",
             template: |entry| {
@@ -328,9 +328,9 @@ fn rows() -> Vec<Row> {
             read: |doc| group_seen(doc, 7),
             null: Null::Absent,
         },
-        // F3, S1-103: OCMD `/OCGs`, null is the absent key: `/P` has no effect, the OCMD is
-        // visible (Table 97), where gs reads it by `/BaseState /OFF` (`pdf.by_standard`,
-        // `s1103_oc` `ocgs_*`).
+        // OCMD `/OCGs`, null is the absent key: `/P` has no effect, the OCMD is visible
+        // (Table 97), where gs reads it by `/BaseState /OFF` (`pdf.by_standard`, `s1103_oc`
+        // `ocgs_*`).
         Row {
             name: "F3 OCMD /OCGs",
             template: |entry| {
@@ -344,7 +344,7 @@ fn rows() -> Vec<Row> {
             read: |doc| group_seen(doc, 8),
             null: Null::Rule("true", &["pdf.by_standard", "pdf.oc"]),
         },
-        // S1-315: `/VE` and `/Type` of an OCMD; `/P /AllOff` hides the first one.
+        // `/VE` and `/Type` of an OCMD; `/P /AllOff` hides the first one.
         Row {
             name: "OCMD /VE",
             template: |entry| {
@@ -671,11 +671,11 @@ fn attribute(bytes: Vec<u8>, key: &str) -> (String, Vec<&'static str>) {
     (value, sorted(codes))
 }
 
-/// T2 (S1-103 P2): `/Rotate`, `/CropBox`, `/MediaBox` past a null page entry and a middle node
-/// that refers to a missing object (c), past a reference to a null object (d): the root's value,
-/// as the control without the passed entries, plus one `pdf.by_standard` (and one
-/// `pdf.missing_object` for the missing one). No ancestor holds (e): the absent rule. The root holds
-/// the value gs gives (f): no `pdf.by_standard`.
+/// `/Rotate`, `/CropBox`, `/MediaBox` past a null page entry and a middle node that refers to a
+/// missing object (c), past a reference to a null object (d): the root's value, as the control
+/// without the passed entries, plus one `pdf.by_standard` (and one `pdf.missing_object` for the
+/// missing one). No ancestor holds (e): the absent rule. The root holds the value gs gives (f): no
+/// `pdf.by_standard`.
 #[test]
 fn attributes_inherit_past_null_and_missing() {
     let plus = |(value, codes): (String, Vec<&'static str>), extra: &[&'static str]| {
@@ -763,10 +763,10 @@ fn twice(page: &str, first: &str, second: &str) -> Vec<u8> {
     build("1.7", &list, "", &[FREE])
 }
 
-/// T3 (S1-103 P3): a page standing twice compares the entry each path's page takes, past its own
-/// passed entry: different values on the two paths — the open with one `pdf.gs_repair` note and
-/// both pages the value of the first path, by the run (S1-134 D1); equal ones — it opens with no
-/// note and both pages read the value.
+/// A page standing twice compares the entry each path's page takes, past its own passed entry:
+/// different values on the two paths — the open with one `pdf.gs_repair` note and both pages the
+/// value of the first path, by the run; equal ones — it opens with no note and both pages read
+/// the value.
 #[test]
 fn repeated_page_compares_the_taken_entries() {
     for (key, own, a, b) in [
@@ -811,9 +811,9 @@ fn repeated_page_compares_the_taken_entries() {
     }
 }
 
-/// Second diff review of S1-103 P1, finding 2: a page standing twice in one node takes one
-/// `/Resources` entry on both paths whatever its reference holds, so the open does not read the
-/// object: the `#00` name inside it is not an open warning, as before the task.
+/// A page standing twice in one node takes one `/Resources` entry on both paths whatever its
+/// reference holds, so the open does not read the object: the `#00` name inside it is not an
+/// open warning, as before the task.
 #[test]
 fn page_repeated_in_one_node_reads_no_resources_at_open() {
     let list = objects(&[
@@ -853,9 +853,9 @@ fn sorted(mut codes: Vec<&'static str>) -> Vec<&'static str> {
     codes
 }
 
-/// T5 (S1-103 P5, P6): `/BaseState` and OCMD `/P` that are null or refer to a null object are the
-/// absent key, as a missing reference is: ON then `/OFF`, and AnyOn; `pdf.by_standard` only where
-/// gs draws otherwise (it draws the groups of `/OFF` and the OCMD), no `pdf.oc`.
+/// `/BaseState` and OCMD `/P` that are null or refer to a null object are the absent key, as a
+/// missing reference is: ON then `/OFF`, and AnyOn; `pdf.by_standard` only where gs draws
+/// otherwise (it draws the groups of `/OFF` and the OCMD), no `pdf.oc`.
 #[test]
 fn base_state_and_policy_null() {
     for value in ["null", "6 0 R"] {
@@ -961,7 +961,7 @@ fn base_state_policy_and_usage_missing() {
     );
 }
 
-/// S1-102 P2, M1: a document for drawing and reporting, with the gs reading.
+/// A document for drawing and reporting, with the gs reading.
 fn open_gs(bytes: Vec<u8>) -> Result<Document, ifpdf_model::Error> {
     Document::open_gs_reading(Bytes::from(bytes), &Limits::default(), Repair::off())
 }
@@ -987,12 +987,12 @@ fn item_notes(warnings: &[Warning]) -> [usize; 4] {
     .map(|code| texts(warnings, code).len())
 }
 
-/// The S1-102 P3 note of an array read beyond gs: `count` as "1 null item" or "N null items".
+//
 fn beyond(array: &str, count: &str, first: usize) -> String {
     format!("{array}: {count} skipped, the first at index {first}; the items after it are read")
 }
 
-/// The S1-102 P3 note of a tree whose pages follow a hole.
+//
 const TREE_NOTE: &str = "page tree: pages follow a node whose /Count counts a skipped /Kids item: \
                          they are numbered by the pages found";
 
@@ -1043,9 +1043,9 @@ fn contents_doc(contents: &str) -> Vec<u8> {
     build("1.7", &list, "", &[FREE])
 }
 
-/// The page tree shapes of the measures `s1102_p2_kids` and `s1102_p3_kids`: the root 2 with the
-/// keys `root`, the pages 3, 10 and 13, and the nodes 11 and 14 with the keys `node` and `other`
-/// if any; 9 is a free entry.
+/// The root 2 with the keys `root`, the pages 3, 10 and 13, and the nodes 11 and 14 with the
+/// keys `node` and `other` if any; 9 is a free entry.
+///
 fn tree_doc(root: &str, node: Option<&str>, other: Option<&str>) -> Vec<u8> {
     let page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>";
     let mut list = objects(&[
@@ -1077,13 +1077,13 @@ fn pages_of(bytes: Vec<u8>) -> Result<(Vec<u32>, Vec<Warning>), String> {
     Ok((numbers, doc.warnings().to_vec()))
 }
 
-/// S1-102 P2 and P3, M1: under the gs reading a null item of `/Annots`, `/AS`, `/OutputIntents`,
-/// `/Contents` and `/Kids` (a direct null, a reference to a free entry, to a number outside the
-/// table or to a number in use with another generation) is read by the rule of its array, with at
-/// most one note of each code per array read; in `/Contents` and `/Kids` the items after a null
-/// item are read, with `pdf.beyond_gs` where gs reads none of them, and the pages are the leaves
-/// found; the default reading keeps its texts; a document with the gs reading refuses edits and
-/// transfers.
+/// Under the gs reading a null item of `/Annots`, `/AS`, `/OutputIntents`, `/Contents` and
+/// `/Kids` (a direct null, a reference to a free entry, to a number outside the table or to a
+/// number in use with another generation) is read by the rule of its array, with at most one note
+/// of each code per array read; in `/Contents` and `/Kids` the items after a null item are read,
+/// with `pdf.beyond_gs` where gs reads none of them, and the pages are the leaves found; the
+/// default reading keeps its texts; a document with the gs reading refuses edits and transfers.
+///
 #[test]
 fn null_items_under_the_gs_reading() {
     // /Annots: skipped wherever they stand, one note per code for four null items.
@@ -1209,7 +1209,7 @@ fn null_items_under_the_gs_reading() {
         bool,
     );
     let rows: Vec<KidsRow> = vec![
-        // The trees gs reads as the engine does (S1-102 P2).
+        // The trees gs reads as the engine does.
         (
             "kids_m_last",
             "/Kids [3 0 R 9 0 R] /Count 2",
@@ -1384,8 +1384,8 @@ fn null_items_under_the_gs_reading() {
             vec![],
             false,
         ),
-        // S1-157 D1 (e): an item of another generation beside a null one, in the node or below
-        // it: gs reads its object as a page, so the surplus opens no hole (`mix_own`, `mix_sub`).
+        // An item of another generation beside a null one, in the node or below it: gs reads its
+        // object as a page, so the surplus opens no hole (`mix_own`, `mix_sub`).
         (
             "mix_own",
             "/Kids [11 0 R 10 0 R] /Count 3",
@@ -1500,9 +1500,9 @@ fn null_items_under_the_gs_reading() {
     );
 }
 
-/// S1-119: page 3 in the `/Kids` of the nodes 11, 12 and 13 (`objs3` of `s1119_more_gen.py`): the
-/// root `/Kids` and `/Count` `kids` and keys `root`, the node keys `nodes`, the page keys `page`;
-/// the forms 5, 6 and 7 and the bodies `extra`.
+/// Page 3 in the `/Kids` of the nodes 11, 12 and 13 (`objs3` of `s1119_more_gen.py`): the root
+/// `/Kids` and `/Count` `kids` and keys `root`, the node keys `nodes`, the page keys `page`; the
+/// forms 5, 6 and 7 and the bodies `extra`.
 fn objs3(kids: &str, root: &str, nodes: [&str; 3], page: &str, extra: &[(u32, &str)]) -> Vec<u8> {
     let form = |mark: &str| stream("/Type /XObject /Subtype /Form /BBox [0 0 100 100]", mark);
     let mut list = objects(&[
@@ -1590,9 +1590,9 @@ fn rotations(doc: &Document, numbers: &[usize]) -> Vec<u16> {
         .collect()
 }
 
-/// T1, D1 (S1-119): under the gs reading a page object standing more than once, an inheritable
-/// attribute differing on its paths, takes per occurrence the value of the first occurrence in the
-/// run whose own path gives one (`s1119_more`, `s1119_rev`: gs code, dims and raster).
+/// Under the gs reading a page object standing more than once, an inheritable attribute differing
+/// on its paths, takes per occurrence the value of the first occurrence in the run whose own path
+/// gives one (`s1119_more`, `s1119_rev`: gs code, dims and raster).
 #[test]
 fn repeated_page_takes_the_first_value_of_the_run() {
     const WIDE: (f64, f64) = (100.0, 60.0);
@@ -1651,9 +1651,9 @@ fn repeated_page_takes_the_first_value_of_the_run() {
     assert_eq!(sizes(&doc, &[2, 3]), [WIDE, TALL]);
 }
 
-/// S1-119 `rp_<attr>_p<N>` (`tree` of `s1119_gen.py`): page 3 stands in the `/Kids` of the nodes 11
-/// and 12 under the root 2 (`/Kids [11 0 R 12 0 R] /Count 2`): the root keys `root`, the node keys
-/// `n11` and `n12`, the page keys `page`; 5 and 6 are forms (the LL and UR forms there).
+/// Page 3 stands in the `/Kids` of the nodes 11 and 12 under the root 2 (`/Kids [11 0 R 12 0 R]
+/// /Count 2`): the root keys `root`, the node keys `n11` and `n12`, the page keys `page`; 5 and 6
+/// are forms (the LL and UR forms there).
 fn rp(root: &str, n11: &str, n12: &str, page: &str) -> Vec<u8> {
     let node =
         |keys: &str| format!("<< /Type /Pages /Parent 2 0 R /Kids [3 0 R] /Count 1 {keys} >>");
@@ -1691,7 +1691,7 @@ fn forms(doc: &Document, numbers: &[usize]) -> Vec<Option<u32>> {
         .collect()
 }
 
-/// The `pdf.gs_repair` note of a page object 3 whose `/{key}` differs on its paths (S1-119 D1).
+/// The `pdf.gs_repair` note of a page object 3 whose `/{key}` differs on its paths.
 fn repeat_note(key: &str) -> String {
     format!(
         "page tree: object 3 0 stands more than once and /{key} differs on its paths: each \
@@ -1699,10 +1699,10 @@ fn repeat_note(key: &str) -> String {
     )
 }
 
-/// T1 (S1-134 D1): under the default reading a page object standing more than once, an
-/// inheritable attribute differing on its paths, opens with one note per object and key and reads
-/// the value of the run (S1-119 `measurements.md`: `rp_media_p12`, `rp_res_p11`, `rn_media`); an
-/// edit of an occurrence still refuses.
+/// Under the default reading a page object standing more than once, an inheritable attribute
+/// differing on its paths, opens with one note per object and key and reads the value of the run
+/// (`rp_media_p12`, `rp_res_p11`, `rn_media`); an edit of an occurrence still refuses.
+///
 #[test]
 fn repeated_page_reads_the_run_under_the_default_reading() {
     const WIDE: (f64, f64) = (100.0, 60.0);
@@ -1819,11 +1819,11 @@ fn page_refusal(doc: &Document, number: usize) -> String {
         .message
 }
 
-/// T1, D2 and D3 (S1-119): under the gs reading a `/MediaBox` with an item that is a direct `null`
-/// or refers to an undefined object names a page gs does not draw (`mi_*`, `rp_mi_*`: gs draws no
-/// such page, code 0); such a `/CropBox` item gives the MediaBox (`cb_*`: gs draws at the
-/// MediaBox), in every reading since S1-157 P2 D1 (a). Unmeasured shapes keep the refusal of the
-/// default reading.
+/// Unmeasured shapes keep the refusal of the default reading.
+///
+///
+///
+///
 #[test]
 fn null_box_items_under_the_gs_reading() {
     let wide = "/MediaBox [0 0 100 100]";
@@ -1853,8 +1853,8 @@ fn null_box_items_under_the_gs_reading() {
     assert_eq!(doc.skipped_by_gs(2), None);
     assert_eq!(sizes(&doc, &[2]), [(60.0, 100.0)]);
 
-    // cb_n, cb_b: the MediaBox with one note, in the gs and the default reading (S1-157 P2
-    // D1 (a)); a /CropBox above the entry keeps the refusal.
+    // cb_n, cb_b: the MediaBox with one note, in the gs and the default reading; a
+    // /CropBox above the entry keeps the refusal.
     for item in ["null", "99 0 R"] {
         let crop = format!("/CropBox [0 0 {item} 60]");
         let bytes = self::doc("", "", &crop, &[]);
@@ -1883,10 +1883,10 @@ fn null_box_items_under_the_gs_reading() {
     let doc = open_gs(self::doc("", "", crop, &[])).expect("opens");
     assert_eq!(page_refusal(&doc, 1), refusal);
 
-    // S1-157 T5, D4: `rp_cnull_p11`, `rp_cnull_p12`, a D3 item on a page whose /CropBox differs on
-    // its paths, the item in the entry the run gives the page: the MediaBox on both occurrences
-    // with the note under the gs reading (`s1157_now`) and, since S1-157 P2 D1 (a), the default
-    // reading. Catches the `differs` gate left in place.
+    // Catches the `differs` gate left in place.
+    //
+    //
+    //
     let p11 = two_nodes(
         &format!("{wide} /CropBox [0 0 100 null]"),
         &format!("{wide} /CropBox [0 0 60 100]"),
@@ -1916,7 +1916,7 @@ fn null_box_items_under_the_gs_reading() {
         }
     }
 
-    // The default reading names the page too, with the note of the gs reading (S1-147 D2).
+    // The default reading names the page too, with the note of the gs reading.
     let doc = open(three("", wide, "[0 0 null 60]"));
     assert_eq!(
         skipped(&doc, 3),
@@ -1927,7 +1927,7 @@ fn null_box_items_under_the_gs_reading() {
     );
 }
 
-/// S1-119 D4: a document with the stop variant of the gs reading.
+/// A document with the stop variant of the gs reading.
 fn open_stop(bytes: Vec<u8>) -> Result<Document, ifpdf_model::Error> {
     Document::open_gs_reading_stop(Bytes::from(bytes), &Limits::default(), Repair::off())
 }
@@ -1935,11 +1935,11 @@ fn open_stop(bytes: Vec<u8>) -> Result<Document, ifpdf_model::Error> {
 /// The tail of a refusal under the stop variant.
 const STOP: &str = "; under -dPDFSTOPONERROR reading stops here";
 
-/// T1, D4 (S1-119): under the stop variant a null item of `/Kids` and `/Contents` refuses as in the
-/// default reading, with the tail (gs exits 1, `kids_*`, `ci_*`; a `/Kids` item as the default
-/// reading refused it before S1-157 D1 (a), which now skips it); `/AS` and a repeated page read
-/// as under the gs reading (gs exits 0, `as_m_then`, `rp3_*`); a page gs does not draw refuses
-/// (gs exits 1 on `mi_*`). A view rebuilt after an edit keeps the run.
+/// Under the stop variant a null item of `/Kids` and `/Contents` refuses as in the default reading,
+/// with the tail (gs exits 1, `kids_*`, `ci_*`); `/AS` and a repeated page read as under the gs
+/// reading (gs exits 0, `as_m_then`, `rp3_*`); a page gs does not draw refuses (gs exits 1 on
+/// `mi_*`). A view rebuilt after an edit keeps the run.
+///
 #[test]
 fn stop_variant_of_the_gs_reading() {
     let kids = || tree_doc("/Kids [3 0 R null 10 0 R] /Count 2", None, None);
@@ -1990,22 +1990,22 @@ fn stop_variant_of_the_gs_reading() {
     assert_eq!(page.user_unit(), 1.0);
 }
 
-/// T4 of S1-121 (D6; measures `s1121_stop`, `p95`, `n117`): under the stop variant the keys gs
-/// stops on refuse where they are read, with the tail, and read without the variant; a free entry
-/// of `/Contents` and `/Info`, an absent `/AP` and the page's own undefined `/Rotate` do not stop.
-/// Catches a key left unread by the stop variant, a free entry refused, and the inherited
-/// `/Rotate` stop applied to the page's own key: seven read sites, each a different function.
-/// T2 of S1-130 (D4, table rows 10 and 11): an undefined `/AS` and an undefined widget `/Parent`
-/// give their texts with the tail (gs `pdfwrite` stops, `annot_as_m`, `widget_parent_m`), the
-/// absent keys keep their texts (it does not, `annot_as_a`, `widget_parent_a`). S1-150 D1 (measure
-/// `s1150_widget`): under the gs readings the widget with no field is marked, a direct null
-/// `/Parent` is the absent key in both (`pn`, `widget_parent_n`), and a reference to a null object
-/// stops as an undefined one (`widget_parent_r`). T3 of S1-162 (D2 (a)): `/Rect` null or
+/// Under the stop variant the keys gs stops on refuse where they are read, with the tail, and read
+/// without the variant; a free entry of `/Contents` and `/Info`, an absent `/AP` and the page's own
+/// undefined `/Rotate` do not stop. Catches a key left unread by the stop variant, a free entry
+/// refused, and the inherited `/Rotate` stop applied to the page's own key: seven read sites, each
+/// a different function. An undefined `/AS` and an undefined widget `/Parent` give their texts with
+/// the tail (gs `pdfwrite` stops, `annot_as_m`, `widget_parent_m`), the absent keys keep their
+/// texts (it does not, `annot_as_a`, `widget_parent_a`). Under the gs readings the widget with no
+/// field is marked, a direct null `/Parent` is the absent key in both (`pn`, `widget_parent_n`),
+/// and a reference to a null object stops as an undefined one (`widget_parent_r`). `/Rect` null or
 /// undefined, an undefined widget `/Parent` and, in the kept form, an undefined `/F` read the list
 /// and give the mark of their kind with today's text (`annot_rect_n`, `annot_rect_m`,
 /// `widget_parent_m`, `widget_parent_r`, `annot_f_m`); `/AP` null still refuses the list. Catches a
 /// mark lost (the annotation read as one without `/Rect`, silently) and `/AP` null turned into a
 /// mark.
+///
+///
 #[test]
 fn stop_variant_refuses_the_keys_gs_stops_on() {
     type Read = fn(&Document) -> Result<(), String>;
@@ -2032,7 +2032,7 @@ fn stop_variant_refuses_the_keys_gs_stops_on() {
             None => Err(String::from("no repair")),
         }
     };
-    // The absent chain marks the widget under the gs readings (S1-150 D1).
+    // The absent chain marks the widget under the gs readings.
     let widget: Read = |doc| {
         let read = first(doc).annotations().map_err(|e| e.message)?;
         match read.value.first() {
@@ -2040,8 +2040,8 @@ fn stop_variant_refuses_the_keys_gs_stops_on() {
             _ => Err(String::from("the widget is not marked")),
         }
     };
-    // S1-162 D2 (a): the list reads; the mark of `kind` is the refusal it was. A refusal of the
-    // list does not end with the stop tail here: the row expects the mark.
+    // The list reads; the mark of `kind` is the refusal it was. A refusal of the list does not
+    // end with the stop tail here: the row expects the mark.
     fn listed(e: ifpdf_model::Error) -> String {
         format!("{} (the list refused)", e.message)
     }
@@ -2184,11 +2184,11 @@ fn stop_variant_refuses_the_keys_gs_stops_on() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// S1-122: the box of the first page of the `s1122_gen.py` shapes.
+/// The box of the first page of the `s1122_gen.py` shapes.
 const BOX: &str = "/MediaBox [0 0 100 60]";
 
-/// S1-122 (`s1122_gen.py`): the pages 10, 11, … under the root 2 with the keys `owns`, the root keys
-/// `root`, the content 4.
+/// The pages 10, 11, … under the root 2 with the keys `owns`, the root keys `root`, the content 4.
+///
 fn run_doc(owns: &[&str], root: &str) -> Vec<u8> {
     let kids: Vec<String> = (0..owns.len()).map(|i| format!("{} 0 R", 10 + i)).collect();
     let mut list = objects(&[(1, "<< /Type /Catalog /Pages 2 0 R >>")]);
@@ -2210,10 +2210,10 @@ fn run_doc(owns: &[&str], root: &str) -> Vec<u8> {
     build("1.7", &list, "", &[])
 }
 
-/// S1-122 (`chain_os` of `s1122_gen.py`): the pages 3 (`BOX`) and 12 (keys `own`) under the root 2
-/// (keys `root`); object 10 is a member of the object stream 7 whose value is `11 0 R`, object 11
-/// is `[0 0 50 100]`. The object stream and the cross-reference stream 13 are unfiltered (§7.5.7,
-/// §7.5.8).
+/// The pages 3 (`BOX`) and 12 (keys `own`) under the root 2 (keys `root`); object 10 is a member
+/// of the object stream 7 whose value is `11 0 R`, object 11 is `[0 0 50 100]`. The object stream
+/// and the cross-reference stream 13 are unfiltered (§7.5.7, §7.5.8).
+///
 fn object_stream_doc(root: &str, own: &str) -> Vec<u8> {
     let page = |keys: &str| {
         format!("<< /Type /Page /Parent 2 0 R /Resources << >> /Contents 4 0 R {keys} >>")
@@ -2284,9 +2284,9 @@ fn repairs(doc: &Document, number: usize) -> Vec<String> {
         .collect()
 }
 
-/// T1, L1 (S1-122): under the gs reading a page with no `/MediaBox` on its path is drawn at the
-/// current page size S: the size on the device of the previous page drawn in the run, Letter at the
-/// start (`s1122_size`: gs code, dims and raster); its own `/Rotate` and `/UserUnit` then apply.
+/// Under the gs reading a page with no `/MediaBox` on its path is drawn at the current page size S:
+/// the size on the device of the previous page drawn in the run, Letter at the start (`s1122_size`:
+/// gs code, dims and raster); its own `/Rotate` and `/UserUnit` then apply.
 #[test]
 fn page_with_no_media_box_takes_the_current_page_size() {
     let gs = |owns: &[&str]| open_gs(run_doc(owns, "")).expect("opens");
@@ -2324,9 +2324,9 @@ fn page_with_no_media_box_takes_the_current_page_size() {
     let doc = open_stop(run_doc(&[BOX, ""], "")).expect("opens");
     assert_eq!(media(&doc, 2), [0.0, 0.0, 100.0, 60.0]);
 
-    // A page whose `/MediaBox` differs on its paths and one path gives none (S1-119 `rp_media`
-    // without the box of node 11): the first occurrence reads its own path, which gives none, so
-    // it takes the current page size, Letter at the start (S1-125 D4, `rp_nb1`).
+    // A page whose `/MediaBox` differs on its paths and one path gives none: the first
+    // occurrence reads its own path, which gives none, so it takes the current page size, Letter
+    // at the start.
     let boxes = ["", "/MediaBox [0 0 60 100]", "/MediaBox [0 0 80 80]"];
     let doc = open_gs(rp3("", boxes, "/Resources << >>")).expect("opens");
     assert_eq!(media(&doc, 1), [0.0, 0.0, 612.0, 792.0]);
@@ -2336,8 +2336,8 @@ fn page_with_no_media_box_takes_the_current_page_size() {
     );
 }
 
-/// T1 (S1-122): `set_page_sizes` keeps S from its start along the run, stores it page by page, keeps
-/// the canvas under `fixed`; a view rebuilt after an edit keeps the sizes.
+/// `set_page_sizes` keeps S from its start along the run, stores it page by page, keeps the canvas
+/// under `fixed`; a view rebuilt after an edit keeps the sizes.
 #[test]
 fn page_sizes_follow_the_start_the_canvas_and_the_rebuild() {
     let media_box = |_: &ifpdf_model::Page<'_>| BoxKind::Media;
@@ -2361,9 +2361,9 @@ fn page_sizes_follow_the_start_the_canvas_and_the_rebuild() {
     assert_eq!(page.user_unit(), 1.0);
 }
 
-/// T1, L2 (S1-122): a `/MediaBox` that refers to a member of an object stream whose value is a
-/// single reference reads as no `/MediaBox` under the gs reading, without inheriting past it
-/// (`nr_os`, `nr_os_root`: gs 100 × 60 twice); the default reading keeps its refusal.
+/// A `/MediaBox` that refers to a member of an object stream whose value is a single reference
+/// reads as no `/MediaBox` under the gs reading, without inheriting past it (`nr_os`,
+/// `nr_os_root`: gs 100 × 60 twice); the default reading keeps its refusal.
 #[test]
 fn single_reference_media_box_reads_as_none() {
     let note = "/MediaBox refers to object 10 0, a compressed object that is a single reference: \
@@ -2390,11 +2390,11 @@ fn single_reference_media_box_reads_as_none() {
     );
 }
 
-/// S1-125: the root `/MediaBox` of the `s1125_gen.py` shapes.
+/// The root `/MediaBox` of the `s1125_gen.py` shapes.
 const ROOT80: &str = "/MediaBox [0 0 80 80]";
 
-/// S1-125 (`two` of `s1125_gen.py`): the pages 10 (`BOX`) and 11 (keys `own`) under the root 2
-/// (keys `root`), the content 4 and the bodies `extra`.
+/// The pages 10 (`BOX`) and 11 (keys `own`) under the root 2 (keys `root`), the content 4 and
+/// the bodies `extra`.
 fn two(own: &str, root: &str, extra: &[(u32, &str)]) -> Vec<u8> {
     let page = |keys: &str| {
         format!("<< /Type /Page /Parent 2 0 R /Resources << >> /Contents 4 0 R {keys} >>")
@@ -2413,10 +2413,10 @@ fn two(own: &str, root: &str, extra: &[(u32, &str)]) -> Vec<u8> {
     build("1.7", &list, "", &[])
 }
 
-/// S1-125 (`two_os` of `s1125_gen.py`): the pages 3 (`BOX`) and 12 (keys `own`) under the root 2,
-/// the content 4 and the bodies `extra`, which replace those of the same number; object 10 is the
-/// member `member` of the object stream 7.
-/// The object stream and the cross-reference stream are unfiltered (§7.5.7, §7.5.8).
+/// The pages 3 (`BOX`) and 12 (keys `own`) under the root 2, the content 4 and the bodies
+/// `extra`, which replace those of the same number; object 10 is the member `member` of the
+/// object stream 7. The object stream and the cross-reference stream are unfiltered (§7.5.7,
+/// §7.5.8).
 fn two_os(own: &str, member: &str, extra: &[(u32, &str)]) -> Vec<u8> {
     let page = |keys: &str| {
         format!("<< /Type /Page /Parent 2 0 R /Resources << >> /Contents 4 0 R {keys} >>")
@@ -2473,9 +2473,9 @@ fn two_os(own: &str, member: &str, extra: &[(u32, &str)]) -> Vec<u8> {
     out
 }
 
-/// S1-125 (`repeat` of `s1125_gen.py`): the root 2 with `/Kids [{kids}] /Count 3`; the page 3 with
-/// no box of its own stands in the `/Kids` of the nodes 11 (`BOX`) and 12 (keys `node12`); the page
-/// 6 is `/MediaBox [0 0 70 50]`.
+/// The root 2 with `/Kids [{kids}] /Count 3`; the page 3 with no box of its own stands in the
+/// `/Kids` of the nodes 11 (`BOX`) and 12 (keys `node12`); the page 6 is `/MediaBox [0 0 70 50]`.
+///
 fn repeat(kids: &str, node12: &str) -> Vec<u8> {
     let page = |parent: u32, keys: &str| {
         format!("<< /Type /Page /Parent {parent} 0 R /Resources << >> /Contents 4 0 R {keys} >>")
@@ -2519,9 +2519,9 @@ fn chain_note(what: &str) -> String {
     )
 }
 
-/// T1, D1 (S1-125 P1): a page box of another type than an array is read as absent, not inheriting
-/// past it, as gs reads it (`s1125_box`: `mt_*`, `cb_*`, `bb_int`). `/MediaBox` under the gs
-/// reading: the page takes the current page size (L3); the other four boxes in every reading.
+/// A page box of another type than an array is read as absent, not inheriting past it, as gs
+/// reads it (`s1125_box`: `mt_*`, `cb_*`, `bb_int`). `/MediaBox` under the gs reading: the page
+/// takes the current page size (L3); the other four boxes in every reading.
 #[test]
 fn page_box_of_another_type_reads_as_absent() {
     // D1a: a direct value; an object of the open view; a stream by reference. Each catches a code
@@ -2615,11 +2615,11 @@ fn page_box_of_another_type_reads_as_absent() {
     assert_eq!(effective, page.crop_box());
 }
 
-/// T1, D2 (S1-125 P1): a reference to an object whose value is a reference is the object at the
-/// chain's end (ISO 32000-2 §7.3.10), in every reading, under the page box keys, `/Rotate`,
-/// `/UserUnit` and the box items; `pdf.by_standard` on the page's own entry, which gs reads as
-/// absent (`s1125_box`: `ch_*`). A loop refuses, but under `/Rotate` and `/UserUnit` and, under the
-/// gs reading, the page's own `/MediaBox`.
+/// A reference to an object whose value is a reference is the object at the chain's end (ISO
+/// 32000-2 §7.3.10), in every reading, under the page box keys, `/Rotate`, `/UserUnit` and the box
+/// items; `pdf.by_standard` on the page's own entry, which gs reads as absent (`s1125_box`:
+/// `ch_*`). A loop refuses, but under `/Rotate` and `/UserUnit` and, under the gs reading, the
+/// page's own `/MediaBox`.
 #[test]
 fn reference_chains_are_followed_to_their_end() {
     fn chain(end: &str) -> [(u32, &str); 2] {
@@ -2730,13 +2730,13 @@ fn reference_chains_are_followed_to_their_end() {
     // `ch_mb_item`: catches items not followed.
     let doc = open(two("/MediaBox [0 0 20 0 R 100]", ROOT80, &chain("50")));
     assert_eq!(media(&doc, 2), [0.0, 0.0, 50.0, 100.0]);
-    // S1-143 T4 (D4): the stop variant reads it by the standard too (§7.3.10); gs exits 1 on it
-    // under `-dPDFSTOPONERROR` (`s1130_pw125`, `gsstop`, `pwstop`).
+    // The stop variant reads it by the standard too (§7.3.10); gs exits 1 on it under
+    // `-dPDFSTOPONERROR` (`s1130_pw125`, `gsstop`, `pwstop`).
     let doc = open_stop(two("/MediaBox [0 0 20 0 R 100]", ROOT80, &chain("50"))).expect("opens");
     assert_eq!(media(&doc, 2), [0.0, 0.0, 50.0, 100.0]);
-    // S1-157 T3, D2 (a): `lp_crop`, `lp_anc_crop`: a loop under the page's own or the root's
-    // `/CropBox` is no CropBox, not inherited past, with the note at its holder, in the default
-    // reading and the stop variant. Catches the loop refusal kept in either reading.
+    // `lp_crop`, `lp_anc_crop`: a loop under the page's own or the root's `/CropBox` is no
+    // CropBox, not inherited past, with the note at its holder, in the default reading and the
+    // stop variant. Catches the loop refusal kept in either reading.
     let no_box = |key: &str| {
         format!("/{key} refers to a reference chain that loops at object 20 0: read as no /{key}")
     };
@@ -2803,10 +2803,10 @@ fn reference_chains_are_followed_to_their_end() {
              value is object 21 0 at the chain's end (§7.3.10)"
         ]
     );
-    // S1-157 P2 T2, D1 (c): an item that refers to a loop under the page's own or the root's
-    // `/CropBox` (`li_crop`, `li_anc_crop`) or the page's own `/BleedBox` (`li_bleed`, the
-    // `own_nums` path of `li_trim`, `li_art`): no such box, not inherited past it, with the note
-    // at its holder, in the default reading and the stop variant. Catches the item loop refused.
+    // An item that refers to a loop under the page's own or the root's `/CropBox` (`li_crop`,
+    // `li_anc_crop`) or the page's own `/BleedBox` (`li_bleed`, the `own_nums` path of
+    // `li_trim`, `li_art`): no such box, not inherited past it, with the note at its holder, in
+    // the default reading and the stop variant. Catches the item loop refused.
     let item_note = |key: &str| {
         format!(
             "/{key} item 2 refers to a reference chain that loops at object 20 0: read as no \
@@ -2851,9 +2851,9 @@ fn reference_chains_are_followed_to_their_end() {
     }
 }
 
-/// T2, D2 (S1-143 P1): `check_box_arrays` gives the refusal [`Document::page`] gives on a
-/// `/MediaBox` or `/CropBox` of other than four items (ISO 32000-2 §7.9.5), own, inherited, by
-/// reference and by a chain; any other value passes unread, as S1-134 D5 copies it (`s1143_pw`).
+//
+//
+//
 #[test]
 fn box_arrays() {
     let short = [(20, "[0 0 50]")];
@@ -2889,12 +2889,12 @@ fn box_arrays() {
     }
 }
 
-/// T1, D3 (S1-125 P1): under the gs reading a member of an object stream that is a single
-/// reference `21 0 R` reads as the integer 21 under `/UserUnit`, a box item and `/BleedBox`, as gs
-/// reads it (`s1125_box`: `os_uu`, `os_item`, `os_bleed`); so does the default reading since
-/// S1-157 P2 D1 (b). A chain that ends at such a member is the absent key under the page's own
-/// `/BleedBox`, `/Rotate`, `/UserUnit` and the integer N under an ancestor's `/CropBox`,
-/// `/Rotate`, as gs reads them (S1-157 P2 D1 (d), `s1157_p2`).
+/// A chain that ends at such a member is the absent key under the page's own `/BleedBox`,
+/// `/Rotate`, `/UserUnit` and the integer N under an ancestor's `/CropBox`, `/Rotate`, as gs reads
+/// them.
+///
+///
+///
 #[test]
 fn single_reference_member_reads_as_its_number() {
     let note = "object 10 0 is a compressed object that is a single reference to 21 0: read as \
@@ -2920,14 +2920,14 @@ fn single_reference_member_reads_as_its_number() {
     let read = page.gs_box(BoxKind::Bleed).expect("reads");
     assert_eq!(read.value, None);
     assert_eq!(texts(&read.warnings, "pdf.gs_repair"), [note]);
-    // `os_uu` in the default reading, S1-157 P2 T1: the integer 21 (page 2 at 2100 x 1260) with
-    // the note. Catches the reading check left in `single_of`.
+    // The integer 21 (page 2 at 2100 x 1260) with the note. Catches the reading check left in
+    // `single_of`.
     let doc = open(uu);
     let page = doc.page(2).expect("a page").expect("reads");
     assert_eq!(page.user_unit(), 21.0);
     assert_eq!(texts(page.warnings(), "pdf.gs_repair"), [note]);
-    // S1-157 P2 T2, D1 (d): a chain 20 -> 10 that ends at the member, in the default reading and
-    // the stop variant, `cos_uu` in the gs reading too.
+    // A chain 20 -> 10 that ends at the member, in the default reading and the stop variant,
+    // `cos_uu` in the gs reading too.
     let ends = |key: &str| {
         format!(
             "/{key} refers to a reference chain that ends at object 10 0, a compressed object that \
@@ -3003,9 +3003,9 @@ fn single_reference_member_reads_as_its_number() {
         assert_eq!(rotations(&doc, &[1, 2]), [90, 90]);
         assert_eq!(page_notes(&doc, 2, "pdf.gs_repair"), [rot_note]);
     }
-    // S1-157 T3, D3, `cos_crop`: the page's own `/CropBox` by a chain 20 -> 10 that ends at the
-    // member is the integer 21, a CropBox of another type: no CropBox, as gs draws it
-    // (`s1157_now`). Catches the chain end refused under `/CropBox`.
+    // The page's own `/CropBox` by a chain 20 -> 10 that ends at the member is the integer 21,
+    // a CropBox of another type: no CropBox, as gs draws it (`s1157_now`). Catches the chain
+    // end refused under `/CropBox`.
     let crop = two_os(
         &format!("{BOX} /CropBox 20 0 R"),
         "21 0 R",
@@ -3017,8 +3017,8 @@ fn single_reference_member_reads_as_its_number() {
     assert_eq!(texts(page.warnings(), "pdf.gs_repair"), [note]);
 }
 
-/// S1-180 T1, D1 (`s1180_box`): a page box item that refers to a reference chain, also one that
-/// ends at an object-stream member that is a single reference (20 -> 10, the member `21 0 R`).
+/// A page box item that refers to a reference chain, also one that ends at an object-stream
+/// member that is a single reference (20 -> 10, the member `21 0 R`).
 #[test]
 fn box_items_by_chains_read_as_gs_reads_them() {
     let chain = [(20, "21 0 R"), (21, "40")];
@@ -3167,9 +3167,9 @@ fn box_items_by_chains_read_as_gs_reads_them() {
     }
 }
 
-/// T1, D4 (S1-125 P1): under the gs reading an occurrence of a repeated page whose `/MediaBox`
-/// differs on its paths, reading a chain that holds no `/MediaBox` (L1) or one of another type
-/// (L3), takes the current page size, judged on each run (`s1125_box`, `s1125_rp`: `rp_nb*`).
+/// Under the gs reading an occurrence of a repeated page whose `/MediaBox` differs on its
+/// paths, reading a chain that holds no `/MediaBox` (L1) or one of another type (L3), takes
+/// the current page size, judged on each run (`s1125_box`, `s1125_rp`: `rp_nb*`).
 #[test]
 fn repeated_page_with_no_media_box_on_its_path() {
     let sizes = |doc: &Document| (1..=3).map(|number| media(doc, number)).collect::<Vec<_>>();
@@ -3199,10 +3199,10 @@ fn repeated_page_with_no_media_box_on_its_path() {
     let note = no_box_note("/MediaBox is not an array: integer", "70 x 50");
     assert_eq!(repairs(&doc, 2), std::slice::from_ref(&note));
     assert_eq!(repairs(&doc, 3), [note]);
-    // S1-157 T3, D3, `rp_os1`: node 11's `/MediaBox` by a chain 20 -> 10 to a member that is a
-    // single reference, taken in the run by both occurrences of page 3: the current page size,
-    // Letter at the start, on both (`s1157_now`). Catches the chain end refused for a repeated
-    // page.
+    // Node 11's `/MediaBox` by a chain 20 -> 10 to a member that is a single reference, taken
+    // in the run by both occurrences of page 3: the current page size, Letter at the start, on
+    // both (`s1157_now`). Catches the chain end refused for a repeated page.
+    //
     let node =
         |keys: &str| format!("<< /Type /Pages /Parent 2 0 R /Kids [3 0 R] /Count 1 {keys} >>");
     let rp = two_os(
@@ -3227,10 +3227,10 @@ fn repeated_page_with_no_media_box_on_its_path() {
     );
 }
 
-/// `os_file` of `docs/tasks/S1-157/method/s1157_gen.py`: the classic bodies `top`, an object stream
-/// `os` holding `members` (if any) and an xref stream 13 with `/Size size`, `/Index index` and
-/// `/W [1 4 2]`; `entries` give the rows of their numbers as (type, field 2, field 3), any other
-/// listed number is its body or a free entry.
+/// The classic bodies `top`, an object stream `os` holding `members` (if any) and an xref stream 13
+/// with `/Size size`, `/Index index` and `/W [1 4 2]`; `entries` give the rows of their numbers as
+/// (type, field 2, field 3), any other listed number is its body or a free entry.
+///
 fn os_file(
     top: &[(u32, String)],
     members: &[(u32, String)],
@@ -3299,12 +3299,12 @@ fn os_file(
 /// A way to open a document: the default reading or a variant.
 type Opener = fn(Vec<u8>) -> Result<Document, ifpdf_model::Error>;
 
-/// T4, S1-157 D3: an xref stream entry of type 2 that names an object stream above `/Size`, listed
-/// by `/Index` (`os_size`) or not in the file (`os_size_far`), and one of type 0 whose next free
-/// number is above `/Size` (`xf_next`), the shapes of `s1157_now`: the section is read, not
-/// rebuilt; the compressed object is missing by ISO 32000-2 Table 15 (the stream is ignored), so
-/// its `/Kids` item is skipped, in the default reading and the stop variant; the free entry is
-/// read silently.
+/// An xref stream entry of type 2 that names an object stream above `/Size`, listed by `/Index`
+/// (`os_size`) or not in the file (`os_size_far`), and one of type 0 whose next free number is
+/// above `/Size` (`xf_next`), the shapes of `s1157_now`: the section is read, not rebuilt; the
+/// compressed object is missing by ISO 32000-2 Table 15 (the stream is ignored), so its `/Kids`
+/// item is skipped, in the default reading and the stop variant; the free entry is read silently.
+///
 #[test]
 fn compressed_object_in_a_stream_above_size_is_missing() {
     let page = |media: &str| {
@@ -3393,14 +3393,14 @@ fn compressed_object_in_a_stream_above_size_is_missing() {
     }
 }
 
-/// T4 of brief S1-171 P1 (D5; measure `s1171_twins`, `ns_none`, `ns_num`, `ns_str`, `ns_undef`,
-/// `p0_ns_none_noap`, `p0_ns_num_noap`): an annotation whose `/Subtype` is absent, null, undefined,
-/// a number or a string, with and without an appearance stream, between two `Square`s with one.
-/// The gs reading and its stop variant keep three entries, the middle one marked `no_field` with
-/// the D5 note (`pdf.gs_reading` with an appearance stream, the drawn `pdf.gs_repair` one
-/// without) and no entry stop; the default reading, the kept form and the list without nulls
-/// refuse, as before. Catches the skip leaking into the default reading, the entry dropped from
-/// the list, or a stop the measurement does not give.
+/// An annotation whose `/Subtype` is absent, null, undefined, a number or a string, with and
+/// without an appearance stream, between two `Square`s with one. The gs reading and its stop
+/// variant keep three entries, the middle one marked `no_field` with the D5 note (`pdf.gs_reading`
+/// with an appearance stream, the drawn `pdf.gs_repair` one without) and no entry stop; the default
+/// reading, the kept form and the list without nulls refuse, as before. Catches the skip leaking
+/// into the default reading, the entry dropped from the list, or a stop the measurement does not
+/// give.
+///
 #[test]
 fn annotation_without_a_usable_subtype_stays_marked_in_the_gs_reading() {
     let form = stream("/Type /XObject /Subtype /Form /BBox [0 0 10 10]", MARK);
@@ -3473,8 +3473,8 @@ fn annotation_without_a_usable_subtype_stays_marked_in_the_gs_reading() {
     }
 }
 
-/// S1-192 T1: a page whose catalog has `/OCProperties {properties}` over the OCG 6 `ocg` and the
-/// bodies `extra` (the objects of `s1192_gen.py`).
+/// A page whose catalog has `/OCProperties {properties}` over the OCG 6 `ocg` and the bodies
+/// `extra` (the objects of `s1192_gen.py`).
 fn oc_catalog(properties: &str, ocg: &str, extra: &[(u32, &str)]) -> Vec<u8> {
     let mut list = vec![(6, ocg)];
     list.extend_from_slice(extra);
@@ -3511,12 +3511,12 @@ type OcRow = (
     &'static str,
 );
 
-/// S1-192 T1 (L1–L9, D3): the malformed `/OCProperties` parts of `design.md` G1, one row per code
-/// path. Under the gs reading and its stop variant the OCG 6 is visible as gs draws the row's case
-/// of `s1192_kinds` (`s1191_p2_catalog` for `oc_int`, `oc_loop`, `off_item_int`), with one
-/// `pdf.gs_repair` note; the default reading keeps its refusal, the text of the code before
-/// S1-192. A row is visible or hidden through the other items only if they still apply (L4, L6,
-/// L7, L8).
+/// A row is visible or hidden through the other items only if they still apply (L4, L6, L7, L8).
+///
+///
+///
+///
+///
 #[test]
 fn catalog_parts_read_as_gs() {
     let good = print_entry("[6 0 R]");
@@ -3689,8 +3689,8 @@ fn catalog_parts_read_as_gs() {
     );
 }
 
-/// S1-192 T2: a page whose catalog has `/OutputIntents {intents}`; 7 is a stream `/N 4`, 8 the
-/// dictionary `<< /N 4 >>`.
+/// A page whose catalog has `/OutputIntents {intents}`; 7 is a stream `/N 4`, 8 the dictionary
+/// `<< /N 4 >>`.
 fn intents_catalog(intents: &str) -> Vec<u8> {
     let profile = stream("/N 4", "");
     doc(
@@ -3746,11 +3746,11 @@ fn placed(doc: &Document) -> Result<Placed, String> {
     Ok((value, warnings))
 }
 
-/// S1-192 T2 (O1–O5): the malformed `/OutputIntents` parts of `design.md` G1. Under the gs reading
-/// and its stop variant an intent keeps its place, and its profile where gs takes it under
-/// `-dUsePDFX3Profile` (`s1192_kinds`: `oi_item_name_then_good`, `oi_s_str`, `oi_oci_name`), with
-/// one `pdf.gs_repair` note; the default reading keeps its refusal, the text of the code before
-/// S1-192.
+//
+//
+//
+//
+//
 #[test]
 fn output_intent_parts_read_as_gs() {
     let good = |keys: &str| {
@@ -3845,7 +3845,7 @@ fn output_intent_parts_read_as_gs() {
     }
 
     // O4 by a repeated reference: one object at two places counts at each, as O2 and the null
-    // items count (diff review P1, finding 3).
+    // items count.
     let profile = stream("/N 4", "");
     let intent = good("/S (x) /OutputConditionIdentifier (X) /DestOutputProfile 7 0 R");
     let bytes = doc(

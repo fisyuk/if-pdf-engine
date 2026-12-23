@@ -1,7 +1,7 @@
-//! Printer's keys through the separation API (brief S1-78-P3, item 9): `Options::keys` reaches the
-//! census and the render — the files of a page under a rule are the files of its twin page, byte
-//! for byte, names included, at 8 and 16 bit. The rules themselves are checked in
-//! `ifpdf-content/tests/force.rs` and `ifpdf-render/tests/keys.rs`.
+//! Printer's keys through the separation API: `Options::keys` reaches the census and the render —
+//! the files of a page under a rule are the files of its twin page, byte for byte, names included,
+//! at 8 and 16 bit. The rules themselves are checked in `ifpdf-content/tests/force.rs` and
+//! `ifpdf-render/tests/keys.rs`.
 mod util;
 
 use ifpdf_content::Force;
@@ -177,9 +177,9 @@ fn annotated(opacity: &str) -> Vec<u8> {
     ])
 }
 
-/// A PDF 2.0 annotation's `/CA` is unused since S1-263 P5-7 (ISO 32000-2 Table 166; formerly a
-/// census refusal `opaque` lifted): the files of the page equal those of its twin without `/CA`,
-/// with and without `opaque`.
+//
+//
+//
 #[test]
 fn annotation_ca_unused_equals_its_twin() {
     let page = annotated("/CA 0.5");
@@ -194,8 +194,8 @@ fn annotation_ca_unused_equals_its_twin() {
     }
 }
 
-/// T4 of S1-172 P2 (D10d): the census of the separation has the target media, so a printed
-/// `Watermark` with a valid `/FixedPrint` is placed on it, not refused before the raster.
+/// The census of the separation has the target media, so a printed `Watermark` with a
+/// valid `/FixedPrint` is placed on it, not refused before the raster.
 #[test]
 fn fixed_print_watermark_passes_the_census() {
     let form = "0 1 0 0 k 0 0 40 40 re f";
@@ -226,9 +226,9 @@ fn fixed_print_watermark_passes_the_census() {
     assert!(!run.outputs.is_empty());
 }
 
-/// T6 of S1-96 (QUEUE line 1032), since S1-263 P5: the gs repair kind that refused the page in
-/// the separation's census (an invalid operand type for `re`) is drawn with its note, as the form
-/// `Do` of itself is. Catches the CLI raster path keeping the census refusal.
+/// The gs repair kind that refused the page in the separation's census (an invalid operand type
+/// for `re`) is drawn with its note, as the form `Do` of itself is. Catches the CLI raster path
+/// keeping the census refusal.
 #[test]
 fn census_repair_kind_draws_with_its_note() {
     let content = "10 10 (x) 10 re 0 0 0 1 k /X1 Do";
@@ -268,11 +268,11 @@ fn census_repair_kind_draws_with_its_note() {
     );
 }
 
-// ---- K7: the device link (brief S1-78-P3, item 7) ---------------------------------
+// ---- K7: the device link ---------------------------------
 
-/// A page gs was measured on: the case `name` of the request `request` in
-/// `docs/tasks/S1-78-P3/method/` (media 240 × 100; objects 1–4 are the catalog, the page
-/// tree, the page and its content, the `extra` bodies follow from 5).
+//
+//
+//
 fn case(request: &str, name: &str) -> Vec<u8> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../docs/tasks/S1-78-P3/method")
@@ -445,13 +445,13 @@ fn k7_tint_link_leaves_pixels_without_ink() {
     }
 }
 
-/// The link runs on render rows, before the reducer (brief item 7): at downscale 2 the linked
-/// plates are the reducer applied to the linked plates at downscale 1. The tint link is not linear
-/// (C squared, Y = 51 where there is ink), so the two orders differ wherever a 2 × 2 block mixes
-/// ink and paper; on `flat` the fill `4 15 20 70 re` covers render rows 15–84 of a media 100 high,
-/// so the block of output row 7 holds row 14 (paper) and row 15 (ink). The reducer of the test,
-/// (Σ + ⌊N²/2⌋) div N² per plate (brief S1-78 P2b, `src/downscale.rs`), is first held against the
-/// run without the link.
+/// The link runs on render rows, before the reducer: at downscale 2 the linked plates are the
+/// reducer applied to the linked plates at downscale 1. The tint link is not linear (C squared, Y =
+/// 51 where there is ink), so the two orders differ wherever a 2 × 2 block mixes ink and paper; on
+/// `flat` the fill `4 15 20 70 re` covers render rows 15–84 of a media 100 high, so the block of
+/// output row 7 holds row 14 (paper) and row 15 (ink). The reducer of the test, (Σ + ⌊N²/2⌋) div
+/// N² per plate, is first held against the run without the link.
+///
 #[test]
 fn k7_link_runs_before_the_reducer() {
     if closed_absent("docs/tasks/S1-78-P3/method") {
@@ -533,8 +533,8 @@ fn k7_a_profile_that_is_no_link_is_refused() {
     }
 }
 
-/// Whether the closed directory `path` starts with (`docs/tasks/` or `docs/research/`) is
-/// absent, as in the public tree; if so, prints the skip line.
+/// Whether the closed directory `path` starts with is absent, as in the public tree; if
+/// so, prints the skip line.
 fn closed_absent(path: &str) -> bool {
     let dir: String = path.split_inclusive('/').take(2).collect();
     let absent = !std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

@@ -1,6 +1,6 @@
-//! S1-118 P1, D1 and the ruling on finding 1 of its diff review: the Helvetica drawn for a `Tf`
-//! whose name is not found is a repair of the rendering, no font of the document; the font scan of
-//! embedding (`-dEmbedAllFonts`) skips it.
+//! The Helvetica drawn for a `Tf` whose name is not found is a repair of the rendering, no font of
+//! the document; the font scan of embedding (`-dEmbedAllFonts`) skips it.
+//!
 
 mod embed;
 

@@ -5,7 +5,8 @@ use sha2::{Digest, Sha256};
 
 use super::{bombfonts, face, fixture, library};
 use crate::encodings::{MAC_EXPERT, MAC_ROMAN, STANDARD, SYMBOL, WIN_ANSI, ZAPF_DINGBATS};
-use crate::{agl, fontmap, scale, sfnt};
+use crate::{fontmap, scale, sfnt};
+use ifpdf_content::agl;
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -38,14 +39,16 @@ fn embedded_files_match_sums() {
             "{name}"
         );
     }
-    let agl_sums = std::fs::read_to_string(dir.join("fonts/agl/SHA256SUMS")).unwrap();
-    assert_eq!(check_sums(&agl_sums, read("fonts/agl")), 3);
-    // The sum of glyphlist.txt — from the brief (R6).
+    // The list is in `ifpdf-content`.
+    let agl = "../ifpdf-content/fonts/agl";
+    let agl_sums = std::fs::read_to_string(dir.join(agl).join("SHA256SUMS")).unwrap();
+    assert_eq!(check_sums(&agl_sums, read(agl)), 3);
+    //
     assert!(agl_sums.contains(
         "a3b2f61ced9f3644cc0d4ecde5c59df34ca286c689d9484a43a710a81c466789  glyphlist.txt"
     ));
-    // The sum of zapfdingbats.txt — of the file from the commit in `fonts/agl/UPSTREAM` (S1-74,
-    // R4).
+    // The sum of zapfdingbats.txt — of the file from the commit in `fonts/agl/UPSTREAM`.
+    //
     assert!(agl_sums.contains(
         "f6394e3cb8a447e84a1dad75d4baaf2aa7f45dc104faf369f4720e1a774ef2dc  zapfdingbats.txt"
     ));
@@ -194,8 +197,8 @@ fn encodings_against_ascii_and_latin1() {
     }
 }
 
-/// Note 3 to D.2 (brief S1-34, R2): the unused WinAnsi codes above 40 (octal) repeat `bullet` of
-/// code 225; Euro, Zcaron and zcaron (128, 142, 158) keep their former names.
+/// Note 3 to D.2: the unused WinAnsi codes above 40 (octal) repeat `bullet` of code 225; Euro,
+/// Zcaron and zcaron (128, 142, 158) keep their former names.
 #[test]
 fn winansi_note3_bullet() {
     let note3: Vec<usize> = (0o41..256)
@@ -245,8 +248,8 @@ fn mac_roman_against_lib10() {
     assert!(compared > 150, "{compared}");
 }
 
-/// The §6.2 threshold: the threshold table [`scale::bitmap_cap`] and the bounds e3/e3b (research/25
-/// §6.2).
+/// The §6.2 threshold: the threshold table [`scale::bitmap_cap`] and the bounds e3/e3b.
+///
 #[test]
 fn bitmap_threshold() {
     for ppi in [72, 150, 300, 600] {
@@ -337,8 +340,8 @@ fn decomposition_keeps_scale() {
     }
 }
 
-/// The base encodings of Type 3 in `ifpdf-content` (brief S1-18, R10) — the same Annex D tables
-/// that `encodings.py` writes here: per code of each encoding.
+/// The base encodings of Type 3 in `ifpdf-content` — the same Annex D tables that
+/// `encodings.py` writes here: per code of each encoding.
 #[test]
 fn encodings_match_content() {
     use crate::encodings::{MAC_EXPERT, MAC_ROMAN, STANDARD, SYMBOL, WIN_ANSI};
@@ -368,7 +371,7 @@ fn with_upem(mut bytes: Vec<u8>, upem: u16) -> Vec<u8> {
 }
 
 /// `pdfetest-sans.ttf` with a zero `head` box (xMin…yMax, offset 36): the FreeType face's
-/// `FontBBox` is zeros (review S1-18, N2).
+/// `FontBBox` is zeros.
 fn with_zero_head_bbox(mut bytes: Vec<u8>) -> Vec<u8> {
     let (offset, _) = sfnt::table(&bytes, b"head").unwrap().unwrap();
     bytes[offset + 36..offset + 44].fill(0);
@@ -376,7 +379,7 @@ fn with_zero_head_bbox(mut bytes: Vec<u8>) -> Vec<u8> {
 }
 
 /// `t1.pfb` with `/FontBBox {0 0 0 0}` in the clear-text part; the length is the same (spaces), the
-/// PFB segment does not change (review S1-18, N2).
+/// PFB segment does not change.
 fn with_zero_font_bbox(mut bytes: Vec<u8>) -> Vec<u8> {
     let old = b"{-200 -300 1300 1000}";
     let new = b"{0 0 0 0}            ";
@@ -415,25 +418,25 @@ fn loaded_numbers(
 
 /// The SHA-256 of the numbers of the accepted cases of `llp64_bound_is_sound` in traversal order
 /// (per case — the count of numbers and the numbers themselves, i64 LE): the output of FreeType
-/// 2.15.0 with a 64-bit `FT_Long` (macOS arm64; on `linux/386` with a 32-bit one — the same, review
-/// N5). On Windows the test thereby checks the 32-bit FreeType against the 64-bit one.
+/// 2.15.0 with a 64-bit `FT_Long` (macOS arm64; on `linux/386` with a 32-bit one — the same). On
+/// Windows the test thereby checks the 32-bit FreeType against the 64-bit one.
 const LLP64_NUMBERS: &str = "b66ccdde18eb898af0b9bda69273dca087fb15d9f550e007aaaa6802c35b5f5b";
 
-/// LLP64 (diff review S1-18, N2, N3): where the LLP64 checks are silent (the size
-/// (`crate::llp64_size`) and the glyph before loading (`glyph::Llp64` in `glyph::load`)), FreeType
-/// with a 64-bit `FT_Long` (macOS, Linux) does not exceed 32 bits either on input (the size
-/// request, the 16.16 matrix) or on output (box, offset, outline): hence the same numbers with a
-/// 32-bit `FT_Long`. The sweep — glyph matrices from 1 to 2³¹ − 1 on the diagonal and off it, at
-/// 72, 600 and 2400 ppi; the fonts — `pdfetest-sans.ttf` with upem 2048, 64, 16, 1 (at small em the
-/// outline goes beyond 2³¹ with 64 bits), OpenType-CFF, Type 1 and the same TrueType and Type 1
-/// with a zero box (N2: the glyph box is from the `NO_SCALE` load, not from `FontBBox`). Where the
-/// check rejects, the refusal `Limit { what: "llp64" }` occurs only with 32 bits. Matrix elements
-/// beyond 2³¹ exist on any platform (N3: the product in the decomposition is in Rust; through
-/// `FT_Matrix_Multiply` on LLP64 there would be none, and the 'matrix' branch would be silent).
-/// Outline points go no further than 2³⁰: `FT_Outline_Decompose` adds two points for a midpoint
-/// (review N6). The numbers of the accepted cases and the counters are pinned (`LLP64_NUMBERS`,
-/// review N5): with 32 bits the comparison 'in `i32`' always runs, and the hash checks them against
-/// 64 bits.
+/// LLP64: where the LLP64 checks are silent (the size (`crate::llp64_size`) and the glyph before
+/// loading (`glyph::Llp64` in `glyph::load`)), FreeType with a 64-bit `FT_Long` (macOS, Linux) does
+/// not exceed 32 bits either on input (the size request, the 16.16 matrix) or on output (box,
+/// offset, outline): hence the same numbers with a 32-bit `FT_Long`. The sweep — glyph matrices
+/// from 1 to 2³¹ − 1 on the diagonal and off it, at 72, 600 and 2400 ppi; the fonts —
+/// `pdfetest-sans.ttf` with upem 2048, 64, 16, 1 (at small em the outline goes beyond 2³¹ with 64
+/// bits), OpenType-CFF, Type 1 and the same TrueType and Type 1 with a zero box (N2: the glyph box
+/// is from the `NO_SCALE` load, not from `FontBBox`). Where the check rejects, the refusal `Limit {
+/// what: "llp64" }` occurs only with 32 bits. Matrix elements beyond 2³¹ exist on any platform (N3:
+/// the product in the decomposition is in Rust; through `FT_Matrix_Multiply` on LLP64 there would
+/// be none, and the 'matrix' branch would be silent). Outline points go no further than 2³⁰:
+/// `FT_Outline_Decompose` adds two points for a midpoint. The numbers of the accepted cases and the
+/// counters are pinned (`LLP64_NUMBERS`): with 32 bits the comparison 'in `i32`' always runs, and
+/// the hash checks them against 64 bits.
+///
 #[test]
 fn llp64_bound_is_sound() {
     let lib = library();
@@ -591,7 +594,7 @@ fn llp64_bound_is_sound() {
 }
 
 /// The box probe of a 32-bit `FT_Long` (Windows) is one more load of the glyph: one whose height
-/// follows the charstring operator `random` stays the same after it (brief S1-239).
+/// follows the charstring operator `random` stays the same after it.
 #[test]
 fn random_after_box_probe() {
     let fonts = [
@@ -619,10 +622,10 @@ fn random_after_box_probe() {
     }
 }
 
-/// The product of the §4.3 decomposition matrices (`scale::multiply`, review S1-18, N3) — in Rust,
-/// as FreeType's `FT_Matrix_Multiply` and `FT_MulFix` with a 64-bit `FT_Long`: with 64 bits they
-/// equal the FreeType call on any inputs, wraparound included; with 32 bits — where FreeType does
-/// not truncate (inputs, products and sums in `i32`).
+/// The product of the §4.3 decomposition matrices (`scale::multiply`) — in Rust, as FreeType's
+/// `FT_Matrix_Multiply` and `FT_MulFix` with a 64-bit `FT_Long`: with 64 bits they equal the
+/// FreeType call on any inputs, wraparound included; with 32 bits — where FreeType does not
+/// truncate (inputs, products and sums in `i32`).
 #[test]
 fn multiply_matches_freetype() {
     let values: [i64; 22] = [
@@ -725,8 +728,8 @@ fn metrics_matrix_fits_llp64() {
     }
 }
 
-/// Brief S1-78 P2a, step 2: FreeType gets the integer parts of the axes (§4.2: hx = trunc(rx·65
-/// 536) >> 16): with `-r100.5` it is 100, as with an integer 100, not 101.
+/// FreeType gets the integer parts of the axes (§4.2: hx = trunc(rx·65 536) >> 16): with
+/// `-r100.5` it is 100, as with an integer 100, not 101.
 #[test]
 fn freetype_gets_whole_resolution() {
     use crate::Resolution;

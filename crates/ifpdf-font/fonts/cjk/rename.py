@@ -1,4 +1,4 @@
-"""Name of the CJK substitution font (brief S1-41, R9 'Name'): a derivative of Noto Sans CJK JP under OFL 1.1.
+"""Name of the CJK substitution font: a derivative of Noto Sans CJK JP under OFL 1.1.
 
 Family 'PDFE CJK Sans', PostScript `PDFECJKSans-Regular` — nameID 1, 3, 4, 5, 6 in all
 records (English and Japanese). nameID 0 (copyright), 7 (trademark), 13, 14 (licence) and

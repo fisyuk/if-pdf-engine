@@ -1,15 +1,15 @@
-//! Runs of short line segments of an undashed stroke merged before the stroker (brief S1-253,
-//! step 10: a stroke of 10^5 segments across a query cost the stroker every segment and the
-//! union every piece). A run keeps its first and its last segment as they are, so every join
-//! between runs and next to curves, moves, closes and zero-length segments is the renderer's own;
-//! the vertices between them are replaced by one chord. A vertex is dropped when it lies within
-//! `eps` of the chord in default user space, the distances of the run's vertices from the chord's
-//! start grow along it, and its own turn, and the turns of the two new joins at the chord's ends,
-//! are so small that each join reaches less than `eps` beyond the offset `hw` of its segments.
-//! With butt or square caps, an open subpath keeps every vertex within `2 hw + eps` of its start
-//! or its end, so nothing new reaches a cap. The outline then differs from the renderer's by less
-//! than `2 eps` (the path moves by `eps`, a join by `eps` more) plus the flattening tolerance. The
-//! result depends on the path, the CTM, `eps`, `hw` and the cap only, not on the query.
+//! Runs of short line segments of an undashed stroke merged before the stroker (a stroke of 10^5
+//! segments across a query cost the stroker every segment and the union every piece). A run keeps
+//! its first and its last segment as they are, so every join between runs and next to curves,
+//! moves, closes and zero-length segments is the renderer's own; the vertices between them are
+//! replaced by one chord. A vertex is dropped when it lies within `eps` of the chord in default
+//! user space, the distances of the run's vertices from the chord's start grow along it, and its
+//! own turn, and the turns of the two new joins at the chord's ends, are so small that each join
+//! reaches less than `eps` beyond the offset `hw` of its segments. With butt or square caps, an
+//! open subpath keeps every vertex within `2 hw + eps` of its start or its end, so nothing new
+//! reaches a cap. The outline then differs from the renderer's by less than `2 eps` (the path
+//! moves by `eps`, a join by `eps` more) plus the flattening tolerance. The result depends on the
+//! path, the CTM, `eps`, `hw` and the cap only, not on the query.
 use crate::store::{Seg, apply};
 
 /// The largest turn (radians) of a join that may change: its miter, `hw / cos(θ / 2)` from the
@@ -144,8 +144,8 @@ pub(crate) fn lines(
         };
         at = Some((p, q));
         if q == from || near_end(subpath, q) {
-            // A segment of zero length is kept, and so are its neighbours (`research/22` §11.1);
-            // so is a vertex near a cap.
+            // A segment of zero length is kept, and so are its neighbours; so is a vertex near a
+            // cap.
             if let Some(r) = run.take() {
                 r.end(&mut out);
             }

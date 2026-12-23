@@ -1,7 +1,7 @@
-//! The substitution font for non-embedded CID fonts (brief S1-41, R7, R9): PDFE CJK Sans is a
-//! cut-down Noto Sans CJK JP (SIL OFL 1.1, `fonts/cjk/LICENSE`), TrueType, glyphs 1…30 571 empty.
-//! It lies in the binary compressed (brotli, `fonts/cjk/`) and is decompressed once per process;
-//! the bytes are a shared `Arc` for all faces.
+//! The substitution font for non-embedded CID fonts: PDFE CJK Sans is a cut-down Noto Sans CJK JP
+//! (SIL OFL 1.1, `fonts/cjk/LICENSE`), TrueType, glyphs 1…30 571 empty. It lies in the binary
+//! compressed (brotli, `fonts/cjk/`) and is decompressed once per process; the bytes are a shared
+//! `Arc` for all faces.
 
 use std::io::Read;
 use std::sync::{Arc, OnceLock};

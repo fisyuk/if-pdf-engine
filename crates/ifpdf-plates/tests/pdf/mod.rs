@@ -1,5 +1,5 @@
-//! Builders of synthetic PDFs for tests with gs (brief S1-16, A3): objects numbered from 1, one
-//! page, an xref table. Our own, not shared with `ifpdf-render` (PR5).
+//! Builders of synthetic PDFs for tests with gs: objects numbered from 1, one page, an xref
+//! table. Our own, not shared with `ifpdf-render` (PR5).
 #![allow(dead_code)]
 
 /// A document of objects; the object number is its place in the list, from 1.

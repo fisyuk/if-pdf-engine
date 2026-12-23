@@ -1,8 +1,8 @@
-//! A7 of brief S1-41 (R12): the field `cmap` of fonts — the name of a predefined CMap (and an
-//! unknown one), `Identity-H`/`-V`, `stream` for a CMap stream; for simple fonts — `null`. `corpus`
-//! (`#[ignore]`) — files of the list `PDFE_INFO_CMAP` (a line is a path): Type0 has the field,
-//! simple ones — `null`; printing 'file, font, cmap' for comparison with `pdffonts`
-//! (`measurements.md`, 'Step 2.5'); two runs are byte-equal (A8).
+//! The field `cmap` of fonts — the name of a predefined CMap (and an unknown one),
+//! `Identity-H`/`-V`, `stream` for a CMap stream; for simple fonts — `null`. `corpus` (`#[ignore]`)
+//! — files of the list `PDFE_INFO_CMAP` (a line is a path): Type0 has the field, simple ones —
+//! `null`; printing 'file, font, cmap' for comparison with `pdffonts`; two runs are byte-equal
+//! (A8).
 
 mod common;
 

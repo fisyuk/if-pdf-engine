@@ -1,4 +1,4 @@
-//! The run memory and the work accounting (brief S1-12, item 9).
+//! The run memory and the work accounting.
 //!
 //! Everything that the run has read it holds to the end of the run: the `Arc` of the parsed objects
 //! by `ObjId`, the resource categories and the found `lookup` results, the unpacked streams, the
@@ -7,12 +7,12 @@
 //! page dictionary in `/Kids` or an inherited direct `/Resources`) is counted as its own subtree.
 //! The holder is the nearest indirect object where the value lies: a `/Pages` node or an indirect
 //! `/Kids` array. The run does not charge it until it comes to it by a reference: the parse of the
-//! holder is the model's work (brief S1-31, R1–R2).
+//! holder is the model's work.
 //!
-//! The general memory rule (diff review of S1-12, the coordinator's decision): everything that the
-//! run holds from the file data is either shared per object (the key is [`Place`] or `ObjId`, no
-//! copy of a value per call) or goes into the run-wide count of what is held (`Spent::held`, limit
-//! `Limits::held`, beyond it `Limit`).
+//! The general memory rule: everything that the run holds from the file data is either shared per
+//! object (the key is [`Place`] or `ObjId`, no copy of a value per call) or goes into the run-wide
+//! count of what is held (`Spent::held`, limit `Limits::held`, beyond it `Limit`).
+//!
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -28,7 +28,7 @@ use crate::census::Feature;
 use crate::read::Reads;
 use crate::{Limits, Spent};
 
-/// What [`Memo::decode_content`] read otherwise than [`Memo::decode`] (brief S1-165, D5).
+/// What [`Memo::decode_content`] read otherwise than [`Memo::decode`].
 #[derive(Clone, Debug)]
 pub(crate) enum GsDecode {
     /// The incomplete last PNG row passed: the text of its warning.
@@ -36,10 +36,10 @@ pub(crate) enum GsDecode {
     /// The bytes decoded before a fault: the text of the error.
     Fault(String),
 }
-/// How an entry that defines nothing reads (brief S1-121, D5; ISO 32000-2 §7.3.10): a direct
-/// `null` (or a reference to a null object), a reference to an undefined object, or another value.
-/// A reference whose chain ends at a number with an in-use entry above `/Size` is `AboveSize` with
-/// that number: missing by ISO 32000-2 Table 15, where gs reads the object (S1-133 D1).
+/// How an entry that defines nothing reads (ISO 32000-2 §7.3.10): a direct `null` (or a reference
+/// to a null object), a reference to an undefined object, or another value. A reference whose
+/// chain ends at a number with an in-use entry above `/Size` is `AboveSize` with that number:
+/// missing by ISO 32000-2 Table 15, where gs reads the object.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Null {
     Direct,
@@ -81,7 +81,7 @@ const CONTEXT: usize = 4 * ENTRY;
 /// Different entries in both lists are at most `Limits::warnings`: the text carries names from the
 /// file (through `ifpdf_cos::quote`, up to 64 bytes), and without a shared limit N different names
 /// would give N entries. Beyond the limit, only a count by code, and at the end one summary entry
-/// per code (security review of S1-12, item 2).
+/// per code.
 #[derive(Default)]
 pub(crate) struct Notes {
     pub(crate) warnings: Vec<Warning>,
@@ -92,7 +92,7 @@ pub(crate) struct Notes {
     /// and a refused shape of one kind write the same text, and the refusal keeps it as its kind.
     pub(crate) refused: Vec<String>,
     /// The base texts of the refused gs repair kinds that gs `pdfwrite` never stops on
-    /// ([`Notes::lenient`]; brief S1-130, D4).
+    /// ([`Notes::lenient`]).
     pub(crate) lenient: Vec<String>,
     /// The base texts of the other refused gs repair kinds ([`Notes::strict`]): a text in both
     /// stops.
@@ -235,9 +235,9 @@ impl Notes {
     }
 }
 
-/// The place of a resource value is the memory key of the parsed one (diff review of S1-12, item
-/// 3): one object, one entry, however many contexts and names refer to it. The name enters the key
-/// only for a direct entry, where the value depends on it.
+/// The place of a resource value is the memory key of the parsed one: one object, one entry,
+/// however many contexts and names refer to it. The name enters the key only for a direct entry,
+/// where the value depends on it.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub(crate) enum Place {
     /// An indirect object (a reference in the file).
@@ -249,7 +249,10 @@ pub(crate) enum Place {
     Local(usize, Category, Name),
     /// A direct font dictionary in the `/Font` of an ExtGState, by the place of the ExtGState.
     ExtFont(Box<Place>),
-    /// The font of a `Tf` whose name is not found (D1 of S1-118): a Helvetica with
+    /// A direct value by its holder and the path in it, where no resource lookup keys it: a font of
+    /// a direct `/DR`.
+    Direct(ObjId, Box<[ifpdf_model::Step]>),
+    /// The font of a `Tf` whose name is not found: a Helvetica with
     /// `/WinAnsiEncoding` of no dictionary of the document, one per run.
     Substitute,
 }
@@ -295,8 +298,8 @@ pub(crate) enum OcPlace {
     Resource(Place),
 }
 
-/// The memory key of `visible` (brief S1-12, item 9). The name bytes are not copied (diff review of
-/// S1-12, item 9).
+/// The memory key of `visible`. The name bytes are not copied.
+///
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub(crate) enum VisibleKey {
     /// An OCG by number.
@@ -307,8 +310,8 @@ pub(crate) enum VisibleKey {
         policy: Option<Atom>,
         typed: Option<Atom>,
     },
-    /// A direct `/OCGs`, a `/VE` (the answer is by the whole of it; S1-315 D13) or something else:
-    /// the place of the entry is an object or the place of `/OC`.
+    /// A direct `/OCGs`, a `/VE` (the answer is by the whole of it) or something else: the place
+    /// of the entry is an object or the place of `/OC`.
     Place(OcPlace),
 }
 
@@ -328,7 +331,7 @@ pub(crate) enum Owner {
     Page,
     /// The stream of a form, pattern, `/AP`, or a Type 3 font, by number.
     Object(ObjId),
-    /// A direct Type 3 font dictionary by place (diff review of S1-12, item 10).
+    /// A direct Type 3 font dictionary by place.
     Font(Place),
 }
 
@@ -347,12 +350,12 @@ type Sub<'d> = Option<(ResourceCategory<'d>, Option<ObjId>)>;
 pub(crate) struct Context<'d> {
     pub(crate) resources: Resources<'d>,
     /// The category subdictionary and the flag 'the key is present while the model reads no
-    /// subdictionary': null or a reference to an undefined object (brief S1-117, D3).
+    /// subdictionary': null or a reference to an undefined object.
     categories: BTreeMap<Category, (Sub<'d>, bool)>,
-    /// Only the found names: a miss is not remembered (diff review of S1-12, item 7).
+    /// Only the found names: a miss is not remembered.
     lookups: BTreeMap<(Category, Name), (Value, Place)>,
-    /// Empty resources, `<< >>`: a form's own `/Resources` that gs reads as no value (S1-180 D1).
-    /// `resources` is then the page's, only for the paints; no category is read from it.
+    /// Empty resources, `<< >>`: a form's own `/Resources` that gs reads as no value. `resources`
+    /// is then the page's, only for the paints; no category is read from it.
     empty: bool,
 }
 
@@ -366,13 +369,13 @@ pub(crate) struct Memo<'d> {
     /// The objects read as a whole: `Parsed::items` is charged, the `Arc` stays until the end of
     /// the run.
     parsed: BTreeMap<ObjId, Arc<Parsed>>,
-    /// Foreign holders (brief S1-31, R1 (b)): from them the run took only the direct values of the
-    /// page and charged their subtrees. At most two entries, they do not go into `held` (R4).
+    /// Foreign holders: from them the run took only the direct values of the page and charged
+    /// their subtrees. At most two entries, they do not go into `held` (R4).
     foreign: BTreeSet<ObjId>,
     values: BTreeMap<ObjId, Option<Value>>,
     decoded: BTreeMap<ObjId, Arc<[u8]>>,
     /// The content streams decoded by [`Memo::decode_content`], apart from `decoded`: their bytes
-    /// differ by the incomplete last row and the prefix before a fault (brief S1-165, D5).
+    /// differ by the incomplete last row and the prefix before a fault.
     gs_decoded: BTreeMap<ObjId, (Arc<[u8]>, Option<GsDecode>)>,
     pub(crate) contexts: Vec<Context<'d>>,
     owners: BTreeMap<Owner, Option<usize>>,
@@ -384,7 +387,7 @@ pub(crate) struct Memo<'d> {
     /// The groups each `/OC` names ([`Memo::visible_in`]), as an index of `layer_sets`, by the key
     /// of `visible`.
     members: BTreeMap<VisibleKey, u32>,
-    /// The layer context sets of the run (brief S1-259 P2, D3).
+    /// The layer context sets of the run.
     layer_sets: LayerSets,
     annotations: Option<Arc<Vec<Annotation>>>,
     /// The records of the annotations the reader of [`Memo::annotations`] left undrawn, until the
@@ -394,8 +397,8 @@ pub(crate) struct Memo<'d> {
     pub(crate) objects: usize,
     /// The parse of `/Differences` of shared Type 3 encodings by object number.
     pub(crate) differences: BTreeMap<ObjId, crate::font::Differences>,
-    /// The parsed CMap streams by stream object (brief S1-41, R2): once per run, the weight goes
-    /// into `held` once; `Err` is the font refusal.
+    /// The parsed CMap streams by stream object: once per run, the weight goes into `held` once;
+    /// `Err` is the font refusal.
     pub(crate) cmaps: BTreeMap<ObjId, Result<Arc<crate::cmap::CMap>, crate::cmap::CMapFault>>,
     /// How an ICCBased profile's header is read ([`Reads::profile_header`]).
     icc: IccRead,
@@ -406,7 +409,7 @@ pub(crate) struct Memo<'d> {
     tables: BTreeMap<ObjId, Option<usize>>,
 }
 
-/// How the run reads an ICCBased space whose `/N` disagrees with its profile (brief S1-138, D6).
+/// How the run reads an ICCBased space whose `/N` disagrees with its profile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum IccRead {
     /// By `/N`, the header not read: an interpreter without the gs reading.
@@ -469,9 +472,9 @@ impl<'d> Memo<'d> {
         }
     }
 
-    /// The header of an ICCBased profile stream ([`crate::icc_header`]; brief S1-138, D6, "Where P
-    /// is read"; brief S1-252, P3h step 1): a whole decode within the run's remaining budget; the
-    /// decoded length is spent, also on an error.
+    /// The header of an ICCBased profile stream ([`crate::icc_header`]): a whole decode within the
+    /// run's remaining budget; the decoded length is spent, also on an error.
+    ///
     fn header(&mut self, value: &Value) -> IccHeader {
         let budget = self.limits.decoded.saturating_sub(self.spent.decoded);
         let (header, spent) = crate::icc_header(self.doc, value, budget);
@@ -507,8 +510,8 @@ impl<'d> Memo<'d> {
     }
 
     /// The warnings of the model result. A reader's `pdf.gs_repair` is a drawn kind: the model
-    /// writes that code only for the kinds it reads (S1-102 P2, D2), so its text is registered as
-    /// drawn and the page does not refuse for it.
+    /// writes that code only for the kinds it reads, so its text is registered as drawn and the
+    /// page does not refuse for it.
     pub(crate) fn absorb<T>(&mut self, read: Read<T>) -> T {
         for warning in read.warnings {
             if warning.code == "pdf.gs_repair" {
@@ -543,7 +546,7 @@ impl<'d> Memo<'d> {
 
     /// Touch an object: at the first touch per run its weight goes into the work, and the `Arc`
     /// stays in memory until the end of the run. Private: the holder of a direct value is touched
-    /// from outside only through [`Memo::hold`] and [`Memo::page`] (brief S1-31, R5).
+    /// from outside only through [`Memo::hold`] and [`Memo::page`].
     fn touch(&mut self, id: ObjId) -> Result<Option<Arc<Parsed>>, Error> {
         if let Some(parsed) = self.parsed.get(&id) {
             return Ok(Some(parsed.clone()));
@@ -560,10 +563,10 @@ impl<'d> Memo<'d> {
         Ok(Some(parsed))
     }
 
-    /// The indirect page object of the run of one annotation (brief S1-130, D3): its elements are
-    /// charged as at [`Memo::touch`], its bytes not, as the page's own run measured them before;
-    /// that measure, a walk of `/Annots` too, made the check of a page grow as the square of its
-    /// annotations (diff review of S1-130 P1, item 1).
+    /// The indirect page object of the run of one annotation: its elements are charged as at
+    /// [`Memo::touch`], its bytes not, as the page's own run measured them before; that measure,
+    /// a walk of `/Annots` too, made the check of a page grow as the square of its annotations.
+    ///
     pub(crate) fn page_measured(&mut self, page: &Page<'d>) -> Result<(), Error> {
         let Some(id) = page.id() else {
             return Ok(());
@@ -591,12 +594,12 @@ impl<'d> Memo<'d> {
         }
     }
 
-    /// The start of a page run (brief S1-31, R1, R5): an indirect page is its own object as a
-    /// whole; a direct page in `/Kids` is the subtree of its dictionary in the holder
-    /// [`Page::holder`]. An inherited direct `/Resources` (the page dictionary has no key of its
-    /// own, the dictionary is not an object) is also a subtree in its own holder. Empty resources
-    /// charge nothing. A page dictionary value that is a reference to a foreign holder reads it as
-    /// a whole (R1 (v)).
+    /// The start of a page run: an indirect page is its own object as a whole; a direct page in
+    /// `/Kids` is the subtree of its dictionary in the holder [`Page::holder`]. An inherited
+    /// direct `/Resources` (the page dictionary has no key of its own, the dictionary is not an
+    /// object) is also a subtree in its own holder. Empty resources charge nothing. A page
+    /// dictionary value that is a reference to a foreign holder reads it as a whole (R1 (v)).
+    ///
     pub(crate) fn page(&mut self, page: &Page<'d>) -> Result<(), Error> {
         match page.id() {
             Some(id) => {
@@ -616,9 +619,9 @@ impl<'d> Memo<'d> {
         // A reference from a page dictionary to a foreign holder (`/Annots 7 0 R`, where 7 is an
         // indirect `/Kids` array with this page) is dereferenced by the model itself, which hands
         // to the run only the direct values of the holder, and `within` does not charge them. So
-        // such a holder is read as a whole here, by any key (diff review of S1-31, S1). Except
-        // `/Parent`: the run reads nothing through it, since the model resolved inheritance at
-        // opening and the inherited part is already charged by the subtree above.
+        // such a holder is read as a whole here, by any key. Except `/Parent`: the run reads
+        // nothing through it, since the model resolved inheritance at opening and the inherited
+        // part is already charged by the subtree above.
         for (name, value) in page.dict().iter() {
             if let Object::Ref(id) = value
                 && name.as_bytes() != b"Parent"
@@ -636,7 +639,7 @@ impl<'d> Memo<'d> {
     fn subtree(&mut self, holder: ObjId, dict: &Dict) -> Result<(), Error> {
         // Defensive: [`Memo::page`] is the first call of the run, and before this place only the
         // indirect page itself can be in `parsed`, while the holder of a direct page value is an
-        // ancestor or the `/Kids` array, not the page (diff review of S1-31, M2).
+        // ancestor or the `/Kids` array, not the page.
         debug_assert!(
             !self.parsed.contains_key(&holder),
             "foreign holder {holder:?} is already read in full"
@@ -722,13 +725,13 @@ impl<'d> Memo<'d> {
         Ok(bytes)
     }
 
-    /// D5 of S1-165 (measures `s1165_main`, `cf_pngtail`, `cf_flbad`, `cf_png5`, `cf_flform`; S1-96
-    /// `s196_e1_tail`, `content_png_tail`): a page `/Contents` part or a form XObject under the gs
-    /// reading, as [`Memo::decode`] with the switches [`Work::set_tail`] and
-    /// [`Work::set_partial`] on. The incomplete last PNG row is passed, its warning returned as
-    /// [`GsDecode::Tail`] for the run's note; a fault of [`Work::fault`] gives the bytes decoded
-    /// before it with [`GsDecode::Fault`]. Cached with the kind apart from [`Memo::decode`] and
-    /// charged once; the run gives the note at every entry.
+    /// A page `/Contents` part or a form XObject under the gs reading, as [`Memo::decode`] with the
+    /// switches [`Work::set_tail`] and [`Work::set_partial`] on. The incomplete last PNG row is
+    /// passed, its warning returned as [`GsDecode::Tail`] for the run's note; a fault of
+    /// [`Work::fault`] gives the bytes decoded before it with [`GsDecode::Fault`]. Cached with the
+    /// kind apart from [`Memo::decode`] and charged once; the run gives the note at every entry.
+    ///
+    ///
     pub(crate) fn decode_content(
         &mut self,
         value: &Value,
@@ -749,8 +752,8 @@ impl<'d> Memo<'d> {
         let result = self.doc.decode(stream, budget, &mut work, |block| {
             bytes.extend_from_slice(block)
         });
-        // The bytes read from an external file, charged as [`Memo::decode`] charges them (D8 of
-        // S1-159).
+        // The bytes read from an external file, charged as [`Memo::decode`] charges them.
+        //
         let mut external = 0;
         let kind = match result {
             Ok(decoded) if decoded.image.is_none() => {
@@ -767,8 +770,8 @@ impl<'d> Memo<'d> {
             }
             Err(error) if work.fault().is_some() => Some(GsDecode::Fault(error.message)),
             // Not a D5 case: the refusals of [`Memo::decode`], its charge included, without a
-            // second decode (with one, a stream over the `decoded` limit held two buffers at the
-            // peak: diff review P1 of S1-165, DR7). Off the fault, the switches change no error.
+            // second decode (with one). Off the fault, the switches change no error.
+            //
             Ok(_) => {
                 return Err(Error {
                     kind: ErrorKind::Unsupported,
@@ -837,7 +840,7 @@ impl<'d> Memo<'d> {
         match self.absorb(read) {
             Some(resources) => {
                 let shared = match holder.dict().and_then(|dict| dict.get(b"Resources")) {
-                    // Shared by the object at the end of a reference chain (S1-131 D1).
+                    // Shared by the object at the end of a reference chain.
                     Some(Object::Ref(id)) => match self.doc.follow(*id)? {
                         Chain::End(end) => Shared::Object(end),
                         Chain::Loop(_) => Shared::Object(*id),
@@ -859,10 +862,10 @@ impl<'d> Memo<'d> {
         }
     }
 
-    /// [`Memo::resources_of`] for a form (S1-180 D1, measure `s1180_p2`, `os_form_res`): under the
-    /// gs reading an own `/Resources` that refers to a compressed object that is a single
-    /// reference, or to a chain that loops, is empty resources, `<< >>`, as gs reads it (as the
-    /// page's own, S1-131 D5 (c)); with it the start of its note. Any other failure is the error.
+    /// [`Memo::resources_of`] for a form: under the gs reading an own `/Resources` that refers to
+    /// a compressed object that is a single reference, or to a chain that loops, is empty
+    /// resources, `<< >>`, as gs reads it (as the page's own); with it the start of its note. Any
+    /// other failure is the error.
     pub(crate) fn form_resources_of(
         &mut self,
         owner: Owner,
@@ -901,8 +904,8 @@ impl<'d> Memo<'d> {
     }
 
     /// The start of the note of the reference `id` under `what` whose read failed with `error`
-    /// because gs reads it as no value (S1-131 D5, S1-180 D1): `id` names a compressed object
-    /// that is a single reference, or its chain loops. `None` for any other failure.
+    /// because gs reads it as no value: `id` names a compressed object that is a single
+    /// reference, or its chain loops. `None` for any other failure.
     pub(crate) fn unusable_text(&self, id: ObjId, error: &Error, what: &str) -> Option<String> {
         let (member, text) = self.unusable_ref(id, what)?;
         (member.is_some() == error.is_single_reference()).then_some(text)
@@ -937,11 +940,11 @@ impl<'d> Memo<'d> {
     }
 
     /// The dangling entry by which the resource dictionary of the context defines no `name` of
-    /// `category` (brief S1-117, D3), after a lookup miss: the category entry present and null or
-    /// a reference to an undefined object (the flag held with the subdictionary), or the entry for
-    /// the name present in the subdictionary (a raw get; on a miss the model read it as null or
-    /// undefined). A truly absent entry is `None`. The item is not remembered: a miss is not. The
-    /// level and the reading of the entry are its shape (brief S1-121, D5).
+    /// `category`, after a lookup miss: the category entry present and null or a reference to an
+    /// undefined object (the flag held with the subdictionary), or the entry for the name present
+    /// in the subdictionary (a raw get; on a miss the model read it as null or undefined). A truly
+    /// absent entry is `None`. The item is not remembered: a miss is not. The level and the
+    /// reading of the entry are its shape.
     pub(crate) fn dangling(
         &mut self,
         context: usize,
@@ -949,7 +952,7 @@ impl<'d> Memo<'d> {
         name: &Name,
     ) -> Result<Option<Dangle>, Error> {
         // The entry is read by reference where the lookup before has cached it: this runs at every
-        // miss of a search step (K3 of brief S1-117).
+        // miss of a search step.
         let cached = self
             .contexts
             .get(context)
@@ -974,7 +977,7 @@ impl<'d> Memo<'d> {
             return Ok(None);
         };
         let raw = match reference {
-            // Past a reference chain (S1-131 D1).
+            // Past a reference chain.
             Some(id) => self.end_value(id)?.and_then(|sub| {
                 sub.dict()
                     .and_then(|dict| dict.get(name.as_bytes()).cloned())
@@ -993,13 +996,13 @@ impl<'d> Memo<'d> {
         Ok(self.null_of(raw.as_ref())?.map(Dangle::Item))
     }
 
-    /// How a raw entry that defines nothing reads (brief S1-121, D5): `None` for an absent one.
+    /// How a raw entry that defines nothing reads: `None` for an absent one.
     pub(crate) fn null_of(&mut self, raw: Option<&Object>) -> Result<Option<Null>, Error> {
         Ok(match raw {
             None => None,
             Some(Object::Null) => Some(Null::Direct),
-            // Past a reference chain (S1-131 D1). Under the gs reading a member that is a single
-            // reference or a loop reads as a value that defines nothing (D5 (c)), as `<< >>`.
+            // Past a reference chain. Under the gs reading a member that is a single reference
+            // or a loop reads as a value that defines nothing (D5 (c)), as `<< >>`.
             Some(Object::Ref(id)) => Some(match self.end_value(*id) {
                 Ok(None) => self
                     .above_size(raw)
@@ -1014,9 +1017,9 @@ impl<'d> Memo<'d> {
     }
 
     /// The number above `/Size` that the reference `raw` leads to past a reference chain: an
-    /// in-use entry there and no object, missing by ISO 32000-2 Table 15 (S1-133 D1). `None` for
-    /// any other value, a loop and a chain whose read fails included: such a reference is no
-    /// number above `/Size`, and its error is met where its value is read.
+    /// in-use entry there and no object, missing by ISO 32000-2 Table 15. `None` for any other
+    /// value, a loop and a chain whose read fails included: such a reference is no number above
+    /// `/Size`, and its error is met where its value is read.
     pub(crate) fn above_size(&self, raw: Option<&Object>) -> Option<ObjId> {
         let Some(Object::Ref(id)) = raw else {
             return None;
@@ -1034,9 +1037,9 @@ impl<'d> Memo<'d> {
     }
 
     /// Whether gs stops reading the ExtGState `dict` at `key`, whose value is null or refers to an
-    /// undefined object (S1-245 measure `s245_gone`): at every key of its order, but at `/SMask`
-    /// only where the reference leads to a number the cross-reference table does not hold, and at
-    /// `/HT` only where the reference itself names one.
+    /// undefined object: at every key of its order, but at `/SMask` only where the reference leads
+    /// to a number the cross-reference table does not hold, and at `/HT` only where the reference
+    /// itself names one.
     pub(crate) fn stops_at_absent(&self, key: &[u8], dict: &Dict) -> bool {
         let named = dict.get(key).and_then(Object::as_ref_id);
         let at = match key {
@@ -1051,8 +1054,8 @@ impl<'d> Memo<'d> {
         at.is_some_and(|id| file.is_some_and(|file| !file.index().entries.contains_key(&id.num)))
     }
 
-    /// The object at the end of the reference chain of `id` as a value (S1-131 D1); a loop
-    /// refuses (D4).
+    /// The object at the end of the reference chain of `id` as a value; a loop refuses
+    /// (D4).
     pub(crate) fn end_value(&mut self, id: ObjId) -> Result<Option<Value>, Error> {
         match self.doc.follow(id)? {
             Chain::End(end) => self.doc.value(end),
@@ -1060,8 +1063,8 @@ impl<'d> Memo<'d> {
         }
     }
 
-    /// Whether the read of the reference `id` failed with `error` because gs reads it as no value
-    /// (S1-131 D5): `id` names a compressed object that is a single reference, or its chain loops.
+    /// Whether the read of the reference `id` failed with `error` because gs reads it as no value:
+    /// `id` names a compressed object that is a single reference, or its chain loops.
     pub(crate) fn unusable(&mut self, id: ObjId, error: &Error) -> Result<bool, Error> {
         if error.is_single_reference() {
             return Ok(self.doc.store().single_reference(id).is_some());
@@ -1069,7 +1072,7 @@ impl<'d> Memo<'d> {
         Ok(matches!(self.doc.follow(id), Ok(Chain::Loop(_))))
     }
 
-    /// The reading of the own `/Resources` entry of the stream object `id` (brief S1-121, D5).
+    /// The reading of the own `/Resources` entry of the stream object `id`.
     pub(crate) fn resources_null(&mut self, id: ObjId) -> Result<Option<Null>, Error> {
         let raw = self.doc.value(id)?.and_then(|value| {
             value
@@ -1139,8 +1142,8 @@ impl<'d> Memo<'d> {
 
     /// A resource by name and its place; none gives `None`. Only for a lookup with an event
     /// (`ops::search`, [`crate::ops::search::Probe`]). A found one is remembered, a miss is not: N
-    /// different missing names would otherwise grow the memory without a limit (diff review of
-    /// S1-12, item 7).
+    /// different missing names would otherwise grow the memory without a limit.
+    ///
     pub(crate) fn lookup(
         &mut self,
         _: crate::ops::search::Probe,
@@ -1213,9 +1216,9 @@ impl<'d> Memo<'d> {
     }
 
     /// The list of [`Memo::annotations`] read by the caller of the run of its annotation `index`
-    /// alone (brief S1-130, D3), or of the flattening census (`None`; S1-308 P2, D1): every later
-    /// call of the run takes it; only that annotation is held, all of them in the census; the
-    /// notes of the read are the caller's.
+    /// alone, or of the flattening census (`None`): every later call of the run takes it; only
+    /// that annotation is held, all of them in the census; the notes of the read are the
+    /// caller's.
     pub(crate) fn given_annotations(
         &mut self,
         list: Arc<Vec<Annotation>>,
@@ -1253,14 +1256,14 @@ impl<'d> Memo<'d> {
     }
 
     /// The `/OC` visibility for printing with memory by key; on a miss each array the model reads
-    /// goes into the work by its length, before its elements are read (S1-315 D8). `raw` is the
-    /// value as in the file; `value` is the dereferenced one; `place` is where the direct `/OC` is
-    /// written. The key is built without copying the file bytes (diff review of S1-12, item 9). A
-    /// hidden answer, a cached one included, sets [`Memo::hid`].
+    /// goes into the work by its length, before its elements are read. `raw` is the value as in
+    /// the file; `value` is the dereferenced one; `place` is where the direct `/OC` is written.
+    /// The key is built without copying the file bytes. A hidden answer, a cached one included,
+    /// sets [`Memo::hid`].
     ///
-    /// With `groups`, also the layer set of the groups the value names ([`Layers::members`];
-    /// brief S1-259 P2, D2), cached with the visibility by the same key; on a miss what the model
-    /// reads again goes into the work again. Without `groups` the set is 0, the empty one.
+    /// With `groups`, also the layer set of the groups the value names ([`Layers::members`]),
+    /// cached with the visibility by the same key; on a miss what the model reads again goes into
+    /// the work again. Without `groups` the set is 0, the empty one.
     pub(crate) fn visible(
         &mut self,
         layers: &Layers<'d>,
@@ -1313,7 +1316,7 @@ impl<'d> Memo<'d> {
         }
         let mut ids = layers.members_metered(raw, &mut |items| self.charge_oc(items))?;
         // The sort and the lookup below go over every group the value names: charged by the length
-        // as a union's copy is (diff review SR1 of S1-259 P2).
+        // as a union's copy is.
         self.charge(ids.len(), None)?;
         ids.sort_unstable();
         ids.dedup();
@@ -1332,7 +1335,7 @@ impl<'d> Memo<'d> {
     }
 
     /// The index of the layer set `ids` (sorted, without repeats); a new set is charged to `held`
-    /// by its length (brief S1-259 P2, D3).
+    /// by its length.
     fn layer_set(&mut self, ids: Vec<ObjId>) -> Result<u32, Error> {
         if ids.is_empty() {
             return Ok(0);
@@ -1367,7 +1370,7 @@ impl<'d> Memo<'d> {
         // The copy, the sort and the lookup of a new pair go over both sets, also when the union
         // is a set that exists: charged to the page's elements by their length, or a nesting of
         // contexts with `BDC /OC` of earlier groups inside later ones gives quadratically many
-        // pairs of linear work outside the page limits (diff review SR1 of S1-259 P2).
+        // pairs of linear work outside the page limits.
         let both = self.layer_groups(a).len() + self.layer_groups(b).len();
         self.charge(both, None)?;
         let mut ids: Vec<ObjId> = self.layer_groups(a).to_vec();
@@ -1390,8 +1393,8 @@ impl<'d> Memo<'d> {
     }
 }
 
-/// The layer context sets of a run (brief S1-259 P2, D3): every distinct set of groups once, as one
-/// shared `Arc`, by index; index 0 is the empty set.
+/// The layer context sets of a run: every distinct set of groups once, as one shared `Arc`, by
+/// index; index 0 is the empty set.
 struct LayerSets {
     empty: Arc<[ObjId]>,
     sets: Vec<Arc<[ObjId]>>,

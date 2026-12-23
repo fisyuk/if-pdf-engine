@@ -1,11 +1,11 @@
-//! Replacing a spot ink with process: shadings and functions (brief S1-43, R14, V7; Ilya's answer
-//! (B), decisions of the coordinator 2026-12-02). Two relations without overprint: (1) the values
-//! of the new function = g(f(t)) of the input — a composition ±1 level of 255 at 4,097 points t (a
-//! sampled function — ±2); (2) the output plates = the input on a device without the ink
-//! (`unavailable`) — the 'smooth colour' class of S1-19 (threshold 13): the renderer cuts a shading
-//! by the kind of the function (type 2/3 — not as type 4), up to 3 levels at equal function values
-//! (a deviation, `result.md`). Under overprint — the channels not identically zero = the reference,
-//! the others — a page without the shading.
+//! Replacing a spot ink with process: shadings and functions. Under overprint — the channels not
+//! identically zero = the reference, the others — a page without the shading.
+//!
+//!
+//!
+//!
+//!
+//!
 #[path = "../../ifpdf-info/tests/common/mod.rs"]
 mod common;
 mod support;
@@ -20,9 +20,9 @@ const G2: &str = "<</FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0.8 0 0.4 0
 const GS: &str = "/ExtGState <</OP <</OP true /op true /OPM 1>>>>";
 const F2: &str = "<</FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1>>";
 type Plates = Vec<Vec<(String, Vec<u8>)>>;
-/// The plate threshold for shadings — our renderer against ours (diff review of part 2, B-M5: the
-/// reviewer's measurement — up to 3–4 levels); the threshold 13 of the 'smooth colour' class
-/// (S1-19, decision of 2026-11-28) is for comparison with gs, here it would miss a sampling error.
+/// The plate threshold for shadings — our renderer against ours; the threshold 13 of the 'smooth
+/// colour' class is for comparison with gs, here it would miss a sampling error.
+///
 const SMOOTH: u8 = 4;
 
 fn convert(inks: &[&str]) -> Ticket {
@@ -95,7 +95,7 @@ fn sep(g: &str) -> String {
     format!("[/Separation /X /DeviceCMYK {g}]")
 }
 
-/// Dump for comparison with gs (`method/gs_convert.py`): `S143_DUMP=<directory>`.
+/// Dump for comparison with gs: `S143_DUMP=<directory>`.
 fn dump(input: &[u8], output: &[u8]) {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let Ok(dir) = std::env::var("S143_DUMP") else {
@@ -186,7 +186,7 @@ fn dict(bytes: &[u8], number: u32) -> ifpdf_model::Dict {
 }
 
 /// `/ColorSpace` of the shading `number` of the output; the reference is dereferenced (the
-/// converted space is one object, re-review of the diff of part 2, V-Zh2).
+/// converted space is one object).
 fn shading_space(bytes: &[u8], number: u32) -> Option<Object> {
     match dict(bytes, number).get(b"ColorSpace").cloned() {
         Some(Object::Ref(id)) => Some(object(bytes, id.num)),
@@ -256,10 +256,10 @@ fn b7_hard_stop() {
     assert_eq!(function_type(&edited.bytes, function_ref(&edited.bytes)), 4);
 }
 
-/// Diff review of part 2, B-M2: the last part of the upper stitching is a stitching, to whose last
-/// part the clipped input does not reach (input [0 0.5], boundary 0.75): the composition — a
-/// program (type 4) without an empty piece (+∞, +∞), output = the reference, the functions equal
-/// ±1.
+/// The last part of the upper stitching is a stitching, to whose last part the clipped input does
+/// not reach (input [0 0.5], boundary 0.75): the composition — a program (type 4) without an empty
+/// piece (+∞, +∞), output = the reference, the functions equal ±1.
+///
 #[test]
 fn nested_last_part_unreached() {
     let inner = "<</FunctionType 3 /Domain [0 1] /Bounds [0.75] /Encode [0 1 0 1] /Functions [\
@@ -465,12 +465,12 @@ fn b7_mesh_without_function() {
     );
 }
 
-/// Diff review of part 2, item 4, decision 3: a type 4 mesh whose f domain is narrower than the
-/// interval t of `/Decode` [0 1] (ISO 32000-1 Table 84: the domain is a superset of the interval;
-/// the input is broken, a queue line) — the renderer paints it, clamping the t of the vertices by
-/// the domain of the first f; the conversion behaves the same (the domain of the new function is
-/// the interval clamped to that domain): output = the reference `unavailable` (the smooth colour
-/// threshold). f linear and not, the domain inside and at the edge.
+/// A type 4 mesh whose f domain is narrower than the interval t of `/Decode` [0 1] (ISO 32000-1
+/// Table 84: the domain is a superset of the interval; the input is broken) — the renderer paints
+/// it, clamping the t of the vertices by the domain of the first f; the conversion behaves the
+/// same (the domain of the new function is the interval clamped to that domain): output = the
+/// reference `unavailable` (the smooth colour threshold). f linear and not, the domain inside and
+/// at the edge.
 #[test]
 fn mesh_function_domain_narrower_than_decode() {
     for (domain, n) in [("0 0.5", 1), ("0 0.5", 2), ("0.2 0.7", 1), ("0.3 2", 2)] {
@@ -531,10 +531,10 @@ fn b7_overprint_devicen_of_nonzero() {
         &plates_device(&without, &["X"]),
         &["Cyan", "Yellow", "Black"],
     );
-    // A type 4 channel is not provable zero by parsing, but the trace is — by evaluation (diff
-    // review of part 2, item 7, decisions 2 and 4): Magenta is zero in all probes — not in the
-    // trace, DeviceN [Cyan Yellow Black], as for a type 2 function; there is no 'not proven'
-    // warning.
+    // A type 4 channel is not provable zero by parsing, but the trace is — by evaluation:
+    // Magenta is zero in all probes — not in the trace, DeviceN [Cyan Yellow Black], as for a
+    // type 2 function; there is no 'not proven' warning.
+    //
     let g4 = stream(
         "/FunctionType 4 /Domain [0 1] /Range [0 1 0 1 0 1 0 1]",
         b"{ dup 0.8 mul exch dup 0 mul exch dup 0.4 mul exch 0.2 mul }",
@@ -583,9 +583,9 @@ fn nchannel_tint() -> Vec<u8> {
     )
 }
 
-/// Diff review of part 2, B-Zh2: a shading in NChannel `[/X /Cyan]` without overprint — mixing (X —
-/// by `/Colorants`, Cyan — by its own channel; ISO 32000-1 §8.6.6.5) against the reference
-/// `unavailable` with plate threshold 4 (the reviewer's measurement — 3; B-M5).
+/// A shading in NChannel `[/X /Cyan]` without overprint — mixing (X — by `/Colorants`, Cyan — by
+/// its own channel; ISO 32000-1 §8.6.6.5) against the reference `unavailable` with plate threshold
+/// 4 (B-M5).
 #[test]
 fn nchannel_shading_mix() {
     let input = page_doc(
@@ -600,12 +600,12 @@ fn nchannel_shading_mix() {
     assert!(!ink_names(&edited.bytes).contains(&"X".to_string()));
 }
 
-/// Diff review of part 2, item 4, decision 3: an NChannel with an invalid tint transform (the
-/// operator `min`, which is not in ISO 32000-1 §7.10.5) is not painted by the renderer or gs, and
-/// the mixing by `/Colorants` does not evaluate it — the conversion does not 'fix' it:
-/// `inks.malformed` with the object (a direct shading space — the shading; a resource space by
-/// reference — itself), the document as before. With a valid function the same input is converted
-/// (`nchannel_shading_mix`).
+/// An NChannel with an invalid tint transform (the operator `min`, which is not in ISO 32000-1
+/// §7.10.5) is not painted by the renderer or gs, and the mixing by `/Colorants` does not
+/// evaluate it — the conversion does not 'fix' it: `inks.malformed` with the object (a direct
+/// shading space — the shading; a resource space by reference — itself), the document as before.
+/// With a valid function the same input is converted (`nchannel_shading_mix`).
+///
 #[test]
 fn nchannel_broken_tint_malformed() {
     let broken = stream(
@@ -655,9 +655,9 @@ fn nchannel_broken_tint_malformed() {
     assert!(edit(&doc(&nchannel_tint()), &convert(&["X"])).is_ok());
 }
 
-/// Diff review of part 2, B-Zh2: the same NChannel under overprint (`OPM 1`), X has `C1 [0 0 1 0]`:
-/// the process Cyan of the mixing is not identically zero — DeviceN `[/Cyan /Yellow]`, both
-/// channels = the reference, the others — a page without the shading.
+/// The same NChannel under overprint (`OPM 1`), X has `C1 [0 0 1 0]`: the process Cyan of the
+/// mixing is not identically zero — DeviceN `[/Cyan /Yellow]`, both channels = the reference, the
+/// others — a page without the shading.
 #[test]
 fn nchannel_shading_overprint() {
     let input = page_doc(
@@ -796,10 +796,10 @@ fn dag(encode: &str, bottom: &str) -> Vec<(u32, Vec<u8>)> {
     objects
 }
 
-/// Bomb (security review of step 2.5, items 1 and 2): f — a shared DAG of 30 levels of stitchings,
-/// 3^30 pieces on expansion. 'There is a sampled function' is computed at construction (not by
-/// walking the DAG), the path of a piece — by shared links, the estimate of the program — before
-/// expansion: `pdf.limit` by the estimate, in bounded time.
+/// Bomb: f — a shared DAG of 30 levels of stitchings, 3^30 pieces on expansion. 'There is a
+/// sampled function' is computed at construction (not by walking the DAG), the path of a piece —
+/// by shared links, the estimate of the program — before expansion: `pdf.limit` by the estimate,
+/// in bounded time.
 #[test]
 fn bomb_shared_stitching_dag() {
     let mut extra = dag("0 1 0 1 0 1", F2);
@@ -813,11 +813,11 @@ fn bomb_shared_stitching_dag() {
     assert!(text.contains("estimate"), "{text}");
 }
 
-/// A shared DAG at g under overprint (security review of step 2.5, item 2): `/Encode` with zeros —
-/// the expansion into three pieces, and 'identically zero' by form walks all parts. The answer — in
-/// bounded time. The trace — by evaluation (diff review of part 2, item 7, decisions 2 and 4): g(t)
-/// = bottom(0) = 0 for all t — X is converted into nothing, a shading under overprint paints
-/// nothing and is removed (was: the channels by the form of the bottom, Cyan and Black, with zero).
+/// A shared DAG at g under overprint: `/Encode` with zeros — the expansion into three pieces, and
+/// 'identically zero' by form walks all parts. The answer — in bounded time. The trace — by
+/// evaluation: g(t) = bottom(0) = 0 for all t — X is converted into nothing, a shading under
+/// overprint paints nothing and is removed (was: the channels by the form of the bottom, Cyan and
+/// Black, with zero).
 #[test]
 fn shared_dag_zero_channels() {
     let mut extra = dag(
@@ -833,8 +833,8 @@ fn shared_dag_zero_channels() {
     assert!(codes.contains(&"inks.convert_paints_nothing"), "{codes:?}");
 }
 
-/// `/Range` of a stitching longer than 2 × the outputs (security review of step 2.5, item 1) — not
-/// an expansion path but `inks.malformed`.
+/// `/Range` of a stitching longer than 2 × the outputs — not an expansion path but
+/// `inks.malformed`.
 #[test]
 fn stitching_range_longer_than_outputs() {
     let range = "0 1 ".repeat(10_000);
@@ -846,9 +846,9 @@ fn stitching_range_longer_than_outputs() {
     assert_eq!(refused(&input, &convert(&["X"])), "inks.malformed");
 }
 
-/// Diff review of part 2, B-S1: three shadings with one f and one space X — one new function
-/// (principle 3: repeats by reference): all have `/Function` — the same reference; output = the
-/// reference.
+/// Three shadings with one f and one space X — one new function (principle 3: repeats by
+/// reference): all have `/Function` — the same reference; output = the reference.
+///
 #[test]
 fn shared_composition_one_object() {
     let space = sep(G2);
@@ -871,9 +871,9 @@ fn shared_composition_one_object() {
     assert!(refs.iter().all(|r| *r == refs[0]), "{refs:?}");
 }
 
-/// Diff review of part 2, B-S2: 50 shadings with one expensive f (type 4, 10⁵ operators in a
-/// non-executed branch) and g of type 0 — one sampled function per (f, g, domain): the
-/// `function_ops` budget is not exhausted, all have one new function.
+/// 50 shadings with one expensive f (type 4, 10⁵ operators in a non-executed branch) and g
+/// of type 0 — one sampled function per (f, g, domain): the `function_ops` budget is not
+/// exhausted, all have one new function.
 #[test]
 fn shared_f_sampled_once() {
     let mut program = String::from("{ dup 2 gt { ");
@@ -910,10 +910,10 @@ fn shared_f_sampled_once() {
     }
 }
 
-/// Diff review of part 2, B-S3 (reviewer's probe): a type 2 shading with `/Domain [0 2]`, f — type
-/// 0 with `/Domain [0 2]`, g — type 0 (sampled): the domain of the new function is the t of the
-/// shading, output = the reference ('smooth colour' class). The same with type 2 for f (a program).
-/// An array f with different domains — `function_array_own_domains`.
+/// A type 2 shading with `/Domain [0 2]`, f — type 0 with `/Domain [0 2]`, g — type 0 (sampled):
+/// the domain of the new function is the t of the shading, output = the reference ('smooth colour'
+/// class). The same with type 2 for f (a program). An array f with different domains —
+/// `function_array_own_domains`.
 #[test]
 fn sampled_f_domain_from_shading() {
     let f0 = stream(
@@ -944,12 +944,12 @@ fn sampled_f_domain_from_shading() {
     }
 }
 
-/// The domain of f does not cover the `/Domain` of the shading (decisions of the coordinator, diff
-/// review of part 2, part 3, item 1; ISO 32000-1 §8.7.4.5.3: 'Each function's domain shall be a
-/// superset of that of the shading dictionary'): the input is broken, our renderer and gs do not
-/// paint it (gs measurement 2026-12-03, `measurements.md`). The conversion — `inks.malformed` with
-/// the shading object, the document as before; for one f, an f of an array, a type 2 function and a
-/// sampled function.
+/// The domain of f does not cover the `/Domain` of the shading (ISO 32000-1 §8.7.4.5.3: 'Each
+/// function's domain shall be a superset of that of the shading dictionary'): the input is broken,
+/// our renderer and gs do not paint it (gs measurement 2026-12-03). The conversion —
+/// `inks.malformed` with the shading object, the document as before; for one f, an f of an array, a
+/// type 2 function and a sampled function.
+///
 #[test]
 fn function_domain_not_covering_malformed() {
     let devicen = "[/DeviceN [/X /Y] /DeviceCMYK 31 0 R]";
@@ -996,12 +996,12 @@ fn function_domain_not_covering_malformed() {
     }
 }
 
-/// An array f with different domains, each covers the `/Domain` of the shading (diff review of part
-/// 2, B-M3; ISO 32000-1 §7.10.1, §8.7.4.5.3): t is clamped by the `/Domain` of the shading, each f
-/// is evaluated by its own domain; output = the reference ('smooth colour' class). The first f —
-/// with a wide domain [0 1000] and N 2: the domain of the new function is the t of the shading, not
-/// the domain of the first f (otherwise sampling over [0 1000] loses the bend); the sampled
-/// function (the second f) — over its own [0 1].
+/// An array f with different domains, each covers the `/Domain` of the shading (ISO 32000-1
+/// §7.10.1, §8.7.4.5.3): t is clamped by the `/Domain` of the shading, each f is evaluated by its
+/// own domain; output = the reference ('smooth colour' class). The first f — with a wide domain [0
+/// 1000] and N 2: the domain of the new function is the t of the shading, not the domain of the
+/// first f (otherwise sampling over [0 1000] loses the bend); the sampled function (the second f) —
+/// over its own [0 1].
 #[test]
 fn function_array_own_domains() {
     let devicen = "[/DeviceN [/X /Y] /DeviceCMYK 31 0 R]";

@@ -1,4 +1,4 @@
-//! Reference planes by bands of rows (S1-75-P4a).
+//! Reference planes by bands of rows.
 //!
 //! [`PlaneRows`] opens one file of a page — a `tiffsep` plate, its composite or the
 //! channels of a `psdcmyk16` PSD — with the header checks of the whole readers
@@ -8,11 +8,11 @@
 //! Bands `[y, y + n)` are read in any order and of any height; stacked in order, they
 //! equal the whole readers byte for byte.
 //!
-//! Memory (brief P4a, R3): offsets and lengths of strips (16 bytes a strip at most) and,
-//! for each LZW plane, the largest packed strip and one unpacked strip, reserved at open
-//! and never grown. Uncompressed files and PSD are read at row offsets. A band is the
-//! caller's memory. The pixel limit of the whole readers does not apply: the limit here
-//! is `max_bytes`.
+//! Memory: offsets and lengths of strips (16 bytes a strip at most) and, for each LZW
+//! plane, the largest packed strip and one unpacked strip, reserved at open and never
+//! grown. Uncompressed files and PSD are read at row offsets. A band is the caller's
+//! memory. The pixel limit of the whole readers does not apply: the limit here is
+//! `max_bytes`.
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::fmt;

@@ -27,7 +27,7 @@ pub(crate) enum Token<'a> {
     Hex(Vec<u8>),
     Str(Vec<u8>),
     Op(&'a [u8]),
-    /// `[` and `]` (the arrays of `bfrange`, S1-86).
+    /// `[` and `]` (the arrays of `bfrange`).
     Open,
     Close,
     Other,

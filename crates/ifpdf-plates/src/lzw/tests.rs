@@ -1,10 +1,10 @@
-//! LZW oracle (brief S1-37, B3): the encoder before the run path is the reference; the new encoder
-//! gives the same stream of bytes on random strips with any cutting of the `feed` input, the same
-//! refusal at the ceiling and the same stream across the overflow of the table generation.
+//! LZW oracle: the encoder before the run path is the reference; the new encoder gives the same
+//! stream of bytes on random strips with any cutting of the `feed` input, the same refusal at the
+//! ceiling and the same stream across the overflow of the table generation.
 
 use super::*;
 
-/// The encoder before S1-37 without changes: a hash per byte, no run path.
+//
 mod oracle {
     use super::{CLEAR, Capped, EOI, Error, FIRST, LIMIT, MASK, SLOTS};
 

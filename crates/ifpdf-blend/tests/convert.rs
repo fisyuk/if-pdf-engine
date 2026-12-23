@@ -1,7 +1,7 @@
-//! Conversion of the group's space (`research/27` §6.7, §11; step 3 of brief S1-20): the link given
-//! by the caller is applied also at an equal number of process channels — for a group `/CS
-//! [/ICCBased …]` CMYK in a CMYK parent and for the same page group (measurement Z3, `iccP`,
-//! `pageP` in `crates/ifpdf-color/src/group/z3.tsv`).
+//! Conversion of the group's space: the link given by the caller is applied also at an equal number
+//! of process channels — for a group `/CS [/ICCBased …]` CMYK in a CMYK parent and for the same
+//! page group (measurement Z3, `iccP`, `pageP` in `crates/ifpdf-color/src/group/z3.tsv`).
+//!
 
 use ifpdf_blend::{
     Convert, Error, Ink, Layout, Mode, PageGroup, Params, Rect, Source, Stack, Work,

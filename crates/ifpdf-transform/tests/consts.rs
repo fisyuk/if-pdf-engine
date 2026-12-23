@@ -1,9 +1,9 @@
-//! S1-52 P1a, 'Constants' ('Principle' (b)): the written numbers against an independent lcms count
-//! — `tests/data/s152_consts.txt` — the output of `docs/tasks/S1-52/method/s152_consts.py` (lcms 2
-//! through ctypes, floating point, no optimization). The engine's plate — the K path from the link
-//! output (`quant::path_k`); the tolerance — 2/65535 ('Principle' (b)). Intents 0–3 and BPC — a
-//! plan field, the object's intent — `ri`; `override_embedded` — the `sources` profile of the same
-//! N.
+//! The engine's plate — the K path from the link output (`quant::path_k`); the tolerance — 2/65535
+//! ('Principle' (b)). Intents 0–3 and BPC — a plan field, the object's intent — `ri`;
+//! `override_embedded` — the `sources` profile of the same N.
+//!
+//!
+//!
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -447,7 +447,7 @@ fn eval(function: &ifpdf_color::function::Function, input: &[f64], outputs: usiz
     out
 }
 
-/// A per-case summary for `measurements.md`.
+//
 #[derive(Default)]
 struct Stats {
     nodes: usize,
@@ -466,14 +466,14 @@ struct Stats {
     node_de_direct: f64,
 }
 
-/// P1b constants ('Principle' (b), brief P1b, 'Checks'; the criterion — the coordinator's decision
-/// 2026-12-06, `stop.md` of S1-52): the Separation or DeviceN alternate `space` is converted; the
-/// new function at the nodes (`p1b_<case>[_m<m>]_node`) — ±1 level of path C from the level nearest
-/// to the engine's direct conversion of the same colour (P1a: `alternate … sc`, the plates of the
-/// written numbers, as the render); at the cell midpoints (`_mid`) — ≤ 128 per plate from the
-/// direct conversion (the threshold of the series m), above it — only at the ceiling with
-/// `transform.sampled`; ΔE00 against lcms — in the summary (a support, not a gate). m — the one
-/// chosen by the engine (`Report::functions`).
+/// P1b constants: the Separation or DeviceN alternate `space` is converted; the new function at the
+/// nodes (`p1b_<case>[_m<m>]_node`) — ±1 level of path C from the level nearest to the engine's
+/// direct conversion of the same colour (P1a: `alternate … sc`, the plates of the written numbers,
+/// as the render); at the cell midpoints (`_mid`) — ≤ 128 per plate from the direct conversion (the
+/// threshold of the series m), above it — only at the ceiling with `transform.sampled`; ΔE00
+/// against lcms — in the summary (a support, not a gate). m — the one chosen by the engine
+/// (`Report::functions`).
+///
 fn tint_constants(
     case: &str,
     space: &str,
@@ -544,7 +544,7 @@ fn tint_constants_at(
             // its interval (u + ½)/65535, so that reading the number from the stream (decimal
             // notation) gives the same u as the function output of the sample: at an interval
             // boundary (c = 0.4 — u = 26 214 exactly) the f32 write reads into the neighbouring u
-            // (measured, `measurements.md`). Lab — by the shortest f32 notation.
+            // (measured). Lab — by the shortest f32 notation.
             eval(&old, input, outputs)
                 .into_iter()
                 .map(|v| {
@@ -695,8 +695,8 @@ fn p1b_tint_functions() {
         )],
         &plan,
     ));
-    // An NChannel `/Colorants` entry (brief P1b, item 4: each as a Separation); its own
-    // DeviceCMYK alternate is not touched.
+    // An NChannel `/Colorants` entry (each as a Separation); its own DeviceCMYK
+    // alternate is not touched.
     far.extend(tint_constants_at(
         "col_srgb",
         "[/DeviceN [/Spot] /DeviceCMYK << /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] \
@@ -712,9 +712,9 @@ fn p1b_tint_functions() {
     assert!(far.is_empty(), "{far:#?}");
 }
 
-/// A DeviceRGB alternate under `/DefaultRGB` (§8.6.5.6; brief P1b, item 5): the same constants as
-/// for the `[/ICCBased]` alternate of the same profile (`sep_wide` in [`p1b_tint_functions`]) —
-/// rollback 6.
+/// A DeviceRGB alternate under `/DefaultRGB` (§8.6.5.6): the same constants as for the
+/// `[/ICCBased]` alternate of the same profile (`sep_wide` in [`p1b_tint_functions`]) — rollback 6.
+///
 #[test]
 fn p1b_tint_default_rgb() {
     let plan = plan(|_| {});

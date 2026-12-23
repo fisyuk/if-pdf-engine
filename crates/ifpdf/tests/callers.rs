@@ -1,9 +1,9 @@
-//! K11 — real callers (brief S1-47 P6a, item 6; `design.md`, table 'P6'): 18 rows verbatim from the
-//! sources, only files substituted. The gate: our code 0 — the output as gs (names, number of files
-//! and frames, W × H; for `pdfwrite` pages and boxes; for `inkcov` — the number of coverage lines);
-//! our code 1 — `Error: <code>:` from the 'Expectation' column; a crash — red. The gs expectations
-//! are recorded from a live run of gs 10.08.0 (the `gsref` manifest); on macOS the test checks them
-//! against gs live.
+//! K11 — real callers: 18 rows verbatim from the sources, only files substituted. The gate: our
+//! code 0 — the output as gs (names, number of files and frames, W × H; for `pdfwrite` pages and
+//! boxes; for `inkcov` — the number of coverage lines); our code 1 — `Error: <code>:` from the
+//! 'Expectation' column; a crash — red. The gs expectations are recorded from a live run of gs
+//! 10.08.0 (the `gsref` manifest); on macOS the test checks them against gs live.
+//!
 
 mod common;
 
@@ -55,7 +55,7 @@ const CASES: &[Case] = &[
     case("13", &["cmyk.pdf"], Want::Column),
     case("14", &["p12.pdf"], Want::Zero),
     case("14", &["p3.pdf"], Want::Column),
-    // Only `k` fills: conversion to gray — code 0, output as gs (S1-72 P4).
+    // Only `k` fills: conversion to gray — code 0, output as gs.
     case("15", &["cmyk.pdf"], Want::Zero),
     case("16", &["cmyk.pdf"], Want::Column),
     case("17", &["cmyk.pdf"], Want::Zero),
@@ -66,8 +66,8 @@ const fn case(row: &'static str, inputs: &'static [&'static str], want: Want) ->
     Case { row, inputs, want }
 }
 
-/// Synthetics (brief P6a, item 6): CMYK of two pages with a CropBox; `/Link` without `/AP`; RGB;
-/// 12 and 3 pages; a PS of one space; the dummy `x3def.ps`.
+/// Synthetics: CMYK of two pages with a CropBox; `/Link` without `/AP`; RGB; 12 and 3 pages; a
+/// PS of one space; the dummy `x3def.ps`.
 fn inputs(d: &Path) {
     let page = |content: u32| {
         format!(
@@ -188,7 +188,7 @@ fn side(program: &Path, row: &Row, case: &Case, inp: &Path, work: &Path) -> Seen
     seen
 }
 
-/// 'gs gave an output' (brief P6a, item 5).
+/// 'gs gave an output'.
 fn gave_output(s: &Seen, device: &str) -> bool {
     s.code == 0
         && match device {
@@ -198,7 +198,7 @@ fn gave_output(s: &Seen, device: &str) -> bool {
         }
 }
 
-/// Outputs are equal by item 5 of the brief: names, frames, W × H; pages and boxes; coverage lines.
+//
 fn same_output(a: &Seen, b: &Seen) -> bool {
     a.files == b.files
         && a.lines == b.lines

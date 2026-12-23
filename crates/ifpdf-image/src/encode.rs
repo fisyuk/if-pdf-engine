@@ -1,6 +1,6 @@
-//! Compression of a rewritten image (brief S1-56, T7): Flate with a PNG predictor, DCT with table
-//! scaling, CCITT G4, no filter; the gs AutoFilter rule (`research/24` §10.10, coordinator's
-//! decisions 6, 9, 10 in `docs/tasks/S1-56/review.md`).
+//! Compression of a rewritten image: Flate with a PNG predictor, DCT with table scaling, CCITT
+//! G4, no filter; the gs AutoFilter rule.
+//!
 //!
 //! [`Encode`] is what to write (decided by the caller); [`Encoder`] takes rows one by one and
 //! returns the data, `/Filter` and `/DecodeParms` ([`Encoded`]). The choice by class and the
@@ -176,8 +176,8 @@ pub fn unfiltered(shape: &Shape) -> bool {
 }
 
 /// Whether AutoFilter chooses at all (§10.10.1): Indexed, no (Flate); both sides of the **input,
-/// before downsampling**, not more than 64, no (Flate). The sides before downsampling are a
-/// measurement of `measurements.md`, 'Part 1, step 3': 300×300 → 60×60 is DCT.
+/// before downsampling**, not more than 64, no (Flate). The sides before downsampling are
+/// measured: 300×300 → 60×60 is DCT.
 pub fn choosable(width: u32, height: u32, indexed: bool) -> bool {
     !indexed && (width > 64 || height > 64)
 }
@@ -540,8 +540,8 @@ pub enum Verdict {
 /// downsampling. The rows are supplied as samples by [`Estimator::push`]; the stream is cut into
 /// rows of L₀ = W·n bytes, row r starts at byte r·L (L is L₀ rounded up to a multiple of 4), the
 /// last whole row is not counted. For 1, 2, 4 bits the estimator row is the same W·n samples, and
-/// the gap between rows is counted by the packed row (diff review P1, M2; `measurements.md`, 'Fixes
-/// after the diff review of P1').
+/// the gap between rows is counted by the packed row.
+///
 pub struct Estimator {
     width: usize,
     components: usize,
@@ -583,10 +583,10 @@ impl Estimator {
 
     /// The estimator row step in samples. For 8 and 16 bits it is L. For 1, 2, 4 bits: the packed
     /// row is L₀ = ⌈W·n·b/8⌉ bytes, L is L₀ up to a multiple of 4, the step is W·n + (L − L₀)·8/b
-    /// samples: the estimator row is W·n samples, the gap is the word tail of the packed row. A
-    /// measurement of the diff review of P1 (M2): gray 2 and 4 bits with downsampling ×2 and
-    /// `-dGrayImageDepth=8`: the filter choice is as gs in 240 cases of 240 (a step by samples, as
-    /// for 8 bits, gives 239 of 240); n > 1 is by the same formula, not measured.
+    /// samples: the estimator row is W·n samples, the gap is the word tail of the packed row. Gray
+    /// 2 and 4 bits with downsampling ×2 and `-dGrayImageDepth=8`: the filter choice is as gs in
+    /// 240 cases of 240 (a step by samples, as for 8 bits, gives 239 of 240); n > 1 is by the same
+    /// formula, not measured.
     fn stride(&self, bits: u8) -> usize {
         match bits {
             1 | 2 | 4 => {

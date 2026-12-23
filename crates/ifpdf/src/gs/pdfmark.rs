@@ -1,11 +1,11 @@
-//! Definition files (brief S1-86, C5; behaviour: `docs/research/33_gs_pdfa_def.md`).
+//! Definition files.
 //!
 //! A non-PDF input with a `pdfmark` token runs as a small PostScript subset: the tokens of
-//! research/33 §7 item 1, an operand stack, the operators `pdfmark def file systemdict
-//! known get cvn currentpagedevice dup pop eq if ifelse stopped cleartomark print =` and
-//! the pdfmark kinds `/DOCINFO`, `/OBJ` and `/PUT`. The run gives [`Definition`] edits,
-//! the text of `print` and `=`, and warnings; [`apply`] puts the edits into an output
-//! document. Anything outside the subset is an error with the input label and the line.
+//! such a file, an operand stack, the operators `pdfmark def file systemdict known get cvn
+//! currentpagedevice dup pop eq if ifelse stopped cleartomark print =` and the pdfmark kinds
+//! `/DOCINFO`, `/OBJ` and `/PUT`. The run gives [`Definition`] edits, the text of `print` and `=`,
+//! and warnings; [`apply`] puts the edits into an output document. Anything outside the subset is
+//! an error with the input label and the line.
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -40,7 +40,7 @@ pub struct Context<'a> {
     /// The switches before this input, in command-line order: the `systemdict` defines,
     /// `--permit-file-read`, `--permit-file-all`, `-dNOSAFER`, `-sProcessColorModel`.
     pub switches: &'a [Switch],
-    /// Current folder: relative `file` paths resolve against it (research/33 §4.2).
+    /// Current folder: relative `file` paths resolve against it.
     pub cwd: &'a Path,
 }
 
@@ -897,8 +897,8 @@ impl<'a> Machine<'a> {
         };
         let requested = normal(&self.context.cwd.join(path));
         // Symbolic links are resolved before the check and only the resolved path is
-        // read: a link in a permitted folder does not lead outside it (coordinator
-        // 2026-12-07, item 5).
+        // read: a link in a permitted folder does not lead outside it.
+        //
         let full = match std::fs::canonicalize(&requested) {
             Ok(full) => full,
             Err(e) => {
@@ -939,7 +939,7 @@ impl<'a> Machine<'a> {
 
     /// A resolved path is readable with `-dNOSAFER`, or when a resolved `--permit-file-read`
     /// or `--permit-file-all` value names it, or names a folder with a trailing `/` that
-    /// holds it (`measurements.md`, "measure pdfa_def").
+    /// holds it.
     fn permitted(&self, full: &Path) -> bool {
         let Some(permits) = &self.permits else {
             return true;
@@ -1549,7 +1549,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// E5: a name-form strategy fails in `cvn` (research/33 §3.1, run O).
+    /// E5: a name-form strategy fails in `cvn`.
     #[test]
     fn sample_with_a_name_strategy() {
         let dir = folder("name");
@@ -1600,10 +1600,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Coordinator 2026-12-07, item 4: a loop (doubling procedures, the subset has no
-    /// `repeat`) putting one file value into a stream 2^17 times, within the step limit,
-    /// ends in `limitcheck` once the stream data would pass `Limits::file_bytes`. Catches
-    /// stream data without a total cap.
+    /// A loop (doubling procedures, the subset has no `repeat`) putting one file value
+    /// into a stream 2^17 times, within the step limit, ends in `limitcheck` once the
+    /// stream data would pass `Limits::file_bytes`. Catches stream data without a total
+    /// cap.
     #[test]
     fn put_loop_is_capped() {
         let dir = folder("put-loop");
@@ -1629,9 +1629,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Diff review P1, item 1: 40 lines doubling one shared array make a value of 2^40
-    /// nodes; building it is charged per node, so the run ends in the step limit. Catches
-    /// a value built without a charge (the run then runs out of memory).
+    /// 40 lines doubling one shared array make a value of 2^40 nodes; building it is
+    /// charged per node, so the run ends in the step limit. Catches a value built without
+    /// a charge (the run then runs out of memory).
     #[test]
     fn shared_arrays_are_charged_per_node() {
         let dir = folder("shared");
@@ -1649,9 +1649,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Diff review P1, item 3: a file of more than [`STEPS`] tokens is refused by the
-    /// scanner, at the token past the limit. Catches a file tokenized in full (the run then
-    /// ends in the step limit, with that message).
+    /// A file of more than [`STEPS`] tokens is refused by the scanner, at the token past
+    /// the limit. Catches a file tokenized in full (the run then ends in the step limit,
+    /// with that message).
     #[test]
     fn scanner_caps_tokens() {
         let dir = folder("tokens");
@@ -1667,10 +1667,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Diff review P1, item 4: a `pdfmark` failing inside `stopped` leaves 2^16 operands
-    /// on the stack; 2^12 attempts (doubling procedures) pass and copy them 2^28 times in
-    /// 2^12 · 4 steps. Charged per item, the run ends in the step limit. Catches the
-    /// uncharged search and copy (the run then succeeds).
+    /// A `pdfmark` failing inside `stopped` leaves 2^16 operands on the stack; 2^12
+    /// attempts (doubling procedures) pass and copy them 2^28 times in 2^12 · 4 steps.
+    /// Charged per item, the run ends in the step limit. Catches the uncharged search and
+    /// copy (the run then succeeds).
     #[test]
     fn failed_pdfmark_attempts_are_charged() {
         let dir = folder("attempts");
@@ -1690,17 +1690,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Diff review P1, item 4: defining 2n named objects takes about twice the time of n
-    /// (under 2.5, as the bomb tests of `pdfa_levels`). Catches a linear search of the names
-    /// per `/OBJ` (3.5 to 3.6). The times are the least of `cpu_time::ROUNDS` thread-CPU samples
-    /// per size, the sizes taking turns (brief S1-106): on the wall clock the same ratio
-    /// reached 2.52 on Linux CI and 5.68 as 36 copies of this test on 18 cores (second diff
-    /// review of S1-106), past the 3.5 of the defect. On the thread CPU clock the least pair of
-    /// the twin test `ifpdf-pdfx` `escaped_names_in_one_object_are_linear` still reached 2.74
-    /// on Linux CI under four CI runs on one node (S1-158), so a ratio at or above 2.5 is
-    /// measured again, up to `cpu_time::TRIES` pairs (`cpu_time::assert_ratio_below`): a
-    /// stretch of load passes, a linear search is red on every try. The interpreter runs on
-    /// the calling thread.
+    /// Defining 2n named objects takes about twice the time of n (under 2.5, as the bomb tests
+    /// of `pdfa_levels`). Catches a linear search of the names per `/OBJ` (3.5 to 3.6). The
+    /// times are the least of `cpu_time::ROUNDS` thread-CPU samples per size, the sizes taking
+    /// turns: on the wall clock the same ratio reached 2.52 on Linux CI and 5.68 as 36 copies of
+    /// this test on 18 cores, past the 3.5 of the defect. On the thread CPU clock the least pair
+    /// of the twin test `ifpdf-pdfx` `escaped_names_in_one_object_are_linear` still reached 2.74
+    /// on Linux CI under four CI runs on one node, so a ratio at or above 2.5 is measured again,
+    /// up to `cpu_time::TRIES` pairs (`cpu_time::assert_ratio_below`): a stretch of load passes,
+    /// a linear search is red on every try. The interpreter runs on the calling thread.
+    ///
+    ///
     #[test]
     fn obj_definitions_scale_linearly() {
         let dir = folder("objs");
@@ -1724,9 +1724,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Coordinator 2026-12-07, item 5: a symbolic link in a permitted folder to a file
-    /// outside it is refused (`invalidfileaccess`), where the same bytes as a file in the
-    /// folder are read. Catches a permission check on the lexical path.
+    /// A symbolic link in a permitted folder to a file outside it is refused
+    /// (`invalidfileaccess`), where the same bytes as a file in the folder are read.
+    /// Catches a permission check on the lexical path.
     #[cfg(unix)]
     #[test]
     fn link_out_of_a_permitted_folder_is_refused() {

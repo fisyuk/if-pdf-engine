@@ -1,9 +1,9 @@
-//! Fast path of application (V5 of the diff review of step 4): a non-knockout buffer without
-//! overprint. The source alpha is one per span, so the §4 shares are computed once per pixel, and
-//! the colour by a loop over the plane, with the mode chosen before the loop; the value of the
-//! non-separable mode (§5.3) is computed in advance per pixel, from all channels. Byte for byte
-//! equal to the pixel path (`Ctx::mark` → `Ctx::composite`): test `span_equals_pixel` and the A3
-//! hashes.
+//! Fast path of application: a non-knockout buffer without overprint. The source alpha is one per
+//! span, so the §4 shares are computed once per pixel, and the colour by a loop over the plane,
+//! with the mode chosen before the loop; the value of the non-separable mode (§5.3) is computed
+//! in advance per pixel, from all channels. Byte for byte equal to the pixel path (`Ctx::mark` →
+//! `Ctx::composite`): test `span_equals_pixel` and the A3 hashes.
+//!
 
 use std::cell::Cell;
 
@@ -50,8 +50,8 @@ enum Over {
     Blend { r: i32, q: Option<i32> },
 }
 
-/// Whether the object suits the fast path: a non-knockout buffer; overprint included (brief
-/// S1-286 P1, D4).
+/// Whether the object suits the fast path: a non-knockout buffer; overprint included.
+///
 pub(crate) fn fits(knockout: bool) -> bool {
     !knockout
 }
@@ -226,10 +226,10 @@ fn mark_blend<D: Depth>(
     (differs13, lum_differs)
 }
 
-/// An overprint span (§9.2, brief S1-286 P1, D4): `Ctx::overprint` per pixel — the drawn channels
-/// (without spot colourants under OPM 1) composed with the source, the undrawn ones keep
-/// 'colourant × alpha' (step 4, off with `no_scale` or the rule `overprint_scale`); at 16 bits gs
-/// scales only up to the last drawn channel (O4). Colour and alpha planes; returns the O4 points.
+/// An overprint span (§9.2): `Ctx::overprint` per pixel — the drawn channels (without spot
+/// colourants under OPM 1) composed with the source, the undrawn ones keep 'colourant × alpha'
+/// (step 4, off with `no_scale` or the rule `overprint_scale`); at 16 bits gs scales only up to
+/// the last drawn channel (O4). Colour and alpha planes; returns the O4 points.
 fn overprint<D: Depth>(
     planes: &mut [&mut [D::S]],
     span: &Span<'_, D>,
@@ -309,8 +309,8 @@ fn overprint<D: Depth>(
     scratch.diff.iter().filter(|d| d.get()).count() as u64
 }
 
-/// An opaque Normal span (aₛ at its maximum, brief S1-286 P1, step 3): every pixel becomes the
-/// source with alpha aₛ, as the copy of `Ctx::mark` (§4); colour and alpha planes only.
+/// An opaque Normal span (aₛ at its maximum): every pixel becomes the source with alpha aₛ, as
+/// the copy of `Ctx::mark` (§4); colour and alpha planes only.
 fn opaque<D: Depth>(planes: &mut [&mut [D::S]], span: &Span<'_, D>) {
     let Span { n, fx, len, lo, .. } = *span;
     let range = fx..fx + len;
@@ -565,10 +565,10 @@ mod tests {
         span_vs_pixel::<D8>(0x5120_0b55, 4_000, |rng| rng.byte());
     }
 
-    /// The same at 16 bits (brief S1-30, R2): `mark_round` of the span sets the rounding rigidly,
-    /// the pixel path — by the rules. A grey buffer without spot colourants where the O1 branch is
-    /// possible (mode not Normal or planes), `Stack::mark` takes the pixel path — such cases are
-    /// skipped here.
+    /// The same at 16 bits: `mark_round` of the span sets the rounding rigidly, the pixel path —
+    /// by the rules. A grey buffer without spot colourants where the O1 branch is possible (mode
+    /// not Normal or planes), `Stack::mark` takes the pixel path — such cases are skipped here.
+    ///
     #[test]
     fn span_equals_pixel16() {
         span_vs_pixel::<D16>(0x5130_0b16, 4_000, |rng| match rng.next() % 8 {
@@ -579,8 +579,8 @@ mod tests {
         });
     }
 
-    /// T3 of brief S1-286 P1: the overprint span against the pixel rule `Ctx::overprint` (with
-    /// shape and group alpha, as in `Stack::mark`), byte for byte, with the whole `gs_differs`.
+    /// The overprint span against the pixel rule `Ctx::overprint` (with shape and group alpha,
+    /// as in `Stack::mark`), byte for byte, with the whole `gs_differs`.
     #[test]
     fn overprint_span_matches_ctx() {
         overprint_against_ctx::<D8>(0x5128_6031, 4_000, |rng| rng.byte());
@@ -859,8 +859,8 @@ mod tests {
             );
             assert_eq!(n13, ctx.differs[12], "case {case}: O13 count");
             counted13 += n13;
-            // Ts8 (S1-50): non-separable modes per ISO — chosen by the final rules (case `case % 19
-            // == 6` returns `ENGINE` with the gs rule).
+            // Ts8: non-separable modes per ISO — chosen by the final rules (case `case % 19 == 6`
+            // returns `ENGINE` with the gs rule).
             if !rules.luminosity_int {
                 assert_eq!(nc8, ctx.lum_differs, "case {case}: Ts8 count");
                 counted_c8 += nc8;

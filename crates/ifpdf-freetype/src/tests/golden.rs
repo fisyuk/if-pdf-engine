@@ -1,10 +1,10 @@
-//! A4 as one test (brief S1-18): the same calls on the facade (with the R4 hook) and on Homebrew
-//! FreeType through `dlopen` (macOS) — errors, cbox, `linearHoriAdvance`, metrics, outline segments
-//! and rasters with `left`/`top` are equal byte for byte; the facade's output for each case equals
-//! the reference hash in `tests/golden.txt` on all OSes. The hashes are written only from a run
-//! with a comparison against Homebrew: `PDFE_GOLDEN_WRITE=1 cargo test -p ifpdf-freetype golden`.
+//! A4 as one test: the same calls on the facade (with the R4 hook) and on Homebrew FreeType through
+//! `dlopen` (macOS) — errors, cbox, `linearHoriAdvance`, metrics, outline segments and rasters with
+//! `left`/`top` are equal byte for byte; the facade's output for each case equals the reference
+//! hash in `tests/golden.txt` on all OSes. The hashes are written only from a run with a comparison
+//! against Homebrew: `PDFE_GOLDEN_WRITE=1 cargo test -p ifpdf-freetype golden`.
 //!
-//! Cases marked `llp64` — an `FT_Long` overflow on Windows (brief, A4): a divergence there is a
+//! Cases marked `llp64` — an `FT_Long` overflow on Windows: a divergence there is a
 //! line on stderr, not a failure.
 
 use std::collections::BTreeMap;
@@ -460,7 +460,7 @@ pub(crate) fn cases(fonts: &[Font]) -> Vec<Case> {
                 }
             }
         }
-        // Overflow: a matrix at 2³¹ and a point size of 10⁵ pt (brief, A4, LLP64).
+        // Overflow: a matrix at 2³¹ and a point size of 10⁵ pt.
         let flags = if font.truetype { TT_FLAGS } else { PS_FLAGS };
         for (name, size, ppi, matrix) in [
             ("big-matrix", 12 * 64, 72, [0x7fff_0000, 0, 0, 0x7fff_0000]),
@@ -556,7 +556,7 @@ fn golden() {
     );
     assert!(
         std::env::var_os("FREETYPE_PROPERTIES").is_none(),
-        "FREETYPE_PROPERTIES is set: the Homebrew reference reads it (brief, A4)"
+        "FREETYPE_PROPERTIES is set: the Homebrew reference reads it"
     );
 
     let mut results: Vec<(String, Vec<u8>, bool)> = Vec::new();
@@ -602,7 +602,7 @@ fn golden() {
 
     if write {
         let mut text = String::from(
-            "# Эталонные хеши A4 (бриф S1-18): выход фасада, равный FreeType 2.15.0 Homebrew.\n\
+            "# Эталонные хеши: выход фасада, равный FreeType 2.15.0 Homebrew.\n\
              # Пишет `PDFE_GOLDEN_WRITE=1 cargo test -p ifpdf-freetype golden` на macOS.\n\
              # Третье поле `llp64` — переполнение FT_Long на Windows возможно.\n",
         );
@@ -627,7 +627,7 @@ fn golden() {
             .unwrap_or_else(|| panic!("{name}: not in golden.txt"));
         if &sha256_hex(bytes) != want {
             if *llp64 && cfg!(windows) {
-                eprintln!("golden: {name} — an LLP64 divergence on Windows (brief, A4)");
+                eprintln!("golden: {name} — an LLP64 divergence on Windows");
             } else {
                 failed.push(name.clone());
             }

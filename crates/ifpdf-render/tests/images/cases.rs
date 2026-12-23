@@ -1,5 +1,5 @@
-//! The A3 cases of S1-17: the table of `research/24` §9 (pages by the description 'How to read')
-//! and the families with a seed (`families.rs`).
+//
+//
 #![allow(dead_code)]
 
 #[path = "decoders.rs"]
@@ -14,12 +14,12 @@ use super::common::{Pdf, fmt, stream};
 pub enum Expect {
     /// 'Matched' with gs.
     Match,
-    /// Kind G: refused ('Ilya') before S1-263 P5, drawn since; the normal mode and the 'draft' —
-    /// 'matched'.
+    //
+    //
     Repair,
-    /// An `R7+` image kind left out with its record since S1-263 P5 (the ruling on its step 4
-    /// stop, option A): a gap where gs draws, named in its `result.md`. The file holds the own
-    /// hash; the render keeps a record, and the gs reference differs from the own.
+    /// The file holds the own hash; the render keeps a record, and the gs reference differs
+    /// from the own.
+    ///
     LeftOut,
     /// `NotReady` with a task label.
     NotReady(&'static str),
@@ -42,8 +42,8 @@ pub struct Case {
     /// JPX `colr` 16 (R11): on `tiffsep` — 'rounding', on `psdcmyk16` — 'discrepancy' with
     /// `real_maxd` ≤ 257; the file holds the own hash with the prefix `close:`.
     pub close: bool,
-    /// A seed case `PDFE_RENDER_SEED` ('G-seed…'): only comparison with gs, no rows in the file
-    /// (diff review of part 3, item 8).
+    /// A seed case `PDFE_RENDER_SEED` ('G-seed…'): only comparison with gs, no rows in the
+    /// file.
     pub gs_only: bool,
     /// An equivalent input for gs (decision of 2026-11-29 'the standard is stronger than gs'):
     /// where gs contradicts the standard, gs draws a file on which the standard and gs give the
@@ -51,14 +51,14 @@ pub struct Case {
     pub gs_pdf: Option<Vec<u8>>,
     /// The reason why there is no equivalent input: the case is drawn by the standard, gs may
     /// differ — then the file holds the own hash with the prefix `std:`; the standard is checked by
-    /// the crates' tests (`measurements.md`, 'Rules by the gs measurement against the standard').
+    /// the crates' tests.
     pub standard: Option<&'static str>,
 }
 
-/// Resolutions of pages up to 100 × 100 pt (brief A3).
+/// Resolutions of pages up to 100 × 100 pt.
 pub const PPIS: [u32; 4] = [72, 150, 300, 600];
 
-/// `Spot1` (`research/24` §9, 'How to read').
+/// `Spot1`.
 pub const SPOT1: &str = "[/Separation /Spot1 /DeviceCMYK << /FunctionType 2 /Domain [0 1] \
                          /C0 [0 0 0 0] /C1 [0 0 1 0] /N 1 >>]";
 
@@ -270,7 +270,7 @@ const K1: &str = "0 0 0 1 k";
 /// The 'by the standard' reason for `/Decode` with `/Interpolate` (I24–I27).
 const STD_INTERP: &str =
     "/Decode у выхода фильтра: фильтр gs не перестановочен с /Decode, равносильного входа нет";
-/// An R7+ kind (S1-17): left out with its record since S1-263 P5.
+//
 const R7: Expect = Expect::LeftOut;
 /// The K index `0A 32 5A 82` (§9 X1).
 const IDX: &str = "0000000A 00000032 0000005A 00000082";
@@ -311,7 +311,7 @@ impl Table {
     }
 }
 
-/// The table of `research/24` §9 (without K1–K11 and K22–K26: the decoders — in family D).
+//
 pub fn table9() -> Vec<Case> {
     let mut t = Table(Vec::new());
     let g8 = |w, h| gray(w, h, 8);
@@ -763,9 +763,9 @@ pub fn table9() -> Vec<Case> {
             &pack(&[0, 1, 2, 3], 2, 4),
         ),
     );
-    // The index after `/Decode` — to the nearest integer (ISO 32000-1 §8.6.6.3, as S7 of S1-15), gs
-    // (§3.7) — (int)(f + 0.001): X3 — 0, 0, 1, 1 (gs 0, 0, 0, 1); X4 — s·1.5/255: 0, 0, 1, 1, 1, 2
-    // (gs 0, 0, 0, 0, 1, 1). The twin — the same indices without `/Decode`.
+    // The index after `/Decode` — to the nearest integer (ISO 32000-1 §8.6.6.3), gs (§3.7) —
+    // (int)(f + 0.001): X3 — 0, 0, 1, 1 (gs 0, 0, 0, 1); X4 — s·1.5/255: 0, 0, 1, 1, 1, 2 (gs 0, 0,
+    // 0, 0, 1, 1). The twin — the same indices without `/Decode`.
     let x3 = t.add(
         "X3",
         page(
@@ -804,8 +804,8 @@ pub fn table9() -> Vec<Case> {
         )
         .pdf(),
     );
-    // A short table (gs complaint, S1-15 §4.7): an image XObject in it is drawn as gs draws it,
-    // the table padded with zeros, with the drawn note, since S1-148 D7.
+    //
+    //
     t.push(
         "X5",
         page(
@@ -1056,8 +1056,8 @@ pub fn table9() -> Vec<Case> {
         "I7",
         page("8×8", "8 0 0 8 0 0", &int(stencil(2, 2)), &bits("01/10")).pre(K1),
     );
-    // I7 with /Decode [1 0] (diff review of part 3, item 13): the enlargement — by the mask after
-    // /Decode — ones are painted.
+    // I7 with /Decode [1 0]: the enlargement — by the mask after /Decode — ones are painted.
+    //
     t.add(
         "I7d",
         page(
@@ -1263,9 +1263,9 @@ pub fn table9() -> Vec<Case> {
             &families::zlib(&families::png(&k27, 5, &[1, 2, 3, 4])),
         ),
     );
-    // K28, K30 (diff review of part 3, item 13): PNG tag 5 — the end of data; /Predictor 15 without
-    // /Columns — /Columns 1 (§6.5). G (M9: rows up to the decompression error), the 'draft' — with
-    // gs.
+    // PNG tag 5 — the end of data; /Predictor 15 without /Columns — /Columns 1 (§6.5). G (M9: rows
+    // up to the decompression error), the 'draft' — with gs.
+    //
     t.push(
         "K28",
         page(
@@ -1277,8 +1277,8 @@ pub fn table9() -> Vec<Case> {
             ),
             &families::zlib(&families::png(&k27, 5, &[0, 1, 5, 0])),
         ),
-        // The rows before the tag are drawn as gs draws them since S1-165 D6 (measure
-        // `s1165_main`, `im_png5`).
+        //
+        //
         Expect::Match,
     );
     t.push(
@@ -1292,9 +1292,9 @@ pub fn table9() -> Vec<Case> {
             ),
             &families::zlib(&families::png(&k27, 5, &[1, 2, 3, 4])),
         ),
-        // The default /Columns 1 reads sample bytes as row tags and meets a tag of 5 or more:
-        // the rows before it are drawn as gs draws them since S1-165 D6 (the `im_png5` shape
-        // of measure `s1165_main`).
+        //
+        //
+        //
         Expect::Match,
     );
     // E — broken data and dictionary.
@@ -1302,7 +1302,7 @@ pub fn table9() -> Vec<Case> {
     t.push(
         "E1",
         page("4×4", "4 0 0 4 0 0", &g8(4, 4), &e16[..10]),
-        // Short data is drawn as gs draws it since S1-96 P2 (rule R).
+        //
         Expect::Match,
     );
     let mut e2 = h("40 C0");
@@ -1317,7 +1317,7 @@ pub fn table9() -> Vec<Case> {
             &format!("{} /Filter /FlateDecode", g8(4, 4)),
             &z[..z.len() - 8],
         ),
-        // Short data is drawn as gs draws it since S1-96 P2 (rule R).
+        //
         Expect::Match,
     );
     t.push(
@@ -1333,8 +1333,8 @@ pub fn table9() -> Vec<Case> {
             "/Width 4 /Height 4 /BitsPerComponent 8",
             &[0x40; 48],
         ),
-        // An image XObject without /ColorSpace (not a mask, not JPX) is drawn as gs draws it, the
-        // page without the image, since S1-121 D2.
+        //
+        //
         Expect::Match,
     );
     t.push(
@@ -1357,8 +1357,8 @@ pub fn table9() -> Vec<Case> {
         )
         .pre(K1),
         // Table 87: with ImageMask true BitsPerComponent "shall be 1"; gs complains and draws
-        // nothing (E7). Read by the standard (brief S1-252, D2): not drawn, a `pdf.content` note,
-        // the page as gs draws it.
+        // nothing (E7). Read by the standard: not drawn, a `pdf.content` note, the page as gs
+        // draws it.
         Expect::Match,
     );
     t.push(
@@ -1375,7 +1375,7 @@ pub fn table9() -> Vec<Case> {
         .pre(K1),
         // Table 87: `/ColorSpace` is not permitted with `/ImageMask true`; gs draws it with an
         // error, a mask of one bit (E8), else an ordinary image (E9); the engine draws the same
-        // (brief S1-252 P3d, D2, R7; P3h H9): matched with gs.
+        // (P3h H9): matched with gs.
         Expect::Match,
     );
     t.push(

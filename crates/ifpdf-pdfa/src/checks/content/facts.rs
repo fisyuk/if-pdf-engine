@@ -1,4 +1,4 @@
-//! The colour facts of the P3a-2 pass (brief P3a-2, 'How', item 2; `design.md`, T60–T63, T66).
+//! The colour facts of the P3a-2 pass.
 //!
 //! - The Device colour of a stream (T60 (a), (b)): the Device operators of the lexis and the space
 //!   at painting of the census, declared before the `/Default*` substitution; only the families
@@ -159,12 +159,12 @@ pub(crate) struct Spread {
 pub(crate) struct Colors {
     /// The `/Default*` of resource dictionaries — once per dictionary.
     pub defaults: BTreeMap<ResKey, Defaults>,
-    /// The `/Default*` parses (a unit test of check 6 of brief P3a-2).
+    /// The `/Default*` parses.
     pub default_reads: u64,
     /// The Device colour of a stream for families without an independent `/Default*`: the first
     /// place and the number of places per family (the `/CS` of a group has no place).
     pub device: BTreeMap<Target, Families<Hit>>,
-    /// The streams and families whose lexis places are in [`Colors::device`] (S1-251).
+    /// The streams and families whose lexis places are in [`Colors::device`].
     pub lexed: BTreeSet<(Target, Family)>,
     /// The uses of colour objects (the category and the key of the set of used).
     pub spread: BTreeMap<(Category, Key), Spread>,
@@ -219,7 +219,7 @@ impl Colors {
 
     /// The Device operators of family `family` in the lexis of stream `target`, read with
     /// `resources`: like [`Colors::device_color`], but the places of the lexis count once a stream
-    /// and family, whatever dictionaries it is read with (S1-251).
+    /// and family, whatever dictionaries it is read with.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn lexis_color(
         &mut self,
@@ -243,8 +243,8 @@ impl Colors {
         self.device_in(used, page, target, resources, family, hit);
     }
 
-    /// A restored Device colour (brief P3a-2, 'How', item 2): the resource dictionary of the
-    /// painting stream is already parsed.
+    /// A restored Device colour: the resource dictionary of the painting stream is already
+    /// parsed.
     pub(crate) fn restored(
         &mut self,
         used: &mut BTreeMap<(Category, Key), Used>,
@@ -452,7 +452,7 @@ pub(crate) fn same_as(doc: &Document, space: &ColorSpace, entry: &Value) -> bool
 
 /// A colour selected in another stream (`set_by`): restored after the page lexis if the lexis of
 /// that stream has a Device operator of the family and the node equals the `/Default*` entry of the
-/// painting stream or of the selecting stream (brief P3a-2, 'How', item 2).
+/// painting stream or of the selecting stream.
 #[derive(Clone, Debug)]
 pub(crate) struct Pending {
     pub target: Target,
@@ -529,7 +529,7 @@ impl Painter<'_> {
         }
     }
 
-    /// The declared space of colour place `color` (brief P3a-2, 'How', item 2).
+    /// The declared space of colour place `color`.
     fn color(
         &mut self,
         color: &Color<'_>,

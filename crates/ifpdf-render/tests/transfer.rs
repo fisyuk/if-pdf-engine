@@ -1,6 +1,6 @@
-//! Page transfer (brief S1-35, A2 'render'): the own render of a page copied by `Transfer::pages`
-//! against the render of the source. The page-as-form plate tests moved to Edit with the transfer
-//! of pages as forms (S1-211).
+//! Page transfer: the own render of a page copied by `Transfer::pages` against the render of the
+//! source. The page-as-form plate tests moved to Edit with the transfer of pages as forms.
+//!
 mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -72,7 +72,7 @@ fn differ(a: &gsref::Rendered, b: &gsref::Rendered) -> (usize, u32) {
 
 const VIEW: &str = "/Type /XObject /Subtype /Form /BBox [0 0 40 20] /Resources << >>";
 
-/// Page 1 of the source copied by `Transfer::pages` (brief S1-35) into a new document.
+/// Page 1 of the source copied by `Transfer::pages` into a new document.
 fn page_copy(src: &[u8]) -> Vec<u8> {
     let source = common::open(src);
     let mut target = Document::new(Version { major: 1, minor: 7 }, &Limits::default()).unwrap();
@@ -82,7 +82,7 @@ fn page_copy(src: &[u8]) -> Vec<u8> {
     target.save(&SaveOptions::default()).unwrap().bytes.to_vec()
 }
 
-/// The own render of page 1 at 36 ppi, printable annotations (as the S1-35 stand, A6).
+/// The own render of page 1 at 36 ppi, printable annotations.
 fn own36(bytes: &[u8]) -> Result<gsref::Rendered, Error> {
     let doc = common::open(bytes);
     let page = doc.page(1).unwrap().unwrap();
@@ -91,11 +91,11 @@ fn own36(bytes: &[u8]) -> Result<gsref::Rendered, Error> {
     ifpdf_render::render(&doc, &page, &options).map(|r| common::to_gsref(&r.plates))
 }
 
-/// Brief S1-35, A2 'render' (decision 15): the plates of the own render of the copied page `pages`
-/// are equal to the plates of the source: a printable `Link` without an appearance with `/Border [0
-/// 0 0]`, an appearance with states and `NoView`. A widget without `/AP` (its own `/FT /Tx`,
-/// without `/V` and `/Parent`, `/DA` in `/AcroForm`) is not transferred by the engine (S1-63): its
-/// part of the comparison is empty.
+/// The plates of the own render of the copied page `pages` are equal to the plates of the source: a
+/// printable `Link` without an appearance with `/Border [0 0 0]`, an appearance with states and
+/// `NoView`. A widget without `/AP` (its own `/FT /Tx`, without `/V` and `/Parent`, `/DA` in
+/// `/AcroForm`) is not transferred by the engine: its part of the comparison is empty.
+///
 #[test]
 fn page_copy_plates_equal_source() {
     let bytes = pdf(
@@ -151,11 +151,11 @@ fn page_copy_plates_equal_source() {
     assert!(ink(&source, b"Black") > 0);
 }
 
-/// Brief S1-35, A2 'render' (decision 15, class 'same failure'): a printable `Link` without an
-/// appearance with a `/Border` of six items (`annotation_synth`; a solid border is drawn since
-/// S1-109 P2, the underline border of this vehicle before S1-280 P3 M5 since). Since S1-263 P5-7
-/// the kind is left out with a `render.unmodelled` record, no longer refused: the copy draws as the
-/// source, both with that record.
+/// A printable `Link` without an appearance with a `/Border` of six items (`annotation_synth`).
+///
+///
+///
+///
 #[test]
 fn page_copy_left_out_as_source() {
     let bytes = pdf(

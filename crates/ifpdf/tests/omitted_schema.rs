@@ -1,7 +1,7 @@
-//! The public lists of the records of what a page leaves out (S1-254):
-//! `docs/guide/omitted-schema.json` is the schema of the `-sifPDFOmitted` line, and the reasons
-//! table of `docs/guide/omitted.md` is `REASONS`, id and sentence. With `PDFE_DOCS_BLESS=1` the
-//! schema file is rewritten first.
+//! The public lists of the records of what a page leaves out: `docs/guide/omitted-schema.json`
+//! is the schema of the `-sifPDFOmitted` line, and the reasons table of `docs/guide/omitted.md`
+//! is `REASONS`, id and sentence. With `PDFE_DOCS_BLESS=1` the schema file is rewritten first.
+//!
 
 /// The schema file equals the schema of the line the command line writes.
 #[test]

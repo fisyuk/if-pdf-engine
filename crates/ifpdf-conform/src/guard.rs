@@ -1,6 +1,6 @@
-//! Keeping conformance (brief S1-53, R5, P2a): the claim guard on edit ([`Guard`]), writing with a
-//! re-check of the output ([`write_checked`]), the kind of edit (T31) and metadata streams without
-//! a filter (T32).
+//! Keeping conformance: the claim guard on edit ([`Guard`]), writing with a re-check of the output
+//! ([`write_checked`]), the kind of edit (T31) and metadata streams without a filter (T32).
+//!
 //!
 //! The mechanism knows no standard: dates are maintained by [`RuleSet::maintain`], a claim is
 //! dropped by [`RuleSet::drop_claim`]; here — the order of steps, the 'before' and 'after'
@@ -158,11 +158,11 @@ impl Guard {
     }
 
     /// The same guard for `doc`, another unedited document opened from the same source bytes
-    /// with the same limits, without the full "before" check again (S1-53 diff review DD7:
-    /// `pdfwrite` with `%d` opens the input once per page). The reports of [`Guard::begin`]
-    /// depend only on the document read from the source, so [`Guard::save`] gives the same
-    /// outcome as with a new `begin`. A document without a source, edited, or of other
-    /// bytes, limits or repair set gives [`GUARD`].
+    /// with the same limits, without the full "before" check again (`pdfwrite` with `%d`
+    /// opens the input once per page). The reports of [`Guard::begin`] depend only on the
+    /// document read from the source, so [`Guard::save`] gives the same outcome as with a
+    /// new `begin`. A document without a source, edited, or of other bytes, limits or repair
+    /// set gives [`GUARD`].
     pub fn reuse(&self, doc: &Document) -> Result<Guard, Error> {
         let source = unedited(doc)?;
         if source != self.source

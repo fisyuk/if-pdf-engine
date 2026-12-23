@@ -1,9 +1,9 @@
-//! Brief S1-269 P1, layer G (D0, D1, D4): the walks of an image draw's per-span rows
-//! ([`Placement::row_spans`]) run ahead on workers, and the calling thread replays them, in their
-//! order, into its own paints. Brief S1-277 P1 (D0–D4): on the one-band target without a window
-//! (S1-269's shape) every orientation goes ahead with S1-269's values; on the fill list and under a
-//! window only `Skew` draws do, per span or under the compositor (`SkewComposed`), with a larger
-//! window and chunk cap and chunks whose reservation grows.
+//! The walks of an image draw's per-span rows ([`Placement::row_spans`]) run ahead on workers, and
+//! the calling thread replays them, in their order, into its own paints.
+//!
+//!
+//!
+//!
 //!
 //! A worker walks the rows `j0..j1` of a draw over its held area at the work left at the draw's
 //! start, in chunks of consecutive rows, and records each row's paints and result ([`Rec`]). The
@@ -13,15 +13,15 @@
 //! live walk stops nowhere and paints what the record holds. Any other row walks live, as before,
 //! with no wait. Workers touch no `Device`.
 //!
-//! Brief S1-302 P1 (D4–D6), [`colors`]: the pool's other kind of work is the colour of image rows.
-//! On the fill list and under a window the row palettes of an upright or quarter-turned draw are
-//! built ahead, each worker converting through its own fork of the draw's converter, where the
-//! draw's rows are in memory, it has [`colors`]' floor of samples, and its space converts by built
-//! links alone (no tint function, no Lab). There the calling thread waits for a chunk in work.
-//! Where the row goes as one command of the compositor, the worker also makes the ink records of
-//! its entries and its index in paint order. A draw sends tickets of one kind: `Skew` draws walks,
-//! the others colours. The paints, their charges and the commands stay on the calling thread, in
-//! content order, for both kinds.
+//! The pool's other kind of work is the colour of image rows. On the fill list and under a window
+//! the row palettes of an upright or quarter-turned draw are built ahead, each worker converting
+//! through its own fork of the draw's converter, where the draw's rows are in memory, it has
+//! [`colors`]' floor of samples, and its space converts by built links alone (no tint function, no
+//! Lab). There the calling thread waits for a chunk in work. Where the row goes as one command of
+//! the compositor, the worker also makes the ink records of its entries and its index in paint
+//! order. A draw sends tickets of one kind: `Skew` draws walks, the others colours. The paints,
+//! their charges and the commands stay on the calling thread, in content order, for both kinds.
+//!
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -37,32 +37,32 @@ use crate::device::Device;
 
 pub(crate) mod colors;
 
-/// The rows of a chunk on the one-band target without a window (S1-269 D4: at most 64).
+/// The rows of a chunk on the one-band target without a window (at most 64).
 const CHUNK_ROWS: u32 = 16;
-/// The records of a chunk, at most, on the one-band target without a window (S1-269 D4).
+/// The records of a chunk, at most, on the one-band target without a window.
 const CHUNK_BYTES: u64 = 1 << 20;
 /// The records ahead of the calling thread per draw, at most, on the one-band target without a
-/// window: the fill list's window size (S1-269 D4).
+/// window: the fill list's window size.
 const WINDOW: u64 = 4 << 20;
 /// The least reservation of a chunk: a chunk reserves twice the largest chunk of its draw so far,
 /// within this and the chunk cap.
 const RESERVE_MIN: u64 = 64 << 10;
-/// G's floor in production (D4): the least measure of a draw that goes ahead. Step 6.2 of the
-/// brief (`measurements.md`): on b5-01's quick call every draw under it lost time with G (the
-/// largest such measure 68 040), every draw over it gained (the smallest 224 432); the bin edge
-/// between them.
+/// G's floor in production (D4): the least measure of a draw that goes ahead. On b5-01's quick
+/// call every draw under it lost time with G (the largest such measure 68 040), every draw over
+/// it gained (the smallest 224 432); the bin edge between them.
+///
 const FLOOR: u64 = 1 << 17;
-/// S1-277 D3: the rows of a chunk on the fill list and under a window.
+/// The rows of a chunk on the fill list and under a window.
 const NEW_ROWS: u32 = 8;
-/// S1-277 D3: the chunk cap there: 8 × (512 KiB + `size_of::<Rec>()`) stays under it, so 8 rows
-/// of up to 512 KiB as counted stay whole.
+/// The chunk cap there: 8 × (512 KiB + `size_of::<Rec>()`) stays under it, so 8 rows of up to
+/// 512 KiB as counted stay whole.
 const NEW_CAP: u64 = 5 << 20;
-/// S1-277 D3: a draw's records and reservations there, at most.
+/// A draw's records and reservations there, at most.
 const NEW_WINDOW: u64 = 32 << 20;
 
-/// The parameters of a draw's rows ahead (S1-269 D4, S1-277 D4): the target's
-/// ([`Params::BAND`], [`Params::NEW`]); an in-crate test may set its floor, rows and `wait` over
-/// them on the carrier (`device::AHEAD`).
+/// The parameters of a draw's rows ahead: the target's ([`Params::BAND`], [`Params::NEW`]); an
+/// in-crate test may set its floor, rows and `wait` over them on the carrier (`device::AHEAD`).
+///
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Params {
     /// G's floor: the least measure (the rows a draw walks times its held area's width) of a draw
@@ -76,17 +76,17 @@ pub(crate) struct Params {
     /// takes a chunk's reservation.
     pub(crate) cap: u64,
     /// Whether a chunk's reservation grows, to at most the chunk cap and within the window, where
-    /// a row's record would pass it (S1-277 D3).
+    /// a row's record would pass it.
     pub(crate) grow: bool,
-    /// Test only: [`Replay::take`] waits for its row's chunk (S1-277 D4); false in production.
+    /// Test only: [`Replay::take`] waits for its row's chunk; false in production.
     pub(crate) wait: bool,
-    /// Test only: a worker of a draw's row colours panics at this row (S1-302 T6).
+    /// Test only: a worker of a draw's row colours panics at this row.
     #[cfg(test)]
     pub(crate) fault: Option<u32>,
 }
 
 impl Params {
-    /// S1-269's values: the one-band target without a window.
+    /// The one-band target without a window.
     pub(crate) const BAND: Params = Params {
         floor: FLOOR,
         rows: CHUNK_ROWS,
@@ -97,7 +97,7 @@ impl Params {
         #[cfg(test)]
         fault: None,
     };
-    /// S1-277 D3: the fill list and the targets under a window.
+    /// The fill list and the targets under a window.
     pub(crate) const NEW: Params = Params {
         floor: FLOOR,
         rows: NEW_ROWS,
@@ -138,13 +138,13 @@ pub(crate) struct Counts {
     pub(crate) sent: [u64; 3],
     /// The rows replayed from a record.
     pub(crate) replayed: u64,
-    /// The rows `SkewComposed` replayed from a record (S1-277 D4), among `replayed`.
+    /// The rows `SkewComposed` replayed from a record, among `replayed`.
     pub(crate) composed: u64,
     /// The rows the workers met past their chunk's reservation, which walk live.
     pub(crate) past: u64,
     /// The most bytes a chunk's records reached over its reservation while built.
     pub(crate) over: u64,
-    /// The image rows whose colours came from a worker (S1-302, [`colors`]).
+    /// The image rows whose colours came from a worker.
     pub(crate) colors: u64,
     /// The live bytes at the last look for room ([`room`]).
     pub(crate) live: u64,
@@ -217,14 +217,14 @@ pub(crate) fn spans(
     }
 }
 
-/// A draw's rows ahead, if it goes ahead (S1-269 D1 "Which draws", D4; S1-277 D0, D1, D3): a
-/// target with workers, rows to walk, on a target other than the one-band one without a window a
-/// `Skew` draw, a measure at G's floor at least, and the room under `limits.memory` above the live
-/// bytes. The room is the most G holds for the draw, so that the records, which enter no limit
-/// check, move no refusal (S1-277 P2 D4): the window and one chunk cap a worker,
-/// `params.window + workers × params.cap` (on the one-band target without a window 4 MiB +
-/// `workers` × 1 MiB). The caller checks the draw's own exclusions (a row command, a Flate
-/// restart index).
+/// A draw's rows ahead, if it goes ahead: a target with workers, rows to walk, on a target other
+/// than the one-band one without a window a `Skew` draw, a measure at G's floor at least, and the
+/// room under `limits.memory` above the live bytes. The room is the most G holds for the draw, so
+/// that the records, which enter no limit check, move no refusal: the window and one chunk cap a
+/// worker, `params.window + workers × params.cap` (on the one-band target without a window 4 MiB +
+/// `workers` × 1 MiB). The caller checks the draw's own exclusions (a row command, a Flate restart
+/// index).
+///
 pub(crate) fn start(
     dev: &mut Device<'_>,
     placement: &Placement,
@@ -235,8 +235,8 @@ pub(crate) fn start(
     if workers == 0 || j0 >= j1 || held.is_empty() {
         return None;
     }
-    // S1-277 D0, D1: S1-269's rules on the one-band target without a window; elsewhere `Skew`
-    // draws only.
+    //
+    //
     let band = dev.ahead_band();
     if !band && placement.orientation != Orientation::Skew {
         return None;
@@ -246,7 +246,7 @@ pub(crate) fn start(
     if u64::from(j1 - j0).saturating_mul(width) < params.floor {
         return None;
     }
-    // S1-277 D3, P2 D4: the room is the most G holds, the window and one chunk cap a worker.
+    // The room is the most G holds, the window and one chunk cap a worker.
     let need = (params.window).saturating_add((workers as u64).saturating_mul(params.cap));
     if !room(dev, need) {
         return None;
@@ -273,7 +273,7 @@ pub(crate) fn start(
 }
 
 /// Whether `limits.memory` leaves `need` bytes above the live ones: what a draw's workers hold
-/// enters no limit check, so with this room it moves no refusal (S1-277 P2 D4, S1-302 D6).
+/// enters no limit check, so with this room it moves no refusal.
 fn room(dev: &mut Device<'_>, need: u64) -> bool {
     let live = dev.memory_now().saturating_add(dev.images.held);
     dev.ahead.counts.live = live;
@@ -281,7 +281,7 @@ fn room(dev: &mut Device<'_>, need: u64) -> bool {
 }
 
 /// The end of a draw's rows ahead: its records freed, its workers' chunks dropped, its replays
-/// counted, among `composed` too where its rows went through `SkewComposed` (S1-277 D4).
+/// counted, among `composed` too where its rows went through `SkewComposed`.
 pub(crate) fn end(dev: &mut Device<'_>, replay: Option<Replay>, composed: bool) {
     if let Some(replay) = replay {
         let counts = &mut dev.ahead.counts;
@@ -310,8 +310,8 @@ impl Call {
         }
     }
 
-    /// The parameters of a draw (S1-277 D0, D4): S1-269's on the one-band target without a window
-    /// (`band`), D3's elsewhere; a test's floor, rows and `wait` over them.
+    //
+    //
     fn params(&self, band: bool) -> Params {
         let target = match band {
             true => Params::BAND,
@@ -393,7 +393,7 @@ struct Jobs {
 impl Pool {
     fn new(workers: usize) -> Pool {
         let queue = Arc::new(Queue::default());
-        // The workers take the calling thread's priority class (brief S1-220).
+        // The workers take the calling thread's priority class.
         let class = ifpdf_host::ThreadClass::current();
         let threads = (0..workers)
             .filter_map(|_| {
@@ -470,7 +470,7 @@ pub(crate) struct Draw {
     /// Room in the window, a chunk ended, or the draw's end.
     room: Condvar,
     /// Test only: the barrier the workers pass after taking their first chunk's reservation and
-    /// before walking a row (S1-277, T2 (ii)).
+    /// before walking a row.
     #[cfg(test)]
     barrier: Option<std::sync::Barrier>,
 }
@@ -594,7 +594,7 @@ impl Job for Draw {
             let walked = catch_unwind(AssertUnwindSafe(|| self.chunk(k, &mut reserve, queue)));
             let mut state = lock(&self.state);
             state.reserved = state.reserved.saturating_sub(reserve);
-            // S1-277 D4: every chunk taken ends, cut, refused or panicked, so a wait never hangs.
+            // Every chunk taken ends, cut, refused or panicked, so a wait never hangs.
             if self.wait {
                 state.ended.insert(k);
             }
@@ -616,9 +616,9 @@ impl Job for Draw {
 }
 
 impl Draw {
-    /// S1-277 D3: a chunk's reservation `reserve` doubled, to at most the chunk cap, where the
-    /// draw's records and reservations with the growth stay within the window; false where it
-    /// does not grow (growth off, at the cap, or no room in the window). No wait.
+    /// A chunk's reservation `reserve` doubled, to at most the chunk cap, where the draw's
+    /// records and reservations with the growth stay within the window; false where it does
+    /// not grow (growth off, at the cap, or no room in the window). No wait.
     fn grow(&self, reserve: &mut u64) -> bool {
         if !self.grow {
             return false;
@@ -648,11 +648,11 @@ impl Draw {
     /// `reserve` and bytes over it counted in `queue`. Where a row's record would pass `reserve`,
     /// the reservation grows ([`Draw::grow`]) before the bound stops the row.
     ///
-    /// A row's record is bounded while it is built (the coordinator's ruling on G's memory
-    /// bound): its paints grow only within the room the chunk's reservation leaves, so a row
-    /// stretched over many device rows holds no more than `reserve` at any moment. A row the
-    /// bound stops is not recorded: the chunk ends before it and the calling thread walks it live.
-    /// A row with no room for its [`Rec`] is not walked.
+    /// A row's record is bounded while it is built: its paints grow only within the room the
+    /// chunk's reservation leaves, so a row stretched over many device rows holds no more than
+    /// `reserve` at any moment. A row the bound stops is not recorded: the chunk ends before it
+    /// and the calling thread walks it live. A row with no room for its [`Rec`] is not walked.
+    ///
     fn chunk(&self, k: u32, reserve: &mut u64, queue: &Queue) -> (Chunk, u64) {
         const PAINT: u64 = size_of::<Paint>() as u64;
         const REC: u64 = size_of::<Rec>() as u64;
@@ -771,7 +771,7 @@ impl Replay {
     }
 
     /// The record of row `j` where it is ready and its result is `Ok(done)` with `done` ≤ `left`.
-    /// With `wait` (S1-277 D4, tests) a row inside `j0..j1` first waits for its chunk.
+    /// With `wait` a row inside `j0..j1` first waits for its chunk.
     pub(crate) fn take(&mut self, j: u32, left: u64) -> Option<&Rec> {
         self.pass(j);
         if self.draw.wait && self.held.is_none() && (self.draw.j0..self.draw.j1).contains(&j) {
@@ -790,8 +790,8 @@ impl Replay {
         }
     }
 
-    /// Test only (S1-277 D4 `wait`): row `j`'s chunk waited for until it is made or its walk
-    /// ended otherwise, or the draw stops or the call is cancelled; then taken where it was made.
+    /// Test only: row `j`'s chunk waited for until it is made or its walk ended otherwise, or the
+    /// draw stops or the call is cancelled; then taken where it was made.
     fn wait(&mut self, j: u32) {
         let draw = &*self.draw;
         let Some(k) = draw.chunk_of(j) else {
@@ -862,7 +862,7 @@ mod tests {
         image_doc_with(size, content, w, h, "")
     }
 
-    /// S1-277: [`image_doc`]'s file whose page resources also hold the ExtGState `/G`, `/ca 0.5`.
+    /// [`image_doc`]'s file whose page resources also hold the ExtGState `/G`, `/ca 0.5`.
     fn image_doc_gs(size: &str, content: &str, w: usize, h: usize) -> ifpdf_model::Document {
         image_doc_with(size, content, w, h, " /ExtGState << /G << /ca 0.5 >> >>")
     }
@@ -958,8 +958,8 @@ mod tests {
         render_params(doc, options, Params::TEST)
     }
 
-    /// S1-277: a render of the page of `doc` under `options` with the test parameters `params`
-    /// over the target's, as [`render`]'s.
+    /// A render of the page of `doc` under `options` with the test parameters `params` over
+    /// the target's, as [`render`]'s.
     fn render_params(
         doc: &ifpdf_model::Document,
         options: &crate::Options,
@@ -1024,9 +1024,9 @@ mod tests {
     }
 
     /// T1c: from a thread at `QOS_CLASS_UTILITY`, a one-band skew image page at threads 4 with the
-    /// test parameters: G's workers run, each at the caller's class (S1-220). In a child process
-    /// of its own, as `workers_take_the_caller_class`. Rollback R8 (G's worker without `apply`):
-    /// fails.
+    /// test parameters: G's workers run, each at the caller's class. In a child process of its
+    /// own, as `workers_take_the_caller_class`. Rollback R8 (G's worker without `apply`): fails.
+    ///
     #[cfg(target_os = "macos")]
     #[test]
     fn workers_take_the_caller_class() {
@@ -1167,15 +1167,15 @@ mod tests {
         }
     }
 
-    /// The coordinator's ruling on G's memory bound: a page of 200 × 6 000 device pixels (10 ×
-    /// 300 pt at 1 440 ppi, one band) with an image of 3 rows of 128 columns, each row over 1 960
-    /// device rows and 160 device columns: 1 960 × 128 paints a row, about 4 MB of records, past
-    /// [`CHUNK_BYTES`]. At threads 4 with the test parameters the draw goes ahead, a worker meets
-    /// a row past its chunk's reservation, no record grows past its chunk's reservation while it
-    /// is built, and the plates equal those of threads 1, which walks every row live. Also a
-    /// chunk whose first row leaves less room than a [`Rec`] under its reservation ends before
-    /// its next row (the diff review). Rollbacks (the bound removed, every paint recorded; a row
-    /// walked with no room for its `Rec`): fail.
+    /// A page of 200 × 6 000 device pixels (10 × 300 pt at 1 440 ppi, one band) with an image of
+    /// 3 rows of 128 columns, each row over 1 960 device rows and 160 device columns: 1 960 × 128
+    /// paints a row, about 4 MB of records, past [`CHUNK_BYTES`]. At threads 4 with the test
+    /// parameters the draw goes ahead, a worker meets a row past its chunk's reservation, no
+    /// record grows past its chunk's reservation while it is built, and the plates equal those of
+    /// threads 1, which walks every row live. Also a chunk whose first row leaves less room than
+    /// a [`Rec`] under its reservation ends before its next row. Rollbacks (the bound removed,
+    /// every paint recorded; a row walked with no room for its `Rec`): fail.
+    ///
     #[test]
     fn a_row_past_its_reservation_walks_live() {
         let doc = image_doc("10 300", "q 8 0 0 294 1 3 cm /Im Do Q", 128, 3);
@@ -1234,8 +1234,8 @@ mod tests {
         );
     }
 
-    /// S1-277: `f` on a thread of its own within `seconds`, as `list.rs`'s tests' `within`: a
-    /// hang is a test failure.
+    /// `f` on a thread of its own within `seconds`, as `list.rs`'s tests' `within`: a hang is
+    /// a test failure.
     fn within<T: Send + 'static>(seconds: u64, f: impl FnOnce() -> T + Send + 'static) -> T {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -1252,21 +1252,21 @@ mod tests {
         }
     }
 
-    /// S1-277 T1: the new targets replay. 300 × 300 pt pages at 72 ppi with `band_rows` 16 take
-    /// the fill list at threads 1 and 4 alike; each case at threads 4 with the test parameters and
-    /// `wait` gives the plates and errors of threads 1, and with `wait` the replays are fixed by
-    /// the input. (a) On the list the `Skew` page's per-span draw is sent and replays, the
-    /// `Portrait` and `Landscape` pages' draws are not sent; (b) the `Skew` image under `/ca 0.5`
-    /// takes `SkewComposed`, is sent and replays there; (c) so under a window cutting the image's
-    /// box on all four sides (`rows_meeting(held)`, `skew_owed`); (d) (b) at half the work of its
-    /// full render refuses as threads 1, and at the need of that refusal one row more replays;
-    /// (e) on one band under a window holding every page row
-    /// and cutting each image's box on its left and right sides (a window that holds fewer page
-    /// rows takes the fill list), the `Skew` draw is sent and replays, the `Portrait` one is not.
-    /// Rollbacks R1 (`SkewComposed` replays row j + 1's record): (b) fails; R2 (its call site
-    /// takes with `u64::MAX` as `left`): (d); R3 (no workers under a window): (c); R4 (`Portrait`
-    /// and `Landscape` sent on the new targets): (a); R7 (one band under a window on S1-269's
-    /// rules): (e).
+    /// The new targets replay. 300 × 300 pt pages at 72 ppi with `band_rows` 16 take the fill list
+    /// at threads 1 and 4 alike; each case at threads 4 with the test parameters and `wait` gives
+    /// the plates and errors of threads 1, and with `wait` the replays are fixed by the input. (a)
+    /// On the list the `Skew` page's per-span draw is sent and replays, the `Portrait` and
+    /// `Landscape` pages' draws are not sent; (b) the `Skew` image under `/ca 0.5` takes
+    /// `SkewComposed`, is sent and replays there; (c) so under a window cutting the image's box on
+    /// all four sides (`rows_meeting(held)`, `skew_owed`); (d) (b) at half the work of its full
+    /// render refuses as threads 1, and at the need of that refusal one row more replays; (e) on
+    /// one band under a window holding every page row and cutting each image's box on its left and
+    /// right sides (a window that holds fewer page rows takes the fill list), the `Skew` draw is
+    /// sent and replays, the `Portrait` one is not. Rollbacks R1 (`SkewComposed` replays row j +
+    /// 1's record): (b) fails; R2 (its call site takes with `u64::MAX` as `left`): (d); R3 (no
+    /// workers under a window): (c); R4 (`Portrait` and `Landscape` sent on the new targets): (a);
+    /// R7: (e).
+    ///
     #[test]
     fn new_targets_replay() {
         within(30, || {
@@ -1373,15 +1373,15 @@ mod tests {
         });
     }
 
-    /// S1-277 T2: growth and the bound. A `Skew` placement of 1 000 × 16 samples, each sample
-    /// about 17 device rows high, whose rows each count over 256 KiB and under 640 KiB by
-    /// [`Rec::bytes`], so a chunk of the new targets' passes S1-269's 1 MiB (both asserted), is
-    /// walked on 3 workers and driven by a [`Replay`] that takes every row in order with `wait`.
-    /// (i) With the new targets' production values every row replays. (ii) With chunks of 2 rows,
-    /// a window of three times the largest row's count, a chunk cap of twice it, and the workers
-    /// held at a barrier after their first chunk's reservation, `made + reserved` never passes the
-    /// window and at least one growth is refused. Rollbacks R5 (growth off on the new targets):
-    /// (i) fails; R6 (growth without the window check): (ii).
+    /// Growth and the bound. (i) With the new targets' production values every row replays. (ii)
+    /// With chunks of 2 rows, a window of three times the largest row's count, a chunk cap of
+    /// twice it, and the workers held at a barrier after their first chunk's reservation, `made +
+    /// reserved` never passes the window and at least one growth is refused. Rollbacks R5 (growth
+    /// off on the new targets): (i) fails; R6 (growth without the window check): (ii).
+    ///
+    ///
+    ///
+    ///
     #[test]
     fn chunks_grow_within_the_window() {
         within(30, || {

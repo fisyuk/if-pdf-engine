@@ -1,4 +1,4 @@
-//! A3 of brief S1-9, 'Fonts' and 'Images'.
+//
 mod common;
 
 use common::*;

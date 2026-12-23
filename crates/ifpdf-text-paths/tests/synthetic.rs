@@ -1,10 +1,10 @@
-//! Synthetics of P1 (brief S1-55, 'Checks'): (a) plates of the source and the translation, (b) the
-//! gs output, (v) structure, context, refusals, limits, determinism. Thresholds are from the first
-//! run of step 6 (`review.md`, the coordinator's decisions at the two stops of P1 at step 6): (a)
-//! is E(2) at 72 ppi and E(4) at 300 ppi (gs against itself gives 4: a glyph raster against an
+//! Synthetics of P1: (a) plates of the source and the translation, (b) the gs output, (v)
+//! structure, context, refusals, limits, determinism. Thresholds are from the first run of step 6:
+//! (a) is E(2) at 72 ppi and E(4) at 300 ppi (gs against itself gives 4: a glyph raster against an
 //! outline fill), and for the cases (b) the relation E(source, ours) ≤ max(threshold, E(source, gs
 //! output)): the floor is set by the glyph raster of the source, gs against its own curves gives
 //! the same; (b) is E(1).
+//!
 mod support;
 
 use ifpdf_model::{Document, Name, ObjId, Object, Put, SaveOptions, StreamData};
@@ -14,9 +14,9 @@ use support::{
     ops, reachable,
 };
 
-/// Threshold (a) at 72 ppi (S1-27 A7).
+/// Threshold (a) at 72 ppi.
 const E72: u32 = 2;
-/// Threshold (a) at 300 ppi (decision 1 of the coordinator at the first stop).
+/// Threshold (a) at 300 ppi.
 const E300: u32 = 4;
 /// Threshold (b) is our output against the gs output, 300 ppi (R10).
 const EGS: u32 = 1;
@@ -146,10 +146,10 @@ fn unembedded_is_substituted_like_render() {
     assert_eq!(font_objects(&out), 0);
 }
 
-/// S1-296 P2: text in a font with a broken CMap, set inside the text object, is translated as the
-/// render draws it: an unknown `/Encoding` name in the stand-in, a CMap stream with a `bfchar`
-/// entry by its codes. Catches the pass leaving the show as it is, and the note of the CMap taken
-/// for a repair of the text object (`transform.text_repair`).
+/// Text in a font with a broken CMap, set inside the text object, is translated as the render
+/// draws it: an unknown `/Encoding` name in the stand-in, a CMap stream with a `bfchar` entry by
+/// its codes. Catches the pass leaving the show as it is, and the note of the CMap taken for a
+/// repair of the text object (`transform.text_repair`).
 #[test]
 fn broken_cmap_is_translated_like_render() {
     let stream = |text: &str| format!("<< /Length {} >>\nstream\n{text}\nendstream", text.len());
@@ -479,8 +479,8 @@ fn untouched_objects_are_the_same() {
         let out = open(&saved(&doc));
         let before = live(&src);
         let streams: Vec<ObjId> = content_streams(&src);
-        // New indirect `/Resources` of a Type 3 form (the direct dictionary of the font, brief P3,
-        // item 5).
+        // New indirect `/Resources` of a Type 3 form (the direct dictionary of the font).
+        //
         let form_res: Vec<ObjId> = live(&out)
             .into_iter()
             .filter(|id| !before.contains(id))
@@ -567,8 +567,8 @@ fn refusals_keep_document() {
     let e = refused("alpha-tk", &plan());
     assert_eq!(e.code, codes::NOT_READY, "{e}");
     assert!(e.text.contains("knockout"), "{e}");
-    // `/AF gs` (`TK false`) inside BT is ignored (ISO 32000-2 §9.3.8; brief S1-73-P3, D3):
-    // `TK` at BT is true, the glyphs overlap: the knockout refusal (R12).
+    // `/AF gs` (`TK false`) inside BT is ignored (ISO 32000-2 §9.3.8): `TK` at BT is true,
+    // the glyphs overlap: the knockout refusal (R12).
     let e = refused("alpha-notk", &plan());
     assert_eq!(e.code, codes::NOT_READY, "{e}");
     assert!(e.text.contains("knockout"), "{e}");
@@ -579,8 +579,8 @@ fn refusals_keep_document() {
     assert_eq!(saved(&doc), saved(&open(&bytes)));
 }
 
-/// Brief S1-73-P3, D3: `TK` set by `gs` inside a text object is ignored, so the inner `gs`
-/// may leave the text object; `TK` still counts at `BT` of the next one.
+/// `TK` set by `gs` inside a text object is ignored, so the inner `gs` may leave the text
+/// object; `TK` still counts at `BT` of the next one.
 #[test]
 fn tk_inside_text_object_is_ignored() {
     let a: &[u8] = b"BT /F1 60 Tf /AF gs 1 0 0 rg 10 100 Td (AB) Tj ET";
@@ -743,8 +743,8 @@ fn repair_after_mask_with_text_is_refused() {
     assert_eq!(saved(&doc), before);
 }
 
-/// T8 (brief S1-102, D3, the coordinator's ruling on Q1): a page calls a form `/X1` with its own
-/// `/Resources` (`resources`) and `content`; `/F1` is in the page resources.
+/// A page calls a form `/X1` with its own `/Resources` (`resources`) and `content`; `/F1` is in
+/// the page resources.
 fn form_page(resources: ifpdf_model::Dict, content: &[u8]) -> Document {
     let mut doc = only("cases.pdf", "fill");
     let page = doc.page(1).unwrap().unwrap().id().unwrap();
@@ -782,12 +782,12 @@ fn form_page(resources: ifpdf_model::Dict, content: &[u8]) -> Document {
     doc
 }
 
-/// T8 (brief S1-102, D3): (a) `/F1` missing from a form's own resources inside `BT…ET` is taken
-/// from the calling stream, as gs does (K15): the page converts. (b) With `/F1` in the form's
-/// resources and a drawn kind inside `BT…ET` (`/Nope gs` with the form's `/ExtGState` present,
-/// K4): refused with `codes::REPAIR`. (a) catches the K15 notes refused after their move into
-/// `Outcome::repairs`; (b) an exception keyed on `Outcome::drawn` or on the code, which would let
-/// the drawn kinds inside a text object convert.
+/// (a) `/F1` missing from a form's own resources inside `BT…ET` is taken from the calling stream,
+/// as gs does (K15): the page converts. (b) With `/F1` in the form's resources and a drawn kind
+/// inside `BT…ET` (`/Nope gs` with the form's `/ExtGState` present, K4): refused with
+/// `codes::REPAIR`. (a) catches the K15 notes refused after their move into `Outcome::repairs`;
+/// (b) an exception keyed on `Outcome::drawn` or on the code, which would let the drawn kinds
+/// inside a text object convert.
 #[test]
 fn caller_resources_inside_text_object_converts() {
     let mut empty = ifpdf_model::Dict::default();
@@ -859,8 +859,8 @@ fn degenerate_glyph_matrix_writes_nothing() {
     }
 }
 
-/// An unembedded `Symbol` is substituted (brief S1-74, R5: PDFE Symbol, Type 1): text in outlines;
-/// the translation passes, no text shows are left on the page.
+/// An unembedded `Symbol` is substituted (PDFE Symbol, Type 1): text in outlines; the translation
+/// passes, no text shows are left on the page.
 #[test]
 fn symbol_without_program_is_substituted() {
     let bytes = std::fs::read(support::fixture("unembedded.pdf")).unwrap();
@@ -1108,10 +1108,10 @@ fn dots_font(doc: &mut Document) {
     .unwrap();
 }
 
-/// Outline points are within the segment limit (security review P2): the 'A' of `dots.ttf` has 4
-/// 000 point outlines and not a single segment; a limit of 4 000 is a translation, 3 999 gives
-/// `transform.limit`, the document stays as it was (a fill of points writes nothing, but the
-/// outline in the cache holds them).
+/// Outline points are within the segment limit: the 'A' of `dots.ttf` has 4 000 point outlines
+/// and not a single segment; a limit of 4 000 is a translation, 3 999 gives `transform.limit`,
+/// the document stays as it was (a fill of points writes nothing, but the outline in the cache
+/// holds them).
 #[test]
 fn segments_limit_counts_points() {
     let at = |limit: usize| {
@@ -1156,10 +1156,10 @@ const PLATES_P2: [&str; 16] = [
     "hidden-clip7",
 ];
 
-/// (b) P2: cases where gs and the standard agree (`measurements.md`, 'Step 0. P2 synthetics'): for
-/// `stroke-tz`, `dash` gs scales the line by the font size, for `fillstroke`, `pattern-tr6` one `B`
-/// per show, for `clip-spaces` it clips everything, `hidden-clip7` is outside (b) (R10); `clip4` is
-/// outside (b): in P1 both the proxy and gs against itself give 99 (`measurements.md`).
+/// (b) P2: cases where gs and the standard agree: for `stroke-tz`, `dash` gs scales the line by the
+/// font size, for `fillstroke`, `pattern-tr6` one `B` per show, for `clip-spaces` it clips
+/// everything, `hidden-clip7` is outside (b) (R10); `clip4` is outside (b): in P1 both the proxy
+/// and gs against itself give 99.
 const GS_PAIRS_P2: [&str; 6] = [
     "clip7",
     "clip5",
@@ -1170,9 +1170,9 @@ const GS_PAIRS_P2: [&str; 6] = [
 ];
 
 /// (a) P2, the render floor: the text raster and the path raster of the same outline differ in
-/// `ifpdf-render`, the translation has nothing to do with it (decision 1 of the second stop of P2,
-/// `measurements.md`, 'Steps 1–5'). No threshold; correctness is by structure (v) and
-/// `p2_by_standard`.
+/// `ifpdf-render`, the translation has nothing to do with it. No threshold; correctness is by
+/// structure (v) and `p2_by_standard`.
+///
 const RENDER_FLOOR_P2: [(&str, &str); 3] = [
     (
         "clip4",
@@ -1535,8 +1535,8 @@ fn refused_content(
     e
 }
 
-/// Refusals of P2 (brief, 'Refusals'): the code, the reason and the place; the document stays as it
-/// was.
+/// Refusals of P2: the code, the reason and the place; the document stays as it was.
+///
 #[test]
 fn p2_refusals() {
     let not_ready = |name: &str, content: &[u8], prepare: &dyn Fn(&mut Document), why: &str| {
@@ -1670,7 +1670,7 @@ fn p2_degenerate_stroke_is_written() {
 }
 
 /// det(M) = 0 for glyphs without outlines (spaces): no clip, no refusal T18, the same in modes 5
-/// and 7 (§9.3.6, 'if any'; brief P2, item 3).
+/// and 7 (§9.3.6, 'if any').
 #[test]
 fn p2_degenerate_spaces_clip_nothing() {
     for mode in ["5", "7"] {
@@ -1728,7 +1728,7 @@ fn p2_clip_objects_hit_memory_limit() {
     assert_eq!(saved(&doc), before);
 }
 
-// ---- P3: Type 3 (brief P3, 'Checks') ----
+// ---- P3: Type 3 ----
 
 /// Cases (a) of P3 against the source (`t3-clip-mixed`, `t3-d1image`: against the expectation).
 const PLATES_P3: [&str; 9] = [
@@ -2175,8 +2175,8 @@ fn t3_refused_in(
     }
 }
 
-/// Refusals of P3 (brief, 'Refusals'): the code, a substring of the reason, a non-empty place; the
-/// document stays as it was.
+/// Refusals of P3: the code, a substring of the reason, a non-empty place; the document stays as
+/// it was.
 #[test]
 fn p3_refusals() {
     let show: &[u8] = b"BT /T9 40 Tf 10 100 Td (a) Tj ET";
@@ -2326,10 +2326,10 @@ fn p3_refusals() {
         show,
     );
     check(e, nr, text, "Type 3 in a Type 3 glyph");
-    // `Tf` in a glyph without `BT` is the same refusal of item 8 (diff review P3, 4).
+    // `Tf` in a glyph without `BT` is the same refusal of item 8.
     let e = t3_refused(glyph(b"1000 0 d0 /T9 1 Tf 0 0 500 500 re f", empty()), show);
     check(e, nr, text, "Tf в d0");
-    // `d1` not first is a refusal with a place (diff review P3, 6).
+    // `d1` not first is a refusal with a place.
     let e = t3_refused(
         glyph(
             b"0 0 0 0 1000 1000 d1 0 0 500 500 re f 0 0 0 0 1000 1000 d1",
@@ -2339,7 +2339,7 @@ fn p3_refusals() {
     );
     check(e, nr, "not the first", "repeated d1");
     // TK true (the default) and /ca 0.5; with a glyph `BT` it is also R12: the refusal of the place
-    // of the show comes before the refusal of the glyph (item 9, diff review P3, 2).
+    // of the show comes before the refusal of the glyph.
     for proc in [&b"1000 0 d0 0 0 500 500 re f"[..], b"1000 0 d0 BT ET"] {
         let e = t3_refused(
             |d: &mut Document| {
@@ -2467,7 +2467,7 @@ fn p3_refusals() {
 }
 
 /// Bomb: a `d1` glyph with 100 000 cut-out `0 g`, `Limits::memory` = 1 MiB gives `transform.limit`
-/// with `memory` along the lexical pass (diff review P3, 1); the document stays as it was.
+/// with `memory` along the lexical pass; the document stays as it was.
 #[test]
 fn p3_lex_memory() {
     let mut doc = only("cases.pdf", "t3");
@@ -2494,8 +2494,8 @@ fn p3_lex_memory() {
     assert_eq!(saved(&doc), before);
 }
 
-/// Mode 7: the glyph is not written, its stream is not checked (diff review P3, 2): a glyph without
-/// `d0`/`d1` gives no refusal.
+/// Mode 7: the glyph is not written, its stream is not checked: a glyph without `d0`/`d1` gives no
+/// refusal.
 #[test]
 fn p3_clip_mode_skips_glyph() {
     let mut doc = only("cases.pdf", "t3");
@@ -2510,8 +2510,8 @@ fn p3_clip_mode_skips_glyph() {
     run(&mut doc, &plan(), &Limits::default()).unwrap();
 }
 
-/// Two direct Type 3 fonts in the `/Font` of the page (diff review P3, 3): after `q /F1 Tf Q` the
-/// forms of `/F0` take a copy of their own `/Resources` (`/Z0`), not of `/F1` (`/Z1`).
+/// Two direct Type 3 fonts in the `/Font` of the page: after `q /F1 Tf Q` the forms of `/F0` take
+/// a copy of their own `/Resources` (`/Z0`), not of `/F1` (`/Z1`).
 #[test]
 fn p3_direct_fonts() {
     let mut doc = only("cases.pdf", "t3");

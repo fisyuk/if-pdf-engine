@@ -1,5 +1,5 @@
 # Строки gs 10.08.0 (tiffsep, 72 dpi) для K22–K26: DeviceGray 1 бит 32×8 поверх фона K 0,25;
-# бит 1 — K FF. Порождает docs/tasks/S1-17/method/m_jbig2k.py. Поля: имя, строки hex, пикселей фона.
+# бит 1 — K FF. Поля: имя, строки hex, пикселей фона.
 K22	00000000 00000000 00ff0000 007f8000 003fc000 001fe000 00000000 00000000	0
 K23	ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff	0
 K24	00000000 00000000 00000000 00000000 00000000 00000000 000000ff 0000007f	0

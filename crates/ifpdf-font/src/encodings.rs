@@ -1,9 +1,9 @@
-//! ISO 32000-1 encodings, Annex D (brief S1-18, R6; S1-34, R2). Written by
-//! `docs/tasks/S1-34/method/encodings.py` from the text of PDF32000_2008.pdf (`pdftotext -layout`;
-//! SHA-256 of the PDF 9de0ca9e…17ff) through `rustfmt`; do not edit by hand. The S1-18 generator
-//! (`docs/tasks/S1-18/method/encodings.py`) must not be run any more: it does not bring in note 3.
+//! ISO 32000-1 encodings, Annex D. Written by a script from the text of PDF32000_2008.pdf
+//! (`pdftotext -layout`; SHA-256 of the PDF 9de0ca9e…17ff) through `rustfmt`; do not edit by hand.
 //! WinAnsi: duplicates `space` 240 and `hyphen` 255, MacRoman: `space` 312 (notes 5, 6 to D.2);
 //! unused WinAnsi codes above 40 (octal) — `bullet` (note 3 to D.2: 177, 201, 215, 217, 220, 235).
+//!
+//!
 
 /// StandardEncoding (D.2, STD): 149 codes.
 pub(crate) const STANDARD: [&str; 256] = [

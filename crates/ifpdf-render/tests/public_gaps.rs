@@ -1,15 +1,15 @@
-//! A3 S1-34: synthetics of the gaps of public sets against gs (brief S1-34, A3). The hashes —
-//! `tests/public_gaps.tsv` (stand `tests/r11/harness.rs`). The cases — as the measurements of step
-//! 0 (`docs/tasks/S1-34/method/step0.py`, `measurements.md` Sh0.1–Sh0.6): WinAnsi, note 3 (R2), a
-//! stroke in a `d1` glyph (R3), MMType1 (R4), Widget without `/AP` (R5), xref (R6), `/DefaultRGB`
-//! (R10); S1-49, part 2 — `/DefaultGray`, `/DefaultCMYK` (`dgc-*`, step 0
-//! `docs/tasks/S1-49/measurements.md`). The Type 1 and CFF fonts are built here; TrueType —
+//! Synthetics of the gaps of public sets against gs. The hashes — `tests/public_gaps.tsv` (stand
+//! `tests/r11/harness.rs`). The cases — as the measurements of step 0: WinAnsi, note 3 (R2), a
+//! stroke in a `d1` glyph (R3), MMType1 (R4), Widget without `/AP` (R5), xref (R6), part 2 —
+//! `/DefaultGray`, `/DefaultCMYK` (`dgc-*`). The Type 1 and CFF fonts are built here; TrueType —
 //! Liberation Sans 2.1.5 of the engine's map.
+//!
+//!
 //!
 //! Catches: a raster ≠ gs on the gaps of the public sets (WinAnsi, Type 1/MM, d1, widgets, xref,
 //! `/DefaultRGB`, `/DefaultGray`/`/DefaultCMYK`); axes: 72 and 300 ppi on `tiffsep`; `psdcmyk16` —
 //! one case per family of wa, x, w, mm, d1, all cases of dr and dgc; dgc at 300 ppi only with an
-//! image or a shading — sampled paths (S1-81-P6); dr at 72 ppi only (S1-81-P7).
+//! image or a shading — sampled paths; dr at 72 ppi only.
 
 mod common;
 #[path = "r11/harness.rs"]
@@ -22,9 +22,9 @@ const HINT: &str =
     "recompute: PDFE_RENDER_REGEN=1 cargo test --release -p ifpdf-render --test public_gaps";
 const TITLE: &str = "пробелы публичных наборов S1-34";
 
-/// A part of the `pdf.by_standard` text of the S1-24 stroke count: at 72 ppi gs adjusts the stroke
-/// itself (`/SA` is `false` by default, ISO 32000-2 table 51 and 10.7.5; brief S1-151, D2), the
-/// pixels of these cases match.
+/// At 72 ppi gs adjusts the stroke itself (`/SA` is `false` by default, ISO 32000-2 table 51 and
+/// 10.7.5), the pixels of these cases match.
+///
 const STROKE_SA: &str = "table 51 and 10.7.5";
 
 // ---------------------------------------------------------------- PDF
@@ -681,7 +681,7 @@ fn d1() -> Vec<Case> {
             }),
         ));
     }
-    // The stroke is drawn (except `Tr 3`) — at 72 ppi the S1-24 stroke count.
+    //
     out.into_iter()
         .map(|c| {
             if c.name.ends_with("tr3") || c.counted.is_some() {
@@ -733,10 +733,10 @@ fn mmtype1() -> Vec<Case> {
     vec![
         case("mm-cff", mm_page("MMType1", true, false)),
         case("mm-t1", mm_page("MMType1", false, false)),
-        // T5 of brief S1-168, D9: CFF (12, 24) is read as the program without the operator, with a
-        // `pdf.gs_reading` note; `/WeightVector` with `/Blend` reads as the font without a program
-        // (its `pdf.gs_repair` goes to `Rendered::repairs`, which this harness does not check:
-        // coordinator ruling 2 on stop.md of P2).
+        // CFF (12, 24) is read as the program without the operator, with a `pdf.gs_reading` note;
+        // `/WeightVector` with `/Blend` reads as the font without a program (its `pdf.gs_repair`
+        // goes to `Rendered::repairs`).
+        //
         case("mm-cff-masters", mm_page("MMType1", true, true)).warns("pdf.gs_reading"),
         case("mm-t1-masters", mm_page("MMType1", false, true)).complaint(),
     ]
@@ -803,8 +803,8 @@ fn widgets() -> Vec<Case> {
                 &[format!("<< /T (p) /FT /{ft} /Kids [2 0 R] >>")],
             ),
         ));
-        // Brief S1-171, D2 (e): the `/MK` border, drawn as gs draws it; the stroke of `/BC` on
-        // whole points gives the pixels of gs at 72 ppi with the stroke note.
+        // The `/MK` border, drawn as gs draws it; the stroke of `/BC` on whole points gives
+        // the pixels of gs at 72 ppi with the stroke note.
         for (label, mk) in [
             ("bg", "/MK << /BG [1 0 0] >>"),
             ("bc", "/MK << /BC [0 0 1] >>"),
@@ -1028,7 +1028,7 @@ fn dr_cal(perm: [usize; 3], gamma: &str) -> String {
     )
 }
 
-/// The kind of `/DefaultRGB` (brief A3: the recipe's ICCBased and another, CalRGB, a DeviceN of 3
+/// The kind of `/DefaultRGB` (the recipe's ICCBased and another, CalRGB, a DeviceN of 3
 /// colourants with the alternate DeviceCMYK and DeviceRGB, `/DeviceRGB`).
 #[derive(Clone, Copy)]
 enum Dflt {
@@ -1143,7 +1143,7 @@ fn dr_place(d: &mut Doc, place: Place) -> (Vec<u8>, String) {
             format!("/DeviceRGB cs {DR_C} sc{DR_RECT}").into_bytes(),
             String::new(),
         ),
-        // An explicit `/SA false`: at 72 ppi gs otherwise adjusts the stroke itself (S1-24).
+        // An explicit `/SA false`: at 72 ppi gs otherwise adjusts the stroke itself.
         Place::Stroke => (
             format!("/SA0 gs {DR_C} RG 8 w 10 10 50 50 re S").into_bytes(),
             "/ExtGState << /SA0 << /SA false >> >>".into(),
@@ -1364,9 +1364,9 @@ fn dr_nested(f2_res: bool, f1: Dfl, page: Dfl) -> Vec<u8> {
     )
 }
 
-/// The twin `dr-nested-nores` by the standard (brief S1-50, part Ts6, T3): F2 with its own
-/// `/Resources` with the page's `/DefaultRGB` (PA…PC); F1 and the page — as in `dr_nested(false,
-/// Dfl::On, Dfl::On)`.
+/// The twin `dr-nested-nores` by the standard: F2 with its own `/Resources` with the page's
+/// `/DefaultRGB` (PA…PC); F1 and the page — as in `dr_nested(false, Dfl::On, Dfl::On)`.
+///
 fn dr_nested_page_twin() -> Vec<u8> {
     let mut d = Doc::default();
     let content = format!("{DR_C} rg{DR_RECT}");
@@ -1579,7 +1579,7 @@ const DR_GROUP_GS: &str = "/ExtGState << /H << /ca 0.5 >> >>";
 /// The default space for the `/CS` of groups.
 #[derive(Clone, Copy)]
 enum GroupDflt {
-    /// CalRGB: a CIE-based blending space by its profile (S1-252 P3f; before, `group_space`).
+    /// CalRGB: a CIE-based blending space by its profile (before, `group_space`).
     Cal,
     /// ICCBased WideGamutCompat.
     Icc,
@@ -1596,13 +1596,13 @@ fn dr_group_space(d: &mut Doc, kind: GroupDflt, gamma: &str) -> String {
 }
 
 /// A CalRGB group space (`/DefaultRGB` [`dr_cal`] `[0, 1, 2]` replacing the group `/CS
-/// /DeviceRGB`): allowed and drawn by its profile (ISO 32000-2 §11.6.6, Table 145, §8.6.5.6; brief
-/// S1-252, D6).
+/// /DeviceRGB`): allowed and drawn by its profile (ISO 32000-2 §11.6.6, Table 145, §8.6.5.6).
+///
 const GROUP_CAL: &str = "§11.6.6, Table 145";
 
 /// The group `/CS` of the `dr-group-*` cases: `/DeviceRGB`, or (`twin`) an ICCBased stream holding
 /// the engine's profile of the CalRGB `/DefaultRGB` that replaces it, gamma `gamma` (the twin of
-/// [`GROUP_CAL`]; brief S1-252, P3f).
+/// [`GROUP_CAL`]).
 fn dr_group_cs(d: &mut Doc, twin: bool, gamma: f32) -> String {
     if !twin {
         return "/DeviceRGB".into();
@@ -1812,11 +1812,11 @@ fn dr_broken(label: &str) -> Vec<u8> {
     )
 }
 
-/// A3 `/DefaultRGB` (brief A3, R10; measurements Sh0.6): the places of the R10 table on a page, the
-/// kinds of the default space, forms, a Type 3 glyph, an annotation appearance, a soft mask, the
-/// `/CS` of a group, a shared Indexed, a spot colourant, broken kinds, `/DefaultGray` and
-/// `/DefaultCMYK`. Where gs takes the page's (or the caller's) — 'by the standard' with a twin by
-/// the standard; the gs mode is checked by [`gs_mode_is_gs`].
+/// A3 `/DefaultRGB` (measurements Sh0.6): the places of the R10 table on a page, the kinds of the
+/// default space, forms, a Type 3 glyph, an annotation appearance, a soft mask, the `/CS` of a
+/// group, a shared Indexed, a spot colourant, broken kinds, `/DefaultGray` and `/DefaultCMYK`.
+/// Where gs takes the page's (or the caller's) — 'by the standard' with a twin by the standard; the
+/// gs mode is checked by [`gs_mode_is_gs`].
 fn default_rgb() -> Vec<Case> {
     let mut out = Vec::new();
     // The places on a page: DeviceN PA…PC with the alternate DeviceCMYK. JPX `colr` 16 — in A2
@@ -1918,9 +1918,9 @@ fn default_rgb() -> Vec<Case> {
             });
         }
     }
-    // An own invalid `/DefaultRGB` of a form: broken input that only informs (brief S1-252, D2,
-    // D5): by the standard DeviceRGB stays, as with an own `/DefaultRGB /DeviceRGB`; gs complains
-    // and takes the page's along its chain.
+    // An own invalid `/DefaultRGB` of a form: broken input that only informs: by the standard
+    // DeviceRGB stays, as with an own `/DefaultRGB /DeviceRGB`; gs complains and takes the page's
+    // along its chain.
     out.push(
         case(
             "dr-form-lab-rg",
@@ -1933,9 +1933,9 @@ fn default_rgb() -> Vec<Case> {
         .complaint(),
     );
     // A nested form: F2 without `/Resources` by the standard — the page's dictionary (ISO 32000-2
-    // §7.8.3, §8.6.5.6; brief S1-50, part Ts6, T3: the twin — F2 with its own `/Resources` with the
-    // page's `/DefaultRGB`), gs — F1; F2 with its own without `/DefaultRGB` — by the standard
-    // DeviceRGB, gs — F1.
+    // §7.8.3, §8.6.5.6; the twin — F2 with its own `/Resources` with the page's `/DefaultRGB`), gs
+    // — F1; F2 with its own without `/DefaultRGB` — by the standard DeviceRGB, gs — F1.
+    //
     out.push(
         case("dr-nested-nores", dr_nested(false, Dfl::On, Dfl::On))
             .standard_as(DR_CLAUSE, dr_nested_page_twin()),
@@ -1994,15 +1994,15 @@ fn default_rgb() -> Vec<Case> {
     );
     // Page DeviceN in a soft mask group: substituted as a default of the mask's own stream, as the
     // same space given in the mask group explicitly (ISO 32000-2 §8.6.5.6, §11.6.5.1); the
-    // luminosity in gs differs (measurement Sh0.9; brief S1-280 P1, S1).
+    // luminosity in gs differs (measurement Sh0.9).
     out.push(
         case("dr-smask-nores", dr_smask(None, Dfl::On))
             .standard_as(MASK_DEFAULT, dr_smask_explicit()),
     );
-    // `/CS /DeviceRGB` of the groups. A CalRGB group space is allowed and drawn by its profile
-    // (S1-252 P3f), gs draws otherwise: the twin holds the same profile as an ICCBased `/CS`. The
-    // page group's twin is checked on `tiffsep` only: on `psdcmyk16` gs draws it otherwise, while
-    // the engine draws it as the own one on both devices (S1-252-P3f `measurements.md`).
+    // `/CS /DeviceRGB` of the groups. A CalRGB group space is allowed and drawn by its profile,
+    // gs draws otherwise: the twin holds the same profile as an ICCBased `/CS`. The page group's
+    // twin is checked on `tiffsep` only: on `psdcmyk16` gs draws it otherwise, while the engine
+    // draws it as the own one on both devices.
     out.push(
         case("dr-group-page-cal", dr_group_page(GroupDflt::Cal, false))
             .allowed(GROUP_CAL, Some(dr_group_page(GroupDflt::Cal, true)))
@@ -2053,41 +2053,41 @@ fn default_rgb() -> Vec<Case> {
     // Shared Indexed, spot colourants.
     out.push(case("dr-shared-indexed", dr_shared_indexed()));
     // An alternate DeviceRGB of a spot colourant → DeviceN: gs complains; by the standard the
-    // alternate is used as written (the coordinator's ruling on the S1-263 P5 step 4 stop, item
-    // 2): the twin has no `/DefaultRGB`.
+    // alternate is used as written: the twin has no `/DefaultRGB`.
+    //
     out.push(
         case("dr-spot-alt-rgb", dr_spot(true, true))
             .standard_as(ALT_AS_WRITTEN, dr_spot(true, false))
             .complaint(),
     );
     out.push(case("dr-spot-alt-cmyk", dr_spot(false, true)));
-    // Invalid ones: broken input that only informs (ISO 32000-2 §8.6.5.6; brief S1-252, D2, D5):
-    // drawn as without it with `pdf.content`, equal to gs, which complains (measurement Sh0.9). A
-    // reference to an undefined object in `/ColorSpace` is null (ISO 32000-2 §7.3.10), so the
-    // entry is absent (§7.3.7; S1-95 P2, B3): drawn as without it, equal to gs, which complains.
+    // Invalid ones: broken input that only informs (ISO 32000-2 §8.6.5.6): drawn as without it
+    // with `pdf.content`, equal to gs, which complains (measurement Sh0.9). A reference to an
+    // undefined object in `/ColorSpace` is null (ISO 32000-2 §7.3.10), so the entry is absent
+    // (§7.3.7): drawn as without it, equal to gs, which complains.
     for label in [
         "lab", "indexed", "pattern", "icc4", "cmyk", "gray", "sep", "dn4", "number", "dict",
     ] {
         out.push(case(format!("dr-bad-{label}"), dr_broken(label)).complaint());
     }
     // A `/DefaultRGB` ICCBased whose profile the engine does not process, no `/Alternate`:
-    // Device by `/N` (S1-50 C7; ISO 32000-2 Table 65), as gs paints it with a complaint;
-    // not counted (D:205).
+    // Device by `/N` (ISO 32000-2 Table 65), as gs paints it with a complaint; not counted
+    // (D:205).
     out.push(case("dr-bad-badicc", dr_broken("badicc")).complaint());
     out.push(case("dr-bad-badref", dr_broken("badref")).complaint());
     out
 }
 
-// ------------------------------------- S1-49, part 2: `/DefaultGray`, `/DefaultCMYK`
+// `/DefaultGray`, `/DefaultCMYK`
 
-/// Cases 'by the standard' where the gs mode does not repeat the gs chain (queue line 'S1-49, part
-/// 2: gs mode in a soft mask'): Separation or DeviceN of the calling stream in a soft mask group —
-/// in the gs mode the chain substitutes and the mask draws by the standard with the note, like
-/// `dr-smask-nores` (step 0, `m_g_sep_page`, `m_k_dn_page`: gs's luminosity has no described rule;
-/// brief S1-280 P1, S1);
-/// ICCBased of the caller — the chain replaces, but the luminosity of the mask in the engine is
-/// without colour management (decision 2026-12-01): K 127 and C84 … K98, in gs — K 55 and C49 … K57
-/// (§8.3, step 0 `m_k_none`).
+/// Cases 'by the standard' where the gs mode does not repeat the gs chain: Separation or DeviceN of
+/// the calling stream in a soft mask group — in the gs mode the chain substitutes and the mask
+/// draws by the standard with the note, like `dr-smask-nores` (step 0, `m_g_sep_page`,
+/// `m_k_dn_page`: gs's luminosity has no described rule); ICCBased of the caller — the chain
+/// replaces, but the luminosity of the mask in the engine is without colour management (decision
+/// 2026-12-01): K 127 and C84 … K98, in gs — K 55 and C49 … K57 (§8.3, step 0 `m_k_none`).
+///
+///
 const GS_MODE_ILYA: [&str; 6] = [
     "dgc-mask-g-sep-page",
     "dgc-mask-k-dn-page",
@@ -2098,10 +2098,10 @@ const GS_MODE_ILYA: [&str; 6] = [
 ];
 
 /// The JPX `colr` 18 cases under a page `/DefaultRGB`: the gs mode draws them by the standard, not
-/// as gs (a check loosened for them alone by the coordinator's ruling of 2026-12-21, S1-295 item
-/// 15). ISO 32000-2 §8.6.5.6 replaces DeviceRGB only and §7.4.9 makes `colr` 18 sYCC, a space of its
-/// own; the kind has no rule of the gs mode (`GS_MODE_RECORDS`), and gs's sYCC conversion is 1 level
-/// off IEC 61966-2-1/Amd 1, Annex F, so a substitution would not equal gs either.
+/// as gs. ISO 32000-2 §8.6.5.6 replaces DeviceRGB only and §7.4.9 makes `colr` 18 sYCC, a space of
+/// its own; the kind has no rule of the gs mode (`GS_MODE_RECORDS`), and gs's sYCC conversion is 1
+/// level off IEC 61966-2-1/Amd 1, Annex F, so a substitution would not equal gs either.
+///
 const GS_MODE_SYCC: [&str; 1] = ["dr-page-jpx18"];
 
 /// The `pdf.by_standard` text of [`GS_MODE_SYCC`] (`JPX_SYCC_DEFAULT` of `ifpdf-render`).
@@ -2185,8 +2185,8 @@ fn dg_paint(cmyk: bool, twin: bool, stroke: bool, c: &str) -> String {
 /// Places on a 200×100 page (step 0 of part 2): the top row — fill with black and mid-tone, stroke,
 /// an XObject image, an inline one; the bottom — Indexed with a Device* base, `sh`, a shading
 /// pattern, an Indexed image, an image in black. `twin` — the twin: without `/Default*`, the
-/// default space written explicitly everywhere. Stroke (`stroke`) — without gs only: at 72 ppi it
-/// has its own S1-24 entry (`STROKE_SA`), and at 300 ppi it has none.
+/// default space written explicitly everywhere.
+///
 fn dgc_page(cmyk: bool, kind: Dg, twin: bool, stroke: bool) -> Vec<u8> {
     let mut d = Doc::default();
     let value = dg_value(&mut d, cmyk, kind);
@@ -2686,10 +2686,10 @@ fn dgc_group(cmyk: bool, form: bool, page: bool, own: bool) -> Vec<u8> {
     }
 }
 
-/// Overprint (coordinator decision item 3, step 0 `op_*`): the background `0.3 0.3 0.3 0.3 k` and
-/// over it, under `/OP true`, a spot colourant SpotB 0.5; then under `/OP true /OPM opm`: A —
-/// black, B — `0.2 0 0 0.5 k` (for Gray — `0.5 g`). `twin` — without `/Default*`, everything by an
-/// explicit `/X`; `op` `false` — the same without overprint for A and B (the baseline of the rule).
+/// Overprint: the background `0.3 0.3 0.3 0.3 k` and over it, under `/OP true`, a spot colourant
+/// SpotB 0.5; then under `/OP true /OPM opm`: A — black, B — `0.2 0 0 0.5 k` (for Gray — `0.5 g`).
+/// `twin` — without `/Default*`, everything by an explicit `/X`; `op` `false` — the same without
+/// overprint for A and B (the baseline of the rule).
 fn dgc_op(cmyk: bool, kind: Dg, opm: u8, twin: bool, op: bool) -> Vec<u8> {
     let mut d = Doc::default();
     let value = dg_value(&mut d, cmyk, kind);
@@ -2740,12 +2740,12 @@ fn dgc_op(cmyk: bool, kind: Dg, opm: u8, twin: bool, op: bool) -> Vec<u8> {
 /// An invalid `/Default*` (`label`) on a page with black and mid-tone; `extra` — more resources.
 /// ISO 32000-2 §8.6.5.6 substitutes a default space for an alternate only where it is actually
 /// selected, and §8.6.6.4 does not allow a special space as an alternate: a Separation or DeviceN
-/// `/Default*` is not substituted for the alternate of Separation or DeviceN (the coordinator's
-/// ruling on the S1-263 P5 step 4 stop, item 2).
+/// `/Default*` is not substituted for the alternate of Separation or DeviceN.
+///
 const ALT_AS_WRITTEN: &str = "ISO 32000-2 §8.6.5.6, §8.6.6.4";
 
 /// A Separation or DeviceN `/Default*` of the calling stream in a soft mask group: substituted as a
-/// default of the mask's own stream (brief S1-280 P1, S1).
+/// default of the mask's own stream.
 const MASK_DEFAULT: &str = "ISO 32000-2 §8.6.5.6, §11.6.5.1";
 
 /// The twin of [`dgc_bad`] with the DeviceN of `dn4` for `DN4` in `extra` and no `/Default*`.
@@ -2790,9 +2790,9 @@ fn dg_fill(cmyk: bool) -> String {
     )
 }
 
-/// A3 `/DefaultGray`, `/DefaultCMYK` (brief S1-49, part 2, checks A2; step 0 — `measurements.md`):
-/// places, kinds, JPX, forms, appearance of an annotation, Type 3 glyph, soft mask, groups,
-/// overprint, invalid ones.
+/// A3 `/DefaultGray`, `/DefaultCMYK`: places, kinds, JPX, forms, appearance of an annotation, Type
+/// 3 glyph, soft mask, groups, overprint, invalid ones.
+///
 fn default_gray_cmyk() -> Vec<Case> {
     let mut out = Vec::new();
     for (cmyk, kinds) in [
@@ -2909,8 +2909,8 @@ fn default_gray_cmyk() -> Vec<Case> {
         "dgc-sep-unused",
         dgc_bad(false, SEP_A, "0 0 0 1 k 0 40 20 20 re f", ""),
     ));
-    // Invalid ones: drawn as without them with `pdf.content` (brief S1-252, D2, D5), equal to gs,
-    // which complains.
+    // Invalid ones: drawn as without them with `pdf.content`, equal to gs, which complains.
+    //
     for (cmyk, label, value) in [
         (
             false,
@@ -3037,8 +3037,8 @@ fn noted(kind: Dg) -> bool {
 
 #[test]
 fn gray_cmyk_places_equal_twin() {
-    // The engine = the own render of the twin `/X cs` (brief S1-49, part 2, A2): the places of the
-    // page and JPX, both modes; the note — once per page and key, the text byte for byte.
+    // The engine = the own render of the twin `/X cs`: the places of the page and JPX, both modes;
+    // the note — once per page and key, the text byte for byte.
     for (cmyk, kinds) in [
         (false, &[Dg::Icc, Dg::Cal, Dg::Sep, Dg::Dev][..]),
         (true, &[Dg::Icc, Dg::Out, Dg::Dn4, Dg::Dev][..]),
@@ -3094,9 +3094,9 @@ fn gray_cmyk_places_equal_twin() {
     }
 }
 
-/// Brief S1-172, D2: a 1-channel JPX whose only `colr` box is EnumCS 19 reads as DeviceGray (ISO
-/// 32000-2 §7.4.9), which a `/DefaultGray` that is not the output profile replaces (§8.6.5.6): the
-/// same samples tagged `/DefaultGray`, with its note (`colr` 17 is not replaced:
+/// A 1-channel JPX whose only `colr` box is EnumCS 19 reads as DeviceGray (ISO 32000-2 §7.4.9),
+/// which a `/DefaultGray` that is not the output profile replaces (§8.6.5.6): the same samples
+/// tagged `/DefaultGray`, with its note (`colr` 17 is not replaced:
 /// [`gray_cmyk_places_equal_twin`]).
 #[test]
 fn jpx_gray_fallback_takes_gray_default_space() {
@@ -3114,9 +3114,9 @@ fn jpx_gray_fallback_takes_gray_default_space() {
 
 #[test]
 fn default_applied_once_per_page_and_key() {
-    // The note `render.default_applied` — once per page and key (brief S1-49, part 2): `/Default*`
-    // ICCBased of the page and an own ICCBased of a form — two different spaces of one key on one
-    // page, one note; both modes.
+    // The note `render.default_applied` — once per page and key: `/Default*` ICCBased of the page
+    // and an own ICCBased of a form — two different spaces of one key on one page, one note; both
+    // modes.
     for cmyk in [false, true] {
         let key = if cmyk {
             ifpdf_content::DefaultKey::Cmyk
@@ -3136,8 +3136,8 @@ fn default_applied_once_per_page_and_key() {
 
 /// A page group `/CS Device*`, `/Default*` ICCBased that is not the output one on the page
 /// (`page`); on the page only `1 0 0 rg` with `ca` 0.5: the Device space of the key is not
-/// selected, the replacement is only at the `/CS` of the group (diff review of part 2, Zh1; scene
-/// `s149r2_grp_note`).
+/// selected, the replacement is only at the `/CS` of the group (scene `s149r2_grp_note`).
+///
 fn dgc_group_rgb(cmyk: bool, page: bool) -> Vec<u8> {
     let mut d = Doc::default();
     let (key, dev) = dg_key(cmyk);
@@ -3159,10 +3159,10 @@ fn dgc_group_rgb(cmyk: bool, page: bool) -> Vec<u8> {
 #[test]
 fn default_applied_on_group_space() {
     // The replacement of the group's `/CS` is an application of `/Default*` (ISO 32000-2, Table
-    // 145, `CS`; diff review of part 2, Zh1): the note `render.default_applied` once per key, both
-    // modes — for the page group (`/Default*` of the page) and for the form group (`/Default*` of
-    // the caller, step 0 of part 2). The own `/Default*` of a form does not replace its `/CS` — no
-    // note.
+    // 145, `CS`): the note `render.default_applied` once per key, both modes — for the page group
+    // (`/Default*` of the page) and for the form group (`/Default*` of the caller, step 0 of part
+    // 2). The own `/Default*` of a form does not replace its `/CS` — no note.
+    //
     for cmyk in [false, true] {
         let key = if cmyk {
             ifpdf_content::DefaultKey::Cmyk
@@ -3240,10 +3240,10 @@ fn dgc_spot(page: Dg, form: bool) -> Vec<u8> {
 #[test]
 fn spot_alternate_not_selected() {
     // The alternate of a spot colourant is replaced only if it is selected (ISO 32000-2 §8.6.5.6);
-    // a colourant exists — not selected (diff review of part 2, M1): under a PSO `/DefaultCMYK` the
-    // spot colourant is as without it, no note, no count and no entry — both on the page and in a
-    // form with its own `/Resources` without `/Default*` (the gs chain would give PSO, but the
-    // alternate is not selected in gs either: SpotB 255).
+    // a colourant exists — not selected: under a PSO `/DefaultCMYK` the spot colourant is as
+    // without it, no note, no count and no entry — both on the page and in a form with its own
+    // `/Resources` without `/Default*` (the gs chain would give PSO, but the alternate is not
+    // selected in gs either: SpotB 255).
     for form in [false, true] {
         let none = own_render(&dgc_spot(Dg::None, form), false);
         let pso = own_render(&dgc_spot(Dg::Icc, form), false);
@@ -3271,14 +3271,14 @@ fn spot_alternate_not_selected() {
 
 #[test]
 fn gs_mode_of_mask_cases() {
-    // Six `GS_MODE_ILYA` cases in the gs mode (diff review of part 2, M7): the outcome is fixed.
-    // For an ICCBased of the caller in a mask group the gs chain substitutes, but the luminosity of
-    // the mask in the engine is without colour management (decision 2026-12-01), and the
-    // substitution does not change it: the gs mode = the normal mode byte for byte (gs differs:
-    // K55, C49 M49 Y52 K57 — queue line N9), no count and no entry. Separation and DeviceN of the
-    // caller in a mask group (like `dr-smask-nores`): substituted by the gs chain and drawn by the
-    // standard with the note (ISO 32000-2 §8.6.5.6, §11.6.5.1; brief S1-280 P1, S1), as the same
+    // Six `GS_MODE_ILYA` cases in the gs mode: the outcome is fixed. For an ICCBased of the caller
+    // in a mask group the gs chain substitutes, but the luminosity of the mask in the engine is
+    // without colour management (decision 2026-12-01), and the substitution does not change it: the
+    // gs mode = the normal mode byte for byte (gs differs: K55), no count and no entry. Separation
+    // and DeviceN of the caller in a mask group (like `dr-smask-nores`): substituted by the gs
+    // chain and drawn by the standard with the note (ISO 32000-2 §8.6.5.6, §11.6.5.1), as the same
     // space given in the mask group explicitly; the gap to gs: [`gs_mode_is_gs`].
+    //
     let masks = dgc_masks();
     for name in GS_MODE_ILYA {
         let Some((_, pdf, _)) = masks.iter().find(|(n, ..)| n == name) else {
@@ -3312,11 +3312,11 @@ fn gs_mode_of_mask_cases() {
 
 #[test]
 fn gray_cmyk_overprint_equals_twin_and_rule() {
-    // Under overprint the replacement is like an explicit space (coordinator decision items 2, 3):
-    // the engine = the twin; the plate numbers — by the rule: an ICCBased that is not the output
-    // one and Gray paint all four process plates (as without overprint), the output one at OPM 1
-    // leaves the zero ones alone, DeviceN and Separation — their own colourants; the spot colourant
-    // of the background SpotB is always the background.
+    // Under overprint the replacement is like an explicit space: the engine = the twin; the plate
+    // numbers — by the rule: an ICCBased that is not the output one and Gray paint all four process
+    // plates (as without overprint), the output one at OPM 1 leaves the zero ones alone, DeviceN
+    // and Separation — their own colourants; the spot colourant of the background SpotB is always
+    // the background.
     let (ax, bx, y) = (10, 50, 50);
     for (cmyk, kinds) in [
         (false, &[Dg::None, Dg::Icc, Dg::Sep][..]),
@@ -3422,21 +3422,21 @@ fn gray_cmyk_by_standard_counts() {
 // ---------------------------------------------------------------- assembly
 
 /// A soft mask group with CMYK inside (`dr-mgroup*`), `psdcmyk16`: the nodes of the mask's CMYK
-/// profile — without corrections (S1-70: the mask deltas removed, brief R8); the check against gs —
-/// |Δ| ≤ 2 per plate (measurement S1-70, `docs/tasks/S1-70/measurements.md`), the file holds its
+/// profile — without corrections; the check against gs —
+/// |Δ| ≤ 2 per plate, the file holds its
 /// own hash.
 const MASK_CMYK_16: u16 = 2;
 
 /// Families on `tiffsep` at 72 and 300 ppi, `psdcmyk16` only for the first case of the family
-/// at 72 ppi (S1-81-P6, audit A rule).
+/// at 72 ppi.
 const TIFFSEP_FAMILIES: [&str; 5] = ["wa", "x", "w", "mm", "d1"];
 
 /// Families at 72 ppi only, except the cases with an image or a shading ([`samples`]) — also
-/// at 300 ppi (S1-81-P6, audit A rule).
+/// at 300 ppi.
 const LOW_FAMILIES: [&str; 1] = ["dgc"];
 
-/// Families at 72 ppi only, the sampled cases too (S1-81-P7, decision 1): under the image and
-/// the shading rollbacks of S1-81-P6 no dr row turned red at 300 ppi, dgc 300 did.
+//
+//
 const LOW_ONLY_FAMILIES: [&str; 1] = ["dr"];
 
 /// Family of a case: its name up to the first `-` (`dr-page-rg` — dr).
@@ -3484,7 +3484,7 @@ fn all() -> Vec<Case> {
         hi.codes = c.codes.clone();
         hi.complaint = c.complaint;
         hi.twin = c.twin.clone();
-        // The declared S1-34 entry — at 72 ppi only (stroke); for `dgc-*` — at both.
+        //
         if c.name.starts_with("dgc-") {
             hi.counted = c.counted;
         }
@@ -3594,10 +3594,10 @@ fn sycc_gs_mode(c: &Case, gs: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The gs mode = gs (brief A3, `/DefaultRGB`): for the cases 'by the standard' the own render in
-/// the gs mode equals the gs reference `tiffsep` (72 and 300 ppi), without a count and without
-/// `pdf.by_standard`. Drawn by the standard here too: the mask `-page` cases of [`GS_MODE_ILYA`] and
-/// [`GS_MODE_SYCC`].
+/// The gs mode = gs: for the cases 'by the standard' the own render in the gs mode equals the gs
+/// reference `tiffsep` (72 and 300 ppi), without a count and without `pdf.by_standard`. Drawn by
+/// the standard here too: the mask `-page` cases of [`GS_MODE_ILYA`] and [`GS_MODE_SYCC`].
+///
 fn gs_mode_is_gs() {
     if !common::gs_ready(TITLE) {
         return;

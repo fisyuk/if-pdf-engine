@@ -1,6 +1,6 @@
-//! PDF functions 0, 2, 3, 4 by the gs rules (`research/23` §3 and the measurements of
-//! `docs/tasks/S1-15/measurements.md`, section F). A common module for colour conversion (R5),
+//! PDF functions 0, 2, 3, 4 by the gs rules. A common module for colour conversion (R5),
 //! shadings (R9) and transparency (R10).
+//!
 //!
 //! **Parse** ([`Function::parse`]): the dictionary numbers are read as gs does (`Real::gs`, §5.1),
 //! integers go to float; the creation checks of §3, §3.1–§3.4 and F1–F3. The result is `Ok(Ok)` a
@@ -8,9 +8,9 @@
 //! a read error or a limit ([`crate::Error`]).
 //!
 //! **Evaluation** ([`Function::eval`]) is in float by the steps of §3.1–§3.4; one rounding in the
-//! type 0 interpolation (`f32::mul_add`, brief R15). An evaluation error is [`Fault`] (the paint is
-//! cancelled, §2.3 item 5). The work is [`Function::cost`]: an estimate from above that the caller
-//! subtracts from the `function_ops` remainder before the evaluation (brief R6, R14).
+//! type 0 interpolation (`f32::mul_add`). An evaluation error is [`Fault`] (the paint is cancelled,
+//! §2.3 item 5). The work is [`Function::cost`]: an estimate from above that the caller subtracts
+//! from the `function_ops` remainder before the evaluation.
 //!
 //! **Reading** [`Reading`]: `Gs` is as the reference, with quirks (the [`Quirks`] marks for the
 //! warnings of R16); `Standard` is only the rollbacks of table A2 marked 'std.'.
@@ -33,7 +33,8 @@ pub use tint::{TintHandle, TintState, TintTarget, tint_check, tint_check_faults,
 /// The largest number of inputs and outputs of a function (§3).
 const MAX_DIMENSION: usize = 64;
 
-/// Shared step budget for [`Function::fault_free_unit`] (D2 of S1-298).
+/// Shared step budget for [`Function::fault_free_unit`]; the quirk walk of
+/// [`Function::quiet_unit`] has another of the same size.
 const FAULT_FREE_BUDGET: usize = 16_384;
 
 /// A function creation error: gs complains and does not set the space (§2.3 item 5). The kind is a
@@ -60,7 +61,7 @@ pub enum Fault {
     FewResults,
     /// A boolean result.
     BoolResult,
-    /// A non-finite result where §3 does not describe it (brief R6).
+    /// A non-finite result where §3 does not describe it.
     NotFinite,
 }
 
@@ -81,8 +82,8 @@ impl Fault {
     }
 }
 
-/// Table functions inside a function (brief S1-28, R2): there is a cubic one (`/Order 3` after the
-/// `/Size` < 4 rule), a cubic one with a non-default `/Encode`, more than 8 outputs.
+/// Table functions inside a function: there is a cubic one (`/Order 3` after the `/Size` < 4
+/// rule), a cubic one with a non-default `/Encode`, more than 8 outputs.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Tables {
     pub cubic: bool,
@@ -100,8 +101,8 @@ impl Tables {
     }
 }
 
-/// The gs quirks met in parsing or evaluation (brief R6, R16): the caller writes warnings by them.
-/// Bit flags.
+/// The gs quirks met in parsing or evaluation: the caller writes warnings by them. Bit flags.
+///
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
 pub struct Quirks(u16);
 
@@ -136,19 +137,19 @@ impl Quirks {
     /// (§7.10.5.2), in gs it passes on; as gs does, without clamping to `/Range` (`pdf.content`).
     pub const INFINITE: Quirks = Quirks(1024);
     /// Type 0 `/Order 3` with `/Size` less than 4 on all inputs: by the standard `/Order 3` has no
-    /// effect, linear interpolation (ISO 32000-1 §7.10.2), gs computes a cubic (`research/23` §3.1;
-    /// re-review of the diff of part 2 of S1-19, item 4; `pdf.by_standard`). Only where the gs
-    /// cubic differs from the straight line: there is an input with `/Size` 3.
+    /// effect, linear interpolation (ISO 32000-1 §7.10.2), gs computes a cubic (`pdf.by_standard`).
+    /// Only where the gs cubic differs from the straight line: there is an input with `/Size` 3.
+    ///
     pub const ORDER3_SMALL: Quirks = Quirks(2048);
     /// Type 0 `/Order 3` with `/Size` less than 4 on only some of the inputs: the standard (ISO
     /// 32000-1 §7.10.2) reads two ways, `/Order 3` has no effect at all or only along those inputs;
-    /// as gs does, a cubic along all inputs (`research/23` §3.1; delta review of part 2 of S1-19,
-    /// item 3; `pdf.gs_reading`).
+    /// as gs does, a cubic along all inputs (`pdf.gs_reading`).
+    ///
     pub const ORDER3_MIXED: Quirks = Quirks(4096);
     /// Type 0 `/Order 3` (after the `/Size` < 4 rule): there is a node whose value after `/Decode`
     /// is outside `/Range`. By the standard (ISO 32000-1 §7.10.2) only the interpolation result is
-    /// clamped; gs clamps the nodes before it (brief S1-28, R1; `docs/tasks/S1-28/measurements.md`
-    /// §1, §2.1; `pdf.by_standard`).
+    /// clamped; gs clamps the nodes before it (`pdf.by_standard`).
+    ///
     pub const ORDER3_DECODE: Quirks = Quirks(8192);
 
     pub const NONE: Quirks = Quirks(0);
@@ -268,11 +269,11 @@ pub struct Function {
     /// subfunction deeper than the first time is checked against `function_depth` the same way as a
     /// new parse.
     height: usize,
-    /// R1 of S1-28 (diff review, item 5): the work of checking the nodes of the cubic table
-    /// functions of the tree (the function itself and the type 3 subfunctions; a shared subfunction
-    /// once): sample reads at outputs where the `/Decode` interval goes beyond `/Range`, and the
-    /// steps of the `/Functions` walk; 0 means no check is needed. The check goes at the first
-    /// evaluation, its work is in [`Function::cost`] before it (into the `function_ops` count).
+    /// The work of checking the nodes of the cubic table functions of the tree (the function itself
+    /// and the type 3 subfunctions; a shared subfunction once): sample reads at outputs where the
+    /// `/Decode` interval goes beyond `/Range`, and the steps of the `/Functions` walk; 0 means no
+    /// check is needed. The check goes at the first evaluation, its work is in [`Function::cost`]
+    /// before it (into the `function_ops` count).
     scan: u64,
     /// The result of the check: there is a node after `/Decode` outside `/Range` (the
     /// `ORDER3_DECODE` quirk).
@@ -400,18 +401,18 @@ impl Reader<'_> {
         }))
     }
 
-    /// Unpacking a function or table stream with a budget of `need` bytes (brief R6, R8, R14):
-    /// `need` greater than the remainder of `decoded` — the limit before unpacking; a stream longer
-    /// than `need` — the first `need` bytes, the excess has no effect (as in gs, measurement V5).
-    /// `ifpdf-cos` stops unpacking only with a budget error and gives the output in portions: the
-    /// budget is `need` + [`DECODE_SLACK`] (not more than the remainder of `decoded`), beyond
-    /// `need` nothing is copied. Portions before the error total less than `need` (a predictor row
-    /// longer than the slack) — an error, not truncated data. A stream without a filter chain
-    /// ([`raw`]) is not unpacked — the beginning of the data is copied. The debit is by fact
-    /// ([`owe`]): from `decoded` goes not less than the copied amount, including for a chain that
-    /// `ifpdf-cos` allowed to be empty (`/Filter null` through a reference), and what was given out
-    /// before a budget error (`ifpdf-cos` does not debit it) — as with images (S1-17, diff review
-    /// of part 1, item 4).
+    /// Unpacking a function or table stream with a budget of `need` bytes: `need` greater than the
+    /// remainder of `decoded` — the limit before unpacking; a stream longer than `need` — the first
+    /// `need` bytes, the excess has no effect (as in gs, measurement V5). `ifpdf-cos` stops
+    /// unpacking only with a budget error and gives the output in portions: the budget is `need` +
+    /// [`DECODE_SLACK`] (not more than the remainder of `decoded`), beyond `need` nothing is
+    /// copied. Portions before the error total less than `need` (a predictor row longer than the
+    /// slack) — an error, not truncated data. A stream without a filter chain ([`raw`]) is not
+    /// unpacked — the beginning of the data is copied. The debit is by fact ([`owe`]): from
+    /// `decoded` goes not less than the copied amount, including for a chain that `ifpdf-cos`
+    /// allowed to be empty (`/Filter null` through a reference), and what was given out before a
+    /// budget error (`ifpdf-cos` does not debit it) — as with images.
+    ///
     pub(crate) fn decode(
         &mut self,
         node: &Node,
@@ -529,11 +530,11 @@ pub(crate) fn product(values: impl IntoIterator<Item = u64>) -> Option<u64> {
         .try_fold(1u64, |acc, value| acc.checked_mul(value))
 }
 
-/// The state of one parse (security review of S1-15, finding 1): the function objects on the path
-/// from the root (a reference cycle — a creation error); parsed sub-function objects — a repeated
-/// reference takes the ready `Arc` and does not parse the subtree anew (otherwise k references per
-/// level × d levels — k^d nodes from a file of kilobytes); the memory estimate of unique nodes —
-/// not more than `Limits::cache`, checked before parsing each new node (direct nestings grow too).
+/// The state of one parse: the function objects on the path from the root (a reference cycle — a
+/// creation error); parsed sub-function objects — a repeated reference takes the ready `Arc` and
+/// does not parse the subtree anew (otherwise k references per level × d levels — k^d nodes from a
+/// file of kilobytes); the memory estimate of unique nodes — not more than `Limits::cache`,
+/// checked before parsing each new node (direct nestings grow too).
 #[derive(Default)]
 struct Parse {
     chain: Vec<ObjId>,
@@ -557,8 +558,8 @@ impl Parse {
 }
 
 impl Function {
-    /// The parse of the function `node` (brief R6). The nesting of subfunctions and procedures is
-    /// not more than `function_depth`; the parse memory estimate is not more than `cache`.
+    /// The parse of the function `node`. The nesting of subfunctions and procedures is not more
+    /// than `function_depth`; the parse memory estimate is not more than `cache`.
     pub fn parse(reader: &mut Reader<'_>, node: Node) -> Result<Result<Function, Broken>, Error> {
         let mut parse = Parse::default();
         Self::parse_at(reader, node, 0, &mut parse)
@@ -674,8 +675,8 @@ impl Function {
             Some(_) => return Ok(Err(Broken("invalid /Range"))),
         };
         // Table 38 requires min ≤ max; gs on an inverted pair complains and does not build the
-        // space (measurement of the diff review of part 4, types 0, 2, 3, 4) — rule (3): a function
-        // creation error, as for `/Domain`.
+        // space — rule (3): a function creation error, as for `/Domain`.
+        //
         if range.as_ref().is_some_and(|range| {
             range
                 .chunks(2)
@@ -842,7 +843,7 @@ impl Function {
             if fresh {
                 memory = memory.saturating_add(function.memory);
                 // The check of the nodes of a shared sub-function runs once (its `OnceLock`): the
-                // work — at the first appearance in the parse (a finding of the security review).
+                // work — at the first appearance in the parse.
                 scan = scan.saturating_add(function.scan);
             }
             base.quirks |= function.quirks;
@@ -883,24 +884,24 @@ impl Function {
         self.outputs
     }
 
-    /// `/Domain`: pairs by inputs, `f32` (brief S1-19, R5: for meshes `t` is clamped to the
-    /// function domain, `research/26` §11.2).
+    /// `/Domain`: pairs by inputs, `f32`.
+    ///
     pub fn domain(&self) -> &[f32] {
         &self.domain
     }
 
-    /// The parse quirks (static, brief R16). `ORDER3_DECODE` is not here: the first and every
-    /// following evaluation returns it (the node check is at the first, [`Function::cost`]).
+    /// The parse quirks (static). `ORDER3_DECODE` is not here: the first and every following
+    /// evaluation returns it (the node check is at the first, [`Function::cost`]).
     pub fn quirks(&self) -> Quirks {
         self.quirks
     }
 
-    /// An estimate from above of the work of one evaluation (brief R6): type 0 is the interpolation
-    /// nodes (2^m for `/Order 1`, 4^m for `/Order 3`) × outputs × the steps of reading a sample
-    /// (security review of S1-15, finding 2); the operators of type 4; a call of a type 3
-    /// subfunction is 1 and the work of the largest of them; type 2 is 1. Before the first
-    /// evaluation also the work of checking the `/Order 3` nodes (R1 of S1-28, diff review, item
-    /// 5): the caller subtracts it from the `function_ops` remainder before the scan of samples.
+    /// An estimate from above of the work of one evaluation: type 0 is the interpolation nodes (2^m
+    /// for `/Order 1`, 4^m for `/Order 3`) × outputs × the steps of reading a sample; the operators
+    /// of type 4; a call of a type 3 subfunction is 1 and the work of the largest of them; type 2
+    /// is 1. Before the first evaluation also the work of checking the `/Order 3` nodes: the caller
+    /// subtracts it from the `function_ops` remainder before the scan of samples.
+    ///
     pub fn cost(&self) -> u64 {
         if self.scan > 0 && self.outside.get().is_none() {
             self.cost.saturating_add(self.scan)
@@ -910,10 +911,10 @@ impl Function {
     }
 
     /// Whether the tree has a cubic table function with a node after `/Decode` outside `/Range`
-    /// (the `ORDER3_DECODE` quirk, R1 of S1-28): the scan of samples is at the first request, for a
-    /// stitching function that of all subfunctions, for each shared one once (its `OnceLock`); the
-    /// work is in [`Function::cost`] (`scan`: the samples of each subfunction once and the steps of
-    /// the `/Functions` walk).
+    /// (the `ORDER3_DECODE` quirk): the scan of samples is at the first request, for a stitching
+    /// function that of all subfunctions, for each shared one once (its `OnceLock`); the work is in
+    /// [`Function::cost`] (`scan`: the samples of each subfunction once and the steps of the
+    /// `/Functions` walk).
     fn order3_outside(&self) -> bool {
         if self.scan == 0 {
             return false;
@@ -927,7 +928,7 @@ impl Function {
         })
     }
 
-    /// The memory estimate of a parsed function in bytes (the cache, brief R6).
+    /// The memory estimate of a parsed function in bytes (the cache).
     pub fn memory(&self) -> usize {
         self.memory
     }
@@ -1033,7 +1034,7 @@ impl Function {
             }
             // ISO 32000-1 7.10.4: intervals are half-open, 'closed on the left and open on the
             // right' — an input exactly on a boundary goes to the right sub-function (S2; gs takes
-            // the left, measurement §10 F12–F13; part 4, Ilya's decision 2026-11-29).
+            // the left, measurement §10 F12–F13).
             right
         };
         let b0 = if index == 0 {
@@ -1084,6 +1085,35 @@ impl Function {
         };
         let mut budget = FAULT_FREE_BUDGET;
         self.fault_free(lo, hi, &mut budget)
+    }
+
+    /// Sound proof that [`Function::eval`] on `[0.0, 1.0]` returns no fault and no quirk but
+    /// [`Quirks::BOUNDARY`], and that parsing met none: [`Function::fault_free_unit`], and a
+    /// type 2, or a type 3 over functions of the same proof, each without a `/Range`. A
+    /// function of type 0 or 4 is not proved, nor one with too many subfunctions for the step
+    /// budget. Pure, as [`Function::fault_free_unit`] is.
+    pub fn quiet_unit(&self) -> bool {
+        // The quirk walk goes first: it counts every element of `/Functions`, and `fault_free` does
+        // not count those it passes over, so alone it reads a long list once per path to it.
+        let mut budget = FAULT_FREE_BUDGET;
+        self.quirk_free(&mut budget) && self.fault_free_unit()
+    }
+
+    /// The part of [`Function::quiet_unit`] about quirks. It visits every subfunction, those too
+    /// that [`Function::fault_free`] passes over, and a shared one once per path to it, so it has
+    /// a step budget of its own: one per visit, `false` when it runs out.
+    fn quirk_free(&self, budget: &mut usize) -> bool {
+        let Some(left) = budget.checked_sub(1) else {
+            return false;
+        };
+        *budget = left;
+        self.range.is_none()
+            && self.quirks == Quirks::NONE
+            && match &self.kind {
+                Kind::Exponential { .. } => true,
+                Kind::Stitching { functions, .. } => functions.iter().all(|f| f.quirk_free(budget)),
+                Kind::Sampled(_) | Kind::Calculator(_) => false,
+            }
     }
 
     fn fault_free(&self, lo: &[f32], hi: &[f32], budget: &mut usize) -> bool {
@@ -1283,20 +1313,20 @@ impl Function {
     }
 }
 
-/// The monotonicity answer (`research/26` §6.8): bit k is 'non-monotonic or unknown along input k'.
+/// The monotonicity answer: bit k is 'non-monotonic or unknown along input k'.
 pub type Monotonic = u32;
 
 impl Function {
-    /// Monotonicity on a segment of inputs from `a` to `b` (`research/26` §6.8; brief S1-19, R5):
-    /// the mask of inputs where the function is non-monotonic or the answer is unknown. Type 2 is
-    /// 0; type 4 is always non-monotonic (bits 0, 3, 6, …); type 3: a subfunction boundary inside
-    /// the segment is always a kink; type 0 with one input, `/Order 1` and not more than 8 outputs
-    /// is by the samples of whole cells. Otherwise for type 0 the 'grid' rule without a measurement
-    /// (branch R11 (b)): with one input by cells (§6.8, the 'otherwise' branch; §21.7 item 3), with
-    /// several 'unknown' for all inputs. An input outside `/Domain` is clamped, as in `eval`;
-    /// monotonicity has no evaluation error. A degenerate segment (`a = b`) is monotonic for all
-    /// types except type 4: that one is non-monotonic on any segment (§6.8, §21.12 item 5); for the
-    /// 'grid' the cell narrows to a point and is constant.
+    /// Monotonicity on a segment of inputs from `a` to `b`: the mask of inputs where the function
+    /// is non-monotonic or the answer is unknown. Type 2 is 0; type 4 is always non-monotonic (bits
+    /// 0, 3, 6, …); type 3: a subfunction boundary inside the segment is always a kink; type 0 with
+    /// one input, `/Order 1` and not more than 8 outputs is by the samples of whole cells.
+    /// Otherwise for type 0 the 'grid' rule without a measurement (branch R11 (b)): with one input
+    /// by cells (§6.8, the 'otherwise' branch; §21.7 item 3), with several 'unknown' for all
+    /// inputs. An input outside `/Domain` is clamped, as in `eval`; monotonicity has no evaluation
+    /// error. A degenerate segment (`a = b`) is monotonic for all types except type 4: that one is
+    /// non-monotonic on any segment (§6.8, §21.12 item 5); for the 'grid' the cell narrows to a
+    /// point and is constant.
     ///
     /// Without a shared marking limit: for one-off queries and tests. The renderer asks through
     /// [`crate::Converter::monotonic`] (a limit per page).
@@ -1307,8 +1337,8 @@ impl Function {
 
     /// [`Function::monotonic`] with the marking limit remainder `budget`, in bytes: a table
     /// function builds the marking at the first request if it fits in the remainder (and subtracts
-    /// it from the remainder), otherwise answers 'unknown' (delta review of part 2 of S1-19, item
-    /// 2).
+    /// it from the remainder), otherwise answers 'unknown'.
+    ///
     pub fn monotonic_within(
         &self,
         a: &[f32],
@@ -1321,7 +1351,7 @@ impl Function {
     /// [`Function::monotonic_within`]; `decided` is set where this question settled a table's
     /// marking, built or refused for good. That is not a function's first question: equal ends and
     /// a question across a bound of a stitching function reach no table, and each sampled part is
-    /// settled at a question of its own (S1-238 P1, (G)).
+    /// settled at a question of its own.
     pub fn monotonic_marked(
         &self,
         a: &[f32],
@@ -1431,9 +1461,9 @@ impl Function {
         Ok(0)
     }
 
-    /// The work of the monotonicity question on the segment `a` → `b` before the scan (brief S1-28,
-    /// R7): for a table function with two `/Order 1` inputs it is rows × cells × guides × outputs ×
-    /// 4 cell nodes × sample reads (as in [`Function::cost`]); for the others 0.
+    /// The work of the monotonicity question on the segment `a` → `b` before the scan: for a table
+    /// function with two `/Order 1` inputs it is rows × cells × guides × outputs × 4 cell nodes ×
+    /// sample reads (as in [`Function::cost`]); for the others 0.
     pub fn monotonic_work(&self, a: &[f32], b: &[f32]) -> u64 {
         match &self.kind {
             Kind::Sampled(sampled) if a != b => sampled.monotonic_work(&self.domain, a, b),
@@ -1441,8 +1471,8 @@ impl Function {
         }
     }
 
-    /// Table functions inside (with the subfunctions of a stitching one): for the shading kind
-    /// (brief S1-28, R2).
+    /// Table functions inside (with the subfunctions of a stitching one): for the shading
+    /// kind.
     pub fn tables(&self) -> Tables {
         match &self.kind {
             Kind::Sampled(sampled) => sampled.tables(),
@@ -1453,9 +1483,9 @@ impl Function {
         }
     }
 
-    /// The function domain covers the segment `a`…`b` on each input (`research/26` §2; ISO 32000-1
-    /// §8.7.4.5.3: 'Each function's domain shall be a superset of that of the shading dictionary'),
-    /// for a stitching one each subfunction with its own `Encode` pair (without ordering the pair).
+    /// The function domain covers the segment `a`…`b` on each input (ISO 32000-1 §8.7.4.5.3: 'Each
+    /// function's domain shall be a superset of that of the shading dictionary'), for a stitching
+    /// one each subfunction with its own `Encode` pair (without ordering the pair).
     pub fn covers(&self, a: &[f32], b: &[f32]) -> bool {
         for (k, (&lo, &hi)) in a.iter().zip(b).enumerate() {
             let d0 = self.domain.get(2 * k).copied().unwrap_or(f32::NAN);

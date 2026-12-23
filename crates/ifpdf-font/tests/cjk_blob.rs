@@ -1,10 +1,10 @@
-//! The CJK substitution font (brief S1-41, R9, R11, R13, check G): sums, size threshold, licence,
-//! name, `head` dates, empty glyphs 1…30 571, a broken blob.
+//! The CJK substitution font: sums, size threshold, licence, name, `head` dates, empty glyphs
+//! 1…30 571, a broken blob.
 use ifpdf_font::cjk::{bytes, compressed, unpack};
 use sha2::{Digest, Sha256};
 
-/// The stop threshold R11 (2 190 000 = 1 991 031 × 1.1, `measurements.md` §9.4): the blob does not
-/// grow silently.
+/// The stop threshold R11 (2 190 000 = 1 991 031 × 1.1): the blob does not grow silently.
+///
 const LIMIT: usize = 2_190_000;
 
 /// The largest CID of four ROS (Adobe-GB1-6): glyphs 1…N are empty (R7, `cidpad.py`).
@@ -66,7 +66,7 @@ fn names(ttf: &[u8]) -> Vec<(usize, usize, String)> {
 
 /// Sums and threshold; decompression once per process. The time of the first access (blob
 /// decompression, B3) is printed: release — `cargo test --release -p ifpdf-font --test cjk_blob
-/// sums_and_size -- --nocapture` (`measurements.md`, 'Step 3.5').
+/// sums_and_size -- --nocapture`.
 #[test]
 fn sums_and_size() {
     assert_eq!(hex(compressed()), sum_of("PDFECJKSans-Regular.ttf.br"));
@@ -127,8 +127,8 @@ fn name_and_head() {
             .iter()
             .any(|(id, _, t)| [1, 3, 4, 6].contains(id) && t.contains("Noto"))
     );
-    // head.created and head.modified — as in the source OTF (3 702 558 171 s since 1904; fontTools,
-    // `measurements.md`, 'Step 3.1'): a build without a date.
+    // head.created and head.modified — as in the source OTF (3 702 558 171 s since 1904;
+    // fontTools): a build without a date.
     let (head, _) = table(&ttf, b"head");
     assert_eq!(
         be32(&ttf, head + 20) << 32 | be32(&ttf, head + 24),

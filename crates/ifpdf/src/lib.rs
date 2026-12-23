@@ -1,10 +1,10 @@
-//! The CLI of the engine `ifpdf` (brief S1-47): a command line compatible with the
-//! Ghostscript (`gs`) command line, and the `info` subcommand.
+//! The CLI of the engine `ifpdf`: a command line compatible with the Ghostscript
+//! (`gs`) command line, and the `info` subcommand.
 //!
 //! Parse and execution are functions: the tests call [`run`] without a process. The binary only
 //! passes the arguments after `argv[0]` and the gs environment; the file name of the binary does
 //! not
-//! affect the behaviour (brief P4).
+//! affect the behaviour.
 #![deny(unsafe_code)]
 
 use std::ffi::OsString;
@@ -29,28 +29,28 @@ pub const NAME: &str = "ifPDF Engine";
 /// The start of the own keys of the gs mode: `-d<PREFIX>Draft`, `-d<PREFIX>Strict`,
 /// `-d<PREFIX>Proof`.
 pub const PREFIX: &str = "ifPDF";
-/// The gs version from which the tables and measurements were taken; named only in the help (brief
-/// P4).
+/// The gs version from which the tables and measurements were taken; named only in the help.
+///
 pub const GS_COMPAT: &str = "10.08.0";
 /// The own version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// The gs environment (`GS_OPTIONS`, `GS_DEVICE`); the binary always reads it (brief P4, T1).
+/// The gs environment (`GS_OPTIONS`, `GS_DEVICE`); the binary always reads it.
 #[derive(Clone, Debug, Default)]
 pub struct GsEnv {
     pub options: Option<String>,
     pub device: Option<String>,
 }
 
-/// The banner of `-v` and of the progress lines: the own name and version, without a gs number
-/// (brief P4).
+/// The banner of `-v` and of the progress lines: the own name and version, without a gs
+/// number.
 pub fn banner() -> String {
     format!("{NAME} {VERSION}")
 }
 
 /// Execute the arguments after `argv[0]`; return the exit code. stdin, stdout and stderr are
-/// the caller's streams. There is one entry (brief P4): no arguments — the help; the first argument
-/// `info` — the `info` subcommand; everything else — a gs command line.
+/// the caller's streams. There is one entry: no arguments — the help; the first argument `info` —
+/// the `info` subcommand; everything else — a gs command line.
 pub fn run(
     args: &[OsString],
     env: &GsEnv,
@@ -71,11 +71,11 @@ pub fn run(
     }
 }
 
-/// [`run`] for the binary (brief S1-174, D5): on Unix a raster run (the devices of
-/// `ifpdf_separate` and `ifpdf_preview`) is cancelled by SIGINT or SIGTERM. It then removes its
-/// files, prints nothing of the error, flushes `out` and `err` and ends the process by the same
-/// signal, as Ghostscript 10.08 ends (measure `s174_gs_sig`). Other commands and devices keep
-/// the default signal action. [`run`] installs nothing, for in-process callers.
+/// [`run`] for the binary: on Unix a raster run (the devices of `ifpdf_separate` and
+/// `ifpdf_preview`) is cancelled by SIGINT or SIGTERM. It then removes its files, prints
+/// nothing of the error, flushes `out` and `err` and ends the process by the same signal, as
+/// Ghostscript 10.08 ends. Other commands and devices keep the default signal action. [`run`]
+/// installs nothing, for in-process callers.
 pub fn run_with_signals(
     args: &[OsString],
     env: &GsEnv,

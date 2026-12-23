@@ -1,13 +1,13 @@
-//! Common to the S1-20 unit tests: reading numbers as gs, the profiles of the recipe, parsing the
-//! TSV measurements.
+//! Reading numbers as gs, the profiles of the recipe, parsing the TSV measurements.
+//!
 
 use std::path::Path;
 use std::sync::Arc;
 
 use crate::link::Space;
 
-/// A real from a stream by `research/23` §5.1 (as gs reads it): the integer part — 32 bits, the
-/// fraction — by accumulation in `f32` with one rounding, the result `f32(I) + n/d`.
+//
+//
 pub(crate) fn gs_f32(token: &str) -> f32 {
     let (neg, body) = match token.strip_prefix('-') {
         Some(rest) => (true, rest),
@@ -29,8 +29,8 @@ pub(crate) fn gs_f32(token: &str) -> f32 {
     if neg { -v } else { v }
 }
 
-/// The recipe profile from the fixtures of `ifpdf-icc` (the same files and sums as in `gsref.txt`
-/// of S1-15).
+/// The recipe profile from the fixtures of `ifpdf-icc`.
+///
 pub(crate) fn recipe(name: &str) -> Space {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../ifpdf-icc/tests/fixtures/icc")
@@ -48,8 +48,8 @@ pub(crate) const PSO: &str = "PSO_Uncoated_ISO12647_bas.ICC";
 /// `icc-profiles-free_2.4.tar.xz` (SHA-256 334241ba…156da, the same as for the recipe profiles),
 /// the file `Compact-ICC-Profiles/profiles/WideGamutCompat-v4.icc`, 464 bytes, SHA-256
 /// e55573dbdc70e88e1b308f2b69700b198b61328c290dad94e55fa5a85030a1f0, without edits; licence CC0
-/// (`Compact-ICC-Profiles/license`, SHA-256 469d87b5…04d9). The same file — at the describer
-/// (`research/27` §6.7, CS10).
+/// (`Compact-ICC-Profiles/license`, SHA-256 469d87b5…04d9). The same file — at the describer.
+///
 pub(crate) fn wide() -> Space {
     Space::from_bytes(Arc::from(
         &include_bytes!("group/WideGamutCompat-v4.icc")[..],

@@ -1,7 +1,7 @@
-//! A6 and A7 S1-19 (part 2: types 2 and 3). Robustness: no panic, the result is `Ok` or `Err`.
-//! Determinism: two renders and a render in four threads give the same plate hashes. Part 3: types
-//! 1, 4–7: random dictionaries and meshes, byte replacements in the mesh stream, determinism with
-//! the 'smooth colour' mask; the 'draft' `prod-1…3` is in `corpus.rs`.
+//! Robustness: no panic, the result is `Ok` or `Err`. Determinism: two renders and a render in
+//! four threads give the same plate hashes. Part 3: types 1, 4–7: random dictionaries and meshes,
+//! byte replacements in the mesh stream, determinism with the 'smooth colour' mask; the 'draft'
+//! `prod-1…3` is in `corpus.rs`.
 
 #[allow(dead_code)]
 #[path = "shading/cases.rs"]
@@ -124,8 +124,8 @@ fn random_dictionaries() {
     random_dictionaries_n(3_000);
 }
 
-/// 100 000 random dictionaries (brief A6) in release:
-/// `cargo test --release -p ifpdf-render --test shading_robust -- --ignored`.
+/// 100 000 random dictionaries in release: `cargo test --release -p
+/// ifpdf-render --test shading_robust -- --ignored`.
 #[test]
 #[ignore]
 fn random_dictionaries_100k() {
@@ -312,8 +312,8 @@ fn random_meshes() {
     random_meshes_n(3_000);
 }
 
-/// 100 000 random dictionaries of types 1, 4–7 (brief A6) in release:
-/// `cargo test --release -p ifpdf-render --test shading_robust -- --ignored`.
+/// 100 000 random dictionaries of types 1, 4–7 in release: `cargo test
+/// --release -p ifpdf-render --test shading_robust -- --ignored`.
 #[test]
 #[ignore]
 fn random_meshes_100k() {
@@ -414,7 +414,7 @@ fn mesh_byte_replacements() {
     byte_replacements(500);
 }
 
-/// Byte replacements: 10 000 positions each (brief A6) in release.
+/// Byte replacements: 10 000 positions each in release.
 #[test]
 #[ignore]
 fn mesh_byte_replacements_10k() {
@@ -454,8 +454,8 @@ fn smooth_deterministic_and_thread_safe() {
     }
 }
 
-// ---------- S1-28: grid, Lab and ICC with `Range` outside [0, 1], the pattern's `/ExtGState`
-// ----------
+// Grid, Lab and ICC with `Range` outside [0, 1], the pattern's `/ExtGState` ----------
+//
 
 /// A pair of domain numbers: ordinary, reversed or up to 10³⁰.
 fn pair(rng: &mut Lcg) -> String {
@@ -567,8 +567,8 @@ fn r11_ext(rng: &mut Lcg) -> String {
     format!(" /ExtGState <<{out} >>")
 }
 
-/// A random S1-28 page: a shading (type 1 at m = 2, otherwise 2 or 3) with a table function (object
-/// 6), sometimes a pattern with a random `/ExtGState`.
+/// A shading (type 1 at m = 2, otherwise 2 or 3) with a table function (object 6), sometimes a
+/// pattern with a random `/ExtGState`.
 fn r11_page(rng: &mut Lcg) -> Vec<u8> {
     let m = [1u64, 1, 1, 2, 2, 2, 3][rng.below(7) as usize];
     let n = [1u64, 3, 3, 4, 4, 9, 32, 64][rng.below(8) as usize];
@@ -602,8 +602,8 @@ fn random_r11() {
     random_r11_n(2_000);
 }
 
-/// 100 000 random inputs of S1-28 (brief A6) in release:
 /// `cargo test --release -p ifpdf-render --test shading_robust -- --ignored random_r11_100k`.
+///
 #[test]
 #[ignore]
 fn random_r11_100k() {

@@ -1,8 +1,8 @@
-//! Level A and U rules (S1-86): E1 — a synthetic violating and meeting file per new judge,
-//! our verdict on the rule against veraPDF's under the flavour of the level (one veraPDF
-//! call per flavour folder); E2 — a `ToUnicode` entry to U+FFFE that no shown code uses
-//! (stricter than veraPDF, T140); E3 — bombs of the structure walk and of `/ParentTree`;
-//! bombs of the S1-86 security review (work per item over all items).
+//
+//
+//
+//
+//
 
 mod common;
 #[path = "../../ifpdf-cos/tests/cpu_time/mod.rs"]
@@ -660,10 +660,10 @@ fn leak(text: String) -> &'static str {
 /// another test loads the machine measures that test (the full run, K9).
 static TIMING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Security review bombs: the time of our verdict at size `2n` over that at `n`, the least of
-/// `cpu_time::ROUNDS` thread-CPU samples per size, the sizes taking turns (brief S1-106). Work
-/// linear in the file gives about 2; work per item over all items gives about 4. The verdict
-/// at `2n` must fail `rule` (the check ran to the end, nothing `unchecked`).
+/// The time of our verdict at size `2n` over that at `n`, the least of `cpu_time::ROUNDS`
+/// thread-CPU samples per size, the sizes taking turns. Work linear in the file gives about 2;
+/// work per item over all items gives about 4. The verdict at `2n` must fail `rule` (the check
+/// ran to the end, nothing `unchecked`).
 fn assert_linear(
     name: &str,
     make: impl Fn(usize) -> Vec<u8>,

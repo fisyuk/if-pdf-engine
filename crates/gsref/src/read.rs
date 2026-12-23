@@ -1,4 +1,4 @@
-//! Own raster readers (brief, R6): TIFF (a plate), PSD (`psdcmyk16`), PNG.
+//! Own raster readers: TIFF (a plate), PSD (`psdcmyk16`), PNG.
 //!
 //! A pixel value is converted to colourant: 0 — none, 255 or 65535 — 100 %. A foreign file does not
 //! crash the reader: every offset and length is checked, the result is an error.
@@ -141,8 +141,8 @@ struct Entry {
 }
 
 impl<S: At + ?Sized> Tiff<'_, S> {
-    /// Bytes `at..at + len`; a BigTIFF offset is 64-bit — the sum without overflow (diff review of
-    /// part 1 of S1-36, principle 7).
+    /// Bytes `at..at + len`; a BigTIFF offset is 64-bit — the sum without overflow.
+    ///
     fn bytes(&self, at: usize, len: usize) -> Result<Cow<'_, [u8]>, ReadError> {
         at.checked_add(len)
             .and_then(|end| u64::try_from(end).ok())
@@ -159,7 +159,7 @@ impl<S: At + ?Sized> Tiff<'_, S> {
         Ok(number(&self.bytes(at, 8)?, self.big))
     }
 
-    /// BigTIFF (version 43, offsets of 8 bytes; brief S1-36, R8 (z)).
+    /// BigTIFF (version 43, offsets of 8 bytes).
     fn wide(&self) -> Result<bool, ReadError> {
         match self.u16_at(2)? {
             42 => Ok(false),
@@ -440,7 +440,7 @@ impl Strips {
             return Err(unreadable("the number of strips does not match"));
         }
         // Memory is by the declared strips, not by the header: a one-kilobyte file with a header of
-        // 30000 × 30000 must not take 900 MB (diff review, coordinator's decision 9).
+        // 30000 × 30000 must not take 900 MB.
         if compression == 1 && Self::declared(&counts) < total {
             return Err(unreadable("the strips are shorter than the raster"));
         }
@@ -575,9 +575,9 @@ pub fn tiff(data: &[u8], max_pixels: u64) -> Result<Gray, ReadError> {
     })
 }
 
-/// `tiffsep` composite (`p<N>.tif`, brief S1-16, R14): `PhotometricInterpretation` 5, 4 channels of
-/// 8 bit, `PlanarConfiguration` 1, `InkSet` absent or 1; compression 1 or 5. Returns the width, the
-/// height and C, M, Y, K per pixel — colourant as it is.
+/// `tiffsep` composite (`p<N>.tif`): `PhotometricInterpretation` 5, 4 channels of 8 bit,
+/// `PlanarConfiguration` 1, `InkSet` absent or 1; compression 1 or 5. Returns the width, the height
+/// and C, M, Y, K per pixel — colourant as it is.
 pub fn tiff_composite(data: &[u8], max_pixels: u64) -> Result<(u32, u32, Vec<u8>), ReadError> {
     let (head, raw) = whole_tiff(data, max_pixels, true)?;
     Ok((head.width, head.height, raw))
@@ -765,9 +765,9 @@ pub fn psd(data: &[u8], max_pixels: u64) -> Result<Psd, ReadError> {
 }
 
 /// Raster of the reference `psdcmyk16`: process plates and spot plates in channel order. A channel
-/// with an empty name is free capacity (`research/23` §1.4): without colourant it is skipped, with
-/// colourant (the plate `All`) — a plane with an empty name (brief S1-15, R13; it was an error,
-/// brief S1-13, R6).
+/// with an empty name is free capacity: without colourant it is skipped, with colourant (the plate
+/// `All`) — a plane with an empty name (it was an error).
+///
 pub fn psd_rendered(psd: Psd) -> Result<Rendered, ReadError> {
     let mut plates = Vec::with_capacity(psd.channels.len());
     for (name, ink) in psd.channels {
@@ -847,7 +847,7 @@ pub fn png(data: &[u8], max_pixels: u64) -> Result<PngImage, ReadError> {
         };
         (info.width, info.height, planes)
     };
-    // RGB is three planes: the limit is counted as 3·w·h (diff review, decision 7).
+    // RGB is three planes: the limit is counted as 3·w·h.
     let area = over_limit(width, height, max_pixels / planes)?;
     let size = reader
         .output_buffer_size()

@@ -1,5 +1,5 @@
-//! Common to the `separate` tests: an API run (`ifpdf_separate::Separate::run`, brief S1-46, R3), a
-//! PDF of several pages, TIFF parsing by a second path (LZW `ifpdf_cos`).
+//! Common to the `separate` tests: an API run (`ifpdf_separate::Separate::run`), a PDF of several
+//! pages, TIFF parsing by a second path (LZW `ifpdf_cos`).
 #![allow(dead_code)]
 
 use std::sync::Mutex;
@@ -165,8 +165,8 @@ fn outcome(
     };
     let result = engine.run(&doc, options, sink, resources);
     // The document is dropped before `to_value`: otherwise it and the JSON of the data live at
-    // once, and the memory peak of the harness is higher than the operation's (diff review of P0a,
-    // item 2; `bombs.rs`).
+    // once, and the memory peak of the harness is higher than the operation's (`bombs.rs`).
+    //
     drop(doc);
     match result {
         Ok(separated) => {
@@ -466,7 +466,7 @@ pub enum Ink {
     U16(Vec<u16>),
 }
 
-/// A sink to disk (kind `Disk`): files into the directory `dir` (measurements A7 of S1-36).
+/// A sink to disk (kind `Disk`): files into the directory `dir`.
 pub struct FileSink {
     pub dir: std::path::PathBuf,
     names: Mutex<Vec<String>>,

@@ -1,6 +1,6 @@
-//! Resolution per axis (brief S1-78 P2a, item 1): the field `Options::resolution` and `axes()`. A
-//! pair (n, n) with an integer n — the same plates as `ppi = n`; the size and the initial matrix —
-//! per axis; stroke adjust by default — by the smaller axis; invalid axes — `render.options`.
+//! Resolution per axis: the field `Options::resolution` and `axes()`. A pair (n, n) with an
+//! integer n — the same plates as `ppi = n`; the size and the initial matrix — per axis; stroke
+//! adjust by default — by the smaller axis; invalid axes — `render.options`.
 
 use ifpdf_cos::testing::{document, stream_object};
 use ifpdf_model::{Bytes, Document};
@@ -59,8 +59,8 @@ fn integer_pair_equals_ppi() {
 
 #[test]
 fn size_and_matrix_by_axes() {
-    // The raster — trunc(Pw·rx/72 + ½) × trunc(Ph·ry/72 + ½); the numbers are a gs measurement
-    // (`docs/tasks/S1-78/measurements.md`, 'P2, the brief author', 'Resolution').
+    // The raster — trunc(Pw·rx/72 + ½) × trunc(Ph·ry/72 + ½); the numbers are a gs
+    // measurement.
     let doc = open("/MediaBox [0 0 72 36] /Resources << >>", CONTENT);
     let page = doc.page(1).unwrap().unwrap();
     for (pair, size) in [
@@ -118,8 +118,8 @@ fn strokes_page(sa: Option<bool>) -> (String, String) {
 
 #[test]
 fn stroke_adjust_default_by_smaller_axis() {
-    // The gs mode: without `/SA` — as `/SA true` if min(rx, ry) < 150, otherwise as `/SA false` (gs
-    // measurement: `measurements.md`, 'Stroke adjust by default').
+    // The gs mode: without `/SA` — as `/SA true` if min(rx, ry) < 150, otherwise as `/SA false`.
+    //
     let (none, on, off) = (strokes(None), strokes(Some(true)), strokes(Some(false)));
     for (pair, adjust) in [
         ([200.0, 100.0], true),
@@ -180,10 +180,10 @@ fn side_beyond_limit_is_error() {
     assert_eq!(error.code(), "render.limit");
 }
 
-/// K3 of the brief S1-78 P2a: the page of the group `sa` in the gs mode at all 10 resolutions of
-/// the measurement = gs byte for byte (the K plate against the K channel of the gs `pamcmyk32`).
-/// The CLI has no gs mode: there the stroke is by the standard, without adjustment
-/// (`pdf.by_standard`).
+/// The page of the group `sa` in the gs mode at all 10 resolutions of the measurement = gs byte
+/// for byte (the K plate against the K channel of the gs `pamcmyk32`). The CLI has no gs mode:
+/// there the stroke is by the standard, without adjustment (`pdf.by_standard`).
+///
 #[test]
 fn k3_stroke_adjust_equals_gs() {
     let skip =

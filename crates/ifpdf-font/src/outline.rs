@@ -1,8 +1,8 @@
-//! The glyph outline for writing to a file (brief S1-55, R3): the glyph by the same choice as the
-//! render's (`pick`), the outline from FreeType at ppem = upem (a program unit = 1.0 in 26.6)
-//! without hinting, without bitmaps; quadratic segments to cubic ones exactly. A tricky font — at
-//! the same ppem with native hinting: the FreeType reference, `FT_FACE_FLAG_TRICKY` ('You have to
-//! set both FT_LOAD_NO_HINTING and FT_LOAD_NO_AUTOHINT to really disable hinting') and
+//! The glyph outline for writing to a file: the glyph by the same choice as the render's
+//! (`pick`), the outline from FreeType at ppem = upem (a program unit = 1.0 in 26.6) without
+//! hinting, without bitmaps; quadratic segments to cubic ones exactly. A tricky font — at the
+//! same ppem with native hinting: the FreeType reference, `FT_FACE_FLAG_TRICKY` ('You have to set
+//! both FT_LOAD_NO_HINTING and FT_LOAD_NO_AUTOHINT to really disable hinting') and
 //! `FT_LOAD_NO_SCALE` (for a tricky font — load at size = upem),
 //! https://freetype.org/freetype2/docs/reference/ft2-face_creation.html,
 //! https://freetype.org/freetype2/docs/reference/ft2-glyph_retrieval.html.
@@ -51,9 +51,9 @@ pub struct Outline {
     pub key: OutlineKey,
     pub segments: Vec<OutlineSegment>,
     /// The point outlines (all outline points coincide) dropped from `segments`, one point per
-    /// outline, in program units, in program order (brief S1-55, P2, item 7). Only a stroke takes
-    /// them: ISO 32000-2 §9.3.6, NOTE 3: a degenerate glyph subpath may become visible when
-    /// stroked. Fill, clip and raster take only `segments`.
+    /// outline, in program units, in program order. Only a stroke takes them: ISO 32000-2 §9.3.6,
+    /// NOTE 3: a degenerate glyph subpath may become visible when stroked. Fill, clip and raster
+    /// take only `segments`.
     pub points: Vec<[f64; 2]>,
     /// The control point box of `segments`; a glyph of points only gets the box of the points.
     pub bbox: [f64; 4],
@@ -99,8 +99,8 @@ pub fn control_bbox(segments: &[OutlineSegment]) -> Option<[f64; 4]> {
 /// (all its points coincide) is dropped: it has no area, and the glyph bitmap does not draw it,
 /// while a path fill would paint a pixel — ISO 32000-2 §10.7.4: a pixel is painted if its area
 /// intersects the shape, note 1 — also with an empty interior; the standard lets a glyph be
-/// rasterized differently (the step 7 stand, `docs/tasks/S1-55/measurements.md`). Its point goes to
-/// the second list (`Outline::points`).
+/// rasterized differently. Its point goes to the second list (`Outline::points`).
+///
 fn convert(segments: &[FtSegment]) -> (Vec<OutlineSegment>, Vec<[f64; 2]>) {
     let at = |p: [i64; 2]| [p[0] as f64 / 64.0, p[1] as f64 / 64.0];
     let mut out = Vec::with_capacity(segments.len() + 8);
@@ -193,9 +193,9 @@ fn text_matrix(program: &Program, upem: u16) -> [f64; 6] {
 }
 
 impl Fonts<'_, '_> {
-    /// The outline of the glyph of code `code` for writing to a file (brief S1-55, R3); `None`
-    /// means there is no glyph or it is empty. A font without outlines (bitmap glyphs) is
-    /// `Refusal::Later`.
+    /// The outline of the glyph of code `code` for writing to a file; `None` means there is no
+    /// glyph or it is empty. A font without outlines (bitmap glyphs) is `Refusal::Later`.
+    ///
     pub fn outline(&mut self, font: &Arc<Font>, code: u32) -> Result<Option<Outline>, Refusal> {
         self.count_load()?;
         let program = self.program(font)?;

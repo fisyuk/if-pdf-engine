@@ -1,8 +1,8 @@
-//! `Fix` step of embedded file specifications (row 48; S1-60 design, P4a/P4b step 2, part 2 and
-//! part 3 items): part 2 — `/UF` from `/F`; part 3 — `/Subtype /application#2Foctet-stream` on an
-//! embedded file stream without one, `/AFRelationship /Unspecified` (ISO 19005-3, Annex E.2), the
-//! specification added to `/AF` of the catalog when nothing associates it (Annex E.3). Only
-//! indirect specifications are edited; a direct one stays class `Cannot`.
+//! `Fix` step of embedded file specifications (row 48): part 2 — `/UF` from `/F`; part 3 —
+//! `/Subtype /application#2Foctet-stream` on an embedded file stream without one,
+//! `/AFRelationship /Unspecified` (ISO 19005-3, Annex E.2), the specification added to `/AF` of
+//! the catalog when nothing associates it (Annex E.3). Only indirect specifications are edited; a
+//! direct one stays class `Cannot`.
 use std::collections::BTreeMap;
 
 use ifpdf_conform::Error;

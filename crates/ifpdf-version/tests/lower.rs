@@ -1,5 +1,5 @@
-//! The version change (brief S1-88, E1 (a)–(c), E2): lowering with flattening and optional
-//! content, the refusal before any edit, raising to PDF 2.0. Synthetic inputs.
+//! The version change: lowering with flattening and optional content, the refusal before
+//! any edit, raising to PDF 2.0. Synthetic inputs.
 use std::collections::BTreeSet;
 use std::sync::Arc;
 

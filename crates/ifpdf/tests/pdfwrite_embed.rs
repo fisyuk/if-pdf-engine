@@ -1,7 +1,7 @@
-//! `pdfwrite`, font embedding (brief S1-58 P3, 'Checks' K1–K8): the keys `-dEmbedAllFonts`,
-//! `-dEmbedSubstituteFonts`, `-dSubsetFonts`, page selection, the report lines R6, the output
-//! version, an embedding error. The test writes the synthetics; the link of the CLI with the
-//! library is held by K1 (CLI bytes = the `ifpdf_font::embed::run` path).
+//! `pdfwrite`, font embedding: the keys `-dEmbedAllFonts`, `-dEmbedSubstituteFonts`,
+//! `-dSubsetFonts`, page selection, the report lines R6, the output version, an embedding
+//! error. The test writes the synthetics; the link of the CLI with the library is held by K1
+//! (CLI bytes = the `ifpdf_font::embed::run` path).
 
 mod common;
 
@@ -82,9 +82,9 @@ fn cid_of(u: u32) -> u32 {
         .expect("CID")
 }
 
-/// `mix.pdf` (brief P3, 'Checks'): page 1 — `/TrueType /Arial` without a program (WinAnsi,
-/// `/Widths`), `/Type1 /Helvetica` without a program, Type0 `Identity-H` with a non-embedded
-/// descendant `Adobe-Japan1`; page 2 — `/TrueType /Georgia` without a program, only on it.
+/// `mix.pdf`: page 1 — `/TrueType /Arial` without a program (WinAnsi, `/Widths`), `/Type1
+/// /Helvetica` without a program, Type0 `Identity-H` with a non-embedded descendant
+/// `Adobe-Japan1`; page 2 — `/TrueType /Georgia` without a program, only on it.
 fn mix() -> Vec<u8> {
     let codes: String = [cid_of(0x4E00), cid_of(0x65E5), cid_of(0x672C)]
         .iter()
@@ -329,9 +329,9 @@ fn k3_cancel_and_order() {
         assert_eq!(r.code, 0, "{args:?}: {}", r.err);
         assert!(read(&d, "o.pdf") == *want, "{args:?}");
     }
-    // After the first input gs does not apply `-dEmbedSubstituteFonts` and embeds (measurement —
-    // `measurements.md`, 'P3, diff review'): the cancellation does not act there — code 0,
-    // `switch.ignored`, the output as without it (brief P6b, item 1 (a)).
+    // After the first input gs does not apply `-dEmbedSubstituteFonts` and embeds: the
+    // cancellation does not act there — code 0, `switch.ignored`, the output as without it.
+    //
     let base = ["-dEmbedAllFonts=true", "-o", "{d}/o.pdf", "{d}/mix.pdf"];
     let r = pdfwrite(&d, &base);
     assert_eq!(r.code, 0, "{}", r.err);

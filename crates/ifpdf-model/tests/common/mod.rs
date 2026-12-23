@@ -1,5 +1,5 @@
-//! S1-11 synthetics: a file builder, a run of model calls and the expectations by the 'Model'
-//! column of the brief tables.
+//
+//
 #![allow(dead_code)]
 
 pub mod annot_cases;

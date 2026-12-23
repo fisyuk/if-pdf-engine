@@ -1,13 +1,13 @@
-//! S1-71 P1, step 3 item 6: the render to an RGB or gray device (`Options::process`).
+//! The render to an RGB or gray device (`Options::process`).
 //!
-//! The synthetics M1–M17, M19–M25 (`docs/tasks/S1-71/design.md`, 'The gs measurement'): a 10 × 10
-//! pt page (M25 — 72 × 72), a rectangle over the whole page, the value is the central pixel.
-//! Columns: `png16m` — `Rgb`, `pngalpha` — `Rgb` + `alpha`, `pnggray` — `Gray`. The expectations
-//! are the gs numbers, except the brief's classes: M22 with tints 1 0 equals M4 (K4), M24 on `Gray`
-//! — as without `/OP` (K5), M25 — 146 ± 1.
+//! The synthetics M1–M17, M19–M25: a 10 × 10 pt page (M25 — 72 × 72), a rectangle over the whole
+//! page, the value is the central pixel. Columns: `png16m` — `Rgb`, `pngalpha` — `Rgb` + `alpha`,
+//! `pnggray` — `Gray`.
 //!
-//! The dumps `synth_dump` and `corpus_dump` are deleted (S1-81-P5, audit B10): their output is
-//! recorded in the closed task S1-71.
+//!
+//!
+//!
+//!
 //!
 //! Catches: a wrong value or a panic of the device (`Rgb`, `Gray`) render paths; axes: device — the
 //! conversion to the device space, hostile inputs — the error paths on it.
@@ -157,9 +157,9 @@ fn m22(tones: &str) -> Pdf {
     pdf
 }
 
-/// M22 without its CMYK `/Process` (brief S1-200, T2): the names `names`, the attributes entry
-/// `process` (may be empty), M22's `/Colorants`; the alternate is CMYK 0 0 1 0 by a function of as
-/// many inputs as names.
+/// M22 without its CMYK `/Process`: the names `names`, the attributes entry `process` (may be
+/// empty), M22's `/Colorants`; the alternate is CMYK 0 0 1 0 by a function of as many inputs as
+/// names.
 fn m22_no_cmyk(names: &str, process: &str, tones: &str) -> Pdf {
     let mut pdf = page(
         10,
@@ -201,7 +201,7 @@ const CAL_RGB: &str = "/DefaultRGB [/CalRGB << /WhitePoint [0.9505 1 1.089] /Gam
                        /Matrix [0.4124 0.2126 0.0193 0.3576 0.7152 0.1192 0.1805 0.0722 0.9505] >>]";
 const CAL_GRAY: &str = "/DefaultGray [/CalGray << /WhitePoint [0.9505 1 1.089] /Gamma 1.8 >>]";
 
-/// The synthetics M1–M17, M19–M25 with gs expectations (`design.md`, 'The gs measurement').
+/// The synthetics M1–M17, M19–M25 with gs expectations.
 fn synthetic() -> Vec<Case> {
     let op16 = format!("1 0 0 0 k {RECT} /OP gs 0 1 0 0 k {RECT}");
     let mut m12 = page(10, GS_HALF, &format!("/G0 gs 1 0 0 rg {RECT}"));
@@ -367,9 +367,9 @@ fn synthetic() -> Vec<Case> {
         Some(137),
         None,
     ));
-    // K4: the tints 0 1 — the colourant `Spot` by the `/Colorants` entry (the alternate 0 1 0 0), 1
-    // 1 — both components are mixed; the engine numbers — `measurements.md`, 'Synthetics — the
-    // engine and gs' (gs — the whole alternate, 255 237 0 and 237).
+    //
+    //
+    //
     cases.push(case(
         "m22b",
         m22("0 1"),
@@ -384,9 +384,9 @@ fn synthetic() -> Vec<Case> {
         Some(51),
         None,
     ));
-    // S1-200 T2 (D3; ISO 32000-2 §8.6.6.5): an NChannel of spot colourants only, no `/Process`,
-    // goes by components: `Spot` at tint 1 is its own `/Colorants` Separation, as `m22b` paints it
-    // (gs: the whole alternate, 255 237 0, measure `s1200` `nc_spot_t`).
+    // An NChannel of spot colourants only, no `/Process`, goes by components: `Spot` at tint 1 is
+    // its own `/Colorants` Separation, as `m22b` paints it (gs: the whole alternate, 255 237 0,
+    // measure `s1200` `nc_spot_t`).
     cases.push(case(
         "m22s",
         m22_no_cmyk("/Spot", "", "1"),
@@ -412,9 +412,9 @@ fn synthetic() -> Vec<Case> {
         None,
         None,
     ));
-    // A page group wider or narrower than the device (step 2 item 2: 1 → 3, 3 → 1, 4 → 1), `ca`
-    // 0.5; the gs 10.08.0 numbers are the reviewer's measurement, `review.md`, 'Diff review P1',
-    // item 3.
+    //
+    //
+    //
     let cmyk = format!("/G0 gs 0.07 0.93 0.51 0.33 k {RECT}");
     for (name, space, content, rgb, gray) in [
         (
@@ -515,7 +515,7 @@ fn synthetic_matches_gs() {
         ];
         for (col, want) in checks {
             let Some(want) = want else { continue };
-            // Compared with gs: explicit `bpc: true` (S1-50 landing 1, "Infrastructure" (b)).
+            // Compared with gs: explicit `bpc: true`.
             let mut gs = options(col, None);
             gs.bpc = true;
             let plates = render(&bytes, &gs).unwrap_or_else(|e| panic!("{col:?}: {e}"));
@@ -663,10 +663,10 @@ fn text_page(pre: &str, resources: &str) -> Vec<u8> {
     pdf.bytes()
 }
 
-/// N1 of step 4 (`measurements.md`): on a page without transparency gs does not turn the compositor
-/// on, and a TrueType glyph is placed as a bitmap, as on CMYK; the T1 rule (an outline with the
-/// 'centre' fill) — only where gs would turn the compositor on. The relation: the text coverage on
-/// `Rgb` and `Gray` equals the coverage on `Cmyk`.
+/// N1 of step 4: on a page without transparency gs does not turn the compositor on, and a TrueType
+/// glyph is placed as a bitmap, as on CMYK; the T1 rule (an outline with the 'centre' fill) — only
+/// where gs would turn the compositor on. The relation: the text coverage on `Rgb` and `Gray`
+/// equals the coverage on `Cmyk`.
 #[test]
 fn text_without_transparency_as_on_cmyk() {
     let bytes = text_page("", "");
@@ -684,14 +684,14 @@ fn text_without_transparency_as_on_cmyk() {
     }
 }
 
-/// S1-71 P2a, the coordinator's decision (variant (A), R10 of `docs/FACTS.md`): on `Rgb` and `Gray`
-/// the glyph is always a bitmap, as without the compositor — like gs on `png16m` and `pnggray`; on
-/// `Cmyk` under the compositor — the T1 rule (an outline with the 'centre' fill), like `tiffsep`.
-/// The relation (the synthetics `method/glyph_synth.py`, variants 1 and 2): a page with a `/ca 0.5`
-/// square outside the text against the same page with an opaque square — the coverage on `Rgb` and
-/// `Gray` is equal, on `Cmyk` it is not (the page turns the compositor on). S1-120 D1 (U1): on
-/// `Cmyk` with `glyph_bitmap_in_compositor` (the gs CMYK composite class, `tiff32nc`) the coverage
-/// is equal too, as on `Rgb` and `Gray`.
+/// On `Rgb` and `Gray` the glyph is always a bitmap, as without the compositor — like gs on
+/// `png16m` and `pnggray`; on `Cmyk` under the compositor — the T1 rule (an outline with the
+/// 'centre' fill), like `tiffsep`. The relation: a page with a `/ca 0.5` square outside the text
+/// against the same page with an opaque square — the coverage on `Rgb` and `Gray` is equal, on
+/// `Cmyk` it is not (the page turns the compositor on). On `Cmyk` with `glyph_bitmap_in_compositor`
+/// (the gs CMYK composite class, `tiff32nc`) the coverage is equal too, as on `Rgb` and `Gray`.
+///
+///
 #[test]
 fn text_with_transparency_as_without_on_device() {
     let square = "1 0 0 0 k 150 1 80 18 re f Q ";
@@ -740,10 +740,10 @@ fn text_with_transparency_as_without_on_device() {
     }
 }
 
-/// N1-remainder of step 4 (`measurements.md`): on a page without transparency a stroke with `/OP
-/// true` in DeviceCMYK has no 'transparent painting' sign for the gs compositor: gs does not turn
-/// the compositor on, and a thin line is rasterized as on CMYK. The relation: the coverage of thin
-/// lines starting inside a pixel on `Rgb` and `Gray` equals the coverage on `Cmyk`.
+/// N1-remainder of step 4: on a page without transparency a stroke with `/OP true` in DeviceCMYK
+/// has no 'transparent painting' sign for the gs compositor: gs does not turn the compositor on,
+/// and a thin line is rasterized as on CMYK. The relation: the coverage of thin lines starting
+/// inside a pixel on `Rgb` and `Gray` equals the coverage on `Cmyk`.
 #[test]
 fn overprint_stroke_without_transparency_as_on_cmyk() {
     let mut lines = String::new();
@@ -771,12 +771,12 @@ fn overprint_stroke_without_transparency_as_on_cmyk() {
     }
 }
 
-/// S1-71 P2a (the measurement of `measurements.md`, 'Step 3 — executing the decision'): on a page
-/// where gs turns the compositor on (a `/ca 0.5` square outside the lines), `png16m` and `pnggray`
-/// rasterize a stroke with `/OP true` as without it, and with `/CA 0.5` — with the 'transparent
-/// painting' sign, like `tiffsep`. The relations: the thin line coverage on `Rgb` and `Gray` with
-/// `/OP` equals the coverage without it, with `/CA` — the coverage on `Cmyk`; on `Cmyk` `/OP`
-/// changes the coverage.
+/// On a page where gs turns the compositor on (a `/ca 0.5` square outside the lines), `png16m` and
+/// `pnggray` rasterize a stroke with `/OP true` as without it, and with `/CA 0.5` — with the
+/// 'transparent painting' sign, like `tiffsep`. The relations: the thin line coverage on `Rgb` and
+/// `Gray` with `/OP` equals the coverage without it, with `/CA` — the coverage on `Cmyk`; on
+/// `Cmyk` `/OP` changes the coverage.
+///
 #[test]
 fn overprint_stroke_with_transparency_on_device() {
     let lines_page = |gs: &str| {
@@ -827,12 +827,12 @@ fn overprint_stroke_with_transparency_on_device() {
     }
 }
 
-/// S1-71 P2a, the diff review (the reviewer's measurement, `review.md`, 'Diff review P2a', item 1):
-/// a fill with `/op true /OP true /OPM 1` is rasterized by gs `png16m` and `pnggray` as without
+/// A fill with `/op true /OP true /OPM 1` is rasterized by gs `png16m` and `pnggray` as without
 /// overprint — on a page with transparency (a `/ca 0.5` square outside the triangles) and without
 /// it; `tiffsep` — differently. The relations: the coverage of triangles with fractional vertices
 /// on `Rgb` and `Gray` with `/op` equals the coverage without it on both pages; on `Cmyk` with the
 /// page with transparency `/op` changes the coverage.
+///
 #[test]
 fn overprint_fill_on_device() {
     let triangles_page = |transparent: bool, gs: &str| {
@@ -900,11 +900,11 @@ fn overprint_fill_on_device() {
     }
 }
 
-/// S1-71 P2b, step 1 (the measurement of `measurements.md`, 'P2b — step 1', `docs/FACTS.md` R12): a
-/// glyph with `/BM /Darken` and `/OP true /op true /OPM 1` over a spot colourant is rasterized by
+/// A glyph with `/BM /Darken` and `/OP true /op true /OPM 1` over a spot colourant is rasterized by
 /// gs `png16m` and `pnggray` the same as without overprint flags (`Tr` 0, 2, 6), `tiffsep` —
 /// differently. The relation: on `Rgb` and `Gray` a `Tr` 2 text page with the flags is
 /// byte-for-byte equal to the page without them.
+///
 #[test]
 fn overprint_glyph_with_blend_on_device() {
     // Lines of 5…12.5 pt with fractional starts over the `text_page` lines: more glyph edges.
@@ -928,8 +928,8 @@ fn overprint_glyph_with_blend_on_device() {
     };
     let plain = text("/BM /Darken");
     let op = text("/BM /Darken /OP true /op true /OPM 1");
-    // Guard (S1-71 P2b diff review, finding 4): on `Cmyk` the flags change the page, so the
-    // page still goes through the flagged paint path the device check below relies on.
+    // Guard: on `Cmyk` the flags change the page, so the page still goes through the
+    // flagged paint path the device check below relies on.
     let planes = |bytes: &[u8], o: &Options| {
         render(bytes, o)
             .expect("render")
@@ -960,11 +960,11 @@ fn overprint_glyph_with_blend_on_device() {
     }
 }
 
-/// S1-73 P2, step 2 (T4): on `Rgb` and `Gray` the compositor is on for every page, and a stroke by
-/// a shading pattern is drawn there as an object, like a solid colour (until P2 it was refused
-/// before the pass, brief S1-71 step 3 item 2). Relation (T1, a pattern covers what a solid colour
-/// would): on each device the painted set of the shaded stroke equals the painted set of its solid
-/// twin, and both equal the set on `Cmyk`, which draws the stroke without the compositor.
+/// On `Rgb` and `Gray` the compositor is on for every page, and a stroke by a shading pattern is
+/// drawn there as an object, like a solid colour (until P2 it was refused before the pass).
+/// Relation (T1, a pattern covers what a solid colour would): on each device the painted set of
+/// the shaded stroke equals the painted set of its solid twin, and both equal the set on `Cmyk`,
+/// which draws the stroke without the compositor.
 #[test]
 fn stroke_shading_pattern_draws_on_device() {
     let pattern = "/Pattern << /P0 << /PatternType 2 /Shading << /ShadingType 2 \
@@ -990,9 +990,9 @@ fn stroke_shading_pattern_draws_on_device() {
     }
 }
 
-/// N2 of step 4 (`measurements.md`): the buffer of the page group `/CS /DeviceRGB` on `Gray` is
-/// three channels, a shading and an image write all of them (gs `pnggray`: 209 with the group and
-/// without it). The relation: with the group — as without it.
+/// N2 of step 4: the buffer of the page group `/CS /DeviceRGB` on `Gray` is three channels, a
+/// shading and an image write all of them (gs `pnggray`: 209 with the group and without it). The
+/// relation: with the group — as without it.
 #[test]
 fn page_group_wider_than_device() {
     let shading = "<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 10 0] \
@@ -1056,7 +1056,7 @@ fn options_errors() {
     let mut o = options(Col::Rgb, None);
     o.bits = Bits::Sixteen;
     cases.push(("16 bits with Rgb", o));
-    // S1-154 P1 D3: 16 bits with Gray only under `screen`; `screen` only with 16 bits, not Rgb.
+    // 16 bits with Gray only under `screen`; `screen` only with 16 bits, not Rgb.
     let mut o = options(Col::Gray, None);
     o.bits = Bits::Sixteen;
     cases.push(("16 bits with Gray", o));
@@ -1067,7 +1067,7 @@ fn options_errors() {
     o.bits = Bits::Sixteen;
     o.screen = true;
     cases.push(("screen with Rgb", o));
-    // S1-166 P1 D1: the composite contone samples only with 8 bits.
+    // The composite contone samples only with 8 bits.
     let mut o = Options::new(72);
     o.bits = Bits::Sixteen;
     o.contone_samples = true;
@@ -1083,7 +1083,7 @@ fn options_errors() {
             Ok(_) => panic!("{what}: render without an error"),
         }
     }
-    // `Cmyk` with a non-CMYK output — the old refusal (S1-15, R13).
+    // `Cmyk` with a non-CMYK output — the old refusal.
     let mut o = options(Col::Rgb, None);
     o.process = Process::Cmyk;
     let code = render(&bytes, &o).err().map(|e| e.code());
@@ -1128,23 +1128,23 @@ fn planes8(pdf: &Pdf, o: &Options) -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// U1 (brief S1-166 P1, D1–D3): the image samples of a composite contone device, render API at
-/// 72 ppi, one sample per pixel. (a) Rule A: under `contone_samples` a DeviceGray 16-bit image
-/// of every value equals the 8-bit image of round(v/257) (`s1166_w16`); without it the
-/// plates keep `frac`: a DeviceCMYK 16-bit K 0x8000 gives K 127 (`research/24` V10), where
-/// round(v/257) is 128. (b) Rule B: under `contone_samples` a DeviceRGB 8-bit image, samples
-/// 128, `/Decode [0.1 0.9 …]` equals the plain image of ⌊f·255⌋ = 127 (f by `research/24`
-/// §3.3, `s1166_sweep_gen.py` `number`), while the DeviceGray image with the same sample and
-/// `/Decode` equals the fill of f. Catches `frac` kept under `contone_samples` (263 values),
-/// rule A leaking to the plates, the floor missing on RGB and the floor applied to Gray on the
-/// contone devices. (c), (d) D5 of S1-166 P2 (`research/36` §4.1): a 16-bit image through an ICC
-/// transform enters it with its 16-bit sample and the device byte is round(u′/257) of the
-/// output. (c) `Rgb`: a 2 × 1 DeviceGray image of 1664 and 1665 (one `frac`, 832; `s1166_w16`
-/// `w_g16`) gives 6 and 7 on each plane; (d) `Gray`: a 2 × 1 DeviceCMYK image of a `w_c16`
-/// sample and the sample of the same `frac` per component gives 40 and 39, with black point
-/// compensation as the CLI renders `pnggray`. The bytes are gs's
-/// (`docs/tasks/S1-166/method/s1166_p2u_summary.tsv`, `u4c` on `png16m`, `u4d1` on `pnggray`,
-/// engine equal). Catches the `frac` input kept (one byte for both).
+/// The image samples of a composite contone device, render API at 72 ppi, one sample per pixel.
+/// (a) Rule A: under `contone_samples` a DeviceGray 16-bit image of every value equals the 8-bit
+/// image of round(v/257) (`s1166_w16`); without it the plates keep `frac`: a DeviceCMYK 16-bit K
+/// 0x8000 gives K 127, where round(v/257) is 128. (b) Rule B: under `contone_samples` a
+/// DeviceRGB 8-bit image, samples 128, `/Decode [0.1 0.9 …]` equals the plain image of ⌊f·255⌋ =
+/// 127, while the DeviceGray image with the same sample and `/Decode` equals the fill of f.
+/// Catches `frac` kept under `contone_samples` (263 values), rule A leaking to the plates, the
+/// floor missing on RGB and the floor applied to Gray on the contone devices. A 16-bit image
+/// through an ICC transform enters it with its 16-bit sample and the device byte is
+/// round(u′/257) of the output. (c) `Rgb`: a 2 × 1 DeviceGray image of 1664 and 1665 (one
+/// `frac`, 832; `s1166_w16` `w_g16`) gives 6 and 7 on each plane; (d) `Gray`: a 2 × 1 DeviceCMYK
+/// image of a `w_c16` sample and the sample of the same `frac` per component gives 40 and 39,
+/// with black point compensation as the CLI renders `pnggray`. The bytes are gs's. Catches the
+/// `frac` input kept (one byte for both).
+///
+///
+///
 #[test]
 fn composite_samples() {
     let contone = |mut o: Options| {
@@ -1205,15 +1205,15 @@ fn composite_samples() {
     assert_eq!(planes8(&pair, &bpc), [[40, 39]], "(d) Gray");
 }
 
-/// U1 (brief S1-154 P1, D1, D3): the value each paint gives the screen input on `Gray` and on the
-/// `Cmyk` plates (the Black plate), 4 × 4 pt at 72 ppi, the sample at (1, 1). The level of a fill
-/// at frac 16382 is the frac itself (`research/35` §1.5 step 1: n = ⌊w/2⌋ − ⌊w/8192⌋), which
-/// the raw cv misses there; on the plates the screen sample is `quant::screen_w` of the plate cv
-/// of the render without `screen`. An 8-bit image keeps its 8-bit sample; a constant shading, a
-/// 4-bit image, a coloured tiling cell and a stencil mask of the same value take the fill's level
-/// (the mask: diff review P1, 1); a 16-bit image the level of its own cv. Catches `ScreenValue::Solid => cv` (the `k6` hole), a direct-plate
-/// writer that stores the cv unmapped or `257·e(cv)`, an 8-bit image taken as a solid paint and a
-/// solid image taken from its 8-bit reduction.
+/// The value each paint gives the screen input on `Gray` and on the `Cmyk` plates (the Black
+/// plate), 4 × 4 pt at 72 ppi, the sample at (1, 1). The level of a fill at frac 16382 is the frac
+/// itself (n = ⌊w/2⌋ − ⌊w/8192⌋), which the raw cv misses there; on the plates the screen sample is
+/// `quant::screen_w` of the plate cv of the render without `screen`. An 8-bit image keeps its 8-bit
+/// sample; a constant shading, a 4-bit image, a coloured tiling cell and a stencil mask of the same
+/// value take the fill's level; a 16-bit image the level of its own cv. Catches `ScreenValue::Solid
+/// => cv` (the `k6` hole), a direct-plate writer that stores the cv unmapped or `257·e(cv)`, an
+/// 8-bit image taken as a solid paint and a solid image taken from its 8-bit reduction.
+///
 #[test]
 fn screen_input_values() {
     let n = |w: u16| w / 2 - w / 8192;
@@ -1246,10 +1246,10 @@ fn screen_input_values() {
     let p = sample(&fill, &cmyk16, b"Black");
     assert_eq!(n(s), 16382, "(a) Cmyk: {s}");
     assert_eq!(s, ifpdf_color::quant::screen_w(p), "(a) Cmyk: plate {p}");
-    // (b) An 8-bit DeviceGray image keeps its 8-bit sample; with `/Decode` (S1-166 P1, rule B)
-    // that of the plain image of ⌊f·255⌋ = 127 (f = 0.5 by `research/24` §3.3). On the plates of
-    // a page without spot plates it is on gs's 8-bit screen path: the code of its byte (S1-166
-    // P2, D2).
+    // (b) An 8-bit DeviceGray image keeps its 8-bit sample; with `/Decode` that of the plain
+    // image of ⌊f·255⌋ = 127. On the plates of a page without spot plates it is on gs's 8-bit
+    // screen path: the code of its byte.
+    //
     let image8 = page(
         4,
         "",
@@ -1291,7 +1291,7 @@ fn screen_input_values() {
          /YStep 4 /Resources << >>",
         format!("0 0 0 {c:.9} k 0 0 4 4 re f").as_bytes(),
     )];
-    // (g) A stencil mask in the fill colour (diff review P1, 1).
+    // (g) A stencil mask in the fill colour.
     let stencil = page(
         4,
         "",
@@ -1363,10 +1363,10 @@ fn joined(parts: &[Plates]) -> Vec<Vec<u8>> {
 /// sequences) on `Rgb` and `Gray` — `Ok` or `Err`, not a panic. The `transparency_bombs.rs` inputs
 /// — there too at `PDFE_BOMBS_DEVICES=1` (release, `--ignored`).
 ///
-/// Count (S1-81-P5, step 4): the seeds are fixed, so every run feeds the same inputs and a repeat
-/// after the first green run catches nothing new; a debug run takes the first 100 of each of the 3
-/// sequences (per byte file for the second), a release run all 1 000. The share of `Ok` renders
-/// asserted stays the one of the full run: more than 1 in 7.
+/// Count: the seeds are fixed, so every run feeds the same inputs and a repeat after the first
+/// green run catches nothing new; a debug run takes the first 100 of each of the 3 sequences (per
+/// byte file for the second), a release run all 1 000. The share of `Ok` renders asserted stays
+/// the one of the full run: more than 1 in 7.
 #[test]
 fn robust_inputs_on_device() {
     use common::robust::*;

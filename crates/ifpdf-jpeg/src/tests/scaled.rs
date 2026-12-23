@@ -1,8 +1,8 @@
-//! Compression with table scaling (brief S1-56, T7): the markers and the sampling are as in the gs
-//! `pdfwrite` DCT (the measurement of `docs/tasks/S1-56/measurements.md`, 'Part 1, step 0', DCT for
-//! RGB, CMYK, Lab; `research/24` §10.10.2); the Adobe marker transform codes are by Adobe TN 5116
-//! (0 is none, 1 is YCbCr, 2 is YCCK). The DQT tables by Annex K are in
-//! `ifpdf-image/tests/encode.rs`.
+//! Compression with table scaling: the markers and the sampling are as in the gs `pdfwrite` DCT;
+//! the Adobe marker transform codes are by Adobe TN 5116 (0 is none, 1 is YCbCr, 2 is YCCK). The
+//! DQT tables by Annex K are in `ifpdf-image/tests/encode.rs`.
+//!
+//!
 
 use super::golden::chunks;
 use super::images;

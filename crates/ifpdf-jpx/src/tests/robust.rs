@@ -1,4 +1,4 @@
-//! A5, A6 (brief S1-17): robustness and bombs. The result is `Ok` or `Err`, no panic.
+//! Robustness and bombs. The result is `Ok` or `Err`, no panic.
 
 use super::{XorShift, fixture_files};
 use crate::{ErrorKind, Limits, Options, decode, jp2h, read_header};

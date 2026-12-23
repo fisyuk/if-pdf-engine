@@ -1,4 +1,4 @@
-"""Blob of predefined CMaps (brief S1-41, R1): 141 files of `cmap-resources` of four ROS in one brotli stream.
+"""Blob of predefined CMaps: 141 files of `cmap-resources` of four ROS in one brotli stream.
 
     python3 -I make.py <unpacked cmap-resources> <output folder>
 

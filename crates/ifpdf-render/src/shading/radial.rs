@@ -1,6 +1,6 @@
-//! Type 3, radial (`research/26` §8): a tube of four patches (§8.2), extensions (§8.3),
-//! optimization by the frame (§8.4), the tangent tube (§8.6). Transcendental functions — `libm`
-//! (brief R14).
+//! Type 3, radial: a tube of four patches (§8.2), extensions (§8.3), optimization by the frame
+//! (§8.4), the tangent tube (§8.6). Transcendental functions — `libm`.
+//!
 
 use super::color::Col;
 use super::fill;
@@ -66,6 +66,42 @@ impl Ctx<'_> {
     }
 }
 
+/// The circles of the dictionary with the colour parameters of their ends.
+fn circles(r: &Radial) -> [Circle; 2] {
+    [
+        Circle {
+            c: (f64::from(r.c0[0]), f64::from(r.c0[1])),
+            r: r.r0,
+            t: r.domain[0],
+        },
+        Circle {
+            c: (f64::from(r.c1[0]), f64::from(r.c1[1])),
+            r: r.r1,
+            t: r.domain[1],
+        },
+    ]
+}
+
+/// The threshold of tangency (§19.3 item 5).
+const TANGENT: f64 = 0.001;
+
+/// The distance of the centres and the difference of the radii (§19.3 item 5).
+fn spans(c0: Circle, c1: Circle) -> (f64, f64) {
+    // The centres — the `f32` of the dictionary, converted to `f64`: the difference in `f32`
+    // repeats gs exactly.
+    let f32_diff = |a: f64, b: f64| f64::from(a as f32 - b as f32);
+    let d = hyp(f32_diff(c1.c.0, c0.c.0), f32_diff(c1.c.1, c0.c.1));
+    (d, (c1.r - c0.r).abs())
+}
+
+/// The circles are not tangent by the test of [`extend_ends`], identical ones
+/// among them.
+pub(crate) fn apart(r: &Radial) -> bool {
+    let [c0, c1] = circles(r);
+    let (d, dr) = spans(c0, c1);
+    (dr - d).abs() >= TANGENT
+}
+
 /// Drawing (§8.3, §8.4).
 pub(crate) fn draw(
     f: &mut Filler<'_, '_, '_>,
@@ -79,16 +115,7 @@ pub(crate) fn draw(
         return;
     }
     let ctx = Ctx { m, rect: rect_user };
-    let c0 = Circle {
-        c: (f64::from(r.c0[0]), f64::from(r.c0[1])),
-        r: r.r0,
-        t: r.domain[0],
-    };
-    let c1 = Circle {
-        c: (f64::from(r.c1[0]), f64::from(r.c1[1])),
-        r: r.r1,
-        t: r.domain[1],
-    };
+    let [c0, c1] = circles(r);
     if cone_exceeds_frame(r, &rect_user) && optimized(f, &ctx, r, c0, c1, standard) {
         return;
     }
@@ -352,14 +379,10 @@ fn extend_ends(f: &mut Filler<'_, '_, '_>, ctx: &Ctx<'_>, c0: Circle, c1: Circle
     if !ext[0] && !ext[1] {
         return;
     }
-    // The centres — the `f32` of the dictionary, converted to `f64`: the difference in `f32`
-    // repeats gs exactly.
-    let f32_diff = |a: f64, b: f64| f64::from(a as f32 - b as f32);
-    let d = hyp(f32_diff(c1.c.0, c0.c.0), f32_diff(c1.c.1, c0.c.1));
-    let dr = (c1.r - c0.r).abs();
+    let (d, dr) = spans(c0, c1);
     let (r0, r1) = (c0.r, c1.r);
     let solid = |c: Circle, r: f64, t: f32| Circle { c: c.c, r, t };
-    if (dr - d).abs() < 0.001 {
+    if (dr - d).abs() < TANGENT {
         if (r0 > r1 && ext[0]) || (r1 > r0 && ext[1]) {
             tangent(f, ctx, c0, c1);
         } else if r0 > r1 && ext[1] && r1 > 0.0 {
@@ -1036,7 +1059,7 @@ mod tests {
 
     /// §20.8: the describer's numbers (the reference order of fusions, macOS system math) — after
     /// the conversion to `fixed` (§1.1, the identity matrix): `atan`, `cos`, `sin`, `tan` of the
-    /// `libm` crate may differ in the last bit (coordinator decision on §20).
+    /// `libm` crate may differ in the last bit.
     #[test]
     fn arc_by_numbers() {
         let unit = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
@@ -1150,8 +1173,8 @@ mod tests {
         assert_eq!(fixed[3], P::new(100 * 256, 90 * 256));
     }
 
-    /// §8.4 item 2: the range type in the cases 152, 154, 156, 158 of `research/26` (the frames —
-    /// the clip `re W n` in user space), as §8.4 item 3 parses them.
+    /// §8.4 item 2: the range type in the cases 152, 154, 156, as §8.4 item 3 parses them.
+    ///
     #[test]
     fn range_kinds() {
         let kind = |c: [f32; 6], rect: [f64; 4]| range_kind(&rect, &radial(c)).map(|k| k.0);

@@ -1,10 +1,10 @@
-//! `hayro-jpeg2000` 0.5.0 against OpenJPEG 2.5.4 (`ifpdf-jpx`): brief S1-17, step 1 (Z2): the
-//! numbers go to `result.md`, no replacement. The inputs are the fixtures `tests/fixtures/*.jp2`
-//! and `*.j2k` and the corpus streams `corpus-private/s117/jpx/*.jpx` of the main checkout, if they
-//! exist (32 distinct streams, outside git). The component samples before the palette are compared
-//! (`raw_palette`, `resolve_palette_indices: false`): for `hayro-jpeg2000` it is `f32` rounded to
-//! an integer. The colour conversion of `hayro-jpeg2000` (`colr` 13 YCCK, 14 CIELab, 18 sYCC) is
-//! not compared: such inputs are skipped with a count. The output is a count only.
+//! The component samples before the palette are compared (`raw_palette`, `resolve_palette_indices:
+//! false`): for `hayro-jpeg2000` it is `f32` rounded to an integer. The colour conversion of
+//! `hayro-jpeg2000` (`colr` 13 YCCK, 14 CIELab, 18 sYCC) is not compared: such inputs are skipped
+//! with a count. The output is a count only.
+//!
+//!
+//!
 //!
 //! ```sh
 //! cargo test --release -p ifpdf-jpx --test hayro -- --ignored --nocapture
@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// Corpus streams: `corpus-private/s117/jpx` of the main checkout (S1-82).
+//
 fn corpus_dir() -> PathBuf {
     main_checkout().join("corpus-private/s117/jpx")
 }

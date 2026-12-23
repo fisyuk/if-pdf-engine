@@ -1,6 +1,6 @@
-//! Font rules of P5 (brief P3v–P6, stage C; design "P5", "Checks"): 15930-7 §6.5.1–6.5.4 on the
-//! fonts of printing text. Pairs — Principle (a): rules with an `error` in the mutation minus those
-//! of the base = E_r.
+//! Font rules of P5 (design "P5", "Checks"): 15930-7 §6.5.1–6.5.4 on the fonts of printing text.
+//! Pairs — Principle (a): rules with an `error` in the mutation minus those of the base = E_r.
+//!
 use std::collections::BTreeSet;
 
 use ifpdf_conform::{Cause, Level, Report};
@@ -148,8 +148,8 @@ fn type3_scaled(scale: f64, width: f64, glyph: &str) -> Base {
 
 #[test]
 fn type3_widths_in_em() {
-    // Diff review P5+P6, D6: with `/FontMatrix [0.01 …]` a glyph-space unit is 10/1000 em, so
-    // `/Widths [50]` against `wx` 50.2 is 2/1000 em apart (an error), 50.05 is 0.5.
+    // With `/FontMatrix [0.01 …]` a glyph-space unit is 10/1000 em, so `/Widths [50]` against
+    // `wx` 50.2 is 2/1000 em apart (an error), 50.05 is 0.5.
     let base = type3_scaled(0.01, 50.0, "50 0 d0 0 0 1 1 re f");
     clean(&base);
     pair(&base, &[], |m| {
@@ -191,9 +191,9 @@ fn type1c(encoding: &str) -> Base {
 
 #[test]
 fn name_keyed_notdef() {
-    // Design "P5" pair "a code outside a Type 1 encoding → notdef" (diff review P5+P6, D3): a
-    // name-keyed program selects `.notdef` by the glyph name; `/Differences` names a glyph the
-    // program lacks.
+    // Design "P5" pair "a code outside a Type 1 encoding → notdef": a name-keyed program
+    // selects `.notdef` by the glyph name; `/Differences` names a glyph the program lacks.
+    //
     let base = type1c("/Encoding /WinAnsiEncoding");
     pair(&base, &[NOTDEF], |m| {
         *m = type1c("/Encoding << /BaseEncoding /WinAnsiEncoding /Differences [65 /zzzz] >>")
@@ -225,9 +225,9 @@ fn cid_cff(width: f64) -> Base {
 
 #[test]
 fn cid_cff_disagreement_is_unchecked() {
-    // Diff review P5+P6, D1: `ifpdf-font` metrics of a CID-keyed CFF are not trusted on a
-    // disagreement (Ghent V50 false finding), so 2/1000 em apart is `unchecked` `Engine`, not an
-    // error (C1: no answer).
+    // `ifpdf-font` metrics of a CID-keyed CFF are not trusted on a disagreement (Ghent V50 false
+    // finding), so 2/1000 em apart is `unchecked` `Engine`, not an error (C1: no answer).
+    //
     let report = cid_cff(width_a() + 2.0).report(Some(&X4));
     assert!(
         !errors(&report).contains(WIDTHS)
@@ -403,8 +403,8 @@ fn width_a() -> f64 {
 /// Principle (d): 6.5.2 ↔ PDF/A-2b 6.2.11.8-1 (section 8 "partial"): a nonsymbolic TrueType font
 /// whose `/Differences` name code 1 `.notdef`, showing code 1. A name the program lacks, or a code
 /// a symbolic font's `cmap` does not map, also selects GID 0 (`.notdef`) for us, while veraPDF
-/// 1.30.4 passes 6.2.11.8-1 there (measured, `measurements.md` "Landing P5", C3), so the pair keeps
-/// the case both agree on.
+/// 1.30.4 passes 6.2.11.8-1 there (measured), so the pair keeps the case both agree on.
+///
 const VERA_NOTDEF: [VeraCase; 1] = [VeraCase {
     name: "notdef",
     rule: NOTDEF,

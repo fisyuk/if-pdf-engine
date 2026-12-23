@@ -1,6 +1,6 @@
-//! The taken resource names of the pages (brief S1-26, R12; decision 2026-11-28): the names of the
-//! active `/Resources`, the name operands of the content, and the names that the streams reachable
-//! from the page take from it, being absent from the stream's own `/Resources`.
+//! The taken resource names of the pages (decision 2026-11-28): the names of the active
+//! `/Resources`, the name operands of the content, and the names that the streams reachable from
+//! the page take from it, being absent from the stream's own `/Resources`.
 use std::cell::RefCell;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -84,7 +84,7 @@ fn compact(scan: &Scan) -> Scan {
 }
 
 /// The walk of the taken names of the pages of one call (`taken_names`, the isolation plan). The
-/// cache per call (R12; diff review of part 2, item 2; security review of part 2, item 2):
+/// cache per call (R12):
 /// - of the streams `(stream, holder)`: the result of the pass with its lookup answers at the
 ///   callers ([`Answers`]); for another frame the result is taken if the answers are the same,
 ///   otherwise the stream is read again;

@@ -15,7 +15,7 @@ pub struct Error {
 
 /// Kind of failure. `Limit` is only for the [`Limits`] limits and budgets; a file defect is
 /// `Malformed`; an error in the call of an edit (page number out of range, a repeat, NaN, a bad
-/// overlay, a bad span — brief S1-26, R16) is `Argument`: the file is not to blame.
+/// overlay) is `Argument`: the file is not to blame.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub enum ErrorKind {
     Malformed,
@@ -114,8 +114,8 @@ const QUOTE: usize = 64;
 
 /// File bytes for the text of an error or warning: up to 64 bytes as they are, longer — the first
 /// 64 bytes, '…' and the full length. The text is copied at every lazy step of the model, and a
-/// quote without a limit would multiply a name as long as the file by the number of calls (recheck
-/// of the S1-11 diff review). All quotes of the file in texts go through this function.
+/// quote without a limit would multiply a name as long as the file by the number of calls. All
+/// quotes of the file in texts go through this function.
 pub fn quote(bytes: &[u8]) -> String {
     if bytes.len() <= QUOTE {
         return String::from_utf8_lossy(bytes).into_owned();
@@ -217,14 +217,14 @@ pub struct Limits {
     /// The limit bounds memory: the build keeps the objects read, except leaves, until its end, and
     /// the holders of direct values of the tree stay while the document lives, outside
     /// `cache_items`. The worst retained case at the default is about 16 million items (≈ 0.8 GB):
-    /// 16 nodes of 990 000 items, each with its own direct `/Resources` (brief S1-32, R2). Items of
-    /// `/Kids` and direct pages in `/Kids` grow with `entries`: raising `entries` may require
-    /// raising `open_items` too.
+    /// 16 nodes of 990 000 items, each with its own direct `/Resources`. Items of `/Kids` and
+    /// direct pages in `/Kids` grow with `entries`: raising `entries` may require raising
+    /// `open_items` too.
     pub open_items: usize,
     /// The header window: `%PDF-` starts within the first `header_window` bytes of the file,
     /// otherwise the file is not a PDF. The standard does not limit the bytes before `%PDF-`
     /// (§7.5.2, note 1); the default 1 024 is the window of Acrobat (PDF Reference 1.6, Annex H.3,
-    /// note 13; S1-61, T4).
+    /// note 13).
     pub header_window: usize,
 }
 
@@ -250,7 +250,7 @@ impl Default for Limits {
 mod tests {
     use super::ErrorKind;
 
-    /// An edit-call error has its own code (brief S1-26, R16); the former codes did not change.
+    /// An edit-call error has its own code; the former codes did not change.
     #[test]
     fn codes_of_error_kinds() {
         assert_eq!(ErrorKind::Argument.code(), "edit.argument");

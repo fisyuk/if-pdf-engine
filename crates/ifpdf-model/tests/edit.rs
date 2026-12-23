@@ -1,7 +1,7 @@
-//! Document editing (brief S1-25, part 4: R2, R3, R12): lazy reads see the edits, the open view is
-//! rebuilt when an edit touches it, an edit is all or nothing, the written document opens with the
-//! same edits. Appending belongs to the product (brief S1-51, T1):
-//! `pdfe-incremental/tests/edit.rs`.
+//! Document editing (R2, R3, R12): lazy reads see the edits, the open view is rebuilt when an edit
+//! touches it, an edit is all or nothing, the written document opens with the same edits.
+//! Appending belongs to the product: `pdfe-incremental/tests/edit.rs`.
+//!
 //!
 //! The R3 rebuild keys — one test per key (`*_key_rebuilds`): rolling back a key of the list fails
 //! its test (A7).
@@ -341,8 +341,8 @@ fn info_that_is_a_page_rebuilds() {
 }
 
 /// A page `/Contents` that refers to object 9 beyond `/Size` reads as an empty page with
-/// `pdf.missing_object` (S1-95 P2, A6). A new object does not take number 9 (N7): `next_id()` read
-/// before `add` is the added id, above 9, and the page then reads the same.
+/// `pdf.missing_object`. A new object does not take number 9 (N7): `next_id()` read before `add`
+/// is the added id, above 9, and the page then reads the same.
 #[test]
 fn dangling_contents_reference_keeps_its_meaning() {
     let mut doc = open(&two_pages(&[(
@@ -427,8 +427,8 @@ fn record_inside_holder_rebuilds() {
 }
 
 /// `free` of a page that stands in the tree — a rebuild and a refusal: the edit would create a
-/// skipped `/Kids` item (S1-157 coordinator ruling (2)). The gs reading (a drawing copy, the only
-/// edit it takes) skips the freed item as before S1-157 (coordinator ruling 2 (2)).
+/// skipped `/Kids` item.
+///
 #[test]
 fn freeing_a_page_rebuilds() {
     let mut doc = open(&two_pages(&[]));
@@ -470,7 +470,7 @@ fn batch_error_rolls_back() {
 }
 
 /// The `batch` handle reads the edits of its transaction; `require_version` in it takes effect
-/// after success (diff review of part 4, item 4).
+/// after success.
 #[test]
 fn batch_reads_its_own_edits() {
     let mut doc = open(&two_pages(&[]));
@@ -497,9 +497,9 @@ fn batch_reads_its_own_edits() {
     assert_eq!(doc.version(), Version { major: 2, minor: 0 });
 }
 
-/// A panic in the `batch` closure rolls back the edits (diff review of part 4, item 3): the
-/// document as before, the journal closed, the write does not see half a `batch`: a full write — as
-/// for a fresh open (appending without edits — the input: a product test).
+/// A panic in the `batch` closure rolls back the edits: the document as before, the journal closed,
+/// the write does not see half a `batch`: a full write — as for a fresh open (appending without
+/// edits — the input: a product test).
 #[test]
 fn panic_in_batch_rolls_back() {
     let bytes = two_pages(&[]);
@@ -542,8 +542,8 @@ fn require_version_raises_the_version() {
     assert_eq!(open(full.bytes.as_ref()).version(), v20);
 }
 
-/// S1-88 E1 (d): after `set_version` a later requirement above it is not a silent raise — the save
-/// refuses naming both versions (an XMP write asks 1.4).
+/// After `set_version` a later requirement above it is not a silent raise — the save refuses
+/// naming both versions (an XMP write asks 1.4).
 #[test]
 fn set_version_caps_a_later_requirement() {
     let (v13, v14) = (
@@ -563,9 +563,9 @@ fn set_version_caps_a_later_requirement() {
     assert!(text.contains("1.4") && text.contains("1.3"), "{text}");
 }
 
-/// S1-88 E1 (d): `set_version` replaces a requirement recorded before it, gives the new `version()`
-/// at once although no object changed, and caps the layout floor: a source with an xref stream is
-/// saved with a classic table, an explicit compact layout refuses naming 1.5 and the cap.
+/// `set_version` replaces a requirement recorded before it, gives the new `version()` at once
+/// although no object changed, and caps the layout floor: a source with an xref stream is saved
+/// with a classic table, an explicit compact layout refuses naming 1.5 and the cap.
 #[test]
 fn set_version_replaces_requirements_and_caps_the_layout() {
     let (v14, v17) = (
@@ -635,9 +635,9 @@ fn saved_document_has_the_edits() {
     }
 }
 
-/// S1-159 T10 (D8): an edit and a save copy a stream with `/F` as an untouched object, byte for
-/// byte, though its external file reads (ISO 32000-2, 7.3.8.2; engine principle 1); the file's data
-/// are never embedded.
+/// An edit and a save copy a stream with `/F` as an untouched object, byte for byte, though its
+/// external file reads (ISO 32000-2, 7.3.8.2; engine principle 1); the file's data are never
+/// embedded.
 #[test]
 fn save_copies_an_external_stream() {
     let folder = std::env::temp_dir().join(format!(
@@ -682,8 +682,8 @@ fn save_copies_an_external_stream() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
-/// Removes a test's temporary folder when the test ends, also when an assertion fails first
-/// (a rollback run of the S1-159 tests fails them on purpose).
+/// Removes a test's temporary folder when the test ends, also when an assertion fails
+/// first.
 struct Cleanup(std::path::PathBuf);
 
 impl Drop for Cleanup {
@@ -692,9 +692,9 @@ impl Drop for Cleanup {
     }
 }
 
-/// S1-180 P2 T4 F2 (D3): a page's `/Resources` by the chain 20 -> 21: an added resource lands
-/// beside the resources at the chain's end, as with `/Resources 21 0 R` (it refused before); the
-/// chain objects stay as they are. F4: a chain that loops refuses with the loop text.
+/// A page's `/Resources` by the chain 20 -> 21: an added resource lands beside the resources at
+/// the chain's end, as with `/Resources 21 0 R` (it refused before); the chain objects stay as
+/// they are. F4: a chain that loops refuses with the loop text.
 #[test]
 fn an_edit_through_chained_resources_reads_the_end() {
     let page = "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources 20 0 R >>";
@@ -734,9 +734,9 @@ fn an_edit_through_chained_resources_reads_the_end() {
     );
 }
 
-/// S1-180 P2 (security review of D3): the reads of one `PageEdit` share one chain memo, and every
-/// write through the batch empties it: after the chain 20 -> 21 is turned to 20 -> 22, the next
-/// read of the page's `/Resources` gives the new end, not the one walked before.
+/// The reads of one `PageEdit` share one chain memo, and every write through the batch empties
+/// it: after the chain 20 -> 21 is turned to 20 -> 22, the next read of the page's `/Resources`
+/// gives the new end, not the one walked before.
 #[test]
 fn a_write_in_a_page_edit_forgets_the_chains_walked() {
     let page = "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources 20 0 R >>";

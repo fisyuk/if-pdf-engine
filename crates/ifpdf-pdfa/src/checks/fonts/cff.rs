@@ -1,5 +1,5 @@
-//! Own reader of the CFF facts `ifpdf_font` does not export (S1-60-P3b T101, T125): the
-//! `FontMatrix` of the Top DICT and of each Font DICT of a CID-keyed program.
+//! Own reader of the CFF facts `ifpdf_font` does not export: the `FontMatrix` of the
+//! Top DICT and of each Font DICT of a CID-keyed program.
 //!
 //! Layout by Adobe Technical Note #5176, "The Compact Font Format Specification"
 //! (<https://adobe-type-tools.github.io/font-tech-notes/pdfs/5176.CFF.pdf>): header with
@@ -24,9 +24,9 @@ pub(crate) struct Facts {
 }
 
 impl Facts {
-    /// The case `ifpdf_font` scales wrongly (S1-60-P3b T125, measured on the corpus): a
-    /// CID-keyed program without a Top DICT `FontMatrix` whose Font DICT `FontMatrix`
-    /// differs from the default `[0.001 0 0 0.001 0 0]`.
+    /// The case `ifpdf_font` scales wrongly: a CID-keyed program without a Top DICT
+    /// `FontMatrix` whose Font DICT `FontMatrix` differs from the default `[0.001 0 0
+    /// 0.001 0 0]`.
     pub fn fd_matrix_alone(&self) -> bool {
         self.cid
             && !self.top_matrix
@@ -203,7 +203,7 @@ mod tests {
     }
 
     /// The fixture is CID-keyed without a Top DICT `FontMatrix`, two Font DICTs without
-    /// one (dump in `measurements.md`, step 4 widths): not the T125 case.
+    /// one: not the T125 case.
     #[test]
     fn fixture_has_no_fd_matrix() {
         let facts = read(CIDCFF).unwrap();

@@ -1,6 +1,6 @@
-//! The bytecode hook (brief S1-18, R4): step-by-step execution gives the same bytes as a whole
-//! `TT_RunIns`; opcodes and runs are counted per call and per library; the opcode budget per call
-//! and per library — `Limit`.
+//! The bytecode hook: step-by-step execution gives the same bytes as a whole `TT_RunIns`; opcodes
+//! and runs are counted per call and per library; the opcode budget per call and per library —
+//! `Limit`.
 
 use super::golden::{Case, cases, fonts, run_facade};
 use super::{TT_FLAGS, liberation};

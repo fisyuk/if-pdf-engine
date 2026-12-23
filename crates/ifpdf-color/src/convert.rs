@@ -1,5 +1,5 @@
-//! Page colour conversion (brief R2, R5, R7–R9, R11): the colour of an event and the state → the
-//! values of all planes and the mask of the drawn ones, without a raster.
+//! Page colour conversion: the colour of an event and the state → the values of all planes and
+//! the mask of the drawn ones, without a raster.
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Weak};
@@ -32,7 +32,7 @@ pub use shade::{Linearity, ShadeSpace};
 pub const SHORT_TABLE: &str =
     "Indexed table is shorter than (hival + 1)·m bytes (ISO 32000-2 §8.6.6.3)";
 
-// Broken input whose object is not drawn (brief S1-252, D2): the `pdf.content` note of
+// Broken input whose object is not drawn: the `pdf.content` note of
 // [`Prepared::Broken`] names the clause.
 
 /// The tint function of a Separation with other than one input or the alternate's outputs
@@ -44,12 +44,12 @@ const DEVICE_N_COUNTS: &str = "DeviceN: the number of inputs or outputs of the t
 /// An image in a Pattern colour space (Table 87: any space but Pattern).
 const IMAGE_PATTERN: &str = "image in a Pattern colour space (ISO 32000-2 Table 87: any colour space except Pattern): the image is not drawn";
 /// A Pattern space where the standard excludes it, met by the converter only inside another
-/// space or object (fills and strokes in a Pattern space branch off before it; brief S1-280 S5):
-/// one text for every site, no context is threaded through [`Converter::prepare`].
+/// space or object (fills and strokes in a Pattern space branch off before it): one text for
+/// every site, no context is threaded through [`Converter::prepare`].
 const PATTERN_FORBIDDEN: &str = "Pattern colour space where the standard excludes it (ISO 32000-2 §8.6.6.3: an Indexed base; §8.6.6.4, §8.6.6.5: a Separation or DeviceN alternate; §8.7.4.3, Table 77: a shading; Table 87: an image; §8.6.5.6: a default colour space): the object is not drawn";
 
-/// A CalGray without `/WhitePoint` (Table 62: required), read with D50 (brief S1-252, D2: gs
-/// draws it, on `png16m` as the CalGray with a white point; the table cell `col.fill.calgray_nowp`).
+/// A CalGray without `/WhitePoint` (Table 62: required), read with D50 (gs draws it, on `png16m` as
+/// the CalGray with a white point; the table cell `col.fill.calgray_nowp`).
 const CALGRAY_NO_WHITE: &str =
     "CalGray without /WhitePoint (ISO 32000-2 Table 62: required): read with the D50 white point";
 /// The white point D50 of a CalGray without one: the PCS illuminant (ICC.1:2010 §7.2.16).
@@ -68,21 +68,21 @@ pub struct Options {
     pub draft: bool,
     pub reading: Reading,
     /// Black point compensation of ICC links when the graphics state has no
-    /// `/UseBlackPtComp` `ON` or `OFF` (ISO 32000-2 §8.6.5.9; S1-50 landing 8): `false` (the
-    /// default) — none, also none of what lcms2 forces on a version 4 destination; `true` —
-    /// ISO 18619 (the lcms2 flag at Relative, the ISO 18619 mapping at Perceptual and
-    /// Saturation; with kind C12 in [`Options::color_gs`], the lcms2 flag). Never at
-    /// AbsoluteColorimetric.
+    /// `/UseBlackPtComp` `ON` or `OFF` (ISO 32000-2 §8.6.5.9): `false` (the default) — none,
+    /// also none of what lcms2 forces on a version 4 destination; `true` — ISO 18619 (the
+    /// lcms2 flag at Relative, the ISO 18619 mapping at Perceptual and Saturation; with kind
+    /// C12 in [`Options::color_gs`], the lcms2 flag). Never at AbsoluteColorimetric.
+    ///
     pub bpc: bool,
-    /// 'Keep black' (brief S1-54 Ch1a): the lcms modes of CMYK → CMYK links from the object colour
-    /// to the target; off by default ([`KeepBlack::OFF`]).
+    /// 'Keep black': the lcms modes of CMYK → CMYK links from the object colour to the target; off
+    /// by default ([`KeepBlack::OFF`]).
     pub keep_black: KeepBlack,
-    /// Colour keys of the run (brief S1-78-P3, item 5): an intent for the whole page and the
-    /// colour of objects by kind ([`Converter::set_kind`]). Printer's options; `None` —
-    /// the conversion of the standard.
+    /// Colour keys of the run: an intent for the whole page and the colour of objects by
+    /// kind ([`Converter::set_kind`]). Printer's options; `None` — the conversion of the
+    /// standard.
     pub overrides: Option<Arc<Overrides>>,
-    /// The S1-50 kinds for which the gs rule is in effect (the stand and the tests that compare
-    /// with gs); empty means the rules of the standard.
+    /// The kinds of colour rule for which the gs rule is in effect (the stand and the tests that
+    /// compare with gs); empty means the rules of the standard.
     #[doc(hidden)]
     pub color_gs: crate::ColorGs,
 }
@@ -131,14 +131,14 @@ pub enum Equivalent {
     Frac([u16; 4]),
     /// Free place (a plane without a name): there is no equivalent.
     Free,
-    /// An equivalent that cannot be computed: an alternate kind that is not ready (brief S1-252,
-    /// part 2), a failing tint function, an alternate refused, a function not built, a
-    /// `/Colorants` entry not parsed, a component outside the space (brief S1-263 P2-3). The plate
-    /// is painted, the composite lacks the ink; a `pdf.content` note naming the colourant and the
-    /// cause is in [`Notes::warnings`].
+    /// An equivalent that cannot be computed: an alternate kind that is not ready, a failing tint
+    /// function, an alternate refused, a function not built, a `/Colorants` entry not parsed, a
+    /// component outside the space. The plate is painted, the composite lacks the ink; a
+    /// `pdf.content` note naming the colourant and the cause is in [`Notes::warnings`].
+    ///
     Unready,
-    /// A tint function that leaves fewer results than outputs: no equivalent, drawn as gs draws it
-    /// (brief S1-172, D3); the kind is in [`Notes::drawn`].
+    /// A tint function that leaves fewer results than outputs: no equivalent, drawn as gs draws
+    /// it; the kind is in [`Notes::drawn`].
     Drawn,
 }
 
@@ -162,50 +162,50 @@ pub struct Spent {
     pub decoded: u64,
     /// The largest estimate of the cache memory, in bytes.
     pub memory: u64,
-    /// The count of kind Ts1 (brief S1-50, part 1): the colour events where K by the standard (K =
-    /// 1 − g) differs from the gs rule; an exact sub-count. The place is the render depth: 0 is 8
-    /// bits, 1 is 16 bits. With kind Ts1 in the set ([`Options::color_gs`]) it is 0.
+    /// The count of kind Ts1: the colour events where K by the standard (K = 1 − g) differs from
+    /// the gs rule; an exact sub-count. The place is the render depth: 0 is 8 bits, 1 is 16 bits.
+    /// With kind Ts1 in the set ([`Options::color_gs`]) it is 0.
     pub gray_exact: [u64; 2],
     /// The sub-count of the 'first event' of Ts1, an estimate from above: the events of the
     /// DeviceGray path with an intent that is not Relative and a tone that is not 1, not included
     /// in the exact one (the places are as in [`Spent::gray_exact`]).
     pub gray_first: [u64; 2],
-    /// The count of kind Ts2 (brief S1-50, part 2): the colour events where Lab relative to
-    /// `/WhitePoint` (Bradford to D50) differs from the gs rule (Lab is always D50) at the render
-    /// depth (the places are as in [`Spent::gray_exact`]). With kind Ts2 in the set it is 0.
+    /// The count of kind Ts2: the colour events where Lab relative to `/WhitePoint` (Bradford to
+    /// D50) differs from the gs rule (Lab is always D50) at the render depth (the places are as
+    /// in [`Spent::gray_exact`]). With kind Ts2 in the set it is 0.
     pub lab_white: [u64; 2],
-    /// The count of kind Ts3 (brief S1-50, part 2): the colour events where CalRGB or CalGray by
-    /// the standard profile differs from the gs profile. With kind Ts3 in the set it is 0.
+    /// The count of kind Ts3: the colour events where CalRGB or CalGray by the standard profile
+    /// differs from the gs profile. With kind Ts3 in the set it is 0.
     pub cal: [u64; 2],
-    /// The count of kind Ts4 (brief S1-50, part 3): the group buffer conversions by a link with an
-    /// intent that is not Relative (in gs it is always Relative); by the rule, one event per
-    /// conversion, at both depths.
+    /// The count of kind Ts4: the group buffer conversions by a link with an intent that is not
+    /// Relative (in gs it is always Relative); by the rule, one event per conversion, at both
+    /// depths.
     pub intent_do: [u64; 2],
-    /// The count of kind Ts5 (brief S1-50, Ts5a): the drawings of Separation named `""`, `N`, `No`,
-    /// `Non` on its own plate (in gs through the alternate) and of DeviceN with a component of such
-    /// a name (in gs it is not drawn); one event per drawing, at both depths. Also (S1-50 C5b,
-    /// C5c): an NChannel with a CMYK `/Process` and a `/Components` name off its place, and
-    /// Cyan…Black without `/Process` painted as device colorants while `cmyk` ≠ `output`.
+    /// The count of kind Ts5: the drawings of Separation named `""`, `N`, `No`, `Non` on its own
+    /// plate (in gs through the alternate) and of DeviceN with a component of such a name (in gs it
+    /// is not drawn); one event per drawing, at both depths. Also: an NChannel with a CMYK
+    /// `/Process` and a `/Components` name off its place, and Cyan…Black without `/Process` painted
+    /// as device colorants while `cmyk` ≠ `output`.
     pub names: [u64; 2],
-    /// Count of kind C7 (S1-50 C7; ISO 32000-2 §8.6.5.5, Table 65): ICCBased spaces whose
-    /// profile the engine does not process, substituted by `/Alternate` where gs reads them
-    /// otherwise (a non-Device `/Alternate`; major version 5; a class outside Table 67; the
-    /// link not built); one event per prepared space, at both depths.
+    /// Count of kind C7 (ISO 32000-2 §8.6.5.5, Table 65): ICCBased spaces whose profile the
+    /// engine does not process, substituted by `/Alternate` where gs reads them otherwise
+    /// (a non-Device `/Alternate`; major version 5; a class outside Table 67; the link not
+    /// built); one event per prepared space, at both depths.
     pub icc_alternate: [u64; 2],
-    /// Count of kind C10 (S1-50 C10; ISO 32000-2 §11.7.2): colour computations in a group
-    /// where a Device object (an Indexed base and an alternate of Separation and DeviceN too)
-    /// takes the CIE-based space of the group or of an ancestor instead of another profile,
-    /// and group spaces changed by rule (c); at both depths. Not counted where gs does the
-    /// same (variant V2 of step 5.0): Cyan…Black as components of an ICCBased CMYK group, no
-    /// OPM for an ICCBased CMYK there.
+    /// Count of kind C10 (ISO 32000-2 §11.7.2): colour computations in a group where a Device
+    /// object (an Indexed base and an alternate of Separation and DeviceN too) takes the
+    /// CIE-based space of the group or of an ancestor instead of another profile, and group
+    /// spaces changed by rule (c); at both depths. Not counted where gs does the same
+    /// (variant V2 of step 5.0): Cyan…Black as components of an ICCBased CMYK group, no OPM
+    /// for an ICCBased CMYK there.
     pub group_cie: [u64; 2],
-    /// Count of kind C12 (S1-50 landing 8): colour computations through an ISO 18619 link
-    /// at Perceptual or Saturation whose matrix differs from the lcms one
+    /// Count of kind C12: colour computations through an ISO 18619 link at Perceptual or
+    /// Saturation whose matrix differs from the lcms one
     /// ([`ifpdf_icc::Transform::differs_from_lcms`]); at both depths.
     pub bpc_iso: [u64; 2],
-    /// Count of kind C11 (S1-50 landing 8; ISO 32000-2 §8.6.5.9): colour computations through
-    /// a link whose black point compensation mode `/UseBlackPtComp` `ON` or `OFF` of the file
-    /// changed against the mode of [`Options::bpc`]; at both depths.
+    /// Count of kind C11 (ISO 32000-2 §8.6.5.9): colour computations through a link whose
+    /// black point compensation mode `/UseBlackPtComp` `ON` or `OFF` of the file changed
+    /// against the mode of [`Options::bpc`]; at both depths.
     pub bpc_key: [u64; 2],
 }
 
@@ -230,7 +230,7 @@ const LAB_ENCODING: [(f32, f32); 3] = ifpdf_content::LAB_RANGE;
 /// the standard (> 0, S9); the threshold is only for the divergence warning.
 const OPM_THRESHOLD: f64 = 0.5 / 255.0;
 
-/// Record R1 of S1-29 (brief, 'R1'): a process colourant in a CMYK group is not an output one.
+/// A process colourant in a CMYK group is not an output one.
 const PROCESS_IN_GROUP_NOTE: &str = "by the standard (ISO 32000-1 §11.7.3): a Separation or DeviceN process colourant in a group with its own CMYK space, not equal to the output one, goes through the alternate";
 
 /// A record of the divergence of the Indexed index from gs (S7).
@@ -238,8 +238,8 @@ const INDEX_NOTE: &str =
     "by the standard (ISO 32000-1 §8.6.6.3): a real Indexed index goes to the nearest integer";
 
 /// The mixing of a process component of NChannel with the colourant conversion by the `/Colorants`
-/// entry (brief S1-43, R9): c = 1 − (1 − a)(1 − b), b is cut to [0, 1]; with a zero side, the other
-/// side without recomputation (the file conversion and the `unavailable` reference count the same).
+/// entry: c = 1 − (1 − a)(1 − b), b is cut to [0, 1]; with a zero side, the other side without
+/// recomputation (the file conversion and the `unavailable` reference count the same).
 pub fn blend_process(a: f32, b: f32) -> f32 {
     let b = b.clamp(0.0, 1.0);
     if a == 0.0 {
@@ -317,13 +317,13 @@ enum Input {
     /// Clamp to the range, then u = ⌊c·65535⌋ (§5.2 item 1, §4.5).
     Unit(Vec<(f32, f32)>),
     /// The Lab space (§4.3): the ranges of a and b; a white point that is not D50 by the standard
-    /// (brief S1-50, part 2) — adaptation to D50 before the lcms input, `None` — the values as Lab
-    /// D50. The white point is in a `Box`: a record of the converter cache is 32 bytes, not 120
-    /// (`LabWhite` is 96; diff review of part 2).
+    /// — adaptation to D50 before the lcms input, `None` — the values as Lab D50. The white point
+    /// is in a `Box`: a record of the converter cache is 32 bytes, not 120 (`LabWhite` is 96).
+    ///
     Lab((f32, f32), (f32, f32), Option<Box<LabWhite>>),
     /// ICCBased with a Lab profile (L4): input §4.3 with the fixed Lab range of the profile, also
-    /// as an alternate or an Indexed base (brief S1-252). The `/Range` of the space as given (the
-    /// Lab range when absent), only for the note of a `/Range` that does not match the profile
+    /// as an alternate or an Indexed base. The `/Range` of the space as given (the Lab range when
+    /// absent), only for the note of a `/Range` that does not match the profile
     /// ([`Converter::lab_range_note`]).
     LabProfile([(f32, f32); 3]),
 }
@@ -334,8 +334,8 @@ enum Way {
     /// The gray curve §4.4.
     Gray,
     /// ICCBased byte-for-byte equal to `gray`: with Relative — the gray curve §4.4, with other
-    /// intents — as the link of the page gray decides ([`GrayWay`], measurement V1
-    /// `measurements.md`).
+    /// intents — as the link of the page gray decides ([`GrayWay`]).
+    ///
     GrayProfile,
     /// The gray curve §4.4 without the page link: the equivalent of a spot colourant whose
     /// registration found the curve ([`GrayWay`]).
@@ -350,13 +350,13 @@ enum Way {
     },
 }
 
-/// The default gray link with an intent other than Relative (measurement V1 `measurements.md`, gs
-/// 10.08.0 with the profiles of `gsref.txt`). In gs it is one per source `gray`, output and intent
-/// and lives in the link cache: the first event of the page with this intent builds it, and from
-/// then on it is shared by DeviceGray (the base of Indexed and the alternate too), by ICCBased
-/// equal to `gray`, and by the equivalent of a spot colourant with such an alternate. Drawing
-/// DeviceGray builds the curve K §4.4, drawing ICCBased equal to `gray`, and the equivalent at
-/// registration — the link `gray` → `output`. With Relative — the curve for all.
+/// The default gray link with an intent other than Relative. In gs it is one per source `gray`,
+/// output and intent and lives in the link cache: the first event of the page with this intent
+/// builds it, and from then on it is shared by DeviceGray (the base of Indexed and the alternate
+/// too), by ICCBased equal to `gray`, and by the equivalent of a spot colourant with such an
+/// alternate. Drawing DeviceGray builds the curve K §4.4, drawing ICCBased equal to `gray`, and
+/// the equivalent at registration — the link `gray` → `output`. With Relative — the curve for all.
+///
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum GrayWay {
     Curve,
@@ -369,8 +369,8 @@ enum Family {
     /// DeviceGray: C, M, Y, K.
     Gray,
     /// CMYK; `equal` — 'the profile is equal' (OPM 1 looks at the components); `device` — the space
-    /// DeviceCMYK (not ICCBased): in a DeviceGray group it goes by ISO 32000-2 §10.4.2.3 (brief
-    /// S1-50, interpretation 10).
+    /// DeviceCMYK (not ICCBased): in a DeviceGray group it goes by ISO 32000-2 §10.4.2.3.
+    ///
     Cmyk { equal: bool, device: bool },
     /// RGB, Lab, CalRGB, CalGray, ICCBased not CMYK: C, M, Y, K.
     Other,
@@ -382,11 +382,11 @@ struct Leaf {
     way: Way,
     input: Input,
     channels: usize,
-    /// The same leaf by the gs rule of the kind (Ts2, Ts3; brief S1-50, part 2) — only for counting
-    /// the kind ([`Converter::mark_twin`]); with the kind in the set — `None`.
+    /// The same leaf by the gs rule of the kind (Ts2, Ts3) — only for counting the kind
+    /// ([`Converter::mark_twin`]); with the kind in the set — `None`.
     gs: Option<Box<Twin>>,
     /// DeviceGray, DeviceRGB or DeviceCMYK (CalCMYK too), not an ICCBased with recipe bytes:
-    /// the object of ISO 32000-2 §11.7.2 (a), (b) in a CIE-based group (S1-50 C10).
+    /// the object of ISO 32000-2 §11.7.2 (a), (b) in a CIE-based group.
     device: bool,
 }
 
@@ -397,7 +397,7 @@ struct Twin {
     leaf: Leaf,
 }
 
-/// The link source of a leaf for the group targets and the mask (brief S1-20, R9).
+/// The link source of a leaf for the group targets and the mask.
 #[derive(Clone, Debug)]
 enum From {
     Own(Own),
@@ -415,22 +415,22 @@ enum Dest {
 
 #[derive(Clone, Debug)]
 struct Direct {
-    /// The ICCBased `/Range` this space is the `/Alternate` of (S1-50 C7, ISO 32000-2
-    /// Table 65): components are clamped to it first; empty — no clamp.
+    /// The ICCBased `/Range` this space is the `/Alternate` of (ISO 32000-2 Table
+    /// 65): components are clamped to it first; empty — no clamp.
     first: Vec<(f32, f32)>,
     targets: Vec<Dest>,
     /// The link §2.4; `None` — identity.
     process: Option<Leaf>,
     function: Arc<Function>,
-    /// NChannel with colourants that are not on the device (brief S1-43, R9, R10).
+    /// NChannel with colourants that are not on the device.
     mix: Option<Box<Mix>>,
 }
 
-/// NChannel mixing by components (brief S1-43, R9, R10; ISO 32000-1 §8.6.6.5 'evaluated
-/// individually', 'custom blending'): a colourant that is not on the device — through its own
-/// `/Colorants` entry (Separation with an alternate DeviceCMYK), the process components — directly;
-/// for each process one c = 1 − (1 − c₁)(1 − c₂) (the Harlequin model, 'multiply blend'); the
-/// result is a CMYK leaf through the path C, as the alternate DeviceCMYK.
+/// NChannel mixing by components (ISO 32000-1 §8.6.6.5 'evaluated individually', 'custom
+/// blending'): a colourant that is not on the device — through its own `/Colorants` entry
+/// (Separation with an alternate DeviceCMYK), the process components — directly; for each process
+/// one c = 1 − (1 − c₁)(1 − c₂) (the Harlequin model, 'multiply blend'); the result is a CMYK leaf
+/// through the path C, as the alternate DeviceCMYK.
 #[derive(Clone, Debug)]
 struct Mix {
     /// (the component number, the function of the `/Colorants` entry).
@@ -440,21 +440,21 @@ struct Mix {
 
 #[derive(Clone, Debug)]
 struct Alternate {
-    /// The ICCBased `/Range` this space is the `/Alternate` of (S1-50 C7, ISO 32000-2
-    /// Table 65): components are clamped to it first; empty — no clamp.
+    /// The ICCBased `/Range` this space is the `/Alternate` of (ISO 32000-2 Table
+    /// 65): components are clamped to it first; empty — no clamp.
     first: Vec<(f32, f32)>,
     function: Arc<Function>,
     leaf: Leaf,
-    /// A process colourant in a CMYK group is not an output one (brief S1-29, R1): through the
-    /// alternate by the standard, gs writes it to the channel of the group — the record
-    /// [`BY_STANDARD`] when drawing.
+    /// A process colourant in a CMYK group is not an output one: through the alternate by the
+    /// standard, gs writes it to the channel of the group — the record [`BY_STANDARD`] when
+    /// drawing.
     standard: bool,
 }
 
 #[derive(Clone, Debug)]
 struct Indexed {
-    /// The ICCBased `/Range` this space is the `/Alternate` of (S1-50 C7, ISO 32000-2
-    /// Table 65): components are clamped to it first; empty — no clamp.
+    /// The ICCBased `/Range` this space is the `/Alternate` of (ISO 32000-2 Table
+    /// 65): components are clamped to it first; empty — no clamp.
     first: Vec<(f32, f32)>,
     base: Prepared,
     hival: u8,
@@ -471,12 +471,12 @@ enum Fallback {
     Space(Box<Prepared>),
 }
 
-/// The refusal of an ICCBased space whose `/N` disagrees with its profile (S1-50 int. 3), and of one
-/// read with the profile's count whose profile is not processed (brief S1-138, D6).
+/// The refusal of an ICCBased space whose `/N` disagrees with its profile, and of one read with the
+/// profile's count whose profile is not processed.
 const N_NOT_PROFILE: &str = "ICCBased: /N is not equal to the number of profile channels";
 
 /// The refusal of an image in an ICCBased space whose profile is not processed and whose
-/// `/Alternate` does not parse (brief S1-138, D5; measure `s1138_third` `img-iccbad_altfoo`).
+/// `/Alternate` does not parse.
 const IMAGE_DROPPED_UNPROCESSED: &str =
     "ICCBased image: profile not processed and /Alternate does not parse: the image is not drawn";
 
@@ -495,8 +495,8 @@ enum Prepared {
         fallback: Fallback,
     },
     Unready(&'static str),
-    /// Broken input (brief S1-252, D2): the object is not drawn, the rest of the page is; the
-    /// `pdf.content` note names the clause.
+    /// Broken input: the object is not drawn, the rest of the page is; the `pdf.content` note
+    /// names the clause.
     Broken(&'static str),
 }
 
@@ -508,13 +508,13 @@ struct Last {
     mode: u8,
     flag: bool,
     /// Paint colour ([`Converter::paint`]): the own keep-black modes correct it, so a record of
-    /// another kind does not match (brief S1-54 Ch1b; `design.md`, Ch1/Rollback 13).
+    /// another kind does not match.
     paint: bool,
-    /// `/UseBlackPtComp` of the computation (S1-50 landing 8): another key, another link.
+    /// `/UseBlackPtComp` of the computation: another key, another link.
     black_point: ifpdf_content::BlackPoint,
     painted: Painted,
     ink: Ink,
-    /// OPM 1 was in effect (brief S1-20, R10).
+    /// OPM 1 was in effect.
     opm1: bool,
     /// Marks Ts1 of the computation ([`MARK_EXACT`], [`MARK_FIRST`]): a repeat from the record is
     /// the same colour event.
@@ -549,16 +549,16 @@ enum Cached {
     Function(Result<Arc<Function>, Broken>),
     Profile(Result<Arc<Loaded>, &'static str>),
     /// The file link by the profile bytes: weak — shared by the leaves with the same bytes while at
-    /// least one holds it. The record points at the render-local wrapper (S1-178, I2), never at a
-    /// link of a [`LinkTable`]: the table does not keep it alive.
+    /// least one holds it. The record points at the render-local wrapper, never at a link of a
+    /// [`LinkTable`]: the table does not keep it alive.
     Link(Weak<Held>),
-    /// The group target link with the file profile (brief S1-20, R9): holds the cache record.
+    /// The group target link with the file profile: holds the cache record.
     Strong(Arc<Transform>),
 }
 
-/// A file link as a leaf and the weak cache record hold it (S1-178, I2): a render-local `Arc`
-/// around a link that a [`LinkTable`] may share with other converters. So a weak record lives
-/// exactly as long as the leaves of this converter that hold it, with or without a table.
+/// A file link as a leaf and the weak cache record hold it: a render-local `Arc` around a
+/// link that a [`LinkTable`] may share with other converters. So a weak record lives exactly
+/// as long as the leaves of this converter that hold it, with or without a table.
 struct Held(Arc<Transform>);
 
 impl std::fmt::Debug for Held {
@@ -574,8 +574,8 @@ impl std::ops::Deref for Held {
     }
 }
 
-/// A link that a [`LinkTable`] shares between converters (S1-178): an ICC link a converter built.
-/// Opaque: only a converter reads it.
+/// A link that a [`LinkTable`] shares between converters: an ICC link a converter built. Opaque:
+/// only a converter reads it.
 #[derive(Clone)]
 pub struct SharedLink(Arc<Transform>);
 
@@ -585,8 +585,8 @@ impl std::fmt::Debug for SharedLink {
     }
 }
 
-/// The key of a link in a [`LinkTable`] (S1-178, I3): the index of the converter's active output
-/// set (the object kinds that [`Options::overrides`] gives another output profile, black point
+/// The key of a link in a [`LinkTable`]: the index of the converter's active output set (the
+/// object kinds that [`Options::overrides`] gives another output profile, black point
 /// compensation or black mode) and the converter's own link key (the profile bytes, the link code
 /// of intent, black mode and black point mode, the model code). The configuration (the
 /// [`Options`] the converter is built with) is not in it: a table serves one configuration.
@@ -596,7 +596,7 @@ pub struct LinkKey {
     key: Key,
 }
 
-/// Where a converter takes and puts the links it builds (S1-178): one store per converter
+/// Where a converter takes and puts the links it builds: one store per converter
 /// configuration. The converter asks it only where it would build a link, after its own cache
 /// missed and after the `links` count and the profile loads; a link it gets replaces the build
 /// alone. A refused or failed build puts nothing.
@@ -607,8 +607,8 @@ pub trait LinkStore: Send + Sync {
     fn put(&self, key: LinkKey, link: SharedLink, bytes: u64);
 }
 
-/// A shareable link table (S1-178): a handle to a [`LinkStore`] that [`Converter::with_table`]
-/// takes. A clone shares the store.
+/// A shareable link table: a handle to a [`LinkStore`] that [`Converter::with_table`] takes. A
+/// clone shares the store.
 #[derive(Clone)]
 pub struct LinkTable(Arc<dyn LinkStore>);
 
@@ -660,7 +660,7 @@ pub struct Converter<'d> {
     limits: Limits,
     draft: bool,
     reading: Reading,
-    /// Black point compensation of the option ([`Options::bpc`]; S1-50 landing 8).
+    /// Black point compensation of the option ([`Options::bpc`]).
     bpc: bool,
     /// Kind C12 in [`Options::color_gs`]: the lcms flag replaces the ISO 18619 mode.
     bpc_lcms: bool,
@@ -675,10 +675,10 @@ pub struct Converter<'d> {
     /// ([`Converter::keep_fix`]); set only for the duration of [`Converter::compute`].
     paint: bool,
     /// A fill or stroke colour is being computed ([`Converter::paint_exact`]), not an image's or
-    /// a shading's: the stop variant keeps a tint fault's refusal there (S1-263 P4-6).
+    /// a shading's: the stop variant keeps a tint fault's refusal there.
     filling: bool,
     /// A tint function faulted in evaluation and the colour was left out
-    /// ([`Converter::take_tint_fault`]): an image takes it to leave itself out whole (S1-263 P4-6).
+    /// ([`Converter::take_tint_fault`]): an image takes it to leave itself out whole.
     tint_fault: bool,
     planes: Planes,
     work: Work,
@@ -693,22 +693,22 @@ pub struct Converter<'d> {
     /// The gray link in effect at the registration of a spot colourant with an alternate gray: the
     /// equivalent goes by it (plane → way).
     spot_gray: BTreeMap<usize, GrayWay>,
-    /// Working buffers: drawing and conversion without allocations per call (R2, D13; intermediate
-    /// diff review, item 5).
+    /// Working buffers: drawing and conversion without allocations per call (R2, D13).
+    ///
     scratch: Scratch,
-    /// The conversion target (brief S1-20, R9); by default, the plates.
+    /// The conversion target; by default, the plates.
     target: Target,
     /// The top buffer space when it is the device's (the plates or the device buffer) and
-    /// has CIE-based ancestors (ISO 32000-2 §11.7.2 (b), S1-50 C10): [`Converter::set_near`].
+    /// has CIE-based ancestors (ISO 32000-2 §11.7.2 (b)): [`Converter::set_near`].
     planes_near: Option<GroupSpace>,
-    /// The last drawing went under an effective OPM 1 (§6.2; brief S1-20, R10).
+    /// The last drawing went under an effective OPM 1 (§6.2).
     opm1: bool,
     /// The marking bytes for the monotonicity of the shading functions over a page
-    /// ([`Converter::monotonic`]; brief S1-19).
+    /// ([`Converter::monotonic`]).
     marks: usize,
-    /// The gs rule of kind Ts1 (`gray_curve`, brief S1-50, part 1): the K curve, the link of the
-    /// 'first event', ICCBased with the `gray` bytes as DeviceGray, the DeviceGray group buffer by
-    /// the sGrey link, DeviceCMYK into a DeviceGray group by a link.
+    /// The gs rule of kind Ts1 (`gray_curve`): the K curve, the link of the 'first event',
+    /// ICCBased with the `gray` bytes as DeviceGray, the DeviceGray group buffer by the sGrey
+    /// link, DeviceCMYK into a DeviceGray group by a link.
     gray_curve: bool,
     /// The marks of kinds (Ts1, Ts2, Ts3) of the current computation and of the current colour
     /// event ([`Converter::event`]).
@@ -720,36 +720,36 @@ pub struct Converter<'d> {
     /// A row of image samples is open ([`Converter::image_row_begin`]).
     image_row: bool,
     /// Whether the profile of an ICCBased space whose `/Alternate` was dropped is not processed,
-    /// by profile object: an image there is not drawn (brief S1-138, D5).
+    /// by profile object: an image there is not drawn.
     undrawn: BTreeMap<ObjId, bool>,
     /// An event of kind Ts5 in the current colour event ([`Converter::names_event`]).
     names_pending: bool,
-    /// The current use is marked by the interpreter (brief S1-148, D7: [`Color::short_table`],
-    /// the image's mark): a short Indexed table is read with the missing bytes as 0, as gs reads
-    /// it, with no note of its own (the interpreter wrote the drawn one). Unmarked, it refuses.
+    /// The current use is marked by the interpreter ([`Color::short_table`], the image's mark):
+    /// a short Indexed table is read with the missing bytes as 0, as gs reads it, with no note
+    /// of its own (the interpreter wrote the drawn one). Unmarked, it refuses.
     padded: bool,
     /// Inside [`Converter::convert_shade`]: an ICCBased value inside [0, 1] goes to the profile
     /// as it is, not clamped into a `/Range` that does not cover [0, 1]. The render has already
     /// clamped every other shading colour into the space; a raw Indexed entry b/255 gs does not
-    /// clamp (brief S1-172, D7; measure `s1172_more` `ixm_narrow`).
+    /// clamp.
     shade_raw: bool,
     /// [`Converter::image_exact`] is running: the leaf values are the 16-bit transform output u′,
     /// kept in `exact_out` by the leaf and returned by [`Converter::values`] and
     /// [`Converter::leaf_values`] after the marks, which see the values of the path.
     exact: bool,
     exact_out: Option<[u16; 4]>,
-    /// Depth of the `/Alternate` chain of not processed ICCBased profiles (S1-50 C7): ≤ 8,
-    /// then Device by `/N`.
+    /// Depth of the `/Alternate` chain of not processed ICCBased profiles: ≤ 8, then
+    /// Device by `/N`.
     icc_depth: u8,
-    /// The gs rule of kind Ts2 (`lab_d50`, brief S1-50, part 2): Lab is always relative to D50.
+    /// The gs rule of kind Ts2 (`lab_d50`): Lab is always relative to D50.
     lab_d50: bool,
-    /// The gs rule of kind Ts3 (`cal_gs`, brief S1-50, part 2): the Cal profile by the former rule
+    /// The gs rule of kind Ts3 (`cal_gs`): the Cal profile by the former rule
     /// ([`cal_profile_gs`]).
     cal_gs: bool,
     /// The twin by the gs rule is being computed ([`Converter::mark_twin`]): there are no notes.
     twin: bool,
-    /// The device model (brief S1-71, R1): CMYK is the plates; RGB or gray is the RGB or gray
-    /// device: the 'plates' target is the device buffer ([`Converter::set_target`]).
+    /// The device model: CMYK is the plates; RGB or gray is the RGB or gray device: the
+    /// 'plates' target is the device buffer ([`Converter::set_target`]).
     device: crate::link::Model,
     /// Colour keys of the run ([`Options::overrides`]).
     overrides: Option<Arc<Overrides>>,
@@ -767,21 +767,21 @@ pub struct Converter<'d> {
     /// The set of an object's colour painted with no kind: 0, or the set with the proof
     /// profile ([`Overrides::proof`]).
     object_set: usize,
-    /// The shared link table (S1-178): asked at a link build only.
+    /// The shared link table: asked at a link build only.
     table: Option<LinkTable>,
 }
 
 /// The state of the converter that the output profile, black point compensation and black mode of
-/// an object kind change (brief S1-78-P3, item 5, item 9): the profiles, the two flags, and
-/// everything prepared or computed with them — the cache (prepared spaces with their links and
-/// "last result" records, links of file profiles) and the gray links.
+/// an object kind change: the profiles, the two flags, and everything prepared or computed with
+/// them — the cache (prepared spaces with their links and "last result" records, links of file
+/// profiles) and the gray links.
 struct Set {
     profiles: Arc<Profiles>,
     bpc: bool,
     /// The link mode of the black mode ([`KeepCmyk::link`]).
     keep: KeepCmyk,
-    /// The black mode itself: an own mode (S1-54 Ch1b) corrects the paint colour of the objects of
-    /// the set ([`Converter::keep_fix`]) and links as `Off`.
+    /// The black mode itself: an own mode corrects the paint colour of the objects of the set
+    /// ([`Converter::keep_fix`]) and links as `Off`.
     own: KeepCmyk,
     cache: Cache<Cached>,
     gray: [Option<GrayWay>; 4],
@@ -842,9 +842,9 @@ fn intent_index(intent: Intent) -> usize {
 }
 
 /// Intent byte of the cache link keys (`Key::Link`, `Key::TargetLink`): the intent and the black
-/// mode (brief S1-54 Ch1a). The link mode changes within one `Converter`: it is `Off` for a group
-/// buffer and for a leaf in a mask. The black point compensation mode changes within a page too
-/// (`/UseBlackPtComp`, S1-50 landing 8).
+/// mode. The link mode changes within one `Converter`: it is `Off` for a group buffer and for a
+/// leaf in a mask. The black point compensation mode changes within a page too
+/// (`/UseBlackPtComp`).
 fn link_code(intent: Intent, keep: KeepCmyk, mode: ifpdf_icc::BpcMode) -> u8 {
     ((keep.code() * 4 + intent_index(intent)) * 3 + crate::profiles::bpc_index(mode)) as u8
 }
@@ -887,8 +887,8 @@ fn icc_model(model: crate::link::Model) -> Model {
 }
 
 /// Cache key of a target: the space kind or the profile bytes; for a CIE-based group and under
-/// a CIE-based ancestor (ISO 32000-2 §11.7.2, S1-50 C10) also a mark and the nearest such
-/// spaces by component count.
+/// a CIE-based ancestor (ISO 32000-2 §11.7.2) also a mark and the nearest such spaces by
+/// component count.
 fn space_key(group: &GroupSpace) -> Arc<[u8]> {
     let own = kind_key(&group.kind);
     if !group.cie && group.near.iter().all(Option::is_none) {
@@ -965,8 +965,8 @@ fn node_of(src: &Src) -> Node {
 
 /// The memory of a leaf: the file links it holds. The default links are shared by the process and
 /// do not enter the page memory (R7); a file link cache record holds it weakly, so the link is
-/// counted once — at the holder (diff review of step 4, item 1). The Lab white point in a `Box`
-/// (brief S1-50, part 2) is also the memory of a leaf.
+/// counted once — at the holder. The Lab white point in a `Box` is also the memory of a leaf.
+///
 fn leaf_memory(leaf: &Leaf) -> usize {
     let twin = leaf.gs.as_ref().map_or(0, |twin| {
         std::mem::size_of::<Twin>() + leaf_memory(&twin.leaf)
@@ -990,7 +990,7 @@ fn leaf_memory(leaf: &Leaf) -> usize {
         }
 }
 
-/// The profile of a leaf as the link source of a group target (brief S1-20, R9).
+/// The profile of a leaf as the link source of a group target.
 fn leaf_from(leaf: &Leaf) -> From {
     match &leaf.way {
         Way::Gray | Way::GrayProfile | Way::Curve => From::Own(Own::Gray),
@@ -1022,10 +1022,10 @@ fn device_model(leaf: &Leaf) -> Option<crate::link::Model> {
     .filter(|_| leaf.device)
 }
 
-/// ISO 32000-2 §11.7.2 (a), (b) (S1-50 C10): a Device object whose component count has a CIE-based
-/// space among the group and its ancestors is, for compositing, in the nearest such space: the
-/// group's own — identity; an ancestor's — linked from that profile to the group. Other counts and
-/// soft masks — `None`: the leaf's own source.
+/// ISO 32000-2 §11.7.2 (a), (b): a Device object whose component count has a CIE-based space among
+/// the group and its ancestors is, for compositing, in the nearest such space: the group's own —
+/// identity; an ancestor's — linked from that profile to the group. Other counts and soft masks —
+/// `None`: the leaf's own source.
 fn near_from(leaf: &Leaf, group: &GroupSpace) -> Option<From> {
     let near = device_model(leaf)
         .filter(|_| !group.is_mask())
@@ -1036,9 +1036,9 @@ fn near_from(leaf: &Leaf, group: &GroupSpace) -> Option<From> {
     })
 }
 
-/// The model of the service mask profile for a source (`research/27` §8.3, §18.3 item 2): Device
-/// spaces — by their own model, ICCBased — by the number of components (rule 7 of step 3), Lab —
-/// the built-in Lab D50.
+/// The model of the service mask profile for a source: Device spaces — by their own model,
+/// ICCBased — by the number of components (rule 7 of step 3), Lab — the built-in Lab D50.
+///
 fn mask_model(from: &From) -> crate::link::Model {
     match from {
         From::Own(own) => match own {
@@ -1052,13 +1052,13 @@ fn mask_model(from: &From) -> crate::link::Model {
 }
 
 /// The colour of an object of the mask model `model` in a nested mask group of the service RGB
-/// where the mask link is not taken (S1-280 P1 S9; measure `nested_mask_gs`, the candidate of
-/// `docs/tasks/S1-280/measurements.md` that matched gs): Lab — its own luminosity, as if the
-/// nested group were absent (candidate C): the mask link into the service gray, then the gray →
-/// RGB link. Research 38 did not measure Lab in a nested RGB group (S1-280 P2 keeps this arm); a
-/// CMYK object there takes the mask link in every position, straight in the mask's gray too, with
-/// no ISO 32000-2 §10.4.2.5 arm (`research/39` §0, §4). `u` is the unit input of the leaf; the
-/// result is before the path. `None`: the pair goes by the mask link.
+/// where the mask link is not taken (measure `nested_mask_gs`): Lab — its own luminosity, as if
+/// the nested group were absent (candidate C): the mask link into the service gray, then the gray
+/// → RGB link. Research 38 did not measure Lab in a nested RGB group; a CMYK object there takes
+/// the mask link in every position, straight in the mask's gray too, with no ISO 32000-2
+/// §10.4.2.5 arm. `u` is the unit input of the leaf; the result is before the path. `None`: the
+/// pair goes by the mask link.
+///
 fn mask_rgb_unlinked(
     model: crate::link::Model,
     u: &[u16],
@@ -1089,7 +1089,7 @@ fn mask_rgb_unlinked(
 }
 
 /// The source is the same space as the group: the link is identity. In a mask group the source is
-/// the service profile of its model (`research/27` §18.3 items 2, 5).
+/// the service profile of its model.
 fn same_space(from: &From, group: &GroupSpace) -> bool {
     match (from, &group.kind) {
         (from, SpaceKind::Mask(model)) => mask_model(from) == *model,
@@ -1102,11 +1102,11 @@ fn same_space(from: &From, group: &GroupSpace) -> bool {
     }
 }
 
-/// A Device space of the family of the RGB or gray device (brief S1-71, R2): DeviceRGB on RGB,
-/// DeviceGray on gray, and also a source byte-for-byte equal to the device profile (`research/23`
-/// §4.1) — without a link (ISO 32000-2 §8.6.4.1, §10.2). DeviceRGB is the default leaf of RGB:
-/// ICCBased with the bytes of the RGB profile of the set on such a device is the file profile
-/// ([`Converter::icc`]).
+/// A Device space of the family of the RGB or gray device: DeviceRGB on RGB, DeviceGray on gray,
+/// and also a source byte-for-byte equal to the device profile — without a link (ISO 32000-2
+/// §8.6.4.1, §10.2). DeviceRGB is the default leaf of RGB: ICCBased with the bytes of the RGB
+/// profile of the set on such a device is the file profile ([`Converter::icc`]).
+///
 fn device_direct(leaf: &Leaf, group: &GroupSpace, profiles: &Profiles) -> bool {
     if !group.is_device_additive() {
         return false;
@@ -1162,9 +1162,9 @@ impl<'d> Converter<'d> {
         Converter::with_table(doc, planes, options, None)
     }
 
-    /// [`Converter::new`] whose link builds go through `table` (S1-178): where the converter would
-    /// build a file link or a group target link, after its own cache missed, the `links` count and
-    /// the profile loads, a link of the table replaces the build; a link it builds goes into the
+    /// [`Converter::new`] whose link builds go through `table`: where the converter would build a
+    /// file link or a group target link, after its own cache missed, the `links` count and the
+    /// profile loads, a link of the table replaces the build; a link it builds goes into the
     /// table. Every count, limit check and record of its own cache stays as without a table. The
     /// table serves one configuration: a caller gives it only to converters of equal `options`.
     pub fn with_table(
@@ -1245,7 +1245,7 @@ impl<'d> Converter<'d> {
     fn set_overrides(&mut self, overrides: &Arc<Overrides>) -> Result<(), Error> {
         self.overrides = Some(overrides.clone());
         // The black mode of a set is kept whole: its link mode goes to the links, an own mode
-        // (S1-54 Ch1b) to the correction of the paint colour.
+        // to the correction of the paint colour.
         let page = self.black.cmyk;
         let mut sets = vec![(self.profiles.clone(), self.bpc, page)];
         let objects = match &overrides.proof {
@@ -1305,8 +1305,8 @@ impl<'d> Converter<'d> {
         Ok(())
     }
 
-    /// The kind of the objects painted from now on (brief S1-78-P3, item 5); `None` — no
-    /// kind, the page-wide values. Without [`Options::overrides`] nothing changes.
+    /// The kind of the objects painted from now on; `None` — no kind, the page-wide
+    /// values. Without [`Options::overrides`] nothing changes.
     pub fn set_kind(&mut self, kind: Option<Kind>) {
         self.kind = kind;
     }
@@ -1386,10 +1386,10 @@ impl<'d> Converter<'d> {
         }
     }
 
-    /// The end of a colour event (brief S1-50, 'The count is per colour event'): the Ts1 marks of
-    /// the event's computations go into the count, one per depth; the exact sub-count outranks the
-    /// 'first event'. The renderer calls it before each drawing; [`Converter::spent`] also counts a
-    /// not yet closed event.
+    /// The end of a colour event: the Ts1 marks of the event's computations go into the count, one
+    /// per depth; the exact sub-count outranks the 'first event'. The renderer calls it before each
+    /// drawing; [`Converter::spent`] also counts a not yet closed event.
+    ///
     pub fn event(&mut self) {
         Self::add_marks(&mut self.spent, self.gray_pending);
         self.gray_pending = 0;
@@ -1398,14 +1398,14 @@ impl<'d> Converter<'d> {
         }
     }
 
-    /// An event of kind Ts5 (brief S1-50, Ts5a; ISO 32000-2 §8.6.6.4): drawing with a space that gs
-    /// reads differently from the standard. Separation named `""`, `N`, `No`, `Non` when the engine
-    /// puts it on its own plate (or drops it beyond the capacity) rather than leads it through the
-    /// alternate (in a mask, on an RGB or gray device and with a colourant in `unavailable` the
-    /// engine and gs have one path); DeviceN with a component of such a name always (in gs the
-    /// component is not drawn). For Indexed, by the base.
+    /// An event of kind Ts5 (ISO 32000-2 §8.6.6.4): drawing with a space that gs reads differently
+    /// from the standard. Separation named `""`, `N`, `No`, `Non` when the engine puts it on its
+    /// own plate (or drops it beyond the capacity) rather than leads it through the alternate (in a
+    /// mask, on an RGB or gray device and with a colourant in `unavailable` the engine and gs have
+    /// one path); DeviceN with a component of such a name always (in gs the component is not
+    /// drawn). For Indexed, by the base.
     fn names_event(&self, space: &ColorSpace) -> bool {
-        // A gs rule: a prefix name of the word `None` is not a colourant (`research/23` §1.3).
+        // A gs rule: a prefix name of the word `None` is not a colourant.
         let gs_none = |name: &[u8]| !no_ink(name) && name.len() < 4 && b"None".starts_with(name);
         match space {
             ColorSpace::Separation { name, .. } => {
@@ -1415,9 +1415,9 @@ impl<'d> Converter<'d> {
                     && (self.planes.spot(name).is_some() || self.planes.dropped(name)))
                     || (ifpdf_content::process(name.as_bytes()) && self.device_colorant_differs())
             }
-            // NChannel with a CMYK `/Process` and a `/Components` name off its place (S1-50
-            // C5b): gs makes the name a spot; outside a mask the engine paints it on the
-            // process plane of its place (in a mask both take the alternate).
+            // NChannel with a CMYK `/Process` and a `/Components` name off its place: gs
+            // makes the name a spot; outside a mask the engine paints it on the process
+            // plane of its place (in a mask both take the alternate).
             ColorSpace::DeviceN { names, process, .. } => {
                 names.iter().any(|name| gs_none(name.as_bytes()))
                     || (space.names_by_place() && !self.target.in_mask())
@@ -1433,9 +1433,9 @@ impl<'d> Converter<'d> {
     }
 
     /// A process name without `/Process` paints a device colorant where gs links it `cmyk` →
-    /// `output` (S1-50 C5c, ruling (A); M:506–561, rows p3): `cmyk` ≠ `output`, not in a mask, not
-    /// on an RGB or gray device, not in a group with its own space (there both take the alternate,
-    /// §11.7.3).
+    /// `output` (M:506–561, rows p3): `cmyk` ≠ `output`, not in a mask, not on an RGB or gray
+    /// device, not in a group with its own space (there both take the alternate, §11.7.3).
+    ///
     fn device_colorant_differs(&self) -> bool {
         !self.profiles.cmyk_identity()
             && !self.target.in_mask()
@@ -1468,11 +1468,11 @@ impl<'d> Converter<'d> {
         (exact, first)
     }
 
-    /// A Ts1 mark of a computation (brief S1-50, 'Ts1 count'): `standard` and `gs` are the plate
-    /// values (cv or frac by the path `path`) by the standard and by the gs rule; a difference at
-    /// the render depth is the exact sub-count, otherwise with `first` the 'first event'. With
-    /// `order`, gs gives `gs` or the value by the standard depending on the first gray event of the
-    /// page; the difference goes to the 'first event', not to the exact one.
+    /// A Ts1 mark of a computation: `standard` and `gs` are the plate values (cv or frac by the
+    /// path `path`) by the standard and by the gs rule; a difference at the render depth is the
+    /// exact sub-count, otherwise with `first` the 'first event'. With `order`, gs gives `gs` or
+    /// the value by the standard depending on the first gray event of the page; the difference goes
+    /// to the 'first event', not to the exact one.
     fn mark_gray(
         &mut self,
         standard: [u16; 4],
@@ -1506,10 +1506,10 @@ impl<'d> Converter<'d> {
         }
     }
 
-    /// DeviceGray by the standard (ISO 32000-2 §10.3.2 → §10.4.2.3; brief S1-50, part 1): C = M = Y
-    /// = 0, K as for `0 0 0 (1−g) k`: the path `path` from ⌊f32(1 − g)·65535⌋, without a curve and
-    /// without an intent. The Ts1 mark is against the gs curve; the 'first event' is with an intent
-    /// that is not Relative and a tone that is not 1.
+    /// DeviceGray by the standard (ISO 32000-2 §10.3.2 → §10.4.2.3): C = M = Y = 0, K as for `0 0 0
+    /// (1−g) k`: the path `path` from ⌊f32(1 − g)·65535⌋, without a curve and without an intent.
+    /// The Ts1 mark is against the gs curve; the 'first event' is with an intent that is not
+    /// Relative and a tone that is not 1.
     fn gray_standard(&mut self, components: &[f32], intent: Intent, path: Path) -> [u16; 4] {
         let g = gray_tone(components);
         let standard = [0, 0, 0, path.apply(unit(1.0 - g))];
@@ -1520,9 +1520,9 @@ impl<'d> Converter<'d> {
     }
 
     /// A Ts1 mark for ICCBased with the `gray` bytes (by the standard a link by its own profile,
-    /// `standard`): against the gs curve from `u` (brief S1-50, 'Ts1 count'). With an intent that
-    /// is not Relative, gs takes the curve only if the first gray event of the page built it;
-    /// otherwise the same link as the standard: the difference from the curve is the 'first event'.
+    /// `standard`): against the gs curve from `u`. With an intent that is not Relative, gs takes
+    /// the curve only if the first gray event of the page built it; otherwise the same link as the
+    /// standard: the difference from the curve is the 'first event'.
     fn mark_gray_profile(
         &mut self,
         leaf: &Leaf,
@@ -1550,19 +1550,19 @@ impl<'d> Converter<'d> {
     }
 
     /// `/UseBlackPtComp` of the graphics state of the next colour events (ISO 32000-2
-    /// §8.6.5.9; S1-50 landing 8): `ON` and `OFF` decide the link mode over
-    /// [`Options::bpc`]; a buffer of a group takes the value at its `Do`, the page group
-    /// `Default`. [`Converter::paint`] sets it from its state itself.
+    /// §8.6.5.9): `ON` and `OFF` decide the link mode over [`Options::bpc`]; a buffer of
+    /// a group takes the value at its `Do`, the page group `Default`.
+    /// [`Converter::paint`] sets it from its state itself.
     pub fn set_black_point(&mut self, key: ifpdf_content::BlackPoint) {
         self.black_point = key;
     }
 
-    /// The link mode of black point compensation at `intent` (S1-50 landing 8, rule
-    /// D:266–275): `OFF` — none; `ON` — ISO 18619; no key — by [`Options::bpc`]; kind C12 in
-    /// the set replaces ISO 18619 by the lcms flag. At AbsoluteColorimetric lcms2 drops
-    /// compensation on that step (`_cmsLinkProfiles`, `vendor/lcms2-2.19.1/src/cmscnvrt.c`
-    /// lines 1126–1127): the mode acts only on the return leg of a proof link, which runs at
-    /// RelativeColorimetric (`crate::keep::proofed`).
+    /// The link mode of black point compensation at `intent`: `OFF` — none; `ON` — ISO
+    /// 18619; no key — by [`Options::bpc`]; kind C12 in the set replaces ISO 18619 by the
+    /// lcms flag. At AbsoluteColorimetric lcms2 drops compensation on that step
+    /// (`_cmsLinkProfiles`, `vendor/lcms2-2.19.1/src/cmscnvrt.c` lines 1126–1127): the mode
+    /// acts only on the return leg of a proof link, which runs at RelativeColorimetric
+    /// (`crate::keep::proofed`).
     fn link_mode(&self, intent: Intent) -> ifpdf_icc::BpcMode {
         self.mode_of(intent, self.black_point)
     }
@@ -1593,10 +1593,10 @@ impl<'d> Converter<'d> {
         }
     }
 
-    /// The conversion target (brief S1-20, R9): the values of [`Converter::paint`] and
-    /// [`Converter::image`] are in the target space. The plates are [`Target::Planes`]; on an RGB
-    /// or gray device (brief S1-71, R1) there are no plates: the 'plates' target is the device
-    /// buffer ([`Converter::output_space`]).
+    /// The conversion target: the values of [`Converter::paint`] and [`Converter::image`] are in
+    /// the target space. The plates are [`Target::Planes`]; on an RGB or gray device there are no
+    /// plates: the 'plates' target is the device buffer ([`Converter::output_space`]).
+    ///
     pub fn set_target(&mut self, target: Target) {
         self.target = match target {
             Target::Planes if self.device_additive() => Target::Process(
@@ -1609,32 +1609,32 @@ impl<'d> Converter<'d> {
     }
 
     /// The top buffer space `space` of the group stack, before [`Converter::set_target`]
-    /// (ISO 32000-2 §11.7.2 (b), S1-50 C10): when it is the device's space and has CIE-based
-    /// ancestors, a Device object of their component count paints from the nearest one.
+    /// (ISO 32000-2 §11.7.2 (b)): when it is the device's space and has CIE-based ancestors,
+    /// a Device object of their component count paints from the nearest one.
     pub fn set_near(&mut self, space: Option<&GroupSpace>) {
         self.planes_near = space
             .filter(|space| space.is_output() && space.near.iter().any(Option::is_some))
             .cloned();
     }
 
-    /// The device space (brief S1-71, R1): the plates for CMYK, otherwise the RGB or gray device
-    /// buffer.
+    /// The device space: the plates for CMYK, otherwise the RGB or gray device buffer.
+    ///
     pub fn output_space(&self) -> GroupSpace {
         GroupSpace::device(self.device)
     }
 
-    /// An RGB or gray device (brief S1-71, R1): there are no named colourants, overprint is not
-    /// executed (§8.6.7).
+    /// An RGB or gray device: there are no named colourants, overprint is not executed
+    /// (§8.6.7).
     pub fn device_additive(&self) -> bool {
         self.device != crate::link::Model::Cmyk
     }
 
-    /// 8 bits of a target buffer sample from cv (brief S1-71, step 1 item 4): on an RGB or gray
-    /// device, rounding ([`quant::device_eight`]) in the device buffer and in a group buffer with
-    /// its own space (measurement M20 with a `/DeviceCMYK` group: `cv >> 8` gives G 30, gs and
-    /// rounding give 32; `docs/tasks/S1-71/measurements.md`); in the buffer of an isolated group
-    /// with `/CS` nested in a soft mask, rounding too (`research/38` §2 step 2; S1-280 P2); in the
-    /// mask's own gray buffer and on the plates, `cv >> 8` ([`quant::eight`], `research/27` §8.3).
+    /// 8 bits of a target buffer sample from cv: on an RGB or gray device, rounding
+    /// ([`quant::device_eight`]) in the device buffer and in a group buffer with its own space
+    /// (measurement M20 with a `/DeviceCMYK` group: `cv >> 8` gives G 30, gs and rounding give
+    /// 32); in the buffer of an isolated group with `/CS` nested in a soft mask, rounding too; in
+    /// the mask's own gray buffer and on the plates, `cv >> 8` ([`quant::eight`]).
+    ///
     pub fn eight(&self) -> fn(u16) -> u8 {
         match &self.target {
             Target::Process(group) if group.is_mask() || self.device_additive() => {
@@ -1649,14 +1649,14 @@ impl<'d> Converter<'d> {
     }
 
     /// The last drawing went under an effective OPM 1: DeviceCMYK (and ICCBased equal to the
-    /// output) under the flag at OPM 1 (§6.2, C8, C9; brief S1-20, R10).
+    /// output) under the flag at OPM 1 (§6.2, C8, C9).
     pub fn opm1(&self) -> bool {
         self.opm1
     }
 
-    /// A space with Lab data: Lab, or ICCBased of three components whose profile is Lab (brief
-    /// S1-40, R5: a soft mask group with such a `/CS` is a blending space that ISO 32000-1 §11.3.4
-    /// does not allow). The profile is read by the same path and with the same page limits as for
+    /// A space with Lab data: Lab, or ICCBased of three components whose profile is Lab (a soft
+    /// mask group with such a `/CS` is a blending space that ISO 32000-1 §11.3.4 does not allow).
+    /// The profile is read by the same path and with the same page limits as for
     /// [`Converter::group_space`]; if the profile is unreadable, `false`.
     pub fn lab_based(&mut self, space: &ColorSpace) -> Result<bool, Error> {
         Ok(match space {
@@ -1674,7 +1674,7 @@ impl<'d> Converter<'d> {
     }
 
     /// Whether a CalGray or CalRGB `space` is broken input: [`Converter::cal_points`] refuses its
-    /// dictionary (ISO 32000-2 Tables 62, 63); `false` for any other space (brief S1-252, D2).
+    /// dictionary (ISO 32000-2 Tables 62, 63); `false` for any other space.
     pub fn cal_broken(&mut self, space: &ColorSpace) -> Result<bool, Error> {
         Ok(match space {
             ColorSpace::CalGray(src) | ColorSpace::CalRGB(src) => self
@@ -1684,16 +1684,16 @@ impl<'d> Converter<'d> {
         })
     }
 
-    /// The space of an isolated group by `/CS` (brief S1-20, R6; `research/27` §6.7): DeviceGray,
-    /// DeviceRGB, DeviceCMYK are the recipe profiles; ICCBased is the stream profile (with the page
-    /// limits); Separation is as DeviceGray (measurement of step 3, rule 12); CalGray and CalRGB
-    /// the profile of their dictionary, CalCMYK as DeviceCMYK (brief S1-252, P3f). The others are
-    /// `Ok(Err(kind))`: there is no model.
+    /// The space of an isolated group by `/CS`: DeviceGray, DeviceRGB, DeviceCMYK are the recipe
+    /// profiles; ICCBased is the stream profile (with the page limits); Separation is as DeviceGray
+    /// (measurement of step 3, rule 12); CalGray and CalRGB the profile of their dictionary,
+    /// CalCMYK as DeviceCMYK. The others are `Ok(Err(kind))`: there is no model.
+    ///
     ///
     /// In a soft mask (the target is a mask or a group in it) it is the internal mask profile by
     /// the number of `/CS` components: the space is created with the defaults replaced, ICCBased by
-    /// the number of components (`research/27` §18.3 item 5). Lab and Cal (own profiles) have no
-    /// model.
+    /// the number of components. Lab and Cal (own profiles) have no model.
+    ///
     pub fn group_space(
         &mut self,
         space: &ColorSpace,
@@ -1703,8 +1703,8 @@ impl<'d> Converter<'d> {
 
     /// [`Converter::group_space`] by the gs rule of Ts1 (3) with any set of kinds: ICCBased Gray
     /// with the bytes of `Profiles::gray` is `Own::Gray`. For decisions that repeat the behaviour
-    /// of gs rather than the standard (the gs overprint space of an image, brief S1-40, R1): gs
-    /// recognizes such a profile by its bytes also in the engine's standard mode (brief S1-50).
+    /// of gs rather than the standard (the gs overprint space of an image): gs recognizes such a
+    /// profile by its bytes also in the engine's standard mode.
     pub fn gs_group_space(
         &mut self,
         space: &ColorSpace,
@@ -1719,9 +1719,9 @@ impl<'d> Converter<'d> {
     ) -> Result<Result<GroupSpace, &'static str>, Error> {
         if self.target.in_mask() {
             use crate::link::Model;
-            // CalGray, CalRGB and CalCMYK by their number of components, as ICCBased (brief
-            // S1-252, P3f: a nested isolated group in a soft mask); a broken CalGray or CalRGB
-            // dictionary has no space, as outside a mask.
+            // CalGray, CalRGB and CalCMYK by their number of components, as ICCBased (a nested
+            // isolated group in a soft mask); a broken CalGray or CalRGB dictionary has no
+            // space, as outside a mask.
             if let ColorSpace::CalGray(src) | ColorSpace::CalRGB(src) = space
                 && let Err(kind) = self.cal_read(src, matches!(space, ColorSpace::CalRGB(_)))?
             {
@@ -1754,7 +1754,7 @@ impl<'d> Converter<'d> {
             })
         };
         // A group in a Device space of the family of the RGB or gray device is a device space,
-        // without a link on closing (brief S1-71, step 1 item 1).
+        // without a link on closing.
         let mut found = match space {
             ColorSpace::DeviceGray | ColorSpace::Separation { .. }
                 if device == crate::link::Model::Gray =>
@@ -1764,14 +1764,14 @@ impl<'d> Converter<'d> {
             ColorSpace::DeviceRGB if device == crate::link::Model::Rgb => own(Own::Output),
             ColorSpace::DeviceGray | ColorSpace::Separation { .. } => own(Own::Gray),
             ColorSpace::DeviceRGB => own(Own::Rgb),
-            // CalCMYK is read as DeviceCMYK (ISO 32000-2 §8.6.5.1; brief S1-252, P3f).
+            // CalCMYK is read as DeviceCMYK (ISO 32000-2 §8.6.5.1).
             ColorSpace::DeviceCMYK | ColorSpace::CalCMYK(_) if self.profiles.cmyk_identity() => {
                 own(Own::Output)
             }
             ColorSpace::DeviceCMYK | ColorSpace::CalCMYK(_) => own(Own::Cmyk),
-            // A CIE-based group space (ISO 32000-2 §11.6.6, Table 145; brief S1-252, D6): the
-            // profile of the dictionary, as for its colour ([`Converter::cal`]); a broken one has no
-            // space, as before.
+            // A CIE-based group space (ISO 32000-2 §11.6.6, Table 145): the profile of the
+            // dictionary, as for its colour ([`Converter::cal`]); a broken one has no space, as
+            // before.
             ColorSpace::CalGray(src) | ColorSpace::CalRGB(src) => {
                 let rgb = matches!(space, ColorSpace::CalRGB(_));
                 let cal = match self.cal_read(src, rgb)? {
@@ -1793,8 +1793,8 @@ impl<'d> Converter<'d> {
                 };
                 let bytes = &loaded.bytes[..];
                 match loaded.profile.color_space() {
-                    // A profile byte-for-byte equal to the device profile is a device space (brief
-                    // S1-71, step 1 item 1; for CMYK — plates, as before).
+                    // A profile byte-for-byte equal to the device profile is a device space (for
+                    // CMYK — plates, as before).
                     ifpdf_icc::ColorSpace::Gray
                     | ifpdf_icc::ColorSpace::Rgb
                     | ifpdf_icc::ColorSpace::Cmyk
@@ -1802,8 +1802,8 @@ impl<'d> Converter<'d> {
                     {
                         own(Own::Output)
                     }
-                    // A Device kind by bytes — only by the gs rule Ts1 (brief S1-50, coordinator's
-                    // decision 5): by the standard — the file profile.
+                    // A Device kind by bytes — only by the gs rule Ts1: by the standard — the file
+                    // profile.
                     ifpdf_icc::ColorSpace::Gray if bytes == self.profiles.gray() && gray_bytes => {
                         own(Own::Gray)
                     }
@@ -1821,9 +1821,9 @@ impl<'d> Converter<'d> {
             }
             _ => return Ok(Err("group space has no model")),
         };
-        // ISO 32000-2 §11.7.2 (S1-50 C10): an ICCBased `/CS` is a CIE-based blending space; one
-        // byte-equal to the output profile stays the output's space, as before (S1-50 D, C9).
-        // CalGray and CalRGB are CIE-based too (§8.6.5; brief S1-252, P3f).
+        // ISO 32000-2 §11.7.2: an ICCBased `/CS` is a CIE-based blending space; one byte-equal
+        // to the output profile stays the output's space, as before. CalGray and CalRGB are
+        // CIE-based too (§8.6.5).
         found.cie = matches!(
             space,
             ColorSpace::IccBased { .. } | ColorSpace::CalGray(_) | ColorSpace::CalRGB(_)
@@ -1839,9 +1839,9 @@ impl<'d> Converter<'d> {
     }
 
     /// The space `space` of a group opened under the buffer space `parent` (ISO 32000-2
-    /// §11.7.2 (c), S1-50 C10): a Device `/CS` with the components of a CIE-based ancestor
-    /// takes the nearest such space (counted in [`Spent::group_cie`]); the nearest
-    /// CIE-based spaces of the ancestors pass on to the group's objects (§11.7.2 (b)).
+    /// §11.7.2 (c)): a Device `/CS` with the components of a CIE-based ancestor takes the
+    /// nearest such space (counted in [`Spent::group_cie`]); the nearest CIE-based spaces
+    /// of the ancestors pass on to the group's objects (§11.7.2 (b)).
     pub fn group_within(&mut self, space: GroupSpace, parent: Option<&GroupSpace>) -> GroupSpace {
         let (space, changed) = space.within(parent);
         if changed {
@@ -1853,11 +1853,11 @@ impl<'d> Converter<'d> {
     /// The conversion of the group buffer `from` into the parent space `to` (§6.7, §11) with intent
     /// `intent` and BPC [`Options::bpc`]; a link with a file profile goes into the `links` count of
     /// the page. The intent is that of the state at the group's `Do`, the `/Intent` of an image
-    /// with `/Matte`, and for a page group Relative (ISO 32000-2 §11.6.6, 'Final compositing';
-    /// brief S1-50, part 3, Ts4); inside a soft mask (a nested group's buffer into its parent)
-    /// always Relative with compensation, as gs (`research/38` §2 step 4; S1-280 P2). The buffer of
-    /// the mask itself does not come here and is not converted: it is the gray of the mask
-    /// (decision 2026-12-01, a luminosity mask without colour management).
+    /// with `/Matte`, and for a page group Relative (ISO 32000-2 §11.6.6, 'Final compositing');
+    /// inside a soft mask (a nested group's buffer into its parent) always Relative with
+    /// compensation, as gs. The buffer of the mask itself does not come here and is not converted:
+    /// it is the gray of the mask (decision 2026-12-01, a luminosity mask without colour
+    /// management).
     pub fn buffer_convert(
         &mut self,
         from: &GroupSpace,
@@ -1866,8 +1866,8 @@ impl<'d> Converter<'d> {
     ) -> Result<Result<BufferConvert, &'static str>, Error> {
         let (a, b) = (from.channels(), to.channels());
         // Inside a soft mask the end link is relative colorimetric with compensation whatever the
-        // intent at the `Do` (`research/38` §2 step 4; the exception of 2026-12-01, a luminosity
-        // mask without colour management; S1-280 P2): no `intent_do` event there.
+        // intent at the `Do` (the exception of 2026-12-01, a luminosity mask without colour
+        // management): no `intent_do` event there.
         let in_mask = from.is_mask() || to.is_mask();
         let intent = if in_mask {
             Intent::RelativeColorimetric
@@ -1883,9 +1883,9 @@ impl<'d> Converter<'d> {
             }));
         }
         // A DeviceGray buffer into a DeviceCMYK group or into the device CMYK — K = 1 − g by sample
-        // (ISO 32000-2 §11.7.2, §10.3.2 → §10.4.2.3; brief S1-50, part 1); by the gs rule Ts1 — the
-        // link sGrey → output. The Ts1 event is one per buffer conversion: the link and the formula
-        // coincide only on a white buffer.
+        // (ISO 32000-2 §11.7.2, §10.3.2 → §10.4.2.3); by the gs rule Ts1 — the link sGrey → output.
+        // The Ts1 event is one per buffer conversion: the link and the formula coincide only on a
+        // white buffer.
         if !self.gray_curve
             && matches!(from.kind, SpaceKind::Gray)
             && matches!(
@@ -1906,7 +1906,7 @@ impl<'d> Converter<'d> {
             kind => From::Own(own_of(kind)),
         };
         // Buffer → parent — without the black mode: in gs there is a chain 'mode before the group,
-        // ordinary after' (brief S1-54 Ch1a, group measurement).
+        // ordinary after'.
         match self.target_link(&src, to, intent, KeepCmyk::Off)? {
             Ok(link) => {
                 // Ts4: in gs the buffer is always converted Relative; the event — by the rule.
@@ -1931,9 +1931,9 @@ impl<'d> Converter<'d> {
     }
 
     /// The link `src` → space `dst` for the targets of groups with the black mode `keep` (the
-    /// object colour is the run mode, the buffer is `Off`; brief S1-54 Ch1a): between the profiles
-    /// of the set it is a constant of the set; with a file profile, the cache and the `links` count
-    /// of the page. The internal mask profiles have no mode.
+    /// object colour is the run mode, the buffer is `Off`): between the profiles of the set it is a
+    /// constant of the set; with a file profile, the cache and the `links` count of the page. The
+    /// internal mask profiles have no mode.
     fn target_link(
         &mut self,
         src: &From,
@@ -1941,8 +1941,8 @@ impl<'d> Converter<'d> {
         intent: Intent,
         keep: KeepCmyk,
     ) -> Result<Result<Arc<Transform>, &'static str>, Error> {
-        // A group in a mask: the link of the service profiles (a process constant, `research/27`
-        // §18.3 item 5); identity (one model) is checked by the caller earlier.
+        // A group in a mask: the link of the service profiles (a process constant); identity
+        // (one model) is checked by the caller earlier.
         if let SpaceKind::Mask(to) = &dst.kind {
             let Ok(profiles) = crate::mask::profiles() else {
                 return Ok(Err("mask profiles are not built"));
@@ -1958,7 +1958,7 @@ impl<'d> Converter<'d> {
                 .group_link(*own, own_of(kind), intent, self.link_mode(intent), keep)),
             _ => {
                 let (src_model, src_profile) = match src {
-                    // The model of the output profile is the model of the device (brief S1-71).
+                    // The model of the output profile is the model of the device.
                     From::Own(own) => (
                         self.profiles.own_model(*own),
                         self.profiles.own_profile(*own),
@@ -1998,7 +1998,7 @@ impl<'d> Converter<'d> {
                         &limits,
                     )
                 };
-                // The shared table replaces the build alone (S1-178, I2).
+                // The shared table replaces the build alone.
                 let built = match &self.table {
                     Some(table) => table.link(
                         LinkKey {
@@ -2149,8 +2149,8 @@ impl<'d> Converter<'d> {
 
     /// [`Converter::paint`] with the exact Indexed index number `index`, the value of the
     /// `sc`/`scn` operand token (C7: the index by the standard is from the number as written, not
-    /// from the float of the gs parse, diff review of part 4, item 4). For other spaces and with
-    /// `None`, as `paint`.
+    /// from the float of the gs parse). For other spaces and with `None`, as `paint`.
+    ///
     pub fn paint_exact(
         &mut self,
         color: &Color<'_>,
@@ -2160,8 +2160,8 @@ impl<'d> Converter<'d> {
         out: &mut Ink,
     ) -> Result<Painted, Error> {
         self.black_point = state.black_point;
-        // An RGB or gray device does not execute overprint — in CMYK groups too (brief S1-71, R4;
-        // ISO 32000-2 §8.6.7, §11.7.4.1 NOTE 2).
+        // An RGB or gray device does not execute overprint — in CMYK groups too (ISO 32000-2
+        // §8.6.7, §11.7.4.1 NOTE 2).
         let flag = match op {
             Op::Fill => state.overprint.fill,
             Op::Stroke => state.overprint.stroke,
@@ -2215,8 +2215,8 @@ impl<'d> Converter<'d> {
     }
 
     /// [`Converter::convert`] for a paint colour (operands of colour operators when a document
-    /// is transformed, brief S1-54 Ch3a): the own keep-black modes correct it, as in
-    /// [`Converter::paint`].
+    /// is transformed): the own keep-black modes correct it, as in [`Converter::paint`].
+    ///
     pub fn convert_paint(
         &mut self,
         space: &Arc<ColorSpace>,
@@ -2248,8 +2248,8 @@ impl<'d> Converter<'d> {
 
     /// [`Converter::convert`] for a shading colour: the values go into interpolation as 16-bit ones
     /// (`c16 ≪ 15`) also in an 8-bit render, so the Ts1 marks of the event are by 16 bits at both
-    /// depths (brief S1-50, 'Ts1 count': the values differ at the depth at which the renderer uses
-    /// them; between vertices with equal 8-bit K the pixels differ).
+    /// depths (between vertices with equal 8-bit K the pixels differ).
+    ///
     pub fn convert_shade(
         &mut self,
         space: &Arc<ColorSpace>,
@@ -2273,14 +2273,14 @@ impl<'d> Converter<'d> {
         result
     }
 
-    /// [`Converter::convert_shade`] for one colour of a row (brief S1-197, lever (c)): the same
-    /// values, notes, marks and `spent` as that call, in the same order. Between the colours of a
-    /// row the record of the space stays out of the cache; it is put back only where the put of
-    /// the single call would change the cache (another memory of the record, another cache total,
-    /// a colour that is not ink, an error), else the put and the take of the next call are
-    /// no-ops but for the order of the records, in which nothing is evicted meanwhile. Between two
-    /// colours of a row nothing but [`Converter::shading_eval`] may use the converter; the row
-    /// ends with [`Converter::shade_row_end`].
+    /// [`Converter::convert_shade`] for one colour of a row: the same values, notes, marks and
+    /// `spent` as that call, in the same order. Between the colours of a row the record of the
+    /// space stays out of the cache; it is put back only where the put of the single call would
+    /// change the cache (another memory of the record, another cache total, a colour that is not
+    /// ink, an error), else the put and the take of the next call are no-ops but for the order of
+    /// the records, in which nothing is evicted meanwhile. Between two colours of a row nothing
+    /// but [`Converter::shading_eval`] may use the converter; the row ends with
+    /// [`Converter::shade_row_end`].
     pub fn convert_shade_row(
         &mut self,
         space: &Arc<ColorSpace>,
@@ -2386,11 +2386,11 @@ impl<'d> Converter<'d> {
         }
     }
 
-    /// Opens a row of image samples (brief S1-302, D3): until [`Converter::image_row_end`] the
-    /// calls of [`Converter::image`] and [`Converter::image_exact`] hold the record of their space
-    /// between them, as [`Converter::convert_shade_row`] does, and give the values, notes, marks
-    /// and `spent` they give outside a row. Between the two calls nothing else may use the
-    /// converter, and the kind of the object ([`Converter::set_kind`]) and the target stay.
+    /// Opens a row of image samples: until [`Converter::image_row_end`] the calls of
+    /// [`Converter::image`] and [`Converter::image_exact`] hold the record of their space between
+    /// them, as [`Converter::convert_shade_row`] does, and give the values, notes, marks and
+    /// `spent` they give outside a row. Between the two calls nothing else may use the converter,
+    /// and the kind of the object ([`Converter::set_kind`]) and the target stay.
     pub fn image_row_begin(&mut self) {
         self.image_row = true;
     }
@@ -2402,13 +2402,13 @@ impl<'d> Converter<'d> {
         self.shade_row_end();
     }
 
-    /// The colour of an image sample (brief S1-17, R8): the overprint flag `flag` and the OPM
-    /// `mode` are explicit (for an image the OPM during drawing is 0, for an `ImageMask` it is from
-    /// the state, `research/24` §8; ISO 32000-1 §8.6.7). A number outside the component range is
-    /// the nearest allowed one, as for [`Converter::paint`] (ISO 32000-1 §8.9.5.2; the gs wrap of
-    /// `research/24` §3.6 item 1 is not repeated: decision 2026-11-29 'the standard outranks gs').
-    /// `marked`: the image's mark ([`ifpdf_content::Image::short_table`], brief S1-148, D7): a
-    /// short Indexed table is zero-padded as gs reads it; unmarked it refuses.
+    /// The colour of an image sample: the overprint flag `flag` and the OPM `mode` are explicit
+    /// (for an image the OPM during drawing is 0, for an `ImageMask` it is from the state; ISO
+    /// 32000-1 §8.6.7). A number outside the component range is the nearest allowed one, as for
+    /// [`Converter::paint`] (ISO 32000-1 §8.9.5.2). `marked`: the image's mark
+    /// ([`ifpdf_content::Image::short_table`]): a short Indexed table is zero-padded as gs reads
+    /// it; unmarked it refuses.
+    ///
     #[allow(clippy::too_many_arguments)]
     pub fn image(
         &mut self,
@@ -2431,7 +2431,7 @@ impl<'d> Converter<'d> {
         {
             return Ok(self.refuse(IMAGE_DROPPED_UNPROCESSED));
         }
-        // Broken input (brief S1-252, D2; the table cell `col.image.pat_unc`).
+        // Broken input (the table cell `col.image.pat_unc`).
         if matches!(&**space, ColorSpace::Pattern { .. }) {
             self.note("pdf.content", IMAGE_PATTERN);
             return Ok(Painted::Nothing);
@@ -2452,10 +2452,10 @@ impl<'d> Converter<'d> {
 
     /// [`Converter::image`] whose values are the 16-bit output u′ of the colour transform (or the
     /// identity) before the frac step of its path (`path_k`, `path_c`), for the callers that
-    /// round u′ to 8 bits themselves (brief S1-166 P2: D3, the palette bytes of an `Indexed`
-    /// image on the `tiffsep1` screen; D5, a 16-bit image on a gray or RGB device;
-    /// `research/36` §3.1 item 3, §4.1 item 3). The gray curve of DeviceGray on CMYK targets
-    /// keeps its path. The notes and marks are those of [`Converter::image`].
+    /// round u′ to 8 bits themselves (D3, the palette bytes of an `Indexed` image on the
+    /// `tiffsep1` screen; D5, a 16-bit image on a gray or RGB device). The gray curve of
+    /// DeviceGray on CMYK targets keeps its path. The notes and marks are those of
+    /// [`Converter::image`].
     #[allow(clippy::too_many_arguments)]
     pub fn image_exact(
         &mut self,
@@ -2474,8 +2474,8 @@ impl<'d> Converter<'d> {
     }
 
     /// Sound per-space check that evaluating an image in `space` cannot hit a tint function
-    /// fault, cached on [`Slot`] (D3 of S1-298). Mirrors [`Converter::image`]'s early exits and
-    /// active object-kind set without touching `names_pending`.
+    /// fault, cached on [`Slot`]. Mirrors [`Converter::image`]'s early exits and active
+    /// object-kind set without touching `names_pending`.
     pub fn tint_safe(&mut self, space: &Arc<ColorSpace>) -> Result<bool, Error> {
         if let ColorSpace::IccBased {
             n,
@@ -2495,6 +2495,37 @@ impl<'d> Converter<'d> {
         let result = self.tint_safe_set(space);
         self.leave(before);
         result
+    }
+
+    /// Whether a shading may convert any colour of `space` (`flag`: overprint in force) without a
+    /// note, a refusal, a repair or a colour count: the space gives no names event
+    /// ([`Converter::names_event`]) and is DeviceCMYK onto its own plates or into the gray of a
+    /// mask, a colourant on its own plate (its tint is not evaluated), or an alternate in such a
+    /// DeviceCMYK, without `flag`, by a [`Function::quiet_unit`] tint. Any other space is
+    /// `false`. The space is prepared under the profiles of the object's kind through the cache,
+    /// as [`Converter::tint_safe`] does, so what its preparation notes is noted as in a draw.
+    ///
+    pub fn shade_quiet(&mut self, space: &Arc<ColorSpace>, flag: bool) -> Result<bool, Error> {
+        if self.names_event(space) {
+            return Ok(false);
+        }
+        let before = self.enter();
+        let result = self.shade_quiet_set(space, flag);
+        self.leave(before);
+        result
+    }
+
+    fn shade_quiet_set(&mut self, space: &Arc<ColorSpace>, flag: bool) -> Result<bool, Error> {
+        let own = self.planes_near.is_none();
+        let key = self.space_key_of(space);
+        if let Some(Cached::Space(slot)) = self.cache.get(&key) {
+            return Ok(prepared_quiet(&slot.prepared, flag, &self.target, own));
+        }
+        let slot = self.space_slot(space)?;
+        let quiet = prepared_quiet(&slot.prepared, flag, &self.target, own);
+        let memory = slot.memory();
+        self.cache.put(key, Cached::Space(slot), memory)?;
+        Ok(quiet)
     }
 
     fn tint_safe_set(&mut self, space: &Arc<ColorSpace>) -> Result<bool, Error> {
@@ -2568,8 +2599,8 @@ impl<'d> Converter<'d> {
     /// The CMYK equivalent of the plane `plane` (R5, D13), as `%%SeparationColor` in gs: a process
     /// one is 32760 on its own channel; a spot colourant is by its first registration
     /// ([`Planes::first`], R10 item 11); a free place and a number outside the planes are `Free`. A
-    /// `/Colorants` entry that did not parse as Separation has no equivalent (not measured; brief
-    /// S1-263 P2-3: [`Equivalent::Unready`]).
+    /// `/Colorants` entry that did not parse as Separation has no equivalent (not measured).
+    ///
     pub fn equivalent_cmyk(&mut self, plane: usize) -> Result<Equivalent, Error> {
         if plane < 4 {
             let mut frac = [0u16; 4];
@@ -2583,7 +2614,7 @@ impl<'d> Converter<'d> {
         }
         match self.planes.first(plane).cloned() {
             Some(first) => {
-                // An equivalent is its own colour event Ts1 (brief S1-50, part 1).
+                // An equivalent is its own colour event Ts1.
                 self.event();
                 self.gray_mark = 0;
                 let result = self.equivalent(plane, &first);
@@ -2609,10 +2640,10 @@ impl<'d> Converter<'d> {
             })
     }
 
-    /// Brief S1-263 P2-3 (measure `p2` `eqv_err1`, `eqv_errall`: gs writes the equivalent
-    /// `0 0 0 0`, silent, never stopping): a spot colourant whose CMYK equivalent cannot be
-    /// computed for `kind` is left out of the composite only, as an alternate not drawn (brief
-    /// S1-252, part 2): the plate painted, a `pdf.content` note naming the ink and the cause.
+    /// A spot colourant whose CMYK equivalent cannot be computed for `kind` is left out of the
+    /// composite only, as an alternate not drawn: the plate painted, a `pdf.content` note
+    /// naming the ink and the cause.
+    ///
     fn no_equivalent(&mut self, plane: usize, kind: &str) -> Equivalent {
         let name = self.spot_name(plane);
         self.note(
@@ -2624,10 +2655,10 @@ impl<'d> Converter<'d> {
         Equivalent::Unready
     }
 
-    /// The equivalent by the first registration (the rule is the measurements Z1, Z2 of brief S1-16
-    /// and `m_equiv.py`): Separation is tint 1.0, DeviceN is the unit vector of the component; the
-    /// function, the clamp by the alternate and path C through its ICC, in frac. The intent is that
-    /// of the first registration (`m_equiv.py`).
+    /// The equivalent by the first registration: Separation is tint 1.0, DeviceN is the unit vector
+    /// of the component; the function, the clamp by the alternate and path C through its ICC, in
+    /// frac. The intent is that of the first registration.
+    ///
     fn equivalent(&mut self, plane: usize, first: &First) -> Result<Equivalent, Error> {
         let intent = intent_of(&first.intent);
         let (alternate, tint, inputs) = match &*first.space {
@@ -2652,8 +2683,8 @@ impl<'d> Converter<'d> {
         }
         let mut leaf = match self.alternate_leaf(alternate)? {
             Ok(leaf) => leaf,
-            // The plate does not wait for the alternate (brief S1-252, part 2): it is painted,
-            // only the composite lacks the ink. A broken alternate likewise (D2).
+            // The plate does not wait for the alternate: it is painted, only the composite
+            // lacks the ink. A broken alternate likewise (D2).
             Err(Prepared::Unready(kind) | Prepared::Broken(kind)) => {
                 let name = self.spot_name(plane);
                 self.note(
@@ -2674,10 +2705,10 @@ impl<'d> Converter<'d> {
         };
         // The alternate DeviceGray or ICCBased equal to `gray`, with an intent other than Relative:
         // the equivalent in gs is the link `gray` → `output` with the registration intent, BPC and
-        // HIGHRES, not the curve K §4.4 (the reviewer's measurement and `m_equiv.py`, interim diff
-        // review of S1-15, item 3) — if the registration did not find on the page a curve built
-        // earlier by drawing DeviceGray (measurement V1, [`GrayWay`]). Without registration in the
-        // pass — the link.
+        // HIGHRES, not the curve K §4.4 — if the registration did not find on the page a curve
+        // built earlier by drawing DeviceGray (measurement V1, [`GrayWay`]). Without registration
+        // in the pass — the link.
+        //
         if self.gray_curve && matches!(leaf.way, Way::Gray | Way::GrayProfile) {
             let way = if intent == Intent::RelativeColorimetric {
                 GrayWay::Curve
@@ -2700,8 +2731,8 @@ impl<'d> Converter<'d> {
         };
         let function = match self.tint(tint, inputs, leaf.channels, counts)? {
             Ok(function) => function,
-            // Broken input (brief S1-252, D2): no object of the space is drawn, the composite has
-            // no CMYK equivalent of the colourant.
+            // Broken input: no object of the space is drawn, the composite has no CMYK equivalent
+            // of the colourant.
             Err(Prepared::Broken(kind)) => {
                 self.note("pdf.content", kind);
                 return Ok(Equivalent::Unready);
@@ -2744,8 +2775,8 @@ impl<'d> Converter<'d> {
             add2(&mut spent.names, [1, 1]);
         }
         spent.decoded = (self.limits.decoded - self.work.left()) as u64;
-        // Monotonicity markup of shadings (brief S1-19) — beyond the cache; the colour path has
-        // none.
+        // Monotonicity markup of shadings — beyond the cache; the colour path has none.
+        //
         let parked: usize = self.sets.iter().map(|set| set.cache.peak()).sum();
         spent.memory = self
             .cache
@@ -2767,8 +2798,8 @@ impl<'d> Converter<'d> {
     }
 
     /// Whether a tint function faulted in evaluation since the last call, its colour left out with
-    /// the drawn kind's note (the converter's last note; S1-263 P4-6); the mark is cleared. Not
-    /// set by too few results, which leave only the sample out.
+    /// the drawn kind's note (the converter's last note); the mark is cleared. Not set by too few
+    /// results, which leave only the sample out.
     pub fn take_tint_fault(&mut self) -> bool {
         std::mem::take(&mut self.tint_fault)
     }
@@ -2776,10 +2807,10 @@ impl<'d> Converter<'d> {
     /// The converter's accounting now, for [`Converter::rewind`]: the work counts
     /// ([`Converter::spent`]), the remainders of the `function_ops` and `decoded` limits, the
     /// pending marks of the current colour event, and the notes. The renderer's probe of a shading
-    /// draw (brief S1-231 P1, D1) repeats a draw's colour work between two checkpoints, so that it
-    /// spends from the remainder the draw had and leaves the page's accounting as the draw left it.
-    /// The caches, the monotonicity marks and the links are not part of it: a repeat of the same
-    /// work hits what the first pass made.
+    /// draw repeats a draw's colour work between two checkpoints, so that it spends from the
+    /// remainder the draw had and leaves the page's accounting as the draw left it. The caches, the
+    /// monotonicity marks and the links are not part of it: a repeat of the same work hits what the
+    /// first pass made.
     pub fn checkpoint(&self) -> Checkpoint {
         Checkpoint {
             spent: self.spent,
@@ -2803,8 +2834,8 @@ impl<'d> Converter<'d> {
 
     // ---- drawing ----
 
-    /// The colour of an object: with the intent and the set of its kind (brief S1-78-P3,
-    /// item 5), then [`Converter::compute_set`].
+    /// The colour of an object: with the intent and the set of its kind, then
+    /// [`Converter::compute_set`].
     #[allow(clippy::too_many_arguments)]
     fn compute(
         &mut self,
@@ -2860,8 +2891,8 @@ impl<'d> Converter<'d> {
             ColorSpace::DeviceCMYK => Key::Device(2),
             _ => Key::Space(Arc::as_ptr(space) as usize),
         };
-        // The target is in the record key (brief S1-20, R9): the mask preparation and the target
-        // values are separate.
+        // The target is in the record key: the mask preparation and the target values are
+        // separate.
         match &self.target {
             Target::Planes => match &self.planes_near {
                 Some(space) => Key::Targeted(space_key(space), Box::new(key)),
@@ -2934,7 +2965,7 @@ impl<'d> Converter<'d> {
             self.gray_pending |= last.gray_mark;
             let painted = last.painted;
             // As the evaluation below leaves it: the record still holds the components. So the cache
-            // does not depend on whether the last colour of the space was a repeat (S1-302, D2).
+            // does not depend on whether the last colour of the space was a repeat.
             let memory = slot.memory() + 8 * out.values.len() + 4 * components.len();
             return (Ok(painted), memory);
         }
@@ -3003,8 +3034,8 @@ impl<'d> Converter<'d> {
     }
 
     /// Building a link goes into the `links` count with the limit, also for the twin by the gs rule
-    /// ([`Converter::mark_twin`]): the links and profiles of the page are in the former limit
-    /// (brief S1-50, part 2, the bomb).
+    /// ([`Converter::mark_twin`]): the links and profiles of the page are in the former limit.
+    ///
     fn count_link(&mut self) -> Result<(), Error> {
         if self.spent.links >= self.limits.links {
             return Err(Error::Limit {
@@ -3031,9 +3062,9 @@ impl<'d> Converter<'d> {
     }
 
     /// A gs complaint (R11). Under the stop variant (`-dPDFSTOPONERROR`, gs stops on its errors)
-    /// a refusal with the kind in `repairs`; else (brief S1-263 P5-5) the object is left out by
-    /// the P4-6 path, its record `colour` (the painter's) taking the kind's note, which is drawn
-    /// (no test or measurement shows the draft's drawing equal to gs).
+    /// a refusal with the kind in `repairs`; else the object is left out by the P4-6 path, its
+    /// record `colour` (the painter's) taking the kind's note, which is drawn (no test or
+    /// measurement shows the draft's drawing equal to gs).
     fn refuse(&mut self, kind: &str) -> Painted {
         if self.gs_stop {
             self.notes
@@ -3045,9 +3076,9 @@ impl<'d> Converter<'d> {
         Painted::Cancelled
     }
 
-    /// A gs complaint whose drawing is the 'draft' one, as gs draws it (brief S1-172, D3: a tint
-    /// function that leaves fewer results than outputs, ISO 32000-2 §7.10.1): a `pdf.gs_repair`
-    /// note that never refuses the page.
+    /// A gs complaint whose drawing is the 'draft' one, as gs draws it (a tint function that
+    /// leaves fewer results than outputs, ISO 32000-2 §7.10.1): a `pdf.gs_repair` note that
+    /// never refuses the page.
     fn drawn(&mut self, kind: &str) {
         self.notes
             .push(Bucket::Drawn, "pdf.gs_repair", format!("{kind}, drawn"));
@@ -3088,8 +3119,8 @@ impl<'d> Converter<'d> {
                 Ok(Painted::Ink)
             }
             Prepared::Unready(kind) => {
-                // A kind the engine does not draw yet (`R5+`; brief S1-263 P5-5): the object left
-                // out, its record `unmodelled` (the painter's) taking this note.
+                // A kind the engine does not draw yet (`R5+`): the object left out, its record
+                // `unmodelled` (the painter's) taking this note.
                 let kind = *kind;
                 self.notes.push(
                     Bucket::Warning,
@@ -3104,7 +3135,7 @@ impl<'d> Converter<'d> {
                 Ok(Painted::Nothing)
             }
             Prepared::Refused { kind, fallback } => {
-                // S1-148 D7: a marked use takes the zero-padded table, with no note of its own.
+                // A marked use takes the zero-padded table, with no note of its own.
                 if self.padded
                     && kind.as_str() == SHORT_TABLE
                     && let Fallback::Space(space) = fallback
@@ -3229,10 +3260,10 @@ impl<'d> Converter<'d> {
     ) -> Result<Result<[u16; 4], Painted>, Error> {
         if let Err(fault) = self.eval_function(&alternate.function, tones, outputs)? {
             let kind = format!("error evaluating the tint function: {}", fault.name());
-            // A fault in evaluation (S1-263 P4-6; ISO 32000-2 7.10.5 names no outcome): drawn as
-            // gs draws it, the object left out with the drawn kind's note (measure `p4`
-            // `fn_err_*`). The stop variant keeps the refusal of a fill or stroke, where gs
-            // stops; an image or shading is left out as without it (gs draws on).
+            // A fault in evaluation (ISO 32000-2 7.10.5 names no outcome): drawn as gs draws it,
+            // the object left out with the drawn kind's note (measure `p4` `fn_err_*`). The stop
+            // variant keeps the refusal of a fill or stroke, where gs stops; an image or shading
+            // is left out as without it (gs draws on).
             if fault != Fault::FewResults && self.filling && self.gs_stop {
                 if self.draft {
                     return Ok(Err(Painted::Cancelled));
@@ -3278,8 +3309,8 @@ impl<'d> Converter<'d> {
     }
 
     /// One evaluation: the `function_ops` charge ([`Converter::charge_function`]), the call, the
-    /// notes of its quirks; the quirks are returned for a caller that keeps the value (brief S1-193,
-    /// D5).
+    /// notes of its quirks; the quirks are returned for a caller that keeps the value.
+    ///
     fn eval_function(
         &mut self,
         function: &Function,
@@ -3418,12 +3449,12 @@ impl<'d> Converter<'d> {
         }
         self.scratch.written = written;
         // §2.4: process ones — the output of the CMYK→CMYK link from the vector (unnamed ones — 0);
-        // with identity — the vector itself. The target is a group with its own space (brief S1-20,
-        // R9; §6.7): spot colourants — by the path T into their own channels, the process channels
-        // of the object — the white of the group model. A process colourant by name does not get
-        // here: in such a group it goes through the alternate (brief S1-29, R1; `separation`,
-        // `device_n`). In an ICCBased CMYK group the process names are its components (ISO 32000-2
-        // §11.7.2 (a), S1-50 C10): the vector itself, without a link.
+        // with identity — the vector itself. The target is a group with its own space (§6.7): spot
+        // colourants — by the path T into their own channels, the process channels of the object —
+        // the white of the group model. A process colourant by name does not get here: in such a
+        // group it goes through the alternate (`separation`, `device_n`). In an ICCBased CMYK group
+        // the process names are its components (ISO 32000-2 §11.7.2 (a)): the vector itself,
+        // without a link.
         if let Target::Process(group) = &self.target
             && !group.is_plates()
         {
@@ -3528,9 +3559,9 @@ impl<'d> Converter<'d> {
         Ok(Painted::Ink)
     }
 
-    /// The leaf values in the target (brief S1-20, R9): the plates are [`Converter::leaf_values`];
-    /// a group is the leaf profile → the group profile; a mask is the mask Device profile by the
-    /// leaf model. The path is the same as for the plates.
+    /// The leaf values in the target: the plates are [`Converter::leaf_values`]; a group is the
+    /// leaf profile → the group profile; a mask is the mask Device profile by the leaf model. The
+    /// path is the same as for the plates.
     fn values(
         &mut self,
         leaf: &mut Leaf,
@@ -3545,11 +3576,11 @@ impl<'d> Converter<'d> {
         Ok(self.exact_values(out))
     }
 
-    /// A mark of kind Ts2 or Ts3 (brief S1-50, 'The count is per colour event'): for a leaf with a
-    /// twin by the gs rule, the same components by the twin and a comparison of the values at 8 and
-    /// 16 bits. Both marks are already set at the computation: the twin is not computed. A twin
-    /// error (the `links` limit or the cache) goes without a mark: the count does not change the
-    /// outcome of drawing.
+    /// A mark of kind Ts2 or Ts3: for a leaf with a twin by the gs rule, the same components by the
+    /// twin and a comparison of the values at 8 and 16 bits. Both marks are already set at the
+    /// computation: the twin is not computed. A twin error (the `links` limit or the cache) goes
+    /// without a mark: the count does not change the outcome of drawing.
+    ///
     #[allow(clippy::too_many_arguments)]
     fn mark_twin(
         &mut self,
@@ -3604,8 +3635,8 @@ impl<'d> Converter<'d> {
     }
 
     /// The target a colour of `leaf` goes to: the converter's, but for a Device leaf on the plates
-    /// under a CIE-based ancestor of its component count (ISO 32000-2 §11.7.2 (b), S1-50 C10) that
-    /// ancestor.
+    /// under a CIE-based ancestor of its component count (ISO 32000-2 §11.7.2 (b)) that ancestor.
+    ///
     fn leaf_target(&self, leaf: &Leaf) -> Target {
         match (&self.target, &self.planes_near) {
             (Target::Planes, Some(space))
@@ -3669,9 +3700,9 @@ impl<'d> Converter<'d> {
                     from = near;
                 }
                 // Gray in a CMYK group — only K of the gray curve (rule 11); in a mask group gray —
-                // and ICCBased by the number of components (`research/27` §18.3 item 2; measurement
-                // of step 6, A3 `ShM-5-cmyk-gray`). By the standard (brief S1-50, part 1) — K = 1 −
-                // g, as on plates; the curve — the gs rule Ts1.
+                // and ICCBased by the number of components (measurement of step 6, A3
+                // `ShM-5-cmyk-gray`). By the standard — K = 1 − g, as on plates; the curve — the gs
+                // rule Ts1.
                 let device_gray = matches!(leaf.way, Way::Gray);
                 let gray = !substituted
                     && (gray || (group.is_mask() && mask_model(&from) == crate::link::Model::Gray));
@@ -3707,14 +3738,14 @@ impl<'d> Converter<'d> {
                 }
                 let mut out = [0u16; 4];
                 // A Device space of the RGB or gray device — without a link and without a path: cv
-                // = ⌊v·65535⌋ (brief S1-71, step 1 item 3).
+                // = ⌊v·65535⌋.
                 if !substituted && device_direct(leaf, &group, &self.profiles) {
                     for (slot, &value) in out.iter_mut().zip(u) {
                         *slot = value;
                     }
                     return Ok(Ok(out));
                 }
-                // S1-280 P1 S9, C1: Lab in a nested mask group of the service RGB.
+                // Lab in a nested mask group of the service RGB.
                 if group.is_mask()
                     && group.model() == crate::link::Model::Rgb
                     && let Some(values) = mask_rgb_unlinked(mask_model(&from), u, intent)
@@ -3760,11 +3791,11 @@ impl<'d> Converter<'d> {
         }
     }
 
-    /// OPM 1 acts on a paint of `leaf` (§8.6.7, S9; brief S1-20, R10): DeviceCMYK and an ICCBased
-    /// byte-equal to the output. In an ICCBased CMYK group (ISO 32000-2 §11.7.2 (a), S1-50 C10) —
-    /// DeviceCMYK only: "the full semantics of DeviceCMYK shall still apply, including
-    /// overprinting", an ICCBased CMYK has no OPM. Not counted: gs does the same (S1-50 step 5.0,
-    /// scene 15 (g), variant V2). The caller checks OPM 1 and the normal input.
+    /// OPM 1 acts on a paint of `leaf` (§8.6.7, S9): DeviceCMYK and an ICCBased byte-equal to the
+    /// output. In an ICCBased CMYK group (ISO 32000-2 §11.7.2 (a)) — DeviceCMYK only: "the full
+    /// semantics of DeviceCMYK shall still apply, including overprinting", an ICCBased CMYK has
+    /// no OPM. Not counted: gs does the same. The caller checks OPM 1 and the normal input.
+    ///
     fn opm_acts(&self, leaf: &Leaf) -> bool {
         let before = matches!(leaf.family, Family::Cmyk { equal: true, .. });
         if !self.cie_cmyk_group() {
@@ -3773,8 +3804,8 @@ impl<'d> Converter<'d> {
         matches!(leaf.family, Family::Cmyk { .. }) && leaf.device
     }
 
-    /// Own keep-black correction ([`crate::keep::fix`], brief S1-54 Ch1b): only for a paint
-    /// colour ([`Converter::compute`]), on the top leaf of the space (`Mode::Normal`: not the
+    /// Own keep-black correction ([`crate::keep::fix`]): only for a paint colour
+    /// ([`Converter::compute`]), on the top leaf of the space (`Mode::Normal`: not the
     /// Indexed base, the alternate or process components of DeviceN), not at Absolute (T13).
     /// The caller checks the CMYK destination.
     fn keep_fix(&self, model: Model, u: &[u16], input: Mode, intent: Intent) -> Option<[u16; 4]> {
@@ -3795,15 +3826,15 @@ impl<'d> Converter<'d> {
         }
     }
 
-    /// `gray: KOnly` (brief S1-54 Ch1b, T6): ICCBased N = 1 with `/Range` [0 1] or without it,
-    /// and CalGray, are read as DeviceGray. Not in soft masks (their targets have their own
-    /// cache keys). An ICCBased goes as `OFF` without a profile stream, with another `/Range`,
-    /// or when its profile is refused at `OFF` (the stream or the header does not decode, the
-    /// profile is not grey); a CalGray goes as `OFF` when its points are refused at `OFF`
-    /// ([`Converter::cal_points`]): a mode does not change which inputs are refused
-    /// (coordinator's ruling of 2026-12-06 on the Ch1b stop). The profile is read through the page
-    /// cache, as
+    /// `gray: KOnly`: ICCBased N = 1 with `/Range` [0 1] or without it, and CalGray, are read as
+    /// DeviceGray. Not in soft masks (their targets have their own cache keys). An ICCBased goes
+    /// as `OFF` without a profile stream, with another `/Range`, or when its profile is refused at
+    /// `OFF` (the stream or the header does not decode, the profile is not grey); a CalGray goes
+    /// as `OFF` when its points are refused at `OFF` ([`Converter::cal_points`]): a mode does not
+    /// change which inputs are refused. The profile is read through the page cache, as
     /// [`Converter::group_space`] and the preparation of the space read it.
+    ///
+    ///
     pub fn gray_replaced(&mut self, space: &ColorSpace) -> Result<bool, Error> {
         if !self.black.gray_device() || self.target.in_mask() {
             return Ok(false);
@@ -3973,15 +4004,15 @@ impl<'d> Converter<'d> {
                 for (value, (lo, hi)) in scaled.iter_mut().zip(ranges) {
                     *value = lo + *value * (hi - lo);
                 }
-                // A white point other than D50 (brief S1-50, part 2): the value in the range of the
-                // base → Lab D50.
+                // A white point other than D50: the value in the range of the base → Lab D50.
+                //
                 if let Some(white) = white {
                     let d50 = self.lab_adapted(white, scaled, *a, *b);
                     return lab(lab_input(d50, LAB_ENCODING[1], LAB_ENCODING[2]).0);
                 }
                 let (mut u, outside) = lab_input(scaled, *a, *b);
                 // An inverted `/Range` (minimum greater than maximum, §8.6.5.4) — a broken input:
-                // as gs, b/255 into the encoding (measurement of the diff review of part 4).
+                // as gs, b/255 into the encoding.
                 for ((slot, c), (range, encoding)) in
                     u.iter_mut().zip(c).zip(ranges.iter().zip(LAB_ENCODING))
                 {
@@ -3997,18 +4028,18 @@ impl<'d> Converter<'d> {
                 }
                 lab(u)
             }
-            // The alternate (brief S1-252; ISO 32000-2 §8.6.6.4): the tint values are L*, a*, b*,
-            // clamped to the Lab range of the profile, then as a Lab alternate (§2.3 item 3).
+            // The alternate (ISO 32000-2 §8.6.6.4): the tint values are L*, a*, b*, clamped to
+            // the Lab range of the profile, then as a Lab alternate (§2.3 item 3).
             (Input::LabProfile(_), Mode::Alternate) => {
                 let value = [take(0), take(1), take(2)];
                 lab(lab_alternate(value, LAB_ENCODING[1], LAB_ENCODING[2]).map(unit))
             }
             // ICCBased (Gray, RGB, CMYK profiles — components in [0, 1]): a `/Range` other than [0,
             // 1] does not correspond to the profile (§8.6.5.5 'shall match') — a broken input, as
-            // gs: b/255 (`pdf.content` at preparation, `indexed`). A Lab profile (brief S1-252;
-            // §8.6.6.3): the byte into the Lab range of the profile, then its Lab encoding
-            // (ICC.1:2010 §6.3.4.2, Tables 12, 13: L* [0, 100], a* and b* [−128, 127] linearly onto
-            // 0…FFFFh) — the same u = ⌊c·65535⌋.
+            // gs: b/255 (`pdf.content` at preparation, `indexed`). A Lab profile (§8.6.6.3): the
+            // byte into the Lab range of the profile, then its Lab encoding (ICC.1:2010 §6.3.4.2,
+            // Tables 12, 13: L* [0, 100], a* and b* [−128, 127] linearly onto 0…FFFFh) — the same u =
+            // ⌊c·65535⌋.
             (Input::Unit(_) | Input::LabProfile(_), Mode::Indexed) => {
                 let mut out = [0u16; 4];
                 for (k, slot) in out.iter_mut().enumerate().take(channels) {
@@ -4089,9 +4120,9 @@ impl<'d> Converter<'d> {
         };
         let model = *model;
         let slot = leaf_slot(intent, self.link_mode(intent));
-        // A leaf in a mask (the shading linearity check) — without the black mode (brief S1-54
-        // Ch1a: a mask is not a colour). The target is in the key of the prepared space, the leaf
-        // mode is constant.
+        // A leaf in a mask (the shading linearity check) — without the black mode (a mask is not
+        // a colour). The target is in the key of the prepared space, the leaf mode is constant.
+        //
         let keep = match self.target.in_mask() {
             true => KeepCmyk::Off,
             false => self.keep,
@@ -4201,7 +4232,7 @@ impl<'d> Converter<'d> {
                 &limits,
             ),
         };
-        // The shared table replaces the build alone (S1-178, I2).
+        // The shared table replaces the build alone.
         let built = match &self.table {
             Some(table) => table.link(
                 LinkKey {
@@ -4217,7 +4248,7 @@ impl<'d> Converter<'d> {
                 if matches!(self.target, Target::Planes) {
                     // A record is a weak reference: the memory of the link is counted by the leaf
                     // that holds it.
-                    // The weak record and the leaves hold a render-local wrapper (S1-178, I2).
+                    // The weak record and the leaves hold a render-local wrapper.
                     let held = Arc::new(Held(link));
                     let memory = std::mem::size_of::<Weak<Transform>>() + 16;
                     self.cache
@@ -4225,10 +4256,10 @@ impl<'d> Converter<'d> {
                     Ok(Ok(held))
                 } else {
                     // The target is a group or a mask: colours go by the target link, the link into
-                    // plates is taken only by the shading linearity check (`research/26` §6.9) on a
-                    // copy of the leaf, and the cache leaf does not hold it. The record holds the
-                    // link itself, with its memory in the cache count — otherwise every `sh` would
-                    // build it anew.
+                    // plates is taken only by the shading linearity check on a copy of the leaf,
+                    // and the cache leaf does not hold it. The record holds the link itself, with
+                    // its memory in the cache count — otherwise every `sh` would build it anew.
+                    //
                     let memory = link.memory() + std::mem::size_of::<Transform>() + 64;
                     self.cache.put(key, Cached::Strong(link.clone()), memory)?;
                     Ok(Ok(Arc::new(Held(link))))
@@ -4414,9 +4445,9 @@ impl<'d> Converter<'d> {
 
     fn prepare(&mut self, space: &ColorSpace) -> Result<Prepared, Error> {
         // A Cal object in a soft mask is converted into the space of the mask group by colour
-        // management (ISO 32000-2 §11.6.5.1, §10.3; brief S1-252, D4): its profile, as outside.
-        // In a nested mask group every source takes the link of the internal mask profiles
-        // (`research/38` §2 step 1; S1-280 P2).
+        // management (ISO 32000-2 §11.6.5.1, §10.3): its profile, as outside. In a nested mask
+        // group every source takes the link of the internal mask profiles.
+        //
         self.prepare_space(space)
     }
 
@@ -4463,10 +4494,10 @@ impl<'d> Converter<'d> {
     }
 
     /// `/WhitePoint` and `/BlackPoint` of CalRGB and CalGray (`gray`), with `/Gamma` and `/Matrix`
-    /// of a CalRGB as read, or the note of the broken dictionary whose object is not drawn (brief
-    /// S1-252, D2): one check for [`Converter::cal`] and [`Converter::gray_replaced`], the arrays
-    /// read here and checked by [`ifpdf_content::cal_check`] (P3h step 1), each fault mapped onto
-    /// its note. A CalGray without `/WhitePoint` is read with D50, with a `pdf.gs_repair` note
+    /// of a CalRGB as read, or the note of the broken dictionary whose object is not drawn: one
+    /// check for [`Converter::cal`] and [`Converter::gray_replaced`], the arrays read here and
+    /// checked by [`ifpdf_content::cal_check`] (P3h step 1), each fault mapped onto its note. A
+    /// CalGray without `/WhitePoint` is read with D50, with a `pdf.gs_repair` note
     /// ([`CALGRAY_NO_WHITE`]).
     fn cal_points(
         &mut self,
@@ -4555,9 +4586,9 @@ impl<'d> Converter<'d> {
         self.load_bytes(Arc::from(bytes))
     }
 
-    /// CalRGB and CalGray: a v4.4 profile by the standard ([`cal_profile`]; brief S1-50, part 2,
-    /// kind Ts3), lcms, path K; the twin is by the profile of the gs rule ([`cal_profile_gs`]) for
-    /// the Ts3 count. With kind Ts3 in the set, the gs profile without a twin.
+    /// CalRGB and CalGray: a v4.4 profile by the standard ([`cal_profile`]), lcms, path K; the
+    /// twin is by the profile of the gs rule ([`cal_profile_gs`]) for the Ts3 count. With kind Ts3
+    /// in the set, the gs profile without a twin.
     fn cal(&mut self, src: &Src, rgb: bool) -> Result<Prepared, Error> {
         let cal = match self.cal_read(src, rgb)? {
             Ok(cal) => cal,
@@ -4604,11 +4635,11 @@ impl<'d> Converter<'d> {
         Ok(Prepared::Leaf(Leaf { gs, ..leaf }))
     }
 
-    /// Lab (ISO 32000-2 §8.6.5.4; brief S1-50, part 2, kind Ts2): the values are relative to
-    /// `/WhitePoint`; a white that is not exactly the D50 PCS goes through Bradford to D50 before
-    /// the lcms input ([`LabWhite`]), then the built-in link Lab D50 → output; a D50 white is the
-    /// former path byte for byte. The twin is the values as Lab D50 (the gs rule) for the Ts2
-    /// count. With kind Ts2 in the set, always as D50, without a twin.
+    /// Lab (ISO 32000-2 §8.6.5.4): the values are relative to `/WhitePoint`; a white that is not
+    /// exactly the D50 PCS goes through Bradford to D50 before the lcms input ([`LabWhite`]),
+    /// then the built-in link Lab D50 → output; a D50 white is the former path byte for byte. The
+    /// twin is the values as Lab D50 (the gs rule) for the Ts2 count. With kind Ts2 in the set,
+    /// always as D50, without a twin.
     fn lab(&mut self, src: &Src) -> Result<Prepared, Error> {
         let node = node_of(src);
         let white = match self.numbers(&node, b"WhitePoint")?.as_deref() {
@@ -4652,8 +4683,8 @@ impl<'d> Converter<'d> {
         Ok(Prepared::Leaf(Leaf { gs, ..leaf }))
     }
 
-    /// Lab D50 after adaptation to D50 (brief S1-50, part 2): `/Range` no longer applies; a or b
-    /// outside the lcms encoding [−128, 127] clamps the lcms input, with a note.
+    /// Lab D50 after adaptation to D50: `/Range` no longer applies; a or b outside the lcms
+    /// encoding [−128, 127] clamps the lcms input, with a note.
     fn lab_adapted(
         &mut self,
         white: &LabWhite,
@@ -4674,9 +4705,9 @@ impl<'d> Converter<'d> {
     /// `/Range` of Lab: a and b. A pair with a minimum above the maximum (§8.6.5.4 requires min ≤
     /// max) is a broken input, gs is silent: as gs does, with `pdf.content`. The gs clamp is in
     /// order: below the minimum is the minimum, otherwise above the maximum is the maximum
-    /// (`lab_input`), so with an inverted pair every value is one of the ends (a measurement of the
-    /// diff review of part 4: 12 cells of 12 are equal to Lab with the encoding `/Range` at the
-    /// predicted points).
+    /// (`lab_input`), so with an inverted pair every value is one of the ends (12 cells of 12 are
+    /// equal to Lab with the encoding `/Range` at the predicted points).
+    ///
     fn lab_range(&mut self, node: &Node) -> Result<LabRange, Error> {
         let ((a0, a1), (b0, b1)) = match self.numbers(node, b"Range")?.as_deref() {
             Some(&[a0, a1, b0, b1]) => ((a0, a1), (b0, b1)),
@@ -4719,9 +4750,9 @@ impl<'d> Converter<'d> {
 
     /// A profile the engine holds ([`held_profile`]): the `profile_bytes` limit and the lcms
     /// header as for a file stream; the cache is by the bytes, which its key holds, so the record
-    /// is charged with them whether the profile loads or not (S1-280 P3, security review of M4.4).
-    /// The key and [`Loaded::bytes`] share one buffer; the second charge of a loaded profile is the
-    /// copy of lcms.
+    /// is charged with them whether the profile loads or not. The key and [`Loaded::bytes`] share
+    /// one buffer; the second charge of a loaded profile is the copy of lcms.
+    ///
     fn load_held(&mut self, bytes: &[u8]) -> Result<Result<Arc<Loaded>, &'static str>, Error> {
         let bytes: Arc<[u8]> = Arc::from(bytes);
         let key = Key::Held(bytes.clone());
@@ -4836,9 +4867,9 @@ impl<'d> Converter<'d> {
 
     /// ICCBased (§4.5, L4). A profile the engine does not process — the stream does not
     /// read, lcms refuses it, major version ≥ 5, a data space or class outside Table 67,
-    /// the link is not built — gives way to `/Alternate` (S1-50 C7; ISO 32000-2 §8.6.5.5,
-    /// Table 65): [`Converter::icc_alternate`]. `/N` ≠ the profile channels stays a refusal
-    /// (S1-50 int. 3).
+    /// the link is not built — gives way to `/Alternate` (ISO 32000-2 §8.6.5.5, Table 65):
+    /// [`Converter::icc_alternate`]. `/N` ≠ the profile channels stays a refusal.
+    ///
     fn icc(
         &mut self,
         n: u8,
@@ -4846,9 +4877,9 @@ impl<'d> Converter<'d> {
         alternate: Option<&ColorSpace>,
         profile: &Src,
     ) -> Result<Prepared, Error> {
-        // S1-138 D6: a space read with the profile's count P runs the profile with P components;
-        // with a profile not processed it refuses, no Device or `/Alternate` by N or P (not
-        // measured).
+        // A space read with the profile's count P runs the profile with P components; with a
+        // profile not processed it refuses, no Device or `/Alternate` by N or P (not measured).
+        //
         match self.icc_profile(p.unwrap_or(n), alternate, profile)? {
             Profiled::Prepared(prepared) => {
                 if let Prepared::Leaf(leaf) = &prepared {
@@ -4866,13 +4897,13 @@ impl<'d> Converter<'d> {
         }
     }
 
-    /// Whether the census registers the plates of the `/Alternate` of `space` (S1-50 C7,
-    /// coordinator ruling 2026-12-06 on D:209): an ICCBased whose profile is not processed
-    /// paints through its `/Alternate` (ISO 32000-2 §8.6.5.5, Table 65), so a Separation or
-    /// DeviceN there has its plates. Under [`Reading::Gs`] invalid input — no profile
-    /// stream, a stream that does not read, a profile lcms refuses — registers none, as gs
-    /// 10.08 `tiffsep` (`measurements.md`, step 3). The same check as the painting
-    /// ([`Converter::icc`]); `false` for other spaces and for a processed profile.
+    /// Whether the census registers the plates of the `/Alternate` of `space`: an ICCBased
+    /// whose profile is not processed paints through its `/Alternate` (ISO 32000-2
+    /// §8.6.5.5, Table 65), so a Separation or DeviceN there has its plates. Under
+    /// [`Reading::Gs`] invalid input — no profile stream, a stream that does not read, a
+    /// profile lcms refuses — registers none, as gs 10.08 `tiffsep`. The same check as the
+    /// painting ([`Converter::icc`]); `false` for other spaces and for a processed profile.
+    ///
     pub fn icc_alternate_plates(&mut self, space: &ColorSpace) -> Result<bool, Error> {
         let ColorSpace::IccBased {
             n,
@@ -4894,8 +4925,8 @@ impl<'d> Converter<'d> {
         )
     }
 
-    /// The profile of an ICCBased (S1-50 C7): its leaf, the refusal of `/N` ≠ the profile
-    /// channels, or why it is not processed.
+    /// The profile of an ICCBased: its leaf, the refusal of `/N` ≠ the profile channels,
+    /// or why it is not processed.
     fn icc_profile(
         &mut self,
         n: u8,
@@ -4935,10 +4966,10 @@ impl<'d> Converter<'d> {
             ),
             _ => None,
         };
-        // A Lab profile (brief S1-252) is read with its Lab range, L* [0, 100], a* and b* [−128,
-        // 127] (ISO 32000-2 §8.6.5.5, the paragraph before Table 68: 'The range of each colour
-        // component is a function of the colour space specified by the profile'); a `/Range`
-        // that does not match it is broken input (Table 65 'shall match'), kept for the note.
+        // A Lab profile is read with its Lab range, L* [0, 100], a* and b* [−128, 127] (ISO
+        // 32000-2 §8.6.5.5, the paragraph before Table 68: 'The range of each colour component
+        // is a function of the colour space specified by the profile'); a `/Range` that does not
+        // match it is broken input (Table 65 'shall match'), kept for the note.
         let lab = given
             .as_deref()
             .and_then(|given| <[(f32, f32); 3]>::try_from(given).ok())
@@ -4947,10 +4978,10 @@ impl<'d> Converter<'d> {
         let loaded = match self.load_src(profile)? {
             Ok(loaded) => loaded,
             // A stream the engine does not read is counted: gs may read it and paint by the
-            // profile (measured for a wrong Adler-32 of FlateDecode, gs 10.08: S1-50
-            // `measurements.md`, "Landing point after step 3"; coordinator ruling
-            // 2026-12-06, option (A)). A profile lcms refuses is not: gs takes the Device
-            // alternate too.
+            // profile (measured for a wrong Adler-32 of FlateDecode). A profile lcms
+            // refuses is not: gs takes the Device alternate too.
+            //
+            //
             Err(kind) => return not(ranges, kind, kind == PROFILE_STREAM_UNREAD, true),
         };
         // ICC.1:2022 §7.2.4: the major version is byte 8 of the header.
@@ -4976,8 +5007,8 @@ impl<'d> Converter<'d> {
             }
         };
         if channels != usize::from(n) {
-            // Refusal (S1-50 int. 3); the draft takes a Device `/Alternate`, else Device by
-            // `/N`.
+            // Refusal; the draft takes a Device `/Alternate`, else Device by `/N`.
+            //
             let fallback = match alternate {
                 Some(
                     space @ (ColorSpace::DeviceGray
@@ -5000,7 +5031,7 @@ impl<'d> Converter<'d> {
         };
         let mut leaf = match space {
             // ICCBased with the `gray` bytes — a DeviceGray leaf only by the gs rule Ts1; by the
-            // standard — with its own profile (ISO 32000-2 §8.6.5.5, §10.3.1; brief S1-50, part 1).
+            // standard — with its own profile (ISO 32000-2 §8.6.5.5, §10.3.1).
             ifpdf_icc::ColorSpace::Gray if bytes == profiles.gray() && self.gray_curve => Leaf {
                 family: Family::Gray,
                 way: Way::GrayProfile,
@@ -5020,8 +5051,8 @@ impl<'d> Converter<'d> {
             ifpdf_icc::ColorSpace::Rgb => Leaf {
                 family: Family::Other,
                 // On an RGB device the RGB default leaf is DeviceRGB without a link
-                // (`device_direct`): ICCBased with the bytes of the set — by the file profile. On
-                // other devices — the default leaf, as before S1-71.
+                // (`device_direct`): ICCBased with the bytes of the set — by the file profile.
+                //
                 way: if bytes == profiles.rgb() && self.device != crate::link::Model::Rgb {
                     Way::Link {
                         source: Source::Default(LinkKind::Rgb),
@@ -5069,9 +5100,9 @@ impl<'d> Converter<'d> {
                 }
             }
         };
-        // The link is built at loading, not at the first paint (S1-50 C7), with the default
-        // intent and the leaf's black mode; the leaf keeps it, so a paint with that intent
-        // builds no second link.
+        // The link is built at loading, not at the first paint, with the default intent and
+        // the leaf's black mode; the leaf keeps it, so a paint with that intent builds no
+        // second link.
         if let Way::Link {
             source: Source::File(loaded),
             model,
@@ -5096,11 +5127,11 @@ impl<'d> Converter<'d> {
     }
 
     /// The spaces an ICCBased group `/CS` takes, in order, when the engine cannot use its profile
-    /// (S1-263 P5, the coordinator's ruling on the group space stop; ISO 32000-2 8.6.5.5, Table
-    /// 66, `Alternate`: the alternate space when the profile cannot be used, else DeviceGray,
-    /// DeviceRGB or DeviceCMYK by `/N`, the values not converted): its `/Alternate` as
-    /// [`Converter::icc_alternate`] takes it, then the Device space by `/N`. Empty for another
-    /// space and for `/N` outside 1, 3, 4.
+    /// (ISO 32000-2 8.6.5.5, Table 66, `Alternate`: the alternate space when the profile cannot
+    /// be used, else DeviceGray, DeviceRGB or DeviceCMYK by `/N`, the values not converted): its
+    /// `/Alternate` as [`Converter::icc_alternate`] takes it, then the Device space by `/N`.
+    /// Empty for another space and for `/N` outside 1, 3, 4.
+    ///
     pub fn icc_group_fallbacks(&self, space: &ColorSpace) -> Vec<ColorSpace> {
         let ColorSpace::IccBased { n, alternate, .. } = space else {
             return Vec::new();
@@ -5119,10 +5150,10 @@ impl<'d> Converter<'d> {
         spaces
     }
 
-    /// `/Alternate` of a not processed ICCBased profile (S1-50 C7; ISO 32000-2 Table 65): any
-    /// valid space but Pattern with `n` components, the chain ≤ 8 deep; else Device by `/N`.
-    /// Values are clamped to the ICCBased `ranges`, then to the range of the alternate,
-    /// without error. Note `pdf.content`; count C7 where gs reads otherwise: `counted`, or a
+    /// `/Alternate` of a not processed ICCBased profile (ISO 32000-2 Table 65): any valid
+    /// space but Pattern with `n` components, the chain ≤ 8 deep; else Device by `/N`. Values
+    /// are clamped to the ICCBased `ranges`, then to the range of the alternate, without
+    /// error. Note `pdf.content`; count C7 where gs reads otherwise: `counted`, or a
     /// non-Device alternate.
     fn icc_alternate(
         &mut self,
@@ -5167,8 +5198,8 @@ impl<'d> Converter<'d> {
 
     /// Indexed (§4.7, L2, L3).
     fn indexed(&mut self, base: &ColorSpace, hival: u8, lookup: &Src) -> Result<Prepared, Error> {
-        // The table size — before parsing the base, reading and allocation (diff review of steps
-        // 5–6, item 1): (hival + 1)·m greater than `function_bytes` — the limit.
+        // The table size — before parsing the base, reading and allocation: (hival + 1)·m
+        // greater than `function_bytes` — the limit.
         let width = base.components();
         let need = (usize::from(hival) + 1).saturating_mul(width);
         if need > self.limits.function_bytes {
@@ -5198,8 +5229,8 @@ impl<'d> Converter<'d> {
                 _,
             ) if ranges.iter().any(|&range| range != (0.0, 1.0)) => {
                 // The base is the ICCBased of the file or `/DefaultRGB` instead of the base
-                // DeviceRGB (§8.6.5.6; diff review of S1-34, M4): the converter does not tell them
-                // apart, the text is for both.
+                // DeviceRGB (§8.6.5.6): the converter does not tell them apart, the text is for
+                // both.
                 self.note(
                     "pdf.content",
                     "Indexed with an ICCBased base (its own or /DefaultRGB in place of DeviceRGB, ISO 32000-1 §8.6.5.6): /Range of the ICCBased is not by the profile (the standard demands that they match, §8.6.5.5): the entry is b/255",
@@ -5233,8 +5264,8 @@ impl<'d> Converter<'d> {
         hival: u8,
         lookup: &Src,
     ) -> Result<(Vec<u8>, bool), Error> {
-        // The size — before reading and allocation (S1-15, diff review of steps 5–6, item 1); for
-        // [`Converter::indexed`] — also before parsing the base.
+        // The size — before reading and allocation; for [`Converter::indexed`] — also before
+        // parsing the base.
         let need = (usize::from(hival) + 1).saturating_mul(width);
         if need > self.limits.function_bytes {
             return Err(Error::Limit {
@@ -5259,7 +5290,7 @@ impl<'d> Converter<'d> {
         };
         if longer {
             // §8.6.6.3: the table is exactly m·(hival + 1) bytes; gs takes the beginning and is
-            // silent — case (2): as gs, with a warning (S1-15, diff review of steps 5–6, item 3).
+            // silent — case (2): as gs, with a warning.
             self.note(
                 "pdf.content",
                 "Indexed table is longer than (hival + 1)·m bytes: the excess has no effect",
@@ -5270,11 +5301,11 @@ impl<'d> Converter<'d> {
         Ok((table, short))
     }
 
-    /// The Indexed table for the `/Interpolate` of an image (S1-17, §4.4 item 1): read the same way
-    /// as in colour conversion, (hival + 1)·m bytes of the base `base`. A shorter one is a gs
-    /// complaint of the same kind as for [`Converter::paint`], and `None`; in 'draft' zeros. With
-    /// `marked`, the image's mark ([`ifpdf_content::Image::short_table`], brief S1-148, D7), the
-    /// zeros as gs reads them, with no note.
+    /// The Indexed table for the `/Interpolate` of an image (§4.4 item 1): read the same way as in
+    /// colour conversion, (hival + 1)·m bytes of the base `base`. A shorter one is a gs complaint
+    /// of the same kind as for [`Converter::paint`], and `None`; in 'draft' zeros. With `marked`,
+    /// the image's mark ([`ifpdf_content::Image::short_table`]), the zeros as gs reads them, with
+    /// no note.
     pub fn indexed_table(
         &mut self,
         base: &ColorSpace,
@@ -5290,9 +5321,9 @@ impl<'d> Converter<'d> {
         Ok(Some(table))
     }
 
-    /// The Indexed table of a shading (S1-309, measure `p1`, `ix_*`): (hival + 1)·m bytes of the
-    /// base `base`, the missing ones zeros as gs reads them, and whether any were missing. That is
-    /// for the caller to note ([`SHORT_TABLE`]): the shading may yet be left out.
+    /// The Indexed table of a shading: (hival + 1)·m bytes of the base `base`, the missing ones
+    /// zeros as gs reads them, and whether any were missing. That is for the caller to note
+    /// ([`SHORT_TABLE`]): the shading may yet be left out.
     pub fn indexed_table_filled(
         &mut self,
         base: &ColorSpace,
@@ -5313,8 +5344,8 @@ impl<'d> Converter<'d> {
     /// The alternate of a Separation or DeviceN (§2.3): its leaf; `Ok(Err(prepared))` for an
     /// alternate of a kind that is not ready or broken ([`Prepared::Unready`],
     /// [`Prepared::Broken`]), which an ink with its own plate never takes (ISO 32000-2 §8.6.6.4:
-    /// with the colourant available the alternate and the tint transform are not used; brief
-    /// S1-252, part 2); `Err` — any other outcome, returned as is.
+    /// with the colourant available the alternate and the tint transform are not used); `Err` —
+    /// any other outcome, returned as is.
     fn through_leaf(
         &mut self,
         alternate: &ColorSpace,
@@ -5328,7 +5359,7 @@ impl<'d> Converter<'d> {
 
     /// The `pdf.content` note of an ICCBased Lab `/Range` that does not match the Lab range of the
     /// profile (ISO 32000-2 §8.6.5.5, Table 65 'shall match'), wherever the space is prepared
-    /// ([`Converter::icc`]; brief S1-252, R2): the leaf reads with the Lab range of the profile.
+    /// ([`Converter::icc`]): the leaf reads with the Lab range of the profile.
     fn lab_range_note(&mut self, leaf: &Leaf) {
         if let Input::LabProfile(ranges) = &leaf.input
             && *ranges != LAB_ENCODING
@@ -5338,8 +5369,8 @@ impl<'d> Converter<'d> {
     }
 
     /// The tint function with a check of the number of inputs and outputs (§2.1, §2.2): a function
-    /// that does not fit is broken input, `counts` its note (brief S1-252, D2); an error is a
-    /// creation error.
+    /// that does not fit is broken input, `counts` its note; an error is a creation error.
+    ///
     fn tint(
         &mut self,
         tint: &Src,
@@ -5416,13 +5447,13 @@ impl<'d> Converter<'d> {
         }
     }
 
-    /// A process colourant by name goes through the alternate (brief S1-29, R1): the target is a
-    /// group with its own space; `Some(true)` means the CMYK group is not the output one (gs writes
-    /// the colourant into its channel: a difference from the standard, the [`BY_STANDARD`] record).
+    /// A process colourant by name goes through the alternate: the target is a group with its own
+    /// space; `Some(true)` means the CMYK group is not the output one (gs writes the colourant into
+    /// its channel: a difference from the standard, the [`BY_STANDARD`] record).
     ///
-    /// In an ICCBased CMYK group (ISO 32000-2 §11.7.2 (a), S1-50 C10) Cyan…Black are the
-    /// group's components: `None`, the caller paints them into the group's channels. Not
-    /// counted: gs does the same (S1-50 step 5.0, scene 15 (a), (g), variant V2).
+    /// In an ICCBased CMYK group (ISO 32000-2 §11.7.2 (a)) Cyan…Black are the group's
+    /// components: `None`, the caller paints them into the group's channels. Not
+    /// counted: gs does the same.
     fn process_by_alternate(&self) -> Option<bool> {
         if self.cie_cmyk_group() {
             return None;
@@ -5431,8 +5462,8 @@ impl<'d> Converter<'d> {
             .map(|group| group.model() == crate::link::Model::Cmyk)
     }
 
-    /// Two sources are one profile by bytes (ISO 32000-2 §11.7.2, S1-50 C10: an event of the
-    /// kind only where the source profile changes).
+    /// Two sources are one profile by bytes (an event of the kind only where the source
+    /// profile changes).
     fn same_from(&self, a: &From, b: &From) -> bool {
         fn bytes<'a>(profiles: &'a Profiles, from: &'a From) -> Option<&'a [u8]> {
             match from {
@@ -5450,7 +5481,7 @@ impl<'d> Converter<'d> {
     }
 
     /// The target is an ICCBased CMYK group, not the plates nor a soft mask (ISO 32000-2
-    /// §11.7.2 (a), S1-50 C10).
+    /// §11.7.2 (a)).
     fn cie_cmyk_group(&self) -> bool {
         matches!(
             &self.target,
@@ -5462,14 +5493,14 @@ impl<'d> Converter<'d> {
         )
     }
 
-    /// `/All` in a group with its own space and in a mask (brief S1-29, R2; measurements §4, §5,
-    /// step 1): the alternate and the function do not apply. The process channels of the target are
-    /// the colour of its space 'full colourant': for additive ones (Gray, RGB) 1 − t, for CMYK t;
-    /// in a mask the gray 1 − t; in a nested mask group, by the model of its internal space
-    /// (measurement of step 1, `nest`). The value is by path T of the tone, for additive ones the
-    /// complement of frac to 100 %: cv(32760 − frac(t)) (measurement of step 1, `allpath`: path T
-    /// is 256 of 256 at the tones k/256, path K from 1 − t is 132–136). The colourants of a group
-    /// buffer are t by path T, as on the page (`research/23` §1.4); a mask has no spot colourants.
+    /// `/All` in a group with its own space and in a mask (measurements §4, §5, step 1): the
+    /// alternate and the function do not apply. The process channels of the target are the colour
+    /// of its space 'full colourant': for additive ones (Gray, RGB) 1 − t, for CMYK t; in a mask
+    /// the gray 1 − t; in a nested mask group, by the model of its internal space (measurement of
+    /// step 1, `nest`). The value is by path T of the tone, for additive ones the complement of
+    /// frac to 100 %: cv(32760 − frac(t)) (measurement of step 1, `allpath`: path T is 256 of 256
+    /// at the tones k/256, path K from 1 − t is 132–136). The colourants of a group buffer are t by
+    /// path T, as on the page; a mask has no spot colourants.
     fn evaluate_all(&mut self, t: f32, out: &mut Ink) -> Painted {
         let (additive, channels, spots) = match &self.target {
             Target::Process(group) => (group.additive(), group.channels(), !group.is_mask()),
@@ -5504,11 +5535,11 @@ impl<'d> Converter<'d> {
     ) -> Result<Prepared, Error> {
         let bytes = name.as_bytes();
         // `All` and `None` are painted by ISO 32000-2 §8.6.6.4 on every target without the
-        // alternate, whatever its kind (brief S1-252, R1; it replaces the S1-29 R2 refusal): the
-        // alternate is not prepared, the tint function is checked against its count only. S1-148
-        // D5 (measure `s1148` `b0_sepall05`, `b0_sepnone05`): a name cut at byte 0 to `All` is a
-        // spot colourant `All`; one cut to `None` is drawn through the alternate with no plate,
-        // on every device.
+        // alternate, whatever its kind: the alternate is not prepared, the tint function is
+        // checked against its count only. A name cut at byte 0 to `All` is a spot colourant
+        // `All`; one cut to `None` is drawn through the alternate with no plate, on every
+        // device.
+        //
         if !cut && (bytes == b"None" || bytes == b"All") {
             if let Err(refused) = self.tint(tint, 1, alternate.components(), SEPARATION_COUNTS)? {
                 return Ok(refused);
@@ -5535,14 +5566,14 @@ impl<'d> Converter<'d> {
         }
         // A mask has no spot colourants: everything goes through the alternate (measurement of step
         // 3, rule 8). On an RGB or gray device there is no named colourant at all, process ones
-        // too: Separation 'always reverts to the alternate colour space' (brief S1-71, R3; ISO
-        // 32000-2 §8.6.6.4).
+        // too: Separation 'always reverts to the alternate colour space' (ISO 32000-2 §8.6.6.4).
+        //
         if self.target.in_mask() || self.device_additive() {
             return Ok(through(leaf, function, false));
         }
-        // A process ink in a group with its own space goes through the alternate (brief S1-29, R1;
-        // ISO 32000-1 §11.7.3); in an ICCBased CMYK group it is the group's component (§11.7.2
-        // (a)).
+        // A process ink in a group with its own space goes through the alternate (ISO 32000-1
+        // §11.7.3); in an ICCBased CMYK group it is the group's component (§11.7.2 (a)).
+        //
         if process_plane(bytes).is_some()
             && let Some(standard) = self.process_by_alternate()
         {
@@ -5561,8 +5592,8 @@ impl<'d> Converter<'d> {
         };
         match target {
             Some(target) => {
-                // A named colorant is a device colorant (ISO 32000-2 §8.6.6.4; S1-50 C5c, ruling
-                // (A)): no link `cmyk` → `output` for Cyan…Black.
+                // A named colorant is a device colorant (ISO 32000-2 §8.6.6.4): no link `cmyk` →
+                // `output` for Cyan…Black.
                 Ok(Prepared::Direct(Box::new(Direct {
                     first: Vec::new(),
                     targets: vec![target],
@@ -5576,8 +5607,8 @@ impl<'d> Converter<'d> {
     }
 
     /// DeviceN (§2.2). Process components by [`ColorSpace::process_plane`]: names Cyan…Black
-    /// and, in an NChannel with a CMYK `/Process`, the `/Components` names by place (S1-50
-    /// C5b; ISO 32000-2 §8.6.6.5).
+    /// and, in an NChannel with a CMYK `/Process`, the `/Components` names by place (ISO
+    /// 32000-2 §8.6.6.5).
     fn device_n(
         &mut self,
         space: &ColorSpace,
@@ -5597,9 +5628,9 @@ impl<'d> Converter<'d> {
             && names.first().is_some_and(|name| name.as_bytes() == b"All")
             && !space.cut_name(0);
         let nothing = names.iter().all(|name| no_ink(name.as_bytes()));
-        // As for Separation `All` and `None` (brief S1-252, R1): no alternate. Every name `None`
-        // paints nothing (ISO 32000-2 §8.6.6.5); the name `All` is broken input that gs paints
-        // as a Separation `/All` (D2; the table cell `col.fill.devn_all`).
+        // As for Separation `All` and `None`: no alternate. Every name `None` paints nothing
+        // (ISO 32000-2 §8.6.6.5); the name `All` is broken input that gs paints as a Separation
+        // `/All` (D2; the table cell `col.fill.devn_all`).
         if all || nothing {
             let inputs = names.len();
             let counts = DEVICE_N_COUNTS;
@@ -5626,19 +5657,19 @@ impl<'d> Converter<'d> {
         if self.target.in_mask() {
             return Ok(through(leaf, function, false));
         }
-        // An RGB or grey device (brief S1-71, R3; ISO 32000-2 §8.6.6.5): DeviceN goes through the
-        // alternate; an NChannel with a CMYK `/Process`, or of spot colourants only without
-        // `/Process` (brief S1-200, D3), goes by components (mixed into the CMYK leaf, then the
-        // leaf to the device) if every non-process ink has a `/Colorants` entry (S1-43, R9), else
-        // through the alternate too. A CMYK `/Process` is the one check of parsing
-        // ([`ColorSpace::cmyk_process`], S1-50 C5b, A7).
+        // An RGB or grey device (ISO 32000-2 §8.6.6.5): DeviceN goes through the alternate; an
+        // NChannel with a CMYK `/Process`, or of spot colourants only without `/Process`, goes by
+        // components (mixed into the CMYK leaf, then the leaf to the device) if every non-process
+        // ink has a `/Colorants` entry, else through the alternate too. A CMYK `/Process` is the
+        // one check of parsing ([`ColorSpace::cmyk_process`]).
+        //
         let additive = self.device_additive();
         if additive && !space.cmyk_process() && !self.spots_only(space, names.len(), attributes)? {
             return Ok(through(leaf, function, false));
         }
         // At least one process name in a group with its own space — the whole space goes through
-        // the alternate, the spot colourants too (brief S1-29, R1; ISO 32000-1 §11.7.3; measurement
-        // §3).
+        // the alternate, the spot colourants too (ISO 32000-1 §11.7.3; measurement §3).
+        //
         let process = (0..names.len()).any(|index| space.process_plane(index).is_some());
         if !additive
             && process
@@ -5671,7 +5702,7 @@ impl<'d> Converter<'d> {
             targets.push(target);
         }
         // Without `/Process` the names Cyan…Black are device colorants, no link `cmyk` →
-        // `output` (§8.6.6.4; S1-50 C5c); with `/Process` its space links (C5b path).
+        // `output` (§8.6.6.4); with `/Process` its space links (C5b path).
         let process = match space {
             ColorSpace::DeviceN { process, .. } if !process.is_empty() => {
                 self.process_link(attributes)?
@@ -5696,12 +5727,12 @@ impl<'d> Converter<'d> {
     }
 
     /// An NChannel of spot colourants only, its `count` names without a process plane
-    /// ([`ColorSpace::process_plane`]), whose attributes have no `/Process` key (brief S1-200,
-    /// D3; ISO 32000-2 §8.6.6.5): on an RGB or grey device each component is a spot that is not on
-    /// the device, evaluated individually. The key is read as [`Self::process_link`] reads it,
-    /// whatever its value: a `/Process` naming no components is broken input (Table 71), not an
-    /// absent one, and so is a name Cyan…Black without `/Process` (Table 70); both keep the
-    /// alternate.
+    /// ([`ColorSpace::process_plane`]), whose attributes have no `/Process` key (ISO 32000-2
+    /// §8.6.6.5): on an RGB or grey device each component is a spot that is not on the device,
+    /// evaluated individually. The key is read as [`Self::process_link`] reads it, whatever its
+    /// value: a `/Process` naming no components is broken input (Table 71), not an absent one, and
+    /// so is a name Cyan…Black without `/Process` (Table 70); both keep the alternate.
+    ///
     fn spots_only(
         &mut self,
         space: &ColorSpace,
@@ -5721,11 +5752,11 @@ impl<'d> Converter<'d> {
         Ok(process.is_none())
     }
 
-    /// The function of the `/Colorants` entry of the colourant `name` (brief S1-43, R9, R10):
-    /// Separation with an alternate DeviceCMYK and a 1 → 4 function; otherwise `None`: the whole
-    /// space goes through the alternate (re-review M8). An entry that is a name reads as the value
-    /// the parse of `space` looked up for it ([`ColorSpace::held_colorant`]; brief S1-200, D2),
-    /// one level: no held value, or one that fails the same checks, gives `None`.
+    /// The function of the `/Colorants` entry of the colourant `name`: Separation with an
+    /// alternate DeviceCMYK and a 1 → 4 function; otherwise `None`: the whole space goes through
+    /// the alternate. An entry that is a name reads as the value the parse of `space` looked up
+    /// for it ([`ColorSpace::held_colorant`]), one level: no held value, or one that fails the
+    /// same checks, gives `None`.
     fn colorant_cmyk(
         &mut self,
         space: &ColorSpace,
@@ -5753,7 +5784,7 @@ impl<'d> Converter<'d> {
         let Some(entry) = self.key_of(&colorants, key.as_bytes())? else {
             return Ok(None);
         };
-        // S1-200 D2: a name entry held under the gs reading (S1-198 D1) reads as its value.
+        // A name entry held under the gs reading reads as its value.
         let entry = match node_object(&entry).and_then(Object::as_name) {
             Some(_) => match space.held_colorant(&key) {
                 Some(held) => Node::Value(held.clone()),
@@ -5846,7 +5877,7 @@ const PROFILE_NOT_STREAM: &str = "the profile is not a stream";
 /// of a JPX image without `/ColorSpace` (ISO 32000-2 §7.4.9: the `colr` profile, sRGB, the gray of
 /// the sRGB curve). The content stream never gives an ICCBased profile as an inline object (its
 /// profile is a stream, ISO 32000-2 Table 65), so the bytes ride in [`Src::Inline`] as a string;
-/// the converter reads them as it reads a profile stream, without a `/Range` (S1-280 P3 M4).
+/// the converter reads them as it reads a profile stream, without a `/Range`.
 pub fn held_profile(bytes: &[u8]) -> Src {
     Src::Inline(Object::Str(bytes.to_vec()))
 }
@@ -5867,24 +5898,24 @@ fn held_bytes(space: &ColorSpace) -> usize {
 const PROFILE_REFUSED: &str = "the profile does not open";
 
 /// The `/Alternate` of an ICCBased space of `n` components the engine takes when it cannot use
-/// the profile (S1-50 C7; ISO 32000-2 8.6.5.5, Table 66): any space but Pattern with `n`
-/// components.
+/// the profile (ISO 32000-2 8.6.5.5, Table 66): any space but Pattern with `n` components.
+///
 fn usable_alternate(n: u8, alternate: Option<&ColorSpace>) -> Option<&ColorSpace> {
     alternate.filter(|space| {
         !matches!(space, ColorSpace::Pattern { .. }) && space.components() == usize::from(n)
     })
 }
 
-/// An ICCBased profile, read (S1-50 C7): a leaf or a refusal, or not processed.
+/// An ICCBased profile, read: a leaf or a refusal, or not processed.
 enum Profiled {
     Prepared(Prepared),
     Alternate(NotProcessed),
 }
 
-/// Why an ICCBased profile is not processed (S1-50 C7): `ranges` — the ICCBased `/Range`;
-/// `counted` — count C7 even for a Device `/Alternate` (version ≥ 5, class, link, a stream
-/// that does not read); `invalid` — invalid input (no stream, the stream does not read,
-/// lcms refuses the profile).
+/// Why an ICCBased profile is not processed: `ranges` — the ICCBased `/Range`; `counted` —
+/// count C7 even for a Device `/Alternate` (version ≥ 5, class, link, a stream that does
+/// not read); `invalid` — invalid input (no stream, the stream does not read, lcms refuses
+/// the profile).
 struct NotProcessed {
     ranges: Vec<(f32, f32)>,
     why: &'static str,
@@ -5893,9 +5924,9 @@ struct NotProcessed {
 }
 
 /// Clamp to `first`, then to the range of the leaf: one clamp to `first` clamped into the
-/// leaf range (S1-50 C7, ISO 32000-2 Table 65: the ICCBased range, then the alternate's).
-/// Unit inputs and the a, b ranges of Lab compose; a Separation, DeviceN or Indexed
-/// alternate clamps its components to `first` before its own range.
+/// leaf range (the ICCBased range, then the alternate's). Unit inputs and the a, b ranges
+/// of Lab compose; a Separation, DeviceN or Indexed alternate clamps its components to
+/// `first` before its own range.
 fn clamp_first(prepared: Prepared, first: &[(f32, f32)]) -> Prepared {
     let compose = |(lo, hi): (f32, f32), (a, b): (f32, f32)| (lo.clamp(a, b), hi.clamp(a, b));
     match prepared {
@@ -5936,7 +5967,7 @@ fn clamp_first(prepared: Prepared, first: &[(f32, f32)]) -> Prepared {
 }
 
 /// `held` ranges after the outer ICCBased ranges `first`: clamp to `first`, then to `held`
-/// (a chain of not processed ICCBased spaces, S1-50 C7).
+/// (a chain of not processed ICCBased spaces).
 fn compose_first(held: &mut Vec<(f32, f32)>, first: &[(f32, f32)]) {
     if held.is_empty() {
         *held = first.to_vec();
@@ -5949,7 +5980,7 @@ fn compose_first(held: &mut Vec<(f32, f32)>, first: &[(f32, f32)]) {
     }
 }
 
-/// Components clamped to the ranges `first` (S1-50 C7); `first` empty — as they are.
+/// Components clamped to the ranges `first`; `first` empty — as they are.
 fn clamped_first<'a>(
     components: &'a [f32],
     first: &[(f32, f32)],
@@ -5984,8 +6015,8 @@ fn gray_tone(components: &[f32]) -> f32 {
     if g.is_nan() { 0.0 } else { g.clamp(0.0, 1.0) }
 }
 
-/// DeviceCMYK → gray by ISO 32000-2 §10.4.2.3: gray = 1 − min(1, 0.3c + 0.59m + 0.11y + k) (brief
-/// S1-50, interpretation 10; the components are clamped to [0, 1], NaN — 0).
+/// DeviceCMYK → gray by ISO 32000-2 §10.4.2.3: gray = 1 − min(1, 0.3c + 0.59m + 0.11y + k) (the
+/// components are clamped to [0, 1], NaN — 0).
 fn cmyk_gray(components: &[f32]) -> f32 {
     let c = |k: usize| {
         let v = components.get(k).copied().unwrap_or(0.0);
@@ -6010,6 +6041,29 @@ fn array_len(node: &Node) -> Option<usize> {
     match node_object(node) {
         Some(Object::Array(items)) => Some(items.len()),
         _ => None,
+    }
+}
+
+/// The answer of [`Converter::shade_quiet`] for a prepared space on `target`; `own`: the plates
+/// have no blending space of their own ([`Converter::planes_near`]).
+fn prepared_quiet(prepared: &Prepared, flag: bool, target: &Target, own: bool) -> bool {
+    let leaf = |leaf: &Leaf| {
+        matches!(leaf.family, Family::Cmyk { device: true, .. })
+            && match target {
+                Target::Planes => matches!(leaf.way, Way::Identity) && own,
+                Target::MaskGray => true,
+                _ => false,
+            }
+    };
+    match prepared {
+        Prepared::Leaf(own) => leaf(own),
+        Prepared::Direct(direct) => {
+            direct.mix.is_none() && direct.process.is_none() && matches!(target, Target::Planes)
+        }
+        Prepared::Alternate(alternate) => {
+            !flag && !alternate.standard && alternate.function.quiet_unit() && leaf(&alternate.leaf)
+        }
+        _ => false,
     }
 }
 

@@ -1,4 +1,4 @@
-//! The operator records and an edit in a foreign transaction (brief S1-43, R12: `operators`,
+//! The operator records and an edit in a foreign transaction (`operators`,
 //! `Rewrite::prepare` / `Prepared::commit`).
 mod common;
 
@@ -217,7 +217,7 @@ fn prepare_commit_equals_apply() {
 }
 
 /// A stream record in a transaction changes the data of the **current** value: an edit of the form
-/// dictionary (direct `/Resources`) earlier in the same transaction is kept (repeated review S2).
+/// dictionary (direct `/Resources`) earlier in the same transaction is kept.
 #[test]
 fn commit_keeps_dictionary_edited_in_transaction() {
     let mut doc = open(&form_file());

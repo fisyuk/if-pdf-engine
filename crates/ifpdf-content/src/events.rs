@@ -11,8 +11,8 @@ use crate::image::Image;
 use crate::matrix::Matrix;
 use crate::state::{Alpha, Clip, FillRule, GState, Group, Overprint, Path, SoftMask};
 
-/// The stream that holds the place (brief S1-12, item 6): part `i` of the `/Contents` array with
-/// its object, or the stream of an object: a form, a cell, a glyph, `/AP`, a mask group.
+/// The stream that holds the place: part `i` of the `/Contents` array with its object, or the
+/// stream of an object: a form, a cell, a glyph, `/AP`, a mask group.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub enum StreamRef {
     Contents { part: u32, id: ObjId },
@@ -70,16 +70,16 @@ pub trait Sink {
     fn leave(&mut self, scope: &Scope<'_>) {
         let _ = scope;
     }
-    /// The outcome of a resource search by name (brief S1-44, the coordinator's decisions on the
-    /// resource search): the interpreter reports every search, successful and refused.
+    /// The outcome of a resource search by name: the interpreter reports every search,
+    /// successful and refused.
     fn lookup(&mut self, lookup: &Lookup<'_>) {
         let _ = lookup;
     }
-    /// The width of the code `code` from the font program (brief S1-18, R7; `research/25` §13,
-    /// §12.4), where the PDF has no widths or they are dropped: `w0` in thousandths of the text
-    /// unit, like `/Widths`. `None` means no answer: the positions up to the new line are unknown.
-    /// `hidden` is a glyph of hidden content (§8.11.3.1): a model refusal in the program is not a
-    /// page error but `None`, the position does not move (short repeated review, N2).
+    /// The width of the code `code` from the font program, where the PDF has no widths or they are
+    /// dropped: `w0` in thousandths of the text unit, like `/Widths`. `None` means no answer: the
+    /// positions up to the new line are unknown. `hidden` is a glyph of hidden content
+    /// (§8.11.3.1): a model refusal in the program is not a page error but `None`, the position
+    /// does not move.
     fn width(&mut self, font: &Arc<Font>, code: u32, hidden: bool) -> Option<f64> {
         let _ = (font, code, hidden);
         None
@@ -87,19 +87,19 @@ pub trait Sink {
 
     /// FontMatrix·(1, 0) of a Type 1 or CFF program of a simple font (a, b as `f32`): for such
     /// programs gs carries the `/Widths` width through k = 0.001/|FontMatrix·(1, 0)|, and
-    /// FontMatrix is the length of the vector, both components (`research/25` §13, §26.1;
-    /// measurement S1-18, step 6). `None`: the program is not Type 1 or CFF, or unknown: the width
-    /// is W·0.001.
+    /// FontMatrix is the length of the vector, both components. `None`: the program is not Type 1
+    /// or CFF, or unknown: the width is W·0.001.
+    ///
     fn font_matrix(&mut self, font: &Arc<Font>) -> Option<[f32; 2]> {
         let _ = font;
         None
     }
 
     /// FontMatrix·(1, 0) of the Type 1 substitute program of a non-embedded simple font whose
-    /// widths come from the program (a, b as `f32`; brief S1-168, D8): with (0.001, 0), gs
-    /// advances such a glyph by trunc(256·W·C), C = f32(FontMatrix × M), W the program width in
-    /// font units (`research/37` §2.1). `None`: another program kind, an embedded program, or
-    /// unknown; the width then goes as f32(W/1000) through M.
+    /// widths come from the program (a, b as `f32`): with (0.001, 0), gs advances such a glyph
+    /// by trunc(256·W·C), C = f32(FontMatrix × M), W the program width in font units. `None`:
+    /// another program kind, an embedded program, or unknown; the width then goes as
+    /// f32(W/1000) through M.
     fn substitute_type1(&mut self, font: &Arc<Font>) -> Option<[f32; 2]> {
         let _ = font;
         None
@@ -107,17 +107,17 @@ pub trait Sink {
 
     /// The matrix M = FD × CIDFont (the linear part xx, xy, yx, yy as `f32`) of the glyph of the
     /// code `code` of a Type0 with a CIDFontType0 (CFF) program: gs carries the `/W` width back
-    /// through M⁻¹ and forward by the symbol matrix M × S (`research/25` §25.1). `None`:
-    /// CIDFontType2, the program is unknown or not CFF: the width is W/1000 through S (§12.4).
+    /// through M⁻¹ and forward by the symbol matrix M × S. `None`: CIDFontType2, the program is
+    /// unknown or not CFF: the width is W/1000 through S (§12.4).
     fn cid_matrix(&mut self, font: &Arc<Font>, code: u32) -> Option<[f32; 4]> {
         let _ = (font, code);
         None
     }
-    /// The tiles of the cell of a tiling pattern after drawing (brief S1-49, part 3, rule 1): the
-    /// sink (the device) knows the grid and answers with the number of tiles in drawing order; each
-    /// is then given by [`Sink::tile`], without a list in memory (at the limit of 2²⁴ tiles the
-    /// list would take more than a gigabyte). `None`: one execution of the cell with the CTM of the
-    /// pattern and the `BBox` clip, as without tiles.
+    /// The tiles of the cell of a tiling pattern after drawing: the sink (the device) knows the
+    /// grid and answers with the number of tiles in drawing order; each is then given by
+    /// [`Sink::tile`], without a list in memory (at the limit of 2²⁴ tiles the list would take more
+    /// than a gigabyte). `None`: one execution of the cell with the CTM of the pattern and the
+    /// `BBox` clip, as without tiles.
     fn tiles(&mut self, tiling: &Tiling<'_>) -> Option<usize> {
         let _ = tiling;
         None
@@ -130,18 +130,18 @@ pub trait Sink {
     }
     /// After the last tile of the answer of [`Sink::tiles`] (or of the previous `tiles_again`):
     /// more tiles of the same cell, the numbers again from 0; `None` or 0 means the cell is over.
-    /// So the sink, having executed the sample of the cell once (brief S1-49, part 3, rule 7), can
-    /// go on to the tiles one by one; the number goes into the `tiles` limit, as with
-    /// [`Sink::tiles`].
+    /// So the sink, having executed the sample of the cell once, can go on to the tiles one by
+    /// one; the number goes into the `tiles` limit, as with [`Sink::tiles`].
+    ///
     fn tiles_again(&mut self) -> Option<usize> {
         None
     }
-    /// The box the glyph images of `glyphs` mark (S1-171 P2, the text of own appearances): each
-    /// glyph drawn by the sink's own glyph placement at its gs chain, which the caller gives in a
-    /// space of [`crate::MARK_PPI`] with no page matrix (the y axis down,
-    /// [`crate::marking_glyphs`]); the union of a bitmap's pixel box and of an outline's path box,
-    /// `[x0, y0, x1, y1]` in the pixels of that space. `None`: the sink measures nothing (the
-    /// default), or no glyph marks anything.
+    /// The box the glyph images of `glyphs` mark: each glyph drawn by the sink's own glyph
+    /// placement at its gs chain, which the caller gives in a space of [`crate::MARK_PPI`] with no
+    /// page matrix (the y axis down, [`crate::marking_glyphs`]); the union of a bitmap's pixel box
+    /// and of an outline's path box, `[x0, y0, x1, y1]` in the pixels of that space. `None`: the
+    /// sink measures nothing (the default), or no glyph marks anything.
+    ///
     fn marked(&mut self, font: &Arc<Font>, glyphs: &[Glyph]) -> Option<[f64; 4]> {
         let _ = (font, glyphs);
         None
@@ -161,10 +161,10 @@ pub trait Sink {
         false
     }
 
-    /// Whether the sink draws what gs draws for a Type 0 font whose CMap is broken input (S1-296
-    /// P2): `true` gives it the stand-in of a `Tf` whose CMap is unknown ([`Font::stands_in`]) and
-    /// the font of a CMap stream without any mapping read as codes of 4 bytes, each CID 0. `false`,
-    /// the default, is for a consumer that judges the document's own font: both stay a refusal
+    /// Whether the sink draws what gs draws for a Type 0 font whose CMap is broken input: `true`
+    /// gives it the stand-in of a `Tf` whose CMap is unknown ([`Font::stands_in`]) and the font of a
+    /// CMap stream without any mapping read as codes of 4 bytes, each CID 0. `false`, the default,
+    /// is for a consumer that judges the document's own font: both stay a refusal
     /// ([`Font::cmap_fault`]). A sink that wraps another forwards; one that feeds two asks its lead.
     fn draws_broken_cmaps(&self) -> bool {
         false
@@ -182,16 +182,16 @@ pub trait Sink {
         let _ = record;
     }
 
-    /// A form region of the page (brief S1-261, D2), only under
-    /// [`crate::Interpreter::set_census_forms`]: the `Do` of a form and an annotation's `/AP`
-    /// appearance stream, entered or skipped as a repeat; no other region sends it.
+    /// A form region of the page, only under [`crate::Interpreter::set_census_forms`]: the
+    /// `Do` of a form and an annotation's `/AP` appearance stream, entered or skipped as a
+    /// repeat; no other region sends it.
     fn form_region(&mut self, region: &FormRegion<'_>) {
         let _ = region;
     }
 
     /// A level pushed on the run's marked content stack (`BMC`, `BDC`, the gs marks), only under
-    /// [`crate::Interpreter::set_census_forms`] (brief S1-261, D2): `Some` for a `BDC /OC` whose
-    /// property the run evaluated.
+    /// [`crate::Interpreter::set_census_forms`]: `Some` for a `BDC /OC` whose property the run
+    /// evaluated.
     fn oc_mark(&mut self, oc: Option<OcValue<'_>>) {
         let _ = oc;
     }
@@ -225,8 +225,8 @@ pub struct Tiling<'r> {
     pub then_stroke: bool,
 }
 
-/// Transparency in the pattern resources, whether the cell uses them or not (brief S1-49, part 3,
-/// step 0, item 4: `docs/tasks/S1-49/measurements.md`, 'Predicate').
+/// Transparency in the pattern resources, whether the cell uses them or not.
+///
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CellTransparency {
     /// Class A: none (empty, `op`, `/BM /Normal /ca 1`, a nested pattern).
@@ -249,8 +249,8 @@ pub struct Tile {
     /// clips the tile.
     pub bbox_clip: bool,
     /// The initial `ca`, `CA` of the cell; `None` is 1 (ISO 32000-2 §11.6.7: the cell does not
-    /// inherit the transparency parameters). Otherwise only by the gs mode rule (brief S1-49, part
-    /// 3, the `tiling_inherit_alpha` entry).
+    /// inherit the transparency parameters). Otherwise only by the gs mode rule.
+    ///
     pub alpha: Option<(f64, f64)>,
 }
 
@@ -300,8 +300,8 @@ pub struct Lookup<'r> {
     /// name; for the page step and for 'not found', 0. A search in one dictionary (`/DefaultRGB`,
     /// `/DefaultGray`, `/DefaultCMYK` of the stream at every substitution, at entry and in the gs
     /// chain, and the `/DA` font of a widget at the page) sends the frame of that dictionary also
-    /// on a miss: the result does not depend on the callers (fourth review of the edits of part 1a,
-    /// C2).
+    /// on a miss: the result does not depend on the callers.
+    ///
     pub frame: usize,
 }
 
@@ -315,15 +315,15 @@ pub struct Paint<'r> {
     /// rest, one.
     pub spans: &'r [Span],
     pub resources: &'r Resources<'r>,
-    /// The layers in effect, under [`crate::Interpreter::set_census_layers`] (brief S1-259 P2,
-    /// D3); `None` without it.
+    /// The layers in effect, under [`crate::Interpreter::set_census_layers`]; `None` without
+    /// it.
     pub layers: Option<PaintLayers<'r>>,
 }
 
-/// The optional content in effect at a paint (brief S1-259 P2, D3, D4): the groups of every `BDC
-/// /OC` open on the run's marked content stack whose property the run evaluated, of every form
-/// frame being run, of an image XObject's own `/OC` for its paint, and of an annotation and its
-/// appearance stream; pattern cells, Type 3 glyphs and soft mask groups add none.
+/// The optional content in effect at a paint: the groups of every `BDC /OC` open on the run's
+/// marked content stack whose property the run evaluated, of every form frame being run, of an
+/// image XObject's own `/OC` for its paint, and of an annotation and its appearance stream;
+/// pattern cells, Type 3 glyphs and soft mask groups add none.
 #[derive(Clone, Copy, Debug)]
 pub struct PaintLayers<'r> {
     /// The groups an OCG or an OCMD of those entries names (`ifpdf_model::Layers::members`),
@@ -452,7 +452,7 @@ pub enum PaintKind<'r> {
         stroke: bool,
         clip: Option<FillRule>,
     },
-    /// A batch of the glyphs of one showing, at most 65 536 (brief S1-12, item 2).
+    /// A batch of the glyphs of one showing, at most 65 536.
     Text {
         font: &'r Arc<Font>,
         glyphs: &'r [Glyph],
@@ -492,7 +492,7 @@ pub enum Scope<'r> {
         records_only: bool,
     },
     /// A Type 3 glyph, at every showing of a glyph. `render` is the `Tr` mode of the showing: in
-    /// mode 3 the renderer skips the glyph (`research/25` §11.3; brief S1-18, R10).
+    /// mode 3 the renderer skips the glyph.
     Glyph {
         font: &'r Value,
         code: u32,
@@ -503,18 +503,18 @@ pub enum Scope<'r> {
     /// A soft mask group, at `gs`.
     SoftMask {
         /// The mask of the state: the same `Arc` as [`GState::soft_mask`] of the drawings after
-        /// `gs` (by it the painter finds the built mask and learns that no one holds it any more;
-        /// brief S1-20, R8, R12).
+        /// `gs` (by it the painter finds the built mask and learns that no one holds it any
+        /// more).
         mask: &'r Arc<SoftMask>,
         /// The matrix of the mask form × the CTM at the moment of `gs`, and the `/BBox` of the
-        /// form: the frame of the mask (§8.2 `research/27`).
+        /// form: the frame of the mask.
         matrix: Matrix,
         bbox: Rect,
-        /// The clip of the caller at the moment of `gs`: the frame of the mask is `BBox` ∩ it (§8.2
-        /// `research/27`).
+        /// The clip of the caller at the moment of `gs`: the frame of the mask is `BBox` ∩ it.
+        ///
         clip: &'r Arc<Clip>,
-        /// The `/Group` of the mask form; if absent, gs does not build the mask (R8 of brief
-        /// S1-20).
+        /// The `/Group` of the mask form; if absent, gs does not build the mask.
+        ///
         group: Option<&'r Group>,
     },
     Annotation {
@@ -523,9 +523,9 @@ pub enum Scope<'r> {
     },
 }
 
-/// A form region of the run (brief S1-261, D2): the `Do` of a form or an annotation's `/AP`
-/// appearance stream, sent right after its entry, or in place of `enter` and `leave` for a region
-/// the run skips as a repeat.
+/// A form region of the run: the `Do` of a form or an annotation's `/AP` appearance stream, sent
+/// right after its entry, or in place of `enter` and `leave` for a region the run skips as a
+/// repeat.
 #[non_exhaustive]
 #[derive(Debug)]
 pub struct FormRegion<'r> {
@@ -544,8 +544,8 @@ pub struct FormRegion<'r> {
     pub oc: &'r [OcValue<'r>],
 }
 
-/// An `/OC` value the run evaluated (brief S1-261, D2), whatever its answer; an `/OC` that is not
-/// a dictionary (drawn, not evaluated) gives none.
+/// An `/OC` value the run evaluated, whatever its answer; an `/OC` that is not a dictionary
+/// (drawn, not evaluated) gives none.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug)]
 pub struct OcValue<'r> {
@@ -595,7 +595,7 @@ pub struct Outer {
     pub occurrence: u64,
 }
 
-/// The state of the caller at the moment of `Do` of the form (R3 item 2 of brief S1-20).
+/// The state of the caller at the moment of `Do` of the form.
 #[derive(Clone, Debug)]
 pub struct Caller {
     /// `ca`, `CA`, `AIS`.
@@ -606,9 +606,9 @@ pub struct Caller {
     pub overprint: Overprint,
 }
 
-/// S1-215 P4 (C): the owned form of an [`Operator`] that the render store keeps (a prepared
-/// page), without its state: the page holds
-/// the state beside it ([`crate::GStateOwned`]) and binds it at replay.
+/// The owned form of an [`Operator`] that the render store keeps (a prepared page), without
+/// its state: the page holds the state beside it ([`crate::GStateOwned`]) and binds it at
+/// replay.
 #[doc(hidden)]
 #[derive(Clone, Debug)]
 pub struct OperatorOwned {
@@ -620,7 +620,7 @@ pub struct OperatorOwned {
 }
 
 impl Operator<'_> {
-    /// S1-215 P4 (C): the owned form of the operator, its state aside ([`OperatorOwned`]).
+    /// The owned form of the operator, its state aside ([`OperatorOwned`]).
     #[doc(hidden)]
     pub fn owned(&self) -> OperatorOwned {
         OperatorOwned {
@@ -634,7 +634,7 @@ impl Operator<'_> {
 }
 
 impl OperatorOwned {
-    /// S1-215 P4 (C): the operator in the state `state`.
+    /// The operator in the state `state`.
     #[doc(hidden)]
     pub fn operator<'r>(&'r self, state: &'r GState<'r>) -> Operator<'r> {
         Operator {
@@ -648,8 +648,8 @@ impl OperatorOwned {
     }
 }
 
-/// S1-215 P4 (C): the owned form of a [`PaintKind`] that the render store keeps (a prepared
-/// page).
+/// The owned form of a [`PaintKind`] that the render store keeps (a prepared page).
+///
 #[doc(hidden)]
 #[derive(Clone, Debug)]
 pub enum PaintKindOwned {
@@ -670,10 +670,10 @@ pub enum PaintKindOwned {
     },
 }
 
-/// S1-215 P4 (C): the owned form of a [`Paint`] that the render store keeps (a prepared
-/// page), without its state and resources: the
-/// page holds the state beside it, and a replay binds the page's resources (the render reads
-/// none).
+/// The owned form of a [`Paint`] that the render store keeps (a prepared page), without its
+/// state and resources: the page holds the state beside it, and a replay binds the page's
+/// resources (the render reads none).
+///
 #[doc(hidden)]
 #[derive(Clone, Debug)]
 pub struct PaintOwned {
@@ -683,7 +683,7 @@ pub struct PaintOwned {
 }
 
 impl Paint<'_> {
-    /// S1-215 P4 (C): the owned form of the drawing, its state and resources aside
+    /// The owned form of the drawing, its state and resources aside
     /// ([`PaintOwned`]).
     #[doc(hidden)]
     pub fn owned(&self) -> PaintOwned {
@@ -718,7 +718,7 @@ impl Paint<'_> {
 }
 
 impl PaintOwned {
-    /// S1-215 P4 (C): the drawing in the state `state` with the resources `resources`.
+    /// The drawing in the state `state` with the resources `resources`.
     #[doc(hidden)]
     pub fn paint<'r>(&'r self, state: &'r GState<'r>, resources: &'r Resources<'r>) -> Paint<'r> {
         let kind = match &self.kind {
@@ -748,8 +748,8 @@ impl PaintOwned {
     }
 }
 
-/// S1-215 P4 (C): the owned form of a [`Scope`] that the render store keeps (a prepared
-/// page).
+/// The owned form of a [`Scope`] that the render store keeps (a prepared page).
+///
 #[doc(hidden)]
 #[derive(Clone, Debug)]
 pub enum ScopeOwned {
@@ -790,7 +790,7 @@ pub enum ScopeOwned {
 }
 
 impl Scope<'_> {
-    /// S1-215 P4 (C): the owned form of the region ([`ScopeOwned`]).
+    /// The owned form of the region ([`ScopeOwned`]).
     #[doc(hidden)]
     pub fn owned(&self) -> ScopeOwned {
         match self {
@@ -856,7 +856,7 @@ impl Scope<'_> {
 }
 
 impl ScopeOwned {
-    /// S1-215 P4 (C): the region as the sink takes it.
+    /// The region as the sink takes it.
     #[doc(hidden)]
     pub fn scope(&self) -> Scope<'_> {
         match self {
@@ -921,8 +921,8 @@ impl ScopeOwned {
     }
 }
 
-/// S1-215 P4 (C): the owned form of a [`Tiling`] that the render store keeps (a prepared
-/// page).
+/// The owned form of a [`Tiling`] that the render store keeps (a prepared page).
+///
 #[doc(hidden)]
 #[derive(Clone, Debug)]
 pub struct TilingOwned {
@@ -939,7 +939,7 @@ pub struct TilingOwned {
 }
 
 impl Tiling<'_> {
-    /// S1-215 P4 (C): the owned form of the tiling ([`TilingOwned`]).
+    /// The owned form of the tiling ([`TilingOwned`]).
     #[doc(hidden)]
     pub fn owned(&self) -> TilingOwned {
         TilingOwned {
@@ -958,7 +958,7 @@ impl Tiling<'_> {
 }
 
 impl TilingOwned {
-    /// S1-215 P4 (C): the tiling as the sink takes it.
+    /// The tiling as the sink takes it.
     #[doc(hidden)]
     pub fn tiling(&self) -> Tiling<'_> {
         Tiling {

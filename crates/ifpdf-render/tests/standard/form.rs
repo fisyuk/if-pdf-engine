@@ -1,7 +1,7 @@
-//! Pages of the `form.` rows (brief S1-263 P3-5): a form whose `/Group` has `/S` other than
-//! `/Transparency` defines no transparency group (ISO 32000-2 Table 94), so it is drawn as the form
-//! without `/Group`, in the state of its `Do` (`pd_gr_ca` of
-//! `docs/tasks/S1-263/method/p3_pages.py`).
+//! Pages of the `form.` rows: a form whose `/Group` has `/S` other than `/Transparency` defines no
+//! transparency group (ISO 32000-2 Table 94), so it is drawn as the form without `/Group`, in the
+//! state of its `Do`.
+//!
 
 use crate::common::stream;
 use crate::{Objs, Page, page};

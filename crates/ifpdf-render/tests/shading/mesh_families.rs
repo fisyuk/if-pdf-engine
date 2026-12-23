@@ -1,8 +1,8 @@
-//! The own families of A3 S1-19, part 3 (the brief, 'Own families'): F is type 1, S is meshes 4–7,
-//! O is mesh and type 1 errors, Ts is colour spaces on types 4 and 6. The seeds, ranges and the
-//! number of cases are fixed by this file before the first comparison with gs; pages of 100 × 100
-//! pt, resolutions 72, 150, 300, 600 ppi. The 'smooth colour' expectation is with the R12 twin (the
-//! same geometry with solid colours) and a page without shading (M in gs).
+//! F is type 1, S is meshes 4–7, O is mesh and type 1 errors, Ts is colour spaces on types 4 and 6.
+//! The seeds, ranges and the number of cases are fixed by this file before the first comparison
+//! with gs; pages of 100 × 100 pt, resolutions 72, 150, 300, 600 ppi. The 'smooth colour'
+//! expectation is with the R12 twin (the same geometry with solid colours) and a page without
+//! shading (M in gs).
 // The angle range is the literal 6.28, fixed before the first comparison with gs (as in
 // `families.rs`).
 #![allow(clippy::approx_constant)]
@@ -103,8 +103,8 @@ pub(crate) fn clip(rng: &mut Rng) -> String {
 }
 
 /// F: type 1 (20): `Matrix` with rotation and scaling, `Domain`, a clip, type 4 functions; every
-/// fifth is a table function with two inputs (kind F1, S1-28: 'smooth colour', like the other type
-/// 1).
+/// fifth is a table function with two inputs (kind F1).
+///
 fn f() -> Vec<Case> {
     let mut rng = Rng(SEED_F);
     let mut out = Vec::new();
@@ -163,7 +163,7 @@ fn f() -> Vec<Case> {
                 ),
                 &data,
             );
-            // Kind F1 (S1-28, R3): 'smooth colour', like the other type 1.
+            // Kind F1: 'smooth colour', like the other type 1.
             out.push(smooth(
                 name,
                 (&env, ""),
@@ -535,8 +535,8 @@ fn tri_t(c: [f64; 3]) -> Vec<Record> {
         .collect()
 }
 
-/// O: mesh and type 1 errors (29): the rules of `research/26` §2 and the R8 kinds by step 0
-/// (`measurements.md` §1, Zh, M, Z2).
+//
+//
 fn o() -> Vec<Case> {
     let refuse = || Expect::NotReady("Ilya");
     let cmyk4 = Mesh {
@@ -639,7 +639,7 @@ fn o() -> Vec<Case> {
         true,
     ));
     // A mesh on `/ColorSpace /Pattern` (Zh22): Table 77 excludes it; gs paints nothing, the
-    // operator takes only its object (brief S1-252 P3d, D2; P3h H9): matched with gs, blank.
+    // operator takes only its object (P3h H9): matched with gs, blank.
     let pattern = Mesh {
         space: "/Pattern".into(),
         ..cmyk4.clone()
@@ -658,8 +658,8 @@ fn o() -> Vec<Case> {
         true,
     ));
     // Silently (M18): an empty stream gives nothing. A mesh with a function and a `Decode` without
-    // a `t` pair is drawn with `t` = 0 (S1-309 measure `p1b`, `t_fn_z`; `pdf.content`): C0 is not
-    // white, a blank page is no match.
+    // a `t` pair is drawn with `t` = 0 (`pdf.content`): C0 is not white, a blank page is no match.
+    //
     list.push((one(cmyk4.stream(&[]), &[]), Expect::Match, false));
     let mf = Mesh {
         xy: XY,
@@ -674,11 +674,11 @@ fn o() -> Vec<Case> {
         Expect::Match,
         false,
     ));
-    // Type 5 (`measurements.md`, 'Part 3'): an incomplete last row gives 'error in shading', the
-    // full rows are drawn and the vertices read, up to the first missing one, which is that of the
-    // row above (S1-309 measure `p1b`, `cut_*_st`; smooth colour: gs itself draws the completed
-    // lattice up to 2 levels apart); data shorter than a row: the same, empty; one row: silently
-    // empty.
+    // Type 5: an incomplete last row gives 'error in shading', the full rows are drawn and the
+    // vertices read, up to the first missing one, which is that of the row above (smooth colour:
+    // gs itself draws the completed lattice up to 2 levels apart); data shorter than a row: the
+    // same, empty; one row: silently empty.
+    //
     let m5 = Mesh {
         xy: XY,
         extra: " /VerticesPerRow 3".into(),
@@ -699,10 +699,10 @@ fn o() -> Vec<Case> {
     list.push((one(m5.stream(&lattice), &[]), cut, false));
     list.push((one(m5.stream(&[row(10.0, 2)]), &[]), refuse(), true));
     list.push((one(m5.stream(&[row(10.0, 3)]), &[]), Expect::Match, false));
-    // Indexed (`measurements.md`, 'Part 3'): with a `Function`, a parse error, empty (ISO 32000-2
-    // §8.7.4.4 'shall not': not drawn, brief S1-252, D3, D2, as gs); an index
-    // outside the table gives 'error in shading': in the first triangle empty, in the second the
-    // first one is drawn.
+    // Indexed: with a `Function`, a parse error, empty (ISO 32000-2 §8.7.4.4 'shall not': not
+    // drawn); an index outside the table gives 'error in shading': in the first triangle empty,
+    // in the second the first one is drawn.
+    //
     let indexed = Mesh {
         space: "[/Indexed /DeviceCMYK 2 <00000000 FF000000 00FF0000>]".into(),
         bpcm: 8,

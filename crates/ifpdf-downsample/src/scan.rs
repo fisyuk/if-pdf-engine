@@ -1,4 +1,4 @@
-//! Drawings pass (brief S1-56, P2, step 2; T1, T14, T15).
+//! Drawings pass (T1, T14, T15).
 //!
 //! `Interpreter::run` over all pages with printed annotations; for each image — the matrices of its
 //! drawings (a, b, c, d with `UserUnit`), from them — the smallest resolution for any dimensions

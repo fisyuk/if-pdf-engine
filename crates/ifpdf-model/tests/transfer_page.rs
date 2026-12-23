@@ -1,5 +1,5 @@
-//! Page transfer (brief S1-35, A2): dictionary, tree, annotations, the R4 set, references,
-//! destinations, structure, determinism.
+//! Page transfer: dictionary, tree, annotations, the R4 set, references, destinations,
+//! structure, determinism.
 use ifpdf_cos::testing::flat;
 use ifpdf_model::{
     Body, Bytes, Dict, Document, ErrorKind, Limits, Name, ObjId, Object, SaveOptions, Transfer,
@@ -132,9 +132,9 @@ fn page_dict_and_inherited_attributes() {
 
 /// A2 'dictionary': a target node chain with `/CropBox` and `/Rotate` does not apply; without
 /// resources — `<< >>`.
-/// T6 (S1-103 P4): a page whose own `/Rotate`, `/MediaBox`, `/Resources` are null, under a node
-/// whose `/CropBox` refers to a free entry, moves into a flat target with the values it reads in
-/// the source; its copy holds no null and no reference to a missing object for these keys.
+/// A page whose own `/Rotate`, `/MediaBox`, `/Resources` are null, under a node whose `/CropBox`
+/// refers to a free entry, moves into a flat target with the values it reads in the source; its
+/// copy holds no null and no reference to a missing object for these keys.
 #[test]
 fn page_past_passed_entries() {
     let source = doc(&[
@@ -477,9 +477,9 @@ fn action(target: &Document, annot: &Object) -> Option<Object> {
     dict(target, annot.as_ref_id().unwrap()).get(b"A").cloned()
 }
 
-/// Fields in a page transfer by the engine (S1-63, P-TM; as in gs `strict-fields-merge`): widgets
-/// are not transferred, the target has no `/AcroForm`; other annotations — in source order; widgets
-/// not transferred — as many as there are on the page. New objects — the page and three non-widgets
+/// Fields in a page transfer by the engine (as in gs `strict-fields-merge`): widgets are not
+/// transferred, the target has no `/AcroForm`; other annotations — in source order; widgets not
+/// transferred — as many as there are on the page. New objects — the page and three non-widgets
 /// (`Link` 34, `Link` 36, `Screen` 38); the `Link` actions on annotations without a copy (`3D` 35,
 /// `Movie` 37 — on page 3) are removed (R4).
 #[test]
@@ -696,7 +696,7 @@ fn dest_of(target: &Document, page: ObjId) -> Object {
 #[test]
 fn structure_and_determinism() {
     // Six field widgets: the engine does not transfer them and does not write the target's
-    // `/AcroForm` (S1-63); the `/Fields` order of merged fields (A8) — `pdfe-assembly`,
+    // `/AcroForm`; the `/Fields` order of merged fields (A8) — `pdfe-assembly`,
     // `fields_merge_is_deterministic`.
     let widgets: Vec<String> = (20..26)
         .map(|n| format!("<< /Type /Annot /Subtype /Widget /Rect [0 0 1 1] /FT /Tx /T (f{n}) >>"))
@@ -744,9 +744,9 @@ fn structure_and_determinism() {
     assert!(target.catalog().get(b"StructTreeRoot").is_none());
 }
 
-/// R4, Table 210 (diff review, M5): `Hide /T` as an array all of whose items were removed — the
-/// action is removed whole, as for a single reference; a direct one — the key is removed, an
-/// indirect one — is not copied. A string in the array stays, and so does the action with it.
+/// R4, Table 210: `Hide /T` as an array all of whose items were removed — the action is removed
+/// whole, as for a single reference; a direct one — the key is removed, an indirect one — is
+/// not copied. A string in the array stays, and so does the action with it.
 #[test]
 fn hide_without_targets_is_dropped() {
     let source = doc(&[
@@ -813,8 +813,8 @@ fn hide_without_targets_is_dropped() {
     assert_eq!(moved.report.annot_refs, 3, "two actions and an element");
 }
 
-/// R12 'freed copy' (diff review, M7): `objects` after `pages` of the same registry leads a page
-/// reference to its copy; the copy is freed in the target — `Argument`, the target as before.
+/// R12 'freed copy': `objects` after `pages` of the same registry leads a page reference to its
+/// copy; the copy is freed in the target — `Argument`, the target as before.
 #[test]
 fn freed_page_copy_refuses_objects() {
     let source = doc(&[

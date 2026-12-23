@@ -1,4 +1,4 @@
-//! Writing content operators and numbers (§7.8.2): brief S1-27, R3.
+//! Writing content operators and numbers (§7.8.2).
 //!
 //! The lexical form is the same as for values ([`super`]): operands separated by spaces, then the
 //! operator name, the line ends with LF. A line that would reach 256 characters is wrapped between
@@ -44,8 +44,8 @@ pub enum Operand<'a> {
     Str(&'a [u8]),
     /// Text codes: a hex string, 4 digits per code (high byte first), LF after every
     /// [`CODES_PER_LINE`] codes, except the last. If this is the first operand of the operator, the
-    /// place of the digits of code `i` is `Ops::len()` before the call `+ 1 + 4i + ⌊i/60⌋` (brief
-    /// S1-27, R17).
+    /// place of the digits of code `i` is `Ops::len()` before the call `+ 1 + 4i + ⌊i/60⌋`.
+    ///
     Codes(&'a [u16]),
     /// An array of operands.
     Array(&'a [Operand<'a>]),

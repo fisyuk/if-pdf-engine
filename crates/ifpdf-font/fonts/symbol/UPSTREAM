@@ -1,4 +1,4 @@
-Substitution fonts for the non-embedded Symbol and ZapfDingbats (brief S1-74, R2–R4): PDFESymbol-Regular.pfa
+Substitution fonts for the non-embedded Symbol and ZapfDingbats: PDFESymbol-Regular.pfa
 ('PDFE Symbol') and PDFEDingbats-Regular.pfa ('PDFE Dingbats') — Type 1, derivatives of DejaVu Sans 2.37.
 
 Glyphs — DejaVu Sans 2.37 (Bitstream Vera Fonts Copyright, the Arev Fonts Copyright section; DejaVu changes —
@@ -22,10 +22,10 @@ Change under the APAFML: the WX widths are moved from the AFM into the hsbw of t
   Downloaded: 2026-12-05
 
 Name (D.5/D.6, AFM additions) → Unicode: pua.tsv (replacements of the PUA names of Symbol and angleleft/angleright), then the AGL
-(../agl/glyphlist.txt; for ZapfDingbats — ../agl/zapfdingbats.txt, then glyphlist.txt).
+(../../../ifpdf-content/fonts/agl/glyphlist.txt; for ZapfDingbats — ../../../ifpdf-content/fonts/agl/zapfdingbats.txt, then glyphlist.txt).
 The built-in encoding and glyph names — the tables SYMBOL (D.5) and ZAPF_DINGBATS (D.6) of src/encodings.rs
 and the AFM codes (C >= 0) outside the table: for ZapfDingbats — 128–141 of ZapfDingbats.afm (a85–a96, a205,
-a206; decision 2026-12-06, S1-74 P3), for Symbol — none; build.py checks the AFM names against the table.
+a206; decision 2026-12-06), for Symbol — none; build.py checks the AFM names against the table.
 Outline × 1000/2048, points rounded to integers, the x offset — the rounded half of the difference between the AFM width
 and the DejaVu width; FontMatrix 0.001; .notdef empty, width 0; no hints (BlueValues []), lenIV 4,
 eexec (hex); encryption seeds are zero, no dates — two runs are byte-identical.

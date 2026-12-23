@@ -1,5 +1,5 @@
 //! A stream read with the resources of several pages or fonts, and a font that is set by `/Font` of
-//! an `ExtGState` (S1-251): each is judged with every resource dictionary it is read with.
+//! an `ExtGState`: each is judged with every resource dictionary it is read with.
 mod common;
 
 use common::content::{form, page, report, stream};

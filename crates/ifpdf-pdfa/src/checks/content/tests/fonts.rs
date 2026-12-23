@@ -1,5 +1,5 @@
-//! Limits and bombs of the font facts and judges (S1-60-P3b, K6): no panic, steps within
-//! the budget, out of budget `unchecked` (`Engine`).
+//! Limits and bombs of the font facts and judges: no panic, steps within the budget, out
+//! of budget `unchecked` (`Engine`).
 use super::*;
 use crate::checks::fonts::{self as judges, CMAP_BUDGET, PROGRAM_BUDGET};
 
@@ -301,7 +301,7 @@ fn cid_cff(program: &[u8]) -> Vec<u8> {
 #[test]
 fn cff_charset_past_the_data_leaves_cid_set_unchecked() {
     // The fixture's Top DICT holds `charset` (operator 15) as a five-byte integer at
-    // bytes 53–57 (measured with a CFF dump, `measurements.md`, K6).
+    // bytes 53–57 (measured with a CFF dump).
     let mut program = CIDCFF.to_vec();
     assert_eq!(program[53], 29);
     assert_eq!(u32::from_be_bytes(program[54..58].try_into().unwrap()), 146);
@@ -489,8 +489,8 @@ fn every_two_byte_code_of_a_type0_font() {
 
 /// The fixture with a `FontMatrix` (`matrix`: six DICT operands) in front of each of its
 /// two Font DICTs. Its `FDArray` INDEX at 8945 (two DICTs of 15 bytes) is followed only by
-/// the Private DICTs, whose offsets move by the bytes added (CFF dump, `measurements.md`,
-/// run 6).
+/// the Private DICTs, whose offsets move by the bytes added (CFF dump).
+///
 fn with_fd_matrix(matrix: &[u8]) -> Vec<u8> {
     const FDARRAY: usize = 8945;
     let old = &CIDCFF[FDARRAY..];
@@ -530,10 +530,10 @@ fn matrix_of(real: &[u8]) -> Vec<u8> {
     matrix
 }
 
-/// S1-60-P3b T125: a CID-keyed CFF without a Top DICT `FontMatrix` and with a Font DICT
-/// `FontMatrix` of 0.00099999993 (the corpus font of `measurements.md`, step 4 K4) leaves
-/// the width rule of that font `unchecked` (`Engine`) with no finding; the same program
-/// with the Font DICT `FontMatrix` of 0.001 is judged as without one (the default).
+/// A CID-keyed CFF without a Top DICT `FontMatrix` and with a Font DICT `FontMatrix` of
+/// 0.00099999993 leaves the width rule of that font `unchecked` (`Engine`) with no
+/// finding; the same program with the Font DICT `FontMatrix` of 0.001 is judged as
+/// without one (the default).
 #[test]
 fn fd_matrix_alone_leaves_widths_unchecked() {
     let corpus = with_fd_matrix(&matrix_of(&[0x0a, 0x00, 0x09, 0x99, 0x99, 0x99, 0x3f]));

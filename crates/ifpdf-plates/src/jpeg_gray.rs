@@ -1,7 +1,7 @@
-//! JPEG of a grey plate (brief S1-16, R9): `ifpdf_jpeg` (libjpeg-turbo 3.2.1, baseline, `islow`),
-//! `Pixels::Gray` with 255 − v, the quality and the JFIF density = ppi. 8 bit only. Compression by
-//! rows (brief S1-36, R5: `ifpdf_jpeg::Encoder`, the same bytes as whole compression), the output —
-//! into the file sink with the page ceiling.
+//! JPEG of a grey plate: `ifpdf_jpeg` (libjpeg-turbo 3.2.1, baseline, `islow`), `Pixels::Gray` with
+//! 255 − v, the quality and the JFIF density = ppi. 8 bit only. Compression by rows
+//! (`ifpdf_jpeg::Encoder`, the same bytes as whole compression), the output — into the file sink
+//! with the page ceiling.
 
 use std::io::{Seek, Write};
 use std::sync::Arc;
@@ -28,8 +28,8 @@ pub fn jpeg_gray(w: u32, h: u32, ink: Ink<'_>, ppi: u16, quality: u8) -> Result<
 }
 
 /// [`jpeg_gray`] with an optional ICC profile in APP2 `ICC_PROFILE` markers after JFIF
-/// (ICC.1:2010, B.4; brief S1-71 P2b, item 5), cut as `ifpdf_jpeg::encode_with_icc` cuts it;
-/// `None` gives the same bytes as [`jpeg_gray`].
+/// (ICC.1:2010, B.4), cut as `ifpdf_jpeg::encode_with_icc` cuts it; `None` gives the same
+/// bytes as [`jpeg_gray`].
 pub fn jpeg_gray_with_icc(
     w: u32,
     h: u32,
@@ -87,10 +87,10 @@ pub(crate) struct JpegFile<W> {
 }
 
 impl<W: Write + Seek> JpegFile<W> {
-    /// The JFIF density per axis — ⌊r + ½⌋, not more than 65,535 (brief S1-78 P2a, item 4): the
-    /// encoder writes Xdensity to both axes, Ydensity is set at the start of the file before the
-    /// write — bytes 16–17 (14–15 — Xdensity), if SOI is followed by APP0 `JFIF\0`, otherwise
-    /// `Codec`. Profile `icc` — APP2 markers after APP0 (brief S1-71 P2b, item 5).
+    /// The JFIF density per axis — ⌊r + ½⌋, not more than 65,535: the encoder writes Xdensity to
+    /// both axes, Ydensity is set at the start of the file before the write — bytes 16–17 (14–15
+    /// — Xdensity), if SOI is followed by APP0 `JFIF\0`, otherwise `Codec`. Profile `icc` — APP2
+    /// markers after APP0.
     pub(crate) fn start(
         out: Out<W>,
         (w, h): (u32, u32),
@@ -154,8 +154,8 @@ impl<W: Write + Seek> JpegFile<W> {
         self.drain()
     }
 
-    /// CMYK composite `jpegcmyk` (brief S1-78, P1, item 4): `Pixels::Cmyk` without YCC, all
-    /// components 1 × 1, without JFIF and density; the profile — by APP2 markers after APP14.
+    /// CMYK composite `jpegcmyk`: `Pixels::Cmyk` without YCC, all components 1 × 1, without
+    /// JFIF and density; the profile — by APP2 markers after APP14.
     pub(crate) fn start_cmyk(
         out: Out<W>,
         (w, h): (u32, u32),
@@ -188,8 +188,8 @@ impl<W: Write + Seek> JpegFile<W> {
         if self.block.capacity() == 0 {
             self.block
                 .try_reserve_exact(self.stride.saturating_mul(BLOCK_ROWS))
-                // Not the output ceiling: lack of memory is an encoder error, as for TIFF strips
-                // (diff review of part 2 of S1-36, M2).
+                // Not the output ceiling: lack of memory is an encoder error, as for TIFF
+                // strips.
                 .map_err(|_| Error::Codec("no memory for the JPEG row block".into()))?;
         }
         self.block.extend_from_slice(data);

@@ -1,8 +1,8 @@
-//! The border of a print `Link` without `/AP` (briefs S1-109 P2, S1-156): one reading of `/BS`,
-//! `/Border`, `/C` and `/Rect` for the three consumers, the render (`ifpdf-content`), the
-//! flattening into the page content (`-dPreserveAnnots=false`) and the transfer of a page as a
-//! form. Objects are read through a caller-given [`Resolve`], so that the render keeps reading
-//! through its run memory.
+//! The border of a print `Link` without `/AP`: one reading of `/BS`, `/Border`, `/C` and
+//! `/Rect` for the three consumers, the render (`ifpdf-content`), the flattening into the page
+//! content (`-dPreserveAnnots=false`) and the transfer of a page as a form. Objects are read
+//! through a caller-given [`Resolve`], so that the render keeps reading through its run memory.
+//!
 use ifpdf_cos::{Error, Object};
 
 use super::Annotation;
@@ -16,71 +16,71 @@ use crate::value::Value;
 /// numbers (ISO 32000-2 Table 176: `/BS` is a dictionary; Table 168: its `/Type`, if present, is
 /// `/Border`, its `/S` a name; Table 166: `/Border` an array of numbers, `/C` an array of 0, 1, 3
 /// or 4 numbers), code `pdf.gs_repair`: nothing is drawn, as gs 10.08 draws it, which reports an
-/// error and stops on it under `-dPDFSTOPONERROR` (briefs S1-156, D4, S1-162, D5 (b); measures
-/// `s1156_bs`, `s1156_b0`, `s1162_link`, `s1162_link_rev`). With the switch the note refuses with
+/// error and stops on it under `-dPDFSTOPONERROR`. With the switch the note refuses with
 /// [`crate::GS_STOP`] after it. The own appearance ([`Annotation::own_appearance`]) also gives it
 /// for a dash array, of `/Border` or of `/BS /D` under `/S /D`, with a negative item or only zeros
-/// (ISO 32000-2 §8.4.3.6: "nonnegative and not all zero"; brief S1-171, D4 (a); measure
-/// `s1171_twins`, `lk_dash_neg`, `lk_dash_zero`, `lk_bs_neg`).
+/// (ISO 32000-2 §8.4.3.6: "nonnegative and not all zero").
+///
+///
 pub const LINK_NO_STYLE: &str = "Link without /AP: /BS is the annotation itself or not a dictionary, /BS /S not a name, /Border not an array or its width a name, /C not 0, 1, 3 or 4 numbers, or a dash array with a negative item or only zeros: nothing drawn";
 
 /// The note of a print `Link` without `/AP` whose fourth `/Border` item is a number or a name
 /// (ISO 32000-2 Table 166: a dash array), code `pdf.gs_repair`, drawn and never stopping: the solid
-/// border, as gs 10.08 draws it, which reports an error and goes on under `-dPDFSTOPONERROR`
-/// (brief S1-171, D4 (b); measure `s1171_twins`, `lk_dash_num`, `lk_dash_name`). Given by the own
-/// appearance ([`Annotation::own_appearance`]) only.
+/// border, as gs 10.08 draws it, which reports an error and goes on under `-dPDFSTOPONERROR`. Given
+/// by the own appearance ([`Annotation::own_appearance`]) only.
+///
 pub const LINK_DASH_SCALAR: &str = "Link without /AP: the fourth /Border item is a number or a name, not a dash array (ISO 32000-2 Table 166): the solid border drawn";
 
 /// The `pdf.gs_repair` note of a print `Link` without `/AP` whose `/RD` is null, a number, or an
 /// array of 0, 2 or 5 numbers or of four items with a name (not four numbers, ISO 32000-2 Table
 /// 176 has no `/RD` for a `Link`): nothing is drawn, as gs 10.08 draws it, which reports an error
-/// and stops under `-dPDFSTOPONERROR` (brief S1-179 P2, D4; measure `s1179_p2`, `lk_rd_two`,
-/// `lk_rd_num`, `lk_rd_name`, `lk_rd_five`, `lk_rd_null`, `lk_rd_empty`). Answered by
-/// [`Annotation::link_view`] and the own reading as [`LinkView::Stop`] with this text
-/// ([`Annotation::link_view_text`]).
+/// and stops under `-dPDFSTOPONERROR`. Answered by [`Annotation::link_view`] and the own reading
+/// as [`LinkView::Stop`] with this text ([`Annotation::link_view_text`]).
+///
+///
 pub const LINK_RD_FORM: &str = "Link /RD not four numbers: nothing drawn";
 
 /// The `pdf.by_standard` note of a print `Link` without `/AP` with `/BS /S /U` in the standard
 /// reading (ISO 32000-2 Table 168: "a single line along the bottom of the annotation rectangle"):
 /// one line of the border width and colour along the bottom of `/Rect`, inside it, where gs 10.08
-/// draws the solid frame (`docs/FACTS.md`, measure `s1109_link`, `ln_bs_under`); the gs reading
-/// draws that frame with no note (brief S1-280 P3, M5; coordinator ruling 2).
+/// draws the solid frame; the gs reading draws that frame with no note.
+///
 pub const LINK_UNDERLINE: &str =
     "Link without /AP: /BS /S /U is one line along the bottom of /Rect (ISO 32000-2 Table 168)";
 
 /// The `pdf.by_standard` note of a print `Link` without `/AP` whose `/Border` has corner radii
 /// both above 0 in the standard reading (ISO 32000-2 Table 166, `Border`: "drawn as a
 /// rounded rectangle"): the frame with quarter-ellipse corners of the radii on the stroked path,
-/// where gs 10.08 draws the plain solid frame (`docs/FACTS.md`, measure `s1109_link`, `ln_round`);
-/// the gs reading draws that frame with no note (brief S1-280 P3, M5; coordinator ruling 2).
+/// where gs 10.08 draws the plain solid frame; the gs reading draws that frame with no note.
+///
 pub const LINK_ROUNDED: &str =
     "Link without /AP: the /Border corner radii round the frame (ISO 32000-2 Table 166)";
 
 /// The `pdf.gs_reading` note of a print `Link` without `/AP` with `/BS /S` of `/B` or `/I`: ISO
 /// 32000-2 Table 168 names a simulated embossed or engraved rectangle and no shades, so both
-/// readings draw the solid frame of the width, as gs 10.08 draws it (`docs/FACTS.md`, measure
-/// `s1109_link`, `ln_bs_bevel`, `ln_bs_inset`; brief S1-280 P3, M5; coordinator ruling 2).
+/// readings draw the solid frame of the width, as gs 10.08 draws it.
+///
 pub const LINK_SHADES: &str = "Link without /AP: /BS /S /B or /I names no shades (ISO 32000-2 Table 168): the solid frame drawn";
 
 /// The `pdf.by_standard` note of a print `Link` with an appearance stream and `/C` null, `/BS`
-/// absent or null, a `/Border` absent or of brief S1-179 D1 (a): `/C` is absent by ISO 32000-2
-/// §7.3.9, so the appearance only, where gs 10.08 draws neither the border nor the appearance,
-/// with an error, and stops on it under `-dPDFSTOPONERROR` (brief S1-179 P2, D4; measure
-/// `s1179_p2`, `k_cnull_*`). After a cut of the page content gs runs no appearance stream for it
-/// (measure `s1179_p2b`, `cut_k_cnull`).
+/// absent or null, a `/Border` absent or one gs strokes ([`LINK_AP`]): `/C` is absent by ISO
+/// 32000-2 §7.3.9, so the appearance only, where gs 10.08 draws neither the border nor the
+/// appearance, with an error, and stops on it under `-dPDFSTOPONERROR`. After a cut of the page
+/// content gs runs no appearance stream for it.
+///
 pub const LINK_AP_C_NULL: &str =
     "Link with /AP: /C is null: absent (ISO 32000-2 7.3.9), the appearance is drawn";
 
 /// The `pdf.gs_reading` note of a print `Link` without `/AP` with `/RD` (not a `Link` key, ISO
 /// 32000-2 Table 176): the border of `/Rect` reduced by `/RD` read as left, bottom, right, top, as
-/// gs 10.08 draws it, silently (brief S1-171, D4 (c); measure `s1171_twins`, `lk_rd`,
-/// `lk_rd_asym`). Given by the own appearance ([`Annotation::own_appearance`]) only.
+/// gs 10.08 draws it, silently. Given by the own appearance ([`Annotation::own_appearance`]) only.
+///
 pub const LINK_RD: &str = "Link without /AP: /RD (not a Link key, ISO 32000-2 Table 176) reduces /Rect read as [left bottom right top]";
 
 /// The note of a print `Link` without `/AP` whose `/Border` has 0, 1 or 2 items (ISO 32000-2
 /// Table 166: at least 3), code `pdf.gs_repair`, drawn and never stopping: nothing is drawn, as gs
-/// 10.08 draws it, which reports a warning and goes on under `-dPDFSTOPONERROR` (brief S1-162, D5
-/// (c); measure `s1162_link`, `b_0`, `b_1`, `b_2`).
+/// 10.08 draws it, which reports a warning and goes on under `-dPDFSTOPONERROR`.
+///
 pub const LINK_BORDER_SHORT: &str =
     "Link without /AP: /Border has fewer than 3 items (ISO 32000-2 Table 166): nothing drawn";
 
@@ -89,23 +89,23 @@ pub const LINK_BORDER_SHORT: &str =
 /// absent or of 1, 3 or 4 numbers, a `/Border` absent or of 3 or more items whose first three are
 /// numbers, the third above 0, and whose fourth, if any, is a usable dash array, a number or a
 /// name. By ISO 32000-2 §12.5.5 the appearance stream is the alternative to the simple border:
-/// only the appearance is drawn; gs 10.08 strokes the border, then draws the appearance (brief
-/// S1-179, D1 (a); measures `s1179_p1`, `k_` cases, `s1179_p1b`, `k_b_dname`, `k_b_dempty`).
-/// Given once per page per reading mode.
+/// only the appearance is drawn; gs 10.08 strokes the border, then draws the appearance. Given
+/// once per page per reading mode.
+///
 pub const LINK_AP: &str = "annotation: by the standard a Link with /AP has only the appearance (ISO 32000-2 §12.5.5: appearance streams are 'an alternative to the simple border')";
 
 /// The `pdf.by_standard` note of a print `Link` with an appearance stream whose `/Border` is null,
 /// `/BS` absent or null, `/C` absent or of 1, 3 or 4 numbers: absent by ISO 32000-2 §7.3.9, so
 /// the appearance only, where gs 10.08 draws nothing, with an error, and stops on it under
-/// `-dPDFSTOPONERROR` (brief S1-179, D1 (c); measure `s1179_p1`, `k_b_null`).
+/// `-dPDFSTOPONERROR`.
 pub const LINK_AP_BORDER_NULL: &str =
     "Link with /AP: /Border is null: absent (ISO 32000-2 7.3.9), the appearance is drawn";
 
 /// The `pdf.gs_repair` note of a print `Link` with an appearance stream whose `/Border` has 0, 1
 /// or 2 items (ISO 32000-2 Table 166: at least 3), `/BS` absent or null, `/C` absent or of 1, 3
 /// or 4 numbers: the appearance only, as gs 10.08 draws it, with a warning, never stopping under
-/// `-dPDFSTOPONERROR` (brief S1-179, D1 (d); measure `s1179_p1`, `k_b_short`). Drawn, never
-/// stopping; the flattening refuses it ([`Annotation::link_ap_border`]).
+/// `-dPDFSTOPONERROR`. Drawn, never stopping; the flattening refuses it
+/// ([`Annotation::link_ap_border`]).
 pub const LINK_AP_BORDER_SHORT: &str =
     "Link with /AP: /Border has fewer than 3 items (ISO 32000-2 Table 166): the appearance only";
 
@@ -115,24 +115,24 @@ pub const LINK_AP_BORDER_SHORT: &str =
 /// §8.4.3.6: dash numbers "nonnegative and not all zero"), `/BS` absent or null, `/C` absent or of
 /// 1, 3 or 4 numbers: nothing is drawn, not the appearance either, as gs 10.08 draws it, which
 /// reports an error and stops on it under `-dPDFSTOPONERROR` on raster devices and flattening
-/// `pdfwrite` (brief S1-179, D1 (e); measure `s1179_p1`, `k_b_num`, `k_b_dict`, `k_b_wname`,
-/// `k_b_wstr`, `k_b_dneg`, `k_b_dzero`). With the switch the note refuses with
-/// [`crate::GS_STOP`] after it ([`Annotation::link_ap_border`]).
+/// `pdfwrite`. With the switch the note refuses with [`crate::GS_STOP`] after it
+/// ([`Annotation::link_ap_border`]).
+///
 pub const LINK_AP_BORDER_BAD: &str = "Link with /AP: /Border is a number or a dictionary, its width a name or a string, or its dash array has a negative item or only zeros (ISO 32000-2 Table 166, 8.4.3.6): nothing drawn";
 
-/// The `pdf.by_standard` notes of a null key read (brief S1-156, D3; ISO 32000-2 §7.3.9).
+/// The `pdf.by_standard` notes of a null key read (ISO 32000-2 §7.3.9).
 const BS_NULL: &str = "/BS is null: absent (ISO 32000-2 7.3.9)";
 const BORDER_NULL: &str = "/Border is null: absent (ISO 32000-2 7.3.9)";
 const C_NULL: &str = "/C is null: absent (ISO 32000-2 7.3.9)";
-/// Brief S1-162, D5 (a) (measure `s1162_link_rev`, `bs_s_null`).
+//
 const S_NULL: &str = "/BS /S is null: absent (ISO 32000-2 7.3.9)";
 
-/// The `pdf.gs_reading` note of a `/BS` dictionary with another `/Type` (brief S1-156, D5;
-/// measure `s1156_bs`, `bs_copy`, `bs_type_annot`).
+/// The `pdf.gs_reading` note of a `/BS` dictionary with another `/Type`.
+///
 const BS_TYPE: &str = "Link without /AP: /BS has a /Type other than /Border (ISO 32000-2 Table 168): read as the border style";
 
-/// The `pdf.gs_reading` note of a `/Border` of five items (brief S1-162, D5 (d); measures
-/// `s1162_lb`, `lb_5`, `s1162_link`, `b_5`: gs draws the border of the first four, silently).
+/// The `pdf.gs_reading` note of a `/Border` of five items (gs draws the border of the first
+/// four, silently).
 const BORDER_FIVE: &str =
     "Link without /AP: /Border has 5 items (ISO 32000-2 Table 166: 3 or 4): read by its first four";
 
@@ -143,9 +143,24 @@ pub trait Resolve {
     fn resolve(&mut self, value: Value) -> Result<Option<Value>, Error>;
 
     /// Whether `value` is a reference whose chain loops (ISO 32000-2 §7.3.10): what
-    /// [`Resolve::resolve`] refuses there, told from another broken object (brief S1-308 P1,
-    /// D14). A value that is no reference does not loop.
+    /// [`Resolve::resolve`] refuses there, told from another broken object. A value that is
+    /// no reference does not loop.
     fn loops(&mut self, value: &Value) -> Result<bool, Error>;
+
+    /// Spend `items`, the elements an own appearance reads or writes past the objects themselves:
+    /// the items of its arrays, the bytes of its strings, the teeth of a `Squiggly`. The model has
+    /// no budget of its own; a run takes them from its limits.
+    fn charge(&mut self, items: usize) -> Result<(), Error> {
+        let _ = items;
+        Ok(())
+    }
+
+    /// Count `bytes` of the content an own appearance writes from an array of any length; a run
+    /// takes them from its limit of memory.
+    fn hold(&mut self, bytes: usize) -> Result<(), Error> {
+        let _ = bytes;
+        Ok(())
+    }
 }
 
 /// The document's own objects, past a reference chain ([`Document::follow`]); a chain that loops
@@ -188,11 +203,11 @@ pub struct BorderNote {
     pub text: &'static str,
 }
 
-/// The border of a `Link` without `/AP` (brief S1-109 P2): where ISO 32000-2 Table 166
-/// (`/Border`, its default `[0 0 1]`, `/C`) and Table 168 (`/BS`) and gs give the same solid or
-/// dashed rectangular frame. On the page it is [`LinkBorder::content`] in the default user space
-/// and the initial graphics state (measure `s1109_link`: gs draws the annotation byte-equal to
-/// this content).
+/// The border of a `Link` without `/AP`: where ISO 32000-2 Table 166 (`/Border`, its default `[0
+/// 0 1]`, `/C`) and Table 168 (`/BS`) and gs give the same solid or dashed rectangular frame. On
+/// the page it is [`LinkBorder::content`] in the default user space and the initial graphics
+/// state (gs draws the annotation byte-equal to this content).
+///
 #[derive(Clone, Debug, PartialEq)]
 pub struct LinkBorder {
     /// The stroke colour: 1 number for `G`, 3 for `RG`, 4 for `K`.
@@ -201,7 +216,7 @@ pub struct LinkBorder {
     /// The dash array; empty is a solid line.
     pub dash: Vec<f64>,
     /// The operands of `re`: the normalised `/Rect` reduced by half the width on each side;
-    /// negative extents for a width above a side (brief S1-156, D2).
+    /// negative extents for a width above a side.
     pub rect: [f64; 4],
 }
 
@@ -237,7 +252,7 @@ impl LinkBorder {
     }
 }
 
-/// Which border styles the own reading draws (brief S1-280 P3, M5; coordinator ruling 2).
+/// Which border styles the own reading draws.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Styles {
     /// None: `/BS /S` of `/B`, `/I`, `/U` and corner radii are [`LinkView::Other`].
@@ -323,14 +338,14 @@ impl Shape {
 pub enum LinkView {
     /// A width ≤ 0: nothing drawn; the `pdf.by_standard` note when a key read is null (D3). A
     /// `/Border` of 0, 1 or 2 items: nothing drawn, the `pdf.gs_repair` note
-    /// [`LINK_BORDER_SHORT`] that never stops (S1-162 D5 (c)).
+    /// [`LINK_BORDER_SHORT`] that never stops.
     Empty(Option<BorderNote>),
     /// The border, with at most one note: `pdf.by_standard` for a null key read (D3), else
-    /// `pdf.gs_reading` for a `/Border` of five items (S1-162 D5 (d)) or a `/BS` `/Type` other
-    /// than `/Border` (D5).
+    /// `pdf.gs_reading` for a `/Border` of five items or a `/BS` `/Type` other than `/Border`
+    /// (D5).
     Border(LinkBorder, Option<BorderNote>),
-    /// Nothing drawn, gs reports an error and stops under `-dPDFSTOPONERROR` (D4, S1-162 D5 (b)):
-    /// the note [`LINK_NO_STYLE`], `pdf.gs_repair`.
+    /// Nothing drawn, gs reports an error and stops under `-dPDFSTOPONERROR`: the note
+    /// [`LINK_NO_STYLE`], `pdf.gs_repair`.
     Stop,
     /// Any other shape: not drawn here (`annotation_synth`).
     Other,
@@ -352,7 +367,8 @@ pub(super) fn number(object: &Object) -> Option<f64> {
     }
 }
 
-/// The numbers of an array value; `None`: not an array, or an item that is not a number.
+/// The numbers of an array value, its items charged first ([`Resolve::charge`]: many annotations may
+/// name one array); `None`: not an array, or an item that is not a number.
 pub(super) fn numbers_of(
     reads: &mut dyn Resolve,
     found: &Value,
@@ -360,6 +376,7 @@ pub(super) fn numbers_of(
     let Some(Object::Array(items)) = found.object() else {
         return Ok(None);
     };
+    reads.charge(items.len())?;
     let mut out = Vec::with_capacity(items.len());
     for index in 0..items.len() {
         let item = match found.item(index) {
@@ -433,9 +450,9 @@ pub(super) fn read(reads: &mut dyn Resolve, value: &Value, key: &[u8]) -> Result
 /// The width and the dash read from the style keys; `None` in either: not drawn here.
 type Style = (Option<f64>, Option<Vec<f64>>);
 
-/// Whether a found `/C` is a stop shape of S1-162 D5 (b): a number, a string, a name, a
-/// dictionary, an array with an item that is not a number or of 2 or 5 and more numbers. A
-/// boolean, a stream and the empty array are not (not measured; `/C []` is the model's).
+/// A boolean, a stream and the empty array are not (not measured; `/C []` is the model's).
+///
+///
 fn color_stops(reads: &mut dyn Resolve, found: &Value) -> Result<bool, Error> {
     if found.stream().is_some() {
         return Ok(false);
@@ -455,8 +472,8 @@ fn color_stops(reads: &mut dyn Resolve, found: &Value) -> Result<bool, Error> {
     })
 }
 
-/// The answer at a width ≤ 0 (S1-162 D5 (b)): a `/C` stop shape stops (`w0_c2`, `bs_w0_c2`);
-/// otherwise nothing drawn, with `note`. A null `/C` gives no note: it is not read further.
+/// The answer at a width ≤ 0: a `/C` stop shape stops (`w0_c2`, `bs_w0_c2`); otherwise
+/// nothing drawn, with `note`. A null `/C` gives no note: it is not read further.
 fn empty_or_stop(
     reads: &mut dyn Resolve,
     value: &Value,
@@ -470,12 +487,12 @@ fn empty_or_stop(
     Ok(LinkView::Empty(note))
 }
 
-/// The form of a found `/RD` of a `Link` without `/AP` (brief S1-179 P2, D4).
+/// The form of a found `/RD` of a `Link` without `/AP`.
 enum RdForm {
     /// Four numbers.
     Four([f64; 4]),
-    /// A number, an array of 0, 2 or 5 numbers, or four items of numbers and names with a name
-    /// (measure `s1179_p2`, `lk_rd_*`): gs stops.
+    /// A number, an array of 0, 2 or 5 numbers, or four items of numbers and names with a
+    /// name: gs stops.
     Stop,
     /// Any other form: not measured.
     Other,
@@ -516,19 +533,19 @@ fn rd_form(reads: &mut dyn Resolve, found: &Value) -> Result<RdForm, Error> {
 }
 
 impl Annotation {
-    /// The border of a printable `Link` without `/AP` (briefs S1-109 P2, S1-156, S1-162): the
-    /// reading of `/BS`, then `/Border` only when `/BS` is absent or null (§12.5.4; Table 166,
-    /// `Border`), then the `/C` stop shapes, then the rest of `/C` only for a width > 0, then
-    /// `/Rect`.
+    /// The border of a printable `Link` without `/AP`: the reading of `/BS`, then `/Border`
+    /// only when `/BS` is absent or null (§12.5.4; Table 166, `Border`), then the `/C` stop
+    /// shapes, then the rest of `/C` only for a width > 0, then `/Rect`.
     ///
-    /// - [`LinkView::Stop`] (S1-156 D4, S1-162 D5 (b)): `/BS` the annotation's own object, a
-    ///   number, a name, an array or a stream; `/Border` a number, read; these and a `/C` stop
-    ///   shape (a number, a string, a name, a dictionary, an array with an item that is not a
-    ///   number or of 2 or 5 and more numbers) come before a width ≤ 0 (`s1156_b0`, `w0_c2`,
-    ///   `bs_w0_c2`). At a width > 0: a `/BS /S` that is a number, a string, an array, a
-    ///   dictionary or a boolean, a `/Border` width that is a name, and the `/C` stop shapes
-    ///   where the reading reaches `/C` (after every [`LinkView::Other`] below but a `/C` of
-    ///   another type).
+    ///
+    /// - [`LinkView::Stop`]: `/BS` the annotation's own object, a number, a name, an array or
+    ///   a stream; `/Border` a number, read; these and a `/C` stop shape (a number, a string,
+    ///   a name, a dictionary, an array with an item that is not a number or of 2 or 5 and
+    ///   more numbers) come before a width ≤ 0 (`s1156_b0`, `w0_c2`, `bs_w0_c2`). At a width >
+    ///   0: a `/BS /S` that is a number, a string, an array, a dictionary or a boolean, a
+    ///   `/Border` width that is a name, and the `/C` stop shapes where the reading reaches
+    ///   `/C` (after every [`LinkView::Other`] below but a `/C` of another type).
+    ///
     /// - [`LinkView::Empty`]: a width ≤ 0, before the shape of the dash, the corners and `/RD`;
     ///   a `/Border` of 0, 1 or 2 items with `/C` absent, null or of 0, 1, 3 or 4 numbers, with
     ///   the `pdf.gs_repair` note [`LINK_BORDER_SHORT`] (D5 (c), `b_0`, `b_1`, `b_2`).
@@ -550,8 +567,8 @@ impl Annotation {
 
     /// [`Annotation::link_view`] with the `pdf.gs_repair` text of its [`LinkView::Stop`] answer:
     /// [`LINK_RD_FORM`] for an `/RD` that is not four numbers, else [`LINK_NO_STYLE`]. With `own`,
-    /// where `link_view` answers [`LinkView::Other`], the shapes of brief S1-171, D4, as
-    /// [`Annotation::own_appearance`] reads them (brief S1-179 P2, D4: the render's answer).
+    /// where `link_view` answers [`LinkView::Other`], the shapes as [`Annotation::own_appearance`]
+    /// reads them (the render's answer).
     pub fn link_view_text(
         &self,
         reads: &mut dyn Resolve,
@@ -561,15 +578,15 @@ impl Annotation {
         Ok((view, text))
     }
 
-    /// [`Annotation::link_view_text`] with the border styles of `styles` in its `own` reading
-    /// (brief S1-280 P3, M5; coordinator ruling 2), and the shape of a drawn border: with
-    /// [`Styles::Standard`] a `/BS /S /U` is one line along the bottom of `/Rect` with the
-    /// `pdf.by_standard` note [`LINK_UNDERLINE`], `/Border` corner radii, both finite and above 0,
-    /// the rounded frame with [`LINK_ROUNDED`] (one radius 0 leaves square corners: the solid
-    /// frame, no note); with [`Styles::Gs`] both are the solid frame, with no note of their own;
-    /// with either a `/BS /S` of `/B` or `/I` is the solid frame with the `pdf.gs_reading` note
-    /// [`LINK_SHADES`]. The rest of the reading
-    /// (width, `/RD`, `/C`, the stops) is that of the solid frame.
+    /// [`Annotation::link_view_text`] with the border styles of `styles` in its `own` reading, and
+    /// the shape of a drawn border: with [`Styles::Standard`] a `/BS /S /U` is one line along the
+    /// bottom of `/Rect` with the `pdf.by_standard` note [`LINK_UNDERLINE`], `/Border` corner
+    /// radii, both finite and above 0, the rounded frame with [`LINK_ROUNDED`] (one radius 0
+    /// leaves square corners: the solid frame, no note); with [`Styles::Gs`] both are the solid
+    /// frame, with no note of their own; with either a `/BS /S` of `/B` or `/I` is the solid frame
+    /// with the `pdf.gs_reading` note [`LINK_SHADES`]. The rest of the reading (width, `/RD`,
+    /// `/C`, the stops) is that of the solid frame.
+    ///
     pub(super) fn link_styled(
         &self,
         reads: &mut dyn Resolve,
@@ -587,15 +604,15 @@ impl Annotation {
         Ok((view, text, shape))
     }
 
-    /// [`Annotation::link_view`], and with `own` the shapes of brief S1-171, D4 where it answers
-    /// [`LinkView::Other`]: a dash array with a negative item or only zeros stops (D4 (a)); a
-    /// fourth `/Border` item that is a number or a name is the solid border with the
-    /// `pdf.gs_repair` note [`LINK_DASH_SCALAR`] (D4 (b)); `/RD` of four numbers, none negative,
-    /// reduces `/Rect` read as `[left bottom right top]` before the half width, a negative side or
-    /// sides that cross `/Rect` included (brief S1-179 P2, D4; measure `s1179_p2b`, `lk_rd_neg_t`,
-    /// `lk_rd_big_t`), with the `pdf.gs_reading` note [`LINK_RD`] (D4 (c)). An `/RD` that is not
-    /// four numbers ([`LINK_RD_FORM`]) stops in both readings; any other `/RD` stays
-    /// [`LinkView::Other`]. Every other answer is that of `link_view`.
+    /// An `/RD` that is not four numbers ([`LINK_RD_FORM`]) stops in both readings; any other
+    /// `/RD` stays [`LinkView::Other`]. Every other answer is that of `link_view`.
+    ///
+    ///
+    ///
+    ///
+    ///
+    ///
+    ///
     pub(super) fn link_read(&self, reads: &mut dyn Resolve, own: bool) -> Result<LinkView, Error> {
         let mut text = LINK_NO_STYLE;
         self.link_reading(reads, own, &mut text, Styles::Off, &mut Shape::Frame)
@@ -619,7 +636,7 @@ impl Annotation {
         let mut typed = false;
         let mut five = false;
         let mut scalar = false;
-        // Brief S1-280 P3, M5: the notes of the styles drawn with `styles` on.
+        // The notes of the styles drawn with `styles` on.
         let mut under = false;
         let mut round = false;
         let mut shades = false;
@@ -794,8 +811,8 @@ impl Annotation {
         };
         let mut reduced = false;
         if value.key(b"RD").is_some() {
-            // Brief S1-179 P2, D4 (measure `s1179_p2`, `lk_rd_*`): gs stops on an `/RD` that is
-            // not four numbers, in both readings.
+            // gs stops on an `/RD` that is not four numbers, in both readings.
+            //
             let sides = match read(reads, value, b"RD")? {
                 Key::Absent => None,
                 Key::Null => {
@@ -815,7 +832,7 @@ impl Annotation {
                 return Ok(LinkView::Other);
             }
             // D4 (c): `[left bottom right top]`, as gs reads it (`lk_rd_asym`); a negative side
-            // and sides that cross `/Rect` too (S1-179 P2, D4: `lk_rd_neg_t`, `lk_rd_big_t`).
+            // and sides that cross `/Rect` too.
             let Some([left, bottom, right, top]) =
                 sides.filter(|sides| sides.iter().all(|side| side.is_finite()))
             else {
@@ -944,12 +961,12 @@ mod tests {
         Some(BorderNote { code, text })
     }
 
-    /// Brief S1-280 P3, M5 (coordinator ruling 2): in the gs reading a `/BS /S` of `/U`, `/B` or
-    /// `/I` and `/Border` corner radii draw the content of the solid frame of the same width,
-    /// colour and dash (`/S /S`, corners 0), as gs 10.08 draws them (`docs/FACTS.md`, measure
-    /// `s1109_link`); `/U` and the radii with the frame's note, `/B` and `/I` with
+    /// In the gs reading a `/BS /S` of `/U`, `/B` or `/I` and `/Border` corner radii draw the
+    /// content of the solid frame of the same width, colour and dash (`/S /S`, corners 0), as gs
+    /// 10.08 draws them; `/U` and the radii with the frame's note, `/B` and `/I` with
     /// [`LINK_SHADES`]. Catches a standard shape (the bottom line, the rounded frame) drawn in
     /// the gs reading.
+    ///
     #[test]
     fn gs_reading_draws_the_styles_as_the_solid_frame() {
         const R: &str = "/Rect [40 40 160 160]";
@@ -980,25 +997,25 @@ mod tests {
         }
     }
 
-    /// T2 of S1-109 P2 and T1 of S1-156 P1: the border value for the cases of measures
-    /// `s1109_link` and `s1156_bs`, `s1156_b0`; the expectation is the twin content of the
-    /// generators (`q <colour> <w> w <dash> d x y a b re S Q`), which gs draws byte-equal to the
-    /// annotation, for any width > 0 (D2). A null key is an absent one with the D3 note
-    /// (ISO 32000-2 §7.3.9), only for a key the builder reads; the D4 shapes stop before a width
-    /// ≤ 0; a `/BS` `/Type` other than `/Border` is read with the D5 note. Not drawn here: the
-    /// shapes the standard defines otherwise than gs draws, a gs message and `/RD`. Catches a
-    /// wrong width source, dash, colour operator or rectangle, the width bound kept, null read
-    /// as a wrong type, a self reference read as a plain dictionary, the width read before the
-    /// `/BS` type, a note lost or given for a key not read.
+    /// A null key is an absent one with the D3 note (ISO 32000-2 §7.3.9), only for a key the
+    /// builder reads; the D4 shapes stop before a width ≤ 0; a `/BS` `/Type` other than
+    /// `/Border` is read with the D5 note. Not drawn here: the shapes the standard defines
+    /// otherwise than gs draws, a gs message and `/RD`. Catches a wrong width source, dash,
+    /// colour operator or rectangle, the width bound kept, null read as a wrong type, a self
+    /// reference read as a plain dictionary, the width read before the `/BS` type, a note lost
+    /// or given for a key not read.
     ///
-    /// T1 of S1-162 P1 (measures `s1162_link`, `s1162_link_rev`, `s1162_lb`; D5): an unknown
-    /// `/BS /S` name is the solid twin (Table 168), a null one the solid twin with the D3 note; the
-    /// stop shapes of `/BS /S`, the `/Border` width and `/C` stop, the `/C` ones also at a width 0;
-    /// a short `/Border` is empty with the never-stopping note; five items are read by the first
-    /// four; the unmeasured shapes stay not drawn here. Catches a shape put in the wrong class: an
-    /// unmeasured `Other` shape turned into a stop by a `/C` check moved ahead of the `Other`
-    /// returns (`bs_u_c2`), a bad `/C` read as empty or after a width-0 return, a short
+    ///
+    ///
+    ///
+    /// An unknown `/BS /S` name is the solid twin (Table 168), a null one the solid twin with the
+    /// D3 note; the stop shapes of `/BS /S`, the `/Border` width and `/C` stop, the `/C` ones also
+    /// at a width 0; a short `/Border` is empty with the never-stopping note; five items are read
+    /// by the first four; the unmeasured shapes stay not drawn here. Catches a shape put in the
+    /// wrong class: an unmeasured `Other` shape turned into a stop by a `/C` check moved ahead of
+    /// the `Other` returns (`bs_u_c2`), a bad `/C` read as empty or after a width-0 return, a short
     /// `/Border` as a stop, a null `/S` as a stop.
+    ///
     #[test]
     fn link_border_value_is_the_twin_content() {
         const RECT: [f64; 4] = [40.0, 40.0, 160.0, 160.0];
@@ -1115,7 +1132,7 @@ mod tests {
             ),
             "bs_type_annot"
         );
-        // S1-162 D5 (a): an unknown `/S` name is `S`; a null `/S` is the absent one, with D3.
+        // An unknown `/S` name is `S`; a null `/S` is the absent one, with D3.
         for (case, keys, builder) in [
             ("bs_x", "/BS << /S /X /W 3 >>", None),
             ("bs_x_d", "/BS << /S /X /W 3 /D [6 3] >>", None),
@@ -1127,7 +1144,7 @@ mod tests {
                 "{case}"
             );
         }
-        // S1-162 D5 (b): stop, the `/C` shapes also at a width 0.
+        // Stop, the `/C` shapes also at a width 0.
         for (case, keys) in [
             ("bs_s_num", "/BS << /S 5 /W 3 >>"),
             ("b_w_name", "/Border [0 0 /X]"),
@@ -1143,7 +1160,7 @@ mod tests {
         ] {
             assert_eq!(view(&format!("{keys} {R}")), LinkView::Stop, "{case}");
         }
-        // S1-162 D5 (c): a short `/Border` is empty, with the note that never stops.
+        // A short `/Border` is empty, with the note that never stops.
         for (case, keys) in [
             ("b_0", "/Border []"),
             ("b_1", "/Border [3]"),
@@ -1156,7 +1173,7 @@ mod tests {
                 "{case}"
             );
         }
-        // S1-162 D5 (d): five items, the border of the first four.
+        // Five items, the border of the first four.
         assert_eq!(
             view(&format!("/Border [0 0 3 [2] 9] {R}")),
             LinkView::Border(
@@ -1180,13 +1197,13 @@ mod tests {
         }
     }
 
-    /// T2 of brief S1-171 P1 (D4; measure `s1171_twins`): through the own appearance builder a
-    /// negative or all-zero dash stops, a fourth `/Border` item that is a number or a name is the
-    /// solid twin with its `pdf.gs_repair` note, `/RD` reduces `/Rect` read as `[left bottom right
-    /// top]` with its `pdf.gs_reading` note, also with a negative value (brief S1-179 P2, D4,
-    /// measure `s1179_p2b`, `lk_rd_neg_t`), `/Border` radii of which one is 0 the solid twin with no
-    /// note (S1-280 P3 M5: nothing is rounded); and `link_view`, which the page as a form reads,
-    /// still answers `Other` for each.
+    /// Through the own appearance builder a negative or all-zero dash stops, a fourth `/Border` item
+    /// that is a number or a name is the solid twin with its `pdf.gs_repair` note, `/RD` reduces
+    /// `/Rect` read as `[left bottom right top]` with its `pdf.gs_reading` note, also with a
+    /// negative value, `/Border` radii of which one is 0 the solid twin with no note (nothing is
+    /// rounded); and `link_view`, which the page as a form reads, still answers `Other` for each.
+    ///
+    ///
     #[test]
     fn link_own_shapes_are_the_twin_content() {
         use super::{LINK_DASH_SCALAR, LINK_NO_STYLE, LINK_RD};

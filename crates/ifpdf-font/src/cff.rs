@@ -1,5 +1,5 @@
-//! CFF (brief S1-18, R5; research/25 §4.4): bounds before FreeType, an identity FontMatrix in the
-//! Top DICT, a bare CFF from OpenType.
+//! CFF: bounds before FreeType, an identity FontMatrix in the Top DICT, a bare CFF from OpenType.
+//!
 //!
 //! FontMatrix insertion: the Top DICT INDEX is built anew, all offsets in the rewritten
 //! dictionaries are 5 bytes (operator 29), so the length of the new Top DICT does not depend on the
@@ -7,10 +7,10 @@
 //! `CharStrings`, `Private`, `charset` > 2, `Encoding` > 1, `FDSelect`; `charset` 0–2 and
 //! `Encoding` 0–1 are built-in tables (`src/cff/cffload.c` of FreeType). The FDArray is built anew
 //! at the end of the program with the shifted `Private` of its dictionaries; the FontMatrix of the
-//! sub-fonts is not touched (research/25 §18.4). `Subrs` is counted from Private and does not
-//! change. A `PaintType` stays: ISO 32000-2 9.9.1 ignores it, and FreeType draws no outline by it.
-//! Several fonts, CFF2 outside OpenType and an offset into the header, Name, Top DICT, String or
-//! Global Subr INDEX — `Broken`.
+//! sub-fonts is not touched. `Subrs` is counted from Private and does not change. A `PaintType`
+//! stays: ISO 32000-2 9.9.1 ignores it, and FreeType draws no outline by it. Several fonts, CFF2
+//! outside OpenType and an offset into the header, Name, Top DICT, String or Global Subr INDEX —
+//! `Broken`.
 
 use crate::bytes::{be, byte, slice};
 use crate::program::{DEFAULT_MATRIX, Fault};
@@ -307,8 +307,8 @@ fn copy(out: &mut Vec<u8>, data: &[u8], range: (usize, usize)) -> Result<(), Fau
 /// FontMatrix and the operator (12, 24) MultipleMaster are removed if `top` (the Top DICT).
 ///
 /// gs 10.08 draws a CFF whose Top DICT holds (12, 24) as the same program without it, under
-/// `/Type1` and `/MMType1` (brief S1-168, D9, measure `s1168_cff`; S1-34 step 0.3), and FreeType
-/// does not open it with the operator (S1-168 P2 step 1, `mm-cff-masters`).
+/// `/Type1` and `/MMType1`, and FreeType does not open it with the operator.
+///
 fn rewrite(
     data: &[u8],
     entries: &[Entry],
@@ -377,7 +377,7 @@ pub(crate) fn parse(data: &[u8]) -> Result<Parsed, Fault> {
         1 => {}
         0 => return Err(Fault::Broken("CFF: empty Name INDEX")),
         // ISO 32000-2 9.9 and the CFF format allow one font in a PDF `FontFile3`: broken input;
-        // gs draws it as the font without a program (S1-280-P3f measure `p3f`, `cff_two`).
+        // gs draws it as the font without a program.
         _ => return Err(Fault::Broken("several fonts in CFF")),
     }
     let top = read_index(data, name.end)?;
@@ -396,8 +396,8 @@ pub(crate) fn parse(data: &[u8]) -> Result<Parsed, Fault> {
     })
 }
 
-/// The program's own name (brief S1-129, D2): entry 0 of the Name INDEX as bytes; `None` without
-/// a readable non-empty one.
+/// The program's own name: entry 0 of the Name INDEX as bytes; `None` without a readable
+/// non-empty one.
 pub(crate) fn font_name(data: &[u8]) -> Option<Vec<u8>> {
     let name = read_index(data, usize::from(byte(data, 2)?)).ok()?;
     let &(s, t) = name.items.first()?;
@@ -411,18 +411,18 @@ pub(crate) struct Normalized {
     pub bytes: Vec<u8>,
     pub matrix: [f64; 6],
     pub cid: bool,
-    /// The width matrices `/W` of a CIDFontType0 (`research/25` §25.2); `None` — the FDSelect is
-    /// not readable.
+    /// The width matrices `/W` of a CIDFontType0; `None` — the FDSelect is not readable.
+    ///
     pub widths: Option<CidMatrices>,
 }
 
-/// The width matrices `/W` of CIDFontType0 (`research/25` §25.1–25.2): for a glyph gs carries the
-/// width back through M⁻¹ and forward through the glyph matrix M × S, M = f32(FD × top dictionary),
-/// the linear part (xx, xy, yx, yy) in `f32`, FD by the glyph's FDSelect. The FontMatrix of the top
-/// dictionary is [0.001 0 0 0.001] by default, that of an FD is the identity; if the top one is
-/// absent and the FD has one, it is FD × 1000 (each element f32(1000·x)). Without ROS there is one
-/// M = the program's FontMatrix. The gs quirk 'the FontMatrix flag is not reset between FDs'
-/// (§25.2, by the code, not measured) is not repeated: a queue line.
+/// The width matrices `/W` of CIDFontType0: for a glyph gs carries the width back through M⁻¹ and
+/// forward through the glyph matrix M × S, M = f32(FD × top dictionary), the linear part (xx, xy,
+/// yx, yy) in `f32`, FD by the glyph's FDSelect. The FontMatrix of the top dictionary is [0.001 0 0
+/// 0.001] by default, that of an FD is the identity; if the top one is absent and the FD has one,
+/// it is FD × 1000 (each element f32(1000·x)). Without ROS there is one M = the program's
+/// FontMatrix. The gs quirk 'the FontMatrix flag is not reset between FDs' (§25.2, by the code, not
+/// measured) is not repeated: an open item.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CidMatrices {
     /// M by FD; when all FDs have the same M, one entry.
@@ -460,8 +460,8 @@ fn linear(m: [f64; 6]) -> [f32; 4] {
     [m[0] as f32, m[1] as f32, m[2] as f32, m[3] as f32]
 }
 
-/// The product a × b (row by matrix) in `f64` from `f32`, the elements — `f32` (`research/25` §25.1
-/// item 2).
+/// The product a × b (row by matrix) in `f64` from `f32`, the elements — `f32`.
+///
 fn product(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     let [a0, a1, a2, a3] = a.map(f64::from);
     let [b0, b1, b2, b3] = b.map(f64::from);
@@ -552,7 +552,7 @@ fn cid_matrices(
         .collect();
     // A repeated CID in the charset (a broken charset): here the smallest FD stays, while FreeType
     // draws the glyph of the last GID with this CID (`src/cff/cffload.c:863` of 2.15.0) — the width
-    // and the glyph may take different FDs (diff review of step 6, item 6: a note, not an edit).
+    // and the glyph may take different FDs (a note, not an edit).
     by_cid.sort_unstable();
     by_cid.dedup_by_key(|&mut (cid, _)| cid);
     Some(CidMatrices {
@@ -640,13 +640,13 @@ pub(crate) fn normalize(data: &[u8]) -> Result<Normalized, Fault> {
     })
 }
 
-/// The top dictionary of a CID-keyed CFF without a FontMatrix, with a FontMatrix in the FD
-/// (`research/25` §25.2): gs takes the FD × 1000 with the top one [0.001 …] by default, M = FD.
-/// FreeType applies the FD FontMatrix after the identity one of the top dictionary (normalization),
-/// so for the glyph matrix the FontMatrix of the program is the identity (diff review of step 6,
-/// item 1); otherwise the glyph is 10⁻³ of what is needed. `true` — so; a FontMatrix in some of the
-/// FDs — `GsOnly`: gs handles an FD without it by a quirk of §25.2 (not measured), FreeType — as
-/// the identity.
+/// The top dictionary of a CID-keyed CFF without a FontMatrix, with a FontMatrix in the FD: gs
+/// takes the FD × 1000 with the top one [0.001 …] by default, M = FD. FreeType applies the FD
+/// FontMatrix after the identity one of the top dictionary (normalization), so for the glyph matrix
+/// the FontMatrix of the program is the identity; otherwise the glyph is 10⁻³ of what is needed.
+/// `true` — so; a FontMatrix in some of the FDs — `GsOnly`: gs handles an FD without it by a quirk
+/// of §25.2 (not measured), FreeType — as the identity.
+///
 fn fd_scaled(entries: &[Entry], fd_dicts: &[Vec<Entry>]) -> Result<bool, Fault> {
     if matrix_of(entries).is_some() || !entries.iter().any(|e| e.op == ROS) {
         return Ok(false);
@@ -798,9 +798,9 @@ mod widths_tests {
         entry(FONT_MATRIX, &[k, 0.0, 0.0, k, 0.0, 0.0])
     }
 
-    /// A bare CFF: `.notdef` and a glyph `100 100 rmoveto endchar`, a Top DICT with CharStrings and
-    /// Private; with `masters` the Top DICT starts with `2 1 0 0` and the operator (12, 24), as the
-    /// S1-34 program (`ifpdf-render/tests/public_gaps.rs`, `cff_font`).
+    //
+    //
+    //
     fn bare(masters: bool) -> Vec<u8> {
         let name = build_index(&[b"Bare".to_vec()]);
         let empty = build_index(&[]);
@@ -830,9 +830,9 @@ mod widths_tests {
         out
     }
 
-    /// Brief S1-168, D9, measure `s1168_cff`: gs draws a CFF whose Top DICT holds the operator
-    /// (12, 24) as the same program without it, so the program normalizes to the one without it,
-    /// byte for byte.
+    /// gs draws a CFF whose Top DICT holds the operator (12, 24) as the same program without it,
+    /// so the program normalizes to the one without it, byte for byte.
+    ///
     #[test]
     fn multiple_master_operator_dropped() {
         let with = normalize(&bare(true)).unwrap();
@@ -841,9 +841,9 @@ mod widths_tests {
         assert_eq!(with.matrix, without.matrix);
     }
 
-    /// `research/25` §25.2: M = f32(FD × top); the defaults — [0.001 …] and the identity; absent in
-    /// the top one, present in the FD — FD × 1000; without a ROS — the FontMatrix of the program.
-    /// The numbers — the rule of the description from the input (experiments e19).
+    /// M = f32(FD × top); the defaults — [0.001 …] and the identity; absent in the top one, present
+    /// in the FD — FD × 1000; without a ROS — the FontMatrix of the program. The numbers — the rule
+    /// of the description from the input (experiments e19).
     #[test]
     fn fd_matrix_by_rule() {
         let ros = entry(ROS, &[391.0, 392.0, 0.0]);
@@ -875,10 +875,10 @@ mod widths_tests {
         );
     }
 
-    /// The glyph matrix of a CID-keyed CFF (diff review of step 6, item 1): without a FontMatrix in
-    /// the top dictionary and with a FontMatrix in every FD — the identity (M = FD, §25.2); present
-    /// in the top one, absent in all FDs or no ROS — the FontMatrix of the program; a FontMatrix in
-    /// some of the FDs — `GsOnly`.
+    /// The glyph matrix of a CID-keyed CFF: without a FontMatrix in the top dictionary and with a
+    /// FontMatrix in every FD — the identity (M = FD, §25.2); present in the top one, absent in all
+    /// FDs or no ROS — the FontMatrix of the program; a FontMatrix in some of the FDs — `GsOnly`.
+    ///
     #[test]
     fn fd_scaled_by_rule() {
         let ros = entry(ROS, &[391.0, 392.0, 0.0]);
@@ -941,7 +941,7 @@ mod widths_tests {
         let mut broken = data.clone();
         broken[15] = 2;
         assert_eq!(cid_matrices(&broken, &entries, &fds, 10), None);
-        // FDSelect of format 0 (diff review of step 6, item 4): an FD for each GID 0…9.
+        // FDSelect of format 0: an FD for each GID 0…9.
         let mut zero = data[..10].to_vec();
         zero.extend_from_slice(&[0, 1, 0, 1, 0, 0, 0, 0, 0, 1, 0]);
         let entries = vec![

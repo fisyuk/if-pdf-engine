@@ -1,4 +1,4 @@
-//! Samples and numbers (`research/24` §3.1–3.5) and the `Indexed` index (§3.7).
+//! Samples and numbers and the `Indexed` index (§3.7).
 //!
 //! Each gs oddity is a named rule [`Rules`] with a rollback to the standard (R5, A2). By default
 //! the rules that contradict the standard are off (decision 2026-11-29), the others — as in gs;
@@ -43,18 +43,18 @@ pub struct Rules {
     /// is f′ = D0 + f·(D1 − D0).
     pub interp_table16: bool,
     /// §3.3 for 8 bits of the 'arbitrary' type: D0 + b·F with one rounding, like the fusion into an
-    /// FMA in gs arm64 (brief R15; the A3 case of an arbitrary `/Decode` of CMYK 8 in
-    /// `crates/ifpdf-render/tests/images.tsv`, a Russian name; `measurements.md` M4 of step 7); the
-    /// rollback is the multiplication and the addition in float32 separately.
+    /// FMA in gs arm64 (the A3 case of an arbitrary `/Decode` of CMYK 8 in
+    /// `crates/ifpdf-render/tests/images.tsv`, a Russian name); the rollback is the multiplication
+    /// and the addition in float32 separately.
     pub decode_fma: bool,
 }
 
 /// The default is by the standard where gs contradicts it (decision 2026-11-29 'the standard
-/// outranks gs'; the table of `measurements.md`, 'Rules by the gs measurement against the
-/// standard'): the table wrap (ISO 32000-1 §8.9.5.2: a value outside the range is the nearest
+/// outranks gs'): the table wrap (ISO 32000-1 §8.9.5.2: a value outside the range is the nearest
 /// allowed one), the nibbles of 1–2 bits and `/Decode` under `/Interpolate` (§8.9.5.2: the pair of
 /// each component, linearly); the rules of precision and rounding (the type by components 0 and 1,
 /// `frac` for 16 bits, FMA) are as in gs: the standard does not set them.
+///
 impl Default for Rules {
     fn default() -> Self {
         Self {
@@ -70,8 +70,8 @@ impl Default for Rules {
 }
 
 impl Rules {
-    /// All the gs 10.08.0 rules, including those that contradict the standard (the measurements of
-    /// `research/24` §3, §4.4): for comparison with gs on equivalent cases.
+    /// All the gs 10.08.0 rules, including those that contradict the standard: for comparison with
+    /// gs on equivalent cases.
     pub fn gs() -> Self {
         Self {
             kind_by_first_two: true,
@@ -84,7 +84,7 @@ impl Rules {
         }
     }
 
-    /// All the 'std.' rollbacks (`Reading::Standard` of S1-15).
+    /// All the 'std.' rollbacks.
     pub fn standard() -> Self {
         Self {
             kind_by_first_two: false,
@@ -271,8 +271,8 @@ impl Decode {
     }
 }
 
-/// The image sample rules of S1-166 P1 (rules A and B of its design): the 8-bit sample an image
-/// reads in place of its own on some devices, and the number of that sample.
+/// The 8-bit sample an image reads in place of its own on some devices, and the number of that
+/// sample.
 impl Decode {
     /// The sample of component `c` of pixel `x` of row `row` as the data holds it (0 to
     /// 2^bpc − 1).

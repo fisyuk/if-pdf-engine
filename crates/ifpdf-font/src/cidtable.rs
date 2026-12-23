@@ -1,15 +1,15 @@
-//! Unicode lists of a CID for choosing the substitution glyph of a non-embedded CID font (brief
-//! S1-41, R7; gs 10.08.0 measured by probes: `docs/tasks/S1-41/measurements.md`, 'Step 3.2'): for a
+//! Unicode lists of a CID for choosing the substitution glyph of a non-embedded CID font: for a
 //! CID, a list of Unicode values; the glyph is that of the first Unicode value of the list that is
 //! in the font cmap; if the list exists but none of its values is in the font, GID 0; if there is
 //! no list, GID = CID.
+//!
 //!
 //! The base is the inversion of the Adobe Uni-CMap of the same ROS from the `ifpdf-content` blob
 //! (release 20171205): the CMaps in the order [`ORDER`], in each the two-byte codes 0000…FFFF in
 //! ascending order; a code with a CID entry (not notdef) appends the Unicode value = the code to
 //! the list of its CID, if it is not there. Where gs differs, there are the exceptions
-//! `fonts/cjk/gs-cid2unicode.txt` (gs measured as an external program; the generator is
-//! `docs/tasks/S1-41/method/cidexcept.py`). The ROS lists are built once per process.
+//! `fonts/cjk/gs-cid2unicode.txt` (gs measured as an external program). The ROS lists are built
+//! once per process.
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};

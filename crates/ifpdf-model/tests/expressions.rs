@@ -1,5 +1,5 @@
-//! S1-315 P1: visibility expressions and membership dictionaries without a group (ISO 32000-2
-//! §8.11.2.2, Table 97) through `Layers::visible` and `Layers::members`.
+//! Visibility expressions and membership dictionaries without a group (ISO 32000-2 §8.11.2.2,
+//! Table 97) through `Layers::visible` and `Layers::members`.
 mod common;
 
 use std::collections::BTreeMap;

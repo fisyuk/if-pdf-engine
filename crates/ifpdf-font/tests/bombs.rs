@@ -1,6 +1,6 @@
-//! Memory and work bombs of the interim diff review S1-18 (items 1–2) and of the short check of the
-//! fixes (N1), `#[ignore]`: run — the test binary in release under `/usr/bin/time -l` (RSS), the
-//! result — `docs/tasks/S1-18/measurements.md`. They print the `Fonts` count and the time.
+//! They print the `Fonts` count and the time.
+//!
+//!
 
 mod common;
 

@@ -1,8 +1,8 @@
-//! Transfer layers (brief S1-33, A5): the selection of OCGs and `/D` lists, the states of copies,
-//! OCGs with the same name, OC structures that became effective, `/Configs`, a direct OCG,
-//! `objects`, the determinism of merging the layers of two inputs (A10). Merging the inputs' output
-//! intents is a product step (S1-63). A source page enters by `Transfer::pages` (its insertion as a
-//! form moved to Edit, S1-211).
+//! Transfer layers: the selection of OCGs and `/D` lists, the states of copies, OCGs with the same
+//! name, OC structures that became effective, `/Configs`, a direct OCG, `objects`, the determinism
+//! of merging the layers of two inputs (A10). Merging the inputs' output intents is a product step.
+//! A source page enters by `Transfer::pages` (its insertion as a form moved to Edit).
+//!
 use ifpdf_cos::testing::flat;
 use ifpdf_model::{
     Body, Bytes, Dict, Document, Layout, Limits, ObjId, Object, SaveOptions, Transfer, Version,
@@ -346,10 +346,10 @@ fn named_lists(doc: &Document) -> Vec<(String, String)> {
     out
 }
 
-/// Zh4 of the diff review: the layer lists do not depend on how the pages are split into calls.
-/// Pages 1–3 call P, C1, C2 (`/Order [P [C1 C2]]`, `/RBGroups [[C1 C2]]`; C1 and C2 have the same
-/// name, C1 is on, C2 is not); one call and three — the same lists, without warnings, and another
-/// source's contribution between the calls stays in place.
+/// The layer lists do not depend on how the pages are split into calls. Pages 1–3 call P, C1, C2
+/// (`/Order [P [C1 C2]]`, `/RBGroups [[C1 C2]]`; C1 and C2 have the same name, C1 is on, C2 is
+/// not); one call and three — the same lists, without warnings, and another source's contribution
+/// between the calls stays in place.
 #[test]
 fn layer_lists_do_not_depend_on_calls() {
     let page = |n: u32| {
@@ -644,8 +644,8 @@ fn configs_direct_ocg_and_objects() {
     );
 }
 
-/// A10 (S1-33; diff review of S1-63, S1): the layers of two inputs twice on fresh targets — the
-/// same `Classic` bytes; `save(open(save(x))) == save(x)`. With output intents — `pdfe-assembly`,
+/// The layers of two inputs twice on fresh targets — the same `Classic` bytes;
+/// `save(open(save(x))) == save(x)`. With output intents — `pdfe-assembly`,
 /// `same_layers_same_bytes`.
 #[test]
 fn same_layers_same_bytes() {
@@ -682,9 +682,9 @@ fn same_layers_same_bytes() {
     assert_eq!(refs(props(&open(&first)).get(b"OCGs")).len(), 2 + 2);
 }
 
-/// S1-180 P2 T4 F3 (D3): the source's `/OCProperties` by the chain 20 -> 21 transfers as with
-/// `/OCProperties 21 0 R`: the OCG and its off state reach the target (ISO 32000-2 §7.3.10). F4: a
-/// chain that loops refuses with the loop text.
+/// The source's `/OCProperties` by the chain 20 -> 21 transfers as with `/OCProperties 21 0 R`:
+/// the OCG and its off state reach the target (ISO 32000-2 §7.3.10). F4: a chain that loops
+/// refuses with the loop text.
 #[test]
 fn chained_oc_properties_transfer_as_the_end() {
     let props = b"<< /OCGs [10 0 R] /D << /OFF [10 0 R] >> >>".to_vec();

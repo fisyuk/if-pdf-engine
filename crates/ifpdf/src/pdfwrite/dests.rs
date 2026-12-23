@@ -1,13 +1,13 @@
-//! Named destinations of the second and following inputs of a concatenation (brief S1-47, R8; diff
-//! review P2, decision 2): the `/Dest` of an annotation and the `/D` of a GoTo action (`/A`, the
-//! additional actions `/AA` of an annotation and a page — §12.6.3, re-review P2, decision 1 — and
-//! the `/Next` chain) with a name or a string are expanded to an explicit destination by the
+//! Named destinations of the second and following inputs of a concatenation: the `/Dest` of an
+//! annotation and the `/D` of a GoTo action (`/A`, the additional actions `/AA` of an annotation
+//! and a page — §12.6.3) with a name or a string are expanded to an explicit destination by the
 //! catalog's `/Dests` and the tree `/Names /Dests` of their own input (ISO 32000-2 §12.3.2.4,
 //! §7.9.6) before `Transfer::pages`: the name trees of the output come from the first input, and a
 //! name of the second would point to its pages. gs expands the same way (measurement P2, step 0,
 //! P2-A: `/Dest (n3)` → `/Dest [page 3 /Fit]`). The explicit destination is then carried by
 //! `Transfer` (a page outside the selection — `null`). No such name — the key is removed (`null`
 //! equals absence, §7.3.7), like a reference to a removed page (`links`).
+//!
 
 use std::collections::{BTreeMap, BTreeSet};
 

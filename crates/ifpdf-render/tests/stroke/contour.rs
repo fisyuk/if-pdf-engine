@@ -1,5 +1,5 @@
-//! The contour of the stroke pieces: the equivalent gs input for a thin non-zero stroke (S1-24, the
-//! coordinator's answer of 2026-11-29): shared by `tests/stroke.rs` and `tests/stroke_corpus.rs`.
+//! The contour of the stroke pieces: the equivalent gs input for a thin non-zero stroke: shared by
+//! `tests/stroke.rs` and `tests/stroke_corpus.rs`.
 
 use ifpdf_raster::stroke::record::{Element, Mark, recorded};
 use ifpdf_render::{Error, Options, Rendered};
@@ -8,10 +8,10 @@ use ifpdf_render::{Error, Options, Rendered};
 /// of its own stroke (`ifpdf_raster::stroke::record`) as fills `0 g … f`, one piece per fill, and
 /// the thin segments of zero thickness as strokes `0 w`, in device pixels: a page `W × H` pt at 72
 /// ppi has in gs the same grid as the case at its resolution; the numbers are integer `fixed` under
-/// `cm` 1/256 (gs reads integers exactly, `research/21` §1.1). In gs the fill is 'any part of the
-/// pixel', as with the pieces (ISO 32000-1 §10.6.4). It is equivalent to the case if the case has
-/// only strokes in one colourant K without a clip and the tolerance `i`: the caller checks this by
-/// comparing its own contour result with its own result of the case.
+/// `cm` 1/256 (gs reads integers exactly). In gs the fill is 'any part of the pixel', as with the
+/// pieces (ISO 32000-1 §10.6.4). It is equivalent to the case if the case has only strokes in one
+/// colourant K without a clip and the tolerance `i`: the caller checks this by comparing its own
+/// contour result with its own result of the case.
 pub fn contour(
     pdf: &[u8],
     page: usize,

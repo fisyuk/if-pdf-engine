@@ -1,7 +1,7 @@
-//! The pure parts of the engine identity of image records (brief S1-266-P4, D3): the engine
-//! packages a manifest names, the folder of a package beside `ifpdf-render`, and the digest of a
-//! package folder or, without one, of the package's name and version. `build.rs` takes this file
-//! with `#[path]`; the crate's unit tests (T5) take it as a module; the library never calls it.
+//! The pure parts of the engine identity of image records: the engine packages a manifest names,
+//! the folder of a package beside `ifpdf-render`, and the digest of a package folder or, without
+//! one, of the package's name and version. `build.rs` takes this file with `#[path]`; the
+//! crate's unit tests (T5) take it as a module; the library never calls it.
 
 use std::path::{Path, PathBuf};
 
@@ -323,9 +323,9 @@ path = "../ifpdf-g"
         }
     }
 
-    /// A package not beside `ifpdf-render` (the coordinator's diff review decision 2 of P4): no
-    /// folder, so its entry is the digest of its name and version, as documented, apart from its
-    /// digest with files and moved by the version.
+    /// A package not beside `ifpdf-render`: no folder, so its entry is the digest of its name
+    /// and version, as documented, apart from its digest with files and moved by the version.
+    ///
     fn missing_sibling() {
         let root = scratch("siblings");
         let manifest: &[u8] = b"[package]\nname = \"ifpdf-t\"\n";

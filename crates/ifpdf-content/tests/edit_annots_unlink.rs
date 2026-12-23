@@ -1,7 +1,7 @@
-//! Links of removed annotations (brief S1-59 P4, K1, K4): `annots::unlink` against the input
-//! structure. Each test removes the pairs from `/Annots` as the caller does, commits the `Unlink`
-//! in the same transaction and compares the output with the input: changed objects are exactly the
-//! expected holders, the rest stays byte for byte.
+//! Links of removed annotations: `annots::unlink` against the input structure. Each test removes
+//! the pairs from `/Annots` as the caller does, commits the `Unlink` in the same transaction and
+//! compares the output with the input: changed objects are exactly the expected holders, the rest
+//! stays byte for byte.
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 

@@ -37,7 +37,7 @@ ifpdf-cos = { path = "../ifpdf-cos", features = ["testing"] }
 serde_json = "1"
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 
-# Thread CPU clock of the linearity tests (`ifpdf-cos/tests/cpu_time`, brief S1-81-P3).
+# Thread CPU clock of the linearity tests (`ifpdf-cos/tests/cpu_time`).
 [target.'cfg(unix)'.dev-dependencies]
 libc = "0.2.191"
 

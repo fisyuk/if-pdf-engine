@@ -1,8 +1,8 @@
-//! The XMP value type record (brief S1-60 P2b-2, item 3; T17, T39): one parse function for the
-//! types from the XMP text, `pdfaProperty:valueType` and `pdfaField:valueType`.
+//! The XMP value type record (T17, T39): one parse function for the types from the XMP text,
+//! `pdfaProperty:valueType` and `pdfaField:valueType`.
 //!
-//! The grammar (the reading of the author of brief P2b-2): words without regard to ASCII case,
-//! exactly one space between words; recursively:
+//! The grammar: words without regard to ASCII case, exactly one space between words;
+//! recursively:
 //! - the name of a text type of the edition (`data/xmp-types-*.tsv`, including those of several
 //!   words: `Lang Alt`, `OECF/SFR`);
 //! - a `pdfaType:type` of the same schema (an own type; the name — as written);
@@ -311,8 +311,8 @@ mod tests {
         ));
     }
 
-    /// Whether the closed directory `path` starts with (`docs/tasks/` or `docs/research/`) is
-    /// absent, as in the public tree; if so, prints the skip line.
+    /// Whether the closed directory `path` starts with is absent, as in the public tree; if
+    /// so, prints the skip line.
     fn closed_absent(path: &str) -> bool {
         let dir: String = path.split_inclusive('/').take(2).collect();
         let absent = !std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

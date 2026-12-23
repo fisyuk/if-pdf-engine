@@ -1,8 +1,8 @@
-//! Random cases of the S1-28 kinds (the brief, step 0 and A3): F1, Lab within the encoding, Lab and
-//! ICC wider, ICC on Lab, types 4 and 5 with a function output outside the space, Ts9 on meshes.
-//! The seeds, ranges and the number of cases are fixed by this file before the first comparison
-//! with gs; pages of 100 × 100 pt, resolutions 72, 150, 300, 600 ppi. The numbers are in decimal
-//! notation.
+//! F1, Lab within the encoding, Lab and ICC wider, ICC on Lab, types 4 and 5 with a function output
+//! outside the space, Ts9 on meshes. The seeds, ranges and the number of cases are fixed by this
+//! file before the first comparison with gs; pages of 100 × 100 pt, resolutions 72, 150, 300, 600
+//! ppi. The numbers are in decimal notation.
+//!
 // The angle range is the literal 6.28, as in `mesh_families.rs`.
 #![allow(clippy::approx_constant)]
 
@@ -169,7 +169,7 @@ fn walk(rng: &mut Rng, w: usize, h: usize) -> Vec<u8> {
 
 /// F1: type 1, a table function with two inputs `Order 1` (one for 4 outputs or an array of 4 with
 /// one output each), `Size` 2…8 per input, `Matrix` with rotation, `Domain`, `/SM`, a clip. The
-/// 'smooth colour' class (R12 of S1-19).
+/// 'smooth colour' class.
 fn f1() -> Vec<Case> {
     let mut rng = Rng(SEED_F1);
     let mut out = Vec::new();
@@ -200,8 +200,8 @@ fn f1() -> Vec<Case> {
         };
         let mut env = String::new();
         let mut res = String::new();
-        // The page `/SM` above 0.02: the gs reference at `/SM 0` (brief S1-197, D8), with the twin
-        // and the blank at `/SM 0` too (coordinator ruling of 2026-12-14).
+        // The page `/SM` above 0.02: the gs reference at `/SM 0`, with the twin and the blank at
+        // `/SM 0` too.
         let mut exact = None;
         if rng.chance(0.5) {
             env.push_str("/S1 gs ");
@@ -644,9 +644,9 @@ fn icc_wide() -> Vec<Case> {
 
 // ---------- ICC on Lab ----------
 
-/// An own ICC v2 profile (by the ICC.1:2001-04 specification, not from the gs distribution; like
-/// `lab_profile` in `docs/tasks/S1-28/method/r11.py`): class `spac`, data space and PCS `Lab `,
-/// `A2B0` and `B2A0` are identity `lut16Type` (a grid of 2 nodes), `wtpt` D50.
+/// An own ICC v2 profile (by the ICC.1:2001-04 specification, not from the gs distribution):
+/// class `spac`, data space and PCS `Lab `, `A2B0` and `B2A0` are identity `lut16Type` (a grid
+/// of 2 nodes), `wtpt` D50.
 pub fn lab_profile() -> Vec<u8> {
     let s15 = |v: f64| ((v * 65536.0).round() as i32).to_be_bytes();
     let d50: Vec<u8> = [0.9642, 1.0, 0.8249].iter().flat_map(|&v| s15(v)).collect();
@@ -874,16 +874,16 @@ fn t45() -> Vec<Case> {
         // the first comparison t45: 011, 014, 015 ≠ gs); for type 5 and for an array, by the
         // standard: own = the gs of the twin where the functions are limited by `/Range`, and
         // `pdf.by_standard` if the vertex is outside [0, 1] (the expectation was changed after the
-        // first comparison, `measurements.md` §9).
+        // first comparison).
         let outside = recs.iter().flat_map(|r| &r.colors).any(|c| {
             let t = c.first().copied().unwrap_or(0.0);
             c0.iter()
                 .zip(&c1)
                 .any(|(a, b)| !(0.0..=1.0).contains(&(a + (b - a) * t)))
         });
-        // For DeviceGray and DeviceRGB there is no difference from gs: the conversion clamps itself
-        // (`measurements.md` §9); 'smooth colour' against the gs of the case itself, without
-        // `pdf.by_standard` (diff review, item 8).
+        // For DeviceGray and DeviceRGB there is no difference from gs: the conversion clamps
+        // itself; 'smooth colour' against the gs of the case itself, without `pdf.by_standard`.
+        //
         if (kind == 5 || many) && outside && k == 4 {
             out.push(case(
                 format!("т45-{i:03}"),
@@ -953,15 +953,15 @@ fn c9_mesh() -> Vec<Case> {
 }
 
 /// Cases where 1–2 pixels differ are a gs colour error at the ends of the lists (§20.4 item 4): a
-/// trial repeat of the error gives 'matched' (`measurements.md` §8, §9). The expectation was
-/// changed after the first comparison to [`Expect::SmoothOrStandard`]; a difference is allowed only
-/// in the jobs (device, ppi) where it was measured (diff review, item 4; `measurements.md` §14).
+/// trial repeat of the error gives 'matched'. The expectation was changed after the first
+/// comparison to [`Expect::SmoothOrStandard`]; a difference is allowed only in the jobs (device,
+/// ppi) where it was measured.
 ///
-/// Case 2 of [`f1`] is a type 1 `SmoothStandard` case since S1-197 (its page sets `/SM` above 0.02), so
-/// [`all`] does not change it, and the type 1 paint pass writes no `pdf.by_standard`. Its listed
-/// jobs may differ from gs on the equivalent without the note (`tests/shading.rs`, `listed`): gs
-/// gives the list-end colour of `research/26` §20.4 item 4 at the pixel (28, 51), M 142 against
-/// the function's 162 (S1-197, measure `s197_f1`; coordinator ruling of 2026-12-14).
+///
+///
+///
+///
+///
 pub const LIST_COLORS: [(&str, &[(&str, u32)]); 3] = [
     ("р11-ф1-002", &[("tiffsep", 72), ("psdcmyk16", 72)]),
     ("р11-lab-015", &[("tiffsep", 72), ("psdcmyk16", 72)]),
@@ -976,7 +976,7 @@ pub const LIST_COLORS: [(&str, &[(&str, u32)]); 3] = [
     ),
 ];
 
-/// All random cases of S1-28.
+//
 pub fn all() -> Vec<Case> {
     let mut out = f1();
     out.extend(lab());

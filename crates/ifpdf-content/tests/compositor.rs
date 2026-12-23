@@ -1,7 +1,7 @@
-//! S1-245: the transparency sign in the resources of a page when its value is given by a reference.
-//! The relation of every row: a value by a chain of references is the direct one (ISO 32000-2
-//! §7.3.10); what gs does is measured (`docs/tasks/S1-245/measurements.md`, `s245_keys`,
-//! `s245_holders`): it follows two references and no more.
+//! The transparency sign in the resources of a page when its value is given by a reference. The
+//! relation of every row: a value by a chain of references is the direct one (ISO 32000-2 §7.3.10);
+//! what gs does is measured: it follows two references and no more.
+//!
 mod common;
 
 use std::collections::BTreeMap;
@@ -199,9 +199,9 @@ fn the_second_walk_counts_its_own_work() {
     assert_eq!(of(&far).items, of(&near).items);
 }
 
-/// S1-263 P2-1: a `/Stamp` with `/ca 0.5` after an entry without `/Subtype` in `/Annots`, default
-/// reading: the page draws (the entry is left out, Table 166), so the sign of its sibling is found.
-/// Catches the walk left on the list that refuses the page (the sign read as none).
+/// A `/Stamp` with `/ca 0.5` after an entry without `/Subtype` in `/Annots`, default reading: the
+/// page draws (the entry is left out, Table 166), so the sign of its sibling is found. Catches the
+/// walk left on the list that refuses the page (the sign read as none).
 #[test]
 fn a_sign_beside_an_entry_without_subtype_is_found() {
     let stamp = rows()

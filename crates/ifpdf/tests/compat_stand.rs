@@ -1,6 +1,6 @@
-//! The module of the compatibility stand (brief S1-47 P6a, 'Checks', 'Stand'): the sample
-//! selection, the output headers, the drawing mark. The headers are built here by the format
-//! description and read back by the module.
+//! The module of the compatibility stand: the sample selection, the output headers, the
+//! drawing mark. The headers are built here by the format description and read back by the
+//! module.
 
 mod common;
 
@@ -96,7 +96,7 @@ fn headers() {
         frames(Kind::Tiff, &tiff(&[(72, 36), (144, 70_000)])),
         Some(vec![(72, 36), (144, 70_000)])
     );
-    // `tiff64nc` (S1-78): 16 bit per channel, W × H — the same tags (brief P6b, step 2).
+    // `tiff64nc`: 16 bit per channel, W × H — the same tags.
     assert_eq!(device_kind("tiff64nc"), Some(("tif", Kind::Tiff)));
     let mut b16 = b"II*\0".to_vec();
     b16.extend(8u32.to_le_bytes());
@@ -109,8 +109,8 @@ fn headers() {
     }
     b16.extend(0u32.to_le_bytes());
     assert_eq!(frames(Kind::Tiff, &b16), Some(vec![(4099, 65_537)]));
-    // BigTIFF (signature 43; our `tiffsep` at 60,008 × 60,008, coordinator decision 3 of P6b):
-    // 8-byte offsets, an IFD entry is 20 bytes, W is LONG8 (type 16), H is LONG.
+    // BigTIFF (signature 43; our `tiffsep` at 60, 008 × 60): 8-byte offsets, an IFD entry is
+    // 20 bytes, W is LONG8 (type 16), H is LONG.
     let mut big = b"II".to_vec();
     for x in [43u16, 8, 0] {
         big.extend(x.to_le_bytes());
@@ -168,9 +168,9 @@ fn sep(page: u32, spots: std::ops::Range<usize>, size: (u32, u32)) -> Vec<Out> {
     v.into_iter().map(|n| (n, Some(vec![size]))).collect()
 }
 
-/// 'Spot inks over 10' (coordinator decision on `stop.md` P6a): gs gives exactly 10 spot ink plates
-/// on a page, we give all; the extra at ours is only the spot ink plates of such a page, the common
-/// files are equal by frames and W × H. Every violation of the condition is not this class.
+/// 'Spot inks over 10': gs gives exactly 10 spot ink plates on a page, we give all; the extra at
+/// ours is only the spot ink plates of such a page, the common files are equal by frames and W × H.
+/// Every violation of the condition is not this class.
 #[test]
 fn spots_over_ten_class() {
     let a = (72, 36);
@@ -213,9 +213,9 @@ fn spots_over_ten_class() {
     assert!(!spots_over_ten(&gs, &lost));
 }
 
-/// The K11 column 'render not ready / limit' (coordinator decision, `stop.md` P6a, the second):
-/// only our code 1 with `render.not_ready` or `pdf.limit` at a gs output and a code outside the
-/// column 'Expectation'; any other code 1 stays 'red', a code from the column is (b).
+/// The K11 column 'render not ready / limit': only our code 1 with `render.not_ready` or
+/// `pdf.limit` at a gs output and a code outside the column 'Expectation'; any other code 1
+/// stays 'red', a code from the column is (b).
 #[test]
 fn render_gap_class() {
     let none: &[&str] = &[];
@@ -242,11 +242,11 @@ fn render_gap_class() {
     assert_eq!(render_gap(true, None, "pdf.limit", none), None);
 }
 
-/// Outcome of a caller pair in K11 (brief, 'Checks', K11): a crash and our code 1 without `Error:`
-/// — red also when gs gave no output; otherwise without a gs output — (v). At a gs output code 1 is
-/// (b) only with a code of the 'Expectation' column, `render.not_ready` outside the column — the
-/// column, any other code — red; code 0 is (a), with 'spot inks over 10' — their column, with
-/// another divergence — red.
+/// Outcome of a caller pair in K11: a crash and our code 1 without `Error:` — red also when gs gave
+/// no output; otherwise without a gs output — (v). At a gs output code 1 is (b) only with a code of
+/// the 'Expectation' column, `render.not_ready` outside the column — the column, any other code —
+/// red; code 0 is (a), with 'spot inks over 10' — their column, with another divergence — red.
+///
 #[test]
 fn k11_outcome() {
     let col: &[&str] = &["switch.unsupported"];
@@ -283,8 +283,8 @@ fn k11_outcome() {
         K11::Gap("render.not_ready")
     );
     assert_eq!(outcome(true, None, true, "", none, None), K11::Red);
-    // Coordinator decisions 1 and 4 (`stop.md` P6b): a reader refusal on the input and the gs
-    // rotation — their own columns at a gs output; without a gs output — (v), in the column — (b).
+    // A reader refusal on the input and the gs rotation — their own columns at a gs output;
+    // without a gs output — (v), in the column — (b).
     assert_eq!(
         outcome(true, Some(1), false, "pdf.unsupported", none, None),
         K11::Reader("pdf.unsupported")
@@ -326,10 +326,10 @@ fn sheet(size: [f64; 2], trim: [f64; 4], rotate: u16) -> Sheet {
     }
 }
 
-/// The `pdfwrite` rotation class (coordinator decision 4; measurement `measurements.md`, P6b): a
-/// different `/Rotate` with equal boxes is a gs heuristic, only without `-dAutoRotatePages`; the
-/// boxes of gs are rotated by the `/Rotate` of the input — gs has `/Rotate` 0 (with the key) or any
-/// (without the key).
+/// The `pdfwrite` rotation class: a different `/Rotate` with equal boxes is a gs heuristic, only
+/// without `-dAutoRotatePages`; the boxes of gs are rotated by the `/Rotate` of the input — gs has
+/// `/Rotate` 0 (with the key) or any (without the key).
+///
 #[test]
 fn rotation_class() {
     let one = |s: &Sheet| vec![s.clone()];
@@ -344,7 +344,7 @@ fn rotation_class() {
     assert_eq!(rotation(&one(&page), &one(&page), false), None);
     assert_eq!(rotation(&one(&page), &one(&auto), false), Some(ROT_AUTO));
     assert_eq!(rotation(&one(&page), &one(&auto), true), None);
-    // Our `/Rotate` is not 0 with equal boxes — our error, not a class (diff review P6b, item 2).
+    // Our `/Rotate` is not 0 with equal boxes — our error, not a class.
     assert_eq!(rotation(&one(&auto), &one(&page), false), None);
     for explicit in [false, true] {
         assert_eq!(
@@ -378,7 +378,7 @@ fn rotation_class() {
 
 /// The `render.not_ready` features by the `Error:` line of our stderr: groups via `; `,
 /// features via `, `, kinds in brackets (also with brackets inside) are skipped, the draft words
-/// at the end are not a group (brief S1-255, I9, I10).
+/// at the end are not a group.
 #[test]
 fn not_ready_causes_parse() {
     let causes = |s: &str| {
@@ -426,9 +426,9 @@ fn not_ready_causes_parse() {
     );
 }
 
-/// The pairs [task, feature] of `render.not_ready` (brief P6b, item 2): the whole task, with
-/// brackets, as stand logs before S1-255 carry it; words with a subject; a group with kinds only
-/// gives [task, "(<kinds>)"].
+//
+//
+//
 #[test]
 fn not_ready_pairs() {
     let pairs = |s: &str| not_ready_causes(s).expect("parse");
@@ -449,8 +449,8 @@ fn not_ready_pairs() {
     assert_eq!(pairs(line), want);
 }
 
-/// The `error` record and `detail` (brief P6b, item 2): the input path is replaced, the place
-/// removed, Cyrillic longer than 200 bytes is cut at a character boundary without a panic.
+/// The `error` record and `detail`: the input path is replaced, the place removed, Cyrillic
+/// longer than 200 bytes is cut at a character boundary without a panic.
 #[test]
 fn error_detail() {
     let input = "/корпус/web/файл.pdf";
@@ -475,7 +475,7 @@ fn error_detail() {
     assert_eq!(error_line("Warning: x", input), None);
 }
 
-/// `cov` of a `%8.5f` line — as integers in units of 10⁻⁵ without `f64` (brief P6b, item 2).
+/// `cov` of a `%8.5f` line — as integers in units of 10⁻⁵ without `f64`.
 #[test]
 fn cov_parse() {
     let out = " 0.00007  0.12351  0.00000 99.99999 CMYK OK\nPage 2\n";
@@ -483,8 +483,8 @@ fn cov_parse() {
     assert_eq!(cov("1.5 2 3 4 CMYK OK"), Vec::<[i64; 4]>::new());
 }
 
-/// The number of non-zero, the sums and `z` per channel on 2 × 2 planes (brief P6b, 'Checks',
-/// 'Module'): `z` is the pixels where one side has 0 and the other 1, in any order of the sides.
+/// The number of non-zero, the sums and `z` per channel on 2 × 2 planes: `z` is the pixels where
+/// one side has 0 and the other 1, in any order of the sides.
 #[test]
 fn k4_stats_z() {
     let a = [0, 1, 255, 7, 1, 0, 0, 7, 0, 0, 1, 0, 2, 1, 0, 0];
@@ -503,9 +503,9 @@ fn k4_side(w: u32, h: u32, nonzero: u64, sum: u64) -> k4::Side {
     }
 }
 
-/// K4 tolerance (brief P6b, item 5) on a 10 × 10 page, k = 0: `inkcov` with Δ = 1 pixel of 100
-/// passes only with `z` = 1; `ink_cov` with Δ = 1/255 of the tone of one pixel — only with 1/255;
-/// 'size', 'large', the formula check on ours and on gs.
+/// K4 tolerance on a 10 × 10 page, k = 0: `inkcov` with Δ = 1 pixel of 100 passes only with `z` =
+/// 1; `ink_cov` with Δ = 1/255 of the tone of one pixel — only with 1/255; 'size', 'large', the
+/// formula check on ours and on gs.
 #[test]
 fn k4_tolerance() {
     use k4::{Dev, Page, page};
@@ -559,8 +559,8 @@ fn k4_tolerance() {
     assert_eq!(page(Dev::Tone, &big, &big, gc, oc, None, None), Page::Big);
 }
 
-/// The 'pages' file (brief P6b, item 5): a side has not as many device lines as frames,
-/// or the sides have a different number of pages — on 2 and 3 frames.
+/// The 'pages' file: a side has not as many device lines as frames, or the sides have a
+/// different number of pages — on 2 and 3 frames.
 #[test]
 fn k4_pages() {
     assert!(!k4::pages_differ(2, 2, 2, 2));

@@ -1,7 +1,7 @@
-//! JBIG2 (`research/24` §6.3; brief S1-17, R12): an own scan of the segment headers (T.88 §7.2)
-//! before decompression, then `hayro-jbig2` with `strict: false` (as gs: a truncation — a
-//! default-colour page, garbage in `/JBIG2Globals` skipped) and a second parse with `strict: true`
-//! for a class 2 warning.
+//! JBIG2: an own scan of the segment headers (T.88 §7.2) before decompression, then `hayro-jbig2`
+//! with `strict: false` (as gs: a truncation — a default-colour page, garbage in `/JBIG2Globals`
+//! skipped) and a second parse with `strict: true` for a class 2 warning.
+//!
 
 use hayro_jbig2::{DecodeSettings, Decoder, Globals, Page};
 
@@ -13,27 +13,27 @@ const MAX_SIDE: u32 = 65_535;
 /// The memory of `hayro-jbig2` per segment header, bytes: the parse's `Vec<Segment>` — 64 bytes per
 /// segment, the capacity grows by doubling, at a move the old and new buffers live together (3 ×
 /// 64); the stable-sort buffer by number is smaller. Measurement: 192.0 bytes per segment at 2^21 +
-/// 1 segments (`measurements.md`, M5; re-review of the part 1 fixes, finding 3).
+/// 1 segments.
 const SEGMENT_BYTES: u64 = 192;
 
-/// The sum of generic region areas — no more than so many page areas (re-review of the part 1
-/// fixes, finding 1; coordinator decision — k = 4): `hayro-jbig2` decompresses each region whole
-/// and is not interrupted, the time grows with the number of regions. The M5 fixtures reach 2.000
-/// (overlapping regions), the JBIG2 corpus has none — a margin of two times (`measurements.md`,
-/// M5).
+/// The sum of generic region areas — no more than so many page areas: `hayro-jbig2` decompresses
+/// each region whole and is not interrupted, the time grows with the number of regions. The M5
+/// fixtures reach 2.000 (overlapping regions), the JBIG2 corpus has none — a margin of two times.
+///
+///
 const REGION_AREA_PAGES: u64 = 4;
 
-/// A `hayro-jbig2` raster w × h, bytes: a row is u32 words, 4·⌈w/32⌉ (`bitmap.rs`, `Word`;
-/// re-review of the part 1 fixes, finding 2).
+/// A `hayro-jbig2` raster w × h, bytes: a row is u32 words, 4·⌈w/32⌉ (`bitmap.rs`,
+/// `Word`).
 fn raster(w: u32, h: u32) -> u64 {
     4 * u64::from(w).div_ceil(32) * u64::from(h)
 }
 
-/// The memory of a `hayro-jbig2` table segment (53) per byte of its data, bytes (brief S1-280-P3i,
-/// I4; `hayro-jbig2` 0.4 `huffman_table.rs`, `read_custom` and `build`): a table line takes at
-/// least 2 bits of the data (HTPS and HTRS are at least 1 bit each), so at most 4 lines a byte; a
-/// line's code inserts at most its prefix length, at most 255, tree nodes of 16 bytes, and the
-/// node and line vectors grow by doubling (3 × at a move).
+/// The memory of a `hayro-jbig2` table segment (53) per byte of its data, bytes (`hayro-jbig2` 0.4
+/// `huffman_table.rs`, `read_custom` and `build`): a table line takes at least 2 bits of the data
+/// (HTPS and HTRS are at least 1 bit each), so at most 4 lines a byte; a line's code inserts at
+/// most its prefix length, at most 255, tree nodes of 16 bytes, and the node and line vectors grow
+/// by doubling (3 × at a move).
 const TABLE_BYTES: u64 = 4 * (255 * 3 * 16 + 3 * 16);
 
 /// The decode work of a table segment per byte of its data, in steps: the code assignment walks
@@ -90,7 +90,7 @@ impl Scan {
 
     /// The decompression work, in pixels: the page, the regions, the dictionaries and the halftone
     /// grids (each cell: its gray-scale planes and one pattern), two parses (soft and strict): the
-    /// `image_work` unit (diff review of S1-17 part 3, item 3; calibration: `measurements.md`).
+    /// `image_work` unit.
     pub fn work(&self) -> u64 {
         self.page
             .map_or(0, |(w, h, _)| u64::from(w) * u64::from(h))
@@ -194,14 +194,14 @@ fn pattern_dictionary(scan: &mut Scan, body: &[u8]) -> Result<bool, Error> {
 /// (36, 38, 39), halftone (20, 22, 23) and refinement (40, 42, 43) regions, pattern dictionaries
 /// (16), tables (53), page information (48), end of page, stripe and file (49–51), profiles (52)
 /// and extensions (62) are read, with the memory and work `hayro-jbig2` takes for them, as it has
-/// no memory budget (brief S1-280-P3i, I4); symbol dictionaries (0) and text regions (4, 6, 7) are
-/// R7+: their memory is in the coded data, not in a header (`measurements.md` of S1-280-P3i). A
-/// page or region side or a halftone grid side above 65 535 is R7+; an immediate generic region
-/// of length 0xFFFFFFFF is R7+. More than one page information is R7+: `hayro-jbig2` takes the
-/// page with the lowest segment number (diff review part 1, item 3). A region larger than the page
-/// by area is drawn clipped to the page, as gs draws it silently (measure `i4_jbig2` of
-/// S1-280-P3i); its raster is in the memory estimate. A sum of region areas above 4 page areas is
-/// R7+: the decompression time (re-review of the fixes, finding 1).
+/// no memory budget; symbol dictionaries (0) and text regions (4, 6, 7) are R7+: their memory is
+/// in the coded data, not in a header. A page or region side or a halftone grid side above 65 535
+/// is R7+; an immediate generic region of length 0xFFFFFFFF is R7+. More than one page information
+/// is R7+: `hayro-jbig2` takes the page with the lowest segment number. A region larger than the
+/// page by area is drawn clipped to the page, as gs draws it silently; its raster is in the memory
+/// estimate. A sum of region areas above 4 page areas is R7+: the decompression time.
+///
+///
 pub fn scan(data: &[u8]) -> Result<Scan, Error> {
     let mut scan = Scan::default();
     let mut pos = 0usize;
@@ -443,14 +443,14 @@ pub(crate) fn decode(
     page: &Scan,
     notes: &mut Notes,
 ) -> Result<Vec<u8>, Error> {
-    // Broken data: gs draws no image without page information, with a warning (measure
-    // `i4_jbig2` of S1-280-P3i, `no_page`).
+    // Broken data: gs draws no image without page information, with a warning.
+    //
     let Some((w, h, default_one)) = page.page else {
         return Err(repair("JBIG2 without page information: not drawn"));
     };
     // ISO 32000-2 7.4.7 admits every segment type but the colour palette (54); gs 10.08.0 drew none
-    // of the measured fixtures with a table segment or a refinement region (measure `i4_jbig2` of
-    // S1-280-P3i, `table`, `refinement`): drawn by the standard.
+    // of the measured fixtures with a table segment or a refinement region: drawn by the standard.
+    //
     if page.tables > 0 {
         notes.by_standard("JBIG2: a table segment read (ISO/IEC 14492 7.4.13; ISO 32000-2 7.4.7)");
     }

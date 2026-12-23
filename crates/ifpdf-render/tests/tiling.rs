@@ -1,11 +1,11 @@
-//! A3 S1-49, landing 3: tiling patterns against gs (brief S1-49, landing 3, 'Checks A3'). The
-//! hashes are in `tests/tiling.tsv` (the stand `tests/r11/harness.rs`). The scenes are as the
-//! measurements of step 0 (`docs/tasks/S1-49/method/s149_tile.py`, `measurements.md` §6, §8,
-//! 'Landing 3, step 0').
+//! Tiling patterns against gs. The hashes are in `tests/tiling.tsv` (the stand
+//! `tests/r11/harness.rs`). The scenes are as the measurements of step 0.
+//!
+//!
 //!
 //! Catches: a tiling-pattern raster of the own render ≠ gs (cell, period, phase, cell colour);
 //! axes: 72/300/600 ppi — the tiling period reads the scale (`src/tiling.rs`); `psdcmyk16` — 16-bit
-//! samples (S1-81-P6).
+//! samples.
 
 mod common;
 #[path = "../../ifpdf-cos/tests/cpu_time/mod.rs"]
@@ -147,8 +147,8 @@ fn at(name: &str, pdf: Vec<u8>, ppis: &[u32]) -> Vec<Case> {
         .collect()
 }
 
-/// Axis-aligned scenes within the limits of table 75 (brief, 'Checks A3', item 1): 'matched' byte
-/// for byte.
+/// Axis-aligned scenes within the limits of table 75: 'matched' byte for byte.
+///
 fn axial() -> Vec<Case> {
     let mut out = Vec::new();
     let sq3 = format!("{C}0 0 3 3 re f");
@@ -264,8 +264,8 @@ fn kinds() -> Vec<Case> {
     out
 }
 
-/// Text `Tr` 0, 2, 4, 6 and a stencil with a tiling pattern (brief S1-49, landing 3, rule 1: the
-/// area is what an ordinary fill would paint).
+/// Text `Tr` 0, 2, 4, 6 and a stencil with a tiling pattern (the area is what an ordinary fill
+/// would paint).
 fn text_and_stencil() -> Vec<Case> {
     let mut out = Vec::new();
     let p = pat(&format!("{C}0 0 10 10 re f {M}10 10 10 10 re f"));
@@ -336,9 +336,9 @@ fn text_and_stencil() -> Vec<Case> {
 }
 
 /// An image in the cell follows the rule of the pattern accumulator (`Context::Pattern`: fitting of
-/// all sides of an orthogonal image to the grid; measurement V3:
-/// `docs/tasks/S1-49/method/s149_img.py`, `measurements.md`, 'Landing 3', step 5): 1 × 1 and 2 × 2,
-/// TT 1 in the constant-step mode with scale and TT 2 with a fractional phase.
+/// all sides of an orthogonal image to the grid): 1 × 1 and 2 × 2, TT 1 in the constant-step mode
+/// with scale and TT 2 with a fractional phase.
+///
 fn images() -> Vec<Case> {
     let mut out = Vec::new();
     let thin = common::stream(
@@ -433,9 +433,9 @@ fn turns() -> Vec<Case> {
     out
 }
 
-/// Under the compositor (brief S1-49, landing 3, rule 2), where gs = the standard (step 0, item 4
-/// and 'Where gs = the standard'): one implicit group per area. The page transparency comes from
-/// `ca`/`CA` of the painting with the pattern or from a neighbouring object with `ca 0.5` (`side`).
+/// Under the compositor, where gs = the standard (step 0, item 4 and 'Where gs = the standard'):
+/// one implicit group per area. The page transparency comes from `ca`/`CA` of the painting with the
+/// pattern or from a neighbouring object with `ca 0.5` (`side`).
 fn composed() -> Vec<Case> {
     let mut out = Vec::new();
     let side = format!("q /H gs {K}150 0 50 20 re f Q ");
@@ -591,7 +591,7 @@ fn composed() -> Vec<Case> {
     out
 }
 
-// ---------------------------------------------------------------- start of the cell (S1-73 P1)
+// ---------------------------------------------------------------- start of the cell
 
 /// A 100 × 100 pt form with the dictionary `/Resources << res >>` (`None` means without
 /// `/Resources`).
@@ -606,10 +606,10 @@ fn form(res: Option<&str>, content: &str) -> Vec<u8> {
 /// Fill of the form with the pattern `/P` over the whole page.
 const FILL: &str = "/Pattern cs /P scn 0 0 100 100 re f";
 
-/// Scenes of the table of the S1-73 P1 brief (`docs/tasks/S1-73/method/s173_syn.py`; a 100 × 100 pt
-/// page, a 10 × 10 cell, step 10): the start of the cell is the start of the frame where the
-/// pattern was set as the colour (ISO 32000-2 §8.7.3.1, step b; T1, T2), a pattern colour at the
-/// start of the cell (T6).
+/// The start of the cell is the start of the frame where the pattern was set as the colour (ISO
+/// 32000-2 §8.7.3.1, step b; T1, T2), a pattern colour at the start of the cell (T6).
+///
+///
 fn start_scenes() -> Vec<(&'static str, Vec<u8>)> {
     let cell = |c: &str| pat(c).bbox("0 0 10 10").step("10", "10").object();
     let fm = |content: &str| form(Some("/Pattern << /P 5 0 R >>"), content);
@@ -696,9 +696,9 @@ fn start_scenes() -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
-/// The rows of the scene set [`start_scenes`] at 72 ppi: 'matched' with gs; t6s is by the standard,
-/// the twin is t6 (another pattern object in Fm, the same picture by the standard); t2 is by the
-/// stroke rule of S1-24.
+//
+//
+//
 fn starts() -> Vec<Case> {
     let scenes = start_scenes();
     let twin = scenes
@@ -720,12 +720,12 @@ fn starts() -> Vec<Case> {
         let cases = at(&format!("start_{name}"), pdf, &[72]);
         out.extend(cases.into_iter().map(|c| match name {
             // gs reports a repair: a circular reference (t6s), the stream inherited a resource
-            // (t1n): measured without `-q`, `measurements.md`, step 3.
+            // (t1n): measured without `-q`, step 3.
             "t6s" => c.standard_as("§8.7.3.1 b", twin.clone()).complaint(),
             "t1n" => c.complaint(),
-            // A stroke in the cell follows the rule of S1-24 (ISO 32000-2 table 51 and 10.7.5;
-            // 10.7.4 without adjustment); gs does otherwise: a column beyond the width 6. Width 1
-            // will not agree with a twin.
+            // Width 1 will not agree with a twin.
+            //
+            //
             "t2" => c.standard_as("table 51 and 10.7.5", t2_twin.clone()),
             _ => c,
         }));
@@ -741,8 +741,8 @@ fn t6s() -> Vec<u8> {
         .expect("t6s")
 }
 
-/// t6s by the standard (brief S1-73 P1, T6): exactly one `pdf.by_standard` record, with the number
-/// 1: one cell of Fm inside a cell of the same object (cell repeats skipped).
+/// t6s by the standard: exactly one `pdf.by_standard` record, with the number 1: one cell of Fm
+/// inside a cell of the same object (cell repeats skipped).
 #[test]
 fn nested_pattern_record_counts_cells() {
     let (_, standard) = own(&t6s(), 72, false, false);
@@ -767,8 +767,8 @@ fn nested_pattern_gs_mode_is_gs() {
     recipe.profiles = Some(common::Set::Gsref.recipe());
     let (reference, _) = gsref::reference_full(&cache, &input, 1, &recipe).expect("gs reference");
     let gs = common::plates_hash(&reference);
-    // The gs mode is the loop rule by object number (T6): the cell is empty with the repair
-    // `pdf.gs_repair`; since S1-263 P5-3 the kind is drawn without the 'draft' too, as gs.
+    //
+    //
     let doc = common::open(&pdf);
     let page = doc.page(1).expect("page").expect("the page can be read");
     let mut options = ifpdf_render::Options::new(72);
@@ -799,27 +799,27 @@ fn nested_pattern_gs_mode_is_gs() {
     assert_ne!(common::plates_hash(&normal), gs, "by the standard ≠ gs");
 }
 
-/// The `psdcmyk16` jobs of the class '16-bit quantization' (the coordinator's decision of S1-49 at
-/// step 6, item 2): a group of tiles of a colour pattern with `ca` ≠ 1: the group formula is the
-/// same, gs at 16 bits rounds the alpha of the tile group in its own way (`measurements.md`,
-/// 'Landing 3', step 6; at 8 bits byte for byte). The comparison with gs is |Δ| ≤
-/// [`QUANT16_TOLERANCE`] on each plate.
+/// The `psdcmyk16` jobs of the class '16-bit quantization': a group of tiles of a colour pattern
+/// with `ca` ≠ 1: the group formula is the same, gs at 16 bits rounds the alpha of the tile group
+/// in its own way (at 8 bits byte for byte). The comparison with gs is |Δ| ≤ [`QUANT16_TOLERANCE`]
+/// on each plate.
+///
 const QUANT16: [&str; 6] = [
     "cmp_nov_ca@72",
     "cmp_nov_ca@300",
     "cmp_stroke_ca@300",
     "cmp_nested_ca@72",
     "cmp_stencil_ca@72",
-    // Brief S1-73 P1, t4: a form fill with a pattern at `ca 0.5` on `Do`.
+    // A form fill with a pattern at `ca 0.5` on `Do`.
     "start_t4@72",
 ];
 const QUANT16_TOLERANCE: u16 = 2;
 
-/// Scenes of the S1-73 P2 brief (`docs/tasks/S1-73/method/s173_p2.py`, `tests/fixtures/s173_p2/`):
-/// a text stroke with a tiling pattern. The stroke is at 300 ppi: at 72 the cyan twin is 'by the
-/// standard' by the stroke rule of S1-24 (table 52 `/SA`). b2, b4 (`Tr` 2, overlap) are per glyph
-/// (§9.3.6, T2), the twin for gs is the same glyphs as separate shows. f5 (`TK` false) is the T6
-/// limitation, the test `text_pattern.rs::tiling_stroke_no_knockout_one_region_per_show`.
+/// A text stroke with a tiling pattern.
+///
+///
+///
+///
 fn text_strokes() -> Vec<Case> {
     let scene = |name: &str| {
         let path = format!(
@@ -851,11 +851,11 @@ fn text_strokes() -> Vec<Case> {
     out
 }
 
-/// Scenes of brief S1-85 (`docs/tasks/S1-85/method/`, `tests/fixtures/s185/`): a `B` with a
-/// tiling part in the implicit group §11.7.4.4 (left) beside its explicit twin (right), case
-/// `<state>_<fill><stroke>` as in `fill_stroke_pattern.rs`. At 300 ppi: at 72 the solid twin
-/// is "by the standard" by the stroke rule S1-24 (table 52 `/SA`). Not here yet: SU and the
-/// text t1–t5s, "by the standard" as their solid twins (`docs/tasks/S1-85/measurements.md`).
+/// A `B` with a tiling part in the implicit group §11.7.4.4 (left) beside its explicit twin
+/// (right), case `<state>_<fill><stroke>` as in `fill_stroke_pattern.rs`. Not here yet: SU
+/// and the text t1–t5s, "by the standard" as their solid twins.
+///
+///
 fn fill_strokes() -> Vec<Case> {
     let scene = |name: &str| {
         let path = format!(
@@ -1128,7 +1128,7 @@ fn tt1_spacing_gs_mode_is_gs() {
 /// `pred`): pattern TT 1, cell C over the whole `BBox` 30 × 10, step 20 (overlap along x 25–30 pt,
 /// gap along y 10–20 pt), a page fill with `ca 0.5`; the pattern resources are (kind, resources,
 /// whether the fill also has a soft mask that is 1 everywhere). Under a mask gs applies `ca` twice
-/// in a cell with `ca` or `/BM` (S1-280 P3 M6.1, measure `m6_tile`).
+/// in a cell with `ca` or `/BM`.
 const ALPHA_RECORDS: [(&str, &str, bool); 5] = [
     ("tiling_overlap_alpha", "", false),
     (
@@ -1329,9 +1329,9 @@ fn overlap_pdf(tr: &str, shows: &str) -> Vec<u8> {
 }
 
 /// `Tr` 2, 6 with a tiling pattern fill are per glyph (ISO 32000-2 §9.3.6: a glyph is filled and
-/// stroked separately; the coordinator's decision of S1-49 at step 5, item 2): a string in one `Tj`
-/// = the same glyphs as shows one by one. The gs mode is a fill of the string, then its stroke
-/// (gs): on the overlap it differs, and it equals gs byte for byte.
+/// stroked separately): a string in one `Tj` = the same glyphs as shows one by one. The gs mode is
+/// a fill of the string, then its stroke (gs): on the overlap it differs, and it equals gs byte for
+/// byte.
 #[test]
 fn text_fill_stroke_per_glyph() {
     let gs = common::gs_ready(TITLE).then(common::cache);
@@ -1394,9 +1394,9 @@ fn raster_run(
     Ok((common::plates_hash(&plates), r.spent.tiles))
 }
 
-/// Scenes of the sample (brief S1-49, 'Checks A3', 'Acceleration'; Zh2): a key tile outside the
-/// page (`/Matrix` shift −10⁴), a cell larger than the page, an area at the page edge, narrow
-/// sheets 10 × 5000 pt and 5000 × 10 pt at 1200 ppi (up to 83 333 px along the axis, |X| ≥ 2¹⁶ px).
+/// Scenes of the sample (Zh2): a key tile outside the page (`/Matrix` shift −10⁴), a cell larger
+/// than the page, an area at the page edge, narrow sheets 10 × 5000 pt and 5000 × 10 pt at 1200 ppi
+/// (up to 83 333 px along the axis, |X| ≥ 2¹⁶ px).
 fn sample_scenes() -> Vec<(String, Vec<u8>, u32)> {
     let cell = format!("{C}0 0 6 6 re f {M}6 6 4 4 re f");
     let p = pat(&cell).bbox("0 0 10.3 10.3").step("10.3", "10.3");
@@ -1545,10 +1545,10 @@ fn is_limit(r: &Result<(String, u64), ifpdf_render::Error>, what: &str) -> bool 
     matches!(r, Err(e @ ifpdf_render::Error::Limit { what: w, .. }) if e.code() == "render.limit" && *w == what)
 }
 
-/// The tile limit of a page is `render.limit` (`tiles`), like the other render limits (the
-/// coordinator's decision at step 8, item 2): tiles one by one without the compositor, in the group
-/// of rule 2 and after a sample whose work did not fit in `Limits::work`. With the default limit
-/// the same pages are drawn.
+/// The tile limit of a page is `render.limit` (`tiles`), like the other render limits: tiles one by
+/// one without the compositor, in the group of rule 2 and after a sample whose work did not fit in
+/// `Limits::work`. With the default limit the same pages are drawn.
+///
 #[test]
 fn tiles_limit_is_render_limit() {
     let p = pat(&format!("{C}0 0 1 1 re f"))
@@ -1585,9 +1585,9 @@ fn tiles_limit_is_render_limit() {
 
 /// A render in a separate thread: the outcome and the time; no outcome within 10 s is a panic (a
 /// hang and a thread panic are red, not an endless test). The time is the least of
-/// `cpu_time::ROUNDS` renders by the CPU time of the render's thread (brief S1-152), taken in that
-/// thread: the render does not spawn threads of its own (`threads` 1), and one wall-clock sample
-/// also measures the load of the machine.
+/// `cpu_time::ROUNDS` renders by the CPU time of the render's thread, taken in that thread: the
+/// render does not spawn threads of its own (`threads` 1), and one wall-clock sample also measures
+/// the load of the machine.
 fn tuned_in_time(
     pdf: Vec<u8>,
     ppi: u32,
@@ -1611,14 +1611,14 @@ fn tuned_in_time(
     (r, took.as_secs_f64())
 }
 
-/// A huge `/Matrix` translation of an axis-aligned grid (S1 of the diff review of landing 3): a
-/// tile start beyond `i64` is not a hang and not an overflow but `Ok` or `render.limit` within ≤ 1
-/// s; x and y, reflection, rotation by 90°, TT 1 and 2.
+/// A huge `/Matrix` translation of an axis-aligned grid: a tile start beyond `i64` is not a hang
+/// and not an overflow but `Ok` or `render.limit` within ≤ 1 s; x and y, reflection, rotation by
+/// 90°, TT 1 and 2.
 #[test]
 fn far_matrix_is_limit() {
     const FAR: &str = "9300000000000000000.0";
-    // The sixth scene (N1 of the repeated review): the constant-step mode (|b − s| = 0.2) with a
-    // reflection in x: the integer start of the axis overflowed `i64` before the 'far away' check.
+    // The sixth scene: the constant-step mode (|b − s| = 0.2) with a reflection in x: the integer
+    // start of the axis overflowed `i64` before the 'far away' check.
     for (tt, m, bbox, xstep) in [
         (1, format!("1 0 0 1 {FAR} 0"), "0 0 10 10", "10"),
         (1, format!("-1 0 0 -1 -{FAR} 0"), "0 0 10 10", "10"),
@@ -1639,10 +1639,10 @@ fn far_matrix_is_limit() {
     }
 }
 
-/// The work of a periodic fill (the coordinator's decision on the safety check, item 1): pixels ×
-/// planes × sample shifts along x × along y, is charged before the command; beyond the remainder of
-/// `Limits::work` the tiles go one by one: the plates are the same as with the rollback
-/// `tiling_raster_off` and as with the acceleration with the default limit.
+/// The work of a periodic fill: pixels × planes × sample shifts along x × along y, is charged
+/// before the command; beyond the remainder of `Limits::work` the tiles go one by one: the plates
+/// are the same as with the rollback `tiling_raster_off` and as with the acceleration with the
+/// default limit.
 #[test]
 fn raster_work_falls_back() {
     for tt in [1, 2] {
@@ -1655,8 +1655,8 @@ fn raster_work_falls_back() {
         let fast = tuned(&pdf, 72, |_| {}).expect("acceleration");
         let slow = tuned(&pdf, 72, |o| o.rollback.tiling_raster_off = true).expect("one at a time");
         // The work limit between the work of the sample (2·10⁴ pixels × 4 planes × 40 × 40 shifts ≈
-        // 1.3·10⁸) and the work of the tiles one by one with the pixels of their frames (Sr3 of the
-        // diff review of landing 3: ≈ 3.4·10⁴ tiles × 1 600 ≈ 5.4·10⁷).
+        // 1.3·10⁸) and the work of the tiles one by one with the pixels of their frames (≈ 3.4·10⁴
+        // tiles × 1 600 ≈ 5.4·10⁷).
         let tight = |o: &mut ifpdf_render::Options| o.limits.work = 100_000_000;
         let back = tuned(&pdf, 72, tight).expect("return to tiles one at a time");
         assert_eq!(fast.1, 1, "TT {tt}: acceleration");
@@ -1672,11 +1672,11 @@ fn raster_work_falls_back() {
     }
 }
 
-/// The acceleration bomb (the coordinator's decision on the safety check, item 3): step ≪ cell on
-/// A4 at 600 ppi: for TT 2 step 0.5 px with a cell of 800 px (1 600 tiles per pixel along each
-/// axis, 800 shifts), for TT 1 by the standard step 1 px (800). Acceleration work beyond
-/// `Limits::work`, tiles one by one beyond `Limits::tiles`: `render.limit` (`tiles`) in ≤ 1 s.
-/// Release: `cargo test --release -p ifpdf-render --test tiling -- --ignored bomb_overlap`.
+/// The acceleration bomb: step ≪ cell on A4 at 600 ppi: for TT 2 step 0.5 px with a cell of 800
+/// px (1 600 tiles per pixel along each axis, 800 shifts), for TT 1 by the standard step 1 px
+/// (800). Acceleration work beyond `Limits::work`, tiles one by one beyond `Limits::tiles`:
+/// `render.limit` (`tiles`) in ≤ 1 s. Release: `cargo test --release -p ifpdf-render --test
+/// tiling -- --ignored bomb_overlap`.
 #[test]
 #[ignore]
 fn bomb_overlap_raster() {
@@ -1691,9 +1691,9 @@ fn bomb_overlap_raster() {
             &[p.object()],
             (595, 842),
         );
-        // The time is the least of `cpu_time::ROUNDS` thread-CPU samples (brief S1-152): one
-        // wall-clock sample also measures the load of the machine. The render runs on the calling
-        // thread (`threads` 1).
+        // The time is the least of `cpu_time::ROUNDS` thread-CPU samples: one wall-clock sample
+        // also measures the load of the machine. The render runs on the calling thread (`threads`
+        // 1).
         let mut last = None;
         let [took] = cpu_time::least(cpu_time::ROUNDS, |_| {
             let (spent, r) = cpu_time::spent(|| tuned(&pdf, 600, |_| {}));
@@ -1709,13 +1709,13 @@ fn bomb_overlap_raster() {
 
 // ---------------------------------------------------------------- A3: pairwise plan
 
-/// A row of the pairwise plan A3 (brief S1-49, 'Checks A3', 'The rest'): TT, PaintType, M
-/// (axis-aligned, reflection, rotation 30°, skew), `BBox` (= step 10 pt, larger within 0.5 px,
-/// larger, smaller), compositor (none, `ca 0.5`, Multiply, `/SMask`), painting (path, stroke, text
-/// `Tr` 0, stencil), pattern resources (empty, with transparency), path (acceleration, per tile).
-/// Each pair of values of two factors is in at least one row (a greedy pick), except the pairs
-/// where the acceleration by rule 7 does not apply: the acceleration is only without the
-/// compositor, with an axis-aligned M (and a reflection) and resources without transparency.
+/// A row of the pairwise plan A3: TT, PaintType, M (axis-aligned, reflection, rotation 30°, skew),
+/// `BBox` (= step 10 pt, larger within 0.5 px, larger, smaller), compositor (none, `ca 0.5`,
+/// Multiply, `/SMask`), painting (path, stroke, text `Tr` 0, stencil), pattern resources (empty,
+/// with transparency), path (acceleration, per tile). Each pair of values of two factors is in at
+/// least one row (a greedy pick), except the pairs where the acceleration by rule 7 does not
+/// apply: the acceleration is only without the compositor, with an axis-aligned M (and a
+/// reflection) and resources without transparency.
 type Pair = (
     u8,
     u8,
@@ -1727,11 +1727,11 @@ type Pair = (
     &'static str,
 );
 
-/// Rows 22 and 23 are outside the pairwise pick (the coordinator's decision at step 10, item 3):
-/// the painting mode is not Normal, a non-separable one (Luminosity): class A with an overlap (`ca
-/// 0.5` of the painting, a background over the whole page) and class B (`ca 0.5` in the cell
-/// resources); the gs-mode rules `tiling_overlap_alpha`, `tiling_inherit_alpha` were measured on
-/// Multiply and Screen.
+/// Rows 22 and 23 are outside the pairwise pick: the painting mode is not Normal, a non-separable
+/// one (Luminosity): class A with an overlap (`ca 0.5` of the painting, a background over the
+/// whole page) and class B (`ca 0.5` in the cell resources); the gs-mode rules
+/// `tiling_overlap_alpha`, `tiling_inherit_alpha` were measured on Multiply and Screen.
+///
 const PAIRWISE: [Pair; 24] = [
     (1, 1, "axial", "small", "smask", "fill", "empty", "tile"),
     (3, 2, "flip", "near", "ca", "text", "alpha", "tile"),
@@ -1813,9 +1813,9 @@ fn pair_pdf(&(tt, paint, m, bbox, cmp, draw, res, _): &Pair) -> Vec<u8> {
         // Parsing: other blend modes.
         "screen" => ("/S gs ", "/S << /BM /Screen >>".to_string()),
         "mulca" => ("/S gs ", "/S << /BM /Multiply /ca 0.5 >>".to_string()),
-        // Non-separable modes (the coordinator's decision at step 10, item 3); `…k` is over a
-        // background across the whole page (without an unpainted page: it has its own question, a
-        // queue line).
+        // Non-separable modes; `…k` is over a background across the whole page (without an
+        // unpainted page: it has its own question).
+        //
         "lum" | "lumk" => ("/S gs ", "/S << /BM /Luminosity >>".to_string()),
         "color" | "colork" => ("/S gs ", "/S << /BM /Color >>".to_string()),
         "lumcak" => ("/S gs ", "/S << /BM /Luminosity /ca 0.5 >>".to_string()),
@@ -1870,13 +1870,13 @@ fn pair_pdf(&(tt, paint, m, bbox, cmp, draw, res, _): &Pair) -> Vec<u8> {
     )
 }
 
-/// 'No model' (the coordinator's decision at step 9, item 2): the seams of a non-axis-aligned grid:
-/// rotation and skew, the cell reaches the edge of `BBox`; the standard is silent on the
-/// rasterization of seams, there is no gs model (the raster of a super-cell is a queue line). A
-/// closed list: the plan row, 16 bits, the largest number of 'real' pixels per plate and the
-/// largest |Δ| among them (72 ppi, step 10, `measurements.md`). Outside the list is a difference; a
-/// list row with another class or larger numbers is red. For pw06 the bound of |Δ| is the whole
-/// scale (255 and 65 535): it is empty, only the pixel count holds the row.
+/// 'No model': the seams of a non-axis-aligned grid: rotation and skew, the cell reaches the edge
+/// of `BBox`; the standard is silent on the rasterization of seams, there is no gs model. A closed
+/// list: the plan row, 16 bits, the largest number of 'real' pixels per plate and the largest |Δ|
+/// among them (72 ppi). Outside the list is a difference; a list row with another class or larger
+/// numbers is red. For pw06 the bound of |Δ| is the whole scale (255 and 65 535): it is empty, only
+/// the pixel count holds the row.
+///
 const UNMODELED_SEAMS: [(&str, bool, u64, u32); 10] = [
     ("pw03", false, 16, 102),
     ("pw03", true, 16, 26214),
@@ -1962,7 +1962,7 @@ fn pair_check(
             "per tile"
         };
         // 'Edge shift' (`gsref::compare`: every differing pixel has its value in the 3 × 3 window
-        // of the reference, no 'real' ones) only for rotation and skew (brief, 'Checks A3').
+        // of the reference, no 'real' ones) only for rotation and skew.
         let turned = matches!(row.2, "rot30" | "skew");
         let shifted = |side: &gsref::Rendered| {
             let v = gsref::compare(side, &reference, &gsref::Thresholds::default());
@@ -1987,8 +1987,8 @@ fn pair_check(
                 .iter()
                 .any(|r| r.starts_with(UNCOLORED_ALPHA) || r.starts_with(STENCIL16_ALPHA))
             {
-                // A record without a gs-mode rule (the coordinator's decision at step 9, item 2):
-                // the gs mode is a queue line.
+                // A record without a gs-mode rule: the gs mode is an open item.
+                //
                 format!("by the standard, the gs mode is a queue line {records:?}")
             } else if let Some(&(_, _, real, maxd)) = UNMODELED_SEAMS
                 .iter()
@@ -2043,8 +2043,8 @@ fn pair_check(
 /// A3, the pairwise plan: each row and device (`tiffsep`, `psdcmyk16`, 72 ppi) has the class
 /// 'matched' (byte for byte with gs), '16-bit quantization' (|Δ| ≤ 2, `psdcmyk16`) or 'by the
 /// standard' (a `pdf.by_standard` record, and the gs mode = gs); there is no other. The
-/// 'acceleration' rows run with the acceleration. The table is in the test output
-/// (`measurements.md`).
+/// 'acceleration' rows run with the acceleration. The table is in the test output.
+///
 #[test]
 fn pairwise_a3() {
     if !common::gs_ready(TITLE) {
@@ -2072,13 +2072,13 @@ fn level(v: f64) -> i64 {
     (v * 255.0 + 0.5).floor() as i64
 }
 
-/// Sr1 of the diff review of landing 3: PaintType 2 with `ca 0.5` in the cell resources (the record
-/// `TILING_UNCOLORED_ALPHA`, no gs-mode rule): the own numbers by the standard, not any difference:
-/// the base DeviceCMYK 0.2 0.4 0 0.1 over K 30 % (the lower half of the page), the cell is an
-/// opaque square [0, 6]² and a square [5, 10]² with `ca 0.5` (`pair_pdf`, TT 1, `BBox` = step 10).
-/// Normal (ISO 32000-2 §11.3.3, §11.3.7): in the opaque one it is the base colour, in the
-/// semi-transparent one ½·background + ½·base: C 0.1, M 0.2, K 0.2. 8 and 16 bits (16 bits by the
-/// 8-bit level ±1).
+/// PaintType 2 with `ca 0.5` in the cell resources (the record `TILING_UNCOLORED_ALPHA`, no gs-mode
+/// rule): the own numbers by the standard, not any difference: the base DeviceCMYK 0.2 0.4 0 0.1
+/// over K 30 % (the lower half of the page), the cell is an opaque square [0, 6]² and a square [5,
+/// 10]² with `ca 0.5` (`pair_pdf`, TT 1, `BBox` = step 10). Normal (ISO 32000-2 §11.3.3, §11.3.7):
+/// in the opaque one it is the base colour, in the semi-transparent one ½·background + ½·base: C
+/// 0.1, M 0.2, K 0.2. 8 and 16 bits (16 bits by the 8-bit level ±1).
+///
 #[test]
 fn uncolored_alpha_by_formula() {
     let row: Pair = (1, 2, "axial", "eq", "none", "fill", "alpha", "tile");
@@ -2112,10 +2112,10 @@ fn uncolored_alpha_by_formula() {
     }
 }
 
-/// Sr1 of the diff review of landing 3: a stencil with a pattern with transparency in the resources
-/// (pw19, the record `TILING_STENCIL16_ALPHA`): the own result at 16 bits is the same as at 8: the
-/// 16-bit sample = 257 × the 8-bit sample ± a level (for gs on `psdcmyk16` the values are of the
-/// order of 8-bit ones, a queue line).
+/// A stencil with a pattern with transparency in the resources (pw19, the record
+/// `TILING_STENCIL16_ALPHA`): the own result at 16 bits is the same as at 8: the 16-bit sample =
+/// 257 × the 8-bit sample ± a level (for gs on `psdcmyk16` the values are of the order of 8-bit
+/// ones).
 #[test]
 fn stencil_alpha_16_is_8() {
     let pdf = pair_pdf(&PAIRWISE[19]);
@@ -2141,13 +2141,13 @@ fn stencil_alpha_16_is_8() {
     }
 }
 
-/// Sr2 of the diff review of landing 3: the own numbers of pw23 (Luminosity, the cell resources
-/// with `ca 0.5`, class B; by the standard one group of tiles in the painting mode, ISO 32000-2
-/// §11.6.7) by the formulas of §11.3.5: for CMYK, C, M, Y are the complements of RGB, B =
-/// SetLum(Cb, Lum(Cs)), Lum = 0.3 R + 0.59 G + 0.11 B; K is from the source. Background K 30 %
-/// (lower half): the cell pixel (2, 2) is C 1 opaque: Lum 0.7 → C = M = Y = 0.3, K 0; the pixel (8,
-/// 8) is M 1 with `ca 0.5`: Lum 0.41 → B: C = M = Y = 0.59, K 0, the result ½·background + ½·B is C
-/// = M = Y = 0.295, K 0.15. 8 bits.
+/// The own numbers of pw23 (Luminosity, the cell resources with `ca 0.5`, class B; by the standard
+/// one group of tiles in the painting mode, ISO 32000-2 §11.6.7) by the formulas of §11.3.5: for
+/// CMYK, C, M, Y are the complements of RGB, B = SetLum(Cb, Lum(Cs)), Lum = 0.3 R + 0.59 G + 0.11
+/// B; K is from the source. Background K 30 % (lower half): the cell pixel (2, 2) is C 1 opaque:
+/// Lum 0.7 → C = M = Y = 0.3, K 0; the pixel (8, 8) is M 1 with `ca 0.5`: Lum 0.41 → B: C = M = Y =
+/// 0.59, K 0, the result ½·background + ½·B is C = M = Y = 0.295, K 0.15. 8 bits.
+///
 #[test]
 fn pw23_luminosity_by_formula() {
     let (own, _, _) = pair_own(&pair_pdf(&PAIRWISE[23]), 72, false, false, false);
@@ -2210,12 +2210,12 @@ fn sample_at(plate: &gsref::Plane, i: usize) -> u32 {
     }
 }
 
-/// A shading in the cell is one raster per cell (S3 of the diff review of landing 3; rule 3 of the
-/// brief): the own render of the cell does not depend on the area painted with the pattern (a 180 ×
-/// 180 pt fill and a fill of the whole page give the same pixels inside the smaller area, the tiles
-/// cut by its edge too) and is periodic: for the whole page the pixel (x, y) = (x + 19, y) = (x,
-/// y + 19) (the period of the constant-step mode p = round(0.190933 · 100) = 19 px,
-/// `crate::tiling`). 8 and 16 bits, 72 ppi.
+/// A shading in the cell is one raster per cell: the own render of the cell does not depend on the
+/// area painted with the pattern (a 180 × 180 pt fill and a fill of the whole page give the same
+/// pixels inside the smaller area, the tiles cut by its edge too) and is periodic: for the whole
+/// page the pixel (x, y) = (x + 19, y) = (x, y + 19) (the period of the constant-step mode p =
+/// round(0.190933 · 100) = 19 px, `crate::tiling`). 8 and 16 bits, 72 ppi.
+///
 #[test]
 fn shading_cell_one_raster() {
     let p = 19;
@@ -2270,8 +2270,8 @@ fn shading_cell_one_raster() {
 }
 
 /// A3: a shading in the cell of a tiling pattern against gs (`tiffsep`, `psdcmyk16`, 72 ppi):
-/// DeviceRGB (ICC conversion) and DeviceCMYK are 'matched', byte for byte (before S3 of the diff
-/// review of landing 3 DeviceRGB was 'no model': 559 'real' pixels per plate, |Δ| 5 at 8 bits).
+/// DeviceRGB (ICC conversion) and DeviceCMYK are 'matched', byte for byte.
+///
 #[test]
 fn shading_cell_a3() {
     if !common::gs_ready(TITLE) {
@@ -2441,10 +2441,10 @@ fn pairwise_rows() {
 
 // ---------------------------------------------------------------- B5 (bombs)
 
-/// Bomb B5 (`#[ignore]`, release): a render with the parameters changed by `tune`, the time and the
-/// outcome; the output is a line for `measurements.md` (time, outcome, `Spent::tiles`, the estimate
-/// `Spent::memory`; the peak RSS is `/usr/bin/time -l` of a process with one bomb). Release: `cargo
-/// test --release -p ifpdf-render --test tiling -- --ignored b5_`.
+/// Release: `cargo test --release -p ifpdf-render --test tiling -- --ignored b5_`.
+///
+///
+///
 fn b5(
     name: &str,
     pdf: &[u8],
@@ -2607,10 +2607,10 @@ fn big_tiles(b: &str) -> Vec<u8> {
     a4(&p, &[], "", "")
 }
 
-/// B5 (Sr3 of the diff review of landing 3): the pixels of tiles one by one are in `Limits::work`.
-/// A large tile with overlap (`BBox` 40 pt with step 1 pt, 600 ppi: ≈ 5·10⁵ tiles of ≈ 2·10⁵ frame
-/// pixels: ≈ 10¹¹ writes) gives `render.limit` (`work`) before the execution, in ≤ 1 s; at the work
-/// limit (`BBox` 15 pt, ≈ 1.5·10¹⁰ of 2³⁴) a picture or a failure by a limit in ≤ 60 s of CPU.
+/// The pixels of tiles one by one are in `Limits::work`. A large tile with overlap (`BBox` 40 pt
+/// with step 1 pt, 600 ppi: ≈ 5·10⁵ tiles of ≈ 2·10⁵ frame pixels: ≈ 10¹¹ writes) gives
+/// `render.limit` (`work`) before the execution, in ≤ 1 s; at the work limit (`BBox` 15 pt, ≈
+/// 1.5·10¹⁰ of 2³⁴) a picture or a failure by a limit in ≤ 60 s of CPU.
 #[test]
 #[ignore]
 fn b5_big_tiles() {
@@ -2659,12 +2659,12 @@ fn child_peak_rss(name: &str, scene: &str) -> u64 {
         .unwrap_or_else(|| panic!("{scene}: no peak RSS in {err}"))
 }
 
-/// B5 (S2 of the diff review of landing 3): a non-axis-aligned grid (rotation 30°) with step
-/// 0.000016 pt along x and 100 pt along y on A4 at 72 ppi: ≈ 3.8·10⁸ tiles in ≈ 2²⁶ columns:
-/// `render.limit` (`tiles`) in ≤ 1 s, and the columns are not stored: the peak RSS of the process
-/// is not above the peak of the same page with a solid fill + 10 % (before the fix: 2.46 GB).
-/// Release: `cargo test --release -p ifpdf-render --test tiling -- --ignored --exact
-/// b5_free_columns`.
+/// A non-axis-aligned grid (rotation 30°) with step 0.000016 pt along x and 100 pt along y on A4
+/// at 72 ppi: ≈ 3.8·10⁸ tiles in ≈ 2²⁶ columns: `render.limit` (`tiles`) in ≤ 1 s, and the
+/// columns are not stored: the peak RSS of the process is not above the peak of the same page
+/// with a solid fill + 10 % (before the fix: 2.46 GB). Release: `cargo test --release -p
+/// ifpdf-render --test tiling -- --ignored --exact b5_free_columns`.
+///
 #[test]
 #[ignore]
 fn b5_free_columns() {
@@ -2774,14 +2774,14 @@ fn b5_group_at_limit() {
     let (r, took) = b5("group at the limit", &group_hatch("0.175", 2), 600, |_| {});
     let spent = r.expect("at the limit it is drawn");
     assert!(spent.tiles > 1 << 23, "tiles {}", spent.tiles);
-    // Since S1-242 the scene paints its group in each of the 16.4 million tiles; before, in the
-    // first one only, and 60 s was the limit. Measured up to 63.6 s on a quiet machine, and a third.
+    // Measured up to 63.6 s on a quiet machine, and a third.
+    //
     assert!(took <= 85.0, "{took}");
 }
 
-/// A bomb under the compositor (the coordinator's decision at step 8, item 1): a 0.01 pt cell with
-/// step 0.01 pt under `ca 0.5` on A4 at 600 ppi: tiles one by one in the group of rule 2, more than
-/// 2²⁴ tiles: `render.limit` (`tiles`) before the execution, in ≤ 1 s, not a hang.
+/// A bomb under the compositor: a 0.01 pt cell with step 0.01 pt under `ca 0.5` on A4 at 600 ppi:
+/// tiles one by one in the group of rule 2, more than 2²⁴ tiles: `render.limit` (`tiles`) before
+/// the execution, in ≤ 1 s, not a hang.
 #[test]
 #[ignore]
 fn b5_compose_limit() {
@@ -2794,10 +2794,10 @@ fn b5_compose_limit() {
     assert!(took <= 1.0, "{took}");
 }
 
-// ---------------------------------------------------------------- groups of a cell (S1-242)
+// ---------------------------------------------------------------- groups of a cell
 
-/// The cells of S1-242, 20 × 20 pt: each opens a group or a mask with a frame of its own on the
-/// device. The pattern is the object 4, its objects follow from 5.
+/// Each opens a group or a mask with a frame of its own on the device. The pattern is the
+/// object 4, its objects follow from 5.
 fn group_cells() -> Vec<(&'static str, Pat, Vec<Vec<u8>>)> {
     let group = |keys: &str, content: &str| {
         common::stream(
@@ -2891,8 +2891,8 @@ fn same_tiles(name: &str, p: &Pat, objects: &[Vec<u8>]) {
     }
 }
 
-/// S1-242. Catches a group, a mask or an image group whose frame stays at the tile at the origin:
-/// the other tiles lose what they paint in it, without a message.
+/// Catches a group, a mask or an image group whose frame stays at the tile at the origin: the
+/// other tiles lose what they paint in it, without a message.
 #[test]
 fn groups_of_a_cell_in_every_tile() {
     for (name, p, objects) in group_cells() {
@@ -2900,9 +2900,9 @@ fn groups_of_a_cell_in_every_tile() {
     }
 }
 
-/// S1-242: `B` at `ca` = `CA` = 0.5 in a cell, solid and filled with another pattern: a file with
-/// neither a group nor a mask. Catches the same loss in the implicit group of ISO 32000-2
-/// §11.7.4.4.
+/// `B` at `ca` = `CA` = 0.5 in a cell, solid and filled with another pattern: a file with neither
+/// a group nor a mask. Catches the same loss in the implicit group of ISO 32000-2 §11.7.4.4.
+///
 #[test]
 fn fill_stroke_of_a_cell_in_every_tile() {
     let half = "/ExtGState << /G << /ca 0.5 /CA 0.5 >> >>";
@@ -2919,9 +2919,9 @@ fn fill_stroke_of_a_cell_in_every_tile() {
     );
 }
 
-/// S1-242: an opaque Normal group paints as the same form without `/Group`, on every lattice:
-/// negative steps, overlapping tiles, a fractional step, a turn, a skew, each also in a cell of a
-/// cell. Catches a group's frame without the tile's shift and one cut smaller than the tile.
+/// An opaque Normal group paints as the same form without `/Group`, on every lattice: negative
+/// steps, overlapping tiles, a fractional step, a turn, a skew, each also in a cell of a cell.
+/// Catches a group's frame without the tile's shift and one cut smaller than the tile.
 #[test]
 fn group_of_a_cell_paints_as_its_form() {
     let cell = pat("/Fm Do").res("/XObject << /Fm 5 0 R >>");
@@ -2969,11 +2969,11 @@ fn gray_image(side: usize) -> Vec<u8> {
     )
 }
 
-/// S1-243 (gs: measure `s243_img`): the images of a cell whose resources name transparency, used
-/// or not, also in a form of the cell, lie as the same content on the page; without a sign (a
-/// `/BM` array is none), or in an opaque cell of a transparent one, by the rule of the pattern
-/// accumulator. Catches a cell placed by what is drawn in it, by its own ExtGStates alone, by the
-/// outer cell, or by a soft mask around the pattern.
+/// The images of a cell whose resources name transparency, used or not, also in a form of the
+/// cell, lie as the same content on the page; without a sign (a `/BM` array is none), or in an
+/// opaque cell of a transparent one, by the rule of the pattern accumulator. Catches a cell
+/// placed by what is drawn in it, by its own ExtGStates alone, by the outer cell, or by a soft
+/// mask around the pattern.
 #[test]
 fn images_of_a_transparent_cell_lie_as_on_the_page() {
     const HALF: &str = "/ExtGState << /G << /ca 0.5 >> >>";
@@ -3044,11 +3044,11 @@ fn images_of_a_transparent_cell_lie_as_on_the_page() {
     }
 }
 
-/// S1-243, S1-247: an image of 14 x 14 pt at whole points of a cell, under a soft mask set in it,
-/// paints at 72 ppi those 14 x 14 px and no row or column beside them, on a CMYK device and on an RGB
-/// one, though the cell's scale puts the edges just before a whole pixel (ISO 32000-2, 10.7.4; gs
-/// fits the image and on RGB paints a row and a column more, measure `s243_img`, `usm_i`). So does the
-/// gs mode on a CMYK device, where gs cuts the fitted image to its box. Catches a fit left in a cell
+/// An image of 14 x 14 pt at whole points of a cell, under a soft mask set in it, paints at 72 ppi
+/// those 14 x 14 px and no row or column beside them, on a CMYK device and on an RGB one, though
+/// the cell's scale puts the edges just before a whole pixel (ISO 32000-2, 10.7.4; gs fits the
+/// image and on RGB paints a row and a column more, measure `s243_img`, `usm_i`). So does the gs
+/// mode on a CMYK device, where gs cuts the fitted image to its box. Catches a fit left in a cell
 /// that sets the mask, and that cut lost.
 #[test]
 fn image_under_a_mask_of_a_cell_keeps_its_pixels() {
@@ -3078,14 +3078,14 @@ fn image_under_a_mask_of_a_cell_keeps_its_pixels() {
     }
 }
 
-/// S1-247: an image from 3.6 to 32.4 pt under a soft mask of the state, in a group form under it or
-/// in the content of a mask paints at 72 ppi the pixels whose centres lie inside it (ISO 32000-2,
-/// 10.7.4): columns and rows 4 to 31, not 3 to 32 as fitted to whole pixels. So does its `/Mask`
-/// stream, and a stencil mask of one sample, painted with a tiling pattern too; that one also after
-/// the `Q` of an object that used the mask of the state, which stays (8.4.2, 11.6.4.3; noted, S1-295
-/// item 12). After an `/SMask /None`, and in the gs mode, where that `Q` loses the mask, it is fitted,
-/// as on a page without a mask. Catches a fit left in one of these places, and one taken from an
-/// object under no mask.
+/// An image from 3.6 to 32.4 pt under a soft mask of the state, in a group form under it or in the
+/// content of a mask paints at 72 ppi the pixels whose centres lie inside it (ISO 32000-2, 10.7.4):
+/// columns and rows 4 to 31, not 3 to 32 as fitted to whole pixels. So does its `/Mask` stream, and
+/// a stencil mask of one sample, painted with a tiling pattern too; that one also after the `Q` of
+/// an object that used the mask of the state, which stays (8.4.2, 11.6.4.3; noted). After an
+/// `/SMask /None`, and in the gs mode, where that `Q` loses the mask, it is fitted, as on a page
+/// without a mask. Catches a fit left in one of these places, and one taken from an object under no
+/// mask.
 #[test]
 fn images_under_a_state_mask_lie_by_their_centres() {
     let image = |keys: &str, side: usize, data: &[u8]| {
@@ -3178,14 +3178,14 @@ fn with_warnings(pdf: &[u8], options: &ifpdf_render::Options) -> (gsref::Rendere
     (common::to_gsref(&r.plates), warnings)
 }
 
-/// S1-243 (gs: measure `s243_mask`): a soft mask around the pattern, of the state or of a group it
-/// lies in, reaches the images of the cell in two cases in gs. A cell with a blend mode among its
-/// signs keeps an image that is not reduced where an opaque cell has it, a stencil mask on a
-/// composite device only; a mode after another sign of the same sub-dictionary does not count. An
-/// opaque cell places an image with a `/Mask` stream as gs does on the page under that mask, reduced
-/// too in a group under it, but not under the mask of an outer cell. The engine follows both in the
-/// gs mode; by the standard (S1-280 P3 M6.4, M6.5) both lie by the pixel centres, as on the page.
-/// Catches a blend mode taken for any other sign, and the reverse, and the fit of gs left.
+/// A soft mask around the pattern, of the state or of a group it lies in, reaches the images of the
+/// cell in two cases in gs. A cell with a blend mode among its signs keeps an image that is not
+/// reduced where an opaque cell has it, a stencil mask on a composite device only; a mode after
+/// another sign of the same sub-dictionary does not count. An opaque cell places an image with a
+/// `/Mask` stream as gs does on the page under that mask, reduced too in a group under it, but not
+/// under the mask of an outer cell. The engine follows both in the gs mode; by the standard both
+/// lie by the pixel centres, as on the page. Catches a blend mode taken for any other sign, and the
+/// reverse, and the fit of gs left.
 #[test]
 fn images_of_a_cell_under_a_mask_around_the_pattern() {
     const BLEND: &str = "/G << /BM /Multiply >>";
@@ -3305,7 +3305,7 @@ fn images_of_a_cell_under_a_mask_around_the_pattern() {
             .collect();
         let image = common::stream(&dict, &data);
         // By the pixel centres in an opaque cell, under a mask around the pattern or not, reduced
-        // or not (ISO 32000-2, 10.7.4; S1-280 P3 M6.4): as the content in tiles on the page.
+        // or not (ISO 32000-2, 10.7.4): as the content in tiles on the page.
         let flat = page(' ', None, wide, &image, &plates);
         for (how, signs) in [(' ', ""), ('M', ""), ('Z', ""), ('O', ""), ('M', BLEND)] {
             assert_eq!(
@@ -3315,9 +3315,9 @@ fn images_of_a_cell_under_a_mask_around_the_pattern() {
             );
         }
         assert!(noted(' ', Some(""), wide, &image), "{side}: record");
-        // The gs mode fits it as gs does on the page under the mask (S1-247), not under the mask
-        // of an outer cell; reduced, only in a group under the mask (under a mask of the state gs
-        // draws it, the gs mode refuses it, as before S1-243).
+        // The gs mode fits it as gs does on the page under the mask, not under the mask of an
+        // outer cell; reduced, only in a group under the mask (under a mask of the state gs draws
+        // it, the gs mode refuses it).
         let fitted = page('Z', None, wide, &image, &gs);
         let hows = if side == 3 { "MZ" } else { "Z" };
         for how in hows.chars() {
@@ -3338,7 +3338,7 @@ fn images_of_a_cell_under_a_mask_around_the_pattern() {
     }
 }
 
-/// S1-243: the sign of a cell is the answer of a walk of its own that counts from 0, and one over
+/// The sign of a cell is the answer of a walk of its own that counts from 0, and one over
 /// `Limits::items` finds none: not an error, and not an answer that depends on the cells drawn
 /// before. A `/Resources` dictionary is read once in a walk, through however many patterns. The
 /// page names a sign first, so its own walk ends at once. What the walks read, also past the limit,
@@ -3426,9 +3426,9 @@ fn spent_of_tiles(p: Pat, objects: &[Vec<u8>]) -> ifpdf_render::Spent {
     r.expect("own render").spent
 }
 
-/// S1-242: a group whose `/BBox` is far over the cell costs the page what the group of the cell's
-/// size costs, however many tiles there are. Catches a frame not cut to the tile: the compositor
-/// then walks the rows of the page for every tile.
+/// A group whose `/BBox` is far over the cell costs the page what the group of the cell's size
+/// costs, however many tiles there are. Catches a frame not cut to the tile: the compositor then
+/// walks the rows of the page for every tile.
 #[test]
 fn group_of_a_cell_costs_its_tile() {
     let spent = |bbox: &str| {
@@ -3442,9 +3442,9 @@ fn group_of_a_cell_costs_its_tile() {
     assert_eq!(spent("-900 -900 900 900"), spent("0 0 20 20"));
 }
 
-/// S1-242: the knockout groups of the text of a cell (`TK` true at `ca` 0.5) add less work than the
-/// page takes without them (`TK` false opens none): each is a tile, all of them the painted area
-/// once. Catches a group on the frame of the page in every tile.
+/// The knockout groups of the text of a cell (`TK` true at `ca` 0.5) add less work than the page
+/// takes without them (`TK` false opens none): each is a tile, all of them the painted area once.
+/// Catches a group on the frame of the page in every tile.
 #[test]
 fn text_group_of_a_cell_costs_its_tile() {
     let pixels = |knockout: bool| {
@@ -3463,9 +3463,9 @@ fn text_group_of_a_cell_costs_its_tile() {
 
 // ---------------------------------------------------------------- A10, A11
 
-/// A10 pages (brief S1-49, 'General checks'): by the pixel-writing path: (an A3 scene, the rollback
-/// `tiling_raster_off`). Tiles one by one without the compositor and in a group, acceleration (with
-/// overlap and a step smaller than a pixel), an uncoloured pattern, a stroke, text.
+/// A10 pages: by the pixel-writing path: (an A3 scene, the rollback `tiling_raster_off`). Tiles one
+/// by one without the compositor and in a group, acceleration (with overlap and a step smaller than
+/// a pixel), an uncoloured pattern, a stroke, text.
 const A10: [(&str, bool); 8] = [
     ("grid_tt1@72", true),
     ("grid_tt1@72", false),
@@ -3485,7 +3485,7 @@ fn scene(name: &str) -> Case {
 }
 
 fn scene_options(ppi: u32, sixteen: bool, raster_off: bool) -> ifpdf_render::Options {
-    // Compared with gs: explicit `bpc: true` (S1-50 landing 1, "Infrastructure" (b)).
+    // Compared with gs: explicit `bpc: true`.
     let mut options = common::gs_options(ppi);
     options.profiles = common::Set::Gsref.render();
     options.rollback.tiling_raster_off = raster_off;

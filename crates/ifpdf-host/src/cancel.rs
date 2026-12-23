@@ -1,6 +1,6 @@
-//! Cooperative cancel of a run (brief S1-174, D1, D5): the shared flag [`Cancel`] the caller sets
-//! and the engine polls, and on Unix the end of a command-line run by SIGINT or SIGTERM
-//! ([`cancel_on_signals`], [`end_by_signal`]).
+//! Cooperative cancel of a run: the shared flag [`Cancel`] the caller sets and the engine polls,
+//! and on Unix the end of a command-line run by SIGINT or SIGTERM ([`cancel_on_signals`],
+//! [`end_by_signal`]).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -84,9 +84,9 @@ impl Interrupts {
 /// failing with `EINTR`.
 ///
 /// A signal whose action is "ignore" at the call keeps it: Ghostscript 10.08 started with SIGINT
-/// ignored runs to the end on SIGINT (`docs/tasks/S1-174/measurements.md`, measure
-/// `s174_gs_sig`). Only one install at a time is meant; the command line makes it around a raster
-/// run.
+/// ignored runs to the end on SIGINT. Only one install at a time is meant; the command line makes
+/// it around a raster run.
+///
 ///
 /// Windows and other platforms: nothing is installed.
 pub fn cancel_on_signals(cancel: &Cancel) -> Interrupts {

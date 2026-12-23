@@ -1,7 +1,7 @@
-//! The lexical pass over an object body as it lies in the file (brief S1-60, T3): the facts of the
-//! byte rules (hexadecimal strings, 6.1.6) and of the object limits (6.1.13; part 1 — 6.1.12), the
-//! keys and the `/Length` of a stream dictionary. The stream data are not read: the pass ends at
-//! `stream` or `endobj`. A reference `N G R` is one value, not two integers.
+//! The lexical pass over an object body as it lies in the file: the facts of the byte rules
+//! (hexadecimal strings, 6.1.6) and of the object limits (6.1.13; part 1 — 6.1.12), the keys and
+//! the `/Length` of a stream dictionary. The stream data are not read: the pass ends at `stream`
+//! or `endobj`. A reference `N G R` is one value, not two integers.
 //!
 //! The same lexer reads a decompressed content stream too ([`content`], T27): there are no
 //! object-level stop words there (`stream`, `endobj`, `R` are words like any other), the `ID…EI`
@@ -491,8 +491,8 @@ pub(crate) fn scan(body: &[u8], start: usize) -> Scan {
 /// `skips` — the `ID…EI` tails of inline images in ascending order: their bytes are not tokens.
 /// `bi_after` — a stream with a broken token: from this offset (the end of the last record) the
 /// pass ends at the first word `BI`, a tail without a record cannot be found. `depth` — the limit
-/// of open containers: the stack does not grow with the decompressed stream (diff review of P3a-1a,
-/// item 1); beyond the limit — `Scan::deep` and the end of the pass.
+/// of open containers: the stack does not grow with the decompressed stream; beyond the limit —
+/// `Scan::deep` and the end of the pass.
 pub(crate) fn content(
     bytes: &[u8],
     skips: &[Range<usize>],

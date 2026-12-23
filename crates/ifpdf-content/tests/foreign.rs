@@ -1,8 +1,8 @@
-//! Brief S1-31, A1, A3, A4: the work of a page run does not depend on the structure of the page
-//! tree. The same page in different trees: a direct value of a page in a foreign holder (a `/Pages`
-//! node) is written off by its own subtree, not by the whole node (R1).
+//! The work of a page run does not depend on the structure of the page tree. The same page in
+//! different trees: a direct value of a page in a foreign holder (a `/Pages` node) is written off
+//! by its own subtree, not by the whole node (R1).
 //!
-//! The rollbacks R1–R8 and what they break are in `docs/tasks/S1-31/result.md`.
+//!
 mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -400,10 +400,10 @@ fn spent(bytes: &[u8], mode: Mode, cached: bool) -> Spent {
     measured(&interpreter, &page, mode).1
 }
 
-/// Diff review, S1: `/Kids 7 0 R` are direct pages in the indirect array 7, and each has `/Annots 7
-/// 0 R`, the same array; the page dictionaries are at the same time Square annotations with the
-/// appearance 9. The model dereferences `/Annots` itself, and the run sees only the direct values
-/// of the array 7. The array is read whole (R1 (v)), exactly as its byte copy 8 in `/Annots 8 0 R`.
+/// `/Kids 7 0 R` are direct pages in the indirect array 7, and each has `/Annots 7 0 R`, the same
+/// array; the page dictionaries are at the same time Square annotations with the appearance 9. The
+/// model dereferences `/Annots` itself, and the run sees only the direct values of the array 7. The
+/// array is read whole (R1 (v)), exactly as its byte copy 8 in `/Annots 8 0 R`.
 ///
 /// The calculation: the subtree of the page dictionary (b) + the whole array, `Parsed::items(7)` =
 /// `Parsed::items(8)`: the bodies are byte-equal. Skipping the array gives less, a double write-off
@@ -446,10 +446,10 @@ fn c1_page_reference_to_foreign_holder_reads_it_whole() {
     }
 }
 
-/// Diff review, Zh1: a category entry `/N 2 0 R` pointing at the node itself and `/N gs`: the node
-/// is written off whole through `hold` (R1 (v)), exactly as its byte copy 41 in `/N 41 0 R`. The
-/// calculation is as for A3, without the form 40: the page + the subtree D′ + the whole `/N`
-/// object.
+/// A category entry `/N 2 0 R` pointing at the node itself and `/N gs`: the node is written off
+/// whole through `hold` (R1 (v)), exactly as its byte copy 41 in `/N 41 0 R`. The calculation is
+/// as for A3, without the form 40: the page + the subtree D′ + the whole `/N` object.
+///
 #[test]
 fn a3_category_entry_to_foreign_holder_reads_it_whole() {
     let content = [CONTENT, b" /N gs".as_slice()].concat();

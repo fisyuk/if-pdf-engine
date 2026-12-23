@@ -1,4 +1,4 @@
-//! The `check` mechanism on the toy set (brief S1-53, P1a, 'Checks', verdict).
+//! The `check` mechanism on the toy set.
 use ifpdf_conform::testing::toy::{DONE, FULL, TOY, TOY_OLD, Toy};
 use ifpdf_conform::{
     Cause, Date, Edit, Level, Options, PART_RULE, Part, RULE_RULE, Report, RuleSet, Verdict, check,

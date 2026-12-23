@@ -1,37 +1,37 @@
-//! Plates of the own renderer for the corpus comparisons of S1-43 (B1, B2; brief R6): all pages of
-//! a file as `separate` (72 ppi, 8 bit, print annotations) in 'draft'; per plate — the SHA-256 of
-//! the samples. Names are given as the hexadecimal notation of bytes (there are no ink names in the
-//! output).
+//! Names are given as the hexadecimal notation of bytes (there are no ink names in the output).
 //!
-//! `cargo run --release -p ifpdf-inks --example plates -- <pdf>` (the render reference keys
-//! `--removed` and `--alias` were taken off together with the references themselves — brief S1-51,
-//! 'U', 'D1').
+//!
+//!
+//!
+//! `cargo run --release -p ifpdf-inks --example plates -- <pdf>`.
+//!
+//!
 //!
 //! The output is JSON lines: `{"page": n, "plate": "<hex>", "sha256": "…"}` per plate, `{"page": n,
 //! "skipped": k}` — what is not ready, skipped by 'draft', `{"page": n, "error": "<code>"}` — a
 //! page refusal.
 //!
-//! `plates --compare <input> <output>` (G1, G2; brief S1-43, 'Checks' G): the output against the
-//! input, where the spot inks that are not on the output plates are painted as on a device without
-//! them (`Options::unavailable`). Per page — `{"page": n, "worst": d, "over1": k, "over13": m,
-//! "keep": b, "missing": p}`: the greatest sample difference, the points over 1 and over 13 (the
-//! threshold of 'smooth colour'), of them the points where the reference is 0 and the output is not
-//! (a background kept by overprint, answer (B)), plates on one side only; `rest` — the greatest
-//! difference where the reference is not 0.
-//! The class 'background (B)' is proved (diff review of part 2, B-Zh4; item 4, decision 1): a
-//! `keep` point is explained if the output ±1 equals (a) the plain render of the input on the same
-//! plate (`keep_plain`) or (b) the conversion value of a converted ink with a non-zero plate at
-//! that point — the tint transform through the alternate from the samples of the plates of its
+//! `plates --compare <input> <output>` (G1, G2): the output against the input, where the spot inks
+//! that are not on the output plates are painted as on a device without them
+//! (`Options::unavailable`). Per page — `{"page": n, "worst": d, "over1": k, "over13": m, "keep":
+//! b, "missing": p}`: the greatest sample difference, the points over 1 and over 13 (the threshold
+//! of 'smooth colour'), of them the points where the reference is 0 and the output is not (a
+//! background kept by overprint, answer (B)), plates on one side only; `rest` — the greatest
+//! difference where the reference is not 0. The class 'background (B)' is proved (item 4, decision
+//! 1): a `keep` point is explained if the output ±1 equals (a) the plain render of the input on the
+//! same plate (`keep_plain`) or (b) the conversion value of a converted ink with a non-zero plate
+//! at that point — the tint transform through the alternate from the samples of the plates of its
 //! space (`keep_spot`); the unexplained ones — `keep_bad` (`keep_worst` — the greatest difference
 //! from the plain render), on a page with blending transparency — `keep_mixed` ('not checked');
 //! `sources` — spaces of the input with converted inks, `transparency` — the flag; `rest_flat` and
 //! `rest_smooth` — `rest` outside and inside the 'smooth' (the render mask: shadings of types 1,
 //! 4–7 and `/Interpolate`; a shading of type 2–3 on a page — `axial`, the whole page is smooth);
 //! `skipped` — skips of 'draft' of the output, the input and the reference (non-zero — the page is
-//! not checked).
-//! With `PLATES_DETAIL=<directory>` — one more line per plate with a discrepancy (process ones — by
-//! name, the others — `plateN`; `frame` — the frame of the `rest` > 1 points) and the PGM
-//! `got`/`want`/`plain` into the directory.
+//! not checked). With `PLATES_DETAIL=<directory>` — one more line per plate with a discrepancy
+//! (process ones — by name, the others — `plateN`; `frame` — the frame of the `rest` > 1 points)
+//! and the PGM `got`/`want`/`plain` into the directory.
+//!
+//!
 //!
 //! `plates --explain <input> <directory>` (gs comparison G1, item 4, decision 1): (b) for the
 //! `keep` points of the gs plates not explained by the plain render of the input. In the directory
@@ -41,7 +41,7 @@
 //!
 //! `plates --raw <input> <output>` (B3): `{"objects": n, "raw_same": k}` — the output objects and
 //! those whose raw value bytes (and stream data) equal the bytes of the same number in the input;
-//! `changed` — the numbers of the edited ones, `added` — the count of new ones (S1-44, B2).
+//! `changed` — the numbers of the edited ones, `added` — the count of new ones.
 use std::collections::HashMap;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -106,8 +106,8 @@ fn main() -> ExitCode {
             .iter()
             .filter(|(number, raw)| before.get(number) == Some(raw))
             .count();
-        // S1-44 B2: numbers of edited objects (present in the input, bytes different) and the count
-        // of new ones.
+        // Numbers of edited objects (present in the input, bytes different) and the count of new
+        // ones.
         let changed: Vec<String> = after
             .iter()
             .filter(|(number, raw)| before.get(number).is_some_and(|old| old != *raw))
@@ -206,8 +206,8 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// `plates --dump <pdf> <directory>` (diff review of part 2, item 6: costs (A) and (B)): plates of
-/// the plain render of all pages — PGM `p<n>_<hex>.pgm` (ink, 0 — none).
+/// `plates --dump <pdf> <directory>` (costs (A) and (B)): plates of the plain render of all pages
+/// — PGM `p<n>_<hex>.pgm` (ink, 0 — none).
 fn dump(path: &str, dir: &str) {
     let Some(doc) = open_doc(path) else {
         println!("{{\"error\": \"open\"}}");
@@ -256,8 +256,8 @@ fn bytes_of(samples: &Samples) -> Vec<u8> {
 
 /// A shading of type 2 or 3 is reachable from the page (resources and annotation appearances,
 /// through forms, patterns, `ExtGState`): such points have no 'smooth colour' mask (the render
-/// keeps it only for types 1, 4–7 and `/Interpolate`), so their threshold is per page (diff review
-/// of part 2, B-Zh4). The walk — without `/Parent` and `/P`; a shared node — once.
+/// keeps it only for types 1, 4–7 and `/Interpolate`), so their threshold is per page. The walk —
+/// without `/Parent` and `/P`; a shared node — once.
 fn reaches_axial(doc: &Document, page: &ifpdf_model::Page<'_>) -> bool {
     use ifpdf_model::Object;
     let mut seen = std::collections::BTreeSet::new();
@@ -428,11 +428,11 @@ impl Sink for Spaces<'_> {
     }
 }
 
-/// The second reference for the `keep` points (diff review of part 2, item 4, decision 1): the
-/// conversion values of the converted inks of the input page — the tint transform through the
-/// alternate, as in the `unavailable` reference (the same colour conversion,
-/// `ifpdf_color::Converter`), from the samples of the plates of their inks in the plain render of
-/// the input.
+/// The second reference for the `keep` points: the conversion values of the converted inks of the
+/// input page — the tint transform through the alternate, as in the `unavailable` reference (the
+/// same colour conversion, `ifpdf_color::Converter`), from the samples of the plates of their
+/// inks in the plain render of the input.
+///
 struct Explain<'d> {
     converter: Option<Converter<'d>>,
     sources: Vec<Source>,
@@ -656,11 +656,11 @@ struct Detail {
 /// the input that the output does not have). A `keep` point (reference 0, output not, difference >
 /// 1; answer (B) — overprint kept the background) is explained if the output ±1 equals (a) the
 /// plain render of the input `plain` on the same plate or (b) the conversion value of a converted
-/// ink with a non-zero plate at that point ([`Explain::values`]; diff review of part 2, item 4,
-/// decision 1); otherwise, if the point is 'smooth' and the difference ≤ 13 — smooth colour
-/// scatter; otherwise on a page with transparency — `keep_mixed` ('not checked'); otherwise
-/// `keep_bad`. The threshold of the other points — by the object kind: 'smooth' ones —
-/// `rest_smooth`, the others — `rest_flat` (expected ±1).
+/// ink with a non-zero plate at that point ([`Explain::values`]); otherwise, if the point is
+/// 'smooth' and the difference ≤ 13 — smooth colour scatter; otherwise on a page with transparency
+/// — `keep_mixed` ('not checked'); otherwise `keep_bad`. The threshold of the other points — by
+/// the object kind: 'smooth' ones — `rest_smooth`, the others — `rest_flat` (expected ±1).
+///
 fn tally(
     got: &Side,
     want: &Side,
@@ -968,11 +968,11 @@ fn explain_points(input: &str, dir: &str) {
     }
 }
 
-/// Synthetic data of the 'background (B)' criterion (diff review of part 2, item 4, decision 1):
-/// correct conversion outputs (the background — process; the background — a converted spot ink;
-/// both under one object; the background — DeviceN of two converted ones) — not a single
-/// unexplained point; the spoiled ones (the background knocked out by half; the background replaced
-/// with a foreign value) — all `keep` points unexplained.
+/// Synthetic data of the 'background (B)' criterion: correct conversion outputs (the background —
+/// process; the background — a converted spot ink; both under one object; the background — DeviceN
+/// of two converted ones) — not a single unexplained point; the spoiled ones (the background
+/// knocked out by half; the background replaced with a foreign value) — all `keep` points
+/// unexplained.
 #[cfg(test)]
 #[path = "../../ifpdf-info/tests/common/mod.rs"]
 mod common;

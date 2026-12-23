@@ -1,5 +1,5 @@
-//! A2 S1-19 (part 2): the rules of shadings of types 2 and 3 without gs: relations, not numbers.
-//! The rollbacks of the rules by hashes are `docs/tasks/S1-19/method/rollbacks.py`.
+//! The rules of shadings of types 2 and 3 without gs: relations, not numbers.
+//!
 
 #[allow(dead_code)]
 #[path = "shading/cases.rs"]
@@ -19,7 +19,7 @@ fn draw(pdf: &[u8], draft: bool) -> Result<Rendered, Error> {
     draw_kind(pdf, draft, None)
 }
 
-/// [`draw`] with the S1-50 kind `kind` in the set (the gs rule of the kind).
+//
 fn draw_kind(pdf: &[u8], draft: bool, kind: Option<ColorKind>) -> Result<Rendered, Error> {
     let doc = open(pdf);
     let page = doc.page(1).unwrap().unwrap();
@@ -70,10 +70,10 @@ fn pattern_covers_like_solid_fill() {
     }
 }
 
-/// The 'draft' (R9) does not discard a ready tile (S1-49, landing 3: the 'R9 tile' refusal for a
-/// path fill is gone): a 'shading + tile' page is drawn without the 'draft' and in it identically,
-/// and the tile is the same 16 squares 5 × 5 as a solid `re f` fill over the same shading (10 × 10
-/// cells from the page origin, the area 20…60).
+/// The 'draft' (R9) does not discard a ready tile (the 'R9 tile' refusal for a path fill is gone):
+/// a 'shading + tile' page is drawn without the 'draft' and in it identically, and the tile is the
+/// same 16 squares 5 × 5 as a solid `re f` fill over the same shading (10 × 10 cells from the page
+/// origin, the area 20…60).
 #[test]
 fn draft_keeps_ready_tiling() {
     let shading = t2("/DeviceCMYK", "10 0 90 0", "false false", FL, "");
@@ -108,8 +108,8 @@ fn draft_keeps_ready_tiling() {
     );
 }
 
-/// R8: a gs complaint about a dictionary leaves the shading out with its record (S1-263 P5-5). The former R11 branch (b), a cubic table, is drawn by the former 'draft' path
-/// (brief S1-263 P3-2): the normal render equals the 'draft' one.
+/// R8: a gs complaint about a dictionary leaves the shading out with its record. The former R11
+/// branch (b), a cubic table, is drawn by the former 'draft' path: the normal render equals the 'draft' one.
 #[test]
 fn refusals_and_cubic_branch() {
     // A function with 1 output on CMYK (case 8).
@@ -120,8 +120,8 @@ fn refusals_and_cubic_branch() {
         "<< /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >>",
         "",
     );
-    // S1-263 P5-5: the shading 'Ilya' kind leaves its `sh` out with a `shading` record (ISO
-    // 32000-2 8.7.4.3), the note drawn, the page drawn.
+    // The shading 'Ilya' kind leaves its `sh` out with a `shading` record (ISO 32000-2
+    // 8.7.4.3), the note drawn, the page drawn.
     match draw(&sh_page(MB, "", &broken, Vec::new(), ""), false) {
         Ok(rendered) => {
             let reasons: Vec<_> = rendered.omitted.list.iter().map(|o| o.reason).collect();
@@ -180,11 +180,11 @@ fn huge_terms_cover_like_plain_axis() {
     assert_eq!(ca, cb);
 }
 
-/// §19.7 items 2–3 (s76-002), the coordinator's decision on the second round (`review.md`): under a
-/// clip whose lower box edge `R` is above 0, gs compares the box in fixed with the corners in
-/// pixels and draws nothing. The own render draws by the standard: the same pixels as the same
+/// Under a clip whose lower box edge `R` is above 0, gs compares the box in fixed with the corners
+/// in pixels and draws nothing. The own render draws by the standard: the same pixels as the same
 /// shading without the huge CTM under the same clip, and writes `pdf.by_standard`; without a clip
 /// (the box from 0, gs draws) it does not.
+///
 #[test]
 fn huge_terms_under_clip_by_standard() {
     let shading = t2("/DeviceCMYK", "0 50 0 150", "false false", FL, "");
@@ -216,18 +216,18 @@ fn levels(r: &Rendered, name: &[u8]) -> Vec<u8> {
     }
 }
 
-/// The coordinator's decision on the third round, item 7 (`research/26` §20.6): s76 is an axial
-/// with a huge CTM under the fallback path of §7.6. The render is compared with the exact formula
-/// of ISO 32000-1 §8.7.4.5.3 (t is the projection of the point on the axis, `Extend` is a clamp,
-/// Cyan = 0.2 + 0.6·t) to ±1 level in all pixels whose centre is farther than a pixel from the clip
-/// edge and from the unclamped end of the axis; where there is no shading, 0. s76-003 and s76-004,
-/// where gs draws against the standard, are with `pdf.by_standard`; s76-001 (gs = the formula ±1)
-/// is without it.
+/// s76 is an axial with a huge CTM under the fallback path of §7.6. The render is compared with the
+/// exact formula of ISO 32000-1 §8.7.4.5.3 (t is the projection of the point on the axis, `Extend`
+/// is a clamp, Cyan = 0.2 + 0.6·t) to ±1 level in all pixels whose centre is farther than a pixel
+/// from the clip edge and from the unclamped end of the axis; where there is no shading, 0. s76-003
+/// and s76-004, where gs draws against the standard, are with `pdf.by_standard`; s76-001 (gs = the
+/// formula ±1) is without it.
+///
 ///
 /// The full set in debug takes minutes (the fallback path divides into thousands of parts): here it
 /// is `#[ignore]` and runs in release in the A checks, while `cargo test` runs the sample
-/// [`far_terms_by_standard_formula_sample`] (the coordinator's answer to `stop.md` c90860ac, item
-/// 3).
+/// [`far_terms_by_standard_formula_sample`].
+///
 #[test]
 #[ignore]
 fn far_terms_by_standard_formula() {
@@ -238,8 +238,8 @@ fn far_terms_by_standard_formula() {
 /// The sample [`far_terms_by_standard_formula`] for `cargo test` (≈ 6 s in debug): s76-001 (without
 /// `pdf.by_standard`) and s76-004 (with it, under a clip) at 9 ppi; a pixel is 8 pt, and the colour
 /// is compared with the formula over the whole pixel ±1. Trimming the parts of the fallback path as
-/// gs does (the §20.6 rollback) gives 10 pixels off the formula for s76-004 (`measurements.md`
-/// §18).
+/// gs does (the §20.6 rollback) gives 10 pixels off the formula for s76-004.
+///
 #[test]
 fn far_terms_by_standard_formula_sample() {
     let failures = far_formula(&["s76-001", "s76-004"], 9, true);
@@ -364,9 +364,9 @@ fn far_formula(names: &[&str], ppi: u32, whole_pixel: bool) -> Vec<String> {
     failures
 }
 
-/// A shading with the transparency compositor on (S1-20, step 5g): `sh` and a fill with a shading
-/// pattern go to the compositor's buffer. Without transparency of its own (`ca` in the resources
-/// turns the compositor on, the drawing does not take it) the plates are the same as without the
+/// A shading with the transparency compositor on: `sh` and a fill with a shading pattern go to
+/// the compositor's buffer. Without transparency of its own (`ca` in the resources turns the
+/// compositor on, the drawing does not take it) the plates are the same as without the
 /// compositor; with `ca 0.5` it is drawn (`Ok`, not 'step 5').
 #[test]
 fn shading_in_compositor_equals_plain() {
@@ -423,12 +423,12 @@ fn planes8(r: &Rendered) -> Vec<(Vec<u8>, Vec<u8>)> {
         .collect()
 }
 
-/// Shadings of types 1, 4–7 (S1-19, part 3) with the compositor on (S1-20, step 5g; flattening with
-/// part 3): the segments of all types go to its buffer. Without transparency of its own (`ca` in
-/// the resources turns the compositor on, the drawing does not take it) the plates are the same as
-/// without the compositor; with `ca 0.5` on white, half the sample without the compositor (±1 for
-/// rounding, Normal: B·(1 − α) + S·α at B = 0), including where triangles and patches overlap: the
-/// knockout group of the shading does not accumulate alpha (`research/27` §7.4).
+/// Shadings of types 1, 4–7 with the compositor on (flattening with part 3): the segments of all
+/// types go to its buffer. Without transparency of its own (`ca` in the resources turns the
+/// compositor on, the drawing does not take it) the plates are the same as without the compositor;
+/// with `ca 0.5` on white, half the sample without the compositor (±1 for rounding, Normal: B·(1 −
+/// α) + S·α at B = 0), including where triangles and patches overlap: the knockout group of the
+/// shading does not accumulate alpha.
 #[test]
 fn mesh_in_compositor_equals_plain() {
     let page = |shading: &[u8], objects: &[Vec<u8>], content: &str, ext: &str| {
@@ -550,9 +550,9 @@ fn mesh_in_compositor_equals_plain() {
     }
 }
 
-/// A text stroke with a shading pattern under the compositor (brief S1-73 P2, T4, T5): it is drawn
-/// by the shading object without a refusal (before P2: 'R10 (S1-20, step 5)'), as a solid colour;
-/// `Tr` 2 in the implicit group §11.7.4.4 (`ca` 0.5) draws too (brief S1-85, R4).
+/// A text stroke with a shading pattern under the compositor: it is drawn by the shading object
+/// without a refusal (before P2: 'R10'), as a solid colour; `Tr` 2 in the implicit group §11.7.4.4
+/// (`ca` 0.5) draws too.
 #[test]
 fn text_stroke_by_shading_in_compositor_draws() {
     let shading = t2("/DeviceCMYK", "0 0 200 0", "true true", FL, "");
@@ -590,7 +590,7 @@ fn text_stroke_by_shading_in_compositor_draws() {
 }
 
 /// `/SM` in the pattern's `/ExtGState` outside [0, 1] gives `pdf.content`, as `/SM` in the `gs`
-/// operator (diff review of part 2, item 13); within [0, 1] it does not.
+/// operator; within [0, 1] it does not.
 #[test]
 fn pattern_smoothness_outside_unit_warns() {
     let shading = t2("/DeviceCMYK", "0 0 200 0", "true true", FL, "");
@@ -614,10 +614,10 @@ fn pattern_smoothness_outside_unit_warns() {
     assert!(!content("0.5"));
 }
 
-/// A shading in the file profile under a group with its own space (S1-20, step 5g): the colours go
-/// through the group's link, only the linearity check takes a link into the plates (`research/26`
-/// §6.9). The number of links on the page is the same with 200 `sh` as with two (before the fix, a
-/// new link for every `sh` and `Limit` `links` after 128).
+/// A shading in the file profile under a group with its own space: the colours go through the
+/// group's link, only the linearity check takes a link into the plates. The number of links on the
+/// page is the same with 200 `sh` as with two (before the fix, a new link for every `sh` and
+/// `Limit` `links` after 128).
 #[test]
 fn shading_file_link_once_under_group() {
     // The sRGB of the fixture with another creation-date byte: the file's profile, not the set's
@@ -693,9 +693,9 @@ fn mesh_indexed_index_is_truncated() {
     assert_ne!(fraction, mesh_hash(&page(255.0, 2.0)));
 }
 
-/// A mesh `Decode` shorter by a pair (measurement Z2, `measurements.md` §1 and 'Part 3'): a
-/// component without a pair is 0, as in gs; data K ≠ 0 with a `Decode` without a pair for K are
-/// drawn as K = 0.
+/// A mesh `Decode` shorter by a pair (measurement Z2): a component without a pair is 0, as in
+/// gs; data K ≠ 0 with a `Decode` without a pair for K are drawn as K = 0.
+///
 #[test]
 fn mesh_decode_without_pair_is_zero() {
     let m = meshes::Mesh::cmyk(4);
@@ -721,9 +721,9 @@ fn mesh_decode_without_pair_is_zero() {
     );
 }
 
-/// A text stroke with a shading pattern (`Tr` 1 and 2) is drawn (brief S1-73 P2, T1; before P2 a
-/// refusal 'R9 text stroke'): the same area as for a solid stroke colour; a path stroke with the
-/// same pattern too.
+/// A text stroke with a shading pattern (`Tr` 1 and 2) is drawn (before P2 a refusal 'R9 text
+/// stroke'): the same area as for a solid stroke colour; a path stroke with the same pattern
+/// too.
 #[test]
 fn text_stroke_by_shading_draws() {
     let shading = t2("/DeviceCMYK", "0 0 200 0", "true true", FL, "");
@@ -799,11 +799,11 @@ fn by_standard(pdf: &[u8]) -> bool {
         .any(|w| w.code == "pdf.by_standard" && w.text.contains("/Order 3"))
 }
 
-/// S1-28, R2 kinds of a cubic table function (after the `Size` < 4 rule) in shading types 2–7,
-/// also inside a stitched one and an array: drawn (brief S1-263 P3-2), with no note of the table
-/// but `Order 3` with a non-default `/Encode`, which keeps its `pdf.by_standard` (ISO 32000-2
-/// 7.10.2). Type 1 is
-/// drawn with any table (S1-199, D1): plain, with `/Encode`, in a pattern and with 9 outputs.
+/// Type 1 is drawn with any table: plain, with `/Encode`, in a pattern and with 9 outputs.
+///
+///
+///
+///
 #[test]
 fn lattice_kinds() {
     let axial = |function: &str, objects: Vec<Vec<u8>>| {
@@ -841,7 +841,7 @@ fn lattice_kinds() {
         .push(t2("/DeviceCMYK", "10 0 90 0", "false false", "7 0 R", "").into_bytes());
     pdf.objects.push(cubic.clone());
     assert!(!by_standard(&pdf.bytes()));
-    // Type 1: two inputs `Order 3` is drawn (S1-199, D1), as `Order 1` (F1).
+    // Type 1: two inputs `Order 3` is drawn, as `Order 1` (F1).
     let type1_in = |space: &str, function: &str| {
         format!(
             "<< /ShadingType 1 /ColorSpace {space} /Domain [0 1 0 1] \
@@ -939,7 +939,7 @@ fn axial_in(space: &str, c0: &str, c1: &str, extra: &str, objects: Vec<Vec<u8>>)
     axial_kind(space, c0, c1, extra, objects, None)
 }
 
-/// [`axial_in`] with the S1-50 kind `kind` in the set.
+//
 fn axial_kind(
     space: &str,
     c0: &str,
@@ -957,16 +957,16 @@ fn gs_limit(r: &Rendered) -> bool {
     r.warnings.iter().any(|w| w.code == "pdf.gs_limit")
 }
 
-/// S1-28 R4: Lab with `Range` of a, b wider than [−128, 127]: a limit to [−128, 127] with
-/// `pdf.gs_limit`, the normalization is by the dictionary's `Range`. The render = the render of a
-/// page where the function itself is limited by `/Range` to [−128, 127] (the twin, gs does not wrap
-/// it), the twin has no warning; with the dictionary's `Range` [−100, 100] the limit is by it,
-/// silently.
+/// Lab with `Range` of a, b wider than [−128, 127]: a limit to [−128, 127] with `pdf.gs_limit`, the
+/// normalization is by the dictionary's `Range`. The render = the render of a page where the
+/// function itself is limited by `/Range` to [−128, 127] (the twin, gs does not wrap it), the twin
+/// has no warning; with the dictionary's `Range` [−100, 100] the limit is by it, silently.
 ///
-/// S1-50, landing 2: white D65 with the kind Ts2 in the set (Lab as D50, the gs rule) is as before;
-/// by the standard (Bradford to D50 after clamping to `Range`) the own render and the twin still
-/// share a clamp after the adaptation to the lcms encoding, and the limit by the dictionary's
-/// `Range` is still an extra warning of the own render, the renders are equal.
+///
+/// White D65 with the kind Ts2 in the set (Lab as D50, the gs rule) is as before; by the standard
+/// (Bradford to D50 after clamping to `Range`) the own render and the twin still share a clamp
+/// after the adaptation to the lcms encoding, and the limit by the dictionary's `Range` is still an
+/// extra warning of the own render, the renders are equal.
 #[test]
 fn lab_wide_range_clamps_like_twin() {
     let lab = |range: &str| format!("[/Lab << /WhitePoint [0.9505 1 1.089] /Range [{range}] >>]");
@@ -1019,10 +1019,10 @@ fn lab_wide_range_clamps_like_twin() {
     }
 }
 
-/// S1-28 R4: ICCBased not on Lab with `Range` wider than [0, 1]: a limit to [0, 1] with
-/// `pdf.gs_limit` (`Range` ≠ the profile's: silently), the normalization is by the dictionary's
-/// `Range`: the render = the render of the twin with `/Range [0 1 …]` on the function; without
-/// going beyond [0, 1], without a warning.
+/// ICCBased not on Lab with `Range` wider than [0, 1]: a limit to [0, 1] with `pdf.gs_limit`
+/// (`Range` ≠ the profile's: silently), the normalization is by the dictionary's `Range`: the
+/// render = the render of the twin with `/Range [0 1 …]` on the function; without going beyond
+/// [0, 1], without a warning.
 #[test]
 fn icc_wide_range_clamps_like_twin() {
     let profile = || vec![stream("/N 3 /Range [0 2 0 2 0 2]", SRGB)];
@@ -1037,12 +1037,12 @@ fn icc_wide_range_clamps_like_twin() {
     assert!(!gs_limit(&inside), "{:?}", inside.warnings);
 }
 
-/// S1-28 R4, ICC wider: the limit to [0, 1] acts not only on the colour of the vertices (its
-/// conversion in S1-15 clamps by itself) but also on the division. At `/SM 0.2` a piece through v =
-/// 1 with the limit is a kink of the function within the tolerance, as with the twin that has
-/// `/Range [0 1 …]` on the function; without the limit the space check sees a 16-bit code beyond
-/// 65535 (`research/26` §22.2 item 2) and divides differently. The render = the render of the twin
-/// at 72 and 300 ppi, the dictionary's `Range` [0 2] and [−0.5 1.5].
+/// The limit to [0, 1] acts not only on the colour of the vertices but also on the division. At
+/// `/SM 0.2` a piece through v = 1 with the limit is a kink of the function within the tolerance,
+/// as with the twin that has `/Range [0 1 …]` on the function; without the limit the space check
+/// sees a 16-bit code beyond 65535 and divides differently. The render = the render of the twin at
+/// 72 and 300 ppi, the dictionary's `Range` [0 2] and [−0.5 1.5].
+///
 #[test]
 fn icc_wide_range_clamp_drives_division() {
     let at = |range: &str, c0: &str, c1: &str, extra: &str, ppi: u32| {
@@ -1162,14 +1162,14 @@ fn rows(r: &Rendered, rows: std::ops::Range<u32>) -> Vec<u16> {
     out
 }
 
-/// S1-263 P3-1 (ISO 32000-2 §8.7.4.1 Table 75, §11.6.7): the pattern's `/ExtGState` by class, no
-/// key refuses. Not used: every path, text, device and unknown key and `/AIS` in one dictionary
-/// give the render without `/ExtGState` and no note. `/TR`, `/TR2` as a function or an array: the
-/// same with the page's `pdf.by_standard` note (S1-166 D5); `/TR /Default` with `pdf.content`.
-/// `/RI /Saturation` (`pd_ri_sh`): differs from without and equals `sh` under `/Saturation ri` in
-/// the same clip. `/UseBlackPtComp /OFF` (`pd_bpc_off`): differs from without and equals the fill
-/// after the page's `/UseBlackPtComp /OFF` as the first operator, each with the C11 note; a fill
-/// after the pattern keeps its own black point; `/ON` equals without.
+/// The pattern's `/ExtGState` by class, no key refuses. Not used: every path, text, device and
+/// unknown key and `/AIS` in one dictionary give the render without `/ExtGState` and no note.
+/// `/TR`, `/TR2` as a function or an array: the same with the page's `pdf.by_standard` note; `/TR
+/// /Default` with `pdf.content`. `/RI /Saturation` (`pd_ri_sh`): differs from without and equals
+/// `sh` under `/Saturation ri` in the same clip. `/UseBlackPtComp /OFF` (`pd_bpc_off`): differs
+/// from without and equals the fill after the page's `/UseBlackPtComp /OFF` as the first
+/// operator, each with the C11 note; a fill after the pattern keeps its own black point; `/ON`
+/// equals without.
 #[test]
 fn pattern_ext_gstate_by_class() {
     let plain = draw(&pattern_with("", "", ""), false).unwrap();
@@ -1244,9 +1244,9 @@ fn pattern_ext_gstate_by_class() {
     assert_eq!(hash_of(&on), hash_of(&without));
 }
 
-/// Z5 S1-19 (S11–S14): for a shading pattern only the `/SM` of its `/ExtGState` acts (S11 differs
-/// from the default); the page state's `/SM 0.2` does not act, neither before `scn` (S12) nor after
-/// it (S14).
+/// For a shading pattern only the `/SM` of its `/ExtGState` acts (S11 differs from the default);
+/// the page state's `/SM 0.2` does not act, neither before `scn` (S12) nor after it (S14).
+///
 #[test]
 fn pattern_ignores_state_smoothness() {
     let hash = |pdf: Vec<u8>| hash_of(&draw(&pdf, false).unwrap());
@@ -1256,11 +1256,11 @@ fn pattern_ignores_state_smoothness() {
     assert_eq!(hash(pattern_with("", "", "/S1 gs")), plain, "S14");
 }
 
-/// Diff review of S1-28, item 2: Lab with a `/Range` that is not 4 numbers (and not an array of
-/// numbers): the input is broken (ISO 32000-2 §8.6.5.4). The space does not parse (brief S1-172,
-/// D6; measure `s1172_more` `lab_sh`): gs draws nothing and stops on it under
+/// Lab with a `/Range` that is not 4 numbers (and not an array of numbers): the input is broken
+/// (ISO 32000-2 §8.6.5.4). The space does not parse: gs draws nothing and stops on it under
 /// `-dPDFSTOPONERROR`, so the render is the empty page with a drawn `pdf.gs_repair`, in the
 /// 'draft' too; a valid `/Range` draws.
+///
 #[test]
 fn lab_broken_range_refused() {
     let page = |range: &str| {
@@ -1298,18 +1298,18 @@ fn lab_broken_range_refused() {
     }
 }
 
-/// Diff review of S1-28, item 1 (`measurements.md` §14): Indexed in a mesh (type 4, two solid
-/// triangles, the reviewer's table). A Lab base is by the standard (ISO 32000-1 §8.6.6.3: the byte
-/// in the base's `/Range`): the render = the render of the same colours directly in Lab, with
-/// `pdf.by_standard` (the twin without). An ICCBased base not on Lab with `/Range` wider than [0,
-/// 1] is as in gs and the solid fill of S1-15: the record b/255 (= direct colours b/255 in sRGB
-/// without `/Range`), with `pdf.content`; with `/Range` [0, 1] without a warning. A `/Range` that
-/// does not cover [0, 1] is the same: gs does not limit the record (brief S1-172, D7, T7; measure
-/// `s1172_more` `ixm_narrow`); a clamp left in the raw entry path breaks the twin equality.
+/// Indexed in a mesh (type 4, two solid triangles). A Lab base is by the standard (ISO 32000-1
+/// §8.6.6.3: the byte in the base's `/Range`): the render = the render of the same colours
+/// directly in Lab, with `pdf.by_standard` (the twin without). A `/Range` that does not cover [0,
+/// 1] is the same: gs does not limit the record; a clamp left in the raw entry path breaks the
+/// twin equality.
 ///
-/// S1-50, landing 2: a Lab D65 base with the kind Ts2 in the set as before; by the standard both
-/// renders also have the Ts2 record (count > 0), while the record of the Indexed rule is only in
-/// the own one.
+///
+///
+///
+/// A Lab D65 base with the kind Ts2 in the set as before; by the standard both renders also have
+/// the Ts2 record (count > 0), while the record of the Indexed rule is only in the own one.
+///
 #[test]
 fn mesh_indexed_bases() {
     let warned = |r: &Rendered, code: &str| r.warnings.iter().any(|w| w.code == code);
@@ -1375,11 +1375,11 @@ fn mesh_indexed_bases() {
     assert!(own.warnings.is_empty(), "{:?}", own.warnings);
 }
 
-/// Diff review of S1-28, item 3 (`measurements.md` §14): in a soft mask (`/S /Luminosity`, group
-/// `/CS /DeviceGray`) Lab is drawn (including `/Range` wider than ±128); ICCBased not on Lab with
-/// `/Range` beyond [0, 1] is drawn as outside a mask (brief S1-263 P3-3): restricted into [0, 1],
-/// so the render equals the same space with the `/Range [0 1 0 1 0 1]`; with `/Range` inside [0,
-/// 1] it is drawn.
+/// In a soft mask (`/S /Luminosity`, group `/CS /DeviceGray`) Lab is drawn (including `/Range`
+/// wider than ±128); ICCBased not on Lab with `/Range` beyond [0, 1] is drawn as outside a mask:
+/// restricted into [0, 1], so the render equals the same space with the `/Range [0 1 0 1 0 1]`;
+/// with `/Range` inside [0, 1] it is drawn.
+///
 #[test]
 fn shading_in_soft_mask_kinds() {
     let masked = |space: &str, c0: &str, c1: &str, profile: Option<Vec<u8>>| {
@@ -1434,10 +1434,10 @@ fn shading_in_soft_mask_kinds() {
     ));
 }
 
-/// Diff review of S1-28, item 8 (`measurements.md` §9): the value of the function at a vertex of a
-/// type 5 mesh outside [0, 1] is limited by the standard (ISO 32000-1 Table 83); `pdf.by_standard`
-/// is for DeviceCMYK (gs does not limit the value and wraps it), not for DeviceGray and DeviceRGB
-/// (the conversion to the device clamps by itself, no difference from gs).
+/// The value of the function at a vertex of a type 5 mesh outside [0, 1] is limited by the
+/// standard (ISO 32000-1 Table 83); `pdf.by_standard` is for DeviceCMYK (gs does not limit the
+/// value and wraps it), not for DeviceGray and DeviceRGB (the conversion to the device clamps by
+/// itself, no difference from gs).
 #[test]
 fn mesh_vertex_limit_warns_where_visible() {
     for (space, c1, warn) in [
@@ -1460,8 +1460,8 @@ fn mesh_vertex_limit_warns_where_visible() {
             Vec::new(),
         );
         let r = draw(&pdf, false).unwrap();
-        // The records of kind Ts1 (brief S1-50, landing 1: the DeviceGray of a shading is K = 1 −
-        // g, an event by the function table) are not about the vertex limit: not counted here.
+        // The records of kind Ts1 (the DeviceGray of a shading is K = 1 − g, an event by the
+        // function table) are not about the vertex limit: not counted here.
         let gray = |t: &str| {
             t.starts_with(ifpdf_render::GRAY_BY_STANDARD)
                 || t.starts_with(ifpdf_render::GRAY_FIRST_BY_STANDARD)
@@ -1477,10 +1477,10 @@ fn mesh_vertex_limit_warns_where_visible() {
     }
 }
 
-/// The type 1 page of T1 (brief S1-197): a turned, unevenly scaled `/Matrix` (90 × 60 pt turned by
-/// 30°), `/Domain [0.25 0.875 0.125 0.75]` on the steps of the function
-/// `x y → ⌊8x⌋/8 ⌊8y⌋/8 0 0` (its own `/Domain [0 1 0 1]`); beside it, the anchor square
-/// (4…20 pt) of a constant type 2 shading `0.25 0.375 0 0`.
+/// The type 1 page of T1: a turned, unevenly scaled `/Matrix` (90 × 60 pt turned by 30°), `/Domain
+/// [0.25 0.875 0.125 0.75]` on the steps of the function `x y → ⌊8x⌋/8 ⌊8y⌋/8 0 0` (its own
+/// `/Domain [0 1 0 1]`); beside it, the anchor square (4…20 pt) of a constant type 2 shading `0.25
+/// 0.375 0 0`.
 const T1_MATRIX: [f64; 6] = [
     77.942_286_340_599_5,
     45.0,
@@ -1535,11 +1535,11 @@ fn t1_class(i: usize, j: usize) -> Option<((i64, i64), bool)> {
     Some((((8.0 * x).floor() as i64, (8.0 * y).floor() as i64), inside))
 }
 
-/// T1 (brief S1-197, D1, D2, D5): a type 1 pixel takes the function value at its centre (ISO
-/// 32000-2 8.7.4.5.2), the centre through `/Matrix` × CTM in `f64`, clamped to `/Domain`. On
-/// `tiffsep` (the planes writer) all pixels of a class have one value, C depends only on ⌊8x⌋ and
-/// M only on ⌊8y⌋, each growing with its index; on `png16m` (the compositor writer) the class (2,
-/// 3) equals the anchor `0.25 0.375 0 0` within 1 level per channel.
+/// A type 1 pixel takes the function value at its centre (ISO 32000-2 8.7.4.5.2), the centre
+/// through `/Matrix` × CTM in `f64`, clamped to `/Domain`. On `tiffsep` (the planes writer) all
+/// pixels of a class have one value, C depends only on ⌊8x⌋ and M only on ⌊8y⌋, each growing with
+/// its index; on `png16m` (the compositor writer) the class (2, 3) equals the anchor `0.25 0.375
+/// 0 0` within 1 level per channel.
 #[test]
 fn type1_pixel_takes_centre_value() {
     let pdf = t1_page();
@@ -1672,15 +1672,15 @@ fn tile_page(pattern: [f64; 6], nest: bool, direct: bool) -> Vec<u8> {
     pdf.bytes()
 }
 
-/// A type 1 shading in a tiling pattern (diff review P1 of S1-197, finding 1; D1: the tile shift
-/// of `func::chain` and the cell raster shift of the paint pass). A tile is the shading of the
-/// lattice index (0, 0) moved by its lattice offset (ISO 32000-2 8.7.3.1): a pixel painted by the
-/// direct `sh` under the pattern matrix and the pixel one or more lattice steps away on the
-/// pattern page, when painted, carry the same C and M within 1 level. The steps are whole device
-/// pixels at 72 ppi: (50·0.6, −50·0.8) and (−50·0.8, −50·0.6) for the turned lattice (the path
-/// without the cell raster), (50, 0) and (0, −50) for the axis-aligned one (the cell raster),
-/// (100, 0) and (0, −100) for the turned pattern in the cell of an axis-aligned one (a non-zero
-/// tile shift without the cell raster).
+/// A type 1 shading in a tiling pattern (D1: the tile shift of `func::chain` and the cell raster
+/// shift of the paint pass). A tile is the shading of the lattice index (0, 0) moved by its
+/// lattice offset (ISO 32000-2 8.7.3.1): a pixel painted by the direct `sh` under the pattern
+/// matrix and the pixel one or more lattice steps away on the pattern page, when painted, carry
+/// the same C and M within 1 level. The steps are whole device pixels at 72 ppi: (50·0.6,
+/// −50·0.8) and (−50·0.8, −50·0.6) for the turned lattice (the path without the cell raster),
+/// (50, 0) and (0, −50) for the axis-aligned one (the cell raster), (100, 0) and (0, −100) for
+/// the turned pattern in the cell of an axis-aligned one (a non-zero tile shift without the cell
+/// raster).
 #[test]
 fn type1_tiles_follow_lattice() {
     let lattices = [
@@ -1737,10 +1737,10 @@ fn type1_tiles_follow_lattice() {
     }
 }
 
-/// T3 (brief S1-197, D6, D7): every type 1 pixel charges one call of its function to
-/// `function_ops` before it evaluates; the limit trips at a pixel with `need` = what was spent + the
-/// cost of one call. The cost of one call is what an unlimited render of the page spends per
-/// painted pixel.
+/// Every type 1 pixel charges one call of its function to `function_ops` before it evaluates; the
+/// limit trips at a pixel with `need` = what was spent + the cost of one call. The cost of one call
+/// is what an unlimited render of the page spends per painted pixel.
+///
 #[test]
 fn type1_charges_each_pixel() {
     let mut program = String::from("{ ");

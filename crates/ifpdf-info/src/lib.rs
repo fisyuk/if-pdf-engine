@@ -1,5 +1,5 @@
-//! Information about a PDF without rendering (brief S1-9): pages and boxes, inks (plates and
-//! visible drawing), drawing colour spaces and the ICC profiles of drawing, transparency and
+//! Information about a PDF without rendering: pages and boxes, inks (plates and visible
+//! drawing), drawing colour spaces and the ICC profiles of drawing, transparency and
 //! overprint, fonts, images, layers, annotations, the version, `/ID`, `/Info`, XMP, output
 //! intents. [`info_cancellable`] stops on the caller's cancel flag.
 //!
@@ -72,12 +72,12 @@ pub use screen::{BOXES, HALFTONES};
 pub use text::{name, name_bytes, text};
 pub use tree::{CALL_BYTES, CALL_NODES, TREE_BYTES, TREE_DEPTH, TREE_NODES, Tree};
 
-/// The evaluator of the equivalent of an ink definition (brief S1-43, R2): CMYK at tint 1 of the
-/// space of the first registration (Separation or DeviceN) and the component number, for the
-/// alternates DeviceCMYK and DeviceGray; otherwise `None`. The function evaluator lives outside
+/// The evaluator of the equivalent of an ink definition: CMYK at tint 1 of the space of the
+/// first registration (Separation or DeviceN) and the component number, for the alternates
+/// DeviceCMYK and DeviceGray; otherwise `None`. The function evaluator lives outside
 /// `ifpdf-info` (`ifpdf_inks::equivalent`): only a hook is here. The last argument is the shared
-/// decompression budget for the whole `info` call (security review S1-43): the information
-/// gathering holds it, the answers of the hook are cached by the value of the definition.
+/// decompression budget for the whole `info` call: the information gathering holds it, the
+/// answers of the hook are cached by the value of the definition.
 pub type Equivalent = fn(
     &Document,
     &ifpdf_content::ColorSpace,
@@ -85,15 +85,15 @@ pub type Equivalent = fn(
     &mut ifpdf_model::filter::Work,
 ) -> Option<[f64; 4]>;
 
-/// The sampler of the `/DotGain` functions of the mixing hints (brief S1-213, D2): the 256 values
-/// of a 1-in, 1-out function at i/255, i = 0…255; otherwise `None`. The evaluator lives outside
-/// `ifpdf-info` (`ifpdf_inks::sample`): only a hook is here. The last argument is the shared
-/// decompression budget of the call, the one [`Equivalent`] draws on. Answers are cached by the
-/// function's object.
+/// The sampler of the `/DotGain` functions of the mixing hints: the 256 values of a 1-in, 1-out
+/// function at i/255, i = 0…255; otherwise `None`. The evaluator lives outside `ifpdf-info`
+/// (`ifpdf_inks::sample`): only a hook is here. The last argument is the shared decompression
+/// budget of the call, the one [`Equivalent`] draws on. Answers are cached by the function's
+/// object.
 pub type Sample =
     fn(&Document, &ifpdf_model::Value, &mut ifpdf_model::filter::Work) -> Option<Vec<f32>>;
 
-/// How much screening [`info_request`] gathers (`Data::screening`, brief S1-213, D1).
+/// How much screening [`info_request`] gathers (`Data::screening`).
 ///
 /// `Pages` gives per page the halftones in effect and the inks painted under each: a repeated
 /// region (a form, a glyph, a pattern cell) runs again only where the halftone in effect differs
@@ -114,8 +114,8 @@ pub enum Screening {
     Boxes,
 }
 
-/// What [`info_request`] gathers beyond [`info`] (brief S1-213, D1). The default is the work of
-/// [`info`]: no hooks, no trees, no screening.
+/// What [`info_request`] gathers beyond [`info`]. The default is the work of [`info`]: no
+/// hooks, no trees, no screening.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Request {
@@ -132,7 +132,7 @@ pub struct Request {
     pub screening: Screening,
     /// `Data::layer_inks`: every painting counts whatever its print state; a page where optional
     /// content hides something is run a second time with every optional content shown, for the
-    /// layer inks alone (brief S1-259 P2, D6).
+    /// layer inks alone.
     pub layer_inks: bool,
     /// `Data::forms`.
     pub forms: bool,
@@ -259,7 +259,7 @@ pub struct Report {
     pub notes: Vec<Note>,
 }
 
-/// The refusal of a cancellable gathering ([`info_cancellable`], brief S1-191, E1).
+/// The refusal of a cancellable gathering ([`info_cancellable`]).
 #[non_exhaustive]
 #[derive(Clone, Debug)]
 pub enum Error {
@@ -297,7 +297,7 @@ impl From<ifpdf_model::Error> for Error {
     }
 }
 
-/// The code of a cancelled call (brief S1-191, D1).
+/// The code of a cancelled call.
 const CANCELLED: &str = "info.cancelled";
 
 /// The information about a document (R9, R11, R12). The refusals are an edited document and a
@@ -324,25 +324,25 @@ pub fn info(doc: &Document, limits: &Limits) -> Result<Report, ifpdf_model::Erro
     info_with(doc, limits, None)
 }
 
-/// [`info`] with an evaluator of the equivalents of ink definitions (brief S1-43, R2): without it
+/// [`info`] with an evaluator of the equivalents of ink definitions: without it
 /// `definitions[].equivalent` is `null`.
 pub fn info_with(
     doc: &Document,
     limits: &Limits,
     equivalent: Option<Equivalent>,
 ) -> Result<Report, ifpdf_model::Error> {
-    // An unset flag is never set: the gathering does not return `Cancelled` (design G1).
+    // An unset flag is never set: the gathering does not return `Cancelled`.
     gather(doc, &basic(limits, equivalent), &Cancel::new()).map_err(|error| match error {
         Error::Pdf(error) => error,
         Error::Cancelled => ifpdf_model::Error::new(ErrorKind::Limit, "the run is cancelled"),
     })
 }
 
-/// [`info_with`] that stops when `cancel` is set (brief S1-191, E1, D2): it polls the flag between
-/// pages, inside each page's census (every 1024th counted operator), before each read of an
-/// output-intent profile and before each read of a profile of drawing. The rule "cancel wins": a
-/// flag set when the call returns gives [`Error::Cancelled`] (`info.cancelled`), whatever the work
-/// gave. An unset flag gives the result of [`info_with`].
+/// [`info_with`] that stops when `cancel` is set: it polls the flag between pages, inside each
+/// page's census (every 1024th counted operator), before each read of an output-intent profile and
+/// before each read of a profile of drawing. The rule "cancel wins": a flag set when the call
+/// returns gives [`Error::Cancelled`] (`info.cancelled`), whatever the work gave. An unset flag
+/// gives the result of [`info_with`].
 ///
 /// # Examples
 ///
@@ -381,11 +381,11 @@ fn basic(limits: &Limits, equivalent: Option<Equivalent>) -> Request {
     }
 }
 
-/// [`info_cancellable`] with the switches of `request` (brief S1-213, D1): the `/DotGain` samples
-/// of the mixing hints (`Request::sample`), the raw trees (`Data::trees`) and the screening
-/// (`Data::screening`, see [`Screening`] for its cost). The cancel rules are those of
-/// [`info_cancellable`]: a flag set when the call returns gives [`Error::Cancelled`]. With the
-/// default request it gives what [`info_cancellable`] gives.
+/// [`info_cancellable`] with the switches of `request`: the `/DotGain` samples of the mixing
+/// hints (`Request::sample`), the raw trees (`Data::trees`) and the screening (`Data::screening`,
+/// see [`Screening`] for its cost). The cancel rules are those of [`info_cancellable`]: a flag
+/// set when the call returns gives [`Error::Cancelled`]. With the default request it gives what
+/// [`info_cancellable`] gives.
 ///
 /// # Examples
 ///
@@ -408,8 +408,8 @@ fn basic(limits: &Limits, equivalent: Option<Equivalent>) -> Request {
 /// ```
 pub fn info_request(doc: &Document, request: &Request, cancel: &Cancel) -> Result<Report, Error> {
     let result = gather(doc, request, cancel);
-    // The rule "cancel wins" (S1-174, D2): no page entry with the census's cancel error reaches
-    // the caller.
+    // The rule "cancel wins": no page entry with the census's cancel error reaches the caller.
+    //
     if cancel.is_cancelled() {
         Err(Error::Cancelled)
     } else {
@@ -437,7 +437,7 @@ fn gather(doc: &Document, request: &Request, cancel: &Cancel) -> Result<Report, 
             ..Options::default()
         },
     );
-    // The page report agrees with the render: the gs reading of what gs draws (brief S1-102, D4).
+    // The page report agrees with the render: the gs reading of what gs draws.
     interpreter.set_gs_reading(true);
     interpreter.set_cancel(cancel.clone());
     interpreter.set_census_detail(match request.screening {
@@ -447,11 +447,11 @@ fn gather(doc: &Document, request: &Request, cancel: &Cancel) -> Result<Report, 
     });
     interpreter.set_census_layers(request.layer_inks);
     interpreter.set_census_forms(request.forms);
-    // The forms optional content hides (brief S1-261, D8): `forms_hidden` is read only with
-    // `forms`.
+    // The forms optional content hides: `forms_hidden` is read only with `forms`.
+    //
     let forms_hidden = request.forms && request.forms_hidden;
     // The run with every optional content shown, of the pages where optional content hides
-    // something (brief S1-259 P2, D6), set up as the first; its detail is the default one.
+    // something, set up as the first; its detail is the default one.
     let everything = (request.layer_inks || forms_hidden || request.features_shown).then(|| {
         let mut second = Interpreter::with_layers(
             doc,
@@ -468,13 +468,13 @@ fn gather(doc: &Document, request: &Request, cancel: &Cancel) -> Result<Report, 
         second.set_census_forms(forms_hidden);
         second
     });
-    // What the entries of the forms say of printing (brief S1-313, D3): the layers read a second
-    // time, as the call's were, refused or not; the warnings are the call's reading's.
+    // What the entries of the forms say of printing: the layers read a second time, as the
+    // call's were, refused or not; the warnings are the call's reading's.
     let verdicts = request
         .forms
         .then(|| doc.layers().unwrap_or_else(|_| doc.layers_absent()));
     let groups = layers.groups().to_vec();
-    // A refused set is read as absent, with a note carrying the refusal code (design G7).
+    // A refused set is read as absent, with a note carrying the refusal code.
     let intents = match doc.output_intents() {
         Ok(intents) => {
             for warning in &intents.warnings {
@@ -499,7 +499,7 @@ fn gather(doc: &Document, request: &Request, cancel: &Cancel) -> Result<Report, 
     let (document_info, document_info_kinds) = doc::document_info(&mut reader, doc);
     let (xmp, metadata, packet) = doc::xmp(&mut reader, doc);
     let output_intents = doc::intents(&mut reader, &intents, cancel);
-    // The raw trees before the pages: one budget for the call (brief S1-213, D3).
+    // The raw trees before the pages: one budget for the call.
     let mut budget = tree::Budget::default();
     let trees = request.trees.then(|| {
         let mut raw = Vec::new();
@@ -595,21 +595,21 @@ pub struct InkList {
     /// The gathering notes, as of [`info_with`] without the document-opening notes and without
     /// the notes of the reads of the ICC profiles of drawing (no profile of drawing is read): the
     /// limit of the call, of the Separation bases, of the equivalents, of the signatures and of
-    /// the profiles compared with the output intent's (`info.limit`), and others (diff review of
-    /// S1-43 part 1, M4). A `/OCProperties` the core refuses gives the
-    /// note of [`info`] that carries its code; the warnings of a layer reading are not kept.
+    /// the profiles compared with the output intent's (`info.limit`), and others. A
+    /// `/OCProperties` the core refuses gives the note of [`info`] that carries its code; the
+    /// warnings of a layer reading are not kept.
     pub notes: Vec<Note>,
 }
 
 /// Only the inks (`Data::inks`) by the same gathering as [`info_with`], but also for an edited
-/// document in memory: without the 'document not edited' check and without the file information
-/// (brief S1-43, R2, re-review C1). The mixing hints of the inks come from the DeviceN spaces
-/// only: no output intent's `/MixingHints` is read, and no `/DotGain` is sampled (brief S1-213,
-/// D2). The output intents are read for the process inks under overprint mode 1: the first
-/// intent's profile, and the ICCBased CMYK profiles compared with it, count into the `decoded`
-/// ceiling (brief S1-264, D1 (g)). The gathering notes come with the inks. A `/OCProperties` the
-/// core refuses is read as absent, as [`info`] reads it: all optional content visible, and a note
-/// in [`InkList::notes`] carries the refusal code.
+/// document in memory: without the 'document not edited' check and without the file information.
+/// The mixing hints of the inks come from the DeviceN spaces only: no output intent's
+/// `/MixingHints` is read, and no `/DotGain` is sampled. The output intents are read for the
+/// process inks under overprint mode 1: the first intent's profile, and the ICCBased CMYK
+/// profiles compared with it, count into the `decoded` ceiling. The gathering notes come with the
+/// inks. A `/OCProperties` the core refuses is read as absent, as [`info`] reads it: all optional
+/// content visible, and a note in [`InkList::notes`] carries the refusal code.
+///
 pub fn inks_with(
     doc: &Document,
     limits: &Limits,
@@ -625,7 +625,7 @@ pub fn inks_with(
             ..Options::default()
         },
     );
-    // The gs reading of what gs draws (brief S1-102, D4).
+    // The gs reading of what gs draws.
     interpreter.set_gs_reading(true);
     let lists = pages::collect(
         doc,
@@ -652,7 +652,7 @@ pub fn inks_with(
     })
 }
 
-/// The layers of the call, read once for the census interpreter and `Data::layers` (design G7):
+/// The layers of the call, read once for the census interpreter and `Data::layers`:
 /// [`Document::layers`], or, on a refusal, the absent reading ([`Document::layers_absent`]) and
 /// one note in `notes` carrying the refusal code, with the refusal (`LayerConfig::refused`). The
 /// warnings of the reading stay with the layers: [`info`] adds them to its notes, [`inks_with`]
@@ -681,10 +681,10 @@ fn layers_or_absent<'d>(
     }
 }
 
-/// The output intents of the catalog, as [`info`] builds them (`Data::output_intents`, brief S1-42,
-/// R4): the same parsing, cache and profile limit; an edited document is not refused (brief S1-45,
-/// R9). The notes are the model warnings about the set and the parsing notes. An `/OutputIntents`
-/// the core refuses is still refused here, where [`info`] reads it as absent with a note.
+/// The output intents of the catalog, as [`info`] builds them (`Data::output_intents`): the same
+/// parsing, cache and profile limit; an edited document is not refused. The notes are the model
+/// warnings about the set and the parsing notes. An `/OutputIntents` the core refuses is still
+/// refused here, where [`info`] reads it as absent with a note.
 pub fn output_intents(doc: &Document) -> Result<(Vec<IntentData>, Vec<Note>), ifpdf_model::Error> {
     let intents = doc.output_intents()?;
     let mut notes = notes::Notes::default();
@@ -699,8 +699,8 @@ pub fn output_intents(doc: &Document) -> Result<(Vec<IntentData>, Vec<Note>), if
     Ok((data, notes.finish()))
 }
 
-/// The parsing of the catalog XMP, as [`info`] builds it (`Data::metadata`, brief S1-42):
-/// `gts_pdfx_version` is the PDF/X claim of the packet (brief S1-45, R9).
+/// The parsing of the catalog XMP, as [`info`] builds it (`Data::metadata`):
+/// `gts_pdfx_version` is the PDF/X claim of the packet.
 pub fn metadata(doc: &Document) -> Result<(MetadataData, Vec<Note>), ifpdf_model::Error> {
     let mut reader = read::Reader::new(doc);
     let (_, metadata, _) = doc::xmp(&mut reader, doc);

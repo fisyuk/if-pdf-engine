@@ -1,14 +1,14 @@
-//! Z1 on the corpus streams (brief S1-17, step 1; diff review of part 1, item 1): every
-//! `/JPXDecode` stream of the files of the stand list, `ifpdf_jpx::decode` (strict mode, with a
-//! palette and without) against Homebrew libopenjp2 through the harness
-//! `docs/tasks/S1-17/method/jpx_ref.c`. Streams are written under the first 16 hex digits of their
-//! SHA-256 into `PDFE_JPX_OUT`, else `<copy>/target/tmp/corpus_jpx` (`CARGO_TARGET_TMPDIR`, S1-82);
-//! the output path goes to stderr, run with `-- --no-capture` to see it. `cargo clean` and removing
-//! the worktree erase `target/`: for long runs set `PDFE_JPX_OUT` outside it. The former layout
-//! (the streams `ifpdf-jpx/tests/hayro.rs` reads) — `PDFE_JPX_OUT=<main
-//! checkout>/corpus-private/s117/jpx`. Corpus file names go to stderr only. `#[ignore]`: needs the
-//! corpus and Homebrew. `cargo test --release -p ifpdf-image --test corpus_jpx -- --ignored
-//! --no-capture`.
+//! Streams are written under the first 16 hex digits of their SHA-256 into `PDFE_JPX_OUT`, else
+//! `<copy>/target/tmp/corpus_jpx` (`CARGO_TARGET_TMPDIR`); the output path goes to stderr, run with
+//! `-- --no-capture` to see it. `cargo clean` and removing the worktree erase `target/`: for long
+//! runs set `PDFE_JPX_OUT` outside it. The former layout (the streams `ifpdf-jpx/tests/hayro.rs`
+//! reads) — `PDFE_JPX_OUT=<main checkout>/corpus-private/s117/jpx`. Corpus file names go to stderr
+//! only. `#[ignore]`: needs the corpus and Homebrew. `cargo test --release -p ifpdf-image --test
+//! corpus_jpx -- --ignored --no-capture`.
+//!
+//!
+//!
+//!
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -18,14 +18,14 @@ use ifpdf_cos::filter::Work;
 use ifpdf_cos::{Body, Bytes, Entry, File, Limits, ObjId, Object};
 use sha2::{Digest, Sha256};
 
-/// Stand list of the main checkout (S1-82).
+/// Stand list of the main checkout.
 fn stand_list() -> PathBuf {
     gsref::cli::main_checkout()
         .expect("main checkout")
         .join("corpus-private/s112/stand_list.txt")
 }
 
-/// Output folder (S1-82): `PDFE_JPX_OUT`, else `<copy>/target/tmp/corpus_jpx`.
+/// Output folder: `PDFE_JPX_OUT`, else `<copy>/target/tmp/corpus_jpx`.
 fn out_dir() -> PathBuf {
     std::env::var_os("PDFE_JPX_OUT").map_or_else(
         || Path::new(env!("CARGO_TARGET_TMPDIR")).join("corpus_jpx"),
@@ -96,7 +96,7 @@ fn jpx_streams(bytes: Vec<u8>) -> Vec<(Vec<u8>, Space)> {
     out
 }
 
-/// FNV-1a 64, as in `method/jpx_ref.c`.
+//
 fn fnv(bytes: impl IntoIterator<Item = u8>) -> u64 {
     let mut h: u64 = 1469598103934665603;
     for b in bytes {
@@ -237,8 +237,8 @@ fn corpus_jpx_streams_match_homebrew() {
     assert!(mismatched.is_empty(), "{}", mismatched.join("\n"));
 }
 
-/// Whether the closed directory `path` starts with (`docs/tasks/` or `docs/research/`) is
-/// absent, as in the public tree; if so, prints the skip line.
+/// Whether the closed directory `path` starts with is absent, as in the public tree; if
+/// so, prints the skip line.
 fn closed_absent(path: &str) -> bool {
     let dir: String = path.split_inclusive('/').take(2).collect();
     let absent = !Path::new(env!("CARGO_MANIFEST_DIR"))

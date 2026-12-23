@@ -1,5 +1,5 @@
-//! The page planes (brief R3, §1): C, M, Y, K, spot colourants in the order of registration and a
-//! shared buffer of free places.
+//! The page planes: C, M, Y, K, spot colourants in the order of registration and a shared buffer
+//! of free places.
 use std::collections::{BTreeMap, BTreeSet};
 
 use ifpdf_content::{First, Inks, process};
@@ -24,9 +24,9 @@ pub struct Planes {
     capacity: usize,
     free: usize,
     shared: bool,
-    /// The colourants that are not on the device (brief S1-43, R10): there is no plate, they are
-    /// drawn by §8.6.6.4–§8.6.6.5 (Separation and DeviceN by the alternate, NChannel by
-    /// components).
+    /// The colourants that are not on the device: there is no plate, they are drawn by
+    /// §8.6.6.4–§8.6.6.5 (Separation and DeviceN by the alternate, NChannel by components).
+    ///
     unavailable: BTreeSet<Name>,
 }
 
@@ -37,10 +37,10 @@ pub fn planes(inks: &Inks, limits: &Limits) -> Result<Planes, Error> {
     plain(inks, limits)
 }
 
-/// The device planes with colourants that are not on the device (brief S1-43, R10): a colourant
-/// from `unavailable` has no plate and is not 'beyond the capacity': it is drawn through the
-/// alternate (NChannel by components, [`Planes::unavailable`]). The process names are always there.
-/// An empty list is [`planes`] byte for byte.
+/// The device planes with colourants that are not on the device: a colourant from `unavailable` has
+/// no plate and is not 'beyond the capacity': it is drawn through the alternate (NChannel by
+/// components, [`Planes::unavailable`]). The process names are always there. An empty list is
+/// [`planes`] byte for byte.
 pub fn planes_device(
     inks: &Inks,
     limits: &Limits,
@@ -50,7 +50,7 @@ pub fn planes_device(
 }
 
 /// The planes by the status of the colourants: the colourants that are not on the device
-/// (`unavailable`, brief S1-43, R10, [`planes_device`]). An empty list is [`planes`] byte for byte.
+/// (`unavailable`). An empty list is [`planes`] byte for byte.
 pub fn planes_status(
     inks: &Inks,
     limits: &Limits,
@@ -139,7 +139,7 @@ fn plain(inks: &Inks, limits: &Limits) -> Result<Planes, Error> {
 }
 
 impl Planes {
-    /// The colourant is not on the device (R10 of S1-43).
+    /// The colourant is not on the device.
     pub fn unavailable(&self, name: &Name) -> bool {
         !self.unavailable.is_empty() && self.unavailable.contains(name)
     }
@@ -154,7 +154,7 @@ impl Planes {
         &self.spots
     }
 
-    /// The capacity S (§1.1): always given (S1-16, the set 'as `psdcmyk16`').
+    /// The capacity S (§1.1): always given.
     pub fn capacity(&self) -> usize {
         self.capacity
     }
@@ -207,8 +207,8 @@ pub struct Ink {
     pub drawn: Vec<u64>,
 }
 
-/// `clone_from` into the former buffers, without allocations (the cache of the last result, brief
-/// R2).
+/// `clone_from` into the former buffers, without allocations (the cache of the last result).
+///
 impl Clone for Ink {
     fn clone(&self) -> Ink {
         Ink {

@@ -314,9 +314,9 @@ fn token(rng: &mut Rng, out: &mut Vec<u8>) {
 
 /// 100,000 random streams of tokens and operators.
 ///
-/// Count (S1-81-P5, step 4): the seed is fixed, so every run feeds the same streams and a repeat
-/// after the first green run catches nothing new; a debug run takes the first 10 000 of the
-/// sequence, a release run all 100 000.
+/// Count: the seed is fixed, so every run feeds the same streams and a repeat after the first
+/// green run catches nothing new; a debug run takes the first 10 000 of the sequence, a release
+/// run all 100 000.
 #[test]
 fn random_token_streams() {
     let mut rng = Rng(SEED ^ 0xa4);
@@ -379,9 +379,9 @@ fn all_operators_with_wrong_operands() {
     assert!(!outcome.repairs.is_empty(), "wrong operands — repairs");
 }
 
-/// Huge text positions (diff review of S1-18, item 4): the glyph origin in 24.8 is saturated, and
-/// the assembly of the Type 3 glyph CTM from it does not overflow, neither at `Tm` 10³⁵, nor at
-/// −10³⁵, nor at a huge scale. The number is a real: an integer outside i64 is not an operand.
+/// Huge text positions: the glyph origin in 24.8 is saturated, and the assembly of the Type 3
+/// glyph CTM from it does not overflow, neither at `Tm` 10³⁵, nor at −10³⁵, nor at a huge scale.
+/// The number is a real: an integer outside i64 is not an operand.
 #[test]
 fn huge_text_positions() {
     let huge = "1".to_string() + &"0".repeat(35) + ".0";
@@ -398,7 +398,7 @@ fn huge_text_positions() {
 }
 
 /// Main checkout: the parent of `git rev-parse --path-format=absolute --git-common-dir`
-/// (S1-82: the corpus is read from `<main checkout>/corpus-private`).
+/// (the corpus is read from `<main checkout>/corpus-private`).
 fn main_checkout() -> std::path::PathBuf {
     let out = std::process::Command::new("git")
         .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])

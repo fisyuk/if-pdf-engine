@@ -1,6 +1,6 @@
-//! The stand by bands (S1-75-P4b, P4c: E1, E4–E7): the reference is read by rows while the
-//! side streams its passes into P4b comparators; a re-comparison renders the page again
-//! (E5).
+//! The stand by bands: the reference is read by rows while the side streams its passes
+//! into P4b comparators; a re-comparison renders the page again (E5).
+//!
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;

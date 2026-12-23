@@ -1,6 +1,6 @@
-//! Clip by `research/21` §5. Numbered cases are rows of the §9.3 table (gs 10.08.0 measurements):
-//! the clip is set by a path before `W n`, then `0 0 100 100 re f` inside it.
-//! The rest are relations.
+//! Numbered cases are rows of the §9.3 table (gs 10.08.0 measurements): the clip is set by a path
+//! before `W n`, then `0 0 100 100 re f` inside it. The rest are relations.
+//!
 
 use super::*;
 use crate::fill::fill;
@@ -143,16 +143,16 @@ fn rect_rule_equals_general() {
             .unwrap()
             .unwrap();
         let o = outline(&path, Method::Exact, 1.0, &frame, &limits).unwrap();
-        let (runs, _) = general(
-            &o,
-            &old,
-            Rule::NonZero,
-            Coverage::AnyPart,
-            1.0,
-            &frame,
-            &limits,
-        )
-        .unwrap();
+        let general = Fill {
+            rule: Rule::NonZero,
+            coverage: Coverage::AnyPart,
+            variant: Variant::Opaque,
+            flatness: 1.0,
+            clip: &old,
+            frame: &frame,
+            limits: &limits,
+        };
+        let (runs, _) = crate::fill::pixels(&o, &general, Paint::Chains).unwrap();
         let Area::Rect(rect) = by_rect else {
             panic!("rectangle by §5.2");
         };
@@ -161,9 +161,9 @@ fn rect_rule_equals_general() {
     }
 }
 
-/// Relation (brief S1-18, R9): a clip with 'centre' coverage is the fill set of the same path with
-/// 'centre' coverage inside the old clip; the §5.2 rectangle does not touch it — for a rectangle
-/// with fractional edges 'centre' is already 'any part'.
+/// Relation: a clip with 'centre' coverage is the fill set of the same path with 'centre' coverage
+/// inside the old clip; the §5.2 rectangle does not touch it — for a rectangle with fractional
+/// edges 'centre' is already 'any part'.
 #[test]
 fn center_clip_is_center_fill() {
     let p = page(72, 100.0);
@@ -228,10 +228,10 @@ fn invisible_clip_is_not_flattened() {
     assert!(!area.is_empty() && work.edges > 200);
 }
 
-/// T-need-raster, a clip (brief S1-233 P3A): the need of a clip build passes at itself with the
-/// same area and work, and refuses one less in each kind: a comb over a rectangle and over a set of
-/// runs, the two ways through [`clip_with`]. A comb just above the page reaches the old area only by
-/// the half-pixel margin: its walk ends before it compares anything, so its need is the plan's alone.
+/// T-need-raster, a clip: the need of a clip build passes at itself with the same area and work,
+/// and refuses one less in each kind: a comb over a rectangle and over a set of runs, the two ways
+/// through [`clip_with`]. A comb just above the page reaches the old area only by the half-pixel
+/// margin: its walk ends before it compares anything, so its need is the plan's alone.
 #[test]
 fn clip_need_is_the_least_room() {
     let p = page(72, 100.0);

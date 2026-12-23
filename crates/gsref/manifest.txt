@@ -1,5 +1,5 @@
-# Манифест эталонной сборки Ghostscript (бриф S1-13, Р3). Пишет `gsref manifest --write`.
-# Смена файла — только решением Ильи. Хешируются строки bin, lib, share.
+# Manifest of the reference Ghostscript build. Written by `gsref manifest --write`.
+# Changed only by the maintainer's decision. The lines bin, lib and share are hashed.
 bin ghostscript/10.08.0/bin/gs d57bb373324bf7e72c5b3fb1a6cc8a9f876eb6f8d2eec23a5a3809a8a108bf9e
 lib freetype/2.15.0 libfreetype.6.dylib 1bf70387c4ef59accba8116c847cb87d2018ded2672db551686b95dce4c5d931
 lib jbig2dec/0.20 libjbig2dec.0.dylib 08a19f3947950ab356117299be70c05641a6374f2d83f8ec2741710fd9497df4

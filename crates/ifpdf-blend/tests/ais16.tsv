@@ -1,5 +1,5 @@
-# S1-30, шаг 0: набор ais16 в нотации §15 и ответ gs 10.08.0 (psdcmyk16, 72 dpi, рецепт
-# gsref, профили gsref.txt). Пишет docs/tasks/S1-30/method/s130_sets.py.
+# набор ais16 в нотации §15 и ответ gs 10.08.0 (psdcmyk16, 72 dpi, рецепт gsref,
+# профили gsref.txt).
 # набор	зерно	вариант	сцена	краска C M Y K [A B] (0…65535)
 ais16	30601	pageK	page[K]; f(cmyk[158 118 214 151]); g[g[g[f(K½, AIS, ca 0.5); f(cmyk[108 86 255 120], ca 0.3); ¬I K AIS ca 0.68]; I K]; ¬I AIS ca 0.1 Screen K]	0 0 1338 0
 ais16	30601	pageK	page[K]; f(C); g[g[g[f(Y, AIS, ca 0.1); f(Y, ca 0.25); I K AIS ca 0.7 Saturation]; ¬I AIS ca 0.15 Darken]; I K AIS ca 0.1]	0 0 172 0

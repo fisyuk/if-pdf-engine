@@ -1,9 +1,9 @@
-//! The memory of the 'centre' rule (diff review of S1-18 step 4, N9): the peak of the fill
-//! allocations is no more than its estimate `Work::memory` and the result with a growth reserve ×2
-//! — rows, trapezoid groups and group keys enter the estimate before allocation. The result in the
-//! limit check is estimated at 8 bytes per point, and there are no fewer than two points per
-//! segment: no fewer than two results. The counting allocator is only in this binary; `realloc` is
-//! counted as `alloc(new)`, then `dealloc(old)`.
+//! The memory of the 'centre' rule: the peak of the fill allocations is no more than its estimate
+//! `Work::memory` and the result with a growth reserve ×2 — rows, trapezoid groups and group keys
+//! enter the estimate before allocation. The result in the limit check is estimated at 8 bytes per
+//! point, and there are no fewer than two points per segment: no fewer than two results. The
+//! counting allocator is only in this binary; `realloc` is counted as `alloc(new)`, then
+//! `dealloc(old)`.
 #![allow(unsafe_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};

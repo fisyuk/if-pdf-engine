@@ -1,4 +1,4 @@
-# S1-21 З4: lcms 2.19.1, ISOcoated_v2_bas.ICC → sRGB.icc, TYPE_CMYK_8 → TYPE_RGB_8, Relative, 0x2400 (docs/tasks/S1-21/method/z4.py)
+# Lcms 2.19.1, ISOcoated_v2_bas.ICC → sRGB.icc, TYPE_CMYK_8 → TYPE_RGB_8, Relative, 0x2400
 77 228 208 77	142 43 39
 15 85 240 153	124 95 4
 3 118 242 33	219 140 11

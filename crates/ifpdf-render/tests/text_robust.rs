@@ -1,6 +1,6 @@
-//! A9 (brief S1-18): 100 000 random text shows: 10 000 pages of 10: matrices with numbers beyond
-//! `f32` (∞ after conversion), huge `Tc`, `Tw`, `Tz`, `Ts`, all `Tr`, TrueType, Type 3 and a
-//! non-embedded font. Any outcome, without a panic.
+//! 100 000 random text shows: 10 000 pages of 10: matrices with numbers beyond `f32` (∞ after
+//! conversion), huge `Tc`, `Tw`, `Tz`, `Ts`, all `Tr`, TrueType, Type 3 and a non-embedded font.
+//! Any outcome, without a panic.
 //!
 //!     cargo test --release -p ifpdf-render --test text_robust -- --ignored
 

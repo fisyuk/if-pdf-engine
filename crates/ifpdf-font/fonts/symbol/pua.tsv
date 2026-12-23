@@ -1,6 +1,6 @@
 # Замены имён Symbol (D.5), у которых в AGL glyphlist.txt код из области частного
-# использования или нет глифа в DejaVu Sans 2.37 (бриф S1-74, Р4). Имя<TAB>юникод.
-# Юникода нет в DejaVu Sans — глиф пустой, ширина по AFM (build.py печатает такие имена).
+# использования или нет глифа в DejaVu Sans 2.37. Имя<TAB>юникод. Юникода нет в DejaVu
+# Sans — глиф пустой, ширина по AFM (build.py печатает такие имена).
 parenlefttp	239B
 parenleftex	239C
 parenleftbt	239D

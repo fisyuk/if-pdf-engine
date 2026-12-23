@@ -1,8 +1,8 @@
-//! The interpreter edits by brief S1-24, R10: line numbers by the gs reading, gs cap and join
-//! codes, an integer as a real, ExtGState: the gs order and a stop at the first wrong key
-//! (`research/22` §16; the measurement Z3 of `measurements.md`), the feature `stroke_pattern`. The
-//! expectations are relations: the same as `Real::gs`, the same as another path to the same state
-//! (another writing order, a dictionary of only the acting keys).
+//! Line numbers by the gs reading, gs cap and join codes, an integer as a real, ExtGState: the gs
+//! order and a stop at the first wrong key, the feature `stroke_pattern`. The expectations are
+//! relations: the same as `Real::gs`, the same as another path to the same state (another writing
+//! order, a dictionary of only the acting keys).
+//!
 mod common;
 
 use common::*;
@@ -170,7 +170,7 @@ fn integral_real_is_integer() {
         assert!(has(&outcome, "pdf.content", "an integer written as a real"));
         assert!(outcome.repairs.is_empty());
     }
-    // The low 32 bits of a dictionary integer (`research/22` §16.2).
+    // The low 32 bits of a dictionary integer.
     let (_, a) = with_ext(
         &cat(&[b"/G0 gs", PATH]),
         "<</LC 4294967297 /LJ 4294967298>>",
@@ -248,7 +248,7 @@ fn ext_state_stops_at_first_invalid_in_gs_order() {
             );
         }
     }
-    // The `research/22` §16.1 example: only `LW 4` acts.
+    // Only `LW 4` acts.
     let (_, a) = with_ext(&content, "<</CA 0.5 /SA false /LC 5 /LW 4>>");
     let (_, b) = with_ext(&content, "<</LW 4>>");
     assert_eq!(a, b);
@@ -263,8 +263,8 @@ fn ext_state_stops_at_first_invalid_in_gs_order() {
     );
 }
 
-/// The key links (`research/22` §16.1): `/OP` without a `/op` key sets `op` too; a `/op` key in the
-/// dictionary, even a wrong one, does not. With `BG2` the `BG` key is not read (it does not stop).
+/// The key links: `/OP` without a `/op` key sets `op` too; a `/op` key in the dictionary, even a
+/// wrong one, does not. With `BG2` the `BG` key is not read (it does not stop).
 #[test]
 fn ext_state_key_links() {
     let content = cat(&[b"/G0 gs", PATH]);
@@ -279,9 +279,9 @@ fn ext_state_key_links() {
     assert!(!has_repair(&outcome, "ExtGState parsing stops"));
 }
 
-/// The coordinator's note of 2026-11-28 (the measurement of the S1-20 reviewer): `/LC 3`, `/LJ 4`
-/// and `/D` with an extra element act in gs, `/ML 0.5` and a dash of zeros stop the parse: a
-/// transparency key after them does not act.
+/// `/LC 3`, `/LJ 4` and `/D` with an extra element act in gs, `/ML 0.5` and a dash of zeros stop
+/// the parse: a transparency key after them does not act.
+///
 #[test]
 fn line_keys_against_transparency_keys() {
     let content = cat(&[b"/G0 gs", PATH]);

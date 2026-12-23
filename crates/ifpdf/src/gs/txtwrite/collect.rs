@@ -1,5 +1,5 @@
-//! The `txtwrite` sink (brief S1-77, decisions 8–10, 13, 14): one piece per shown string, with
-//! the Unicode scalars of its glyphs, device positions and the vertical extent (research/34 §1).
+//! The `txtwrite` sink: one piece per shown string, with the Unicode scalars of its glyphs,
+//! device positions and the vertical extent.
 use std::sync::Arc;
 
 use ifpdf_content::{Flow, Font, FontKind, Glyph, Matrix, Operator, Paint, PaintKind, Scope, Sink};
@@ -25,16 +25,16 @@ pub struct Unit {
     pub adv: f64,
 }
 
-/// A shown string (research/34 §1).
+/// A shown string.
 #[derive(Clone, Debug)]
 pub struct Piece {
     /// The device start in 24.8 (`Glyph::gs.origin`; WMode 1 without the −v shift).
     pub start: [i64; 2],
     /// The device end in pixels.
     pub end: [f64; 2],
-    /// research/34 §1.7, in points.
+    /// The font size in points.
     pub size: f64,
-    /// research/34 §1.9, the bytes as written.
+    /// The font name, the bytes as written.
     pub font: Vec<u8>,
     /// The vertical extent relative to the start, device pixels (§1.8).
     pub ymin: f64,
@@ -42,8 +42,8 @@ pub struct Piece {
     /// Format 4 `ctm`: the linear map text space → device divided by the size.
     pub ctm: [f64; 4],
     /// A Type 3 piece shown in a render mode other than 3: format 4 takes its end, rounded to
-    /// 1/256 px, as the `ctm` translation and counts `x` back from it (FACTS R37, R39:
-    /// `more0` `(AB)`, `ctm` … 84 132, `x` −12, −6; in render mode 3 the start, as other pieces).
+    /// 1/256 px, as the `ctm` translation and counts `x` back from it (`more0` `(AB)`, `ctm` … 84
+    /// 132, `x` −12, −6; in render mode 3 the start, as other pieces).
     pub type3: bool,
     pub units: Vec<Unit>,
 }
@@ -148,13 +148,13 @@ impl<'d, 'l> Collect<'d, 'l> {
         let tm = text.matrix.then(&op.state.ctm).then(&self.device).exact;
         let mut l = [tm[0], tm[1], tm[2], tm[3]];
         // gs gives an axis-aligned product +0 off the diagonal (format 4 `ctm` of `rotated`:
-        // `-1 0 0 1` at 180°, but `0 -1 -1 -0` at 90°; `measurements.md` "txt_check").
+        // `-1 0 0 1` at 180°, but `0 -1 -1 -0` at 90°).
         if l[1] == 0.0 && l[2] == 0.0 {
             l[1] = 0.0;
             l[2] = 0.0;
         }
         let (tfs, th) = (text.size, text.scale / 100.0);
-        // The linear map text space → device (Tfs, Th, Tm, CTM), research/34 §1.7.
+        // The linear map text space → device (Tfs, Th, Tm, CTM).
         let a = [tfs * th * l[0], tfs * th * l[1], tfs * l[2], tfs * l[3]];
         let mut size = a[2].hypot(a[3]) / self.scale[1];
         if size < 0.01 {
@@ -186,7 +186,7 @@ impl<'d, 'l> Collect<'d, 'l> {
                 Some(cid_w0(font.width(g.code)?, gx, m))
             })
             .collect();
-        // The device displacement of glyph `i` (research/34 §1.5) by its w₀.
+        // The device displacement of glyph `i` by its w₀.
         let dv = |i: usize| -> [f64; 2] {
             let g = &shown.glyphs[i];
             let w0 = cid[i].or(g.width).unwrap_or(0.0);
@@ -229,8 +229,8 @@ impl<'d, 'l> Collect<'d, 'l> {
                 .map(|g| self.pen(&font, g, vertical))
                 .collect();
             // The start in 24.8: gs rounds the exact pen point, not the render chain's origin with
-            // its truncated terms (format 4 `ctm` of `lines` and `gaps`, `measurements.md`
-            // "txt_check"); in WMode 1 the gs start (decision 8).
+            // its truncated terms (format 4 `ctm` of `lines` and `gaps`); in WMode 1 the gs start
+            // (decision 8).
             let start = match (vertical, pens.first().copied().flatten()) {
                 (false, Some(p)) => p.map(|v| (v * 256.0 + 0.5).floor() as i64),
                 _ => match glyphs.first().and_then(|g| self.pen_gs(&font, g)) {
@@ -238,7 +238,7 @@ impl<'d, 'l> Collect<'d, 'l> {
                     None => continue,
                 },
             };
-            // A piece of D3 glyphs ends at its start + Σ of their displacements (research/34 §1.6).
+            // A piece of D3 glyphs ends at its start + Σ of their displacements.
             let sum = cid[from..to].iter().any(Option::is_some);
             let end = if sum {
                 (from..to).map(dv).fold(
@@ -343,11 +343,11 @@ impl<'d, 'l> Collect<'d, 'l> {
         Some([m[4], m[5]])
     }
 
-    /// research/34 §1.8: the FontBBox through FontMatrix and `a`, three corners. A piece of a Type 0
-    /// font has the extent 0 … 0, the degenerate box of §1.8, whatever program draws it: gs 10.08
-    /// merges no line pair 0.5 pt apart at 10 pt over CIDFontType0 and CIDFontType2, embedded or
-    /// not, with or without ToUnicode, with an embedded CMap and next to Helvetica (S1-129 measures
-    /// `s1129_txt`, `s1129_more`).
+    /// The FontBBox through FontMatrix and `a`, three corners. A piece of a Type 0 font has the
+    /// extent 0 … 0, the degenerate box of §1.8, whatever program draws it: gs 10.08 merges no line
+    /// pair 0.5 pt apart at 10 pt over CIDFontType0 and CIDFontType2, embedded or not, with or
+    /// without ToUnicode, with an embedded CMap and next to Helvetica.
+    ///
     fn extent(&mut self, font: &Arc<Font>, a: &[f64; 4]) -> (f64, f64) {
         if font.kind == FontKind::Type0 {
             return (0.0, 0.0);
@@ -370,8 +370,8 @@ impl<'d, 'l> Collect<'d, 'l> {
         (lo, hi)
     }
 
-    /// Format 4 baseline advance and `adv` of a glyph in WMode 0 (research/34 §6); `cid` is the
-    /// D3 w₀ of a CIDFontType0 glyph with a CFF program, which only the step takes.
+    /// Format 4 baseline advance and `adv` of a glyph in WMode 0; `cid` is the D3 w₀ of a
+    /// CIDFontType0 glyph with a CFF program, which only the step takes.
     fn format4(
         &mut self,
         font: &Arc<Font>,
@@ -407,13 +407,13 @@ impl<'d, 'l> Collect<'d, 'l> {
     }
 }
 
-/// D3 (brief S1-129): the width w₀ `txtwrite` takes for a glyph of a CIDFontType0 drawn with a
-/// CFF program, in text units, from W/1000 (`w`, `Font::width`), the gx of the gs chain
-/// (`ifpdf_content::cid_gx`) and the glyph's matrix M (`Fonts::cid_matrix`). At M = [0.001 0 0
-/// 0.001] gs 10.08 takes gx/1000, one rounding of single precision off W/1000 (S1-129 measure
-/// `s1129_more`: `c0h` span end 92, `c0e` 61, every format 4 `x` of `c0w`). At any other M gx/1000
-/// would scale the advance with the FontMatrix, while a `/W` width is in glyph space, 1/1000 of
-/// text space (ISO 32000-2 §9.2.4): W/1000 stays.
+/// The width w₀ `txtwrite` takes for a glyph of a CIDFontType0 drawn with a CFF program, in text
+/// units, from W/1000 (`w`, `Font::width`), the gx of the gs chain (`ifpdf_content::cid_gx`) and
+/// the glyph's matrix M (`Fonts::cid_matrix`). At M = [0.001 0 0 0.001] gs 10.08 takes gx/1000,
+/// one rounding of single precision off W/1000 (`c0h` span end 92, `c0e` 61, every format 4 `x` of
+/// `c0w`). At any other M gx/1000 would scale the advance with the FontMatrix, while a `/W` width
+/// is in glyph space, 1/1000 of text space (ISO 32000-2 §9.2.4): W/1000 stays.
+///
 fn cid_w0(w: f64, gx: f32, m: [f32; 4]) -> f64 {
     if m == [0.001, 0.0, 0.0, 0.001] {
         f64::from(gx) / 1000.0
@@ -462,10 +462,10 @@ fn is_vertical(font: &Font, glyphs: &[Glyph]) -> bool {
         .unwrap_or(false)
 }
 
-/// research/34 §1.9: BaseFont as written; Type0 BaseFont `-` CMap name; Type 3 empty. A simple
-/// font drawn with its own embedded Type 1, bare CFF or OpenType-CFF program is named by the
-/// program's name, as gs 10.08 does (S1-129 measures `s1129_txt`: `cffm`, `ocff`, `t1m`;
-/// `s1129_more`: `nm`); TrueType programs and substitutes keep BaseFont.
+/// BaseFont as written; Type0 BaseFont `-` CMap name; Type 3 empty. A simple font drawn with
+/// its own embedded Type 1, bare CFF or OpenType-CFF program is named by the program's name,
+/// as gs 10.08 does (`cffm`, `ocff`, `t1m`; `s1129_more`: `nm`); TrueType programs and
+/// substitutes keep BaseFont.
 fn font_name(doc: &Document, fonts: &mut Fonts<'_, '_>, font: &Arc<Font>) -> Vec<u8> {
     if font.type3.is_some() {
         return Vec::new();
@@ -528,7 +528,7 @@ impl Sink for Collect<'_, '_> {
         let PaintKind::Text { font, glyphs } = &paint.kind else {
             return Flow::Continue;
         };
-        // Hidden optional content is not written (`measurements.md`, txt_more `visible3`).
+        // Hidden optional content is not written.
         if !paint.visible {
             return Flow::Continue;
         }
@@ -565,7 +565,7 @@ impl Sink for Collect<'_, '_> {
     }
 
     fn enter(&mut self, scope: &Scope<'_>) -> Flow {
-        // Text of a pattern cell is not written (`measurements.md`, txt_more `visible3`).
+        // Text of a pattern cell is not written.
         match scope {
             Scope::Pattern { .. } => Flow::Skip,
             _ => Flow::Continue,
@@ -606,8 +606,8 @@ impl Sink for Collect<'_, '_> {
 mod tests {
     use super::cid_w0;
 
-    /// U3b (brief S1-129): the D3 guard on M; at M = 1/2048 gx/1000 would be 1.2288, the advance
-    /// scaled by 2.048.
+    /// The D3 guard on M; at M = 1/2048 gx/1000 would be 1.2288, the advance scaled by 2.048.
+    ///
     #[test]
     fn cid_w0_keeps_widths_off_the_default_matrix() {
         let m = 1.0 / 2048.0;

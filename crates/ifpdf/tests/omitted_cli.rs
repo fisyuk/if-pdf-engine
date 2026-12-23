@@ -1,6 +1,6 @@
-//! The records of what a page leaves out on the command line (S1-254): a
-//! raster run of page 2 only writes one line of `-sifPDFOmitted`, for page 2, whose records are
-//! `Rendered::omitted` of that page, and one `render.omitted` stderr line with their total.
+//! The records of what a page leaves out on the command line: a raster run of page 2 only
+//! writes one line of `-sifPDFOmitted`, for page 2, whose records are `Rendered::omitted` of
+//! that page, and one `render.omitted` stderr line with their total.
 
 mod common;
 

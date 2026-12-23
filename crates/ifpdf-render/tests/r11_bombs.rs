@@ -1,4 +1,4 @@
-//! A8 S1-21: limits and bombs of layers and annotations. `#[ignore]`, release, one at a time:
+//! Limits and bombs of layers and annotations. `#[ignore]`, release, one at a time:
 //!
 //! ```sh
 //! cargo test --release -p ifpdf-render --test r11_bombs -- --ignored --nocapture --test-threads=1
@@ -17,10 +17,10 @@ use ifpdf_content::{Interpreter, Options};
 use ifpdf_model::ErrorKind;
 use ifpdf_render::{Error, render};
 
-/// The least of `cpu_time::ROUNDS` thread-CPU samples of each of `runs`, the runs taking turns
-/// (briefs S1-106, S1-152), so a stretch of load falls on all of them alike. A sample is a
-/// `cpu_time::per_run` mean, never 0, since it may be a ratio's denominator. The render runs on
-/// the calling thread (`threads` 1).
+/// The least of `cpu_time::ROUNDS` thread-CPU samples of each of `runs`, the runs taking turns,
+/// so a stretch of load falls on all of them alike. A sample is a `cpu_time::per_run` mean,
+/// never 0, since it may be a ratio's denominator. The render runs on the calling thread
+/// (`threads` 1).
 fn least<const N: usize>(runs: [&dyn Fn(); N]) -> [Duration; N] {
     cpu_time::least(cpu_time::ROUNDS, |index| {
         cpu_time::per_run(|| (), |()| runs.get(index).map(|run| run())).0
@@ -58,9 +58,9 @@ fn inks(bytes: &[u8]) {
     interpreter.inks(&page).expect("pass");
 }
 
-/// Diff review of part 1, item 4: the intent of an OCG is counted once — the length of `/Intent` is
-/// not multiplied by the number of OCMDs. Relation: 20 000 OCMDs with an `/Intent` of 10⁵ names —
-/// not longer than three sums of '20 000 OCMDs with one name' and 'one OCMD with 10⁵ names'.
+/// The intent of an OCG is counted once — the length of `/Intent` is not multiplied by the number
+/// of OCMDs. Relation: 20 000 OCMDs with an `/Intent` of 10⁵ names — not longer than three sums of
+/// '20 000 OCMDs with one name' and 'one OCMD with 10⁵ names'.
 #[test]
 #[ignore]
 fn intent_is_read_once_per_group() {
@@ -133,9 +133,9 @@ fn million_annotations_are_linear() {
     );
 }
 
-/// A8: the appearance is a form nested 1 025 times: a depth limit, not a stack overflow. Relation
-/// (N5 of diff review of part 2): the refusal — `Limit` at the default `depth` limit, while with a
-/// limit twice as high the same input is drawn.
+/// A8: the appearance is a form nested 1 025 times: a depth limit, not a stack overflow. Relation:
+/// the refusal — `Limit` at the default `depth` limit, while with a limit twice as high the same
+/// input is drawn.
 #[test]
 #[ignore]
 fn deep_view_is_depth_limit() {
@@ -175,11 +175,11 @@ fn deep_view_is_depth_limit() {
     assert!(deeper.is_ok(), "with the limit {}: {deeper:?}", 2 * DEPTH);
 }
 
-/// A8: `/Rect` 10⁹ pt and a degenerate `/Matrix` of the appearance — no panic. float32 overflow (N5
-/// of diff review of part 2): gs reads a `/Matrix` of 10⁻⁴⁰ as 0 (B′ is degenerate only by the gs
-/// numbers); a `/Matrix` of 10⁻³⁸ with a `/Rect` of 10⁹ gives a scale of 10⁴⁵ — infinity in
-/// float32; a `/Rect` of 10³⁹ (a real: the model does not read such an integer) — beyond the
-/// reading of gs and float32.
+/// A8: `/Rect` 10⁹ pt and a degenerate `/Matrix` of the appearance — no panic. float32 overflow: gs
+/// reads a `/Matrix` of 10⁻⁴⁰ as 0 (B′ is degenerate only by the gs numbers); a `/Matrix` of 10⁻³⁸
+/// with a `/Rect` of 10⁹ gives a scale of 10⁴⁵ — infinity in float32; a `/Rect` of 10³⁹ (a real:
+/// the model does not read such an integer) — beyond the reading of gs and float32.
+///
 #[test]
 #[ignore]
 fn huge_rect_and_flat_matrix_do_not_panic() {

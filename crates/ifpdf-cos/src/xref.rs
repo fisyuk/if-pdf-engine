@@ -176,9 +176,9 @@ pub(crate) fn read_table_counted(
                     None => return Err(error.offset(at)),
                 },
             };
-            // Warnings are by the generation from the file, before clamping (brief S1-34, R6): for
-            // object 0 the former `pdf.xref_free0` (65536 is also 'not 65535'), for the other free
-            // ones above 65535 — `pdf.xref_free_gen`.
+            // Warnings are by the generation from the file, before clamping: for object 0 the
+            // former `pdf.xref_free0` (65536 is also 'not 65535'), for the other free ones above
+            // 65535 — `pdf.xref_free_gen`.
             match raw {
                 Raw::Zero { .. } => warnings.push(
                     Warning::new("pdf.xref_zero", "xref entry n with offset 0")
@@ -206,7 +206,7 @@ pub(crate) fn read_table_counted(
 }
 
 /// A free xref entry with a generation above 65535 (§7.5.4: 'The maximum generation number is
-/// 65,535'): read with generation 65535, gs is silent (brief S1-34, R6; measurement Sh0.5).
+/// 65,535'): read with generation 65535, gs is silent (measurement Sh0.5).
 fn free_gen(number: u32, written: u64) -> Warning {
     Warning::new(
         "pdf.xref_free_gen",
@@ -404,7 +404,7 @@ pub(crate) fn stream_layout(
 
 /// Xref stream entries and warnings about them. Type 3 and above is a refusal (case 4: Ghostscript
 /// repairs the xref). A free entry with a generation above 65535 — 65535 and `pdf.xref_free_gen`
-/// for any number, 0 too (R6). No field is checked against `/Size` (S1-157 D3).
+/// for any number, 0 too (R6). No field is checked against `/Size`.
 pub(crate) fn stream_entries(
     data: &[u8],
     layout: &StreamLayout,
@@ -499,8 +499,8 @@ const STANDARD_FILTERS: [&[u8]; 10] = [
 ];
 
 /// The first `/Filter` name of a structural stream outside Table 6 of ISO 32000-2, a name or an
-/// item of an array: an unknown filter (brief S1-95, R6). A standard filter the engine does not
-/// decode here is not unknown: it stays `pdf.unsupported` with any set.
+/// item of an array: an unknown filter. A standard filter the engine does not decode here is
+/// not unknown: it stays `pdf.unsupported` with any set.
 pub(crate) fn unknown_filter(filter: Option<&Object>) -> Option<&[u8]> {
     match filter? {
         Object::Array(filters) => filters.iter().find_map(unknown_name),
@@ -515,11 +515,11 @@ fn unknown_name(object: &Object) -> Option<&[u8]> {
     }
 }
 
-/// The present path of a structural stream (brief S1-107, D1): no filter, or `/FlateDecode` alone
-/// (a name or a one-item array) with no predictor; with `row`, the row width of an xref stream by
-/// `/W`, also a PNG predictor 10–15 with `/Colors 1`, `/BitsPerComponent 8` and `/Columns` equal to
-/// it. The answer is (FlateDecode, PNG rows); `None` — every other shape, read by the general
-/// decoder. `filter` and `parms` are the direct values of `/Filter` and `/DecodeParms`.
+/// The present path of a structural stream: no filter, or `/FlateDecode` alone (a name or a
+/// one-item array) with no predictor; with `row`, the row width of an xref stream by `/W`, also a
+/// PNG predictor 10–15 with `/Colors 1`, `/BitsPerComponent 8` and `/Columns` equal to it. The
+/// answer is (FlateDecode, PNG rows); `None` — every other shape, read by the general decoder.
+/// `filter` and `parms` are the direct values of `/Filter` and `/DecodeParms`.
 pub(crate) fn present(
     filter: Option<&Object>,
     parms: Option<&Object>,

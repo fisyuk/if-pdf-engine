@@ -22,8 +22,8 @@ ifpdf-font = { workspace = true }
 ifpdf-host = { workspace = true }
 ifpdf-model = { workspace = true }
 ifpdf-raster = { workspace = true }
-# Polygon boolean operations (brief S1-253, Decisions): default features off, so no `rayon` and no
-# threads; reached only through the private module `boolean`.
+# Polygon boolean operations: default features off, so no `rayon` and no threads; reached only
+# through the private module `boolean`.
 i_overlay = { version = "=9.3.0", default-features = false }
 libm = "0.2.16"
 

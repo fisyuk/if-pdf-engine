@@ -64,7 +64,7 @@ Ghostscript does not document are ignored with a warning.
   error. Unless standard output carries data or `-sstdout=%stderr` is given, the
   error is repeated on standard output after `**** `, as Ghostscript does.
 - A raster run stopped by SIGINT or SIGTERM (Unix) removes its files and ends by that
-  signal, with no message, as Ghostscript 10.08 does (measure `s174_gs_sig`). A shell
+  signal, with no message, as Ghostscript 10.08 does (measured). A shell
   reports a status above 128 (POSIX.1-2017, Shell Command Language, 2.8.2): 130 or 143
   in bash, zsh and dash.
 

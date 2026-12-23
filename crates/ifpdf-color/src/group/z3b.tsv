@@ -1,5 +1,5 @@
-# S1-20 шаг 3, З3 (дополнение). Источник — gs 10.08.0, `docs/tasks/S1-20/method/m_z3b.py`
-# (зерно 30302), команда: gs -dSAFER -dBATCH -dNOPAUSE -dNONATIVEFONTMAP -r72 -sDEVICE=tiffsep -dTIFFDateTime=false -dPrintSpotCMYK=true -dMaxSpots=60 -dMaxBitmap=1000000000000000 -sCompression=none -sDefaultGrayProfile=sGrey-v4.icc -sDefaultRGBProfile=sRGB.icc -sDefaultCMYKProfile=ISOcoated_v2_bas.ICC -sOutputICCProfile=ISOcoated_v2_bas.ICC -sOutputFile=out.tif in.pdf
+# Источник — gs 10.08.0, команда: gs -dSAFER -dBATCH -dNOPAUSE -dNONATIVEFONTMAP -r72
+# -sDEVICE=tiffsep -dTIFFDateTime=false -dPrintSpotCMYK=true -dMaxSpots=60 -dMaxBitmap=1000000000000000 -sCompression=none -sDefaultGrayProfile=sGrey-v4.icc -sDefaultRGBProfile=sRGB.icc -sDefaultCMYKProfile=ISOcoated_v2_bas.ICC -sOutputICCProfile=ISOcoated_v2_bas.ICC -sOutputFile=out.tif in.pdf
 # контейнер	объект	намерение	компоненты	C M Y K [SpotA SpotB]	жалобы gs
 sepCS	rgb	RelativeColorimetric	1 0 0	122 98 97 49 0 0	—
 sepCS	rgb	RelativeColorimetric	0 1 0	40 28 31 0 0 0	—

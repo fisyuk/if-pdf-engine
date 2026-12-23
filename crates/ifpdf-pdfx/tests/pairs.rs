@@ -55,8 +55,8 @@ fn pair(
 
 #[test]
 fn bases_have_no_findings() {
-    // No X-4 rule is `NotImplemented` after P5 (brief P3v–P6, "Prohibitions"): B_X4 conforms. B_X4p
-    // stays undetermined by its external profile (`x4p_external_profile_is_unchecked`).
+    // No X-4 rule is `NotImplemented` after P5: B_X4 conforms. B_X4p stays undetermined by its
+    // external profile (`x4p_external_profile_is_unchecked`).
     for (base, part, verdict) in [
         (Base::x4(), &X4, Verdict::Conforms),
         (Base::x4p(), &X4p, Verdict::Undetermined),
@@ -345,17 +345,17 @@ fn claims_and_parts() {
         Some("<pdfxid:GTS_PDFXVersion>PDF/X-1:2001</pdfxid:GTS_PDFXVersion>"),
     );
     swap(&mut x1.info, "(PDF/X-4)", "(PDF/X-1:2001)");
-    // Brief P3v–P6, D2: X-1 wants an `A2B1` tag in the intent profile (15930-1 §6.3.2).
+    // X-1 wants an `A2B1` tag in the intent profile (15930-1 §6.3.2).
     x1.profile = common::with_a2b1(x1.profile);
     let report = x1.report(None);
     assert_eq!(report.part, Some(&X1_2001));
     assert_eq!(report.claims.len(), 1);
     assert_eq!(report.claims[0].carrier, Carrier::Info);
     assert!(report.findings.is_empty());
-    // Brief P3v–P6, stage D: every old-part rule has its variant, the "landing P6" `unchecked` are
-    // gone, so a file without findings conforms.
+    // Every old-part rule has its variant, the "landing P6" `unchecked` are gone, so a file
+    // without findings conforms.
     assert_eq!(report.verdict, Verdict::Conforms, "{:#?}", report.unchecked);
-    // Brief P3v–P6, D1: `pdfx.id.version` has its old variant: no finding, no `unchecked`.
+    // `pdfx.id.version` has its old variant: no finding, no `unchecked`.
     assert!(report.unchecked.iter().all(|u| u.rule != "pdfx.id.version"));
     // X-1a:2001 by GTS_PDFXConformance; the rules of the old part are 'landing P6'.
     let mut x1a = x1.clone();
@@ -414,10 +414,10 @@ fn claims_and_parts() {
     assert_eq!(unknown.len(), 2, "{unknown:?}");
 }
 
-/// Brief P3v–P6, stage D ("Why": every part gets `Conforms` or `Fails`): no rule of any part is
-/// `NotImplemented`, and no old part reports an unwritten variant. "Rollback 10" (a
-/// `NotImplemented` rule blocks `Conforms`) stays covered by the toy set of `ifpdf-conform`
-/// (`toy.pending`); this test held it on X-1a:2001 until stage D (diff review P3v–P6, DD4).
+/// No rule of any part is `NotImplemented`, and no old part reports an unwritten variant.
+/// "Rollback 10" (a `NotImplemented` rule blocks `Conforms`) stays covered by the toy set of
+/// `ifpdf-conform` (`toy.pending`); this test held it on X-1a:2001 until stage D.
+///
 #[test]
 fn no_rule_not_implemented() {
     for (rule, _) in RULES {
@@ -427,7 +427,7 @@ fn no_rule_not_implemented() {
             rule.id
         );
     }
-    // Brief P3v–P6, stage D: no old part keeps the "landing P6" gate for any rule.
+    // No old part keeps the "landing P6" gate for any rule.
     for part in [&X1_2001, &X1a2001, &X3_2002, &X1a2003, &X3_2003] {
         let report = Base::x4().report(Some(part));
         assert!(

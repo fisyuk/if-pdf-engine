@@ -1,6 +1,6 @@
-//! The one reading of a value the crate judges (S1-246): the value itself, or the object at the end
-//! of its chain of references (ISO 32000-2 §7.3.10). A `null`, a reference to an undefined object
-//! and a chain that loops are an absent key (§7.3.7). [`Document::follow`] walks each chain once.
+//! The one reading of a value the crate judges: the value itself, or the object at the end of its
+//! chain of references (ISO 32000-2 §7.3.10). A `null`, a reference to an undefined object and a
+//! chain that loops are an absent key (§7.3.7). [`Document::follow`] walks each chain once.
 use std::sync::Arc;
 
 use ifpdf_model::{Body, Chain, Dict, Document, Error, ErrorKind, ObjId, Object, Parsed};

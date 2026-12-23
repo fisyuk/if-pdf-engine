@@ -1,18 +1,18 @@
-//! Marked content of level A (S1-86, D6, D7): the content pass of a level A part keeps the
-//! marked-content stack (`BMC`, `BDC`, `EMC`) and reads the property lists of `BDC` and
-//! `DP`, inline or by name in `/Properties` of the current resource dictionary (ISO
-//! 32000-1, 14.6.2). Level B and U passes build no stack.
+//! Marked content of level A: the content pass of a level A part keeps the marked-content
+//! stack (`BMC`, `BDC`, `EMC`) and reads the property lists of `BDC` and `DP`, inline or
+//! by name in `/Properties` of the current resource dictionary (ISO 32000-1, 14.6.2).
+//! Level B and U passes build no stack.
 //!
 //! Facts: `/Lang` of property lists that is not a language identifier (6.7.4-1; part 1:
 //! 6.8.4-1) and, per open sequence, whether an `/ActualText` covers the shown text (14.9.4):
 //! of the property list, or of the structure element that owns the `/MCID` of the sequence
 //! (`/StructParents` of the page or form → `/ParentTree` of the structure tree root, 14.7.4.4).
 //!
-//! Work is bounded (principle 7; S1-86 security review, items 2 and 3): `/ParentTree` is
-//! indexed once per document, one step per node and per `/Kids` or `/Nums` entry, a cycle in
-//! `/Kids` ending at the visited set; property lists are read in place, never copied, and a
-//! named one once per frame (an indirect one once per document), one step per list and per
-//! started 64 bytes of its `/Lang`.
+//! Work is bounded (principle 7): `/ParentTree` is indexed once per document, one step per
+//! node and per `/Kids` or `/Nums` entry, a cycle in `/Kids` ending at the visited set;
+//! property lists are read in place, never copied, and a named one once per frame (an
+//! indirect one once per document), one step per list and per started 64 bytes of its
+//! `/Lang`.
 use std::collections::{HashMap, HashSet};
 
 use ifpdf_cos::{Dict, ObjId, Object};

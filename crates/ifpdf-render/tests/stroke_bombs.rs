@@ -1,15 +1,15 @@
-//! A5 of the stroke: limits, bombs, the memory check (brief S1-24). `#[ignore]`, release, one at a
-//! time:
+//! A5 of the stroke: limits, bombs, the memory check. `#[ignore]`, release, one at a time:
+//!
 //!
 //! ```sh
 //! cargo test --release -p ifpdf-render --test stroke_bombs -- --ignored --test-threads=1
 //! ```
 //!
-//! The counting allocator and the peak formula are as in `tests/bombs.rs` of S1-14: for a render
-//! with planes the peak is at most K × (`Spent::memory` + `content.memory` + `content.decoded`)
-//! plus C. The RSS peak is measured outside: `/usr/bin/time -l <binary> --ignored --exact <test>`.
 //! `huge_half_width_joins` runs without `--ignored` too: in debug, with the overflow check (R13
 //! item 4).
+//!
+//!
+//!
 #![allow(unsafe_code)]
 
 mod common;
@@ -176,9 +176,9 @@ fn dash_estimate_over_limit_before_split() {
 }
 
 /// A dash finer than the gs threshold (§10.2): in gs it is solid, in the engine strokes by ISO
-/// 32000-1 §8.4.3.6 (the standard wins over gs, Ilya's decision of 2026-11-29). `[0.001]` on 10⁶ pt
-/// is 10⁹ strokes: the estimate exceeds `stroke_segments` before the split (it was: solid, as in
-/// gs).
+/// 32000-1 §8.4.3.6 (the standard wins over gs). `[0.001]` on 10⁶ pt is 10⁹ strokes: the estimate
+/// exceeds `stroke_segments` before the split (it was: solid, as in gs).
+///
 #[test]
 #[ignore]
 fn tiny_dash_over_limit_before_split() {
@@ -423,8 +423,8 @@ fn far_piece_is_ok_with_warning() {
     check_peak("a piece beyond ±2^23 px", &far);
 }
 
-/// Interim diff review, item 6: one `S` at defaults: `w = 1e11`, a curve with a point of 9·10⁶ px,
-/// `[3 0 2] -7 d`, `0 j`, `1e6 M`. The time and the result are in `measurements.md` (A8).
+/// One `S` at defaults: `w = 1e11`, a curve with a point of 9·10⁶ px, `[3 0 2] -7 d`, `0 j`, `1e6
+/// M`.
 #[test]
 #[ignore]
 fn review_six_single_stroke() {
@@ -441,8 +441,8 @@ fn review_six_single_stroke() {
 }
 
 /// A finding of A6 (`stroke_robust.rs`, page 89 of the first edition of the generator): one `B*` on
-/// 20 × 20 pt at 300 ppi: `8·10⁸ w`, `3 J 1 j`, a curve and points beyond 10⁸ pt. The time and the
-/// result at defaults are in `measurements.md` (A5, A8).
+/// 20 × 20 pt at 300 ppi: `8·10⁸ w`, `3 J 1 j`, a curve and points beyond 10⁸ pt.
+///
 #[test]
 #[ignore]
 fn wide_far_round_curve() {

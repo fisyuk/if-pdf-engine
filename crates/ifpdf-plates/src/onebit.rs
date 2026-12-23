@@ -1,5 +1,5 @@
-//! 1-bit files (brief S1-78 P5a, decision 4): TIFF bilevel, TIFF 1-bit CMYK, PBM P4 and PNG
-//! 1-bit gray. Each writer is a pure function of its input.
+//! 1-bit files: TIFF bilevel, TIFF 1-bit CMYK, PBM P4 and PNG 1-bit gray. Each writer is a
+//! pure function of its input.
 //!
 //! - Input: planes of packed rows, most significant bit first (bit 7 is the leftmost pixel),
 //!   each row padded to a whole byte, 1 = ink (on gray devices 1 = black); padding bits of the
@@ -42,7 +42,7 @@ pub enum OneBitCompression {
     /// CCITT Group 4, ITU-T T.6 (4).
     G4,
     /// Modified Huffman, TIFF 6.0 section 10 (2): the T.4 one-dimensional codes of each row from
-    /// a byte boundary, no EOL (`-sCompression=crle`; S1-166 P1, D6).
+    /// a byte boundary, no EOL (`-sCompression=crle`).
     Mh,
 }
 

@@ -1,6 +1,6 @@
 //! A7 `ifpdf-icc`: robustness and budgets. No panic and no process crash; the result — `Ok` or
 //! `Err`. The test with an RSS peak is `#[ignore]`: it is run one at a time on the `--release`
-//! binary under `/usr/bin/time -l` (brief S1-23, A7).
+//! binary under `/usr/bin/time -l`.
 //!
 //! Catches: a panic, a process crash or a wrong error kind on hostile profiles, inputs and memory
 //! budgets; axes: the budget (1…64 KiB) — the shim reserve and the refusal path of profile
@@ -354,20 +354,20 @@ fn bad_calls_are_usage() {
     t.apply(&[0; 6], &mut out).unwrap();
 }
 
-/// Diff review, item 2: at a small budget lcms2 2.19.1 gets `NULL` in allocations without a check
-/// (`cmserr.c:592`, `cmslut.c:352`) and crashed (SIGSEGV at 3,979 and 38,362 bytes). The plugin
-/// reserve for small requests closes these places: at each budget of the set the result is `Ok` or
-/// `Limit`.
+/// At a small budget lcms2 2.19.1 gets `NULL` in allocations without a check (`cmserr.c:592`,
+/// `cmslut.c:352`) and crashed (SIGSEGV at 3,979 and 38,362 bytes). The plugin reserve for small
+/// requests closes these places: at each budget of the set the result is `Ok` or `Limit`.
 ///
-/// The set (S1-81-P7, decision 4; replaces S1-23 diff review item 2(b), every budget of 1…64 KiB
-/// in the test run, under audit B item B6 of the S1-81-P5 brief and the decision 2026-12-07
-/// "Every test earns its place"). The shim serves a request up to 4 KiB from a 1 MiB reserve
-/// after the budget is spent (`csrc/shim.c`), so only a large request or one past the reserve
-/// can come back `NULL`. In a debug build — the count of every test run (`full.sh` and CI test in
-/// debug): every 8th budget of 1…64 KiB (a refusal whose budget interval is at least 8 wide is
-/// met; a wrong error kind on a wide window), the two crash budgets ±1 (the reserve) and 500
-/// budgets from a fixed seed. In release — every budget, run only by hand: `cargo test --release
-/// -p ifpdf-icc --lib -- --exact tests::robust::small_budgets_are_ok_or_limit`.
+///
+/// The set. The shim serves a request up to 4 KiB from a 1 MiB reserve after the budget is spent
+/// (`csrc/shim.c`), so only a large request or one past the reserve can come back `NULL`. In a
+/// debug build — the count of every test run (`full.sh` and CI test in debug): every 8th budget
+/// of 1…64 KiB (a refusal whose budget interval is at least 8 wide is met; a wrong error kind on
+/// a wide window), the two crash budgets ±1 (the reserve) and 500 budgets from a fixed seed. In
+/// release — every budget, run only by hand: `cargo test --release -p ifpdf-icc --lib -- --exact
+/// tests::robust::small_budgets_are_ok_or_limit`.
+///
+///
 fn small_budgets() -> Vec<usize> {
     const TOP: usize = 64 << 10;
     if !cfg!(debug_assertions) {

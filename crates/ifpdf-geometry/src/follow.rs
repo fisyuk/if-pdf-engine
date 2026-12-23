@@ -1,6 +1,6 @@
-//! The follower of `ifpdf-text` (brief S1-265, D2, D3): a tee that feeds the events of the text
-//! walk's interpreter to a geometry walk too, the look of each paint the walk stores, and the
-//! outcome of each text paint by its ordinal. For `ifpdf-text` only: nothing here is documented.
+//! The follower of `ifpdf-text`: a tee that feeds the events of the text walk's interpreter to a
+//! geometry walk too, the look of each paint the walk stores, and the outcome of each text paint
+//! by its ordinal. For `ifpdf-text` only: nothing here is documented.
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -277,7 +277,7 @@ impl<'d> State<'d> {
         }
     }
 
-    /// A new group frame, within the cap of the frames kept (security review, finding b).
+    /// A new group frame, within the cap of the frames kept.
     fn push(&mut self, frame: GroupFrame) -> Result<u32, Error> {
         let at = u32::try_from(self.groups.len()).unwrap_or(u32::MAX);
         if at >= self.frames {
@@ -817,10 +817,10 @@ mod tests {
         (texts, error, outcomes)
     }
 
-    /// T5 (S1-265): a follower that fails, the geometry walk past its object limit, neither stops
-    /// nor alters the lead: the lead gets the events it gets alone and its flows rule (the form,
-    /// met first while the follower is alive, is skipped though the follower would run it); the
-    /// error is kept once; the paints after it have no outcome, which reads as "not judged".
+    /// A follower that fails, the geometry walk past its object limit, neither stops nor alters
+    /// the lead: the lead gets the events it gets alone and its flows rule (the form, met first
+    /// while the follower is alive, is skipped though the follower would run it); the error is
+    /// kept once; the paints after it have no outcome, which reads as "not judged".
     #[test]
     fn follower_error_keeps_the_lead() {
         let doc = page();

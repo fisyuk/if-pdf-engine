@@ -1,5 +1,5 @@
-//! Neutralization of residual keys (brief S1-59, P1a, step 3; T2, T12), call refusals, determinism,
-//! traversal limits per document.
+//! Neutralization of residual keys (T2, T12), call refusals, determinism, traversal limits per
+//! document.
 mod common;
 
 use common::{form, limits, neutralized, obj, open, params, refused, saved, single};
@@ -279,9 +279,9 @@ fn place_search_limit_is_per_document() {
 
 #[test]
 fn appearance_states_count_toward_walk_limit() {
-    // Diff review of P1a, S1 (b): the pairs of the `/AP /N` state dictionary count toward the
-    // limit. 20 annotations with a common dictionary of 1,000 states — 20,020 elements, above the
-    // limit 10,000; the traversal of the 1,000 streams themselves (without pairs) — below.
+    // The pairs of the `/AP /N` state dictionary count toward the limit. 20 annotations with a
+    // common dictionary of 1,000 states — 20,020 elements, above the limit 10,000; the traversal
+    // of the 1,000 streams themselves (without pairs) — below.
     let states = 25;
     let annots: Vec<String> = (0..20).map(|i| format!("{} 0 R", 5 + i)).collect();
     let mut objects = single(
@@ -310,9 +310,9 @@ fn appearance_states_count_toward_walk_limit() {
 
 #[test]
 fn one_place_for_two_direct_dictionaries_is_not_ready() {
-    // Diff review of P1a, M2: the place of a direct dictionary is searched by equality. Two direct
-    // pages in `/Kids` with identical direct annotations — one place for two annotations: the edit
-    // of the second would be lost — `flatten.not_ready`, the document as before.
+    // The place of a direct dictionary is searched by equality. Two direct pages in `/Kids` with
+    // identical direct annotations — one place for two annotations: the edit of the second would
+    // be lost — `flatten.not_ready`, the document as before.
     let page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 3 0 R \
                 /Annots [<< /Type /Annot /Subtype /Square /Rect [10 10 50 50] /F 0 /CA 0.5 >>] >>";
     let objects = vec![
@@ -364,7 +364,7 @@ fn second_page(resources: &str, annots: &str, extra: Vec<Vec<u8>>) -> Document {
 
 #[test]
 fn limit_error_names_its_count_and_page() {
-    // Diff review of P1a, M5: a refusal on the limit names the exhausted count and the page.
+    // A refusal on the limit names the exhausted count and the page.
     let mut annots = Vec::new();
     let mut extra = Vec::new();
     for i in 0..100 {

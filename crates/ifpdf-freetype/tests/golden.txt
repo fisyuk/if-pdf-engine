@@ -1,4 +1,4 @@
-# Эталонные хеши A4 (бриф S1-18): выход фасада, равный FreeType 2.15.0 Homebrew.
+# Эталонные хеши: выход фасада, равный FreeType 2.15.0 Homebrew.
 # Пишет `PDFE_GOLDEN_WRITE=1 cargo test -p ifpdf-freetype golden` на macOS.
 # Третье поле `llp64` — переполнение FT_Long на Windows возможно.
 LiberationMono-Bold/tt/72/4/id 3bba4c960f6f11292a497dc5cac0d6a599ac045978d78d796c31a2bac9db3816

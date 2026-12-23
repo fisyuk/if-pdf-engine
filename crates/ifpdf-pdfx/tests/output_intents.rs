@@ -1,6 +1,6 @@
-//! Output intents of the catalog (brief S1-45, A1–A9): the place of a new item, 'change nothing', a
-//! repeat of the file's profile, version, errors, broken input, untouched byte for byte. Moved
-//! with the writer (S1-211): the profile is given as bytes, the registry cases went.
+//! Output intents of the catalog: the place of a new item, 'change nothing', a repeat of the file's
+//! profile, version, errors, broken input, untouched byte for byte. Moved with the writer: the
+//! profile is given as bytes, the registry cases went.
 use std::sync::Arc;
 
 use ifpdf_cos::testing::compare;
@@ -467,8 +467,8 @@ fn equal_profile_of_the_file_is_reused() {
     );
     assert_eq!(doc.store().next_id(), next);
     checked(&input, &doc);
-    // A compressed stream with a reference in `/Filter` — is decompressed and compared (rule
-    // S1-33).
+    // A compressed stream with a reference in `/Filter` — is decompressed and compared.
+    //
     let packed = pdf(
         "1.7",
         "/OutputIntents [4 0 R] ",
@@ -695,11 +695,11 @@ fn profile_checks() {
     );
 }
 
-/// S1-214 T5: `check_profile` refuses exactly as `edit` does with a `Replace` of the same profile,
-/// and each case reaches its own branch. Header fields (ICC.1:2022 §7.2.5, §7.2.6,
+/// `check_profile` refuses exactly as `edit` does with a `Replace` of the same profile, and each
+/// case reaches its own branch. Header fields (ICC.1:2022 §7.2.5, §7.2.6,
 /// <https://www.color.org/specification/ICC.1-2022-05.pdf>): the profile class is bytes 12–15, the
 /// data colour space bytes 16–19. The size is the length of the bytes, not the header field. The
-/// channel count branch is out of reach of a header edit (`measurements.md`).
+/// channel count branch is out of reach of a header edit.
 #[test]
 fn check_profile_agrees_with_edit() {
     let limits = IntentLimits::default();
@@ -764,8 +764,8 @@ fn malformed_set() {
         assert_eq!(error.code, "pdf.malformed", "{extra}");
         assert_eq!(changed(&doc), 0);
     }
-    // `/DestOutputProfile` refers to a missing object: the key is absent (ISO 32000-2 §7.3.10;
-    // S1-95 P2, G1), the item is read and replaced.
+    // `/DestOutputProfile` refers to a missing object: the key is absent (ISO 32000-2
+    // §7.3.10), the item is read and replaced.
     let mut doc = open(&pdf(
         "1.7",
         "/OutputIntents [4 0 R] ",

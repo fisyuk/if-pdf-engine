@@ -1,4 +1,4 @@
-//! Glyph loading by FAPI (research/25 §5), the bitmap (§6.3, §7) and the outline (§8).
+//! Glyph loading by FAPI, the bitmap (§6.3, §7) and the outline (§8).
 
 use ifpdf_freetype::{ErrorKind, Face, LoadFlags, Loaded, Segment};
 
@@ -6,9 +6,9 @@ use crate::program::Format;
 use crate::scale::{self, Scaled};
 use crate::{Refusal, Seg};
 
-/// Flags of §5.1; a simple TrueType also gets `NO_AUTOHINT` (brief, Z1: gs's incremental feed does
-/// not read `loca`). For CIDFontType2, gs autohints TrueType without bytecode, like a face from
-/// memory (measurement 2026-11-28, `measurements.md`): the §5.1 flags as they are.
+/// Flags of §5.1; a simple TrueType also gets `NO_AUTOHINT` (gs's incremental feed does not read
+/// `loca`). For CIDFontType2, gs autohints TrueType without bytecode, like a face from memory
+/// (measurement 2026-11-28): the §5.1 flags as they are.
 pub(crate) fn flags(format: Format, cid: bool, cff2: bool) -> LoadFlags {
     match format {
         Format::TrueType if cff2 => {
@@ -63,7 +63,7 @@ fn limit(e: &ifpdf_freetype::Error) -> Option<Refusal> {
 }
 
 /// A refusal on LLP64 (`FT_Long` is 32 bits, Windows): FreeType would diverge from the 64-bit one
-/// (diff review S1-18; a page is never silently drawn differently from Linux and macOS).
+/// (a page is never silently drawn differently from Linux and macOS).
 pub(crate) fn llp64_refusal() -> Refusal {
     Refusal::Limit {
         what: "llp64",
@@ -73,8 +73,8 @@ pub(crate) fn llp64_refusal() -> Refusal {
 
 /// A glyph check on LLP64 before loading, at the face's `scaled` size with `upem`
 /// ([`scale::llp64_overflow`]). The glyph box comes from a `NO_SCALE` load, not from the face's
-/// `FontBBox` (review S1-18, N2: the box can be zero, with an outline beyond 2³¹ while the estimate
-/// is silent). With `bits` ≠ 32 FreeType is not called.
+/// `FontBBox` (the box can be zero, with an outline beyond 2³¹ while the estimate is silent). With
+/// `bits` ≠ 32 FreeType is not called.
 pub(crate) struct Llp64 {
     pub bits: u32,
     pub scaled: Scaled,

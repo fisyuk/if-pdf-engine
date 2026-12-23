@@ -1,6 +1,6 @@
-//! S1-118 P1, D1 and the ruling on finding 1 of its diff review: the Helvetica drawn for a `Tf`
-//! whose name is not found is a repair of the rendering, no font of the document; `info` lists no
-//! entry for it.
+//! The Helvetica drawn for a `Tf` whose name is not found is a repair of the rendering, no font
+//! of the document; `info` lists no entry for it.
+//!
 
 mod common;
 

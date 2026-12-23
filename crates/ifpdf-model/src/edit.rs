@@ -1,8 +1,8 @@
-//! Document editing (brief S1-25, R2, R3, R11, R12): edits go into the change layer [`Store`] and
-//! are visible to lazy reads at once. The open view (catalog, version, `/Info`, the type of
-//! `/OutputIntents`, the page tree) is rebuilt by the same functions as at `open`, only if the edit
-//! touches something read at open. An edit is all or nothing: an error of the edit or of the
-//! rebuild rolls it back by the `Store` journal.
+//! Document editing: edits go into the change layer [`Store`] and are visible to lazy reads at
+//! once. The open view (catalog, version, `/Info`, the type of `/OutputIntents`, the page tree) is
+//! rebuilt by the same functions as at `open`, only if the edit touches something read at open. An
+//! edit is all or nothing: an error of the edit or of the rebuild rolls it back by the `Store`
+//! journal.
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -58,7 +58,7 @@ pub(crate) struct Watch {
 }
 
 impl Watch {
-    /// `chained`: the objects of the reference chains the build walked (S1-131 D1).
+    /// `chained`: the objects of the reference chains the build walked.
     pub(crate) fn new(info: Option<ObjId>, tree: &Tree, chained: &BTreeSet<ObjId>) -> Watch {
         let mut watch = Watch::default();
         watch.always.extend(info.map(|id| id.num));
@@ -141,10 +141,10 @@ impl Document {
         Ok(value)
     }
 
-    /// Several transactions as one (S1-308 P2, D5): `f` edits the document by any number of
-    /// [`Document::batch`] and [`Document::edit_pages`] calls and reads it between them; an error
-    /// of `f`, or a panic in it, takes back all that was committed inside, the opening view
-    /// included. A call inside another one gives `Unsupported`.
+    /// Several transactions as one: `f` edits the document by any number of [`Document::batch`]
+    /// and [`Document::edit_pages`] calls and reads it between them; an error of `f`, or a panic
+    /// in it, takes back all that was committed inside, the opening view included. A call inside
+    /// another one gives `Unsupported`.
     pub fn all_or_nothing<T, E: From<Error>>(
         &mut self,
         f: impl FnOnce(&mut Document) -> Result<T, E>,
@@ -176,12 +176,12 @@ impl Document {
     }
 
     /// Save the document as a full save ([`Store::save`]); signature warnings (R11) are in
-    /// `Saved::warnings`. Appending is the product's (`pdfe-incremental`, brief S1-51, T1).
+    /// `Saved::warnings`. Appending is the product's (`pdfe-incremental`).
     ///
-    /// A document without pages is not saved — `Unsupported` before the write (brief S1-27, R5):
-    /// Ghostscript 10.08.0 and poppler 26.09.0 do not open such a file as a document.
-    /// A document opened with the gs reading ([`Document::open_gs_reading`]) is not saved either:
-    /// `Unsupported`.
+    /// A document without pages is not saved — `Unsupported` before the write: Ghostscript
+    /// 10.08.0 and poppler 26.09.0 do not open such a file as a document. A document opened with
+    /// the gs reading ([`Document::open_gs_reading`]) is not saved either: `Unsupported`.
+    ///
     ///
     /// # Examples
     ///
@@ -198,8 +198,8 @@ impl Document {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn save(&self, options: &SaveOptions) -> Result<Saved, Error> {
-        // A document with the gs reading is never written, a drawing copy included (S1-102 P2,
-        // D3).
+        // A document with the gs reading is never written, a drawing copy included.
+        //
         self.writable()?;
         if self.page_count() == 0 {
             return Err(Error::new(
@@ -238,8 +238,8 @@ impl Document {
 /// The edit handle in [`Document::batch`]: edits and reads of the change layer of this transaction.
 pub struct Batch<'a> {
     store: &'a mut Store,
-    /// The end memo of reference chains read through this handle ([`PageEdit`] reads, S1-180
-    /// D3): every write below empties it, since an edit may change a chain.
+    /// The end memo of reference chains read through this handle ([`PageEdit`] reads): every
+    /// write below empties it, since an edit may change a chain.
     ends: Ends,
 }
 
@@ -259,12 +259,12 @@ impl Batch<'_> {
         self.store.get(id)
     }
 
-    /// [`Store::next_id`]: the number of the next `add` in this transaction (brief S1-33, R3).
+    /// [`Store::next_id`]: the number of the next `add` in this transaction.
     pub fn next_id(&self) -> ObjId {
         self.store.next_id()
     }
 
-    /// [`Store::live`]: the in-use objects with the edits of this transaction (brief S1-33, R5).
+    /// [`Store::live`]: the in-use objects with the edits of this transaction.
     pub fn live(&self) -> usize {
         self.store.live()
     }
@@ -324,7 +324,7 @@ struct Open<'a> {
 impl Open<'_> {
     /// Rebuild the open view if the edits touched it, and close the transaction.
     fn finish(mut self) -> Result<(), Error> {
-        // Every edit may change a chain: the ends walked before are forgotten (S1-131 D1).
+        // Every edit may change a chain: the ends walked before are forgotten.
         // `Document::batch` and `Document::edit_pages` both end here; `f` sees only the store.
         self.doc.ends.clear();
         let view = match &self.txn {
@@ -336,7 +336,7 @@ impl Open<'_> {
                     self.doc.gs_stop(),
                     &self.doc.ends,
                 )?;
-                // An edit creates no skipped `/Kids` item the view before it lacked (S1-157).
+                // An edit creates no skipped `/Kids` item the view before it lacked.
                 view.refuse_new_null_kids(&self.doc.tree)?;
                 Some(view)
             }
@@ -356,7 +356,7 @@ impl Drop for Open<'_> {
     fn drop(&mut self) {
         if let Some(txn) = self.txn.take() {
             self.doc.store.rollback(txn);
-            // The failed rebuild may have walked the rolled-back objects (S1-131 D1).
+            // The failed rebuild may have walked the rolled-back objects.
             self.doc.ends.clear();
         }
     }

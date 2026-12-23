@@ -1,5 +1,5 @@
-//! CCITT (`research/24` §6.4; brief S1-17, R12): `hayro-ccitt` with `strict: true` (as gs at
-//! `/DamagedRowsBeforeError 0`) and the gs rules in a wrapper.
+//! CCITT: `hayro-ccitt` with `strict: true` (as gs at `/DamagedRowsBeforeError 0`) and the
+//! gs rules in a wrapper.
 
 use hayro_ccitt::{DecodeSettings, Decoder, DecoderContext, EncodingMode};
 

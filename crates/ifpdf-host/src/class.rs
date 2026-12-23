@@ -1,8 +1,8 @@
-//! The priority class of a thread (brief S1-220). The engine keeps no thread pool: a call spawns
-//! its workers and joins them before it returns. A thread starts at the system's default class,
-//! not at its creator's (macOS: a thread of `pthread_create()` without a QoS attribute gets
-//! `QOS_CLASS_DEFAULT`, the SDK header `sys/qos.h`; `std::thread` workers measured so, S1-220).
-//! So each spawn site takes [`ThreadClass::current`] on the calling thread and the worker calls
+//! The priority class of a thread. The engine keeps no thread pool: a call spawns its workers
+//! and joins them before it returns. A thread starts at the system's default class, not at its
+//! creator's (macOS: a thread of `pthread_create()` without a QoS attribute gets
+//! `QOS_CLASS_DEFAULT`, the SDK header `sys/qos.h`; `std::thread` workers measured so). So each
+//! spawn site takes [`ThreadClass::current`] on the calling thread and the worker calls
 //! [`ThreadClass::apply`] first. Only a class below the default carries over: a host lowers the
 //! engine's threads by calling from a lower-class thread; a caller at the default class or above
 //! it (the command line's main thread among them) leaves its workers at the default, as before.
@@ -34,7 +34,7 @@ impl ThreadClass {
     /// the default or above it (`QOS_CLASS_DEFAULT`, `QOS_CLASS_USER_INITIATED`,
     /// `QOS_CLASS_USER_INTERACTIVE`), an unspecified one, a refusal of the system and other
     /// platforms leave the thread as it is: a new worker stays at `QOS_CLASS_DEFAULT`, so an
-    /// engine worker never runs above the default class (diff review of S1-220, finding 1).
+    /// engine worker never runs above the default class.
     pub fn apply(self) {
         #[cfg(target_os = "macos")]
         if self.0 == crate::sys::UTILITY || self.0 == crate::sys::BACKGROUND {
@@ -42,8 +42,8 @@ impl ThreadClass {
         }
     }
 
-    /// Test hook (brief S1-220): the macOS class `QOS_CLASS_UTILITY`, below the default; on other
-    /// platforms the class [`ThreadClass::current`] gives there.
+    /// Test hook: the macOS class `QOS_CLASS_UTILITY`, below the default; on other platforms the
+    /// class [`ThreadClass::current`] gives there.
     #[doc(hidden)]
     pub fn utility() -> ThreadClass {
         #[cfg(target_os = "macos")]

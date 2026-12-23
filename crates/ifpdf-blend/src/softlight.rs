@@ -1,13 +1,13 @@
-//! SoftLight (brief S1-49, landing 1): ISO 32000-1 §11.3.5, Table 136, on additive values — for
-//! CMYK and spot colourants complemented (§11.3.4), like the other separable modes:
+//! SoftLight: ISO 32000-1 §11.3.5, Table 136, on additive values — for CMYK and spot colourants
+//! complemented (§11.3.4), like the other separable modes:
 //!
 //! B(b, s) = b − (1 − 2s)·b·(1 − b) at s ≤ ½, otherwise b + (2s − 1)·(D(b) − b);
 //! D(x) = ((16x − 12)x + 4)x at x ≤ ¼, otherwise √x.
 //!
-//! 8 bits — gs integer arithmetic (`research/27` §5.1; the standard does not define rounding) with
-//! the tables Q and T(b) = round(255·(D(b/255) − b/255)); both are computed here by formulas (T —
-//! by the ISO formula), there are no numbers from `research/27`. At 8 bits it departs from ISO by
-//! less than one.
+//! 8 bits — gs integer arithmetic (the standard does not define rounding) with the tables Q and
+//! T(b) = round(255·(D(b/255) − b/255)); both are computed here by formulas (T — by the ISO
+//! formula). At 8 bits it departs from ISO by less than one.
+//!
 //!
 //! 16 bits — per the standard in `f64` for all s, result ⌊65535·B + ½⌋. The gs rule (§16.4) departs
 //! from ISO by more than one — gs error O13 ([`Rules::gs_softlight16`]): in gs mode — the §16.4
@@ -43,7 +43,7 @@ fn t_of(b: i64) -> i32 {
 }
 
 // Below — the same Q and T without tables and without division (`f32`), so that the span loop
-// vectorises (speed, A1 of the brief); equality with [`q_of`], [`t_of`] on all 256 b — test
+// vectorises (speed); equality with [`q_of`], [`t_of`] on all 256 b — test
 // `fast_equals_exact`.
 
 /// Q(b), b = 0…255: round(x·65536/65025), x = b(255 − b) < 2²⁴.
@@ -110,11 +110,11 @@ pub(crate) fn iso16(b: i64, s: i64) -> i64 {
     (v + 0.5).floor() as i64
 }
 
-/// The gs formula (`research/27` §16.4): at s < 32768 — b − ⌊((65535 − 2s)·e(b − ⌊b·e(b)/65536⌋) +
-/// 32768)/65536⌋, otherwise b + ⌊((2s − 65535)·257·T(⌊b/256⌋) + 32768)/65536⌋ with the 8-bit T. The
-/// products of the s < 32768 branch are less than 2³⁴ — exact in `f64`, ⌊·/65536⌋ is a
-/// multiplication by 2⁻¹⁶ and `floor`; the s ≥ 32768 branch is in `i32` (|(2s − 65535)·257·T| <
-/// 2³¹).
+/// The gs formula: at s < 32768 — b − ⌊((65535 − 2s)·e(b − ⌊b·e(b)/65536⌋) + 32768)/65536⌋,
+/// otherwise b + ⌊((2s − 65535)·257·T(⌊b/256⌋) + 32768)/65536⌋ with the 8-bit T. The products of
+/// the s < 32768 branch are less than 2³⁴ — exact in `f64`, ⌊·/65536⌋ is a multiplication by 2⁻¹⁶
+/// and `floor`; the s ≥ 32768 branch is in `i32` (|(2s − 65535)·257·T| < 2³¹).
+///
 #[inline(always)]
 pub(crate) fn gs16(b: i64, s: i64, rules: &Rules) -> i64 {
     const SHIFT: f64 = 1.0 / 65536.0;
@@ -192,8 +192,8 @@ mod tests {
         }
     }
 
-    /// 8 bits: all 65,536 pairs — |own − 255·B_ISO| < 1 (brief S1-49, A1), the same in normal
-    /// operation and in gs mode.
+    /// 8 bits: all 65,536 pairs — |own − 255·B_ISO| < 1, the same in normal operation and in
+    /// gs mode.
     #[test]
     fn eight_bit_all_pairs_within_one() {
         let mut worst = (0.0f64, 0, 0);
@@ -222,7 +222,7 @@ mod tests {
     }
 
     /// 16 bits in normal operation: the grid b step 7 × s step 61 and 10⁶ random pairs — |own −
-    /// 65535·B_ISO| ≤ 0.5 + 10⁻⁹ (brief S1-49, A1).
+    /// 65535·B_ISO| ≤ 0.5 + 10⁻⁹.
     #[test]
     fn sixteen_bit_iso_grid_and_random() {
         let mut worst = (0.0, 0, 0);
@@ -276,8 +276,8 @@ mod tests {
         }
     }
 
-    /// Three pairs where gs (§16.4) and ISO differ by more than one (`measurements.md` §8.6,
-    /// calculated by formulas): in normal operation — ISO, in gs mode — §16.4.
+    /// Three pairs where gs (§16.4) and ISO differ by more than one: in normal operation —
+    /// ISO, in gs mode — §16.4.
     #[test]
     fn three_pairs_engine_and_gs() {
         for (b, s, engine, gs) in [

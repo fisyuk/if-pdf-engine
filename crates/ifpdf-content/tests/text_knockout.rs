@@ -1,7 +1,7 @@
-//! S1-73-P3, D1: `TK` set by `gs` inside a text object is ignored (ISO 32000-2 §9.3.8: it
-//! "shall be ignored between the BT and ET operators"); other keys of the same `ExtGState`
-//! act. Gs mode applies it at once (measurement t5, `docs/tasks/S1-73/method/s173_syn.py`).
-//! The contents are the t5 scenes of that script with an embedded TrueType font.
+//! `TK` set by `gs` inside a text object is ignored (ISO 32000-2 §9.3.8: it "shall be
+//! ignored between the BT and ET operators"); other keys of the same `ExtGState` act. Gs
+//! mode applies it at once (measurement t5). The contents are the t5 scenes of that script
+//! with an embedded TrueType font.
 mod common;
 
 use common::*;

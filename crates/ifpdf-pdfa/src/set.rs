@@ -1,4 +1,4 @@
-//! The set `"pdfa"` of the `ifpdf-conform` mechanism (brief S1-60, Principle (b)).
+//! The set `"pdfa"` of the `ifpdf-conform` mechanism.
 use ifpdf_conform::{Claim, Collector, Date, Edit, Error, Limits, Part, Rule, RuleSet, Scope};
 use ifpdf_model::{Batch, Document};
 

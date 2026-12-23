@@ -1,7 +1,7 @@
-//! The tiling pattern lattice on the device (brief S1-49, part 3, rules 3 and 4). The gs model is
-//! taken by measurement: `docs/tasks/S1-49/measurements.md`, 'Part 3', 'Step 0'; the reference
-//! calculation — `docs/tasks/S1-49/method/s149_tile.py` (`axis_mask`), it repeats gs on 1 118
-//! scenes.
+//! The tiling pattern lattice on the device.
+//!
+//!
+//!
 //!
 //! The file numbers and the elements of the pattern matrix on the device — in `f32`, the point
 //! conversion — in `f64`; 'half up' rounding. Along an axis: s = f32(step·xx), b = f32(|xx|·the
@@ -23,8 +23,8 @@
 pub(crate) const MAX_LINES: i64 = 1 << 26;
 
 /// Beyond 2³¹ px from the device origin (the `BBox` edge, the cell width, the step) the numbers and
-/// origins of tiles in `i64` cannot be computed without overflow — a limit without enumeration (S1
-/// of the diff review of part 3: a `/Matrix` translation of 9.3·10¹⁸ — a hang).
+/// origins of tiles in `i64` cannot be computed without overflow — a limit without enumeration (a
+/// `/Matrix` translation of 9.3·10¹⁸ — a hang).
 pub(crate) const FAR: f64 = 2_147_483_648.0;
 
 /// 'Half up' rounding: ⌊v + 0.5⌋.
@@ -128,7 +128,7 @@ pub(crate) fn empty(a: &AxisIn) -> bool {
 
 /// An axis beyond [`FAR`]: the lower edge of `BBox` on the device, its width or the step (for an
 /// axis for which [`empty`] is no). Checked before [`axis`]: its integer origins beyond `FAR`
-/// overflow `i64` (N1 of the repeat diff review of part 3).
+/// overflow `i64`.
 pub(crate) fn far(a: &AxisIn) -> bool {
     let xx = f64::from(a.xx);
     let tx = f64::from(a.tx);
@@ -247,10 +247,10 @@ impl Axis {
     }
 }
 
-/// The distinct tile origins of an axis in increasing order (acceleration, rule 7; coordinator
-/// decision on the security check, item 2): the pixel `at` is taken by the tiles with the origin in
-/// (at − clip, at] — the sample offsets at − origin, without repeats, without enumerating tiles per
-/// pixel. Built once per fill (phase A), the memory — in the estimate.
+/// The distinct tile origins of an axis in increasing order (acceleration, rule 7): the pixel `at`
+/// is taken by the tiles with the origin in (at − clip, at] — the sample offsets at − origin,
+/// without repeats, without enumerating tiles per pixel. Built once per fill (phase A), the memory
+/// — in the estimate.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Starts(Vec<i64>);
 
@@ -326,8 +326,8 @@ mod tests {
         nested: false,
     };
 
-    /// `measurements.md` §6.4 (`frac_*`, 300 ppi) and §8.1 (72 ppi, `BBox` 5.3 at step 10.3): the
-    /// tile origins of gs.
+    /// The tile origins of gs.
+    ///
     #[test]
     fn starts_follow_gs() {
         let a = x_axis(300.0, 10.3, 10.3);
@@ -357,9 +357,9 @@ mod tests {
         assert_eq!(starts(&standard, 8), vec![0, 10, 20, 30, 40, 50, 60, 70]);
     }
 
-    /// `measurements.md` §8.1: the period of the mode — round(b), not round(|s|): 300 ppi, `BBox`
-    /// 10.2 pt (b = 42.5 px in `f32` slightly less) — 42, 10.4 pt — 43; 72 ppi, step 10.3, `BBox`
-    /// 10.5 — 11; `BBox` 10.81 — already not the mode.
+    /// The period of the mode — round(b), not round(|s|): 300 ppi, `BBox` 10.2 pt (b = 42.5 px in
+    /// `f32` slightly less) — 42, 10.4 pt — 43; 72 ppi, step 10.3, `BBox` 10.5 — 11; `BBox` 10.81
+    /// — already not the mode.
     #[test]
     fn period_is_round_of_bbox() {
         for (ppi, width, want) in [

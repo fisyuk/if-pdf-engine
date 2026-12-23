@@ -173,37 +173,37 @@ pdfwrite switches (base: done by the pdfwrite pipeline):
   -sColorConversionStrategy (value: CMYK): base; converts colour to DeviceCMYK through ICC profiles: the target is -sOutputICCProfile, without it the built-in output profile; DeviceCMYK and DeviceGray stay as they are; output intents are dropped, PDF/X and PDF/A claims are dropped with conform.dropped warnings; a claim the engine cannot identify is transform.not_ready, exit 1, while there is an output intent; with it -dKPreserve=1 and =2 preserve black where ICC CMYK colour other than the output profile is converted (black-preserving K only and K plane)
   -sColorConversionStrategy (value: LeaveColorUnchanged): no action; gs default LeaveColorUnchanged; colour unchanged
   -sColorConversionStrategy (value: Gray, RGB): base; converts colour to DeviceGray or DeviceRGB through ICC profiles: the target is -sOutputICCProfile, without it the built-in sGrey or sRGB; output intents are dropped, PDF/X and PDF/A claims are dropped with conform.dropped warnings; a claim the engine cannot identify is transform.not_ready, exit 1, while there is an output intent
-  -sColorConversionStrategy (value: UseDeviceIndependentColor, UseDeviceIndependentColorForImages, sRGB): refused (exit 1); not supported yet: device-independent colour and CMYK images to RGB (engine queue)
-  -dConvertCMYKImagesToRGB (value: true): refused (exit 1); not supported yet: device-independent colour and CMYK images to RGB (engine queue)
+  -sColorConversionStrategy (value: UseDeviceIndependentColor, UseDeviceIndependentColorForImages, sRGB): refused (exit 1); not supported yet: device-independent colour and CMYK images to RGB
+  -dConvertCMYKImagesToRGB (value: true): refused (exit 1); not supported yet: device-independent colour and CMYK images to RGB
   -dConvertCMYKImagesToRGB (value: false): no action; gs default false; CMYK images unchanged
   -sDefaultGrayProfile -sDefaultRGBProfile -sDefaultCMYKProfile -sOutputICCProfile: base; with -sColorConversionStrategy=CMYK, Gray or RGB: -sDefault*Profile are the sources of Device colour (a profile of another colour space is profile.space, exit 1) and -sOutputICCProfile is the target profile; sources for the -dBlackText/-dBlackVector thresholds, the output profile sets the page CMYK they write in; otherwise no effect
   -dOverrideICC: no action; with -sColorConversionStrategy=CMYK, Gray or RGB: ICCBased colour is converted from the -sDefault*Profile with the same number of components instead of its embedded profile; no effect without colour conversion; refused with -dBlackText or -dBlackVector
   -dUseFastColor: no action; with -sColorConversionStrategy=CMYK, Gray or RGB: true is refused (conversion only through ICC profiles), false has no effect; no effect without colour conversion; refused with -dBlackText or -dBlackVector
-  -sProofProfile -sDeviceLinkProfile -sNamedProfile -sDeviceNProfile -sBlendColorProfile -sSourceObjectICC -sVectorICCProfile -sTextICCProfile -sImageICCProfile -dVectorIntent -dTextIntent -dImageIntent -dVectorBlackPt -dTextBlackPt -dImageBlackPt -dVectorKPreserve -dTextKPreserve -dImageKPreserve -sICCOutputColors: no action; refused with -sColorConversionStrategy=CMYK, Gray or RGB (engine queue); no effect without colour conversion; refused with -dBlackText or -dBlackVector
+  -sProofProfile -sDeviceLinkProfile -sNamedProfile -sDeviceNProfile -sBlendColorProfile -sSourceObjectICC -sVectorICCProfile -sTextICCProfile -sImageICCProfile -dVectorIntent -dTextIntent -dImageIntent -dVectorBlackPt -dTextBlackPt -dImageBlackPt -dVectorKPreserve -dTextKPreserve -dImageKPreserve -sICCOutputColors: no action; refused with -sColorConversionStrategy=CMYK, Gray or RGB; no effect without colour conversion; refused with -dBlackText or -dBlackVector
   -dUseCIEColor -dNOCIE -dNOSUBSTDEVICECOLORS -dDeviceGrayToK: no action; no effect, also with -sColorConversionStrategy=CMYK, Gray or RGB; refused with -dBlackText or -dBlackVector
   -dRenderIntent (value: 0, 1, 2, 3): no action; with -sColorConversionStrategy=CMYK, Gray or RGB: one rendering intent for all objects (0 perceptual, 1 relative colorimetric, 2 saturation, 3 absolute colorimetric), without it the intent of each object; no effect without colour conversion
   -dBlackPtComp (value: 0, 1): no action; with -sColorConversionStrategy=CMYK, Gray or RGB: 0 turns off black point compensation where the document does not set it, without it on; no effect without colour conversion
   -dKPreserve (value: 0, 1, 2): no action; black preservation: with -sColorConversionStrategy=CMYK the last value 1 (black-preserving K only) or 2 (black-preserving K plane) acts where ICC CMYK colour other than the output profile is converted (fills, strokes, text, images, shadings, Indexed tables, spot alternates), not on RGB, grey or Lab colour, at the rendering intents other than absolute colorimetric, so not with -dRenderIntent=3; 0, -sColorConversionStrategy=Gray or RGB and no strategy: no effect; 1 and 2 refused with -dBlackText or -dBlackVector
-  -dUsePDFX3Profile -sUseOutputIntent: refused (exit 1); not supported yet: DeviceCMYK through the output intent profile (engine queue)
+  -dUsePDFX3Profile -sUseOutputIntent: refused (exit 1); not supported yet: DeviceCMYK through the output intent profile
   -sICCProfilesDir: no action; gs default profile folder; the engine profiles are built in, profile paths are read from the current folder; refused with -sColorConversionStrategy=CMYK, Gray or RGB and with -dBlackText or -dBlackVector
   -sPostRenderProfile: refused (exit 1); pdfwrite does not open with it
   -sProcessColorModel (value: DeviceGray, DeviceRGB, DeviceCMYK): no action; process colour model: no effect, also with -sColorConversionStrategy=CMYK, Gray or RGB, which sets the target model
   -sBlendConversionStrategy (value: Simple): no action; gs default Simple; blending space conversion
   -sBlendConversionStrategy (value: None): no action; with -sColorConversionStrategy=CMYK, Gray or RGB: transparency group colour spaces are kept; no effect without colour conversion
-  -sBlendConversionStrategy (value: Managed): refused (exit 1); not supported yet: ICC-managed blending space conversion (engine queue)
+  -sBlendConversionStrategy (value: Managed): refused (exit 1); not supported yet: ICC-managed blending space conversion
   -dPreserveSeparation -dPreserveDeviceN (value: true): no action; gs default true; spot colours kept
   -dPreserveSeparation -dPreserveDeviceN (value: false): base; with -sColorConversionStrategy=CMYK, Gray or RGB: spot colours of this kind whose alternate is the Device space of the strategy are converted to it, other spots are kept; without a strategy: refused
   -dPreserveOverprintSettings (value: true): no action; gs default true; overprint kept
-  -dPreserveOverprintSettings (value: false): refused (exit 1); not supported yet: removing overprint, transfer, UCR/BG and halftone settings (engine queue)
+  -dPreserveOverprintSettings (value: false): refused (exit 1); not supported yet: removing overprint, transfer, UCR/BG and halftone settings
   -dTransferFunctionInfo (value: /Preserve): no action; gs default /Preserve; transfer functions kept
-  -dTransferFunctionInfo (value: /Remove, /Apply): refused (exit 1); not supported yet: removing overprint, transfer, UCR/BG and halftone settings (engine queue)
+  -dTransferFunctionInfo (value: /Remove, /Apply): refused (exit 1); not supported yet: removing overprint, transfer, UCR/BG and halftone settings
   -dUCRandBGInfo (value: /Preserve): no action; gs default /Preserve; UCR and BG kept
-  -dUCRandBGInfo (value: /Remove): refused (exit 1); not supported yet: removing overprint, transfer, UCR/BG and halftone settings (engine queue)
+  -dUCRandBGInfo (value: /Remove): refused (exit 1); not supported yet: removing overprint, transfer, UCR/BG and halftone settings
   -dPreserveHalftoneInfo (value: true): no action; halftones kept
   -dPreserveHalftoneInfo (value: false): by file; gs default false; removing /HT: refused if a selected page has one
   -dOPM (value: an integer): no action; gs default 1; overprint mode kept
   -dDefaultRenderingIntent (value: /Default): no action; gs default /Default; rendering intents kept
-  -dDefaultRenderingIntent (value: /Perceptual, /Saturation, /RelativeColorimetric, /AbsoluteColorimetric): refused (exit 1); not supported yet (engine queue: other pdfwrite features)
+  -dDefaultRenderingIntent (value: /Perceptual, /Saturation, /RelativeColorimetric, /AbsoluteColorimetric): refused (exit 1); not supported yet
   -dBlackText -dBlackVector (value: true): base; text (-dBlackText) or paths (-dBlackVector) in gray, RGB, CMYK, CalGray, CalRGB, Lab or ICC colour become black 0 g, or white 1 g when L* >= -dBlackThresholdL and |a*|, |b*| <= -dBlackThresholdC; under overprint with /OPM 1 an object in DeviceCMYK or in an ICC CMYK equal to the output profile is written 0 0 0 1 k (0 0 0 0 k) and does not knock out; under /DefaultGray it is written 0 0 0 1 k; the white area is centred on a* = b* = 0; without -sDefault*Profile the thresholds use the built-in profiles (the DeviceCMYK boundary is K 0.155); transform.context, exit 1 and no output file where an object colour cannot be written in place, the error names the kind; a non-CMYK -sOutputICCProfile is profile.space, exit 1; a stream with a filter the engine cannot decode is pdf.unsupported, exit 1 and no output file
   -dBlackText -dBlackVector (value: false): base; gs default false; as without the switch
   -dBlackThresholdL (value: -999999999999.999 to 999999999999.999): base; gs default 90; any number; acts only with -dBlackText or -dBlackVector
@@ -233,7 +233,7 @@ pdfwrite switches (base: done by the pdfwrite pipeline):
   -dMonoImageFilter (value: /CCITTFaxEncode, /FlateEncode): base; filter of the rewritten monochrome images
   -dMonoImageFilter (value: /RunLengthEncode, /LZWEncode): ignored with a warning; written as /FlateEncode
   -dJPEGQ -dQFactor -dMaxInlineImageSize -dMaxShadingBitmapSize: no action; no effect without downsampling or recompression
-  -dPDFSETTINGS (value: /default, /screen, /ebook, /printer, /prepress): refused (exit 1); a set of defaults that change the content; not supported yet (engine queue: PDFSETTINGS sets)
+  -dPDFSETTINGS (value: /default, /screen, /ebook, /printer, /prepress): refused (exit 1); a set of defaults that change the content; not supported yet
   -dColorImageDict -dColorACSImageDict -dGrayImageDict -dGrayACSImageDict -dMonoImageDict -dAlwaysEmbed -dNeverEmbed -dAlwaysOutline -dNeverOutline: refused (exit 1); only through -c setdistillerparams, which is not supported
   -dEmbedAllFonts (value: true, false): base; embeds the substitutes the engine draws with, except the base 14; warnings for fonts left unembedded
   -dEmbedSubstituteFonts (value: true): base; embeds the substitutes the engine draws with, except the base 14; warnings for fonts left unembedded
@@ -245,7 +245,7 @@ pdfwrite switches (base: done by the pdfwrite pipeline):
   -dNoOutputFonts (value: true): base; text to outlines
   -dNoOutputFonts (value: false): no action; gs default false; text kept as text
   -sUseOCR (value: Never): no action; gs default Never; no OCR
-  -sUseOCR (value: AsNeeded, Always): refused (exit 1); not supported yet (engine queue: other pdfwrite features)
+  -sUseOCR (value: AsNeeded, Always): refused (exit 1); not supported yet
   -dPreserveAnnots -dShowAnnots -dPrinted -dShowAcroForm (value: true): base; annotations: kept set stays, others flattened when printable, else removed; /AcroForm removed. By the standard: /OC of an annotation kept, a popup goes with its parent, /Popup and /Parent links kept; an annotation that needs a generated appearance is refused
   -dShowAcroForm (value: false): base; as -dShowAcroForm=true: the output does not depend on it
   -dShowAnnots (value: false): base; all annotations and their appearances removed; /AcroForm removed
@@ -254,9 +254,9 @@ pdfwrite switches (base: done by the pdfwrite pipeline):
   -dCompatibilityLevel (value: 1.3, 1.4, 1.5, 1.6, 1.7): output version; the output version is N: a higher input version is lowered (transparency flattened below 1.4 to a CMYK output profile, optional content resolved below 1.5); features the level cannot carry are refused (version.lower)
   -dCompatibilityLevel (value: 2): output version; PDF 2.0 header, nothing else; refused when a graphics state has transfer functions
   -dCompatibilityLevel (value: 1 to 1.299): refused (exit 1); the lowest level is 1.3
-  -dCompatibilityLevel (value: 1.701 to 1.999): refused (exit 1); writing PDF 2.0 with transfer functions applied; not supported yet (engine queue)
+  -dCompatibilityLevel (value: 1.701 to 1.999): refused (exit 1); writing PDF 2.0 with transfer functions applied; not supported yet
   -dHaveTransparency (value: true): no action; gs default true; transparency kept
-  -dHaveTransparency (value: false): refused (exit 1); not supported yet: transparency flattening (engine queue)
+  -dHaveTransparency (value: false): refused (exit 1); not supported yet: transparency flattening
   -dHaveTrueTypes -dPatternImagemask -dMaxClipPathSize: no action; acts only below PDF 1.3, which the engine does not write
   -dPDFX (value: true, false): base; PDF/X: =1 PDF/X-1a mode, =3 (also no value, true, false, 2) PDF/X-3 mode, both PDF 1.3, transparency flattened; =4 PDF/X-4, PDF 1.6; =1 and =3 write no claim of their own (a pdfmark definition file's /DOCINFO gives GTS_PDFXVersion), =4 writes it when the file conforms; -dPDFACompatibilityPolicy is the policy; the output intent comes from the definition file
   -dPDFX (value: an integer 1 to 4): base; PDF/X: =1 PDF/X-1a mode, =3 (also no value, true, false, 2) PDF/X-3 mode, both PDF 1.3, transparency flattened; =4 PDF/X-4, PDF 1.6; =1 and =3 write no claim of their own (a pdfmark definition file's /DOCINFO gives GTS_PDFXVersion), =4 writes it when the file conforms; -dPDFACompatibilityPolicy is the policy; the output intent comes from the definition file
@@ -276,18 +276,18 @@ pdfwrite switches (base: done by the pdfwrite pipeline):
   -dWriteXRefStm -dWriteObjStms (value: true): no action; layout as in the input
   -dWriteXRefStm -dWriteObjStms (value: false): classic xref table; classic xref table, no object streams
   -dAutoRotatePages (value: /None): no action; /Rotate kept
-  -dAutoRotatePages (value: /PageByPage, /All): refused (exit 1); not supported yet: fitting, N-up and auto-rotation (engine queue)
-  -dPDFFitPage -dFitPage -sNupControl: refused (exit 1); not supported yet: fitting, N-up and auto-rotation (engine queue)
+  -dAutoRotatePages (value: /PageByPage, /All): refused (exit 1); not supported yet: fitting, N-up and auto-rotation
+  -dPDFFitPage -dFitPage -sNupControl: refused (exit 1); not supported yet: fitting, N-up and auto-rotation
   -dModifiesPageSize -dModifiesPageOrder (value: false): no action; gs default false; boxes and outlines kept
-  -dModifiesPageSize -dModifiesPageOrder (value: true): refused (exit 1); not supported yet (engine queue: other pdfwrite features)
+  -dModifiesPageSize -dModifiesPageOrder (value: true): refused (exit 1); not supported yet
   -dFastWebView (value: false): no action; gs default false; not linearized
-  -dFastWebView (value: true): refused (exit 1); not supported yet: linearization (engine queue)
+  -dFastWebView (value: true): refused (exit 1); not supported yet: linearization
   -dOmitInfoDate -dOmitID -dOmitXMP -sDocumentUUID -sInstanceUUID -sDocumentTimeSeq: no action; no new dates, /ID or XMP are written; the input ones stay
-  -sOwnerPassword -sUserPassword -dPermissions -dEncryptionR -dKeyLength: refused (exit 1); not supported yet (engine queue: other pdfwrite features)
+  -sOwnerPassword -sUserPassword -dPermissions -dEncryptionR -dKeyLength: refused (exit 1); not supported yet
   -dPreserveMarkedContent -dWantsOptionalContent (value: true): no action; gs default true; marked content and layers kept
-  -dPreserveMarkedContent -dWantsOptionalContent (value: false): refused (exit 1); not supported yet (engine queue: other pdfwrite features)
-  -dNO_PDFMARK_OUTLINES -dNOTRANSPARENCY: refused (exit 1); not supported yet (engine queue: other pdfwrite features)
-  -dFILTERIMAGE -dFILTERTEXT -dFILTERVECTOR: refused (exit 1); not supported yet: filtering object kinds (engine queue)
+  -dPreserveMarkedContent -dWantsOptionalContent (value: false): refused (exit 1); not supported yet
+  -dNO_PDFMARK_OUTLINES -dNOTRANSPARENCY: refused (exit 1); not supported yet
+  -dFILTERIMAGE -dFILTERTEXT -dFILTERVECTOR: refused (exit 1); not supported yet: filtering object kinds
   -dAntiAliasColorImages -dAntiAliasGrayImages -dAntiAliasMonoImages -dAutoPositionEPSFiles -dBinding -sCalGrayProfile -sCalRGBProfile -sCalCMYKProfile -ssRGBProfile -dConvertImagesToIndexed -dCreateJobTicket -dDetectBlends -dDoThumbnails -dEmitDSCWarnings -dStartPage -dEndPage -dImageMemory -dOptimize -dPreserveCopyPage -dPreserveEPSInfo -dPreserveOPIComments -dUsePrologue -dLockDistillerParams -dCoreDistVersion -dOffOptimizations: no action; no effect (VectorDevices.html)
   -dParseDSCComments -dParseDSCCommentsForDocInfo -sDSCEncoding -dUNROLLFORMS -dDoNumCopies: no action; PostScript input only
   -dProduceDSC -dCompressEntireFile -dRotatePages -dFitPages -dCenterPages -dSetPageSize -dPSDocOptions -dPSPageOptions -dTextFormat -dCompressMode: no action; switch of another device

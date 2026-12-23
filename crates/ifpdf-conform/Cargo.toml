@@ -18,7 +18,7 @@ include = [
 ]
 
 [features]
-# veraPDF wrapper and a toy rule set for tests (brief S1-53, R7, P1a step 4).
+# veraPDF wrapper and a toy rule set for tests.
 testing = ["dep:roxmltree", "dep:sha2"]
 
 [dependencies]

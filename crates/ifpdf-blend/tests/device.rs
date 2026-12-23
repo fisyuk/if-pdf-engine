@@ -1,8 +1,8 @@
-//! Output of a device RGB or grey page buffer (brief S1-71, P1, step 2; ISO 32000-2 §11.4.7):
-//! channels on white without conversion, the buffer of the page group `/CS` — on white in its own
-//! space, then conversion; with alpha — the unmultiplied colour and the alpha separately.
-//! Expectations — gs measurements `design.md` S1-71 (M10, M11, M17) and the order 'on white, then
-//! conversion' (M12).
+//! Output of a device RGB or grey page buffer (ISO 32000-2 §11.4.7): channels on white without
+//! conversion, the buffer of the page group `/CS` — on white in its own space, then conversion;
+//! with alpha — the unmultiplied colour and the alpha separately.
+//!
+//!
 
 use ifpdf_blend::{Convert, Ink, Layout, Mode, Rect, Source, Stack, Work};
 

@@ -1,7 +1,7 @@
-//! S1-54 Ch2: `BlackPaint` — the class (T7), thresholds (T8), the write (T9), the edit and return
-//! of colour (T10), non-interference, context. The expectations are hand-written streams and
-//! numbers of an independent script `docs/tasks/S1-54/method/s154_ch2_thr_consts.py` (lcms ctypes,
-//! Relative + BPC).
+//! `BlackPaint` — the class (T7), thresholds (T8), the write (T9), the edit and return of colour
+//! (T10), non-interference, context.
+//!
+//!
 use std::sync::Arc;
 
 use ifpdf_color::Profiles;
@@ -29,7 +29,7 @@ fn coated() -> Arc<[u8]> {
 }
 
 /// A CMYK profile ≠ P: ISOcoated with another intent in the header (v2, no ID — comparison by
-/// bytes, T3 of S1-52).
+/// bytes).
 fn other_cmyk() -> Arc<[u8]> {
     let mut bytes = coated().to_vec();
     bytes[67] ^= 1;
@@ -318,8 +318,8 @@ fn restore_takes_effective_color_after_q() {
 
 #[test]
 fn series_ended_inside_q_resumes_after_q() {
-    // T10, diff review Ch2 (1): a series begun outside `q` and ended inside (painting
-    // outside the class, `rg`, `sc`) acts again after `Q` — the return goes before the next path.
+    // A series begun outside `q` and ended inside (painting outside the class, `rg`, `sc`) acts
+    // again after `Q` — the return goes before the next path.
     for (content, want) in [
         (
             "0.8 0 0 rg BT /F1 12 Tf (x) Tj ET q 0 0 5 5 re f Q 10 10 5 5 re f",

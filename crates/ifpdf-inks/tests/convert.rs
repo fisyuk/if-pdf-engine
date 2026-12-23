@@ -1,6 +1,6 @@
-//! Replacing a spot ink with process, vector (brief S1-43, R9, R11, R12; V1–V4, V9, V11; Ilya's
-//! answer (B)). The relation — the output on an ordinary device = the input on a device without the
-//! ink (`unavailable`, R10); under `OP` + `OPM 1` — a twin with `k` (overprint is kept).
+//! Replacing a spot ink with process, vector (V1–V4, V9, V11). The relation — the output on an
+//! ordinary device = the input on a device without the ink (`unavailable`, R10); under `OP` + `OPM
+//! 1` — a twin with `k` (overprint is kept).
 #[path = "../../ifpdf-info/tests/common/mod.rs"]
 mod common;
 #[path = "../../ifpdf-cos/tests/cpu_time/mod.rs"]
@@ -123,7 +123,7 @@ fn ink_names(bytes: &[u8]) -> Vec<String> {
         .collect()
 }
 
-/// Dump for comparison with gs (`method/gs_convert.py`): `S143_DUMP=<directory>` — files
+/// Dump for comparison with gs: `S143_DUMP=<directory>` — files
 /// `c_<case>_<in|out|twin>.pdf`.
 fn dump(name: &str, files: &[(&str, &[u8])]) {
     let Ok(dir) = std::env::var("S143_DUMP") else {
@@ -270,10 +270,10 @@ fn b9_inherited_color() {
     assert_eq!(refused(&two, &convert(&["X"])), "inks.convert_context");
 }
 
-/// Bomb (security review of step 2.3): 10⁵ different `scn` with an expensive replacement function —
-/// the work estimate (`Function::cost`: type 4 operators, including in a non-executed branch) is
-/// debited from one `function_ops` budget of the edit; beyond it — `pdf.limit`, the document as
-/// before, in bounded time (cheap computations are executed).
+/// Bomb: 10⁵ different `scn` with an expensive replacement function — the work estimate
+/// (`Function::cost`: type 4 operators, including in a non-executed branch) is debited from one
+/// `function_ops` budget of the edit; beyond it — `pdf.limit`, the document as before, in bounded
+/// time (cheap computations are executed).
 #[test]
 fn bomb_function_work_is_limited() {
     let mut body = String::from("/X cs");
@@ -297,9 +297,9 @@ fn bomb_function_work_is_limited() {
         ),
     )
     .bytes();
-    // The time is the least of `cpu_time::ROUNDS` thread-CPU samples (brief S1-152): one
-    // wall-clock sample also measures the load of the machine. The plan and the edit run on
-    // the calling thread.
+    // The time is the least of `cpu_time::ROUNDS` thread-CPU samples: one wall-clock sample
+    // also measures the load of the machine. The plan and the edit run on the calling
+    // thread.
     let mut last = None;
     let [elapsed] = cpu_time::least(cpu_time::ROUNDS, |_| {
         let (spent, code) = cpu_time::spent(|| refused(&input, &convert(&["X"])));
@@ -526,7 +526,7 @@ fn b12_transparency_groups() {
     }
 }
 
-/// V13: X inside a luminosity soft mask group (reviewer M8) — the output colour = the reference.
+/// V13: X inside a luminosity soft mask group — the output colour = the reference.
 #[test]
 fn b13_luminosity_mask() {
     let input = Doc::new(vec![page(
@@ -561,9 +561,9 @@ fn b14_default_space() {
     );
 }
 
-/// Diff review of part 2, A-S1 (probe ra1): two forms with a colour from the caller, X and Y — the
-/// value cache by the stable conversion number, not by the address of a temporary: the colour of
-/// one form does not get into the other.
+/// Two forms with a colour from the caller, X and Y — the value cache by the stable conversion
+/// number, not by the address of a temporary: the colour of one form does not get into the other.
+///
 #[test]
 fn ra1_cache_by_stable_key() {
     let form = |number: u32| {
@@ -586,11 +586,11 @@ fn ra1_cache_by_stable_key() {
     assert_eq!(plates(&edited.bytes), plates_device(&input, &["X", "Y"]));
 }
 
-/// Diff review of part 2, A-S2 (probe ra2): `BI` in a form and in a Type 3 glyph without
-/// `/Resources`, the `/CS` name — from the caller's resources. A convertible space at the caller —
-/// `inks.convert_context` (`BI` data by an inherited name is not converted, the caller's record
-/// must not be converted without it); an unconvertible one — the conversion of the rest goes on,
-/// output = the reference.
+/// `BI` in a form and in a Type 3 glyph without `/Resources`, the `/CS` name — from the caller's
+/// resources. A convertible space at the caller — `inks.convert_context` (`BI` data by an
+/// inherited name is not converted, the caller's record must not be converted without it); an
+/// unconvertible one — the conversion of the rest goes on, output = the reference.
+///
 #[test]
 fn ra2_inline_name_from_caller() {
     let bi = "q 40 0 0 40 30 30 cm BI /W 2 /H 2 /CS /CS0 /BPC 8 /F /AHx ID 00FF80C0> EI Q";
@@ -638,10 +638,10 @@ fn ra2_glyph_inline_name_from_caller() {
 
 const Z: &str = "[/Separation /Z /DeviceCMYK <</FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0 0 1] /N 1>>]";
 
-/// Diff review of part 2, A-S3 (probe ra3): the shared part of `/Contents` of two pages, `/CS0` — X
-/// on one and Z on the other: a place that one page edits and the other does not —
-/// `inks.convert_context` (R12); edited differently — also; with one X at both — conversion, output
-/// = the reference.
+/// The shared part of `/Contents` of two pages, `/CS0` — X on one and Z on the other: a place that
+/// one page edits and the other does not — `inks.convert_context` (R12); edited differently — also;
+/// with one X at both — conversion, output = the reference.
+///
 #[test]
 fn ra3_shared_contents_edit_and_keep() {
     let shared = |cs0: &str| {
@@ -672,9 +672,9 @@ fn ra3_shared_contents_edit_and_keep() {
     same_as_unavailable("ra3_same", &shared(X));
 }
 
-/// Diff review of part 2, A-M2: `g`, `rg`, `k` set a Device* space — the next `sc` is not X (no
-/// edit); `Q` returns the space from before `q` — `sc` after `q /X cs Q` is not X either. Output =
-/// the reference `unavailable`.
+/// `g`, `rg`, `k` set a Device* space — the next `sc` is not X (no edit); `Q` returns the space
+/// from before `q` — `sc` after `q /X cs Q` is not X either. Output = the reference `unavailable`.
+///
 #[test]
 fn space_reset_by_device_and_q() {
     let res = format!("<</ColorSpace <</X {X}>>>>");
@@ -692,12 +692,12 @@ fn space_reset_by_device_and_q() {
     }
 }
 
-/// Diff review of part 2, A-M1 (probe ra6): an annotation appearance (`/AP`) starts with
-/// DeviceGray, as a part of `/Contents` (brief R12): `0.5 sc` in it is grey, no edit; a
-/// non-printing and a printing annotation with X on the page — conversion, output = the reference,
-/// the appearance data without X — byte for byte. X in the appearance's own resources — converted.
-/// An appearance that is also an XObject of the resources (`Do`) with a colour from the caller —
-/// `inks.convert_context`.
+/// An annotation appearance (`/AP`) starts with DeviceGray, as a part of `/Contents`: `0.5 sc` in
+/// it is grey, no edit; a non-printing and a printing annotation with X on the page — conversion,
+/// output = the reference, the appearance data without X — byte for byte. X in the appearance's
+/// own resources — converted. An appearance that is also an XObject of the resources (`Do`) with a
+/// colour from the caller — `inks.convert_context`.
+///
 #[test]
 fn ra6_appearance_starts_gray() {
     let res = format!("<</ColorSpace <</X {X}>> /XObject <</Fm 31 0 R>>>>");
@@ -759,11 +759,11 @@ fn ra6_appearance_starts_gray() {
     }
 }
 
-/// Diff review of part 2, A-M5: a Type 3 font as a direct dictionary in `/Font` — glyphs (`d0`)
-/// with X: by a name from the font's own `/Resources` (direct) and with a colour from the caller
-/// (`sc` without `cs`). Conversion, output = the reference, X is not in `inks`. The same font as an
-/// indirect object — the same result. The page has `/CS0` of another ink (Y): the glyph name is
-/// from the font resources.
+/// A Type 3 font as a direct dictionary in `/Font` — glyphs (`d0`) with X: by a name from the
+/// font's own `/Resources` (direct) and with a colour from the caller (`sc` without `cs`).
+/// Conversion, output = the reference, X is not in `inks`. The same font as an indirect object —
+/// the same result. The page has `/CS0` of another ink (Y): the glyph name is from the font
+/// resources.
 #[test]
 fn type3_direct_font_dict() {
     let font = format!(
@@ -792,13 +792,13 @@ fn type3_direct_font_dict() {
     }
 }
 
-/// Diff review of part 2, item 5, cause K-1 (self-knockout of a spot ink), item 6, decision 2
-/// ('spot ink trace'): X at tint 1 (a square 10–45), over it X at tint 0 (20–35) under `OP`+`OPM
-/// 1`, the background — Magenta. Input with X: the X plate is knocked out in the window, process C,
-/// Y, K — 0, Magenta — the background. Output: X at tint 0 paints its trace (C, Y, K: C1 = [0.8 0
-/// 0.4 0.2]) with zero — the window on the process plates is the same as in the input with X;
-/// Magenta (not trace) — the background. The former rule (a twin with `k`: zeros do not paint, in
-/// the window — the conversion of tint 1) — rollback line ch6-6.
+/// X at tint 1 (a square 10–45), over it X at tint 0 (20–35) under `OP`+`OPM 1`, the background —
+/// Magenta. Input with X: the X plate is knocked out in the window, process C, Y, K — 0, Magenta —
+/// the background. Output: X at tint 0 paints its trace (C, Y, K: C1 = [0.8 0 0.4 0.2]) with zero —
+/// the window on the process plates is the same as in the input with X; Magenta (not trace) — the
+/// background. The former rule (a twin with `k`: zeros do not paint, in the window — the conversion
+/// of tint 1) — rollback line ch6-6.
+///
 fn hidden_backdrop() -> Vec<u8> {
     let body = "/OP gs /X cs 1 scn 10 10 35 35 re f 0 scn 20 20 15 15 re f";
     Doc::new(vec![page(
@@ -848,11 +848,11 @@ fn plate_of<'p>(plates: &'p [Vec<(String, Vec<u8>)>], name: &str) -> &'p [u8] {
         .expect("plate")
 }
 
-/// Diff review of part 2, item 6, decision 1 (cause K-2): DeviceN `[/X /Yellow]` (a square 10–40)
-/// and NChannel `[/X /Yellow]` (a square 60–90) with the value (0.5, 0) under `OP`+`OPM 1` over a
-/// yellow fill. The input paints the named process Yellow explicitly, with zero: both with X
-/// available and through the alternate (OPM — only for DeviceCMYK, ISO 32000-1 §8.6.7). The output
-/// — the DeviceN of the trace [Cyan Yellow]: C = 0.8 · 0.5 = 0.4, Y = 0 is painted.
+/// DeviceN `[/X /Yellow]` (a square 10–40) and NChannel `[/X /Yellow]` (a square 60–90) with the
+/// value (0.5, 0) under `OP`+`OPM 1` over a yellow fill. The input paints the named process Yellow
+/// explicitly, with zero: both with X available and through the alternate (OPM — only for
+/// DeviceCMYK, ISO 32000-1 §8.6.7). The output — the DeviceN of the trace [Cyan Yellow]: C = 0.8 ·
+/// 0.5 = 0.4, Y = 0 is painted.
 fn named_process() -> Vec<u8> {
     let colorant = "[/Separation /X /DeviceCMYK <</FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] \
                     /C1 [0.8 0 0 0] /N 1>>]";
@@ -878,8 +878,8 @@ fn named_process() -> Vec<u8> {
     .bytes()
 }
 
-/// A named process ink is painted explicitly, with zero too, at any value of `overprint_zero` (diff
-/// review of part 2, item 8, decision 2: the parameter is only about the spot ink trace).
+/// A named process ink is painted explicitly, with zero too, at any value of `overprint_zero` (the
+/// parameter is only about the spot ink trace).
 #[test]
 fn opm1_named_process_painted() {
     let input = named_process();
@@ -921,11 +921,11 @@ fn opm1_named_process_painted() {
     }
 }
 
-/// Diff review of part 2, item 5, cause B3 (real cases 82–91): Indexed over X with an alternate Lab
-/// → Indexed over Lab (a new Lab with `/Range [-128 127 -128 127]`), the table — bytes (ISO 32000-1
-/// §8.6.6.3), the record — the nearest byte round(255·(v − min)/(max − min)) of the tint transform
-/// value. Output = the twin with such a table; the difference of the twin from the reference (Lab
-/// without quantization) is a property of the format.
+/// Indexed over X with an alternate Lab → Indexed over Lab (a new Lab with `/Range [-128 127 -128
+/// 127]`), the table — bytes (ISO 32000-1 §8.6.6.3), the record — the nearest byte round(255·(v −
+/// min)/(max − min)) of the tint transform value. Output = the twin with such a table; the
+/// difference of the twin from the reference (Lab without quantization) is a property of the
+/// format.
 fn indexed_lab(twin: bool) -> Vec<u8> {
     let (c0, c1) = ([97.3f32, 0.3, -0.4], [3.1f32, 10.7, -20.3]);
     let lab = "[/Lab <</WhitePoint [0.9505 1 1.089]>>]";
@@ -983,12 +983,12 @@ fn indexed_lab_table_nearest_byte() {
     assert_eq!(plates(&edited.bytes), plates(&twin));
 }
 
-/// Re-review of the diff of part 2, V-Zh3 (a) (reviewer's probes `q5`): the operands of `sc`/`scn`
-/// of a convertible space — numbers by the number of its inputs, for a pattern — also a name (ISO
-/// 32000-2 §8.6.8, Table 73). An extra number, a string, no operands, one number for a DeviceN of
-/// two inks, a name for a Separation, a pattern without a name — the refusal `inks.malformed`, the
-/// document as before; the same place in a form with a colour from the caller — also. Valid
-/// operands — conversion, output = the input without X.
+/// The operands of `sc`/`scn` of a convertible space — numbers by the number of its inputs, for a
+/// pattern — also a name (ISO 32000-2 §8.6.8, Table 73). An extra number, a string, no operands,
+/// one number for a DeviceN of two inks, a name for a Separation, a pattern without a name — the
+/// refusal `inks.malformed`, the document as before; the same place in a form with a colour from
+/// the caller — also. Valid operands — conversion, output = the input without X.
+///
 #[test]
 fn malformed_operands_refused() {
     let dn = "[/DeviceN [/X /Cyan] /DeviceCMYK 21 0 R]";
@@ -1047,10 +1047,10 @@ fn malformed_operands_refused() {
     assert_eq!(plates(&edited.bytes), plates_device(&good, &["X"]));
 }
 
-/// Re-review of the diff of part 2, V-M1 (reviewer's probes `q1b`): a form with a colour from the
-/// caller on two pages, each with its own direct `/CS0`. Equal definitions of X in different
-/// resource dictionaries — conversion, output = the input without X; different definitions of X
-/// (brief, line 235: the conversions differ) — `inks.convert_context`.
+/// A form with a colour from the caller on two pages, each with its own direct `/CS0`. Equal
+/// definitions of X in different resource dictionaries — conversion, output = the input without
+/// X; different definitions of X (the conversions differ) — `inks.convert_context`.
+///
 #[test]
 fn inherited_same_direct_definitions() {
     let two = |second: &str| {
@@ -1081,9 +1081,9 @@ fn inherited_same_direct_definitions() {
     );
 }
 
-/// S1-211 T3: the ink names of the ticket. `*` alone converts every ink; any other string is one
-/// ink name (`#2a` is a literal `*`); a `*` inside a name is `ticket.invalid`, from `check` before
-/// the document and from `plan`; a process name is `inks.reserved`.
+/// The ink names of the ticket. `*` alone converts every ink; any other string is one ink name
+/// (`#2a` is a literal `*`); a `*` inside a name is `ticket.invalid`, from `check` before the
+/// document and from `plan`; a process name is `inks.reserved`.
 #[test]
 fn ticket_names_are_literal_or_star() {
     const INKS: [&str; 3] = ["PANTONE 185 C", "PANTONE 286 C", "*Star"];

@@ -1,14 +1,14 @@
-//! A6 and A7 of the brief S1-41 (R6, R12): substitution of non-embedded simple fonts outside the
-//! map.
+//! Substitution of non-embedded simple fonts outside the map.
 //!
-//! - `rollback_fit`: the rollback of A6 'width fitting removed' (`FontLimits::no_fit`): the own
-//!   render of the A4 cases (`S1-41-*`, `§19-174…180`, `187`; `tiffsep`) against the gs hash from
-//!   `tests/text.tsv` fails the cases with fitting; the number is in `measurements.md`.
+//!
+//!
+//!
+//!
 //! - `info_matches_render`: A7: the file of the substitution information (`Font::substitute`, read
 //!   by `ifpdf-info`) equals the file of the render note 'substituted F'.
 //! - `note_marks`: the marks of the note by which the stand (`render_stand`) counts the row 'text
-//!   by substitution' (diff review of landing 1, M3): by flags [`SUBSTITUTE_FLAGS`], `Helv`
-//!   [`SUBSTITUTE_ALIAS`], a name from the map neither.
+//!   by substitution': by flags [`SUBSTITUTE_FLAGS`], `Helv` [`SUBSTITUTE_ALIAS`], a name from
+//!   the map neither.
 
 #[path = "text/build.rs"]
 mod build;
@@ -70,7 +70,7 @@ fn rollback_fit() {
         .into_iter()
         .filter(|c| substituted(&c.name) && matches!(c.expect, Expect::Match))
     {
-        // The resolutions `text.tsv` keeps (S1-81-P6: no 600 ppi for S1-41).
+        // The resolutions `text.tsv` keeps.
         for ppi in case
             .ppis
             .iter()
@@ -192,7 +192,7 @@ fn note_marks() {
                 Substitute::Flags(file) => (0, file, SUBSTITUTE_FLAGS),
                 Substitute::Alias(file) => (1, file, SUBSTITUTE_ALIAS),
                 Substitute::Named(file) => (2, file, " (class 2)"),
-                // Symbol, ZapfDingbats (brief S1-74, R5): the note is as for the map.
+                // Symbol, ZapfDingbats: the note is as for the map.
                 Substitute::Symbolic(file) => (2, file, " (class 2)"),
                 Substitute::Refused => continue,
                 // A non-embedded CID (R7): its own note, the class 'by decision'.

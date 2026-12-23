@@ -1,15 +1,15 @@
-//! The JBIG2 regions of the corpus against the page area (re-review of the part 1 fixes, finding 1;
-//! the rule is that the sum of the generic region areas is at most 4 page areas): every
-//! `/JBIG2Decode` stream of the files of the stand list and the PDFs of `corpus-private/` gets its
-//! own parse of the segment headers (T.88 §7.2) and the `ifpdf_image::scan` result. A corpus
-//! without JBIG2 streams is not a failure: the count goes to stderr. The corpus is `corpus-private`
-//! of the main checkout (S1-82), its `s117` is not walked. Streams are written under the first 16
-//! hex digits of their SHA-256 into `PDFE_JBIG2_OUT`, else `<copy>/target/tmp/corpus_jbig2`
-//! (`CARGO_TARGET_TMPDIR`); the output path goes to stderr, run with `-- --no-capture` to see it.
-//! `cargo clean` and removing the worktree erase `target/`: for long runs set `PDFE_JBIG2_OUT`
-//! outside it. The former layout — `PDFE_JBIG2_OUT=<main checkout>/corpus-private/s117/jbig2`.
-//! Corpus file names are written nowhere. `#[ignore]`: needs the corpus. `cargo test --release -p
-//! ifpdf-image --test corpus_jbig2 -- --ignored --nocapture`.
+//! A corpus without JBIG2 streams is not a failure: the count goes to stderr. The corpus is
+//! `corpus-private` of the main checkout, its `s117` is not walked. Streams are written under the
+//! first 16 hex digits of their SHA-256 into `PDFE_JBIG2_OUT`, else
+//! `<copy>/target/tmp/corpus_jbig2` (`CARGO_TARGET_TMPDIR`); the output path goes to stderr, run
+//! with `-- --no-capture` to see it. `cargo clean` and removing the worktree erase `target/`: for
+//! long runs set `PDFE_JBIG2_OUT` outside it. The former layout — `PDFE_JBIG2_OUT=<main
+//! checkout>/corpus-private/s117/jbig2`. Corpus file names are written nowhere. `#[ignore]`: needs
+//! the corpus. `cargo test --release -p ifpdf-image --test corpus_jbig2 -- --ignored --nocapture`.
+//!
+//!
+//!
+//!
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -19,8 +19,8 @@ use ifpdf_cos::filter::Work;
 use ifpdf_cos::{Body, Bytes, Entry, File, Limits, ObjId, Object};
 use sha2::{Digest, Sha256};
 
-/// Corpus root (S1-82): `corpus-private` of the main checkout, resolved like the former
-/// literal path (the folder is a link), so walked paths and list paths compare as before.
+/// Corpus root: `corpus-private` of the main checkout, resolved like the former literal
+/// path (the folder is a link), so walked paths and list paths compare as before.
 fn corpus() -> &'static Path {
     static CORPUS: OnceLock<PathBuf> = OnceLock::new();
     CORPUS.get_or_init(|| {
@@ -31,22 +31,22 @@ fn corpus() -> &'static Path {
     })
 }
 
-/// Output folder (S1-82): `PDFE_JBIG2_OUT`, else `<copy>/target/tmp/corpus_jbig2`.
+/// Output folder: `PDFE_JBIG2_OUT`, else `<copy>/target/tmp/corpus_jbig2`.
 fn out_dir() -> PathBuf {
     std::env::var_os("PDFE_JBIG2_OUT").map_or_else(
         || Path::new(env!("CARGO_TARGET_TMPDIR")).join("corpus_jbig2"),
         PathBuf::from,
     )
 }
-/// The `jbig2::scan` rule: the sum of the generic region areas is at most 4 page areas (coordinator
-/// decision, k = 4).
+/// The `jbig2::scan` rule: the sum of the generic region areas is at most 4 page areas.
+///
 const PAGES: u64 = 4;
 /// The task's own dumps are not the corpus: `s117` of [`corpus`] (a walk boundary, not output).
 fn out_root() -> PathBuf {
     corpus().join("s117")
 }
 
-/// Path words that project sessions do not open (`CLAUDE.md`, 'Clean black box').
+/// Path words that project sessions do not open.
 const CLOSED: [&str; 5] = [
     "esko",
     "automation engine",

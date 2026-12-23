@@ -1,5 +1,5 @@
-//! Font map in the recipe (brief S1-18, R13): the same table
-//! `crates/ifpdf-content/data/fontmap.txt` as the engine's, and the same Liberation 2.1.5 TTF.
+//! Font map in the recipe: the same table `crates/ifpdf-content/data/fontmap.txt` as the
+//! engine's, and the same Liberation 2.1.5 TTF.
 //!
 //! Each TTF of the map lies in the reference cache as `fonts/<sha256>.ttf`; the sum is checked
 //! before each gs run. The map in Fontmap syntax (`/Name (path) ;`) points to these copies, not
@@ -11,16 +11,16 @@
 //! are not checked: gs loads only the fonts selected by `Tf`, and a name not from the map it may
 //! take from its own distribution.
 //!
-//! The TTF for substituting a non-embedded CID font for the twin reference (brief S1-41, R8,
-//! [`CidFont`]) — likewise: a copy `fonts/<sha256>.ttf` with a sum before each run, in the recipe
-//! key — the SHA-256, the path — `-sCIDFSubstFont` at launch; every line `Loading CIDFont X
-//! substitute from P` must point P to a copy ([`check_cid`]).
+//! The TTF for substituting a non-embedded CID font for the twin reference — likewise: a copy
+//! `fonts/<sha256>.ttf` with a sum before each run, in the recipe key — the SHA-256, the path —
+//! `-sCIDFSubstFont` at launch; every line `Loading CIDFont X substitute from P` must point P to
+//! a copy ([`check_cid`]).
 //!
-//! Symbol fonts of the reference (brief S1-74, R6, [`SymbolFont`]): the Type 1 programs `Symbol`
-//! and `ZapfDingbats` of the engine — copies `fonts/<sha256>.pfa` with a sum before each run; the
-//! map with their lines is a separate file `fontmap-<sha256 of its text>.map` ([`prepare_with`]),
-//! the former Liberation map is not touched. In the recipe key — the pairs 'name — SHA-256'
-//! ([`symbol_key`]); the `Loading font` lines of these names are checked by [`check`].
+//! Symbol fonts of the reference: the Type 1 programs `Symbol` and `ZapfDingbats` of the engine —
+//! copies `fonts/<sha256>.pfa` with a sum before each run; the map with their lines is a separate
+//! file `fontmap-<sha256 of its text>.map` ([`prepare_with`]), the former Liberation map is not
+//! touched. In the recipe key — the pairs 'name — SHA-256' ([`symbol_key`]); the `Loading font`
+//! lines of these names are checked by [`check`].
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -164,9 +164,9 @@ pub fn prepare(root: &Path) -> Result<(PathBuf, Named), Error> {
     prepare_with(root, &[])
 }
 
-/// [`prepare`] with the lines of the symbol fonts `symbols` (brief S1-74, R6): their copies —
-/// `fonts/<sha256>.pfa` with a sum, the map — `fontmap-<sha256 of its text>.map`, the pairs 'name —
-/// path of the copy' — at the end. An empty list — the former map, path and pairs.
+/// [`prepare`] with the lines of the symbol fonts `symbols`: their copies — `fonts/<sha256>.pfa`
+/// with a sum, the map — `fontmap-<sha256 of its text>.map`, the pairs 'name — path of the copy' —
+/// at the end. An empty list — the former map, path and pairs.
 pub fn prepare_with(root: &Path, symbols: &[SymbolFont]) -> Result<(PathBuf, Named), Error> {
     let io = io_error;
     let dir = root.join("fonts");
@@ -211,9 +211,9 @@ pub fn prepare_with(root: &Path, symbols: &[SymbolFont]) -> Result<(PathBuf, Nam
     Ok((map, named))
 }
 
-/// Symbol font of the reference map (brief S1-74, R6): the map name (`Symbol`, `ZapfDingbats`), the
-/// bytes of the Type 1 program (`.pfa`) and their SHA-256. Equality and form — by name and sum:
-/// only they are in the recipe key.
+/// Symbol font of the reference map: the map name (`Symbol`, `ZapfDingbats`), the bytes of the Type
+/// 1 program (`.pfa`) and their SHA-256. Equality and form — by name and sum: only they are in the
+/// recipe key.
 #[derive(Clone)]
 pub struct SymbolFont {
     name: &'static str,
@@ -262,8 +262,8 @@ pub fn symbol_key(symbols: &[SymbolFont]) -> String {
     hex(&sha256(text.as_bytes()))
 }
 
-/// TTF for substituting a non-embedded CID font of the side for the twin reference (brief S1-41,
-/// R8): the bytes and their SHA-256. Equality and form — by sum: only it is in the recipe key.
+/// TTF for substituting a non-embedded CID font of the side for the twin reference: the bytes
+/// and their SHA-256. Equality and form — by sum: only it is in the recipe key.
 #[derive(Clone)]
 pub struct CidFont {
     sha256: [u8; 32],
@@ -311,8 +311,8 @@ pub fn prepare_cid(root: &Path, font: &CidFont) -> Result<PathBuf, Error> {
     )
 }
 
-/// Line `Loading CIDFont X substitute from P` (gs with `-sCIDFSubstFont`, measurement of S1-41,
-/// `measurements.md` §6): name and path.
+/// Line `Loading CIDFont X substitute from P` (gs with `-sCIDFSubstFont`): name and path.
+///
 pub fn loading_cid(line: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
     let rest = line.strip_prefix(b"Loading CIDFont ")?;
     let rest = rest.strip_suffix(b"\r").unwrap_or(rest);
@@ -413,10 +413,10 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
-    /// Symbol fonts (brief S1-74, R6): without them the map and path are the former ones; with them
-    /// — the map `fontmap-<sha256 of the text>.map` next to it, the former one is untouched; the
-    /// copy — `<sha256>.pfa` with a sum, a damaged one is written anew; the line `Loading font
-    /// Symbol` is checked against the copy.
+    /// Symbol fonts: without them the map and path are the former ones; with them — the map
+    /// `fontmap-<sha256 of the text>.map` next to it, the former one is untouched; the copy —
+    /// `<sha256>.pfa` with a sum, a damaged one is written anew; the line `Loading font Symbol` is
+    /// checked against the copy.
     #[test]
     fn symbolic_copies_and_map() {
         let root = std::env::temp_dir().join(format!("gsref-fonts-sym-{}", std::process::id()));
@@ -507,9 +507,9 @@ mod tests {
         assert!(check(&other, &named).is_ok());
     }
 
-    /// CID substitution (brief S1-41, R8): lines `Loading CIDFont … substitute from P` — name and
-    /// path; any substitution not from the copy is a refusal; the copy — `<sha256>.ttf` with a sum,
-    /// a damaged one is written anew; equality of fonts — by sum.
+    /// CID substitution: lines `Loading CIDFont … substitute from P` — name and path; any
+    /// substitution not from the copy is a refusal; the copy — `<sha256>.ttf` with a sum, a damaged
+    /// one is written anew; equality of fonts — by sum.
     #[test]
     fn cid_substitute_copy_and_lines() {
         assert_eq!(

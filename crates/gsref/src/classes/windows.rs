@@ -1,4 +1,4 @@
-//! Phase 3 (S1-75-P4b, D7): windows around the largest real regions.
+//! Phase 3: windows around the largest real regions.
 //!
 //! As `report::windows`: a `WINDOW` × `WINDOW` window around the frame centre, shifted
 //! inward at the edges. Reference samples are reread from the source, only the windows'

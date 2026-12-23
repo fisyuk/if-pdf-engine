@@ -1,5 +1,5 @@
-//! The P3a-2 colour rules by the result of the pass (brief P3a-2, 'How', items 3–5; `design.md`,
-//! T9, T60–T66).
+//! The P3a-2 colour rules by the result of the pass.
+//!
 //!
 //! - Used colour objects — spaces, images, shadings, shading patterns — are traversed with the
 //!   nested ones (T60): each indirect object and its mask of the Device families inside — once; a
@@ -25,7 +25,7 @@ use super::content::{
 use super::{Ctx, Got, Intent, Silent, Stop};
 
 /// The decompression budget of the ICC profile header per call: the first piece of `ifpdf-cos`
-/// decompression (measurement of step 1 of brief P3a-2, `measurements.md`).
+/// decompression.
 pub(crate) const ICC_BUDGET: usize = 8192;
 
 /// The ICC profile header (ICC.1, 7.2).
@@ -127,8 +127,8 @@ fn family_name(family: Family) -> &'static str {
     }
 }
 
-/// Counters of check 6 of brief P3a-2: masks counted, profiles read, Separation compared with the
-/// name's representative.
+/// Masks counted, profiles read, Separation compared with the name's representative.
+///
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct Counts {
     pub masks: u64,

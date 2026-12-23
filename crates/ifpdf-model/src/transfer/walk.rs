@@ -45,8 +45,8 @@ pub fn refuse_external(dict: &Dict, id: ObjId, what: &str) -> Result<(), Error> 
 /// refused in a walk that asks for it ([`Session::set_refuse_bare_forms`]; `Unsupported` with the
 /// form XObject number): by the standard it takes the page resources (ISO 32000-2 §7.8.3; decision
 /// 2026-12-05) — after a transfer of a page as a form that would be the carrier page, not the
-/// source page (part Ts6 of S1-50, T5). The page transfer (`Transfer::pages`) and the object
-/// transfer — without a refusal: the resources of the copy page are the same.
+/// source page. The page transfer (`Transfer::pages`) and the object transfer — without a refusal:
+/// the resources of the copy page are the same.
 pub(crate) fn refuse_bare_form(dict: &Dict, id: ObjId) -> Result<(), Error> {
     if dict.get(b"Subtype").and_then(Object::as_name) == Some(&b"Form"[..])
         && !dict.contains_key(b"Resources")
@@ -89,16 +89,16 @@ pub struct Session<'t, 's> {
     pub(crate) ocmds: Vec<ObjId>,
     /// Values in source terms that the caller rewrites after the write.
     extra: Vec<Extra<'t>>,
-    /// The `pages` mode (S1-35): the R4 set; `None` — `objects`.
+    /// The `pages` mode: the R4 set; `None` — `objects`.
     pub(crate) members: Option<&'t Members>,
-    /// The plan of a `pages` call: what will have a copy (S1-35, R12).
+    /// The plan of a `pages` call: what will have a copy.
     pub(crate) planned: Planned,
-    /// Indirect actions that are dropped whole (S1-35, R5).
+    /// Indirect actions that are dropped whole.
     pub(crate) dead: BTreeSet<ObjId>,
     /// Copies of a `pages` call: pages, annotations, field nodes.
     pub(crate) copies: CallCopies,
-    /// A form without its own `/Resources` met in the walk is a refusal ([`refuse_bare_form`]; part
-    /// Ts6 of S1-50, T5): [`Session::set_refuse_bare_forms`].
+    /// A form without its own `/Resources` met in the walk is a refusal ([`refuse_bare_form`]):
+    /// [`Session::set_refuse_bare_forms`].
     pub(crate) refuse_bare_forms: bool,
 }
 
@@ -157,7 +157,7 @@ impl<'t, 's> Session<'t, 's> {
     /// A session of registry `tr` in the transaction of target `batch`: the numbers of new objects
     /// start at `batch.next_id()`.
     pub fn new(tr: &'t Transfer<'s>, batch: &Batch<'_>) -> Result<Session<'t, 's>, Error> {
-        // A source with the gs reading is for drawing and reporting (S1-102 P2, D3).
+        // A source with the gs reading is for drawing and reporting.
         tr.source().writable()?;
         Ok(Session {
             tr,
@@ -193,8 +193,8 @@ impl<'t, 's> Session<'t, 's> {
         self.tr.field_copies.contains_key(&(id, k)) || self.copies.fields.contains_key(&(id, k))
     }
 
-    /// The call's plan will have a copy (a widget or field node, k) (S1-63, P-TM): before the
-    /// places ([`super::PagesStep::place`]), so that the walk knows about it (R12).
+    /// The call's plan will have a copy (a widget or field node, k): before the places
+    /// ([`super::PagesStep::place`]), so that the walk knows about it (R12).
     pub fn plan_form(&mut self, id: ObjId, k: usize) {
         self.planned.fields.insert((id, k));
     }
@@ -211,7 +211,7 @@ impl<'t, 's> Session<'t, 's> {
     }
 
     /// A walk in which a form XObject without its own `/Resources` is a refusal
-    /// (`refuse_bare_form`; part Ts6 of S1-50, T5); off by default.
+    /// (`refuse_bare_form`); off by default.
     pub fn set_refuse_bare_forms(&mut self, on: bool) {
         self.refuse_bare_forms = on;
     }
@@ -259,7 +259,7 @@ impl<'t, 's> Session<'t, 's> {
         annots::collect_live(object, out, &member, &gone);
     }
 
-    /// A walk of a direct value of the copy with number k (S1-35, R12).
+    /// A walk of a direct value of the copy with number k.
     pub fn walk_live(&mut self, batch: &Batch<'_>, object: &Object, k: usize) -> Result<(), Error> {
         let mut refs = Vec::new();
         self.refs(object, k, &mut refs);
@@ -624,8 +624,8 @@ pub struct Rewriter<'r> {
     pub(crate) page_refs: usize,
     pub(crate) missing_refs: usize,
     links: Links<'r>,
-    /// The number of the copy in whose direct values the rewrite goes (S1-35, R4): references to
-    /// the objects of the set go to the copy of the same k; in indirect objects — 1.
+    /// The number of the copy in whose direct values the rewrite goes: references to the objects
+    /// of the set go to the copy of the same k; in indirect objects — 1.
     pub(crate) k: usize,
     /// The k rule for pages (R5): only in the direct `/Dest` and `/A` of an annotation.
     pub(crate) dest_k: Option<usize>,
@@ -635,7 +635,7 @@ pub struct Rewriter<'r> {
     used: BTreeSet<ObjId>,
 }
 
-/// The copies of pages, annotations and field nodes: the registry and the call (S1-35).
+/// The copies of pages, annotations and field nodes: the registry and the call.
 struct Links<'r> {
     /// The `pages` mode: the R4 set.
     members: Option<&'r Members>,
@@ -747,8 +747,8 @@ impl Rewriter<'_> {
         None
     }
 
-    /// The value is dropped (S1-35, R5, Zh2): a reference to a dropped indirect action or a direct
-    /// action that is dropped whole (the count is here).
+    /// The value is dropped: a reference to a dropped indirect action or a direct action that is
+    /// dropped whole (the count is here).
     fn dead_value(&mut self, value: &Object) -> bool {
         if self.links.members.is_none() {
             return false;
@@ -774,7 +774,7 @@ impl Rewriter<'_> {
         }
     }
 
-    /// Writing the dictionary `dict` with key `key` (S1-35): `None` — the key is dropped.
+    /// Writing the dictionary `dict` with key `key`: `None` — the key is dropped.
     pub fn entry(
         &mut self,
         dict: &Dict,

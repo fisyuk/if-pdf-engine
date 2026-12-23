@@ -1,8 +1,8 @@
-//! The byte sink of a file (brief S1-36, R5): the caller's `Write + Seek` with a ceiling shared by
-//! the page. The ceiling is the sum of the bytes of all files of the page, the count is atomic:
-//! files are written from several threads. An excess is [`Error::Cap`] with the ceiling (not with
-//! the sum at the moment of the excess: it depends on the thread schedule, but the fact of the
-//! excess does not).
+//! The byte sink of a file: the caller's `Write + Seek` with a ceiling shared by the page. The
+//! ceiling is the sum of the bytes of all files of the page, the count is atomic: files are
+//! written from several threads. An excess is [`Error::Cap`] with the ceiling (not with the sum at
+//! the moment of the excess: it depends on the thread schedule, but the fact of the excess does
+//! not).
 
 use std::io::{Seek, SeekFrom, Write};
 use std::sync::Arc;

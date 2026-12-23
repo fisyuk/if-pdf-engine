@@ -1,5 +1,5 @@
-# S1-30, шаг 0: набор fast16 в нотации §15 и ответ gs 10.08.0 (psdcmyk16, 72 dpi, рецепт
-# gsref, профили gsref.txt). Пишет docs/tasks/S1-30/method/s130_sets.py.
+# набор fast16 в нотации §15 и ответ gs 10.08.0 (psdcmyk16, 72 dpi, рецепт gsref,
+# профили gsref.txt).
 # набор	зерно	вариант	сцена	краска C M Y K [A B] (0…65535)
 fast16	30301	plain	f(cmyk[27 10 240 255], ca 0.7); s[f(G[255], ca 0.9); f(G[162], ca 0.46, out); BC 0.88 TR inv]; g[f(cmyk[125 141 64 0]); I]	5185 2213 42854 45323
 fast16	30301	page	page[]; f(cmyk[27 10 240 255], ca 0.7); s[f(G[255], ca 0.9); f(G[162], ca 0.46, out); BC 0.88 TR inv]; g[f(cmyk[125 141 64 0]); I]	5185 2213 42856 45325

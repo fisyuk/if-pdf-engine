@@ -1,9 +1,9 @@
-//! Editing the page content (brief S1-26, R10–R15): the operator scanner, the taken resource names,
-//! the content isolation. The document is read before the transaction (`&Document`); the edits go
-//! in one `Document::edit_pages`. Underlay and overlay are a product (`pdfe-overlay`, brief S1-51,
-//! D2): the isolation plan ([`plan_pages`]), the writing helpers, the scanner of a foreign buffer
-//! ([`scan_buffer`]) and the resource names ([`CATEGORIES`], [`category_key`], [`resolve`],
-//! [`resolve_dict`]) are open to it.
+//! Editing the page content: the operator scanner, the taken resource names, the content isolation.
+//! The document is read before the transaction (`&Document`); the edits go in one
+//! `Document::edit_pages`. Underlay and overlay are a product (`pdfe-overlay`): the isolation plan
+//! ([`plan_pages`]), the writing helpers, the scanner of a foreign buffer ([`scan_buffer`]) and the
+//! resource names ([`CATEGORIES`], [`category_key`], [`resolve`], [`resolve_dict`]) are open to it.
+//!
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -63,10 +63,10 @@ pub fn scan(doc: &Document, page: &Page<'_>) -> Result<Scan, Error> {
     Ok(scan::scan_content(&content, &limits.operands, &space))
 }
 
-/// The scanner of a foreign buffer (brief S1-51, D2): the content `content` outside a document with
-/// its resource dictionary `resources`, as [`scan`] does; the components of a named colour space of
-/// an inline image come from `/ColorSpace` in `resources` (if absent, not found), the parse limits
-/// are the document's. The places are those of a stream without a number (`StreamRef::Object` 0 0).
+/// The scanner of a foreign buffer: the content `content` outside a document with its resource
+/// dictionary `resources`, as [`scan`] does; the components of a named colour space of an inline
+/// image come from `/ColorSpace` in `resources` (if absent, not found), the parse limits are the
+/// document's. The places are those of a stream without a number (`StreamRef::Object` 0 0).
 pub fn scan_buffer(doc: &Document, content: &[u8], resources: &Dict) -> Scan {
     let limits = limits(doc);
     let content = Content::single(content.into(), StreamRef::Object(ObjId::new(0, 0)));
@@ -86,10 +86,10 @@ pub enum OpTarget<'p, 'd> {
     Stream(ObjId),
 }
 
-/// The operators of a stream in order (brief S1-43, R12): the name, the operands and the place; `BI
-/// … EI` is one entry with the dictionary and the tail. The tokens and the ends of inline images
-/// are as in [`scan`] and [`Rewrite`]; the decompression budget is `Limits::decoded`. A stream with
-/// a truncated token is `Unsupported` (an edit by span does not accept it).
+/// The operators of a stream in order: the name, the operands and the place; `BI … EI` is one entry
+/// with the dictionary and the tail. The tokens and the ends of inline images are as in [`scan`]
+/// and [`Rewrite`]; the decompression budget is `Limits::decoded`. A stream with a truncated token
+/// is `Unsupported` (an edit by span does not accept it).
 pub fn operators(doc: &Document, target: OpTarget<'_, '_>) -> Result<Vec<OpRecord>, Error> {
     let mut records = Vec::new();
     each_operator(doc, target, &mut |record| {
@@ -99,11 +99,11 @@ pub fn operators(doc: &Document, target: OpTarget<'_, '_>) -> Result<Vec<OpRecor
     Ok(records)
 }
 
-/// The same as [`operators`], without the vector of entries (diff review of S1-43 part 2, A-C5):
-/// each entry is given to `visit` in order, memory does not grow with the number of operators.
-/// `visit` returned `false`: the pass is stopped, the result is `Ok` (the caller knows the reason).
-/// A truncated token is seen only at the end of the stream: the entries before it are already
-/// given, the result is `Unsupported`, as for [`operators`].
+/// The same as [`operators`], without the vector of entries: each entry is given to `visit` in
+/// order, memory does not grow with the number of operators. `visit` returned `false`: the pass is
+/// stopped, the result is `Ok` (the caller knows the reason). A truncated token is seen only at the
+/// end of the stream: the entries before it are already given, the result is `Unsupported`, as for
+/// [`operators`].
 pub fn each_operator(
     doc: &Document,
     target: OpTarget<'_, '_>,
@@ -289,10 +289,10 @@ pub(crate) enum Lookup<'a> {
     Dict(&'a Dict),
 }
 
-/// Steps of the name lookup through the callers per edit call (security review of part 2, item 4):
-/// a step is one frame of the chain, the result is remembered on every frame passed, so steps are
-/// spent only on new (frame, name) pairs. Beyond that, `Limit`. 2^22 is about 1.5 s of the worst
-/// case (bomb A7 `lookups_through_a_deep_chain`: 2^24 is 5.7 s).
+/// Steps of the name lookup through the callers per edit call: a step is one frame of the chain,
+/// the result is remembered on every frame passed, so steps are spent only on new (frame, name)
+/// pairs. Beyond that, `Limit`. 2^22 is about 1.5 s of the worst case (bomb A7
+/// `lookups_through_a_deep_chain`: 2^24 is 5.7 s).
 const STEPS: u64 = 1 << 22;
 
 /// The counter of lookup steps [`STEPS`] of a call: shared by all frames of the call.
@@ -339,14 +339,14 @@ impl Steps {
 /// The frame of a stream call for the lookup of a resource name, as in the interpreter (`ops.rs`,
 /// `resolve`; decision 2026-11-28): the stream's own `/Resources`; for a bound frame (a pattern
 /// cell, a Type 3 glyph, a soft mask group, an annotation appearance) and for a form without its
-/// own `/Resources` (ISO 32000-2 §7.8.3; decision 2026-12-05, part Ts6 of S1-50, T4) straight the
-/// page resources; then the callers from the nearest one towards the page; behind a bound caller or
-/// a form without its own, the page resources. The page frame has no caller, its resources are the
-/// page resources.
+/// own `/Resources` (ISO 32000-2 §7.8.3) straight the page resources; then the callers from the
+/// nearest one towards the page; behind a bound caller or a form without its own, the page
+/// resources. The page frame has no caller, its resources are the page resources.
+///
 ///
 /// The depth of the chain is at most `Limits::depth` of the interpreter (the nesting of regions),
-/// beyond that `Limit`; the chain is released without recursion (security review of part 2, item
-/// 3).
+/// beyond that `Limit`; the chain is released without recursion.
+///
 pub(crate) struct Frame<'a> {
     pub(crate) resources: Option<Resources<'a>>,
     bound: bool,
@@ -432,7 +432,7 @@ impl<'a> Frame<'a> {
     }
 
     /// Whether the frame looks straight at the page's resources after its own: a bound frame and a
-    /// form without its own `/Resources` (T4 of part Ts6 of S1-50).
+    /// form without its own `/Resources`.
     fn takes_page(&self) -> bool {
         self.bound || self.resources.is_none()
     }
@@ -556,8 +556,8 @@ mod tests {
 
     use super::{Frame, Steps};
 
-    /// A chain of a million frames is released without recursion (security review of part 2, item
-    /// 3): a recursive release would exhaust the stack of the test thread.
+    /// A chain of a million frames is released without recursion: a recursive release would
+    /// exhaust the stack of the test thread.
     #[test]
     fn long_chain_drops_without_recursion() {
         let steps = Steps::new();

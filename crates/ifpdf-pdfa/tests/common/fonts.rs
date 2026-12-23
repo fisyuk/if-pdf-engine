@@ -1,7 +1,7 @@
-//! Font programs of the P3b cases (`pdfa_p3b.rs`; S1-60-P3b, step 2): fixtures of `ifpdf-font`
-//! (Liberation Sans derivatives, SIL OFL 1.1 — `crates/ifpdf-font/tests/fixtures/ OFL.txt`) and the
-//! facts the builders need to make a satisfying file: advance widths, glyph ids of the `cmap`,
-//! `cmap` subtables (OpenType `cmap`, `hmtx`, `hhea`, `head`:
+//! Font programs of the P3b cases (`pdfa_p3b.rs`): fixtures of `ifpdf-font` (Liberation Sans
+//! derivatives, SIL OFL 1.1 — `crates/ifpdf-font/tests/fixtures/ OFL.txt`) and the facts the
+//! builders need to make a satisfying file: advance widths, glyph ids of the `cmap`, `cmap`
+//! subtables (OpenType `cmap`, `hmtx`, `hhea`, `head`:
 //! https://learn.microsoft.com/en-us/typography/opentype/spec/), and PFB segments (Adobe Technical
 //! Note 5040, "Supporting Downloadable PostScript Language Fonts", 3.3).
 

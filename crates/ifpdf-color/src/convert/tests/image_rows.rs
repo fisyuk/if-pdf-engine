@@ -116,9 +116,9 @@ fn into_group(c: &mut Converter<'_>, space: &ColorSpace) {
     c.set_target(Target::Process(group));
 }
 
-/// T4 of S1-302 (D4): the forms of an image's space a fork is made for, and those it is not made
-/// for; a fork made past these conditions answers [`fork::Event`] to a sample whose conversion
-/// leaves a note.
+/// The forms of an image's space a fork is made for, and those it is not made for; a fork made
+/// past these conditions answers [`fork::Event`] to a sample whose conversion leaves a note.
+///
 #[test]
 fn image_fork_forms() {
     let (doc, planes, spaces) = page();
@@ -168,9 +168,9 @@ fn image_fork_forms() {
     assert_eq!(fork.image(&[1.5, 0.4, 0.6], &mut out), Err(fork::Event));
 }
 
-/// T5 of S1-302 (D2): a fork gives the ink, the drawn planes and the marks of the converter it is
-/// of, whatever is in effect there: the exact values, the gray of a mask, the set of the kind of
-/// the object, a link with a file profile into a group.
+/// A fork gives the ink, the drawn planes and the marks of the converter it is of, whatever is in
+/// effect there: the exact values, the gray of a mask, the set of the kind of the object, a link
+/// with a file profile into a group.
 #[test]
 fn image_fork_equals_image() {
     let (doc, planes, spaces) = page();
@@ -257,9 +257,9 @@ fn image_fork_equals_image() {
     assert!(marked);
 }
 
-/// T8 of S1-302 (D3): samples in rows ([`Converter::image_row_begin`]) give the ink, notes, marks,
-/// `spent` and cache of the same samples one by one, with rows of two spaces in turn and a single
-/// call between two rows.
+/// Samples in rows ([`Converter::image_row_begin`]) give the ink, notes, marks, `spent` and cache
+/// of the same samples one by one, with rows of two spaces in turn and a single call between two
+/// rows.
 #[test]
 fn image_row_equals_single_calls() {
     let (doc, planes, spaces) = page();

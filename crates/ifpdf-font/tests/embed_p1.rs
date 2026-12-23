@@ -1,4 +1,4 @@
-//! Font embedding, part 1 — simple fonts (brief S1-58, P1, 'Checks').
+//! Font embedding, part 1 — simple fonts.
 
 mod embed;
 
@@ -12,7 +12,7 @@ const HAMBURG: &str = "(Hamburgefonts) Tj";
 const SANS: &str = "LiberationSans-Regular.ttf";
 const SERIF: &str = "LiberationSerif-Regular.ttf";
 
-/// Tolerances (a), (b) — `measurements.md`, 'Part 1, step 0'.
+//
 #[derive(Clone, Copy, PartialEq)]
 enum Tol {
     /// 0 pixels.
@@ -405,7 +405,7 @@ fn symbolmt_latin_without_tounicode() {
     assert!(!String::from_utf8_lossy(&output).contains("/ToUnicode"));
 }
 
-/// Codes that (1,0) of LiberationSans-Regular leads to GID 0 (`measurements.md` §4).
+/// Codes that (1,0) of LiberationSans-Regular leads to GID 0.
 const WINGDINGS_NOTDEF: [u8; 29] = [
     1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28,
     30, 31, 127, 240,
@@ -673,7 +673,7 @@ fn two_dicts_one_program() {
 }
 
 /// The `bytes` limit counts programs after the merge (T16): 30 identical dictionaries at a limit of
-/// two programs — one program, not a refusal (diff review P1, S1).
+/// two programs — one program, not a refusal.
 #[test]
 fn identical_dicts_count_once() {
     let font = "<< /Type /Font /Subtype /TrueType /BaseFont /Arial >>".to_string();
@@ -818,8 +818,8 @@ fn determinism_two_processes() {
     assert_eq!(report.embedded.len(), 8);
 }
 
-/// An empty `PDFE_VERAPDF` — no veraPDF: (e) is skipped with a line, no panic (diff review P1,
-/// Sr1). The variable is set for the test's child process.
+/// An empty `PDFE_VERAPDF` — no veraPDF: (e) is skipped with a line, no panic. The variable is
+/// set for the test's child process.
 #[test]
 fn empty_verapdf_skips() {
     if std::env::var_os("S158_VERA_CHILD").is_some() {
@@ -842,7 +842,7 @@ fn empty_verapdf_skips() {
 
 /// The font dictionary is a stream (the render reads a stream's dictionary): editing the dictionary
 /// is impossible — a `transform.embed_pdf` refusal, the document as before, not a program without a
-/// dictionary (diff review P1, M6).
+/// dictionary.
 #[test]
 fn stream_font_is_error() {
     let input = pdf(
@@ -901,8 +901,8 @@ fn bombs() {
     assert_eq!(unique.len(), 10_000);
     // One font on 10 000 pages: one program, the time is linear (no more than 30 × the time of 1
     // 000 pages: a quadratic growth would give 100 ×). The times are the least of five
-    // wall-clock samples each, the sizes taking turns (brief S1-106); this crate has no thread
-    // CPU clock (`ifpdf-cos` `tests/cpu_time` needs `libc` or `windows-sys`).
+    // wall-clock samples each, the sizes taking turns; this crate has no thread CPU clock
+    // (`ifpdf-cos` `tests/cpu_time` needs `libc` or `windows-sys`).
     let font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
     let inputs = [1_000, 10_000].map(|n| pages(n, font, "BT /F1 24 Tf 10 100 Td (Ham) Tj ET"));
     let mut took = [f64::INFINITY; 2];
@@ -922,11 +922,11 @@ fn bombs() {
     assert!(took[1] <= 30.0 * took[0] + 0.5, "time {took:?}");
 }
 
-/// T6 (brief S1-109, D4): `tt_unk` of the measure `s1109_font`, a font read as not embedded
-/// although its descriptor has a `/FontFile2` key, a state embedding had not met. The written
-/// descriptor has exactly one font program, the embedded one, and it decodes to a font with the
-/// glyph of a shown code. Catches a descriptor left with the undecodable stream beside or instead
-/// of the new one.
+/// The written descriptor has exactly one font program, the embedded one, and it decodes to a
+/// font with the glyph of a shown code. Catches a descriptor left with the undecodable stream
+/// beside or instead of the new one.
+///
+///
 #[test]
 fn undecodable_program_is_replaced_by_the_embedded_one() {
     let data = "not a font program ".repeat(20);

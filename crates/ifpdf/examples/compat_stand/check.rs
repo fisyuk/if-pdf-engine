@@ -1,6 +1,6 @@
-//! The S1-47 P6a compatibility stand (brief P6a, items 2, 3, 5): reading the output without
-//! unpacking pixels, the `pdfwrite` page-painted flag, the corpus sample selection. Shared by the
-//! example `compat_stand`, the tests `compat_stand` and `callers` (`#[path]`).
+//! Reading the output without unpacking pixels, the `pdfwrite` page-painted flag, the corpus
+//! sample selection. Shared by the example `compat_stand`, the tests `compat_stand` and `callers`
+//! (`#[path]`).
 #![allow(dead_code)]
 
 use ifpdf_model::{Bytes, Document};
@@ -21,7 +21,7 @@ pub enum Kind {
     Null,
 }
 
-/// Device → output extension and format (brief P6a, item 2). Outside the table — `None`.
+/// Device → output extension and format. Outside the table — `None`.
 pub fn device_kind(device: &str) -> Option<(&'static str, Kind)> {
     Some(match device {
         "png16m" | "pngalpha" | "png16malpha" | "pnggray" | "pngmono" | "pngmonod" => {
@@ -96,7 +96,7 @@ fn jpeg(b: &[u8]) -> Option<(u32, u32)> {
 /// TIFF: tags 256, 257 of every IFD of the chain, `II` and `MM`; classic TIFF (signature 42) and
 /// BigTIFF (signature 43: 8-byte offsets, the IFD entry count is 8 bytes, an entry — 20 bytes, type
 /// 16 — LONG8; https://www.awaresystems.be/imaging/tiff/bigtiff.html). Our `tiffsep` at 60 008 × 60
-/// 008 writes BigTIFF (measured, `measurements.md`, P6b, decision 3).
+/// 008 writes BigTIFF (measured).
 fn tiff(b: &[u8]) -> Option<Vec<(u32, u32)>> {
     let le = match b.get(..2)? {
         b"II" => true,
@@ -246,7 +246,7 @@ pub struct Sheet {
 }
 
 impl Sheet {
-    /// Equal within 0.01 pt (brief P6a, item 5).
+    /// Equal within 0.01 pt.
     pub fn near(&self, o: &Sheet) -> bool {
         self.rotate == o.rotate
             && (self.unit - o.unit).abs() <= 1e-6
@@ -290,7 +290,7 @@ pub fn sheets(bytes: &[u8]) -> Option<Vec<Sheet>> {
 }
 
 /// Whether the page has painting: the content has an operator other than `q`, `Q`, `cm`
-/// (brief P6a, item 5; measurement G). By page; `None` — not readable.
+/// (measurement G). By page; `None` — not readable.
 pub fn drawing(bytes: &[u8]) -> Option<Vec<bool>> {
     let doc = open(bytes)?;
     let mut out = Vec::new();
@@ -368,12 +368,12 @@ pub fn draws(b: &[u8]) -> bool {
     false
 }
 
-/// The corpus sample (brief P6a, item 3).
+/// The corpus sample.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Set {
-    /// `corpus-private/web`: `*.pdf` case-insensitive.
+    /// `*.pdf` case-insensitive.
     Web,
-    /// `corpus-private/prod`: names `bN-NN.pdf`.
+    /// Names `bN-NN.pdf`.
     Prod,
 }
 
@@ -408,8 +408,8 @@ pub fn select(set: Set, paths: &[String], step: usize) -> Vec<String> {
 /// readable.
 pub type Out = (String, Option<Vec<(u32, u32)>>);
 
-/// Spot-ink plates on a page for gs without `-dMaxSpots`: no more than 10 (`docs/FACTS.md`,
-/// `tiffsep` spot inks, measurement of S1-13).
+/// Spot-ink plates on a page for gs without `-dMaxSpots`: no more than 10.
+///
 pub const GS_SPOTS: usize = 10;
 
 /// The `tiffsep` process plates.
@@ -430,11 +430,11 @@ fn plate<'a>(name: &'a str, all: &[&'a str]) -> Option<(&'a str, &'a str)> {
         .map(|(page, _, ink)| (page, ink))
 }
 
-/// The class 'spots over 10' (the coordinator's decision, `stop.md` P6a; `design.md`, the line
-/// `-dMaxSpots`): gs without `-dMaxSpots` writes 10 spot-ink plates on a page, we write all
-/// (principle 4). True if gs's names are a strict subset of ours; each extra file of ours is a
-/// spot-ink plate of a page for which gs wrote exactly [`GS_SPOTS`] spot-ink plates; the shared
-/// files are equal by frames and W × H.
+/// The class 'spots over 10': gs without `-dMaxSpots` writes 10 spot-ink plates on a page, we
+/// write all (principle 4). True if gs's names are a strict subset of ours; each extra file of
+/// ours is a spot-ink plate of a page for which gs wrote exactly [`GS_SPOTS`] spot-ink plates;
+/// the shared files are equal by frames and W × H.
+///
 pub fn spots_over_ten(gs: &[Out], ours: &[Out]) -> bool {
     let theirs: Vec<&str> = gs.iter().map(|f| f.0.as_str()).collect();
     let mine: Vec<&str> = ours.iter().map(|f| f.0.as_str()).collect();
@@ -461,15 +461,15 @@ pub fn spots_over_ten(gs: &[Out], ours: &[Out]) -> bool {
         })
 }
 
-/// The codes of the K11 column 'render not ready / limit' (the coordinator's decision, `stop.md`
-/// P6a, the second one): an explicit refusal with `Error:` and code 1 — not silently another
-/// output.
+/// The codes of the K11 column 'render not ready / limit': an explicit refusal with `Error:` and
+/// code 1 — not silently another output.
+///
 pub const GAP_CODES: [&str; 2] = ["render.not_ready", "pdf.limit"];
 
-/// The K11 column 'render not ready / limit': gs gave an output (`gs_gave`, brief item 5), we have
-/// code 1 with a code `err` from [`GAP_CODES`], and the 'Expectation' column of the row (`column`)
-/// does not contain that code. The result — our code; otherwise `None`: a code from the column is
-/// outcome (b), another code 1 with a gs output is 'red'.
+/// The K11 column 'render not ready / limit': gs gave an output (`gs_gave`), we have code 1 with a
+/// code `err` from [`GAP_CODES`], and the 'Expectation' column of the row (`column`) does not
+/// contain that code. The result — our code; otherwise `None`: a code from the column is outcome
+/// (b), another code 1 with a gs output is 'red'.
 pub fn render_gap(
     gs_gave: bool,
     code: Option<i64>,
@@ -486,31 +486,31 @@ pub fn render_gap(
 /// not 'red'.
 pub const SPOTS: &str = "плашки сверх 10";
 
-/// The codes of the K11 column 'reader refusal' (coordinator's decision 1, `stop.md` P6b,
-/// `ea4a5dc1`): our reader refusal on the input with a gs output is not 'red', but its own column
-/// with a count.
+/// The codes of the K11 column 'reader refusal': our reader refusal on the input with a gs output
+/// is not 'red', but its own column with a count.
+///
 pub const READER_CODES: [&str; 1] = ["pdf.unsupported"];
 
 /// The K11 column 'reader refusal'.
 pub const READER: &str = "отказ читателя";
 
-/// The class 'gs default rotation' (coordinator's decision 4, `stop.md` P6b): the boxes and
-/// `/UserUnit` are equal, our `/Rotate` is 0, gs has another — the `-dAutoRotatePages` heuristic of
-/// gs `pdfwrite`; with `-dAutoRotatePages=/None` in the line the class disappears (measured
-/// `measurements.md`, P6b). With equal boxes the input's `/Rotate` is 0 (gs moves it into the
-/// boxes), so our non-0 is our error, not a class (diff review P6b, item 2).
+/// The class 'gs default rotation': the boxes and `/UserUnit` are equal, our `/Rotate` is 0, gs has
+/// another — the `-dAutoRotatePages` heuristic of gs `pdfwrite`; with `-dAutoRotatePages=/None` in
+/// the line the class disappears. With equal boxes the input's `/Rotate` is 0 (gs moves it into the
+/// boxes), so our non-0 is our error, not a class.
+///
 pub const ROT_AUTO: &str = "поворот gs по умолчанию";
 
 /// The class 'the input's `/Rotate` in gs's boxes': we have the input's `/Rotate` (principle 1), gs
 /// moves the rotation into the page — gs's boxes are rotated (at 90 and 270 W and H swap), its
-/// `/Rotate` is 0, without `/None` — any (measured `measurements.md`, P6b; the `-h` help).
+/// `/Rotate` is 0, without `/None` — any (the `-h` help).
 pub const ROT_INPUT: &str = "/Rotate входа в боксах у gs";
 
-/// The K11 column of the class [`ROT_AUTO`] (coordinator's decision 4).
+/// The K11 column of the class [`ROT_AUTO`].
 pub const ROTATION: &str = "поворот gs по умолчанию";
 
-/// The K11 column of the class [`ROT_INPUT`] — a deliberate difference from the `-h` help (diff
-/// review P6b, item 5): the premise of decision 4 does not hold for the class.
+/// The K11 column of the class [`ROT_INPUT`] — a deliberate difference from the `-h` help: the
+/// premise of decision 4 does not hold for the class.
 pub const ROTATE_INPUT: &str = "/Rotate входа (справка -h)";
 
 /// The `pdfwrite` page rotation class (`ours`, `gs` — in page-number order) or `None`:
@@ -561,8 +561,8 @@ pub fn rotation(ours: &[Sheet], gs: &[Sheet], explicit: bool) -> Option<&'static
     }
 }
 
-/// The outcome of a caller pair in K11 (brief, 'Checks', K11; the columns — the coordinator's
-/// decisions from `stop.md` P6a).
+/// The outcome of a caller pair in K11.
+///
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum K11 {
     /// (a): both code 0, no divergence by item 5.
@@ -622,15 +622,15 @@ pub fn outcome(
     }
 }
 
-/// Causes of the `render.not_ready` refusal from our stderr. The line is the first `Error:
-/// render.not_ready: <input>: page <N>: <task>: <feature>, … [(<kinds>)]; …` (`ifpdf-render`,
-/// `Error::NotReady`; the place `<input>: page <N>: ` may be absent), ending with
-/// `ifpdf_render::DRAFT_HINT` since S1-255. The result is the pairs [task, feature] in order
-/// without repeats: the whole task (`not supported yet`; in logs before S1-255 the label,
-/// `R10 (S1-20, step 5)`; with its subject, `not supported yet: tiling pattern`), the feature
-/// without the kind in brackets (brief P6b, item 2); a group with kinds only (`not repaired:
-/// (<kinds>)`, S1-255 I10) gives the pair [task, "(<kinds>)"]. `None`: there is no line or it does
-/// not parse.
+/// Causes of the `render.not_ready` refusal from our stderr. The result is the pairs [task,
+/// feature] in order without repeats: the whole task (`not supported yet`; with its subject, `not
+/// supported yet: tiling pattern`), the feature without the kind in brackets; a group with kinds
+/// only (`not repaired: (<kinds>)`) gives the pair [task, "(<kinds>)"]. `None`: there is no line
+/// or it does not parse.
+///
+///
+///
+///
 pub fn not_ready_causes(stderr: &str) -> Option<Vec<(String, String)>> {
     let line = stderr
         .lines()
@@ -703,8 +703,8 @@ pub fn not_ready_causes(stderr: &str) -> Option<Vec<(String, String)>> {
     }
 }
 
-/// Our `error` record (brief P6b, item 2): the first `Error: …` line of stderr as a whole, the
-/// input path `input` replaced by `<in>`; `None`: there is no line.
+/// Our `error` record: the first `Error: …` line of stderr as a whole, the input path `input`
+/// replaced by `<in>`; `None`: there is no line.
 pub fn error_line(stderr: &str, input: &str) -> Option<String> {
     let line = stderr.lines().find(|l| l.starts_with("Error: "))?;
     Some(if input.is_empty() {
@@ -743,8 +743,8 @@ pub fn detail(error: &str) -> String {
     rest[..end].to_owned()
 }
 
-/// A `%8.5f` number in units of 10⁻⁵ without `f64` (brief P6b, item 2): digits, a point, exactly
-/// five digits; otherwise `None`.
+/// A `%8.5f` number in units of 10⁻⁵ without `f64`: digits, a point, exactly five digits;
+/// otherwise `None`.
 pub fn fixed5(text: &str) -> Option<i64> {
     let (int, frac) = text.split_once('.')?;
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
@@ -754,9 +754,9 @@ pub fn fixed5(text: &str) -> Option<i64> {
     Some(int.parse::<i64>().ok()? * 100_000 + frac.parse::<i64>().ok()?)
 }
 
-/// `cov` of the `inkcov`, `ink_cov` output (brief P6b, item 2): per page line, C, M, Y, K in
-/// units of 10⁻⁵. A page line: its first four words are read by [`fixed5`]; other
-/// lines are skipped.
+/// `cov` of the `inkcov`, `ink_cov` output: per page line, C, M, Y, K in units of 10⁻⁵. A
+/// page line: its first four words are read by [`fixed5`]; other lines are skipped.
+///
 pub fn cov(stdout: &str) -> Vec<[i64; 4]> {
     stdout
         .lines()

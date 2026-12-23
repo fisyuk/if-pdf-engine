@@ -1,5 +1,5 @@
-//! Writing values (brief S1-25, R5, A2): write → parse → equality; the kind of tokens; the line
-//! length; the `Dict` API and `Real::new`.
+//! Writing values: write → parse → equality; the kind of tokens; the line length; the `Dict`
+//! API and `Real::new`.
 use super::*;
 use crate::error::{ErrorKind, Limits};
 use crate::lexer::Lexer;

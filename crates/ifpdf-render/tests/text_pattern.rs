@@ -1,6 +1,6 @@
-//! Text with a pattern (brief S1-73 P2): relations without gs on the scenes of
-//! `docs/tasks/S1-73/method/s173_p2.py` (`tests/fixtures/s173_p2/`; Helvetica 60 pt, 'HH', `3 w`;
-//! Ph is an axial shading pattern with C 0 → 1 along x 0…200, and C > 0 everywhere at the text).
+//
+//
+//
 
 mod common;
 
@@ -168,10 +168,10 @@ fn empty_show_takes_no_tiles_of_later_path() {
 
 /// T6, a limitation: one area per show. f5 (`TK` false, glyph overlap, `CA` 0.5, stroke Ps) outside
 /// the gs mode: by §9.3.8 the glyphs are separate objects and the overlap accumulates (so in the
-/// solid twin f4), but the engine, like gs (the table of the S1-73 P2 brief: C 1 744 at f1–f6,
-/// overlap not accumulated), gives one area per show: f5 is byte for byte equal to itself in the gs
-/// mode and to f2 (`TK` true), cyan as a single value. 72 and 300 ppi. The 'For QUEUE' line is the
-/// model of the record.
+/// solid twin f4), but the engine, like gs (C 1 744 at f1–f6, overlap not accumulated), gives one
+/// area per show: f5 is byte for byte equal to itself in the gs mode and to f2 (`TK` true), cyan as
+/// a single value. 72 and 300 ppi. An open item is the model of the record.
+///
 #[test]
 fn tiling_stroke_no_knockout_one_region_per_show() {
     let values = |r: &Rendered| {
@@ -241,10 +241,10 @@ fn shading_fill_of_fill_stroke_text_draws() {
 }
 
 /// An 8 x 8 checker image mask painted with a CMYK axial shading pattern (ISO 32000-2 §8.9.6.2:
-/// an image mask is painted with the current fill colour, a pattern included; brief S1-252, I2)
-/// equals its twin, the same pattern filling as `re` rectangles the 32 cells the mask paints
-/// (sample 0 paints, the default `/Decode` [0 1]; row 0 at the top), within 1 on every plate. A
-/// region of the whole image rectangle, or the mask read with the other `/Decode`, misses it.
+/// an image mask is painted with the current fill colour, a pattern included) equals its twin,
+/// the same pattern filling as `re` rectangles the 32 cells the mask paints (sample 0 paints,
+/// the default `/Decode` [0 1]; row 0 at the top), within 1 on every plate. A region of the
+/// whole image rectangle, or the mask read with the other `/Decode`, misses it.
 #[test]
 fn stencil_by_shading_equals_its_cells() {
     let pattern = b"<< /PatternType 2 /Shading << /ShadingType 2 /ColorSpace /DeviceCMYK \
@@ -318,8 +318,8 @@ fn fill_stroke_gs_mode_is_gs() {
         "f6_shade_nk",
         "b2_tile",
         "b4_tiles",
-        // `Tr` 2 in the implicit group with a pattern part (brief S1-85, check 2): d4, d6
-        // (shading), t2 (tiling stroke), t3 (tiling fill) of `tests/fixtures/s185/`.
+        // `Tr` 2 in the implicit group with a pattern part: d4, d6 (shading), t2 (tiling
+        // stroke), t3 (tiling fill) of `tests/fixtures/s185/`.
         "d4_shade_ca2",
         "d6_shfill_ca",
         "s185/t2",

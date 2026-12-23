@@ -1,10 +1,10 @@
-//! The CMYK composite and alpha from plates (brief S1-21, R5 items 2 and 6) and simple antialiasing
-//! by averaging k × k blocks (R6) of the k × ppi raster. With `render.resolution` the raster is k
-//! times that resolution on each axis.
+//! The CMYK composite and alpha from plates and simple antialiasing by averaging k × k blocks (R6)
+//! of the k × ppi raster. With `render.resolution` the raster is k times that resolution on each
+//! axis.
 //!
 //! The module is self-contained — only `ifpdf_render`, `ifpdf_plates`, `ifpdf_model` and
 //! `ifpdf_host`: the tests of `ifpdf-render` include it as is (`#[path]`) and compare the preview
-//! composite with the `tiffsep` composite on inputs A2 and A3 (brief, A4).
+//! composite with the `tiffsep` composite on inputs A2 and A3.
 
 use std::ops::Range;
 use std::sync::{Mutex, PoisonError};
@@ -34,10 +34,10 @@ pub struct Composed {
     /// C, M, Y, K per pixel, rows top to bottom: the composite on paper.
     pub cmyk: Vec<u8>,
     /// The composite over the painted subpixels is the colour of the transparent background (R5
-    /// item 6; diff review of part 3, C2): each plane is ⌊(Σ + n/2) / n⌋ over the n subpixels of
-    /// the block where at least one plane is > 0, and 0 when n = 0. PNG stores the alpha
-    /// unassociated (W3C PNG, 3rd ed., §6.2): the pixel colour is the colour of the ink, not of the
-    /// ink on paper. `None` means a white background.
+    /// item 6): each plane is ⌊(Σ + n/2) / n⌋ over the n subpixels of the block where at least one
+    /// plane is > 0, and 0 when n = 0. PNG stores the alpha unassociated (W3C PNG, 3rd ed., §6.2):
+    /// the pixel colour is the colour of the ink, not of the ink on paper. `None` means a white
+    /// background.
     pub ink: Option<Vec<u8>>,
     /// The share of subpixels where at least one plane is > 0 (R5 item 6); `None` means a white
     /// background.
@@ -62,8 +62,8 @@ fn source_row(h: u32, k: usize, d: i64, i: usize, j: usize) -> Option<usize> {
         .flatten()
 }
 
-/// A plane sample in the block sums: at 16 bit it is cv ≫ 8, as with 8-bit plates
-/// (`research/23` §5.5).
+/// A plane sample in the block sums: at 16 bit it is cv ≫ 8, as with 8-bit
+/// plates.
 trait Value: Copy {
     fn value(self) -> u8;
 }
@@ -282,8 +282,8 @@ pub fn compose(plates: &Plates, k: u8, out_w: u32, out_h: u32, alpha: bool) -> C
     compose_polled(plates, k, out_w, out_h, alpha, &ifpdf_host::Cancel::new())
 }
 
-/// [`compose`] polling the cancel flag of the run once per preview row (brief S1-174, D4 item 4):
-/// once it is set, no more rows are combined, and the caller's result is `render.cancelled`.
+/// [`compose`] polling the cancel flag of the run once per preview row: once it is set, no more
+/// rows are combined, and the caller's result is `render.cancelled`.
 pub(crate) fn compose_polled(
     plates: &Plates,
     k: u8,
@@ -298,9 +298,9 @@ pub(crate) fn compose_polled(
     composer.finish()
 }
 
-/// Where [`Composer`] puts the preview rows (brief S1-181 P1, step 4): whole-page buffers
-/// ([`Whole`], for [`compose`] and the preview) or a consumer that takes each finished row and
-/// keeps no whole composite.
+/// Where [`Composer`] puts the preview rows: whole-page buffers ([`Whole`], for [`compose`]
+/// and the preview) or a consumer that takes each finished row and keeps no whole composite.
+///
 pub trait Out {
     /// The buffers of preview row `i`: C, M, Y, K (4·w bytes) and, with alpha, the composite over
     /// the painted subpixels (4·w) and the alpha (w). The composer overwrites every byte of them.
@@ -309,9 +309,9 @@ pub trait Out {
     /// Row `i` is complete in the buffers of [`Out::row`]; rows come in order, each once.
     fn done(&mut self, i: usize);
 
-    /// The consumer takes the averaged plane rows ([`Out::planes`]) instead of the composite rows
-    /// (brief S1-190, step 2): then [`Out::row`] and [`Out::done`] are never called, and no
-    /// composite, ink composite or alpha is built.
+    /// The consumer takes the averaged plane rows ([`Out::planes`]) instead of the composite
+    /// rows: then [`Out::row`] and [`Out::done`] are never called, and no composite, ink
+    /// composite or alpha is built.
     const PLANES: bool = false;
 
     /// With [`Out::PLANES`], the buffers of the output rows `rows`, cut into runs of `run` rows
@@ -357,8 +357,8 @@ impl Out for Whole {
 }
 
 /// Rows `from..to` of a raster `width` samples wide, copied from `parts` (each with its first
-/// row), which hold them in row order (brief S1-234 P1, D1 (c)): the planes, names and shared
-/// buffer of the first part.
+/// row), which hold them in row order: the planes, names and shared buffer of the first part.
+///
 fn copy_rows(parts: &[(usize, &Plates)], from: usize, to: usize, width: u32) -> Plates {
     let Some((_, head)) = parts.first() else {
         return Plates {
@@ -440,10 +440,10 @@ fn copy_rows(parts: &[(usize, &Plates)], from: usize, to: usize, width: u32) -> 
     }
 }
 
-/// Streaming composite (brief S1-36, step 12): the rows of the k × ppi raster arrive by render
-/// passes ([`Composer::feed`]), a preview row is combined as soon as all its raster rows have
-/// arrived — the same bytes as [`compose`] over the whole page. Only the tail of a pass is kept —
-/// the rows the next preview row needs. The rows go to `O` ([`Out`]).
+/// Streaming composite: the rows of the k × ppi raster arrive by render passes
+/// ([`Composer::feed`]), a preview row is combined as soon as all its raster rows have arrived —
+/// the same bytes as [`compose`] over the whole page. Only the tail of a pass is kept — the rows
+/// the next preview row needs. The rows go to `O` ([`Out`]).
 pub struct Composer<O: Out = Whole> {
     k: usize,
     w: u32,
@@ -467,8 +467,8 @@ pub struct Composer<O: Out = Whole> {
     /// arrived and are not averaged yet, first the tail of the group before; and its bytes.
     open: Vec<(usize, Plates)>,
     open_bytes: usize,
-    /// The cancel flag of the run (brief S1-174, D4 item 4): polled once per preview row; once it
-    /// is set, no more rows are combined, and the caller's result is `render.cancelled`.
+    /// The cancel flag of the run: polled once per preview row; once it is set, no more rows are
+    /// combined, and the caller's result is `render.cancelled`.
     cancel: ifpdf_host::Cancel,
 }
 
@@ -500,8 +500,8 @@ impl Composer {
 }
 
 impl<O: Out> Composer<O> {
-    /// The page composer handing its rows to `out` (brief S1-181 P1, step 4); the arguments are
-    /// those of [`Composer::new`].
+    /// The page composer handing its rows to `out`; the arguments are those of
+    /// [`Composer::new`].
     pub fn with_out(
         head: &Plates,
         h: u32,
@@ -556,7 +556,7 @@ impl<O: Out> Composer<O> {
         self
     }
 
-    /// The composer polling `cancel` (brief S1-174, D4 item 4).
+    /// The composer polling `cancel`.
     pub(crate) fn with_cancel(mut self, cancel: ifpdf_host::Cancel) -> Composer<O> {
         self.cancel = cancel;
         self
@@ -564,10 +564,10 @@ impl<O: Out> Composer<O> {
 
     /// Raster rows from `y0` (in row order): all preview rows whose raster rows have arrived are
     /// combined; the tail the next preview row needs is kept until the next call. A chunk is
-    /// never appended to the tail (brief S1-234 P1, D1 (c)): a preview row whose raster rows
-    /// straddle the tail and the chunk is combined from a copy of only those rows, the others from
-    /// the chunk itself, and the new tail is a copy of the rows the next preview row needs. With
-    /// [`Out::PLANES`] the same is done for a group of chunks ([`Composer::with_threads`]).
+    /// never appended to the tail: a preview row whose raster rows straddle the tail and the chunk
+    /// is combined from a copy of only those rows, the others from the chunk itself, and the new
+    /// tail is a copy of the rows the next preview row needs. With [`Out::PLANES`] the same is
+    /// done for a group of chunks ([`Composer::with_threads`]).
     pub fn feed(&mut self, y0: u32, rows: Plates) {
         let at = y0 as usize;
         if O::PLANES {
@@ -770,7 +770,7 @@ impl<O: Out> Composer<O> {
         if workers == 1 {
             work();
         } else {
-            // The helpers take the calling thread's priority class (brief S1-220).
+            // The helpers take the calling thread's priority class.
             let class = ifpdf_host::ThreadClass::current();
             let helper = || {
                 class.apply();

@@ -65,7 +65,7 @@ impl Meter {
 }
 
 /// What flattening counts, before it makes the points: the meter's points, and for an edges
-/// query its work, steps and chords weighed apart (brief S1-260).
+/// query its work, steps and chords weighed apart.
 pub(crate) trait Tally {
     /// `n` steps of a curve within the working box.
     fn steps(&mut self, n: u64) -> Result<(), Error>;
@@ -330,9 +330,9 @@ mod tests {
         }
     }
 
-    /// T2 `flatten_bound` (brief S1-253): every sample of each curve lies within `t` of its
-    /// polyline, and the count of segments is D6's bound; a curve with a control point 10^12 pt
-    /// away and no working box takes 2^20 steps and is capped.
+    /// T2 `flatten_bound`: every sample of each curve lies within `t` of its polyline, and the
+    /// count of segments is D6's bound; a curve with a control point 10^12 pt away and no
+    /// working box takes 2^20 steps and is capped.
     #[test]
     fn flatten_bound() {
         let t = 0.1;

@@ -1,10 +1,10 @@
-//! The 1-bit image of the gray path (brief S1-78 P5b, decisions 2, 5, 6): the halftone of the
-//! 8-bit gray page image (the pixels `tiffgray` writes, with or without the print proof) and
-//! its files through the `ifpdf_plates` 1-bit writers.
+//! The 1-bit image of the gray path: the halftone of the 8-bit gray page image (the pixels
+//! `tiffgray` writes, with or without the print proof) and its files through the
+//! `ifpdf_plates` 1-bit writers.
 //!
 //! - [`Halftone::Screen`] (`pbmraw`, `pngmono`): the default gray screen at the render
 //!   resolution, built once per run by the caller; on the device path it screens the 16-bit
-//!   [`ScreenPage`] instead (brief S1-136 P1, D2);
+//!   [`ScreenPage`] instead;
 //! - [`Halftone::Diffuse`] (`pngmonod`, `tiffscaled`): the error diffusion of the plain sums of
 //!   the N × N blocks of the full-size image (the mean of [`Image::downscale`] never runs before
 //!   it); the right and bottom remainders are dropped.
@@ -104,9 +104,9 @@ impl Image {
     }
 }
 
-/// The screen input of `pbmraw` and `pngmono` (brief S1-136 P1, D2; [`crate::screen_page`]): per
-/// pixel the 16-bit value `w` the default screen takes (`research/35` §1.5 step 1), 65535 is
-/// white, rows top to bottom; not a 16-bit gray image.
+/// The screen input of `pbmraw` and `pngmono` ([`crate::screen_page`]): per pixel the 16-bit
+/// value `w` the default screen takes, 65535 is white, rows top to bottom; not a 16-bit gray
+/// image.
 #[derive(Clone, Debug)]
 pub struct ScreenPage {
     pub width: u32,

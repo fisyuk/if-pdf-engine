@@ -1,7 +1,7 @@
-//! A9 (brief S1-18): robustness of font programs. Five R15 programs — TrueType, Type 1, CFF,
-//! OpenType-CFF, CID-CFF: all prefixes up to 4 KiB and beyond with a step of 509 bytes, 5 000 byte
-//! replacements — through `Fonts` up to the glyph raster. Any outcome (`Ok` or a refusal), but
-//! without a panic or a process crash.
+//! Robustness of font programs. Five R15 programs — TrueType, Type 1, CFF, OpenType-CFF, CID-CFF:
+//! all prefixes up to 4 KiB and beyond with a step of 509 bytes, 5 000 byte replacements — through
+//! `Fonts` up to the glyph raster. Any outcome (`Ok` or a refusal), but without a panic or a
+//! process crash.
 //!
 //!     cargo test --release -p ifpdf-font --test robust -- --ignored
 

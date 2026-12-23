@@ -1,8 +1,8 @@
-//! In-place transformations of a document (brief S1-52, `docs/tasks/S1-52/design.md`): conversion
-//! of colour to the CMYK of the output condition; only the converted colours change, the rest is
-//! kept byte for
-//! byte (principles 1, 5, 6). The API is in `design.md`, 'API'; `run` prepares on `&Document` and
-//! writes with one `commit` (T14).
+//! In-place transformations of a document: conversion of colour to the CMYK of the output
+//! condition; only the converted colours change, the rest is kept byte for byte (principles 1, 5,
+//! 6). `run` prepares on `&Document` and writes with one `commit` (T14).
+//!
+//!
 //!
 //! # Examples
 //!
@@ -69,8 +69,8 @@ pub use ifpdf_color::{KeepBlack, KeepCmyk, KeepGray, KeepRgb};
 /// The inks step's options ([`Plan::inks`]), for callers without `ifpdf-inks` of their own.
 pub use ifpdf_inks::Convert as InksConvert;
 pub use inks::Inks;
-/// The 'profile = P' rule (T3) — for the census and the stand (brief P1g, step 2a); outside the
-/// 'API'.
+/// The 'profile = P' rule (T3) — for the census and the stand; outside the 'API'.
+///
 #[doc(hidden)]
 pub use pass::same_profile;
 pub use plan::{

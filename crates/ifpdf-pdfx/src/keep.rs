@@ -1,5 +1,5 @@
-//! Maintenance (T31) and removal (T35) of a PDF/X claim in a transaction of the mechanism (brief
-//! S1-53, P2b).
+//! Maintenance (T31) and removal (T35) of a PDF/X claim in a transaction of the mechanism.
+//!
 //!
 //! Reading is only through `Batch`: with two claims the second call sees the edits of the first.
 //! Only the properties and keys that already exist are written; the XMP packet is edited in place
@@ -70,7 +70,7 @@ fn parse(bytes: &[u8], id: ObjId) -> Result<Packet, Error> {
     Ok(packet)
 }
 
-/// Where a reference chain read through `batch` ends (ISO 32000-2 §7.3.10; S1-144 P1).
+/// Where a reference chain read through `batch` ends (ISO 32000-2 §7.3.10).
 enum Reached {
     /// The object at the chain's end, whose value is no reference: its id and value, `None` for an
     /// undefined object.
@@ -80,10 +80,10 @@ enum Reached {
 }
 
 /// Follow the reference to `id` past a reference chain, objects whose value is a reference (ISO
-/// 32000-2 §7.3.10; S1-144 P1), by the walk rule of the document model (`Document::follow`) over
-/// `Batch::get`, so the edits of the transaction count: while the object's value is a reference, go
-/// to it; stop at an object whose value is no reference, an undefined object or an object met a
-/// second time (a loop). A failed read is its error, with the object whose read failed.
+/// 32000-2 §7.3.10), by the walk rule of the document model (`Document::follow`) over `Batch::get`,
+/// so the edits of the transaction count: while the object's value is a reference, go to it; stop
+/// at an object whose value is no reference, an undefined object or an object met a second time (a
+/// loop). A failed read is its error, with the object whose read failed.
 fn follow(batch: &Batch<'_>, id: ObjId) -> Result<Reached, (ObjId, ifpdf_model::Error)> {
     let mut met = BTreeSet::new();
     let mut at = id;
@@ -102,9 +102,9 @@ fn follow(batch: &Batch<'_>, id: ObjId) -> Result<Reached, (ObjId, ifpdf_model::
 /// The catalog XMP packet. The catalog is not read — a refusal. No key, `null` or a reference to a
 /// missing object — `None`; not a stream, a read or decompression error, an image filter, an
 /// unparseable packet — `Some(Err(…))`: maintenance refuses, removal leaves the packet alone (P2v).
-/// `/Metadata` is read past a reference chain ([`follow`]; ISO 32000-2 §7.3.10, S1-144 P1): the
-/// packet is the stream at the chain's end, a `null` or undefined end is `None`, a chain that loops
-/// is `Some(Err(…))` at the catalog; the links are not touched.
+/// `/Metadata` is read past a reference chain ([`follow`]; ISO 32000-2 §7.3.10): the packet is the
+/// stream at the chain's end, a `null` or undefined end is `None`, a chain that loops is
+/// `Some(Err(…))` at the catalog; the links are not touched.
 pub(crate) fn metadata(batch: &Batch<'_>) -> Result<Option<Result<Metadata, Error>>, Error> {
     let store = batch.store();
     let root = store
@@ -171,9 +171,9 @@ fn packet(
     }))
 }
 
-/// Write the edited packet (item 7 of the brief): bytes unchanged — nothing; otherwise parse anew
-/// and the stream as `StreamData::Encoded` without `/Filter`, `/DecodeParms`, `/DL`, `/Length` —
-/// the write puts it as is.
+/// Write the edited packet: bytes unchanged — nothing; otherwise parse anew and the stream as
+/// `StreamData::Encoded` without `/Filter`, `/DecodeParms`, `/DL`, `/Length` — the write puts it
+/// as is.
 pub(crate) fn write(
     batch: &mut Batch<'_>,
     metadata: &Metadata,
@@ -247,8 +247,8 @@ pub(crate) fn put_info(
 }
 
 /// The value of an `/Info` key with dereferencing past a reference chain ([`follow`]; ISO 32000-2
-/// §7.3.10, S1-144 P1): the value of the object at the chain's end; an undefined end and a chain
-/// that loops — `None`, as the check reads them (no text).
+/// §7.3.10): the value of the object at the chain's end; an undefined end and a chain that loops
+/// — `None`, as the check reads them (no text).
 pub(crate) fn resolved(batch: &Batch<'_>, value: Option<&Object>) -> Result<Option<Object>, Error> {
     match value {
         Some(Object::Ref(id)) => match follow(batch, *id) {
@@ -263,7 +263,7 @@ pub(crate) fn resolved(batch: &Batch<'_>, value: Option<&Object>) -> Result<Opti
     }
 }
 
-/// Maintenance of the dates of claim `claim` (T31, items 1–7 of brief P2b).
+/// Maintenance of the dates of claim `claim`.
 pub(crate) fn maintain(
     batch: &mut Batch<'_>,
     claim: &Claim,
@@ -325,8 +325,8 @@ pub(crate) fn maintain(
     Ok(())
 }
 
-/// Removal of claim `claim` (T35, items 8–9 of brief P2b): every occurrence of the carrier with
-/// value `claim.value` — `pdfxid:GTS_PDFXVersion`, the mirror `pdfx:GTS_PDFXVersion` (and with it
+/// Removal of claim `claim`: every occurrence of the carrier with value `claim.value` —
+/// `pdfxid:GTS_PDFXVersion`, the mirror `pdfx:GTS_PDFXVersion` (and with it
 /// `pdfx:GTS_PDFXConformance` of the same packet), `/Info GTS_PDFXVersion` (and with it `/Info
 /// GTS_PDFXConformance`). Dates and output intents are not touched; nothing to remove — no edits. A
 /// packet that is not read (not a stream, a read or decompression error, an image filter, does not

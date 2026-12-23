@@ -1,15 +1,15 @@
-//! A stroke in the device (brief S1-24, R1, R7–R9, R11–R14): `S`, `s`, `B`, `B*`, `b`, `b*` by
-//! `research/22` §2 — with the `ifpdf-raster` stroker, with the colour `state.stroke` through the
-//! S1-15 conversion (`Op::Stroke`, the flag `OP`), the clip of the moment of painting. Each piece
-//! and thin segment is painted at once: the colourant is opaque, the result is the union (§12).
+//! Each piece and thin segment is painted at once: the colourant is opaque, the result is the
+//! union (§12).
 //!
-//! Under the S1-20 compositor (step 5v) a stroke is one object: the union of the pieces and thin
-//! segments ([`ifpdf_raster::stroke_area`]) is composed once (ISO 32000-1 §11.6.2).
+//!
+//!
+//!
+//!
 //!
 //! The memory of the 'gradient of strokes' recognizer (§5.4) lives in the page device (R8): strokes
 //! write and erase it by §5.4; a fill, an image and text showing on a page without transparency do
-//! not erase it (measurement B72, Z4 `measurements.md` §2.6) — the device marks them with
-//! [`Gradient::event`] for the risk counter. Under the flag 'compositor' — [`Gradient::forget`].
+//! not erase it (measurement B72) — the device marks them with [`Gradient::event`] for the risk
+//! counter. Under the flag 'compositor' — [`Gradient::forget`].
 
 use std::sync::Arc;
 
@@ -27,43 +27,43 @@ pub(super) struct Strokes {
     /// The memory of the §5.4 recognizer (R8): a new page — empty.
     gradient: Gradient,
     /// The flag 'compositor' (R8): gs enables the transparency compositor by the resources of the
-    /// page (`research/27` §1), and then a fill, the start of an image and of text showing erase
-    /// the memory (S1-20, step 5v: the stroke under a compositor is composed).
+    /// page, and then a fill, the start of an image and of text showing erase the memory (the
+    /// stroke under a compositor is composed).
     compositor: bool,
     /// The count of the strokes of a page (R14): the limits — by the accumulated.
     work: StrokeWork,
     limits: StrokeLimits,
-    /// The gs stroke adjust if `/SA` is not set: a resolution below 150 ppi (`research/22` §1,
-    /// `research/20` §3.1) — for the discrepancy count and the gs mode. Its own default is `false`
-    /// (ISO 32000-1, Table 52; the coordinator's answer of 2026-11-29, `review.md`).
+    /// The gs stroke adjust if `/SA` is not set: a resolution below 150 ppi — for the discrepancy
+    /// count and the gs mode. Its own default is `false` (ISO 32000-1, Table 52).
+    ///
     gs_adjust: bool,
     /// The gs mode ([`Options::gs_mode`]): the gs rules where a stroke by the standard differs from
     /// it.
     gs: bool,
     /// The depth of Type 3 glyphs: a non-zero width in a glyph, thin for gs, is stroked by a thin
-    /// path, as in gs (ISO 32000-1 §10.6.4, last paragraph; diff review of steps 4–5, item 3).
+    /// path, as in gs (ISO 32000-1 §10.6.4, last paragraph).
     glyphs: u32,
     /// R₀ — the reflection of the default device matrix: `xy·yx > xx·yy` (§3; R9). For `tiffsep`
     /// and `psdcmyk16` always true.
     reflected: bool,
     /// The dash of the last stroke in `f32` — a copy per `d` and length multiplier, not per stroke:
     /// the same `Arc` of the state with the same multiplier — the same array.
-    dash: Option<(Arc<ifpdf_content::Dash>, u64, Vec<f32>)>,
+    pub(super) dash: Option<DashOf>,
     /// Strokes of a glyph path where the rule of ISO 32000-1 §9.3.6 replaced the gs rule (pen and
     /// dash in user space, fill and stroke per glyph): into the discrepancy count and its own
-    /// `pdf.by_standard` text (brief S1-18, step 5).
+    /// `pdf.by_standard` text.
     pub(super) text_differs: u64,
-    /// S1-276 D1: a stroke that can write the memory (stroke adjustment with a butt cap, the only
-    /// case §5.4's write takes) was met on the page: until then the memory is surely empty.
+    /// A stroke that can write the memory (stroke adjustment with a butt cap, the only case
+    /// §5.4's write takes) was met on the page: until then the memory is surely empty.
     written: bool,
 }
 
-/// The pen of a glyph path stroke (brief S1-18, step 5; `research/25` §11.1; ISO 32000-1 §9.3.6):
-/// the pen matrix is in the path ([`ifpdf_raster::Path::with_pen`]), here the width and the dash
-/// multiplier.
+/// The pen of a glyph path stroke (ISO 32000-1 §9.3.6): the pen matrix is in the path
+/// ([`ifpdf_raster::Path::with_pen`]), here the width and the dash multiplier.
+///
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Pen {
-    /// |w| for the stroker: the half-width — f32(width/2) (`research/22` §1).
+    /// |w| for the stroker: the half-width — f32(width/2).
     pub(super) width: f32,
     /// The divisor of the dash lengths and phase (the scale s of a Trm that is a similarity); 1 —
     /// as in the state.
@@ -84,8 +84,8 @@ impl Strokes {
                 edges: options.limits.stroke_edges,
                 thin_pixels: options.limits.stroke_thin_pixels,
             },
-            // The gs stroke adjust by default (`research/20` §3.1; brief S1-78 P2a, item 1,
-            // measurement): on if min(rx, ry) < 150.
+            // The gs stroke adjust by default: on if min(rx, ry) < 150.
+            //
             gs_adjust: {
                 let [rx, ry] = options.axes();
                 rx.min(ry) < 150.0
@@ -105,27 +105,27 @@ impl Strokes {
         state.stroke_adjust.unwrap_or(self.gs && self.gs_adjust)
     }
 
-    /// S1-276 D1: a culled stroke erases the memory ([`Device::stroke_cull_memory`]).
+    /// A culled stroke erases the memory ([`Device::stroke_cull_memory`]).
     pub(super) fn forget_culled(&mut self) {
         self.gradient.forget();
     }
 
-    /// S1-276 D1: a paint with a stroke part in `state` was met (drawn or culled): one that adjusts
-    /// with a butt cap can leave the memory written.
+    /// A paint with a stroke part in `state` was met (drawn or culled): one that adjusts with a
+    /// butt cap can leave the memory written.
     pub(super) fn note_writer(&mut self, state: &GState<'_>) {
         if self.adjust(state) && state.line.cap == 0 {
             self.written = true;
         }
     }
 
-    /// S1-276 D3 (row 7): no paint met so far can have written the §5.4 memory
-    /// ([`Strokes::note_writer`]): it is empty, and a stroked show that cannot write leaves it so.
+    /// No paint met so far can have written the §5.4 memory ([`Strokes::note_writer`]): it is
+    /// empty, and a stroked show that cannot write leaves it so.
     pub(super) fn unwritten(&self) -> bool {
         !self.written
     }
 
-    /// Entry into a Type 3 glyph (`Scope::Glyph`, brief S1-18 R10) — also when the glyph is
-    /// skipped.
+    /// Entry into a Type 3 glyph (`Scope::Glyph`) — also when the glyph is skipped.
+    ///
     pub(super) fn enter_glyph(&mut self) {
         self.glyphs += 1;
     }
@@ -169,10 +169,14 @@ impl Strokes {
     }
 }
 
-/// S1-215 P4 (A): the scalars of a cut composed stroke's [`Stroke`] for its search
+/// The dash of a stroke, the bits of its length multiplier and its array in `f32`
+/// ([`Strokes::dash`]).
+pub(super) type DashOf = (Arc<ifpdf_content::Dash>, u64, Vec<f32>);
+
+/// The scalars of a cut composed stroke's [`Stroke`] for its search
 /// ([`Device::stroke_search_uncut`]); the dash array stays in [`Strokes`]' cache, `phase` is its
 /// phase where it is in effect.
-struct Scalars {
+pub(super) struct Scalars {
     width: f32,
     cap: Cap,
     join: Join,
@@ -221,10 +225,10 @@ enum Draw {
     Skip,
 }
 
-/// A space that never paints (ISO 32000-2 §8.6.6.4; S1-50 Ts5a): `Separation /None`, DeviceN of
-/// `None` only ([`ifpdf_content::no_ink`]). An empty name, `N`, `No`, `Non` paint their plate; the
-/// colour conversion counts an event of kind Ts5 at drawing. A Separation name cut at byte 0 to
-/// `None` paints through its alternate ([`ColorSpace::cut_name`]; brief S1-148, D5).
+/// A space that never paints (ISO 32000-2 §8.6.6.4): `Separation /None`, DeviceN of `None` only
+/// ([`ifpdf_content::no_ink`]). An empty name, `N`, `No`, `Non` paint their plate; the colour
+/// conversion counts an event of kind Ts5 at drawing. A Separation name cut at byte 0 to `None`
+/// paints through its alternate ([`ColorSpace::cut_name`]).
 fn never_marks(space: &ColorSpace) -> bool {
     match space {
         ColorSpace::Separation { name, cut, .. } => !cut && ifpdf_content::no_ink(name.as_bytes()),
@@ -235,10 +239,10 @@ fn never_marks(space: &ColorSpace) -> bool {
     }
 }
 
-/// S1-215 P4 (C): how far a stroke's pixels reach from its path, in device pixels: half the line
-/// `width` times the largest stretch of the pen matrix `m` and the join's or cap's factor (a miter
-/// join up to its `miter` limit, the triangular join `4 j` 2 as the raster's stroker reaches,
-/// otherwise √2: a square cap's corner), at least one pixel (the thinnest line).
+/// How far a stroke's pixels reach from its path, in device pixels: half the line `width` times
+/// the largest stretch of the pen matrix `m` and the join's or cap's factor (a miter join up to
+/// its `miter` limit, the triangular join `4 j` 2 as the raster's stroker reaches, otherwise √2: a
+/// square cap's corner), at least one pixel (the thinnest line).
 fn stroke_reach((width, miter): (f32, f32), (_, join): (Cap, Join), m: [f32; 6]) -> f64 {
     let [a, b, c, d] = [m[0], m[1], m[2], m[3]].map(f64::from);
     let sum = a * a + b * b + c * c + d * d;
@@ -252,7 +256,7 @@ fn stroke_reach((width, miter): (f32, f32), (_, join): (Cap, Join), m: [f32; 6])
     (f64::from(width) / 2.0 * stretch * factor).max(1.0)
 }
 
-/// S1-293: the reach of a stroke of the line `line` under the pen matrix `m` ([`stroke_reach`]).
+/// The reach of a stroke of the line `line` under the pen matrix `m` ([`stroke_reach`]).
 pub(super) fn line_reach(line: &ifpdf_content::Line, m: [f32; 6]) -> f64 {
     stroke_reach(
         (line.width.abs() as f32, line.miter as f32),
@@ -261,8 +265,8 @@ pub(super) fn line_reach(line: &ifpdf_content::Line, m: [f32; 6]) -> f64 {
     )
 }
 
-/// S1-215 P4 (C): a stroke's own share of the page's stroke counters, from the counters before it
-/// (`start`) and after it (`ran`, whose peaks and flags it counted from zero).
+/// A stroke's own share of the page's stroke counters, from the counters before it (`start`) and
+/// after it (`ran`, whose peaks and flags it counted from zero).
 fn own_share(start: &StrokeWork, ran: &StrokeWork) -> StrokeWork {
     let mut own = *ran;
     own.segments = ran.segments.saturating_sub(start.segments);
@@ -277,8 +281,8 @@ fn own_share(start: &StrokeWork, ran: &StrokeWork) -> StrokeWork {
     own
 }
 
-/// S1-215 P4 (C): the page's stroke counters `work` after a stroke whose share is `own`: sums
-/// added, peaks as maxima, flags joined, the thin frame the stroke left.
+/// The page's stroke counters `work` after a stroke whose share is `own`: sums added, peaks
+/// as maxima, flags joined, the thin frame the stroke left.
 pub(super) fn add_own(work: &mut StrokeWork, own: &StrokeWork) {
     work.segments = work.segments.saturating_add(own.segments);
     work.edges = work.edges.saturating_add(own.edges);
@@ -305,10 +309,10 @@ fn fits(work: &StrokeWork, own: &StrokeWork, limits: &StrokeLimits) -> bool {
 }
 
 impl Device<'_> {
-    /// S1-215 P4 (A): the uncut nonemptiness of a cut composed stroke of the device path `raster`
-    /// whose window built no span ([`ifpdf_raster::stroke_search`]; `rows`: the rows that hold none
-    /// of its pixels at any column), with the recognizer memory `memory` as it stood before the
-    /// stroke: its clip node read as the uncut call reads it, the work into the page's count.
+    /// The uncut nonemptiness of a cut composed stroke of the device path `raster` whose window
+    /// built no span ([`ifpdf_raster::stroke_search`]; `rows`: the rows that hold none of its
+    /// pixels at any column), with the recognizer memory `memory` as it stood before the stroke:
+    /// its clip node read as the uncut call reads it, the work into the page's count.
     fn stroke_search_uncut(
         &mut self,
         raster: &ifpdf_raster::Path,
@@ -316,9 +320,157 @@ impl Device<'_> {
         (pen, memory): (&Scalars, &Gradient),
         rows: (i32, i32),
     ) -> Result<bool, Error> {
-        let area = self.area(&state.clip)?;
-        let area = self.glyph_cut(area);
-        let memory_now = self.memory_now();
+        let pen_of = (pen.width, pen.cap, pen.join, pen.miter);
+        // Under a mask a thin line past the frame of the stroke's outlines is lost: one in a frame
+        // of no pixel paints nothing.
+        let masked = state.soft_mask.is_some();
+        if masked && self.thin_rect().is_some_and(|rect| rect.is_empty()) {
+            return Ok(false);
+        }
+        self.search_clip(&state.clip, rows, &mut |dev, area, (within, held)| {
+            if let Some((y0, y1)) = within {
+                let block = ifpdf_raster::PixelRect {
+                    y0,
+                    y1,
+                    ..area.outer()
+                };
+                if !ifpdf_raster::stroke_reaches(raster, pen_of, block) {
+                    return Ok(false);
+                }
+            }
+            let (any, mut work) =
+                dev.stroke_on_copy(raster, area, (pen, memory), held, |raster, s, memory| {
+                    ifpdf_raster::stroke_search(raster, s, memory, None, within)
+                })?;
+            work.memory = work.memory.saturating_add(held);
+            dev.account(&work)?;
+            Ok(any)
+        })
+    }
+
+    /// The box of the uncut area of the stroke that [`Device::stroke_search_uncut`] asks about;
+    /// `masked`: without what a mask's frame takes off it ([`Device::masked_thin_cut`]).
+    fn stroke_box_uncut(
+        &mut self,
+        raster: &ifpdf_raster::Path,
+        state: &GState<'_>,
+        pen: (&Scalars, &Gradient),
+        masked: bool,
+    ) -> Result<Option<PixelRect>, Error> {
+        let frame = self
+            .thin_rect()
+            .filter(|_| masked)
+            .map(ifpdf_raster::Area::Rect);
+        self.stroke_walk_uncut(
+            raster,
+            (&state.clip, frame),
+            pen,
+            &mut super::tiles::box_seen,
+        )
+    }
+
+    /// The box that the boxes `seen` gives of the pixels that the uncut stroke of the device path
+    /// `raster` marks under the clip `clip` and inside `frame` make.
+    pub(super) fn stroke_walk_uncut(
+        &mut self,
+        raster: &ifpdf_raster::Path,
+        (clip, frame): (&Arc<ifpdf_content::Clip>, Option<ifpdf_raster::Area>),
+        (pen, memory): (&Scalars, &Gradient),
+        seen: &mut super::tiles::Seen<'_>,
+    ) -> Result<Option<PixelRect>, Error> {
+        let pen_of = (pen.width, pen.cap, pen.join, pen.miter);
+        let found = self.region_box(clip, &mut |dev, area, (within, held)| {
+            let block = within.map_or(area.outer(), |(y0, y1)| PixelRect {
+                y0,
+                y1,
+                ..area.outer()
+            });
+            if !ifpdf_raster::stroke_reaches(raster, pen_of, block) {
+                return Ok((None, ifpdf_raster::Work::default()));
+            }
+            let framed = frame.as_ref().map(|frame| super::text::meet(area, frame));
+            let area = framed.as_ref().unwrap_or(area);
+            dev.stroke_on_copy(raster, area, (pen, memory), held, |raster, s, memory| {
+                let mut taken = super::tiles::Taken::new(seen, s.fill_limits);
+                let walk = ifpdf_raster::stroke_walk(raster, s, memory, within, &mut |runs| {
+                    taken.block(runs)
+                });
+                taken.done(walk)
+            })
+        });
+        found.map(|(outer, _)| outer)
+    }
+
+    /// The stroke of `path` with a tiling pattern: its area into the queue.
+    fn tiling_stroke(
+        &mut self,
+        path: &ifpdf_content::Path,
+        state: &GState<'_>,
+        pass: Pass,
+    ) -> Result<(), Error> {
+        let id = state.stroke.pattern.as_ref().and_then(|p| p.id);
+        let area = self.tiling_stroke_area(state, false, &mut |dev| {
+            dev.stroke_pass(path, state, pass)
+                .map(Option::unwrap_or_default)
+        })?;
+        self.tiling_area(true, id, area, state);
+        Ok(())
+    }
+
+    /// The area under a tiling pattern of the stroke that `stroke` makes, in the rows that the
+    /// tiles read or, where they tell nothing, whole; `masked`: a mask's frame cuts its thin lines
+    /// ([`Device::masked_thin_cut`]).
+    fn tiling_stroke_area(
+        &mut self,
+        state: &GState<'_>,
+        masked: bool,
+        stroke: &mut dyn FnMut(&mut Self) -> Result<Runs, Error>,
+    ) -> Result<super::tiles::Built, Error> {
+        if let Some(wide) = self.tiling_rows(state, true, masked)? {
+            let rows = wide.rows;
+            // The memory of the recognizer and the counters, for a second pass.
+            let start = (self.strokes.gradient.clone(), self.strokes.work);
+            // Its source is kept for any tile: the area may be a rectangle.
+            self.wide = Some(super::tiles::Wide { tall: true, ..wide });
+            let runs = stroke(self)?;
+            let source = self.source.take();
+            let area = match self.region.take() {
+                Some((outer, _)) if super::tiles::tiling_whole(&runs, &outer) => {
+                    let rect = match source.as_deref().filter(|_| !masked) {
+                        Some(source) => self.source_rect(source, &outer)?,
+                        None => None,
+                    };
+                    rect.map(|rect| match rect {
+                        true => ifpdf_raster::Area::Rect(outer),
+                        false => self.region_area(runs, outer, rows),
+                    })
+                }
+                Some((outer, _)) => Some(self.region_area(runs, outer, rows)),
+                // The stroke was not cut or paints nothing.
+                None => Some(ifpdf_raster::Area::Runs(runs)),
+            };
+            let source = source.filter(|_| wide.tall);
+            if let Some(area) = area {
+                return Ok((area, source));
+            }
+            (self.strokes.gradient, self.strokes.work) = start;
+            self.spent.strokes = self.spent.strokes.saturating_sub(1);
+            self.site_again();
+        }
+        Ok((ifpdf_raster::Area::Runs(stroke(self)?), None))
+    }
+
+    /// The answer of `ask` about the stroke of `raster` with the pen `pen` under the clip `area`,
+    /// beside `held` bytes of the clip.
+    pub(super) fn stroke_on_copy<T>(
+        &mut self,
+        raster: &ifpdf_raster::Path,
+        area: &ifpdf_raster::Area,
+        (pen, memory): (&Scalars, &Gradient),
+        held: u64,
+        ask: impl FnOnce(&ifpdf_raster::Path, &Stroke<'_>, &Gradient) -> Result<T, ifpdf_raster::Error>,
+    ) -> Result<T, Error> {
+        let memory_now = self.memory_now().saturating_add(held);
         let mut fill_limits = self.raster_limits();
         fill_limits.memory = self.limits.memory.saturating_sub(memory_now);
         let s = Stroke {
@@ -339,15 +491,12 @@ impl Device<'_> {
             flatness: pen.flatness,
             variant: pen.variant,
             reflected: pen.reflected,
-            clip: &area,
+            clip: area,
             frame: &self.frame,
             fill_limits: &fill_limits,
             limits: &self.strokes.limits,
         };
-        let (any, work) = ifpdf_raster::stroke_search(raster, &s, memory, Some(rows))
-            .map_err(|e| self.raster_error(e))?;
-        self.account(&work)?;
-        Ok(any)
+        ask(raster, &s, memory).map_err(|e| self.raster_error(e))
     }
 
     /// Whether there is a stroke beyond the gs working range (R13): `pdf.gs_limit`.
@@ -360,10 +509,10 @@ impl Device<'_> {
         let color = &state.stroke;
         if let ColorSpace::Pattern { .. } = &*color.space {
             // A stroke of a path and of text with a pattern goes by the stroke area past the colour
-            // conversion (`stroke`, `compose_stroke_shading`, `paint_outlines`; brief S1-19, S1-49,
-            // S1-73 P2, T1, T4); here — past them: the guard [`Device::pattern_aside`].
-            // No pattern set (the initial colour, or a skipped `SCN` whose record the content run
-            // births): nothing is painted (ISO 32000-2 Table 73, `CS`; S1-263 P1-1).
+            // conversion (`stroke`, `compose_stroke_shading`, `paint_outlines`); here — past them:
+            // the guard [`Device::pattern_aside`]. No pattern set (the initial colour, or a skipped
+            // `SCN` whose record the content run births): nothing is painted (ISO 32000-2 Table 73,
+            // `CS`).
             if color.pattern.is_some() {
                 self.pattern_aside(2);
             }
@@ -400,37 +549,32 @@ impl Device<'_> {
 
     /// A stroke of the path `path` in the state `state` (§2): the line parameters (R9), the clip of
     /// the moment of painting, the recognizer memory of the page (R8), the limits and the count per
-    /// page (R14). The work of the fills of the pieces — into the page work of S1-14.
+    /// page (R14).
     pub(super) fn stroke(
         &mut self,
         path: &ifpdf_content::Path,
         state: &GState<'_>,
     ) -> Result<(), Error> {
-        // A stroke with a tiling pattern (brief S1-49, part 3): the stroke area (as for a shading
-        // pattern) — into the queue before the tiles of the interpreter.
+        // A stroke with a tiling pattern: the stroke area (as for a shading pattern) — into the
+        // queue before the tiles of the interpreter.
         if super::tiling_color(&state.stroke) {
-            let id = state.stroke.pattern.as_ref().and_then(|p| p.id);
-            let runs = self
-                .stroke_pass(path, state, Pass::Shading)?
-                .unwrap_or_default();
-            self.tiling_region(true, id, runs, state);
-            return Ok(());
+            return self.tiling_stroke(path, state, Pass::Shading);
         }
-        // A stroke with a shading pattern (brief S1-19, the coordinator's addition of 2026-11-28):
-        // the stroke area (`stroke_area` of S1-24) — the pattern area (§3.4), the flag `OP`.
+        // A stroke with a shading pattern: the stroke area — the pattern area (§3.4), the flag
+        // `OP`.
         if let Some(pattern) = shading_pattern(state) {
             if let Some(runs) = self.stroke_pass(path, state, Pass::Shading)? {
                 crate::shading::pattern_area(self, runs, state, &pattern, true)?;
             }
             return Ok(());
         }
-        // A `d1` glyph in the cache (brief S1-34, R3): the stroke is part of the glyph shape,
-        // painted with the fill colour of the text and the flag `op` (ISO 32000-1 Table 113;
-        // measurement Sh0.2), as under the compositor (`compose_path`). The width, joins, dash —
-        // from the state of the glyph.
+        // A `d1` glyph in the cache: the stroke is part of the glyph shape, painted with the
+        // fill colour of the text and the flag `op` (ISO 32000-1 Table 113; measurement Sh0.2),
+        // as under the compositor (`compose_path`). The width, joins, dash — from the state of
+        // the glyph.
         if self.in_cached_glyph() {
-            // S1-263 P4-1 (ISO 32000-2 9.6.4): with a show painted by a shading pattern the
-            // stroke's area is painted by the pattern, as a fill of the glyph is.
+            // With a show painted by a shading pattern the stroke's area is painted by the
+            // pattern, as a fill of the glyph is.
             if let Some(pattern) = super::shading_fill_pattern(state) {
                 if let Some(runs) = self.stroke_pass(path, state, Pass::Shading)? {
                     crate::shading::pattern_area(self, runs, state, &pattern, false)?;
@@ -450,9 +594,9 @@ impl Device<'_> {
         self.stroke_pass(path, state, pass).map(|_| ())
     }
 
-    /// S1-276 D3: the box of a path stroke in `state`: the path's control points through the CTM
-    /// widened by the stroke's reach (width, cap, join, miter limit, matrix) as the cut stroke
-    /// takes it; `None` beyond the fixed range or without a point.
+    /// The box of a path stroke in `state`: the path's control points through the CTM widened by
+    /// the stroke's reach (width, cap, join, miter limit, matrix) as the cut stroke takes it;
+    /// `None` beyond the fixed range or without a point.
     pub(super) fn stroke_box(
         &self,
         path: &ifpdf_content::Path,
@@ -470,9 +614,9 @@ impl Device<'_> {
         Some(PixelRect { x0, y0, x1, y1 })
     }
 
-    /// S1-276 D3 (row 7): the box of a glyph path stroke: the device path `raster` (its matrix
-    /// the pen's, [`ifpdf_raster::Path::with_pen`]) widened by the reach of the stroke the pen
-    /// `pen` takes in `state`, as [`Device::stroke_box`] widens a path's.
+    /// The box of a glyph path stroke: the device path `raster` (its matrix the pen's,
+    /// [`ifpdf_raster::Path::with_pen`]) widened by the reach of the stroke the pen `pen`
+    /// takes in `state`, as [`Device::stroke_box`] widens a path's.
     pub(super) fn glyph_stroke_box(
         raster: &ifpdf_raster::Path,
         state: &GState<'_>,
@@ -489,15 +633,15 @@ impl Device<'_> {
         Some(PixelRect { x0, y0, x1, y1 })
     }
 
-    /// S1-276 D1: the §5.4 transition of a culled path stroke in `state` where it needs no walk:
-    /// `Some(false)` leaves the memory as it is, `Some(true)` erases it; `None`, the stroke is not
-    /// culled. A stroke that adjusts with a butt cap can write the memory (§5.4): its walk decides.
-    /// Any other leaves an empty memory empty (each segment erases it or leaves it), so before the
-    /// first writer of the page ([`Strokes::note_writer`]) it changes nothing. After one, it
-    /// erases where it surely walks a segment that erases: a colour that surely paints (a device
-    /// space without `OP`; a stroke whose colour call paints nothing leaves the memory), no dash,
-    /// a pen no thinner than 1 pixel across (no segment is thin), a line, rectangle side or
-    /// closing segment of at least a pixel.
+    /// The §5.4 transition of a culled path stroke in `state` where it needs no walk: `Some(false)`
+    /// leaves the memory as it is, `Some(true)` erases it; `None`, the stroke is not culled. A
+    /// stroke that adjusts with a butt cap can write the memory (§5.4): its walk decides. Any other
+    /// leaves an empty memory empty (each segment erases it or leaves it), so before the first
+    /// writer of the page ([`Strokes::note_writer`]) it changes nothing. After one, it erases where
+    /// it surely walks a segment that erases: a colour that surely paints (a device space without
+    /// `OP`; a stroke whose colour call paints nothing leaves the memory), no dash, a pen no
+    /// thinner than 1 pixel across (no segment is thin), a line, rectangle side or closing segment
+    /// of at least a pixel.
     pub(super) fn stroke_cull_memory(
         &self,
         path: &ifpdf_content::Path,
@@ -563,9 +707,9 @@ impl Device<'_> {
         erases.then_some(true)
     }
 
-    /// A path stroke with a shading pattern under the compositor (brief S1-73 P2, T4): the area is
-    /// the one of a solid-colour stroke (an object, `in_b` — part of `B`, `b`), the shading paints
-    /// it as one object with `CA` and `OP`.
+    /// A path stroke with a shading pattern under the compositor: the area is the one of a
+    /// solid-colour stroke (an object, `in_b` — part of `B`, `b`), the shading paints it as one
+    /// object with `CA` and `OP`.
     pub(super) fn compose_stroke_shading(
         &mut self,
         path: &ifpdf_content::Path,
@@ -586,15 +730,15 @@ impl Device<'_> {
         state: &GState<'_>,
         pass: Pass,
     ) -> Result<Option<Runs>, Error> {
-        // S1-233 (I): the device path is built only where it is read.
+        // The device path is built only where it is read.
         let raster = super::Geometry::lazy(&path.segments, state.ctm.gs, self.offset());
         self.stroke_on(&raster, state, pass, None)
             .map(|(_, runs)| runs)
     }
 
-    /// The stroke colour for a glyph path (brief S1-18, step 5): `Some(true)` — paint with the
-    /// values `ink`, `mask`; `Some(false)` — without painting (the recognizer memory); `None` — no
-    /// stroke.
+    /// The stroke colour for a glyph path: `Some(true)` — paint with the values `ink`, `mask`;
+    /// `Some(false)` — without painting (the recognizer memory); `None` — no stroke.
+    ///
     pub(super) fn text_stroke_color(&mut self, state: &GState<'_>) -> Result<Option<bool>, Error> {
         Ok(match self.stroke_color(state)? {
             Draw::Paint => Some(true),
@@ -605,7 +749,7 @@ impl Device<'_> {
 
     /// The fill of a glyph path touched the stroke of the previous glyph of the line with different
     /// colours (ISO 32000-1 §9.3.6: fill and stroke per glyph; gs — the whole line by fill, then by
-    /// stroke): into the discrepancy count (brief S1-18, step 5).
+    /// stroke): into the discrepancy count.
     pub(super) fn count_text_differs(&mut self) {
         if self.strokes.gs {
             return;
@@ -641,10 +785,10 @@ impl Device<'_> {
 
     /// A stroker pass over the device path `raster` (its matrix is the pen): painting each piece
     /// (`Pass::Paint`), only the memory and the count (`Pass::Trace`) or the union of the pieces
-    /// and thin segments (`Pass::Area`, the S1-20 compositor: a stroke is one object). `pen` — the
-    /// width and dash of a glyph path, otherwise — from the state. The result — the frame of the
-    /// painted pixels (for a pass without painting — those it would have painted) and for
-    /// `Pass::Area` — the union.
+    /// and thin segments (a stroke is one object). `pen` — the width and dash of a glyph path,
+    /// otherwise — from the state. The result — the frame of the painted pixels (for a pass
+    /// without painting — those it would have painted) and for `Pass::Area` — the union.
+    ///
     fn stroke_on(
         &mut self,
         raster: &super::Geometry<'_>,
@@ -652,24 +796,43 @@ impl Device<'_> {
         pass: Pass,
         pen: Option<&Pen>,
     ) -> Result<(Option<PixelRect>, Option<Runs>), Error> {
-        let paint = matches!(pass, Pass::Paint);
-        // S1-215 P2: a path stroke (no glyph pen: its `painted` feeds the pen's counts) not
-        // painted by a pattern (`Pass::Shading`; a pattern stroke under the compositor by its
-        // colour) may build only the window's rows.
+        let (paint, glyph) = (matches!(pass, Pass::Paint), pen.is_some());
+        // A path stroke (no glyph pen: its `painted` feeds the pen's counts) not painted by a
+        // pattern (`Pass::Shading`; a pattern stroke under the compositor by its colour) may
+        // build only the window's rows.
         let eligible =
             pen.is_none() && !matches!(pass, Pass::Shading) && self.path_cut(state, true);
-        let window = self.image_cut.path_window(eligible);
+        // The area of a stroke with a shading pattern holds H's rows and its box.
+        (self.region, self.source) = (None, None);
+        let region = match (pen, pass, shading_pattern(state)) {
+            (None, Pass::Shading | Pass::Area, Some(_)) => {
+                self.region_rows(Some(&state.clip)).is_some()
+            }
+            _ => false,
+        };
+        // The area of a stroke with a tiling pattern takes the rows its tiles read, and every column;
+        // the stroke of a glyph's outline, H's.
+        let wide = self.wide.take();
+        let region = region || wide.is_some_and(|wide| wide.boxed);
+        let eligible = eligible || wide.is_some() || region;
+        let window = wide
+            .map(|wide| wide.rows)
+            .or_else(|| self.image_cut.path_window(eligible));
         self.uncut = false;
+        self.frame_asks(state, true);
         let mut cut = ifpdf_raster::RowCut::default();
         let line = &state.line;
-        // S1-232 (C): a cut stroke's box widened by its reach, its rows and columns. One whose box
-        // misses the held area's rows or columns builds no row (`rows`), so every piece of it is
-        // left out and the answer is the one of any such window (S1-238 (S)).
-        let cols = self.image_cut.path_cols();
-        // S1-215 P4 (C): the site's outside work in a put, its record in a replay.
+        // A cut stroke's box widened by its reach, its rows and columns. One whose box misses the
+        // held area's rows or columns builds no row (`rows`), so every piece of it is left out and
+        // the answer is the one of any such window.
+        let cols = match wide {
+            Some(_) => (i32::MIN, i32::MAX),
+            None => self.image_cut.path_cols(),
+        };
+        // The site's outside work in a put, its record in a replay.
         let (at, planned) = self.site(true);
-        // S1-233 (I): a replayed site with the put's record takes its box from it (the box depends
-        // on the path and the pen alone).
+        // A replayed site with the put's record takes its box from it (the box depends on the path
+        // and the pen alone).
         let recorded = match &planned {
             Some(super::Outside::Stroke(o)) if window.is_some() => Some((o.rows, o.cols)),
             _ => None,
@@ -689,7 +852,7 @@ impl Device<'_> {
             })
         });
         let rows = match (drawn, window) {
-            // S1-293: in a rough render nothing of such a stroke is walked.
+            // In a rough render nothing of such a stroke is walked.
             (Some(drawn), Some(window))
                 if self.image_cut.rough() && super::box_misses(drawn, window, cols) =>
             {
@@ -704,16 +867,19 @@ impl Device<'_> {
         };
         let held = rows.map(|rows| (rows, cols));
         let mut empty = false;
-        // S1-215 P4 (B), the miss path: a cut stroke under an unbuilt clip that does not reach the
-        // clip's box is not drawn at all, whatever the area (`reaches_clip`): it runs under an
-        // empty area, which the stroker reads only there. One that reaches the box reads the clip.
+        // A cut stroke under an unbuilt clip that does not reach the clip's box is not drawn at
+        // all, whatever the area (`reaches_clip`): it runs under an empty area, which the stroker
+        // reads only there. One that reaches the box reads the clip.
         self.note_unbuilt(eligible, &state.clip);
         let lazy = match rows {
+            Some(rows) if wide.is_some() => {
+                Some(super::LazyClip::Area(self.wide_clip(&state.clip, rows)?))
+            }
             Some(_) => Some(self.lazy_clip(&state.clip)?),
             None => None,
         };
-        // In a Type 3 glyph — also by the `d1` cache frame, as a fill (measurement of step 5 of
-        // S1-18: T-d1-stroke-*).
+        // In a Type 3 glyph — also by the `d1` cache frame, as a fill.
+        //
         let bound = match lazy {
             Some(super::LazyClip::Bound(bound)) => Some(bound),
             _ => None,
@@ -724,8 +890,8 @@ impl Device<'_> {
             join(line.join),
             line.miter as f32,
         );
-        // S1-233 (I): the put's answer for the same box (the reach depends on the path, the pen
-        // and the box alone).
+        // The put's answer for the same box (the reach depends on the path, the pen and the box
+        // alone).
         let reaches = bound.map(|bound| match &planned {
             Some(super::Outside::Stroke(o)) if o.bound == Some(bound) => !o.empty,
             _ => ifpdf_raster::stroke_reaches(raster.get(), pen_of, bound),
@@ -735,8 +901,8 @@ impl Device<'_> {
                 empty = true;
                 Arc::new(ifpdf_raster::Area::Runs(Runs::default()))
             }
-            // S1-233 (K): an unbuilt clip the stroke reaches is built over the window where its
-            // box lies in it.
+            // An unbuilt clip the stroke reaches is built over the window where its box lies in
+            // it.
             Some(super::LazyClip::Bound(bound)) => {
                 let area = self.cut_clip(&state.clip, bound)?;
                 self.glyph_cut(area)
@@ -747,12 +913,15 @@ impl Device<'_> {
                 self.glyph_cut(area)
             }
         };
+        // Nothing is left past H in the frame of a `d1` glyph, so the stroker walks nothing; where
+        // the frame meets H it walks all, so neither answers for the other.
+        let past = self.in_glyph_frame() && area.is_empty();
         let divisor = pen.map_or(1.0, |pen| pen.dash_divisor);
         let collecting = self.glyph_collecting();
         // The fill variant of the pieces and the thin line — by the state in the compositor
         // (measurement of step 5v); in a Type 3 glyph with a cache (`d1`) — without it, in `d0` and
-        // when the cache refuses — by the state (`research/27` §17.11 items 2–3); a glyph path
-        // (`pen`, modes 1, 2, 5, 6) — by the glyph rule.
+        // when the cache refuses — by the state; a glyph path (`pen`, modes 1, 2, 5, 6) — by the
+        // glyph rule.
         let variant = if matches!(pass, Pass::Area) && !collecting {
             let op = if self.in_fill_stroke {
                 compose::Op::StrokeOfB
@@ -773,7 +942,7 @@ impl Device<'_> {
         }) {
             // The elements are already f32 by the gs reading (R3): the conversion is exact. The
             // dash of a glyph path in user space with a similar Trm — lengths / s in f32, as gs
-            // would read them from the file (brief S1-18, step 5).
+            // would read them from the file.
             let array = line
                 .dash
                 .array
@@ -797,14 +966,15 @@ impl Device<'_> {
             dash,
             ..
         } = &mut self.strokes;
-        // S1-215 P4 (C), the shortcut: a replayed stroke whose box misses the window and whose
-        // stroker pass the put kept takes its share on record, under the same clip (the empty
-        // stand-in or the area), with fill limits no smaller than the stroke's need (S1-232, step
+        //
+        //
+        //
         // 1) and the page's stroke counters inside their limits after it (the stroker's checks
         // pass where they passed).
         let short = match (&planned, window) {
             (Some(super::Outside::Stroke(o)), Some(window))
                 if o.empty == empty
+                    && !past
                     && super::box_misses((o.rows, o.cols), window, cols)
                     && fill_limits.work >= o.limits.0
                     && fill_limits.memory >= o.limits.1
@@ -823,8 +993,8 @@ impl Device<'_> {
             work.kinds = ifpdf_raster::StrokeKinds::default();
             work.beyond_gs = false;
         }
-        // S1-233 P2 (O): a put's painting pass keeps the recognizer memory and the counters it
-        // starts from, for the second pass of a stroke it paints.
+        // A put's painting pass keeps the recognizer memory and the counters it starts from,
+        // for the second pass of a stroke it paints.
         let again = (zeroed && window.is_some() && !matches!(pass, Pass::Area | Pass::Shading))
             .then(|| (gradient.clone(), *work));
         let dash = dash
@@ -854,26 +1024,25 @@ impl Device<'_> {
             fill_limits: &fill_limits,
             limits,
         };
-        // S1-215 P4 (A): a cut composed stroke keeps what its search needs, the recognizer memory
-        // (a few points) as it stands before the stroke among it.
-        let kept =
-            (matches!(pass, Pass::Area) && rows.is_some() && !self.in_fill_stroke).then(|| {
-                let pen = Scalars {
-                    width: s.width,
-                    cap: s.cap,
-                    join: s.join,
-                    miter: s.miter,
-                    phase: s.dash.as_ref().map(|d| d.phase),
-                    adjust: s.adjust,
-                    gs_adjust: s.gs_adjust,
-                    gs: s.gs,
-                    glyph: s.glyph,
-                    flatness: s.flatness,
-                    variant: s.variant,
-                    reflected: s.reflected,
-                };
-                (pen, gradient.clone())
-            });
+        // A cut composed stroke keeps what its search needs, the recognizer memory (a few points)
+        // as it stands before the stroke among it.
+        let kept = ((region || matches!(pass, Pass::Area)) && rows.is_some()).then(|| {
+            let pen = Scalars {
+                width: s.width,
+                cap: s.cap,
+                join: s.join,
+                miter: s.miter,
+                phase: s.dash.as_ref().map(|d| d.phase),
+                adjust: s.adjust,
+                gs_adjust: s.gs_adjust,
+                gs: s.gs,
+                glyph: s.glyph,
+                flatness: s.flatness,
+                variant: s.variant,
+                reflected: s.reflected,
+            };
+            (pen, gradient.clone())
+        });
         let before = work.fill.total();
         let double_before = work.fill.double;
         let mut pending: Option<Error> = None;
@@ -898,7 +1067,7 @@ impl Device<'_> {
             )
         } else {
             // The painting is shared with fill and text ([`super::Painter`]): the pixel limit, the
-            // planes, the dropping of the 'smooth colour' (S1-17).
+            // planes, the dropping of the 'smooth colour'.
             let mut painter = super::Painter {
                 target: &mut self.target,
                 values: &self.ink.values,
@@ -940,10 +1109,10 @@ impl Device<'_> {
                 },
             )
         };
-        // S1-233 P2 (O): a put keeps for a stroke it painted the record a window missing its box
-        // would make (one answer for every such window, S1-232 `Need`): a second pass over no
-        // row from the stroke's start, under the same clip, off the books (neither `Spent` nor a
-        // room check takes it); one that fails keeps no record.
+        // A put keeps for a stroke it painted the record a window missing its box would make
+        // (one answer for every such window): a second pass over no row from the stroke's start,
+        // under the same clip, off the books (neither `Spent` nor a room check takes it); one
+        // that fails keeps no record.
         let second = match (again, window, drawn) {
             (Some((mut memory, mut ran)), Some(window), Some(drawn))
                 if result.is_ok()
@@ -984,13 +1153,14 @@ impl Device<'_> {
         };
         // The pen or dash of a glyph path by the standard where gs differs (§9.3.6): the stroke
         // counts once into the discrepancy count, together with the stroker rules; one that drew
-        // nothing — does not count (diff review of step 5, item 2).
+        // nothing — does not count.
         if pen.is_some_and(|pen| pen.differs) && !self.strokes.gs && painted.is_some() {
             self.strokes.text_differs = self.strokes.text_differs.saturating_add(1);
             if self.strokes.work.gs_differs == counted {
                 self.strokes.work.gs_differs = counted.saturating_add(1);
             }
         }
+        let at = at.filter(|_| !past);
         if zeroed {
             let ran = self.strokes.work;
             let work = &mut self.strokes.work;
@@ -1061,23 +1231,47 @@ impl Device<'_> {
                 limit: self.limits.work,
             });
         }
-        if let (Some((pen, memory)), Some(_), Some(runs)) = (kept, rows, out.as_ref())
+        if region {
+            let masked = matches!(pass, Pass::Area) && state.soft_mask.is_some();
+            if let Some((pen, memory)) = &kept {
+                let outer = self.stroke_box_uncut(raster.get(), state, (pen, memory), masked)?;
+                self.region = outer.zip(window);
+            }
+            let boxed = shading_pattern(state).is_some_and(|p| crate::shading::boxed(self.doc, &p));
+            if (boxed || wide.is_some_and(|wide| wide.tall))
+                && let Some(pen) = kept
+            {
+                self.source = Some(Box::new(super::tiles::Source::stroke(
+                    raster.get().clone(),
+                    Arc::clone(&state.clip),
+                    pen,
+                    (
+                        self.strokes.dash.clone(),
+                        self.thin_rect().filter(|_| masked),
+                    ),
+                )));
+            }
+        } else if let (Some((pen, memory)), Some(_), Some(runs)) = (kept, rows, out.as_ref())
             && cut.nonempty(runs).is_none()
-            && self.uncut_reads(&compose::Look::stroke(state))
+            && self.uncut_reads(&match glyph {
+                // A glyph's parts open their group only where one of them has a pixel.
+                true => compose::Look::stroke(state),
+                false => self.path_look(compose::Look::stroke(state)),
+            })
         {
-            // S1-238 (S): the window's rows too, since a piece beside its columns lies in them.
+            // The window's rows too, since a piece beside its columns lies in them.
             let rows = super::NO_ROWS;
             self.uncut = self.stroke_search_uncut(raster.get(), state, (&pen, &memory), rows)?;
         }
         Ok((painted, out))
     }
 
-    /// A path under the compositor (brief S1-20, step 5v; `measurements.md` 'Step 5v'): a fill
-    /// (`f`), a stroke (`S`) or both by one operator (`B`, `b`, ISO 32000-1 §11.7.4.4). A stroke is
-    /// the union of the pieces, composed once (§11.6.2). In a Type 3 glyph with a cache (`d1`) the
-    /// stroke is part of the glyph: it goes into its union and is painted with the fill colour of
-    /// the text (measurement Z1–Z3). With `Keys::no_glyph_cache` (S1-123 D3) a `d1` glyph
-    /// collects its fills but not its strokes, and `cached` is false.
+    /// A path under the compositor: a fill (`f`), a stroke (`S`) or both by one operator (`B`, `b`,
+    /// ISO 32000-1 §11.7.4.4). A stroke is the union of the pieces, composed once (§11.6.2). In a
+    /// Type 3 glyph with a cache (`d1`) the stroke is part of the glyph: it goes into its union and
+    /// is painted with the fill colour of the text (measurement Z1–Z3). With `Keys::no_glyph_cache`
+    /// a `d1` glyph collects its fills but not its strokes, and `cached` is false.
+    ///
     pub(super) fn compose_path(
         &mut self,
         path: &ifpdf_content::Path,
@@ -1091,11 +1285,11 @@ impl Device<'_> {
             {
                 self.fill(path, rule, state)?;
             }
-            // S1-123 D3: with `Keys::no_glyph_cache` (`-dNOCACHE`) the stroke is not joined into
-            // the union: it is painted where it stands in the stroke colour, with the cut of a
-            // refused cache, as on a page without the compositor (gs 10.08 measured). The fills
-            // collected before it are painted first, and the fill ink is back after it: gs paints
-            // the stroke over the fill (diff review P1, finding 1).
+            // With `Keys::no_glyph_cache` (`-dNOCACHE`) the stroke is not joined into the union:
+            // it is painted where it stands in the stroke colour, with the cut of a refused
+            // cache, as on a page without the compositor (gs 10.08 measured). The fills collected
+            // before it are painted first, and the fill ink is back after it: gs paints the
+            // stroke over the fill.
             if stroke && self.no_glyph_cache {
                 self.paint_glyph_union()?;
                 let fill_ink = (self.ink.clone(), self.mask.clone());
@@ -1113,7 +1307,7 @@ impl Device<'_> {
             // A glyph with a cache is rasterized into the cache mask without transparency: the thin
             // line — by the opaque rule. With a show painted by a shading pattern the stroke's
             // area joins the union the shading paints at the glyph's end, as a fill's does
-            // (ISO 32000-2 9.6.4; S1-263 P4-1).
+            // (ISO 32000-2 9.6.4).
             if stroke && super::shading_fill_pattern(state).is_some() {
                 let runs = self.stroke_area_of(path, state)?;
                 self.collect_shaded(runs, state)?;
@@ -1153,6 +1347,8 @@ impl Device<'_> {
             opm1: false,
             look,
             double: 0,
+            uncut: false,
+            area: None,
         };
         let (fill_part, stroke_part) = match (fill_part, stroke_part) {
             (None, None) => return Ok(()),
@@ -1182,12 +1378,12 @@ impl Device<'_> {
         self.rough_frame(frame)
     }
 
-    /// `B`, `b` with a pattern in the fill and/or the stroke under transparency (brief S1-85,
-    /// R1–R3): the implicit group of the solid `B` ([`Device::compose_path`]: its kind, frame
-    /// and mask rule); a shading part is the single object of its pattern on the part's area,
-    /// painted with the part's inner look ([`compose::Look::part_state`]); a tiling part's
-    /// area goes to the queue with that look, its cell paints it, and the group stays open
-    /// until then.
+    /// `B`, `b` with a pattern in the fill and/or the stroke under transparency: the implicit
+    /// group of the solid `B` ([`Device::compose_path`]: its kind, frame and mask rule); a
+    /// shading part is the single object of its pattern on the part's area, painted with the
+    /// part's inner look ([`compose::Look::part_state`]); a tiling part's area goes to the
+    /// queue with that look, its cell paints it, and the group stays open until then.
+    ///
     pub(super) fn compose_pattern_path(
         &mut self,
         path: &ifpdf_content::Path,
@@ -1206,6 +1402,8 @@ impl Device<'_> {
             opm1: false,
             look,
             double: 0,
+            uncut: false,
+            area: None,
         };
         let tiled = matches!(fill_by, By::Tiling) || matches!(stroke_by, By::Tiling);
         let (mut fill_part, mut stroke_part) = match (fill_part, stroke_part) {
@@ -1273,6 +1471,16 @@ impl Device<'_> {
             By::Shading(pattern) => {
                 let inner = look.part_state(state, stroke);
                 let runs = std::mem::take(&mut part.runs);
+                if let Some(area) = part.area.take() {
+                    return crate::shading::pattern_on(
+                        self,
+                        area,
+                        &inner,
+                        pattern,
+                        stroke,
+                        (fill_frame.filter(|_| !stroke), None),
+                    );
+                }
                 if stroke {
                     crate::shading::pattern_area(self, runs, &inner, pattern, true)
                 } else {
@@ -1283,15 +1491,17 @@ impl Device<'_> {
                 let color = if stroke { &state.stroke } else { &state.fill };
                 let id = color.pattern.as_ref().and_then(|p| p.id);
                 let runs = std::mem::take(&mut part.runs);
-                self.tiling_region(stroke, id, runs, state);
+                let whole = || (ifpdf_raster::Area::Runs(runs), None);
+                let area = part.area.take().unwrap_or_else(whole);
+                self.tiling_area(stroke, id, area, state);
                 Ok(())
             }
         }
     }
 
     /// The late stroke of `B`, `b` with a tiling fill (`late_stroke` of `ifpdf-content`) inside
-    /// the open implicit group (brief S1-85, R3): the stroke part of [`Device::compose_path`]
-    /// with the group's inner look.
+    /// the open implicit group: the stroke part of [`Device::compose_path`] with the group's
+    /// inner look.
     pub(super) fn compose_late_stroke(
         &mut self,
         path: &ifpdf_content::Path,
@@ -1310,14 +1520,14 @@ impl Device<'_> {
             By::Solid => self.stroke_color(state)?,
             _ => Draw::Paint,
         };
-        let runs = match draw {
+        let (runs, area) = match draw {
             Draw::Skip => return Ok(()),
             Draw::Trace => return self.stroke_pass(path, state, Pass::Trace).map(|_| ()),
             Draw::Paint => {
                 self.in_fill_stroke = true;
-                let runs = self.stroke_area_of(path, state);
+                let drawn = self.stroke_part_of(path, state, &by);
                 self.in_fill_stroke = false;
-                runs?
+                drawn?
             }
         };
         self.fs_stroke_part(&runs)?;
@@ -1335,14 +1545,16 @@ impl Device<'_> {
             opm1,
             look: compose::Look::stroke(state),
             double,
+            uncut: std::mem::take(&mut self.uncut),
+            area,
         };
         self.paint_part(&mut part, &look, state, true, &by, None)
     }
 
     /// The parts of `B`, `b` before painting: the fill and the stroke (`None` — the part is not
-    /// drawn). A part by a shading pattern (`fill_pattern`, `stroke_pattern`; brief S1-85, R2)
-    /// takes the area of its single object and no colour; the third value is the shading group
-    /// frame of the fill pattern ([`crate::shading::pattern_fill_area`]).
+    /// drawn). A part by a shading pattern (`fill_pattern`, `stroke_pattern`) takes the area of
+    /// its single object and no colour; the third value is the shading group frame of the fill
+    /// pattern ([`crate::shading::pattern_fill_area`]).
     fn fill_stroke_parts(
         &mut self,
         path: &ifpdf_content::Path,
@@ -1351,25 +1563,33 @@ impl Device<'_> {
         fill_by: &By<'_, '_>,
         stroke_by: &By<'_, '_>,
     ) -> Result<FillStrokeParts, Error> {
-        let pattern_part = |runs: Runs, look: compose::Look| compose::Part {
+        let pattern_part = |(runs, area), look: compose::Look| compose::Part {
             runs,
             ink: ifpdf_color::Ink::default(),
             opm1: false,
             look,
             double: 0,
+            uncut: false,
+            area,
         };
         let mut fill_frame = None;
         let fill_part = if let By::Shading(_) = fill_by {
-            crate::shading::pattern_fill_area(self, path, rule, state)?.map(|(runs, frame)| {
+            let rows = self.region_rows(None);
+            let filled = crate::shading::pattern_fill_region(self, path, rule, state, rows, false)?;
+            filled.map(|(area, frame)| {
                 fill_frame = frame;
-                pattern_part(runs, compose::Look::of(state))
+                let area = super::tiles::shaded(area);
+                pattern_part(super::tiles::known(area), compose::Look::of(state))
             })
         } else if let By::Tiling = fill_by {
-            // A tiling part: the area a solid fill would paint (S1-49 rule 1).
-            let runs = self.fill_runs(path, rule, state, false)?;
-            Some(pattern_part(runs, compose::Look::of(state)))
+            // A tiling part: the area a solid fill would paint.
+            let area = self.tiling_fill_area(path, rule, state)?;
+            Some(pattern_part(
+                super::tiles::known(area),
+                compose::Look::of(state),
+            ))
         } else if self.color(state)? {
-            // The parts of `B` — outside R4 of S1-39: `fill_runs` yields no `twice` list.
+            // `fill_runs` yields no `twice` list.
             let runs = self.fill_runs(path, rule, state, true)?;
             Some(compose::Part {
                 runs,
@@ -1377,15 +1597,17 @@ impl Device<'_> {
                 opm1: self.converter.as_ref().is_some_and(|c| c.opm1()),
                 look: compose::Look::of(state),
                 double: std::mem::take(&mut self.double),
+                uncut: std::mem::take(&mut self.uncut),
+                area: None,
             })
         } else {
             None
         };
         let stroke_part = if !matches!(stroke_by, By::Solid) {
-            let runs = self.stroke_area_of(path, state)?;
+            let area = self.stroke_part_of(path, state, stroke_by)?;
             return Ok((
                 fill_part,
-                Some(pattern_part(runs, compose::Look::stroke(state))),
+                Some(pattern_part(area, compose::Look::stroke(state))),
                 fill_frame,
             ));
         } else {
@@ -1405,18 +1627,49 @@ impl Device<'_> {
                     opm1: self.converter.as_ref().is_some_and(|c| c.opm1()),
                     look: compose::Look::stroke(state),
                     double: std::mem::take(&mut self.double),
+                    uncut: std::mem::take(&mut self.uncut),
+                    area: None,
                 })
             }
         };
         Ok((fill_part, stroke_part, fill_frame))
     }
 
+    /// [`Device::stroke_area_of`] for a part of `B`, `b` that `by` paints: its pixels, in H's rows
+    /// alone where the area beside them says so.
+    fn stroke_part_of(
+        &mut self,
+        path: &ifpdf_content::Path,
+        state: &GState<'_>,
+        by: &By<'_, '_>,
+    ) -> Result<(Runs, Option<super::tiles::Built>), Error> {
+        let area = match by {
+            By::Solid => return Ok((self.stroke_area_of(path, state)?, None)),
+            By::Shading(_) => {
+                let runs = self.stroke_area_of(path, state)?;
+                match self.region.take() {
+                    Some((outer, rows)) => {
+                        let area = self.region_area(runs, outer, rows);
+                        super::tiles::shaded((area, self.source.take()))
+                    }
+                    None => (ifpdf_raster::Area::Runs(runs), None),
+                }
+            }
+            By::Tiling => {
+                self.tiling_stroke_area(state, state.soft_mask.is_some(), &mut |dev| {
+                    dev.stroke_area_of(path, state)
+                })?
+            }
+        };
+        Ok(super::tiles::known(area))
+    }
+
     /// The union of the pieces and thin segments of a stroke (compositor); the fill variant — by
-    /// the state ([`compose::variant`]). Under a soft mask (`research/27` §17.5) the frame of the
-    /// temporary group in gs is the frame of the stroke outline (pieces, outlines 'under a join',
-    /// polygons of thin segments; `StrokeWork::thin_frame`, ⌊⌋/⌈⌉): a thin line without the flag
-    /// outside it is lost, it does not clip the pieces (diff review of step 5v, item 2); the memory
-    /// of the 'gradient of strokes' recognizer is erased before the stroke.
+    /// the state ([`compose::variant`]). Under a soft mask the frame of the temporary group in gs
+    /// is the frame of the stroke outline (pieces, outlines 'under a join', polygons of thin
+    /// segments; `StrokeWork::thin_frame`, ⌊⌋/⌈⌉): a thin line without the flag outside it is lost,
+    /// it does not clip the pieces; the memory of the 'gradient of strokes' recognizer is erased
+    /// before the stroke.
     fn stroke_area_of(
         &mut self,
         path: &ifpdf_content::Path,
@@ -1459,8 +1712,8 @@ impl Device<'_> {
     }
 
     /// The stroke area of the glyph path `raster` (its matrix is the pen `pen`) with a pattern
-    /// outside the compositor (brief S1-73 P2, T1): the one a solid colour would mark, as for a
-    /// path stroke with a pattern (`Pass::Shading`).
+    /// outside the compositor: the one a solid colour would mark, as for a path stroke with a
+    /// pattern (`Pass::Shading`).
     pub(super) fn glyph_stroke_region(
         &mut self,
         raster: &ifpdf_raster::Path,
@@ -1477,24 +1730,30 @@ impl Device<'_> {
     }
 
     /// Under a soft mask (`masked`) — clipping by the frame of the thin-segment polygons of the
-    /// last stroke (`research/27` §17.5), if there were any.
+    /// last stroke, if there were any.
     fn masked_thin_cut(&self, runs: Runs, masked: bool) -> Runs {
-        if masked && let Some([x0, y0, x1, y1]) = self.strokes.work.thin_frame {
-            let ceil = |v: i64| -(-v).div_euclid(256);
-            let px = |v: i64| v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
-            return runs.clip_rect(&ifpdf_raster::PixelRect {
-                x0: px(x0.div_euclid(256)),
-                y0: px(y0.div_euclid(256)),
-                x1: px(ceil(x1)),
-                y1: px(ceil(y1)),
-            });
+        match self.thin_rect() {
+            Some(rect) if masked => runs.clip_rect(&rect),
+            _ => runs,
         }
-        runs
+    }
+
+    /// The pixels of [`StrokeWork::thin_frame`] of the last stroke.
+    fn thin_rect(&self) -> Option<PixelRect> {
+        let [x0, y0, x1, y1] = self.strokes.work.thin_frame?;
+        let ceil = |v: i64| -(-v).div_euclid(256);
+        let px = |v: i64| v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+        Some(PixelRect {
+            x0: px(x0.div_euclid(256)),
+            y0: px(y0.div_euclid(256)),
+            x1: px(ceil(x1)),
+            y1: px(ceil(y1)),
+        })
     }
 }
 
-/// How a part of `B`, `b` paints (brief S1-85, R2): a solid colour, a shading pattern, a
-/// tiling pattern.
+/// How a part of `B`, `b` paints: a solid colour, a shading pattern, a tiling pattern.
+///
 pub(super) enum By<'a, 'd> {
     Solid,
     Shading(&'a ifpdf_content::PatternRef<'d>),
@@ -1515,18 +1774,18 @@ enum Pass {
     Paint,
     Trace,
     Area,
-    /// The stroke area with a shading pattern without a compositor (brief S1-19): the union of the
-    /// pieces, as for `Area`, without the fill variant and the double-painting count.
+    /// The stroke area with a shading pattern without a compositor: the union of the pieces, as
+    /// for `Area`, without the fill variant and the double-painting count.
     Shading,
 }
 
-/// The frame of the implicit group of `B` in gs (measurement of step 5v, D1 against D15, Zh7–Zh38):
-/// the frame of the path points in the device (with the control points of curves), extended along
-/// the axis by `hw · k` — `k` as in rule Z7 of the S1-24 stroker (the end √2 for a square one, the
-/// join `M` for a sharp one, 2 for a triangular one, otherwise 1; a join does not extend a path of
-/// one segment and a path of closed subpaths with axis-aligned segments), — without the +0.5 px
-/// margin: ⌊⌋/⌈⌉, moved by the whole pixels `shift`, and the intersection with the page (§2.3). A
-/// pixel of the stroke 'ceiling' with an integer boundary it clips.
+/// A pixel of the stroke 'ceiling' with an integer boundary it clips.
+///
+///
+///
+///
+///
+///
 fn fill_stroke_frame(
     path: &ifpdf_content::Path,
     state: &GState<'_>,

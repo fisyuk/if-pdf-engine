@@ -1,4 +1,4 @@
-//! Spool of differing pixels (S1-75-P4b, D5): one file a unit in the caller's folder.
+//! Spool of differing pixels: one file a unit in the caller's folder.
 //!
 //! A record: index delta from the previous record (the first from −1, so never 0) as a
 //! varint, one byte of class and source, then Δ = A − B per channel as a zigzag varint.

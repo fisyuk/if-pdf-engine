@@ -1,14 +1,14 @@
-//! A10 (brief S1-16): speed, release. Three heavy synthetic pages of S1-14 A8 at 300 ppi: the
-//! operation (`tiff`, `png`, `jpeg`, the whole `Registry::run`) against gs with the `tiffsep`
-//! recipe (the whole process, with writing the files). Shares: the operation census (the third
-//! interpreter pass, R11), the render, the encoding (plates and composite). `#[ignore]`:
+//! Speed, release. Shares: the operation census (the third interpreter pass, R11), the render,
+//! the encoding (plates and composite). `#[ignore]`:
+//!
+//!
 //!
 //! ```sh
 //! cargo test --release -p ifpdf-separate --test speed -- --ignored --nocapture --test-threads=1
 //! ```
 //!
 //! The time is the best of three. Slower than gs three times — a stop; encoding longer than the
-//! render — a queue line.
+//! render — an open item.
 
 #[path = "../../ifpdf-render/tests/common/mod.rs"]
 mod common;

@@ -1,7 +1,7 @@
-//! A3 (brief S1-16): a composite from gs plates without our own render. The plates, the numbers of
+//! A composite from gs plates without our own render. The plates, the numbers of
 //! `%%SeparationColor` and the composite `p1.tif` are taken from the `tiffsep` reference through
 //! `gsref`; `composite_row8` over the plates with these numbers equals `p1.tif` byte for byte.
-//! Rollbacks of the rule (FACTS, S1-16; `measurements.md` Z3, Z4, M4) — each fails its own case.
+//! Rollbacks of the rule — each fails its own case.
 //!
 //! Outside macOS and with `PDFE_GSREF_SKIP=1` the test is skipped with a line in stderr.
 
@@ -18,7 +18,7 @@ use pdf::{Grid, Pdf, num};
 
 const GS: &str = "/opt/homebrew/bin/gs";
 
-/// Whether the test with gs runs (as S1-13): outside macOS it is skipped; on macOS — only
+/// Whether the test with gs runs: outside macOS it is skipped; on macOS — only
 /// `PDFE_GSREF_SKIP=1`.
 fn gs_ready(test: &str) -> bool {
     if !cfg!(target_os = "macos") {

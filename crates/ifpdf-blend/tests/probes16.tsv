@@ -1,5 +1,5 @@
-# S1-30, шаг 3: пробы gs 10.08.0 (psdcmyk16, 72 dpi, рецепт gsref, профили gsref.txt) — разбор расхождений
-# модели 16 бит (measurements.md, «Шаг 3»). Пишет docs/tasks/S1-30/method/s130_probe.py; группа — номер пробы.
+# пробы gs 10.08.0 (psdcmyk16, 72 dpi, рецепт gsref, профили gsref.txt) — разбор расхождений
+# модели 16 бит.
 # набор	группа	вариант	сцена	краска C M Y K [A B] (0…65535)
 probe	1	p	page[K]; f(C); g[f(cmyk[242 19 196 71], ca 0.3); I K AIS ca 0.25 Multiply]	65535 0 0 0
 probe	1	p	page[K]; f(C); g[f(cmyk[242 19 196 71], ca 0.3); I K AIS ca 0.25]	65535 0 0 0

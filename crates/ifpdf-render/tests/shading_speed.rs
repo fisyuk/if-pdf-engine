@@ -1,15 +1,15 @@
-//! A8 S1-19, part 2: the speed of shadings of types 2 and 3 against gs with the reference recipe
-//! (`tiffsep`, the whole process). `#[ignore]`, release, one at a time:
+//! The speed of shadings of types 2 and 3 against gs with the reference recipe (`tiffsep`, the
+//! whole process). `#[ignore]`, release, one at a time:
 //!
 //! ```sh
 //! cargo test --release -p ifpdf-render --test shading_speed -- --ignored --nocapture --test-threads=1
 //! ```
 //!
 //! Pages (the seed is in the test): A4 with 1 000 axial and 200 radial shadings, each under its own
-//! `re W n` (brief A8, page 1), at 300 and 600 ppi; A0 with an axial shading over the whole page
-//! and a non-linear function at 100 ppi (do not measure 600 ppi: the coordinator's answer to
-//! `stop.md` bf21660a). The time is the best of three runs; twice as slow as gs or more is a
+//! `re W n`, at 300 and 600 ppi; A0 with an axial shading over the whole page and a non-linear
+//! function at 100 ppi. The time is the best of three runs; twice as slow as gs or more is a
 //! failure.
+//!
 
 mod common;
 
@@ -204,7 +204,7 @@ fn against_gs(pages: Vec<(&str, Vec<u8>, Vec<u32>)>) {
     );
 }
 
-// ---- A8 S1-28: grid and Lab ----
+// Grid and Lab ----
 
 /// Smooth 8-bit samples: `count` nodes × `n` outputs (sinusoids shifted per output).
 fn smooth_samples(rng: &mut Lcg, width: usize, height: usize, n: usize) -> Vec<u8> {
@@ -327,7 +327,7 @@ fn lab_page() -> Vec<u8> {
     )
 }
 
-/// A8 S1-28: F1, Ts9 and Lab at 300 ppi against gs.
+/// F1, Ts9 and Lab at 300 ppi against gs.
 #[test]
 #[ignore]
 fn r11_against_gs() {

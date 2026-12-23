@@ -1,7 +1,7 @@
 //! ICC without lcms (§4.3, §4.6, measurements L1, L2): a v4 profile for CalRGB and CalGray, an lcms
-//! input for Lab. By the standard (brief S1-50, part 2): Lab relative to `/WhitePoint` and the Cal
-//! profile v4.4 — a linear Bradford to D50 (ICC.1:2022 §6.2.1, Annex E); the earlier rules (CAT02,
-//! gamma by truncation, Lab always D50) — the gs rules of the kinds Ts2, Ts3.
+//! input for Lab. By the standard: Lab relative to `/WhitePoint` and the Cal profile v4.4 — a
+//! linear Bradford to D50 (ICC.1:2022 §6.2.1, Annex E); the earlier rules (CAT02, gamma by
+//! truncation, Lab always D50) — the gs rules of the kinds Ts2, Ts3.
 
 /// An s15Fixed16 number from float (§4.6): negative — 0; the high word — ⌊v⌋, the low one — ⌊(v −
 /// ⌊v⌋)·65536⌋ in float; truncation, without rounding.
@@ -83,7 +83,7 @@ fn curve(gamma: f32) -> Vec<u8> {
 }
 
 /// An ICC v4.2 profile of class `scnr`, PCS `XYZ `, by the rule of §4.6 — the gs rule of the kind
-/// Ts3 (`cal_gs`, brief S1-50, part 2): CAT02, gamma u8Fixed8 by truncation, `bkpt`.
+/// Ts3 (`cal_gs`): CAT02, gamma u8Fixed8 by truncation, `bkpt`.
 pub(crate) fn cal_profile_gs(cal: &Cal) -> Vec<u8> {
     let m = adaptation(cal.white);
     let mut tags: Vec<([u8; 4], Vec<u8>)> =
@@ -142,11 +142,11 @@ pub(crate) fn cal_profile_gs(cal: &Cal) -> Vec<u8> {
 /// The PCS white D50 (ICC.1:2022 §7.2.16).
 pub(crate) const PCS_D50: [f64; 3] = [0.9642, 1.0, 0.8249];
 
-/// A white point exactly equal to the PCS D50 (brief S1-50, part 2; coordinator's decision 9): the
-/// numbers as they were read from the file against the constants of §7.2.16; there is no 'almost
-/// D50' tolerance. The f32 values are compared as read from the file, without conversion to f64 and
-/// without rounding: `/WhitePoint [0.9642 1 0.8249]` — the short path, `[0.96422 1 0.82521]` —
-/// Bradford (`ifpdf-render/tests/color_standard.rs`, `lab_near_d50_is_adapted`).
+/// A white point exactly equal to the PCS D50: the numbers as they were read from the file against
+/// the constants of §7.2.16; there is no 'almost D50' tolerance. The f32 values are compared as
+/// read from the file, without conversion to f64 and without rounding: `/WhitePoint [0.9642 1
+/// 0.8249]` — the short path, `[0.96422 1 0.82521]` — Bradford
+/// (`ifpdf-render/tests/color_standard.rs`, `lab_near_d50_is_adapted`).
 pub(crate) fn is_d50(white: [f32; 3]) -> bool {
     white == [0.9642, 1.0, 0.8249]
 }
@@ -206,8 +206,8 @@ pub(crate) fn bradford(white: [f64; 3]) -> [[f64; 3]; 3] {
     product64(&inverse64(&BRADFORD), &scaled)
 }
 
-/// Lab relative to `/WhitePoint` (ISO 32000-2 §8.6.5.4; brief S1-50, part 2, kind Ts2): the white
-/// and its Bradford adaptation to D50.
+/// Lab relative to `/WhitePoint` (ISO 32000-2 §8.6.5.4): the white and its Bradford adaptation to
+/// D50.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct LabWhite {
     white: [f64; 3],
@@ -276,14 +276,14 @@ impl LabWhite {
     }
 }
 
-/// The CalRGB or CalGray profile by the standard (ISO 32000-2 §8.6.5.2–§8.6.5.3 → ICC.1:2022; brief
-/// S1-50, part 2, kind Ts3): v4.4, class `scnr`, PCS `XYZ `; the tags of §8.2 and §8.4.3/§8.4.4 —
-/// `desc`, `cprt`, `wtpt` (D50, §9.2.36), `chad` (Bradford, when the white is not D50, §9.2.15),
-/// `rXYZ`/`gXYZ`/`bXYZ` — the columns of `/Matrix` adapted by Bradford, and the TRC (`kTRC` for
-/// CalGray) — `parametricCurveType` function 0 (§10.18) with the gamma; the numbers — s15Fixed16
-/// with rounding, negative ones are kept. There is no `bkpt` (neither ICC.1:2022 nor ICC.1:2010 has
-/// such a tag), `/BlackPoint` does not go into the profile. Open within the crate: part 7 needs it
-/// too (test RGB and Gray profiles).
+/// The CalRGB or CalGray profile by the standard (ISO 32000-2 §8.6.5.2–§8.6.5.3 → ICC.1:2022):
+/// v4.4, class `scnr`, PCS `XYZ `; the tags of §8.2 and §8.4.3/§8.4.4 — `desc`, `cprt`, `wtpt`
+/// (D50, §9.2.36), `chad` (Bradford, when the white is not D50, §9.2.15), `rXYZ`/`gXYZ`/`bXYZ` —
+/// the columns of `/Matrix` adapted by Bradford, and the TRC (`kTRC` for CalGray) —
+/// `parametricCurveType` function 0 (§10.18) with the gamma; the numbers — s15Fixed16 with
+/// rounding, negative ones are kept. There is no `bkpt` (neither ICC.1:2022 nor ICC.1:2010 has such
+/// a tag), `/BlackPoint` does not go into the profile. Open within the crate: part 7 needs it too
+/// (test RGB and Gray profiles).
 pub(crate) fn cal_profile(cal: &Cal) -> Vec<u8> {
     use crate::iccw::{Tag, mluc, para_gamma, profile_version, sf32, xyz};
     let d50 = is_d50(cal.white);
@@ -349,9 +349,9 @@ pub(crate) fn cal_profile(cal: &Cal) -> Vec<u8> {
 
 /// The lcms input of the Lab space and of ICCBased with a Lab profile (§4.3): L in [0, 100], a and
 /// b — in their range; u₀ = ⌊L·65535/100⌋, u₁ = ⌊f64(f32(a + 128))/255·65535⌋, u₂ likewise — the
-/// sum in float, the rest in double (`research/26` §22.2 item 2, the S1-28 refinement of §4.3). The
-/// second — a value outside the lcms Lab encoding (a range wider than [−128, 127]): clamped,
-/// outside the reference.
+/// sum in float, the rest in double. The second — a value outside the lcms Lab encoding (a range
+/// wider than [−128, 127]): clamped, outside the reference.
+///
 pub(crate) fn lab_input(lab: [f32; 3], a: (f32, f32), b: (f32, f32)) -> ([u16; 3], bool) {
     let clamp = |v: f32, (lo, hi): (f32, f32)| {
         if v < lo {
@@ -496,13 +496,13 @@ mod tests {
         assert_eq!(&rgb[at + 8..at + 20], column.map(s15).concat());
     }
 
-    /// The Cal profile by the standard (brief S1-50, part 2; devil's advocate M5): lcms parses it,
-    /// version 4.4, PCS XYZ; tags — `desc`, `cprt`, `wtpt`, `chad` only when the white is not D50,
-    /// colourants and TRC (`kTRC` for CalGray), there is no `bkpt`; gamma `para` of function 0 —
-    /// s15Fixed16 with rounding (2.2 → 144179 = 2.199997; ICC.1:2022 §10.18). The `chad` bytes are
-    /// the computed Bradford, the colourants — the same on the columns of `/Matrix`, s15Fixed16
-    /// (§4.6) with rounding; for a matrix with a negative `Za` the negative is kept (diff review of
-    /// part 2, item 3).
+    /// The Cal profile by the standard: lcms parses it, version 4.4, PCS XYZ; tags — `desc`,
+    /// `cprt`, `wtpt`, `chad` only when the white is not D50, colourants and TRC (`kTRC` for
+    /// CalGray), there is no `bkpt`; gamma `para` of function 0 — s15Fixed16 with rounding (2.2 →
+    /// 144179 = 2.199997; ICC.1:2022 §10.18). The `chad` bytes are the computed Bradford, the
+    /// colourants — the same on the columns of `/Matrix`, s15Fixed16 (§4.6) with rounding; for a
+    /// matrix with a negative `Za` the negative is kept.
+    ///
     #[test]
     fn cal_profile_standard_tags() {
         let d65 = [0.9505, 1.0, 1.089];
@@ -618,11 +618,11 @@ mod tests {
         }
     }
 
-    /// Scene 17 (a), PSO → CalRGB v4.4 (S1-50 landing 8, D:329–330; a relation, no
-    /// constants): at Perceptual and Saturation the bypass link to the built profile equals the
-    /// same link with version 2.1 bytes of the destination (lcms2 forces black point
-    /// compensation only on a version 4 destination); the lcms flag link differs on the same
-    /// grid, so the pair has a black point effect.
+    /// Scene 17 (a), PSO → CalRGB v4.4 (a relation, no constants): at Perceptual and Saturation
+    /// the bypass link to the built profile equals the same link with version 2.1 bytes of the
+    /// destination (lcms2 forces black point compensation only on a version 4 destination); the
+    /// lcms flag link differs on the same grid, so the pair has a black point effect.
+    ///
     #[test]
     fn cal_v4_bypass_equals_version_2_destination() {
         use ifpdf_icc::{BpcMode, Intent, Limits, Model, Options, Precalc, Profile, Transform};

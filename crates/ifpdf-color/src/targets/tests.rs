@@ -1,8 +1,8 @@
 //! The conversion target through [`Converter`] against the same gs measurements as the models of
-//! step 3 (the coordinator's decision on the interim review of step 3, item 1): Z1 — fills in a
-//! soft mask (`mask/z1*.tsv`, without images — their path is in S1-17, step 5), Z3 — objects in
-//! groups (`group/z3*.tsv`). The colours of events — from a run of the interpreter over its own
-//! PDF; gs is not run in the tests.
+//! step 3: Z1 — fills in a soft mask (`mask/z1*.tsv`), Z3 — objects in groups (`group/z3*.tsv`).
+//! The colours of events — from a run of the interpreter over its own PDF; gs is not run in the
+//! tests.
+//!
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -116,7 +116,7 @@ fn open(bytes: Vec<u8>) -> Document {
     Document::open(Bytes::from(bytes), &ifpdf_model::Limits::default()).unwrap()
 }
 
-/// The spaces of the measurements (`method/m_z1.py`, `m_z3.py`) and the profile streams.
+/// The spaces of the measurements and the profile streams.
 fn resources(objects: &mut BTreeMap<u32, Vec<u8>>) -> String {
     objects.insert(10, stream("/N 3", WIDE));
     objects.insert(11, stream("/N 3", &fixture(testing::SRGB)));
@@ -198,8 +198,8 @@ fn through_mask_cmyk(kind: &str, comps: usize) -> bool {
 
 /// Z1 through [`Converter`] with the target [`Target::MaskGray`]: fills of all kinds (except
 /// images) — the mask value `m₁₆ ≫ 8` equals K of the gs measurement. The rows through the CMYK
-/// profile of the mask — ±1 (nodes without corrections, brief S1-70, R8), the others — exactly; the
-/// number of inexact ones equals the measurement.
+/// profile of the mask — ±1 (nodes without corrections), the others — exactly; the number of
+/// inexact ones equals the measurement.
 #[test]
 fn mask_target_matches_gs() {
     let mut rows = testing::rows(Z1);
@@ -243,7 +243,7 @@ fn mask_target_matches_gs() {
             e.2.push(format!("{}: gs {want}, target {got}", r[2]));
         }
     }
-    // The number of inexact rows — the measurement of S1-70 (`docs/tasks/S1-70/measurements.md`).
+    //
     assert_eq!(inexact, 8, "inexact rows (±1, via CMYK)");
     let total: usize = stats.values().map(|(_, n, _)| n).sum();
     assert_eq!(total, 15_042 - 9 * 256 + 28);
@@ -261,7 +261,7 @@ fn chain(cont: &str) -> Vec<&'static str> {
         }
         "isoGray" | "pageGray" | "spotGray" | "sepCS" => vec!["gray"],
         // The form `/CS [/ICCBased sGrey]` (bytes = the recipe gray): by the standard — with its
-        // own profile, not DeviceGray (brief S1-50, part 1, coordinator's decision 5).
+        // own profile, not DeviceGray.
         "iccG" => vec!["icc_gray"],
         "iccW" | "pageW" => vec!["wide"],
         "iccP" | "pageP" | "iccPGray" => vec!["pso"],
@@ -314,8 +314,8 @@ fn group_target_matches_gs() {
     let mut departed: BTreeMap<(&str, &str), usize> = BTreeMap::new();
     let icc = [wide, pso, icc_gray];
     for (r, fill) in rows.iter().zip(&fills[5..]) {
-        // Comparison with gs: the black point compensation — explicit, as in gs (S1-50, part 1,
-        // (b)).
+        // Comparison with gs: the black point compensation — explicit, as in gs.
+        //
         let options = if r[0].starts_with("f_") {
             Options {
                 profiles: foreign.clone(),
@@ -335,12 +335,12 @@ fn group_target_matches_gs() {
         let listed = GRAY_GROUPS.iter().any(|g| (g.0, g.1) == (r[0], r[1]));
         let ok = if got == want {
             // A row 'matched' — without an exact Ts1 sub-count, except for the white buffer of a
-            // DeviceGray group (brief S1-50, 'Sets with gs references').
+            // DeviceGray group.
             spent.gray_exact[0] == 0 || white
         } else if spent.bpc_iso[0] > 0 && !listed {
-            // Left gs by C12 (S1-50 landing 8, ISO 18619 at Perceptual and Saturation): with
-            // kind C12 in the set (the lcms flag) the row equals gs; the count stays the one of
-            // the standard rule (D:342).
+            // Left gs by C12 (ISO 18619 at Perceptual and Saturation): with kind C12 in the set
+            // (the lcms flag) the row equals gs; the count stays the one of the standard rule
+            // (D:342).
             let options = Options {
                 color_gs: options.color_gs.with(crate::ColorKind::BpcIso),
                 ..options
@@ -385,10 +385,10 @@ fn group_target_matches_gs() {
     }
 }
 
-/// The Z3 pairs 'container, object' whose rows go away from gs by the kind Ts1 (brief S1-50, part
-/// 1, 'Sets with gs references'; the expectation variant per row): in the table — the gs
-/// measurement; by the standard the row ≠ gs and the exact Ts1 sub-count at 8 bits > 0, with the
-/// kind Ts1 in the set (`gray_curve`) — = gs without a count. The reason — the third field.
+/// The Z3 pairs 'container, object' whose rows go away from gs by the kind Ts1 (the expectation
+/// variant per row): in the table — the gs measurement; by the standard the row ≠ gs and the
+/// exact Ts1 sub-count at 8 bits > 0, with the kind Ts1 in the set (`gray_curve`) — = gs without
+/// a count. The reason — the third field.
 const GRAY_GROUPS: &[(&str, &str, &str)] = &[
     (
         "cmykGrayPerc",
@@ -490,9 +490,9 @@ fn z3_row(
     (got, converter.spent(), white)
 }
 
-/// The target 'plates' — the S1-15 behaviour: the same values as without a target; a group in the
-/// plate space (`/CS /DeviceCMYK` with the recipe CMYK equal to the output) — the same values as
-/// the plates, for all kinds of measurement fills.
+//
+//
+//
 #[test]
 fn planes_target_is_default() {
     let mut objects = BTreeMap::new();
@@ -544,13 +544,13 @@ fn planes_target_is_default() {
     }
 }
 
-// ---- brief S1-29: process colourants and `/All` in groups with their own space (A2) ----
+// Process colourants and `/All` in groups with their own space (A2) ----
 
-/// The S1-29 spaces: process names (`SC`, `DC`, `IC`) and their twins with names not on the plates
-/// (`SZ`, `DZ`, `IZ`: the same alternates and functions — so through the alternate); `/All` with
-/// alternates CMYK (`AL`), gray (`AG`), CalRGB (`AC`) and with a function of the wrong dimension
-/// (`AB`); the spot colourant `SpotA` (`SA`); ICCBased PSO (`IP`) and the output one (`II`);
-/// `/None` over CalRGB (`AN`) and DeviceN `[/None /None]` with a one-output function (`NN`).
+/// Process names (`SC`, `DC`, `IC`) and their twins with names not on the plates (`SZ`, `DZ`,
+/// `IZ`: the same alternates and functions — so through the alternate); `/All` with alternates
+/// CMYK (`AL`), gray (`AG`), CalRGB (`AC`) and with a function of the wrong dimension (`AB`); the
+/// spot colourant `SpotA` (`SA`); ICCBased PSO (`IP`) and the output one (`II`); `/None` over
+/// CalRGB (`AN`) and DeviceN `[/None /None]` with a one-output function (`NN`).
 fn s129_file() -> Vec<u8> {
     let mut objects = BTreeMap::new();
     objects.insert(12, stream("/N 4", &fixture(testing::PSO)));
@@ -700,7 +700,7 @@ impl S129 {
 /// R1: in a group with its own space Separation with a process name, DeviceN with a process name
 /// and a spot colourant and Indexed over them — wholly through the alternate: the same values as
 /// for the twins with names not on the plates (a DeviceN spot colourant is not written either). An
-/// ICCBased CMYK group is outside (S1-50 C10, ISO 32000-2 §11.7.2 (a)):
+/// ICCBased CMYK group is outside (ISO 32000-2 §11.7.2 (a)):
 /// [`c10_process_names_are_icc_cmyk_group_components`].
 #[test]
 fn s129_process_ink_in_own_group_goes_by_alternate() {
@@ -745,11 +745,11 @@ fn s129_native_groups_paint_directly() {
     assert!(matches!(foreign.target(), Target::Process(g) if !g.is_output()));
 }
 
-/// S1-50 C10 (ISO 32000-2 §11.7.2 (a): Cyan, Magenta, Yellow, Black of Separation and
-/// DeviceN are the components of an ICCBased CMYK group): in the ICC PSO group a process
-/// name paints as on the plates (two paths to one answer), not through its alternate; Gray,
-/// RGB and `/CS /DeviceCMYK` groups — through it. No C10 event: gs paints the component too
-/// (S1-50 step 5.0, variant V2).
+/// In the ICC PSO group a process name paints as on the plates (two paths to one answer),
+/// not through its alternate; Gray, RGB and `/CS /DeviceCMYK` groups — through it. No C10
+/// event: gs paints the component too.
+///
+///
 #[test]
 fn c10_process_names_are_icc_cmyk_group_components() {
     let t = s129();
@@ -784,8 +784,8 @@ fn by_standard(converter: Converter<'_>) -> bool {
 
 /// R1: the `pdf.by_standard` record only in a CMYK group that is not the output (gs writes the ink
 /// into its channel); in Gray and RGB groups (gs also through the alternate) and in a mask, no
-/// record. In an ICCBased CMYK group the engine paints the component as gs does (S1-50 C10): no
-/// record.
+/// record. In an ICCBased CMYK group the engine paints the component as gs does: no record.
+///
 #[test]
 fn s129_by_standard_only_in_cmyk_groups() {
     let t = s129();
@@ -843,7 +843,7 @@ fn s129_one_space_object_keeps_decision_per_target() {
 }
 
 /// The value of `/All` of tone t in an additive channel of the target — path T of the complement:
-/// cv(32760 − frac(t)) (measurement of step 1 of S1-29, `allpath`: 256 of 256 for tones k/256).
+/// cv(32760 − frac(t)) (256 of 256 for tones k/256).
 fn all_additive(t: f32) -> u16 {
     crate::quant::cv(crate::quant::FRAC_MAX - crate::quant::frac_t(t))
 }
@@ -893,7 +893,7 @@ fn s129_all_in_own_group_is_group_color() {
 /// R2: `/All` of tone t in a mask — gray 1 − t (at t = 0.25 the same as DeviceGray 0.75 in a mask;
 /// path T of the complement — the `allpath` measurement); the alternate does not act. In a nested
 /// mask group with a service RGB — the group colour (1 − t), without spot colourants, whatever the
-/// alternate (brief S1-252, R1: the CMYK one, which has no model there, is not prepared).
+/// alternate (the CMYK one, which has no model there, is not prepared).
 #[test]
 fn s129_all_in_mask() {
     let t = s129();
@@ -925,12 +925,12 @@ fn s129_all_in_mask() {
     assert_eq!(got[..4], want[..4]);
 }
 
-/// R1 of S1-252 (ISO 32000-2 §8.6.6.4): `/All` puts its tint on every colourant whatever its
-/// alternate — CMYK with a function, gray, CalRGB — and `/None` paints nothing; the alternate is
-/// not prepared, so the CalRGB one, which has no model in a soft mask, does not refuse there. On
-/// the plates every plane, the spot one included, holds the same value. The tint function is still
-/// checked against the alternate's count (D2): `/All` with a one-output function over CMYK (`AB`)
-/// and DeviceN `[/None /None]` with one (`NN`) are not drawn, with the note of their clause.
+/// `/All` puts its tint on every colourant whatever its alternate — CMYK with a function, gray,
+/// CalRGB — and `/None` paints nothing; the alternate is not prepared, so the CalRGB one, which
+/// has no model in a soft mask, does not refuse there. On the plates every plane, the spot one
+/// included, holds the same value. The tint function is still checked against the alternate's
+/// count (D2): `/All` with a one-output function over CMYK (`AB`) and DeviceN `[/None /None]` with
+/// one (`NN`) are not drawn, with the note of their clause.
 #[test]
 fn s129_all_whatever_alternate() {
     let t = s129();
@@ -972,7 +972,7 @@ fn s129_all_whatever_alternate() {
     }
 }
 
-/// The 16-bit buffer conversion (brief S1-30, R2): [`BufferConvert::convert16`] — the same link as
+/// The 16-bit buffer conversion: [`BufferConvert::convert16`] — the same link as
 /// [`BufferConvert::convert`], without ×257 and the reduction. On 8-bit values extended ×257 the
 /// reduced output of the 16-bit conversion equals the 8-bit conversion — two paths to one answer;
 /// identity copies the samples as is.
@@ -1026,7 +1026,7 @@ fn convert16_matches_convert_on_widened() {
     );
 }
 
-// --- S1-71, P1, step 1: an RGB or gray device (`design.md` R1–R4) ---
+// An RGB or gray device ---
 
 /// A recipe of a device of the model `output`: the profiles of the set — sGrey, sRGB, ISOcoated;
 /// the device profile — `output`.
@@ -1042,10 +1042,10 @@ fn device_options(output: &[u8]) -> Options {
     }
 }
 
-/// The S1-71 page: Separation and DeviceN with process names and their twins with spot colourants
-/// (one alternate and one function), `/All`, `/None`, DeviceN of `None` only, NChannel `[/Cyan
-/// /Spot]` with `/Process` DeviceCMYK and a `/Colorants` entry for `Spot` (M22), its twin without
-/// NChannel, Separation with the alternate DeviceCMYK 'full Cyan', ICCBased sRGB.
+/// Separation and DeviceN with process names and their twins with spot colourants (one alternate
+/// and one function), `/All`, `/None`, DeviceN of `None` only, NChannel `[/Cyan /Spot]` with
+/// `/Process` DeviceCMYK and a `/Colorants` entry for `Spot` (M22), its twin without NChannel,
+/// Separation with the alternate DeviceCMYK 'full Cyan', ICCBased sRGB.
 struct S171 {
     doc: Document,
     spaces: BTreeMap<&'static str, Arc<ColorSpace>>,
@@ -1120,7 +1120,7 @@ impl S171 {
         self.spaces[name].clone()
     }
 
-    /// A device converter without spot colourant planes (brief S1-71, step 3 item 3).
+    /// A device converter without spot colourant planes.
     fn converter(&self, options: &Options) -> Converter<'_> {
         Converter::new(&self.doc, &crate::Planes::default(), options).unwrap()
     }
@@ -1279,9 +1279,9 @@ fn s171_device_family_maps_directly() {
     assert_eq!(plates.eight()(16383), 63, "plates — cv ≫ 8");
 }
 
-/// The shading linearity check goes by the same path as the colour (`research/26` §6.9): on an RGB
-/// device with a profile other than sRGB DeviceRGB — without a link, so 'always linear'; ICCBased
-/// sRGB — by a link, so an ICC check.
+/// The shading linearity check goes by the same path as the colour: on an RGB device with a
+/// profile other than sRGB DeviceRGB — without a link, so 'always linear'; ICCBased sRGB — by a
+/// link, so an ICC check.
 #[test]
 fn s171_device_shading_linearity_follows_color() {
     use crate::convert::Linearity;
@@ -1298,11 +1298,11 @@ fn s171_device_shading_linearity_follows_color() {
     assert_eq!(icc.linearity(), Linearity::Icc, "ICCBased sRGB — by a link");
 }
 
-/// S1-50 C9 ([`page_group_composes`]): the decision is by the output of the colour options it
-/// is given, so the render and the keep-black correction of `ifpdf-transform` (its target's
-/// options) agree. One page whose group `/CS` is an ICCBased CMYK space with the PSO profile
-/// composes under the ISOcoated output and does not under the PSO output (its group space is
-/// then the output, ISO 32000-2 §11.4.7, Table 145).
+/// The decision is by the output of the colour options it is given, so the render and the
+/// keep-black correction of `ifpdf-transform` (its target's options) agree. One page whose
+/// group `/CS` is an ICCBased CMYK space with the PSO profile composes under the ISOcoated
+/// output and does not under the PSO output (its group space is then the output, ISO 32000-2
+/// §11.4.7, Table 145).
 #[test]
 fn page_group_composes_by_the_output_of_the_options() {
     let mut objects = BTreeMap::new();

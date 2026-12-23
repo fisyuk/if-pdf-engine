@@ -1,5 +1,5 @@
-//! A run by a list (brief, R9, R11): inputs, references, side, comparison — by pages and
-//! resolutions, in parallel (`--jobs`), with the results in input order.
+//! A run by a list: inputs, references, side, comparison — by pages and resolutions, in
+//! parallel (`--jobs`), with the results in input order.
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -36,13 +36,13 @@ pub enum Outcome {
     NoReference(&'static str),
     /// Reference 'gs bands' (code `gs.bands`): the frame is greater than the threshold
     /// [`crate::recipe::BANDED_BYTES`], the page is not compared — a separate result, not 'no
-    /// reference' (short repeated review of S1-18, N5).
+    /// reference'.
     Banded,
     /// The side refused.
     Refused(Refusal),
 }
 
-/// Times of the parts of one comparison and RSS peaks (brief S1-36, R8 (v)): only in `report.md`.
+/// Times of the parts of one comparison and RSS peaks: only in `report.md`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Times {
     /// The reference: gs or the cache.
@@ -56,8 +56,8 @@ pub struct Times {
     pub side_rss: u64,
 }
 
-/// Comparison with gs at 600 dpi and above (brief S1-36, R8): the frame of the result reference and
-/// the decision of the arbiter. Only for tasks with the frame `single`.
+/// Comparison with gs at 600 dpi and above: the frame of the result reference and the decision of
+/// the arbiter. Only for tasks with the frame `single`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FrameNote {
     /// Reference of the result: [`Frame::Single`] or [`Frame::Bands`].
@@ -73,12 +73,12 @@ pub struct FrameNote {
     /// The single-pass one is incomplete (`gs.single_incomplete`): by the arbiter, by the cache
     /// mark or by a refusal of the single-pass gs.
     pub single_incomplete: bool,
-    /// Side against the bands at 'review' (diff review of part 1, question 3): only in `report.md`;
-    /// `None` — not compared.
+    /// Side against the bands at 'review': only in `report.md`; `None` — not compared.
+    ///
     pub side_bands: Option<Verdict>,
-    /// Reference by plates (diff review of part 1, question 2; coordinator's decision 6): plates of
-    /// the bands reference taken from the single-pass one (whole ones — only an 'edge shift'
-    /// against the bands); 0 — the reference is wholly the bands or wholly the single-pass one.
+    /// Reference by plates: plates of the bands reference taken from the single-pass one (whole
+    /// ones — only an 'edge shift' against the bands); 0 — the reference is wholly the bands or
+    /// wholly the single-pass one.
     pub plates_single: u32,
 }
 
@@ -94,10 +94,10 @@ impl FrameNote {
         }
     }
 
-    /// Decision after the single-pass one (R8 (b), (g); diff review of part 1, Zh3 and question 1):
-    /// 'incomplete' of the arbiter or of the cache mark and a refusal of the single-pass gs — the
-    /// reference of the result is the bands, the count `gs.single_incomplete`; other decisions —
-    /// the single-pass one.
+    /// Decision after the single-pass one (R8 (b), (g)): 'incomplete' of the arbiter or of the
+    /// cache mark and a refusal of the single-pass gs — the reference of the result is the bands,
+    /// the count `gs.single_incomplete`; other decisions — the single-pass one.
+    ///
     fn settle(mut self, decision: Decision) -> Self {
         self.arbiter = Some(decision);
         if decision.loses_single() {
@@ -141,39 +141,39 @@ pub struct DpiResult {
     /// is not byte-equal to the reference; `None` — not compared or there is no mode.
     pub gs_mode: Option<Verdict>,
     /// Kinds that opened the gate of the comparison in the gs mode
-    /// ([`crate::side::ByStandard::kinds`], brief S1-39, R6); in the report — only for the result
-    /// 'by the standard', next to `standard_side` (the result of the standard mode and the sum of
+    /// ([`crate::side::ByStandard::kinds`]); in the report — only for the result 'by the
+    /// standard', next to `standard_side` (the result of the standard mode and the sum of
     /// differences over the units — plates and composite, as in `report.md`). Empty — there is no
     /// gate or the side gives no kinds.
     pub gate: Vec<String>,
-    /// Result of the comparison with the twin reference ([`Side::gs_media`], `research/25` §24):
-    /// only for a compared resolution that is not equal to the reference, for a page that gs fits
-    /// to a format; `None` — not compared or there is no twin.
+    /// Result of the comparison with the twin reference ([`Side::gs_media`]): only for a compared
+    /// resolution that is not equal to the reference, for a page that gs fits to a format; `None`
+    /// — not compared or there is no twin.
     pub twin: Option<Verdict>,
-    /// The twin is with the CID font substitution of the side (brief S1-41, R8; together with
-    /// fitting to the format, if there is one): its 'match' is the result 'by decision', not 'by
-    /// the standard'.
+    /// The twin is with the CID font substitution of the side (together with fitting to the
+    /// format, if there is one): its 'match' is the result 'by decision', not 'by the standard'.
+    ///
     pub twin_cid: bool,
-    /// The twin is with the symbol fonts of the side in the map (brief S1-74, P2, R2; together with
-    /// the other changes of the twin): its 'match' is the result 'by decision', as for `twin_cid`.
+    /// The twin is with the symbol fonts of the side in the map (together with the other changes of
+    /// the twin): its 'match' is the result 'by decision', as for `twin_cid`.
     pub twin_symbol: bool,
     /// Why the twin is not accepted (the code 'no reference' of the twin gs: `gs.cidfont` — the log
     /// is not the expected one, `gs.exit`, …; `gs.bands` — the twin is gs bands): the result stays,
     /// the reason goes to the report. `None` — the twin is accepted or was not built.
     pub twin_refusal: Option<&'static str>,
     /// Notes of the side on substituting a non-embedded simple font outside the map
-    /// ([`crate::side::ByStandard::substituted`], brief S1-41, R6): the report line 'text by
-    /// substitution'; does not change the result.
+    /// ([`crate::side::ByStandard::substituted`]): the report line 'text by substitution';
+    /// does not change the result.
     pub substituted: u64,
-    /// Non-embedded CID fonts substituted by the side ([`crate::side::ByStandard::cid_fonts`],
-    /// brief S1-41, R8): into the report for the result 'by decision'. Empty — there was no
-    /// substitution.
+    /// Non-embedded CID fonts substituted by the side
+    /// ([`crate::side::ByStandard::cid_fonts`]): into the report for the result 'by decision'.
+    /// Empty — there was no substitution.
     pub cid_fonts: Vec<String>,
     /// Symbol fonts with which the side substituted the non-embedded `Symbol` and `ZapfDingbats`
-    /// ([`crate::side::ByStandard::symbol_fonts`], brief S1-74, P2, R2): the map names, into the
-    /// report for the result 'by decision'. Empty — there was no substitution.
+    /// ([`crate::side::ByStandard::symbol_fonts`]): the map names, into the report for the
+    /// result 'by decision'. Empty — there was no substitution.
     pub symbol_fonts: Vec<String>,
-    /// The reference frame and the arbiter (brief S1-36, R8); `None` — the earlier recipe.
+    /// The reference frame and the arbiter; `None` — the earlier recipe.
     pub frame: Option<FrameNote>,
 }
 
@@ -187,8 +187,8 @@ impl DpiResult {
                 let verdict = self.frame.map_or(verdict, |note| note.verdict(verdict));
                 // Fitting by gs to the format (§24): the side draws by the standard, the comparison
                 // is with the twin; equal — 'by the standard', otherwise — its result. A twin with
-                // CID substitution (brief S1-41, R8) or with the symbol fonts of the side in the
-                // map (brief S1-74, P2, R1) that is equal — 'by decision'.
+                // CID substitution or with the symbol fonts of the side in the map that is equal —
+                // 'by decision'.
                 Some(match (verdict, self.twin) {
                     (Verdict::Match, _) | (_, None) => verdict,
                     (_, Some(Verdict::Match)) if self.twin_cid || self.twin_symbol => {
@@ -211,12 +211,12 @@ impl DpiResult {
 /// Result of the comparison taking the 'by the standard' count into account: a page not byte-equal
 /// to the reference ('divergence' or 'match within tolerance') on which the side drew by the
 /// standard where gs does otherwise is 'by the standard' only if the render in the gs mode is
-/// byte-equal to the reference (diff review of steps 4–5 of S1-24, item 2: otherwise the difference
-/// is not only in the rules of the standard); otherwise — the result of the comparison of the gs
-/// mode. Without the mode or when the render in the gs mode is refused — the result is as before
-/// (repeated review, item 3): the refusal is visible only in `gs_mode` of the report. The size, the
-/// set of plates and a comparison refusal are not explained by the count: the result there is as
-/// before.
+/// byte-equal to the reference (otherwise the difference is not only in the rules of the standard);
+/// otherwise — the result of the comparison of the gs mode. Without the mode or when the render in
+/// the gs mode is refused — the result is as before: the refusal is visible only in `gs_mode` of
+/// the report. The size, the set of plates and a comparison refusal are not explained by the count:
+/// the result there is as before.
+///
 fn standard(results: &UnitResults, by_standard: u64, gs_mode: Option<Verdict>) -> Verdict {
     let verdict = results.verdict();
     let explained =
@@ -248,7 +248,7 @@ pub struct PageResult {
 
 impl PageResult {
     /// The side drew a non-embedded simple font outside the map by substitution at least at one
-    /// resolution (brief S1-41, R6): the report line 'text by substitution'.
+    /// resolution: the report line 'text by substitution'.
     pub fn substituted(&self) -> bool {
         self.dpis.iter().any(|d| d.substituted > 0)
     }
@@ -276,7 +276,7 @@ pub struct Plan<'a> {
     pub side: Option<&'a dyn Side>,
     pub thresholds: &'a Thresholds,
     pub jobs: usize,
-    /// Per-line results with resuming after an interruption (brief S1-36, R8 (v)).
+    /// Per-line results with resuming after an interruption.
     pub progress: Option<&'a Progress>,
 }
 
@@ -292,7 +292,7 @@ pub fn execute(plan: &Plan<'_>) -> Result<Vec<PageResult>, Error> {
     execute_with(plan, &Stream::default())
 }
 
-/// Run the plan with the settings of the stand by bands (S1-75-P4b, E1, E6, E7).
+/// Run the plan with the settings of the stand by bands.
 pub fn execute_with(plan: &Plan<'_>, stream: &Stream) -> Result<Vec<PageResult>, Error> {
     let mut resolved = Vec::with_capacity(plan.rows.len());
     for row in plan.rows {
@@ -400,8 +400,8 @@ pub fn execute_with(plan: &Plan<'_>, stream: &Stream) -> Result<Vec<PageResult>,
                         .side
                         .and_then(|side| side.page_pixels(task.input, task.number, recipe));
                     // Without a size (`ref`, a side without geometry) the frame `single` is also
-                    // one at a time: the peak of the single-pass gs cannot be estimated (diff
-                    // review of part 1, Zh4).
+                    // one at a time: the peak of the single-pass gs cannot be estimated.
+                    //
                     let large = match size {
                         Some((w, h)) => recipe.device.banded(w, h),
                         None => Frame::choose(recipe.device, recipe.dpi, None) != Frame::Recipe,
@@ -551,8 +551,8 @@ fn job_recipe(
         return Ok(result);
     };
     let started = Instant::now();
-    // The 'smooth colour' mask — if the side gives it (R12 of S1-19); the 'by the standard' count
-    // and its kinds — if the side keeps them (S1-24; S1-39, R6).
+    // The 'smooth colour' mask — if the side gives it; the 'by the standard' count and its kinds
+    // — if the side keeps them.
     let (rendered, side_rss) = sampled(|| side.render_standard(input, page, recipe));
     result.times.side = started.elapsed();
     result.times.side_rss = side_rss;
@@ -614,8 +614,8 @@ fn built(reference: &crate::Rendered) -> Outcome {
     }
 }
 
-/// The largest RSS of the stand process during `work` (a `ps` poll every 250 ms, brief S1-36, R8
-/// (v)): for a side in the process — its render together with everything the stand holds.
+/// The largest RSS of the stand process during `work` (a `ps` poll every 250 ms): for a side in
+/// the process — its render together with everything the stand holds.
 fn sampled<T>(work: impl FnOnce() -> T) -> (T, u64) {
     let stop = AtomicBool::new(false);
     let peak = std::sync::atomic::AtomicU64::new(0);
@@ -681,10 +681,10 @@ fn suspicious(compared: &UnitResults) -> bool {
 
 /// The 'lazy arbiter' (R8 (b)): the single-pass reference `single` (frame [`Frame::Single`])
 /// against the render of the side; the bands — beyond the gs budget, by the cache mark
-/// 'incomplete', on a refusal of the single-pass gs (`gs.error`, `gs.memory`; diff review of part
-/// 1, question 1) or by a sign. The reference of the result is moved, not copied; the single-pass
-/// one is released before reading the bands with the composite, the bands for the arbiter are
-/// without the composite (diff review of part 1, S1). `Err((code, complaint))` — no reference.
+/// 'incomplete', on a refusal of the single-pass gs (`gs.error`, `gs.memory`) or by a sign. The
+/// reference of the result is moved, not copied; the single-pass one is released before reading
+/// the bands with the composite, the bands for the arbiter are without the composite. `Err((code,
+/// complaint))` — no reference.
 fn judge(
     plan: &Plan<'_>,
     input: &Input,
@@ -700,9 +700,9 @@ fn judge(
     let first = match note.over_budget {
         true => None,
         false => match get(plan, input, page, single, ours.is_some())? {
-            // The cache mark is the saved decision of the arbiter (diff review of part 1, Zh1);
-            // without a side the reference is the bands as a whole, with a side — by plates
-            // (below).
+            // The cache mark is the saved decision of the arbiter; without a side the reference
+            // is the bands as a whole, with a side — by plates (below).
+            //
             Got::Ref(found) if found.incomplete && ours.is_none() => {
                 note = note.settle(Decision::Incomplete);
                 None
@@ -766,8 +766,8 @@ fn judge(
     let other = match get(plan, input, page, &bands, plan.cache.no_cache())? {
         Got::Ref(other) => other,
         Got::No(code, complaint) => match compared {
-            // No bands — the result is by the single-pass one, with a note (diff review of part 1,
-            // Zh8).
+            // No bands — the result is by the single-pass one, with a note.
+            //
             Some(compared) => {
                 let note = note.settle(Decision::NoBands);
                 return Ok(Ok(keep(found, compared, note, peak)));
@@ -784,7 +784,7 @@ fn judge(
     };
     note = note.settle(decision);
     if decision == Decision::Unexplained {
-        // Side against the bands — in `report.md` (diff review of part 1, question 3).
+        // Side against the bands — in `report.md`.
         note.side_bands = Some(compare(&other.rendered).verdict());
     }
     if note.reference == Frame::Single
@@ -795,8 +795,8 @@ fn judge(
     if !marked {
         plan.cache.mark_incomplete(input, page, single)?;
     }
-    // Reference by plates (question 2, coordinator's decision 6): whole plates of the single-pass
-    // one — its own, the others and the composite — of the bands.
+    // Reference by plates: whole plates of the single-pass one — its own, the others and the
+    // composite — of the bands.
     let kept = arbiter::intact(found.rendered, &other.rendered, &arbitration);
     // Bands with the composite: without a cache they are already such, otherwise — re-read the
     // entry.
@@ -854,17 +854,17 @@ fn with_bands(
 }
 
 /// Estimate of the memory of the stand process for a `single` frame task after rendering the side,
-/// bytes (diff review of part 1, S2): the raster of the side (planes, composite, mask) and one more
-/// with the 'by the standard' count (the render in the gs mode); the reference — planes by the
-/// number and bit depth of the side and the `tiffsep` composite (4 B/px); the arbiter bands without
-/// the composite, if the single-pass one is within the gs budget; the comparison reserve — 4 B/px
-/// (classes, edges, traversal).
+/// bytes: the raster of the side (planes, composite, mask) and one more with the 'by the standard'
+/// count (the render in the gs mode); the reference — planes by the number and bit depth of the
+/// side and the `tiffsep` composite (4 B/px); the arbiter bands without the composite, if the
+/// single-pass one is within the gs budget; the comparison reserve — 4 B/px (classes, edges,
+/// traversal).
 ///
 /// `held` is the RSS of the process after rendering the side (0 — not measured): instead of the
 /// raster of the side, if greater. The macOS allocator keeps freed large blocks in RSS (a cache of
-/// large blocks: `b2-03` at 600 dpi — 11.8 GB after freeing the raster of the side,
-/// `measurements.md`), and the machine watchdog counts RSS; with `MallocLargeCache=0` RSS ≈ live
-/// memory.
+/// large blocks: `b2-03` at 600 dpi — 11.8 GB after freeing the raster of the side), and the
+/// machine watchdog counts RSS; with `MallocLargeCache=0` RSS ≈ live memory.
+///
 fn stand_bytes(single: &Recipe, ours: &Ours<'_>, gs_memory: u64, held: u64) -> u64 {
     let r = ours.rendered;
     let area = r.area();
@@ -892,8 +892,8 @@ fn stand_bytes(single: &Recipe, ours: &Ours<'_>, gs_memory: u64, held: u64) -> u
         .saturating_add(area.saturating_mul(4))
 }
 
-/// Key of the reference of the result: for the bands — their key (diff review of part 1, minor
-/// points).
+/// Key of the reference of the result: for the bands — their key.
+///
 fn reference_key(single: &Recipe, note: FrameNote) -> String {
     single.with_frame(note.reference).key()
 }
@@ -928,7 +928,7 @@ fn job_single(
         twin_symbol: false,
         frame: None,
     };
-    // The stand by bands (S1-75-P4b, E1).
+    // The stand by bands.
     if stream::serves(stream, plan.side, recipe) {
         return stream::job(plan, stream, spool, input, page, recipe, size, result);
     }
@@ -1022,8 +1022,8 @@ fn job_single(
 }
 
 /// Comparison of a page: with a recipe with anti-aliasing (`aa 4`) — the class 'anti-aliasing edge'
-/// ([`crate::aa::compare_aa_units`], brief S1-21, R13; diff review of part 3, M1), otherwise — the
-/// plate classes with the 'smooth colour' mask.
+/// ([`crate::aa::compare_aa_units`]), otherwise — the plate classes with the 'smooth colour' mask.
+///
 fn compare_page(
     rendered: &crate::Rendered,
     reference: &crate::Rendered,
@@ -1060,20 +1060,20 @@ struct Page<'a> {
     recipe: &'a Recipe,
 }
 
-/// Where the twin reference comes from (diff review of part 1, Zh6): the earlier recipe or the
-/// frame `single` under the arbiter (R8 (a)) — with the size of the side for the peak estimate.
+/// Where the twin reference comes from: the earlier recipe or the frame `single` under the
+/// arbiter (R8 (a)) — with the size of the side for the peak estimate.
 #[derive(Clone, Copy)]
 enum Source {
     Recipe,
     Single(Option<(u32, u32)>),
 }
 
-/// Common tail of the comparison (diff review of part 1, Zh6): excerpts, the render in the gs mode
-/// with the 'by the standard' count (S1-24), the twin reference for a page not equal to the
-/// reference that gs fits to a format (`research/25` §24), where the side substituted a
-/// non-embedded CID font with its TTF (brief S1-41, R8) or the non-embedded `Symbol` and
-/// `ZapfDingbats` with its Type 1 programs (brief S1-74, P2, R2) — one twin with all the changes.
-/// The reference is released before the twin (S1).
+/// Common tail of the comparison: excerpts, the render in the gs mode with the 'by the standard'
+/// count, the twin reference for a page not equal to the reference that gs fits to a format, where
+/// the side substituted a non-embedded CID font with its TTF or the non-embedded `Symbol` and
+/// `ZapfDingbats` with its Type 1 programs — one twin with all the changes. The reference is
+/// released before the twin (S1).
+///
 fn finish(
     at: &Page<'_>,
     ours: &Ours<'_>,
@@ -1116,10 +1116,10 @@ fn finish(
     Ok(())
 }
 
-/// Result of the render in the gs mode against the reference (S1-24): only when the 'by the
-/// standard' count is present and the comparison is a 'divergence' or 'match within tolerance';
-/// `None` — not compared or there is no mode. The render time goes to the side, the comparison time
-/// to the comparison.
+/// Result of the render in the gs mode against the reference: only when the 'by the standard' count
+/// is present and the comparison is a 'divergence' or 'match within tolerance'; `None` — not
+/// compared or there is no mode. The render time goes to the side, the comparison time to the
+/// comparison.
 fn gs_mode(
     at: &Page<'_>,
     by_standard: u64,
@@ -1153,11 +1153,11 @@ fn gs_mode(
 }
 
 /// Comparison with the twin reference: the same recipe with the record 0 of media = P, where gs
-/// does not fit the page (`research/25` §24), and (or) with the TTF of the CID substitution of the
-/// side (brief S1-41, R8), and (or) with the symbol fonts of the side in the map (brief S1-74, P2,
-/// R2); for the frame `single` — under the arbiter (R8 (a)). The result is as for the main
-/// reference, with the gs mode when the 'by the standard' count is present. No twin reference —
-/// `Err` with the reason code.
+/// does not fit the page, and (or) with the TTF of the CID substitution of the side, and (or) with
+/// the symbol fonts of the side in the map; for the frame `single` — under the arbiter (R8 (a)).
+/// The result is as for the main reference, with the gs mode when the 'by the standard' count is
+/// present. No twin reference — `Err` with the reason code.
+///
 fn twin(
     at: &Page<'_>,
     media: Option<crate::Media>,
@@ -1278,7 +1278,7 @@ mod tests {
 
     /// A recipe with anti-aliasing (`aa 4`) is compared by the class 'anti-aliasing edge': an edge
     /// halftone greater by 32 — 'match within tolerance'; the same raster without anti-aliasing —
-    /// 'divergence' (an edge shift does not explain it). Brief S1-21, R13.
+    /// 'divergence' (an edge shift does not explain it).
     #[test]
     fn aa_recipe_uses_the_edge_class() {
         let t = Thresholds::default();
@@ -1294,10 +1294,10 @@ mod tests {
         assert!(compared.units[0].marks.aa_sign.is_some());
     }
 
-    /// Twin reference (`research/25` §24): for a page not equal to the reference that gs fits to a
-    /// format, the result is the comparison with the twin; equal — 'by the standard', otherwise —
-    /// the result of the twin; a page equal to the reference and a page without a twin — the
-    /// earlier result.
+    /// Twin reference: for a page not equal to the reference that gs fits to a format, the result
+    /// is the comparison with the twin; equal — 'by the standard', otherwise — the result of the
+    /// twin; a page equal to the reference and a page without a twin — the earlier result.
+    ///
     #[test]
     fn twin_replaces_unequal_verdict() {
         let reference = [0, 0, 0, 0, 0, 0, 0, 0];
@@ -1326,9 +1326,9 @@ mod tests {
         );
     }
 
-    /// Twin with CID substitution (brief S1-41, R8): equal — 'by decision', otherwise — the result
-    /// of the twin; a page equal to the reference — 'match'; the twin is not accepted — the result
-    /// is as before.
+    /// Twin with CID substitution: equal — 'by decision', otherwise — the result of the twin; a
+    /// page equal to the reference — 'match'; the twin is not accepted — the result is as before.
+    ///
     #[test]
     fn cid_twin_gives_decision() {
         let reference = [0, 0, 0, 0, 0, 0, 0, 0];
@@ -1360,9 +1360,9 @@ mod tests {
         assert!(Verdict::Decision > Verdict::Review && Verdict::Decision < Verdict::Bands);
     }
 
-    /// Twin with the symbol fonts of the side in the map (brief S1-74, P2, R1): equal — 'by
-    /// decision', otherwise — the result of the twin; a page equal to the reference — 'match';
-    /// without the sign an equal twin — 'by the standard', as before.
+    /// Twin with the symbol fonts of the side in the map: equal — 'by decision', otherwise —
+    /// the result of the twin; a page equal to the reference — 'match'; without the sign an
+    /// equal twin — 'by the standard', as before.
     #[test]
     fn symbol_twin_gives_decision() {
         let reference = [0, 0, 0, 0, 0, 0, 0, 0];
@@ -1395,12 +1395,12 @@ mod tests {
         );
     }
 
-    /// Result 'by the standard' (S1-24): a difference from the reference, a side count greater than
-    /// 0 and a render in the gs mode byte-equal to the reference — 'by the standard'; the gs mode
-    /// is not equal to the reference — the result of its comparison (diff review of steps 4–5, item
-    /// 2); there is no mode, its render was refused (repeated review, item 3) or there is no count
-    /// — the earlier result; byte equality — 'match' also with a count; the size is not explained
-    /// by the count.
+    /// Result 'by the standard': a difference from the reference, a side count greater than 0 and a
+    /// render in the gs mode byte-equal to the reference — 'by the standard'; the gs mode is not
+    /// equal to the reference — the result of its comparison; there is no mode, its render was
+    /// refused or there is no count — the earlier result; byte equality — 'match' also with a
+    /// count; the size is not explained by the count.
+    ///
     #[test]
     fn standard_needs_count_and_difference() {
         let reference = [0, 0, 0, 0, 0, 0, 0, 0];
@@ -1506,11 +1506,11 @@ mod frame_tests {
         }
     }
 
-    /// Brief S1-36, R8 (g), A10: the reference is the gs bands; the side — an 'edge shift' of one
-    /// sign over the whole right half. Each pixel is a 'shift', but the sign test remains: the
-    /// result is 'divergence', not 'checked against gs bands'; without the sign test (a threshold
-    /// greater than any group) it would be 'checked against gs bands'. A shift without a skew —
-    /// 'checked'.
+    /// The reference is the gs bands; the side — an 'edge shift' of one sign over the whole right
+    /// half. Each pixel is a 'shift', but the sign test remains: the result is 'divergence', not
+    /// 'checked against gs bands'; without the sign test (a threshold greater than any group) it
+    /// would be 'checked against gs bands'. A shift without a skew — 'checked'.
+    ///
     #[test]
     fn bands_verdict_keeps_sign_test() {
         let note = FrameNote {
@@ -1545,11 +1545,11 @@ mod frame_tests {
         assert_eq!(review.verdict(same.verdict()), Verdict::Review);
     }
 
-    /// The decision after the single-pass one is the path of the result reference (diff review of
-    /// part 1, Zh3, question 1, Zh8): 'incomplete' and a refusal of the single-pass gs — the bands
-    /// and the count `gs.single_incomplete`, the result 'checked against gs bands'; 'intact' and
-    /// 'no bands' — the single-pass one, the result of the comparison; 'review' — the single-pass
-    /// one, the result 'review'.
+    /// The decision after the single-pass one is the path of the result reference: 'incomplete'
+    /// and a refusal of the single-pass gs — the bands and the count `gs.single_incomplete`, the
+    /// result 'checked against gs bands'; 'intact' and 'no bands' — the single-pass one, the
+    /// result of the comparison; 'review' — the single-pass one, the result 'review'.
+    ///
     #[test]
     fn settle_picks_reference() {
         let t = Thresholds::default();

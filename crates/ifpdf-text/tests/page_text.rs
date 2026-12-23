@@ -1,4 +1,4 @@
-//! The tests of `page_text` (brief S1-248 P1, T1 to T7), on PDF bytes built here.
+//! The tests of `page_text`, on PDF bytes built here.
 use std::collections::BTreeMap;
 
 use ifpdf_model::{Bytes, Document, Warning};
@@ -483,9 +483,9 @@ fn what_the_list_holds() {
     let list = text(&doc);
     let names =
         |list: &PageText| -> Vec<String> { list.runs.iter().map(|run| run.text.clone()).collect() };
-    // The NoRotate `Stamp` on the rotated page is listed (S1-263 P3-6, ISO 32000-2 12.5.3), and so
-    // is the `Watermark` with `/FixedPrint`: the run has no target media, so it is placed on the
-    // page's `MediaBox` (ISO 32000-2 Table 193; brief S1-280 P1, S2).
+    // The NoRotate `Stamp` on the rotated page is listed (ISO 32000-2 12.5.3), and so is the
+    // `Watermark` with `/FixedPrint`: the run has no target media, so it is placed on the page's
+    // `MediaBox` (ISO 32000-2 Table 193).
     let all = [
         "Cell", "Form", "Form", "Ghost", "Two", "Line", "Hello Hy", "Sheet", "Upright",
     ];
@@ -505,7 +505,7 @@ fn what_the_list_holds() {
     }
     let baseline = list.runs[6].glyphs[0].origin.expect("a place")[1];
     assert!((baseline - 96.28).abs() <= 0.05, "{baseline}");
-    // No annotation's text is left out: the `Watermark` is placed (S2 of S1-280 P1).
+    // No annotation's text is left out: the `Watermark` is placed.
     let left_out = codes(&list.warnings, "text.annotation");
     assert_eq!(left_out.len(), 0, "{left_out:?}");
 
@@ -530,9 +530,9 @@ fn what_the_list_holds() {
     );
 }
 
-/// T6: a font or an operator that cannot be read costs its own text and is told; since brief
-/// S1-263 (P5-3, P5-7) a render draws such a page with its notes, so no repair is told as
-/// `text.content`.
+//
+//
+//
 #[test]
 fn a_broken_font_spoils_its_run() {
     let square = stream(
@@ -593,8 +593,8 @@ fn a_broken_font_spoils_its_run() {
         font[0].0.contains("Broken") && font[0].1 == Some(10),
         "{font:?}"
     );
-    // Since brief S1-263 the `Tf` kind (P5-3) and the annotation's kind (P5-7) are drawn with
-    // their notes: told as `pdf.gs_repair`, not renamed to `text.content`.
+    //
+    //
     let content = objects("text.content");
     assert!(content.is_empty(), "{content:?}");
     let drawn = objects("pdf.gs_repair");

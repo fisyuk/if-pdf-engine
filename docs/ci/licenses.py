@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generated blocks of THIRD-PARTY-LICENSES.md (brief S1-48 P3, R4).
+"""Generated blocks of THIRD-PARTY-LICENSES.md.
 
 Usage: python3 -I docs/ci/licenses.py <root> --sync|--check
 

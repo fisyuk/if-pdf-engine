@@ -1,5 +1,5 @@
-//! Landing P2 (brief S1-59, 'Checks'): `Annotations::Render`, `unavailable`, layers and structure.
-//! (a) with `Render`, 'no double printing', (b) and untouched — `common::flattened`.
+//! Landing P2: `Annotations::Render`, `unavailable`, layers and structure. (a) with `Render`, 'no
+//! double printing', (b) and untouched — `common::flattened`.
 mod common;
 
 use common::{
@@ -20,7 +20,7 @@ fn render() -> Flatten {
     flatten
 }
 
-/// `Render` at a given resolution (brief, 'Checks': 72 and 150 ppi).
+/// `Render` at a given resolution.
 fn render_at(ppi: u32) -> Flatten {
     let mut flatten = render();
     flatten.ppi = ppi;
@@ -126,14 +126,14 @@ fn printed_annotation_is_rendered_and_dropped() {
 
 #[test]
 fn self_drawn_view_is_rendered_and_state_beside_an_appearance_is_unused() {
-    // An open popup without an appearance: the render draws it, so it leaves (S1-308 P2, D7; the
-    // border of a `Link` and what the render does not draw: `annotations.rs`).
+    // An open popup without an appearance: the render draws it, so it leaves (the border of a
+    // `Link` and what the render does not draw: `annotations.rs`).
     let popup = obj("<< /Type /Annot /Subtype /Popup /Rect [60 60 90 90] /Open true /F 4 >>");
     let objects = doc("", "", "/Annots [6 0 R]", PAINT, vec![popup]);
     let (report, _) = flattened(&objects, &render());
     assert_eq!(report.pages[0].rendered_annotations, vec![at(0, Some(6))]);
-    // A 2.0 file: the `/CA` of a drawn annotation's dictionary is unused since S1-263 P5-7 (ISO
-    // 32000-2 Table 166): the page flattens as without the entry.
+    //
+    //
     let pixels = |objects: &[Vec<u8>]| {
         let (report, output) = flattened(objects, &render());
         (raster_images(&output, &report).into_iter())
@@ -420,7 +420,7 @@ fn key_of(doc: &Document, num: u32, key: &str) -> Option<Object> {
 #[test]
 fn drawn_widget_leaves_with_its_field() {
     // P4, D7: painted widgets go into the raster and leave `/Annots` and the field tree; `/Fields`
-    // is emptied, so `/AcroForm` leaves the catalog (gs, `measurements.md` §3, case `widget`).
+    // is emptied, so `/AcroForm` leaves the catalog (gs).
     let objects = doc(
         "/AcroForm << /Fields [6 0 R 8 0 R] >>",
         "",
@@ -795,8 +795,8 @@ fn layers_on_flattened_page_are_reported() {
     assert_eq!(codes(&report, error::LAYERS), 0, "Keep");
     let (report, _) = flattened(&objects, &render());
     assert_eq!(codes(&report, error::LAYERS), 1, "Render");
-    // A drawn annotation with `/OC` of the dictionary on an enabled layer: with `Render` — yes
-    // (diff review of P2, item 3).
+    // A drawn annotation with `/OC` of the dictionary on an enabled layer: with `Render` —
+    // yes.
     let objects = layered(
         PAINT,
         "/Annots [8 0 R]",
@@ -812,10 +812,10 @@ fn layers_on_flattened_page_are_reported() {
 
 #[test]
 fn hidden_transparency_in_kept_view_is_reported() {
-    // Diff review of P2, item 1. `Keep`, a flattened page: in the appearance of a kept drawn `/F 4`
-    // a transparent piece is hidden by a layer — the appearance is neutralized, one
-    // `flatten.layers` (P1a). `Render`: the annotation is removed, no neutralization, one
-    // `flatten.layers` (R6).
+    // `Keep`, a flattened page: in the appearance of a kept drawn `/F 4` a transparent piece is
+    // hidden by a layer — the appearance is neutralized, one `flatten.layers` (P1a). `Render`: the
+    // annotation is removed, no neutralization, one `flatten.layers` (R6).
+    //
     let hidden_view = stream_object(
         b"/OC /a BDC /H gs 0 0 1 0 k 0 0 20 20 re f EMC",
         "/Type /XObject /Subtype /Form /BBox [0 0 20 20] \
@@ -879,7 +879,7 @@ fn structure_on_flattened_page_is_reported() {
     let (report, _) = flattened(&objects, &render());
     assert_eq!(codes(&report, error::STRUCTURE), 1);
     // A drawn annotation with `/StructParent` on a page without `/StructParents`: with `Render`
-    // removed — yes, with `Keep` stayed — no (diff review of P2, item 3).
+    // removed — yes, with `Keep` stayed — no.
     let objects = doc(
         "",
         "",

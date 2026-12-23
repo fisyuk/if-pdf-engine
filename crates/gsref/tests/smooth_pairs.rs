@@ -1,16 +1,16 @@
-//! Measurement of S1-19 through `gsref` itself (Ilya's decisions 2026-11-28: threshold (B), edge
-//! (1)): 'gs against gs' pairs of one drawing, the comparison is `run::execute` with the side
+//! 'gs against gs' pairs of one drawing, the comparison is `run::execute` with the side
 //! 'original division' and a mask by its coverage. Not part of the usual run (`#[ignore]`).
 //!
-//! The list (`docs/tasks/S1-19/method/pairs.py --dump`, `coverage.py --dump`): lines 'variant,
-//! original drawing, label, type, dpi, coverage plate' separated by tabs. The side is the original
-//! drawing (the gs reference of the same recipe), the mask M is the pixels where its coverage plate
-//! is non-empty; the source is `Patch` for types 6, 7 and `Shade` for 1, 4, 5. The reference is the
-//! variant. The result is a TSV: label, dpi, bit depth, the result of the page and for each unit
-//! with a mask — M pixels, 'smooth colour', above the threshold, over the tolerance, 'edge shift',
-//! real ones, shifts, groups with a skew, page skew, 'smooth shift' on the edge, 'crack', blobs of
-//! the tolerance candidates and pixels in the largest one (decision (A)), the largest regions of
-//! the 'real' ones (frame, pixels, largest |Δ|).
+//!
+//! The list: lines 'variant, original drawing, label, type, dpi, coverage plate' separated by tabs.
+//! The side is the original drawing (the gs reference of the same recipe), the mask M is the pixels
+//! where its coverage plate is non-empty; the source is `Patch` for types 6, 7 and `Shade` for 1,
+//! 4, 5. The reference is the variant. The result is a TSV: label, dpi, bit depth, the result of
+//! the page and for each unit with a mask — M pixels, 'smooth colour', above the threshold, over
+//! the tolerance, 'edge shift', real ones, shifts, groups with a skew, page skew, 'smooth shift' on
+//! the edge, 'crack', blobs of the tolerance candidates and pixels in the largest one (decision
+//! (A)), the largest regions of the 'real' ones (frame, pixels, largest |Δ|).
+//!
 //!
 //! Run: `GSREF_SMOOTH_PAIRS=<list> GSREF_SMOOTH_OUT=<result.tsv> GSREF_SMOOTH_BITS=8,16 cargo test
 //! --release -p gsref --test smooth_pairs -- --ignored`. Rollbacks for the measurement:

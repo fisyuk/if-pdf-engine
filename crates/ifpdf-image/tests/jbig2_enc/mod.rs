@@ -1,9 +1,9 @@
-//! A JBIG2 writer for the tests (brief S1-280-P3i, I4): the MQ arithmetic coder, generic regions of
-//! template 0, refinement regions of template 1, the integer coder, Huffman bits and the segment
-//! headers of the embedded organization (ITU-T T.88, https://www.itu.int/rec/T-REC-T.88; the Qe
-//! table is T.88 Table E.1). An adaptive context is a label: a coder that forms the same template
-//! pixels as the decoder, in any bit order, codes the same stream. Each fixture is checked by
-//! decoding it, and once against gs (`docs/tasks/S1-280-P3i/measurements.md`).
+//! A JBIG2 writer for the tests: the MQ arithmetic coder, generic regions of template 0, refinement
+//! regions of template 1, the integer coder, Huffman bits and the segment headers of the embedded
+//! organization (ITU-T T.88, https://www.itu.int/rec/T-REC-T.88; the Qe table is T.88 Table E.1).
+//! An adaptive context is a label: a coder that forms the same template pixels as the decoder, in
+//! any bit order, codes the same stream. Each fixture is checked by decoding it, and once against
+//! gs.
 #![allow(dead_code)]
 
 /// T.88 Table E.1: Qe, NMPS, NLPS, SWITCH.

@@ -1,5 +1,5 @@
-//! Model edits for the interpreter (brief S1-12, item 11): `Value::key`, `Value::item`,
-//! `Value::holder`, `Resources::category`.
+//! Model edits for the interpreter: `Value::key`, `Value::item`, `Value::holder`,
+//! `Resources::category`.
 mod common;
 
 use common::{MARK, build, objects, open, stream};
@@ -124,7 +124,7 @@ fn category_matches_resources_lookup() {
 
 /// The category results are those of `lookup`: the same refusal of a non-dictionary category,
 /// the same `pdf.missing_object` of a category or a resource that refers to a missing object, read
-/// as absent (S1-95 P2, B2, B3).
+/// as absent.
 #[test]
 fn category_errors_match_lookup() {
     let mut list = objects(&[

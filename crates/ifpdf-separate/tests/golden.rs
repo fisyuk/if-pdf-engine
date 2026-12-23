@@ -1,8 +1,8 @@
-//! A9 (brief S1-16, R13): determinism. Two runs and four threads — the same bytes of files and
-//! report; `golden.tsv` — the sha256 of every output of the synthetics of all formats and bit
-//! depths, compared everywhere, in CI too. The synthetics — the first case 'matched' of every S1-14
-//! family and (step 4) the colour synthetics of S1-15 with the `gsref` set — spot inks, equivalents
-//! and the composite with them.
+//! Determinism. Two runs and four threads — the same bytes of files and report; `golden.tsv` — the
+//! sha256 of every output of the synthetics of all formats and bit depths, compared everywhere, in
+//! CI too.
+//!
+//!
 //!
 //! Regenerating the file — only `PDFE_SEPARATE_REGEN=1` on macOS after green A3 and A4:
 //!
@@ -46,9 +46,9 @@ struct Case {
     page_box: BoxKind,
 }
 
-/// The first case 'matched' of each S1-14 synthetics family — by the start of the name; then the
-/// same for the colour synthetics of S1-15 (the `gsref` set, 72 ppi), the line name starts with
-/// `\u{446}\u{432}\u{435}\u{442} ` (the Russian for 'colour').
+//
+//
+//
 fn chosen() -> Vec<Case> {
     let families = ["A", "Г-", "К-", "З-", "О-", "Ч-"];
     let all = cases::all();
@@ -95,7 +95,7 @@ fn options(case: &Case, format: &str, bits: u32) -> sep::Options {
         format: format_of(format),
         page_box: case.page_box,
         composite: bits == 8,
-        // S1-50 Ts5a: the names (a) in the sets are a means of the alternate path
+        // The names (a) in the sets are a means of the alternate path
         // (`common::NAMES_MEANS`).
         unavailable: common::names_means(),
         ..Default::default()
@@ -149,7 +149,7 @@ fn golden_hashes() {
         }
     }
     let text = format!(
-        "# A9 S1-16: sha256 выходов separate на синтетике S1-14 и синтетике цвета S1-15. \
+        "# sha256 выходов separate на синтетике и синтетике цвета. \
          Пересчёт — PDFE_SEPARATE_REGEN=1 на macOS.\n{}\n",
         lines.join("\n")
     );

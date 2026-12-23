@@ -1,10 +1,10 @@
 //! Stack of buffers: page, groups (§6), soft masks (§8), output (§11).
 //!
 //! **Memory.** The page buffer is full planes (C, M, Y, K, spot colourants, alpha): these are the
-//! plates, output is in place (R4 of the brief). A group or mask buffer creates a row on first
-//! touch (lazy backdrop, R12): a non-isolated group copies the parent's row into it, the knockout
-//! snapshot is not stored but read from the parent — the parent does not change while the group is
-//! open. Memory and work — by touched rows.
+//! plates, output is in place. A group or mask buffer creates a row on first touch (lazy backdrop,
+//! R12): a non-isolated group copies the parent's row into it, the knockout snapshot is not stored
+//! but read from the parent — the parent does not change while the group is open. Memory and work
+//! — by touched rows.
 
 use crate::depth::{D8, Depth, Sample};
 use crate::fixed::{Chan, PlaneSet};
@@ -29,20 +29,20 @@ pub struct Drawn<'a> {
     pub opm1: bool,
     /// A fill or stroke of an outline, a glyph: for overprint in a 16-bit knockout group —
     /// [`Rules::knockout_overprint16`]. Shading and an image (`false`) gs marks by §9.2 relative to
-    /// BD (measurement S1-30, step 6: the shading-ramp case with B, `op`, `ca`, see
-    /// `docs/tasks/S1-30/measurements.md`).
+    /// BD.
+    ///
     pub flat: bool,
 }
 
-/// Composing a gs group in `CompatibleOverprint` mode (`research/27` §21.2).
+/// Composing a gs group in `CompatibleOverprint` mode.
 #[derive(Clone, Copy, Debug)]
 enum Co<'a> {
     /// Text group `TK` with `op` (error O8): the set of drawn channels of the last application.
     Text(Drawn<'a>),
     /// Nested group of a Type 3 glyph drawing operation without a cache (error O9).
     Glyph(Drawn<'a>),
-    /// Image group with `op` under a mask (brief S1-40, R1): the object's set of drawn channels;
-    /// `gs_co` — gs error O12 applies to the group ([`Rules::gs_image_co`]).
+    /// Image group with `op` under a mask: the object's set of drawn channels; `gs_co` — gs
+    /// error O12 applies to the group ([`Rules::gs_image_co`]).
     Image { drawn: Drawn<'a>, gs_co: bool },
 }
 
@@ -179,9 +179,9 @@ fn add_luminosity_differs(work: &mut Work, n: u64) {
 /// (§6.5), for the others — Union(f_P, f′). At 16 bits per the standard — for a composed pixel
 /// Union(f_P, f′) = U₁₆ for any parent (ISO 32000-1 §11.3.7.3, §11.4.8: f_g_i = Union(f_g_{i−1},
 /// f_s_i)). gs at 16 bits (error O5) — 'or': 65535 if at least one of the shapes f_P, f′ is not 0,
-/// otherwise 0; for any parent at π ≠ 0, also for a skipped pixel (if f′ ≠ 0). `research/27` §19.7
-/// derives this from the code for shapes 0 and 65535; fractional shapes, a knockout parent and the
-/// skip — measurement S1-30 (`measurements.md`).
+/// otherwise 0; for any parent at π ≠ 0, also for a skipped pixel (if f′ ≠ 0).
+///
+///
 fn parent_shape<D: Depth>(
     (f_p, f, pi): (i32, i32, i32),
     composed: bool,
@@ -260,19 +260,19 @@ struct Level<D: Depth> {
     bytes: u64,
     /// 'After mask': an object at this level is applied in a graphics state with a soft mask
     /// (`/SMask` is a dictionary), and it has no mask buffer — gs at 16 bits puts it in an implicit
-    /// group of one object (`research/27` §21.6): in a knockout group — by the common rule (§19.5
-    /// relative to BD), not by the §19.8 formulas, the a_g plane is `U₁₆` (measurements S1-30 N3
-    /// and M6, `measurements.md`; accumulation of a_g of a knockout group — O6). Set by
-    /// [`Stack::pop_group`] with a mask and [`Stack::mask_state`].
+    /// group of one object: in a knockout group — by the common rule (§19.5 relative to BD), not by
+    /// the §19.8 formulas, the a_g plane is `U₁₆` (accumulation of a_g of a knockout group — O6).
+    /// Set by [`Stack::pop_group`] with a mask and [`Stack::mask_state`].
+    ///
     after_mask: bool,
     /// Nested glyph group of Type 3 (gs error O9, [`Stack::push_glyph_group`]): overprint inside —
-    /// without step 4 of §9.2 (undrawn channels — a copy of the backdrop, measurement S1-30
-    /// `21-O9-*`).
+    /// without step 4 of §9.2 (undrawn channels — a copy of the backdrop).
+    ///
     glyph: bool,
     /// The alpha and the mask of the group are its shape ([`Stack::alpha_is_shape`]).
     alpha_shape: bool,
-    /// Coverage of the group's applications over the whole page ([`Stack::set_cover`]; brief S1-36,
-    /// R4): the band stack takes it from phase A; `None` — coverage by its own rows.
+    /// Coverage of the group's applications over the whole page ([`Stack::set_cover`]): the band
+    /// stack takes it from phase A; `None` — coverage by its own rows.
     cover: Option<Rect>,
 }
 
@@ -343,7 +343,7 @@ impl<D: Depth> Level<D> {
     }
 }
 
-/// The compositor's buffer stack of one page; `D` is the bit depth (R1 of brief S1-30).
+/// The compositor's buffer stack of one page; `D` is the bit depth.
 pub struct Stack<D: Depth = D8> {
     page: Rect,
     levels: Vec<Level<D>>,
@@ -353,14 +353,14 @@ pub struct Stack<D: Depth = D8> {
     rules: Rules,
     /// Scratch vectors of the marking fast path (V5).
     scratch: Scratch<D::S>,
-    /// The initial backdrop of a knockout group on a span, reused by marks and composing (D2 of
-    /// brief S1-286 P1): it grows to the longest span of the buffer and lives with the stack.
+    /// The initial backdrop of a knockout group on a span, reused by marks and composing: it
+    /// grows to the longest span of the buffer and lives with the stack.
     backdrop: Strip<D::S>,
     /// The result alphas of the knockout Normal span, reused as [`Stack::backdrop`].
     knockout_alpha: Vec<i32>,
     /// The marking fast path (V5) of a non-knockout buffer, the opaque Normal span and the
-    /// overprint span included (D3 of brief S1-286 P1); `false` — the pixel path only (a test of
-    /// path equality).
+    /// overprint span included; `false` — the pixel path only (a test of path equality).
+    ///
     mark_span: bool,
     /// The marking fast path into a knockout non-isolated group (A8 of step 5v); `false` — the
     /// pixel path only (a test of path equality).
@@ -369,8 +369,8 @@ pub struct Stack<D: Depth = D8> {
     /// non-knockout parent (A8 of step 5v); `false` — the pixel path only.
     group_span: bool,
     /// Frequent composing cases — by the row functions `compose_row_normal` and
-    /// `compose_row_knockout` (A8 S1-30); `false` — only the general `compose` loop (a test of path
-    /// equality).
+    /// `compose_row_knockout`; `false` — only the general `compose` loop (a test of path equality).
+    ///
     row_paths: bool,
 }
 
@@ -382,7 +382,7 @@ struct Strip<S> {
 
 impl<S: Sample> Strip<S> {
     /// Zeros for `planes` planes of `len` values in the same storage: it grows to the longest span
-    /// and is kept (D2 of brief S1-286 P1). OS refusal of memory — `Limit` `memory` (R12).
+    /// and is kept. OS refusal of memory — `Limit` `memory` (R12).
     fn reset(&mut self, planes: usize, len: usize) -> Result<(), Error> {
         let need = planes.saturating_mul(len);
         self.data.clear();
@@ -525,7 +525,7 @@ impl Stack<D8> {
 }
 
 impl<D: Depth> Stack<D> {
-    /// A page buffer of bit depth `D` with a rule set (R1 of brief S1-30).
+    /// A page buffer of bit depth `D` with a rule set.
     pub fn with_depth(
         page: Rect,
         layout: Layout,
@@ -601,18 +601,18 @@ impl<D: Depth> Stack<D> {
         self.base_by_mark
     }
 
-    /// The page's decision on the first event of the base buffer, given to a band before its marks
-    /// (brief S1-36, R4): a mark outside the band does not give a decision of its own, and the
-    /// decision is read only when a group is composed, after the first event.
+    /// The page's decision on the first event of the base buffer, given to a band before its
+    /// marks: a mark outside the band does not give a decision of its own, and the decision is
+    /// read only when a group is composed, after the first event.
     pub fn set_base_by_mark(&mut self, by_mark: bool) {
         self.base_by_mark = Some(by_mark);
     }
 
-    /// The extent of the marks of the top group on the whole page (brief S1-36, R4): the stack of a
-    /// page row band takes it from whoever sees all rows — the rule O7 'untouched extent pixels'
-    /// (`research/27` §21.4 item 2) covers the box of all marks of the group, not only the band
-    /// rows. Set before closing the group; without it — the extent by its own rows (the page
-    /// stack).
+    /// The extent of the marks of the top group on the whole page: the stack of a page row band
+    /// takes it from whoever sees all rows — the rule O7 'untouched extent pixels' covers the box
+    /// of all marks of the group, not only the band rows. Set before closing the group; without it
+    /// — the extent by its own rows (the page stack).
+    ///
     pub fn set_cover(&mut self, cover: Rect) {
         if let Some(top) = self.levels.last_mut() {
             top.cover = Some(cover);
@@ -990,12 +990,12 @@ impl<D: Depth> Stack<D> {
     }
 
     /// Open a nested group of a painting operation of a Type 3 glyph without a cache with `op` (gs
-    /// error O9, `research/27` §21.2): non-isolated, non-knockout, alpha `alpha`, mode
-    /// `CompatibleOverprint`. The object inside is marked with alpha 1: drawn channels — ŝ,
-    /// non-drawn — a copy of the backdrop without step 4 of §9.2 (measurement S1-30, the §21
-    /// cases of error O9 in `crates/ifpdf-render/tests/transparency.tsv`, Russian names: in gs the
-    /// non-drawn ones get the group coverage). Closed by
-    /// [`Stack::pop_glyph_group`].
+    /// error O9): non-isolated, non-knockout, alpha `alpha`, mode `CompatibleOverprint`. The
+    /// object inside is marked with alpha 1: drawn channels — ŝ, non-drawn — a copy of the
+    /// backdrop without step 4 of §9.2. Closed by [`Stack::pop_glyph_group`].
+    ///
+    ///
+    ///
     pub fn push_glyph_group(
         &mut self,
         frame: Rect,
@@ -1016,11 +1016,11 @@ impl<D: Depth> Stack<D> {
     }
 
     /// The 'after mask' state (`Level::after_mask`) of the top level is a property of the object's
-    /// graphics state (`research/27` §21.6): `on` — the `/SMask` in the state is a dictionary, not
-    /// `/None` (set by `gs` with a mask, kept by `q`, restored by `Q`, cleared by `/SMask /None`),
-    /// and does not depend on whether the mask buffer is alive. The caller sets it before every
-    /// object marked directly (without a temporary mask group); inside a form group and an object's
-    /// temporary group it is cleared.
+    /// graphics state: `on` — the `/SMask` in the state is a dictionary, not `/None` (set by `gs`
+    /// with a mask, kept by `q`, restored by `Q`, cleared by `/SMask /None`), and does not depend
+    /// on whether the mask buffer is alive. The caller sets it before every object marked directly
+    /// (without a temporary mask group); inside a form group and an object's temporary group it is
+    /// cleared.
     pub fn mask_state(&mut self, on: bool) {
         if let Some(l) = self.levels.last_mut() {
             l.after_mask = on;
@@ -1061,7 +1061,7 @@ impl<D: Depth> Stack<D> {
     ///
     /// The mask here is from the graphics state: after it the parent level at 16 bits is 'after
     /// mask' (`Level::after_mask`) until the caller sets otherwise [`Stack::mask_state`] (the scene
-    /// model: objects in their own `q … Q`, `/SMask` — at the level, `research/27` §21.6).
+    /// model: objects in their own `q … Q`, `/SMask` — at the level).
     pub fn pop_group(
         &mut self,
         mask: Option<&Mask<D>>,
@@ -1082,8 +1082,8 @@ impl<D: Depth> Stack<D> {
     /// group buffer (process ones, then spot colourants), extra ones — 0. `convert` given — the
     /// group profile is not equal to the parent profile: `/Matte` is removed before the conversion,
     /// by the standard; not given — the profiles are equal, `/Matte` is in composing, where 16 bits
-    /// have the gs error O3 (`research/27` §21.3). The image's own mask does not set the 'after
-    /// mask' state (probe M6 of S1-30).
+    /// have the gs error O3. The image's own mask does not set the 'after mask' state.
+    ///
     pub fn pop_group_matte(
         &mut self,
         mask: Option<&Mask<D>>,
@@ -1107,36 +1107,36 @@ impl<D: Depth> Stack<D> {
 
     /// Close a text `TK` group (§10): by the standard — Normal, alpha 1, a copy of the group pixel
     /// (ISO 32000-1 §9.3.8). `co` — at the first painting show `op` was in effect: gs composes the
-    /// group in `CompatibleOverprint` mode with the drawn set `co` of the last marking (error O8,
-    /// `research/27` §21.2) — in the gs mode ([`Rules::gs_text_co`]) it is done so, in work — by
-    /// the standard with the count `gs_differs[7]`. With a knockout parent — by the standard.
+    /// group in `CompatibleOverprint` mode with the drawn set `co` of the last marking (error O8)
+    /// — in the gs mode ([`Rules::gs_text_co`]) it is done so, in work — by the standard with the
+    /// count `gs_differs[7]`. With a knockout parent — by the standard.
     pub fn pop_text_group(&mut self, co: Option<Drawn<'_>>, work: &mut Work) -> Result<(), Error> {
         self.pop_co(co.map(Co::Text), work)
     }
 
-    /// Close a nested group of a painting operation of a Type 3 glyph without a cache (gs error O9,
-    /// `research/27` §21.2; the group is non-isolated, non-knockout, alpha `ca`, mode
-    /// `CompatibleOverprint`, opened by the caller in the gs mode): with a knockout parent (`TK`
-    /// group) — β = ŝ for the drawn channels `drawn` and BD for the rest, the step m for all, the
-    /// parent's a_g ← U(a_g, aₛ) (measurement S1-30; `research/27` §21.2 writes ← aₛ); with other
-    /// parents — §19.7 in the group's mode.
+    /// Close a nested group of a painting operation of a Type 3 glyph without a cache (gs error O9;
+    /// the group is non-isolated, non-knockout, alpha `ca`, mode `CompatibleOverprint`, opened by
+    /// the caller in the gs mode): with a knockout parent (`TK` group) — β = ŝ for the drawn
+    /// channels `drawn` and BD for the rest, the step m for all, the parent's a_g ← U(a_g, aₛ);
+    /// with other parents — §19.7 in the group's mode.
+    ///
     pub fn pop_glyph_group(&mut self, drawn: Drawn<'_>, work: &mut Work) -> Result<(), Error> {
         self.pop_co(Some(Co::Glyph(drawn)), work)
     }
 
-    /// Close an image group with `op` under a mask (brief S1-40, R1): its own `/SMask` (`matte` —
-    /// its `/Matte`, as in [`Stack::pop_group_matte`]) or a state mask (`state`: after it the
-    /// parent is 'after mask', as in [`Stack::pop_group`]). The group is composed as an elementary
-    /// object with overprint (ISO 32000-1 §11.6.4.3, §11.7.4.3): α_G = M(α_g, π), drawn channels
-    /// `drawn` — composing, non-drawn — step 4 of §9.2 ('colourant × alpha' is preserved,
+    /// Close an image group with `op` under a mask: its own `/SMask` (`matte` — its `/Matte`, as
+    /// in [`Stack::pop_group_matte`]) or a state mask (`state`: after it the parent is 'after
+    /// mask', as in [`Stack::pop_group`]). The group is composed as an elementary object with
+    /// overprint (ISO 32000-1 §11.6.4.3, §11.7.4.3): α_G = M(α_g, π), drawn channels `drawn` —
+    /// composing, non-drawn — step 4 of §9.2 ('colourant × alpha' is preserved,
     /// [`Ctx::overprint`]); with a knockout parent — the same relative to the initial backdrop BD
     /// (like marking an object with overprint in a knockout group, [`Stack::mark`]). `gs_co` — the
     /// gs error O12 applies to the group (its own `/SMask` in the gs overprint space): with a
     /// non-knockout parent gs composes the group in `CompatibleOverprint` — non-drawn ones do not
-    /// change, α ← U(α_P, α_G) ([`Ctx::overprint_co`], `research/27` §21.2 item 4; measurement
-    /// S1-40 `case1_trans_*`). In the gs mode ([`Rules::gs_image_co`]) it is done so, in work — by
-    /// the standard with the count `gs_differs[11]`. Without `gs_co` — by the standard under any
-    /// rules, without a count.
+    /// change, α ← U(α_P, α_G) ([`Ctx::overprint_co`]). In the gs mode ([`Rules::gs_image_co`]) it
+    /// is done so, in work — by the standard with the count `gs_differs[11]`. Without `gs_co` — by
+    /// the standard under any rules, without a count.
+    ///
     #[allow(clippy::too_many_arguments)]
     pub fn pop_image_group(
         &mut self,
@@ -1222,12 +1222,12 @@ impl<D: Depth> Stack<D> {
         let g_ag = g.ag_plane();
         let (p_shape, p_ag) = (parent.shape_plane(), parent.ag_plane());
         let parent_knockout = parent.knockout;
-        // O7 (`research/27` §21.4 items 1–2): π is written only for an isolated knockout parent (a
-        // non-isolated one has a snapshot — the mask flag is reset), and the whole coverage of the
-        // group's applications is traversed, untouched pixels included.
+        // π is written only for an isolated knockout parent (a non-isolated one has a snapshot —
+        // the mask flag is reset), and the whole coverage of the group's applications is
+        // traversed, untouched pixels included.
         let mask_skip = D::SIXTEEN && mask.is_some() && parent_knockout && parent.isolated;
-        // gs `CompatibleOverprint` (`research/27` §21.2): group `TK` — for a non-knockout parent
-        // (O8), the nested glyph group — for a knockout one (O9).
+        // gs `CompatibleOverprint`: group `TK` — for a non-knockout parent (O8), the nested
+        // glyph group — for a knockout one (O9).
         let text_co = match co {
             Some(Co::Text(d)) if !parent_knockout && !g.isolated => Some(d),
             _ => None,
@@ -1236,7 +1236,7 @@ impl<D: Depth> Stack<D> {
             Some(Co::Glyph(d)) if parent_knockout && !g.isolated => Some(d),
             _ => None,
         };
-        // Image group with `op` under a mask (brief S1-40, R1): for any parent.
+        // Image group with `op` under a mask: for any parent.
         let image_co = match co {
             Some(Co::Image { drawn, gs_co }) if g.isolated => Some((drawn, gs_co)),
             _ => None,
@@ -1304,7 +1304,7 @@ impl<D: Depth> Stack<D> {
                         conv_src.push(gp(p, i));
                     }
                     // `/Matte` — in the group's space, before conversion: the profiles of the group
-                    // and the parent differ (`research/27` §21.3, branch 1 — per the standard).
+                    // and the parent differ.
                     if let (Some(matte), Some(m), Some(px)) = (matte, mask, conv_src.get_mut(at..))
                     {
                         unmatte_d::<D>(
@@ -1389,8 +1389,8 @@ impl<D: Depth> Stack<D> {
                 continue;
             }
             // Frequent cases — without text `TK`, glyph O9, `/Matte` and conversion — by separate
-            // row functions (A8 S1-30): the same computation as in the loop below, but their code
-            // does not depend on the size of `compose`. Byte for byte equal to the loop (test
+            // row functions: the same computation as in the loop below, but their code does not
+            // depend on the size of `compose`. Byte for byte equal to the loop (test
             // `knockout_span_equals_pixel` with `row_paths = false`).
             let args = RowArgs {
                 data: &row.data,
@@ -1465,7 +1465,7 @@ impl<D: Depth> Stack<D> {
                     if converted {
                         // Process channels — already before conversion; spot colourants (m₈ 0) — at
                         // 8 bits. At 16 bits `/Matte` at conversion is removed only from process
-                        // channels (`research/27` §21.3, branch 1).
+                        // channels.
                         if let Some(spots) = gc.get_mut(pproc..)
                             && !D::SIXTEEN
                         {
@@ -1537,9 +1537,9 @@ impl<D: Depth> Stack<D> {
                     (out, false)
                 };
                 let composed = out.is_some();
-                // O7 (§6.5 item 4, `research/27` §21.4): gs at 16 bits at a skip 'outside shape'
-                // under a mask with an isolated knockout parent writes π into the parent's alpha;
-                // per the standard the pixel does not change.
+                // gs at 16 bits at a skip 'outside shape' under a mask with an isolated knockout
+                // parent writes π into the parent's alpha; per the standard the pixel does not
+                // change.
                 if outside
                     && mask_skip
                     && let Some(px) = prow.get_mut(n).and_then(|pl| pl.get_mut(x))
@@ -1674,7 +1674,7 @@ impl<D: Depth> Stack<D> {
         let untouched = t(value(g0, a0));
         let w = level.frame.width() as usize;
         // Memory of the finished mask — before allocating each part; the build buffer lives to the
-        // end (R12: area × 2 at build; diff review of step 4, item 9).
+        // end (R12: area × 2 at build).
         let mut bytes = 0u64;
         let built = (|| -> Result<MaskRows<D::S>, Error> {
             let index = row_index_bytes::<D::S>(level.frame.height());
@@ -1828,9 +1828,9 @@ impl<D: Depth> Stack<D> {
 }
 
 impl<D: Depth> Stack<D> {
-    /// Finish a page of an RGB or gray device (brief S1-71, step 2; ISO 32000-2 §11.4.7): the page
-    /// buffer is in the device space (`to` channels) or in the `/CS` of the page group; no spot
-    /// colourants.
+    /// Finish a page of an RGB or gray device (ISO 32000-2 §11.4.7): the page buffer is in the
+    /// device space (`to` channels) or in the `/CS` of the page group; no spot colourants.
+    ///
     ///
     /// - Without `alpha` the channels are put onto white: C = (1 − α)·W + α·C_g (for a CMYK buffer
     ///   white is 0), then a non-device buffer is converted by `convert` (the order — measurement
@@ -2041,9 +2041,9 @@ fn mask_skip_px<S: Sample>(alpha: &mut S, pi: S, rules: &Rules, differs: &mut [u
     }
 }
 
-/// O7 at untouched pixels of the group's coverage (`research/27` §21.4 item 2): coverage — the
-/// frame of all the group's applications (row spans), clipped by the parent's frame; a coverage
-/// pixel outside the touched span of its row — shape 0 and a_g 0, 'outside shape' (item 3).
+/// O7 at untouched pixels of the group's coverage: coverage — the frame of all the group's
+/// applications (row spans), clipped by the parent's frame; a coverage pixel outside the
+/// touched span of its row — shape 0 and a_g 0, 'outside shape' (item 3).
 #[allow(clippy::too_many_arguments)]
 fn outside_cover<D: Depth>(
     page: Option<Rect>,
@@ -2130,9 +2130,9 @@ struct Out<S> {
 }
 
 /// Decomposition of a non-isolated group (§6.3, item 3): the backdrop is subtracted from the group.
-/// `/Matte` (`research/27` §8.6): at
-/// 0 < μ < 255 for each channel `c` (in colourant terms) with m₈ = `matte[i]` (extra ones — 0):
-/// v = c − m₈, q = trunc(255·v·256 / μ), c' = clamp(⌊q / 256⌋ + m₈, 0, 255).
+/// `/Matte`: at 0 < μ < 255 for each channel `c` (in colourant terms) with m₈ = `matte[i]` (extra
+/// ones — 0): v = c − m₈, q = trunc(255·v·256 / μ), c' = clamp(⌊q / 256⌋ + m₈, 0, 255).
+///
 pub fn unmatte(c: &mut [u8], matte: &[u8], mu: u8) {
     unmatte_d::<D8>(c, matte, mu, true, &Rules::GS, &mut [0; GS_ERRORS])
 }
@@ -2140,10 +2140,10 @@ pub fn unmatte(c: &mut [u8], matte: &[u8], mu: u8) {
 /// `/Matte` of depth `D` (§8.6; at 16 bits — §19.13, §21.3) on the stored values of the group
 /// buffer (colourant for CMYK and spot colourants, as is for Gray and RGB). `compose` — `/Matte` in
 /// the composing step: the profile of the image group equals the parent's profile, nothing to
-/// convert (`research/27` §21.3, branch 2). Then at 16 bits for v < 0 gs divides unsigned (error
-/// O3, `gs_matte`); per the standard (§11.6.5.3) — signed, truncation toward zero, clamping to
-/// 0…65535. Otherwise (`compose` = `false`: the profiles differ, `/Matte` is removed before
-/// conversion, branch 1) — at 16 bits only per the standard, without a count.
+/// convert. Then at 16 bits for v < 0 gs divides unsigned (error O3, `gs_matte`); per the standard
+/// (§11.6.5.3) — signed, truncation toward zero, clamping to 0…65535. Otherwise (`compose` =
+/// `false`: the profiles differ, `/Matte` is removed before conversion, branch 1) — at 16 bits only
+/// per the standard, without a count.
 fn unmatte_d<D: Depth>(
     c: &mut [D::S],
     matte: &[D::S],
@@ -2254,8 +2254,8 @@ fn compose_row_normal<D: Depth>(
             ),
             None => r.params.alpha,
         };
-        // The compose skip and copy (brief S1-286 P1, step 5): a pixel `compose_normal` leaves
-        // as it is, and an opaque Normal one it copies — without reading the pixel vectors.
+        // The compose skip and copy: a pixel `compose_normal` leaves as it is, and an opaque
+        // Normal one it copies — without reading the pixel vectors.
         if quick(&r, i) {
             let max = D::S::MAX;
             let x_g = ag_g.unwrap_or_default();
@@ -2267,7 +2267,7 @@ fn compose_row_normal<D: Depth>(
             if nothing {
                 continue;
             }
-            // `!r.fast.1` is a precaution, not a needed guard (S1-286 P1 diff review, finding 5).
+            // `!r.fast.1` is a precaution, not a needed guard.
             let copy = r.params.mode == Mode::Normal
                 && pi == max
                 && (!r.isolated || (alpha_g == max && !r.fast.1));
@@ -2366,11 +2366,11 @@ fn compose_row_normal<D: Depth>(
     }
 }
 
-/// Whether pixel `i` of the row may take the compose skip or copy (brief S1-286 P1, step 5): there
-/// the general loop changes no plane and no counter beyond them. Not at 16 bits with the shape
-/// planes of the group and the parent (`parent_shape`: the gs value under `gs_parent_shape`, else
-/// O5, also on a skipped pixel) and not at 16 bits outside the mask frame (`Mask::pi`: the gs
-/// value under `gs_mask_outside`, else O2).
+/// Whether pixel `i` of the row may take the compose skip or copy: there the general loop changes
+/// no plane and no counter beyond them. Not at 16 bits with the shape planes of the group and the
+/// parent (`parent_shape`: the gs value under `gs_parent_shape`, else O5, also on a skipped pixel)
+/// and not at 16 bits outside the mask frame (`Mask::pi`: the gs value under `gs_mask_outside`,
+/// else O2).
 fn quick<D: Depth>(r: &RowArgs<'_, D>, i: usize) -> bool {
     let shapes = r.g_shape.is_some() && r.p_shape.is_some();
     let outside = r
@@ -2417,8 +2417,8 @@ fn compose_row_knockout<D: Depth>(
         let alpha_g = gp(r.gn, i);
         let shape_g = r.g_shape.map(|p| gp(p, i));
         let ag_g = r.g_ag.map(|p| gp(p, i));
-        // The compose skip (brief S1-286 P1, step 5): a pixel outside the group's shape, which
-        // `compose_knockout` skips, without O7's write (`mask_skip`).
+        // The compose skip: a pixel outside the group's shape, which `compose_knockout` skips,
+        // without O7's write (`mask_skip`).
         if !mask_skip && quick(&r, i) {
             let f = shape_g.unwrap_or(D::S::MAX);
             let outside = if r.isolated {
@@ -2523,8 +2523,8 @@ fn compose_row_knockout<D: Depth>(
 }
 
 /// Composing with a non-knockout parent (§6.3). `#[inline(always)]`: inlined into
-/// [`compose_row_normal`] and the general loop of `compose`; a call per pixel costs more (A8
-/// S1-30).
+/// [`compose_row_normal`] and the general loop of `compose`; a call per pixel costs more.
+///
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
 fn compose_normal<D: Depth>(
@@ -2581,12 +2581,12 @@ fn compose_normal<D: Depth>(
     })
 }
 
-/// Group `TK` with a non-knockout parent (O8, `research/27` §21.2): per the standard —
-/// [`compose_normal`] (Normal, alpha 1: a copy); gs — `CompatibleOverprint` mode without a copy: x
-/// = a_g of the group, decomposition §19.7, α_G = M(x, π), the parent's a_g ← U(a_g, α_G), at α_P =
-/// 0 — (ĝ, α_G), otherwise the drawn channels `drawn` — L(p̂, ĝ, R(α_G, aᵣ)), the others do not
-/// change. In normal operation — per the standard, with the count `differs[7]` where the branches
-/// give different results.
+/// Group `TK` with a non-knockout parent: per the standard — [`compose_normal`] (Normal, alpha 1: a
+/// copy); gs — `CompatibleOverprint` mode without a copy: x = a_g of the group, decomposition
+/// §19.7, α_G = M(x, π), the parent's a_g ← U(a_g, α_G), at α_P = 0 — (ĝ, α_G), otherwise the drawn
+/// channels `drawn` — L(p̂, ĝ, R(α_G, aᵣ)), the others do not change. In normal operation — per the
+/// standard, with the count `differs[7]` where the branches give different results.
+///
 fn compose_text<D: Depth>(
     ctx: &mut Ctx<D>,
     px: Px<'_, D::S>,
@@ -2658,9 +2658,9 @@ fn compose_text<D: Depth>(
     standard
 }
 
-/// Nested Type 3 glyph group with a knockout parent (O9, `research/27` §21.2): x = a_g of the
-/// group, aₛ = M(x, π), relative to the initial backdrop BD — [`Ctx::composite_drawn`]; the
-/// parent's a_g ← U(a_g, aₛ) (the caller; measurement S1-30, §21.2 writes ← aₛ).
+/// Nested Type 3 glyph group with a knockout parent: x = a_g of the group, aₛ = M(x, π),
+/// relative to the initial backdrop BD — [`Ctx::composite_drawn`]; the parent's a_g ← U(a_g,
+/// aₛ) (the caller; §21.2 writes ← aₛ).
 fn compose_glyph<D: Depth>(
     ctx: &mut Ctx<D>,
     px: Px<'_, D::S>,
@@ -2697,15 +2697,15 @@ fn compose_glyph<D: Depth>(
     })
 }
 
-/// Image group with `op` under a mask with a non-knockout parent (brief S1-40, R1): α_G = M(α_g, π)
-/// (`/Matte` was removed earlier). Per the standard — application of an object with overprint
-/// [`Ctx::overprint`] (§9.2 items 1–4: undrawn — 'colourant × alpha'; ISO 32000-1 §11.3.6,
-/// §11.7.4.2). `gs_co` — gs composes the group in `CompatibleOverprint` (error O12,
-/// [`Ctx::overprint_co`]: undrawn do not change): with [`Rules::gs_image_co`] — so, otherwise per
-/// the standard with the count `differs[11]` where the branches give different results. The
-/// standard here — under any rules: there is no O4 application error for this group and its count
-/// is not kept (the gs rule for the group is O12; without `gs_co` the difference is carried by the
-/// caller's entries).
+/// Image group with `op` under a mask with a non-knockout parent: α_G = M(α_g, π) (`/Matte` was
+/// removed earlier). Per the standard — application of an object with overprint [`Ctx::overprint`]
+/// (§9.2 items 1–4: undrawn — 'colourant × alpha'; ISO 32000-1 §11.3.6, §11.7.4.2). `gs_co` — gs
+/// composes the group in `CompatibleOverprint` (error O12, [`Ctx::overprint_co`]: undrawn do not
+/// change): with [`Rules::gs_image_co`] — so, otherwise per the standard with the count
+/// `differs[11]` where the branches give different results. The standard here — under any rules:
+/// there is no O4 application error for this group and its count is not kept (the gs rule for the
+/// group is O12; without `gs_co` the difference is carried by the caller's entries).
+///
 fn compose_image<D: Depth>(
     ctx: &mut Ctx<D>,
     px: Px<'_, D::S>,
@@ -2752,20 +2752,20 @@ fn compose_image<D: Depth>(
     })
 }
 
-/// Image group with `op` under a mask with a knockout parent (brief S1-40, R1, Zh3): an elementary
-/// object with overprint relative to the initial backdrop BD — α_G = M(α_g, π), ISO 32000-1 §11.3.6
-/// with B = c_s for drawn channels and c_b for the others (§11.7.4.3) — [`Ctx::composite_drawn`],
-/// as for the nested glyph group O9. This is the same formula as the application of an object with
-/// overprint in a knockout group ([`Stack::mark`], §9.2 with step 4), with the gs rounding:
-/// measurement S1-40 `tr-own-A-op-ko` — byte for byte at 8 and 16 bits; through step 4 of §9.2 —
-/// different by 1 (8 bits: mask ½, 16 bits: mask 1; `measurements.md`). Outside the group's shape —
-/// the skip 'outside shape' ([`Skip`], as for [`compose_knockout`]).
+/// Image group with `op` under a mask with a knockout parent: an elementary object with overprint
+/// relative to the initial backdrop BD — α_G = M(α_g, π), ISO 32000-1 §11.3.6 with B = c_s for
+/// drawn channels and c_b for the others (§11.7.4.3) — [`Ctx::composite_drawn`], as for the nested
+/// glyph group O9. Outside the group's shape — the skip 'outside shape' ([`Skip`], as for
+/// [`compose_knockout`]).
+///
+///
+///
 ///
 /// The [`compose_knockout`] branch of an isolated group 'π ≠ `MAX` and (f ≠ `MAX` or α_g = 0) —
-/// skip without writing' (`research/27` §21.4 item 4) is absent here: it is unreachable. The group
-/// holds one image with shape 0 or `MAX` and content alpha `MAX` (the object alpha is the group's,
-/// set by the caller in `ifpdf-render`), so f ≠ `MAX` and α_g = 0 occur only at f = 0 — this is the
-/// skip 'outside shape' above (diff review of landing 1 of S1-40, M4).
+/// skip without writing' is absent here: it is unreachable. The group holds one image with shape 0
+/// or `MAX` and content alpha `MAX` (the object alpha is the group's, set by the caller in
+/// `ifpdf-render`), so f ≠ `MAX` and α_g = 0 occur only at f = 0 — this is the skip 'outside shape'
+/// above.
 fn compose_image_knockout<D: Depth>(
     ctx: &mut Ctx<D>,
     px: Px<'_, D::S>,
@@ -2806,13 +2806,13 @@ fn compose_image_knockout<D: Depth>(
 
 /// Skip of a group pixel with a knockout parent: `true` — 'outside shape' (shape of an isolated
 /// group 0, a_g of a non-isolated one 0), where gs at 16 bits under a mask writes π into the alpha
-/// of the isolated parent (O7, `research/27` §21.4 item 3); `false` — a skip without writing (§21.4
-/// item 4: an isolated group with a fractional shape or α_G = 0 at π ≠ `MAX`).
+/// of the isolated parent; `false` — a skip without writing (§21.4 item 4: an isolated group with a
+/// fractional shape or α_G = 0 at π ≠ `MAX`).
 type Skip = bool;
 
 /// Composing with a knockout parent (§6.5): the result relative to its initial backdrop `bd`; `Err`
 /// — the pixel is skipped ([`Skip`]). `#[inline(always)]`: inlined into [`compose_row_knockout`]
-/// and the general loop of `compose`; a call per pixel costs more (A8 S1-30).
+/// and the general loop of `compose`; a call per pixel costs more.
 #[inline(always)]
 fn compose_knockout<D: Depth>(
     ctx: &mut Ctx<D>,
@@ -2944,7 +2944,7 @@ mod tests {
     ];
 
     /// Where the scene [`scene`] runs: a page with a group of 4, 3 or 1 process channels or the
-    /// content of a soft mask (diff review of step 5v, item 11).
+    /// content of a soft mask.
     #[derive(Clone, Copy, Debug)]
     enum Where {
         Page(u8),
@@ -2973,7 +2973,7 @@ mod tests {
     /// `fast = false` — without the fast paths of application and composing and without row
     /// functions (the general loop). The second — the count of gs error O13 (`gs_differs[12]`): the
     /// rules of normal operation ([`Rules::ENGINE`]) or gs mode without the §16.4 rule — SoftLight
-    /// 16 bits per the standard with a count (diff review of landing 1 of S1-49, M4).
+    /// 16 bits per the standard with a count.
     fn scene<D: Depth>(seed: u64, place: Where, fast: bool) -> Scene<D> {
         let page = Rect::new(0, 0, 9, 5);
         let (planes, _, w) = scene_on::<D>(seed, place, fast, page, None, false);
@@ -2985,7 +2985,7 @@ mod tests {
 
     /// The drawn channels of an overprint source of `n` channels in a buffer of `process` process
     /// channels: a random subset, non-empty after OPM 1's exclusion of spot colourants; OPM 1 only
-    /// with four process channels (brief S1-286 P1, T4).
+    /// with four process channels.
     fn drawn_of(rng: &mut Lcg, process: u8, n: usize) -> (Vec<bool>, bool) {
         let opm1 = process == 4 && rng.below(2) == 0;
         let mut drawn: Vec<bool> = (0..n).map(|_| rng.below(2) == 0).collect();
@@ -3020,7 +3020,7 @@ mod tests {
             3 => rules.knockout_spots = false,
             4 => rules = Rules::ENGINE,
             5 => rules.gs_softlight16 = false,
-            // `parent_shape`'s and `Mask::pi`'s 16-bit branches alone (T4 of brief S1-286 P1).
+            // `parent_shape`'s and `Mask::pi`'s 16-bit branches alone.
             6 => rules.gs_parent_shape = false,
             7 => rules.gs_mask_outside = false,
             _ => {}
@@ -3067,7 +3067,7 @@ mod tests {
                 .collect();
             inks.push(ink);
             let ink = inks.last().map(Vec::as_slice).unwrap_or_default();
-            // Overprint sources (T4 of brief S1-286 P1): the V5 span path takes them.
+            // Overprint sources: the V5 span path takes them.
             let (drawn, opm1) = drawn_of(rng, st.top_layout().process, n);
             let overprint = (rng.below(3) == 0).then_some(Drawn {
                 channels: &drawn,
@@ -3091,8 +3091,8 @@ mod tests {
             }
             st.mark(y, x0, x1, &src, w).expect("mark");
         };
-        // 'After mask' on some levels (T4 of brief S1-286 P1): the 16-bit exclusions of the span
-        // paths.
+        // 'After mask' on some levels: the 16-bit exclusions of the span paths.
+        //
         let after_mask = |st: &mut Stack<D>, rng: &mut Lcg| {
             if rng.below(4) == 0 {
                 st.mask_state(true);
@@ -3105,7 +3105,7 @@ mod tests {
         // Outer groups (isolated, knockout, non-isolated, non-isolated in a knockout one, a Type 3
         // glyph group — `true` in the third place — alone and in a knockout one): the group alpha
         // and the parent's shape are visible when it is composed; overprint in a glyph group is
-        // without step 4 of §9.2 (T4 of brief S1-286 P1).
+        // without step 4 of §9.2.
         let outer: &[(bool, bool, bool)] = match rng.below(7) {
             0 => &[],
             1 => &[(true, false, false)],
@@ -3120,7 +3120,7 @@ mod tests {
                 st.push_glyph_group(Rect::new(0, 0, 8, 5), rng.sample(), &mut w)
                     .expect("glyph group");
             } else {
-                // Opaque Normal groups at alpha 1: the compose copy (T4 of brief S1-286 P1).
+                // Opaque Normal groups at alpha 1: the compose copy.
                 let opaque = rng.below(3) == 0;
                 let p = Params::<D> {
                     isolated,
@@ -3159,8 +3159,8 @@ mod tests {
             mark(&mut st, &mut rng, &mut inks, &mut w);
         }
         // Some groups close through a soft mask on a frame narrower than the group: composed
-        // pixels outside the mask frame, π rounding to 0 (T4 of brief S1-286 P1). Not in the mask
-        // content scenes.
+        // pixels outside the mask frame, π rounding to 0. Not in the mask content scenes.
+        //
         let close = |st: &mut Stack<D>, rng: &mut Lcg, w: &mut Work| {
             if matches!(place, Where::Mask) || rng.below(3) != 0 {
                 st.pop_group(None, None, w).expect("close");
@@ -3226,10 +3226,10 @@ mod tests {
         (planes, by_mark, w)
     }
 
-    /// Bands = page (brief S1-36, R2, R4): the same scene on band buffers of rows [y0, y1) with the
-    /// page's decision about the first event of the base buffer, glued in order — the same planes;
-    /// the per-row work counters (`pixels`, `touched`, `gs_differs`) summed over bands — the same
-    /// as for the page.
+    /// Bands = page: the same scene on band buffers of rows [y0, y1) with the page's decision about
+    /// the first event of the base buffer, glued in order — the same planes; the per-row work
+    /// counters (`pixels`, `touched`, `gs_differs`) summed over bands — the same as for the page.
+    ///
     #[test]
     fn bands_join_to_page() {
         fn check<D: Depth>(seed: u64, place: Where, fast: bool) {
@@ -3349,9 +3349,9 @@ mod tests {
         }
     }
 
-    /// O5 (brief S1-30, R4): the parent's shape per the standard — Union (ISO 32000-1 §11.3.7.3,
-    /// b + s − b·s in `f64`), in gs mode — 'or'; at shapes 0 and 65535 the branches coincide, at a
-    /// fractional shape they diverge.
+    /// The parent's shape per the standard — Union (ISO 32000-1 §11.3.7.3, b + s − b·s in `f64`),
+    /// in gs mode — 'or'; at shapes 0 and 65535 the branches coincide, at a fractional shape they
+    /// diverge.
     #[test]
     fn parent_shape_kernel() {
         use crate::depth::D16;
@@ -3418,14 +3418,14 @@ mod tests {
     }
 
     /// The fast paths of a knockout non-isolated group — application and composing (A8 of step 5v)
-    /// — and the row functions `compose_row_normal`, `compose_row_knockout` (A8 S1-30) are byte for
-    /// byte equal to the general pixel loop at 8 and 16 bits: 20,000 random CMYK pages each —
-    /// modes, alpha and shape (0 and `MAX` included), colour by span and constant, spot colourants,
-    /// rules with rollbacks, a group inside isolated, knockout and non-isolated ones; 5,000 pages
-    /// each with an RGB and Gray page group and scenes in soft mask content (diff review of step
-    /// 5v, item 11; diff review of step 8 S1-30, Zh3). Modes — and SoftLight, the O13 count of the
-    /// paths is the same (diff review of landing 1 of S1-49, M4): at 16 bits it is present in at
-    /// least some of the scenes, at 8 bits it is absent (O13 is a 16-bit error).
+    /// — and the row functions `compose_row_normal`, `compose_row_knockout` are byte for byte equal
+    /// to the general pixel loop at 8 and 16 bits: 20,000 random CMYK pages each — modes, alpha and
+    /// shape (0 and `MAX` included), colour by span and constant, spot colourants, rules with
+    /// rollbacks, a group inside isolated, knockout and non-isolated ones; 5,000 pages each with an
+    /// RGB and Gray page group and scenes in soft mask content. Modes — and SoftLight, the O13
+    /// count of the paths is the same: at 16 bits it is present in at least some of the scenes, at
+    /// 8 bits it is absent (O13 is a 16-bit error).
+    ///
     #[test]
     fn knockout_span_equals_pixel() {
         fn check<D: Depth>() -> usize {
@@ -3456,9 +3456,9 @@ mod tests {
         );
     }
 
-    /// A mark with an ink per pixel gives what its pixels marked one by one give (brief S1-307 P1,
-    /// T2: a run of image samples is one mark): the planes, the decision about the first event and
-    /// the work, over 2,000 scenes of [`knockout_span_equals_pixel`]'s places at 8 and 16 bits.
+    /// A mark with an ink per pixel gives what its pixels marked one by one give (a run of image
+    /// samples is one mark): the planes, the decision about the first event and the work, over
+    /// 2,000 scenes of [`knockout_span_equals_pixel`]'s places at 8 and 16 bits.
     #[test]
     fn row_mark_equals_its_pixels() {
         fn check<D: Depth>() {
@@ -3483,7 +3483,7 @@ mod tests {
         check::<crate::depth::D16>();
     }
 
-    /// The widest layout (T5 of brief S1-286 P1): CMYK and 60 spot colourants, the engine's maximum
+    /// The widest layout: CMYK and 60 spot colourants, the engine's maximum
     /// (`ifpdf_color::MAX_SPOTS`), marked on the page and in a group with shape and group-alpha
     /// planes (67 planes), 64 spot colourants with those planes (71: the blend sets no cap of its
     /// own at `MAX_SPOTS`), and 9 spot colourants with those planes (16, the inline capacity of
@@ -3491,9 +3491,9 @@ mod tests {
     /// `Chan::new` and `PlaneSet::collect` (above 13 channels and 16 planes). The objects: an
     /// opaque Normal span, a Normal span with alpha, a Multiply span, an overprint span with a
     /// drawn subset, an overprint span in a knockout non-isolated group, a Normal group with alpha
-    /// composed onto the page. The FNV-1a 64 hashes of the page planes are pinned on the code
-    /// before S1-286 (`docs/tasks/S1-286/measurements.md`): a channel capacity below the layout, or
-    /// a wrong index beyond it, changes them.
+    /// composed onto the page.
+    ///
+    ///
     #[test]
     fn widest_layout() {
         fn run(spots: usize, planes: bool) -> u64 {
@@ -3596,9 +3596,9 @@ mod tests {
         );
     }
 
-    /// Brief S1-40, R1: a 1×16 page, CMYK and two spot colourants (C, M, Y, K, A, B). Pixel
-    /// x = 4i + j: backdrop alpha `A_B[i]`, mask value `MU[j]`; the backdrop — C ½, A 0.7, B 0.4;
-    /// the object — colourant A (only A is drawn), group alpha `ca`.
+    /// A 1×16 page, CMYK and two spot colourants (C, M, Y, K, A, B). Pixel x = 4i + j: backdrop
+    /// alpha `A_B[i]`, mask value `MU[j]`; the backdrop — C ½, A 0.7, B 0.4; the object —
+    /// colourant A (only A is drawn), group alpha `ca`.
     const S140_W: u32 = 16;
     const S140_DRAWN: [bool; 6] = [false, false, false, false, true, false];
 
@@ -3929,10 +3929,10 @@ mod tests {
         assert!(changed > 0, "'after mask' has no effect in any case");
     }
 
-    /// S1-295 item 11: an isolated group holding only a `ca 0` fill, closed at π into a knockout
-    /// group, against the same page without the closed group (the initial backdrop, ISO 32000-2
-    /// §11.4.6) and without its close (the pixel before it). The two rules part, and the count is
-    /// above 0, only at π ≠ `MAX` with π an opacity (measure `m6_ko_ca0`).
+    /// An isolated group holding only a `ca 0` fill, closed at π into a knockout group, against
+    /// the same page without the closed group (the initial backdrop, ISO 32000-2 §11.4.6) and
+    /// without its close (the pixel before it). The two rules part, and the count is above 0,
+    /// only at π ≠ `MAX` with π an opacity (measure `m6_ko_ca0`).
     #[test]
     fn ko_iso_zero_by_the_standard_and_gs() {
         let box1 = Rect::new(0, 0, 2, 2);

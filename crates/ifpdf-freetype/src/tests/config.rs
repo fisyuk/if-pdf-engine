@@ -1,7 +1,7 @@
-//! Build settings against Homebrew (brief S1-18, R2, A2): the difference between the generated
-//! `ftoption.h` and the keg's `ftoption.h` is exactly the listed options; `ftmodule.h` is a
-//! subsequence of the Homebrew list; `ENVIRONMENT_PROPERTIES` and `USE_HARFBUZZ` are not defined in
-//! our `ftoption.h`.
+//! Build settings against Homebrew: the difference between the generated `ftoption.h` and the keg's
+//! `ftoption.h` is exactly the listed options; `ftmodule.h` is a subsequence of the Homebrew list;
+//! `ENVIRONMENT_PROPERTIES` and `USE_HARFBUZZ` are not defined in our `ftoption.h`.
+//!
 
 use std::fs;
 
@@ -10,7 +10,7 @@ use crate::vendor_check::homebrew_ready;
 const OPTIONS: &str = include_str!(concat!(env!("OUT_DIR"), "/cfg/pdfe_ftoption.h"));
 const MODULES: &str = include_str!(concat!(env!("OUT_DIR"), "/cfg/pdfe_ftmodule.h"));
 
-/// The options by which our `ftoption.h` differs from Homebrew's (brief, R2).
+/// The options by which our `ftoption.h` differs from Homebrew's.
 const DIFFERENT: [&str; 8] = [
     "FT_CONFIG_OPTION_ENVIRONMENT_PROPERTIES",
     "FT_CONFIG_OPTION_USE_LZW",

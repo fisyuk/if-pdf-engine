@@ -1,8 +1,8 @@
-//! Editing the page tree and the attributes of a leaf (brief S1-26, part 2, A3): synthetics on
+//! Editing the page tree and the attributes of a leaf: synthetics on
 //! `ifpdf_cos::testing::Builder`. In each case the in-memory document and the same one after a
-//! write (a full `Classic`; appending — `pdfe-incremental/tests/pages.rs`, brief S1-51, T1) and a
-//! new open give the same pages and attributes; the set of changed numbers (`Store::changed()`) is
-//! the expected one; the untouched objects of the `Classic` output are the same bytes.
+//! write (a full `Classic`; appending — `pdfe-incremental/tests/pages.rs`) and a new open give the
+//! same pages and attributes; the set of changed numbers (`Store::changed()`) is the expected one;
+//! the untouched objects of the `Classic` output are the same bytes.
 mod common;
 
 use std::collections::BTreeSet;
@@ -395,10 +395,10 @@ fn references_to_removed_pages() {
 
 // --- Passed entries and old kids --------------------------------------------------------
 
-/// T4 (S1-103 P4): the root 2 holds MediaBox, `/Rotate`, CropBox and `/Resources`; node N 10 holds
-/// them null or missing (`/CropBox 9 0 R`, a free entry) over pages p1 31 (no keys) and p2 32 (its
-/// own `/Rotate null`, `/Resources null`); node X 11 holds its own values over node M 12, which
-/// holds `/Rotate null`, `/CropBox null`, `/Resources 6 0 R` (object 6 is `null`) over page p3 33.
+/// The root 2 holds MediaBox, `/Rotate`, CropBox and `/Resources`; node N 10 holds them null or
+/// missing (`/CropBox 9 0 R`, a free entry) over pages p1 31 (no keys) and p2 32 (its own `/Rotate
+/// null`, `/Resources null`); node X 11 holds its own values over node M 12, which holds `/Rotate
+/// null`, `/CropBox null`, `/Resources 6 0 R` (object 6 is `null`) over page p3 33.
 fn passed_tree() -> Vec<u8> {
     let list = objects(&[
         (1, "<< /Type /Catalog /Pages 2 0 R >>"),
@@ -435,10 +435,10 @@ fn passed_tree() -> Vec<u8> {
     build("1.7", &list, "", &[9])
 }
 
-/// Diff review of S1-103 P1, item 2: the chain of page p3 gives the CropBox from X past the nulls
-/// of M (`Shape::gives`), so a removed CropBox becomes the MediaBox. Second diff review, finding 3:
-/// the chain of page 25 of `deep` has `/CropBox null` (node B) and no entry that gives a crop box,
-/// so removing the CropBox writes none.
+/// The chain of page p3 gives the CropBox from X past the nulls of M (`Shape::gives`), so a removed
+/// CropBox becomes the MediaBox. The chain of page 25 of `deep` has `/CropBox null` (node B) and no
+/// entry that gives a crop box, so removing the CropBox writes none.
+///
 #[test]
 fn edits_past_passed_entries() {
     let mut doc = open(&deep());
@@ -452,8 +452,8 @@ fn edits_past_passed_entries() {
     assert_eq!(page.crop_box(), page.media_box());
 }
 
-/// The former indirect `/Kids` of a rewritten or departed node is not a reference to a removed page
-/// (diff review of part 1, item 1).
+/// The former indirect `/Kids` of a rewritten or departed node is not a reference to a removed
+/// page.
 #[test]
 fn old_indirect_kids_are_not_references() {
     let codes = |bytes: &[u8], numbers: &[usize]| -> Vec<&'static str> {
@@ -628,8 +628,8 @@ fn removing_boxes() {
     let page = doc.page(1).unwrap().unwrap();
     assert_eq!(page.crop_box(), rect(0.0, 0.0, 300.0, 300.0));
     assert_eq!(changed(&doc), set(&[21]));
-    // A page's own CropBox with an ancestor's CropBox — replaced in place (R17; diff review of part
-    // 1, item 5).
+    // A page's own CropBox with an ancestor's CropBox — replaced in place (R17).
+    //
     let mut doc = open(&deep());
     doc.set_box(&[1], BoxKind::Crop, Some(rect(1.0, 1.0, 9.0, 9.0)))
         .unwrap();
@@ -703,8 +703,8 @@ fn box_arguments_warnings_and_versions() {
     doc.set_box(&[1], BoxKind::Bleed, r).unwrap();
     assert_eq!(doc.version(), Version { major: 1, minor: 3 });
     check_saved(&doc);
-    // The same box on an input of 1.2 — neither an edit nor a new version (diff review of part 1,
-    // item 6; the same `/UserUnit` — a test of the product `pdfe-assembly`, S1-63).
+    // The same box on an input of 1.2 — neither an edit nor a new version (the same `/UserUnit` —
+    // a test of the product `pdfe-assembly`).
     let mut doc = open(&build(
         "1.2",
         &objects(&[
@@ -727,7 +727,7 @@ fn box_arguments_warnings_and_versions() {
 // --- Rotation -----------------------------------------------------------------------------
 
 /// Removing `/UserUnit` (R7; `-dNoUserUnit` in gs). Setting it belongs to the product
-/// (`pdfe-assembly`, S1-63).
+/// (`pdfe-assembly`).
 #[test]
 fn user_units() {
     let mut doc = open(&flat_with(2, "/UserUnit 3", "", &[]));
@@ -809,18 +809,18 @@ fn counts_of_ancestors_are_updated() {
     assert_eq!(count(&out, 5), Some(Object::Int(2)));
 }
 
-// --- null /Kids items (S1-157 D1) ----------------------------------------------------------
+// --- null /Kids items ----------------------------------------------------------
 
 /// A page under node `parent`, `width` x `height`.
 fn sized(parent: u32, width: u32, height: u32) -> String {
     format!("<< /Type /Page /Parent {parent} 0 R /MediaBox [0 0 {width} {height}] >>")
 }
 
-/// The S1-102 shapes of a page tree with skipped `/Kids` items, each with the nodes that hold them
-/// and their ancestors: `kids_n_mid` (a direct `null` between two pages), `kids_m_last` (a
-/// reference to a free entry, last), `kids_nest_last` (a `null` last in a node under the root), an
-/// item above `/Size` as `sz_kids`, `mix_own` (an item of another generation and a `null` in a
-/// node under the root).
+//
+//
+//
+//
+//
 fn null_kids_shapes() -> Vec<(&'static str, Vec<u8>, BTreeSet<u32>)> {
     let tree = |list: &[(u32, &str)]| {
         let mut all = vec![(1, "<< /Type /Catalog /Pages 2 0 R >>")];
@@ -908,10 +908,10 @@ fn refuses_null_kids(doc: &Document, result: Result<(), ifpdf_model::Error>) {
     );
 }
 
-/// T1 (S1-157 D1 (a)–(c)): the default reading reads a tree with skipped `/Kids` items as the gs
-/// reading does; an insert and a transfer into it refuse until `drop_null_kids`, which leaves the
-/// pages found and `/Count` equal to them, changing only the nodes that held the items and their
-/// ancestors.
+/// The default reading reads a tree with skipped `/Kids` items as the gs reading does; an insert
+/// and a transfer into it refuse until `drop_null_kids`, which leaves the pages found and
+/// `/Count` equal to them, changing only the nodes that held the items and their ancestors.
+///
 #[test]
 fn null_kids_items_in_the_default_reading() {
     let media = rect(0.0, 0.0, 30.0, 40.0);
@@ -947,9 +947,9 @@ fn null_kids_items_in_the_default_reading() {
     }
 }
 
-/// S1-157 coordinator ruling (2): an edit on a tree that holds a skipped `/Kids` item read at open
-/// and creates no new one is governed by D1 (b) only: an edit that rewrites no `/Kids` and no
-/// `/Count` passes its view rebuild and the items stay (the page tree edit refusal is T1's).
+/// An edit on a tree that holds a skipped `/Kids` item read at open and creates no new one is
+/// governed by D1 (b) only: an edit that rewrites no `/Kids` and no `/Count` passes its view
+/// rebuild and the items stay (the page tree edit refusal is T1's).
 #[test]
 fn an_edit_keeps_the_skipped_items_read_at_open() {
     for (name, bytes, _) in null_kids_shapes() {
@@ -963,7 +963,7 @@ fn an_edit_keeps_the_skipped_items_read_at_open() {
     }
 }
 
-// --- the page tree view and `insert_with` (S1-211) -------------------------------------------
+// --- the page tree view and `insert_with` -------------------------------------------
 
 /// One new page with the MediaBox `media` inserted at `at` by `insert_with`, its `/Parent` the
 /// place's node.
@@ -1008,12 +1008,12 @@ fn rect_of(object: &Object) -> Rect {
     rect(n[0], n[1], n[2], n[3])
 }
 
-/// T1 (S1-211): the view against the open view. The root gives `/Rotate 90` and `/Resources`, the
-/// middle node 3 the MediaBox; leaf 10 has its own CropBox, leaf 11 `/Rotate null` (passed, S1-103),
-/// leaf 12 stands twice. For every leaf and attribute `holds` is the leaf's own non-null value; for
-/// the pages that stand once the leaf is `page`'s entry and the effective value by `value` and
-/// `source` is what `Page` reports. Catches a wrong attribute index, a `source` that starts at the
-/// wrong entry, and `kids` handing out wrong handles.
+/// The view against the open view. The root gives `/Rotate 90` and `/Resources`, the middle node 3
+/// the MediaBox; leaf 10 has its own CropBox, leaf 11 `/Rotate null` (passed), leaf 12 stands
+/// twice. For every leaf and attribute `holds` is the leaf's own non-null value; for the pages that
+/// stand once the leaf is `page`'s entry and the effective value by `value` and `source` is what
+/// `Page` reports. Catches a wrong attribute index, a `source` that starts at the wrong entry, and
+/// `kids` handing out wrong handles.
 #[test]
 fn page_tree_view_agrees_with_pages() {
     let source = build(
@@ -1098,11 +1098,11 @@ fn page_tree_view_agrees_with_pages() {
     }
 }
 
-/// T2 (S1-211): `insert_with` on a two-level tree of three pages. `at` 0 and 5 are `edit.argument`
-/// and change nothing; a page at 2 and then at 5 lands at the asked number, `page_count` grows by
-/// one each time and `/Count` of every node equals its leaves in the open view; a closure that
-/// returns no page changes nothing, in the saved bytes and in `Store::changed`. Catches an
-/// off-by-one in the bound and a node write for an empty list.
+/// `insert_with` on a two-level tree of three pages. `at` 0 and 5 are `edit.argument` and change
+/// nothing; a page at 2 and then at 5 lands at the asked number, `page_count` grows by one each
+/// time and `/Count` of every node equals its leaves in the open view; a closure that returns no
+/// page changes nothing, in the saved bytes and in `Store::changed`. Catches an off-by-one in the
+/// bound and a node write for an empty list.
 #[test]
 fn insert_with_places_pages_and_counts() {
     let source = build(
@@ -1164,7 +1164,7 @@ fn insert_with_places_pages_and_counts() {
     }
 }
 
-// --- the public page tree helpers (S1-214) ---------------------------------------------------
+// --- the public page tree helpers ---------------------------------------------------
 
 /// A refusal as a whole value.
 fn refusal(kind: ErrorKind, message: &str, object: Option<ObjId>) -> Error {
@@ -1176,8 +1176,8 @@ fn refusal(kind: ErrorKind, message: &str, object: Option<ObjId>) -> Error {
     }
 }
 
-/// S1-214 T1: each public page tree helper gives its whole refusal (kind, text, object, offset),
-/// and the two rectangle predicates judge the rectangle as stored.
+/// Each public page tree helper gives its whole refusal (kind, text, object, offset), and the
+/// two rectangle predicates judge the rectangle as stored.
 #[test]
 fn page_tree_helpers_pin_their_refusals() {
     let id = |number: u32| ObjId::new(number, 0);

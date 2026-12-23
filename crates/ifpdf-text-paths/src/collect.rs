@@ -1,5 +1,5 @@
-//! The pass and the collection (brief S1-55, R4): one interpreter run per page; the places of the
-//! text operators, the glyph matrices M = Trm × CTM⁻¹, the executed streams, the P1 refusals.
+//! The pass and the collection: one interpreter run per page; the places of the text operators,
+//! the glyph matrices M = Trm × CTM⁻¹, the executed streams, the P1 refusals.
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
@@ -67,7 +67,7 @@ pub(crate) enum Form {
 }
 
 /// The shape key: of a glyph `Outline::key`; of a stroke also L in 10 digits (the digit limit of
-/// `cm`, T10) and the operator; of Type 3 the font and the `CharProcs` stream (brief P3, item 4).
+/// `cm`, T10) and the operator; of Type 3 the font and the `CharProcs` stream.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum FormKey {
     Glyph(ifpdf_font::OutlineKey),
@@ -75,23 +75,23 @@ pub(crate) enum FormKey {
     Type3(T3Key, ObjId),
 }
 
-/// A Type 3 font (brief P3, item 4): the dictionary number; for a direct dictionary the holder and
-/// the name.
+/// A Type 3 font: the dictionary number; for a direct dictionary the holder and the name.
+///
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum T3Key {
     Object(ObjId),
     Direct(ObjId, Vec<u8>),
 }
 
-/// A lexical pass over a `CharProcs` stream (brief P3, items 4–9): the `d1` box (normalized; `None`
-/// is `d0`) and the stream ranges that are not written into the shape (the first operator, item 7).
+/// A lexical pass over a `CharProcs` stream: the `d1` box (normalized; `None` is `d0`) and the
+/// stream ranges that are not written into the shape (the first operator, item 7).
 #[derive(Clone, Debug)]
 pub(crate) struct Lex {
     pub d1: Option<[f64; 4]>,
     pub cut: Vec<(u64, u64)>,
 }
 
-/// A Type 3 glyph shape (brief P3, items 4–6).
+/// A Type 3 glyph shape.
 #[derive(Clone, Debug)]
 pub(crate) struct Type3Form {
     pub font: T3Key,
@@ -142,8 +142,8 @@ pub(crate) struct Pass<'d, 'l, 'c> {
     pub out: &'c mut Collected,
     pub report: &'c mut Report,
     pub error: Option<Error>,
-    /// Draws of an unfinished show: pieces are built at the event of its operator, by the true mode
-    /// (brief P2, item 1).
+    /// Draws of an unfinished show: pieces are built at the event of its operator, by the true
+    /// mode.
     draws: Vec<Draw>,
     /// Glyphs in `draws`.
     drawn: usize,
@@ -160,8 +160,8 @@ pub(crate) struct Pass<'d, 'l, 'c> {
     open: Option<(ObjId, u64)>,
     /// State of the calling streams (`enter` saves, `leave` restores): the draws of an unfinished
     /// show and the open text object belong to their own stream. The interpreter runs a
-    /// tiling-pattern cell in the middle of a show, after a batch of glyphs (S1-49, part 3), and
-    /// its operators must not take the draws of the show.
+    /// tiling-pattern cell in the middle of a show, after a batch of glyphs, and its operators
+    /// must not take the draws of the show.
     callers: Vec<Caller>,
     /// Glyphs and clip outlines in `callers` are also within the collection memory limit (`hold`).
     held_below: usize,
@@ -225,8 +225,8 @@ struct ClipGlyph {
 
 /// Text object: `TK` true at `BT` or at a drawing show (the latter only through an invalid
 /// `Q` inside `BT`…`ET`: `TK` set by `gs` inside a text object is ignored, ISO 32000-2
-/// §9.3.8, brief S1-73-P3 D3), non-trivial transparency of a drawing glyph, glyph drawing
-/// boxes in device space: the R12 condition. Mode and "shown glyph": T17; clip outlines: p. 3.
+/// §9.3.8), non-trivial transparency of a drawing glyph, glyph drawing boxes in device space:
+/// the R12 condition. Mode and "shown glyph": T17; clip outlines: p. 3.
 struct TextObject {
     place: Place,
     tk: bool,
@@ -264,10 +264,10 @@ fn see(st: &GState<'_>) -> (bool, bool) {
     )
 }
 
-/// Pair check (brief P2, item 1): the true mode is 2 or 6 and the draws are in modes 0 and 1
-/// (tiling-pattern fill): each draw of mode 1 repeats the previous draw of mode 0 (`same`: codes
-/// and M in order) and is dropped. Otherwise only the draws in the true mode. A violation is the
-/// text of a refusal.
+/// Pair check: the true mode is 2 or 6 and the draws are in modes 0 and 1 (tiling-pattern fill):
+/// each draw of mode 1 repeats the previous draw of mode 0 (`same`: codes and M in order) and is
+/// dropped. Otherwise only the draws in the true mode. A violation is the text of a refusal.
+///
 fn pairs<T>(
     draws: Vec<T>,
     mode: u8,
@@ -376,8 +376,8 @@ fn number(o: &Object) -> Option<f64> {
     }
 }
 
-/// Colour space `cs`/`CS`, `/CS` or `/ColorSpace` in `BI` is a resource name (brief P3, item 5;
-/// §8.9.7, table 91): not `Device*`, `G`, `RGB`, `CMYK`, `Pattern`.
+/// Colour space `cs`/`CS`, `/CS` or `/ColorSpace` in `BI` is a resource name (§8.9.7, table
+/// 91): not `Device*`, `G`, `RGB`, `CMYK`, `Pattern`.
 fn res_space(o: &Object) -> bool {
     o.as_name().is_some_and(|n| {
         !n.starts_with(b"Device") && !matches!(n, b"G" | b"RGB" | b"CMYK" | b"Pattern")
@@ -427,9 +427,9 @@ fn union(a: Option<[f64; 4]>, b: [f64; 4]) -> [f64; 4] {
     })
 }
 
-/// Refusal of the place of a Type 3 show (brief P3, item 9, in order): R12, a pattern in the
-/// colour, a stream without its own `/Resources`. Called by both `record` (before the lexical pass
-/// of the glyph) and `build_type3`.
+/// Refusal of the place of a Type 3 show: R12, a pattern in the colour, a stream without its own
+/// `/Resources`. Called by both `record` (before the lexical pass of the glyph) and `build_type3`.
+///
 fn t3_refusal(knockout: bool, pattern: bool, own: bool) -> Option<&'static str> {
     if knockout {
         Some("text knockout (TK) with non-trivial transparency")
@@ -603,8 +603,8 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
     }
 
     /// Name of the direct dictionary of font `font` in `/Font` of its holder, by equality of the
-    /// dictionary (diff review P3, 3): the last `Tf` is not restored by `Q`. Equal dictionaries
-    /// give equal `/Resources`, merging their keys is harmless. `None` means not found.
+    /// dictionary: the last `Tf` is not restored by `Q`. Equal dictionaries give equal
+    /// `/Resources`, merging their keys is harmless. `None` means not found.
     fn direct_name(&self, font: &Font) -> Option<Vec<u8>> {
         let doc = self.doc;
         let want = font.value.dict()?;
@@ -628,13 +628,13 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
         })
     }
 
-    /// Lexical pass over the `CharProcs` stream `proc` of font `font` (brief P3, items 4–9): the
-    /// first operator, names without `/Resources`, `sh` without `/BBox` in `d0`, what is cut out
-    /// and the refusals of `d1`, text, `BI` with a resource name. Records one by one
-    /// (`each_operator`): memory does not grow with the number of operators, and `PIECE` per pass
-    /// and per each cut piece goes into `Limits::memory` on the way (diff review P3, 1). `d0` or
-    /// `d1` not first is a refusal (table 110; diff review P3, 6); `Tf` is a refusal of item 8,
-    /// like `BT` (diff review P3, 4).
+    /// Lexical pass over the `CharProcs` stream `proc` of font `font`: the first operator, names
+    /// without `/Resources`, `sh` without `/BBox` in `d0`, what is cut out and the refusals of
+    /// `d1`, text, `BI` with a resource name. Records one by one (`each_operator`): memory does
+    /// not grow with the number of operators, and `PIECE` per pass and per each cut piece goes
+    /// into `Limits::memory` on the way. `d0` or `d1` not first is a refusal (table 110); `Tf` is
+    /// a refusal of item 8, like `BT`.
+    ///
     fn lex(&mut self, font: &Font, proc: ObjId) -> Result<Lex, Error> {
         let doc = self.doc;
         let page = self.page;
@@ -784,9 +784,9 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
         Ok(Lex { d1, cut })
     }
 
-    /// Drawing inside a Type 3 glyph (brief P3, item 6): the 'draws' flag and the box in glyph
-    /// space: a path by its anchor points with the stroke margin w/2·max(miter limit, √2), an image
-    /// is the unit square, `sh` is the `/BBox` of the shading.
+    /// Drawing inside a Type 3 glyph: the 'draws' flag and the box in glyph space: a path by its
+    /// anchor points with the stroke margin w/2·max(miter limit, √2), an image is the unit square,
+    /// `sh` is the `/BBox` of the shading.
     fn glyph_paint(&mut self, paint: &Paint<'_>) {
         let Some(call) = self.glyph_calls.last() else {
             return;
@@ -864,9 +864,9 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
         let own = self.own_resources(span.map(|s| s.from.stream));
         self.drawn += glyphs.len();
         self.hold()?;
-        // Type 3: refusals of the place of a show (brief P3, item 9, in order, before the glyph),
-        // the lexical pass of the glyphs of a show in the drawing modes (before entering the glyph)
-        // and the entry into the glyph.
+        // Type 3: refusals of the place of a show, the lexical pass of the glyphs of a show in the
+        // drawing modes (before entering the glyph) and the entry into the glyph.
+        //
         let t3 = match (font.kind, font.type3.as_ref()) {
             (FontKind::Type3, Some(t)) => {
                 let key = match font.value.id() {
@@ -953,8 +953,8 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
         Ok(i)
     }
 
-    /// Pieces of draw `d` in the true mode `mode` (brief P2, items 1–4); the largest CTM modulus is
-    /// in `ctm_max`.
+    /// Pieces of draw `d` in the true mode `mode`; the largest CTM modulus is in `ctm_max`.
+    ///
     fn build(
         &mut self,
         d: Draw,
@@ -1021,7 +1021,7 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
         let fill = matches!(mode, 0 | 2 | 4 | 6);
         let stroke = matches!(mode, 1 | 2 | 5 | 6);
         let clip = mode >= 4;
-        // For text the interpreter executes only the fill cell (brief P2, item 4).
+        // For text the interpreter executes only the fill cell.
         if stroke && d.stroke_pattern == Some(true) {
             return Err(Error::at(
                 codes::NOT_READY,
@@ -1069,7 +1069,7 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
             // A degenerate glyph matrix with an invertible CTM (a degenerate `Tm`; a show at `0 Tf`
             // and `0 Tz` is skipped by the interpreter with a repair): fill and clip are dropped, a
             // `cm` with a degenerate matrix is not written; stroke is a path in place: the squeezed
-            // outline has length, `S` draws it (brief P2, item 2).
+            // outline has length, `S` draws it.
             let degenerate = m[0] * m[3] - m[1] * m[2] == 0.0;
             if degenerate && !stroke && !clip {
                 self.report.degenerate += 1;
@@ -1203,9 +1203,9 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
         Ok(())
     }
 
-    /// Pieces of a Type 3 show in the true mode `mode` (brief P3, items 3, 9): for a glyph that
-    /// draws, `q M cm /Name Do Q`; mode 3 is dropped; mode 7 gives nothing, and nothing goes into
-    /// the clip (§9.3.6).
+    /// Pieces of a Type 3 show in the true mode `mode`: for a glyph that draws, `q M cm /Name Do
+    /// Q`; mode 3 is dropped; mode 7 gives nothing, and nothing goes into the clip (§9.3.6).
+    ///
     fn build_type3(
         &mut self,
         d: Draw,
@@ -1341,9 +1341,9 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
         Ok(())
     }
 
-    /// Clip in the place of `ET` (brief P2, item 3): the outlines of the glyphs of modes 4–7 as one
-    /// path, `W n`. No outlines or a degenerate CTM(ET) gives nothing; all clip glyphs degenerate
-    /// is a refusal (T18); CTM(ET) ≠ the glyph CTM is a refusal.
+    /// Clip in the place of `ET`: the outlines of the glyphs of modes 4–7 as one path, `W n`. No
+    /// outlines or a degenerate CTM(ET) gives nothing; all clip glyphs degenerate is a refusal
+    /// (T18); CTM(ET) ≠ the glyph CTM is a refusal.
     fn clip(&mut self, op: &Operator<'_>, t: TextObject) -> Result<(Vec<Piece>, f64), Error> {
         if t.clip.is_empty() {
             if t.clip_degenerate > 0 {

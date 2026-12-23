@@ -69,8 +69,8 @@ fn bad_arguments_exit_two() {
 }
 
 /// `GS_OPTIONS=-dGraphicsAlphaBits=4` in the environment of `gsref` does not change the reference:
-/// on a page with a line gs with this variable gives a different raster (reviewer M4), the stand
-/// gives the same one.
+/// on a page with a line gs with this variable gives a different raster, the stand gives the same
+/// one.
 #[test]
 fn gs_options_in_environment_do_not_leak() {
     if !gs_ready("gs_options_in_environment_do_not_leak") {
@@ -350,9 +350,9 @@ fn complaint_reaches_report_without_text() {
     assert!(!text(&output).to_ascii_lowercase().contains("producer"));
 }
 
-/// The reviewer's example `e6` (diff review, coordinator's decision 3): the spot colourant `BLACK`
-/// next to the process one `Black` — side `dir` has files `p(Black).tif` and `s1(BLACK).tif`, the
-/// names are legal, the result is 'match'.
+/// The spot colourant `BLACK` next to the process one `Black` — side `dir` has files
+/// `p(Black).tif` and `s1(BLACK).tif`, the names are legal, the result is 'match'.
+///
 #[test]
 fn dir_side_accepts_case_twins() {
     if !gs_ready("dir_side_accepts_case_twins") {
@@ -561,7 +561,7 @@ fn preview_side_command_and_refusal() {
     let last = command.get_args().last().unwrap();
     assert_eq!(Path::new(last), cwd.join("corpus/a.pdf"));
     assert_eq!(command.get_current_dir(), Some(dir.as_path()));
-    // 'Not ready' — without the prefix `<input>: page N: ` of the call (diff review P5a, item 2).
+    // 'Not ready' — without the prefix `<input>: page N: ` of the call.
     let a = Path::new("/c/a.pdf");
     let not_ready = Preview::refusal(
         "Processing pages 1 through 1.\nError: render.not_ready: /c/a.pdf: page 1: R11+ (1)\n",

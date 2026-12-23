@@ -1,8 +1,8 @@
-//! The P1 dictionary rules over what is reachable from the catalog and the trailer (brief S1-60,
-//! T3): filters (6.1.7.2; part 1 — 6.1.10), UTF-8 names (6.1.8), `/Perms` (6.1.12), boxes
-//! (6.1.13-11), output intent (6.2.3; part 1 — 6.2.2), annotations (6.3; part 1 — 6.5), forms and
-//! signature (6.4; part 1 — 6.6, 6.9), actions (6.5; part 1 — 6.6; T21, T23), layers (6.9; part 1 —
-//! 6.1.13-1), `AlternatePresentations` (6.10), `Requirements` (6.11).
+//! The P1 dictionary rules over what is reachable from the catalog and the trailer: filters
+//! (6.1.7.2; part 1 — 6.1.10), UTF-8 names (6.1.8), `/Perms` (6.1.12), boxes (6.1.13-11), output
+//! intent (6.2.3; part 1 — 6.2.2), annotations (6.3; part 1 — 6.5), forms and signature (6.4; part
+//! 1 — 6.6, 6.9), actions (6.5; part 1 — 6.6; T21, T23), layers (6.9; part 1 — 6.1.13-1),
+//! `AlternatePresentations` (6.10), `Requirements` (6.11).
 //!
 //! Values are read through [`Ctx::read`], [`Ctx::value`] and [`Ctx::numbers`]: a reference is
 //! dereferenced, the object behind a reference is not copied. The full traversal of a value behind
@@ -334,8 +334,8 @@ fn order_gap(cx: &mut Ctx<'_>, order: &Object, ocgs: &Groups) -> Option<Option<S
         .filter(|name| name.as_ref().is_some_and(|name| names.contains(name)))
         .count();
     let alien = missing.iter().filter(|name| name.is_none()).count();
-    // The reading of ISO 19005-2, 6.9 (brief, T29): 'all OCGs' — by objects; veraPDF compares by
-    // `/Name` and does not count a skipped same-name OCG as a violation (docs/guide/codes.md, `pdfa`).
+    // The reading of ISO 19005-2, 6.9: 'all OCGs' — by objects; veraPDF compares by `/Name` and does
+    // not count a skipped same-name OCG as a violation (docs/guide/codes.md, `pdfa`).
     Some(Some(format!(
         "{} OCG not in /Order: with the same name as an OCG from /Order {same}, not OCG with /Name {alien}",
         missing.len()
@@ -752,7 +752,7 @@ fn forms(cx: &mut Ctx<'_>, catalog: &Dict, actions: &mut Actions) -> Signatures 
         // Signatures are needed by the rules of parts 2/3; `/FT` — with inheritance by `/Parent`. A
         // child without its own `/FT` and `/T` is a widget of the parent field, not a field (ISO
         // 32000-1, 12.7.3.1, Table 220, `Kids`): its `/V` is not a field value; veraPDF 1.30.4
-        // reads it the same way (measurement: `measurements.md`, 'Diff review').
+        // reads it the same way.
         if !one
             && let Some(value) = dict.get(b"V")
             && (dict.contains_key(b"FT") || dict.contains_key(b"T"))

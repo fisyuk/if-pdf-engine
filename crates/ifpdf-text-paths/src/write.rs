@@ -1,5 +1,5 @@
-//! Writing (brief S1-55, R5, R6, R7, T10): bytes of replacements, glyph forms, editing of resource
-//! dictionaries in the holders, freeing of the unreachable, in one transaction.
+//! Writing: bytes of replacements, glyph forms, editing of resource dictionaries in the holders,
+//! freeing of the unreachable, in one transaction.
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use ifpdf_content::edit::{Rewrite, Scope};
@@ -283,10 +283,10 @@ fn form_stream(doc: &Document, c: &Collected, f: &Form, budget: usize) -> Result
     }
 }
 
-/// Stream of a Type 3 glyph form (brief P3, items 4–7): the decompressed `CharProcs` stream without
-/// the cut pieces (the first operator, item 7), `/Matrix` is `FontMatrix` as is, `/BBox` is the
-/// `d1` box or the drawing box of `d0` with margin 1, `/Resources` is the reference of the font
-/// (the transaction sets a direct dictionary), without them an empty dictionary.
+/// Stream of a Type 3 glyph form: the decompressed `CharProcs` stream without the cut pieces (the
+/// first operator, item 7), `/Matrix` is `FontMatrix` as is, `/BBox` is the `d1` box or the drawing
+/// box of `d0` with margin 1, `/Resources` is the reference of the font (the transaction sets a
+/// direct dictionary), without them an empty dictionary.
 fn type3_stream(
     doc: &Document,
     ext: Option<[f64; 4]>,
@@ -630,7 +630,7 @@ pub(crate) fn holders(
             }
         }
         // A Type 3 dictionary holds its `/Resources` unexecuted only if the font stayed; for a
-        // translated one its `/Font` follows R7 (brief P3, item 5).
+        // translated one its `/Font` follows R7.
         let type3 = dict.get(b"Subtype").and_then(Object::as_name) == Some(b"Type3")
             && !translated.contains(id);
         let unexecuted = stream && !executed.contains(id) && crate::shows_text(doc, *id);

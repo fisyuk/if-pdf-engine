@@ -180,8 +180,8 @@ fn element_property(node: Node<'_, '_>, text: &str, depth: usize, cut: &mut bool
 /// The value of a property element or `rdf:li` and its span (§7.5–7.9). An empty element follows
 /// the rules of ISO 16684-1 Annex C, C.2.12, in their order: `rdf:value` is a simple value (rule
 /// 1), `rdf:resource` is a URI (rule 2, §7.5), otherwise empty text (rule 3) or attribute fields
-/// (rule 4, §7.9.2.4). `rdf:resource` on a non-empty element is a URI, as S1-42 read it.
-/// `rdf:parseType` and `rdf:resource` also without a prefix ([`BARE_RDF`]).
+/// (rule 4, §7.9.2.4). `rdf:parseType` and `rdf:resource` also without a prefix ([`BARE_RDF`]).
+///
 fn value_of(node: Node<'_, '_>, text: &str, depth: usize, cut: &mut bool) -> (Value, Range<usize>) {
     let span = content(&node, text);
     if depth >= XMP_DEPTH {

@@ -1,5 +1,5 @@
-//! The edit plan (brief S1-43, R8; R9–R14): the check of the ticket, the census of the name places,
-//! the conversion inks, the warnings and the conversion edits. The document does not change.
+//! The edit plan (R9–R14): the check of the ticket, the census of the name places, the conversion
+//! inks, the warnings and the conversion edits. The document does not change.
 use std::collections::BTreeSet;
 
 use ifpdf_content::edit::Scope;
@@ -13,8 +13,8 @@ use crate::{Error, Ticket, Warning};
 
 /// The length of a name in bytes: not more than this (ISO 32000-1 Annex C).
 pub const MAX_NAME: usize = 127;
-/// Work of the plan per call: resolutions of references of the place walk and of the name checks
-/// (security review), beyond that — `pdf.limit`.
+/// Work of the plan per call: resolutions of references of the place walk and of the name
+/// checks, beyond that — `pdf.limit`.
 const RULES_WORK: u64 = 1 << 25;
 
 /// The edit plan: what to change and where; the document is untouched.
@@ -29,7 +29,7 @@ pub struct Plan {
     /// edits.
     pub(crate) convert: Option<crate::convert::Conversion>,
     /// The notes of the same census: the next edit takes them with `inks` if the document did not
-    /// change (re-review of the edits of part 1a of S1-44, M3).
+    /// change.
     pub notes: Vec<ifpdf_info::Note>,
 }
 
@@ -41,8 +41,8 @@ impl Plan {
         self.convert.as_ref().and_then(|c| c.census.clone())
     }
 
-    /// The stream edits of the conversion (S1-52 P1g): the scope, the span and the new bytes, by
-    /// places; the caller puts them into its own `Rewrite`. The scope is always `Scope::Object`.
+    /// The stream edits of the conversion: the scope, the span and the new bytes, by places; the
+    /// caller puts them into its own `Rewrite`. The scope is always `Scope::Object`.
     pub fn stream_edits(&self) -> impl Iterator<Item = (Scope, Span, &[u8])> + '_ {
         self.convert
             .iter()
@@ -50,9 +50,9 @@ impl Plan {
             .map(|(span, bytes)| (Scope::Object, *span, bytes.as_slice()))
     }
 
-    /// The replaced definitions of the conversion (S1-52 P1g): the `/ColorSpace` entries, the
-    /// images and masks, the shadings: the place of the write and the kind of output, in the order
-    /// of the write of [`crate::apply::write`].
+    /// The replaced definitions of the conversion: the `/ColorSpace` entries, the images and
+    /// masks, the shadings: the place of the write and the kind of output, in the order of the
+    /// write of [`crate::apply::write`].
     pub fn replaced(&self) -> Vec<Replaced> {
         let Some(convert) = &self.convert else {
             return Vec::new();
@@ -130,13 +130,13 @@ pub fn limit_notes(notes: &[ifpdf_info::Note]) -> Vec<Warning> {
 }
 
 /// A name is an ink of the plan if it is not process, not `All`, not `Default`, not `None`
-/// ([`ifpdf_content::no_ink`]); the empty name, `N`, `No`, `Non` are inks (S1-50 Ts5a).
+/// ([`ifpdf_content::no_ink`]); the empty name, `N`, `No`, `Non` are inks.
 pub fn ink(name: &[u8]) -> bool {
     !process(name) && !no_ink(name) && name != b"All" && name != b"Default"
 }
 
 /// The check of the ticket without a document (R1: `ticket.invalid` comes before the file is
-/// opened; diff review of part 1, M5).
+/// opened).
 pub fn check(ticket: &Ticket) -> Result<(), Error> {
     if let Some(convert) = &ticket.convert {
         for text in &convert.inks {
@@ -202,7 +202,7 @@ pub fn plan_with(doc: &Document, ticket: &Ticket, limits: &crate::Limits) -> Res
 }
 
 /// The output profile that the ICCBased alternate N = 4 is compared with (R11): one equal to it is
-/// converted to DeviceCMYK with the same numbers (S1-52 P1g, T3).
+/// converted to DeviceCMYK with the same numbers.
 #[derive(Clone, Copy, Default)]
 pub enum Destination<'a> {
     /// The default output profile of the render (`ifpdf_color::is_output_profile`), as
@@ -282,8 +282,8 @@ fn output_of(object: &Object, depth: usize) -> Output {
     }
 }
 
-/// [`plan_with`] with the output profile of the caller (S1-52 P1g): the rule is carried by all the
-/// converters of the plan, and the survey of the spaces too.
+/// [`plan_with`] with the output profile of the caller: the rule is carried by all the converters
+/// of the plan, and the survey of the spaces too.
 pub fn plan_to(
     doc: &Document,
     ticket: &Ticket,
@@ -293,10 +293,10 @@ pub fn plan_to(
     plan_composed(doc, ticket, limits, destination, Compose::default())
 }
 
-/// Which definitions the conversion takes (S1-52 decision 6): Separation, DeviceN
-/// (NChannel counts as DeviceN), and optionally only those whose alternate is the named
-/// Device space. A rejected definition is left untouched. `Default`: both kinds, any
-/// alternate.
+/// Which definitions the conversion takes: Separation, DeviceN (NChannel counts as
+/// DeviceN), and optionally only those whose alternate is the named Device space. A
+/// rejected definition is left untouched. `Default`: both kinds, any alternate.
+///
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Filter {
@@ -327,9 +327,9 @@ impl Filter {
     }
 }
 
-/// Alternate map of S1-52 decision 5: per definition, a new alternate (a Device space
-/// name) and a composed function g, a type 0 stream in `functions`. The conversion takes g
-/// and the new alternate as if the file had them.
+/// Per definition, a new alternate (a Device space name) and a composed function g, a type
+/// 0 stream in `functions`. The conversion takes g and the new alternate as if the file
+/// had them.
 pub struct Alternates {
     /// Document holding the composed functions.
     pub functions: Document,
@@ -415,7 +415,7 @@ pub fn space_key(alternate: &ifpdf_content::ColorSpace, tint: &Object) -> Option
     Some((written(tint)?, written(&alternate)?))
 }
 
-/// The caller's composition (S1-52 decisions 5 and 6).
+/// The caller's composition.
 #[derive(Clone, Default)]
 pub struct Compose<'a> {
     pub alternates: Option<&'a Alternates>,
@@ -438,7 +438,7 @@ pub fn plan_composed(
     let mut budget = Budget::default();
     let walked = walk(doc, &mut budget)?;
     // The limits of ink collection (call ceiling, bases, equivalents, signatures) — warnings of the
-    // edit: the list of inks may be incomplete (diff review of part 1, M4).
+    // edit: the list of inks may be incomplete.
     let mut warnings = limit_notes(&notes);
     warnings.extend(walked.warnings);
     let universe: BTreeSet<Vec<u8>> = walked
@@ -473,9 +473,9 @@ pub fn plan_composed(
     })
 }
 
-/// The work of the plan per call: the reference resolutions of the walk over places (diff review of
-/// part 1, C5) and the work of the caller over the result of the walk through [`Budget::spend`]
-/// (security review).
+/// The work of the plan per call: the reference resolutions of the walk over places and the work of
+/// the caller over the result of the walk through [`Budget::spend`].
+///
 #[derive(Default)]
 pub struct Budget {
     work: u64,

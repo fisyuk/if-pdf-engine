@@ -576,8 +576,8 @@ fn stale_scratch_is_not_reused() {
     assert!(!dir.join("p1(Stale).tif").exists());
 }
 
-/// Random A4 polygons (some with curves), as `research/21` §1.7: a 32-bit linear congruential
-/// generator with the seed `seed`.
+/// A 32-bit linear congruential generator with the seed `seed`.
+///
 fn band_page(seed: u32) -> String {
     let mut state = seed;
     let mut next = move |range: f64| {
@@ -608,10 +608,10 @@ fn band_page(seed: u32) -> String {
     content
 }
 
-/// R13 of brief S1-14: an A4 page at 300 dpi is larger than 10⁷ bytes. Without `-dMaxBitmap` gs
-/// draws it in bands — the raster differs from that of the recipe; with the key of the recipe
-/// (2·10⁹ — the frame of A4 at 300 dpi, 0.56 GB, is wholly in it) and with 10¹⁶ — one pass, the
-/// rasters are equal.
+/// An A4 page at 300 dpi is larger than 10⁷ bytes. Without `-dMaxBitmap` gs draws it in bands —
+/// the raster differs from that of the recipe; with the key of the recipe (2·10⁹ — the frame of
+/// A4 at 300 dpi, 0.56 GB, is wholly in it) and with 10¹⁶ — one pass, the rasters are equal.
+///
 #[test]
 fn max_bitmap_draws_one_pass() {
     if !gs_ready("max_bitmap_draws_one_pass") {
@@ -680,10 +680,10 @@ impl gsref::side::Side for Never {
     }
 }
 
-/// Diff review of S1-18 step 4, N5: a 4 000 × 4 000 pt page at 72 dpi at `psdcmyk16` — the frame 4
-/// 000² × 64 × 2 = 2.048·10⁹ bytes is larger than `-dMaxBitmap`: gs draws in bands, the run gives
-/// the result 'gs bands' and does not call the side. In the report — its own line, 'no reference' —
-/// 0 (short re-review, N5).
+/// A 4 000 × 4 000 pt page at 72 dpi at `psdcmyk16` — the frame 4 000² × 64 × 2 = 2.048·10⁹ bytes
+/// is larger than `-dMaxBitmap`: gs draws in bands, the run gives the result 'gs bands' and does
+/// not call the side. In the report — its own line, 'no reference' — 0.
+///
 #[test]
 fn banded_reference_is_not_compared() {
     if !gs_ready("banded_reference_is_not_compared") {
@@ -808,9 +808,9 @@ impl gsref::side::Side for Plus5<'_> {
     }
 }
 
-/// S1-19, R12: the mask of the side reaches the comparison in the run (`run::execute`). A square of
-/// Cyan 0.5 with +5: with a mask — 'smooth colour', 'match within tolerance'; without a mask —
-/// real.
+/// The mask of the side reaches the comparison in the run (`run::execute`). A square of Cyan 0.5
+/// with +5: with a mask — 'smooth colour', 'match within tolerance'; without a mask — real.
+///
 #[test]
 fn smooth_mask_reaches_compare() {
     if !gs_ready("smooth_mask_reaches_compare") {
@@ -870,7 +870,7 @@ fn smooth_mask_reaches_compare() {
     assert_eq!(plain.verdict(), gsref::Verdict::Divergence);
 }
 
-/// R14 (S1-16): `reference_full` at `tiffsep` gives the composite `p1.tif` and the numbers
+/// `reference_full` at `tiffsep` gives the composite `p1.tif` and the numbers
 /// `%%SeparationColor`; from the cache — the same; `reference` and `psdcmyk16` do not give the
 /// composite. The same gs files laid out by the side `dir` (`p.tif` is the composite) match the
 /// reference also in the unit `CMYK`.
@@ -901,8 +901,8 @@ fn composite_and_colors_from_tiffsep() {
         (composite.width, composite.height),
         (full.width, full.height)
     );
-    // The alternate of both spot colourants is C1 [0 0.5 1 0]: number = ⌊⌊c·65535⌋·32760/65535 + ½⌋
-    // (FACTS, S1-16, Z1).
+    // The alternate of both spot colourants is C1 [0 0.5 1 0]: number = ⌊⌊c·65535⌋·32760/65535 +
+    // ½⌋.
     let frac = |c: f64| {
         let u = (c * 65535.0).floor();
         (u * 32760.0 / 65535.0 + 0.5).floor() as u16
@@ -1049,13 +1049,13 @@ impl gsref::side::Side for CidTwin<'_> {
     }
 }
 
-/// Brief S1-41, A5 (second part), R8: a page with a substitution of a non-embedded CID font, the
-/// render of the side is byte-for-byte equal to the twin (gs with the same TTF, `-sCIDFSubstFont`)
-/// — the result is 'by decision'; the same page with the render shifted by 1 pixel — the result of
-/// the comparison with the twin. The twin differs from the main reference (gs substitutes its own
-/// font), its key is different; the report — the section 'By decision' with the font name,
-/// `report.json` — the code. Rollback A6 'twin removed' (the side does not give the TTF bytes):
-/// there is no twin — the result of the main comparison.
+/// A page with a substitution of a non-embedded CID font, the render of the side is byte-for-byte
+/// equal to the twin (gs with the same TTF, `-sCIDFSubstFont`) — the result is 'by decision'; the
+/// same page with the render shifted by 1 pixel — the result of the comparison with the twin. The
+/// twin differs from the main reference (gs substitutes its own font), its key is different; the
+/// report — the section 'By decision' with the font name, `report.json` — the code. Rollback A6
+/// 'twin removed' (the side does not give the TTF bytes): there is no twin — the result of the
+/// main comparison.
 #[test]
 fn cid_twin_decision() {
     if !gs_ready("cid_twin_decision") {
@@ -1183,8 +1183,8 @@ fn symbol_pdf() -> Vec<u8> {
     assemble(&objects, "/Root 1 0 R", 0)
 }
 
-/// The Type 1 programs of the symbolic substitution of the engine (brief S1-74, P1) — in the order
-/// of `ifpdf_content::substitute::SYMBOLIC`.
+/// The Type 1 programs of the symbolic substitution of the engine — in the order of
+/// `ifpdf_content::substitute::SYMBOLIC`.
 const SYMBOL_PFA: &[u8] = include_bytes!("../../ifpdf-font/fonts/symbol/PDFESymbol-Regular.pfa");
 const DINGBATS_PFA: &[u8] =
     include_bytes!("../../ifpdf-font/fonts/symbol/PDFEDingbats-Regular.pfa");
@@ -1260,12 +1260,12 @@ impl gsref::side::Side for SymbolTwin<'_> {
     }
 }
 
-/// Brief S1-74, P2, R1–R2: a page with non-embedded Symbol and ZapfDingbats, the render of the side
-/// is byte-for-byte equal to the twin (gs with the Type 1 programs of the engine in the map) — the
-/// result is 'by decision', in the report — the names of the map and the mark of the twin; the
-/// render shifted by 1 pixel — the result of the comparison with the twin, a line in the second
-/// table of the section. A side without a list — the result of the main comparison. A recipe
-/// without a map with the list of the side — there is no twin, there is no error.
+/// A page with non-embedded Symbol and ZapfDingbats, the render of the side is byte-for-byte equal
+/// to the twin (gs with the Type 1 programs of the engine in the map) — the result is 'by
+/// decision', in the report — the names of the map and the mark of the twin; the render shifted by
+/// 1 pixel — the result of the comparison with the twin, a line in the second table of the section.
+/// A side without a list — the result of the main comparison. A recipe without a map with the list
+/// of the side — there is no twin, there is no error.
 #[test]
 fn symbol_twin_decision() {
     if !gs_ready("symbol_twin_decision") {

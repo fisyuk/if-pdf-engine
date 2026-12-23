@@ -1,7 +1,7 @@
-//! Unicode of shown text, levels A and U (S1-86): `ToUnicode` maps every shown code
-//! (6.2.11.7.2-1; part 1: 6.3.8-1, D4), its values are useful (6.2.11.7.2-2, D5), a code
-//! mapped into a Private Use Area has an `/ActualText` (6.2.11.7.3-1, level A, D6), and the
-//! `/Lang` of marked-content property lists (6.7.4-1; part 1: 6.8.4-1).
+//! Unicode of shown text, levels A and U: `ToUnicode` maps every shown code (6.2.11.7.2-1;
+//! part 1: 6.3.8-1, D4), its values are useful (6.2.11.7.2-2, D5), a code mapped into a
+//! Private Use Area has an `/ActualText` (6.2.11.7.3-1, level A, D6), and the `/Lang` of
+//! marked-content property lists (6.7.4-1; part 1: 6.8.4-1).
 //!
 //! The pass keeps the codes of every shown string with their byte length in every render
 //! mode (`Shown::raw`) and, at level A, those shown outside an `/ActualText`
@@ -511,7 +511,7 @@ pub(crate) struct ToUnicode {
     /// `bfrange` entries sorted by length and low code.
     ranges: Vec<Range>,
     /// Disjoint spans over [`Self::ranges`], sorted by length and low code: one binary
-    /// search per code (S1-86 security review, item 1).
+    /// search per code.
     spans: Vec<Span>,
     /// Entries read (steps).
     pub entries: u64,

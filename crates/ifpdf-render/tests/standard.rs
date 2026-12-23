@@ -1,18 +1,18 @@
-//! The closed table of what ISO 32000-2 allows (brief S1-252, P3a): every pair of a colour place
-//! and member, every image key branch and every annotation appearance shape the brief lists is a
-//! row of `standard/cells.tsv`, with its verdict, clause and expectation. The pages come from the
-//! builders of `standard/{colour,image,annot,pattern,form,t3,blend}.rs`, one page per cell, 16 × 16 pt,
-//! the object on the square 2…14 pt and nothing else. Each page renders at 72 ppi with the `Options` defaults
-//! (the plates); a colour row renders again on the process RGB target. The cells that do not yet
-//! meet their expectation are the rows of `standard/open-P3{b,…,i}.tsv`, one per piece.
-//! Expectations: `marks` and `none`, each optionally `:<code>`; `object:<clause>`, the object
-//! not drawn with its `pdf.content` note; `eq:<twin>[:<code>]`; a second one after ` process=`
-//! for the RGB target. A note of a forbidden row names the row's clause.
+//! The pages come from the builders of `standard/{colour,image,annot,pattern,form,t3,blend}.rs`,
+//! one page per cell, 16 × 16 pt, the object on the square 2…14 pt and nothing else. Each page
+//! renders at 72 ppi with the `Options` defaults (the plates); a colour row renders again on the
+//! process RGB target. The cells that do not yet meet their expectation are the rows of
+//! `standard/open-P3{b,…,i}.tsv`, one per piece. Expectations: `marks` and `none`, each optionally
+//! `:<code>`; `object:<clause>`, the object not drawn with its `pdf.content` note;
+//! `eq:<twin>[:<code>]`; a second one after ` process=` for the RGB target. A note of a forbidden
+//! row names the row's clause.
+//!
+//!
 //!
 //! `STANDARD_PIECE=P3x`: a closed row of another piece's open file is a warning, not an error; a
 //! name with no open file is an error.
 //! `STANDARD_DUMP=<folder>` with the ignored `dump_pages`: every page as `<cell>.pdf` (the
-//! generator of the gs measurement, `docs/tasks/S1-252/method/table_pages.py`).
+//! generator of the gs measurement).
 mod common;
 
 mod standard {
@@ -90,7 +90,7 @@ fn pages() -> Vec<Page> {
     out
 }
 
-/// An expectation of a row (brief, "Files").
+/// An expectation of a row.
 #[derive(Clone, Debug)]
 enum Expect {
     /// Marks, and with a code its warning.
@@ -132,7 +132,7 @@ fn expect_of(text: &str) -> Result<Expect, String> {
 struct Row {
     plates: Expect,
     process: Expect,
-    /// The clause of a forbidden row: its note names it (diff review of P3a, item 7).
+    /// The clause of a forbidden row: its note names it.
     clause: Option<String>,
 }
 
@@ -377,10 +377,10 @@ fn meets(
         }
     };
     drawn?;
-    // The records (brief S1-254, "The `standard` table"): the object of an `object:` row is left
-    // out, every record naming the row's clause and whole, except a Text record of a glyph's
-    // inner site (the show is drawn in part); any other row leaves nothing out but a soft or
-    // image mask (`mask_dropped`, in part).
+    // The records: the object of an `object:` row is left out, every record naming the row's
+    // clause and whole, except a Text record of a glyph's inner site (the show is drawn in
+    // part); any other row leaves nothing out but a soft or image mask (`mask_dropped`, in
+    // part).
     let set = &out.omitted;
     let none = set.list.is_empty() && set.more.is_empty();
     match expect {
@@ -449,7 +449,7 @@ fn render_all(jobs: &[(usize, Target)], pages: &[Page]) -> Vec<Result<Out, Strin
 
 /// The targets of a cell: a colour row renders on both.
 fn targets(cell: &str) -> &'static [Target] {
-    // `t3.`: `Plates` draws a glyph without the compositor, `Rgb` with it (S1-263 P3-4).
+    // `t3.`: `Plates` draws a glyph without the compositor, `Rgb` with it.
     if cell.starts_with("col.") || cell.starts_with("t3.") {
         &[Target::Plates, Target::Rgb]
     } else {
@@ -607,8 +607,8 @@ fn dump_pages() {
     }
 }
 
-/// The filter and codec axes are exhaustive matches over the engine's own enums (brief, "The
-/// cells"): a new variant fails to compile until it has its rows, and every row it names exists.
+/// The filter and codec axes are exhaustive matches over the engine's own enums: a new variant
+/// fails to compile until it has its rows, and every row it names exists.
 #[test]
 fn axes_have_rows() {
     let cells: BTreeSet<String> = pages().into_iter().map(|p| p.cell).collect();

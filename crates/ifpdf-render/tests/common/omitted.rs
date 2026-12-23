@@ -1,5 +1,5 @@
-//! The pages of the records tests (brief S1-254, "Tests"): the kinds page, shared by
-//! `tests/omitted.rs` and the preview's k fall-back case (`ifpdf-preview` `src/tests.rs`).
+//! The pages of the records tests: the kinds page, shared by `tests/omitted.rs` and the
+//! preview's k fall-back case (`ifpdf-preview` `src/tests.rs`).
 
 /// A PDF of the objects `objects` (object 1 the catalog, 2 the pages, 3 the page); a stream
 /// object is given as its dictionary and data.
@@ -42,9 +42,9 @@ pub fn stream(dict: &str, data: &[u8]) -> (String, Option<Vec<u8>>) {
     (dict.to_string(), Some(data.to_vec()))
 }
 
-/// The content of the kinds page (brief, "Kinds" and "Masks"): one object per kind, each cause
-/// with its own note text, every case in `q`…`Q`. The last line is drawn with a repair (S1-300): a
-/// fill after a `cs` of a space the page does not have.
+/// The content of the kinds page: one object per kind, each cause with its own note text, every
+/// case in `q`…`Q`. The last line is drawn with a repair: a fill after a `cs` of a space the page
+/// does not have.
 pub const KINDS: &str = "\
 q /C1 cs 1 0 0 sc 10 10 20 20 re f Q
 q /C2 CS 0 0 1 SC 4 w 40 10 20 20 re S Q

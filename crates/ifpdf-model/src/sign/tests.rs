@@ -1,6 +1,6 @@
-//! The signature field walk (R11, principle 7): the bombs of the diff review of part 4 (item 1) —
-//! the count of parses and of the walk by formula, the limit `Limits::items`. Time is only printed
-//! (brief S1-32, decision 11).
+//! Time is only printed.
+//!
+//!
 use std::time::{Duration, Instant};
 
 use ifpdf_cos::testing::{Builder, Row};
@@ -43,7 +43,7 @@ fn refs(numbers: std::ops::Range<u32>) -> String {
         .join(" ")
 }
 
-/// The walk: the result, the count, the `File::get` parses per walk (brief S1-32, R4) and the time.
+/// The walk: the result, the count, the `File::get` parses per walk and the time.
 fn walk(bytes: Vec<u8>, limits: &Limits) -> (Result<bool, String>, Walk, usize, Duration) {
     let doc = Document::open(Bytes::from(bytes), limits).unwrap();
     let parses = || doc.store().file().map_or(0, |file| file.parse_count());
@@ -55,10 +55,10 @@ fn walk(bytes: Vec<u8>, limits: &Limits) -> (Result<bool, String>, Walk, usize, 
     (signed, walk, parses() - before, elapsed)
 }
 
-/// Review bomb 1: `/Fields` has n direct fields `<< /Kids 10 0 R >>`, object 10 is an array of m
-/// references (to missing objects). An array by reference is walked once: n roots and m items go on
-/// the stack, not n·m. Without a parse cache there are exactly 2 per walk: the catalog
-/// (`Source::catalog`) and array 10 once; a missing object is not a parse.
+/// `/Fields` has n direct fields `<< /Kids 10 0 R >>`, object 10 is an array of m references (to
+/// missing objects). An array by reference is walked once: n roots and m items go on the stack, not
+/// n·m. Without a parse cache there are exactly 2 per walk: the catalog (`Source::catalog`) and
+/// array 10 once; a missing object is not a parse.
 #[test]
 fn shared_kids_array_is_walked_once() {
     const N: usize = 32_000;
@@ -82,9 +82,9 @@ fn shared_kids_array_is_walked_once() {
     assert!(walk.peak <= N + M as usize, "{walk:?}");
 }
 
-/// Review bomb 2: 10⁵ fields `<< /Kids 10 0 R >>`, object 10 is an array of references to all of
-/// them. Before, each nesting level put the array again (peak — 64 copies of the array); now the
-/// array goes once: the root and 10⁵ items on the stack. Without a parse cache there are exactly N
+/// 10⁵ fields `<< /Kids 10 0 R >>`, object 10 is an array of references to all of them. Before,
+/// each nesting level put the array again (peak — 64 copies of the array); now the array goes
+/// once: the root and 10⁵ items on the stack. Without a parse cache there are exactly N
 /// + 2 per walk: the catalog, N fields and array 10 once.
 #[test]
 fn self_referencing_kids_array_is_walked_once() {

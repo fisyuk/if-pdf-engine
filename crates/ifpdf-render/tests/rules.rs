@@ -1,6 +1,6 @@
-//! A2: rules without gs — relations (brief S1-14): 'draft', 8 and 16 bits, a clip larger than the
-//! page, the guard box, a refusal, determinism (A7). Rollbacks of the rules — by the hashes of the
-//! synthetics (`tests/synthetic.rs`), the table — in `result.md`.
+//! A2: rules without gs — relations: 'draft', 8 and 16 bits, a clip larger than the page, the
+//! guard box, a refusal, determinism (A7).
+//!
 
 mod common;
 
@@ -28,14 +28,14 @@ fn draft(ppi: u32) -> Options {
 
 const RECT: &str = "0 0 0 1 k 10 10 30 20 re f 1 0 0 0 k 25 15 20 20 re f";
 
-/// A 'rectangle + text' page = the normal render of a 'rectangle' page, in the 'draft' too: the
-/// show of a `/Type0` font whose descendant has a `/W2` that is no array (9.7.4.3) is left out with
-/// its record `font` (S1-263 P5-6; an unknown CMap is no such refusal: S1-296 P2 draws it in a
-/// stand-in; a non-embedded ZapfDingbats
-/// since S1-74 is drawn by Type 1 substitution, other non-embedded simple ones — since S1-41, brief
-/// R6); a non-embedded Helvetica since S1-18 is drawn by the map. Stroke is ready (brief S1-24,
-/// R12; before it — skipped, for `B`, `b` — fill only): the 'draft' of a page with a stroke and
-/// `B`, `b` = the normal render, with nothing skipped.
+/// Stroke is ready (before it — skipped, for `B`, `b` — fill only): the 'draft' of a page with a
+/// stroke and `B`, `b` = the normal render, with nothing skipped.
+///
+///
+///
+///
+///
+///
 #[test]
 fn refused_show_left_out_in_both_modes() {
     let plain = run(&Pdf::new("0 0 60 60", RECT), &Options::new(72)).unwrap();
@@ -172,10 +172,10 @@ fn guard_frame_leaves_in_range_paths() {
 }
 
 /// The `NotReady` refusal — with a list by task, before the planes are allocated: an empty raster
-/// is not built, the render work is zero. Since S1-263 P5 the default reading refuses no kind; the
-/// stop variant (`Document::open_gs_reading_stop`) still refuses a `pdf.gs_repair` kind gs stops
-/// on (the group `Ilya`, its kind with `GS_STOP`): here `j` outside 0, 1, 2 (P5-3, `op.j_frac`),
-/// which the default reading draws.
+/// is not built, the render work is zero.
+///
+///
+///
 #[test]
 fn not_ready_before_planes() {
     let pdf = Pdf::new(
@@ -257,7 +257,7 @@ fn page_work_limit() {
     assert_eq!((what, limit), ("work", work - 1));
 }
 
-// ---------- S1-15: device (R2, R3, R9, R13, R14) ----------
+// Device (R2, R3, R9, R13, R14) ----------
 
 const K_FN: &str = "<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0 0 1] /N 1 >>";
 
@@ -393,12 +393,12 @@ fn planes_memory_counts_spots() {
     assert_eq!((what, n), ("memory", need));
 }
 
-/// N1 (short re-review S1-18): the path of a text clip is checked against the remaining memory
-/// along the way, before the raster. The price of a glyph — segments × 112 bytes and `Move` × 320
-/// (a subpath and the first element buffer); the glyph 'A' of `dots.ttf` [`DOTS`] has one `Move`
-/// per contour. The limit after the first glyph — `need` = the memory before the text (not less
-/// than the planes) + the price of one; after the second — the same memory + the price of two;
-/// exactly at the limit — without this refusal.
+/// The path of a text clip is checked against the remaining memory along the way, before the
+/// raster. The price of a glyph — segments × 112 bytes and `Move` × 320 (a subpath and the first
+/// element buffer); the glyph 'A' of `dots.ttf` [`DOTS`] has one `Move` per contour. The limit
+/// after the first glyph — `need` = the memory before the text (not less than the planes) + the
+/// price of one; after the second — the same memory + the price of two; exactly at the limit —
+/// without this refusal.
 #[test]
 fn text_clip_path_is_memory_limited() {
     const SEGMENT: u64 = 2 * (3 * 16 + 8);
@@ -437,11 +437,11 @@ fn text_clip_path_is_memory_limited() {
     );
 }
 
-/// N2 (short re-review S1-18): a model refusal in the font program at the width of a hidden glyph
-/// is not a page error but `pdf.gs_reading` 'the width of a hidden glyph is unknown'; the same
-/// glyph visible — a page error. The program — `/FontFile2` with the unsupported filter
-/// `[/FlateDecode /XXXDecode]` (a broken FlateDecode alone is read as not embedded, S1-168 D1),
-/// no `/Widths`: the width — from the program. Hidden content — R11, rendering as a 'draft'.
+/// A model refusal in the font program at the width of a hidden glyph is not a page error but
+/// `pdf.gs_reading` 'the width of a hidden glyph is unknown'; the same glyph visible — a page
+/// error. The program — `/FontFile2` with the unsupported filter `[/FlateDecode /XXXDecode]` (a
+/// broken FlateDecode alone is read as not embedded), no `/Widths`: the width — from the program.
+/// Hidden content — R11, rendering as a 'draft'.
 #[test]
 fn hidden_glyph_program_error_is_warning() {
     let page = |content: &str| {
@@ -490,9 +490,9 @@ fn painted_plane(rendered: &Rendered, k: usize) -> Vec<bool> {
     }
 }
 
-/// N3 (diff review of S1-18 step 4, merge with S1-17): text over an image with `/Interpolate`
-/// removes the 'smooth colour' (`Rendered::smooth`) from exactly the pixels of the glyph — those
-/// painted on a page with the text alone; the other pixels of the image are in the mask.
+/// Text over an image with `/Interpolate` removes the 'smooth colour' (`Rendered::smooth`) from
+/// exactly the pixels of the glyph — those painted on a page with the text alone; the other
+/// pixels of the image are in the mask.
 #[test]
 fn text_clears_smooth_mask() {
     let text = "0 0 0 1 k BT /F1 60 Tf 10 25 Td (H) Tj ET";
@@ -520,9 +520,9 @@ fn text_clears_smooth_mask() {
     }
 }
 
-/// N3 (merge with S1-17): an image mask inside a Type 3 `d1` glyph is cut by the glyph's box, like
-/// a fill: a glyph with a 1 × 1 mask over 1 000 × 1 000 units and a glyph with a rectangle of the
-/// same size paint the same pixels (the `d1` box — 500 × 500).
+/// An image mask inside a Type 3 `d1` glyph is cut by the glyph's box, like a fill: a glyph with a
+/// 1 × 1 mask over 1 000 × 1 000 units and a glyph with a rectangle of the same size paint the
+/// same pixels (the `d1` box — 500 × 500).
 #[test]
 fn image_in_type3_is_cut_by_glyph_frame() {
     let glyph = |proc: &[u8]| {
@@ -558,9 +558,9 @@ fn engine_profiles_are_checked() {
     assert_eq!(error.kind.code(), "pdf.unsupported");
 }
 
-/// The 'draft' of S1-15: the R5 spaces, overprint and device parameters are drawn as in the normal
-/// mode (in S1-14 the 'draft' skipped them; the expectation changed per A1 of the brief S1-15): the
-/// hash is the same, nothing is skipped.
+/// The R5 spaces, overprint and device parameters are drawn as in the normal mode: the hash is the
+/// same, nothing is skipped.
+///
 #[test]
 fn draft_draws_colour() {
     let mut pdf = spots(
@@ -655,10 +655,10 @@ fn longer_streams_take_first_bytes() {
     assert_eq!(page(&tail, true), exact, "tail, Flate");
 }
 
-/// A7 (brief S1-15): a page with colour — Separation and DeviceN directly, a Separation with a name
-/// that is a prefix of `None` (`/Non`) via the alternate (type 0), ICCBased PSO (the file link) and
-/// sRGB, Lab, Indexed, overprint and intent — in four threads with shared parameters (the default
-/// links are shared): the same hashes and `Spent` as for the render in one thread.
+/// A page with colour — Separation and DeviceN directly, a Separation with a name that is a prefix
+/// of `None` (`/Non`) via the alternate (type 0), ICCBased PSO (the file link) and sRGB, Lab,
+/// Indexed, overprint and intent — in four threads with shared parameters (the default links are
+/// shared): the same hashes and `Spent` as for the render in one thread.
 #[test]
 fn color_deterministic_across_threads() {
     let mut pdf = Pdf::new(
@@ -711,16 +711,16 @@ fn color_deterministic_across_threads() {
     assert!(all.iter().all(|x| *x == one), "{all:?} against {one:?}");
 }
 
-/// `research/25` §24 (brief S1-18, step 6; coordinator decision on §24): gs fits the page to the
-/// format of its table if f32((Pw − mw)² + (Ph − mh)²) ≤ f32(0.001), and shifts the content to the
-/// centre of the format; the engine by ISO 32000-1 (Table 30, §14.11.2) does not: the raster from
-/// the MediaBox, the content in place, an entry `pdf.by_standard` with the format. The cases — the
-/// boundaries of measurement e20 (§24.6): 0.01 pt from A4 in width and 595.02 × 842.02 (d = 0.0008)
-/// — in the rule; 0.04 pt and 595.02 × 842.025 (d = 0.001025), landscape near A4 — outside.
-/// Relation: the render of a page in the rule equals the render of the same page wider by 0.04 pt
-/// (outside the rule) where the rasters are of one size — there is no fitting. The left edge of the
-/// rectangle 10.0824 pt — 42.01 px at 300 ppi: the gs shift (595 − 595.01)/2 pt = −0.0208 px would
-/// paint column 41 (diff review of step 6, item 5).
+/// gs fits the page to the format of its table if f32((Pw − mw)² + (Ph − mh)²) ≤ f32(0.001), and
+/// shifts the content to the centre of the format; the engine by ISO 32000-1 (Table 30, §14.11.2)
+/// does not: the raster from the MediaBox, the content in place, an entry `pdf.by_standard` with
+/// the format. The cases — the boundaries of measurement e20 (§24.6): 0.01 pt from A4 in width and
+/// 595.02 × 842.02 (d = 0.0008) — in the rule; 0.04 pt and 595.02 × 842.025 (d = 0.001025),
+/// landscape near A4 — outside. Relation: the render of a page in the rule equals the render of the
+/// same page wider by 0.04 pt (outside the rule) where the rasters are of one size — there is no
+/// fitting. The left edge of the rectangle 10.0824 pt — 42.01 px at 300 ppi: the gs shift (595 −
+/// 595.01)/2 pt = −0.0208 px would paint column 41.
+///
 #[test]
 fn gs_page_format_is_recognized_not_applied() {
     let content = "0 0 0 1 k 10.0824 20.004 30 20 re f";
@@ -786,22 +786,22 @@ fn gs_page_format_is_recognized_not_applied() {
     assert!(!off.warnings.iter().any(|w| w.code == "pdf.by_standard"));
 }
 
-/// Render parameters where the names (a) S1-50 Ts5a (`/Non`) — a means of the alternate path: the
-/// colourant is not on the device (`unavailable`), the alternate function is computed as before.
+//
+//
 fn means(ppi: u32) -> Options {
     let mut options = Options::new(ppi);
     options.unavailable = common::names_means();
     options
 }
 
-/// A tint function that faults in evaluation (brief S1-263 P4-6, measure `p4` `fn_err_*`, `p4d`
-/// `fn_half_*`): on a target that converts through the alternate (the process RGB), gs paints
-/// nothing of the fill, image or `sh`; the engine leaves the object out whole at its first
-/// faulting sample, with one `pdf.gs_repair` note and one `colour` record, never refusing. The
-/// stop variant (`Document::open_gs_reading_stop`): the fill refuses with `GS_STOP` (gs exits 1),
-/// the image and the `sh` as by default (gs exits 0). A magenta square lies under each object,
-/// yellow is set before it: where the object is left out, its probes show the magenta of the
-/// square outside the object.
+/// A tint function that faults in evaluation: on a target that converts through the alternate
+/// (the process RGB), gs paints nothing of the fill, image or `sh`; the engine leaves the object
+/// out whole at its first faulting sample, with one `pdf.gs_repair` note and one `colour` record,
+/// never refusing. The stop variant (`Document::open_gs_reading_stop`): the fill refuses with
+/// `GS_STOP` (gs exits 1), the image and the `sh` as by default (gs exits 0). A magenta square
+/// lies under each object, yellow is set before it: where the object is left out, its probes show
+/// the magenta of the square outside the object.
+///
 #[test]
 fn tint_error() {
     let fault = "{ 0 div 0 0 0 }";
@@ -918,10 +918,10 @@ fn tint_error() {
     }
 }
 
-/// Brief S1-263 P5-5 (P4's `eqv_errall`): on the `Rgb` target a fill in an NChannel DeviceN whose
-/// `/Colorants` Separation has a tint function that parses but fails at every tint (the
-/// `evaluate_mix` refusal): the page is drawn, the fill left out with one `colour` record (no test
-/// or measurement shows the draft's drawing equal to gs).
+/// On the `Rgb` target a fill in an NChannel DeviceN whose `/Colorants` Separation has a tint
+/// function that parses but fails at every tint (the `evaluate_mix` refusal): the page is drawn,
+/// the fill left out with one `colour` record (no test or measurement shows the draft's drawing
+/// equal to gs).
 #[test]
 fn nchannel_mix_fault_leaves_the_fill_out() {
     let mut pdf = Pdf::new("0 0 20 20", "/N cs 1 scn 2 2 16 16 re f");

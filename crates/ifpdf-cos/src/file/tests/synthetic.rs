@@ -1,5 +1,5 @@
-//! Check A3: each row of the synthetic tables of the brief is the outcome of `ifpdf-cos` at its
-//! step.
+//
+//
 use super::*;
 
 fn check(case: &Case) {

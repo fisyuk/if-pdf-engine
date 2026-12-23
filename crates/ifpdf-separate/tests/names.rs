@@ -1,5 +1,5 @@
-//! A2 (brief S1-16): file names (R5) and the API option check (brief S1-46, R3) — relations without
-//! gs.
+//! File names (R5) and the API option check — relations without gs.
+//!
 
 mod util;
 
@@ -128,8 +128,8 @@ fn sixty_spots_with_common_head_are_distinct() {
     assert!(names[4..].iter().all(|n| n.contains('~')));
 }
 
-/// The API checks the options itself (brief S1-46, R3; principle 7): each error has its own code,
-/// before the sink — there are no files in the sink; options without errors pass.
+/// The API checks the options itself (principle 7): each error has its own code, before the sink
+/// — there are no files in the sink; options without errors pass.
 #[test]
 fn api_checks_options() {
     let one = pdf(&[page("0 0 10 10", "0 0 0 1 k 0 0 5 5 re f")]);
@@ -225,8 +225,8 @@ fn api_checks_options() {
         assert_eq!(code(good.clone()), None, "{good:?}");
     }
     // A 0 × 0 raster (10 pt at 1 ppi) — `separate.size` before the render, with a hint, on the
-    // 8-bit plates, the 1-bit plates and the 1-bit composite (brief S1-252 P3d: gs draws no page
-    // under one pixel, measure `p3d_tiny`), no file.
+    // 8-bit plates, the 1-bit plates and the 1-bit composite (gs draws no page under one pixel,
+    // measure `p3d_tiny`), no file.
     let onebit = [
         sep::Options {
             composite: false,
@@ -257,9 +257,9 @@ fn api_checks_options() {
     }
 }
 
-/// S1-50 Ts5a: a Separation with an empty name — its own plate (scene 9), the spot ink file
-/// `<P><N>s<k>().tif` (`measurements.md`, 'Part Ts5a', step 0 item 4): the plate 255, M is empty
-/// (in gs — the alternate M 255).
+/// A Separation with an empty name — its own plate (scene 9), the spot ink file
+/// `<P><N>s<k>().tif`: the plate 255, M is empty (in gs — the alternate M 255).
+///
 #[test]
 fn empty_ink_name_plate_file() {
     let content = "/X cs 1 scn 0 0 72 72 re f";

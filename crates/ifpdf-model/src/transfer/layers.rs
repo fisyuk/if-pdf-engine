@@ -3,9 +3,9 @@
 //! `/Order`, `/RBGroups`, `/Locked`, `/AS` are selected by the copies. OCGs with the same name stay
 //! different objects; a warning only with different states.
 //!
-//! The lists do not depend on how the pages are split into calls (Zh4 of the diff review): the
-//! selection is over all source OCGs transferred by the registry, and the source's contribution to
-//! the target lists is replaced in place, not appended.
+//! The lists do not depend on how the pages are split into calls: the selection is over all source
+//! OCGs transferred by the registry, and the source's contribution to the target lists is replaced
+//! in place, not appended.
 use std::collections::{BTreeMap, BTreeSet};
 
 use ifpdf_cos::{Body, Dict, Error, Name, ObjId, Object, Put, Store};
@@ -40,8 +40,8 @@ fn deref(
     object: &Object,
 ) -> Result<Option<(Option<ObjId>, Object)>, Error> {
     match object {
-        // A reference chain to its end: the number is the end's, where a change is written
-        // (S1-180 D3).
+        // A reference chain to its end: the number is the end's, where a change is
+        // written.
         Object::Ref(id) => match reach_in(store, ends, *id, Some(*id), "/OCProperties: a value")? {
             (_, None) => Ok(None),
             (end, Some(parsed)) => match &parsed.body {
@@ -126,7 +126,7 @@ impl TargetProps {
         let Some(root) = store.root() else {
             return Ok(None);
         };
-        // The target is not edited while it is read: one chain memo (S1-180 D3).
+        // The target is not edited while it is read: one chain memo.
         let ends = &Ends::default();
         let (_, catalog) = reach_in(store, ends, root, Some(root), "target /Root")?;
         let catalog = match catalog.as_deref().map(|p| &p.body) {
@@ -413,11 +413,11 @@ pub(crate) fn plan(
 }
 
 /// An OCMD that hides when all OCGs are on: by its visibility expression, without one by `/P
-/// /AllOff` or `/AnyOff` (S1-315 D15). The intents of the groups play no part: whether they act is
-/// up to the `/D` of the target. `left` is what is left of the budget of `/VE` elements; `None`: it
-/// ran out, and an OCMD with a `/VE` is not read, so it does not count as hiding.
+/// /AllOff` or `/AnyOff`. The intents of the groups play no part: whether they act is up to the
+/// `/D` of the target. `left` is what is left of the budget of `/VE` elements; `None`: it ran out,
+/// and an OCMD with a `/VE` is not read, so it does not count as hiding.
 fn hides(source: &Document, id: ObjId, left: &mut Option<usize>) -> Result<bool, Error> {
-    // An OCMD by a reference chain: the one at its end (S1-180 D3).
+    // An OCMD by a reference chain: the one at its end.
     let what = format!("object {}", crate::read::number(id));
     let (end, parsed) = reach_in(&source.store, &source.ends, id, Some(id), &what)?;
     let Some(parsed) = parsed else {
@@ -450,7 +450,7 @@ fn hides(source: &Document, id: ObjId, left: &mut Option<usize>) -> Result<bool,
 }
 
 fn ocg_name(store: &Store, ends: &Ends, id: ObjId) -> Result<Option<Vec<u8>>, Error> {
-    // An OCG and its `/Name` by a reference chain: the ones at its end (S1-180 D3).
+    // An OCG and its `/Name` by a reference chain: the ones at its end.
     let what = format!("object {}", crate::read::number(id));
     let (_, parsed) = reach_in(store, ends, id, Some(id), &what)?;
     Ok(match parsed.as_deref().map(|p| &p.body) {

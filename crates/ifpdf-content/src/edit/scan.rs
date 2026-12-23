@@ -1,7 +1,7 @@
-//! The operator scanner (brief S1-26, R10): one pass over the unpacked stream with the `ifpdf-cos`
-//! lexer, the operators and their places, inline images by length or `inline_end`. The scanner does
-//! not read fonts and other resources: the caller gives the components of the named inline image
-//! space.
+//! The operator scanner: one pass over the unpacked stream with the `ifpdf-cos` lexer, the
+//! operators and their places, inline images by length or `inline_end`. The scanner does not read
+//! fonts and other resources: the caller gives the components of the named inline image space.
+//!
 use ifpdf_cos::lexer::{Lexer, TokenKind, whitespace};
 use ifpdf_model::{Category, Dict, Name, Object};
 
@@ -50,15 +50,15 @@ pub struct Scan {
     /// The unknown operators outside `BX … EX`.
     pub unknown: Vec<Span>,
     /// The stream ends with a comment without an end-of-line (§7.2.3): for a page, the last part of
-    /// `/Contents` (the parts are joined with LF). The test stand counts such pages (diff review of
-    /// part 2, item 4: the tail and the call part start with LF).
+    /// `/Contents` (the parts are joined with LF). The test stand counts such pages (the tail and
+    /// the call part start with LF).
     pub comment: bool,
 }
 
-/// A stream operator for editing (brief S1-43, R12): the name, the operands and the place from the
-/// first operand to the end of the operator. Extra `]`, `>>`, `{`, `}` are entries too (as in the
-/// scanner). `BI` is the whole inline image `BI … EI` as one place (the tokens count it as one
-/// token), `operands` is empty, the dictionary and the tail are in [`Inline`].
+/// A stream operator for editing: the name, the operands and the place from the first operand to
+/// the end of the operator. Extra `]`, `>>`, `{`, `}` are entries too (as in the scanner). `BI` is
+/// the whole inline image `BI … EI` as one place (the tokens count it as one token), `operands` is
+/// empty, the dictionary and the tail are in [`Inline`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct OpRecord {
     pub name: Vec<u8>,
@@ -137,8 +137,8 @@ struct Pass<'c> {
     ends: EndSearch,
     operands: Vec<Object>,
     first: Option<usize>,
-    /// The operator recording mode ([`records`]): a record is handed out at once, without a vector
-    /// (diff review of S1-43 part 2, A-S5); `false` stops the pass.
+    /// The operator recording mode ([`records`]): a record is handed out at once, without a
+    /// vector; `false` stops the pass.
     records: Option<&'c mut dyn FnMut(OpRecord) -> bool>,
     /// The record receiver stopped the pass.
     stopped: bool,
@@ -168,11 +168,11 @@ pub(crate) fn scan_content(
     pass.scan
 }
 
-/// The operators of a stream in order (brief S1-43, R12): the same pass as the scanner's: the same
-/// tokens and ends of inline images. Each record is handed to `visit` at once (the pass memory does
-/// not grow with the number of operators; diff review of part 2, A-S5); if `visit` returned
-/// `false`, the pass is stopped. The result is (whether the stream is truncated, whether the pass
-/// is stopped): a truncated stream gives the records up to the place of the truncation.
+/// The operators of a stream in order: the same pass as the scanner's: the same tokens and ends of
+/// inline images. Each record is handed to `visit` at once (the pass memory does not grow with the
+/// number of operators); if `visit` returned `false`, the pass is stopped. The result is (whether
+/// the stream is truncated, whether the pass is stopped): a truncated stream gives the records up
+/// to the place of the truncation.
 pub(crate) fn records<'c>(
     content: &'c Content,
     limits: &'c ifpdf_model::Limits,

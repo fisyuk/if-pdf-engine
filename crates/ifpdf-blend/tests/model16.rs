@@ -1,5 +1,5 @@
-//! 16-bit model against gs (A3 of brief S1-30): the sets of step 0 — the answer of gs 10.08.0
-//! (`psdcmyk16`, recipe `gsref`, `docs/tasks/S1-30/method/s130_sets.py`) — the expectation.
+//! 16-bit model against gs: the sets of step 0 — the answer of gs 10.08.0 (`psdcmyk16`,
+//! recipe `gsref`) — the expectation.
 //!
 //! - With [`Rules::GS`] (all gs rules and errors) — byte for byte on all rows.
 //! - With [`Rules::GS`] the error count is zeros (the error branches are on, nothing to count).
@@ -7,8 +7,8 @@
 //!   error count > 0, and each goes away if the errors of the kinds whose count > 0 are switched
 //!   on.
 //!
-//! The eighth set — the probes of step 3 (`probes16.tsv`, `docs/tasks/S1-30/method/s130_probe.py`):
-//! scenes of the analysis of divergences, the gs answer by the same recipe.
+//! The eighth set — the probes of step 3 (`probes16.tsv`): scenes of the analysis of divergences,
+//! the gs answer by the same recipe.
 
 use ifpdf_blend::scene::{model_depth, parse};
 use ifpdf_blend::{D16, GS_ERRORS, Rules};
@@ -117,7 +117,7 @@ fn probes16() {
 }
 
 /// Turns on the gs errors of kinds `kinds` (index i is O(i+1)) over [`Rules::ENGINE`]; index
-/// [`GS_ERRORS`] — the gs rule of C8 (`luminosity_int`, S1-50 C8b).
+/// [`GS_ERRORS`] — the gs rule of C8 (`luminosity_int`).
 fn with_errors(kinds: &[usize]) -> Rules {
     let mut r = Rules::ENGINE;
     for &k in kinds {
@@ -160,9 +160,9 @@ fn engine_differs_only_by_counted_errors() {
                 continue;
             }
             differ += 1;
-            // S1-50 C8b: a C8 count > 0 also allows a difference; the gs rule of C8 goes back
-            // on with the counted errors (index `GS_ERRORS` of `with_errors`), and
-            // `ko_iso_zero > 0` turns `gs_ko_iso_zero` back on (index `GS_ERRORS + 1`).
+            // A C8 count > 0 also allows a difference; the gs rule of C8 goes back on with
+            // the counted errors (index `GS_ERRORS` of `with_errors`), and `ko_iso_zero > 0`
+            // turns `gs_ko_iso_zero` back on (index `GS_ERRORS + 1`).
             let mut kinds: Vec<usize> = (0..GS_ERRORS).filter(|&k| counts[k] > 0).collect();
             for &k in &kinds {
                 per_kind[k] += 1;
@@ -181,8 +181,8 @@ fn engine_differs_only_by_counted_errors() {
                 continue;
             }
             // One error can open another (cascade: O5 changes the shape, and a skip becomes
-            // 'outside shape' — O7, `research/27` §21.4): we switch on the kinds whose count > 0
-            // with those already on, up to a fixed point.
+            // 'outside shape' — O7): we switch on the kinds whose count > 0 with those already
+            // on, up to a fixed point.
             let back = loop {
                 let (back, more) = model(scene, &with_errors(&kinds)).expect("model");
                 let fresh: Vec<usize> = (0..GS_ERRORS)
@@ -208,9 +208,9 @@ fn engine_differs_only_by_counted_errors() {
     assert!(bad.is_empty(), "{}:\n{}", bad.len(), shown.join("\n"));
 }
 
-/// SoftLight scenes (brief S1-49, landing 1): §15 (`scenes.tsv`) and new ones — a spot colourant,
-/// isolated and knockout group, `ca 0.5`. The same records are drawn by A3 (`ifpdf-render`,
-/// `transparency.rs`, family 'SL').
+/// SoftLight scenes: §15 (`scenes.tsv`) and new ones — a spot colourant, isolated and knockout
+/// group, `ca 0.5`. The same records are drawn by A3 (`ifpdf-render`, `transparency.rs`, family
+/// 'SL').
 pub const SOFTLIGHT_NEW: [&str; 6] = [
     "f(X); g[f(Z); I SoftLight]",
     "f(X); g[f(K½); f(Z, SoftLight); I]",
@@ -220,9 +220,9 @@ pub const SOFTLIGHT_NEW: [&str; 6] = [
     "f(X); g[f(Z); I ca 0.5 SoftLight]",
 ];
 
-/// 16-bit SoftLight (brief S1-49, landing 1): normal operation differs from gs mode only at an O13
-/// count > 0, and the gs rule O13 switched on over normal operation returns the gs-mode output; the
-/// SoftLight scenes give no other kinds of errors.
+/// 16-bit SoftLight: normal operation differs from gs mode only at an O13 count > 0, and the gs
+/// rule O13 switched on over normal operation returns the gs-mode output; the SoftLight scenes give
+/// no other kinds of errors.
 #[test]
 fn softlight16_differs_only_by_o13() {
     let scenes: Vec<&str> = include_str!("scenes.tsv")
@@ -265,9 +265,9 @@ fn model_c8(scene: &str, rules: &Rules) -> Result<(Vec<u16>, [u64; GS_ERRORS], u
     ))
 }
 
-/// T5 (b) Ts8a of brief S1-50-C8: operation with non-separable modes per ISO 32000-2 §11.3.5.3
-/// (`luminosity_int` switched off) differs from the gs answer only at a count of O1–O13 > 0 or a
-/// Ts8 count > 0. A 'set — scenes with a difference, with the Ts8 count' table.
+/// Operation with non-separable modes per ISO 32000-2 §11.3.5.3 (`luminosity_int` switched off)
+/// differs from the gs answer only at a count of O1–O13 > 0 or a Ts8 count > 0. A 'set — scenes
+/// with a difference, with the Ts8 count' table.
 #[test]
 fn iso_differs_only_by_counted() {
     let iso = Rules {

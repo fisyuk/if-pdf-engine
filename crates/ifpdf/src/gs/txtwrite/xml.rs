@@ -1,10 +1,10 @@
-//! Formats 0, 1 and 4 of `txtwrite` (research/34 §5, §6; brief S1-77, decision 6: the gs
-//! output defects are copied).
+//! Formats 0, 1 and 4 of `txtwrite` (the gs output defects are copied).
+//!
 use std::io::Write;
 
 use super::collect::Piece;
 
-/// Half away from zero (research/34 §5).
+/// Half away from zero.
 fn round(v: f64) -> i64 {
     v.round() as i64
 }
@@ -89,9 +89,9 @@ pub fn format4(pieces: &[Piece]) -> Vec<u8> {
     let mut out = b"<?xml version=\"1.0\"?>\n<page>\n".to_vec();
     for p in pieces {
         let [a, b, c, d] = p.ctm;
-        // A Type 3 piece counts `x` back from its end rounded to 1/256 px (FACTS R39: `ctm` …
-        // 86.398438, `x` -14.398438 for an end at 86.4 px), others from the start; the sum is single
-        // precision (research/34 §6).
+        // A Type 3 piece counts `x` back from its end rounded to 1/256 px (`ctm` … 86.398438, `x`
+        // -14.398438 for an end at 86.4 px), others from the start; the sum is single precision.
+        //
         let (at, mut x) = if p.type3 {
             let at = p.end.map(|v| (v * 256.0 + 0.5).floor() / 256.0);
             // The start's distance from that end along the baseline direction of the `ctm`.

@@ -1,7 +1,7 @@
-//! Report notes (brief S1-9, R11): warnings of the model and of the census as they are, and own
-//! ones (`info.value`, `info.limit`); for a page — 'page N: …'; without repeats (code and text), at
-//! most [`MAX`], then one `info.messages` — as `Notes` of `separate`. The note of the call limit
-//! (one per call) stays beyond [`MAX`] too.
+//! Report notes: warnings of the model and of the census as they are, and own ones (`info.value`,
+//! `info.limit`); for a page — 'page N: …'; without repeats (code and text), at most [`MAX`], then
+//! one `info.messages` — as `Notes` of `separate`. The note of the call limit (one per call) stays
+//! beyond [`MAX`] too.
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 
@@ -15,7 +15,7 @@ pub struct Notes {
     kept: Vec<Note>,
     more: usize,
     seen: BTreeSet<(Option<u32>, &'static str, String)>,
-    /// Repair codes `pdf.repair_*` — before the selection of repeats and the limit (S1-61, R6).
+    /// Repair codes `pdf.repair_*` — before the selection of repeats and the limit.
     repairs: BTreeSet<&'static str>,
 }
 

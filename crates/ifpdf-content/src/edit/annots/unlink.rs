@@ -1,6 +1,6 @@
-//! Links of removed annotations (brief S1-59 P4, D2–D6): a widget that leaves the document leaves
-//! the form field tree, a popup that leaves the document leaves the `/Popup` key of its staying
-//! parent.
+//! Links of removed annotations: a widget that leaves the document leaves the form field tree, a
+//! popup that leaves the document leaves the `/Popup` key of its staying parent.
+//!
 //!
 //! Verbs as [`super::prepare`] and [`super::Prepared::commit`]: [`unlink`] reads, decides and
 //! refuses on `&Document`; [`Unlink::commit`] applies exactly its decisions in the caller's
@@ -22,7 +22,7 @@ pub struct Unlinked {
     pub popup_keys: Vec<ObjId>,
     /// `/AcroForm` leaves the catalog: no node of its `/Fields` stays.
     pub acroform_removed: bool,
-    /// `annots.signature`, `annots.xfa` when `/AcroForm` leaves (as the S1-57 edit).
+    /// `annots.signature`, `annots.xfa` when `/AcroForm` leaves.
     pub warnings: Vec<Warning>,
 }
 

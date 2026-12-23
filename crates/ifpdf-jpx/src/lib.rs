@@ -1,8 +1,8 @@
-//! Facade over OpenJPEG 2.5.4 with two patches of the reference (brief S1-17, R1, R11, R13,
-//! R15): JPEG 2000 decompression (JP2 and raw J2K) and its own parsing of the `jp2h` boxes.
-//! The library is vendored as a slice (`vendor/`, patches applied in advance) and built by
-//! `build.rs` without threads; OpenJPEG memory is counted by a thread-local counting
-//! allocator (`csrc/alloc.c`). No OpenJPEG type is exposed.
+//! Facade over OpenJPEG 2.5.4 with two patches of the reference: JPEG 2000 decompression
+//! (JP2 and raw J2K) and its own parsing of the `jp2h` boxes. The library is vendored as a
+//! slice (`vendor/`, patches applied in advance) and built by `build.rs` without threads;
+//! OpenJPEG memory is counted by a thread-local counting allocator (`csrc/alloc.c`). No
+//! OpenJPEG type is exposed.
 //!
 //! Decompression uses the OpenJPEG defaults: all layers, no `reduce`. The output is all components
 //! (alpha too) as `i32` samples by planes. The output size is checked against the
@@ -49,8 +49,8 @@ pub fn library() -> Library {
     }
 }
 
-/// Flags for contracting `a·b + c` into FMA with which OpenJPEG is built on this target (brief,
-/// R15).
+/// Flags for contracting `a·b + c` into FMA with which OpenJPEG is built on this target.
+///
 pub fn fma_flags() -> &'static str {
     env!("PDFE_JPX_FMA_FLAGS")
 }
@@ -111,8 +111,8 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// Limits. Defaults: output and OpenJPEG memory 1 GiB each (brief, R13), up to 32
-/// components (the largest DeviceN, ISO 32000-1, Annex C).
+/// Limits. Defaults: output and OpenJPEG memory 1 GiB each, up to 32 components
+/// (the largest DeviceN, ISO 32000-1, Annex C).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     /// Output: Σ width·height·4 bytes over the components.
@@ -336,13 +336,13 @@ pub fn planes_memory(header: &Header, options: &Options) -> u64 {
     u64::try_from(estimate(header, options)).unwrap_or(u64::MAX)
 }
 
-/// The decode's working memory by the header (brief S1-226, decision 4): OpenJPEG's, the planes
-/// ([`planes_memory`]) plus 256 KiB plus an eighth of a byte per component sample, and the planes
-/// [`decode`] copies out while OpenJPEG's image lives, [`planes_memory`] again. Counted runs
-/// (`docs/tasks/S1-226/design.md`, step 1 (b)): OpenJPEG's peak beyond the planes is 90 to 130 KiB
-/// on the fixtures of at most 12 288 samples a component and 3.4 MiB on 8192 × 4096 (0.10 a
-/// sample), the counted peak of the whole decode twice the planes and that; an image of many tiles
-/// may pass it (`TO MEASURE`), where the budget refuses at the allocation.
+/// The decode's working memory by the header: OpenJPEG's, the planes ([`planes_memory`]) plus 256
+/// KiB plus an eighth of a byte per component sample, and the planes [`decode`] copies out while
+/// OpenJPEG's image lives, [`planes_memory`] again. Counted runs: OpenJPEG's peak beyond the
+/// planes is 90 to 130 KiB on the fixtures of at most 12 288 samples a component and 3.4 MiB on
+/// 8192 × 4096 (0.10 a sample), the counted peak of the whole decode twice the planes and that; an
+/// image of many tiles may pass it (`TO MEASURE`), where the budget refuses at the allocation.
+///
 pub fn working_memory(header: &Header, options: &Options) -> u64 {
     let samples: u64 = header
         .components

@@ -1,10 +1,10 @@
-//! T-held-real of brief S1-234 P1 (D3): the store's `held` is its real heap. A synthetic page with
-//! every entry kind (an image decoded and kept, composed runs with per-row inks, an indexed image
-//! composed by its palette entries, a shading's mark rows and a prepared page of many operators)
-//! is rendered by windows through a store until `held` passes 20 MiB; dropping the store lowers
-//! malloc's in-use bytes of all zones by 0.97 to 1.03 × `held`. One test, so that the binary's
-//! process holds nothing else. It catches a counter that skips `block` or a heap block, or a
-//! shrink that skips `fit`.
+//! The store's `held` is its real heap. A synthetic page with every entry kind (an image decoded
+//! and kept, composed runs with per-row inks, an indexed image composed by its palette entries, a
+//! shading's mark rows and a prepared page of many operators) is rendered by windows through a
+//! store until `held` passes 20 MiB; dropping the store lowers malloc's in-use bytes of all zones
+//! by 0.97 to 1.03 × `held`. One test, so that the binary's process holds nothing else. It catches
+//! a counter that skips `block` or a heap block, or a shrink that skips `fit`.
+//!
 #![cfg(target_os = "macos")]
 #![allow(unsafe_code)]
 
@@ -118,7 +118,7 @@ fn held_is_the_store_heap() {
     let doc = page();
     let page = doc.page(1).expect("a page").expect("the page");
     let kept = KeptDocument::new(Arc::clone(&doc), u64::MAX);
-    // S1-276 D4: the windows of 1400 ppi (not 1200) reach 20 MiB.
+    // The windows of 1400 ppi (not 1200) reach 20 MiB.
     let mut options = Options::new(1400);
     options.threads = 2;
     options.band_rows = 16;
@@ -153,7 +153,7 @@ fn held_is_the_store_heap() {
         stats.held
     );
     assert!(stats.held >= 20 << 20, "{stats:?}");
-    // S1-291: the windows of one level put one prepared page (each put replaces it).
+    // The windows of one level put one prepared page (each put replaces it).
     assert!(stats.pages >= 1 && stats.prepared == 1, "{stats:?}");
     let images = stats.items - stats.pages - stats.prepared - stats.census;
     assert!(images >= 1, "an image record: {stats:?}");

@@ -1,8 +1,8 @@
-//! The map of non-embedded fonts (brief S1-18, R5; Ilya's decision 2026-11-28, variant (1)):
-//! `/BaseFont` → a Liberation 2.1.5 TTF from `fonts/`. The table `ifpdf-content/data/fontmap.txt`
-//! is one for the engine and `gsref`; the names and the choice of the substitution are read by
-//! `ifpdf_content::substitute` (brief S1-41, R12: one function for the render and the information),
-//! here are the bytes of the files.
+//! The map of non-embedded fonts: `/BaseFont` → a Liberation 2.1.5 TTF from `fonts/`. The table
+//! `ifpdf-content/data/fontmap.txt` is one for the engine and `gsref`; the names and the choice of
+//! the substitution are read by `ifpdf_content::substitute` (one function for the render and the
+//! information), here are the bytes of the files.
+//!
 
 macro_rules! file {
     ($name:literal) => {
@@ -29,8 +29,8 @@ pub const FILES: [(&str, &[u8]); 12] = [
     file!("LiberationMono-BoldItalic.ttf"),
 ];
 
-/// The substitution fonts of non-embedded Symbol and ZapfDingbats (brief S1-74, R5): Type 1 from
-/// `fonts/symbol/`, the file names are `ifpdf_content::substitute::SYMBOLIC`. They are not map rows.
+/// The substitution fonts of non-embedded Symbol and ZapfDingbats: Type 1 from `fonts/symbol/`, the
+/// file names are `ifpdf_content::substitute::SYMBOLIC`. They are not map rows.
 pub const SYMBOLIC_FILES: [(&str, &[u8]); 2] = [
     (
         "PDFESymbol-Regular.pfa",

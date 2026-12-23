@@ -1,6 +1,6 @@
-//! `ImageMask` with `/Interpolate`: smoothing enlargement of a mask (`research/24` §4.3). Each
-//! sample is replaced by a 4×4 block by the 5×5 neighbourhood of raw bits; the kernel is the Annex
-//! A table (`data/image_mask_upscale.txt`, a black-box measurement of gs 10.08.0).
+//! `ImageMask` with `/Interpolate`: smoothing enlargement of a mask. Each sample is replaced by a
+//! 4×4 block by the 5×5 neighbourhood of raw bits; the kernel is the Annex A table
+//! (`data/image_mask_upscale.txt`, a black-box measurement of gs 10.08.0).
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;

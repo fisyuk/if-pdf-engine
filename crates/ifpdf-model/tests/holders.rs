@@ -1,6 +1,6 @@
-//! Brief S1-31, step 1 (R3): `Resources::id` and `Page::holder` name where the resource dictionary
-//! and the page dictionary lie. The other paths are passed by A1 in
-//! `ifpdf-content/tests/foreign.rs`.
+//! `Resources::id` and `Page::holder` name where the resource dictionary and the page dictionary
+//! lie. The other paths are passed by A1 in `ifpdf-content/tests/foreign.rs`.
+//!
 mod common;
 
 use common::{MARK, open, pdf, stream};

@@ -1,13 +1,13 @@
-//! A5 S1-19 (part 2: types 2 and 3): limits and bombs of shadings. `#[ignore]`, release, one at a
-//! time:
+//! Limits and bombs of shadings. `#[ignore]`, release, one at a time:
+//!
 //!
 //! ```sh
 //! cargo test --release -p ifpdf-render --test shading_bombs -- --ignored --test-threads=1
 //! ```
 //!
-//! The counting allocator and the peak formula are as in `tests/bombs.rs` (S1-14 A5): with `Ok` the
-//! peak is not more than K × (`Spent::memory` + `content.memory` + `content.decoded`) + C. The rows
-//! of the A5 brief for meshes (types 4–7) are part 3, at the end of the file.
+//! The counting allocator and the peak formula are as in `tests/bombs.rs`: with `Ok` the peak is
+//! not more than K × (`Spent::memory` + `content.memory` + `content.decoded`) + C. The rows of the
+//! A5 brief for meshes (types 4–7) are part 3, at the end of the file.
 #![allow(unsafe_code)]
 
 #[allow(dead_code)]
@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use common::*;
 use ifpdf_render::{Error, Options, Rendered, Spent, render_measured};
 
-/// The multiplier and the margin of the peak formula (brief A5; initial, as in S1-12).
+/// The multiplier and the margin of the peak formula (initial).
 const K: u64 = 3;
 const C: u64 = 16 << 20;
 
@@ -139,8 +139,8 @@ fn page(media: &str, content: &str, shading: &str, objects: Vec<Vec<u8>>) -> Vec
 }
 
 /// A type 4 function of 10^4 operators, A0 at 300 ppi, `/SM 0`: `Limit` `function_ops`. The limit
-/// is set to 2³² explicitly (brief S1-197, D7): under the default of 2³⁶ the trip takes 16 times
-/// longer.
+/// is set to 2³² explicitly: under the default of 2³⁶ the trip takes 16 times longer.
+///
 #[test]
 #[ignore]
 fn calculator_function_hits_ops_limit() {
@@ -242,11 +242,11 @@ fn million_shadings_hit_pixel_limit() {
 }
 
 /// 4·10⁵ small table functions (1 bit, 512 nodes, 64 bytes of data; a shading per function, `sh` of
-/// each; delta review of part 2, item 2). Two runs: a 'sawtooth' with a kink in every node (the
-/// markup is ~4 KiB per function, ~1.6 GiB over all) and a monotonic step (the markup is empty),
-/// the rest the same. The colour conversion limit shared per page holds the markup: the peak of the
-/// first run is larger than that of the second by at most `cache` and the margin `C` of the peak
-/// formula; the colour conversion memory (cache and markup) is at most two `cache`.
+/// each). Two runs: a 'sawtooth' with a kink in every node (the markup is ~4 KiB per function, ~1.6
+/// GiB over all) and a monotonic step (the markup is empty), the rest the same. The colour
+/// conversion limit shared per page holds the markup: the peak of the first run is larger than that
+/// of the second by at most `cache` and the margin `C` of the peak formula; the colour conversion
+/// memory (cache and markup) is at most two `cache`.
 #[test]
 #[ignore]
 fn many_small_marked_functions_bounded() {
@@ -315,17 +315,17 @@ fn many_small_marked_functions_bounded() {
     );
 }
 
-/// A table function on 64 MiB of samples and `/Sh0 sh` × 10^3 on 100 × 100 pt (diff review of part
-/// 2, item 1; repeated review, item 1): the monotonicity check at each division level does not walk
-/// the samples of a piece: the markup is computed once, at the first request, a request is a binary
-/// search (a walk of the samples would be about 64·2^20 reads per request of each `sh`). Four
-/// kinds: `/Order 1` with one output and 9 outputs ('grid', DeviceN) at 8 bits, a 'sawtooth' with a
-/// period of 2^20 nodes (non-monotonic on pieces wider than a half-period); `/Order 1` with 1 bit
-/// per sample (2^29 nodes, a 'square wave' with the same period; delta review, item 6); `/Order 3`
-/// ('grid') at 32 bits, strictly increasing (the walk does not stop at 'unknown' at a cubic
-/// overshoot).
-/// 'Grid' is in the 'draft'. The time of each is bounded, `Ok` or `Limit`; with `Ok` the peak is in
-/// the formula.
+/// A table function on 64 MiB of samples and `/Sh0 sh` × 10^3 on 100 × 100 pt: the monotonicity
+/// check at each division level does not walk the samples of a piece: the markup is computed once,
+/// at the first request, a request is a binary search (a walk of the samples would be about 64·2^20
+/// reads per request of each `sh`). Four kinds: `/Order 1` with one output and 9 outputs ('grid',
+/// DeviceN) at 8 bits, a 'sawtooth' with a period of 2^20 nodes (non-monotonic on pieces wider than
+/// a half-period); `/Order 1` with 1 bit per sample (2^29 nodes, a 'square wave' with the same
+/// period); `/Order 3` ('grid') at 32 bits, strictly increasing (the walk does not stop at
+/// 'unknown' at a cubic overshoot). 'Grid' is in the 'draft'. The time of each is bounded, `Ok` or
+/// `Limit`; with `Ok` the peak is in the formula.
+///
+///
 #[test]
 #[ignore]
 fn huge_sampled_function_time_bounded() {
@@ -403,12 +403,12 @@ fn huge_sampled_function_time_bounded() {
     }
 }
 
-/// A table function, 4 outputs, a 'sawtooth' with a kink in every node (diff review of part 2,
-/// repeated, item 2): the markup for monotonicity is computed only on a shading request and is not
-/// part of the function's memory estimate. The Separation tint transform on a page without shading
-/// gives `Ok` at the `cache` limit, which holds the data but would not hold the markup; the same
-/// function of a DeviceCMYK shading: the markup does not fit in the remainder of the shared page
-/// limit (delta review, item 2), monotonicity is 'unknown', also `Ok`.
+/// A table function, 4 outputs, a 'sawtooth' with a kink in every node: the markup for
+/// monotonicity is computed only on a shading request and is not part of the function's memory
+/// estimate. The Separation tint transform on a page without shading gives `Ok` at the `cache`
+/// limit, which holds the data but would not hold the markup; the same function of a DeviceCMYK
+/// shading: the markup does not fit in the remainder of the shared page limit, monotonicity is
+/// 'unknown', also `Ok`.
 #[test]
 fn sampled_marks_lazy() {
     let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -445,11 +445,11 @@ fn sampled_marks_lazy() {
     );
 }
 
-/// The nesting of shading recursions has one limit for all (diff review of part 2, item 14); in a
-/// thread with a 2 MB stack, without a stack overflow, `Ok` or `Limit`: (1) the fallback path of
-/// §7.6 with an axis of ~10^27 pixels (CTM 10^18, `Coords` ±10^9); (2) the deepest of the inputs
-/// found: internal tangency on A0, a type 4 function (division down to the pixel), `/SM 0`, 150
-/// ppi: nesting 24 of [`ifpdf_render::SHADE_DEPTH`] (`measurements.md` §17).
+/// The nesting of shading recursions has one limit for all; in a thread with a 2 MB stack,
+/// without a stack overflow, `Ok` or `Limit`: (1) the fallback path of §7.6 with an axis of
+/// ~10^27 pixels (CTM 10^18, `Coords` ±10^9); (2) the deepest of the inputs found: internal
+/// tangency on A0, a type 4 function (division down to the pixel), `/SM 0`, 150 ppi: nesting 24
+/// of [`ifpdf_render::SHADE_DEPTH`].
 #[test]
 #[ignore]
 fn deep_nesting_in_2mb_stack() {
@@ -506,7 +506,7 @@ fn deep_nesting_in_2mb_stack() {
     }
 }
 
-// ---------- part 3: meshes 4–7 (brief A5) ----------
+// ---------- part 3: meshes 4–7 ----------
 
 /// The data and the dictionary (without `/Length`) of a stream built by [`meshes::Mesh::stream`].
 fn split_stream(obj: &[u8]) -> (String, Vec<u8>) {
@@ -592,8 +592,8 @@ fn huge_triangle() {
 }
 
 /// Type 5: `VerticesPerRow` 2 147 483 647 with 1 KB of data is an error before allocation (a
-/// complaint, as in gs: data shorter than a row, `measurements.md`, 'Part 3'); the 'draft' is `Ok`,
-/// empty.
+/// complaint, as in gs: data shorter than a row); the 'draft' is `Ok`, empty.
+///
 #[test]
 #[ignore]
 fn huge_row_fails_before_allocation() {
@@ -711,11 +711,11 @@ fn folded_tensor_patches() {
     }
 }
 
-/// Type 5 (diff review of part 3, item 1): a Flate mesh of 16 MiB of zeros, a vertex is one byte
-/// (`BitsPerCoordinate 1`, `BitsPerComponent 1`, `DeviceGray`), `VerticesPerRow` = N/2: two rows of
-/// 2^23 vertices. The drawing rows are a device point (16 bytes) and a component (4 bytes) per
-/// vertex, two rows are in the memory estimate before reading: `Ok` with the peak in the formula; a
-/// `memory` limit below the estimate gives `Limit memory` before the rows are allocated.
+/// Type 5: a Flate mesh of 16 MiB of zeros, a vertex is one byte (`BitsPerCoordinate 1`,
+/// `BitsPerComponent 1`, `DeviceGray`), `VerticesPerRow` = N/2: two rows of 2^23 vertices. The
+/// drawing rows are a device point (16 bytes) and a component (4 bytes) per vertex, two rows are in
+/// the memory estimate before reading: `Ok` with the peak in the formula; a `memory` limit below
+/// the estimate gives `Limit memory` before the rows are allocated.
 #[test]
 #[ignore]
 fn lattice_long_rows_counted() {
@@ -799,9 +799,9 @@ fn zeros_zlib(n: u64) -> Vec<u8> {
     out
 }
 
-// ---- A5 S1-28: grid (F1, Ts9, F3) ----
+// Grid (F1, Ts9, F3) ----
 
-/// An RSS substitute: the peak of the counting allocator is below 1 GiB (brief S1-28 A5).
+/// An RSS substitute: the peak of the counting allocator is below 1 GiB.
 const GIB: u64 = 1 << 30;
 
 /// A table function of `n` zero bytes of samples in FlateDecode (`zeros_zlib`).
@@ -902,8 +902,8 @@ fn c9_lattice_bomb() {
 }
 
 /// F3: `Size [4096 4096]`, n = 32, 1 bit, `Order 3` (the gs cache ≈ 38.6 GB: do not run gs). A
-/// type 1 shading is ready with a cubic table (brief S1-199, D1): the normal mode is `Limit`
-/// `function_ops` or `Ok`; the peak < 1 GiB.
+/// type 1 shading is ready with a cubic table: the normal mode is `Limit` `function_ops` or
+/// `Ok`; the peak < 1 GiB.
 #[test]
 #[ignore]
 fn f3_lattice_bomb() {
@@ -922,12 +922,12 @@ fn f3_lattice_bomb() {
     ops_or_ok("F3", &r);
 }
 
-/// Diff review of S1-28, item 5: F3 with `Decode` wider than `Range`: `Order 3`, `Size [4096
-/// 4096]`, n = 32, 1 bit, `Decode [0 2 …]`, `Range [0 1 …]`, zeros (all nodes inside: the
-/// `ORDER3_DECODE` check enumerates all 2²⁴·32 samples). The normal mode on a small page: the work
-/// of the check is in `function_ops` before the enumeration, exactly 2²⁴ nodes × 32 outputs × 1
-/// read more than for the same table at `Decode` = `Range` (the evaluations are the same: the
-/// nodes are zeros).
+/// F3 with `Decode` wider than `Range`: `Order 3`, `Size [4096 4096]`, n = 32, 1 bit, `Decode [0 2
+/// …]`, `Range [0 1 …]`, zeros (all nodes inside: the `ORDER3_DECODE` check enumerates all 2²⁴·32
+/// samples). The normal mode on a small page: the work of the check is in `function_ops` before
+/// the enumeration, exactly 2²⁴ nodes × 32 outputs × 1 read more than for the same table at
+/// `Decode` = `Range` (the evaluations are the same: the nodes are zeros).
+///
 #[test]
 #[ignore]
 fn f3_decode_scan_bomb() {

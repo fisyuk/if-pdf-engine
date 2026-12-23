@@ -1,5 +1,5 @@
-//! The matrix kind and the width on the device (`research/22` §3), the thin line threshold (§4.1),
-//! the reference arithmetic (§0.1): points — `fixed` in `i64` (brief S1-24, R3, R13).
+//! The matrix kind and the width on the device, the thin line threshold (§4.1), the reference
+//! arithmetic (§0.1): points — `fixed` in `i64`.
 
 /// A point or vector in `fixed` (1/256 pixel). Inside the gs working range the values are 32-bit,
 /// as in gs; beyond it — our own rule R13 (up to ~2⁴⁹).
@@ -21,7 +21,7 @@ pub(crate) fn len(x: f64, y: f64) -> f64 {
 }
 
 /// trunc: `double` → integer with truncation towards zero; NaN — 0, beyond the limit — saturation
-/// (`as` in Rust; in gs inside the working range the result is the same — brief R3).
+/// (`as` in Rust).
 pub(crate) fn trunc(v: f64) -> i64 {
     v as i64
 }
@@ -169,7 +169,7 @@ impl Matrix {
     }
 
     /// The largest stretch of the matrix (the root of the §4.1 `Q` in `double`, without the
-    /// reference rules) — only for the estimate of R (brief R13).
+    /// reference rules) — only for the estimate of R.
     pub(crate) fn stretch(&self) -> f64 {
         let (xx, xy, yx, yy) = (
             f64::from(self.xx),
@@ -239,13 +239,13 @@ impl Matrix {
 }
 
 /// The `check` of the bevel limit (§7.4), f32: `M`² in (1.9999; 2.0001) — 10⁶, otherwise `2·sqrt(M²
-/// − 1)/(M² − 2)`. The accuracy is by the measurement Z5 (`measurements.md` §5): `M` — f32, the
-/// square, the differences, the root and the quotient — in `double`, the result rounded to f32
-/// once; gs refuted the model's reading (`M²` in f32). `M` below 1 — 1 (§1).
+/// − 1)/(M² − 2)`. The accuracy is by the measurement Z5: `M` — f32, the square, the differences,
+/// the root and the quotient — in `double`, the result rounded to f32 once; gs refuted the model's
+/// reading (`M²` in f32). `M` below 1 — 1 (§1).
 ///
 /// The band near √2 — as in gs: ISO 32000-1 does not set the accuracy of comparison with the miter
-/// limit (Annex C, Table C.1 — about five digits), the standard is silent here (the coordinator's
-/// decision at the diff review of steps 4–5 of S1-24, item 3).
+/// limit (Annex C, Table C.1 — about five digits), the standard is silent here.
+///
 pub(crate) fn miter_bound(miter: f32) -> f32 {
     let m = f64::from(if miter >= 1.0 { miter } else { 1.0 });
     let m2 = m * m;

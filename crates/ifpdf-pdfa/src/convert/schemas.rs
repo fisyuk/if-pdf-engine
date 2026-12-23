@@ -1,6 +1,6 @@
 //! Wrong extension schema descriptions of the catalog packet under `Remove` (row 45;
-//! ISO 19005-2, 6.6.2.3.2 and 6.6.2.3.3; part 1 6.7.8; S1-60 requirements: "remove the
-//! description and the properties of its schema"):
+//! ISO 19005-2, 6.6.2.3.2 and 6.6.2.3.3; part 1 6.7.8; "remove the description and the
+//! properties of its schema"):
 //!
 //! - a finding names its description by the bytes it gives: the schema item of
 //!   `pdfaExtension:schemas` whose fields hold them;

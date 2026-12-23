@@ -1,6 +1,6 @@
-//! Whether the gs compositor is on (brief S1-20, R2; `research/27` §1): the walk over the page
-//! resources lives in [`ifpdf_content::compositor`], shared with `ifpdf-transform` (S1-54 Ch3a,
-//! ruling on D2-A). Here: the limit of the walk as the render's error.
+//! Whether the gs compositor is on: the walk over the page resources lives in
+//! [`ifpdf_content::compositor`], shared with `ifpdf-transform`. Here: the limit of the walk as
+//! the render's error.
 
 use ifpdf_model::{Document, Page, Value};
 
@@ -8,8 +8,8 @@ use crate::Error;
 
 pub(crate) use ifpdf_content::compositor::Walked;
 
-/// [`enabled`] and whether gs finds a sign too ([`ifpdf_content::compositor::signs_and_gs`];
-/// S1-245): `false` beside a found one, the page composes by the standard alone.
+/// [`enabled`] and whether gs finds a sign too
+/// ([`ifpdf_content::compositor::signs_and_gs`]): `false` beside a found one, the page composes by the standard alone.
 pub(crate) fn enabled_and_gs(
     doc: &Document,
     page: &Page<'_>,
@@ -39,9 +39,9 @@ pub(crate) fn enabled(
     opaque: bool,
     limits: &ifpdf_content::Limits,
 ) -> Result<Walked, Error> {
-    // `opaque` (brief S1-78-P3, item 4): `/BM`, `/SMask`, `/CA`, `/ca` of ExtGState and of
-    // annotations, form `/Group`, image `/SMask` and `/SMaskInData` are not applied, so none of
-    // them is a sign; the resources are not walked.
+    // `opaque`: `/BM`, `/SMask`, `/CA`, `/ca` of ExtGState and of annotations, form `/Group`,
+    // image `/SMask` and `/SMaskInData` are not applied, so none of them is a sign; the
+    // resources are not walked.
     if opaque {
         return Ok(Walked::default());
     }
@@ -55,8 +55,8 @@ pub(crate) fn enabled(
 }
 
 /// Whether the resources of the tiling pattern cell `cell` hold a sign, with `blend` a blend mode
-/// among the signs (S1-243), and the elements read. A walk over a limit finds no sign: the cell is
-/// placed as an opaque one.
+/// among the signs, and the elements read. A walk over a limit finds no sign: the cell is placed
+/// as an opaque one.
 pub(crate) fn cell(
     doc: &Document,
     cell: &Value,

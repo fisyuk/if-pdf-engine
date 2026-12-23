@@ -1,9 +1,9 @@
-//! The `txtwrite` device (brief S1-77, "Tests"): the CLI output against gs 10.08 outputs of the
-//! measurement runs (`docs/tasks/S1-77/measurements.md`, "txt_check"), and the warnings of the
-//! Unicode chain on stderr.
+//! The `txtwrite` device: the CLI output against gs 10.08 outputs of the measurement runs, and
+//! the warnings of the Unicode chain on stderr.
 //!
-//! Each expected file is the gs output, except the lines of the departures of `design.md` §5
-//! (D1–D4, D7, D9), replaced by the §5 value; each such file is named below with its lines.
+//!
+//!
+//!
 //! - `tu.f0.txt`: D1, the `<D83DDE00>` glyph is one `<char>` U+1F600 with the box of gs's first
 //!   unit; `tu.f3.txt`: D1, `F0 9F 98 80` for gs's `ED A0 BD ED B8 80`; `tu.f4.txt`: D1, one
 //!   `<char>` with `ucs="128512"` for gs's two, and the span `len` one less.
@@ -12,11 +12,11 @@
 //! - `more0.f0.txt`: D3, the fallback code `<D800>` of page `tu3` is `&#xfffd;`.
 //! - `names.f0.txt`: D4, the whole span, which gs drops; `sym.f0.txt`: D9, the span at y 92
 //!   (Helvetica without `/Encoding`) by StandardEncoding. Their char boxes come from the advances of
-//!   the substitute font program (`method/txt_fixtures.py`, derivation in `measurements.md`).
+//!   the substitute font program.
 //!
-//! The S1-129 files (`c0n`, `nm`, `c0h`, `c0e`) are the gs outputs of its K1 runs
-//! (`docs/tasks/S1-129/measurements.md`). `bare_cff_advances_by_widths` (U4) has no gs file: it
-//! holds the bare CFF departure of `docs/guide/compatibility.md` as a relation of two outputs.
+//! `bare_cff_advances_by_widths` (U4) has no gs file: it holds the bare CFF departure of
+//! `docs/guide/compatibility.md` as a relation of two outputs.
+//!
 mod common;
 
 use std::path::{Path, PathBuf};
@@ -53,7 +53,7 @@ fn txtwrite(case: &str, keys: &[&str], out: &str) -> (Vec<u8>, Vec<u8>, String) 
     )
 }
 
-/// The axes of the brief: each case in the formats where its code path differs.
+/// Each case in the formats where its code path differs.
 #[test]
 fn outputs_match_gs() {
     let runs: &[(&str, &str, &[&str])] = &[
@@ -77,7 +77,7 @@ fn outputs_match_gs() {
         ("rotated", "f4", &["-dTextFormat=4"]),
         ("visible3", "f3", &["-dTextFormat=3"]),
         ("cjk", "f0", &["-dTextFormat=0"]),
-        // S1-129: U1 the Type 0 extent; U2 the program names; U3 the CID-keyed CFF width.
+        // U1 the Type 0 extent; U2 the program names; U3 the CID-keyed CFF width.
         ("c0n", "f3", &["-dTextFormat=3"]),
         ("nm", "f0", &["-dTextFormat=0"]),
         ("c0h", "f0", &["-dTextFormat=0"]),
@@ -94,10 +94,10 @@ fn outputs_match_gs() {
     }
 }
 
-/// U4 (brief S1-129, D4): glyph space is 1/1000 of text space for a bare CFF whatever its
-/// FontMatrix (ISO 32000-2 §9.2.4, table 109). `cff` (FontMatrix 1/2048) and `cffm` (0.001) show
-/// the same glyphs with the same `/Widths` and `Tf`, so their format 0 outputs are equal once the
-/// font names are removed; gs writes the first at 1000/2048 of the size and the advances.
+/// Glyph space is 1/1000 of text space for a bare CFF whatever its FontMatrix (ISO 32000-2
+/// §9.2.4, table 109). `cff` (FontMatrix 1/2048) and `cffm` (0.001) show the same glyphs with the
+/// same `/Widths` and `Tf`, so their format 0 outputs are equal once the font names are removed;
+/// gs writes the first at 1000/2048 of the size and the advances.
 #[test]
 fn bare_cff_advances_by_widths() {
     let unnamed = |case: &str| -> String {

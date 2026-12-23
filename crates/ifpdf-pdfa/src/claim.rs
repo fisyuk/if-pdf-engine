@@ -1,5 +1,5 @@
 //! The PDF/A claim: `pdfaid:part` and `pdfaid:conformance` in the catalog XMP (ISO 19005-2, 6.6.4;
-//! part 1 — 6.7.11) — reading and removal (brief S1-60, the API section).
+//! part 1 — 6.7.11) — reading and removal.
 use ifpdf_conform::{Carrier, Claim, Error};
 use ifpdf_cos::filter::Work;
 use ifpdf_cos::{Body, Bytes, ObjId, Object, Put, Store, Stream, StreamData};

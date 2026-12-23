@@ -1,4 +1,4 @@
-//! Shadings in translatable spaces (P3, decision 2, `design.md` 'P3'): they stay shadings.
+//! Shadings in translatable spaces: they stay shadings.
 //!
 //! - Separation, DeviceN and Indexed shadings: only the space object changes (P1b rules);
 //!   a translatable space whose result is the model's Device space: only the name.
@@ -39,7 +39,7 @@ pub(crate) const PIECE: u32 = 1024;
 
 /// Nodes per input of the type 1 grid (decision 2): the smallest power of 2 meeting T13 on
 /// the step 0.3 shadings. Step 0.3 probes gave 256; the render check of step 2.2 gives
-/// p99 2.010 at 256 on the sharp diagonal synthetic, so 512 (`measurements.md`).
+/// p99 2.010 at 256 on the sharp diagonal synthetic, so 512.
 pub(crate) const GRID: u32 = 512;
 
 /// Shadings of the run.
@@ -308,7 +308,7 @@ pub(crate) fn decide(
                     None => None,
                 };
                 // The sampling is charged to the page work before it runs, also when the
-                // shading is refused later (security review 2026-12-06, principle 7).
+                // shading is refused later.
                 let mut budget = (left, &mut out.work, work);
                 let function = match convert_function(
                     colors,

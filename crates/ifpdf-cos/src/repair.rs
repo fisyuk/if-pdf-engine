@@ -1,13 +1,13 @@
-//! Input repair (S1-61, R1): a set of kinds that open repairs the way gs reads them.
+//! Input repair: a set of kinds that open repairs the way gs reads them.
 //!
 //! [`Repair::off`] is the empty set: the standard and the four-case rule (broken — a refusal).
 //! [`Repair::gs`] is all kinds. A kind without a measurement or without a derived rule is a refusal
 //! with any set. Each repair leaves a warning with its own code [`RepairKind::code`].
-//! [`RepairKind::by_default`] marks the kinds the gs-mode CLI and `info` repair without `--repair`
-//! (brief S1-95, R1).
+//! [`RepairKind::by_default`] marks the kinds the gs-mode CLI and `info` repair without `--repair`.
+//!
 
-/// A repair kind — a row of the 'Kinds' table of brief S1-61. The order of variants is the order of
-/// the table.
+/// A repair kind. The order of variants is the order of the table.
+///
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub enum RepairKind {
     /// Rebuilding the table by scanning tokens (R3).
@@ -37,22 +37,22 @@ pub enum RepairKind {
     Truncated,
     /// No `endobj` after a dictionary or stream.
     Endobj,
-    /// A number in exponent form (`5e1`) in an object: the real of its value (brief S1-95, R2).
+    /// A number in exponent form (`5e1`) in an object: the real of its value.
     Number,
-    /// A body at a correct entry that cannot be read: the number is unreadable, open goes on
-    /// (brief S1-95, R5).
+    /// A body at a correct entry that cannot be read: the number is unreadable, open goes
+    /// on.
     Body,
-    /// An `/ObjStm` with a filter outside Table 6: the stream gives no objects (brief S1-95, R6).
-    /// An `/ObjStm` whose FlateDecode data breaks with a compressed object lost: the objects that
-    /// read whole from the data before the break are read, the others are undefined objects
-    /// (brief S1-107, D3). A break that loses no object asks for no kind (`pdf.flate_broken`,
-    /// brief S1-111, D1).
+    /// An `/ObjStm` with a filter outside Table 6: the stream gives no objects. An `/ObjStm`
+    /// whose FlateDecode data breaks with a compressed object lost: the objects that read whole
+    /// from the data before the break are read, the others are undefined objects. A break that
+    /// loses no object asks for no kind (`pdf.flate_broken`).
+    ///
     Objstm,
     /// FlateDecode data whose adler32 differs from the data (RFC 1950 §2.3): the data is read whole,
-    /// the four bytes after the end of the deflate data are taken as the wrong sum (S1-133 P1, D3).
+    /// the four bytes after the end of the deflate data are taken as the wrong sum.
     Adler32,
     /// A `%PDF-` header whose version has no digits before the point, or no point (ISO 32000-2
-    /// §7.5.2: `%PDF-1.n` or `%PDF-2.n`): read as 1.0, the lowest (brief S1-172, D9).
+    /// §7.5.2: `%PDF-1.n` or `%PDF-2.n`): read as 1.0, the lowest.
     Header,
 }
 
@@ -156,7 +156,7 @@ impl RepairKind {
 
     /// The 'Default' column: the gs-mode CLI and `info` repair the kind without `--repair`. Not the
     /// 'Choice' kinds (a different document may result) and not `body` and `objstm` (they drop
-    /// objects); brief S1-95, R1.
+    /// objects).
     pub const fn by_default(self) -> bool {
         !self.choice() && !matches!(self, RepairKind::Body | RepairKind::Objstm)
     }
@@ -174,13 +174,13 @@ macro_rules! repaired_copy {
     };
 }
 
-/// The end of every repair hint (brief S1-255, I8): the command that writes a repaired copy. The
-/// hints of [`hint`] and the hint of the command line on a malformed input end with it.
+/// The end of every repair hint: the command that writes a repaired copy. The hints of [`hint`]
+/// and the hint of the command line on a malformed input end with it.
 pub const REPAIRED_COPY: &str = repaired_copy!();
 
-/// The suffix of a text that names a missing repair kind (brief S1-255, I8): how the command line
-/// reads the file and writes a repaired copy. A kind of the `-dPDFSTOPONERROR` set
-/// ([`RepairKind::stop`]) is kept under that switch, so the words about it are left out.
+/// The suffix of a text that names a missing repair kind: how the command line reads the file and
+/// writes a repaired copy. A kind of the `-dPDFSTOPONERROR` set ([`RepairKind::stop`]) is kept
+/// under that switch, so the words about it are left out.
 pub(crate) const fn hint(kind: RepairKind) -> &'static str {
     if kind.stop() {
         concat!(

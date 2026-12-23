@@ -1,6 +1,6 @@
-//! In-place edit (brief S1-53, P1a, 'Checks'): the output = the input with only the bytes of `span`
-//! (`whole`) replaced (removed); a repeated parse gives the new value, the other properties the
-//! same values. UTF-8 packets (with a mark and without), UTF-16BE, UTF-16LE.
+//! In-place edit: the output = the input with only the bytes of `span` (`whole`) replaced
+//! (removed); a repeated parse gives the new value, the other properties the same values. UTF-8
+//! packets (with a mark and without), UTF-16BE, UTF-16LE.
 use ifpdf_xmp::{ErrorKind, Form, Packet, Property, Value, parse, remove, set_text};
 
 const PDF: &str = "http://ns.adobe.com/pdf/1.3/";

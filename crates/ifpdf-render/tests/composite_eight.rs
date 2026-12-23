@@ -1,14 +1,14 @@
-//! S1-196 P1, step 1: the 8-bit samples of the composite CMYK device against the plates.
+//! The 8-bit samples of the composite CMYK device against the plates.
 //!
 //! Two pages at 72 ppi (1 pt is 1 px), regions on whole pixels over a blank page, each region a
 //! code path: fills, a coloured tiling pattern, an 8-bit DeviceRGB image through the ICC transform,
 //! an axial shading and an interpolated image mask; the second page is composed for transparency.
 //! Each page renders three times with `Process::Cmyk`: `Bits::Sixteen` gives the 16-bit colour
 //! cv, `Bits::Eight` the plates, `Bits::Eight` with `contone_samples` the composite device. Per
-//! pixel and plane: the plates are cv >> 8 (`research/23` §5.5, gs `tiffsep`); the composite is
-//! the nearest 8-bit level `quant::device_eight(cv)` (gs `tiff32nc`,
-//! `docs/tasks/S1-196/measurements.md`), except the shading of a page without the compositor,
-//! which keeps the plates' value (brief D4).
+//! pixel and plane: the plates are cv >> 8; the composite is the nearest 8-bit level
+//! `quant::device_eight(cv)` (gs `tiff32nc`), except the shading of a page without the compositor,
+//! which keeps the plates' value.
+//!
 //!
 //! Catches: the composite still truncating on a band writer or in the compositor; the rounding
 //! leaking into the plates or into a shading of a plain page.
@@ -82,7 +82,7 @@ const MASK: Region = Region {
     y1: 176,
 };
 
-/// The samples of the `s196_image` request (`docs/tasks/S1-196/method/s196_image.json`).
+/// The samples of the `s196_image` request.
 const IMAGE_HEX: &str = concat!(
     "DC0465AA1FAD1D5ADAE5AC1B1E5F1370796CFD10FF19AF601D04ACB41D022B4678733AF2DF5FAEB70859D1EE3910CB48",
     "95B5CC892911FF06B6622EDF3CF935FD4B9428CA097C44B3025E965FB3EA6DACD42D816E69AFE0E6874C9C04E7D2365D",
@@ -165,7 +165,7 @@ fn page1() -> Pdf {
 /// Page 2: the cells of (1) and the shading of (4) on a page composed for transparency; a `/ca
 /// 0.5` fill in a corner outside them only makes it composed. An isolated `/DeviceCMYK` group
 /// drawn first, its fill in a corner outside the regions too, makes the regions be painted after
-/// the compositor's target is set again at the group's pop (brief D2, the second place).
+/// the compositor's target is set again at the group's pop.
 fn page2() -> Pdf {
     let mut content = String::from("/Fx0 Do\n");
     content += &cells();
@@ -203,9 +203,9 @@ fn sample(plates: &Plates, k: usize, x: u32, y: u32) -> u16 {
     }
 }
 
-/// S1-196 P1, D1–D4: per pixel the plates are cv >> 8 in every compared region of both pages; the
-/// composite is `quant::device_eight(cv)` in (1)–(3), (5) and on page 2, and the plates' value in
-/// (4).
+/// Per pixel the plates are cv >> 8 in every compared region of both pages; the composite is
+/// `quant::device_eight(cv)` in (1)–(3), (5) and on page 2, and the plates' value in (4).
+///
 #[test]
 fn composite_eight_rounds_plates_cut() {
     let pages = [

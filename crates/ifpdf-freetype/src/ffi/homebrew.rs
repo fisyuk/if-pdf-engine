@@ -1,14 +1,14 @@
-//! FreeType 2.15.0 of Homebrew through `dlopen` — the reference side in A4 (brief S1-18, A4). It
-//! does not use the facade's shim and hook: `FT_Init_FreeType`, `interpreter-version` 35 and the
-//! same calls the facade makes. The structure fields are read through own `#[repr(C)]` mirrors of
-//! `freetype.h`, `ftimage.h` 2.15.0; their layout is checked by the test against the bundled
-//! headers (the shim's `pdfe_ft_layout`).
+//! FreeType 2.15.0 of Homebrew through `dlopen` — the reference side in A4. It does not use the
+//! facade's shim and hook: `FT_Init_FreeType`, `interpreter-version` 35 and the same calls the
+//! facade makes. The structure fields are read through own `#[repr(C)]` mirrors of `freetype.h`,
+//! `ftimage.h` 2.15.0; their layout is checked by the test against the bundled headers (the
+//! shim's `pdfe_ft_layout`).
 //!
-//! The charstring operator `random` (brief S1-239): Type 1 faces are seeded at each load as in the
-//! shim. The generators of a CFF face lie in FreeType's internal structures, which have no mirror
-//! here, so the shim's `generators_start` has no counterpart: they start as the shim's (the property
-//! `random-seed` 0) and run on from load to load. Of a CFF face the two sides are comparable only in
-//! the first load that uses `random`, and not at all where `initialRandomSeed` is negative in 5
+//! The charstring operator `random`: Type 1 faces are seeded at each load as in the shim. The
+//! generators of a CFF face lie in FreeType's internal structures, which have no mirror here, so
+//! the shim's `generators_start` has no counterpart: they start as the shim's (the property
+//! `random-seed` 0) and run on from load to load. Of a CFF face the two sides are comparable only
+//! in the first load that uses `random`, and not at all where `initialRandomSeed` is negative in 5
 //! bytes (the shim's `first_state`).
 
 // `c_long` on macOS is `i64`; the casts are kept for the sake of the C types' meaning.
@@ -603,7 +603,7 @@ impl HbFace<'_> {
     }
 
     pub(crate) fn untrick(&mut self) {
-        // SAFETY: a live face; gs also writes the `face_flags` field (research/25 §5.2).
+        // SAFETY: a live face; gs also writes the `face_flags` field.
         unsafe { (*self.face).face_flags &= !(1 << 13) };
     }
 

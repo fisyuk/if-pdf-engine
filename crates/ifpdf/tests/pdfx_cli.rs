@@ -1,11 +1,11 @@
-//! E5 (brief S1-88): `-dPDFX` through the process, debug binary, `-r72`, an own definition
-//! file (`pdfx_cli/def-x.ps`, a copy of `docs/tasks/S1-88/method/def-x.ps`, with `/DOCINFO`
-//! `/Title` and `/Trapped /False` and the profile path made absolute). (a) `-dPDFX=4` with
-//! `=CMYK` on an RGB page under `/ca 0.5`: the output meets PDF/X-4 by `ifpdf_pdfx::check`.
-//! (b) `-dPDFX=3`, the definition file claiming PDF/X-3:2002: header 1.3, no `/ca`, the
-//! output meets PDF/X-3:2002. (c) The `annot` input of `gen_pdfx2.py` under `-dPDFX=4`:
-//! policy 0 — no claim and `pdfx.no_claim`, 1 — claim without both annotations, 2 — exit 1,
-//! `pdfx.cannot_conform` and no file. (a) and (b) run twice: the same bytes (principle 5).
+//! `-dPDFX` through the process, debug binary, `-r72`, an own definition file
+//! (`pdfx_cli/def-x.ps`). (a) `-dPDFX=4` with `=CMYK` on an RGB page under `/ca 0.5`: the
+//! output meets PDF/X-4 by `ifpdf_pdfx::check`. (b) `-dPDFX=3`, the definition file
+//! claiming PDF/X-3:2002: header 1.3, no `/ca`, the output meets PDF/X-3:2002. (c) The
+//! `annot` input of `gen_pdfx2.py` under `-dPDFX=4`: policy 0 — no claim and
+//! `pdfx.no_claim`, 1 — claim without both annotations, 2 — exit 1, `pdfx.cannot_conform`
+//! and no file. (a) and (b) run twice: the same bytes (principle 5).
+//!
 
 mod common;
 
@@ -16,7 +16,7 @@ use ifpdf_conform::{Options, Part, RuleSet, Verdict};
 use ifpdf_model::{Bytes, Document};
 use ifpdf_pdfx::{SET, X3_2002, X4, check_bytes};
 
-/// The definition file of the S1-88 measurements.
+//
 const DEFINITION: &str = include_str!("pdfx_cli/def-x.ps");
 /// The path the definition file reads the profile from, relative to the current folder.
 const PROFILE_PATH: &str = "(crates/ifpdf-color/profiles/ISOcoated_v2_bas.ICC)";
@@ -69,9 +69,9 @@ fn transparent(fill: &str) -> Vec<u8> {
     )
 }
 
-/// The `annot` input of `docs/tasks/S1-88/method/gen_pdfx2.py`: a CMYK fill, a printing
-/// Square annotation with an appearance inside the page, a non-printing Text annotation; and
-/// an `/Info` with [`DATES`]: an input without data dates has no edit date (`conform.date`).
+/// A CMYK fill, a printing Square annotation with an appearance inside the page, a
+/// non-printing Text annotation; and an `/Info` with [`DATES`]: an input without data dates
+/// has no edit date (`conform.date`).
 fn annot() -> Vec<u8> {
     with_info(
         &[

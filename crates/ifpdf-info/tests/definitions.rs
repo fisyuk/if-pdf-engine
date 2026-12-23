@@ -1,5 +1,5 @@
-//! A10 of brief S1-43 (the `info` part): `order`, `definitions` (source, alternate, function,
-//! equivalent through the hook, pages), `inks_with` on an edited document, `name_bytes`.
+//! `order`, `definitions` (source, alternate, function, equivalent through the hook, pages),
+//! `inks_with` on an edited document, `name_bytes`.
 mod common;
 
 use common::*;
@@ -103,7 +103,7 @@ fn order_by_first_registration_page_by_page() {
 #[test]
 fn order_puts_unregistered_spots_after_registered() {
     // A colourant of a DeviceN that names `All`, beyond the capacity: painted, but without a plate
-    // (dropped, S1-148; every other colourant beyond it is registered since S1-172 D8).
+    // (dropped).
     let resources = format!(
         "<</ColorSpace <</Z {} /NV [/DeviceN [/All /SpotB] /DeviceCMYK 103 0 R]>>>>",
         sep("Zed")
@@ -298,10 +298,10 @@ fn name_bytes_inverts_name() {
     assert!(name_bytes("A#zz").is_err());
 }
 
-/// Re-review of the fixes, M2: two pages, each with a direct Separation `/S` with a direct type 3
-/// function nested `levels` times; the functions differ only at the very depth. Beyond the limit
-/// the definition signatures stay separate, as with shallow nesting (the unknown part of a direct
-/// value is the registration's own), and there is a note `info.limit`; with the shallow one — none.
+/// Two pages, each with a direct Separation `/S` with a direct type 3 function nested `levels`
+/// times; the functions differ only at the very depth. Beyond the limit the definition signatures
+/// stay separate, as with shallow nesting (the unknown part of a direct value is the registration's
+/// own), and there is a note `info.limit`; with the shallow one — none.
 #[test]
 fn deep_direct_definitions_stay_apart() {
     fn nested(levels: usize, c1: &str) -> String {

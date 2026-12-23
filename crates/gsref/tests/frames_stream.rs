@@ -1,6 +1,6 @@
-//! The stand by bands (S1-75-P4b, P4c.1): a streaming copy side gives the results of the
-//! whole path (`--whole`) on the flows of `tests/frames.rs` (C16), and the budget and the
-//! spool stop a page with their codes (C17).
+//! The stand by bands: a streaming copy side gives the results of the whole path
+//! (`--whole`) on the flows of `tests/frames.rs` (C16), and the budget and the spool stop
+//! a page with their codes (C17).
 mod common;
 
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};

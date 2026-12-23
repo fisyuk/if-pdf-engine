@@ -1,20 +1,20 @@
 //! Flate and LZW predictors (ISO 32000-1, §7.4.4.4, Table 10) as a streaming adapter on the output
-//! of the last link of the chain (brief S1-17, R4; `research/24` §6.5): holds one previous row and
-//! passes rows on as decompression goes.
+//! of the last link of the chain: holds one previous row and passes rows on as decompression goes.
+//!
 //!
 //! - TIFF 2: a difference by components modulo 2^BPC (1, 2, 4, 8, 16; for 16 the high byte first).
 //! - PNG 10–15: a row opens with a tag byte 0–4, it decides the filter, not the number
 //!   `/Predictor`; a tag of 5 or more is an error after the rows already passed.
-//! - An incomplete last row is not passed, unless the switch of [`super::Work::set_tail`] is on
-//!   (brief S1-96 P2, rule P, measured against gs 10.08 for image data with `/Colors 1`): then its
-//!   bytes are passed, decoded over the bytes present (PNG: byte by byte with the row's tag and the
-//!   usual neighbours; TIFF: the whole samples of the bytes present), with the warning
+//! - An incomplete last row is not passed, unless the switch of [`super::Work::set_tail`] is on:
+//!   then its bytes are passed, decoded over the bytes present (PNG: byte by byte with the row's
+//!   tag and the usual neighbours; TIFF: the whole samples of the bytes present), with the warning
 //!   `pdf.gs_repair`. A tail of the PNG tag alone passes nothing.
+//!
 
 use crate::error::{Error, Warning, limit, malformed};
 
 /// The error of a PNG row whose algorithm tag is 5 or greater (ISO 32000-2 7.4.4.4, Table 10;
-/// RFC 2083 6: tags 0 to 4); [`super::Work::fault`] tells it by this message (brief S1-165, D5).
+/// RFC 2083 6: tags 0 to 4); [`super::Work::fault`] tells it by this message.
 pub(super) const TAG_5: &str = "PNG predictor algorithm tag is 5 or greater";
 
 /// Predictor kind.
@@ -33,8 +33,8 @@ pub struct Predictor {
     pub columns: u32,
 }
 
-/// The largest `/Colors` that gs 10.08.0 accepts: TIFF 60, PNG 256 (measurement
-/// `docs/tasks/S1-17/measurements.md`, M9).
+/// The largest `/Colors` that gs 10.08.0 accepts: TIFF 60, PNG 256.
+///
 pub const MAX_COLORS_TIFF: u32 = 60;
 pub const MAX_COLORS_PNG: u32 = 256;
 
@@ -115,9 +115,9 @@ impl Unpredict {
         })
     }
 
-    /// A predictor that restarts at a row boundary (S1-212 P1, the Flate restart index): PNG with
-    /// `prior` as the row reconstructed before it (empty: zeros, the data start; RFC 2083 §6),
-    /// TIFF 2 with nothing (its differences restart at each row).
+    /// A predictor that restarts at a row boundary: PNG with `prior` as the row reconstructed
+    /// before it (empty: zeros, the data start; RFC 2083 §6), TIFF 2 with nothing (its
+    /// differences restart at each row).
     pub(super) fn resume(predictor: Predictor, prior: &[u8]) -> Result<Self, Error> {
         let mut unpredict = Self::new(predictor, usize::MAX)?;
         if let Some(previous) = unpredict.previous.get_mut(..prior.len()) {

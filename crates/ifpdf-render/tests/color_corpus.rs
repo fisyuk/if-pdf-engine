@@ -1,14 +1,14 @@
-//! A3 'corpus spaces' (brief S1-15, the reviewer's R9): each distinct Separation, DeviceN and
-//! Indexed from the resources of the `stand_list.txt` pages (and the forms in them) — a synthetic
-//! page with a space ramp against gs at 72 ppi on `tiffsep` and `psdcmyk16`, the recipe
-//! `gsref.txt`. Separation — 256 tints and edges; DeviceN — each component 0…1 and 64 seeded sets;
-//! Indexed — all entries. The synthetic pages and `report.tsv` are written into `PDFE_SPACES_OUT`,
-//! else `<copy>/target/tmp/color_corpus/spaces` (`CARGO_TARGET_TMPDIR`, S1-82); the output path
-//! goes to stderr, run with `-- --no-capture` to see it. `cargo clean` and removing the worktree
-//! erase `target/`: for long runs set `PDFE_SPACES_OUT` outside it. The former layout —
-//! `PDFE_SPACES_OUT=<main checkout>/corpus-private/s115/spaces`. Without `corpus-private` — skipped
-//! with a line in stderr; there are no hashes in git, the output holds only a count. `#[ignore]`,
-//! release, gs — one process at a time:
+//! A3 'corpus spaces': each distinct Separation, DeviceN and Indexed from the resources of the
+//! `stand_list.txt` pages (and the forms in them) — a synthetic page with a space ramp against gs
+//! at 72 ppi on `tiffsep` and `psdcmyk16`, the recipe `gsref.txt`. Separation — 256 tints and
+//! edges; DeviceN — each component 0…1 and 64 seeded sets; Indexed — all entries. The synthetic
+//! pages and `report.tsv` are written into `PDFE_SPACES_OUT`, else
+//! `<copy>/target/tmp/color_corpus/spaces` (`CARGO_TARGET_TMPDIR`); the output path goes to stderr,
+//! run with `-- --no-capture` to see it. `cargo clean` and removing the worktree erase `target/`:
+//! for long runs set `PDFE_SPACES_OUT` outside it. The former layout — `PDFE_SPACES_OUT=<main
+//! checkout>/corpus-private/s115/spaces`. Without `corpus-private` — skipped with a line in stderr;
+//! there are no hashes in git, the output holds only a count. `#[ignore]`, release, gs — one
+//! process at a time:
 //!
 //! ```sh
 //! cargo test --release -p ifpdf-render --test color_corpus -- --ignored --nocapture
@@ -448,14 +448,14 @@ fn corpus_spaces() {
     );
 }
 
-/// R14 limits without a render (brief S1-15, 'comparison with the greatest on the corpus'): the
-/// greatest over the spaces from the `ColorSpace` resources of the `stand_list.txt` pages, images
-/// and shadings (and the forms in them, to depth 8) — the unpacked ICCBased profile
-/// (`profile_bytes`), type 0 samples, a type 4 program, an Indexed table (`function_bytes`), the
-/// nesting of type 3 and of type 4 procedures (`function_depth`), DeviceN names. The table is in
-/// stderr (the place is a list row label or a path); the margin `function_bytes` — at least 1000×,
-/// `profile_bytes` — at least 16× (the coordinator's answer in `review.md` of S1-15: one CMYK
-/// profile sets it). Without gs.
+/// R14 limits without a render: the greatest over the spaces from the `ColorSpace` resources of
+/// the `stand_list.txt` pages, images and shadings (and the forms in them, to depth 8) — the
+/// unpacked ICCBased profile (`profile_bytes`), type 0 samples, a type 4 program, an Indexed table
+/// (`function_bytes`), the nesting of type 3 and of type 4 procedures (`function_depth`), DeviceN
+/// names. The table is in stderr (the place is a list row label or a path); the margin
+/// `function_bytes` — at least 1000×, `profile_bytes` — at least 16× (one CMYK profile sets it).
+/// Without gs.
+///
 ///
 /// ```sh
 /// cargo test --release -p ifpdf-render --test color_corpus -- --ignored corpus_color_sizes --nocapture

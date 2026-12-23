@@ -1,11 +1,11 @@
-//! Shadings (brief S1-43, R14; Ilya's answer (B), coordinator decisions of 2026-12-02):
-//! `/ColorSpace` → the alternate, `/Function` → a composition of f and g by one type 4 program or a
-//! sampled function (g or f of type 0, brace depth over 10) — by the pieces of the junction of f, a
-//! type 0 function with 1 024 samples of 16 bits, assembled by the junction with the former
-//! `/Bounds`; `/Background` — converted. Under overprint — a DeviceN of process inks not
+//! Shadings: `/ColorSpace` → the alternate, `/Function` → a composition of f and g by one type 4
+//! program or a sampled function (g or f of type 0, brace depth over 10) — by the pieces of the
+//! junction of f, a type 0 function with 1 024 samples of 16 bits, assembled by the junction with
+//! the former `/Bounds`; `/Background` — converted. Under overprint — a DeviceN of process inks not
 //! identically equal to zero (by the kind of functions; for a sampled one — by the output table). A
 //! mesh without `/Function` in Separation — `/Function` = g. Each function evaluation — the
 //! `function_ops` budget and the edit cache ([`super::Values`]).
+//!
 use std::rc::Rc;
 
 use ifpdf_color::function::Function;
@@ -54,7 +54,7 @@ pub(crate) struct ShadingTr {
 }
 
 /// A new shading function. `slot` — the number of the new function: shadings with shared f, g,
-/// domain and mask share one object (diff review of part 2, B-S1; principle 3).
+/// domain and mask share one object (principle 3).
 #[derive(Clone, Debug)]
 pub(crate) enum NewFunction {
     Keep,
@@ -316,7 +316,7 @@ impl Converter<'_> {
             domain.get(1).copied().unwrap_or(1.0),
         ];
         // `/Range` — 2 × outputs (Table 38), outputs not more than `OUTPUTS`: the length of the
-        // unfolding path is bounded by the number of outputs (security review of step 2.5, item 1).
+        // unfolding path is bounded by the number of outputs.
         let check_range = |range: Option<&Vec<f32>>, outputs: Option<usize>| match range {
             Some(range) if range.is_empty() || range.len() % 2 != 0 => {
                 Err(malformed("invalid /Range"))
@@ -493,9 +493,9 @@ impl Converter<'_> {
                     tr.fns.push(self.shared_function(item)?);
                     shapes.push(self.shape(item, 0)?);
                 }
-                // The domain of the new function is the t of the shading (diff review of part 2,
-                // B-S3, B-M3): `/Domain` for types 2–3, the range of t from `/Decode` for meshes;
-                // each f clamps t to its own domain itself (a program leaf, a sampled function).
+                // The domain of the new function is the t of the shading: `/Domain` for types
+                // 2–3, the range of t from `/Decode` for meshes; each f clamps t to its own
+                // domain itself (a program leaf, a sampled function).
                 let pair = |list: &[f32]| match list {
                     [a, b, ..] if a.is_finite() && b.is_finite() => Some([*a, *b]),
                     _ => None,
@@ -518,8 +518,8 @@ impl Converter<'_> {
                 // The domain of each f covers the shading `/Domain` (ISO 32000-1 §8.7.4.5.3, Tables
                 // 80–81: 'Each function's domain shall be a superset of that of the shading
                 // dictionary'); otherwise the input is broken — neither our render nor gs draws it,
-                // and the conversion does not 'repair' it (coordinator decisions, diff review of
-                // part 2, part 3, item 1). The comparison is as in the render (`Function::covers`).
+                // and the conversion does not 'repair' it. The comparison is as in the render
+                // (`Function::covers`).
                 if let (2 | 3, Some([t0, t1])) = (kind, own)
                     && shapes.iter().any(|s| {
                         let [d0, d1] = s.domain();
@@ -534,9 +534,9 @@ impl Converter<'_> {
                 }
                 // Meshes: the render clamps the vertex t into the domain of the first f (ISO
                 // 32000-1 Table 84 requires it to cover the t interval of `/Decode`); where it does
-                // not cover (a broken input, a queue line), the new function takes the interval
-                // clamped into the same domain — the conversion is drawn as the render (diff review
-                // of part 2, item 4, decision 3). For a valid input — the interval itself.
+                // not cover (a broken input), the new function takes the interval clamped into the
+                // same domain — the conversion is drawn as the render. For a valid input — the
+                // interval itself.
                 let own = match (kind, own, shapes.first().map(|s| s.domain())) {
                     (4.., Some([t0, t1]), Some([d0, d1]))
                         if !(d0 <= t0.min(t1) && d1 >= t0.max(t1)) =>
@@ -744,7 +744,7 @@ impl Converter<'_> {
             return Ok(None);
         };
         // A composition is one per (f, g, domain): shared functions are parsed, folded and sampled
-        // once (diff review of part 2, B-S1, B-S2).
+        // once.
         let key: ComposeKey = (
             tr.f_key.clone(),
             tr.conv.key(),
@@ -766,21 +766,21 @@ impl Converter<'_> {
         let mut mask = 0xFu8;
         if want {
             // A trace exists for every conversion with the alternate DeviceCMYK when the document
-            // has overprint (`decide`; re-review of the diff of part 2, Zh2): the former alternate
-            // path 'by parsing f and g' is unreachable and removed. No trace — a refusal, not a
-            // guess.
+            // has overprint (`decide`): the former alternate path 'by parsing f and g' is
+            // unreachable and removed. No trace — a refusal, not a guess.
+            //
             let Some(trace) = self.traces.get(&tr.conv.key()).map(|t| t.1) else {
                 return Err(unsupported(
                     tr.holder,
                     "shading under overprint without a conversion trace",
                 ));
             };
-            // Under overprint with `erase` — the whole trace of the conversion, a zero too (diff
-            // review of part 2, item 7, decision 2; item 8, decision 2), with `keep` and
-            // `erase_vector` — the channels that are not zero in at least one point of the domain
-            // grid, a piece or the background (parsing the kind of type 4 does not prove a zero of
-            // an empty ink). A computed value outside the trace — a refusal at any value (item 7,
-            // decision 4).
+            // Under overprint with `erase` — the whole trace of the conversion, a zero too (item
+            // 8, decision 2), with `keep` and `erase_vector` — the channels that are not zero in
+            // at least one point of the domain grid, a piece or the background (parsing the kind
+            // of type 4 does not prove a zero of an empty ink). A computed value outside the trace
+            // — a refusal at any value (item 7, decision 4).
+            //
             {
                 let mut seen = 0u8;
                 if let Some(values) = &tr.background {
@@ -862,9 +862,9 @@ impl Converter<'_> {
                     }
                     Err((bounds, pieces)) => {
                         // The samples of the written object (after the mask, 2 bytes per value) —
-                        // in the new streams before the copy, like the program above (R15; security
-                        // review B-S1). The samples of a sampled function in the composition cache
-                        // — in the count `sample`.
+                        // in the new streams before the copy, like the program above (R15). The
+                        // samples of a sampled function in the composition cache — in the count
+                        // `sample`.
                         let kept = if process { mask.count_ones() as u64 } else { 4 };
                         let need: u64 = pieces
                             .iter()

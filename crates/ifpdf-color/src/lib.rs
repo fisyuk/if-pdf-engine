@@ -1,21 +1,21 @@
-//! Colour down to the plate by the Ghostscript 10.08.0 rules (`docs/research/23_gs_color_rules.md`,
-//! the measurements of `docs/tasks/S1-15/measurements.md`; briefs S1-14 R1, R9 and S1-15). No
-//! raster: quantisation ([`quant`]), functions ([`function`]), conversion of the page colour into
-//! the plane values and the overprint mask.
+//! Colour down to the plate by the Ghostscript 10.08.0 rules. No raster: quantisation ([`quant`]),
+//! functions ([`function`]), conversion of the page colour into the plane values and the overprint
+//! mask.
 //!
-//! S1-20 (step 3): [`mask`] is the gray of a soft mask by its own profiles, [`group`] is colour in
-//! the spaces of transparency groups and the group buffer into the parent space, [`link`] is the
-//! lcms profiles and links (`docs/research/27_gs_transparency_rules.md` §6.7, §8.3, §11).
 //!
-//! The `§` references in this crate are to the sections of `research/23`, in the S1-20 modules to
-//! `research/27`; where a measurement differs from them, the measurement is in effect (the
-//! reference is a section of `measurements.md`). Where gs on a valid input contradicts ISO 32000-1,
-//! the engine does it by the standard (decision 2026-11-29; part 4 of S1-15, C1–C10 of the
-//! reviewer's table, `measurements.md` section 'C') and writes [`BY_STANDARD`] (`pdf.by_standard`),
-//! 'by the standard, gs differs': the type 3 boundary, `/Encode` with `/Order 3`, the clamp of
-//! `/Domain` and `/Range` of types 3 and 4, `not` of a boolean, the Indexed entry and index, OPM 1
-//! for Indexed and small tones, OP through the alternate.
-//! The `ifpdf-icc` types do not go outside.
+//! [`mask`] is the gray of a soft mask by its own profiles, [`group`] is colour in the spaces of
+//! transparency groups and the group buffer into the parent space, [`link`] is the lcms profiles
+//! and links.
+//!
+//! Where gs on a valid input contradicts ISO 32000-1, the engine does it by the standard (decision
+//! 2026-11-29) and writes [`BY_STANDARD`] (`pdf.by_standard`), 'by the standard, gs differs': the
+//! type 3 boundary, `/Encode` with `/Order 3`, the clamp of `/Domain` and `/Range` of types 3 and
+//! 4, `not` of a boolean, the Indexed entry and index, OPM 1 for Indexed and small tones, OP
+//! through the alternate. The `ifpdf-icc` types do not go outside.
+//!
+//!
+//!
+//!
 //!
 //! # Examples
 //!
@@ -92,15 +92,15 @@ pub use profiles::{
 pub use quant::Intent;
 pub use targets::{BufferConvert, GroupSpace, Target, page_group_composes};
 
-/// The profile data equal the default output profile of the renderer (brief S1-43, R11: an ICCBased
-/// alternate N = 4 equal to the output one is converted to DeviceCMYK).
+/// The profile data equal the default output profile of the renderer (an ICCBased alternate N = 4
+/// equal to the output one is converted to DeviceCMYK).
 pub fn is_output_profile(bytes: &[u8]) -> bool {
     Profiles::builtin().output() == bytes
 }
 
-/// File reading (brief R2, D8): `Gs` is as the reference, the default; `Standard` is the rollbacks
-/// of table A2 marked 'std.' on an invalid input (type 2 without `/N`, an operator of 8 letters)
-/// and nothing beyond them. On a valid input both readings are by the standard (part 4).
+/// File reading: `Gs` is as the reference, the default; `Standard` is the rollbacks of table A2
+/// marked 'std.' on an invalid input (type 2 without `/N`, an operator of 8 letters) and nothing
+/// beyond them. On a valid input both readings are by the standard (part 4).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
 pub enum Reading {
     #[default]
@@ -108,7 +108,7 @@ pub enum Reading {
     Standard,
 }
 
-/// The limits of the page colour conversion (brief R14). All inclusive.
+/// The limits of the page colour conversion. All inclusive.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Limits {
     /// Spot colourant planes with their own buffer: the named ones and the common buffer of free

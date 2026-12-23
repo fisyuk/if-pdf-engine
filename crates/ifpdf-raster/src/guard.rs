@@ -1,6 +1,6 @@
-//! Guard box (brief S1-14, R4): our own rule for edges with a point beyond ±2²³ pixels or not
-//! finite. gs has an internal limit there: the point is silently clamped to 8,387,608.996 and the
-//! edge changes its slope (`research/21` §1.5 item 3, C02).
+//! Guard box: our own rule for edges with a point beyond ±2²³ pixels or not finite. gs has an
+//! internal limit there: the point is silently clamped to 8,387,608.996 and the edge changes its
+//! slope.
 //!
 //! The box is the page rectangle extended by 2^k pixels ([`FRAME_MARGIN`]) and lying inside ±2²³.
 //! An edge inside the range goes into `fixed` without the box, as in gs. An edge with an end beyond
@@ -19,8 +19,8 @@ pub const FRAME_MARGIN: f64 = 65_536.0;
 /// The largest page side in pixels: the box fits within ±2²³ (R4, R11 — the `size` limit).
 pub const MAX_SIDE: u32 = (1 << 23) - (1 << 16);
 
-/// An infinite coordinate goes here: ±2¹⁰⁰; NaN — 0 (our own rule; the gs measurement —
-/// `measurements.md`).
+/// An infinite coordinate goes here: ±2¹⁰⁰; NaN — 0 (our own rule).
+///
 const HUGE: f64 = 1_267_650_600_228_229_401_496_703_205_376.0;
 
 /// The box in device pixels.
@@ -106,7 +106,7 @@ impl Frame {
 /// a sum of two `f64` ([`two_sum`]), products — as an exact pair through `mul_add`
 /// ([`two_product`]), eight terms — by an exact expansion ([`exact_sum`]); one rounding of the
 /// numerator, one of the denominator and one of the quotient. The error is a few ε of the value
-/// itself, not of the end coordinates (diff review of the part 1 fixes, item 1).
+/// itself, not of the end coordinates.
 fn on_line(a1: f64, o1: f64, a2: f64, o2: f64, v: f64) -> f64 {
     let (d2, e2) = two_sum(a2, -v);
     let (d1, e1) = two_sum(v, -a1);

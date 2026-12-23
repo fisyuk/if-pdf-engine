@@ -1,12 +1,12 @@
-//! Step 4 of the `pdfwrite` pipeline (brief S1-47, 'Junction with S1-52'): the check of 'not ready'
-//! keys
-//! and the transformation steps over the output document: `ifpdf_transform::Plan` from the keys and
-//! one
-//! call of `ifpdf_transform::run` (the fields `black` — brief S1-54, the CLI part; `annotations` —
-//! S1-57 P3, R9; `colors` — S1-72 P4, [`colors`]), then the steps of the neighbouring tasks — by
-//! 'Junction with neighbouring tasks'. The order
-//! of the steps (S1-47 `design.md`, 'The order in `plan::apply`'): `ifpdf_transform`, `images`, text
-//! to outlines.
+//! Step 4 of the `pdfwrite` pipeline: the check of 'not ready' keys and the transformation steps
+//! over the output document: `ifpdf_transform::Plan` from the keys and one call of
+//! `ifpdf_transform::run`, then the steps of the neighbouring tasks — by 'Junction with
+//! neighbouring tasks'. The order of the steps: `ifpdf_transform`, `images`, text to outlines.
+//!
+//!
+//!
+//!
+//!
 
 use std::sync::Arc;
 
@@ -22,7 +22,9 @@ use ifpdf_transform::{
     Overprint, Sources, code,
 };
 
-use super::keys::{self, COLOUR_MANAGEMENT, COLOUR_QUEUE, PROFILES, QUEUE_WITH_CONVERSION, State};
+use super::keys::{
+    self, COLOUR_MANAGEMENT, COLOUR_UNSUPPORTED, PROFILES, State, UNSUPPORTED_WITH_CONVERSION,
+};
 
 #[path = "images.rs"]
 pub mod images;
@@ -33,7 +35,7 @@ use crate::gs::switches::Kind;
 use crate::{CliError, PREFIX};
 
 /// The first key 'not ready' in order — code 1 before the write, no file; the text is by the
-/// owner of the row (item 6 of the 'Junction' of S1-52).
+/// owner of the row.
 pub fn check(switches: &[Switch]) -> Result<(), CliError> {
     for switch in switches {
         if let keys::Found::Row(key) = keys::find(switch)
@@ -53,19 +55,19 @@ pub fn check(switches: &[Switch]) -> Result<(), CliError> {
 pub struct Steps {
     /// The `Warning:` lines of the steps in order.
     pub warnings: Vec<String>,
-    /// A step removed content: the unreachable is not written (S1-57 T11).
+    /// A step removed content: the unreachable is not written.
     pub strip: bool,
 }
 
-/// The transformation steps over the output document in the order of the module (S1-47 `design.md`,
-/// 'The order in `plan::apply`'): one `ifpdf_transform::run` with the fields `black` (S1-54),
-/// `annotations` (S1-57 P3, R9) and `colors` (the result of [`colors`], S1-72 P4) — only if the
-/// plan has a step, without it the output is as before;
-/// then `images`, text to outlines; keys with a `Plan` field that does not exist yet are 'not
-/// ready'
-/// ([`check`]). `label` is the label of the document in the warning and error lines (in a merged
-/// one —
-/// of the first input). A step error is code 1, no file (S1-47 R10).
+/// The transformation steps over the output document in the order of the module: one
+/// `ifpdf_transform::run` with the fields `black`, `annotations` and `colors` (the result of
+/// [`colors`]) — only if the plan has a step, without it the output is as before; then `images`,
+/// text to outlines; keys with a `Plan` field that does not exist yet are 'not ready' ([`check`]).
+/// `label` is the label of the document in the warning and error lines (in a merged one — of the
+/// first input). A step error is code 1, no file.
+///
+///
+///
 pub fn apply(
     doc: &mut Document,
     switches: &[Switch],
@@ -86,12 +88,12 @@ pub fn apply(
         });
         plan.inks_scope = scope;
     }
-    // S1-263 P6-1: one switch sets both transforms' fields.
+    // One switch sets both transforms' fields.
     plan.keep_unconverted = images::keep_unconverted(switches);
     if plan.black.is_some() || plan.annotations.is_some() || plan.colors.is_some() {
-        // Brief S1-179 P2, D10: flattening lays out the text of own appearances with the render's
-        // glyph gauge; a font library that cannot start leaves no gauge, and such text refuses
-        // with `annots.own_view`.
+        // Flattening lays out the text of own appearances with the render's glyph gauge; a font
+        // library that cannot start leaves no gauge, and such text refuses with
+        // `annots.own_view`.
         let gauge = match plan.annotations {
             Some(_) => ifpdf_render::GaugeFonts::new(&ifpdf_render::Options::default())
                 .ok()
@@ -133,7 +135,7 @@ pub fn apply(
 
 impl Steps {
     /// [`Steps::line`] unless the same line is already printed: a note both document transforms
-    /// give for one mask (brief S1-263 P6-7).
+    /// give for one mask.
     pub(crate) fn line_once(&mut self, code: &str, label: &str, text: &str) {
         let line = format!("Warning: {code}: {label}: {text}");
         if !self.warnings.contains(&line) {
@@ -142,7 +144,7 @@ impl Steps {
     }
 
     /// A `Warning: <code>: <label>: <text>` line; repair codes only by the end line
-    /// (`exec`, S1-61 P4).
+    /// (`exec`).
     pub(crate) fn line(&mut self, code: &str, label: &str, text: &str) {
         if !exec::repair_code(code) {
             self.warnings
@@ -151,8 +153,8 @@ impl Steps {
     }
 }
 
-/// The glyph gauge of flattening (brief S1-179 P2, D10): the render's font library, a sink per
-/// document read.
+/// The glyph gauge of flattening: the render's font library, a sink per document read.
+///
 struct Gauge(ifpdf_render::GaugeFonts);
 
 impl ifpdf_transform::GlyphGauge for Gauge {
@@ -170,8 +172,8 @@ pub(crate) fn places(places: &[String]) -> String {
     }
 }
 
-/// A `run` error (S1-57 P3, R2, R9) — code 1, no file, the code as is ([`static_code`]);
-/// the text is `<label>: <text without the code> [places]`, as for [`text_paths`].
+/// A `run` error — code 1, no file, the code as is ([`static_code`]); the text is
+/// `<label>: <text without the code> [places]`, as for [`text_paths`].
 pub(crate) fn transform_error(e: &ifpdf_transform::Error, label: &str) -> CliError {
     CliError::new(
         static_code(&e.code),
@@ -179,8 +181,8 @@ pub(crate) fn transform_error(e: &ifpdf_transform::Error, label: &str) -> CliErr
     )
 }
 
-/// `-dNoOutputFonts` (brief S1-55 P5): the last value of the key applies, as for other
-/// CLI keys; the table row — via [`keys::find`].
+/// `-dNoOutputFonts`: the last value of the key applies, as for other CLI keys; the
+/// table row — via [`keys::find`].
 fn outlines(switches: &[Switch]) -> bool {
     switches
         .iter()
@@ -189,9 +191,9 @@ fn outlines(switches: &[Switch]) -> bool {
         .is_some_and(|s| matches!(keys::find(s), keys::Found::Row(k) if k.state == State::Base))
 }
 
-/// Text to outlines in gs mode (`design.md` S1-55, §6): invisible text is removed, a non-embedded
-/// font — the outlines of the render's substitution. The error is the code `ifpdf-text-paths`, the
-/// text is `<label>: <text and places>`.
+/// Text to outlines in gs mode: invisible text is removed, a non-embedded font — the outlines of
+/// the render's substitution. The error is the code `ifpdf-text-paths`, the text is `<label>:
+/// <text and places>`.
 fn text_paths(doc: &mut Document, label: &str) -> Result<Vec<Warning>, CliError> {
     let plan = TextPaths {
         invisible: Some(Invisible::Drop),
@@ -217,19 +219,19 @@ fn last<'s>(switches: &'s [Switch], name: &str) -> Option<&'s Switch> {
 }
 
 /// `switch`, one of `switches`, is named by `names` and is [`last`] of its name: the profile
-/// checks keep the line order and open only the value that acts (S1-132 P1).
+/// checks keep the line order and open only the value that acts.
 fn is_last_of(switches: &[Switch], switch: &Switch, names: &[&str]) -> bool {
     names.contains(&switch.name.as_str())
         && last(switches, &switch.name).is_some_and(|l| std::ptr::eq(l, switch))
 }
 
-/// `-dBlackText`, `-dBlackVector` → [`BlackPaint`] (brief S1-54, T14): the step exists if the
-/// effective value of at least one is `true`. Thresholds are the last `-dBlackThresholdL`,
-/// `-dBlackThresholdC`, without them 90 and 3 (`U`, measurement §2); sources are [`profiles`],
-/// their output profile is P T9. Before the step — the refusal of colour management keys and,
-/// without conversion (`converting`), the check of the profile space: under conversion
-/// `-sDefault*Profile` was checked by [`colors`], P — `run` (`transform.destination`), while the
-/// step with a gray and RGB target refuses `run` (`transform.not_ready`, brief S1-72 P4, item 3).
+/// `-dBlackText`, `-dBlackVector` → [`BlackPaint`]: the step exists if the effective value of at
+/// least one is `true`. Thresholds are the last `-dBlackThresholdL`, `-dBlackThresholdC`, without
+/// them 90 and 3 (`U`, measurement §2); sources are [`profiles`], their output profile is P T9.
+/// Before the step — the refusal of colour management keys and, without conversion
+/// (`converting`), the check of the profile space: under conversion `-sDefault*Profile` was
+/// checked by [`colors`], P — `run` (`transform.destination`), while the step with a gray and RGB
+/// target refuses `run` (`transform.not_ready`).
 pub(crate) fn black(switches: &[Switch], converting: bool) -> Result<Option<BlackPaint>, CliError> {
     let on = |name: &str| last(switches, name).is_some_and(|s| s.value == Value::Bool(true));
     let (text, vector) = (on("BlackText"), on("BlackVector"));
@@ -255,8 +257,8 @@ pub(crate) fn black(switches: &[Switch], converting: bool) -> Result<Option<Blac
     }
     // The file and `acsp` are checked by `gs::exec::run` on any device, the space on
     // `pdfwrite` is not: a foreign one would silently make objects 'out of class'. Only the last
-    // switch of each name is checked, the value that acts; an earlier one is not opened, as in gs
-    // (S1-132 P1).
+    // switch of each name is checked, the value that acts; an earlier one is not opened, as in
+    // gs.
     for switch in switches
         .iter()
         .filter(|s| !converting && is_last_of(switches, s, &PROFILES))
@@ -281,8 +283,8 @@ pub(crate) fn black(switches: &[Switch], converting: bool) -> Result<Option<Blac
 
 /// A key that is a refusal with `-dBlackText`/`-dBlackVector`: the common line 'colour
 /// management' without profiles, `-sICCProfilesDir` (gs looks for profile names in it, we from
-/// the current folder), `-dKPreserve=1` and `=2`. A silent difference is worse than a refusal
-/// (S1-47 R8).
+/// the current folder), `-dKPreserve=1` and `=2`. A silent difference is worse than a refusal.
+///
 fn refused_with_black(switch: &Switch) -> bool {
     let name = switch.name.as_str();
     COLOUR_MANAGEMENT.contains(&name)
@@ -334,11 +336,11 @@ pub fn profiles(switches: &[Switch]) -> Result<Arc<ifpdf_color::Profiles>, CliEr
     )))
 }
 
-/// `-dPreserveSeparation=false`, `-dPreserveDeviceN=false` (S1-52 'P1d–P3', decision 7;
-/// ruling 5b; `measurements.md`, 'Step 0.4'): with a conversion strategy the inks step
-/// converts spots of the named kinds whose alternate is the Device space of the strategy,
-/// as gs does; other spots stay. Without a strategy gs writes spots as DeviceRGB, which the
-/// engine does not do: `switch.unsupported`. Values: the last of each key.
+/// `-dPreserveSeparation=false`, `-dPreserveDeviceN=false` (ruling 5b): with a conversion
+/// strategy the inks step converts spots of the named kinds whose alternate is the Device
+/// space of the strategy, as gs does; other spots stay. Without a strategy gs writes spots
+/// as DeviceRGB, which the engine does not do: `switch.unsupported`. Values: the last of
+/// each key.
 fn inks(
     switches: &[Switch],
     colors: Option<&ColorTarget>,
@@ -364,13 +366,13 @@ fn inks(
     Ok(Some(scope))
 }
 
-/// The colour conversion of the gs mode (brief S1-72 P4, items 2–3; 'Junction with S1-47' of S1-52,
-/// item 8): the model is the last value of `-sColorConversionStrategy` (`CMYK`, `Gray`, `RGB`),
-/// otherwise there is no conversion — `None`. Up to [`ColorTarget`] — the refusals of keys on
-/// conversion (`switch.unsupported`, code 1) and the check of the space of `-sDefault*Profile`
-/// (`profile.space`); the space of `-sOutputICCProfile` is checked by `run`
+/// The colour conversion of the gs mode: the model is the last value of `-sColorConversionStrategy`
+/// (`CMYK`, `Gray`, `RGB`), otherwise there is no conversion — `None`. Up to [`ColorTarget`] — the
+/// refusals of keys on conversion (`switch.unsupported`, code 1) and the check of the space of
+/// `-sDefault*Profile` (`profile.space`); the space of `-sOutputICCProfile` is checked by `run`
 /// (`transform.destination`). The values are the last keys before the first input, as for
 /// [`profiles`] and [`black`].
+///
 pub fn colors(switches: &[Switch]) -> Result<Option<ColorTarget>, CliError> {
     let (model, strategy) =
         match last(switches, "ColorConversionStrategy").and_then(|s| s.value.text()) {
@@ -392,8 +394,8 @@ pub fn colors(switches: &[Switch]) -> Result<Option<ColorTarget>, CliError> {
     }
     // The file and `acsp` are checked by `gs::exec::run`, the space on `pdfwrite` is not: a foreign
     // one would silently make a source of another N (as for [`black`]). Only the last switch of
-    // each name is checked, the value that acts; an earlier one is not opened, as in gs (S1-132
-    // P1).
+    // each name is checked, the value that acts; an earlier one is not opened, as in gs.
+    //
     for switch in switches
         .iter()
         .filter(|s| is_last_of(switches, s, &PROFILES[..3]))
@@ -412,7 +414,7 @@ pub fn colors(switches: &[Switch]) -> Result<Option<ColorTarget>, CliError> {
         match model {
             Model::Gray => b.gray,
             Model::Rgb => b.rgb,
-            // `=CMYK` (S1-52 'P1d–P3', decision 7): the output profile, S1-47 R5.
+            // `=CMYK`: the output profile.
             Model::Cmyk => b.output,
         },
     )?;
@@ -433,12 +435,12 @@ pub fn colors(switches: &[Switch]) -> Result<Option<ColorTarget>, CliError> {
         _ => None,
     };
     target.bpc = value("BlackPtComp").and_then(Value::int) != Some(0);
-    // `-dKPreserve` (brief S1-54-Ch3b, decision 8): at `=CMYK` the last value 1 or 2 is the
-    // lcms mode of every converted kind (gs `pdfwrite` keeps K in fills, images, shadings
-    // and spot alternates alike, `docs/tasks/S1-54-Ch3b/measurements.md`, «measure
-    // kp_pdfwrite»); 0, `=Gray` and `=RGB`: no action. The modes act at the perceptual,
-    // relative colorimetric and saturation intents only (S1-54 T13), so with
-    // `-dRenderIntent=3` the output is as without the key, as gs's.
+    // `-dKPreserve`: at `=CMYK` the last value 1 or 2 is the lcms mode of every converted
+    // kind (gs `pdfwrite` keeps K in fills, images, shadings and spot alternates alike); 0,
+    // `=Gray` and `=RGB`: no action. The modes act at the perceptual, relative colorimetric
+    // and saturation intents only, so with `-dRenderIntent=3` the output is as without the
+    // key, as gs's.
+    //
     if model == Model::Cmyk {
         target.keep_black.cmyk = match value("KPreserve").and_then(Value::int) {
             Some(1) => KeepCmyk::LcmsKOnly,
@@ -463,17 +465,17 @@ pub fn colors(switches: &[Switch]) -> Result<Option<ColorTarget>, CliError> {
     Ok(Some(target))
 }
 
-/// The cause of refusal of the key `switch` under conversion (brief S1-72 P4, item 3; S1-52
-/// 'P1d–P3', decision 7: all three models, the caller names the strategy before the text); `None` —
-/// the key is not a refusal. `-dUseFastColor` — by the last value. `-dKPreserve` is not refused
-/// here: at `=CMYK` [`colors`] maps it to the lcms modes (brief S1-54-Ch3b, decision 8).
+/// The cause of refusal of the key `switch` under conversion; `None` — the key is not a refusal.
+/// `-dUseFastColor` — by the last value. `-dKPreserve` is not refused here: at `=CMYK` [`colors`]
+/// maps it to the lcms modes.
+///
 fn refused_with_conversion(switches: &[Switch], switch: &Switch) -> Option<&'static str> {
     let name = switch.name.as_str();
     let is_last = || last(switches, name).is_some_and(|s| std::ptr::eq(s, switch));
     if name == "UseFastColor" && is_last() && switch.value == Value::Bool(true) {
         Some("conversion only through ICC profiles, not supported")
-    } else if COLOUR_QUEUE.contains(&name) {
-        Some(QUEUE_WITH_CONVERSION)
+    } else if COLOUR_UNSUPPORTED.contains(&name) {
+        Some(UNSUPPORTED_WITH_CONVERSION)
     } else if name == "ICCProfilesDir" {
         Some(
             "profile names and defaults are looked up in this folder, the engine reads profile paths from the current folder: not supported",
@@ -505,10 +507,10 @@ fn static_code(c: &str) -> &'static str {
         .unwrap_or_else(|| Box::leak(c.to_owned().into_boxed_str()))
 }
 
-/// Font embedding (brief S1-58 P3, R1–R7) is the last edit before the write: after
-/// `apply` and the steps of the neighbouring tasks. The result is the `Warning:` lines of the
-/// document in the order of R6;
+/// Font embedding is the last edit before the write: after `apply` and the steps of the
+/// neighbouring tasks. The result is the `Warning:` lines of the document in the order of R6;
 /// the equal lines of different documents of the run are merged by `document`.
+///
 ///
 /// It is turned on by `-dEmbedAllFonts` (any value) and `-dEmbedSubstituteFonts=true`; the last
 /// `-dEmbedSubstituteFonts=false` cancels both in any order (R1, measurement §5). The gs mode
@@ -641,7 +643,7 @@ fn base_font(doc: &Document, id: ObjId) -> String {
         .collect()
 }
 
-/// PDF/A switches of a run (brief S1-86, C1, C3, C4).
+/// PDF/A switches of a run.
 #[derive(Debug, PartialEq)]
 pub struct PdfaKeys {
     /// Level b of the part `-dPDFA` names.
@@ -698,9 +700,9 @@ fn policy(switches: &[Switch]) -> (ifpdf_pdfa::Policy, Option<String>) {
     }
 }
 
-/// `-dPDFX` and its policy (brief S1-88, C1): `None` — no PDF/X (no switch, or
-/// `-dPDFX=0`). Bare, `true`, `false`, `2`, `3` → `X3`; `1` → `X1`; `4` → `X4`; the policy
-/// by the mapping of [`pdfa_keys`].
+/// `-dPDFX` and its policy: `None` — no PDF/X (no switch, or `-dPDFX=0`). Bare, `true`,
+/// `false`, `2`, `3` → `X3`; `1` → `X1`; `4` → `X4`; the policy by the mapping of
+/// [`pdfa_keys`].
 pub struct PdfxKeys {
     pub mode: ifpdf_pdfx::Mode,
     pub policy: ifpdf_pdfx::Policy,
@@ -730,7 +732,7 @@ pub fn pdfx_keys(switches: &[Switch]) -> Option<PdfxKeys> {
     })
 }
 
-/// The `fonts` of the PDF/X target: as [`pdfa_fonts`] (S1-86 C4) by the policy.
+/// The `fonts` of the PDF/X target: as [`pdfa_fonts`] by the policy.
 pub fn pdfx_fonts(switches: &[Switch], policy: ifpdf_pdfx::Policy) -> Option<Embed> {
     let policy = match policy {
         ifpdf_pdfx::Policy::Keep => ifpdf_pdfa::Policy::Keep,
@@ -777,10 +779,10 @@ pub fn pdfa_flatten(
     flatten_by(doc, plan, label, Some(b"GTS_PDFA1"), None)
 }
 
-/// The `flatten` of `-dPDFX` and of a lowering below PDF 1.4 (brief S1-88, D9): the CMYK
-/// profile of the `GTS_PDFX` intent (`pdfx`), else of the first output intent with a CMYK
-/// profile (no `-dPDFX`), else `strategy` (the `-sColorConversionStrategy=CMYK` destination);
-/// none: `None`, and the lowering refuses where it must flatten.
+/// The `flatten` of `-dPDFX` and of a lowering below PDF 1.4: the CMYK profile of the
+/// `GTS_PDFX` intent (`pdfx`), else of the first output intent with a CMYK profile (no
+/// `-dPDFX`), else `strategy` (the `-sColorConversionStrategy=CMYK` destination); none:
+/// `None`, and the lowering refuses where it must flatten.
 pub fn version_flatten(
     doc: &Document,
     plan: &Plan,

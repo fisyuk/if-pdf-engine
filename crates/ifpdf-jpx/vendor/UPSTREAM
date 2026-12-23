@@ -1,8 +1,8 @@
-# Source of the slice vendor/openjpeg-2.5.4 (brief S1-17, R1). The slice = the archive files from
+# Source of the slice vendor/openjpeg-2.5.4. The slice = the archive files from
 # OPENJPEG_SRCS (src/lib/openjp2/CMakeLists.txt, the first set) without opj_malloc.c,
 # the headers they include, the templates opj_config*.h.cmake.in and LICENSE —
 # with two Homebrew patches (formula openjpeg, revision 1), applied beforehand
-# by `patch -p1` when the slice was set up. An exception to item 2 of S1-23: the slice is not equal to the archive,
+# by `patch -p1` when the slice was set up. Unlike the other slices, this one is not equal to the archive:
 # SHA256SUMS is over the patched slice; the restoration 'archive + patches = slice' is
 # the test `vendor_slice_restores_from_archive` (#[ignore], needs the network).
 formula openjpeg

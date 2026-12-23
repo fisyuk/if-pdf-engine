@@ -1,6 +1,6 @@
 # Снимок реестра ICC характеризованных условий печати (CMYK), столбец Reference name
 # URL: https://registry.color.org/cmyk-registry/
-# Snapshot: 2026-12-03 (UTC), curl, PDF-E coordinator
+# Snapshot: 2026-12-03 (UTC), curl
 # Имён: 56
 # SHA-256 списка ниже (имена по байтам, UTF-8, по одному в строке, LF): f545cfec9a909f820ed2d414c6a5ec2d426f2e8b1fb78ac12598a11219cbf02c
 APTEC CCNB

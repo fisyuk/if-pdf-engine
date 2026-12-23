@@ -1,5 +1,5 @@
-//! S1-118 P1: text and fonts that gs 10.08 draws and the engine refused. Content level: the outcome,
-//! its notes and the glyph events; the comparison with gs is K1 of the brief (`method/`).
+//! Text and fonts that gs 10.08 draws and the engine refused.
+//!
 mod common;
 
 use std::cell::RefCell;
@@ -39,18 +39,18 @@ fn shown(bytes: &[u8]) -> (Outcome, Vec<GlyphShot>, Vec<Option<Object>>) {
     (outcome, sink.glyphs, fonts)
 }
 
-/// `BT 0 0 0 1 k {before}/{font} 24 Tf 10 60 Td (Ham'`\351\200) Tj ET`: 0x27, 0x60, 0xE9 and 0x80
-/// are read apart by WinAnsiEncoding and StandardEncoding (measure `s1118_review`, `e_win`).
+//
+//
 fn show(before: &str, font: &str) -> Vec<u8> {
     format!("BT 0 0 0 1 k {before}/{font} 24 Tf 10 60 Td (Ham'`\\351\\200) Tj ET").into_bytes()
 }
 
-/// T1 (D1). `Tf` with a name not found, wherever the lookup of S1-117 ends with no font: the glyph
-/// events and the font dictionary of `/Nope 24 Tf` equal those of its twin `/X 24 Tf` with `/X` the
-/// D1 dictionary; the note is drawn and the page does not refuse. Rows of measure `s1118_review`
-/// (`u_<where>_H`, `u_after_H`, `u_nodict_H`, `u_null_H`, `u_formres_H`). Catches a Helvetica
-/// without `/Encoding` (the engine's default encoding), the operand's size lost, a lookup branch
-/// ending elsewhere than D1.
+/// T1 (D1). Catches a Helvetica without `/Encoding` (the engine's default encoding), the operand's
+/// size lost, a lookup branch ending elsewhere than D1.
+///
+///
+///
+///
 #[test]
 fn name_not_found_draws_helvetica() {
     let page_of = |content: Vec<u8>, resources: &[u8]| {
@@ -146,12 +146,12 @@ fn name_not_found_draws_helvetica() {
     }
 }
 
-/// D1, the ruling on finding 1 of the diff review of P1: the substitute is no object of the
-/// document. One page holds the document font `4 0` (`/F`, Courier) and runs `/Nope 24 Tf`: each
-/// show draws with its own font (the glyph events and dictionaries of the twin with `/X` the D1
-/// dictionary `6 0`), the Courier paints carry `4 0` of the input, the substitute no object number
-/// and the mark of a stand-in, and the notes beyond the twin's are the one of D1. Catches the
-/// substitute taken as an object of an in-memory PDF (`4 0` there too).
+/// The substitute is no object of the document. One page holds the document font `4 0` (`/F`,
+/// Courier) and runs `/Nope 24 Tf`: each show draws with its own font (the glyph events and
+/// dictionaries of the twin with `/X` the D1 dictionary `6 0`), the Courier paints carry `4 0` of
+/// the input, the substitute no object number and the mark of a stand-in, and the notes beyond the
+/// twin's are the one of D1. Catches the substitute taken as an object of an in-memory PDF (`4 0`
+/// there too).
 #[test]
 fn substitute_is_no_object_of_the_document() {
     let page = |name: &str| {
@@ -542,14 +542,14 @@ fn inherit(kind: &str, content: &[u8]) -> Vec<u8> {
 
 /// T3 (D3). Text operators outside a text object read as gs reads them: page 1 of each measured
 /// case (`gs_p1:gs_p2` `over=0`) against its page 2 in valid PDF, by the glyphs and the path
-/// paints with their clip (contents of `method/s1118_gen.py`, `s1118_more_gen.py`,
-/// `s1118_last_gen.py`, `s1118_review_gen.py`); page 1 draws without refusing. The guard row
-/// `q_in_bt` (not measured) keeps `Q` inside a text object as it is. The row `no_font` (D2, the
-/// shape of `u_notf_none` and `f_page`): a show with no font set, inside and outside a text
-/// object, is skipped and drawn. Catches an operator left refusing, the show moving the matrix,
-/// `TJ` showing every string, a stream kind starting with another matrix, a glyph procedure with
-/// the advanced matrix, a mask with the matrix at the paint, `Q` restoring the matrices inside a
-/// text object, a show with no font refused.
+/// paints with their clip; page 1 draws without refusing. The guard row `q_in_bt` (not measured)
+/// keeps `Q` inside a text object as it is. The row `no_font` (D2, the shape of `u_notf_none`
+/// and `f_page`): a show with no font set, inside and outside a text object, is skipped and
+/// drawn. Catches an operator left refusing, the show moving the matrix, `TJ` showing every
+/// string, a stream kind starting with another matrix, a glyph procedure with the advanced
+/// matrix, a mask with the matrix at the paint, `Q` restoring the matrices inside a text object,
+/// a show with no font refused.
+///
 #[test]
 fn text_outside_a_text_object_reads_as_gs() {
     let form_page = |inner: &[u8], page: &[u8]| {

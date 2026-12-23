@@ -1,6 +1,6 @@
-//! Synthetics of `research/23` §10 without a raster (brief A2, 'Colour conversion'): each case is a
-//! cell-pixel, the interpreter gives the drawings, the colour conversion — the values and the mask.
 //! The expectations are the gs output from §10 (8 bits / 16 bits), the departures — the table A2.
+//!
+//!
 mod common;
 
 use common::cells::{
@@ -19,10 +19,10 @@ fn codes(id: &str, draft: bool, reading: Reading) -> Vec<&'static str> {
         "F11" | "F16" if !standard => vec!["pdf.content"],
         "F09" | "F11" | "F16" if draft => vec!["render.draft"],
         // A profile the engine does not process: its Device `/Alternate`, as gs paints it,
-        // with a note in every mode (S1-50 C7; ISO 32000-2 Table 65).
+        // with a note in every mode (ISO 32000-2 Table 65).
         "R13" => vec!["pdf.content"],
-        // F17's drawn kind (S1-263 P4-6), and the note of F09 (F11, F16 at the standard reading)
-        // whose fill is left out (S1-263 P5-5), stand in `Notes::drawn`, checked in `run_all`.
+        // F17's drawn kind, and the note of F09 (F11, F16 at the standard reading) whose fill is
+        // left out, stand in `Notes::drawn`, checked in `run_all`.
         "O04" | "O15" | "O17" | "O18" | "O19" => vec!["pdf.by_standard"],
         "R14" => vec!["pdf.gs_limit"],
         _ => Vec::new(),
@@ -85,19 +85,19 @@ enum Std {
     Tone(&'static str),
     /// The plates by a constant (the table format, '8 bits/16 bits'): K = 1 − g by the quantisation
     /// of `quant.rs` from u = ⌊f32(1 − g)·65535⌋ — by path K for a leaf, by path C for the
-    /// alternate and the Indexed base (`measurements.md` S1-50, 'Step 3, end', `dgc-page-g-dev`).
+    /// alternate and the Indexed base.
     Plates(&'static str),
     /// By its own profile (an lcms link): there is no constant of the set — only '≠ gs' and the
     /// count.
     Profile,
 }
 
-/// The §10 cases that went away from gs by the kind Ts1 (brief S1-50, part 1, 'Sets with gs
-/// references'; the expectation variant per row): the gs measurement stays in the table. By the
-/// standard — the cell ≠ the table, the exact Ts1 sub-count > 0 at the depth (8 or 16 bits) where
-/// it diverges, and 0 at the equal one; with the kind Ts1 in the set (`gray_curve`) — = the table.
-/// The second field is the expectation by the standard ([`Std`]; ISO 32000-2 §10.3.2 → §10.4.2.3;
-/// brief, part 1, 'Rule').
+/// The §10 cases that went away from gs by the kind Ts1 (the expectation variant per row): the gs
+/// measurement stays in the table. By the standard — the cell ≠ the table, the exact Ts1 sub-count >
+/// 0 at the depth (8 or 16 bits) where it diverges, and 0 at the equal one; with the kind Ts1 in
+/// the set (`gray_curve`) — = the table. The second field is the expectation by the standard
+/// ([`Std`]; ISO 32000-2 §10.3.2 → §10.4.2.3).
+///
 const GRAY_ROWS: &[(&str, Std, &str)] = &[
     (
         "G06",
@@ -174,8 +174,8 @@ const GRAY_ROWS: &[(&str, Std, &str)] = &[
     (
         "G22",
         // The record 128: f32(1 − 128/255) → u 32638, path C → 32637 (exact 127/255 — 32639); the
-        // loss of one at ⌊f32(1 − g)·65535⌋ before path C is the `docs/QUEUE.md` row 'S1-50 (part
-        // 1, twin Ts1): loss of one on path C' (2026-12-04).
+        // loss of one at ⌊f32(1 − g)·65535⌋ before path C is an open item (2026-12-04).
+        //
         Std::Plates("K 127/32637"),
         "P, the Indexed DeviceGray base: K = 1 − g; gs — the K curve by the intent",
     ),
@@ -183,18 +183,18 @@ const GRAY_ROWS: &[(&str, Std, &str)] = &[
         "I11",
         // Like G22: u 32638, path C → 32637; independent of the intent. The rule is the same as in
         // gs at R: the gs curve gives exactly 127/255 — 32639; ≠ gs — only the loss on ⌊f32(1 −
-        // g)·65535⌋ before path C (the `QUEUE.md` line at G22).
+        // g)·65535⌋ before path C.
         Std::Plates("K 127/32637"),
         "R, the Indexed DeviceGray base, entry 128/255: K = 1 − g = 127/255 (the gs curve at R — the same, 32639); ≠ gs at 16 bits — the loss of one unit on ⌊f32(1 − g)⌋ before path C",
     ),
 ];
 
-/// Cases of §10 that departed from gs by kinds Ts2, Ts3 (brief S1-50, part 2; the expectation
-/// variant per row, like [`GRAY_ROWS`]): the table keeps the gs measurement. By the standard — the
-/// cell ≠ the table, the kind count > 0 at the depth (8 or 16 bit) where it diverges, and 0 at the
-/// equal one; with the kind in the set — = the table, count 0. The values by the standard are the
-/// constants of scenes 7–8 in `ifpdf-render/tests/color_standard.rs`. The Lab D65 neutrals
-/// (R05–R07, O22) stay neutrals after Bradford — 'match', count 0.
+/// Cases of §10 that departed from gs by kinds Ts2, Ts3 (the expectation variant per row, like
+/// [`GRAY_ROWS`]): the table keeps the gs measurement. By the standard — the cell ≠ the table, the
+/// kind count > 0 at the depth (8 or 16 bit) where it diverges, and 0 at the equal one; with the
+/// kind in the set — = the table, count 0. The values by the standard are the constants of scenes
+/// 7–8 in `ifpdf-render/tests/color_standard.rs`. The Lab D65 neutrals (R05–R07, O22) stay
+/// neutrals after Bradford — 'match', count 0.
 const KIND_ROWS: &[(&str, ColorKind, &str)] = &[
     (
         "G07",
@@ -339,16 +339,16 @@ fn run_all(profiles: &std::sync::Arc<Profiles>, draft: bool, reading: Reading) -
     let mut errors = Vec::new();
     for &(id, case, text) in CASES {
         // N05 (DeviceN `[/No /Non]`, K2) and P01 (empty name, K3): the name is the subject of the
-        // row, by the standard — their own plates (S1-50 Ts5a), they left the set with gs
-        // references — [`names_a_by_standard`].
+        // row, by the standard — their own plates, they left the set with gs references —
+        // [`names_a_by_standard`].
         if matches!(id, "N05" | "P01") {
             continue;
         }
         let cell = cell(&content(id, case), &options).expect("cell without an error");
         let refused = cell.painted.contains(&Painted::Refused);
-        // F17 (a type 4 division by 0) is drawn as gs draws it, the fill left out (S1-263 P4-6);
-        // F09 (and F11, F16 at the standard reading) leave the fill out with the note drawn
-        // (S1-263 P5-5): a gs refusal only under the stop variant, which `run_all` does not read.
+        // F17 (a type 4 division by 0) is drawn as gs draws it, the fill left out; F09 (and F11,
+        // F16 at the standard reading) leave the fill out with the note drawn: a gs refusal only
+        // under the stop variant, which `run_all` does not read.
         if refused {
             errors.push(format!("{id}: отказ {refused}, {:?}", cell.notes.repairs));
         }
@@ -393,8 +393,8 @@ fn run_all(profiles: &std::sync::Arc<Profiles>, draft: bool, reading: Reading) -
                 }
                 (None, None) => {
                     errors.extend(check(id, &cell, text));
-                    // A 'match' row — without the exact Ts1 sub-count (brief S1-50, 'Sets with gs
-                    // references').
+                    // A 'match' row — without the exact Ts1 sub-count.
+                    //
                     if cell.spent.gray_exact != [0; 2] {
                         errors.push(format!(
                             "{id}: = gs, yet the exact count Ts1 {:?}",
@@ -417,7 +417,7 @@ fn run_all(profiles: &std::sync::Arc<Profiles>, draft: bool, reading: Reading) -
             errors.push(format!("{id}: записи {:?}, ждали {want:?}", cell.codes()));
         }
         // A type 4 division by 0 (F17) is drawn as gs draws it, the fill left out, with the
-        // drawn kind in every mode and reading (S1-263 P4-6).
+        // drawn kind in every mode and reading.
         if id == "F17" {
             let drawn: Vec<_> = cell
                 .notes
@@ -465,11 +465,11 @@ fn by_standard(id: &str) -> Option<&'static str> {
     })
 }
 
-/// S1-50 Ts5a (ISO 32000-2 §8.6.6.4: special names — only `All` and `None`): rows of §10 where the
-/// name (a) is the subject. P01 (Separation with an empty name, 0.5) — its own plate `""` (gs — the
-/// alternate, K 127); N05 (DeviceN `[/No /Non]` 1 1) — plates `No` and `Non` (gs — 'all 0'). The
-/// process plates are empty; for drawing — one event of kind Ts5 at both depths; with the names in
-/// `unavailable` — the gs path and no count for Separation.
+/// Rows of §10 where the name (a) is the subject. P01 (Separation with an empty name, 0.5) — its
+/// own plate `""` (gs — the alternate, K 127); N05 (DeviceN `[/No /Non]` 1 1) — plates `No` and
+/// `Non` (gs — 'all 0'). The process plates are empty; for drawing — one event of kind Ts5 at both
+/// depths; with the names in `unavailable` — the gs path and no count for Separation.
+///
 #[test]
 fn names_a_by_standard() {
     let options = options(Profiles::builtin(), false, Reading::Gs);
@@ -514,8 +514,8 @@ fn cases_as_gs() {
     assert!(errors.is_empty(), "{}", errors.join("\n"));
 }
 
-/// 'Draft' (R11): F09 — drawing skipped, F17 — painting cancelled; the others — as in normal mode
-/// (R13 takes `/Alternate` in every mode, S1-50 C7).
+/// 'Draft' (R11): F09 — drawing skipped, F17 — painting cancelled; the others — as in normal
+/// mode.
 #[test]
 fn cases_in_draft() {
     let errors = run_all(&Profiles::builtin(), true, Reading::Gs);
@@ -530,12 +530,12 @@ fn cases_by_standard() {
     assert!(errors.is_empty(), "{}", errors.join("\n"));
 }
 
-/// Set `gsref-foreign` (measurement O5; S1-50 C5c, ruling (A), coordinator 2026-12-06): Separation
-/// `/Cyan` and DeviceN `[/Cyan /Magenta]` without `/Process` are device colorants (ISO 32000-2
-/// §8.6.6.4) under `Reading::Gs` too (valid input: both readings follow the standard), no link
-/// `cmyk` → `output`: the planes equal those of the same cell with `cmyk` = `output`, and the C5
-/// count is > 0 (gs links them, O5). Under the flag only the named planes are painted; DeviceCMYK
-/// and Indexed CMYK under OPM 1 without "profile equal" paint all four process planes (R9).
+/// Set `gsref-foreign` (measurement O5): Separation `/Cyan` and DeviceN `[/Cyan /Magenta]` without
+/// `/Process` are device colorants (ISO 32000-2 §8.6.6.4) under `Reading::Gs` too (valid input:
+/// both readings follow the standard), no link `cmyk` → `output`: the planes equal those of the
+/// same cell with `cmyk` = `output`, and the C5 count is > 0 (gs links them, O5). Under the flag
+/// only the named planes are painted; DeviceCMYK and Indexed CMYK under OPM 1 without "profile
+/// equal" paint all four process planes (R9).
 #[test]
 fn foreign_cmyk() {
     let same = options(Profiles::builtin(), false, Reading::Gs);
@@ -597,14 +597,14 @@ fn foreign_cmyk() {
 }
 
 /// P02: byte 0 in a colourant name (`/Spot#00X`; ISO 32000-2 §7.3.5 forbids it) — the ink is the
-/// name up to the byte, as gs draws it (`research/23` §1.3 and §10 P02; measure s195_p02 of S1-95),
-/// case 2: the same ink and plates as `/Spot`, with `pdf.name_nul` (brief S1-95, R4); a Separation
-/// and a DeviceN name. A cut to `All` or `None` is not the special name (brief S1-148, D5; measures
-/// s195_p02, `s1148` `b0_*`): a Separation or DeviceN `/All#00X` paints its own plate `All` as a
-/// spot of another name paints its plate, a Separation `/None#00X` paints its alternate at the
-/// tint transform's output, a DeviceN `[/None#00X]` paints nothing as `[/None]`. Catches the mark
-/// ignored in the interpreter or the converter (the special `All` paints the process plates, the
-/// special `None` nothing).
+/// name up to the byte, as gs draws it, case 2: the same ink and plates as `/Spot`, with
+/// `pdf.name_nul`; a Separation and a DeviceN name. A cut to `All` or `None` is not the special
+/// name: a Separation or DeviceN `/All#00X` paints its own plate `All` as a spot of another name
+/// paints its plate, a Separation `/None#00X` paints its alternate at the tint transform's output,
+/// a DeviceN `[/None#00X]` paints nothing as `[/None]`. Catches the mark ignored in the interpreter
+/// or the converter (the special `All` paints the process plates, the special `None` nothing).
+///
+///
 #[test]
 fn null_byte_in_name_is_the_name_up_to_it() {
     let options = options(Profiles::builtin(), false, Reading::Gs);
@@ -757,9 +757,9 @@ fn direct_or_alternate() {
 }
 
 /// S7, ISO 32000-2 §8.6.6.3: a real-valued Indexed index — to the nearest integer, '0.5 values
-/// shall be rounded up' (32000-1 says nothing about 0.5). gs (`research/23` §4.7): +1 already at a
-/// fractional part > 0.49999 in double — 1.499995 (in float 1.4999949…) gives gs index 2, by the
-/// standard 1, with `pdf.by_standard`; 1.49999 (in float 1.4999899…) — 1 for both.
+/// shall be rounded up' (32000-1 says nothing about 0.5). gs: +1 already at a fractional part >
+/// 0.49999 in double — 1.499995 (in float 1.4999949…) gives gs index 2, by the standard 1, with
+/// `pdf.by_standard`; 1.49999 (in float 1.4999899…) — 1 for both.
 #[test]
 fn indexed_index_rounds_to_nearest() {
     let options = options(Profiles::builtin(), false, Reading::Gs);
@@ -781,9 +781,9 @@ fn indexed_index_rounds_to_nearest() {
 }
 
 /// An Indexed table longer than (hival + 1)·m (§8.6.6.3 requires exactly that; gs takes the start
-/// and is silent — case (2); diff review of steps 5–6, item 3): by row and by stream the plates are
-/// the same as with an exact-length table, plus the warning `pdf.content`; with an exact one —
-/// without it.
+/// and is silent — case (2)): by row and by stream the plates are the same as with an exact-length
+/// table, plus the warning `pdf.content`; with an exact one — without it.
+///
 #[test]
 fn longer_indexed_table_warns() {
     let options = options(Profiles::builtin(), false, Reading::Gs);
@@ -823,9 +823,9 @@ fn hex(text: &str) -> Vec<u8> {
         .collect()
 }
 
-/// `All` among several DeviceN names (R10 item 3, `research/23` §1.4, measurement `[/All /SpotZ]
-/// 0.5 0.25` → `All` 127, `SpotZ` 63): the spot colourant `All`; the gs complaint — an interpreter
+/// `All` among several DeviceN names: the spot colourant `All`; the gs complaint — an interpreter
 /// repair (normal mode — a refusal by the census), 'draft' draws.
+///
 #[test]
 fn all_among_device_n_names() {
     let options = options(Profiles::builtin(), true, Reading::Gs);
@@ -843,11 +843,11 @@ fn all_among_device_n_names() {
     assert_eq!(cell.direct, [true]);
 }
 
-/// A dropped spot colourant (R3, D5, measurement O7): since S1-172 D8 only a colourant of a
-/// DeviceN that names `All` (S1-148): `All` does not enter the capacity, so `[/All /SpotB]` with
-/// no other name in the resources registers `All` in the one place and drops SpotB. Without the
-/// flag a painting of SpotB knocks out all planes and is not itself drawn; under the flag —
-/// nothing. The DeviceN with it — only the found names write.
+/// Without the flag a painting of SpotB knocks out all planes and is not itself drawn; under the
+/// flag — nothing. The DeviceN with it — only the found names write.
+///
+///
+///
 #[test]
 fn dropped_spot_knocks_out_without_flag() {
     let f_k = b"<</FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0 0 1] /N 1>>".to_vec();
@@ -891,14 +891,14 @@ fn dropped_spot_knocks_out_without_flag() {
     assert_eq!(plates.map(|p| cell.plate(p)), [0, 0, 0, 65535, 32767]);
 }
 
-/// The CMYK equivalent of a plane (R5, R10 item 11): the numbers — the gs output
-/// `%%SeparationColor`, measurements Z1, Z2 of brief S1-16 (`f7ead9e`) and `m_equiv.py` with set
-/// `ref` (DeviceRGB red — `0 30156 31925 0`; the number Z2 `0 32704 32760 0` was taken with the gs
-/// default profiles). Separation — tint 1.0 through the alternate; a DeviceN component — the
-/// function of the unit vector; a `/Colorants` entry — its Separation; a spot colourant — by the
-/// first registration, with the intent at the moment of `cs`; a process one — 32760 on its own
-/// channel; a free place — `Free`; an error of the alternate function — a refusal with the kind in
-/// `repairs`.
+/// Separation — tint 1.0 through the alternate; a DeviceN component — the function of the unit
+/// vector; a `/Colorants` entry — its Separation; a spot colourant — by the first registration,
+/// with the intent at the moment of `cs`; a process one — 32760 on its own channel; a free place —
+/// `Free`; an error of the alternate function — a refusal with the kind in `repairs`.
+///
+///
+///
+///
 #[test]
 fn equivalents_follow_gs() {
     let options = options(Profiles::builtin(), false, Reading::Gs);
@@ -941,12 +941,12 @@ fn equivalents_follow_gs() {
     assert_eq!(found, [frac([0, 29481, 32121, 0])]);
     let (_, found) = run(format!("/EqR cs /Perceptual ri 1 scn {f}"), &["EqR"]);
     assert_eq!(found, [frac([0, 30156, 31925, 0])]);
-    // The DeviceGray alternate (interim diff review, item 3; `m_equiv.py`, 12 of 12): gs with a
-    // registration intent other than Relative — the link `gray` → `output`, with Relative — the K
-    // curve; this is the gs rule of kind Ts1 (`gray_curve`). By the standard (brief S1-50, part 1;
-    // ISO 32000-2 §10.3.2 → §10.4.2.3) — K = 1 − g without an intent: the equivalent at any intent
-    // equals the equivalent at Relative; the rows other than Relative depart from gs with a Ts1
-    // count (variant per row, 'Sets with gs references').
+    // The DeviceGray alternate: gs with a registration intent other than Relative — the link
+    // `gray` → `output`, with Relative — the K curve; this is the gs rule of kind Ts1
+    // (`gray_curve`). By the standard (ISO 32000-2 §10.3.2 → §10.4.2.3) — K = 1 − g without an
+    // intent: the equivalent at any intent equals the equivalent at Relative; the rows other than
+    // Relative depart from gs with a Ts1 count (variant per row, 'Sets with gs references').
+    //
     let curve = gray_curve(options.clone());
     let run_gs = |content: String, names: &[&str]| {
         equivalents(&format!("q {content} Q"), &curve, names).expect("cell")
@@ -981,9 +981,9 @@ fn equivalents_follow_gs() {
             assert!(counted > 0, "{space} {intent}: count Ts1 {:?}", cell.spent);
         }
     }
-    // An error of the alternate function (gs is silent and writes `0 0 0 0` — `m_equiv.py`; S1-263
-    // measure `p2` `eqv_err1`): no equivalent, the ink left out of the composite only, a
-    // `pdf.content` note, no gs complaint (brief S1-263 P2-3).
+    // An error of the alternate function: no equivalent, the ink left out of the composite only, a
+    // `pdf.content` note, no gs complaint.
+    //
     let (cell, found) = run(format!("/EqT cs 1 scn {f}"), &["EqT"]);
     assert_eq!(found, [Equivalent::Unready]);
     let failing = |warning: &ifpdf_model::Warning| {
@@ -1006,12 +1006,12 @@ fn equivalents_follow_gs() {
     );
 }
 
-/// A Pattern space reaching the converter is broken input (brief S1-280 S5; ISO 32000-2 §8.6.6.3,
-/// §8.6.6.4, §8.6.6.5, §8.7.4.3, Table 87, §8.6.5.6 exclude it where it can be held): the object is
-/// not drawn (`Painted::Nothing`) with the `pdf.content` note, no `render.unmodelled`. No content
-/// shape reaches it past the content's own checks (`docs/tasks/S1-280/measurements.md`, S5): this
-/// harness paints a `/Pattern` fill straight through `Converter::paint`, which the render branches
-/// off before the converter; every site of the space goes through that one handler.
+/// A Pattern space reaching the converter is broken input (ISO 32000-2 §8.6.6.3, §8.6.6.4,
+/// §8.6.6.5, §8.7.4.3, Table 87, §8.6.5.6 exclude it where it can be held): the object is not drawn
+/// (`Painted::Nothing`) with the `pdf.content` note, no `render.unmodelled`. No content shape
+/// reaches it past the content's own checks: this harness paints a `/Pattern` fill straight through
+/// `Converter::paint`, which the render branches off before the converter; every site of the space
+/// goes through that one handler.
 #[test]
 fn pattern_space_in_the_converter_is_broken_input() {
     let options = options(Profiles::builtin(), false, Reading::Gs);

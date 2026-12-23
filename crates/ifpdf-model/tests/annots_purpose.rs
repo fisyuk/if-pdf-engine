@@ -1,6 +1,6 @@
-//! The annotation read mode (brief S1-57, P1 step 1, T4): `Annotation::shown()` in print and on
-//! screen against the gs 10.08.0 `pdfwrite` measurement (`measurements.md` S1-57 §1 items 3–4, §3
-//! item 1); the print path — `annotations()` = `annotations_for(Print)`.
+//! The annotation read mode: `Annotation::shown()` in print and on screen against the gs 10.08.0
+//! `pdfwrite` measurement; the print path — `annotations()` = `annotations_for(Print)`.
+//!
 #[path = "../../ifpdf-content/tests/edit_annots_inputs/mod.rs"]
 mod inputs;
 

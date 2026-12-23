@@ -13,7 +13,7 @@ pub(crate) struct Memory {
     ao: P,
     ae: P,
     pa: P,
-    /// After the record there was a fill, an image or text (brief R8, the counter).
+    /// After the record there was a fill, an image or text.
     pub(crate) before_event: bool,
 }
 
@@ -41,8 +41,8 @@ pub(crate) struct Target<'a> {
 /// Adjustment of a segment that reached §5.1 (not thin, with stroke adjust on): the recognizer,
 /// then §5.2 and §5.3 (`single` — the segment is the only one in an open or zero subpath).
 /// `expansion` — the F2 correction of the fill in `fixed`: 1 px for a piece, 0 for the polygon of a
-/// thin segment under transparency (`research/27` §17.4 item 2). Returns the new memory; `fired` —
-/// the recognizer fired by the memory recorded before the fill, image or text.
+/// thin segment under transparency. Returns the new memory; `fired` — the recognizer fired by the
+/// memory recorded before the fill, image or text.
 pub(crate) fn apply(
     mut t: Target<'_>,
     flat: bool,

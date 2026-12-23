@@ -1,9 +1,9 @@
-//! Profiles and lcms links for the spaces of groups and soft masks (brief S1-20, R6, R8): opaque
-//! wrappers of `ifpdf-icc`, its types do not go outside.
+//! Profiles and lcms links for the spaces of groups and soft masks: opaque wrappers of
+//! `ifpdf-icc`, its types do not go outside.
 //!
-//! The link is as in the gs colour chain (`research/23` §4.1): 16 bits per channel, the flags
-//! `HIGHRESPRECALC | BLACKPOINTCOMPENSATION`, the intent is a parameter. Profiles with identical
-//! bytes are one profile for gs (a hash, §4.1): the link is the identity.
+//! The link is as in the gs colour chain: 16 bits per channel, the flags `HIGHRESPRECALC |
+//! BLACKPOINTCOMPENSATION`, the intent is a parameter. Profiles with identical bytes are one
+//! profile for gs (a hash, §4.1): the link is the identity.
 
 use std::fmt;
 use std::sync::Arc;
@@ -138,7 +138,7 @@ impl Space {
         })
     }
 
-    /// The built-in Lab D50 (`research/23` §4.3).
+    /// The built-in Lab D50.
     pub fn lab() -> Space {
         Space {
             profile: ifpdf_icc::Profile::lab_d50(),
@@ -163,8 +163,8 @@ impl Space {
         }
     }
 
-    /// One profile for gs: byte-equal bytes (the profile hash, `research/23` §4.1) or both are the
-    /// built-in Lab.
+    /// One profile for gs: byte-equal bytes (the profile hash) or both are the built-in Lab.
+    ///
     pub fn same(&self, other: &Space) -> bool {
         match (&self.source, &other.source) {
             (Source::Bytes(a), Source::Bytes(b)) => a == b,
@@ -175,7 +175,7 @@ impl Space {
 }
 
 /// An lcms link in 16 bits: `HIGHRESPRECALC | BLACKPOINTCOMPENSATION`, the intent is a parameter;
-/// for one profile the identity (`research/23` §4.1).
+/// for one profile the identity.
 pub struct Link {
     transform: Option<Arc<ifpdf_icc::Transform>>,
     from: usize,
@@ -212,8 +212,8 @@ impl Link {
                 to,
             });
         }
-        // The parameters of the gs link (`research/23` §4.1) — the same as for the links of S1-15;
-        // BPC is turned off only by rollbacks.
+        //
+        //
         let options = ifpdf_icc::Options {
             black_point_compensation: bpc,
             ..crate::profiles::icc_options(intent, bpc)

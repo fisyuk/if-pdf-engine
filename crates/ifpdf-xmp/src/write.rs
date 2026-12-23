@@ -1,5 +1,5 @@
-//! A packet written anew from its model, model edits and the guard of losslessness
-//! (S1-60-P3b T105; S1-60 design, seam with S1-53, item 4).
+//! A packet written anew from its model, model edits and the guard of
+//! losslessness.
 //!
 //! - [`within_model`] parses a packet and refuses one whose model does not hold all of
 //!   it: a value cut at [`XMP_DEPTH`](crate::XMP_DEPTH), or input the model drops (a

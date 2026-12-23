@@ -1,6 +1,6 @@
 # Строки gs 10.08.0 (tiffsep, 72 dpi, ImageMask 1:1; бит 1 — краска K > 0)
-# для фикстур <имя>.ccitt. Порождает docs/tasks/S1-17/method/m_ccitt.py.
-# Поля: имя, /DecodeParms, прочее в словаре, ширина, высота, строки hex через пробел.
+# для фикстур <имя>.ccitt. Поля: имя, /DecodeParms, прочее в словаре, ширина, высота,
+# строки hex через пробел.
 K12	/K -1/Columns 32		32	8	ff000000 7fc00000 3ff00000 1fe00000 0ff80000 07fe0000 03fc0000 01ff0000
 K13	/K -1/BlackIs1 true/Columns 32		32	8	00ffffff 803fffff c00fffff e01fffff f007ffff f801ffff fc03ffff fe00ffff
 K14	/K 0/Columns 32		32	8	ff000000 7fc00000 3ff00000 1fe00000 0ff80000 07fe0000 03fc0000 01ff0000

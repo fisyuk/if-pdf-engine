@@ -1,4 +1,4 @@
-//! The object walk with the T41 classes (brief S1-53 P3a, 'Decision', items 1–5).
+//! The object walk with the T41 classes.
 //!
 //! One pass over the live numbers (the keys of the source and edit index in ascending order,
 //! filtered by `live_gen`): an object is read once, from it are taken the edges (references of the
@@ -7,18 +7,18 @@
 //! the page tree, the closures T, R, O, P, N and the filtering of candidates by class (T41,
 //! interpretation of 15930-7 §6.2).
 //!
-//! P3b (brief S1-53 P3b, items 1–5): the places of ExtGState, halftones, actions, pages and the
-//! colourants of the file are recorded in the pass ([`Spot`]); holders by place, indirect values by
-//! the snapshot and the filtering — after the pass ([`Gs`]).
+//! The places of ExtGState, halftones, actions, pages and the colourants of the file are recorded
+//! in the pass ([`Spot`]); holders by place, indirect values by the snapshot and the filtering —
+//! after the pass ([`Gs`]).
 //!
 //! The page tree, the placed annotations and the place values are read past reference chains, as
-//! the document model reads them (ISO 32000-2 §7.3.10; S1-142 P1, S1-144 P1): the catalog
-//! `/Pages`, a `/Kids` key and its items, a page's `/Annots` and its items, and every reference a
-//! rule follows after the pass (filters, soft masks, groups, alternates, file specifications, the
-//! `/EmbeddedFiles` tree, graphics state entries, §6.6 names, appearances) lead to the object at
-//! the chain's end ([`Document::follow`]); a finding there has that object as its holder. A chain
-//! that ends at an undefined object or cannot be walked leads to no object; a chain that loops
-//! makes its link an object that cannot be read.
+//! the document model reads them (ISO 32000-2 §7.3.10): the catalog `/Pages`, a `/Kids` key and
+//! its items, a page's `/Annots` and its items, and every reference a rule follows after the pass
+//! (filters, soft masks, groups, alternates, file specifications, the `/EmbeddedFiles` tree,
+//! graphics state entries, §6.6 names, appearances) lead to the object at the chain's end
+//! ([`Document::follow`]); a finding there has that object as its holder. A chain that ends at an
+//! undefined object or cannot be walked leads to no object; a chain that loops makes its link an
+//! object that cannot be read.
 use std::collections::{BTreeMap, BTreeSet};
 
 use ifpdf_conform::Part;
@@ -160,9 +160,9 @@ pub(crate) const FILTERS: [&[u8]; 8] = [
     b"JPXDecode",
 ];
 
-/// A stream filter allowed in `part`: X-4 — [`FILTERS`]; the old parts (bases PDF 1.3 and 1.4) —
-/// the same without `JBIG2Decode` (PDF 1.4, excluded by 15930-4 §6.5 and 15930-6 §6.5) and
-/// `JPXDecode` (PDF 1.5): brief P3v–P6, D1, T23.
+//
+//
+//
 pub(crate) fn filter_allowed(name: &[u8], old: bool) -> bool {
     FILTERS.contains(&name) && !(old && matches!(name, b"JBIG2Decode" | b"JPXDecode"))
 }
@@ -196,8 +196,8 @@ pub(crate) struct Found {
     pub text: String,
 }
 
-/// A leaf of the page tree (brief P3v–P6, A1): its object and the nodes above it, nearest first
-/// (for inherited `MediaBox` and `CropBox`).
+/// A leaf of the page tree: its object and the nodes above it, nearest first (for inherited
+/// `MediaBox` and `CropBox`).
 pub(crate) struct Leaf {
     pub id: ObjId,
     pub up: Vec<ObjId>,
@@ -224,13 +224,13 @@ pub(crate) struct Objects {
     pub not_name: Option<String>,
     /// The `/TransferFunction` of a halftone without a condition space (T43): the `unchecked` text.
     pub halftone_unknown: Option<String>,
-    /// Font and colorant names of 15930-7 §6.6 with a byte outside 33–126, in printing objects
-    /// (brief P3v–P6, C2).
+    /// Font and colorant names of 15930-7 §6.6 with a byte outside 33–126, in printing
+    /// objects.
     pub names: Vec<HeldName>,
     /// Names past [`HELD_BYTES`]: text of `unchecked` for both name rules.
     pub names_over: Option<String>,
     /// Objects that are §6.6 holders as a whole: an indirect name, array of names or `/Colorants`
-    /// dictionary (diff review P5+P6, D2).
+    /// dictionary.
     pub held_whole: BTreeSet<ObjId>,
     /// Image XObjects whose `/Filter` names `JPXDecode`, printing (§6.27).
     pub jpx: Vec<ObjId>,
@@ -278,7 +278,7 @@ enum Lite {
 
 /// The dictionary keys the snapshot holds. An object dictionary, the value of `/ExtGState` and a
 /// halftone also hold all keys with a reference or a dictionary: the ExtGState names, the `/AA`
-/// triggers and the component colourants cannot be listed (brief P3b, item 1).
+/// triggers and the component colourants cannot be listed.
 const KEPT: [&[u8]; 31] = [
     b"F",
     b"EF",
@@ -324,8 +324,8 @@ fn refs(object: &Object, out: &mut Vec<u32>) {
     }
 }
 
-/// A halftone: a dictionary or stream with `/HalftoneType` or `/Type /Halftone` (brief P3b, item
-/// 1).
+/// A halftone: a dictionary or stream with `/HalftoneType` or `/Type /Halftone`.
+///
 fn halftone(dict: &Dict) -> bool {
     dict.get(b"HalftoneType").is_some() || name(dict, b"Type") == Some(b"Halftone")
 }
@@ -485,7 +485,7 @@ struct Pending {
     value: Lite,
 }
 
-/// A P3b place recorded in the pass (brief P3b, item 1).
+/// A P3b place recorded in the pass.
 #[derive(Clone, Copy)]
 enum Role {
     /// The value of `/Resources` or `/DR`.
@@ -540,9 +540,9 @@ struct Pass {
     ceiling: bool,
     /// The target numbers of the edges before conversion to indices.
     raw_edges: Vec<Vec<u32>>,
-    /// Objects that are an indirect value of `/Sort` (brief P3v–P6, A6 (a)).
+    /// Objects that are an indirect value of `/Sort`.
     sorts: BTreeSet<u32>,
-    /// Names of §6.6 with a byte outside 33–126: holder, key path, name (brief P3v–P6, C2).
+    /// Names of §6.6 with a byte outside 33–126: holder, key path, name.
     held: Vec<(usize, String, Vec<u8>)>,
     /// Bytes of `held` (names and key paths), at most [`HELD_BYTES`] and one entry.
     held_bytes: usize,
@@ -555,9 +555,9 @@ struct Pass {
     /// Image XObjects whose `/Filter` names `JPXDecode`.
     jpx: Vec<usize>,
     /// The ends of the links, objects whose value is a reference, by the link's index: the index
-    /// of the object at the chain's end (ISO 32000-2 §7.3.10; S1-144 P1). A link whose chain
-    /// loops, ends at an undefined object or one of another generation, or cannot be walked has
-    /// no entry.
+    /// of the object at the chain's end (ISO 32000-2 §7.3.10). A link whose chain loops, ends at
+    /// an undefined object or one of another generation, or cannot be walked has no entry.
+    ///
     ends: BTreeMap<usize, usize>,
     /// A link's chain loops: the link is in `unread`.
     looped: bool,
@@ -609,7 +609,7 @@ impl<'p> Scan<'p> {
         }
     }
 
-    /// P3b places recognized by the dictionary itself and its keys (brief P3b, item 1).
+    /// P3b places recognized by the dictionary itself and its keys.
     fn spots(&mut self, dict: &Dict, path: &[Seg<'_>], stream: bool) {
         for key in [b"Resources".as_slice(), b"DR"] {
             if let Some(value) = dict.get(key) {
@@ -639,8 +639,8 @@ impl<'p> Scan<'p> {
             }
             return;
         }
-        // Brief P3v–P6, A6 (a): the value of `/Sort` (`/Type /CollectionSort`, PDF 1.7) is not an
-        // action; an indirect one is dropped after the pass.
+        // The value of `/Sort` (`/Type /CollectionSort`, PDF 1.7) is not an action; an indirect
+        // one is dropped after the pass.
         if let Some(Object::Ref(id)) = dict.get(b"Sort") {
             self.pass.sorts.insert(id.num);
         }
@@ -795,7 +795,7 @@ impl<'p> Scan<'p> {
         }
     }
 
-    /// The stream dictionary rules (brief P3a, item 5).
+    /// The stream dictionary rules.
     fn stream(&mut self, dict: &Dict) {
         let subtype = name(dict, b"Subtype");
         if let Some(file) = dict.get(b"F") {
@@ -879,8 +879,8 @@ impl<'p> Scan<'p> {
         }
     }
 
-    /// A name of §6.6 spelled in this object (brief P3v–P6, C2): kept only with a byte outside
-    /// 33–126, the only names either rule can find; `key` is built only then.
+    /// A name of §6.6 spelled in this object: kept only with a byte outside 33–126, the only
+    /// names either rule can find; `key` is built only then.
     fn hold(&mut self, key: impl FnOnce() -> String, name: &[u8]) {
         hold(self.pass, self.index, key, name);
     }
@@ -930,9 +930,9 @@ impl<'p> Scan<'p> {
     }
 }
 
-/// Most bytes of held §6.6 names, names and key paths together (security review 2026-12-06, S1-53
-/// P5+P6): the walk copies a key path per name, and a file can hold many names under long paths.
-/// Past it a name is counted, not held.
+/// Most bytes of held §6.6 names, names and key paths together: the walk copies a key path per
+/// name, and a file can hold many names under long paths. Past it a name is counted, not held.
+///
 const HELD_BYTES: usize = 16 << 20;
 
 /// Keep a §6.6 name with a byte outside 33–126 (an ASCII-printable name is UTF-8 and has
@@ -983,10 +983,10 @@ impl Pass {
     }
 
     /// The index of the object a reference to `num` leads to, past a reference chain as the
-    /// document model reads it (ISO 32000-2 §7.3.10; S1-142 P1, S1-144 P1): the object itself when
-    /// its value is no reference, else the object at the end of the chain ([`Pass::ends`]). None
-    /// for an undefined number, and for a chain that loops, ends at an undefined object or one of
-    /// another generation, or cannot be walked.
+    /// document model reads it (ISO 32000-2 §7.3.10): the object itself when its value is no
+    /// reference, else the object at the end of the chain ([`Pass::ends`]). None for an undefined
+    /// number, and for a chain that loops, ends at an undefined object or one of another
+    /// generation, or cannot be walked.
     fn target(&self, num: u32) -> Option<usize> {
         let index = self.index(num)?;
         if matches!(self.lite(index), Lite::Ref(_)) {
@@ -1558,8 +1558,8 @@ impl Objects {
             .map(|targets| targets.iter().filter_map(|num| pass.index(*num)).collect())
             .collect();
         pass.take_ends(doc);
-        // R holds the ends: a link is no level of an appearance (S1-144 P1). A link that leads to
-        // no object stays as it is, a dead end.
+        // R holds the ends: a link is no level of an appearance. A link that leads to no object
+        // stays as it is, a dead end.
         let ap_index: Vec<Vec<usize>> = pass
             .annots
             .iter()
@@ -1574,9 +1574,9 @@ impl Objects {
         for (annot, targets) in pass.annots.iter_mut().zip(ap_index) {
             annot.ap_index = targets;
         }
-        // Brief P3v–P6, C2: an indirect §6.6 name, array of names or `/Colorants` dictionary spells
-        // its names in its own body.
-        // A reference is taken to the object at its chain's end (S1-144 P1): the end is the holder.
+        // An indirect §6.6 name, array of names or `/Colorants` dictionary spells its names in its
+        // own body. A reference is taken to the object at its chain's end: the end is the holder.
+        //
         let mut refs: Vec<usize> = std::mem::take(&mut pass.held_refs)
             .into_iter()
             .filter_map(|num| pass.target(num))
@@ -1775,7 +1775,7 @@ fn finish(
             }
             if depth < 2 && pass.lite(index).dict() {
                 for &next in pass.edges.get(index).into_iter().flatten() {
-                    // An edge to a link goes to its end at the same depth (S1-144 P1).
+                    // An edge to a link goes to its end at the same depth.
                     let next = pass.ends.get(&next).copied().unwrap_or(next);
                     if best.get(next).is_some_and(|slot| depth + 1 < *slot) {
                         work.push((next, depth + 1));
@@ -1885,10 +1885,10 @@ fn finish(
     }
     let (mut candidates, not_name) = (resolve.candidates, resolve.not_name);
     candidates.extend(std::mem::take(&mut pass.candidates));
-    // P3b: holders by place (brief P3b, items 1–3, 5).
+    // P3b: holders by place.
     let mut gs = Gs::new(&pass, all);
     for spot in &pass.spots {
-        // Brief P3v–P6, A6 (a): an indirect value of `/Sort` is not an action.
+        // An indirect value of `/Sort` is not an action.
         let sort = matches!(spot.role, Role::Action)
             && spot.key.is_empty()
             && pass
@@ -1925,8 +1925,8 @@ fn finish(
         (Err(reason), true) => Some(format!("no GTS_PDFX intent: {reason}")),
         _ => None,
     };
-    // Brief P3v–P6, A6 (b): a direct value under a leaf's own `/Resources` is printing (T2), the
-    // leaf counts as P for that path.
+    // A direct value under a leaf's own `/Resources` is printing (T2), the leaf counts as P for
+    // that path.
     let own_resources = |candidate: &Candidate| {
         at(&leaf_mask, candidate.holder)
             && (candidate.key == "Resources" || candidate.key.starts_with("Resources/"))
@@ -2027,7 +2027,7 @@ fn finish(
 
 #[cfg(test)]
 thread_local! {
-    /// Parses of the snapshot of item 3 of brief P3b by number (check 5).
+    //
     static PARSED: std::cell::RefCell<BTreeMap<u32, usize>> =
         const { std::cell::RefCell::new(BTreeMap::new()) };
 }
@@ -2073,7 +2073,7 @@ fn shown(lite: &Lite) -> String {
     }
 }
 
-/// What to check on a value (brief P3b, items 2–3).
+/// What to check on a value.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Want {
     Blend,
@@ -2099,8 +2099,8 @@ enum Pos {
 
 struct Tone<'a> {
     lite: &'a Lite,
-    /// A set, not a list: a common component under S colourants is S places (diff review of P3b,
-    /// DD2).
+    /// A set, not a list: a common component under S colourants is S places.
+    ///
     places: BTreeSet<Pos>,
 }
 
@@ -2113,7 +2113,7 @@ enum Tf {
 }
 
 /// P3b after the pass: holders by place, indirect values by the snapshot — a common object is
-/// parsed once (brief P3b, items 1–3).
+/// parsed once.
 struct Gs<'a> {
     pass: &'a Pass,
     /// An old part: `/TR2` is forbidden with any value, `/Default` too (T20).
@@ -2224,8 +2224,8 @@ impl<'a> Gs<'a> {
             Want::ToneType => {
                 return match found {
                     Lite::Int(1 | 5) => Seen::Fine,
-                    // A real and anything else without a snapshot — not 'not a name' (diff review
-                    // of P3b, DD5).
+                    // A real and anything else without a snapshot — not 'not a name'.
+                    //
                     Lite::Other | Lite::Real(_) => Seen::Bad("not the integer 1 or 5".to_string()),
                     other => Seen::Bad(shown(other)),
                 };
@@ -2234,8 +2234,8 @@ impl<'a> Gs<'a> {
         let fine =
             |lite: &Lite| matches!(lite, Lite::Name(name) if names.contains(&name.as_slice()));
         match found {
-            // One pass (diff review of P3b, DD1): `items` — by ascending index, a skipped index is
-            // an element without a snapshot (not a name).
+            // One pass: `items` — by ascending index, a skipped index is an element without a
+            // snapshot (not a name).
             Lite::Array { len, items } if want == Want::Blend => {
                 let mut next = 0;
                 for (at, item) in items {
@@ -2510,8 +2510,8 @@ impl<'a> Gs<'a> {
 
     /// The halftone findings (6.13, T12) — after all the places and colourants of the file.
     /// `broken` — there is a broken or over-the-ceiling number: the colourant set is incomplete, a
-    /// `/Default` without a found non-primary colourant — no finding (brief P3b, item 5). The
-    /// result — holders with a key without a space.
+    /// `/Default` without a found non-primary colourant — no finding. The result — holders with a
+    /// key without a space.
     fn tones(&mut self, broken: bool, space: &Result<[u8; 4], String>) -> Vec<usize> {
         let primary: Option<&[&[u8]]> = space.as_ref().ok().and_then(|space| {
             PRIMARY
@@ -2705,9 +2705,9 @@ mod tests {
 
     #[test]
     fn shared_objects_parse_once() {
-        // Check 5 of brief P3b (rollback 15): a common `/ExtGState` 7 of three forms, a `/BM` 11 of
-        // three ExtGStates, a component 15 of three type 5 halftones under different colourants —
-        // the snapshot of each is parsed once, one finding per object.
+        // A common `/ExtGState` 7 of three forms, a `/BM` 11 of three ExtGStates, a component 15 of
+        // three type 5 halftones under different colourants — the snapshot of each is parsed once,
+        // one finding per object.
         let tone = "/HalftoneType 1 /Frequency 60 /Angle 0 /SpotFunction /Round";
         let form = |_| {
             "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << /ExtGState 7 0 R >> \

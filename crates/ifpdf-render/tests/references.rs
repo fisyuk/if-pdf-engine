@@ -1,6 +1,6 @@
-//! S1-245: a transparency value given by a reference paints as the direct one (ISO 32000-2
+//! A transparency value given by a reference paints as the direct one (ISO 32000-2
 //! §7.3.10), a key of an ExtGState that is null or refers to an undefined object as no key
-//! (§7.3.7). What gs does: `docs/tasks/S1-245/measurements.md`.
+//! (§7.3.7).
 mod common;
 
 use common::{Pdf, stream};
@@ -108,8 +108,8 @@ fn a_broken_item_of_a_blend_array() {
 }
 
 /// `/SMaskInData` of an image that is no JPX has no meaning (ISO 32000-2, Table 87), direct or by a
-/// reference; a JPX with it is left out, for its alpha is not read (S1-263 P5-2). Catches the page
-/// of the first refused with the second, and the second painted without its alpha and a word.
+/// reference; a JPX with it is left out, for its alpha is not read. Catches the page of the first
+/// refused with the second, and the second painted without its alpha and a word.
 #[test]
 fn smask_in_data_outside_jpx() {
     let of = |key: &str| {
@@ -140,8 +140,8 @@ fn smask_in_data_outside_jpx() {
         "/XObject << /X 5 0 R >>",
         &[&jpx, b"1"],
     );
-    // The JPX with it is left out (S1-263 P5-2: a kind the engine does not draw yet): one
-    // `unmodelled` record, the note naming the kind, the page as without the image.
+    // The JPX with it is left out (a kind the engine does not draw yet): one `unmodelled`
+    // record, the note naming the kind, the page as without the image.
     let doc = common::open(&drawn.bytes());
     let first = doc.page(1).expect("page 1").expect("page");
     let rendered = common::render(&doc, &first, &Options::new(72)).expect("the JPX left out");
@@ -166,8 +166,8 @@ fn smask_in_data_outside_jpx() {
 }
 
 /// A shading pattern whose ExtGState holds a null key, or is null itself, paints as without it, with
-/// the note that gs paints nothing. Catches a key refused (S1-263 P3-1: no key of a pattern's
-/// `/ExtGState` refuses) and the silent departure.
+/// the note that gs paints nothing. Catches a key refused (no key of a pattern's `/ExtGState`
+/// refuses) and the silent departure.
 #[test]
 fn a_null_key_in_the_state_of_a_shading_pattern() {
     let page_with = |state: &str| {
@@ -198,8 +198,8 @@ fn a_null_key_in_the_state_of_a_shading_pattern() {
         (plain.clone(), Vec::new())
     );
     // Object 5 refers to itself. A state that cannot be read gives no note and no refusal; a path
-    // key that cannot be read is not used by the shading (ISO 32000-2 11.6.7; S1-263 P3-1), so
-    // it paints as without it, no note.
+    // key that cannot be read is not used by the shading (ISO 32000-2 11.6.7), so it paints as
+    // without it, no note.
     assert_eq!(with("/ExtGState 5 0 R").1, [""; 0]);
     assert_eq!(with("/ExtGState << /LW 5 0 R >>"), (plain, Vec::new()));
 }

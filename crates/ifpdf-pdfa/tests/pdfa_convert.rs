@@ -1,4 +1,4 @@
-//! `convert` and `write` (S1-60 design, P4a/P4b "Checks P4a"; S1-60-P3b K8).
+//! `convert` and `write`.
 mod common;
 
 use std::collections::BTreeSet;
@@ -33,7 +33,7 @@ fn convert(
 }
 
 /// `Shall` rules of `part` not implemented yet (out of `DONE` by a rollback): they are `unchecked`
-/// on every file, so they alone keep R1 from the claim (S1-60 design, Principle (e)).
+/// on every file, so they alone keep R1 from the claim.
 fn pending(part: &'static Part) -> BTreeSet<&'static str> {
     RULES
         .iter()
@@ -94,9 +94,9 @@ fn packet_from_info_and_no_claim_without_write() {
     }
 }
 
-/// Refusals at any policy, before any edit: a part 4 target (S1-86, D8), PDF 2.0, a signed file
-/// (`/SigFlags` of the form dictionary, ISO 32000-1, 12.7.2; S1-60 T16) and a file that claims
-/// PDF/X (`/Info` `GTS_PDFXVersion`).
+/// Refusals at any policy, before any edit: a part 4 target, PDF 2.0, a signed file
+/// (`/SigFlags` of the form dictionary, ISO 32000-1, 12.7.2) and a file that claims PDF/X
+/// (`/Info` `GTS_PDFXVersion`).
 #[test]
 fn refusals_before_any_edit() {
     let input = common::minimal(None);
@@ -139,10 +139,10 @@ fn refusals_before_any_edit() {
     }
 }
 
-/// The earlier claim of another part or of another level is dropped with its warning (S1-60 design,
-/// Principle (z) step 3): `pdfa.part_changed` for a file that claimed part 1, `pdfa.level_changed`
-/// for one that claimed level A of the target part, never both; the document holds no claim until
-/// `write`.
+/// The earlier claim of another part or of another level is dropped with its warning:
+/// `pdfa.part_changed` for a file that claimed part 1, `pdfa.level_changed` for one that claimed
+/// level A of the target part, never both; the document holds no claim until `write`.
+///
 #[test]
 fn earlier_claims_are_dropped_with_a_warning() {
     for (digit, level, code, other) in [
@@ -209,7 +209,7 @@ fn converted_minimal(part: &'static Part) -> (Document, Converted) {
 
 /// `write` with the claim: the output conforms and claims the part once; while a rule is
 /// pending the re-check of the output cannot give `Conforms`, so the claim is dropped
-/// again and the error is `conform.writer` (S1-60 design, "API", `write`).
+/// again and the error is `conform.writer`.
 #[test]
 fn write_claims_only_a_conforming_output() {
     for part in [&A1B, &A2B, &A3B] {
@@ -236,8 +236,8 @@ fn write_claims_only_a_conforming_output() {
 
 /// `write` re-checks a claimed output whatever `convert` said: a `Converted` marked claimable by
 /// hand for a file that keeps violations gives `conform.writer`, and the claim `write` put into the
-/// packet is dropped again (S1-60 design, "API", `write`; Principle (e)). Does not depend on
-/// pending rules.
+/// packet is dropped again (Principle (e)). Does not depend on pending rules.
+///
 #[test]
 fn write_refuses_a_claim_the_output_does_not_hold() {
     let mut doc = open(&common::full());
@@ -265,9 +265,9 @@ fn xref_section(bytes: &[u8]) -> &[u8] {
     &bytes[digits.parse::<usize>().expect("offset")..]
 }
 
-/// Save options of `write` by part (S1-60 T22; design, "API"). An input with a cross-reference
-/// stream: part 1 gets a classic table (keyword `xref`, ISO 32000-1, 7.5.4), parts 2 and 3 keep the
-/// layout of the source. An object nothing refers to is in the input and in no output.
+/// Save options of `write` by part (design, "API"). An input with a cross-reference stream: part 1
+/// gets a classic table (keyword `xref`, ISO 32000-1, 7.5.4), parts 2 and 3 keep the layout of the
+/// source. An object nothing refers to is in the input and in no output.
 #[test]
 fn write_layout_by_part_and_no_unreachable_objects() {
     let compact = open(&common::minimal(None))
@@ -318,7 +318,7 @@ fn write_without_claim_is_deterministic() {
     assert!(report.claims.is_empty());
 }
 
-// K8 (S1-60-P3b): checks of P4a.
+// Checks of P4a.
 
 const PAGE: &[u8] = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] >>";
 
@@ -463,7 +463,7 @@ fn converted_outputs_pass_verapdf() {
             let converted = convert(&mut doc, part, Policy::Keep).expect("converts");
             let kept: BTreeSet<_> = converted.kept.iter().map(|item| item.rule).collect();
             assert_eq!(kept, pending(part), "{} {name}", part.name);
-            // Parts 2 and 3 only note an `/Info` mismatch (6.6.3, "should"; S1-60 T18).
+            // Parts 2 and 3 only note an `/Info` mismatch (6.6.3, "should").
             let fix = *name != "info_mismatch" || part.name == A1B.name;
             assert_eq!(!converted.fixed.is_empty(), fix, "{} {name}", part.name);
             let written =
@@ -732,11 +732,11 @@ fn own_output_converts_unchanged() {
     }
 }
 
-/// A signed input that already conforms and claims the part is refused like any signed input (S1-60
-/// T16; ruling of 2026-12-07 on diff review finding 5). The output of `write` converts unchanged
-/// (`own_output_converts_unchanged`); the same file with `/SigFlags 3` in its form dictionary (ISO
-/// 32000-1, 12.7.2) still conforms and claims the part, and `convert` gives `pdfa.signed` at every
-/// policy with the document untouched: a full write of it would break the signature.
+/// A signed input that already conforms and claims the part is refused like any signed input. The
+/// output of `write` converts unchanged (`own_output_converts_unchanged`); the same file with
+/// `/SigFlags 3` in its form dictionary (ISO 32000-1, 12.7.2) still conforms and claims the part,
+/// and `convert` gives `pdfa.signed` at every policy with the document untouched: a full write of
+/// it would break the signature.
 #[test]
 fn signed_conforming_input_is_refused() {
     use ifpdf_cos::{Dict, Name, Object, Put};
@@ -2795,8 +2795,8 @@ const ISO_COATED: &[u8] = include_bytes!("../../ifpdf-color/profiles/ISOcoated_v
 
 /// The `flatten` field (K10 step 2, T109): a part 1 page with a transparency group, with and
 /// without a soft `/CA` (rows of class `P:flatten`), under a CMYK `GTS_PDFA1` intent is refused
-/// under `Remove` without the field; with it the page is flattened (the group alone by `force`,
-/// S1-60 T12), R1 has no 6.4 finding, the claim holds and veraPDF accepts.
+/// under `Remove` without the field; with it the page is flattened (the group alone by
+/// `force`), R1 has no 6.4 finding, the claim holds and veraPDF accepts.
 #[test]
 fn flatten_field_converts_part_one_transparency() {
     use common::verapdf::verapdf_utc;
@@ -2883,10 +2883,10 @@ fn flattening(policy: Policy) -> PdfaTarget {
     }
 }
 
-/// S1-246: a transparency key of a state or an image is judged at the end of its references, as
-/// `ifpdf-flatten` reads it: 1, `/Normal`, `/None`, a null behind two and a ring are no violation of
-/// part 1, and the claim holds. A transparent value behind two is one, and flattening removes it.
-/// Catches a claim lost for a neutral value that flattening leaves as it is written.
+/// A transparency key of a state or an image is judged at the end of its references, as
+/// `ifpdf-flatten` reads it: 1, `/Normal`, `/None`, a null behind two and a ring are no violation
+/// of part 1, and the claim holds. A transparent value behind two is one, and flattening removes
+/// it. Catches a claim lost for a neutral value that flattening leaves as it is written.
 #[test]
 fn transparency_keys_behind_two_references() {
     let input = |alpha: &str| {
@@ -2937,9 +2937,9 @@ fn transparency_keys_behind_two_references() {
     );
 }
 
-/// S1-246: a `/Group` behind two references, its `/S` by a reference, is the group of a form and of a
-/// page: a violation of part 1, which flattening removes. Catches a claim written for a file that
-/// keeps the group, and a page with a group that is not flattened.
+/// A `/Group` behind two references, its `/S` by a reference, is the group of a form and of a page:
+/// a violation of part 1, which flattening removes. Catches a claim written for a file that keeps
+/// the group, and a page with a group that is not flattened.
 #[test]
 fn a_group_behind_two_references() {
     for (name, page, form) in [("form", "", "/Group 7 0 R"), ("page", "/Group 7 0 R", "")] {
@@ -2970,7 +2970,7 @@ fn a_group_behind_two_references() {
     }
 }
 
-/// S1-246: an XObject whose `/Subtype` is behind references is the form or the image it names: its
+/// An XObject whose `/Subtype` is behind references is the form or the image it names: its
 /// `/Group` and its `/SMask` are violations of part 1, which flattening removes. Catches a claim
 /// written for a file whose XObject the check did not look at.
 #[test]
@@ -3006,11 +3006,11 @@ fn a_subtype_by_references_names_the_xobject() {
     }
 }
 
-/// The channel cap of the `flatten` field (T109; diff review finding 7): the raster of a
-/// part 1 page gets at most 8 channels whatever `max_channels` the caller gives (here 32).
-/// The same translucent page with four spot inks (4 process + 4 = 8 channels) is flattened;
-/// with a fifth ink (9) the field is refused as `pdfa.field` with the reason of
-/// `ifpdf-flatten`, `flatten.spots`.
+/// The channel cap of the `flatten` field (T109): the raster of a part 1 page gets at most
+/// 8 channels whatever `max_channels` the caller gives (here 32). The same translucent page
+/// with four spot inks (4 process + 4 = 8 channels) is flattened; with a fifth ink (9) the
+/// field is refused as `pdfa.field` with the reason of `ifpdf-flatten`, `flatten.spots`.
+///
 #[test]
 fn flatten_field_caps_part_one_channels() {
     let page = |inks: usize| {
@@ -3573,9 +3573,9 @@ fn part_one_attachment_and_opacity_annotations_are_removed() {
     assert!(failed.is_empty(), "{failed:?}");
 }
 
-/// An annotation two pages list (second diff review, finding 4 (a)): under `Remove` it
-/// leaves the `/Annots` of both pages and counts as one removed annotation; the other
-/// annotation of page 1 stays and the claim holds.
+/// An annotation two pages list: under `Remove` it leaves the `/Annots` of both pages
+/// and counts as one removed annotation; the other annotation of page 1 stays and the
+/// claim holds.
 #[test]
 fn shared_annotation_leaves_every_page() {
     use ifpdf_cos::{ObjId, Object};
@@ -3626,15 +3626,15 @@ fn shared_annotation_leaves_every_page() {
     }
 }
 
-/// The notes of the form edits (second diff review, finding 4 (b)): the only widget (5) of
-/// the only field (6) has no `/AP`; under `Remove` the widget, the field node and
-/// `/AcroForm` each get a `pdfa.removed` note and `/AcroForm` leaves the catalog. The
-/// `annots.xfa` warning of `unlink` is passed on with its code exactly when the form that
-/// leaves holds `/XFA`.
+/// The notes of the form edits: the only widget (5) of the only field (6) has no `/AP`;
+/// under `Remove` the widget, the field node and `/AcroForm` each get a `pdfa.removed`
+/// note and `/AcroForm` leaves the catalog. The `annots.xfa` warning of `unlink` is passed
+/// on with its code exactly when the form that leaves holds `/XFA`.
+///
 #[test]
 fn removed_fields_and_form_are_noted() {
     // `/XFA` as an array of packets: `unlink` gives no warning for `/XFA` written as one
-    // stream (`For QUEUE` of `result.md`).
+    // stream.
     for (case, form, xfa) in [
         ("plain", "", false),
         ("xfa", " /XFA [(template) 7 0 R]", true),
@@ -3681,10 +3681,10 @@ fn removed_fields_and_form_are_noted() {
     }
 }
 
-/// Part 1, `/CA` of an annotation and the `flatten` field (second diff review, finding 4
-/// (c)): without the field the annotation is removed (row 38); with the field the rule is
-/// left to it: the annotation stays in `/Annots`, no annotation is removed, R1 has no
-/// 6.5.3-1, the claim holds and veraPDF accepts the output.
+/// Part 1, `/CA` of an annotation and the `flatten` field: without the field the
+/// annotation is removed (row 38); with the field the rule is left to it: the annotation
+/// stays in `/Annots`, no annotation is removed, R1 has no 6.5.3-1, the claim holds and
+/// veraPDF accepts the output.
 #[test]
 fn flatten_field_keeps_the_part_one_opacity_annotation() {
     use common::verapdf::verapdf_utc;
@@ -3757,12 +3757,12 @@ fn flatten_field_keeps_the_part_one_opacity_annotation() {
     assert!(failed.is_empty(), "{failed:?}");
 }
 
-/// What a removed annotation takes along by `/Popup` (second diff review, finding 4 (d),
-/// (e)): only a listed annotation of subtype `Popup`, and only from a markup annotation.
-/// The hidden `Square` 5 names the good `Square` 6 (listed, not a popup); the hidden
-/// `Square` 7 names the `Popup` 10 no page lists; the hidden `Popup` 8 names the good
-/// listed `Popup` 11. Under `Remove` exactly the annotations R0 names are removed and
-/// noted; 6 and 11 stay with their dictionaries, 10 is not reported.
+/// What a removed annotation takes along by `/Popup`: only a listed annotation of
+/// subtype `Popup`, and only from a markup annotation. The hidden `Square` 5 names the
+/// good `Square` 6 (listed, not a popup); the hidden `Square` 7 names the `Popup` 10 no
+/// page lists; the hidden `Popup` 8 names the good listed `Popup` 11. Under `Remove`
+/// exactly the annotations R0 names are removed and noted; 6 and 11 stay with their
+/// dictionaries, 10 is not reported.
 #[test]
 fn popup_is_taken_along_only_as_a_listed_popup_of_a_markup_annotation() {
     use ifpdf_cos::{ObjId, Object};
@@ -3823,8 +3823,8 @@ fn popup_is_taken_along_only_as_a_listed_popup_of_a_markup_annotation() {
     }
 }
 
-/// E4 input (S1-86): a tagged page without content (`/MarkInfo`, structure tree root 4 over
-/// a `/Document` element 5) and no XMP, a level B violation `Fix` repairs; `tree` false
+/// E4 input: a tagged page without content (`/MarkInfo`, structure tree root 4 over a
+/// `/Document` element 5) and no XMP, a level B violation `Fix` repairs; `tree` false
 /// leaves `/StructTreeRoot` out of the catalog.
 fn tagged_input(tree: bool) -> Vec<u8> {
     let root = if tree { "/StructTreeRoot 4 0 R" } else { "" };

@@ -1,6 +1,6 @@
 //! A segment piece: a polygon with a start and an end (§7.1), line caps (§6), joins and the miter
 //! limit (§7.2, §7.4), the contour 'under the join' (§7.3). The points are `fixed` in `i64`, the
-//! products — exactly in `i128` or in `f64`, as in the text (brief R3, R13).
+//! products — exactly in `i128` or in `f64`, as in the text.
 
 use super::geom::{Matrix, P, add, fma, neg, sub, trunc};
 use super::{Cap, Join, STROKE_WIDTH};
@@ -109,15 +109,15 @@ impl Outline {
         })
     }
 
-    /// A piece corner beyond the gs working range ±2²³ px (brief R13).
+    /// A piece corner beyond the gs working range ±2²³ px.
     pub(crate) fn beyond(&self) -> bool {
         let limit = (FIXED_LIMIT * 256.0) as i64;
         self.points()
             .any(|(x, y)| !(-limit..limit).contains(&x) || !(-limit..limit).contains(&y))
     }
 
-    /// The fill edges of a piece before it (R14): the subpath points with closing, arcs — by the
-    /// division count of `research/21` §3.2 by exact sampling.
+    //
+    //
     pub(crate) fn edges(&self, tolerance: i64) -> u64 {
         let limit = (FIXED_LIMIT * 256.0) as i64;
         let mut total: u64 = 0;
@@ -577,8 +577,8 @@ mod tests {
         }
     }
 
-    /// Security review, item 3: extreme points and widths (up to ±2⁶³), almost parallel edges — no
-    /// panic, also in debug; the result is a piece or the `stroke_width` limit.
+    /// Extreme points and widths (up to ±2⁶³), almost parallel edges — no panic, also in debug;
+    /// the result is a piece or the `stroke_width` limit.
     #[test]
     fn extreme_points_do_not_overflow() {
         let m = Matrix::new(&[1.0, 0.0, 0.0, -1.0, 0.0, 100.0]);

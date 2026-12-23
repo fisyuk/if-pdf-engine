@@ -1,7 +1,7 @@
-//! `pdfwrite`, base (brief S1-47, P2, R8, 'Seam with S1-52'): a copy without keys,
-//! the unreachable — path (A), base keys, default values, 'not ready', refusals,
-//! conditions on the file, without pages, a broken input, stdout, `%d`, version and write layout.
-//! Without gs: the check against gs is `pdfwrite_gs.rs`.
+//! `pdfwrite`, base: a copy without keys, the unreachable — path (A), base keys, default values,
+//! 'not ready', refusals, conditions on the file, without pages, a broken input, stdout, `%d`,
+//! version and write layout. Without gs: the check against gs is `pdfwrite_gs.rs`.
+//!
 
 mod common;
 
@@ -271,17 +271,17 @@ fn aa_goes_to(
     }
 }
 
-/// A merge (diff review P2, decisions 2 and 3; re-review P2, decision 1): the named destinations of
-/// the links of the second input — `/Dest`, `/A`, `/AA` of a link and `/AA` of a page — made
-/// explicit onto its own pages (in `nav.pdf` the names coincide, as in LaTeX documents); the links
-/// of the first input — by names through its tree; the outline of the second input is not
-/// transferred — `Warning: pdfwrite.outline_dropped`; `transfer.named_dest` is not printed. No name
-/// in the input — the destination is removed, `Warning: pdfwrite.named_dest` with a count; a name
-/// outside `/Dest`, `/A`, `/AA` (a private link key) stays — `Warning: pdfwrite.named_dest` with
-/// the number of the left ones. Rollbacks: without expansion — a link of the second input leads
-/// through the name of the first, the test is red; without `/AA` in the expansion — the `/AA` of
-/// the page and of links lead through the names of the first input, red; without the warning about
-/// the left ones — red; without the outline warning — red.
+/// A merge: the named destinations of the links of the second input — `/Dest`, `/A`, `/AA` of a
+/// link and `/AA` of a page — made explicit onto its own pages (in `nav.pdf` the names coincide, as
+/// in LaTeX documents); the links of the first input — by names through its tree; the outline of
+/// the second input is not transferred — `Warning: pdfwrite.outline_dropped`; `transfer.named_dest`
+/// is not printed. No name in the input — the destination is removed, `Warning:
+/// pdfwrite.named_dest` with a count; a name outside `/Dest`, `/A`, `/AA` (a private link key)
+/// stays — `Warning: pdfwrite.named_dest` with the number of the left ones. Rollbacks: without
+/// expansion — a link of the second input leads through the name of the first, the test is red;
+/// without `/AA` in the expansion — the `/AA` of the page and of links lead through the names of
+/// the first input, red; without the warning about the left ones — red; without the outline warning
+/// — red.
 #[test]
 fn merge_named_destinations() {
     let d = dir("pw-named");
@@ -391,9 +391,9 @@ fn merge_named_destinations() {
 
 /// Page selection, a permutation by repeating an input, `%d`, stdout: the number and order of pages
 /// (by size), the render of the output pages equals the render of the same pages of the input. A
-/// `-sPageList` past the page count (brief S1-126, D1, D2; `s1126_down`): the numbers past it are
-/// skipped; an open item walking down repeats or precedes a page, written as a second piece of the
-/// input, which brings no `pdfwrite.outline_dropped` of the first input's own outline.
+/// `-sPageList` past the page count (`s1126_down`): the numbers past it are skipped; an open item
+/// walking down repeats or precedes a page, written as a second piece of the input, which brings no
+/// `pdfwrite.outline_dropped` of the first input's own outline.
 #[test]
 fn pages_order_and_render() {
     let d = dir("pw-pages");
@@ -506,7 +506,7 @@ fn use_box() {
             "rot.pdf",
             boxes_pdf("0 0 200 200", "/TrimBox [20 20 180 100] /Rotate 90"),
         ),
-        // A TrimBox of zero area — as if there were no box (measurement `method/s147_p2_boxes.py`).
+        // A TrimBox of zero area — as if there were no box.
         (
             "zerotrim.pdf",
             boxes_pdf(
@@ -699,8 +699,8 @@ fn defaults_are_no_switch() {
     }
 }
 
-/// Every 'not ready' key — code 1, no file, the text by owner ('Seam with S1-52',
-/// item 6). Rollback: `plan::check` that skips the key silently — code 0, the test is red.
+/// Every 'not ready' key — code 1, no file, the text by owner. Rollback: `plan::check`
+/// that skips the key silently — code 0, the test is red.
 #[test]
 fn not_ready() {
     let d = dir("pw-not-ready");
@@ -720,15 +720,15 @@ fn not_ready() {
                 format!("Error: switch.not_ready: {switch}: {}\n", key.hint),
                 "{switch}"
             );
-            if key.owner.starts_with("S1-52") {
+            if key.owner == "cmyk" {
                 assert_eq!(key.hint, TRANSFORM_NOT_READY, "{switch}");
             }
             assert!(!d.join("o.pdf").exists(), "{switch}: the file is written");
             tried += 1;
         }
     }
-    // S1-52 'P1d–P3' made `-sColorConversionStrategy=CMYK`, `-dPreserveSeparation=false`
-    // and `-dPreserveDeviceN=false` ready (`tests/pdfwrite_transform.rs`): the set is empty.
+    // The set is empty.
+    //
     assert_eq!(tried, 0);
 }
 
@@ -737,9 +737,9 @@ fn not_ready() {
 fn refused() {
     let d = dir("pw-refused");
     write(&d, "one.pdf", &pdf(&["0 0 0 1 k 0 0 9 9 re f"]));
-    // Ruling 3 of S1-56, item 1: `-dDownsampleColorImages=true` and
-    // `-dAutoFilterColorImages=false` without `/FlateEncode` are executed by S1-56
-    // (`tests/pdfwrite_images.rs`), their refusals are removed from here.
+    //
+    //
+    //
     let cases: [(&str, &str); 17] = [
         ("-dFIXEDMEDIA", "clipping the content"),
         ("-dFIXEDMEDIA=false", "clipping the content"),
@@ -754,7 +754,10 @@ fn refused() {
         ("-dPDFXBleedBoxToTrimBoxOffset=1", "setdistillerparams"),
         ("-dCompatibilityLevel=1.45", "this value is not supported"),
         ("-dPDFA=4", "-dPDFA takes 1, 2, 3, true, false or no value"),
-        ("-dHaveTransparency=false", "engine queue"),
+        (
+            "-dHaveTransparency=false",
+            "not supported yet: transparency flattening",
+        ),
         (
             "-sColorConversionStrategy=/CMYK",
             "this value is not supported",
@@ -777,7 +780,7 @@ fn refused() {
         );
         assert!(!d.join("o.pdf").exists(), "{switch}");
     }
-    // Together with `/FlateEncode` — no action (the S1-52 table).
+    // Together with `/FlateEncode` — no action.
     let r = pdfwrite(
         &d,
         &[
@@ -789,10 +792,10 @@ fn refused() {
         ],
     );
     assert_eq!(r.code, 0, "{}", r.err);
-    // 'The last value `/DCTEncode` is a refusal' removed (ruling 3 of S1-56,
-    // item 1): `/DCTEncode` is executed by S1-56.
+    //
+    //
     std::fs::remove_file(d.join("o.pdf")).expect("remove");
-    // A level below the document lowers it (brief S1-88, D2): PDF 1.4 written.
+    // A level below the document lowers it: PDF 1.4 written.
     let r = pdfwrite(
         &d,
         &["-dCompatibilityLevel=1.4", "-o", "{d}/o.pdf", "{d}/one.pdf"],
@@ -801,7 +804,7 @@ fn refused() {
     let out = std::fs::read(d.join("o.pdf")).expect("output");
     assert!(out.starts_with(b"%PDF-1.4"));
     std::fs::remove_file(d.join("o.pdf")).expect("remove");
-    // The same under -dPDFA (diff review P1, 2): PDF 1.5 written.
+    // The same under -dPDFA: PDF 1.5 written.
     let r = pdfwrite(
         &d,
         &[
@@ -826,11 +829,11 @@ fn refused() {
     assert!(!d.join("o.pdf").exists());
 }
 
-/// Conditions on the selected pages (the S1-52 table): `/HT` — a refusal; without it — code 0.
-/// Annotation keys (S1-57 P3, R5) — code 0: a printable widget with an appearance is stamped
-/// (`/Widget` is not in the output, S1-57 `measurements.md` §1 item 1), `/AcroForm` is removed (§3
-/// item 6). A non-embedded font with embedding keys — code 0: the font is embedded (S1-58 P3;
-/// checks — `pdfwrite_embed.rs`).
+/// Conditions on the selected pages: `/HT` — a refusal; without it — code 0. Annotation keys —
+/// code 0: a printable widget with an appearance is stamped (`/Widget` is not in the output),
+/// `/AcroForm` is removed (§3 item 6). A non-embedded font with embedding keys — code 0: the font
+/// is embedded (checks — `pdfwrite_embed.rs`).
+///
 #[test]
 fn file_conditions() {
     let d = dir("pw-cond");
@@ -932,11 +935,11 @@ fn file_conditions() {
     assert_eq!(r.code, 0, "{}", r.err);
 }
 
-/// The `/HT` condition on a chain of nested forms (diff review P2, item 1): `/HT` is in the last
-/// form. 3 forms — a refusal with `/HT`; 10,000 — `pdf.limit` (the nesting limit of the
-/// interpreter), code 1, not an abnormal exit; without a key — a copy, code 0. The binary as a
-/// separate process: a stack overflow would give code 134, not a crash of the test suite. Rollback:
-/// the recursive walk (before the edit) — code 134, the test is red.
+/// The `/HT` condition on a chain of nested forms: `/HT` is in the last form. 3 forms — a refusal
+/// with `/HT`; 10,000 — `pdf.limit` (the nesting limit of the interpreter), code 1, not an abnormal
+/// exit; without a key — a copy, code 0. The binary as a separate process: a stack overflow would
+/// give code 134, not a crash of the test suite. Rollback: the recursive walk (before the edit) —
+/// code 134, the test is red.
 #[test]
 fn halftone_deep_forms() {
     let d = dir("pw-ht-deep");
@@ -987,8 +990,8 @@ fn halftone_deep_forms() {
 
 /// Without pages (`FirstPage > LastPage`, `FirstPage` past the end, without inputs, every
 /// `PageList` number past the end; with `%d` and without) — code 1 `pages.none`, no file; the
-/// skipped `PageList` numbers print their `pages.not_found` warning before the error (brief
-/// S1-126, D2); a broken or missing input among several — code 1, no file.
+/// skipped `PageList` numbers print their `pages.not_found` warning before the error; a
+/// broken or missing input among several — code 1, no file.
 #[test]
 fn nothing_written() {
     let d = dir("pw-none");
@@ -1207,8 +1210,8 @@ fn table_complete() {
     for name in PDFWRITE_KEYS {
         assert!(named.contains(name), "{name}: no pdfwrite line");
     }
-    // Row values in words, without Rust debug printing; `-sstdout` (diff review P2,
-    // item 11).
+    // Row values in words, without Rust debug printing; `-sstdout`.
+    //
     for debug in [
         "Bool(", "Name(", "Names(", "Int(", "Ints(", "Levels(", "Range(", "Whole]",
     ] {
@@ -1253,10 +1256,10 @@ fn classic(objects: &[(u32, String)], trailer: &str) -> Vec<u8> {
     out
 }
 
-/// S1-119 `rp_<attr>_p<N>` (`tree` of `s1119_gen.py`): page 3 stands in the `/Kids` of the nodes 11
-/// and 12 under the root 2: the root keys `root`, the node keys `n11` and `n12`, the page keys
-/// `page`, the content `content`; 5 and 6 are forms named `/LL` and `/UR`; the catalog keys
-/// `catalog`, the document information 7 with the keys `info`, the output intent 8.
+/// Page 3 stands in the `/Kids` of the nodes 11 and 12 under the root 2: the root keys `root`, the
+/// node keys `n11` and `n12`, the page keys `page`, the content `content`; 5 and 6 are forms named
+/// `/LL` and `/UR`; the catalog keys `catalog`, the document information 7 with the keys `info`,
+/// the output intent 8.
 fn repeated(root: &str, n11: &str, n12: &str, page: &str, content: &str, claim: bool) -> Vec<u8> {
     let node =
         |keys: &str| format!("<< /Type /Pages /Parent 2 0 R /Kids [3 0 R] /Count 1 {keys} >>");
@@ -1330,9 +1333,9 @@ fn written(bytes: &[u8]) -> Vec<((f64, f64), Option<String>)> {
         .collect()
 }
 
-/// S1-134 T3 (D1, D3): a page object standing more than once with differing values is written as
-/// one page per occurrence with the values of the run of the input's selection: all pages, a page
-/// range, `%d`; the edits come after the claims guard starts.
+/// A page object standing more than once with differing values is written as one page per
+/// occurrence with the values of the run of the input's selection: all pages, a page range, `%d`;
+/// the edits come after the claims guard starts.
 #[test]
 fn repeated_pages_written_by_the_run() {
     const WIDE: (f64, f64) = (100.0, 60.0);
@@ -1396,7 +1399,7 @@ fn repeated_pages_written_by_the_run() {
 }
 
 /// An object stream 7 with the member 10 `member` (unfiltered) and a cross-reference stream, with
-/// the bodies `objects` (S1-122 `nr_os`, S1-125 `two_os` of `s1125_gen.py`).
+/// the bodies `objects`.
 fn with_member(objects: &[(u32, String)], member: &str) -> Vec<u8> {
     let header = "10 0 ";
     let mut bodies = objects.to_vec();
@@ -1463,9 +1466,9 @@ fn member_pages(catalog: &str, own: &str, more: &[(u32, &str)]) -> Vec<(u32, Str
     objects
 }
 
-/// S1-134 T4 (D4): a member whose value is a single reference, referred to only from page boxes,
-/// `/Rotate`, `/UserUnit` or a box item of a page tree object, is written as the integer it
-/// refers to, with one note; a reference from elsewhere keeps the refusal.
+/// A member whose value is a single reference, referred to only from page boxes, `/Rotate`,
+/// `/UserUnit` or a box item of a page tree object, is written as the integer it refers to, with
+/// one note; a reference from elsewhere keeps the refusal.
 #[test]
 fn single_reference_members_written_as_integers() {
     let d = dir("pw-members");
@@ -1497,9 +1500,9 @@ fn single_reference_members_written_as_integers() {
     let mut root = member_pages("", "", &[(11, "[0 0 50 100]")]);
     root[1].1 = "<< /Type /Pages /Kids [3 0 R 12 0 R] /Count 2 /MediaBox 10 0 R >>".to_owned();
     write(&d, "nr_os_root.pdf", &with_member(&root, "11 0 R"));
-    // S1-157 T4 (D3): the member at the end of a chain 20 -> 10 from page 12's `/MediaBox`
-    // (`cos_mb`) and from node 11's, which the page 3 under the nodes 11 and 12 takes (`rp_os1`).
-    // Catches the chain end refused, or the link 20 counted as a reference from elsewhere.
+    // The member at the end of a chain 20 -> 10 from page 12's `/MediaBox` (`cos_mb`) and from
+    // node 11's, which the page 3 under the nodes 11 and 12 takes (`rp_os1`). Catches the chain
+    // end refused, or the link 20 counted as a reference from elsewhere.
     let chain = [(20, "10 0 R"), (21, "[0 0 50 100]")];
     let cos_mb = member_pages("", "/MediaBox 20 0 R", &chain);
     write(&d, "cos_mb.pdf", &with_member(&cos_mb, "21 0 R"));
@@ -1571,9 +1574,9 @@ fn single_reference_members_written_as_integers() {
         r.err
     );
     assert!(!d.join("x.pdf").exists());
-    // S1-157 D1 (d): `os_kid` (S1-125), the root item 10 a single-reference member (to page 12),
-    // skipped at open. The item is dropped and the write leaves out the unreachable, so object 10
-    // is not read (copied, it refuses as `nr_os_x` does): one page, no skipped item written.
+    // `os_kid`, the root item 10 a single-reference member (to page 12), skipped at open. The
+    // item is dropped and the write leaves out the unreachable, so object 10 is not read (copied,
+    // it refuses as `nr_os_x` does): one page, no skipped item written.
     let mut os_kid = member_pages("", "", &[]);
     os_kid[1].1 =
         "<< /Type /Pages /Kids [3 0 R 10 0 R] /Count 2 /MediaBox [0 0 80 80] >>".to_owned();
@@ -1585,12 +1588,12 @@ fn single_reference_members_written_as_integers() {
     assert!(doc.null_kids().is_empty());
 }
 
-/// S1-180 P2 T5 W1 (D4, `s1157_p2` `cos_bleed`, `cos_anc_rot90`, `cos_rot90`, `s1180_box`
-/// `box_cos_ci_anc`, `box_cos_bi`): a member at the end of a chain from page 12's `/BleedBox`, from
-/// the root's `/Rotate` or from an item of the root's `/CropBox` is written as the integer N, the
-/// written page read with the rotation and crop the gs reading gives the input; a chain from the
-/// page's own `/Rotate` or own `/BleedBox` item keeps the refusal. Catches `CHAINED` not widened,
-/// the node chains not walked, and the page's own chains written.
+/// A member at the end of a chain from page 12's `/BleedBox`, from the root's `/Rotate` or from an
+/// item of the root's `/CropBox` is written as the integer N, the written page read with the
+/// rotation and crop the gs reading gives the input; a chain from the page's own `/Rotate` or own
+/// `/BleedBox` item keeps the refusal. Catches `CHAINED` not widened, the node chains not walked,
+/// and the page's own chains written.
+///
 #[test]
 fn chained_box_and_node_members_written_as_integers() {
     let d = dir("pw-chained-members");
@@ -1677,9 +1680,9 @@ fn chained_box_and_node_members_written_as_integers() {
     }
 }
 
-/// S1-143 T1 (D3): `rp_rot_same` (S1-119), page object 3 under the nodes 11 and 12 with equal
-/// values, page 2 selected: the occurrence under node 11 leaves, object 3 stays and its kept
-/// occurrence is written (gs writes the page, `s1143_pw` `pw2`).
+/// `rp_rot_same`, page object 3 under the nodes 11 and 12 with equal values, page 2 selected:
+/// the occurrence under node 11 leaves, object 3 stays and its kept occurrence is written (gs
+/// writes the page, `s1143_pw` `pw2`).
 #[test]
 fn an_equal_repeat_under_a_selection_is_written() {
     let d = dir("pw-equal-repeat");
@@ -1699,11 +1702,11 @@ fn an_equal_repeat_under_a_selection_is_written() {
     assert_eq!(doc.page(1).expect("a page").expect("reads").rotate(), 90);
 }
 
-/// S1-143 T2 (D1, D2): page 2 of the S1-125 `mt_arr3` shape (`bc_mb3` of `s1143_gen.py`) has
-/// `/MediaBox [0 0 50]`, against ISO 32000-2 §7.9.5 (a rectangle is an array of four numbers).
 /// Written, it stops the run, naming page 2, and no file is written (gs exits 1 after writing
 /// page 1). A page outside the selection is not read: page 1 alone is written (gs exits 0,
 /// `s1143_pw`).
+///
+///
 #[test]
 fn box_of_other_count_stops_pdfwrite() {
     let d = dir("pw-box-count");
@@ -1739,9 +1742,9 @@ fn box_of_other_count_stops_pdfwrite() {
     assert_eq!(open(&read(&d, "one.pdf")).page_count(), 1);
 }
 
-/// T2 (b), S1-157 D1 (d): a page selection of a tree with a skipped `/Kids` item (the
-/// `kids_nest_last` shape: a `null` last in a node under the root, two pages): the items are
-/// dropped before `remove_pages`, which refuses a tree that holds them (D1 (b)).
+/// A page selection of a tree with a skipped `/Kids` item (the `kids_nest_last` shape: a
+/// `null` last in a node under the root, two pages): the items are dropped before
+/// `remove_pages`, which refuses a tree that holds them (D1 (b)).
 #[test]
 fn pdfwrite_selects_pages_of_a_tree_with_null_kids() {
     let d = dir("pw-null-kids");

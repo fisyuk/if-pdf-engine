@@ -1,7 +1,7 @@
 //! The context pass (T9): the interpreter over all calls of all pages; for each colour-setting
 //! place — a set of written results (identical bytes are no conflict), resource entries,
-//! `/Default*` uses, masks (T6), overprint (T5) and refusals. The parts that S1-54 Ch2 calls are
-//! separate `pub(crate)` functions.
+//! `/Default*` uses, masks (T6), overprint (T5) and refusals.
+//!
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -39,8 +39,8 @@ impl ResDict {
 pub(crate) type ResEntry = (ResDict, Name);
 
 /// The dictionary a direct `/Pattern` or `/Shading` entry is written in: the object the
-/// edit goes to (security review 2026-12-06). An indirect subdictionary is one place
-/// whatever resource dictionaries name it, so contexts, masks and writes meet at its number.
+/// edit goes to. An indirect subdictionary is one place whatever resource dictionaries name
+/// it, so contexts, masks and writes meet at its number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum EntryDict {
     /// The subdictionary is written in this resource dictionary.
@@ -68,9 +68,9 @@ pub(crate) enum ShadingAt {
     },
 }
 
-/// What a refusal lifted by `Plan::keep_unconverted` leaves as written (S1-263 P6-2; the
-/// design table T1–T21): the unit that keeps the object's meaning. A unit is not converted, and
-/// everything it reaches keeps its bytes (principle 1).
+/// What a refusal lifted by `Plan::keep_unconverted` leaves as written (the design table
+/// T1–T21): the unit that keeps the object's meaning. A unit is not converted, and everything
+/// it reaches keeps its bytes (principle 1).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Unit {
     /// A content stream by number: a form, a pattern cell, a glyph, an appearance, a
@@ -201,19 +201,19 @@ impl Place {
     }
 }
 
-/// Paintings of a colour-setting place under the T5 rule at `Visible` (brief P1v, item 4): DeviceN
-/// wrappers — (an insertion before, a return after, the dictionary of the painting's names).
+/// Paintings of a colour-setting place under the T5 rule at `Visible`: DeviceN wrappers — (an
+/// insertion before, a return after, the dictionary of the painting's names).
 #[derive(Clone, Debug, Default)]
 pub(crate) struct DnUse {
     pub wraps: BTreeSet<(Pos, Pos, Option<ResDict>)>,
 }
 
-/// Paths of paintings up to the position of the DeviceN wrapper (diff review of P1v, D1): the
-/// painting's colour setting (`None` — the initial colour); more than one different — `Many`. The
-/// wrapper lies in the painting's stream, while the numbers come from the setting: for a shared
-/// form (a glyph, a stream) painting with the callers' colour, a second caller would paint with
-/// foreign numbers. The same setting without the rule (`OPM 0`, `OP` false) agrees with the
-/// wrapper: DeviceN of process colourants paints there as `k` (step 0a).
+/// Paths of paintings up to the position of the DeviceN wrapper: the painting's colour setting
+/// (`None` — the initial colour); more than one different — `Many`. The wrapper lies in the
+/// painting's stream, while the numbers come from the setting: for a shared form (a glyph, a
+/// stream) painting with the callers' colour, a second caller would paint with foreign numbers.
+/// The same setting without the rule (`OPM 0`, `OP` false) agrees with the wrapper: DeviceN of
+/// process colourants paints there as `k` (step 0a).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DnPath {
     One(Option<Span>),
@@ -242,14 +242,14 @@ pub(crate) enum Kind {
     /// ICCBased = P (T3): `/DeviceCMYK` with the same numbers.
     Identity,
     /// A P1b kind: the space object is edited (Indexed, `[/Pattern base]` with a convertible
-    /// base), the tone and index operators are not (brief P1b, item 1).
+    /// base), the tone and index operators are not.
     Object,
     /// A kind of the next part — `transform.not_ready`.
     Later(&'static str),
-    /// `gray: KOnly` (brief S1-54-Ch3b, design T6): an ICCBased N = 1 or CalGray space the
-    /// render reads as DeviceGray ([`Converter::gray_replaced`]) is written as `/DeviceGray`,
-    /// the numbers as they are; overprint as [`Kind::No`] (DeviceGray is not DeviceCMYK,
-    /// §8.6.7).
+    /// `gray: KOnly`: an ICCBased N = 1 or CalGray space the render reads as DeviceGray
+    /// ([`Converter::gray_replaced`]) is written as `/DeviceGray`, the numbers as they are;
+    /// overprint as [`Kind::No`] (DeviceGray is not DeviceCMYK, §8.6.7).
+    ///
     GrayDevice,
 }
 
@@ -288,8 +288,8 @@ enum Frame {
     Unconverted,
 }
 
-/// The effective group of the level (brief P1v, item 1): `device` — the space is the model's Device
-/// name; `cie` — CIE with the model's N: `Some(profile P)` (T6 (a)).
+/// The effective group of the level: `device` — the space is the model's Device name; `cie` — CIE
+/// with the model's N: `Some(profile P)` (T6 (a)).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Grp {
     pub device: bool,
@@ -300,8 +300,8 @@ pub(crate) struct Grp {
 /// indirect object' (otherwise the holder is a page or a form with a direct `/Group`).
 pub(crate) type GroupAt = (ObjId, bool);
 
-/// The object at the end of the references of a value (ISO 32000-2 §7.3.10; S1-246); `None`: the
-/// value is no reference, or its chain loops.
+/// The object at the end of the references of a value (ISO 32000-2 §7.3.10); `None`: the value
+/// is no reference, or its chain loops.
 pub(crate) fn end_of(doc: &Document, value: &Object) -> Option<ObjId> {
     match doc.follow(value.as_ref_id()?) {
         Ok(Chain::End(end)) => Some(end),
@@ -347,9 +347,9 @@ const DEFAULT_NAMES: [&[u8]; 3] = [b"DefaultGray", b"DefaultRGB", b"DefaultCMYK"
 /// A form under `Do` with a disabled `/OC`: the form, the intent, the page, the caller's state.
 pub(crate) type Hidden = (ObjId, Vec<u8>, usize, crate::lexical::Caller);
 
-/// The written bytes of a P1b space object (T9, brief P1b, item 6): the object — by the `Src` of an
-/// Indexed table or an alternate's function; the results (`None` — as before, T3) of paintings and
-/// of selections without a painting, their places.
+/// The written bytes of a P1b space object: the object — by the `Src` of an Indexed table or an
+/// alternate's function; the results (`None` — as before, T3) of paintings and of selections
+/// without a painting, their places.
 pub(crate) struct Uses<T> {
     pub src: Src,
     pub painted: BTreeSet<Option<T>>,
@@ -472,7 +472,7 @@ pub(crate) struct Collected {
     /// `gray: KOnly`: groups kept by `Blend::Keep` whose replaced `/CS` is written
     /// `/DeviceGray` (decision 4).
     pub gray_groups: BTreeSet<GroupAt>,
-    /// Resource entries with a P1b space object (the object is edited, brief P1b, item 1).
+    /// Resource entries with a P1b space object (the object is edited).
     pub spaces: BTreeMap<ResEntry, SpaceEntry>,
     /// Indexed tables; the index is by number and the table value holder.
     pub tables: Vec<TableUse>,
@@ -480,13 +480,13 @@ pub(crate) struct Collected {
     /// Alternates' functions; the index is as for tables.
     pub functions: Vec<FunctionUse>,
     function_index: UseIndex,
-    /// Alternates of definitions the inks step replaces, converted in their contexts
-    /// (S1-52 decision 5): g = conversion ∘ tint function, per tint function.
+    /// Alternates of definitions the inks step replaces, converted in their
+    /// contexts: g = conversion ∘ tint function, per tint function.
     pub inks_functions: Vec<FunctionUse>,
     /// The definition of each use of `inks_functions`: its map key → the use's index.
     pub inks_definitions: BTreeMap<ifpdf_inks::DefinitionKey, usize>,
     /// Sampled places with a ceiling below 8 or that failed the midpoint threshold at the ceiling
-    /// (`transform.sampled`; coordinator ruling 2026-12-06, `stop.md` of S1-52, item 2).
+    /// (`transform.sampled`).
     pub coarse: BTreeSet<String>,
     /// Device alternates of `/Colorants` entries and DeviceCMYK `/Process`: the family and the
     /// place (the scope's `/Default*` are not substituted for them — a refusal if the document has
@@ -528,27 +528,27 @@ pub(crate) struct Collected {
     pub hidden: BTreeSet<Hidden>,
     /// `/UseBlackPtComp` in an `ExtGState` outside masks: places.
     pub ubpc: BTreeSet<(String, Unit)>,
-    /// Forms and group dictionaries found in masks (brief P1v, item 2: `Replace`).
+    /// Forms and group dictionaries found in masks.
     pub mask_objs: BTreeSet<ObjId>,
     /// Groups whose `/CS` `Replace` writes → a place.
     pub group_edits: BTreeMap<GroupAt, String>,
     /// `/Default*` entries under the Device space of an effective group → places: a refusal if
-    /// the entry is converted (brief P1v, item 1).
+    /// the entry is converted.
     pub group_defaults: BTreeMap<ResEntry, BTreeSet<String>>,
     /// Groups ≠ the target at `Keep`.
     pub groups_kept: BTreeSet<GroupAt>,
-    /// The `grpopm` and `grpdev` places at `Replace` (brief P1v, item 2).
+    /// The `grpopm` and `grpdev` places at `Replace`.
     pub group_opm: BTreeSet<String>,
     pub group_dev: BTreeSet<String>,
-    /// Setting places with paintings under the T5 rule at `Visible` (brief P1v, item 4).
+    /// Setting places with paintings under the T5 rule at `Visible`.
     pub dn: BTreeMap<Span, DnUse>,
     /// Setting places that painted outside the rule (in any call): wrappers only.
     pub dn_plain: BTreeSet<Span>,
     /// Setting places after which, before the next setting of the channel's space (or the `Q` of
     /// its level), comes the channel's `sc`/`scn`, a form's `Do` or Type 3 text: wrappers only.
     pub dn_blocked: BTreeSet<Span>,
-    /// Paths up to the wrapper position (before, the fill channel) at `Visible` (diff review of
-    /// P1v, D1).
+    /// Paths up to the wrapper position (before, the fill channel) at `Visible`.
+    ///
     pub dn_paths: BTreeMap<(Pos, bool), DnPath>,
     /// `/ColorSpace` names that the interpreter looked up (a DeviceN name does not occupy them).
     pub cs_names: BTreeSet<Vec<u8>>,
@@ -642,11 +642,11 @@ pub(crate) struct Colors<'d> {
     pub target: &'d ColorTarget,
     pub converter: Converter<'d>,
     same_p: BTreeMap<ObjId, bool>,
-    /// `override_embedded` (§8.6.5.5, design.md 'Convertible space'): ICCBased N = 3 and 4 — as
-    /// DeviceRGB and DeviceCMYK (the profiles `sources.rgb`, `sources.cmyk`), N = 1 — the link
-    /// `sources.gray` → P into four colourants (T11): the DeviceGray leaf of the `Converter` writes
-    /// only K. For gray and RGB (S1-72 item 6) the target model's N has its own link `sources` of
-    /// the model → P (the model's slot in `Profiles` is P), other N — as Device.
+    /// `override_embedded` (§8.6.5.5): ICCBased N = 3 and 4 — as DeviceRGB and DeviceCMYK (the
+    /// profiles `sources.rgb`, `sources.cmyk`), N = 1 — the link `sources.gray` → P into four
+    /// colourants (T11): the DeviceGray leaf of the `Converter` writes only K. For gray and RGB the
+    /// target model's N has its own link `sources` of the model → P (the model's slot in `Profiles`
+    /// is P), other N — as Device.
     device_gray: Arc<ColorSpace>,
     device_rgb: Arc<ColorSpace>,
     device_cmyk: Arc<ColorSpace>,
@@ -655,15 +655,15 @@ pub(crate) struct Colors<'d> {
     pub color_limits: ifpdf_color::Limits,
     /// Parsed DeviceN attributes by number and the `Src` value holder.
     attributes: AttributesIndex,
-    /// The definitions replaced by the spot colourants step (S1-52 P1g); `None` — no step.
+    /// The definitions replaced by the spot colourants step; `None` — no step.
     pub inks: Option<InksIndex>,
     /// `gray: KOnly`: the answer of [`Converter::gray_replaced`] per ICC profile stream.
     gray_replaced: BTreeMap<ObjId, bool>,
     /// `gray: KOnly`: the first error of the predicate (a refusal before any edit).
     pub gray_error: Option<String>,
-    /// Under `Plan::keep_unconverted` (S1-263 P6-3, "Checks", Speed): image conversions of one
-    /// repeat by number, with the places and intent they were made for; the next repeat reuses
-    /// one whose places are the same (no caller of the image became kept).
+    /// Under `Plan::keep_unconverted`: image conversions of one repeat by number, with the
+    /// places and intent they were made for; the next repeat reuses one whose places are the
+    /// same (no caller of the image became kept).
     pub converted: crate::images::Reused,
 }
 
@@ -671,10 +671,10 @@ pub(crate) struct Colors<'d> {
 /// [`Colors::gray_error`]).
 pub(crate) const GRAY_PREDICATE: &str = "keep_black gray: KOnly predicate failed";
 
-/// The definitions replaced by the spot colourants step (S1-52 P1g, item 4): `/ColorSpace` entries
-/// (holder and path), images (number), shadings (holder and path) → the kind of output; the spaces
-/// set by `cs`/`CS` through such entries and the spaces of replaced images and shadings — the
-/// colour rules do not apply to them (T4, `/Colorants`, the base of Indexed and of a pattern, T5).
+/// The definitions replaced by the spot colourants step: `/ColorSpace` entries (holder and path),
+/// images (number), shadings (holder and path) → the kind of output; the spaces set by `cs`/`CS`
+/// through such entries and the spaces of replaced images and shadings — the colour rules do not
+/// apply to them (T4, `/Colorants`, the base of Indexed and of a pattern, T5).
 #[derive(Default)]
 pub(crate) struct InksIndex {
     entries: BTreeMap<(ObjId, Vec<ifpdf_inks::walk::Step>), ifpdf_inks::Output>,
@@ -684,7 +684,7 @@ pub(crate) struct InksIndex {
     spaces: Vec<Arc<ColorSpace>>,
     /// Comparisons of [`Colors::replaced`] not yet charged to the pass's work: the scan of
     /// `spaces` runs per colour space met, so many replaced definitions times many
-    /// operators must count against `Limits::work` (security review 2026-12-06).
+    /// operators must count against `Limits::work`.
     scanned: std::cell::Cell<u64>,
 }
 
@@ -797,10 +797,10 @@ impl<'d> Colors<'d> {
         }
     }
 
-    /// `gray: KOnly` (brief S1-54-Ch3b, decision 1): the render reads `space` as DeviceGray —
-    /// [`Converter::gray_replaced`] on the transform's converter (never a soft-mask target:
-    /// the pass keeps mask frames itself). The answer for an ICC profile stream is kept by
-    /// its number; an error is kept in [`Colors::gray_error`] and answers `Err`.
+    /// `gray: KOnly`: the render reads `space` as DeviceGray — [`Converter::gray_replaced`]
+    /// on the transform's converter (never a soft-mask target: the pass keeps mask frames
+    /// itself). The answer for an ICC profile stream is kept by its number; an error is kept
+    /// in [`Colors::gray_error`] and answers `Err`.
     pub(crate) fn gray_device(&mut self, space: &ColorSpace) -> Result<bool, ()> {
         if self.target.keep_black.gray != ifpdf_color::KeepGray::KOnly
             || !matches!(
@@ -867,7 +867,7 @@ impl<'d> Colors<'d> {
         self.gray_device(&space).unwrap_or(false)
     }
 
-    /// The space was set by an entry that the spot colourants step replaces (S1-52 P1g).
+    /// The space was set by an entry that the spot colourants step replaces.
     fn replaced(&self, space: &ColorSpace) -> bool {
         self.inks.as_ref().is_some_and(|inks| {
             let found = inks.spaces.iter().position(|s| s.same(space));
@@ -953,7 +953,7 @@ impl<'d> Colors<'d> {
     }
 
     /// The ICCBased profile `profile` with `n` components is written as identity (T3); for gray and
-    /// RGB — only the target model's N (S1-72 R3).
+    /// RGB — only the target model's N.
     fn icc_space_is_p(&mut self, n: u8, profile: &Src) -> bool {
         let model = self.target.model;
         if self.target.override_embedded {
@@ -968,7 +968,7 @@ impl<'d> Colors<'d> {
     /// The space kind (§8.6.5.6: the state space is already after `/Default*`).
     pub(crate) fn kind(&mut self, space: &ColorSpace) -> Kind {
         // The target model's Device space (without `/Default*`) and DeviceGray are not converted
-        // (T2; S1-72 R2, V1 (A)); CalCMYK — as DeviceCMYK (§8.6.5.1).
+        // (T2); CalCMYK — as DeviceCMYK (§8.6.5.1).
         let model = self.target.model;
         if self.replaced(space) {
             return Kind::No;
@@ -1048,9 +1048,9 @@ impl<'d> Colors<'d> {
         parsed
     }
 
-    /// The kind of DeviceN with attributes (brief P1b, item 4): a convertible alternate of a
-    /// `/Colorants` entry or `/Process` ICC = P — [`Kind::Object`]; `/Process` neither DeviceCMYK
-    /// nor P, an entry with a special alternate — `transform.not_ready`.
+    /// The kind of DeviceN with attributes: a convertible alternate of a `/Colorants` entry or
+    /// `/Process` ICC = P — [`Kind::Object`]; `/Process` neither DeviceCMYK nor P, an entry with
+    /// a special alternate — `transform.not_ready`.
     fn device_n_kind(
         &mut self,
         own: Kind,
@@ -1070,7 +1070,7 @@ impl<'d> Colors<'d> {
             match (process.as_ref(), self.kind(process)) {
                 (ColorSpace::DeviceCMYK, _) => {}
                 (_, Kind::Identity) => object = true,
-                // `gray: KOnly`: the `OFF` refusal stays (brief S1-54-Ch3b, decision 2).
+                // `gray: KOnly`: the `OFF` refusal stays.
                 (_, Kind::GrayDevice) => {
                     return Kind::Later("DeviceN /Process other than DeviceCMYK or the target");
                 }
@@ -1098,8 +1098,8 @@ impl<'d> Colors<'d> {
     }
 
     /// The kind of Indexed and `[/Pattern base]` by the kind of the base: a convertible one —
-    /// [`Kind::Object`]; a non-CMYK target — `transform.not_ready` (brief P1b, item 4: by
-    /// comparison, the base has one variant).
+    /// [`Kind::Object`]; a non-CMYK target — `transform.not_ready` (by comparison, the base
+    /// has one variant).
     fn object_kind(&self, base: Kind, name: &'static str) -> Kind {
         match base {
             Kind::Translate | Kind::Identity | Kind::Object | Kind::GrayDevice => {
@@ -1113,9 +1113,9 @@ impl<'d> Colors<'d> {
         }
     }
 
-    /// The kind of a Separation and DeviceN space by the kind of its alternate (brief P1b, item 4):
-    /// a convertible one — [`Kind::Object`]; a special alternate (not allowed, §8.6.6.4) — as the
-    /// kind of the next part.
+    /// The kind of a Separation and DeviceN space by the kind of its alternate: a convertible one —
+    /// [`Kind::Object`]; a special alternate (not allowed, §8.6.6.4) — as the kind of the next
+    /// part.
     fn alternate_kind(&self, alternate: Kind, name: &'static str) -> Kind {
         match alternate {
             Kind::Translate | Kind::Identity | Kind::GrayDevice => {
@@ -1139,8 +1139,8 @@ impl<'d> Colors<'d> {
         self.plates_with(space, components, intent, false)
     }
 
-    /// [`Colors::plates`] for a paint colour (operands of colour operators, S1-54 Ch3a): the
-    /// own keep-black modes correct it (`Converter::convert_paint`, the rule in
+    /// [`Colors::plates`] for a paint colour (operands of colour operators): the own
+    /// keep-black modes correct it (`Converter::convert_paint`, the rule in
     /// [`Colors::override_gray`]).
     pub(crate) fn plates_paint(
         &mut self,
@@ -1151,13 +1151,13 @@ impl<'d> Colors<'d> {
         self.plates_with(space, components, intent, true)
     }
 
-    /// Plates of an operand of a colour operator (S1-54 Ch3a, coordinator's ruling on diff review
-    /// D2, item 1). `kept`: the nearest effective group is kept by `Blend::Keep` and is not CMYK
-    /// (`Pass::kept_non_cmyk`). The render in a mode converts a paint colour into such a group by
-    /// the ordinary link: the own rule acts only on a CMYK destination, the lcms modes only on CMYK
-    /// → CMYK links. So the operand is converted as at `OFF` ([`Colors::plates`]: no own
-    /// correction). Under an lcms mode the converter holds no `OFF` link for a CMYK source: refused
-    /// by name. Outside such a group — [`Colors::plates_paint`].
+    /// Plates of an operand of a colour operator. `kept`: the nearest effective group is kept by
+    /// `Blend::Keep` and is not CMYK (`Pass::kept_non_cmyk`). The render in a mode converts a paint
+    /// colour into such a group by the ordinary link: the own rule acts only on a CMYK destination,
+    /// the lcms modes only on CMYK → CMYK links. So the operand is converted as at `OFF`
+    /// ([`Colors::plates`]: no own correction). Under an lcms mode the converter holds no `OFF`
+    /// link for a CMYK source: refused by name. Outside such a group — [`Colors::plates_paint`].
+    ///
     pub(crate) fn plates_operand(
         &mut self,
         space: &Arc<ColorSpace>,
@@ -1182,12 +1182,12 @@ impl<'d> Colors<'d> {
         self.plates(space, components, intent)
     }
 
-    /// A space under an lcms keep-black mode converts a CMYK source (S1-54 Ch3a, ruling on D2-B;
-    /// the seam rulings of 2026-12-07): the space itself (the space of an image or a shading), the
-    /// base of an Indexed space, or the alternate of a Separation or DeviceN space or of a
-    /// `/Colorants` entry (themselves, as the base of Indexed or of a pattern), is CMYK and is
-    /// translated. Its samples, table or tint function are then built through the black-preserving
-    /// link ([`Colors::plates_operand`]).
+    /// A space under an lcms keep-black mode converts a CMYK source (the seam rulings of
+    /// 2026-12-07): the space itself (the space of an image or a shading), the base of an Indexed
+    /// space, or the alternate of a Separation or DeviceN space or of a `/Colorants` entry
+    /// (themselves, as the base of Indexed or of a pattern), is CMYK and is translated. Its
+    /// samples, table or tint function are then built through the black-preserving link
+    /// ([`Colors::plates_operand`]).
     pub(crate) fn lcms_cmyk_inside(&mut self, space: &ColorSpace) -> bool {
         if self.target.model != Model::Cmyk
             || !matches!(
@@ -1290,10 +1290,10 @@ impl<'d> Colors<'d> {
         Ok(fixed.unwrap_or(out).map(ifpdf_color::quant::path_k))
     }
 
-    /// ICCBased N of the target model under `override_embedded` for gray and RGB (S1-72 item 6):
-    /// the link `sources` of the model → P with the parameters of `override_gray`, input —
-    /// `quant::unit`, output — the value of the target group with no K path (as a leaf of
-    /// `Converter` in the target group).
+    /// ICCBased N of the target model under `override_embedded` for gray and RGB: the link
+    /// `sources` of the model → P with the parameters of `override_gray`, input — `quant::unit`,
+    /// output — the value of the target group with no K path (as a leaf of `Converter` in the
+    /// target group).
     fn override_own(&mut self, values: &[f32], intent: Intent) -> Result<[u16; 4], String> {
         let link = self.link(intent)?;
         let n = self.target.model.components();
@@ -1349,8 +1349,8 @@ impl<'d> Colors<'d> {
                     precalc: ifpdf_icc::Precalc::High,
                 };
                 // The same black point compensation mode as the links through
-                // `ifpdf_color::Converter` with `Options::bpc` (ISO 18619 when on, S1-50
-                // landing 8), so one plan never mixes two modes.
+                // `ifpdf_color::Converter` with `Options::bpc` (ISO 18619 when on), so
+                // one plan never mixes two modes.
                 let mode = if self.target.bpc {
                     ifpdf_icc::BpcMode::Iso18619
                 } else {
@@ -1407,10 +1407,10 @@ pub(crate) fn decoded(doc: &Document, id: ObjId) -> Option<Vec<u8>> {
 /// inside a group kept by `Blend::Keep` whose space is not CMYK ([`Colors::plates_operand`]).
 const KEPT_GROUP_LCMS: &str = "keep_black inside a kept non-CMYK group";
 
-/// The colour operator rule (item 2 of the brief): the converted record of the place or `None` —
-/// the place does not change. `color` — the colour after the operator, `kind` — the kind of its
-/// space. Outside a kept non-CMYK group ([`rule_in`] with `kept: false`): streams without calls
-/// (`lexical.rs`).
+/// The colour operator rule: the converted record of the place or `None` — the place does not
+/// change. `color` — the colour after the operator, `kind` — the kind of its space. Outside a
+/// kept non-CMYK group ([`rule_in`] with `kept: false`): streams without calls (`lexical.rs`).
+///
 pub(crate) fn rule(
     colors: &mut Colors<'_>,
     name: &[u8],
@@ -1504,9 +1504,9 @@ fn rule_in(
     })
 }
 
-/// `scn`/`SCN` of a pattern with a base (brief P1b, item 3): the components before the pattern name
-/// are the plates of the base by T15 (`numbers::cmyk`), the name as is; an ICC base = P (T3) and
-/// Indexed — numbers as is, `None`. Indexed (`sc`/`scn` of an index) — `None` (item 1).
+/// `scn`/`SCN` of a pattern with a base: the components before the pattern name are the plates of
+/// the base by T15 (`numbers::cmyk`), the name as is; an ICC base = P (T3) and Indexed — numbers as
+/// is, `None`. Indexed (`sc`/`scn` of an index) — `None` (item 1).
 fn pattern_operands(
     colors: &mut Colors<'_>,
     name: &[u8],
@@ -1545,10 +1545,10 @@ pub(crate) fn inline_device(name: &[u8]) -> bool {
     )
 }
 
-/// Direct entries of one category of a resource dictionary, read once per pass (security
-/// review 2026-12-06): the place each is edited at and its value. `scanned`: entries of the
-/// category; `nodes`: summed size of the direct values, the bound of comparing a painted
-/// value with each of them.
+/// Direct entries of one category of a resource dictionary, read once per pass: the place
+/// each is edited at and its value. `scanned`: entries of the category; `nodes`: summed
+/// size of the direct values, the bound of comparing a painted value with each of them.
+///
 #[derive(Default)]
 struct DirectEntries {
     entries: Vec<(ShadingAt, Value)>,
@@ -1663,24 +1663,24 @@ pub(crate) struct Pass<'c, 'd> {
     pub out: Collected,
     pub page: usize,
     pub work_limit: u64,
-    /// The limit on new bytes of tables and samples (`Limits::memory`, brief P1b, item 8) — during
-    /// the pass, not after all the samples (diff review P1b, rd2).
+    /// The limit on new bytes of tables and samples (`Limits::memory`) — during the pass, not
+    /// after all the samples.
     pub memory_limit: usize,
     /// New bytes of tables and samples computed by the pass (each one once, in the cache).
     new_bytes: usize,
     /// The pass was stopped by the memory limit (otherwise — by the work limit).
     pub memory_out: bool,
     frames: Vec<Frame>,
-    /// The effective group of the frame (brief P1v, item 1; parallel to `frames`): the group of the
-    /// page or of an isolated form with a space outside the masks.
+    /// The effective group of the frame (parallel to `frames`): the group of the page or of an
+    /// isolated form with a space outside the masks.
     groups: Vec<Option<Grp>>,
     /// Per scope, the effective group of soft-mask frames: `Some(the
     /// group space is the target's own)`; `None` inherits (ruling 5 of 2026-12-07, replaced).
     kept: Vec<Option<bool>>,
     /// The page group: an annotation appearance is drawn in its space (Table 145).
     page_group: Option<Grp>,
-    /// The render composes the page (S1-54 Ch3a, ruling on D2-A; `run.rs`, `composed`): only
-    /// then it honours the page group. `true` wherever [`Pass::kept_non_cmyk`] does not ask.
+    /// The render composes the page (`run.rs`, `composed`): only then it honours the page
+    /// group. `true` wherever [`Pass::kept_non_cmyk`] does not ask.
     pub composed: bool,
     /// `/Default*` of the resources of the frame's content (for a form without its own — those of
     /// the caller; parallel to `frames`) and of the page.
@@ -1701,15 +1701,15 @@ pub(crate) struct Pass<'c, 'd> {
     /// direct shadings were painted, read once.
     direct: BTreeMap<(ResDict, bool), Arc<DirectEntries>>,
     /// The name of the `/ColorSpace` entry that the inks step replaces, before `cs`/`CS` — in any
-    /// frame except an uncoloured one (S1-52 P1g, item 4).
+    /// frame except an uncoloured one.
     pending_inks: Option<(Vec<u8>, Option<ifpdf_inks::DefinitionKey>)>,
     /// Lookup of an `XObject` before `Do`: the form and whether it was entered.
     pending_form: Option<(ObjId, bool)>,
     /// The form after the `Do` event: the event comes before entering the form, so 'not entered' is
     /// only when the next event is not entry into it (a disabled `/OC`, a cycle, a limit).
     after_do: Option<Hidden>,
-    /// The DeviceN wrapper of the current painting (brief P1v, item 4): before, after, the
-    /// dictionary of names.
+    /// The DeviceN wrapper of the current painting: before, after, the dictionary of
+    /// names.
     wrap: Option<(Pos, Pos, Option<ResDict>)>,
     /// The last colour operator of a channel (fill, stroke) — the candidate for editing the
     /// setting; the stack — by `q`/`Q` and frames.
@@ -1717,7 +1717,7 @@ pub(crate) struct Pass<'c, 'd> {
     last_stack: Vec<[Option<Span>; 2]>,
     last_marks: Vec<usize>,
     pub stopped: bool,
-    /// The form nesting limit (`Limits::depth`, as in the lexical walk; brief P1v, 'Bombs').
+    /// The form nesting limit (`Limits::depth`, as in the lexical walk).
     pub depth_limit: usize,
     /// Regions on the stack: whether it is a form (form nesting — their number).
     forms: Vec<bool>,
@@ -1791,7 +1791,7 @@ impl<'c, 'd> Pass<'c, 'd> {
         self.out.dn_blocked.extend(last.into_iter().flatten());
     }
 
-    /// The order of colour operators for editing the setting (brief P1v, item 4).
+    /// The order of colour operators for editing the setting.
     fn track_last(&mut self, op: &Operator<'_>) {
         match op.name {
             b"q" => self.last_stack.push(self.last),
@@ -1820,8 +1820,8 @@ impl<'c, 'd> Pass<'c, 'd> {
     }
 
     /// The form of the last `Do` without entering it — was not executed (T9: the lexical path with
-    /// the intent of the call). Page resources for the `/Default*` rule of groups (brief P1v, item
-    /// 1); after [`Pass::start`].
+    /// the intent of the call). Page resources for the `/Default*` rule of groups; after
+    /// [`Pass::start`].
     pub(crate) fn page_resources(&mut self, resources: &Resources<'_>) {
         self.page_res = defaults_of(resources);
     }
@@ -1989,8 +1989,8 @@ impl<'c, 'd> Pass<'c, 'd> {
             );
             return;
         }
-        // D2-B on images and shadings (ruling of 2026-12-07 on the seam with S1-52 P1d–P3):
-        // a CMYK source through the black-preserving link inside a kept non-CMYK group.
+        // D2-B on images and shadings: a CMYK source through the black-preserving link
+        // inside a kept non-CMYK group.
         if self.kept_lcms(space) {
             if !self.kept_image(image_id) {
                 self.out
@@ -2017,7 +2017,7 @@ impl<'c, 'd> Pass<'c, 'd> {
             .and_then(Object::as_name)
             .map(Name::new);
         let intent = self.colors.intent(own.as_ref().unwrap_or(&state.intent));
-        // The key has a meaning for a JPX alone (ISO 32000-2 Table 87; S1-245).
+        // The key has a meaning for a JPX alone (ISO 32000-2 Table 87).
         let jpx = image.filters.last().map(Name::as_bytes) == Some(b"JPXDecode");
         if kind == Kind::Translate
             && jpx
@@ -2093,8 +2093,8 @@ impl<'c, 'd> Pass<'c, 'd> {
     /// Direct entries of the category in `resources` holding `value`. A paint names no
     /// resource, so an entry is matched by its holder object and content; equal entries of
     /// one dictionary are edited alike. The entries of a dictionary are read once per pass;
-    /// the read and every compare with them count against the work limit (security review
-    /// 2026-12-06, principle 7).
+    /// the read and every compare with them count against the work limit.
+    ///
     fn direct_entries(
         &mut self,
         resources: &Resources<'_>,
@@ -2193,8 +2193,8 @@ impl<'c, 'd> Pass<'c, 'd> {
             );
             return;
         }
-        // D2-B on images and shadings (ruling of 2026-12-07 on the seam with S1-52 P1d–P3):
-        // a CMYK source through the black-preserving link inside a kept non-CMYK group.
+        // D2-B on images and shadings: a CMYK source through the black-preserving link
+        // inside a kept non-CMYK group.
         if self.kept_lcms(space) {
             self.out
                 .refuse(crate::code::NOT_READY, KEPT_GROUP_LCMS, place, unit);
@@ -2252,7 +2252,7 @@ impl<'c, 'd> Pass<'c, 'd> {
             codec_memory: limit,
         };
         let mut work = Work::new(self.memory_limit);
-        // Brief S1-263 P2-2: the kinds the render skips keep their former error here (`undrawn`).
+        // The kinds the render skips keep their former error here (`undrawn`).
         let own = match ifpdf_image::open(self.colors.doc, image, None, &limits, &mut work)
             .map_err(ifpdf_image::Error::undrawn)
         {
@@ -2426,7 +2426,7 @@ impl<'c, 'd> Pass<'c, 'd> {
                     .refuse(crate::code::NOT_READY, MASK_INHERITS, place, Unit::None);
             }
             // A replaced ink the caller set, painted here: the caller's composed numbers
-            // would be painted in this frame's group (second delta review, S1).
+            // would be painted in this frame's group.
             if used && inherited && self.inks_inherited_refused(&color.space) {
                 let place = paint
                     .spans
@@ -2468,7 +2468,7 @@ impl<'c, 'd> Pass<'c, 'd> {
             );
         }
         // A tint set here in a replaced ink space of the caller: the inks step would write
-        // the composed numbers into this frame's stream (second delta review, S1).
+        // the composed numbers into this frame's stream.
         if inherited && self.inks_inherited_refused(&color.space) {
             self.out.refuse(
                 crate::code::NOT_READY,
@@ -2479,10 +2479,10 @@ impl<'c, 'd> Pass<'c, 'd> {
         }
     }
 
-    /// `sc`/`scn` in the kept frame in a convertible space a converted caller set (diff review
-    /// P6, 1): the conversion rewrites the caller's space, the operands here stay as written
-    /// (§8.6.8). The refusal's unit is that caller: the key keeps it too in the next repeat; under
-    /// a mask the caller is not converted either, class N.
+    /// `sc`/`scn` in the kept frame in a convertible space a converted caller set: the conversion
+    /// rewrites the caller's space, the operands here stay as written (§8.6.8). The refusal's unit
+    /// is that caller: the key keeps it too in the next repeat; under a mask the caller is not
+    /// converted either, class N.
     fn kept_color(&mut self, op: &Operator<'_>) {
         let (fill, color) = match op.name {
             b"sc" | b"scn" => (true, &op.state.fill),
@@ -2538,10 +2538,10 @@ impl<'c, 'd> Pass<'c, 'd> {
             && self.inks_composed(definition)
     }
 
-    /// The space of a definition replaced by the inks step (S1-52 P1g, item 4) at the use place: a
-    /// Device alternate under a `/Default*` that the conversion changes — 'inks under /Default*';
-    /// colour rules are not applied to the space. `key`: the map key of the definition in the file
-    /// (`None`: not read, not composed).
+    /// The space of a definition replaced by the inks step at the use place: a Device alternate
+    /// under a `/Default*` that the conversion changes — 'inks under /Default*'; colour rules are
+    /// not applied to the space. `key`: the map key of the definition in the file (`None`: not
+    /// read, not composed).
     fn inks_space(
         &mut self,
         space: &Arc<ColorSpace>,
@@ -2555,9 +2555,9 @@ impl<'c, 'd> Pass<'c, 'd> {
         // context that leaves the alternate as it is notes «no composition», so a
         // definition with both kinds of contexts is `transform.context`.
         if let (Some(definition), Some(key)) = (definition_of(space, 0), key) {
-            // D2-B on the composition (S1-54 Ch3a, ruling of 2026-12-07 on the seam with
-            // S1-52 P1d–P3): a CMYK alternate composed through the black-preserving link
-            // inside a kept non-CMYK group.
+            // D2-B on the composition: a CMYK alternate composed through the
+            // black-preserving link inside a kept non-CMYK group.
+            //
             if self.kept_lcms(&definition) {
                 self.out.refuse(
                     crate::code::NOT_READY,
@@ -2602,7 +2602,7 @@ impl<'c, 'd> Pass<'c, 'd> {
     }
 
     /// Painting with an image or a shading replaced by the inks step (`sh` and a type 2 pattern) —
-    /// in any frame, before the colour rules (S1-52 P1g, item 4).
+    /// in any frame, before the colour rules.
     fn inks_paint(&mut self, paint: &Paint<'_>) {
         let doc = self.colors.doc;
         let Some(inks) = self.colors.inks.as_ref() else {
@@ -2674,8 +2674,8 @@ impl<'c, 'd> Pass<'c, 'd> {
     }
 
     /// Painting with the colour `color` in the state `state` (fill — `fill`).
-    /// `used` of the painting and the path to the position of its wrapper at `Visible` (diff review
-    /// P1v, D1).
+    /// `used` of the painting and the path to the position of its wrapper at `Visible`.
+    ///
     fn use_color(&mut self, color: &Color<'_>, state: &GState<'_>, fill: bool, at: Option<&Span>) {
         self.used(color, state, fill, at);
         let visible = self.colors.target.model == Model::Cmyk
@@ -2696,8 +2696,8 @@ impl<'c, 'd> Pass<'c, 'd> {
     }
 
     fn used(&mut self, color: &Color<'_>, state: &GState<'_>, fill: bool, at: Option<&Span>) {
-        // A type 2 pattern (§8.7.4.2): its shading with a convertible space — as `sh` (brief
-        // P1b, item 7; P3).
+        // A type 2 pattern (§8.7.4.2): its shading with a convertible space — as `sh` (P3).
+        //
         if let Some(pattern) = color.pattern.as_ref()
             && let Some((space, shading_type)) = &pattern.shading
             && self.colors.kind(space) != Kind::No
@@ -2813,7 +2813,7 @@ impl<'c, 'd> Pass<'c, 'd> {
                         .first()
                         .and_then(Object::as_name)
                         .is_some_and(|n| n == b"DeviceCMYK")));
-        // T5 — for CMYK only: for gray and RGB all colourants are marked (§8.6.7; S1-72 R7).
+        // T5 — for CMYK only: for gray and RGB all colourants are marked (§8.6.7).
         let cmyk = self.colors.target.model == Model::Cmyk;
         let visible = cmyk && self.colors.target.overprint == crate::plan::Overprint::Visible;
         let mut wrapped = false;
@@ -2868,8 +2868,8 @@ impl<'c, 'd> Pass<'c, 'd> {
     }
 
     /// The P1b space object `space` (itself or the base of a pattern) at the intent `intent` — into
-    /// the set of the object (brief P1b, item 6): an Indexed table (the base is converted itself)
-    /// or the function of the alternate (Separation, DeviceN, including as the base of Indexed).
+    /// the set of the object: an Indexed table (the base is converted itself) or the function of
+    /// the alternate (Separation, DeviceN, including as the base of Indexed).
     fn note_object(
         &mut self,
         space: &Arc<ColorSpace>,
@@ -2898,9 +2898,9 @@ impl<'c, 'd> Pass<'c, 'd> {
     }
 
     /// Functions of a Separation or DeviceN `space`: its own — with a convertible alternate; for
-    /// DeviceN — also of `/Colorants` entries with a convertible alternate (each as a Separation,
-    /// brief P1b, item 4). Device alternates of entries and DeviceCMYK `/Process` — places to check
-    /// `/Default*` ([`Collected::colorant_defaults`]).
+    /// DeviceN — also of `/Colorants` entries with a convertible alternate (each as a Separation).
+    /// Device alternates of entries and DeviceCMYK `/Process` — places to check `/Default*`
+    /// ([`Collected::colorant_defaults`]).
     fn note_tints(
         &mut self,
         space: &Arc<ColorSpace>,
@@ -3027,9 +3027,9 @@ impl<'c, 'd> Pass<'c, 'd> {
         }
     }
 
-    /// The alternate's function of a Separation or DeviceN `space` (brief P1b, item 4): a new
-    /// sample, with an ICC alternate = P — the old one (`None`, T3). Nodes and midpoints — counted
-    /// against the work.
+    /// The alternate's function of a Separation or DeviceN `space`: a new sample, with an ICC
+    /// alternate = P — the old one (`None`, T3). Nodes and midpoints — counted against the work.
+    ///
     fn note_function(
         &mut self,
         space: &Arc<ColorSpace>,
@@ -3163,9 +3163,9 @@ impl<'c, 'd> Pass<'c, 'd> {
         }
     }
 
-    /// An untouched Device colour of the model after `Replace` (brief P1v, item 2; T13): under `OPM
-    /// 1` with the flag in a group that became DeviceCMYK — `grpopm`; under a CIE group of a model
-    /// ≠ P — `grpdev`.
+    /// An untouched Device colour of the model after `Replace` (T13): under `OPM 1` with the flag
+    /// in a group that became DeviceCMYK — `grpopm`; under a CIE group of a model ≠ P — `grpdev`.
+    ///
     fn replaced_device(
         &mut self,
         color: &Color<'_>,
@@ -3214,15 +3214,15 @@ impl<'c, 'd> Pass<'c, 'd> {
         }
     }
 
-    /// The group of the page (`page`) or of the form `form` (brief P1v, items 1–2): the space —
-    /// `/CS`, without it `/ColorSpace`. `Replace` edits the space of every group outside masks that
-    /// is not equal to the Device name of the model (also of a form without `/I`). The page group
-    /// acts at any `/I` and the form group with `/I true` (§11.7.2, Table 145); the others inherit
-    /// the space and are not subject to the other P1v rules. The target is the Device space of the
-    /// model or ICCBased with N of the model equal to P (T3). A group ≠ the target: `None` —
-    /// `transform.group_space`; `Keep` — the dictionary is not touched, T6 (a) — on conversion
-    /// inside (`used`). `res` — `/Default*` of the resources of the group's content. Returns the
-    /// effective group.
+    /// The group of the page (`page`) or of the form `form`: the space — `/CS`, without it
+    /// `/ColorSpace`. `Replace` edits the space of every group outside masks that is not equal to
+    /// the Device name of the model (also of a form without `/I`). The page group acts at any `/I`
+    /// and the form group with `/I true` (§11.7.2, Table 145); the others inherit the space and are
+    /// not subject to the other P1v rules. The target is the Device space of the model or ICCBased
+    /// with N of the model equal to P (T3). A group ≠ the target: `None` — `transform.group_space`;
+    /// `Keep` — the dictionary is not touched, T6 (a) — on conversion inside (`used`). `res` —
+    /// `/Default*` of the resources of the group's content. Returns the effective group.
+    ///
     fn group(
         &mut self,
         group: &ifpdf_content::Group,
@@ -3375,10 +3375,10 @@ impl<'c, 'd> Pass<'c, 'd> {
         self.groups.iter().rev().flatten().find_map(|g| g.cie)
     }
 
-    /// The nearest effective group is kept by `Blend::Keep` and is not CMYK (S1-54 Ch3a,
-    /// ruling on D2, item 1): its space is neither the Device name of the model nor a CIE
-    /// space with N of the model (the latter ≠ P is refused in `used`, T6 (a)). Only for a
-    /// CMYK target: for the others the keep-black modes do nothing.
+    /// The nearest effective group is kept by `Blend::Keep` and is not CMYK: its space is
+    /// neither the Device name of the model nor a CIE space with N of the model (the
+    /// latter ≠ P is refused in `used`, T6 (a)). Only for a CMYK target: for the others
+    /// the keep-black modes do nothing.
     ///
     /// Only on a page the render composes (ruling on D2-A): without a transparency sign the
     /// render builds no group space, the page group included, and the modes act as on a page
@@ -3397,15 +3397,15 @@ impl<'c, 'd> Pass<'c, 'd> {
                 .is_some_and(|g| !g.device && g.cie.is_none())
     }
 
-    /// D2-B (S1-54 Ch3a, ruling on the D2 delta): under an lcms mode `space` converts a CMYK
-    /// source through the black-preserving link ([`Colors::lcms_cmyk_inside`]) where the
-    /// render in the mode does not: inside a group kept by `Blend::Keep` whose space is not
-    /// CMYK ([`Self::kept_non_cmyk`]; the render converts into it by the ordinary link), and
-    /// inside a soft mask at a CMYK target (the render applies no mode in soft masks; diff
-    /// review of the seam, ruling 1). Users: a painted space of the object kind (`used`);
-    /// since the seam with S1-52 P1d–P3 (rulings of 2026-12-07) the space of an image or a
-    /// shading (`note_image`, `note_shading`) and a replaced definition the inks step
-    /// composes (`inks_space`, the only one reached in a soft mask).
+    /// D2-B: under an lcms mode `space` converts a CMYK source through the black-preserving
+    /// link ([`Colors::lcms_cmyk_inside`]) where the render in the mode does not: inside a
+    /// group kept by `Blend::Keep` whose space is not CMYK ([`Self::kept_non_cmyk`]; the
+    /// render converts into it by the ordinary link), and inside a soft mask at a CMYK
+    /// target (the render applies no mode in soft masks).
+    ///
+    ///
+    ///
+    ///
     fn kept_lcms(&mut self, space: &ColorSpace) -> bool {
         let kept = if self.frame() == Frame::Mask {
             self.colors.target.model == Model::Cmyk
@@ -3448,8 +3448,8 @@ impl Sink for Pass<'_, '_> {
             && !matches!(scope, Scope::Annotation { .. }));
         let frame = match scope {
             Scope::SoftMask { group, .. } => {
-                // The mask form and the dictionary of its group (brief P1v, item 2: shared with
-                // `Replace`).
+                // The mask form and the dictionary of its group (shared with `Replace`).
+                //
                 if let Some(group) = group {
                     self.out.mask_objs.insert(group.value.holder());
                 }
@@ -3536,7 +3536,7 @@ impl Sink for Pass<'_, '_> {
         self.groups.push(found);
         self.kept.push(kept);
         self.res.push(res);
-        // A kept form called from a converted stream takes its colour (diff review P6, 1).
+        // A kept form called from a converted stream takes its colour.
         let top = if fresh
             || takes
                 && frame == Frame::Unconverted
@@ -3589,9 +3589,9 @@ impl Sink for Pass<'_, '_> {
         }
         self.track_last(op);
         self.here = Unit::at(&op.span, self.page);
-        // Spot colourants (S1-52 P1g, item 4): the space of the entry that the inks step replaces —
-        // without colour rules in any frame; a Device alternate under a `/Default*` that the
-        // conversion changes — a refusal.
+        // Spot colourants: the space of the entry that the inks step replaces — without colour
+        // rules in any frame; a Device alternate under a `/Default*` that the conversion changes —
+        // a refusal.
         if let Some((name, key)) = self.pending_inks.take()
             && matches!(op.name, b"cs" | b"CS")
             && op
@@ -3614,7 +3614,7 @@ impl Sink for Pass<'_, '_> {
             && let Some(top) = self.frames.last_mut()
         {
             *top = Frame::Unconverted;
-            // A glyph takes the converted caller's colour (diff review P6, 1).
+            // A glyph takes the converted caller's colour.
             if self.callers.last().is_some_and(|(_, takes)| *takes)
                 && let Some(inherit) = self.inherit.last_mut()
             {
@@ -3766,9 +3766,9 @@ impl Sink for Pass<'_, '_> {
         }
         let state = paint.state;
         let at = paint.spans.last();
-        // The DeviceN wrapper (brief P1v, item 4): the path — before the first span of the
-        // construction, text, `Do` and `BI` — before the operator; the return — after the painting
-        // operator.
+        // The DeviceN wrapper: the path — before the first span of the construction, text, `Do`
+        // and `BI` — before the operator; the return — after the painting operator.
+        //
         self.wrap = match (paint.spans.first(), at) {
             (Some(first), Some(last)) => Some((first.from, last.to, ResDict::of(paint.resources))),
             _ => None,
@@ -3846,8 +3846,8 @@ impl Sink for Pass<'_, '_> {
                 }
                 if matches!(frame, Frame::Mask | Frame::Unconverted) {
                     self.out.mask_dicts.insert(dict);
-                    // The space object shared by a mask and a convertible one (brief P1b, item 7;
-                    // P1v, item 2).
+                    // The space object shared by a mask and a convertible one (P1v, item 2).
+                    //
                     let spaces = &mut self.out.mask_spaces;
                     spaces.extend(value.id());
                     if let Some(Object::Array(items)) = value.object() {
@@ -3921,8 +3921,8 @@ impl Sink for Pass<'_, '_> {
 /// The refusal of painting with an inherited colour in a mask (T6).
 const MASK_INHERITS: &str = "soft mask inherits caller's color";
 
-/// The refusal of a colour operand in the kept frame in a space a converted caller set
-/// (diff review P6, 1).
+/// The refusal of a colour operand in the kept frame in a space a converted caller
+/// set.
 const KEPT_INHERITS: &str = "kept stream inherits caller's color";
 
 fn is_form(value: &Value) -> bool {
@@ -3943,9 +3943,9 @@ pub(crate) fn contains_ref(object: &Object) -> bool {
     }
 }
 
-/// A page the flatten raster replaces (S1-52 decision 5, S1-59 R3): its content is not
-/// written, so only the appearance streams of its annotations reach the pass; everything
-/// else of the page is skipped, its refusals with it.
+/// A page the flatten raster replaces: its content is not written, so only the
+/// appearance streams of its annotations reach the pass; everything else of the page is
+/// skipped, its refusals with it.
 pub(crate) struct ViewsOnly<'a, 'c, 'd> {
     pub pass: &'a mut Pass<'c, 'd>,
     /// Open scopes from the annotation's own one down; 0: page content.
@@ -4001,7 +4001,7 @@ impl Sink for ViewsOnly<'_, '_, '_> {
 }
 
 /// The Separation or DeviceN definition of `space`, also as the base of Indexed or a
-/// pattern (S1-52 decision 5).
+/// pattern.
 fn definition_of(space: &Arc<ColorSpace>, depth: usize) -> Option<Arc<ColorSpace>> {
     match space.as_ref() {
         _ if depth > 8 => None,

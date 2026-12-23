@@ -1,5 +1,5 @@
-//! `write`: the file of a converted document, with the PDF/A claim when R1 allows it (S1-60 design,
-//! "API" and Principle (e); S1-60-P3b T105).
+//! `write`: the file of a converted document, with the PDF/A claim when R1 allows it.
+//!
 use ifpdf_conform::{Carrier, Claim, Error, Expect, Limits, RuleSet, WRITER, Written};
 use ifpdf_cos::{Layout, SaveOptions};
 use ifpdf_model::Document;
@@ -7,8 +7,8 @@ use ifpdf_model::Document;
 use crate::convert::{self, Converted, xmp};
 
 /// Save options by part: a full write; part 1 — a classic table (no xref streams, no `/ObjStm`),
-/// parts 2 and 3 — `layout`; compression, unreachable objects left out (S1-60 T22), the output
-/// verified.
+/// parts 2 and 3 — `layout`; compression, unreachable objects left out, the output verified.
+///
 fn options(number: u8, layout: Layout) -> SaveOptions {
     SaveOptions {
         layout: if number == 1 { Layout::Classic } else { layout },
@@ -19,18 +19,18 @@ fn options(number: u8, layout: Layout) -> SaveOptions {
 }
 
 /// Write the converted document. `converted.claimable`: the claim `pdfaid:part` and
-/// `pdfaid:conformance` with the level letter of the target (S1-86, D8) goes into the catalog packet written anew from its model (none
-/// when the input already claimed the part and `convert` left it unchanged), then the
-/// output is re-read and must conform (`Expect::Conforms`); else the claim is dropped again
-/// and the error is `conform.writer`. Not claimable: the file is written without a claim,
-/// with no violation beyond R1 (`Expect::NoNew`).
+/// `pdfaid:conformance` with the level letter of the target goes into the catalog packet written
+/// anew from its model (none when the input already claimed the part and `convert` left it
+/// unchanged), then the output is re-read and must conform (`Expect::Conforms`); else the claim is
+/// dropped again and the error is `conform.writer`. Not claimable: the file is written without a
+/// claim, with no violation beyond R1 (`Expect::NoNew`).
 pub fn write(doc: &mut Document, converted: &Converted, limits: &Limits) -> Result<Written, Error> {
     write_with(doc, converted, limits, Layout::Auto)
 }
 
 /// [`write`] with the layout of parts 2 and 3 (`Layout::Auto` — as the source); part 1 is
-/// always written with a classic table (S1-86, C4: the CLI passes `-dWriteXRefStm=false`
-/// and `-dWriteObjStms=false` as `Layout::Classic`).
+/// always written with a classic table (the CLI passes `-dWriteXRefStm=false` and
+/// `-dWriteObjStms=false` as `Layout::Classic`).
 ///
 /// # Examples
 ///

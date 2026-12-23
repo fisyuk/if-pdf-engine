@@ -1,5 +1,5 @@
-//! The by-span edit of streams (brief S1-26, R14): only the needed segment of the unpacked stream
-//! changes, the rest byte for byte; `/PieceInfo` is R15.
+//! The by-span edit of streams: only the needed segment of the unpacked stream changes, the rest
+//! byte for byte; `/PieceInfo` is R15.
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -133,7 +133,7 @@ impl Index {
 
 /// An edit segment in one stream. `to_end` means up to the end of the data (a span that crosses the
 /// part boundary); the flag is separate rather than an offset marker: the call offset `u64::MAX`
-/// lies beyond the end of the data, `edit.argument` (diff review of part 2, item 7).
+/// lies beyond the end of the data, `edit.argument`.
 #[derive(Clone, Debug)]
 struct Piece {
     from: usize,
@@ -198,9 +198,9 @@ impl Rewrite {
         doc.edit_pages(|edit| prepared.commit(edit, options, &[], &[]))
     }
 
-    /// All that [`Rewrite::apply`] does before the transaction (brief S1-43, R12): the index, the
-    /// parse of the edits by streams and scopes, the checks of places and tokens, the new stream
-    /// data. The document does not change; on an error there are no edits.
+    /// All that [`Rewrite::apply`] does before the transaction: the index, the parse of the edits
+    /// by streams and scopes, the checks of places and tokens, the new stream data. The document
+    /// does not change; on an error there are no edits.
     pub fn prepare(self, doc: &Document) -> Result<Prepared, Error> {
         if self.edits.is_empty() {
             return Ok(Prepared::default());
@@ -240,8 +240,8 @@ impl Prepared {
         self.written.is_empty()
     }
 
-    /// Write the streams in the `edit` transaction (brief S1-43, R12): the scope `Object` is the
-    /// data of the **current** value of the object through `batch().edit` (the data, `/Filter`,
+    /// Write the streams in the `edit` transaction: the scope `Object` is the data of the
+    /// **current** value of the object through `batch().edit` (the data, `/Filter`,
     /// `/DecodeParms`, `/DL`; a dictionary changed earlier in the same transaction is kept), the
     /// scope `Page` is a new copy of the part and of the page `/Contents`. `/LastModified` is one
     /// `touch_contents` for its own pages and forms and for the caller's `pages`, `forms`.
@@ -260,9 +260,9 @@ impl Prepared {
         Ok(out)
     }
 
-    /// As [`Prepared::commit`], but without `/LastModified` (brief S1-44, R1, decision item 13: one
-    /// `touch_contents` for both stages): the pages and forms of the rewritten streams are in
-    /// [`Rewritten::pages`], [`Rewritten::forms`]; the caller sets their date.
+    /// As [`Prepared::commit`], but without `/LastModified` (one `touch_contents` for both stages):
+    /// the pages and forms of the rewritten streams are in [`Rewritten::pages`],
+    /// [`Rewritten::forms`]; the caller sets their date.
     pub fn commit_untouched(self, edit: &mut PageEdit<'_>) -> Result<Rewritten, Error> {
         let (mut out, pages, forms) = self.write(edit, &[], &[])?;
         out.pages = pages;
@@ -530,8 +530,8 @@ fn regular(byte: u8) -> bool {
 /// The data, the checks and the new streams of all groups, before the transaction. The streams are
 /// read one at a time: the unpacked data of the previous one is released before the next (the
 /// groups of one stream follow in a row); the decompression budget is per stream. The new data of
-/// all streams of a call is at most the document's `file_bytes` (the edit memory, S1-25 R13),
-/// beyond that `Limit` before reading the next stream (security review of part 2, item 1).
+/// all streams of a call is at most the document's `file_bytes` (the edit memory), beyond that
+/// `Limit` before reading the next stream.
 fn prepare(doc: &Document, index: &Index, groups: &Groups) -> Result<Vec<Written>, Error> {
     let limits = limits(doc);
     let file_bytes = limits.operands.file_bytes;
@@ -553,7 +553,7 @@ fn prepare(doc: &Document, index: &Index, groups: &Groups) -> Result<Vec<Written
             if stream.dict.contains_key(b"F") {
                 return Err(unsupported(Some(id), "stream in an external file (/F)"));
             }
-            // The decompression budget is per stream (diff review of part 2, item 1).
+            // The decompression budget is per stream.
             let bytes = Budget::new(limits.decoded).decode(doc, stream, id)?;
             current = Some((id, stream.dict.clone(), bytes));
         }

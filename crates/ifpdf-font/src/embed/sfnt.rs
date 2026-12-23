@@ -1,7 +1,7 @@
-//! Assembly of the program of an embedded substitution (brief S1-58, P1, step 3; T1, T2, T4, T17):
-//! a `subsetter` 0.2.6 subset in ascending source numbers, glyph copies on a width conflict, an
-//! empty glyph for codes without drawing, `hmtx` by render widths, an own `cmap` (3,0) of format 4
-//! (0xF000 + code), the `OS/2` and `gasp` of the source, table sums.
+//! Assembly of the program of an embedded substitution (T1, T2, T4, T17): a `subsetter` 0.2.6
+//! subset in ascending source numbers, glyph copies on a width conflict, an empty glyph for codes
+//! without drawing, `hmtx` by render widths, an own `cmap` (3,0) of format 4 (0xF000 + code), the
+//! `OS/2` and `gasp` of the source, table sums.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -12,7 +12,7 @@ use subsetter::GlyphRemapper;
 
 /// `USE_MY_METRICS` of a composite glyph's component (OpenType `glyf`).
 const USE_MY_METRICS: u16 = 0x0200;
-/// The name of the empty glyph in `post` (re-review, M6).
+/// The name of the empty glyph in `post`.
 const EMPTY_NAME: &[u8] = b"pdfe.empty";
 
 /// What is written for a code (T2): a substitution glyph with its width in program units, an empty
@@ -32,7 +32,7 @@ pub(crate) struct Built {
     pub glyphs: usize,
 }
 
-/// Source data for the descriptor (S1-27 formulas).
+/// Source data for the descriptor.
 #[derive(Clone, Debug)]
 pub(crate) struct Facts {
     pub upem: u16,
@@ -343,8 +343,8 @@ fn assemble(tables: &BTreeMap<[u8; 4], Vec<u8>>) -> Option<Vec<u8>> {
 }
 
 /// The program of a simple font: the subset of the `source` by the codes of `slots` (T1, T2, T4,
-/// T17). `keep_hmtx` is the lever of test (a) '`hmtx` of the source' (`measurements.md`, 'Part 1,
-/// step 0').
+/// T17). `keep_hmtx` is the lever of test (a) '`hmtx` of the source'.
+///
 pub(crate) fn build(
     source: &[u8],
     slots: &[Slot; 256],

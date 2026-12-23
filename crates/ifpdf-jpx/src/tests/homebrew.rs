@@ -1,6 +1,6 @@
-//! Z1 (brief S1-17, step 1): our own build against Homebrew libopenjp2 on this machine. The harness
-//! `docs/tasks/S1-17/method/jpx_ref.c` is built by the system `cc` in a temporary folder. macOS
-//! with Homebrew only; `PDFE_GSREF_SKIP=1` skips.
+//! Our own build against Homebrew libopenjp2 on this machine.
+//!
+//!
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -66,8 +66,8 @@ fn fixtures_match_installed_homebrew() {
     }
 }
 
-/// Whether the closed directory `path` starts with (`docs/tasks/` or `docs/research/`) is
-/// absent, as in the public tree; if so, prints the skip line.
+/// Whether the closed directory `path` starts with is absent, as in the public tree; if
+/// so, prints the skip line.
 fn closed_absent(path: &str) -> bool {
     let dir: String = path.split_inclusive('/').take(2).collect();
     let absent = !Path::new(env!("CARGO_MANIFEST_DIR"))

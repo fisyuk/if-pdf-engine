@@ -1,5 +1,5 @@
-//! Warnings and repairs of colour conversion (brief R16): without repeats, not more than the limit
-//! of records (beyond it — a count by code), without file strings.
+//! Warnings and repairs of colour conversion: without repeats, not more than the limit of records
+//! (beyond it — a count by code), without file strings.
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -16,8 +16,8 @@ pub struct Notes {
     pub warnings: Vec<Warning>,
     /// `pdf.gs_repair`: gs complaints (R11), the kind of a page refusal.
     pub repairs: Vec<Warning>,
-    /// `pdf.gs_repair`: gs complaints drawn as gs draws them (brief S1-172, D3): never the kind of a
-    /// page refusal.
+    /// `pdf.gs_repair`: gs complaints drawn as gs draws them: never the kind of a page refusal.
+    ///
     pub drawn: Vec<Warning>,
     /// Kinds that are not ready (`R5+`): drawing is skipped, the page is not ready.
     pub skipped: Vec<Warning>,
@@ -37,7 +37,7 @@ pub(crate) enum Bucket {
 pub(crate) struct Collector {
     notes: Notes,
     /// Already recorded: the text literal is not copied until the record is new (no allocations on
-    /// a repeat, brief R2).
+    /// a repeat).
     seen: BTreeSet<(Bucket, &'static str, Cow<'static, str>)>,
     limit: usize,
     /// The last note offered, repeats included, and the count of notes offered so far

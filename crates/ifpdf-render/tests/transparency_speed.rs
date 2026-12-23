@@ -1,8 +1,8 @@
-//! A8 of transparency (brief S1-20): the own render against gs with the reference recipe
-//! (`tiffsep`, the whole process) on A4 pages: fills and groups at 300 and 600 ppi, `TK` text at
-//! 600 ppi (step 5b), stroke and `B` at 300 and 600 ppi (step 5v), shadings at 300 and 600 ppi,
-//! text stroke at 600 ppi (step 5g). `#[ignore]`, release, one at a time; gs runs one process at a
-//! time:
+//! A8 of transparency: the own render against gs with the reference recipe (`tiffsep`, the whole
+//! process) on A4 pages: fills and groups at 300 and 600 ppi, `TK` text at 600 ppi (step 5b),
+//! stroke and `B` at 300 and 600 ppi (step 5v), shadings at 300 and 600 ppi, text stroke at 600
+//! ppi (step 5g). `#[ignore]`, release, one at a time; gs runs one process at a time:
+//!
 //!
 //! ```sh
 //! cargo test --release -p ifpdf-render --test transparency_speed -- --ignored --nocapture --test-threads=1
@@ -11,8 +11,8 @@
 //! The time is the best of three runs. The goal is not slower than gs; twice or more is a test
 //! failure.
 //!
-//! Bit depth (brief S1-30, A8): `PDFE_A8_BITS=16`: the own render at 16 bits, the gs reference is
-//! `psdcmyk16` (the default is 8 bits and `tiffsep`).
+//! Bit depth: `PDFE_A8_BITS=16`: the own render at 16 bits, the gs reference is `psdcmyk16` (the
+//! default is 8 bits and `tiffsep`).
 
 mod common;
 
@@ -88,9 +88,9 @@ fn cmyk(rng: &mut Lcg) -> String {
 }
 
 /// The A8 pages (the seed is in the test) and their resolutions: 10 000 fills with `ca 0.5` and
-/// modes (SoftLight since S1-49; before it Normal instead); 1 000 form groups under a mask over the
-/// whole page; 2 000 `BT…ET` with a Type 3 glyph, `ca 0.5`, `TK` true (step 5b); 10 000 strokes and
-/// 10 000 `re B` with `ca`, `CA` 0.5 and modes (step 5v).
+/// modes (before it Normal instead); 1 000 form groups under a mask over the whole page; 2 000
+/// `BT…ET` with a Type 3 glyph, `ca 0.5`, `TK` true (step 5b); 10 000 strokes and 10 000 `re B`
+/// with `ca`, `CA` 0.5 and modes (step 5v).
 fn pages() -> [(&'static str, Vec<u8>, &'static [u32]); 9] {
     let mut rng = Lcg(0x5120_a8a8);
     let mut gstates = String::new();
@@ -180,8 +180,8 @@ fn pages() -> [(&'static str, Vec<u8>, &'static [u32]); 9] {
             .to_vec(),
     ];
 
-    // TrueType under a compositor (T1: the glyph is an outline, no cache; diff review of steps 5a
-    // and 5b, item 13): 2 000 `BT…ET` Liberation Sans, font size 10–60 pt, `ca 0.5`.
+    // TrueType under a compositor (T1: the glyph is an outline, no cache): 2 000 `BT…ET`
+    // Liberation Sans, font size 10–60 pt, `ca 0.5`.
     let program = std::fs::read(
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../ifpdf-font/fonts/liberation-2.1.5/LiberationSans-Regular.ttf"),
@@ -209,8 +209,8 @@ fn pages() -> [(&'static str, Vec<u8>, &'static [u32]); 9] {
         stream(&format!("/Length1 {}", program.len()), &program),
     ];
 
-    // 10 000 shows under a state mask (`TK` true: the `TK` group on the frame of the parent;
-    // review, item 14): a Type 3 glyph, font size 10–60 pt.
+    // 10 000 shows under a state mask (`TK` true: the `TK` group on the frame of the
+    // parent): a Type 3 glyph, font size 10–60 pt.
     let mut masked = String::from("/M gs\n");
     for _ in 0..10_000 {
         let (x, y, _, _) = rect(&mut rng);
@@ -429,7 +429,7 @@ fn transparency_against_gs() {
 /// The own side of A8 without gs (V5: the number before and after the speed-up of blending): the
 /// time is the best of three, the hash of the plates is byte equality before and after the edit.
 /// `PDFE_A8_DPI` is the resolutions separated by commas (default 300,600); `PDFE_A8_ONLY` is a part
-/// of the page name; `PDFE_A8_BITS` is the bit depth (brief S1-30).
+/// of the page name; `PDFE_A8_BITS` is the bit depth.
 ///
 /// ```sh
 /// cargo test --release -p ifpdf-render --test transparency_speed ours -- --ignored --nocapture
@@ -464,14 +464,14 @@ fn ours() {
     }
 }
 
-/// The speed of SoftLight (brief S1-49, landing 1, A1; decision 2 of the S1-34 review): an A4 page
-/// at 300 ppi, two fills of the whole page, the second in the mode SoftLight, Overlay or Multiply;
-/// 8 and 16 bits, work (16 bits with the count O13), the best of 5. The thresholds are the
-/// coordinator's decision of 2026-12-03 (`docs/tasks/S1-49/review.md`, 'stop of landing 1:
-/// SoftLight speed', item 1): SoftLight no longer than 1.8 × (at 8 bits) and 3 × (at 16 bits) of
-/// Overlay and Multiply of the same scene; measure at a machine load < 24. The load (load per
-/// minute) is printed before and after the measurement of every bit depth next to the times
-/// ([`load_1m`]).
+/// The speed of SoftLight: an A4 page at 300 ppi, two fills of the whole page, the second in the
+/// mode SoftLight, Overlay or Multiply; 8 and 16 bits, work (16 bits with the count O13), the best
+/// of 5. SoftLight no longer than 1.8 × (at 8 bits) and 3 × (at 16 bits) of Overlay and Multiply
+/// of the same scene; measure at a machine load < 24. The load (load per minute) is printed before
+/// and after the measurement of every bit depth next to the times ([`load_1m`]).
+///
+///
+///
 ///
 /// ```sh
 /// cargo test --release -p ifpdf-render --test transparency_speed softlight_speed -- --ignored --nocapture

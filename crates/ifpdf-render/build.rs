@@ -1,8 +1,8 @@
-//! The engine identity of image records outside the process (brief S1-266-P4, D3):
-//! `records_identity()` names the engine's sources and its build settings, never the build itself
-//! (no time, path, user or embedder input), so two builds of one revision with the same
-//! compilers, target and flags share records, and an engine change that touches a hashed file
-//! misses them.
+//! The engine identity of image records outside the process: `records_identity()` names the
+//! engine's sources and its build settings, never the build itself (no time, path, user or
+//! embedder input), so two builds of one revision with the same compilers, target and flags share
+//! records, and an engine change that touches a hashed file misses them.
+//!
 //!
 //! The identity is SHA-256 of a tag, the source digest and the settings:
 //! - the source digest: the packages `ifpdf-render` reaches, itself included, through the non-dev

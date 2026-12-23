@@ -1,4 +1,4 @@
-//! Unit tests of functions: a single rounding of `f32::mul_add` (brief R15, A2 'FMA').
+//! Unit tests of functions: a single rounding of `f32::mul_add`.
 
 /// Hard `mul_add` inputs: the remainder of the product a·b − fl(a·b) is exactly representable in
 /// float, so a single rounding gives it, and two (the product, then the addition) give 0. Compared
@@ -38,7 +38,7 @@ mod fault_free {
     use ifpdf_model::filter::Work;
     use ifpdf_model::{Bytes, Document, ObjId};
 
-    use super::super::{Function, Node, Reader};
+    use super::super::{Function, Node, Quirks, Reader};
     use crate::{Limits, Reading};
 
     fn stream(dict: &str, data: &[u8]) -> Vec<u8> {
@@ -299,5 +299,102 @@ mod fault_free {
             ));
             assert!(!f.fault_free_unit(), "expected unsafe Type 4: {prog}");
         }
+    }
+
+    /// What [`Function::quiet_unit`] proves raises nothing but `BOUNDARY` at the ends, on the
+    /// bounds and between them; a function of type 0 or 4, one with a `/Range` and one with a
+    /// parse quirk are not proved, alone or as a part of a type 3.
+    #[test]
+    fn quiet_unit() {
+        const PLAIN: &str = "<</FunctionType 2 /Domain [0 1] /N 0.5 /C0 [0] /C1 [1]>>";
+        // Object 11 is the part, 12 a plain type 2.
+        let joined = |keys: &str, part: &[u8]| {
+            let mut objects = BTreeMap::new();
+            objects.insert(
+                10,
+                format!("<</FunctionType 3 /Domain [0 1] {keys}>>").into_bytes(),
+            );
+            objects.insert(11, part.to_vec());
+            objects.insert(12, PLAIN.as_bytes().to_vec());
+            parse_objects(objects)
+        };
+        const TWO: &str = "/Functions [11 0 R 12 0 R] /Bounds [0.25] /Encode [1 0 0 1]";
+        let nested = format!(
+            "<</FunctionType 3 /Domain [0 1] {} >>",
+            TWO.replace("11", "12")
+        );
+        for f in [
+            parse_one(PLAIN.as_bytes().to_vec()),
+            joined(TWO, PLAIN.as_bytes()),
+            joined(TWO, nested.as_bytes()),
+            joined(
+                "/Functions [11 0 R 12 0 R 11 0 R] /Bounds [0.25 0.75] /Encode [0 1 1 0 0 1]",
+                PLAIN.as_bytes(),
+            ),
+        ] {
+            assert!(f.quiet_unit(), "{f:?}");
+            let mut out = [0.0f32];
+            for x in [0.0, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0] {
+                for reading in [Reading::Gs, Reading::Standard] {
+                    let quirks = f.eval(&[x], &mut out, reading).expect("no fault");
+                    assert!(
+                        quirks.is_empty() || quirks == Quirks::BOUNDARY,
+                        "{quirks:?} at {x}: {f:?}"
+                    );
+                }
+            }
+        }
+        for part in [
+            stream(
+                "/FunctionType 0 /Domain [0 1] /Range [0 1] /Size [2] /BitsPerSample 8",
+                &[0, 255],
+            ),
+            stream("/FunctionType 4 /Domain [0 1] /Range [0 1]", b"{ sqrt }"),
+            b"<</FunctionType 2 /Domain [0 1] /Range [0 1] /N 1 /C0 [0] /C1 [1]>>".to_vec(),
+            b"<</FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1]>>".to_vec(),
+        ] {
+            let name = String::from_utf8_lossy(&part).into_owned();
+            assert!(!joined(TWO, &part).quiet_unit(), "a part: {name}");
+            assert!(!parse_one(part).quiet_unit(), "{name}");
+        }
+        let ranged = joined(&format!("{TWO} /Range [0 1]"), PLAIN.as_bytes());
+        assert!(!ranged.quiet_unit(), "a type 3 with a /Range");
+    }
+
+    /// A chain of type 3 that names the next one twice has 2^depth paths. It lies in a segment
+    /// beyond the input 1, which `fault_free` passes over, so the quirk walk alone meets it: a
+    /// short chain is proved, a deep one runs out of the budget and is not.
+    #[test]
+    fn quiet_unit_shared_chain() {
+        let chain = |depth: u32| {
+            let mut objects = BTreeMap::new();
+            objects.insert(
+                100,
+                b"<</FunctionType 2 /Domain [0 1] /N 1 /C0 [0] /C1 [1]>>".to_vec(),
+            );
+            for level in 1..=depth {
+                let next = 100 + level - 1;
+                objects.insert(
+                    100 + level,
+                    format!(
+                        "<</FunctionType 3 /Domain [0 1] /Functions [{next} 0 R {next} 0 R] /Bounds [0.5] /Encode [0 1 0 1]>>"
+                    )
+                    .into_bytes(),
+                );
+            }
+            let head = 100 + depth;
+            objects.insert(
+                10,
+                format!(
+                    "<</FunctionType 3 /Domain [0 2] /Functions [100 0 R {head} 0 R] /Bounds [1.5] /Encode [0 1 0 1]>>"
+                )
+                .into_bytes(),
+            );
+            parse_objects(objects)
+        };
+        assert!(chain(4).quiet_unit(), "a short chain");
+        let deep = chain(24);
+        assert!(deep.fault_free_unit(), "the chain is passed over");
+        assert!(!deep.quiet_unit(), "a deep chain");
     }
 }

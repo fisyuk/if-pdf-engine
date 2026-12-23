@@ -1,6 +1,6 @@
-//! Colour rules of P4 (brief P3v–P6, stage B; design "P4", "Checks"): 15930-7 §6.4.3.2– 6.4.3.4 and
-//! §6.20 on the colour uses of printing content. Pairs — Principle (a): rules with an `error` in
-//! the mutation minus those of the base = E_r.
+//! Colour rules of P4 (design "P4", "Checks"): 15930-7 §6.4.3.2– 6.4.3.4 and §6.20 on the colour
+//! uses of printing content. Pairs — Principle (a): rules with an `error` in the mutation minus
+//! those of the base = E_r.
 use std::collections::BTreeSet;
 
 use ifpdf_conform::{Level, Report};
@@ -146,8 +146,8 @@ fn device_space() {
         m.page
             .push_str(" /Group << /S /Transparency /CS /DeviceRGB >>")
     });
-    // `/CS` of a soft-mask group (6.20; diff review DD1): the group paints only DeviceCMYK,
-    // so the soft mask without `/CS` gives nothing and the `/CS` alone gives the error.
+    // `/CS` of a soft-mask group (6.20): the group paints only DeviceCMYK, so the soft mask
+    // without `/CS` gives nothing and the `/CS` alone gives the error.
     for (cs, expected) in [("", &[][..]), (" /CS /DeviceRGB", &[DEVICE_SPACE][..])] {
         pair(&base, expected, |m| {
             m.extra[3] =

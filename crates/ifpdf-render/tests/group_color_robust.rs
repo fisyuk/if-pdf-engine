@@ -1,13 +1,13 @@
-//! A5 and A6 of S1-29 (brief): colour bombs in groups and random scenes. `#[ignore]`, release, one
-//! at a time:
+//! Colour bombs in groups and random scenes. `#[ignore]`, release, one at a time:
+//!
 //!
 //! ```sh
 //! /usr/bin/time -l cargo test --release -p ifpdf-render --test group_color_robust -- \
 //!     --ignored --test-threads=1 <name>
 //! ```
 //!
-//! A counting allocator and the peak formula — as in `transparency_bombs.rs` (A5 of S1-20: K = 3, C
-//! = 16 MiB).
+//! A counting allocator and the peak formula — as in `transparency_bombs.rs` (K = 3, C = 16 MiB).
+//!
 #![allow(unsafe_code)]
 
 mod common;
@@ -25,7 +25,7 @@ use ifpdf_model::{Bytes, Document, Limits};
 use ifpdf_render::{Error, Options, Rendered, Spent, render, render_measured};
 use scene::{Doc, SPOT_REG};
 
-/// The multiplier and the reserve of the peak formula (A5 of S1-20).
+/// The multiplier and the reserve of the peak formula.
 const K: u64 = 3;
 const C: u64 = 16 << 20;
 
@@ -230,8 +230,8 @@ fn exercise(bytes: &[u8], options: &Options) -> Option<Result<String, String>> {
 
 /// The page census is ready (`ifpdf_render::missing` is empty; the compositor — as in the render);
 /// `None` — the document or the census refused. The interpreter reads as the render reads, in the
-/// gs reading: a group or mask `/CS /Foo` leaves the form undrawn or drops the mask there (brief
-/// S1-194, D3; coordinator ruling of 2026-12-13 on the S1-194 K2 stop).
+/// gs reading: a group or mask `/CS /Foo` leaves the form undrawn or drops the mask there.
+///
 fn census_ready(bytes: &[u8]) -> Option<bool> {
     let doc = Document::open(Bytes::from(bytes.to_vec()), &Limits::default()).ok()?;
     let page = doc.page(1)?.ok()?;
@@ -423,11 +423,11 @@ fn random_page(rng: &mut Lcg) -> Vec<u8> {
     doc.finish(&page, &format!("{SPOT_REG}\n{content}"), 100, 100)
 }
 
-/// Kinds after the pass (brief R5): the census does not predict them, the render refuses `NotReady`
-/// only after the pass — an allowed discrepancy 'the census is ready, the render is not ready'. The
-/// rows are parts of the refusal text. None since S1-280 P2: the two refusals of the internal mask
-/// profiles (an RGB or Lab colour in a nested mask group with an internal CMYK, a buffer conversion
-/// between the internal mask profiles) are drawn by research 38.
+/// Kinds after the pass: the census does not predict them, the render refuses `NotReady` only after
+/// the pass — an allowed discrepancy 'the census is ready, the render is not ready'. The rows are
+/// parts of the refusal text. The two refusals of the internal mask profiles (an RGB or Lab colour
+/// in a nested mask group with an internal CMYK, a buffer conversion between the internal mask
+/// profiles) are drawn by research 38.
 const AFTER_PASS: [&str; 0] = [];
 
 /// The text of the `NotReady` refusal of the render (kinds by tasks).
@@ -470,8 +470,8 @@ fn scenes(n: usize, seed: u64) {
                 assert_eq!(t.join().unwrap(), first, "scene {k}: four threads");
             }
         }
-        // Census ⇔ render (diff review of S1-29, M5): without a 'draft' the render is not
-        // `NotReady` ⇔ the census is ready; discrepancies — only the kinds after the pass.
+        // Census ⇔ render: without a 'draft' the render is not `NotReady` ⇔ the census is
+        // ready; discrepancies — only the kinds after the pass.
         if !options.draft
             && let Some(ready) = census_ready(&pdf)
         {
@@ -518,7 +518,7 @@ fn random_scenes() {
     scenes(300, 0x5129_a6a6);
 }
 
-/// 100,000 random scenes (brief A6) — release.
+/// 100,000 random scenes — release.
 #[test]
 #[ignore]
 fn random_scenes_100k() {

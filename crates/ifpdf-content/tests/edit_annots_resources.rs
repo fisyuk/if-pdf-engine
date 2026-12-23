@@ -1,8 +1,8 @@
-//! `PageEdit::add_resources` (brief S1-57, the ruling on D3 of the diff review of P2): a batch of
-//! page resources in one edit gives the same names and the same write bytes as `add_resource` for
-//! each element in order, on inherited and own resources, with an indirect category, `avoid`, name
-//! hints, repeats and direct values. The flattening of annotations (`annots.rs`) writes the new
-//! page resources with this batch.
+//! `PageEdit::add_resources`: a batch of page resources in one edit gives the same names and the
+//! same write bytes as `add_resource` for each element in order, on inherited and own resources,
+//! with an indirect category, `avoid`, name hints, repeats and direct values. The flattening of
+//! annotations (`annots.rs`) writes the new page resources with this batch.
+//!
 use std::collections::BTreeSet;
 
 use ifpdf_model::{

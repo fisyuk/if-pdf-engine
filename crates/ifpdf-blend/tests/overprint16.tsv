@@ -1,5 +1,5 @@
-# S1-30, шаг 0: набор overprint16 в нотации §15 и ответ gs 10.08.0 (psdcmyk16, 72 dpi, рецепт
-# gsref, профили gsref.txt). Пишет docs/tasks/S1-30/method/s130_sets.py.
+# набор overprint16 в нотации §15 и ответ gs 10.08.0 (psdcmyk16, 72 dpi, рецепт gsref,
+# профили gsref.txt).
 # набор	зерно	вариант	сцена	краска C M Y K [A B] (0…65535)
 overprint16	30401	cmyk	f(cmyk[0 255 187 113], ca 0.7); f(cmyk[255 108 0 171], op, OPM 0, ca 0.9); f(cmyk[66 255 186 95], op, OPM 1, ca 0.5)	37972 47551 25584 33000
 overprint16	30401	cmyk	f(cmyk[229 189 58 0]); f(cmyk[0 26 240 173], op, OPM 0, ca 0.72); f(cmyk[212 46 255 0], op, OPM 0, ca 0.3)	27880 16434 53668 22408

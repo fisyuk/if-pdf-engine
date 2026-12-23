@@ -1,30 +1,30 @@
-//! A3 of the stroke, random pages (brief S1-24): the pages of the model generator
-//! (`docs/tasks/S1-24/method/pages.py` → `pages.tsv` and PDFs by seeds), the own render against gs
-//! on `tiffsep` at the page resolution, plates K and C byte for byte.
+//! A3 of the stroke, random pages: the pages of the model generator, the own render against gs on
+//! `tiffsep` at the page resolution, plates K and C byte for byte.
+//!
 //!
 //! ```sh
 //! python3 -I -B docs/tasks/S1-24/method/pages.py <folder>
 //! PDFE_STROKE_PAGES=<folder> cargo test --release -p ifpdf-render --test stroke_random -- --ignored
 //! ```
 //!
-//! The default folder is `corpus-private/s124/random` of the main copy; `PDFE_S124_SETS` is the
-//! sets, comma separated. The per-page report `report.tsv` goes into `PDFE_STROKE_RANDOM_OUT`, else
-//! `<copy>/target/tmp/stroke_random` (`CARGO_TARGET_TMPDIR`, S1-82); the output path goes to
-//! stderr, run with `-- --no-capture` to see it. `cargo clean` and removing the worktree erase
-//! `target/`: for long runs set `PDFE_STROKE_RANDOM_OUT` outside it. The former layout (the report
-//! beside the pages) — `PDFE_STROKE_RANDOM_OUT=<folder>`. gs is one process at a time (Ilya's
-//! decision of 2026-11-29), the own render in four threads. Outside macOS: a skip.
+//! The per-page report `report.tsv` goes into `PDFE_STROKE_RANDOM_OUT`, else
+//! `<copy>/target/tmp/stroke_random` (`CARGO_TARGET_TMPDIR`); the output path goes to stderr, run
+//! with `-- --no-capture` to see it. `cargo clean` and removing the worktree erase `target/`: for
+//! long runs set `PDFE_STROKE_RANDOM_OUT` outside it. The former layout (the report beside the
+//! pages) — `PDFE_STROKE_RANDOM_OUT=<folder>`. gs is one process at a time, the own render in four
+//! threads. Outside macOS: a skip.
+//!
 //!
 //! Below 150 ppi the gs input is the same page after an explicit `/SA false` (`pages.py`: the
 //! initial `/SA` by ISO 32000-1, table 52, is `false`, and gs turns the adjustment on itself
 //! there); the own render of the original must equal the own render of this input.
 //!
 //! A page where the engine drew the stroke by the standard and gs does otherwise
-//! (`Spent::stroke_gs_differs` > 0 on the gs input; Ilya's decision of 2026-11-29 'the standard
-//! wins over gs'), and which is not equal to gs, is rendered once more in the gs mode
-//! (`Options::gs_mode`) on the gs input: equal to the reference byte for byte is 'by the standard',
-//! otherwise 'differs' with the result of the gs mode (diff review of steps 4–5, item 2; as in the
-//! stand `render_stand`). Other pages are compared byte for byte.
+//! (`Spent::stroke_gs_differs` > 0 on the gs input), and which is not equal to gs, is rendered once
+//! more in the gs mode (`Options::gs_mode`) on the gs input: equal to the reference byte for byte
+//! is 'by the standard', otherwise 'differs' with the result of the gs mode (as in the stand
+//! `render_stand`). Other pages are compared byte for byte.
+//!
 
 mod common;
 

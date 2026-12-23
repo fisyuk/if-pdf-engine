@@ -16,7 +16,7 @@ use crate::{Error, FormPath, FormPaths, Node, PathOp, PieceInfo, Ring, TreeOptio
 const Q_DEPTH: usize = 1 << 16;
 
 /// The most levels the tree walk takes, whatever `TreeLimits::depth` says: the walk recurses per
-/// level, so a larger value would overflow the stack (diff review A2).
+/// level, so a larger value would overflow the stack.
 const MAX_DEPTH: usize = 256;
 
 /// The painting operators (ISO 32000-2, 8.5.3.1, Table 59) and those that close the subpath first.
@@ -508,7 +508,7 @@ impl Tree<'_, '_> {
                     }
                     let segs = store::transform(&path, &frame.ctm);
                     if !segs.iter().all(finite) {
-                        // Finite operands whose products overflow (diff review A4).
+                        // Finite operands whose products overflow.
                         if !self.unbounded {
                             self.unbounded = true;
                             self.warnings.push(warning(
@@ -633,8 +633,8 @@ pub(crate) fn piece_info(
     walk(doc, page.dict(), options)
 }
 
-/// The tree of the `/PieceInfo` of the Form XObject `form` (brief S1-261, D6): its stream
-/// dictionary walked as a page's. `/Subtype` is not checked.
+/// The tree of the `/PieceInfo` of the Form XObject `form`: its stream dictionary walked
+/// as a page's. `/Subtype` is not checked.
 pub(crate) fn form_piece_info(
     doc: &Document,
     form: [u32; 2],

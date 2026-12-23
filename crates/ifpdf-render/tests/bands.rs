@@ -1,4 +1,4 @@
-//! Brief S1-36, part 3: painting by bands (device II) — the limits for all bands.
+//! Painting by bands (device II) — the limits for all bands.
 
 mod common;
 
@@ -7,10 +7,10 @@ use std::sync::Arc;
 use common::*;
 use ifpdf_render::{Error, KeptDocument, Options};
 
-/// Security review of part 3: the compositor stacks of all bands live through the whole pass, and
-/// the compositor memory budget is for all bands (the sum of peaks), not for each: a page whose
-/// buffer does not fit the limit is refused with `memory` by bands as well, although the buffer of
-/// each band fits.
+/// The compositor stacks of all bands live through the whole pass, and the compositor memory
+/// budget is for all bands (the sum of peaks), not for each: a page whose buffer does not fit the
+/// limit is refused with `memory` by bands as well, although the buffer of each band fits.
+///
 #[test]
 fn compose_memory_is_for_all_bands() {
     let mut pdf = Pdf::new("0 0 200 200", "/G gs 0 0 1 0 k 10 10 180 180 re f");
@@ -107,12 +107,12 @@ fn first_event_is_decided_by_page() {
     }
 }
 
-/// The coordinator's decision (part 3, A2 on the corpus, item 1): a refusal by the limit A
-/// (`function_ops`) in the middle of a page with transparency — the visible error as a whole (code,
-/// text, limit, `need`) is the same for one band and for bands at T = 1 and 18, a band by the plan
-/// (0) and an explicit one, in memory and by passes, in three repeats. `pixels` (the additive
-/// counter B) at the moment of the refusal depends on how much painting managed to pass, and is not
-/// compared (R4, extended to any refusal).
+/// A refusal by the limit A (`function_ops`) in the middle of a page with transparency — the
+/// visible error as a whole (code, text, limit, `need`) is the same for one band and for bands at T =
+/// 1 and 18, a band by the plan (0) and an explicit one, in memory and by passes, in three repeats.
+/// `pixels` (the additive counter B) at the moment of the refusal depends on how much painting
+/// managed to pass, and is not compared (R4, extended to any refusal).
+///
 #[test]
 fn refusal_by_function_ops_is_same_in_bands() {
     // Eight luminosity masks from top to bottom, each with its own `/TR` function (type 4), between
@@ -184,10 +184,10 @@ fn refusal_by_function_ops_is_same_in_bands() {
     }
 }
 
-/// A10 of brief S1-36 (R4): the additive limit B — the `pixels` work of the compositor — is common
-/// to the page, not to a band. A page with transparency and a limit of half its work is refused by
-/// `pixels` with one band — and with bands of 7 rows at T = 1 and 4, in memory and by passes,
-/// although the work of each band is within the limit.
+/// The additive limit B — the `pixels` work of the compositor — is common to the page, not to a
+/// band. A page with transparency and a limit of half its work is refused by `pixels` with one
+/// band — and with bands of 7 rows at T = 1 and 4, in memory and by passes, although the work of
+/// each band is within the limit.
 #[test]
 fn compose_pixels_limit_is_for_page_not_band() {
     let mut content = String::new();
@@ -274,9 +274,9 @@ fn passes_by_memory_give_same_rows() {
         // The phase A working memory beyond the plates (the dense path fill, caches) is live.
         let live = whole.spent.memory.saturating_sub(page_bytes);
         // The least memory (R3): the A memory (here — 7 caps of 1 KiB) and two rows of a pass. A
-        // pass row (S1-75 P3, R3) — plates with a double reserve (4 plates of a byte each, 8) and a
-        // compositor buffer without a reserve (`device::compose::pixel_bytes`: 4 process colourant
-        // channels and an alpha of a byte each, 5 bytes per pixel).
+        // pass row — plates with a double reserve (4 plates of a byte each, 8) and a compositor
+        // buffer without a reserve (`device::compose::pixel_bytes`: 4 process colourant channels
+        // and an alpha of a byte each, 5 bytes per pixel).
         let row = 200 * (2 * 4 + if composing { 5 } else { 0 });
         let least = 7 * 1024 + 2 * row;
         let mut refused_below = 0u64;
@@ -291,8 +291,8 @@ fn passes_by_memory_give_same_rows() {
             page_bytes,
         ]);
         levels.push(1 << 20);
-        // Ascending: the compositor row by `pixel_bytes` (S1-75 P3, R3) is longer than the former
-        // one, and `least + live + 50 * row` with it is above 200,000.
+        // Ascending: the compositor row by `pixel_bytes` is longer than the former one, and
+        // `least + live + 50 * row` with it is above 200,000.
         levels.sort_unstable();
         for memory in levels {
             for threads in [1, 4] {
@@ -349,14 +349,14 @@ fn passes_by_memory_give_same_rows() {
     }
 }
 
-/// Ch2 of S1-75 P3 (R3): one pass — only if `memory` holds the plates twice (the bands and their
-/// joined copy, S1-94 decision 1), the compositor page buffer (when present) and the A memory. A
-/// limit between '2 × plates + A' and '2 × plates + compositor + A' (with a transparency group) and
-/// between '2 × plates' and '2 × plates + A' (without it): more than one pass, as many as in the
-/// `passes` plan (no R / 2 repeats), the rows as in the in-memory render; 4 threads. The rollback
-/// O3 (the one-pass check lacks the compositor and A) — one pass, the test fails. The case without
-/// the compositor has A caps of its own (64 KiB): a pass of the plan leaves the fills about A beside
-/// the pass plates twice (S1-94 decision 2), and 1 KiB caps leave them too little — R / 2 repeats.
+/// One pass — only if `memory` holds the plates twice (the bands and their joined copy), the
+/// compositor page buffer (when present) and the A memory. A limit between '2 × plates + A' and '2
+/// × plates + compositor + A' (with a transparency group) and between '2 × plates' and '2 × plates +
+/// A' (without it): more than one pass, as many as in the `passes` plan (no R / 2 repeats), the
+/// rows as in the in-memory render; 4 threads. The rollback O3 (the one-pass check lacks the
+/// compositor and A) — one pass, the test fails. The case without the compositor has A caps of its
+/// own (64 KiB): a pass of the plan leaves the fills about A beside the pass plates twice, and 1
+/// KiB caps leave them too little — R / 2 repeats.
 #[test]
 fn plan_counts_compositor_and_a() {
     let body = "0 0 1 0 k 0 0 200 300 re f 0.2 0.5 0 0.1 k 20 20 100 250 re f";
@@ -432,9 +432,9 @@ fn heavy_content(n: usize) -> String {
     content
 }
 
-/// The work of the streaming render (the coordinator's decision of 2026-12-02): phase A is repeated
-/// on every pass, and the work of the interpreter and phase A is the sum over the passes, while the
-/// band work (`pixels`) is once per page; the `Rendered` result is as with a render in one pass.
+/// The work of the streaming render: phase A is repeated on every pass, and the work of the
+/// interpreter and phase A is the sum over the passes, while the band work (`pixels`) is once per
+/// page; the `Rendered` result is as with a render in one pass.
 #[test]
 fn passes_spend_work_of_every_pass() {
     let pdf = Pdf::new("0 0 200 300", &heavy_content(50));
@@ -469,10 +469,10 @@ fn passes_spend_work_of_every_pass() {
     }
 }
 
-/// A bomb page at small memory (the coordinator's decision of 2026-12-02): each pass spends the
-/// interpreter work from the page budget — the work of one pass is within the limit, but there are
-/// many passes: a refusal by the work limit before the pass that would exceed it, not work N times
-/// longer; the sum of the work is no more than the limit.
+/// A bomb page at small memory: each pass spends the interpreter work from the page budget — the
+/// work of one pass is within the limit, but there are many passes: a refusal by the work limit
+/// before the pass that would exceed it, not work N times longer; the sum of the work is no more
+/// than the limit.
 #[test]
 fn pass_bomb_refuses_by_work() {
     let pdf = Pdf::new("0 0 200 300", &heavy_content(2000));
@@ -510,9 +510,9 @@ fn pass_bomb_refuses_by_work() {
     }
 }
 
-/// The pass plan without a render (the coordinator's decision of 2026-12-02, item 1): a 14,400 ×
-/// 14,400 pt page at 300 ppi (60,000² px, plates over 4 GiB) with `memory` of 4 GiB — passes, not a
-/// refusal; with memory for the whole page — one pass.
+/// The pass plan without a render: a 14,400 × 14,400 pt page at 300 ppi (60,000² px, plates over 4
+/// GiB) with `memory` of 4 GiB — passes, not a refusal; with memory for the whole page — one pass.
+///
 #[test]
 fn plan_of_large_page_is_passes() {
     let pdf = Pdf::new("0 0 14400 14400", "");
@@ -533,9 +533,9 @@ fn plan_of_large_page_is_passes() {
         2 * u64::from(rows) * 4 * u64::from(geometry.width) <= options.limits.memory,
         "{passes} passes of {rows} rows"
     );
-    // One pass (S1-75 P3, R3; S1-94, decision 1) — when `memory` holds the plates twice (the
-    // bands and their joined copy) and the phase A reserve a (as `a_memory`, brief S1-226); a byte
-    // less is passes.
+    // One pass — when `memory` holds the plates twice (the bands and their joined copy) and the
+    // phase A reserve a (as `a_memory`); a byte less is passes.
+    //
     options.limits.memory = 2 * plates + phase_a(&mut options);
     assert_eq!(
         ifpdf_render::passes(&doc, &page, &options, &outcome).expect("plan"),
@@ -544,8 +544,8 @@ fn plan_of_large_page_is_passes() {
     options.limits.memory -= 1;
     let passes = ifpdf_render::passes(&doc, &page, &options, &outcome).expect("plan");
     assert!(passes > 1, "a byte below twice the plates: {passes}");
-    // Below phase A the plan takes the rows that `memory` holds (S1-94, decision 1): a row is
-    // 60,000 × 4 × 2 = 480,000 bytes, so 1 MiB is two rows, and a byte below two rows refuses.
+    // Below phase A the plan takes the rows that `memory` holds: a row is 60,000 × 4 × 2 =
+    // 480,000 bytes, so 1 MiB is two rows, and a byte below two rows refuses.
     let row = 2 * 4 * u64::from(geometry.width);
     assert_eq!(row, 480_000);
     options.limits.memory = 1 << 20;
@@ -560,14 +560,14 @@ fn plan_of_large_page_is_passes() {
     ));
 }
 
-/// S1-75 P3, fix after bundle 14 CI; S1-94, decision 1: a `memory` limit below phase A (the sum
-/// of its ceilings — here of the default limits, over 2 GiB) plans the rows that `memory` holds,
-/// R′ = ⌊memory / row⌋, a row being the plates twice and the compositor row. A page whose rows
-/// fit is one pass, by the plan and by the render, rows as in memory; a byte below the page
-/// buffers (plates and, with the compositor, its page buffer) — passes by the plan and by the
-/// render, rows as in memory; a byte below two rows — a `memory` refusal before the pass,
-/// `need` = two rows, the plan and the render alike. Rollback (the base rule below phase A: one
-/// pass when the buffers fit, else a refusal) — a refusal a byte below the buffers.
+/// A `memory` limit below phase A (the sum of its ceilings — here of the default limits, over 2
+/// GiB) plans the rows that `memory` holds, R′ = ⌊memory / row⌋, a row being the plates twice
+/// and the compositor row. A page whose rows fit is one pass, by the plan and by the render,
+/// rows as in memory; a byte below the page buffers (plates and, with the compositor, its page
+/// buffer) — passes by the plan and by the render, rows as in memory; a byte below two rows — a
+/// `memory` refusal before the pass, `need` = two rows, the plan and the render alike. Rollback
+/// (the base rule below phase A: one pass when the buffers fit, else a refusal) — a refusal a
+/// byte below the buffers.
 #[test]
 fn plan_below_a_draws_page_buffers() {
     let body = "0 0 1 0 k 0 0 200 300 re f 0.2 0.5 0 0.1 k 20 20 100 250 re f";
@@ -648,14 +648,14 @@ fn plan_below_a_draws_page_buffers() {
                 );
             }
         }
-        // The ceilings C and two plate rows fit, two rows with the compositor row do not (S1-75
-        // P3, second diff review, 1): a plate row is 200 × 4 × 2 = 1 600 bytes (twofold margin),
-        // a compositor row 200 × 5 = 1 000, so a + 4 000 lies in [C + 3 200, C + 5 200) with
-        // C − a = 768 (`phase_a`).
-        // Without the compositor the render plans R = 2 rows; with it no pass plan fits and
-        // the buffers do — one pass. The plan counts the render's passes either way.
-        // Rollback (the early one-pass check of `passes` with the compositor row only) —
-        // the plan is one pass without the compositor.
+        // The ceilings C and two plate rows fit, two rows with the compositor row do not: a
+        // plate row is 200 × 4 × 2 = 1 600 bytes (twofold margin), a compositor row 200 × 5 = 1
+        // 000, so a + 4 000 lies in [C + 3 200, C + 5 200) with C − a = 768 (`phase_a`). Without
+        // the compositor the render plans R = 2 rows; with it no pass plan fits and the buffers
+        // do — one pass. The plan counts the render's passes either way. Rollback (the early
+        // one-pass check of `passes` with the compositor row only) — the plan is one pass
+        // without the compositor.
+        //
         options.limits.memory = phase_a(&mut options) + 4_000;
         let outcome = census(&doc, &page, &options);
         let plan = ifpdf_render::passes(&doc, &page, &options, &outcome);
@@ -676,12 +676,12 @@ fn plan_below_a_draws_page_buffers() {
     }
 }
 
-/// The phase A reserve a of the plan (brief S1-226, decision 1; `design.md`, "The rule"): the
-/// glyph cache, FreeType, the colour caches and `image_bytes`, as `a_memory` of `ifpdf-render`. The
-/// main rule takes R = ⌊(memory − a) / row⌋ only from the ceilings C and two rows (decision 2), C
-/// adding the clip cache, the image colour cache and codec memory, 1.4 GB at the defaults. Those
-/// three are set to 256 bytes here (C − a = 768, below two rows of every page that calls this), so
-/// a memory of a and R rows plans R rows as before.
+/// The phase A reserve a of the plan: the glyph cache, FreeType, the colour caches and
+/// `image_bytes`, as `a_memory` of `ifpdf-render`. The main rule takes R = ⌊(memory − a) / row⌋
+/// only from the ceilings C and two rows (decision 2), C adding the clip cache, the image colour
+/// cache and codec memory, 1.4 GB at the defaults. Those three are set to 256 bytes here (C − a =
+/// 768, below two rows of every page that calls this), so a memory of a and R rows plans R rows as
+/// before.
 fn phase_a(options: &mut Options) -> u64 {
     options.limits.clip_cache = 256;
     options.limits.image_cache = 256;
@@ -720,7 +720,7 @@ fn census(
     .expect("census")
 }
 
-// ---------- Ch1 of S1-75 P3 (R2): one image decompression per page ----------
+// One image decompression per page ----------
 
 /// zlib without compression (RFC 1950; 'stored' blocks of RFC 1951, §3.2.4).
 fn zlib(data: &[u8]) -> Vec<u8> {
@@ -754,7 +754,7 @@ fn flate_image(rows: u32, seed: u64) -> Vec<u8> {
 }
 
 /// [`flate_image`] of 60 rows with the colour key `/Mask [0 127 0 255 0 255 0 255]`: about half of
-/// the random samples are hidden (S1-87 P3).
+/// the random samples are hidden.
 fn keyed_image(seed: u64) -> Vec<u8> {
     let mut lcg = Lcg(seed);
     let data: Vec<u8> = (0..50 * 60 * 4).map(|_| lcg.below(256) as u8).collect();
@@ -938,12 +938,12 @@ fn flate_mask(seed: u64) -> Vec<u8> {
     )
 }
 
-/// Ch1 (R2, the coordinator's decision at step 5): an image opened without reading rows (an early
-/// exit: a stencil in the colour `Separation /None` has nothing to draw with — ISO 32000-2
-/// §8.6.6.4) is not taken by the cache; the same stream, visible later — over the whole page in the
-/// same pass or in the bottom band, that is in the following passes — by passes of 7 and 100 rows
-/// is drawn as by one pass without a cache. The rollback (an entry without reading rows also goes
-/// into the cache) — the second `Do` is empty.
+/// Ch1: an image opened without reading rows (an early exit: a stencil in the colour `Separation
+/// /None` has nothing to draw with — ISO 32000-2 §8.6.6.4) is not taken by the cache; the same
+/// stream, visible later — over the whole page in the same pass or in the bottom band, that is in
+/// the following passes — by passes of 7 and 100 rows is drawn as by one pass without a cache. The
+/// rollback (an entry without reading rows also goes into the cache) — the second `Do` is empty.
+///
 #[test]
 fn image_cache_skips_unread_image() {
     let a = flate_mask(7505);
@@ -987,13 +987,13 @@ fn image_cache_skips_unread_image() {
     }
 }
 
-/// Ch2 (R3; diff review of P3, 1): gray and RGB devices, a page with the group `/CS /DeviceCMYK` —
-/// the compositor buffer by the group channels (4 and alpha), not the output's. The limit —
-/// plates + a buffer by the output planes (they and alpha) + A with a reserve of 20,000: the group
-/// buffer does not fit into it — the plan is more than one pass, and the render goes the same
-/// number of passes, without a `memory` refusal and an R / 2 repeat; the rows as in the in-memory
-/// render. The rollback (the compositor in the plan by the output planes) — the plan is one pass,
-/// the render — more.
+/// Ch2 (R3): gray and RGB devices, a page with the group `/CS /DeviceCMYK` — the compositor buffer
+/// by the group channels (4 and alpha), not the output's. The limit — plates + a buffer by the
+/// output planes (they and alpha) + A with a reserve of 20,000: the group buffer does not fit into
+/// it — the plan is more than one pass, and the render goes the same number of passes, without a
+/// `memory` refusal and an R / 2 repeat; the rows as in the in-memory render. The rollback (the
+/// compositor in the plan by the output planes) — the plan is one pass, the render — more.
+///
 #[test]
 fn plan_counts_page_group_channels() {
     let body = "0 0 1 0 k 0 0 200 300 re f 0.2 0.5 0 0.1 k 20 20 100 250 re f";
@@ -1042,10 +1042,10 @@ fn plan_counts_page_group_channels() {
     }
 }
 
-/// Ch1 (R2; diff review of P3, 4): a gray Flate image 50 × 60 with an `/SMask` of the same size and
-/// other data — the mask has its own cache key (its stream): by passes of 7 and 64 rows the rows
-/// are as in one pass, the `image_work` of the sum of the passes — as in one pass. The rollback
-/// 'the mask key = the image key' — the rows ≠ one pass.
+/// Ch1 (R2): a gray Flate image 50 × 60 with an `/SMask` of the same size and other data — the mask
+/// has its own cache key (its stream): by passes of 7 and 64 rows the rows are as in one pass, the
+/// `image_work` of the sum of the passes — as in one pass. The rollback 'the mask key = the image
+/// key' — the rows ≠ one pass.
 #[test]
 fn image_cache_keys_mask_apart() {
     let mut lcg = Lcg(7505);
@@ -1079,7 +1079,7 @@ fn image_cache_keys_mask_apart() {
     }
 }
 
-// ---------- C15 S1-75 P4c (E2): the mask of "smooth colour" by passes ----------
+// The mask of "smooth colour" by passes ----------
 
 /// A page 60 × 48 with the three sources of the mask: a function shading (type 1) drawn
 /// plainly, a Coons patch (type 6) and an image with `/Interpolate true` drawn larger than its
@@ -1277,11 +1277,11 @@ fn mask_by_passes_is_mask_of_render() {
 }
 
 /// C15: with `pass_rows` 0 and `limits.memory` holding the page without the mask (the plates
-/// twice and phase A, S1-94) and not with it, the plan gives passes:
-/// R = ⌊(memory − phase A) / (row + ⌊row / 3⌋)⌋ (a pass row and its resident share, the
-/// coordinator's ruling Q1 of S1-226), a row being the plates twice and the mask's byte per
-/// pixel. Without `smooth_mask` the same limit is one pass. Rollback R15 (mask bytes left out of the row bytes): R is larger
-/// and the calls are fewer.
+/// twice and phase A) and not with it, the plan gives passes: R = ⌊(memory − phase A) / (row + ⌊row
+/// / 3⌋)⌋ (a pass row and its resident share), a row being the plates twice and the mask's byte per
+/// pixel. Without `smooth_mask` the same limit is one pass. Rollback R15 (mask bytes left out of
+/// the row bytes): R is larger and the calls are fewer.
+///
 #[test]
 fn plan_counts_mask_bytes() {
     let doc = smooth_doc_plain();
@@ -1291,7 +1291,7 @@ fn plan_counts_mask_bytes() {
     let whole = ifpdf_render::render(&doc, &page, &options).expect("in memory");
     let (width, height) = (u64::from(whole.plates.width), whole.plates.height);
     let planes = whole.plates.planes.len() as u64;
-    // The page without the mask fits exactly: the plates twice (S1-94, decision 1) and phase A.
+    // The page without the mask fits exactly: the plates twice and phase A.
     options.limits.memory = width * u64::from(height) * 2 * planes + phase_a(&mut options);
     let (plain, calls) = masked(&doc, &page, &options);
     assert_eq!(calls, 1, "without the mask the page is one pass");
@@ -1332,7 +1332,7 @@ fn smooth_doc_plain() -> ifpdf_model::Document {
 }
 
 /// C15: `render_rows` with `smooth_mask` runs the planned passes and returns no mask (the
-/// one output change of S1-75 P4c: the mask goes out only through `render_rows_masked`).
+/// mask goes out only through `render_rows_masked`).
 #[test]
 fn render_rows_drops_the_mask() {
     let doc = smooth_doc(false);
@@ -1354,7 +1354,7 @@ fn render_rows_drops_the_mask() {
     );
 }
 
-// ---------- S1-87 P3: image rows in phase B ----------
+// Image rows in phase B ----------
 
 /// A `/Separation /Non` 8-bit 50 × 60 image in FlateDecode with the alternate `/DeviceGray` and the
 /// tint transform of object 7; random samples.
@@ -1380,10 +1380,10 @@ fn same_in_bands(
     in_bands(doc, options, name, true)
 }
 
-/// [`same_in_bands`] for a refusal under the compositor (S1-36 P3's R4, S1-215 P3): `pixels` is
-/// not compared at a refusal. One band composes on the stack while the content runs and counts the
-/// pixels there; in bands phase A only records, and the pixels are counted in phase B, which a
-/// refusal in phase A never reaches.
+/// [`same_in_bands`] for a refusal under the compositor: `pixels` is not compared at a refusal.
+/// One band composes on the stack while the content runs and counts the pixels there; in bands
+/// phase A only records, and the pixels are counted in phase B, which a refusal in phase A never
+/// reaches.
 fn same_refusal_in_bands(
     doc: &ifpdf_model::Document,
     options: &Options,
@@ -1423,25 +1423,25 @@ fn in_bands(
     (want.is_err(), want_spent)
 }
 
-/// `/B` placed `Portrait` as [`WHOLE_A`] places `/A` (S1-215 P3): about 5 device rows per image
-/// row at 72 ppi.
+/// `/B` placed `Portrait` as [`WHOLE_A`] places `/A`: about 5 device rows per image row at 72
+/// ppi.
 const PORTRAIT_B: &str = "q 200 0 0 300 0 0 cm /B Do Q ";
 
-/// S1-87 P3 (C7), S1-215 P3 (T-rows-portrait): the image rows that phase B paints refuse and count
-/// as one band does, for `/B` placed `Landscape` ([`WHOLE_B`]) and `Portrait` ([`PORTRAIT_B`]).
-/// The image `/B` under a clip rectangle (every clip row full) and under a pentagon (clip runs: full
-/// rows below 200 pt, partial ones above), each unlimited, under half the page `work` and under
-/// half its `pixels`; a `/Separation` image whose tint transform goes through the alternate, under
-/// half its `function_ops` (a colour error inside an image row); a colour-keyed `/B` unlimited under
-/// both clips. Catches a taken row that charges its total across a limit, pixels counted without
-/// the clip pieces or with the hidden samples, phase B painting without the clip, a colour error
-/// returned without the paints before the failing sample, and the per-span path reusing a palette
-/// past its image row.
+/// The image rows that phase B paints refuse and count as one band does, for `/B` placed
+/// `Landscape` ([`WHOLE_B`]) and `Portrait` ([`PORTRAIT_B`]). The image `/B` under a clip rectangle
+/// (every clip row full) and under a pentagon (clip runs: full rows below 200 pt, partial ones
+/// above), each unlimited, under half the page `work` and under half its `pixels`; a `/Separation`
+/// image whose tint transform goes through the alternate, under half its `function_ops` (a colour
+/// error inside an image row); a colour-keyed `/B` unlimited under both clips. Catches a taken row
+/// that charges its total across a limit, pixels counted without the clip pieces or with the hidden
+/// samples, phase B painting without the clip, a colour error returned without the paints before
+/// the failing sample, and the per-span path reusing a palette past its image row.
 ///
-/// T-slots (S1-215 P3): the `Portrait` plain image under the rectangle, one band, with one colour
-/// slot (`limits.image_cache` 1: every new colour overwrites it) gives the plates, warnings,
-/// repairs and skips of the default cache (`Spent` differs by design: the repeats). Catches a row
-/// palette that keeps a slot index instead of the slot's values.
+///
+/// T-slots: the `Portrait` plain image under the rectangle, one band, with one colour slot
+/// (`limits.image_cache` 1: every new colour overwrites it) gives the plates, warnings, repairs
+/// and skips of the default cache (`Spent` differs by design: the repeats). Catches a row palette
+/// that keeps a slot index instead of the slot's values.
 #[test]
 fn image_rows_refuse_as_one_band() {
     let (a, b) = (flate_image(60, 8701), flate_image(60, 8702));
@@ -1541,33 +1541,33 @@ fn composed_doc(cm: &str, state: &str, group: &str, b: &[u8]) -> ifpdf_model::Do
     open(&pdf.bytes())
 }
 
-/// S1-215 P3 (T-rows-composed): the image rows under the compositor's recorder refuse and count as
-/// one band does. `/B` placed `Portrait` under the pentagon clip inside a transparency group form;
-/// a base case (Normal, no soft mask, `op` false, 8-bit, no limit), then one axis at a time: the
-/// `Landscape` placement, `/BM /Multiply`, `/OP true` with a luminosity `/SMask` (the drawn set of an
-/// overprinted image under a mask), a 16-bit stack, half the base case's work (its refusal compared
-/// by [`same_refusal_in_bands`]). The 16-bit case draws `/B` under a luminosity soft mask in an
-/// isolated knockout form: the image group's coverage over the page acts there only (O7,
-/// `research/27` §21.4 items 1–2). And the first event of the page:
-/// [`first_event_is_decided_by_page`]'s pages (its `bits` × `masked` loop) with the top fill
-/// replaced by `/B` placed `Portrait` over the fill's rows at the base level. Catches a row command
-/// that replays other marks than the per-span path or leaves other recorder state.
+/// The image rows under the compositor's recorder refuse and count as one band does. `/B` placed
+/// `Portrait` under the pentagon clip inside a transparency group form; a base case (Normal, no
+/// soft mask, `op` false, 8-bit, no limit), then one axis at a time: the `Landscape` placement,
+/// `/BM /Multiply`, `/OP true` with a luminosity `/SMask` (the drawn set of an overprinted image
+/// under a mask), a 16-bit stack, half the base case's work (its refusal compared by
+/// [`same_refusal_in_bands`]). The 16-bit case draws `/B` under a luminosity soft mask in an
+/// isolated knockout form: the image group's coverage over the page acts there only. And the first
+/// event of the page: [`first_event_is_decided_by_page`]'s pages (its `bits` × `masked` loop) with
+/// the top fill replaced by `/B` placed `Portrait` over the fill's rows at the base level. Catches
+/// a row command that replays other marks than the per-span path or leaves other recorder state.
 ///
-/// T2 of S1-268 P1 (variant (b)): beside each `Portrait` case of the base, `op`, `sixteen` and
-/// `work`, and of the first event, `/B` placed `Skew` (rotated by 30°); the skew base case with a
-/// colour-keyed `/B`; and the skew base case with a window over half of its rows (the uncut warm
-/// rows, then the held area), whose work stays below the uncut base case's: its one-band render
-/// takes the skew command too, so only that relation sees the handover. Catches a skew row command
-/// routed to other bands or marking other pieces than the per-span path, the drawn-set fallback
-/// left out, a frame other than the hull of the marking pieces, the work charged at another row,
-/// the first event left unset where a paint marks, hidden samples given an entry, and a command
-/// over the uncut area instead of the held one.
 ///
-/// T3 of S1-307 P1: `/B` smaller than its samples (pieces of a pixel, samples without one), a
-/// colour-keyed `/B` (gaps in a row) and a `/B` of a spot, `Portrait`. One thread marks them span
-/// by span, the bands join the pieces of a device row. Catches a replay that marks
-/// another ink than the row's. A wrong channel count stays unseen: the walk then marks piece by
-/// piece, and the plates are equal.
+/// Beside each `Portrait` case of the base, `op`, `sixteen` and `work`, and of the first event,
+/// `/B` placed `Skew` (rotated by 30°); the skew base case with a colour-keyed `/B`; and the skew
+/// base case with a window over half of its rows (the uncut warm rows, then the held area), whose
+/// work stays below the uncut base case's: its one-band render takes the skew command too, so only
+/// that relation sees the handover. Catches a skew row command routed to other bands or marking
+/// other pieces than the per-span path, the drawn-set fallback left out, a frame other than the
+/// hull of the marking pieces, the work charged at another row, the first event left unset where a
+/// paint marks, hidden samples given an entry, and a command over the uncut area instead of the
+/// held one.
+///
+/// `/B` smaller than its samples (pieces of a pixel, samples without one), a colour-keyed `/B`
+/// (gaps in a row) and a `/B` of a spot, `Portrait`. One thread marks them span by span, the
+/// bands join the pieces of a device row. Catches a replay that marks another ink than the row's.
+/// A wrong channel count stays unseen: the walk then marks piece by piece, and the plates are
+/// equal.
 #[test]
 fn image_rows_composed_as_one_band() {
     let b = flate_image(60, 8702);
@@ -1615,7 +1615,7 @@ fn image_rows_composed_as_one_band() {
         }
     }
     let (portrait, landscape) = ("200 0 0 300 0 0", "0 -300 200 0 0 300");
-    // S1-268 P1: `/B` rotated by 30°, corners (95, 30), (199, 90), (109, 246), (5, 186).
+    // `/B` rotated by 30°, corners (95, 30), (199, 90), (109, 246), (5, 186).
     let skew = "104 60 -90 156 95 30";
     let mut sixteen = base.clone();
     sixteen.bits = ifpdf_render::Bits::Sixteen;
@@ -1739,9 +1739,9 @@ fn outcome(
     (rendered.plates, text)
 }
 
-/// T3 (brief S1-181 P4): the render of `options` with `pass_bytes` against B = 0's: the joined
-/// rows and `Rendered` field by field (`spent.memory` aside), with the second and third values
-/// when `work`. Returns the rows of the sink calls with B and with B = 0.
+/// The render of `options` with `pass_bytes` against B = 0's: the joined rows and `Rendered`
+/// field by field (`spent.memory` aside), with the second and third values when `work`.
+/// Returns the rows of the sink calls with B and with B = 0.
 fn budget_same(
     doc: &ifpdf_model::Document,
     options: &Options,
@@ -1897,9 +1897,9 @@ fn budget_cancel_after_first_pass() {
     assert_eq!(calls, 1);
 }
 
-/// T-cancel-band (brief S1-234 P1, D1 (b)): [`budget_cancel_after_first_pass`] with the bands of a
-/// pass streamed, its first pass painted in at least two bands: a cancel set by the sink on its
-/// first call (the first band) gives `render.cancelled` and no second call.
+/// T-cancel-band: [`budget_cancel_after_first_pass`] with the bands of a pass streamed, its first
+/// pass painted in at least two bands: a cancel set by the sink on its first call (the first band)
+/// gives `render.cancelled` and no second call.
 #[test]
 fn budget_cancel_after_first_band() {
     let doc = open(&served_page().bytes());
@@ -1923,13 +1923,13 @@ fn budget_cancel_after_first_band() {
     assert_eq!((calls, first), (1, options.band_rows), "one band, one call");
 }
 
-/// The phase A reserve a of the plan (brief S1-226, decision 1; `design.md`, "The rule"): the
-/// glyph cache, FreeType, the colour caches and `image_bytes`, as `a_memory` of `ifpdf-render`. The
-/// main rule takes R = ⌊(memory − a) / (row + ⌊row / 3⌋)⌋ (a pass row and its resident share, the
-/// coordinator's ruling Q1) only from the ceilings C and two rows (decision 2), C adding the clip
-/// cache, the image colour cache and codec memory, 1.4 GB at the defaults. Those three are set to
-/// 256 bytes here (C − a = 768, below two rows of every page that calls this), so a memory of a and
-/// R such rows plans R rows as before.
+/// The phase A reserve a of the plan: the glyph cache, FreeType, the colour caches and
+/// `image_bytes`, as `a_memory` of `ifpdf-render`. The main rule takes R = ⌊(memory − a) / (row +
+/// ⌊row / 3⌋)⌋ (a pass row and its resident share) only from the ceilings C and two rows (decision
+/// 2), C adding the clip cache, the image colour cache and codec memory, 1.4 GB at the defaults.
+/// Those three are set to 256 bytes here (C − a = 768, below two rows of every page that calls
+/// this), so a memory of a and R such rows plans R rows as before.
+///
 fn a_memory(o: &mut Options) -> u64 {
     o.limits.clip_cache = 256;
     o.limits.image_cache = 256;

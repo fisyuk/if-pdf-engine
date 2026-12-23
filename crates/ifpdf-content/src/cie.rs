@@ -1,24 +1,24 @@
-//! Checks of CIE-based colour spaces shared by the interpreter and the converter (brief S1-252,
-//! P3h step 1): the CalRGB and CalGray dictionary over values already read, the Lab range of an
-//! ICC profile and the header of an ICCBased profile stream.
+//! Checks of CIE-based colour spaces shared by the interpreter and the converter: the CalRGB
+//! and CalGray dictionary over values already read, the Lab range of an ICC profile and the
+//! header of an ICCBased profile stream.
 use ifpdf_model::filter::Work;
 use ifpdf_model::{Document, Value};
 
 /// The Lab range of an ICC Lab profile, L\*, a\*, b\*: L\* 0…100, a\* and b\* −128…127 (the
 /// PCSLAB encoding, ICC.1:2022 §6.3.4.2, Tables 12 and 13). An ICCBased Lab `/Range` that differs
-/// from it is read with it (brief S1-252, R2).
+/// from it is read with it.
 pub const LAB_RANGE: [(f32, f32); 3] = [(0.0, 100.0), (-128.0, 127.0), (-128.0, 127.0)];
 
 /// The `pdf.content` note of an ICCBased Lab `/Range` that does not match the Lab range of the
-/// profile (ISO 32000-2 §8.6.5.5, Table 65 'shall match'; brief S1-252, R2): the space reads with
-/// [`LAB_RANGE`].
+/// profile (ISO 32000-2 §8.6.5.5, Table 65 'shall match'): the space reads with [`LAB_RANGE`].
+///
 pub const ICC_LAB_RANGE_NOTE: &str = "ICCBased Lab: /Range does not match the profile (ISO 32000-2 §8.6.5.5, Table 65): read with the Lab range of the profile";
 
 /// The points of a CalRGB or CalGray dictionary that passes [`cal_check`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CalPoints {
     /// `/WhitePoint`; `None`: a CalGray without one, read with the D50 white point by the caller
-    /// (brief S1-252, D2: gs draws it so, the table cell `col.fill.calgray_nowp`).
+    /// (gs draws it so, the table cell `col.fill.calgray_nowp`).
     pub white: Option<[f32; 3]>,
     /// `/BlackPoint`, 0 0 0 where absent (Tables 62, 63).
     pub black: [f32; 3],
@@ -116,7 +116,7 @@ pub fn cal_check(
 /// and the profile file signature `acsp` at bytes 36–39 (ICC.1:2022 §7.2.6, §7.2.9).
 const HEADER: usize = 40;
 
-/// What the first [`HEADER`] bytes of an ICCBased profile stream say (brief S1-252, P3h step 1).
+/// What the first [`HEADER`] bytes of an ICCBased profile stream say.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IccHeader {
     /// A header: bytes 36–39 are `acsp`; the data colour space signature of bytes 16–19 (`GRAY`,

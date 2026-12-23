@@ -1,8 +1,8 @@
-//! T1 of brief S1-181 P1: two paths to one proof image. `proof_image_max_k` gives the image built
-//! from `preview_max_k` with the same arguments (`Preview::rgb`, `Preview::image()` with alpha,
-//! `gray_from_composite` of `Preview::cmyk`), with the same k, warnings and skips.
-//! T1–T3 of brief S1-190: `preview_plates_max_k` composes to the preview, gives the averaged render
-//! plates, and reserves its result at its bound.
+//! Two paths to one proof image. `proof_image_max_k` gives the image built from `preview_max_k`
+//! with the same arguments (`Preview::rgb`, `Preview::image()` with alpha, `gray_from_composite` of
+//! `Preview::cmyk`), with the same k, warnings and skips. `preview_plates_max_k` composes to the
+//! preview, gives the averaged render plates, and reserves its result at its bound.
+//!
 
 use ifpdf_model::{Bytes, Document, Limits, Page};
 use ifpdf_preview::{
@@ -32,8 +32,8 @@ fn pdf(media: &str, content: &str) -> Vec<u8> {
         sep("Spot0", "0 0 0 0", "0 0.6 1 0"),
         sep("Spot1", "0 0 0 0", "0.7 0 0.2 0"),
         // A tint function that fails at every tint (object 5): the plate is painted, the composite
-        // has no CMYK equivalent of it. Since S1-263 P5 a function of fewer outputs than the
-        // alternate's components skips the `cs` (ISO 32000-2 8.6.6.4), so it gives no plate.
+        // has no CMYK equivalent of it.
+        //
         "[/Separation /Bad /DeviceCMYK 5 0 R]",
         sep("All", "0 0 0 0", "1 1 1 1"),
         sep("Spare", "0 0 0 0", "0.3 0 0.5 0"),
@@ -243,14 +243,14 @@ fn work_limit(doc: &Document, page: &Page<'_>, render: &Options) -> u64 {
     spent.work * 11 / (2 * passes)
 }
 
-/// T5 of brief S1-181 P2: the k fall-back of the rows path. The page of `aa.rs`
-/// `k_after_limit_in_run` (a fill of the whole page) in passes of 40 rows. The `work` limit is
-/// set from the page's own work of one k = 4 pass (the coordinator's ruling of 2026-12-13): every
-/// pass repeats phase A and sums its work, so five and a half passes' work lets the rows of five
-/// passes of k = 4 reach the consumer before the refusal; k = 2 then starts again and fits. The
-/// rows after the last `begin` are `preview_max_k`'s `rgb`, and `PngRows`' file decodes to them.
-/// The device path (`device_rows_max_k`, the `Averager`) falls back the same way on its own
-/// render options; its rows after the last `begin` are `device_max_k`'s image.
+/// The k fall-back of the rows path. The page of `aa.rs` `k_after_limit_in_run` (a fill of the
+/// whole page) in passes of 40 rows. The `work` limit is set from the page's own work of one k =
+/// 4 pass: every pass repeats phase A and sums its work, so five and a half passes' work lets the
+/// rows of five passes of k = 4 reach the consumer before the refusal; k = 2 then starts again
+/// and fits. The rows after the last `begin` are `preview_max_k`'s `rgb`, and `PngRows`' file
+/// decodes to them. The device path (`device_rows_max_k`, the `Averager`) falls back the same way
+/// on its own render options; its rows after the last `begin` are `device_max_k`'s image.
+///
 #[test]
 fn rows_fall_back_by_k() {
     let doc = open(pdf("0 0 100 100", "0 0 0 1 k 0 0 100 100 re f\n"));
@@ -361,10 +361,10 @@ fn plates_compose(
     (p.k, preview.warnings.iter().map(|w| w.code).collect())
 }
 
-/// T1 of brief S1-190: View's rule at each code path, one pass. The averaged plates composed at
-/// k = 1 are `preview_max_k`'s composite, and one `SrgbLink` of the options' profiles, built once,
-/// converts every case's composite to its sRGB: (a) k = 4 with a plate without an equivalent in
-/// 'draft'; (b) the fall-back to k = 1 by the samples limit of the page at 72 ppi; (c) a window.
+/// View's rule at each code path, one pass. The averaged plates composed at k = 1 are
+/// `preview_max_k`'s composite, and one `SrgbLink` of the options' profiles, built once, converts
+/// every case's composite to its sRGB: (a) k = 4 with a plate without an equivalent in 'draft';
+/// (b) the fall-back to k = 1 by the samples limit of the page at 72 ppi; (c) a window.
 #[test]
 fn preview_plates_compose_to_preview() {
     let o = options(false, 0);
@@ -403,9 +403,9 @@ fn preview_plates_compose_to_preview() {
     plates_compose(&doc, &page, &window, 4, &link);
 }
 
-/// T2 of brief S1-190: the per-plane relation. The averaged plates are the planes and the shared
-/// buffer of the render at 4 × 72 ppi, each through `block_average` onto the 72 ppi grid, with the
-/// render's names, equivalents, capacity and free places; in one pass and in passes of 7 rows.
+/// The per-plane relation. The averaged plates are the planes and the shared buffer of the render
+/// at 4 × 72 ppi, each through `block_average` onto the 72 ppi grid, with the render's names,
+/// equivalents, capacity and free places; in one pass and in passes of 7 rows.
 #[test]
 fn preview_plates_are_averaged_render_plates() {
     let doc = open(pdf(
@@ -452,8 +452,8 @@ fn preview_plates_are_averaged_render_plates() {
     }
 }
 
-/// T3 of brief S1-190: the result is reserved at its bound, (4 + `color.spots`) · w · h bytes, so
-/// a memory limit one byte below it is the `memory` refusal before the render.
+/// The result is reserved at its bound, (4 + `color.spots`) · w · h bytes, so a memory limit one
+/// byte below it is the `memory` refusal before the render.
 #[test]
 fn preview_plates_memory_bound() {
     let doc = open(pdf(MEDIA, CONTENT));

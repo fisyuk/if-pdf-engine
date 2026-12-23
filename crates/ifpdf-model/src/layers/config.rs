@@ -1,7 +1,7 @@
 //! The layer configuration `/D` as file information for a viewer's layer panel (ISO 32000-2
-//! §8.11.4.3, Table 99; brief S1-195, D4, D5): `/Name`, `/Order`, `/RBGroups` and `/Locked`. They
-//! change no drawing, so a wrong part is skipped with a `pdf.oc` note, not refused, in every
-//! reading; Ghostscript reads none of them (`docs/research/29` §2.2, "Not read").
+//! §8.11.4.3, Table 99): `/Name`, `/Order`, `/RBGroups` and `/Locked`. They change no drawing, so
+//! a wrong part is skipped with a `pdf.oc` note, not refused, in every reading; Ghostscript reads
+//! none of them.
 use std::collections::{BTreeMap, BTreeSet};
 
 use ifpdf_cos::{Error, ObjId, Object};

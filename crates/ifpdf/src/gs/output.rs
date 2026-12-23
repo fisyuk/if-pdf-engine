@@ -1,5 +1,5 @@
-//! The output: `OutputFile` and the template with the page number (brief S1-47, R2; measurement P1,
-//! step 0).
+//! The output: `OutputFile` and the template with the page number (measurement P1, step 0).
+//!
 
 use crate::CliError;
 
@@ -30,7 +30,7 @@ pub struct Template {
 }
 
 impl Template {
-    /// The file name of the output page `n` (from 1, continuous over the inputs; S1-46 §3).
+    /// The file name of the output page `n` (from 1, continuous over the inputs).
     pub fn name(&self, n: u32) -> String {
         let num = match self.number {
             None => String::new(),
@@ -59,11 +59,11 @@ impl Template {
     }
 }
 
-/// An output name that gs rejects before writing under `-dSAFER` (measurement D2,
-/// `measurements.md`,
-/// 'P6b, the author of the brief'): after replacing the number with `*` in a path with directories,
-/// two `*` in a row; for
-/// `pdfwrite` — only when there is a number. Other `*` gs writes as they are.
+/// An output name that gs rejects before writing under `-dSAFER` (measurement D2): after replacing
+/// the number with `*` in a path with directories, two `*` in a row; for `pdfwrite` — only when
+/// there is a number. Other `*` gs writes as they are.
+///
+///
 pub fn stars(template: &Template, pdfwrite: bool) -> bool {
     if pdfwrite && template.number.is_none() {
         return false;

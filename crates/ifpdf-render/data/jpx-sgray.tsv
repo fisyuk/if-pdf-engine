@@ -1,11 +1,11 @@
-# Таблица JPX colr 17 (серое) → 4 пластины под рецептом S1-15 (бриф S1-17, Р11).
-# Порождает docs/tasks/S1-17/method/m4_colr.py: gs 10.08.0 (/opt/homebrew/bin/gs),
-# -dSAFER -dBATCH -dNOPAUSE -dNONATIVEFONTMAP -r72, -sDEVICE=tiffsep и psdcmyk16,
-# профили crates/ifpdf-color/profiles/gsref.txt (вывод — ISOcoated_v2_bas.ICC);
-# вход — JPX 8 бит 256 × 1 без потерь со значениями 0…255, 1:1, /Intent словаря.
-# Поля: намерение, вход (0…255), C M Y K psdcmyk16 (0…65535).
-# tiffsep = psdcmyk16 >> 8 у всех 1 024 строк (проверено тем же прогоном).
-# Дата замера: 2026-11-29.
+# Поля: намерение, вход (0…255), C M Y K psdcmyk16 (0…65535). tiffsep = psdcmyk16 >>
+# 8 у всех 1 024 строк (проверено тем же прогоном). Дата замера: 2026-11-29.
+#
+#
+#
+#
+#
+#
 Perceptual	0	55511 51002 47433 62193
 Perceptual	1	55363 50784 47241 62003
 Perceptual	2	55217 50564 47049 61811

@@ -1,9 +1,9 @@
-//! Smoothing mask upscaling (`research/24` §4.3, Appendix A): the code table = the appendix, the
-//! kernel symmetry, simple shapes, the frame and the x ≡ 6, 7 (mod 8) special case.
+//! Smoothing mask upscaling: the code table = the appendix, the kernel symmetry, simple shapes,
+//! the frame and the x ≡ 6, 7 (mod 8) special case.
 
 use ifpdf_image::{kernel, table_text, upscale_mask};
 
-/// The block of Appendix A in `research/24` as is.
+//
 fn appendix() -> String {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -175,8 +175,8 @@ fn upper_right_bits_unread_at_six_and_seven() {
     }
 }
 
-/// Whether the closed directory `path` starts with (`docs/tasks/` or `docs/research/`) is
-/// absent, as in the public tree; if so, prints the skip line.
+/// Whether the closed directory `path` starts with is absent, as in the public tree; if
+/// so, prints the skip line.
 fn closed_absent(path: &str) -> bool {
     let dir: String = path.split_inclusive('/').take(2).collect();
     let absent = !std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

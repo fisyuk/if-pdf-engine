@@ -1,6 +1,6 @@
 /*
- * The ifpdf-jpeg shim over libjpeg-turbo 3.2.1 (brief S1-23, items 8 and 10) —
- * the only thing Rust calls. There is no global mutable state.
+ * The ifpdf-jpeg shim over libjpeg-turbo 3.2.1 — the only thing Rust calls.
+ * There is no global mutable state.
  *
  * libjpeg errors: our own error_exit formats the message and does a longjmp to
  * the setjmp in the same shim function that called libjpeg. Between setjmp and
@@ -8,10 +8,10 @@
  * allocation pair (csrc/jmemcount.c), which returns before libjpeg raises an error. After an error the
  * libjpeg object is destroyed (jpeg_destroy_*).
  *
- * Decompression goes in steps (brief, item 10): the header and the output dimensions, then
- * Rust checks the precision and the size, then jpeg_start_decompress, then Rust
- * allocates the buffer, then the rows. Each step is a function of its own with its own setjmp.
- */
+ * Decompression goes in steps: the header and the output dimensions, then Rust checks the
+ * precision and the size, then jpeg_start_decompress, then Rust allocates the buffer, then the
+ * rows. Each step is a function of its own with its own setjmp.
+*/
 
 #include <limits.h>
 #include <setjmp.h>
@@ -25,16 +25,16 @@
 #include "jpeglib.h"
 #include "count.h"
 
-/* The layout of Report in src/ffi.rs is fixed by the number 200 (diff review, item 5).
-   Checked by the preprocessor, not by _Static_assert: MSVC in C mode without /std:c11
-   does not know it. */
+/* The layout of Report in src/ffi.rs is fixed by the number 200. Checked by the
+   preprocessor, not by _Static_assert: MSVC in C mode without /std:c11 does not know
+   it. */
 #if JMSG_LENGTH_MAX != 200
 #error "JMSG_LENGTH_MAX != 200: update MSG in src/ffi.rs"
 #endif
 
 /* Limit of the compression output: the size is passed in an unsigned long (jpeg_mem_dest,
    term_mem_destination, jdatadst.c:196), on Windows that is 32 bits, and an output
-   larger than ULONG_MAX would be truncated silently (diff review, item 5). */
+   larger than ULONG_MAX would be truncated silently. */
 #if ULONG_MAX < SIZE_MAX
 #define PDFE_JPEG_OUT_CAP ((size_t)ULONG_MAX)
 #else
@@ -66,7 +66,7 @@ typedef struct {
   int32_t warnings_stored;
   char warnings[PDFE_WARNINGS][JMSG_LENGTH_MAX];
   /* The codes of all warnings (msg_code, one bit per code 0…255): gs tells a truncation by the code
-     JWRN_JPEG_EOF, not by the text (brief S1-17, R10). */
+     JWRN_JPEG_EOF, not by the text. */
   uint64_t warning_codes[4];
 } pdfe_jpeg_report;
 
@@ -153,7 +153,7 @@ static void error_init(j_common_ptr cinfo_unused, pdfe_jpeg_error *err,
   err->report = report;
 }
 
-/* Result kind by the libjpeg error code (brief, item 10). */
+/* Result kind by the libjpeg error code. */
 static int32_t classify(const pdfe_jpeg_error *err) {
   if (err->limit_hit) return PDFE_JPEG_LIMIT;
   switch (err->pub.msg_code) {
@@ -164,7 +164,7 @@ static int32_t classify(const pdfe_jpeg_error *err) {
   case JERR_BAD_PRECISION:
   case JERR_NOT_COMPILED: /* JERR_ARITH_NOTIMPL exists only when JPEG_LIB_VERSION < 70 */
   /* A colour conversion that libjpeg cannot do; in lossless — any except
-     RGB → RGB (jdcolor.c:716). Diff review, item 3. */
+     RGB → RGB (jdcolor.c:716). */
   case JERR_CONVERSION_NOTIMPL:
   case JERR_SOF_UNSUPPORTED: /* SOF of an unknown process (jdmarker.c:1033) */
     return PDFE_JPEG_UNSUPPORTED;
@@ -370,7 +370,7 @@ int32_t pdfe_jpeg_decoder_read(pdfe_jpeg_decoder *d, uint8_t *out, size_t len,
 
 /* As pdfe_jpeg_decoder_read, but the first skip rows go to one scratch row and the rest into out
    (exactly len bytes): a band's lead-in step, decoded only so that the restart marker that ends it
-   is processed as in the whole image (brief S1-203, D2). */
+   is processed as in the whole image. */
 int32_t pdfe_jpeg_decoder_read_after(pdfe_jpeg_decoder *d, uint32_t skip, uint8_t *out,
                                      size_t len, pdfe_jpeg_report *report) {
   size_t stride;
@@ -441,8 +441,8 @@ static boolean grow_output(j_compress_ptr cinfo) {
   return TRUE;
 }
 
-/* Compression parameters — shared by pdfe_jpeg_encode and the streaming encoder (brief S1-36, R5):
-   same settings — same bytes. */
+/* Compression parameters — shared by pdfe_jpeg_encode and the streaming encoder: same settings —
+   same bytes. */
 static void encoder_params(j_compress_ptr cinfo, uint32_t width, uint32_t height,
                            J_COLOR_SPACE in_space, int components, int32_t quality, int h,
                            int v, int32_t ycc, uint32_t ppi) {
@@ -471,9 +471,9 @@ static void encoder_params(j_compress_ptr cinfo, uint32_t width, uint32_t height
   }
 }
 
-/* An ICC profile in APP2 ICC_PROFILE markers (ICC.1:2022, Annex B.4; brief S1-78, P1):
-   after jpeg_start_compress, before the first row — right after the JFIF/Adobe markers. icc_len 0 —
-   no markers, the bytes are as before. Rust checks the length (at most 255 chunks). */
+/* An ICC profile in APP2 ICC_PROFILE markers (ICC.1:2022, Annex B.4): after jpeg_start_compress,
+   before the first row — right after the JFIF/Adobe markers. icc_len 0 — no markers, the bytes are
+   as before. Rust checks the length (at most 255 chunks). */
 static void write_icc(j_compress_ptr cinfo, const uint8_t *icc, size_t icc_len) {
   if (icc != NULL && icc_len > 0)
     jpeg_write_icc_profile(cinfo, (const JOCTET *)icc, (unsigned int)icc_len);
@@ -485,8 +485,8 @@ static void write_icc(j_compress_ptr cinfo, const uint8_t *icc, size_t icc_len) 
    set them): progressive — jpeg_simple_progression, as cjpeg -progressive;
    lossless — jpeg_enable_lossless(1, 0), as cjpeg -lossless 1; out_cap —
    an output size limit below PDFE_JPEG_OUT_CAP (0 — PDFE_JPEG_OUT_CAP);
-   restart_interval — cinfo->restart_interval in MCUs (0 — none, the default; brief S1-203, T1).
-   The buffer *out is freed by pdfe_jpeg_buffer_free. Argument checks are in Rust. */
+   restart_interval — cinfo->restart_interval in MCUs (0 — none, the default). The buffer *out
+   is freed by pdfe_jpeg_buffer_free. Argument checks are in Rust. */
 int32_t pdfe_jpeg_encode(const uint8_t *data, uint32_t width, uint32_t height,
                          int32_t pixels, int32_t quality, int32_t subsampling,
                          int32_t ycc, uint32_t ppi, int32_t progressive,
@@ -532,8 +532,8 @@ int32_t pdfe_jpeg_encode(const uint8_t *data, uint32_t width, uint32_t height,
        jdatadst.c:150), and the address of the new one reaches e->buffer only through
        term_destination (term_mem_destination, jdatadst.c:195), which the error
        path does not call itself. Without this call the free below would free an already
-       freed block (diff review, item 1: a malloc failure when growing to
-       16,384 bytes, 256×256 RGB q100 noise — the process crashed with code 133). */
+       freed block (a malloc failure when growing to 16,384 bytes, 256×256 RGB q100
+       noise — the process crashed with code 133). */
     if (e->dest_ready) (*e->cinfo.dest->term_destination)(&e->cinfo);
     jpeg_destroy_compress(&e->cinfo);
     free(e->buffer);
@@ -567,7 +567,7 @@ int32_t pdfe_jpeg_encode(const uint8_t *data, uint32_t width, uint32_t height,
   return PDFE_JPEG_OK;
 }
 
-/* ---- row-wise compression (brief S1-36, R5) ------------------------------------ */
+/* ---- row-wise compression ------------------------------------ */
 
 /* Byte sink: a 64 KiB chunk, a full chunk and the tail at finish — into the
    pending accumulator, which Rust takes after each call
@@ -687,11 +687,11 @@ int32_t pdfe_jpeg_stream_start(pdfe_jpeg_stream *s, uint32_t width, uint32_t hei
   return PDFE_JPEG_OK;
 }
 
-/* Start of compression with table scaling (brief S1-56, T7; as DCT of gs pdfwrite, research/24
-   §10.10.2): Annex K tables × scale/100 with force_baseline (jpeg_set_linear_quality,
-   libjpeg.txt), h×v sampling for components 0 and 3 and 1×1 for the others in any colour space,
-   an Adobe marker without JFIF. The colour space by ycc — as in pdfe_jpeg_stream_start; no
-   density (only JFIF writes it). */
+/* Start of compression with table scaling (as DCT of gs pdfwrite): Annex K tables × scale/100
+   with force_baseline (jpeg_set_linear_quality, libjpeg.txt), h×v sampling for components 0 and
+   3 and 1×1 for the others in any colour space, an Adobe marker without JFIF. The colour space
+   by ycc — as in pdfe_jpeg_stream_start; no density (only JFIF writes it).
+*/
 int32_t pdfe_jpeg_stream_start_scaled(pdfe_jpeg_stream *s, uint32_t width, uint32_t height,
                                       int32_t pixels, int32_t scale, int32_t subsampling,
                                       int32_t ycc, pdfe_jpeg_report *report) {

@@ -1,10 +1,10 @@
-//! The P3a-1a rules (content pass and stream lexis; brief S1-60 P3a-1a, check 1): operators outside
-//! Table A.1 of ISO 32000-1, `q` nesting (T43), an explicit `/Resources` (T47), inline image
-//! filters (T45) and T27 in stream operands — on synthetics of parts 1–3.
+//! The P3a-1a rules (content pass and stream lexis): operators outside Table A.1 of ISO 32000-1,
+//! `q` nesting (T43), an explicit `/Resources` (T47), inline image filters (T45) and T27 in stream
+//! operands — on synthetics of parts 1–3.
 //!
 //! Relation 1: the violated P3a-1a rules and T27 = the targets of the case. Relation 2: the same as
 //! for veraPDF 1.30.4 (`PDFE_VERAPDF`), except the pairs of T rows (`exceptions`); 'unchecked' is
-//! not compared. The veraPDF total by the items of the case is printed for `measurements.md`.
+//! not compared.
 mod common;
 
 use std::collections::BTreeSet;
@@ -404,7 +404,7 @@ fn cases() -> Vec<Case> {
             ),
             groups: [vec![], vec![G::Small], vec![G::Small]],
         },
-        // The tail `ID…EI` is not tokens (diff review of P3a-1a, item 3): `<A(` is image data.
+        // The tail `ID…EI` is not tokens: `<A(` is image data.
         Case {
             name: "inline_tail_not_lexed",
             file: page("", b"BI /W 3 /H 1 /CS /G /BPC 8 ID <A(\nEI 0 g", vec![]),
@@ -577,7 +577,7 @@ fn exceptions() -> Vec<(&'static str, u8, &'static str, &'static str)> {
     out
 }
 
-/// Items whose veraPDF total is printed for `measurements.md`.
+//
 const MEASURED: [&str; 6] = ["6.1.6", "6.1.10", "6.1.12", "6.1.13", "6.2.2", "6.2.10"];
 
 #[test]
@@ -731,7 +731,7 @@ fn type3_charproc_bombs_are_bounded() {
         unchecked_cause(&report, "pdfa2:6.2.2-1"),
         Some(ifpdf_conform::Cause::Engine)
     );
-    // One entry per pair 'rule, cause', not per stream (diff review of P3a-1a, item 7).
+    // One entry per pair 'rule, cause', not per stream.
     let records = report
         .unchecked
         .iter()
@@ -741,9 +741,9 @@ fn type3_charproc_bombs_are_bounded() {
     assert!(seconds < 60.0, "{seconds}");
 }
 
-/// Check 6: `/Contents` of 16 MiB of `[` under Flate (diff review of P3a-1a, item 1) — the T27
-/// lexer ends at the nesting limit, the T27 rules are 'unchecked', no panics; the memory is a
-/// measurement in `measurements.md`.
+//
+//
+//
 #[test]
 fn content_bracket_bomb_is_bounded() {
     let data = ifpdf_cos::testing::zlib(&vec![b'['; 16 << 20]);
@@ -765,8 +765,8 @@ fn content_bracket_bomb_is_bounded() {
 }
 
 /// Check 6: a pattern cycle — no panics and no hang. The census skips a repeat of an area and does
-/// not refuse: the pattern cell is in the list and passed the lexis once, the rules are decided (a
-/// deviation from the brief, which expected 'unchecked', is in `result.md`), no false findings.
+/// not refuse: the pattern cell is in the list and passed the lexis once, the rules are decided,
+/// no false findings.
 #[test]
 fn pattern_cycle_is_bounded() {
     let paint = b"/Pattern cs /P0 scn 0 0 10 10 re f";

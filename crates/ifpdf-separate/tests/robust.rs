@@ -1,4 +1,4 @@
-//! A8 (brief S1-16): robustness in ordinary `cargo test` — pages of 10 × 10 pt, `ppi` ≤ 72.
+//! Robustness in ordinary `cargo test` — pages of 10 × 10 pt, `ppi` ≤ 72.
 //!
 //! - 2,000 byte replacements (the seed is in the test) in five synthetic PDFs through the API —
 //!   `Ok` or an error, no panic (an API panic fails the test).

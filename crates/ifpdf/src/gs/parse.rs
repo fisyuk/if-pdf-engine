@@ -1,5 +1,5 @@
-//! Parsing of the gs command line into items (brief S1-47, R2): keys, inputs, `-c`. A pure
-//! function, except for reading `@` files.
+//! Parsing of the gs command line into items: keys, inputs, `-c`. A pure function, except
+//! for reading `@` files.
 
 use std::collections::VecDeque;
 
@@ -64,10 +64,10 @@ pub enum Form {
     Refuse,
     /// An unknown `-X`: 'not applied' (gs: `Unknown switch -X - ignoring`, code 0).
     Unknown,
-    /// Own key `--repair` (S1-61 P4): all kinds of repair on all inputs.
+    /// Own key `--repair`: all kinds of repair on all inputs.
     Repair,
-    /// Own key `--memory=<size>` (S1-75 P3, R1): the render memory limit; the value is in
-    /// bytes (`Value::Int`).
+    /// Own key `--memory=<size>`: the render memory limit; the value is in bytes
+    /// (`Value::Int`).
     Memory,
 }
 
@@ -110,11 +110,11 @@ pub const NAME_KEYS: [&str; 4] = [
 ];
 
 /// Name keys whose `-sX=/V` is an error on any device (gs gives 255 on `png16m`,
-/// `nullpage`, `pdfwrite`; `measurements.md`, part P1, Table G). For the other name keys
-/// (`ColorConversionStrategy`, `AutoRotatePages` — `pdfwrite` keys) `-sX=/V` is the string
-/// `/V`: on the raster and on `nullpage` gs does not apply them (code 0, Table G), the class is by
-/// the table;
-/// on `pdfwrite` gs gives 255 (§2 H) — a refusal by a row of the `pdfwrite` table (P2).
+/// `nullpage`, `pdfwrite`; Table G). For the other name keys (`ColorConversionStrategy`,
+/// `AutoRotatePages` — `pdfwrite` keys) `-sX=/V` is the string `/V`: on the raster and on
+/// `nullpage` gs does not apply them (code 0, Table G), the class is by the table; on `pdfwrite`
+/// gs gives 255 (§2 H) — a refusal by a row of the `pdfwrite` table (P2).
+///
 pub const SLASH_ERROR_KEYS: [&str; 2] = ["PDFSETTINGS", "Overprint"];
 
 /// Keys not of the form `-d`/`-s` have no effect, silently (R2; §2 E; measurement P1, step 0).
@@ -130,10 +130,10 @@ const SILENT_PREFIXES: [&str; 9] = [
     "-u",
 ];
 
-/// Own repair key of the gs mode and of `info` (S1-61 P4).
+/// Own repair key of the gs mode and of `info`.
 pub const REPAIR: &str = "--repair";
 
-/// Own key of the render memory limit (S1-75 P3, R1): `--memory=<size>`, the size as in
+/// Own key of the render memory limit: `--memory=<size>`, the size as in
 /// `Resources::parse_memory` (`4GiB`, `512MiB`).
 pub const MEMORY: &str = "--memory";
 
@@ -236,7 +236,7 @@ pub fn parse(args: &[String], read: ReadArgs<'_>) -> Result<Vec<Item>, CliError>
 }
 
 /// Arguments of one `-c`: token syntax at the parse stage, before the environment and the
-/// device (R10; diff review P1, item 6). The class is in the plan, in line order (R6).
+/// device (R10). The class is in the plan, in line order (R6).
 fn postscript(args: Vec<String>) -> Result<Item, CliError> {
     ps::tokens(&args.join(" "))?;
     Ok(Item::PostScript(args))
@@ -279,7 +279,7 @@ fn switch(arg: &str) -> Result<Switch, CliError> {
                 ..simple(Form::Memory, "memory")
             });
         }
-        // The paths a definition file may read (brief S1-86, C5): the value is kept.
+        // The paths a definition file may read: the value is kept.
         if let Some(path) = super::pdfmark::PERMIT_READ
             .iter()
             .find_map(|p| arg.strip_prefix(p))
@@ -312,7 +312,7 @@ fn switch(arg: &str) -> Result<Switch, CliError> {
                 None => (number(rest), number(rest)),
             };
             // Less than 1 is a value error on any device (measurement: gs at `-r0`,
-            // `-r0.5`, `-r-1` gives code 255, on `pdfwrite` too; brief S1-78 P2a, item 5).
+            // `-r0.5`, `-r-1` gives code 255, on `pdfwrite` too).
             match (x, y) {
                 (Some(x), Some(y)) if x >= 1.0 && y >= 1.0 => Ok(Switch {
                     raw: arg.to_owned(),
@@ -445,8 +445,8 @@ pub fn split_quoted(text: &str) -> Option<Vec<String>> {
 mod tests {
     use super::*;
 
-    /// Ch4 S1-75 P3: `--memory=<size>` — bytes by `Resources::parse_memory`; a wrong size
-    /// and a key without a value are a `switch.value` refusal, like a wrong `-d` value.
+    /// `--memory=<size>` — bytes by `Resources::parse_memory`; a wrong size and a key
+    /// without a value are a `switch.value` refusal, like a wrong `-d` value.
     #[test]
     fn memory_switch() {
         for (size, bytes) in [("4GiB", 4u64 << 30), ("512MiB", 512 << 20), ("1000", 1000)] {

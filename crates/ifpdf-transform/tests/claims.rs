@@ -1,6 +1,6 @@
-//! S1-72 P3: PDF/X and PDF/A claims at `output_intent: Drop` (brief P3, design R10).
-//! The input is synthetic: a page `0 0 0 1 k 0 0 10 10 re f`, an intent `/S /GTS_PDFX` or
-//! `/S /GTS_PDFA1` with a CMYK profile from the test data, the claim in its own carrier.
+//! PDF/X and PDF/A claims at `output_intent: Drop`. The input is synthetic: a page `0 0 0
+//! 1 k 0 0 10 10 re f`, an intent `/S /GTS_PDFX` or `/S /GTS_PDFA1` with a CMYK profile
+//! from the test data, the claim in its own carrier.
 use std::sync::Arc;
 
 use ifpdf_conform::{Date, Guard, OnBreak, Part, Preserve, Preserved, RuleSet};
@@ -49,7 +49,7 @@ const SRGB: &str = "ifpdf-color/profiles/sRGB.icc";
 const ISO: &str = "ifpdf-color/profiles/ISOcoated_v2_bas.ICC";
 const MODELS: [Model; 3] = [Model::Cmyk, Model::Gray, Model::Rgb];
 
-/// Texts of the kinds (brief P3, item 4).
+/// Texts of the kinds.
 const CLAIM: &str = "output intent Drop with a PDF/X or PDF/A claim: write through the conformance guard and set claims_guarded";
 const CANNOT: &str =
     "not supported yet: output intent Drop with a claim the conformance guard cannot drop yet";
@@ -98,7 +98,7 @@ struct Synth {
     resources: String,
     content: String,
     extra: Vec<Vec<u8>>,
-    /// Content instead of `0 0 0 1 k 0 0 10 10 re f` (T67 of S1-60).
+    /// Content instead of `0 0 0 1 k 0 0 10 10 re f`.
     body: Option<String>,
     /// The profile of object 5 instead of CMYK (path from the root `crates`).
     profile: Option<&'static str>,
@@ -374,9 +374,9 @@ fn a2b() -> Synth {
 
 /// T1. Without confirmation: the refusal `transform.claim` with the places of all claims, the
 /// document is the old one; a claim together with the cause `transform.not_ready` (a DeviceCMYK
-/// image, P1a) at `Gray` and `Rgb` — a refusal of that cause, as without a claim. Not a form group
-/// with `/CS` ≠ the target: since S1-52 P1v it is `transform.group_space`, and without `/I true` it
-/// is not subject to the P1v rules (§11.7.2).
+/// image, P1a) at `Gray` and `Rgb` — a refusal of that cause, as without a claim.
+///
+///
 #[test]
 fn t1_unconfirmed() {
     let cases: [(&str, Synth, &[&str]); 4] = [
@@ -483,15 +483,15 @@ fn assert_no_claims(name: &str, bytes: &[u8], part: &Part) {
 }
 
 /// Where a guarded part carries its claim: X-4, X-4p and the PDF/A parts — in XMP; the old
-/// PDF/X parts — in `/Info` (S1-53 P6).
+/// PDF/X parts — in `/Info`.
 fn claims_in_xmp(part: &Part) -> bool {
     [ifpdf_pdfx::X4, ifpdf_pdfx::X4p].contains(part)
         || ifpdf_pdfa::SET.parts().iter().any(|p| **p == *part)
 }
 
 /// T2. Confirmation, the parts of `GUARDED_PARTS`, X-4 with a copy in `/Info` and X-4 + PDF/A-2b
-/// (S1-60 P3a-2: both claims are removed): `run` — `Ok` with the warning `transform.claim`,
-/// `Guard::save` removes exactly these claims.
+/// (both claims are removed): `run` — `Ok` with the warning `transform.claim`, `Guard::save`
+/// removes exactly these claims.
 #[test]
 fn t2_confirmed() {
     let mut cases: Vec<(String, Synth, Vec<&Part>)> = GUARDED_PARTS
@@ -571,7 +571,7 @@ fn t2_confirmed() {
 
 /// T3. Confirmation, refusals `transform.not_ready`; the document is the old one. (a) parts outside
 /// `GUARDED_PARTS`, recognized on the synthetic; (b) parts of `ONE_GTS_PDFX_PARTS` that do not have
-/// exactly one `/S /GTS_PDFX` in the catalog (diff review P3, item 1).
+/// exactly one `/S /GTS_PDFX` in the catalog.
 #[test]
 fn t3_confirmed_refusals() {
     let mut cases: Vec<(String, Synth, Vec<String>)> = Vec::new();
@@ -722,10 +722,10 @@ fn t4_unidentified() {
     }
 }
 
-/// T67 of S1-60 (A): a PDF/A Device colour when the intents are removed by a catalog edit is a
-/// claim already false on input (the same rule is broken before the edit), it stays; a new
-/// violation removes it. The queue line on ISO 19005-1, 6.5.3: A-1b with an annotation `/C` and an
-/// RGB intent without a Device colour — the claim is removed.
+/// A PDF/A Device colour when the intents are removed by a catalog edit is a claim already false
+/// on input (the same rule is broken before the edit), it stays; a new violation removes it. The
+/// open item on ISO 19005-1, 6.5.3: A-1b with an annotation `/C` and an RGB intent without a
+/// Device colour — the claim is removed.
 #[test]
 fn t67_device_color_claims() {
     let dropped = |synth: &Synth| -> Vec<&'static str> {

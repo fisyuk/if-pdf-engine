@@ -1,4 +1,4 @@
-//! S1-61 P4: the CLI reads a broken input as gs mode (brief P4, checks (a)–(g)). The cases are
+//! The CLI reads a broken input as gs mode. The cases are
 //! `ifpdf_cos::testing::broken::cases::all()`; the call is `ifpdf::run` in process, the files are
 //! in a temporary test folder.
 mod common;
@@ -20,7 +20,7 @@ const NOT_PDF: [&str; 5] = [
     "head_tok_1025",
 ];
 
-/// The end of every repair hint (brief S1-255, I8).
+/// The end of every repair hint.
 const COPY: &str = "-sDEVICE=pdfwrite can then write a repaired copy: ifpdf --repair \
                     -sDEVICE=pdfwrite -o <copy.pdf> <file>";
 /// The start of the command-line hint of an input that does not open.
@@ -32,27 +32,27 @@ const CLI_HINT_STOP: &str = "; it may read with --repair and without -dPDFSTOPON
                              -sDEVICE=pdfwrite can then write a repaired copy: ifpdf --repair \
                              -sDEVICE=pdfwrite -o <copy.pdf> <file>";
 
-/// Cases the `pdfwrite` check under `-dPDFSTOPONERROR` refuses (S1-130): code 1, no file,
+/// Cases the `pdfwrite` check under `-dPDFSTOPONERROR` refuses: code 1, no file,
 /// `pdf.malformed`, where the API oracle writes; the repair lines stay the oracle's.
 const CONTENT_STOP: [&str; 1] = [
-    // `/Contents` of page 2 refers to a missing object: gs `pdfwrite` with the switch exits 1
-    // (S1-61 `measurements.md`, the exit codes).
+    // `/Contents` of page 2 refers to a missing object: gs `pdfwrite` with the switch exits 1.
+    //
     "ref_missing_contents",
 ];
 
 /// A `/Kids` item that refers to a missing object: with the switch the stop check refuses as gs
-/// stops (S1-157 D1 (d), coordinator ruling (4)); without it the item is dropped.
+/// stops; without it the item is dropped.
 const KIDS_STOP: [&str; 1] = ["kids_missing_ref"];
 
 /// `/Contents 7 0 R` of page 2 under `/Size 7`, no entry, its body in a gap: the reference reads
-/// null in every reading (ISO 32000-2 7.3.10; brief S1-194, D4), so with the switch the stop check
-/// refuses as for any missing `/Contents` (coordinator ruling of 2026-12-13 on the S1-194 K2
-/// stop). The departure of D4: gs rebuilds the table and reads the body. Under the switch gs was
-/// measured on `fr_above`, a similar shape (a resource `999 0 R`), where it exits 1 for its own
-/// reason (S1-194 measure `s1194_fr`); on this file `TO MEASURE`.
+/// null in every reading (ISO 32000-2 7.3.10), so with the switch the stop check refuses as for
+/// any missing `/Contents`. The departure of D4: gs rebuilds the table and reads the body. Under
+/// the switch gs was measured on `fr_above`, a similar shape (a resource `999 0 R`), where it
+/// exits 1 for its own reason; on this file `TO MEASURE`.
+///
 const D4_STOP: [&str; 1] = ["ref_body_noentry"];
 
-/// The default gs mode: the default kinds (S1-95, R1).
+/// The default gs mode: the default kinds.
 fn safe() -> Repair {
     Repair::only(Repair::gs().kinds().filter(|kind| kind.by_default()))
 }
@@ -62,7 +62,7 @@ fn stop() -> Repair {
     Repair::only(safe().kinds().filter(|kind| kind.stop()))
 }
 
-/// `-dPDFSTOPONERROR --repair`: all kinds of the 'STOP' column (S1-95, R1).
+/// `-dPDFSTOPONERROR --repair`: all kinds of the 'STOP' column.
 fn stop_repair() -> Repair {
     Repair::only(Repair::gs().kinds().filter(|kind| kind.stop()))
 }
@@ -125,8 +125,8 @@ fn oracle(data: &[u8], repair: Repair) -> (Result<Vec<u8>, &'static str>, Vec<&'
         Ok(doc) => doc,
         Err(e) => return (Err(e.kind.code()), Vec::new()),
     };
-    // The command line drops the skipped `/Kids` items before it writes (S1-157 D1 (d)) and,
-    // when it dropped one, writes without the unreachable (path (A)).
+    // The command line drops the skipped `/Kids` items before it writes and, when it dropped
+    // one, writes without the unreachable (path (A)).
     let dropped = match doc.drop_null_kids() {
         Ok(edited) => !edited.warnings.is_empty(),
         Err(e) => return (Err(e.kind.code()), Vec::new()),
@@ -191,8 +191,8 @@ fn pdfwrite_against_api() {
         for (keys, repair) in &lines {
             let (ran, file) = pdfwrite(keys, &input, &d.join("out.pdf"));
             let mut fail = |what: String| failures.push(format!("{name} {keys:?}: {what}"));
-            // Brief S1-255, T3a: no writer, transfer or refusal text names another program, a
-            // library or an internal label.
+            // No writer, transfer or refusal text names another program, a library or an
+            // internal label.
             for line in common::foreign_lines(&ran.err) {
                 fail(format!("a foreign name or label: {line}"));
             }
@@ -237,8 +237,8 @@ fn pdfwrite_against_api() {
                     if ran.code != 1 || file.is_some() || !ran.err.contains(&line) {
                         fail(format!("ждали {line}: {} {}", ran.code, ran.err));
                     }
-                    // Brief S1-255, I8: an input that does not open as malformed ends its error
-                    // with one repair hint without `--repair`, and gets no command-line hint with it.
+                    // An input that does not open as malformed ends its error with one repair hint
+                    // without `--repair`, and gets no command-line hint with it.
                     let opens =
                         Document::open_with(Bytes::from(data.clone()), &Limits::default(), *repair)
                             .is_ok();
@@ -269,10 +269,10 @@ fn pdfwrite_against_api() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// Brief S1-255, T3a: the matcher of [`common::foreign_lines`] takes the label shapes of the `Prog`
-/// rule, on the label rows of its T1 table (`crates/xtask/src/check/prog/tests.rs`); a work name
-/// without a colon is no label. The rows `Ilya` and `S1-19` alone are not taken: `Prog` passes them
-/// as whitespace-free keys, a run-time text line is never one.
+/// The matcher of [`common::foreign_lines`] takes the label shapes of the `Prog` rule, on the label
+/// rows of its T1 table; a work name without a colon is no label.
+///
+///
 #[test]
 fn foreign_label_shapes() {
     let hits = [
@@ -298,11 +298,11 @@ fn foreign_label_shapes() {
     }
 }
 
-/// Brief S1-255, T3a, the raster half: every case under the four switch lines of
-/// [`pdfwrite_against_api`] on one raster device at `-r9`, in process: no stderr line (content and
-/// render notes, refusals) names another program, an embedded library or an internal label. The
-/// cases are shared out to a few threads, each with its own files, to stay under 10 s in a debug
-/// build.
+/// Every case under the four switch lines of [`pdfwrite_against_api`] on one raster device at
+/// `-r9`, in process: no stderr line (content and render notes, refusals) names another program,
+/// an embedded library or an internal label. The cases are shared out to a few threads, each with
+/// its own files, to stay under 10 s in a debug build.
+///
 #[test]
 fn raster_texts_name_no_program() {
     let d = dir("s1255-raster");
@@ -390,7 +390,7 @@ fn named_cases() {
     let (short, ok) = (inkcov(file("len_short")), inkcov(file("ok")));
     assert_eq!((short.code, ok.code), (0, 0), "{} {}", short.err, ok.err);
     assert_eq!(short.out, ok.out, "inkcov: len_short against ok");
-    // Raster: repair lines only by the end line (diff review P4, item 1).
+    // Raster: repair lines only by the end line.
     assert_eq!(
         repair_codes(&short.err),
         ["pdf.repair_length"],
@@ -409,7 +409,7 @@ fn named_cases() {
     assert!(error.starts_with("Error: pdf.malformed: "), "{}", ran.err);
     assert!(error.contains("duplicate"), "{error}");
     // The `dup_broken` table is shifted (cause 4 of R3): rebuild, then the choice of the body —
-    // the lines `xref` and `duplicate` (the full set of codes — by the R3 rules, `design.md`).
+    // the lines `xref` and `duplicate` (the full set of codes — by the R3 rules).
     let (ran, _) = pdfwrite(&["--repair"], file("dup_broken"), &out);
     assert_eq!(ran.code, 0, "{}", ran.err);
     assert_eq!(
@@ -417,7 +417,7 @@ fn named_cases() {
         ["pdf.repair_xref", "pdf.repair_duplicate"]
     );
 
-    // STOP. A refusal — with the oracle's error code at the STOP set (diff review P4, item 2).
+    // STOP. A refusal — with the oracle's error code at the STOP set.
     let stop_error = |name: &str| {
         let code = oracle(&case(name), stop()).0.expect_err("STOP: refusal");
         format!("Error: {code}: ")
@@ -518,8 +518,8 @@ fn named_cases() {
     let before = before.join("\n");
     assert_eq!(repair_codes(&before), ["pdf.repair_length"], "{}", ran.err);
     assert!(ran.err.contains("Error: "), "{}", ran.err);
-    // The input is open, page selection failed: its lines are before `Error:` (diff review P4, item
-    // 3).
+    // The input is open, page selection failed: its lines are before `Error:`.
+    //
     let _ = std::fs::remove_file(&out);
     let mut args = w.to_vec();
     args.extend(["-sPageList=9", path(file("len_short"))]);
@@ -563,7 +563,7 @@ fn named_cases() {
         "{}",
         lines[0]
     );
-    // Raster: one end line, without page lines (diff review P4, item 1).
+    // Raster: one end line, without page lines.
     let ran = inkcov(file("xref_zero_off"));
     assert_eq!(ran.code, 0, "{}", ran.err);
     let lines = repair_lines(&ran.err);
@@ -573,7 +573,7 @@ fn named_cases() {
         "{}",
         ran.err
     );
-    // Colour proof (S1-47 P5a): the same repair lines as `nullpage`.
+    // Colour proof: the same repair lines as `nullpage`.
     let png = d.join("proof.png");
     let proof = run(&[
         "-q",
@@ -645,9 +645,9 @@ fn named_cases() {
     }
 }
 
-/// `info` via the API: code, JSON and notes (item 5 of the brief).
+/// `info` via the API: code, JSON and notes.
 fn info_api(data: &[u8], repair: Repair) -> (i32, String, String) {
-    // The open `ifpdf info` itself makes since S1-102: both sides under one reading.
+    //
     let doc =
         match Document::open_gs_reading(Bytes::from(data.to_vec()), &Limits::default(), repair) {
             Ok(doc) => doc,
@@ -776,7 +776,7 @@ fn deterministic() {
     assert!(failures.is_empty(), "{failures:?}");
 }
 
-/// S1-111 P1, T2: an object stream whose Flate data breaks with no object lost prints its one
+/// An object stream whose Flate data breaks with no object lost prints its one
 /// `pdf.flate_broken` line on the devices that take the opening warnings from `opening_notes`,
 /// with code 0 and no repair line; on `pdfwrite` the older opening code of the family prints too
 /// (the twin whose data ends early, `pdf.flate_truncated`).
@@ -815,8 +815,8 @@ fn opening_warnings_by_device() {
     assert_eq!(truncated, 1, "{}", ran.err);
 }
 
-/// S1-133 T3: a PDF 1.7 file with a classic table from 0 (free entries in the gaps) and the
-/// trailer's `/Size`, as the generator of measure `s1133_m` writes it.
+//
+//
 fn sized(objs: &[(u32, Vec<u8>)], size: u32) -> Vec<u8> {
     let mut out = b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n".to_vec();
     let mut offsets = std::collections::BTreeMap::new();
@@ -917,10 +917,10 @@ fn tiff(keys: &[&str], input: &Path, out: &Path) -> (Ran, Option<Vec<Vec<u8>>>) 
     (ran, (!pages.is_empty()).then_some(pages))
 }
 
-/// S1-133 T3: under `-dPDFSTOPONERROR` an object above `/Size` with an in-use entry is missing
-/// (ISO 32000-2 Table 15) and never stops, as gs never stops on it (measure `s1133_m`); Flate data
-/// with a wrong adler32 is read whole by the repair kind `adler32` in every consumer, with its end
-/// line. One raster device: the read and the stop path are shared.
+/// Under `-dPDFSTOPONERROR` an object above `/Size` with an in-use entry is missing (ISO 32000-2
+/// Table 15) and never stops, as gs never stops on it; Flate data with a wrong adler32 is read
+/// whole by the repair kind `adler32` in every consumer, with its end line. One raster device: the
+/// read and the stop path are shared.
 #[test]
 fn stop_read_above_size_and_adler32() {
     let d = dir("s1133-t3");

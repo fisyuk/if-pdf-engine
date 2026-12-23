@@ -37,9 +37,9 @@ pub(super) fn inflate(
 }
 
 /// The same; with `partial`, the bytes inflated by the call that reports a data error go to
-/// `append` before the error (brief S1-107, D3: the bytes before the break of an `/ObjStm`); if
-/// they take the output over `budget`, the error is the limit. `adler32` is the repair kind of
-/// that name: a wrong sum is read on ([`finish`]).
+/// `append` before the error (the bytes before the break of an `/ObjStm`); if they take the
+/// output over `budget`, the error is the limit. `adler32` is the repair kind of that name: a
+/// wrong sum is read on ([`finish`]).
 pub(super) fn inflate_with(
     data: &[u8],
     budget: usize,
@@ -50,7 +50,7 @@ pub(super) fn inflate_with(
 ) -> Result<Vec<Warning>, Error> {
     let Some((header, body)) = data.split_first_chunk::<2>() else {
         // An empty stream or data shorter than the 2-byte header (RFC 1950 §2.2): a truncated
-        // stream, whatever the one byte is (brief S1-95, R8; gs reads one CR byte as empty).
+        // stream, whatever the one byte is (gs reads one CR byte as empty).
         return Ok(vec![truncated()]);
     };
     let [cmf, flg] = *header;
@@ -103,8 +103,8 @@ pub(super) fn inflate_with(
 }
 
 /// Method 8 (deflate) and a window of at most 32 KiB (RFC 1950, §2.2).
-/// Whether `error` of [`inflate_with`] over `data` is a data error after a valid zlib header
-/// (brief S1-165, D5 (b)): the message is that of a bad header too, which records no fault.
+/// Whether `error` of [`inflate_with`] over `data` is a data error after a valid zlib
+/// header: the message is that of a bad header too, which records no fault.
 pub(super) fn data_error(error: &Error, data: &[u8]) -> bool {
     error.kind == crate::ErrorKind::Malformed
         && error.message == UNREADABLE
@@ -125,7 +125,7 @@ fn valid_cmf(cmf: u8) -> bool {
 /// The checksum and the tail after the end of the deflate data. A sum that is neither the data's
 /// nor a cut start of it followed by white space only is wrong: a refusal, with `adler32` the first
 /// four bytes (all, if fewer) are the wrong sum, `pdf.repair_adler32`, and the rest reads as the
-/// tail after a right sum (S1-133 P1, D3; RFC 1950 §2.3 asks for an error indication).
+/// tail after a right sum (RFC 1950 §2.3 asks for an error indication).
 pub(super) fn finish(
     rest: &[u8],
     expected: [u8; 4],
@@ -174,8 +174,8 @@ pub(super) fn truncated() -> Warning {
     Warning::new("pdf.flate_truncated", TRUNCATED)
 }
 
-/// adler32 by RFC 1950, §8.2: the function of `zlib-rs` (vector where NEON or AVX2 is available;
-/// brief S1-37, R12). The value is the same as that of the byte-by-byte count (the test is
+/// adler32 by RFC 1950, §8.2: the function of `zlib-rs` (vector where NEON or AVX2 is
+/// available). The value is the same as that of the byte-by-byte count (the test is
 /// `flate/tests.rs`).
 pub(super) struct Adler(u32);
 

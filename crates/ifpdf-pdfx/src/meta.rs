@@ -1,5 +1,5 @@
 //! The rules of recognition, metadata, trapping and trailer of X-4/X-4p (15930-7 §6.9–6.11, 6.15,
-//! Annex A.3; brief, P1b).
+//! Annex A.3).
 use ifpdf_conform::date::Date;
 use ifpdf_conform::{Cause, Collector, Level, Place};
 use ifpdf_model::{Body, ObjId, Object};
@@ -898,14 +898,14 @@ pub(crate) fn trapnet_keys(facts: &Facts<'_>, out: &mut Collector) {
     }
 }
 
-/// 6.15: no `/Encrypt`. The X-1 level allows encryption under its own rules, which are queued
-/// (T13): there an `/Encrypt` gives `unchecked`, as in `check_bytes`.
+/// 6.15: no `/Encrypt`. The X-1 level allows encryption under its own rules, which are not
+/// supported yet (T13): there an `/Encrypt` gives `unchecked`, as in `check_bytes`.
 pub(crate) fn encrypt(facts: &Facts<'_>, out: &mut Collector) {
     let present = !got(facts.doc, facts.doc.store().trailer().get(b"Encrypt")).missing();
     if present && *facts.part == crate::X1_2001 {
         out.unchecked(
             crate::ENCRYPT,
-            "file encrypted (X-1 level encryption rules queued)",
+            "file encrypted (X-1 level encryption rules not supported yet)",
             Cause::Engine,
         );
         return;

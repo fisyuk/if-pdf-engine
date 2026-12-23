@@ -1,17 +1,17 @@
-//! The 'images' step of the `pdfwrite` pipeline (brief S1-56, P3; 'Junction', items 2, 6): the
-//! assembly of
+//! The 'images' step of the `pdfwrite` pipeline ('Junction', items 2, 6): the assembly of
 //! `ImagePlan` from the gs keys and defaults, and the call of `ifpdf_downsample::run`.
 //!
-//! The defaults are the gs set `/default` (`research/24` §10.13.4: without `-dPDFSETTINGS` gs
-//! applies it): downsampling is off; type C — Bicubic, G — Subsample, M — Subsample;
-//! target 150, 150, 300; threshold 1.5. The table of sets is [`preset`]; `-dPDFSETTINGS` itself is
-//! a
-//! refusal (the brief, 'Junction', item 5), the set is taken from it when the key row lets it pass.
-//! A threshold outside [1, 10] is replaced by gs: for C by 1.5, for G and M by 2.0; a target less
-//! than 1 — as 1
-//! (`research/24` §10.2). The last value of a key is stronger than the earlier ones, a key is
-//! stronger than a set
-//! (§8 of the S1-56 measurements).
+//!
+//! The defaults are the gs set `/default` (without `-dPDFSETTINGS` gs applies it): downsampling is
+//! off; type C — Bicubic, G — Subsample, M — Subsample; target 150, 150, 300; threshold 1.5. The
+//! table of sets is [`preset`]; `-dPDFSETTINGS` itself is a refusal, the set is taken from it when
+//! the key row lets it pass. A threshold outside [1, 10] is replaced by gs: for C by 1.5, for G and
+//! M by 2.0; a target less than 1 — as 1. The last value of a key is stronger than the earlier
+//! ones, a key is stronger than a set.
+//!
+//!
+//!
+//!
 
 use ifpdf_downsample::{
     ClassEncode, ClassRule, Dct, Downsample, ImagePlan, Kind, Limits, MonoDownsample, MonoEncode,
@@ -22,15 +22,15 @@ use ifpdf_model::Document;
 use crate::CliError;
 use crate::gs::parse::{Switch, Value};
 
-/// The ACS dictionary and ImageDict of gs by default: s = 90, `[2 1 1 2]` (brief, 'Keys', note 7).
+/// The ACS dictionary and ImageDict of gs by default: s = 90, `[2 1 1 2]`.
 const DCT: Dct = Dct {
     scale: 90,
     sampling: Subsampling::S420,
     transform: None,
 };
 
-/// The defaults of the `-dPDFSETTINGS` set (`research/24` §10.13.4): whether downsampling is on,
-/// the type of C and G, the target of C, G, M.
+/// The defaults of the `-dPDFSETTINGS` set: whether downsampling is on, the type of C and G, the
+/// target of C, G, M.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Preset {
     pub downsample: bool,
@@ -191,17 +191,17 @@ pub fn plan(switches: &[Switch]) -> Option<ImagePlan> {
         })
 }
 
-/// `-difPDFKeepUnconverted=true` (brief S1-263 P6-1): an object the document transforms cannot
-/// convert is left as written, named in a warning; without it the object fails the run.
+/// `-difPDFKeepUnconverted=true`: an object the document transforms cannot convert is left as
+/// written, named in a warning; without it the object fails the run.
 pub fn keep_unconverted(switches: &[Switch]) -> bool {
     flag(switches, &format!("{}KeepUnconverted", crate::PREFIX)) == Some(true)
 }
 
 /// The pipeline step: `ifpdf_downsample::run` by the plan of the keys; an error — its code
 /// (`transform.*`), the text `<label>: <text> [places]` as [`super::transform_error`]
-/// gives it (brief S1-263 P6-4). Its warnings go to `steps`: one `transform.image_kept` line per
-/// distinct reason the step cannot convert (with `-difPDFKeepUnconverted`), the images as places,
-/// and the notes of the `/SMask` reading, a line the colour step printed not again (P6-7).
+/// gives it. Its warnings go to `steps`: one `transform.image_kept` line per distinct reason the
+/// step cannot convert (with `-difPDFKeepUnconverted`), the images as places, and the notes of
+/// the `/SMask` reading, a line the colour step printed not again (P6-7).
 pub fn run(
     doc: &mut Document,
     switches: &[Switch],
@@ -209,7 +209,7 @@ pub fn run(
     steps: &mut super::Steps,
 ) -> Result<(), CliError> {
     // The target is an integer: gs does not take `72.0` (rangecheck), while the parse gives it an
-    // `int` (brief, 'Keys'; the `keys.rs` row itself rejects a fraction with a non-zero part).
+    // `int` (the `keys.rs` row itself rejects a fraction with a non-zero part).
     if let Some(s) = switches
         .iter()
         .find(|s| s.name.ends_with("ImageResolution") && matches!(s.value, Value::Real(_)))

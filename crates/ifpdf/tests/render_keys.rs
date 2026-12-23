@@ -1,13 +1,13 @@
-//! Render keys of the gs command line on the CMYK raster devices (brief S1-78-P3): K1–K3
-//! against gs and the rows of K8 for the keys of items 2–4.
+//! Render keys of the gs command line on the CMYK raster devices: K1–K3 against gs and
+//! the rows of K8 for the keys of items 2–4.
 //!
 //! "= gs": the probe pixel of every slot, every plate, is within ±1 of gs run here with
-//! the same keys. Pages are the cases of the requests in `docs/tasks/S1-78-P3/method/`
-//! (content and resources copied): 240 × 100 pt at `-r72`, eight slots 30 pt wide, the
-//! probe of slot i is pixel (14 + 30·i, 50). Both programs name the profiles of the
-//! repository; gs takes the font map of the engine (`gsref::fonts`). A slot whose value
-//! without the keys already differs from gs by more than 1 is dropped (the list is in
-//! `measurements.md`); the number of slots kept is asserted.
+//! the same keys. Both programs name the profiles of the repository; gs takes the font
+//! map of the engine (`gsref::fonts`). A slot whose value without the keys already
+//! differs from gs by more than 1 is dropped; the number of slots kept is asserted.
+//!
+//!
+//!
 
 mod common;
 
@@ -418,7 +418,7 @@ fn k8_colour_keys_of_the_default_values_change_nothing() {
 }
 
 /// Slots of the `kinds*` pages that follow a text object, a fill and a stencil mask: gs
-/// gives them the text kind, the engine the vector and the image kind (deliberate, FACTS).
+/// gives them the text kind, the engine the vector and the image kind (deliberate).
 const AFTER_TEXT: [usize; 2] = [1, 4];
 
 /// `(set, slot)` pairs of `equals_gs`: the slots left out for every set of `sets`.
@@ -427,8 +427,8 @@ fn skips(sets: std::ops::Range<usize>, slots: &[usize]) -> Vec<(usize, usize)> {
         .collect()
 }
 
-/// K4 = gs: `ri` with `-dRenderIntent=N`, slots 0–6 (slot 7 is the white fill, whose
-/// AbsoluteColorimetric value the brief leaves out).
+/// K4 = gs: `ri` with `-dRenderIntent=N`, slots 0–6 (slot 7 is the white fill).
+///
 #[test]
 fn k4_intent_key_equals_gs() {
     if closed_absent(METHOD) {
@@ -529,10 +529,10 @@ const PROOF_SETS: [&str; 15] = [
     "e_proof_ri1",
 ];
 
-/// C12 rows of K6 (S1-50): `(case, variant, slot)` where the CLI differs from gs under a
-/// proof at Perceptual or Saturation. The CLI compensates the black point there by
-/// ISO 18619, gs by the lcms flag; the CLI has no key for the colour
-/// set, so these rows stay a difference from gs.
+/// C12 rows of K6: `(case, variant, slot)` where the CLI differs from gs under a proof
+/// at Perceptual or Saturation. The CLI compensates the black point there by ISO 18619,
+/// gs by the lcms flag; the CLI has no key for the colour set, so these rows stay a
+/// difference from gs.
 const C12_PROOF: &[(&str, &str, usize)] = &[
     ("grid", "e_proof_ri0", 6),
     ("grid", "e_proof_ri0", 7),
@@ -581,7 +581,7 @@ fn differs_from_gs(
 /// K6 = gs, `tiff32nc`: the variants of `PROOF_SETS` on `kinds`, `kindsk`, `grid`, `ri`,
 /// except the C12 rows of `C12_PROOF`, which must differ from gs. Left out: the slots after
 /// text under a key by kind, and under a proof equal to the profile of DeviceCMYK the slots
-/// gs still chains (what the first fill colour of the run paints: deliberate, FACTS).
+/// gs still chains (what the first fill colour of the run paints: deliberate).
 #[test]
 fn k6_proof_equals_gs() {
     if closed_absent(METHOD) || without_gs("k6") {
@@ -737,7 +737,7 @@ fn k6_transparency_with_a_proof_is_refused() {
 /// 0–4 of `grid`; the tint link (`e_tint` of `p3_link2`) on `kinds` and on `empty`, where
 /// paper without ink takes none though the link maps no ink to Y 51. Slots 5–7 of `grid`
 /// are DeviceCMYK, which gs sends through the connection space on the way to the link
-/// (deliberate, FACTS).
+/// (deliberate).
 #[test]
 fn k7_link_equals_gs() {
     if closed_absent(METHOD) {
@@ -763,8 +763,8 @@ fn k7_link_equals_gs() {
 /// K7, own, through the command line: with the swap link every pixel of the composite is
 /// the pixel of the run without the link with C and M exchanged — on `kindsk` (DeviceCMYK
 /// equal to the output profile is not converted on the way: 51,179,25,76, the gs base of
-/// `measure p3_proof`, becomes 179,51,25,76; gs gives 190,93,63,32: deliberate, FACTS),
-/// and under a proof (the proof acts in the conversions, then the link). On `tiffsep` the
+/// `measure p3_proof`, becomes 179,51,25,76; gs gives 190, 93, 63, 32: deliberate), and
+/// under a proof (the proof acts in the conversions, then the link). On `tiffsep` the
 /// Cyan and Magenta plate files change places and the others stay.
 #[test]
 fn k7_link_exchanges_the_plates_of_the_run() {
@@ -835,8 +835,8 @@ fn k7_link_exchanges_the_plates_of_the_run() {
     assert_eq!(linked[&name("Black")], plain[&name("Black")]);
 }
 
-/// Brief S1-123: one page of 200 × 200 pt with `content` and `resources`; `more` are the
-/// objects from 5 on.
+/// One page of 200 × 200 pt with `content` and `resources`; `more` are the objects from
+/// 5 on.
 fn page_200(content: &str, resources: &str, more: Vec<Vec<u8>>) -> Vec<u8> {
     let mut objs = vec![
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
@@ -852,8 +852,8 @@ fn page_200(content: &str, resources: &str, more: Vec<Vec<u8>>) -> Vec<u8> {
     raw(&objs)
 }
 
-/// The S1-120 GRID (`docs/tasks/S1-120/method/s1120_why_gen.py`): 16 Helvetica glyphs of
-/// 20 pt, each by its own `Tj` at a whole point (a whole pixel at `-r72`).
+/// 16 Helvetica glyphs of 20 pt, each by its own `Tj` at a whole point (a whole pixel at
+/// `-r72`).
 fn grid() -> String {
     let mut out = String::from("BT /H 20 Tf 10 120 Td ");
     for (i, glyph) in "HambugeofnstivBR".chars().enumerate() {
@@ -887,11 +887,11 @@ fn ours(d: &Path, device: &str, keys: &[&str], out: &str) -> Vec<u8> {
     std::fs::read(d.join(out)).expect("output file")
 }
 
-/// U1 (S1-123 D2): with `-dNOCACHE` the GRID is the pixel-centre fill of its glyph outlines.
-/// At whole-pixel origins the integer and the exact origin coincide, so the outline fill
-/// equals the text clip of the twin (`7 Tr` at `0.2 i`, then K over the page; gs:
-/// `twin:nc_cmyk`, `twin:nc_rgb` 0 on `d_g`). `tiff32nc` takes the flag through
-/// `ifpdf-separate`, `png16m` through the device path of the preview.
+/// With `-dNOCACHE` the GRID is the pixel-centre fill of its glyph outlines. At whole-pixel
+/// origins the integer and the exact origin coincide, so the outline fill equals the text
+/// clip of the twin (`7 Tr` at `0.2 i`, then K over the page; gs: `twin:nc_cmyk`,
+/// `twin:nc_rgb` 0 on `d_g`). `tiff32nc` takes the flag through `ifpdf-separate`, `png16m`
+/// through the device path of the preview.
 #[test]
 fn nocache_fills_glyph_outlines() {
     let font = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec();
@@ -921,7 +921,7 @@ fn nocache_fills_glyph_outlines() {
     }
 }
 
-/// U2 (S1-123 D4): with text anti-aliasing `-dNOCACHE` changes nothing (gs `aa` 0).
+/// With text anti-aliasing `-dNOCACHE` changes nothing (gs `aa` 0).
 #[test]
 fn nocache_no_effect_with_text_antialiasing() {
     let d = dir("s1123_u2");
@@ -938,13 +938,13 @@ fn nocache_no_effect_with_text_antialiasing() {
     assert!(nocache == plain, "-dNOCACHE acts with anti-aliasing");
 }
 
-/// U3 (S1-123 D3): a Type 3 `d1` glyph that fills its box and then strokes a square inside
-/// it, with `-dNOCACHE`, equals the same glyph by `d0` without it: outside the cache a stroke
-/// is painted in the stroke colour over the fill (`research/25` §14; gs `f_t3stk`, under the
-/// compositor `c_stk` `twin:nc` 0; fill then stroke: diff review P1, `measurements.md`), the
-/// refused-cache cut does not touch it and both origins round alike at a whole point. Two
-/// arms: the opaque page and a page whose resources hold an unused `/BM /Multiply`, which
-/// turns the compositor on while the text is painted at Normal, where the paint order shows.
+/// A Type 3 `d1` glyph that fills its box and then strokes a square inside it, with
+/// `-dNOCACHE`, equals the same glyph by `d0` without it: outside the cache a stroke is
+/// painted in the stroke colour over the fill (gs `f_t3stk`, under the compositor `c_stk`
+/// `twin:nc` 0), the refused-cache cut does not touch it and both origins round alike at a
+/// whole point. Two arms: the opaque page and a page whose resources hold an unused `/BM
+/// /Multiply`, which turns the compositor on while the text is painted at Normal, where the
+/// paint order shows.
 #[test]
 fn nocache_type3_strokes_in_stroke_colour() {
     let font = |proc_: &str| {
@@ -980,8 +980,8 @@ fn nocache_type3_strokes_in_stroke_colour() {
     }
 }
 
-/// U4 (S1-123 D5): `-dNOCACHE` on a page with a Type 0 font over a CIDFontType0 is refused
-/// before any render; over a CIDFontType2 it is not.
+/// `-dNOCACHE` on a page with a Type 0 font over a CIDFontType0 is refused before any
+/// render; over a CIDFontType2 it is not.
 #[test]
 fn nocache_refuses_cid_type0() {
     let fixture = |name: &str| {
@@ -1037,13 +1037,13 @@ fn nocache_refuses_cid_type0() {
     ok(&c2, false, "tiff32nc", &["-dNOCACHE"], "r");
 }
 
-/// T4 (S1-240 D7): under `-dNOINTERPOLATE` an image with `/Interpolate true` is drawn as without
-/// the key, and a stencil mask as its samples after gs's 4 × 4 smoothing, also without the key.
-/// `tiffsep` takes the filter through `ifpdf-separate`, `png16m` through the device path of the
-/// preview; `pngalpha` is k = 4 by default, and gs applies the switch there too (`s240_aa`).
+/// Under `-dNOINTERPOLATE` an image with `/Interpolate true` is drawn as without the key, and a
+/// stencil mask as its samples after gs's 4 × 4 smoothing, also without the key. `tiffsep` takes
+/// the filter through `ifpdf-separate`, `png16m` through the device path of the preview;
+/// `pngalpha` is k = 4 by default, and gs applies the switch there too (`s240_aa`).
 #[test]
 fn nointerpolate_draws_smoothed_masks_and_plain_images() {
-    /// The 8 × 8 mask of `docs/tasks/S1-240/method/s240_gen.py`.
+    //
     const MASK: [u8; 8] = [0x38, 0xa7, 0x9c, 0x63, 0xc6, 0x39, 0xe5, 0x1c];
     /// Its 32 × 32 samples after the smoothing, read from gs output (`SMOOTHED`, same place).
     const SMOOTHED: [u32; 32] = [

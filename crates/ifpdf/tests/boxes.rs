@@ -1,8 +1,8 @@
-//! Several `-dUse*Box` (brief S1-47, P7, item 1): the box is chosen on each page —
-//! the first by precedence Bleed, Trim, Art, Crop of those named that exists and has a
-//! declared area; further — the path of one key. The W × H expectations are gs 10.08.0 measurements
-//! B, E, Zh, Z (`docs/tasks/S1-47/measurements.md`; inputs as in `method/s147_p7_boxes.py`,
-//! `s147_p7_two.py`, `s147_p6b_zbox.py`).
+//! Several `-dUse*Box`: the box is chosen on each page — the first by precedence Bleed, Trim, Art,
+//! Crop of those named that exists and has a declared area; further — the path of one key. The W ×
+//! H expectations are gs 10.08.0 measurements B, E, Zh, Z.
+//!
+//!
 
 mod common;
 
@@ -288,9 +288,9 @@ fn raster_choice() {
     assert_eq!(String::from_utf8_lossy(&o.stdout).lines().count(), 2);
 }
 
-/// Seam with S1-78 (diff review P7, item 1): the side-0 check gets the canvas the page render
-/// gets. With `-g200x100 -dFIXEDMEDIA` the plate is the fixed canvas, so the thin TrimBox of
-/// `thin.pdf` (refused at `-r72` without a canvas, `side_zero_and_broken`) is not refused.
+/// The side-0 check gets the canvas the page render gets. With `-g200x100 -dFIXEDMEDIA` the
+/// plate is the fixed canvas, so the thin TrimBox of `thin.pdf` (refused at `-r72` without a
+/// canvas, `side_zero_and_broken`) is not refused.
 #[test]
 fn side_with_fixed_media() {
     let d = inputs("p7-fixed");
@@ -321,7 +321,7 @@ fn pdfwrite(d: &Path, args: &[&str]) -> Vec<((f64, f64), Vec<BoxKind>)> {
 }
 
 /// `pdfwrite`: the choice as on the raster, on each page; the selected one is MediaBox, the others
-/// are removed; none selected — CropBox stays (a difference from gs per the help and FACTS).
+/// are removed; none selected — CropBox stays.
 #[test]
 fn pdfwrite_choice() {
     let d = inputs("p7-pdfwrite");

@@ -1,9 +1,9 @@
-//! The inputs of the gs measurements of S1-57 in Rust (brief S1-57, 'Principle', (b)): the same
-//! objects that are built by `docs/tasks/S1-57/method/s157_gs_probe.py` (`types`, `flags`,
-//! `widgets`, `needapp`, `oc`, `geom`, `order`, `hidden`, `preshid`) and `s157_gs_probe_review.py`
-//! (`popup`, `pairs`, `acro`, `zero`): the same object numbers, subtypes, flags and appearances.
 //! Object 1 is the catalog, 2 the tree, 3 the page, 4 the content, then in the order of `add`. Each
 //! annotation has its own appearance: the fill `R 0.5 0.25 rg`, R = the appearance number / 64.
+//!
+//!
+//!
+//!
 //!
 //! The module is included by the tests `edit_annots.rs`, `ifpdf-model/tests/annots_purpose.rs` and
 //! `ifpdf-render/tests/annots_stamp.rs` (`#[path]`); it has no tests of its own, and it lies as

@@ -1,13 +1,13 @@
-//! Recording the contours of stroke pieces — for the gs-equivalent input in tests (Ilya's decision
-//! of 2026-11-29 'the standard overrides gs'; the coordinator's answer of 2026-11-29, `review.md`
-//! S1-24).
+//! Recording the contours of stroke pieces — for the gs-equivalent input in tests.
+//!
+//!
 //!
 //! A non-zero width thinner than a pixel by ISO 32000-1 §10.6.4 paints every touched pixel, gs
-//! draws it as a thin path (`research/22` §4.2). The same picture in gs — a fill of the stroke
-//! contour: each piece with its own 'any part of the pixel' fill, the result a union (§12). While
-//! recording is on in this thread (`recorded`), the stroker puts here the contour of each piece
-//! and the ends of each thin zero-width segment (§4.2: in gs it depends only on the ends in
-//! `fixed`), and draws as usual. Outside recording — one check.
+//! draws it as a thin path. The same picture in gs — a fill of the stroke contour: each piece
+//! with its own 'any part of the pixel' fill, the result a union (§12). While recording is on in
+//! this thread (`recorded`), the stroker puts here the contour of each piece and the ends of each
+//! thin zero-width segment (§4.2: in gs it depends only on the ends in `fixed`), and draws as
+//! usual. Outside recording — one check.
 
 use std::cell::RefCell;
 

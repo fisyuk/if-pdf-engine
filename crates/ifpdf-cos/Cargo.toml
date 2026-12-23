@@ -17,15 +17,15 @@ include = [
 ]
 
 [features]
-# Builds the probe-only test files below (S1-81-P5, audit B9).
+# Builds the probe-only test files below.
 probes = []
 testing = []
 
 [dependencies]
-# The real path of an external stream file and of the input's folder (brief S1-167, I3).
+# The real path of an external stream file and of the input's folder.
 ifpdf-host = { workspace = true }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
-# The zlib C API of the same `zlib-rs` build: the Flate restart index (S1-212 P1, `filter/zran.rs`).
+# The zlib C API of the same `zlib-rs` build: the Flate restart index.
 libz-rs-sys = { version = "0.6.9", default-features = false, features = ["rust-allocator"] }
 sha2 = "0.11"
 # the same build as that of `flate2` with `zlib-rs` (no defaults, `rust-allocator`): adler32 only
@@ -34,16 +34,16 @@ zlib-rs = { version = "0.6.9", default-features = false, features = ["rust-alloc
 [dev-dependencies]
 ifpdf-cos = { path = ".", features = ["testing"] }
 
-# Thread CPU clock of the linearity tests (`ifpdf-cos/tests/cpu_time`, brief S1-81-P3).
+# Thread CPU clock of the linearity tests (`ifpdf-cos/tests/cpu_time`).
 [target.'cfg(unix)'.dev-dependencies]
 libc = "0.2.191"
 
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_WindowsProgramming"] }
 
-# Probe-only test files: every test in them is `#[ignore]` (S1-81-P5, audit B9). Built only
-# with `--features probes`, so a plain `cargo test` neither compiles nor links them; run one
-# with `cargo test -p ifpdf-cos --features probes --test <name> -- --ignored`.
+# Probe-only test files: every test in them is `#[ignore]`. Built only with `--features
+# probes`, so a plain `cargo test` neither compiles nor links them; run one with `cargo test
+# -p ifpdf-cos --features probes --test <name> -- --ignored`.
 
 [[test]]
 name = "s137_reals"

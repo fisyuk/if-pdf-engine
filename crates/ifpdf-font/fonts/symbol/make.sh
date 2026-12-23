@@ -1,13 +1,14 @@
 #!/bin/bash
-# Build of the substitution fonts for the non-embedded Symbol and ZapfDingbats (brief S1-74, R2–R4):
-# PDFESymbol-Regular.pfa, PDFEDingbats-Regular.pfa. A preparation tool, not part of the engine build:
-# fontTools 4.60.1 (MIT) — in a venv outside the repository.
+# Build of the substitution fonts for the non-embedded Symbol and ZapfDingbats:
+# PDFESymbol-Regular.pfa, PDFEDingbats-Regular.pfa. A preparation tool, not part of the engine
+# build: fontTools 4.60.1 (MIT) — in a venv outside the repository.
 #
 #   make.sh <venv> <downloads> <working folder> [<output folder>]
 #
 # venv:      python3 -m venv <venv> && <venv>/bin/pip install fonttools==4.60.1
 # downloads: dejavu-fonts-ttf-2.37.tar.bz2, Symbol.afm, ZapfDingbats.afm, MustRead.html —
-#            addresses and sums in UPSTREAM. AGL glyphlist.txt, zapfdingbats.txt — from ../agl/.
+#            addresses and sums in UPSTREAM. AGL glyphlist.txt, zapfdingbats.txt — from
+#            crates/ifpdf-content/fonts/agl/.
 # Output (by default the folder of this script): two .pfa, LICENSE, Symbol.afm, ZapfDingbats.afm,
 # MustRead.html (byte for byte), SHA256SUMS.
 set -euo pipefail
@@ -19,7 +20,7 @@ check "$D/dejavu-fonts-ttf-2.37.tar.bz2" fa9ca4d13871dd122f61258a80d01751d603b4d
 check "$D/Symbol.afm" 13eeef80def2f9a8d3a31a980731376823e8b48340ff3891ffc1cc0299c0b4fe
 check "$D/ZapfDingbats.afm" d3e7b9f6366ab0df06acbb217c8586c5962ff2efbd4e1b5566c7eaf5b745dd41
 check "$D/MustRead.html" b226bfc00e1b8b8a80c7b3cfbbc322d13b4b0401f94cdeafdd93b2210ad802eb
-( cd "$HERE/../agl" && shasum -a 256 -c --quiet SHA256SUMS )
+( cd "$HERE/../../../ifpdf-content/fonts/agl" && shasum -a 256 -c --quiet SHA256SUMS )
 [ "$($PY -c 'import fontTools; print(fontTools.version)')" = 4.60.1 ] || { echo "fontTools 4.60.1 is needed" >&2; exit 1; }
 mkdir -p "$W" "$OUT"
 tar -xjf "$D/dejavu-fonts-ttf-2.37.tar.bz2" -C "$W" \

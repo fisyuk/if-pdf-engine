@@ -1,8 +1,8 @@
-//! The halftone modules against gs 10.08.0 measurements (brief S1-78 P5b). gs is a black box.
-//! K1: the default screen against the measured threshold tiles of `pbmraw` and `tiffsep1`, its
-//! output on uniform ramps (`tests/data/onebit/tiles.txt`, measures `p5_ramp` and `p5r_screen`
-//! of `docs/tasks/S1-78/` and `docs/tasks/S1-78-P5r/`). K3: the diffusion on gs's own 8-bit
-//! raster against gs's 1-bit file of the same page (measure `p5b_fix`, pages `g48` and `c48`).
+//! The halftone modules against gs 10.08.0 measurements. gs is a black box. K1: the default
+//! screen against the measured threshold tiles of `pbmraw` and `tiffsep1`, its output on
+//! uniform ramps (`tests/data/onebit/tiles.txt`). K3: the diffusion on gs's own 8-bit raster
+//! against gs's 1-bit file of the same page (measure `p5b_fix`, pages `g48` and `c48`).
+//!
 
 mod common;
 

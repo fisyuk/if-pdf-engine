@@ -1,5 +1,5 @@
-//! T1 and T2 of S1-212 P1: the build against today's decode, the resume against the full decode;
-//! the cap on an index's memory (the coordinator's ruling of 2026-12-14).
+//! The build against today's decode, the resume against the full decode; the cap on an index's
+//! memory.
 use flate2::{Compress, Compression, FlushCompress};
 
 use super::{CAP, FlateIndex, decode_indexed, resume};

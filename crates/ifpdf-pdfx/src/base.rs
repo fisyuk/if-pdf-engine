@@ -1,9 +1,9 @@
-//! `pdfx.base.beyond` (brief P3v–P6, stage D; T19): the file structure beyond the base of an old
-//! part. A reader of PDF Reference 1.3 or 1.4 reads neither object streams nor cross-reference
-//! streams (both PDF 1.5, PDF Reference 1.6 §3.4.6, §3.4.7), so each of the two in the source file
-//! gives one `error`. New dictionary keys are not checked here (T19: a reader of the base skips
-//! them); filters beyond the base are `pdfx.filter.allowed` (T23); a newer `%PDF-` header is not a
-//! violation.
+//! `pdfx.base.beyond` (T19): the file structure beyond the base of an old part. A reader of PDF
+//! Reference 1.3 or 1.4 reads neither object streams nor cross-reference streams (both PDF 1.5,
+//! PDF Reference 1.6 §3.4.6, §3.4.7), so each of the two in the source file gives one `error`. New
+//! dictionary keys are not checked here (T19: a reader of the base skips them); filters beyond the
+//! base are `pdfx.filter.allowed` (T23); a newer `%PDF-` header is not a violation.
+//!
 use std::collections::BTreeSet;
 
 use ifpdf_conform::{Collector, Level, Place};

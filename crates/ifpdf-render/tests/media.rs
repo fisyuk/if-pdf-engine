@@ -1,7 +1,7 @@
-//! Canvas (brief S1-78 P2a, items 2–3): the `Options::media` field. A canvas equal to the page box
-//! gives the same plates as `Page`; `Paper` changes only entry 0 of the §24 warning; an invalid
-//! canvas — `render.options`. The placement check against gs — K1 in `ifpdf/tests/geometry.rs`.
-//! A translated page (brief S1-177 P2, T5): `Options::translate`.
+//! Canvas: the `Options::media` field. A canvas equal to the page box gives the same plates as
+//! `Page`; `Paper` changes only entry 0 of the §24 warning; an invalid canvas — `render.options`.
+//! The placement check against gs — K1 in `ifpdf/tests/geometry.rs`. A translated page:
+//! `Options::translate`.
 
 use ifpdf_cos::testing::{document, stream_object};
 use ifpdf_model::{Bytes, Document};
@@ -43,7 +43,7 @@ const CONTENT: &str = "0 0 0 1 k 0 0 72 36 re f 1 0 0 0 k 0 30 6 6 re f \
 
 /// A canvas equal to the page box after `/Rotate` — no shift and no scale: the `Fixed` and `Fit`
 /// plates equal the `Page` plates. The target media of `Page` has those sides in pt at any ppi and
-/// the default matrix (brief S1-172 P2, D10a; diff review 2).
+/// the default matrix.
 #[test]
 fn canvas_equal_to_box_is_page() {
     for (page, size) in [
@@ -77,8 +77,8 @@ fn canvas_equal_to_box_is_page() {
     }
 }
 
-/// `Paper` — entry 0 of the §24 candidates (`research/25` §24.1, §24.3): a page within the
-/// tolerance of it gives the warning, without `Paper` — none; the raster size — from the page box.
+/// `Paper` — entry 0 of the §24 candidates: a page within the tolerance of it gives the warning,
+/// without `Paper` — none; the raster size — from the page box.
 #[test]
 fn paper_is_record_zero() {
     let doc = open("/MediaBox [0 0 100.03 50] /Resources << >>", CONTENT);
@@ -115,8 +115,8 @@ fn paper_is_record_zero() {
         let read = geometry(&page, &with_media(72, media)).expect("geometry");
         assert_eq!(read.value.gs_media, None, "{media:?}");
         assert!(!warned(&read.warnings), "{media:?}");
-        // The canvas is the target media of `/FixedPrint` (brief S1-280 S2; before it, S1-172 P2
-        // D10a left a canvas without one): its size, the default matrix of the render.
+        // The canvas is the target media of `/FixedPrint` (before it): its size, the default
+        // matrix of the render.
         assert_eq!(
             read.value.media,
             Some(ifpdf_content::TargetMedia {
@@ -128,8 +128,8 @@ fn paper_is_record_zero() {
     }
 }
 
-/// K7 of brief S1-78 P2a: an invalid canvas and `page_space` with a canvas — `render.options`, a
-/// canvas side in pixels beyond the raster limit — too, not a panic.
+/// An invalid canvas and `page_space` with a canvas — `render.options`, a canvas side in pixels
+/// beyond the raster limit — too, not a panic.
 #[test]
 fn bad_media_is_options_error() {
     let doc = open("/MediaBox [0 0 72 36] /Resources << >>", CONTENT);
@@ -203,11 +203,11 @@ fn assert_moved(got: &Plates, page: &Plates, dx: u32, dy: u32, what: &str) {
     }
 }
 
-/// T5 (brief S1-177 P2, decisions 1–3): a `/Rotate 90` page with its MediaBox origin off zero and a
-/// CropBox inside, everything at whole pixels at 144 ppi; `translate [6, −3.5]` pt moves it 12
-/// columns right and 7 rows down on the medium. On `Page` that is the page render moved, with
-/// the medium (the `/FixedPrint` target) unmoved; on a `Fixed` canvas 30 × 20 pt larger, the
-/// same page moved from the canvas's lower left corner, the moved CropBox its only page clip.
+/// A `/Rotate 90` page with its MediaBox origin off zero and a CropBox inside, everything at whole
+/// pixels at 144 ppi; `translate [6, −3.5]` pt moves it 12 columns right and 7 rows down on the
+/// medium. On `Page` that is the page render moved, with the medium (the `/FixedPrint` target)
+/// unmoved; on a `Fixed` canvas 30 × 20 pt larger, the same page moved from the canvas's lower left
+/// corner, the moved CropBox its only page clip.
 #[test]
 fn translate_whole_pixels() {
     let rgb: Vec<u8> = (0..36u32).map(|k| (k * 71 % 256) as u8).collect();
@@ -244,10 +244,10 @@ fn translate_whole_pixels() {
     assert_moved(&canvas, &base, 12, 240 - 200 + 7, "Fixed");
 }
 
-/// T5 (brief S1-177 P2, decision 3): the `over5` page of measure `s177_half` (40.5 × 30.5 pt, a
-/// fill past the page box) at 72 ppi, probed at row 20 and column 20 as gs 10.08.0 paints them
-/// (`s177_half` `n6`, `g3`, `g6`): the moved box clips outward, and on `Page` the raster's own
-/// clip of the untranslated page (its top side at 0.5 px loses row 0) stays.
+//
+//
+//
+//
 #[test]
 fn translate_fraction_clips_outward() {
     let doc = open(
@@ -292,9 +292,9 @@ fn translate_fraction_clips_outward() {
     }
 }
 
-/// T5 (brief S1-177 P2, decision 4): a non-finite or too far translation, and `translate` with
-/// `page_space`, a fitted canvas or a window, are `render.options`; `Paper` with `translate`
-/// renders.
+/// A non-finite or too far translation, and `translate` with `page_space`, a fitted canvas or
+/// a window, are `render.options`; `Paper` with `translate` renders.
+///
 #[test]
 fn translate_options() {
     let doc = open("/MediaBox [0 0 72 36] /Resources << >>", CONTENT);

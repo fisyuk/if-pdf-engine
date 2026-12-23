@@ -1,7 +1,7 @@
-//! A8 (brief S1-36, R5): plate files byte for byte as before the task. The `EXPECTED` sums were
-//! taken from the writers before S1-36 (whole buffer, one thread) on synthetic data of several TIFF
-//! strips, 8 and 16 bit, composite, PNG and JPEG. The new writers by rows give the same bytes with
+//! Plate files byte for byte as before the task. The new writers by rows give the same bytes with
 //! any cutting of rows and any number of threads.
+//!
+//!
 //!
 //! Printing the sums — `PDFE_PLATES_PRINT=1 cargo test -p ifpdf-plates --test stream --
 //! --nocapture`.
@@ -596,9 +596,9 @@ fn le(bytes: &[u8]) -> u64 {
         .fold(0u64, |acc, &b| (acc << 8) | u64::from(b))
 }
 
-/// BigTIFF (diff review of part 2, M1; BigTIFF Design: 'All values must begin at an 8-byte-aligned
-/// address'): the IFD and values outside an entry — from an 8-byte boundary. `at(from, n)` — the
-/// file bytes. The result is the IFD offset.
+/// BigTIFF (BigTIFF Design: 'All values must begin at an 8-byte-aligned address'): the IFD and
+/// values outside an entry — from an 8-byte boundary. `at(from, n)` — the file bytes. The result
+/// is the IFD offset.
 fn assert_bigtiff_aligned(at: &mut dyn FnMut(u64, usize) -> Vec<u8>, name: &str) -> u64 {
     let ifd = le(&at(8, 8));
     assert_eq!(ifd % 8, 0, "{name}: IFD at {ifd}");
@@ -620,8 +620,8 @@ fn assert_bigtiff_aligned(at: &mut dyn FnMut(u64, usize) -> Vec<u8>, name: &str)
     ifd
 }
 
-/// `f` in its own thread with a time limit: a pool hang is a red test, not an endless run (diff
-/// review of part 2, S1 and Zh1).
+/// `f` in its own thread with a time limit: a pool hang is a red test, not an endless run.
+///
 fn within<T: Send + 'static>(seconds: u64, f: impl FnOnce() -> T + Send + 'static) -> T {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -638,8 +638,8 @@ fn within<T: Send + 'static>(seconds: u64, f: impl FnOnce() -> T + Send + 'stati
     }
 }
 
-/// S1 (diff review of part 2): the library's `threads` has no upper limit — the wait window is
-/// counted with saturation; the bytes are as with one thread, without a hang and overflow.
+/// The library's `threads` has no upper limit — the wait window is counted with saturation;
+/// the bytes are as with one thread, without a hang and overflow.
 #[test]
 fn threads_without_upper_bound_write_the_same_bytes() {
     let run = |threads: usize| {
@@ -736,9 +736,9 @@ fn brittle_page(
     writer.finish().map(drop)
 }
 
-/// Zh1 (diff review of part 2): a sink panic at a strip write — `Error::Codec` with 1 and 4
-/// threads, without an endless wait of the pool. 63 strips of 64,000 bytes, the window at 4 threads
-/// is 40 strips: the workers hit the window while the main thread panics on the fourth.
+/// Zh1: a sink panic at a strip write — `Error::Codec` with 1 and 4 threads, without an endless
+/// wait of the pool. 63 strips of 64,000 bytes, the window at 4 threads is 40 strips: the workers
+/// hit the window while the main thread panics on the fourth.
 #[test]
 fn sink_panic_is_an_error_at_any_threads() {
     let run = |threads: usize| {
@@ -755,12 +755,12 @@ fn sink_panic_is_an_error_at_any_threads() {
     assert_eq!(run(4), one);
 }
 
-/// M3 (diff review of part 2): two errors on a page — a TIFF strip write and a PNG write — give one
-/// refusal with any number of threads: first the strips, then the sequential files.
+/// Two errors on a page — a TIFF strip write and a PNG write — give one refusal with any number of
+/// threads: first the strips, then the sequential files.
 #[test]
 fn error_order_does_not_depend_on_threads() {
-    // Time limit (M3 of the re-review of part 2): a pool hang on the refusal path is a red test,
-    // not an endless run.
+    // Time limit: a pool hang on the refusal path is a red test, not an endless run.
+    //
     let run = |threads: usize| {
         within(120, move || {
             let (w, h) = (1000u32, 1000u32);
@@ -780,11 +780,11 @@ fn error_order_does_not_depend_on_threads() {
     assert_eq!(run(4), one);
 }
 
-/// Zh2 (diff review of part 2): a real file larger than 4 GiB — BigTIFF is chosen by itself
-/// (without `force_big`), the IFD offset is larger than 2³² − 1, the values are aligned, `tiffinfo
-/// -D` (libtiff), if present, reads and decompresses without an error. A white plate 66,000 ×
-/// 66,000 uncompressed, 4.36 GB in a temporary directory (`TMPDIR`), the file is erased. In release
-/// — seconds.
+/// Zh2: a real file larger than 4 GiB — BigTIFF is chosen by itself (without `force_big`), the IFD
+/// offset is larger than 2³² − 1, the values are aligned, `tiffinfo -D` (libtiff), if present,
+/// reads and decompresses without an error. A white plate 66,000 × 66,000 uncompressed, 4.36 GB in
+/// a temporary directory (`TMPDIR`), the file is erased. In release — seconds.
+///
 #[test]
 #[ignore = "a 4.36 GB file on disk: cargo test --release -p ifpdf-plates --test stream -- --ignored"]
 fn bigtiff_over_4_gib_on_disk() {

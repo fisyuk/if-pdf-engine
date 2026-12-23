@@ -1,5 +1,5 @@
-//! Threads (brief S1-18, R3): a library per thread — the same output as in one thread; there is no
-//! global state.
+//! Threads: a library per thread — the same output as in one thread; there is no global state.
+//!
 
 use super::golden::{cases, fonts, run_facade};
 use crate::{Library, Limits};

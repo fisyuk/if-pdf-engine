@@ -1,8 +1,8 @@
-//! Pages of the `pat.` rows (brief S1-263 P3-1): a shading pattern's `/ExtGState` (ISO 32000-2
-//! §11.6.7). The object is the square [`SQUARE`] painted with an axial pattern whose shading
-//! space is the Separation `/Spot` over a CMYK alternate, over a magenta square
-//! (`pb_op_sep` of `docs/tasks/S1-263/method/p3_pages.py`). `pat.unc.sh*` (brief S1-309, D): a
-//! letter shown with an uncoloured tiling pattern whose cell holds `sh` alone.
+//! Pages of the `pat.` rows: a shading pattern's `/ExtGState` (ISO 32000-2 §11.6.7). The
+//! object is the square [`SQUARE`] painted with an axial pattern whose shading space is the
+//! Separation `/Spot` over a CMYK alternate, over a magenta square. `pat.unc.sh*`: a letter
+//! shown with an uncoloured tiling pattern whose cell holds `sh` alone.
+//!
 
 use crate::common::stream;
 use crate::standard::colour::form;

@@ -125,7 +125,7 @@ fn plain_stream(dict: &str, data: &[u8]) -> Vec<u8> {
     body
 }
 
-/// The method's `full.pdf` (`method/s160_gs_probe.py`, `full_input`).
+/// The method's `full.pdf`.
 pub fn full() -> Vec<u8> {
     let content = b"q 1 0 0 rg 10 10 100 100 re f Q\n\
         q /GS1 gs 0 0 1 rg 60 60 100 100 re f Q\n\

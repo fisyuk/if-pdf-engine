@@ -1,7 +1,7 @@
-# Source of the slice vendor/lcms2-2.19.1 (brief S1-23, item 2). The slice is byte for byte
+# Source of the slice vendor/lcms2-2.19.1. The slice is byte for byte
 # equal to the files of the archive; the sums of the files are in SHA256SUMS (paths from the
 # root of the archive). Editing the slice is forbidden: a fix of a C error is a patch in
-# vendor/patches (brief, item 3).
+# vendor/patches.
 formula little-cms2
 version 2.19.1
 url https://downloads.sourceforge.net/project/lcms/lcms/2.19.1/lcms2-2.19.1.tar.gz

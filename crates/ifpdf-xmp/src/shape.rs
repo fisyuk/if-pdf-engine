@@ -1,6 +1,6 @@
-//! The RDF shape of an XMP packet (ISO 16684-1:2012, §7.4, §7.9.2.5; brief S1-60 P2a, T32): one
-//! parse gives both the model [`Packet`] (the same as that of [`crate::parse`]) and the shape
-//! violations with a place in the bytes of the input.
+//! The RDF shape of an XMP packet (ISO 16684-1:2012, §7.4, §7.9.2.5): one parse gives both the
+//! model [`Packet`] (the same as that of [`crate::parse`]) and the shape violations with a
+//! place in the bytes of the input.
 //!
 //! This is a shape, not the RDF/XML grammar: only the XMP prohibitions at the top level are checked
 //! — there is exactly one `rdf:RDF`, it holds only `rdf:Description`, there is no non-whitespace

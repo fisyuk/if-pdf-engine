@@ -1,5 +1,5 @@
-//! The P2a rules on synthetics (brief S1-60 P2a, checks 1, 3, 7, 9): for each rule a file that
-//! violates it; the files of the other cases satisfy it. Relations:
+//! The P2a rules on synthetics: for each rule a file that violates it; the files of the other
+//! cases satisfy it. Relations:
 //! - our set of violated P2a rules = the set the case is built for (parts 1–3; the file is built
 //!   for the part: the claim `pdfaid:part` is the part number);
 //! - with veraPDF (`PDFE_VERAPDF`): our verdict on each pair 'file, P2a rule' = the veraPDF
@@ -276,8 +276,8 @@ fn cases() -> Vec<Case> {
         // Row 44: the catalog stream and the packet.
         case("no_metadata", |_| file(None, "", "", &[], ""), no_packet),
         // Check 2: `full.pdf` (`full_input()`) — without a catalog packet, a text file in
-        // `/EmbeddedFiles` without MIME and `/AF`; the set is veraPDF (§3 of `measurements.md`; 3b
-        // — the measurement 'Landing P2a') and T35.
+        // `/EmbeddedFiles` without MIME and `/AF`; the set is veraPDF (3b — the measurement
+        // 'Landing P2a') and T35.
         case(
             "full",
             |_| common::full(),
@@ -779,8 +779,8 @@ fn cases() -> Vec<Case> {
             |n| attached(n, &with_packet(&claim(3, ""))),
             ATTACHED,
         ),
-        // T19 (coordinator's decision 1 of the first stop): encryption is forbidden in PDF/A — an
-        // encrypted attached PDF is not PDF/A, 6.8-5 is violated, not 'unchecked'.
+        // Encryption is forbidden in PDF/A — an encrypted attached PDF is not PDF/A, 6.8-5 is
+        // violated, not 'unchecked'.
         case(
             "encrypted_attachment",
             move |n| attached(n, &pdf_encrypted),
@@ -1018,8 +1018,8 @@ fn engine_limits_are_unchecked() {
         .flat_map(|unit| unit.to_le_bytes())
         .collect();
     let dtd = format!("<!DOCTYPE x:xmpmeta>{}", text.split_once("?>").unwrap().1);
-    // S1-60-P3b, step 5: a nested PDF/A is checked down to depth 3 (`pdfa_nested.rs`); a
-    // file at depth 4 is the engine limit.
+    // A nested PDF/A is checked down to depth 3 (`pdfa_nested.rs`); a file at depth 4 is
+    // the engine limit.
     let nested = (0..4).fold(base(2), |inner, _| attached(2, &inner));
     for (name, bytes, rules) in [
         (
@@ -1251,9 +1251,9 @@ fn many_streams_stay_linear() {
     );
 }
 
-/// T33 (P2b-1), security review: thousands of direct specifications in one node of the
-/// `/EmbeddedFiles` tree and thousands of specifications without `/Type` with a common `/EF` — the
-/// time is linear, no panics; every specification is recognized.
+/// Thousands of direct specifications in one node of the `/EmbeddedFiles` tree and thousands of
+/// specifications without `/Type` with a common `/EF` — the time is linear, no panics; every
+/// specification is recognized.
 #[test]
 fn many_specs_stay_linear() {
     let tree = |count: usize| {
@@ -1322,9 +1322,9 @@ fn many_specs_stay_linear() {
     }
 }
 
-/// T33, security review (decision 3 on the P2b-1 stop): thousands of direct specifications in the
-/// indirect `/AF` array of the catalog (part 3) — the comparison with the found specifications is
-/// linear, no panics; each is recognized by place (`/Type /Foo`) and linked with `/AF`.
+/// Thousands of direct specifications in the indirect `/AF` array of the catalog (part 3) — the
+/// comparison with the found specifications is linear, no panics; each is recognized by place
+/// (`/Type /Foo`) and linked with `/AF`.
 #[test]
 fn many_direct_af_specs_stay_linear() {
     let build = |count: usize| {

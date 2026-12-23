@@ -42,11 +42,11 @@ struct PageBoxes {
 }
 
 /// The page's own TrimBox, ArtBox and BleedBox entries of another type than an array (ISO 32000-2
-/// Table 31; S1-142 P1, D3), which the document model reads as absent: the entries [`boxes`]
-/// drops. So are, beside them, an array with an item that refers to a reference chain that loops
-/// and a reference chain that ends at a single-reference member, which the model reads as absent
-/// too, as Ghostscript does (S1-157 P2 D1 (c), (d)). An entry absent by the standard (`null`, an
-/// undefined object, a reference chain ending at either) is none of them.
+/// Table 31), which the document model reads as absent: the entries [`boxes`] drops. So are,
+/// beside them, an array with an item that refers to a reference chain that loops and a reference
+/// chain that ends at a single-reference member, which the model reads as absent too, as
+/// Ghostscript does. An entry absent by the standard (`null`, an undefined object, a reference
+/// chain ending at either) is none of them.
 fn other_type(doc: &Document, page: &Page<'_>) -> Vec<&'static str> {
     [
         (BoxKind::Trim, "TrimBox"),
@@ -65,10 +65,10 @@ fn other_type(doc: &Document, page: &Page<'_>) -> Vec<&'static str> {
     .collect()
 }
 
-/// Whether [`boxes`] drops an entry on some page: a TrimBox, ArtBox or BleedBox of another type
-/// than an array, or one of the S1-157 P2 D1 shapes beside it: an array with an item that refers
-/// to a looping chain, a chain that ends at a single-reference member ([`other_type`]). The plan
-/// then leaves R0's page-box rules to R1 (S1-144 P1, D4).
+/// The plan then leaves R0's page-box rules to R1.
+///
+///
+///
 pub(crate) fn drops_a_box(doc: &Document) -> bool {
     (1..=doc.page_count()).any(|number| {
         matches!(doc.page(number), Some(Ok(page))
@@ -83,11 +83,11 @@ pub(crate) fn drops_a_box(doc: &Document) -> bool {
 ///
 /// A page's own TrimBox, ArtBox or BleedBox of another type than an array (ISO 32000-2 Table 31
 /// gives them as rectangles, ISO 15930-7 6.1.1 asks the features as the PDF Reference prescribes
-/// them; S1-142 P1, D3), which the document model reads as absent, is removed before the boxes
-/// above are written, so a box written at that key replaces it; so is an array with an item that
-/// refers to a looping chain or a chain that ends at a single-reference member (S1-157 P2 D1),
-/// also where no box replaces it. An entry absent by the standard (`null`, an undefined object, a
-/// reference chain ending at either) stays as it is.
+/// them), which the document model reads as absent, is removed before the boxes above are
+/// written, so a box written at that key replaces it; so is an array with an item that refers to
+/// a looping chain or a chain that ends at a single-reference member, also where no box replaces
+/// it. An entry absent by the standard (`null`, an undefined object, a reference chain ending at
+/// either) stays as it is.
 pub(crate) fn boxes(doc: &mut Document, mode: Mode) -> Result<usize, Error> {
     let mut edits = Vec::new();
     for number in 1..=doc.page_count() {
@@ -343,8 +343,8 @@ pub(crate) fn remove_annots(doc: &mut Document, annots: &BTreeSet<ObjId>) -> Res
     Ok(annots.len())
 }
 
-/// D9: the `GTS_PDFX` output intent of the target written as S1-45 writes intents (replacing
-/// the intents with `/S /GTS_PDFX`); whether the catalog changed.
+//
+//
 pub(crate) fn intent(doc: &mut Document, intent: &PdfxIntent) -> Result<bool, Error> {
     let failed =
         |error: Error| Error::new(CANNOT_CONFORM, format!("output_intent: {}", error.message));

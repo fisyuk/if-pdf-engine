@@ -1,7 +1,7 @@
-//! The XMP extension descriptions (row 45; brief S1-60 P2b-1, T39, T40): the check of the
-//! descriptions by the tables of ISO 19005-2, 6.6.2.3.3 (part 1 — Cor.1, 6.7.8) and the description
-//! indexes by `pdfaSchema:namespaceURI`. Calls `xmp::objects` on the packet already parsed for row
-//! 44.
+//! The XMP extension descriptions (row 45): the check of the descriptions by the tables of ISO
+//! 19005-2, 6.6.2.3.3 (part 1 — Cor.1, 6.7.8) and the description indexes by
+//! `pdfaSchema:namespaceURI`. Calls `xmp::objects` on the packet already parsed for row 44.
+//!
 //!
 //! '`valueType` is defined' (6.6.2.3.3-8, -17; part 1 — 6.7.8-9, -18; P2b-2): the record is parsed
 //! by `value_type::parse` by the edition of the XMP text of the part and the own types of the same
@@ -66,9 +66,9 @@ pub(super) fn unchecked(cx: &mut Ctx<'_>, reason: &str, cause: Cause) {
     }
 }
 
-/// The description rules for the packet of stream `id` by its state (the 'Stream packet' table of
-/// the brief); `index` — the descriptions applicable to the stream (T40), for '`valueType` is
-/// defined'.
+/// The description rules for the packet of stream `id` by its state; `index` — the descriptions
+/// applicable to the stream (T40), for '`valueType` is defined'.
+///
 pub(super) fn check(
     cx: &mut Ctx<'_>,
     id: ObjId,
@@ -214,9 +214,9 @@ pub(super) fn text_of(bytes: &[u8], encoding: Encoding, whole: &Range<usize>) ->
     })
 }
 
-/// Rollback 1 of the brief: the value kind outside the `ifpdf-xmp` model — the `parseType`
-/// attributes (not `Resource`) and `datatype` with any prefix in the text of property `whole` in
-/// the encoding of the packet.
+/// The value kind outside the `ifpdf-xmp` model — the `parseType` attributes (not `Resource`)
+/// and `datatype` with any prefix in the text of property `whole` in the encoding of the packet.
+///
 pub(super) fn unmodelled(bytes: &[u8], encoding: Encoding, whole: &Range<usize>) -> Option<String> {
     let text = text_of(bytes, encoding, whole)?;
     if let Some(kind) = attribute_values(&text, "parseType")
@@ -452,8 +452,8 @@ pub(crate) struct Index {
 }
 
 impl Index {
-    /// The packet index by state (the 'Stream packet' table of the brief): no packet and
-    /// `Malformed` — empty; not read or cut off — 'incomplete'.
+    /// The packet index by state: no packet and `Malformed` — empty; not read or cut off
+    /// — 'incomplete'.
     pub(crate) fn of(state: Option<&State>) -> Index {
         match state {
             None | Some(State::Malformed(_)) => Index::default(),
@@ -645,7 +645,7 @@ mod tests {
     }
 
     /// The type of a catalog description of the same schema is visible to a page stream; an own
-    /// (URI, name) displaces the catalog one (T40; review of brief P2b, devil's advocate 4).
+    /// (URI, name) displaces the catalog one (T40).
     #[test]
     fn catalog_type_is_seen_by_page() {
         let catalog = Index::build(&packet(&[("p", "Text")], &["Mine"]));

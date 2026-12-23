@@ -313,14 +313,14 @@ fn tag_signatures(bytes: &[u8]) -> Result<Vec<[u8; 4]>, String> {
         .collect())
 }
 
-/// `pdfx.oi.profile_embedded` of the old parts (brief P3v–P6, D1; T21). A present profile must be a
-/// stream. Without one: - X-1:2001, X-1a:2001 (15930-1 §6.3.2), X-3:2002 (15930-3 §6.2.2): the
-/// profile is required for a condition outside the ICC registry; "outside" is by the registry
-/// snapshot (T5), which may lag, so a `warning`. The X-3:2002 exemption "all colour in the
-/// condition's model" is not read (`requirements.md`: partial); - X-1a:2003, X-3:2003 (15930-4 and
-/// 15930-6 §6.2.2): required without `RegistryName` `http://www.color.org`, an `error`. In X-3:2003
-/// it is required also when printing elements use colorimetric spaces; this rule reads no content
-/// stream (a `Document` rule), so with the ICC `RegistryName` it gives `unchecked` `Engine`.
+/// `pdfx.oi.profile_embedded` of the old parts (T21). A present profile must be a stream. Without
+/// one: - X-1:2001, X-1a:2001 (15930-1 §6.3.2), X-3:2002 (15930-3 §6.2.2): the profile is required
+/// for a condition outside the ICC registry; "outside" is by the registry snapshot (T5), which may
+/// lag, so a `warning`. The X-3:2002 exemption "all colour in the condition's model" is not read
+/// (`requirements.md`: partial); - X-1a:2003, X-3:2003 (15930-4 and 15930-6 §6.2.2): required
+/// without `RegistryName` `http://www.color.org`, an `error`. In X-3:2003 it is required also when
+/// printing elements use colorimetric spaces; this rule reads no content stream (a `Document`
+/// rule), so with the ICC `RegistryName` it gives `unchecked` `Engine`.
 fn profile_embedded_old(facts: &Facts<'_>, out: &mut Collector) {
     const RULE: &str = "pdfx.oi.profile_embedded";
     let part = facts.part;

@@ -1,9 +1,9 @@
-//! A4 of brief S1-21: the composite and sRGB preview from plates.
+//! The composite and sRGB preview from plates.
 //!
 //! - The 8-bit lcms fixture (`tests/fixtures/lcms8.tsv`, measurement Z4): `srgb_from_composite`
 //!   equals the lcms link `TYPE_CMYK_8 → TYPE_RGB_8`; the 16 → 8 rounding is the lcms packing.
-//! - One Lab D50 colour to and from sRGB (brief S1-190 P2): `SrgbLink::from_lab` gives the gs
-//!   `png16m` bytes of a `/Lab` fill (measurement `s190_lab_gs`) and clips out-of-range values;
+//! - One Lab D50 colour to and from sRGB: `SrgbLink::from_lab` gives the gs `png16m` bytes of a
+//!   `/Lab` fill (measurement `s190_lab_gs`) and clips out-of-range values;
 //!   `from_lab(to_lab(c))` is `c` on a grid; the Lab links follow the link's set.
 //! - The family **KP** (`kp_cases`): `kp_hashes` — everywhere, without gs: our composite and alpha
 //!   against `tests/preview.tsv`; `kp_with_gs` — on macOS: composite = the `tiffsep` composite,
@@ -71,7 +71,7 @@ fn srgb_is_lcms_8bit() {
         rows.len(),
         &diff[..diff.len().min(5)]
     );
-    // Known values (brief, A4).
+    // Known values.
     let known = srgb_from_composite(&[0, 0, 0, 0, 0, 0, 0, 255], &Default::default()).unwrap();
     assert_eq!(known, [255, 255, 255, 26, 25, 24]);
 }
@@ -88,9 +88,9 @@ fn rounding_is_lcms_8bit() {
 
 // ---------- Lab D50 to and from sRGB ----------
 
-/// Measurement `s190_lab_gs` (`docs/tasks/S1-190/measurements.md`): L, a, b of a D50 `/Lab` fill
-/// (`/Range [-128 127 -128 127]`) and the bytes gs 10.08 `png16m` draws for it through the
-/// reference `sRGB.icc`.
+/// Measurement `s190_lab_gs`: L, a, b of a D50 `/Lab` fill (`/Range [-128 127 -128 127]`) and
+/// the bytes gs 10.08 `png16m` draws for it through the reference `sRGB.icc`.
+///
 const S190_LAB_GS: [([f32; 3], [u8; 3]); 16] = [
     ([100.0, 0.0, 0.0], [255, 255, 255]),
     ([0.0, 0.0, 0.0], [0, 0, 0]),
@@ -110,9 +110,9 @@ const S190_LAB_GS: [([f32; 3], [u8; 3]); 16] = [
     ([29.6, 68.3, -112.0], [1, 0, 255]),
 ];
 
-/// T1 of brief S1-190 P2: `from_lab` gives the gs bytes of a `/Lab` fill ([`S190_LAB_GS`]), out of
-/// gamut too; a component outside its range, ±∞ included, gives the bytes of the value clipped to
-/// the nearer end (ICC.1:2022 §6.3.4.1), and NaN those of the lower end; none is an error.
+/// `from_lab` gives the gs bytes of a `/Lab` fill ([`S190_LAB_GS`]), out of gamut too; a component
+/// outside its range, ±∞ included, gives the bytes of the value clipped to the nearer end
+/// (ICC.1:2022 §6.3.4.1), and NaN those of the lower end; none is an error.
 #[test]
 fn lab_to_srgb_is_gs_lab_fill() {
     let link = SrgbLink::new(&Profiles::default()).unwrap();
@@ -146,9 +146,9 @@ fn lab_to_srgb_is_gs_lab_fill() {
     }
 }
 
-/// T2 of brief S1-190 P2: `to_lab` reads the PCSLAB words back by ICC.1:2022 §6.3.4.2, Tables 12
-/// and 13 (white (100, 0, 0), black (0, 0, 0)), and `from_lab` of it is the colour itself on the
-/// grid {0, 17, …, 255}³ and for every grey (probe `s190_t2grid`).
+/// `to_lab` reads the PCSLAB words back by ICC.1:2022 §6.3.4.2, Tables 12 and 13 (white (100, 0,
+/// 0), black (0, 0, 0)), and `from_lab` of it is the colour itself on the grid {0, 17, …, 255}³
+/// and for every grey (probe `s190_t2grid`).
 #[test]
 fn srgb_lab_round_trip() {
     let link = SrgbLink::new(&Profiles::default()).unwrap();
@@ -178,10 +178,10 @@ fn srgb_lab_round_trip() {
     );
 }
 
-/// T3 of brief S1-190 P2: each link builds its Lab links from its own set, never process-wide.
-/// The default set's links are built first in both directions; then sRGB red's Lab goes elsewhere
-/// through a wide-gamut `rgb`, whose own red has an a beyond PCSLAB, clipped to 127 by the words
-/// (ICC.1:2022 §6.4).
+/// Each link builds its Lab links from its own set, never process-wide. The default set's links
+/// are built first in both directions; then sRGB red's Lab goes elsewhere through a wide-gamut
+/// `rgb`, whose own red has an a beyond PCSLAB, clipped to 127 by the words (ICC.1:2022 §6.4).
+///
 #[test]
 fn lab_links_follow_the_set() {
     let default = SrgbLink::new(&Profiles::default()).unwrap();
@@ -202,8 +202,8 @@ fn lab_links_follow_the_set() {
 
 // ---------- the KP family ----------
 
-/// An unused `/OP true` on every KP page: the `png16m /simulate` path is switched on (`research/29`
-/// §4.2); `GS0`, `GS1` — overprint with OPM 0 and 1.
+/// An unused `/OP true` on every KP page: the `png16m /simulate` path is switched on; `GS0`, `GS1`
+/// — overprint with OPM 0 and 1.
 const EXT: &str = "/ExtGState << /OPon << /OP true >> /GS0 << /OP true /op true /OPM 0 >> \
                    /GS1 << /OP true /op true /OPM 1 >> >>";
 
@@ -461,9 +461,9 @@ fn kp_cases() -> Vec<(String, Vec<u8>)> {
 /// Pages of only `DeviceCMYK` without overprint (R5 item 5).
 const PLAIN_CMYK: [&str; 2] = ["КП-process", "КП-process_b"];
 
-/// Where `png16m /simulate` differs from the `tiffsep` composite of gs itself (measurement Z4b,
-/// `measurements.md`; a line for the describer in QUEUE): the preview is compared with the
-/// `tiffsep` composite, here — only a count.
+/// Where `png16m /simulate` differs from the `tiffsep` composite of gs itself (measurement
+/// Z4b): the preview is compared with the `tiffsep` composite, here — only a count.
+///
 const SIMULATE_DIFFERS: [(&str, &str); 2] = [
     (
         "КП-rgb",
@@ -579,7 +579,7 @@ fn kp_hashes() {
 }
 
 /// The reference recipe of the preview: the set's profiles and the engine's map of non-embedded
-/// fonts for all devices — `png16m` has none by default (Hayro base, S1-13), and the preview draws
+/// fonts for all devices — `png16m` has none by default (Hayro base), and the preview draws
 /// non-embedded fonts by it (`crates/ifpdf-content/data/fontmap.txt`).
 fn recipe(device: gsref::Device) -> gsref::Recipe {
     let mut r = gsref::Recipe::new(device, 72);
@@ -748,7 +748,7 @@ fn kp_with_gs() {
     }
     if regen() {
         let mut text = String::from(
-            "# КП (бриф S1-21, A4): имя\tsha256 входа\tразмер\tхеш композита tiffsep\t\
+            "# КП: имя\tsha256 входа\tразмер\tхеш композита tiffsep\t\
              sha256 альфы «пластина tiffsep > 0». Пересчёт — только из эталонов gs.\n",
         );
         for line in &lines {

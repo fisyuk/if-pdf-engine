@@ -1,6 +1,6 @@
-//! A tiling pattern stroke cell for text (brief S1-73 P2, T3): visible text, not Type 3, `Tr` 1, 2,
-//! 5, 6, the stroke colour is a tile. The stroke cell comes after the drawing of the batch stroke;
-//! for `Tr` 2, 6 by the standard a batch is a glyph, in gs mode a show.
+//! A tiling pattern stroke cell for text: visible text, not Type 3, `Tr` 1, 2, 5, 6, the stroke
+//! colour is a tile. The stroke cell comes after the drawing of the batch stroke; for `Tr` 2, 6 by
+//! the standard a batch is a glyph, in gs mode a show.
 mod common;
 
 use common::*;

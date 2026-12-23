@@ -1,7 +1,7 @@
-//! Annotations on a page not to flatten (brief S1-59, P1a, steps 2–3; T2, T10, T15): appearance
-//! streams that the renderer does not draw are judged by the presence of keys; a not-drawn
-//! transparent one is removed, except Widget, Popup and one hidden by a layer; the kept ones are
-//! neutralized.
+//! Annotations on a page not to flatten (T2, T10, T15): appearance streams that the renderer
+//! does not draw are judged by the presence of keys; a not-drawn transparent one is removed,
+//! except Widget, Popup and one hidden by a layer; the kept ones are neutralized.
+//!
 mod common;
 
 use common::{form, id, limits, neutralized, obj, open, params, plates, refused, single};
@@ -124,7 +124,7 @@ fn unprinted_transparent_annotation_is_dropped_with_its_popup() {
         codes(&report),
         vec![error::ANNOTATION_DROPPED, error::ANNOTATION_DROPPED]
     );
-    // Diff review of P1a, M3: a popup has its own text (its appearance is not transparent).
+    // A popup has its own text (its appearance is not transparent).
     let texts: Vec<&str> = report.warnings.iter().map(|w| w.text.as_str()).collect();
     assert!(texts[0].contains("appearance is transparent"), "{texts:?}");
     assert!(
@@ -301,9 +301,9 @@ fn direct_annotation_is_neutralized_in_its_holder() {
 
 #[test]
 fn direct_annotation_in_rewritten_indirect_annots_is_held_by_page() {
-    // Diff review of P1a, Sr2: removal rewrites an indirect `/Annots` into a direct array in the
-    // page dictionary (as `remove_annotation`) — the edit of a direct annotation dictionary lands
-    // there, the holder in `neutralized` is the page, not the cut-off array.
+    // Removal rewrites an indirect `/Annots` into a direct array in the page dictionary (as
+    // `remove_annotation`) — the edit of a direct annotation dictionary lands there, the holder
+    // in `neutralized` is the page, not the cut-off array.
     let objects = single(
         "",
         "/Annots 5 0 R",
@@ -346,12 +346,13 @@ fn direct_annotation_in_rewritten_indirect_annots_is_held_by_page() {
     );
 }
 
-/// T9 (brief S1-308 P2, D7): at `Render` a view the engine draws is painted into the raster and its
-/// annotation leaves, as with an appearance stream. A transparent page with a `Link` border: the
-/// output has no `/Annots` entry and its render is that of the input. The same page with a text
-/// field whose value is on its parent alone, which the render cannot show (S1-308 P1), stays
-/// refused. Catches the border painted and left in `/Annots`, so that a viewer draws it twice, the
-/// border lost with its annotation, and a field gone without a word.
+/// At `Render` a view the engine draws is painted into the raster and its annotation leaves, as
+/// with an appearance stream. A transparent page with a `Link` border: the output has no `/Annots`
+/// entry and its render is that of the input. So is the same page with a text field whose value is
+/// on its parent alone. With a `/Pattern` space in the `/DA`, which the render cannot show, the
+/// page stays refused. Catches the drawing painted and left in `/Annots`, so that a viewer draws it
+/// twice, a drawing lost with its annotation, and a field gone without a word.
+///
 #[test]
 fn drawn_view_without_appearance_goes_to_the_raster() {
     let render = Flatten {
@@ -370,18 +371,28 @@ fn drawn_view_without_appearance_goes_to_the_raster() {
     };
     let link = "<< /Type /Annot /Subtype /Link /Rect [40 40 80 80] /F 4 /C [1 0 0] \
                 /Border [0 0 4] >>";
-    let mut document = open(&page(link, Vec::new()));
-    let before = plates(&document);
-    let report = flatten(&mut document, &render, &limits()).expect("the page is flattened");
-    assert_eq!(report.pages[0].rendered_annotations.len(), 1);
-    let output = common::saved(&document);
-    assert_eq!(annots(&output).unwrap_or_default(), Vec::new());
-    common::same_plates(&before, &plates(&output));
-
     let field = "<< /Type /Annot /Subtype /Widget /Rect [40 40 80 80] /F 4 /Parent 7 0 R >>";
-    let parent = obj("<< /FT /Tx /T (f) /V (Abc) /Kids [6 0 R] >>");
+    let parent = |keys: &str| {
+        obj(&format!(
+            "<< /FT /Tx /T (f) /V (Abc) /Kids [6 0 R] {keys} >>"
+        ))
+    };
+    let hidden = link.replace("/F 4", "/F 2");
+    let bare = plates(&open(&page(&hidden, Vec::new())));
+    for (annotation, more) in [(link, Vec::new()), (field, vec![parent("")])] {
+        let mut document = open(&page(annotation, more));
+        let before = plates(&document);
+        assert_ne!(before, bare, "{annotation}: the render shows it");
+        let report = flatten(&mut document, &render, &limits()).expect("the page is flattened");
+        assert_eq!(report.pages[0].rendered_annotations.len(), 1);
+        let output = common::saved(&document);
+        assert_eq!(annots(&output).unwrap_or_default(), Vec::new());
+        common::same_plates(&before, &plates(&output));
+    }
+
+    let pattern = parent("/DA (/Pattern cs /Helv 10 Tf)");
     assert_eq!(
-        refused(&page(field, vec![parent]), &render).code,
+        refused(&page(field, vec![pattern]), &render).code,
         error::RENDER
     );
 }

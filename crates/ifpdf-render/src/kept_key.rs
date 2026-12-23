@@ -1,5 +1,5 @@
-//! The content key of a kept image record (brief S1-266-P2, D1–D4): a SHA-256 digest of the image
-//! stream's token, so that images of one content in several objects share one record.
+//! The content key of a kept image record: a SHA-256 digest of the image stream's token, so that
+//! images of one content in several objects share one record.
 //!
 //! A token is injective: every value is one tag byte and a body; an array, dictionary or stream
 //! enters its parent as its tag and its own SHA-256. No object number, pointer or file order enters
@@ -78,8 +78,8 @@ const DEFINED: [&[u8]; 40] = [
 ];
 
 /// The defined entries of an image dictionary left out of its token (D2): naming, structure,
-/// metadata, visibility and associated files, never the samples; no decode path reads them
-/// (`docs/tasks/S1-266-P2/measurements.md`, step 1).
+/// metadata, visibility and associated files, never the samples; no decode path reads them.
+///
 const IGNORED: [&[u8]; 9] = [
     b"Name",
     b"StructParent",
@@ -96,8 +96,8 @@ const IGNORED: [&[u8]; 9] = [
 /// one more than its highest value, a reference its target's.
 const DEPTH: u32 = 32;
 
-/// The bytes past the data of a stream with no filter in effect that its decode may read (rule T of
-/// S1-96 P2): an end-of-line of at most 3 bytes and `endstream`.
+/// The bytes past the data of a stream with no filter in effect that its decode may read: an
+/// end-of-line of at most 3 bytes and `endstream`.
 const TAIL: usize = 12;
 
 /// The fixed part of the cap of the token bytes a store hashes (D4).
@@ -438,7 +438,7 @@ impl Walk<'_> {
 
     /// Whether an image's colour space `value` is a name other than a device family, directly or
     /// through a chain of references: the draw takes the space of that name from the current
-    /// resources, outside the image, so the image is keyed by its object (diff review P2, 2).
+    /// resources, outside the image, so the image is keyed by its object.
     fn named(&self, value: &Object) -> bool {
         let mut value = value.clone();
         let mut seen = HashSet::new();
@@ -613,8 +613,8 @@ mod tests {
         format!("{GRAY} /Filter /FlateDecode {extra}")
     }
 
-    /// T2 (brief S1-266-P2): pairs of image streams in one document, one case per code path of D1
-    /// and D2, each "one source" or "two sources".
+    /// Pairs of image streams in one document, one case per code path of D1 and D2, each "one
+    /// source" or "two sources".
     #[test]
     fn content_key_separates() {
         let data = b"0123456789abcdef".to_vec();
@@ -726,8 +726,8 @@ mod tests {
             ],
             "(j)",
         );
-        // (k) A colour space named by a resource, directly and through a reference (diff review
-        // P2, 2); a device family abbreviation stays a content.
+        // (k) A colour space named by a resource, directly and through a reference; a device
+        // family abbreviation stays a content.
         by_object(
             &[stream(&GRAY.replace("/DeviceGray", "/CS0"), &data)],
             "(k)",
@@ -746,8 +746,8 @@ mod tests {
         );
     }
 
-    /// T3 (brief S1-266-P2): one image with its `/SMask` in two documents, at other object numbers,
-    /// its entries in another order, its private key differing: one digest.
+    /// One image with its `/SMask` in two documents, at other object numbers, its entries in
+    /// another order, its private key differing: one digest.
     #[test]
     fn digest_stable_across_documents() {
         let data = b"0123456789abcdef";

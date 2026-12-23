@@ -1,8 +1,8 @@
-//! T3 of S1-121 (D5): the content kinds gs 10.08 stops on under `-dPDFSTOPONERROR` refuse in a
-//! document opened with the stop variant of the gs reading, by the rows of measures `s1121_stop`
-//! and `s1121_stop2` (`docs/tasks/S1-121/measurements.md`); the same document opened with the gs
-//! reading draws them. No render: the refusal is decided in the interpreter's outcome. T1 of
-//! S1-139 (D1): where gs ends the page content instead.
+//! No render: the refusal is decided in the interpreter's outcome. Where gs ends the page
+//! content instead.
+//!
+//!
+//!
 mod common;
 
 use common::*;
@@ -14,9 +14,9 @@ use ifpdf_model::{Bytes, Document, GS_CUT, GS_STOP, Limits, Purpose, Repair};
 /// The page `/XObject` entries that hold `/N0`, a form painting a square (object 9).
 const HOLDS: &[u8] = b"/N0 9 0 R";
 
-/// A page 100 x 100 that runs `content` in the stream kind `kind` (as `place` of
-/// `docs/tasks/S1-112/method/s1112_doc.py`), the nested stream with the `/Resources` entry `own`
-/// (absent if empty); the page resources hold `xobjects` in `/XObject` and the keys `extra`.
+/// A page 100 x 100 that runs `content` in the stream kind `kind`, the nested stream with the
+/// `/Resources` entry `own` (absent if empty); the page resources hold `xobjects` in `/XObject`
+/// and the keys `extra`.
 fn place_page(kind: &str, content: &[u8], own: &[u8], xobjects: &[u8], extra: &[u8]) -> Page {
     let cat = |parts: &[&[u8]]| parts.concat();
     let own = if own.is_empty() {
@@ -147,8 +147,8 @@ fn run_page(pdf: &[u8], stop: bool, options: Options) -> (Outcome, Recorder) {
 }
 
 /// The run of page 1 as [`run_page`] without the stop variant, with the target media `media` set
-/// right after `Interpreter::new` (brief S1-172 P2, T3): the outcome and the exact CTM of each path
-/// paint.
+/// right after `Interpreter::new`: the outcome and the exact CTM of each path paint.
+///
 fn run_media(pdf: &[u8], media: Option<ifpdf_content::TargetMedia>) -> (Outcome, Vec<[f64; 6]>) {
     let bytes = Bytes::from(pdf.to_vec());
     let doc = Document::open_gs_reading(bytes, &Limits::default(), Repair::off())
@@ -215,9 +215,9 @@ fn fixed_notes(outcome: &Outcome, code: &str) -> Vec<String> {
         .collect()
 }
 
-/// T3 of S1-172 P2 (D10c): a broken fixed print dictionary is ignored as gs ignores it (measure
-/// `s1172_p2`), with a target media set: one `pdf.content` note naming the defect, no placement and
-/// no refusal, the appearance where the page without the key has it.
+/// A broken fixed print dictionary is ignored as gs ignores it, with a target media set: one
+/// `pdf.content` note naming the defect, no placement and no refusal, the appearance where the page
+/// without the key has it.
 #[test]
 fn broken_fixed_print_is_ignored_as_gs_does() {
     let (_, plain) = run_media(&watermark(b"[40 40 80 80]", b""), Some(MEDIA_200));
@@ -252,11 +252,11 @@ fn broken_fixed_print_is_ignored_as_gs_does() {
     }
 }
 
-/// T3 of S1-172 P2 (D10a, D10e): a valid fixed print dictionary is placed by the standard on the
-/// target media, with one `pdf.by_standard` note, also with a null `/H`, which is the absent entry
-/// (§7.3.7). Without a target media it is placed on the page's `MediaBox` (ISO 32000-2 Table 193;
-/// brief S1-280 P1, S2): on this page at the origin, `/UserUnit` 1, the identity device matrix, the
-/// same placement as on [`MEDIA_200`].
+/// A valid fixed print dictionary is placed by the standard on the target media, with one
+/// `pdf.by_standard` note, also with a null `/H`, which is the absent entry (§7.3.7). Without a
+/// target media it is placed on the page's `MediaBox` (ISO 32000-2 Table 193): on this page at the
+/// origin, `/UserUnit` 1, the identity device matrix, the same placement as on [`MEDIA_200`].
+///
 #[test]
 fn valid_fixed_print_is_placed_on_the_media_only() {
     let valid = b"<< /Type /FixedPrint /Matrix [1 0 0 1 0 0] /H 0.25 /V 0.25 >>";
@@ -277,9 +277,9 @@ fn valid_fixed_print_is_placed_on_the_media_only() {
     }
 }
 
-/// T3 of S1-172 P2 (D10b): a transformed rectangle without area, by a singular `/Matrix` or a
-/// zero `/Rect` under the identity, is not drawn: one `pdf.by_standard` note, no gs repair note
-/// of a zero `/Rect`, no refusal.
+/// A transformed rectangle without area, by a singular `/Matrix` or a zero `/Rect` under the
+/// identity, is not drawn: one `pdf.by_standard` note, no gs repair note of a zero `/Rect`, no
+/// refusal.
 #[test]
 fn fixed_print_without_area_draws_nothing() {
     for (rect, fixed) in [
@@ -346,19 +346,19 @@ fn stops_on(outcome: &Outcome, text: &str) -> Option<Gs> {
     }
 }
 
-/// A stroked line after a `d` (measure `s1127_levels`).
+/// A stroked line after a `d`.
 const STROKE: &[u8] = b" 0 0 0 1 K 6 w 20 50 m 80 50 l S";
-/// The note of a hexadecimal string with an invalid character inside an array or a dictionary
-/// (brief S1-127, D1).
+/// The note of a hexadecimal string with an invalid character inside an array or a
+/// dictionary.
 const HEX_ITEM: &str = "inside an array or a dictionary: no item";
 
 /// T3. Each row: the input, the text of its note, what gs does with it (`s1121_stop`,
-/// `s1121_stop2`; S1-139 `s1139_cut`: inside a text object of the page or in a Type 3 glyph gs
-/// ends the page content there); without the switch every row is drawn. Catches the flag not read
-/// from the document, the mask exception lost or checked on the top frame only, a class wrong at
-/// a site (the closer inside and outside a text object), the stop applied without the switch,
-/// and the shape of the missing name lost at its three levels: the item (a form's `Do`, null
-/// against undefined), the stream's `/Resources` (a pattern cell) and the category (`scn`).
+/// `s1121_stop2`; inside a text object of the page or in a Type 3 glyph gs ends the page content
+/// there); without the switch every row is drawn. Catches the flag not read from the document,
+/// the mask exception lost or checked on the top frame only, a class wrong at a site (the closer
+/// inside and outside a text object), the stop applied without the switch, and the shape of the
+/// missing name lost at its three levels: the item (a form's `Do`, null against undefined), the
+/// stream's `/Resources` (a pattern cell) and the category (`scn`).
 #[test]
 fn content_kinds_stop_where_gs_stops() {
     const MISSING: &str = "resource /XObject /N0";
@@ -476,12 +476,12 @@ fn content_kinds_stop_where_gs_stops() {
             PATTERN,
             Gs::Draws,
         ),
-        // S1-127, D2 (measures `s1127_stop`, `s1127_levels`, `s1127_gt`): a hexadecimal string
-        // with an invalid character inside an array or a dictionary operand, in every stream
-        // kind; inside a text object and a glyph gs ends the page content there (S1-139 D1), in
-        // a mask gs paints as with no soft mask, which the engine draws with the soft mask
-        // dropped (S1-149 D4). `d_drop`, `i_d_rest` in a mask, `t_two_closed`, `l_glyph`,
+        // A hexadecimal string with an invalid character inside an array or a dictionary
+        // operand, in every stream kind; inside a text object and a glyph gs ends the page
+        // content there, in a mask gs paints as with no soft mask, which the engine draws with
+        // the soft mask dropped. `d_drop`, `i_d_rest` in a mask, `t_two_closed`, `l_glyph`,
         // `g_dash` in a mask.
+        //
         (
             "page: [<4Z> 12] 0 d",
             place("page", &[b"[<4Z> 12] 0 d", STROKE].concat(), b"", b"", b""),
@@ -538,16 +538,16 @@ fn content_kinds_stop_where_gs_stops() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// T3 of S1-137 (D5, D6; measures `s1137_twin`, `s1137_skip`): a dictionary whose items do not
-/// pair refuses under the switch in every stream kind; inside a text object and a Type 3 glyph
-/// procedure gs ends the page content there (S1-139 D1, a cut); in a soft mask group gs keeps exit
-/// code 0 on every device and paints as with no soft mask (S1-149 D4: drawn, the soft mask
-/// dropped); on the page, in a form and for the inline image the note is not lenient. The `>>` note of S1-127 cuts inside a text object
-/// (`t_gt_dbl`). Without the switch every row is drawn. Catches `Run::stop_repair` as the class
-/// (its mask exception draws there), `Run::drawn_repair` (never refuses), the mark at page level,
-/// the mark lost in a mask, the stop without the switch. The appearance of a kept annotation is drawn under the switch (`l_p_annot`,
-/// `l_i_annot`: gs `pdfwrite` exits 0), flattened it refuses (diff review P1, item 1): catches
-/// the kept check lost.
+/// A dictionary whose items do not pair refuses under the switch in every stream kind; inside a
+/// text object and a Type 3 glyph procedure gs ends the page content there; in a soft mask group gs
+/// keeps exit code 0 on every device and paints as with no soft mask (drawn, the soft mask
+/// dropped); on the page, in a form and for the inline image the note is not lenient. Without the
+/// switch every row is drawn. Catches `Run::stop_repair` as the class (its mask exception draws
+/// there), `Run::drawn_repair` (never refuses), the mark at page level, the mark lost in a mask,
+/// the stop without the switch. The appearance of a kept annotation is drawn under the switch
+/// (`l_p_annot`, `l_i_annot`: gs `pdfwrite` exits 0), flattened it refuses: catches the kept check
+/// lost.
+///
 #[test]
 fn unpaired_dictionary_stop_class() {
     const DROPPED: &str = "dictionary whose items do not pair: dropped";
@@ -708,7 +708,7 @@ fn class_on(outcome: &Outcome, text: &str) -> &'static str {
     }
 }
 
-/// A type 2 function 1 -> CMYK cyan (as F1 of `docs/tasks/S1-138/method/s1138_gen.py`).
+/// A type 2 function 1 -> CMYK cyan.
 const F1: &[u8] = b"<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [1 0 0 0] /N 1 >>";
 
 /// A page whose `/ColorSpace` resource `/CS0` is `space`, running `content`, with the page
@@ -743,10 +743,10 @@ fn image_page(keys: &[u8], data: &[u8]) -> Vec<u8> {
     .bytes()
 }
 
-/// T1 of S1-138 (rows 1 to 5): a colour space that does not parse at `cs` is skipped (stopping
-/// under the switch), an image in it is not drawn (never stopping), the kept kinds and the
-/// refusals outside the colour space keep refusing. Each row: the input, the text of its note, its
-/// class without and with the switch (measures `s1138_spaces`, `s1138_more`, `s1138_gap`).
+/// A colour space that does not parse at `cs` is skipped (stopping under the switch), an image in
+/// it is not drawn (never stopping), the kept kinds and the refusals outside the colour space keep
+/// refusing. Each row: the input, the text of its note, its class without and with the switch.
+///
 #[test]
 fn space_parse_refusals_are_skipped_where_gs_skips() {
     let sep_s = [b"[/Separation (S) /DeviceCMYK ".as_slice(), F1, b"]"].concat();
@@ -775,7 +775,7 @@ fn space_parse_refusals_are_skipped_where_gs_skips() {
             "drawn",
             "stop",
         ),
-        // 2. `o_sepaltsep`: the inner Separation is set (S1-148 D1), a stop under the switch.
+        // 2. `o_sepaltsep`: the inner Separation is set, a stop under the switch.
         (
             "cs: Separation alternate",
             spaced(CS_FILL, &sep_in_sep, b"", &[]),
@@ -791,8 +791,8 @@ fn space_parse_refusals_are_skipped_where_gs_skips() {
             "drawn",
             "drawn",
         ),
-        // 4. `inl-sep_str`: the inline site; a resource it does not find is not drawn (brief
-        // S1-153, D5 (e); measure `s1153_more`, `n_inline_q`).
+        // 4. `inl-sep_str`: the inline site; a resource it does not find is not drawn.
+        //
         (
             "inline: Separation (S)",
             spaced(&inline(b"/CS0"), &sep_s, b"", &[]),
@@ -811,7 +811,7 @@ fn space_parse_refusals_are_skipped_where_gs_skips() {
         (
             "image: no /Height",
             image_page(b"/ColorSpace /DeviceGray", b"\x00"),
-            // Without the switch drawn with the note (brief S1-263, P5-3).
+            // Without the switch drawn with the note.
             "image has no /Width or /Height",
             "drawn",
             "refused",
@@ -827,12 +827,12 @@ fn space_parse_refusals_are_skipped_where_gs_skips() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// T6 of S1-172 (D6; measure `s1172_more` `lab_*`): a Lab space whose `/Range` is not 4 numbers
-/// does not parse at any depth. As in gs, `cs` is skipped and the colour stays DeviceCMYK
-/// magenta, the image is not drawn, and `sh` draws nothing; `cs` and `sh` stop under the switch.
-/// Each row: the page, the class without and with the switch, the fills that stay (the twin with a
-/// valid Lab draws one paint). Catches the `/Range` read as the default and a nested
-/// refusal missed (the `/Indexed` row).
+/// A Lab space whose `/Range` is not 4 numbers does not parse at any depth. As in gs, `cs` is
+/// skipped and the colour stays DeviceCMYK magenta, the image is not drawn, and `sh` draws
+/// nothing; `cs` and `sh` stop under the switch. Each row: the page, the class without and with
+/// the switch, the fills that stay (the twin with a valid Lab draws one paint). Catches the
+/// `/Range` read as the default and a nested refusal missed (the `/Indexed` row).
+///
 #[test]
 fn lab_broken_range_does_not_parse() {
     const TEXT: &str = "Lab /Range is not an array of 4 numbers";
@@ -901,15 +901,15 @@ fn lab_broken_range_does_not_parse() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// T1 of S1-184 (D1; measures `s1184` `sh_foo`, `sh_fooname`, `sh_ixfoo`, `sh_mask`, `s1184_mb`
-/// `sh_maskb`): a shading of an unknown family at the top of its space or as the base of an
-/// `/Indexed` is drawn (nothing painted) and stops under the switch; inside a soft mask group the
-/// mask is dropped. An unknown family as a Separation alternate keeps its refusal under the switch (drawn with
-/// the note without it, brief S1-263 P5-3); a name the
-/// `/ColorSpace` resources hold reads as that resource (S1-194 D1), with no refusal. Each row: the
-/// space, its `/ColorSpace` resources, the class without and with the switch on the page, then in
-/// a soft mask group. Catches the arm missing (the refusal stays) and a match too wide (the
-/// unmeasured alternate drawn).
+/// A shading of an unknown family at the top of its space or as the base of an `/Indexed` is drawn
+/// (nothing painted) and stops under the switch; inside a soft mask group the mask is dropped. An
+/// unknown family as a Separation alternate keeps its refusal under the switch (drawn with the note
+/// without it); a name the `/ColorSpace` resources hold reads as that resource, with no refusal.
+/// Each row: the space, its `/ColorSpace` resources, the class without and with the switch on the
+/// page, then in a soft mask group. Catches the arm missing (the refusal stays) and a match too
+/// wide (the unmeasured alternate drawn).
+///
+///
 #[test]
 fn unknown_family_shading_stops_where_gs_stops() {
     const TEXT: &str = "sh: unknown colour space";
@@ -998,14 +998,14 @@ fn colours(pdf: &[u8], stop: bool, repair: Repair, stroke: bool) -> (Outcome, Ve
     (outcome, got)
 }
 
-/// T1 of S1-189 (D1; measure `s1189` `pt_*`): `scn` of a shading pattern whose shading has a
-/// colour space of an unknown family is skipped with a drawn note, never a stop; an unknown family
-/// as a Separation alternate is skipped by the arm of every other pattern refusal (S1-263 P1-2:
-/// one `pdf.content` note, no refusal, in both readings). Each row: the shading space, the class
-/// without and with the switch (`None`: the `pdf.content` note). Then the relation (`pt_keep`): a
-/// valid shading pattern `/Pg` set before the broken one is the colour of the fill, as with `/Pg`
-/// alone. Catches the kind not passed (the refusal stays), the stop variant, the alternate row
-/// noted as the unknown family row, and the broken pattern set as the colour (the relation).
+/// `scn` of a shading pattern whose shading has a colour space of an unknown family is skipped
+/// with a drawn note, never a stop; an unknown family as a Separation alternate is skipped by the
+/// arm of every other pattern refusal (one `pdf.content` note, no refusal, in both readings). Each
+/// row: the shading space, the class without and with the switch (`None`: the `pdf.content` note).
+/// Then the relation (`pt_keep`): a valid shading pattern `/Pg` set before the broken one is the
+/// colour of the fill, as with `/Pg` alone. Catches the kind not passed (the refusal stays), the
+/// stop variant, the alternate row noted as the unknown family row, and the broken pattern set as
+/// the colour (the relation).
 #[test]
 fn unknown_family_shading_pattern_is_skipped() {
     const TEXT: &str = "unknown colour space";
@@ -1075,10 +1075,10 @@ fn unknown_family_shading_pattern_is_skipped() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// T4 of S1-172 under the switch (D4, D5; measure `s1172_main` `ca_*`, `tr_*`): `/ca` outside
-/// [0, 1] is drawn and never stops, an invalid `/TR` name is drawn without the switch and stops
-/// with it. Each row: the ExtGState, its note, the class without and with the switch. Catches the
-/// stop and drawn notes of the ExtGState block swapped (without the switch both read as drawn).
+/// `/ca` outside [0, 1] is drawn and never stops, an invalid `/TR` name is drawn without the
+/// switch and stops with it. Each row: the ExtGState, its note, the class without and with the
+/// switch. Catches the stop and drawn notes of the ExtGState block swapped (without the switch
+/// both read as drawn).
 #[test]
 fn extgstate_notes_stop_where_gs_stops() {
     let content = b"/G gs 0 1 1 0 k 10 10 50 50 re f".as_slice();
@@ -1136,10 +1136,10 @@ fn shaded(space: &[u8], function: &[u8], objs: &[(u32, Vec<u8>)]) -> Vec<u8> {
         .bytes()
 }
 
-/// T1 of S1-138 (rows 6 to 8): the readings of D3, D4, D5 hold at `cs` and nowhere else, and only
-/// for the measured shapes (measures `s1138_spaces`, `s1138_more`, `s1138_third`). Catches D4
-/// leaking to `sh` or to a member that is not a number, `readings` left on `repair` or drawn at
-/// every registration, D5 missing.
+/// The readings of D3, D4, D5 hold at `cs` and nowhere else, and only for the measured shapes.
+/// Catches D4 leaking to `sh` or to a member that is not a number, `readings` left on `repair` or
+/// drawn at every registration, D5 missing.
+///
 #[test]
 fn space_readings_hold_where_gs_reads() {
     const D4: &str = "DeviceRGB array with more members: read as /DeviceRGB";
@@ -1150,7 +1150,7 @@ fn space_readings_hold_where_gs_reads() {
     let dn_all = [b"[/DeviceN [/All] /DeviceCMYK ".as_slice(), F1, b"]"].concat();
     let mut wrong = Vec::new();
     // 6. `o_devarg`: read at `cs`; not for a name member; `sh` keeps the refusal under the switch
-    // (without it drawn with the note, brief S1-263 P5-3).
+    // (without it drawn with the note).
     let pdf = spaced(CS_FILL, b"[/DeviceRGB 1]", b"", &[]);
     if !read_both_ways(&pdf, "pdf.gs_reading", D4) {
         wrong.push("cs [/DeviceRGB 1]: not read".to_string());
@@ -1219,12 +1219,12 @@ fn icc_fill(fill: &[u8], dict: &[u8], profile: &[u8]) -> Vec<u8> {
     )
 }
 
-/// T1 of S1-138 (rows 9 to 11; D6 and the coordinator's ruling on it): ICCBased sRGB `/N 4` is read
-/// with the profile's 3 components without the switch and as DeviceCMYK under it (measures
-/// `s1138_more`, `s1138_third`, `s1138_gap` and its rerun); P is read only by an interpreter with
-/// the gs reading, also from a compressed profile. Catches the fewer-than-N stop missing or applied
-/// at P, P read for every interpreter user or keyed on `Document::gs_reading`, and a header read
-/// that never delivers the bytes of a compressed profile.
+/// ICCBased sRGB `/N 4` is read with the profile's 3 components without the switch and as
+/// DeviceCMYK under it; P is read only by an interpreter with the gs reading, also from a
+/// compressed profile. Catches the fewer-than-N stop missing or applied at P, P read for every
+/// interpreter user or keyed on `Document::gs_reading`, and a header read that never delivers the
+/// bytes of a compressed profile.
+///
 #[test]
 fn icc_count_reads_where_gs_reads() {
     let mut wrong = Vec::new();
@@ -1312,17 +1312,17 @@ fn below_size(mut pdf: Vec<u8>) -> Vec<u8> {
     pdf
 }
 
-/// T1 of S1-148 (D1 to D4; measures `s1148`, `s1148b`): a Separation alternate at the top sets the
-/// inner Separation at `cs` (a stop under the switch), an inner `/All` over a CIE-based space too,
-/// and does not draw an image; a DeviceN alternate with one `/Colorants` Separation sets it
-/// (S1-252 P3e); an `/Indexed` or DeviceN alternate is skipped; an integral real hival is read with a note at `cs` and
-/// silently at `sh`; the D4 and D5 shapes of S1-138 read at depth 1 and refuse deeper; a member
-/// above `/Size` is skipped by the standard, never a stop. The shapes the brief leaves unmeasured
-/// keep the refusal under the switch (drawn with the note without it, brief S1-263 P5-3): a chain
-/// of special alternates, an outer `All` or `None` over a Separation alternate (diff review P1). Catches a parse that still refuses or sets the outer space, the
-/// split left kept, an image or inline image drawn through the inner space, a reading that
-/// `strict` turns into a refusal, readings at depth 0 only or below depth 1, an unmeasured shape
-/// read, the member miss taken for a gs stop at `cs` or in an image.
+/// Catches a parse that still refuses or sets the outer space, the split left kept, an image or
+/// inline image drawn through the inner space, a reading that `strict` turns into a refusal,
+/// readings at depth 0 only or below depth 1, an unmeasured shape read, the member miss taken for a
+/// gs stop at `cs` or in an image.
+///
+///
+///
+///
+///
+///
+///
 #[test]
 fn alternates_and_nested_readings() {
     const INNER: &str = "Separation alternate of a Separation or DeviceN";
@@ -1354,8 +1354,8 @@ fn alternates_and_nested_readings() {
             fill_names(&pdf, false)
         ));
     }
-    // S1-252 P3e `p3e_cie` `all_lab_*` (diff review M1): an inner `/All` over a Lab space is read
-    // as the inner Separation, as over a device space.
+    // An inner `/All` over a Lab space is read as the inner Separation, as over a device space.
+    //
     let all_lab = [
         b"[/Separation /S [/Separation /All [/Lab << /WhitePoint [0.9505 1 1.089] >>] ".as_slice(),
         b"<< /FunctionType 2 /Domain [0 1] /C0 [100 0 0] /C1 [0 0 0] /N 1 >>] ",
@@ -1371,8 +1371,8 @@ fn alternates_and_nested_readings() {
             fill_names(&pdf, false)
         ));
     }
-    // S1-252 P3e `p3e_cie` `dnsub_*` (diff review S1): a DeviceN alternate without `/Subtype`
-    // whose `/Colorants` holds one Separation: that Separation is set.
+    // A DeviceN alternate without `/Subtype` whose `/Colorants` holds one Separation: that
+    // Separation is set.
     let dn_colorant = [
         b"[/Separation /S [/DeviceN [/SpotA] /DeviceCMYK ".as_slice(),
         F1,
@@ -1431,8 +1431,8 @@ fn alternates_and_nested_readings() {
             wrong.push(format!("inline image alt_sepsep {name}: {got:?}"));
         }
     }
-    // Unmeasured shapes keep `ALTERNATE_NOT_DEVICE_OR_CIE` (brief S1-148, D1): a chain of special
-    // alternates; an outer Separation `/All`, a DeviceN name `/None` over a Separation alternate.
+    // Unmeasured shapes keep `ALTERNATE_NOT_DEVICE_OR_CIE`: a chain of special alternates; an
+    // outer Separation `/All`, a DeviceN name `/None` over a Separation alternate.
     let over = |outer: &[u8], alternate: &[u8]| {
         [
             outer,
@@ -1532,7 +1532,7 @@ fn alternates_and_nested_readings() {
             wrong.push(format!("{name}: not read"));
         }
     }
-    // Below depth 1: skipped through the S1-138 D1 list.
+    //
     let deep = b"[/Pattern [/Indexed [/DeviceRGB 1] 0 <00FF00>]]".as_slice();
     let pdf = spaced(b"/CS0 cs", deep, b"", &[]);
     let got = (class(&pdf, false, FAMILY), class(&pdf, true, FAMILY));
@@ -1567,7 +1567,7 @@ fn alternates_and_nested_readings() {
         ),
     ];
     for (name, pdf) in &rows {
-        // The gs repair kinds read the file with an entry above `/Size` (S1-133).
+        // The gs repair kinds read the file with an entry above `/Size`.
         let skipped = [false, true].iter().all(|&stop| {
             let (outcome, colours) = fills_with(pdf, stop, true, Repair::gs());
             has(&outcome, "pdf.by_standard", ABOVE)
@@ -1604,13 +1604,13 @@ fn alternates_and_nested_readings() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// T5 of S1-184 (D5; measure `s1184` `sz_icc`, `sz_sep1`, `sz_icc2`): after a `cs` skipped by the
-/// standard (its member above `/Size`), an `sc` or `scn` with too few operands for the kept
-/// DeviceCMYK is skipped by the standard and never stops, unless gs's count is known (a
-/// Separation: 1) and the operands are too few for it too; a space change clears the mark, `scn`
-/// does not, `Q` restores the colour without it. Each row: the content after `0 1 1 0 k`, the
-/// space with object 7, whether it stops under the switch. Catches the mark not set, cleared by a
-/// colour operator, not cleared by a space change, or the known count ignored.
+/// After a `cs` skipped by the standard (its member above `/Size`), an `sc` or `scn` with too few
+/// operands for the kept DeviceCMYK is skipped by the standard and never stops, unless gs's count
+/// is known (a Separation: 1) and the operands are too few for it too; a space change clears the
+/// mark, `scn` does not, `Q` restores the colour without it. Each row: the content after `0 1 1 0
+/// k`, the space with object 7, whether it stops under the switch. Catches the mark not set,
+/// cleared by a colour operator, not cleared by a space change, or the known count ignored.
+///
 #[test]
 fn operands_after_a_cs_skipped_by_the_standard() {
     const KEPT: &str = "too few operands for the space kept after the cs skipped by the standard";
@@ -1681,11 +1681,11 @@ fn operands_after_a_cs_skipped_by_the_standard() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// T4 of S1-184 (D4; measure `s1184_ab`): the operand of `cs` is a family without parameters or a
-/// `/ColorSpace` resource name (ISO 32000-2, 8.6.8, Table 73); the abbreviations `/RGB`, `/G`,
-/// `/CMYK` are for inline images only (8.9.7, Table 92). A resource named `/RGB` or `/CMYK` is the
-/// space it holds, with and without the switch, with no note, where gs reads the device space of
-/// the abbreviation. Each row: the resources, the content, the fill space and colour.
+/// The operand of `cs` is a family without parameters or a `/ColorSpace` resource name (ISO
+/// 32000-2, 8.6.8, Table 73); the abbreviations `/RGB`, `/G`, `/CMYK` are for inline images only
+/// (8.9.7, Table 92). A resource named `/RGB` or `/CMYK` is the space it holds, with and without
+/// the switch, with no note, where gs reads the device space of the abbreviation. Each row: the
+/// resources, the content, the fill space and colour.
 #[test]
 fn cs_resource_named_as_an_abbreviation_is_the_resource() {
     type Row = (&'static [u8], &'static [u8], &'static str, Vec<f64>);
@@ -1744,14 +1744,14 @@ fn cs_resource_named_as_an_abbreviation_is_the_resource() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// T2 of S1-189 (D2; measures `s1189` `ab_*`, `s1189_ab`): a `cs` or `CS` operand `/G`, `/RGB`,
-/// `/CMYK` that no `/ColorSpace` resource holds (absent, null or a reference to an undefined
-/// object) is read as the device space with one drawn note, never a stop; `/I` is read as any
-/// undefined name; a null page or form `/Resources` keeps the miss under the switch, and a
-/// reference above `/Size` keeps the S1-133 D1 note. Catches no reading or a stop (a), a wrong
-/// mapping or a dictionary that hides it (b), the stroke side not read (c), `/I` read (d), the
-/// reading only for a plain miss or a direct null (e), the null `/Resources` exception lost or
-/// taken without the switch (f), the reading taken over the S1-133 D1 path (g).
+//
+//
+//
+//
+//
+//
+//
+//
 #[test]
 fn abbreviation_without_a_resource_reads_the_device_space() {
     const TEXT: &str = "is an inline image abbreviation";
@@ -1843,7 +1843,7 @@ fn abbreviation_without_a_resource_reads_the_device_space() {
     if got != [rgb()] {
         wrong.push(format!("/Resources null without the switch: {got:?}"));
     }
-    // (g): an entry above `/Size` keeps the S1-133 D1 note, the fill in the initial colour.
+    //
     let pdf = below_size(
         Page::new(
             b"/RGB cs 10 10 50 50 re f",
@@ -1907,15 +1907,15 @@ fn mask_page(cs: &str, own: &str, held: &str, mask: bool, content: &[u8]) -> Vec
     .bytes()
 }
 
-/// T3 of S1-194 (D2, D3; measures `s1194` `rs_fgrp`, `nb_fgrp_rgb`, `rs_pgrp`, `s1194_more`
-/// `rs_fgrpp`, `rs_pgrpt`, `rs_mgrp`, `nb_mgrp_rgb`): under the gs reading a group `/CS` name.
-/// (a) a form group `/CS0` the page holds reads as the page's resource; (b) one only the form's
-/// own resources hold leaves the form undrawn, a drawn note without the switch and a stop under
-/// it; (c) `/RGB` at a form group, (d) `/CS0` the page holds at the page group and (f) `/RGB` at a
-/// luminosity mask group read as `/DeviceRGB` written there; (e) `/CS0` at a luminosity mask group
-/// drops the mask, as with no `/SMask`, never a stop. With and without the switch. Catches the
-/// lookup in the form's own resources, the undrawn form drawn or not stopping, the page group not
-/// read, the abbreviation at groups, the mask kept and a lookup at the mask.
+/// Under the gs reading a group `/CS` name. (a) a form group `/CS0` the page holds reads as the
+/// page's resource; (b) one only the form's own resources hold leaves the form undrawn, a drawn
+/// note without the switch and a stop under it; (c) `/RGB` at a form group, (d) `/CS0` the page
+/// holds at the page group and (f) `/RGB` at a luminosity mask group read as `/DeviceRGB` written
+/// there; (e) `/CS0` at a luminosity mask group drops the mask, as with no `/SMask`, never a stop.
+/// With and without the switch. Catches the lookup in the form's own resources, the undrawn form
+/// drawn or not stopping, the page group not read, the abbreviation at groups, the mask kept and a
+/// lookup at the mask.
+///
 #[test]
 fn group_names_read_where_gs_reads_them() {
     const RGB: &str = "/ColorSpace << /CS0 /DeviceRGB >>";
@@ -1984,12 +1984,12 @@ fn group_names_read_where_gs_reads_them() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// A Separation over DeviceCMYK (brief S1-194, T1).
+/// A Separation over DeviceCMYK.
 const SEP: &str = "[/Separation /Spot /DeviceCMYK << /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] \
                    /C1 [1 0 0 0] /N 1 >>]";
 
-/// The family chain of a space (brief S1-198, T1): the families of the space, its `/Indexed` or
-/// Pattern base and its Separation or DeviceN alternate, as `Indexed(Separation(DeviceCMYK))`.
+/// The family chain of a space: the families of the space, its `/Indexed` or Pattern base and
+/// its Separation or DeviceN alternate, as `Indexed(Separation(DeviceCMYK))`.
 fn chain(space: &ColorSpace) -> String {
     match space {
         ColorSpace::Indexed { base, .. } => format!("Indexed({})", chain(base)),
@@ -2001,11 +2001,11 @@ fn chain(space: &ColorSpace) -> String {
     }
 }
 
-/// The nested spaces a run reads (brief S1-194, T1–T4; S1-198, T1): for every paint, the family
-/// chain ([`chain`]) of a shading or image space, of its fill and stroke spaces, of the shading
-/// space of a fill or stroke shading pattern, and whether a soft mask is set; for every form or
-/// soft mask group entered, the family of its group `/CS`; for the page scope, whether it has a
-/// group and its `/K`.
+/// The nested spaces a run reads: for every paint, the family chain ([`chain`]) of a shading or
+/// image space, of its fill and stroke spaces, of the shading space of a fill or stroke shading
+/// pattern, and whether a soft mask is set; for every form or soft mask group entered, the
+/// family of its group `/CS`; for the page scope, whether it has a group and its `/K`.
+///
 #[derive(Default)]
 struct Spaces(Vec<String>);
 
@@ -2102,10 +2102,10 @@ fn axial(space: &str, n: usize) -> String {
     )
 }
 
-/// The pages of one nested site (brief S1-194, T1, T2) with the space `space` written at the
-/// site, of `n` components, the page `/ColorSpace` resources `held`: `sh` on the page, a shading
-/// pattern filled after `scn`, `sh` in a form whose own resources hold no `/ColorSpace`, and an
-/// image XObject 1 x 1.
+/// The pages of one nested site with the space `space` written at the site, of `n` components,
+/// the page `/ColorSpace` resources `held`: `sh` on the page, a shading pattern filled after
+/// `scn`, `sh` in a form whose own resources hold no `/ColorSpace`, and an image XObject 1 x 1.
+///
 fn nested_sites(space: &str, n: usize, held: &str) -> Vec<(&'static str, Vec<u8>)> {
     let shading = axial(space, n);
     let resources = |more: &str| format!("<< {held} {more} >>");
@@ -2156,14 +2156,14 @@ fn nested_sites(space: &str, n: usize, held: &str) -> Vec<(&'static str, Vec<u8>
     ]
 }
 
-/// T1 of S1-194 (D1; measures `s1194` `rs_sh`, `rs_pat`, `rs_shform`, `rs_im`): under the gs
-/// reading, a name the `/ColorSpace` resources of the frame of the paint hold, given as the
-/// `/ColorSpace` of a shading at `sh`, of a shading pattern's shading, of a shading in a form that
-/// finds it only in the page resources, or of an image XObject, reads as that resource: the spaces
-/// and the class of the refusal text equal those of the page with the space written there, with
-/// and without the switch. Without the interpreter's gs reading the `sh` row keeps its note (drawn, brief S1-263 P5-3).
-/// Catches no lookup, a stop, the lookup confined to the form's own resources, and the reading
-/// outside the gs reading.
+/// Under the gs reading, a name the `/ColorSpace` resources of the frame of the paint hold, given
+/// as the `/ColorSpace` of a shading at `sh`, of a shading pattern's shading, of a shading in a
+/// form that finds it only in the page resources, or of an image XObject, reads as that resource:
+/// the spaces and the class of the refusal text equal those of the page with the space written
+/// there, with and without the switch. Without the interpreter's gs reading the `sh` row keeps its
+/// note (drawn). Catches no lookup, a stop, the lookup confined to the form's own resources, and
+/// the reading outside the gs reading.
+///
 #[test]
 fn held_name_at_a_nested_site_is_the_resource() {
     const TEXT: &str = "unknown colour space";
@@ -2193,12 +2193,12 @@ fn held_name_at_a_nested_site_is_the_resource() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// T2 of S1-194 (D2; measures `s1194` `nb_sh_rgb`, `nb_pat_rgb`, `nb_im_rgb`, `nb_sh_res`): under
-/// the gs reading `/RGB` as the `/ColorSpace` of a shading at `sh`, of a shading pattern's shading
-/// or of an image XObject reads as DeviceRGB, also at `sh` where the resources hold `/RGB` as a
-/// DeviceN of three names: the spaces equal those of the page with `/DeviceRGB`, with one drawn
-/// note, with and without the switch. Catches no mapping, a wrong family, the resource taken over
-/// the abbreviation, and a stop.
+/// Under the gs reading `/RGB` as the `/ColorSpace` of a shading at `sh`, of a shading pattern's
+/// shading or of an image XObject reads as DeviceRGB, also at `sh` where the resources hold `/RGB`
+/// as a DeviceN of three names: the spaces equal those of the page with `/DeviceRGB`, with one
+/// drawn note, with and without the switch. Catches no mapping, a wrong family, the resource taken
+/// over the abbreviation, and a stop.
+///
 #[test]
 fn abbreviation_at_a_nested_site_is_the_device_family() {
     const TEXT: &str = "inline-image abbreviation";
@@ -2256,13 +2256,13 @@ type Shared = (
     fn(&str) -> Vec<u8>,
 );
 
-/// T4 of S1-194 (the cache keys): one shading, shading pattern or image XObject `/ColorSpace
-/// /CS0` painted from two forms whose resources hold `/CS0` as DeviceGray and as a Separation
-/// takes the space of its own caller's `/CS0`: the spaces equal those of the page where each form
-/// paints its own object with the space written there. One form serves as a luminosity mask group
-/// and is drawn by `Do`, and one form `/CS /RGB` as an alpha mask group and drawn by `Do`, in
-/// either order. Catches a cache keyed by the object alone (the first space twice) and a group
-/// cache keyed without the site.
+/// One shading, shading pattern or image XObject `/ColorSpace /CS0` painted from two forms whose
+/// resources hold `/CS0` as DeviceGray and as a Separation takes the space of its own caller's
+/// `/CS0`: the spaces equal those of the page where each form paints its own object with the
+/// space written there. One form serves as a luminosity mask group and is drawn by `Do`, and one
+/// form `/CS /RGB` as an alpha mask group and drawn by `Do`, in either order. Catches a cache
+/// keyed by the object alone (the first space twice) and a group cache keyed without the site.
+///
 #[test]
 fn held_name_reads_the_resource_of_each_caller() {
     // Forms 10 and 11 hold `/CS0` as DeviceGray and as SEP, and `more` with `{N}` the number of
@@ -2356,8 +2356,8 @@ fn held_name_reads_the_resource_of_each_caller() {
     }
     // One form `/CS /RGB` as an alpha mask group (today's reading) and drawn by `Do` (DeviceRGB,
     // D2), in either order: each use reads as where the mask has its own copy of the form, object
-    // 7 (coordinator ruling of 2026-12-13 on the S1-194 K2 stop, item 3). Catches a group cache
-    // keyed without the site.
+    // 7. Catches a group cache keyed without the site.
+    //
     let alpha = |content: &[u8], group: u32| {
         let cs = b" /Group << /S /Transparency /CS /RGB >>";
         let smask =
@@ -2391,7 +2391,7 @@ fn held_name_reads_the_resource_of_each_caller() {
 const F1_TEXT: &str = "<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [1 0 0 0] /N 1 >>";
 
 /// A page whose `/ColorSpace` resources are `held`, running `content`, with the further resources
-/// `more` and the objects `objs` (brief S1-198, T1–T5).
+/// `more` and the objects `objs`.
 fn member_page(content: &[u8], held: &str, more: &str, objs: &[(u32, Vec<u8>)]) -> Vec<u8> {
     let resources = format!("<< /ColorSpace << {held} >> {more} >>");
     Page::new(content, resources.as_bytes()).objs(objs).bytes()
@@ -2420,8 +2420,8 @@ fn member_inline(space: &str) -> Vec<u8> {
     .concat()
 }
 
-/// The pairs of T1 of S1-198 (measure `s1198`): the case with a member name of a `/ColorSpace`
-/// resource and its twin with the member written directly.
+/// The case with a member name of a `/ColorSpace` resource and its twin with the member
+/// written directly.
 fn member_rows() -> Vec<(&'static str, Vec<u8>, Vec<u8>)> {
     let sep = |alternate: &str| format!("[/Separation /Spot {alternate} {F1_TEXT}]");
     let pattern = stream(
@@ -2535,16 +2535,16 @@ fn member_rows() -> Vec<(&'static str, Vec<u8>, Vec<u8>)> {
         .collect()
 }
 
-/// T1 of S1-198 (D1; measure `s1198` `ix_cs`, `pat_cs`, `sep_cs`, `ix2_cs`, `ix_chain`,
-/// `top_chain`, `ix_inl`, `sep_im`, `sep_sh`): under the gs reading a name of a `/ColorSpace`
-/// resource inside a colour-space array, at `cs`, in an inline image, an image XObject and a
-/// shading at `sh`, as an `/Indexed` base, a Separation alternate (also inside a direct `/Indexed`
-/// base), a Pattern base, and a resource value that names another resource, reads as that
-/// resource: the spaces and the class equal the twin's with the member written there, with no stop
-/// under the switch; `ix_cs` has one `pdf.gs_reading` note naming `/CS0`. Without the
-/// interpreter's gs reading `ix_cs` refuses as a name no resource holds. Catches no lookup at a
-/// site or branch, the lookup not carried into a direct member or not applied to a found name, a
-/// stop, the note missing and the reading outside the gs reading.
+/// Under the gs reading a name of a `/ColorSpace` resource inside a colour-space array, at `cs`,
+/// in an inline image, an image XObject and a shading at `sh`, as an `/Indexed` base, a Separation
+/// alternate (also inside a direct `/Indexed` base), a Pattern base, and a resource value that
+/// names another resource, reads as that resource: the spaces and the class equal the twin's with
+/// the member written there, with no stop under the switch; `ix_cs` has one `pdf.gs_reading` note
+/// naming `/CS0`. Without the interpreter's gs reading `ix_cs` refuses as a name no resource
+/// holds. Catches no lookup at a site or branch, the lookup not carried into a direct member or
+/// not applied to a found name, a stop, the note missing and the reading outside the gs reading.
+///
+///
 #[test]
 fn held_name_inside_a_space_array_is_the_resource() {
     const TEXT: &str = "unknown colour space";
@@ -2592,11 +2592,11 @@ fn held_name_inside_a_space_array_is_the_resource() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// T2 of S1-198 (D2; measure `s1198` `ab_ix_res`, `ab_sep_cs`): under the gs reading `/RGB` as
-/// the `/Indexed` base of an image XObject whose resources hold `/RGB` as a DeviceN, and `/CMYK` as
-/// the alternate of a Separation at `cs`, read as their device family: the spaces equal the twin's
-/// with `/DeviceRGB`, `/DeviceCMYK`, with one drawn `pdf.gs_repair` and no stop, with and without
-/// the switch. Catches no mapping, the resource taken before the abbreviation, and a stop.
+/// Under the gs reading `/RGB` as the `/Indexed` base of an image XObject whose resources hold
+/// `/RGB` as a DeviceN, and `/CMYK` as the alternate of a Separation at `cs`, read as their device
+/// family: the spaces equal the twin's with `/DeviceRGB`, `/DeviceCMYK`, with one drawn
+/// `pdf.gs_repair` and no stop, with and without the switch. Catches no mapping, the resource taken
+/// before the abbreviation, and a stop.
 #[test]
 fn abbreviation_inside_a_space_array_is_the_device_family() {
     const TEXT: &str = "inside the colour space is an inline-image abbreviation";
@@ -2675,14 +2675,14 @@ fn nch_proc_tint() -> Vec<u8> {
     )
 }
 
-/// T3 of S1-198 (D3; measure `s1198` `nch_colfoo`, `nch_procfoo`, `nf_ix_cs`, `ix_loop`): under the
-/// gs reading an NChannel `/Colorants` entry or `/Process /ColorSpace` that is a name no resource
-/// holds refuses at `cs` as an `/Indexed` base no resource holds: the spaces and the class equal,
-/// a stop under the switch; without the interpreter's gs reading both draw as their twins with the
-/// member written directly, with no note. A `/Colorants` entry held as `[/Foo]` reads as the entry
-/// `[/Foo]` written directly, with no stop. A resource whose `/Indexed` base names itself ends the
-/// run with the `cs` skipped, a stop under the switch. Catches the names ignored, "no lookup" read
-/// as "not found", a `/Colorants` value parsed by the space parse, and an endless recursion.
+/// Under the gs reading an NChannel `/Colorants` entry or `/Process /ColorSpace` that is a name no
+/// resource holds refuses at `cs` as an `/Indexed` base no resource holds: the spaces and the class
+/// equal, a stop under the switch; without the interpreter's gs reading both draw as their twins
+/// with the member written directly, with no note. A `/Colorants` entry held as `[/Foo]` reads as
+/// the entry `[/Foo]` written directly, with no stop. A resource whose `/Indexed` base names itself
+/// ends the run with the `cs` skipped, a stop under the switch. Catches the names ignored, "no
+/// lookup" read as "not found", a `/Colorants` value parsed by the space parse, and an endless
+/// recursion.
 #[test]
 fn unheld_attribute_name_refuses_the_space() {
     const TEXT: &str = "unknown colour space";
@@ -2779,12 +2779,12 @@ fn member_inks(pdf: &[u8]) -> Vec<String> {
     out
 }
 
-/// T4 of S1-198 (D1 at the NChannel attributes; measure `s1198` `nch_col`, `nch_proc`): under the
-/// gs reading the inks of a `/Colorants` entry and of a `/Process /ColorSpace` that name a
-/// `/ColorSpace` resource equal the inks of the twins with the member written directly, and `cs`
-/// gives one `pdf.gs_reading` note naming `/CS0` (diff review P1, item 1). Catches the entry not
-/// resolved at the inks' first setting (no equivalent), `/Process /ColorSpace` not resolved (`C` a
-/// spot colourant) and the note missing at the attributes.
+/// Under the gs reading the inks of a `/Colorants` entry and of a `/Process /ColorSpace` that name
+/// a `/ColorSpace` resource equal the inks of the twins with the member written directly, and `cs`
+/// gives one `pdf.gs_reading` note naming `/CS0`. Catches the entry not resolved at the inks'
+/// first setting (no equivalent), `/Process /ColorSpace` not resolved (`C` a spot colourant) and
+/// the note missing at the attributes.
+///
 #[test]
 fn held_attribute_name_gives_the_twin_inks() {
     const NOTE: &str = "/CS0 inside the colour space names a /ColorSpace resource";
@@ -2824,10 +2824,10 @@ fn held_attribute_name_gives_the_twin_inks() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// The outcome of [`Interpreter::inks`] of page 1 read as [`member_inks`] reads it, the
-/// interpreter's gs reading `gs`, and its record: the spot colourants, the dropped ones,
-/// `Feature::InkDrop`, then as `code colourant clause` the `pdf.gs_limit` notes, the notes naming
-/// §8.9.7 and the repairs, and the number of S1-198 notes of a held `/CS0` (brief S1-201, T1).
+//
+//
+//
+//
 fn inline_inks(pdf: &[u8], gs: bool) -> (Outcome, Vec<String>) {
     const HELD: &str = "/CS0 inside the colour space names a /ColorSpace resource";
     let doc =
@@ -2872,16 +2872,16 @@ fn inline_inks(pdf: &[u8], gs: bool) -> (Outcome, Vec<String>) {
     (outcome, record)
 }
 
-/// T1 of S1-201 (D1; measures `s1201` `inl_ix`, `inl_res_beyond`, `s1201_d` `inl_ixres_beyond`):
-/// under the gs reading a spot colourant registered beyond the page capacity by a colour space
+/// Under the gs reading a spot colourant registered beyond the page capacity by a colour space
 /// written in an inline image is dropped, as gs 10.08 leaves it off `tiffsep` and `psdcmyk`, with
-/// one `pdf.content` note naming §8.9.7 (brief S1-252, P3h H8) where the `pdf.gs_limit` note of
-/// the reading off is;
-/// without the gs reading, and for a `/CS` that names a resource, the colourant keeps its plate
-/// (S1-172 D8). Catches no drop, the feature or the note missing or of another code ((a) on),
-/// the drop outside the gs reading ((a) off), the drop keyed on any inline image ((b)), the drop
-/// before the capacity test ((b), whose `/Other` is written inline within it) and "written" keyed
-/// on no resource name inside the space ((d)).
+/// one `pdf.content` note naming §8.9.7 where the `pdf.gs_limit` note of the reading off is;
+/// without the gs reading, and for a `/CS` that names a resource, the colourant keeps its plate.
+/// Catches no drop, the feature or the note missing or of another code ((a) on), the drop outside
+/// the gs reading ((a) off), the drop keyed on any inline image ((b)), the drop before the
+/// capacity test ((b), whose `/Other` is written inline within it) and "written" keyed on no
+/// resource name inside the space ((d)).
+///
+///
 #[test]
 fn inline_written_spot_beyond_the_capacity_is_dropped_under_the_gs_reading() {
     let other = SEP.replace("/Spot", "/Other");
@@ -2970,10 +2970,10 @@ fn at_base(text: &str, base: u32) -> String {
     })
 }
 
-/// A page calling the forms 5, 6, … in turn (T5 of S1-198): form `i` runs `body` with the
-/// resources `<< /ColorSpace << held[i] >> more >>`. The shared objects `objs(base)` are numbered
-/// from `base`, and `@k` in `held` and `more` is `base + k`: one copy at 10 for every form, or with
-/// `copies` a copy at 110, 210, … for each form (the twin: no object shared).
+/// A page calling the forms 5, 6, … in turn: form `i` runs `body` with the resources `<<
+/// /ColorSpace << held[i] >> more >>`. The shared objects `objs(base)` are numbered from `base`,
+/// and `@k` in `held` and `more` is `base + k`: one copy at 10 for every form, or with `copies` a
+/// copy at 110, 210, … for each form (the twin: no object shared).
 fn shared_page(
     body: &str,
     held: &[&str],
@@ -3000,14 +3000,14 @@ fn shared_page(
     page.bytes()
 }
 
-/// T5 of S1-198 (D4): one indirect space object painted from forms whose resources hold `/CS0` as
-/// spaces of different families reads each caller's `/CS0`: the `cs` of a shared `[/Indexed /CS0
-/// 0 <ff>]` from a caller that holds no `/CS0` and two that hold `/DeviceGray` and a Separation;
-/// that `cs` on a page whose group `/CS` is that object; an image XObject in it; a shading with a
-/// `/CS0` alternate at `sh` and a shading pattern of it, from callers holding `/DeviceRGB` and a
-/// CalRGB: the spaces and the class equal those of the twin with a copy of the shared objects per
-/// caller. A form G painting the shared space, called from H1 in two fill spaces and from H2,
-/// whose `/CS0` are Separations of two names, gives both inks. Catches a cache by object or place
+/// One indirect space object painted from forms whose resources hold `/CS0` as spaces of
+/// different families reads each caller's `/CS0`: the `cs` of a shared `[/Indexed /CS0 0 <ff>]`
+/// from a caller that holds no `/CS0` and two that hold `/DeviceGray` and a Separation; that `cs`
+/// on a page whose group `/CS` is that object; an image XObject in it; a shading with a `/CS0`
+/// alternate at `sh` and a shading pattern of it, from callers holding `/DeviceRGB` and a CalRGB:
+/// the spaces and the class equal those of the twin with a copy of the shared objects per caller.
+/// A form G painting the shared space, called from H1 in two fill spaces and from H2, whose
+/// `/CS0` are Separations of two names, gives both inks. Catches a cache by object or place
 /// alone, a refusal cached without its unfound name, an entry shared between sites with and
 /// without the lookup, and the check that does not mark the frame.
 #[test]
@@ -3159,15 +3159,15 @@ fn shared_space_reads_each_callers_name() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// T6 of S1-198 (D5; measures `s1198` `pg_unused`, `pg_bad`, `pg_knock`, `s1198_dev`): under the
-/// gs reading a page group `/K true /CS /Foo` on a page whose resources hold an unused `/ca 0.5`
-/// ExtGState, and `/CS /CS0` held as `[/Foo]` with that ExtGState used, drop the whole page group
-/// (no group in the page scope, no page group space) with one drawn `pdf.gs_repair`, a stop under
-/// the switch, and no `pdf.gs_reading` note for the held value; without a sign the group is kept
-/// with its `/K`, no note; `/CS0` held as a Separation whose alternate is a name keeps the group.
-/// Catches only `/CS` dropped, a used sign required, a held value that does not parse kept as a
-/// found name, the gate on the sign missing, every held value that refuses dropped, and the note
-/// drawn under the switch.
+/// Under the gs reading a page group `/K true /CS /Foo` on a page whose resources hold an unused
+/// `/ca 0.5` ExtGState, and `/CS /CS0` held as `[/Foo]` with that ExtGState used, drop the whole
+/// page group (no group in the page scope, no page group space) with one drawn `pdf.gs_repair`, a
+/// stop under the switch, and no `pdf.gs_reading` note for the held value; without a sign the
+/// group is kept with its `/K`, no note; `/CS0` held as a Separation whose alternate is a name
+/// keeps the group. Catches only `/CS` dropped, a used sign required, a held value that does not
+/// parse kept as a found name, the gate on the sign missing, every held value that refuses
+/// dropped, and the note drawn under the switch.
+///
 #[test]
 fn page_group_without_a_space_is_ignored_on_a_page_with_transparency() {
     const TEXT: &str = "gives no colour space on a page with transparency";
@@ -3238,7 +3238,7 @@ fn page_group_without_a_space_is_ignored_on_a_page_with_transparency() {
 
 /// The `run` and `inks` outcomes of page 1 of one interpreter with the gs reading (under its stop
 /// variant if `stop`) and a stub tint check that holds for a Separation `Spot` only; the number of
-/// calls of the check (brief S1-184, T2a).
+/// calls of the check.
 fn tint_runs(pdf: &[u8], stop: bool) -> (Outcome, Outcome, usize) {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let bytes = Bytes::from(pdf.to_vec());
@@ -3266,13 +3266,13 @@ fn tint_runs(pdf: &[u8], stop: bool) -> (Outcome, Outcome, usize) {
     (run, inks, calls.load(Ordering::SeqCst))
 }
 
-/// T2a of S1-184 (D2; measures `s1184` `tf_*`, `s1184_dev` `tf2_imask`, `s1184_mb` `tf_maskb`):
-/// with a stub check that holds for the Separation `Spot`, under the switch a fill, a stroke and a
+/// With a stub check that holds for the Separation `Spot`, under the switch a fill, a stroke and a
 /// show inside a text object stop (the show ends the page content in `run` and in `inks` alike:
 /// the Separation `Other` after it is not read); `scn` without a paint, `sh`, an image and an
 /// inline stencil mask in the space ask nothing; in a soft mask group the mask is dropped. Without
 /// the switch the check is never called. Catches asking at `scn`, at images or stencil masks,
 /// outside the switch, or a run that does not consult the check.
+///
 #[test]
 fn tint_check_asked_at_paints_under_the_switch() {
     const TINT: &str = "leaves fewer results than outputs";
@@ -3374,13 +3374,13 @@ fn tint_check_asked_at_paints_under_the_switch() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// T1 of S1-148 (D6; measures `s1148` `k_n4_k`, `k_n4_rgb`): under the switch `cs` of ICCBased
-/// sRGB `/N 4`, read as DeviceCMYK, keeps the current colour after `k` and sets every component to
-/// 0 after `rg`; without the switch both give the initial colour of the space read with the
-/// profile's 3 components. With an `/Alternate /DeviceCMYK` that parses, under the switch it is
-/// the alternate's initial colour (S1-138 K2 `cs-icc_n4rgbalt` `0,0,0,255`). Catches the initial
-/// colour kept under the switch, the current colour kept across families or through a parsed
-/// `/Alternate`.
+/// Under the switch `cs` of ICCBased sRGB `/N 4`, read as DeviceCMYK, keeps the current colour
+/// after `k` and sets every component to 0 after `rg`; without the switch both give the initial
+/// colour of the space read with the profile's 3 components. With an `/Alternate /DeviceCMYK` that
+/// parses, under the switch it is the alternate's initial colour. Catches the initial colour kept
+/// under the switch, the current colour kept across families or through a parsed `/Alternate`.
+///
+///
 #[test]
 fn icc_count_colour_under_the_switch() {
     let mut wrong = Vec::new();
@@ -3445,12 +3445,12 @@ fn short_marks(pdf: &[u8], stop: bool) -> (Outcome, Vec<bool>) {
     (outcome, marks)
 }
 
-/// T1 of S1-148 (D7; measure `s1148` `sh_cs`, `sh_img0`): an `/Indexed` table shorter than
-/// (hival + 1)·m bytes at `cs` writes the drawn note and marks the colour, kept by `sc`, and
-/// stops under the switch; an image in it is marked, and under the switch not drawn and no stop; a
-/// stream table whose decode fails leaves the use unmarked, where the same table decoded is
-/// marked; in a soft mask's content nothing is read. Catches a missing registration or mark, a
-/// stop at the image, or the reading taken in a soft mask.
+/// An `/Indexed` table shorter than (hival + 1)·m bytes at `cs` writes the drawn note and marks
+/// the colour, kept by `sc`, and stops under the switch; an image in it is marked, and under the
+/// switch not drawn and no stop; a stream table whose decode fails leaves the use unmarked, where
+/// the same table decoded is marked; in a soft mask's content nothing is read. Catches a missing
+/// registration or mark, a stop at the image, or the reading taken in a soft mask.
+///
 #[test]
 fn short_indexed_table() {
     const SHORT: &str = "Indexed table is shorter than (hival + 1)·m bytes";
@@ -3488,7 +3488,7 @@ fn short_indexed_table() {
     if got != (vec![true], vec![false], "none") {
         wrong.push(format!("stream table: {got:?}"));
     }
-    // In a soft mask's content the refusal stays: no note, no mark (diff review P1).
+    // In a soft mask's content the refusal stays: no note, no mark.
     let own = [b"<< /ColorSpace << /CS0 ".as_slice(), short, b" >> >>"].concat();
     let pdf = place("mask", b"/CS0 cs 1 sc 10 10 50 50 re f", &own, b"", b"");
     let got = (class(&pdf, false, SHORT), class(&pdf, true, SHORT));
@@ -3565,28 +3565,28 @@ fn glyph_page(content: &[u8], glyph: &[u8], called: &[u8]) -> Vec<u8> {
         .bytes()
 }
 
-/// T1 of S1-139 (D1; measures `s1139_cut`, `s1139_cut2`, `s1139_cut3`, `s1139_cut4`). Under the
-/// switch a kind gs stops on inside a text object of the page or of a form, or in a Type 3 glyph
-/// procedure or a form it calls, ends the page content there: the page draws as its twin cut at
-/// the fault, every calling stream ended (page 4 of `s1139_cut`), with no refusing note; without
-/// the switch it draws whole. With an annotation in `/Annots` the page refuses with the stop tail
-/// (page 1), but not when the run reads no annotation (`-dShowAnnots=false`). In a text object of
-/// a soft mask group the page draws with the soft mask dropped (S1-149 D4), as a hexadecimal kind
+/// Under the switch a kind gs stops on inside a text object of the page or of a form, or in a Type
+/// 3 glyph procedure or a form it calls, ends the page content there: the page draws as its twin
+/// cut at the fault, every calling stream ended (page 4 of `s1139_cut`), with no refusing note;
+/// without the switch it draws whole. With an annotation in `/Annots` the page refuses with the
+/// stop tail (page 1), but not when the run reads no annotation (`-dShowAnnots=false`). In a text
+/// object of a soft mask group the page draws with the soft mask dropped, as a hexadecimal kind
 /// there; in a text object of a pattern cell it refuses without the never-stops mark; in a text
-/// object of a print annotation's appearance it cuts (S1-145 D2, measure `s1145_sites`, `x_`; the
-/// engine's `c_rg_atext` of K2). Catches the cut site too wide
-/// (pattern, mask) or narrow (form, glyph, the form a glyph calls, appearance), a calling frame going on after
-/// the cut, the glyph exception kept, the annotation stop lost or raised with no annotation read,
-/// the cut without the switch. The show a cut in a glyph interrupts records no operator event: of
-/// the twin, whose show ends, its `Tj` after the glyph is left out. T2 of S1-150 (D3; measure
-/// `s1150_annots`): the cut page whose only annotation gs runs no appearance stream of cuts, with
-/// no refusal: a print `Link` without `/AP` with a border (`linkb`), a hidden `Stamp` (`hidden`), a
-/// print `Stamp` whose `/OC` is off (`oc`, by §8.11.3.3 where gs stops), a print `Stamp` whose
-/// `/AS` names no state (`asmiss`). T2 of S1-162 (D1; measure `s1162_cut`, `c_`: gs exits 0 on
-/// 25 kinds): a print `FreeText` without `/AP`, an own appearance the engine refuses as R11+,
-/// cuts as the `Link` does. Catches the stop on the first annotation read, the cut raise placed
-/// before the reading-mode or the `/OC` check, on an own or an empty appearance, and the subtype
-/// list of own appearances kept.
+/// object of a print annotation's appearance it cuts (the engine's `c_rg_atext` of K2). Catches the
+/// cut site too wide (pattern, mask) or narrow (form, glyph, the form a glyph calls, appearance), a
+/// calling frame going on after the cut, the glyph exception kept, the annotation stop lost or
+/// raised with no annotation read, the cut without the switch. The show a cut in a glyph interrupts
+/// records no operator event: of the twin, whose show ends, its `Tj` after the glyph is left out.
+/// The cut page whose only annotation gs runs no appearance stream of cuts, with no refusal: a
+/// print `Link` without `/AP` with a border (`linkb`), a hidden `Stamp` (`hidden`), a print `Stamp`
+/// whose `/OC` is off (`oc`, by §8.11.3.3 where gs stops), a print `Stamp` whose `/AS` names no
+/// state (`asmiss`). A print `FreeText` without `/AP`, an own appearance the engine refuses as
+/// R11+, cuts as the `Link` does. Catches the stop on the first annotation read, the cut raise
+/// placed before the reading-mode or the `/OC` check, on an own or an empty appearance, and the
+/// subtype list of own appearances kept.
+///
+///
+///
 #[test]
 fn cut_page() {
     const RG: &str = "too few operands for rg";
@@ -3672,7 +3672,7 @@ fn cut_page() {
     if got != Some(Gs::Cuts) {
         wrong.push(format!("annotated, no annotation read: {got:?}"));
     }
-    // S1-150 D3: the same page with one annotation (object 8, its appearance 9, the group 10).
+    // The same page with one annotation (object 8, its appearance 9, the group 10).
     let uri = b" /A << /S /URI /URI (https://example.org/) >>".as_slice();
     let shapes: [(&str, Vec<u8>, Gs); 5] = [
         (
@@ -3724,8 +3724,8 @@ fn cut_page() {
             ));
         }
     }
-    // A text object of a mask draws with the soft mask dropped (S1-149 D4); of a pattern cell
-    // stops; of an appearance cuts (S1-145 D2); a hexadecimal kind in a mask drops as well.
+    // A text object of a mask draws with the soft mask dropped; of a pattern cell stops; of
+    // an appearance cuts; a hexadecimal kind in a mask drops as well.
     let in_text = b"BT /H 12 Tf 10 50 Td (A) Tj 0.5 0.5 rg (B) Tj ET".as_slice();
     let with_font = b"<< /Font << /H 7 0 R >> >>".as_slice();
     let mask = place_page("mask", in_text, with_font, b"", b"")
@@ -3772,7 +3772,7 @@ fn cut_page() {
 /// A page that runs `RED` and `BLUE`, with a print `Stamp` over the page (object 8) whose
 /// appearance (object 9) is `body` with the fonts `/H` (object 7) and `/T` (object 6, a Type 3 font
 /// whose glyph `a` is `glyph`, object 12) and the form `/X` (object 5, `called`, with `/H`); a second
-/// print `Stamp` in the corner (object 10) after it if `second`. As `method/s1145_sites_gen.py`.
+/// print `Stamp` in the corner (object 10) after it if `second`.
 fn stamp_page(body: &[u8], glyph: &[u8], called: &[u8], second: bool) -> Vec<u8> {
     let fonts: &[u8] = b"<< /Font << /H 7 0 R /T 6 0 R >> /XObject << /X 5 0 R >> >>";
     let annots: &[u8] = if second {
@@ -3804,16 +3804,16 @@ fn stamp_page(body: &[u8], glyph: &[u8], called: &[u8], second: bool) -> Vec<u8>
         .bytes()
 }
 
-/// T1 of S1-145 (D2, D3; measure `s1145_sites`). Under the switch a kind gs stops on inside a text
-/// object of a print `Stamp` appearance (`x_rg`, `x_cl`), of a form it calls (`f_rg`), or in a
-/// Type 3 glyph shown from it (`a_rg`) cuts, with no refusing note: the appearance ends at the
-/// fault and no later annotation is drawn (page 5 as the twin page 7: the appearance cut, no
-/// second `Stamp`). At the appearance's top level (`k_rg`) and in a glyph shown from a text object
-/// of a pattern cell (`p_rg`) it refuses with the stop tail. In the appearance of a kept annotation,
-/// run as the `pdfwrite` check runs it, a hexadecimal kind in a text object is drawn (D3). Catches
-/// the cut site not extended to an appearance, or extended to its top level or a pattern cell; a
-/// later annotation drawn after an appearance cut, or S1-139's annotation stop raised for it (the
-/// re-arm of the annotation phase); the kept appearance stopping on the hexadecimal kind.
+/// Under the switch a kind gs stops on inside a text object of a print `Stamp` appearance (`x_rg`,
+/// `x_cl`), of a form it calls (`f_rg`), or in a Type 3 glyph shown from it (`a_rg`) cuts, with no
+/// refusing note: the appearance ends at the fault and no later annotation is drawn (page 5 as the
+/// twin page 7: the appearance cut, no second `Stamp`). At the appearance's top level (`k_rg`) and
+/// in a glyph shown from a text object of a pattern cell (`p_rg`) it refuses with the stop tail. In
+/// the appearance of a kept annotation, run as the `pdfwrite` check runs it, a hexadecimal kind in
+/// a text object is drawn (D3).
+///
+///
+///
 #[test]
 fn appearance_cut() {
     const RG: &str = "too few operands for rg";
@@ -3954,8 +3954,7 @@ fn appearance_cut() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// T4 of S1-162 (D2 (b); measures `s1162_cut`, `k_rectn`, `k_wm`, `kc_rectn`, `kc_wm`): under the
-/// switch an entry the stop variant marks stops the page run where the run reaches its
+/// Under the switch an entry the stop variant marks stops the page run where the run reaches its
 /// annotation, with the text of the list refusal: not after a cut in an earlier annotation's
 /// appearance, where gs reaches none ((a) `/Rect null`, (b) a widget whose `/Parent` refers to an
 /// undefined object); without the cut it stops (c); a hidden annotation with `/Rect null` on a
@@ -3963,6 +3962,7 @@ fn appearance_cut() {
 /// raises none (e). Catches a raise after the flags filter (d), a raise at the list (a, b) and in
 /// the run of one annotation (e). One device: `nullpage`, `txtwrite` and the raster share the
 /// run.
+///
 #[test]
 fn entry_marks_stop_where_the_run_reaches_them() {
     let rect_null: &[u8] =
@@ -4096,15 +4096,15 @@ fn clipped_paints(pdf: &[u8]) -> (Outcome, Vec<String>, Vec<String>) {
     (outcome, paths, texts)
 }
 
-/// T2 of S1-145 (D1; measures `s1145_textops`, `s1145_textclip`). Under the switch path painting
-/// inside a text object of the page is drawn in place with D1's note, no cut and no refusal (the
-/// page as its twin with the fill after `ET`), and the inner `ET` of a nested `BT` writes no note; after a show in a clipping mode it paints with no
-/// text clip, and a nested `BT … ET` ends nothing: the fill after the inner `ET` is unclipped, the
-/// one after the outer `ET` clipped by the glyphs of both shows in one node (`c7_bte`: the twin
-/// with the second show in the same text object). A second nested `BT` before the inner `ET`
-/// (depth 2, not measured) refuses as at the base. Catches D1 given a stop or a cut class (the
-/// page's text object is a cut site), the inner `ET` clipping or the mark never cleared, and depth
-/// 2 drawn.
+/// Under the switch path painting inside a text object of the page is drawn in place with D1's
+/// note, no cut and no refusal (the page as its twin with the fill after `ET`), and the inner `ET`
+/// of a nested `BT` writes no note; after a show in a clipping mode it paints with no text clip,
+/// and a nested `BT … ET` ends nothing: the fill after the inner `ET` is unclipped, the one after
+/// the outer `ET` clipped by the glyphs of both shows in one node (`c7_bte`: the twin with the
+/// second show in the same text object). A second nested `BT` before the inner `ET` (depth 2, not
+/// measured) refuses as at the base. Catches D1 given a stop or a cut class (the page's text object
+/// is a cut site), the inner `ET` clipping or the mark never cleared, and depth 2 drawn.
+///
 #[test]
 fn text_object_operators_drawn() {
     const D1: &str = "inside a text object: drawn";
@@ -4185,17 +4185,17 @@ fn text_object_operators_drawn() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// The tail of the note of the S1-149 D4 drop.
+//
 const MASK_DROPPED: &str = ": the soft mask dropped under -dPDFSTOPONERROR";
 
-/// T5 of S1-149 (D4; measures `s1149_mask`, `s1149_more` `n_two`: under `-dPDFSTOPONERROR` gs
-/// paints as with no soft mask, exit 0): a kind gs stops on in a luminosity soft mask group (one
-/// row each: `Run::stop_repair`, `Run::stop_repair_everywhere`, `Run::unpaired_repair`,
-/// `Run::missing` with the measured `m_gsn` shape `/Nx gs`) under the switch draws with the D4
-/// note, the group ended at the fault and both fills under the state recorded without a soft
-/// mask, as the twin without `/G gs`; without the switch both fills carry it. Catches the drop
-/// for one stop class only, the second paint masked, the drop without the switch, the refusal
-/// kept.
+/// A kind gs stops on in a luminosity soft mask group (one row each: `Run::stop_repair`,
+/// `Run::stop_repair_everywhere`, `Run::unpaired_repair`, `Run::missing` with the measured
+/// `m_gsn` shape `/Nx gs`) under the switch draws with the D4 note, the group ended at the fault
+/// and both fills under the state recorded without a soft mask, as the twin without `/G gs`;
+/// without the switch both fills carry it. Catches the drop for one stop class only, the second
+/// paint masked, the drop without the switch, the refusal kept.
+///
+///
 #[test]
 fn soft_mask_dropped_under_the_switch() {
     let fills = "0 0 0 1 k 0 0 100 200 re f 100 0 100 200 re f";
@@ -4276,7 +4276,7 @@ fn soft_mask_dropped_under_the_switch() {
 
 /// A page 100 x 100 that paints `RED`, with `/Annots`: a print `Widget` with a blue appearance
 /// (objects 5, 6) and the keys `widget` if `widget` is `Some`, then a print `Stamp` in the corner
-/// (objects 8, 9). As `w_` of `docs/tasks/S1-150/method/s1150_gen.py`.
+/// (objects 8, 9).
 fn widget_page(widget: Option<&[u8]>) -> Vec<u8> {
     let page = Page::new(RED, b"<< >>")
         .obj(
@@ -4303,12 +4303,12 @@ fn widget_page(widget: Option<&[u8]>) -> Vec<u8> {
     .bytes()
 }
 
-/// T1 of S1-150 (D1; measure `s1150_widget`, `w_bare`: gs draws neither the widget nor anything
-/// else of it, draws the `Stamp` after it and exits 0 with and without `-dPDFSTOPONERROR`). Under
-/// the gs reading and its stop variant a print widget with no `/FT`, `/T` or `/Parent` draws as
-/// the page without it, with one drawn note [`ifpdf_model::WIDGET_NO_FIELD`] and none refused.
-/// Catches the list refused under the gs reading, the `Stamp` after the widget lost, the widget
-/// drawn, and the note refusing or stopping.
+/// Under the gs reading and its stop variant a print widget with no `/FT`, `/T` or `/Parent`
+/// draws as the page without it, with one drawn note [`ifpdf_model::WIDGET_NO_FIELD`] and none
+/// refused. Catches the list refused under the gs reading, the `Stamp` after the widget lost, the
+/// widget drawn, and the note refusing or stopping.
+///
+///
 #[test]
 fn widget_without_field() {
     let bare = widget_page(Some(b""));
@@ -4342,9 +4342,9 @@ fn widget_without_field() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// S1-159 T6 (D6, D8): under the gs reading an `/XObject` entry that is a direct integer makes
-/// `Do` in a page content stream a drawn repair, the rest of the page drawn; a form whose external
-/// file is missing is not drawn, with `pdf.external_file`. The stop variant refuses both.
+/// Under the gs reading an `/XObject` entry that is a direct integer makes `Do` in a page content
+/// stream a drawn repair, the rest of the page drawn; a form whose external file is missing is not
+/// drawn, with `pdf.external_file`. The stop variant refuses both.
 #[test]
 fn integer_xobject_and_missing_external_form() {
     const NOT_STREAM: &str = "Do: XObject is not a stream";
@@ -4399,9 +4399,9 @@ fn integer_xobject_and_missing_external_form() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
-/// S1-159 T5, its half without the gs reading (D8; coordinator ruling 4 (1)): a `/Contents` part
-/// whose external file is missing is skipped by the interpreter with `pdf.external_file` and the
-/// other part is drawn; under the gs reading the page model skips it, with the same outcome.
+//
+//
+//
 #[test]
 fn missing_external_contents_part_skipped_in_every_reading() {
     let folder = std::env::temp_dir().join(format!(
@@ -4446,10 +4446,10 @@ fn missing_external_contents_part_skipped_in_every_reading() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
-/// Coordinator ruling 6 (b) and 7 of S1-159: the bytes read from an external file count against
-/// the content run's decode budget beside its decoded bytes. Of two external `/Contents` parts
-/// whose sum exceeds `Limits::decoded`, the second gives no data, with `pdf.external_file`; the
-/// page drawn twice, and after another page that reads the same files, gives the same result.
+/// The bytes read from an external file count against the content run's decode budget beside
+/// its decoded bytes. Of two external `/Contents` parts whose sum exceeds `Limits::decoded`,
+/// the second gives no data, with `pdf.external_file`; the page drawn twice, and after another
+/// page that reads the same files, gives the same result.
 #[test]
 fn external_parts_share_the_run_budget() {
     // Each file is 1200 bytes, read raw: read and decoded it takes 2400 of the 3000, and the
@@ -4520,9 +4520,9 @@ fn external_parts_share_the_run_budget() {
 
 #[test]
 fn external_stream_read_once_per_run() {
-    // Third diff review of S1-159, item 1. Each file is 1200 bytes, read raw: the first read takes
-    // 2400 of the 3000 (ruling 7), a repeat is answered from the run's cache and takes nothing,
-    // and the remainder is below a second file.
+    // Each file is 1200 bytes, read raw: the first read takes 2400 of the 3000 (ruling 7), a
+    // repeat is answered from the run's cache and takes nothing, and the remainder is below a
+    // second file.
     const BUDGET: usize = 3000;
     const PART: usize = 1200;
     let folder = std::env::temp_dir().join(format!(
@@ -4598,13 +4598,13 @@ fn external_stream_read_once_per_run() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
-/// Coordinator ruling 8 of S1-159 (third diff review, item 2): an external stream whose bytes
-/// read plus decoded overflow what the run has left gives no data, with `pdf.external_file`, and
-/// the page is drawn, as one over the remainder; one within it is drawn. The reviewer's raw 100,
-/// 150 and 260 MiB under the default 256 MiB fall in three bands: read and decoded within the
-/// remainder, read within it and decoded past it, read past it. At 40/3 bytes per MiB, so that
-/// 150 MiB is the 2000 bytes of the ruling, under a budget of 3000 they fall in the same bands
-/// and give drawn, skipped, skipped. The same for a `/Contents` part and a form.
+/// An external stream whose bytes read plus decoded overflow what the run has left gives no
+/// data, with `pdf.external_file`, and the page is drawn, as one over the remainder; one within
+/// it is drawn. At 40/3 bytes per MiB, so that 150 MiB is the 2000 bytes of the ruling, under a
+/// budget of 3000 they fall in the same bands and give drawn, skipped, skipped. The same for a
+/// `/Contents` part and a form.
+///
+///
 #[test]
 fn external_stream_over_the_run_budget_skipped() {
     const BUDGET: usize = 3000;
@@ -4676,10 +4676,10 @@ fn external_stream_over_the_run_budget_skipped() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
-/// Fourth diff review of S1-159, item 1: an external form is checked after a failed decode
-/// against what the run has left at the decode, after its `/Group /CS` profile was charged under
-/// the gs reading. A raw file within the budget but over what the profile left of it is skipped
-/// with `pdf.external_file` (ruling 8), and the page is drawn.
+/// An external form is checked after a failed decode against what the run has left at the
+/// decode, after its `/Group /CS` profile was charged under the gs reading. A raw file within
+/// the budget but over what the profile left of it is skipped with `pdf.external_file` (ruling
+/// 8), and the page is drawn.
 #[test]
 fn external_form_over_what_its_group_left_skipped() {
     const BUDGET: usize = 3000;
@@ -4736,8 +4736,8 @@ fn external_form_over_what_its_group_left_skipped() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
-/// Removes a test's temporary folder when the test ends, also when an assertion fails first
-/// (a rollback run of the S1-159 tests fails them on purpose).
+/// Removes a test's temporary folder when the test ends, also when an assertion fails
+/// first.
 struct Cleanup(std::path::PathBuf);
 
 impl Drop for Cleanup {
@@ -4746,11 +4746,11 @@ impl Drop for Cleanup {
     }
 }
 
-/// T3 of brief S1-171 P1 (D1, D2 (d), D4 (b); measure `s1171_twins`: `gs_stop` 0 for both): the
-/// drawn `pdf.gs_repair` notes of an own appearance, `ft_da_bad_c` (the `FreeText` arm of the
+/// The drawn `pdf.gs_repair` notes of an own appearance, `ft_da_bad_c` (the `FreeText` arm of the
 /// builder) and `lk_dash_num` (its `Link` arm), both through the drawing branch of the run, with
 /// the viewer appearances on, draw in the document opened with the gs reading and with its stop
 /// variant. Catches such a note left unmarked or refusing, which stops the page under the switch.
+///
 #[test]
 fn own_appearance_notes_never_stop() {
     for (case, body, text) in [
@@ -4806,12 +4806,12 @@ fn own_appearance_notes_never_stop() {
     }
 }
 
-/// T3 of brief S1-179 P1 (D1 (d), (e); measure `s1179_p1`, `k_b_num`, `k_b_short`): a `Link`
-/// with an appearance stream and `/Border 4` refuses with the [`GS_STOP`] tail under
+/// A `Link` with an appearance stream and `/Border 4` refuses with the [`GS_STOP`] tail under
 /// `Document::open_gs_reading_stop` and is drawn without it, with its note and no paint of its
-/// appearance; with `/Border [0 0]` it never stops and its appearance is painted; with
-/// `/Border 4` hidden by its `/OC` it is neither drawn nor noted (diff review P1, DR2). Catches the
-/// `/Border` marks lost between the model and the run, and the hidden stop noted.
+/// appearance; with `/Border [0 0]` it never stops and its appearance is painted; with `/Border 4`
+/// hidden by its `/OC` it is neither drawn nor noted. Catches the `/Border` marks lost between the
+/// model and the run, and the hidden stop noted.
+///
 #[test]
 fn link_appearance_border_marks_reach_the_run() {
     for (case, border, text, painted) in [
@@ -4877,8 +4877,8 @@ fn link_appearance_border_marks_reach_the_run() {
             }
         }
     }
-    // Diff review P1, DR2 (D1, review decision A3): `k_b_num` hidden by its `/OC` is not drawn
-    // and not noted, as a hidden `OwnView::Stop`: no `/OC` note, no stop, under the switch too.
+    // `k_b_num` hidden by its `/OC` is not drawn and not noted, as a hidden `OwnView::Stop`: no
+    // `/OC` note, no stop, under the switch too.
     let hidden = Page::new(b"0.2 0 0 0 k 0 0 200 200 re f", b"<< >>")
         .size(200)
         .page_extra(b" /Annots [5 0 R]")
@@ -4944,13 +4944,13 @@ fn link_appearance_border_marks_reach_the_run() {
     }
 }
 
-/// T3 of brief S1-179 P2 (D4; measures `s1179_p2`, `cut_k_*`, `s1179_p2b`, `cut_k_cnull`): on a
-/// page whose content gs ends at a fault in a text object (`0.5 0.5 rg`, measure `s1150_annots`),
-/// a print `Link` with an appearance stream and `/Border 4` (D1 (e)), `/Border null` (D1 (c)) or
-/// `/C null` cuts with no refusal under `Document::open_gs_reading_stop`: gs runs no appearance
-/// stream for it; with `/Border [0 0 4]` (D1 (a)) the page refuses with the [`GS_STOP`] tail.
-/// Catches the cut rule left unchanged, the (c) mark or the `/C` null one missing, the rule
-/// widened to (a), and the (e) note's own stop kept after the cut.
+/// On a page whose content gs ends at a fault in a text object (`0.5 0.5 rg`), a print `Link`
+/// with an appearance stream and `/Border 4` (D1 (e)), `/Border null` (D1 (c)) or `/C null` cuts
+/// with no refusal under `Document::open_gs_reading_stop`: gs runs no appearance stream for it;
+/// with `/Border [0 0 4]` (D1 (a)) the page refuses with the [`GS_STOP`] tail. Catches the cut
+/// rule left unchanged, the (c) mark or the `/C` null one missing, the rule widened to (a), and
+/// the (e) note's own stop kept after the cut.
+///
 #[test]
 fn link_appearance_after_a_cut_stops_where_gs_does() {
     const RG: &str = "too few operands for rg";
@@ -4985,11 +4985,11 @@ fn link_appearance_after_a_cut_stops_where_gs_does() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// T5 of brief S1-171 P2 (E1, E3, E8, E11; measure `s1171_p2_twins`, `gs_stop`): a drawing that
-/// ends in a stop (`sq_ic_c2`; `pp_page`, the open `Popup` whose source dictionary is the page,
-/// A65) refuses under `Document::open_gs_reading_stop` and is drawn without it; a wrong line
-/// ending `/IC` (`li_ic_c2`, A64) and the `Stamp` `/Draft` note (A66) never stop. Catches the stop
-/// after a drawing dropped, or the silent ending or the `Stamp` note marked strict.
+/// A drawing that ends in a stop (`sq_ic_c2`; `pp_page`, the open `Popup` whose source dictionary
+/// is the page, A65) refuses under `Document::open_gs_reading_stop` and is drawn without it; a
+/// wrong line ending `/IC` (`li_ic_c2`, A64) and the `Stamp` `/Draft` note (A66) never stop.
+/// Catches the stop after a drawing dropped, or the silent ending or the `Stamp` note marked
+/// strict.
 #[test]
 fn own_appearance_stops_after_the_drawing() {
     // `Some(true)`: stops under the switch; `Some(false)`: a drawn `pdf.gs_repair` note that never
@@ -5088,11 +5088,11 @@ fn content_note(outcome: &Outcome, text: &str) -> bool {
         .any(|note| note.code == "pdf.content" && note.text.contains(text))
 }
 
-/// P3h H2 of S1-252 (measure `p3h_review` `nchproc_cal`): an NChannel DeviceN whose `/Process
-/// /ColorSpace` is a CalRGB with a `/Gamma` of two numbers (Table 63) skips `cs` with the fault's
-/// note naming Table 71: the colour before stays, a stop under the switch. No table row has the
-/// broken CalRGB as the process space itself (the row reaches only the `/All` over it). Catches the
-/// check reached only through an inner `/All`, or the entry ignored as one that only informs.
+/// An NChannel DeviceN whose `/Process /ColorSpace` is a CalRGB with a `/Gamma` of two numbers
+/// (Table 63) skips `cs` with the fault's note naming Table 71: the colour before stays, a stop
+/// under the switch. No table row has the broken CalRGB as the process space itself (the row
+/// reaches only the `/All` over it). Catches the check reached only through an inner `/All`, or the
+/// entry ignored as one that only informs.
 #[test]
 fn process_space_with_a_broken_calrgb_skips_cs() {
     const FAULT: &str = "CalRGB: /Gamma is not made of three numbers";
@@ -5116,11 +5116,11 @@ fn process_space_with_a_broken_calrgb_skips_cs() {
     );
 }
 
-/// The diff review of P3h, ruling 2: the R2 note of an NChannel `/Process /ColorSpace` that is an
-/// ICCBased Lab profile (H6) follows the converter's reading of `/Range`: none for a stream
-/// without `/Range` (read with the profile's Lab range; the allowed twin `col.nchproc.icclab`) or
-/// with the Lab range, the note for a narrower one. Catches an absent `/Range` taken as Table 65's
-/// default 0…1.
+/// The R2 note of an NChannel `/Process /ColorSpace` that is an ICCBased Lab profile (H6) follows
+/// the converter's reading of `/Range`: none for a stream without `/Range` (read with the
+/// profile's Lab range; the allowed twin `col.nchproc.icclab`) or with the Lab range, the note for
+/// a narrower one. Catches an absent `/Range` taken as Table 65's default 0…1.
+///
 #[test]
 fn process_icc_lab_range_note_follows_the_converter() {
     // An ICC profile header (ICC.1:2010 §7.2): class at bytes 12–15, data colour space at 16–19,
@@ -5157,11 +5157,11 @@ fn process_icc_lab_range_note_follows_the_converter() {
     );
 }
 
-/// P3h H5 of S1-252 (measure `p3h_review` `icc_image`, `icc_idx`; `research/23` §4.5): an
-/// ICCBased stream without an ICC header and with `/Alternate /Pattern` is read as that Pattern
-/// space by the shared parse: an image in it is not drawn (Table 87; read by `/N` it would be a
-/// DeviceGray image), and as an Indexed base `cs` is skipped (the colour before stays, a stop
-/// under the switch). No table row has these sites. Catches a reading made only at `cs`.
+/// An ICCBased stream without an ICC header and with `/Alternate /Pattern` is read as that
+/// Pattern space by the shared parse: an image in it is not drawn (Table 87; read by `/N` it
+/// would be a DeviceGray image), and as an Indexed base `cs` is skipped (the colour before
+/// stays, a stop under the switch). No table row has these sites. Catches a reading made only
+/// at `cs`.
 #[test]
 fn icc_without_header_and_pattern_alternate_is_the_pattern_space() {
     const NOTE: &str = "ICCBased stream without an ICC profile header";
@@ -5197,12 +5197,12 @@ fn icc_without_header_and_pattern_alternate_is_the_pattern_space() {
     );
 }
 
-/// P3h H7 of S1-252 (ISO 32000-2 §8.6.8: "Unless painting an image mask, all image painting
-/// operators shall be ignored" in a `d1` glyph and in an uncoloured tiling pattern): an image in
-/// a cell of a PaintType 2 pattern, and in a form invoked from a `d1` glyph, is not drawn, with a
-/// `pdf.content` note naming §8.6.8; an image mask there is drawn. No table row has these: the
-/// row `img.where.glyph_d1_image` draws its image in the glyph itself. Catches the mode not
-/// carried into the invoked form, the cell taken apart from the glyph, a mask dropped too.
+/// An image in a cell of a PaintType 2 pattern, and in a form invoked from a `d1` glyph, is not
+/// drawn, with a `pdf.content` note naming §8.6.8; an image mask there is drawn. No table row has
+/// these: the row `img.where.glyph_d1_image` draws its image in the glyph itself. Catches the
+/// mode not carried into the invoked form, the cell taken apart from the glyph, a mask dropped
+/// too.
+///
 #[test]
 fn image_in_a_d1_glyph_or_an_uncoloured_cell_is_ignored() {
     const NOTE: &str = "(ISO 32000-2 §8.6.8";
@@ -5270,12 +5270,12 @@ fn image_in_a_d1_glyph_or_an_uncoloured_cell_is_ignored() {
     assert_eq!(got, want, "cell, glyph; image, then mask");
 }
 
-/// P3h H9 of S1-252 (D2, second branch; gs not measured): `sh` on a shading whose space is a
-/// Separation whose alternate is Indexed (ISO 32000-2 §8.6.6.4) takes only its object, with a
-/// `pdf.content` note naming the clause; the page is drawn, the fill after it too. No table row
-/// has it. The diff review of P3h, ruling 1: so does an H2 shape, an inner `/All` over a CalRGB
-/// with a two-number `/Gamma` (drawn before H2). Catches the page refused, the shading painted,
-/// the note without the clause.
+/// `sh` on a shading whose space is a Separation whose alternate is Indexed (ISO 32000-2
+/// §8.6.6.4) takes only its object, with a `pdf.content` note naming the clause; the page is
+/// drawn, the fill after it too. No table row has it. So does an H2 shape, an inner `/All` over
+/// a CalRGB with a two-number `/Gamma` (drawn before H2). Catches the page refused, the shading
+/// painted, the note without the clause.
+///
 #[test]
 fn sh_on_a_separation_over_indexed_takes_only_its_object() {
     let indexed = format!("[/Separation /Spot [/Indexed /DeviceCMYK 0 <00000000>] {F1_TEXT}]");
@@ -5311,11 +5311,11 @@ fn sh_on_a_separation_over_indexed_takes_only_its_object() {
     );
 }
 
-/// The diff review of P3h, ruling 1 (gs not measured): a shading pattern whose shading's space is
-/// an NChannel DeviceN with a `/Process /ColorSpace` that is a CalRGB with a two-number `/Gamma`
-/// (an H2 shape, drawn before H2) takes only its object: `scn` is skipped with a `pdf.content`
-/// note naming Table 71, the colour before stays (no fill with that pattern), the page is drawn,
-/// under the switch too. Catches the page refused (`ShadingRefusal::Other`), the pattern set.
+/// A shading pattern whose shading's space is an NChannel DeviceN with a `/Process /ColorSpace`
+/// that is a CalRGB with a two-number `/Gamma` (an H2 shape, drawn before H2) takes only its
+/// object: `scn` is skipped with a `pdf.content` note naming Table 71, the colour before stays
+/// (no fill with that pattern), the page is drawn, under the switch too. Catches the page refused
+/// (`ShadingRefusal::Other`), the pattern set.
 #[test]
 fn shading_pattern_over_a_broken_cal_process_space_takes_only_its_object() {
     let space = format!(
@@ -5354,13 +5354,13 @@ fn shading_pattern_over_a_broken_cal_process_space_takes_only_its_object() {
     );
 }
 
-/// S1-263 P1-2 (measures `p1` `scn_sep_idx_prior`, `p1f` `scn_lab_range_prior`): a good shading
-/// pattern, then `scn` of one whose shading space is a Separation over an Indexed alternate
-/// (8.6.6.4) or a Lab space with a two-number `/Range` (8.6.5.4), then a fill: gs skips the second
-/// `scn` with a warnings list and fills with the good pattern, never a stop. Read with and without
-/// the switch: the page is drawn, the fill takes the DeviceGray pattern, one `pdf.content` note
-/// naming the clause. Catches the colour before reset, a stop under the switch and a note kind
-/// against R7, which the table (no switch, no prior colour) does not see.
+/// A good shading pattern, then `scn` of one whose shading space is a Separation over an Indexed
+/// alternate (8.6.6.4) or a Lab space with a two-number `/Range` (8.6.5.4), then a fill: gs skips
+/// the second `scn` with a warnings list and fills with the good pattern, never a stop. Read with
+/// and without the switch: the page is drawn, the fill takes the DeviceGray pattern, one
+/// `pdf.content` note naming the clause. Catches the colour before reset, a stop under the switch
+/// and a note kind against R7, which the table (no switch, no prior colour) does not see.
+///
 #[test]
 fn pattern_refused_at_scn_keeps_the_colour_before() {
     let pattern =
@@ -5425,12 +5425,12 @@ fn pattern_refused_at_scn_keeps_the_colour_before() {
     assert_eq!(got, want, "each shape without, then with the switch");
 }
 
-/// Brief S1-263 P5-3 (measure `p5`, `jfrac`, `dash`, `gsint`, `d0out`, `tr9`): `j` fractional, a
-/// dash array with a negative element, `gs` of an ExtGState that is not a dictionary and `d0`
-/// outside a glyph procedure are skipped with a drawn note, and stop under the switch (`GS_STOP`);
-/// `Tr` 9 inside a text object is drawn under the switch too, the content cut there (`GS_CUT`:
-/// the show after it not painted). Catches the stop variant lost (an arm left on `repair`: no stop
-/// mark) and the cut missing.
+/// `j` fractional, a dash array with a negative element, `gs` of an ExtGState that is not a
+/// dictionary and `d0` outside a glyph procedure are skipped with a drawn note, and stop under the
+/// switch (`GS_STOP`); `Tr` 9 inside a text object is drawn under the switch too, the content cut
+/// there (`GS_CUT`: the show after it not painted). Catches the stop variant lost (an arm left on
+/// `repair`: no stop mark) and the cut missing.
+///
 #[test]
 fn p5_kinds_stop_where_gs_stops() {
     let stroke = |extra: &[u8]| {

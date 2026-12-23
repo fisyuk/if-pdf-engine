@@ -1,10 +1,10 @@
-//! Repair of the input (brief S1-61, P1, step 8): the table of expectations for all cases
-//! `measurements.md` §1, §5 and `tt_*` for the sets `off()`, `gs()` and `gs()` without the 'Choice'
-//! kinds.
 //! The builders are `ifpdf_cos::testing::broken::cases`; the gs column is the gs 10.08.0
-//! measurement (`measurements.md`), the differences from it are listed in `DIFFERS` with a reason.
-//! The volume cases of §1 are `volume_cases_read_like_gs`; determinism in different processes (R7,
-//! check (e)) is `cases_are_deterministic_across_processes`.
+//! measurement, the differences from it are listed in `DIFFERS` with a reason. The volume cases of
+//! §1 are `volume_cases_read_like_gs`; determinism in different processes (R7, check (e)) is
+//! `cases_are_deterministic_across_processes`.
+//!
+//!
+//!
 use std::collections::{BTreeMap, BTreeSet};
 
 use ifpdf_cos::filter::Work;
@@ -29,8 +29,8 @@ const TR: &str = "pdf.repair_truncated";
 const EO: &str = "pdf.repair_endobj";
 const BO: &str = "pdf.repair_body";
 const A32: &str = "pdf.repair_adler32";
-/// The end of a text that names a missing kind outside the `-dPDFSTOPONERROR` set (brief S1-255,
-/// I8).
+/// The end of a text that names a missing kind outside the `-dPDFSTOPONERROR` set.
+///
 const HINT: &str = "; the command line reads it with --repair and without -dPDFSTOPONERROR, and \
                     -sDEVICE=pdfwrite can then write a repaired copy: ifpdf --repair \
                     -sDEVICE=pdfwrite -o <copy.pdf> <file>";
@@ -45,7 +45,7 @@ const PK: &[&str] = &["C+Y", "K"];
 const K1: &[&str] = &["K"];
 const NONE: &[&str] = &[];
 /// Invalid adler32 under `off()`: the data is decompressed in full, decompression is an error; with
-/// the kind `adler32` it is read (S1-133 P1, D3).
+/// the kind `adler32` it is read.
 const BADSUM: &[&str] = &["C+Y (ошибка распаковки)", "M"];
 
 fn open(bytes: &[u8], repair: Repair) -> Result<File, Error> {
@@ -131,7 +131,7 @@ fn table() -> Vec<Row> {
         ("root_not_catalog", Some(tree), read(1, &[X, CAT], P), P),
         ("root_missing_obj", None, None, NONE),
         ("inc_ok", Some(PK), read(1, &[], PK), PK),
-        // S1-159, D7: the newest section is kept, only the numbers it does not list are scanned.
+        // The newest section is kept, only the numbers it does not list are scanned.
         ("inc_prev_bad", None, read(1, &[X], PK), PK),
         ("inc_prev_missing", None, read(1, &[X, D], PK), PK),
         ("inc_upd_bad", None, read(1, &[X, D], PK), PK),
@@ -422,7 +422,7 @@ fn table() -> Vec<Row> {
             read(1, &[TR], &["C+Y+K", "M"]),
             &["C+Y+K", "M"],
         ),
-        // S1-133 P1 (`cases::size_adler32`); gs pages measured as `sz_xs_cont`.
+        //
         (
             "xs_size_beyond",
             Some(&["C+Y", "no object"]),
@@ -435,8 +435,8 @@ fn table() -> Vec<Row> {
     ]
 }
 
-/// The cases where the `gs()` expectation is not the gs pages, and the reason (brief, 'Divergences
-/// from gs'; `measurements.md`, 'Part 1').
+/// The cases where the `gs()` expectation is not the gs pages, and the reason.
+///
 const DIFFERS: &[(&str, &str)] = &[
     (
         "cut_mid_obj4",
@@ -457,11 +457,11 @@ const DIFFERS: &[(&str, &str)] = &[
     ),
     (
         "ref_body_noentry",
-        "S1-194, D4: a body of a number at /Size with no entry is not an object, the reference reads null (ISO 32000-2, 7.3.10; `pdf.by_standard` at open); gs rebuilds the table and reads the body",
+        "a body of a number at /Size with no entry is not an object, the reference reads null (ISO 32000-2, 7.3.10; `pdf.by_standard` at open); gs rebuilds the table and reads the body",
     ),
     (
         "unterm_string",
-        "S1-95, R5: page 2 is an unreadable body at a correct entry (`body`), a page error by S1-61 R11; gs measured one page",
+        "page 2 is an unreadable body at a correct entry (`body`), a page error; gs measured one page",
     ),
     ("kids_cycle", "(b): the tree validates the model (R9, P2)"),
     ("page_no_type", "R9: the tree validates the model (P2)"),
@@ -575,8 +575,8 @@ fn cases_read_like_gs() {
         if let (Ok(file), Some((_, codes, _))) = (&opened, gs) {
             assert_eq!(file.repaired(), !codes.is_empty(), "{name}: repaired()");
         }
-        // The default set (S1-95, R1): a 'Choice' kind is needed — a refusal with its name; `body`
-        // or `objstm` — the refusal of off(); otherwise the same.
+        // The default set: a 'Choice' kind is needed — a refusal with its name; `body` or `objstm`
+        // — the refusal of off(); otherwise the same.
         let needs = gs
             .into_iter()
             .flat_map(|(_, codes, _)| codes.iter())
@@ -754,7 +754,7 @@ fn saved(bytes: &[u8]) -> String {
 /// different processes: a dependence of the order on the hash gives different lines. The cases are
 /// all from (a), (a′), `tt_*` and the volume ones. The SHA of the saved bytes is P2 (the write of
 /// the repaired file is there).
-/// The S1-95 and S1-107 builders pushed by [`cases_are_deterministic_across_processes`].
+///
 const EXTRA: usize = 9;
 
 #[test]
@@ -764,7 +764,7 @@ fn cases_are_deterministic_across_processes() {
         built.push(("big_noxref_50k", cases::big_noxref(50_000)));
         built.push(("big_noxref_200k", cases::big_noxref(200_000)));
         built.push(("many_dup_100k", cases::many_dup(100_000)));
-        // S1-95: the builders of the new kinds (U2, U5, U6); `EXTRA` counts them.
+        // The builders of the new kinds (U2, U5, U6); `EXTRA` counts them.
         built.push(("exp_bbox", cases::exp_bbox()));
         built.push(("body_gt", cases::body_gt()));
         built.push(("body_unterm", cases::body_unterm()));
@@ -777,7 +777,7 @@ fn cases_are_deterministic_across_processes() {
         ] {
             built.push((name, cases::objstm_filter(objstm, xref)));
         }
-        // S1-107: the lost set of a broken `/ObjStm` must not depend on the hash order.
+        // The lost set of a broken `/ObjStm` must not depend on the hash order.
         built.push(("os_brk_mid", cases::os_brk_mid()));
         for (name, bytes) in built {
             for (set, repair) in [("off", Repair::off()), ("gs", Repair::gs())] {
@@ -830,7 +830,7 @@ fn cases_are_deterministic_across_processes() {
     );
 }
 
-// S1-159 P1: the reading shapes of `s1159_gen.py` (`docs/tasks/S1-159/method`).
+// The reading shapes of `s1159_gen.py`.
 
 const CATALOG: &[u8] = b"<< /Type /Catalog /Pages 2 0 R >>";
 const PAGES: &[u8] = b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>";
@@ -978,7 +978,7 @@ fn content_file(entries: &[u8], data: &[u8]) -> Vec<u8> {
     ])
 }
 
-/// D1 of S1-159: `/Crypt` first, naming `/Identity` or no `/Name`, is dropped with its
+/// `/Crypt` first, naming `/Identity` or no `/Name`, is dropped with its
 /// `/DecodeParms` item (ISO 32000-2, 7.4.10, Table 26); a late or a named one refuses.
 #[test]
 fn crypt_identity_reads_by_the_standard() {
@@ -1021,8 +1021,8 @@ fn crypt_identity_reads_by_the_standard() {
     }
 }
 
-/// D3 of S1-159: with no `/Filter`, `/DecodeParms` is not read (Table 5), on a content stream, an
-/// `/ObjStm` and an xref stream; extra null items are read with `pdf.gs_reading`.
+/// With no `/Filter`, `/DecodeParms` is not read (Table 5), on a content stream, an `/ObjStm` and
+/// an xref stream; extra null items are read with `pdf.gs_reading`.
 #[test]
 fn decode_parms_without_filter_read_as_gs() {
     let parms = b"/DecodeParms << /Predictor 12 /Columns 4 >>";
@@ -1096,9 +1096,9 @@ fn decode_parms_without_filter_read_as_gs() {
     }
 }
 
-/// D5 of S1-159: an `/ObjStm` under a PNG predictor or `[/ASCIIHexDecode /FlateDecode]` whose
-/// deflate data fail after the last member reads with every set (`osb_png_bad`,
-/// `osb_chain_bad`); a break inside a row and the TIFF predictor refuse.
+/// An `/ObjStm` under a PNG predictor or `[/ASCIIHexDecode /FlateDecode]` whose deflate data
+/// fail after the last member reads with every set (`osb_png_bad`, `osb_chain_bad`); a break
+/// inside a row and the TIFF predictor refuse.
 #[test]
 fn broken_object_stream_under_a_predictor_or_chain() {
     let bad: Vec<u8> = [&[7u8][..], &[0xff; 16]].concat();
@@ -1214,8 +1214,8 @@ fn data_of(file: &File, num: u32) -> Vec<u8> {
     decoded(file, num).unwrap().0
 }
 
-/// D7 of S1-159: with a broken `/Prev` (+ 7) the sections read before it are kept by 7.5.6, only
-/// the numbers they do not list are scanned.
+/// With a broken `/Prev` (+ 7) the sections read before it are kept by 7.5.6, only the numbers
+/// they do not list are scanned.
 #[test]
 fn broken_prev_keeps_the_sections_read() {
     const SQUARE2: &[u8] = b"0 0 0 1 k 60 60 20 20 re f";
@@ -1327,11 +1327,11 @@ fn broken_prev_keeps_the_sections_read() {
     assert!(rebuilt.text.contains("rebuilt by scanning"), "{rebuilt:?}");
 }
 
-/// D7 of S1-159, coordinator ruling 10: a kept xref stream entry of type 2 whose object stream
-/// field does not fit a `u32` (`Raw::Beyond`, 2^32 + 6) reads as the same entry in a whole chain
-/// reads (S1-157 D3 (b)): the object is missing, not the member of the `/ObjStm` 6 of its low 32
-/// bits nor a scanned body, with the same `pdf.size` line and object stream where the kept `/Size`
-/// covers every number found. Field 6 on the same broken chain reads the member.
+/// A kept xref stream entry of type 2 whose object stream field does not fit a `u32`
+/// (`Raw::Beyond`, 2^32 + 6) reads as the same entry in a whole chain reads: the object is
+/// missing, not the member of the `/ObjStm` 6 of its low 32 bits nor a scanned body, with the same
+/// `pdf.size` line and object stream where the kept `/Size` covers every number found. Field 6 on
+/// the same broken chain reads the member.
 #[test]
 fn broken_prev_keeps_a_beyond_entry_as_the_chain_reads_it() {
     let objstm = stream_body(b"/Type /ObjStm /N 1 /First 4", b"7 0 (member) ");
@@ -1388,9 +1388,9 @@ fn broken_prev_keeps_a_beyond_entry_as_the_chain_reads_it() {
     );
 }
 
-/// D9 of S1-159: an `/ObjStm` whose deflate data break and lose only members after the break
-/// (`os_end_sp`) opens without the kind `objstm`; the first read of a lost member refuses naming
-/// the kind. With the kind a lost member is null, as before.
+/// An `/ObjStm` whose deflate data break and lose only members after the break (`os_end_sp`)
+/// opens without the kind `objstm`; the first read of a lost member refuses naming the kind.
+/// With the kind a lost member is null, as before.
 #[test]
 fn lost_members_refused_at_first_read() {
     let bad: Vec<u8> = [&[7u8][..], &[0xff; 16]].concat();
@@ -1440,9 +1440,9 @@ fn lost_members_refused_at_first_read() {
         assert!(file.get(ObjId::new(15, 0)).unwrap().is_none(), "{name}");
         assert!(repair_codes(&file).contains("pdf.repair_objstm"), "{name}");
     }
-    // Coordinator ruling 5 (1), the `osd_before` shape: a direct body of the lost member 15 and
-    // `startxref 0`. Without `objstm` the rebuild keeps the member against the direct body, and
-    // the read refuses naming `objstm`; with every kind the member reads null, as before.
+    // A direct body of the lost member 15 and `startxref 0`. Without `objstm` the rebuild keeps
+    // the member against the direct body, and the read refuses naming `objstm`; with every kind
+    // the member reads null, as before.
     let with_direct: Vec<(u32, Vec<u8>)> = direct
         .iter()
         .cloned()
@@ -1473,9 +1473,9 @@ fn lost_members_refused_at_first_read() {
     assert!(open(&pairs, Repair::off()).is_err());
 }
 
-/// D8 of S1-159: a stream with `/F` reads the named file by ISO 32000-2, 7.3.8.2, decoded by
-/// `/FFilter`; with external files off (brief S1-167), for a URL or a missing file `decode`
-/// refuses and the helper names the reason.
+/// A stream with `/F` reads the named file by ISO 32000-2, 7.3.8.2, decoded by `/FFilter`;
+/// with external files off, for a URL or a missing file `decode` refuses and the helper
+/// names the reason.
 #[test]
 fn external_stream_reads_the_named_file() {
     let folder = std::env::temp_dir().join(format!(
@@ -1570,7 +1570,7 @@ fn external_stream_reads_the_named_file() {
             assert_eq!(reason, Some(Err(expected)), "{shown}");
         }
     }
-    // `/F` that is no file specification (S1-309-P2): no data, never the bytes of the stream.
+    // `/F` that is no file specification: no data, never the bytes of the stream.
     let malformed = "not named: /F is not a file specification";
     for entries in [&b"/F /FlateDecode"[..], b"/F 7 /FFilter /FlateDecode"] {
         let shown = String::from_utf8_lossy(entries);
@@ -1591,10 +1591,10 @@ fn external_stream_reads_the_named_file() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
-/// Coordinator ruling 4 (2) (a) of S1-159: every component of an external file specification, after
-/// the 7.11.2 unescaping, is one plain name; one holding a separator is not a local file. On Windows
-/// a drive, a UNC prefix and an absolute specification are an absolute path (brief S1-167, I1:
-/// 7.11.2 names no volume for it), and a device name gives no data.
+/// Every component of an external file specification, after the 7.11.2 unescaping, is one plain
+/// name; one holding a separator is not a local file. On Windows a drive, a UNC prefix and an
+/// absolute specification are an absolute path (7.11.2 names no volume for it), and a device name
+/// gives no data.
 #[test]
 fn external_path_components_are_plain_names() {
     let folder = std::env::temp_dir().join(format!(
@@ -1640,9 +1640,9 @@ fn external_path_components_are_plain_names() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
-/// Coordinator ruling 4 (2) (b) and 6 (a) of S1-159: an external file is read through one handle
-/// that must be a regular file within `Limits::file_bytes`; a file over the limit and a folder give
-/// no data.
+/// An external file is read through one handle that must be a regular file within
+/// `Limits::file_bytes`; a file over the limit and a folder give no data.
+///
 #[test]
 fn external_file_is_a_regular_file_within_the_limit() {
     const LIMIT: usize = 4000;
@@ -1684,10 +1684,10 @@ fn external_file_is_a_regular_file_within_the_limit() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
-/// Coordinator ruling 5 (3) of S1-159: a FIFO named as the external file is refused before it is
-/// opened, so neither `decode` nor the helper blocks on it (Unix only: made by `mkfifo`), under
-/// `InFolder` and under `Anywhere` (brief S1-169, D4), each with its own guard: a read still
-/// waiting after 5 s fails the test, and a writer's open lets it return.
+/// A FIFO named as the external file is refused before it is opened, so neither `decode` nor the
+/// helper blocks on it (Unix only: made by `mkfifo`), under `InFolder` and under `Anywhere`,
+/// each with its own guard: a read still waiting after 5 s fails the test, and a writer's open
+/// lets it return.
 #[cfg(unix)]
 #[test]
 fn external_fifo_is_refused_unopened() {
@@ -1745,11 +1745,11 @@ fn external_fifo_is_refused_unopened() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
-/// Brief S1-167: an external file is read only from inside the folder of the
-/// input. An absolute specification, a `..` that would leave the folder and a symbolic link out of
-/// it are refused; a link that resolves inside, through any form of target, and a folder named
-/// through a link are read. Layout: `R/in` is the folder, `R/in/d.bin` and `R/in/sub/s.bin` hold
-/// the data, and `R/out.bin` holds the same bytes outside, so that a wrongful read would succeed.
+/// An external file is read only from inside the folder of the input. An absolute specification, a
+/// `..` that would leave the folder and a symbolic link out of it are refused; a link that
+/// resolves inside, through any form of target, and a folder named through a link are read.
+/// Layout: `R/in` is the folder, `R/in/d.bin` and `R/in/sub/s.bin` hold the data, and `R/out.bin`
+/// holds the same bytes outside, so that a wrongful read would succeed.
 #[test]
 fn external_files_stay_in_the_input_folder() {
     let root = std::env::temp_dir().join(format!(
@@ -1846,7 +1846,7 @@ fn external_files_stay_in_the_input_folder() {
             &opened("d.bin", ExternalFiles::InFolder(root.join("via"))),
         );
         // j: on macOS the folder named through the firmlink `/System/Volumes/Data`, where
-        // `realpath(3)` keeps the prefix and `F_GETPATH` drops it (measurements of S1-167).
+        // `realpath(3)` keeps the prefix and `F_GETPATH` drops it.
         #[cfg(target_os = "macos")]
         {
             let real = std::fs::canonicalize(&folder).unwrap();
@@ -1861,13 +1861,13 @@ fn external_files_stay_in_the_input_folder() {
     std::fs::remove_dir_all(&root).unwrap();
 }
 
-/// Brief S1-169: under the gs file-access keys an external file is read
-/// inside the folder of the input and also at the permitted paths (`Permitted`), or anywhere
-/// (`Anywhere`); a `..` is walked lexically from the folder (7.11.2.2), and the gate is the real
-/// path of the opened handle. Layout under `R`: `R/in` is the folder; `R/in/d.bin`, `R/out.bin`
-/// and `R/px/x.bin` hold the data; `R/p` and `R/in/sub` are empty folders; on Unix `R/in/out.lnk`
-/// links to `../out.bin`, `R/in/up` to `..` and `R/in/pxl` to `../px`. Each message names its
-/// row (K2 of the brief).
+/// Under the gs file-access keys an external file is read inside the folder of the input and also
+/// at the permitted paths (`Permitted`), or anywhere (`Anywhere`); a `..` is walked lexically
+/// from the folder (7.11.2.2), and the gate is the real path of the opened handle. Layout under
+/// `R`: `R/in` is the folder; `R/in/d.bin`, `R/out.bin` and `R/px/x.bin` hold the data; `R/p` and
+/// `R/in/sub` are empty folders; on Unix `R/in/out.lnk` links to `../out.bin`, `R/in/up` to `..`
+/// and `R/in/pxl` to `../px`. Each message names its row.
+///
 #[test]
 fn external_files_under_the_gs_file_access_keys() {
     let root = std::env::temp_dir().join(format!(
@@ -2006,7 +2006,7 @@ fn external_files_under_the_gs_file_access_keys() {
         read("u", &opened(up, permitted(f(), &[(&link, true)])));
     }
     // v: on macOS a permit named through the firmlink `/System/Volumes/Data`, where
-    // `realpath(3)` keeps the prefix and `F_GETPATH` drops it (measurements of S1-167).
+    // `realpath(3)` keeps the prefix and `F_GETPATH` drops it.
     #[cfg(target_os = "macos")]
     {
         let real = std::fs::canonicalize(&root).unwrap();
@@ -2040,8 +2040,8 @@ fn external_files_under_the_gs_file_access_keys() {
     std::fs::remove_dir_all(&root).unwrap();
 }
 
-/// Removes a test's temporary folder when the test ends, also when an assertion fails first
-/// (a rollback run of the S1-159 tests fails them on purpose).
+/// Removes a test's temporary folder when the test ends, also when an assertion fails
+/// first.
 struct Cleanup(std::path::PathBuf);
 
 impl Drop for Cleanup {

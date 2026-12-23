@@ -1,7 +1,7 @@
-//! The page edit handle (brief S1-26, R2, R9, R12, R13, R15): one `Store` transaction and the open
-//! view from before it for reading. The page containers (`/Contents`, `/Annots`, `/Resources` and
-//! the category subdictionaries) are written by the edit into the page's own dictionary as a direct
-//! object: an indirect or inherited container is copied, the former object is not touched (R9).
+//! The page edit handle: one `Store` transaction and the open view from before it for reading. The
+//! page containers (`/Contents`, `/Annots`, `/Resources` and the category subdictionaries) are
+//! written by the edit into the page's own dictionary as a direct object: an indirect or inherited
+//! container is copied, the former object is not touched (R9).
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -105,8 +105,8 @@ fn malformed(object: Option<ObjId>, message: impl Into<String>) -> Error {
     }
 }
 
-/// The object by the reference `id` past a reference chain (ISO 32000-2 §7.3.10; S1-180 D3): the
-/// end's number and its object, `None` for an undefined one; a chain that loops refuses, naming
+/// The object by the reference `id` past a reference chain (ISO 32000-2 §7.3.10): the end's
+/// number and its object, `None` for an undefined one; a chain that loops refuses, naming
 /// `what`. `ends` is the memo of one read: the edits of the transaction may change a chain.
 fn reach(
     store: &Store,
@@ -117,8 +117,8 @@ fn reach(
     reach_in(store, ends, id, Some(id), what)
 }
 
-/// A value by reference (not a stream), a reference chain to its end (§7.3.10; S1-180 D3); a
-/// direct one — as is; `null` and a missing one — `None`; a chain that loops refuses, naming `what`.
+/// A value by reference (not a stream), a reference chain to its end (§7.3.10); a direct one — as
+/// is; `null` and a missing one — `None`; a chain that loops refuses, naming `what`.
 fn resolve(
     store: &Store,
     ends: &Ends,
@@ -199,7 +199,7 @@ fn array_value(
     }
 }
 
-/// The dictionary of the object `id`, a reference chain to its end (§7.3.10; S1-180 D3).
+/// The dictionary of the object `id`, a reference chain to its end (§7.3.10).
 fn dict_in(store: &Store, ends: &Ends, id: ObjId) -> Result<Dict, Error> {
     Ok(dict_at(store, ends, id)?.1)
 }
@@ -237,8 +237,8 @@ fn free(entries: &Dict, avoid: &BTreeSet<Name>, name: &Name) -> bool {
     !entries.contains_key(name.as_bytes()) && !avoid.contains(name)
 }
 
-/// A free resource name `pdfeN` for the category `entries` (ISO 32000-2 §7.8.3; S1-26 R12): a name
-/// neither among the keys of `entries` nor in `avoid`.
+/// A free resource name `pdfeN` for the category `entries` (ISO 32000-2 §7.8.3): a name neither
+/// among the keys of `entries` nor in `avoid`.
 ///
 /// It is `pdfe` + ([`largest_pdfe`] over the keys and `avoid`) + 1, if neither holds it. On a
 /// counter overflow (the name `/pdfe18446744073709551615`) or a taken name, it is the smallest free
@@ -507,7 +507,7 @@ impl<'a> PageEdit<'a> {
         let dict = dict_in(store, ends, id)?;
         match dict.get(b"Contents") {
             None => Ok(Vec::new()),
-            // A reference chain to its end (§7.3.10; S1-180 D3): the stream there is the part.
+            // A reference chain to its end (§7.3.10): the stream there is the part.
             Some(Object::Ref(target)) => {
                 let (end, parsed) = reach(store, ends, *target, "/Contents")?;
                 match parsed.as_deref().map(|parsed| &parsed.body) {
@@ -590,12 +590,12 @@ impl<'a> PageEdit<'a> {
         Ok(name)
     }
 
-    /// Many page resources in one edit (brief S1-57, ruling on D3): the result is as of
-    /// [`PageEdit::add_resource`] for each item in order (the same names, the same dictionaries,
-    /// the same key order), but `/Resources` is read once and the page dictionary is written once.
-    /// An equal reference value is looked up by object number, the next `pdfeN` — from the largest
-    /// used one without enumeration: the time is by the number of items and the size of categories,
-    /// not their product. The `hint` of all items is checked before the page is read.
+    /// Many page resources in one edit: the result is as of [`PageEdit::add_resource`] for each
+    /// item in order (the same names, the same dictionaries, the same key order), but `/Resources`
+    /// is read once and the page dictionary is written once. An equal reference value is looked up
+    /// by object number, the next `pdfeN` — from the largest used one without enumeration: the time
+    /// is by the number of items and the size of categories, not their product. The `hint` of all
+    /// items is checked before the page is read.
     pub fn add_resources(
         &mut self,
         page: usize,
@@ -662,11 +662,11 @@ impl<'a> PageEdit<'a> {
         Ok(annot)
     }
 
-    /// A new page `/Annots` in one call (brief S1-57, P1 step 2): a direct array `items` in the
-    /// page dictionary (R9; the previous indirect array is not touched), an empty one — the key is
-    /// removed. Items are written as given: what is not an annotation, the caller carries over as
-    /// it was. Annotation objects are not freed; the page dictionary is written only if it changed.
-    /// The time is by the length of `items`, without searching `/Annots`.
+    /// A new page `/Annots` in one call: a direct array `items` in the page dictionary (R9; the
+    /// previous indirect array is not touched), an empty one — the key is removed. Items are
+    /// written as given: what is not an annotation, the caller carries over as it was. Annotation
+    /// objects are not freed; the page dictionary is written only if it changed. The time is by the
+    /// length of `items`, without searching `/Annots`.
     pub fn set_annots(&mut self, page: usize, items: Vec<Object>) -> Result<(), Error> {
         let id = self.page_id(page)?;
         let before = dict_in(self.batch.store(), self.batch.ends(), id)?;
@@ -798,7 +798,7 @@ impl<'a> PageEdit<'a> {
             }
             let store = self.batch.store();
             let ends = self.batch.ends();
-            // A form by a reference chain: the stream at its end is touched (S1-180 D3).
+            // A form by a reference chain: the stream at its end is touched.
             let what = format!("form {}", number(form));
             let (end, parsed) = reach(store, ends, form, &what)?;
             let stream_dict = match parsed.as_deref().map(|parsed| &parsed.body) {
@@ -854,7 +854,7 @@ impl<'a> PageEdit<'a> {
             None => None,
             Some(_) => return Err(malformed(Some(root), "trailer /Info is not a reference")),
         };
-        // `/Info` by a reference chain: the dictionary at its end is written (S1-180 D3).
+        // `/Info` by a reference chain: the dictionary at its end is written.
         let (info, before) = match info {
             Some(id) => {
                 let (end, dict) = dict_at(store, ends, id)?;

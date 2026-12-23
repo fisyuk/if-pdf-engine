@@ -1,5 +1,5 @@
-//! `Page::gs_box` (brief S1-14, R15): the box numbers and `/UserUnit` as Ghostscript reads them —
-//! the same as `Real::gs` of each number; the former methods — exact numbers.
+//! `Page::gs_box`: the box numbers and `/UserUnit` as Ghostscript reads them — the same as
+//! `Real::gs` of each number; the former methods — exact numbers.
 mod common;
 
 use common::{open, single};

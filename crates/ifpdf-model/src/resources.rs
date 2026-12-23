@@ -55,9 +55,9 @@ impl<'a> Resources<'a> {
     }
 
     /// The holder's own `/Resources`: a form stream or `/AP`, a Type 3 font dictionary. No
-    /// `/Resources`, `null` and a reference to a missing object — `None` (§7.3.7, §7.3.10; S1-95
-    /// P2, B1); a non-dictionary — a refusal.
-    /// Inheritance of page resources by a form (§7.8.3) is an interpreter policy.
+    /// `/Resources`, `null` and a reference to a missing object — `None` (§7.3.7, §7.3.10); a
+    /// non-dictionary — a refusal. Inheritance of page resources by a form (§7.8.3) is an
+    /// interpreter policy.
     pub fn of(doc: &'a Document, holder: &Value) -> Result<Read<Option<Resources<'a>>>, Error> {
         let file = &doc.store;
         let mut reader = doc.reader();
@@ -101,7 +101,7 @@ impl<'a> Resources<'a> {
     /// `Some` — the resource dictionary is itself an indirect object (a reference in the file),
     /// then the number equals [`Resources::holder`]. `None` — a direct dictionary in the holder and
     /// empty resources. By it the run tells a dictionary read as a whole from a direct value in a
-    /// foreign object (brief S1-31, R3).
+    /// foreign object.
     pub fn id(&self) -> Option<ObjId> {
         self.dict.as_ref().and_then(Value::id)
     }
@@ -121,7 +121,7 @@ impl<'a> Resources<'a> {
     }
 
     /// A category sub-dictionary: direct or by reference; a non-dictionary — a refusal. The caller
-    /// holds it and looks up names without re-reading the sub-dictionary (brief S1-12, item 11).
+    /// holds it and looks up names without re-reading the sub-dictionary.
     pub fn category(
         &self,
         category: Category,
@@ -138,7 +138,7 @@ impl<'a> Resources<'a> {
     }
 
     /// A category sub-dictionary: direct or by reference; `null` and a reference to a missing
-    /// object — `None` (S1-95 P2, B2); a non-dictionary — a refusal.
+    /// object — `None`; a non-dictionary — a refusal.
     fn sub(&self, reader: &mut Reader<'_>, category: Category) -> Result<Option<Value>, Error> {
         let Some(dict) = &self.dict else {
             return Ok(None);
@@ -167,7 +167,7 @@ impl<'a> Resources<'a> {
 
     /// The resource `name` with the value `object` from the sub-dictionary `sub`: a reference is
     /// dereferenced, a direct value is a path inside the holder. `null` and a reference to a
-    /// missing object — `None`: the name is not defined (§7.3.7, §7.3.10; S1-95 P2, B3).
+    /// missing object — `None`: the name is not defined (§7.3.7, §7.3.10).
     fn resolve(
         &self,
         reader: &mut Reader<'_>,
@@ -179,7 +179,7 @@ impl<'a> Resources<'a> {
         let key = category.key();
         let place = Some(sub.holder());
         let found = match object.as_ref_id() {
-            // Past a reference chain (S1-131 D1); one that loops refuses (D4).
+            // Past a reference chain; one that loops refuses (D4).
             Some(target) => match reader.reference(target, place, &format!("resource /{key}"))? {
                 Got::Found(found) => found,
                 Got::Missing(end) => {
@@ -207,7 +207,7 @@ impl<'a> Resources<'a> {
     }
 
     /// All category resources in file order: one pass over the pairs of the sub-dictionary. A
-    /// repeated name does not occur in it: `ifpdf-cos` keeps the first value (S1-10).
+    /// repeated name does not occur in it: `ifpdf-cos` keeps the first value.
     pub fn entries(&self, category: Category) -> Result<Read<Vec<(Name, Value)>>, Error> {
         let mut reader = self.doc.reader();
         let mut entries = Vec::new();
@@ -237,8 +237,8 @@ impl<'a> Resources<'a> {
         sub: &Value,
     ) -> Result<Vec<(Name, Value)>, Error> {
         let mut entries: Vec<(Name, Value)> = Vec::new();
-        // A resource by number — once per call (brief S1-32, R1, place 5): a repeat is its own name
-        // and a clone of the value.
+        // A resource by number — once per call: a repeat is its own name and a clone of the value.
+        //
         let mut known: BTreeMap<ObjId, usize> = BTreeMap::new();
         if let Some(dict) = sub.dict() {
             for (name, object) in dict.iter() {
@@ -265,9 +265,9 @@ impl<'a> Resources<'a> {
     }
 }
 
-/// The sub-dictionary of one resource category (brief S1-12, item 11): read once, a name lookup
-/// does not re-read it. The rules and texts are as in [`Resources::lookup`] and
-/// [`Resources::entries`].
+/// The sub-dictionary of one resource category: read once, a name lookup does not re-read it.
+/// The rules and texts are as in [`Resources::lookup`] and [`Resources::entries`].
+///
 #[derive(Clone, Debug)]
 pub struct ResourceCategory<'a> {
     resources: Resources<'a>,

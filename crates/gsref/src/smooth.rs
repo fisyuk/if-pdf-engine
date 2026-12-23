@@ -1,33 +1,33 @@
-//! Class 'smooth colour' (brief S1-19, R12; Contract item 1).
+//! Class 'smooth colour' (Contract item 1).
 //!
 //! The side gives a mask M: per pixel — a source of 'smooth colour' or nothing. Inside M for each
 //! unit: |Δ| = 0 — 'equal'; 1 ≤ |Δ| ≤ the threshold of the source for the bit depth of the raster —
 //! 'smooth colour'; greater — 'above the threshold'. Pixels above the threshold are candidates of
-//! the tolerance (Ilya's decisions 2026-11-28, variant (B), and 2026-11-29, variants (A) and (1)).
-//! A blob is an 8-connected set of candidates of one source in one unit. Blobs of not more than
-//! [`Thresholds::smooth_spot`] pixels (single ones and pairs) go into the tolerance; if there is a
-//! larger blob, all candidates of the source in the unit are 'real'. Then the share: more than one
-//! candidate per [`Thresholds::smooth_per`] pixels of M of the source in the unit — also all are
-//! 'real'; otherwise they are 'smooth colour'. A pixel outside M is never a candidate (except a
-//! 'crack' below) — its own class judges it. There is no rounding, shift, sign test, and no marks
-//! 'systematic rounding' and '16 bit' inside M; there is no erosion. 'Smooth colour' is accepted as
-//! rounding: the result is 'match within tolerance'.
+//! the tolerance. A blob is an 8-connected set of candidates of one source in one unit. Blobs of
+//! not more than [`Thresholds::smooth_spot`] pixels (single ones and pairs) go into the tolerance;
+//! if there is a larger blob, all candidates of the source in the unit are 'real'. Then the share:
+//! more than one candidate per [`Thresholds::smooth_per`] pixels of M of the source in the unit —
+//! also all are 'real'; otherwise they are 'smooth colour'. A pixel outside M is never a candidate
+//! (except a 'crack' below) — its own class judges it. There is no rounding, shift, sign test, and
+//! no marks 'systematic rounding' and '16 bit' inside M; there is no erosion. 'Smooth colour' is
+//! accepted as rounding: the result is 'match within tolerance'.
 //!
-//! The edge of M of patches ([`Source::Patch`], types 6–7; Ilya's decision 2026-11-28, variant
-//! (1)): pixels whose window of the shift radius has both an M pixel and a pixel outside M. On the
-//! edge a pixel that a 'shift' explains is an 'edge shift': it does not go into the sign test
-//! (groups, page skew, 'scattered skew'); inside M before that — only above the threshold. What an
-//! exact 'shift' did not explain is a 'smooth shift' (coordinator's decision 2026-11-28 on (B) and
-//! (1)): A(i) has in the window of B and B(i) has in the window of A a sample that differs by not
+//!
+//! The edge of M of patches ([`Source::Patch`], types 6–7): pixels whose window of the shift radius
+//! has both an M pixel and a pixel outside M. On the edge a pixel that a 'shift' explains is an
+//! 'edge shift': it does not go into the sign test (groups, page skew, 'scattered skew'); inside M
+//! before that — only above the threshold. What an exact 'shift' did not explain is a 'smooth
+//! shift': A(i) has in the window of B and B(i) has in the window of A a sample that differs by not
 //! more than the threshold T of the same bit depth; also without a sign test, counted separately. A
-//! 'crack' of the side (coordinator's decisions 2026-11-28 on (1) and on the diff review of part
-//! 1b): a pixel outside M both of whose neighbours in one of the four directions are in the M of
-//! patches (a gap of exactly 1 pixel), and the sample of the reference is explained by the
-//! neighbour of the side from the M of patches (not more than T). 'Cracks' are also candidates of
-//! the tolerance of their source, under the same rule of blobs and share: a crack and a
-//! neighbouring pixel above the threshold are one blob; in the tolerance — 'match within tolerance'
-//! without a sign test, counted separately. Outside M — the earlier classes. No mask — the result
-//! is the same as for [`compare`](crate::compare).
+//! 'crack' of the side: a pixel outside M both of whose neighbours in one of the four directions
+//! are in the M of patches (a gap of exactly 1 pixel), and the sample of the reference is explained
+//! by the neighbour of the side from the M of patches (not more than T). 'Cracks' are also
+//! candidates of the tolerance of their source, under the same rule of blobs and share: a crack and
+//! a neighbouring pixel above the threshold are one blob; in the tolerance — 'match within
+//! tolerance' without a sign test, counted separately. Outside M — the earlier classes. No mask —
+//! the result is the same as for [`compare`](crate::compare).
+//!
+//!
 use std::collections::BTreeMap;
 
 use crate::classes::{self, Thresholds, UnitResults};
@@ -37,12 +37,12 @@ use crate::{Bits, Rendered};
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub enum Source {
-    /// Shading of types 1, 4, 5 (S1-19).
+    /// Shading of types 1, 4, 5.
     Shade,
-    /// Patch shading of types 6, 7 (S1-19): the edge of M — by 'shift' without a sign test.
+    /// Patch shading of types 6, 7: the edge of M — by 'shift' without a sign test.
     Patch,
-    /// The `/Interpolate` filter of an image (brief S1-17, R9, R14): the filter gave the last pixel
-    /// value; the smoothing enlargement of the mask by the nearest neighbour is not part of M.
+    /// The `/Interpolate` filter of an image: the filter gave the last pixel value; the smoothing
+    /// enlargement of the mask by the nearest neighbour is not part of M.
     Interpolate,
 }
 
@@ -95,23 +95,23 @@ impl Levels {
     }
 }
 
-/// T of shadings — Ilya's decision 2026-11-28, variant (B): 13 is the largest |Δ| of types 1, 4, 5
-/// in the measurement of step 0 'gs against gs' (`docs/tasks/S1-19/measurements.md`, §2,
-/// '**Threshold.**').
+/// T of shadings — the maintainer's decision 2026-11-28, variant (B): 13 is the largest |Δ| of
+/// types 1, 4, 5 in the measurement of step 0 'gs against gs'.
+///
 pub const SMOOTH_SHADE: u32 = 13;
 
 /// Tolerance of shadings — the same decision: not more than 1 pixel above the threshold per 10 000
 /// pixels of M.
 pub const SMOOTH_SHADE_PER: u64 = 10_000;
 
-/// Blob of shadings in the tolerance — Ilya's decisions 2026-11-29, variants (A) and (1): a
-/// connected set of candidates of up to 2 pixels goes into the tolerance, from 3 — an error. 2 is
-/// the largest blob in the measurement 'gs against gs' (`docs/tasks/S1-19/measurements.md`, §7).
+/// Blob of shadings in the tolerance — the maintainer's decisions 2026-11-29, variants (A) and
+/// (1): a connected set of candidates of up to 2 pixels goes into the tolerance, from 3 — an
+/// error. 2 is the largest blob in the measurement 'gs against gs'.
 pub const SMOOTH_SHADE_SPOT: u64 = 2;
-/// Interpolation threshold (brief S1-17, R9 variant (A), R14; before Ilya's decision — variant
-/// (A)): 8 bit — 0 (the filter is exact by `research/24` §4.4), 16 bit — 2 (the K-curve path of
-/// DeviceGray on `psdcmyk16`, §4.4 'Check'). No tolerance (Ilya's decision on S1-17 (A): a
-/// threshold without tolerance; [`Thresholds::smooth_per`] is 0).
+/// Interpolation threshold: 8 bit — 0, 16 bit — 2 (the K-curve path of DeviceGray on
+/// `psdcmyk16`, §4.4 'Check'). No tolerance (a threshold without tolerance;
+/// [`Thresholds::smooth_per`] is 0).
+///
 pub const INTERPOLATE: Levels = Levels {
     eight: 0,
     sixteen: 2,
@@ -178,7 +178,7 @@ pub struct SmoothStats {
     /// blob larger than [`Thresholds::smooth_spot`] or there are more of them than the tolerance.
     pub over: bool,
     /// Blobs: 8-connected sets of 2 or more candidates of the tolerance of this source, including
-    /// those in the tolerance (Ilya's decisions 2026-11-29, (A) and (1)).
+    /// those in the tolerance.
     pub spots: u64,
     /// Pixels in the largest connected set of candidates (a single one is 1). 0 — there are no
     /// candidates or blobs were not searched: the result of the source is decided by the share (no

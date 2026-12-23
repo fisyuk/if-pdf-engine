@@ -1,9 +1,9 @@
 //! Traversal of the objects reachable from a page or an annotation, and the ISO 15930-4 §6.16
-//! transparency keys in them (brief S1-59, P1a, step 3; T2): for `ExtGState` — `/CA`, `/ca` not 1,
-//! `/BM` neither `Normal` nor `Compatible`, `/SMask` not `/None`; for an image — `/SMask` not
-//! `/None`, `SMaskInData` not 0 of a JPX (the key has no meaning for another filter, ISO 32000-2
-//! Table 87); for a form — `/Group` with `/S /Transparency`; for an annotation
-//! dictionary — `/CA`, `/ca`, `/BM` (ISO 32000-2 Table 166).
+//! transparency keys in them (T2): for `ExtGState` — `/CA`, `/ca` not 1, `/BM` neither `Normal`
+//! nor `Compatible`, `/SMask` not `/None`; for an image — `/SMask` not `/None`, `SMaskInData` not
+//! 0 of a JPX (the key has no meaning for another filter, ISO 32000-2 Table 87); for a form —
+//! `/Group` with `/S /Transparency`; for an annotation dictionary — `/CA`, `/ca`, `/BM` (ISO
+//! 32000-2 Table 166).
 //!
 //! The traversal covers the resources (`/ExtGState`, `/XObject`, `/Pattern`, `/Font`) in depth:
 //! forms and their resources, patterns (tiling — `/Resources`, shading pattern — `/ExtGState`,
@@ -13,8 +13,8 @@
 //! renderer does not draw (T10): a stream is transparent if the traversal finds at least one edit
 //! in it.
 //!
-//! Every value is read at the end of its references ([`crate::read`], S1-246), and an edit stands in
-//! the dictionary that names it: the object a reference leads to is not touched, others may use it.
+//! Every value is read at the end of its references ([`crate::read`]), and an edit stands in the
+//! dictionary that names it: the object a reference leads to is not touched, others may use it.
 //!
 //! An edit is a place (the holder — an indirect object, the path to a direct value in it), a key
 //! and a new value; the object is edited in place, the number stays. No recursion: a work queue,
@@ -213,7 +213,7 @@ impl<'d> Walker<'d> {
         Ok(())
     }
 
-    /// The refusal text on the limit: which count is exhausted (diff review of P1a, M5).
+    /// The refusal text on the limit: which count is exhausted.
     fn exhausted(&self) -> String {
         let what = if self.first_only {
             "'by presence' judgement of appearance streams"
@@ -259,7 +259,7 @@ impl<'d> Walker<'d> {
     }
 
     /// The `/Font [font size]` font of a state (Table 57; an array direct or by reference): the
-    /// first element without copying the array (diff review of P1a, S1 (v)).
+    /// first element without copying the array.
     fn font_of(&self, value: &Object) -> Result<Option<ObjId>, Error> {
         let font = held(self.doc, Some(value))?;
         Ok(match font.as_ref().and_then(Held::object) {
@@ -269,7 +269,7 @@ impl<'d> Walker<'d> {
     }
 
     /// The `/Group` of a form with `/S /Transparency` (a dictionary direct or by reference): only
-    /// `/S`, without copying the dictionary (diff review of P1a, S1 (v)).
+    /// `/S`, without copying the dictionary.
     fn transparency_group(&self, value: Option<&Object>) -> Result<bool, Error> {
         let Some(group) = held(self.doc, value)? else {
             return Ok(false);
@@ -473,8 +473,8 @@ pub(crate) fn alpha_blend(
 
 /// The `/AP` streams (`/N`, `/R`, `/D`; a stream or a state dictionary) in order, without repeats,
 /// and the number of elements viewed (the `/AP` dictionary — 1, a state dictionary — its pairs): it
-/// goes into the count of the caller's limit (diff review of P1a, S1 (b)). Dictionaries are not
-/// copied.
+/// goes into the count of the caller's limit. Dictionaries are not copied.
+///
 pub(crate) fn appearance_streams(
     doc: &Document,
     ap: &Object,
@@ -593,7 +593,7 @@ fn apply_dict(dict: &mut Dict, path: &[Step], change: &Change) -> bool {
         Some((Step::Key(name), rest)) => {
             // The value is taken without a copy (for the time of the edit in its place — `null`)
             // and returned to the same place: a copy of an intermediate value per edit would cost k
-            // × n (repeated review of P1a, N1).
+            // × n.
             if !dict.contains_key(name) {
                 return false;
             }

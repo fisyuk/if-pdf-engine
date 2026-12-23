@@ -1,5 +1,5 @@
-# S1-30, шаг 0: набор masks16 в нотации §15 и ответ gs 10.08.0 (psdcmyk16, 72 dpi, рецепт
-# gsref, профили gsref.txt). Пишет docs/tasks/S1-30/method/s130_sets.py.
+# набор masks16 в нотации §15 и ответ gs 10.08.0 (psdcmyk16, 72 dpi, рецепт gsref,
+# профили gsref.txt).
 # набор	зерно	вариант	сцена	краска C M Y K [A B] (0…65535)
 masks16	30501	gray	f(cmyk[255 255 143 255]); s[f(G[215]); f(G[73], Multiply); TR id]; f(K)	46775 46775 26230 65535
 masks16	30501	gray	f(cmyk[255 133 255 128]); s[f(G[7]); g[f(G[1], ca 0.61); f(G[66], Multiply); ¬I]]; f(C)	65535 30709 58879 29555

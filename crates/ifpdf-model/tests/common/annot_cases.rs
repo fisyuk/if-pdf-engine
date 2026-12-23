@@ -1,4 +1,4 @@
-//! The tables '`/Contents`', '`/Annots`' and 'Annotation display in print' of the brief.
+//
 use ifpdf_model::Document;
 
 use super::Step as S;
@@ -378,8 +378,8 @@ pub fn annots() -> Vec<Case> {
     ]
 }
 
-/// A 'Pokaz' row: annotation 5 with the keys `keys`; `printed` is the model's expectation, `ink`
-/// — Ghostscript by the brief.
+//
+//
 fn shown(
     name: &'static str,
     keys: &str,
@@ -429,7 +429,7 @@ const ANNOTS: &[(S, &str)] = &[(S::Annots, "pdf.annots")];
 const READING: &[(S, &str)] = &[(S::Annots, "pdf.gs_reading")];
 const BY_STANDARD: &[(S, &str)] = &[(S::Annots, "pdf.by_standard")];
 const ANNOTS_LIMIT: &[(S, &str)] = &[(S::Annots, "pdf.annots"), (S::Annots, "pdf.gs_limit")];
-// Brief S1-21, R2: a printable annotation with the NoZoom bit — also `pdf.gs_reading`.
+// A printable annotation with the NoZoom bit — also `pdf.gs_reading`.
 const ANNOTS_ZOOM: &[(S, &str)] = &[(S::Annots, "pdf.annots"), (S::Annots, "pdf.gs_reading")];
 const ANNOTS_LIMIT_ZOOM: &[(S, &str)] = &[
     (S::Annots, "pdf.annots"),
@@ -506,7 +506,7 @@ pub fn printing() -> Vec<Case> {
         ),
         shown("popup_0", "/Subtype /Popup /F 0", false, false, NONE),
         shown("popup_print", "/Subtype /Popup /F 4", false, false, NONE),
-        // Brief S1-21, R2: 3D without Print is not printed (Table 165); gs prints.
+        // 3D without Print is not printed (Table 165); gs prints.
         shown("3D_0", "/Subtype /3D /F 0", false, true, BY_STANDARD),
         shown("3D_4", "/Subtype /3D /F 4", true, true, NONE),
         shown("3d_32", "/Subtype /3D /F 32", false, true, BY_STANDARD),
@@ -535,8 +535,8 @@ pub fn printing() -> Vec<Case> {
             false,
             NONE,
         ));
-        // Brief S1-179, D1 (a): a `Link` with an appearance and no `/Border` is drawn by the
-        // standard, the appearance only (ISO 32000-2 §12.5.5); gs strokes the border first.
+        // A `Link` with an appearance and no `/Border` is drawn by the standard, the
+        // appearance only (ISO 32000-2 §12.5.5); gs strokes the border first.
         cases.push(shown(
             print,
             &format!("/Subtype /{subtype} /F 4"),
@@ -769,8 +769,8 @@ enum Shown {
     Empty,
 }
 
-/// A 'Otbor' row (brief S1-21, R2): annotation 5 with the body `body` on the page `page`;
-/// besides print — the appearance, the gs repair and the not-ready 'R11+'.
+/// A 'Otbor' row: annotation 5 with the body `body` on the page `page`; besides print —
+/// the appearance, the gs repair and the not-ready 'R11+'.
 #[allow(clippy::too_many_arguments)]
 fn selected(
     name: &'static str,
@@ -788,11 +788,11 @@ fn selected(
     )
 }
 
-/// [`selected`] with the `/Border` mark of a `Link` with an appearance stream (brief S1-179, D1
-/// (d), (e)) and, for a marked row, the flattening answer: [`Place::Refuse`] for (d),
-/// [`Place::Synth`] for (e); with the column `no_stream` ([`Annotation::gs_runs_no_stream`],
-/// brief S1-179 P2, D4) and, where it is set, the answer [`Place::Stamp`] of the flattening on
-/// the page.
+/// [`selected`] with the `/Border` mark of a `Link` with an appearance stream and, for a marked
+/// row, the flattening answer: [`Place::Refuse`] for (d), [`Place::Synth`] for (e); with the
+/// column `no_stream` ([`Annotation::gs_runs_no_stream`]) and, where it is set, the answer
+/// [`Place::Stamp`] of the flattening on the page.
+///
 ///
 /// [`Annotation::gs_runs_no_stream`]: ifpdf_model::Annotation::gs_runs_no_stream
 /// [`Place::Stamp`]: ifpdf_model::Place::Stamp
@@ -862,8 +862,8 @@ fn selected_link(
 }
 
 /// A print `Link` without `/AP` with `/C [1 0 0]`, `/Border [0 0 2]` and `/RD`, and its answer
-/// by the render's reading (brief S1-179 P2, D4, T2): [`Annotation::link_view`] with the stop
-/// text, or, with `own`, the own reading after it.
+/// by the render's reading: [`Annotation::link_view`] with the stop text, or, with `own`, the
+/// own reading after it.
 ///
 /// [`Annotation::link_view`]: ifpdf_model::Annotation::link_view
 fn link_rd(
@@ -899,7 +899,7 @@ fn link_rd(
         })
 }
 
-/// The 'Otbor' rows of brief S1-21 (R2; measurement Z2, `docs/tasks/S1-21/measurements.md`).
+//
 fn selection() -> Vec<Case> {
     use ifpdf_model::Pending;
     let none = Pending::default();
@@ -929,7 +929,7 @@ fn selection() -> Vec<Case> {
     const ERROR: &str = "There was an error in an annotation";
     const WARNING: &str = "error in annotation";
     const APPEARANCE: &str = "error in annotation Appearance";
-    // Brief S1-179, measure `s1179_p1`: the errors of `k_b_null`, `k_b_num` and of `k_b_dneg`.
+    // The errors of `k_b_null`, `k_b_num` and of `k_b_dneg`.
     const TYPECHECK: &str = "/typecheck";
     const RANGECHECK: &str = "/rangecheck";
     vec![
@@ -975,7 +975,7 @@ fn selection() -> Vec<Case> {
             UNMEASURED,
             Shown::Own,
             false,
-            // S1-171 P2 E8 (the ruling S1): the own appearance builder answers, no pending mark.
+            // The own appearance builder answers, no pending mark.
             none,
         ),
         selected(
@@ -1000,7 +1000,7 @@ fn selection() -> Vec<Case> {
             false,
             none,
         ),
-        // Brief S1-179, D1 (a): by the standard the appearance only (ISO 32000-2 §12.5.5).
+        // By the standard the appearance only (ISO 32000-2 §12.5.5).
         selected(
             "link_frame",
             with_ap("/Subtype /Link /F 4"),
@@ -1034,7 +1034,7 @@ fn selection() -> Vec<Case> {
             false,
             none,
         ),
-        // Brief S1-179, D1 (b): a width below 0, the appearance only, silent (`k_b_wneg`).
+        // A width below 0, the appearance only, silent (`k_b_wneg`).
         selected(
             "link_border_neg",
             with_ap("/Subtype /Link /F 4 /Border [0 0 -2]"),
@@ -1047,7 +1047,7 @@ fn selection() -> Vec<Case> {
             none,
         ),
         // D1 (c): null is absent (ISO 32000-2 §7.3.9); gs draws nothing (`k_b_null`) and runs no
-        // appearance stream (S1-179 P2, D4: `cut_k_null`).
+        // appearance stream.
         selected_link(
             "link_border_null",
             with_ap("/Subtype /Link /F 4 /Border null"),
@@ -1100,8 +1100,8 @@ fn selection() -> Vec<Case> {
             false,
             synth,
         ),
-        // Diff review P1, DR1: a non-number corner is (f) also with a name or a negative width;
-        // a width of exactly 0 stays drawn, as before D1.
+        // A non-number corner is (f) also with a name or a negative width; a width of exactly 0
+        // stays drawn, as before D1.
         selected(
             "link_border_corner_name_wname",
             with_ap("/Subtype /Link /F 4 /Border [/a 0 /x]"),
@@ -1157,9 +1157,9 @@ fn selection() -> Vec<Case> {
             false,
             synth,
         ),
-        // S1-179 P2, D4: `/C` null with a D1 (a) `/Border` is absent (§7.3.9), the appearance
-        // only, one note; gs draws nothing and runs no appearance stream (`k_cnull_*`,
-        // `cut_k_cnull`). With a D1 (b) `/Border` as before (not measured).
+        // `/C` null with a D1 (a) `/Border` is absent (§7.3.9), the appearance only, one
+        // note; gs draws nothing and runs no appearance stream (`k_cnull_*`, `cut_k_cnull`).
+        // With a D1 (b) `/Border` as before (not measured).
         selected_link(
             "link_c_null",
             with_ap("/Subtype /Link /F 4 /C null /Border [0 0 2]"),
@@ -1184,8 +1184,8 @@ fn selection() -> Vec<Case> {
             false,
             synth,
         ),
-        // S1-179 P2, D4 (`lk_rd_two`, `lk_rd_null`): an `/RD` not of four numbers stops in the
-        // render's reading; `lk_rd_neg_t`: a negative side is the own reading's, drawn.
+        // An `/RD` not of four numbers stops in the render's reading; `lk_rd_neg_t`: a
+        // negative side is the own reading's, drawn.
         link_rd(
             "link_rd_two",
             "[10 10]",
@@ -1255,7 +1255,7 @@ fn selection() -> Vec<Case> {
             true,
             none,
         ),
-        // Brief S1-179, D1 (d): the appearance with a drawn note of the run, no refusing repair.
+        // The appearance with a drawn note of the run, no refusing repair.
         selected_link(
             "link_border_short",
             with_ap("/Subtype /Link /F 4 /Border [0 0]"),

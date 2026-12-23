@@ -1,11 +1,11 @@
-//! Text on the device (brief S1-18, R5, R8–R11; `docs/research/25_gs_text_rules.md`): a FreeType
-//! glyph by FAPI — a bitmap at an integer origin (§3, §6–§7) or an outline of §8 with the 'centre'
-//! fill; the modes `Tr` 0, 3, 4, 7 and text clipping (§11); Type 3 — clipping by the `d1` cache
-//! frame (§14); font refusals — a list after the pass (R11).
+//! Text on the device: a FreeType glyph by FAPI — a bitmap at an integer origin (§3, §6–§7) or an
+//! outline of §8 with the 'centre' fill; the modes `Tr` 0, 3, 4, 7 and text clipping (§11); Type 3
+//! — clipping by the `d1` cache frame (§14); font refusals — a list after the pass (R11).
 //!
-//! The colour — by the S1-15 conversion (`Converter::paint(…, Op::Fill)`), as for paths: text has
-//! no painting path of its own. The registration of spot colourants — by `cs`/`CS`, as for paths:
-//! for text it is not its own (queue line R7–R9).
+//!
+//! The registration of spot colourants — by `cs`/`CS`, as for paths: for text it is not its own.
+//!
+//!
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -24,14 +24,14 @@ use crate::{Error, SUBSTITUTE_CJK, SUBSTITUTE_CJK_BLANK};
 /// The path matrix in device pixels: the points already come in the device.
 const DEVICE: [f32; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 
-/// An upper estimate of the bytes of a device path per glyph segment of text clipping (diff review
-/// of step 4, N1): a path element — up to three `f64` points and a tag, 56 bytes; a ×2 reserve —
-/// the growth of the `Vec` of subpath elements.
+/// An upper estimate of the bytes of a device path per glyph segment of text clipping: a path
+/// element — up to three `f64` points and a tag, 56 bytes; a ×2 reserve — the growth of the `Vec`
+/// of subpath elements.
 const CLIP_SEGMENT: u64 = 2 * (3 * 16 + 8);
 
-/// An addition to [`CLIP_SEGMENT`] for each `Move` (the short repeat review, N1): a subpath (48
-/// bytes, ×2 reserve — the growth of the `Vec` of subpaths) and the first buffer of its elements (4
-/// × 56). A glyph of single-point contours — one `Move` per segment.
+/// An addition to [`CLIP_SEGMENT`] for each `Move`: a subpath (48 bytes, ×2 reserve — the growth of
+/// the `Vec` of subpaths) and the first buffer of its elements (4 × 56). A glyph of single-point
+/// contours — one `Move` per segment.
 const CLIP_MOVE: u64 = 2 * 48 + 4 * 56;
 
 /// A Type 3 glyph for the time of its region (§14): the integer origin, the unrounded origin and
@@ -43,13 +43,13 @@ struct Type3Frame {
     /// refused).
     cut: Option<Arc<Area>>,
     /// The compositor, a glyph in the cache (`d1`, the cache did not refuse): the glyph fills are
-    /// accumulated and painted as one object — the union at the end of the glyph (measurement
-    /// S1-20, step 5b, T2).
+    /// accumulated and painted as one object — the union at the end of the glyph.
+    ///
     collect: Option<Collect>,
     /// A `d1` glyph in the cache (`would_cache`, with and without the compositor): its stroke is
     /// part of the glyph shape and is painted with the fill colour of the text with the flag `op`
-    /// (ISO 32000-1 Table 113; measurement S1-34 Sh0.2). When the cache refuses, gs paints the
-    /// stroke with the stroke colour — it stays so.
+    /// (ISO 32000-1 Table 113). When the cache refuses, gs paints the stroke with the stroke
+    /// colour — it stays so.
     cached: bool,
 }
 
@@ -59,18 +59,18 @@ struct Collect {
     parts: Vec<Runs>,
     look: Option<Look>,
     /// The state of the first part whose fill is a shading pattern (ISO 32000-2 9.6.4: the glyph
-    /// is the union of its parts, painted once with the show's fill; S1-263 P3-4): the union is
-    /// painted as the region of that shading, the state bound to the page's resources at the
-    /// glyph's end.
+    /// is the union of its parts, painted once with the show's fill): the union is painted as
+    /// the region of that shading, the state bound to the page's resources at the glyph's end.
+    ///
     shade: Option<ifpdf_content::GStateOwned>,
     /// The compositor stack depth at `d1`: only the fills of this level are accumulated (a group or
-    /// mask inside a glyph is its own level; diff review of steps 5a and 5b, item 9).
+    /// mask inside a glyph is its own level).
     depth: usize,
 }
 
-/// After how many parts the glyph fills are merged into one (diff review of steps 5a and 5b, item
-/// 3): the size of the union is bounded by the cache frame, the number of parts — by this
-/// threshold.
+/// After how many parts the glyph fills are merged into one: the size of the union is bounded by
+/// the cache frame, the number of parts — by this threshold.
+///
 const MERGE_PARTS: usize = 256;
 
 /// With how many previous glyphs of a showing the overlap is checked in modes 1, 2, 5, 6 under the
@@ -88,7 +88,7 @@ enum Watch {
 }
 
 /// A showing glyph for the overlap check: the frame, the fill, the stroke and their bytes (in
-/// [`Device::memory_now`] through [`Text::held`]; diff review of step 5g, item 1).
+/// [`Device::memory_now`] through [`Text::held`]).
 pub(super) struct Seen {
     bounds: PixelRect,
     fill: Runs,
@@ -102,15 +102,70 @@ pub(super) struct Seen {
 struct Outlines<'p> {
     fill: Option<(ifpdf_color::Ink, bool)>,
     stroke: Option<(ifpdf_color::Ink, bool, bool)>,
-    /// The shading pattern of the fill and stroke (brief S1-73 P2, T4) and the layout frame `R` of
-    /// the showing (by the standard — a glyph as an object; in the gs mode a showing is one object,
-    /// `None`).
+    /// The shading pattern of the fill and stroke and the layout frame `R` of the showing (by the
+    /// standard — a glyph as an object; in the gs mode a showing is one object, `None`).
+    ///
     fill_shading: Option<Shaded<'p>>,
     stroke_shading: Option<Shaded<'p>>,
     /// Modes 2 and 6: the fill and the stroke are one object (ISO 32000-1 §11.7.4.4).
     both: bool,
     pen_matrix: [f32; 6],
     pen: super::stroke::Pen,
+    /// H's rows for the parts of a show cut to them.
+    rows: ifpdf_raster::Rows,
+}
+
+/// A part, the fill or the stroke, of the outline of a glyph or a show before painting.
+#[derive(Default)]
+struct Marks {
+    runs: Runs,
+    /// The pixels painted twice by the raster.
+    double: u64,
+    /// [`Device::uncut`] of the part.
+    uncut: bool,
+    /// The area a shading pattern paints, where `runs` are its pixels in H's rows.
+    area: Option<super::tiles::Built>,
+}
+
+impl Marks {
+    /// Nothing of the part is painted, in H or past it.
+    fn is_empty(&self) -> bool {
+        self.runs.is_empty() && !self.uncut && self.area.is_none()
+    }
+
+    /// As a part of a group, painted in `ink`.
+    fn part(self, ink: Option<(ifpdf_color::Ink, bool)>, look: Look) -> super::compose::Part {
+        let (ink, opm1) = ink.unwrap_or_default();
+        super::compose::Part {
+            runs: self.runs,
+            ink,
+            opm1,
+            look,
+            double: self.double,
+            uncut: self.uncut,
+            area: self.area,
+        }
+    }
+}
+
+/// The glyphs of a font of at most so many rows are built whole: an outline takes 0.1 to 0.5
+/// KiB a row, under half a work block.
+const OUTLINE_ROWS: f64 = 1024.0;
+
+/// Whether an em of the show takes more than [`OUTLINE_ROWS`] rows on the device.
+fn tall_show(glyphs: &[Glyph]) -> bool {
+    (glyphs.iter().find_map(|glyph| glyph.gs)).is_some_and(|gs| {
+        f64::from(gs.matrix[1]).abs() + f64::from(gs.matrix[3]).abs() > OUTLINE_ROWS
+    })
+}
+
+/// The rows `rows` for the stroke of a glyph's outline, `boxed`: with the box of it all.
+fn wide_stroke(rows: ifpdf_raster::Rows, boxed: bool) -> Option<super::tiles::Wide> {
+    rows.map(|rows| super::tiles::Wide {
+        rows,
+        tall: false,
+        boxed,
+    })
 }
 
 /// The shading pattern of a glyph path under the compositor and the layout frame `R` (`None` — the
@@ -182,30 +237,30 @@ fn union(parts: &[Runs]) -> Runs {
 }
 
 /// Different class 2 font warnings per page (substitution, type not by key): beyond that — only the
-/// count (diff review of step 5, item 6: 10⁶ font dictionaries — not 10⁶ records).
+/// count (10⁶ font dictionaries — not 10⁶ records).
 const FONT_NOTES: usize = 100;
 
-/// D5 of brief S1-168: the `pdf.by_standard` text of a shown code outside FirstChar…LastChar that
-/// takes a non-zero `/MissingWidth` under the width fitting of a substitution by flags (measure
-/// `s1168_syn`, `w_fit_mw`).
+/// The `pdf.by_standard` text of a shown code outside FirstChar…LastChar that takes a non-zero
+/// `/MissingWidth` under the width fitting of a substitution by flags.
+///
 pub(crate) const MISSING_WIDTH_FIT: &str = "width of a code outside FirstChar…LastChar under width fitting is /MissingWidth as it is (ISO 32000-2 Table 109)";
 
-/// D7 of brief S1-168: the `pdf.by_standard` text of a shown code with a listed non-zero width
-/// under the width fitting of a substitution by flags with a negative factor (`research/37` §1.2,
-/// measure `s1168_fit`, `wn_follow`, `wf_n5000`).
+/// The `pdf.by_standard` text of a shown code with a listed non-zero width under the width
+/// fitting of a substitution by flags with a negative factor.
+///
 const NEGATIVE_FIT: &str = "width fitting of a substitute with a negative factor: each glyph advances by its /Widths width (ISO 32000-2 §9.4.4, Table 109)";
 
-/// The code of a reading where gs departs silently from the standard (brief S1-168, D9).
+/// The code of a reading where gs departs silently from the standard.
 const GS_READING: &str = "pdf.gs_reading";
 
 /// The text of the page: the render fonts of the page, the resolution, the refusals and warnings.
 pub(crate) struct Text<'d> {
     fonts: Fonts<'d, 'd>,
-    /// The resolution by axes (brief S1-78 P2a, item 1).
+    /// The resolution by axes.
     res: ifpdf_font::Resolution,
-    /// The first font refusal of the show in hand (S1-263 P5-6): the reason, code, and text of
-    /// the record that leaves the show out ([`Device::paint_text`]), and whether the whole show is
-    /// (a refusal of the font, not of one glyph).
+    /// The first font refusal of the show in hand: the reason, code, and text of the record that
+    /// leaves the show out ([`Device::paint_text`]), and whether the whole show is (a refusal of
+    /// the font, not of one glyph).
     left: Option<(&'static str, &'static str, String, bool)>,
     /// Last non-limit/non-pdf refusal from [`Text::width`], keyed by `Font` pointer address and
     /// cleared when `width` succeeds on that font (Step 3 / D16).
@@ -215,32 +270,32 @@ pub(crate) struct Text<'d> {
     /// note of the repair the font's program is drawn with ([`Text::mended`]).
     told: BTreeMap<usize, Option<Arc<str>>>,
     /// The `pdf.by_standard` texts already said on the page: a record — once per page, not per
-    /// event (security review of step 5: 10⁶ empty clips — one record).
+    /// event (10⁶ empty clips — one record).
     said: BTreeSet<&'static str>,
     /// The font warning texts already said: a repeat is merged; there are no more than
     /// [`FONT_NOTES`] of them, the rest — into the count `unnoted`.
     noted: BTreeSet<String>,
     unnoted: u64,
     /// The substituted CID fonts of the page (the `Arc` address, the name) and the number of
-    /// characters drawn empty (brief S1-41, R7): the record — at the end of the page.
+    /// characters drawn empty: the record — at the end of the page.
     blank: Vec<(usize, String, u64)>,
     /// The start of the last Type 3 glyph of a showing: the glyph region takes it.
     pending: Option<Option<[i64; 2]>>,
     frames: Vec<Type3Frame>,
     /// The bytes of the path of a showing (modes 1, 2, 5, 6 under the compositor, the gs mode)
-    /// while it is filled and stroked: in [`Device::memory_now`] (security review f2d1bce6).
+    /// while it is filled and stroked: in [`Device::memory_now`].
     held: u64,
     /// The bytes of the showing glyphs against which overlaps are checked (modes 1, 2, 5, 6 under
-    /// the compositor, by the standard): in [`Device::memory_now`] (diff review of step 5g, item
-    /// 1).
+    /// the compositor, by the standard): in [`Device::memory_now`].
+    ///
     watched: u64,
-    /// S1-276 D3 (row 7): the glyph loads of the show in hand the cull made
-    /// ([`Device::cull_show`]), in load order, each with whether its glyph is left out (its box
-    /// misses H): the drawing takes them in place of its first loads.
+    /// The glyph loads of the show in hand the cull made ([`Device::cull_show`]), in load
+    /// order, each with whether its glyph is left out (its box misses H): the drawing takes
+    /// them in place of its first loads.
     loads: std::collections::VecDeque<(Load, bool)>,
 }
 
-/// S1-276 D3 (row 7): a glyph load the cull made, handed to the drawing.
+/// A glyph load the cull made, handed to the drawing.
 enum Load {
     /// [`Fonts::glyph`]'s answer (modes 0 and 4 by the cache's bitmap or outline).
     Image(Result<GlyphImage, Refusal>),
@@ -248,7 +303,7 @@ enum Load {
     Path(Result<Vec<Seg>, Refusal>),
 }
 
-/// S1-276 D3 (row 7): the box of a glyph the cull loaded.
+/// The box of a glyph the cull loaded.
 enum GlyphBox {
     /// No pixel: an empty glyph.
     Empty,
@@ -279,7 +334,7 @@ impl<'d> Text<'d> {
         }
     }
 
-    /// S1-276 D3 (row 7): the show in hand ended; the cull's loads it did not take go.
+    /// The show in hand ended; the cull's loads it did not take go.
     pub(super) fn loads_end(&mut self) {
         self.loads.clear();
     }
@@ -314,9 +369,9 @@ impl<'d> Text<'d> {
         self.told.get(&key).cloned().flatten()
     }
 
-    /// A font record of `code` under the cap of [`font_note`](Self::font_note): the D1 note of
-    /// brief S1-168 replaces a class 2 note, so it counts against the same [`FONT_NOTES`] (diff
-    /// review P1, item 4).
+    //
+    //
+    //
     fn font_note_as(&mut self, code: &'static str, text: String) {
         if self.noted.contains(&text) {
             return;
@@ -330,8 +385,8 @@ impl<'d> Text<'d> {
     }
 
     /// Text warnings; a glyph choice by the standard where gs has another glyph — one
-    /// `pdf.by_standard` per page with items (brief S1-18, step 5). A font with a glyph drawn only
-    /// by the repair of its glyph count — a `pdf.gs_repair` note (S1-280-P3f F1).
+    /// `pdf.by_standard` per page with items. A font with a glyph drawn only by the repair of its
+    /// glyph count — a `pdf.gs_repair` note.
     pub(crate) fn take_warnings(&mut self) -> Vec<ifpdf_model::Warning> {
         for (name, repair) in self.fonts.repairs() {
             self.font_note_as(crate::GS_REPAIR, format!("font /{name}: {repair}"));
@@ -383,8 +438,8 @@ impl<'d> Text<'d> {
     }
 
     /// FontMatrix·(1, 0) of the Type 1 substitute program of a non-embedded simple font
-    /// (`Sink::substitute_type1`, brief S1-168, D8): for an embedded program (one read as not
-    /// embedded too), CFF, TrueType, CID and on refusal — `None`.
+    /// (`Sink::substitute_type1`): for an embedded program (one read as not embedded too),
+    /// CFF, TrueType, CID and on refusal — `None`.
     pub(crate) fn substitute_type1(&mut self, font: &Arc<Font>) -> Option<[f32; 2]> {
         let program = self.fonts.program(font).ok()?;
         (matches!(program.format, ifpdf_font::Format::Type1)
@@ -406,8 +461,8 @@ impl<'d> Text<'d> {
         }
     }
 
-    /// The matrix M = FD × CIDFont of a CIDFontType0 glyph (`Sink::cid_matrix`, `research/25`
-    /// §25.1): for CIDFontType2, non-CFF and on refusal — `None`.
+    /// The matrix M = FD × CIDFont of a CIDFontType0 glyph (`Sink::cid_matrix`): for
+    /// CIDFontType2, non-CFF and on refusal — `None`.
     pub(crate) fn cid_matrix(&mut self, font: &Arc<Font>, code: u32) -> Option<[f32; 4]> {
         self.fonts.cid_matrix(font, code).ok().flatten()
     }
@@ -431,12 +486,12 @@ impl<'d> Text<'d> {
         }
     }
 
-    /// A font refusal (S1-263 P5-6): a limit or a model error is an error; any other leaves the
-    /// show in hand out, its note on the page and kept for the show's record: `pdf.content`
-    /// naming the clause for font input the standard forbids — ISO 32000-2 9.7.5.2 for a Type0
-    /// `/Encoding` name outside the predefined CMaps, 9.7.5.3 for a broken or circular CMap stream,
-    /// 9.9 for a program outside its format's bounds ([`Refusal::Broken`]; brief S1-280 P1, S4) —
-    /// else `render.unmodelled` with the kind's text.
+    /// A font refusal: a limit or a model error is an error; any other leaves the show in hand out,
+    /// its note on the page and kept for the show's record: `pdf.content` naming the clause for
+    /// font input the standard forbids — ISO 32000-2 9.7.5.2 for a Type0 `/Encoding` name outside
+    /// the predefined CMaps, 9.7.5.3 for a broken or circular CMap stream, 9.9 for a program
+    /// outside its format's bounds ([`Refusal::Broken`]) — else `render.unmodelled` with the kind's
+    /// text.
     fn refuse(&mut self, font: &Font, refusal: Refusal) -> Result<(), Error> {
         let clause = match &refusal {
             Refusal::CMap(fault) => match fault.kind {
@@ -455,8 +510,8 @@ impl<'d> Text<'d> {
 
     /// A glyph whose position is unknown (no width; R7) leaves its show out by [`Text::refuse`]'s
     /// rule: `pdf.content` naming ISO 32000-2 9.7.4.3 and Table 115 for a vertical font whose `/W2`
-    /// did not parse (brief S1-280 P1, S4), CMap refusal and last width refusal via `refuse`, else
-    /// `render.unmodelled`.
+    /// did not parse, CMap refusal and last width refusal via `refuse`, else `render.unmodelled`.
+    ///
     fn no_width(&mut self, font: &Font) -> Result<(), Error> {
         if font.vertical_widths_unparsed() {
             return self.refuse_by(
@@ -520,9 +575,9 @@ impl<'d> Text<'d> {
         self.left.take()
     }
 
-    /// The showing codes of a CID font — into the glyph choice before drawing (brief S1-41, R2, R7:
-    /// the CID glyph by the first code on the page); for a substitution — the count of characters
-    /// drawn empty.
+    /// The showing codes of a CID font — into the glyph choice before drawing (the CID glyph by the
+    /// first code on the page); for a substitution — the count of characters drawn empty.
+    ///
     pub(crate) fn codes<'g>(
         &mut self,
         font: &Arc<Font>,
@@ -544,7 +599,7 @@ impl<'d> Text<'d> {
             }
         }
         // The substitute, not `Font::substitute`: a CID font whose embedded program is read as not
-        // embedded (brief S1-168, D1) is drawn with PDFE CJK Sans too.
+        // embedded is drawn with PDFE CJK Sans too.
         let cjk = self
             .fonts
             .program(font)
@@ -563,10 +618,10 @@ impl<'d> Text<'d> {
     }
 
     /// The `pdf.by_standard` notes of the width fitting of a substitution by flags, one of each per
-    /// page. D5 of brief S1-168: a shown code outside FirstChar…LastChar takes a non-zero
-    /// `/MissingWidth` (ISO 32000-2 Table 109) while the fit factor k < 1, and gs scales that
-    /// width. D7: a shown code with a listed non-zero width advances by it at k < 0 (ISO 32000-2
-    /// §9.4.4), and gs reverses the advance.
+    /// page. A shown code outside FirstChar…LastChar takes a non-zero `/MissingWidth` (ISO 32000-2
+    /// Table 109) while the fit factor k < 1, and gs scales that width. D7: a shown code with a
+    /// listed non-zero width advances by it at k < 0 (ISO 32000-2 §9.4.4), and gs reverses the
+    /// advance.
     fn fit_notes<'g>(&mut self, font: &Arc<Font>, glyphs: impl IntoIterator<Item = &'g Glyph>) {
         let outside_due = !self.said.contains(MISSING_WIDTH_FIT);
         let listed_due = !self.said.contains(NEGATIVE_FIT);
@@ -591,8 +646,8 @@ impl<'d> Text<'d> {
 
     /// The font program is ready: class 2 warnings — once per font (R5). `Ok(false)` — the refusal
     /// is recorded, the glyphs of the font are not drawn. An embedded program read as not embedded
-    /// (brief S1-168, D1) gives a `pdf.gs_repair` note instead of the class 2 one, one read after a
-    /// repair (S1-280-P3f F2) the same code; the render takes them into `repairs`.
+    /// gives a `pdf.gs_repair` note instead of the class 2 one, one read after a repair the same
+    /// code; the render takes them into `repairs`.
     fn ready(&mut self, font: &Arc<Font>) -> Result<bool, Error> {
         let program = match self.fonts.program(font) {
             Ok(program) => program,
@@ -621,13 +676,13 @@ impl<'d> Text<'d> {
             if let Some(repair) = repair {
                 self.font_note_as(crate::GS_REPAIR, repair);
             } else if program.how == Some(ifpdf_content::Substitute::Cjk) {
-                // A non-embedded CID font (brief S1-41, R7): the class 'by decision'.
+                // A non-embedded CID font: the class 'by decision'.
                 self.font_note(format!(
                     "CID font /{name} is not embedded: {SUBSTITUTE_CJK}"
                 ));
             } else if let Some(file) = program.substitute {
-                // Outside the map (brief S1-41, R6): by the flags with width fitting, or a gs
-                // alias.
+                // Outside the map: by the flags with width fitting, or a gs alias.
+                //
                 let how = match program.how {
                     Some(ifpdf_content::Substitute::Flags(_)) => crate::SUBSTITUTE_FLAGS,
                     Some(ifpdf_content::Substitute::Alias(_)) => crate::SUBSTITUTE_ALIAS,
@@ -645,8 +700,8 @@ impl<'d> Text<'d> {
                     "font program /{name} is not of the type of the descriptor key: by bytes (class 2)"
                 ));
             }
-            // D9 of brief S1-168: an embedded `/MMType1` program with Multiple Master data violates
-            // ISO 32000-2 §9.6.2.3; gs reads it silently as an ordinary Type 1 program.
+            // An embedded `/MMType1` program with Multiple Master data violates ISO 32000-2
+            // §9.6.2.3; gs reads it silently as an ordinary Type 1 program.
             if font.kind == FontKind::MMType1 && program.masters && program.unread.is_none() {
                 let sign = match program.format {
                     ifpdf_font::Format::Cff => "CFF operator (12, 24)",
@@ -667,8 +722,8 @@ impl<'d> Text<'d> {
 /// The flag of the census of the font kind.
 fn font_feature(font: &Font) -> Feature {
     match font.kind {
-        // D9 of brief S1-168: an embedded `/MMType1` program is drawn as Type 1, as the census
-        // counts it (D2).
+        // An embedded `/MMType1` program is drawn as Type 1, as the census counts it (D2).
+        //
         FontKind::Type1 | FontKind::MMType1 => Feature::TextType1,
         FontKind::TrueType => Feature::TextTrueType,
         FontKind::Type3 => Feature::TextType3,
@@ -682,10 +737,10 @@ fn font_feature(font: &Font) -> Feature {
 }
 
 /// The integer origin of §3: (c + 128) >> 8 on each axis, saturating into `i32`.
-/// The glyph position with a pattern tile shift by an integer number of pixels (brief S1-49, part
-/// 3, rule 3): the origin in 24.8 — by 256·shift, exactly.
-/// The paint of a glyph path (modes 1, 2, 5, 6): a solid colour `T` or a shading pattern (brief
-/// S1-73 P2, T1).
+/// The glyph position with a pattern tile shift by an integer number of pixels: the origin in
+/// 24.8 — by 256·shift, exactly. The paint of a glyph path (modes 1, 2, 5, 6): a solid colour `T`
+/// or a shading pattern.
+///
 enum GlyphInk<'a, T> {
     Ink(T),
     Shading(Arc<ifpdf_content::PatternRef<'a>>),
@@ -771,8 +826,8 @@ pub(super) fn char_flatness(show: [f32; 6], state: f64) -> f64 {
     if f < 0.2 { 0.0 } else { f }
 }
 
-/// S1-293: whether every glyph of a show certainly misses the held area `held` of a rough render,
-/// before any glyph is loaded: a box of 6 em, 24 pixels and `reach` each way of its origin; a glyph
+/// Whether every glyph of a show certainly misses the held area `held` of a rough render, before
+/// any glyph is loaded: a box of 6 em, 24 pixels and `reach` each way of its origin; a glyph
 /// without a position keeps the show.
 fn glyphs_miss(glyphs: &[Glyph], reach: f64, held: PixelRect) -> bool {
     let miss = |gs: ifpdf_content::GlyphGs| {
@@ -790,14 +845,29 @@ fn glyphs_miss(glyphs: &[Glyph], reach: f64, held: PixelRect) -> bool {
     !glyphs.is_empty() && glyphs.iter().all(|glyph| glyph.gs.is_some_and(miss))
 }
 
-/// The intersection of two regions.
+/// What a text clip is built from.
+pub(super) enum TextClip {
+    /// The clip does not change.
+    Same,
+    /// Everything is clipped.
+    Empty,
+    /// The glyphs' paths.
+    Path(Path),
+}
+
+/// The intersection of two regions. An area cut to the held rows does not come here (a rough
+/// render reads whole areas) but in the frame of a glyph, whose rows it holds; it counts by its
+/// pixels.
 pub(super) fn meet(a: &Area, b: &Area) -> Area {
     match (a, b) {
         (Area::Rect(x), Area::Rect(y)) => Area::Rect(x.intersect(y)),
-        (Area::Rect(r), Area::Runs(runs)) | (Area::Runs(runs), Area::Rect(r)) => {
+        (Area::Rect(r), Area::Runs(runs) | Area::Cut { runs, .. })
+        | (Area::Runs(runs) | Area::Cut { runs, .. }, Area::Rect(r)) => {
             Area::Runs(runs.clip_rect(r))
         }
-        (Area::Runs(x), Area::Runs(y)) => Area::Runs(x.intersect(y)),
+        (Area::Runs(x) | Area::Cut { runs: x, .. }, Area::Runs(y) | Area::Cut { runs: y, .. }) => {
+            Area::Runs(x.intersect(y))
+        }
     }
 }
 
@@ -824,8 +894,8 @@ impl Device<'_> {
         }
         if let Some(type3) = &font.type3 {
             if type3.substituted {
-                // S1-263 P5-6: the show left out, its record born by `Device::paint_text`'s caller;
-                // the standard requires `/FontBBox` and `/Encoding` (Table 110; brief S1-280 P1, S4).
+                // The show left out, its record born by `Device::paint_text`'s caller; the standard
+                // requires `/FontBBox` and `/Encoding` (Table 110).
                 if let Some(text) = self.text.as_mut() {
                     let kind = forbidden_text(TYPE3_SUBSTITUTED, "Table 110");
                     text.font_note_as("pdf.content", kind.clone());
@@ -852,28 +922,38 @@ impl Device<'_> {
         if ready {
             self.font_mend(font);
         }
-        // A fill with a tiling pattern (brief S1-49, part 3, rule 1): the region is what an
-        // ordinary glyph fill would paint; the tiles — as interpreter cells after the batch (under
-        // the compositor — in the group of rule 2).
+        // A fill with a tiling pattern: the region is what an ordinary glyph fill would paint; the
+        // tiles — as interpreter cells after the batch (under the compositor — in the group of
+        // rule 2).
         let tiled = super::tiling_color(&paint.state.fill);
-        // A fill with a shading pattern (brief S1-73 P2, T1): the region is what an ordinary glyph
-        // fill would paint (the collection as for a tile), the shading paints it (the flag `op`).
-        // In a `d1` glyph in the cache the region is a part of the glyph's shape (ISO 32000-2
-        // 9.6.4, S1-263 P4-1): where the glyph collects it joins the union the shading paints at
-        // the glyph's end.
+        // A fill with a shading pattern: the region is what an ordinary glyph fill would paint
+        // (the collection as for a tile), the shading paints it (the flag `op`). In a `d1` glyph
+        // in the cache the region is a part of the glyph's shape (ISO 32000-2 9.6.4): where the
+        // glyph collects it joins the union the shading paints at the glyph's end.
+        //
         let shading = super::shading_fill_pattern(paint.state);
         if let Some(pattern) = shading {
             if !ready {
                 return Ok(());
             }
             let collect = self.in_cached_glyph() && self.glyph_collecting();
-            // The layout frame `R` of the fill `Tr` 0, 4 — of the glyph (gs measurement,
-            // `measurements.md`, 'P2, step 1').
+            // The layout frame `R` of the fill `Tr` 0, 4 — of the glyph (gs
+            // measurement). A glyph of a tall font is collected in H, beside its box.
+            //
+            let rows = match !collect && tall_show(glyphs) {
+                true => self.region_rows(Some(&paint.state.clip)),
+                false => None,
+            };
+            let cols = self.image_cut.path_cols();
+            let boxed = rows.is_some() && crate::shading::boxed(self.doc, &pattern);
             for glyph in glyphs {
                 self.tiling_collect_begin();
+                self.gather = rows.map(|rows| super::tiles::Gather::shaded(rows, cols, boxed));
                 let result = self.fill_glyphs(paint, font, std::slice::from_ref(glyph));
                 let taken = self.tiling_collect_take();
+                let gathered = self.gathered_shaded(paint.state);
                 let runs = result.and(taken)?;
+                gathered?;
                 if collect {
                     self.collect_shaded(runs, paint.state)?;
                 } else {
@@ -890,19 +970,30 @@ impl Device<'_> {
             return Ok(());
         }
         if tiled {
+            // The show of a tall font is collected in the rows its tiles read.
+            let wide = match tall_show(glyphs) {
+                true => self.tiling_rows(paint.state, false, false)?,
+                false => None,
+            };
             self.tiling_collect_begin();
+            self.gather = wide.map(super::tiles::Gather::tiled);
             let result = self.fill_glyphs(paint, font, glyphs);
             let region = self.tiling_collect_take();
+            let gathered = self.gather.take();
             let region = result.and(region)?;
+            let area = match gathered.zip(wide) {
+                Some(gathered) => self.gathered_area(gathered, region, paint.state)?,
+                None => (Area::Runs(region), None),
+            };
             let pattern = super::fill_pattern(paint.state);
             // `Tr` 2, 6, the fill of the batch separately from the stroke (T3): touched the
             // tiling-pattern stroke of the previous glyphs of the showing — into the discrepancy
             // count.
-            self.fill_meets_tiled_stroke(&region, Some(pattern));
-            // Under transparency the group a late stroke may follow (brief S1-85, R1, R3): a
-            // frame holding both parts, the fill's area grown by a bound of the pen.
+            self.fill_meets_tiled_stroke(super::tiles::known_box(&area), Some(pattern));
+            // Under transparency the group a late stroke may follow: a frame holding both
+            // parts, the fill's area grown by a bound of the pen.
             if self.composing() && super::compose::fill_stroke_grouped(paint.state) {
-                let rect = super::compose::rect_of(&region);
+                let rect = super::compose::box_of(&area.0.outer());
                 let frame = if rect.is_empty() {
                     ifpdf_blend::Rect::new(0, 0, self.width, self.height)
                 } else {
@@ -912,7 +1003,7 @@ impl Device<'_> {
                 let frame = self.tile_cut(frame);
                 self.fs_next = Some(super::compose::FsSpec::of_show(paint.state, frame));
             }
-            self.tiling_region(false, pattern, region, paint.state);
+            self.tiling_area(false, pattern, area, paint.state);
             self.fs_next = None;
             return Ok(());
         }
@@ -922,10 +1013,10 @@ impl Device<'_> {
         self.fill_glyphs(paint, font, glyphs)
     }
 
-    /// S1-276 D1, D3 (row 7): whether the window culls the show of `glyphs` in `paint` (called by
-    /// [`Device::cull`] past its guards). The glyph loads the drawing makes first are made here,
-    /// in its order and number ([`Fonts::cid_code`] of a Type 0 font's codes, then one load per
-    /// glyph with a position, the call the drawing makes: [`Fonts::glyph`] for modes 0 and 4,
+    /// Whether the window culls the show of `glyphs` in `paint` (called by [`Device::cull`] past
+    /// its guards). The glyph loads the drawing makes first are made here, in its order and
+    /// number ([`Fonts::cid_code`] of a Type 0 font's codes, then one load per glyph with a
+    /// position, the call the drawing makes: [`Fonts::glyph`] for modes 0 and 4,
     /// [`Fonts::charpath`] where they are drawn as outlines and for modes 1, 2, 5, 6). A glyph's
     /// box comes from its load: a bitmap's box (2 pixels each way), the outline's control points
     /// ([`ifpdf_raster::reach_rows`]), a stroked mode's widened by its pen's reach
@@ -945,9 +1036,9 @@ impl Device<'_> {
     /// would not make, its colour drawing nothing, must not move it). A show with a refused load
     /// or a glyph without a known box is drawn.
     ///
-    /// S1-293: a rough render leaves out first, without a load, a show whose glyphs all miss H by
-    /// a wide box ([`glyphs_miss`]), a shading pattern's and a stroked one too, and reads neither
-    /// the compositor's readers nor the overprint state of the others.
+    /// A rough render leaves out first, without a load, a show whose glyphs all miss H by a wide
+    /// box ([`glyphs_miss`]), a shading pattern's and a stroked one too, and reads neither the
+    /// compositor's readers nor the overprint state of the others.
     pub(super) fn cull_show(
         &mut self,
         paint: &Paint<'_>,
@@ -1111,7 +1202,12 @@ impl Device<'_> {
             && match union {
                 None => true,
                 Some(drawn) => {
-                    let clip = self.draw_area(&state.clip)?.outer();
+                    let clip = if self.image_cut.rough() {
+                        self.draw_area(&state.clip)?
+                    } else {
+                        self.held_clip(&state.clip)?
+                    };
+                    let clip = clip.outer();
                     self.image_cut.misses(&drawn.intersect(&clip))
                 }
             };
@@ -1129,7 +1225,7 @@ impl Device<'_> {
     }
 
     /// What a show of `glyphs` glyphs with a position that the window culled keeps
-    /// ([`Device::cull_show`]); in a rough render (S1-293) its soft mask too.
+    /// ([`Device::cull_show`]); in a rough render its soft mask too.
     fn show_culled(&mut self, paint: &Paint<'_>, glyphs: usize) {
         if let Some(converter) = self.converter.as_mut() {
             converter.event();
@@ -1153,13 +1249,20 @@ impl Device<'_> {
         font: &Arc<Font>,
         glyphs: &[Glyph],
     ) -> Result<(), Error> {
-        let area = self.draw_area(&paint.state.clip)?;
+        // The window's cut (T1).
+        self.frame_asks(paint.state, false);
+        let show = self.show_cut(paint.state, glyphs);
+        let rows = self.gather.as_ref().map(|gather| gather.rows);
+        let exact = !self.image_cut.rough() || self.in_tile();
+        let area = match (rows, show.eligible && exact) {
+            (Some(rows), _) => self.wide_clip(&paint.state.clip, rows)?,
+            (None, true) => self.held_clip(&paint.state.clip)?,
+            (None, false) => self.draw_area(&paint.state.clip)?,
+        };
         let area = self.glyph_cut(area);
         if area.is_empty() {
             return Ok(());
         }
-        // S1-233 P3: the window's cut (T1).
-        let show = self.show_cut(paint.state, glyphs);
         for glyph in glyphs {
             let Some(gs) = glyph.gs else {
                 // The position is unknown (no width): the glyph is not placed (R7).
@@ -1196,18 +1299,18 @@ impl Device<'_> {
         let Some(text) = self.text.as_mut() else {
             return Ok(());
         };
-        // Compositor (measurement S1-20, step 5b, rule T1): a glyph is an outline at an integer
-        // origin with the 'centre' fill, without the cache bitmap — only on the CMYK page buffer
-        // of the separation class (S1-120 D1). The CMYK composite class
-        // (`Options::glyph_bitmap_in_compositor`) and the buffer of an RGB or gray device —
-        // always a bitmap, as without a compositor ([`Compose::glyph_outline`], S1-71 P2a).
+        // Compositor: a glyph is an outline at an integer origin with the 'centre' fill, without
+        // the cache bitmap — only on the CMYK page buffer of the separation class. The CMYK
+        // composite class (`Options::glyph_bitmap_in_compositor`) and the buffer of an RGB or
+        // gray device — always a bitmap, as without a compositor ([`Compose::glyph_outline`]).
+        //
         if let Some(compose) = self.compose.as_mut() {
             compose.next_glyph();
         }
-        // S1-123 D2: with `Keys::no_glyph_cache` (`-dNOCACHE`) the same outline fill on every
-        // buffer, with and without the compositor (gs 10.08 measured).
-        // S1-276 D3 (row 7): the cull's load in place of the first one; a glyph left out is not
-        // rasterised.
+        // With `Keys::no_glyph_cache` (`-dNOCACHE`) the same outline fill on every buffer, with
+        // and without the compositor (gs 10.08 measured). The cull's load in place of the first
+        // one; a glyph left out is not rasterised.
+        //
         let handed = text.loads.pop_front();
         let out = handed.as_ref().is_some_and(|(_, out)| *out);
         if self.no_glyph_cache
@@ -1287,8 +1390,8 @@ impl Device<'_> {
             return Ok(None);
         };
         let gs = shifted(gs, offset);
-        // S1-276 D3 (row 7): the cull's load in place of the first one; a glyph left out is not
-        // rasterised.
+        // The cull's load in place of the first one; a glyph left out is not rasterised.
+        //
         let (answer, out) = match text.loads.pop_front() {
             Some((Load::Path(answer), out)) => (answer, out),
             _ => (
@@ -1311,20 +1414,20 @@ impl Device<'_> {
         }
     }
 
-    /// Modes 1, 2, 5, 6 (`research/25` §11.1; ISO 32000-1 §9.3.6; brief S1-18, step 5): the glyph
-    /// path at the exact origin — an 'any part' fill with the fill colour (2, 6) and a stroke by
-    /// the S1-24 stroker with the stroke colour. The clip of 5 and 6 — at `ET`, as for 4 and 7.
+    /// The clip of 5 and 6 — at `ET`, as for 4 and 7.
+    ///
+    ///
     ///
     /// The order is per glyph: fill, then stroke (§9.3.6: 'filling and stroking them one at a time
     /// … rather than first filling and then stroking them all at once'). gs fills the whole line,
-    /// then strokes it (measurement of step 5, `measurements.md`): with equal colours the order is
-    /// not visible; with different ones and an overlap of the glyph fill with the stroke of the
-    /// previous ones — a discrepancy, with a count. The gs mode — the gs order. Under the
-    /// compositor — [`Device::compose_outlines`].
+    /// then strokes it (measurement of step 5): with equal colours the order is not visible; with
+    /// different ones and an overlap of the glyph fill with the stroke of the previous ones — a
+    /// discrepancy, with a count. The gs mode — the gs order. Under the compositor —
+    /// [`Device::compose_outlines`].
     ///
-    /// A stroke with a tiling pattern (brief S1-73 P2, T1, T3): the stroke area of the batch — into
-    /// the queue before the tiles, exactly one per drawing, an empty one too: after it the
-    /// interpreter hands over the stroke cell.
+    /// A stroke with a tiling pattern: the stroke area of the batch — into the queue before the
+    /// tiles, exactly one per drawing, an empty one too: after it the interpreter hands over the
+    /// stroke cell.
     fn paint_outlines(
         &mut self,
         paint: &Paint<'_>,
@@ -1336,7 +1439,7 @@ impl Device<'_> {
         let region = self.outlines(paint, font, glyphs, render)?;
         if super::tiling_color(&state.stroke) {
             let id = state.stroke.pattern.as_ref().and_then(|p| p.id);
-            self.tiling_region(true, id, region, state);
+            self.tiling_area(true, id, region, state);
         }
         Ok(())
     }
@@ -1356,7 +1459,8 @@ impl Device<'_> {
         font: &Arc<Font>,
         glyphs: &[Glyph],
         render: u8,
-    ) -> Result<Runs, Error> {
+    ) -> Result<super::tiles::Built, Error> {
+        let nothing = || Ok((Area::Runs(Runs::default()), None));
         let state = paint.state;
         let ready = match self.text.as_mut() {
             Some(text) => text.ready(font)? && text.codes(font, glyphs).map(|()| true)?,
@@ -1366,18 +1470,19 @@ impl Device<'_> {
             self.font_mend(font);
         }
         if !ready || glyphs.is_empty() {
-            return Ok(Runs::default());
+            return nothing();
         }
         let opm1 = |device: &Self| device.converter.as_ref().is_some_and(|c| c.opm1());
-        // The shading pattern of the fill and stroke (brief S1-73 P2, T1): the region is what a
-        // solid colour would mark, past the colour conversion; under the compositor — as an
-        // object (T4). In a `d1` glyph in the cache the text's fill and stroke are parts of the
-        // glyph's shape painted with the show's fill, the stroke colour unused (ISO 32000-2 9.6.4,
-        // 8.6.8; S1-263 P4-1, P4-4): a shading pattern of the show's fill paints them as its
-        // region ([`Device::shaded_glyph_outlines`]), a solid one in its ink.
+        // The shading pattern of the fill and stroke: the region is what a solid colour would
+        // mark, past the colour conversion; under the compositor — as an object (T4). In a `d1`
+        // glyph in the cache the text's fill and stroke are parts of the glyph's shape painted
+        // with the show's fill, the stroke colour unused (ISO 32000-2 9.6.4, 8.6.8): a shading
+        // pattern of the show's fill paints them as its region
+        // ([`Device::shaded_glyph_outlines`]), a solid one in its ink.
         let aside = self.in_cached_glyph();
         if aside && let Some(pattern) = super::shading_fill_pattern(state) {
-            return self.shaded_glyph_outlines(font, glyphs, render, state, &pattern);
+            self.shaded_glyph_outlines(font, glyphs, render, state, &pattern)?;
+            return nothing();
         }
         let fill_shading = (matches!(render, 2 | 6) && !aside)
             .then(|| super::shading_fill_pattern(state))
@@ -1415,29 +1520,41 @@ impl Device<'_> {
             && stroke_shading.is_none()
             && !stroke_tiled
         {
-            return Ok(Runs::default());
+            return nothing();
         }
-        let area = self.draw_area(&state.clip)?;
+        // The parts of a tall font's outlines are built in H's rows; what a later state reads past
+        // them a search or a walk tells.
+        self.frame_asks(state, true);
+        let mut cut = tall_show(glyphs) && self.on_page() && !self.image_cut.rough();
+        if fill_shading.is_some() || stroke_shading.is_some() {
+            cut = cut && self.region_rows(None).is_some();
+        }
+        self.note_unbuilt(cut, &state.clip);
+        let rows = self.image_cut.path_window(cut);
+        let area = match rows {
+            Some(_) => self.held_clip(&state.clip)?,
+            None => self.draw_area(&state.clip)?,
+        };
         let area = self.glyph_cut(area);
         let Some(show) = glyphs.iter().find_map(|g| g.gs).map(|g| g.matrix) else {
             for glyph in glyphs {
                 self.outline_path(font, glyph)?;
             }
-            return Ok(Runs::default());
+            return nothing();
         };
         let (pen_matrix, pen) = text_pen(state, show, self.gs_mode());
         if self.composing() && self.glyph_collecting() {
             // In a Type 3 glyph with a cache (`d1`) text is part of the glyph: the cache is a mask
-            // without transparency, painted with the colour of the outer text (diff review of step
-            // 5g, item 3; as a path in a glyph, [`Device::compose_path`]). The fill and stroke of
-            // glyph paths — into the union of the glyph; a stroke without a fill too (ISO 32000-2
-            // 9.6.4: the union of the glyph's strokes; S1-263 P4-4).
+            // without transparency, painted with the colour of the outer text (as a path in a
+            // glyph, [`Device::compose_path`]). The fill and stroke of glyph paths — into the
+            // union of the glyph; a stroke without a fill too (ISO 32000-2 9.6.4: the union of the
+            // glyph's strokes).
             for glyph in glyphs {
                 let Some(path) = self.outline_path(font, glyph)? else {
                     continue;
                 };
                 if let Some(ink) = &fill {
-                    self.fill_outline(&path, ink, &area, state)?;
+                    self.fill_outline(&path, ink, &area, state, None)?;
                 }
                 if matches!(stroke, Some((_, _, true))) {
                     let raster = path.with_pen(pen_matrix);
@@ -1445,7 +1562,7 @@ impl Device<'_> {
                     self.compose_marks(runs, state)?;
                 }
             }
-            return Ok(Runs::default());
+            return nothing();
         }
         if self.composing() {
             // A stroke with a tiling pattern (T4): the fill of modes 2, 6 — as an object, the
@@ -1455,12 +1572,15 @@ impl Device<'_> {
             // one object.
             let laid = !self.gs_mode();
             let fill_layout = match &fill_shading {
-                Some(_) if laid => Some(self.show_layout(font, glyphs, &area, state, None)?),
+                Some(_) if laid => {
+                    Some(self.show_layout(font, glyphs, (&area, rows), state, None)?)
+                }
                 _ => None,
             };
             let stroke_layout = match &stroke_shading {
                 Some(_) if laid => {
-                    Some(self.show_layout(font, glyphs, &area, state, Some((pen_matrix, &pen)))?)
+                    let pen = Some((pen_matrix, &pen));
+                    Some(self.show_layout(font, glyphs, (&area, rows), state, pen)?)
                 }
                 _ => None,
             };
@@ -1470,19 +1590,20 @@ impl Device<'_> {
                 fill_shading: fill_shading.map(|p| (p, fill_layout)),
                 stroke_shading: stroke_shading.map(|p| (p, stroke_layout)),
                 both: matches!(render, 2 | 6),
+                rows,
                 pen_matrix,
                 pen,
             };
             if !stroke_tiled {
                 self.compose_outlines(font, glyphs, &outlines, &area, state)?;
-                return Ok(Runs::default());
+                return nothing();
             }
-            // `Tr` 2, 6 under transparency (brief S1-85, R1–R4): one implicit group per paint
-            // (a glyph by the standard, the show in gs mode: the interpreter's batches) holds
-            // the fill and the stroke's area; it stays open until the stroke's cell.
+            // `Tr` 2, 6 under transparency: one implicit group per paint (a glyph by the
+            // standard, the show in gs mode: the interpreter's batches) holds the fill and
+            // the stroke's area; it stays open until the stroke's cell.
             if outlines.both && super::compose::fill_stroke_grouped(state) {
-                let (runs, _) = self.tiled_stroke_region(font, glyphs, state, pen_matrix, &pen)?;
-                self.fs_want = Some(runs.clone());
+                let region = self.tiled_stroke_region(font, glyphs, state, pen_matrix, &pen)?;
+                self.fs_want = Some(super::tiles::area_runs(&region.0));
                 let painted = if outlines.fill.is_some() || outlines.fill_shading.is_some() {
                     self.compose_outlines(font, glyphs, &outlines, &area, state)
                 } else {
@@ -1497,16 +1618,15 @@ impl Device<'_> {
                         self.fs_push(group, false, true);
                     }
                 }
-                return Ok(runs);
+                return Ok(region);
             }
             if outlines.fill.is_some() || outlines.fill_shading.is_some() {
                 self.compose_outlines(font, glyphs, &outlines, &area, state)?;
             }
-            let (runs, _) = self.tiled_stroke_region(font, glyphs, state, pen_matrix, &pen)?;
-            return Ok(runs);
+            return self.tiled_stroke_region(font, glyphs, state, pen_matrix, &pen);
         }
         // Equal colours (or a stroke without painting) — the order is not visible; a shading
-        // pattern in a fill and a stroke — different colourants (brief S1-73 P2, T2).
+        // pattern in a fill and a stroke — different colourants.
         let has_fill = fill.is_some() || fill_shading.is_some();
         let has_stroke = matches!(stroke, Some((_, _, true))) || stroke_shading.is_some();
         let same = match (&fill, &stroke) {
@@ -1523,58 +1643,41 @@ impl Device<'_> {
         let fill = GlyphInk::of(fill, fill_shading);
         let stroke = GlyphInk::of(stroke.map(|(i, m, p)| ((i, m), p)), stroke_shading);
         // A stroke with a shading pattern: the shading layout (`R`, §3.2) in gs — by the stroke
-        // area of the whole showing (measurement `measurements.md`, 'P2, step 1'). Without a fill —
-        // one region; with a fill (modes 2, 6) — painting per glyph (T2) with the `R` of the
-        // showing. A fill with a shading pattern in modes 2, 6: the gs `R` — by the fill area of
-        // the whole showing (the showing path is filled as a whole; the same measurement).
+        // area of the whole showing. Without a fill — one region; with a fill (modes 2, 6) —
+        // painting per glyph (T2) with the `R` of the showing. A fill with a shading pattern in
+        // modes 2, 6: the gs `R` — by the fill area of the whole showing (the showing path is
+        // filled as a whole; the same measurement).
         let mut fill_layout = None;
         if let Some(GlyphInk::Shading(_)) = &fill {
-            let mut layout: Option<PixelRect> = None;
-            for glyph in glyphs {
-                if let Some(path) = self.outline_path(font, glyph)? {
-                    let runs =
-                        self.outline_runs(&path, &area, state, ifpdf_raster::Variant::Opaque)?;
-                    if let Some(b) = runs.bounds() {
-                        layout = Some(layout.map_or(b, |r| union_rect(&r, &b)));
-                    }
-                }
-            }
-            fill_layout = Some(layout.unwrap_or(PixelRect {
-                x0: 0,
-                y0: 0,
-                x1: 0,
-                y1: 0,
-            }));
+            fill_layout = Some(self.show_layout(font, glyphs, (&area, rows), state, None)?);
         }
         let mut stroke_layout = None;
         if let Some(GlyphInk::Shading(pattern)) = &stroke {
-            let mut parts = Vec::new();
-            let mut layout: Option<PixelRect> = None;
-            for glyph in glyphs {
-                if let Some(path) = self.outline_path(font, glyph)? {
-                    self.far |= path.beyond_fixed();
-                    let raster = path.with_pen(pen_matrix);
-                    let runs = self.glyph_stroke_region(&raster, state, &pen)?;
-                    if let Some(b) = runs.bounds() {
-                        layout = Some(layout.map_or(b, |r| union_rect(&r, &b)));
-                    }
-                    if fill.is_none() {
-                        parts.push(runs);
-                    }
-                }
-            }
             if fill.is_none() {
-                let runs = self.union_counted(&parts)?;
-                crate::shading::pattern_area(self, runs, state, pattern, true)?;
-                return Ok(Runs::default());
+                let mut sources = Vec::new();
+                let mut outer: Option<PixelRect> = None;
+                let mut stroke = |dev: &mut Self, glyph: &Glyph| {
+                    let Some(path) = dev.outline_path(font, glyph)? else {
+                        return Ok(None);
+                    };
+                    let (runs, own) = dev.shaded_stroke(path, (pen_matrix, &pen), state, rows)?;
+                    outer = super::joined(outer, own);
+                    let source = dev.source.take();
+                    let bytes = source.as_ref().map_or(0, |source| source.memory());
+                    sources.extend(source.map(|source| *source));
+                    Ok(Some((runs, bytes)))
+                };
+                let runs = self.beside(0, |dev| dev.joined_runs(glyphs, &mut stroke))?;
+                let source = (!sources.is_empty()).then(|| {
+                    let clip = Arc::clone(&state.clip);
+                    Box::new(super::tiles::Source::each(sources, clip))
+                });
+                let marks = self.shaded_marks((runs, outer), source, rows);
+                self.shade(marks, state, pattern, true, None)?;
+                return nothing();
             }
-            // A stroke marks nothing — empty areas, no frame needed.
-            stroke_layout = Some(layout.unwrap_or(PixelRect {
-                x0: 0,
-                y0: 0,
-                x1: 0,
-                y1: 0,
-            }));
+            let pen = Some((pen_matrix, &pen));
+            stroke_layout = Some(self.show_layout(font, glyphs, (&area, rows), state, pen)?);
         }
         if stroke_tiled {
             // The fill of the batch, then the area of its stroke — tiles after drawing: by the
@@ -1583,39 +1686,40 @@ impl Device<'_> {
             // count, as for a solid colour (T2).
             for glyph in glyphs {
                 if let (Some(ink), Some(path)) = (&fill, self.outline_path(font, glyph)?) {
-                    let runs = self.glyph_fill(&path, ink, fill_layout, &area, state)?;
-                    self.fill_meets_tiled_stroke(&runs, None);
+                    let runs = self.glyph_fill(&path, ink, (fill_layout, rows), &area, state)?;
+                    self.fill_meets_tiled_stroke(runs.bounds(), None);
                 }
             }
-            let (runs, stroked) =
-                self.tiled_stroke_region(font, glyphs, state, pen_matrix, &pen)?;
+            let region = self.tiled_stroke_region(font, glyphs, state, pen_matrix, &pen)?;
+            let stroked = super::tiles::known_box(&region);
             self.tiled_stroke_done(stroked, state.stroke.pattern.as_ref().and_then(|p| p.id));
-            return Ok(runs);
+            return Ok(region);
         }
         if self.gs_mode() && !same {
             // The gs order: the whole line by fill, then by stroke.
             for glyph in glyphs {
                 if let (Some(ink), Some(path)) = (&fill, self.outline_path(font, glyph)?) {
-                    self.glyph_fill(&path, ink, fill_layout, &area, state)?;
+                    self.glyph_fill(&path, ink, (fill_layout, rows), &area, state)?;
                 }
             }
             for glyph in glyphs {
                 if let (Some(ink), Some(path)) = (&stroke, self.outline_path(font, glyph)?) {
-                    self.glyph_stroke(path, pen_matrix, &pen, ink, stroke_layout, state)?;
+                    let how = (stroke_layout, rows);
+                    self.glyph_stroke(path, (pen_matrix, &pen), ink, how, state)?;
                 }
             }
-            return Ok(Runs::default());
+            return nothing();
         }
         // The frame of what the strokes of the previous glyphs of the line painted: a fill that
         // touched it with different colours would not have overlapped the stroke in gs (an upper
-        // estimate).
+        // estimate, of a cut show in H's rows).
         let mut stroked: Option<PixelRect> = None;
         for glyph in glyphs {
             let Some(path) = self.outline_path(font, glyph)? else {
                 continue;
             };
             if let Some(ink) = &fill {
-                let runs = self.glyph_fill(&path, ink, fill_layout, &area, state)?;
+                let runs = self.glyph_fill(&path, ink, (fill_layout, rows), &area, state)?;
                 if !same
                     && let (Some(drawn), Some(before)) = (runs.bounds(), stroked)
                     && !drawn.intersect(&before).is_empty()
@@ -1623,9 +1727,9 @@ impl Device<'_> {
                     self.count_text_differs();
                 }
             }
+            let how = (stroke_layout, rows);
             if let Some(ink) = &stroke
-                && let Some(b) =
-                    self.glyph_stroke(path, pen_matrix, &pen, ink, stroke_layout, state)?
+                && let Some(b) = self.glyph_stroke(path, (pen_matrix, &pen), ink, how, state)?
             {
                 stroked = Some(match stroked {
                     Some(r) => union_rect(&r, &b),
@@ -1633,13 +1737,13 @@ impl Device<'_> {
                 });
             }
         }
-        Ok(Runs::default())
+        nothing()
     }
 
     /// Modes 1, 2, 5, 6 in a `d1` glyph in the cache whose show paints with the shading pattern
-    /// `pattern` (ISO 32000-2 9.6.4, 8.6.8; S1-263 P4-1): each glyph's fill (2, 6) and stroke
-    /// areas are parts of the glyph's shape; where the glyph collects they join its union,
-    /// otherwise the shading paints them as its region, with the show's fill.
+    /// `pattern` (ISO 32000-2 9.6.4, 8.6.8): each glyph's fill (2, 6) and stroke areas are
+    /// parts of the glyph's shape; where the glyph collects they join its union, otherwise the
+    /// shading paints them as its region, with the show's fill.
     fn shaded_glyph_outlines(
         &mut self,
         font: &Arc<Font>,
@@ -1647,14 +1751,15 @@ impl Device<'_> {
         render: u8,
         state: &GState<'_>,
         pattern: &ifpdf_content::PatternRef<'_>,
-    ) -> Result<Runs, Error> {
-        let area = self.area(&state.clip)?;
+    ) -> Result<(), Error> {
+        // A glyph cache takes no tall glyph, so its outlines are whole.
+        let area = self.draw_area(&state.clip)?;
         let area = self.glyph_cut(area);
         let Some(show) = glyphs.iter().find_map(|g| g.gs).map(|g| g.matrix) else {
             for glyph in glyphs {
                 self.outline_path(font, glyph)?;
             }
-            return Ok(Runs::default());
+            return Ok(());
         };
         let (pen_matrix, pen) = text_pen(state, show, self.gs_mode());
         let composing = self.composing();
@@ -1686,11 +1791,11 @@ impl Device<'_> {
                 crate::shading::pattern_area(self, runs, state, pattern, false)?;
             }
         }
-        Ok(Runs::default())
+        Ok(())
     }
 
     /// The stroke area of a batch with a tiling pattern — the one a solid colour would mark (as for
-    /// a path stroke with a pattern, `Pass::Shading`), and its frame.
+    /// a path stroke with a pattern, `Pass::Shading`); of a tall font in the rows its tiles read.
     fn tiled_stroke_region(
         &mut self,
         font: &Arc<Font>,
@@ -1698,22 +1803,23 @@ impl Device<'_> {
         state: &GState<'_>,
         pen_matrix: [f32; 6],
         pen: &super::stroke::Pen,
-    ) -> Result<(Runs, Option<PixelRect>), Error> {
-        let mut parts = Vec::new();
-        let mut frame: Option<PixelRect> = None;
-        for glyph in glyphs {
-            let Some(path) = self.outline_path(font, glyph)? else {
-                continue;
+    ) -> Result<super::tiles::Built, Error> {
+        let mut stroke = |dev: &mut Self, glyph: &Glyph| {
+            let Some(path) = dev.outline_path(font, glyph)? else {
+                return Ok(Runs::default());
             };
-            self.far |= path.beyond_fixed();
-            let raster = path.with_pen(pen_matrix);
-            let runs = self.glyph_stroke_region(&raster, state, pen)?;
-            if let Some(b) = runs.bounds() {
-                frame = Some(frame.map_or(b, |r| union_rect(&r, &b)));
-            }
-            parts.push(runs);
+            dev.far |= path.beyond_fixed();
+            dev.glyph_stroke_region(&path.with_pen(pen_matrix), state, pen)
+        };
+        if tall_show(glyphs)
+            && let Some(wide) = self.tiling_rows(state, true, false)?
+        {
+            return self.strokes_gathered(wide, glyphs, state, &mut stroke);
         }
-        Ok((self.union_counted(&parts)?, frame))
+        let parts = (glyphs.iter())
+            .map(|glyph| stroke(self, glyph))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok((Area::Runs(self.union_counted(&parts)?), None))
     }
 
     /// A batch stroke with a tiling pattern by the standard outside the compositor: its frame —
@@ -1738,18 +1844,22 @@ impl Device<'_> {
         }
     }
 
-    /// The fill of the glyph `runs` touched the tiling-pattern stroke of the previous glyphs of the
+    /// The fill of the glyph with the box `drawn` touched the tiling-pattern stroke of the previous glyphs of the
     /// showing (by the standard — per glyph; gs — the whole line by fill, then by stroke, §9.3.6):
     /// into the discrepancy count, as for a solid colour. `fill` — the tiling pattern of the fill
     /// (`Some`), the same as of the stroke — the order is not visible.
-    fn fill_meets_tiled_stroke(&mut self, runs: &Runs, fill: Option<Option<ifpdf_model::ObjId>>) {
+    fn fill_meets_tiled_stroke(
+        &mut self,
+        drawn: Option<PixelRect>,
+        fill: Option<Option<ifpdf_model::ObjId>>,
+    ) {
         let Some((depth, before, stroke)) = self.text_stroked else {
             return;
         };
         if depth != self.tilings_depth() || fill == Some(stroke) {
             return;
         }
-        if let Some(drawn) = runs.bounds()
+        if let Some(drawn) = drawn
             && !drawn.intersect(&before).is_empty()
         {
             self.count_text_differs();
@@ -1758,27 +1868,24 @@ impl Device<'_> {
 
     /// The fill of a glyph path (modes 2 and 6) with the paint `ink`: a solid colour —
     /// [`Device::fill_outline`], a shading pattern — the same area, painted by the shading (the
-    /// flag `op`; brief S1-73 P2, T1) with the layout frame `layout` (`R` of the showing); the
-    /// result — the painted set.
+    /// flag `op`) with the layout frame `layout` (`R` of the showing); the result — the painted
+    /// set, in the rows `rows` alone.
     fn glyph_fill(
         &mut self,
         path: &Path,
         ink: &GlyphInk<'_, (ifpdf_color::Ink, Vec<bool>)>,
-        layout: Option<PixelRect>,
+        (layout, rows): (Option<PixelRect>, ifpdf_raster::Rows),
         area: &Area,
         state: &GState<'_>,
     ) -> Result<Runs, Error> {
         match ink {
-            GlyphInk::Ink(ink) => self.fill_outline(path, ink, area, state),
+            GlyphInk::Ink(ink) => self.fill_outline(path, ink, area, state, rows),
             GlyphInk::Shading(pattern) => {
-                let runs = self.outline_runs(path, area, state, ifpdf_raster::Variant::Opaque)?;
-                let part = runs.clone();
-                match layout {
-                    Some(layout) => crate::shading::pattern_area_laid(
-                        self, part, state, pattern, false, layout,
-                    )?,
-                    None => crate::shading::pattern_area(self, part, state, pattern, false)?,
-                }
+                let opaque = ifpdf_raster::Variant::Opaque;
+                let (runs, outer) = self.shaded_fill(path, area, state, opaque, rows)?;
+                let source = self.shaded_source(path, (pattern, rows), state, opaque);
+                let marks = self.shaded_marks((runs.clone(), outer), source, rows);
+                self.shade(marks, state, pattern, false, layout)?;
                 Ok(runs)
             }
         }
@@ -1786,50 +1893,128 @@ impl Device<'_> {
 
     /// The stroke of a glyph path (modes 1, 2, 5, 6) with the paint `ink`: a solid colour —
     /// [`Device::stroke_outline`], a shading pattern — the stroke area, painted by the shading (the
-    /// flag `OP`; brief S1-73 P2, T1) with the layout frame `layout` (`R` of the showing); the
-    /// result — the frame of the painted.
+    /// flag `OP`) with the layout frame `layout` (`R` of the showing); the result — the frame of
+    /// the painted, in the rows `rows` alone.
     fn glyph_stroke(
         &mut self,
         path: Path,
-        matrix: [f32; 6],
-        pen: &super::stroke::Pen,
+        (matrix, pen): ([f32; 6], &super::stroke::Pen),
         ink: &GlyphInk<'_, ((ifpdf_color::Ink, Vec<bool>), bool)>,
-        layout: Option<PixelRect>,
+        (layout, rows): (Option<PixelRect>, ifpdf_raster::Rows),
         state: &GState<'_>,
     ) -> Result<Option<PixelRect>, Error> {
         match ink {
             GlyphInk::Ink(((values, mask), painted)) => {
                 let ink = (values.clone(), mask.clone(), *painted);
+                self.wide = wide_stroke(rows, false);
                 self.stroke_outline(path, matrix, pen, &ink, state)
             }
             GlyphInk::Shading(pattern) => {
-                self.far |= path.beyond_fixed();
-                let raster = path.with_pen(matrix);
-                let runs = self.glyph_stroke_region(&raster, state, pen)?;
+                let (runs, outer) = self.shaded_stroke(path, (matrix, pen), state, rows)?;
                 let bounds = runs.bounds();
-                match layout {
-                    Some(layout) => {
-                        crate::shading::pattern_area_laid(self, runs, state, pattern, true, layout)?
-                    }
-                    None => crate::shading::pattern_area(self, runs, state, pattern, true)?,
-                }
+                let source = self.source.take();
+                let marks = self.shaded_marks((runs, outer), source, rows);
+                self.shade(marks, state, pattern, true, layout)?;
                 Ok(bounds)
             }
         }
     }
 
-    /// The 'any part' fill of a glyph path (modes 2 and 6, §11.1) with the values `ink`; the result
-    /// — the painted set.
+    /// The pixels of the fill of a glyph path that a shading pattern paints, in the rows `rows`
+    /// alone, and the box of them all, which a cut fill's walk finds.
+    fn shaded_fill(
+        &mut self,
+        path: &Path,
+        area: &Area,
+        state: &GState<'_>,
+        variant: ifpdf_raster::Variant,
+        rows: ifpdf_raster::Rows,
+    ) -> Result<(Runs, Option<PixelRect>), Error> {
+        let runs = self.outline_runs_in(path, area, state, variant, rows)?;
+        if rows.is_none() || path.is_empty() || path.beyond_fixed() {
+            let outer = runs.bounds();
+            return Ok((runs, outer));
+        }
+        let double = self.double;
+        let how = (Rule::NonZero, Coverage::AnyPart, variant, state.flatness);
+        let (outer, _) =
+            self.fill_walk_uncut(path, &state.clip, how, &mut super::tiles::box_seen)?;
+        self.double = double;
+        Ok((runs, outer))
+    }
+
+    /// [`Device::shaded_fill`] of the stroke with the pen `pen` (matrix `matrix`) outside the
+    /// compositor.
+    fn shaded_stroke(
+        &mut self,
+        path: Path,
+        (matrix, pen): ([f32; 6], &super::stroke::Pen),
+        state: &GState<'_>,
+        rows: ifpdf_raster::Rows,
+    ) -> Result<(Runs, Option<PixelRect>), Error> {
+        self.far |= path.beyond_fixed();
+        let raster = path.with_pen(matrix);
+        self.wide = wide_stroke(rows, true);
+        let runs = self.glyph_stroke_region(&raster, state, pen)?;
+        Ok(self.stroke_boxed(runs, rows))
+    }
+
+    /// The stroke `runs` just made in the rows `rows` with the box of it all.
+    fn stroke_boxed(&mut self, runs: Runs, rows: ifpdf_raster::Rows) -> (Runs, Option<PixelRect>) {
+        let cut = self.region.take().filter(|_| rows.is_some());
+        let outer = cut.map(|(outer, _)| outer).or_else(|| runs.bounds());
+        (runs, outer)
+    }
+
+    /// What the fill of the glyph path `path` in `state` is built from, for the pattern
+    /// `pattern` that paints it in the rows `rows` alone and whose shading has a `/BBox`.
+    fn shaded_source(
+        &self,
+        path: &Path,
+        (pattern, rows): (&ifpdf_content::PatternRef<'_>, ifpdf_raster::Rows),
+        state: &GState<'_>,
+        variant: ifpdf_raster::Variant,
+    ) -> Option<Box<super::tiles::Source>> {
+        (rows.is_some() && crate::shading::boxed(self.doc, pattern)).then(|| {
+            let how = (Rule::NonZero, variant, state.flatness);
+            let clip = Arc::clone(&state.clip);
+            Box::new(super::tiles::Source::fill(path.clone(), clip, how))
+        })
+    }
+
+    /// The part a shading pattern paints of the pixels `runs` in the rows `rows`, the box of them
+    /// all, and what they are built from.
+    fn shaded_marks(
+        &mut self,
+        (runs, outer): (Runs, Option<PixelRect>),
+        source: Option<Box<super::tiles::Source>>,
+        rows: ifpdf_raster::Rows,
+    ) -> Marks {
+        let area = match rows.zip(outer) {
+            Some((rows, outer)) => self.region_area(runs, outer, rows),
+            None => Area::Runs(runs),
+        };
+        let (runs, area) = super::tiles::known(super::tiles::shaded((area, source)));
+        Marks {
+            runs,
+            area,
+            ..Marks::default()
+        }
+    }
+
+    /// The 'any part' fill of a glyph path (modes 2 and 6, §11.1) in the rows `rows` with the values
+    /// `ink`; the result — the painted set.
     fn fill_outline(
         &mut self,
         path: &Path,
         ink: &(ifpdf_color::Ink, Vec<bool>),
         area: &Area,
         state: &GState<'_>,
+        rows: ifpdf_raster::Rows,
     ) -> Result<Runs, Error> {
         self.ink.clone_from(&ink.0);
         self.mask.clone_from(&ink.1);
-        let runs = self.outline_runs(path, area, state, ifpdf_raster::Variant::Opaque)?;
+        let runs = self.outline_runs_in(path, area, state, ifpdf_raster::Variant::Opaque, rows)?;
         self.put_text_runs(&runs, state)?;
         Ok(runs)
     }
@@ -1843,10 +2028,30 @@ impl Device<'_> {
         state: &GState<'_>,
         variant: ifpdf_raster::Variant,
     ) -> Result<Runs, Error> {
+        self.outline_runs_in(path, area, state, variant, None)
+    }
+
+    /// [`Device::outline_runs`] in the rows `rows`.
+    fn outline_runs_in(
+        &mut self,
+        path: &Path,
+        area: &Area,
+        state: &GState<'_>,
+        variant: ifpdf_raster::Variant,
+        rows: ifpdf_raster::Rows,
+    ) -> Result<Runs, Error> {
         if path.is_empty() {
             return Ok(Runs::default());
         }
-        self.far |= path.beyond_fixed();
+        let far = path.beyond_fixed();
+        self.far |= far;
+        let rows = rows.filter(|_| !far);
+        // A path beyond the fixed range is built whole.
+        let whole = match far && matches!(area, Area::Cut { .. }) {
+            true => Some(self.whole_area(&state.clip)?),
+            false => None,
+        };
+        let area = whole.as_deref().unwrap_or(area);
         let limits = self.raster_limits();
         let fill = Fill {
             rule: Rule::NonZero,
@@ -1857,15 +2062,17 @@ impl Device<'_> {
             frame: &self.frame,
             limits: &limits,
         };
-        let (runs, work) = ifpdf_raster::fill(path, &fill).map_err(|e| self.raster_error(e))?;
+        let (runs, work, cut) =
+            ifpdf_raster::fill_rows(path, &fill, rows).map_err(|e| self.raster_error(e))?;
+        self.image_cut.path(rows.is_some(), cut);
         self.account(&work)?;
         self.double = work.double;
         Ok(runs)
     }
 
     /// The end of a show painted for a tiling part in the implicit group, or of the page: the
-    /// watch's glyphs of its paints go, and their bytes leave `Text::watched` (diff review P1 of
-    /// S1-85, item 1).
+    /// watch's glyphs of its paints go, and their bytes leave `Text::watched`.
+    ///
     pub(crate) fn fs_seen_drop(&mut self) {
         let freed = self
             .fs_seen
@@ -1876,15 +2083,15 @@ impl Device<'_> {
         }
     }
 
-    /// Modes 1, 2, 5, 6 under the compositor (brief S1-20, step 5g; `research/27` §17.11 item 4).
-    /// By the standard a glyph is its own object (ISO 32000-1 §9.3.8: with `TK` false the glyphs
-    /// are composed with each other; §9.3.6 — fill and stroke per glyph): a stroke (1, 5) — a
-    /// stroke object, modes 2 and 6 — a fill and a stroke as one object (§11.7.4.4: an implicit
-    /// group, as for `B`). gs builds the path of the whole showing and strokes it (or fills and
-    /// strokes it with one `B`) once (measurement of step 5g, `method/m_tstroke.py`): the overlap
-    /// of the glyphs of the showing is composed once, and the stroke lies over the fills of all
-    /// glyphs. Where the overlap changes this — a `pdf.by_standard` record; the gs mode — the whole
-    /// showing as one object.
+    /// Modes 1, 2, 5, 6 under the compositor. By the standard a glyph is its own object (ISO
+    /// 32000-1 §9.3.8: with `TK` false the glyphs are composed with each other; §9.3.6 — fill and
+    /// stroke per glyph): a stroke (1, 5) — a stroke object, modes 2 and 6 — a fill and a stroke as
+    /// one object (§11.7.4.4: an implicit group, as for `B`). gs builds the path of the whole
+    /// showing and strokes it (or fills and strokes it with one `B`) once (measurement of step 5g):
+    /// the overlap of the glyphs of the showing is composed once, and the stroke lies over the
+    /// fills of all glyphs. Where the overlap changes this — a `pdf.by_standard` record; the gs
+    /// mode — the whole showing as one object.
+    ///
     fn compose_outlines(
         &mut self,
         font: &Arc<Font>,
@@ -1908,19 +2115,19 @@ impl Device<'_> {
             if let Some(text) = self.text.as_mut() {
                 text.held = 0;
             }
-            let (fill, fill_double, stroke, stroke_double) = parts?;
-            return self.compose_outline(outlines, fill, stroke, fill_double, stroke_double, state);
+            let (fill, stroke) = parts?;
+            return self.compose_outline(outlines, fill, stroke, state);
         }
         // An overlap of glyphs changes the result: we watch it only then (ISO 32000-1 §9.3.8) and
-        // only up to the first record on the page — there is one (diff review of step 5g, item 1).
+        // only up to the first record on the page — there is one.
         let mut watch = self.text_glyphs_may_differ(outlines, state);
         if self.text_glyphs_noted() {
             watch = Watch::Off;
         }
         let mut seen: std::collections::VecDeque<Seen> = std::collections::VecDeque::new();
-        // A show the interpreter paints glyph by glyph for a tiling part in the implicit group
-        // (brief S1-85, R4): the watch keeps its glyphs across the show's paints, as one
-        // paint of the solid show does.
+        // A show the interpreter paints glyph by glyph for a tiling part in the implicit
+        // group: the watch keeps its glyphs across the show's paints, as one paint of the
+        // solid show does.
         let stroking = self.fs_stroking().is_some();
         let shared = self.fs_want.is_some() || stroking;
         if shared {
@@ -1974,20 +2181,19 @@ impl Device<'_> {
             let Some(path) = self.outline_path(font, glyph)? else {
                 continue;
             };
-            let (fill, fill_double, stroke, stroke_double) =
-                self.outline_parts(path, outlines, area, state)?;
+            let (fill, stroke) = self.outline_parts(path, outlines, area, state)?;
             if watch != Watch::Off {
                 // The part a tiling cell paints: the stroke's area of this paint, or the
-                // fill's area of the open group (brief S1-85, R4).
+                // fill's area of the open group.
                 let (want, own_fill) = (self.fs_want.clone(), self.fs_stroking_fill());
                 let stroke_seen = want
                     .as_ref()
-                    .filter(|_| stroke.is_empty())
-                    .unwrap_or(&stroke);
+                    .filter(|_| stroke.runs.is_empty())
+                    .unwrap_or(&stroke.runs);
                 let fill_seen = own_fill
                     .as_ref()
-                    .filter(|_| fill.is_empty())
-                    .unwrap_or(&fill);
+                    .filter(|_| fill.runs.is_empty())
+                    .unwrap_or(&fill.runs);
                 self.watch_glyph(watch, seen, fill_seen, stroke_seen)?;
                 if self.text_glyphs_noted() {
                     watch = Watch::Off;
@@ -1997,27 +2203,31 @@ impl Device<'_> {
                     }
                 }
             }
-            self.compose_outline(outlines, fill, stroke, fill_double, stroke_double, state)?;
+            self.compose_outline(outlines, fill, stroke, state)?;
         }
         Ok(())
     }
 
-    /// The fill (modes 2, 6) and the stroke of the glyph or showing path `path` before painting:
-    /// the sets and the pixels painted twice by the raster. A stroke without painting — only the
-    /// pass of the recognizer memory.
+    /// The fill (modes 2, 6) and the stroke of the glyph or showing path `path` before painting, in
+    /// H's rows for a cut show. A stroke without painting — only the pass of the recognizer memory.
     fn outline_parts(
         &mut self,
         path: Path,
         outlines: &Outlines,
         area: &Area,
         state: &GState<'_>,
-    ) -> Result<(Runs, u64, Runs, u64), Error> {
-        let (fill, fill_double) = match &outlines.fill {
-            _ if outlines.fill_shading.is_some() => {
+    ) -> Result<(Marks, Marks), Error> {
+        let rows = outlines.rows;
+        let fill = match &outlines.fill {
+            _ if let Some((pattern, _)) = &outlines.fill_shading => {
                 let op = super::compose::Op::Fill;
                 let variant = super::compose::text_variant(state, op);
-                let runs = self.outline_runs(&path, area, state, variant)?;
-                (runs, std::mem::take(&mut self.double))
+                let shape = self.shaded_fill(&path, area, state, variant, rows)?;
+                let source = self.shaded_source(&path, (pattern, rows), state, variant);
+                Marks {
+                    double: std::mem::take(&mut self.double),
+                    ..self.shaded_marks(shape, source, rows)
+                }
             }
             Some((ink, _)) => {
                 self.ink.clone_from(ink);
@@ -2027,38 +2237,63 @@ impl Device<'_> {
                     super::compose::Op::Fill
                 };
                 let variant = self.glyph_variant(state, op);
-                let runs = self.outline_runs(&path, area, state, variant)?;
-                (runs, std::mem::take(&mut self.double))
+                let runs = self.outline_runs_in(&path, area, state, variant, rows)?;
+                let double = std::mem::take(&mut self.double);
+                let mut uncut = false;
+                if let Some(rows) = rows.filter(|_| !path.beyond_fixed())
+                    && runs.is_empty()
+                    && !path.is_empty()
+                    && self.uncut_reads(&Look::of(state))
+                {
+                    let how = (Rule::NonZero, Coverage::AnyPart, variant, state.flatness);
+                    uncut = self.fill_search_uncut(&path, &state.clip, how, rows)?;
+                }
+                Marks {
+                    runs,
+                    double,
+                    uncut,
+                    area: None,
+                }
             }
-            None => (Runs::default(), 0),
+            None => Marks::default(),
         };
-        let (stroke, stroke_double) = match &outlines.stroke {
-            _ if outlines.stroke_shading.is_some() => {
-                let raster = path.with_pen(outlines.pen_matrix);
-                let runs = self.glyph_stroke_area(&raster, state, &outlines.pen, outlines.both)?;
-                (runs, std::mem::take(&mut self.double))
-            }
-            Some((ink, true, _)) => {
-                self.ink.clone_from(ink);
-                let raster = path.with_pen(outlines.pen_matrix);
-                let runs = self.glyph_stroke_area(&raster, state, &outlines.pen, outlines.both)?;
-                (runs, std::mem::take(&mut self.double))
-            }
-            Some((_, false, _)) => {
+        let painted = matches!(outlines.stroke, Some((_, true, _)));
+        let shaded = outlines.stroke_shading.is_some();
+        if !painted && !shaded {
+            if outlines.stroke.is_some() {
                 let raster = path.with_pen(outlines.pen_matrix);
                 self.stroke_raster(&raster, state, false, Some(&outlines.pen))?;
-                (Runs::default(), 0)
             }
-            None => (Runs::default(), 0),
+            return Ok((fill, Marks::default()));
+        }
+        if let (false, Some((ink, ..))) = (shaded, &outlines.stroke) {
+            self.ink.clone_from(ink);
+        }
+        let raster = path.with_pen(outlines.pen_matrix);
+        self.wide = wide_stroke(rows, shaded);
+        let runs = self.glyph_stroke_area(&raster, state, &outlines.pen, outlines.both)?;
+        let double = std::mem::take(&mut self.double);
+        let uncut = std::mem::take(&mut self.uncut);
+        let stroke = match shaded {
+            true => {
+                let shape = self.stroke_boxed(runs, rows);
+                let source = self.source.take();
+                self.shaded_marks(shape, source, rows)
+            }
+            false => Marks {
+                runs,
+                uncut,
+                ..Marks::default()
+            },
         };
-        Ok((fill, fill_double, stroke, stroke_double))
+        Ok((fill, Marks { double, ..stroke }))
     }
 
     /// The path of the whole showing at the exact origin (charpath, §11.1) — the gs mode under the
-    /// compositor (`research/27` §17.11 item 4). The segments and the memory estimate of the path
-    /// are checked against the limits along the way, before writing (as for text clipping). A glyph
-    /// with a font refusal does not enter; an empty path — `None`; otherwise the path and the
-    /// estimate of its bytes.
+    /// compositor. The segments and the memory estimate of the path are checked against the limits
+    /// along the way, before writing (as for text clipping). A glyph with a font refusal does not
+    /// enter; an empty path — `None`; otherwise the path and the estimate of its bytes.
+    ///
     fn show_path(
         &mut self,
         font: &Arc<Font>,
@@ -2114,7 +2349,7 @@ impl Device<'_> {
     }
 
     /// The showing path of `bytes` bytes is held until the end of the raster: in the memory of the
-    /// page (the peak — in `spent.memory`), beyond the limit — `Limit` (security review f2d1bce6).
+    /// page (the peak — in `spent.memory`), beyond the limit — `Limit`.
     fn hold_path(&mut self, bytes: u64) -> Result<(), Error> {
         let now = self.memory_now();
         let total = now.saturating_add(bytes);
@@ -2138,120 +2373,85 @@ impl Device<'_> {
     fn compose_outline(
         &mut self,
         outlines: &Outlines,
-        fill: Runs,
-        stroke: Runs,
-        fill_double: u64,
-        stroke_double: u64,
+        fill: Marks,
+        stroke: Marks,
         state: &GState<'_>,
     ) -> Result<(), Error> {
-        // The late stroke of an open implicit group (brief S1-85, R3): its inner look.
+        // The late stroke of an open implicit group: its inner look.
         if !outlines.both
             && let Some(look) = self.fs_stroking().map(|g| g.stroke.clone())
         {
-            self.fs_stroke_part(&stroke)?;
+            self.fs_stroke_part(&stroke.runs)?;
             if outlines.stroke_shading.is_some() {
                 let inner = look.part_state(state, true);
-                return self.compose_shaded_outline(outlines, fill, stroke, fill_double, &inner);
+                return self.compose_shaded_outline(outlines, fill, stroke, &inner);
             }
             let Some((ink, true, _)) = &outlines.stroke else {
                 return Ok(());
             };
             self.ink.clone_from(ink);
-            self.double = stroke_double;
-            return self.compose_look(&stroke, &look);
+            (self.double, self.uncut) = (stroke.double, stroke.uncut);
+            return self.compose_look(&stroke.runs, &look);
         }
         if outlines.fill_shading.is_some() || outlines.stroke_shading.is_some() {
             if outlines.both && super::compose::fill_stroke_grouped(state) {
-                return self.compose_shaded_outline_grouped(
-                    outlines,
-                    fill,
-                    stroke,
-                    fill_double,
-                    stroke_double,
-                    state,
-                );
+                return self.compose_shaded_outline_grouped(outlines, fill, stroke, state);
             }
-            return self.compose_shaded_outline(outlines, fill, stroke, fill_double, state);
+            return self.compose_shaded_outline(outlines, fill, stroke, state);
         }
         if !outlines.both {
             let Some((ink, true, _)) = &outlines.stroke else {
                 return Ok(());
             };
             self.ink.clone_from(ink);
-            self.double = stroke_double;
-            return self.compose_stroke(&stroke, state);
+            (self.double, self.uncut) = (stroke.double, stroke.uncut);
+            return self.compose_stroke(&stroke.runs, state);
         }
         if fill.is_empty() && stroke.is_empty() {
             return Ok(());
         }
-        if !stroke.is_empty() {
+        if !stroke.runs.is_empty() {
             self.text_overprint_group(state);
         }
-        let frame = super::compose::drawn_frame(&fill, &stroke);
-        let part = |runs: Runs, ink: Option<&(ifpdf_color::Ink, bool)>, look, double| {
-            super::compose::Part {
-                runs,
-                ink: ink.map(|(ink, _)| ink.clone()).unwrap_or_default(),
-                opm1: ink.is_some_and(|(_, opm1)| *opm1),
-                look,
-                double,
-            }
-        };
+        let frame = super::compose::drawn_frame(&fill.runs, &stroke.runs);
         let stroke_ink = match &outlines.stroke {
             Some((ink, true, opm1)) => Some((ink.clone(), *opm1)),
             _ => None,
         };
-        let fill_part = part(fill, outlines.fill.as_ref(), Look::of(state), fill_double);
-        let stroke_part = part(
-            stroke,
-            stroke_ink.as_ref(),
-            Look::stroke(state),
-            stroke_double,
-        );
+        let fill_part = fill.part(outlines.fill.clone(), Look::of(state));
+        let stroke_part = stroke.part(stroke_ink, Look::stroke(state));
         self.compose_fill_stroke(fill_part, stroke_part, state, frame)
     }
 
     /// Text `Tr` 2, 6 with a shading pattern in the fill and/or the stroke under
-    /// transparency (brief S1-85, R1, R2, R4): the implicit group of the solid glyph (of the
-    /// show in gs mode), its kind, mask rule and records, with the frame of what is drawn; a
-    /// pattern part is the single object of its pattern on the part's area, painted with
-    /// the part's inner look ([`Look::part_state`]).
+    /// transparency: the implicit group of the solid glyph (of the show in gs mode), its
+    /// kind, mask rule and records, with the frame of what is drawn; a pattern part is the
+    /// single object of its pattern on the part's area, painted with the part's inner look
+    /// ([`Look::part_state`]).
     fn compose_shaded_outline_grouped(
         &mut self,
         outlines: &Outlines,
-        fill: Runs,
-        stroke: Runs,
-        fill_double: u64,
-        stroke_double: u64,
+        fill: Marks,
+        stroke: Marks,
         state: &GState<'_>,
     ) -> Result<(), Error> {
         if fill.is_empty() && stroke.is_empty() {
             return Ok(());
         }
-        if !stroke.is_empty() {
+        if !stroke.runs.is_empty() {
             self.text_overprint_group(state);
         }
-        let frame = super::compose::drawn_frame(&fill, &stroke);
+        let frame = super::compose::drawn_frame(&fill.runs, &stroke.runs);
         let fill_ink = match (&outlines.fill_shading, &outlines.fill) {
-            (None, Some((ink, opm1))) => Some((ink.clone(), *opm1, fill_double)),
+            (None, Some(ink)) => Some(ink.clone()),
             _ => None,
         };
         let stroke_ink = match (&outlines.stroke_shading, &outlines.stroke) {
-            (None, Some((ink, true, opm1))) => Some((ink.clone(), *opm1, stroke_double)),
+            (None, Some((ink, true, opm1))) => Some((ink.clone(), *opm1)),
             _ => None,
         };
-        let part = |runs: Runs, ink: Option<(ifpdf_color::Ink, bool, u64)>, look| {
-            let (ink, opm1, double) = ink.unwrap_or_default();
-            super::compose::Part {
-                runs,
-                ink,
-                opm1,
-                look,
-                double,
-            }
-        };
-        let fill_part = part(fill, fill_ink, Look::of(state));
-        let stroke_part = part(stroke, stroke_ink, Look::stroke(state));
+        let fill_part = fill.part(fill_ink, Look::of(state));
+        let stroke_part = stroke.part(stroke_ink, Look::stroke(state));
         let mut paint = |dev: &mut Self, part: &mut super::compose::Part, look: &Look, stroke| {
             let shaded = if stroke {
                 &outlines.stroke_shading
@@ -2262,73 +2462,71 @@ impl Device<'_> {
                 return dev.compose_part(part, look);
             };
             let inner = look.part_state(state, stroke);
-            let runs = std::mem::take(&mut part.runs);
-            dev.shade_runs(runs, &inner, pattern, stroke, *layout)
+            let marks = Marks {
+                runs: std::mem::take(&mut part.runs),
+                area: part.area.take(),
+                ..Marks::default()
+            };
+            dev.shade(marks, &inner, pattern, stroke, *layout)
         };
         self.compose_fill_stroke_by(fill_part, stroke_part, state, frame, &mut paint)
     }
 
-    /// A glyph (or show) object with a shading pattern in the fill or the stroke (brief S1-73 P2,
-    /// T4, T5): modes 1, 5 — the stroke by the shading object; 2, 6 without the implicit group
-    /// (§11.7.4.4; with it — [`Device::compose_shaded_outline_grouped`]) — the fill object (solid
-    /// colour or shading), then the stroke.
+    /// A glyph (or show) object with a shading pattern in the fill or the stroke: modes 1, 5 —
+    /// the stroke by the shading object; 2, 6 without the implicit group (§11.7.4.4; with it —
+    /// [`Device::compose_shaded_outline_grouped`]) — the fill object (solid colour or shading),
+    /// then the stroke.
     fn compose_shaded_outline(
         &mut self,
         outlines: &Outlines,
-        fill: Runs,
-        stroke: Runs,
-        fill_double: u64,
+        fill: Marks,
+        stroke: Marks,
         state: &GState<'_>,
     ) -> Result<(), Error> {
         if outlines.both {
             match (&outlines.fill_shading, &outlines.fill) {
-                (Some((pattern, layout)), _) => {
-                    self.shade_runs(fill, state, pattern, false, *layout)?
-                }
+                (Some((pattern, layout)), _) => self.shade(fill, state, pattern, false, *layout)?,
                 (None, Some((ink, _))) if !fill.is_empty() => {
                     self.ink.clone_from(ink);
-                    self.double = fill_double;
-                    self.compose_look(&fill, &Look::of(state))?;
+                    (self.double, self.uncut) = (fill.double, fill.uncut);
+                    self.compose_look(&fill.runs, &Look::of(state))?;
                 }
                 _ => {}
             }
         }
         match (&outlines.stroke_shading, &outlines.stroke) {
-            (Some((pattern, layout)), _) => self.shade_runs(stroke, state, pattern, true, *layout),
+            (Some((pattern, layout)), _) => self.shade(stroke, state, pattern, true, *layout),
             (None, Some((ink, true, _))) if !stroke.is_empty() => {
                 self.ink.clone_from(ink);
-                self.compose_look(&stroke, &Look::stroke(state))
+                self.uncut = stroke.uncut;
+                self.compose_look(&stroke.runs, &Look::stroke(state))
             }
             _ => Ok(()),
         }
     }
 
-    /// The region `runs` is painted by the shading pattern (`stroke` — a stroke) with the layout
-    /// frame `layout`.
-    fn shade_runs(
+    /// The part `marks` is painted by the shading pattern (`stroke` — a stroke) with the layout
+    /// frame `layout` in place of its own box.
+    fn shade(
         &mut self,
-        runs: Runs,
+        marks: Marks,
         state: &GState<'_>,
         pattern: &ifpdf_content::PatternRef<'_>,
         stroke: bool,
         layout: Option<PixelRect>,
     ) -> Result<(), Error> {
-        match layout {
-            Some(layout) => {
-                crate::shading::pattern_area_laid(self, runs, state, pattern, stroke, layout)
-            }
-            None => crate::shading::pattern_area(self, runs, state, pattern, stroke),
-        }
+        let area = (marks.area).unwrap_or((Area::Runs(marks.runs), None));
+        crate::shading::pattern_on(self, area, state, pattern, stroke, (None, layout))
     }
 
-    /// The layout frame `R` of a shading pattern of a showing (brief S1-73 P2, measurement 'P2,
-    /// step 1'): the union of the frames of the glyph fill area (`pen` — `None`) or of their
-    /// stroke; empty — a zero frame.
+    /// The layout frame `R` of a shading pattern of a showing: the union of the frames of the
+    /// glyph fill area (`pen` — `None`) or of their stroke; empty — a zero frame.
+    ///
     fn show_layout(
         &mut self,
         font: &Arc<Font>,
         glyphs: &[Glyph],
-        area: &Area,
+        (area, rows): (&Area, ifpdf_raster::Rows),
         state: &GState<'_>,
         pen: Option<([f32; 6], &super::stroke::Pen)>,
     ) -> Result<PixelRect, Error> {
@@ -2337,17 +2535,12 @@ impl Device<'_> {
             let Some(path) = self.outline_path(font, glyph)? else {
                 continue;
             };
-            let runs = match pen {
-                None => self.outline_runs(&path, area, state, ifpdf_raster::Variant::Opaque)?,
-                Some((matrix, pen)) => {
-                    self.far |= path.beyond_fixed();
-                    let raster = path.with_pen(matrix);
-                    self.glyph_stroke_region(&raster, state, pen)?
-                }
+            let opaque = ifpdf_raster::Variant::Opaque;
+            let (_, outer) = match pen {
+                None => self.shaded_fill(&path, area, state, opaque, rows)?,
+                Some(pen) => self.shaded_stroke(path, pen, state, rows)?,
             };
-            if let Some(b) = runs.bounds() {
-                layout = Some(layout.map_or(b, |r| union_rect(&r, &b)));
-            }
+            layout = super::joined(layout, outer);
         }
         Ok(layout.unwrap_or(PixelRect {
             x0: 0,
@@ -2396,7 +2589,7 @@ impl Device<'_> {
     /// Whether a glyph (fill `fill` and stroke `stroke`) overlaps the previous glyphs of the
     /// showing (the last [`OVERLAP_GLYPHS`]) as `watch` demands: yes — a `pdf.by_standard` record
     /// ([`Device::text_glyphs_differ`]). The intersections — into the page work before them, the
-    /// glyph copies — into memory before the allocation (diff review of step 5g, item 1).
+    /// glyph copies — into memory before the allocation.
     fn watch_glyph(
         &mut self,
         watch: Watch,
@@ -2502,13 +2695,13 @@ impl Device<'_> {
         self.stroke_raster(&raster, state, ink.2, Some(pen))
     }
 
-    /// The painting of a set of glyphs. In the compositor a glyph is an object, as a fill (brief
-    /// S1-20, step 5; `research/27` §10); otherwise — the common [`super::Painter`] of the device:
-    /// the pixel limit, the planes, the dropping of the 'smooth colour' (brief S1-17, R14;
-    /// consolidation S1-24).
+    /// The painting of a set of glyphs. In the compositor a glyph is an object, as a fill;
+    /// otherwise — the common [`super::Painter`] of the device: the pixel limit, the planes, the
+    /// dropping of the 'smooth colour'.
+    ///
     pub(super) fn put_text_runs(&mut self, runs: &Runs, state: &GState<'_>) -> Result<(), Error> {
-        // A fill of text with a tiling pattern (brief S1-49, part 3): the region — into the
-        // collection.
+        // A fill of text with a tiling pattern: the region — into the collection.
+        //
         if self.tiling_collecting() {
             return self.tiling_part(runs.clone());
         }
@@ -2521,9 +2714,9 @@ impl Device<'_> {
     /// The text clip region (§11.1): the union of the glyph paths at the exact origin, non-zero
     /// rule, 'centre' coverage, inside `parent`. Without glyphs (an implicit `ET` at a `Tr` change,
     /// as gs) — everything is clipped; glyphs without an outline — no clip (ISO 32000-1 §9.3.6),
-    /// and for an implicit `ET` (`implicit`, broken input) — everything is clipped, as gs (diff
-    /// review of step 4, N10); a glyph with a font refusal — everything is clipped (R11: under a
-    /// clip with a skipped glyph nothing is drawn).
+    /// and for an implicit `ET` (`implicit`, broken input) — everything is clipped, as gs; a glyph
+    /// with a font refusal — everything is clipped (R11: under a clip with a skipped glyph nothing
+    /// is drawn).
     pub(super) fn text_clip_area(
         &mut self,
         parent: &Area,
@@ -2532,6 +2725,41 @@ impl Device<'_> {
         implicit: bool,
     ) -> Result<Area, Error> {
         let empty = Area::Runs(Runs::default());
+        let path = match self.text_clip_path(glyphs, implicit, 0)? {
+            TextClip::Same => return Ok(parent.clone()),
+            TextClip::Empty => return Ok(empty),
+            TextClip::Path(path) => path,
+        };
+        self.far |= path.beyond_fixed();
+        let limits = self.raster_limits();
+        let result = clip_with(
+            parent,
+            &path,
+            Rule::NonZero,
+            Coverage::Center,
+            flatness,
+            &self.frame,
+            &limits,
+        )
+        .map_err(|e| self.raster_error(e))?;
+        match result {
+            Some((area, work)) => {
+                self.account(&work)?;
+                Ok(area)
+            }
+            None => Ok(empty),
+        }
+    }
+
+    /// The path of a text clip ([`Device::text_clip_area`]), beside `held` bytes that
+    /// [`Device::memory_now`] does not count.
+    pub(super) fn text_clip_path(
+        &mut self,
+        glyphs: &[(Arc<Font>, Glyph)],
+        implicit: bool,
+        held: u64,
+    ) -> Result<TextClip, Error> {
+        let empty = TextClip::Empty;
         if glyphs.is_empty() || self.text.is_none() {
             if self.text.is_none() {
                 self.unexpected.insert(Feature::TextClip);
@@ -2543,8 +2771,9 @@ impl Device<'_> {
         // writing into the path (N1). A segment is no smaller than an edge after flattening, so the
         // raster's `edges` limit would be reached by itself, but after the allocation of the whole
         // path.
-        let limits = self.raster_limits();
-        let (now, page_memory) = (self.memory_now(), self.limits.memory);
+        let limits = self.limits_beside(held);
+        let now = self.memory_now().saturating_add(held);
+        let page_memory = self.limits.memory;
         let (mut segments_total, mut moves_total): (u64, u64) = (0, 0);
         let mut path = Path::new(DEVICE);
         let mut refused = false;
@@ -2602,8 +2831,8 @@ impl Device<'_> {
         }
         if path.is_empty() {
             // Glyphs without an outline (spaces): ISO 32000-1 §9.3.6 — 'no clipping shall occur';
-            // gs clips everything (`research/25` §11.1), the standard is stronger than gs. An
-            // implicit `ET` at a `Tr` change is broken input: as gs.
+            // gs clips everything, the standard is stronger than gs. An implicit `ET` at a `Tr`
+            // change is broken input: as gs.
             if implicit {
                 return Ok(empty);
             }
@@ -2612,27 +2841,9 @@ impl Device<'_> {
                 // `render`.
                 text.by_standard(ifpdf_content::CLIP_NO_GLYPHS);
             }
-            return Ok(parent.clone());
+            return Ok(TextClip::Same);
         }
-        self.far |= path.beyond_fixed();
-        let limits = self.raster_limits();
-        let result = clip_with(
-            parent,
-            &path,
-            Rule::NonZero,
-            Coverage::Center,
-            flatness,
-            &self.frame,
-            &limits,
-        )
-        .map_err(|e| self.raster_error(e))?;
-        match result {
-            Some((area, work)) => {
-                self.account(&work)?;
-                Ok(area)
-            }
-            None => Ok(empty),
-        }
+        Ok(TextClip::Path(path))
     }
 
     /// Entry into a Type 3 glyph (§14, §11.3): in mode 3 — a skip. The glyph record is set also on
@@ -2700,7 +2911,7 @@ impl Device<'_> {
     }
 
     /// The union `runs` of a glyph with a cache as one object: with the shading pattern of `shade`
-    /// as its region (S1-263 P3-4), else in the current ink with `look`.
+    /// as its region, else in the current ink with `look`.
     fn paint_union(
         &mut self,
         runs: Runs,
@@ -2721,8 +2932,8 @@ impl Device<'_> {
     }
 
     /// A part of a glyph with a cache whose fill is a shading pattern: its shape joins the union
-    /// with the state kept for the glyph's end ([`Collect::shade`]; ISO 32000-2 9.6.4, S1-263
-    /// P3-4). `false`: no glyph collects here.
+    /// with the state kept for the glyph's end ([`Collect::shade`]; ISO 32000-2 9.6.4). `false`:
+    /// no glyph collects here.
     pub(crate) fn collect_shaded(&mut self, runs: Runs, state: &GState<'_>) -> Result<bool, Error> {
         let Some(collect) = self.collecting() else {
             return Ok(false);
@@ -2734,10 +2945,10 @@ impl Device<'_> {
         Ok(true)
     }
 
-    /// S1-123 D3 (diff review P1, finding 1): with `Keys::no_glyph_cache` a stroke inside a
-    /// collecting `d1` glyph is painted where it stands, so the fills collected before it are
-    /// painted first, as one object with their look in the current ink (the fill ink of the
-    /// glyph), and the union starts empty again (gs 10.08 measured: the stroke over the fill).
+    /// With `Keys::no_glyph_cache` a stroke inside a collecting `d1` glyph is painted where it
+    /// stands, so the fills collected before it are painted first, as one object with their
+    /// look in the current ink (the fill ink of the glyph), and the union starts empty again
+    /// (gs 10.08 measured: the stroke over the fill).
     pub(super) fn paint_glyph_union(&mut self) -> Result<(), Error> {
         let Some(collect) = self.collecting() else {
             return Ok(());
@@ -2766,10 +2977,10 @@ impl Device<'_> {
         Ok(())
     }
 
-    /// [`union`] with the count (security review 9bb13c1c): the walk of the bitmap of the common
-    /// frame — into the page work, its bytes — into memory, the limit check before the allocation.
-    /// The frame of a glyph with a cache is bounded by the cache frame (`would_cache`), so the cost
-    /// is of the order of the glyph raster.
+    /// [`union`] with the count: the walk of the bitmap of the common frame — into the page work,
+    /// its bytes — into memory, the limit check before the allocation. The frame of a glyph with a
+    /// cache is bounded by the cache frame (`would_cache`), so the cost is of the order of the
+    /// glyph raster.
     pub(super) fn union_counted(&mut self, parts: &[Runs]) -> Result<Runs, Error> {
         if let [only] = parts {
             return Ok(only.clone());
@@ -2822,6 +3033,33 @@ impl Device<'_> {
             .is_some_and(|text| text.frames.iter().any(|frame| frame.cached))
     }
 
+    /// Every open Type 3 glyph draws where it stands, not into a cache or a union: a cache takes
+    /// no tall glyph.
+    pub(crate) fn glyph_on_page(&self) -> bool {
+        self.text.as_ref().is_none_or(|text| {
+            (text.frames.iter()).all(|frame| !frame.cached && frame.collect.is_none())
+        })
+    }
+
+    /// Inside a `d1` glyph with a frame to cut by ([`Device::glyph_cut`]).
+    pub(super) fn in_glyph_frame(&self) -> bool {
+        (self.text.as_ref()).is_some_and(|text| text.frames.iter().any(|frame| frame.cut.is_some()))
+    }
+
+    /// The rectangle that the frames of the open `d1` glyphs cut by, `None` without a frame.
+    pub(super) fn frame_rect(&self) -> Option<PixelRect> {
+        (self.text.as_ref()?.frames.iter())
+            .filter_map(|frame| frame.cut.as_ref().map(|cut| cut.outer()))
+            .reduce(|a, b| a.intersect(&b))
+    }
+
+    /// The look of a part of the glyph that collects, for one that may be built empty past H.
+    pub(super) fn collect_look(&mut self, look: Look) {
+        if let Some(collect) = self.collecting() {
+            collect.look.get_or_insert(look);
+        }
+    }
+
     /// Inside a Type 3 glyph.
     pub(crate) fn in_glyph(&self) -> bool {
         self.text
@@ -2830,8 +3068,8 @@ impl Device<'_> {
     }
 
     /// A Type 3 glyph with a cache accumulates fills (the compositor) at the current stack level.
-    /// With `Keys::no_glyph_cache` (S1-123 D3) a `d1` glyph collects its fills but not its
-    /// strokes, and `cached` is false.
+    /// With `Keys::no_glyph_cache` a `d1` glyph collects its fills but not its strokes, and
+    /// `cached` is false.
     pub(crate) fn glyph_collecting(&self) -> bool {
         let depth = self.compose.as_ref().map_or(0, |c| c.stack_depth());
         self.text
@@ -2905,8 +3143,8 @@ impl Device<'_> {
         // The cache frame: the shift ⌈−min⌉ + 1, the size trunc(max − min) + 3 (§14).
         let shift = [(-x_lo).ceil() + 1.0, (-y_lo).ceil() + 1.0];
         let size = [(x_hi - x_lo).trunc() + 3.0, (y_hi - y_lo).trunc() + 3.0];
-        // S1-123 D3: with `Keys::no_glyph_cache` (`-dNOCACHE`) the glyph takes the branch of a
-        // refused cache for its cut and for `cached` (gs 10.08 measured).
+        // With `Keys::no_glyph_cache` (`-dNOCACHE`) the glyph takes the branch of a refused
+        // cache for its cut and for `cached` (gs 10.08 measured).
         let cached = !self.no_glyph_cache && ifpdf_font::would_cache(cdim, res);
         let cut = if cached {
             let to = |v: f64| v.clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;
@@ -2945,7 +3183,7 @@ impl Device<'_> {
                 None => return Ok(()),
             }
         };
-        // Rule T2 for the fills stays by the cache itself, the switch or not (S1-123 D3).
+        // Rule T2 for the fills stays by the cache itself, the switch or not.
         let collect = self.composing() && ifpdf_font::would_cache(cdim, res);
         let depth = self.compose.as_ref().map_or(0, |c| c.stack_depth());
         if let Some(frame) = self.text.as_mut().and_then(|t| t.frames.last_mut()) {
@@ -2978,8 +3216,8 @@ impl Device<'_> {
 }
 
 /// A bound in pixels of how far the stroke of the glyphs `glyphs` reaches beyond their
-/// outlines (brief S1-85, R1: the frame of a group opened before the stroke's area exists):
-/// half the pen through its matrix, times the miter limit (at least 2), plus 2 pixels.
+/// outlines (the frame of a group opened before the stroke's area exists): half the pen
+/// through its matrix, times the miter limit (at least 2), plus 2 pixels.
 fn pen_reach(state: &GState<'_>, glyphs: &[Glyph], gs: bool) -> u32 {
     let Some(show) = glyphs.iter().find_map(|g| g.gs).map(|g| g.matrix) else {
         return u32::MAX;
@@ -3003,8 +3241,8 @@ fn pen_reach(state: &GState<'_>, glyphs: &[Glyph], gs: bool) -> u32 {
     }
 }
 
-/// The pen of a glyph path (`research/25` §11.1; ISO 32000-1 §9.3.6; brief S1-18, step 5): the pen
-/// matrix and the width with the dash.
+/// The pen of a glyph path (ISO 32000-1 §9.3.6): the pen matrix and the width with the dash.
+///
 ///
 /// gs: the pen matrix is Trm × CTM (`show`), the half-width h' = |Trm⁻¹·(hw, 0)|, the dash — in
 /// text space (measurement of step 5: `[0.06 0.06] 0 d` at 150 pt — dashes of 9 pt, `[6 6]` —
@@ -3040,7 +3278,7 @@ fn text_pen(state: &GState<'_>, show: [f32; 6], gs: bool) -> ([f32; 6], super::s
         differs: false,
     };
     // The gs pen beyond the `f32` range (a tiny Trm): there is no gs rule — the branch of the
-    // standard (diff review of step 5, item 4).
+    // standard.
     let finite = gs_pen.width.is_finite();
     if gs && finite {
         return (show, gs_pen);
@@ -3086,7 +3324,7 @@ fn union_rect(a: &PixelRect, b: &PixelRect) -> PixelRect {
     }
 }
 
-/// The operand number by the gs reading (`research/21` §1.1).
+/// The operand number by the gs reading.
 fn number(object: &ifpdf_model::Object) -> Option<f64> {
     match object {
         ifpdf_model::Object::Int(v) => Some(*v as f64),
@@ -3107,22 +3345,22 @@ impl From<Refusal> for Fail {
     }
 }
 
-/// The kind of a Type 3 font without the entries Table 110 requires, substituted and not drawn
-/// (S1-263 P5-6; brief S1-280 P1, S4).
+/// The kind of a Type 3 font without the entries Table 110 requires, substituted and not
+/// drawn.
 const TYPE3_SUBSTITUTED: &str = "font outside the map: Type 3 without /Encoding or /FontBBox";
 
 /// The kind of a glyph whose position is unknown: no width (R7).
 const NO_WIDTH: &str = "glyph position is unknown: no width";
 
 /// The note of a show left out by font input the standard forbids: the kind and the clause of
-/// ISO 32000-2 (brief S1-280 P1, S4).
+/// ISO 32000-2.
 fn forbidden_text(kind: &str, clause: &str) -> String {
     format!("{kind} (ISO 32000-2 {clause}): the show is not drawn")
 }
 
-/// The list entry of a font refusal (brief S1-18, R11; S1-255, I10): a font the engine does not
-/// draw (outside the map, a broken program, one it does not draw, an unusable CMap) is under the
-/// font key [`FONT`], a later one under `R8+`; a limit or a model error is no entry.
+/// The list entry of a font refusal: a font the engine does not draw (outside the map, a broken
+/// program, one it does not draw, an unusable CMap) is under the font key [`FONT`], a later one
+/// under `R8+`; a limit or a model error is no entry.
 pub(crate) fn refused_font(refusal: Refusal, feature: Feature) -> Option<Refused> {
     let (task, feature, kind) = match refusal {
         Refusal::Limit { .. } | Refusal::Pdf(_) => return None,
@@ -3208,11 +3446,11 @@ mod tests {
             .collect()
     }
 
-    /// S1-280-P3f, F1 (diff review, S3): `pdfetest-sans.ttf` with `maxp.numGlyphs` cut to the GID
-    /// of `A` (code − 31), the glyphs left in `loca`: a page that shows `A` has the repair note
-    /// once; one that shows `@`, the last glyph within the count, or `A` by a symbolic font, which
-    /// keeps the count, draws nothing of the repair and has none (as the review's `f1_pad`, a
-    /// `loca` padded past the count). Catches the note missing, given per show or per program.
+    /// `pdfetest-sans.ttf` with `maxp.numGlyphs` cut to the GID of `A` (code − 31), the glyphs
+    /// left in `loca`: a page that shows `A` has the repair note once; one that shows `@`, the
+    /// last glyph within the count, or `A` by a symbolic font, which keeps the count, draws
+    /// nothing of the repair and has none. Catches the note missing, given per show or per
+    /// program.
     #[test]
     fn raised_glyph_count_is_noted_for_a_glyph_past_it() {
         let mut program = fixture("pdfetest-sans.ttf");
@@ -3235,9 +3473,9 @@ mod tests {
         assert!(notes(4, "", b'A').is_empty());
     }
 
-    /// S1-280-P3f, F2 (diff review, S3): `t1.pfb` with its `/FontMatrix` moved from the clear text
-    /// into `Private` (over `/MinFeature` and `/password`, the lengths kept): the note once for the
-    /// two shows; none for the program as it is. Catches the matrix of `Private` taken silently.
+    /// `t1.pfb` with its `/FontMatrix` moved from the clear text into `Private` (over `/MinFeature`
+    /// and `/password`, the lengths kept): the note once for the two shows; none for the program as
+    /// it is. Catches the matrix of `Private` taken silently.
     #[test]
     fn private_font_matrix_is_noted() {
         fn put(data: &mut [u8], old: &[u8], new: &[u8]) {
@@ -3328,9 +3566,9 @@ mod tests {
         format!("{:?}", rendered.plates)
     }
 
-    /// S1-296 P2 (measures `s296b`, `s296c`): a font with an unknown `/Encoding` name is drawn as
-    /// a `Tf` name found nowhere, the page not stopped under the stop variant. Catches the show
-    /// left out and the note stopping the page.
+    /// A font with an unknown `/Encoding` name is drawn as a `Tf` name found nowhere, the page
+    /// not stopped under the stop variant. Catches the show left out and the note stopping the
+    /// page.
     #[test]
     fn unknown_cmap_is_drawn_as_a_missing_font_name() {
         let shown = |name: &str, stop: bool| {
@@ -3343,8 +3581,8 @@ mod tests {
         }
     }
 
-    /// S1-296 P2 (measure `s296b`): in a font whose CMap stream maps nothing, `<00240025>` is one
-    /// code of 4 bytes with CID 0. Catches the drawing path keeping codes of two bytes.
+    /// In a font whose CMap stream maps nothing, `<00240025>` is one code of 4 bytes with CID 0.
+    /// Catches the drawing path keeping codes of two bytes.
     #[test]
     fn unmapped_cmap_shows_cid_0_for_four_bytes() {
         let sans = "/FontDescriptor 8 0 R /CIDToGIDMap 10 0 R";
@@ -3365,10 +3603,10 @@ mod tests {
         assert_ne!(junk, shown(""));
     }
 
-    /// S1-296 P2 (measure `s296c`): an ExtGState stops at a `/Font` with an unknown CMap: the font
-    /// before it stays and the `/ca` after it is not applied; under the stop variant the page
-    /// content ends there. Catches the stand-in set there, `/ca` applied, and a note that refuses
-    /// the page or does not stop it.
+    /// An ExtGState stops at a `/Font` with an unknown CMap: the font before it stays and the
+    /// `/ca` after it is not applied; under the stop variant the page content ends there. Catches
+    /// the stand-in set there, `/ca` applied, and a note that refuses the page or does not stop
+    /// it.
     #[test]
     fn unknown_cmap_of_an_extgstate_leaves_its_rest() {
         let shown = |gs: &str, stop: bool| {
@@ -3381,9 +3619,9 @@ mod tests {
         assert_ne!(shown("", true), without_text);
     }
 
-    /// S1-296 P2 (measure `s296c`): a field without an appearance whose `/DA` font, a direct
-    /// dictionary of `/DR`, has an unknown `/Encoding` name is drawn as one whose `/DA` name is
-    /// found nowhere. Catches the check of a font given by a reference only.
+    /// A field without an appearance whose `/DA` font, a direct dictionary of `/DR`, has an
+    /// unknown `/Encoding` name is drawn as one whose `/DA` name is found nowhere. Catches the
+    /// check of a font given by a reference only.
     #[test]
     fn unknown_cmap_of_a_field_font_is_drawn_as_a_missing_name() {
         let field = |fonts: &str| {
@@ -3428,8 +3666,8 @@ mod tests {
         ));
     }
 
-    /// S1-296 Step 2 (Row 4): OpenType `CFF2` (`c2_tt`) renders at 72 ppi with pixels matching
-    /// `sq_t1`, a `pdf.by_standard` warning naming Table 125, and zero `render.unmodelled`.
+    /// OpenType `CFF2` (`c2_tt`) renders at 72 ppi with pixels matching `sq_t1`, a
+    /// `pdf.by_standard` warning naming Table 125, and zero `render.unmodelled`.
     #[test]
     fn opentype_cff2_renders_matching_type1_square() {
         let index2 = |items: &[&[u8]]| -> Vec<u8> {
@@ -3712,9 +3950,9 @@ mod tests {
         );
     }
 
-    /// S1-296 Step 3 (Row 7, D16): `Text::no_width` routes a recorded width `Refusal::Broken` to
-    /// `pdf.content` naming `9.9`, and reverts to `render.unmodelled` after `Text::width` clears
-    /// the refusal on `Ok(_)`.
+    /// `Text::no_width` routes a recorded width `Refusal::Broken` to `pdf.content` naming `9.9`,
+    /// and reverts to `render.unmodelled` after `Text::width` clears the refusal on `Ok(_)`.
+    ///
     #[test]
     fn no_width_uses_recorded_width_refusal_and_clears_on_ok() {
         let stream = |extra: &str, data: &[u8]| {
@@ -3798,8 +4036,8 @@ mod tests {
         assert_eq!(code, crate::device::UNMODELLED);
     }
 
-    /// S1-296 Step 4 (Row 8, F4 / D18): `Refusal::Unmapped` emits reason `"font_missing"` with
-    /// code `"pdf.content"`, naming the missing font and emitting zero `render.unmodelled`.
+    /// `Refusal::Unmapped` emits reason `"font_missing"` with code `"pdf.content"`, naming the
+    /// missing font and emitting zero `render.unmodelled`.
     #[test]
     fn unmapped_font_refusal_emits_font_missing() {
         let stream = |data: &[u8]| {

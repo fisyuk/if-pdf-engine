@@ -1,6 +1,6 @@
-//! Header and description of an ICC output intent profile (brief S1-42, R4): own byte parsing,
-//! without `ifpdf-icc` (that one pulls in the C build of lcms2). Sources: ICC.1:2022 §7.2 (header),
-//! §10.15 (`mluc`); ICC.1:2001-04 Table 9 (bytes 84–127 of v2), Table 68 (`desc`).
+//! Header and description of an ICC output intent profile: own byte parsing, without `ifpdf-icc`
+//! (that one pulls in the C build of lcms2). Sources: ICC.1:2022 §7.2 (header), §10.15 (`mluc`);
+//! ICC.1:2001-04 Table 9 (bytes 84–127 of v2), Table 68 (`desc`).
 use crate::doc::{TEXT, cut};
 
 /// Length of the ICC header.
@@ -123,7 +123,7 @@ fn description(bytes: &[u8], notes: &mut Vec<String>) -> Option<String> {
 
 /// `textDescriptionType` (ICC v2): ASCII of the length from bytes 8–11 up to the first zero; bytes
 /// outside 0x20–0x7E — U+FFFD. Characters — at most `TEXT + 1`: `cut` sees the long one, while the
-/// string does not grow threefold against the profile (diff review, Zh1).
+/// string does not grow threefold against the profile.
 fn ascii(tag: &[u8]) -> Result<String, String> {
     let length = u32_at(tag, 8).ok_or("description: the desc tag is shorter than 12 bytes")?;
     let raw = tag

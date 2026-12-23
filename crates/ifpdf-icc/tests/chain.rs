@@ -1,7 +1,7 @@
-//! `Transform::chain` and `Transform::freeze` (brief S1-78-P3, step 1), and the proof table: the
-//! rule of the brief's item 6 on flat colours against the gs rows of
-//! `docs/tasks/S1-78-P3/measurements.md` (blocks `measure p3_proof`, `measure p3_proof2`; gs
-//! 10.08.0, `tiff32nc`, profiles of this folder).
+//
+//
+//
+//
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -166,8 +166,8 @@ fn chain_length_is_checked() {
 
 /// A chain of one `link` profile is the device link, and `Precalc::Off` applies
 /// its own tables: `link_swap.icc` (lut8, 2 grid points, identity curves, the
-/// corners with C and M exchanged; `docs/tasks/S1-78-P3/method/mklink.py`) maps
-/// the 16 corners and a 16-bit ramp of each channel to (m, c, y, k) exactly.
+/// corners with C and M exchanged) maps the 16 corners and a 16-bit ramp of
+/// each channel to (m, c, y, k) exactly.
 #[test]
 fn link_alone_is_applied_exactly() {
     let path =
@@ -256,8 +256,8 @@ enum Color {
 }
 
 /// Case `kinds`: every slot is DeviceRGB 0.1 0.9 0.2; `kindsk`: DeviceCMYK
-/// 0.2 0.7 0.1 0.3; `grid`: eight strokes (head of `measurements.md`, block
-/// `measure p3_proof`).
+/// 0.2 0.7 0.1 0.3; `grid`: eight strokes.
+///
 const KINDS: [Color; 7] = [Color::Rgb([0.1, 0.9, 0.2]); 7];
 const KINDSK: [Color; 7] = [Color::Cmyk([0.2, 0.7, 0.1, 0.3]); 7];
 const GRID: [Color; 8] = [
@@ -274,9 +274,9 @@ const GRID: [Color; 8] = [
 type Px = [u8; 4];
 
 /// gs 10.08.0, `tiff32nc`, probe pixels of the slots in order (C, M, Y, K ink).
-/// Rows of `e_proof`…`e_proof_bp0`: `docs/tasks/S1-78-P3/method/p3_proof.tsv`;
-/// the last three: block `measure p3_proof2` (`e_proof_ri0_k1` is `e_proof_ri0`
-/// with slot 6 changed, as the block says).
+///
+///
+///
 const ROWS: &[(&str, &[Color], Keys, &[Px])] = &[
     (
         "kinds",
@@ -551,9 +551,9 @@ struct Proof {
     legs: Vec<Transform>,
 }
 
-/// The rule of item 6 with source `s`, proof `r`, output `d` (research/32 §3.1, §3.2): at
-/// RelativeColorimetric one chain `[S, R, R, D]`; otherwise the ordinary link S → R with the
-/// object's intent (and `keep` at Perceptual and Saturation), frozen, then `[frozen, R, D]` at
+/// The rule of item 6 with source `s`, proof `r`, output `d`: at RelativeColorimetric one
+/// chain `[S, R, R, D]`; otherwise the ordinary link S → R with the object's intent (and
+/// `keep` at Perceptual and Saturation), frozen, then `[frozen, R, D]` at
 /// RelativeColorimetric. Every transform is 16 bit with the high-resolution precalculation.
 fn proof(s: &Profile, model: Model, r: &Profile, d: &Profile, keys: Keys) -> Proof {
     let limits = Limits::default();
@@ -596,19 +596,19 @@ impl Proof {
     }
 }
 
-/// research/32 §3.5, item 1: a source component as 16 bit.
+/// A source component as 16 bit.
 fn unit(c: f64) -> u16 {
     (c * 65_535.0).floor() as u16
 }
 
-/// research/32 §3.5, item 3: the 16-bit value gs keeps of a transform output.
+/// The 16-bit value gs keeps of a transform output.
 fn cv(u: u16) -> u32 {
     let u = u32::from(u);
     let q = (u >> 1) - (u >> 13);
     2 * q + (q >> 11)
 }
 
-/// research/32 §3.5, item 4: the `tiff32nc` sample of `cv`.
+/// The `tiff32nc` sample of `cv`.
 fn sample8(cv: u32) -> u8 {
     ((cv * 255 + 32_767) / 65_535) as u8
 }
@@ -676,9 +676,9 @@ fn proof_table() {
     assert!(off.is_empty(), "{}", off.join("\n"));
 }
 
-/// research/32 §10, the closing paragraph: the 16-bit values gs keeps for two
-/// colours under the proof PSO with output ISO, at RelativeColorimetric and at
-/// Perceptual.
+/// The 16-bit values gs keeps for two colours under the proof PSO with output
+/// ISO, at RelativeColorimetric and at Perceptual.
+///
 #[test]
 fn proof_sixteen_bit() {
     let mut table = Table::new();

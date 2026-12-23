@@ -1,7 +1,7 @@
-//! Downscale of the API (brief S1-78 P2b): K2 (own relation: the rule of decision 1 over the
-//! engine's own N = 1 plates, the composite by the writer from the reduced plates), K3 (resolution
-//! pairs), K5 (passes and principle 5), K6 (sizes). K1j left this part by the coordinator's ruling,
-//! outcome (b): `review.md`, "Coordinator on K1j".
+//! Downscale of the API: K2 (own relation: the rule of decision 1 over the engine's own N = 1
+//! plates, the composite by the writer from the reduced plates), K3 (resolution pairs), K5 (passes
+//! and principle 5), K6 (sizes).
+//!
 mod util;
 
 use std::io::Cursor;
@@ -281,8 +281,8 @@ fn psd_resource(psd: &[u8], id: u16) -> Vec<u8> {
     }
 }
 
-/// K3: TIFF pairs (rx/N, ry/N); PSD 1005 = gs (measured, `measurements.md`, "P2b, brief author" and
-/// "P2b, brief review fix").
+/// K3: TIFF pairs (rx/N, ry/N); PSD 1005 = gs (measured).
+///
 #[test]
 fn k3_resolution_pairs() {
     let marked = util::pdf(&[util::page(

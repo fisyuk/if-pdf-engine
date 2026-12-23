@@ -1,5 +1,5 @@
-//! An indirect object: the boundaries on open (the table 'Body boundaries' of brief S1-10), the
-//! value on read.
+//! An indirect object: the boundaries on open, the value on read.
+//!
 use super::*;
 use crate::ErrorKind;
 
@@ -168,8 +168,8 @@ fn stream_frames_follow_the_table() {
         &stream("/Length 99", b"\nabc\nendstream\nendobj"),
         "/Length is beyond",
     );
-    // A comment between endstream and endobj is white space (§7.2.4; S1-61, T1); a comment swallows
-    // endobj to the end of the line — no endobj, case 3.
+    // A comment between endstream and endobj is white space (§7.2.4); a comment swallows endobj to
+    // the end of the line — no endobj, case 3.
     assert!(
         codes(
             &stream("/Length 3", b"\nabc\nendstream % c\nendobj"),
@@ -222,7 +222,7 @@ fn length_is_the_first_top_level_entry() {
         "/Length /X",
         "/Length 1 70000 R",
     ] {
-        // The error is at the frame (S1-61, R4): with the kind `length` the boundary is by
+        // The error is at the frame: with the kind `length` the boundary is by
         // `endstream`.
         assert_eq!(length(broken).unwrap(), Length::Missing, "{broken}");
         let head = scan(&stream(broken, b"\n"), 0, 999, None, false).unwrap();

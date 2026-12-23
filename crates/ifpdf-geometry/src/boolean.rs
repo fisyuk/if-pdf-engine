@@ -1,8 +1,8 @@
-//! The polygon boolean operation (brief S1-253, Decisions): the only module that reaches
-//! `i_overlay`. Nothing comes here that D22 has not validated and cut: every point is finite and
-//! within the working box, whose sides stay within [`RANGE`], far inside the library's range
-//! (its `float` module: finite, at most 2^500 for `f64`). Its integer grid follows the extent of
-//! the operands (about extent / 2^29 with the `i32` engine).
+//! The polygon boolean operation: the only module that reaches `i_overlay`. Nothing comes here
+//! that D22 has not validated and cut: every point is finite and within the working box, whose
+//! sides stay within [`RANGE`], far inside the library's range (its `float` module: finite, at
+//! most 2^500 for `f64`). Its integer grid follows the extent of the operands (about extent /
+//! 2^29 with the `i32` engine).
 use i_overlay::core::fill_rule::FillRule as Rule;
 use i_overlay::core::overlay_rule::OverlayRule;
 use i_overlay::float::overlay::FloatOverlay;
@@ -63,7 +63,7 @@ pub(crate) fn union(areas: &[Area]) -> Area {
     united(areas.iter())
 }
 
-/// The union of normalised areas, by reference (brief S1-265, security review, finding c).
+/// The union of normalised areas, by reference.
 pub(crate) fn union_of(areas: &[&Area]) -> Area {
     united(areas.iter().copied())
 }
@@ -82,7 +82,7 @@ fn united<'a>(areas: impl Iterator<Item = &'a Area>) -> Area {
     FloatOverlay::with_subj(&contours).overlay(OverlayRule::Subject, Rule::NonZero)
 }
 
-/// The part of a normalised area outside the union of normalised areas (brief S1-265, D5).
+/// The part of a normalised area outside the union of normalised areas.
 pub(crate) fn difference(area: &Area, minus: &[&Area]) -> Area {
     let subject = closed_rings(area.iter().flatten());
     let clip = closed_rings(minus.iter().flat_map(|a| a.iter().flatten()));

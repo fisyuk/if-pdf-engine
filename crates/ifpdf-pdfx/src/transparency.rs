@@ -1,7 +1,7 @@
-//! Transparency of the old parts (brief P3v–P6, D; design "P6", T39): `pdfx.transparency.*` over
-//! every object (T2: only colour is exempt). On base PDF 1.3 (X-1:2001, X-1a:2001, X-3:2002) the
-//! keys are PDF 1.4 ones a reader of the base skips: a `warning`; X-1a:2003 and X-3:2003 forbid
-//! them (15930-4 §6.16, 15930-6 §6.16): an `error`, a page group allowed.
+//! Transparency of the old parts (design "P6", T39): `pdfx.transparency.*` over every object
+//! (T2: only colour is exempt). On base PDF 1.3 (X-1:2001, X-1a:2001, X-3:2002) the keys are PDF
+//! 1.4 ones a reader of the base skips: a `warning`; X-1a:2003 and X-3:2003 forbid them (15930-4
+//! §6.16, 15930-6 §6.16): an `error`, a page group allowed.
 use ifpdf_conform::{Cause, Collector, Level, Place};
 
 use crate::facts::Facts;

@@ -1,7 +1,7 @@
-//! PDF/X guard (brief S1-53 P2b): maintenance of dates (`maintain`, T31) and removal of the claim
-//! (`drop_claim`, T35) through `Guard::save`; relations (1)–(5) are in `common/relations.rs`. The
-//! base is B_X4 of the mutation pairs of P1b (`common`). Records: `doc.save_options()`; the record
-//! without the guard has the same parameters, before `Guard::save`.
+//! PDF/X guard: maintenance of dates (`maintain`, T31) and removal of the claim (`drop_claim`,
+//! T35) through `Guard::save`; relations (1)–(5) are in `common/relations.rs`. The base is B_X4 of
+//! the mutation pairs of P1b (`common`). Records: `doc.save_options()`; the record without the
+//! guard has the same parameters, before `Guard::save`.
 mod common;
 #[path = "common/relations.rs"]
 mod relations;
@@ -815,9 +815,9 @@ fn xmp_dates_at(doc: &Document, id: ObjId, name: &str) -> Vec<Value> {
         .collect()
 }
 
-/// Claim maintenance past reference chains (S1-144 P1, T3): the catalog `/Metadata` and the
-/// `/Info` values lead to the object at the chain's end (ISO 32000-2 §7.3.10); the links stay as
-/// they are, and a chain that loops refuses as an unread packet.
+/// Claim maintenance past reference chains: the catalog `/Metadata` and the `/Info` values lead
+/// to the object at the chain's end (ISO 32000-2 §7.3.10); the links stay as they are, and a
+/// chain that loops refuses as an unread packet.
 #[test]
 fn claim_keys_past_reference_chains() {
     let (metadata, link) = (ObjId::new(4, 0), ObjId::new(10, 0));

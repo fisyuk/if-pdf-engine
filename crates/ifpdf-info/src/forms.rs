@@ -1,7 +1,7 @@
-//! The Form XObjects the pages paint, with each placement (`Data::forms`; brief S1-261, D3–D5,
-//! D8). The census sink feeds it page by page, as it feeds the layer inks: the scopes, the form
-//! regions and the marked content levels of each run; at the end of a page whose census succeeds
-//! the regions recorded are expanded into placements.
+//! The Form XObjects the pages paint, with each placement (`Data::forms`). The census sink feeds
+//! it page by page, as it feeds the layer inks: the scopes, the form regions and the marked
+//! content levels of each run; at the end of a page whose census succeeds the regions recorded
+//! are expanded into placements.
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -108,7 +108,7 @@ struct Entry {
 pub struct Forms<'a> {
     /// The layers as the first run reads them, in a reading of their own: clones of the call's
     /// share its memory of intents, so a verdict would take the note on a group's `/Intent` from
-    /// the run that meets the group later (brief S1-313, D3).
+    /// the run that meets the group later.
     verdicts: &'a Layers<'a>,
     bound: usize,
     /// The layer index of each group of `layers` (the first index for a repeat).
@@ -131,7 +131,7 @@ pub struct Forms<'a> {
     page_said: bool,
     call_items: usize,
     call_limited: bool,
-    /// The elements of the arrays read for the entries of the call (brief S1-315, D8).
+    /// The elements of the arrays read for the entries of the call.
     walked: usize,
     /// The `/BBox` and `/PieceInfo` flag of each form, from its first record.
     info: BTreeMap<ObjId, ([f64; 4], bool)>,
@@ -663,9 +663,9 @@ impl<'a> Forms<'a> {
         }
     }
 
-    /// Content under `oc` prints, as the engine draws the page (brief S1-313, D3); `Some(None)`
-    /// when that is not read, with one note per call; `None`: past the bound. The warnings of the
-    /// evaluation are dropped: the first run gives those of what prints.
+    /// Content under `oc` prints, as the engine draws the page; `Some(None)` when that is not
+    /// read, with one note per call; `None`: past the bound. The warnings of the evaluation are
+    /// dropped: the first run gives those of what prints.
     fn printed(&mut self, oc: &OcValue<'_>) -> Option<Option<bool>> {
         let bound = self.bound;
         let walked = &mut self.walked;
@@ -728,7 +728,7 @@ mod tests {
         }
     }
 
-    /// T3 of brief S1-261: recording is charged to the per-page bound.
+    /// Recording is charged to the per-page bound.
     #[test]
     fn recording_is_bounded() {
         let doc = crate::pages::tests::file(&[]);
@@ -798,8 +798,8 @@ mod tests {
         }
     }
 
-    /// T12 of brief S1-315: the arrays read for an entry are charged, twice an entry (its groups,
-    /// its answer), whatever they leave: the second OCMD on the shared array is not read.
+    /// The arrays read for an entry are charged, twice an entry (its groups, its answer),
+    /// whatever they leave: the second OCMD on the shared array is not read.
     #[test]
     fn walked_arrays_are_bounded() {
         let ocmd = b"<</Type /OCMD /OCGs 12 0 R>>".to_vec();

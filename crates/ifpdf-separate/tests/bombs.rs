@@ -1,14 +1,14 @@
-//! A7 (brief S1-16): limits, bombs, memory. `#[ignore]`, release, one at a time:
+//! Limits, bombs, memory. `#[ignore]`, release, one at a time:
 //!
 //! ```sh
 //! cargo test --release -p ifpdf-separate --test bombs --no-run
 //! /usr/bin/time -l <binary> --ignored --exact <test> --nocapture
 //! ```
 //!
-//! The counting `#[global_allocator]`, as S1-14 A5: `realloc` — `alloc(new)`, then `dealloc(old)`.
-//! The peak ≤ K × (the largest `Spent::memory` of the render + the memory and decompressed data of
-//! the interpreter + 2 × the largest plate + outputs) + C. The C memory of the JPEG encoder is not
-//! seen by this allocator — it is checked by RSS from outside.
+//! `realloc` — `alloc(new)`, then `dealloc(old)`. The peak ≤ K × (the largest `Spent::memory` of
+//! the render + the memory and decompressed data of the interpreter + 2 × the largest plate +
+//! outputs) + C. The C memory of the JPEG encoder is not seen by this allocator — it is checked by
+//! RSS from outside.
 #![allow(unsafe_code)]
 
 mod util;
@@ -21,7 +21,7 @@ use std::time::Instant;
 use ifpdf_separate::Limits;
 use util::*;
 
-/// The factor and reserve of the peak formula (brief A7; initial).
+/// The factor and reserve of the peak formula (initial).
 const K: u64 = 3;
 const C: u64 = 16 << 20;
 
@@ -208,10 +208,10 @@ fn kids_repeats_are_samples_limit_before_census() {
     }
 }
 
-/// Diff review of step 3, item 1: 100 pages of 10 × 10 pt — repeats in `/Kids` with a common Flate
-/// stream of 64 MiB of spaces, 72 ppi. `samples` does not hold them; the interpreter work limit per
-/// call — `separate.limit` at the census faster than 5 s (without it — about 20 s: every page
-/// decompresses and reads 64 MiB three times).
+/// 100 pages of 10 × 10 pt — repeats in `/Kids` with a common Flate stream of 64 MiB of spaces, 72
+/// ppi. `samples` does not hold them; the interpreter work limit per call — `separate.limit` at the
+/// census faster than 5 s (without it — about 20 s: every page decompresses and reads 64 MiB three
+/// times).
 #[test]
 #[ignore]
 fn kids_repeats_of_heavy_stream_are_work_limit() {
@@ -366,11 +366,11 @@ fn sixty_spots_with_common_prefix() {
     check_peak("60 spot inks", peak, &bound, outputs_bytes(&run));
 }
 
-/// Brief S1-36, A7 (coordinator's decision 2026-12-02, part 3, step 13): a page 60,000² px at
-/// `memory` 4 GiB, all threads, TIFF to disk through the host factory — the peak of live bytes of
-/// the process (a counting allocator over the system one) is not more than `memory`. The RSS peak —
-/// from outside (`/usr/bin/time -l`; with `MallocLargeCache=0` and without); the course of live
-/// bytes — samples every 100 ms.
+/// A page 60,000² px at `memory` 4 GiB, all threads, TIFF to disk through the host factory — the
+/// peak of live bytes of the process (a counting allocator over the system one) is not more than
+/// `memory`. The RSS peak — from outside (`/usr/bin/time -l`; with `MallocLargeCache=0` and
+/// without); the course of live bytes — samples every 100 ms.
+///
 #[test]
 #[ignore]
 fn sixty_thousand_square_live_bytes() {
@@ -439,8 +439,8 @@ fn sixty_thousand_square_live_bytes() {
     assert!(peak <= memory, "live peak {peak} > memory {memory}");
 }
 
-/// Phase A ceilings of 1 MiB each through the test hook (S1-94, decision 5): at the default
-/// ceilings phase A reserves about 2.9 GiB and hides the held pass at any limit a test can afford.
+/// Phase A ceilings of 1 MiB each through the test hook: at the default ceilings phase A reserves
+/// about 2.9 GiB and hides the held pass at any limit a test can afford.
 fn mib_a(options: &mut ifpdf_render::Options) {
     options.limits.clip_cache = 1 << 20;
     options.limits.image_cache = 1 << 20;
@@ -451,14 +451,14 @@ fn mib_a(options: &mut ifpdf_render::Options) {
     options.color.cache = 1 << 20;
 }
 
-/// T2 (S1-94): `separate` to disk on 4 threads with phase A's ceilings at 1 MiB and `memory`
-/// 48 MiB, a 5,120² pt page at 72 ppi (four 26 Mpx plates, 105 MB: at least three passes): the
-/// live peak of the call is within `memory` and the outcome is `Ok`. (a) the `tiffsep` settings
-/// (LZW plates and the TIFF composite) catch the held first pass and the writer outside the
-/// budget; (b) the `tiffsep1` settings with compression None catch the 1-bit page planes outside
-/// the budget beside the render (decision 4). Not G4: the 1-bit files are encoded whole in memory
-/// at the close of the page, a holder outside decision 4 with no worst-case bound for the CCITT
-/// encodings (S1-94 `measurements.md`, step 3; coordinator's ruling Q1 (c)).
+/// `separate` to disk on 4 threads with phase A's ceilings at 1 MiB and `memory` 48 MiB, a 5,120²
+/// pt page at 72 ppi (four 26 Mpx plates, 105 MB: at least three passes): the live peak of the
+/// call is within `memory` and the outcome is `Ok`. (a) the `tiffsep` settings (LZW plates and
+/// the TIFF composite) catch the held first pass and the writer outside the budget; (b) the
+/// `tiffsep1` settings with compression None catch the 1-bit page planes outside the budget
+/// beside the render (decision 4). Not G4: the 1-bit files are encoded whole in memory at the
+/// close of the page, a holder outside decision 4 with no worst-case bound for the CCITT
+/// encodings.
 #[test]
 #[ignore]
 fn separate_peak_within_memory() {

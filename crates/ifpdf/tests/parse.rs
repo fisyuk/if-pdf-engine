@@ -1,6 +1,6 @@
-//! K1 — gs command line parsing (brief S1-47, P1): classes, syntax, `-f`, `-c`,
-//! the environment, order, pages, output, order of checks. Without files: documents are in
-//! memory. Expectations are from the brief (R2, R3, R5, R6, R10) and `measurements.md`.
+//! K1 — gs command line parsing: classes, syntax, `-f`, `-c`, the environment, order,
+//! pages, output, order of checks. Without files: documents are in memory.
+//!
 
 mod common;
 
@@ -56,13 +56,13 @@ fn classes_by_row() {
         ("-r300", Cmyk, Supported),
         ("-r300.000000x300.000000", Cmyk, Supported),
         ("-r1e2", Rgb, Supported),
-        // Brief S1-78 P2a, item 5: fractional and X ≠ Y — on CMYK, the colour proof of RGB and gray
-        // — a refusal.
+        // Fractional and X ≠ Y — on CMYK, the colour proof of RGB and gray — a refusal.
+        //
         ("-r72.5", Cmyk, Supported),
         ("-r72x144", Cmyk, Supported),
         ("-r72.5", Rgb, Refused),
         ("-r72x144", Gray, Refused),
-        // Brief S1-71 P2b, item 3: the same refusal without the print proof.
+        // The same refusal without the print proof.
         ("-r72.5", RgbDevice, Refused),
         ("-r72x144", GrayDevice, Refused),
         ("-r1000000x72", Cmyk, Supported),
@@ -76,9 +76,9 @@ fn classes_by_row() {
         ("-dShowAnnots=false", Cmyk, Supported),
         ("-dShowAnnots=true", Cmyk, NoAction),
         ("-dPrinted=true", Cmyk, NoAction),
-        // P3: `/UserUnit` is removed by an in-memory edit of the document (diff review P1, item 4).
+        // P3: `/UserUnit` is removed by an in-memory edit of the document.
         ("-dNoUserUnit", Cmyk, Supported),
-        // P5a: the colour proof removes `/UserUnit` the same way (brief P5a, R5).
+        // P5a: the colour proof removes `/UserUnit` the same way.
         ("-dNoUserUnit", Rgb, Supported),
         ("-dNoUserUnit", Null, NoAction),
         // P3: gs 10.08.0 changes the output with none of them, nor with `-dUsePDFX3Profile` (P3-A).
@@ -104,7 +104,7 @@ fn classes_by_row() {
         ("-sOutputICCProfile=a.icc", Gray, Refused),
         ("-dBlackPtComp=0", Gray, Refused),
         ("-dTextAlphaBits=4", Gray, Supported),
-        // P3: the `bpc` field in `main` (S1-50, part 1) — the key is passed explicitly (R5).
+        // P3: the `bpc` field in `main` — the key is passed explicitly (R5).
         ("-dBlackPtComp=1", Cmyk, Supported),
         ("-dBlackPtComp=0", Cmyk, Supported),
         ("-dBlackPtComp=1", Rgb, NoAction),
@@ -112,12 +112,12 @@ fn classes_by_row() {
         ("-dTextAlphaBits=4", Cmyk, Ignored),
         ("-dTextAlphaBits=4", Rgb, Supported),
         ("-dGraphicsAlphaBits=2", Rgb, Supported),
-        // Diff review P5a, item 3: `=1` on RGB changes the `pngalpha` output (default 4).
+        // `=1` on RGB changes the `pngalpha` output (default 4).
         ("-dTextAlphaBits=1", Rgb, Supported),
         ("-dGraphicsAlphaBits=1", Cmyk, NoAction),
         ("-dOverprint=/simulate", Cmyk, NoAction),
         ("-sOverprint=enable", Cmyk, NoAction),
-        // S1-78-P3, item 10: the keys of items 2–4 on the CMYK family; RGB and gray unchanged.
+        // The keys of items 2–4 on the CMYK family; RGB and gray unchanged.
         ("-dOverprint=/disable", Cmyk, Supported),
         ("-sOverprint=disable", Cmyk, Supported),
         ("-dOverprint=/disable", Rgb, Refused),
@@ -174,8 +174,8 @@ fn classes_by_row() {
         ("-dDeviceGrayToK=true", Cmyk, NoAction),
         ("-dTIFFDateTime=false", Cmyk, NoAction),
         ("-dMaxBitmap=500000000", Cmyk, NoAction),
-        // Brief S1-78 P2a, item 5: the canvas on CMYK; brief S1-122: on every device the start
-        // size of a page with no /MediaBox.
+        //
+        //
         ("-sPAPERSIZE=a4", Cmyk, Supported),
         ("-sPAPERSIZE=a4", Rgb, Supported),
         ("-sPAPERSIZE=foo", Cmyk, Ignored),
@@ -197,8 +197,8 @@ fn classes_by_row() {
         ("-dPDFFitPage=false", Cmyk, Supported),
         ("-dFitPage", Cmyk, Supported),
         ("-dFitPage", Gray, Refused),
-        // Brief S1-78 P2b, item 4: on CMYK the device decides the `-dDownScaleFactor` value
-        // (`raster.rs`); `-sNupControl` `""` and `1x1` have no effect; RGB and gray refuse.
+        // On CMYK the device decides the `-dDownScaleFactor` value (`raster.rs`);
+        // `-sNupControl` `""` and `1x1` have no effect; RGB and gray refuse.
         ("-sNupControl=2x1", Cmyk, Refused),
         ("-sNupControl=", Cmyk, NoAction),
         ("-sNupControl=1x1", Cmyk, NoAction),
@@ -212,14 +212,14 @@ fn classes_by_row() {
         ("-dDownScaleFactor=2", Null, NoAction),
         ("-dAutoRotatePages=/None", Cmyk, NoAction),
         // `-sX=/V` of a name key of `pdfwrite`: on a raster and `nullpage` gs does not apply it,
-        // code 0 (diff review P1, item 8; `measurements.md`, part P1, Table G).
+        // code 0 (Table G).
         ("-sAutoRotatePages=/None", Rgb, NoAction),
         ("-sAutoRotatePages=/None", Cmyk, NoAction),
         ("-sAutoRotatePages=/None", Null, NoAction),
         ("-sColorConversionStrategy=/CMYK", Rgb, NoAction),
         ("-dCompatibilityLevel=1.4", Rgb, NoAction),
         ("-dTIFFDateTime=true", Cmyk, Ignored),
-        // Brief S1-240 D7: the values that do not filter more than the file asks.
+        // The values that do not filter more than the file asks.
         ("-dNOINTERPOLATE", Cmyk, Supported),
         ("-dInterpolateControl=0", Cmyk, Supported),
         ("-dInterpolateControl=-1", Cmyk, Ignored),
@@ -228,8 +228,8 @@ fn classes_by_row() {
         ("-dAlignToPixels=0", Rgb, Ignored),
         ("-sPDFPassword=x", Cmyk, Ignored),
         ("-dPDFFitPage", Rgb, Refused),
-        // Brief S1-78-P3, items 8, 10: the black step on the CMYK devices; RGB, gray and
-        // `pdfwrite` as before.
+        // The black step on the CMYK devices; RGB, gray and `pdfwrite` as before.
+        //
         ("-dBlackText", Cmyk, Supported),
         ("-dBlackVector", Cmyk, Supported),
         ("-dBlackText=false", Cmyk, NoAction),
@@ -246,8 +246,8 @@ fn classes_by_row() {
         ("-dBlackThresholdL=80", Null, NoAction),
         ("-dBlackText", Pdfwrite, Supported),
         ("-dBlackThresholdL=80", Pdfwrite, Supported),
-        // Brief S1-78-P3, item 10: colour keys of the render — CMYK only; a value outside
-        // the list is `switch.value` at the run (`tests/render_keys.rs`), not a class.
+        // Colour keys of the render — CMYK only; a value outside the list is
+        // `switch.value` at the run (`tests/render_keys.rs`), not a class.
         ("-sProofProfile=a.icc", Cmyk, Supported),
         ("-sProofProfile=a.icc", Rgb, Refused),
         ("-sProofProfile=a.icc", Gray, Refused),
@@ -281,7 +281,7 @@ fn classes_by_row() {
         ("-dShowAcroForm=false", Cmyk, Refused),
         ("-dDeviceGrayToK=false", Cmyk, Refused),
         ("-dKPreserve=1", Rgb, Refused),
-        // Raster `-dKPreserve` (S1-54 Ch1a): 1, 2 — on CMYK, 0 — the gs default everywhere.
+        // Raster `-dKPreserve`: 1, 2 — on CMYK, 0 — the gs default everywhere.
         ("-dKPreserve=1", Cmyk, Supported),
         ("-dKPreserve=2", Cmyk, Supported),
         ("-dKPreserve=2", Gray, Refused),
@@ -310,7 +310,7 @@ fn classes_by_row() {
         ("-SPageList=2", Cmyk, Supported),
         // The key is not in the help — 'not applied'.
         ("-dFooBar", Cmyk, Ignored),
-        // Brief S1-123 D1, I1: any value turns it on; gray takes the RGB class.
+        // Any value turns it on; gray takes the RGB class.
         ("-dNOCACHE", Cmyk, Supported),
         ("-dNOCACHE", Rgb, Supported),
         ("-dNOCACHE=false", Cmyk, Supported),
@@ -327,7 +327,7 @@ fn classes_by_row() {
         ("-dMaxSpots=3", Cond::MaxSpots),
         ("-sFONTPATH=/f", Cond::Fonts),
         ("-sCIDFSubstFont=X", Cond::Fonts),
-        // Brief S1-123 D5: on every raster family.
+        // On every raster family.
         ("-dNOCACHE", Cond::CidType0),
     ];
     for &(arg, c) in conds {
@@ -385,9 +385,9 @@ fn class_codes_and_texts() {
     assert_eq!(code("-sDEVICE=nullpage --foo"), "switch.unknown");
 }
 
-/// Own keys do not coincide with the gs keys (decision 2026-12-04: compatibility in one direction;
-/// brief P7, item 3 (a)): neither `d<PREFIX><name>` nor `s<PREFIX><name>` of `OWN_ROWS` is in
-/// `DOC_KEYS` — full forms, as `classify` sees them. A guard against a `PREFIX` change.
+/// Own keys do not coincide with the gs keys (decision 2026-12-04: compatibility in one
+/// direction): neither `d<PREFIX><name>` nor `s<PREFIX><name>` of `OWN_ROWS` is in `DOC_KEYS` —
+/// full forms, as `classify` sees them. A guard against a `PREFIX` change.
 #[test]
 fn own_keys_not_gs_keys() {
     for row in switches::OWN_ROWS {
@@ -414,7 +414,7 @@ fn doc_keys_have_class() {
         let decision = classify(&switch(&arg), Kind::Cmyk, "");
         let name = &key[1..];
         // Rows of all devices: a name with rows of some devices only (`-dTextFormat` on
-        // `txtwrite`, S1-77) is not classified on the others.
+        // `txtwrite`) is not classified on the others.
         let in_rows = switches::ROWS
             .iter()
             .any(|r| r.names.contains(&name) && r.devices.is_empty());
@@ -428,7 +428,7 @@ fn doc_keys_have_class() {
     }
     assert!(unclassified > 0 && unclassified < switches::DOC_KEYS.len());
     // The 'Distiller Parameters' table of `VectorDevices.html` — the help keys and the keys of
-    // `pdfwrite`: on a raster no action (diff review P1, item 3; `measurements.md`, Table F).
+    // `pdfwrite`: on a raster no action (Table F).
     for (key, arg) in [
         ("dEmbedAllFonts", "-dEmbedAllFonts=false"),
         ("dSubsetFonts", "-dSubsetFonts=false"),
@@ -478,7 +478,7 @@ fn default_value_is_absence() {
         }
     }
     assert!(n >= 12, "{n}");
-    // Rows of the brief with a default: smoothing 1, MaxSpots 10.
+    // Smoothing 1, MaxSpots 10.
     assert_eq!(class("-dTextAlphaBits=1", Kind::Cmyk), Class::NoAction);
     assert_eq!(class("-dMaxSpots=10", Kind::Cmyk), Class::NoAction);
 }
@@ -574,7 +574,7 @@ fn syntax() {
         "Error: switch.value: invalid value for option -dFoo=bar, use -sNAME= to define string constants"
     );
     // gs — 255 on `png16m`, `nullpage`, `pdfwrite` (Table G); `-r` below 1 — 255 on
-    // `pdfwrite` too (measurement of step 0 S1-78 P2a).
+    // `pdfwrite` too.
     for arg in [
         "-sPDFSETTINGS=/prepress",
         "-sOverprint=/simulate",
@@ -679,7 +679,7 @@ fn dash_c() {
     assert_eq!(c("quit 1"), "postscript.unsupported");
     assert_eq!(c("(abc"), "postscript.syntax");
     // ASCII85: a string is one token, the code is by operator; an unclosed one — syntax, without a
-    // panic on a multibyte character (diff review P1, item 1).
+    // panic on a multibyte character.
     assert_eq!(c("<~abc~>"), "postscript.unsupported");
     assert_eq!(c("<~abc~> pop quit"), "postscript.unsupported");
     assert_eq!(c("<~é"), "postscript.syntax");
@@ -698,8 +698,8 @@ fn call(args: &str, env: GsEnv) -> (i32, String, String) {
     (code, s(out), s(err))
 }
 
-/// `GS_OPTIONS` and `GS_DEVICE` are read at any input (brief P4, T1); a double quote —
-/// an error.
+/// `GS_OPTIONS` and `GS_DEVICE` are read at any input; a double quote — an error.
+///
 #[test]
 fn environment() {
     let device = GsEnv {
@@ -728,8 +728,8 @@ fn environment() {
 }
 
 /// Key order (R2): an input key applies to the inputs after it; a device key after an input is not
-/// applied (brief P6b, item 1 (a)); `-dSAFER` after an input — code 0; a key after `-`; of two
-/// `-sDEVICE` the last.
+/// applied; `-dSAFER` after an input — code 0; a key after `-`; of two `-sDEVICE` the last.
+///
 #[test]
 fn order() {
     let p = plan_of("-sDEVICE=nullpage a.pdf -dFirstPage=2 b.pdf").expect("plan");
@@ -745,7 +745,7 @@ fn order() {
         "switch.after_stdin"
     );
     assert_eq!(code("-sDEVICE=png16m -sDEVICE=nullpage a.pdf"), "ok");
-    // png16m is chosen: without `-o` — `output.none` (S1-71 P2b: it runs without the proof).
+    // png16m is chosen: without `-o` — `output.none` (it runs without the proof).
     assert_eq!(
         code("-sDEVICE=nullpage -sDEVICE=png16m a.pdf"),
         "output.none"
@@ -758,12 +758,12 @@ fn order() {
 }
 
 /// Pages: `PageList` is stronger than `FirstPage`/`LastPage` in any order; `LastPage` past the
-/// end — clipping. `PageList` is walked as gs 10.08.0 walks it (brief S1-126, D1, D4): a row is
-/// (list, page count) → (pages in walk order, number of listed numbers past the count, the first
-/// of them) or `pages.list`, each from its measure in `docs/tasks/S1-126/measurements.md` (the
-/// number past is gs's count of `page not found` blocks; the first past, named by the D2 line, is
-/// the first walked number outside 1…count by the walk of D1), the rows of part P1, Table E, and
-/// two rows by the rule.
+/// end — clipping.
+///
+///
+///
+///
+///
 #[test]
 fn page_selection() {
     for line in ["-sPageList=1 -dFirstPage=3", "-dFirstPage=3 -sPageList=1"] {
@@ -855,9 +855,9 @@ fn page_selection() {
         assert_eq!(walked(list, 3), Err("pages.list"), "{list}");
     }
     assert_eq!(walked("4-,5", 4), Err("pages.list"));
-    // S1-150 D5, T5 (measures `s1150_list`, `s1150_walk`): `nullpage` walks every item as a valid
-    // one is walked, with no order between items; a whole `0` or a word is the number 0, past the
-    // count. The other refusals stay.
+    // `nullpage` walks every item as a valid one is walked, with no order between items; a whole
+    // `0` or a word is the number 0, past the count. The other refusals stay.
+    //
     let nullpage = |l: &str| {
         pages::page_list_nullpage(l, 6)
             .map(|s| (s.pages, s.past, s.first_past))
@@ -973,7 +973,7 @@ fn output_template() {
 /// the first in the line; keys before `-c` if they stand before.
 #[test]
 fn check_order() {
-    // S1-71 P2b: RGB devices run without the proof, `/disable` there has no action.
+    // RGB devices run without the proof, `/disable` there has no action.
     assert_eq!(
         code("-sDEVICE=png16m -dOverprint=/disable a.pdf"),
         "output.none"
@@ -983,14 +983,14 @@ fn check_order() {
         "output.none"
     );
     assert_eq!(code("-sDEVICE=tiff48nc a.pdf"), "device.unsupported");
-    // The `-c` token syntax is the parse stage, before the device (R10; diff review P1,
-    // item 6); the `-c` class is by line order, after the device.
+    // The `-c` token syntax is the parse stage, before the device (R10); the `-c` class
+    // is by line order, after the device.
     assert_eq!(code("-sDEVICE=nosuch -c (abc"), "postscript.syntax");
     assert_eq!(code("-sDEVICE=png16m -c <~é"), "postscript.syntax");
     assert_eq!(code("-sDEVICE=nosuch -c pdfmark"), "device.unsupported");
     assert_eq!(code("a.pdf"), "device.none");
-    // Output template and stdout errors of `tiffsep` are at the place of `-o` (R10; diff review P1,
-    // item 6).
+    // Output template and stdout errors of `tiffsep` are at the place of `-o` (R10).
+    //
     assert_eq!(
         code("-sDEVICE=tiffsep -o o%s.tif -dUseFastColor a.pdf"),
         "output.template"
@@ -1017,9 +1017,9 @@ fn check_order() {
     );
 }
 
-/// `-dDownScaleFactor` on `jpegcmyk` (K1j ruling, S1-78 P2b, outcome (b)): 2…8 is refused
-/// by the device row; 1 and other values take the common CMYK row (`raster.rs` checks the
-/// value); on the other CMYK devices 2 is supported.
+/// `-dDownScaleFactor` on `jpegcmyk`: 2…8 is refused by the device row; 1 and other
+/// values take the common CMYK row (`raster.rs` checks the value); on the other CMYK
+/// devices 2 is supported.
 #[test]
 fn downscale_on_jpegcmyk() {
     let on = |arg: &str, device: &str| classify(&switch(arg), Kind::Cmyk, device).class;
@@ -1036,26 +1036,26 @@ fn downscale_on_jpegcmyk() {
 }
 
 /// Every R3 device has its own class: ready (`nullpage`, since P2 `pdfwrite`, since P3 the CMYK
-/// devices, since S1-78 P1 `tiff64nc`, `psdcmyk`, `psdcmyk16`, `jpegcmyk`, since P2b
-/// `tiffscaled32`, since S1-77 `txtwrite`, since S1-78 P5a `tiffscaled8`, `tiffscaled24`), not ready, absent; no device is an error. The expectation follows the row's
-/// landing, not `ready`: `code` reads the same `ready`, and a row made not ready again would equal
-/// itself (coordinator's ruling of 2026-12-06 on S1-78).
+/// devices), not ready, absent; no device is an error. The expectation follows the row's landing,
+/// not `ready`: `code` reads the same `ready`, and a row made not ready again would equal itself.
+///
+///
 #[test]
 fn devices_by_row() {
     use ifpdf::gs::devices;
     for d in devices::DEVICES {
-        // P5a, P5b: RGB and gray, without the proof since S1-71 P2b.
+        //
         let expected = if matches!(
             d.landing,
             "P1" | "P2"
                 | "P3"
-                | "S1-78/P1"
-                | "S1-78/P2b"
-                | "S1-78/P5a"
-                | "S1-78/P5b"
+                | "cmyk"
+                | "cmyk-scaled"
+                | "scaled"
+                | "one-bit"
                 | "P5a"
                 | "P5b"
-                | "S1-77"
+                | "text"
         ) {
             "ok"
         } else {
@@ -1068,7 +1068,7 @@ fn devices_by_row() {
             d.name
         );
     }
-    // Brief S1-78 P2b, item 4; P5a, P5b: the whole `tiffscaled*` family is supported.
+    // The whole `tiffscaled*` family is supported.
     for d in devices::NOT_SUPPORTED {
         assert_eq!(
             code(&format!("-sDEVICE={d} a.pdf")),
@@ -1084,12 +1084,12 @@ fn devices_by_row() {
     );
     let ink = devices::find("inkcov").unwrap();
     assert_eq!((ink.ppi, devices::find("tiffsep").unwrap().ppi), (75, 72));
-    // K3 (brief S1-78 P5a, decision 3): the `tiffscaled*` family renders at 600 ppi without
-    // `-r`, as gs (measure p5_dev2).
+    // The `tiffscaled*` family renders at 600 ppi without `-r`, as gs (measure p5_dev2).
+    //
     for name in ["tiffscaled8", "tiffscaled24", "tiffscaled32"] {
         assert_eq!(devices::find(name).unwrap().ppi, 600, "{name}");
     }
-    // K6 (brief S1-78 P5b, decision 7): 600 on `tiffscaled`, `tiffscaled4`, 72 on the others.
+    // 600 on `tiffscaled`, `tiffscaled4`, 72 on the others.
     for (name, ppi) in [
         ("tiffscaled", 600),
         ("tiffscaled4", 600),
@@ -1102,12 +1102,12 @@ fn devices_by_row() {
     }
 }
 
-/// K6 (brief S1-78 P5b, decisions 5–8): the switch rows of the halftoned 1-bit devices.
-/// Refused by the class table: `-dMinFeatureSize` where it is not measured, CCITT (`crle`
-/// included, S1-166 P1 D6) on `tiffscaled4`; `tiffsep -dBitsPerComponent=1` keeps its class;
-/// `crle` is accepted on `tiffscaled` and `tiffsep1`. Code 1 and nothing written:
-/// `-dMinFeatureSize=5` on `tiffscaled` (`switch.value`), a fractional `-r` on `pbmraw` (the
-/// gray path takes one whole ppi).
+/// The switch rows of the halftoned 1-bit devices. Refused by the class table:
+/// `-dMinFeatureSize` where it is not measured, CCITT (`crle` included) on `tiffscaled4`;
+/// `tiffsep -dBitsPerComponent=1` keeps its class; `crle` is accepted on `tiffscaled` and
+/// `tiffsep1`. Code 1 and nothing written: `-dMinFeatureSize=5` on `tiffscaled`
+/// (`switch.value`), a fractional `-r` on `pbmraw` (the gray path takes one whole ppi).
+///
 #[test]
 fn p5b_onebit_classes() {
     for line in [
@@ -1144,8 +1144,8 @@ fn p5b_onebit_classes() {
     }
 }
 
-/// `-r` (brief S1-78 P2a, item 5): an integer and X = Y — `ppi`, otherwise a pair; the last `-r` in
-/// the line decides.
+/// `-r`: an integer and X = Y — `ppi`, otherwise a pair; the last `-r` in the line decides.
+///
 #[test]
 fn resolution_in_plan() {
     for (line, ppi, pair) in [
@@ -1212,8 +1212,8 @@ fn help_lists_tables() {
     assert!(help.contains(ifpdf::gs::TRADEMARK));
 }
 
-/// The top of the help is its own (brief P4, T5): input lines with the binary name, without `Usage:
-/// gs`.
+/// The top of the help is its own: input lines with the binary name, without `Usage: gs`.
+///
 #[test]
 fn help_top_is_own() {
     let help = ifpdf::gs::help();
@@ -1233,10 +1233,10 @@ struct Word {
     name: bool,
 }
 
-/// Words by the word check rules (brief P4, 'Checks'; the same as in `method/s147_p4_words.py`): an
-/// address (`http://`, `https://` up to the end of the token) is thrown out; a name is a token with
-/// `-` at the start or from `DOC_KEYS`, `devices::DEVICES`, `devices::NOT_SUPPORTED`; a number is a
-/// word of digits.
+/// Words by the word check rules: an address (`http://`, `https://` up to the end of the token) is
+/// thrown out; a name is a token with `-` at the start or from `DOC_KEYS`, `devices::DEVICES`,
+/// `devices::NOT_SUPPORTED`; a number is a word of digits.
+///
 fn series_words(text: &str) -> Vec<Word> {
     use ifpdf::gs::devices::{DEVICES, NOT_SUPPORTED};
     let known = |t: &str| {
@@ -1314,8 +1314,8 @@ fn series_rules() {
     assert_eq!(series(two, two), vec![(1, 1)]);
 }
 
-/// The help against the `gs -h` output — 0 runs (brief P4, T5). gs — by the `gsref` path and
-/// manifest, only on macOS; the message has line numbers of the gs output, without their text.
+/// The help against the `gs -h` output — 0 runs. gs — by the `gsref` path and manifest, only
+/// on macOS; the message has line numbers of the gs output, without their text.
 #[test]
 fn help_against_gs_help() {
     let skip =
@@ -1367,8 +1367,8 @@ fn tiff_size(b: &[u8]) -> (u32, u32) {
     (w, h)
 }
 
-/// A non-input key after the first input has no effect, as in gs (brief P6a, item 4; measurement A,
-/// 'P6, brief author'): it does not get into `plan.switches`; the input keys are as before.
+/// A non-input key after the first input has no effect, as in gs (measurement A, 'P6, brief
+/// author'): it does not get into `plan.switches`; the input keys are as before.
 #[test]
 fn p6a_switch_after_input() {
     let names = |line: &str| -> Vec<String> {
@@ -1396,7 +1396,7 @@ fn p6a_switch_after_input() {
         after.iter().any(|n| n == "NoUserUnit"),
         "input key: {after:?}"
     );
-    // After an input the key is not applied (brief P6b, item 1 (a); measurement A).
+    // After an input the key is not applied (measurement A).
     assert_eq!(
         code("-sDEVICE=jpeg -difPDFProof -dJPEGQ=10 -o o.jpg in.pdf -dJPEGQ=90"),
         "ok"
@@ -1426,10 +1426,10 @@ fn p6a_switch_after_input() {
     assert_eq!((size(1), size(2)), ((72, 36), (144, 72)));
 }
 
-/// A device key after the first input is not applied, as in gs (brief P6b, item 1 (a); measurement
-/// A): code 0, `Warning: switch.ignored` once per name, the output byte for byte as without the
-/// key; with `-difPDFStrict` — `switch.ignored`, code 1; a 'not ready' key and `-o` after an input
-/// — the same, `-o` only after an input — `output.none`.
+/// A device key after the first input is not applied, as in gs (measurement A): code 0, `Warning:
+/// switch.ignored` once per name, the output byte for byte as without the key; with
+/// `-difPDFStrict` — `switch.ignored`, code 1; a 'not ready' key and `-o` after an input — the
+/// same, `-o` only after an input — `output.none`.
 #[test]
 fn p6b_switch_after_input() {
     let d = dir("p6b_after_input");
@@ -1474,16 +1474,16 @@ fn p6b_switch_after_input() {
     assert_eq!(p.warnings, ["Warning: switch.ignored: -sDEVICE=nullpage"]);
 }
 
-/// A 'not ready' key after an input (brief P6b, item 1 (a); diff review P6b, item 3) is not
-/// applied, like a device key: before the input — `switch.not_ready`, after — the plan without an
-/// error, one `switch.ignored`, the plan keys as without the key; the run — code 0, the output byte
-/// for byte as without the key. Rollback: a key after an input without `switch.ignored` only for
-/// the classes that act — a 'not ready' key is skipped silently.
+/// A 'not ready' key after an input is not applied, like a device key: before the input —
+/// `switch.not_ready`, after — the plan without an error, one `switch.ignored`, the plan keys as
+/// without the key; the run — code 0, the output byte for byte as without the key. Rollback: a key
+/// after an input without `switch.ignored` only for the classes that act — a 'not ready' key is
+/// skipped silently.
 ///
-/// S1-52 P1d–P3 (coordinator ruling, question 1): decision 7 makes the last
-/// `State::NotReady` rows ready. The table loop stays; the process part runs only when the
-/// class is not empty, since both the plan and the process read `KEYS` and take no row
-/// outside it.
+/// Decision 7 makes the last `State::NotReady` rows ready. The table loop stays; the
+/// process part runs only when the class is not empty, since both the plan and the process
+/// read `KEYS` and take no row outside it.
+///
 #[test]
 fn p6b_not_ready_after_input() {
     use ifpdf::pdfwrite::keys::{KEYS, State};
@@ -1530,10 +1530,10 @@ fn p6b_not_ready_after_input() {
     assert!(got == want, "{raw}: the output is not as without the key");
 }
 
-/// The `*` character in the output name (brief P6b, item 1 (v); measurement D2): the `output.name`
-/// refusal before writing only for two `*` in a row after the number is replaced by `*`, for
-/// `pdfwrite` — only with the number; `-dNOSAFER` before the input lifts the refusal (measurement
-/// D3). Other `*` are written.
+/// The `*` character in the output name (measurement D2): the `output.name` refusal before writing
+/// only for two `*` in a row after the number is replaced by `*`, for `pdfwrite` — only with the
+/// number; `-dNOSAFER` before the input lifts the refusal (measurement D3). Other `*` are written.
+///
 #[test]
 fn p6b_output_stars() {
     let parsed = |raw: &str| match output::parse(raw).expect("template") {
@@ -1662,7 +1662,7 @@ fn p6b_output_stars() {
 }
 
 /// A type conversion in the operand does not set the `-c` code: the code is by the operator after
-/// it (brief P6a, item 5; K11, row 11 — the `VectorDevices.html` example).
+/// it (K11, row 11 — the `VectorDevices.html` example).
 #[test]
 fn p6a_dash_c_operand() {
     let c = |text: &str| ps::classify(&[text.to_owned()]).unwrap_err().code;

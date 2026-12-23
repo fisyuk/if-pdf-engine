@@ -1,4 +1,4 @@
-//! S1-52 P1a: the remaining cases of the context (T9) and overprint (T5) of the brief, 'Checks'.
+//
 use std::sync::Arc;
 
 use ifpdf_content::edit::{OpTarget, operators};

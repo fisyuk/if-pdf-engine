@@ -18,5 +18,5 @@ include = [
 
 [dependencies]
 ifpdf-cos = { workspace = true }
-# Brief S1-42, R3: not "0.21" — 0.21.0–0.21.1 overflow the stack on deep nesting.
+# Not "0.21" — 0.21.0–0.21.1 overflow the stack on deep nesting.
 roxmltree = "0.21.2"

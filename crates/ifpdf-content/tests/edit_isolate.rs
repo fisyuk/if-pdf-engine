@@ -1,6 +1,6 @@
-//! The isolation of the original page content (brief S1-26, R11; brief S1-51, D2): a plan without
-//! an edit (`plan_pages`) and the edit `isolate` by the scanner. Overlay above and below the page
-//! is the product (`pdfe-overlay/tests/place.rs`, brief S1-62, P-D2).
+//! The isolation of the original page content: a plan without an edit (`plan_pages`) and the edit
+//! `isolate` by the scanner. Overlay above and below the page is the product
+//! (`pdfe-overlay/tests/place.rs`).
 mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -81,7 +81,7 @@ fn texts(parts: &[(u32, Vec<u8>)]) -> Vec<String> {
 /// Isolation by the scanner (R11): the prefix, the tail and the warnings by the classes of the
 /// content end; a refusal is an extra Q, BMC without EMC, a cut-off string; BX without EX and
 /// operands at the end are no refusal. The cases are those of the overlay test `isolation_by_scan`
-/// (the product, `pdfe-overlay/tests/place.rs`), rewritten onto `isolate` (brief S1-62, P-D2).
+/// (the product, `pdfe-overlay/tests/place.rs`), rewritten onto `isolate`.
 #[test]
 fn isolation_by_scan() {
     let cases: [(&[u8], Option<&str>, &str, usize); 8] = [

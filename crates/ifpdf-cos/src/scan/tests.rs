@@ -110,7 +110,7 @@ fn lone_angles_are_skipped() {
 }
 
 /// Catalog 1, stream 2 and after its `endstream` — `tail`, a line break and `endobj`; catalog 3 and
-/// a trailer with `/Root 3 0 R` (diff review of part 1, repeated, item 1).
+/// a trailer with `/Root 3 0 R`.
 fn after_endstream(tail: &str) -> Vec<u8> {
     format!(
         "%PDF-1.7\n1 0 obj << /Type /Catalog >> endobj\n\

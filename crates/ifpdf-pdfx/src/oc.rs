@@ -1,6 +1,6 @@
-//! Optional content configurations (brief S1-53 P3v–P6, A5): 15930-7 §6.24. The configurations are
-//! `/D` and each element of `/Configs` of the catalog's `/OCProperties`, read through
-//! `Document::get`; no `/OCProperties` — no findings.
+//! Optional content configurations: 15930-7 §6.24. The configurations are `/D` and each element of
+//! `/Configs` of the catalog's `/OCProperties`, read through `Document::get`; no `/OCProperties` —
+//! no findings.
 use std::collections::{BTreeMap, BTreeSet};
 
 use ifpdf_conform::{Cause, Collector, Level, Place};
@@ -29,7 +29,7 @@ struct Props {
     ocgs: Vec<ObjId>,
     broken: Vec<String>,
     /// `/OCGs` items that cannot be read, a chain that loops included: only `pdfx.oc.order` reads
-    /// the items (S1-144 P1).
+    /// the items.
     ocgs_broken: Vec<String>,
 }
 
@@ -147,7 +147,7 @@ fn read(facts: &Facts<'_>, out: &mut Collector, rule: &'static str) -> Option<Pr
 }
 
 /// Key of a configuration name: its text (`ifpdf_info::text`), or its bytes if the text has
-/// U+FFFD (brief A5).
+/// U+FFFD.
 #[derive(Eq, Ord, PartialEq, PartialOrd)]
 enum NameKey {
     Text(String),
@@ -203,9 +203,9 @@ pub(crate) fn name(facts: &Facts<'_>, out: &mut Collector) {
 
 /// `pdfx.oc.order`: an explicit `/Order` is empty or refers to every OCG of
 /// `/OCProperties /OCGs` (§6.24). References count at any depth, label strings are skipped,
-/// comparison by the object at the chain's end (ISO 32000-2 §7.3.10; S1-144 P1). An item of either
-/// list that cannot be read, a chain that loops included, lists the rule as unchecked: an `/OCGs`
-/// item for every configuration, an `/Order` item for its own; there is then no finding.
+/// comparison by the object at the chain's end (ISO 32000-2 §7.3.10). An item of either list that
+/// cannot be read, a chain that loops included, lists the rule as unchecked: an `/OCGs` item for
+/// every configuration, an `/Order` item for its own; there is then no finding.
 pub(crate) fn order(facts: &Facts<'_>, out: &mut Collector) {
     let Some(props) = read(facts, out, ORDER) else {
         return;

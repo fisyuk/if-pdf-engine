@@ -1,6 +1,6 @@
-//! LittleCMS 2.19.1 Homebrew via `dlopen` — the reference side in A4 (brief S1-23, R12). It does
-//! not use the facade shim: its own table of `lcms2.h` 2.19.1 values with line numbers (R8),
-//! otherwise the rollbacks would spoil both sides.
+//! LittleCMS 2.19.1 Homebrew via `dlopen` — the reference side in A4. It does not use the facade
+//! shim: its own table of `lcms2.h` 2.19.1 values with line numbers (R8), otherwise the
+//! rollbacks would spoil both sides.
 
 use std::ffi::{CStr, c_char, c_int, c_void};
 

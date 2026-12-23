@@ -1,5 +1,5 @@
-//! Helpers of the `ifpdf-flatten` tests (brief S1-59, P1a, 'Checks'): synthetic data, parameters,
-//! independent output checks (a′) and (b).
+//! Helpers of the `ifpdf-flatten` tests: synthetic data, parameters, independent output checks
+//! (a′) and (b).
 #![allow(dead_code)]
 
 use std::collections::BTreeSet;
@@ -117,7 +117,7 @@ pub fn plates(doc: &Document) -> Vec<ifpdf_render::Plates> {
 
 /// The ISO 15930-4 §6.16 transparency keys and `/CA`, `/ca`, `/BM` of annotation dictionaries in
 /// everything reachable from pages by any references (except the `/Group` of the page dictionary,
-/// T2), a value by a reference too (S1-246): independently of the crate's traversal — over all
+/// T2), a value by a reference too: independently of the crate's traversal — over all
 /// dictionaries, without roles.
 pub fn residual(doc: &Document) -> Vec<String> {
     let mut out = Vec::new();
@@ -282,8 +282,8 @@ pub fn neutralized(objects: &[Vec<u8>]) -> (Report, Document) {
         );
     }
     assert_eq!(residual(&output), Vec::<String>::new(), "(b): no keys");
-    // Diff review of P1a, M4: the flag exists and is 'no' — `None` (the flag is not defined) does
-    // not pass.
+    // The flag exists and is 'no' — `None` (the flag is not defined) does not pass.
+    //
     assert!(
         info_transparency(&output).iter().all(|t| *t == Some(false)),
         "(b): ifpdf-info without transparency: {:?}",

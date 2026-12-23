@@ -1,6 +1,6 @@
-//! Heavy synthetic pages A8 (brief S1-14): 10,000 polygons, 10,000 fills with curves, 1,000 paths
-//! under a clip on A4. Moved out of `speed.rs` for A10 of S1-16 (`#[path]`); the page bytes are the
-//! same.
+//! Heavy synthetic pages A8: 10,000 polygons, 10,000 fills with curves, 1,000 paths under a clip on
+//! A4.
+//!
 #![allow(dead_code)]
 
 use crate::common::{Lcg, Pdf, fmt};

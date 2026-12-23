@@ -1,5 +1,5 @@
-//! `Fonts::outline` (brief S1-55, R3): the outline — a FreeType load of the same gid at ppem = upem
-//! without hinting; the matrix — the render's path; a substitution with fitting; an empty glyph.
+//! `Fonts::outline`: the outline — a FreeType load of the same gid at ppem = upem without hinting;
+//! the matrix — the render's path; a substitution with fitting; an empty glyph.
 mod common;
 
 use std::sync::Arc;
@@ -151,8 +151,8 @@ fn cid_fdarray_outline_and_matrix() {
 }
 
 /// Rollback 21: the skewed FontMatrix of `t1-matrix.pfb` ([0.0005 0 0.0001 0.0005]) against 0.001
-/// of `t1.pfb`; the `t1-matrix` charstrings — the same outlines twice as large (em 2000,
-/// `docs/tasks/S1-18/method/fixtures.py`): in text space (x, y) → (x + 0.2y, y).
+/// of `t1.pfb`; the `t1-matrix` charstrings — the same outlines twice as large (em 2000): in text
+/// space (x, y) → (x + 0.2y, y).
 #[test]
 fn skewed_font_matrix_applies_once() {
     let text = |file: &str| {
@@ -180,7 +180,7 @@ fn skewed_font_matrix_applies_once() {
 /// `Program::matrix` / upem.
 #[test]
 fn substitute_with_fit() {
-    // Narrow /Widths: fitting k < 1 (S1-41).
+    // Narrow /Widths: fitting k < 1.
     let widths = (32..=126).map(|_| "300").collect::<Vec<_>>().join(" ");
     let spec = FontSpec::simple(
         &format!(
@@ -207,11 +207,11 @@ fn substitute_with_fit() {
     assert!((o.matrix[0] - k / 2048.0).abs() < 1e-12 && o.matrix[0] == o.matrix[3]);
 }
 
-/// T1 of brief S1-168, D7 (`research/37` §1.1, `s1168_p2_gen.py`): the fit factor r of a
-/// non-embedded `/Type1 /FooBar`, flags 32, substituted by flags. `wf_zero` (a sum 0 in integer
-/// thousandths, not in single-precision em) fits at a tiny r > 0, `wf_n100` (a negative sum) at
-/// r < 0, `wz_exact` (a sum of exactly 0.0) does not fit, and the real of `wp_f32` counts as gs
-/// reads it: the same r, bit for bit, as its single-precision integer.
+/// The fit factor r of a non-embedded `/Type1 /FooBar`, flags 32, substituted by flags.
+/// `wf_zero` (a sum 0 in integer thousandths, not in single-precision em) fits at a tiny r > 0,
+/// `wf_n100` (a negative sum) at r < 0, `wz_exact` (a sum of exactly 0.0) does not fit, and the
+/// real of `wp_f32` counts as gs reads it: the same r, bit for bit, as its single-precision
+/// integer.
 #[test]
 fn fit_factor_by_the_width_sum() {
     let fit = |first: usize, widths: &[&str]| {

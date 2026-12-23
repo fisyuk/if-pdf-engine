@@ -1,5 +1,5 @@
-//! Brief S1-302 P1 (D1, D5, D6): the rows of an image draw made ahead on the workers of
-//! [`super::Call`], in chunks of whole rows, and taken by the calling thread in their order.
+//! The rows of an image draw made ahead on the workers of [`super::Call`], in chunks of
+//! whole rows, and taken by the calling thread in their order.
 //!
 //! What a row is belongs to the draw ([`Make`]): the row palettes of an upright image
 //! (`crate::image`). This module holds the order of the work alone. The rows are claimed in

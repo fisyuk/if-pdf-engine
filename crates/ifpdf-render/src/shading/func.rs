@@ -1,6 +1,6 @@
-//! Type 1 — a function-based shading (brief S1-197): the pixels of one patch in the parameter
-//! space (`research/26` §9, the division of §6.5 with `k_len` by `smoothness`), each with the
-//! colour of the function at its centre.
+//! Type 1 — a function-based shading: the pixels of one patch in the parameter space, each
+//! with the colour of the function at its centre.
+//!
 
 use super::axial::straight;
 use super::color::{Args, Col};
@@ -16,13 +16,13 @@ pub(crate) struct Functional {
     pub(crate) matrix: ifpdf_content::Matrix,
 }
 
-/// Drawing (brief S1-197): the coverage pass, then the paint pass.
+/// Drawing: the coverage pass, then the paint pass.
 ///
-/// The coverage pass (D3) is the geometry of `research/26` §9: the parameter frame — the inverse
-/// image of `rect_user` through `/Matrix` (§1.2), intersected with `/Domain`; a patch with straight
-/// edges, the corners — in `fixed` by the matrix `/Matrix` × CTM (§1.1); its colour is a constant
-/// without a function, so no piece is divided by colour, and the writers record the pixels instead
-/// of writing them.
+///
+///
+///
+///
+///
 ///
 /// The paint pass (D1, D2, D6) writes each covered pixel once with the colour of the function at
 /// its centre (ISO 32000-2 8.7.4.5.2).
@@ -64,10 +64,10 @@ pub(crate) fn draw(
     f.colors.row_end();
 }
 
-/// The exact chain to the raster of the geometry (brief S1-197, D1): the CTM `ctm` (its exact
-/// values) × the device matrix `device`, in `f64`. `device` is the page device matrix where the CTM
-/// starts at the default user space and the identity where it already ends on a cell raster (the
-/// caller in `shading/mod.rs`).
+/// The exact chain to the raster of the geometry: the CTM `ctm` (its exact values) × the device
+/// matrix `device`, in `f64`. `device` is the page device matrix where the CTM starts at the
+/// default user space and the identity where it already ends on a cell raster (the caller in
+/// `shading/mod.rs`).
 pub(crate) fn chain(ctm: &[f64; 6], device: &[f64; 6]) -> [f64; 6] {
     ifpdf_content::Matrix::new(*ctm)
         .then(&ifpdf_content::Matrix::new(*device))

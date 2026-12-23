@@ -1,9 +1,9 @@
-//! Black text and vector (brief S1-54, Ch2; T7–T12): `BlackPaint` is a `run` step before colour
-//! conversion. The class is by interpreter events (T7, measurement §1), the value is the Lab of the
-//! colour through the source profile by a Relative link with BPC (T8), the write is by overprint
-//! and the scope's `/Default*` (T9), the edit is by insertions before painting and a return of the
-//! previous colour before the next operator that needs it (T10). The stream is not rebuilt: only
-//! insertions by span, the rest is byte for byte (principle 1).
+//! Black text and vector (T7–T12): `BlackPaint` is a `run` step before colour conversion. The class
+//! is by interpreter events (T7, measurement §1), the value is the Lab of the colour through the
+//! source profile by a Relative link with BPC (T8), the write is by overprint and the scope's
+//! `/Default*` (T9), the edit is by insertions before painting and a return of the previous colour
+//! before the next operator that needs it (T10). The stream is not rebuilt: only insertions by
+//! span, the rest is byte for byte (principle 1).
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -363,7 +363,7 @@ impl Lex {
 }
 
 /// A form under `Do` that the interpreter did not enter (a disabled `/OC`, a cycle, a limit):
-/// it is traversed lexically with the caller's state (T11, as T9 of S1-52).
+/// it is traversed lexically with the caller's state.
 #[derive(Clone)]
 struct Called {
     form: ObjId,
@@ -1115,8 +1115,8 @@ impl Sink for Black<'_> {
     }
 }
 
-/// The pass sink with conversion (T12): paintings of the class go to the `BlackPaint` step, the
-/// rest to the S1-52 conversion pass, so that objects of the class do not get into the conversion.
+//
+//
 pub(crate) struct Both<'a, 'c, 'd> {
     pub black: &'a mut Black<'d>,
     pub pass: &'a mut Pass<'c, 'd>,
@@ -1285,7 +1285,7 @@ impl<'d> Black<'d> {
 
     /// Streams without calls (T11) after the pass of the pages: kinds of non-printing annotations,
     /// `/D`, `/R`, unselected `/N`, unused forms of the resources — with the initial state; hidden
-    /// forms — with the caller's state. The roots are as for the conversion (T9 of S1-52).
+    /// forms — with the caller's state. The roots are as for the conversion.
     pub(crate) fn uncalled(&mut self, limits: &Limits) -> Result<(), Error> {
         self.settle();
         let doc = self.doc;
@@ -1300,10 +1300,10 @@ impl<'d> Black<'d> {
             let resources = page.resources().clone();
             let mut roots: Vec<ObjId> = Vec::new();
             let mut views: Vec<ObjId> = Vec::new();
-            // S1-263 P2, ruling after diff review 1: an error of the list refuses the step with its
-            // code, as a skip would leave the `/D`, `/R` and other-state `/N` streams of the
-            // annotations beside it unwalked, in silence (the page run leaves out an entry without
-            // `/Subtype`).
+            // An error of the list refuses the step with its code, as a skip would leave the `/D`,
+            // `/R` and other-state `/N` streams of the annotations beside it unwalked, in silence
+            // (the page run leaves out an entry without `/Subtype`).
+            //
             let read = page.annotations()?;
             for annotation in &read.value {
                 let selected = match annotation.appearance() {

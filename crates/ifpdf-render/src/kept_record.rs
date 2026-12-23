@@ -1,7 +1,7 @@
-//! Image records outside the process (brief S1-266-P4): the hook an embedder gives a
-//! [`crate::KeptDocument`] to keep decoded image records past the store and the process
-//! ([`ImageRecords`]), the key of a record ([`RecordKey`], D3) and its bytes ([`ImageRecord`],
-//! D4).
+//! Image records outside the process: the hook an embedder gives a [`crate::KeptDocument`] to
+//! keep decoded image records past the store and the process ([`ImageRecords`]), the key of a
+//! record ([`RecordKey`], D3) and its bytes ([`ImageRecord`], D4).
+//!
 //!
 //! A record is head ‖ rows ‖ trailer, integers little-endian:
 //! - the head: magic `ifpdfimr`, [`FORMAT`] (u32), the head's length (u32, these fields
@@ -77,7 +77,7 @@ pub fn records_identity() -> [u8; 32] {
 }
 
 /// The storage of decoded image records outside the process, given to
-/// [`crate::KeptDocument::with_records`] (brief S1-266-P4).
+/// [`crate::KeptDocument::with_records`].
 ///
 /// The store asks [`ImageRecords::get`] when a draw reads an image its memory does not hold, and
 /// offers [`ImageRecords::put`] each record it decodes whole; [`ImageRecords::reject`] names a

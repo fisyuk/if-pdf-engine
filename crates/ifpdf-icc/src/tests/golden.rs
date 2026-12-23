@@ -182,7 +182,7 @@ fn golden() {
 
     if write {
         let mut text = String::from(
-            "# Эталонные хеши A6 (бриф S1-23): SHA-256 выхода (u16, little-endian) по случаям A4.\n\
+            "# Эталонные хеши: SHA-256 выхода (u16, little-endian) по случаям A4.\n\
              # Пишет только `PDFE_GOLDEN_WRITE=1 cargo test -p ifpdf-icc golden` на macOS после\n\
              # сверки с LittleCMS Homebrew; ручная правка запрещена.\n",
         );

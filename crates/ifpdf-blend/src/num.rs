@@ -1,5 +1,5 @@
-//! Compositor numbers (`research/27` §3): integer steps with exact rounding rules, object alpha and
-//! group alpha.
+//! Compositor numbers: integer steps with exact rounding rules, object alpha and group alpha.
+//!
 
 use crate::rules::Rules;
 

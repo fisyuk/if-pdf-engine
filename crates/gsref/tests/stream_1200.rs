@@ -1,6 +1,6 @@
-//! S1-75-P4b C9: comparison by bands at 1200 dpi against the whole path (`#[ignore]`,
-//! release, gs 10.08.0). Check folder: `GSREF_CHECK_DIR`. `b3-43`: `GSREF_C9_B3_43` (the
-//! PDF) and `GSREF_C9_HI_ROOT` (the high-resolution cache root).
+//! Comparison by bands at 1200 dpi against the whole path (`#[ignore]`, release, gs
+//! 10.08.0). Check folder: `GSREF_CHECK_DIR`. `b3-43`: `GSREF_C9_B3_43` (the PDF) and
+//! `GSREF_C9_HI_ROOT` (the high-resolution cache root).
 //!
 //! `cargo test --release -p gsref --test stream_1200 -- --ignored --nocapture --test-threads=1`
 mod common;
@@ -23,7 +23,7 @@ const MAX_BYTES: u64 = 1 << 28;
 /// The check folder: `GSREF_CHECK_DIR`.
 fn check_dir() -> PathBuf {
     let Some(dir) = std::env::var_os("GSREF_CHECK_DIR") else {
-        panic!("set GSREF_CHECK_DIR to the check folder (S1-75-P4b, C9 and C10)");
+        panic!("set GSREF_CHECK_DIR to the check folder");
     };
     let dir = PathBuf::from(dir);
     fs::create_dir_all(&dir).expect("check folder");
@@ -226,7 +226,7 @@ fn stream(
     streamed
 }
 
-/// A4 with a process fill and a spot `Die`: the page of S1-75-P4a P8.
+//
 fn a4_pdf() -> Vec<u8> {
     let content = format!(
         "0.2 0.4 0 0.1 k 40 60 500 700 re f\n0 0 0 1 k 300 100 200 200 re f\n{}",
@@ -294,10 +294,7 @@ fn c9_synthetic_1200() {
         for (name, mode, plates, rows) in cases {
             if mode == Change::Everywhere {
                 let free = free_bytes(&check);
-                assert!(
-                    free >= 20_000_000_000,
-                    "{free} B free: under 20 GB, stop.md"
-                );
+                assert!(free >= 20_000_000_000, "{free} B free: under 20 GB");
             }
             let side = whole_side(&reference, mode, plates);
             let start = Instant::now();

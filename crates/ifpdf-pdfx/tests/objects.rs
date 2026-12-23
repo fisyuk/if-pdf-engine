@@ -1,6 +1,6 @@
-//! The walk with the classes T41 and the stream and XObject rules of P3a (brief S1-53 P3a, checks
-//! 1–7). Pairs — Principle (a): rules with an `error` in the mutation minus those of the base =
-//! E_r.
+//! The walk with the classes T41 and the stream and XObject rules of P3a. Pairs — Principle (a):
+//! rules with an `error` in the mutation minus those of the base = E_r.
+//!
 use std::collections::BTreeSet;
 
 use ifpdf_conform::{Cause, Level, Limits, Report, Status, Verdict};
@@ -241,11 +241,11 @@ fn pairs() {
         "{:#?}",
         report.unchecked
     );
-    // `/ObjStm` (brief: a pair with `/AHx`, rollback 14). ifpdf-cos reads containers on opening and
+    // `/ObjStm` (a pair with `/AHx`, rollback 14). ifpdf-cos reads containers on opening and
     // accepts only `FlateDecode` without `/F` in them: `/AHx` and `/F` refuse to open with
     // `pdf.unsupported`, so an opened file has no violation of 6.7 and 6.8 in an `/ObjStm`;
-    // rollback 14 is not observable (`review.md`, the coordinator's ruling on the stop of P3a, item
-    // 1).
+    // rollback 14 is not observable.
+    //
     let plain = report_bytes(b.objstm(&[5, 7], ""), Some(&X4), Limits::default());
     assert_eq!(plain.claims.len(), 1);
     assert!(p3a_findings(&plain).is_empty(), "{:#?}", plain.findings);
@@ -345,8 +345,8 @@ fn exemption() {
         m.extra
             .push(stream(IMAGE, "abcd").replace("/BitsPerComponent 8", LZW))
     });
-    // i. Mutation (b) in X-1a:2001 is `unchecked` 'landing P6'. Brief P3v–P6, D1: a rule whose old
-    // variant is written finds it (LZW is outside every old base, T23).
+    // i. Mutation (b) in X-1a:2001 is `unchecked` 'landing P6'. A rule whose old variant is
+    // written finds it (LZW is outside every old base, T23).
     let mut old = shared.clone();
     lzw(&mut old, 6);
     let report = old.report(Some(&X1a2001));
@@ -368,8 +368,8 @@ fn exemption() {
             );
         }
     }
-    // Brief P3v–P6, D1 (T2): the old parts exempt only colour, so `/OPI` of the image only in the
-    // Widget appearance is found in X-1a:2001 and exempt in X-4. Rollback p6 1.
+    // The old parts exempt only colour, so `/OPI` of the image only in the Widget appearance is
+    // found in X-1a:2001 and exempt in X-4. Rollback p6 1.
     let opi = |m: &mut Base| {
         swap(
             &mut m.extra[6],
@@ -379,7 +379,8 @@ fn exemption() {
     };
     pair(&w, &X4, &[], opi);
     pair(&w, &X1a2001, &["pdfx.external.opi"], opi);
-    // D2: the X-1 level allows `/OPI`; its OPI rules are queued, so `unchecked` `Engine`.
+    // D2: the X-1 level allows `/OPI`; its OPI rules are not supported yet, so
+    // `unchecked` `Engine`.
     let mut x1 = w.clone();
     opi(&mut x1);
     let report = x1.report(Some(&X1_2001));
@@ -392,7 +393,7 @@ fn exemption() {
                 .unchecked
                 .iter()
                 .any(|u| u.rule == "pdfx.external.opi"
-                    && u.reason == "X-1 OPI level: queued"
+                    && u.reason == "X-1 OPI level: not supported yet"
                     && u.cause == Cause::Engine),
         "{:#?}\n{:#?}",
         report.findings,
@@ -508,10 +509,10 @@ fn far_number() {
     // 5b. Number 10⁸ in its own xref subsection: the full check takes < 1 s, since the numbers are
     // enumerated by index keys in both the walk of P3a (rollback 13) and the rule `meta.unfiltered`
     // of P1b. A stream `/Type /Metadata` with `LZWDecode` is unreachable: the findings of both
-    // rules are on it. The time is the least of `cpu_time::ROUNDS` thread-CPU samples (brief
-    // S1-106): one wall-clock sample reached 1.22 s on the Windows CI machine `windows2`, where
-    // the whole test binary took 20 s instead of 0.1 s (bundle top 8d695d2b18af, 2026-12-11);
-    // about 0.02 s at idle. The check runs on the calling thread.
+    // rules are on it. The time is the least of `cpu_time::ROUNDS` thread-CPU samples: one
+    // wall-clock sample reached 1.22 s on the Windows CI machine `windows2`, where the whole test
+    // binary took 20 s instead of 0.1 s (bundle top 8d695d2b18af, 2026-12-11); about 0.02 s at
+    // idle. The check runs on the calling thread.
     let mut far = page();
     far.far = Some((
         100_000_000,
@@ -557,8 +558,8 @@ fn deterministic_report() {
 
 #[test]
 fn deterministic_report_p3b() {
-    // Check 6 of the brief of P3b: mutations 3b (an ExtGState and an image of a widget appearance
-    // also in the page resources) and of a type 2 pattern.
+    // Mutations 3b (an ExtGState and an image of a widget appearance also in the page resources)
+    // and of a type 2 pattern.
     let mut shared = widget_gs();
     shared
         .page
@@ -701,10 +702,10 @@ fn verapdf_agrees_on_p3a_pairs() {
 
 #[test]
 fn shared_indirect() {
-    // Diff review of P3a, DP1–DP2: a shared indirect object with n holders is parsed once, so the
-    // full check takes < 1 s (rollbacks 16–21); the findings are one per holder or place. The sizes
-    // are chosen so that a rollback runs seconds, not hours, and without a rollback < 1 s with a
-    // margin.
+    // A shared indirect object with n holders is parsed once, so the full check takes < 1 s
+    // (rollbacks 16–21); the findings are one per holder or place. The sizes are chosen so that a
+    // rollback runs seconds, not hours, and without a rollback < 1 s with a margin.
+    //
     let (a, n, m, u, k) = (8_000, 6_000, 6_000, 3_000, 2_000);
     let count =
         |report: &Report, rule: &str| report.findings.iter().filter(|f| f.rule == rule).count();
@@ -764,9 +765,9 @@ fn shared_indirect() {
     names.extra.push(format!("[{}]", "(a) (x) ".repeat(k)));
     cases.push(("names", names, "pdfx.external.filespec_ef", k));
     for (name, base, rule, expected) in cases {
-        // The time is the least of `cpu_time::ROUNDS` thread-CPU samples (brief S1-152): one
-        // wall-clock sample also measures the load of the machine. The check runs on the
-        // calling thread.
+        // The time is the least of `cpu_time::ROUNDS` thread-CPU samples: one wall-clock
+        // sample also measures the load of the machine. The check runs on the calling
+        // thread.
         let mut last = None;
         let [elapsed] = cpu_time::least(cpu_time::ROUNDS, |_| {
             let (spent, report) = cpu_time::spent(|| base.report(Some(&X4)));
@@ -782,7 +783,7 @@ fn shared_indirect() {
 
 #[test]
 fn deterministic_report_p3v() {
-    // Brief P3v–P6, "Every stage": boxes, annotations, `ViewerPreferences` and OC mutations.
+    // Boxes, annotations, `ViewerPreferences` and OC mutations.
     let mut b = Base::x4();
     b.page.push_str(
         " /ArtBox [10 10 602 782] /BleedBox [10.0004 10 602 782] /Annots [10 0 R 11 0 R]",
@@ -821,8 +822,8 @@ fn deterministic_report_p3v() {
 
 #[test]
 fn deterministic_report_p4() {
-    // Brief P3v–P6, "Every stage": content mutations of stage B (colour, operators, `ri`, inline
-    // images, limits).
+    // Content mutations of stage B (colour, operators, `ri`, inline images, limits).
+    //
     let mut b = painted();
     swap(
         &mut b.page,
@@ -860,9 +861,9 @@ fn deterministic_report_p4() {
 
 #[test]
 fn deterministic_report_p5() {
-    // Brief P3v–P6, "Every stage": font, name and JPX mutations of stage C — a non-embedded font
-    // shown, the colorant `/Spot` spelled with raw bytes and not UTF-8, a JPX image with two `colr`
-    // boxes (`ifpdf-jpx` fixture).
+    // Font, name and JPX mutations of stage C — a non-embedded font shown, the colorant `/Spot`
+    // spelled with raw bytes and not UTF-8, a JPX image with two `colr` boxes (`ifpdf-jpx`
+    // fixture).
     let mut b = painted();
     b.page = b.page.replace("/Spot", "/Caf\u{e9}#C3#28");
     swap(
@@ -905,9 +906,9 @@ fn deterministic_report_p5() {
     }
 }
 
-/// Reference chains to the annotations of a page (S1-142 P1, T2): a chained `/Annots` or item
-/// leads to the object at the chain's end (ISO 32000-2 §7.3.10), so the TrapNet there is placed
-/// and its appearance prints (the setting of `exemption` v).
+/// Reference chains to the annotations of a page: a chained `/Annots` or item leads to the
+/// object at the chain's end (ISO 32000-2 §7.3.10), so the TrapNet there is placed and its
+/// appearance prints (the setting of `exemption` v).
 #[test]
 fn annots_reference_chains() {
     let mut t = trapped();
@@ -995,9 +996,9 @@ fn past_chain(
     }
 }
 
-/// Place values past reference chains (S1-144 P1, T1): every reference a rule follows after the
-/// walk leads to the object at the chain's end (ISO 32000-2 §7.3.10), the holder of a finding
-/// there; a chain that loops is an object that cannot be read. Rows by the site of D1.
+/// Place values past reference chains: every reference a rule follows after the walk leads to
+/// the object at the chain's end (ISO 32000-2 §7.3.10), the holder of a finding there; a chain
+/// that loops is an object that cannot be read. Rows by the site of D1.
 #[test]
 fn place_value_reference_chains() {
     let b = page();
@@ -1128,10 +1129,10 @@ fn place_value_reference_chains() {
     walk_unchecked(&chained, "objects not read: 1 (first: 14 0)");
 }
 
-/// T5 (S1-157 P2 D2 (a)): the check of a page tree with a skipped `/Kids` item (the `kids_n_mid`
-/// shape: a `null` between two pages), which the default reading reads, runs the rules on the
-/// pages found and lists the mechanism rule `conform.page_tree` unchecked: the verdict is never a
-/// pass (the base gives no error finding, so `Undetermined`).
+/// The check of a page tree with a skipped `/Kids` item (the `kids_n_mid` shape: a `null` between
+/// two pages), which the default reading reads, runs the rules on the pages found and lists the
+/// mechanism rule `conform.page_tree` unchecked: the verdict is never a pass (the base gives no
+/// error finding, so `Undetermined`).
 #[test]
 fn check_lists_a_tree_with_null_kids_unchecked() {
     let mut b = Base::x4();

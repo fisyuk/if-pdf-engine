@@ -1,7 +1,7 @@
-//! The census features of S1-29 (brief R5): `soft_mask_cie` is a soft mask group with a CIE `/CS`
-//! by the same condition as the `open_mask` of the render; `cal_in_soft_mask` is CalRGB and CalGray
-//! in the drawing space tree only inside a soft mask. The expectations are relations: the feature
-//! is exactly where the render condition holds.
+//! `soft_mask_cie` is a soft mask group with a CIE `/CS` by the same condition as the `open_mask`
+//! of the render; `cal_in_soft_mask` is CalRGB and CalGray in the drawing space tree only inside a
+//! soft mask. The expectations are relations: the feature is exactly where the render condition
+//! holds.
 mod common;
 
 use std::collections::BTreeSet;
@@ -210,8 +210,8 @@ fn cal_in_soft_mask_images_and_shadings() {
 }
 
 /// The new features are before `Transfer` (the last four are held by `s114.rs`), the tasks are
-/// 'R10' (`soft_mask_cie` is ready since S1-40, brief R6; `cal_in_soft_mask` since P3g of S1-252,
-/// D4).
+/// 'R10'.
+///
 #[test]
 fn s129_features_and_tasks() {
     let all = Feature::ALL;

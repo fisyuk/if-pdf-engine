@@ -1,10 +1,10 @@
-//! A build of LittleCMS 2.19.1 from the slice `vendor/` and the shim `csrc/shim.c` (brief S1-23,
-//! items 4 and 6). The settings are as in Homebrew's `./configure`: of the configuration macros
-//! only `HAVE_GMTIME_R` (the reference imports `gmtime_r`; on MSVC `HAVE_GMTIME_S` instead of it,
-//! diff review, item 4), the GPL-3 plugins are not in the slice. `-O2` in any cargo profile: at
-//! `-O0` the double functions of lcms2 diverge (brief, Z4). The precision flags (`-ffp-contract`,
-//! `-ffast-math`, `-march`, `-mfma`, `/fp:*`, `/arch:*`) are not passed, the flags from `RUSTFLAGS`
-//! are not inherited.
+//! A build of LittleCMS 2.19.1 from the slice `vendor/` and the shim `csrc/shim.c`. The settings
+//! are as in Homebrew's `./configure`: of the configuration macros only `HAVE_GMTIME_R` (the
+//! reference imports `gmtime_r`; on MSVC `HAVE_GMTIME_S` instead of it), the GPL-3 plugins are not
+//! in the slice. `-O2` in any cargo profile: at `-O0` the double functions of lcms2 diverge. The
+//! precision flags (`-ffp-contract`, `-ffast-math`, `-march`, `-mfma`, `/fp:*`, `/arch:*`) are not
+//! passed, the flags from `RUSTFLAGS` are not inherited.
+//!
 
 use std::env;
 use std::fs;
@@ -88,10 +88,10 @@ fn main() {
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let vendor = root.join("vendor");
     let upstream = read_upstream(&vendor);
-    // The patch mechanism (brief, item 3) is written together with the first patch.
+    // The patch mechanism is written together with the first patch.
     assert!(
         upstream.patches == 0,
-        "vendor/UPSTREAM has patches, but build.rs does not apply them yet (brief S1-23, item 3)"
+        "vendor/UPSTREAM has patches, but build.rs does not apply them yet"
     );
     warn_env_flags();
 

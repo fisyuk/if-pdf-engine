@@ -1,12 +1,12 @@
-//! A6 of the stroke: robustness (brief S1-24). No panic, the result is `Ok` or `Err`.
+//! A6 of the stroke: robustness. No panic, the result is `Ok` or `Err`.
 //!
 //! - `random_strokes`: 100 000 random strokes in release, 1 000 in debug (`ci.yml` runs debug: an
 //!   integer overflow is a panic, and it is caught, R13); the stroke and work limits are lowered
 //!   (below), the behaviour at defaults is in `stroke_bombs.rs`;
 //! - `byte_replacements`: byte replacements in the content of five pages of the stroke synthetics,
-//!   10 000 positions per file (as A4 S1-12);
-//! - the 'draft' `prod-1…3` at 72 and 300 ppi: `draft_of_prod_files` in `tests/robust.rs` of S1-14
-//!   (the stroke is drawn there now).
+//!   10 000 positions per file;
+//!
+//!
 //!
 //! Catches: a panic or an unexpected error code of the stroke code on hostile strokes; axes:
 //! resolution — the stroke-adjust branch below 150 ppi and the one without it, 'huge' pages — the
@@ -30,11 +30,11 @@ fn exercise(bytes: &[u8], options: &Options) -> Option<Result<String, String>> {
 }
 
 thread_local! {
-    /// A 'wild' page, every fourth: numbers beyond 2³² in modulus (gs reads them with a message,
-    /// `research/21` §1.1), wrong and fractional codes of `J`, `j`, a dash with a negative element
-    /// or of zeros, path operators without a current point. On it gs skips the operator with a
-    /// message, and the page is refused with 'Ilya' (G); the others have none of this, otherwise
-    /// almost none would reach drawing.
+    /// A 'wild' page, every fourth: numbers beyond 2³² in modulus (gs reads them with a message),
+    /// wrong and fractional codes of `J`, `j`, a dash with a negative element or of zeros, path
+    /// operators without a current point. On it gs skips the operator with a message, and the page
+    /// is refused with 'Ilya' (G); the others have none of this, otherwise almost none would reach
+    /// drawing.
     static HUGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -180,10 +180,10 @@ fn random_stroke(rng: &mut Lcg) -> String {
 const RESOURCES: &str = "/ExtGState << /SA1 << /SA true >> /SA0 << /SA false >> /FL << /FL \
                          0.2 >> /LN << /LW 3 /LC 1 /LJ 2 /ML 1.5 /D [[2 1] 0.5] >> >>";
 
-/// Resolutions (S1-81-P5, step 4): 72 and 150 ppi, one on each side of the 150-ppi
-/// stroke-adjust threshold — the one place where the stroke code reads the scale beyond the
-/// matrix (audit A). The former third resolution, 300 ppi, took ≈ 90 % of the test time in
-/// debug (26 of 29 s, `docs/tasks/S1-81-P5/measurements.md`) and reaches no other branch.
+/// Resolutions: 72 and 150 ppi, one on each side of the 150-ppi stroke-adjust threshold —
+/// the one place where the stroke code reads the scale beyond the matrix (audit A). The
+/// former third resolution, 300 ppi, took ≈ 90 % of the test time in debug (26 of 29 s) and
+/// reaches no other branch.
 #[test]
 fn random_strokes() {
     let pages = if cfg!(debug_assertions) { 100 } else { 10_000 };
@@ -226,7 +226,7 @@ fn random_strokes() {
     assert!(ok > pages / 4, "Ok {ok} of {pages}");
 }
 
-/// Byte replacements in the decoded content (as A4 S1-12): 10 000 positions per file.
+/// Byte replacements in the decoded content: 10 000 positions per file.
 #[test]
 fn byte_replacements() {
     const REPLACEMENTS: [u8; 6] = [0x00, b'(', b'[', b'<', b'9', b'/'];

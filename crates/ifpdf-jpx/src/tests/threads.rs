@@ -1,4 +1,4 @@
-//! A7 (brief S1-17): determinism and the thread-local allocator budget.
+//! Determinism and the thread-local allocator budget.
 
 use std::thread;
 

@@ -1,8 +1,8 @@
-//! The colour synthetics cases of S1-15 (brief A3): all cases of `research/23` §10 and own families
-//! KP, F, I, P, O, R. Moved out of `tests/color.rs` without changing inputs and hashes of
-//! `color.tsv`, so that other tests can take them (brief S1-16, Contract item 6): `#[path =
-//! "../../ifpdf-render/tests/color/cases.rs"] mod color_cases;` next to `mod colorkit`
-//! (`ifpdf-color/tests/common`) and `mod common` (`ifpdf-render/tests/common`).
+//
+//
+//
+//
+//
 
 use std::collections::BTreeMap;
 
@@ -19,17 +19,17 @@ pub enum Expect {
     /// By the standard where gs contradicts it (part 4, the decision of 2026-11-29 'the standard is
     /// stronger than gs'): the own value and `pdf.by_standard`, the hash is the own. The gs
     /// reference of the page must differ from the own (a known discrepancy), and the gs reference
-    /// on the twin ([`Case::twin`] — a file that gs draws by the standard) must match the own (diff
-    /// review of part 4, finding 1). The string is an ISO 32000-1:2008 clause and the S number.
+    /// on the twin ([`Case::twin`] — a file that gs draws by the standard) must match the own. The
+    /// string is an ISO 32000-1:2008 clause and the S number.
     StandardAs(&'static str),
-    /// By the standard where gs departs from it and the S1-50 kind has no gs rule (C5c,
-    /// coordinator ruling 2026-12-06 on the step-2 stop; like the C5a rows K2, K3, which
-    /// left "matched"): own hash in the file, `color_gs_differs[kind]` > 0, own ≠ gs. The
-    /// string is the clause.
+    /// The string is the clause.
+    ///
+    ///
+    ///
     StandardKind(ifpdf_render::ColorKind, &'static str),
-    /// "Matched" with an S1-50 kind counted (C5c): the counted paint is covered later on
-    /// every plane where it departs from gs, so the pixels equal gs; the count is > 0 by the
-    /// rule (an upper bound, like the C1 "first event"). The string is the reason.
+    /// The string is the reason.
+    ///
+    ///
     MatchKind(ifpdf_render::ColorKind, &'static str),
 }
 
@@ -40,7 +40,7 @@ pub enum Draft {
     No,
     /// 'Matched' with gs.
     Match,
-    /// The own hash (drawing skipped where gs draws — F09, brief R11).
+    /// The own hash (drawing skipped where gs draws — F09).
     Own,
 }
 
@@ -115,7 +115,7 @@ pub fn all() -> Vec<Case> {
     cases
 }
 
-/// §10 rows that left the set with gs references (S1-50 Ts5a, K2 and K3).
+/// §10 rows that left the set with gs references.
 pub const NAMES_A: [&str; 2] = ["N05", "P01"];
 
 /// §10 pages: the family by the first letter of the number; A3 exceptions — own pages. The profile
@@ -129,7 +129,7 @@ pub fn section10() -> Vec<(String, Vec<&'static str>, Set)> {
     let mut pages = Vec::new();
     for &(id, _, _) in colorkit::table::CASES {
         // N05 (DeviceN `[/No /Non]`, K2) and P01 (an empty name, K3) — the name is the row's
-        // subject: by the standard own plates (S1-50 Ts5a), they left the set with gs references —
+        // subject: by the standard own plates, they left the set with gs references —
         // `color_standard.rs` (scene 9) and `ifpdf-color` `names_a_by_standard`.
         if OWN.contains(&id) || NAMES_A.contains(&id) {
             continue;
@@ -149,7 +149,7 @@ pub fn section10() -> Vec<(String, Vec<&'static str>, Set)> {
 }
 
 /// C5c: Cyan…Black in a Separation or a DeviceN without `/Process` are device colorants, no link
-/// `cmyk` → `output` (S1-50 C5c, ruling (A)); gs links them (measurement O5).
+/// `cmyk` → `output`; gs links them (measurement O5).
 pub const DEVICE_COLORANTS: &str =
     "ISO 32000-2 §8.6.6.4, process names are device colorants (S1-50 C5c); gs links cmyk → output";
 
@@ -239,10 +239,10 @@ pub fn page10(name: &str, ids: &[&str], set: Set) -> Case {
         ["F09"] => case.draft(Draft::Match).complaint(),
         ["O27"] => case.draft(Draft::Match).complaint(),
         // A tint function that faults in evaluation: the fill is left out, as gs paints nothing of
-        // it (S1-263 P4-6).
+        // it.
         ["F17"] => case.draft(Draft::Match).complaint(),
         // A profile the engine does not process: its Device `/Alternate`, as gs paints it
-        // with a complaint; a Device alternate is not counted (S1-50 C7, D:205).
+        // with a complaint; a Device alternate is not counted.
         ["R13"] => case.draft(Draft::Match).complaint(),
         ["G18"] => case.complaint(),
         ["R14"] => case.expect(Expect::Own),
@@ -255,13 +255,13 @@ pub fn page10(name: &str, ids: &[&str], set: Set) -> Case {
         ["O17"] | ["O18"] | ["O19"] => case.standard_as(INDEXED_OPM, twin10(ids[0])),
         ["O15"] => case.standard_as(ALTERNATE_OP, twin10("O15")),
         ["O04"] => case.standard_as(FAINT, twin10("O04")),
-        // O29, O30 — a stroke with the `OP` flag: 'matched' with S1-24 (its brief, R12; before it —
-        // `NotReady` 'R4 stroke (S1-24)').
+        //
+        //
         _ => case,
     }
 }
 
-/// Own families (brief A3): KP — 8, F — 33, I — 20, P — 20, O — 27, R — 9.
+/// Own families: KP — 8, F — 33, I — 20, P — 20, O — 27, R — 9.
 pub fn own() -> Vec<Case> {
     let mut cases = Vec::new();
     cases.extend(quantization());
@@ -439,9 +439,9 @@ pub const ALTERNATE_OP: &str = "ISO 32000-1 §8.6.7, under OP other colourants a
 pub const BOUNDARY: &str = "ISO 32000-1 §7.10.4, half-open intervals (S2)";
 
 /// An inverted `/Range` of a tint transform: gs complains and does not build the space (the
-/// measurement of the part 4 diff review: the cells are gray of the previous space). Since S1-263
-/// P5 the engine skips the `cs` too (the `cs` note, 7.10.1 Table 38): `tiffsep` = gs, `psdcmyk16`
-/// in `KIND_ROWS` of `color.rs` (K = 1 − g of that gray); the draft row holds the own hash.
+/// cells are gray of the previous space).
+///
+///
 pub fn reversed(case: Case) -> Case {
     case.draft(Draft::Own).complaint()
 }
@@ -778,9 +778,9 @@ pub fn functions() -> Vec<Case> {
         .to_vec();
     let extra = vec![t2(&mut rng), t2(&mut rng)];
     let tones_r = tones(&mut rng, &[]);
-    // The type 3 twin — the same `/Range` on the type 2 subfunctions (gs applies it, `research/23`
-    // §3.2–3.3), the function itself has no `/Range`; the type 3 output is the subfunction's
-    // output.
+    // The type 3 twin — the same `/Range` on the type 2 subfunctions (gs applies it), the function
+    // itself has no `/Range`; the type 3 output is the subfunction's output.
+    //
     let twin3 = b"<< /FunctionType 3 /Domain [0 1] /Functions [6 0 R 7 0 R] /Bounds [0.45] \
                   /Encode [0 1 0 1] >>"
         .to_vec();
@@ -1244,9 +1244,9 @@ pub fn icc() -> Vec<Case> {
     let pdf = colorkit::file_with(content.as_bytes(), &resources, &objects, &media);
     cases.push(case("И-lab-reversed", pdf));
     // S7, ISO 32000-1 §8.6.6.3: a real index — to the nearest; gs rounds up already at a fraction >
-    // 0.49999 (`research/23` §4.7). Float tints — in the band (0.49999; 0.5). The twin — integer
-    // indexes (⌊v⌋: the fraction is less than 0.5). Also 2.4999999 and 7.49999999 — exactly 2.5 and
-    // 7.5 in float: the index by the standard is from the lexeme (Annex C).
+    // 0.49999. Float tints — in the band (0.49999; 0.5). The twin — integer indexes (⌊v⌋: the
+    // fraction is less than 0.5). Also 2.4999999 and 7.49999999 — exactly 2.5 and 7.5 in float: the
+    // index by the standard is from the lexeme (Annex C).
     let values = [
         "0.499995",
         "1.499995",
@@ -1313,9 +1313,9 @@ pub fn inks() -> Vec<Case> {
         .map(|(key, space)| format!("/{key} {space} "))
         .collect();
     let resources = format!("/ColorSpace << {resources}>>");
-    // P-none-prefix (empty, N, No, Non, None, Nonex) — names (a) are the row's subject (K3, S1-50
-    // Ts5a): by the standard own plates, gs has the alternate, and gs will give no twin with such
-    // plates; the row moved to `color_standard.rs` (`names_none_prefix_page`).
+    // P-none-prefix (empty, N, No, Non, None, Nonex) — names (a) are the row's subject: by the
+    // standard own plates, gs has the alternate, and gs will give no twin with such plates; the
+    // row moved to `color_standard.rs` (`names_none_prefix_page`).
     let ops: Vec<String> = ["cy", "Cy", "bl", "Bl", "Ye"]
         .iter()
         .flat_map(|key| ["0.5", "1", "0.25"].map(|t| format!("/{key} cs {t} scn")))
@@ -1414,7 +1414,7 @@ pub fn inks() -> Vec<Case> {
     }
     // A spot colourant beyond capacity (D5): without a flag and under a flag. gs loses SpotA (its
     // complaint); the engine draws it as a colourant of its own, with `pdf.gs_limit` (ISO 32000-2
-    // §8.6.6.5; brief S1-172, D8), in both modes.
+    // §8.6.6.5), in both modes.
     let resources = format!(
         "/ColorSpace << /NV [/DeviceN [/SpotB /SpotA] /DeviceCMYK 6 0 R \
          << /Colorants << /SpotC {} >> >>] /SA {} /SB {} >> \
@@ -1487,8 +1487,8 @@ pub fn inks() -> Vec<Case> {
             vec![devn_fn(3)],
         ),
     ));
-    // `All` among the DeviceN names (R10 item 3): a gs complaint. Drawn since S1-138 (D3, `cs`;
-    // measure `s1138_spaces` `dn_all`): gs still warns; the 'draft' rows already matched gs.
+    // `All` among the DeviceN names (R10 item 3): a gs complaint. gs still warns; the 'draft'
+    // rows already matched gs.
     let ops: Vec<String> = (0..8)
         .map(|_| format!("/NAZ cs {} {} scn", tone(&mut rng), tone(&mut rng)))
         .collect();
@@ -1759,8 +1759,8 @@ pub fn device_params() -> Vec<Case> {
             Draft::No,
             false,
         ),
-        // The transfer function changes the plates in gs (P1); by the standard it is ignored
-        // (S1-166 P1, D5): the twin is the same page without `/TR`.
+        // The transfer function changes the plates in gs (P1); by the standard it is
+        // ignored: the twin is the same page without `/TR`.
         (
             "Р-tr-function",
             format!("/TR {f}"),
@@ -1769,7 +1769,7 @@ pub fn device_params() -> Vec<Case> {
             false,
         ),
         // `/TR /Default` — a gs complaint without a plate change: drawn as without the key, a stop
-        // only under `-dPDFSTOPONERROR` (brief S1-172, D5); 'draft' — as gs.
+        // only under `-dPDFSTOPONERROR`; 'draft' — as gs.
         (
             "Р-tr-default",
             "/TR /Default".to_string(),

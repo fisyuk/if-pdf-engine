@@ -1,5 +1,5 @@
-//! Brief S1-302 P1, tests T1–T3, T6, T7: a window call whose row colours come from workers equals
-//! the fresh render of that window on one thread.
+//! A window call whose row colours come from workers equals the fresh render of that window on
+//! one thread.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

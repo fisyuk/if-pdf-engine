@@ -1,9 +1,9 @@
-//! Formats 1, 2 and 3 of `txtwrite`: lines, merging, the character cell and the text
-//! (research/34 §3–§4; brief S1-77, decision 11).
+//! Formats 1, 2 and 3 of `txtwrite`: lines, merging, the character cell and the
+//! text.
 //!
-//! Each step is bounded on broken input (principle 7; the coordinator's ruling on fixtures and
-//! layout in `review.md`): the work of a step on a page is counted against [`LIMIT`], and a step
-//! that passes it gives `None`, which the run reports as `pdf.limit`.
+//! Each step is bounded on broken input (principle 7): the work of a step on a page is counted
+//! against [`LIMIT`], and a step that passes it gives `None`, which the run reports as
+//! `pdf.limit`.
 use std::collections::VecDeque;
 
 use super::collect::{LIMIT, Piece, Unit};
@@ -170,15 +170,15 @@ pub fn text(lines: &[Line], width: u32) -> Option<String> {
         }
     }
     let cell = page / (page / m).ceil();
-    // A cell that is not a positive finite width gives no grid and no padding; neither research/34
-    // nor a measurement covers it (`measurements.md`, layout bounds).
+    //
+    //
     let grid = cell > 0.0 && cell.is_finite();
     let mut spaces = 0u64;
     let mut out = String::new();
     for line in lines {
         let mut pos = 0f32;
         for p in &line.pieces {
-            // A start right of the page pads past its edge, as gs (FACTS R38).
+            // A start right of the page pads past its edge, as gs.
             let x = p.x0() as f32;
             if grid {
                 // §3.5 in single precision; counted, so a sum that stops growing ends at the limit.

@@ -5,7 +5,7 @@ use ifpdf_cos::{Body, Dict, ObjId, Object, Parsed, Stream};
 
 /// A path step inside an indirect object: a dictionary key (for a stream — its dictionary) or an
 /// array index. The key is an `Arc`: a clone of the value does not copy the key bytes, however many
-/// times it is handed out (diff review of S1-11, recheck).
+/// times it is handed out.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub enum Step {
     Key(Arc<[u8]>),
@@ -79,8 +79,8 @@ impl Value {
         self.path.is_empty().then_some(self.holder)
     }
 
-    /// The indirect object in which the value lies: the caller keeps count of what was read by it
-    /// (brief S1-12, item 11).
+    /// The indirect object in which the value lies: the caller keeps count of what was read by
+    /// it.
     pub fn holder(&self) -> ObjId {
         self.holder
     }
@@ -124,13 +124,13 @@ impl Value {
     }
 
     /// The way to the value inside [`Value::holder`], empty for a whole object: two values of one
-    /// holder are one value only if their paths are equal (S1-250).
+    /// holder are one value only if their paths are equal.
     pub fn path(&self) -> &[Step] {
         &self.path
     }
 
     /// The parsed indirect object where the value lies: the holder of a tree entry is pinned by
-    /// this `Arc` (brief S1-32, R3).
+    /// this `Arc`.
     pub(crate) fn parsed(&self) -> &Arc<Parsed> {
         &self.parsed
     }

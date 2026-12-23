@@ -1,6 +1,6 @@
-//! S1-72 P1: conversion to gray and RGB — equality in the target group (`design.md`, (a′)), writing
-//! of the stream, non-interference, identity ICC = P, initial colour, `/Default*`, overprint, P,
-//! refusals of P1a.
+//! Conversion to gray and RGB — equality in the target group, writing of the stream,
+//! non-interference, identity ICC = P, initial colour, `/Default*`, overprint, P, refusals of P1a.
+//!
 use std::sync::Arc;
 
 use ifpdf_content::edit::{OpTarget, operators};
@@ -210,9 +210,9 @@ fn spaces(doc: &Document) -> Vec<String> {
         .collect()
 }
 
-/// 'Nothing but <model> left' in the page stream (`design.md`, (v)) and the operand count of
-/// `sc`/`SC` by the current space (§8.6.8): operators of a foreign model, a `cs` operand and a
-/// resource value — only the model's space (for RGB also DeviceGray).
+/// 'Nothing but <model> left' in the page stream and the operand count of `sc`/`SC` by the
+/// current space (§8.6.8): operators of a foreign model, a `cs` operand and a resource value —
+/// only the model's space (for RGB also DeviceGray).
 fn only_model(name: &str, doc: &Document, model: Model, form: Option<u32>) {
     let resources = match form {
         Some(_) => form_spaces(doc),
@@ -323,7 +323,7 @@ fn form_spaces(doc: &Document) -> Vec<String> {
 
 /// (a′) Equality in the target group, 8 and 16 bits, ±1; the stream — the target model only; the
 /// initial colour (painting before `sc` after `/DeviceCMYK cs`, after an ICC N = 4 resource and ICC
-/// = P). P = WideGamut at `Rgb` (diff review P1, 4): `/I3` and the form's `/DefaultRGB` — ICC = P.
+/// = P). P = WideGamut at `Rgb`: `/I3` and the form's `/DefaultRGB` — ICC = P.
 #[test]
 fn equal_in_target_group() {
     for (model, p) in [(Model::Gray, SGREY), (Model::Rgb, SRGB), (Model::Rgb, WIDE)] {
@@ -372,7 +372,7 @@ fn untouched_without_defaults() {
 
 /// R3: ICCBased = P → the target's Device space, the numbers are the same; with `override_embedded`
 /// — if the model's `sources` = P. Plates (8 and 16 bits, ±1) — and painting before `sc` after `/P
-/// cs` (the initial colour); P = WideGamut at `Rgb` (diff review P1, 3 and 4).
+/// cs` (the initial colour); P = WideGamut at `Rgb`.
 #[test]
 fn icc_equal_to_destination_is_identity() {
     for (model, rel, n, numbers) in [
@@ -537,8 +537,8 @@ fn destination_profile() {
             }
         }
     }
-    // `sources.<model>` fails to parse with a valid P — the error names the source, not P
-    // (diff review P1, 7).
+    // `sources.<model>` fails to parse with a valid P — the error names the source, not
+    // P.
     for (model, name) in [(Model::Gray, "sources.gray"), (Model::Rgb, "sources.rgb")] {
         let d = doc(model, "", "0 0 0 1 k 0 0 1 1 re f", vec![]);
         let plan = plan(model, |t| {
@@ -635,7 +635,7 @@ fn p1a_refusals() {
 }
 
 /// Deviation 1: `Plan::black` with `Gray`/`Rgb` — `transform.not_ready` (the `BlackPaint` step
-/// writes DeviceCMYK); the bytes are the old ones (diff review P1, 2).
+/// writes DeviceCMYK); the bytes are the old ones.
 #[test]
 fn black_paint_with_gray_or_rgb_refused() {
     for model in [Model::Gray, Model::Rgb] {

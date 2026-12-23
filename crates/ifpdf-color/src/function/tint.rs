@@ -1,10 +1,10 @@
-//! The tint check of a target (brief S1-184, D2): whether a Separation or DeviceN space, at the
-//! components of a paint, is painted through its tint function on the target and the function
-//! leaves fewer results than outputs ([`Fault::FewResults`]). gs 10.08 stops on such a paint under
-//! `-dPDFSTOPONERROR` on the devices that paint the colour through the tint function (measures
-//! `s1184`, `s1184_dev` of `docs/tasks/S1-184/measurements.md`); the content run asks the check
-//! there ([`ifpdf_content::TintCheck`]). Its second question (brief S1-263 P5-4,
-//! [`tint_check_faults`]): the fault of the tint function at `cs` and `CS`.
+//! The tint check of a target: whether a Separation or DeviceN space, at the components of a
+//! paint, is painted through its tint function on the target and the function leaves fewer results
+//! than outputs ([`Fault::FewResults`]). gs 10.08 stops on such a paint under `-dPDFSTOPONERROR`
+//! on the devices that paint the colour through the tint function (measures `s1184`); the content
+//! run asks the check there ([`ifpdf_content::TintCheck`]). Its second question: the fault of the
+//! tint function at `cs` and `CS`.
+//!
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
@@ -31,8 +31,8 @@ pub enum TintTarget {
 /// and the function steps left.
 struct Kept {
     /// By the function's place: its object (an empty path) or, for a direct function, the object
-    /// it lies in and the way inside it (brief S1-263 P5-4, the speed request `p5_speed`: a direct
-    /// function is parsed once, not at each `cs`).
+    /// it lies in and the way inside it (a direct function is parsed once, not at each `cs`).
+    ///
     functions: BTreeMap<(ObjId, Vec<Step>), Parsed>,
     memory: usize,
     work: Work,
@@ -40,9 +40,9 @@ struct Kept {
 }
 
 /// What a check that has run its questions passes on to a later check of the same document,
-/// limits and target (brief S1-304 P2, D1): the parses by place, their bytes and what is left of
-/// the decompression budget. The function steps left are not in it: only a document of the stop
-/// variant spends them.
+/// limits and target: the parses by place, their bytes and what is left of the decompression
+/// budget. The function steps left are not in it: only a document of the stop variant spends
+/// them.
 #[derive(Clone)]
 pub struct TintState {
     functions: BTreeMap<(ObjId, Vec<Step>), Parsed>,
@@ -103,19 +103,19 @@ pub fn tint_check(limits: Limits, target: TintTarget) -> TintCheck {
     fewer_check(&Arc::new(Mutex::new(Kept::new(&limits))), limits, target)
 }
 
-/// [`tint_check`] with the second question (brief S1-263 P5-4): at `cs` and `CS` the fault of
-/// the tint function of a Separation or DeviceN space, sharing the parse cache by function
-/// place, whatever the target: a function that does not parse names the clause of its type
-/// (7.10.5 for type 4, 7.10.2 to 7.10.4 for types 0, 2, 3, else 7.10.1); fewer outputs than the
-/// alternate space's components name 8.6.6.4. A function over a limit, or whose inputs do not fit
-/// the space: no fault (the converter decides).
+/// [`tint_check`] with the second question: at `cs` and `CS` the fault of the tint function of a
+/// Separation or DeviceN space, sharing the parse cache by function place, whatever the target: a
+/// function that does not parse names the clause of its type (7.10.5 for type 4, 7.10.2 to 7.10.4
+/// for types 0, 2, 3, else 7.10.1); fewer outputs than the alternate space's components name
+/// 8.6.6.4. A function over a limit, or whose inputs do not fit the space: no fault (the
+/// converter decides).
 pub fn tint_check_faults(limits: Limits, target: TintTarget) -> TintCheck {
     tint_check_from(limits, target, None).0
 }
 
 /// [`tint_check_faults`] that starts from `state`, the state another check of the same document,
-/// limits and target left (brief S1-304 P2, D1), with the function steps of its own `limits`;
-/// `None`: afresh. The handle copies the check's state out.
+/// limits and target left, with the function steps of its own `limits`; `None`: afresh. The
+/// handle copies the check's state out.
 pub fn tint_check_from(
     limits: Limits,
     target: TintTarget,
@@ -158,7 +158,7 @@ pub fn tint_check_from(
     (check, TintHandle(kept))
 }
 
-/// The S1-184 question over the cache `kept`.
+//
 fn fewer_check(kept: &Arc<Mutex<Kept>>, limits: Limits, target: TintTarget) -> TintCheck {
     let kept = Arc::clone(kept);
     TintCheck::new(move |doc, space, components, mask| {

@@ -1,11 +1,11 @@
-//! The annotations step of `run` (brief S1-57 P3, R1–R2): the operation
-//! [`ifpdf_content::edit::annots`] is prepared on the source `&Document` earlier than the other
-//! steps and written without `/LastModified`: the date for all steps is set by one `touch_contents`
-//! ([`touch`]). By meaning annotations come first (a stamped appearance is page content). Where a
-//! later step must see what they write (S1-308 P2, D5: [`first`]) they are written first, in a
-//! transaction of their own, and the others are prepared on the changed document; else last in the
-//! one transaction: `commit` rereads from it everything it edits, except the `/Annots` of pages —
-//! it writes that per `prepare` (S1-57 design, 'Junction with S1-52 and S1-47', item 1).
+//! The annotations step of `run`: the operation [`ifpdf_content::edit::annots`] is prepared on the
+//! source `&Document` earlier than the other steps and written without `/LastModified`: the date
+//! for all steps is set by one `touch_contents` ([`touch`]). By meaning annotations come first (a
+//! stamped appearance is page content). Where a later step must see what they write they are
+//! written first, in a transaction of their own, and the others are prepared on the changed
+//! document; else last in the one transaction: `commit` rereads from it everything it edits, except
+//! the `/Annots` of pages — it writes that per `prepare`.
+//!
 use ifpdf_content::edit::Rewritten;
 use ifpdf_content::edit::annots::{self, Annotations, Report};
 use ifpdf_model::{Document, EditOptions, PageEdit};
@@ -24,11 +24,11 @@ pub(crate) enum Stage {
     Written(Report),
 }
 
-/// Whether the annotations are written before the other steps are prepared (S1-308 P2, D5):
-/// flattening rewrites `/Annots` and makes a raster of the page; colours, black and inks convert
-/// page content, and a drawing of the engine's own, unlike an appearance of the document, is
-/// content only once written. The order shows for `inks` in no drawing of today: they hold Device
-/// colours, and that step changes Separation and DeviceN.
+/// Whether the annotations are written before the other steps are prepared: flattening rewrites
+/// `/Annots` and makes a raster of the page; colours, black and inks convert page content, and a
+/// drawing of the engine's own, unlike an appearance of the document, is content only once
+/// written. The order shows for `inks` in no drawing of today: they hold Device colours, and that
+/// step changes Separation and DeviceN.
 pub(crate) fn first(plan: &Plan, step: &Step) -> bool {
     !step.0.is_empty()
         && (plan.flatten.is_some()
@@ -36,8 +36,8 @@ pub(crate) fn first(plan: &Plan, step: &Step) -> bool {
                 && (plan.colors.is_some() || plan.black.is_some() || plan.inks.is_some())))
 }
 
-/// The glyph gauge of the annotations step (brief S1-179 P2, D10): flattening lays out the text of
-/// own appearances with the sink it makes for the document being read
+/// The glyph gauge of the annotations step: flattening lays out the text of own appearances with
+/// the sink it makes for the document being read
 /// ([`ifpdf_content::edit::annots::prepare_gauged`]). [`crate::run`] has none, so such text
 /// refuses with `annots.own_view`; [`crate::run_gauged`] takes one.
 pub trait GlyphGauge {
@@ -74,8 +74,8 @@ impl Step {
 /// warnings (`/PieceInfo`) go into the annotations report if the step exists; without the step
 /// they, as before, are not reported.
 ///
-/// The spot colourants step (S1-52 P1g) without an annotations step: the warnings of the shared
-/// `Rewrite` and `touch_contents` — in `general` (`Some`).
+/// The spot colourants step without an annotations step: the warnings of the shared `Rewrite`
+/// and `touch_contents` — in `general` (`Some`).
 pub(crate) fn touch(
     edit: &mut PageEdit<'_>,
     streams: Rewritten,

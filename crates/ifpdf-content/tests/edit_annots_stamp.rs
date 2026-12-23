@@ -1,5 +1,5 @@
-//! Flattening annotations (brief S1-57, 'Checks P2'): refusals (the document unchanged), the
-//! `GsRepair` place, an appearance of zero area, `annots.dr` (T5), the output structure.
+//! Flattening annotations: refusals (the document unchanged), the `GsRepair` place, an
+//! appearance of zero area, `annots.dr` (T5), the output structure.
 #[path = "edit_annots_inputs/mod.rs"]
 mod inputs;
 
@@ -124,10 +124,10 @@ fn no_annots(doc: &Document) -> bool {
     }
 }
 
-/// T6 of brief S1-179 P2 (D10; S1-171 T5 `own_appearance_is_not_flattened` flips): flattened, a
-/// print `Square` without `/AP` with `/IC` and `/CA` writes one new Form XObject whose `ExtGState`
-/// carries the annotation's `/CA` for stroke and fill, and leaves `/Annots`. Catches the writer's
-/// resources.
+/// Flattened, a print `Square` without `/AP` with `/IC` and `/CA` writes one new Form XObject
+/// whose `ExtGState` carries the annotation's `/CA` for stroke and fill, and leaves `/Annots`.
+/// Catches the writer's resources.
+///
 #[test]
 fn own_square_is_flattened_with_its_opacity() {
     let mut d = Doc::new();
@@ -167,10 +167,10 @@ fn own_square_is_flattened_with_its_opacity() {
     }
 }
 
-/// T6 of brief S1-179 P2 (D10): a `FreeText` with a `/CL` of 5 numbers (`ft_cl5`, measure
-/// `s1179_p2`) writes what it draws before the stop, its background and border, and not its text,
-/// with the D6 note at the annotation; a `Stamp` of a `/Name` gs has no drawing for (`st_unk`)
-/// writes nothing, with its note. Catches the `Halted` and `Noted` answers.
+/// A `FreeText` with a `/CL` of 5 numbers (`ft_cl5`) writes what it draws before the stop, its
+/// background and border, and not its text, with the D6 note at the annotation; a `Stamp` of a
+/// `/Name` gs has no drawing for (`st_unk`) writes nothing, with its note. Catches the `Halted`
+/// and `Noted` answers.
 #[test]
 fn own_halted_and_noted_keep_their_notes() {
     let fonts = " /DR << /Font << /Helv << /Type /Font /Subtype /Type1 /BaseFont /Helvetica \
@@ -225,9 +225,9 @@ fn own_halted_and_noted_keep_their_notes() {
     note(&report, stamp, ifpdf_model::ANNOT_OWN_STAMP_UNKNOWN);
 }
 
-/// T6 of brief S1-179 P2 (D10): without a glyph gauge (`annots::apply`), a `FreeText` whose own
-/// appearance has text refuses `annots.own_view` and leaves the document unchanged. Catches the
-/// gauge fallback: text laid out with h 0.
+/// Without a glyph gauge (`annots::apply`), a `FreeText` whose own appearance has text refuses
+/// `annots.own_view` and leaves the document unchanged. Catches the gauge fallback: text laid
+/// out with h 0.
 #[test]
 fn own_text_without_gauge_is_refused() {
     let mut d = Doc::new();
@@ -307,10 +307,10 @@ fn refusals_leave_document_unchanged() {
     assert!(message.contains("page 1"), "{message}");
 }
 
-/// T7 of S1-308 P2: the annotations with `/AP` the flattening refused and the page draws. Each is
-/// written as one call or leaves with nothing written, with the notes the render gives, by code
-/// (the cases of measure `p2_flat`). A picture is not compared: it is that of the page without the
-/// key. Catches a kind left refused or written without its note.
+/// The annotations with `/AP` the flattening refused and the page draws. Each is written as one
+/// call or leaves with nothing written, with the notes the render gives, by code (the cases of
+/// measure `p2_flat`). A picture is not compared: it is that of the page without the key. Catches
+/// a kind left refused or written without its note.
 #[test]
 fn appearances_the_page_draws_are_written_with_its_notes() {
     let link = "/Subtype /Link /C [1 0 0]";
@@ -467,8 +467,8 @@ fn dr_only_view_warns() {
     let (_, result) = run(&inputs::flags_with(false).bytes, &gs(Purpose::Print));
     let report = result.expect("operation");
     assert!(report.warnings.iter().all(|w| w.code != "annots.dr"));
-    // An appearance without `/Resources` takes the page's (§7.8.3, S1-134 D7): the font in the
-    // page resources and in `/DR` gives no warning.
+    // An appearance without `/Resources` takes the page's (§7.8.3): the font in the page
+    // resources and in `/DR` gives no warning.
     let font = "/Font << /Helv 5 0 R >>";
     let objects = [
         format!(
@@ -557,11 +557,11 @@ fn build_dr(mut d: Doc) -> Vec<u8> {
 }
 
 /// The '`GsRepair` place' (T6): a repair of the page content is no reason to refuse the `Empty`
-/// appearance, and a `/DA` font not found with nothing to draw is no repair (brief S1-308 P1, D11):
-/// the empty appearance is written with a warning. A repair of its own appearance with the widget
-/// place, a `/Q` gs ends the annotation on before it draws (S1-179 P2, D6), is written with the
-/// note; the page summary entry, whose places are lost, refuses nothing: each annotation has its own
-/// answer (S1-308 P2, D1).
+/// appearance, and a `/DA` font not found with nothing to draw is no repair: the empty appearance
+/// is written with a warning. A repair of its own appearance with the widget place, a `/Q` gs ends
+/// the annotation on before it draws, is written with the note; the page summary entry, whose
+/// places are lost, refuses nothing: each annotation has its own answer.
+///
 #[test]
 fn gs_repair_by_place() {
     let print = gs(Purpose::Print);
@@ -676,7 +676,7 @@ fn two_pages() -> (Vec<u8>, u32) {
     (inputs::pdf(&objs, "1.7"), 6)
 }
 
-/// S1-134 D7: an appearance on a `/Rect` of zero width is stamped as the raster draws it, by the
+/// An appearance on a `/Rect` of zero width is stamped as the raster draws it, by the
 /// translation to the `/Rect` corner (`/Rect [50 50 50 90]` of `inputs::zero`), with the note of
 /// the raster.
 #[test]
@@ -845,11 +845,11 @@ fn piece(catalog: &str, page: &str, info: &str) -> Vec<u8> {
     out
 }
 
-/// T14, diff review of P2 (D2): what `touch_contents` would refuse on is refused already by
-/// `prepare`: `Malformed annots.piece_info`; `apply`: the same error, the document unchanged. A
-/// valid `/PieceInfo` and `/Info`: the flattening goes. A trailer `/Info` that is not a reference,
-/// a reference to a missing object or to `null` is rejected already by `Document::open` (the
-/// measurement of this test).
+/// What `touch_contents` would refuse on is refused already by `prepare`: `Malformed
+/// annots.piece_info`; `apply`: the same error, the document unchanged. A valid `/PieceInfo` and
+/// `/Info`: the flattening goes. A trailer `/Info` that is not a reference, a reference to a
+/// missing object or to `null` is rejected already by `Document::open` (the measurement of this
+/// test).
 #[test]
 fn touch_contents_refusals_come_from_prepare() {
     let plan = gs(Purpose::Print);
@@ -894,10 +894,10 @@ fn touch_contents_refusals_come_from_prepare() {
     }
 }
 
-/// T7, T8, T10, diff review of P2 (D8): an appearance without `/Subtype` is edited in place (the
-/// number is the former, `/Subtype /Form`, `/Type` the former), an appearance missing only `/Type`
-/// is not edited; `Redact`: `annots.redact`; a `TrapNet` left on a page with flattening:
-/// `annots.trapnet_stale`.
+/// An appearance without `/Subtype` is edited in place (the number is the former, `/Subtype
+/// /Form`, `/Type` the former), an appearance missing only `/Type` is not edited; `Redact`:
+/// `annots.redact`; a `TrapNet` left on a page with flattening: `annots.trapnet_stale`.
+///
 #[test]
 fn subtype_redact_trapnet() {
     let objs = vec![
@@ -998,9 +998,9 @@ fn strips(strips: u32) -> Vec<u8> {
     d.build("").bytes
 }
 
-/// T7, diff review of P2 (R1): `annots.order` within the page work limit is exact (the thin strips
-/// do not intersect: no warning); beyond the limit the number is an upper estimate by the bounding
-/// rectangle of the kept ones, and the text says so.
+/// `annots.order` within the page work limit is exact (the thin strips do not intersect: no
+/// warning); beyond the limit the number is an upper estimate by the bounding rectangle of the
+/// kept ones, and the text says so.
 #[test]
 fn order_estimate_is_marked() {
     let mut plan = gs(Purpose::Print);
@@ -1035,10 +1035,10 @@ fn order_estimate_is_marked() {
     assert!((1..=500).contains(&n), "{n}");
 }
 
-/// Diff review of P2 (R2): the appearance refers to `/pdfe1` (`XObject`) and `/pdfe2`
-/// (`Properties`), which are not in its `/Resources`: they are looked up in the page resources both
-/// before and after the flattening; the new page names do not take them (such names are already
-/// among the taken `taken_names`: the appearance is a bound frame).
+/// The appearance refers to `/pdfe1` (`XObject`) and `/pdfe2` (`Properties`), which are not in its
+/// `/Resources`: they are looked up in the page resources both before and after the flattening; the
+/// new page names do not take them (such names are already among the taken `taken_names`: the
+/// appearance is a bound frame).
 #[test]
 fn missing_view_names_stay_free() {
     let mut d = Doc::new();

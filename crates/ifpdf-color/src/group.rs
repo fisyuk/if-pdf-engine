@@ -1,14 +1,14 @@
-//! Spaces of transparency groups (brief S1-20, R6; `research/27` §2.5, §6.7, §11).
+//! Spaces of transparency groups.
 //!
 //! - **Object colour in a group** RGB, Gray or ICCBased ([`object`]): the lcms link of the colour
-//!   chain is the object profile → the group profile, 16 bits, the object intent, BPC
-//!   (`research/23` §4.1); the buffer value is path K, in an 8-bit buffer `cv ≫ 8`. An object in
-//!   the space of the group itself is the identity. In RGB and Gray groups there is no 'gray is
-//!   only K' rule: gray goes by a link into four colourants.
+//!   chain is the object profile → the group profile, 16 bits, the object intent, BPC; the buffer
+//!   value is path K, in an 8-bit buffer `cv ≫ 8`. An object in the space of the group itself is
+//!   the identity. In RGB and Gray groups there is no 'gray is only K' rule: gray goes by a link
+//!   into four colourants.
 //! - **A gray object in a CMYK group** (`/DeviceCMYK`, ICCBased CMYK, a CMYK page group;
-//!   [`gray_in_cmyk`]) is only K by the gray curve (`research/23` §4.4), as outside groups
-//!   (measurement of step 3, `measurements.md`, Z3). Gray is DeviceGray and ICCBased equal to the
-//!   recipe gray profile (`research/23` §4.5); the caller chooses.
+//!   [`gray_in_cmyk`]) is only K by the gray curve, as outside groups (measurement of step 3).
+//!   Gray is DeviceGray and ICCBased equal to the recipe gray profile; the caller chooses.
+//!
 //! - **A group buffer into the parent space** at closing and **the page group into the plates**
 //!   ([`BufferLink`]): the link is the group profile → the parent profile (the output profile for a
 //!   page and for the CMYK buffer of a page), always Relative and BPC. An 8-bit buffer: a 16-bit
@@ -32,7 +32,7 @@ pub fn object(link: &Link, u: &[u16], cv: &mut [u16]) -> Result<(), LinkError> {
 }
 
 /// A gray object `g` (after clamping) in a CMYK group: C = M = Y = 0, K is the gray curve by the
-/// object intent (`research/23` §4.4), 16-bit cv.
+/// object intent, 16-bit cv.
 pub fn gray_in_cmyk(g: f32, intent: Intent) -> [u16; 4] {
     [0, 0, 0, gray_k(g, intent)]
 }

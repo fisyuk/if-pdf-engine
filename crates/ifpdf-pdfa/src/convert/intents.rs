@@ -1,9 +1,9 @@
-//! One profile stream for several output intents (row 15; parts 2/3 6.2.3-2, part 1 6.2.2-2; S1-60
-//! design, P4b step 2): when the `DestOutputProfile` streams of the catalog `/OutputIntents` decode
-//! to equal bytes, every intent gets the stream of the first one. The profile a reader uses is the
-//! same, so nothing renders otherwise. Profiles with different bytes, a profile that does not
-//! decode, or a list that cannot be read stay class `Cannot` (the `output_intent` field replaces
-//! the PDF/A intent only).
+//! One profile stream for several output intents (row 15; parts 2/3 6.2.3-2, part 1 6.2.2-2): when
+//! the `DestOutputProfile` streams of the catalog `/OutputIntents` decode to equal bytes, every
+//! intent gets the stream of the first one. The profile a reader uses is the same, so nothing
+//! renders otherwise. Profiles with different bytes, a profile that does not decode, or a list that
+//! cannot be read stay class `Cannot` (the `output_intent` field replaces the PDF/A intent only).
+//!
 use ifpdf_conform::{Error, Limits};
 use ifpdf_cos::filter::Work;
 use ifpdf_cos::{Body, Dict, Name, ObjId, Object, Put, Store};

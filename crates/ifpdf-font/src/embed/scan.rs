@@ -1,5 +1,5 @@
 //! The interpreter pass (targets, T8) and the walk of the document from the trailer (back
-//! references — T7, `/AcroForm /DR` — queue line 11, the unreachable — T14, tags — T5).
+//! references — T7).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -17,8 +17,8 @@ pub(crate) struct Seen {
     pub font: Arc<Font>,
     pub codes: BTreeSet<u32>,
     /// Type0: the CID codes of a string, the first on a page for their `Arc<Font>`; by them the
-    /// renderer picks the CID glyph to the end of the page (`Fonts::cid_code`; brief S1-58, P2,
-    /// step 1).
+    /// renderer picks the CID glyph to the end of the page (`Fonts::cid_code`).
+    ///
     pub firsts: BTreeMap<u32, BTreeSet<Raw>>,
     /// Type0: all the CID codes of a string (`ToUnicode`, T6).
     pub raws: BTreeMap<u32, BTreeSet<Raw>>,
@@ -42,7 +42,7 @@ impl Sink for Collect<'_> {
     fn omitted(&mut self, _: ifpdf_content::Omitted) {}
     fn paint(&mut self, paint: &Paint<'_>) -> Flow {
         // Text events come also with `visible = false` (T8).
-        // The font of a `Tf` whose name is not found is no font of the document (S1-118 D1).
+        // The font of a `Tf` whose name is not found is no font of the document.
         if let PaintKind::Text { font, glyphs } = &paint.kind
             && !font.stands_in()
         {
@@ -193,7 +193,7 @@ pub(crate) fn resolve(doc: &Document, object: &Object) -> Option<Object> {
     }
 }
 
-/// Font dictionaries of `/AcroForm /DR /Font` (queue line 11).
+/// Font dictionaries of `/AcroForm /DR /Font`.
 pub(crate) fn acroform(doc: &Document) -> BTreeSet<ObjId> {
     let font = || -> Option<BTreeSet<ObjId>> {
         let form = resolve(doc, doc.catalog().get(b"AcroForm")?)?;

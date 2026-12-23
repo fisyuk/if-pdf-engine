@@ -1,6 +1,6 @@
-//! Brief S1-49, part 2: `/DefaultGray`, `/DefaultCMYK` in the interpreter (ISO 32000-2 §8.6.5.6).
-//! 'The replacement once' is a unit test (`Options::unavailable` of part 2 of S1-43 is not yet in
-//! `main`; the render test with it is the first part of S1-49 after it).
+//! `/DefaultGray`, `/DefaultCMYK` in the interpreter (ISO 32000-2 §8.6.5.6). 'The replacement
+//! once' is a unit test.
+//!
 
 mod common;
 
@@ -67,8 +67,8 @@ fn fills(bytes: &[u8]) -> (ifpdf_content::Outcome, Vec<Arc<ColorSpace>>) {
 fn substitution_happens_once() {
     // `0 0 0 1 k` with `/DefaultCMYK` as a DeviceN with a DeviceCMYK alternate: the fill is that
     // DeviceN, and its alternate is DeviceCMYK: a space in the role of `/DefaultCMYK` is not
-    // replaced a second time (Zh6 of the repeated review; the coordinator's decision 7): with the
-    // alternate selected, DeviceCMYK is drawn, there is no loop.
+    // replaced a second time: with the alternate selected, DeviceCMYK is drawn, there is no loop.
+    //
     let (_, spaces) = fills(&page(
         &format!("/DefaultCMYK {DN4}"),
         "0 0 0 1 k 0 0 10 10 re f",
@@ -106,8 +106,8 @@ fn substitution_happens_once() {
 fn explicit_device_n_default_alternate_as_written() {
     // The same DeviceN explicitly (`/X cs`) on a page with it also in `/DefaultCMYK`: gs does not
     // execute `cs` and complains (step 0, `k_dn4`); by the standard the alternate is used as
-    // written (ISO 32000-2 §8.6.5.6, §8.6.6.4; the coordinator's ruling on the S1-263 P5 step 4
-    // stop, item 2): a `pdf.by_standard` note, no repair.
+    // written (ISO 32000-2 §8.6.5.6, §8.6.6.4): a `pdf.by_standard` note, no repair.
+    //
     let (outcome, _) = fills(&page(
         &format!("/DefaultCMYK {DN4} /X {DN4}"),
         "/X cs 0.2 0.4 0.6 0.1 scn 0 0 10 10 re f",
@@ -160,10 +160,10 @@ fn applied_profiles_listed() {
 #[test]
 fn broken_default_noted_and_drawn_as_without() {
     // A `/Default*` that is not a default space (Lab as `/DefaultGray`) or not a colour space at
-    // all (`[/Separation /SpotA]` as `/DefaultCMYK`) is broken input that only informs (brief
-    // S1-252, D2, D5): the Device space stays, one `pdf.content` note naming §8.6.5.6 per context
-    // and key, no `pdf.gs_repair`. Catches the refusal kept, the note missing or repeated, the
-    // default applied.
+    // all (`[/Separation /SpotA]` as `/DefaultCMYK`) is broken input that only informs: the
+    // Device space stays, one `pdf.content` note naming §8.6.5.6 per context and key, no
+    // `pdf.gs_repair`. Catches the refusal kept, the note missing or repeated, the default
+    // applied.
     for (cs, content) in [
         (
             "/DefaultGray [/Lab << /WhitePoint [0.9505 1 1.089] >>]",

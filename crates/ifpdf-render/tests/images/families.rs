@@ -1,12 +1,12 @@
-//! The A3 families of S1-17 with a seed (brief A3) and the test's data encoders: zlib without
-//! compression, the predictors TIFF 2 and PNG, LZW.
+//
+//
 
 use super::{Case, DEVICEN, Expect, PPIS, Page, SPOT1, page, rot};
 use crate::common::{Lcg, fmt, stream};
 
-/// The seed of family G is constant; `PDFE_RENDER_SEED` (the reviewer's seed) adds cases
-/// 'G-seed<seed>-…' of the same construction, which are compared only with gs (diff review of part
-/// 3, item 8).
+/// The seed of family G is constant; `PDFE_RENDER_SEED` adds cases 'G-seed<seed>-…' of the same
+/// construction, which are compared only with gs.
+///
 const SEED: u64 = 0x5117_0006;
 
 /// An unparseable `PDFE_RENDER_SEED` is a `panic`, not a silent skip of the seed cases.
@@ -103,7 +103,7 @@ fn matrix(rng: &mut Lcg) -> String {
     }
 }
 
-/// G — geometry (brief A3: at least 600): gray and CMYK 1–16 bit, `ImageMask`, `/Mask` of another
+/// G — geometry (at least 600): gray and CMYK 1–16 bit, `ImageMask`, `/Mask` of another
 /// resolution; w or h = 1; one resolution of 72/150/300/600 per case.
 fn geometry(rng: &mut Lcg) -> Vec<Case> {
     let mut out = Vec::new();
@@ -254,8 +254,8 @@ fn indexed_twin(
     }
 }
 
-/// Z — values (brief A3: at least 80): a random `/Decode` at 1–16 bits, ramps of 8 and 16 bits,
-/// `Indexed` 1–16 bits, Separation, DeviceN (and outside [0, 1]), RGB, Lab, ICCBased.
+/// Z — values (at least 80): a random `/Decode` at 1–16 bits, ramps of 8 and 16 bits, `Indexed`
+/// 1–16 bits, Separation, DeviceN (and outside [0, 1]), RGB, Lab, ICCBased.
 fn values(rng: &mut Lcg) -> Vec<Case> {
     let mut out = Vec::new();
     let ramp8: Vec<u8> = (0..=255).collect();
@@ -423,8 +423,8 @@ fn values(rng: &mut Lcg) -> Vec<Case> {
     out
 }
 
-/// M — masks (brief A3: at least 40): `ImageMask` with colour Gray, CMYK, Separation, DeviceN; OP
-/// and OPM; `/Mask` on a background; a key of 8 and 16 bits.
+/// M — masks (at least 40): `ImageMask` with colour Gray, CMYK, Separation, DeviceN; OP and OPM;
+/// `/Mask` on a background; a key of 8 and 16 bits.
 fn masks(rng: &mut Lcg) -> Vec<Case> {
     let mut out = Vec::new();
     let fills = [
@@ -532,8 +532,8 @@ fn masks(rng: &mut Lcg) -> Vec<Case> {
         );
         if bpc == 16 {
             // 16 bits: the key is compared with the sample (ISO 32000-1 §8.9.6.4), gs — through
-            // `frac` (`research/24` §5.3). Equivalent — an explicit mask (§8.9.6.3) of the same
-            // pixels.
+            // `frac`. Equivalent — an explicit mask (§8.9.6.3) of the same pixels.
+            //
             let hidden = |i: usize| {
                 pairs.iter().enumerate().all(|(k, &(a, b))| {
                     let at = (i * comps as usize + k) * 2;
@@ -556,7 +556,7 @@ fn masks(rng: &mut Lcg) -> Vec<Case> {
     out
 }
 
-/// I — interpolation (brief A3: at least 60).
+/// I — interpolation (at least 60).
 fn interpolation(rng: &mut Lcg) -> Vec<Case> {
     let mut out = Vec::new();
     // Enlargement, reduction, 1:1 by an axis, mixed; portrait and landscape, reflections, beyond
@@ -740,7 +740,7 @@ fn interpolation(rng: &mut Lcg) -> Vec<Case> {
 }
 
 /// A spot colourant with an alternate DeviceGray: at the first registration with an intent other
-/// than Relative — the page gray link (S1-15 V1).
+/// than Relative — the page gray link.
 const SPOTG: &str = "[/Separation /SpotG /DeviceGray << /FunctionType 2 /Domain [0 1] /C0 [1] \
                      /C1 [0.2] /N 1 >>]";
 
@@ -748,10 +748,10 @@ const SPOTG: &str = "[/Separation /SpotG /DeviceGray << /FunctionType 2 /Domain 
 /// link is visible on it.
 const GRAY_AFTER: &str = "Q /Perceptual ri 0.5 g 0 0 8 3 re f";
 
-/// R — the event of spot colourant registration at an image (brief S1-17, step 7; queue line of
-/// S1-15, step 4): an image in Separation, DeviceN, Indexed over a spot colourant with an alternate
-/// gray, then a DeviceGray fill at Perceptual. Visible and cut off by a clip; the dictionary's
-/// intent against `ri`. Compared with gs.
+/// R — the event of spot colourant registration at an image: an image in Separation, DeviceN,
+/// Indexed over a spot colourant with an alternate gray, then a DeviceGray fill at Perceptual.
+/// Visible and cut off by a clip; the dictionary's intent against `ri`. Compared with gs.
+///
 fn registration(rng: &mut Lcg) -> Vec<Case> {
     // The DeviceN function — object 8: two inputs, one output (the alternate — gray).
     let devicen_g = "[/DeviceN [/SpotG /Cyan] /DeviceGray 8 0 R]";

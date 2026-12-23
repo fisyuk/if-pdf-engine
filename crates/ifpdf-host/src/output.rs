@@ -1,6 +1,6 @@
-//! The engine's output sink (brief S1-46, R3): files by name are written as a stream and committed
-//! as a batch. There is no port here: the port is a product notion, the product adapter puts its
-//! prefix on the error texts.
+//! The engine's output sink: files by name are written as a stream and committed as a batch. There
+//! is no port here: the port is a product notion, the product adapter puts its prefix on the error
+//! texts.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -173,8 +173,8 @@ pub enum CommitError<L> {
 }
 
 /// Commit files as a batch: up to `threads` threads (at least one), each takes the next file;
-/// waiting for one file does not wait for another (parallel flush S1-37). The error is the first in
-/// file order, with the file label.
+/// waiting for one file does not wait for another. The error is the first in file order, with the
+/// file label.
 pub fn commit_all<L: Send>(
     files: Vec<(L, Box<dyn HostFile>)>,
     threads: usize,
@@ -205,7 +205,7 @@ pub fn commit_all<L: Send>(
     if workers <= 1 {
         work();
     } else {
-        // The helpers take the calling thread's priority class (brief S1-220).
+        // The helpers take the calling thread's priority class.
         let class = crate::ThreadClass::current();
         let helper = || {
             class.apply();
@@ -344,10 +344,10 @@ mod tests {
         }
     }
 
-    /// Brief S1-220 (diff review, finding 2): 4 files at 4 threads from a thread set to
-    /// `QOS_CLASS_UTILITY`; each thread commits one file (the barrier) at the caller's class.
-    /// Rollback: drop `class.apply()` of the helpers — 3 commits run at `QOS_CLASS_DEFAULT`, the
-    /// test fails.
+    /// 4 files at 4 threads from a thread set to `QOS_CLASS_UTILITY`; each thread commits one
+    /// file (the barrier) at the caller's class. Rollback: drop `class.apply()` of the helpers —
+    /// 3 commits run at `QOS_CLASS_DEFAULT`, the test fails.
+    ///
     #[cfg(target_os = "macos")]
     #[test]
     fn helpers_take_the_caller_class() {

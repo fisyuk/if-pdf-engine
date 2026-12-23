@@ -1,9 +1,9 @@
-//! JPX rules of P5 (brief P3v–P6, stage C; design "P5", "Checks"; 15930-7 §6.27, T17). Pairs —
-//! Principle (a): rules with an `error` in the mutation minus those of the base = E_r. Images are
-//! the `ifpdf-jpx` fixtures (`tests/fixtures/jp2h.tsv` gives their channels and depths); two are
-//! patched here by the JP2 and codestream layout of ITU-T T.800
-//! (<https://www.itu.int/rec/T-REC-T.800>): the `colr` box (I.5.3.3: METH, PREC, APPROX, EnumCS)
-//! and the SIZ marker segment (A.5.1: `Ssiz` = depth − 1 per component).
+//! JPX rules of P5 (design "P5", "Checks"; 15930-7 §6.27, T17). Pairs — Principle (a): rules with
+//! an `error` in the mutation minus those of the base = E_r. Images are the `ifpdf-jpx` fixtures
+//! (`tests/fixtures/jp2h.tsv` gives their channels and depths); two are patched here by the JP2
+//! and codestream layout of ITU-T T.800 (<https://www.itu.int/rec/T-REC-T.800>): the `colr` box
+//! (I.5.3.3: METH, PREC, APPROX, EnumCS) and the SIZ marker segment (A.5.1: `Ssiz` = depth − 1
+//! per component).
 use std::collections::BTreeSet;
 
 use ifpdf_conform::{Level, Report};
@@ -134,8 +134,8 @@ fn boxes() {
     // Two `colr` boxes.
     let two = fixture("two_colr.jp2");
     pair(&base, &[COLR_COUNT], &image(Base::x4(), &two, cmyk));
-    // Diff review P5+P6, D5: at most one `colr` (§6.27), so none is not this limit; a raw
-    // codestream (the `jp2c` box body) is not the JPX file format.
+    // At most one `colr` (§6.27), so none is not this limit; a raw codestream (the `jp2c`
+    // box body) is not the JPX file format.
     let mut no_colr = gray.clone();
     let at = find(&no_colr, b"colr");
     no_colr[at..at + 4].copy_from_slice(b"xolr");

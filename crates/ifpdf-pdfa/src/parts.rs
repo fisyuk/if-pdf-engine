@@ -1,5 +1,5 @@
-//! The ISO 19005 parts (brief S1-60, T1): level B of parts 1–3 is checked; levels A and U of the
-//! same parts are the B rules and a level stub; parts 4 are recognized, they have no rules.
+//! The ISO 19005 parts: level B of parts 1–3 is checked; levels A and U of the same parts are
+//! the B rules and a level stub; parts 4 are recognized, they have no rules.
 use ifpdf_conform::Part;
 
 const fn part(name: &'static str, standard: &'static str, supported: bool) -> Part {
@@ -65,7 +65,7 @@ pub(crate) fn number(part: &Part) -> Option<u8> {
 }
 
 /// Conformance level of a part (ISO 19005-2, 5.2-5.4): level A meets every requirement,
-/// level U all but 6.7, level B the rest (S1-86, D2).
+/// level U all but 6.7, level B the rest.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Conformance {
     A,
@@ -74,8 +74,8 @@ pub(crate) enum Conformance {
 }
 
 /// The identification rule of a part of level `target` accepts a claim of level `claim` of
-/// the same part (S1-86, D2, as `checks/xmp.rs`): level A only A; level U U or A (an A file
-/// meets U); level B any level.
+/// the same part: level A only A; level U U or A (an A file meets U); level B any level.
+///
 pub(crate) fn accepts(target: Conformance, claim: Conformance) -> bool {
     match target {
         Conformance::A => claim == Conformance::A,

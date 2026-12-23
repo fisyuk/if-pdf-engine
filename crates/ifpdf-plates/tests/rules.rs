@@ -1,6 +1,6 @@
-//! A2 of brief S1-16 for `ifpdf-plates` — relations without gs: TIFF (tags, alignment, LZW code
-//! stream, a second decoder, libtiff), PNG (inflate, `pHYs`), JPEG (the facade call, header,
-//! decompression), composite, estimates, ceiling.
+//
+//
+//
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -470,7 +470,7 @@ fn lzw_every_table_boundary_round_trips() {
 }
 
 /// Plates of synthetic pages (almost empty, a spot ink, a gradient with noise, noise, 16 bit) and
-/// the composite: the `gsref` reader returns the source samples (S1-37, B3: the LZW run path).
+/// the composite: the `gsref` reader returns the source samples (the LZW run path).
 #[test]
 fn lzw_synthetic_pages_round_trip_through_gsref() {
     let mut rng = Rng(137);
@@ -608,8 +608,8 @@ fn empty_plate_is_white_and_noise_fits_the_estimate() {
 }
 
 /// A sink with a shared buffer: what is written before the refusal is seen also after the writer
-/// dropped the sink (diff review of part 2 of S1-36, Zh2; as `DiskFile` in
-/// `ifpdf-separate/tests/files.rs`).
+/// dropped the sink (as `DiskFile` in `ifpdf-separate/tests/files.rs`).
+///
 #[derive(Clone, Default)]
 struct SharedFile(std::sync::Arc<std::sync::Mutex<std::io::Cursor<Vec<u8>>>>);
 
@@ -629,9 +629,9 @@ impl std::io::Seek for SharedFile {
     }
 }
 
-/// More than 2³² − 1 bytes by the worst-case estimate — BigTIFF (brief S1-36, R5; before —
-/// `Error::Size`): the BigTIFF header is chosen by itself (without `force_big`), the ceiling is a
-/// refusal by the fact of the write, without a buffer for the whole plate.
+/// More than 2³² − 1 bytes by the worst-case estimate — BigTIFF (before — `Error::Size`): the
+/// BigTIFF header is chosen by itself (without `force_big`), the ceiling is a refusal by the fact
+/// of the write, without a buffer for the whole plate.
 #[test]
 fn huge_tiff_is_bigtiff_and_cap_stops_it_without_allocation() {
     let page = |cap: u64| {
@@ -1203,8 +1203,8 @@ fn jpeg_usage_errors() {
 
 // ---------------------------------------------------------------- output memory
 
-/// The output buffer keeps no growth reserve (diff review of S1-16, item 2): `output_bytes` counts
-/// the length, and memory is the capacity.
+/// The output buffer keeps no growth reserve: `output_bytes` counts the length, and memory is the
+/// capacity.
 #[test]
 fn outputs_have_no_spare_capacity() {
     let mut rng = Rng(23);
@@ -1261,9 +1261,9 @@ fn outputs_have_no_spare_capacity() {
     }
 }
 
-/// A flat TIFF image (brief S1-47, P5b, item 3): tags in ascending order with 34675, samples by
-/// kind, the profile is the tag bytes, the strips are pixels as is (LZW — after decompression),
-/// `RowsPerStrip` is the crate's rule ⌊65,536 / row bytes⌋ at 3000 × 32 px.
+/// A flat TIFF image: tags in ascending order with 34675, samples by kind, the profile is the
+/// tag bytes, the strips are pixels as is (LZW — after decompression), `RowsPerStrip` is the
+/// crate's rule ⌊65,536 / row bytes⌋ at 3000 × 32 px.
 #[test]
 fn flat_tiff_image_rgb_and_gray() {
     let (w, h) = (3000u32, 32u32);

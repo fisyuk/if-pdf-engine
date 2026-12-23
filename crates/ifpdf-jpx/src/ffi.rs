@@ -1,6 +1,6 @@
 //! Calls of the `csrc/shim.c` shim. The only place with `unsafe` and with a choice by target in
-//! Rust: a CPU check before any C call (brief S1-17, R15): the x86_64 build puts VEX code (`-mfma`,
-//! for MSVC `/arch:AVX2`) in the header parse too.
+//! Rust: a CPU check before any C call: the x86_64 build puts VEX code (`-mfma`, for MSVC
+//! `/arch:AVX2`) in the header parse too.
 
 use std::ffi::{c_char, c_int, c_void};
 
@@ -101,8 +101,8 @@ fn block_layout(size: usize) -> Option<std::alloc::Layout> {
     std::alloc::Layout::from_size_align(size.max(1), BLOCK_ALIGN).ok()
 }
 
-/// An OpenJPEG block from the Rust global allocator (`csrc/alloc.c`, brief S1-226, decision 4):
-/// so a counting global allocator sees OpenJPEG's memory. `zero` — zeroed. NULL — no memory.
+/// An OpenJPEG block from the Rust global allocator (`csrc/alloc.c`): so a counting global
+/// allocator sees OpenJPEG's memory. `zero` — zeroed. NULL — no memory.
 #[unsafe(no_mangle)]
 pub extern "C" fn ifpdf_jpx_raw_alloc(size: usize, zero: c_int) -> *mut c_void {
     match block_layout(size) {
@@ -158,8 +158,8 @@ unsafe extern "C" {
     fn pdfe_jpx_alloc_used() -> u64;
 }
 
-/// Whether the CPU has what the `build.rs` build puts into the code (brief, R15): on x86_64 FMA3
-/// and AVX, for MSVC with `/arch:AVX2` also AVX2.
+/// Whether the CPU has what the `build.rs` build puts into the code: on x86_64 FMA3 and AVX, for
+/// MSVC with `/arch:AVX2` also AVX2.
 pub(crate) fn cpu_check() -> Result<(), Error> {
     #[cfg(target_arch = "x86_64")]
     {

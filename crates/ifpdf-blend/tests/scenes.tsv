@@ -1,4 +1,4 @@
-# S1-20 шаг 0: случаи §15 research/27 в нотации Р15; m_scenes.py.
+#
 # id	сцена	ожидание §15 (C M Y K [A B])	gs 10.08.0, рецепт gsref tiffsep 72 dpi
 S1	f(C); f(M, ca 0)	255 0 0 0	255 0 0 0
 S2	f(C); g[f(M); I ca 0]	255 0 0 0	255 0 0 0

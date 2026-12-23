@@ -28,7 +28,7 @@ ifpdf-cos = { path = "../ifpdf-cos", features = ["testing"] }
 ifpdf-color = { path = "../ifpdf-color" }
 ifpdf-info = { path = "../ifpdf-info" }
 
-# Thread CPU clock of the linearity tests (`ifpdf-cos/tests/cpu_time`, brief S1-81-P3).
+# Thread CPU clock of the linearity tests (`ifpdf-cos/tests/cpu_time`).
 [target.'cfg(unix)'.dev-dependencies]
 libc = "0.2.191"
 

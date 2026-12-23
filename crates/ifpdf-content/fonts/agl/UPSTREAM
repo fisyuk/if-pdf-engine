@@ -1,5 +1,5 @@
-# Adobe Glyph List (brief S1-18, R6): glyphlist.txt and LICENSE.md (BSD-3)
-# zapfdingbats.txt (brief S1-74, R4) — from the same commit, ZapfDingbats names (D.6) → Unicode.
+# Adobe Glyph List: glyphlist.txt and LICENSE.md (BSD-3)
+# zapfdingbats.txt — from the same commit, ZapfDingbats names (D.6) → Unicode.
 # byte for byte from the repository at the pinned commit; sums — SHA256SUMS.
 # Lines with one code are taken; 81 lines with several codes are skipped.
 name agl-aglfn

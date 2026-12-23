@@ -1,5 +1,5 @@
-//! Report and verdict (brief S1-53, R3): choice of part, rule statuses, collecting findings, order,
-//! verdict.
+//! Report and verdict: choice of part, rule statuses, collecting findings, order, verdict.
+//!
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
@@ -18,12 +18,12 @@ pub const PART_RULE: &str = "conform.part";
 
 /// The mechanism `unchecked` rule: the page tree holds skipped `/Kids` items
 /// (`Document::null_kids`; strength `Shall`, cause `File`). The rules read the pages the document
-/// model finds, where gs may print pages the check never saw, so the verdict is never `Conforms`
-/// (S1-157 P2 D2).
+/// model finds, where gs may print pages the check never saw, so the verdict is never `Conforms`.
+///
 pub const PAGE_TREE_RULE: &str = "conform.page_tree";
 
-/// The mechanism note: the input was opened with repair (`Document::repaired`, brief S1-61,
-/// 'Joints', item 3). It does not change the verdict.
+/// The mechanism note: the input was opened with repair (`Document::repaired`). It does not
+/// change the verdict.
 pub const REPAIRED: &str = "conform.repaired";
 
 /// The mechanism `unchecked` rule: the set submitted a finding or an `unchecked` with an id not
@@ -296,9 +296,9 @@ pub(crate) fn check_scopes(
     }
     let part = part.or_else(|| identified.claims.first().map(|claim| claim.part));
     let mut report = evaluate(doc, set, identified, part, scopes, limits)?;
-    // Brief S1-157 P2 D2 (a): the rules ran on the pages found in a page tree with skipped `/Kids`
-    // items, where gs may print pages the check never saw: a rule that cannot decide is never a
-    // pass.
+    // The rules ran on the pages found in a page tree with skipped `/Kids` items, where gs may
+    // print pages the check never saw: a rule that cannot decide is never a pass.
+    //
     if let Some(&(node, count)) = doc.null_kids().first()
         && report.part.is_some_and(|part| part.supported)
     {

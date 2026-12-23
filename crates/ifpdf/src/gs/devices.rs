@@ -1,5 +1,5 @@
-//! Devices of the gs mode (brief S1-47, R3): the table is data; the help and the tests are built
-//! from it.
+//! Devices of the gs mode: the table is data; the help and the tests are built from it.
+//!
 
 use crate::CliError;
 
@@ -10,12 +10,12 @@ pub enum Family {
     Cmyk,
     /// RGB.
     Rgb,
-    /// Gray devices (brief P5b, item 6).
+    /// Gray devices.
     Gray,
     /// `nullpage`, `-dNODISPLAY`: parsing and drawing without output.
     Null,
     Pdfwrite,
-    /// `txtwrite` (brief S1-77): text extraction.
+    /// `txtwrite`: text extraction.
     Text,
 }
 
@@ -24,12 +24,12 @@ pub enum Family {
 pub struct Device {
     pub name: &'static str,
     pub family: Family,
-    /// The S1-47 part that implements the device.
+    /// The group of devices that were implemented together.
     pub landing: &'static str,
     /// The device runs now; otherwise `device.not_ready`.
     pub ready: bool,
-    /// With `-d<PREFIX>Proof` before the first input — a print proof (brief P5a, R1); without it —
-    /// output in the device colour space (brief S1-71 P2b).
+    /// With `-d<PREFIX>Proof` before the first input — a print proof; without it — output in the
+    /// device colour space.
     pub proof: bool,
     /// The output is a file with rewinding: it does not write to stdout (R2).
     pub seekable: bool,
@@ -42,13 +42,13 @@ const fn dev(name: &'static str, family: Family, landing: &'static str, seekable
         family,
         Family::Null | Family::Pdfwrite | Family::Cmyk | Family::Rgb | Family::Gray | Family::Text
     );
-    // Proof by key — all RGB and gray devices (P5a, P5b; S1-78 P5a).
+    // Proof by key — all RGB and gray devices (P5a, P5b).
     let proof = matches!(family, Family::Rgb | Family::Gray);
-    // The `tiffscaled*` family: 600 ppi, as gs (brief S1-78 P5a, decision 3; measure p5_dev2).
+    // The `tiffscaled*` family: 600 ppi, as gs (measure p5_dev2).
     let ppi = match name.as_bytes() {
         b"inkcov" | b"ink_cov" => 75,
         b"tiffscaled8" | b"tiffscaled24" | b"tiffscaled32" => 600,
-        // `tiffscaled` and `tiffscaled4` as their family (brief S1-78 P5b, decision 7).
+        // `tiffscaled` and `tiffscaled4` as their family.
         b"tiffscaled" | b"tiffscaled4" => 600,
         _ => 72,
     };
@@ -80,23 +80,23 @@ pub const DEVICES: [Device; 29] = [
     dev("pnggray", Family::Gray, "P5b", false),
     dev("jpeggray", Family::Gray, "P5b", false),
     dev("tiffgray", Family::Gray, "P5b", true),
-    dev("tiff64nc", Family::Cmyk, "S1-78/P1", true),
-    dev("psdcmyk", Family::Cmyk, "S1-78/P1", false),
-    dev("psdcmyk16", Family::Cmyk, "S1-78/P1", false),
-    dev("jpegcmyk", Family::Cmyk, "S1-78/P1", false),
-    dev("tiffscaled32", Family::Cmyk, "S1-78/P2b", true),
-    dev("txtwrite", Family::Text, "S1-77", false),
-    dev("tiffscaled8", Family::Gray, "S1-78/P5a", true),
-    dev("tiffscaled24", Family::Rgb, "S1-78/P5a", true),
-    dev("tiffsep1", Family::Cmyk, "S1-78/P5b", true),
-    dev("tiffscaled4", Family::Cmyk, "S1-78/P5b", true),
-    dev("pbmraw", Family::Gray, "S1-78/P5b", false),
-    dev("pngmono", Family::Gray, "S1-78/P5b", false),
-    dev("pngmonod", Family::Gray, "S1-78/P5b", false),
-    dev("tiffscaled", Family::Gray, "S1-78/P5b", true),
+    dev("tiff64nc", Family::Cmyk, "cmyk", true),
+    dev("psdcmyk", Family::Cmyk, "cmyk", false),
+    dev("psdcmyk16", Family::Cmyk, "cmyk", false),
+    dev("jpegcmyk", Family::Cmyk, "cmyk", false),
+    dev("tiffscaled32", Family::Cmyk, "cmyk-scaled", true),
+    dev("txtwrite", Family::Text, "text", false),
+    dev("tiffscaled8", Family::Gray, "scaled", true),
+    dev("tiffscaled24", Family::Rgb, "scaled", true),
+    dev("tiffsep1", Family::Cmyk, "one-bit", true),
+    dev("tiffscaled4", Family::Cmyk, "one-bit", true),
+    dev("pbmraw", Family::Gray, "one-bit", false),
+    dev("pngmono", Family::Gray, "one-bit", false),
+    dev("pngmonod", Family::Gray, "one-bit", false),
+    dev("tiffscaled", Family::Gray, "one-bit", true),
 ];
 
-/// Notable gs devices that are absent (R3, the last row; queue lines).
+/// Notable gs devices that are absent (R3, the last row).
 pub const NOT_SUPPORTED: [&str; 12] = [
     "bbox",
     "tiff48nc",
@@ -140,7 +140,7 @@ pub fn null() -> &'static Device {
 
 /// The device is in the table, but its part is ahead — `device.not_ready` (P1, step 4).
 /// The eight RGB and grey devices run with `-d<PREFIX>Proof` (print proof) and without it
-/// (output in the device colour space, brief S1-71 P2b).
+/// (output in the device colour space).
 pub fn ready(device: &Device) -> Result<(), CliError> {
     if device.ready {
         Ok(())

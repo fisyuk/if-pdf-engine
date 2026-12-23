@@ -1,5 +1,5 @@
 //! Samples against Homebrew libopenjp2 arm64 (`jp2h.tsv`): on arm64 Z1, on the other CI targets Z2
-//! (the FMA flags of `build.rs`, brief S1-17, R15).
+//! (the FMA flags of `build.rs`).
 
 use super::boxes::reference;
 use super::{decode_fixture, describe, fixture_files};

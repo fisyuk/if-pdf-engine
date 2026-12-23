@@ -1,6 +1,6 @@
-//! Substitution of a non-embedded CID font and a CID without a glyph (brief S1-41, R2, R7): glyph
-//! choice by the gs rule from a measurement (`docs/tasks/S1-41/measurements.md`, 'Step 3.2') —
-//! relations of two paths to one glyph.
+//! Substitution of a non-embedded CID font and a CID without a glyph: glyph choice by the gs rule
+//! from a measurement — relations of two paths to one glyph.
+//!
 
 mod common;
 
@@ -289,7 +289,7 @@ fn no_glyph_is_blank() {
 /// Rollback A6 'the CID → Unicode table removed' (GID = CID) on all CIDs 0…[`cjk::PAD`] of four ROS
 /// (`Identity-H`, no `/ToUnicode` — the 'none' cases of check 3.2): with the rollback each CID is
 /// drawn as an empty substitution glyph, without it a glyph is visible only for CIDs with a list —
-/// the rollback fails exactly them (the number — `measurements.md`, 'Step 3.5', A6).
+/// the rollback fails exactly them.
 #[test]
 fn rollback_no_table() {
     let lib = Library::new(&Limits::default().freetype).unwrap();

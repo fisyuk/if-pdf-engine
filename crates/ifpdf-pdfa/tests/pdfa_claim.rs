@@ -1,4 +1,4 @@
-//! The PDF/A claim: reading and removal (brief S1-60, P1, the `drop_pdfaid` check).
+//! The PDF/A claim: reading and removal.
 mod common;
 
 use ifpdf_conform::{Date, Edit, Options, RuleSet, Verdict};

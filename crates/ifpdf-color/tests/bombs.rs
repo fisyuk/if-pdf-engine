@@ -1,7 +1,7 @@
-//! Bombs of the colour limits (brief A5, R6, R14): each is a `Limit` before an allocation or work,
-//! without stack overflow and panic. `#[ignore]`, release, one at a time: `cargo test --release -p
-//! ifpdf-color --features probes --test bombs -- --ignored --test-threads 1` (built only with the
-//! `probes` feature, S1-81-P7).
+//! Bombs of the colour limits: each is a `Limit` before an allocation or work, without stack
+//! overflow and panic. `#[ignore]`, release, one at a time: `cargo test --release -p ifpdf-color
+//! --features probes --test bombs -- --ignored --test-threads 1` (built only with the `probes`
+//! feature).
 //!
 //! Catches: a colour limit reached after the allocation or the work, a stack overflow or a panic
 //! on a bomb; axes: the bomb kind (calculator nesting, stitching depth and cycle, sampled size and
@@ -112,18 +112,18 @@ fn sampled_overflow() {
     assert_eq!(limit_of(result), "function_bytes");
 }
 
-/// Security review of S1-15, finding 1: type 3 where each level is 10 references to one object of
-/// the next level. 8 levels — 10⁸ leaves, 32 (the depth limit) — 10³², from 9 and 33 objects. The
-/// parse is by object: fast, with little memory, the function is the identity (gs 10.08.0 draws
-/// such a tree by parsing it whole: 10 × 6 — 7.7 s and 4.3 GB, 10 × 8 did not finish in 120 s;
-/// `measurements.md`, section B).
+/// Type 3 where each level is 10 references to one object of the next level. 8 levels — 10⁸
+/// leaves, 32 (the depth limit) — 10³², from 9 and 33 objects. The parse is by object: fast, with
+/// little memory, the function is the identity (gs 10.08.0 draws such a tree by parsing it whole:
+/// 10 × 6 — 7.7 s and 4.3 GB, 10 × 8 did not finish in 120 s).
+///
 #[test]
 #[ignore]
 fn shared_subfunctions() {
     for depth in [8u32, 32] {
-        // The time is the least of `cpu_time::ROUNDS` thread-CPU samples (brief S1-152): one
-        // wall-clock sample also measures the load of the machine. The parse and the evaluation
-        // run on the calling thread.
+        // The time is the least of `cpu_time::ROUNDS` thread-CPU samples: one wall-clock sample
+        // also measures the load of the machine. The parse and the evaluation run on the
+        // calling thread.
         let mut memory = 0;
         let [elapsed] = cpu_time::least(cpu_time::ROUNDS, |_| {
             cpu_time::spent(|| {
@@ -325,10 +325,10 @@ fn device_n_12_inputs_order_3() {
     assert_257th_is_limit("DeviceN, 12 inputs, Order 3", device_n_fills(12, function));
 }
 
-/// Diff review of steps 5–6, item 1: Indexed with a DeviceN base of 300 000 names `/Cyan` — the
-/// table (hival + 1)·m = 256 · 300 000 = 76.8 MB is larger than `function_bytes` (64 MiB): `Limit
-/// function_bytes` before parsing the base, reading and allocating the table (earlier the table was
-/// padded with zeros up to 76.8 MB). The table stream is 1 KiB: it never gets to it.
+/// Indexed with a DeviceN base of 300 000 names `/Cyan` — the table (hival + 1)·m = 256 · 300 000 =
+/// 76.8 MB is larger than `function_bytes` (64 MiB): `Limit function_bytes` before parsing the
+/// base, reading and allocating the table (earlier the table was padded with zeros up to 76.8 MB).
+/// The table stream is 1 KiB: it never gets to it.
 #[test]
 #[ignore]
 fn indexed_table_beyond_function_bytes() {

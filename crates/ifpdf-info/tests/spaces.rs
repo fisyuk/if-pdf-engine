@@ -1,4 +1,4 @@
-//! A3 of brief S1-9, 'Drawing spaces' and 'Transparency'.
+//
 mod common;
 
 use common::*;

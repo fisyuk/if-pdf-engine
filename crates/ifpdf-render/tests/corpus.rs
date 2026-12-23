@@ -1,7 +1,7 @@
-//! The limits margin (brief S1-14, 'limits, the largest on the corpus and synthetics at 600 ppi and
-//! the margin'; brief S1-15, R14 — the colour count and spot colourants) and `pdf.gs_limit` on the
-//! ready pages of the corpus (A4). `#[ignore]`: needs the list `corpus-private/s115/ready.tsv` of
-//! the main copy (the example `census` after S1-15; before it — `s114/ready.tsv`).
+//! The limits margin and `pdf.gs_limit` on the ready pages of the corpus (A4).
+//!
+//!
+//!
 //!
 //! ```sh
 //! cargo test --release -p ifpdf-render --test corpus -- --ignored --nocapture
@@ -62,9 +62,9 @@ impl Max {
 
     /// The table and the margin check: the default limit ≥ 100 × the largest, except `pixels` and
     /// `memory` (the page size sets them, the margin is how many times the page is repainted). The
-    /// colour count (S1-15, R14; the coordinator's answer in `review.md` of S1-15): `function_ops`
-    /// — ≥ 1000×; `decoded` and `cache` — ≥ 16× (one CMYK profile and its link set them); `links`
-    /// and `spots` — only in the table (the justification by number).
+    /// colour count: `function_ops` — ≥ 1000×; `decoded` and `cache` — ≥ 16× (one CMYK profile and
+    /// its link set them); `links` and `spots` — only in the table (the justification by number).
+    ///
     fn report(&self, title: &str) {
         let limits = Limits::default();
         eprintln!("{title}: count\tmaximum\tlimit\tmargin\twhere");
@@ -175,8 +175,8 @@ fn ready_corpus_at_600() {
                             }
                             max.lock().unwrap().add(&r, &name);
                         }
-                        // A gs colour conversion complaint (S1-15, R11: 'Ilya: gs_repair …') — an
-                        // A4 'we cannot', not a limit error.
+                        // A gs colour conversion complaint — an A4 'we cannot', not a limit
+                        // error.
                         Err(Error::NotReady(missing))
                             if missing.iter().all(|m| m.task == "Ilya") =>
                         {

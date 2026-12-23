@@ -1,6 +1,6 @@
-//! The limits of the security review of S1-12: the join of `/Contents` parts with repeats, the
-//! number of different warnings, the lexer bytes and the glyphs with region repeats. The limits are
-//! small so that the boundary is checked exactly: the limit value is `Ok`, one more is `Limit`.
+//! The join of `/Contents` parts with repeats, the number of different warnings, the lexer bytes
+//! and the glyphs with region repeats. The limits are small so that the boundary is checked
+//! exactly: the limit value is `Ok`, one more is `Limit`.
 mod common;
 
 use std::collections::BTreeMap;
@@ -183,8 +183,8 @@ fn wide_w(n: usize) -> Vec<u8> {
 }
 
 /// The weight of the `/W` index in `held` is by the element size (the number is exact and by the gs
-/// reading), not set by hand (security review of S1-18): 10⁵ widths cost not less than 10⁵ ×
-/// `size_of::<(f64, f32)>()` bytes, and a `held` limit between half and the full weight is `Limit`.
+/// reading), not set by hand: 10⁵ widths cost not less than 10⁵ × `size_of::<(f64, f32)>()` bytes,
+/// and a `held` limit between half and the full weight is `Limit`.
 #[test]
 fn cid_widths_weigh_by_element_size() {
     let n = 100_000;
@@ -202,8 +202,8 @@ fn cid_widths_weigh_by_element_size() {
     assert_eq!(error.kind, ErrorKind::Limit, "{error:?}");
 }
 
-/// S1-315, T9: each OCMD pays for the array its reading walks, behind a link object of its own too,
-/// at `/OCGs` and at `/VE`.
+/// Each OCMD pays for the array its reading walks, behind a link object of its own too, at `/OCGs`
+/// and at `/VE`.
 #[test]
 fn membership_walks_are_charged() {
     let spent = |key: &str, count: u32| {

@@ -1,8 +1,8 @@
-//! A4 (brief S1-16): the operation files equal the plates of `ifpdf_render::render` with the same
-//! `Options`. The synthetic PDFs are the builders of `ifpdf-render/tests` (Contract item 6): each
-//! case of `synthetic.tsv` at its resolution and device bit depth (`tiffsep` — 8 bit, `psdcmyk16` —
-//! 16) and each case of `color.tsv` of S1-15 with built-in profiles (normal mode and 'draft', 72
-//! ppi), formats `tiff` and `png`, through `Registry::run`.
+//! The operation files equal the plates of `ifpdf_render::render` with the same `Options`.
+//!
+//!
+//!
+//!
 //!
 //! - Decompression — `gsref` readers and by a second path: `png` for PNG, LZW `ifpdf_cos` for TIFF.
 //! - `plane_hash` of every plate = the render hash; names and order — R4, R5; the composite at 8
@@ -10,9 +10,9 @@
 //!   ones — 32760 on their own channel; at 16 bit there is no composite.
 //! - JPEG: bytes = `ifpdf_jpeg::encode` of 255 − plate, 1 component, 8 bit, baseline, JFIF density
 //!   = ppi; a white page decompresses into 255; the empty plates of a page — the same bytes.
-//! - A font refusal (S1-263 P5-6): the show is left out with its `font` record, the files of
-//!   every page written, nothing `skipped`, no `render.draft`. No case here refuses a page
-//!   since S1-263 P5 (a `For QUEUE` line of its `result.md`).
+//! - A font refusal: the show is left out with its `font` record, the files of every page
+//!   written, nothing `skipped`, no `render.draft`.
+//!
 #![allow(unsafe_code)]
 
 #[allow(dead_code)]
@@ -172,8 +172,8 @@ fn api_options(job: &Job<'_>, format: &str) -> sep::Options {
     }
 }
 
-/// In parallel over jobs, errors in order. Not more than 4 threads (machine load, Ilya's decision
-/// 2026-11-29).
+/// In parallel over jobs, errors in order. Not more than 4 threads (machine load).
+///
 fn parallel<T: Sync>(items: &[T], f: impl Fn(&T) -> Vec<String> + Sync) -> Vec<String> {
     let next = AtomicUsize::new(0);
     let out: Mutex<Vec<(usize, Vec<String>)>> = Mutex::new(Vec::new());
@@ -336,8 +336,8 @@ fn check_files(
     }
     // Equivalents (R10): process — 32760 on its own channel; for an ink that did not enter the
     // composite there is a warning: the 'draft' one, or without 'draft' the render's `pdf.content`
-    // note naming the colourant (brief S1-252 part 2; brief S1-263 P2-3: an equivalent that cannot
-    // be computed no longer refuses the page).
+    // note naming the colourant (an equivalent that cannot be computed no longer refuses the
+    // page).
     for plane in &plates.planes {
         let record = names::ink(plane.name.as_bytes());
         if let Some(k) = PROCESS.iter().position(|p| *p == record)
@@ -399,9 +399,9 @@ fn jobs(cases: &[Case]) -> Vec<Job<'_>> {
     jobs
 }
 
-/// A4: every case of the S1-14 synthetics at its resolution, `tiff` and `png`, 8 and 16 bit. All
-/// 2,984 lines — `#[ignore]`, release (in debug — about 2 min on 8 macOS threads and more than 10
-/// min on CI); CI runs them as a separate step on both OSes:
+/// All 2,984 lines — `#[ignore]`, release (in debug — about 2 min on 8 macOS threads and more
+/// than 10 min on CI); CI runs them as a separate step on both OSes:
+///
 ///
 /// ```sh
 /// cargo test --release -p ifpdf-separate --test files -- --include-ignored
@@ -451,9 +451,9 @@ fn synthetic_files(step: usize) {
                 checked.fetch_add(1, Ordering::Relaxed);
                 errors
             }
-            // `Standard` (S1-24, 'the standard is stronger than gs'): the render without a refusal,
-            // as with `Match`; the operation plates are compared with the render, not with gs (the
-            // coordinator's answer S1-24 2026-11-29, the neighbour's expectation by R12).
+            // `Standard`: the render without a refusal, as with `Match`; the operation plates are
+            // compared with the render, not with gs.
+            //
             (Expect::Match | Expect::Relation(_) | Expect::Standard, Ok(rendered)) => {
                 let mut errors = Vec::new();
                 for format in ["tiff", "png"] {
@@ -490,7 +490,7 @@ fn synthetic_files(step: usize) {
     );
 }
 
-// ---------- colour synthetics of S1-15 ----------
+//
 
 /// A colour synthetics job: case × mode × device, 72 ppi (as `color.tsv`).
 struct ColorJob<'a> {
@@ -526,8 +526,8 @@ fn color_jobs(cases: &[color_cases::Case]) -> (Vec<ColorJob<'_>>, usize) {
     (jobs, foreign)
 }
 
-/// A4 on the colour synthetics of S1-15, all jobs — `#[ignore]`, release (a CI step together with
-/// [`synthetic_files_all`]).
+//
+//
 #[test]
 #[ignore]
 fn color_files_all() {
@@ -764,10 +764,10 @@ fn text_page(media: &str) -> PageSpec<'_> {
 
 const A4: &str = "0 0 595 842";
 
-/// Five A4 pages, the third with text in a font whose `/W2` the engine refuses: since S1-263 P5-6
-/// the show is left out with its `font` record (formerly `render.not_ready` before any raster,
-/// the draft drawing the page without the text): the files of all pages, nothing `skipped`, no
-/// `render.draft`, and the third page's plates are those of its rectangle without the text.
+//
+//
+//
+//
 #[test]
 fn refused_font_show_left_out_on_its_page() {
     let plain = page(A4, "0.2 0.4 0.6 0.8 k 10 10 500 700 re f");
@@ -998,9 +998,9 @@ fn output_bytes_is_checked_by_fact() {
     assert!(total > 0);
 }
 
-/// The interpreter work per call (diff review of step 3, item 1): the census, the render estimate
-/// (two passes per page) before the raster and the fact of the render — in one sum against the
-/// `work` limit.
+/// The interpreter work per call: the census, the render estimate (two passes per page) before
+/// the raster and the fact of the render — in one sum against the `work` limit.
+///
 #[test]
 fn interpreter_work_is_summed_over_the_call() {
     // 10 repeats of a page in `/Kids` with a common Flate stream of 256 KiB of spaces.
@@ -1189,14 +1189,14 @@ fn jpeg_worst_size_is_checked_before_render() {
     );
 }
 
-/// A page 14,400 × 14,400 pt at 300 ppi (60,000² px, a TIFF larger than 2³² − 1 bytes by the worst
-/// estimate — BigTIFF, not `separate.size`, brief S1-36, R5; the BigTIFF choice by size —
+/// A page 14,400 × 14,400 pt at 300 ppi (60, 000² px, a TIFF larger than 2³² − 1 bytes by the
+/// worst estimate — BigTIFF, not `separate.size`; the BigTIFF choice by size —
 /// `ifpdf-plates/tests/rules.rs` `huge_tiff_is_bigtiff_and_cap_stops_it_without_allocation`) at
-/// `memory` 4 GiB is drawn by passes (R3; coordinator's decision 2026-12-02, item 1 — formerly the
-/// refusal `memory`), and the interpreter work before the render is estimated per pass of the plan
-/// (item 2): a limit that holds the census and two passes per page, but not per pass, — a
-/// `separate.limit` refusal by the estimate, without a raster. The full render is the test
-/// `tiff_over_four_gib_renders_in_passes` (`#[ignore]`, measurement A7).
+/// `memory` 4 GiB is drawn by passes (R3), and the interpreter work before the render is estimated
+/// per pass of the plan (item 2): a limit that holds the census and two passes per page, but not
+/// per pass, — a `separate.limit` refusal by the estimate, without a raster. The full render is
+/// the test `tiff_over_four_gib_renders_in_passes` (`#[ignore]`, measurement A7).
+///
 #[test]
 fn large_page_work_is_estimated_per_pass() {
     let pdf = pdf(&[page("0 0 14400 14400", &"q Q ".repeat(10))]);
@@ -1219,8 +1219,8 @@ fn large_page_work_is_estimated_per_pass() {
     .unwrap();
     let ops = outcome.spent.operators;
     assert!(ops > 0);
-    // `separate` plans the page for its memory less the page reserve of the writer (S1-94,
-    // decision 4): the four LZW plates and the LZW TIFF composite of the default options.
+    // `separate` plans the page for its memory less the page reserve of the writer: the
+    // four LZW plates and the LZW TIFF composite of the default options.
     let lzw = ifpdf_plates::FileFormat::Tiff(TiffCompression::Lzw);
     let files = [
         (lzw, 60_000),
@@ -1272,9 +1272,9 @@ fn large_page_work_is_estimated_per_pass() {
     }
 }
 
-/// A full render of a page 60,000² px at `memory` 4 GiB by passes with writing the TIFF to disk
-/// (BigTIFF) — measurement A7 of brief S1-36 (the process RSS peak — `/usr/bin/time -l`, the number
-/// — in `measurements.md`). It writes to disk and takes minutes: outside the ordinary run.
+/// It writes to disk and takes minutes: outside the ordinary run.
+///
+///
 #[test]
 #[ignore]
 fn tiff_over_four_gib_renders_in_passes() {
@@ -1313,10 +1313,10 @@ fn tiff_over_four_gib_renders_in_passes() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// Brief S1-36, step 12: `separate` with several render passes (rows are written as they go,
-/// `open_page` / `page_rows` / `close_page`) — the same files and report as with one pass: TIFF,
-/// PNG, JPEG, 8 and 16 bit, with a composite, a spot ink and the compositor; in memory and through
-/// the host factory.
+/// `separate` with several render passes (rows are written as they go, `open_page` / `page_rows` /
+/// `close_page`) — the same files and report as with one pass: TIFF, PNG, JPEG, 8 and 16 bit, with
+/// a composite, a spot ink and the compositor; in memory and through the host factory.
+///
 #[test]
 fn passes_write_same_files() {
     let spec = PageSpec {
@@ -1461,9 +1461,9 @@ impl ifpdf_host::OutputSink for DiskSink {
     }
 }
 
-/// Brief S1-36, R4, R5, A8: with the host factory the files are written by it as a stream — the
-/// same bytes and names as in memory, at 1 and 4 threads; the byte limit on disk — min(1 TiB, free
-/// − 10 %): beyond it — `separate.limit` by fact (the text has the limit).
+/// With the host factory the files are written by it as a stream — the same bytes and names as in
+/// memory, at 1 and 4 threads; the byte limit on disk — min(1 TiB, free − 10 %): beyond it —
+/// `separate.limit` by fact (the text has the limit).
 #[test]
 fn streamed_outputs_and_disk_limit() {
     let pdf = pdf(&[page(
@@ -1547,12 +1547,12 @@ fn operators_of_test(options: &mut ifpdf_render::Options) {
     options.content.operators = OPERATORS.load(Ordering::Relaxed);
 }
 
-/// S1-94, decision 3 (rollback R3): the first pass of a page in several passes reaches the page
-/// files before the second pass is rendered. The render's operator limit lies between one pass and
-/// two (before every pass after the first the render checks the sum with the largest pass), and
-/// `pass_rows` gives the page two passes: the page is refused before its second pass, so its files
-/// exist only if the first pass was written at once, none if it waited for the second. Here, not
-/// in the `probes` binary `bombs`, so the workspace test run builds it (S1-94 diff review).
+/// The first pass of a page in several passes reaches the page files before the second pass is
+/// rendered. The render's operator limit lies between one pass and two (before every pass after
+/// the first the render checks the sum with the largest pass), and `pass_rows` gives the page two
+/// passes: the page is refused before its second pass, so its files exist only if the first pass
+/// was written at once, none if it waited for the second. Here, not in the `probes` binary
+/// `bombs`, so the workspace test run builds it.
 #[test]
 fn first_partial_pass_is_written_at_once() {
     let pdf = pdf(&[page("0 0 200 200", "0 0 0 1 k 0 0 200 200 re f")]);
@@ -1607,10 +1607,10 @@ fn glyph_bitmap_of_test(options: &mut ifpdf_render::Options) {
     );
 }
 
-/// S1-120 D1 (U2; rollbacks R2, R3): the glyph raster under the compositor follows `plates`, the
-/// split between the separation devices (glyph-path fill) and the CMYK composite devices (bitmap),
-/// not `composite`, which is true in both arms. `Job::options` is the one place that builds the
-/// render options, so the hook sees the options of the render.
+/// The glyph raster under the compositor follows `plates`, the split between the separation
+/// devices (glyph-path fill) and the CMYK composite devices (bitmap), not `composite`, which is
+/// true in both arms. `Job::options` is the one place that builds the render options, so the hook
+/// sees the options of the render.
 #[test]
 fn glyph_bitmap_follows_plates() {
     let pdf = pdf(&[page("0 0 100 100", "0 0 0 1 k 0 0 100 100 re f")]);
@@ -1649,10 +1649,10 @@ fn glyph_bitmap_follows_plates() {
     }
 }
 
-/// S1-94, decision 4 (rollbacks R4, R4-check): the page reserve is counted before the render, and
-/// a reserve that reaches `memory` is a `separate.limit` refusal naming it. `tiffsep1` plates hold
-/// one 1-bit plane per plate beside the render, ⌈width / 8⌉ bytes per row: four process plates of a
-/// 1000 × 1000 pt page at 72 ppi against 256 KiB.
+/// The page reserve is counted before the render, and a reserve that reaches `memory` is a
+/// `separate.limit` refusal naming it. `tiffsep1` plates hold one 1-bit plane per plate beside the
+/// render, ⌈width / 8⌉ bytes per row: four process plates of a 1000 × 1000 pt page at 72 ppi
+/// against 256 KiB.
 #[test]
 fn page_reserve_over_memory_is_separate_limit() {
     let pdf = pdf(&[page("0 0 1000 1000", "0 0 0 1 k 0 0 1000 1000 re f")]);

@@ -1,4 +1,4 @@
-//! PAM CMYK 8 bit — the composite of device `pamcmyk32` (brief S1-47, P3).
+//! PAM CMYK 8 bit — the composite of device `pamcmyk32`.
 //!
 //! The format is Netpbm PAM (https://netpbm.sourceforge.net/doc/pam.html): the header as lines
 //! `P7`, `WIDTH`, `HEIGHT`, `DEPTH 4`, `MAXVAL 255`, `TUPLTYPE CMYK`, `ENDHDR`, then the samples

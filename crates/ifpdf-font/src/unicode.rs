@@ -1,18 +1,18 @@
-//! The Unicode of a glyph for text extraction (brief S1-77, `design.md` §2; ISO 32000-2
-//! §9.10.2, in this priority): U1 the font's `/ToUnicode`; U2 the glyph name of a simple font by
-//! the Adobe Glyph List, or U3 the CID's value in a known collection for Type0; U4 the character
-//! code, truncated to 16 bits. A lone surrogate (U1) or a surrogate code (U4) gives U+FFFD with a
-//! `pdf.content` warning once per font and page (D3); the `pdf.gs_reading` warnings of a
-//! `/ToUnicode` come once per stream and page, with the stream as their object (decision 14).
+//! The Unicode of a glyph for text extraction (ISO 32000-2 §9.10.2, in this priority): U1 the
+//! font's `/ToUnicode`; U2 the glyph name of a simple font by the Adobe Glyph List, or U3 the
+//! CID's value in a known collection for Type0; U4 the character code, truncated to 16 bits. A
+//! lone surrogate (U1) or a surrogate code (U4) gives U+FFFD with a `pdf.content` warning once
+//! per font and page (D3); the `pdf.gs_reading` warnings of a `/ToUnicode` come once per stream
+//! and page, with the stream as their object (decision 14).
 use std::sync::Arc;
 
-use ifpdf_content::{Font, FontKind, Glyph, cmap::ToUnicode};
+use ifpdf_content::{Font, FontKind, Glyph, agl, cmap::ToUnicode};
 use ifpdf_model::{ObjId, Object, Value, Warning};
 
 use crate::encodings::{MAC_EXPERT, MAC_ROMAN, STANDARD, WIN_ANSI};
 use crate::info::{self, EncodingSpec};
 use crate::select::{self, Selector, Slot};
-use crate::{Fonts, Refusal, agl, cidtable, key_of};
+use crate::{Fonts, Refusal, cidtable, key_of};
 
 /// Which step of the chain gave the Unicode of a glyph.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -27,8 +27,8 @@ pub enum Source {
     Code,
 }
 
-/// The FontBBox of the program a font is drawn with (brief S1-77, decision 10): the box in
-/// program units and the matrix to text space (the FontMatrix; TrueType 1/upem).
+/// The FontBBox of the program a font is drawn with: the box in program units and the
+/// matrix to text space (the FontMatrix; TrueType 1/upem).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FontBox {
     pub bbox: [f64; 4],
@@ -73,12 +73,12 @@ impl Fonts<'_, '_> {
     }
 
     /// The Unicode the file states for a code of `font`, appended to `out`, and the step that gave
-    /// it; `None`: the file states none (ISO 32000-2 §9.10.2; `docs/tasks/S1-248/design.md`,
-    /// "Unicode"). `code` is the byte of a simple font or the CID, `raw` and `len` the code as the
-    /// string holds it. The steps are those of [`Fonts::unicode`] without the last one, and the
-    /// name of a simple font's code is the file's word about the character, not the name a glyph
-    /// is picked by: `/Differences`, the encoding the file names, the built-in encoding of a
-    /// program that was read, StandardEncoding where the standard prescribes it.
+    /// it; `None`: the file states none (ISO 32000-2 §9.10.2). `code` is the byte of a simple font
+    /// or the CID, `raw` and `len` the code as the string holds it. The steps are those of
+    /// [`Fonts::unicode`] without the last one, and the name of a simple font's code is the file's
+    /// word about the character, not the name a glyph is picked by: `/Differences`, the encoding
+    /// the file names, the built-in encoding of a program that was read, StandardEncoding where
+    /// the standard prescribes it.
     pub fn unicode_stated(
         &mut self,
         font: &Arc<Font>,
@@ -235,9 +235,9 @@ impl Fonts<'_, '_> {
         })
     }
 
-    /// The name of the embedded program a simple font is drawn with (brief S1-129, D2): a Type 1
-    /// by its `/FontName` literal, a bare or OpenType-wrapped CFF by its Name INDEX entry 0, as
-    /// bytes. `None` for Type 0 and Type 3, for TrueType outlines, for a program with
+    /// The name of the embedded program a simple font is drawn with: a Type 1 by its `/FontName`
+    /// literal, a bare or OpenType-wrapped CFF by its Name INDEX entry 0, as bytes. `None` for
+    /// Type 0 and Type 3, for TrueType outlines, for a program with
     /// [`Program::substitute`](crate::Program::substitute) set and for a program without a
     /// readable name. Read once per font with the program.
     pub fn program_name(&mut self, font: &Arc<Font>) -> Option<Vec<u8>> {

@@ -1,5 +1,5 @@
-//! Census sink (brief S1-9, R3, R5, R6): stack of regions, the visible drawing of a page — spaces,
-//! painted inks, fonts, images.
+//! Census sink: stack of regions, the visible drawing of a page — spaces, painted inks, fonts,
+//! images.
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -58,24 +58,24 @@ pub struct ImageFacts {
 pub struct Facts {
     /// Family, components, context.
     pub spaces: BTreeSet<(&'static str, u32, Context)>,
-    /// The profile object of an `ICCBased` entry of `spaces`, its components and context (brief
-    /// S1-191, D3).
+    /// The profile object of an `ICCBased` entry of `spaces`, its components and context.
+    ///
     pub profiles: BTreeSet<(ObjId, u32, Context)>,
     /// Kind and name bytes of a painted ink through Separation or DeviceN.
     pub painted: BTreeSet<(InkKind, Vec<u8>)>,
-    /// The process inks painted through any other space (brief S1-264, D1), as bits in
-    /// [`PROCESS_NAMES`] order.
+    /// The process inks painted through any other space, as bits in [`PROCESS_NAMES`]
+    /// order.
     pub process: u8,
     pub fonts: BTreeMap<FontKey, BTreeSet<Context>>,
     pub images: BTreeMap<ObjId, ImageFacts>,
-    /// Installed spaces of a page (brief S1-43, R2: the source of an ink definition): addresses of
-    /// the spaces of `cs`/`CS`, images and shadings — the Separation of the first registration with
-    /// such an address — is the installation itself, not an entry of `/Colorants`.
+    /// Installed spaces of a page (the source of an ink definition): addresses of the spaces of
+    /// `cs`/`CS`, images and shadings — the Separation of the first registration with such an
+    /// address — is the installation itself, not an entry of `/Colorants`.
     pub set: Seen,
     /// Separation bases of installed Indexed and Pattern spaces and the spaces of inline images
     /// (their first registration is a copy, addresses do not match): by name, without repeats by
     /// address, at most [`BASES_PER_NAME`] per name. Comparison by value — by the signatures in
-    /// `pages.rs` (security review: not quadratic).
+    /// `pages.rs`.
     pub bases: BTreeMap<Name, Vec<ColorSpace>>,
     /// Addresses of bases already taken and the `Arc` of an installed space that keeps the address
     /// occupied (inline images give no addresses).
@@ -83,22 +83,22 @@ pub struct Facts {
     /// Some name has more bases than [`BASES_PER_NAME`]: the extra ones are not taken.
     pub bases_limited: bool,
     /// The DeviceN and NChannel spaces with attributes installed on the page: the sources of the
-    /// mixing hints (brief S1-213, D2).
+    /// mixing hints.
     pub devicen: crate::mixing::PageSpaces,
 }
 
-/// Bases of one name per page — at most (security review S1-43).
+/// Bases of one name per page — at most.
 pub const BASES_PER_NAME: usize = 256;
 
 /// A space whose names are already in `painted` of the page: the address and the `Arc` that keeps
 /// the address occupied (for `sh` — `None`: the space keeps the memory of the shadings of the run).
 pub type Seen = BTreeMap<usize, Option<Arc<ColorSpace>>>;
 
-/// The output intent's profile for D1 (g) of brief S1-264: the `/DestOutputProfile` of the item at
-/// place 0 of `/OutputIntents`, and the memo of the profile objects compared with it, for a call.
-/// Each `profile_key` read is charged to the page (D3, step 2): the length read, [`PROFILE_BUDGET`]
-/// when no length is reported, 0 for an error before any decompression; a read starts only while
-/// the page's charges are below its room and the call's cancel flag is not set.
+/// The output intent's profile: the `/DestOutputProfile` of the item at place 0 of
+/// `/OutputIntents`, and the memo of the profile objects compared with it, for a call. Each
+/// `profile_key` read is charged to the page (D3, step 2): the length read, [`PROFILE_BUDGET`] when
+/// no length is reported, 0 for an error before any decompression; a read starts only while the
+/// page's charges are below its room and the call's cancel flag is not set.
 #[derive(Debug, Default)]
 pub struct Intent {
     /// The intent's profile object.
@@ -204,17 +204,17 @@ impl Intent {
     }
 }
 
-/// An enclosing transparency group whose `/CS` is ICCBased with 4 components (brief S1-264, D2):
-/// its profile object, and once asked whether it is not the output intent's.
+/// An enclosing transparency group whose `/CS` is ICCBased with 4 components: its profile
+/// object, and once asked whether it is not the output intent's.
 struct Cie {
     profile: Option<ObjId>,
     unequal: bool,
 }
 
-/// The blending space of a transparency group of a page or a form (D2 of brief S1-264): `None`
-/// for no such group or no `/CS`; `Some(None)` for a `/CS` that gives no space, which D2 counts
-/// as foreign ("a malformed one too"). A `/CS` of `null`, or a reference to a missing object,
-/// is no `/CS` (ISO 32000-2 §7.3.9, §7.3.10).
+/// The blending space of a transparency group of a page or a form: `None` for no such group or
+/// no `/CS`; `Some(None)` for a `/CS` that gives no space, which D2 counts as foreign ("a
+/// malformed one too"). A `/CS` of `null`, or a reference to a missing object, is no `/CS` (ISO
+/// 32000-2 §7.3.9, §7.3.10).
 fn group_space<'s>(scope: &'s Scope<'_>, doc: &Document) -> Option<Option<&'s ColorSpace>> {
     let (Scope::Page { group } | Scope::Form { group, .. }) = scope else {
         return None;
@@ -260,15 +260,15 @@ pub struct Census<'d> {
     pub facts: Facts,
     seen: Seen,
     fonts: BTreeMap<usize, (Arc<Font>, FontKey)>,
-    /// The screening of the call, lent for the page (brief S1-213, D4–D7).
+    /// The screening of the call, lent for the page.
     pub screen: Option<crate::screen::Screen>,
-    /// The layer inks of the call, lent for the page (brief S1-259 P2, D5).
+    /// The layer inks of the call, lent for the page.
     pub layered: Option<crate::layered::Layered>,
-    /// The forms of the call, lent for the page (brief S1-261, D3).
+    /// The forms of the call, lent for the page.
     pub forms: Option<crate::forms::Forms<'d>>,
-    /// The output intent of the call, lent for the page (brief S1-264, D1 (g)).
+    /// The output intent of the call, lent for the page.
     pub intent: Option<Intent>,
-    /// The enclosing transparency groups whose `/CS` is not a CMYK space (brief S1-264, D2).
+    /// The enclosing transparency groups whose `/CS` is not a CMYK space.
     foreign: usize,
     /// The enclosing transparency groups whose `/CS` is ICCBased with 4 components (D2), inner
     /// last; the bottom `asked` ones are asked, `unequal` of them are not the intent's.
@@ -310,8 +310,8 @@ impl<'d> Census<'d> {
 
     /// Colour of a fill or stroke by R5: a shading — its space, an uncoloured tiling pattern — the
     /// base, a coloured tiling pattern — nothing. `unmarked`: the process components the colour
-    /// leaves unmarked (brief S1-264, D1 (d)). An uncoloured pattern gives the names of a named
-    /// base only: its cells' paints give the process inks (step 3).
+    /// leaves unmarked. An uncoloured pattern gives the names of a named base only: its cells'
+    /// paints give the process inks (step 3).
     fn color(&mut self, color: &Color<'_>, context: Context, unmarked: u8) {
         match &color.pattern {
             Some(pattern) => match &pattern.shading {
@@ -347,7 +347,7 @@ impl<'d> Census<'d> {
     }
 
     /// The entry of `spaces` and, for `ICCBased`, of `profiles`: the one place both are made, so
-    /// the two lists agree (brief S1-191, D3).
+    /// the two lists agree.
     fn family(&mut self, space: &ColorSpace, context: Context) {
         if let Some((family, components)) = family(space) {
             self.facts.spaces.insert((family, components, context));
@@ -358,7 +358,7 @@ impl<'d> Census<'d> {
     }
 
     /// Ink names of a space into `painted`, once per space per page; in a soft mask group inks are
-    /// not painted. Any other space gives its process inks without `unmarked` (brief S1-264, D1).
+    /// not painted. Any other space gives its process inks without `unmarked`.
     fn painted(
         &mut self,
         space: &ColorSpace,
@@ -381,7 +381,7 @@ impl<'d> Census<'d> {
         inks(space, &mut self.facts.painted);
     }
 
-    /// Installed space (the source of an ink definition, R2 S1-43): the address — in `set`; the
+    /// Installed space (the source of an ink definition): the address — in `set`; the
     /// Separation base of Indexed and Pattern and Separation of an inline image — in `bases`
     /// without repeats by content.
     fn track(&mut self, space: &ColorSpace, hold: Option<&Arc<ColorSpace>>, inline: bool) {
@@ -412,8 +412,8 @@ impl<'d> Census<'d> {
             }
         }
         // The address is kept only for Separation: `set` is read only by the first registrations of
-        // Separation, while `/DeviceRGB cs` gives a new `Arc` for each operator (diff review of
-        // part 1, S2).
+        // Separation, while `/DeviceRGB cs` gives a new `Arc` for each operator.
+        //
         if !inline && matches!(space, ColorSpace::Separation { .. }) {
             let address = std::ptr::from_ref(space) as usize;
             self.facts
@@ -423,8 +423,8 @@ impl<'d> Census<'d> {
         }
     }
 
-    /// The process components the fill and the stroke of `paint` leave unmarked (brief S1-264,
-    /// D1 (d), step 3): computed for a paint some list takes, and for the sides it uses.
+    /// The process components the fill and the stroke of `paint` leave unmarked: computed for
+    /// a paint some list takes, and for the sides it uses.
     fn opm(&mut self, paint: &Paint<'_>) -> Opm {
         let layered = self.layered.is_some() && paint.layers.is_some_and(|layers| layers.drawn);
         if self.masks > 0 || self.hidden > 0 || !(paint.visible || layered) {
@@ -494,7 +494,7 @@ impl<'d> Census<'d> {
     }
 
     fn font(&mut self, font: &Arc<Font>, context: Context) {
-        // The font of a `Tf` whose name is not found is no font of the document (S1-118 D1).
+        // The font of a `Tf` whose name is not found is no font of the document.
         if font.stands_in() {
             return;
         }
@@ -585,8 +585,8 @@ impl<'d> Census<'d> {
 impl ifpdf_content::Sink for Census<'_> {
     fn omitted(&mut self, _: ifpdf_content::Omitted) {}
 
-    /// A form region (brief S1-261, D3): its entries are read at the event, its `raw` values do
-    /// not outlive it.
+    /// A form region: its entries are read at the event, its `raw` values do not outlive it.
+    ///
     fn form_region(&mut self, region: &ifpdf_content::FormRegion<'_>) {
         let Some(forms) = self.forms.as_mut() else {
             return;
@@ -626,7 +626,7 @@ impl ifpdf_content::Sink for Census<'_> {
             forms.unmark();
         }
     }
-    /// `cs`/`CS`: an installed space (R2 S1-43) — in hidden content too.
+    /// `cs`/`CS`: an installed space — in hidden content too.
     fn operator(&mut self, op: &Operator<'_>) -> Flow {
         match op.name {
             b"cs" => self.track(&op.state.fill.space, Some(&op.state.fill.space), false),
@@ -720,12 +720,12 @@ impl ifpdf_content::Sink for Census<'_> {
                 self.track(space, Some(space), false);
             }
         }
-        // The process components the paint leaves unmarked, once for the three lists (brief
-        // S1-264, D3).
+        // The process components the paint leaves unmarked, once for the three lists.
+        //
         let opm = self.opm(paint);
-        // The layer inks count a paint whatever its print state, by the screening's rule (brief
-        // S1-259 P2, D5): not in a soft mask, not hidden glyph content, not in a region whose
-        // paints are off.
+        // The layer inks count a paint whatever its print state, by the screening's rule: not
+        // in a soft mask, not hidden glyph content, not in a region whose paints are off.
+        //
         if self.masks == 0
             && self.hidden == 0
             && let Some(layers) = paint.layers.filter(|layers| layers.drawn)
@@ -736,8 +736,8 @@ impl ifpdf_content::Sink for Census<'_> {
         if !paint.visible {
             return Flow::Continue;
         }
-        // A counted event of the screening: not in a soft mask, not hidden glyph content (brief
-        // S1-213, D5).
+        // A counted event of the screening: not in a soft mask, not hidden glyph content.
+        //
         if self.masks == 0
             && self.hidden == 0
             && let Some(screen) = self.screen.as_mut()
@@ -817,8 +817,8 @@ pub fn family(space: &ColorSpace) -> Option<(&'static str, u32)> {
 }
 
 /// The profile object of an `ICCBased` space, Indexed and Pattern expanded to the base as by
-/// [`family`]; the alternates are not walked (brief S1-191, D3). A profile with no object number
-/// is skipped: a stream is always an indirect object (ISO 32000-2, 7.3.8.1).
+/// [`family`]; the alternates are not walked. A profile with no object number is skipped: a
+/// stream is always an indirect object (ISO 32000-2, 7.3.8.1).
 fn profile(space: &ColorSpace) -> Option<ObjId> {
     match space {
         ColorSpace::Indexed { base, .. } | ColorSpace::Pattern { base: Some(base) } => {
@@ -842,9 +842,9 @@ fn named(space: &ColorSpace) -> bool {
 }
 
 /// Painted inks of a space by the plate rule of the interpreter (R3): process — `process` (a
-/// `/Components` name of a CMYK `/Process` of an NChannel is the ink of its place, S1-50 C5b);
-/// Separation `All` or DeviceN of a single `All` — `all`; prefixes `None` — not inks; the rest,
-/// `All` among several names included, — `spot`.
+/// `/Components` name of a CMYK `/Process` of an NChannel is the ink of its place); Separation
+/// `All` or DeviceN of a single `All` — `all`; prefixes `None` — not inks; the rest, `All`
+/// among several names included, — `spot`.
 pub fn inks(space: &ColorSpace, out: &mut BTreeSet<(InkKind, Vec<u8>)>) {
     match space {
         ColorSpace::Indexed { base, .. } | ColorSpace::Pattern { base: Some(base) } => {
@@ -857,7 +857,7 @@ pub fn inks(space: &ColorSpace, out: &mut BTreeSet<(InkKind, Vec<u8>)>) {
         ColorSpace::DeviceN { names, .. } => {
             for (index, name) in names.iter().enumerate() {
                 // A `/Components` name of a CMYK `/Process` is the process ink of its
-                // place (S1-50 C5b; ISO 32000-2 §8.6.6.5): one rule with render.
+                // place (ISO 32000-2 §8.6.6.5): one rule with render.
                 match space.process_plane(index) {
                     Some(plane) => ink(PROCESS_NAMES.get(plane).copied().unwrap_or(b""), out),
                     None => ink(name.as_bytes(), out),

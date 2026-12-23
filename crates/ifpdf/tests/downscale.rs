@@ -1,8 +1,8 @@
-//! `-dDownScaleFactor`, `tiffscaled32` and `-sNupControl` of the gs CLI (brief S1-78 P2b).
-//! K1: equal to gs, an external program, as in `geometry.rs`; K3 (CLI): resolution tags;
-//! K4: the CLI rules. The averaging itself against the engine's own N = 1 plates is K2 of
-//! `ifpdf-separate/tests/downscale.rs`. `tiffscaled8` and `tiffscaled24` (brief S1-78 P5a):
-//! K1 against gs and K2 refusals here, K7 in [`k3_tags`].
+//! `-dDownScaleFactor`, `tiffscaled32` and `-sNupControl` of the gs CLI. K1: equal to gs,
+//! an external program, as in `geometry.rs`; K3 (CLI): resolution tags; K4: the CLI rules.
+//! The averaging itself against the engine's own N = 1 plates is K2 of
+//! `ifpdf-separate/tests/downscale.rs`. `tiffscaled8` and `tiffscaled24`: K1 against gs and
+//! K2 refusals here, K7 in [`k3_tags`].
 mod common;
 
 use std::collections::BTreeMap;
@@ -10,8 +10,8 @@ use std::path::Path;
 
 use common::{GS, bin, boxed, call, dir, psd_1005, raw, stream_bytes, tiff_resolution, without_gs};
 
-/// Process fills of 0.2 steps (their N = 1 rasters equal gs, `measurements.md`, "P2b,
-/// executor") on a 73 × 37 pt page; edges off the 2, 3 and 8 pixel grid at `-r72`.
+/// Process fills of 0.2 steps (their N = 1 rasters equal gs) on a 73 × 37 pt page;
+/// edges off the 2, 3 and 8 pixel grid at `-r72`.
 fn fills_pdf() -> Vec<u8> {
     boxed(
         0.0,
@@ -230,7 +230,7 @@ fn k1_equals_gs() {
     assert_eq!(checked, 2 * 4 * 10);
 }
 
-/// The LCG of `method/s178_p5/gen_ds.py` (seed 1): `n` bytes.
+/// `n` bytes.
 fn lcg(n: usize) -> Vec<u8> {
     let mut seed = 1u64;
     (0..n)
@@ -308,9 +308,9 @@ fn tiff_raster(t: &[u8]) -> (u32, u32, u32, Vec<u8>) {
     (tags[&256][0], tags[&257][0], tags[&262][0], data)
 }
 
-/// K1 (brief S1-78 P5a): `tiffscaled8` and `tiffscaled24` at `-r144`, N = 1, 2, 3, on the
-/// image pages: size, Photometric and every sample equal gs. One engine run without gs: the
-/// print proof downscales too (`tiffscaled24 -difPDFProof` N = 2 writes 100 × 100).
+/// `tiffscaled8` and `tiffscaled24` at `-r144`, N = 1, 2, 3, on the image pages: size,
+/// Photometric and every sample equal gs. One engine run without gs: the print proof
+/// downscales too (`tiffscaled24 -difPDFProof` N = 2 writes 100 × 100).
 #[test]
 fn k1_gray_rgb_equal_gs() {
     let d = dir("p5a-k1");
@@ -348,8 +348,8 @@ fn k1_gray_rgb_equal_gs() {
     }
 }
 
-/// K2 (brief S1-78 P5a): on `tiffscaled8` the CMYK value check, code 1 `switch.value` and no
-/// file; `pnggray` keeps its refusal.
+/// On `tiffscaled8` the CMYK value check, code 1 `switch.value` and no file; `pnggray` keeps
+/// its refusal.
 #[test]
 fn k2_gray_rgb_refusals() {
     let d = dir("p5a-k2");
@@ -392,7 +392,7 @@ fn k3_tags() {
         tiff(&bin(), &["-r100.5x50", "-dDownScaleFactor=2"]),
         [(201, 4), (25, 1)]
     );
-    // K7 (brief S1-78 P5a): the gray and RGB TIFF writer takes r/N as `tiffscaled32` does.
+    // The gray and RGB TIFF writer takes r/N as `tiffscaled32` does.
     let r100 = ["-r100", "-dDownScaleFactor=3"];
     let scaled8 = written(&bin(), &d, "tags8", "tiffscaled8", &r100, "fills.pdf");
     assert_eq!(tiff_resolution(&scaled8["o.tif"]), tiff(&bin(), &r100));
@@ -418,8 +418,8 @@ fn k3_tags() {
 }
 
 /// K4: N = 1 is the output without the switch on the applying devices; values outside
-/// the rule are `switch.value` there and no effect elsewhere; `jpegcmyk` above 1 is refused
-/// (coordinator's ruling on K1j, outcome (b)); RGB and gray devices refuse as before.
+/// the rule are `switch.value` there and no effect elsewhere; `jpegcmyk` above 1 is
+/// refused; RGB and gray devices refuse as before.
 #[test]
 fn k4_cli() {
     let d = dir("p2b-k4");
@@ -503,8 +503,8 @@ fn k4_cli() {
 /// pages with `%d` (five files), also with `-sCompression=lzw`; five pages without `%d`
 /// are the same refusal on both (code 1, `output.template`, no file: the engine writes no
 /// multi-page TIFF); a page side shorter than N is `separate.size` with no file left.
-/// Without `-r` `tiffscaled32` renders at 600 ppi, so `tiff32nc` takes `-r600` (brief S1-78
-/// P5a, decision 3).
+/// Without `-r` `tiffscaled32` renders at 600 ppi, so `tiff32nc` takes `-r600`.
+///
 #[test]
 fn k4_tiffscaled32_is_tiff32nc() {
     let d = dir("p2b-k4-ts");

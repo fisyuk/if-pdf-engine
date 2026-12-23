@@ -1,4 +1,4 @@
-//! T11: the substitution licence — by a test, without a code branch (brief S1-58).
+//! T11: the substitution licence — by a test, without a code branch.
 
 use super::sfnt;
 
@@ -63,9 +63,9 @@ fn codespace(name: &str) -> Vec<(String, String)> {
     out
 }
 
-/// Diff review P2, D1: the code spaces of predefined CMaps — two parsings of the text give one;
-/// `ToUnicode` is written only for a CMap where all code spaces are two bytes (ISO 32000-2
-/// §9.10.3).
+/// The code spaces of predefined CMaps — two parsings of the text give one; `ToUnicode` is
+/// written only for a CMap where all code spaces are two bytes (ISO 32000-2 §9.10.3).
+///
 #[test]
 fn predefined_two_byte_spaces() {
     let mut two = 0;

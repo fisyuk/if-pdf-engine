@@ -1,5 +1,5 @@
 //! A row of the rule table: the mechanism rule, the conversion class, the landing, the row of
-//! `requirements.md` (brief S1-60, P1). The rows themselves are [`crate::RULES`] (`table.rs`).
+//! `requirements.md`. The rows themselves are [`crate::RULES`] (`table.rs`).
 use ifpdf_conform::Rule;
 
 /// The `PdfaTarget` field that fixes the violation (class `P:<field>`).
@@ -34,7 +34,7 @@ pub enum Class {
 pub struct Entry {
     pub rule: Rule,
     pub class: Class,
-    /// The task part that checks the rule (`P1`, `P3a`, …; for stubs, a queue line).
+    /// The task part that checks the rule (`P1`, `P3a`, …; for stubs, an open item).
     pub landing: &'static str,
     /// The row number of the table in `requirements.md`; 0 is a level stub.
     pub row: u8,
@@ -42,21 +42,21 @@ pub struct Entry {
     pub own: bool,
 }
 
-/// Where the reason of each not-checked rule is tracked, by rule id: a queue line or the design
-/// row (T-line) of the task that set it. Never printed: the reason is a report text and names no
-/// internal label (board question Q9), so the link lives here and `tests/pdfa_rules.rs` checks it.
+/// Where the reason of each not-checked rule is tracked, by rule id: the row (T-line) of the
+/// design of the task that set it. Never printed: the reason is a report text and names no
+/// internal label, so the link lives here and `tests/pdfa_rules.rs` checks it.
 #[doc(hidden)]
 pub const NOT_CHECKED_LINKS: [(&str, &str); 10] = [
-    ("pdfa2:6.4.3-2", "queue-3/T16"),
-    ("pdfa2:6.4.3-3", "queue-3/T16"),
-    ("pdfa3:6.4.3-2", "queue-3/T16"),
-    ("pdfa3:6.4.3-3", "queue-3/T16"),
-    ("pdfa1:6.8.2.1-1", "S1-86/T138"),
-    ("pdfa2:6.7.2.1-1", "S1-86/T138"),
-    ("pdfa3:6.7.2.1-1", "S1-86/T138"),
-    ("pdfa1:6.8.3.2-1", "S1-86/T139"),
-    ("pdfa2:6.7.3.2-1", "S1-86/T139"),
-    ("pdfa3:6.7.3.2-1", "S1-86/T139"),
+    ("pdfa2:6.4.3-2", "T16"),
+    ("pdfa2:6.4.3-3", "T16"),
+    ("pdfa3:6.4.3-2", "T16"),
+    ("pdfa3:6.4.3-3", "T16"),
+    ("pdfa1:6.8.2.1-1", "T138"),
+    ("pdfa2:6.7.2.1-1", "T138"),
+    ("pdfa3:6.7.2.1-1", "T138"),
+    ("pdfa1:6.8.3.2-1", "T139"),
+    ("pdfa2:6.7.3.2-1", "T139"),
+    ("pdfa3:6.7.3.2-1", "T139"),
 ];
 
 /// The table row by rule id.

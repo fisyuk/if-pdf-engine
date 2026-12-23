@@ -1,10 +1,10 @@
-//! The sRGB preview from the composite (brief S1-21, R5 item 3): CMYK₈ × 257 → the lcms 16-bit link
-//! `output` → `rgb` of the set (`ifpdf_icc::Options::default()`: Relative, `HIGHRESPRECALC |
-//! BLACKPOINTCOMPENSATION`) → ⌊(v + 128) / 257⌋. Measurement Z4: this is byte for byte the lcms
-//! 8-bit link with the same flags (`docs/tasks/S1-21/measurements.md`). The grey proof is the same
-//! link into `gray` of the set ([`gray_from_composite`]). One Lab D50 colour goes to and from `rgb`
-//! of the set through lcms links with the same options ([`SrgbLink::from_lab`],
+//! The sRGB preview from the composite: CMYK₈ × 257 → the lcms 16-bit link `output` → `rgb` of the
+//! set (`ifpdf_icc::Options::default()`: Relative, `HIGHRESPRECALC | BLACKPOINTCOMPENSATION`) → ⌊(v + 128)
+//! / 257⌋. Measurement Z4: this is byte for byte the lcms 8-bit link with the same flags. The grey
+//! proof is the same link into `gray` of the set ([`gray_from_composite`]). One Lab D50 colour goes
+//! to and from `rgb` of the set through lcms links with the same options ([`SrgbLink::from_lab`],
 //! [`SrgbLink::to_lab`]).
+//!
 
 use std::fmt;
 use std::sync::{Arc, OnceLock};
@@ -16,8 +16,8 @@ use ifpdf_render::{Error, Profiles};
 /// Pixels per `Transform::apply` call, if the row width is not given.
 pub(crate) const CHUNK: usize = 4096;
 
-/// The options of every link of this module (brief S1-190 P2, D2): relative colorimetric, black
-/// point compensation, `Precalc::High` — `ifpdf_icc::Options::default()`.
+/// The options of every link of this module: relative colorimetric, black point compensation,
+/// `Precalc::High` — `ifpdf_icc::Options::default()`.
 const OPTIONS: Options = Options {
     intent: Intent::RelativeColorimetric,
     black_point_compensation: true,
@@ -32,15 +32,15 @@ pub fn narrow(v: u16) -> u8 {
     ((u32::from(v) + 128) / 257) as u8
 }
 
-/// The key of the preview's output link in a [`ifpdf_render::KeptDocument`] (brief S1-178 P2,
-/// D15): the set, compared by pointer, and the target model.
+/// The key of the preview's output link in a [`ifpdf_render::KeptDocument`]: the set,
+/// compared by pointer, and the target model.
 #[derive(PartialEq)]
 struct Key {
     profiles: Profiles,
     model: Model,
 }
 
-/// The link `output` → `rgb` of the set (or `gray` — the grey proof, brief S1-47, P5b, item 2).
+/// The link `output` → `rgb` of the set (or `gray` — the grey proof).
 pub(crate) struct Link {
     transform: Transform,
     /// Channels per output pixel: 3 or 1.
@@ -52,9 +52,9 @@ impl Link {
         Link::to(profiles, Model::Rgb)
     }
 
-    /// The link of [`Link::new`] through the store of `options.kept` when `doc` is its document
-    /// (brief S1-178 P2, D15): kept by the set and the target model, charged by the transform's
-    /// memory. Without a store, or for another document, it is built as [`Link::new`].
+    /// The link of [`Link::new`] through the store of `options.kept` when `doc` is its
+    /// document: kept by the set and the target model, charged by the transform's memory.
+    /// Without a store, or for another document, it is built as [`Link::new`].
     pub(crate) fn kept(
         doc: &Document,
         options: &ifpdf_render::Options,
@@ -143,12 +143,12 @@ fn profile(error: ifpdf_icc::Error) -> Error {
     ))
 }
 
-/// The link of [`srgb_from_composite`], built once for many composites (brief S1-190, D6): the lcms
-/// 16-bit link `output` → `rgb` of the set with the same options. [`SrgbLink::convert`] gives the
-/// bytes of [`srgb_from_composite`] with the same profiles. The link is `Send + Sync`: threads
-/// share one by `Arc`. It keeps its set, and with it the set's cached render links, for as long as
-/// it lives: the Lab links of [`SrgbLink::from_lab`] and [`SrgbLink::to_lab`] are built from that
-/// set at the first call of each direction.
+/// The link of [`srgb_from_composite`], built once for many composites: the lcms 16-bit link
+/// `output` → `rgb` of the set with the same options. [`SrgbLink::convert`] gives the bytes of
+/// [`srgb_from_composite`] with the same profiles. The link is `Send + Sync`: threads share one by
+/// `Arc`. It keeps its set, and with it the set's cached render links, for as long as it lives: the
+/// Lab links of [`SrgbLink::from_lab`] and [`SrgbLink::to_lab`] are built from that set at the
+/// first call of each direction.
 ///
 /// # Examples
 ///
@@ -173,7 +173,7 @@ fn profile(error: ifpdf_icc::Error) -> Error {
 /// ```
 pub struct SrgbLink {
     link: Link,
-    /// The set of `link`: the Lab links are built from it (brief S1-190 P2, D7).
+    /// The set of `link`: the Lab links are built from it.
     profiles: Profiles,
     /// Lab D50 → `rgb` of the set, built at the first [`SrgbLink::from_lab`].
     lab_to_rgb: OnceLock<Transform>,
@@ -258,8 +258,8 @@ impl fmt::Debug for SrgbLink {
     }
 }
 
-/// The link kept in `cell`, built by `build` if there is none yet (brief S1-190 P2, D7). A failed
-/// build is returned and not kept; of two threads that race on the first build, one result is kept.
+/// The link kept in `cell`, built by `build` if there is none yet. A failed build is returned and
+/// not kept; of two threads that race on the first build, one result is kept.
 fn built(
     cell: &OnceLock<Transform>,
     build: impl FnOnce() -> Result<Transform, Error>,
@@ -271,9 +271,9 @@ fn built(
     Ok(cell.get_or_init(|| link))
 }
 
-/// The lcms link between the built-in Lab D50 and `rgb` of the set (brief S1-190 P2, D2): `rgb`
-/// → Lab when `to_lab`, otherwise Lab → `rgb`; `rgb` parsed, the options and the errors as in
-/// [`Link::to`].
+/// The lcms link between the built-in Lab D50 and `rgb` of the set: `rgb` → Lab when `to_lab`,
+/// otherwise Lab → `rgb`; `rgb` parsed, the options and the errors as in [`Link::to`].
+///
 fn lab_link(profiles: &Profiles, to_lab: bool) -> Result<Transform, Error> {
     let limits = Limits::default();
     let rgb = Profile::from_bytes(profiles.bytes().rgb, &limits).map_err(profile)?;
@@ -286,10 +286,10 @@ fn lab_link(profiles: &Profiles, to_lab: bool) -> Result<Transform, Error> {
     Transform::new(from.0, from.1, to.0, to.1, &OPTIONS, &limits).map_err(profile)
 }
 
-/// A Lab D50 colour to the 16-bit PCSLAB words (ICC.1:2022 §6.3.4.2, Tables 12 and 13; brief
-/// S1-190 P2, D3, D4): L clipped to [0, 100], a and b to [−128, 127] (§6.3.4.1), then ⌊L·65535/100⌋
-/// and ⌊f32(a + 128)/255·65535⌋, b as a; NaN gives the word 0. The twin of the engine's page
-/// encoding, `lab_input` of `ifpdf-color`, with the encoding range.
+/// A Lab D50 colour to the 16-bit PCSLAB words (ICC.1:2022 §6.3.4.2, Tables 12 and 13): L clipped
+/// to [0, 100], a and b to [−128, 127] (§6.3.4.1), then ⌊L·65535/100⌋ and ⌊f32(a + 128)/255·65535⌋,
+/// b as a; NaN gives the word 0. The twin of the engine's page encoding, `lab_input` of
+/// `ifpdf-color`, with the encoding range.
 fn lab_words(lab: [f32; 3]) -> [u16; 3] {
     let [l, a, b] = lab;
     let l = f64::from(l.clamp(0.0, 100.0));
@@ -303,9 +303,9 @@ fn lab_words(lab: [f32; 3]) -> [u16; 3] {
     ]
 }
 
-/// The 16-bit PCSLAB words read back (ICC.1:2022 §6.3.4.2, Tables 12 and 13; brief S1-190 P2,
-/// D3): L = u·100/65535, a and b = u·255/65535 − 128, in f64, then f32. Exact at 0, 32896 (a = 0)
-/// and 65535.
+/// The 16-bit PCSLAB words read back (ICC.1:2022 §6.3.4.2, Tables 12 and 13): L = u·100/65535, a
+/// and b = u·255/65535 − 128, in f64, then f32. Exact at 0, 32896 (a = 0) and 65535.
+///
 fn lab_of_words(words: [u16; 3]) -> [f32; 3] {
     let [l, a, b] = words.map(f64::from);
     [
@@ -321,10 +321,10 @@ pub fn srgb_from_composite(cmyk: &[u8], p: &Profiles) -> Result<Vec<u8>, Error> 
     SrgbLink::new(p)?.convert(cmyk)
 }
 
-/// A gray colour proof (brief S1-47, P5b, item 2): an 8-bit CMYK composite (4 bytes per pixel) ×
-/// 257, through the 16-bit lcms link `output` → `gray` of the set (the same options as
-/// [`srgb_from_composite`]), then [`narrow`]: one brightness byte per pixel, 255 is white. A length
-/// that is not a multiple of 4 loses its tail.
+/// A gray colour proof: an 8-bit CMYK composite (4 bytes per pixel) × 257, through the 16-bit lcms
+/// link `output` → `gray` of the set (the same options as [`srgb_from_composite`]), then
+/// [`narrow`]: one brightness byte per pixel, 255 is white. A length that is not a multiple of 4
+/// loses its tail.
 ///
 /// # Examples
 ///

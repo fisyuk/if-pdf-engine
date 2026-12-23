@@ -60,7 +60,7 @@ ifpdf-text = { path = "../ifpdf-text" }
 ifpdf-xmp = { path = "../ifpdf-xmp" }
 serde_json = "1"
 
-# Thread CPU clock of the linearity tests (`ifpdf-cos/tests/cpu_time`, brief S1-81-P3).
+# Thread CPU clock of the linearity tests (`ifpdf-cos/tests/cpu_time`).
 [target.'cfg(unix)'.dev-dependencies]
 libc = "0.2.191"
 
@@ -68,7 +68,7 @@ libc = "0.2.191"
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_WindowsProgramming"] }
 
 # Overflow checks in the release build of `subsetter` (docs/guide/embedding.md): a copy of the root
-# section, since `cargo install ifpdf` reads only this manifest (S1-91 D7).
+# section, since `cargo install ifpdf` reads only this manifest.
 [profile.release.package.subsetter]
 overflow-checks = true
 debug-assertions = true

@@ -139,10 +139,10 @@ fn unterminated_strings_are_boundary_errors() {
     }
 }
 
-/// T1 (brief S1-112, D3): the go-on point by the rule of the measures `s1112_hexrest` (`r_*`,
-/// `p_*`) and `s1112_hexlong`: the closed strings are the shapes gs draws as the page without
-/// the string, the offsets follow the two branches of the rule. Catches the parity counted
-/// with white space, the first byte treated as a pair, the partner skipped past the end.
+/// Catches the parity counted with white space, the first byte treated as a pair, the partner
+/// skipped past the end.
+///
+///
 #[test]
 fn hex_go_on_point() {
     let mut closed: Vec<Vec<u8>> = [
@@ -175,9 +175,9 @@ fn hex_go_on_point() {
     }
 }
 
-/// D1 of S1-160 (measures `s1160_main`, `s1160_more`, `s1160_words`, `s1160_place`): one row per
-/// shape of a content word that starts like a number; the values, the rest and the class are the
-/// measured gs readings (`s1160_place` for the values the clamped `k` probe leaves open).
+/// One row per shape of a content word that starts like a number; the values, the rest and the
+/// class are the measured gs readings (`s1160_place` for the values the clamped `k` probe leaves
+/// open).
 #[test]
 fn gs_words_by_shape() {
     use GsNumber::{Int, Real};

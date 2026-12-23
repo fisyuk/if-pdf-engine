@@ -1,11 +1,11 @@
-//! A6: limits and bombs (decisions 10–12; security review of S1-12; the diff review and its
-//! re-check). The tests are `#[ignore]`:
-//! `cargo test --release -p ifpdf-content --test bombs -- --ignored`. The check is by `spent` and
-//! `Limit`; the peak RSS is measured on the test binary under `/usr/bin/time -l`.
+//! A6: limits and bombs (decisions 10–12). The tests are `#[ignore]`: `cargo test --release -p
+//! ifpdf-content --test bombs -- --ignored`. The check is by `spent` and `Limit`; the peak RSS is
+//! measured on the test binary under `/usr/bin/time -l`.
 //!
-//! The check of the memory estimate against what was really allocated (the coordinator's decision
-//! on the re-check): the counting allocator of this binary measures the peak of what is allocated
-//! during a page run, and every run checks `peak ≤ K × (Spent::memory + Spent::decoded + file size)
+//!
+//! The check of the memory estimate against what was really allocated: the counting allocator of
+//! this binary measures the peak of what is allocated during a page run, and every run checks `peak
+//! ≤ K × (Spent::memory + Spent::decoded + file size)
 //! + C`. A bomb that holds memory outside the estimate fails by itself. The tests go one at a time
 //! (`serial`): the counter is shared by the process.
 mod common;
@@ -89,7 +89,7 @@ fn serial() -> MutexGuard<'static, ()> {
 }
 
 /// The factor and the reserve of the memory check: chosen by the measurement of the bombs and the
-/// corpus (`result.md`, A6).
+/// corpus.
 const K: usize = 3;
 const C: usize = 16 * 1024 * 1024;
 
@@ -186,9 +186,9 @@ const HELVETICA: &[u8] = b"<</Type /Font /Subtype /Type1 /BaseFont /Helvetica>>"
 
 // ---- elements ----
 
-/// The coordinator's bomb: the `/Resources` holder is its own object, the categories are shared
-/// objects of ~1 million elements; the content takes one resource from each.
-fn coordinator(count: usize) -> Vec<u8> {
+/// The `/Resources` holder is its own object, the categories are shared objects of ~1 million
+/// elements; the content takes one resource from each.
+fn shared_holder(count: usize) -> Vec<u8> {
     let big = format!("[{}]", "0 ".repeat(999_000));
     let categories: [(&str, &str, &str); 5] = [
         ("ColorSpace", "/A /DeviceGray", "/A cs "),
@@ -223,9 +223,9 @@ fn coordinator(count: usize) -> Vec<u8> {
 
 #[test]
 #[ignore]
-fn coordinator_bomb_five_objects() {
+fn shared_holder_bomb_five_objects() {
     let _serial = serial();
-    let bytes = coordinator(5);
+    let bytes = shared_holder(5);
     limit_kind(&both_run(&bytes, Limits::default()), "элементов");
     let no_cache = Limits {
         cache_items: 0,
@@ -236,9 +236,9 @@ fn coordinator_bomb_five_objects() {
 
 #[test]
 #[ignore]
-fn coordinator_bomb_three_objects() {
+fn shared_holder_bomb_three_objects() {
     let _serial = serial();
-    let bytes = coordinator(3);
+    let bytes = shared_holder(3);
     let cached = both_run(&bytes, Limits::default()).expect("three objects — Ok");
     let no_cache = Limits {
         cache_items: 0,
@@ -333,9 +333,9 @@ fn ten_million_numbers_before_re() {
     assert!(has(&outcome, "pdf.content", "больше 128 операндов"));
 }
 
-/// S1-73-P3, D1: `gs` operators in one text object, `/N` (`TK false`) and `/Y` (`TK true`)
-/// alternating. `TK` keeps its `BT` value, true (ISO 32000-2 §9.3.8), so each `/N` is counted
-/// and no `/Y` is; the warnings do not grow with the number of operators.
+/// `gs` operators in one text object, `/N` (`TK false`) and `/Y` (`TK true`) alternating.
+/// `TK` keeps its `BT` value, true (ISO 32000-2 §9.3.8), so each `/N` is counted and no `/Y`
+/// is; the warnings do not grow with the number of operators.
 #[test]
 #[ignore]
 fn tk_gs_100000_in_one_text_object() {
@@ -427,8 +427,8 @@ fn flate_gibibyte_of_zeros() {
     limit_kind(&run_page(&build(&objects, b"")), "распаковки");
 }
 
-/// One part of 1 MiB, 300 times in `/Contents`: a join of 300 MiB beyond the decompression limit
-/// (security review of S1-12, item 1).
+/// One part of 1 MiB, 300 times in `/Contents`: a join of 300 MiB beyond the decompression
+/// limit.
 #[test]
 #[ignore]
 fn contents_part_repeated_300_times() {
@@ -804,7 +804,7 @@ fn inline_image_of_a_terapixel() {
     );
 }
 
-// ---- security review of S1-12 ----
+//
 
 /// 1,000,000 different unknown operators: the entries are not more than `Limits::warnings` and one
 /// summary.
@@ -891,7 +891,7 @@ fn missing_names_under_a_deep_chain() {
     );
 }
 
-// ---- diff review of S1-12: the reviewer's bombs (`review.md`, 'Diff review', findings 1–11) ----
+//
 
 /// The run time in seconds.
 fn timed<T>(label: &str, work: impl FnOnce() -> T) -> (T, f64) {
@@ -1158,13 +1158,13 @@ fn review_callers_chain_without_resources() {
     limit_kind(&outcome, "page operator limit exceeded");
 }
 
-/// Item 11 with F0 having its own `/Resources` (the same `/XObject` as the page; part Ts6 of
-/// S1-50): F1…F999 without `/Resources` take the page by the standard, the gs context is the
-/// dictionary of F0; the 10,000 names of the inner form are neither in the page nor in F0: the Ts6
-/// probe runs at every lookup. The probe walk over the callers is within the same operator limit,
-/// the time is not more than 1.5 × item 11 of the same run. The times are the least of
-/// `cpu_time::ROUNDS` thread-CPU samples each, the two scenes taking turns (brief S1-106): one
-/// wall-clock sample each went red once in three runs under load (S1-73-P3).
+/// Item 11 with F0 having its own `/Resources` (the same `/XObject` as the page): F1…F999 without
+/// `/Resources` take the page by the standard, the gs context is the dictionary of F0; the 10,000
+/// names of the inner form are neither in the page nor in F0: the Ts6 probe runs at every lookup.
+/// The probe walk over the callers is within the same operator limit, the time is not more than
+/// 1.5 × item 11 of the same run. The times are the least of `cpu_time::ROUNDS` thread-CPU samples
+/// each, the two scenes taking turns: one wall-clock sample each went red once in three runs under
+/// load.
 #[test]
 #[ignore]
 fn review_callers_chain_with_caller_resources() {
@@ -1253,10 +1253,10 @@ fn review_capacity_one_space_many_names() {
     assert!(seconds < 2.0);
 }
 
-/// S1-198 (D1 work bound, D4): under the gs reading an NChannel `/CS0` whose 1,000 `/Colorants`
-/// entries each name a held Separation, set by 1,000 `cs`: every name a cached parse looked up is
-/// checked at each `cs` hit, each check an operator, so the run ends at the page operator limit
-/// (100,000) in under 2 s. Catches the checks not counted: entries × operators lookups, unbounded.
+/// Under the gs reading an NChannel `/CS0` whose 1,000 `/Colorants` entries each name a held
+/// Separation, set by 1,000 `cs`: every name a cached parse looked up is checked at each `cs` hit,
+/// each check an operator, so the run ends at the page operator limit (100,000) in under 2 s.
+/// Catches the checks not counted: entries × operators lookups, unbounded.
 #[test]
 fn colorant_names_checked_at_every_cs() {
     let _serial = serial();
@@ -1315,7 +1315,7 @@ fn review_nchannel_process_components() {
         .obj(8, TINT);
     let (outcome, seconds) = timed("review_nchannel", || run_page(&page.bytes()));
     let outcome = outcome.expect("Ok");
-    // S1-50 C5b: no `/Process` note; a CMYK `/Components` name is a process component.
+    // No `/Process` note; a CMYK `/Components` name is a process component.
     assert!(!has(&outcome, "pdf.gs_reading", "/Process"));
     assert!(seconds < 2.0);
 }
@@ -1342,7 +1342,7 @@ fn review_form_group_space_under_repeats() {
     assert!(seconds < 2.0);
 }
 
-// ---- re-check of the diff review: N1–N8 and the security review ----
+//
 
 /// The DeviceN tint function as a direct dictionary.
 const TINT_DIRECT: &str = "<</FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0 0 1] /N 1>>";
@@ -1392,7 +1392,7 @@ fn inline_image_in_form(space: &str, components: usize, calls: usize, devn: &[u8
 /// N2: a form with an inline DeviceN of 1,000 different names in the `BI` dictionary, `Do` ×
 /// 20,000: the space from the dictionary is new at every `BI`, the registration memory does not
 /// hold it (before the fix: 1.43 GB). The time bound is on the least of `cpu_time::ROUNDS`
-/// thread-CPU samples (brief S1-106): the bound is under 10 times the idle time.
+/// thread-CPU samples: the bound is under 10 times the idle time.
 #[test]
 #[ignore]
 fn recheck_inline_device_n_in_a_form() {
@@ -1414,11 +1414,11 @@ fn recheck_inline_device_n_in_a_form() {
     assert!(seconds < 30.0);
 }
 
-/// The security review of the re-check: the same, but the `/CS` of the inline image is a DeviceN
-/// resource name of 100,000 different names. The space is shared (memory by place), its
-/// registration is remembered: a repeat goes without walking the spot colourants. The rollback is
-/// caught not by memory but by time (O(spot colourants) per `BI`): the time limit catches it, not
-/// the memory check.
+/// The same, but the `/CS` of the inline image is a DeviceN resource name of 100,000 different
+/// names. The space is shared (memory by place), its registration is remembered: a repeat goes
+/// without walking the spot colourants. The rollback is caught not by memory but by time (O(spot
+/// colourants) per `BI`): the time limit catches it, not the memory check.
+///
 #[test]
 #[ignore]
 fn recheck_inline_space_from_resources() {
@@ -1639,7 +1639,7 @@ fn recheck_largest_operands_survive_their_neighbours() {
     assert!(outcome.repairs.is_empty(), "{:?}", outcome.repairs);
 }
 
-// ---- the final re-check of the diff review: B1, B2 ----
+// B1, B2 ----
 
 /// B1: one image with a `/Filter` of 999,990 names, `Do` × 10,000 (`run` and `inks`), and the same
 /// through a form (the form `Do` × 100, in the form the image `Do` × 100): the filter features are
@@ -1745,13 +1745,13 @@ fn corpus_memory() {
     eprintln!("corpus_memory: pages {pages}");
 }
 
-// ---- images (S1-17) ----
+// ---- images ----
 
 /// `/Alternates` by reference of 10^5 entries without `/DefaultForPrinting true` and `Do` × 10^4:
-/// the array is walked once per run, not at every `Do` (security review b667f98). The time of 10^4
-/// calls is of the same order as that of one: a walk at every `Do` would cost 10^9 steps. The work
-/// of the walk is written off in `Spent::items` once. The times are the least of
-/// `cpu_time::ROUNDS` thread-CPU samples each, the two pages taking turns (brief S1-106).
+/// the array is walked once per run, not at every `Do`. The time of 10^4 calls is of the same
+/// order as that of one: a walk at every `Do` would cost 10^9 steps. The work of the walk is
+/// written off in `Spent::items` once. The times are the least of `cpu_time::ROUNDS` thread-CPU
+/// samples each, the two pages taking turns.
 #[test]
 #[ignore]
 fn shared_alternates_called_many_times() {
@@ -1799,11 +1799,11 @@ fn shared_alternates_called_many_times() {
     );
 }
 
-// ---- S1-73 P1: the start of a pattern cell ----
+// The start of a pattern cell ----
 
-/// The new bomb 1 (brief S1-73 P1, B5): 10,000 calls of one form with a pattern in its resources,
-/// each call has its own colour at `Do`. The cell key is by its start, there are no colour values
-/// in it: `inks` skips the repeats.
+/// The new bomb 1: 10,000 calls of one form with a pattern in its resources, each call has its
+/// own colour at `Do`. The cell key is by its start, there are no colour values in it: `inks`
+/// skips the repeats.
 #[test]
 #[ignore]
 fn form_with_pattern_called_with_10000_colors() {
@@ -1827,7 +1827,7 @@ fn form_with_pattern_called_with_10000_colors() {
                 b"0 0 10 10 re f",
             ),
         );
-    // The time of `run` and `inks` (repeat skipping) separately (diff review of P1, finding 7).
+    // The time of `run` and `inks` (repeat skipping) separately.
     let bytes = page.bytes();
     let doc = document(bytes.clone(), Limits::default());
     let interpreter = Interpreter::new(&doc, Options::default())
@@ -1859,8 +1859,8 @@ fn form_with_pattern_called_with_10000_colors() {
 }
 
 /// A chain of `k` forms: form `i` sets its pattern and calls form `i + 1`, the cell of a pattern
-/// without its own colour draws with the inherited pattern colour (brief S1-73 P1, T6). `cycle`:
-/// the cell sets its own pattern through a form: a repair, not a limit.
+/// without its own colour draws with the inherited pattern colour. `cycle`: the cell sets its
+/// own pattern through a form: a repair, not a limit.
 fn pattern_chain(k: u32, cycle: bool) -> Vec<u8> {
     let mut page = Page::new(b"1 0 0 0 k /F Do", b"<</XObject <</F 1000 0 R>>>>");
     for i in 0..k {
@@ -1920,10 +1920,10 @@ fn pattern_chain(k: u32, cycle: bool) -> Vec<u8> {
     page.bytes()
 }
 
-/// The new bomb 2 (brief S1-73 P1, B5): chains of 300 and 600 forms with an inherited pattern
-/// colour; the variant with a loop through a form is 100 forms: the work of `run` grows as the cube
-/// of the length (300 takes about 20 s in release, `measurements.md`), the operator limit holds it.
-/// `run` at 600 hits the nesting limit; `inks` skips the repeats of cells and does not go deep.
+/// The new bomb 2: chains of 300 and 600 forms with an inherited pattern colour; the variant with a
+/// loop through a form is 100 forms: the work of `run` grows as the cube of the length (300 takes
+/// about 20 s in release), the operator limit holds it. `run` at 600 hits the nesting limit; `inks`
+/// skips the repeats of cells and does not go deep.
 #[test]
 #[ignore]
 fn chains_of_inherited_pattern_colors() {
@@ -1946,7 +1946,7 @@ fn chains_of_inherited_pattern_colors() {
 }
 
 /// Main checkout: the parent of `git rev-parse --path-format=absolute --git-common-dir`
-/// (S1-82: the corpus is read from `<main checkout>/corpus-private`).
+/// (the corpus is read from `<main checkout>/corpus-private`).
 fn main_checkout() -> std::path::PathBuf {
     let out = std::process::Command::new("git")
         .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
@@ -1960,9 +1960,9 @@ fn main_checkout() -> std::path::PathBuf {
         .to_path_buf()
 }
 
-/// B5 of brief S1-73 P2: 10,000 `Tr` 2 glyphs with a tiling pattern stroke: by the standard, a
-/// stroke cell per glyph (T3). `run` and `inks` give `Ok`, 10,000 glyphs (`Sink::tiles` is `None`
-/// by default: a cell is one execution, the tile limit does not trigger).
+/// 10,000 `Tr` 2 glyphs with a tiling pattern stroke: by the standard, a stroke cell per glyph
+/// (T3). `run` and `inks` give `Ok`, 10,000 glyphs (`Sink::tiles` is `None` by default: a cell is
+/// one execution, the tile limit does not trigger).
 #[test]
 fn ten_thousand_glyphs_with_tiling_stroke_cells() {
     let _serial = serial();
@@ -2004,11 +2004,11 @@ fn ten_thousand_glyphs_with_tiling_stroke_cells() {
     }
 }
 
-/// T4 of S1-131 P1 (D1): a page whose `/XObject` holds 20,000 names, name i referring to object
-/// 30000 + i of one chain of 20,000 links that ends at an empty form; the content calls them in
-/// order, so each `Do` starts one link after the previous one. `Do` looks the name up through the
-/// model, whose resource-entry read follows the chain by the document's end memo: a walk per `Do`
-/// without the memo, or a memo keyed only by where a walk started, is 2 x 10^8 reads.
+/// A page whose `/XObject` holds 20,000 names, name i referring to object 30000 + i of one chain
+/// of 20,000 links that ends at an empty form; the content calls them in order, so each `Do`
+/// starts one link after the previous one. `Do` looks the name up through the model, whose
+/// resource-entry read follows the chain by the document's end memo: a walk per `Do` without the
+/// memo, or a memo keyed only by where a walk started, is 2 x 10^8 reads.
 #[test]
 fn xobject_entries_along_one_chain_are_walked_once() {
     // Its allocations would count in the peak of a measured test run beside it.

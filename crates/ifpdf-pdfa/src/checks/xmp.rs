@@ -1,6 +1,6 @@
-//! The metadata (brief S1-60 P2a): the metadata streams and the packet (row 44: ISO 19005-2,
-//! 6.6.2.1; part 1 — 6.7.2, 6.7.5, 6.7.9), `/Info` ↔ XMP (row 46: part 1 — 6.7.3; parts 2/3 — a
-//! note on 6.6.3) and `pdfaid` (row 47: 6.6.4; part 1 — 6.7.11).
+//! The metadata: the metadata streams and the packet (row 44: ISO 19005-2, 6.6.2.1; part 1 —
+//! 6.7.2, 6.7.5, 6.7.9), `/Info` ↔ XMP (row 46: part 1 — 6.7.3; parts 2/3 — a note on 6.6.3)
+//! and `pdfaid` (row 47: 6.6.4; part 1 — 6.7.11).
 //!
 //! The catalog packet is parsed once per check ([`Catalog`]); the other metadata streams (parts 2/3
 //! only, T31) come from the traversal of the reachable. The decompression is the common budget of
@@ -320,7 +320,7 @@ pub(super) fn objects(cx: &mut Ctx<'_>) {
     }
 }
 
-/// Rows 46 and 47 by the catalog packet (the 'Catalog packet' table of the brief).
+/// Rows 46 and 47 by the catalog packet.
 pub(super) fn document(cx: &mut Ctx<'_>) {
     let one = cx.number == 1;
     let catalog = catalog(cx);
@@ -410,7 +410,7 @@ fn pdfaid(cx: &mut Ctx<'_>, id: Option<ObjId>, packet: Option<&Packet>) {
     if let Some(text) = part_fault {
         cx.fail(part_rule, place.clone(), text);
     }
-    // S1-86, D2: level A accepts only `A`; level U accepts `U` or `A` (an A file meets U).
+    // Level A accepts only `A`; level U accepts `U` or `A` (an A file meets U).
     let levels: &[&str] = match cx.level {
         Conformance::A => &["A"],
         Conformance::U => &["U", "A"],

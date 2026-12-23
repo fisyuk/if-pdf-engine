@@ -1,9 +1,9 @@
-//! `-sPAPERSIZE` (brief S1-78 P2a, item 5): the names are from the section 'known paper sizes' of
-//! the gs
-//! documentation, the sizes are by a gs 10.08 query (`currentpagedevice /PageSize`; the measurement
-//! table
-//! `docs/tasks/S1-78/method/s178_p2_paper.tsv`). The case of the name matters (gs does not know
-//! `A4`).
+//! `-sPAPERSIZE`: the names are from the section 'known paper sizes' of the gs documentation, the
+//! sizes are by a gs 10.08 query (`currentpagedevice /PageSize`). The case of the name matters (gs
+//! does not know `A4`).
+//!
+//!
+//!
 
 /// Name, width and height in pt.
 const SIZES: [(&str, u16, u16); 56] = [

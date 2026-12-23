@@ -1,7 +1,7 @@
-//! The taken resource names (brief S1-26, R12, A4): the union of the names of the resources and of
-//! the content of the pages and the names that the reachable streams take from the page. The same
-//! cases with an overlay (`place`) are in the product, `pdfe-overlay/tests/names.rs` (brief S1-62,
-//! P-D2).
+//! The taken resource names: the union of the names of the resources and of the content of the
+//! pages and the names that the reachable streams take from the page. The same cases with an
+//! overlay (`place`) are in the product, `pdfe-overlay/tests/names.rs`.
+//!
 mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -208,9 +208,9 @@ fn cycles_and_shared_forms() {
     );
 }
 
-/// A form without `/Resources` on two pages with different `/CS0` (security review): its inline
-/// image is read by the resources of the page, and the names of each page are its own; a walk of
-/// the pages in any order gives one union.
+/// A form without `/Resources` on two pages with different `/CS0`: its inline image is read by
+/// the resources of the page, and the names of each page are its own; a walk of the pages in any
+/// order gives one union.
 #[test]
 fn form_without_resources_reads_each_page() {
     // 1 component: the data `abcdef`, then `/F7 1 Tf`; 3 components: the data `abcdef EI /F7 1 Tf`
@@ -264,16 +264,16 @@ fn interpreter_view(bytes: &[u8]) -> (BTreeSet<Name>, usize) {
 
 /// The `/CS0` space of an inline image in a form with its own `/Resources` that lack it is taken
 /// from the callers, starting from the nearest to the page, as the interpreter does (decision
-/// 2026-11-28; diff review of part 2, item 3): the data boundary of the image is the same in the
-/// scanner, the `Do` names after it that the interpreter did not find are taken: also in the
-/// isolation plan.
+/// 2026-11-28): the data boundary of the image is the same in the scanner, the `Do` names after
+/// it that the interpreter did not find are taken: also in the isolation plan.
+///
 #[test]
 fn inline_space_from_callers() {
     let rgb = "[/CalRGB << /WhitePoint [0.9505 1 1.089] >>]";
     let gray = "[/CalGray << /WhitePoint [0.9505 1 1.089] >>]";
-    // (a) A form on the page (the reviewer's probe): the page's 3 components: the data `a EI (bcd`,
-    // then `/pdfe1 Do`; a search for `EI` would end the data at `a` and lose the name in the
-    // cut-off string.
+    // (a) A form on the page: the page's 3 components: the data `a EI (bcd`, then `/pdfe1 Do`; a
+    // search for `EI` would end the data at `a` and lose the name in the cut-off string.
+    //
     let direct = two_pages(
         (
             &format!("/Resources << /ColorSpace << /CS0 {rgb} >> /XObject << /X1 20 0 R >> >>"),
@@ -341,8 +341,8 @@ fn inline_space_from_callers() {
 
 /// A form with its own `/Resources` without `/CS0` on two pages with different `/CS0`: the outcome
 /// found among the callers is taken from the call cache only with the same answers: the names of
-/// each page are its own, a walk in any order gives one union (diff review of part 2, item 3;
-/// security review, item 2).
+/// each page are its own, a walk in any order gives one union.
+///
 #[test]
 fn borrowed_inline_space_follows_each_page() {
     let gray = "/Resources << /ColorSpace << /CS0 [/CalGray << /WhitePoint [0.9505 1 1.089] >>] \
@@ -371,8 +371,8 @@ fn borrowed_inline_space_follows_each_page() {
 }
 
 /// A chain of nested forms deeper than the interpreter limit (`Limits::depth`, 1,024): `Limit` for
-/// `taken_names` and for the isolation plan with taken names (security review of part 2, item 3); a
-/// chain of 1,000: no refusal.
+/// `taken_names` and for the isolation plan with taken names; a chain of 1,000: no refusal.
+///
 #[test]
 fn nesting_deeper_than_the_interpreter_is_a_limit() {
     for (count, deep) in [(1_000u32, false), (1_100, true)] {
@@ -414,9 +414,9 @@ fn nesting_deeper_than_the_interpreter_is_a_limit() {
     }
 }
 
-/// T4 of part Ts6 of S1-50: F2 without `/Resources` in X3 with its own `/F5`, in F2 `/F5 1 Tf`: the
-/// name is taken from the page, whether the page has `/F5` or not (the page is looked up first,
-/// then the callers).
+/// F2 without `/Resources` in X3 with its own `/F5`, in F2 `/F5 1 Tf`: the name is taken from the
+/// page, whether the page has `/F5` or not (the page is looked up first, then the callers).
+///
 #[test]
 fn form_without_resources_names_go_to_the_page() {
     for page_font in [false, true] {
@@ -451,11 +451,11 @@ fn form_without_resources_names_go_to_the_page() {
     }
 }
 
-/// T4 of part Ts6 of S1-50: the `/CS0` space of an inline image in a form without its own
-/// `/Resources`: first the page, then the callers, as the interpreter does. The page → form 20 (its
-/// own `/CS0`, 1 component) → form 21 without `/Resources`: the page (3 components) gives 9 bytes
-/// `EI( EI /N`, then `1 Do`: the name `N1` is neither in the scanner nor in the interpreter; the
-/// nearest caller (3 bytes) would have opened `/N1 Do`.
+/// The `/CS0` space of an inline image in a form without its own `/Resources`: first the page, then
+/// the callers, as the interpreter does. The page → form 20 (its own `/CS0`, 1 component) → form 21
+/// without `/Resources`: the page (3 components) gives 9 bytes `EI( EI /N`, then `1 Do`: the name
+/// `N1` is neither in the scanner nor in the interpreter; the nearest caller (3 bytes) would have
+/// opened `/N1 Do`.
 #[test]
 fn inline_space_in_form_without_resources_takes_the_page() {
     let rgb = "[/CalRGB << /WhitePoint [0.9505 1 1.089] >>]";

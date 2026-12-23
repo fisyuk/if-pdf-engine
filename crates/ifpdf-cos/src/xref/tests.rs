@@ -66,7 +66,7 @@ fn malformed_rows_are_refused() {
         &["0 2\n", "0000000000 65535 f\n", "0000000017 00000 n\n"][..],
         &["0 1\n", "000000000 65535 f \n"],
         &["0 1\n", "0000000000 65535 x \n"],
-        // A generation above 65535 in an in-use entry (brief S1-34, R6): the refusal stays.
+        // A generation above 65535 in an in-use entry: the refusal stays.
         &["0 2\n", "0000000000 65535 f \n", "0000000017 65536 n \n"],
         &["0 1\n", "0000000000 65535 f\n\n"],
         &["0 2\n", "0000000000 65535 f \n"],
@@ -88,10 +88,10 @@ fn malformed_rows_are_refused() {
     }
 }
 
-/// A free entry with a generation above 65535 (brief S1-34, R6; ISO 32000-1 §7.5.4: 'The maximum
-/// generation number is 65,535', gs is silent — measurement Sh0.5): generation 65535 and a warning
-/// by the value from the file — for object 0 the former `pdf.xref_free0`, for the others
-/// `pdf.xref_free_gen`. Was: `0000000000 99999 f` — a refusal (S1-10).
+/// A free entry with a generation above 65535 (ISO 32000-1 §7.5.4: 'The maximum generation number
+/// is 65,535', gs is silent — measurement Sh0.5): generation 65535 and a warning by the value from
+/// the file — for object 0 the former `pdf.xref_free0`, for the others `pdf.xref_free_gen`. Was:
+/// `0000000000 99999 f` — a refusal.
 #[test]
 fn free_generation_above_limit_is_clamped() {
     for row in ["0000000000 65536 f \n", "0000000000 99999 f \n"] {
@@ -216,8 +216,8 @@ fn table_counts_are_limited() {
     assert_eq!(error.kind, ErrorKind::Limit);
 }
 
-/// S1-157 D3 (b): an object stream field of a type 2 entry that does not fit a `u32` (`/W [1 5 2]`
-/// allows 2^32 + 7) names a stream above every `/Size`, not the stream of its low 32 bits.
+/// An object stream field of a type 2 entry that does not fit a `u32` (`/W [1 5 2]` allows 2^32 + 7)
+/// names a stream above every `/Size`, not the stream of its low 32 bits.
 #[test]
 fn stream_object_stream_beyond_u32_is_not_truncated() {
     let layout = StreamLayout {

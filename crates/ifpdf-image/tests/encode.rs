@@ -1,6 +1,6 @@
-//! The encoders of the rewritten image (brief S1-56, P1, step 3; T7): the round 'compression →
-//! `ifpdf-image` decompression', the DCT tables by ITU-T T.81 Annex K, the CCITT G4 EOFB by ITU-T
-//! T.6, the comparison of the DCT and of the filter choice with gs 10.08.0 (the fixtures
+//! The encoders of the rewritten image (T7): the round 'compression → `ifpdf-image`
+//! decompression', the DCT tables by ITU-T T.81 Annex K, the CCITT G4 EOFB by ITU-T T.6, the
+//! comparison of the DCT and of the filter choice with gs 10.08.0 (the fixtures
 //! `tests/fixtures/downsample/`, the example `examples/gs_fixtures.rs`).
 
 mod common;
@@ -267,10 +267,10 @@ fn ccitt_round_trip_and_eofb() {
 }
 
 /// The CCITT output limit acts inside a row, as for Flate and no filter: G4 inflates the
-/// alternation '0x55 stripes, a white row' 4 times (a probe of the diff review of P1, S1). With
-/// a limit equal to the raw size, the refusal comes from `push`, and the heap over the whole run is
-/// at most the limit plus the working memory of a row, two `fax` transition lists (at most W u32
-/// numbers each, with room for capacity doubling: 2·W): 16·(W + 1) bytes.
+/// alternation '0x55 stripes, a white row' 4 times. With a limit equal to the raw size, the refusal
+/// comes from `push`, and the heap over the whole run is at most the limit plus the working memory
+/// of a row, two `fax` transition lists (at most W u32 numbers each, with room for capacity
+/// doubling: 2·W): 16·(W + 1) bytes.
 #[test]
 fn ccitt_limit_per_row() {
     let shape = Shape {
@@ -699,7 +699,7 @@ fn auto_rule() {
     ));
 }
 
-/// Who chooses and who has no filter: the measurements of `research/24` §10.10.1.
+//
 #[test]
 fn which_images_choose() {
     assert!(!encode::choosable(64, 64, false));

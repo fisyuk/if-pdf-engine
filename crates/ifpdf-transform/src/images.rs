@@ -1,5 +1,5 @@
-//! Images in translatable spaces (S1-52 P2, brief P1d–P3, decision 1; step 1.1: image
-//! XObjects).
+//! Images in translatable spaces (step 1.1: image XObjects).
+//!
 //!
 //! Indexed, Separation, DeviceN and NChannel images, and ICCBased = P ones, change only
 //! their space (P1b rules), data byte for byte. Other images are decoded by `ifpdf-image`
@@ -52,8 +52,8 @@ pub(crate) struct Images {
     /// New 1-bit `/Mask` image masks in place of colour keys (T16): number (after the new
     /// tint functions), dictionary, Flate data.
     pub masks: Vec<(ObjId, Dict, Bytes)>,
-    /// The notes of the `/SMask` reading the render shares (brief S1-263 P6-7): the mask and the
-    /// render's `pdf.content` text, once each.
+    /// The notes of the `/SMask` reading the render shares: the mask and the render's
+    /// `pdf.content` text, once each.
     pub notes: Vec<(ObjId, String)>,
 }
 
@@ -318,11 +318,11 @@ fn number(v: f64) -> Object {
 }
 
 /// Pre-blended data of image `dict` (event `image`, T12): its soft mask with `/Matte`, read
-/// as the render reads it ([`ifpdf_image::smask::read`], brief S1-263 P6-7) and in full through
-/// `ifpdf-image` (every filter, DCT and JPX included). A `/Matte` the reading takes as absent, an
-/// ignored, dropped or forbidden `/SMask`: no pre-blend; the reading's notes go to `notes` at the
-/// mask. A mask shared with an image that is not converted, unreadable or of another size than
-/// the image: `transform.matte`; α over `memory` (4 bytes a pixel): `pdf.limit`.
+/// as the render reads it ([`ifpdf_image::smask::read`]) and in full through `ifpdf-image` (every
+/// filter, DCT and JPX included). A `/Matte` the reading takes as absent, an ignored, dropped or
+/// forbidden `/SMask`: no pre-blend; the reading's notes go to `notes` at the mask. A mask shared
+/// with an image that is not converted, unreadable or of another size than the image:
+/// `transform.matte`; α over `memory` (4 bytes a pixel): `pdf.limit`.
 fn matte_of(
     doc: &Document,
     out: &Collected,
@@ -401,7 +401,7 @@ fn matte_of(
             format!("soft mask limit: need {need}, limit {limit}"),
         ))
     };
-    // Brief S1-263 P2-2: the kinds the render skips keep their former error here (`undrawn`).
+    // The kinds the render skips keep their former error here (`undrawn`).
     let mut opened = match ifpdf_image::smask::open_smask(doc, &mut soft, &limits, &mut work)
         .map_err(ifpdf_image::Error::undrawn)
     {
@@ -520,7 +520,7 @@ fn decide_inline(
             }
         };
         // The new text goes to a copy of the stream of `BI`, with both offsets in it; an image left
-        // as it is needs neither (S1-309-P2: `EI` in the next part of `/Contents`).
+        // as it is needs neither (`EI` in the next part of `/Contents`).
         let result = match result {
             Ok(Some(_)) if used.span.from.stream != used.span.to.stream => Err((
                 code::NOT_READY,
@@ -918,16 +918,16 @@ fn convert(
         Err(e) => return image_error(&e),
     };
     // An unfiltered inline image whose `EI` is not at its W·H bytes is not re-encoded into the
-    // written file; its data can be longer than its size (S1-309-P2).
+    // written file; its data can be longer than its size.
     if image.past_ei {
         return Ok(Err((
             code::NOT_READY,
             "inline image without a filter: its data are not W·H bytes before EI".to_string(),
         )));
     }
-    // Nor is a kind drawn as gs draws it (S1-96 P2: the bytes before `endstream`, a partial
-    // predictor row), which can bring short data to its full size. A drawn kind that stands for a
-    // `not_ready` entry (S1-309-P2) keeps the reading it had before.
+    // Nor is a kind drawn as gs draws it (the bytes before `endstream`, a partial predictor row),
+    // which can bring short data to its full size. A drawn kind that stands for a `not_ready`
+    // entry keeps the reading it had before.
     let completed = notes.drawn.iter().any(|note| note.was.is_none());
     if data.len() as u64 != need || completed {
         return Ok(Err((
@@ -985,14 +985,14 @@ fn sample_bytes(model: Model, bits: u8, plates: &[u16; 4]) -> [u8; 8] {
 
 /// `ifpdf-image` failure: a limit fails the run (`pdf.limit`), other kinds refuse the image.
 fn image_error(error: &ifpdf_image::Error) -> Result<Result<Converted, Refusal>, Error> {
-    // Brief S1-263 P2-2: the kinds the render skips keep their former error here.
+    // The kinds the render skips keep their former error here.
     match error.clone().undrawn() {
         ifpdf_image::Error::Limit { need, limit, .. } => Err(Error::new(
             code::LIMIT,
             format!("image limit: need {need}, limit {limit}"),
         )),
-        // Only `open_mask` raises it (brief S1-263 P6-6), which this transform does not call: an
-        // image's own data is never a `/Mask` stream.
+        // Only `open_mask` raises it, which this transform does not call: an image's own data is
+        // never a `/Mask` stream.
         ifpdf_image::Error::Forbidden { .. } => {
             Ok(Err((code::NOT_READY, "image data unreadable".to_string())))
         }

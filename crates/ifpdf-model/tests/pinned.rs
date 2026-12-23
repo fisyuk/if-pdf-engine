@@ -1,7 +1,7 @@
-//! A2 of brief S1-32: `Page::read` does not parse the entry's holder anew. The holder of a direct
-//! page and of an inherited direct `/Resources` is pinned at open by one `Arc` from the build
-//! memory. The count is the `File::get` parses at `cache_items: 0`; the expected numbers are by
-//! calculation in the comments.
+//! `Page::read` does not parse the entry's holder anew. The holder of a direct page and of an
+//! inherited direct `/Resources` is pinned at open by one `Arc` from the build memory. The count
+//! is the `File::get` parses at `cache_items: 0`; the expected numbers are by calculation in the
+//! comments.
 use ifpdf_cos::testing::{Builder, Row};
 use ifpdf_model::{Bytes, Document, Limits, Name, ObjId, Object, Page, Put};
 
@@ -217,7 +217,7 @@ fn ext_gstate() -> Object {
 /// A document edit outside a transaction, then `doc.page`: the page sees the new value of the
 /// pinned holder — the edit touches the open view, and it is rebuilt. The boxes come from the view
 /// entry (`Record.attrs`), so for direct pages the page's own `/Resources` is also checked —
-/// `Page::read` reads it through the pinned holder (diff review of S1-32, Zh1).
+/// `Page::read` reads it through the pinned holder.
 #[test]
 fn pages_see_edits_of_pinned_holders() {
     for cache in [Limits::default().cache_items, 0] {

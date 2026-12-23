@@ -1,6 +1,6 @@
-//! A hybrid in all kinds of the full write (brief S1-25, R9, A3): the hidden compressed object of
-//! `/XRefStm` is carried over. The appending of a hybrid is the product test
-//! `pdfe-incremental/tests/save_incremental.rs` (brief S1-51, T1: the test is cut into two).
+//! A hybrid in all kinds of the full write: the hidden compressed object of `/XRefStm` is carried
+//! over. The appending of a hybrid is the product test
+//! `pdfe-incremental/tests/save_incremental.rs` (the test is cut into two).
 use std::collections::BTreeSet;
 
 use ifpdf_cos::testing::compare::roundtrip;

@@ -1,11 +1,12 @@
-//! T1 of brief S1-171 P1: the text of every own appearance of D2 equals the twin content that
-//! gs 10.08 draws the annotation equal to (measure `s1171_twins`, its generator
-//! `docs/tasks/S1-171/method/s1171_twins_gen.py`; the rows below are its page 1 annotation and its
-//! page 2 twin, inside the outer `q … Q`), numbers to 1e-6.
+//! The text of every own appearance of D2 equals the twin content that gs 10.08 draws the
+//! annotation equal to (the rows below are its page 1 annotation and its page 2 twin, inside the
+//! outer `q … Q`), numbers to 1e-6.
+//!
 use super::{
-    OWN_CIRCLE, OWN_FREETEXT, OWN_FREETEXT_DA, OWN_INK, OWN_LINE, OWN_POLYGON, OWN_POLYLINE,
-    OWN_RD_ORDER, OWN_SQUARE, OWN_SQUIGGLY, OWN_STRIKEOUT, OWN_TEXT, OWN_UNDERLINE, OWN_WIDGET,
-    OwnAppearance, OwnDrawing, OwnFont, OwnKind, OwnLayout, OwnPiece, OwnText, OwnTextFont,
+    BorderNote, OWN_CIRCLE, OWN_FREETEXT, OWN_FREETEXT_DA, OWN_INK, OWN_LINE, OWN_LOOP,
+    OWN_LOOP_DRAWN, OWN_NULL_KEY, OWN_OPACITY, OWN_POLYGON, OWN_POLYLINE, OWN_RD_ORDER, OWN_SQUARE,
+    OWN_SQUIGGLY, OWN_STRIKEOUT, OWN_TEXT, OWN_UNDERLINE, OWN_WIDGET, OwnAppearance, OwnDrawing,
+    OwnFont, OwnKind, OwnLayout, OwnPiece, OwnText, OwnTextFont,
 };
 use crate::Document;
 use ifpdf_cos::{Bytes, Limits};
@@ -30,17 +31,25 @@ struct Row {
 
 /// The own appearance of the annotation object `annot` on a 200 × 200 page.
 pub(crate) fn own(annot: &str) -> OwnAppearance {
+    own_noted(annot).0
+}
+
+/// [`own`] with the notes beside the drawing; object 5 is a reference to itself, 99 is missing.
+fn own_noted(annot: &str) -> (OwnAppearance, Vec<BorderNote>) {
     let objects = [
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [4 0 R] >>".to_vec(),
         annot.as_bytes().to_vec(),
+        b"5 0 R".to_vec(),
     ];
     let bytes = ifpdf_cos::testing::document(&objects);
     let doc = Document::open(Bytes::from(bytes), &Limits::default()).expect("the file opens");
     let page = doc.page(1).expect("page 1").expect("the page reads");
     let annotations = page.annotations().expect("the annotations read").value;
-    annotations[0].own_appearance(&mut &doc).expect("no error")
+    annotations[0]
+        .own_appearance_notes(&mut &doc, false)
+        .expect("no error")
 }
 
 /// The pieces as the generator writes the twin: each without its outer `q … Q`; a piece at
@@ -457,8 +466,8 @@ const ROWS: &[Row] = &[
         note: Some((READ, OWN_FREETEXT)),
         font: Font::Named("Helv"),
     },
-    // P2 E12: the endings with the polyline as one more subpath of each paint (measure
-    // `s1171_p2_twins`; `pl_le` is P1's `p0_pl_le`, not drawn there).
+    // P2 E12: the endings with the polyline as one more subpath of each paint (`pl_le`
+    // is P1's `p0_pl_le`, not drawn there).
     Row {
         name: "pl_le",
         annot: "<< /Type /Annot /Subtype /PolyLine /Vertices [40 50 100 150 160 60] /LE [/ClosedArrow /OpenArrow] /C [0 1 1 0] /IC [1 1 0 0] /BS << /W 2 >> /Rect [40 40 160 160] /F 4 >>",
@@ -487,7 +496,7 @@ const ROWS: &[Row] = &[
         note: Some((READ, OWN_POLYLINE)),
         font: Font::None,
     },
-    // P2 E4: the border in T (A60; measure `s1171_p2_twins`, `ft_bc_*`, `ft_da_tc`).
+    // P2 E4: the border in T (A60).
     Row {
         name: "ft_bc_rg",
         annot: "<< /Type /Annot /Subtype /FreeText /DA (1 0 0 rg) /Border [0 0 4] /Rect [40 40 160 160] /F 4 >>",
@@ -551,7 +560,7 @@ const ROWS: &[Row] = &[
         note: Some((READ, OWN_FREETEXT)),
         font: Font::Named("Helv"),
     },
-    // P2 E11: a line ending's wrong `/IC` (A64; measure `s1171_p2_twins`).
+    // P2 E11: a line ending's wrong `/IC` (A64).
     Row {
         name: "li_ic_c2",
         annot: "<< /Type /Annot /Subtype /Line /L [50 100 150 100] /LE [/Circle /Square] /C [0 1 1 0] /IC [1 0] /BS << /W 2 >> /Rect [40 40 160 160] /F 4 >>",
@@ -610,8 +619,8 @@ fn own_appearance_is_the_twin_content() {
         };
         assert_eq!(drawing.font, font, "{}: the font", row.name);
     }
-    // T1 of brief S1-179 P2 (D5; measure `s1179_p2`, twin `eq`): a key gs does not read gives the
-    // drawing of the dictionary without it; one row per class, on one subtype of its class.
+    // A key gs does not read gives the drawing of the dictionary without it; one row per class,
+    // on one subtype of its class.
     let annot = |body: &str| format!("<< /Type /Annot {body} /Rect [40 40 160 160] /F 4 >>");
     for (name, with, without) in [
         (
@@ -690,6 +699,21 @@ fn own_appearance_is_the_twin_content() {
             "/Helv 12 Tf 0 0 1 rg",
             "",
         ),
+        // The initial colour of a space (ISO 32000-2 Table 73, `cs`), and of a page.
+        (
+            "cs alone",
+            "/Helv 12 Tf 1 0 0 rg /DeviceCMYK cs",
+            "/Helv 12 Tf 0 0 0 1 k",
+            "",
+        ),
+        ("sc alone", "/Helv 12 Tf 0.5 sc", "/Helv 12 Tf 0.5 g", ""),
+        // The colour for strokes, as `RG` (A60).
+        (
+            "CS",
+            "/Helv 12 Tf 0 0 1 rg /S CS 1 SCN",
+            "/Helv 12 Tf 0 0 1 rg",
+            "",
+        ),
         ("ft_da_tfstr", "(Helv) 12 Tf 0 0 1 rg", "0 0 1 rg", ""),
         (
             "ft_da_join_cl",
@@ -749,6 +773,11 @@ fn own_appearance_is_the_twin_content() {
             plain.text(b"/TiBo 20 Tf 0 0 1 rg", 0, 0),
         ),
         ("wd_comb", plain.text(da, 0, 1 << 24), plain.text(da, 0, 0)),
+        (
+            "a device cs of a widget",
+            plain.text(b"/Helv 12 Tf /S cs 1 scn /DeviceRGB cs 0 0 1 sc", 0, 0),
+            plain.text(da, 0, 0),
+        ),
     ] {
         assert!(got.is_some(), "{name}: drawn");
         assert_eq!(got, want, "{name}");
@@ -760,8 +789,8 @@ fn own_appearance_is_the_twin_content() {
         bom8.bytes, b"\xEF\xBB\xBFHy",
         "wd_bom8: three WinAnsi codes, then Hy"
     );
-    // Brief S1-308 P1, D3: the run drops a UTF-16BE mark, by a rule of its own for a multi-line
-    // field; here the value stays whole for both (`wd_bom16`).
+    // The run drops a UTF-16BE mark, by a rule of its own for a multi-line field; here the
+    // value stays whole for both (`wd_bom16`).
     for ff in [0, 1 << 12] {
         let bom16 = field("<FEFF00480079>")
             .text(da, 0, ff)
@@ -794,57 +823,35 @@ fn own_appearance_is_the_twin_content() {
         let note = note.map(|(code, text)| super::BorderNote { code, text });
         assert_eq!(own(&annot(body)), OwnAppearance::Empty(note), "{name}");
     }
-    // D9 (measure `s1179_p2b`, `pg_ic_out_c` `eq`): a vertex outside `/Rect`, drawn unclipped.
+    // A vertex outside `/Rect`, drawn unclipped.
     let OwnAppearance::Drawn(drawing) = own(&annot(
         "/Subtype /Polygon /C [1 0 0] /Border [0 0 3] /Vertices [20 50 150 60 100 190] /IC [0 0 1]",
     )) else {
         panic!("pg_ic_out: not drawn");
     };
-    // The twin of `pg_ic_out_c` (`method/s1179_p2b_gen.py`).
+    // The twin of `pg_ic_out_c`.
     let twin =
         "0 0 1 rg 20 50 m 150 60 l 100 190 l h f 1 0 0 RG 3 w 20 50 m 150 60 l 100 190 l h S";
     assert!(same(&as_twin(&drawing), twin), "pg_ic_out: no clip");
 }
 
-/// The shapes left *not drawn here* (brief S1-171, D2 (b), (d); P2): P1's `p0_pl_le` is drawn
-/// now (the `pl_le` row), a single `/LE` name of a `PolyLine` is not; `/BE`, `/Path`, `/MK /R` not
-/// 0; P2 E4: a `FreeText` `/DA` with `w`, two `Tf` or a fill colour of 2 numbers (the `ft_da_color`
-/// row of P1 is drawn now, above); one row per P2 rule the model decides. P1's `hl_c` is drawn
-/// now (`highlight_is_one_group_per_quadrilateral`), `sq_c2` stops after its fill
+/// The shapes left *not drawn here* (P2): P1's `p0_pl_le` is drawn now (the `pl_le` row), a single
+/// `/LE` name of a `PolyLine` is not; `/BE`, `/Path`, `/MK /R` not 0; P2 E4: a `FreeText` `/DA`
+/// with `w`, two `Tf` or a fill colour of 2 numbers (the `ft_da_color` row of P1 is drawn now,
+/// above); one row per P2 rule the model decides. P1's `hl_c` is drawn now
+/// (`highlight_is_one_group_per_quadrilateral`), `sq_c2` stops after its fill
 /// (`a_wrong_colour_stops_after_the_drawing`), `ft_contents` is drawn
 /// (`text_pieces_are_the_twin_layout`, `ft_text_ca`).
 #[test]
 fn own_appearance_leaves_the_unmeasured_shapes() {
     for (name, body) in [
         (
-            "ft_neg_size",
-            "/Subtype /FreeText /DA (/Helv -1 Tf) /Contents (x)",
-        ),
-        (
             "ft_big",
             "/Subtype /FreeText /DA (/Helv 52 Tf) /Contents (x)",
         ),
         (
-            "ft_rot_45_5",
-            "/Subtype /FreeText /DA (/Helv 12 Tf) /Contents (x) /Rotate 45.5",
-        ),
-        // K3 (`s1109_kinds`): a width 0 of `/Border` without `/C`, unlike `w0_ln`.
-        (
-            "an_line_b0_le_ic",
-            "/Subtype /Line /L [50 100 150 100] /LE [/ClosedArrow /Circle] /Border [0 0 0] /IC [0 1 0]",
-        ),
-        (
-            "ft_da_devicen",
-            "/Subtype /FreeText /DA (/Helv 12 Tf /DeviceN cs 1 sc) /Contents (x)",
-        ),
-        ("ft_bytes", "/Subtype /FreeText /Contents (caf\\351)"),
-        (
             "ft_it_nocl",
             "/Subtype /FreeText /DA (/Helv 12 Tf) /IT /FreeTextCallout",
-        ),
-        (
-            "ft_cl_ca",
-            "/Subtype /FreeText /DA (/Helv 12 Tf) /CL [10 10 100 100] /IT /FreeTextCallout /LE /OpenArrow /CA 0.5",
         ),
         (
             "ft_cl_notes",
@@ -856,18 +863,6 @@ fn own_appearance_leaves_the_unmeasured_shapes() {
         ),
         ("pp_closed", "/Subtype /Popup /Contents (x) /T (Me)"),
         (
-            "pp_bytes",
-            "/Subtype /Popup /Open true /Contents (it's) /T (Me)",
-        ),
-        (
-            "hl_l0",
-            "/Subtype /Highlight /QuadPoints [50 120 150 80 50 80 150 80] /C [1 1 0]",
-        ),
-        (
-            "ft_da_w_cl",
-            "/Subtype /FreeText /DA (/Helv 12 Tf 2 w 0 0 1 rg) /Border [0 0 1] /CL [10 10 40 40]",
-        ),
-        (
             "ft_da_rg2",
             "/Subtype /FreeText /DA (/Helv 12 Tf 0 1 rg) /Border [0 0 1]",
         ),
@@ -875,9 +870,9 @@ fn own_appearance_leaves_the_unmeasured_shapes() {
         let annot = format!("<< /Type /Annot {body} /Rect [40 40 160 160] /F 4 >>");
         assert_eq!(own(&annot), OwnAppearance::Other, "{name}");
     }
-    // S1-179 P1, D3: a `FreeText` at 60, an outline gauge the `/Rect` gate does not lower
-    // (`h_ft60_low`), is drawn by the model (the run checks its font); at 52 (`ft_big`), between
-    // the sizes drawn (coordinator decision P1 (1)), it is not.
+    // A `FreeText` at 60, an outline gauge the `/Rect` gate does not lower (`h_ft60_low`), is
+    // drawn by the model (the run checks its font); at 52 (`ft_big`), between the sizes drawn,
+    // it is not.
     let OwnAppearance::Drawn(drawing) = own(
         "<< /Type /Annot /Subtype /FreeText /DA (/Helv 60 Tf) /Contents (x) /Rect [40 40 160 160] /F 4 >>",
     ) else {
@@ -931,9 +926,9 @@ fn inner(piece: &OwnPiece) -> &str {
         .expect("a piece is inside q … Q")
 }
 
-/// T1, P2 E11 (`docs/research/29` §1.6.18; measure `s1171_p2_twins`): a colour of a wrong form
-/// keeps what the subtype drew before it (the twin of what gs draws), then stops, its text naming
-/// the subtype and the key; nothing drawn before it: no piece.
+/// A colour of a wrong form keeps what the subtype drew before it (the twin of what gs draws),
+/// then stops, its text naming the subtype and the key; nothing drawn before it: no piece.
+///
 #[test]
 fn a_wrong_colour_stops_after_the_drawing() {
     for (name, body, twin, key) in [
@@ -1071,15 +1066,61 @@ fn a_wrong_colour_stops_after_the_drawing() {
     );
 }
 
-/// T1, brief S1-179 P2, D8 geometry (`docs/research/29` §1.6.5, §1.6.6; measures `s1179_p2`,
-/// `s1179_p2b`, generators `docs/tasks/S1-179/method/s1179_p2_gen.py`, `s1179_p2b_gen.py`): the
-/// drawing equals the twin content or the drawing of the twin dictionary gs draws equal; the
+/// The drawing equals the twin content or the drawing of the twin dictionary gs draws equal; the
 /// `FreeText` `/RD` by ISO 32000-2 Table 177 equals the dictionary with `/Rect` cut in that order.
+///
+///
 #[test]
 fn own_geometry_is_the_twin_content() {
     let annot = |body: &str| format!("<< /Type /Annot {body} /Rect [40 40 160 160] /F 4 >>");
-    // `path_pl_c`, `path_ink_round`: the content twins.
+    // `path_pl_c`, `path_ink_round`: the content twins. Those of `s316_gen.py` and
+    // `s316_more_gen.py`, a rotated ending as two `cm`.
     for (name, body, twin) in [
+        (
+            "ple1",
+            "/Subtype /PolyLine /C [1 0 0] /Path [[50 50] [100 150] [150 50]] /IC [0 0 1] /LE [/Square /Diamond] /BS << /W 1 >>",
+            "1 0 0 RG 1 w 50 50 m 100 150 l 150 50 l S 1 w q 1 0 0 1 50 50 cm -0.4472136 -0.8944272 0.8944272 -0.4472136 0 0 cm 0 0 1 rg -2.5 -2.5 5 5 re f -3 -3 6 6 re S Q q 1 0 0 1 150 50 cm 0.4472136 -0.8944272 0.8944272 0.4472136 0 0 cm 0 0 1 rg 0 -2.5 m 2.5 0 l 0 2.5 l -2.5 0 l h f 0 -3 m 3 0 l 0 3 l -3 0 l h S Q",
+        ),
+        (
+            "ple3",
+            "/Subtype /PolyLine /C [1 0 0] /Path [[50 50] [100 150] [150 50]] /IC [0 0 1] /LE [/Square /Diamond] /BS << /W 3 >>",
+            "1 0 0 RG 1 w 50 50 m 100 150 l 150 50 l S 3 w q 1 0 0 1 50 50 cm -0.4472136 -0.8944272 0.8944272 -0.4472136 0 0 cm 0 0 1 rg -7.5 -7.5 15 15 re f -9 -9 18 18 re S Q q 1 0 0 1 150 50 cm 0.4472136 -0.8944272 0.8944272 0.4472136 0 0 cm 0 0 1 rg 0 -7.5 m 7.5 0 l 0 7.5 l -7.5 0 l h f 0 -9 m 9 0 l 0 9 l -9 0 l h S Q",
+        ),
+        (
+            "plc",
+            "/Subtype /PolyLine /C [1 0 0] /Path [[50 50] [60 150 140 150 150 50]] /IC [0 0 1] /LE [/Square /Diamond]",
+            "1 0 0 RG 1 w 50 50 m 60 150 140 150 150 50 c S 1 w q 1 0 0 1 50 50 cm -0.0995037 -0.9950372 0.9950372 -0.0995037 0 0 cm 0 0 1 rg -2.5 -2.5 5 5 re f -3 -3 6 6 re S Q q 1 0 0 1 150 50 cm 0.0995037 -0.9950372 0.9950372 0.0995037 0 0 cm 0 0 1 rg 0 -2.5 m 2.5 0 l 0 2.5 l -2.5 0 l h f 0 -3 m 3 0 l 0 3 l -3 0 l h S Q",
+        ),
+        (
+            "sh_ink_nobs",
+            "/Subtype /Ink /C [1 0 0] /Path [[50 50] [100 150] [150 50]]",
+            "1 0 0 RG 1 w 1 J 1 j 50 50 m 100 150 l 150 50 l S",
+        ),
+        (
+            "sh_ink_border",
+            "/Subtype /Ink /C [1 0 0] /Path [[50 50] [100 150] [150 50]] /Border [0 0 3]",
+            "1 0 0 RG 3 w 1 J 1 j 50 50 m 100 150 l 150 50 l S",
+        ),
+        (
+            "sh_ink_curve",
+            "/Subtype /Ink /C [1 0 0] /BS << /W 3 >> /Path [[50 50] [60 150 140 150 150 50]]",
+            "1 0 0 RG 3 w 1 J 1 j 50 50 m 60 150 140 150 150 50 c S",
+        ),
+        (
+            "sh_ln0_bd_le_f",
+            "/Subtype /Line /L [50 50 150 150] /C [1 0 0] /Border [0 0 0] /IC [0 0 1] /LE [/Square /Diamond]",
+            "1 0 0 1 50 50 cm -0.7071068 -0.7071068 0.7071068 -0.7071068 0 0 cm 0 0 1 rg -2.5 -2.5 5 5 re f 1 0 0 1 150 150 cm 0.7071068 0.7071068 -0.7071068 0.7071068 0 0 cm 0 0 1 rg 0 -2.5 m 2.5 0 l 0 2.5 l -2.5 0 l h f",
+        ),
+        (
+            "sh_ln0_bd_le_nc_f",
+            "/Subtype /Line /L [50 50 150 150] /Border [0 0 0] /IC [0 0 1] /LE [/Square /Diamond]",
+            "1 0 0 1 50 50 cm -0.7071068 -0.7071068 0.7071068 -0.7071068 0 0 cm 0 0 1 rg -2.5 -2.5 5 5 re f 1 0 0 1 150 150 cm 0.7071068 0.7071068 -0.7071068 0.7071068 0 0 cm 0 0 1 rg 0 -2.5 m 2.5 0 l 0 2.5 l -2.5 0 l h f",
+        ),
+        (
+            "ln_neg",
+            "/Subtype /Line /L [50 50 150 150] /BS << /W -2 >> /IC [0 0 1] /LE [/Square /Diamond]",
+            "1 0 0 1 50 50 cm -0.7071068 -0.7071068 0.7071068 -0.7071068 0 0 cm 0 0 1 rg -5 -5 10 10 re f 1 0 0 1 150 150 cm 0.7071068 0.7071068 -0.7071068 0.7071068 0 0 cm 0 0 1 rg 0 -5 m 5 0 l 0 5 l -5 0 l h f",
+        ),
         (
             "path_pl_c",
             "/Subtype /PolyLine /C [1 0 0] /Path [[50 50] [60 150 140 150 150 50]]",
@@ -1099,6 +1140,102 @@ fn own_geometry_is_the_twin_content() {
             "{name}: {}",
             as_twin(&drawing)
         );
+    }
+    // The note of a negative width; nothing, silently, and nothing with that note without an
+    // ending that fills.
+    let line = "/Subtype /Line /L [50 50 150 150]";
+    let le = "/IC [0 0 1] /LE [/Square /Diamond]";
+    let negative = BorderNote {
+        code: REP,
+        text: super::OWN_LINE_NEGATIVE,
+    };
+    let OwnAppearance::Drawn(drawing) = own(&annot(&format!("{line} /BS << /W -2 >> {le}"))) else {
+        panic!("ln_neg: drawn");
+    };
+    assert_eq!(drawing.note, Some(negative), "ln_neg: the note");
+    for (body, note) in [
+        ("/C [1 0 0] /Border [0 0 0]".to_string(), None),
+        ("/Border [0 0 0]".to_string(), None),
+        ("/BS << /W 0 >>".to_string(), None),
+        (format!("/BS << /W 0 >> {le}"), None),
+        (
+            "/BS << /W -2 >> /IC [0 0 1] /LE [/Butt /None]".to_string(),
+            Some(negative),
+        ),
+    ] {
+        let found = own(&annot(&format!("{line} {body}")));
+        assert_eq!(found, OwnAppearance::Empty(note), "{body}");
+    }
+    // `sh_hl_*`: an arc of length 0 is its point; `sh_hls_*`: the same contour stroked.
+    for (name, quads, contour) in [
+        (
+            "r",
+            "110 140 190 140 110 60 190 140",
+            "190 140 m 190 140 l 110 60 l 103.434367 72.310563 100 86.048029 100 100 c 100 113.951971 103.434367 127.689437 110 140 c h",
+        ),
+        (
+            "l",
+            "110 140 190 140 110 140 190 60",
+            "190 140 m 196.565633 127.689437 200 113.951971 200 100 c 200 86.048029 196.565633 72.310563 190 60 c 110 140 l 110 140 l h",
+        ),
+        (
+            "both",
+            "110 140 190 60 110 140 190 60",
+            "190 60 m 190 60 l 110 140 l 110 140 l h",
+        ),
+    ] {
+        let body = format!("/Subtype /Highlight /C [1 1 0] /QuadPoints [{quads}]");
+        let OwnAppearance::Drawn(drawing) = own(&annot(&body)) else {
+            panic!("hl_{name}: drawn");
+        };
+        let [group] = drawing.pieces.as_slice() else {
+            panic!("hl_{name}: one group");
+        };
+        let twin = format!("q 1 1 0 rg {contour} f Q");
+        assert!(same(&group.text, &twin), "hl_{name}: {}", group.text);
+        let stroked = group.opaque().expect("a group");
+        let twin = format!("1 1 0 RG 1 w 1 J {contour} S");
+        assert!(same(inner(&stroked), &twin), "hls_{name}: {}", stroked.text);
+    }
+    // `sh_teeth`: 160,000 teeth are drawn, two `l` each; above 1,000,000 none is, and none is
+    // written before they are counted (4e12).
+    let squiggly = |y: &str| {
+        own(&annot(&format!(
+            "/Subtype /Squiggly /C [1 0 0] /QuadPoints [20 {y} 180 {y} 20 100 180 100]"
+        )))
+    };
+    let OwnAppearance::Drawn(drawing) = squiggly("100.004") else {
+        panic!("sh_teeth: drawn");
+    };
+    let words = drawing
+        .pieces
+        .iter()
+        .flat_map(|piece| piece.text.split(' '));
+    let lines = words.filter(|word| *word == "l").count();
+    assert!((320_000..320_010).contains(&lines), "sh_teeth: {lines}");
+    for y in ["100.0006", "100.00000000016"] {
+        assert_eq!(squiggly(y), OwnAppearance::Other, "{y}");
+    }
+    // `ft_da_w_cl`, `ft_da_d_cl`, `ft_da_cap_cl`: as without the operator, with the note;
+    // `sh_rot_*`: a `/Rotate` with a fraction as a name.
+    let ft = |da: &str, rest: &str| {
+        own_noted(&annot(&format!(
+            "/Subtype /FreeText /DA (/Helv 12 Tf {da} 0 0 1 rg) /Contents (Hy) {rest}"
+        )))
+    };
+    let cl = "/BS << /W 2 >> /IT /FreeTextCallout /CL [10 10 40 40]";
+    let (twin, silent) = ft("", cl);
+    assert!(matches!(twin, OwnAppearance::Drawn(_)) && silent.is_empty());
+    for op in ["5 w", "[3] 0 d", "2 J"] {
+        let (found, notes) = ft(op, cl);
+        assert_eq!(found, twin, "{op}");
+        let notes: Vec<_> = notes.iter().map(|note| (note.code, note.text)).collect();
+        assert_eq!(notes, [(BY, super::OWN_FREETEXT_DA_LINE)], "{op}");
+    }
+    let (name, _) = ft("", "/Rotate /a");
+    assert!(matches!(name, OwnAppearance::Halted(..)), "{name:?}");
+    for turn in ["45.5", "90.5"] {
+        assert_eq!(ft("", &format!("/Rotate {turn}")).0, name, "{turn}");
     }
     // `le1_pl`: one `/LE` name as `[name /None]`, its note.
     let pl = "/Subtype /PolyLine /C [1 0 0] /Border [0 0 3] /Vertices [50 50 100 150 150 50] /IC [0 0 1]";
@@ -1195,9 +1332,9 @@ fn own_geometry_is_the_twin_content() {
         panic!("wd_kid_ft: drawn");
     };
     assert_eq!(kid.pieces, twin.pieces, "wd_kid_ft");
-    // T5 of brief S1-308 P1, D7 (measure `s308_wd`): under a `/Parent` the `/MK` colours alone
-    // are drawn with any own `/FT` or none, with or without an own `/T`; without a `/Parent` a
-    // widget needs both. Catches the gate of the widget too narrow or too wide.
+    // Under a `/Parent` the `/MK` colours alone are drawn with any own `/FT` or none, with or
+    // without an own `/T`; without a `/Parent` a widget needs both. Catches the gate of the
+    // widget too narrow or too wide.
     let mk = "/Subtype /Widget /MK << /BG [0 1 0] >>";
     let OwnAppearance::Drawn(twin) = own(&annot(&format!("{mk} /FT /Btn /T (f)"))) else {
         panic!("the twin: drawn");
@@ -1232,10 +1369,10 @@ fn own_geometry_is_the_twin_content() {
     }
 }
 
-/// T1, brief S1-179 P2, D6 (measures `s1179_p2`, `s1179_p2b`, generators
-/// `docs/tasks/S1-179/method/s1179_p2_gen.py`, `s1179_p2b_gen.py`): a key of a wrong type keeps
-/// the pieces of the twin dictionary gs draws equal to what it draws before the stop (two paths to
-/// one answer), then stops with the text of the subtype and the key; nothing before it: no piece.
+/// A key of a wrong type keeps the pieces of the twin dictionary gs draws equal to what it draws
+/// before the stop (two paths to one answer), then stops with the text of the subtype and the key;
+/// nothing before it: no piece.
+///
 #[test]
 fn a_wrong_key_stops_after_what_gs_drew() {
     let ft = "/Subtype /FreeText /Border [0 0 2] /DA (/Helv 12 Tf 0 0 1 rg)";
@@ -1323,6 +1460,279 @@ fn a_wrong_key_stops_after_what_gs_drew() {
         }
         assert_eq!(stop, super::OWN_STOP[index], "{name}: the text");
     }
+    // A key whose reference chain loops keeps the drawing of `twin` (empty: nothing), then stops
+    // with the text of the key. `%` is the value.
+    //
+    let quads = "/QuadPoints [50 120 150 120 50 80 150 80]";
+    let points = "/Vertices [50 50 150 60 100 150]";
+    let red = "/C [1 0 0]";
+    let ft = "/Subtype /FreeText /C [1 1 0]";
+    let da = "/DA (/Helv 12 Tf 0 0 1 rg)";
+    let callout = "/IT /FreeTextCallout /CL [10 10 40 40]";
+    let widget = "/Subtype /Widget /MK << /BG [0 1 0] /BC [1 0 0] >>";
+    let bare = "/Subtype /Widget /FT /Tx /T (f)";
+    for (key, body, twin) in [
+        (
+            "C",
+            "/Subtype /Square /IC [0 0 1] /C %".to_string(),
+            "/Subtype /Square /IC [0 0 1]".into(),
+        ),
+        (
+            "C",
+            format!("/Subtype /Polygon {points} /IC [0 0 1] /C %"),
+            format!("/Subtype /Polygon {points} /IC [0 0 1]"),
+        ),
+        (
+            "Contents",
+            format!("{ft} {da} /Border [0 0 2] /Contents %"),
+            format!("{ft} {da} /Border [0 0 2]"),
+        ),
+        (
+            "Rotate",
+            format!("{ft} {da} /Contents (Hy) /Rotate %"),
+            format!("{ft} {da}"),
+        ),
+        (
+            "LE",
+            format!("{ft} {da} /Contents (Hy) {callout} /LE %"),
+            format!("{ft} {da} {callout}"),
+        ),
+        (
+            "CL",
+            format!("{ft} {da} /Contents (Hy) /IT /FreeTextCallout /CL %"),
+            format!("{ft} {da}"),
+        ),
+        (
+            "BS",
+            format!("{ft} {da} /Contents (Hy) /BS %"),
+            format!("{ft} {da} /BS << /W 0 >>"),
+        ),
+        (
+            "DA",
+            format!("{ft} /Contents (Hy) /DA %"),
+            format!("{ft} {da} /BS << /W 0 >>"),
+        ),
+        (
+            "V",
+            format!("{widget} {da} /FT /Tx /T (f) /V %"),
+            format!("{widget} /FT /Tx /T (f)"),
+        ),
+        (
+            "DA",
+            format!("{widget} /FT /Tx /T (f) /V (Hy) /DA %"),
+            format!("{widget} /FT /Tx /T (f)"),
+        ),
+        (
+            "Q",
+            format!("{widget} {da} /FT /Tx /T (f) /V (Hy) /Q %"),
+            format!("{widget} /FT /Tx /T (f)"),
+        ),
+        (
+            "Ff",
+            format!("{widget} {da} /FT /Tx /T (f) /V (Hy) /Ff %"),
+            format!("{widget} /FT /Tx /T (f)"),
+        ),
+        (
+            "Parent",
+            format!("{widget} {da} /FT /Tx /T (f) /V (Hy) /Parent %"),
+            format!("{widget} /FT /Tx /T (f)"),
+        ),
+        (
+            "BC",
+            format!("{bare} /V (Hy) {da} /MK << /BG [0 1 0] /BC % >>"),
+            format!("{bare} /MK << /BG [0 1 0] >>"),
+        ),
+        (
+            "Contents",
+            format!("{pp} /T (Me) /Contents %"),
+            format!("{pp} /Contents 5"),
+        ),
+        (
+            "T",
+            format!("{pp} /Contents (Note) /T %"),
+            format!("{pp} /Contents (Note)"),
+        ),
+        (
+            "LE",
+            format!("/Subtype /PolyLine {points} /IC [0 0 1] /LE %"),
+            format!("/Subtype /PolyLine {points}"),
+        ),
+        ("IC", format!("/Subtype /Square {red} /IC %"), String::new()),
+        ("BS", format!("/Subtype /Circle {red} /BS %"), String::new()),
+        (
+            "W",
+            format!("/Subtype /Square {red} /BS << /W % >>"),
+            String::new(),
+        ),
+        (
+            "S",
+            format!("/Subtype /Square {red} /BS << /S % >>"),
+            String::new(),
+        ),
+        (
+            "D",
+            format!("/Subtype /Square {red} /BS << /S /D /D % >>"),
+            String::new(),
+        ),
+        (
+            "Border",
+            format!("/Subtype /Square {red} /Border %"),
+            String::new(),
+        ),
+        ("RD", format!("/Subtype /Square {red} /RD %"), String::new()),
+        ("L", format!("/Subtype /Line {red} /L %"), String::new()),
+        (
+            "W",
+            format!("/Subtype /Line {red} /BS << /W % >>"),
+            String::new(),
+        ),
+        ("LE", format!("/Subtype /Line {red} /LE %"), String::new()),
+        (
+            "Vertices",
+            format!("/Subtype /PolyLine {red} /Path [[50 50] [100 150]] /Vertices %"),
+            String::new(),
+        ),
+        (
+            "Path",
+            format!("/Subtype /PolyLine {red} {points} /Path %"),
+            String::new(),
+        ),
+        (
+            "C",
+            format!("/Subtype /PolyLine {points} /C %"),
+            String::new(),
+        ),
+        (
+            "Vertices",
+            format!("/Subtype /Polygon {red} /Vertices %"),
+            String::new(),
+        ),
+        (
+            "InkList",
+            format!("/Subtype /Ink {red} /InkList %"),
+            String::new(),
+        ),
+        (
+            "QuadPoints",
+            format!("/Subtype /Underline {red} /QuadPoints %"),
+            String::new(),
+        ),
+        (
+            "C",
+            format!("/Subtype /Highlight {quads} /C %"),
+            String::new(),
+        ),
+        (
+            "C",
+            format!("{} {da} /C %", "/Subtype /FreeText"),
+            String::new(),
+        ),
+        ("RD", format!("{ft} {da} /RD %"), String::new()),
+        (
+            "FT",
+            format!("{} /T (f) {da} /V (Hy) /FT %", widget),
+            String::new(),
+        ),
+        (
+            "T",
+            format!("{} /FT /Tx {da} /V (Hy) /T %", widget),
+            String::new(),
+        ),
+        ("MK", format!("{bare} /V (Hy) {da} /MK %"), String::new()),
+        (
+            "BG",
+            format!("{bare} /V (Hy) {da} /MK << /BC [1 0 0] /BG % >>"),
+            String::new(),
+        ),
+        ("C", format!("{pp} /C %"), String::new()),
+        ("Open", "/Subtype /Popup /Open %".into(), String::new()),
+        ("Parent", format!("{pp} /T (Me) /Parent %"), String::new()),
+        (
+            "Name",
+            format!("/Subtype /Stamp {red} /Name %"),
+            String::new(),
+        ),
+    ] {
+        let (found, notes) = own_noted(&annot(&body.replace('%', "5 0 R")));
+        let OwnAppearance::Halted(drawing, stop) = found else {
+            panic!("{body}: drawn, then a stop: {found:?}");
+        };
+        let twin = match (!twin.is_empty()).then(|| own(&annot(&twin))) {
+            None => Vec::new(),
+            Some(OwnAppearance::Drawn(twin) | OwnAppearance::Halted(twin, _)) => twin.pieces,
+            other => panic!("{body}: the twin {other:?}"),
+        };
+        let text = OWN_LOOP.iter().find(|(name, _)| *name == key);
+        assert_eq!(drawing.pieces, twin, "{body}");
+        assert_eq!(
+            (Some(stop), notes),
+            (text.map(|(_, text)| *text), Vec::new()),
+            "{body}"
+        );
+    }
+    // Drawn as `twin`, with a note and no stop.
+    let line = "/Subtype /Line /C [1 0 0] /L [50 50 150 150]";
+    for (body, twin, index) in [
+        (
+            format!("{line} /LE [/Square /Diamond] /IC %"),
+            line.to_string(),
+            0,
+        ),
+        (
+            format!("/Subtype /PolyLine {points} /LE [/Square /Diamond] /IC %"),
+            format!("/Subtype /PolyLine {points}"),
+            0,
+        ),
+        (
+            format!("{ft} {da} /Contents (Hy) {callout} /LE /Square /IC %"),
+            format!("{ft} {da} /Contents (Hy) {callout}"),
+            0,
+        ),
+        (
+            format!("/Subtype /Square {red} /IT %"),
+            format!("/Subtype /Square {red}"),
+            1,
+        ),
+        (
+            format!("{ft} {da} /CL [10 10 40 40] /IT %"),
+            format!("{ft} {da} /CL [10 10 40 40]"),
+            1,
+        ),
+        (
+            format!("/Subtype /Ink {red} /InkList [[50 50 100 150]] /Path %"),
+            format!("/Subtype /Ink {red} /InkList [[50 50 100 150]]"),
+            2,
+        ),
+        (
+            format!("{line} /BS << /W 3 >> /Border %"),
+            format!("{line} /BS << /W 3 >>"),
+            3,
+        ),
+    ] {
+        let (found, notes) = own_noted(&annot(&body.replace('%', "5 0 R")));
+        assert_eq!(found, own(&annot(&twin)), "{body}");
+        assert!(
+            matches!(found, OwnAppearance::Drawn(_)),
+            "{body}: {found:?}"
+        );
+        assert_eq!(
+            notes
+                .iter()
+                .map(|note| (note.code, note.text))
+                .collect::<Vec<_>>(),
+            [(REP, OWN_LOOP_DRAWN[index])],
+            "{body}"
+        );
+    }
+    // Outside the table, a second loop, one beside another stop: not drawn here, no error.
+    for body in [
+        format!("/Subtype /Polygon {points} {red} /BS 5 0 R"),
+        format!("/Subtype /Square {red} /BS 5 0 R /RD 5 0 R"),
+        format!("{ft} {da} /Contents 5 /Rotate 5 0 R"),
+        format!("{widget} {da} /T (f) /V (Hy) /Parent << >> /FT 5 0 R"),
+    ] {
+        assert_eq!(own(&annot(&body)), OwnAppearance::Other, "{body}");
+    }
     // `pp_page_arr`: the page `/Contents` an array, as a stream (A65).
     let OwnAppearance::Halted(drawing, stop) = own_with(
         "<< /Type /Annot /Subtype /Popup /Open true /P 6 0 R /Rect [40 40 160 160] /F 4 >>",
@@ -1343,12 +1753,269 @@ fn a_wrong_key_stops_after_what_gs_drew() {
     );
 }
 
-/// T8 of brief S1-308 P1 (D14; measures `s308_kinds`, `s308k_both`): a `/ca` that refers to itself,
-/// alone or beside a `/CA` that is null or loops too, ends the drawing where gs needs the opacity, a
-/// `Line` with filled endings at its line; a kind without a fill is drawn whole, then stops; a
-/// `Highlight` is drawn and does not stop. The pieces are those of the twin dictionary (two paths to
-/// one answer). A broken object that does not loop is not drawn here. Catches the classes of D14
-/// mixed up and every broken object taken for a loop.
+/// Every stroke of these kinds under `/CA`, 1 without it, every fill and text under `/ca`, without
+/// it `/CA`; the painting operators are those of the drawing without the keys, `B` as a fill and a
+/// stroke; opacities of 1 change no byte. The note stands where one below 1 is used. Catches one
+/// value for both, `/ca` alone on a stroke, a painting operator lost or added by the split.
+///
+#[test]
+fn opacity_of_strokes_and_fills() {
+    let quads = "/C [1 0 0] /QuadPoints [50 120 150 120 50 80 150 80]";
+    let da = "/DA (/Helv 12 Tf 0 0 1 rg)";
+    // The painting operators of a piece: strokes, fills.
+    let paints = |piece: &OwnPiece| match &piece.kind {
+        OwnKind::Plain => {
+            let count = |ops: &[&str]| {
+                let words = piece.text.split_ascii_whitespace();
+                words.filter(|word| ops.contains(word)).count()
+            };
+            (count(&["S", "B"]), count(&["f", "B"]))
+        }
+        _ => (0, 1),
+    };
+    for body in [
+        format!("/Subtype /Underline {quads}"),
+        format!("/Subtype /StrikeOut {quads}"),
+        format!("/Subtype /Squiggly {quads}"),
+        "/Subtype /Text".to_string(),
+        format!("/Subtype /Widget /FT /Tx /T (f) /V (Hy) {da} /MK << /BG [0 1 0] /BC [1 0 0] >>"),
+        "/Subtype /PolyLine /C [1 0 0] /IC [0 0 1] /Vertices [50 50 150 60 100 150] \
+         /LE [/Square /ClosedArrow]"
+            .to_string(),
+        format!(
+            "/Subtype /FreeText /C [1 1 0] {da} /Contents (Hy) /IT /FreeTextCallout \
+             /CL [10 10 40 40] /LE /Diamond /IC [0 0 1]"
+        ),
+    ] {
+        let read = |keys: &str| {
+            let annot = format!("<< /Type /Annot {body} {keys} /Rect [40 40 160 160] /F 4 >>");
+            match own_noted(&annot) {
+                (OwnAppearance::Drawn(drawing), notes) => (
+                    drawing.pieces,
+                    notes.iter().any(|note| note.text == OWN_OPACITY),
+                ),
+                other => panic!("{body} {keys}: {other:?}"),
+            }
+        };
+        let total = |pieces: &[OwnPiece]| {
+            let each = pieces.iter().map(paints);
+            each.fold((0, 0), |sum, one| (sum.0 + one.0, sum.1 + one.1))
+        };
+        let (plain, noted) = read("");
+        assert!(!noted, "{body}");
+        assert_eq!(read("/CA 1 /ca 1"), (plain.clone(), false), "{body}");
+        for (keys, stroke, fill) in [
+            ("/CA 0.5", Some(0.5), Some(0.5)),
+            ("/ca 0.5", None, Some(0.5)),
+            ("/CA 0.5 /ca 0.8", Some(0.5), Some(0.8)),
+            ("/CA 0.5 /ca 1", Some(0.5), None),
+        ] {
+            let (pieces, noted) = read(keys);
+            for piece in &pieces {
+                let expected = match paints(piece) {
+                    (0, _) => fill,
+                    (_, 0) => stroke,
+                    _ => panic!("{body} {keys}: not split: {piece:?}"),
+                };
+                assert_eq!(piece.opacity, expected, "{body} {keys}: {piece:?}");
+            }
+            let used = total(&plain);
+            assert_eq!(total(&pieces), used, "{body} {keys}");
+            let faded = (used.0 > 0 && stroke.is_some()) || (used.1 > 0 && fill.is_some());
+            assert_eq!(noted, faded, "{body} {keys}");
+        }
+    }
+}
+
+/// A key that is null or refers to a missing object gives the drawing without the key, and the
+/// departure note where gs ends the annotation at it. Catches a reader that still stops at a
+/// null, a test of raw presence, a note on an equal picture.
+///
+#[test]
+fn a_null_key_is_an_absent_one() {
+    let red = "/C [1 0 0]";
+    let fill = "/Subtype /Square /IC [0 0 1]";
+    let points = "/Vertices [50 50 150 60 100 150]";
+    let path = "/Path [[50 50] [100 150] [150 50]]";
+    let list = "/InkList [[50 50 100 150]]";
+    let quads = "/QuadPoints [50 120 150 120 50 80 150 80]";
+    let endings = "/LE [/Square /Diamond]";
+    let square = format!("/Subtype /Square {red}");
+    let line = format!("/Subtype /Line {red} /L [50 50 150 150]");
+    let poly = format!("/Subtype /PolyLine {red}");
+    let ink = format!("/Subtype /Ink {red}");
+    let ft = "/Subtype /FreeText /DA (/Helv 12 Tf 0 0 1 rg) /Contents (Hy)";
+    let called = format!("{ft} /IT /FreeTextCallout /CL [10 10 40 40]");
+    let da = "/DA (/Helv 12 Tf 0 0 1 rg)";
+    let wd = "/Subtype /Widget /FT /Tx /T (f)";
+    let mk = "/MK << /BG [0 1 0] /BC [1 0 0] >>";
+    let pp = "/Subtype /Popup /Open true";
+    // The annotation, the key with `%` for its value, the key where it is absent, the note.
+    let rows: Vec<(String, &str, &str, bool)> = vec![
+        (
+            "/Subtype /Square /IC [0 0 1]".to_string(),
+            "/C %",
+            "",
+            false,
+        ),
+        (square.clone(), "/IC %", "", true),
+        (square.clone(), "/BS %", "", true),
+        (square.clone(), "/BS << /W % >>", "/BS << >>", true),
+        (square.clone(), "/BS << /S % >>", "/BS << >>", true),
+        (
+            square.clone(),
+            "/BS << /S /D /D % >>",
+            "/BS << /S /D >>",
+            true,
+        ),
+        (square.clone(), "/Border %", "", true),
+        (format!("{square} /BS << /W 3 >>"), "/Border %", "", true),
+        (
+            format!("/Subtype /Polygon {red} {points} /BS << /W 3 >>"),
+            "/Border %",
+            "",
+            true,
+        ),
+        (format!("{line} /BS << /W 3 >>"), "/Border %", "", true),
+        (
+            format!("{poly} {points} /BS << /W 3 >>"),
+            "/Border %",
+            "",
+            true,
+        ),
+        (format!("{ft} /BS << /W 3 >>"), "/Border %", "", true),
+        (
+            format!("{ink} {list} /BS << /W 3 >>"),
+            "/Border %",
+            "",
+            false,
+        ),
+        // A fill alone has no border to read.
+        (
+            format!("{fill} /C [] /BS << /W 3 >>"),
+            "/Border %",
+            "",
+            false,
+        ),
+        (fill.into(), "/BS << /W % >>", "/BS << >>", false),
+        (square.clone(), "/RD %", "", true),
+        (square.clone(), "/IT %", "", false),
+        (format!("/Subtype /Underline {quads}"), "/C %", "", false),
+        (format!("/Subtype /Highlight {quads}"), "/C %", "", false),
+        (
+            format!("/Subtype /Underline {red}"),
+            "/QuadPoints %",
+            "",
+            false,
+        ),
+        (
+            "/Subtype /Line /L [50 50 150 150]".to_string(),
+            "/C %",
+            "",
+            true,
+        ),
+        (format!("/Subtype /Line {red}"), "/L %", "", true),
+        (format!("{line} {endings}"), "/IC %", "", true),
+        (format!("{line} /IC [0 0 1]"), "/LE %", "", true),
+        (line.clone(), "/BS %", "", true),
+        (format!("{poly} {points}"), "/Path %", "", true),
+        (format!("{poly} {path}"), "/Vertices %", "", true),
+        (format!("{poly} {points}"), "/LE %", "", false),
+        (format!("{poly} {points} {endings}"), "/IC %", "", true),
+        (format!("/Subtype /Polygon {red}"), "/Vertices %", "", false),
+        (
+            format!("/Subtype /Polygon {red} {path}"),
+            "/Vertices %",
+            "",
+            false,
+        ),
+        (format!("{ink} {list}"), "/Path %", "", false),
+        (format!("{ink} {list}"), "/BS %", "", false),
+        (
+            format!("{ink} /BS << /W 3 >> {path}"),
+            "/InkList %",
+            "",
+            true,
+        ),
+        (format!("/Subtype /Ink {list}"), "/C %", "", false),
+        ("/Subtype /Text".into(), "/C % /Name %", "", false),
+        (format!("/Subtype /Stamp {red}"), "/Name %", "", false),
+        (ft.into(), "/C %", "", true),
+        (
+            "/Subtype /FreeText /C [1 1 0] /Contents (Hy)".into(),
+            "/DA %",
+            "",
+            true,
+        ),
+        (
+            "/Subtype /FreeText /C [1 1 0]".into(),
+            "/Contents %",
+            "",
+            false,
+        ),
+        (ft.into(), "/RD %", "", true),
+        (ft.into(), "/Rotate %", "", true),
+        (ft.into(), "/CL %", "", true),
+        (ft.into(), "/Q %", "", false),
+        (format!("{ft} /CL [10 10 40 40]"), "/IT %", "", false),
+        (called.clone(), "/LE %", "", true),
+        (format!("{called} /LE /Square"), "/IC %", "", true),
+        (format!("{wd} {da} {mk}"), "/V %", "", false),
+        (format!("{wd} {da} /V (Hy)"), "/MK %", "", true),
+        (
+            format!("{wd} {da} /V (Hy)"),
+            "/MK << /BC [1 0 0] /BG % >>",
+            "/MK << /BC [1 0 0] >>",
+            true,
+        ),
+        (
+            format!("{wd} {da} /V (Hy)"),
+            "/MK << /BG [1 0 0] /BC % >>",
+            "/MK << /BG [1 0 0] >>",
+            true,
+        ),
+        (format!("{wd} /V (Hy) {mk}"), "/DA %", "", true),
+        (format!("{wd} {da} /V (Hy) {mk}"), "/Q %", "", true),
+        (format!("{wd} {da} /V (Hy) {mk}"), "/Ff %", "", true),
+        (format!("{wd} {da} /V (Hy) {mk}"), "/Parent %", "", true),
+        (format!("{pp} /T (Me)"), "/Contents %", "", true),
+        (format!("{pp} /Contents (Hy)"), "/T %", "", false),
+        (format!("{pp} /T (Me)"), "/Parent %", "", true),
+        (format!("{pp} /T (Me)"), "/C %", "", true),
+    ];
+    let annot = |body: &str| format!("<< /Type /Annot {body} /Rect [40 40 160 160] /F 4 >>");
+    for (body, key, absent, noted) in rows {
+        let without = own_noted(&annot(&format!("{body} {absent}")));
+        assert_eq!(without.1, [], "{body} {absent}");
+        let expected = if noted {
+            vec![(BY, OWN_NULL_KEY)]
+        } else {
+            Vec::new()
+        };
+        for value in ["null", "99 0 R"] {
+            let (found, notes) = own_noted(&annot(&format!("{body} {}", key.replace('%', value))));
+            assert_eq!(found, without.0, "{body} {key} {value}");
+            let notes: Vec<_> = notes.iter().map(|note| (note.code, note.text)).collect();
+            assert_eq!(notes, expected, "{body} {key} {value}");
+        }
+    }
+    // D2 (`nk_sq_item`): a null item is no number, a colour of a wrong form.
+    for item in ["null", "99 0 R"] {
+        let found = own(&annot(&format!("/Subtype /Square /C [1 {item} 0]")));
+        assert_eq!(found, own(&annot("/Subtype /Square /C [1 /a 0]")), "{item}");
+        assert!(
+            matches!(found, OwnAppearance::Halted(..)),
+            "{item}: {found:?}"
+        );
+    }
+}
+
+/// A `/ca` that refers to itself, alone or beside a `/CA` that is null or loops too, ends the
+/// drawing where gs needs the opacity, a `Line` with filled endings at its line; a kind without a
+/// fill is drawn whole, then stops; a `Highlight` is drawn and does not stop. The pieces are those
+/// of the twin dictionary (two paths to one answer). A broken object that does not loop is not
+/// drawn here. Catches the classes of D14 mixed up and every broken object taken for a loop.
+///
 #[test]
 fn a_looping_opacity_stops_by_the_kind() {
     let line = "/Subtype /Line /C [1 0 0] /L [50 50 150 150] /IC [0 0 1]";
@@ -1389,9 +2056,9 @@ fn a_looping_opacity_stops_by_the_kind() {
     assert!(matches!(broken, OwnAppearance::Other), "{broken:?}");
 }
 
-/// T1, P2 E10 (A51, A52; measure `s1171_p2_twins`, `hl_*`): one grouped piece per quadrilateral,
-/// its text the twin's form XObject content, the arcs cut at every multiple of 90°, the group bbox
-/// the twin's, composited Normal for the first and Multiply for every later one.
+/// One grouped piece per quadrilateral, its text the twin's form XObject content, the arcs cut at
+/// every multiple of 90°, the group bbox the twin's, composited Normal for the first and Multiply
+/// for every later one.
 #[test]
 fn highlight_is_one_group_per_quadrilateral() {
     let hl_c = "0 0 1 0 k 150 120 m 153.282817 113.844719 155 106.975985 155 100 c 155 93.024015 153.282817 86.155281 150 80 c 50 80 l 46.717183 86.155281 45 93.024015 45 100 c 45 106.975985 46.717183 113.844719 50 120 c h f";
@@ -1525,6 +2192,7 @@ fn shown(
         font,
         size,
         color: (!color.is_empty()).then(|| color.to_vec()),
+        space: None,
         state: Vec::new(),
         prefix: prefix.to_string(),
         layout,
@@ -1532,10 +2200,10 @@ fn shown(
     }
 }
 
-/// T1, P2 E4–E9 (measure `s1171_p2_twins`): the plain pieces of each text case are the twin's
-/// content before its text, and each text piece has the font source, size, colour, kept
-/// operators, prefix and layout of the twin's text object; the `/CL` without `/IT` draws no
-/// callout; the `/LE` array and a wrong callout `/IC` give their notes.
+/// The plain pieces of each text case are the twin's content before its text, and each text
+/// piece has the font source, size, colour, kept operators, prefix and layout of the twin's
+/// text object; the `/CL` without `/IT` draws no callout; the `/LE` array and a wrong callout
+/// `/IC` give their notes.
 #[test]
 fn text_pieces_are_the_twin_layout() {
     let helv = || OwnTextFont::Da {
@@ -1604,8 +2272,9 @@ fn text_pieces_are_the_twin_layout() {
     };
     enum Is {
         Plain(String),
-        Text(OwnText, Option<f64>),
+        Text(Box<OwnText>, Option<f64>),
     }
+    let text_of = |text: OwnText, opacity: Option<f64>| Is::Text(Box::new(text), opacity);
     let plain = |text: &str| Is::Plain(text.to_string());
     type TextRow = (
         &'static str,
@@ -1619,7 +2288,7 @@ fn text_pieces_are_the_twin_layout() {
             "ft_text_ca",
             format!("{ft}/Contents (Hy\\rAB) /Border [0 0 0] /CA 0.5"),
             "",
-            vec![Is::Text(shown(helv(), 12.0, &blue, "", field(42.0, 42.0, 158.0, 158.0), b"Hy\rAB"), Some(0.5))],
+            vec![text_of(shown(helv(), 12.0, &blue, "", field(42.0, 42.0, 158.0, 158.0), b"Hy\rAB"), Some(0.5))],
             Some((READ, OWN_FREETEXT)),
         ),
         (
@@ -1628,8 +2297,18 @@ fn text_pieces_are_the_twin_layout() {
             "/Rect [40 40 160 60]",
             vec![
                 plain("1 1 0 rg 40 40 120 20 re f"),
-                Is::Text(shown(helv(), 12.0, &[1.0, 1.0, 0.0], "", field(42.0, 42.0, 158.0, 58.0), b"L1\rL2"), None),
+                text_of(shown(helv(), 12.0, &[1.0, 1.0, 0.0], "", field(42.0, 42.0, 158.0, 58.0), b"L1\rL2"), None),
             ],
+            Some((READ, OWN_FREETEXT)),
+        ),
+        (
+            "sh_neg_ft",
+            "/Subtype /FreeText /DA (/Helv -20 Tf 0 0 1 rg) /Contents (Hy) /Border [0 0 0]".into(),
+            "",
+            vec![text_of(
+                shown(helv(), -20.0, &blue, "", field(42.0, 42.0, 158.0, 158.0), b"Hy"),
+                None,
+            )],
             Some((READ, OWN_FREETEXT)),
         ),
         (
@@ -1645,7 +2324,7 @@ fn text_pieces_are_the_twin_layout() {
             "",
             vec![
                 plain(border2),
-                Is::Text(shown(helv(), 12.0, &blue, "0 1 -1 0 0 0 cm", field(40.0, -160.0, 160.0, -40.0), b"Hy"), None),
+                text_of(shown(helv(), 12.0, &blue, "0 1 -1 0 0 0 cm", field(40.0, -160.0, 160.0, -40.0), b"Hy"), None),
             ],
             Some((READ, OWN_FREETEXT)),
         ),
@@ -1653,21 +2332,21 @@ fn text_pieces_are_the_twin_layout() {
             "ft_rot180",
             format!("{ft}/Contents (Hy) /Border [0 0 0] /Rotate 180"),
             "",
-            vec![Is::Text(shown(helv(), 12.0, &blue, "-1 0 0 -1 0 0 cm", field(-160.0, -160.0, -40.0, -40.0), b"Hy"), None)],
+            vec![text_of(shown(helv(), 12.0, &blue, "-1 0 0 -1 0 0 cm", field(-160.0, -160.0, -40.0, -40.0), b"Hy"), None)],
             Some((READ, OWN_FREETEXT)),
         ),
         (
             "ft_rot270",
             format!("{ft}/Contents (Hy) /Border [0 0 0] /Rotate 270"),
             "",
-            vec![Is::Text(shown(helv(), 12.0, &blue, "0 -1 1 0 0 0 cm", field(-160.0, 40.0, -40.0, 160.0), b"Hy"), None)],
+            vec![text_of(shown(helv(), 12.0, &blue, "0 -1 1 0 0 0 cm", field(-160.0, 40.0, -40.0, 160.0), b"Hy"), None)],
             Some((READ, OWN_FREETEXT)),
         ),
         (
             "ft_rot45",
             format!("{ft}/Contents (Hy) /Border [0 0 0] /Rotate 45"),
             "",
-            vec![Is::Text(shown(helv(), 12.0, &blue, "", field(42.0, 42.0, 158.0, 158.0), b"Hy"), None)],
+            vec![text_of(shown(helv(), 12.0, &blue, "", field(42.0, 42.0, 158.0, 158.0), b"Hy"), None)],
             Some((READ, OWN_FREETEXT)),
         ),
         (
@@ -1676,7 +2355,7 @@ fn text_pieces_are_the_twin_layout() {
             "/Rect [100 60 180 140]",
             vec![
                 plain(&format!("0 0 1 RG 2 w 101 61 78 78 re S {arrow}")),
-                Is::Text(cl_text.clone(), None),
+                text_of(cl_text.clone(), None),
             ],
             Some((READ, OWN_FREETEXT)),
         ),
@@ -1686,7 +2365,7 @@ fn text_pieces_are_the_twin_layout() {
             "/Rect [100 60 180 140]",
             vec![
                 plain(&format!("0 0 1 RG 2 w 101 61 78 78 re S {arrow}")),
-                Is::Text(cl_text.clone(), None),
+                text_of(cl_text.clone(), None),
             ],
             Some((READ, super::OWN_FREETEXT_LE)),
         ),
@@ -1696,7 +2375,7 @@ fn text_pieces_are_the_twin_layout() {
             "/Rect [100 60 180 140]",
             vec![
                 plain("0 0 1 RG 2 w 101 61 78 78 re S 1 w 10 10 m 100 100 l S q 1 0 0 1 10 10 cm -0.707107 -0.707107 0.707107 -0.707107 0 0 cm 2 w -6 -4 m -0.833333 0 l -6 4 l S Q"),
-                Is::Text(cl_text.clone(), None),
+                text_of(cl_text.clone(), None),
             ],
             Some((READ, OWN_FREETEXT)),
         ),
@@ -1706,7 +2385,7 @@ fn text_pieces_are_the_twin_layout() {
             "/Rect [100 60 180 140]",
             vec![
                 plain("0 0 1 RG [4 2] 0 d 2 w 101 61 78 78 re S [] 0 d 1 w 10 10 m 100 100 l S q 1 0 0 1 10 10 cm -0.707107 -0.707107 0.707107 -0.707107 0 0 cm [4 2] 0 d 2 w -12 -8 m -1.666667 0 l -12 8 l S Q"),
-                Is::Text(cl_text.clone(), None),
+                text_of(cl_text.clone(), None),
             ],
             Some((READ, OWN_FREETEXT)),
         ),
@@ -1716,7 +2395,7 @@ fn text_pieces_are_the_twin_layout() {
             "/Rect [100 60 180 140]",
             vec![
                 plain("0 0 1 RG 2 w 101 61 78 78 re S 1 w 10 10 m 30 100 l 100 100 l S q 1 0 0 1 10 10 cm -0.21693 -0.976187 0.976187 -0.21693 0 0 cm 2 w Q"),
-                Is::Text(cl_text.clone(), None),
+                text_of(cl_text.clone(), None),
             ],
             Some((READ, super::OWN_FREETEXT_IC)),
         ),
@@ -1725,28 +2404,28 @@ fn text_pieces_are_the_twin_layout() {
             "ft_cl_noit",
             format!("{ft}/Contents (Hy) /Border [0 0 2] /CL [10 10 100 100] /LE /OpenArrow"),
             "/Rect [100 60 180 140]",
-            vec![plain("0 0 1 RG 2 w 101 61 78 78 re S"), Is::Text(cl_text.clone(), None)],
+            vec![plain("0 0 1 RG 2 w 101 61 78 78 re S"), text_of(cl_text.clone(), None)],
             Some((READ, OWN_FREETEXT)),
         ),
         (
             "pp_own",
             "/Subtype /Popup /Open true /Contents (Own text) /T (Me) /C [1 0 0]".into(),
             "",
-            vec![plain(window), Is::Text(pp_text(b"Own text"), None), plain(&bar("1 0 0")), Is::Text(title.clone(), None)],
+            vec![plain(window), text_of(pp_text(b"Own text"), None), plain(&bar("1 0 0")), text_of(title.clone(), None)],
             None,
         ),
         (
             "pp_noc",
             "/Subtype /Popup /Open true /Contents (Own text) /T (Me)".into(),
             "",
-            vec![plain(window), Is::Text(pp_text(b"Own text"), None), plain(&bar("1 1 0")), Is::Text(title.clone(), None)],
+            vec![plain(window), text_of(pp_text(b"Own text"), None), plain(&bar("1 1 0")), text_of(title.clone(), None)],
             None,
         ),
         (
             "pp_parent",
             "/Subtype /Popup /Open true /Parent << /Type /Annot /Subtype /Text /Rect [10 10 30 30] /C [0 0 1] /Contents (Parent text) /T (Me) >> /Contents (Own) /T (No) /C [1 0 0]".into(),
             "",
-            vec![plain(window), Is::Text(pp_text(b"Parent text"), None), plain(&bar("0 0 1")), Is::Text(title.clone(), None)],
+            vec![plain(window), text_of(pp_text(b"Parent text"), None), plain(&bar("0 0 1")), text_of(title.clone(), None)],
             None,
         ),
         (
@@ -1755,7 +2434,7 @@ fn text_pieces_are_the_twin_layout() {
             "/Rect [5 75 195 125]",
             vec![
                 plain(&frames(&stamp(100.0, 100.0, 1.0), "0.937255 0.25098 0.137255")),
-                Is::Text(caption(&stamp(100.0, 100.0, 1.0), 30.0, red, 13.0, b"DRAFT"), None),
+                text_of(caption(&stamp(100.0, 100.0, 1.0), 30.0, red, 13.0, b"DRAFT"), None),
             ],
             Some((REP, super::OWN_STAMP)),
         ),
@@ -1765,8 +2444,8 @@ fn text_pieces_are_the_twin_layout() {
             "/Rect [5 75 195 125]",
             vec![
                 plain(&frames(&stamp(100.0, 100.0, 1.0), "0.184314 0.682353 0.286275")),
-                Is::Text(caption(&stamp(100.0, 100.0, 1.0), 18.0, [47.0 / 255.0, 174.0 / 255.0, 73.0 / 255.0], 26.0, b"FOR PUBLIC"), None),
-                Is::Text(caption(&stamp(100.0, 100.0, 1.0), 18.0, [47.0 / 255.0, 174.0 / 255.0, 73.0 / 255.0], 8.5, b"RELEASE"), None),
+                text_of(caption(&stamp(100.0, 100.0, 1.0), 18.0, [47.0 / 255.0, 174.0 / 255.0, 73.0 / 255.0], 26.0, b"FOR PUBLIC"), None),
+                text_of(caption(&stamp(100.0, 100.0, 1.0), 18.0, [47.0 / 255.0, 174.0 / 255.0, 73.0 / 255.0], 8.5, b"RELEASE"), None),
             ],
             Some((REP, super::OWN_STAMP)),
         ),
@@ -1776,7 +2455,7 @@ fn text_pieces_are_the_twin_layout() {
             "/Rect [20 30 115 55]",
             vec![
                 plain(&frames(&stamp(67.5, 42.5, 0.5), "0.937255 0.25098 0.137255")),
-                Is::Text(caption(&stamp(67.5, 42.5, 0.5), 30.0, red, 13.0, b"DRAFT"), None),
+                text_of(caption(&stamp(67.5, 42.5, 0.5), 30.0, red, 13.0, b"DRAFT"), None),
             ],
             Some((REP, super::OWN_STAMP)),
         ),
@@ -1819,9 +2498,9 @@ fn text_pieces_are_the_twin_layout() {
     }
 }
 
-/// T1, P2 E7 (measure `s1171_p2_twins`, `wd_*`): the field piece after the `/MK` piece, and its
-/// text by [`super::OwnField::text`] with the `/DA`, `/Q`, `/Ff` the run completes; the rules of
-/// *not drawn here* the model decides.
+/// The field piece after the `/MK` piece, and its text by [`super::OwnField::text`] with the
+/// `/DA`, `/Q`, `/Ff` the run completes; the rules of *not drawn here* the model decides.
+///
 #[test]
 fn widget_text_is_the_twin_layout() {
     let OwnAppearance::Drawn(drawing) = own(
@@ -1902,7 +2581,7 @@ fn widget_text_is_the_twin_layout() {
             0,
             Some((12.0, vec![0.0, 0.0, 1.0], vec![(2.0, "Tz")], true)),
         ),
-        // 0.75 · the height 120: 90, an outline gauge of the map fonts (S1-179 P1, D3).
+        // 0.75 · the height 120: 90, an outline gauge of the map fonts.
         (
             "wd_tf0_small",
             "/Helv 0 Tf",
@@ -1910,7 +2589,7 @@ fn widget_text_is_the_twin_layout() {
             0,
             Some((90.0, vec![], vec![], false)),
         ),
-        // Brief S1-179 P2, D8: `TL`, `Ts`, `Tr` kept as `Tz`, `Tc`, `Tw` are.
+        // `TL`, `Ts`, `Tr` kept as `Tz`, `Tc`, `Tw` are.
         (
             "wd_tl",
             "/Helv 12 Tf 2 TL",
@@ -1918,7 +2597,13 @@ fn widget_text_is_the_twin_layout() {
             0,
             Some((12.0, vec![], vec![(2.0, "TL")], false)),
         ),
-        ("wd_neg", "/Helv -1 Tf", 0, 0, None),
+        (
+            "sh_neg_wd",
+            "/Helv -20 Tf",
+            0,
+            0,
+            Some((-20.0, vec![], vec![], false)),
+        ),
         ("wd_zero_real", "/Helv 0.0 Tf", 0, 0, None),
         ("wd_unknown", "/Helv 12 Tf foo", 0, 0, None),
     ] {
@@ -1934,6 +2619,7 @@ fn widget_text_is_the_twin_layout() {
             font: font(),
             size,
             color: (!color.is_empty()).then_some(color),
+            space: None,
             state,
             prefix: String::new(),
             layout: line(centred),
@@ -1941,8 +2627,8 @@ fn widget_text_is_the_twin_layout() {
         });
         assert_eq!(got, expected, "{name}");
     }
-    // Brief S1-179 P2, D8: `/Q 2` right-justified (`wd_q2`, T4 in `ifpdf-render`); no font of
-    // `/DA`, Helvetica 12 in its colour (`wd_da_notf_t`).
+    // `/Q 2` right-justified (`wd_q2`, T4 in `ifpdf-render`); no font of `/DA`, Helvetica 12
+    // in its colour (`wd_da_notf_t`).
     let field = super::OwnField {
         value: b"Hello Hy".to_vec(),
         da: None,
@@ -1968,9 +2654,9 @@ fn widget_text_is_the_twin_layout() {
         ),
         "wd_da_notf"
     );
-    // Brief S1-179 P2, D5 (`wd_ml`; `docs/research/29` §1.6.16): a multi-line field is the
-    // `FreeText` layout in `/Rect` minus 2 on each side. Comb, `w` and two `Tf`: T1 of P2 in
-    // `own_appearance_is_the_twin_content`.
+    // A multi-line field is the `FreeText` layout in `/Rect` minus 2 on each side. Comb, `w`
+    // and two `Tf`: T1 of P2 in `own_appearance_is_the_twin_content`.
+    //
     let multi = super::OwnField {
         value: b"Hello Hy".to_vec(),
         da: None,
@@ -1987,10 +2673,10 @@ fn widget_text_is_the_twin_layout() {
         },
         "wd_multiline"
     );
-    // `0 Tf`: 0.75 · the height (A59). S1-179 P1, D3: 90 at height 120 drawn (`wd_tf0_small`,
-    // the run checks the font); 49.5 at height 66, between the sizes drawn (coordinator decision
-    // P1 (1)), not; 22.5 at height 30. Above 97 pt, and a `Tz` other than 100 above 30 pt, not
-    // drawn here.
+    // `0 Tf`: 0.75 · the height (A59). 90 at height 120 drawn (`wd_tf0_small`, the run checks
+    // the font); 49.5 at height 66, between the sizes drawn, not; 22.5 at height 30. Above 97
+    // pt, and a `Tz` other than 100 above 30 pt, not drawn here.
+    //
     let field = |b: f64| super::OwnField {
         value: b"Hy".to_vec(),
         da: None,

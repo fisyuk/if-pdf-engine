@@ -1,4 +1,4 @@
-# СГ (бриф S1-21, A5): имя	dpi	sha256 входа	размер	хеш композита и sha256 альфы пути от пластин tiffsep при 4 × dpi. Пересчёт — только из эталонов gs.
+# СГ: имя	dpi	sha256 входа	размер	хеш композита и sha256 альфы пути от пластин tiffsep при 4 × dpi. Пересчёт — только из эталонов gs.
 СГ-rect_frac	72	71a30a33ae780fe158a5729c9cc362532d1ef0581578d8357b4730dff115e178	120x80	9a4c0784e1da5a437b173614e076dc23396e66c565026b709c45fd90b3cea5e7	9602e82a07e03ef60316a54ee775e7c13ad95d7e10a2b5d05c23453e0b53d937
 СГ-rect_frac	150	71a30a33ae780fe158a5729c9cc362532d1ef0581578d8357b4730dff115e178	250x167	a21d855c1ccff9b42d6f289e064f4d6960d779f4e16afc62351ce49b6f17a496	ceaaec0703e6ec4a9050fc588922407cd04cd9f13f0a61f5ec3941f8ad59e624
 СГ-rect_rot	72	576ef5c01de45c9d0fd14487cc37c124737684afca2f09cc5e2111d28788132e	120x80	e3d5db4504f94e66de948f7deb6534fbff362a359cb4533b5b5c117ca4756f15	b1c640a6c478d459bff257b41d22fcc6bbe8912dde66a19664cbec461f9e5433

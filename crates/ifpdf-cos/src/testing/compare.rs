@@ -1,5 +1,5 @@
-//! Comparing the write output with the input (brief S1-25, A3 (b)–(d), A4): shared by the tests
-//! `tests/save_*.rs` and the stand `save_stand`.
+//! Comparing the write output with the input: shared by the tests `tests/save_*.rs` and the
+//! stand `save_stand`.
 //!
 //! - (b) every live object of the input, except those allowed to be dropped, is in the output with
 //!   the same number and generation and the same value; for streams the dictionaries are equal

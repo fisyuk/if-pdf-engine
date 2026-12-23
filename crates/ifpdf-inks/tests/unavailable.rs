@@ -1,8 +1,8 @@
-//! Reference for replacing a spot ink with process (brief S1-43, R10, step 2.2): the render option
-//! `unavailable` — the ink is not on the device. Relations: an empty list — the plates as before
-//! byte for byte; Separation and DeviceN — as a twin where the same colour is painted in the
-//! alternate space; NChannel — by components with the R9 mixing. Comparison with gs `-dMaxSpots=0`
-//! — `method/gs_maxspots.py`; the dump test that fed it is deleted (S1-81-P5, audit B10).
+//! Reference for replacing a spot ink with process: the render option `unavailable` — the ink is
+//! not on the device. Relations: an empty list — the plates as before byte for byte; Separation
+//! and DeviceN — as a twin where the same colour is painted in the alternate space; NChannel — by
+//! components with the R9 mixing.
+//!
 #[path = "../../ifpdf-info/tests/common/mod.rs"]
 mod common;
 mod support;
@@ -12,8 +12,8 @@ use support::*;
 
 /// Background: Magenta 100 % without overprint.
 const BACK: &str = "0 1 0 0 k 0 0 100 100 re f\n";
-/// Tint 1 in the alternate: (0.8 0 0.4 0.2) — a zero Magenta over a background M 100 % (V1,
-/// reviewer M9).
+/// Tint 1 in the alternate: (0.8 0 0.4 0.2) — a zero Magenta over a background M 100 %.
+///
 const X: &str = "[/Separation /X /DeviceCMYK <</FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0.8 0 0.4 0.2] /N 1>>]";
 const Y: &str = "[/Separation /Y /DeviceCMYK <</FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0.3 0.9 0] /N 1>>]";
 const GS: &str = "/ExtGState <</OP <</OP true /op true /OPM 1>>>>";
@@ -209,11 +209,11 @@ fn nchannel_by_components() {
     assert_eq!(at("Magenta", 15, 70), 0);
 }
 
-/// T1 of S1-200 (D2): a `/Colorants` entry written as a name that the `/ColorSpace` resources hold
-/// (the render reads as gs reads, S1-198 D1) paints as that value written in the entry. (a): V4
-/// with the entries `/CX`, `/CY` holding X, Y; (b): an entry holding `[/Foo]`, no Separation, paints
-/// as that array written there (the whole alternate), never an error. With Y also off the device,
-/// `/P` reads both held values, each by its own key (diff review P1).
+/// A `/Colorants` entry written as a name that the `/ColorSpace` resources hold (the render reads
+/// as gs reads) paints as that value written in the entry. (a): V4 with the entries `/CX`, `/CY`
+/// holding X, Y; (b): an entry holding `[/Foo]`, no Separation, paints as that array written there
+/// (the whole alternate), never an error. With Y also off the device, `/P` reads both held values,
+/// each by its own key.
 #[test]
 fn held_colorant_name_reads_as_value() {
     let more = format!("/CX {X} /CY {Y}");
@@ -233,12 +233,12 @@ fn held_colorant_name_reads_as_value() {
     );
 }
 
-/// The plate threshold for shadings — our renderer against ours (diff review of part 2, B-M5: the
-/// reviewer's measurement — up to 3–4 levels); the threshold 13 of the 'smooth colour' class
-/// (S1-19, decision 2026-11-28) is for comparison with gs, here it would miss a sampling error.
+/// The plate threshold for shadings — our renderer against ours; the threshold 13 of the 'smooth
+/// colour' class is for comparison with gs, here it would miss a sampling error.
+///
 const SMOOTH: u8 = 4;
 
-/// An axial shading over the whole page (cause A G1, `method/g1_causes.py syn` `a_nchannel`).
+/// An axial shading over the whole page (cause A G1).
 fn axial_page(space: &str, function: &str) -> Page {
     page(
         "q 0 0 100 100 re W n /Sh sh Q",

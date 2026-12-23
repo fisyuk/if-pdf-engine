@@ -1,4 +1,4 @@
-"""Subsetting of Noto Sans CJK and measuring the delivery size (brief S1-41).
+"""Subsetting of Noto Sans CJK and measuring the delivery size.
 
 A preparation tool, not a dependency of the product: fontTools (MIT) from a separate venv,
 compression — zlib (stdlib) and the external zstd, brotli, xz.
@@ -7,7 +7,7 @@ Run: <venv>/bin/python -I subset.py SRC.otf SETS_DIR OUT_DIR VARIANT...
 VARIANT — 'set_name[:features][:hint]': the set is the file SETS_DIR/<name>.txt;
 features — 'vert' (keep GSUB vert/vrt2) or 'none'; hint — 'hint' or 'nohint';
 then flags: 'desub' — CFF without subroutines, 'notdef' — .notdef with an outline (by default
-empty, brief R9 after the review; the measurements of §3 of measurements.md were made with an outline).
+empty, the sizes were measured with an outline).
 Output name — OUT_DIR/<source>.<set>.<features>.<hint>[.desub][.notdef].otf.
 Prints TSV: variant, glyphs, code points, OTF bytes, zlib-9, zstd-19, brotli-11, xz-9e.
 """

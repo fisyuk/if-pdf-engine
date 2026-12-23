@@ -1,8 +1,8 @@
-//! R6 S1-37: a composite row with the fast 'no ink' path = counting by pixels before S1-37.
+//
 
 use super::*;
 
-/// A composite row before S1-37 (oracle): counting by each pixel.
+/// Counting by each pixel.
 fn reference(rows: &[(&[u8], Equivalent)], out: &mut [u8]) {
     for (x, pixel) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let mut sum = [0u64; 4];

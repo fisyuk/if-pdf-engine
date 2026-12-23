@@ -1,5 +1,5 @@
-//! ΔE00 of T13 (S1-52 `design.md`) shared by the image and shading tests: page pixels on the
-//! plan's profiles, Lab D50 through P, CIEDE2000 and the T13 thresholds.
+//! ΔE00 of T13 shared by the image and shading tests: page pixels on the plan's profiles,
+//! Lab D50 through P, CIEDE2000 and the T13 thresholds.
 
 use ifpdf_model::Document;
 use ifpdf_transform::Plan;

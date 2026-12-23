@@ -1,4 +1,4 @@
-//! Check A2 of brief S1-10: trailer, `get`, `raw`, a repeated open, `decode`.
+//! Trailer, `get`, `raw`, a repeated open, `decode`.
 use super::*;
 
 const INCREMENTAL: &[u8] = include_bytes!("../../../tests/fixtures/qpdf/incremental-1.pdf");
@@ -136,7 +136,7 @@ fn get_distinguishes_absent_and_broken_numbers() {
     assert!(opened.get(ObjId::new(4, 1)).unwrap().is_some());
 
     // `ZeroOffset` — `Malformed` with a place; a body outside the sections under a free entry
-    // reads null (S1-194, D4).
+    // reads null.
     let zero = synthetic()
         .into_iter()
         .find(|case| case.name == "nzero_get")
@@ -158,7 +158,7 @@ fn get_distinguishes_absent_and_broken_numbers() {
     assert!(file.get(ObjId::new(5, 0)).unwrap().is_none());
 
     // A body outside the sections reads null; only one above /Size with no entry is counted, by
-    // one `pdf.by_standard` (brief S1-194, D4).
+    // one `pdf.by_standard`.
     for (name, count) in [
         ("body_above_get", Some((1, "9 0"))),
         ("body_free_get", None),
@@ -350,8 +350,8 @@ fn decode_resolves_filter_references_and_checks_parameters() {
     .unwrap();
     assert_eq!(out, data);
     for (entries, kind) in [
-        // PNG predictor (S1-17, R4): the row '0 0 1 1 re f' opens with the tag '0' (48) — a tag of
-        // 5 or more is a stream error.
+        // PNG predictor: the row '0 0 1 1 re f' opens with the tag '0' (48) — a tag of 5 or more
+        // is a stream error.
         (
             "/Filter /FlateDecode /DecodeParms << /Predictor 12 >>",
             ErrorKind::Malformed,
@@ -373,8 +373,8 @@ fn decode_resolves_filter_references_and_checks_parameters() {
         assert_eq!(error.object, Some(ObjId::new(4, 0)), "{entries}");
         assert!(error.offset.is_some(), "{entries}");
     }
-    // S1-159: `/Crypt` with no `/DecodeParms` is `/Identity` (D1); extra null `/DecodeParms`
-    // items are ignored as gs reads them (D3).
+    // `/Crypt` with no `/DecodeParms` is `/Identity` (D1); extra null `/DecodeParms` items
+    // are ignored as gs reads them (D3).
     for (entries, input, code) in [
         ("/Filter /Crypt", zlib(data), "pdf.by_standard"),
         (
@@ -458,8 +458,8 @@ fn open_with(pdf: &[u8], limits: Limits) -> File {
     File::open(Bytes::from(pdf.to_vec()), &limits).unwrap()
 }
 
-/// The `get` cache holds at most `cache_items` items; an evicted object is read again equal (S1-11,
-/// item 12).
+/// The `get` cache holds at most `cache_items` items; an evicted object is read again equal.
+///
 #[test]
 fn cache_is_bounded_by_cache_items() {
     let pdf = arrays(20);
@@ -539,8 +539,8 @@ fn the_same_object_from_two_threads_is_counted_once() {
     assert_eq!(file.cached_items(), expected);
 }
 
-/// `Parsed::items` is the weight that the `get` cache takes (brief S1-12, item 11): the growth of
-/// `cached_items` after the first read equals the weight; for a value without items it is 1.
+/// `Parsed::items` is the weight that the `get` cache takes: the growth of `cached_items` after
+/// the first read equals the weight; for a value without items it is 1.
 #[test]
 fn parsed_items_is_the_cache_weight() {
     let pdf = arrays(3);
@@ -575,10 +575,10 @@ fn parsed_items_is_the_cache_weight() {
     }
 }
 
-/// The count of `get` parses (brief S1-32, R4): a miss is a parse, a cache hit is not; without a
-/// cache — a parse for every read of a live object; a missing object is not a parse. The sum grows
-/// by `Parsed::items` of the parsed value. `open_items` by default is 16 000 000 = 4 ×
-/// `cache_items` (brief S1-32, R2, V1).
+/// The count of `get` parses: a miss is a parse, a cache hit is not; without a cache — a parse for
+/// every read of a live object; a missing object is not a parse. The sum grows by `Parsed::items`
+/// of the parsed value. `open_items` by default is 16 000 000 = 4 × `cache_items`.
+///
 #[test]
 fn parse_count_counts_parses_not_reads() {
     let limits = Limits::default();
@@ -639,8 +639,8 @@ fn name_clones_share_bytes() {
     assert!(!Name::new(long.as_bytes()).shares(name));
 }
 
-/// A predictor through `File::decode` (brief S1-17, R4): for the last link — rows; for a link that
-/// is not last — `Unsupported`; a fractional spelling — a warning.
+/// A predictor through `File::decode`: for the last link — rows; for a link that is not last —
+/// `Unsupported`; a fractional spelling — a warning.
 #[test]
 fn decode_applies_predictor_of_last_link() {
     // PNG, Columns 2: rows [1 2] and [3 4] with the tags 0 and 2 (Up: 3−1, 4−2).
@@ -672,8 +672,8 @@ fn decode_applies_predictor_of_last_link() {
 
 /// The predictor keys without `/Predictor` (or with `/Predictor 1`) are not read: a Flate grey 4×1
 /// with `<</Columns 1.5>>` or `<</Colors /Foo>>` gives the pixels 00 40 80 C0, as in gs 10.08.0
-/// without messages (diff review of part 1 of S1-17, item 5; `method/m_dict.py … m9b`). With
-/// `/Predictor 12` the same keys are an error.
+/// without messages. With `/Predictor 12` the same keys are an error.
+///
 #[test]
 fn predictor_keys_are_read_only_with_a_predictor() {
     let pixels = [0x00u8, 0x40, 0x80, 0xC0];

@@ -1,5 +1,5 @@
-//! The font program type and the preparation for FreeType (brief S1-18, R5; research/25 §12.1,
-//! §4.4, §16).
+//! The font program type and the preparation for FreeType.
+//!
 
 use std::sync::Arc;
 
@@ -91,14 +91,14 @@ pub(crate) struct Prepared {
     pub mismatch: bool,
     /// The `/W` width matrices of CIDFontType0 (CFF only).
     pub widths: Option<Arc<cff::CidMatrices>>,
-    /// Multiple Master data (brief S1-34, R4; brief S1-168, D9): for CFF — the Top DICT operator
-    /// (12, 24) MultipleMaster, for Type 1 — `/Blend` in the clear-text part. BaseFontName
-    /// (12, 22) and BaseFontBlend (12, 23) are signs of an instance, not of masters.
+    /// Multiple Master data: for CFF — the Top DICT operator (12, 24) MultipleMaster, for Type 1
+    /// — `/Blend` in the clear-text part. BaseFontName (12, 22) and BaseFontBlend (12, 23) are
+    /// signs of an instance, not of masters.
     pub masters: bool,
-    /// `/WeightVector` in the clear-text part of a Type 1 program (brief S1-168, D9, measure
-    /// `s1168_mm`): gs reads the font as not embedded, whatever else the clear text holds.
+    /// `/WeightVector` in the clear-text part of a Type 1 program: gs reads the font as not
+    /// embedded, whatever else the clear text holds.
     pub weight_vector: bool,
-    /// The program read after a repair, as gs reads it (S1-280-P3f): its text
+    /// The program read after a repair, as gs reads it: its text
     /// ([`type1::PRIVATE_MATRIX`]).
     pub repaired: Option<&'static str>,
     /// The program read by the standard where gs differs: the clauses ([`type1::MATRIX_CLAUSE`],
@@ -120,9 +120,9 @@ fn type1_clear_key(data: &[u8], key: &[u8]) -> bool {
         .is_some_and(|clear| type1::find_key(clear, key, 0).is_some())
 }
 
-/// The Type 1 masters sign: `/Blend` alone (brief S1-168, D9: gs draws a program with `/Blend` or
-/// the axis keys and without `/WeightVector` as a plain Type 1, measure `s1168_mm`, `mm_bo`,
-/// `mm_ax`).
+/// The Type 1 masters sign: `/Blend` alone.
+///
+///
 fn type1_masters(data: &[u8]) -> bool {
     type1_clear_key(data, b"/Blend")
 }
@@ -221,7 +221,7 @@ fn s_is_sfnt(s: Option<Sniffed>) -> bool {
     matches!(s, Some(Sniffed::TrueType | Sniffed::OpenTypeCff))
 }
 
-/// The dictionary that holds an embedded program, as the D1 list names it (brief S1-168, D1).
+/// The dictionary that holds an embedded program, as the D1 list names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Holder {
     /// A simple `/TrueType` font.
@@ -260,13 +260,13 @@ pub(crate) enum Class {
 /// `FT_Err_Unknown_File_Format` (FreeType `fterrdef.h`, https://freetype.org/freetype2/docs/reference/ft2-error_code_values.html).
 const UNKNOWN_FILE_FORMAT: i32 = 0x02;
 
-/// D1 of brief S1-168: the measured shapes of an embedded program that gs 10.08 draws exactly as
-/// the same font without the program, at 72 and 300 ppi (`twin:gs`, `twin:gs3` 0; measures
-/// `s1168_bk` and `s1168_noopen` in `docs/tasks/S1-168/measurements.md`), or at 72 ppi (measures
-/// `p3f`, `p3f_s1` and `p3f_rev` of S1-280-P3f, `s296` and `s296b` of S1-296). Class A when gs
-/// draws none of the font's text under `-dPDFSTOPONERROR` (gs:gsstop ≠ 0), class B otherwise. A
-/// shape joins only by a measurement; any other key, fault, limit or FreeType error keeps the
-/// refusal.
+/// The measured shapes of an embedded program that gs 10.08 draws exactly as the same font
+/// without the program, at 72 and 300 ppi (`twin:gs`, `twin:gs3` 0), or at 72 ppi (measures
+/// `p3f`). Class A when gs draws none of the font's text under `-dPDFSTOPONERROR` (gs:gsstop ≠
+/// 0), class B otherwise. A shape joins only by a measurement; any other key, fault, limit or
+/// FreeType error keeps the refusal.
+///
+///
 const SHAPES: &[(Holder, Key, Failure, Class)] = &[
     // bk_tt_trunc, bk_tt_flate
     (
@@ -275,9 +275,9 @@ const SHAPES: &[(Holder, Key, Failure, Class)] = &[
         Failure::Fault("sfnt: table past the end of the program"),
         Class::A,
     ),
-    // d14_dir, d14_dirh, d14_dir3, d14_junk (S1-280-P3f measure `p3f_s1`): cut inside the table
-    // directory, after its header, inside the version tag; bytes that are no font. Under
-    // `-dPDFSTOPONERROR` gs draws the substitute of an unknown name here, not followed (gs:gsstop 199)
+    // d14_dir, d14_dirh, d14_dir3, d14_junk: cut inside the table directory, after its header, inside
+    // the version tag; bytes that are no font. Under `-dPDFSTOPONERROR` gs draws the substitute of an
+    // unknown name here, not followed (gs:gsstop 199)
     (
         Holder::TrueType,
         Key::FontFile2,
@@ -319,8 +319,8 @@ const SHAPES: &[(Holder, Key, Failure, Class)] = &[
         Failure::Fault("OpenType: CFF table past the end"),
         Class::A,
     ),
-    // c_tt_noopen, c_t0_noopen, c_t1_noopen (FT_Error 0x02; the S1-18 fixtures without `hmtx` and
-    // without `loca` give 0x8F and 0x90, and gs draws them otherwise)
+    // c_tt_noopen, c_t0_noopen, c_t1_noopen (FT_Error 0x02)
+    //
     (
         Holder::TrueType,
         Key::FontFile2,
@@ -358,7 +358,7 @@ const SHAPES: &[(Holder, Key, Failure, Class)] = &[
         Failure::Fault("empty font program"),
         Class::B,
     ),
-    // cff_two (S1-280-P3f measure `p3f`: gs:gsstop 0), cff_TrueType (measure `p3f_rev`, the same)
+    // cff_two, cff_TrueType (measure `p3f_rev`, the same)
     (
         Holder::Type1,
         Key::FontFile3Type1C,
@@ -371,7 +371,7 @@ const SHAPES: &[(Holder, Key, Failure, Class)] = &[
         Failure::Fault("several fonts in CFF"),
         Class::B,
     ),
-    // cff_otf_t1, cff_otf_tt, cff_otf_mm (S1-296 measure `s296`), mf_mm (measure `s296b`)
+    // cff_otf_t1, cff_otf_tt, cff_otf_mm, mf_mm (measure `s296b`)
     (
         Holder::Type1,
         Key::FontFile3OpenType,
@@ -396,15 +396,15 @@ const SHAPES: &[(Holder, Key, Failure, Class)] = &[
         Failure::Fault("several fonts in CFF"),
         Class::B,
     ),
-    // mf_j (S1-296 measure `s296b`: gs:gsstop 901), cff_cid0 (measure `s296`: blank in gs with and
-    // without the program, its ordering is Identity)
+    // mf_j, cff_cid0 (measure `s296`: blank in gs with and without the program, its ordering is
+    // Identity)
     (
         Holder::CidType0,
         Key::FontFile3CidType0C,
         Failure::Fault("several fonts in CFF"),
         Class::A,
     ),
-    // cff_otf_cid0 (S1-296 measure `s296`: blank as cff_cid0); the class is that of mf_j by analogy
+    // cff_otf_cid0 (blank as cff_cid0); the class is that of mf_j by analogy
     (
         Holder::CidType0,
         Key::FontFile3OpenType,
@@ -445,11 +445,11 @@ pub(crate) fn unread(holder: Holder, key: Key, failure: Failure) -> Option<(Clas
 mod tests {
     use super::*;
 
-    /// The FreeType rows of D1 (brief S1-168, measure `s1168_noopen`; diff review P1, item 3):
-    /// `FT_Err_Unknown_File_Format` (0x02, https://freetype.org/freetype2/docs/reference/ft2-error_code_values.html)
-    /// under `/FontFile2` of a simple TrueType or a CIDFontType2 and under `/FontFile` of a Type 1
-    /// font is class A; the errors of the S1-18 fixtures without `hmtx` and without `loca` (0x8F,
-    /// 0x90), and 0x02 under a CIDFontType0, keep the refusal.
+    //
+    //
+    //
+    //
+    //
     #[test]
     fn unopened_rows() {
         let rows = [

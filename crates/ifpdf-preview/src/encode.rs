@@ -1,5 +1,5 @@
-//! Preview files (brief S1-21, R5 item 7): PNG RGB or RGBA 8 bit (`png` 0.18, `Compression::Fast`,
-//! without `tIME` and text, `pHYs`) and JPEG RGB (`ifpdf_jpeg::encode`, subsampling `S420`).
+//! Preview files: PNG RGB or RGBA 8 bit (`png` 0.18, `Compression::Fast`, without `tIME` and text,
+//! `pHYs`) and JPEG RGB (`ifpdf_jpeg::encode`, subsampling `S420`).
 
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -75,7 +75,7 @@ pub(crate) fn png_rows(
 }
 
 /// The bytes of an `IDAT` chunk of [`PngRows`]: fixed, so the file does not depend on how the rows
-/// arrive (brief S1-181 P2, D6).
+/// arrive.
 const IDAT_BYTES: usize = 1 << 20;
 
 /// The memory the PNG stream writes into, shared with [`PngRows`].
@@ -96,15 +96,15 @@ impl std::io::Write for Shared {
     }
 }
 
-/// The PNG writer of the preview's 8-bit images by rows (brief S1-181 P2, D6, `design.md` §3.3):
-/// every 8-bit PNG of this crate comes from it, so an image written whole and the same image
-/// written by rows give the same bytes. Gray is type 0, RGB type 2, RGBA type 6, 8 bits;
-/// `Compression::Fast`, `pHYs` by `ppi`, no `tIME` or text. Colour chunks by `profile`
-/// ([`FileProfile`]): none — no colour chunk; [`FileProfile::Srgb`] — `sRGB` with intent 1 and
-/// `gAMA` 45455 (PNG 3rd ed. §11.3.2.5), no `iCCP` or `cHRM`, and a refusal on gray;
-/// [`FileProfile::Icc`] — `iCCP` written by hand before the image data (`png` 0.18 names the
-/// profile `_`). The `png` crate's stream writer with `IDAT` chunks of 1 MiB; it has no fall-back
-/// to stored deflate blocks, so an incompressible image can grow by the deflate overhead.
+/// The PNG writer of the preview's 8-bit images by rows: every 8-bit PNG of this crate comes from
+/// it, so an image written whole and the same image written by rows give the same bytes. Gray is
+/// type 0, RGB type 2, RGBA type 6, 8 bits; `Compression::Fast`, `pHYs` by `ppi`, no `tIME` or
+/// text. Colour chunks by `profile` ([`FileProfile`]): none — no colour chunk;
+/// [`FileProfile::Srgb`] — `sRGB` with intent 1 and `gAMA` 45455 (PNG 3rd ed. §11.3.2.5), no
+/// `iCCP` or `cHRM`, and a refusal on gray; [`FileProfile::Icc`] — `iCCP` written by hand before
+/// the image data (`png` 0.18 names the profile `_`). The `png` crate's stream writer with `IDAT`
+/// chunks of 1 MiB; it has no fall-back to stored deflate blocks, so an incompressible image can
+/// grow by the deflate overhead.
 ///
 /// As an [`ImageRows`] consumer, [`ImageRows::begin`] starts a new file and drops the rows of an
 /// earlier attempt; [`PngRows::finish`] gives the file once the last row is in.
@@ -271,7 +271,7 @@ pub(crate) fn jpeg_rgb(
 }
 
 impl Preview {
-    /// A flat preview image (brief S1-47, P5b, item 3): RGB or, with alpha, RGBA.
+    /// A flat preview image: RGB or, with alpha, RGBA.
     pub fn image(&self) -> Image {
         Image {
             width: self.width,

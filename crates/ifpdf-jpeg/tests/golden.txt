@@ -1,4 +1,4 @@
-# Эталонные хеши A6 (бриф S1-23): SHA-256 выхода фасада по случаям A5 без входов
+# Эталонные хеши: SHA-256 выхода фасада по случаям A5 без входов
 # Homebrew. Пишет только `PDFE_GOLDEN_WRITE=1 cargo test -p ifpdf-jpeg golden` на
 # macOS после сверки с cjpeg/djpeg Homebrew; ручная правка запрещена.
 rgb-gradient-333x217-q10-1x1-enc 5c56b22022dcf5da10c225b915c4a9804e7c04564556fc16f46ce4dd5cb6f7e7

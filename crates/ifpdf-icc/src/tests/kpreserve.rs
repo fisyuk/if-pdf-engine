@@ -1,6 +1,6 @@
-//! Links with black preservation (brief S1-54 Ch1a, 'Checks', facade). The expectations —
-//! `kpreserve.tsv`: lcms2 2.19.1 Homebrew via ctypes, independent of the bundled one
-//! (`docs/tasks/S1-54/method/s154_lcms_kpreserve.py`, step 0).
+//! Links with black preservation. The expectations — `kpreserve.tsv`: lcms2 2.19.1
+//! Homebrew via ctypes, independent of the bundled one.
+//!
 
 use std::path::Path;
 

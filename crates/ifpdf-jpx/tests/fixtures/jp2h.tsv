@@ -1,7 +1,7 @@
-# Эталон разбора и разжатия: Homebrew libopenjp2 2.5.4_1 (arm64), обвязка
-# docs/tasks/S1-17/method/jpx_ref.c, фикстуры — method/jpx_fixtures.py (2026-11-28).
 # Поля: raw (1 — без pclr/cmap/cdef), имя, color_space, icc_profile_len, FNV-1a ICC,
 # numcomps, компоненты «prec:sgnd:alpha:w:h:FNV-1a отсчётов int32 LE».
+#
+#
 0	alpha_first_cdef.jp2	2	0	14650fb0739d0383	2	8:0:0:24:12:eaa10c4b2a4998ea	8:0:0:24:12:2d3015a554dfef08
 0	cmyk8_53.jp2	5	0	14650fb0739d0383	4	8:0:0:40:30:f1b9a7491575a001	8:0:0:40:30:b375da338b73ebfb	8:0:0:40:30:f7c31086b0208602	8:0:0:40:30:6ade4b7cc9804908
 0	cmyk8_97.jp2	5	0	14650fb0739d0383	4	8:0:0:64:48:188e9335fe2f3776	8:0:0:64:48:9769cd5ffb5531ca	8:0:0:64:48:5dec266f26c498d1	8:0:0:64:48:054bec82dfcacd81

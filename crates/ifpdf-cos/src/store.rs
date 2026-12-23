@@ -1,4 +1,4 @@
-//! A layer of changes over the source file (brief S1-25, R2, R3, R13): copy on write.
+//! A layer of changes over the source file: copy on write.
 //!
 //! The source [`File`] does not change: the edits are numbers with new values and freed numbers
 //! over it. Reading (`get`, `decode`, `trailer`) sees the edits at once. The numbers of new objects
@@ -162,10 +162,10 @@ pub struct Store {
     /// of every number they touch.
     held: Option<Journal>,
     transactions: u64,
-    /// One plus the highest number the source refers to, within `next + limits.entries` (S1-95 P2,
-    /// N7): a model reads a reference beyond the source's numbers as null, so no new object takes
-    /// such a number. Computed once, at the first [`Store::next_id`], [`Store::add`] or compact
-    /// save; not in the transaction journal, so a rollback keeps it.
+    /// One plus the highest number the source refers to, within `next + limits.entries`: a model
+    /// reads a reference beyond the source's numbers as null, so no new object takes such a
+    /// number. Computed once, at the first [`Store::next_id`], [`Store::add`] or compact save; not
+    /// in the transaction journal, so a rollback keeps it.
     floor: OnceLock<u32>,
 }
 
@@ -264,8 +264,8 @@ impl Store {
         }
     }
 
-    /// Set where the external stream files of the source file are read from (D8 of S1-159, briefs
-    /// S1-167, S1-169), see [`File::set_external_files`]: [`crate::ExternalFiles::Permitted`] and
+    /// Set where the external stream files of the source file are read from, see
+    /// [`File::set_external_files`]: [`crate::ExternalFiles::Permitted`] and
     /// [`crate::ExternalFiles::Anywhere`] are not for untrusted input. A store with no source file
     /// reads none.
     pub fn set_external_files(&mut self, external_files: crate::ExternalFiles) {
@@ -293,10 +293,10 @@ impl Store {
         self.cap
     }
 
-    /// Set the output header to `version` (S1-88 T304): the recorded requirements are cleared and
-    /// `version` becomes the cap. A later [`Store::require_version`] above the cap is still recorded,
-    /// and the full save refuses it (`Unsupported`) instead of raising the header; under a cap below
-    /// PDF 1.5 the full save writes the classic layout. Rolled back with the transaction.
+    /// Set the output header to `version`: the recorded requirements are cleared and `version`
+    /// becomes the cap. A later [`Store::require_version`] above the cap is still recorded, and the
+    /// full save refuses it (`Unsupported`) instead of raising the header; under a cap below PDF 1.5
+    /// the full save writes the classic layout. Rolled back with the transaction.
     pub fn set_header(&mut self, version: Version) {
         self.version = version;
         self.required = None;
@@ -363,11 +363,11 @@ impl Store {
         self.decode_inner(stream, budget, work, append, None)
     }
 
-    /// [`Store::decode`] that also builds the Flate restart index of the stream's data (S1-212
-    /// P1): for an internal stream whose chain is one `/FlateDecode` with no predictor or one
-    /// whose row is `row_bytes`, points `span` output bytes apart ([`filter::decode_indexed`]).
-    /// The bytes, warnings, work and logs are those of [`Store::decode`]; the index is `None`
-    /// for every other stream and every decode that does not end well.
+    /// [`Store::decode`] that also builds the Flate restart index of the stream's data: for an
+    /// internal stream whose chain is one `/FlateDecode` with no predictor or one whose row is
+    /// `row_bytes`, points `span` output bytes apart ([`filter::decode_indexed`]). The bytes,
+    /// warnings, work and logs are those of [`Store::decode`]; the index is `None` for every
+    /// other stream and every decode that does not end well.
     #[doc(hidden)]
     pub fn decode_indexed(
         &self,
@@ -585,8 +585,8 @@ impl Store {
     }
 
     /// The number the next [`Store::add`] will get, generation 0: `next`, and at least one above
-    /// every number the source refers to (S1-95 P2, N7). Numbers are not reused; a transaction
-    /// rollback returns the previous one (brief S1-33, R3).
+    /// every number the source refers to. Numbers are not reused; a transaction rollback returns
+    /// the previous one.
     pub fn next_id(&self) -> ObjId {
         ObjId::new(self.next_number(), 0)
     }
@@ -598,12 +598,12 @@ impl Store {
     }
 
     /// The number of in-use objects: of the source and new ones, without freed ones and service
-    /// streams; [`Store::add`] checks `limits.entries` against it (brief S1-33, R5).
+    /// streams; [`Store::add`] checks `limits.entries` against it.
     pub fn live(&self) -> usize {
         self.live
     }
 
-    /// Edits by number: values and freed ones (the update section of the product, brief S1-51, T1).
+    /// Edits by number: values and freed ones (the update section of the product).
     pub fn changes(&self) -> &BTreeMap<u32, Change> {
         &self.changes
     }
@@ -627,9 +627,9 @@ impl Store {
         Ok(Txn { id })
     }
 
-    /// Hold one journal over the transactions that follow (S1-308 P2, D5): each of them commits
-    /// or rolls back as usual, and [`Store::undo`] takes back all they committed. `Unsupported`
-    /// inside a transaction or another hold.
+    /// Hold one journal over the transactions that follow: each of them commits or rolls back
+    /// as usual, and [`Store::undo`] takes back all they committed. `Unsupported` inside a
+    /// transaction or another hold.
     pub fn hold(&mut self) -> Result<Txn, Error> {
         if self.journal.is_some() || self.held.is_some() {
             return Err(unsupported("nested transaction"));
@@ -721,7 +721,7 @@ impl Store {
     }
 
     /// Write the document as a full save (R4) with an output check (R14); appending is done by the
-    /// product (`pdfe-incremental`, brief S1-51, T1).
+    /// product (`pdfe-incremental`).
     pub fn save(&self, options: &SaveOptions) -> Result<Saved, Error> {
         crate::write::save(self, options)
     }
@@ -899,11 +899,11 @@ pub(crate) fn checked(body: &Body) -> Checked<'_> {
     }
 }
 
-/// One plus the highest object number referenced by the source (S1-95 P2, N7): in the trailer
-/// dictionary, in the value of every in-use body, direct or packed (a stream's dictionary without
-/// its data), and in every orphan body. Only `N G R` of integers counts; a body that fails to read
-/// is skipped (a dropped object stream). A number above `next + limits.entries` does not count:
-/// `add` could not reach it. Never fails; no source — 0.
+/// One plus the highest object number referenced by the source: in the trailer dictionary, in the
+/// value of every in-use body, direct or packed (a stream's dictionary without its data), and in
+/// every orphan body. Only `N G R` of integers counts; a body that fails to read is skipped (a
+/// dropped object stream). A number above `next + limits.entries` does not count: `add` could not
+/// reach it. Never fails; no source — 0.
 fn referenced_floor(store: &Store) -> u32 {
     floor_scan(store).floor
 }
@@ -968,7 +968,7 @@ fn floor_scan(store: &Store) -> FloorScan {
             break 'scan;
         }
         // An orphan body is not an object (`pdf.gap`); the file keeps its offset. A stale body
-        // whose number has a live entry is not scanned (the set before S1-194, D4).
+        // whose number has a live entry is not scanned.
         let mut orphans: Vec<usize> = index
             .orphans
             .iter()

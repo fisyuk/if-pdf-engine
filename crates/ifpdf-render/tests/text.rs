@@ -1,7 +1,7 @@
-//! A5: synthetics of text with gs (brief S1-18). The hashes of the reference planes are in
-//! `tests/text.tsv`: a row per case × device × resolution: name, device, ppi, sha256 of the input,
-//! size, the hash of the plane set (as `tests/synthetic.tsv`; `left:` the own hash of a show left
-//! out where gs draws, [`Expect::LeftOut`]).
+//! A5: synthetics of text with gs. The hashes of the reference planes are in `tests/text.tsv`: a
+//! row per case × device × resolution: name, device, ppi, sha256 of the input, size, the hash of
+//! the plane set (as `tests/synthetic.tsv`; `left:` the own hash of a show left out where gs
+//! draws, [`Expect::LeftOut`]).
 //!
 //! - `hashes`: everywhere, without gs: the own render against the file.
 //! - `with_gs`: on macOS: the gs reference by the recipe with the font map (R13) against the file
@@ -13,8 +13,8 @@
 //!
 //! Catches: a glyph raster of the own render ≠ gs (fonts, render modes, Type 3); axes: 300 ppi
 //! everywhere — sub-pixel advance; 600 ppi and up for family T, §19 Type 3 and the explicit
-//! 1200/2400/4800 rows — the glyph cache threshold; `psdcmyk16` at 72 ppi — 16-bit samples
-//! (S1-81-P6).
+//! 1200/2400/4800 rows — the glyph cache threshold; `psdcmyk16` at 72 ppi — 16-bit samples.
+//!
 
 #[path = "text/build.rs"]
 mod build;
@@ -96,9 +96,9 @@ impl Job<'_> {
         o
     }
 
-    /// The reference recipe at `ppi`: the `gsref.txt` profiles (as the S1-15 synthetics) and the
-    /// font map (R13); for [`Case::symbolic`] with the symbolic fonts of the engine (brief S1-74,
-    /// R6).
+    /// The reference recipe at `ppi`: the `gsref.txt` profiles and the font map (R13); for
+    /// [`Case::symbolic`] with the symbolic fonts of the engine.
+    ///
     fn recipe(&self, ppi: u32) -> gsref::Recipe {
         let mut r = gsref::Recipe::new(self.device.gsref(), ppi);
         r.profiles = Some(Set::Gsref.recipe());
@@ -123,9 +123,9 @@ impl Job<'_> {
     }
 }
 
-/// The symbolic fonts of the engine (brief S1-74, R6): the name `/BaseFont` → the bytes of the
-/// substitute `.pfa` (`ifpdf_content::substitute::SYMBOLIC`,
-/// `ifpdf_font::fontmap::SYMBOLIC_FILES`).
+/// The symbolic fonts of the engine: the name `/BaseFont` → the bytes of the substitute `.pfa`
+/// (`ifpdf_content::substitute::SYMBOLIC`, `ifpdf_font::fontmap::SYMBOLIC_FILES`).
+///
 fn symbol_fonts() -> Vec<gsref::fonts::SymbolFont> {
     ifpdf_content::substitute::SYMBOLIC
         .iter()
@@ -155,10 +155,10 @@ fn selected(cases: Vec<Case>) -> Vec<Case> {
     }
 }
 
-/// Whether a job runs (S1-81-P6, audit A; a job's cost is mostly fixed, so the cut drops
-/// whole jobs): the resolution rule [`families::at_resolution`] (shared with
-/// `substitute.rs`); `psdcmyk16` at 72 ppi and at the explicit 1200/2400/4800-ppi rows only —
-/// glyphs in K change only the sample type at 16 bits.
+/// Whether a job runs (a job's cost is mostly fixed, so the cut drops whole jobs): the
+/// resolution rule [`families::at_resolution`] (shared with `substitute.rs`); `psdcmyk16` at
+/// 72 ppi and at the explicit 1200/2400/4800-ppi rows only — glyphs in K change only the
+/// sample type at 16 bits.
 fn kept(case: &Case, device: Device, ppi: u32) -> bool {
     let resolution = families::at_resolution(&case.name, ppi);
     let depth = device == Device::Tiffsep || ppi == 72 || ppi >= 1200;
@@ -219,22 +219,22 @@ fn rendered(pdf: &[u8], options: &Options) -> Result<ifpdf_render::Rendered, Err
     render(&doc, &page, options)
 }
 
-/// The own render reduced to what the checks take (the hash, the size, the `pdf.by_standard` texts;
-/// Ilya's decision of 2026-11-29 'the standard wins over gs'), once per process for the input and
-/// settings (S1-81-P6, pattern 1: `hashes` and `with_gs` take one render).
+/// The own render reduced to what the checks take (the hash, the size, the `pdf.by_standard`
+/// texts), once per process for the input and settings (`hashes` and `with_gs` take one render).
+///
 fn own(pdf: &[u8], options: &Options) -> Result<common::shared::Seen, Error> {
     common::shared::seen(pdf, options, rendered)
 }
 
 /// The runs whose gs frame ([`Case::gs_frame`]) is at most 4 GB, and the rest: those are not run
-/// with gs (the coordinator's load rule of 2026-11-29), their file rows remain.
+/// with gs, their file rows remain.
 fn fit(jobs: Vec<Job<'_>>) -> (Vec<Job<'_>>, Vec<Job<'_>>) {
     jobs.into_iter()
         .partition(|job| job.case.gs_frame(job.ppi, job.device.bytes()) <= cases::FRAME_LIMIT)
 }
 
-/// The gs reference: one gs process at a time (Ilya's decision of 2026-11-29 on the load), the own
-/// render in the threads of [`parallel`].
+/// The gs reference: one gs process at a time, the own render in the threads of [`parallel`].
+///
 fn reference(
     cache: &gsref::Cache,
     input: &gsref::Input,
@@ -253,7 +253,7 @@ fn reference(
         .map_err(|e| format!("{e:?}"))
 }
 
-/// The jobs in threads: at most 4 (Ilya's decision of 2026-11-29 on the load).
+/// The jobs in threads: at most 4.
 fn parallel<T: Send>(jobs: &[Job<'_>], f: impl Fn(&Job<'_>) -> T + Sync) -> Vec<T> {
     let next = AtomicUsize::new(0);
     let out: Mutex<Vec<Option<T>>> = Mutex::new((0..jobs.len()).map(|_| None).collect());
@@ -290,9 +290,9 @@ fn font_records(pdf: &[u8], options: &Options) -> Result<usize, Error> {
 }
 
 /// The result of the own side: a hash or an expectation. A
-/// 'matched' row has `pdf.by_standard` exactly for a known difference from the standard (brief
-/// S1-18, step 5): a behaviour by the standard where gs differs always comes with a warning, and
-/// without a difference there is none.
+/// 'matched' row has `pdf.by_standard` exactly for a known difference from the standard: a
+/// behaviour by the standard where gs differs always comes with a warning, and without a
+/// difference there is none.
 fn own_result(job: &Job<'_>) -> Result<(String, String), String> {
     let draft = |r: common::shared::Seen| (r.hash.clone(), r.size());
     match &job.case.expect {
@@ -313,8 +313,8 @@ fn own_result(job: &Job<'_>) -> Result<(String, String), String> {
                         noted.join(" | ")
                     ));
                 }
-                // Below 150 ppi the initial `/SA` in gs is `true`, by the standard `false` (S1-24):
-                // a stroke without an explicit `/SA` goes into the count of differences also where
+                // Below 150 ppi the initial `/SA` in gs is `true`, by the standard `false`: a
+                // stroke without an explicit `/SA` goes into the count of differences also where
                 // the pixels are the same. As in `stroke.rs`: the same result and no warning on the
                 // input with an explicit `/SA false`; the comparison with gs is by the file
                 // (`hashes`, `with_gs`).
@@ -419,8 +419,8 @@ fn hashes() {
     eprintln!("text synthetics: {total} of {total} by the file");
 }
 
-/// The number of cases: §19 has all numbers 1–231 except 213–220 (A3 only); the families have at
-/// least the A5 table of the brief.
+//
+//
 #[test]
 fn counts() {
     let cases = cases::all();
@@ -731,9 +731,9 @@ fn with_gs() {
                 None => errors.push(format!("no row in the file; {HINT}")),
             }
         }
-        // The text stroke by the standard (brief S1-18, step 5): the gs mode (`Options::gs_mode`)
-        // on the original file is byte for byte gs, and the rule of the standard changes the
-        // result.
+        // The text stroke by the standard: the gs mode (`Options::gs_mode`) on the original file
+        // is byte for byte gs, and the rule of the standard changes the result.
+        //
         if let Some((_, clause)) = &job.case.standard
             && *clause == cases::TEXT_STROKE
             && let Err(e) = gs_mode_check(job, &cache, &inputs.0)
@@ -893,8 +893,8 @@ fn gs_mode_check(job: &Job<'_>, cache: &gsref::Cache, dir: &Path) -> Result<(), 
     Ok(())
 }
 
-/// Brief S1-74, A3 (there is no gs mode for glyph choice): gs on the original file is byte for byte
-/// the own render of the page of the gs reading, and the rule of the standard changes the result.
+/// gs on the original file is byte for byte the own render of the page of the gs reading, and the
+/// rule of the standard changes the result.
 fn gs_reading_check(
     job: &Job<'_>,
     page: &[u8],
@@ -969,12 +969,12 @@ fn without_map() {
     eprintln!("without the map: {total} of {total}: the same reference");
 }
 
-/// The text stroke under the compositor (brief S1-20, step 5g): for text without its own
-/// transparency (`ca`, `CA` 1, Normal) modes 1 and 2 on a page with the compositor (`/ca 0.999` in
-/// the resources, not used) give the same planes as on a page without it: the glyph stroke as a
-/// union of pieces built once (ISO 32000-1 §11.6.2), and a fill, then a stroke along the glyph
-/// (§9.3.6) with different colours and overlapping glyphs; in the gs mode the same. Under the
-/// compositor there is neither a refusal nor a skip.
+/// The text stroke under the compositor: for text without its own transparency (`ca`, `CA` 1,
+/// Normal) modes 1 and 2 on a page with the compositor (`/ca 0.999` in the resources, not used)
+/// give the same planes as on a page without it: the glyph stroke as a union of pieces built once
+/// (ISO 32000-1 §11.6.2), and a fill, then a stroke along the glyph (§9.3.6) with different
+/// colours and overlapping glyphs; in the gs mode the same. Under the compositor there is neither
+/// a refusal nor a skip.
 #[test]
 fn text_stroke_under_compositor_equals_plain() {
     let page = |mode: u8, compositor: bool| {
@@ -1042,17 +1042,17 @@ fn row_runs(ink: &[bool], width: usize, y: usize) -> Vec<(usize, usize)> {
     runs
 }
 
-/// The stroke of a glyph path under a Trm that is not a similarity (diff review of step 5, item 1):
-/// the pen is the CTM with the thickness `w` (ISO 32000-1 §9.3.6: 'parameters affecting those
-/// operations, such as line width, shall be interpreted in user space rather than in text space').
-/// `4 w`, `50 Tz`, a slanted Tm (the vertical edge of the glyph is tilted by θ, tan θ = 0.25; the
-/// horizontal one stays horizontal), `1 Tr (I) Tj`: the stroke band along the normal to the edge,
-/// across the stem and across the top edge, is the same, W = 4·ppi/72, at 72 and 300 ppi. A run of
-/// pixels across a band of width W' (along a row at the stem W' = W / cos θ, along a column at the
-/// edge W' = W) when a stroke piece is painted by 'any part' (`research/21` §4, S1-24) is from ⌈W'⌉
-/// to ⌈W'⌉ + 1, that is W' + 1 ± 1. The gs pen (Trm × CTM: a circle of radius h' = |Trm⁻¹·(hw, 0)|
-/// = 2h / size in text space) at `50 Tz` is twice as thick across the horizontal edge: the rollback
-/// 'pen Trm × CTM' fails the test.
+/// The stroke of a glyph path under a Trm that is not a similarity: the pen is the CTM with the
+/// thickness `w` (ISO 32000-1 §9.3.6: 'parameters affecting those operations, such as line width,
+/// shall be interpreted in user space rather than in text space'). `4 w`, `50 Tz`, a slanted Tm
+/// (the vertical edge of the glyph is tilted by θ, tan θ = 0.25; the horizontal one stays
+/// horizontal), `1 Tr (I) Tj`: the stroke band along the normal to the edge, across the stem and
+/// across the top edge, is the same, W = 4·ppi/72, at 72 and 300 ppi. A run of pixels across a band
+/// of width W' (along a row at the stem W' = W / cos θ, along a column at the edge W' = W) when a
+/// stroke piece is painted by 'any part' is from ⌈W'⌉ to ⌈W'⌉ + 1, that is W' + 1 ± 1. The gs pen
+/// (Trm × CTM: a circle of radius h' = |Trm⁻¹·(hw, 0)| = 2h / size in text space) at `50 Tz` is
+/// twice as thick across the horizontal edge: the rollback 'pen Trm × CTM' fails the test.
+///
 #[test]
 fn text_stroke_pen_in_user_space() {
     const SKEW: f64 = 0.25;
@@ -1104,8 +1104,8 @@ fn text_stroke_pen_in_user_space() {
 }
 
 /// The stroke of a glyph path that drew nothing (a glyph beyond the page) is not counted in the
-/// differences and has no `pdf.by_standard` record (diff review of step 5, item 2); the same stroke
-/// on the page is counted and recorded.
+/// differences and has no `pdf.by_standard` record; the same stroke on the page is counted and
+/// recorded.
 #[test]
 fn text_stroke_off_page_not_counted() {
     let page = |x: u32| {
@@ -1139,8 +1139,8 @@ fn text_stroke_off_page_not_counted() {
 }
 
 /// The gs pen beyond the f32 limit (Trm of the order of 10⁻³⁹: h' = |Trm⁻¹·(hw, 0)| = ∞) is the
-/// branch of the standard, not a page refusal by the thickness limit (diff review of step 5, item
-/// 4); in the gs mode as well.
+/// branch of the standard, not a page refusal by the thickness limit; in the gs mode as well.
+///
 #[test]
 fn text_stroke_tiny_trm_renders() {
     let tiny = format!("0.{}1", "0".repeat(19));
@@ -1162,10 +1162,10 @@ fn text_stroke_tiny_trm_renders() {
     }
 }
 
-/// Modes 2 and 6 under the compositor (step 5g of S1-20): each glyph is its own object (fill and
-/// stroke as one), as in mode 0 (diff review of step 5, item 5). Under a soft mask with `/TK false`
-/// the overlap of two glyphs of a show is a 'by the standard' record (§9.3.8), not 'parts of one
-/// glyph' without a model: the records and skips of the compositor are the same as in mode 0.
+/// Modes 2 and 6 under the compositor: each glyph is its own object (fill and stroke as one), as in
+/// mode 0. Under a soft mask with `/TK false` the overlap of two glyphs of a show is a 'by the
+/// standard' record (§9.3.8), not 'parts of one glyph' without a model: the records and skips of
+/// the compositor are the same as in mode 0.
 #[test]
 fn text_fill_stroke_glyphs_under_compositor() {
     let page = |mode: u8| {
@@ -1209,8 +1209,8 @@ fn text_fill_stroke_glyphs_under_compositor() {
     assert_eq!(notes(2), fill);
 }
 
-/// The check of the overlaps of the glyphs of a show in mode 2 under the compositor (diff review of
-/// step 5g, item 1): 'H' 40 pt, glyphs on top of each other (`Tc` = −width), `ca CA 0.5`, 150 ppi.
+/// The check of the overlaps of the glyphs of a show in mode 2 under the compositor: 'H' 40 pt,
+/// glyphs on top of each other (`Tc` = −width), `ca CA 0.5`, 150 ppi.
 /// - `TK` false, one colourant: the overlap is a record at the second glyph, no check after that:
 ///   the growth of work from 8 to 16 glyphs is the same as with `TK` true (no check at all);
 /// - `TK` true, different colourants (a fill over the stroke of the previous one is without a
@@ -1289,10 +1289,10 @@ fn glyph_overlap_watch_counted() {
     );
 }
 
-/// Class 2 warnings about fonts (diff review of step 5, item 6): 2 000 dictionaries of a
-/// non-embedded `/Helvetica` give one record of substitution (the same text); 150 dictionaries with
-/// different `/BaseFont` and one TrueType program under the key `/FontFile3 /Type1C` (the type is
-/// not by the key) give 100 records and a count line 'another 50'.
+/// Class 2 warnings about fonts: 2 000 dictionaries of a non-embedded `/Helvetica` give one record
+/// of substitution (the same text); 150 dictionaries with different `/BaseFont` and one TrueType
+/// program under the key `/FontFile3 /Type1C` (the type is not by the key) give 100 records and a
+/// count line 'another 50'.
 #[test]
 fn font_notes_bounded() {
     let notes = |pdf: &Pdf| {

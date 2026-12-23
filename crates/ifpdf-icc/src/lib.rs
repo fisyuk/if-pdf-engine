@@ -1,10 +1,10 @@
-//! Facade of LittleCMS 2.19.1 (brief S1-23): ICC transforms by the Ghostscript path (`research/23`
-//! §4.1) — 16-bit input and output, rendering intents 0–3, BPC, `HIGHRESPRECALC`, Lab in the ICC v4
-//! encoding.
+//! Facade of LittleCMS 2.19.1: ICC transforms by the Ghostscript path — 16-bit input and output,
+//! rendering intents 0–3, BPC, `HIGHRESPRECALC`, Lab in the ICC v4 encoding.
+//!
 //!
 //! The library is embedded as an archive slice (`vendor/`) and built by `build.rs` with the
 //! settings of the reference Homebrew build; its types do not leak out. The pixels match the
-//! Homebrew LittleCMS that the reference gs is linked with (brief, Z4, A4).
+//! Homebrew LittleCMS that the reference gs is linked with.
 //!
 //! Each transform has its own lcms2 context: both profiles are opened in it, the transform is built
 //! and the profiles are closed. One context is one memory budget and one error buffer. [`Profile`]
@@ -116,7 +116,7 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// Limits. Defaults (brief, item 12): a profile up to 64 MiB, the lcms2 context budget 256 MiB.
+/// Limits. Defaults: a profile up to 64 MiB, the lcms2 context budget 256 MiB.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     /// The largest profile length in bytes; more gives [`ErrorKind::Limit`] before lcms2.
@@ -283,7 +283,7 @@ impl Profile {
     }
 
     /// The built-in Lab D50 (ICC v4): in [`Transform::new`] it is `cmsCreateLab4Profile` with the
-    /// D50 white point (`research/23` §4.3).
+    /// D50 white point.
     pub fn lab_d50() -> Profile {
         Profile {
             kind: Kind::LabD50,
@@ -309,7 +309,7 @@ impl Profile {
     }
 
     /// Profile memory: the byte length and the size of the parsed header; for the built-in one,
-    /// only the header. For counting caches (brief, item 9).
+    /// only the header. For counting caches.
     pub fn memory(&self) -> usize {
         let bytes = match &self.kind {
             Kind::Bytes(bytes) => bytes.len(),
@@ -377,9 +377,9 @@ impl Intent {
     }
 }
 
-/// 'Keep black' of lcms2 in a CMYK → CMYK link (brief S1-54 Ch1a): the intent code of
-/// `include/lcms2.h` — K only 10, 11, 12 and K plane 13, 14, 15 for Perceptual, Relative and
-/// Saturation. For Absolute lcms2 has no such intent.
+/// 'Keep black' of lcms2 in a CMYK → CMYK link: the intent code of `include/lcms2.h` — K
+/// only 10, 11, 12 and K plane 13, 14, 15 for Perceptual, Relative and Saturation. For
+/// Absolute lcms2 has no such intent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BlackPreservation {
     /// `INTENT_PRESERVE_K_ONLY_*`: K without C, M, Y stays a single K (the tint follows the lcms2
@@ -405,7 +405,7 @@ impl BlackPreservation {
     }
 }
 
-/// Black point compensation mode of a link (S1-50 landing 8; ISO 32000-2 §8.6.5.9).
+/// Black point compensation mode of a link (ISO 32000-2 §8.6.5.9).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BpcMode {
     /// No compensation, also none of what lcms2 forces on a version 4 destination at
@@ -453,7 +453,7 @@ impl Precalc {
     }
 }
 
-/// Transform parameters. The default is the gs flags (`research/23` §4.1): `HIGHRESPRECALC |
+/// Transform parameters. The default is the gs flags: `HIGHRESPRECALC |
 /// BLACKPOINTCOMPENSATION`, intent 1.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Options {
@@ -499,7 +499,7 @@ impl fmt::Debug for Transform {
 impl Transform {
     /// Builds a transform in a new lcms2 context with the budget `limits.max_memory`. If the memory
     /// plugin refused even once — [`ErrorKind::Limit`], even when lcms2 returned an object: on a
-    /// memory failure lcms2 silently builds a transform with a different output (brief, Z9).
+    /// memory failure lcms2 silently builds a transform with a different output.
     pub fn new(
         src: &Profile,
         src_model: Model,
@@ -546,27 +546,27 @@ impl Transform {
     /// The link is in [`BpcMode::Iso18619`] or [`BpcMode::Lcms`] at Perceptual or
     /// Saturation and the ISO 18619 matrix of its pair differs from the one lcms2 applies with
     /// its flag (in [`BpcMode::Lcms`] the link is the lcms2 one; the mark is the standard
-    /// rule's, for kind C12 of S1-50 under the gs rule).
+    /// rule's).
     pub fn differs_from_lcms(&self) -> bool {
         self.not_lcms
     }
 
     /// The same link, marked as differing from lcms2 when `differs` is set (the mark is kept
     /// when it is already there): a link built from another one through
-    /// [`Transform::freeze`] carries the mark of its first leg (S1-50 C12, proof links).
+    /// [`Transform::freeze`] carries the mark of its first leg.
     #[must_use]
     pub fn marked(mut self, differs: bool) -> Transform {
         self.not_lcms |= differs;
         self
     }
 
-    /// Builds a link with 'Keep black' `mode` (brief S1-54 Ch1a): the lcms2 intent code from
-    /// [`Options::intent`] (K only 10–12, K plane 13–15), flags as in [`Transform::new`]. An
-    /// ordinary link — exactly [`Transform::new`] — is built if the intent is Absolute, the source
-    /// or destination model is not CMYK, the destination class is not [`Class::Output`] (a check
-    /// before lcms2: there K only is not built and K plane gives the identity), or lcms2 refused
-    /// for a reason other than a limit. A memory refusal ([`ErrorKind::Limit`]) is an error,
-    /// without an ordinary link.
+    /// Builds a link with 'Keep black' `mode`: the lcms2 intent code from [`Options::intent`] (K
+    /// only 10–12, K plane 13–15), flags as in [`Transform::new`]. An ordinary link — exactly
+    /// [`Transform::new`] — is built if the intent is Absolute, the source or destination model is
+    /// not CMYK, the destination class is not [`Class::Output`] (a check before lcms2: there K
+    /// only is not built and K plane gives the identity), or lcms2 refused for a reason other than
+    /// a limit. A memory refusal ([`ErrorKind::Limit`]) is an error, without an ordinary link.
+    ///
     pub fn new_preserving_black(
         src: &Profile,
         src_model: Model,
@@ -604,17 +604,17 @@ impl Transform {
     /// lcms2 (`cmsCreateMultiprofileTransformTHR`) with the one intent and the
     /// one black point compensation of `options` for every entry. A profile in
     /// the middle of a conversion is listed twice: as output, then as input.
-    /// Black point compensation is defined per source/destination pair (S1-50 ruling of
-    /// 2026-12-07): two profiles at an intent other than a black preserving one are the
-    /// link of [`Transform::new`] ([`BpcMode::Lcms`] or [`BpcMode::None`] by `options`);
-    /// three and more take the lcms2 flag at every step when compensation is on and plain
-    /// lcms2 when it is off (without the bypass of [`BpcMode::None`] at Perceptual and
-    /// Saturation); with compensation on at Perceptual or Saturation they carry the
-    /// [`Transform::differs_from_lcms`] mark (kind C12).
-    /// `src_model` is the data model of the first profile, `dst_model` of the
-    /// last; a chain of one [`Class::Link`] profile is that device link. One to
-    /// [`Transform::CHAIN_MAX`] profiles, else [`ErrorKind::Usage`]; limits and
-    /// other errors as [`Transform::new`].
+    /// Black point compensation is defined per source/destination pair: two profiles at
+    /// an intent other than a black preserving one are the link of [`Transform::new`]
+    /// ([`BpcMode::Lcms`] or [`BpcMode::None`] by `options`); three and more take the
+    /// lcms2 flag at every step when compensation is on and plain lcms2 when it is off
+    /// (without the bypass of [`BpcMode::None`] at Perceptual and Saturation); with
+    /// compensation on at Perceptual or Saturation they carry the
+    /// [`Transform::differs_from_lcms`] mark (kind C12). `src_model` is the data model of
+    /// the first profile, `dst_model` of the last; a chain of one [`Class::Link`] profile
+    /// is that device link. One to [`Transform::CHAIN_MAX`] profiles, else
+    /// [`ErrorKind::Usage`]; limits and other errors as [`Transform::new`].
+    ///
     pub fn chain(
         profiles: &[&Profile],
         src_model: Model,
@@ -785,7 +785,7 @@ impl Transform {
 
     /// Live bytes of the transform context pool by the memory plugin counter. The structure of the
     /// context itself bypasses the plugin and is not counted; the profiles are closed by this
-    /// moment (brief, item 9).
+    /// moment.
     pub fn memory(&self) -> usize {
         self.handle.memory()
     }

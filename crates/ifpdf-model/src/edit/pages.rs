@@ -1,4 +1,4 @@
-//! Editing the page tree and the attributes of a leaf (brief S1-26, R3, R5–R8, R16, R17).
+//! Editing the page tree and the attributes of a leaf.
 //!
 //! Each method is one [`Document::batch`]: one full rebuild of the open view per call, an error
 //! rolls back the whole call. Only the touched objects change: `/Kids` and `/Count` of the nodes on
@@ -113,8 +113,8 @@ pub(crate) struct Shape<'t> {
     tree: &'t Tree,
     /// The first node whose `/Kids` holds the entry.
     parent: Vec<Option<usize>>,
-    /// The place of an entry in the `/Kids` of the first node (diff review of part 1, item 3: the
-    /// search for a place for each page was quadratic).
+    /// The place of an entry in the `/Kids` of the first node (the search for a place for each
+    /// page was quadratic).
     place: Vec<Option<usize>>,
     /// How many times a page stands among the pages of the document.
     occurrences: Vec<u32>,
@@ -231,9 +231,9 @@ impl<'t> Shape<'t> {
     }
 
     /// The entry, object number and own slot of page `number`, an occurrence of a page object that
-    /// stands in the tree more than once with equal values (S1-143 D3): `None` for any other page,
-    /// for an object whose values differ on its paths (S1-119 D1), and for an occurrence whose
-    /// slot is shared ([`Slot::shared`]).
+    /// stands in the tree more than once with equal values: `None` for any other page, for an
+    /// object whose values differ on its paths, and for an occurrence whose slot is shared
+    /// ([`Slot::shared`]).
     fn equal_repeat(&self, number: usize, slots: &[Slot]) -> Option<(usize, ObjId, Slot)> {
         let index = number.checked_sub(1)?;
         let record = self.tree.pages.get(index)?.record;
@@ -293,8 +293,8 @@ impl<'t> Shape<'t> {
     }
 
     /// The nearest entry of the chain `node` that holds the key `key` with a value that is not
-    /// passed (Table 30, §7.7.3.4; S1-103 P1, P4): the entry a page under `node` takes, as
-    /// [`Page`] does. `store` judges a reference outside the objects read at open (`/Resources`).
+    /// passed (Table 30, §7.7.3.4): the entry a page under `node` takes, as [`Page`] does.
+    /// `store` judges a reference outside the objects read at open (`/Resources`).
     pub(crate) fn source(&self, node: usize, key: usize, store: &Store) -> Option<usize> {
         self.chain(node)
             .into_iter()
@@ -334,9 +334,9 @@ impl<'t> Shape<'t> {
     }
 }
 
-/// One occurrence of a page in the tree (S1-143 D3): the node whose `/Kids` holds it, its place
-/// there, and whether that node or an ancestor on its path stands in the tree more than once, so
-/// that its slot is shared by other pages.
+/// One occurrence of a page in the tree: the node whose `/Kids` holds it, its place there, and
+/// whether that node or an ancestor on its path stands in the tree more than once, so that its
+/// slot is shared by other pages.
 #[derive(Clone, Copy, Debug)]
 struct Slot {
     node: usize,
@@ -399,8 +399,8 @@ pub fn dict_of(doc: &Document, id: ObjId) -> Result<Dict, Error> {
 }
 
 /// The refusal of a page tree edit that rewrites `/Kids` or `/Count` of a tree holding skipped
-/// `/Kids` items (ISO 32000-2 §7.7.3.2; S1-157 D1 (b)): the view's slots do not match the raw
-/// arrays there.
+/// `/Kids` items (ISO 32000-2 §7.7.3.2): the view's slots do not match the raw arrays there.
+///
 ///
 /// If [`Document::null_kids`] is not empty, its first node gives `Unsupported` with that node as
 /// object, offset `None`, and the text `page tree: node N G holds {count} null /Kids items: drop
@@ -420,7 +420,7 @@ pub fn null_kids_refusal(doc: &Document) -> Result<(), Error> {
     }
 }
 
-/// The object at the end of the reference chain of `id` (S1-131 D1); a loop refuses (D4).
+/// The object at the end of the reference chain of `id`; a loop refuses (D4).
 fn chain_end(doc: &Document, id: ObjId) -> Result<ObjId, Error> {
     match doc.follow(id)? {
         crate::document::Chain::End(end) => Ok(end),
@@ -449,7 +449,7 @@ fn chain_end(doc: &Document, id: ObjId) -> Result<ObjId, Error> {
 pub fn kids_of(doc: &Document, id: ObjId, dict: &Dict) -> Result<Vec<Object>, Error> {
     match dict.get(b"Kids") {
         Some(Object::Array(items)) => Ok(items.clone()),
-        // Past a reference chain (S1-131 D1).
+        // Past a reference chain.
         Some(Object::Ref(target)) => match doc
             .store
             .get(chain_end(doc, *target)?)?
@@ -622,7 +622,7 @@ impl Document {
                         }
                     }
                     // CropBox with an ancestor's CropBox — replaced in place (R17), otherwise the
-                    // key is removed (diff review of part 1, item 5).
+                    // key is removed.
                     None if kind == BoxKind::Crop
                         && shape.gives(shape.parent_of(record)?, CROP, &self.store) =>
                     {
@@ -633,8 +633,8 @@ impl Document {
                     }
                 }
             }
-            // The version grows only together with a dictionary edit (diff review of part 1, item
-            // 6).
+            // The version grows only together with a dictionary edit.
+            //
             if dict != before {
                 versions.extend(version);
                 dicts.push((id, dict));
@@ -656,7 +656,7 @@ impl Document {
     }
 
     /// Remove `/UserUnit` from pages (R7; `-dNoUserUnit` of gs): a page without the key — no edit;
-    /// a repeated page — `edit.argument`. Setting `/UserUnit` is not the engine's (S1-63).
+    /// a repeated page — `edit.argument`. Setting `/UserUnit` is not the engine's.
     pub fn remove_user_units(&mut self, pages: &[usize]) -> Result<Edited, Error> {
         let count = self.page_count();
         distinct(pages, count)?;
@@ -677,15 +677,15 @@ impl Document {
     /// `/Kids` of its own node (the root stays); objects are not freed. Delete all — `Unsupported`;
     /// a repeated number — `edit.argument`. The warnings: references to deleted pages, widgets,
     /// `/PageLabels`. A removed page is read by its dictionary alone ([`Document::page_dict`]): no
-    /// box of it is read (S1-143 D1).
+    /// box of it is read.
     ///
     /// An occurrence of a page object that stands in the tree more than once with equal values
-    /// leaves its own slot of `/Kids`, and `/Count` drops along its own path (S1-143 D3). The
-    /// object counts as removed only once no occurrence of it stays; one that stays keeps its
-    /// `/Parent` while that node still holds an occurrence of it, otherwise takes the node of its
-    /// first remaining occurrence. Still `Unsupported`: an occurrence of an object whose values
-    /// differ on its paths ([`Document::split_repeated_pages`] first), and one whose node or an
-    /// ancestor on its path stands in the tree more than once.
+    /// leaves its own slot of `/Kids`, and `/Count` drops along its own path. The object counts
+    /// as removed only once no occurrence of it stays; one that stays keeps its `/Parent` while
+    /// that node still holds an occurrence of it, otherwise takes the node of its first remaining
+    /// occurrence. Still `Unsupported`: an occurrence of an object whose values differ on its
+    /// paths ([`Document::split_repeated_pages`] first), and one whose node or an ancestor on its
+    /// path stands in the tree more than once.
     pub fn remove_pages(&mut self, numbers: &[usize]) -> Result<Removed, Error> {
         let count = self.page_count();
         distinct(numbers, count)?;
@@ -704,8 +704,8 @@ impl Document {
         let mut removed: BTreeMap<ObjId, usize> = BTreeMap::new();
         let mut lost: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
         let mut delta: BTreeMap<usize, usize> = BTreeMap::new();
-        // An occurrence of an equal repeat leaves its own slot (S1-143 D3): the page object's
-        // entry → its object number and the numbers of its occurrences that leave.
+        // An occurrence of an equal repeat leaves its own slot: the page object's entry → its
+        // object number and the numbers of its occurrences that leave.
         let mut slots: Option<Vec<Slot>> = None;
         let mut repeats: BTreeMap<usize, (ObjId, BTreeSet<usize>)> = BTreeMap::new();
         for &number in numbers {
@@ -750,10 +750,10 @@ impl Document {
             queue.push(parent);
         }
         let mut puts = Vec::new();
-        // A page object of an equal repeat counts as removed once no occurrence of it stays (S1-143
-        // D3). One that stays keeps its `/Parent` while that node still holds an occurrence of it;
-        // otherwise it takes the node of its first remaining occurrence in page order (Table 31:
-        // the immediate parent).
+        // A page object of an equal repeat counts as removed once no occurrence of it stays. One
+        // that stays keeps its `/Parent` while that node still holds an occurrence of it; otherwise
+        // it takes the node of its first remaining occurrence in page order (Table 31: the
+        // immediate parent).
         let mut stays: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         for (record, (id, leaving)) in &repeats {
             let count = shape.occurrences.get(*record).copied().unwrap_or(0);
@@ -794,8 +794,8 @@ impl Document {
             }
         }
         // The former indirect `/Kids` arrays of rewritten and departed nodes stay as objects in use
-        // with references to the removed pages: the R6 pass does not count them (diff review of
-        // part 1, item 1).
+        // with references to the removed pages: the R6 pass does not count them.
+        //
         let mut old_kids: BTreeSet<u32> = BTreeSet::new();
         for node in &gone {
             let id = shape.node_id(*node)?;
@@ -835,8 +835,8 @@ impl Document {
         let mut widgets = BTreeSet::new();
         for (&id, &number) in &removed {
             skip.insert(id.num);
-            // The dictionary alone, not the page model: a removed page's boxes are not read
-            // (S1-143 D1).
+            // The dictionary alone, not the page model: a removed page's boxes are not
+            // read.
             let (page, _, _) = self.page_dict(number).ok_or_else(|| {
                 argument(format!("page number {number} is outside 1..={count}"))
             })??;
@@ -859,12 +859,12 @@ impl Document {
         Ok(Removed { warnings })
     }
 
-    /// Drop the skipped `/Kids` items (S1-157 D1 (c)): in one transaction each node of
-    /// [`Document::null_kids`] gets `/Kids` without them (the other items in order; a direct array
-    /// stays direct, an array by reference is replaced by a direct one), and `/Count` of that node
-    /// and of every ancestor becomes the number of page leaves the open view finds below it;
-    /// nothing else changes. One warning `pdf.page_tree` per node. A tree without such items:
-    /// `Edited` with no change. A node that is a direct dictionary — `Unsupported`.
+    /// Drop the skipped `/Kids` items: in one transaction each node of [`Document::null_kids`]
+    /// gets `/Kids` without them (the other items in order; a direct array stays direct, an array
+    /// by reference is replaced by a direct one), and `/Count` of that node and of every ancestor
+    /// becomes the number of page leaves the open view finds below it; nothing else changes. One
+    /// warning `pdf.page_tree` per node. A tree without such items: `Edited` with no change. A
+    /// node that is a direct dictionary — `Unsupported`.
     pub fn drop_null_kids(&mut self) -> Result<Edited, Error> {
         if self.tree.null_kids.is_empty() {
             return Ok(Edited::default());
@@ -938,9 +938,9 @@ impl Document {
     }
 }
 
-/// The insertion place plan (brief S1-35, R2): the node, the position in its `/Kids`, the chain of
-/// nodes with the number of leaves, whether the chain gives `/CropBox` and `/Rotate`. Read before
-/// the transaction.
+/// The insertion place plan: the node, the position in its `/Kids`, the chain of nodes with the
+/// number of leaves, whether the chain gives `/CropBox` and `/Rotate`. Read before the
+/// transaction.
 pub(crate) struct InsertPlan {
     node: ObjId,
     position: usize,
@@ -1059,8 +1059,8 @@ fn is_widget(doc: &Document, id: ObjId) -> bool {
     )
 }
 
-/// The `edit.page_labels` warning of an edit that removes or reorders pages (S1-26 R6), if the
-/// catalog has `/PageLabels` (ISO 32000-2 §12.4.2): object and offset `None`, and the text
+/// The `edit.page_labels` warning of an edit that removes or reorders pages, if the catalog
+/// has `/PageLabels` (ISO 32000-2 §12.4.2): object and offset `None`, and the text
 /// `/PageLabels sets labels by page numbers — after removal or reordering the labels shifted`.
 pub fn page_labels_warning(doc: &Document) -> Option<Warning> {
     doc.catalog().contains_key(b"PageLabels").then(|| {

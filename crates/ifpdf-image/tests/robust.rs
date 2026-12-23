@@ -1,6 +1,6 @@
-//! A6 of the brief S1-17 (the `ifpdf-image` part): replacements of a codec data byte (10,000
-//! positions per fixture), random bytes and random dictionaries. The result is `Ok` or `Err`, no
-//! panic.
+//! Replacements of a codec data byte (10,000 positions per fixture), random bytes and random
+//! dictionaries. The result is `Ok` or `Err`, no panic.
+//!
 mod common;
 
 use common::*;
@@ -153,8 +153,8 @@ fn noise_jpeg(
     .unwrap()
 }
 
-/// A6 for DCT (diff review of steps 4–5, item 5): byte replacements for gray, YCbCr 4:2:0, YCCK
-/// 4:2:2, CMYK without a transform and a progressive one with 606 scans (`dct_scans600.jpg`).
+/// A6 for DCT: byte replacements for gray, YCbCr 4:2:0, YCCK 4:2:2, CMYK without a transform
+/// and a progressive one with 606 scans (`dct_scans600.jpg`).
 #[test]
 fn dct_byte_replacements() {
     use ifpdf_jpeg::{Pixels, Subsampling};

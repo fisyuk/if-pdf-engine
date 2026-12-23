@@ -1,5 +1,5 @@
-//! An ICCBased space with a Lab profile as an alternate and as an Indexed base (brief S1-252,
-//! part 1), and an ink with its own plate whose alternate is of a kind that is not ready (part 2).
+//! An ICCBased space with a Lab profile as an alternate and as an Indexed base, and an ink with
+//! its own plate whose alternate is of a kind that is not ready (part 2).
 //!
 //! - `icc_lab_is_the_lab_space` — a Separation, DeviceN and NChannel through the alternate, an
 //!   Indexed fill and a spot ink equivalent with an ICCBased alternate or base on a generated Lab
@@ -294,7 +294,7 @@ fn own_plate_page(alternate: &str) -> Vec<u8> {
 #[test]
 fn own_plate_does_not_wait_for_the_alternate() {
     // A CalRGB of three `/Matrix` numbers: broken input (Table 63), whose object is not drawn
-    // through it (brief S1-252, D2).
+    // through it.
     let broken = "[/CalRGB << /WhitePoint [0.9505 1 1.089] /Matrix [1 0 0] >>]";
     let (cell, equivalents) = run(own_plate_page(broken));
     let (rgb, _) = run(own_plate_page("/DeviceRGB"));

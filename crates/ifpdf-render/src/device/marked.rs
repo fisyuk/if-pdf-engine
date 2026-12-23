@@ -1,7 +1,7 @@
-//! The answer of the render device to [`ifpdf_content::Sink::marked`] (S1-171 P2,
-//! `docs/tasks/S1-171/design.md` "Text piece: model → run", step 2): the box that glyph images
-//! mark in the space of [`ifpdf_content::MARK_PPI`], drawn by the device's own glyph placement
-//! (`Fonts::glyph`, a bitmap at an integer origin or an outline).
+//! The answer of the render device to [`ifpdf_content::Sink::marked`]: the box that glyph
+//! images mark in the space of [`ifpdf_content::MARK_PPI`], drawn by the device's own glyph
+//! placement (`Fonts::glyph`, a bitmap at an integer origin or an outline).
+//!
 use std::sync::Arc;
 
 use ifpdf_content::{Font, Glyph};
@@ -86,14 +86,14 @@ enum Mark {
 
 /// The largest side of the frame an outline glyph is filled in, in pixels of
 /// [`ifpdf_content::MARK_PPI`]: two ems at the largest size the run draws
-/// ([`ifpdf_model::OWN_TEXT_MAP_FONT_SIZES`], 97 pt; brief S1-179 P1, coordinator decision P1 (2)).
-/// The "Hy" of every map face measured lies within one em at that size (h 86.65 of Helvetica at
-/// 97, measure `s1179_p1`); a larger outline comes only from a broken font matrix, size or `Tz`.
+/// ([`ifpdf_model::OWN_TEXT_MAP_FONT_SIZES`], 97 pt). The "Hy" of every map face measured lies
+/// within one em at that size (h 86.65 of Helvetica at 97); a larger outline comes only from a
+/// broken font matrix, size or `Tz`.
 const FRAME_MAX: f64 =
     2.0 * ifpdf_model::OWN_TEXT_MAP_FONT_SIZES[1] * ifpdf_content::MARK_PPI / 72.0;
 
-/// The box of an outline whose frame exceeds [`FRAME_MAX`] (coordinator decision P1 (2)): an
-/// unbounded box, which the run reads as a refused gauge (*not drawn here*).
+/// The box of an outline whose frame exceeds [`FRAME_MAX`]: an unbounded box, which the run
+/// reads as a refused gauge (*not drawn here*).
 pub(crate) const REFUSED: [f64; 4] = [
     f64::NEG_INFINITY,
     f64::NEG_INFINITY,
@@ -154,9 +154,9 @@ pub(super) trait Meter<'d> {
     fn fail(&mut self, error: Error);
 }
 
-/// The font library of a [`Gauge`] (brief S1-179 P2, D10): made once by the caller of the
-/// flattening, which holds it while the document changes; [`GaugeFonts::gauge`] makes the sink for
-/// the document the census reads.
+/// The font library of a [`Gauge`]: made once by the caller of the flattening, which holds it
+/// while the document changes; [`GaugeFonts::gauge`] makes the sink for the document the census
+/// reads.
 pub struct GaugeFonts {
     library: ifpdf_font::Library,
     fonts: ifpdf_font::Limits,
@@ -192,12 +192,12 @@ impl GaugeFonts {
     }
 }
 
-/// The glyph gauge of own appearance text without a page raster (brief S1-179 P2, D10): a
-/// [`ifpdf_content::Sink`] that answers [`ifpdf_content::Sink::marked`] and the program widths
-/// ([`ifpdf_content::Sink::width`]) as the render device does, with the device's raster limits;
-/// the work of its fills is counted over its life against [`crate::Limits::work`]. After a limit or
-/// a font error every box it answers is unbounded (a refused gauge), so the text is *not drawn here*. Every other
-/// event has the default answer.
+/// The glyph gauge of own appearance text without a page raster: a [`ifpdf_content::Sink`] that
+/// answers [`ifpdf_content::Sink::marked`] and the program widths ([`ifpdf_content::Sink::width`])
+/// as the render device does, with the device's raster limits; the work of its fills is counted
+/// over its life against [`crate::Limits::work`]. After a limit or a font error every box it
+/// answers is unbounded (a refused gauge), so the text is *not drawn here*. Every other event has
+/// the default answer.
 pub struct Gauge<'d> {
     marks: Marks<'d>,
     limits: crate::Limits,
@@ -322,11 +322,11 @@ fn bitmap_box(b: &GlyphBitmap, ox: i64, oy: i64) -> Option<[f64; 4]> {
     ])
 }
 
-/// The box an outline glyph marks (brief S1-179 P1, step 4, rule 1): the box of the pixels the
-/// device's own outline fill marks (`device/text.rs`: the device path, the nonzero rule, pixel
-/// centres, the glyph flatness at the initial flatness 1.0 of the graphics state, ISO 32000-2
-/// Table 52), its top edge at the centre of its top pixel row. The fill runs under `limits` in a
-/// frame of the outline's box; a frame wider or taller than [`FRAME_MAX`] is not filled.
+/// The box an outline glyph marks: the box of the pixels the device's own outline fill marks
+/// (`device/text.rs`: the device path, the nonzero rule, pixel centres, the glyph flatness at
+/// the initial flatness 1.0 of the graphics state, ISO 32000-2 Table 52), its top edge at the
+/// centre of its top pixel row. The fill runs under `limits` in a frame of the outline's box; a
+/// frame wider or taller than [`FRAME_MAX`] is not filled.
 fn outline_pixels(
     segments: &[Seg],
     ox: i64,

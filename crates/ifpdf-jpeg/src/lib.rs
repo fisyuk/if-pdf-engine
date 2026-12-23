@@ -1,10 +1,10 @@
-//! Facade over libjpeg-turbo 3.2.1 (brief S1-23): 8-bit JPEG decompression and compression through
-//! the
-//! libjpeg API. The library is vendored as an archive slice (`vendor/`) and built by
-//! `build.rs` with the settings of the Homebrew reference build (`JPEG_LIB_VERSION` 80,
-//! arithmetic coding), without SIMD: the C path gives the same bytes as the Homebrew SIMD build
-//! (brief, Z2,
-//! Z3). No libjpeg type is exposed.
+//! Facade over libjpeg-turbo 3.2.1: 8-bit JPEG decompression and compression through the libjpeg
+//! API. The library is vendored as an archive slice (`vendor/`) and built by `build.rs` with the
+//! settings of the Homebrew reference build (`JPEG_LIB_VERSION` 80, arithmetic coding), without
+//! SIMD: the C path gives the same bytes as the Homebrew SIMD build. No libjpeg type is exposed.
+//!
+//!
+//!
 //!
 //! Decompression uses `JDCT_ISLOW` and `do_fancy_upsampling = TRUE` (libjpeg defaults,
 //! `jdapimin.c`, and `djpeg`). The output size is checked before allocation, the
@@ -35,9 +35,9 @@ mod tests;
 #[cfg(test)]
 mod vendor_check;
 
-/// Brief S1-220: the band decode workers run at the calling thread's priority class. The worker
-/// body of `run_bands` notes its thread and class here while the test's child process arms the
-/// record; other tests leave it unarmed.
+/// The band decode workers run at the calling thread's priority class. The worker body of
+/// `run_bands` notes its thread and class here while the test's child process arms the record;
+/// other tests leave it unarmed.
 #[cfg(test)]
 mod worker_class {
     use std::sync::{Mutex, PoisonError};
@@ -59,9 +59,9 @@ mod worker_class {
     /// A baseline grey JPEG of 64 × 131 with a restart interval of one MCU row, decoded in bands
     /// (floor of 1 byte, as `tests/bands.rs`) at 4 threads from a thread set to
     /// `QOS_CLASS_UTILITY`: band workers run, each at the caller's class (a `std::thread` worker
-    /// starts at `QOS_CLASS_DEFAULT` otherwise, `docs/tasks/S1-220/measurements.md`). Run in a
-    /// child process of its own, so that no other test's band decode adds its workers to the
-    /// record. Rollback: drop `class.apply()` in `run_bands` — the test fails.
+    /// starts at `QOS_CLASS_DEFAULT` otherwise). Run in a child process of its own, so that no
+    /// other test's band decode adds its workers to the record. Rollback: drop `class.apply()`
+    /// in `run_bands` — the test fails.
     #[cfg(target_os = "macos")]
     #[test]
     fn workers_take_the_caller_class() {
@@ -199,8 +199,8 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// Decompression limits. Defaults (brief, item 12): output up to 1 GiB, coefficient
-/// buffer up to 1 GiB, up to 500 scans.
+/// Decompression limits. Defaults: output up to 1 GiB, coefficient buffer up to 1
+/// GiB, up to 500 scans.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     /// Largest output size `width × height × components` in bytes.
@@ -371,8 +371,8 @@ pub struct Decoded {
     pub warnings: Vec<String>,
     pub warning_count: u64,
     /// Codes of all warnings (libjpeg `msg_code`) without repeats, in ascending order:
-    /// a truncation is told apart by the code [`warning_code_eof`], not by the text (brief S1-17,
-    /// R10).
+    /// a truncation is told apart by the code [`warning_code_eof`], not by the text.
+    ///
     pub warning_codes: Vec<i32>,
 }
 
@@ -389,14 +389,14 @@ pub fn warning_code_eof() -> i32 {
 /// RGB give RGB, CMYK and YCCK give CMYK, Gray gives Gray. A colour that disagrees with the number
 /// of
 /// components, and `Some(Unknown)`, give [`ErrorKind::Usage`]. The gs rule for choosing the colour
-/// belongs to the caller (S1-17).
+/// belongs to the caller.
 pub fn decode(data: &[u8], limits: &Limits, color: Option<JpegColor>) -> Result<Decoded, Error> {
     decode_in(data, limits, color, None).map(|(decoded, _)| decoded)
 }
 
-/// The budget of libjpeg's memory in one decode (brief S1-226, decision 4): every block of the
-/// session is checked against `bytes` before it is made, and the virtual arrays get at most what
-/// is left; `bound` is the limit it is (`ffi::STOP_ROOM` or `ffi::STOP_CODEC`).
+/// The budget of libjpeg's memory in one decode: every block of the session is checked against
+/// `bytes` before it is made, and the virtual arrays get at most what is left; `bound` is the
+/// limit it is (`ffi::STOP_ROOM` or `ffi::STOP_CODEC`).
 #[derive(Clone, Copy, Debug)]
 struct Budget {
     bytes: u64,
@@ -464,7 +464,7 @@ fn decode_in(
         .header(memory, scans, color.map_or(-1, JpegColor::code))
         .map_err(|()| failed(&decoder))?;
 
-    // An estimate before allocation (the lesson of S1-12).
+    // An estimate before allocation.
     if raw.precision != 8 {
         return Err(Error::new(
             ErrorKind::Unsupported,
@@ -526,7 +526,7 @@ fn decode_in(
     ))
 }
 
-/// The smallest output of one band of [`decode_threaded`], in bytes (brief S1-203, D3).
+/// The smallest output of one band of [`decode_threaded`], in bytes.
 const BAND_FLOOR: u64 = 4 << 20;
 
 /// [`decode`] on up to `threads` threads: the same `Ok` and `Err` as [`decode`] for every input,
@@ -572,12 +572,12 @@ pub fn decode_threaded(
     decode_bands(data, limits, color, threads, BAND_FLOOR, fallback).map(|(decoded, _)| decoded)
 }
 
-/// [`decode_threaded`] handed `room`, the bytes the caller's live checks leave it (brief S1-226,
-/// decision 4): libjpeg's memory is bounded by min(`coefficient_memory`, `room`), every block
-/// checked before it is made (the band decoders running at once share it as
-/// `coefficient_memory`). A stop by the room is [`ErrorKind::Limit`] whose message starts with
-/// [`ROOM`]; a stop by `coefficient_memory` is the error [`decode`] gives. `Ok` also gives the
-/// peak of libjpeg's memory: one session's, or the sum of each band decoder's largest.
+/// [`decode_threaded`] handed `room`, the bytes the caller's live checks leave it: libjpeg's
+/// memory is bounded by min(`coefficient_memory`, `room`), every block checked before it is made
+/// (the band decoders running at once share it as `coefficient_memory`). A stop by the room is
+/// [`ErrorKind::Limit`] whose message starts with [`ROOM`]; a stop by `coefficient_memory` is
+/// the error [`decode`] gives. `Ok` also gives the peak of libjpeg's memory: one session's, or
+/// the sum of each band decoder's largest.
 pub fn decode_threaded_in(
     data: &[u8],
     limits: &Limits,
@@ -637,7 +637,7 @@ fn bands_in(
 
 /// The band decoders that run at once and the libjpeg memory limit of each: at most `workers`,
 /// each with `memory / decoders` (at least 1, as 0 is no limit in libjpeg), so that together they
-/// stay within `memory`, the limit of one [`decode`] (security review of brief S1-203).
+/// stay within `memory`, the limit of one [`decode`].
 fn share(memory: c_long, workers: u64) -> Option<(u64, c_long)> {
     let workers = workers.min(u64::try_from(memory).ok()?).max(1);
     Some((workers, memory / c_long::try_from(workers).ok()?))
@@ -662,7 +662,7 @@ fn be16(data: &[u8], at: usize) -> Option<u16> {
 }
 
 /// SOI, then marker segments without fill bytes up to the one SOS; `None` for anything outside the
-/// band path (D2 of brief S1-203).
+/// band path.
 fn frame_of(data: &[u8]) -> Option<Frame> {
     if data.get(..2)? != [0xFF, 0xD8] {
         return None;
@@ -886,7 +886,7 @@ fn banded(
         return None;
     }
     let (workers, memory) = share(memory, threads.min(bands))?;
-    // The budget split as the memory limit (brief S1-226, decision 4).
+    // The budget split as the memory limit.
     let budget = budget.map(|budget| Budget {
         bytes: (budget.bytes / workers).max(1),
         ..budget
@@ -949,7 +949,7 @@ struct Job<'d> {
     height_at: usize,
     /// The libjpeg memory limit of one band decoder ([`share`]).
     memory: c_long,
-    /// The budget of one band decoder (brief S1-226): the caller's split as `memory`.
+    /// The budget of one band decoder: the caller's split as `memory`.
     budget: Option<Budget>,
     scans: c_uint,
     color: i32,
@@ -984,7 +984,7 @@ fn run_bands(job: &Job<'_>, plan: &[Band<'_>], slices: &[Slot<'_>], workers: u64
         }
         peaks.fetch_add(largest, Ordering::Relaxed);
     };
-    // The workers take the calling thread's priority class (brief S1-220).
+    // The workers take the calling thread's priority class.
     let class = ifpdf_host::ThreadClass::current();
     let worker = || {
         class.apply();
@@ -1151,7 +1151,7 @@ pub const ICC_CHUNK: usize = 65_519;
 pub const ICC_CHUNKS_MAX: usize = 255;
 
 /// APP2 marker bytes of a profile of length `len`: the profile plus 18 bytes per chunk: marker (2),
-/// length (2), signature with the chunk number and the chunk count (14) (brief S1-78, P1, item 4).
+/// length (2), signature with the chunk number and the chunk count (14).
 pub fn icc_markers_size(len: usize) -> u64 {
     let chunks = len.div_ceil(ICC_CHUNK) as u64;
     (len as u64).saturating_add(18 * chunks)
@@ -1174,10 +1174,10 @@ fn check_icc(icc: Option<&[u8]>) -> Result<&[u8], Error> {
     }
 }
 
-/// [`encode`] with an ICC profile in APP2 `ICC_PROFILE` markers (ICC.1:2022, Annex B.4; brief
-/// S1-78, P1): the markers go after JFIF or Adobe, before the tables. `None` gives the same bytes
-/// as
-/// [`encode`]. An empty profile and a profile of more than 255 chunks give [`ErrorKind::Usage`].
+/// [`encode`] with an ICC profile in APP2 `ICC_PROFILE` markers (ICC.1:2022, Annex B.4): the
+/// markers go after JFIF or Adobe, before the tables. `None` gives the same bytes as [`encode`].
+/// An empty profile and a profile of more than 255 chunks give [`ErrorKind::Usage`].
+///
 pub fn encode_with_icc(
     image: &Image<'_>,
     options: &EncodeOptions,
@@ -1265,9 +1265,9 @@ fn encode_args(
     })
 }
 
-/// Row-wise compression (brief S1-36, R5): the same parameters and the same bytes as [`encode`] on
-/// the whole image, but the rows are fed in parts and the output is taken after each
-/// call ([`Encoder::output`], [`Encoder::consume`]), so memory does not grow with the height.
+/// Row-wise compression: the same parameters and the same bytes as [`encode`] on the whole image,
+/// but the rows are fed in parts and the output is taken after each call ([`Encoder::output`],
+/// [`Encoder::consume`]), so memory does not grow with the height.
 pub struct Encoder {
     stream: ffi::Stream,
     width: u32,
@@ -1289,7 +1289,7 @@ impl Encoder {
     }
 
     /// [`Encoder::new`] with an ICC profile in APP2 markers: the same bytes as
-    /// [`encode_with_icc`] (brief S1-78, P1); `None` gives the same as [`Encoder::new`].
+    /// [`encode_with_icc`]; `None` gives the same as [`Encoder::new`].
     pub fn with_icc(
         width: u32,
         height: u32,
@@ -1355,9 +1355,9 @@ impl Encoder {
     }
 }
 
-/// Compression parameters with a table scale (brief S1-56, T7), like the DCT of gs `pdfwrite`
-/// (`research/24` §10.10.2): the Adobe marker always, no JFIF, standard Huffman
-/// tables, baseline JPEG.
+/// Compression parameters with a table scale, like the DCT of gs `pdfwrite`: the Adobe marker
+/// always, no JFIF, standard Huffman tables, baseline JPEG.
+///
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ScaledOptions {
     /// Scale of the ITU-T T.81 Annex K tables in percent: an element is ⌊(Kᵢ·scale + 50)/100⌋,

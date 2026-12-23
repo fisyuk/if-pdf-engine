@@ -1,5 +1,5 @@
-//! A3 of brief S1-9, 'Inks': `kind`, `plates`, `painted`, `dropped`; in every case `plates` and
-//! `dropped` equal `inks` of the interpreter, `painted` ⊆ `plates` ∪ `dropped`.
+//! `kind`, `plates`, `painted`, `dropped`; in every case `plates` and `dropped` equal `inks` of
+//! the interpreter, `painted` ⊆ `plates` ∪ `dropped`.
 mod common;
 
 use std::collections::BTreeSet;
@@ -274,8 +274,8 @@ fn nchannel_process_names_as_plates() {
         let found = ink(&report.data, InkKind::Spot, name).expect("plate");
         assert_eq!(found.painted, page1());
     }
-    // S1-50 C5b: a non-CMYK `/Process` keeps its names as spots; the `/Process` note of
-    // `pdf.gs_reading` is gone (brief Ts5b–Ts12, C5b).
+    // A non-CMYK `/Process` keeps its names as spots; the `/Process` note of
+    // `pdf.gs_reading` is gone.
     assert!(!codes(&report).iter().any(|code| code == "pdf.gs_reading"));
 }
 
@@ -374,7 +374,7 @@ fn type3_glyph_in_tr3_sets_but_does_not_paint() {
 
 #[test]
 fn state_dictionary_appearance_is_registered_and_painted() {
-    // Beyond the capacity, registered with `pdf.gs_limit` since S1-172 D8, where S1-9 recorded the gs drop.
+    //
     let bytes = Doc::new(vec![
         Page::new(b"0 0 1 rg 0 0 10 10 re f", "<<>>")
             .extra(" /MediaBox [0 0 200 200] /Annots [100 0 R]"),
@@ -415,7 +415,7 @@ fn intent(profile: u32) -> String {
     )
 }
 
-/// Profile X of T1 (brief S1-264, rows 20 to 25) and Z, whose bytes differ by a `desc` tag.
+/// Profile X of T1 and Z, whose bytes differ by a `desc` tag.
 fn profile_x() -> Vec<u8> {
     stream("/N 4", &Icc::v4().bytes(&[]))
 }
@@ -445,8 +445,8 @@ fn icc_row(page: &str, content: &[u8], extra: &str) -> Doc {
     .catalog(&format!(" /OutputIntents [{}]", intent(100)))
 }
 
-/// T1 of brief S1-264: on page 1, the process inks of `inks[]`, of the screening and of the layer
-/// inks of the `[]` set, from one `info_request` call.
+/// On page 1, the process inks of `inks[]`, of the screening and of the layer inks of the `[]`
+/// set, from one `info_request` call.
 fn process_lists(bytes: &[u8]) -> (ifpdf_info::Data, [BTreeSet<String>; 3]) {
     let doc = open(bytes);
     let mut request = Request::default();
@@ -715,8 +715,8 @@ fn process_routes() {
             )),
             "K",
         ),
-        // Rows 26 and 27 of the diff review: the `cie` entries a `leave` pops. In 26 the second
-        // form's group Z is asked anew; in 27 the hidden form's unequal Z ends with the form.
+        // The `cie` entries a `leave` pops. In 26 the second form's group Z is asked anew; in
+        // 27 the hidden form's unequal Z ends with the form.
         (
             26,
             icc_row(
@@ -750,7 +750,7 @@ fn process_routes() {
             )),
             "K",
         ),
-        // Diff review finding 1: a group `/CS` that gives no space counts in `foreign` (D2).
+        // A group `/CS` that gives no space counts in `foreign` (D2).
         (
             28,
             Doc::new(vec![
@@ -782,7 +782,7 @@ fn process_routes() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// T2 of brief S1-264: `inks_with` under a `decoded` ceiling of 1 byte.
+/// `inks_with` under a `decoded` ceiling of 1 byte.
 #[test]
 fn intent_ceiling() {
     let limits = Limits {

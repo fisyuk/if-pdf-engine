@@ -1,5 +1,5 @@
 //! Reading objects by the run: only through `Document::get`, `value` and the model API, with the
-//! run memory by `ObjId` (brief S1-12, item 9).
+//! run memory by `ObjId`.
 use ifpdf_model::{Chain, Error, ErrorKind, Name, ObjId, Object, Value};
 
 use crate::IccHeader;
@@ -10,15 +10,15 @@ pub(crate) trait Reads {
     fn fetch(&mut self, id: ObjId) -> Result<Option<Value>, Error>;
 
     /// Where the reference `id` leads past a reference chain: [`ifpdf_model::Document::follow`],
-    /// with the document's end memo (S1-131 D1). By default the reference's own object: a reader
-    /// that does not follow chains (the content edits, not in S1-131) reads one level, as before.
+    /// with the document's end memo. By default the reference's own object: a reader that does
+    /// not follow chains (the content edits) reads one level, as before.
     fn follow(&mut self, id: ObjId) -> Result<Chain, Error> {
         Ok(Chain::End(id))
     }
 
     /// The header of an ICCBased profile stream ([`crate::icc_header`]) where the space is read as
-    /// gs reads it (brief S1-138, D6, "Where P is read"; brief S1-252, P3h step 1); unknown keeps
-    /// the reading without the header. By default unknown.
+    /// gs reads it; unknown keeps the reading without the header. By default unknown.
+    ///
     fn profile_header(&mut self, _profile: &Value) -> IccHeader {
         IccHeader::Unknown
     }
@@ -30,43 +30,43 @@ pub(crate) trait Reads {
         self.profile_header(profile).count()
     }
 
-    /// The decoded length of an `/Indexed` lookup stream (brief S1-148, D7), within the run's
-    /// budget; `None` is unknown (a decode error, the budget spent). By default unknown.
+    /// The decoded length of an `/Indexed` lookup stream, within the run's budget; `None` is
+    /// unknown (a decode error, the budget spent). By default unknown.
     fn table_len(&mut self, _lookup: &Value) -> Option<usize> {
         None
     }
 
     /// Whether a space whose `/N` disagrees with its profile is read as the device space of `/N`,
-    /// as gs reads it under `-dPDFSTOPONERROR` (brief S1-138, D6). By default not.
+    /// as gs reads it under `-dPDFSTOPONERROR`. By default not.
     fn device_by_n(&self) -> bool {
         false
     }
 
     /// The number above `/Size` that the reference `raw` leads to past a reference chain, missing
-    /// by ISO 32000-2 Table 15 where gs reads the object (S1-133 D1; brief S1-148, D4). By
-    /// default none.
+    /// by ISO 32000-2 Table 15 where gs reads the object. By default none.
+    ///
     fn size_miss(&self, _raw: &Object) -> Option<ObjId> {
         None
     }
 
     /// Whether a name inside a colour-space array is looked up in the `/ColorSpace` resources, as
-    /// gs reads it (brief S1-198, D1, D2): only at the sites of the gs reading that make the
-    /// lookup. By default not.
+    /// gs reads it: only at the sites of the gs reading that make the lookup. By default not.
+    ///
     fn members(&self) -> bool {
         false
     }
 
     /// The value a `/ColorSpace` resource holds for the member name `name`, looked up as `cs`
-    /// looks it up (brief S1-198, D1); `None`: not held. Asked only where [`Reads::members`]; by
-    /// default none.
+    /// looks it up; `None`: not held. Asked only where [`Reads::members`]; by default none.
+    ///
     fn space_name(&mut self, _name: &Name) -> Result<Option<Value>, Error> {
         Ok(None)
     }
 }
 
 /// [`Reads`] as the resolver of the model's `Link` border builder
-/// ([`ifpdf_model::Annotation::link_view`], brief S1-156): the render reads through its run
-/// memory, so what a run spends and its limits stay as they are.
+/// ([`ifpdf_model::Annotation::link_view`]): the render reads through its run memory, so
+/// what a run spends and its limits stay as they are.
 pub(crate) struct Bridge<'r, 'm>(pub(crate) &'r mut (dyn Reads + 'm));
 
 impl ifpdf_model::Resolve for Bridge<'_, '_> {
@@ -80,7 +80,7 @@ impl ifpdf_model::Resolve for Bridge<'_, '_> {
 }
 
 /// The object at which the reference chain of `value` loops; `None`: `value` is no reference, or
-/// its chain ends (brief S1-308 P1, D14).
+/// its chain ends.
 pub(crate) fn loop_at(reads: &mut dyn Reads, value: &Value) -> Result<Option<ObjId>, Error> {
     let Some(Object::Ref(id)) = value.object() else {
         return Ok(None);
@@ -92,8 +92,8 @@ pub(crate) fn loop_at(reads: &mut dyn Reads, value: &Value) -> Result<Option<Obj
 }
 
 /// The value after dereferencing a reference, past a reference chain to the object at its end
-/// (ISO 32000-2 §7.3.10; S1-131 D1); a reference to a missing object gives `None`. A chain that
-/// loops refuses (D4).
+/// (ISO 32000-2 §7.3.10); a reference to a missing object gives `None`. A chain that loops
+/// refuses (D4).
 pub(crate) fn resolve(reads: &mut dyn Reads, value: Value) -> Result<Option<Value>, Error> {
     let Some(Object::Ref(id)) = value.object() else {
         return Ok(Some(value));
@@ -109,8 +109,8 @@ pub(crate) fn resolve(reads: &mut dyn Reads, value: Value) -> Result<Option<Valu
     }
 }
 
-/// The refusal of a reference to the object `id` whose chain loops at the object `at` (S1-131
-/// D4).
+/// The refusal of a reference to the object `id` whose chain loops at the object `at`.
+///
 pub(crate) fn looped(id: ObjId, at: ObjId) -> Error {
     Error {
         kind: ErrorKind::Malformed,
@@ -132,10 +132,10 @@ pub(crate) fn number(object: &Object) -> Option<f64> {
     }
 }
 
-/// A number as Ghostscript reads it (`docs/research/21_gs_fill_rules.md` §1.1; brief S1-14, R15): a
-/// real is the `float32` value of the gs parse, an integer is exact. The second is the gs read
-/// limit (for a real |integer part| ≥ 2³¹, for an integer |n| > 2³² − 1): then the value is exact,
-/// by the standard.
+/// A number as Ghostscript reads it: a real is the `float32` value of the gs parse, an integer is
+/// exact. The second is the gs read limit (for a real |integer part| ≥ 2³¹, for an integer |n| >
+/// 2³² − 1): then the value is exact, by the standard.
+///
 pub(crate) fn gs_number(object: &Object) -> Option<(f64, bool)> {
     match object {
         Object::Int(value) => Some((*value as f64, value.unsigned_abs() > u64::from(u32::MAX))),
@@ -181,7 +181,7 @@ pub(crate) fn measure(object: &Object) -> (usize, usize) {
             }
         }
     }
-    // A scalar without the walk stack (brief S1-37, R8: no allocation per operand).
+    // A scalar without the walk stack (no allocation per operand).
     if !matches!(object, Object::Array(_) | Object::Dict(_)) {
         return (1, NODE + heap(object));
     }
@@ -212,9 +212,9 @@ pub(crate) fn measure(object: &Object) -> (usize, usize) {
     (count, bytes)
 }
 
-/// The measure of the subtree of a direct dictionary `dict` (brief S1-31, R4): the elements and a
-/// memory estimate in bytes. This is how the run counts a direct value of a page in a foreign
-/// holder: the dictionary of a direct page in `/Kids` or an inherited direct `/Resources` (R1 (b)).
+/// The measure of the subtree of a direct dictionary `dict`: the elements and a memory estimate in
+/// bytes. This is how the run counts a direct value of a page in a foreign holder: the dictionary
+/// of a direct page in `/Kids` or an inherited direct `/Resources` (R1 (b)).
 ///
 /// The elements are by the rule `Parsed::items` of the parser: the dictionary pairs and the array
 /// elements at all levels, references are not expanded, at least 1. These are the nodes of
@@ -336,7 +336,7 @@ mod tests {
         (parsed.items, items)
     }
 
-    /// A2 of brief S1-31: the measure of a direct value equals `Parsed::items` of the same body.
+    /// The measure of a direct value equals `Parsed::items` of the same body.
     #[test]
     fn subtree_matches_parsed_items() {
         for body in [

@@ -1,6 +1,6 @@
-//! The full write (brief S1-25, R4, R6–R8, R10, R13, R14): the live entries of the merged index
-//! with their former numbers and generations, plus the added ones, minus the freed ones; the
-//! untouched — by the source bytes, the changed — by writing the value.
+//! The full write: the live entries of the merged index with their former numbers and
+//! generations, plus the added ones, minus the freed ones; the untouched — by the source bytes,
+//! the changed — by writing the value.
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
@@ -70,8 +70,8 @@ pub(super) struct Plan<'a> {
     items: BTreeMap<u32, Item>,
     dropped: Dropped,
     /// Numbers not live in the input because of a defect: `ZeroOffset`, bodies outside sections
-    /// under a service entry (R8; S1-194, D4) and compressed objects of an `/ObjStm` with an
-    /// unknown filter (S1-95, R9).
+    /// under a service entry (R8) and compressed objects of an `/ObjStm` with an unknown
+    /// filter.
     defects: BTreeSet<u32>,
     /// Targets of the reference walk `referrers`: defective numbers, linearization candidates,
     /// numbers with two generations (T10).
@@ -100,8 +100,8 @@ const MEMBERS: usize = 100;
 const XREF_ROW: usize = 12;
 
 pub(super) fn save(store: &Store, options: &SaveOptions) -> Result<Saved, Error> {
-    // The cap of `Store::set_header` (S1-88 T304): a requirement above it and a layout that needs a
-    // later version refuse, never raise the header.
+    // The cap of `Store::set_header`: a requirement above it and a layout that needs a later
+    // version refuse, never raise the header.
     let capped = store.cap().filter(|cap| *cap < pack::STREAMS);
     if let (Some(cap), Some(required)) = (store.cap(), store.required())
         && required > cap
@@ -173,7 +173,7 @@ pub(super) fn save(store: &Store, options: &SaveOptions) -> Result<Saved, Error>
     } else {
         Vec::new()
     };
-    // S1-95 P2, N7: and after every number the source refers to.
+    // And after every number the source refers to.
     let base = if compact {
         store.next_number()
     } else {
@@ -624,8 +624,8 @@ impl<'a> Plan<'a> {
                 })
                 .count();
             // A body outside the sections whose number's entry is free or absent is not an
-            // object: a reference to it reads null and is copied (brief S1-194, D4). Only one under
-            // a service entry stays defective.
+            // object: a reference to it reads null and is copied. Only one under a service entry
+            // stays defective.
             let mut counted = BTreeSet::new();
             for orphan in &index.orphans {
                 match index.entries.get(&orphan.num) {
@@ -934,8 +934,8 @@ impl<'a> Plan<'a> {
 
     /// R8: a reference from the trailer or a written object to a number that is not live because of
     /// a defect is a refusal: in the output it would become a reference to a free number (a silent
-    /// repair). After a rebuild the members of a dropped `/ObjStm` have no entry (S1-95, R9): there
-    /// a number with no entry and no change is such a number.
+    /// repair). After a rebuild the members of a dropped `/ObjStm` have no entry: there a number
+    /// with no entry and no change is such a number.
     fn defective_references(&self, referrers: &Referrers) -> Result<(), Error> {
         let refusal = |target: &ObjId, from: &Option<u32>| {
             let place = match from {
@@ -1348,9 +1348,9 @@ fn packable(body: &Body) -> bool {
     matches!(body, Body::Object(object) if !matches!(object, Object::Ref(_)))
 }
 
-/// The body was read with `RepairKind::Number` (brief S1-95, R9): its source bytes hold a number
-/// in exponent form, which `verify` cannot read back in `Repair::off()`; it stays a direct body
-/// with its source bytes.
+/// The body was read with `RepairKind::Number`: its source bytes hold a number in exponent form,
+/// which `verify` cannot read back in `Repair::off()`; it stays a direct body with its source
+/// bytes.
 fn numbers(parsed: &crate::object::Parsed) -> bool {
     let code = crate::repair::RepairKind::Number.code();
     parsed.warnings.iter().any(|warning| warning.code == code)

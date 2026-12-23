@@ -1,7 +1,7 @@
-//! `Force` (brief S1-78-P3, items 2–4, item 9): what a run with a forced rule gives its sink is
-//! what the twin page gives — the page without the operators of the dropped kind, without the
-//! overprint keys, without transparency. The events are compared as a trace: every paint with the
-//! state it paints in, and every scope with its group.
+//! `Force`: what a run with a forced rule gives its sink is what the twin page gives — the page
+//! without the operators of the dropped kind, without the overprint keys, without transparency.
+//! The events are compared as a trace: every paint with the state it paints in, and every scope
+//! with its group.
 mod common;
 
 use common::{Page, form, open, stream};
@@ -561,8 +561,8 @@ fn counting_passes_drop_nothing() {
     assert_eq!(paints(&trace(&page, all)).len(), 0);
 }
 
-/// S1-305: `/Interpolate true` of an image's own `/SMask` is a feature of its own, apart from the
-/// key of the image; a mask that is not read under `opaque` announces nothing.
+/// `/Interpolate true` of an image's own `/SMask` is a feature of its own, apart from the key of
+/// the image; a mask that is not read under `opaque` announces nothing.
 #[test]
 fn interpolated_soft_mask_is_a_feature() {
     let page = |image: &str, mask: &str| {

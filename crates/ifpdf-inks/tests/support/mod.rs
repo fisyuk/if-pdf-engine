@@ -1,5 +1,5 @@
-//! Common to the tests of `ifpdf-inks` (brief S1-43): an edit by ticket, the plates of our own
-//! renderer, a search of names in the output objects (as `census.py --find`).
+//! Common to the tests of `ifpdf-inks`: an edit by ticket, the plates of our own renderer, a
+//! search of names in the output objects (as `census.py --find`).
 #![allow(dead_code)]
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -81,8 +81,8 @@ pub fn plates(bytes: &[u8]) -> Vec<Vec<(String, Vec<u8>)>> {
     plates_device(bytes, &[])
 }
 
-/// Plates with inks that are not on the device (the reference of the replacement, brief S1-43,
-/// R10).
+/// Plates with inks that are not on the device (the reference of the replacement).
+///
 pub fn plates_device(bytes: &[u8], unavailable: &[&str]) -> Vec<Vec<(String, Vec<u8>)>> {
     let doc = open(bytes);
     let mut options = Options::new(72);

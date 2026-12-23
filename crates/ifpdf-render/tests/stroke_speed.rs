@@ -1,13 +1,13 @@
-//! A8 of the stroke: speed (brief S1-24). Three heavy synthetic A4 pages at 300 and 600 ppi: the
-//! own render (opening, census, run, planes) against gs with the reference recipe (`tiffsep`, the
-//! whole process). `#[ignore]`, release, one at a time:
+//! A8 of the stroke: speed. Three heavy synthetic A4 pages at 300 and 600 ppi: the own render
+//! (opening, census, run, planes) against gs with the reference recipe (`tiffsep`, the whole
+//! process). `#[ignore]`, release, one at a time:
 //!
 //! ```sh
 //! cargo test --release -p ifpdf-render --test stroke_speed -- --ignored --nocapture --test-threads=1
 //! ```
 //!
-//! The time is the best of three runs. A8 does not stop the run: twice as slow as gs or more is a
-//! queue row with a profile; the test only prints.
+//! The time is the best of three runs. A8 does not stop the run: twice as slow as gs or more is
+//! an open item with a profile; the test only prints.
 
 mod common;
 

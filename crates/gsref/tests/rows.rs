@@ -1,4 +1,4 @@
-//! S1-75-P4a: `fetch_rows` with gs (P6) and measurements of reading by rows (P8, P9).
+//! `fetch_rows` with gs (P6) and measurements of reading by rows (P8, P9).
 mod common;
 
 use std::fs;

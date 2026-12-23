@@ -43,8 +43,8 @@ struct Show {
     /// The last batch was filled (`Tr` 0 of a show of mode 2 or 6 with a tiling pattern): its
     /// length. The stroke paints the same glyphs once more.
     filled: usize,
-    /// The ordinals of its text paints, the repeated stroke's included (brief S1-265, D2.5); kept
-    /// only under `Options::shown`.
+    /// The ordinals of its text paints, the repeated stroke's included; kept only under
+    /// `Options::shown`.
     batches: Vec<u64>,
 }
 
@@ -118,7 +118,7 @@ pub(crate) struct Walk<'d, 'l> {
     cells: HashSet<(ObjId, [u64; 6], bool)>,
     /// The steps of the cell that may be entered next.
     tiling: Option<Tiling>,
-    /// The text paints the interpreter sent, hidden and empty ones included (brief S1-265, D2.5).
+    /// The text paints the interpreter sent, hidden and empty ones included.
     pub(crate) text_paints: u64,
     /// Keep the ordinals of the batches of each run: `Options::shown`.
     pub(crate) ordinals: bool,

@@ -1,9 +1,9 @@
-//! 16-bit rollbacks (A4 of brief S1-30, table R10): a rule switched off one at a time breaks at
-//! least one scene of the sets of step 0 and the probes of step 3 (the gs answer `psdcmyk16`); a gs
-//! error O1–O7 switched off one at a time changes at least one scene. `group_alpha` at 16 bits has
-//! no effect (§19.4) — it is not in the table; `lazy` — by memory, as in `rollback.rs`. Errors
-//! O8–O11 (text, Type 3 glyphs, stroke) do not occur in the model scenes — their rollbacks are in
-//! the `transparency` harness of `ifpdf-render` (`docs/tasks/S1-30/measurements.md`).
+//! 16-bit rollbacks: a rule switched off one at a time breaks at least one scene of the sets of
+//! step 0 and the probes of step 3 (the gs answer `psdcmyk16`); a gs error O1–O7 switched off one
+//! at a time changes at least one scene. `group_alpha` at 16 bits has no effect (§19.4) — it is not
+//! in the table; `lazy` — by memory, as in `rollback.rs`. Errors O8–O11 (text, Type 3 glyphs,
+//! stroke) do not occur in the model scenes — their rollbacks are in the `transparency` harness of
+//! `ifpdf-render`.
 
 use ifpdf_blend::scene::{Scene, model_depth, parse};
 use ifpdf_blend::{D16, Depth, GS_ERRORS, Rules};
@@ -180,10 +180,10 @@ fn matte_kernel() {
     );
 }
 
-/// `/Matte` with different profiles of the image group and the parent (`research/27` §21.3, branch
-/// 1): removed before conversion, on the stored values (for grey — as is), per the standard and in
-/// gs mode — without error O3 and without a count. A grey image 0 (black) with `/Matte [1]`, μ =
-/// 16384: per the standard c = 1 + (0 − 1)/0.25 < 0 → 0; the O3 branch would give almost white.
+/// `/Matte` with different profiles of the image group and the parent: removed before conversion,
+/// on the stored values (for grey — as is), per the standard and in gs mode — without error O3 and
+/// without a count. A grey image 0 (black) with `/Matte [1]`, μ = 16384: per the standard c = 1 +
+/// (0 − 1)/0.25 < 0 → 0; the O3 branch would give almost white.
 #[test]
 fn matte_before_convert_is_standard() {
     use ifpdf_blend::{Convert, Ink, Layout, Mode, Params, Rect, Source, Stack, Work};

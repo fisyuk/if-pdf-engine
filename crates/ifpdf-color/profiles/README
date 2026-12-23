@@ -1,5 +1,5 @@
-The engine's default profiles (brief S1-15, R13) — the 'reference profiles' of research/23:
-the numbers of §10 and the measurements of S1-15 were taken with them. Embedded into ifpdf-color through include_bytes!;
+The engine's default profiles — the 'reference profiles':
+the measurements behind the colour rules were taken with them. Embedded into ifpdf-color through include_bytes!;
 the test profiles_match_readme checks the SHA-256 below.
 
 Source: Debian archive icc-profiles-free_2.4.tar.xz

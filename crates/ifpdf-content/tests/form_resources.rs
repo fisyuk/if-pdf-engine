@@ -1,8 +1,8 @@
-//! S1-50, part Ts6: a form without its own `/Resources` takes the page dictionary, wherever it is
-//! called from (ISO 32000-2 §7.8.3; decision 2026-12-05). With the gs rule
-//! (`Interpreter::set_form_resources_gs`) it is the dictionary of the calling stream (the
-//! measurement of S1-22), the Ts6 count (`Outcome::form_resources_differs`) is 0. Scene 10 is
-//! `docs/tasks/S1-50/measurements.md`.
+//! A form without its own `/Resources` takes the page dictionary, wherever it is called from (ISO
+//! 32000-2 §7.8.3; decision 2026-12-05). With the gs rule (`Interpreter::set_form_resources_gs`)
+//! it is the dictionary of the calling stream, the Ts6 count (`Outcome::form_resources_differs`)
+//! is 0.
+//!
 mod common;
 
 use common::*;
@@ -280,9 +280,9 @@ fn own_under_bare(f3: (&[u8], &[u8]), f4: &[u8]) -> Page {
     .obj(13, &form(f4, None, b""))
 }
 
-/// Diff review of Ts6, item 1 (a): F1 (own) → F2 (without) → F3 (own, without `/CS0`) → F4
-/// (without), `/CS0` in F4. By the standard the page; the gs chain goes past F3 by the gs contexts
-/// of the callers (F2 is the dictionary of F1): FormSpot, count 1.
+/// F1 (own) → F2 (without) → F3 (own, without `/CS0`) → F4 (without), `/CS0` in F4. By the
+/// standard the page; the gs chain goes past F3 by the gs contexts of the callers (F2 is the
+/// dictionary of F1): FormSpot, count 1.
 #[test]
 fn gs_chain_follows_the_callers_gs_context() {
     let page = own_under_bare((b"/F4 Do", b"<</XObject <</F4 13 0 R>>>>"), FILL);
@@ -293,8 +293,8 @@ fn gs_chain_follows_the_callers_gs_context() {
     );
 }
 
-/// Diff review of Ts6, item 1 (b): the same chain, `/CS0` is painted by F3 itself with its own
-/// `/Resources` over F2 without them: by the standard F2 is the page, with the gs rule F1; count 1.
+/// The same chain, `/CS0` is painted by F3 itself with its own `/Resources` over F2 without them:
+/// by the standard F2 is the page, with the gs rule F1; count 1.
 #[test]
 fn own_resources_above_a_bare_form_are_probed() {
     let page = own_under_bare((FILL, b"<<>>"), b"");
@@ -305,10 +305,10 @@ fn own_resources_above_a_bare_form_are_probed() {
     );
 }
 
-/// Diff review of Ts6, item 2: the `/CS0` of F1 is a reference to a missing object, F2 without
-/// `/Resources` paints with `/CS0`. The gs chain stops at F1's dangling `/CS0` (brief S1-117, D3)
-/// where the standard finds the page's: PageSpot, count 1; with the gs rule the run reads no
-/// `/CS0` (the K4 note) and no error either.
+/// The `/CS0` of F1 is a reference to a missing object, F2 without `/Resources` paints with
+/// `/CS0`. The gs chain stops at F1's dangling `/CS0` where the standard finds the page's:
+/// PageSpot, count 1; with the gs rule the run reads no `/CS0` (the K4 note) and no error either.
+///
 #[test]
 fn broken_caller_dictionary_is_a_count_not_an_error() {
     let page = Page::new(
@@ -684,9 +684,9 @@ fn default_space_follows_the_page_and_gs_mode() {
     assert_eq!(outcome.default_gs_differs, 0, "gs mode");
 }
 
-// ---- S1-117 P1: null and missing resource entries ----
+// Null and missing resource entries ----
 
-/// The K4 note of `/N0 Do` when the search ends without a find (brief S1-117, D1).
+/// The K4 note of `/N0 Do` when the search ends without a find.
 const N0_K4: (&str, &str) = ("pdf.gs_repair", "Do: resource /XObject /N0 not found");
 
 /// `/N0`, a form painting with the page's `PageSpot`: its colourant tells whether `/N0` was found.
@@ -711,8 +711,7 @@ fn n0_outcome(page: &Page) -> [(Vec<String>, bool); 2] {
     })
 }
 
-/// T3 (brief S1-117, D3; measure `s1117_names`, `form_cat_n`, `form_item_m`, `form2_item_mid`):
-/// the page holds `/N0`, and the search for it stops at a dangling entry: (a) the form's own
+/// The page holds `/N0`, and the search for it stops at a dangling entry: (a) the form's own
 /// `/XObject null`, (b) its own `/N0 99 0 R`, (c) `/N0 99 0 R` of the calling form, the called form
 /// with `<< >>`. Not found under both rules, the K4 note. The twin of (a) with `<< >>` finds the
 /// page's `/N0` (`FOUND_BELOW`). (d) `Tf` passes a dangling `/Font null` as before. (e) The page
@@ -720,7 +719,8 @@ fn n0_outcome(page: &Page) -> [(Vec<String>, bool); 2] {
 /// there as before, the K15 notes, a Ts6 count of 0. Catches the search passing a dangling entry,
 /// or stopping at an absent one, at each place the stop is checked; the stop applied to every
 /// lookup of the shared search ((d)); and the stop at the page dictionary that a stream without
-/// `/Resources` takes ((e), diff review S1-117 P1).
+/// `/Resources` takes.
+///
 #[test]
 fn dangling_entry_stops_the_search() {
     let page = |f1: &[u8], body: &[u8], f2: Option<&[u8]>| {
@@ -769,8 +769,8 @@ fn dangling_entry_stops_the_search() {
         );
     }
     // (e): the page dictionary that a form without `/Resources` takes is not its own, so its
-    // dangling `/N0 99 0 R` does not stop the search; the caller's `/N0` as before (diff review
-    // S1-117 P1, 1).
+    // dangling `/N0 99 0 R` does not stop the search; the caller's `/N0` as before.
+    //
     let inherited = Page::new(b"/F1 Do", b"<</XObject <</F1 10 0 R /N0 99 0 R>>>>")
         .obj(
             10,
@@ -825,7 +825,7 @@ fn dangling_entry_stops_the_search() {
     }
 }
 
-/// The substring of both D2 notes (brief S1-117, D2).
+/// The substring of both D2 notes.
 const VOID_NOTE: &str =
     "a /Resources entry that is null or refers to an undefined object is omitted";
 
@@ -856,16 +856,16 @@ fn one_void_note(texts: &[String], clause: &str) -> bool {
     matches!(texts, [text] if text.contains(VOID_NOTE) && text.contains(clause))
 }
 
-/// T2 (brief S1-117, D2; measure `s1117_names`, `form_res_n`, `form2_res_m`, `t3_res_n`,
-/// `patc_res_n`): a nested stream whose own `/Resources` is null or refers to an undefined object.
-/// (a) A form from the page: by the standard the page's `/N0` with one D2 note, the Ts6 count 0;
-/// with the gs rule not found; its absent twin gives the class A note and no `pdf.by_standard`.
-/// (b) F2 with `/Resources 99 0 R` from F1, which holds a `/N0` of its own: the page's by the
-/// standard, neither with the gs rule. (c) A Type 3 glyph: the page's under both rules. (d) A
-/// pattern cell: not found under both rules. (e) (a) with a name the page lacks: no note. (f) (b)
-/// with the page lacking `/N0`: not found, no note. Catches the note missing, given for the omitted
-/// entry or at frame entry; the frame split into a Ts6 frame; the gs rule or the cell taking a
-/// caller or the page; the caller step taken past the stop.
+/// A nested stream whose own `/Resources` is null or refers to an undefined object. (a) A form from
+/// the page: by the standard the page's `/N0` with one D2 note, the Ts6 count 0; with the gs rule
+/// not found; its absent twin gives the class A note and no `pdf.by_standard`. (b) F2 with
+/// `/Resources 99 0 R` from F1, which holds a `/N0` of its own: the page's by the standard, neither
+/// with the gs rule. (c) A Type 3 glyph: the page's under both rules. (d) A pattern cell: not found
+/// under both rules. (e) (a) with a name the page lacks: no note. (f) (b) with the page lacking
+/// `/N0`: not found, no note. Catches the note missing, given for the omitted entry or at frame
+/// entry; the frame split into a Ts6 frame; the gs rule or the cell taking a caller or the page;
+/// the caller step taken past the stop.
+///
 #[test]
 fn null_or_missing_resources_read_as_omitted() {
     let spot = |name: &str| {

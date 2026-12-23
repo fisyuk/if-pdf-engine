@@ -1,6 +1,6 @@
-//! Conditions on a file (brief S1-47, R5): the class of a key is decided by the selected pages of
-//! the input.
-//! The information is the document model and `ifpdf-info`, without render (principle 2).
+//! Conditions on a file: the class of a key is decided by the selected pages of the input. The
+//! information is the document model and `ifpdf-info`, without render (principle 2).
+//!
 
 use std::sync::Arc;
 
@@ -111,7 +111,7 @@ pub fn fonts(data: &ifpdf_info::Data, pages: &[u32]) -> Option<String> {
 }
 
 /// `-dNOCACHE`: the first font of the selected pages whose Type 0 descendant is `CIDFontType0`,
-/// embedded or not (S1-123 D5).
+/// embedded or not.
 pub fn cid_type0(data: &ifpdf_info::Data, pages: &[u32]) -> Option<String> {
     data.fonts.iter().find_map(|f| {
         let page = on(&f.pages, pages)?;
@@ -165,18 +165,18 @@ pub fn intent_index(switches: &[Switch]) -> Option<usize> {
 /// The chosen output intent: the ICC profile and the CMYK flag by the header (ICC.1:2010 §7.2.6,
 /// the data colour space field, bytes 16–19). `None` — no key, the number is past the end of the
 /// array or the intent has no `/DestOutputProfile`, or, in a document with the gs reading, one
-/// that is not a stream (S1-192 O3): the default profile, as in gs
-/// (P3-A; `GhostscriptColorManagement.html` — an intent without an embedded profile is not
-/// taken).
+/// that is not a stream: the default profile, as in gs (P3-A; `GhostscriptColorManagement.html`
+/// — an intent without an embedded profile is not taken).
+///
 ///
 /// The notes of the `/OutputIntents` read go to the run with the answer ([`Chosen::notes`]): a
-/// null item read as gs reads it is printed as any other gs repair (S1-102 P2, D3).
+/// null item read as gs reads it is printed as any other gs repair.
 pub fn output_profile(doc: &Document, switches: &[Switch]) -> Result<Chosen, CliError> {
     let Some(index) = intent_index(switches) else {
         return Ok(Chosen::default());
     };
     // The key counts places of the array: a place that holds a null item selects nothing, as a
-    // number past the end (S1-102 P2, I3).
+    // number past the end.
     let read = doc.output_intents().map_err(model)?;
     let notes = read.warnings;
     let none = |notes| {
@@ -266,10 +266,10 @@ pub fn intent(
     Ok(None)
 }
 
-/// `-dUsePDFX3Profile` on RGB and grey devices without the print proof (brief S1-71 P2b,
-/// item 6; M27): the selected intent has a profile — refused, gs proofs with it; none — no
-/// action, gs output is as without the switch. `notes` gets the warnings of the
-/// `/OutputIntents` read.
+/// `-dUsePDFX3Profile` on RGB and grey devices without the print proof (M27): the selected
+/// intent has a profile — refused, gs proofs with it; none — no action, gs output is as
+/// without the switch. `notes` gets the warnings of the `/OutputIntents` read.
+///
 pub fn device_intent(
     doc: &Document,
     switches: &[Switch],
@@ -285,9 +285,9 @@ pub fn device_intent(
 /// `pdfwrite`, `-dPreserveHalftoneInfo=false`: the first selected page where the `ExtGState` of the
 /// page, its
 /// forms, patterns, soft masks or annotation appearances has `/HT`
-/// (gs removes it; S1-52 table, refusal — queue 11). The walk is by an explicit stack: nesting of
-/// forms deeper than the interpreter limit (`ifpdf_content::Limits::depth`) is `pdf.limit`, as in
-/// the page run (principle 7; diff review of P2, item 1).
+/// (gs removes it). The walk is by an explicit stack: nesting of forms deeper than the interpreter
+/// limit (`ifpdf_content::Limits::depth`) is `pdf.limit`, as in the page run (principle 7).
+///
 pub fn halftone(doc: &Document, pages: &[u32]) -> Result<Option<String>, CliError> {
     for &number in pages {
         let Some(page) = doc.page(number as usize) else {
@@ -311,7 +311,7 @@ pub fn halftone(doc: &Document, pages: &[u32]) -> Result<Option<String>, CliErro
         }
         if found {
             return Ok(Some(format!(
-                "page {number}: an ExtGState has /HT; not supported yet: removing device settings (engine queue)"
+                "page {number}: an ExtGState has /HT; not supported yet: removing device settings"
             )));
         }
     }
@@ -468,9 +468,9 @@ mod tests {
             .map(|(_, bytes)| bytes.to_vec())
     }
 
-    /// S1-102 P2, U3: the key counts places of the `/OutputIntents` array, as gs does (measure
-    /// `s1102_p2_oi`): a null item keeps its place and selects no profile, and the intent after
-    /// or before it is found at its own place.
+    /// The key counts places of the `/OutputIntents` array, as gs does: a null item keeps its
+    /// place and selects no profile, and the intent after or before it is found at its own
+    /// place.
     #[test]
     fn use_pdfx3_profile_counts_array_places() {
         let profile = Some(PROFILE.as_bytes().to_vec());

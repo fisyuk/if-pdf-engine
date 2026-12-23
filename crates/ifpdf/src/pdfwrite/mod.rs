@@ -1,27 +1,27 @@
-//! `pdfwrite` (brief S1-47, R8): the pipeline.
+//! `pdfwrite`: the pipeline.
 //!
 //! 1. All inputs are opened and checked (R7, `gs::exec`).
 //! 2. Each input has the pages by its input keys.
 //! 3. The output document and the base keys: the first input — an edit of its document
 //!    (`remove_pages`), the following — a transfer of pages (`Transfer::pages`); `-dUse<Box>Box`,
 //!    `-dNoUserUnit` — an edit of the input pages before the assembly.
-//! 4. `plan::apply` ('Junction with S1-52'; `plan::check` is earlier, when parsing the keys): the
-//!    steps
-//!    of the transformations, among them `-dNoOutputFonts` — text to outlines (S1-55); then
-//!    `plan::embed` — font embedding, the last edit before the write (S1-58 P3).
-//! 5. The edits of definition files (`gs::pdfmark`, brief S1-86, C5), in command-line
-//!    order.
-//! 6. A full write through the claim guard (`guard`, S1-53 P2v) → a file, a file per page
-//!    (`%d`) or stdout. The guard starts on the document of the first part right after
-//!    opening, before the base keys (step 3). With `-dPDFA` (S1-86, C4) `ifpdf_pdfa::convert`
-//!    and `ifpdf_pdfa::write_with` write instead of the guard.
+//! 4. `plan::apply` (`plan::check` is earlier, when parsing the keys): the steps of the
+//!    transformations, among them `-dNoOutputFonts` — text to outlines; then `plan::embed` — font
+//!    embedding, the last edit before the write.
+//!
+//! 5. The edits of definition files (`gs::pdfmark`), in command-line order.
+//!
+//! 6. A full write through the claim guard (`guard`) → a file, a file per page (`%d`) or
+//!    stdout. The guard starts on the document of the first part right after opening, before
+//!    the base keys (step 3). With `-dPDFA` `ifpdf_pdfa::convert` and
+//!    `ifpdf_pdfa::write_with` write instead of the guard.
 //!
 //! Without keys — a copy of the selected pages (C-3). The unreachable is not written — path (A):
 //! if the output has fewer pages than the input, the output is a merge, or null `/Kids` items were
-//! dropped (S1-157 D1 (d)), the write is with `strip_unreachable`, links to deleted pages are
-//! `null` (`links`). For the second and following inputs of a merge the named destinations of the
-//! links are made explicit before the transfer (`dests`); their outline is not transferred
-//! (`Warning: pdfwrite.outline_dropped`).
+//! dropped, the write is with `strip_unreachable`, links to deleted pages are `null` (`links`).
+//! For the second and following inputs of a merge the named destinations of the links are made
+//! explicit before the transfer (`dests`); their outline is not transferred (`Warning:
+//! pdfwrite.outline_dropped`).
 
 mod dests;
 pub mod guard;
@@ -54,18 +54,18 @@ use keys::State;
 
 /// A part of the output: an input, its keys and the selected pages.
 struct Piece<'a> {
-    /// The input number in the plan: repair lines (S1-61 P4).
+    /// The input number in the plan: repair lines.
     index: usize,
     label: &'a str,
     bytes: &'a Bytes,
     keys: &'a InputKeys,
     pages: Vec<u32>,
-    /// The input's selection after the pages gs does not draw leave it (S1-147 D2): the run of its
-    /// document (`Document::set_run`, brief S1-134, D3), the same for each of its pieces and each
-    /// page of `%d`. The pages written take the values of the run of the whole selection: every
-    /// occurrence left out comes after every kept occurrence of its page object, and the run
-    /// gives an occurrence values only from itself and the occurrences before it (a page named
-    /// more than once by the value of its last place, all its places leaving together).
+    /// The input's selection after the pages gs does not draw leave it: the run of its document
+    /// (`Document::set_run`), the same for each of its pieces and each page of `%d`. The pages
+    /// written take the values of the run of the whole selection: every occurrence left out comes
+    /// after every kept occurrence of its page object, and the run gives an occurrence values only
+    /// from itself and the occurrences before it (a page named more than once by the value of its
+    /// last place, all its places leaving together).
     run: &'a [u32],
     /// Where the external stream files of the input are read from (`Opened::external_files`).
     external_files: &'a ExternalFiles,
@@ -75,7 +75,7 @@ fn model(label: &str, e: ifpdf_model::Error) -> CliError {
     CliError::new(e.kind.code(), format!("{label}: {}", e.message))
 }
 
-/// Warnings to the report; repair codes only by the end line (`exec`, S1-61 P4).
+/// Warnings to the report; repair codes only by the end line (`exec`).
 fn warn<'w>(report: &mut Report, label: &str, warnings: impl IntoIterator<Item = &'w Warning>) {
     for w in warnings.into_iter().filter(|w| !repair_code(w.code)) {
         report
@@ -108,8 +108,8 @@ pub fn run(plan: &Plan, opened: &[Opened], report: &mut Report) -> Result<(), Cl
         }
     }
     // Where the pages of an input stop rising, the page after starts a second piece of the same
-    // input, written by the transfer path of a repeated input (brief S1-126, D1: the last item of
-    // a page list may walk down to a page drawn before).
+    // input, written by the transfer path of a repeated input (the last item of a page list may
+    // walk down to a page drawn before).
     let mut pieces: Vec<Piece<'_>> = Vec::new();
     for &(index, keys, o) in &inputs {
         for run in o.pages.chunk_by(|a, b| a < b) {
@@ -149,8 +149,8 @@ pub fn run(plan: &Plan, opened: &[Opened], report: &mut Report) -> Result<(), Cl
         .enumerate()
         .filter_map(|(index, o)| o.definition.as_ref().map(|run| (index, &run.definition)))
         .collect();
-    // `-dPDFSTOPONERROR` before an input: its pages are checked before anything is written (brief
-    // S1-130, D2, D3).
+    // `-dPDFSTOPONERROR` before an input: its pages are checked before anything is written.
+    //
     stop::check(plan, &inputs)?;
     let mut written = Vec::new();
     let result = emit(plan, output, &pieces, &definitions, report, &mut written);
@@ -182,7 +182,7 @@ fn emit(
         }
         Output::File(template) => {
             // `%d`: a file per page, numbers run through the inputs (measurement P2, step 0). The
-            // guard checks each input once (S1-53 diff review DD7).
+            // guard checks each input once.
             let mut starts = Starts::default();
             let mut n = 0u32;
             for piece in pieces {
@@ -221,8 +221,8 @@ fn document(
     starts: &mut Starts,
 ) -> Result<Vec<u8>, CliError> {
     let annotations = annotations(plan, pieces)?;
-    // Colour conversion (S1-72 P4): key refusals and the profile space — before assembly, on a
-    // refusal the document is not edited.
+    // Colour conversion: key refusals and the profile space — before assembly, on a refusal
+    // the document is not edited.
     let colors = plan::colors(&plan.switches)?;
     // R8: transfer loses the widgets of parts from the second on, while gs stamps their
     // appearances.
@@ -245,8 +245,8 @@ fn document(
         },
         label,
     );
-    // The output document is the document of the first part: its repair is after the write (S1-61
-    // P4).
+    // The output document is the document of the first part: its repair is after the write.
+    //
     report
         .repairs
         .push((pieces[0].index, doc.repair_warnings()));
@@ -254,7 +254,7 @@ fn document(
     // Order of lines: warnings of the `plan::apply` steps, embedding lines, write warnings,
     // `conform.dropped` lines.
     report.warnings.extend(steps);
-    // Embedding lines (S1-58 P3, R3): the same one — once per run (`%d`).
+    // Embedding lines: the same one — once per run (`%d`).
     once(report, lines);
     warn(report, label, &saved.warnings);
     // `conform.dropped` lines last, also once per run (P2v, item 6).
@@ -286,10 +286,10 @@ struct Edits<'a> {
     first: usize,
 }
 
-/// The version, `plan::apply`, font embedding (S1-58 P3), the definition edits (S1-86,
-/// C5) and the write of the output document through the guard or, with `-dPDFA`, by
-/// `ifpdf_pdfa` (C4); the result is the warnings of the `plan::apply` steps, the write, the
-/// embedding lines (with the PDF/A lines after them) and the `conform.dropped` lines.
+/// The version, `plan::apply`, font embedding, the definition edits and the write of the
+/// output document through the guard or, with `-dPDFA`, by `ifpdf_pdfa` (C4); the result is
+/// the warnings of the `plan::apply` steps, the write, the embedding lines (with the PDF/A
+/// lines after them) and the `conform.dropped` lines.
 fn save(
     plan: &Plan,
     doc: &mut Document,
@@ -328,19 +328,19 @@ fn save(
     }
     let options = SaveOptions {
         layout: layout(&plan.switches),
-        // Removed and stamped annotations, `/AcroForm` — unreachable (S1-57 T11, R9).
+        // Removed and stamped annotations, `/AcroForm` — unreachable.
         strip_unreachable: strip || steps.strip,
         ..SaveOptions::default()
     };
-    // The claims guard (S1-53 P2v) sees the document after the annotations step (S1-57 D7).
+    // The claims guard sees the document after the annotations step.
     let (saved, dropped) = guard::save(watch, doc, &options, label)?;
     Ok((steps.warnings, saved, lines, dropped))
 }
 
-/// Conversion to PDF/A and its write (brief S1-86, C4): the target by the switches, no
-/// output intent or device defaults of its own (the definition file edits the catalog, as
-/// gs), no date (principle 5). The warnings of `convert` go into `lines` as
-/// `Warning: <code>: <label>: <text>`; a `pdfa.*` error is exit 1.
+/// Conversion to PDF/A and its write: the target by the switches, no output intent or
+/// device defaults of its own (the definition file edits the catalog, as gs), no date
+/// (principle 5). The warnings of `convert` go into `lines` as `Warning: <code>: <label>:
+/// <text>`; a `pdfa.*` error is exit 1.
 fn pdfa(
     plan: &Plan,
     doc: &mut Document,
@@ -387,10 +387,10 @@ fn version_error(label: &str, error: ifpdf_version::Error) -> CliError {
     CliError::new(code, format!("{label}: {}{page}", error.text))
 }
 
-/// Conversion to PDF/X and its write (brief S1-88, C2): the mode and policy by the switches,
-/// the output intent from the definition file, the date of the guard, if any (principle 5), the
-/// title `Untitled` under `X4`, no `/Trapped` of the engine's own. Warnings go into `lines`;
-/// a `pdfx.*` or `version.*` error is exit 1.
+/// Conversion to PDF/X and its write: the mode and policy by the switches, the output intent
+/// from the definition file, the date of the guard, if any (principle 5), the title `Untitled`
+/// under `X4`, no `/Trapped` of the engine's own. Warnings go into `lines`; a `pdfx.*` or
+/// `version.*` error is exit 1.
 fn pdfx(
     plan: &Plan,
     doc: &mut Document,
@@ -440,9 +440,9 @@ fn pdfx(
     Ok(written.saved)
 }
 
-/// `-dCompatibilityLevel` without `-dPDFX` (brief S1-88, C2): below the document — the
-/// lowering of `ifpdf_version` (flattening to the profile of [`plan::version_flatten`]);
-/// `2.0` — the header only (`raise_to_2`).
+/// `-dCompatibilityLevel` without `-dPDFX`: below the document — the lowering of
+/// `ifpdf_version` (flattening to the profile of [`plan::version_flatten`]); `2.0` — the
+/// header only (`raise_to_2`).
 fn change_version(
     doc: &mut Document,
     plan: &Plan,
@@ -492,11 +492,11 @@ fn level(switches: &[Switch]) -> Result<Option<Version>, CliError> {
     Ok(Some(Version { major, minor }))
 }
 
-/// Annotation keys (S1-57 P3, R5–R7). Without them in the line — `None`: a copy (S-3). Otherwise —
-/// the gs mode by the input keys of the parts and the `raw` of the first annotation key in the
-/// line. A key after the last input does not change values, as in gs (S1-57 `measurements.md` §4
-/// item 1); with `%d` a part is one — the keys of its input (§4 item 4). Different values in parts
-/// — a refusal: the operation is for the whole document.
+/// Annotation keys. Without them in the line — `None`: a copy (S-3). Otherwise — the gs mode by
+/// the input keys of the parts and the `raw` of the first annotation key in the line. A key after
+/// the last input does not change values, as in gs; with `%d` a part is one — the keys of its
+/// input (§4 item 4). Different values in parts — a refusal: the operation is for the whole
+/// document.
 fn annotations<'p>(
     plan: &'p Plan,
     pieces: &[Piece<'_>],
@@ -545,8 +545,8 @@ const ANNOT_KEYS: [&str; 4] = ["PreserveAnnots", "ShowAnnots", "Printed", "ShowA
 /// needed (path (A)) and the claims guard of the first part; the following parts are not guarded:
 /// their catalog and XMP do not go to the output. `stamping` is the `raw` of the annotation key if
 /// the operation stamps (R8); `converting` is colour conversion: the claims of the first part are
-/// dropped before edits instead of the guard (`guard::converted`, S1-72 P4). `starts`: guard starts
-/// by input ([`Starts`]).
+/// dropped before edits instead of the guard (`guard::converted`). `starts`: guard starts by input
+/// ([`Starts`]).
 fn build(
     pieces: &[Piece<'_>],
     stamping: Option<&str>,
@@ -557,8 +557,8 @@ fn build(
     let mut target: Option<Document> = None;
     let mut watch = None;
     let mut strip = pieces.len() > 1;
-    // The warnings of an input come once, whatever its number of pieces (brief S1-126, step 3):
-    // the input number and the kind of the line.
+    // The warnings of an input come once, whatever its number of pieces: the input number and
+    // the kind of the line.
     let mut warned: BTreeSet<(usize, &str)> = BTreeSet::new();
     // The transfer lines of an input by its number and text: a later piece repeats them.
     let mut given: BTreeSet<(usize, String)> = BTreeSet::new();
@@ -577,9 +577,9 @@ fn build(
                 guard::start(&mut doc, &guard::SETS, piece.label, piece.index, starts)?
             });
         }
-        // Brief S1-157 D1 (d): the skipped `/Kids` items leave before any edit (the members, the
-        // split, `base`, `remove_pages`), so the output holds none and gs reads in it the pages
-        // written; the warnings come once per input.
+        // The skipped `/Kids` items leave before any edit (the members, the split, `base`,
+        // `remove_pages`), so the output holds none and gs reads in it the pages written; the
+        // warnings come once per input.
         let dropped = doc.drop_null_kids().map_err(at)?;
         // The objects the dropped items referred to are no longer reachable: written as on path
         // (A), so a dropped item's own object that does not read (`os_kid`) is not copied.
@@ -587,16 +587,16 @@ fn build(
         if warned.insert((piece.index, "null_kids")) {
             warn(report, piece.label, &dropped.warnings);
         }
-        // Brief S1-134: a single-reference member under a page key as the integer gs reads (D4);
-        // a page object repeated with differing values, one page object per occurrence, by the
-        // run of the input's whole selection (D3).
+        // A single-reference member under a page key as the integer gs reads (D4); a page object
+        // repeated with differing values, one page object per occurrence, by the run of the
+        // input's whole selection (D3).
         member::integers(&mut doc, piece.label, report)?;
         let run: Vec<usize> = piece.run.iter().map(|&p| p as usize).collect();
         doc.set_run(&run);
         doc.split_repeated_pages().map_err(at)?;
-        // Brief S1-143 D2: a `/MediaBox` or `/CropBox` of other than four items on a page it
-        // writes stops the run (ISO 32000-2 §7.9.5); pages outside the selection are not read
-        // (D1).
+        // A `/MediaBox` or `/CropBox` of other than four items on a page it writes stops the
+        // run (ISO 32000-2 §7.9.5); pages outside the selection are not read (D1).
+        //
         for &n in &piece.pages {
             if let Some(Err(e)) = doc.check_box_arrays(n as usize) {
                 return Err(CliError::new(
@@ -640,7 +640,7 @@ fn build(
             }
             Some(target) => {
                 // Name trees of the output come from the first input: the named destinations of
-                // this input are made explicit before the transfer (diff review P2, decision 2).
+                // this input are made explicit before the transfer.
                 let named = dests::expand(&mut doc, &piece.pages).map_err(at)?;
                 if named.missing > 0 && warned.insert((piece.index, "named_missing")) {
                     report.warnings.push(format!(
@@ -649,8 +649,8 @@ fn build(
                         piece.label, named.missing
                     ));
                 }
-                // `Transfer::pages` does not transfer the outline (diff review P2, decision 3). A
-                // later piece of the first input brings none: the outline kept is its own.
+                // `Transfer::pages` does not transfer the outline. A later piece of the first
+                // input brings none: the outline kept is its own.
                 if piece.index != pieces[0].index
                     && dests::has_outline(&doc).map_err(at)?
                     && warned.insert((piece.index, "outline"))
@@ -681,7 +681,7 @@ fn build(
                 }
                 // `transfer.named_dest` counts the names left after the expansion above (outside
                 // `/Dest`, `/A`, `/AA` of annotations and `/AA` of a page): in the output they lead
-                // along the name trees of the first input (re-review P2, decision 1).
+                // along the name trees of the first input.
                 let from = report.warnings.len();
                 warn(
                     report,
@@ -714,7 +714,7 @@ fn build(
 
 /// Object numbers of the pages `numbers` that no other page holds (a direct page dictionary has no
 /// reference), read by their dictionaries, not the page model: a page outside the selection is not
-/// read (S1-143 D1); a page object that also stands on a kept page stays referred to (D3).
+/// read; a page object that also stands on a kept page stays referred to (D3).
 fn page_ids(doc: &Document, numbers: &[usize]) -> Result<BTreeSet<ObjId>, ifpdf_model::Error> {
     let id = |n: usize| -> Result<Option<ObjId>, ifpdf_model::Error> {
         Ok(match doc.page_dict(n) {
@@ -754,8 +754,8 @@ fn base(doc: &mut Document, piece: &Piece<'_>) -> Result<(), CliError> {
                 .map_err(at)?
                 .value
                 .map_or_else(|| page.media_box(), |c| c.normalized());
-            // The box on every page, as on the raster (brief P7, item 1): the read error of the
-            // selected one is given by the read below, as with one key.
+            // The box on every page, as on the raster: the read error of the selected one is
+            // given by the read below, as with one key.
             let chosen = match boxes::select(&piece.keys.boxes, |k| boxes::declared(&page, k)) {
                 Some((name, kind)) => page
                     .declared(kind)
@@ -831,8 +831,8 @@ fn version(doc: &mut Document, switches: &[Switch]) -> Result<(), CliError> {
     Ok(())
 }
 
-/// What the switches do to the version of a document of version `document` (brief S1-88,
-/// D1–D3).
+/// What the switches do to the version of a document of version `document`.
+///
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Change {
     /// The version stays.

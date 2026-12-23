@@ -1,7 +1,7 @@
-//! The top-level XMP properties (brief S1-60 P2b-2; T40, T41): 'the property is predefined or
-//! described' — 6.6.2.3.1-1 (part 1 — 6.7.9-2), the value type — 6.6.2.3.1-2 (part 1 — 6.7.9-3).
-//! Calls `xmp::objects` on the packet already parsed for row 44, with the descriptions applicable
-//! to the stream (`Layered`, T40).
+//! The top-level XMP properties (T40, T41): 'the property is predefined or described' —
+//! 6.6.2.3.1-1 (part 1 — 6.7.9-2), the value type — 6.6.2.3.1-2 (part 1 — 6.7.9-3). Calls
+//! `xmp::objects` on the packet already parsed for row 44, with the descriptions applicable to
+//! the stream (`Layered`, T40).
 use std::ops::Range;
 
 use ifpdf_conform::{Cause, Date, Place};

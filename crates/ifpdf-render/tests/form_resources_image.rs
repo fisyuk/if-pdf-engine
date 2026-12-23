@@ -1,10 +1,10 @@
-//! S1-73-P3, D5: an image shown by `/Im Do` from a form XObject without its own
-//! `/Resources` is found in the resources of the page that calls the form, also through a
-//! caller form that has `/Resources` without `/Im` (gs 10.08.0 draws all these scenes as the
-//! control, `docs/tasks/S1-73-P3/measurements.md`, step 0). Scenes of
-//! `docs/tasks/S1-73-P3/method/s173_p3.py` (`tests/fixtures/s173_p3/`): a 1 × 1 DeviceRGB image
+//! An image shown by `/Im Do` from a form XObject without its own `/Resources` is found in the
+//! resources of the page that calls the form, also through a caller form that has `/Resources`
+//! without `/Im` (gs 10.08.0 draws all these scenes as the control). A 1 × 1 DeviceRGB image
 //! `00 ff 00` scaled to the whole 100 × 100 page; i1r (the control) gives the form its own
 //! `/Resources` with `/Im`. Regression guards: no `src` change of this part.
+//!
+//!
 mod common;
 
 use ifpdf_render::{Rendered, Samples};

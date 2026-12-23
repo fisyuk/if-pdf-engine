@@ -1,5 +1,5 @@
-//! Decoded page parts kept between renders (brief S1-178, P1): the ICC links of the colour
-//! converter and the decoded image rows of one document, in a bounded store.
+//! Decoded page parts kept between renders: the ICC links of the colour converter and the
+//! decoded image rows of one document, in a bounded store.
 
 use std::any::Any;
 use std::collections::BTreeMap;
@@ -57,21 +57,21 @@ use crate::{CensusRecord, ColorLimits, KeepBlack, Options, PageRecord, PreparedP
 ///   render's fresh records: a record put by a window render that left an object out or cut a
 ///   draw serves that window only; one that left nothing out and cut nothing serves renders
 ///   without a window and windows that hold its window; one put without a window serves only
-///   renders without a window. A window render puts a prepared page (S1-291): its walk makes every
-///   call of the page whatever the window leaves out, and a replay leaves out again what its own
-///   window misses. It keeps the answers of the objects its window processed that a window
-///   missing them takes (path sites, clip areas, shading draws; an image reading only where its
-///   own window misses it too), and no answer of the whole page, whose objects its window leaves
-///   out decide it; no text show takes a shortcut in place of its glyphs.
-///   Of several such renders at once one records the prepared page and the others only render
-///   (S1-304 P2): the store holds one growing copy of a level, not one per call.
-///   [`KeptStats::redone`] counts a served render that took a shading or image record from the
-///   prepared page and then refused. Records of several resolutions live at once, evicted least
-///   recently used first with the other entries. A record whose render left an object
-///   out or cut a draw to its window is not kept when larger than [`crate::Limits::cut_page_bytes`]
-///   ([`KeptStats::cut_pages_dropped`]), and the render stops collecting it once it passes them; a
-///   record of a window that holds the whole page is not bounded: it serves every repeat of that
-///   window.
+///   renders without a window. A window render puts a prepared page: its walk makes every call of
+///   the page whatever the window leaves out, and a replay leaves out again what its own window
+///   misses. It keeps the answers of the objects its window processed that a window missing them
+///   takes (path sites, clip areas, shading draws; an image reading only where its own window
+///   misses it too), and no answer of the whole page, whose objects its window leaves out decide
+///   it; no text show takes a shortcut in place of its glyphs. Of several such renders at once one
+///   records the prepared page and the others only render: the store holds one growing copy of a
+///   level, not one per call. [`KeptStats::redone`] counts a served render that took a shading or
+///   image record from the prepared page and then refused. Records of several resolutions live at
+///   once, evicted least recently used first with the other entries. A record whose render left an
+///   object out or cut a draw to its window is not kept when larger than
+///   [`crate::Limits::cut_page_bytes`] ([`KeptStats::cut_pages_dropped`]), and the render stops
+///   collecting it once it passes them; a record of a window that holds the whole page is not
+///   bounded: it serves every repeat of that window.
+///
 /// - **The ink list.** The census of a page (its inks, features and page group colour space, which
 ///   choose the plates) is kept per page and per options, with [`Options::ppi`], the window and the
 ///   limits [`crate::Limits::for_ppi`] and [`ColorLimits::for_ppi`] scale aside, so the first render
@@ -99,45 +99,45 @@ use crate::{CensusRecord, ColorLimits, KeepBlack, Options, PageRecord, PreparedP
 ///   [`KeptStats::resumed`] counts the draws served so.
 /// - **External data.** An image stream with `/F` (its data in an external file, ISO 32000-2,
 ///   7.3.8.2) is not kept: it is decoded on every render, so a changed file is never served.
-/// - **Contents** (brief S1-266-P2). An image record is kept by the image's content, not its
-///   object: images of one content in several objects share one record and one Flate restart
-///   index, decoded once, and charged, counted and evicted once. The content is a SHA-256 digest of
-///   the image stream's encoded data (with the bytes past it that a decode may read when no filter
-///   is in effect) and of its dictionary's entries that ISO 32000-2 defines for an image (Tables 5,
-///   87, 91 and 144), less those that name, structure, describe or hide it (`/Name`,
-///   `/StructParent`, `/ID`, `/OPI`, `/Metadata`, `/OC`, `/AF`, `/Measure`, `/PtData`), with
-///   every value they reach (masks, colour spaces, profiles, decode parameters) taken by value,
-///   never by object number; a private key is left out. An image is kept by its object instead
-///   when a stream it reaches (a mask, an alternate image, a colour profile) has data in an
-///   external file, when its colour space is a name other than a device family (a space of the
-///   current resources), when what it reaches loops, nests over 32 levels or fails to parse, or
-///   when the bytes the store hashes would pass 64 MiB plus 4 × the encoded bytes of the images
-///   keyed ([`KeptStats::key_bytes`]). An image whose record cannot be kept (larger than the limit
-///   or [`crate::Limits::image_bytes`]) keeps only its Flate restart index, by its object. The
-///   digest is computed at an image's first draw through the store, outside the store's lock; the
-///   store remembers it per image, and the digest of every indirect array, dictionary and stream
-///   it reached. These
-///   tables count in [`KeptStats::held`], not in [`KeptStats::items`], and are dropped whole when
-///   the other entries are gone and the limit is still passed. A store of limit 0 keys by object.
-/// - **Records outside the process** (brief S1-266-P4). A store made by
-///   [`KeptDocument::with_records`] keeps decoded image records past its memory and the process
-///   through the embedder's [`ImageRecords`]. When a draw reads an image (its rows, a DCT or JPX
-///   image's window, its profile header) that the memory misses, the store asks the hook once for
-///   the record of the image's [`crate::RecordKey`]; a valid record is served as a memory hit,
-///   its rows from the buffer the hook gave, and kept in memory as a decoded record; a missing,
-///   short or damaged one is a miss, rejected to the hook when damaged, and the image is decoded.
-///   Each record decoded whole is offered to the hook at once, sharing its rows (no copy); a
-///   stopped, failed or cancelled decode offers nothing, nor does a record served from memory or
-///   from the hook. Only images keyed by their content are asked and offered: not one kept by its object, an
-///   inline image, one with data in an external file, one whose record is not kept (larger than
-///   the limit or [`crate::Limits::image_bytes`]), nor any of a store of limit 0. A key names the
-///   record format, the content, the row slicing, mask role and limits, the opened image's
-///   layout and the engine ([`crate::records_identity`]); a get checks the format, the key, the
-///   sizes, the length and a CRC-32 before the record is served. The hook's calls run on the
-///   render's threads, never under the store's lock. A render through the hook gives the plates,
-///   warnings, repairs, counters and refusals of a fresh render; [`KeptStats::records_asked`],
-///   [`KeptStats::records_read`], [`KeptStats::records_rejected`] and [`KeptStats::records_put`]
-///   count the calls.
+/// - **Contents**. An image record is kept by the image's content, not its object: images of one
+///   content in several objects share one record and one Flate restart index, decoded once, and
+///   charged, counted and evicted once. The content is a SHA-256 digest of the image stream's
+///   encoded data (with the bytes past it that a decode may read when no filter is in effect) and
+///   of its dictionary's entries that ISO 32000-2 defines for an image (Tables 5, 87, 91 and 144),
+///   less those that name, structure, describe or hide it (`/Name`, `/StructParent`, `/ID`, `/OPI`,
+///   `/Metadata`, `/OC`, `/AF`, `/Measure`, `/PtData`), with every value they reach (masks, colour
+///   spaces, profiles, decode parameters) taken by value, never by object number; a private key is
+///   left out. An image is kept by its object instead when a stream it reaches (a mask, an
+///   alternate image, a colour profile) has data in an external file, when its colour space is a
+///   name other than a device family (a space of the current resources), when what it reaches
+///   loops, nests over 32 levels or fails to parse, or when the bytes the store hashes would pass
+///   64 MiB plus 4 × the encoded bytes of the images keyed ([`KeptStats::key_bytes`]). An image
+///   whose record cannot be kept (larger than the limit or [`crate::Limits::image_bytes`]) keeps
+///   only its Flate restart index, by its object. The digest is computed at an image's first draw
+///   through the store, outside the store's lock; the store remembers it per image, and the digest
+///   of every indirect array, dictionary and stream it reached. These tables count in
+///   [`KeptStats::held`], not in [`KeptStats::items`], and are dropped whole when the other entries
+///   are gone and the limit is still passed. A store of limit 0 keys by object.
+///
+/// - **Records outside the process**. A store made by [`KeptDocument::with_records`] keeps decoded
+///   image records past its memory and the process through the embedder's [`ImageRecords`]. When a
+///   draw reads an image (its rows, a DCT or JPX image's window, its profile header) that the
+///   memory misses, the store asks the hook once for the record of the image's
+///   [`crate::RecordKey`]; a valid record is served as a memory hit, its rows from the buffer the
+///   hook gave, and kept in memory as a decoded record; a missing, short or damaged one is a miss,
+///   rejected to the hook when damaged, and the image is decoded. Each record decoded whole is
+///   offered to the hook at once, sharing its rows (no copy); a stopped, failed or cancelled decode
+///   offers nothing, nor does a record served from memory or from the hook. Only images keyed by
+///   their content are asked and offered: not one kept by its object, an inline image, one with
+///   data in an external file, one whose record is not kept (larger than the limit or
+///   [`crate::Limits::image_bytes`]), nor any of a store of limit 0. A key names the record format,
+///   the content, the row slicing, mask role and limits, the opened image's layout and the engine
+///   ([`crate::records_identity`]); a get checks the format, the key, the sizes, the length and a
+///   CRC-32 before the record is served. The hook's calls run on the render's threads, never under
+///   the store's lock. A render through the hook gives the plates, warnings, repairs, counters and
+///   refusals of a fresh render; [`KeptStats::records_asked`], [`KeptStats::records_read`],
+///   [`KeptStats::records_rejected`] and [`KeptStats::records_put`] count the calls.
+///
 /// - **Threads.** A clone shares the store. Renders of one store may run at once on several
 ///   threads; the store is locked only to look up, put and evict.
 ///
@@ -201,8 +201,8 @@ pub struct KeptStats {
     /// [`KeptStats::hits`] nor [`KeptStats::misses`].
     pub resumed: u64,
     /// The prepared pages now (of [`KeptStats::items`], not of [`KeptStats::pages`]): the calls of
-    /// a window render's walk (brief S1-215 P4 (C); S1-291: every call, whatever the window
-    /// leaves out).
+    /// a window render's walk (every call, whatever the window leaves out).
+    ///
     pub prepared: u64,
     /// The bytes the prepared pages hold now (of [`KeptStats::held`]).
     pub prepared_held: u64,
@@ -214,40 +214,40 @@ pub struct KeptStats {
     /// The censuses taken from an ink list, one per pass of a render that needs it. Its lookups
     /// count in neither [`KeptStats::hits`] nor [`KeptStats::misses`].
     pub census_hits: u64,
-    /// Path sites of those renders served by the outside work on record (brief S1-232, step 1):
-    /// a fill or stroke whose box misses the window, under room no smaller than its need, took the
-    /// put's answer without the walker or the stroker, a text paint's glyph strokes too. No text
-    /// show takes it in place of its glyphs. A render adds its count when it returns, a refused one
-    /// included.
+    /// Path sites of those renders served by the outside work on record: a fill or stroke whose box
+    /// misses the window, under room no smaller than its need, took the put's answer without the
+    /// walker or the stroker, a text paint's glyph strokes too. No text show takes it in place of
+    /// its glyphs. A render adds its count when it returns, a refused one included.
+    ///
     pub shortcuts: u64,
-    /// Paints those renders passed without a visit (S1-304 P1): a path paint, an image or a
-    /// shading whose box misses the window, with the operators before it, in runs of such paints; on
-    /// pages with transparency too. A text show, a paint with a pattern or a soft mask and a paint
-    /// whose own check keeps it are visited one by one and not counted. A render adds its count
-    /// when it returns, a refused one included.
-    pub units_skipped: u64,
-    /// Renders from a prepared page rendered again (brief S1-238 (G), (M)): the render took a
-    /// shading or image record from the prepared page and then refused; the second one takes none,
-    /// since a fresh render may refuse in another order.
-    pub redone: u64,
-    /// Clip areas those renders took from the prepared page instead of building them (brief
-    /// S1-233 P3A): the put keeps the areas it built over the whole page, rectangles too, within
-    /// the smaller of 512 MiB and an eighth of the store's limit. A render adds its count when it
+    /// Paints those renders passed without a visit: a path paint, an image or a shading whose box
+    /// misses the window, with the operators before it, in runs of such paints; on pages with
+    /// transparency too. A text show, a paint with a pattern or a soft mask and a paint whose own
+    /// check keeps it are visited one by one and not counted. A render adds its count when it
     /// returns, a refused one included.
+    pub units_skipped: u64,
+    /// Renders from a prepared page rendered again: the render took a shading or image record from
+    /// the prepared page and then refused; the second one takes none, since a fresh render may
+    /// refuse in another order.
+    pub redone: u64,
+    /// Clip areas those renders took from the prepared page instead of building them: the put
+    /// keeps the areas it built over the whole page, rectangles too, within the smaller of 512
+    /// MiB and an eighth of the store's limit. A render adds its count when it returns, a refused
+    /// one included.
     pub clip_areas: u64,
-    /// Draws by a shading those renders answered from the prepared page (brief S1-238 P1, (G)): a
-    /// fill with a shading pattern or `sh`, of types 2 to 7, that misses the window, or whose area
-    /// is empty, under room no smaller than its need: the fill, the `/BBox` clip and the
-    /// evaluation are the put's. The records share the budget of [`KeptStats::clip_areas`]. A
-    /// render adds its count when it returns, a refused one included.
+    /// Draws by a shading those renders answered from the prepared page: a fill with a shading
+    /// pattern or `sh`, of types 2 to 7, that misses the window, or whose area is empty, under
+    /// room no smaller than its need: the fill, the `/BBox` clip and the evaluation are the put's.
+    /// The records share the budget of [`KeptStats::clip_areas`]. A render adds its count when it
+    /// returns, a refused one included.
     pub shadings: u64,
     /// Passes over an image's samples, or over its `/SMask`'s, those renders answered from the
-    /// prepared page (brief S1-238 P2, (M)): the window misses the image, and the stream is not
-    /// decoded nor its rows read. The records share the budget of [`KeptStats::clip_areas`].
+    /// prepared page: the window misses the image, and the stream is not decoded nor its rows
+    /// read. The records share the budget of [`KeptStats::clip_areas`].
     ///
-    /// Kept only where the putting window also missed the image's area (S1-291), for an image whose
-    /// sides lie along the page's, in a Device or ICCBased space or an Indexed one over them, drawn
-    /// onto CMYK plates (outside a group whose own colour space is not a Device one) or into a soft
+    /// Kept only where the putting window also missed the image's area, for an image whose sides
+    /// lie along the page's, in a Device or ICCBased space or an Indexed one over them, drawn onto
+    /// CMYK plates (outside a group whose own colour space is not a Device one) or into a soft
     /// mask, its own `/SMask` included. A DCT or JPX image takes its record only while the store
     /// holds its rows. None is kept, and the stream is read for every window, for an image in a
     /// tiling cell or a Type 3 glyph, one with a colour key in effect or smoothed by the
@@ -257,12 +257,12 @@ pub struct KeptStats {
     ///
     /// A render adds its count when it returns, a refused one included.
     pub images: u64,
-    /// The token bytes hashed to key image records by their contents (brief S1-266-P2, D4):
-    /// dictionaries, data and the values they reach. Per store at most 64 MiB plus 4 × the encoded
-    /// bytes of the image streams keyed; an image whose key would pass it is kept by its object.
+    /// The token bytes hashed to key image records by their contents: dictionaries, data and the
+    /// values they reach. Per store at most 64 MiB plus 4 × the encoded bytes of the image streams
+    /// keyed; an image whose key would pass it is kept by its object.
     pub key_bytes: u64,
-    /// The asks of the hook of image records ([`KeptDocument::with_records`], brief S1-266-P4):
-    /// its `get` calls.
+    /// The asks of the hook of image records ([`KeptDocument::with_records`]): its `get` calls.
+    ///
     pub records_asked: u64,
     /// The records the hook gave that were valid and served.
     pub records_read: u64,
@@ -271,8 +271,8 @@ pub struct KeptStats {
     /// The records offered to the hook: its `put` calls.
     pub records_put: u64,
     /// Page records whose render left an object out or cut a draw to its window, not kept because
-    /// their bytes passed [`crate::Limits::cut_page_bytes`] (brief S1-268 P1, D5): refused at the
-    /// put, or dropped as they grew (S1-301).
+    /// their bytes passed [`crate::Limits::cut_page_bytes`]: refused at the put, or dropped as
+    /// they grew.
     pub cut_pages_dropped: u64,
 }
 
@@ -290,7 +290,7 @@ struct Inner {
     store: Mutex<Store>,
     /// [`KeptDocument::replay_whole`].
     whole: std::sync::atomic::AtomicBool,
-    /// The embedder's storage of image records outside the process (brief S1-266-P4).
+    /// The embedder's storage of image records outside the process.
     records: Option<Arc<dyn ImageRecords>>,
 }
 
@@ -298,10 +298,10 @@ struct Inner {
 struct Store {
     tick: u64,
     stats: KeptStats,
-    /// The bytes of the captures in progress, charged by their [`Charge`]s (brief S1-206, D2):
-    /// after every operation `held + pending ≤ limit`.
+    /// The bytes of the captures in progress, charged by their [`Charge`]s: after every
+    /// operation `held + pending ≤ limit`.
     pending: u64,
-    /// The levels being recorded (brief S1-304 P2, D3): at most one live claim of a key.
+    /// The levels being recorded: at most one live claim of a key.
     claims: Vec<Claim>,
     /// The colour configurations with their link entries, by id.
     confs: BTreeMap<u64, Conf>,
@@ -312,12 +312,12 @@ struct Store {
     keys: BTreeMap<u64, Box<dyn Any + Send + Sync>>,
     /// The entries by their last use: the least recent first.
     order: BTreeMap<u64, EntryKey>,
-    /// The marked entries of `order` (brief S1-268 P1, D5), which leave first.
+    /// The marked entries of `order`, which leave first.
     marked: BTreeMap<u64, EntryKey>,
-    /// The rows the wanted-rows scans of the draws served from an index examined (S1-212 P1, a
-    /// test hook: [`KeptDocument::scanned_rows`]).
+    /// The rows the wanted-rows scans of the draws served from an index examined.
+    ///
     scanned: u64,
-    /// The content keys' tables (brief S1-266-P2, D4), outside `entries`.
+    /// The content keys' tables, outside `entries`.
     tables: Tables,
     /// The bytes of `tables`, in `stats.held`.
     table_bytes: u64,
@@ -326,8 +326,8 @@ struct Store {
     reached: u64,
 }
 
-/// The claim of a recording in progress on the prepared page of its level (brief S1-304 P2, D3):
-/// it lives as long as the [`Charge`] of `owner`.
+/// The claim of a recording in progress on the prepared page of its level: it lives as long as
+/// the [`Charge`] of `owner`.
 struct Claim {
     owner: u64,
     key: PreparedKey,
@@ -342,15 +342,15 @@ struct Conf {
 }
 
 /// The colour configuration of a render: the [`Options`] fields from which the render builds the
-/// options of its colour converter. A link is served only to a render of an equal configuration
-/// (brief S1-178, D4), compared by the equality of `Options`; the store holds the clones, so a
-/// field compared by pointer ([`Profiles`]) cannot match a new value at a reused address.
+/// options of its colour converter. A link is served only to a render of an equal configuration,
+/// compared by the equality of `Options`; the store holds the clones, so a field compared by
+/// pointer ([`Profiles`]) cannot match a new value at a reused address.
 #[derive(Clone, PartialEq)]
 struct Config {
     profiles: Profiles,
     /// `icc_memory` and `profile_bytes` refuse inside the link build, whose peak `ifpdf-icc` does
-    /// not report, so a hit could not replay their refusal. `spots` is 0 here (brief S1-301 P1,
-    /// D4): the ceiling refuses the page's planes before any link and chooses nothing a link holds.
+    /// not report, so a hit could not replay their refusal. `spots` is 0 here: the ceiling refuses
+    /// the page's planes before any link and chooses nothing a link holds.
     color: ColorLimits,
     draft: bool,
     bpc: bool,
@@ -378,12 +378,12 @@ impl Config {
     }
 }
 
-/// The key of a decoded image record (brief S1-178, D4). The rows of a decode depend on:
+/// The key of a decoded image record. The rows of a decode depend on:
 /// - `source`: the image stream after the choice of `/Alternates` (for a mask, the mask stream),
-///   by its content or its object ([`KeptDocument::source`], brief S1-266-P2, D1);
-/// - `row_bytes`, `height`: the row slicing, as in the key of the pass record (S1-75 P3);
+///   by its content or its object ([`KeptDocument::source`]);
+/// - `row_bytes`, `height`: the row slicing, as in the key of the pass record;
 /// - `mask`: the stream is decoded as a soft or stencil mask, whose decoding faults refuse where
-///   an image's are drawn (S1-165 D6);
+///   an image's are drawn;
 /// - `image_bytes`, `codec_memory` ([`crate::Limits`]): the decode reads them as budgets inside
 ///   the codecs (the Flate output budget, the DCT and JPX decoder caps), not only as a final
 ///   check; they are not resolution limits ([`crate::Limits::for_ppi`] keeps them).
@@ -406,10 +406,10 @@ pub(crate) struct ImageKey {
 enum EntryKey {
     Link(u64, LinkKey),
     Image(ImageKey),
-    /// The Flate restart index of the image of the same key (S1-212 P1).
+    /// The Flate restart index of the image of the same key.
     Index(ImageKey),
     /// A key compared by equality only ([`Store::keys`]): a page record or a value of another
-    /// crate (brief S1-178 P2, D12, D15).
+    /// crate.
     Keyed(u64),
 }
 
@@ -420,16 +420,16 @@ enum Value {
     Other(Arc<dyn Any + Send + Sync>),
     /// A page record (P2, D9).
     Page(Arc<PageRecord>),
-    /// A prepared page (brief S1-215 P4 (C)).
+    /// A prepared page.
     Prepared(Arc<PreparedPage>),
-    /// The census of a page (brief S1-304 P2, D2).
+    /// The census of a page.
     Census(Arc<CensusRecord>),
-    /// The Flate restart index of an image stream (S1-212 P1).
+    /// The Flate restart index of an image stream.
     Index(ifpdf_image::Layout, Arc<Index>),
 }
 
-/// The Flate restart index of an image stream with what the decode that built it gave (S1-212 P1,
-/// design "The entry"), as an image record holds them: its notes and its `image_work` charge.
+/// The Flate restart index of an image stream with what the decode that built it gave, as an
+/// image record holds them: its notes and its `image_work` charge.
 pub(crate) struct Index {
     pub(crate) index: ifpdf_image::FlateIndex,
     pub(crate) notes: ifpdf_image::Notes,
@@ -443,7 +443,7 @@ struct Entry {
     bytes: u64,
     tick: u64,
     /// A cut page record kept under a set [`crate::Limits::cut_page_bytes`]: in
-    /// [`Store::marked`] (brief S1-268 P1, D5).
+    /// [`Store::marked`].
     marked: bool,
 }
 
@@ -462,8 +462,8 @@ impl KeptDocument {
     }
 
     /// [`KeptDocument::new`] with `records`, the embedder's storage of image records outside the
-    /// process (brief S1-266-P4; "Records outside the process" above). One hook may serve any
-    /// number of stores and documents: a record's key names no document or object.
+    /// process ("Records outside the process" above). One hook may serve any number of stores
+    /// and documents: a record's key names no document or object.
     pub fn with_records(
         doc: Arc<Document>,
         limit: u64,
@@ -478,8 +478,8 @@ impl KeptDocument {
         }))
     }
 
-    /// While `on`, a prepared page replays every call, as before brief S1-233: no unit is
-    /// skipped. For tests only.
+    /// For tests only.
+    ///
     #[doc(hidden)]
     pub fn replay_whole(&self, on: bool) {
         self.0.whole.store(on, std::sync::atomic::Ordering::Relaxed);
@@ -526,8 +526,8 @@ impl KeptDocument {
         }
     }
 
-    /// A test hook (S1-212 P1): the rows that the draws served from a Flate restart index looked
-    /// at to find the rows they want. Not a counter of [`KeptStats`]; it may change or go.
+    /// A test hook: the rows that the draws served from a Flate restart index looked at to find
+    /// the rows they want. Not a counter of [`KeptStats`]; it may change or go.
     #[doc(hidden)]
     pub fn scanned_rows(&self) -> u64 {
         self.0
@@ -537,12 +537,12 @@ impl KeptDocument {
             .scanned
     }
 
-    /// A value another crate keeps for this document (brief S1-178 P2, D15), looked up by the
-    /// type and the equality of `key`. On a miss `build` gives the value and its bytes; the value
-    /// is put when the bytes fit `limit − pending`, `pending` the bytes of the image captures in
-    /// progress, and counted and evicted with the store's other entries. A failed build puts
-    /// nothing. Lookups count as [`KeptStats::hits`] and [`KeptStats::misses`]. A value of one
-    /// key type and another value type is not served: the value is built again and replaces it.
+    /// A value another crate keeps for this document, looked up by the type and the equality of
+    /// `key`. On a miss `build` gives the value and its bytes; the value is put when the bytes
+    /// fit `limit − pending`, `pending` the bytes of the image captures in progress, and counted
+    /// and evicted with the store's other entries. A failed build puts nothing. Lookups count as
+    /// [`KeptStats::hits`] and [`KeptStats::misses`]. A value of one key type and another value
+    /// type is not served: the value is built again and replaces it.
     pub fn entry<K, T, E>(
         &self,
         key: K,
@@ -596,7 +596,7 @@ impl KeptDocument {
         self.0.store.lock().ok()
     }
 
-    /// The link table of the configuration of `options` (brief S1-178, step 3).
+    /// The link table of the configuration of `options`.
     pub(crate) fn links(&self, options: &Options) -> LinkTable {
         let config = Config::of(options);
         let found = self.lock().map(|mut store| {
@@ -625,10 +625,10 @@ impl KeptDocument {
         }))
     }
 
-    /// The source of the image record of the image stream `id` (brief S1-266-P2, D1, D4): its
-    /// content, else its object. `keepable`: the record fits the limit and
-    /// [`crate::Limits::image_bytes`]. The store is locked only to look up and put rows: the walk
-    /// hashes outside the lock, and a row already there wins.
+    /// The source of the image record of the image stream `id`: its content, else its object.
+    /// `keepable`: the record fits the limit and [`crate::Limits::image_bytes`]. The store is
+    /// locked only to look up and put rows: the walk hashes outside the lock, and a row already
+    /// there wins.
     pub(crate) fn source(&self, id: ObjId, keepable: bool) -> Source {
         if !keepable || self.0.limit == 0 {
             return Source::Object(id);
@@ -686,7 +686,7 @@ impl KeptDocument {
         match found {
             Some(_) => {
                 store.stats.hits += 1;
-                // A use of the stream: its index ages with it (S1-212 P1), uncounted.
+                // A use of the stream: its index ages with it, uncounted.
                 if let EntryKey::Image(key) = key {
                     let _ = store.get(&EntryKey::Index(key));
                 }
@@ -696,8 +696,8 @@ impl KeptDocument {
         found
     }
 
-    /// The Flate restart index of `key` when its layout is `layout` (S1-212 P1), looked up after
-    /// the record missed: its place refreshed, counted in neither hits nor misses.
+    /// The Flate restart index of `key` when its layout is `layout`, looked up after the record
+    /// missed: its place refreshed, counted in neither hits nor misses.
     pub(crate) fn index(&self, key: &ImageKey, layout: &ifpdf_image::Layout) -> Option<Arc<Index>> {
         let mut store = self.lock()?;
         match store.get(&EntryKey::Index(key.clone())) {
@@ -706,7 +706,7 @@ impl KeptDocument {
         }
     }
 
-    /// Put the Flate restart index of a decode (S1-212 P1), after its record: the younger entry.
+    /// Put the Flate restart index of a decode, after its record: the younger entry.
     pub(crate) fn put_index(&self, key: &ImageKey, layout: ifpdf_image::Layout, index: Index) {
         if let Some(mut store) = self.lock() {
             let bytes = index.bytes;
@@ -721,7 +721,7 @@ impl KeptDocument {
         }
     }
 
-    /// An image draw served from a Flate restart index (S1-212 P1).
+    /// An image draw served from a Flate restart index.
     pub(crate) fn resumed(&self) {
         if let Some(mut store) = self.lock() {
             store.stats.resumed += 1;
@@ -735,11 +735,11 @@ impl KeptDocument {
         }
     }
 
-    /// The page record of `key` (a hit, its place refreshed), else a miss (brief S1-178 P2, D12)
-    /// for a render with the window's held area `held` (brief S1-207 P1, D4): the record of no
-    /// cut when the area its eligible image draws sampled lies inside `held`, else the record cut
-    /// for `held`; either only where it serves the render's thread count `threads` (brief S1-215
-    /// P4, the coordinator's decision 8 (A), [`PageRecord::serves_threads`]).
+    /// The page record of `key` (a hit, its place refreshed), else a miss for a render with the
+    /// window's held area `held`: the record of no cut when the area its eligible image draws
+    /// sampled lies inside `held`, else the record cut for `held`; either only where it serves
+    /// the render's thread count `threads`.
+    ///
     pub(crate) fn page(
         &self,
         key: &PageKey,
@@ -774,10 +774,10 @@ impl KeptDocument {
         }
     }
 
-    /// Put a page record of `bytes` (brief S1-178 P2, D12): it replaces the record of an equal key.
-    /// A record of a cut key is put only within `bound` ([`crate::Limits::cut_page_bytes`], brief
-    /// S1-268 P1, D5): a larger one is counted and leaves a record of an equal key in place; one
-    /// kept under a bound below `u64::MAX` is marked to leave first.
+    /// Put a page record of `bytes`: it replaces the record of an equal key. A record of a cut key
+    /// is put only within `bound` ([`crate::Limits::cut_page_bytes`]): a larger one is counted and
+    /// leaves a record of an equal key in place; one kept under a bound below `u64::MAX` is marked
+    /// to leave first.
     pub(crate) fn put_page(&self, key: PageKey, record: Arc<PageRecord>, bytes: u64, bound: u64) {
         let cut = key.cut.is_some();
         if let Some(mut store) = self.lock() {
@@ -790,16 +790,16 @@ impl KeptDocument {
         }
     }
 
-    /// A cut page record whose capture dropped itself past [`crate::Limits::cut_page_bytes`]
-    /// (S1-301 P1): counted as one [`KeptDocument::put_page`] refuses.
+    /// A cut page record whose capture dropped itself past
+    /// [`crate::Limits::cut_page_bytes`]: counted as one [`KeptDocument::put_page`] refuses.
     pub(crate) fn cut_page_dropped(&self) {
         if let Some(mut store) = self.lock() {
             store.stats.cut_pages_dropped += 1;
         }
     }
 
-    /// The prepared page of `key` (brief S1-215 P4 (C)), with an access; counted in neither
-    /// [`KeptStats::hits`] nor [`KeptStats::misses`].
+    /// The prepared page of `key`, with an access; counted in neither [`KeptStats::hits`]
+    /// nor [`KeptStats::misses`].
     pub(crate) fn prepared(&self, key: &PageKey) -> Option<Arc<PreparedPage>> {
         let mut store = self.lock()?;
         let id = store.keyed(&PreparedKey(key.clone()))?;
@@ -816,7 +816,7 @@ impl KeptDocument {
         }
     }
 
-    /// The census record of `key` (brief S1-304 P2, D2), with an access; counted in
+    /// The census record of `key`, with an access; counted in
     /// [`KeptStats::census_hits`] only.
     pub(crate) fn census(&self, key: &CensusKey) -> Option<Arc<CensusRecord>> {
         let mut store = self.lock()?;
@@ -843,8 +843,8 @@ impl KeptDocument {
         }
     }
 
-    /// The path sites a replay served by the shortcut (brief S1-232, step 1) and the paints it
-    /// passed without a visit (S1-304 P1).
+    /// The path sites a replay served by the shortcut and the paints it passed without a
+    /// visit.
     pub(crate) fn shortcuts_taken(&self, (count, units): (u64, u64)) {
         if (count > 0 || units > 0)
             && let Some(mut store) = self.lock()
@@ -854,7 +854,7 @@ impl KeptDocument {
         }
     }
 
-    /// The clip areas a replay took from the record (brief S1-233 P3A (A)).
+    /// The clip areas a replay took from the record.
     pub(crate) fn clip_areas_taken(&self, count: u64) {
         if count > 0
             && let Some(mut store) = self.lock()
@@ -863,8 +863,8 @@ impl KeptDocument {
         }
     }
 
-    /// The shading draws (brief S1-238 P1 (G)) and the image readings (P2 (M)) a replay answered
-    /// from their records.
+    /// The shading draws and the image readings (P2 (M)) a replay answered from their records.
+    ///
     pub(crate) fn records_taken(&self, shadings: u64, images: u64) {
         if shadings + images > 0
             && let Some(mut store) = self.lock()
@@ -881,9 +881,9 @@ impl KeptDocument {
         }
     }
 
-    /// Put a prepared page of `bytes` (brief S1-215 P4 (C)): its recording's `charge` is emptied
-    /// under the lock, its bytes leaving `pending` and its claim the list, and the page is put as a
-    /// keyed entry with all its bytes; it replaces the prepared page of an equal key.
+    /// Put a prepared page of `bytes`: its recording's `charge` is emptied under the lock, its
+    /// bytes leaving `pending` and its claim the list, and the page is put as a keyed entry with
+    /// all its bytes; it replaces the prepared page of an equal key.
     pub(crate) fn put_prepared(
         &self,
         key: PageKey,
@@ -905,15 +905,15 @@ impl KeptDocument {
         }
     }
 
-    /// The store has a hook of image records (brief S1-266-P4).
+    /// The store has a hook of image records.
     pub(crate) fn records(&self) -> bool {
         self.0.records.is_some()
     }
 
-    /// Ask the hook for the record of `key` opened as `layout` (brief S1-266-P4, D2), after the
-    /// memory missed, outside the lock. A valid record is put into the memory store as a decode's
-    /// (no charge; it evicts as any put) and returned; an invalid one is rejected to the hook. `None`:
-    /// no hook, an image kept by its object, a miss or a reject.
+    /// Ask the hook for the record of `key` opened as `layout`, after the memory missed, outside the
+    /// lock. A valid record is put into the memory store as a decode's (no charge; it evicts as any
+    /// put) and returned; an invalid one is rejected to the hook. `None`: no hook, an image kept by
+    /// its object, a miss or a reject.
     pub(crate) fn ask(&self, key: &ImageKey, layout: &ifpdf_image::Layout) -> Option<Arc<Kept>> {
         let hook = self.0.records.as_ref()?;
         let asked = kept_record::record_key(key, layout)?;
@@ -948,8 +948,8 @@ impl KeptDocument {
         }
     }
 
-    /// Offer the whole record of a decode to the hook (brief S1-266-P4, D2), outside the lock.
-    /// Nothing without a hook, for an image kept by its object, or for a head over 1 MiB.
+    /// Offer the whole record of a decode to the hook, outside the lock. Nothing without a
+    /// hook, for an image kept by its object, or for a head over 1 MiB.
     pub(crate) fn offer(&self, key: &ImageKey, layout: &ifpdf_image::Layout, record: &Arc<Kept>) {
         let Some(hook) = self.0.records.as_ref() else {
             return;
@@ -971,7 +971,7 @@ impl KeptDocument {
         self.0.limit
     }
 
-    /// The charge of a capture that starts (brief S1-206, D2): 0 bytes until it grows.
+    /// The charge of a capture that starts: 0 bytes until it grows.
     pub(crate) fn charge(&self) -> Charge {
         Charge {
             kept: self.clone(),
@@ -980,10 +980,10 @@ impl KeptDocument {
         }
     }
 
-    /// The charge of the recording of the prepared page of `key` by a render under `cancel` (brief
-    /// S1-304 P2, D3), 0 bytes until it grows: it holds the claim on the key. `None`, and the
-    /// render goes on without a recorder, while another recording of an equal key goes on, unless
-    /// its render is cancelled, and when the store holds the page by now.
+    /// The charge of the recording of the prepared page of `key` by a render under `cancel`, 0
+    /// bytes until it grows: it holds the claim on the key. `None`, and the render goes on without
+    /// a recorder, while another recording of an equal key goes on, unless its render is
+    /// cancelled, and when the store holds the page by now.
     pub(crate) fn claim(&self, key: &PageKey, cancel: &ifpdf_host::Cancel) -> Option<Charge> {
         let key = PreparedKey(key.clone());
         let mut store = self.lock()?;
@@ -1036,10 +1036,10 @@ impl KeptDocument {
     }
 }
 
-/// The charge of a capture in progress to its store (brief S1-206, D2): the bytes of the chunks
-/// it was granted, in the store's `pending`. It lives beside the capture, never in an entry: an
-/// entry holding it would keep its store alive through itself. Dropped with bytes by any way (an
-/// early stop, a decode error, a refused growth, an unwinding panic), it releases them; emptied by
+/// The charge of a capture in progress to its store: the bytes of the chunks it was granted, in
+/// the store's `pending`. It lives beside the capture, never in an entry: an entry holding it
+/// would keep its store alive through itself. Dropped with bytes by any way (an early stop, a
+/// decode error, a refused growth, an unwinding panic), it releases them; emptied by
 /// [`KeptDocument::put_image`], it never locks again. The charge of a recording holds its claim
 /// too ([`KeptDocument::claim`]), released with the bytes; a capture's has none.
 pub(crate) struct Charge {
@@ -1049,7 +1049,7 @@ pub(crate) struct Charge {
     claim: Option<u64>,
 }
 
-/// The bytes of whole clip areas a prepared page keeps at most (brief S1-233 P3A (A)).
+/// The bytes of whole clip areas a prepared page keeps at most.
 const AREAS: u64 = 512 << 20;
 
 impl Charge {
@@ -1099,30 +1099,30 @@ impl Drop for Charge {
     }
 }
 
-/// The key of a page record (brief S1-178 P2, D10): the page (its number and every field a render
-/// reads), the pass mode (in memory or streaming), and the whole [`Options`] except `window`,
-/// `cancel`, `kept`, `limits.memory`, `limits.cut_page_bytes`, `color.spots` and `threads`,
-/// compared by equality. The clone holds no store: a key holding `kept` would hold its own store in
-/// an `Arc` cycle, and no store or document would ever be freed. `cut` is the window's held area of
-/// a record whose phase A cut an image draw's sampling, `None` for a record that cut none (brief
-/// S1-207 P1, D4).
+/// The key of a page record: the page (its number and every field a render reads), the pass mode
+/// (in memory or streaming), and the whole [`Options`] except `window`, `cancel`, `kept`,
+/// `limits.memory`, `limits.cut_page_bytes`, `color.spots` and `threads`, compared by equality. The
+/// clone holds no store: a key holding `kept` would hold its own store in an `Arc` cycle, and no
+/// store or document would ever be freed. `cut` is the window's held area of a record whose phase A
+/// cut an image draw's sampling, `None` for a record that cut none.
 ///
-/// The memory limit is left out (brief S1-215 P4, the coordinator's decision 7; the audit in
-/// `docs/tasks/S1-215/design.md`): within one pass, no read of it changes what a page record or a
+///
+/// The memory limit is left out: within one pass, no read of it changes what a page record or a
 /// prepared page holds (each read refuses, or chooses only for the render that makes it: its pass
 /// plan, its bands, the image pass cache of a plan of several passes), and a render served by
-/// either checks its own allocations against its own limit (a page record serves only within
-/// it, [`crate::render`]; a prepared page's calls go to a device of the render's own limits).
+/// either checks its own allocations against its own limit (a page record serves only within it,
+/// [`crate::render`]; a prepared page's calls go to a device of the render's own limits).
 ///
-/// The spot ceiling is left out (brief S1-301 P1, D4): it only refuses a page with more spot
-/// planes, and a render whose head comes from the store makes the same check itself
-/// ([`crate::render`]).
 ///
-/// The thread count is left out (brief S1-215 P4, the coordinator's decision 8; the audit in
-/// `docs/tasks/S1-215/design.md`, (vi)): it chooses the bands of a render (whether a record
-/// serves it, 'Not served' above) and who runs them, not the commands a record holds. The one
-/// read that changes what a record holds, the tile sample raster charged per thread, bounds the
-/// renders a record serves instead ([`PageRecord::serves_threads`]).
+/// The spot ceiling is left out: it only refuses a page with more spot planes, and a render
+/// whose head comes from the store makes the same check itself ([`crate::render`]).
+///
+///
+/// The thread count is left out: it chooses the bands of a render (whether a record serves it,
+/// 'Not served' above) and who runs them, not the commands a record holds. The one read that
+/// changes what a record holds, the tile sample raster charged per thread, bounds the renders a
+/// record serves instead ([`PageRecord::serves_threads`]).
+///
 #[derive(Clone, PartialEq)]
 pub(crate) struct PageKey {
     number: usize,
@@ -1149,7 +1149,7 @@ impl PageKey {
             options: Options {
                 kept: None,
                 window: None,
-                // S1-293: a render with a key is an exact one, whatever the option says.
+                // A render with a key is an exact one, whatever the option says.
                 rough_window: false,
                 cancel: ifpdf_host::Cancel::default(),
                 limits: crate::Limits {
@@ -1177,16 +1177,16 @@ impl PageKey {
     }
 }
 
-/// The key of a prepared page (brief S1-215 P4 (C)): its page key, a type of its own among the
-/// keyed entries.
+/// The key of a prepared page: its page key, a type of its own among the keyed entries.
+///
 #[derive(Clone, PartialEq)]
 struct PreparedKey(PageKey);
 
-/// The key of a census record (brief S1-304 P2, D2): the page key in memory with the values of a
-/// level set to one: `ppi` and the limits [`crate::Limits::for_ppi`] and
-/// [`ColorLimits::for_ppi`] scale. The census reads none of them (the field table of
-/// `docs/tasks/S1-289/measurements.md`, "Step 3"); a census that read a device value is not kept.
-/// `resolution` stays: a ratio of the axes other than 1 is not checked there.
+/// The key of a census record: the page key in memory with the values of a level set to one:
+/// `ppi` and the limits [`crate::Limits::for_ppi`] and [`ColorLimits::for_ppi`] scale. The census
+/// reads none of them; a census that read a device value is not kept. `resolution` stays: a ratio
+/// of the axes other than 1 is not checked there.
+///
 #[derive(Clone, PartialEq)]
 pub(crate) struct CensusKey(PageKey);
 
@@ -1200,7 +1200,7 @@ impl CensusKey {
     }
 }
 
-/// The store a render uses: `options.kept` when `doc` is its document (brief S1-178, D1).
+/// The store a render uses: `options.kept` when `doc` is its document.
 pub(crate) fn of(doc: &Document, options: &Options) -> Option<KeptDocument> {
     options
         .kept
@@ -1283,11 +1283,11 @@ impl Store {
         Some(entry)
     }
 
-    /// Put an entry (brief S1-178, D6): it replaces an entry of the same key; an entry larger than
-    /// `limit − pending` is not kept; then the least recently used entries leave until
-    /// `held + pending ≤ limit` (brief S1-206, D2). `config` is the configuration of a link,
-    /// re-entered when it has left meanwhile. A `marked` entry leaves before the others (brief
-    /// S1-268 P1, D5).
+    /// Put an entry: it replaces an entry of the same key; an entry larger than `limit − pending`
+    /// is not kept; then the least recently used entries leave until `held + pending ≤ limit`.
+    /// `config` is the configuration of a link, re-entered when it has left meanwhile. A `marked`
+    /// entry leaves before the others.
+    ///
     fn put(
         &mut self,
         limit: u64,
@@ -1331,8 +1331,8 @@ impl Store {
     }
 
     /// The least recently used entries leave while `held + pending > limit`, the marked ones
-    /// first (brief S1-268 P1, D5); with no entry left, the content keys' tables leave whole
-    /// (brief S1-266-P2, D4).
+    /// first; with no entry left, the content keys' tables leave whole.
+    ///
     fn evict(&mut self, limit: u64) {
         while self.stats.held.saturating_add(self.pending) > limit {
             let Some((_, oldest)) = self.marked.pop_first().or_else(|| self.order.pop_first())
@@ -1348,7 +1348,7 @@ impl Store {
     }
 }
 
-/// The link table of one configuration in one render (brief S1-178, step 1).
+/// The link table of one configuration in one render.
 struct Links {
     kept: KeptDocument,
     id: u64,
@@ -1419,18 +1419,18 @@ const _: fn() = || {
     shared::<KeptDocument>();
 };
 
-/// The largest request of the allocator's quarter classes (brief S1-234 P1, D3); above it a
-/// block is rounded up to [`BLOCK_PAGE`].
+/// The largest request of the allocator's quarter classes; above it a block is rounded up
+/// to [`BLOCK_PAGE`].
 const BLOCK_MEDIUM: u64 = 32 * 1024;
 
 /// The quantum of a block above [`BLOCK_MEDIUM`].
 const BLOCK_PAGE: u64 = 16 * 1024;
 
-/// The block the system allocator gives a request of `n` bytes (brief S1-234 P1, D3; the class
-/// table of the task's `measurements.md`, checked by `block_tests`): 0 for an empty buffer; up to
-/// 128 bytes `n` rounded up to 16; up to 32 KiB the least of 1.25, 1.5, 1.75 and 2 × 2^m at or
-/// above `n` (2^m < `n` ≤ 2^(m+1)); above, `n` rounded up to 16 KiB. The same function serves every
+/// The block the system allocator gives a request of `n` bytes: 0 for an empty buffer; up to 128
+/// bytes `n` rounded up to 16; up to 32 KiB the least of 1.25, 1.5, 1.75 and 2 × 2^m at or above
+/// `n` (2^m < `n` ≤ 2^(m+1)); above, `n` rounded up to 16 KiB. The same function serves every
 /// target, so the charge does not depend on the platform (elsewhere it is an estimate).
+///
 pub(crate) fn block(n: u64) -> u64 {
     match n {
         0 => 0,
@@ -1463,11 +1463,11 @@ pub(crate) fn arc_slice_block<T>(n: usize) -> u64 {
     block((n as u64).saturating_mul(std::mem::size_of::<T>() as u64) + 16)
 }
 
-/// `v` in a block of its length, for a store path (brief S1-234 P1, D3): it replaces
-/// `shrink_to_fit` and `into_boxed_slice` of a `Vec` whose capacity exceeds its length. Up to a
-/// capacity of 32 KiB the elements move to a block of exactly their size (a shrink of such a block
-/// to more than half its size keeps the old block); above it `v` shrinks in place, and the
-/// allocator trims the block to [`block`] of its length.
+/// `v` in a block of its length, for a store path: it replaces `shrink_to_fit` and
+/// `into_boxed_slice` of a `Vec` whose capacity exceeds its length. Up to a capacity of 32 KiB the
+/// elements move to a block of exactly their size (a shrink of such a block to more than half its
+/// size keeps the old block); above it `v` shrinks in place, and the allocator trims the block to
+/// [`block`] of its length.
 pub(crate) fn fit<T>(v: &mut Vec<T>) {
     if v.capacity() == v.len() {
         return;
@@ -1488,7 +1488,7 @@ pub(crate) fn boxed<T>(mut v: Vec<T>) -> Box<[T]> {
     v.into_boxed_slice()
 }
 
-/// T-block (brief S1-234 P1): [`block`] and [`fit`] against the system allocator.
+/// T-block: [`block`] and [`fit`] against the system allocator.
 #[cfg(all(test, target_os = "macos"))]
 #[allow(unsafe_code)]
 mod block_tests {
@@ -1512,9 +1512,9 @@ mod block_tests {
     }
 
     /// Exact up to 2 MiB. Above it the allocator may serve a large request from a larger block
-    /// freed earlier in the process (measured, the task's `measurements.md`: 2^21 + 1 bytes get
-    /// 2,113,536 in a fresh process and 2,408,448 inside this test binary), so [`block`], the
-    /// fresh process's block, is a lower bound there.
+    /// freed earlier in the process (2^21 + 1 bytes get 2,113,536 in a fresh process and
+    /// 2,408,448 inside this test binary), so [`block`], the fresh process's block, is a lower
+    /// bound there.
     #[test]
     fn block_is_the_allocators() {
         for n in (1..=40_000).chain(edges(24)) {
@@ -1546,7 +1546,7 @@ mod block_tests {
     }
 }
 
-/// T2 of brief S1-206: the charge of the captures in progress.
+/// The charge of the captures in progress.
 #[cfg(test)]
 mod charge_tests {
     use std::sync::Arc;
@@ -1625,8 +1625,8 @@ mod charge_tests {
         kept.entry(key, || Err::<((), u64), ()>(())).is_ok()
     }
 
-    /// T3 of brief S1-240: two renders that differ in [`Options::image_filter`] share no page
-    /// record and no prepared page ([`super::PreparedKey`] holds the same key).
+    /// Two renders that differ in [`Options::image_filter`] share no page record and no
+    /// prepared page ([`super::PreparedKey`] holds the same key).
     #[test]
     fn image_filter_is_in_the_page_key() {
         let doc = gray_page(4);
@@ -1655,10 +1655,10 @@ mod charge_tests {
         assert_eq!([1, 2, 3].map(|key| has(&kept, key)), [true, false, true]);
     }
 
-    /// T3 of brief S1-268 P1: [`crate::Limits::cut_page_bytes`] in the store. A cut record of N
-    /// bytes is kept and one of N + 1 is not (counted, the record of an equal key left in place);
-    /// a record of no cut is kept whatever N is; and a cut record kept under a set bound leaves
-    /// before an older entry, while at the default it leaves in the order of last use.
+    /// [`crate::Limits::cut_page_bytes`] in the store. A cut record of N bytes is kept and one of
+    /// N + 1 is not (counted, the record of an equal key left in place); a record of no cut is
+    /// kept whatever N is; and a cut record kept under a set bound leaves before an older entry,
+    /// while at the default it leaves in the order of last use.
     #[test]
     fn cut_page_bytes_bound_and_order() {
         let doc = gray_page(4);
@@ -1811,9 +1811,9 @@ mod charge_tests {
         assert_eq!((stats.items - stats.census, pending(&kept)), (1, 0));
     }
 
-    /// T3 of brief S1-304 P2 (D3): a claim holds back an equal key and no other; the drop of a
-    /// charge without bytes frees it; a cancelled render's claim holds nobody back, and its drop
-    /// leaves the claim made after it.
+    /// A claim holds back an equal key and no other; the drop of a charge without bytes frees
+    /// it; a cancelled render's claim holds nobody back, and its drop leaves the claim made
+    /// after it.
     #[test]
     fn one_recording_per_key() {
         let kept = store(100);
@@ -1835,8 +1835,8 @@ mod charge_tests {
         assert!(kept.claim(&key(72), &live).is_some(), "free again");
     }
 
-    /// T3 of brief S1-304 P2 (D3): a window render at a level another recording holds the claim
-    /// of records nothing and paints what a fresh one paints; after the claim it records.
+    /// A window render at a level another recording holds the claim of records nothing and
+    /// paints what a fresh one paints; after the claim it records.
     #[test]
     fn claimed_level_is_not_recorded() {
         let doc = gray_page(32);

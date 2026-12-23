@@ -1,5 +1,5 @@
-//! An LRU with a capacity in bytes (brief S1-18, R12). The eviction order is by an access counter,
-//! deterministic.
+//! An LRU with a capacity in bytes. The eviction order is by an access counter, deterministic.
+//!
 
 use std::collections::{BTreeMap, HashMap};
 use std::hash::Hash;

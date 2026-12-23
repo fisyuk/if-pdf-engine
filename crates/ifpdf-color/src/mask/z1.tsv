@@ -1,6 +1,6 @@
-# S1-20 шаг 3, З1: серый мягкой маски. Источник — gs 10.08.0, `docs/tasks/S1-20/method/m_z1.py`
-# (зерно 30101, 15042 случаев), команда: gs -dSAFER -dBATCH -dNOPAUSE -dNONATIVEFONTMAP -r72 -sDEVICE=tiffsep -dTIFFDateTime=false -dPrintSpotCMYK=true -dMaxSpots=60 -dMaxBitmap=1000000000000000 -sCompression=none -sDefaultGrayProfile=sGrey-v4.icc -sDefaultRGBProfile=sRGB.icc -sDefaultCMYKProfile=ISOcoated_v2_bas.ICC -sOutputICCProfile=ISOcoated_v2_bas.ICC -sOutputFile=out.tif in.pdf
-# Профили рецепта: crates/ifpdf-icc/tests/fixtures/icc; WideGamutCompat-v4.icc — CC0, SHA-256 e55573db…a1f0.
+# серый мягкой маски. Источник — gs 10.08.0, команда: gs -dSAFER -dBATCH -dNOPAUSE
+# -dNONATIVEFONTMAP -r72 -sDEVICE=tiffsep -dTIFFDateTime=false -dPrintSpotCMYK=true -dMaxSpots=60
+# -dMaxBitmap=1000000000000000 -sCompression=none -sDefaultGrayProfile=sGrey-v4.icc -sDefaultRGBProfile=sRGB.icc -sDefaultCMYKProfile=ISOcoated_v2_bas.ICC -sOutputICCProfile=ISOcoated_v2_bas.ICC -sOutputFile=out.tif in.pdf Профили рецепта: crates/ifpdf-icc/tests/fixtures/icc; WideGamutCompat-v4.icc — CC0, SHA-256 e55573db…a1f0.
 # вид	намерение	компоненты (как в PDF; у изображений — байт)	K в центре плитки
 cmyk	RelativeColorimetric	0 0 0 0	255
 cmyk	RelativeColorimetric	0 0 0 0.25	191

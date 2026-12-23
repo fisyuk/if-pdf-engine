@@ -1,4 +1,4 @@
-//! Document info (brief S1-9, R9): file, `/Info`, XMP, output intents, layers.
+//! Document info: file, `/Info`, XMP, output intents, layers.
 use std::collections::{BTreeMap, BTreeSet};
 
 use ifpdf_host::Cancel;
@@ -121,8 +121,8 @@ fn id(reader: &mut Reader<'_>, doc: &Document) -> Option<[String; 2]> {
 pub type Info = (BTreeMap<String, String>, BTreeMap<String, ValueKind>);
 
 /// Trailer `/Info`: key — by the name rule; string — as text, name — by the name rule; anything
-/// else — skipped with `info.value`. In the same loop — the kind of each value read (S1-42 R2):
-/// `null` and unread — without a kind; notes — as before.
+/// else — skipped with `info.value`. In the same loop — the kind of each value read: `null` and
+/// unread — without a kind; notes — as before.
 pub fn document_info(reader: &mut Reader<'_>, doc: &Document) -> Info {
     let mut out = BTreeMap::new();
     let mut kinds = BTreeMap::new();
@@ -158,10 +158,10 @@ pub fn document_info(reader: &mut Reader<'_>, doc: &Document) -> Info {
     (out, kinds)
 }
 
-/// `/Metadata` of the catalog — the stream (`Data.xmp`) and the properties of the packet (S1-42
-/// R3); `/Metadata` is read once. Decompression — with the budget [`xmp::XMP_BUDGET`]: an error — a
-/// core code, an image filter — `info.value`, warnings — into notes; otherwise — [`xmp::read`].
-/// The third value is the decoded packet (brief S1-213, D3), `None` when it is not decoded.
+/// `/Metadata` of the catalog — the stream (`Data.xmp`) and the properties of the packet;
+/// `/Metadata` is read once. Decompression — with the budget [`xmp::XMP_BUDGET`]: an error — a core
+/// code, an image filter — `info.value`, warnings — into notes; otherwise — [`xmp::read`]. The
+/// third value is the decoded packet, `None` when it is not decoded.
 pub fn xmp(reader: &mut Reader<'_>, doc: &Document) -> (bool, MetadataData, Option<Vec<u8>>) {
     let what = "catalog /Metadata";
     let Some(found) = doc
@@ -213,8 +213,8 @@ pub fn xmp(reader: &mut Reader<'_>, doc: &Document) -> (bool, MetadataData, Opti
 /// `/DestOutputProfileRef`, the profile. The profile of one object is parsed once per call (the
 /// result — in `profiles`, the bytes — only while parsing); distinct ones — at most [`PROFILES`],
 /// beyond that — `null` and one note `info.limit` after the loop. `cancel` is polled before each
-/// intent, so before each profile read (brief S1-191, D2): a set flag stops the loop, and the
-/// caller turns the call into `info.cancelled`.
+/// intent, so before each profile read: a set flag stops the loop, and the caller turns the call
+/// into `info.cancelled`.
 pub fn intents(
     reader: &mut Reader<'_>,
     intents: &[OutputIntent],
@@ -262,8 +262,8 @@ pub fn intents(
                     None
                 }
                 None => {
-                    // The count of the decoded bytes is for the profiles of drawing (brief S1-191,
-                    // D5): the output intents keep their reading.
+                    // The count of the decoded bytes is for the profiles of drawing: the output
+                    // intents keep their reading.
                     let (done, _) = profile(reader, &value, &place);
                     profiles.insert(id, done.clone());
                     done
@@ -281,7 +281,7 @@ pub fn intents(
             profile_components,
             registry_name,
             info,
-            // `null` — the same as no key (ISO 32000-1 §7.3.7; diff review, M3).
+            // `null` — the same as no key (ISO 32000-1 §7.3.7).
             profile_ref: intent
                 .value
                 .key(b"DestOutputProfileRef")
@@ -304,7 +304,7 @@ pub fn intents(
 /// A decompression error — `None` and a core code; an image filter — `None` and `info.value`;
 /// decompression warnings — into notes, parsing goes over the decompressed data. The count is the
 /// bytes the read decoded on every path, as the census counts its header read: the blocks it saw
-/// plus the external bytes (brief S1-191, D5).
+/// plus the external bytes.
 pub fn profile(reader: &mut Reader<'_>, value: &Value, place: &str) -> (Option<ProfileData>, u64) {
     let Some(stream) = value.stream() else {
         return (None, 0);
@@ -417,11 +417,11 @@ pub fn layers(
 }
 
 /// The processing step of the OCG `ocg` of dictionary `value` (ISO 19593-1:2018 §6.2, Tables 1
-/// and 2; brief S1-259, D2): its `/GTS_Metadata` as the file writes it, the values not checked.
-/// Absent and null are alike: `None` without a note. A broken entry gives `None` and one note,
-/// `info.value` or the core code of a reference that cannot be followed: `/GTS_Metadata` that is
-/// not a dictionary (a stream included), a group absent, null or not a name. A type that is not
-/// a name is `None` with a note and keeps the group.
+/// and 2): its `/GTS_Metadata` as the file writes it, the values not checked. Absent and null
+/// are alike: `None` without a note. A broken entry gives `None` and one note, `info.value` or
+/// the core code of a reference that cannot be followed: `/GTS_Metadata` that is not a
+/// dictionary (a stream included), a group absent, null or not a name. A type that is not a name
+/// is `None` with a note and keeps the group.
 fn processing_step(
     reader: &mut Reader<'_>,
     value: &Value,
@@ -554,8 +554,8 @@ mod tests {
         .expect("file")
     }
 
-    /// T1 (d) of brief S1-191: a set flag stops the loop of the output intents before the read of
-    /// their profile, which an unset flag reads.
+    /// A set flag stops the loop of the output intents before the read of their profile, which an
+    /// unset flag reads.
     #[test]
     fn intents_poll_the_cancel_flag() {
         let doc = file(&[

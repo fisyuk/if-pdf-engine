@@ -1,6 +1,6 @@
 //! P5b: the `-difPDFProof` colour proof on `jpeg`, `tiff24nc`, `pnggray`, `jpeggray`, `tiffgray`
-//! (brief S1-47, P5b: K8-P5b, DQT, K5, the classes of item 6 and `-dJPEGQ`, the action of keys).
-//! The output is checked against the `ifpdf_preview` API chain in the same run.
+//! (K8-P5b, DQT, K5, the classes of item 6 and `-dJPEGQ`, the action of keys). The output is
+//! checked against the `ifpdf_preview` API chain in the same run.
 mod common;
 
 use std::path::Path;
@@ -101,8 +101,8 @@ fn set(rgb: Option<&str>, cmyk_and_output: Option<&str>) -> Profiles {
     )
 }
 
-/// The API chain (brief P5b, K8): `preview_max_k` with the P5a options → gray proof (gray) →
-/// a flat image file with the same ppi, quality, compression and profile.
+/// The API chain: `preview_max_k` with the P5a options → gray proof (gray) → a flat image
+/// file with the same ppi, quality, compression and profile.
 fn chain(
     pdf: &[u8],
     device: &str,
@@ -140,8 +140,8 @@ fn chain(
     };
     let b = profiles.bytes();
     let icc = if gray(device) { b.gray } else { b.rgb };
-    // Profile in PNG and JPEG (brief S1-71 P2b, item 5): built-in grey — `iCCP` named
-    // `sGrey-v4.icc`, built-in RGB — `sRGB`.
+    // Profile in PNG and JPEG: built-in grey — `iCCP` named `sGrey-v4.icc`, built-in
+    // RGB — `sRGB`.
     let profile = if gray(device) {
         FileProfile::Icc {
             name: b"sGrey-v4.icc",
@@ -292,10 +292,10 @@ fn streams(d: &Path, device: &str) {
     assert!(o.stdout == joined, "{device}: stdout");
 }
 
-/// K5: without a key and with a key after an input — output in the device space (S1-71 P2b);
-/// streams in a row for PNG and JPEG; TIFF without `%d` — one page or `output.template`, stdout —
-/// `output.stdout`, compression by `-sCompression`; 'not ready' on the second page — the page 1
-/// file is deleted.
+/// K5: without a key and with a key after an input — output in the device space; streams in a row
+/// for PNG and JPEG; TIFF without `%d` — one page or `output.template`, stdout — `output.stdout`,
+/// compression by `-sCompression`; 'not ready' on the second page — the page 1 file is deleted.
+///
 #[test]
 fn k5_codes_and_streams() {
     let d = dir("p5b_k5");
@@ -307,7 +307,7 @@ fn k5_codes_and_streams() {
             vec!["-q", &dev, "-o", &out, "one.pdf"],
             vec!["-q", &dev, "-o", &out, "one.pdf", PROOF],
         ] {
-            // S1-71 P2b: without the proof — output in the device colour space.
+            // Without the proof — output in the device colour space.
             let o = run(&d, &args);
             assert_eq!(code(&o), 0, "{args:?}: {}", stderr(&o));
             assert!(d.join(&out).exists());
@@ -327,7 +327,7 @@ fn k5_codes_and_streams() {
             stderr(&o)
         );
         assert!(!d.join("t.tif").exists());
-        // The refusal boundary is two pages (diff review P5b, D-2).
+        // The refusal boundary is two pages.
         let o = run(
             &d,
             &["-q", &dev, PROOF, "-o", "two.tif", "one.pdf", "one.pdf"],
@@ -361,10 +361,10 @@ fn k5_codes_and_streams() {
             assert_eq!(tag(&tiff, 277), Some(samples));
         }
     }
-    // The second page holds an annotation without an appearance, one a reader draws by its own
-    // means (a `Link` with a `/Border` of six items; a `Square` with `/BM` before S1-280 P3 M5,
-    // drawn since): since S1-263 P5-7 the render leaves it out with its `render.unmodelled` note
-    // (it was 'not ready': code 1, the page 1 file deleted). Code 0, both pages written.
+    // Code 0, both pages written.
+    //
+    //
+    //
     std::fs::write(
         d.join("nr.pdf"),
         raw_pdf(&[
@@ -562,10 +562,10 @@ fn switches_act() {
     assert_eq!(code(&o), 1);
 }
 
-/// The proof JPEG at ppi above 65,535 (brief P7, item 2): JFIF without density — in APP0
-/// units 0, density 1 × 1 (bytes 13–17); outside them the file equals the `-r65535` file (a page
-/// 1 × 1 pt — the same raster: 65,535 and 65,536 ppi give 910 pixels each). `jpeggray` — as
-/// `jpeg`, `jpeg` has the earlier one (P5b).
+/// The proof JPEG at ppi above 65,535: JFIF without density — in APP0 units 0, density 1 × 1
+/// (bytes 13–17); outside them the file equals the `-r65535` file (a page 1 × 1 pt — the same
+/// raster: 65,535 and 65,536 ppi give 910 pixels each). `jpeggray` — as `jpeg`, `jpeg` has the
+/// earlier one (P5b).
 #[test]
 fn jpeg_density_beyond_16_bits() {
     let d = dir("p7-jfif");

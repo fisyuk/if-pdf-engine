@@ -1,5 +1,5 @@
-//! Unit tests of `ifpdf-icc` (brief S1-23, A3–A8). The inputs are built by the test; the profiles —
-//! `tests/fixtures/icc` (brief, item 13).
+//! Unit tests of `ifpdf-icc`. The inputs are built by the test; the profiles —
+//! `tests/fixtures/icc`.
 
 mod bpc;
 mod golden;

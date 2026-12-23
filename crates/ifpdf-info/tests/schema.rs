@@ -1,6 +1,6 @@
-//! A4 of brief S1-9: the golden `data` of the synthetic file byte for byte, two runs are equal; the
-//! `Data` schema by the rules of `check_schema` of `pdfe-ops`; the pair `(SCHEMA, sha256 of the
-//! schema without "description")`. Rebuild the golden: `PDFE_INFO_BLESS=1`.
+//! The golden `data` of the synthetic file byte for byte, two runs are equal; the `Data` schema by
+//! the rules of `check_schema` of `pdfe-ops`; the pair `(SCHEMA, sha256 of the schema without
+//! "description")`. Rebuild the golden: `PDFE_INFO_BLESS=1`.
 mod common;
 
 use common::schema::{rules, schema, validate};

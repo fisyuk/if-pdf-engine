@@ -11,8 +11,8 @@ impl CullFacts {
     }
 }
 
-/// What the paints of a run of spans leave of the device's state where the window culls each
-/// (S1-304 P1, D3).
+/// What the paints of a run of spans leave of the device's state where the window culls
+/// each.
 #[derive(Default)]
 pub(crate) struct Run {
     paints: u64,
@@ -53,9 +53,9 @@ impl Device<'_> {
         self.cull_op_holds(facts.op)
     }
 
-    /// S1-304 P1 (D3): the effect of `run` at once, as [`Device::cull`] and the compositor's `q`
-    /// and `Q` leave it paint by paint. An exact render: a rough one takes no prepared page, so no
-    /// soft mask is touched here.
+    /// The effect of `run` at once, as [`Device::cull`] and the compositor's `q` and `Q` leave it
+    /// paint by paint. An exact render: a rough one takes no prepared page, so no soft mask is
+    /// touched here.
     pub(crate) fn pass_run(&mut self, run: &Run) {
         let Some(last) = run.last else {
             return;

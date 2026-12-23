@@ -1,6 +1,6 @@
-//! T4 (brief S1-181 P4, D2): the live peak of a budget render. A counting global allocator, as in
-//! `bombs.rs` (`realloc` counted as `alloc(new)`, then `dealloc(old)`); the tests run one at a time,
-//! the peak counter is shared.
+//! The live peak of a budget render. A counting global allocator, as in `bombs.rs` (`realloc`
+//! counted as `alloc(new)`, then `dealloc(old)`); the tests run one at a time, the peak counter is
+//! shared.
 //!
 //! A page of 1500 × 1500 px with 4 plates and a record of a few hundred commands, far below the
 //! raster: with `pass_bytes` about an eighth of the one-pass buffers the budget render's live peak
@@ -144,13 +144,13 @@ fn budget_peak_group() {
     half_of_plan(&open(&pdf.bytes()), SIDE * (4 * 2 + 5));
 }
 
-/// The phase A reserve a of the plan (brief S1-226, decision 1; `design.md`, "The rule"): the
-/// glyph cache, FreeType, the colour caches and `image_bytes`, as `a_memory` of `ifpdf-render`. The
-/// main rule takes R = ⌊(memory − a) / (row + ⌊row / 3⌋)⌋ (a pass row and its resident share, the
-/// coordinator's ruling Q1) only from the ceilings C and two rows (decision 2), C adding the clip
-/// cache, the image colour cache and codec memory, 1.4 GB at the defaults. Those three are set to
-/// 256 bytes here (C − a = 768, below two rows of every page that calls this), so a memory of a and
-/// R such rows plans R rows as before.
+/// The phase A reserve a of the plan: the glyph cache, FreeType, the colour caches and
+/// `image_bytes`, as `a_memory` of `ifpdf-render`. The main rule takes R = ⌊(memory − a) / (row +
+/// ⌊row / 3⌋)⌋ (a pass row and its resident share) only from the ceilings C and two rows (decision
+/// 2), C adding the clip cache, the image colour cache and codec memory, 1.4 GB at the defaults.
+/// Those three are set to 256 bytes here (C − a = 768, below two rows of every page that calls
+/// this), so a memory of a and R such rows plans R rows as before.
+///
 fn a_memory(o: &mut Options) -> u64 {
     o.limits.clip_cache = 256;
     o.limits.image_cache = 256;
@@ -242,14 +242,14 @@ fn image_page(dict: &str, data: &[u8], objects: &[Vec<u8>]) -> ifpdf_model::Docu
     open(&pdf.bytes())
 }
 
-/// T2 (brief S1-226): the limit holds near it, for one counted part of X bytes. At `memory` 4 GiB
-/// the render gives P = `Spent::memory` less `Spent::color.memory` (the colour caches, in the
-/// phase A reserve and outside the live checks, decision 5, are added to `Spent::memory` at the
-/// render's end); at P it is `Ok` with the same plates, at P − 1 it is
-/// `Limit memory`, and at both the counted peak is within `memory` and 1 MiB (the margin of
-/// `memory_plan_peak` for bytes outside the estimate). At 4 GiB the counted peak is at least
-/// P − X / 2. Catches a counted part allocated before its check or outside the counter (the peak
-/// passes the limit by the part) and a part counted twice (P passes the counted peak by X).
+/// The limit holds near it, for one counted part of X bytes. At `memory` 4 GiB the render gives P =
+/// `Spent::memory` less `Spent::color.memory` (the colour caches, in the phase A reserve and
+/// outside the live checks, decision 5, are added to `Spent::memory` at the render's end); at P
+/// it is `Ok` with the same plates, at P − 1 it is `Limit memory`, and at both the counted peak
+/// is within `memory` and 1 MiB (the margin of `memory_plan_peak` for bytes outside the
+/// estimate). At 4 GiB the counted peak is at least P − X / 2. Catches a counted part allocated
+/// before its check or outside the counter (the peak passes the limit by the part) and a part
+/// counted twice (P passes the counted peak by X).
 fn limit_holds(name: &str, doc: &ifpdf_model::Document, x: u64) {
     let mut options = Options::new(72);
     options.threads = 1;
@@ -353,14 +353,14 @@ fn same_rows(whole: &ifpdf_render::Plates, y0: u32, rows: &ifpdf_render::Plates)
         })
 }
 
-/// T3 (brief S1-226): the retry takes a codec refusal. A streaming render of an opaque 4096² px
-/// page with T2 (a)'s image over it, the `mib_a` ceilings with `image_bytes` 1 MiB above the
-/// image's output and `codec_memory` 256 MiB. `memory` M lies in the fallback band (below the
-/// ceilings and two rows), R = ⌊M / row⌋ rows, and room(R) < W ≤ room(⌊R / 2⌋), room(r) =
-/// M − r · L − out less the bytes before the pass, L the plates once a row: the first pass's
-/// decode is refused by W, the retry at R / 2 decodes. `Ok`, the plates of a one-pass render, more
-/// passes than planned, the counted peak within M and 1 MiB. Catches W's refusal raised with a
-/// kind the retry does not take.
+/// The retry takes a codec refusal. A streaming render of an opaque 4096² px page with T2 (a)'s
+/// image over it, the `mib_a` ceilings with `image_bytes` 1 MiB above the image's output and
+/// `codec_memory` 256 MiB. `memory` M lies in the fallback band (below the ceilings and two rows),
+/// R = ⌊M / row⌋ rows, and room(R) < W ≤ room(⌊R / 2⌋), room(r) = M − r · L − out less the bytes
+/// before the pass, L the plates once a row: the first pass's decode is refused by W, the retry at
+/// R / 2 decodes. `Ok`, the plates of a one-pass render, more passes than planned, the counted
+/// peak within M and 1 MiB. Catches W's refusal raised with a kind the retry does not take.
+///
 #[test]
 fn codec_refusal_is_retried() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());

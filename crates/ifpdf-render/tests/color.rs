@@ -1,7 +1,7 @@
-//! A3: colour synthetics against gs (brief S1-15). The plate hashes are in `tests/color.tsv`: one
-//! line per case × mode × device × resolution × profile set — name, mode (`normal`, `draft`),
-//! device, ppi, set (`gsref`, `foreign`), sha256 of the input, size, the hash of the plate set (as
-//! in `tests/synthetic.rs`; for `psdcmyk16` — with free slots, if a colourant is in the shared
+//! A3: colour synthetics against gs. The plate hashes are in `tests/color.tsv`: one line per case
+//! × mode × device × resolution × profile set — name, mode (`normal`, `draft`), device, ppi, set
+//! (`gsref`, `foreign`), sha256 of the input, size, the hash of the plate set (as in
+//! `tests/synthetic.rs`; for `psdcmyk16` — with free slots, if a colourant is in the shared
 //! buffer) or an expectation (`not_ready`).
 //!
 //! - `hashes` — everywhere, without gs: the own render against the file.
@@ -9,16 +9,16 @@
 //!   the main copy or `PDFE_GSREF_CACHE`) against the file and the own render; the `gsref`
 //!   complaint flag — as for the case. Off macOS — skipped; `PDFE_GSREF_SKIP=1` — an explicit skip.
 //! - Regenerating the file — only from the gs references: `PDFE_RENDER_REGEN=1 cargo test --release
-//!   -p ifpdf-render --test color`. For the 'outside the reference' and 'draft' rows, where gs
-//!   draws differently by the brief, the file holds the own hash.
+//!   -p ifpdf-render --test color`.
 //!
-//! Cases: all cases of `research/23` §10 (pages by family; the A3 exceptions — own pages) and own
-//! families KP, F, I, P, O, R (brief A3; the counts — `cases::own`).
 //!
-//! Catches: a colour conversion of the own render ≠ gs (spaces of `research/23` §10, own families);
-//! axes: `tiffsep`/`psdcmyk16` — 8- and 16-bit conversion; `normal`/`draft` — the draft colour
-//! path; profile sets `gsref`/`foreign` — the profile choice; 72 ppi — colour reads no scale
-//! (S1-81-P6).
+//!
+//!
+//!
+//! Catches: a colour conversion of the own render ≠ gs; axes: `tiffsep`/`psdcmyk16` — 8- and 16-bit
+//! conversion; `normal`/`draft` — the draft colour path; profile sets `gsref`/`foreign` — the
+//! profile choice; 72 ppi — colour reads no scale.
+//!
 
 #[path = "color/cases.rs"]
 mod cases;
@@ -95,8 +95,8 @@ impl Job<'_> {
         o.bits = self.device.bits();
         o.draft = self.draft;
         o.profiles = self.case.set.render();
-        // Names (a) in the set are only a means (S1-50 Ts5a; the rows where they are the subject
-        // have left).
+        // Names (a) in the set are only a means (the rows where they are the subject have left).
+        //
         o.unavailable = common::names_means();
         o
     }
@@ -174,7 +174,7 @@ fn hashed(
 }
 
 /// [`ours_spent`] reduced to [`Seen`], once per process for an input, options and device
-/// (S1-81-P6, pattern 1: `hashes` and `with_gs` take one render).
+/// (`hashes` and `with_gs` take one render).
 fn own_seen(pdf: &[u8], options: &Options, device: Device) -> Result<Seen, Error> {
     match device {
         Device::Tiffsep => common::shared::memo(pdf, options, |pdf, options| {
@@ -193,7 +193,7 @@ fn own_names(pdf: &[u8], options: &Options, device: Device) -> Vec<Vec<u8>> {
         .unwrap_or_default()
 }
 
-/// [`ours`] and the render's work (the kind count of S1-50).
+/// [`ours`] and the render's work.
 fn ours_spent(
     pdf: &[u8],
     options: &Options,
@@ -216,9 +216,9 @@ fn ours_spent(
     })
 }
 
-/// Rows that left 'matched' by the S1-50 kind (brief S1-50, 'Sets with gs references'; the variant
-/// by row, [`common::KindRow`]; mode `normal`): the file holds the gs hash; the own differs from
-/// it, the kind count > 0, the render with the kind in the set = it.
+//
+//
+//
 const KIND_ROWS: &[KindRow] = &[
     KindRow {
         case: "§10-G",
@@ -686,8 +686,8 @@ const KIND_ROWS: &[KindRow] = &[
     },
 ];
 
-/// S1-50 landing 8: PSO → output at Saturation is an ISO 18619 link (ISO 32000-2 §8.6.5.9;
-/// PSO black point L* 0.53 by ISO 18619 §4.2.3 against 0 of lcms); gs uses the lcms one.
+/// PSO → output at Saturation is an ISO 18619 link (ISO 32000-2 §8.6.5.9; PSO black point
+/// L* 0.53 by ISO 18619 §4.2.3 against 0 of lcms); gs uses the lcms one.
 const BPC_ISO_WHY: &str = "C12: ISO 18619 black point compensation at Saturation";
 
 /// The job's row in [`KIND_ROWS`].
@@ -715,8 +715,8 @@ fn kind_result(job: &Job<'_>, row: &KindRow, file: &str) -> Result<(), String> {
 fn own_result(job: &Job<'_>) -> Result<(String, String), String> {
     let options = job.options();
     let result = own_seen(&job.case.pdf, &options, job.device);
-    // By the standard with a kind without a gs rule, or "matched" with it (S1-50 C5c): the
-    // kind is counted.
+    // By the standard with a kind without a gs rule, or "matched" with it: the kind is
+    // counted.
     if let (Expect::StandardKind(kind, clause) | Expect::MatchKind(kind, clause), Ok((_, _, spent))) =
         (job.case.expect, &result)
         && !job.draft
@@ -728,9 +728,9 @@ fn own_result(job: &Job<'_>) -> Result<(String, String), String> {
             spent.color_gs_differs
         ));
     }
-    // 'Matched' — without the S1-50 kind count, except the 'first event' Ts1 (brief S1-50). The
-    // check runs before the hash comparison: its message names the row's expectation, not a hash
-    // match (S1-50 C5c analysis, `measurements.md`).
+    // The check runs before the hash comparison: its message names the row's expectation, not a
+    // hash match.
+    //
     if let (Expect::Match, Ok((_, _, spent)), None) = (job.case.expect, &result, kind_of(job))
         && !job.draft
         && let Some(e) = kinds_on_match(spent)
@@ -762,10 +762,10 @@ fn own_result(job: &Job<'_>) -> Result<(String, String), String> {
     }
 }
 
-/// gs orders the `psdcmyk16` channels by the page's `/Resources` spot colourants (S1-13, Z3), while
-/// the A3 hash is in `tiffsep` order (registration): the reference plates are in the order of the
-/// own render's names (its registration order is checked by `tiffsep`); unknown names come after
-/// them, unnamed ones at the end, the order within groups is kept.
+/// gs orders the `psdcmyk16` channels by the page's `/Resources` spot colourants, while the A3 hash
+/// is in `tiffsep` order (registration): the reference plates are in the order of the own render's
+/// names (its registration order is checked by `tiffsep`); unknown names come after them, unnamed
+/// ones at the end, the order within groups is kept.
 fn in_order_of(reference: &gsref::Rendered, own: &[Vec<u8>]) -> gsref::Rendered {
     let names: Vec<&[u8]> = own
         .iter()
@@ -811,8 +811,8 @@ static GS: Mutex<()> = Mutex::new(());
 fn parallel<T: Send>(jobs: &[Job<'_>], f: impl Fn(&Job<'_>) -> T + Sync) -> Vec<T> {
     let next = AtomicUsize::new(0);
     let out: Mutex<Vec<Option<T>>> = Mutex::new((0..jobs.len()).map(|_| None).collect());
-    // At most 4 threads; gs — one process at a time ([`GS`]), Ilya's decision on load
-    // of 2026-11-29.
+    // At most 4 threads; gs — one process at a time ([`GS`]), the maintainer's
+    // decision on load of 2026-11-29.
     let threads = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(4)
@@ -973,7 +973,7 @@ fn with_gs() {
                 None => errors.push(format!("по стандарту ({clause}) без двойника")),
             }
         }
-        // By the standard with a kind without a gs rule (S1-50 C5c): own ≠ gs.
+        // By the standard with a kind without a gs rule: own ≠ gs.
         if let (false, Expect::StandardKind(kind, clause), Some((_, hash)), Ok((own_hash, _))) =
             (job.draft, job.case.expect, &gs, &own)
             && own_hash == hash
@@ -983,8 +983,8 @@ fn with_gs() {
                 kind.name()
             ));
         }
-        // A variant row (brief S1-50): the render with the kind in the set is compared with gs, and
-        // the own must differ.
+        // A variant row: the render with the kind in the set is compared with gs, and the own must
+        // differ.
         let kind = kind_of(job);
         let options = match kind {
             Some(row) => with_kind(&job.options(), row),
@@ -1130,7 +1130,7 @@ fn indexed_index_from_lexeme() {
     assert!(!codes.contains(&ifpdf_color::BY_STANDARD), "{codes:?}");
 }
 
-/// The case count by family (brief A3: §10 — all; own — at least 100).
+/// The case count by family (§10 — all; own — at least 100).
 #[test]
 fn families_are_complete() {
     let cases = all();
@@ -1140,7 +1140,7 @@ fn families_are_complete() {
         .iter()
         .map(|(_, ids, _)| ids.len())
         .sum::<usize>();
-    // N05 and P01 left the set with gs references (S1-50 Ts5a).
+    // N05 and P01 left the set with gs references.
     assert_eq!(
         in_pages,
         colorkit::table::CASES.len() + 1 - cases::NAMES_A.len()
@@ -1149,7 +1149,7 @@ fn families_are_complete() {
         ("КП-", 8),
         ("Ф-", 30),
         ("И-", 20),
-        // P-none-prefix moved to `color_standard.rs` (S1-50 Ts5a, K3).
+        // P-none-prefix moved to `color_standard.rs`.
         ("П-", 19),
         ("О-", 25),
         ("Р-", 8),
@@ -1169,11 +1169,11 @@ fn families_are_complete() {
 }
 
 /// R14 limits on the synthetics: the greatest colour count and spot colourant plane count among the
-/// 'matched' cases at 600 ppi (16 bit, the case's set) — a table in stderr. The margin (the
-/// coordinator's answer in `review.md` of S1-15): `function_ops` — at least 1000×; `decoded` and
-/// `cache` — at least 16× (one CMYK profile and its link set them); `links` and `spots` — only in
-/// the table. `#[ignore]`, release: `cargo test --release -p ifpdf-render --test color -- --ignored
-/// color_spent_at_600 --nocapture`.
+/// 'matched' cases at 600 ppi (16 bit, the case's set) — a table in stderr. The margin:
+/// `function_ops` — at least 1000×; `decoded` and `cache` — at least 16× (one CMYK profile and its
+/// link set them); `links` and `spots` — only in the table. `#[ignore]`, release: `cargo test
+/// --release -p ifpdf-render --test color -- --ignored color_spent_at_600 --nocapture`.
+///
 #[test]
 #[ignore]
 fn color_spent_at_600() {
@@ -1236,14 +1236,14 @@ fn color_spent_at_600() {
     );
 }
 
-/// A6 (brief S1-15): replacements of a byte of the A3 synthetics, like A6 of S1-14 — the file body
-/// (content, resources, functions, profiles) before the xref table; the file length is the same.
 /// The render of both modes without a panic: the outcome is `Ok` or `Err`.
 ///
-/// Replacements per case (S1-81-P7, decision 3): 1 in a debug build — the count of every test
-/// run (`full.sh` and CI test in debug), 6 in release — run only by hand, `cargo test --release
-/// -p ifpdf-render --test color -- --exact byte_replacements`. The relations (no panic; both
-/// outcomes seen) do not depend on the count; the mode still alternates by case.
+///
+///
+/// Replacements per case: 1 in a debug build — the count of every test run (`full.sh` and CI
+/// test in debug), 6 in release — run only by hand, `cargo test --release -p ifpdf-render
+/// --test color -- --exact byte_replacements`. The relations (no panic; both outcomes seen) do
+/// not depend on the count; the mode still alternates by case.
 #[test]
 fn byte_replacements() {
     const REPLACEMENTS: [u8; 8] = [0x00, b'(', b'[', b'<', b'9', b'/', b'{', b'}'];
@@ -1273,9 +1273,9 @@ fn byte_replacements() {
     assert!(ok > 0 && failed > 0);
 }
 
-/// `Profiles::bytes` (brief S1-21, R5 item 3): the preview converts the composite with the same
-/// bytes as the render — those given to the set or the built-in ones (`cmyk` and `output` — one
-/// file).
+/// `Profiles::bytes`: the preview converts the composite with the same bytes as the render —
+/// those given to the set or the built-in ones (`cmyk` and `output` — one file).
+///
 #[test]
 fn profile_bytes() {
     let foreign = Set::Foreign.render();

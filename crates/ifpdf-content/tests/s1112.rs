@@ -1,7 +1,7 @@
-//! S1-112 P1: content gs reads on through. The inputs repeat the cases of the measures of
-//! `docs/tasks/S1-112/method` (`s1112_hex`, `s1112_hexend`, `s1112_hexrest`, `s1112_hexmodel`,
-//! `s1112_delim`, `s1112_levels`, `s1112_open`); the expectation of a row "as its twin" is the
-//! gs outcome of those measures: the page is drawn as the content without the broken token.
+//! Content gs reads on through.
+//!
+//!
+//!
 mod common;
 
 use common::*;
@@ -124,19 +124,19 @@ fn refused(outcome: &Outcome, text: &str) -> bool {
     noted(outcome, text, false) && outcome.features.contains(&Feature::GsRepair)
 }
 
-/// The page has the note `text` of a kind that refused the page before brief S1-263 (P5-3:
-/// without the stop variant the operator is skipped with its note drawn), and no census flag.
+//
+//
 fn skipped(outcome: &Outcome, text: &str) -> bool {
     noted(outcome, text, true) && !outcome.features.contains(&Feature::GsRepair)
 }
 
-/// T4 (brief S1-112, D4): an operand fault of `Tj`, `TJ` and too few operands of `"` are a drawn
-/// note (measure `s1112_hexend`, `f_*`: gs draws the page as without the operator), at page level
-/// and in a form XObject; `'`, the type fault of `"` and any other operator keep the refusing
-/// kind (`f_q_*`, `f_dq_name_first`: gs draws otherwise; `Td`: not measured). Outside a text
-/// object the fault is drawn the same way and `'` and the type fault of `"` keep "outside a text
-/// object" (the coordinator ruling on step 6; measure `s1112_nobt`, `nb_*`). Catches the list
-/// widened, the page-level switch used for it, and the check outside a text object lost.
+/// An operand fault of `Tj`, `TJ` and too few operands of `"` are a drawn note (gs draws the page
+/// as without the operator), at page level and in a form XObject; `'`, the type fault of `"` and
+/// any other operator keep the refusing kind (`f_q_*`, `f_dq_name_first`: gs draws otherwise;
+/// `Td`: not measured). Outside a text object the fault is drawn the same way and `'` and the
+/// type fault of `"` keep "outside a text object". Catches the list widened, the page-level
+/// switch used for it, and the check outside a text object lost.
+///
 #[test]
 fn operand_faults_of_text_showing_operators_are_drawn() {
     const FEW: &str = "too few operands for";
@@ -229,15 +229,15 @@ const UNKNOWN_RC: &str = "unknown operator }: skipped";
 const UNKNOWN_LC: &str = "unknown operator {: skipped";
 const FEW_TJ: &str = "too few operands for Tj";
 
-/// T3 (brief S1-112, D1 and D2). Under the gs reading a closing delimiter outside an operand is
-/// ignored and the operands before it stay (measure `s1112_delim`: gs draws the page as without
-/// the token), at page level, in a form XObject and inside `BX`…`EX`, `}` there too (brief
-/// S1-139, D3; measure `s1139_glued`, `bx_close`); `}` after a `{` in its stream is skipped with
-/// the operands between them, drawn (`pair_*`, `br_rc*`; brief S1-153, D3 (b)), and ignored after
-/// a `{` of another stream (D3 (a)); `{` is a drawn note in every stream (`lc_*`). Without the gs
-/// reading `)` and `>` are drawn only with no operand before them. Catches the operands dropped,
-/// D1 limited to a level or lost in the compatibility branch, the `}` exception lost, the flag
-/// kept run-wide, a repeat of the form skipped.
+/// T3. Under the gs reading a closing delimiter outside an operand is ignored and the operands
+/// before it stay (gs draws the page as without the token), at page level, in a form XObject and
+/// inside `BX`…`EX`, `}` there too; `}` after a `{` in its stream is skipped with the operands
+/// between them, drawn (`pair_*`, `br_rc*`), and ignored after a `{` of another stream (D3 (a));
+/// `{` is a drawn note in every stream (`lc_*`). Without the gs reading `)` and `>` are drawn
+/// only with no operand before them. Catches the operands dropped, D1 limited to a level or lost
+/// in the compatibility branch, the `}` exception lost, the flag kept run-wide, a repeat of the
+/// form skipped.
+///
 #[test]
 fn closing_delimiters_outside_an_operand_are_ignored() {
     let rect = |token: &str| format!("0 1 1 0 k 20 20 {token} 60 60 re f ");
@@ -391,21 +391,21 @@ const NOT_PARSED: &str = "operand not parsed: invalid character in a hexadecimal
 const TJ_SKIPPED: &str = "operator Tj skipped: operand not parsed";
 const RECT: &str = "20 20 60 60 re f ";
 
-/// T2 (brief S1-139, D2 and D3; measure `s1139_glued`). Under the gs reading a token of operators
-/// of Table A.1 written together is read by the shapes of its splits: (a) the one split, every part
-/// taking no operands, the stack empty, runs as the parts (the note names the split); (b) a first
-/// part taking operands is skipped with the operands before it; (c) a first part taking none and a
-/// later one taking some is skipped, refusing with the never-stops mark; (d) splits of two shapes
-/// refuse without it. T4 of S1-149 (D3): (a') operands before (a) run the parts, dropped; (a'')
-/// `BX` as a part; (e) two parts with operands before them run the first, the second skipped,
-/// stopping under the switch; (g) `EIQ` at the end of an unfiltered image as `EI Q`, `EIw` and a
-/// filtered image as before; `nBI` refusing; inside `BX`…`EX` (a) is skipped by the standard and
-/// never stops. Catches (a') for a two-split or three-part token, `BX`/`EX` parts classed outside
-/// `BX`…`EX` inside it, (e) running the second part, (g) accepting an operator that takes
-/// operands or `EIQ` in the search, `BI` as a part. `}` after a `{` inside `BX`…`EX` drops the
-/// operands, so the `re` after it refuses without the mark. Catches a wrong split (`W*n` read as
-/// `W` `*n`), a two-shape token classed by one split, (a) drawn with operands on the stack, (b)
-/// keeping its operands, (c) drawn, the S1-130 row 4 flag left on.
+/// T2. Under the gs reading a token of operators of Table A.1 written together is read by the
+/// shapes of its splits: (a) the one split, every part taking no operands, the stack empty, runs as
+/// the parts (the note names the split); (b) a first part taking operands is skipped with the
+/// operands before it; (c) a first part taking none and a later one taking some is skipped,
+/// refusing with the never-stops mark; (d) splits of two shapes refuse without it. (a') operands
+/// before (a) run the parts, dropped; (a'') `BX` as a part; (e) two parts with operands before them
+/// run the first, the second skipped, stopping under the switch; (g) `EIQ` at the end of an
+/// unfiltered image as `EI Q`, `EIw` and a filtered image as before; `nBI` refusing; inside
+/// `BX`…`EX` (a) is skipped by the standard and never stops. Catches (a') for a two-split or
+/// three-part token, `BX`/`EX` parts classed outside `BX`…`EX` inside it, (e) running the second
+/// part, (g) accepting an operator that takes operands or `EIQ` in the search, `BI` as a part. `}`
+/// after a `{` inside `BX`…`EX` drops the operands, so the `re` after it refuses without the mark.
+///
+///
+///
 #[test]
 fn glued_tokens_as_gs() {
     let mut wrong = Vec::new();
@@ -462,7 +462,7 @@ fn glued_tokens_as_gs() {
             &["unknown operator TjET: skipped"],
         ),
     );
-    // T4 of S1-149 (D3; measure `s1149_a`, `g_*`: gs draws page 1 as page 2, the parts).
+    //
     let image = |end: &str, keys: &str| {
         format!("q 100 0 0 100 50 50 cm BI /W 2 /H 2 /BPC 8 /CS /G{keys} ID {end}{blue}")
     };
@@ -514,7 +514,7 @@ fn glued_tokens_as_gs() {
         wrong.push(format!("0.5 fg under the switch: {:?}", stopped.repairs));
     }
     // Not `EI`: glued to an operator taking operands (the content goes on right after the W·H
-    // bytes, S1-309-P2), and a filtered image, cut as before.
+    // bytes), and a filtered image, cut as before.
     for (name, content, text) in [
         (
             "EIw",
@@ -576,7 +576,7 @@ fn glued_tokens_as_gs() {
             false,
         ),
     ];
-    // `re` short of operands after a `}` in `BX`…`EX` is drawn since S1-153 D4 (`rc_bx_args`).
+    //
     let (outcome, _) = go(
         &page(&[&format!("BX 0 1 1 0 k {{ 20 20 }} 60 60 re f EX{blue}")]),
         true,
@@ -597,23 +597,23 @@ fn glued_tokens_as_gs() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// T2 (brief S1-112, D3). Under the gs reading a hexadecimal string with an invalid character
-/// that is itself an operand is no operand, and the content is read on after its bad pair
-/// (measures `s1112_hex`, `s1112_hexrest`, `s1112_hexmodel`: gs draws the page as the twin), at
-/// page level, in a form XObject and in a later part of `/Contents`; a shape the measures do not
-/// cover keeps the refusing note: a string inside an array, a string cut by a boundary of the
-/// parts, a step of the rest that runs past the `>` of the string (until S1-165).
-/// Without the gs reading R3 of S1-109 stays, for a string the reading closes and no boundary
-/// cuts. T7 of S1-160 (D5; measure `s1160_more`, `x_lit2`, `x_arr2`, `x_com2`): a literal string,
-/// an array or a comment of the rest past the `>` is read whole, the rest ends there; with the
-/// stop variant the page content ends at that step, nothing of the text object shown.
-/// T5 of S1-165 (D4; measure `s1165_main`, `hx_*`): a dictionary, a dictionary or a hexadecimal
-/// string after the comment, a nested bad string and inline image data are read past the `>`
-/// likewise; an unclosed literal string is the rest of the stream; a comment at the end of the
-/// stream ends it; a hexadecimal string open at the end of a part is dropped and the next part
-/// read on its own. With the stop variant each ends the page content in a text object and
-/// refuses outside one. Only a string inside an array and a rest inside an array keep the
-/// refusing note.
+/// T2. Under the gs reading a hexadecimal string with an invalid character that is itself an
+/// operand is no operand, and the content is read on after its bad pair (gs draws the page as the
+/// twin), at page level, in a form XObject and in a later part of `/Contents`; a shape the
+/// measures do not cover keeps the refusing note: a string inside an array, a string cut by a
+/// boundary of the parts, a step of the rest that runs past the `>` of the string. A literal
+/// string, an array or a comment of the rest past the `>` is read whole, the rest ends there;
+/// with the stop variant the page content ends at that step, nothing of the text object shown. A
+/// dictionary, a dictionary or a hexadecimal string after the comment, a nested bad string and
+/// inline image data are read past the `>` likewise; an unclosed literal string is the rest of
+/// the stream; a comment at the end of the stream ends it; a hexadecimal string open at the end
+/// of a part is dropped and the next part read on its own. With the stop variant each ends the
+/// page content in a text object and refuses outside one. Only a string inside an array and a
+/// rest inside an array keep the refusing note.
+///
+///
+///
+///
 #[test]
 fn bad_hexadecimal_string_is_read_on_through() {
     let text = |case: &str| format!("{TEXT}{case}{TAIL}");
@@ -671,8 +671,8 @@ fn bad_hexadecimal_string_is_read_on_through() {
     for (name, shape, twin, notes) in &twins {
         check(name, as_twin(&page(&[shape]), &page(&[twin]), true, notes));
     }
-    // D5 of S1-160: read past the `>`; each comment row its text without `<48G5 %> Tj` and the
-    // line break (the `>` forgotten, the `5` skipped with its bad pair).
+    // Read past the `>`; each comment row its text without `<48G5 %> Tj` and the line break
+    // (the `>` forgotten, the `5` skipped with its bad pair).
     const PAST: &str = "read past its >";
     let read: [(&str, String, String); 9] = [
         (
@@ -700,8 +700,8 @@ fn bad_hexadecimal_string_is_read_on_through() {
             text("(A) <48G5 %> Tj\n] Tj"),
             text("(A) ] Tj"),
         ),
-        // D4 (a) to (c) of S1-165 (measure `s1165_main`, `hx_dict`, `hx_dictc`, `hx_hexc`,
-        // `hx_nest`).
+        //
+        //
         (
             "a dictionary past >",
             text("(A) <48G 5<</A (>)>> > Tj"),
@@ -757,8 +757,8 @@ fn bad_hexadecimal_string_is_read_on_through() {
             notes,
         ),
     );
-    // D4 (d), (f), (e), (g) of S1-165 (measure `s1165_main`, `hx_img`, `hx_comend`, `hx_lit`,
-    // `hx_cut2`): outside a text object the stop variant refuses.
+    // Outside a text object the stop variant refuses.
+    //
     const IMAGE: &str = "BI /W 1 /H 1 /BPC 8 /CS /G ID > EI ";
     let outside: [(&str, String, String); 2] = [
         (
@@ -813,7 +813,7 @@ fn bad_hexadecimal_string_is_read_on_through() {
     }
     // Not read on: the refusing note of the string.
     let kept: [(&str, Vec<u8>); 2] = [
-        // S1-127: the array closes before the `>` of its string.
+        // The array closes before the `>` of its string.
         ("inside an array", page(&[&text("[(A) <G]> (B)] TJ")])),
         (
             "a rest inside an array",
@@ -862,17 +862,17 @@ const HEX_ITEM: &str = "hexadecimal string with an invalid character inside an a
 const CLOSED: &str = "operand not parsed: hexadecimal string with an invalid character closed by >> \
                       inside an array";
 
-/// T2 (brief S1-127, D2). Under the gs reading a hexadecimal string with an invalid character
-/// inside an array or a dictionary operand is read on by `ifpdf-cos` and the page is drawn as its
-/// twin (measures `s1127_inner`, `s1127_levels`: gs draws page 1 as page 2), in a text object, a
-/// form XObject and the dictionary of an inline image, the note at the string; `>>` at the `>` of
-/// such a string inside the array that is the operand skips the operator (`t_gt_dbl`: gs draws the
-/// content without the `TJ`). An operand that a boundary of the `/Contents` parts cuts, and a
-/// composite read inside the rest of a string that is itself an operand, keep the refusal; the
-/// reading off keeps it everywhere. Catches a page-level gate, the inline image site not switched,
-/// its offset not mapped or its buffer without the white space, the cut check off at the run site,
-/// the warning mapped before the S1-112 limit of the rest or passed to `Run::note`, and the `>>`
-/// failure or its skip note refusing, or the frame not poisoned by it.
+/// T2. Under the gs reading a hexadecimal string with an invalid character inside an array or a
+/// dictionary operand is read on by `ifpdf-cos` and the page is drawn as its twin (gs draws page 1
+/// as page 2), in a text object, a form XObject and the dictionary of an inline image, the note at
+/// the string; `>>` at the `>` of such a string inside the array that is the operand skips the
+/// operator (`t_gt_dbl`: gs draws the content without the `TJ`). An operand that a boundary of the
+/// `/Contents` parts cuts, and a composite read inside the rest of a string that is itself an
+/// operand, keep the refusal; the reading off keeps it everywhere.
+///
+///
+///
+///
 #[test]
 fn bad_hexadecimal_string_inside_an_array_or_a_dictionary_is_read_on() {
     let text = |case: &str| format!("{TEXT}{case}{TAIL}");
@@ -949,8 +949,8 @@ fn bad_hexadecimal_string_inside_an_array_or_a_dictionary_is_read_on() {
                 .ok_or(format!("{:?}", outcome.repairs)),
         );
     }
-    // Refused: an array unclosed at the end of the last part after a read-on (not measured; the
-    // diff review of `P1`, item 1), not dropped as class 2.
+    // Refused: an array unclosed at the end of the last part after a read-on (not measured),
+    // not dropped as class 2.
     let (outcome, _) = go(&page(&[&format!("{RECT}[<4Z> 12")]), true);
     check(
         "RECT [<4Z> 12 at the end",
@@ -1001,18 +1001,18 @@ const UNPAIRED_ITEM: &str =
 const UNPAIRED_IMAGE: &str = "inline image dictionary whose items do not pair: not drawn";
 const NO_BMC: &str = "EMC without BMC (class 2)";
 
-/// T2 (brief S1-137, D1 to D4; measures `s1137_twin`, `s1137_skip`: gs draws page 1 as page 2).
-/// Under the gs reading a dictionary whose items do not pair is dropped and the content read on
-/// after its `>>`: as an operand it is no operand, `BDC` left with only its tag is skipped, the
-/// operators beside it run with the operands they have; inside an array or a dictionary it is no
-/// item; an inline image with such a dictionary is not drawn, also in a text object (S1-165
-/// D3 (b)); at the end of the content it gets
-/// the drop note, not class 2. `>>` at the `>` of a bad string in a nested array whose items do
-/// not pair drops that array. Refused as before: another operator left without operands, `BDC`
-/// with an empty stack at the drop, the operand cut by a boundary of the parts (an array held by a dictionary: S1-149 D2 (b) reads it). Catches the frame poisoned by the drop,
-/// the `BDC` flag reaching another operator, not reaching `BDC` or set with an empty stack, the
-/// whole operand dropped for a nested drop, the inline site not switched or drawn in a text
-/// object, the end branch before the drop, the cut check off, D2 not reaching the run.
+/// T2 (gs draws page 1 as page 2). Under the gs reading a dictionary whose items do not pair is
+/// dropped and the content read on after its `>>`: as an operand it is no operand, `BDC` left with
+/// only its tag is skipped, the operators beside it run with the operands they have; inside an
+/// array or a dictionary it is no item; an inline image with such a dictionary is not drawn, also
+/// in a text object; at the end of the content it gets the drop note, not class 2. `>>` at the `>`
+/// of a bad string in a nested array whose items do not pair drops that array. Refused as before:
+/// another operator left without operands, `BDC` with an empty stack at the drop, the operand cut
+/// by a boundary of the parts. Catches the frame poisoned by the drop, the `BDC` flag reaching
+/// another operator, not reaching `BDC` or set with an empty stack, the whole operand dropped for a
+/// nested drop, the inline site not switched or drawn in a text object, the end branch before the
+/// drop, the cut check off, D2 not reaching the run.
+///
 #[test]
 fn unpaired_dictionary_is_dropped() {
     let text = |case: &str| format!("{TEXT}{case}{TAIL}");
@@ -1093,7 +1093,7 @@ fn unpaired_dictionary_is_dropped() {
         result = Err("a class 2 note".to_owned());
     }
     check("<< /A >> at the end", result);
-    // `re` short of operands is drawn since S1-153 D4.
+    //
     let (outcome, _) = go(&page(&["0 0 << /A >> 10 re f"]), true);
     check(
         "0 0 << /A >> 10 re f",
@@ -1101,7 +1101,7 @@ fn unpaired_dictionary_is_dropped() {
             .then_some(())
             .ok_or(format!("{:?}", outcome.repairs)),
     );
-    // The inline image in a text object is drawn since S1-165 D3 (b).
+    //
     let (outcome, _) = go(&page(&[&format!("BT {}ET {RECT}", image("/X "))]), true);
     check(
         "an inline image with /X in a text object",
@@ -1117,8 +1117,8 @@ fn unpaired_dictionary_is_dropped() {
             "too few operands for BDC",
         ),
         (
-            // A `>>` inside the region closes the dictionary before its end (diff review P1,
-            // item 3): not measured, refused.
+            // A `>>` inside the region closes the dictionary before its end: not measured,
+            // refused.
             "an inline image with /X >> inside its dictionary",
             page(&[&format!("{}{RECT}", image("/X >> /Y 1 "))]),
             "inline image dictionary not parsed",
@@ -1141,12 +1141,12 @@ fn unpaired_dictionary_is_dropped() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// T6 (brief S1-149, D1; measures `s1149_end`, `s1149_more` `z_nul_end`: gs draws the page as
-/// without the operand, exit 0 with and without `-dPDFSTOPONERROR`). A closed operand that fails
-/// as the last token of the content is dropped by the class-2 note of the end of the stream, which
-/// names the failure; an unclosed array there keeps the unclosed note. Catches the branch keyed on
-/// the position only. Since S1-153 D5 (a) `/A#00` reads as a name under the gs reading: the note of
-/// operands without an operator.
+/// T6 (gs draws the page as without the operand, exit 0 with and without `-dPDFSTOPONERROR`). A
+/// closed operand that fails as the last token of the content is dropped by the class-2 note of the
+/// end of the stream, which names the failure; an unclosed array there keeps the unclosed note.
+/// Catches the branch keyed on the position only.
+///
+///
 #[test]
 fn end_of_stream_note_names_the_failure() {
     let fill = "0 1 1 0 k 20 20 60 60 re f ";
@@ -1188,14 +1188,14 @@ fn class2(outcome: &Outcome, text: &str) -> bool {
         .any(|note| note.code == "pdf.content" && note.text.contains(text))
 }
 
-/// T2 (brief S1-149, D2 (a) to (d); measures `s1149_more` `t_dash`, `s1149_a` `s_*`,
-/// `s1149_bdc`), gs reading on: a `]` closing a dictionary operand reads as the array of its
-/// items with a class-2 note; the `>>` written for it is a stray closer; `BDC` (tag other than
-/// `/OC`) and `DP` with an array, number or string property, and `BDC` with an array tag and a
-/// number property, run with a class-2 note and a `pdfwrite` stop mark; `/OC` with an array keeps
-/// its refusal; the `]` of an inline image dictionary is a stray closer. Catches the reader right
-/// but the run refusing `BDC` on its operand type or on a tag that is not a name, the `>>` after
-/// the close not classed as a closer, `/OC` swept in, the inline `]` lost between reader and run.
+/// T2, gs reading on: a `]` closing a dictionary operand reads as the array of its items with a
+/// class-2 note; the `>>` written for it is a stray closer; `BDC` (tag other than `/OC`) and `DP`
+/// with an array, number or string property, and `BDC` with an array tag and a number property,
+/// run with a class-2 note and a `pdfwrite` stop mark; `/OC` with an array keeps its refusal; the
+/// `]` of an inline image dictionary is a stray closer. Catches the reader right but the run
+/// refusing `BDC` on its operand type or on a tag that is not a name, the `>>` after the close
+/// not classed as a closer, `/OC` swept in, the inline `]` lost between reader and run.
+///
 #[test]
 fn closers_close_the_innermost_composite() {
     let mut wrong = Vec::new();
@@ -1294,15 +1294,15 @@ fn stopped(outcome: &Outcome, text: &str) -> bool {
             .any(|note| note.text.contains(text) && note.text.ends_with(ifpdf_model::GS_STOP))
 }
 
-/// T6 (brief S1-153, D5; measures `s1153_shapes`, `s1153_more`), gs reading on: a content name
-/// holding `#00` is looked up by its bytes before `#00` at `Do` (`n_do_plain`), never finding a
-/// key holding `#00` (`n_do_key`: a K4 miss, stopping with the stop variant); a device name
-/// compares whole (`n_cs`: no `cs`); an inline image whose `/CS` the resources lack is not drawn
-/// and does not refuse (`n_inline_q`, `n_inline_cs`), also without the gs reading; a `#00` name in
-/// a `BDC` property list marks the `pdfwrite` stop (`n_bdc_dict`), in a `BMC` tag not
-/// (`n_tag`); a name taken from an object compares whole. Catches the cut lookup missing or
-/// applied to keys, device names or names from objects; the inline miss refusing; the
+/// T6, gs reading on: a content name holding `#00` is looked up by its bytes before `#00` at `Do`
+/// (`n_do_plain`), never finding a key holding `#00` (`n_do_key`: a K4 miss, stopping with the
+/// stop variant); a device name compares whole (`n_cs`: no `cs`); an inline image whose `/CS` the
+/// resources lack is not drawn and does not refuse (`n_inline_q`, `n_inline_cs`), also without the
+/// gs reading; a `#00` name in a `BDC` property list marks the `pdfwrite` stop (`n_bdc_dict`), in
+/// a `BMC` tag not (`n_tag`); a name taken from an object compares whole. Catches the cut lookup
+/// missing or applied to keys, device names or names from objects; the inline miss refusing; the
 /// `pdfwrite` mark missing or given for a tag.
+///
 #[test]
 fn nul_names_as_gs() {
     const SQUARE: &str = "1 1 0 0 k 20 20 60 60 re f";
@@ -1334,7 +1334,7 @@ fn nul_names_as_gs() {
             got.repairs, stop.repairs
         ));
     }
-    // Without the gs reading the name is skipped with its note (refused before brief S1-263 P5-3).
+    // Without the gs reading the name is skipped with its note.
     let (got, _) = go(&with_form("/F#00x Do", inner), false);
     if !skipped(&got, "#00 in a name") {
         wrong.push(format!(
@@ -1411,14 +1411,14 @@ fn cut(outcome: &Outcome, text: &str) -> bool {
     })
 }
 
-/// T3 (brief S1-153, D1; measures `s1153_shapes`, `s1153_mark`), gs reading on: `'` with too few
-/// operands or a non-string operand performs `T*` (`q_int`, `q_none`); `"` whose string and second
-/// operands fit and whose first does not sets the character spacing only (`dq_aw_name`), any other
-/// type fault skips it (`dq_ac_name`); each drawn, inside a text object and after `ET` (`o_q`,
-/// `o_dq`). With the stop variant the fault ends the page content inside a text object and stops
-/// outside one (`o_q`, `o_tj`). Without the gs reading `'` refuses as before. Catches `T*` not
-/// run; the word spacing or the line set by (b); the refusal outside a text object kept; a fault
-/// class left drawn; the path without the gs reading changed.
+/// T3, gs reading on: `'` with too few operands or a non-string operand performs `T*` (`q_int`,
+/// `q_none`); `"` whose string and second operands fit and whose first does not sets the character
+/// spacing only (`dq_aw_name`), any other type fault skips it (`dq_ac_name`); each drawn, inside a
+/// text object and after `ET` (`o_q`, `o_dq`). With the stop variant the fault ends the page
+/// content inside a text object and stops outside one (`o_q`, `o_tj`). Without the gs reading `'`
+/// refuses as before. Catches `T*` not run; the word spacing or the line set by (b); the refusal
+/// outside a text object kept; a fault class left drawn; the path without the gs reading changed.
+///
 #[test]
 fn text_operand_faults_as_gs() {
     let mut wrong = Vec::new();
@@ -1493,7 +1493,7 @@ fn text_operand_faults_as_gs() {
             wrong.push(format!("stop, {shape} after ET: {:?}", got.repairs));
         }
     }
-    // Without the gs reading `'` is skipped with its note (refused before brief S1-263 P5-3).
+    // Without the gs reading `'` is skipped with its note.
     let (got, _) = go(&inside("5 '"), false);
     if !skipped(&got, "invalid operand type for ': operator skipped") {
         wrong.push(format!("5 ' without the gs reading: {:?}", got.repairs));
@@ -1506,14 +1506,14 @@ fn quiet(outcome: &Outcome) -> bool {
     outcome.repairs.is_empty() && !outcome.features.contains(&Feature::GsRepair)
 }
 
-/// T4 (brief S1-153, D2; measures `s1153_shapes`, `s1153_mark`, `s1149_end`), gs reading on: an
-/// opening `[` or `<<` before an operator is a mark: the operands before it are dropped
-/// (`u_la_args`), the operators after it run (`u_la_path`), a `]` makes an array of the operands
-/// then on the stack (`u_la_wrap`: `k` skipped; `u_la_dash`: `[] 0 d`; `u_la_close`: class 2 only,
-/// no stop), `>>` with operands refuses (not measured), an unknown operator drops the mark
-/// (`z_word`: the `]` after it a stray closer). The mark lives in its stream; inside `BX`…`EX`
-/// nothing changes. Catches the operands before the mark kept; the closer classed as stray; no
-/// wrap or no `[]`; no reset at an unknown operator; the count kept run-wide; `BX`…`EX` swept in.
+/// T4, gs reading on: an opening `[` or `<<` before an operator is a mark: the operands before it
+/// are dropped (`u_la_args`), the operators after it run (`u_la_path`), a `]` makes an array of
+/// the operands then on the stack (`u_la_wrap`: `k` skipped; `u_la_dash`: `[] 0 d`; `u_la_close`:
+/// class 2 only, no stop), `>>` with operands refuses (not measured), an unknown operator drops
+/// the mark (`z_word`: the `]` after it a stray closer). The mark lives in its stream; inside
+/// `BX`…`EX` nothing changes. Catches the operands before the mark kept; the closer classed as
+/// stray; no wrap or no `[]`; no reset at an unknown operator; the count kept run-wide; `BX`…`EX`
+/// swept in.
 #[test]
 fn opening_delimiters_read_as_marks() {
     const RED: &str = "1 0 0 rg 20 20 60 60 re f";
@@ -1553,7 +1553,7 @@ fn opening_delimiters_read_as_marks() {
             wrong.push(format!("{shape}: {seen:?} {:?}", got.repairs));
         }
     }
-    // `>>` with operands: not measured, skipped with its note (refused before brief S1-263 P5-3).
+    // `>>` with operands: not measured, skipped with its note.
     let (got, _) = go(&page(&[&format!("<< {RED} 1 1 0 0 >>")]), true);
     if !skipped(&got, "with operands: not measured") {
         wrong.push(format!("<< … >> with operands: {:?}", got.repairs));
@@ -1583,12 +1583,12 @@ fn opening_delimiters_read_as_marks() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// T5 (brief S1-153, D3, D4; measures `s1153_shapes`, `s1153_more`), gs reading on: `{` and `}`
-/// pair only within one stream (`b_form_close`: the `}` of the form ignored, its operands kept); a
-/// `}` after a `{` in its stream is skipped with the operands before it, drawn, and never stops
-/// (`b_pair_ops`; `b_rc_k`: the `k` after it short of operands is that operator's fault); `re`
-/// with too few operands is skipped, drawn, and stops with the stop variant (`re_few`). Catches
-/// the run-wide flag kept; `}` still refused; `re` few still refused or never stopping.
+/// T5, gs reading on: `{` and `}` pair only within one stream (`b_form_close`: the `}` of the form
+/// ignored, its operands kept); a `}` after a `{` in its stream is skipped with the operands
+/// before it, drawn, and never stops (`b_pair_ops`; `b_rc_k`: the `k` after it short of operands
+/// is that operator's fault); `re` with too few operands is skipped, drawn, and stops with the
+/// stop variant (`re_few`). Catches the run-wide flag kept; `}` still refused; `re` few still
+/// refused or never stopping.
 #[test]
 fn braces_pair_within_a_stream() {
     const SQUARE: &str = "30 30 20 20 re f";
@@ -1671,13 +1671,13 @@ fn small_stack(pdf: Vec<u8>, stop: bool) -> Result<Outcome, ifpdf_model::Error> 
         .expect("no panic")
 }
 
-/// The security review of S1-153 step 4 (the coordinator ruling): the marks of D2 nest operand
-/// values no deeper than the reader does (`Options::limits.operands.depth`). 100 000 `[` or `<<`
-/// before `0 0 m` fail the page in the reader (`pdf.limit`, as before D2); `[ 0 0 m` or
-/// `<< 0 0 m` repeated 100 000 times and as many `]` give notes, refusing at the depth, with the
-/// stop mark under the stop variant. A mark beyond the depth is not kept and a `]` that would
-/// nest an array beyond it builds nothing: one level less passes. Catches a stack overflow by
-/// nested marks or by the drop of their arrays, and a bound other than the reader's.
+/// The marks of D2 nest operand values no deeper than the reader does
+/// (`Options::limits.operands.depth`). 100 000 `[` or `<<` before `0 0 m` fail the page in the
+/// reader (`pdf.limit`, as before D2); `[ 0 0 m` or `<< 0 0 m` repeated 100 000 times and as
+/// many `]` give notes, refusing at the depth, with the stop mark under the stop variant. A mark
+/// beyond the depth is not kept and a `]` that would nest an array beyond it builds nothing: one
+/// level less passes. Catches a stack overflow by nested marks or by the drop of their arrays,
+/// and a bound other than the reader's.
 #[test]
 fn marks_nest_no_deeper_than_the_reader() {
     const DEEP: &str = "operand not parsed: PDF value is nested too deeply";
@@ -1703,7 +1703,7 @@ fn marks_nest_no_deeper_than_the_reader() {
             wrong.push(format!("{opener} 0 0 m × 100 000: {got:?} {stop:?}"));
         }
     }
-    // The open marks: `depth` of them kept, one more skipped with its note (brief S1-263 P5-3).
+    // The open marks: `depth` of them kept, one more skipped with its note.
     for (marks, deep) in [(depth, false), (depth + 1, true)] {
         let shape = format!("{}0 0 m", "[ 0 0 m ".repeat(marks));
         match small_stack(page(&[&shape]), false) {
@@ -1712,7 +1712,7 @@ fn marks_nest_no_deeper_than_the_reader() {
         }
     }
     // The array a `]` builds: an item of `depth - 1` levels passes, of `depth` levels is skipped
-    // with its note (brief S1-263 P5-3).
+    // with its note.
     for (levels, deep) in [(depth - 1, false), (depth, true)] {
         let item = format!("{}{}", "[".repeat(levels), "]".repeat(levels));
         let shape = format!("[ 0 0 m {item} ] 0 0 m");
@@ -1768,14 +1768,14 @@ fn fills(pdf: &[u8]) -> (Outcome, Vec<Vec<f64>>) {
 
 const SQUARE: &str = " 30 30 20 20 re f";
 
-/// T3 (brief S1-160, D1; measures `s1160_main`, `g_num_*`; `s1160_more`, `g_e1f`;
-/// `s1160_words`, `s1160_place`), gs reading on: a number glued to an operator runs as the number
-/// and the operator, with one drawn note (`g_num_re`, `g_num_f`), stopping with the stop variant;
-/// glued operators after the number run as their parts (`g_num_fq`); an unknown word after the
-/// number is skipped with its operands (`g_num_xk`: `k` then short of operands); `.` is 0 with a
-/// class 2 note and never stops; `0.5-` is 0.5 and stops. Without the gs reading, inside
-/// `BX`…`EX` and with an open mark as before. Catches the word after the number not dispatched,
-/// the number not pushed, a silent row stopping or a stopping row silent, the gates lost.
+/// T3 (`s1160_more`, `g_e1f`; `s1160_words`, `s1160_place`), gs reading on: a number glued to an
+/// operator runs as the number and the operator, with one drawn note (`g_num_re`, `g_num_f`),
+/// stopping with the stop variant; glued operators after the number run as their parts
+/// (`g_num_fq`); an unknown word after the number is skipped with its operands (`g_num_xk`: `k`
+/// then short of operands); `.` is 0 with a class 2 note and never stops; `0.5-` is 0.5 and
+/// stops. Without the gs reading, inside `BX`…`EX` and with an open mark as before. Catches the
+/// word after the number not dispatched, the number not pushed, a silent row stopping or a
+/// stopping row silent, the gates lost.
 #[test]
 fn number_words_as_gs() {
     let mut wrong = Vec::new();
@@ -1867,14 +1867,14 @@ fn coded(outcome: &Outcome, code: &str, text: &str) -> bool {
         .any(|note| note.code == code && note.text.contains(text))
 }
 
-/// T4 (brief S1-160, D2, D3; measures `s1160_main`, `l_k`, `r_big`; `s1160_more`, `r_k`, `r_mid`,
-/// `r_tj2`), gs reading on: an integer of 31 digits is a `k` component of at least 1, with the
-/// drawn D2 note and the read limit note, stopping with the stop variant; an operand holding a
-/// reference beyond 4294967299 is dropped with the operands before it and the next operator runs
-/// on the operands after it, or is short of them; with the stop variant in a text object the page
-/// content ends there, before any glyph of the `TJ`. Catches the next operator still skipped (the
-/// poisoned frame), the operands before kept, the reading not resumed after the array, the stop
-/// missing.
+/// T4 (`s1160_more`, `r_k`, `r_mid`, `r_tj2`), gs reading on: an integer of 31 digits is a `k`
+/// component of at least 1, with the drawn D2 note and the read limit note, stopping with the
+/// stop variant; an operand holding a reference beyond 4294967299 is dropped with the operands
+/// before it and the next operator runs on the operands after it, or is short of them; with the
+/// stop variant in a text object the page content ends there, before any glyph of the `TJ`.
+/// Catches the next operator still skipped (the poisoned frame), the operands before kept, the
+/// reading not resumed after the array, the stop missing.
+///
 #[test]
 fn long_integers_and_far_references_as_gs() {
     let mut wrong = Vec::new();
@@ -1933,11 +1933,11 @@ fn long_integers_and_far_references_as_gs() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// T5 (brief S1-160, D4; measures `s1160_more`, `d_name`, `d_few0`, `d_few1`; `s1160_main`,
-/// `z0`), gs reading on: `d` with a dash item that is not a number or with too few operands is
-/// skipped, the stroke keeps the dash before it, drawn, refused with the stop mark under the stop
-/// variant; the item faults also without the gs reading. Catches a `d` fault left refusing, the
-/// dash changed, the gate wrongly put on the gs reading.
+/// T5 (`s1160_main`, `z0`), gs reading on: `d` with a dash item that is not a number or with too
+/// few operands is skipped, the stroke keeps the dash before it, drawn, refused with the stop
+/// mark under the stop variant; the item faults also without the gs reading. Catches a `d` fault
+/// left refusing, the dash changed, the gate wrongly put on the gs reading.
+///
 #[test]
 fn dash_faults_as_gs() {
     let mut wrong = Vec::new();
@@ -1966,12 +1966,12 @@ fn dash_faults_as_gs() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// T6 (brief S1-160, D6; measure `s1160_more`, `s_nul`, `s_last`, `s_form`, `s_first`): with the
-/// stop variant a `TJ` with an item that is neither a string nor a number inside a text object
-/// shows the items before it as `TJ` shows them, then the page content ends, in the page and in
-/// a form XObject; without the stop variant nothing of the array is shown; a bad first item shows
-/// nothing. Catches no partial show, a show without the switch, the displacement or the text
-/// position of the shown items lost (the second glyph's matrix).
+/// With the stop variant a `TJ` with an item that is neither a string nor a number inside a text
+/// object shows the items before it as `TJ` shows them, then the page content ends, in the page
+/// and in a form XObject; without the stop variant nothing of the array is shown; a bad first
+/// item shows nothing. Catches no partial show, a show without the switch, the displacement or
+/// the text position of the shown items lost (the second glyph's matrix).
+///
 #[test]
 fn tj_items_before_a_bad_item_under_the_switch() {
     let mut wrong = Vec::new();
@@ -2043,8 +2043,8 @@ fn tj_items_before_a_bad_item_under_the_switch() {
 
 const TJ_BAD: &str = "TJ with an element that is neither a string nor a number: skipped";
 
-/// The path operator faults of D1 of S1-165 (measure `s1165_main`, `p_*`): the fault, the
-/// operator and whether it has too few operands.
+/// The fault, the operator and whether it has too few operands.
+///
 const PATH_FAULTS: &[(&str, &str, bool)] = &[
     ("m", "m", true),
     ("5 m", "m", true),
@@ -2072,12 +2072,12 @@ fn path_fault_text(name: &str, few: bool) -> String {
     }
 }
 
-/// T1 (brief S1-165, D1; measure `s1165_main`, `p_*`, `pt_c1`, `pt_m1`, `pt_c5`): `m`, `l`, `c`,
-/// `v`, `y` with too few operands or an operand that is not a number are skipped with their
-/// operands: the path runs as its twin without the fault, with one drawn note, with and without
-/// the gs reading; with the stop variant the note refuses with the stop mark, and inside a text
-/// object it ends the page content there. Catches an operator left refusing, its operands left to
-/// the next `l`, the switch put on the gs reading.
+/// `m`, `l`, `c`, `v`, `y` with too few operands or an operand that is not a number are skipped
+/// with their operands: the path runs as its twin without the fault, with one drawn note, with
+/// and without the gs reading; with the stop variant the note refuses with the stop mark, and
+/// inside a text object it ends the page content there. Catches an operator left refusing, its
+/// operands left to the next `l`, the switch put on the gs reading.
+///
 #[test]
 fn path_operand_faults_as_gs() {
     let mut wrong = Vec::new();
@@ -2108,13 +2108,13 @@ fn path_operand_faults_as_gs() {
 
 const BI_TEXT: &str = "BI inside a text object: executed (class 2)";
 
-/// T4 (brief S1-165, D3; measures `s1165_main`, `ii_hex`; `s1165_more`, `ii_odd_txt`,
-/// `ii_key_txt` and its twin), gs reading on: a valid inline image inside a text object is
-/// executed with a class 2 note and does not refuse, also with the stop variant; one whose
-/// dictionary does not pair (`/F` with no value, `/F <48G5>`) is not drawn and the glyphs after
-/// its `EI` are shown, and with the stop variant it refuses rather than ends the page content;
-/// `<48G5>` at a key position draws the image and refuses with the stop variant. Catches a cut
-/// where gs exits 1, the unpaired image drawn, the class 2 kind left refusing.
+/// T4 (`s1165_more`, `ii_odd_txt`, `ii_key_txt` and its twin), gs reading on: a valid inline
+/// image inside a text object is executed with a class 2 note and does not refuse, also with
+/// the stop variant; one whose dictionary does not pair (`/F` with no value, `/F <48G5>`) is
+/// not drawn and the glyphs after its `EI` are shown, and with the stop variant it refuses
+/// rather than ends the page content; `<48G5>` at a key position draws the image and refuses
+/// with the stop variant. Catches a cut where gs exits 1, the unpaired image drawn, the class 2
+/// kind left refusing.
 #[test]
 fn inline_images_in_a_text_object() {
     const IMG: &str = "BI /W 1 /H 1 /BPC 8 /CS /G {} ID x EI";
@@ -2158,12 +2158,12 @@ fn inline_images_in_a_text_object() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// T3 (brief S1-165, D2; measures `s1165_main`, `kq_*`, `pl_i401`; `s1165_more`, `pl_i512`), gs
-/// reading on: a valid number token of 301 characters keeps its value (§7.3.3) with one
-/// `pdf.gs_limit` note and no stop; an unsigned integer token of 401 characters beyond the f64
-/// range is read as what follows its first 256 characters (0) and stops with the stop variant; one
-/// of 512 characters is no operand, leaving `re` short. Catches the standard value lost, a stop
-/// on a valid number, the rest not pushed, an empty rest pushed as an operand.
+/// T3 (`s1165_more`, `pl_i512`), gs reading on: a valid number token of 301 characters keeps its
+/// value (§7.3.3) with one `pdf.gs_limit` note and no stop; an unsigned integer token of 401
+/// characters beyond the f64 range is read as what follows its first 256 characters (0) and stops
+/// with the stop variant; one of 512 characters is no operand, leaving `re` short. Catches the
+/// standard value lost, a stop on a valid number, the rest not pushed, an empty rest pushed as an
+/// operand.
 #[test]
 fn long_number_tokens_in_content() {
     let mut wrong = Vec::new();
@@ -2301,15 +2301,15 @@ fn encoded(dict: &str, data: &[u8], form: bool, draws: usize) -> Vec<u8> {
 
 const BEFORE: &str = "the bytes decoded before it read";
 
-/// T6 (brief S1-165, D5; measures `s1165_main`, `cf_pngtail`, `cf_flbad`, `cf_png5`,
-/// `cf_flform`; S1-96 `content_png_tail`), gs reading on, every stream under 8 KiB (one inflate
-/// call): content in PNG Sub rows whose last row is partial runs whole with a drawn note and no
-/// stop; a row tag 5 runs the operators of the rows before it, and a reserved block after a
-/// stored one the operators before it, each with a note that refuses with the stop variant, on
-/// the page and in a form; a form drawn twice has the note twice. Without the gs reading the
-/// partial row is dropped and the other two refuse; a bad zlib header, a chain and an LZW error
-/// refuse as before. Catches the tail dropped, the prefix discarded, the stop missing, the header
-/// fault, a chain or another filter swept in.
+/// T6, gs reading on, every stream under 8 KiB (one inflate call): content in PNG Sub rows whose
+/// last row is partial runs whole with a drawn note and no stop; a row tag 5 runs the operators
+/// of the rows before it, and a reserved block after a stored one the operators before it, each
+/// with a note that refuses with the stop variant, on the page and in a form; a form drawn twice
+/// has the note twice. Without the gs reading the partial row is dropped and the other two
+/// refuse; a bad zlib header, a chain and an LZW error refuse as before. Catches the tail
+/// dropped, the prefix discarded, the stop missing, the header fault, a chain or another filter
+/// swept in.
+///
 #[test]
 fn content_decode_faults_as_gs() {
     let mut wrong = Vec::new();
@@ -2412,8 +2412,8 @@ fn content_decode_faults_as_gs() {
             wrong.push(format!("{name}: not refused"));
         }
     }
-    // A form `Do` in a text object: the stop variant cuts at its note, nothing of the form drawn
-    // (diff review P1 of S1-165, DR9).
+    // A form `Do` in a text object: the stop variant cuts at its note, nothing of the form
+    // drawn.
     let inner = stream(
         b"/Type /XObject /Subtype /Form /BBox [0 0 200 200] /Filter /FlateDecode",
         &reserved(first),
@@ -2429,12 +2429,12 @@ fn content_decode_faults_as_gs() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// T9 (brief S1-165, D8; measure `s1165_main`, `uf_foo`, `uf_arr`, `uf_arr2`), beside T6: a form
-/// whose `/Filter` is `/FooDecode`, `[/XXXDecode]` or `[/FlateDecode /XXXDecode]` is skipped with
-/// the K6 note under the gs reading, refusing with the stop variant; `/DCTDecode` and a `/Crypt`
-/// that D1 of S1-159 does not read (`/Name /StdCF`; a `/Crypt` with no `/Name` reads as
-/// `/Identity` there) on a form, and the same filters without the gs reading, refuse as before.
 /// Catches an unknown name left refusing, an array item missed, codec or `/Crypt` forms swept in.
+///
+///
+///
+///
+///
 #[test]
 fn forms_with_unknown_filters_as_gs() {
     let mut wrong = Vec::new();

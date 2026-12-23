@@ -1,8 +1,8 @@
 /*
- * The memory count of one libjpeg session (brief S1-226, decision 4): owned by the shim's decoder,
- * reached by the memory layer (csrc/jmemcount.c) through cinfo->client_data. A session without one
- * (client_data NULL: the compression sessions) is counted only by the Rust global allocator.
- */
+ * The memory count of one libjpeg session: owned by the shim's decoder, reached by the memory
+ * layer (csrc/jmemcount.c) through cinfo->client_data. A session without one (client_data NULL:
+ * the compression sessions) is counted only by the Rust global allocator.
+*/
 #ifndef PDFE_JPEG_COUNT_H
 #define PDFE_JPEG_COUNT_H
 

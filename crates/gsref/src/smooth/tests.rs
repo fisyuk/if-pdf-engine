@@ -1,6 +1,6 @@
-//! A2 S1-19: the class 'smooth colour' without gs. The rasters are built in the test. 'Without a
-//! mask — as `compare`' is checked on the earlier test rasters by the tests of `classes`: `compare`
-//! goes through the same path as `compare_smooth(.., None, ..)`.
+//! The class 'smooth colour' without gs. The rasters are built in the test. 'Without a mask — as
+//! `compare`' is checked on the earlier test rasters by the tests of `classes`: `compare` goes
+//! through the same path as `compare_smooth(.., None, ..)`.
 use super::*;
 use crate::classes::{Verdict, compare};
 use crate::{Plane, Samples};
@@ -423,9 +423,9 @@ fn tolerance_one_per_ten_thousand() {
     assert_eq!(results.verdict(), Verdict::Divergence);
 }
 
-/// The threshold and the tolerance are Ilya's decision 2026-11-28, variant (B): 'threshold 13 … and
-/// tolerance: not more than 1 pixel above the threshold per 10 000 shading pixels, otherwise an
-/// error'.
+/// The threshold and the tolerance are the maintainer's decision 2026-11-28, variant (B):
+/// 'threshold 13 … and tolerance: not more than 1 pixel above the threshold per 10 000 shading
+/// pixels, otherwise an error'.
 #[test]
 fn decision_b_numbers() {
     let t = Thresholds::default();
@@ -566,9 +566,9 @@ fn full_square(n: u32) -> Rendered {
     drawn(n, Source::Patch, |_, _| Some(200)).0
 }
 
-/// 'Crack' of the side (coordinator's decisions 2026-11-28): one crack of 1 pixel per M of 10 000
-/// pixels — 'match within tolerance' with a count; two single cracks per M of 10 199 — over the
-/// share, 'divergence'; `Shade` has no cracks — 'divergence'; a gap of 2 pixels — 'divergence'.
+/// 'Crack' of the side: one crack of 1 pixel per M of 10 000 pixels — 'match within tolerance'
+/// with a count; two single cracks per M of 10 199 — over the share, 'divergence'; `Shade` has no
+/// cracks — 'divergence'; a gap of 2 pixels — 'divergence'.
 #[test]
 fn crack_one_pixel_only() {
     let t = Thresholds::default();
@@ -658,8 +658,8 @@ fn missed_narrow_patch_is_error() {
     assert_eq!(results.verdict(), Verdict::Divergence);
 }
 
-// ---------- blobs: up to 2 pixels in the tolerance (Ilya's decisions 2026-11-29, (A) and (1))
-// ----------
+// ---------- blobs: up to 2 pixels in the tolerance ----------
+//
 
 /// The side of the raster [`speckled`].
 const SPECKLED: u32 = 204;
@@ -693,7 +693,7 @@ fn hits(points: &[(u32, u32)]) -> UnitResults {
     compare_smooth(&side, &plain_square(), Some(&m), &Thresholds::default())
 }
 
-/// The blob bound is Ilya's decision 2026-11-29, variant (1): up to 2 pixels in the tolerance.
+/// The blob bound is the maintainer's decision 2026-11-29, variant (1): up to 2 pixels in the tolerance.
 #[test]
 fn decision_spot_numbers() {
     let t = Thresholds::default();
@@ -1002,10 +1002,10 @@ fn pair_across_row_wrap_is_not_a_spot() {
     }
 }
 
-/// Source 'interpolation' (brief S1-17, R14): its own pair threshold [`INTERPOLATE`] — 0 at 8 bits,
-/// 2 at 16 bits; |Δ| = T is 'smooth colour', T + 1 is 'real'; there is no tolerance: one pixel
-/// above the threshold per 10 000 pixels of M is already 'real'. The threshold of shadings does not
-/// change.
+/// Source 'interpolation': its own pair threshold [`INTERPOLATE`] — 0 at 8 bits, 2 at 16 bits; |Δ| =
+/// T is 'smooth colour', T + 1 is 'real'; there is no tolerance: one pixel above the threshold per
+/// 10 000 pixels of M is already 'real'. The threshold of shadings does not change.
+///
 #[test]
 fn interpolate_threshold_without_tolerance() {
     let t = Thresholds::default();
@@ -1066,8 +1066,8 @@ fn interpolate_threshold_without_tolerance() {
     }
 }
 
-/// The composite (S1-16) gets the same mask as the plates (interim diff review, item 6): a
-/// difference of T inside M for the composite is 'smooth colour', outside M it is 'real'.
+/// The composite gets the same mask as the plates: a difference of T inside M for the
+/// composite is 'smooth colour', outside M it is 'real'.
 #[test]
 fn composite_uses_side_mask() {
     let (w, h) = (8u32, 4u32);

@@ -1,8 +1,8 @@
-//! The A3 page builder of S1-29 (brief R8): process names in Separation and DeviceN, `/All`, the
-//! profiles sRGB, WideGamut, sGrey, PSO, ISOcoated in the `/CS` of groups and masks, Cal in a mask.
-//! The notation of spaces and contexts is as in `docs/tasks/S1-29/method/m_brief.py`: a 20 × 20 pt
-//! tile at a 30 pt step, the spot colourant `SpotA` registered in the corner of the page (2 × 2 pt,
-//! tone 0.3), the compositor is switched on by an unused `ca` in the resources.
+//! Process names in Separation and DeviceN, `/All`, the profiles sRGB, WideGamut, sGrey, PSO,
+//! ISOcoated in the `/CS` of groups and masks, Cal in a mask.
+//!
+//!
+//!
 //!
 //! The file layout: 1 — the catalog, 2 — the pages, 3 — the page, 4 — the content, 5 — the shared
 //! resource dictionary (the page and all forms refer to it; one space — one entry), from 6 —
@@ -16,7 +16,7 @@ const WIDE: &[u8] = include_bytes!("../../../ifpdf-color/src/group/WideGamutComp
 
 pub const TILE: u32 = 20;
 pub const STEP: u32 = 30;
-/// Registration of the spot colourant `SpotA` (`m_brief.py`, `SPOT_REG`).
+/// Registration of the spot colourant `SpotA`.
 pub const SPOT_REG: &str = "q /SpA cs 0.3 scn 0 0 2 2 re f Q";
 
 /// A type 2 function, N 1.
@@ -83,7 +83,7 @@ impl Doc {
         self.once(key, || stream(&dict, body.as_bytes()))
     }
 
-    /// The space array by resource name (`m_brief.py`, `SPACES`, and own ones).
+    /// The space array by resource name.
     pub fn array(&mut self, name: &str) -> String {
         match name {
             "SepCm" => format!(
@@ -301,7 +301,7 @@ pub fn width(n: usize) -> u32 {
     10 + STEP * n as u32
 }
 
-/// A 16 × 16 grid of 5 × 5 pt cells (ramps of `m_ramp.py`).
+/// A 16 × 16 grid of 5 × 5 pt cells.
 pub fn grid(paints: &[String]) -> String {
     paints
         .iter()
@@ -320,8 +320,8 @@ pub fn byte_tone(i: u32) -> String {
     if s.is_empty() { "0".into() } else { s.into() }
 }
 
-/// The contexts of kinds P and A (`m_brief.py`, `CONTEXTS`) and own ones: `koRGB` — an isolated RGB
-/// knockout group, `niRGB` — a non-isolated group without `/CS` inside an isolated RGB one.
+/// The contexts of kinds P and A and own ones: `koRGB` — an isolated RGB knockout group, `niRGB` —
+/// a non-isolated group without `/CS` inside an isolated RGB one.
 pub const CONTEXTS: [&str; 12] = [
     "page", "pgRGB", "fRGB", "fGray", "ficcS", "ficcW", "ficcG", "ficcI", "fCMYK", "fRGBni",
     "fnone", "nest",

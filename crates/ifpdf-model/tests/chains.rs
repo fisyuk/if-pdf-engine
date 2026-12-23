@@ -1,7 +1,7 @@
-//! S1-131 P1, T1: reference chains, loops and single-reference members under the page tree, the
-//! page keys `/Contents`, `/Resources`, `/Annots` and resource entries. The cases follow
-//! `docs/tasks/S1-131/method/s1131_gen.py`: page 1 `[0 0 100 60]`, page 2 the subject; a chain is
-//! 20 -> 21 -> end, a loop 20 -> 21 -> 20, a member is member 10 of the object stream 7.
+//! Reference chains, loops and single-reference members under the page tree, the page keys
+//! `/Contents`, `/Resources`, `/Annots` and resource entries. Page 1 `[0 0 100 60]`, page 2 the
+//! subject; a chain is 20 -> 21 -> end, a loop 20 -> 21 -> 20, a member is member 10 of the
+//! object stream 7.
 mod common;
 
 use std::collections::BTreeMap;
@@ -193,8 +193,8 @@ fn a_kids_item_by_a_chain_is_the_page_at_its_end() {
         vec![[0.0, 0.0, 100.0, 60.0], [0.0, 0.0, 50.0, 100.0]]
     );
     assert_eq!(doc.page(2).unwrap().unwrap().holder(), id(11));
-    // S1-143 T4 (D4): the stop variant reads it by the standard too (§7.3.10); gs follows no
-    // such item and exits 1 under `-dPDFSTOPONERROR` (`s1130_pw125`, `gsstop`, `pwstop`).
+    // The stop variant reads it by the standard too (§7.3.10); gs follows no such item and
+    // exits 1 under `-dPDFSTOPONERROR` (`s1130_pw125`, `gsstop`, `pwstop`).
     let doc = open_stop(kid_chain()).unwrap();
     assert_eq!(
         boxes(&doc),
@@ -324,9 +324,9 @@ fn stopped(error: &Error) -> bool {
     error.message.ends_with(ifpdf_model::GS_STOP)
 }
 
-/// D2: a `/Contents` item by a chain is read, with one note. S1-180 T1 K1 (D4, `s1180_keys`): an
-/// intermediate node's `/Kids` item or key by a chain is followed, with the note at the node
-/// (`key_ch_mkid_mid`, `key_ch_mkids_key`). Catches the two root gates.
+/// D2: a `/Contents` item by a chain is read, with one note. An intermediate node's `/Kids` item
+/// or key by a chain is followed, with the note at the node (`key_ch_mkid_mid`,
+/// `key_ch_mkids_key`). Catches the two root gates.
 #[test]
 fn chained_items_note_where_gs_departs_and_only_there() {
     let more = [(20, "21 0 R"), (21, "4 0 R")];
@@ -436,8 +436,8 @@ fn the_stop_variant_refuses_chains_gs_stops_on() {
 }
 
 /// D4: a loop refuses in the default reading, named by the object the walk meets again, also when
-/// an earlier read walked the cycle from another object. An item of the root's `/Kids` that loops
-/// is skipped in every reading since S1-157 D1 (a), its note naming that object.
+/// an earlier read walked the cycle from another object.
+///
 #[test]
 fn a_loop_refuses_naming_the_object_met_again() {
     let names = |error: Error, at: &str| {
@@ -490,9 +490,9 @@ fn an_unusable_contents_entry_is_no_content_under_the_gs_reading() {
     );
 }
 
-/// D5 (b): a member as a `/Contents` item is skipped. S1-180 T2 P1 (D1, `cy_cont_item`): a loop
-/// item too, the items after it read with `pdf.beyond_gs`; the default reading refuses it (it
-/// refused under the gs reading before).
+/// D5 (b): a member as a `/Contents` item is skipped. A loop item too, the items after it read
+/// with `pdf.beyond_gs`; the default reading refuses it (it refused under the gs reading
+/// before).
 #[test]
 fn a_member_contents_item_is_skipped_under_the_gs_reading() {
     let doc = open_gs(two_os(BOX, "4 0 R", "<< >>", "[10 0 R 4 0 R]", &[])).unwrap();
@@ -536,10 +536,10 @@ fn unusable_own_resources_inherit_nothing() {
     }
 }
 
-/// S1-180 T1 R1, R2 (D3, `s1180_keys`): the `/Resources` a page inherits as a member
-/// (`key_os_res_root`) or a loop (`key_cy_res_mid`, the root holding `/X0`) is read as `<< >>`
-/// under the gs reading, nothing inherited past it, the note at its holder; the stop variant
-/// refuses with no name looked up (`key_os_res_root_none`), the default reading as before.
+/// The `/Resources` a page inherits as a member (`key_os_res_root`) or a loop
+/// (`key_cy_res_mid`, the root holding `/X0`) is read as `<< >>` under the gs reading, nothing
+/// inherited past it, the note at its holder; the stop variant refuses with no name looked up
+/// (`key_os_res_root_none`), the default reading as before.
 #[test]
 fn unusable_inherited_resources_inherit_nothing() {
     let bare = |parent: u32, contents: &str| {
@@ -611,10 +611,10 @@ fn unusable_inherited_resources_inherit_nothing() {
     }
 }
 
-/// D5 (e): a member or a loop as the middle item of the root's `/Kids` is skipped. S1-180 T1 K2
-/// (D4, `key_os_mkid_mid_aft`): so is the member as an intermediate node's item, `pdf.beyond_gs`
-/// at that node only, the page after the node in the root's `/Kids` drawn; the stop variant
-/// refuses at open. Catches the unusable-item gate and `pdf.beyond_gs` spilling into the root.
+/// D5 (e): a member or a loop as the middle item of the root's `/Kids` is skipped. So is the
+/// member as an intermediate node's item, `pdf.beyond_gs` at that node only, the page after the
+/// node in the root's `/Kids` drawn; the stop variant refuses at open. Catches the unusable-item
+/// gate and `pdf.beyond_gs` spilling into the root.
 #[test]
 fn an_unusable_root_kids_item_is_skipped() {
     let mut bodies = base();
@@ -695,13 +695,13 @@ fn an_unusable_root_kids_item_is_skipped() {
     assert!(stopped(&open_stop(aft).unwrap_err()));
 }
 
-/// S1-159 T5 (D2, D6, D8): under the gs reading a `/Contents` stream under a filter the engine
-/// cannot read is no part, alone or as an array item, and an abbreviation stays read; a direct
-/// integer `/Contents` is no content and a direct integer `/Resources` is no resources, not
-/// inherited. A `/Contents` stream whose external file gives no data is no part under the gs
-/// reading and stays listed without it (the interpreter skips it then: `ifpdf-content`
-/// `gs_stop.rs`, coordinator ruling 4 (1)). Without the gs reading the others refuse as before; the
-/// stop variant refuses each.
+/// Under the gs reading a `/Contents` stream under a filter the engine cannot read is no part,
+/// alone or as an array item, and an abbreviation stays read; a direct integer `/Contents` is no
+/// content and a direct integer `/Resources` is no resources, not inherited. A `/Contents` stream
+/// whose external file gives no data is no part under the gs reading and stays listed without it
+/// (the interpreter skips it then: `ifpdf-content` `gs_stop.rs`). Without the gs reading the others
+/// refuse as before; the stop variant refuses each.
+///
 #[test]
 fn contents_skipped_and_direct_integers_as_gs() {
     let folder = std::env::temp_dir().join(format!(
@@ -785,8 +785,8 @@ fn contents_skipped_and_direct_integers_as_gs() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
-/// Removes a test's temporary folder when the test ends, also when an assertion fails first
-/// (a rollback run of the S1-159 tests fails them on purpose).
+/// Removes a test's temporary folder when the test ends, also when an assertion fails
+/// first.
 struct Cleanup(std::path::PathBuf);
 
 impl Drop for Cleanup {
@@ -821,8 +821,8 @@ fn annotations(doc: &Document) -> Result<Drawn, Error> {
     Ok((drawn, read.warnings))
 }
 
-/// S1-180 D1: the gs reading reads `bytes` with one `pdf.gs_repair` note holding `needle`; the stop
-/// variant refuses; the default reading refuses. The annotations of the gs reading.
+/// The gs reading reads `bytes` with one `pdf.gs_repair` note holding `needle`; the stop variant
+/// refuses; the default reading refuses. The annotations of the gs reading.
 fn annots_as_gs(bytes: &[u8], needle: &str) -> Vec<(i64, bool)> {
     let (drawn, warnings) = annotations(&open_gs(bytes.to_vec()).unwrap()).unwrap();
     let notes = codes(&warnings, "pdf.gs_repair");
@@ -837,8 +837,8 @@ fn annots_as_gs(bytes: &[u8], needle: &str) -> Vec<(i64, bool)> {
     drawn
 }
 
-/// S1-180 T2 A1 (D1, `os_annots`, `cy_annots`): `/Annots` that gs reads as no value is no
-/// annotation, one note at the page. Catches the refusal kept.
+/// `/Annots` that gs reads as no value is no annotation, one note at the page. Catches
+/// the refusal kept.
 #[test]
 fn unusable_annots_is_no_annotation() {
     let annots = format!("{BOX} /Annots 10 0 R");
@@ -859,10 +859,10 @@ fn unusable_annots_is_no_annotation() {
     }
 }
 
-/// S1-180 T2 A2, A3 (D1, `os_annot_item`, `os_ap_dict`, `os_ap_n`): an `/Annots` item gs reads as
-/// no value is skipped, the second annotation kept; an annotation whose `/AP` or `/AP /N` gs reads
-/// as no value is not drawn, the other one drawn. Catches the whole array dropped and `/AP`,
-/// `/AP /N` read apart.
+/// An `/Annots` item gs reads as no value is skipped, the second annotation kept; an annotation
+/// whose `/AP` or `/AP /N` gs reads as no value is not drawn, the other one drawn. Catches the
+/// whole array dropped and `/AP`, `/AP /N` read apart.
+///
 #[test]
 fn unusable_annotation_items_and_appearances() {
     let second = "<< /Type /Annot /Subtype /Square /Rect [70 10 90 30] /F 4 /AP << /N 23 0 R >> >>";
@@ -905,11 +905,11 @@ fn unusable_annotation_items_and_appearances() {
     }
 }
 
-/// S1-180 P2 T3 N7 (D2, `oc_xo`, `oc_ocmd`): an XObject's `/OC` by the chain 20 -> 22 and an OCMD's
-/// `/OCGs` by it, the OCG 22 off in `/D`: hidden as with the value written in place (they refused
-/// before), with the `pdf.by_standard` note that gs reads the content as visible; the catalog's
-/// `/OCProperties`, its `/D`, `/OFF` and an `/OFF` item by a chain: the note (`oc_bdc` is the
-/// content run's row).
+/// An XObject's `/OC` by the chain 20 -> 22 and an OCMD's `/OCGs` by it, the OCG 22 off in `/D`:
+/// hidden as with the value written in place (they refused before), with the `pdf.by_standard` note
+/// that gs reads the content as visible; the catalog's `/OCProperties`, its `/D`, `/OFF` and an
+/// `/OFF` item by a chain: the note (`oc_bdc` is the content run's row).
+///
 #[test]
 fn optional_content_by_a_chain_reads_the_end() {
     let catalog = "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [22 0 R] /D << /OFF [22 0 R] >> >> >>";
@@ -1026,10 +1026,10 @@ fn optional_content_by_a_chain_reads_the_end() {
     }
 }
 
-/// S1-214 T3: `geometry::resolve` and `geometry::present` over the same values, `framed`,
-/// `loop_refusal` and the `Display` of `ObjId`. Loose objects: a chain 20 -> 21 -> `[1 2]`, 30
-/// `null`, 31 a reference to 30, a loop 42 -> 40 -> 41 -> 40; 4 is a stream, 43 a reference to it,
-/// 99 is undefined.
+/// `geometry::resolve` and `geometry::present` over the same values, `framed`, `loop_refusal` and
+/// the `Display` of `ObjId`. Loose objects: a chain 20 -> 21 -> `[1 2]`, 30 `null`, 31 a reference
+/// to 30, a loop 42 -> 40 -> 41 -> 40; 4 is a stream, 43 a reference to it, 99 is undefined.
+///
 #[test]
 fn geometry_and_chain_helpers_pin_their_results() {
     let more = [

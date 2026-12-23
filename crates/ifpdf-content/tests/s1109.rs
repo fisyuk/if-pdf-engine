@@ -1,7 +1,7 @@
-//! S1-109 P1: pages gs draws and the engine refused. The inputs repeat the cases of the measures
-//! `s1109_kinds` and `s1109_shapes` (`docs/tasks/S1-109/method`), the expectations are their gs
-//! outcomes: gs draws nothing and prints nothing (the page is ready), or gs draws its own
-//! appearance or prints a message (the page keeps its refusing kind).
+//! Pages gs draws and the engine refused.
+//!
+//!
+//!
 mod common;
 
 use std::sync::Arc;
@@ -29,7 +29,7 @@ fn annot(body: &str) -> Vec<u8> {
         format!("<< /Type /Annot {body} /Rect [40 40 160 160] /F 4 >>").as_bytes(),
     )
     .obj(6, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
-    // An appearance stream a body may name (S1-263 P1-5).
+    // An appearance stream a body may name.
     .obj(
         7,
         &stream(
@@ -40,18 +40,20 @@ fn annot(body: &str) -> Vec<u8> {
     .bytes()
 }
 
-/// T1 (brief S1-109, D1): the `an_` cases of the rows N1–N6 of both generators. `true`: gs draws
-/// nothing, silently, and the page has no `annotation_synth`; `false`: a neighbour gs draws or
-/// reports, the feature stays. Catches a shape made empty that gs draws and a measured shape left
-/// refusing. T3 of S1-145 (D4; measures `s1145_polyline`, `s1145_polyoc`): a `PolyLine` without
-/// `/AP`, `/Path` and `/IC` whose `/Vertices` is absent, null, a number or of an odd count is
-/// empty with the `ANNOT_NO_VERTICES` note (drawn, no refusal without the switch); with `[]` or
-/// one point, and a `Polygon` without `/Vertices`, empty and silent; with `/Path` synthesized as
-/// before; hidden by its `/OC` (§8.11.3.3) not drawn and no note, under the switch too. T5 of
-/// S1-179 (D2; measure `s1179_p1`): with `/IC` as without it; a name item stops a `PolyLine`; a
-/// `Polygon` stops with its own note on null, an odd count and a name item, and is empty with
-/// `[]`. Catches a shape in the wrong row, `/Path` ignored, `/IC` still excluding, the item scan
-/// skipped, the `Polygon` text wrong, and the stop noted for a hidden annotation.
+/// The `an_` cases of the rows N1–N6 of both generators. `true`: gs draws nothing, silently, and
+/// the page has no `annotation_synth`; `false`: a neighbour gs draws or reports, the feature
+/// stays. Catches a shape made empty that gs draws and a measured shape left refusing. A
+/// `PolyLine` without `/AP`, `/Path` and `/IC` whose `/Vertices` is absent, null, a number or of
+/// an odd count is empty with the `ANNOT_NO_VERTICES` note (drawn, no refusal without the
+/// switch); with `[]` or one point, and a `Polygon` without `/Vertices`, empty and silent; with
+/// `/Path` synthesized as before; hidden by its `/OC` (§8.11.3.3) not drawn and no note, under
+/// the switch too. With `/IC` as without it; a name item stops a `PolyLine`; a `Polygon` stops
+/// with its own note on an odd count and a name item, and is empty with `[]` and with null (an
+/// absent key, as `/C` of an `Underline`, `/Name` of a `Stamp`; a `Widget` whose `/T` refers to a
+/// missing object is one without a field). Catches a shape in the wrong row, `/Path` ignored,
+/// `/IC` still excluding, the item scan skipped, the `Polygon` text wrong, and the stop noted for
+/// a hidden annotation.
+///
 #[test]
 fn own_view_is_empty_where_gs_draws_nothing() {
     let mut cases: Vec<(String, String, bool)> = Vec::new();
@@ -166,7 +168,7 @@ fn own_view_is_empty_where_gs_draws_nothing() {
             "/Subtype /PolyLine /Border [0 0 0]",
             true,
         ),
-        // T3 of S1-145: the shapes of `s1145_polyline` and two not measured.
+        // The shapes of `s1145_polyline` and two not measured.
         (
             "pl_vnull",
             "/Subtype /PolyLine /Vertices null /C [1 0 0]",
@@ -194,8 +196,8 @@ fn own_view_is_empty_where_gs_draws_nothing() {
             "/Subtype /PolyLine /Path [[50 50] [150 60] [100 150]] /Border [0 0 0]",
             false,
         ),
-        // T5 of S1-179 (D2; measure `s1179_p1`, `v_` cases): `/IC` no longer excludes; a name
-        // or a string, as a value or an item, stops; a `Polygon` stops by its own note.
+        // `/IC` no longer excludes; a name or a string, as a value or an item, stops; a
+        // `Polygon` stops by its own note.
         (
             "pl_ic",
             "/Subtype /PolyLine /IC [0 1 0] /Border [0 0 0]",
@@ -226,12 +228,45 @@ fn own_view_is_empty_where_gs_draws_nothing() {
             "/Subtype /Polygon /Vertices [50 50 /a 60 100 150] /C [1 0 0]",
             true,
         ),
+        // Any item that is no number.
+        (
+            "sh_vx_line_null",
+            "/Subtype /PolyLine /Vertices [50 50 null 60 100 150] /C [1 0 0]",
+            true,
+        ),
+        (
+            "sh_vx_line_dict",
+            "/Subtype /PolyLine /Vertices [50 50 << >> 60 100 150] /C [1 0 0]",
+            true,
+        ),
+        (
+            "sh_vx_ygon_arr",
+            "/Subtype /Polygon /Vertices [50 50 [1] 60 100 150] /C [1 0 0]",
+            true,
+        ),
+        (
+            "sh_vx_ygon_bool",
+            "/Subtype /Polygon /Vertices [50 50 true 60 100 150] /C [1 0 0]",
+            true,
+        ),
         (
             "v_pg_vempty",
             "/Subtype /Polygon /Vertices [] /C [1 0 0]",
             true,
         ),
         ("an_ink_nogeo_plain", "/Subtype /Ink", true),
+        // Null, or a missing object, is an absent key.
+        (
+            "k_ul_c_n",
+            "/Subtype /Underline /QuadPoints [40 120 160 120 40 100 160 100] /C null",
+            true,
+        ),
+        ("k_st_name_n", "/Subtype /Stamp /C [1 0 0] /Name null", true),
+        (
+            "k_wd_t_m",
+            "/Subtype /Widget /FT /Tx /T 99 0 R /MK << /BG [0 1 0] >>",
+            true,
+        ),
         ("an_highlight_nogeo", "/Subtype /Highlight", true),
     ] {
         case(name.into(), body.into(), empty);
@@ -250,9 +285,9 @@ fn own_view_is_empty_where_gs_draws_nothing() {
             case(format!("an_{low}_{tag}"), format!("{base}{tail}"), empty);
         }
     }
-    // 2 of N1, 3 of N2, 35 by the tails, 23 named, 20 of N6.
-    assert_eq!(cases.len(), 83);
-    // Empty means no repair, but these: the one drawn note of D4 of S1-145 and D2 of S1-179.
+    // 2 of N1, 3 of N2, 35 by the tails, 26 named, 20 of N6.
+    assert_eq!(cases.len(), 90);
+    //
     let noted = [
         ("an_polyline_nogeo_b0", ANNOT_NO_VERTICES),
         ("pl_vnull", ANNOT_NO_VERTICES),
@@ -261,7 +296,11 @@ fn own_view_is_empty_where_gs_draws_nothing() {
         ("pl_ic", ANNOT_NO_VERTICES),
         ("v_pl_vname", ANNOT_NO_VERTICES),
         ("v_pl_vitem", ANNOT_NO_VERTICES),
-        ("v_pg_vnull", ANNOT_NO_POLYGON_VERTICES),
+        ("sh_vx_line_null", ANNOT_NO_VERTICES),
+        ("sh_vx_line_dict", ANNOT_NO_VERTICES),
+        ("sh_vx_ygon_arr", ANNOT_NO_POLYGON_VERTICES),
+        ("sh_vx_ygon_bool", ANNOT_NO_POLYGON_VERTICES),
+        ("k_wd_t_m", ifpdf_model::WIDGET_NO_FIELD),
         ("v_pg_vodd", ANNOT_NO_POLYGON_VERTICES),
         ("v_pg_vitem", ANNOT_NO_POLYGON_VERTICES),
     ];
@@ -286,7 +325,7 @@ fn own_view_is_empty_where_gs_draws_nothing() {
             wrong.push(name.as_str());
         }
     }
-    // `oc_pl_off` (`method/s1145_polyoc_gen.py`): the group off by `/D /OFF`, under the switch.
+    // `oc_pl_off`: the group off by `/D /OFF`, under the switch.
     let hidden = Page::new(b"0.2 0 0 0 k 0 0 200 200 re f ", b"<< >>")
         .size(200)
         .page_extra(b" /Annots [5 0 R]")
@@ -321,9 +360,9 @@ fn own_view_is_empty_where_gs_draws_nothing() {
     assert!(wrong.is_empty(), "{wrong:?}");
 }
 
-/// T5 of brief S1-171 P2 (E1; S1-145 D4): `sq_ic_c2` (a drawing that ends in a stop) on a
-/// switched-off `/OC`, viewer appearances on, under `open_gs_reading_stop`: not drawn, no note, no
-/// stop, no `pdf.by_standard` note. Catches a drawing-then-stop counted as drawn when hidden.
+/// `sq_ic_c2` (a drawing that ends in a stop) on a switched-off `/OC`, viewer appearances on,
+/// under `open_gs_reading_stop`: not drawn, no note, no stop, no `pdf.by_standard` note. Catches a
+/// drawing-then-stop counted as drawn when hidden.
 #[test]
 fn hidden_drawing_then_stop_is_silent() {
     let hidden = Page::new(b"0.2 0 0 0 k 0 0 200 200 re f ", b"<< >>")
@@ -391,13 +430,13 @@ fn nested(content: &[u8], resources: &[u8], five: &[u8]) -> Vec<u8> {
         .bytes()
 }
 
-/// T4 (brief S1-109, D3): the repairs R1–R5. `true`: a case gs draws as the engine does (measures
-/// `s1109_kinds`, `s1109_shapes`, `s1121_kinds`): the note stays, with today's text, and is a
-/// drawn one. `false`: the same kind in a shape gs draws otherwise or that is not measured: the
-/// page kept the refusing kind until brief S1-263 (P5-3), now skipped with its note drawn. T1 of S1-121: the form rows of R1, R2 (both XObject sites), R4,
-/// R5 are drawn. Catches the switch made too wide: a nested stream for R3, the `TJ` array, another
-/// operator, another operand, a held note lost at the end of the stream, two held notes moved as
-/// one, a token gs executes in parts, an image-like stream, the shared exit of the ExtGState keys.
+/// The repairs R1–R5. `true`: a case gs draws as the engine does: the note stays, with today's
+/// text, and is a drawn one. The form rows of R1, R2 (both XObject sites), R4, R5 are drawn.
+/// Catches the switch made too wide: a nested stream for R3, the `TJ` array, another operator,
+/// another operand, a held note lost at the end of the stream, two held notes moved as one, a token
+/// gs executes in parts, an image-like stream, the shared exit of the ExtGState keys.
+///
+///
 #[test]
 fn repairs_are_drawn_only_in_the_measured_shapes() {
     const Q: &str = "Q without q: skipped";
@@ -532,8 +571,8 @@ fn repairs_are_drawn_only_in_the_measured_shapes() {
             &[MODE],
             true,
         ),
-        // The five kinds inside a form XObject: R1, R2, R4, R5 are drawn in every stream kind
-        // (S1-121 D1, measure `s1121_kinds`); R3 keeps its page-level gate.
+        // The five kinds inside a form XObject: R1, R2, R4, R5 are drawn in every stream
+        // kind; R3 keeps its page-level gate.
         (
             "form: R1",
             nested(&cat(&[b"Q ", RED]), b"<<>>", b"null"),
@@ -604,7 +643,7 @@ fn repairs_are_drawn_only_in_the_measured_shapes() {
             &[HEX, TJ],
             false,
         ),
-        // R3: another operand beside the bad string (gs differs: measure `s1109_review`).
+        // R3: another operand beside the bad string.
         (
             "hx_str_before",
             page(
@@ -676,8 +715,8 @@ fn repairs_are_drawn_only_in_the_measured_shapes() {
             &[ABSENT],
             false,
         ),
-        // R5: another text of the shared exit; drawn clamped since S1-172 D4 (measure
-        // `s1172_main`, `ca_*`).
+        //
+        //
         (
             "/CA 2",
             page(
@@ -691,8 +730,8 @@ fn repairs_are_drawn_only_in_the_measured_shapes() {
     ];
     assert_eq!(cases.len(), 33);
     let mut wrong = Vec::new();
-    // Since brief S1-263 (P5-3) the unmeasured shapes (`false` below) are drawn too without the
-    // stop variant, their notes kept: every case is drawn.
+    //
+    //
     for (name, pdf, texts, _measured) in &cases {
         let (outcome, _) = run(pdf);
         let noted = |text: &str, drawn: bool| {
@@ -737,13 +776,13 @@ fn run_gs(pdf: &[u8], gs: bool, stop: bool) -> (Outcome, Recorder) {
     (outcome, sink)
 }
 
-/// T10 (brief S1-165, D9; measure `s1165_main`, `xs_img`, `xs_ps`): an XObject of an unknown
-/// `/Subtype` without `/BBox`. With `/Width` and `/Height` it is drawn as an image under the gs
-/// reading with a note that stops with the stop variant, and is skipped with its note without the
-/// gs reading (refused before brief S1-263 P5-3); with none of `/Width`, `/Height`, `/BBox` it is
-/// skipped with a drawn note naming the subtype, in both readings; with `/Width` only skipped with
-/// its note. Catches (a) drawn without
-/// the gs reading, (b) left refusing, partial keys swept in.
+/// An XObject of an unknown `/Subtype` without `/BBox`. With `/Width` and `/Height` it is drawn as
+/// an image under the gs reading with a note that stops with the stop variant, and is skipped with
+/// its note without the gs reading; with none of `/Width`, `/Height`, `/BBox` it is skipped with a
+/// drawn note naming the subtype, in both readings; with `/Width` only skipped with its note.
+/// Catches (a) drawn without the gs reading, (b) left refusing, partial keys swept in.
+///
+///
 #[test]
 fn unknown_subtype_xobjects_as_gs() {
     const UNKNOWN: &str = "XObject of unknown /Subtype: skipped";
@@ -801,8 +840,8 @@ fn unknown_subtype_xobjects_as_gs() {
     if images(&sink) != 0 || !noted(&outcome, UNKNOWN, true) || refusing(&outcome) {
         wrong.push(format!("/Width only: {:?}", outcome.repairs));
     }
-    // In a text object the stop variant cuts there: no image, nothing after it (diff review P1
-    // of S1-165, DR4, DR9).
+    // In a text object the stop variant cuts there: no image, nothing after it.
+    //
     let in_text = page(
         &[b"BT /X Do ET ".as_slice(), BLUE].concat(),
         XOBJECT,
@@ -846,9 +885,9 @@ impl Sink for Shown {
     }
 }
 
-/// A page whose font `/F` (object 5) has the descriptor 6 with the font program 7 under `key`,
-/// as `case` of the generator of the measure `s1109_font`; `filter` `None`: the twin, a descriptor
-/// without a program. The font is set twice.
+/// The font is set twice.
+///
+///
 fn font_page(font: &str, base: &str, key: &str, inner: &str, filter: Option<&str>) -> Vec<u8> {
     let descriptor = format!(
         "<< /Type /FontDescriptor /FontName /{base} /Flags 32 /ItalicAngle 0 /Ascent 800 \
@@ -892,13 +931,13 @@ fn shown(pdf: &[u8]) -> (Outcome, Vec<Arc<Font>>) {
     (outcome, sink.0)
 }
 
-/// T5 (brief S1-109, D4), the half of `ifpdf-content`: a simple font whose program has one of the
-/// six filters gs cannot decode (measure `s1109_font`) is loaded as its twin without a program,
-/// with one drawn `pdf.gs_repair` note for the two `Tf`. A filter after a known one and another
-/// unknown name keep the font embedded, without the note. Catches the predicate applied to a
-/// filter that is not the first or not measured, and the note repeated per `Tf`. T1 of S1-155
-/// (D2): a `/Type0` font whose CIDFont program has the filter is read as its twin without
-/// `/FontFile2`; catches `type0` not taking the filter.
+/// T5, the half of `ifpdf-content`: a simple font whose program has one of the six filters gs
+/// cannot decode is loaded as its twin without a program, with one drawn `pdf.gs_repair` note for
+/// the two `Tf`. A filter after a known one and another unknown name keep the font embedded,
+/// without the note. Catches the predicate applied to a filter that is not the first or not
+/// measured, and the note repeated per `Tf`. A `/Type0` font whose CIDFont program has the filter
+/// is read as its twin without `/FontFile2`; catches `type0` not taking the filter.
+///
 #[test]
 fn font_program_with_an_undrawn_filter_is_read_as_not_embedded() {
     const NOTE: &str = "font program with filter /XXXDecode: read as not embedded";
@@ -995,8 +1034,8 @@ fn font_program_with_an_undrawn_filter_is_read_as_not_embedded() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
-    // D2 of S1-155 (measures `s1155`, `s1155_cidf`): a `/Type0` font whose descendant has the
-    // same stream is read as its twin without `/FontFile2`.
+    // A `/Type0` font whose descendant has the same stream is read as its twin without
+    // `/FontFile2`.
     let type0 = |program: bool, encoding: &str| {
         let file = if program { " /FontFile2 7 0 R" } else { "" };
         Page::new(
@@ -1065,13 +1104,13 @@ impl Sink for Operators {
     }
 }
 
-/// T7 (brief S1-109 P2, E1, E3): a page with a background fill and a print `Link` without `/AP`,
-/// `/BS`, `/Border`, `/C` (`ln_plain` of measure `s1109_link`), run twice. The default
-/// interpreter, the one of every consumer that checks, converts or edits, keeps
-/// `annotation_synth` and sees no operator of the annotation; with
+/// A page with a background fill and a print `Link` without `/AP`, `/BS`, `/Border`, `/C`, run
+/// twice. The default interpreter, the one of every consumer that checks, converts or edits,
+/// keeps `annotation_synth` and sees no operator of the annotation; with
 /// `set_viewer_appearances(true)` the feature is gone and the border is the seven operators
 /// whose spans point to the annotation dictionary. Catches the border reaching a consumer that
 /// keeps the default, and the switch read wrongly.
+///
 #[test]
 fn link_border_is_run_only_with_viewer_appearances() {
     let pdf = annot("/Subtype /Link");
@@ -1110,10 +1149,10 @@ fn link_border_is_run_only_with_viewer_appearances() {
     assert_eq!(all, content + 7, "the page content runs the same");
 }
 
-/// T3 of brief S1-171 P1 (D1): a print `Square /C` without `/AP` keeps `annotation_synth` and
-/// runs no operator of it with the viewer appearances off, as every consumer that checks,
-/// converts or edits runs it; on, its own appearance runs in their place. Catches the builder
-/// called with the switch off.
+/// A print `Square /C` without `/AP` keeps `annotation_synth` and runs no operator of it with
+/// the viewer appearances off, as every consumer that checks, converts or edits runs it; on,
+/// its own appearance runs in their place. Catches the builder called with the switch off.
+///
 #[test]
 fn own_appearance_is_run_only_with_viewer_appearances() {
     let pdf = annot("/Subtype /Square /C [1 0 0] /BS << /W 4 >>");
@@ -1139,11 +1178,11 @@ fn own_appearance_is_run_only_with_viewer_appearances() {
     assert!(!synth && own > 0, "on: {synth}, {own} operators");
 }
 
-/// S1-280 P3 M5, diff review (item 5): the interpreter's gs mode reaches the reading of a `Link`
-/// style. A print `Link` without `/AP` with `/BS /S /U` runs in the gs mode what the `Link`
-/// without `/S` runs, with no `pdf.by_standard` note, as gs 10.08 draws both the same (measure
-/// `s1109_link`, `ln_bs_under`); outside it, other operators with the note (the bottom line, ISO
-/// 32000-2 Table 168). Catches the mode not passed to `Annotation::own_appearance_read`.
+/// The interpreter's gs mode reaches the reading of a `Link` style. A print `Link` without `/AP`
+/// with `/BS /S /U` runs in the gs mode what the `Link` without `/S` runs, with no
+/// `pdf.by_standard` note, as gs 10.08 draws both the same; outside it, other operators with the
+/// note (the bottom line, ISO 32000-2 Table 168). Catches the mode not passed to
+/// `Annotation::own_appearance_read`.
 #[test]
 fn link_underline_follows_the_gs_mode() {
     let run = |style: &str, gs: bool| {
@@ -1169,13 +1208,13 @@ fn link_underline_follows_the_gs_mode() {
     assert!(line != solid && noted, "the standard: {line:?}, {noted}");
 }
 
-/// S1-280 P3 M5, T7 of brief S1-308 P1 (D6, D13–D16; measures `s308_loop`, `s308_kinds`): a value
-/// of an annotation that refers to itself costs at most the annotation, not the page. `/CA`, `/ca`
-/// and `/BM` are then read as absent, with the note of the key: the operators are those of the
-/// annotation without it, but for a `/ca` a fill of the engine's own drawing would take: nothing.
-/// Under `-dPDFSTOPONERROR` the page is drawn and refused. A null `/ca` is an absent key, noted
-/// where gs differs, without a stop. A field whose parent's `/DA` loops is left to the reader.
-/// Catches the loop refusing the run, a wrong picture, note or stop.
+/// A value of an annotation that refers to itself costs at most the annotation, not the page.
+/// `/CA`, `/ca` and `/BM` are then read as absent, with the note of the key: the operators are
+/// those of the annotation without it, but for a `/ca` a fill of the engine's own drawing would
+/// take: nothing. Under `-dPDFSTOPONERROR` the page is drawn and refused. A null `/ca` is an
+/// absent key, noted where gs differs, without a stop. A field whose parent's `/DA` loops is left
+/// to the reader. Catches the loop refusing the run, a wrong picture, note or stop.
+///
 #[test]
 fn a_looping_value_of_an_annotation_leaves_the_page() {
     const OWN: &str = "/Subtype /Square /IC [1 1 0] /C [1 0 0]";
@@ -1266,14 +1305,38 @@ fn a_looping_value_of_an_annotation_leaves_the_page() {
     let (operators, _, _, refused) = run("1.7", OWN, "/CA 6 0 R", true);
     assert_eq!(operators, twin, "/CA under -dPDFSTOPONERROR");
     assert_eq!(refused, [format!("{ca}{GS_STOP}")]);
+    // The own drawing up to the key, then the stop; a key outside the table costs the annotation,
+    // not the page.
+    const POLYGON: &str = "/Subtype /Polygon /IC [1 1 0] /Vertices [50 50 150 60 100 150]";
+    const FIELD: &str = "/Subtype /Widget /FT /Tx /T (f) /MK << /BG [0 1 0] >>";
+    let end = "drawn up to it, then the annotation ends";
+    for (body, keys, key) in [
+        (POLYGON, "/C 6 0 R", "C"),
+        (FIELD, "/V 6 0 R", "V"),
+        (FIELD, "/DA (/Helv 12 Tf) /V (Hy) /Parent 6 0 R", "Parent"),
+    ] {
+        let (twin, ..) = run("1.7", body, "", false);
+        let (operators, synth, notes, _) = run("1.7", body, keys, false);
+        assert!(!twin.is_empty() && !synth, "{keys}: {notes:?}");
+        assert_eq!(operators, twin, "{keys}");
+        assert!(
+            notes.contains(&("pdf.gs_repair", own(key, end))),
+            "{keys}: {notes:?}"
+        );
+    }
+    let (operators, synth, notes, _) = run("1.7", "/Subtype /Popup", "/Open 6 0 R", false);
+    assert_eq!((operators.len(), synth), (0, false), "/Open: {notes:?}");
+    assert!(notes.contains(&("pdf.gs_repair", own("Open", end))));
+    let (operators, synth, ..) = run("1.7", POLYGON, "/BS 6 0 R", false);
+    assert_eq!((operators.len(), synth), (0, true), "/BS of a Polygon");
     let (operators, synth, ..) = run("1.7", KID, "/Parent 8 0 R", false);
     assert_eq!((operators.len(), synth), (0, true), "/DA of the parent");
 }
 
-/// T4 of brief S1-171 P1 (D5; measure `s1171_twins`, `ns_none`): a print annotation with an
-/// appearance stream and no `/Subtype`, in a document with the gs reading, runs no operator of
-/// the entry or of its appearance and gives exactly one note at its object, `pdf.gs_reading` with
-/// the D5 text. Catches the run writing `WIDGET_NO_FIELD` for it.
+/// A print annotation with an appearance stream and no `/Subtype`, in a document with the gs
+/// reading, runs no operator of the entry or of its appearance and gives exactly one note at its
+/// object, `pdf.gs_reading` with the D5 text. Catches the run writing `WIDGET_NO_FIELD` for it.
+///
 #[test]
 fn annotation_without_a_subtype_is_skipped_with_its_note() {
     let pdf = Page::new(b"0.2 0 0 0 k 0 0 200 200 re f", b"<< >>")
@@ -1312,25 +1375,25 @@ fn annotation_without_a_subtype_is_skipped_with_its_note() {
     assert_eq!(notes, [("pdf.gs_reading", ifpdf_model::ANNOT_NO_SUBTYPE)]);
 }
 
-/// T2 (brief S1-156 P1, D3, D4; measures `s1156_bs`, `s1156_b0`): print `Link` pages without
-/// `/AP`, `/BS 5` and `/BS 5 /Border [0 0 0]` (D4) and `/BS null` (D3), run with
-/// `set_viewer_appearances(true)` on the document opened plainly and with
+/// Print `Link` pages without `/AP`, `/BS 5` and `/BS 5 /Border [0 0 0]` (D4) and `/BS null`
+/// (D3), run with `set_viewer_appearances(true)` on the document opened plainly and with
 /// `open_gs_reading_stop`. D4: no operator of the annotation, no `annotation_synth`, the one
 /// `pdf.gs_repair` note with `ANNOT_LINK_NO_STYLE` at the annotation, drawn when opened plainly,
 /// refused with `GS_STOP` under the switch. D3: the seven operators of the border and one
 /// `pdf.by_standard` note naming `/BS`, never refused. Catches the stop wired as
 /// `annotation_synth` or drawn, the stop ending lost, the width-0 test taken before the builder
 /// (the second page draws nothing either way: only its note shows it), and the D3 page refused.
-/// S1-162 P1 (diff review DR1, DR2): `c_2` (`/C [1 0]`, D5 (b)) and `c_2_ap_m` (the same with
-/// `/AP` referring to an undefined object, null by ISO 32000-2 §7.3.10; plainly opened only: the
-/// switch refuses that `/AP` with the list) as the D4 rows, one note; `b_short` (`/Border [0 0]`,
-/// D5 (c)): no operator, the one `pdf.gs_repair` note `ANNOT_LINK_BORDER_SHORT`, drawn, never
-/// refused. Catches the model's `/C` repair kept beside the builder, the `Noted` arm not marking
-/// the note drawn. S1-263 P1-5: `c_2_apn` (`/AP << /N … >>`) and `c_2_apr` (`/AP << /R … >>`) as
-/// the D4 rows with `ANNOT_LINK_C_COUNT`. Catches the stop lost under the switch and the Link's
-/// note lost to `NO_N`. Diff review P1-1: `r_cnull_b2` (`/AP << /R … >>`, `/C` null, `/Border
-/// [0 0]`) keeps the `NO_N` arm of the base: drawn, one note, never refused. Catches the short
-/// `/Border` repair taking the place of `NO_N`.
+/// `c_2` (`/C [1 0]`, D5 (b)) and `c_2_ap_m` (the same with `/AP` referring to an undefined
+/// object, null by ISO 32000-2 §7.3.10; plainly opened only: the switch refuses that `/AP` with
+/// the list) as the D4 rows, one note; `b_short` (`/Border [0 0]`, D5 (c)): no operator, the one
+/// `pdf.gs_repair` note `ANNOT_LINK_BORDER_SHORT`, drawn, never refused. Catches the model's `/C`
+/// repair kept beside the builder, the `Noted` arm not marking the note drawn. `c_2_apn` (`/AP <<
+/// /N … >>`) and `c_2_apr` (`/AP << /R … >>`) as the D4 rows with `ANNOT_LINK_C_COUNT`. Catches
+/// the stop lost under the switch and the Link's note lost to `NO_N`. `r_cnull_b2` (`/AP << /R … >>`,
+/// `/C` null, `/Border [0 0]`) keeps the `NO_N` arm of the base: drawn, one note, never refused.
+/// Catches the short `/Border` repair taking the place of `NO_N`.
+///
+///
 #[test]
 fn link_style_stops_or_reads_null_as_absent() {
     #[derive(PartialEq, Clone, Copy)]
@@ -1365,7 +1428,7 @@ fn link_style_stops_or_reads_null_as_absent() {
             no_style,
             &[false][..],
         ),
-        // S1-263 P1-5 (measures `p1`, `p1g`): with `/AP`, `/N` or only `/R`, the Link's own note.
+        // With `/AP`, `/N` or only `/R`, the Link's own note.
         (
             "c_2_apn",
             "/Subtype /Link /C [1 0] /AP << /N 7 0 R >>",
@@ -1379,7 +1442,7 @@ fn link_style_stops_or_reads_null_as_absent() {
             both,
         ),
         ("b_short", "/Subtype /Link /Border [0 0]", Kind::Short, both),
-        // S1-263 diff review P1-1: the short `/Border` repair yields to `NO_N` (drawn).
+        // The short `/Border` repair yields to `NO_N` (drawn).
         (
             "r_cnull_b2",
             "/Subtype /Link /AP << /R 7 0 R >> /C null /Border [0 0]",
@@ -1473,7 +1536,7 @@ fn link_style_stops_or_reads_null_as_absent() {
     assert!(wrong.is_empty(), "{wrong:?}");
 }
 
-/// The `/Helv` fonts of measure `s1171_p2_twins` (`HELV`, `COUR` of its generator).
+//
 const P2_HELV: &str =
     "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>";
 const P2_COUR: &str =
@@ -1548,17 +1611,17 @@ fn own_text_run_in(
     (outcome, names)
 }
 
-/// T6 of brief S1-171 P2 (E2, E10; measure `s1171_p2_twins`, the `pdfwrite` font names). The
-/// `/DA` font: `ft_dr_std` and `wd_dr_std` show the Courier of `/AcroForm /DR` with no font note
-/// (ISO 32000-2 12.7.4.3, the dictionary Table 177 `DA` names; gs reads another, A57); the T6
-/// widget `wd_t6` and `ft_res_dr`, whose font is not in `/AcroForm /DR`, show the font of
-/// `docs/research/29` §1.6.17, which gs took (the widget's `/DR` Courier; the page's Helvetica, the
-/// annotation's `/DR` not read beside its `/Resources`). Run refusals: a `Highlight` under
-/// `Force::opaque` (`-dNOTRANSPARENCY`, research/29 §5 item 10) and a `FreeText` text after a
-/// hidden marked-content sequence left open (§5 item 8) give `annotation_synth`, and so does a
-/// `/DA` font found nowhere whose name the engine map gives another font than Helvetica (gs measured
-/// only on unmapped names, `t_nf_nope`, `t_nf_tiro`, `t_nf_helv`); each without its cause is drawn. Catches `/AcroForm /DR` not read or read after gs's order, in one branch only,
-/// the `/DR` read beside `/Resources`, and a group or a text drawn where gs is not measured.
+/// No refusal of the run: a `/DA` font found nowhere whose name the engine map gives a face is that
+/// face, with the font note (measure `s316_shapes`, `sh_nm_*`); a `Highlight` under `Force::opaque`
+/// and a `FreeText` after a hidden marked-content sequence left open are run. Catches `/AcroForm
+/// /DR` not read or read after gs's order, in one branch only, the `/DR` read beside `/Resources`,
+/// and Helvetica in the place of a face.
+///
+///
+///
+///
+///
+///
 #[test]
 fn own_text_font_by_the_standard_first() {
     let acro_cour = format!(" /AcroForm << /Fields [] /DR << /Font << /Helv {P2_COUR} >> >> >>");
@@ -1644,7 +1707,7 @@ fn own_text_font_by_the_standard_first() {
             Force::default(),
             false,
         ),
-        ("hl_c, opaque", highlight, back, "<< >>", "", opaque, true),
+        ("hl_c, opaque", highlight, back, "<< >>", "", opaque, false),
         (
             "ft_text",
             freetext.as_str(),
@@ -1661,7 +1724,7 @@ fn own_text_font_by_the_standard_first() {
             properties,
             layer,
             Force::default(),
-            true,
+            false,
         ),
         (
             "ft_text, Courier found nowhere",
@@ -1670,27 +1733,38 @@ fn own_text_font_by_the_standard_first() {
             "<< >>",
             "",
             Force::default(),
-            true,
+            false,
         ),
     ] {
         let more: &[(u32, Vec<u8>)] = if catalog.is_empty() { &[] } else { &ocg };
-        let (outcome, _) = own_text_run(body, content, resources, catalog, more, force);
+        let (outcome, names) = own_text_run(body, content, resources, catalog, more, force);
         assert_eq!(
             outcome.features.contains(&Feature::AnnotationSynth),
             synth,
             "{case}: {:?}",
             outcome.features
         );
+        if body.contains("/Courier") {
+            assert!(
+                !names.is_empty() && names.iter().all(|name| name == b"Courier"),
+                "{case}: {names:?}"
+            );
+            assert!(
+                (outcome.repairs.iter()).any(|repair| font_notes.contains(&repair.text.as_str())),
+                "{case}: {:?}",
+                outcome.repairs
+            );
+        }
     }
 }
 
-/// T7 of brief S1-179 P1 (D3, coordinator decision P1 (1)): above 45 pt the run draws own
-/// appearance text only in a non-embedded font whose name the engine's font map holds (the outline
-/// gauges are measured on map faces only, measures `s1179_p1`, `s1179_p1c`). A `0 Tf` widget of
+/// Above 45 pt the run draws own appearance text only in a non-embedded font whose name the
+/// engine's font map holds (the outline gauges are measured on map faces only). A `0 Tf` widget of
 /// height 80 (size 60, a limit the `/Rect` gate does not lower, `w_tf60_low`) is drawn in the
 /// non-embedded `/Helvetica-Bold` of its `/DR`, and not drawn here in a non-embedded font of a
 /// name outside the map, or in `/Helvetica-Bold` embedded (the program
 /// `ifpdf-font/tests/fixtures/pdfetest-sans.ttf`). Catches the font class missing or inverted.
+///
 #[test]
 fn own_text_above_45_pt_only_in_a_map_font() {
     let program = stream(
@@ -1745,7 +1819,7 @@ fn own_text_above_45_pt_only_in_a_map_font() {
 }
 
 /// A sink whose glyph gauge answers the unbounded box the device answers for an outline frame it
-/// does not fill (coordinator decision P1 (2), `ifpdf-render` `device/marked.rs` `REFUSED`).
+/// does not fill.
 #[derive(Default)]
 struct Unbounded;
 
@@ -1765,9 +1839,85 @@ impl Sink for Unbounded {
     }
 }
 
-/// Diff review P1, DR3 (coordinator decision P1 (2)): a 12 pt widget in a map font is drawn when
-/// the gauge measures nothing, and not drawn here when the gauge answers the unbounded box of a
-/// refused frame, the same page. Catches the run's check of an unbounded gauge dropped.
+/// After a hidden marked-content sequence left open the graphics of an own appearance are painted
+/// as after a closed one, its text and an appearance stream are not, and nothing is recorded as
+/// not drawn; the annotation after it is hidden or not by the same rule. Under `-dNOTRANSPARENCY`
+/// a `Highlight` is strokes without a group. Catches all hidden or all shown, the state not put
+/// back, the refusal left in place.
+///
+#[test]
+fn own_graphics_after_an_open_hidden_sequence() {
+    #[derive(Default)]
+    struct Paints(Vec<(Option<ObjId>, bool, bool, bool)>);
+    impl Sink for Paints {
+        fn omitted(&mut self, _: ifpdf_content::Omitted) {}
+        fn paint(&mut self, paint: &Paint<'_>) -> Flow {
+            let stream = match paint.spans[0].from.stream {
+                StreamRef::Object(id) => Some(id),
+                _ => None,
+            };
+            let text = matches!(paint.kind, PaintKind::Text { .. });
+            let stroke = matches!(paint.kind, PaintKind::Path { stroke: true, .. });
+            self.0.push((stream, paint.visible, text, stroke));
+            Flow::Continue
+        }
+    }
+    let run = |bodies: [&str; 2], end: &str, force: Force| {
+        let content = format!("/OC /L BDC 0 g 0 0 10 10 re f {end}");
+        let annot = |body: &str| {
+            format!("<< /Type /Annot {body} /Rect [40 40 160 160] /F 4 >>").into_bytes()
+        };
+        let pdf = Page::new(content.as_bytes(), b"<< /Properties << /L 6 0 R >> >>")
+            .size(200)
+            .page_extra(b" /Annots [5 0 R 8 0 R]")
+            .catalog_extra(b" /OCProperties << /OCGs [6 0 R] /D << /OFF [6 0 R] >> >>")
+            .obj(5, &annot(bodies[0]))
+            .obj(6, b"<< /Type /OCG /Name (Hidden) >>")
+            .obj(7, &form(b"0 1 0 0 k 0 0 100 100 re f", None, b""))
+            .obj(8, &annot(bodies[1]))
+            .bytes();
+        let mut sink = Paints::default();
+        let outcome = viewer_run(pdf, force, &mut sink);
+        let shown = |num: u32| -> Vec<(bool, bool)> {
+            (sink.0.iter())
+                .filter(|(stream, visible, ..)| *stream == Some(ObjId::new(num, 0)) && *visible)
+                .map(|(_, _, text, stroke)| (*text, *stroke))
+                .collect()
+        };
+        assert!(
+            !outcome.features.contains(&Feature::AnnotationSynth),
+            "{bodies:?} {end}: {:?}",
+            outcome.features
+        );
+        ([shown(5), shown(7), shown(8)], outcome)
+    };
+    let square = "/Subtype /Square /C [1 0 0] /IC [0 0 1]";
+    let freetext = "/Subtype /FreeText /DA (/Helv 12 Tf) /C [1 1 0] /Contents (Hy) /BS << /W 2 >>";
+    let widget = "/Subtype /Widget /FT /Tx /T (f) /DA (/Helv 12 Tf 0 g) /V (Hy) \
+                  /MK << /BG [0 1 0] /BC [1 0 0] >>";
+    let stamp = "/Subtype /Stamp /AP << /N 7 0 R >>";
+    for body in [square, freetext, widget] {
+        let ([own, stream, _], _) = run([body, stamp], "", Force::default());
+        let ([twin, twin_stream, _], _) = run([body, stamp], "EMC", Force::default());
+        assert!(!twin.is_empty() && !twin_stream.is_empty(), "{body}");
+        let graphics: Vec<_> = twin.into_iter().filter(|(text, _)| !text).collect();
+        assert!(!graphics.is_empty(), "{body}");
+        assert_eq!((own, stream), (graphics, Vec::new()), "{body}");
+    }
+    let highlight = "/Subtype /Highlight /QuadPoints [50 120 150 120 50 80 150 80 50 70 150 70 50 \
+                     50 150 50] /C [1 1 0]";
+    let opaque = Force {
+        opaque: true,
+        ..Force::default()
+    };
+    let ([strokes, ..], outcome) = run([highlight, stamp], "EMC", opaque);
+    assert_eq!(strokes, [(false, true); 2], "a stroke per quadrilateral");
+    assert!(!outcome.features.contains(&Feature::FormGroup));
+}
+
+/// A 12 pt widget in a map font is drawn when the gauge measures nothing, and not drawn here
+/// when the gauge answers the unbounded box of a refused frame, the same page. Catches the run's
+/// check of an unbounded gauge dropped.
 #[test]
 fn own_text_refused_by_an_unbounded_gauge() {
     let pdf = Page::new(b"0.2 0 0 0 k 0 0 200 200 re f ", b"<< >>")
@@ -1807,13 +1957,17 @@ fn own_text_refused_by_an_unbounded_gauge() {
     }
 }
 
-/// T6 of brief S1-308 P1 (D3, D6, D8–D11; measures `s308_t0`, `s308b_t0`, `s308_wd`): what a
-/// `Widget` without `/AP` draws by the keys of its `/Parent` chain and of the form, its notes and
-/// its record. A field value gs does not show (`/V` of the parent alone; any `/V` of a widget
-/// without its own `/FT`) leaves `annotation_synth` beside the `/MK` fill, unless the field is a
-/// button or the value has no text. Catches a value lost in silence, a blank field left with the
-/// record, the note of the mark or of `/Q 2` not given by the run, a wrong type passed by for the
-/// `/DA` of the form, a font not found taken for a repair.
+/// What a `Widget` without `/AP` draws by the keys of its `/Parent` chain and of the form, its
+/// notes and its record. A field value gs does not show (`/V` of the chain alone; any `/V` of a
+/// widget without its own `/FT`) is drawn as an own one, unless the field is a button or the value
+/// has no text; one that is no string leaves `annotation_synth` beside the `/MK` fill. Catches a
+/// value or a character (D9) lost in silence, a value drawn without its note, a chain read up to
+/// the parent alone or without an end, a blank field left with the record, the note of the mark or
+/// of `/Q 2` not given by the run, a wrong type passed by for the `/DA` of the form, a font not
+/// found taken for a repair. The value of a password field, its flag and its value own or
+/// inherited, is left out with a note that does not hold it (ISO 32000-2 Table 231), the `/MK`
+/// stays; the same bit of a `/Ch` field has no meaning.
+///
 #[test]
 fn a_widget_is_drawn_by_the_keys_of_its_field() {
     const MK: &str = "/MK << /BG [0 1 0] >>";
@@ -1832,14 +1986,39 @@ fn a_widget_is_drawn_by_the_keys_of_its_field() {
         &'a [&'a str],
     );
     let (fill, shown, none) = ([true, false], [false, true], [false, false]);
+    let both = [true, true];
     let with = |[fill, text]: [bool; 2], record: bool| [fill, text, record];
-    let rows: [Row<'_>; 9] = [
+    let rows: [Row<'_>; 17] = [
         (
             "/V of the parent",
             own(MK),
             up("/FT /Tx /V (Abc)"),
             false,
+            with(both, false),
+            &["pdf.by_standard"],
+        ),
+        (
+            "/V and /FT of the grandparent, no /MK",
+            String::new(),
+            up(&format!("/Parent << /FT /Ch /V (Abc) {DA} >>")),
+            false,
+            with(shown, false),
+            &["pdf.by_standard"],
+        ),
+        (
+            "/V of the parent, an array",
+            own(MK),
+            up("/V [(Abc)]"),
+            false,
             with(fill, true),
+            &[],
+        ),
+        (
+            "a parent of itself, no /V",
+            own(MK),
+            up("/Parent 6 0 R"),
+            false,
+            with(fill, false),
             &[],
         ),
         (
@@ -1847,8 +2026,8 @@ fn a_widget_is_drawn_by_the_keys_of_its_field() {
             kid.clone(),
             up("/FT /Tx"),
             false,
-            with(fill, true),
-            &[],
+            with(both, false),
+            &["pdf.by_standard"],
         ),
         (
             "the same kid of a button",
@@ -1868,10 +2047,18 @@ fn a_widget_is_drawn_by_the_keys_of_its_field() {
         ),
         (
             "a marked value",
-            own(&format!("/T (f) {DA} /V <FEFF0142>")),
+            own(&format!("/T (f) {DA} /V <FEFF004120AC>")),
             None,
             false,
             with(shown, false),
+            &["pdf.by_standard"],
+        ),
+        (
+            "a marked value with a character in no code",
+            own(&format!("/T (f) {DA} /V <FEFF00410142>")),
+            None,
+            false,
+            with(shown, true),
             &["pdf.by_standard"],
         ),
         (
@@ -1889,6 +2076,38 @@ fn a_widget_is_drawn_by_the_keys_of_its_field() {
             false,
             with(shown, false),
             &["pdf.by_standard", "pdf.gs_repair"],
+        ),
+        (
+            "a password",
+            own(&format!("/T (f) /Ff 8192 /Q 2 {DA} /V (Abc) {MK}")),
+            None,
+            false,
+            with(fill, false),
+            &["pdf.by_standard"],
+        ),
+        (
+            "a password by the parent, no /MK",
+            own(&format!("{DA} /V (Abc)")),
+            up("/Ff 8192"),
+            false,
+            with(none, false),
+            &["pdf.by_standard", "pdf.gs_repair"],
+        ),
+        (
+            "the password of the parent",
+            format!("/Ff 8192 {MK}"),
+            up("/FT /Tx /V <FEFF0041>"),
+            false,
+            with(fill, false),
+            &["pdf.by_standard"],
+        ),
+        (
+            "the bit of a password in a choice",
+            format!("/FT /Ch /T (f) /Ff 8192 {DA} /V (Abc)"),
+            None,
+            false,
+            with(shown, false),
+            &[],
         ),
         ("no /DA", own(MK), up(""), false, with(fill, false), &[]),
         (
@@ -1939,4 +2158,420 @@ fn a_widget_is_drawn_by_the_keys_of_its_field() {
             .collect();
         assert!(given.iter().eq(codes.iter()), "{name}: {given:?}");
     }
+}
+
+/// `/ToUnicode` is inverted once per font and run, its work and memory from the limits of the run.
+/// A map of 50,000 pieces under 100 widgets with 2,000 characters is drawn under the default
+/// limits, where a scan per lookup or an inversion per annotation passes them; under 5,000 items
+/// one growing range of 496 runs is drawn, and 15 of them, each at its own first two bytes, are a
+/// limit though the file holds 15 entries (a map of more than 2^20 codes, 16 such entries, does
+/// not load). Catches the map outside the budget or charged by its entries.
+#[test]
+fn a_tounicode_is_inverted_once_within_the_limits() {
+    let page = |entries: &str, values: &[String]| {
+        let map = format!(
+            "1 begincodespacerange <00000000> <FFFFFFFF> endcodespacerange {entries} endcmap"
+        );
+        let kids: String = (0..values.len())
+            .map(|i| format!("{} 0 R ", 10 + i))
+            .collect();
+        let widgets: Vec<_> = (values.iter().zip(10u32..))
+            .map(|(value, number)| {
+                let body = format!(
+                    "<< /Type /Annot /Subtype /Widget /FT /Tx /T (f) /DA (/F 12 Tf 0 g) \
+                     /V <FEFF{value}> /Rect [40 40 160 160] /F 4 >>"
+                );
+                (number, body.into_bytes())
+            })
+            .collect();
+        Page::new(b"", b"<< >>")
+            .size(200)
+            .page_extra(format!(" /Annots [{kids}]").as_bytes())
+            .catalog_extra(b" /AcroForm << /Fields [] /DR << /Font << /F 5 0 R >> >> >>")
+            .obj(
+                5,
+                b"<< /Type /Font /Subtype /Type0 /BaseFont /F /Encoding 8 0 R /ToUnicode 7 0 R \
+                  /DescendantFonts [6 0 R] >>",
+            )
+            .obj(
+                6,
+                b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /F /CIDSystemInfo \
+                  << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> >>",
+            )
+            .obj(7, &stream(b"", map.as_bytes()))
+            .obj(
+                8,
+                &stream(
+                    b"/Type /CMap /CMapName /C",
+                    b"1 begincodespacerange <00000000> <FFFFFFFF> endcodespacerange \
+                      1 begincidrange <00000000> <0000FFFF> 0 endcidrange endcmap",
+                ),
+            )
+            .objs(&widgets)
+            .bytes()
+    };
+    let run = |pdf: Vec<u8>, items: Option<usize>| {
+        let doc = Document::open(Bytes::from(pdf), &Limits::default()).expect("the file opens");
+        let mut options = Options::default();
+        if let Some(items) = items {
+            options.limits.items = items;
+        }
+        let mut interpreter = Interpreter::new(&doc, options).expect("interpreter").value;
+        interpreter.set_viewer_appearances(true);
+        let page = doc.page(1).expect("page 1").expect("page");
+        let mut sink = Operators::default();
+        let outcome = interpreter.run(&page, &mut sink)?;
+        assert!(!outcome.features.contains(&Feature::AnnotationSynth));
+        let shows = sink.0.iter().filter(|(name, _)| name == b"Tj").count();
+        Ok::<usize, ifpdf_model::Error>(shows)
+    };
+    let chars: String = (0..50_000)
+        .map(|i| format!("<{i:08X}> <{:04X}> ", 0x20 + i % 0xD000))
+        .collect();
+    let values: Vec<String> = (0..100)
+        .map(|w| {
+            (0..20)
+                .map(|i| format!("{:04X}", 0xB000 + 20 * w + i))
+                .collect()
+        })
+        .collect();
+    let shown = run(
+        page(&format!("50000 beginbfchar {chars} endbfchar"), &values),
+        None,
+    );
+    assert_eq!(shown.expect("the default limits"), 100);
+
+    let range = |count: u32| {
+        let entries: String = (0..count)
+            .map(|i| format!("<{i:04X}0000> <{i:04X}FFFF> <0080> "))
+            .collect();
+        page(
+            &format!("{count} beginbfrange {entries} endbfrange"),
+            &["0041".into()],
+        )
+    };
+    assert_eq!(run(range(1), Some(5_000)).expect("one entry"), 1);
+    let error = run(range(15), Some(5_000)).expect_err("7,440 runs");
+    assert_eq!(error.kind, ifpdf_model::ErrorKind::Limit);
+}
+
+/// The run of page 1 of `pdf` with the viewer appearances on under the limits `set` changes: the
+/// `Tj` operators run and the outcome.
+fn limited(
+    pdf: Vec<u8>,
+    set: impl Fn(&mut ifpdf_content::Limits),
+) -> Result<(usize, Outcome), ifpdf_model::Error> {
+    let doc = Document::open(Bytes::from(pdf), &Limits::default()).expect("the file opens");
+    let mut options = Options::default();
+    set(&mut options.limits);
+    let mut interpreter = Interpreter::new(&doc, options).expect("interpreter").value;
+    interpreter.set_viewer_appearances(true);
+    let page = doc.page(1).expect("page 1").expect("page");
+    let mut sink = Operators::default();
+    let outcome = interpreter.run(&page, &mut sink)?;
+    let shows = sink.0.iter().filter(|(name, _)| name == b"Tj").count();
+    Ok((shows, outcome))
+}
+
+/// A page of the annotations `bodies` (objects from 100 on), the catalog keys `catalog` and the
+/// objects `more`.
+fn annots_page(bodies: &[String], catalog: &str, more: &[(u32, Vec<u8>)]) -> Vec<u8> {
+    let kids: String = (0..bodies.len())
+        .map(|index| format!("{} 0 R ", 100 + index))
+        .collect();
+    let annots: Vec<_> = (bodies.iter().zip(100u32..))
+        .map(|(body, number)| {
+            let body = format!("<< /Type /Annot {body} /Rect [40 40 160 160] /F 4 >>");
+            (number, body.into_bytes())
+        })
+        .collect();
+    Page::new(b"", b"<< >>")
+        .size(200)
+        .page_extra(format!(" /Annots [{kids}]").as_bytes())
+        .catalog_extra(catalog.as_bytes())
+        .objs(more)
+        .objs(&annots)
+        .bytes()
+}
+
+/// The `/Differences` of the font of 50 marked fields, direct in a direct `/DR` or behind a
+/// reference, are parsed once per run and their items charged. Catches a font of a direct `/DR`
+/// read again for each text (200,000 items), and a parse outside the limits.
+///
+#[test]
+fn the_font_of_a_direct_dr_is_read_once() {
+    let names = "/A ".repeat(4_000);
+    let widget = "/Subtype /Widget /FT /Tx /T (f) /DA (/F 12 Tf 0 g) /V <FEFF0041>";
+    let page = |array: &str| {
+        let catalog = format!(
+            " /AcroForm << /Fields [] /DR << /Font << /F << /Type /Font /Subtype /Type1 /BaseFont \
+             /Helvetica /Encoding << /Differences {array} >> >> >> >> >>"
+        );
+        let more = (5, format!("[0 {names}]").into_bytes());
+        annots_page(&vec![widget.to_string(); 50], &catalog, &[more])
+    };
+    for array in [format!("[0 {names}]"), "5 0 R".into()] {
+        let run = |items: usize| limited(page(&array), |limits| limits.items = items);
+        let (shows, outcome) = run(20_000).expect("one parse");
+        assert_eq!(shows, 50);
+        assert!(!outcome.features.contains(&Feature::AnnotationSynth));
+        let error = run(4_000).expect_err("the items of the array");
+        assert_eq!(error.kind, ifpdf_model::ErrorKind::Limit);
+    }
+}
+
+/// The object of a Type 3 font whose "H" and "y" are the stream 6, with the `/FontBBox` `bbox`.
+fn type3_font(bbox: &str) -> String {
+    format!(
+        "<< /Type /Font /Subtype /Type3 /FontBBox [{bbox}] /FontMatrix [0.001 0 0 0.001 0 0] \
+         /CharProcs << /a 6 0 R >> /Encoding << /Differences [72 /a 121 /a] >> /FirstChar 72 \
+         /LastChar 72 /Widths [1000] /Resources << >> >>"
+    )
+}
+
+/// The glyph description that gives the height of a Type 3 font is read once per font, and its
+/// bytes, blanks too, are lexed ones, on every way out: at the operator, at the end of the data, at
+/// a string that does not end. Catches the description read again for each text (50 fields), and a
+/// scan outside the limits.
+#[test]
+fn the_glyph_of_a_type3_height_is_read_once_within_the_limits() {
+    const BLANKS: usize = 50_000;
+    let blanks = " ".repeat(BLANKS);
+    let page = |tail: &str| {
+        let widget = "/Subtype /Widget /FT /Tx /T (f) /DA (/F 12 Tf 0 g) /V (A)";
+        let catalog = " /AcroForm << /Fields [] /DR << /Font << /F 7 0 R >> >> >>";
+        let more = [
+            (6, stream(b"", format!("{blanks}{tail}").as_bytes())),
+            (7, type3_font("0 0 750 750").into_bytes()),
+        ];
+        annots_page(&vec![widget.to_string(); 50], catalog, &more)
+    };
+    for tail in ["1000 0 0 0 750 750 d1", "", "(open"] {
+        let run = |bytes: usize| limited(page(tail), |limits| limits.bytes = bytes as u64);
+        let (shows, _) = run(3 * BLANKS).expect("the two glyphs once");
+        assert_eq!(shows, 50, "{tail}");
+        let error = run(BLANKS).expect_err("the blanks of the second glyph");
+        assert_eq!(error.kind, ifpdf_model::ErrorKind::Limit, "{tail}");
+    }
+}
+
+/// A text of 2,000 lines in a Type 3 font whose height is of 300 digits. Above what the gauge of
+/// the other fonts answers it is not drawn; far below 1 each line step has 300 decimals, and the
+/// content counts in the limit of memory before it is written. Catches a content of a size no limit
+/// knows.
+#[test]
+fn the_content_of_a_type3_text_is_bounded() {
+    let zeros = "0".repeat(300);
+    let page = |bbox: &str| {
+        let lines = "A\\n".repeat(2_000);
+        let widget =
+            format!("/Subtype /Widget /FT /Tx /Ff 4096 /T (f) /DA (/F 12 Tf 0 g) /V ({lines})");
+        let catalog = " /AcroForm << /Fields [] /DR << /Font << /F 7 0 R >> >> >>";
+        let more = [(6, stream(b"", b"")), (7, type3_font(bbox).into_bytes())];
+        annots_page(&[widget], catalog, &more)
+    };
+    let run = |bbox: &str, held: usize| limited(page(bbox), |limits| limits.held = held);
+    // A height of 12,000 points, and one no number of the content could be written for.
+    for tall in ["1000000".to_string(), format!("1{zeros}")] {
+        let (shows, outcome) = run(&format!("0 0 1 {tall}"), 1 << 21).expect("refused");
+        assert_eq!(shows, 0);
+        assert!(outcome.features.contains(&Feature::AnnotationSynth));
+    }
+    let small = format!("0 0 1 0.{zeros}1");
+    let (shows, _) = run(&small, 1 << 21).expect("a content of 700,000 bytes");
+    assert_eq!(shows, 2_000);
+    let error = run(&small, 1 << 19).expect_err("the content");
+    assert_eq!(error.kind, ifpdf_model::ErrorKind::Limit);
+}
+
+/// What 50 annotations read again of one array or string of 2,000 items, or of one `/Parent` chain
+/// of 60 fields, is charged as it is read, and the numbers written, of 300 digits each, count in
+/// the memory. Catches work or memory that grows by the data of the file outside the limits.
+///
+#[test]
+fn what_own_appearances_share_is_charged_each_time() {
+    const M: usize = 2_000;
+    const N: usize = 50;
+    let text = "a".repeat(M);
+    let numbers = "1 ".repeat(M);
+    let field = "/Subtype /Widget /T (f) /DA (/Helv 12 Tf 0 g)";
+    let chain = |number: u32| match number {
+        64 => "<< /T (f) /FT /Tx /V (a) >>".to_string(),
+        _ => format!("<< /T (f) /Parent {} 0 R >>", number + 1),
+    };
+    let one = |body: String| vec![(5, body.into_bytes())];
+    let rows = [
+        (
+            "/C",
+            "/Subtype /Square /C 5 0 R".into(),
+            one(format!("[{numbers}]")),
+        ),
+        (
+            "/D",
+            "/Subtype /Square /C [1 0 0] /BS << /S /D /D 5 0 R >>".into(),
+            one(format!("[{numbers}]")),
+        ),
+        (
+            "/Vertices",
+            "/Subtype /Polygon /C [1 0 0] /Vertices 5 0 R".into(),
+            one(format!("[{numbers} /Name]")),
+        ),
+        (
+            "/InkList",
+            "/Subtype /Ink /C [1 0 0] /InkList 5 0 R".into(),
+            one(format!("[{}]", "[1 1 2 2]".repeat(M))),
+        ),
+        (
+            "/DA",
+            "/Subtype /FreeText /Contents (a) /DA 5 0 R".into(),
+            one(format!("({} 0 g)", " ".repeat(M))),
+        ),
+        (
+            "/Contents",
+            "/Subtype /FreeText /DA (0 g) /Contents 5 0 R".into(),
+            one(format!("({text})")),
+        ),
+        (
+            "/V of the parent",
+            format!("{field} /Parent 5 0 R"),
+            one(format!("<< /T (f) /FT /Tx /V ({text}) >>")),
+        ),
+        (
+            "the chain",
+            format!("{field} /FT /Tx /Parent 5 0 R"),
+            (5..505)
+                .map(|number| (number, chain(number).into_bytes()))
+                .collect(),
+        ),
+    ];
+    for (name, keys, more) in rows {
+        // The levels are fewer than the items, so the annotations are more.
+        let count = if name == "the chain" { 10 * N } else { N };
+        let page = annots_page(&vec![keys; count], "", &more);
+        let run = |items: usize| limited(page.clone(), |limits| limits.items = items);
+        run(2_000_000).expect(name);
+        // Its walks for `/V`, `/Q`, `/Ff` and the font of `/DA` are 61 levels each.
+        let limit = if name == "the chain" { 100_000 } else { 40_000 };
+        let error = run(limit).expect_err(name);
+        assert_eq!(error.kind, ifpdf_model::ErrorKind::Limit, "{name}");
+    }
+    let ink = "/Subtype /Ink /C [1 0 0] /InkList [5 0 R]".to_string();
+    let more = [
+        (5, format!("[{}]", "6 0 R ".repeat(M)).into_bytes()),
+        (6, format!("0.{}1", "0".repeat(300)).into_bytes()),
+    ];
+    let page = annots_page(&vec![ink; N], "", &more);
+    let run = |held: usize| limited(page.clone(), |limits| limits.held = held);
+    run(1 << 27).expect("30 MB of numbers, twice");
+    let error = run(1 << 24).expect_err("the numbers written");
+    assert_eq!(error.kind, ifpdf_model::ErrorKind::Limit);
+}
+
+/// The fill colour of each `Tj` and the stroke colour of each `S`: the operator, the family of the
+/// space and the components.
+#[derive(Default)]
+struct Colours(Vec<(&'static str, &'static str, Vec<f64>)>);
+
+impl Sink for Colours {
+    fn omitted(&mut self, _: ifpdf_content::Omitted) {}
+    fn operator(&mut self, op: &Operator<'_>) -> Flow {
+        let (name, color) = match op.name {
+            b"Tj" => ("Tj", &op.state.fill),
+            b"S" => ("S", &op.state.stroke),
+            _ => return Flow::Continue,
+        };
+        self.0
+            .push((name, color.space.family(), color.components.to_vec()));
+        Flow::Continue
+    }
+}
+
+/// A named space of a `/DA` is that of `/ColorSpace` where the font is looked up, the fill of the
+/// text and the strokes of the border of a `FreeText`; without `scn` in its initial colour (ISO
+/// 32000-2 Table 73). A name not found, a `/Pattern` space and another number of components leave
+/// the annotation out with its record. Catches a space looked up in one of the places only, the
+/// border left black, and a colour drawn for a space that is not there.
+///
+#[test]
+fn a_named_space_of_a_da_colours_the_text_and_the_lines() {
+    const SEP: &str = "[/Separation /Spot /DeviceCMYK << /FunctionType 2 /Domain [0 1] \
+                       /C0 [0 0 0 0] /C1 [0 1 0 0] /N 1 >>]";
+    let free =
+        |da: &str| format!("/Subtype /FreeText /Border [0 0 2] /Contents (H) /DA (/H 20 Tf {da})");
+    let widget = |da: &str| format!("/Subtype /Widget /FT /Tx /T (f) /V (H) /DA (/H 20 Tf {da})");
+    let spaces = format!("/ColorSpace << /S {SEP} /P /Pattern >>");
+    let form = format!(" /AcroForm << /Fields [] /DR << {spaces} >> >>");
+    let own = format!(" /DR << {spaces} >>");
+    let spot = |value: f64| ("Separation", vec![value]);
+    let run = |keys: String, catalog: &str| {
+        let mut sink = Colours::default();
+        let outcome = viewer_run(
+            annots_page(&[keys], catalog, &[]),
+            Force::default(),
+            &mut sink,
+        );
+        let left = outcome.features.contains(&Feature::AnnotationSynth);
+        (
+            sink.0,
+            outcome.features.contains(&Feature::Separation),
+            left,
+        )
+    };
+    for (name, keys, catalog, lines, (family, values)) in [
+        ("/DR", free("/S cs 0.5 scn"), form.as_str(), true, spot(0.5)),
+        ("own", free("/S cs 0.5 scn") + &own, "", true, spot(0.5)),
+        ("initial", free("0 g /S cs"), &form, true, spot(1.0)),
+        ("widget", widget("/S cs 1 sc"), &form, false, spot(1.0)),
+        (
+            "own widget",
+            widget("/S cs 1 sc") + &own,
+            "",
+            false,
+            spot(1.0),
+        ),
+        (
+            "a later k",
+            free("/S cs 1 scn 0 1 0 0 k"),
+            "",
+            true,
+            ("DeviceCMYK", vec![0.0, 1.0, 0.0, 0.0]),
+        ),
+    ] {
+        let mut want = vec![("Tj", family, values.clone())];
+        if lines {
+            want.insert(0, ("S", family, values));
+        }
+        let spot = family == "Separation";
+        assert_eq!(run(keys, catalog), (want, spot, false), "{name}");
+    }
+    for (name, da) in [
+        ("no such name", "/Nope cs 1 scn"),
+        ("the space /Pattern", "/P cs"),
+        ("/Pattern", "/Pattern cs"),
+        // `ft_da_devicen`: a family is no space by its name alone (ISO 32000-2 Table 73).
+        ("/DeviceN", "/DeviceN cs 1 sc"),
+        ("two components", "/S cs 1 1 scn"),
+    ] {
+        for keys in [free(da), widget(da)] {
+            assert_eq!(run(keys, &form), (Vec::new(), false, true), "{name}");
+        }
+    }
+}
+
+/// 50 widgets in one colour space of 100,000 bytes and one font of as many, both direct in the
+/// direct `/DR`, are drawn from one parse of each. Catches a render that holds a copy of either
+/// for each annotation (5 MB).
+#[test]
+fn a_render_holds_no_copy_of_the_resources_of_a_direct_dr() {
+    const LONG: usize = 100_000;
+    let long = "a".repeat(LONG);
+    let widget = "/Subtype /Widget /FT /Tx /T (f) /DA (/F 12 Tf /S cs 1 sc) /V (A)";
+    let catalog = format!(
+        " /AcroForm << /Fields [] /DR << /ColorSpace << /S [/Indexed /DeviceRGB 255 ({long})] >> \
+         /Font << /F << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Long ({long}) >> >> >> >>"
+    );
+    let page = annots_page(&vec![widget.to_string(); 50], &catalog, &[]);
+    let (shows, outcome) = limited(page, |limits| limits.held = 10 * LONG).expect("drawn");
+    assert_eq!(shows, 50);
+    assert!(!outcome.features.contains(&Feature::AnnotationSynth));
 }

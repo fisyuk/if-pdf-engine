@@ -1,4 +1,4 @@
-# A9 S1-16: sha256 выходов separate на синтетике S1-14 и синтетике цвета S1-15. Пересчёт — PDFE_SEPARATE_REGEN=1 на macOS.
+# Пересчёт — PDFE_SEPARATE_REGEN=1 на macOS.
 A01	tiff	8	p1(Cyan).tif	59413b16aa52f1d3aaf73d6995706d885800159e20b02962a44465ccaf4d976d
 A01	tiff	8	p1(Magenta).tif	59413b16aa52f1d3aaf73d6995706d885800159e20b02962a44465ccaf4d976d
 A01	tiff	8	p1(Yellow).tif	59413b16aa52f1d3aaf73d6995706d885800159e20b02962a44465ccaf4d976d

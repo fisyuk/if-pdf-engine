@@ -1,5 +1,5 @@
-//! Editing the dictionaries (brief S1-58, P1, step 4; T1, T3, T5–T7): the font, the descriptor (in
-//! place, a copy or a new one by the formulas of S1-27), `ToUnicode`.
+//! Editing the dictionaries (T1, T3, T5–T7): the font, the descriptor (in place), `ToUnicode`.
+//!
 
 use std::collections::BTreeMap;
 
@@ -204,8 +204,8 @@ pub(crate) fn gid_map(map: &BTreeMap<u32, u16>) -> Vec<u8> {
 /// The `CIDSet` stream (§9.8.2, Table 122; the high bit of the first byte — CID 0): all CIDs 0…N, N
 /// — the largest CID of the `CIDToGIDMap`. ISO 19005-2 §6.2.11.4.2: `CIDSet` lists all the CIDs
 /// present in the program; through `CIDToGIDMap` each CID 0…N leads to a glyph (unused ones — to
-/// GID 0). The veraPDF 1.30.4 measurement — `measurements.md`, 'Part 2, `CIDSet` and veraPDF'
-/// (coordinator ruling 2026-12-05, item 2).
+/// GID 0).
+///
 pub(crate) fn cid_set(map: &BTreeMap<u32, u16>) -> Vec<u8> {
     let last = last_cid(map);
     let mut out = vec![0xFFu8; last / 8 + 1];

@@ -372,6 +372,47 @@ are the window's. A limit that counts painted work (such as `pixels` or `work`),
 reached only by an object the window leaves out (building its clip, decoding its image), may let
 a window pass where the whole page is refused.
 
+The memory of a window follows its size in pixels, not the resolution: for one content the
+peak at 4608 ppi (`Spent::memory`, and the heap that a render allocates) is in the tests at
+most twice the peak at 72 ppi for a window of as many pixels, and 2 MiB more. Clips, paths,
+text and the regions of patterns are built in the rows of the window; what the rows past it
+tell is read a block at a time. Outside this rule:
+
+- what `Options::kept` keeps, which has a bound of its own;
+- a window of half the page's rows or more, which cuts nothing: the page is then at most
+  twice the window;
+- a clip nested in more than eight others, each taller than a block of 256 rows and none a
+  rectangle;
+- a clip taller than a block that is no rectangle, where a Type 3 glyph with `d1` is painted
+  under it: built in the glyph's rows if the glyph meets the window, and whole if it misses the
+  window but a later object may depend on it (it is painted with a pattern, or it may be the first
+  object with overprint, the first use of a soft mask in the gs mode, or a part of a text object
+  that is composed as one group with CompatibleOverprint), and in a rough render
+  (`Options::rough_window`);
+- the cell of a tiling pattern drawn once as a sample: up to 8 MiB
+  (`Limits::tile_raster`) and its bookkeeping for each thread;
+- the region that a tiling pattern paints, built whole whatever the cell: under a soft mask in
+  the gs mode (`Options::gs_mode`), inside a Type 3 glyph with `d1`, and inside a text object that
+  is composed as one group with CompatibleOverprint;
+- the same region where the cell may turn overprint on and no object before it did;
+- the same region where the cell is taller than a block and the window: with more than 64 tiles
+  in the window, or where the rows of overlapping glyphs in the window fill the columns of the
+  region's box;
+- the same region in the rows of the window and of one tile on each side of it, where such a cell
+  has a lattice that is turned or skewed, or paints the stroke of a path that one operator fills
+  and strokes under a soft mask; in the rows of one tile, where such a cell sets a clip or paints a
+  shading with a `/BBox`;
+- glyph outlines stroked or filled with a shading (text rendering modes 1, 2, 5 and 6) in a rough
+  render;
+- a stencil image turned by other than right angles or skewed, painted with such a tall cell or
+  with a shading that has a `/BBox`;
+- such a stencil painted with a shading or tiling pattern under a clip taller than a block that is
+  no rectangle.
+
+Clips and regions built whole take memory in proportion to the rows of the object: 171 MB at
+4608 ppi for a clip or region of 36 bars over a page of 8 inches in the tests, all of it in
+`Spent::memory` and under `Limits::memory`.
+
 Anti-aliasing: the preview with k > 1 renders at k times the resolution and averages
 k × k blocks. A window is given on the output grid, and the preview renders the
 matching window of the k-times raster with the shift the whole page has, so tiles of the
@@ -439,7 +480,11 @@ tile. An object whose box misses the tile (widened by a small margin and cut by 
 in most cases left out: it gives no warning and no omitted-object record, and an image that
 misses the tile is not decoded. It is still processed, with its records, inside a tiling pattern
 cell or a Type 3 glyph, when painted with a pattern, as Type 3 text, and under some transparency
-and overprint states. The command line makes no window:
+and overprint states. One paint with a pattern is left out: a fill of a path, without a stroke,
+by an axial or radial shading, where its graphics state and its dictionary prove that it has
+nothing to report. The proof leaves aside the `pdf.by_standard` warning of a stitching function
+met exactly on a value of `/Bounds`, which then does not arise
+([Objects left out](omitted.md#the-contract)). The command line makes no window:
 `-c "<</PageOffset [x y]>> setpagedevice" -f` gives a translated page on its canvas, as
 Ghostscript does ([Ghostscript compatibility](compatibility.md#matches)).
 

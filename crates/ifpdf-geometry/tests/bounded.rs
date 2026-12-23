@@ -1,5 +1,5 @@
-//! T7 `bounded` (brief S1-253): one test per code path of the bounds of `PageGeometry::new`,
-//! `ink`, `edges` and `piece_info`.
+//! T7 `bounded`: one test per code path of the bounds of `PageGeometry::new`, `ink`, `edges`
+//! and `piece_info`.
 mod support;
 
 use ifpdf_geometry::{
@@ -155,8 +155,8 @@ fn query_regions_and_budget() {
     let answer = ask(&geometry, &query).expect("edges");
     assert!(matches!(answer, Answer::Done { .. }), "{answer:?}");
     assert!(answer.work() > 1, "the page's work {}", answer.work());
-    // Diff review B2: the stroker's dash pieces outside the query are charged. Ten lines of
-    // `[0.001 0.001]` across the page, a small circle at their start, the default budget.
+    // The stroker's dash pieces outside the query are charged. Ten lines of `[0.001 0.001]`
+    // across the page, a small circle at their start, the default budget.
     let content: String = (0..10)
         .map(|k| {
             let y = 100.0 + 0.6 * f64::from(k);
@@ -172,8 +172,8 @@ fn query_regions_and_budget() {
     query.tolerance = 0.05;
     let answer = ask(&fine, &query).expect("edges");
     assert!(matches!(answer, Answer::GaveUp { .. }), "{answer:?}");
-    // Diff review B3: the flattening stops at the budget left. 2 000 closed cubics through the
-    // circle's centre with control points 70 000 pt away, each about 1 800 steps near it.
+    // The flattening stops at the budget left. 2 000 closed cubics through the circle's centre
+    // with control points 70 000 pt away, each about 1 800 steps near it.
     let mut content = String::from("q 1 0 0 1 200 150 cm\n");
     content.push_str(&"0 0 m 70000 70000 -70000 70000 0 0 c h\n".repeat(2_000));
     content.push_str("f Q\n");
@@ -189,8 +189,8 @@ fn query_regions_and_budget() {
         "the work {}",
         answer.work()
     );
-    // Diff review B5: a stroke whose matrix to the stroker passes single precision (a CTM of
-    // 10^40) and a `Tr 1` text under a singular CTM give no outline, with one warning.
+    // A stroke whose matrix to the stroker passes single precision (a CTM of 10^40) and a
+    // `Tr 1` text under a singular CTM give no outline, with one warning.
     let content = "q 1e20 0 0 1e20 0 0 cm 1e20 0 0 1e20 0 0 cm 1e-37 w /CX CS 1 SCN \
                    0 0 m 2e-38 2e-38 l S Q \
                    q 1 0 0 0 0 100 cm BT 1 Tr /F 24 Tf /CX CS 1 SCN (A) Tj ET Q";
@@ -204,8 +204,8 @@ fn query_regions_and_budget() {
         "{:?}",
         answer.warnings()
     );
-    // Diff review B6: the index's candidates are work. 10 000 small fills in the grid cell of a
-    // small circle, none within its box, against a budget of 1 000.
+    // The index's candidates are work. 10 000 small fills in the grid cell of a small circle,
+    // none within its box, against a budget of 1 000.
     let content = format!("/CX cs 1 scn\n{}", "5 4 0.01 0.01 re f\n".repeat(10_000));
     let crowd = walk(&with_content(&content), &Options::default()).expect("a walk");
     let mut query = Query::default();
@@ -265,9 +265,9 @@ fn bumps(y: f64) -> String {
     out
 }
 
-/// U1 (brief S1-260): at its own work `W` a query is `Done` with the hits of no budget; at
-/// `W - 1` it gives up with no hit and `work <= W - 1`; on a page of every case, a budget below
-/// the work gives `work <= budget` and a prefix of the hits.
+/// At its own work `W` a query is `Done` with the hits of no budget; at `W - 1` it gives up
+/// with no hit and `work <= W - 1`; on a page of every case, a budget below the work gives
+/// `work <= budget` and a prefix of the hits.
 #[test]
 fn budget_bounds_are_exact() {
     let clip = circle(160.0, 60.0, 30.0);
@@ -301,8 +301,8 @@ fn budget_bounds_are_exact() {
             &both[..1],
         ),
         (
-            // Text filled under a text clip has no bounds from the walk (`For QUEUE`): its glyph
-            // unions under a path clip.
+            // Text filled under a text clip has no bounds from the walk: its glyph unions under
+            // a path clip.
             "text under a path clip",
             format!("q {glyph_clip} W n BT /F 24 Tf /CX cs 1 scn 220 40 Td (Hi) Tj ET Q"),
             Region::Page,
@@ -490,7 +490,7 @@ fn far_geometry_is_cut_to_the_working_box() {
     assert_eq!(geometry.objects().len(), 1);
     assert!(codes(geometry.warnings()).contains(&"geometry.content"));
     assert!(exponent_read(geometry.warnings()));
-    // Diff review A5: a stroke at a point whose CTM (entries 10^180) overflows the reach: dropped.
+    // A stroke at a point whose CTM (entries 10^180) overflows the reach: dropped.
     let content = format!(
         "q {} /CX CS 1 SCN 0 0 m 0 0 l S Q /CX cs 1 scn 10 10 5 5 re f",
         "1e15 0 0 1e15 0 0 cm ".repeat(12)
@@ -523,8 +523,8 @@ fn far_geometry_is_cut_to_the_working_box() {
             [105.0, 110.0],
         ],
     );
-    // Diff review A8: the same cubic in a form of /PieceInfo, flattened with no working box,
-    // takes 2^20 steps: one `geometry.tolerance` warning for the call.
+    // The same cubic in a form of /PieceInfo, flattened with no working box, takes 2^20
+    // steps: one `geometry.tolerance` warning for the call.
     let far = "105 95 m 105 1000000000000 115 1000000000000 115 95 c S";
     let doc = open(&[
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),

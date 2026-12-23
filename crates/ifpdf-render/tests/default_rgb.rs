@@ -1,8 +1,8 @@
-//! A2 S1-34, R10: `/DefaultRGB` without gs (brief S1-34, A2). The own render of a page with
-//! `/DefaultRGB` is byte-for-byte equal to the own render of a twin where the default space is
-//! written explicitly (`/X cs … scn`, `/ColorSpace /X`); where gs takes another (the Sh0.6
-//! measurement, `docs/tasks/S1-34/measurements.md`) — the count `Spent::default_gs_differs`,
+//! `/DefaultRGB` without gs. The own render of a page with `/DefaultRGB` is byte-for-byte
+//! equal to the own render of a twin where the default space is written explicitly (`/X cs …
+//! scn`, `/ColorSpace /X`); where gs takes another — the count `Spent::default_gs_differs`,
 //! `pdf.by_standard`, and the gs mode is equal to the own render of the twin by the gs rule.
+//!
 //!
 //! The default space is a DeviceN of 3 colourants with the alternate DeviceCMYK and a zero
 //! function: whose space is taken is seen by the plates (page — PA…PC, form — FA…FC, glyph —
@@ -479,10 +479,10 @@ fn noted_once(name: &str, notes: &[(&'static str, String)]) {
 
 #[test]
 fn broken_default_drawn_as_without() {
-    // An invalid `/DefaultRGB` is broken input that only informs (ISO 32000-2 §8.6.5.6; brief
-    // S1-252, D2, D5): drawn as without it, DeviceRGB stays, with one `pdf.content` note on entry
-    // into the stream; gs draws as without it and complains (Sh0.9 of S1-34; S1-252-P3e measure
-    // `p3e_default`). Catches the refusal kept, the default applied, the note missing.
+    // An invalid `/DefaultRGB` is broken input that only informs (ISO 32000-2 §8.6.5.6): drawn as
+    // without it, DeviceRGB stays, with one `pdf.content` note on entry into the stream; gs draws
+    // as without it and complains. Catches the refusal kept, the default applied, the note
+    // missing.
     let paint = format!("0 0 0 1 k 10 10 50 50 re f {C} rg 40 40 50 50 re f");
     let more = "/XObject << /F 20 0 R >>";
     for (name, value) in [
@@ -497,8 +497,8 @@ fn broken_default_drawn_as_without() {
         ("dn4", "[/DeviceN [/QA /QB /QC /QD] /DeviceCMYK 65 0 R]"),
     ] {
         let own = format!("/ColorSpace << /DefaultRGB {value} >>");
-        // The page, the form's own resources, and the page group `/CS /DeviceRGB` (diff review
-        // S1): choosing its space before entering the page does not silence the note on entry.
+        // The page, the form's own resources, and the page group `/CS /DeviceRGB`: choosing
+        // its space before entering the page does not silence the note on entry.
         let group = "/Group << /S /Transparency /CS /DeviceRGB >>";
         for (place, bytes, twin) in [
             ("page", page(&own, &paint, &[]), page("", &paint, &[])),
@@ -544,8 +544,8 @@ fn broken_default_drawn_as_without() {
         "glyph: no pdf.content"
     );
     // A Type 3 font and a form with the shared `/Resources` 40 (one context): a glyph with RGB
-    // painting is drawn before the form call — the note on entering the form is not silenced
-    // (diff review S1).
+    // painting is drawn before the form call — the note on entering the form is not silenced.
+    //
     let font = |extra: &str| {
         format!(
             "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 \
@@ -600,8 +600,8 @@ fn defaults_registered_on_entry() {
         ),
         "glyph"
     );
-    // An invalid Separation in the Type 3 glyph resources and RGB painting in the glyph (diff
-    // review Zh1): gs does not look at the glyph resources — no plate SX.
+    // An invalid Separation in the Type 3 glyph resources and RGB painting in the glyph: gs
+    // does not look at the glyph resources — no plate SX.
     assert!(
         !has(
             &type3_page(
@@ -641,11 +641,11 @@ fn device_notes(bytes: &[u8], key: &str, device: &str) -> usize {
 #[test]
 fn device_default_noted_once_per_context() {
     // `/DefaultRGB /DeviceRGB` and `/DefaultCMYK /DeviceCMYK` are allowed (ISO 32000-2 §8.6.5.6),
-    // gs complains on entering the stream and draws as without them (the Sh0.9 measurement of
-    // S1-34; S1-49 §5): we draw the same, with `pdf.content` (the interpretation of 2026-11-27 on
-    // 'outside the structure'; diff review S1-34 M1) — one per context, and no painting in this
-    // space. On `/DefaultGray /DeviceGray` gs is silent (S1-49 §5) — no entry (brief S1-49, checks
-    // A2; diff review of part 2, Zh3).
+    // gs complains on entering the stream and draws as without them: we draw the same, with
+    // `pdf.content` (the interpretation of 2026-11-27 on 'outside the structure') — one per
+    // context, and no painting in this space. On `/DefaultGray /DeviceGray` gs is silent — no
+    // entry.
+    //
     for (key, device, fill, other, want) in [
         (
             "DefaultRGB",
@@ -714,9 +714,9 @@ fn device_default_noted_once_per_context() {
 
 #[test]
 fn indexed_range_note_names_default() {
-    // Indexed with a DeviceRGB base at an ICCBased `/DefaultRGB` with a `/Range` other than [0 1]
-    // (diff review M4): the base is a replacement (§8.6.5.6); the warning about the base's `/Range`
-    // names `/DefaultRGB` too, not only an ICCBased, which the file's Indexed does not have.
+    // Indexed with a DeviceRGB base at an ICCBased `/DefaultRGB` with a `/Range` other than [0 1]:
+    // the base is a replacement (§8.6.5.6); the warning about the base's `/Range` names
+    // `/DefaultRGB` too, not only an ICCBased, which the file's Indexed does not have.
     let bytes = page_bytes(
         "/ColorSpace << /DefaultRGB [/ICCBased 14 0 R] /I [/Indexed /DeviceRGB 1 <000000 \
          FF8040>] >>",
@@ -740,10 +740,10 @@ fn indexed_range_note_names_default() {
 #[test]
 fn form_group_counts_by_callers_default() {
     // The group `/CS /DeviceRGB` of the form F2 (21, without `/Resources`) called from F1 (20, own
-    // `/Resources` without `/DefaultRGB`), on a page with an ICCBased `/DefaultRGB` (diff review
-    // Zh2): by the standard — the caller F1's `/DefaultRGB` (none, DeviceRGB), gs — the page's by
-    // the chain. Inside F2 only CMYK: the divergence is from the group. A count and
-    // `pdf.by_standard`; in the gs mode — none.
+    // `/Resources` without `/DefaultRGB`), on a page with an ICCBased `/DefaultRGB`: by the
+    // standard — the caller F1's `/DefaultRGB` (none, DeviceRGB), gs — the page's by the chain.
+    // Inside F2 only CMYK: the divergence is from the group. A count and `pdf.by_standard`; in the
+    // gs mode — none.
     let k = "0 0 0 1 k 10 10 50 50 re f";
     let bytes = page_bytes(
         "/ColorSpace << /DefaultRGB [/ICCBased 14 0 R] >> /XObject << /F1 20 0 R >>",
@@ -805,7 +805,7 @@ fn image(space: &str, extra: &str) -> (u32, Vec<u8>) {
 fn range_default_clamps_and_keeps_rgb_decode() {
     // An ICCBased with `/Range [0 0.5 …]` as `/DefaultRGB`: the value is clamped into its range
     // (§8.6.5.6), the image `/DeviceRGB` has the default `/Decode` of DeviceRGB [0 1] (Table 90),
-    // not the replacement's `/Range` (brief R10, 'Values').
+    // not the replacement's `/Range`.
     let range = icc("/Range [0 0.5 0 0.5 0 0.5]");
     let dflt = "/ColorSpace << /DefaultRGB [/ICCBased 14 0 R] >>";
     let x = "/ColorSpace << /X [/ICCBased 14 0 R] >>";
@@ -884,11 +884,11 @@ fn image_of(space: &str, extra: &str, data: &[u8]) -> (u32, Vec<u8>) {
 
 #[test]
 fn range_default_keeps_gray_cmyk_decode() {
-    // Brief S1-49, part 2 (coordinator's decision 3, 'the end of step 1'): for an image
-    // `/DeviceGray` and `/DeviceCMYK` replaced by an ICCBased `/DefaultGray` and `/DefaultCMYK`
-    // with a `/Range` other than [0 1] (ISO 32000-2 §8.6.5.6), the default `/Decode` is that of the
-    // Device spaces, [0 1] (Table 90), not the replacement's `/Range`; an XObject and an inline one
-    // (`BI`). The data are printable bytes (the page content is text).
+    // For an image `/DeviceGray` and `/DeviceCMYK` replaced by an ICCBased `/DefaultGray` and
+    // `/DefaultCMYK` with a `/Range` other than [0 1] (ISO 32000-2 §8.6.5.6), the default `/Decode`
+    // is that of the Device spaces, [0 1] (Table 90), not the replacement's `/Range`; an XObject
+    // and an inline one (`BI`). The data are printable bytes (the page content is text).
+    //
     for (key, device, short, n, profile, data) in [
         (
             "DefaultGray",
@@ -1070,8 +1070,8 @@ fn no_second_substitution_inside_default() {
 fn outer_device_n_in_soft_mask_and_spot_alternate() {
     // A page DeviceN in a soft mask group (without its own `/Resources`): substituted as a default
     // of the mask's own stream (ISO 32000-2 §8.6.5.6, §11.6.5.1), so the page equals the same
-    // DeviceN given in the mask group explicitly, with the note (gs's luminosity differs, Sh0.9;
-    // brief S1-280 P1, S1).
+    // DeviceN given in the mask group explicitly, with the note (gs's luminosity differs, Sh0.9).
+    //
     let (own, notes) = drawn(
         "mask",
         &smask_page(
@@ -1157,10 +1157,10 @@ fn jpx_colr16_keeps_device_rgb() {
 
 #[test]
 fn default_gray_cmyk_drawn() {
-    // Brief S1-49, part 2: a Separation `/DefaultGray` and a DeviceN `/DefaultCMYK` are drawn
-    // (before — 'R5+: default_space (DefaultGray/DefaultCMYK: K → CMYK)'): the gray value — the
-    // tint PA, CMYK — the colourants PA…PD (the alternate is zeros: the equivalent does not
-    // interfere).
+    // A Separation `/DefaultGray` and a DeviceN `/DefaultCMYK` are drawn (before — 'R5+:
+    // default_space (DefaultGray/DefaultCMYK: K → CMYK)'): the gray value — the tint PA, CMYK —
+    // the colourants PA…PD (the alternate is zeros: the equivalent does not interfere).
+    //
     for key in ["DefaultGray", "DefaultCMYK"] {
         let content = if key == "DefaultGray" {
             "0.5 g 10 10 50 50 re f"

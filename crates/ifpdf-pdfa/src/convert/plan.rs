@@ -1,6 +1,6 @@
-//! The plan of `convert` (S1-60 design, Principle (z) step 2, P4a step 1): refusals at any policy,
-//! the class of every violation and `unchecked` rule of R0 under the policy, and claimability of R1
-//! (Principle (e)).
+//! The plan of `convert`: refusals at any policy, the class of every violation and `unchecked` rule
+//! of R0 under the policy, and claimability of R1 (Principle (e)).
+//!
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use ifpdf_conform::{Error, Finding, Level, Limits, Note, Report, RuleSet, Scope, Strength};
@@ -12,7 +12,7 @@ use super::xmp::{self, State};
 use super::{CANNOT_CONFORM, KEPT, OTHER_CLAIM, PdfaTarget, Policy, SIGNED, VERSION};
 use crate::rules::{Class, Entry as Row, Field};
 
-/// Byte rules a rewrite by value fixes (rows 4, 5, 8; S1-60 design, P4a step 2, last item).
+/// Byte rules a rewrite by value fixes (rows 4, 5, 8).
 const BYTES: [&str; 5] = ["6.1.6-1", "6.1.6-2", "6.1.7.1-1", "6.1.7.1-2", "6.1.9-1"];
 const BYTES_ONE: [&str; 5] = ["6.1.6-1", "6.1.6-2", "6.1.7-1", "6.1.7-2", "6.1.8-1"];
 /// Packet rules a packet written anew fixes (row 44).
@@ -42,7 +42,7 @@ fn actions(one: bool) -> [&'static str; 2] {
         ["6.5.1-1", "6.5.1-2"]
     }
 }
-/// Part 1 `/Info` ↔ XMP (row 46, S1-60 T18).
+/// Part 1 `/Info` ↔ XMP.
 const INFO_ONE: &str = "6.7.3-";
 
 /// A violation or an `unchecked` rule the plan cannot fix.
@@ -118,8 +118,8 @@ fn local(id: &str) -> &str {
     id.split_once(':').map_or(id, |(_, rest)| rest)
 }
 
-/// Refusals at any policy, before any edit: PDF 2.0 (S1-60 T5), a signed file (T16), a PDF/X claim
-/// (T26).
+/// Refusals at any policy, before any edit: PDF 2.0, a signed file (T16), a PDF/X claim (T26).
+///
 pub(crate) fn refusals(doc: &Document, limits: &Limits) -> Result<(), Error> {
     let header = doc.store().header();
     let version = doc.catalog().get(b"Version");
@@ -151,9 +151,9 @@ pub(crate) fn refusals(doc: &Document, limits: &Limits) -> Result<(), Error> {
     Ok(())
 }
 
-/// The refusal of a signed file (S1-60 T16), at any policy and before any edit: also for an input
-/// that already conforms and claims the part, which `convert` would leave unchanged and `write`
-/// would then write in full.
+/// The refusal of a signed file, at any policy and before any edit: also for an input that
+/// already conforms and claims the part, which `convert` would leave unchanged and `write` would
+/// then write in full.
 pub(crate) fn signed(doc: &Document) -> Result<(), Error> {
     match ifpdf_model::sign::signed(ifpdf_model::sign::Source::of(doc)) {
         Ok(false) => Ok(()),
@@ -168,8 +168,8 @@ pub(crate) fn signed(doc: &Document) -> Result<(), Error> {
     }
 }
 
-/// Live body of `id` in the newest revision whose span holds `span` (S1-60 design, P4a step 2, last
-/// item); a member of `/ObjStm` is written anew by the writer anyway.
+/// Live body of `id` in the newest revision whose span holds `span`; a member of `/ObjStm` is
+/// written anew by the writer anyway.
 fn live(doc: &Document, id: ObjId, span: Option<&std::ops::Range<usize>>) -> bool {
     let Some(file) = doc.store().file() else {
         return false;
@@ -516,7 +516,7 @@ pub(crate) fn plan(
                 plan.reconcile = true;
             }
             // Other `Fix` steps, removals and fields land later (P4b, P5): class `Cannot` until
-            // then (S1-60 design, P4a/P4b).
+            // then.
             _ => plan.cannot.push(Item {
                 rule: finding.rule,
                 object,
@@ -726,10 +726,10 @@ fn packet_id(number: u8) -> &'static str {
     }
 }
 
-/// What keeps R1 from the claim (S1-60 design, Principle (e)): an error finding or an `unchecked`
-/// `Shall` rule, except rules the write closes (class `Writer`), the identification rules the claim
-/// closes (class `Claim`), and byte findings on bodies the write does not copy: not live, or
-/// rewritten by value.
+/// What keeps R1 from the claim: an error finding or an `unchecked` `Shall` rule, except rules the
+/// write closes (class `Writer`), the identification rules the claim closes (class `Claim`), and
+/// byte findings on bodies the write does not copy: not live, or rewritten by value.
+///
 pub(crate) fn blockers(doc: &Document, after: &Report, number: u8) -> Vec<Item> {
     let rows = rows();
     let bytes_rules = if number == 1 { BYTES_ONE } else { BYTES };

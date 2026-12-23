@@ -1,9 +1,9 @@
-//! Diff review of S1-12, findings 1–11, and its re-check, N1–N8: memory by object (a shared object
-//! is one `Arc` of the parsed), the operand stack weight, the repeat of `W`, segments per run, name
-//! misses, lookup among the callers, the limit of what is held, shared filters, spaces of inline
-//! images, deferred Type 3 shows, dashes in `q` stacks. Each test checks a relation (two paths to
-//! one object: one `Arc`; the limit boundary: `Ok`, one more `Limit`) and fails at the rollback of
-//! its fix (the rollbacks are in `result.md`).
+//! Memory by object (a shared object is one `Arc` of the parsed), the operand stack weight, the
+//! repeat of `W`, segments per run, name misses, lookup among the callers, the limit of what is
+//! held, shared filters, spaces of inline images, deferred Type 3 shows, dashes in `q` stacks. Each
+//! test checks a relation (two paths to one object: one `Arc`; the limit boundary: `Ok`, one more
+//! `Limit`) and fails at the rollback of its fix.
+//!
 mod common;
 
 use std::sync::Arc;

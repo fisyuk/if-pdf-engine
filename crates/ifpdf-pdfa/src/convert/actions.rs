@@ -1,16 +1,16 @@
-//! Actions of a type ISO 32000-1 does not define are removed (S1-60 T23, row 42). The `check`
-//! judges actions by the ISO 19005 list, so such an action is no finding; a reader of ISO 32000-1
-//! does not perform it, so removing it changes nothing a reader does, and validators with a list of
-//! allowed types accept the output. The step runs on every converted file, without a finding.
+//! Actions of a type ISO 32000-1 does not define are removed. The `check` judges actions by the ISO
+//! 19005 list, so such an action is no finding; a reader of ISO 32000-1 does not perform it, so
+//! removing it changes nothing a reader does, and validators with a list of allowed types accept
+//! the output. The step runs on every converted file, without a finding.
 //!
-//! Places (S1-60 T21, as `checks::objects` reads them): the catalog `/OpenAction` and `/AA`, page
-//! `/AA`, annotation `/A` and `/AA`, form field `/AA`, outline item `/A`, and the `/Next` chains
-//! under them. An action removed from a chain hands its `/Next` on: a holder key gets the tail
-//! (none — the key is removed), a `/Next` array splices it. A tail of several actions at a holder
-//! key stays with its action (a key holds one action). Types ISO 19005 bans (`SetState`, `NOP`
-//! among them) and named actions outside its four are removed the same way under `Remove` only,
-//! when R0 finds one (class `Remove`, row 42; part 1 6.6.1-1, -2; parts 2/3 6.5.1-1, -2): the lists
-//! are those of `checks::objects`.
+//! Places: the catalog `/OpenAction` and `/AA`, page `/AA`, annotation `/A` and `/AA`, form field
+//! `/AA`, outline item `/A`, and the `/Next` chains under them. An action removed from a chain
+//! hands its `/Next` on: a holder key gets the tail (none — the key is removed), a `/Next` array
+//! splices it. A tail of several actions at a holder key stays with its action (a key holds one
+//! action). Types ISO 19005 bans (`SetState`, `NOP` among them) and named actions outside its four
+//! are removed the same way under `Remove` only, when R0 finds one (class `Remove`, row 42; part 1
+//! 6.6.1-1, -2; parts 2/3 6.5.1-1, -2): the lists are those of `checks::objects`.
+//!
 use std::collections::{BTreeMap, BTreeSet};
 
 use ifpdf_conform::Error;

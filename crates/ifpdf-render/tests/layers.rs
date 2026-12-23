@@ -1,10 +1,10 @@
-//! A2: layers at print against gs (brief S1-21, R1). The hashes — `tests/layers.tsv` (the stand —
+//! A2: layers at print against gs. The hashes — `tests/layers.tsv` (the stand —
 //! `tests/r11/harness.rs`).
 //!
 //! Inputs:
 //! - the 'Layers' rows of `crates/ifpdf-model/tests/common/layer_cases.rs`;
-//! - the layer inputs of `ifpdf-preview` S1-7 (40 × 30 pt, three OCGs);
-//! - the rows of the Z1 measurement (`docs/tasks/S1-21/method/z1.py`, `measurements.md`);
+//!
+//! - the rows of the Z1 measurement;
 //! - the family Sl: nesting, OCMD × `/P`, `/OC` of forms and images, layers in annotation
 //!   appearances, pattern cells, Type 3 and masks.
 //!
@@ -12,7 +12,7 @@
 //!
 //! Catches: optional content printed ≠ gs (OCG states, OCMD × `/P`, `/OC` on forms, images,
 //! annotations, pattern cells, Type 3 and masks); axes: `normal`/`draft`; `tiffsep`/`psdcmyk16` at
-//! 72 ppi — visibility reads no scale (S1-81-P6).
+//! 72 ppi — visibility reads no scale.
 
 mod common;
 #[path = "r11/harness.rs"]
@@ -38,13 +38,13 @@ const DIRECT: &str = "<< /Type /OCG /Name (D) >>";
 const INTENT: &str = "ISO 32000-1 §8.11.2.3";
 const NO_PROPERTIES: &str = "ISO 32000-1 §8.11.4.2";
 const USAGE: &str = "ISO 32000-1 §8.11.4.4";
-/// An OCMD `/OCGs` that is null is the absent key, `/P` has no effect (S1-103; gs reads the OCMD
-/// by `/BaseState`, `s1103_oc` `ocgs_n`).
+/// An OCMD `/OCGs` that is null is the absent key, `/P` has no effect (gs reads the OCMD by
+/// `/BaseState`, `s1103_oc` `ocgs_n`).
 const OCGS_ABSENT: &str = "ISO 32000-2 §7.3.7, Table 97";
-/// An OCMD `/OCGs` array without a group: the OCMD has no effect (S1-315 D10; gs reads it by
+/// An OCMD `/OCGs` array without a group: the OCMD has no effect (gs reads it by
 /// `/BaseState`).
 const NO_GROUP: &str = "ISO 32000-2 Table 97";
-/// An OCMD is drawn by its visibility expression, which gs does not read (S1-315 D1).
+/// An OCMD is drawn by its visibility expression, which gs does not read.
 const EXPRESSION: &str = "ISO 32000-2 §8.11.2.2";
 
 /// A PDF from object bodies by number; gaps are free.
@@ -111,9 +111,9 @@ fn with_ocmd(props: Option<&str>, l2: &str, body: &str) -> Vec<u8> {
 
 /// The model's 'Layers' rows: the accepted ones — 'matched' (except 'by the standard' — their twins
 /// are below), the refusals — a model error. The gs complaint — by the row column.
-/// `oc_prop_missing` (S1-95 P2, K0 `oc_prop_m`): its property name refers to a missing object
-/// (§7.3.10), the content class of an undefined name; at `BDC /OC` with `/Properties` present that
-/// class is drawn as gs draws it (S1-102 P1, K4), so the row is 'matched' too.
+/// `oc_prop_missing`: its property name refers to a missing object (§7.3.10), the content class of
+/// an undefined name; at `BDC /OC` with `/Properties` present that class is drawn as gs draws it,
+/// so the row is 'matched' too.
 fn model_rows() -> Vec<Case> {
     let base_off = props(&format!("/BaseState /OFF /ON [{L1}]"));
     let l2_off = props(&format!("/OFF [{L2}]"));
@@ -193,9 +193,9 @@ fn model_rows() -> Vec<Case> {
     cases
 }
 
-// ---------------------------------------------------------------- ifpdf-preview S1-7
+//
 
-/// The layer input of `ifpdf-preview` S1-7: 40 × 30 pt, OCG — objects 5–7, RGB squares.
+/// 40 × 30 pt, OCG — objects 5–7, RGB squares.
 fn preview_source(catalog: &str) -> Vec<u8> {
     let paint = "0 0 0 rg 2 16 36 10 re f\n\
                  /OC /L1 BDC 0 0 1 rg 2 2 10 10 re f EMC\n\
@@ -272,7 +272,7 @@ fn z1_rows() -> Vec<Case> {
             with_ocmd(Some(&off("")), PRINT_ON, &format!("/OCGs {L2}")),
         )
         .standard_as(USAGE, with_ocmd(Some(&off("")), "", &format!("/OCGs {L2}"))),
-        // An OCG from `/AS` of an OCMD as a dictionary — as gs (diff review of part 1, item 5).
+        // An OCG from `/AS` of an OCMD as a dictionary — as gs.
         case(
             "З1-ocmd_dict_as_alloff",
             with_ocmd(
@@ -681,8 +681,8 @@ fn leak_rows() -> Vec<Case> {
             (11, "<< /Type /OCG /Name (L2) >>".into()),
         ])
     };
-    // Diff review of part 1, item 2 (S21): `BDC` without `EMC` in a soft mask group. gs executes
-    // the mask at `gs`; the sequence ends with the group (§14.6.1).
+    // `BDC` without `EMC` in a soft mask group. gs executes the mask at `gs`; the sequence ends
+    // with the group (§14.6.1).
     let mask = build(&[
         (
             1,
@@ -718,9 +718,9 @@ fn leak_rows() -> Vec<Case> {
         (11, "<< /Type /OCG /Name (L2) >>".into()),
     ]);
     // A sequence a pattern cell, a soft mask group or a `d1` glyph opens ends with that stream
-    // (ISO 32000-2 §14.6.1; the coordinator's ruling on the S1-263 P5 step 4 stop, item 1). gs
-    // keeps the cell's and the glyph's sequence in effect after their first run (the square at
-    // 50 0 hidden, 400 px of Black): by the standard, the twin closes it in its stream.
+    // (ISO 32000-2 §14.6.1). gs keeps the cell's and the glyph's sequence in effect after
+    // their first run (the square at 50 0 hidden, 400 px of Black): by the standard, the twin
+    // closes it in its stream.
     let leak = "ISO 32000-2 §14.6.1";
     let d1 = "1000 0 0 0 1000 1000 d1";
     vec![
@@ -1000,8 +1000,8 @@ fn sl_rows() -> Vec<Case> {
         )
         .expect(Expect::Match),
     );
-    // A pattern cell (drawn since part 3 of S1-49), Type 3, a mask (8 bits are ready since step 4
-    // of S1-20).
+    // A pattern cell, Type 3, a mask.
+    //
     let pattern_cell = format!("{C} 0 0 5 10 re f /OC /B BDC {M} 5 0 5 10 re f EMC");
     v.push(
         case(
@@ -1100,7 +1100,7 @@ fn with_gs() {
     harness::with_gs(&all(), FILE, TITLE, HINT);
 }
 
-/// Family Sl — at least 20 cases (brief A2).
+/// Family Sl — at least 20 cases.
 #[test]
 fn family_is_complete() {
     let cases = all();
@@ -1113,9 +1113,9 @@ fn family_is_complete() {
 /// OCGs A 10, B 11, G 12 (`/Intent /Design`), E 13, F 14 and X 15 (outside `/OCGs`).
 const GROUPS: &str = "/OCGs [10 0 R 11 0 R 12 0 R 13 0 R 14 0 R]";
 
-/// The input of R1–R3 (brief S1-195): a 280 × 20 page with seven black squares, each at its own
-/// place: `/OC` A, an OCMD `/OCGs` A, `/OC` B, an OCMD `/OCGs [B]`, `/OC` G, an OCMD `/P /AllOff`
-/// over E, `/OC` F. A and F have `/PrintState /OFF`; `props` is the catalog's `/OCProperties`.
+/// The input of R1–R3: a 280 × 20 page with seven black squares, each at its own place: `/OC` A,
+/// an OCMD `/OCGs` A, `/OC` B, an OCMD `/OCGs [B]`, `/OC` G, an OCMD `/P /AllOff` over E, `/OC`
+/// F. A and F have `/PrintState /OFF`; `props` is the catalog's `/OCProperties`.
 fn states_file(props: Option<&str>) -> Vec<u8> {
     let catalog = match props {
         Some(props) => format!("<< /Type /Catalog /Pages 2 0 R /OCProperties {props} >>"),
@@ -1172,10 +1172,10 @@ fn planes(pdf: &[u8], layers: LayerChoice) -> Vec<ifpdf_render::Plane> {
     render_with(pdf, layers).expect("render").plates.planes
 }
 
-/// R1 (brief S1-195): a state set draws as a copy whose `/D` sets those states and that has no
-/// `/AS`. Catches `/PrintState` kept in the one-group OCMD branch, `/AS` over the state, a state
-/// read by `is_on` but not by `base`, a state set on a group that does not count, an unlisted group
-/// reset to `/BaseState` and the whole `/AS` dropped.
+/// A state set draws as a copy whose `/D` sets those states and that has no `/AS`. Catches
+/// `/PrintState` kept in the one-group OCMD branch, `/AS` over the state, a state read by `is_on`
+/// but not by `base`, a state set on a group that does not count, an unlisted group reset to
+/// `/BaseState` and the whole `/AS` dropped.
 #[test]
 fn layer_states_draw_as_d() {
     let states = LayerChoice::States([([10, 0], true), ([11, 0], true), ([12, 0], false)].into());
@@ -1193,9 +1193,9 @@ fn layer_states_draw_as_d() {
     );
 }
 
-/// R2 (brief S1-195): `Absent` draws as a copy without `/OCProperties`, without the notes about
-/// the missing key, also where the key is refused. Catches `Absent` read as every group on, built
-/// from `layers_absent`, keeping the gs side of the absent reading, and reading `/OCProperties`.
+/// `Absent` draws as a copy without `/OCProperties`, without the notes about the missing key,
+/// also where the key is refused. Catches `Absent` read as every group on, built from
+/// `layers_absent`, keeping the gs side of the absent reading, and reading `/OCProperties`.
 #[test]
 fn layers_absent_draws_as_no_properties() {
     let copy = planes(&states_file(None), LayerChoice::Document);
@@ -1219,8 +1219,8 @@ fn layers_absent_draws_as_no_properties() {
     assert!(planes(&refused, LayerChoice::Absent) == copy);
 }
 
-/// R3 (brief S1-195): an id that is not an OCG of the catalog `/OCGs` is `render.options`. Catches
-/// a missing check and a `gen` truncated to a listed id.
+/// An id that is not an OCG of the catalog `/OCGs` is `render.options`. Catches a missing check
+/// and a `gen` truncated to a listed id.
 #[test]
 fn layer_states_unknown_id() {
     let original = states_original();

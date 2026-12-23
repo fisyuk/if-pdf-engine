@@ -1,6 +1,6 @@
-//! The catalog XMP packet under `X4` (brief S1-88, D6; design T308; ISO 15930-7, 6.10, 6.11):
-//! the packet is edited through the `ifpdf-xmp` model and laid without a filter; `/Info` and the
-//! packet are brought to the same values for the keys of 15930-7 Table 3.
+//! The catalog XMP packet under `X4` (ISO 15930-7, 6.10, 6.11): the packet is edited through the
+//! `ifpdf-xmp` model and laid without a filter; `/Info` and the packet are brought to the same
+//! values for the keys of 15930-7 Table 3.
 use ifpdf_conform::{Date, Error};
 use ifpdf_cos::{Bytes, Dict, Name, ObjId, Object, Put, StreamData};
 use ifpdf_model::Batch;

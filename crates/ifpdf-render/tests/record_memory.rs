@@ -1,15 +1,15 @@
-//! T2 of brief S1-181 P3: the page record's memory. Synthetic pages rendered on the fill list
-//! (`threads` 2, `band_rows` 16) through a store of limit `u64::MAX`, without output conversion:
-//! (1) the store's `held` stays under a bound twice the runs' value, (2) the heap that
-//! `KeptDocument::clear` frees is no more than 1.1 × `held` + 64 KiB, (3) the plates equal a
-//! one-band render without a list, (4) the record captured again and served to the window of
-//! rows 240–480, whose hand-overs fall inside runs (D4), paints what a fresh render of that window
-//! does (diff review P3, finding 1). On the image pages that window cuts the image (S1-207 D4),
-//! on the shading page the shading's drawing rectangle (S1-230 D3): the whole page's record does
+//! The page record's memory. Synthetic pages rendered on the fill list (`threads` 2, `band_rows` 16)
+//! through a store of limit `u64::MAX`, without output conversion: (1) the store's `held` stays
+//! under a bound twice the runs' value, (2) the heap that `KeptDocument::clear` frees is no more
+//! than 1.1 × `held` + 64 KiB, (3) the plates equal a one-band render without a list, (4) the
+//! record captured again and served to the window of rows 240–480, whose hand-overs fall inside
+//! runs (D4), paints what a fresh render of that window does. On the image pages that window cuts
+//! the image, on the shading page the shading's drawing rectangle: the whole page's record does
 //! not serve it, so its first render puts the window's own record and the second is served from
-//! it. T3 of brief S1-206: a capture in progress is charged to the store's limit. T3 of brief
-//! S1-301 P1: a cut render's capture in progress is dropped at `cut_page_bytes`. A counting
-//! global allocator gives the live heap and its peak; the cases run one at a time.
+//! it. A capture in progress is charged to the store's limit. A cut render's capture in progress
+//! is dropped at `cut_page_bytes`. A counting global allocator gives the live heap and its peak;
+//! the cases run one at a time.
+//!
 #![allow(unsafe_code)]
 
 mod common;
@@ -147,9 +147,9 @@ fn rows() -> Arc<Document> {
 }
 
 /// The render through a store, the checks (1) and (2), then (3) and (4). `bound`: twice the
-/// branch's `held` (`docs/tasks/S1-181/measurements.md`, "P3 step 5"). `cut`: the window cuts an
-/// image draw (S1-207 D4) or a shading draw (S1-230 D3), so the whole page's record does not
-/// serve it.
+/// branch's `held`. `cut`: the window cuts an image draw or a shading draw, so the whole page's
+/// record does not serve it.
+///
 fn check(name: &str, doc: impl FnOnce() -> Arc<Document>, bound: u64, cut: bool) {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let doc = doc();
@@ -195,7 +195,7 @@ fn check(name: &str, doc: impl FnOnce() -> Arc<Document>, bound: u64, cut: bool)
         height: 240,
     });
     if cut {
-        // The window's first render is fresh and puts its own record (S1-207 D4).
+        // The window's first render is fresh and puts its own record.
         render(&doc, &page, &options).expect("the window's capture");
         assert_eq!(
             kept.stats().page_hits,
@@ -232,8 +232,8 @@ fn shading_rows_record() {
     check("rows", rows, 320_960, true);
 }
 
-/// T3 of brief S1-206: two `/FlateDecode` DeviceGray 8-bit images of 2048 × 3072 samples (6 MiB
-/// decoded each, a ramp), each drawn into half of a page of 72 × 72 pt.
+/// Two `/FlateDecode` DeviceGray 8-bit images of 2048 × 3072 samples (6 MiB decoded each, a
+/// ramp), each drawn into half of a page of 72 × 72 pt.
 fn two_images() -> Arc<Document> {
     let (w, h) = (2048usize, 3072usize);
     let image = |seed: usize| {
@@ -263,9 +263,9 @@ fn peak_above<T>(run: impl FnOnce() -> T) -> (T, usize) {
     (out, PEAK.load(Ordering::Relaxed).saturating_sub(before))
 }
 
-/// T3 of brief S1-206: through a store of 8 MiB, the second image's capture grows while the first
-/// is held only within the store's limit: the peak live heap of the render passes a fresh
-/// render's by at most the limit and 1 MiB.
+/// Through a store of 8 MiB, the second image's capture grows while the first is held only within
+/// the store's limit: the peak live heap of the render passes a fresh render's by at most the
+/// limit and 1 MiB.
 #[test]
 fn capture_within_limit() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -287,11 +287,11 @@ fn capture_within_limit() {
     assert!(stored.plates == fresh.plates, "the plates differ");
 }
 
-/// T3 of brief S1-301 P1 (D2): a window that leaves out a few page rows cuts both draws of the
-/// skewed image before their first row. Under `cut_page_bytes` 0 the capture is dropped as it
-/// grows: the peak live heap of the render passes a render's without a store by at most two
-/// hand-overs of 4 MiB and what the store holds after it, where the record takes 32 MiB or more;
-/// its prepared page is kept and serves the next call.
+/// A window that leaves out a few page rows cuts both draws of the skewed image before their
+/// first row. Under `cut_page_bytes` 0 the capture is dropped as it grows: the peak live heap of
+/// the render passes a render's without a store by at most two hand-overs of 4 MiB and what the
+/// store holds after it, where the record takes 32 MiB or more; its prepared page is kept and
+/// serves the next call.
 #[test]
 fn cut_capture_dropped_at_bound() {
     // Before the page: its image of several MB would count in another case's peak.
@@ -390,10 +390,10 @@ impl ifpdf_render::ImageRecords for Records {
     fn reject(&self, _key: &ifpdf_render::RecordKey, _reason: ifpdf_render::Rejected) {}
 }
 
-/// A record forged by D4 of brief S1-266-P4: its fixed fields (73 bytes: magic, format, head
-/// length, key, row bytes, height, count, work, the answer's tag) with no rows held, the answer's
-/// work (8 bytes after a tag of 1 or 2), then a warnings' count of 2^24 and no texts; the head's
-/// length and the CRC-32 trailer made valid.
+/// Its fixed fields (73 bytes: magic, format, head length, key, row bytes, height, count, work,
+/// the answer's tag) with no rows held, the answer's work (8 bytes after a tag of 1 or 2), then a
+/// warnings' count of 2^24 and no texts; the head's length and the CRC-32 trailer made valid.
+///
 fn forged(record: &[u8]) -> Vec<u8> {
     const FIXED: usize = 73;
     let answer = if matches!(record[FIXED - 1], 1 | 2) {
@@ -411,9 +411,9 @@ fn forged(record: &[u8]) -> Vec<u8> {
     out
 }
 
-/// T3 of brief S1-266-P4: a record whose warnings' count is 2^24 with no texts reserves nothing
-/// by its count: the peak live heap of a render through a hook giving such records passes that of
-/// the same render through a store without a hook by at most 1 MiB, and the record is rejected.
+/// A record whose warnings' count is 2^24 with no texts reserves nothing by its count: the peak
+/// live heap of a render through a hook giving such records passes that of the same render
+/// through a store without a hook by at most 1 MiB, and the record is rejected.
 #[test]
 fn forged_count_reserves_nothing() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());

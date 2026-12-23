@@ -1,5 +1,5 @@
-//! Image downsampling like gs `pdfwrite` (brief S1-56, T2, T3, T6; `research/24` §10.3–§10.8;
-//! measurements `docs/tasks/S1-56/measurements.md` §1, §3, 'Part 1, step 0').
+//! Image downsampling like gs `pdfwrite`.
+//!
 //!
 //! [`plan`] decides whether to downsample the image and with which filter, [`Resampler`] computes
 //! the samples row by row: the input is the rows of [`crate::Opened::rows`] (samples before
@@ -82,18 +82,18 @@ pub fn ppi(matrix: [f64; 6], width: u32, height: u32) -> f64 {
 }
 
 /// Whether to downsample an image `width × height` with the drawing resolution `ppi` to the target
-/// `target` at the threshold `threshold` by the type `kind` (§10.4; brief T2 with the coordinator's
-/// amendments by §10.12, items 1–3):
+/// `target` at the threshold `threshold` by the type `kind` (§10.4):
+///
 ///
 /// - f = ppi / target (double); downsample if f ≥ f32(threshold) (non-strict), and f ≤ W, f ≤ H,
 ///   and f ≥ 1 (no upsampling);
 /// - F = f32(f); `Pick`: F := ⌊F + ½⌋; `Subsample`, `Average`: k = ⌊F + ½⌋, if |k − F| < 0.1 F := k
 ///   and the block filter, otherwise the 'old bicubic'; `Bicubic`: F as is;
 /// - the size is trunc(f32(f32(W) / F)), trunc(f32(f32(H) / F)), not less than 1;
-/// - k = 1 is also a downsampling (the same size), as in gs (§10.4, the coordinator's decision 2).
+/// - k = 1 is also a downsampling (the same size), as in gs (§10.4).
 ///
 /// The gs defaults (the target, the replacement of a threshold outside [1, 10]) are not part of
-/// this: the CLI key layer sets them (the coordinator's decision 7).
+/// this: the CLI key layer sets them.
 pub fn plan(
     width: u32,
     height: u32,
@@ -367,8 +367,8 @@ impl Resampler {
             }
             Method::Bicubic => {
                 // Weight multipliers r_x = 255/256, r_y = 256/255 (§10.7 at D = 8; at D < 8 gs
-                // saturates — a gs error, we count as at D = 8, coordinator decision 4). For 16
-                // bits gs has no pair (gs reduces 16 to 8): r = 1, a constant stays constant.
+                // saturates — a gs error, we count as at D = 8). For 16 bits gs has no pair (gs
+                // reduces 16 to 8): r = 1, a constant stays constant.
                 let (rx, ry) = if bits == 16 {
                     (1.0, 1.0)
                 } else {

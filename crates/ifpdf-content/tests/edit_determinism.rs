@@ -1,6 +1,6 @@
-//! Determinism and idempotence of the edit of parts 3a–4 (brief S1-26, A5): each kind of edit twice
-//! on a fresh document: the same `Classic` bytes; `save(open(save(x))) == save(x)`. The overlay
-//! case (`place`) is in the product, `pdfe-overlay/tests/determinism.rs` (brief S1-62, P-D2).
+//! Determinism and idempotence of the edit of parts 3a–4: each kind of edit twice on a fresh
+//! document: the same `Classic` bytes; `save(open(save(x))) == save(x)`. The overlay case (`place`)
+//! is in the product, `pdfe-overlay/tests/determinism.rs`.
 mod common;
 
 use std::collections::BTreeMap;

@@ -105,9 +105,16 @@ less those the window culls: an object whose device box, cut by the box of its c
 window's area widened by a small margin is in most cases not drawn, and the records it would
 give (omission records, warnings, repairs, notes, a refusal) do not arise. Such an object is still
 processed, with its records, inside a tiling pattern cell or a Type 3 glyph, when painted with a
-pattern, as Type 3 text, and under some transparency and overprint states. An image drawn cut to the window reports
+pattern, as Type 3 text, and under some transparency and overprint states. One paint with a pattern
+is left out: a fill of a path, without a stroke, by an axial or radial shading, where its graphics
+state and its dictionary prove that it would give no record, warning, repair, refusal or colour
+count. One warning is outside this proof and does not arise for a fill left out so:
+`pdf.by_standard` for a stitching function whose input falls exactly on a value of `/Bounds`. An
+image drawn cut to the window reports
 only on the samples, rows and paints it processes, so a record that follows from a sample outside
-the window does not arise there either. The records of one window are the same along threads,
+the window does not arise there either. A path, a clip and a text built in the rows of the window
+do the same: a note or a count of pixels painted twice or of parts that overlap comes from
+those rows alone. The records of one window are the same along threads,
 bands, passes, pass bytes and the kept store; a render without a window culls and cuts nothing.
 
 Every other input may change the set: the document and page, the layers, the image filter, the

@@ -1,12 +1,12 @@
 //! Matrices (§8.3.4): exact in `f64` and by the Ghostscript rule, where each element is written as
-//! `f32` (brief S1-12, item 3; measurement O1, 'Matrix').
+//! `f32` (measurement O1, 'Matrix').
 //!
 //! Concatenations go through [`Matrix::then`]: `cm`, `/Matrix` of a form, pattern and annotation
-//! appearance, `FontMatrix`, `Tm`, `Trm`. The gs chain is by `docs/research/21_gs_fill_rules.md`
-//! §1.4 (brief S1-14, R3): operands in `f32`, the product in `f64`, each element of the result is
-//! `f32`, the operands of a diagonal matrix have their own order. The transfer of an annotation
-//! appearance to `/Rect` (`research/29` §1.5; brief S1-21, R4) is by the shifts [`translate32`]
-//! (`research/21` §1.3) and the scale [`scale32`].
+//! appearance, `FontMatrix`, `Tm`, `Trm`. The gs chain: operands in `f32`, the product in `f64`,
+//! each element of the result is `f32`, the operands of a diagonal matrix have their own order. The
+//! transfer of an annotation appearance to `/Rect` is by the shifts [`translate32`] and the scale
+//! [`scale32`].
+//!
 
 use ifpdf_model::Rect;
 
@@ -35,8 +35,8 @@ impl Matrix {
         }
     }
 
-    /// A matrix from the numbers of the file: the exact values and the values as gs reads them
-    /// (`research/21` §1.1; brief S1-14, R15), which the gs chain takes as `f32`.
+    /// A matrix from the numbers of the file: the exact values and the values as gs reads
+    /// them, which the gs chain takes as `f32`.
     pub fn read(exact: [f64; 6], gs: [f64; 6]) -> Matrix {
         Matrix {
             exact,
@@ -103,9 +103,9 @@ fn product64(m: &[f64; 6], n: &[f64; 6]) -> [f64; 6] {
     ]
 }
 
-/// `m × ctm` by the gs rule (`research/21` §1.4): the product in `f64`, each element is written as
-/// `f32`. For an `m` with b = c = 0 the shift is computed earlier, and the terms with zero xy, yx
-/// of the old matrix are not added; xy and yx enter by the second rounding.
+/// `m × ctm` by the gs rule: the product in `f64`, each element is written as `f32`. For an `m`
+/// with b = c = 0 the shift is computed earlier, and the terms with zero xy, yx of the old matrix
+/// are not added; xy and yx enter by the second rounding.
 fn product32(m: &[f32; 6], ctm: &[f32; 6]) -> [f32; 6] {
     let [a, b, c, d, e, f] = m.map(f64::from);
     let [xx, xy, yx, yy, tx, ty] = ctm.map(f64::from);
@@ -137,8 +137,8 @@ fn product32(m: &[f32; 6], ctm: &[f32; 6]) -> [f32; 6] {
     }
 }
 
-/// The shift of a gs chain by (dx, dy) (`research/21` §1.3): dx·xx + dy·yx and dx·xy + dy·yy in
-/// `f64` without the terms with a zero coefficient; tx = f32(f32(…) + tx), likewise ty.
+/// The shift of a gs chain by (dx, dy): dx·xx + dy·yx and dx·xy + dy·yy in `f64` without the
+/// terms with a zero coefficient; tx = f32(f32(…) + tx), likewise ty.
 pub(crate) fn translate32(m: [f32; 6], dx: f64, dy: f64) -> [f32; 6] {
     let [xx, xy, yx, yy, tx, ty] = m.map(f64::from);
     let term = |d: f64, k: f64| if k == 0.0 { 0.0 } else { d * k };
@@ -151,9 +151,9 @@ pub(crate) fn translate32(m: [f32; 6], dx: f64, dy: f64) -> [f32; 6] {
 }
 
 /// The scale of a gs chain by (sx, sy): xx, xy by sx, yx, yy by sy, the products in `f64` with
-/// `sx`, `sy` in `f64`, written to `f32`; the shift does not change. `research/21` and
-/// `research/29` have no rule (a line for the describer); the S1-21 measurement (`z2_scale.py`, 600
-/// ppi): so, 5 cases of 5, by the `cm` rule (`f32(sx)` first), 0.
+/// `sx`, `sy` in `f64`, written to `f32`; the shift does not change. So, 5 cases of 5, by the `cm`
+/// rule (`f32(sx)` first), 0.
+///
 pub(crate) fn scale32(m: [f32; 6], sx: f64, sy: f64) -> [f32; 6] {
     let [xx, xy, yx, yy, tx, ty] = m;
     let scale = |value: f32, k: f64| (f64::from(value) * k) as f32;
@@ -183,10 +183,10 @@ pub(crate) struct FixedPrint {
 }
 
 /// The appearance matrix pair of a `Watermark` with a valid `/FixedPrint` on the target media
-/// (ISO 32000-2 §12.5.6.22, its two bullets and the B paragraph; §12.5.5, steps 2 and 3; brief
-/// S1-172 P2, D10b). `rect` is `/Rect` R, exact and as gs reads it; `framed` the transformed
-/// appearance box B′, exact and by the gs numbers, none without `/BBox`; `device` the page device
-/// matrix D_u.
+/// (ISO 32000-2 §12.5.6.22, its two bullets and the B paragraph; §12.5.5, steps 2 and 3). `rect`
+/// is `/Rect` R, exact and as gs reads it; `framed` the transformed appearance box B′, exact and
+/// by the gs numbers, none without `/BBox`; `device` the page device matrix D_u.
+///
 ///
 /// R moved to the origin, its four corners × F give R′, the smallest upright rectangle around
 /// them. The appearance is mapped onto R′ as onto `/Rect` without the key (scaled, not turned by
@@ -268,7 +268,7 @@ mod tests {
 
     /// Media 100 × 200 pt at 144 ppi, D_m [2 0 0 −2 0 400]; D_u [0 2 2 0 0 0] is `/Rotate 90` of
     /// MediaBox [0 0 200 100]. At 144 ppi D_u is not its own inverse, so a chain × D_u instead of
-    /// × D_u⁻¹ fails row 1 (S1-172 P2 diff review, 1).
+    /// × D_u⁻¹ fails row 1.
     fn place(matrix: [f64; 6]) -> Option<Matrix> {
         let print = FixedPrint {
             matrix,
@@ -288,10 +288,10 @@ mod tests {
         )
     }
 
-    /// T1 row 1 (brief S1-172 P2, D10b by hand): F turns by 45°, so R′ = [−20√2 0 20√2 40√2] and A
-    /// = [√2 0 0 √2 −20√2 0]; P = (0.5·100, 0.25·200) = (50, 50), so A·P on the media is
-    /// [√2 0 0 √2 50−20√2 50]; the gs chain is A·P × D_m = [2√2 0 0 −2√2 100−40√2 300]; the media
-    /// to user space is D_m × D_u⁻¹ = [0 1 −1 0 200 0].
+    /// T1 row 1: F turns by 45°, so R′ = [−20√2 0 20√2 40√2] and A = [√2 0 0 √2 −20√2 0]; P =
+    /// (0.5·100, 0.25·200) = (50, 50), so A·P on the media is [√2 0 0 √2 50−20√2 50]; the gs chain
+    /// is A·P × D_m = [2√2 0 0 −2√2 100−40√2 300]; the media to user space is D_m × D_u⁻¹ = [0 1
+    /// −1 0 200 0].
     #[test]
     fn fixed_print_places_on_the_media() {
         let c = FRAC_1_SQRT_2;

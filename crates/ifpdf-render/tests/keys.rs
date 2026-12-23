@@ -1,7 +1,7 @@
-//! Printer's keys of the render (brief S1-78-P3, K1–K3, own relations): a page under a rule gives
-//! the plates of its twin page, byte for byte, at 8 and 16 bit. The pages are the cases of the
-//! requests in `docs/tasks/S1-78-P3/method/` (`p3_filter`, `p3_kinds2`, `p3_edge`,
-//! `p3_over_transp`, `p3_more`): content and resources copied.
+//! Printer's keys of the render: a page under a rule gives the plates of its twin page, byte for
+//! byte, at 8 and 16 bit.
+//!
+//!
 
 mod common;
 
@@ -600,8 +600,8 @@ fn annotated(opacity: &str) -> Pdf {
     pdf
 }
 
-/// An annotation with `/CA` and an appearance stream: the key is not used (ISO 32000-2 Table 166,
-/// S1-263 P5-7), so the page is its twin without `/CA`, with and without `opaque`.
+/// An annotation with `/CA` and an appearance stream: the key is not used (ISO 32000-2 Table
+/// 166), so the page is its twin without `/CA`, with and without `opaque`.
 #[test]
 fn k3_annotation_ca_unused_equals_its_twin() {
     let page = annotated("/CA 0.5");
@@ -875,8 +875,8 @@ fn kinds_cmyk(colour: &str, image: &str) -> Pdf {
     )
 }
 
-/// The kinds of the slots of `kinds`, `kindsk`, `kindsg` by item 1 of the brief: text, fill, image,
-/// shading, stencil mask, stroke, Type 3 glyph.
+/// Text, fill, image, shading, stencil mask, stroke, Type 3 glyph.
+///
 const KINDS_SLOTS: [Kind; 7] = [
     Kind::Text,
     Kind::Vector,
@@ -976,7 +976,7 @@ fn k5_on_whole_pages_each_slot_follows_its_kind() {
 fn k5_kindsg_black_mode_of_a_kind_is_stronger_than_the_page_wide() {
     use ifpdf_color::{KeepBlack, KeepCmyk};
     let page = kinds_cmyk("0 0 0 0.5", "00000080");
-    // The form of S1-54: outside `ifpdf-color` only `..KeepBlack::OFF`, fields will be added.
+    // Outside `ifpdf-color` only `..KeepBlack::OFF`, fields will be added.
     #[allow(clippy::needless_update)]
     let k_only = KeepBlack {
         cmyk: KeepCmyk::LcmsKOnly,
@@ -1142,9 +1142,9 @@ fn proof(bytes: &[u8]) -> Keys {
 }
 
 /// K6, the chain of item 6 on flat fills: sRGB DeviceRGB, ISO Coated v2 DeviceCMYK and output (the
-/// built-in profiles), PSO Uncoated proof. The numbers are gs 10.08.0 on `tiff32nc`,
-/// `measurements.md`, `measure p3_proof2` (fills of `kinds`, `kindsk`, `ri`, `grid` slot 6 under
-/// the `e_proof*` variants named in the rows); equal within ±1, the "= gs" of the brief.
+/// built-in profiles), PSO Uncoated proof.
+///
+///
 #[test]
 fn k6_flat_fills_under_a_proof_are_the_gs_rows() {
     use ifpdf_color::{KeepBlack, KeepCmyk};
@@ -1182,11 +1182,11 @@ fn k6_flat_fills_under_a_proof_are_the_gs_rows() {
         let fill = page("", &[colour, "34 15 20 70 re f"], &[]);
         let plates = render_with(&fill, Bits::Eight, |o| {
             o.bpc = bpc;
-            // gs rows: compensation by the lcms flag, kind C12 in the colour set (S1-50
-            // landing 8, D:351).
+            // gs rows: compensation by the lcms flag, kind C12 in the colour set.
+            //
             o.color_gs = ifpdf_render::ColorGs::NONE.with(ifpdf_render::ColorKind::BpcIso);
             if k_only {
-                // The form of S1-54: outside `ifpdf-color` only `..KeepBlack::OFF`.
+                // Outside `ifpdf-color` only `..KeepBlack::OFF`.
                 #[allow(clippy::needless_update)]
                 let keep = KeepBlack {
                     cmyk: KeepCmyk::LcmsKOnly,

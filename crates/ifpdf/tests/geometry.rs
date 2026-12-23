@@ -1,8 +1,8 @@
-//! The device geometry of the gs CLI (brief S1-78 P2a): `-r` with X ≠ Y and fractional, the canvas
-//! (`-g`, `-dFIXEDMEDIA`, `-sPAPERSIZE`, sizes) and fitting (`-dPDFFitPage`). Check against gs — an
-//! external program, as in `cmyk.rs`; the cases are the groups of measurement `method/s178_p2.py`.
-//! K3 (stroke adjust by default) is in `ifpdf-render/tests/resolution.rs`: the rule acts only in
-//! the gs mode of the render, the CLI strokes by the standard.
+//! The device geometry of the gs CLI: `-r` with X ≠ Y and fractional, the canvas (`-g`,
+//! `-dFIXEDMEDIA`, `-sPAPERSIZE`, sizes) and fitting (`-dPDFFitPage`). K3 (stroke adjust by
+//! default) is in `ifpdf-render/tests/resolution.rs`: the rule acts only in the gs mode of the
+//! render, the CLI strokes by the standard.
+//!
 mod common;
 
 use std::path::Path;
@@ -216,8 +216,8 @@ fn k4_resolution_tags() {
     }
 }
 
-/// Inputs of the measurement groups `method/s178_p2.py` (`canvas`, `fit`, `rot`, `more`, `more2`,
-/// `s0`, `s0b`) and of the canvas edge measurement (`measurements.md`, 'P2a, steps 4–6').
+//
+//
 fn canvas_inputs(d: &Path) {
     let over = "0 1 0 0 k -20 -20 200 100 re f 0 0 0 1 k 0 0 72 36 re f 1 0 0 0 k 0 30 6 6 re f";
     let mut files = vec![
@@ -264,9 +264,9 @@ fn canvas_inputs(d: &Path) {
 }
 
 /// K1, canvas and fit groups: the `pamcmyk32` raster = gs byte for byte. The order of `-g` and
-/// `-dDEVICEWIDTH`/`-dDEVICEHEIGHT` — both (coordinator ruling on `stop.md`, `review.md`). gs on an
-/// unknown `-sPAPERSIZE` name appends the line 'Unknown paper size' to stdout after the raster: it
-/// does not count.
+/// `-dDEVICEWIDTH`/`-dDEVICEHEIGHT` — both. gs on an unknown `-sPAPERSIZE` name appends the line
+/// 'Unknown paper size' to stdout after the raster: it does not count.
+///
 #[test]
 fn k1_canvas_equals_gs() {
     if without_gs("k1_canvas_equals_gs") {

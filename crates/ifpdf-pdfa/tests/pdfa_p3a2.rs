@@ -1,11 +1,11 @@
-//! The P3a-2 rules (colour; brief S1-60 P3a-2, check 1) on synthetics of parts 1–3, the cases are
-//! in `docs/tasks/S1-60/cases-P3a2.md`.
+//!
+//!
 //!
 //! Relation 1: the violated P3a-1a, P3a-1b and P3a-2 rules = the targets of the case (the rules
 //! with status `Checked` are compared; the rules outside `DONE` are skipped). Relation 2: the same
 //! as for veraPDF 1.30.4 (`PDFE_VERAPDF`), except the pairs of T rows; 'unchecked' is not compared.
-//! The veraPDF total by the colour items and the divergences of the P3a-2 targets from it are
-//! printed for `measurements.md`.
+//!
+//!
 mod common;
 
 use std::collections::BTreeSet;
@@ -193,7 +193,7 @@ fn device_cases() -> Vec<Case> {
             res(Oi::None, "", FILL, vec![]),
             dev(&[DEV_GRAY]),
         ),
-        // Review of the P3a-2 diff, remark 3: `sc` sets the initial DeviceGray, no `cs`.
+        // `sc` sets the initial DeviceGray, no `cs`.
         case(
             "initial_gray_set_by_sc",
             res(Oi::None, "", b"0.5 sc 0 0 10 10 re f", vec![]),
@@ -1371,8 +1371,8 @@ fn each_case_violates_exactly_its_rules() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// Check 2 of the P3a-2 brief: findings of the P3a-2 rules on `full.pdf` (the input of §1 of
-/// `measurements.md`, the veraPDF measurement: 2b — 6.2.4.3-2, -4, 6.2.10-2); 'unchecked' — 0.
+/// Findings of the P3a-2 rules on `full.pdf` (2b — 6.2.4.3-2, -4, 6.2.10-2); 'unchecked' — 0.
+///
 #[test]
 fn full_pdf_color_findings() {
     for (index, part) in PARTS.into_iter().enumerate() {
@@ -1453,7 +1453,7 @@ fn exceptions() -> Vec<(&'static str, u8, &'static str, &'static str)> {
     list
 }
 
-/// Items whose veraPDF total is printed for `measurements.md`.
+//
 const MEASURED: [&str; 10] = [
     "5.1", "6.1.12", "6.1.13", "6.2.3.2", "6.2.3.3", "6.2.4.2", "6.2.4.3", "6.2.4.4", "6.2.8.3",
     "6.2.10",
@@ -1500,7 +1500,7 @@ fn verapdf_agrees_on_p3a2_rules() {
                 case.name,
                 measured.join(" ")
             );
-            // The P3a-2 targets against veraPDF — before the rule code (P3a-2 brief, step 2).
+            // The P3a-2 targets against veraPDF — before the rule code.
             let index = usize::from(n - 1);
             for rule in color(part) {
                 let (clause, test) = rule.rsplit_once('-').expect("clause and number");

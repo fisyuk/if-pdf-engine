@@ -1,5 +1,5 @@
-//! S1-61 P2: the model and the full write of a repaired input (brief P2, checks (a) and (b)). The
-//! cases are `ifpdf_cos::testing::broken::cases`: `all()` and `save_p2()`.
+//! The model and the full write of a repaired input. The cases are
+//! `ifpdf_cos::testing::broken::cases`: `all()` and `save_p2()`.
 use std::collections::BTreeSet;
 
 use ifpdf_cos::testing::broken::{cases, ink, inks};
@@ -21,13 +21,13 @@ const M: &[&str] = &[
     "count_more",
     "count_less",
     "page_no_type",
-    // S1-95, R5: page 2 is an unreadable body (`body`), a `/Kids` item to it (R9).
+    // Page 2 is an unreadable body (`body`), a `/Kids` item to it (R9).
     "unterm_string",
 ];
 
 /// A model refusal by the tree only under `off()`: the file opens, while the catalog is a page
 /// (`root_not_catalog`) or a tree leaf is unreadable without `xref_zero` (`dupok_zero3`, R9: a
-/// `/Kids` item to an unreadable object). A row in `measurements.md`, 'Part 2'.
+/// `/Kids` item to an unreadable object).
 const M_OFF: &[&str] = &["root_not_catalog", "dupok_zero3"];
 
 /// The kind codes of a body repair (R5).
@@ -57,7 +57,7 @@ fn doc(data: &[u8], repair: Repair) -> Result<Document, Error> {
 
 /// The colourants of the decompressed `/Contents` of each page through `Page`. A read error —
 /// 'oshibka'; a reference to a missing object — 'no object': the model reads `/Contents` that
-/// refers to one as null with `pdf.missing_object` (S1-95 P2, A6) and refuses such an item (A7).
+/// refers to one as null with `pdf.missing_object` and refuses such an item (A7).
 fn model_inks(doc: &Document) -> Vec<String> {
     (1..=doc.page_count())
         .map(|number| {
@@ -140,7 +140,7 @@ fn model_opens_like_file() {
                 (Ok(f), Ok(d)) => {
                     let (mut left, right) = (file_inks(&f), model_inks(&d));
                     if keeps_null_kids(name) {
-                        // S1-157 D1 (a): the model skips the `/Kids` item the file walk lists.
+                        // The model skips the `/Kids` item the file walk lists.
                         let all = left.len();
                         left.retain(|ink| ink != "no object");
                         let skipped: usize = d.null_kids().iter().map(|(_, count)| count).sum();
@@ -196,8 +196,8 @@ fn body_fixed(file: &File) -> BTreeSet<u32> {
         }
     }
     // Only the warnings of a body in use: the offset within the bounds of the entry's body (a
-    // closed segment); a body not in use of the same number does not mark the number (diff review
-    // of P2, item 1).
+    // closed segment); a body not in use of the same number does not mark the number.
+    //
     let in_live = |num: u32, at: Option<usize>| match (file.index().entries.get(&num), at) {
         (Some(Entry::Direct { span, .. }), Some(at)) => span.start <= at && at <= span.end,
         _ => true,
@@ -284,7 +284,7 @@ fn check_output(name: &str, input: &File, before: &[String], saved: &Saved) -> V
     failures
 }
 
-/// Write refusals for a set (brief P2, (b)); `None` — the write succeeds.
+/// Write refusals for a set; `None` — the write succeeds.
 fn expected_refusal(name: &str, repair: Repair, strip: bool) -> Option<&'static str> {
     match name {
         "unterm_then_dup6_shift" if !strip => Some(REPAIRED),
@@ -296,9 +296,9 @@ fn expected_refusal(name: &str, repair: Repair, strip: bool) -> Option<&'static 
     }
 }
 
-/// A case whose `/Kids` item the model skips (S1-157 D1 (a), coordinator ruling (3)) and the save
-/// keeps byte for byte (engine principle 1): the file-level ink walk of the output is the input
-/// file's, with the item as "no object", where the model's has no such page.
+/// A case whose `/Kids` item the model skips and the save keeps byte for byte (engine principle
+/// 1): the file-level ink walk of the output is the input file's, with the item as "no object",
+/// where the model's has no such page.
 fn keeps_null_kids(name: &str) -> bool {
     name == "kids_missing_ref"
 }
@@ -387,7 +387,7 @@ fn generation_of_output() {
 }
 
 /// A linearization parameter dictionary with a body repair is dropped the same way as without it
-/// (brief P2, item 3: linearization as before P2; diff review of P2, item 2).
+/// (linearization as before P2).
 #[test]
 fn repaired_linearization_dropped() {
     let dropped = |name: &str| {
@@ -511,8 +511,8 @@ fn read_page(doc: &Document, number: usize) {
     page.contents().expect("the content is readable");
 }
 
-/// S1-61 P4, step 1: the repair warnings — of the open, then of the bodies with offset 0 read by
-/// that point; under `off()` — empty.
+/// The repair warnings — of the open, then of the bodies with offset 0 read by that point; under
+/// `off()` — empty.
 #[test]
 fn repair_warnings_follow_reads() {
     let len_short = doc(&case("len_short"), Repair::gs()).expect("open");
@@ -579,9 +579,9 @@ fn catalog_pdf(extra: &str) -> Vec<u8> {
     out
 }
 
-/// Brief S1-95, M1 (R7): optional catalog keys that are `null` or refer to a missing object read as
-/// absent in `Repair::off()`; a null without a warning, a missing object with the reader's code
-/// (`/OCGs` is required by Table 98: its absence is `pdf.oc`).
+/// Optional catalog keys that are `null` or refer to a missing object read as absent in
+/// `Repair::off()`; a null without a warning, a missing object with the reader's code (`/OCGs` is
+/// required by Table 98: its absence is `pdf.oc`).
 #[test]
 fn null_and_missing_catalog_keys_are_absent() {
     for (extra, code) in [

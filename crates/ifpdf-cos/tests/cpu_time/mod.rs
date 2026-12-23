@@ -1,20 +1,20 @@
-//! CPU time of the calling thread for the linearity tests of several crates (brief
-//! S1-81-P3): work of size N and 2N compared by the time the test's own thread spent on
-//! the processor, not by the wall clock, so other processes that load the machine do not
-//! enter the measurement. The engine calls measured with it run on the calling thread.
+//! CPU time of the calling thread for the linearity tests of several crates: work of
+//! size N and 2N compared by the time the test's own thread spent on the processor, not
+//! by the wall clock, so other processes that load the machine do not enter the
+//! measurement. The engine calls measured with it run on the calling thread.
 //!
 //! Included by `#[path]` from the tests of `ifpdf-color`, `ifpdf-content`, `ifpdf-cos`,
 //! `ifpdf-flatten`, `ifpdf-image`, `ifpdf-info`, `ifpdf-inks`, `ifpdf-pdfa`,
 //! `ifpdf-pdfx` and `ifpdf-render`, and from the unit tests of `ifpdf`
-//! (`src/gs/pdfmark.rs`), `ifpdf-cos`, `ifpdf-info` and `ifpdf-raster` (S1-152); each of
-//! them has `libc` (Unix) and `windows-sys` (Windows) as dev-dependencies.
+//! (`src/gs/pdfmark.rs`), `ifpdf-cos`, `ifpdf-info` and `ifpdf-raster`; each of them has
+//! `libc` (Unix) and `windows-sys` (Windows) as dev-dependencies.
 //!
 //! - Linux, macOS: `clock_gettime(CLOCK_THREAD_CPUTIME_ID)`, the CPU-time clock of the
 //!   calling thread (POSIX:
 //!   <https://pubs.opengroup.org/onlinepubs/9799919799/functions/clock_getres.html>;
 //!   Linux: <https://man7.org/linux/man-pages/man2/clock_gettime.2.html>; on macOS the
-//!   constant is in `libc` for Apple targets, behaviour measured in
-//!   `docs/tasks/S1-81-P3/measurements.md`).
+//!   constant is in `libc` for Apple targets).
+//!
 //! - Windows: `QueryThreadCycleTime` of the current thread, the CPU clock cycles charged to
 //!   it in user and kernel mode
 //!   (<https://learn.microsoft.com/en-us/windows/win32/api/realtimeapiset/nf-realtimeapiset-querythreadcycletime>).
@@ -29,21 +29,21 @@
 //! thread has spent at least [`FLOOR`] in it, so a clock that advances in coarse steps
 //! cannot read 0 and turn the ratio infinite.
 //!
-//! A ratio or a bound is taken on the least of [`ROUNDS`] samples per size ([`least`], brief
-//! S1-106), not on one sample: under the load of a shared machine (another CI run, a full
-//! run) single samples of this clock still moved far (`catalog_index_is_built_once`: the
-//! difference of two samples 1.28 s on Linux CI, 31–62 ms idle on the Mac in
-//! `docs/tasks/S1-81-P6/measurements.md`); the least sample of several is the one load
-//! disturbed least.
+//! A ratio or a bound is taken on the least of [`ROUNDS`] samples per size ([`least`]), not
+//! on one sample: under the load of a shared machine (another CI run, a full run) single
+//! samples of this clock still moved far (`catalog_index_is_built_once`: the difference of
+//! two samples 1.28 s on Linux CI); the least sample of several is the one load disturbed
+//! least.
 //!
-//! A ratio bound is asserted by [`assert_ratio_below`] (brief S1-158): even the least of
-//! [`ROUNDS`] samples per size moved under the load of four CI runs on one node (Linux CI,
-//! `ifpdf-pdfx` `escaped_names_in_one_object_are_linear`: 93.3 ms and 255.4 ms, ratio 2.74
-//! against the bound 2.5; on the Mac at most 2.16 in debug under 36 copies,
-//! `docs/tasks/S1-106/measurements.md`). A ratio at or above its bound is measured again, up
-//! to [`TRIES`] pairs, and passes on the first below: a stretch of load passes, a defect that
-//! changes the growth fails on every try (a scan of the held names: 3.47 to 4.04 on each of
-//! three tries, `docs/tasks/S1-158/measurements.md`).
+//!
+//! A ratio bound is asserted by [`assert_ratio_below`]: even the least of [`ROUNDS`] samples
+//! per size moved under the load of four CI runs on one node (Linux CI, `ifpdf-pdfx`
+//! `escaped_names_in_one_object_are_linear`: 93.3 ms and 255.4 ms, ratio 2.74 against the
+//! bound 2.5; on the Mac at most 2.16 in debug under 36 copies). A ratio at or above its
+//! bound is measured again, up to [`TRIES`] pairs, and passes on the first below: a stretch
+//! of load passes, a defect that changes the growth fails on every try (a scan of the held
+//! names: 3.47 to 4.04 on each of three tries).
+//!
 #![allow(dead_code)]
 
 use std::time::Duration;
@@ -56,12 +56,12 @@ pub const FLOOR: Duration = Duration::from_millis(100);
 /// Most runs [`per_run`] makes before it calls the sample too short.
 const MAX_RUNS: u32 = 1_000;
 
-/// Samples per size of [`least`]: the brief S1-106 asks for at least five.
+//
 pub const ROUNDS: u32 = 5;
 
-/// Most [`least`] pairs [`assert_ratio_below`] measures for one ratio (brief S1-158). Only a
-/// ratio at or above its bound on every try costs them all, as a scan does: the test is red
-/// after three full measurements.
+/// Most [`least`] pairs [`assert_ratio_below`] measures for one ratio. Only a ratio at or
+/// above its bound on every try costs them all, as a scan does: the test is red after three
+/// full measurements.
 pub const TRIES: u32 = 3;
 
 /// The least of `rounds` samples of each of `N` measurements. The measurements take turns

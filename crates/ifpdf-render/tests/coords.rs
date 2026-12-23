@@ -1,15 +1,15 @@
-//! A11 of the S1-36 brief (R8 (d)): large coordinates without gs. One and the same synthetic —
-//! fill, clip, stroke, text, image, shading, group — at the page start and shifted by 2¹⁶ and 2²⁰
-//! px (an integer number of pixels; 9216 ppi — 128 px per pt, the page is shift + 16 pt wide).
-//! Coordinates exact in f32 at the shifted place (multiples of 1/128 pt) — the windows are
-//! byte-for-byte equal; with fractions (`cm` with a fractional shift and scale) — 'edge shift by 1'
-//! (the value of a different pixel is in the 3 × 3 window of the other output, and vice versa — the
-//! rule of `gsref::arbiter`, `method/shiftcheck.py`) and 'smooth shift' (a shading: the value is
-//! between the extremes of the 3 × 3 window of the other output, and vice versa), no others; the
-//! numbers are in the output. 8 and 16 bit, one band and a random band height. The 'smooth shift'
-//! is at most 1 level of 8 bit (257 in 16 bit; the coordinator's decision, part 3, the phase B
-//! speed, item 4): the shading colour field is shifted by a fraction of a pixel (the f32 precision
-//! of device coordinates at the shifted place). `#[ignore]`: a page 2²⁰ px wide — 1–2 GB of raster.
+//! Large coordinates without gs. One and the same synthetic — fill, clip, stroke, text, image,
+//! shading, group — at the page start and shifted by 2¹⁶ and 2²⁰ px (an integer number of pixels;
+//! 9216 ppi — 128 px per pt, the page is shift + 16 pt wide). Coordinates exact in f32 at the
+//! shifted place (multiples of 1/128 pt) — the windows are byte-for-byte equal; with fractions
+//! (`cm` with a fractional shift and scale) — 'edge shift by 1' (the value of a different pixel is
+//! in the 3 × 3 window of the other output, and vice versa — the rule of `gsref::arbiter`) and
+//! 'smooth shift' (a shading: the value is between the extremes of the 3 × 3 window of the other
+//! output, and vice versa), no others; the numbers are in the output. 8 and 16 bit, one band and a
+//! random band height. The 'smooth shift' is at most 1 level of 8 bit (257 in 16 bit): the shading
+//! colour field is shifted by a fraction of a pixel (the f32 precision of device coordinates at the
+//! shifted place). `#[ignore]`: a page 2²⁰ px wide — 1–2 GB of raster.
+//!
 //!
 //! ```sh
 //! cargo test --release -p ifpdf-render --test coords -- --ignored --nocapture
@@ -194,10 +194,10 @@ fn plates_72(content: &str) -> Vec<Vec<u16>> {
         .collect()
 }
 
-/// S1-165 D7: a far `re` is drawn by the geometry of ISO 32000-2 8.5.2.1 (Table 58: `re` is the
-/// path `x y m`, `x+w y l`, `x+w y+h l`, `x y+h l`, `h`), and a far stroke as its path: both equal,
-/// pixel for pixel, the `m`/`l` path of the same shape and the shape cut at 1000 pt (the page is 200
-/// pt wide, so the cut is beyond it).
+/// A far `re` is drawn by the geometry of ISO 32000-2 8.5.2.1 (Table 58: `re` is the path `x y m`,
+/// `x+w y l`, `x+w y+h l`, `x y+h l`, `h`), and a far stroke as its path: both equal, pixel for
+/// pixel, the `m`/`l` path of the same shape and the shape cut at 1000 pt (the page is 200 pt wide,
+/// so the cut is beyond it).
 ///
 /// Catches: a `re` of width 1e17 or more drawn 150 to 630 px off its path. The stroke half is a
 /// guard only: no defect is known there (`r_s30` equals its twin before and after the fix).

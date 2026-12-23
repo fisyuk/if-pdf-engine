@@ -502,8 +502,8 @@ fn list(doc: &Document, page: &Page<'_>, options: &Options) -> Result<PageText, 
     })
 }
 
-/// The glyphs to judge (brief S1-265, D8): a quad whose axis-aligned box meets `within`, edges
-/// included; with `None`, every quad.
+/// The glyphs to judge: a quad whose axis-aligned box meets `within`, edges included; with
+/// `None`, every quad.
 fn selected(quad: &[[f64; 2]; 4], within: Option<Rect>) -> bool {
     let Some(r) = within else {
         return true;
@@ -530,9 +530,9 @@ fn shown_warning(text: String) -> Warning {
     }
 }
 
-/// The test of [`Options::shown`] over the listed runs in list order (brief S1-265, D1, D6, D8):
-/// each glyph to judge gets its [`Glyph::shown`]; one `text.shown` warning where the test stops
-/// or cannot run. Gives the test's work.
+/// The test of [`Options::shown`] over the listed runs in list order: each glyph to judge gets
+/// its [`Glyph::shown`]; one `text.shown` warning where the test stops or cannot run. Gives the
+/// test's work.
 fn judge(
     walk: &mut Walk<'_, '_>,
     follower: Result<follow::Follower<'_, '_>, Option<Box<ifpdf_geometry::Error>>>,

@@ -1,8 +1,8 @@
-//! The own families of A3 S1-19 (the brief, 'Own families') on types 2 and 3: Os, R, P, O, Ts. The
-//! seeds, ranges and the number of cases are fixed by this file before the first comparison with
-//! gs; pages of 100 × 100 pt, resolutions 72, 150, 300, 600 ppi.
-// The angle ranges are the literals 3.14 and 6.28, fixed before the first comparison with gs (the
-// brief, 'Own families'): replacing them with `PI` would change the cases.
+//! Os, R, P, O, Ts. The seeds, ranges and the number of cases are fixed by this file before the
+//! first comparison with gs; pages of 100 × 100 pt, resolutions 72, 150, 300, 600 ppi.
+//!
+// The angle ranges are the literals 3.14 and 6.28, fixed before the first comparison with gs:
+// replacing them with `PI` would change the cases.
 #![allow(clippy::approx_constant)]
 
 use crate::cases::{Case, Expect, F01, FL, WHOLE, pattern_page, sh_page, t2, t3};
@@ -12,8 +12,8 @@ const MB: &str = "0 0 100 100";
 const PPIS: [u32; 4] = [72, 150, 300, 600];
 const CMYK: &str = "/DeviceCMYK";
 
-/// The seeds of the families (the brief: 'the seeds, ranges and the number of cases by a commit
-/// before the first comparison').
+/// The seeds of the families.
+///
 const SEED_OS: u64 = 0x5119_0001;
 const SEED_R: u64 = 0x5119_0002;
 const SEED_P: u64 = 0x5119_0003;
@@ -150,9 +150,9 @@ fn axial_function(rng: &mut Rng, d0: f64, d1: f64) -> (String, Vec<Vec<u8>>, Exp
                     ),
                     &data,
                 )],
-                // A cubic table is drawn (brief S1-263 P3-2; its former 'draft' was byte for byte
-                // with gs, brief S1-28 A3). With `/Size` < 4, `/Order 3` does not apply (ISO
-                // 32000-1 §7.10.2): `/Size [3]` has a twin in `os`.
+                // A cubic table is drawn (its former 'draft' was byte for byte with gs). With
+                // `/Size` < 4, `/Order 3` does not apply (ISO 32000-1 §7.10.2): `/Size [3]` has a
+                // twin in `os`.
                 Expect::Match,
             )
         }
@@ -210,8 +210,8 @@ fn os() -> Vec<Case> {
             expect,
         );
         // `/Order 3` with `/Size [3]`: by the standard (ISO 32000-1 §7.10.2) it does not apply, the
-        // function is linear; gs computes a cubic (repeated diff review of part 2, item 4). The
-        // twin is the same function with `/Order 1`.
+        // function is linear; gs computes a cubic. The twin is the same function with `/Order 1`.
+        //
         let at = |o: &[u8], pat: &[u8]| o.windows(pat.len()).position(|w| w == pat);
         let order3 = b" /Order 3";
         if objects
@@ -232,10 +232,10 @@ fn os() -> Vec<Case> {
             };
             c.warning = Some("pdf.by_standard");
         }
-        // os-010: the corner of a piece exactly at `/Bounds [0.75]` (`research/26` §19.4 item 1).
-        // By the standard (S2, ISO 32000-1 §7.10.4) it is the right subfunction, gs takes the left
-        // one; the coordinator's decision is by the standard. The twin has the boundary one f32
-        // step below 0.75: gs on it takes the right subfunction at the corner 0.75.
+        // os-010: the corner of a piece exactly at `/Bounds [0.75]`. The twin has the boundary one
+        // f32 step below 0.75: gs on it takes the right subfunction at the corner 0.75.
+        //
+        //
         if i == 10 && function.contains("/Bounds [0.75]") {
             let twin = function.replace("/Bounds [0.75]", "/Bounds [0.7499999]");
             c.expect = Expect::Standard {
@@ -360,9 +360,9 @@ fn r() -> Vec<Case> {
         let shading = t3(CMYK, &coords.join(" "), extend, f, "");
         let pdf = sh_page(MB, &env, &shading, Vec::new(), "");
         // r-029 is 'big' without `Extend` under a clip `re W n` (§8.4): gs does not draw, by the
-        // standard it is drawn (diff review of part 2, item 6; like r26-152 and 154). The twin is
-        // the same shading without the clip, the window is the pixels touched by the clip
-        // rectangle, its own at each resolution.
+        // standard it is drawn (like r26-152 and 154). The twin is the same shading without the
+        // clip, the window is the pixels touched by the clip rectangle, its own at each
+        // resolution.
         if i == 29 {
             let rect: Vec<f64> = env
                 .strip_suffix(" re W n")
@@ -475,8 +475,8 @@ const INDEXED: &str = "[/Indexed /DeviceCMYK 3 <00000000 FF000000 00FF0000 0000F
 /// Index 0 → 3.
 const F_INDEX: &str = "<< /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [3] /N 1 >>";
 
-/// O: parse errors of §2 and the R8 kinds (20): the expectations are by step 0 (`measurements.md`
-/// §1).
+/// O: parse errors of §2 and the R8 kinds (20): the expectations are by step 0.
+///
 fn o() -> Vec<Case> {
     let refuse = Expect::NotReady("Ilya");
     let ff = "false false";
@@ -608,8 +608,8 @@ fn o() -> Vec<Case> {
             Expect::Match,
         ),
         // Indexed on types 2 and 3 is 'shall not' (ISO 32000-2 §8.7.4.4): broken input, the
-        // shading is not drawn, the page is, with a `pdf.content` note (brief S1-252, D3, D2). gs
-        // draws it silently: by the standard, the reference is gs on the page without it.
+        // shading is not drawn, the page is, with a `pdf.content` note. gs draws it silently: by
+        // the standard, the reference is gs on the page without it.
         (
             "Indexed on type 2",
             t2(INDEXED, "10 0 90 0", ff, F_INDEX, ""),
@@ -717,7 +717,7 @@ fn c() -> Vec<Case> {
                 )
             }
             _ => {
-                // Lab with the default Range (−100…100) is the R11 branch (a), lifted (S1-28 R4).
+                // Lab with the default Range (−100…100) is the R11 branch (a), lifted.
                 (
                     "[/Lab << /WhitePoint [0.9505 1 1.089] >>]".into(),
                     "<< /FunctionType 2 /Domain [0 1] /C0 [30 -20 40] /C1 [80 50 -30] /N 1 >>"
@@ -767,7 +767,7 @@ fn c() -> Vec<Case> {
     }
     // DeviceN with 9 colourants by one table function (9 outputs) is the R11 branch (b), replacing
     // the last one. The generator was changed after the first comparison: it was a type 2 function,
-    // which has no 'grid' rule (`result.md`, 'Deviations').
+    // which has no 'grid' rule.
     if let Some(last) = out.last_mut() {
         let names: Vec<String> = (0..9).map(|j| format!("/Nine{j}")).collect();
         let mut prog = String::from("{ ");
@@ -804,7 +804,7 @@ fn c() -> Vec<Case> {
             ],
             "",
         );
-        // DeviceN with 9 colourants by one function is kind Ts9, ready (S1-28, R2).
+        // DeviceN with 9 colourants by one function is kind Ts9, ready.
         last.expect = Expect::Match;
     }
     out

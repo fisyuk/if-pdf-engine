@@ -1,7 +1,7 @@
-//! The 1-bit writers and strip encoders against gs 10.08.0 files (brief S1-78 P5a, checks K4–K6).
-//! The fixtures in `tests/data/onebit/` come from measure `p5_fix` (`docs/tasks/S1-78/`): the
-//! `tiffsep1` Black plates of pages `noise` and `ladder`, the `tiffsep -dBitsPerComponent=1`
-//! composite, `pbmraw` and `pngmono` of page `odd`; gs is a black box.
+//! The 1-bit writers and strip encoders against gs 10.08.0 files. The fixtures in
+//! `tests/data/onebit/` come from measure `p5_fix`: the `tiffsep1` Black plates of pages `noise`
+//! and `ladder`, the `tiffsep -dBitsPerComponent=1` composite, `pbmraw` and `pngmono` of page
+//! `odd`; gs is a black box.
 
 mod common;
 

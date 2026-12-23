@@ -1,5 +1,5 @@
-//! Rollbacks (A2 of brief S1-20): the rule switched off — at least one case without gs breaks.
-//! Expectations — the §15 cases (`scenes.tsv`) and `sweeps.tsv`; gs is not run.
+//! Rollbacks: the rule switched off — at least one case without gs breaks. Expectations — the
+//! §15 cases (`scenes.tsv`) and `sweeps.tsv`; gs is not run.
 
 use ifpdf_blend::Rules;
 use ifpdf_blend::scene::{model, parse};

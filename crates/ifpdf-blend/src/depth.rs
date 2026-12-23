@@ -1,9 +1,9 @@
-//! Buffer depth (brief S1-30, R1): the sample and the number kernels of the compositor.
+//! Buffer depth: the sample and the number kernels of the compositor.
 //!
-//! The compositor is generic over [`Depth`]: [`D8`] is the 8-bit path of `tiffsep` (`research/27`
-//! §1–§15), [`D16`] is the 16-bit path of `psdcmyk16` (§19). There is no per-pixel branching on
-//! depth: every kernel is `#[inline(always)]`, the code is monomorphised. The `D8` kernels are the
-//! former S1-20 formulas, carried over unchanged.
+//! The compositor is generic over [`Depth`]: [`D8`] is the 8-bit path of `tiffsep`, [`D16`] is the
+//! 16-bit path of `psdcmyk16` (§19). There is no per-pixel branching on depth: every kernel is
+//! `#[inline(always)]`, the code is monomorphised.
+//!
 //!
 //! Values in the kernels are `i32` (sample 0…`MAX` and complemented values); for `D16` the products
 //! are computed in `i64` (x·e(a), the Overlay constant and 65536·aₛ do not fit in `i32`).
@@ -170,7 +170,7 @@ pub trait Depth:
     fn transfer_table(f: &dyn Fn(f32) -> f32) -> Self::Transfer;
 }
 
-/// 8 bits: `tiffsep`, `research/27` §1–§15.
+/// 8 bits: `tiffsep`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct D8;
 
@@ -334,6 +334,6 @@ impl Depth for D8 {
     }
 }
 
-/// 16 bits: `psdcmyk16`, `research/27` §19 (the kernels are in `depth16.rs`).
+/// 16 bits: `psdcmyk16`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct D16;

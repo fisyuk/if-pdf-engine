@@ -1,12 +1,12 @@
-//! The PostScript tokens of `-c` without execution (brief S1-47, R6).
+//! The PostScript tokens of `-c` without execution.
 
 use crate::CliError;
 
 /// A PostScript token.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Token {
-    /// An integer, real or radix number with its value (brief S1-177 P1, step 6); a radix number
-    /// whose digits do not fit its base or `u64` is NaN.
+    /// An integer, real or radix number with its value; a radix number whose digits do not fit
+    /// its base or `u64` is NaN.
     Number(f64),
     /// An executable name.
     Name(String),
@@ -133,8 +133,8 @@ fn number(word: &str) -> Option<f64> {
         .then(|| u64::from_str_radix(d, base).map_or(f64::NAN, |v| v as f64))
 }
 
-/// The one accepted `setpagedevice` (brief S1-177 P1, W5): `<< /PageOffset [x y] >>
-/// setpagedevice` at `tokens[i..]`, its (x, y) in pt.
+/// The one accepted `setpagedevice`: `<< /PageOffset [x y] >> setpagedevice` at
+/// `tokens[i..]`, its (x, y) in pt.
 fn page_offset(tokens: &[Token], i: usize) -> Option<[f64; 2]> {
     match tokens.get(i..i + 8)? {
         [
@@ -180,7 +180,7 @@ pub fn classify(args: &[String]) -> Result<Vec<[f64; 2]>, CliError> {
             i += 2;
         } else {
             // Operand type conversions (`cvn` etc., PLRM 3rd ed., ch. 8) only build
-            // values: the code is by the next name (brief P6a, item 5; K11, row 11).
+            // values: the code is by the next name (K11, row 11).
             let op = tokens[i..]
                 .iter()
                 .find_map(|t| match t {

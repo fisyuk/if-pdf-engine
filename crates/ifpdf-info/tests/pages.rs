@@ -1,4 +1,4 @@
-//! A3 of brief S1-9: 'Boxes', 'Annotations', 'Pages', 'Walk and cycles', 'Call limit'.
+//! 'Boxes', 'Annotations', 'Pages', 'Walk and cycles', 'Call limit'.
 mod common;
 #[path = "../../ifpdf-cos/tests/cpu_time/mod.rs"]
 mod cpu_time;
@@ -225,9 +225,9 @@ pub fn forms14() -> Doc {
 #[test]
 fn fourteen_forms_times_three() {
     let bytes = forms14().bytes();
-    // The time is the least of `cpu_time::ROUNDS` thread-CPU samples (brief S1-152): one
-    // wall-clock sample also measures the load of the machine. The work runs on the calling
-    // thread.
+    // The time is the least of `cpu_time::ROUNDS` thread-CPU samples: one wall-clock sample
+    // also measures the load of the machine. The work runs on the calling thread.
+    //
     let mut last = None;
     let [spent] = cpu_time::least(cpu_time::ROUNDS, |_| {
         let (spent, data) = cpu_time::spent(|| data(&bytes));
@@ -298,8 +298,8 @@ fn call_limit_by_each_quantity() {
     }
 }
 
-/// Default caps — the table R12 of the brief: operators 2^30, lexer bytes 2^34, decompression 16
-/// GiB, elements 64 000 000, glyphs 2^30.
+/// Operators 2^30, lexer bytes 2^34, decompression 16 GiB, elements 64 000 000, glyphs 2^30.
+///
 #[test]
 fn default_ceilings() {
     assert_eq!(
@@ -366,10 +366,10 @@ fn scaled_ceilings() {
     );
 }
 
-/// T6 of S1-150 (D1; measure `s1150_widget`, `w_bare`): a print widget with no `/FT`, `/T` or
-/// `/Parent`, then a print `Stamp`, in a document opened with the gs reading as the `info`
-/// subcommand opens it (`Document::open` keeps refusing the list): the page reads, the widget
-/// is counted under its subtype and not printed (gs draws nothing of it), the `Stamp` printed.
+/// A print widget with no `/FT`, `/T` or `/Parent`, then a print `Stamp`, in a document opened
+/// with the gs reading as the `info` subcommand opens it (`Document::open` keeps refusing the
+/// list): the page reads, the widget is counted under its subtype and not printed (gs draws
+/// nothing of it), the `Stamp` printed.
 #[test]
 fn widget_without_field_counted_not_printed() {
     let doc = Doc::new(vec![

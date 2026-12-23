@@ -1,10 +1,10 @@
-//! A7 of brief S1-41 (R12): the field `substitute` of fonts — the engine's substitution file for a
-//! non-embedded font (the choice — `ifpdf_content::substitute`, the same as the renderer's; Type0 —
-//! R7; equality with the renderer — `ifpdf-render/tests/substitute.rs`), `null` for an embedded
-//! font and for a refusal.
+//! The field `substitute` of fonts — the engine's substitution file for a non-embedded font (the
+//! choice — `ifpdf_content::substitute`, the same as the renderer's; Type0 — R7; equality with the
+//! renderer — `ifpdf-render/tests/substitute.rs`), `null` for an embedded font and for a refusal.
 //! `corpus` (`#[ignore]`) — files of the list `PDFE_INFO_SUBSTITUTE` (a line is a path): fonts
 //! without a program and their `substitute`; for any non-embedded simple font — a file (for
-//! `Symbol`, `ZapfDingbats` — the fonts of S1-74); two runs of the info are byte-equal (A8).
+//! `Symbol`); two runs of the info are byte-equal (A8).
+//!
 
 mod common;
 
@@ -54,8 +54,8 @@ fn field() {
     );
 }
 
-/// Type0 with a non-embedded descendant — PDFE CJK Sans (brief S1-41, R7), with an unknown CMap —
-/// `null` (a font refusal).
+/// Type0 with a non-embedded descendant — PDFE CJK Sans, with an unknown CMap — `null` (a font
+/// refusal).
 #[test]
 fn cid_field() {
     let type0 = |base: &str, encoding: &str| {

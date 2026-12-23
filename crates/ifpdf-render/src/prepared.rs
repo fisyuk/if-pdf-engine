@@ -1,8 +1,8 @@
-//! The prepared page (brief S1-215 P4 (C), `design.md`, 'The prepared page (C)'): every call the
-//! interpreter made to the device in a fresh render of a window at one level, in order, with its
-//! arguments and answers as an owned copy, so that a later window of that level replays them
-//! without the content walk. The calls depend on the resolution (the gs matrix chain, the glyph
-//! chain, the tiles a cell runs for); everything the device derives is recomputed at replay.
+//! The prepared page: every call the interpreter made to the device in a fresh render of a
+//! window at one level, in order, with its arguments and answers as an owned copy, so that a
+//! later window of that level replays them without the content walk. The calls depend on the
+//! resolution (the gs matrix chain, the glyph chain, the tiles a cell runs for); everything the
+//! device derives is recomputed at replay.
 
 use std::collections::{HashMap, HashSet};
 use std::mem::size_of;
@@ -34,15 +34,15 @@ pub(crate) enum Call {
         state: Arc<GStateOwned>,
         flow: Flow,
     },
-    /// S1-238 (Q): an operator the device reads the name of.
+    /// An operator the device reads the name of.
     Named(OpName),
-    /// S1-238 (Q): an operator the device reads nothing of, and the quiet ones right after it.
+    /// An operator the device reads nothing of, and the quiet ones right after it.
     Quiet,
     Paint {
         paint: Box<PaintOwned>,
         state: Arc<GStateOwned>,
         flow: Flow,
-        /// The drawing's path sites with their outside work (brief S1-215 P4 (C), the shortcut).
+        /// The drawing's path sites with their outside work.
         sites: Option<Arc<[Site]>>,
     },
     Enter {
@@ -92,9 +92,9 @@ pub(crate) enum Call {
     },
 }
 
-/// S1-304 P1 (D2): calls a replay may pass without visiting them: `first..=last`, which end with a
-/// paint the window cull can answer by its box alone and that paint's operator. Every other call
-/// of it changes nothing a later one reads but the compositor's `q` depth.
+/// Calls a replay may pass without visiting them: `first..=last`, which end with a paint the
+/// window cull can answer by its box alone and that paint's operator. Every other call of it
+/// changes nothing a later one reads but the compositor's `q` depth.
 #[derive(Clone, Copy)]
 struct Span {
     /// The paint's box and what stays of it where a window culls it.
@@ -117,7 +117,7 @@ enum Painted {
     Visit,
 }
 
-/// The spans of a recording and the one in hand (S1-304 P1, D2).
+/// The spans of a recording and the one in hand.
 struct Spans {
     list: Vec<Span>,
     /// The first call of the span in hand.
@@ -232,14 +232,14 @@ pub(crate) struct Calls {
     /// The same of the objects the walk left out: those of its content and of the runs that only
     /// take records. What a paint leaves out itself is born again by its device.
     omits: Vec<(usize, Omitted)>,
-    /// The spans in the order of their calls (S1-304 P1, D2).
+    /// The spans in the order of their calls.
     spans: Vec<Span>,
-    /// S1-233 P3A (A): the whole areas of the record's clip nodes.
+    /// The whole areas of the record's clip nodes.
     areas: Option<Arc<AreaRecord>>,
     pub(crate) bytes: u64,
 }
 
-/// The debug check of S1-304 P1 (D2): what a span says of its calls, read as they are visited.
+/// What a span says of its calls, read as they are visited.
 #[cfg(debug_assertions)]
 struct SpanCheck<'c> {
     spans: std::iter::Peekable<std::slice::Iter<'c, Span>>,
@@ -310,8 +310,8 @@ pub(crate) struct Recorder<'a, 'r, 'd> {
     /// births records and draws nothing, and are not kept (replays never push).
     records: u32,
     device: &'a mut Device<'d>,
-    /// The page's resources: the device reads none of an event's (`design.md`, P4 audit (iv)),
-    /// and the recording render binds its calls as a replay does.
+    /// The page's resources: the device reads none of an event's, and the recording render
+    /// binds its calls as a replay does.
     resources: &'a Resources<'r>,
     /// The nodes the device sees, as a replay's ([`Local`]), and the last state bound.
     local: Local,
@@ -346,11 +346,11 @@ impl<'a, 'r, 'd> Recorder<'a, 'r, 'd> {
         resources: &'a Resources<'r>,
         charge: Charge,
     ) -> Recorder<'a, 'r, 'd> {
-        // S1-291: a recording keeps the answers of the skip by box: path sites with their shading
-        // and image records, spans, clip areas. Each is an answer of its own object,
-        // which a window that misses the object's box takes in place of the device's work. A
-        // paint the put's window culls (S1-276 D1) keeps none and its replay does the device's
-        // work; a paint the replaying window culls is culled before any site is asked.
+        // A recording keeps the answers of the skip by box: path sites with their shading and
+        // image records, spans, clip areas. Each is an answer of its own object, which a window
+        // that misses the object's box takes in place of the device's work. A paint the put's
+        // window culls keeps none and its replay does the device's work; a paint the replaying
+        // window culls is culled before any site is asked.
         let (local, nodes) = Local::paired();
         device.keep_areas(nodes, charge.areas_budget());
         let spans = Spans::new(device.saves_open());
@@ -393,8 +393,8 @@ impl<'a, 'r, 'd> Recorder<'a, 'r, 'd> {
         self.settle();
         let mut charge = self.charge.take()?;
         let bytes = self.held();
-        // S1-233 P3A (A): the areas take one charge of their own; refused, they are left out and
-        // the calls stay.
+        // The areas take one charge of their own; refused, they are left out and the calls stay.
+        //
         let areas = areas.filter(|areas| charge.grow(areas.bytes)).map(Arc::new);
         let bytes = bytes.saturating_add(areas.as_ref().map_or(0, |areas| areas.bytes));
         Some((
@@ -462,7 +462,7 @@ impl<'a, 'r, 'd> Recorder<'a, 'r, 'd> {
 
     /// The record's copy of the walk's clip node `node`, its chain copied up to the first node
     /// copied already. Each copy charges its node, its path's segments or its text clip's glyphs:
-    /// once the walk ends the record alone holds them (the diff review of S1-215 P4).
+    /// once the walk ends the record alone holds them.
     fn clip(&mut self, node: &Arc<Clip>) -> Arc<Clip> {
         let mut chain = Vec::new();
         let mut current = Arc::clone(node);
@@ -479,8 +479,8 @@ impl<'a, 'r, 'd> Recorder<'a, 'r, 'd> {
         };
         while let Some(original) = chain.pop() {
             let copy = Arc::new(copy_clip(&original, top.take()));
-            // The allocator's blocks (brief S1-234 P1, D3): the node's `Arc`, its path's `Arc` and
-            // segments, or its glyphs' `Arc<[_]>`.
+            // The allocator's blocks: the node's `Arc`, its path's `Arc` and segments, or its
+            // glyphs' `Arc<[_]>`.
             let held = match &*original {
                 Clip::Page => 0,
                 Clip::Path { path, .. } => {
@@ -554,7 +554,7 @@ impl<'a, 'r, 'd> Recorder<'a, 'r, 'd> {
     }
 
     /// The heap charged so far and the blocks of the call, death, repair, omission and span lists at
-    /// capacity (brief S1-234 P1, D3; S1-304 P1, D2).
+    /// capacity.
     fn held(&self) -> u64 {
         let lists = block_vec(&self.calls)
             .saturating_add(block_vec(&self.deaths))
@@ -564,8 +564,8 @@ impl<'a, 'r, 'd> Recorder<'a, 'r, 'd> {
         self.heap.saturating_add(lists)
     }
 
-    /// S1-304 P1 (D2): the call just kept is not of a span; `leave`: it ends a scope, and a replay
-    /// visits the operator after it.
+    /// The call just kept is not of a span; `leave`: it ends a scope, and a replay visits the
+    /// operator after it.
     fn visited(&mut self, leave: bool) {
         self.spans.start(self.calls.len(), self.device.saves_open());
         if leave || !matches!(self.spans.painted, Painted::Done) {
@@ -573,7 +573,7 @@ impl<'a, 'r, 'd> Recorder<'a, 'r, 'd> {
         }
     }
 
-    /// S1-304 P1 (D2): the call just kept is an operator ([`Spans::operator`]).
+    /// The call just kept is an operator ([`Spans::operator`]).
     fn spans_operator(&mut self, pure: bool, own: bool) {
         if self.keeping() {
             let (next, depth) = (self.calls.len(), self.device.saves_open());
@@ -677,7 +677,7 @@ impl<'a, 'r, 'd> Recorder<'a, 'r, 'd> {
         let exact = self.device.exact_indices();
         let flow = self.device.operator(&owned.operator(&bound));
         drop(bound);
-        // S1-304 P1 (D2): the operators that leave a later call nothing to read.
+        // The operators that leave a later call nothing to read.
         let pure = match owned.name.as_slice() {
             b"cs" => self.spans.names(&op.state.fill.space),
             b"CS" => self.spans.names(&op.state.stroke.space),
@@ -777,8 +777,8 @@ impl<'r> Sink for Recorder<'_, 'r, '_> {
             OpKind::Name(name) => Some(name),
             OpKind::Quiet => None,
         };
-        // S1-238 (Q): a quiet operator right after another of its span adds no call, unless a
-        // group was open before the device took it (the operator itself closes the group).
+        // A quiet operator right after another of its span adds no call, unless a group was
+        // open before the device took it (the operator itself closes the group).
         let joins = name.is_none()
             && matches!(self.spans.painted, Painted::Done)
             && self.calls.len() > self.spans.first
@@ -1017,19 +1017,19 @@ pub(crate) enum Replayed {
     Cancelled,
 }
 
-/// Replay `calls` to `device` in order, each state and drawing bound to the page's `resources`
-/// (the device reads none of an event's resources: `design.md`, P4 audit (iv)). The answers of
-/// the queries are compared with the recorded ones in debug builds; the walk took the recorded
-/// ones, and the replay follows the walk.
+/// Replay `calls` to `device` in order, each state and drawing bound to the page's
+/// `resources`. The answers of the queries are compared with the recorded ones in debug
+/// builds; the walk took the recorded ones, and the replay follows the walk.
 ///
-/// S1-304 P1 (D3): the spans that follow one another and whose boxes all miss the window are passed
-/// in one run (`whole` false): the device takes what they leave of its state at once
-/// ([`Device::pass_run`]), and the replay goes on with the last call of the run, the operator of
-/// its last paint. A path paint that is visited takes the put's answers for its sites outside the
-/// window (the shortcut, S1-232).
 ///
-/// S1-238 (Q): the device takes a state bound once for the calls that share it; an operator whose
-/// state it does not read comes without one ([`Device::operator_stateless`]).
+/// The spans that follow one another and whose boxes all miss the window are passed in one run
+/// (`whole` false): the device takes what they leave of its state at once ([`Device::pass_run`]),
+/// and the replay goes on with the last call of the run, the operator of its last paint. A path
+/// paint that is visited takes the put's answers for its sites outside the window (the shortcut).
+///
+///
+/// The device takes a state bound once for the calls that share it; an operator whose state it
+/// does not read comes without one ([`Device::operator_stateless`]).
 pub(crate) fn replay<'r>(
     calls: &'r Calls,
     device: &mut Device<'_>,
@@ -1038,7 +1038,7 @@ pub(crate) fn replay<'r>(
     whole: bool,
 ) -> Replayed {
     let mut local = Local::default();
-    // S1-233 P3A (A): the whole clip areas of the put.
+    // The whole clip areas of the put.
     if let Some(areas) = calls.areas.as_ref().filter(|_| !whole) {
         let (paired, nodes) = Local::paired();
         local = paired;
@@ -1214,10 +1214,10 @@ pub(crate) fn replay<'r>(
     ended
 }
 
-/// S1-304 P1 (D3): the last call of the run of spans that starts at the call `here`, its effect
-/// applied: the longest sequence without a gap whose paints the window culls by their boxes. `None`:
-/// no span starts here, its box meets the window, its facts do not hold in it
-/// ([`Device::facts_hold`]), or an open group reads its calls. `spans`: those not come to yet.
+/// The last call of the run of spans that starts at the call `here`, its effect applied: the
+/// longest sequence without a gap whose paints the window culls by their boxes. `None`: no span
+/// starts here, its box meets the window, its facts do not hold in it ([`Device::facts_hold`]), or
+/// an open group reads its calls. `spans`: those not come to yet.
 fn pass(spans: &mut &[Span], here: usize, device: &mut Device<'_>) -> Option<usize> {
     while let Some((span, rest)) = spans.split_first()
         && (span.first as usize) < here
@@ -1269,7 +1269,7 @@ fn lend<'b, 'r>(
 struct Local {
     clips: HashMap<usize, Arc<Clip>>,
     masks: HashMap<usize, Arc<SoftMask>>,
-    /// S1-233 P3A (A): the clip nodes of `clips` with their record copies, for the device.
+    /// The clip nodes of `clips` with their record copies, for the device.
     nodes: Option<Nodes>,
 }
 
@@ -1462,8 +1462,8 @@ fn same_text(a: &ifpdf_content::TextState, b: &ifpdf_content::TextState) -> bool
         && a.gs == b.gs
 }
 
-/// The allocator's blocks of a kept state beyond its shared `Arc`s (brief S1-234 P1, D3): the
-/// state's `Arc` and its patterns' owned forms with their start states.
+/// The allocator's blocks of a kept state beyond its shared `Arc`s: the state's `Arc` and its
+/// patterns' owned forms with their start states.
 fn state_bytes(state: &GStateOwned) -> u64 {
     let pattern = |color: &ColorOwned| {
         color.pattern.as_ref().map_or(0, |pattern| {
@@ -1473,8 +1473,8 @@ fn state_bytes(state: &GStateOwned) -> u64 {
     arc_block::<GStateOwned>() + pattern(&state.fill) + pattern(&state.stroke)
 }
 
-/// The allocator's blocks of a kept state's colours (brief S1-234 P1, D3): each colour's space
-/// and components, unless the previous kept state `last` holds the same ones.
+/// The allocator's blocks of a kept state's colours: each colour's space and components,
+/// unless the previous kept state `last` holds the same ones.
 fn colour_blocks(state: &GStateOwned, last: Option<&GStateOwned>) -> u64 {
     let colour = |c: &ColorOwned, l: Option<&ColorOwned>| {
         let space = match l {
@@ -1490,7 +1490,7 @@ fn colour_blocks(state: &GStateOwned, last: Option<&GStateOwned>) -> u64 {
     colour(&state.fill, last.map(|l| &l.fill)) + colour(&state.stroke, last.map(|l| &l.stroke))
 }
 
-/// The allocator's blocks an owned operand owns beyond its own slot (brief S1-234 P1, D3).
+/// The allocator's blocks an owned operand owns beyond its own slot.
 fn object_bytes(object: &Object) -> u64 {
     match object {
         Object::Str(bytes) => block(bytes.len() as u64),
@@ -1509,7 +1509,7 @@ fn object_bytes(object: &Object) -> u64 {
     }
 }
 
-/// The allocator's blocks of an owned drawing beyond its shared `Arc`s (brief S1-234 P1, D3).
+/// The allocator's blocks of an owned drawing beyond its shared `Arc`s.
 fn paint_bytes(paint: &PaintOwned) -> u64 {
     let spans = block_vec(&paint.spans);
     let kind = match &paint.kind {
@@ -1601,9 +1601,9 @@ mod tests {
         recorder.finish()
     }
 
-    /// S1-304 P1: the records of a page are charged as they come, no call between them: a store
-    /// that holds them grants their bytes, a small one refuses the page within one chunk of its
-    /// limit and the recorder drops them all.
+    /// The records of a page are charged as they come, no call between them: a store that holds
+    /// them grants their bytes, a small one refuses the page within one chunk of its limit and
+    /// the recorder drops them all.
     #[test]
     fn records_without_calls_are_charged() {
         const RECORDS: usize = 4096;

@@ -1,4 +1,4 @@
-//! Running gs and parsing its output (brief, R2, R5).
+//! Running gs and parsing its output.
 //!
 //! The environment is empty except `PATH=/usr/bin:/bin` and `TMPDIR`: `GS_OPTIONS`, `GS_LIB`,
 //! `GS_FONTPATH`, `GS_DEVICE` change the work of gs (documentation, 'Summary of environment
@@ -13,14 +13,14 @@ use std::time::{Duration, Instant};
 use crate::inks;
 use crate::{Error, Recipe};
 
-/// Service lines of gs: they say nothing about a file. The model is `SERVICE` of the stand S1-10
-/// (`crates/ifpdf-cos/examples/gs_stand.rs`); of the `GPL Ghostscript` lines only the banner `GPL
-/// Ghostscript <version> (<date>)` is service — see [`is_service`].
+/// Service lines of gs: they say nothing about a file.
 ///
-/// `libpng warning: keyword truncated` (brief S1-21, R13): `png16m` writes the path of
-/// `-sOutputICCProfile` as the keyword `iCCP`, libpng cuts it to 79 bytes and warns. The line is
-/// about the length of the recipe profile path, not about a file; without it the complaint flag of
-/// `png16m` with profiles would depend on the directory (measurement Z4, `measurements.md`).
+///
+///
+/// `libpng warning: keyword truncated`: `png16m` writes the path of `-sOutputICCProfile` as the
+/// keyword `iCCP`, libpng cuts it to 79 bytes and warns. The line is about the length of the
+/// recipe profile path, not about a file; without it the complaint flag of `png16m` with profiles
+/// would depend on the directory (measurement Z4).
 pub const SERVICE: [&str; 9] = [
     "Copyright (C)",
     "This software is supplied",
@@ -66,19 +66,19 @@ pub struct Said {
     pub beyond: bool,
     /// A non-empty line beyond the service ones and `%%SeparationColor`.
     pub complaint: bool,
-    /// Lines `Loading font X … from P`: name and path (brief S1-18, R13). Only in the memory of the
-    /// run: they are not written to the cache.
+    /// Lines `Loading font X … from P`: name and path. Only in the memory of the run: they are not
+    /// written to the cache.
     pub loaded: Vec<(Vec<u8>, Vec<u8>)>,
-    /// Lines `Loading CIDFont X substitute from P`: name and path (brief S1-41, R8). Only in the
-    /// memory of the run.
+    /// Lines `Loading CIDFont X substitute from P`: name and path. Only in the memory of the
+    /// run.
     pub cid_loaded: Vec<(Vec<u8>, Vec<u8>)>,
 }
 
 /// Parsing the gs output (R5). First the `%%SeparationColor` entries are cut from the output (the
 /// name may hold `"` and a line feed, Z1), then each line is searched for refusal substrings —
 /// before the service ones are cut off. Other non-empty lines, except service ones, set the
-/// complaint flag; messages with the prefix `GPL Ghostscript <version>:` are also a complaint (diff
-/// review, coordinator's decision 4).
+/// complaint flag; messages with the prefix `GPL Ghostscript <version>:` are also a complaint.
+///
 pub fn parse(stdout: &[u8], stderr: &[u8]) -> Said {
     let mut said = Said::default();
     for stream in [stdout, stderr] {
@@ -156,8 +156,8 @@ pub fn is_service(line: &[u8]) -> bool {
 
 /// The result 'no reference' by the end of gs and the composition of the output: the code and
 /// whether it is stable (cached). `None` — there are files, the caller reads them. An empty output
-/// is `gs.nopage` only with the line `Requested FirstPage…`, otherwise `gs.error` (diff review,
-/// coordinator's decision 6).
+/// is `gs.nopage` only with the line `Requested FirstPage…`, otherwise `gs.error`.
+///
 pub fn refusal(exit: Exit, said: &Said, no_files: bool) -> Option<(&'static str, bool)> {
     match exit {
         Exit::Timeout => Some(("gs.timeout", false)),
@@ -183,7 +183,7 @@ pub enum Exit {
     Code(i32),
     Signal,
     Timeout,
-    /// Killed by the watchdog: RSS above the budget (brief S1-36, R8 (v)).
+    /// Killed by the watchdog: RSS above the budget.
     Memory,
 }
 
@@ -197,7 +197,7 @@ pub struct Run {
     pub peak: u64,
 }
 
-/// The gs watchdog (brief S1-36, R8 (v)): the RSS budget and the directory of PID files.
+/// The gs watchdog: the RSS budget and the directory of PID files.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Watch {
     /// RSS budget of the gs process, bytes: above it — kill, result `gs.memory`.
@@ -232,7 +232,7 @@ pub fn rss(pid: u32) -> Option<u64> {
 }
 
 /// Start time and name of the process (`ps -o lstart=,comm=`): by them a PID file recognizes its
-/// process (a PID number is reused; review-2 M2). `None` — there is no process.
+/// process (a PID number is reused). `None` — there is no process.
 pub fn identity(pid: u32) -> Option<String> {
     ps(&["-o", "lstart=,comm=", "-p", &pid.to_string()])
         .map(|s| s.trim().to_string())
@@ -314,10 +314,10 @@ impl Drop for PidFile {
     }
 }
 
-/// Kill the gs processes left from earlier runs (an orphan after the death of a session; brief
-/// S1-36, R8 (v)): by the PID files in `dir`, only if the name and start time of gs match and the
-/// stand that wrote the file is no longer the current one (a live stand waits for its own gs
-/// itself). The result is the number killed.
+/// Kill the gs processes left from earlier runs (an orphan after the death of a session): by the
+/// PID files in `dir`, only if the name and start time of gs match and the stand that wrote the
+/// file is no longer the current one (a live stand waits for its own gs itself). The result is
+/// the number killed.
 pub fn reap(dir: &Path) -> usize {
     let Ok(entries) = fs::read_dir(dir) else {
         return 0;
@@ -357,7 +357,7 @@ pub fn reap(dir: &Path) -> usize {
 }
 
 /// Fonts of the gs run: the map file (`-sFONTMAP`) and the TTF of the CID substitution for the twin
-/// (`-sCIDFSubstFont`, brief S1-41, R8) — paths of the cache copies.
+/// (`-sCIDFSubstFont`) — paths of the cache copies.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FontPaths<'a> {
     pub map: Option<&'a Path>,
@@ -488,9 +488,9 @@ Processing pages 1 through 1.\nPage 1\nLoading font Helv (or substitute) from x\
         assert!(parse(b"", b"libpng warning: iCCP: known incorrect sRGB profile\n").complaint);
     }
 
-    /// The watchdog (S1-36, R8 (v)): a process above the budget is killed, the peak is measured;
-    /// the PID file of an orphan — the process is killed when the name and start time match, and
-    /// the file of a live stand is not touched.
+    /// The watchdog: a process above the budget is killed, the peak is measured; the PID file of
+    /// an orphan — the process is killed when the name and start time match, and the file of a
+    /// live stand is not touched.
     #[test]
     fn watchdog_and_orphans() {
         if !Path::new("/bin/ps").exists() || identity(std::process::id()).is_none() {
@@ -538,8 +538,8 @@ Processing pages 1 through 1.\nPage 1\nLoading font Helv (or substitute) from x\
     #[test]
     fn refusal_codes() {
         let said = Said::default();
-        // A `%%SeparationColor` number greater than 32 760 — unreadable, not into the cache (diff
-        // review of S1-16, item 7).
+        // A `%%SeparationColor` number greater than 32 760 — unreadable, not into the cache.
+        //
         let over = parse(
             b"%%SeparationColor: \"Die\" 100% ink = 0 0 40000 0 CMYK\n",
             b"",
@@ -573,7 +573,7 @@ Processing pages 1 through 1.\nPage 1\nLoading font Helv (or substitute) from x\
             refusal(Exit::Signal, &said, false),
             Some(("gs.signal", false))
         );
-        // Killed by the memory watchdog — not into the cache (S1-36, R8 (v)).
+        // Killed by the memory watchdog — not into the cache.
         assert_eq!(
             refusal(Exit::Memory, &said, false),
             Some(("gs.memory", false))

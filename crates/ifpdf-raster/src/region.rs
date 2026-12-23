@@ -15,6 +15,16 @@ impl PixelRect {
         self.x1 <= self.x0 || self.y1 <= self.y0
     }
 
+    /// The smallest rectangle that holds both.
+    pub fn join(&self, other: &PixelRect) -> PixelRect {
+        PixelRect {
+            x0: self.x0.min(other.x0),
+            y0: self.y0.min(other.y0),
+            x1: self.x1.max(other.x1),
+            y1: self.y1.max(other.y1),
+        }
+    }
+
     /// The intersection: the largest x0, y0 and the smallest x1, y1; for an empty one the place is
     /// its (x1, y1), as for any empty one (§5.2).
     pub fn intersect(&self, other: &PixelRect) -> PixelRect {
@@ -44,10 +54,14 @@ pub struct Runs {
     /// The start of a row in `spans`; the rows are `offsets.len() − 1`.
     offsets: Vec<u32>,
     spans: Vec<[i32; 2]>,
-    /// The box (§5.3) computed at construction (brief S1-37, R9): [`Runs::bounds`] and
-    /// `Area::outer` — without walking the rows. An empty set — `None`.
+    /// The box (§5.3) computed at construction: [`Runs::bounds`] and `Area::outer` —
+    /// without walking the rows. An empty set — `None`.
     frame: Option<PixelRect>,
 }
+
+/// The rows from one up to another, each of the same segments: in ascending order, without overlaps,
+/// touches and empty ones.
+pub type Band<'a> = ((i32, i32), &'a [[i32; 2]]);
 
 impl Runs {
     /// Rows in order: the row number and its segments.
@@ -129,6 +143,80 @@ impl Runs {
         whole.then_some(bounds)
     }
 
+    /// Adds the set `more`, all of whose rows lie below those of this one.
+    pub fn append(&mut self, more: Runs) {
+        let (Some(own), Some(new)) = (self.frame, more.frame) else {
+            if self.frame.is_none() {
+                *self = more;
+            }
+            return;
+        };
+        debug_assert!(own.y1 <= new.y0, "the rows of a set are added in order");
+        let base = self.spans.len() as u32;
+        let gap = usize::try_from(i64::from(new.y0) - i64::from(own.y1)).unwrap_or(0);
+        self.offsets.extend(std::iter::repeat_n(base, gap));
+        self.offsets
+            .extend(more.offsets.iter().skip(1).map(|at| at + base));
+        self.spans.extend(more.spans);
+        self.frame = Some(PixelRect {
+            x0: own.x0.min(new.x0),
+            x1: own.x1.max(new.x1),
+            y1: new.y1,
+            ..own
+        });
+    }
+
+    /// The union of `bands`, in any order; they may share rows.
+    pub fn from_bands(bands: &mut [Band<'_>]) -> Runs {
+        bands.sort_unstable_by_key(|&((y0, _), _)| y0);
+        let Some(&((top, _), _)) = bands.first() else {
+            return Runs::default();
+        };
+        let mut b = Builder::sized(top, Runs::bands_size(bands));
+        let mut ahead = bands.iter().peekable();
+        let mut open: Vec<Band<'_>> = Vec::new();
+        let mut buf = Vec::new();
+        let mut y = top;
+        loop {
+            open.retain(|&((_, y1), _)| y < y1);
+            while let Some(&band) = ahead.next_if(|&&((y0, _), _)| y0 <= y) {
+                open.push(band);
+            }
+            if open.is_empty() {
+                match ahead.peek() {
+                    Some(&&((y0, _), _)) => y = y0,
+                    None => return b.finish(),
+                }
+                continue;
+            }
+            let own = open.iter().flat_map(|(_, spans)| spans.iter());
+            buf.extend(own.map(|&[x0, x1]| (i64::from(x0), i64::from(x1))));
+            b.row(y, &mut buf);
+            y += 1;
+        }
+    }
+
+    /// The rows and the segments that [`Runs::from_bands`] takes room for: those of `bands`
+    /// together, before any join.
+    fn bands_size(bands: &[Band<'_>]) -> (usize, usize) {
+        let top = bands.iter().map(|&((y0, _), _)| i64::from(y0)).min();
+        let end = bands.iter().map(|&((_, y1), _)| i64::from(y1)).max();
+        let rows = end.zip(top).map_or(0, |(end, top)| end - top);
+        let spans = bands.iter().fold(0usize, |sum, &((y0, y1), spans)| {
+            let rows = usize::try_from(i64::from(y1) - i64::from(y0)).unwrap_or(0);
+            sum.saturating_add(rows.saturating_mul(spans.len()))
+        });
+        (usize::try_from(rows).unwrap_or(0), spans)
+    }
+
+    /// The bytes that [`Runs::from_bands`] takes for its rows and segments.
+    pub fn bands_memory(bands: &[Band<'_>]) -> u64 {
+        let (rows, spans) = Runs::bands_size(bands);
+        (rows as u64 + 1)
+            .saturating_mul(4)
+            .saturating_add((spans as u64).saturating_mul(8))
+    }
+
     /// The number of segments.
     pub fn spans(&self) -> usize {
         self.spans.len()
@@ -165,10 +253,10 @@ impl Runs {
         b.finish()
     }
 
-    /// A bitmap as a set (brief S1-18, R8: painting a glyph by a mask): `rows` rows of `pitch`
-    /// bytes from top to bottom, the most significant bit on the left; the top-left pixel is (`x`,
-    /// `y`). A pixel with bit 1 is in the set; bytes beyond the end of `bits` are zeros. Rows and
-    /// columns beyond the `i32` limit are not included.
+    /// A bitmap as a set (painting a glyph by a mask): `rows` rows of `pitch` bytes from top to
+    /// bottom, the most significant bit on the left; the top-left pixel is (`x`, `y`). A pixel
+    /// with bit 1 is in the set; bytes beyond the end of `bits` are zeros. Rows and columns beyond
+    /// the `i32` limit are not included.
     pub fn from_bitmap(x: i32, y: i32, width: u32, rows: u32, pitch: u32, bits: &[u8]) -> Runs {
         let mut b = Builder::new(y);
         let mut buf: Vec<(i64, i64)> = Vec::new();
@@ -225,9 +313,35 @@ impl Runs {
         b.finish()
     }
 
+    /// The rows and the segments of the intersection with `other` where one of the two has a single
+    /// segment in each row of both: a rectangle or a box around the other set.
+    fn met_by_one(&self, other: &Runs) -> Option<(usize, usize)> {
+        let (mut first, mut last, mut sum) = (None, 0, 0);
+        for (row, spans) in self.rows() {
+            let met = match (spans, other.row(row)) {
+                (_, []) => continue,
+                ([one], many) | (many, [one]) => {
+                    let from = many.partition_point(|s| s[1] <= one[0]);
+                    let to = many.partition_point(|s| s[0] < one[1]);
+                    to.saturating_sub(from)
+                }
+                _ => return None,
+            };
+            if met > 0 {
+                (first, last) = (first.or(Some(i64::from(row))), i64::from(row));
+                sum += met;
+            }
+        }
+        let rows = first.map_or(0, |first| last - first + 1);
+        Some((usize::try_from(rows).unwrap_or(0), sum))
+    }
+
     /// The intersection of sets.
     pub fn intersect(&self, other: &Runs) -> Runs {
-        let mut b = Builder::new(self.top.max(other.top));
+        let mut b = match self.met_by_one(other) {
+            Some(size) => Builder::sized(self.top.max(other.top), size),
+            None => Builder::new(self.top.max(other.top)),
+        };
         let mut buf = Vec::new();
         for (row, spans) in self.rows() {
             let theirs = other.row(row);
@@ -272,6 +386,14 @@ impl Builder {
             next: top,
             started: false,
         }
+    }
+
+    /// With the room for `rows` rows and `spans` segments, which the caller has counted.
+    pub(crate) fn sized(top: i32, (rows, spans): (usize, usize)) -> Builder {
+        let mut b = Builder::new(top);
+        b.runs.offsets.reserve_exact(rows);
+        b.runs.spans.reserve_exact(spans);
+        b
     }
 
     /// The spans of the row `row` (not less than the earlier rows); `spans` is emptied.
@@ -346,6 +468,14 @@ impl Builder {
 pub enum Area {
     Rect(PixelRect),
     Runs(Runs),
+    /// A set known in some rows only: `outer` is the box of the whole set, which is neither empty
+    /// nor one rectangle; `runs` are its pixels in the rows of `held`, maybe none.
+    ///
+    Cut {
+        outer: PixelRect,
+        held: PixelRect,
+        runs: Runs,
+    },
 }
 
 impl Area {
@@ -353,7 +483,7 @@ impl Area {
     /// rectangle.
     pub fn outer(&self) -> PixelRect {
         match self {
-            Area::Rect(rect) => *rect,
+            Area::Rect(rect) | Area::Cut { outer: rect, .. } => *rect,
             Area::Runs(runs) => runs.bounds().unwrap_or(PixelRect {
                 x0: 0,
                 y0: 0,
@@ -367,7 +497,7 @@ impl Area {
     pub fn inner(&self) -> Option<PixelRect> {
         match self {
             Area::Rect(rect) => Some(*rect),
-            Area::Runs(_) => None,
+            Area::Runs(_) | Area::Cut { .. } => None,
         }
     }
 
@@ -375,6 +505,19 @@ impl Area {
         match self {
             Area::Rect(rect) => rect.is_empty(),
             Area::Runs(runs) => runs.is_empty(),
+            Area::Cut { .. } => false,
+        }
+    }
+
+    /// Whether the pixels of the rows [`rows.0`, `rows.1`) are known: all but those of a
+    /// [`Area::Cut`] outside its `held`.
+    pub fn holds(&self, rows: (i32, i32)) -> bool {
+        match self {
+            Area::Cut { outer, held, .. } => {
+                let (a, z) = (rows.0.max(outer.y0), rows.1.min(outer.y1));
+                a >= z || a >= held.y0 && z <= held.y1
+            }
+            _ => true,
         }
     }
 
@@ -383,6 +526,13 @@ impl Area {
         match self {
             Area::Rect(rect) => runs.clip_rect(rect),
             Area::Runs(area) => runs.intersect(area),
+            Area::Cut { runs: area, .. } => {
+                debug_assert!(
+                    runs.bounds().is_none_or(|b| self.holds((b.y0, b.y1))),
+                    "a cut clip read outside the rows it holds"
+                );
+                runs.intersect(area)
+            }
         }
     }
 
@@ -390,7 +540,7 @@ impl Area {
     pub fn memory(&self) -> u64 {
         match self {
             Area::Rect(_) => 16,
-            Area::Runs(runs) => 16 + runs.memory(),
+            Area::Runs(runs) | Area::Cut { runs, .. } => 16 + runs.memory(),
         }
     }
 }
@@ -443,8 +593,8 @@ mod tests {
         assert_eq!(a.clip_rect(&rect), a.intersect(&Runs::from_rect(&rect)));
     }
 
-    /// R9 S1-37: the box stored from construction = the box by walking the rows — for sets from
-    /// spans, bitmaps, rectangles, intersections and clipping by a rectangle.
+    /// The box stored from construction = the box by walking the rows — for sets from spans,
+    /// bitmaps, rectangles, intersections and clipping by a rectangle.
     #[test]
     fn stored_frame_equals_walked_bounds() {
         let mut state = 0x5137_0009u64;

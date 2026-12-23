@@ -1,17 +1,17 @@
-//! Replacement functions of shadings (brief S1-43, R14): the kind of a function by the file record
-//! (types 0, 2, 3, 4), 'identically zero' by kind, the composition of a shading function f and a
-//! tint transform g by one type 4 program. Junctions are folded into one list of pieces (the input
-//! of each — a chain 'clamp by `/Domain`, `/Encode`' of the same numbers as in the evaluator), a
-//! piece is selected by a balanced `ifelse` tree; an input on the boundary — the right piece
-//! (§7.10.4, as `ifpdf-color`). A brace depth over 10 or a number that cannot be written in not
-//! more than 16 characters — the sampled path (`Fail::Sample`); a program over 1 MB (an estimate
-//! before unfolding or the record) or unfolding links over 2^20 — `pdf.limit` (`Fail::Limit`).
+//! Replacement functions of shadings: the kind of a function by the file record (types 0, 2, 3,
+//! 4), 'identically zero' by kind, the composition of a shading function f and a tint transform g
+//! by one type 4 program. Junctions are folded into one list of pieces (the input of each — a
+//! chain 'clamp by `/Domain`, `/Encode`' of the same numbers as in the evaluator), a piece is
+//! selected by a balanced `ifelse` tree; an input on the boundary — the right piece (§7.10.4, as
+//! `ifpdf-color`). A brace depth over 10 or a number that cannot be written in not more than 16
+//! characters — the sampled path (`Fail::Sample`); a program over 1 MB (an estimate before
+//! unfolding or the record) or unfolding links over 2^20 — `pdf.limit` (`Fail::Limit`).
 //!
 //! A shared node (one function as a part of many junctions) is walked once: 'has a sampled
 //! function', 'identically zero' and the number of outputs are counted at construction
 //! (`Shape::stitch`); the unfolding shares the path of a piece by `Rc` links, without copies, and
-//! spends the estimate of the program length before the record (security review of step 2.5, items
-//! 1 and 2).
+//! spends the estimate of the program length before the record.
+//!
 use std::rc::Rc;
 
 /// Kind of a function by the file record.
@@ -39,7 +39,7 @@ pub(crate) enum Shape {
         /// Tokens between the outer braces.
         body: Vec<Vec<u8>>,
     },
-    /// Type 0: the domain only (diff review of part 2, B-S3).
+    /// Type 0: the domain only.
     Sampled { domain: [f32; 2] },
 }
 
@@ -215,7 +215,7 @@ pub(crate) enum Fail {
     Limit(&'static str),
 }
 
-/// The brace depth limit of gs 10.08.0 (FACTS, re-review C3).
+/// The brace depth limit of gs 10.08.0.
 pub(crate) const DEPTH: usize = 10;
 /// The program length limit (R15).
 pub(crate) const PROGRAM: usize = 1 << 20;
@@ -308,7 +308,7 @@ impl Writer {
 }
 
 /// A program number: an integer (|v| < 2^31) — without a point, otherwise — the shortest form of an
-/// f32 or fixed point; not longer than 16 characters (FACTS 443, re-review M1), otherwise `None`.
+/// f32 or fixed point; not longer than 16 characters, otherwise `None`.
 pub fn number(value: f32) -> Option<String> {
     if !value.is_finite() {
         return None;
@@ -503,8 +503,8 @@ fn flatten(
             bounds.get(j - 1).map_or(d1, |b| f64::from(*b))
         }
     };
-    // Iterating over the parts is the work of unfolding (diff review of part 2, B-S2): all k parts
-    // are in the link count before the loop; the recursion links are in it too (not more than k).
+    // Iterating over the parts is the work of unfolding: all k parts are in the link count before
+    // the loop; the recursion links are in it too (not more than k).
     flat.links = flat.links.saturating_add(k);
     if flat.links > LINKS {
         return Err(Fail::Limit(
@@ -552,8 +552,8 @@ fn flatten(
                 (to, from)
             };
             let (from, to) = (from.max(span.0), to.min(span.1));
-            // An empty piece at the end — only at a finite end (diff review of part 2, B-M2: the
-            // piece (+∞, +∞) led the function into sampling).
+            // An empty piece at the end — only at a finite end (the piece (+∞, +∞) led the
+            // function into sampling).
             if from < to
                 || (from == to
                     && to == span.1

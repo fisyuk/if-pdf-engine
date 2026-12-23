@@ -1,8 +1,8 @@
-//! A private fork of the converter for the colours of one image (brief S1-302, D2, D4): the rows
-//! of an image are converted on other threads while the converter's own thread keeps the order of
-//! the page. A fork is a [`Converter`] without a document, so every value has one implementation;
-//! what it cannot say with a value and its marks, it answers as an [`Event`], and the converter
-//! itself converts that sample.
+//! A private fork of the converter for the colours of one image: the rows of an image are
+//! converted on other threads while the converter's own thread keeps the order of the page. A
+//! fork is a [`Converter`] without a document, so every value has one implementation; what it
+//! cannot say with a value and its marks, it answers as an [`Event`], and the converter itself
+//! converts that sample.
 use super::*;
 
 /// The answer of [`ImageFork::image`] to a sample that is the converter's: its conversion leaves a

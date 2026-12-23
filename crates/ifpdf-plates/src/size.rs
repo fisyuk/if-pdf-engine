@@ -1,5 +1,5 @@
-//! Worst-case estimates of the file size (brief S1-16, R12). An estimate is an upper bound: a file
-//! of any content is not larger than it.
+//! Worst-case estimates of the file size. An estimate is an upper bound: a file of any content is
+//! not larger than it.
 //!
 //! - TIFF LZW: 1.5 · raw + 4 bytes per strip + the header. An LZW code is not wider than 12 bits
 //!   and carries at least a byte (1.5 ×); per strip on top of that — Clear, EOI, padding to a byte
@@ -9,8 +9,8 @@
 //!   filter byte per row + 64 bytes of zlib and tail + 12 bytes per each 4 KiB of IDAT + the
 //!   header.
 //! - JPEG (grey, baseline, standard tables): 2 × the largest measurement per 8 × 8 block at q 100 +
-//!   a 1 × 1 file (`measurements.md`, M6; `examples/jpeg_worst.rs`). Does not depend on quality: at
-//!   q < 100 the file is smaller.
+//!   a 1 × 1 file (`examples/jpeg_worst.rs`). Does not depend on quality: at q < 100 the file is
+//!   smaller.
 
 use crate::{Bits, Format, TiffCompression};
 
@@ -61,11 +61,11 @@ pub fn worst_size(format: Format, w: u32, h: u32, bits: Bits, channels: u8) -> u
     u64::try_from(total).unwrap_or(u64::MAX)
 }
 
-/// The worst-case size of a CMYK JPEG composite (`jpegcmyk`, brief S1-78, P1, item 4): the
-/// [`worst_size`] of a JPEG for 4 channels and the APP2 markers of an ICC profile of length `icc`
-/// (the profile and 18 bytes per piece). The gray estimate holds here too: the components are 1 × 1
-/// with the same tables, and the extra bytes of the CMYK header (SOF and SOS for 4 components) are
-/// covered by the double reserve per block (M6).
+/// The worst-case size of a CMYK JPEG composite (`jpegcmyk`): the [`worst_size`] of a JPEG for 4
+/// channels and the APP2 markers of an ICC profile of length `icc` (the profile and 18 bytes per
+/// piece). The gray estimate holds here too: the components are 1 × 1 with the same tables, and the
+/// extra bytes of the CMYK header (SOF and SOS for 4 components) are covered by the double reserve
+/// per block (M6).
 pub fn jpeg_cmyk_worst(w: u32, h: u32, icc: Option<usize>) -> u64 {
     worst_size(Format::Jpeg, w, h, Bits::Eight, 4)
         .saturating_add(icc.map_or(0, ifpdf_jpeg::icc_markers_size))

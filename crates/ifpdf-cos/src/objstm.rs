@@ -8,7 +8,7 @@ use crate::lexer::{self, Lexer, delimiter, whitespace};
 use crate::object::{ObjId, Object, Parsed, Values};
 use crate::repair::{RepairKind, hint};
 
-/// The refusal of a compressed object whose value is a single reference (S1-107 D3.3), raised by
+/// The refusal of a compressed object whose value is a single reference, raised by
 /// [`Container::parse`] and tested by [`Error::is_single_reference`].
 pub(crate) const SINGLE_REFERENCE: &str = "compressed object of /ObjStm is a single reference";
 
@@ -22,24 +22,24 @@ pub(crate) struct Container {
     /// The number of a compressed object and its bytes without outer white space.
     pub(crate) members: Vec<(u32, Range<usize>)>,
     /// The filter is outside Table 6 of ISO 32000-2 and the set holds `objstm`: the stream gives
-    /// no objects, its compressed objects read as undefined ones (brief S1-95, R6).
+    /// no objects, its compressed objects read as undefined ones.
     pub(crate) dropped: bool,
     /// The slots of the compressed objects lost where the FlateDecode data breaks: undefined
-    /// objects, as those of a dropped stream, in a file read with the kind `objstm` (brief S1-107,
-    /// D3). Empty for a stream whose data breaks with every object read whole: such a stream is
-    /// read with every set (brief S1-111, D2).
+    /// objects, as those of a dropped stream, in a file read with the kind `objstm`. Empty for a
+    /// stream whose data breaks with every object read whole: such a stream is read with every
+    /// set.
     pub(crate) lost: BTreeSet<u32>,
-    /// The lost objects were kept without the kind `objstm` (D9 of S1-159): the file opens, and
-    /// the first read of a lost object is refused naming the kind ([`Container::refused`]).
+    /// The lost objects were kept without the kind `objstm`: the file opens, and the first read
+    /// of a lost object is refused naming the kind ([`Container::refused`]).
     pub(crate) unkinded: bool,
 }
 
 /// The `/ObjStm` table of contents: N pairs 'number, offset'; the offsets increase, the first is 0,
 /// the numbers are not 0, less than `/Size` and not repeated.
 ///
-/// `partial`: `data` is what FlateDecode gave before its data broke (brief S1-107, D3.3). A pair
-/// may then start at or beyond the end of the data: its compressed object is lost, and the caller
-/// keeps the stream only with the kind `objstm` (brief S1-111, D2).
+/// `partial`: `data` is what FlateDecode gave before its data broke. A pair may then start at or
+/// beyond the end of the data: its compressed object is lost, and the caller keeps the stream
+/// only with the kind `objstm`.
 pub(crate) fn read(
     id: ObjId,
     offset: usize,
@@ -157,8 +157,8 @@ impl Container {
         self.dropped || (self.lost.contains(&index) && !self.unkinded)
     }
 
-    /// D9 of S1-159: the compressed object `id` of the slot `index` is lost where the data breaks
-    /// in a file read without the kind `objstm`: its read is this `pdf.malformed` refusal.
+    /// The compressed object `id` of the slot `index` is lost where the data breaks in a file
+    /// read without the kind `objstm`: its read is this `pdf.malformed` refusal.
     pub(crate) fn refused(&self, id: ObjId, index: u32) -> Option<Error> {
         (self.unkinded && self.lost.contains(&index)).then(|| {
             malformed(format!(

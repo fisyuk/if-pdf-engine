@@ -1,6 +1,6 @@
 //! The object at the end of a chain of references: a reference stands for the object it leads to,
-//! however many steps away (ISO 32000-1, 7.3.10; S1-249). An object whose value is no reference
-//! costs one read, as a plain [`Document::get`].
+//! however many steps away (ISO 32000-1, 7.3.10). An object whose value is no reference costs one
+//! read, as a plain [`Document::get`].
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::Arc;

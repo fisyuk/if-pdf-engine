@@ -51,13 +51,13 @@ fn only(results: &UnitResults) -> &UnitResult {
     &results.units[0]
 }
 
-/// The thresholds equal Ilya's approved starting ones: 'Thresholds of the classes of difference
-/// with Ghostscript are initial, by `docs/research/20_render_like_ghostscript.md` §7: page size — 0
-/// pixels (otherwise an error); colour rounding ±1 level of 255; edge shift — radius 1 pixel, both
-/// ways; sign test — a group of 13 pixels or more, an error at a skew greater than 3√n + 2;
-/// systematic rounding — a mark at a region of 64 pixels or more of one sign; the colourant sum
-/// over a plate — a mark at a difference greater than 0.1 %; …'. The mark 'scattered skew' —
-/// neighbourhood 5×5 (coordinator's decision 5); the 16-bit counter — 1 < |Δ| ≤ 257 (decision 7).
+/// The mark 'scattered skew' — neighbourhood 5×5; the 16-bit counter — 1 < |Δ| ≤ 257 (decision 7).
+///
+///
+///
+///
+///
+///
 #[test]
 fn default_thresholds_follow_decisions() {
     let t = Thresholds::default();
@@ -446,8 +446,8 @@ fn diagonal_dropout_diluted() {
     assert_eq!(results.verdict(), Verdict::Tolerance);
 }
 
-/// Coordinator's decision 6: a shift of the object edges in one direction — the rasterization rule
-/// diverges from gs, the sign test catches it with two groups, each of one sign.
+/// A shift of the object edges in one direction — the rasterization rule diverges from gs, the
+/// sign test catches it with two groups, each of one sign.
 #[test]
 fn rectangle_moved_by_one_px() {
     let rect = |x0: u32| {

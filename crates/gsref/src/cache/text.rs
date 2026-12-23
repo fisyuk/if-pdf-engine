@@ -1,5 +1,5 @@
-//! Cache of gs runs whose result is text (S1-81-P7, decision 2): the exit code and both output
-//! streams, for tests that read what gs prints, not what it draws.
+//! Cache of gs runs whose result is text: the exit code and both output streams, for tests
+//! that read what gs prints, not what it draws.
 //!
 //! Layout: `<root>/text/<manifest hash, 12>/<sha256 of the input>/<flags key, 16>/` with
 //! `code.txt`, `stdout`, `stderr`. `text` is a name no manifest-hash folder takes. The key is the

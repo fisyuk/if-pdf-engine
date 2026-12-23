@@ -1,5 +1,5 @@
-//! The page edit handle, containers, resources, annotations and dates (brief S1-26, part 3a, A4):
-//! synthetics on `ifpdf_cos::testing::Builder`.
+//! The page edit handle, containers, resources, annotations and dates: synthetics on
+//! `ifpdf_cos::testing::Builder`.
 mod common;
 
 use std::collections::BTreeSet;
@@ -373,8 +373,8 @@ fn pdfe_names_follow_the_largest() {
     assert_eq!(second, name("pdfe12"));
 }
 
-/// S1-214 T4: the published `pdfeN` helpers. `pdfe+11` is the one name of the list whose tail
-/// `u64::from_str` takes (an optional `+` sign,
+/// The published `pdfeN` helpers. `pdfe+11` is the one name of the list whose tail `u64::from_str`
+/// takes (an optional `+` sign,
 /// <https://doc.rust-lang.org/std/primitive.u64.html#method.from_str_radix>) but which is no ASCII
 /// digits; `avoid` counts like the keys; past the top of the counter the smallest free number is
 /// taken.
@@ -392,8 +392,8 @@ fn pdfe_names_take_the_next_free_number() {
     assert_eq!(free_pdfe(&top, &BTreeSet::new()), Some(name("pdfe2")));
 }
 
-/// The top of the `pdfeN` counter (security review): the name `/pdfe18446744073709551615` in the
-/// resources or in `avoid` — the new name is free, the former resource is intact.
+/// The top of the `pdfeN` counter: the name `/pdfe18446744073709551615` in the resources or in
+/// `avoid` — the new name is free, the former resource is intact.
 #[test]
 fn pdfe_counter_at_the_top_never_overwrites() {
     let top = name("pdfe18446744073709551615");

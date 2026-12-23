@@ -1,8 +1,8 @@
-//! A `run` refusal (`design.md`, 'API'): the code, the text, the places; `Display` is `<code>:
-//! <message>`.
+//! A `run` refusal: the code, the text, the places; `Display` is `<code>: <message>`.
+//!
 use std::fmt;
 
-/// Codes of refusals and warnings of `ifpdf-transform` (`design.md`, 'API').
+/// Codes of refusals and warnings of `ifpdf-transform`.
 pub mod code {
     /// The part does not support the kind yet: the document is unchanged, the places are in the
     /// refusal.
@@ -20,19 +20,19 @@ pub mod code {
     pub const IMAGE_ENCODE: &str = "transform.image_encode";
     /// `/Matte` (T12, P2).
     pub const MATTE: &str = "transform.matte";
-    /// A note of the `/SMask` reading the render shares (brief S1-263 P6-7): a warning with the
-    /// render's text, placed at the mask.
+    /// A note of the `/SMask` reading the render shares: a warning with the render's text,
+    /// placed at the mask.
     pub const CONTENT: &str = "pdf.content";
     /// The colour key of an inline image (T16, P2).
     pub const COLOR_KEY: &str = "transform.color_key";
-    /// A `BlackPaint` threshold is not a finite number (S1-54, Ch2).
+    /// A `BlackPaint` threshold is not a finite number.
     pub const BLACK_THRESHOLD: &str = "transform.black_threshold";
     /// `Limits` limit exceeded.
     pub const LIMIT: &str = "pdf.limit";
     /// Warning: `overprint: Gs` under `OPM 1` with a zero (T5).
     pub const OPM_ZERO: &str = "transform.opm_zero";
     /// `output_intent: Drop` with a PDF/X or PDF/A claim: without `claims_guarded`, a refusal;
-    /// with it, a warning with the claims that the guard removes (S1-72 P3).
+    /// with it, a warning with the claims that the guard removes.
     pub const CLAIM: &str = "transform.claim";
     /// Warning: the sampling grid is coarser than 8 (T4, P1b).
     pub const SAMPLED: &str = "transform.sampled";
@@ -76,10 +76,10 @@ impl From<ifpdf_model::Error> for Error {
 }
 
 impl From<ifpdf_flatten::Error> for Error {
-    /// Code (`flatten.*` or `pdf.*`) and text, as for flattening (S1-59 P3, R6); places are
-    /// the object `obj N G` and the pages `page {n + 1}`, reasons by pages are in the text joined
-    /// by
-    /// `; ` (a reason equal to the text is not repeated).
+    /// Code (`flatten.*` or `pdf.*`) and text, as for flattening; places are the object `obj N G`
+    /// and the pages `page {n + 1}`, reasons by pages are in the text joined by `; ` (a reason
+    /// equal to the text is not repeated).
+    ///
     fn from(error: ifpdf_flatten::Error) -> Error {
         let mut message = error.text.clone();
         for (page, reason) in &error.pages {

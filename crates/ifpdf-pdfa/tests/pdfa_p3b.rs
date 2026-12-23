@@ -1,11 +1,11 @@
-//! Font rules of P3b (S1-60-P3b, K1) on synthetic files of parts 1–3; cases —
-//! `docs/tasks/S1-60-P3b/cases.md`.
+//!
+//!
 //!
 //! Relation 1: the violated rules of all landings P3a-1a…P3b equal the case targets (rules with
 //! status `Checked` are compared; ids outside `DONE` are skipped). Relation 2: the same as veraPDF
-//! 1.30.4 (`PDFE_VERAPDF`), except T-lines; "not checked" is not compared. The veraPDF outcome on
-//! the font clauses and the disagreements of the P3b targets with it are printed for
-//! `measurements.md`.
+//! 1.30.4 (`PDFE_VERAPDF`), except T-lines; "not checked" is not compared.
+//!
+//!
 mod common;
 
 use std::collections::BTreeSet;
@@ -282,9 +282,9 @@ fn glyph_cases() -> Vec<Case> {
             ),
             t(&[], &[]),
         ),
-        // The tolerance is 1 unit of 1/1000 (S1-60-P3b design, the widths row): with
-        // `width_within_half` this bounds it from both sides, the listed widths being the
-        // advances rounded to a unit.
+        // The tolerance is 1 unit of 1/1000: with `width_within_half` this bounds it from
+        // both sides, the listed widths being the advances rounded to a unit.
+        //
         case(
             "width_off_by_two",
             sans(
@@ -826,8 +826,8 @@ fn each_case_violates_exactly_its_rules() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// Disagreements with veraPDF by T-lines of `docs/tasks/S1-60-P3b/design.md`: case, part,
-/// rule tail, T-line.
+//
+//
 fn exceptions() -> Vec<(&'static str, u8, &'static str, &'static str)> {
     let mut list = Vec::new();
     // T112: a predefined CMap carries its CIDSystemInfo (ISO 19005-2, 6.2.11.3.1).
@@ -889,7 +889,7 @@ fn exceptions() -> Vec<(&'static str, u8, &'static str, &'static str)> {
     list
 }
 
-/// Clauses whose veraPDF outcome is printed for `measurements.md`.
+//
 const MEASURED: [&str; 18] = [
     "6.1.12",
     "6.1.13",
@@ -1005,9 +1005,9 @@ fn verapdf_agrees_on_p3b_rules() {
     );
 }
 
-/// K2: the P3b findings on `full.pdf` are those of veraPDF 1.30.4 (`measurements.md`, step 4: its
-/// non-embedded font, as the S1-60 design expects), and no checked P3b rule is "not checked" (ids
-/// out of `DONE` are "not checked" by design).
+/// K2: the P3b findings on `full.pdf` are those of veraPDF 1.30.4, and no checked P3b rule is
+/// "not checked" (ids out of `DONE` are "not checked" by design).
+///
 #[test]
 fn full_pdf_has_the_p3b_findings_of_verapdf() {
     for (part, want) in PARTS
@@ -1043,11 +1043,11 @@ fn full_pdf_has_the_p3b_findings_of_verapdf() {
     }
 }
 
-/// S1-168 (diff review P1, item 1): `ifpdf_font` reads an empty `/FontFile2` as not embedded and
-/// draws the substitute of the same font without a program, as gs does (S1-168 D1). The rules
-/// judged through `ifpdf_font` (glyph present, widths, `.notdef`) do not judge that substitute:
-/// they stay unchecked (`Cause::Engine`) with no finding, as when the program was refused (the
-/// verdict of `main` before D1, `docs/tasks/S1-168/measurements.md`).
+/// `ifpdf_font` reads an empty `/FontFile2` as not embedded and draws the substitute of the same
+/// font without a program, as gs does. The rules judged through `ifpdf_font` (glyph present,
+/// widths, `.notdef`) do not judge that substitute: they stay unchecked (`Cause::Engine`) with
+/// no finding, as when the program was refused (the verdict of `main` before D1).
+///
 #[test]
 fn unread_program_leaves_the_glyph_rules_unchecked() {
     let file = truetype(b"", 32, &sans_keys(same), 0, b"AB");

@@ -1,6 +1,6 @@
-//! K7 — the entry (brief S1-47, P4): a gs command line without a subcommand, the binary file name
-//! does not affect behaviour, an own version, the gs environment is always read; the `info`
-//! subcommand.
+//! K7 — the entry: a gs command line without a subcommand, the binary file name does not affect
+//! behaviour, an own version, the gs environment is always read; the `info` subcommand.
+//!
 
 mod common;
 
@@ -220,7 +220,7 @@ fn single_entry() {
 }
 
 /// The trademark is in the help, it is not in the banner; `-?` and `--help` print the same help
-/// as `-h` (brief, item 5).
+/// as `-h`.
 #[test]
 fn trademark_only_in_help() {
     let d = dir("k7-help");

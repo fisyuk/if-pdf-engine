@@ -1,9 +1,9 @@
-//! Transparency scenes → PDF (brief S1-20, R15): the same §15 notation as the `ifpdf-blend` model
+//! Transparency scenes → PDF: the same §15 notation as the `ifpdf-blend` model
 //! (`ifpdf_blend::scene::parse`), and its own extensions of the A3 families (RGB, ICCBased,
-//! Indexed, `/TR` of types 0, 3, 4, images: step 5). The PDF is as
-//! `docs/tasks/S1-20/method/scene.py`: a 10 × 10 pt tile, the operation is 8 × 8 pt, the first page
-//! operation is a white 1 × 1 pt fill outside the tile, `ExtGState /ca 0.999` in the resources (the
-//! compositor is switched on, §1), unless said otherwise.
+//! Indexed, `/TR` of types 0, 3, 4, images: step 5). A 10 × 10 pt tile, the operation is 8 × 8 pt,
+//! the first page operation is a white 1 × 1 pt fill outside the tile, `ExtGState /ca 0.999` in the
+//! resources (the compositor is switched on, §1), unless said otherwise.
+//!
 
 use ifpdf_blend::scene::{self, ColorKind, Item as BItem, Transfer};
 
@@ -89,8 +89,8 @@ pub struct Mask {
     pub group_subtype: Option<String>,
     /// `/ColorSpace` instead of `/CS` in the mask group.
     pub color_space_key: bool,
-    /// Entries of the same `ExtGState` as `/SMask` (`/SM 0.2`, `/RI /Perceptual`; step 6,
-    /// `research/27` §18.6, M6 (v)).
+    /// Entries of the same `ExtGState` as `/SMask` (`/SM 0.2`, `/RI /Perceptual`).
+    ///
     pub extra: Option<String>,
 }
 
@@ -106,8 +106,8 @@ pub enum ImgSpace {
     Icc,
     /// Indexed DeviceCMYK, 4 entries, as `/CSX`.
     Indexed,
-    /// `[/DeviceN [/SpotA /SpotB] /DeviceCMYK …]` (brief S1-30, decision 2 by `stop.md`: images in
-    /// a mask).
+    /// `[/DeviceN [/SpotA /SpotB] /DeviceCMYK …]` (images in a mask).
+    ///
     SpotsAb,
 }
 
@@ -184,7 +184,7 @@ pub enum Item {
 /// `/Matrix` of the corner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shade {
-    /// Axial K 100 % → K 100 % (solid, H1–H5 of `research/27`).
+    /// Axial K 100 % → K 100 % (solid).
     FlatK,
     /// Axial K 0 → 100 % from left to right over the operation.
     RampK,
@@ -199,8 +199,8 @@ pub enum Shade {
     /// Axial ICCBased sRGB (the set profile) red → blue; in the resources only for the scenes that
     /// have it (the former A3 inputs do not change).
     RampIcc,
-    /// Axial DeviceCMYK `[0 0 0 0]` → `[1 0.5 0 0.3]` (`research/27` §18.6, G1); like `RampIcc`
-    /// only for the scenes that have it (and the others below).
+    /// Axial DeviceCMYK `[0 0 0 0]` → `[1 0.5 0 0.3]`; like `RampIcc` only for the scenes that
+    /// have it (and the others below).
     RampCmyk,
     /// Axial DeviceGray 0 → 1 (G2).
     RampGray,
@@ -208,13 +208,13 @@ pub enum Shade {
     RampRgb,
     /// Axial Separation SpotB 0 → 1, alternate DeviceCMYK with the tint `[0 0 t² 0]` (G7).
     RampB2,
-    /// `RampC` without extension (`/Extend [false false]`) with `/Background [0 0 1 0]` (diff
-    /// review of step 5g, item 5: the background is only for a pattern, ISO 32000-1 §8.7.4.3).
+    /// `RampC` without extension (`/Extend [false false]`) with `/Background [0 0 1 0]` (the
+    /// background is only for a pattern, ISO 32000-1 §8.7.4.3).
     RampCBackground,
     /// `RampC` with `/BBox [3 2 7 6]` (smaller than the operation clip; item 5).
     RampCBBox,
     /// Axial DeviceCMYK `[0 0 0 0]` → `[0.6 0 0 0.6]`: the kink `C + K = 1` of the mask CMYK table
-    /// near t ≈ 0.83 (`research/27` §18.6, M1).
+    /// near t ≈ 0.83.
     KneeCmyk,
     /// Axial ICCBased RGB with a foreign profile (`WideGamutCompat-v4.icc`, the `ifpdf-color`
     /// fixture) red → blue (M3).
@@ -388,24 +388,24 @@ pub enum Face {
     /// The Type 1 fixture of `ifpdf-font` `t1-dagger.pfb` (`/FontFile`): `A` is 0x41.
     Type1,
     /// Type 3 `/TN`, FontMatrix 0.001: `d` (`d0`, width 400) calls a form with `/Group`, inside it
-    /// `BT /TS 700 Tf (H) Tj ET` (a nested `BT…ET`, diff review of steps 5a and 5b, item 2); `e`
-    /// (`d0`) is two strips 500 × 700 with an overlap; `i` (`d0`) is a gray 2 × 2 image on a square
-    /// 700 (item 5); `g` (`d1`, width 1000) is a form with `/Group`, inside two overlapping strips
-    /// with `ca` 0.5; `m` (`d1`) is `gs` with a soft mask (the left half closed), then the same
-    /// strips (item 9); `n` (`d1`) and `o` (`d0`) are the same mask and one strip 900 × 700.
+    /// `BT /TS 700 Tf (H) Tj ET` (a nested `BT…ET`); `e` (`d0`) is two strips 500 × 700 with an
+    /// overlap; `i` (`d0`) is a gray 2 × 2 image on a square 700 (item 5); `g` (`d1`, width 1000)
+    /// is a form with `/Group`, inside two overlapping strips with `ca` 0.5; `m` (`d1`) is `gs`
+    /// with a soft mask (the left half closed), then the same strips (item 9); `n` (`d1`) and `o`
+    /// (`d0`) are the same mask and one strip 900 × 700.
     Nested,
     /// Type 3 `/TO`, FontMatrix 0.001, width 1000 (step 5v): `a` (`d1`) is a strip `f` 400 × 1000
     /// and a vertical `S` of thickness 150 at x = 600 (a stroke in a glyph is part of the glyph,
     /// measurement Z1–Z3); `b` is the same with `d0`.
     Stroked,
-    /// Type 3 `/TL`, FontMatrix 0.001, width 1000 (step 5g, `research/27` §17.11 items 2–3): a
-    /// slanted triangle `f` and a slanted stroke `S` of thickness 60 in the stroke colour; `a` is
-    /// `d1`, `b` is `d0`.
+    /// Type 3 `/TL`, FontMatrix 0.001, width 1000: a slanted triangle `f` and a slanted stroke
+    /// `S` of thickness 60 in the stroke colour; `a` is `d1`, `b` is `d0`.
+    ///
     Slanted,
-    /// Type 3 `/TU`, FontMatrix 0.001, width 1000 (diff review of step 5g, item 3): inside the
-    /// glyph is its own Liberation Sans text 'H' 700 with a stroke `40 w`: `a` is `d1`, `1 Tr`; `b`
-    /// is `d1`, `2 Tr` (gs skips the colours in `d1` with a complaint: there are none); `c` is
-    /// `d0`, `1 Tr`, a K stroke.
+    /// Type 3 `/TU`, FontMatrix 0.001, width 1000: inside the glyph is its own Liberation Sans text
+    /// 'H' 700 with a stroke `40 w`: `a` is `d1`, `1 Tr`; `b` is `d1`, `2 Tr` (gs skips the colours
+    /// in `d1` with a complaint: there are none); `c` is `d0`, `1 Tr`, a K stroke.
+    ///
     Outlined,
 }
 
@@ -476,8 +476,8 @@ pub struct Scene {
     /// The page size, pt; `None` is a tile by two (`TILE` × 2·`TILE`).
     pub size: Option<(u32, u32)>,
     /// Page `/ColorSpace` entries beyond the scene (`{k}` is the number of the k-th of
-    /// `extra_objects`; brief S1-30: an unused spot colourant of the O1 twin, a DeviceN of the O4
-    /// twin).
+    /// `extra_objects`; an unused spot colourant of the O1 twin, a DeviceN of the O4 twin).
+    ///
     pub extra_spaces: String,
 }
 

@@ -1,7 +1,7 @@
-//! The stream and XObject rules of P3a (brief S1-53 P3a, item 5): 15930-7 §6.7, 6.8, 6.14, 6.16.
-//! Findings and causes are from the walk with the T41 classes ([`Facts::objects`]); a holder of the
-//! class 'non-printing only' gives no findings (15930-7 §6.2, paragraph 2). A broken or unread
-//! object — the rule is `unchecked`, cause `File` (T4).
+//! The stream and XObject rules of P3a: 15930-7 §6.7, 6.8, 6.14, 6.16. Findings and causes are from
+//! the walk with the T41 classes ([`Facts::objects`]); a holder of the class 'non-printing only'
+//! gives no findings (15930-7 §6.2, paragraph 2). A broken or unread object — the rule is
+//! `unchecked`, cause `File` (T4).
 use ifpdf_conform::{Cause, Collector, Level, Place};
 
 use crate::facts::Facts;
@@ -38,13 +38,13 @@ pub(crate) fn image_only(facts: &Facts<'_>, out: &mut Collector) {
 }
 
 /// `pdfx.external.opi`: Image and Form XObjects without `/OPI` (6.7). X-1:2001 (the X-1 level)
-/// allows `/OPI`, and its OPI rules are queued: an `/OPI` there gives `unchecked` `Engine` (brief
-/// P3v–P6, D2).
+/// allows `/OPI`, and its OPI rules are not supported yet: an `/OPI` there gives
+/// `unchecked` `Engine`.
 pub(crate) fn opi(facts: &Facts<'_>, out: &mut Collector) {
     if *facts.part == crate::X1_2001 {
         let objects = facts.objects();
         if objects.found.iter().any(|found| found.rule == walk::OPI) {
-            out.unchecked(walk::OPI, "X-1 OPI level: queued", Cause::Engine);
+            out.unchecked(walk::OPI, "X-1 OPI level: not supported yet", Cause::Engine);
         } else if let Some(text) = &objects.unread {
             out.unchecked(walk::OPI, text.clone(), Cause::File);
         }

@@ -1,6 +1,6 @@
-//! The colour cells (brief S1-252 P3a, "Colour members", "Colour places"): every member in every
-//! place that takes a space, the shading types, the `/Default*` places, the inline image forms and
-//! the broken member dictionaries of the fill place.
+//! The colour cells: every member in every place that takes a space, the shading types, the
+//! `/Default*` places, the inline image forms and the broken member dictionaries of the fill
+//! place.
 use ifpdf_content::ColorSpace;
 
 use crate::common::{GREY, ISOCOATED, SRGB, stream};
@@ -285,9 +285,9 @@ pub fn hex(bytes: &[u8]) -> String {
 }
 
 /// An ICC v2 profile with Lab data and PCS (class `spac`): `wtpt` D50 and an identity lut16
-/// `A2B0` of grid 2, built by ICC.1:2001-04 (as the generator of parts 1–2,
-/// `docs/tasks/S1-252/method/s252_syn_gen.py`, `lut2`). Its Lab range is L* 0…100, a* and b*
-/// −128…127.
+/// `A2B0` of grid 2, built by ICC.1:2001-04 (as the generator of parts 1–2). Its Lab range
+/// is L* 0…100, a* and b* −128…127.
+///
 pub fn lab_profile() -> Vec<u8> {
     let s15 = |v: f64| ((v * 65536.0).round() as i32).to_be_bytes();
     let d50: Vec<u8> = [0.9642, 1.0, 0.8249].iter().flat_map(|&v| s15(v)).collect();
@@ -1006,7 +1006,7 @@ fn broken() -> Vec<Page> {
             Objs::default(),
         ),
     ];
-    // S1-263 P5-4 (P4's `fn_unk`): a type 4 tint function holding an unknown operator (7.10.5).
+    // A type 4 tint function holding an unknown operator (7.10.5).
     let mut o = Objs::default();
     let f = o.add(stream(
         "/FunctionType 4 /Domain [0 1] /Range [0 1 0 1 0 1 0 1]",
@@ -1045,11 +1045,11 @@ fn broken() -> Vec<Page> {
         .collect()
 }
 
-/// The form group spaces a page reaches that the engine cannot use as given (S1-263 P5, the
-/// coordinator's ruling on the group space stop; measure `p5_gspace`): an ICCBased `/CS` whose
-/// profile has no tags (`/N 3`) or whose stream does not decode (`/N 1`), no `/Alternate`, takes
-/// the Device space by `/N` (ISO 32000-2 8.6.5.5, Table 66); a broken CalGray `/CS` (Table 62)
-/// leaves the form out.
+/// The form group spaces a page reaches that the engine cannot use as given (measure
+/// `p5_gspace`): an ICCBased `/CS` whose profile has no tags (`/N 3`) or whose stream does not
+/// decode (`/N 1`), no `/Alternate`, takes the Device space by `/N` (ISO 32000-2 8.6.5.5, Table
+/// 66); a broken CalGray `/CS` (Table 62) leaves the form out.
+///
 fn group_space_rows() -> Vec<Page> {
     let mut tagless = vec![0u8; 132];
     tagless[0..4].copy_from_slice(&132u32.to_be_bytes());
@@ -1135,10 +1135,10 @@ fn twins() -> Vec<Page> {
     out
 }
 
-/// The rows of the diff review of P3a: R3's Indexed mesh over an ICCBased Lab base (D3), the
-/// DeviceN `/All` (forbidden, 8.6.6.5) and all-`/None` (allowed, no marks) fills, an ICCBased
-/// `/Alternate` of a three-name DeviceN under `/N 3` (allowed, Table 65), and the natural twins of
-/// the forbidden alternates and Indexed bases that gs draws.
+/// R3's Indexed mesh over an ICCBased Lab base (D3), the DeviceN `/All` (forbidden, 8.6.6.5) and
+/// all-`/None` (allowed, no marks) fills, an ICCBased `/Alternate` of a three-name DeviceN under
+/// `/N 3` (allowed, Table 65), and the natural twins of the forbidden alternates and Indexed bases
+/// that gs draws.
 fn review_rows() -> Vec<Page> {
     let mut out = Vec::new();
     let mut o = Objs::default();
@@ -1203,9 +1203,9 @@ fn review_rows() -> Vec<Page> {
         "0.6 0.3 0.2",
         o,
     ));
-    // The natural twins (diff review of P3a, item 5). A forbidden Indexed base or ICCBased
-    // alternate leaves the space as it was, DeviceGray, and `scn` takes its last operand;
-    // `gray7`: of `col.fill.sep_fnout`, `col.fill.sep_fnop` (S1-263 P5-4, the `cs` skipped).
+    // The natural twins. A forbidden Indexed base or ICCBased alternate leaves the space as
+    // it was, DeviceGray, and `scn` takes its last operand; `gray7`: of
+    // `col.fill.sep_fnout`, `col.fill.sep_fnop`.
     for (id, gray) in [
         ("gray0", "0"),
         ("gray3", "0.3"),
@@ -1221,7 +1221,7 @@ fn review_rows() -> Vec<Page> {
         ));
     }
     // P3h H10: the twin of `col.fill.icc_n`, the same Gray profile under `/N 1` with the top
-    // operand (S1-138 D6; measure `p3h_iccn`).
+    // operand (measure `p3h_iccn`).
     let mut o = Objs::default();
     let icc = format!("[/ICCBased {}]", o.add(stream("/N 1", GREY)));
     out.push(fill("col.twin.icc_n1", icc, "0.8", o));
@@ -1256,10 +1256,10 @@ fn review_rows() -> Vec<Page> {
     out
 }
 
-/// S1-263 P1-1: a stroke in a Pattern space with no pattern (Table 73: the initial colour paints
-/// nothing), of a path, of a text show (`1 Tr`, a non-embedded Helvetica), and `B` whose fill is
-/// DeviceGray 0; and a stroke after an `SCN` skipped by Table 77 (a shading pattern whose shading
-/// space is a Pattern space).
+/// A stroke in a Pattern space with no pattern (Table 73: the initial colour paints nothing), of
+/// a path, of a text show (`1 Tr`, a non-embedded Helvetica), and `B` whose fill is DeviceGray 0;
+/// and a stroke after an `SCN` skipped by Table 77 (a shading pattern whose shading space is a
+/// Pattern space).
 fn patinit() -> Vec<Page> {
     const LINE: &str = "6 w 0 J 2 8 m 14 8 l S";
     let mut out = vec![
@@ -1300,9 +1300,9 @@ fn patinit() -> Vec<Page> {
     out
 }
 
-/// S1-263 P1-2: a pattern refused at `scn`, then a fill: a shading pattern (as `shpat`) whose
-/// shading space is a Separation (`shpatalt`) or a one-name DeviceN (`shpatdalt`) over the
-/// member as its alternate (8.6.6.4, 8.6.6.5), and a broken pattern dictionary (`patdict`).
+/// A pattern refused at `scn`, then a fill: a shading pattern (as `shpat`) whose shading
+/// space is a Separation (`shpatalt`) or a one-name DeviceN (`shpatdalt`) over the member as
+/// its alternate (8.6.6.4, 8.6.6.5), and a broken pattern dictionary (`patdict`).
 fn pattern_refused() -> Vec<Page> {
     const TINT: &str = "<< /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [1] /N 1 >>";
     let scn = format!("/Pattern cs /SP scn {SQUARE} f");
@@ -1368,17 +1368,17 @@ fn pattern_refused() -> Vec<Page> {
     out
 }
 
-/// S1-280 S9 and P2 (research 38, 39): nested isolated groups in a luminosity mask (`/CS
-/// /DeviceGray`), the chain outermost first, and the twins painting the converted colour in the
-/// same group: CMYK 0.974 0.315 0.134 0.651 in a nested DeviceRGB group inside a nested DeviceCMYK
-/// group against the RGB 0 24/255 54/255 the link of the chromatic forward table gives there
-/// (research 39 §2, §3; of research 38's `held` patches, the one ISO 32000-2 10.4.2.5 moves most,
-/// `docs/tasks/S1-280/measurements.md`); Lab 75 20 −30
-/// in a nested DeviceRGB group against the same Lab straight in the mask group; RGB 0 0 1 and Lab 0
-/// 0 0 in a nested DeviceCMYK group against CMYK 234/255 235/255 16/255 0 and 254/255 254/255
-/// 254/255 0 there (the inverse table, §3, §5); a CMYK fill in a DeviceCMYK group inside a
-/// DeviceRGB group and a gray fill in a DeviceGray group inside a DeviceCMYK group (the buffers,
-/// §2 step 4).
+/// Nested isolated groups in a luminosity mask (`/CS /DeviceGray`), the chain outermost first, and
+/// the twins painting the converted colour in the same group: CMYK 0.974 0.315 0.134 0.651 in a
+/// nested DeviceRGB group inside a nested DeviceCMYK group against the RGB 0 24/255 54/255 the link
+/// of the chromatic forward table gives there (research 39 §2, §3; of research 38's `held` patches,
+/// the one ISO 32000-2 10.4.2.5 moves most); Lab 75 20 −30 in a nested DeviceRGB group against the
+/// same Lab straight in the mask group; RGB 0 0 1 and Lab 0 0 0 in a nested DeviceCMYK group
+/// against CMYK 234/255 235/255 16/255 0 and 254/255 254/255 254/255 0 there (the inverse table,
+/// §3, §5); a CMYK fill in a DeviceCMYK group inside a DeviceRGB group and a gray fill in a
+/// DeviceGray group inside a DeviceCMYK group (the buffers, §2 step 4).
+///
+///
 fn nested_mask_rows() -> Vec<Page> {
     let lab = "/ColorSpace << /L [/Lab << /WhitePoint [0.9642 1 0.8249] >>] >>";
     let paint_lab = "/L cs 75 20 -30 scn 0 0 16 16 re f";
@@ -1462,7 +1462,7 @@ fn nested_mask_rows() -> Vec<Page> {
         .collect()
 }
 
-/// S1-295 item 8: `/S /Alpha` soft mask groups with `/CS` excluded by §11.6.6, Table 145.
+/// `/S /Alpha` soft mask groups with `/CS` excluded by §11.6.6, Table 145.
 fn alpha_mask_rows() -> Vec<Page> {
     let cases = [
         M::Gray,
@@ -1497,7 +1497,7 @@ fn alpha_mask_rows() -> Vec<Page> {
         .collect()
 }
 
-/// S1-295 item 9: soft mask group `/CS` as Separation with broken alternates (§8.6.6.4, §11.6.6).
+/// Soft mask group `/CS` as Separation with broken alternates (§8.6.6.4, §11.6.6).
 fn sep_broken_alt_mask_rows() -> Vec<Page> {
     let mut out = Vec::new();
     let cases = [

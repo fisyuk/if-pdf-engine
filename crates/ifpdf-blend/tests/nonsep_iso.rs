@@ -1,7 +1,7 @@
-//! Non-separable modes per ISO 32000-2 §11.3.5.3 (Ts8a of brief S1-50-C8): the oracle is its own
-//! writing of the standard's formulas (Lum, SetLum, ClipColor, Sat, SetSat, Table 135) in `f64`
-//! from the text of the standard, not from the crate's code; the T2 constants calculated outside
-//! the crate.
+//! Non-separable modes per ISO 32000-2 §11.3.5.3: the oracle is its own writing of the
+//! standard's formulas (Lum, SetLum, ClipColor, Sat, SetSat, Table 135) in `f64` from the text
+//! of the standard, not from the crate's code; the T2 constants calculated outside the crate.
+//!
 //!
 //! Call order — `non_separable(mode, Cb, Cs)`, as in blending: the first argument is the backdrop,
 //! the second the source.
@@ -167,8 +167,8 @@ fn oracle16() {
 /// A T2 row: mode, Cb, Cs, expectation round(255·B).
 type Row = (Mode, [i32; 3], [i32; 3], [i32; 3]);
 
-/// T2: RGB 8 bits, the §11.3.5.3 constants calculated outside the crate (brief, T2); in the
-/// comments of the rows — 255·B.
+/// T2: RGB 8 bits, the §11.3.5.3 constants calculated outside the crate; in the comments of
+/// the rows — 255·B.
 const T2: [Row; 6] = [
     // 56,1; 0; 0
     (Mode::Hue, [0, 0, 153], [51, 0, 0], [56, 0, 0]),

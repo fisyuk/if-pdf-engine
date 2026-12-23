@@ -18,16 +18,16 @@ pub(crate) enum Got {
     Found(Value),
 }
 
-/// What a reference gives past a reference chain (ISO 32000-2 §7.3.10; S1-131 D1): the object at
-/// the chain's end (the reference's own object when it is no chain) with its number, `None` for an
-/// undefined one; or the object a loop comes back to.
+/// What a reference gives past a reference chain (ISO 32000-2 §7.3.10): the object at the chain's
+/// end (the reference's own object when it is no chain) with its number, `None` for an undefined
+/// one; or the object a loop comes back to.
 pub(crate) enum Reach {
     At(ObjId, Option<Arc<Parsed>>),
     Loop(ObjId),
 }
 
-/// A value under the gs reading that Ghostscript reads as no value (S1-131 D5): a reference to a
-/// compressed object that is a single reference, or to a reference chain that loops.
+/// A value under the gs reading that Ghostscript reads as no value: a reference to a compressed
+/// object that is a single reference, or to a reference chain that loops.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Unusable {
     /// The member, named by the reference itself, and the reference it holds.
@@ -53,10 +53,10 @@ impl Unusable {
     }
 }
 
-/// The end memo of reference chains of one document (S1-131 D1): every object on a walked path,
-/// whose value is a reference, by where its chain ends. A loop is named as a fresh walk names it:
-/// each object of the cycle by itself, each object before it by the first cycle object it
-/// reaches. Emptied by every edit ([`crate::Document::batch`]) and on its rollback.
+/// The end memo of reference chains of one document: every object on a walked path, whose value
+/// is a reference, by where its chain ends. A loop is named as a fresh walk names it: each object
+/// of the cycle by itself, each object before it by the first cycle object it reaches. Emptied by
+/// every edit ([`crate::Document::batch`]) and on its rollback.
 #[derive(Debug, Default)]
 pub(crate) struct Ends(Mutex<BTreeMap<ObjId, End>>);
 
@@ -83,9 +83,9 @@ impl Ends {
     }
 }
 
-/// The object by the reference `id` in `store` past a reference chain (ISO 32000-2 §7.3.10; S1-180
-/// D3), walked with the memo `ends`: the end's number and its object, `None` for an undefined one;
-/// a chain that loops refuses in `place`, naming `what`.
+/// The object by the reference `id` in `store` past a reference chain (ISO 32000-2 §7.3.10),
+/// walked with the memo `ends`: the end's number and its object, `None` for an undefined one; a
+/// chain that loops refuses in `place`, naming `what`.
 pub(crate) fn reach_in(
     store: &Store,
     ends: &Ends,
@@ -100,8 +100,8 @@ pub(crate) fn reach_in(
     }
 }
 
-/// The refusal of a reference chain that loops at the object `at` (ISO 32000-2 §7.3.10; S1-131 D4):
-/// `what` names the key or item, `place` the object that holds it.
+/// The refusal of a reference chain that loops at the object `at` (ISO 32000-2 §7.3.10): `what`
+/// names the key or item, `place` the object that holds it.
 ///
 /// The error is `Malformed` with object `place` and offset `file.offset_of(place)` (see
 /// [`Store::offset_of`]), and the text `{what} refers to a reference chain that loops at object
@@ -119,7 +119,7 @@ pub fn loop_refusal(file: &Store, place: Option<ObjId>, what: &str, at: ObjId) -
     )
 }
 
-/// The warning code of a reference to an undefined object read as null (S1-95 P2, N6).
+/// The warning code of a reference to an undefined object read as null.
 pub(crate) const MISSING_OBJECT: &str = "pdf.missing_object";
 
 /// The tail of a `pdf.missing_object` text where the key then counts as absent.
@@ -134,21 +134,21 @@ pub(crate) const GS_REPAIR: &str = "pdf.gs_repair";
 /// The warning code of a kind read by the standard where Ghostscript reads it otherwise.
 pub(crate) const BY_STANDARD: &str = "pdf.by_standard";
 
-/// The warning code of damaged input read past the place where Ghostscript stops reading
-/// (S1-102 P3, D5).
+/// The warning code of damaged input read past the place where Ghostscript stops
+/// reading.
 pub(crate) const BEYOND_GS: &str = "pdf.beyond_gs";
 
-/// The tail of a refusal of a null item under the stop variant of the gs reading (S1-119 D4), and
-/// of every refusal of that variant (S1-121 D5, D6); exported as [`crate::GS_STOP`].
+/// The tail of a refusal of a null item under the stop variant of the gs reading, and of every
+/// refusal of that variant; exported as [`crate::GS_STOP`].
 pub const STOP: &str = "; under -dPDFSTOPONERROR reading stops here";
 
 /// The tail of the drawn note of a fault where gs ends the page content under the stop variant
-/// (brief S1-139, D1: inside a text object of the page or of a form XObject, or in a Type 3 glyph
-/// procedure); exported as [`crate::GS_CUT`].
+/// (inside a text object of the page or of a form XObject, or in a Type 3 glyph procedure);
+/// exported as [`crate::GS_CUT`].
 pub const CUT: &str = "; under -dPDFSTOPONERROR the page ends here";
 
-/// A null item of an array (S1-102 P2, D1): a direct `null` or a reference to an undefined
-/// object, null by §7.3.10.
+/// A null item of an array: a direct `null` or a reference to an undefined object, null by
+/// §7.3.10.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum NullItem {
     /// A direct `null`.
@@ -161,13 +161,13 @@ pub(crate) enum NullItem {
     /// A reference to a number in use with another generation.
     Generation(ObjId),
     /// Under the gs reading, an item of the root's `/Kids` or of `/Contents` that refers to a
-    /// compressed object that is a single reference: the member and its reference (S1-131 D5).
+    /// compressed object that is a single reference: the member and its reference.
     Member(ObjId, ObjId),
     /// Under the gs reading, an item of the root's `/Kids` that refers to a reference chain that
-    /// loops at this object (S1-131 D5).
+    /// loops at this object.
     Loop(ObjId),
     /// A reference to a number with an in-use cross-reference entry above `/Size`: missing by ISO
-    /// 32000-2 Table 15, where Ghostscript reads the object (S1-133 D1).
+    /// 32000-2 Table 15, where Ghostscript reads the object.
     AboveSize(ObjId),
 }
 
@@ -205,10 +205,10 @@ impl Tally {
     }
 }
 
-/// The null items of one array read under the gs reading (S1-102 P2, D2): counted item by item,
-/// written as at most one note of each code at the end of the read, so a file cannot buy notes by
-/// items. In `/Contents` and `/Kids` the items after a null item are read although gs reads none
-/// of them (S1-102 P3, D5): the note of such an array is `pdf.beyond_gs`, not `pdf.gs_repair`.
+/// The null items of one array read under the gs reading: counted item by item, written as at
+/// most one note of each code at the end of the read, so a file cannot buy notes by items. In
+/// `/Contents` and `/Kids` the items after a null item are read although gs reads none of them:
+/// the note of such an array is `pdf.beyond_gs`, not `pdf.gs_repair`.
 #[derive(Debug)]
 pub(crate) struct Nulls {
     /// The array in the texts: "/Annots".
@@ -219,8 +219,8 @@ pub(crate) struct Nulls {
     as_gs: Tally,
     /// The items that refer to a number in use with another generation, read by the standard.
     generation: Tally,
-    /// The items that refer to a number above `/Size`, missing by the standard (S1-133 D1), and
-    /// the target of the first.
+    /// The items that refer to a number above `/Size`, missing by the standard, and the target
+    /// of the first.
     above: Tally,
     above_target: Option<ObjId>,
     /// `/AS`: the items that refer to a number with no cross-reference entry and stand before a
@@ -235,16 +235,16 @@ pub(crate) struct Nulls {
     stops_gs: bool,
     /// `/Contents` and `/Kids`: gs reads no item after a null item of `as_gs`, the engine does.
     beyond: bool,
-    /// The items gs reads as no value (S1-131 D5): skipped, their notes written by the caller.
+    /// The items gs reads as no value: skipped, their notes written by the caller.
     unusable: Tally,
-    /// The items that refer to a reference chain (S1-131 D2): the first one's index, the object it
-    /// names and the object at the end.
+    /// The items that refer to a reference chain: the first one's index, the object it names and
+    /// the object at the end.
     chains: Tally,
     chain: Option<(usize, ObjId, ObjId)>,
     /// In such an array an item that is not a null item stood after the first item of `as_gs`.
     past: bool,
     /// The indices of the null items, in the order met: `/Kids` records them for
-    /// `Document::drop_null_kids` (S1-157 D1 (a)).
+    /// `Document::drop_null_kids`.
     skipped: Vec<usize>,
 }
 
@@ -271,8 +271,8 @@ impl Nulls {
         }
     }
 
-    /// The `/Contents` and `/Kids` collector (S1-102 P3, D5): the items after a null item are
-    /// read, where gs reads none of them.
+    /// The `/Contents` and `/Kids` collector: the items after a null item are read, where gs
+    /// reads none of them.
     pub(crate) fn read_past(array: &'static str) -> Nulls {
         Nulls {
             beyond: true,
@@ -303,7 +303,7 @@ impl Nulls {
             NullItem::Member(..) | NullItem::Loop(_) => self.unusable.add(index),
             // gs reads the object by its number in each of the five arrays.
             NullItem::Generation(_) => self.generation.add(index),
-            // gs reads the object above `/Size` and never stops on it (S1-133 D1).
+            // gs reads the object above `/Size` and never stops on it.
             NullItem::AboveSize(target) => {
                 self.above_target.get_or_insert(target);
                 self.above.add(index);
@@ -328,7 +328,7 @@ impl Nulls {
     }
 
     /// The item at `index` refers to the object `first`, whose value is a reference, and is read
-    /// at the chain's end `end` (S1-131 D2): the note of the array names the first such item.
+    /// at the chain's end `end`: the note of the array names the first such item.
     pub(crate) fn chained(&mut self, index: usize, first: ObjId, end: ObjId) {
         if self.chain.is_none() {
             self.chain = Some((index, first, end));
@@ -348,7 +348,7 @@ impl Nulls {
     }
 
     /// A null item that refers to a number in use with another generation was met: gs reads its
-    /// object as a page, so the `/Count` it explains is no hole (S1-157 D1 (e)).
+    /// object as a page, so the `/Count` it explains is no hole.
     pub(crate) fn of_generation(&self) -> bool {
         self.generation.first.is_some()
     }
@@ -403,8 +403,8 @@ impl Nulls {
                 1 => String::from("1 item refers"),
                 count => format!("{count} items refer"),
             };
-            // S1-157 D3 (b): the first item is a compressed object of an object stream above
-            // `/Size`, its own number below it.
+            // The first item is a compressed object of an object stream above `/Size`, its
+            // own number below it.
             let stream = self.above_target.and_then(|target| {
                 file.file()
                     .and_then(|source| source.above_size_stream(target.num))
@@ -503,11 +503,11 @@ pub(crate) fn null_items(count: usize) -> String {
 pub(crate) struct Reader<'d> {
     file: &'d Store,
     skip: Option<&'d BTreeSet<ObjId>>,
-    /// The gs reading of the document (S1-102 P2, D3): the null items of the five arrays are read
-    /// as Ghostscript reads them. Off — every such item but a `/Kids` one, which every reading
-    /// reads so (S1-157 D1 (a)), is a refusal.
+    /// The gs reading of the document: the null items of the five arrays are read as Ghostscript
+    /// reads them. Off — every such item but a `/Kids` one, which every reading reads so, is a
+    /// refusal.
     pub(crate) gs_reading: bool,
-    /// The stop variant of the gs reading (S1-119 D4, `Document::open_gs_reading_stop`).
+    /// The stop variant of the gs reading.
     pub(crate) gs_stop: bool,
     pub(crate) seen: BTreeSet<ObjId>,
     pub(crate) warnings: Vec<Warning>,
@@ -516,25 +516,25 @@ pub(crate) struct Reader<'d> {
     own: BTreeSet<(&'static str, String, Option<ObjId>, Option<usize>)>,
     /// The open view build: memory and budget. For lazy steps — `None`.
     build: Option<Build>,
-    /// The document's end memo of reference chains (S1-131 D1).
+    /// The document's end memo of reference chains.
     ends: &'d Ends,
     /// The objects of the reference chains this step walked, the ends included: the open view
-    /// watches their numbers (S1-131 D1, edits).
+    /// watches their numbers.
     pub(crate) chained: BTreeSet<ObjId>,
 }
 
-/// The state of the open view build (brief S1-32, R2). The memory holds the `Arc` of each object
-/// read within the budget, except the objects of leaf pages, until the end of the build: a repeat
-/// of a number — the same `Arc` without `File::get`, at any `cache_items`. The budget is the sum of
-/// `Parsed::items` of each logical read that returned an object, from memory, cache or with a
-/// parse; the limit is `Limits::open_items`.
+/// The state of the open view build. The memory holds the `Arc` of each object read within the
+/// budget, except the objects of leaf pages, until the end of the build: a repeat of a number — the
+/// same `Arc` without `File::get`, at any `cache_items`. The budget is the sum of `Parsed::items`
+/// of each logical read that returned an object, from memory, cache or with a parse; the limit is
+/// `Limits::open_items`.
 struct Build {
     memo: BTreeMap<ObjId, Arc<Parsed>>,
     used: usize,
     limit: usize,
     /// The first overflow: the caller may have swallowed the error (`tree::derefs`), the build will
-    /// return it anyway. After it the build reads nothing more: each read is this same overflow
-    /// (diff review of S1-32, S1).
+    /// return it anyway. After it the build reads nothing more: each read is this same overflow.
+    ///
     overflow: Option<Error>,
 }
 
@@ -554,7 +554,7 @@ impl<'d> Reader<'d> {
         }
     }
 
-    /// The open view build context: the build memory and the budget `limit` (brief S1-32, R2).
+    /// The open view build context: the build memory and the budget `limit`.
     pub(crate) fn building(file: &'d Store, limit: usize, ends: &'d Ends) -> Self {
         Self {
             build: Some(Build {
@@ -589,8 +589,8 @@ impl<'d> Reader<'d> {
 
     /// A read without charging: the build memory, then `Store::get`; warnings as for `get`. Charged
     /// later by `settle` — or by no one, if it is a leaf object. After the build budget overflow —
-    /// at once it, without reading: a swallowed error does not let reading and holding go on (diff
-    /// review of S1-32, S1).
+    /// at once it, without reading: a swallowed error does not let reading and holding go on.
+    ///
     fn load(&mut self, id: ObjId) -> Result<Option<Arc<Parsed>>, Error> {
         if let Some(overflow) = self.build.as_ref().and_then(|build| build.overflow.clone()) {
             return Err(overflow);
@@ -640,10 +640,10 @@ impl<'d> Reader<'d> {
         Ok(self.get(id)?.map(|parsed| Value::whole(parsed, id)))
     }
 
-    /// A reference is dereferenced past a reference chain (S1-131 D1), a direct value is taken
-    /// along the path without a copy. `raw` — `None` if there is no value; `Some(Some(id))` for a
-    /// reference. `settle` — charge the object at the chain's end at once. A chain that loops
-    /// refuses in `place`, `what` naming the key or item (D4).
+    /// A reference is dereferenced past a reference chain, a direct value is taken along the path
+    /// without a copy. `raw` — `None` if there is no value; `Some(Some(id))` for a reference.
+    /// `settle` — charge the object at the chain's end at once. A chain that loops refuses in
+    /// `place`, `what` naming the key or item (D4).
     fn follow(
         &mut self,
         raw: Option<Option<ObjId>>,
@@ -659,9 +659,9 @@ impl<'d> Reader<'d> {
         }
     }
 
-    /// What the reference `id` gives past a reference chain (S1-131 D1): the object read; if its
-    /// value is a reference, the end of its chain by the document's end memo, walked once per
-    /// document. `settle` — charge the end at once; every link of a walk is charged in a build.
+    /// What the reference `id` gives past a reference chain: the object read; if its value is a
+    /// reference, the end of its chain by the document's end memo, walked once per document.
+    /// `settle` — charge the end at once; every link of a walk is charged in a build.
     pub(crate) fn reach(&mut self, id: ObjId, settle: bool) -> Result<Reach, Error> {
         let Some(parsed) = self.load(id)? else {
             return Ok(Reach::At(id, None));
@@ -788,8 +788,8 @@ impl<'d> Reader<'d> {
         self.element(base, index, true)
     }
 
-    /// The refusal the default reading gave before S1-157 on an item of a `/Kids` that
-    /// [`Reader::kids_item_or_unusable`] found unusable (S1-157, coordinator ruling (2)).
+    //
+    //
     pub(crate) fn kids_item_refusal(&mut self, base: &Value, index: usize) -> Option<Error> {
         self.element(base, index, false).err()
     }
@@ -822,9 +822,9 @@ impl<'d> Reader<'d> {
         }
     }
 
-    /// A reference to an undefined object read as null (§7.3.10, S1-95 P2, N1): one
-    /// `pdf.missing_object` in `object`. `what` names the key or item; `tail` says what the reader
-    /// then does (", the key is absent", ", the item is skipped" or nothing for a null rule).
+    /// A reference to an undefined object read as null (§7.3.10): one `pdf.missing_object` in
+    /// `object`. `what` names the key or item; `tail` says what the reader then does (", the key
+    /// is absent", ", the item is skipped" or nothing for a null rule).
     pub(crate) fn missing(&mut self, object: Option<ObjId>, what: &str, target: ObjId, tail: &str) {
         let file = self.file;
         self.warn(warning(
@@ -839,7 +839,7 @@ impl<'d> Reader<'d> {
     }
 
     /// `got` with null and a reference to an undefined object as `Absent` (§7.3.7, §7.3.10), the
-    /// missing one with `pdf.missing_object` in `object` (S1-95 P2, N1, N2).
+    /// missing one with `pdf.missing_object` in `object`.
     pub(crate) fn absent(&mut self, got: Got, object: Option<ObjId>, what: &str) -> Got {
         match got {
             Got::Missing(target) => {
@@ -851,9 +851,9 @@ impl<'d> Reader<'d> {
         }
     }
 
-    /// The null item `got` is, if the document has the gs reading (S1-102 P2, D1): a direct `null`
-    /// (`direct`: the item is not a reference) or a reference to an undefined object, with its
-    /// shape. `None` — a value, or the default reading: the caller then refuses as before.
+    /// The null item `got` is, if the document has the gs reading: a direct `null` (`direct`: the
+    /// item is not a reference) or a reference to an undefined object, with its shape. `None` — a
+    /// value, or the default reading: the caller then refuses as before.
     pub(crate) fn null_item(&self, got: &Got, direct: bool) -> Option<NullItem> {
         if !self.gs_reading {
             return None;
@@ -861,8 +861,8 @@ impl<'d> Reader<'d> {
         self.kids_null_item(got, direct)
     }
 
-    /// [`Reader::null_item`] of a `/Kids` item, in every reading (S1-157 D1 (a)): the default
-    /// reading skips it as the gs reading does.
+    /// [`Reader::null_item`] of a `/Kids` item, in every reading: the default reading skips
+    /// it as the gs reading does.
     pub(crate) fn kids_null_item(&self, got: &Got, direct: bool) -> Option<NullItem> {
         match got {
             Got::Found(found) if direct && matches!(found.object(), Some(Object::Null)) => {
@@ -874,9 +874,9 @@ impl<'d> Reader<'d> {
     }
 
     /// Whether the null item `item` of `/Contents`, `/Annots` or `/Kids` refuses under the stop
-    /// variant of the gs reading (S1-119 D4): a direct `null`, or a reference with no object
-    /// (not one of another generation). The caller refuses as the default reading does, with
-    /// [`STOP`] after the text.
+    /// variant of the gs reading: a direct `null`, or a reference with no object (not one of
+    /// another generation). The caller refuses as the default reading does, with [`STOP`] after
+    /// the text.
     pub(crate) fn stops(&self, item: NullItem) -> bool {
         self.gs_stop
             && matches!(
@@ -885,13 +885,13 @@ impl<'d> Reader<'d> {
             )
     }
 
-    /// Whether the key read as `got` refuses under the stop variant of the gs reading (brief
-    /// S1-121, D6; measures `s1121_stop`, `p95`, `n117`, and `s1119_tree`): gs exits 1 and writes
-    /// no page on a direct `null`, a reference to a null object or to a number with no
+    /// Whether the key read as `got` refuses under the stop variant of the gs reading: gs exits 1
+    /// and writes no page on a direct `null`, a reference to a null object or to a number with no
     /// cross-reference entry, and, if `free`, on a reference to a free entry or a lost member of
     /// an object stream. A number in use with another generation is not measured and does not
-    /// stop, as for the items (S1-119 D4), nor does a number above `/Size`, which gs reads (S1-133
-    /// D1). The caller refuses with [`Reader::stop_error`].
+    /// stop, as for the items, nor does a number above `/Size`, which gs reads. The caller refuses
+    /// with [`Reader::stop_error`].
+    ///
     pub(crate) fn stop_got(&self, got: &Got, free: bool) -> bool {
         self.gs_stop
             && match got {
@@ -919,7 +919,7 @@ impl<'d> Reader<'d> {
         malformed(self.file, object, format!("{what} {detail}{STOP}"))
     }
 
-    /// [`Reader::present`] that refuses first by [`Reader::stop_got`] (brief S1-121, D6).
+    /// [`Reader::present`] that refuses first by [`Reader::stop_got`].
     pub(crate) fn present_or_stop(
         &mut self,
         base: &Value,
@@ -949,9 +949,9 @@ impl<'d> Reader<'d> {
         })
     }
 
-    /// The value of the key `key` of `base` at a place of S1-131 D5: under the gs reading a
-    /// reference that names a compressed object that is a single reference, or a chain that
-    /// loops, is `Err(Unusable)`; otherwise, and in the default reading, as [`Reader::key`].
+    //
+    //
+    //
     pub(crate) fn key_or_unusable(
         &mut self,
         base: &Value,
@@ -965,8 +965,8 @@ impl<'d> Reader<'d> {
 
     /// [`Reader::key_or_unusable`] for the item `index` of the array `base`; `settle`: an object
     /// by reference is charged here, else by the caller when it learns the kind (a `/Kids` item: a
-    /// node — yes, a leaf — no; brief S1-32, R2). The links of a reference chain are charged
-    /// (S1-131 D1).
+    /// node — yes, a leaf — no). The links of a reference chain are charged.
+    ///
     pub(crate) fn item_or_unusable(
         &mut self,
         base: &Value,
@@ -977,8 +977,8 @@ impl<'d> Reader<'d> {
         self.item_or_unusable_if(base, index, settle, gs_reading)
     }
 
-    /// [`Reader::item_or_unusable`] of an item of a `/Kids`, in every reading (S1-157 D1 (a); any
-    /// node, S1-180 D4).
+    /// [`Reader::item_or_unusable`] of an item of a `/Kids`, in every reading (any node).
+    ///
     pub(crate) fn kids_item_or_unusable(
         &mut self,
         base: &Value,
@@ -1005,8 +1005,8 @@ impl<'d> Reader<'d> {
         }
     }
 
-    /// What the reference `id` gives under the gs reading (S1-131 D5): a member it names itself
-    /// that is a single reference, or a chain that loops, is `Err(Unusable)`.
+    /// What the reference `id` gives under the gs reading: a member it names itself that is a
+    /// single reference, or a chain that loops, is `Err(Unusable)`.
     pub(crate) fn usable(
         &mut self,
         id: ObjId,
@@ -1025,8 +1025,8 @@ impl<'d> Reader<'d> {
     }
 
     /// Under the stop variant of the gs reading, the refusal of a key or item that gs follows past
-    /// a reference chain with an error (S1-131 D3): `raw` is the reference read, `end` the object
-    /// reached; `what` names the key or item in `place`.
+    /// a reference chain with an error: `raw` is the reference read, `end` the object reached;
+    /// `what` names the key or item in `place`.
     pub(crate) fn chain_stop(
         &self,
         raw: Option<ObjId>,
@@ -1054,7 +1054,7 @@ impl<'d> Reader<'d> {
 
     /// The value of a key where null and a reference to an undefined object are the absent key
     /// (§7.3.7, §7.3.10): `None` for these three, the missing one with `pdf.missing_object` in
-    /// `object` (S1-95 P2, N1, N2). `what` names the key in the warning.
+    /// `object`. `what` names the key in the warning.
     pub(crate) fn present(
         &mut self,
         base: &Value,
@@ -1079,7 +1079,7 @@ impl<'d> Reader<'d> {
 
 /// The shape of a reference to the undefined object `target` in `file`: by the cross-reference
 /// index, no object read. A number with an in-use entry above `/Size` is missing by ISO 32000-2
-/// Table 15 (S1-133 D1).
+/// Table 15.
 pub(crate) fn shape(file: &Store, target: ObjId) -> NullItem {
     match file.live_gen(target.num) {
         Some(live) if live != target.r#gen => NullItem::Generation(target),

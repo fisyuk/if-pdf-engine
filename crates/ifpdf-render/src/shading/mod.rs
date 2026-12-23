@@ -1,6 +1,6 @@
-//! Shadings (brief S1-19; `docs/research/26_gs_shading_rules.md`): dictionary parsing (§2), the
-//! region and the fill rectangle (§3), the colour (§4.1, R5), patch division (§6), axial (§7) and
-//! radial (§8) shading; `sh` and a fill with a shading pattern; gs complaints — a refusal (R8).
+//! Shadings: dictionary parsing (§2), the region and the fill rectangle (§3), the colour (§4.1,
+//! R5), patch division (§6), axial (§7) and radial (§8) shading; `sh` and a fill with a shading
+//! pattern; gs complaints — a refusal (R8).
 
 mod axial;
 mod color;
@@ -9,6 +9,7 @@ mod func;
 mod mesh;
 mod num;
 mod patch;
+mod quiet;
 mod radial;
 mod record;
 
@@ -17,16 +18,19 @@ use std::sync::Arc;
 
 use ifpdf_color::function::Function;
 use ifpdf_color::{Painted, intent_of};
-use ifpdf_content::{ColorSpace, FillRule, GState, Paint, PatternRef, Segment, Src};
+use ifpdf_content::{Clip, ColorSpace, FillRule, GState, Paint, PatternRef, Segment, Src};
 use ifpdf_model::{Chain, Document, Object, Value};
-use ifpdf_raster::clip::clip;
+use ifpdf_raster::clip::{Chains, Shape, Start, clip, start};
 use ifpdf_raster::{Area, Coverage, Fill, Path, PixelRect, Rule};
 
 pub use patch::SHADE_DEPTH;
+pub(crate) use quiet::quiet;
 
 use crate::Error;
 use crate::census::Refused;
 use crate::device::Device;
+use crate::device::areas::Tally;
+use crate::device::tiles::{Built, Source};
 use color::{Colors, Funcs};
 use fill::Canvas;
 pub(crate) use num::Ramp;
@@ -37,7 +41,7 @@ use record::{Facts, Left, Run};
 /// The shadings of the page: the `sh` spaces by address, refusals and warnings.
 pub(crate) struct Page {
     /// The device matrix of the page (`Geometry::device`, `f32` values): the exact chain of a type
-    /// 1 shading ends with it (brief S1-197, D1; `ctm.exact` starts at the default user space).
+    /// 1 shading ends with it (`ctm.exact` starts at the default user space).
     pub(crate) device: [f64; 6],
     /// The space of an `sh` event — by the address of its `ColorSpace` in the run cache (lives the
     /// whole run): the colour conversion cache by the `Arc` address.
@@ -50,12 +54,12 @@ pub(crate) struct Page {
     pub(crate) warnings: Vec<(&'static str, String)>,
     /// Pieces per page (`shade_pieces`).
     pub(crate) pieces: u64,
-    /// The kinds drawn without an exact rule: kind and count (`render.shade_approx`; no kind is
-    /// counted since brief S1-263 P3-2, the code stays in the catalogue).
+    /// The kinds drawn without an exact rule: kind and count (`render.shade_approx`).
+    ///
     approx: BTreeMap<String, u64>,
     /// The decompressed meshes of the page (R13).
     meshes: Meshes,
-    /// S1-238 (G), a put: the draw in hand, whose record is kept.
+    /// The draw in hand, whose record is kept.
     put: Option<record::Put>,
     /// The record of the paint in hand (`sh` or a shading pattern's), its note aside; set and
     /// taken by the device around the paint.
@@ -126,9 +130,9 @@ impl Page {
         self.warn(code, text);
     }
 
-    /// A gs complaint that leaves the shading out, with its record (S1-263 P5-5: the note names
-    /// the clause of the shading dictionaries, ISO 32000-2 8.7.4.3, where it names none); the page
-    /// is refused only under the stop variant (`render_page`).
+    /// A gs complaint that leaves the shading out, with its record (the note names the clause of
+    /// the shading dictionaries, ISO 32000-2 8.7.4.3, where it names none); the page is refused
+    /// only under the stop variant (`render_page`).
     fn refuse_repair(&mut self, kind: String) {
         let kind = match ifpdf_content::clause_of(&kind) {
             Some(_) => kind,
@@ -253,6 +257,8 @@ impl Page {
 /// What is drawn and where.
 struct Target<'s> {
     region: Region,
+    /// What a region that holds H's rows alone is built from, for the clip by the `/BBox`.
+    from: Option<BuiltFrom>,
     /// The shading space → the device (`f32`, the gs chain).
     matrix: [f32; 6],
     /// The same matrix as a whole: type 1 prepends its own `/Matrix` to it (§9 item 1).
@@ -262,41 +268,49 @@ struct Target<'s> {
     flatness: f64,
     overprint: bool,
     state: &'s GState<'s>,
-    /// The basis of the shading state — the source of the intent: for `sh` — the current state
-    /// (ruling 2 of S1-73), for a shading pattern — the start of the frame where the pattern is set
-    /// as a colour ([`PatternRef::start`]; ISO 32000-2 §8.7.4.1 Table 75, §11.6.7; brief S1-73 P1,
-    /// T3).
+    /// The basis of the shading state — the source of the intent: for `sh` — the current state, for
+    /// a shading pattern — the start of the frame where the pattern is set as a colour
+    /// ([`PatternRef::start`]; ISO 32000-2 §8.7.4.1 Table 75, §11.6.7).
+    ///
     base: &'s GState<'s>,
     /// A fill with a shading pattern (for `sh` — no): a 'by the standard' record in the compositor
     /// shading group, if gs draws differently there — loses overprint or clips by the group frame
-    /// `frame` what the shading itself draws (`research/27` §18.4 item 2, §18.5).
+    /// `frame` what the shading itself draws.
     pattern: bool,
     frame: Option<PixelRect>,
-    /// `sh` in a cell of a tiling pattern of an axis-aligned lattice — the cell raster (S3 of the
-    /// diff review of part 3).
+    /// `sh` in a cell of a tiling pattern of an axis-aligned lattice — the cell raster.
+    ///
     cell: Option<Cell>,
     /// The layout frame `R` (§3.2) instead of the outer frame of the region: for a text stroke with
-    /// a shading pattern — the region of the whole showing, although it is painted per glyph (brief
-    /// S1-73 P2, measurement `measurements.md`, 'P2, step 1').
+    /// a shading pattern — the region of the whole showing, although it is painted per glyph.
+    ///
     layout: Option<PixelRect>,
-    /// The pattern paints a stroke: under the compositor alpha `CA` and the flag `OP` (brief S1-73
-    /// P2, T4).
+    /// The pattern paints a stroke: under the compositor alpha `CA` and the flag `OP`.
+    ///
     stroke: bool,
+}
+
+/// What the region is built from.
+enum BuiltFrom {
+    /// For `sh`: the clip.
+    Clip(Arc<Clip>),
+    /// For a pattern: what it paints, and H's rows of a fill whose pixels are not built yet.
+    Source(Box<Source>, ifpdf_raster::Rows),
 }
 
 /// The area a shading draws in.
 enum Region {
     Area(Arc<Area>),
-    /// S1-238 (G), a served call: the draw misses the window and is answered from its record.
+    /// The draw misses the window and is answered from its record.
     Kept(Arc<Kept>),
 }
 
-/// The tiling pattern cell raster for `sh` (brief S1-49, part 3, rule 3; S3 of the diff review): gs
-/// draws the cell once in its raster and lays it out by tiles — a shading in a cell is built in the
-/// raster coordinates (a matrix without a shift, `R` — the cell clip ∩ the tile frame, not the
-/// pattern drawing region), the pixels are written by a whole-tile shift with the region mask. So
-/// all tiles have one shading layout, and a tile cut by the edge of the region does not build it
-/// anew by its remainder.
+/// The tiling pattern cell raster for `sh`: gs draws the cell once in its raster and lays it out by
+/// tiles — a shading in a cell is built in the raster coordinates (a matrix without a shift, `R` —
+/// the cell clip ∩ the tile frame, not the pattern drawing region), the pixels are written by a
+/// whole-tile shift with the region mask. So all tiles have one shading layout, and a tile cut by
+/// the edge of the region does not build it anew by its remainder.
+///
 struct Cell {
     /// The cell clip ∩ the tile frame — on the device.
     area: Arc<Area>,
@@ -304,10 +318,10 @@ struct Cell {
     shift: (i32, i32),
 }
 
-/// The shading matrix with the pattern tile shift by a whole number of pixels (brief S1-49, part 3,
-/// rule 3): the addition to the translation — exact in `f64`, in `f32` — with rounding at |X| ≥ 2¹⁵
-/// px. So — a fill with a shading pattern in a cell and `sh` in a cell of a non-axis-aligned
-/// lattice; `sh` in a cell of an axis-aligned one — by the cell raster ([`Cell`]).
+/// The shading matrix with the pattern tile shift by a whole number of pixels: the addition to the
+/// translation — exact in `f64`, in `f32` — with rounding at |X| ≥ 2¹⁵ px. So — a fill with a
+/// shading pattern in a cell and `sh` in a cell of a non-axis-aligned lattice; `sh` in a cell of an
+/// axis-aligned one — by the cell raster ([`Cell`]).
 fn shifted(matrix: &ifpdf_content::Matrix, offset: (i32, i32)) -> ifpdf_content::Matrix {
     if offset == (0, 0) {
         return *matrix;
@@ -329,7 +343,7 @@ pub(crate) fn sh(
     space: &ColorSpace,
 ) -> Result<(), Error> {
     let state = paint.state;
-    // S1-233 (K): a fact reader of the clip (its emptiness, the layout rectangle).
+    // A fact reader of the clip (its emptiness, the layout rectangle).
     let area = dev.clip_of(&state.clip)?;
     let area = dev.glyph_cut(area);
     if area.is_empty() {
@@ -358,6 +372,7 @@ pub(crate) fn sh(
     };
     let target = Target {
         region,
+        from: Some(BuiltFrom::Clip(Arc::clone(&state.clip))),
         matrix: full.gs,
         full,
         background: false,
@@ -390,8 +405,8 @@ pub(crate) fn pattern_fill(
         return Ok(());
     }
     // A fill in a `d1` glyph the cache collects (ISO 32000-2 9.6.4: the glyph description
-    // determines the shape only, painted once with the show's fill; S1-263 P3-4): its shape joins
-    // the glyph's union, which the shading paints at the glyph's end.
+    // determines the shape only, painted once with the show's fill): its shape joins the glyph's
+    // union, which the shading paints at the glyph's end.
     if dev.glyph_collecting() {
         return match pattern_fill_area(dev, path, rule, state)? {
             Some((runs, _)) => dev.collect_shaded(runs, state).map(|_| ()),
@@ -399,16 +414,28 @@ pub(crate) fn pattern_fill(
         };
     }
     let kept = record::begin(dev, state);
+    let rows = dev.region_rows(None);
+    let late = rows.is_some() && boxed(dev.doc, pattern);
+    let mut built_from = None;
     let filled = match kept {
         Some(kept) => kept_fill(dev, state, kept),
-        None => pattern_fill_area(dev, path, rule, state).map(|filled| {
-            filled.map(|(runs, frame)| (Region::Area(Arc::new(Area::Runs(runs))), frame))
+        None => pattern_fill_region(dev, path, rule, state, rows, late).map(|filled| {
+            filled.map(|((area, source), frame)| {
+                let source = source.filter(|_| late);
+                built_from = source.map(|source| BuiltFrom::Source(source, rows));
+                (Region::Area(Arc::new(area)), frame)
+            })
         }),
     };
     let drawn = match filled {
-        Ok(Some((region, frame))) => {
-            pattern_framed(dev, region, state, pattern, false, frame, None)
-        }
+        Ok(Some((region, frame))) => pattern_framed(
+            dev,
+            (region, built_from),
+            state,
+            pattern,
+            false,
+            (frame, None),
+        ),
         // Nothing to paint: the checks that leave the shading out still run.
         Ok(None) => match (
             pattern.shading.as_ref(),
@@ -479,14 +506,14 @@ fn indexed_forbidden(doc: &Document, value: &Value, kind: u8) -> Result<Option<S
     )))
 }
 
-/// [`pattern_fill_area`] of a draw answered from its record `kept` (S1-238 (G)): the clip is read,
-/// the fill's answer is the put's.
+/// [`pattern_fill_area`] of a draw answered from its record `kept`: the clip is read, the fill's
+/// answer is the put's.
 fn kept_fill(
     dev: &mut Device<'_>,
     state: &GState<'_>,
     kept: Arc<Kept>,
 ) -> Result<Option<(Region, Option<PixelRect>)>, Error> {
-    let area = dev.area(&state.clip)?;
+    let area = dev.held_clip(&state.clip)?;
     if dev.glyph_cut(area).is_empty() {
         return Ok(None);
     }
@@ -494,7 +521,7 @@ fn kept_fill(
         if *far {
             dev.mark_far();
         }
-        record::charge(dev, work)?;
+        record::charge_blocks(dev, work)?;
     }
     if matches!(kept.left, Left::Nothing) {
         return Ok(None);
@@ -503,9 +530,90 @@ fn kept_fill(
     Ok(Some((Region::Kept(kept), frame)))
 }
 
+/// The `/Matrix` of the pattern `value`.
+pub(crate) fn pattern_matrix(
+    doc: &Document,
+    value: &Value,
+) -> Result<ifpdf_content::Matrix, Error> {
+    Ok(match numbers(doc, value, b"Matrix")? {
+        Some(Ok(m)) if m.len() == 6 => {
+            let exact: Vec<f64> = m.iter().map(|n| n.0).collect();
+            let gs: Vec<f64> = m.iter().map(|n| n.1).collect();
+            ifpdf_content::Matrix::read(
+                <[f64; 6]>::try_from(exact.as_slice()).unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
+                <[f64; 6]>::try_from(gs.as_slice()).unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
+            )
+        }
+        _ => ifpdf_content::Matrix::IDENTITY,
+    })
+}
+
+/// The shading of `pattern` has a `/BBox`.
+pub(crate) fn boxed(doc: &Document, pattern: &PatternRef<'_>) -> bool {
+    match resolve(doc, pattern.pattern.key(b"Shading")) {
+        Ok(Some(shading)) => !matches!(resolve(doc, shading.key(b"BBox")), Ok(None)),
+        _ => false,
+    }
+}
+
+/// [`pattern_fill_area`] with the pixels of the rows `cut` alone, the box of all of them and what
+/// they are built from; `None`: the whole area. `late`: the pixels are left to be built
+/// ([`Device::fill_held`]) by [`draw`], which knows what a `/BBox` leaves of the box.
+pub(crate) fn pattern_fill_region(
+    dev: &mut Device<'_>,
+    path: &ifpdf_content::Path,
+    rule: FillRule,
+    state: &GState<'_>,
+    cut: ifpdf_raster::Rows,
+    late: bool,
+) -> Result<Option<(Built, Option<PixelRect>)>, Error> {
+    let raster = cut.map(|rows| {
+        let path = crate::device::raster_path(&path.segments, state.ctm.gs, dev.offset());
+        (path, rows)
+    });
+    let Some((raster, rows)) = raster.filter(|(raster, _)| !raster.beyond_fixed()) else {
+        let whole = pattern_fill_area(dev, path, rule, state)?;
+        return Ok(whole.map(|(runs, frame)| ((Area::Runs(runs), None), frame)));
+    };
+    let area = dev.held_clip(&state.clip)?;
+    if area.is_empty() {
+        return Ok(None);
+    }
+    let (outer, work) = dev.fill_box_uncut(&raster, state, rule, ifpdf_raster::Variant::Opaque)?;
+    if let Some(put) = &mut dev.shading.put {
+        put.fill = Some((work, false));
+    }
+    let Some(outer) = outer else {
+        record::end(dev, Left::Nothing);
+        return Ok(None);
+    };
+    let frame = gs_frame(&path.segments, state.ctm.gs, dev.offset(), &area);
+    if let Some(put) = &mut dev.shading.put {
+        put.frame = frame;
+    }
+    let how = (
+        crate::device::raster_rule(rule),
+        ifpdf_raster::Variant::Opaque,
+        state.flatness,
+    );
+    let source = Box::new(Source::fill(raster, Arc::clone(&state.clip), how));
+    let area = match late {
+        true => Area::Cut {
+            outer,
+            held: PixelRect {
+                y1: outer.y0,
+                ..outer
+            },
+            runs: ifpdf_raster::Runs::default(),
+        },
+        false => dev.fill_held(&source, outer, rows)?,
+    };
+    Ok(Some(((area, Some(source)), frame)))
+}
+
 /// Area of [`pattern_fill`]: the pixels of the path ∩ the clip and the gs shading group
-/// frame (`research/27` §18.5); `None` — nothing to paint. The fill part of `B` by a
-/// shading pattern under transparency takes it too (brief S1-85, R2).
+/// frame; `None` — nothing to paint. The fill part of `B` by a shading pattern under
+/// transparency takes it too.
 pub(crate) fn pattern_fill_area(
     dev: &mut Device<'_>,
     path: &ifpdf_content::Path,
@@ -535,7 +643,7 @@ pub(crate) fn pattern_fill_area(
         frame: dev.frame(),
         limits: &limits,
     };
-    // S1-293: a rough render builds the rows of its window alone.
+    // A rough render builds the rows of its window alone.
     let rows = dev
         .image_cut
         .path_window(dev.image_cut.rough() && dev.cuttable() && !far);
@@ -543,14 +651,14 @@ pub(crate) fn pattern_fill_area(
         ifpdf_raster::fill_rows(&raster, &fill, rows).map_err(|e| dev.raster_error(e))?;
     dev.account(&work)?;
     if let Some(put) = &mut dev.shading.put {
-        put.fill = Some((work, far));
+        put.fill = Some((work.into(), far));
     }
     if runs.is_empty() {
         record::end(dev, Left::Nothing);
         return Ok(None);
     }
-    // The frame of the gs shading group for a pattern fill (S1-20, step 5g) — by the path and the
-    // clip.
+    // The frame of the gs shading group for a pattern fill — by the path and the clip.
+    //
     let frame = gs_frame(&path.segments, state.ctm.gs, dev.offset(), &area);
     if let Some(put) = &mut dev.shading.put {
         put.frame = frame;
@@ -559,7 +667,7 @@ pub(crate) fn pattern_fill_area(
 }
 
 /// The fill part of `B` by a shading pattern on its area `runs` with the shading group
-/// frame `frame` ([`pattern_fill_area`]; brief S1-85, R2).
+/// frame `frame` ([`pattern_fill_area`]).
 pub(crate) fn pattern_fill_on(
     dev: &mut Device<'_>,
     runs: ifpdf_raster::Runs,
@@ -567,7 +675,7 @@ pub(crate) fn pattern_fill_on(
     pattern: &PatternRef<'_>,
     frame: Option<PixelRect>,
 ) -> Result<(), Error> {
-    pattern_runs(dev, runs, state, pattern, false, (frame, None))
+    pattern_runs(dev, runs, state, pattern, false, frame)
 }
 
 /// A shading pattern over the ready region `runs` (the pixels of a fill or stroke, already ∩ the
@@ -580,50 +688,59 @@ pub(crate) fn pattern_area(
     pattern: &PatternRef<'_>,
     stroke: bool,
 ) -> Result<(), Error> {
-    pattern_runs(dev, runs, state, pattern, stroke, (None, None))
+    pattern_runs(dev, runs, state, pattern, stroke, None)
 }
 
-/// [`pattern_area`] with the layout frame `layout` (`R`, §3.2) instead of the outer frame of
-/// `runs`: a text stroke with a shading pattern — the `R` of the whole showing (brief S1-73 P2).
-pub(crate) fn pattern_area_laid(
-    dev: &mut Device<'_>,
-    runs: ifpdf_raster::Runs,
-    state: &GState<'_>,
-    pattern: &PatternRef<'_>,
-    stroke: bool,
-    layout: PixelRect,
-) -> Result<(), Error> {
-    pattern_runs(dev, runs, state, pattern, stroke, (None, Some(layout)))
-}
-
-/// [`pattern_framed`] over the pixels `runs`, with the frame and the layout frame.
+/// [`pattern_framed`] over the pixels `runs`, with the frame.
 fn pattern_runs(
     dev: &mut Device<'_>,
     runs: ifpdf_raster::Runs,
     state: &GState<'_>,
     pattern: &PatternRef<'_>,
     stroke: bool,
-    (frame, layout): (Option<PixelRect>, Option<PixelRect>),
+    frame: Option<PixelRect>,
 ) -> Result<(), Error> {
-    if runs.is_empty() {
-        return Ok(());
-    }
-    let region = Region::Area(Arc::new(Area::Runs(runs)));
-    pattern_framed(dev, region, state, pattern, stroke, frame, layout)
+    let source = dev.source.take();
+    let area = match dev.region.take() {
+        Some((outer, rows)) => (dev.region_area(runs, outer, rows), source),
+        None => (Area::Runs(runs), None),
+    };
+    pattern_on(dev, area, state, pattern, stroke, (frame, None))
 }
 
-/// [`pattern_area`] with the frame of the gs shading group `frame` for a fill with a pattern under
-/// the compositor (`research/27` §18.5; S1-20, step 5g); for a stroke the frame is by the points
-/// with an overhang, it does not clip segments (brief S1-73 P2, T4): `None`. `stroke` — the pattern
-/// paints a stroke: the flag `OP` instead of `op`, under the compositor alpha `CA`.
-fn pattern_framed(
+/// [`pattern_framed`] over the area `area` with what it is built from, with the frame and the layout frame (`R`, §3.2) in
+/// place of the area's own: a text's `R` is the whole showing's.
+pub(crate) fn pattern_on(
     dev: &mut Device<'_>,
-    region: Region,
+    (area, source): Built,
     state: &GState<'_>,
     pattern: &PatternRef<'_>,
     stroke: bool,
-    frame: Option<PixelRect>,
-    layout: Option<PixelRect>,
+    (frame, layout): (Option<PixelRect>, Option<PixelRect>),
+) -> Result<(), Error> {
+    if area.is_empty() {
+        return Ok(());
+    }
+    let region = Region::Area(Arc::new(area));
+    // No record is kept of this draw, so its source counts until the end of it.
+    let own = source.as_ref().map_or(0, |source| source.memory());
+    let from = source.map(|source| BuiltFrom::Source(source, None));
+    dev.beside(own, |dev| {
+        pattern_framed(dev, (region, from), state, pattern, stroke, (frame, layout))
+    })
+}
+
+/// [`pattern_area`] with the frame of the gs shading group `frame` for a fill with a pattern under
+/// the compositor; for a stroke the frame is by the points with an overhang, it does not clip
+/// segments: `None`. `stroke` — the pattern paints a stroke: the flag `OP` instead of `op`, under
+/// the compositor alpha `CA`.
+fn pattern_framed(
+    dev: &mut Device<'_>,
+    (region, from): (Region, Option<BuiltFrom>),
+    state: &GState<'_>,
+    pattern: &PatternRef<'_>,
+    stroke: bool,
+    (frame, layout): (Option<PixelRect>, Option<PixelRect>),
 ) -> Result<(), Error> {
     let overprint = if stroke {
         state.overprint.stroke
@@ -638,25 +755,15 @@ fn pattern_framed(
     let Some(shading) = resolve(doc, value.key(b"Shading"))? else {
         return Ok(());
     };
-    let matrix = match numbers(doc, value, b"Matrix")? {
-        Some(Ok(m)) if m.len() == 6 => {
-            let exact: Vec<f64> = m.iter().map(|n| n.0).collect();
-            let gs: Vec<f64> = m.iter().map(|n| n.1).collect();
-            ifpdf_content::Matrix::read(
-                <[f64; 6]>::try_from(exact.as_slice()).unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
-                <[f64; 6]>::try_from(gs.as_slice()).unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
-            )
-        }
-        _ => ifpdf_content::Matrix::IDENTITY,
-    };
+    let matrix = pattern_matrix(doc, value)?;
     let matrix = shifted(&matrix.then(&pattern.base), dev.offset());
     // The basis — the start of the frame where the pattern is set as a colour; on top of it — the
-    // `/ExtGState` of the pattern (ISO 32000-2 §8.7.4.1 Table 75, §11.6.7; brief S1-73 P1, T3;
-    // brief S1-263 P3-1): only the parameters that affect `sh` are used. `/SM`, `/FL` from it,
-    // otherwise from the start; `/RI` onto a copy of the start (the shading converts under its
-    // intent) and `/UseBlackPtComp` onto the converter for the shading's draw; `/TR`, `/TR2` read
-    // as the page reads them; the path, text, device, overprint and unknown keys and `/AIS` are
-    // not used. No key refuses.
+    // `/ExtGState` of the pattern (ISO 32000-2 §8.7.4.1 Table 75, §11.6.7): only the parameters
+    // that affect `sh` are used. `/SM`, `/FL` from it, otherwise from the start; `/RI` onto a
+    // copy of the start (the shading converts under its intent) and `/UseBlackPtComp` onto the
+    // converter for the shading's draw; `/TR`, `/TR2` read as the page reads them; the path,
+    // text, device, overprint and unknown keys and `/AIS` are not used. No key refuses.
+    //
     let ext = resolve(doc, value.key(b"ExtGState"))?;
     let read = match &ext {
         Some(ext) => pattern_ext_read(doc, ext)?,
@@ -696,6 +803,7 @@ fn pattern_framed(
     .unwrap_or(base.flatness);
     let target = Target {
         region,
+        from,
         matrix: matrix.gs,
         full: matrix,
         background: true,
@@ -727,11 +835,11 @@ fn pattern_framed(
     drawn
 }
 
-/// The frame of the gs shading group for a fill with a pattern (`research/27` §18.5): (the clip
-/// frame `area`, whole) ∩ (the frame of all path points, with the control ones, in 1/256 pixel
-/// after CTM), each side — to the nearest whole, a half down (`⌊(X + 127)/256⌋`); what the shading
-/// (and the `/Background` background) draws outside it, gs does not draw. The standard does not
-/// know the frame.
+/// The frame of the gs shading group for a fill with a pattern: (the clip frame `area`, whole) ∩
+/// (the frame of all path points, with the control ones, in 1/256 pixel after CTM), each side — to
+/// the nearest whole, a half down (`⌊(X + 127)/256⌋`); what the shading (and the `/Background`
+/// background) draws outside it, gs does not draw. The standard does not know the frame.
+///
 fn gs_frame(
     segments: &[Segment],
     ctm: [f32; 6],
@@ -788,8 +896,8 @@ fn gs_frame(
 /// The `pdf.content` text: `/TR /Default` in the `/ExtGState` of the pattern.
 const TR_DEFAULT: &str = "/TR /Default in the /ExtGState of a pattern: Default is allowed only for /TR2 (ISO 32000-1 Table 58); as without the key";
 
-/// What the `/ExtGState` of a shading pattern gives the shading (brief S1-263 P3-1): the intent
-/// of `/RI`, the black point of `/UseBlackPtComp` and the notes (code, text).
+/// What the `/ExtGState` of a shading pattern gives the shading: the intent of `/RI`, the black
+/// point of `/UseBlackPtComp` and the notes (code, text).
 #[derive(Default)]
 struct PatternExt {
     intent: Option<ifpdf_model::Name>,
@@ -797,11 +905,11 @@ struct PatternExt {
     notes: Vec<(&'static str, &'static str)>,
 }
 
-/// Reads the `/ExtGState` of a shading pattern by ISO 32000-2 §11.6.7: `/RI` and
-/// `/UseBlackPtComp` with the value rules of the page's `gs` operator; `/TR`, `/TR2` other than
-/// `/Identity` and `/Default` — the page's note of S1-166 D5 (the default transfer stays); `/TR
-/// /Default` — [`TR_DEFAULT`]. Every other key is not used and says nothing; `/SM`, `/FL` and the
-/// compositor keys are read by their own readers.
+/// Every other key is not used and says nothing; `/SM`, `/FL` and the compositor keys are read by
+/// their own readers.
+///
+///
+///
 fn pattern_ext_read(doc: &Document, ext: &Value) -> Result<PatternExt, Error> {
     let mut out = PatternExt::default();
     let Some(dict) = ext.dict() else {
@@ -819,7 +927,7 @@ fn pattern_ext_read(doc: &Document, ext: &Value) -> Result<PatternExt, Error> {
         let object = value.as_ref().and_then(Value::object);
         let name = match object {
             Some(Object::Name(n)) => Some(n),
-            // Null or an undefined object: an absent key (ISO 32000-2 §7.3.7, §7.3.10; S1-245).
+            // Null or an undefined object: an absent key (ISO 32000-2 §7.3.7, §7.3.10).
             Some(Object::Null) => continue,
             None if value.is_none() && !looped => continue,
             _ => None,
@@ -855,6 +963,165 @@ fn pattern_ext_read(doc: &Document, ext: &Value) -> Result<PatternExt, Error> {
         }
     }
     Ok(out)
+}
+
+/// The box with the corners `corners` in `fixed`, moved by `shift` pixels, has sides parallel to the
+/// axes and holds `outer` with a pixel to spare on every side: a clip by it leaves `outer` as it is.
+fn encloses(corners: [(i64, i64); 4], shift: (i32, i32), outer: &PixelRect) -> bool {
+    let [a, b, c, d] = corners;
+    let upright = (a.1 == b.1 && b.0 == c.0 && c.1 == d.1 && d.0 == a.0)
+        || (a.0 == b.0 && b.1 == c.1 && c.0 == d.0 && d.1 == a.1);
+    let within = |from: i64, to: i64, shift: i32, low: i32, high: i32| {
+        let shift = i64::from(shift) * 256;
+        from.min(to) + shift <= (i64::from(low) - 1) * 256
+            && from.max(to) + shift >= (i64::from(high) + 1) * 256
+    };
+    upright
+        && within(a.0, c.0, shift.0, outer.x0, outer.x1)
+        && within(a.1, c.1, shift.1, outer.y0, outer.y1)
+}
+
+/// What the box `path` of the shading leaves of `region`, known in H's rows alone, beside `held`
+/// bytes: the blocks of rows of what the region is built from, each clipped by the box, give the
+/// outer rectangle and the emptiness, the region itself the pixels in H.
+///
+fn box_blocks(
+    dev: &mut Device<'_>,
+    region: &Area,
+    from: &BuiltFrom,
+    (path, flatness): (&Path, f64),
+    held: u64,
+) -> Result<Area, Error> {
+    let limits = dev.limits_beside(held);
+    let any = Coverage::AnyPart;
+    let started = start(
+        region,
+        path,
+        Rule::NonZero,
+        any,
+        flatness,
+        dev.frame(),
+        &limits,
+    );
+    let shape = match started.map_err(|e| dev.raster_error(e))? {
+        Start::Same => return Ok(region.clone()),
+        Start::Area(area, mut work) => {
+            put_clip(dev, work.into());
+            work.memory = work.memory.saturating_add(held);
+            dev.account(&work)?;
+            return Ok(area);
+        }
+        Start::Shape(shape) => shape,
+    };
+    let own = match from {
+        // The source of an area drawn already is counted by [`pattern_on`].
+        BuiltFrom::Clip(_) | BuiltFrom::Source(_, None) => 0,
+        BuiltFrom::Source(source, Some(_)) => source.memory(),
+    }
+    .saturating_add(shape.memory());
+    let (outer, mut tally) = dev.beside(held.saturating_add(own), |dev| {
+        box_outer(dev, (region.outer(), from), &shape)
+    })?;
+    // H's part is no part of the record: a served draw needs none.
+    tally.peak.memory = tally.peak.memory.saturating_add(own);
+    tally.peak.need.memory = tally.peak.need.memory.saturating_add(own);
+    put_clip(dev, tally);
+    let Some(outer) = outer else {
+        return Ok(Area::Runs(ifpdf_raster::Runs::default()));
+    };
+    let missed = dev.image_cut.misses(&outer);
+    let built;
+    let (region, rows) = match (from, region) {
+        (BuiltFrom::Source(source, Some(rows)), _) if !missed => {
+            built = dev.beside(own, |dev| dev.fill_held(source, region.outer(), *rows))?;
+            (&built, *rows)
+        }
+        (BuiltFrom::Source(_, Some(rows)), _) => (region, *rows),
+        (_, Area::Cut { held, .. }) => (region, (held.y0, held.y1)),
+        (_, whole) => (region, (whole.outer().y0, whole.outer().y1)),
+    };
+    let held = match from {
+        BuiltFrom::Clip(_) => held,
+        BuiltFrom::Source(..) => region.memory(),
+    };
+    let mut runs = ifpdf_raster::Runs::default();
+    // Past the window the box alone is paid for, as the record of a served call says.
+    if rows.0 < rows.1 && !missed {
+        let held = held.saturating_add(own);
+        let limits = dev.limits_beside(held);
+        let part = shape.part(region, dev.frame(), &limits, rows, &mut Chains::default());
+        let (part, mut work) = part.map_err(|e| dev.raster_error(e))?;
+        work.memory = work.memory.saturating_add(held);
+        dev.account(&work)?;
+        runs = part;
+    }
+    Ok(dev.region_area(runs, outer, rows))
+}
+
+/// The box of what `shape` leaves of the blocks that `from` gives of a region of the outer rectangle
+/// `whole`, and the work.
+fn box_outer(
+    dev: &mut Device<'_>,
+    (whole, from): (PixelRect, &BuiltFrom),
+    shape: &Shape,
+) -> Result<(Option<PixelRect>, Tally), Error> {
+    let frame = *dev.frame();
+    let reach = shape.rows(&whole);
+    // The chains go on from block to block down the rows alone.
+    let ordered = match from {
+        BuiltFrom::Clip(_) => true,
+        BuiltFrom::Source(source, _) => source.ordered(),
+    };
+    let mut chains = Chains::default();
+    let mut part = |area: &Area, rows, limits: &ifpdf_raster::Limits| {
+        if !ordered {
+            chains = Chains::default();
+        }
+        let (runs, work) = shape.part(area, &frame, limits, rows, &mut chains)?;
+        Ok((runs.bounds(), work))
+    };
+    match from {
+        BuiltFrom::Clip(node) => dev.region_box(node, &mut |dev, area, (within, held)| {
+            let rows = within.unwrap_or(reach);
+            if rows.0 >= reach.1 || rows.1 <= reach.0 {
+                return Ok((None, ifpdf_raster::Work::default()));
+            }
+            let limits = dev.limits_beside(held);
+            part(area, rows, &limits).map_err(|e| dev.raster_error(e))
+        }),
+        BuiltFrom::Source(source, _) => dev.source_box(source, reach, &mut |runs, limits| {
+            let own = runs
+                .bounds()
+                .filter(|own| own.y0 < reach.1 && own.y1 > reach.0);
+            let Some(own) = own else {
+                return Ok((None, ifpdf_raster::Work::default()));
+            };
+            let held = PixelRect {
+                y0: own.y0,
+                y1: own.y1,
+                ..whole
+            };
+            // A copy of the block.
+            let mut limits = *limits;
+            limits.memory = limits.memory.saturating_sub(runs.memory());
+            let block = Area::Cut {
+                outer: whole,
+                held,
+                runs: runs.clone(),
+            };
+            let (outer, mut work) = part(&block, (own.y0, own.y1), &limits)?;
+            work.memory = work.memory.saturating_add(runs.memory());
+            work.need.memory = work.need.memory.saturating_add(runs.memory());
+            Ok((outer, work))
+        }),
+    }
+}
+
+/// The clip by the box of the draw in hand, for its record.
+fn put_clip(dev: &mut Device<'_>, tally: Tally) {
+    if let Some(put) = &mut dev.shading.put {
+        put.clip = Some(tally);
+    }
 }
 
 /// What a shading draws: the type and its parsed numbers.
@@ -896,9 +1163,9 @@ fn draw(
     // Indexed for types 1–3, and for types 4–7 with a `/Function` (ISO 32000-2 §8.7.4.4, last
     // paragraph; §8.7.4.5.2–§8.7.4.5.4 and the `/Function` entry of Tables 81–83: 'shall not be
     // used') — broken input: the shading is not drawn, the rest of the page is, with a
-    // `pdf.content` note (brief S1-252, D3, D2; P3h H11). For meshes 4–7 without a function — the
-    // index in the data, the vertex colour — from the base table (§10.2); further the shading goes
-    // in the base.
+    // `pdf.content` note (P3h H11). For meshes 4–7 without a function — the index in the data, the
+    // vertex colour — from the base table (§10.2); further the shading goes in the base.
+    //
     let mut palette = None;
     let mut short = false;
     let mut space = space;
@@ -915,8 +1182,8 @@ fn draw(
         let Some(conv) = dev.converter.as_mut() else {
             return Ok(());
         };
-        // A short table: the missing bytes are zeros, as gs reads them (S1-309 measure `p1`,
-        // `ix_*`); the repair is noted below, once nothing leaves the shading out.
+        // A short table: the missing bytes are zeros, as gs reads them; the repair is noted
+        // below, once nothing leaves the shading out.
         let table;
         (table, short) = conv.indexed_table_filled(base, *hival, lookup)?;
         palette = Some(mesh::Palette {
@@ -968,8 +1235,13 @@ fn draw(
         }
     };
     let mut cell = t.cell.as_ref().map(|c| Arc::clone(&c.area));
+    // The pixels in H of a fill, still to be built.
+    let mut late = match &t.from {
+        Some(BuiltFrom::Source(source, Some(rows))) => Some((source, *rows)),
+        _ => None,
+    };
     if let Some(work) = kept.and_then(|kept| kept.clip.as_ref()) {
-        record::charge(dev, work)?;
+        record::charge_blocks(dev, work)?;
     }
     if let (Some([x0, y0, x1, y1]), None) = (parsed.bbox, kept) {
         let corners =
@@ -983,19 +1255,46 @@ fn draw(
             path.line_to(px(c.x), py(c.y));
             path.line_to(px(d.x), py(d.y));
             path.close();
-            for slot in [Some(&mut region), cell.as_mut()].into_iter().flatten() {
-                let limits = dev.raster_limits();
+            // The area a pattern paints is held beside what the box leaves of it.
+            let held = match late {
+                None if t.pattern => region.memory(),
+                _ => 0,
+            };
+            // A region known in H's rows alone; that of a pattern may have all its rows there, but
+            // the record of its draw is not to depend on H.
+            let blocks = t.from.as_ref().filter(|from| match from {
+                BuiltFrom::Clip(_) => matches!(*region, Area::Cut { .. }),
+                BuiltFrom::Source(..) => true,
+            });
+            let slot = match blocks {
+                Some(from) => {
+                    let corners = [a, b, c, d].map(|p| (p.x, p.y));
+                    if !encloses(corners, shift, &region.outer()) {
+                        late = None;
+                        region =
+                            Arc::new(box_blocks(dev, &region, from, (&path, t.flatness), held)?);
+                    }
+                    None
+                }
+                None => Some(&mut region),
+            };
+            for slot in [slot, cell.as_mut()].into_iter().flatten() {
+                let limits = dev.limits_beside(held);
                 let result = clip(slot, &path, Rule::NonZero, t.flatness, dev.frame(), &limits)
                     .map_err(|e| dev.raster_error(e))?;
-                if let Some((area, work)) = result {
+                if let Some((area, mut work)) = result {
+                    work.memory = work.memory.saturating_add(held);
                     dev.account(&work)?;
                     if let Some(put) = &mut dev.shading.put {
-                        put.clip = Some(work);
+                        put.clip = Some(work.into());
                     }
                     *slot = Arc::new(area);
                 }
             }
         }
+    }
+    if let Some((source, rows)) = late {
+        region = Arc::new(dev.fill_held(source, region.outer(), rows)?);
     }
     let run = match kept.map(|kept| &kept.left) {
         Some(Left::Drawn(run)) => Some(run),
@@ -1009,7 +1308,7 @@ fn draw(
     // `R` (§3.2): the outer frame of the region ∩ the page. In a tiling pattern cell the shading
     // layout — by the `R` of the cell raster (the cell clip frame ∩ the tile frame, without the
     // page), the rows of the region are drawn — both in raster coordinates. `laid` is the layout
-    // rectangle, `r` the drawing rectangle before the window's cut (brief S1-230 P1, D1).
+    // rectangle, `r` the drawing rectangle before the window's cut.
     let outer = run.map_or_else(
         || t.layout.unwrap_or_else(|| region.outer()),
         |run| run.facts.page,
@@ -1076,17 +1375,17 @@ fn draw(
     let limits = limits(doc, &space, n, shade.lab_profile())?;
     // An ICCBased not on Lab with a `/Range` beyond [0, 1] (the input is broken, ISO 32000-2
     // 8.6.5.5) is read as gs reads it, in a soft mask as outside one: restricted into [0, 1] with
-    // `pdf.gs_limit` (S1-28 R4; brief S1-263 P3-3). An Indexed mesh over an ICCBased Lab base is
-    // drawn (brief S1-252, R3, D3): a table byte goes into the Lab range of the profile
-    // ([`limits`]), whatever the base's `/Range` (R2).
+    // `pdf.gs_limit`. An Indexed mesh over an ICCBased Lab base is drawn: a table byte goes into
+    // the Lab range of the profile ([`limits`]), whatever the base's `/Range` (R2).
+    //
     let icc = matches!(*space, ColorSpace::IccBased { .. }) && !shade.lab_profile();
     let icc_range = icc && limits.standard.iter().any(|&r| r != (0.0, 1.0));
-    // Indexed for meshes (diff review of S1-28, item 1; `docs/tasks/S1-28/measurements.md` §14): gs
-    // takes a table byte as the value of a base component, b/255, for any base. Lab — by the
-    // standard (ISO 32000-1 §8.6.6.3: the byte — into the `/Range` of the base), `pdf.by_standard`;
-    // ICCBased not on Lab with a `/Range` other than [0, 1] (the input is broken, §8.6.5.5) — as gs
-    // and as the solid fill of S1-15: the record b/255, not clamped into `/Range` (brief S1-172,
-    // D7; measure `s1172_more` `ixm_narrow`), `pdf.content`.
+    // Indexed for meshes: gs takes a table byte as the value of a base component, b/255, for any
+    // base.
+    //
+    //
+    //
+    //
     if let Some(p) = palette.as_mut() {
         if matches!(*space, ColorSpace::Lab(_)) {
             dev.shading
@@ -1097,15 +1396,15 @@ fn draw(
         }
     }
     // Indexed: the background — the table colour by index; the index — the `trunc` of the first
-    // number, clamped to [0, hival] (measurement, diff review of part 3, item 7).
+    // number, clamped to [0, hival] (measurement).
     let background = match (background, &palette) {
         (Some(b), Some(p)) => Some(mesh::palette_entry(
             p,
             b.first().copied().unwrap_or(0.0),
             &limits.standard,
         )),
-        // The converter takes a shading value inside [0, 1] as it is (brief S1-172, D7), so an
-        // ICCBased `Background` is clamped into `/Range` here, as before.
+        // The converter takes a shading value inside [0, 1] as it is, so an ICCBased
+        // `Background` is clamped into `/Range` here, as before.
         (Some(b), None) if icc => Some(
             b.iter()
                 .enumerate()
@@ -1118,8 +1417,8 @@ fn draw(
         ),
         (b, _) => b,
     };
-    // Compositor (brief S1-20, step 5g; `research/27` §7.2, §7.4, §9.1): a shading — an object of
-    // the top buffer; the group (if needed) — on `R`.
+    // Compositor: a shading — an object of the top buffer; the group (if needed) — on `R`.
+    //
     let composed = dev.composing();
     if composed {
         let any_drawn = drawn.iter().any(|&d| d);
@@ -1130,8 +1429,8 @@ fn draw(
         }
     }
     // The rows of a type 5 lattice (§11.4) — into the memory peak before reading (with the
-    // compositor temporary group, if it is open), beyond the remainder — `Limit` (S1-19, R13; diff
-    // review of part 3, item 1).
+    // compositor temporary group, if it is open), beyond the remainder — `Limit`.
+    //
     if let Geometry::Mesh(m) = &parsed.geometry {
         let rows = mesh::lattice_memory(m);
         if rows > 0 {
@@ -1151,26 +1450,33 @@ fn draw(
         }
     }
     if let Some(run) = run {
-        return kept_run(dev, run, &parsed.funcs, &space, intent, composed);
+        let outside = run.facts.outside && kept.is_some_and(|kept| !kept.in_rows(dev));
+        return kept_run(
+            dev,
+            run,
+            &parsed.funcs,
+            (&space, intent),
+            (composed, outside),
+        );
     }
-    // D2 of S1-230 P1: a draw of types 2 to 7 (type 1 stops at a faulting pixel, so the window's
-    // pixels depend on those outside it) that paints page device pixels draws only inside the
-    // window's held area. A group that notes spans leaving its frame does not keep the draw uncut
-    // (brief S1-231 P1, D1): the cut draw's probe gives the note (`edge`).
+    // A draw of types 2 to 7 (type 1 stops at a faulting pixel, so the window's pixels depend on
+    // those outside it) that paints page device pixels draws only inside the window's held area.
+    // A group that notes spans leaving its frame does not keep the draw uncut: the cut draw's
+    // probe gives the note (`edge`).
     let eligible = parsed.kind >= 2 && dev.cuttable();
     let edge = composed && t.frame.is_some() && dev.compose_shading_edge();
     let offset = dev.offset();
     // The CTM already ends on the raster in the cell raster of an axis-aligned lattice (the tile
     // CTM is in raster pixels) and wherever the tile shift is non-zero (only inside such a cell,
     // where [`shifted`] adds it in raster pixels): there the exact chain of type 1 adds no device
-    // matrix (brief S1-197, D1, second bullet; diff review P1, finding 1).
+    // matrix.
     let device = if dev.tile_cell().is_some() || offset != (0, 0) {
         [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
     } else {
         dev.shading.device
     };
-    // S1-136 P1 D1, S1-154 P1 D1: the screen input (a gray device or the `tiffsep1` plates)
-    // keeps the 8-bit full level.
+    // The screen input (a gray device or the `tiffsep1` plates) keeps the 8-bit full level.
+    //
     let full = match dev.target.bits() {
         crate::Bits::Sixteen if !dev.screen_input() => 65535.0,
         _ => 255.0,
@@ -1205,16 +1511,16 @@ fn draw(
     } else {
         (true, None)
     };
-    // D1, D3 of S1-230 P1: the drawing rectangle of an eligible draw is `page` ∩ H, and `page`
-    // joins the store's extent E; the layout rectangle `laid` stays.
+    // The drawing rectangle of an eligible draw is `page` ∩ H, and `page` joins the store's
+    // extent E; the layout rectangle `laid` stays.
     let drawing = if eligible {
         dev.image_cut.take(page)
     } else {
         r
     };
-    // D1 of S1-231 P1: the frame of a cut draw's probe, which looks for the spans of the uncut draw
-    // leaving the frame of its group; none where the uncut drawing rectangle lies inside the frame
-    // (the spans lie in the region, the region in it).
+    // The frame of a cut draw's probe, which looks for the spans of the uncut draw leaving the
+    // frame of its group; none where the uncut drawing rectangle lies inside the frame (the spans
+    // lie in the region, the region in it).
     let probe = t.frame.filter(|f| {
         edge && drawing != r && !(r.x0 >= f.x0 && r.y0 >= f.y0 && r.x1 <= f.x1 && r.y1 <= f.y1)
     });
@@ -1229,8 +1535,8 @@ fn draw(
         pixels: 0,
         left,
         smooth,
-        // The 'smooth colour' source (R12): types 1–5 — the shading (types 2, 3 since S1-263 P3:
-        // their cubic kinds and ICC masks are compared by the class), 6, 7 — the patches.
+        // The 'smooth colour' source (R12): types 1–5 — the shading (their cubic kinds and ICC
+        // masks are compared by the class), 6, 7 — the patches.
         source: match parsed.kind {
             6 | 7 => Some(crate::Smooth::Patch),
             _ => Some(crate::Smooth::Shade),
@@ -1248,7 +1554,7 @@ fn draw(
         coverage: None,
         probe: false,
     };
-    // D1 of S1-197: the exact chain of type 1 to the raster of the geometry.
+    // The exact chain of type 1 to the raster of the geometry.
     let to_raster = func::chain(&t.full.exact, &device);
     let fl = ifpdf_raster::flat_tolerance(t.flatness);
     let mut filler = Filler {
@@ -1281,7 +1587,7 @@ fn draw(
     // The frame of the gs shading group for a pattern also clips the background (A3
     // `Sh-uzor-fon-ca`).
     filler.canvas.frame = t.frame;
-    // D1 of S1-231 P1: the converter's accounting before the draw's first piece, for its probe.
+    // The converter's accounting before the draw's first piece, for its probe.
     let start = probe.map(|_| filler.colors.conv.checkpoint());
     let painting = Painting {
         parsed: &parsed,
@@ -1306,9 +1612,9 @@ fn draw(
     let limited = filler.colors.limited;
     let log = filler.colors.log.take();
     let uncut_drew = filler.canvas.uncut_drew;
-    // D1 of S1-231 P1: the probe of a cut draw that saw no error and no span leaving the frame. A
-    // draw stopped by a function fault or a conversion refusal (a repair, still `Ok`) is probed
-    // too: its probe stops where it stopped.
+    // The probe of a cut draw that saw no error and no span leaving the frame. A draw stopped by
+    // a function fault or a conversion refusal (a repair, still `Ok`) is probed too: its probe
+    // stops where it stopped.
     let mut probe_error = None;
     match (probe, start) {
         (Some(frame), Some(start))
@@ -1423,7 +1729,7 @@ fn draw(
     if let Some(error) = canvas_error.or(error).or(color_error).or(probe_error) {
         return Err(error);
     }
-    // S1-238 (G): a put keeps what the draw did beside its pixels.
+    // A put keeps what the draw did beside its pixels.
     if broken.is_none() && fault.is_none() && refused.is_none() && !uncut_drew {
         let facts = Facts {
             page,
@@ -1441,7 +1747,7 @@ fn draw(
     // The mesh stream is violated (R8): a gs complaint; what was drawn before the violation — as
     // gs. A first item that is not a start (a first flag ≠ 0) draws nothing: the shading is left
     // out with its record. gs draws type 4 with a picture that changes from run to run, and
-    // nothing for types 6 and 7 (S1-309 measure `p1c`).
+    // nothing for types 6 and 7.
     if let Some(kind) = broken {
         if FIRST_NOT_START.contains(&kind) {
             dev.shading.refuse_repair(format!("shading: {kind}"));
@@ -1459,16 +1765,15 @@ fn draw(
     Ok(())
 }
 
-/// The evaluation of a draw answered from its record (S1-238 (G)): the window holds none of its
-/// pixels, the rest is as [`draw`] leaves it. The function calls are charged already
-/// ([`record::begin`]).
+/// The evaluation of a draw answered from its record: the window holds none of its pixels, the
+/// rest is as [`draw`] leaves it. The function calls are charged already ([`record::begin`]).
+/// `outside`: a span leaves the frame of its group.
 fn kept_run(
     dev: &mut Device<'_>,
     run: &Run,
     funcs: &Funcs,
-    space: &Arc<ColorSpace>,
-    intent: ifpdf_color::Intent,
-    composed: bool,
+    (space, intent): (&Arc<ColorSpace>, ifpdf_color::Intent),
+    (composed, outside): (bool, bool),
 ) -> Result<(), Error> {
     let facts = &run.facts;
     let planes = dev.ink_planes();
@@ -1476,7 +1781,7 @@ fn kept_run(
     if let Some(conv) = dev.converter.as_mut() {
         run.ask(conv, funcs, space, intent, planes)?;
     }
-    if composed && facts.outside {
+    if composed && outside {
         dev.compose_shading_cut();
     }
     close(dev, composed, Ok(()))?;
@@ -1497,8 +1802,8 @@ fn kept_run(
     Ok(())
 }
 
-/// What a draw paints once its canvas and colours are set; the probe of a cut draw (brief S1-231
-/// P1, D1) repeats it.
+/// What a draw paints once its canvas and colours are set; the probe of a cut draw repeats it.
+///
 struct Painting<'p, 's> {
     parsed: &'p Parsed,
     t: &'p Target<'s>,
@@ -1561,24 +1866,24 @@ fn close(dev: &mut Device<'_>, composed: bool, result: Result<(), Error>) -> Res
     result
 }
 
-/// The `pdf.by_standard` text: Indexed with a Lab base for a mesh (diff review of S1-28, item 1).
+/// The `pdf.by_standard` text: Indexed with a Lab base for a mesh.
 const INDEXED_LAB: &str = "by the standard (ISO 32000-1 §8.6.6.3): Indexed with a Lab base for a mesh: the table byte goes into the /Range of the base";
 
-/// The `pdf.content` text: Indexed with an ICCBased base with a `/Range` other than [0, 1] for a
-/// mesh (diff review of S1-28, item 1) — as for the solid fill of S1-15.
+//
+//
 const INDEXED_ICC: &str = "Indexed with an ICCBased base for a mesh: /Range is not by the profile (the standard requires them to match, ISO 32000-1 §8.6.5.5): the entry b/255";
 
-/// The `pdf.gs_limit` text: Lab with a `Range` of a or b wider than [−128, 127] (brief S1-28 R4).
+/// The `pdf.gs_limit` text: Lab with a `Range` of a or b wider than [−128, 127].
 const LAB_LIMIT: &str =
     "shading: Lab: a or b outside [−128, 127] are clamped to [−128, 127], as for a solid colour";
 
-/// The `pdf.gs_limit` text: ICCBased not on Lab with a `Range` wider than [0, 1] (brief S1-28 R4).
+/// The `pdf.gs_limit` text: ICCBased not on Lab with a `Range` wider than [0, 1].
 const ICC_LIMIT: &str = "shading: ICCBased: a value outside [0, 1] is clamped to [0, 1], as for a solid colour (a `Range` wider than [0, 1] contradicts the profile, ISO 32000-1 §8.6.5.5)";
 
-/// The shading component domains (`research/26` §22.2 item 1, brief S1-28 R4).
+/// The shading component domains.
 pub(crate) struct Limits {
     /// The clamp (§4.1 item 1): the `Range` of the space; for Lab — in the intersection with [−128,
-    /// 127], for ICCBased not on Lab — with [0, 1] (as the S1-15 clamp).
+    /// 127], for ICCBased not on Lab — with [0, 1].
     pub(crate) clamp: Vec<(f32, f32)>,
     /// Normalization (§6.2): the `Range` of the dictionary, as gs.
     pub(crate) norm: Vec<(f32, f32)>,
@@ -1589,7 +1894,7 @@ pub(crate) struct Limits {
 }
 
 /// The component domains: ICCBased with a profile on Lab — always [0, 100], [−128, 127], [−128,
-/// 127] (the `Range` of the dictionary does not apply, silently — the repeat review, decision 9).
+/// 127] (the `Range` of the dictionary does not apply).
 fn limits(
     doc: &Document,
     space: &ColorSpace,
@@ -1660,9 +1965,9 @@ fn ranges(doc: &Document, space: &ColorSpace, n: usize) -> Result<Vec<(f32, f32)
     let mut out = vec![(0f32, 1f32); n];
     match space {
         ColorSpace::Lab(src) => {
-            // One reading with the solid fill of S1-15 (diff review of S1-28, item 2): exactly 4
-            // numbers — `/Range`, otherwise the default [−100, 100] (a broken one does not parse,
-            // brief S1-172, D6).
+            //
+            //
+            //
             let r = match from(src, b"Range")? {
                 Some(r) if r.len() == 4 => r,
                 _ => vec![-100.0, 100.0, -100.0, 100.0],
@@ -1705,7 +2010,7 @@ pub(crate) fn resolve(doc: &Document, value: Option<Value>) -> Result<Option<Val
 }
 
 /// A number by the gs reading: `(exact, gs)`.
-fn gs_number(object: &Object) -> Option<(f64, f64)> {
+pub(crate) fn gs_number(object: &Object) -> Option<(f64, f64)> {
     match object {
         Object::Int(v) => Some((*v as f64, *v as f64)),
         Object::Real(real) => {
@@ -1725,8 +2030,8 @@ fn number_key(doc: &Document, value: &Value, key: &[u8]) -> Result<Option<f64>, 
         .map(|n| n.1))
 }
 
-/// S1-276 D3: the `/BBox` of the shading `value` (ISO 32000-2 8.7.4.3, the first four numbers)
-/// as a rectangle of its space, read without a record; `None` where it is absent, invalid or
+/// The `/BBox` of the shading `value` (ISO 32000-2 8.7.4.3, the first four numbers) as a
+/// rectangle of its space, read without a record; `None` where it is absent, invalid or
 /// unreadable (the cull then takes the whole page).
 pub(crate) fn bbox_of(doc: &Document, value: &Value) -> Option<ifpdf_model::Rect> {
     match numbers(doc, value, b"BBox").ok()??.ok()?.as_slice() {
@@ -1742,7 +2047,7 @@ pub(crate) fn bbox_of(doc: &Document, value: &Value) -> Option<ifpdf_model::Rect
 
 /// A number array of a key: no key — `None`, not a number array — `Some(Err)`.
 #[allow(clippy::type_complexity)]
-fn numbers(
+pub(crate) fn numbers(
     doc: &Document,
     value: &Value,
     key: &[u8],
@@ -1768,9 +2073,9 @@ fn numbers(
 }
 
 /// `/Background` (ISO 32000-1 Table 78) — the first `n` numbers of the array, anything after
-/// (measurement, `measurements.md` 'Diff review of part 3', items 7, 8); not an array, shorter than
-/// `n` or a non-number among the first `n` — `Err`: gs does not draw the shading (neither `sh` nor
-/// a pattern) and is silent.
+/// (measurement); not an array, shorter than `n` or a non-number among the first `n` — `Err`: gs
+/// does not draw the shading (neither `sh` nor a pattern) and is silent.
+///
 fn background(
     doc: &Document,
     value: &Value,
@@ -1832,7 +2137,7 @@ fn parse(
         Some(_) => return Ok(Err("invalid /BBox".into())),
     };
     // `Background` (ISO 32000-1 Table 78): the components of the shading space, for Indexed — one,
-    // the index (diff review of part 3, item 7).
+    // the index.
     let background = background(doc, value, if index { 1 } else { n })?;
     let common = |geometry: Geometry, funcs: Funcs| Parsed {
         kind,
@@ -2055,11 +2360,11 @@ fn parse_mesh(
         Funcs::None
     };
     let comps = if has_function || index { 1 } else { n };
-    // `Decode` (§2; measurement Z2, `measurements.md` §1): exactly 4 + 2·n; longer — a gs error
-    // (M36, Zh28). Shorter is broken input (ISO 32000-1 §8.7.4.5.5, Table 83), rule (2): gs reads
-    // each missing number as 0, half a pair and the pair of a function's `t` too (M35; S1-309
-    // measures `p1`, `p1b`: `odd_*`, `t_fn_*`), with `pdf.content` and the paint's repair. Only
-    // coordinates without a function — not reproducible in gs (M37) — a refusal.
+    // `Decode` (§2; measurement Z2): exactly 4 + 2·n; longer — a gs error (M36, Zh28). Shorter is
+    // broken input (ISO 32000-1 §8.7.4.5.5, Table 83), rule (2): gs reads each missing number as
+    // 0, half a pair and the pair of a function's `t` too (M35), with `pdf.content` and the
+    // paint's repair. Only coordinates without a function — not reproducible in gs (M37) — a
+    // refusal.
     let want = 4 + 2 * comps;
     let decode: Vec<f64> = match numbers(doc, value, b"Decode")? {
         Some(Ok(d)) if d.len() == want => d.iter().map(|x| x.1).collect(),

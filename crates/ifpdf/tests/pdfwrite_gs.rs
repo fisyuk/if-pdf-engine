@@ -1,7 +1,7 @@
-//! K9 — the `pdfwrite` base against gs (brief S1-47, P2): the number of pages, their order and the
-//! boxes of the output equal the gs output; both outputs are read by `ifpdf-info`. Cases: one
-//! input, `-dFirstPage`/`-dLastPage`, `-sPageList`, two inputs, an input repeat with its own pages,
-//! `%d`, `-dUseTrimBox`, `-dNoUserUnit`. Our output is also checked against the expectation by the
+//! K9 — the `pdfwrite` base against gs: the number of pages, their order and the boxes of the
+//! output equal the gs output; both outputs are read by `ifpdf-info`. Cases: one input,
+//! `-dFirstPage`/`-dLastPage`, `-sPageList`, two inputs, an input repeat with its own pages, `%d`,
+//! `-dUseTrimBox`, `-dNoUserUnit`. Our output is also checked against the expectation by the
 //! construction of the synthetics (the page size `i` of the input is known), so without gs (not
 //! macOS, `PDFE_GSREF_SKIP=1`) the test checks us by the expectation. gs — by the `gsref` path and
 //! manifest. Render and untouched objects on the synthetics — `pdfwrite_base.rs`; on the public
@@ -93,9 +93,9 @@ fn turn(boxes: &[[f64; 4]; 5], angle: u16) -> [[f64; 4]; 5] {
 /// Pages are equal: visible size and boxes. gs stamps the page rotation into the content and
 /// removes `/Rotate` (measurement P2, step 0, P2-D `rot`, and with `-dAutoRotatePages=/None`), we
 /// keep `/Rotate` (principle 1) — our boxes are compared after the rotation by the difference of
-/// `/Rotate` (diff review P2, item 5). `turned` (corpus): a page that gs rotated beyond `/Rotate`
-/// (by text direction) — is equal after rotating our boxes by 90 or 270 more, counted; without
-/// `turned` — a divergence.
+/// `/Rotate`. `turned` (corpus): a page that gs rotated beyond `/Rotate` (by text direction) — is
+/// equal after rotating our boxes by 90 or 270 more, counted; without `turned` — a divergence.
+///
 fn agree(gs: &[Sheet], ours: &[Sheet], mut turned: Option<&mut usize>) -> Result<(), String> {
     if gs.len() != ours.len() {
         return Err(format!("pages: gs {}, ours {}", gs.len(), ours.len()));
@@ -126,11 +126,11 @@ fn agree(gs: &[Sheet], ours: &[Sheet], mut turned: Option<&mut usize>) -> Result
     Ok(())
 }
 
-/// A deliberate difference of `-dUse<Box>Box` for a page without the box (diff review P2, item 6):
-/// we keep CropBox — the visible size is by CropBox; gs keeps the MediaBox size, clips the content
-/// by CropBox and removes it (`measurements.md`, 'Part P2', `bleedart`). Our page 'as in gs' —
-/// CropBox and the boxes from it equal MediaBox; `None` — the CropBox of our page equals MediaBox
-/// anyway.
+/// A deliberate difference of `-dUse<Box>Box` for a page without the box: we keep CropBox — the
+/// visible size is by CropBox; gs keeps the MediaBox size, clips the content by CropBox and
+/// removes it. Our page 'as in gs' — CropBox and the boxes from it equal MediaBox; `None` — the
+/// CropBox of our page equals MediaBox anyway.
+///
 fn without_crop(o: &Sheet) -> Option<Sheet> {
     let media = o.boxes[0];
     if near(&o.boxes[1], &media) {
@@ -150,7 +150,7 @@ fn without_crop(o: &Sheet) -> Option<Sheet> {
 
 /// Input pages without TrimBox or with a TrimBox of zero area — those for which
 /// `-dUseTrimBox` of our CLI leaves CropBox (`src/pdfwrite/mod.rs`, `boxes`); only
-/// they are compared with gs through [`without_crop`] (re-review P2, decision 2).
+/// they are compared with gs through [`without_crop`].
 fn trimless(doc: &ifpdf_model::Document) -> Vec<bool> {
     (1..=doc.page_count())
         .map(|n| {
@@ -247,8 +247,8 @@ fn cases() -> Vec<Case> {
             sizes: &[[144.0, 72.0]],
             crop_kept: false,
         },
-        // Without TrimBox (diff review P2, item 6): in ours CropBox stays — visible 190 × 190;
-        // gs — 200 × 200 (MediaBox), the content clipped by CropBox. The difference is recorded.
+        // Without TrimBox: in ours CropBox stays — visible 190 × 190; gs — 200 × 200 (MediaBox),
+        // the content clipped by CropBox. The difference is recorded.
         Case {
             name: "UseTrimBox без TrimBox",
             args: &["-dUseTrimBox", "croponly.pdf"],
@@ -300,7 +300,7 @@ fn try_produce(
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).expect("output folder");
     let target = format!("{sub}/{}", case.out);
-    // gs and our binary — by one command line (brief P4).
+    // gs and our binary — by one command line.
     let mut args = vec!["-q", "-sDEVICE=pdfwrite", "-o", &target];
     args.extend_from_slice(case.args);
     let o = call(program, &args, d);
@@ -388,9 +388,9 @@ fn k9_synthetic() {
     }
 }
 
-/// Files of the public corpus: `PDFE_S147_CORPUS` — a folder (by default `corpus-private/web` of
-/// the main copy, outside git: the parent of `git rev-parse --path-format=absolute
-/// --git-common-dir`, as in `tests/proof_k8.rs`), `*.pdf` recursively; names only in stderr.
+/// Files of the public corpus: `PDFE_S147_CORPUS` — a folder, `*.pdf` recursively; names only in
+/// stderr.
+///
 fn corpus() -> Vec<PathBuf> {
     let root = std::env::var_os("PDFE_S147_CORPUS")
         .map(PathBuf::from)
@@ -428,17 +428,17 @@ fn refers(object: &Object, ids: &[ObjId]) -> bool {
     }
 }
 
-/// K9 on the public corpus (diff review P2, item 5): a copy, one page (`-dFirstPage=2 -dLastPage=2`
-/// with two or more pages) and `-dUseTrimBox`; in ours and in gs — `-dAutoRotatePages=/None` (no
-/// rotation by text). Pages and boxes as in gs (ours — after rotation by `/Rotate`; a page without
-/// TrimBox or with a TrimBox of zero area — through [`without_crop`], counted: it equals the number
-/// of such input pages for which CropBox is not equal to MediaBox; a page with TrimBox — directly);
-/// the render of the output page equals the render of the same input page (at `-dUseTrimBox` — of
-/// the input with `page_box: Trim`); the output objects — the old bytes, except the page tree and
-/// the objects that referred to removed pages (path (A)); two runs — the same bytes. An input that
-/// the model does not open — a skip; a refusal of our CLI (code 1) — a separate count, must be
-/// empty (a TrimBox without area in MediaBox — its own count); a gs output that our model does not
-/// read — counted, not an error. `cargo test -p ifpdf --test pdfwrite_gs -- --ignored corpus_k9`.
+/// K9 on the public corpus: a copy, one page (`-dFirstPage=2 -dLastPage=2` with two or more pages)
+/// and `-dUseTrimBox`; in ours and in gs — `-dAutoRotatePages=/None` (no rotation by text). Pages
+/// and boxes as in gs (ours — after rotation by `/Rotate`; a page without TrimBox or with a TrimBox
+/// of zero area — through [`without_crop`], counted: it equals the number of such input pages for
+/// which CropBox is not equal to MediaBox; a page with TrimBox — directly); the render of the
+/// output page equals the render of the same input page (at `-dUseTrimBox` — of the input with
+/// `page_box: Trim`); the output objects — the old bytes, except the page tree and the objects that
+/// referred to removed pages (path (A)); two runs — the same bytes. An input that the model does
+/// not open — a skip; a refusal of our CLI (code 1) — a separate count, must be empty (a TrimBox
+/// without area in MediaBox — its own count); a gs output that our model does not read — counted,
+/// not an error. `cargo test -p ifpdf --test pdfwrite_gs -- --ignored corpus_k9`.
 #[test]
 #[ignore]
 fn corpus_k9() {
@@ -631,7 +631,7 @@ fn corpus_k9() {
     // With `-dAutoRotatePages=/None` gs does not rotate beyond `/Rotate` (the P2 run of edits).
     assert_eq!(turned, 0, "pages with a gs rotation beyond /Rotate");
     // CropBox stays exactly on pages without TrimBox (or with a zero one) where it is not equal to
-    // MediaBox (re-review P2, decision 2).
+    // MediaBox.
     assert_eq!(
         crop_kept, crop_expected,
         "pages without TrimBox with CropBox"

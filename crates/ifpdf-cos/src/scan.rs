@@ -1,5 +1,5 @@
-//! A scan of the file by the tokens of §7.2 for the xref rebuild (brief S1-61, R3, 'Scan') and the
-//! positions of the keywords `endstream` and `endobj` for the stream boundary (R4, R8).
+//! A scan of the file by the tokens of §7.2 for the xref rebuild and the positions of the keywords
+//! `endstream` and `endobj` for the stream boundary (R4, R8).
 //!
 //! One linear pass from `%PDF-` to the end: the body headers `N G obj`, `endobj`, the dictionaries
 //! after `trailer` and the numbers after `startxref`. Strings, comments and stream data hide their

@@ -1,5 +1,5 @@
-//! T4 `outline_vs_plate` and T5 `regions_agree` (brief S1-253): item 3 against the engine's plate
-//! of the ink at 144 ppi, and its regions against each other and against item 1.
+//! T4 `outline_vs_plate` and T5 `regions_agree`: item 3 against the engine's plate of the ink at
+//! 144 ppi, and its regions against each other and against item 1.
 mod support;
 
 use std::collections::{BTreeMap, HashMap};
@@ -272,10 +272,10 @@ fn outline_vs_plate() {
         let [a, b, c, d, e, f] = device;
         [a * p[0] + c * p[1] + e, b * p[0] + d * p[1] + f]
     };
-    // A named exception: the `Tr 1` line (S2's object 13) is left out of the pixel check. At
-    // 0.4 w and 144 ppi the render strokes its glyphs wider than gs does (plate X: 2828 pixels
-    // against gs's 1409; at 600 ppi both paint the same 26801), measure `tr1_width` of S1-253 and
-    // its `For QUEUE` line for `ifpdf-render`. T5 still checks the line's edges.
+    // A named exception: the `Tr 1` line (S2's object 13) is left out of the pixel check. T5
+    // still checks the line's edges.
+    //
+    //
     let text_stroke = find(objects, Kind::Text, [20.0, 185.0]);
     assert!(
         objects[text_stroke as usize].stroke.is_some(),
@@ -404,8 +404,8 @@ fn outline_vs_plate() {
             }
         }
     }
-    // Diff review B4: the `Tr 1` line, out of the pixel check, against its stroked glyph paths:
-    // each side within the stroke's reach (0.2 pt times the miter limit 10) plus t of the other.
+    // The `Tr 1` line, out of the pixel check, against its stroked glyph paths: each side within
+    // the stroke's reach (0.2 pt times the miter limit 10) plus t of the other.
     let (paths, _) = hits(&geometry, Region::Page, StrokeAs::Path, t);
     let reach = 0.2 * 10.0;
     for (from, to, side) in [

@@ -1,5 +1,5 @@
-//! One page object per occurrence (S1-134 D2): a page object that stands in the page tree more
-//! than once, with an inheritable attribute differing on its paths, becomes one page object per
+//! One page object per occurrence: a page object that stands in the page tree more than once,
+//! with an inheritable attribute differing on its paths, becomes one page object per
 //! occurrence, each with the values the run gives it ([`Document::set_run`]).
 use std::collections::BTreeMap;
 
@@ -104,8 +104,8 @@ impl Document {
     /// Split the repeated pages: each page object that stands in the page tree more than once, with
     /// `/MediaBox`, `/CropBox`, `/Rotate` or `/Resources` differing on its paths, becomes one page
     /// object per occurrence, each with the values the run last set gives it
-    /// ([`Document::set_run`]; all pages after open), as Ghostscript writes such a page (S1-134
-    /// D2).
+    /// ([`Document::set_run`]; all pages after open), as Ghostscript writes such a page.
+    ///
     ///
     /// The occurrence in the `/Kids` of the object's `/Parent` (the first such in page order)
     /// keeps the object; if none is, the first occurrence keeps it and `/Parent` names its node.

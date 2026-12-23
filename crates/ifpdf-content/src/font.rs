@@ -1,7 +1,7 @@
-//! The fonts for showing text: the codes and widths where the PDF gives them (brief S1-12, item 5;
-//! §9.4.4, §9.7.4.3), with the Ghostscript reading decisions (brief S1-18, R7, R10;
-//! `docs/research/25_gs_text_rules.md` §12.4, §13, §14). There are no font programs here: the
-//! widths from a program are given by the sink ([`crate::Sink::width`]).
+//! The fonts for showing text: the codes and widths where the PDF gives them (§9.4.4, §9.7.4.3),
+//! with the Ghostscript reading decisions. There are no font programs here: the widths from a
+//! program are given by the sink ([`crate::Sink::width`]).
+//!
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -21,20 +21,20 @@ use crate::substitute::Substitute;
 pub struct Glyph {
     pub code: u32,
     /// The code of a string (a big-endian value) and its length in bytes: for a simple font, a
-    /// byte; for Type0, the code before the CMap (`/ToUnicode` of the substitution of a CID font,
-    /// brief S1-41, R7).
+    /// byte; for Type0, the code before the CMap (`/ToUnicode` of the substitution of a CID
+    /// font).
     pub raw: u64,
     pub len: u8,
     pub width: Option<f64>,
     pub matrix: Option<Matrix>,
-    /// The gs chain (brief S1-18, R7).
+    /// The gs chain.
     pub gs: Option<GlyphGs>,
 }
 
-/// A glyph in the gs position chain (`research/25` §3, §10): the start is the current device point
-/// (`f64`) rounded to 24.8 (`round½↑(v·256)`; for WMode 1, with the v offset by §10.4), and the
-/// showing matrix Trm × CTM as `f32` (§4.1), one for the whole string. To a whole pixel (§3) the
-/// start is rounded by the renderer.
+/// A glyph in the gs position chain: the start is the current device point (`f64`) rounded to 24.8
+/// (`round½↑(v·256)`; for WMode 1, with the v offset by §10.4), and the showing matrix Trm × CTM
+/// as `f32` (§4.1), one for the whole string. To a whole pixel (§3) the start is rounded by the
+/// renderer.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GlyphGs {
     pub origin: [i64; 2],
@@ -56,13 +56,13 @@ pub enum FontKind {
 pub enum CMapKind {
     IdentityH,
     IdentityV,
-    /// A predefined CMap by name (brief S1-41, R1).
+    /// A predefined CMap by name.
     Predefined(Name),
-    /// A CMap stream (brief S1-41, R2).
+    /// A CMap stream.
     Stream,
 }
 
-/// A string code (brief S1-41, R2): the glyph choice, the value and the length.
+/// A string code: the glyph choice, the value and the length.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Code {
     /// The glyph choice: a byte of a simple font, a CID of Type0.
@@ -71,14 +71,14 @@ pub(crate) struct Code {
     pub(crate) raw: u64,
     /// The length of the code in bytes of the string.
     pub(crate) len: usize,
-    /// An incomplete last Type0 code: CID 0, as gs does (`research/25` §12.4, measurement e10).
+    /// An incomplete last Type0 code: CID 0, as gs does.
     pub(crate) partial: bool,
-    /// An invalid or unmapped code: the CID by ISO 32000-1 §9.7.6.2–9.7.6.3; gs divides differently
-    /// (measurement S1-41, step 2.1).
+    /// An invalid or unmapped code: the CID by ISO 32000-1 §9.7.6.2–9.7.6.3; gs divides
+    /// differently.
     pub(crate) by_standard: bool,
 }
 
-/// A dictionary number: exact and as gs reads it (`research/21` §1.1; brief S1-14, R15).
+/// A dictionary number: exact and as gs reads it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Num {
     pub(crate) exact: f64,
@@ -118,7 +118,7 @@ enum Widths {
     /// From the font program: no `/Widths`, they are discarded (§13) or `/W` is not by Table 115
     /// (§12.4).
     Program,
-    /// Not known: the CMap is unknown or not parsed (a font refusal, brief S1-41, R5).
+    /// Not known: the CMap is unknown or not parsed (a font refusal).
     Unknown,
 }
 
@@ -232,7 +232,7 @@ impl<T: Copy> Index<T> {
         }
     }
 
-    /// The bytes of the segments and pieces: the elements by `size_of` (security review of S1-18).
+    /// The bytes of the segments and pieces: the elements by `size_of`.
     fn weight(&self) -> usize {
         let each = std::mem::size_of::<T>();
         std::mem::size_of::<(u32, u32, u32)>() * self.pieces.len()
@@ -266,16 +266,16 @@ pub struct Type3 {
     /// The codes whose `/CharProcs` value is not a stream (broken input, Table 110: the value
     /// 'shall be a content stream'): gs gives a showing operator error, the rest of the string is
     /// not drawn, the position is as before the operator (measurement: the `*-proc-*` cases of
-    /// `ifpdf-render/tests/text.tsv`; diff review of step 4, N11).
+    /// `ifpdf-render/tests/text.tsv`).
     pub broken: BTreeSet<u32>,
     /// Whether the font has its own `/Resources`.
     pub resources: bool,
-    /// gs does not load the font and substitutes its own from the distribution (measurement S1-18,
-    /// `measurements.md`: no `/Encoding`, the name `/ZapfDingbatsEncoding` or an unknown one): the
-    /// renderer refuses with 'gs draws, we do not'.
+    /// gs does not load the font and substitutes its own from the distribution (no `/Encoding`,
+    /// the name `/ZapfDingbatsEncoding` or an unknown one): the renderer refuses with 'gs draws,
+    /// we do not'.
     pub substituted: bool,
     /// The codes whose name from `/Differences` is not in `/CharProcs` while `/.notdef` is: by the
-    /// standard there is no glyph, gs draws `/.notdef` (`pdf.by_standard`, brief S1-18, step 5).
+    /// standard there is no glyph, gs draws `/.notdef` (`pdf.by_standard`).
     pub(crate) gs_notdef: BTreeSet<u32>,
     /// `/MissingWidth` of the descriptor: the gs width of the codes outside FirstChar…LastChar (by
     /// the standard, 0, Table 110).
@@ -294,29 +294,29 @@ pub struct Font {
     /// descendant) whose first filter is not one of `UNDRAWN_FILTERS`; Type 3 always. A Type 0 font
     /// refused by CMap keeps `true` whatever the filter.
     pub embedded: bool,
-    /// The substitution of a non-embedded font (brief S1-41): a simple `Type1`, `MMType1` (brief
-    /// S1-168, D2), `TrueType` is R6, Type0 with a non-embedded descendant is
-    /// [`Substitute::Cjk`] (R7; for a refusal by CMap, `None`); for an embedded one and Type 3,
-    /// `None`.
+    /// The substitution of a non-embedded font: a simple `Type1`, `MMType1`, `TrueType` is R6,
+    /// Type0 with a non-embedded descendant is [`Substitute::Cjk`] (R7; for a refusal by CMap,
+    /// `None`); for an embedded one and Type 3, `None`.
+    ///
     pub substitute: Option<Substitute>,
-    /// The parsed CMap of a Type0, not `Identity-*` (brief S1-41, R1, R2); `Err` is the font
-    /// refusal (an unknown name, a broken stream; R5).
+    /// The parsed CMap of a Type0, not `Identity-*`; `Err` is the font refusal (an unknown
+    /// name, a broken stream; R5).
     table: Option<Result<Arc<CMap>, CMapFault>>,
     widths: Widths,
     vertical: Option<Vertical>,
     /// The warnings of reading the font (code, text): set at `Tf`.
     pub(crate) notes: Vec<(&'static str, String)>,
-    /// D4 of S1-109: the filter name of a font program that gs cannot decode; the font is read
-    /// as not embedded, and the run says so once, where it loads the font.
+    /// The filter name of a font program that gs cannot decode; the font is read as not
+    /// embedded, and the run says so once, where it loads the font.
     pub(crate) unread: Option<Vec<u8>>,
     /// The place of the dictionary: the key of the font memory and the owner of the resources of a
-    /// direct Type 3 (diff review S1-12, items 2 and 10).
+    /// direct Type 3.
     pub(crate) place: Place,
 }
 
 impl Font {
-    /// The object of the font dictionary, if it is an indirect object (brief S1-77, decision 14:
-    /// the object of the D3 warning).
+    /// The object of the font dictionary, if it is an indirect object (the object of the D3
+    /// warning).
     pub fn object(&self) -> Option<ifpdf_model::ObjId> {
         match self.place {
             Place::Object(id) => Some(id),
@@ -325,8 +325,8 @@ impl Font {
     }
 
     /// The notdef entry of the CMap for the code `raw` of length `len` (Type0 not `Identity-*`;
-    /// §9.7.6.3, paragraph 1: a CID without a glyph in the CIDFont, brief S1-41, R2). `None`: there
-    /// is no entry or no CMap.
+    /// §9.7.6.3, paragraph 1: a CID without a glyph in the CIDFont). `None`: there is no entry or
+    /// no CMap.
     pub fn notdef_cid(&self, raw: u64, len: u8) -> Option<u32> {
         match &self.table {
             Some(Ok(table)) => table.notdef_of(usize::from(len), raw),
@@ -362,8 +362,8 @@ impl Font {
     }
 
     /// The `/Widths` element of a code of a simple font in thousandths: only a code inside
-    /// FirstChar…LastChar with an array element (the fit of the width of the substitution, brief
-    /// S1-41, R6; `research/25` §15.1 item 6); otherwise `None`.
+    /// FirstChar…LastChar with an array element (the fit of the width of the substitution);
+    /// otherwise `None`.
     pub fn listed_width(&self, code: u32) -> Option<f64> {
         let Widths::Simple {
             first,
@@ -383,8 +383,8 @@ impl Font {
     }
 
     /// The `/Widths` element of a code as gs reads it: a real in single precision, an integer exact
-    /// up to 2²⁴ (`research/21` §1.1); the same codes as [`Font::listed_width`] (the width fit of a
-    /// substitute, brief S1-168, D7).
+    /// up to 2²⁴; the same codes as [`Font::listed_width`] (the width fit of a substitute).
+    ///
     pub fn listed_width_gs(&self, code: u32) -> Option<f32> {
         let Widths::Simple {
             first,
@@ -404,8 +404,8 @@ impl Font {
     }
 
     /// The `/MissingWidth` of the descriptor that a code outside FirstChar…LastChar of a simple
-    /// font takes (ISO 32000-2 Table 109; brief S1-168, D5); `None` inside the range, for Type 0
-    /// and when the widths come from the program.
+    /// font takes (ISO 32000-2 Table 109); `None` inside the range, for Type 0 and when the
+    /// widths come from the program.
     pub fn missing_width(&self, code: u32) -> Option<f64> {
         let Widths::Simple {
             first,
@@ -425,20 +425,20 @@ impl Font {
         self.kind != FontKind::Type0
     }
 
-    /// Vertical writing: `Identity-V` or `/WMode 1` of the CMap body (brief S1-41, R3).
+    /// Vertical writing: `Identity-V` or `/WMode 1` of the CMap body.
     pub fn vertical(&self) -> bool {
         self.vertical.is_some()
     }
 
     /// Vertical writing whose `/W2` did not parse (ISO 32000-2 Table 115, 9.7.4.3; the font's note
-    /// "CID font /W2 is not by Table 115"): the vertical positions are unknown (brief S1-280 P1, S4).
+    /// "CID font /W2 is not by Table 115"): the vertical positions are unknown.
     pub fn vertical_widths_unparsed(&self) -> bool {
         self.vertical
             .as_ref()
             .is_some_and(|vertical| vertical.ranges.is_none())
     }
 
-    /// A font refusal by CMap (brief S1-41, R5): an unknown name or a broken stream.
+    /// A font refusal by CMap: an unknown name or a broken stream.
     pub fn cmap_refusal(&self) -> Option<&str> {
         self.cmap_fault().map(|fault| fault.text.as_str())
     }
@@ -463,8 +463,8 @@ impl Font {
     }
 
     /// The next code of a non-empty string `bytes`: a byte for a simple font; for Type0, two bytes
-    /// for `Identity-*`, otherwise by the CMap (brief S1-41, R2). An incomplete last code of Type0
-    /// is CID 0 (`research/25` §12.4, measurement e10).
+    /// for `Identity-*`, otherwise by the CMap. An incomplete last code of Type0 is CID 0.
+    ///
     pub(crate) fn next_code(&self, bytes: &[u8]) -> Code {
         let first = bytes.first().copied().unwrap_or(0);
         if self.single_byte() {
@@ -517,9 +517,9 @@ impl Font {
     }
 
     /// The width `w0` in text units from thousandths. For Type 3 it is the length of the vector
-    /// FontMatrix·(W, 0) with the sign of W, an offset along x, as gs does (`research/25` §13;
-    /// measurement S1-18, diff review, item 3): at a < 0 or b ≠ 0 the standard offsets along the
-    /// vector, gs along x (class 1≠, a `Tf` note).
+    /// FontMatrix·(W, 0) with the sign of W, an offset along x, as gs does: at a < 0 or b ≠ 0
+    /// the standard offsets along the vector, gs along x (class 1≠, a `Tf` note).
+    ///
     pub(crate) fn text_width(&self, raw: f64) -> f64 {
         match &self.type3 {
             Some(type3) => type3_width(raw, type3.matrix[0], type3.matrix[1]),
@@ -573,10 +573,10 @@ impl Font {
         }
     }
 
-    /// WMode 1 (brief S1-77, decision 8): the shift −v that the gs chain adds to the origin of the
-    /// glyph of `code` shown with the matrix `matrix` ([`GlyphGs::matrix`]), in device 24.8, by
-    /// the computation of the chain itself. `None`: a horizontal font or a code without vertical
-    /// metrics. Read-only: nothing the interpreter gives the renderer depends on it.
+    /// WMode 1: the shift −v that the gs chain adds to the origin of the glyph of `code` shown
+    /// with the matrix `matrix` ([`GlyphGs::matrix`]), in device 24.8, by the computation of the
+    /// chain itself. `None`: a horizontal font or a code without vertical metrics. Read-only:
+    /// nothing the interpreter gives the renderer depends on it.
     pub fn vertical_shift(&self, code: u32, matrix: [f32; 6]) -> Option<[i64; 2]> {
         let Width::Cid(w0) = self.raw_width(code) else {
             return None;
@@ -681,14 +681,14 @@ pub(crate) fn load(
                 Ok(widths) => widths,
                 Err(refusal) => return Ok(Err(Unloaded::Other(refusal))),
             };
-            // D4 of S1-109: `/Type1` and `/TrueType` only; `/MMType1` is not measured.
+            // `/Type1` and `/TrueType` only; `/MMType1` is not measured.
             let unread = match kind {
                 FontKind::Type1 | FontKind::TrueType => unread_program(reads, &value)?,
                 _ => None,
             };
             let embedded = unread.is_none() && embedded(reads, &value)?;
-            // A non-embedded `/MMType1` is substituted as the same dictionary under `/Type1`
-            // (brief S1-168, D2).
+            // A non-embedded `/MMType1` is substituted as the same dictionary under
+            // `/Type1`.
             let substitute = match kind {
                 FontKind::Type1 | FontKind::MMType1 | FontKind::TrueType if !embedded => {
                     Some(substitute_of(reads, &value)?)
@@ -765,14 +765,14 @@ fn embedded(reads: &mut dyn Reads, font: &Value) -> Result<bool, Error> {
     Ok(false)
 }
 
-/// D4 of S1-109 (a measured gs repair kind is drawn as gs; measure `s1109_font`): whether
-/// `filter`, the first filter name of a font program stream, is one that gs cannot decode, so
-/// that it draws the font as one without a program. ISO 32000-2 §7.4 does not list these names
-/// and §9.8 makes the font program of a descriptor optional. The caller finds the stream (the
-/// first of `/FontFile`, `/FontFile2`, `/FontFile3` that is a stream) and the name (`/Filter`, or
-/// the first item of its array) with its own reader; it holds for a `/Type1` or `/TrueType` font
-/// and for the CIDFont of a `/Type0` font (D2 of S1-155, measures `s1155`, `s1155_cidf`), not for
-/// `/MMType1`.
+/// Whether `filter`, the first filter name of a font program stream, is one that gs cannot
+/// decode, so that it draws the font as one without a program. ISO 32000-2 §7.4 does not list
+/// these names and §9.8 makes the font program of a descriptor optional. The caller finds the
+/// stream (the first of `/FontFile`, `/FontFile2`, `/FontFile3` that is a stream) and the name
+/// (`/Filter`, or the first item of its array) with its own reader; it holds for a `/Type1` or
+/// `/TrueType` font and for the CIDFont of a `/Type0` font, not for `/MMType1`.
+///
+///
 pub fn undrawn_font_filter(filter: &[u8]) -> bool {
     crate::ops::UNDRAWN_FILTERS.contains(&filter)
 }
@@ -807,9 +807,9 @@ fn unread_program(reads: &mut dyn Reads, font: &Value) -> Result<Option<Vec<u8>>
     Ok(None)
 }
 
-/// Substitution of a non-embedded simple font by `/BaseFont` and the descriptor's `/Flags` (brief
-/// S1-41, R6): a `/BaseFont` that is not a name is an empty name, no descriptor or `/Flags` that is
-/// not a number gives flags 0; fractional flags take the integer part, as `ifpdf-font`.
+/// Substitution of a non-embedded simple font by `/BaseFont` and the descriptor's `/Flags`: a
+/// `/BaseFont` that is not a name is an empty name, no descriptor or `/Flags` that is not a number
+/// gives flags 0; fractional flags take the integer part, as `ifpdf-font`.
 fn substitute_of(reads: &mut dyn Reads, font: &Value) -> Result<Substitute, Error> {
     let base = match get(reads, font, b"BaseFont")? {
         Some(found) => match found.object() {
@@ -839,10 +839,10 @@ fn integer_of(
     })
 }
 
-/// `/FirstChar`, `/LastChar`, `/Widths`, `/MissingWidth` of a simple font by the gs rules
-/// (`research/25` §13): the defaults are 0 and 255, and also when FirstChar > LastChar; no
-/// `/Widths`, not an array of numbers or shorter than LastChar − FirstChar + 1: the widths come
-/// from the program.
+/// `/FirstChar`, `/LastChar`, `/Widths`, `/MissingWidth` of a simple font by the gs rules: the
+/// defaults are 0 and 255, and also when FirstChar > LastChar; no `/Widths`, not an array of
+/// numbers or shorter than LastChar − FirstChar + 1: the widths come from the program.
+///
 fn simple_widths(
     reads: &mut dyn Reads,
     value: &Value,
@@ -912,7 +912,7 @@ fn type0(
                     && dict != i64::from(table.wmode)
                 {
                     // Table 118: 'shall be the same as the value of WMode in the CMap file'; gs
-                    // takes the body (measurement S1-41, step 2.1).
+                    // takes the body.
                     notes.push((
                         "pdf.content",
                         format!(
@@ -945,9 +945,9 @@ fn type0(
                         let table = table.map_err(|why| CMapFault::new(CMapFaultKind::Broken, why));
                         (CMapKind::Predefined(name.clone()), Some(table))
                     }
-                    // D3 of brief S1-168 (measure `s1168_cmap`): an unknown name gs reads
-                    // exactly as `Identity-H`, silently; ISO 32000-2 §9.7.5.2 allows only the
-                    // names of Table 116.
+                    // An unknown name gs reads exactly as `Identity-H`, silently; ISO 32000-2
+                    // §9.7.5.2 allows only the names of Table 116.
+                    //
                     None if cmap::read_as_identity_h(other) => {
                         notes.push((
                             "pdf.gs_reading",
@@ -1044,15 +1044,15 @@ fn type0(
     } else {
         None
     };
-    // D2 of S1-155 (measures `s1155`, `s1155_cidf`): the CIDFont program with a filter gs cannot
-    // decode is read as no program, as for a simple font; a refusal by CMap keeps its descriptor.
+    // The CIDFont program with a filter gs cannot decode is read as no program, as for a simple
+    // font; a refusal by CMap keeps its descriptor.
     let unread = if known {
         unread_program(reads, &descendant)?
     } else {
         None
     };
     let embedded = unread.is_none() && embedded(reads, &descendant)?;
-    // A non-embedded CID font is PDFE CJK Sans (brief S1-41, R7); a refusal by CMap has none.
+    // A non-embedded CID font is PDFE CJK Sans; a refusal by CMap has none.
     let substitute = (!embedded && known).then_some(Substitute::Cjk);
     Ok(Ok(Font {
         value,
@@ -1070,9 +1070,9 @@ fn type0(
     }))
 }
 
-/// The CMap stream `encoding` (brief S1-41, R2): once per run per object, the weight is in `held`;
-/// the base is the body's `usecmap`, otherwise the dictionary's `/UseCMap` ([`dictionary_base`]).
-/// `Err` is the font refusal.
+/// The CMap stream `encoding`: once per run per object, the weight is in `held`; the base is the
+/// body's `usecmap`, otherwise the dictionary's `/UseCMap` ([`dictionary_base`]). `Err` is the
+/// font refusal.
 fn stream_cmap(
     memo: &mut Memo<'_>,
     encoding: &Value,
@@ -1137,9 +1137,9 @@ fn stream_id(stream: &Value) -> ObjId {
 
 /// The base by `/UseCMap` of the dictionary of the CMap stream `encoding` (ISO 32000-2 9.7.5.3, a
 /// name or a stream). gs reads the stream without a base where the name is unknown, the object is
-/// of another type, the base is the stream itself or maps no code (S1-296 measures `s296`, `s296b`,
-/// `uu_*`, `cy_self`, `ub_*`); any other refusal of the base is one of the font. The entries of
-/// `parsed` live while the base and its own bases are read, so they are retained before, in `held`.
+/// of another type, the base is the stream itself or maps no code; any other refusal of the base is
+/// one of the font. The entries of `parsed` live while the base and its own bases are read, so they
+/// are retained before, in `held`.
 fn dictionary_base(
     memo: &mut Memo<'_>,
     encoding: &Value,
@@ -1303,7 +1303,7 @@ fn w2_ranges(
     Ok(Some(ranges))
 }
 
-/// The base encoding of Type 3 by name (S1-18 measurement: gs takes both `/StandardEncoding` and
+/// The base encoding of Type 3 by name (gs takes both `/StandardEncoding` and
 /// `/SymbolEncoding`); `None` means an unknown name.
 fn base_encoding(name: &[u8]) -> Option<&'static str> {
     Some(match name {
@@ -1339,7 +1339,7 @@ fn type3(memo: &mut Memo<'_>, value: Value, place: Place) -> Result<Result<Font,
         return Ok(Err("Type 3 font has no /FontMatrix".into()));
     };
     // The length is checked before the walk: a shared array of a million numbers would otherwise be
-    // walked for every font (re-check of the diff review, N6).
+    // walked for every font.
     if !matches!(matrix.object(), Some(Object::Array(items)) if items.len() == 6) {
         return Ok(Err("Type 3 font /FontMatrix is not 6 numbers".into()));
     }
@@ -1362,7 +1362,7 @@ fn type3(memo: &mut Memo<'_>, value: Value, place: Place) -> Result<Result<Font,
         ));
     }
     // The four Type 3 keys are required (§14): without a `/FontBBox` of four numbers gs does not
-    // load the font and substitutes its own (measurement of the S1-18 diff review, item 5).
+    // load the font and substitutes its own.
     let bbox = match get(reads, &value, b"FontBBox")? {
         Some(bbox) => {
             matches!(bbox.object(), Some(Object::Array(items)) if items.len() == 4)
@@ -1376,7 +1376,7 @@ fn type3(memo: &mut Memo<'_>, value: Value, place: Place) -> Result<Result<Font,
     };
     // A code outside FirstChar…LastChar of Type 3 has width 0 (ISO 32000-2 Table 110: 'the width
     // shall be 0'); the descriptor's `/MissingWidth` does not apply here. gs takes `/MissingWidth`
-    // (measurement `T-w-outside-mw`): the standard overrides gs (diff review of step 4, N12).
+    // (measurement `T-w-outside-mw`): the standard overrides gs.
     let mut gs_missing = 0.0;
     if let Widths::Simple { missing, .. } = &mut widths {
         gs_missing = missing.exact;
@@ -1388,10 +1388,10 @@ fn type3(memo: &mut Memo<'_>, value: Value, place: Place) -> Result<Result<Font,
     if procs.dict().is_none() {
         return Ok(Err("Type 3 font /CharProcs is not a dictionary".into()));
     }
-    // The encoding (§14; S1-18 measurement): a dictionary has `/BaseEncoding` (an invalid name is a
-    // gs complaint and StandardEncoding), without it StandardEncoding, then `/Differences`; a name
-    // is the same base without `/Differences`. No `/Encoding`, `/ZapfDingbatsEncoding` or an
-    // unknown name: gs does not load the font and substitutes its own.
+    // The encoding (§14): a dictionary has `/BaseEncoding` (an invalid name is a gs complaint and
+    // StandardEncoding), without it StandardEncoding, then `/Differences`; a name is the same base
+    // without `/Differences`. No `/Encoding`, `/ZapfDingbatsEncoding` or an unknown name: gs does
+    // not load the font and substitutes its own.
     let encoding = get(memo, &value, b"Encoding")?;
     let mut substituted = false;
     if !bbox {
@@ -1427,8 +1427,8 @@ fn type3(memo: &mut Memo<'_>, value: Value, place: Place) -> Result<Result<Font,
                             Some(base) => base,
                             None => {
                                 // The standard sets no behaviour for an invalid name; gs repairs it
-                                // with a complaint: rule (3), G until Ilya's decision (S1-18 diff
-                                // review, item 10; QUEUE).
+                                // with a complaint: rule (3), G until the maintainer's decision.
+                                //
                                 notes.push((
                                     "pdf.gs_repair",
                                     "Type 3 font /BaseEncoding is not from Table 112: StandardEncoding taken"
@@ -1526,8 +1526,8 @@ fn type3(memo: &mut Memo<'_>, value: Value, place: Place) -> Result<Result<Font,
     }))
 }
 
-/// The Type 3 glyph width by gs (`research/25` §13): sign(W)·|(W·a, W·b)|. The IEEE root of the sum
-/// of squares: for b = 0 it gives |W·a| exactly.
+/// The Type 3 glyph width by gs: sign(W)·|(W·a, W·b)|. The IEEE root of the sum of squares: for b =
+/// 0 it gives |W·a| exactly.
 pub(crate) fn type3_width(w: f64, a: f64, b: f64) -> f64 {
     let (x, y) = (w * a, w * b);
     let length = (x * x + y * y).sqrt();
@@ -1536,8 +1536,8 @@ pub(crate) fn type3_width(w: f64, a: f64, b: f64) -> f64 {
 
 /// The codes 0…255 and the `/Differences` names of the encoding `encoding`. An array by reference
 /// (or an encoding by reference) is parsed once per run: a shared `/Encoding` of N Type 3 fonts
-/// would otherwise be walked N times (re-check of the diff review, N6).
-fn differences(memo: &mut Memo<'_>, encoding: &Value) -> Result<Differences, Error> {
+/// would otherwise be walked N times.
+pub(crate) fn differences(memo: &mut Memo<'_>, encoding: &Value) -> Result<Differences, Error> {
     let key = match encoding.dict().and_then(|dict| dict.get(b"Differences")) {
         Some(Object::Ref(id)) => Some(*id),
         Some(_) => encoding.id(),
@@ -1558,19 +1558,20 @@ fn differences(memo: &mut Memo<'_>, encoding: &Value) -> Result<Differences, Err
 }
 
 /// Parse of `/Differences` (Table 112): a number is the next code, a name is the code and the next
-/// one.
-fn parse_differences(reads: &mut dyn Reads, encoding: &Value) -> Result<Differences, Error> {
+/// one. The items are charged at each parse.
+fn parse_differences(memo: &mut Memo<'_>, encoding: &Value) -> Result<Differences, Error> {
     let mut names: BTreeMap<u32, Name> = BTreeMap::new();
-    if let Some(differences) = get(reads, encoding, b"Differences")?
+    if let Some(differences) = get(memo, encoding, b"Differences")?
         && let Some(Object::Array(items)) = differences.object()
     {
+        memo.charge(items.len(), Some(differences.holder()))?;
         let mut code: Option<i64> = None;
         for (index, item) in items.iter().enumerate() {
             let resolved;
             let item = match item {
                 Object::Ref(_) => {
                     resolved = match differences.item(index) {
-                        Some(child) => resolve(reads, child)?,
+                        Some(child) => resolve(memo, child)?,
                         None => None,
                     };
                     resolved
@@ -1605,10 +1606,10 @@ fn parse_differences(reads: &mut dyn Reads, encoding: &Value) -> Result<Differen
 /// The result of parsing `/Differences`: the codes and the names, or a refusal.
 pub(crate) type Differences = Result<Arc<BTreeMap<u32, Name>>, Refusal>;
 
-// The ISO 32000-1 encodings, Annex D: 256 names separated by spaces, '.' means no name. The same
-// tables that `docs/tasks/S1-34/method/encodings.py` writes into `ifpdf-font` (WinAnsi with note 3
-// to D.2: `bullet` at 177, 201, 215, 217, 220, 235 octal; for Type 3 gs does the same, measurement
-// S1-34 Sh0.1); the equality is a test of `ifpdf-font` (`encodings_match_content`).
+// The ISO 32000-1 encodings, Annex D: 256 names separated by spaces, '.' means no name.
+//
+//
+//
 const STANDARD: &str = ". . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . space exclam quotedbl numbersign dollar percent ampersand quoteright parenleft parenright asterisk plus comma hyphen period slash zero one two three four five six seven eight nine colon semicolon less equal greater question at A B C D E F G H I J K L M N O P Q R S T U V W X Y Z bracketleft backslash bracketright asciicircum underscore quoteleft a b c d e f g h i j k l m n o p q r s t u v w x y z braceleft bar braceright asciitilde . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . exclamdown cent sterling fraction yen florin section currency quotesingle quotedblleft guillemotleft guilsinglleft guilsinglright fi fl . endash dagger daggerdbl periodcentered . paragraph bullet quotesinglbase quotedblbase quotedblright guillemotright ellipsis perthousand . questiondown . grave acute circumflex tilde macron breve dotaccent dieresis . ring cedilla . hungarumlaut ogonek caron emdash . . . . . . . . . . . . . . . . AE . ordfeminine . . . . Lslash Oslash OE ordmasculine . . . . . ae . . . dotlessi . . lslash oslash oe germandbls . . . .";
 const WIN_ANSI: &str = ". . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . space exclam quotedbl numbersign dollar percent ampersand quotesingle parenleft parenright asterisk plus comma hyphen period slash zero one two three four five six seven eight nine colon semicolon less equal greater question at A B C D E F G H I J K L M N O P Q R S T U V W X Y Z bracketleft backslash bracketright asciicircum underscore grave a b c d e f g h i j k l m n o p q r s t u v w x y z braceleft bar braceright asciitilde bullet Euro bullet quotesinglbase florin quotedblbase ellipsis dagger daggerdbl circumflex perthousand Scaron guilsinglleft OE bullet Zcaron bullet bullet quoteleft quoteright quotedblleft quotedblright bullet endash emdash tilde trademark scaron guilsinglright oe bullet zcaron Ydieresis space exclamdown cent sterling currency yen brokenbar section dieresis copyright ordfeminine guillemotleft logicalnot hyphen registered macron degree plusminus twosuperior threesuperior acute mu paragraph periodcentered cedilla onesuperior ordmasculine guillemotright onequarter onehalf threequarters questiondown Agrave Aacute Acircumflex Atilde Adieresis Aring AE Ccedilla Egrave Eacute Ecircumflex Edieresis Igrave Iacute Icircumflex Idieresis Eth Ntilde Ograve Oacute Ocircumflex Otilde Odieresis multiply Oslash Ugrave Uacute Ucircumflex Udieresis Yacute Thorn germandbls agrave aacute acircumflex atilde adieresis aring ae ccedilla egrave eacute ecircumflex edieresis igrave iacute icircumflex idieresis eth ntilde ograve oacute ocircumflex otilde odieresis divide oslash ugrave uacute ucircumflex udieresis yacute thorn ydieresis";
 const MAC_ROMAN: &str = ". . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . space exclam quotedbl numbersign dollar percent ampersand quotesingle parenleft parenright asterisk plus comma hyphen period slash zero one two three four five six seven eight nine colon semicolon less equal greater question at A B C D E F G H I J K L M N O P Q R S T U V W X Y Z bracketleft backslash bracketright asciicircum underscore grave a b c d e f g h i j k l m n o p q r s t u v w x y z braceleft bar braceright asciitilde . Adieresis Aring Ccedilla Eacute Ntilde Odieresis Udieresis aacute agrave acircumflex adieresis atilde aring ccedilla eacute egrave ecircumflex edieresis iacute igrave icircumflex idieresis ntilde oacute ograve ocircumflex odieresis otilde uacute ugrave ucircumflex udieresis dagger degree cent sterling section bullet paragraph germandbls registered copyright trademark acute dieresis . AE Oslash . plusminus . . yen mu . . . . . ordfeminine ordmasculine . ae oslash questiondown exclamdown logicalnot . florin . . guillemotleft guillemotright ellipsis space Agrave Atilde Otilde OE oe endash emdash quotedblleft quotedblright quoteleft quoteright divide . ydieresis Ydieresis fraction currency guilsinglleft guilsinglright fi fl daggerdbl periodcentered quotesinglbase quotedblbase perthousand Acircumflex Ecircumflex Aacute Edieresis Egrave Iacute Icircumflex Idieresis Igrave Oacute Ocircumflex . Ograve Uacute Ucircumflex Ugrave dotlessi circumflex tilde macron breve dotaccent ring cedilla hungarumlaut ogonek caron";

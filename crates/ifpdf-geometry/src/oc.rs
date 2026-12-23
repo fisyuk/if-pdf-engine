@@ -59,7 +59,7 @@ struct Memo {
 }
 
 /// The elements of the `/OCGs` and `/VE` arrays the walk reads through the model, under
-/// `Limits::content.items` as the interpreter's own reading is, in a count of its own (S1-315 D8).
+/// `Limits::content.items` as the interpreter's own reading is, in a count of its own.
 struct Items {
     used: usize,
     limit: usize,

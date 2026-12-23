@@ -4,14 +4,14 @@
 //! multiplication in `f64`); u′ is u for the identity link (DeviceCMYK, §4.1) or the gray curve
 //! output; frac = (u′ >> 1) − (u′ >> 13); cv = 2·frac + (frac >> 11). The plate value: 16 bits is
 //! cv, 8 bits is cv >> 8 (§5.5), not rounding. The 8-bit sample of the composite CMYK device
-//! (gs `tiff32nc`) is the nearest level, [`device_eight`] (brief S1-196).
+//! (gs `tiff32nc`) is the nearest level, [`device_eight`].
 //!
 //! **DeviceGray → K** (§4.4): C = M = Y = 0, K = path K from v(u): a one-dimensional table of 49
 //! nodes with integer interpolation; there are two tables, by intent.
 
 /// The rendering intent (`ri`, `/RI`). The gray curve: Relative and Absolute share one table,
 /// Perceptual and Saturation the other (§4.4). An unknown name has already been brought to Relative
-/// by the interpreter (brief R14).
+/// by the interpreter.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
 pub enum Intent {
     Perceptual,
@@ -23,11 +23,11 @@ pub enum Intent {
 
 /// The nodes of the gray curve y₀…y₄₈, Relative and Absolute (§4.4, the table 'Nodes').
 ///
-/// Origin: a measurement of the reference output — Ghostscript 10.08.0 with internal profiles, all
-/// 65 536 inputs u on the paths K and C (`research/23` §4.4); to repeat the measured curve was
-/// decided by the coordinator 2026-11-28 (brief S1-14, R9). This is not profile data. Nodes 8 and
-/// 40 are not distinguishable by the measurement (54612 or 54613, 10920 or 10921) and give the same
-/// output on all inputs; here — the smaller ones, as in §4.4.
+/// This is not profile data. Nodes 8 and 40 are not distinguishable by the measurement (54612 or
+/// 54613, 10920 or 10921) and give the same output on all inputs; here — the smaller ones, as in
+/// §4.4.
+///
+///
 const RELATIVE: [u16; 49] = [
     65535, 64170, 62804, 61439, 60074, 58708, 57343, 55978, 54612, 53247, 51882, 50517, 49151,
     47785, 46420, 45054, 43689, 42324, 40958, 39593, 38228, 36862, 35497, 34132, 32767, 31402,
@@ -68,9 +68,9 @@ pub fn eight(cv: u16) -> u8 {
     (cv >> 8) as u8
 }
 
-/// The value of an 8-bit buffer of an RGB or gray device (brief S1-71, step 1 item 4; measurement
-/// M4, M14, M19 of `design.md`) and of the composite CMYK device (brief S1-196, gs `tiff32nc`; the
-/// plates keep [`eight`]): the rounding ⌊(cv·65281 + 2²³) / 2²⁴⌋, not `cv >> 8`.
+/// The value of an 8-bit buffer of an RGB or gray device (measurement M4) and of the composite
+/// CMYK device (the plates keep [`eight`]): the rounding ⌊(cv·65281 + 2²³) / 2²⁴⌋, not `cv >> 8`.
+///
 pub fn device_eight(cv: u16) -> u8 {
     crate::group::narrow(cv)
 }
@@ -115,10 +115,10 @@ pub fn cv(frac: u16) -> u16 {
     2 * frac + (frac >> 11)
 }
 
-/// The input `w` of the default screen (`research/35` §1.5 step 1, n = ⌊w/2⌋ − ⌊w/8192⌋) that
-/// recovers the frac of a 16-bit value `v` (brief S1-136 P1, D3): frac is the largest f ≤
-/// [`FRAC_MAX`] with [`cv`]`(f)` ≤ v, `w` the least value with ⌊w/2⌋ − ⌊w/8192⌋ = frac. On the
-/// values of [`cv`] the screen gets the colour's frac exactly; `v` itself misses it on 21 of them.
+/// The input `w` of the default screen that recovers the frac of a 16-bit value `v`: frac is the
+/// largest f ≤ [`FRAC_MAX`] with [`cv`]`(f)` ≤ v, `w` the least value with ⌊w/2⌋ − ⌊w/8192⌋ =
+/// frac. On the values of [`cv`] the screen gets the colour's frac exactly; `v` itself misses it
+/// on 21 of them.
 pub fn screen_w(v: u16) -> u16 {
     let v = u32::from(v);
     let cv32 = |f: u32| 2 * f + (f >> 11);

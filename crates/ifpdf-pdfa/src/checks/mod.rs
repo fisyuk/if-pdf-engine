@@ -1,6 +1,6 @@
-//! The rule traversals by kind (brief S1-60, Principle (g), T3). A rule submits a finding through
-//! [`Collector`]: the findings of the rules that do not run in this check are dropped by the
-//! mechanism.
+//! The rule traversals by kind. A rule submits a finding through [`Collector`]: the findings of
+//! the rules that do not run in this check are dropped by the mechanism.
+//!
 //!
 //! - [`file`] — the file structure and the bodies from all xref sections (the byte rules and the
 //!   object limits, rows 1–5, 8, 10 of `requirements.md`);
@@ -175,7 +175,7 @@ pub(crate) struct Stop {
 }
 
 /// The sink of the traversal findings: the check collector [`Collector`] or the timing [`Silent`]
-/// (brief P3a-1b, check 5) — a collector cannot be built outside `ifpdf-conform`.
+/// — a collector cannot be built outside `ifpdf-conform`.
 pub(crate) trait Out {
     /// Whether rule `rule` runs in this check.
     fn wants(&self, rule: &str) -> bool;
@@ -222,7 +222,7 @@ pub(crate) struct Ctx<'a> {
     pub doc: &'a Document,
     /// The part number 1–3 (the id prefix `pdfa<n>:`).
     pub number: u8,
-    /// Conformance level of the part (S1-86, D2).
+    /// Conformance level of the part.
     pub level: Conformance,
     pub out: &'a mut dyn Out,
     /// The rest of the common step budget of the dictionary pass (`Limits::ceiling.items`).

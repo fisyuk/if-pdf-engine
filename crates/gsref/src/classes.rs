@@ -1,9 +1,9 @@
-//! Classes of raster difference (brief, R8) and the page result (R9).
+//! Classes of raster difference and the page result (R9).
 //!
 //! The unit of comparison is each plate separately; RGB — a tuple of three channels; the CMYK
-//! composite (brief S1-16, R14) — a tuple of four channels, if both sides gave it. A is the side, B
-//! is the reference. The top-left corner min(w) × min(h) is compared; the neighbours of a pixel are
-//! taken inside this common part, as in the method §5 (`method/classify.py`).
+//! composite — a tuple of four channels, if both sides gave it. A is the side, B is the reference.
+//! The top-left corner min(w) × min(h) is compared; the neighbours of a pixel are taken inside this
+//! common part, as in the method §5.
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
@@ -17,9 +17,9 @@ use crate::{Bits, Composite, Plane, Rendered, Samples, composite_hash, plane_has
 /// The unit name 'composite': always the last in [`UnitResults::units`].
 pub const COMPOSITE: &[u8] = b"CMYK";
 
-/// Thresholds of the classes. The numbers are the starting ones Ilya
-/// approved; a change is Ilya's decision. The threshold is in device units for
-/// both bit depths (coordinator's decision 7).
+/// Thresholds of the classes. The numbers are the starting ones the maintainer
+/// approved; a change is the maintainer's decision. The threshold is in device
+/// units for both bit depths.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Thresholds {
     /// Tolerance of the page size, pixels.
@@ -41,7 +41,7 @@ pub struct Thresholds {
     pub scatter_radius: u32,
     /// 16-bit counter: pixels with `rounding` < |Δ| ≤ this.
     pub wide16: u32,
-    /// 'Smooth colour' of shadings (brief S1-19, R12): (T, 257·T), T is [`SMOOTH_SHADE`].
+    /// 'Smooth colour' of shadings: (T, 257·T), T is [`SMOOTH_SHADE`].
     pub smooth_shade: Levels,
     /// Tolerance of shadings: pixels of M above the threshold — not more than one per this many
     /// pixels of M of the source, otherwise they are all 'real' ([`SMOOTH_SHADE_PER`]); 0 — no
@@ -51,7 +51,7 @@ pub struct Thresholds {
     /// 1 pixel) larger than this many pixels is an error, all candidates of the source are 'real'
     /// ([`SMOOTH_SHADE_SPOT`]); 0 — any candidate is an error.
     pub smooth_shade_spot: u64,
-    /// 'Smooth colour' of `/Interpolate` (brief S1-17, R14): [`INTERPOLATE`], no tolerance.
+    /// 'Smooth colour' of `/Interpolate`: [`INTERPOLATE`], no tolerance.
     pub interpolate: Levels,
 }
 
@@ -86,9 +86,9 @@ impl Thresholds {
     }
 
     /// Tolerance of the 'smooth colour' of a source: one pixel above the threshold per this many
-    /// pixels of M. The tolerance exists only for shadings (Ilya's decision 2026-11-28, (B)); for a
-    /// new source it is 0 (no tolerance) until there is a decision (for S1-17, by decision (A), a
-    /// threshold without tolerance).
+    /// pixels of M. The tolerance exists only for shadings; for a new source it is 0 (no tolerance)
+    /// until there is a decision.
+    ///
     pub fn smooth_per(&self, source: Source) -> u64 {
         if matches!(source, Source::Shade | Source::Patch) {
             self.smooth_shade_per
@@ -98,8 +98,8 @@ impl Thresholds {
     }
 
     /// The largest blob of candidates in the tolerance of a source: for shadings —
-    /// [`Self::smooth_shade_spot`] (Ilya's decisions 2026-11-29, (A) and (1)); a new source has no
-    /// tolerance ([`Self::smooth_per`] is 0), the bound is not needed.
+    /// [`Self::smooth_shade_spot`]; a new source has no tolerance ([`Self::smooth_per`] is 0), the
+    /// bound is not needed.
     pub fn smooth_spot(&self, source: Source) -> u64 {
         if matches!(source, Source::Shade | Source::Patch) {
             self.smooth_shade_spot
@@ -145,8 +145,8 @@ pub struct Marks {
     pub ink: bool,
     /// For 16 bit: pixels with 1 < |Δ| ≤ 257.
     pub wide16: Option<u64>,
-    /// Sign test of the class 'anti-aliasing edge' (`crate::aa`, brief S1-21, R13): only in the
-    /// report; `None` — a comparison without anti-aliasing.
+    /// Sign test of the class 'anti-aliasing edge' (`crate::aa`): only in the report; `None` —
+    /// a comparison without anti-aliasing.
     pub aa_sign: Option<SignTest>,
 }
 
@@ -188,8 +188,8 @@ pub struct UnitResult {
     /// Hashes of the planes of the side and of the reference (for RGB — three).
     pub hash_side: Vec<[u8; 32]>,
     pub hash_ref: Vec<[u8; 32]>,
-    /// 'Smooth colour' by sources that have M pixels in the common part (R12 of S1-19); without a
-    /// mask — empty.
+    /// 'Smooth colour' by sources that have M pixels in the common part; without a mask — empty.
+    ///
     pub smooth: Vec<SmoothStats>,
 }
 
@@ -233,31 +233,31 @@ impl UnitResults {
     }
 }
 
-/// Page result. The order is from worst to best (brief, R9).
+/// Page result. The order is from worst to best.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub enum Verdict {
     Divergence,
-    /// 'Review' (brief S1-36, R8 (b)): the single-pass reference differs from the gs bands outside
-    /// the 'edge shift' without a sign of loss — the reference is in question, no result is given.
+    /// 'Review': the single-pass reference differs from the gs bands outside the 'edge shift'
+    /// without a sign of loss — the reference is in question, no result is given.
     Review,
     SideRefusal,
     NoReference,
     /// Reference 'gs bands': not compared, outside 'no reference' (N5).
     Banded,
     NotReady,
-    /// 'By decision' (brief S1-41, R8): the side substituted a non-embedded CID font with its own
-    /// TTF (Ilya's decision 2026-12-01), and its render is byte-equal to the twin reference — gs
-    /// with the same TTF (`-sCIDFSubstFont`). The difference from the reference is a font choice,
-    /// not an error; worse than 'by the standard': explained by a decision, not by a rule of the
-    /// standard.
+    /// 'By decision': the side substituted a non-embedded CID font with its own TTF, and its
+    /// render is byte-equal to the twin reference — gs with the same TTF (`-sCIDFSubstFont`). The
+    /// difference from the reference is a font choice, not an error; worse than 'by the
+    /// standard': explained by a decision, not by a rule of the standard.
+    ///
     Decision,
     /// Compared, not byte-equal, and the side drew by the standard where gs does otherwise
-    /// (`DpiResult::by_standard` > 0; S1-24, Ilya's decision 2026-11-29 'the standard is stronger
-    /// than gs'): the difference is explained, not a 'divergence'.
+    /// (`DpiResult::by_standard` > 0): the difference is explained, not a 'divergence'.
+    ///
     Standard,
-    /// 'Checked against gs bands' (brief S1-36, R8 (g)): the reference is the gs bands (the
-    /// single-pass one is over the budget or incomplete), the side with it is 'match' or 'match
-    /// within tolerance' with a sign test; 'match' is impossible on such pages.
+    /// 'Checked against gs bands': the reference is the gs bands (the single-pass one is over
+    /// the budget or incomplete), the side with it is 'match' or 'match within tolerance' with
+    /// a sign test; 'match' is impossible on such pages.
     Bands,
     Tolerance,
     Match,
@@ -338,7 +338,7 @@ struct Unit<'a> {
     hash_ref: Vec<[u8; 32]>,
 }
 
-/// Compare the raster of the side with the reference (brief, R6, R8).
+/// Compare the raster of the side with the reference.
 pub fn compare(side: &Rendered, reference: &Rendered, t: &Thresholds) -> UnitResults {
     compare_masked(side, reference, None, t)
 }
@@ -351,8 +351,8 @@ pub(crate) fn compare_masked(
     t: &Thresholds,
 ) -> UnitResults {
     let results = compare_whole(side, reference, smooth, t);
-    // The oracle of S1-75-P4b (D11): the stream on the same page gives the same totals and
-    // windows.
+    // The stream on the same page gives the same totals and windows.
+    //
     #[cfg(test)]
     stream::oracle(side, reference, smooth, t, &results);
     results
@@ -399,8 +399,8 @@ fn compare_whole(
         .collect();
     if let (Some(own), Some(theirs)) = (&side.composite, &reference.composite) {
         let unit = composite_unit(own, theirs);
-        // The side mask is also for the composite (intermediate diff review of S1-19, item 6; part
-        // 3): its raster is in the pixels of the plates of the side.
+        // The side mask is also for the composite (part 3): its raster is in the pixels of the
+        // plates of the side.
         let mask = inside.as_deref().filter(|_| own.width == side.width);
         results
             .units
@@ -576,8 +576,8 @@ pub(crate) const ROUND_MINUS: u8 = 2;
 pub(crate) const SHIFT_PLUS: u8 = 3;
 pub(crate) const SHIFT_MINUS: u8 = 4;
 pub(crate) const REAL: u8 = 5;
-/// Inside M: 1 ≤ |Δ| ≤ the threshold of the source, or above the threshold within the tolerance
-/// (R12 of S1-19).
+/// Inside M: 1 ≤ |Δ| ≤ the threshold of the source, or above the threshold within the
+/// tolerance.
 pub(crate) const SMOOTH: u8 = 6;
 /// Inside M above the threshold — until the decision on the tolerance.
 pub(crate) const ABOVE: u8 = 7;
@@ -697,8 +697,8 @@ impl<T: Sample> Data<'_, T> {
 /// Pixel position in the common part: x, y.
 pub(crate) type Pos = (usize, usize);
 
-/// A unit around a pixel (S1-75-P4b, D1): samples of A and B and the mask in coordinates of
-/// the common part. The whole path reads whole planes, the stream its held rows.
+/// A unit around a pixel: samples of A and B and the mask in coordinates of the common
+/// part. The whole path reads whole planes, the stream its held rows.
 pub(crate) trait Window {
     fn width(&self) -> usize;
     fn height(&self) -> usize;
@@ -728,9 +728,9 @@ pub(crate) struct Extra {
     pub(crate) wide: u64,
 }
 
-/// The class of one pixel over its window of radius r (S1-75-P4b, D1): one rule for the
-/// whole path and the stream. Counts go to `result`, `extra` and `smooth`; the source is
-/// the M source of `ABOVE` and the owner of `CRACK`.
+/// The class of one pixel over its window of radius r: one rule for the whole path and
+/// the stream. Counts go to `result`, `extra` and `smooth`; the source is the M source
+/// of `ABOVE` and the owner of `CRACK`.
 #[inline]
 pub(crate) fn pixel<W: Window>(
     win: &W,
@@ -796,9 +796,9 @@ fn differing<W: Window>(
         }
         false
     };
-    // 'Smooth shift' on the edge of the M of patches (coordinator's decision 2026-11-28 on (B) and
-    // (1)): as 'shift', but the samples of the neighbour of the other side differ by not more than
-    // the threshold `limit`.
+    // 'Smooth shift' on the edge of the M of patches: as 'shift', but the samples of the neighbour
+    // of the other side differ by not more than the threshold `limit`.
+    //
     let smooth_shifted = |limit: u32| -> bool {
         let (mut found_a, mut found_b) = (false, false);
         for dy in -r..=r {
@@ -821,12 +821,12 @@ fn differing<W: Window>(
     let limit = |owner: Source| t.smooth(owner).at(bits);
     // A pixel of the M of patches (a source with an edge).
     let patch = |q: Pos| -> Option<Source> { win.mask(q).filter(|s| s.edge()) };
-    // 'Crack' of the side at patches (coordinator's decisions 2026-11-28 on (1) and on the diff
-    // review of part 1b): a pixel outside M, both of whose neighbours in one of the four directions
-    // are in the M of patches (a gap of exactly 1 pixel); the sample of the reference is explained
-    // (not more than the threshold) by the neighbour of the side from the M of patches. Such pixels
-    // are candidates for the tolerance together with 'above the threshold' (decisions 2026-11-29 on
-    // (A)).
+    // 'Crack' of the side at patches: a pixel outside M, both of whose neighbours in one of the
+    // four directions are in the M of patches (a gap of exactly 1 pixel); the sample of the
+    // reference is explained (not more than the threshold) by the neighbour of the side from the M
+    // of patches. Such pixels are candidates for the tolerance together with 'above the threshold'
+    // (decisions 2026-11-29 on (A)).
+    //
     let crack = || -> Option<Source> {
         let owner = [(1, 0), (0, 1), (1, 1), (1, -1)]
             .iter()
@@ -1027,14 +1027,14 @@ fn run<T: Sample>(
     if bits == Bits::Sixteen {
         result.marks.wide16 = Some(wide);
     }
-    // Tolerance (Ilya's decisions 2026-11-28 (B), 2026-11-29 (A) and (1)). The candidates are
-    // 'above the threshold' (inside the M of their source) and 'cracks' (the source of the patches
-    // whose gap it is); other pixels outside M are judged by their own class, they are never
-    // candidates. The share is over all candidates (single ones and in blobs): more than one per
-    // `per` pixels of the M of the source — all candidates of the source are 'real'. A blob is an
-    // 8-connected set of candidates of one source, a single candidate is a blob of 1 pixel; a blob
-    // larger than `smooth_spot` pixels also makes all of them 'real'; otherwise — 'smooth colour'
-    // and 'crack'.
+    // Tolerance. The candidates are 'above the threshold' (inside the M of their source) and
+    // 'cracks' (the source of the patches whose gap it is); other pixels outside M are judged by
+    // their own class, they are never candidates. The share is over all candidates (single ones
+    // and in blobs): more than one per `per` pixels of the M of the source — all candidates of the
+    // source are 'real'. A blob is an 8-connected set of candidates of one source, a single
+    // candidate is a blob of 1 pixel; a blob larger than `smooth_spot` pixels also makes all of
+    // them 'real'; otherwise — 'smooth colour' and 'crack'.
+    //
     let decided = |s: &SmoothStats| -> bool {
         let per = t.smooth_per(s.source);
         let count = s.above + s.edge_crack;

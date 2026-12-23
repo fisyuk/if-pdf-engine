@@ -1,10 +1,10 @@
-//! References to removed pages (brief S1-47, R8, path (A); measurement P2, step 0, conclusion 1):
-//! after the page selection a reference to a removed page in objects reachable from the trailer not
-//! through the removed page itself is `null`, so `strip_unreachable` removes the page and its
-//! content. The rule is the same as for page transfer (`Transfer::pages`, S1-35 R4,
-//! `transfer.page_ref`): a `/Dest` or `/D` destination array with a reference to a removed page is
-//! `null` as a whole; a dictionary key with a `null` value is removed (ISO 32000-2 §7.3.7: `null`
-//! equals the absence of a key); an array element is `null`.
+//! References to removed pages (measurement P2, step 0, conclusion 1): after the page selection a
+//! reference to a removed page in objects reachable from the trailer not through the removed page
+//! itself is `null`, so `strip_unreachable` removes the page and its content. The rule is the same
+//! as for page transfer (`Transfer::pages`): a `/Dest` or `/D` destination array with a reference
+//! to a removed page is `null` as a whole; a dictionary key with a `null` value is removed (ISO
+//! 32000-2 §7.3.7: `null` equals the absence of a key); an array element is `null`.
+//!
 
 use std::collections::BTreeSet;
 

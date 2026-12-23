@@ -1,11 +1,11 @@
-//! A4 and A6 of brief S1-41 (R6): the substitution of a non-embedded simple font outside the map.
+//! The substitution of a non-embedded simple font outside the map.
 //!
 //! - `as_gs`: on every case of grid 1.1 (`tests/substitute.tsv`, the gs answer from the log) the
 //!   engine file (`Font::substitute`, read also by the render and the information) equals the gs
-//!   file; the exact `Symbol`, `ZapfDingbats` are its own Type 1 font (brief S1-74, R5: in the gs
-//!   grid without symbol map rows), with a subset prefix as gs does, by the flags.
-//! - `rollback_force_bold`: the A6 rollback 'ForceBold removed' fails the cases with ForceBold,
-//!   `Myriad-Bold` of the corpus included (`/Flags 262176`); the number is in `measurements.md`.
+//!   file; the exact `Symbol`, `ZapfDingbats` are its own Type 1 font (in the gs grid without
+//!   symbol map rows), with a subset prefix as gs does, by the flags.
+//!
+//!
 
 mod common;
 
@@ -118,7 +118,7 @@ fn font_of(bytes: &[u8]) -> Arc<Font> {
     sink.0.into_iter().next().expect("show")
 }
 
-/// The exact name of a symbol font: the substitution file of S1-74.
+//
 fn symbolic(base: &str) -> Option<&'static str> {
     substitute::SYMBOLIC
         .iter()

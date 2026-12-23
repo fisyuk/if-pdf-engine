@@ -1,8 +1,8 @@
-//! A3 of brief S1-32: the model calls read a shared object once per call — places 2–12 of the R1
-//! table. M = 3 shared objects, R = 50 repeats in a circle; the containers are direct unless the
-//! case says otherwise (an indirect container would add +1 parse). The `File::get` parses per call
-//! at `cache_items: 0` and the call result — by calculation in the comments; equality with the
-//! default cache — additionally.
+//! The model calls read a shared object once per call — places 2–12 of the R1 table. M = 3 shared
+//! objects, R = 50 repeats in a circle; the containers are direct unless the case says otherwise
+//! (an indirect container would add +1 parse). The `File::get` parses per call at `cache_items: 0`
+//! and the call result — by calculation in the comments; equality with the default cache —
+//! additionally.
 use ifpdf_cos::testing::{Builder, Row};
 use ifpdf_model::{
     Annotation, Appearance, Bytes, Category, Document, ErrorKind, Limits, ObjId, Object, Read,
@@ -632,10 +632,10 @@ fn place_12_usage_shared_groups_array() {
     assert_pairs(&pdf, &[((R * M) as usize - 1, false)]);
 }
 
-/// The `/AS` pairs (decision 3 of the review, after the pattern of `tests/hostile.rs`): two entries
-/// with `/Event /Print` and different indirect `/OCGs` 30 and 31, each with M × R references in a
-/// circle. The repeats in `references` stay: pairs 2·M·R = 300, at `items = 299` — the former
-/// refusal, at `items = 300` — none.
+/// The `/AS` pairs: two entries with `/Event /Print` and different indirect `/OCGs` 30 and 31, each
+/// with M × R references in a circle. The repeats in `references` stay: pairs 2·M·R = 300, at
+/// `items = 299` — the former refusal, at `items = 300` — none.
+///
 #[test]
 fn usage_pairs_count_repeats() {
     let entries = "<< /Event /Print /OCGs 30 0 R >> << /Event /Print /OCGs 31 0 R >>";

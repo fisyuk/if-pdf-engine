@@ -33,12 +33,12 @@ pub struct Document {
     pub(crate) tree: Tree,
     /// Numbers whose edit touches the opening view (R3).
     pub(crate) watch: Watch,
-    /// The end memo of reference chains (S1-131 D1): filled by the open view build and every later
-    /// read, emptied by every edit.
+    /// The end memo of reference chains: filled by the open view build and every later read,
+    /// emptied by every edit.
     pub(crate) ends: Ends,
-    /// Document save parameters by the operation registry (brief S1-26, R4).
+    /// Document save parameters by the operation registry.
     save_options: SaveOptions,
-    /// The instance number in the process (brief S1-27, R4).
+    /// The instance number in the process.
     instance: u64,
     /// The gs reading ([`Document::open_gs_reading`]).
     gs_reading: bool,
@@ -65,7 +65,7 @@ pub enum Chain {
     Loop(ObjId),
 }
 
-/// The default gs page size, Letter (`docs/FACTS.md`, "gs CLI"): the start size of
+/// The default gs page size, Letter: the start size of
 /// [`Document::set_page_sizes`] after open and [`Document::set_run`].
 const LETTER: [f64; 2] = [612.0, 792.0];
 
@@ -82,33 +82,33 @@ impl Document {
     /// `/Rotate` or `/Resources` differing on its paths, opens with a `pdf.gs_repair` note per
     /// object and key and is read as Ghostscript reads it, by the run ([`Document::set_run`]; all
     /// pages after open): ISO 32000-2 Table 31 gives a page one parent and no reading for such a
-    /// tree (S1-134 D1). An edit of an occurrence refuses until
-    /// [`Document::split_repeated_pages`].
+    /// tree. An edit of an occurrence refuses until [`Document::split_repeated_pages`].
+    ///
     ///
     /// A `/Kids` item that is a direct `null` or refers to an undefined object (ISO 32000-2
-    /// §7.3.10), and an item of a `/Kids` (the root's or any node's, S1-180 D4) that refers to a
+    /// §7.3.10), and an item of a `/Kids` (the root's or any node's) that refers to a
     /// single-reference member of an object stream or to a reference chain that loops, is read as
-    /// [`Document::open_gs_reading`]
-    /// reads it: skipped, with its note (`pdf.gs_repair`, `pdf.beyond_gs` where items follow,
-    /// `pdf.by_standard`); the pages are the page objects found. [`Document::null_kids`] names
-    /// the nodes that hold such items; the page tree edits refuse such a tree until
-    /// [`Document::drop_null_kids`] drops them; the checks (`ifpdf_conform::check`) read the
-    /// pages found and list such a tree unchecked (`conform.page_tree`). Such items of `/Annots`,
-    /// `/AS`, `/OutputIntents` and `/Contents` keep the refusal.
+    /// [`Document::open_gs_reading`] reads it: skipped, with its note (`pdf.gs_repair`,
+    /// `pdf.beyond_gs` where items follow, `pdf.by_standard`); the pages are the page objects
+    /// found. [`Document::null_kids`] names the nodes that hold such items; the page tree edits
+    /// refuse such a tree until [`Document::drop_null_kids`] drops them; the checks
+    /// (`ifpdf_conform::check`) read the pages found and list such a tree unchecked
+    /// (`conform.page_tree`). Such items of `/Annots`, `/AS`, `/OutputIntents` and `/Contents`
+    /// keep the refusal.
     ///
     /// The page boxes Ghostscript reads on silently are read as [`Document::open_gs_reading`]
-    /// reads them (S1-157 P2 D1): a page's `/CropBox` with a null or undefined item and no
-    /// `/CropBox` above its entry is the media box, and a member of an object stream whose value
-    /// is a single reference `N G R`, named by a page box, `/Rotate`, `/UserUnit` or a box item, and
-    /// at the end of a reference chain under an ancestor's `/CropBox` or `/Rotate`, is the integer
-    /// N, each with its `pdf.gs_repair` note; a `/CropBox`, `/BleedBox`, `/TrimBox` or
-    /// `/ArtBox` with an item that refers to a reference chain that loops, a page's own
-    /// `/BleedBox`, `/TrimBox`, `/ArtBox`, `/Rotate` or `/UserUnit` that refers to a chain ending
-    /// at such a member, and a page's own `/CropBox`, `/BleedBox`, `/TrimBox` or `/ArtBox` with
-    /// an item that refers to such a chain (S1-180 D1 (b)), is the absent key, with
-    /// `pdf.gs_reading`; such an item of an ancestor's `/CropBox` is the integer N (D1 (c)). A
-    /// `/MediaBox` gs reads as no box or with an item it reads as no number keeps the refusal at
-    /// [`Document::page`].
+    /// reads them: a page's `/CropBox` with a null or undefined item and no `/CropBox` above its
+    /// entry is the media box, and a member of an object stream whose value is a single reference `N
+    /// G R`, named by a page box, `/Rotate`, `/UserUnit` or a box item, and at the end of a
+    /// reference chain under an ancestor's `/CropBox` or `/Rotate`, is the integer N, each with its
+    /// `pdf.gs_repair` note; a `/CropBox`, `/BleedBox`, `/TrimBox` or `/ArtBox` with an item that
+    /// refers to a reference chain that loops, a page's own `/BleedBox`, `/TrimBox`, `/ArtBox`,
+    /// `/Rotate` or `/UserUnit` that refers to a chain ending at such a member, and a page's own
+    /// `/CropBox`, `/BleedBox`, `/TrimBox` or `/ArtBox` with an item that refers to such a chain, is
+    /// the absent key, with `pdf.gs_reading`; such an item of an ancestor's `/CropBox` is the
+    /// integer N (D1 (c)). A `/MediaBox` gs reads as no box or with an item it reads as no number
+    /// keeps the refusal at [`Document::page`].
+    ///
     ///
     /// A compressed object of an object stream numbered above the trailer's `/Size` is missing
     /// (ISO 32000-2 Table 15, `pdf.size`), as an object numbered above it is.
@@ -129,8 +129,8 @@ impl Document {
         Document::open_with(bytes, limits, Repair::off())
     }
 
-    /// Open with a set of repair kinds (S1-61, R1): the file by [`File::open_with`], the page tree
-    /// as in `Repair::off()` for any set (R9), a page object repeated with differing values as in
+    /// Open with a set of repair kinds: the file by [`File::open_with`], the page tree as in
+    /// `Repair::off()` for any set (R9), a page object repeated with differing values as in
     /// [`Document::open`].
     ///
     /// # Examples
@@ -218,7 +218,7 @@ impl Document {
 
     /// The document is opened with the stop variant of the gs reading
     /// ([`Document::open_gs_reading_stop`]). The content interpreter reads it too: a content kind
-    /// Ghostscript stops on under `-dPDFSTOPONERROR` refuses there (brief S1-121, D5).
+    /// Ghostscript stops on under `-dPDFSTOPONERROR` refuses there.
     pub fn gs_stop(&self) -> bool {
         self.gs_stop
     }
@@ -226,15 +226,15 @@ impl Document {
     /// Set the run: the pages to be drawn or written, as numbers from 1 in drawing order. A page
     /// object that stands in the page tree more than once, with an inheritable attribute
     /// (`/MediaBox`, `/CropBox`, `/Rotate`, `/Resources`) that differs on its paths, is read as
-    /// Ghostscript reads it, in every reading (S1-134 D1): the first occurrence in the run whose
-    /// own path gives a value stores it, every later occurrence takes the stored value, an earlier
-    /// one takes its own path. A page outside the run takes its own path; numbers outside
-    /// `1..=page_count()` are ignored. A page number named more than once is read with one value
-    /// for all its places in the run, the one its last place gives; Ghostscript is not measured on
-    /// such a run, which the gs command line reaches when a `-sPageList` item walks down
-    /// (`s1126_back`). After open the run is all pages in order; a view rebuilt after an edit keeps
-    /// the run. The page sizes of the pages with no `/MediaBox` ([`Document::set_page_sizes`]) are
-    /// set anew under the gs reading only.
+    /// Ghostscript reads it, in every reading: the first occurrence in the run whose own path gives
+    /// a value stores it, every later occurrence takes the stored value, an earlier one takes its
+    /// own path. A page outside the run takes its own path; numbers outside `1..=page_count()` are
+    /// ignored. A page number named more than once is read with one value for all its places in the
+    /// run, the one its last place gives; Ghostscript is not measured on such a run, which the gs
+    /// command line reaches when a `-sPageList` item walks down (`s1126_back`). After open the run
+    /// is all pages in order; a view rebuilt after an edit keeps the run. The page sizes of the
+    /// pages with no `/MediaBox` ([`Document::set_page_sizes`]) are set anew under the gs reading
+    /// only.
     pub fn set_run(&mut self, pages: &[usize]) {
         self.tree.run(pages.iter().copied());
         self.run = Some(pages.to_vec());
@@ -334,7 +334,7 @@ impl Document {
     }
 
     /// The refusal of an edit of a document with the gs reading that is not a drawing copy
-    /// ([`Document::edits_for_drawing`]; S1-102 P2, D3).
+    /// ([`Document::edits_for_drawing`]).
     pub(crate) fn editable(&self) -> Result<(), Error> {
         if self.drawing_copy {
             return Ok(());
@@ -342,8 +342,8 @@ impl Document {
         self.writable()
     }
 
-    /// The refusal of a save of, or a transfer from, a document with the gs reading (S1-102 P2,
-    /// D3): keyed on the reading, not on what was skipped or edited, and never lifted.
+    /// The refusal of a save of, or a transfer from, a document with the gs reading: keyed on
+    /// the reading, not on what was skipped or edited, and never lifted.
     pub(crate) fn writable(&self) -> Result<(), Error> {
         if !self.gs_reading {
             return Ok(());
@@ -373,7 +373,7 @@ impl Document {
     }
 
     /// A document from the change layer: the opening view by the same [`View::build`]. A tree
-    /// without pages is allowed only for a document without a source (brief S1-27, R5).
+    /// without pages is allowed only for a document without a source.
     pub(crate) fn from_store(store: Store, limits: &Limits) -> Result<Document, Error> {
         Document::build(store, limits, false, false)
     }
@@ -411,21 +411,21 @@ impl Document {
         Ok(doc)
     }
 
-    /// The instance number in the process: every document from `open` and `new` has its own (brief
-    /// S1-27, R4). It does not reach the output.
+    /// The instance number in the process: every document from `open` and `new` has its own. It
+    /// does not reach the output.
     pub fn instance(&self) -> u64 {
         self.instance
     }
 
     /// The parameters with which the document is saved by a caller that has none of its own; by
-    /// default `SaveOptions::default()` — `Auto`, with compression, without cleanup (brief S1-26,
-    /// R4).
+    /// default `SaveOptions::default()` — `Auto`, with compression, without cleanup.
+    ///
     pub fn save_options(&self) -> &SaveOptions {
         &self.save_options
     }
 
     /// Save parameters by the registry: the operation sets them by the ticket. Appending is the
-    /// product's (`pdfe-incremental`; a ticket flag, decision 2026-11-27; brief S1-51, T1).
+    /// product's (`pdfe-incremental`; a ticket flag, decision 2026-11-27).
     pub fn set_save_options(&mut self, options: SaveOptions) {
         self.save_options = options;
     }
@@ -454,7 +454,7 @@ impl Document {
     }
 
     /// `Store::decode_indexed`: [`Document::decode`] that also builds the Flate restart index of
-    /// the stream's data (S1-212 P1); the same bytes, warnings, work and logs.
+    /// the stream's data; the same bytes, warnings, work and logs.
     #[doc(hidden)]
     pub fn decode_indexed(
         &self,
@@ -469,8 +469,8 @@ impl Document {
             .decode_indexed(stream, budget, work, append, row_bytes, span)
     }
 
-    /// `Store::resume`: the rows of the stream's data from row `from` on, resumed from `index`
-    /// (S1-212 P1).
+    /// `Store::resume`: the rows of the stream's data from row `from` on, resumed from
+    /// `index`.
     #[doc(hidden)]
     pub fn resume(
         &self,
@@ -482,15 +482,15 @@ impl Document {
         self.store.resume(stream, index, from, row)
     }
 
-    /// Set where the external files of streams with `/F` (ISO 32000-2, 7.3.8.2) are read from
-    /// (D8 of S1-159, briefs S1-167, S1-169). A document opened through the API reads none
-    /// ([`ExternalFiles::Off`], the default): only the caller knows the folder of the input.
-    /// [`ExternalFiles::InFolder`] names that folder, and only files inside it are read.
-    /// [`ExternalFiles::Permitted`] also reads at the paths it permits and
-    /// [`ExternalFiles::Anywhere`] any local file, as the gs file-access keys
-    /// (`--permit-file-read`, `--permit-file-all`, `-dNOSAFER`) of whoever runs the engine; a
-    /// server that takes untrusted files uses neither and leaves it `Off`. The reasons a file
-    /// gives no data are those of [`ExternalFiles`] and `File::external_file` of `ifpdf-cos`.
+    /// Set where the external files of streams with `/F` (ISO 32000-2, 7.3.8.2) are read
+    /// from. A document opened through the API reads none ([`ExternalFiles::Off`], the
+    /// default): only the caller knows the folder of the input. [`ExternalFiles::InFolder`]
+    /// names that folder, and only files inside it are read. [`ExternalFiles::Permitted`]
+    /// also reads at the paths it permits and [`ExternalFiles::Anywhere`] any local file, as
+    /// the gs file-access keys (`--permit-file-read`, `--permit-file-all`, `-dNOSAFER`) of
+    /// whoever runs the engine; a server that takes untrusted files uses neither and leaves
+    /// it `Off`. The reasons a file gives no data are those of [`ExternalFiles`] and
+    /// `File::external_file` of `ifpdf-cos`.
     pub fn set_external_files(&mut self, external_files: ExternalFiles) {
         self.store.set_external_files(external_files);
     }
@@ -536,10 +536,10 @@ impl Document {
             .map_or(self.version, |required| required.max(self.version))
     }
 
-    /// Set the document version to `version` (S1-88 T304): in one batch a catalog `/Version` above
-    /// it is removed and [`Store::set_header`] makes `version` the header and the cap of the output.
-    /// The requirements recorded before are replaced; a later `require_version` above `version` makes
-    /// the full save refuse instead of raising the header. [`Document::version`] is `version` right
+    /// Set the document version to `version`: in one batch a catalog `/Version` above it is removed
+    /// and [`Store::set_header`] makes `version` the header and the cap of the output. The
+    /// requirements recorded before are replaced; a later `require_version` above `version` makes the
+    /// full save refuse instead of raising the header. [`Document::version`] is `version` right
     /// after, also when no object changed.
     pub fn set_version(&mut self, version: Version) -> Result<(), Error> {
         let entry = match self.catalog().get(b"Version") {
@@ -605,10 +605,10 @@ impl Document {
 
     /// The page tree nodes of the open view whose `/Kids` holds items every reading skips (a
     /// direct `null`, a reference to an undefined object, and an item of a `/Kids` that refers to
-    /// a single-reference member of an object stream or to a reference chain that loops, S1-180
-    /// D4), in the order the walk meets them, each as the object that holds the node with the
-    /// number of such items. The pages are those found; until [`Document::drop_null_kids`] the
-    /// page tree edits refuse such a tree. No object is read.
+    /// a single-reference member of an object stream or to a reference chain that loops), in the
+    /// order the walk meets them, each as the object that holds the node with the number of such
+    /// items. The pages are those found; until [`Document::drop_null_kids`] the page tree edits
+    /// refuse such a tree. No object is read.
     pub fn null_kids(&self) -> Vec<(ObjId, usize)> {
         self.tree
             .null_kids
@@ -624,10 +624,10 @@ impl Document {
     /// inheritable attribute (`/MediaBox`, `/CropBox`, `/Rotate`, `/Resources`) written
     /// differently on their paths, each with the keys of those attributes (without the slash, in
     /// that order of `Resources`, `MediaBox`, `CropBox`, `Rotate`): the model reads such a page as
-    /// Ghostscript does (S1-134 D1), the standard gives it no value (S1-144 P1). The values are
-    /// compared as written: equal rectangles written differently differ. A page object that is not
-    /// there has no such attribute; one map for all, so a caller asks once per document. No object
-    /// is read.
+    /// Ghostscript does, the standard gives it no value. The values are compared as written: equal
+    /// rectangles written differently differ. A page object that is not there has no such
+    /// attribute; one map for all, so a caller asks once per document. No object is read.
+    ///
     pub fn repeated_differing(&self) -> BTreeMap<ObjId, Vec<&'static str>> {
         let mut out = BTreeMap::new();
         for record in self.tree.repeats.keys() {
@@ -652,11 +652,11 @@ impl Document {
     }
 
     /// Where the reference to object `id` leads past a reference chain, objects whose value is a
-    /// reference (ISO 32000-2 §7.3.10; S1-131 D1): [`Chain::End`] with the object at the chain's
-    /// end, `id` itself when its value is no reference, or [`Chain::Loop`] with the object the
-    /// chain comes back to, the object a walk from `id` meets a second time. Each chain is walked
-    /// once per document: the ends are remembered until the next edit. A read that fails on `id`
-    /// is its error; on a later link the chain ends there, and the read of that end fails.
+    /// reference (ISO 32000-2 §7.3.10): [`Chain::End`] with the object at the chain's end, `id`
+    /// itself when its value is no reference, or [`Chain::Loop`] with the object the chain comes
+    /// back to, the object a walk from `id` meets a second time. Each chain is walked once per
+    /// document: the ends are remembered until the next edit. A read that fails on `id` is its
+    /// error; on a later link the chain ends there, and the read of that end fails.
     pub fn follow(&self, id: ObjId) -> Result<Chain, Error> {
         let mut reader = self.reader();
         Ok(match reader.reach(id, false)? {
@@ -711,10 +711,10 @@ pub(crate) struct View {
 
 impl View {
     /// The catalog, `/Version`, trailer `/Info`, the type of `/OutputIntents` and the whole page
-    /// tree. The build memory and the `Limits::open_items` budget are for this build (brief S1-32,
-    /// R2); an overflow is a refusal, even if the reader that got the error swallowed it.
-    /// `gs_reading` — the document's ([`Document::gs_reading`]): the null `/Kids` items;
-    /// `gs_stop` — its stop variant ([`Document::open_gs_reading_stop`]).
+    /// tree. The build memory and the `Limits::open_items` budget are for this build; an overflow
+    /// is a refusal, even if the reader that got the error swallowed it. `gs_reading` — the
+    /// document's ([`Document::gs_reading`]): the null `/Kids` items; `gs_stop` — its stop variant
+    /// ([`Document::open_gs_reading_stop`]).
     pub(crate) fn build(
         store: &Store,
         limits: &Limits,
@@ -748,11 +748,11 @@ impl View {
         })
     }
 
-    /// The view rebuilt after an edit (S1-157, coordinator ruling (2)): an edit creates no skipped
-    /// `/Kids` item the reading only tolerates. Under the default reading, a skipped item of a node
-    /// beyond the number that node held in the view `before` the edit (a new node with one
-    /// included) refuses as the rebuild refused it before S1-157; the items read at open stay
-    /// readable and leave only by [`Document::drop_null_kids`].
+    /// The view rebuilt after an edit: an edit creates no skipped `/Kids` item the reading only
+    /// tolerates.
+    ///
+    ///
+    ///
     pub(crate) fn refuse_new_null_kids(&self, before: &Tree) -> Result<(), Error> {
         if self.tree.null_kids_refusals.is_empty() {
             return Ok(());
@@ -815,8 +815,8 @@ fn version(reader: &mut Reader<'_>, catalog: &Value) -> Result<Version, Error> {
     let header = file.header();
     let id = catalog.holder();
     let found = match reader.key(catalog, b"Version")? {
-        // S1-95, R7: a null value is the absent key (§7.3.7); a reference to a missing object is
-        // null (§7.3.10), the key absent with a warning.
+        // A null value is the absent key (§7.3.7); a reference to a missing object is null
+        // (§7.3.10), the key absent with a warning.
         Got::Absent => return Ok(header),
         Got::Found(value) if matches!(value.object(), Some(Object::Null)) => return Ok(header),
         Got::Missing(target) => {
@@ -868,9 +868,9 @@ fn parse_version(name: &[u8]) -> Option<Version> {
 }
 
 /// The trailer `/Info`: an indirect reference to a dictionary (Table 15). `null`, a reference to
-/// a null and a reference to a missing object — no document information (§7.3.7, §7.3.10; S1-95
-/// P2, D1). A direct dictionary and a non-dictionary — a refusal: Ghostscript complains on any
-/// run.
+/// a null and a reference to a missing object — no document information (§7.3.7, §7.3.10). A
+/// direct dictionary and a non-dictionary — a refusal: Ghostscript complains on any run.
+///
 fn info(reader: &mut Reader<'_>) -> Result<Option<Value>, Error> {
     let file = reader.file();
     // The place is the trailer section of the original if the trailer was not edited: for an edited
@@ -888,7 +888,7 @@ fn info(reader: &mut Reader<'_>) -> Result<Option<Value>, Error> {
     };
     let raw = file.trailer().get(b"Info");
     let id = match raw {
-        // S1-121 D6: under the stop variant a null `/Info` refuses (`info_n`).
+        // Under the stop variant a null `/Info` refuses (`info_n`).
         Some(Object::Null) if reader.gs_stop => {
             return Err(refuse(None, format!("trailer /Info is null{STOP}")));
         }
@@ -911,8 +911,8 @@ fn info(reader: &mut Reader<'_>) -> Result<Option<Value>, Error> {
         }
     };
     let Some(parsed) = reader.get(id)? else {
-        // S1-121 D6: a free entry does not stop (`info_m`); a number with no cross-reference
-        // entry is not measured and stops as the other keys.
+        // A free entry does not stop (`info_m`); a number with no cross-reference entry is
+        // not measured and stops as the other keys.
         if reader.stop_got(&Got::Missing(id), false) {
             return Err(refuse(
                 None,
@@ -940,13 +940,13 @@ fn info(reader: &mut Reader<'_>) -> Result<Option<Value>, Error> {
 }
 
 /// The catalog's `/OutputIntents` is an array (§14.11.5); the items are read by `output_intents`.
-/// Under the gs reading another kind is no output intents, with a `pdf.gs_repair` note (S1-192 O1).
+/// Under the gs reading another kind is no output intents, with a `pdf.gs_repair` note.
 fn output_intents_kind(reader: &mut Reader<'_>, catalog: &Value) -> Result<(), Error> {
     let file = reader.file();
     let id = Some(catalog.holder());
     match reader.key(catalog, b"OutputIntents")? {
         Got::Absent => Ok(()),
-        // S1-95, R7: null is the absent key; a missing object — absent with a warning.
+        // Null is the absent key; a missing object — absent with a warning.
         Got::Found(value) if matches!(value.object(), Some(Object::Null)) => Ok(()),
         Got::Missing(target) => {
             reader.warn(warning(
@@ -961,7 +961,7 @@ fn output_intents_kind(reader: &mut Reader<'_>, catalog: &Value) -> Result<(), E
             Ok(())
         }
         Got::Found(value) if matches!(value.object(), Some(Object::Array(_))) => Ok(()),
-        // S1-192 O1: under the gs reading no output intents, noted once, here.
+        // Under the gs reading no output intents, noted once, here.
         Got::Found(value) if intents::gs_reads(reader) => {
             reader.warn(warning(
                 file,

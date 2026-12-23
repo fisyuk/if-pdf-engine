@@ -1,5 +1,5 @@
-//! `gsref` — the stand for comparing with Ghostscript (brief S1-13); parsing and the run —
-//! `gsref::cli`.
+//! `gsref` — the stand for comparing with Ghostscript; parsing and the run — `gsref::cli`.
+//!
 //!
 //! Exit codes of `run` — by the worst result, checked in order: 1 — there is a 'divergence' or
 //! 'side refusal'; otherwise 7 — 'review'; 3 — 'no reference'; 4 — 'not ready'; 5 — 'gs bands'; 9 —

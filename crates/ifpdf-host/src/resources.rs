@@ -1,7 +1,7 @@
-//! The run resources (brief S1-36, R3): the threads and the page render memory limit, the machine
-//! default and the parse of a memory size. They are not in the engine options: the output does not
-//! depend on them, only the speed and the 'not enough memory' refusal. Beside them, the cancel flag
-//! of the run (brief S1-174).
+//! The run resources: the threads and the page render memory limit, the machine default and the
+//! parse of a memory size. They are not in the engine options: the output does not depend on them,
+//! only the speed and the 'not enough memory' refusal. Beside them, the cancel flag of the run.
+//!
 
 use crate::Cancel;
 
@@ -9,12 +9,12 @@ use crate::Cancel;
 pub const LIBRARY_MEMORY: u64 = 4 << 30;
 
 /// The share of the machine's physical memory in the operations default: ¾ (¼ for the system, cache
-/// and neighbours; 128 GiB → 96 GiB). Changed by a coordinator's decision (brief S1-36, R3).
+/// and neighbours; 128 GiB → 96 GiB).
 pub const MACHINE_SHARE: (u64, u64) = (3, 4);
 
-/// The upper bound of `threads` on CLI and MCP input (diff review of S1-36 part 2, C1): more —
-/// `resources.invalid` / `arguments.invalid` before the run. The library does not bound from above:
-/// writers compute the window with saturation.
+/// The upper bound of `threads` on CLI and MCP input: more — `resources.invalid` /
+/// `arguments.invalid` before the run. The library does not bound from above: writers compute the
+/// window with saturation.
 pub const MAX_THREADS: usize = 1024;
 
 /// Run resources: threads, the page render memory limit and the cancel flag.

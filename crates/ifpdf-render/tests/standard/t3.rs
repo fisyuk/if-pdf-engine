@@ -1,9 +1,9 @@
-//! Pages of the `t3.` rows (brief S1-263 P3-4): a `d1` Type 3 glyph is executed only for its
-//! shape, the union of its fills and image masks painted once with the show's fill (ISO 32000-2
-//! 9.6.4), here an axial shading pattern or a solid cyan (`t3_d1_*`, `pd_d1_*` of
-//! `docs/tasks/S1-263/method/p3_pages.py`). The glyph is 10 by 10 units, shown at 12 pt from
-//! (2, 2): the square of [`crate::SQUARE`]. The opaque pages hold no `/ExtGState`, so `Plates`
-//! draws without the compositor (the glyph not collected) and `Rgb` with it (collected).
+//! Pages of the `t3.` rows: a `d1` Type 3 glyph is executed only for its shape, the union of
+//! its fills and image masks painted once with the show's fill (ISO 32000-2 9.6.4), here an
+//! axial shading pattern or a solid cyan (`t3_d1_*`). The glyph is 10 by 10 units, shown at 12
+//! pt from (2, 2): the square of [`crate::SQUARE`]. The opaque pages hold no `/ExtGState`, so
+//! `Plates` draws without the compositor (the glyph not collected) and `Rgb` with it
+//! (collected).
 
 use crate::common::stream;
 use crate::{Objs, Page, page};
@@ -103,17 +103,17 @@ const FILL_TEXT: &[u8] = b"0 0 10 10 re f BT /H 8 Tf 2 1 Td (I) Tj ET";
 /// A text fill and stroke (`2 Tr`) of an `I` widened four times, its stem far wider than the line.
 const TEXT_FS: &[u8] = b"BT /H 8 Tf 2 Tr 0.1 w 4 0 0 1 0 1 Tm (I) Tj ET";
 
-/// The rows of brief S1-263 P4 step 1 (P4-1, P4-2, P4-4; measures `p4`, `p4d`): the paints of a
-/// `d1` glyph join its shape, painted with the show's fill. `t3.d1.sh_stroke`: a stroke with the
-/// pattern, as the ring it strokes (`t3.twin.sh_ring`); `t3.d1.sh_text`, `t3.d1.sh_text_stroke`:
-/// text filled, stroked (fill and stroke both the pattern, so the `d0` twin strokes with it) as
-/// the same glyph in `d0`; `t3.d1.sh_text_ca`: a fill and text inside it under `/ca 0.5`, its union
-/// the fill, so it equals `t3.twin.sh_square_ca` where the text joins the union (not painted at
-/// once); `t3.d1.sh_text_fs`: text filled and stroked (`2 Tr`, a stroke far thinner than the stem,
-/// so the fill part shows) as the same glyph in `d0`; `t3.d1.sh_op`: `sh` in the glyph, ignored
-/// (8.6.8); `t3.d1.text_stroke` (a cyan fill and a magenta stroke: the inner stroke takes the
-/// show's fill, measure `p4e`) and `t3.d1.text_stroke_ca` (`/ca 0.5 /CA 0.5`, collected on both
-/// targets): a text stroke as the same glyph in `d0` in solid cyan.
+/// The paints of a `d1` glyph join its shape, painted with the show's fill. `t3.d1.sh_stroke`: a
+/// stroke with the pattern, as the ring it strokes (`t3.twin.sh_ring`); `t3.d1.sh_text`,
+/// `t3.d1.sh_text_stroke`: text filled, stroked (fill and stroke both the pattern, so the `d0` twin
+/// strokes with it) as the same glyph in `d0`; `t3.d1.sh_text_ca`: a fill and text inside it under
+/// `/ca 0.5`, its union the fill, so it equals `t3.twin.sh_square_ca` where the text joins the
+/// union (not painted at once); `t3.d1.sh_text_fs`: text filled and stroked (`2 Tr`, a stroke far
+/// thinner than the stem, so the fill part shows) as the same glyph in `d0`; `t3.d1.sh_op`: `sh` in
+/// the glyph, ignored (8.6.8); `t3.d1.text_stroke` (a cyan fill and a magenta stroke: the inner
+/// stroke takes the show's fill, measure `p4e`) and `t3.d1.text_stroke_ca` (`/ca 0.5 /CA 0.5`,
+/// collected on both targets): a text stroke as the same glyph in `d0` in solid cyan.
+///
 pub fn paints() -> Vec<Page> {
     let shade = "/Pattern cs /P scn";
     let both = "/Pattern cs /P scn /Pattern CS /P SCN";
@@ -161,11 +161,11 @@ pub fn paints() -> Vec<Page> {
     ]
 }
 
-/// The rows of brief S1-263 P4 step 2 (P4-3; measure `p4`): transparency inside a `d1` glyph is
-/// ignored (ISO 32000-2 9.6.4). `t3.d1.group`: a form whose `/Group` is a transparency group, as
-/// the same form without `/Group` (`t3.twin.group`) with the `pdf.by_standard` note;
-/// `t3.d1.smask`: a luminosity soft mask of a gray 0.5 group set by `gs`, as the glyph without it
-/// (`t3.twin.smask`). Solid cyan.
+/// Transparency inside a `d1` glyph is ignored (ISO 32000-2 9.6.4). `t3.d1.group`: a form whose
+/// `/Group` is a transparency group, as the same form without `/Group` (`t3.twin.group`) with the
+/// `pdf.by_standard` note; `t3.d1.smask`: a luminosity soft mask of a gray 0.5 group set by `gs`,
+/// as the glyph without it (`t3.twin.smask`). Solid cyan.
+///
 pub fn transparency() -> Vec<Page> {
     let cyan = "1 0 0 0 k 1 0 0 0 K";
     let form = |group: &str| {
@@ -199,12 +199,12 @@ pub fn transparency() -> Vec<Page> {
     ]
 }
 
-/// The rows of brief S1-263 P5 step 2 (P5-2; measure `p4` `t3_d0_parts_sm`): at `/TK false` each
-/// glyph is one elementary object (ISO 32000-2 9.3.8), so two overlapping fills of a `d0` glyph
-/// shown under a luminosity soft mask (a gray 0.5 group) compose as one object, as the one-square
-/// glyph (`t3.twin.parts_one`): the overlap masked once. `t3.d0.parts_own` (the coordinator's
-/// ruling on the P5 step 3 stop): the same two fills under a mask the glyph sets itself, no mask
-/// at the show, as the one-square glyph under it (`t3.twin.parts_own_one`). Solid cyan.
+/// At `/TK false` each glyph is one elementary object (ISO 32000-2 9.3.8), so two overlapping
+/// fills of a `d0` glyph shown under a luminosity soft mask (a gray 0.5 group) compose as one
+/// object, as the one-square glyph (`t3.twin.parts_one`): the overlap masked once.
+/// `t3.d0.parts_own`: the same two fills under a mask the glyph sets itself, no mask at the show,
+/// as the one-square glyph under it (`t3.twin.parts_own_one`). Solid cyan.
+///
 pub fn parts() -> Vec<Page> {
     let cyan = "1 0 0 0 k";
     let mask = || {
@@ -252,10 +252,10 @@ fn even_mask(gray: &str) -> Vec<u8> {
     )
 }
 
-/// The twin of a glyph by the decision "Type 3 glyph as one object" (brief S1-280 P3, M2): the
-/// glyph's paints `proc` in a form at the glyph's place (the glyph space of [`shown_with`]) whose
-/// group is non-isolated and knockout (`/K true`), its `/ExtGState` entries `ext` set inside the
-/// form, painted at alpha 1, Normal and no mask; the objects `extra` first (numbered from 5).
+/// The twin of a glyph by the decision "Type 3 glyph as one object": the glyph's paints `proc` in
+/// a form at the glyph's place (the glyph space of [`shown_with`]) whose group is non-isolated
+/// and knockout (`/K true`), its `/ExtGState` entries `ext` set inside the form, painted at alpha
+/// 1, Normal and no mask; the objects `extra` first (numbered from 5).
 fn knockout_twin(cell: &str, proc: &[u8], ext: &str, extra: Vec<Vec<u8>>, paint: &str) -> Page {
     let mut objs = Objs::default();
     for object in extra {
@@ -277,12 +277,12 @@ fn knockout_twin(cell: &str, proc: &[u8], ext: &str, extra: Vec<Vec<u8>>, paint:
     )
 }
 
-/// The rows of brief S1-280 P3 M2 (D3; ISO 32000-2 9.3.8, 11.4.6, 11.6.5.1): a `d0` glyph shown
-/// at `/TK false` and `/ca 0.5` under a uniform luminosity mask of 0.5 paints the left fill, sets
-/// its own uniform mask of 0.8 and paints the right fill, the two overlapping. The glyph is one
-/// object: its paints form a knockout group, each under the mask of its own state, so it equals
-/// the form twin (`t3.twin.mask.own`). It catches the second fill left out, the overlap
-/// composited twice (darker) and the show's mask applied over the glyph's own. Solid cyan.
+/// A `d0` glyph shown at `/TK false` and `/ca 0.5` under a uniform luminosity mask of 0.5 paints
+/// the left fill, sets its own uniform mask of 0.8 and paints the right fill, the two
+/// overlapping. The glyph is one object: its paints form a knockout group, each under the mask of
+/// its own state, so it equals the form twin (`t3.twin.mask.own`). It catches the second fill
+/// left out, the overlap composited twice (darker) and the show's mask applied over the glyph's
+/// own. Solid cyan.
 pub fn masks() -> Vec<Page> {
     let cyan = "1 0 0 0 k";
     let proc: &[u8] = b"0 0 6 10 re f /M gs 4 0 6 10 re f";

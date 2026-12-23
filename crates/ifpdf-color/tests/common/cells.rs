@@ -1,6 +1,6 @@
-//! A cell of `research/23` §10 without a raster: the case resources, the interpreter run, every
-//! painting is turned into the colour of one pixel (the painted planes — the new value, the others
-//! — the previous one).
+//
+//
+//
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -105,7 +105,7 @@ pub fn resources() -> (String, BTreeMap<u32, Vec<u8>>) {
         40,
         b"<</FunctionType 2 /Domain [0 1] /C0 [100 0 0] /C1 [0 0 0] /N 1>>".to_vec(),
     );
-    // Equivalents (Z1, Z2 of brief S1-16).
+    // Equivalents.
     objects.insert(
         41,
         exponential("0 0 0 0", "0.123 0.456 0.789 0.333", "/N 1"),
@@ -119,7 +119,7 @@ pub fn resources() -> (String, BTreeMap<u32, Vec<u8>>) {
         ),
     );
     objects.insert(44, exponential("0 0 0 0", "0 0 0.9 0", "/N 1"));
-    // The DeviceGray alternate of an equivalent (interim diff review of S1-15, item 3).
+    // The DeviceGray alternate of an equivalent.
     objects.insert(45, exponential("1", "0.5", "/N 1"));
     objects.insert(46, exponential("1", "0", "/N 1"));
 
@@ -265,8 +265,8 @@ pub struct Cell {
     pub mismatches: Vec<String>,
     pub notes: Notes,
     pub outcome: Outcome,
-    /// The colour conversion work after the pass (the count of the S1-50 kinds — per event:
-    /// painting and equivalent).
+    /// The colour conversion work after the pass.
+    ///
     pub spent: ifpdf_color::Spent,
 }
 
@@ -393,8 +393,8 @@ impl Sink for Recorder<'_, '_> {
     }
 
     fn paint(&mut self, paint: &Paint<'_>) -> Flow {
-        // A painting is a colour event, as with the render device (brief S1-50, 'The count — per
-        // colour event').
+        // A painting is a colour event, as with the render device.
+        //
         self.converter.event();
         if let PaintKind::Path { fill, stroke, .. } = paint.kind {
             if fill.is_some() {
@@ -414,12 +414,12 @@ pub fn bytes(content: &str) -> Vec<u8> {
     file(content.as_bytes(), &resources, &objects)
 }
 
-/// The names (a) of S1-50 Ts5a (empty, `N`, `No`, `Non`): in the §10 resources and in the tests on
-/// them they are a means of the alternate path (`/SE`, `/XN`, `/XG`, `/NNN`, `/FT*`, `/XL`). By the
-/// standard they are colourants with their own plate, in gs — the alternate; so the harness treats
-/// them as a colourant that is not on the device (`unavailable` via [`ifpdf_color::planes_status`],
-/// S1-43 R10, §8.6.6.4): the numbers of the rows are as before. Where the name is the subject of
-/// the row (N05, P01) — [`cell_own`].
+/// In the §10 resources and in the tests on them they are a means of the alternate path (`/SE`,
+/// `/XN`, `/XG`, `/NNN`, `/FT*`, `/XL`). By the standard they are colourants with their own plate,
+/// in gs — the alternate; so the harness treats them as a colourant that is not on the device
+/// (`unavailable` via [`ifpdf_color::planes_status`], §8.6.6.4): the numbers of the rows are as
+/// before. Where the name is the subject of the row (N05, P01) — [`cell_own`].
+///
 pub const MEANS: [&[u8]; 4] = [b"", b"N", b"No", b"Non"];
 
 /// A cell: the content `content` on the §10 resources.
@@ -541,11 +541,11 @@ fn cell_then<T>(
 }
 
 /// Parameters: profiles, 'draft', reading. The cells are compared with gs, so black point
-/// compensation is switched on explicitly, as in gs (S1-50, part 1, (b)): a change of the `bpc`
-/// default does not touch the expectations.
+/// compensation is switched on explicitly, as in gs: a change of the `bpc` default does not
+/// touch the expectations.
 ///
-/// The same parameters with the gs rule of kind Ts1 (`gray_curve`, brief S1-50, part 1): the K
-/// curve by the intent, the link of the 'first event', ICCBased with `gray` bytes as DeviceGray.
+/// The same parameters with the gs rule of kind Ts1 (`gray_curve`): the K curve by the intent,
+/// the link of the 'first event', ICCBased with `gray` bytes as DeviceGray.
 pub fn gray_curve(options: Options) -> Options {
     Options {
         color_gs: options.color_gs.with(ifpdf_color::ColorKind::Gray),

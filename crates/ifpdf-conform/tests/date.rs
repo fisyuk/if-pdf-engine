@@ -1,4 +1,4 @@
-//! Dates (brief S1-53, P1a, 'Checks', T31, T42).
+//! Dates.
 use ifpdf_conform::date::{CODE, Date, after_data};
 use ifpdf_cos::testing::{document, page, paint, stream_object};
 use ifpdf_model::{Bytes, Dict, Document, Limits, Name, Object, Put};

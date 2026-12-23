@@ -1,6 +1,6 @@
-//! External readers of an edited document (brief S1-26, A3): `pdfinfo -box` — boxes and rotation,
-//! Ghostscript `pgmraw -r72` — the raster sizes of the pages with rotation taken into account.
-//! Skipped if there is no `/opt/homebrew/bin/pdfinfo` or `gs`. External programs — one at a time.
+//! External readers of an edited document: `pdfinfo -box` — boxes and rotation, Ghostscript
+//! `pgmraw -r72` — the raster sizes of the pages with rotation taken into account. Skipped if
+//! there is no `/opt/homebrew/bin/pdfinfo` or `gs`. External programs — one at a time.
 mod common;
 
 use std::path::{Path, PathBuf};

@@ -1,10 +1,10 @@
-//! A2 and A3 of brief S1-36 on files. The baseline — a render with one band, one thread, one pass
-//! (`render`); compared are the plate samples (a hash by rows), the names, the equivalents, the
-//! warnings, the complaints, `Spent` (except `memory`) and the errors (`pixels`/`memory` — the kind
-//! and the limit, R4).
+//! The baseline — a render with one band, one thread, one pass (`render`); compared are the plate
+//! samples (a hash by rows), the names, the equivalents, the warnings, the complaints, `Spent`
+//! (except `memory`) and the errors (`pixels`/`memory` — the kind and the limit, R4).
 //!
-//! - `S136_SET=corpus` — all pages of the files of `corpus-private/s112/stand_list.txt` of the main
-//!   copy: a random band height per page, all threads (A2).
+//!
+//!
+//!
 //! - `S136_SET=prod` — `prod-1…3`, `b2`, `b3`, `b4`: a random height; T = 1 in memory, 2 passes at
 //!   T = 4 and 5 passes at all threads (A2). With `S136_A3=1` — instead of them the passes by the
 //!   memory plan (`S136_A3_GIB`, default 4 and 16 GiB) at T = 1 and all, and 3 repeats at a smaller
@@ -14,24 +14,24 @@
 //! `S136_MEMORY_GIB` — the baseline limit (28). A refusal by the work limit by passes when the
 //! baseline is `Ok` — a repeat with limits × 64 (as `common::render`). The labels are `bN-NN`,
 //! `prod-N`, for the corpus — 12 characters of the file's sha256 and the page number. Files of the
-//! list that are not on disk — a skip counted in the total, not a divergence (the coordinator's
-//! decision, part 3, A2 on the corpus, item 2).
+//! list that are not on disk — a skip counted in the total, not a divergence.
+//!
 //!
 //! On a page refusal the whole error (code, text, limit, `need`) and `Spent` without `memory` and
 //! `pixels` are compared: `pixels` is the additive counter B, at the moment of the refusal it
 //! depends on how much painting managed to pass, and is compared only by the kind and the limit of
-//! the refusal (R4, extended to any refusal — the coordinator's decision, part 3, A2 on the corpus,
-//! item 1). `S136_ONLY` — only the pages `label:number` (comma-separated); `S136_REFUSALS=1` — on
-//! the pages where the baseline refuses, instead of the set variants 3 repeats × T = 1 and all × a
-//! band by the plan (0) and a random one, in memory: the error is the same as the baseline's.
+//! the refusal. `S136_ONLY` — only the pages `label:number` (comma-separated); `S136_REFUSALS=1` —
+//! on the pages where the baseline refuses, instead of the set variants 3 repeats × T = 1 and all ×
+//! a band by the plan (0) and a random one, in memory: the error is the same as the baseline's.
 //!
-//! `S136_WINDOW=1` (K1, K2 of brief S1-177 P1) — instead of the set variants one window run per
-//! page: `render` in memory, a random band height, all threads. The window comes from the seeded
-//! generator: size 1 to W + 64 by 1 to H + 64, origin −32 to W by −32 to H; on every other page
-//! it crosses an edge, on the others it lies inside the page. Compared: the baseline's samples
-//! cropped to the window, 0 outside the page, hashed by rows; the names, equivalents, warnings and
-//! complaints; a refusal of the window run. Size and `Spent` are not compared. A page the
-//! baseline refuses is counted, not compared.
+//!
+//! `S136_WINDOW=1` — instead of the set variants one window run per page: `render` in memory, a
+//! random band height, all threads. The window comes from the seeded generator: size 1 to W + 64
+//! by 1 to H + 64, origin −32 to W by −32 to H; on every other page it crosses an edge, on the
+//! others it lies inside the page. Compared: the baseline's samples cropped to the window, 0
+//! outside the page, hashed by rows; the names, equivalents, warnings and complaints; a refusal of
+//! the window run. Size and `Spent` are not compared. A page the baseline refuses is counted, not
+//! compared.
 //!
 //! ```sh
 //! S136_SET=prod S136_DPI=72,300 cargo test --release -p ifpdf-render --test bands_files \

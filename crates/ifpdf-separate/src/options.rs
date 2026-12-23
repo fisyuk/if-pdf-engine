@@ -1,9 +1,9 @@
-//! The separation API options (brief S1-46, R3) and their check. The defaults are a project
-//! decision (brief S1-16, R3): all pages, 300 ppi (a plate of the print size), MediaBox, 8 bit,
-//! lossless TIFF (as gs `tiffsep`), JPEG 90, composite, prefix `p`, print annotations, no 'draft'.
+//! The separation API options and their check. The defaults are a project decision: all pages, 300
+//! ppi (a plate of the print size), MediaBox, 8 bit, lossless TIFF (as gs `tiffsep`), JPEG 90,
+//! composite, prefix `p`, print annotations, no 'draft'.
 
 use ifpdf_host::check_output_name;
-use ifpdf_model::BoxKind;
+use ifpdf_model::{BoxKind, ObjId};
 pub use ifpdf_render::Media;
 
 use crate::downscale::DOWNSCALE_MAX;
@@ -16,16 +16,16 @@ pub enum Format {
     Tiff,
     Png,
     Jpeg,
-    /// PSD CMYK (`psdcmyk`, `psdcmyk16`; brief S1-78, P1, item 2): the plates of a page are the
-    /// channels of one file `FileNames::composite(page, "psd")`: C, M, Y, K, then the spot inks in
-    /// ascending order of the name bytes. Only `plates: true`, `composite: false`, `compression:
-    /// None`; `icc` is resource 1039. The limits of the format description (sides up to 30 000, up
-    /// to 52 spot inks, a name up to 255 bytes) are `separate.size` by the census before the first
-    /// raster.
+    /// PSD CMYK (`psdcmyk`, `psdcmyk16`): the plates of a page are the channels of one file
+    /// `FileNames::composite(page, "psd")`: C, M, Y, K, then the spot inks in ascending order of
+    /// the name bytes. Only `plates: true`, `composite: false`, `compression: None`; `icc` is
+    /// resource 1039. The limits of the format description (sides up to 30 000, up to 52 spot
+    /// inks, a name up to 255 bytes) are `separate.size` by the census before the first raster.
+    ///
     Psd,
 }
 
-/// The compression of the TIFF files, plates and composite (brief S1-47, P3: `-sCompression`).
+/// The compression of the TIFF files, plates and composite.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Compression {
     /// LZW is the default, as in gs `tiffsep`.
@@ -33,15 +33,15 @@ pub enum Compression {
     None,
 }
 
-/// The composite format (brief S1-47, P3).
+/// The composite format.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CompositeFormat {
     /// TIFF CMYK 8 bits with the compression [`Options::compression`].
     Tiff,
     /// PAM CMYK 8 bits (`pamcmyk32`).
     Pam,
-    /// JPEG CMYK 8 bits (`jpegcmyk`; brief S1-78, P1, item 4): 255 − ink, quality
-    /// [`Options::quality`], `icc` in APP2 markers; a side up to 65 500.
+    /// JPEG CMYK 8 bits (`jpegcmyk`): 255 − ink, quality [`Options::quality`],
+    /// `icc` in APP2 markers; a side up to 65 500.
     Jpeg,
 }
 
@@ -64,23 +64,23 @@ pub struct Options {
     /// The resolution on both axes, 1…65 535. Separation takes the resolution only from
     /// [`Options::axes`]: with `resolution` this field has no effect.
     pub ppi: u32,
-    /// The resolution per axis (rx, ry), fractional (brief S1-78 P2a, item 1): each axis in 1…65
-    /// 535, otherwise `separate.ticket`; none by default, meaning `ppi` on both axes.
+    /// The resolution per axis (rx, ry), fractional: each axis in 1…65 535, otherwise
+    /// `separate.ticket`; none by default, meaning `ppi` on both axes.
     pub resolution: Option<[f64; 2]>,
-    /// The canvas (brief S1-78 P2a, item 2): [`Media::Page`] by default, so the raster equals the
-    /// page box. An invalid canvas is `render.options` of the render.
+    /// The canvas: [`Media::Page`] by default, so the raster equals the page box. An invalid
+    /// canvas is `render.options` of the render.
     pub media: Media,
     /// The page box.
     pub page_box: BoxKind,
     pub bits: Bits,
     pub format: Format,
-    /// The JPEG quality 1…100: the `Format::Jpeg` plates and the `CompositeFormat::Jpeg` composite
-    /// (brief S1-78, P1); other formats do not read it.
+    /// The JPEG quality 1…100: the `Format::Jpeg` plates and the `CompositeFormat::Jpeg`
+    /// composite; other formats do not read it.
     pub quality: u8,
     /// The CMYK composite `<P><N>.tif` (TIFF 8 bits). At 16 bits it is only without plates and in
-    /// TIFF: the process plates of 16 bits interleaved, the value is ink (`tiff64nc`, brief S1-78,
-    /// P1, item 3); a spot ink on the page (not in `unavailable`) is `separate.ticket` by the
-    /// census.
+    /// TIFF: the process plates of 16 bits interleaved, the value is ink (`tiff64nc`); a spot ink
+    /// on the page (not in `unavailable`) is `separate.ticket` by the census.
+    ///
     pub composite: bool,
     /// The beginning of the file names, 1…64 bytes.
     pub prefix: String,
@@ -89,71 +89,76 @@ pub struct Options {
     /// 'Draft': what is not ready is skipped with a list instead of a refusal.
     pub draft: bool,
     /// The appearances a viewer makes for a print annotation without `/AP`
-    /// (`ifpdf_render::Options::viewer_appearances`; brief S1-109 P2): the border of a `Link` is
-    /// drawn. `true` by default; `false` keeps such a page `annotation_synth`, which the 'draft'
-    /// skips.
+    /// (`ifpdf_render::Options::viewer_appearances`): the border of a `Link` is drawn. `true` by
+    /// default; `false` keeps such a page `annotation_synth`, which the 'draft' skips.
+    ///
     pub viewer_appearances: bool,
-    /// Black point compensation of ICC conversions (brief S1-50, the coordinator's decision (v)):
-    /// passed to the render unchanged; the default is as in `ifpdf_render::Options`.
+    /// Black point compensation of ICC conversions: passed to the render unchanged; the default
+    /// is as in `ifpdf_render::Options`.
     pub bpc: bool,
-    /// 'Keep black' (brief S1-54 Ch1a; `ifpdf_render::Options::keep_black`): passed to the render
-    /// unchanged, like `bpc`; off by default.
+    /// 'Keep black' (`ifpdf_render::Options::keep_black`): passed to the render unchanged, like
+    /// `bpc`; off by default.
     pub keep_black: ifpdf_render::KeepBlack,
-    /// The inks that are not on the device (brief S1-47, P3; `ifpdf_render::Options::unavailable`):
-    /// there is no plate, and the ink is drawn through its alternate. Empty (the default) means the
-    /// output is unchanged.
+    /// The inks that are not on the device (`ifpdf_render::Options::unavailable`): there is no
+    /// plate, and the ink is drawn through its alternate. Empty (the default) means the output is
+    /// unchanged.
     pub unavailable: Vec<Vec<u8>>,
-    /// The colour conversion profiles (brief S1-47, P3): the default is the built-in ones, as for
-    /// the render.
+    /// The colour conversion profiles: the default is the built-in ones, as for the render.
+    ///
     pub profiles: ifpdf_render::Profiles,
-    /// The TIFF compression of plates and composite (brief S1-47, P3): the default is LZW, the
-    /// output is unchanged.
+    /// The TIFF compression of plates and composite: the default is LZW, the output is
+    /// unchanged.
     pub compression: Compression,
-    /// The plate files are written (the default); if not, only the composite (brief S1-47, P3).
-    /// It also picks the glyph raster under the transparency compositor (S1-120 D1,
-    /// `ifpdf_render::Options::glyph_bitmap_in_compositor` = `!plates`): with plate files the
-    /// glyph-path fill of the separation devices (`tiffsep`, `tiffsep1`, `psdcmyk`, `psdcmyk16`),
-    /// without them the bitmap of the CMYK composite devices (`tiff32nc`, `pamcmyk32`, …). A
-    /// separation output written without plate files (`-dNoSeparationFiles`, refused today) must
-    /// keep the glyph-path fill, so it cannot reach the render as `plates: false` alone. Without
-    /// plate files at 8 bits it also turns on the composite contone samples (S1-166 P1, D1,
-    /// `ifpdf_render::Options::contone_samples` = `!plates` at 8 bits).
+    /// The plate files are written (the default); if not, only the composite. It also picks the
+    /// glyph raster under the transparency compositor: with plate files the glyph-path fill of
+    /// the separation devices (`tiffsep`, `tiffsep1`, `psdcmyk`, `psdcmyk16`), without them the
+    /// bitmap of the CMYK composite devices (`tiff32nc`, `pamcmyk32`, …). A separation output
+    /// written without plate files (`-dNoSeparationFiles`, refused today) must keep the
+    /// glyph-path fill, so it cannot reach the render as `plates: false` alone. Without plate
+    /// files at 8 bits it also turns on the composite contone samples.
+    ///
+    ///
     pub plates: bool,
-    /// The composite format: TIFF (the default), PAM or JPEG CMYK (`jpegcmyk`, brief S1-78, P1).
+    /// The composite format: TIFF (the default), PAM or JPEG CMYK (`jpegcmyk`).
     pub composite_format: CompositeFormat,
-    /// The output profile `profiles` goes as an ICC tag in a TIFF composite (`tiff32nc`, brief
-    /// S1-47, P3), in APP2 markers in a JPEG composite and as resource 1039 in PSD (brief S1-78,
-    /// P1); the default is none.
+    /// The output profile `profiles` goes as an ICC tag in a TIFF composite (`tiff32nc`), in
+    /// APP2 markers in a JPEG composite and as resource 1039 in PSD; the default is none.
+    ///
     pub icc: bool,
-    /// Downscale factor N, 1…8 (brief S1-78 P2b, decision 2; `-dDownScaleFactor`): the page renders
-    /// as without it, W × H, and every file gets ⌊W/N⌋ × ⌊H/N⌋, each pixel the mean of an N × N
-    /// render block (`downscale.rs`). Also rx/N ≥ 1 and ry/N ≥ 1, else `separate.ticket`. 1 (the
-    /// default): output as without it.
+    /// Downscale factor N, 1…8 (`-dDownScaleFactor`): the page renders as without it, W × H, and
+    /// every file gets ⌊W/N⌋ × ⌊H/N⌋, each pixel the mean of an N × N render block
+    /// (`downscale.rs`). Also rx/N ≥ 1 and ry/N ≥ 1, else `separate.ticket`. 1 (the default):
+    /// output as without it.
     pub downscale: u32,
-    /// Printer's keys (brief S1-78-P3, item 9; `ifpdf_render::Options::keys`): passed to the
-    /// render and to the census of the pages unchanged. The default — output as without
-    /// them.
+    /// Printer's keys (`ifpdf_render::Options::keys`): passed to the render and to the
+    /// census of the pages unchanged. The default — output as without them.
+    ///
     pub keys: ifpdf_render::Keys,
-    /// Device link profile (brief S1-78-P3, item 7; `-sDeviceLinkProfile`), a printer's option:
-    /// the bytes of an ICC profile of class `link`, CMYK → CMYK, else `separate.ticket`.
-    /// The page renders as without it; then every pixel of the process plates goes through
-    /// the link (`link.rs`), before the downscale; spot plates do not change, a pixel with
-    /// no process ink stays without ink. `None` (the default) — output as without it.
+    /// Device link profile (`-sDeviceLinkProfile`), a printer's option: the bytes of an ICC
+    /// profile of class `link`, CMYK → CMYK, else `separate.ticket`. The page renders as
+    /// without it; then every pixel of the process plates goes through the link (`link.rs`),
+    /// before the downscale; spot plates do not change, a pixel with no process ink stays
+    /// without ink. `None` (the default) — output as without it.
     pub device_link: Option<std::sync::Arc<[u8]>>,
-    /// 1-bit output (brief S1-78 P5b): screened plates (`tiffsep1`) or the diffused composite
-    /// (`tiffscaled4`), [`OneBit`]. 8-bit TIFF only. `None` (the default) — output as without
-    /// it.
+    /// 1-bit output: screened plates (`tiffsep1`) or the diffused composite (`tiffscaled4`),
+    /// [`OneBit`]. 8-bit TIFF only. `None` (the default) — output as without it.
+    ///
     pub onebit: Option<OneBit>,
-    /// A window of the page raster ([`ifpdf_render::Window`]; brief S1-177 P1, W3): every plate
-    /// file and the composite are the window's size. `None` (the default) — the whole page.
+    /// A window of the page raster ([`ifpdf_render::Window`]): every plate file and the
+    /// composite are the window's size. `None` (the default) — the whole page.
     pub window: Option<ifpdf_render::Window>,
     /// The page moved on the medium by (tx, ty) pt after `/Rotate`, x to the right and y up
-    /// ([`ifpdf_render::Options::translate`]; brief S1-177 P2, W7): the files keep the size of
-    /// [`Options::media`]. `None` (the default) — the page in place.
+    /// ([`ifpdf_render::Options::translate`]): the files keep the size of [`Options::media`].
+    /// `None` (the default) — the page in place.
     pub translate: Option<[f64; 2]>,
-    /// Which filter the images go through ([`ifpdf_render::Options::image_filter`]; brief S1-240):
-    /// passed to the render unchanged. The default — as the file asks.
+    /// Which filter the images go through ([`ifpdf_render::Options::image_filter`]): passed to the
+    /// render unchanged. The default — as the file asks.
     pub image_filter: ifpdf_render::ImageFilter,
+    /// The places (stream, byte offset) of operands that page content leaves at its end, before an
+    /// operator the caller appended: the `pdf.content` line on them as extra operands of that
+    /// operator is no fault of the file and is left out. Empty (the default) — every line.
+    ///
+    pub leftover: std::collections::BTreeSet<(ObjId, usize)>,
 }
 
 impl Default for Options {
@@ -184,6 +189,7 @@ impl Default for Options {
             keys: ifpdf_render::Keys::default(),
             device_link: None,
             onebit: None,
+            leftover: std::collections::BTreeSet::new(),
             window: None,
             translate: None,
             image_filter: ifpdf_render::ImageFilter::default(),
@@ -229,8 +235,8 @@ impl Options {
                 "downscale {n}: resolution {rx} × {ry} divided by {n} is below 1"
             )));
         }
-        // Brief S1-177 P1, W3: a window equals the crop of its page; the downscale means blocks
-        // and error diffusion carries error from pixels outside the window, so neither can.
+        // A window equals the crop of its page; the downscale means blocks and error diffusion
+        // carries error from pixels outside the window, so neither can.
         if let Some(window) = &self.window {
             if n > 1 {
                 return Err(options_error(format!(

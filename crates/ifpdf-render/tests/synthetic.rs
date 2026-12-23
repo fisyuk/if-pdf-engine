@@ -1,8 +1,8 @@
-//! A3: synthetics with gs (brief S1-14). The hashes of the reference planes are in
-//! `tests/synthetic.tsv`: a row per case × device × resolution: name, device, ppi, sha256 of the
-//! input, size, the hash of the plane set (sha256 of the `gsref::plane_hash` of the planes in the
-//! order C, M, Y, K, then the spot colourants in the `tiffsep` order) or an expectation
-//! (`not_ready`, `relation`).
+//! A3: synthetics with gs. The hashes of the reference planes are in `tests/synthetic.tsv`: a row
+//! per case × device × resolution: name, device, ppi, sha256 of the input, size, the hash of the
+//! plane set (sha256 of the `gsref::plane_hash` of the planes in the order C, M, Y, K, then the
+//! spot colourants in the `tiffsep` order) or an expectation (`not_ready`, `relation`).
+//!
 //!
 //! - `hashes`: everywhere, without gs: the own render against the file.
 //! - `with_gs`: on macOS: the gs reference (the cache of the main copy or `PDFE_GSREF_CACHE`)
@@ -11,13 +11,13 @@
 //!   `PDFE_GSREF_SKIP=1` is an explicit skip.
 //! - Regenerating the file is only from the gs references: `PDFE_RENDER_REGEN=1 cargo test -p
 //!   ifpdf-render --test synthetic`.
-//! - The reviewer's seed for the family Z: `PDFE_RENDER_SEED=<n>`: its cases are compared with gs
-//!   without the file.
+//! - `PDFE_RENDER_SEED=<n>`: its cases are compared with gs without the file.
+//!
 //!
 //! Catches: a raster of the own render ≠ gs on the synthetic families (paint, colour, clip, far
-//! coordinates); axes: resolution 72–300 and each case's own ppi — scale and the 2²³ px limit
-//! (C01–C05 at 72–300, C02 and C03 also at 600, S1-81-P7); `psdcmyk16` — 16-bit samples of colour families H, K, the `KIND_ROWS`
-//! cases and one case per other family (S1-81-P6).
+//! coordinates); axes: resolution 72–300 and each case's own ppi — scale and the 2²³ px limit;
+//! `psdcmyk16` — 16-bit samples of colour families H, K, the `KIND_ROWS` cases and one case per
+//! other family.
 
 #[path = "synthetic/cases.rs"]
 mod cases;
@@ -84,13 +84,13 @@ impl Job<'_> {
         let mut o = common::gs_options(self.ppi);
         o.bits = self.device.bits();
         o.page_box = self.case.page_box;
-        // The names (a) in the set are only a tool (`XG`, S1-50 Ts5a).
+        // The names (a) in the set are only a tool (`XG`).
         o.unavailable = common::names_means();
         o
     }
 
-    /// The reference recipe with the profiles `crates/ifpdf-color/profiles/gsref.txt` (brief S1-15,
-    /// R13): the hashes of the S1-14 synthetics are the same as with the gs profiles.
+    //
+    //
     fn recipe(&self) -> gsref::Recipe {
         let mut r = gsref::Recipe::new(self.device.gsref(), self.ppi);
         r.profiles = Some(Set::Gsref.recipe());
@@ -114,20 +114,20 @@ fn family(name: &str) -> &str {
     &name[..end]
 }
 
-/// Colour families: 16-bit rows matter only for colour conversion (audit A, S1-81-P5).
+/// Colour families: 16-bit rows matter only for colour conversion (audit A).
 const COLOUR_FAMILIES: [&str; 2] = ["H", "К"];
 
-/// The far-coordinate cases kept at 600 ppi (S1-81-P7, decision 1): under the guard-clip rollback
-/// of S1-81-P6 only `C02-far` and `C03-far` turned red; C01, C05 and their `-far` rows never did.
+//
+//
 const FAR_AT_600: [&str; 2] = ["C02", "C03"];
 
-/// Whether a job runs (S1-81-P6, audit A: a high resolution or 16 bits catch a defect only
-/// where the code reads the scale beyond the matrix, or converts colour; a job's cost is
-/// mostly fixed, so the cut drops whole jobs). 600 ppi: the case's own resolution (`own21`,
-/// or its only one), the far-coordinate cases of [`FAR_AT_600`] (`far21`: they cross the 2²³ px
-/// limit by resolution) and the [`KIND_ROWS`] cases. `psdcmyk16`: the colour families
-/// ([`COLOUR_FAMILIES`]), the [`KIND_ROWS`] cases and the first case of every other family at
-/// 72 ppi (`first`).
+/// Whether a job runs (a high resolution or 16 bits catch a defect only where the code reads
+/// the scale beyond the matrix, or converts colour; a job's cost is mostly fixed, so the cut
+/// drops whole jobs). 600 ppi: the case's own resolution (`own21`, or its only one), the
+/// far-coordinate cases of [`FAR_AT_600`] (`far21`: they cross the 2²³ px limit by resolution)
+/// and the [`KIND_ROWS`] cases. `psdcmyk16`: the colour families ([`COLOUR_FAMILIES`]), the
+/// [`KIND_ROWS`] cases and the first case of every other family at 72 ppi (`first`).
+///
 fn kept(case: &Case, device: Device, ppi: u32, first: bool) -> bool {
     let kind = KIND_ROWS.iter().any(|row| row.case == case.name);
     let resolution = ppi != 600
@@ -201,7 +201,7 @@ fn rendered(pdf: &[u8], options: &Options) -> Result<ifpdf_render::Rendered, Err
 }
 
 /// [`rendered`] reduced to what the checks take, once per process for an input and options
-/// (S1-81-P6, pattern 1: `hashes` and `with_gs` share it).
+/// (`hashes` and `with_gs` share it).
 fn own(pdf: &[u8], options: &Options) -> Result<common::shared::Seen, Error> {
     common::shared::seen(pdf, options, rendered)
 }
@@ -213,8 +213,8 @@ static GS: Mutex<()> = Mutex::new(());
 fn parallel<T: Send>(jobs: &[Job<'_>], f: impl Fn(&Job<'_>) -> T + Sync) -> Vec<T> {
     let next = AtomicUsize::new(0);
     let out: Mutex<Vec<Option<T>>> = Mutex::new((0..jobs.len()).map(|_| None).collect());
-    // At most 4 threads; gs runs one process at a time ([`GS`]), Ilya's decision on the load of
-    // 2026-11-29.
+    // At most 4 threads; gs runs one process at a time ([`GS`]), the maintainer's decision on
+    // the load of 2026-11-29.
     let threads = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(4)
@@ -238,9 +238,9 @@ fn parallel<T: Send>(jobs: &[Job<'_>], f: impl Fn(&Job<'_>) -> T + Sync) -> Vec<
         .collect()
 }
 
-/// Rows that left 'matched' by the S1-50 kind (brief S1-50, 'Sets with gs references'; a variant
-/// per row, [`common::KindRow`]): the file has the gs hash; the own differs from it, the kind
-/// count > 0, the render with the kind in the set equals it.
+//
+//
+//
 const KIND_ROWS: &[KindRow] = &[
     KindRow {
         case: "H15",
@@ -258,10 +258,10 @@ const KIND_ROWS: &[KindRow] = &[
         also: &[],
         why: WHY16,
     },
-    // The Device `/Alternate` of a not processed profile (S1-50 C7) is DeviceGray at
-    // `/Perceptual`: gs paints it as `/Perceptual ri 0.5625 g` (K 28 572 of 65 535 both;
-    // step-3 measurement, gs 10.08 `psdcmyk16` with its default profiles), the standard as
-    // 1 − g.
+    // The Device `/Alternate` of a not processed profile is DeviceGray at `/Perceptual`:
+    // gs paints it as `/Perceptual ri 0.5625 g` (K 28 572 of 65 535 both; step-3
+    // measurement, gs 10.08 `psdcmyk16` with its default profiles), the standard as 1 − g.
+    //
     KindRow {
         case: "К-icc-broken",
         device: "psdcmyk16",
@@ -616,7 +616,7 @@ const KIND_ROWS: &[KindRow] = &[
     },
 ];
 
-/// The reason for the `tiffsep` rows (kind Ts1; family K: `research/23` §10, H: the tones `g`).
+/// The reason for the `tiffsep` rows (kind Ts1; the tones `g`).
 const WHY8: &str = "DeviceGray (a sheet, the alternate of Separation, the base of Indexed): K = 1 − g without a curve and without an intent (ISO 32000-2 §10.3.2 → §10.4.2.3; the intent is only for CIE, §8.6.5.8); gs has the curve K by the intent: at 8 bits it differs for an intent other than Relative and at individual tones for Relative";
 /// The reason for the `psdcmyk16` rows (kind Ts1).
 const WHY16: &str = "DeviceGray (a sheet, the alternate of Separation, the base of Indexed): K = 1 − g without a curve and without an intent (ISO 32000-2 §10.3.2 → §10.4.2.3; the intent is only for CIE, §8.6.5.8); gs has the curve K by the intent: at 16 bits it differs from the light edge and for an intent other than Relative";
@@ -639,9 +639,9 @@ fn kind_result(job: &Job<'_>, row: &KindRow, file: &str) -> Result<(), String> {
 fn own_result(job: &Job<'_>) -> Result<(String, String), String> {
     let options = job.options();
     match &job.case.expect {
-        // 'Matched' means both without known differences from gs (S1-24: `stroke_gs_differs` = 0,
-        // otherwise the case is `Expect::Standard` or a relation with an equivalent input), and
-        // without the S1-50 kind count, except the 'first event' Ts1 (brief S1-50).
+        //
+        //
+        //
         Expect::Match => match own(&job.case.pdf, &options) {
             Ok(r) if r.spent.stroke_gs_differs > 0 => Err(format!(
                 "stroke_gs_differs {}: известное расхождение с gs, а ждали «совпал»",
@@ -842,8 +842,8 @@ fn with_gs() {
                 None => errors.push(format!("no row in the file; {HINT}")),
             }
         }
-        // A variant row (brief S1-50): the render with the kind in the set is compared with gs, and
-        // the own one must differ.
+        // A variant row: the render with the kind in the set is compared with gs, and the own one
+        // must differ.
         let kind = kind_of(job);
         let options = match kind {
             Some(row) => with_kind(&job.options(), row),
@@ -923,7 +923,7 @@ fn with_gs() {
     );
 }
 
-// ---------- the result of the table research/21 §9.3 ----------
+//
 
 /// A plane of the own render: width, height and the colourant values in 8 or 16 bits.
 struct Plate {
@@ -1084,8 +1084,8 @@ fn check_outcome(pdf: &[u8], ppi: u32, outcome: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// A3: the result of the table `research/21` §9.3 at its own resolution: the own render repeats it
-/// (the own render equals gs by the hashes, so this is a check of the description against gs).
+//
+//
 #[test]
 fn research21_table() {
     let rows = cases::table21();
@@ -1105,11 +1105,11 @@ fn research21_table() {
     eprintln!("result of the table §9.3: {} of {}", rows.len(), rows.len());
 }
 
-/// The shared render cache ([`common::shared::seen`], S1-81-P6) gives what a render without it
-/// gives: all jobs of every 23rd case — one input with different options (device,
-/// resolution), refusals among them; the second call takes the cache. One test for the helper
-/// of every suite: the key holds the render path, the input and the whole `Options`, and the
-/// render gets exactly them.
+/// The shared render cache ([`common::shared::seen`]) gives what a render without it gives:
+/// all jobs of every 23rd case — one input with different options (device, resolution),
+/// refusals among them; the second call takes the cache. One test for the helper of every
+/// suite: the key holds the render path, the input and the whole `Options`, and the render
+/// gets exactly them.
 #[test]
 fn seen_cache_equals_render() {
     let cases: Vec<Case> = cases::all().into_iter().step_by(23).collect();

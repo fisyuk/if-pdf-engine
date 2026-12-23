@@ -1,11 +1,11 @@
-//! S1-44, the coordinator's decisions on the resource lookup, item 2 (v): the event
-//! [`Sink::lookup`] is sent from every path where the interpreter looks up a name in the resources,
-//! both successful and refusing (`cs`/`CS`, `scn`/`SCN`, `sh`, `Do`, `gs`, `Tf`, `BDC /OC`, `BI`),
-//! and is not sent where a name is not looked up in the resources (family names, the base `[/I …]`
-//! of `BI`, `BDC` without `/OC`, `DP`). In all the 'not looked up' files a resource with the same
-//! name is in the resources. `/DefaultRGB`, `/DefaultGray`, `/DefaultCMYK` have their own test (the
-//! fourth review of the changes of part 1a, S2): an event at every substitution, the dictionary
-//! frame, and at a miss.
+//! The event [`Sink::lookup`] is sent from every path where the interpreter looks up a name in the
+//! resources, both successful and refusing (`cs`/`CS`, `scn`/`SCN`, `sh`, `Do`, `gs`, `Tf`, `BDC
+//! /OC`, `BI`), and is not sent where a name is not looked up in the resources (family names, the
+//! base `[/I …]` of `BI`, `BDC` without `/OC`, `DP`). In all the 'not looked up' files a resource
+//! with the same name is in the resources. `/DefaultRGB`, `/DefaultGray`, `/DefaultCMYK` have their
+//! own test: an event at every substitution, the dictionary frame, and at a miss.
+//!
+//!
 mod common;
 
 use common::*;
@@ -219,11 +219,11 @@ fn no_lookup_event_for_dp() {
     }
 }
 
-/// `/DefaultRGB` (object 27 at the page and at the form 28), `/DefaultGray` is nowhere (the fourth
-/// review of the changes of part 1a, S2): an event at every substitution, and from the parse cache:
-/// one more `rg` is one more `/DefaultRGB` event with a finding; the frame is the dictionary frame:
-/// for the form 1, and at a miss `/DefaultGray` at a gray fill (the outcome does not depend on the
-/// callers).
+/// `/DefaultRGB` (object 27 at the page and at the form 28), `/DefaultGray` is nowhere: an event at
+/// every substitution, and from the parse cache: one more `rg` is one more `/DefaultRGB` event with
+/// a finding; the frame is the dictionary frame: for the form 1, and at a miss `/DefaultGray` at a
+/// gray fill (the outcome does not depend on the callers).
+///
 #[test]
 fn lookup_event_on_every_default_space_use() {
     let file = |content: &str| {
@@ -293,15 +293,15 @@ fn lookups_mode(bytes: &[u8], gs: bool) -> Lookups {
     sink
 }
 
-/// `/DefaultGray` and `/DefaultCMYK` (S1-49, part 2; the coordinator's decisions on the diff review
-/// of part 2, item 6): by the same path as `/DefaultRGB` (the fourth review of the changes of part
-/// 1a of S1-44, S2): an event at entry into a stream for all three keys, and at a miss, the
-/// dictionary frame; at every substitution, from the parse cache too (one more `g` or `k` is one
-/// more event with a finding). The gs chain takes the parsed value from the cache without an event
-/// (the coordinator's decisions of S1-44 on the check of the changes of the fourth review, item 3):
-/// for a form with its own `/Resources` without `/Default*` outside gs mode the page value is
-/// reported only at entry into the page; in gs mode a substitution with the page value sends an
-/// event by its dictionary.
+/// `/DefaultGray` and `/DefaultCMYK`: by the same path as `/DefaultRGB`: an event at entry into a
+/// stream for all three keys, and at a miss, the dictionary frame; at every substitution, from the
+/// parse cache too (one more `g` or `k` is one more event with a finding). The gs chain takes the
+/// parsed value from the cache without an event: for a form with its own `/Resources` without
+/// `/Default*` outside gs mode the page value is reported only at entry into the page; in gs mode a
+/// substitution with the page value sends an event by its dictionary.
+///
+///
+///
 #[test]
 fn lookup_event_on_every_default_gray_cmyk_use() {
     let keys = ["DefaultGray", "DefaultRGB", "DefaultCMYK"];

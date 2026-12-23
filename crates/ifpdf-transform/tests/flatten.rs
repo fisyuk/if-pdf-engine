@@ -1,6 +1,6 @@
-//! S1-59 P3: the flatten step in `run` (brief P3, 'Checks' 1–7). Synthetic 72 ppi, the raster test
-//! (check 2) — also 150. P — `ISOcoated_v2_bas.ICC`; 'colour' — CMYK on P with `bpc: true` (as the
-//! gs mode), 'flatten' — `Flatten` of the gs mode (T17: `Render`, 32 components).
+//! The flatten step in `run`. Synthetic 72 ppi, the raster test (check 2) — also 150. P —
+//! `ISOcoated_v2_bas.ICC`; 'colour' — CMYK on P with `bpc: true` (as the gs mode), 'flatten' —
+//! `Flatten` of the gs mode (T17: `Render`, 32 components).
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -266,7 +266,7 @@ fn rasters(doc: &Document, report: &Report) -> Vec<(String, Vec<u8>)> {
 
 /// The transparency keys of ISO 15930-4 §6.16 and `/CA`, `/ca`, `/BM` of annotation dictionaries in
 /// everything reachable from the pages (except the `/Group` of the page dictionary, T2): a copy of
-/// `tests/common::residual` of `ifpdf-flatten` (brief P3, check 2 (b)).
+/// `tests/common::residual` of `ifpdf-flatten`.
 fn residual(doc: &Document) -> Vec<String> {
     let mut out = Vec::new();
     let mut seen: BTreeSet<ObjId> = BTreeSet::new();
@@ -527,10 +527,10 @@ fn page_group() {
     assert_eq!(group(&doc), group(&color_only));
 
     // A flattened page with an RGB group: colors alone refuse it (`blend: None` —
-    // `transform.group_space`, S1-52 P1v, item 2); with flatten the raster replaces the page's
-    // content, so the colors pass skips it (S1-52 P1d–P3, decision 5): no refusal, the group is
-    // gone, the replaced content stream keeps its bytes, page 2 is as with colors alone on a file
-    // whose page 1 has a CMYK group.
+    // `transform.group_space`); with flatten the raster replaces the page's content, so the
+    // colors pass skips it: no refusal, the group is gone, the replaced content stream keeps its
+    // bytes, page 2 is as with colors alone on a file whose page 1 has a CMYK group.
+    //
     let objects = grouped("<< /S /Transparency /CS /DeviceRGB >>", GROUP_CMYK);
     let error = refused(&objects, &plan(Some(colors()), None));
     assert_eq!(error.code, code::GROUP_SPACE, "{error}");
@@ -643,7 +643,7 @@ fn annotations(keep: Types) -> AnnotationPlan {
 
 /// Check 5: Refusals of the R4 (1)–(6) combinations: the code, the document is the old one; (1),
 /// (4)–(6) without flattenable pages — success. (5) — no refusal: the annotation step is written
-/// first and the flattening sees its document (S1-308 P2, D5).
+/// first and the flattening sees its document.
 #[test]
 fn combinations_are_refused() {
     let flat = page_doc("", "", PAINT, Vec::new());
@@ -752,8 +752,8 @@ fn combinations_are_refused() {
 }
 
 /// Check 6: A flatten error reaches `run` with the code and the place. The text is as in flatten
-/// itself, once; page causes that differ from the text — through `; page N: …` (diff review P3,
-/// F2).
+/// itself, once; page causes that differ from the text — through `; page N: …`.
+///
 #[test]
 fn flatten_error_reaches_run() {
     let mut flatten = flatten_at(72);

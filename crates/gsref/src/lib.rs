@@ -1,5 +1,5 @@
-//! Stand for comparing with Ghostscript (brief S1-13): the gs reference by a pinned build, the
-//! raster of the compared side by channels and the class of each difference.
+//! Stand for comparing with Ghostscript: the gs reference by a pinned build, the raster of the
+//! compared side by channels and the class of each difference.
 //!
 //! For development only: Ghostscript (AGPL) is an external program, its code is not taken.
 //! Platform-specific code only through `cfg!()` in function bodies: the crate builds everywhere,
@@ -130,7 +130,7 @@ pub struct Plane {
 }
 
 /// Raster of a page: plates (process and spot) or RGB (`R`, `G`, `B`); for `tiffsep` also the CMYK
-/// composite (brief S1-16, R14).
+/// composite.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Rendered {
     pub width: u32,
@@ -188,9 +188,9 @@ impl Rendered {
     }
 }
 
-/// 8-bit CMYK composite (brief S1-16, R14): `p<N>.tif` of `tiffsep` or the composite of the side.
-/// Compared as the unit [`COMPOSITE`] — a tuple of four channels, if both sides gave it (the
-/// reference has it only with the recipe `tiffsep`).
+/// 8-bit CMYK composite: `p<N>.tif` of `tiffsep` or the composite of the side. Compared as the
+/// unit [`COMPOSITE`] — a tuple of four channels, if both sides gave it (the reference has it
+/// only with the recipe `tiffsep`).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Composite {
     pub width: u32,
@@ -299,9 +299,9 @@ pub fn parse_sha256(text: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
-/// Hash of a plane (brief, R9): sha256 of `gsref-plane-1`, the length of the name (`u32` BE), the
-/// name, the width and height (`u32` BE), the bit depth (`u8`) and the colourant values (a byte or
-/// `u16` BE).
+/// Hash of a plane: sha256 of `gsref-plane-1`, the length of the name (`u32` BE), the name, the
+/// width and height (`u32` BE), the bit depth (`u8`) and the colourant values (a byte or `u16`
+/// BE).
 pub fn plane_hash(width: u32, height: u32, bits: Bits, plane: &Plane) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(b"gsref-plane-1");

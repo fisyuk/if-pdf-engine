@@ -1,7 +1,7 @@
-//! What is predefined for rows 44–45 (brief S1-60 P2b-1, P2b-2; T17, T39): the properties that ISO
-//! 19005 itself predefines, the structure types of the extension descriptions and access to the
-//! lists of the XMP Specification 2004 (part 1) and 2005 (parts 2/3) — `xmp_lists.rs`, generated
-//! from `docs/tasks/S1-60/data/xmp-*.tsv` (T37). The source — per row.
+//! What is predefined for rows 44–45 (T17, T39): the properties that ISO 19005 itself predefines,
+//! the structure types of the extension descriptions and access to the lists of the XMP
+//! Specification 2004 (part 1) and 2005 (parts 2/3) — `xmp_lists.rs`, generated from tables. The
+//! source — per row.
 use std::cmp::Ordering;
 
 use crate::claim::PDFAID;

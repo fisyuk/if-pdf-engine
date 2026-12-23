@@ -1,6 +1,6 @@
-//! The table of cases of `research/23` §10 (reference output, 8/16 bit): shared by the colour
-//! conversion without a raster (`ifpdf-color/tests/cases.rs`) and the A3 synthetics with a raster
-//! (`ifpdf-render/tests/color.rs`).
+//! Shared by the colour conversion without a raster (`ifpdf-color/tests/cases.rs`) and the A3
+//! synthetics with a raster (`ifpdf-render/tests/color.rs`).
+//!
 use super::cells::BASE;
 
 /// The plates of the §10 page.
@@ -103,8 +103,8 @@ pub const CASES: &[(&str, &str, &str)] = &[
     ("G21", "/XG cs 0.25 scn", "K 191/49151"),
     ("G22", "/Perceptual ri /IG cs 128 sc", "K 127/32525"),
     // G23: §10 — K 111/28572 with the gs profiles (ICCBased — the gs default profile); with set
-    // `gsref.txt`, ICCBased equal to `gray`, under Perceptual — the link `gray` → `output`
-    // (measurement V1 of `measurements.md`, gs 10.08.0).
+    // `gsref.txt`, ICCBased equal to `gray`, under Perceptual — the link `gray` → `output`.
+    //
     (
         "G23",
         "/Perceptual ri /ISG cs 0.5625 sc",

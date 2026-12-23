@@ -1,8 +1,8 @@
-//! The write checks its own output (brief S1-25, R14): the output opens by its own parse with the
-//! same limits; the index, `/Size`, `/Root` and the section offsets are those that were written;
-//! the structural warnings of the output by code are a subset of the input warnings; the objects
-//! whose bytes the writer composed are read with the same value, and the data of the written
-//! streams with the same length. A divergence is a code error, not a client file error.
+//! The write checks its own output: the output opens by its own parse with the same limits; the
+//! index, `/Size`, `/Root` and the section offsets are those that were written; the structural
+//! warnings of the output by code are a subset of the input warnings; the objects whose bytes the
+//! writer composed are read with the same value, and the data of the written streams with the
+//! same length. A divergence is a code error, not a client file error.
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::bytes::Bytes;

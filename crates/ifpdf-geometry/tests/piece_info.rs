@@ -1,5 +1,5 @@
-//! T6 `piece_info_tree` (brief S1-253): the raw tree of a page's `/PieceInfo`, its streams and
-//! forms, and its bounds.
+//! T6 `piece_info_tree`: the raw tree of a page's `/PieceInfo`, its streams and forms, and its
+//! bounds.
 mod support;
 
 use ifpdf_geometry::{
@@ -23,7 +23,7 @@ fn page_with(piece: &str, rest: Vec<Vec<u8>>) -> Document {
 
 /// Objects 4 on: the data dictionary, a shared object, a cycle, a Flate stream, a form and the
 /// form it invokes; then a form whose `/PieceInfo` is the page's own (11) and a form without one
-/// (12), for `form_piece_info` (brief S1-261, T4).
+/// (12), for `form_piece_info`.
 fn document() -> Document {
     let mut flate = format!(
         "<< /Filter /FlateDecode /Length {} >>\nstream\n",
@@ -299,8 +299,8 @@ fn private_form(found: &ifpdf_geometry::PieceInfo) -> Option<&FormPaths> {
     form(get(get(tree, b"App"), b"Private"))
 }
 
-/// Review fix: a form of 100 painted paths (300 operators) is cut where the operators it keeps
-/// reach `TreeLimits::data` (4 KiB), not held whole.
+/// A form of 100 painted paths (300 operators) is cut where the operators it keeps reach
+/// `TreeLimits::data` (4 KiB), not held whole.
 #[test]
 fn a_long_form_is_cut() {
     let content = b"0 0 m 1 1 l S\n".repeat(100);
@@ -323,8 +323,8 @@ fn a_long_form_is_cut() {
     assert!(paths.paths.len() < 100, "{}", paths.paths.len());
 }
 
-/// Diff review A2: with `TreeLimits::depth` raised to 10^4, a chain of 10^4 references is walked
-/// to 256 levels at most, on a stack of 2 MiB.
+/// With `TreeLimits::depth` raised to 10^4, a chain of 10^4 references is walked to 256 levels
+/// at most, on a stack of 2 MiB.
 #[test]
 fn a_deep_chain_is_cut_at_256_levels() {
     let chain = (0..10_000u32)
@@ -359,8 +359,8 @@ fn a_deep_chain_is_cut_at_256_levels() {
     assert_eq!(levels, 257, "levels 0 to 256");
 }
 
-/// Diff review A4: a path whose finite operands overflow through the CTM (scales of 10^18
-/// eighteen times) is dropped with one `geometry.stream` warning; the form's other paths stay.
+/// A path whose finite operands overflow through the CTM (scales of 10^18 eighteen times) is
+/// dropped with one `geometry.stream` warning; the form's other paths stay.
 #[test]
 fn a_path_beyond_the_numbers_is_dropped() {
     let big = format!("1{}", "0".repeat(18));
@@ -389,9 +389,9 @@ fn a_path_beyond_the_numbers_is_dropped() {
     );
 }
 
-/// T4 of brief S1-261: a form's `/PieceInfo` is walked as a page's, by the same walk and
-/// defaults; a form without one has no tree; an object that is not a stream, or is missing, is
-/// refused.
+/// A form's `/PieceInfo` is walked as a page's, by the same walk and defaults; a form without
+/// one has no tree; an object that is not a stream, or is missing, is refused.
+///
 #[test]
 fn form_piece_info_tree() {
     let doc = document();

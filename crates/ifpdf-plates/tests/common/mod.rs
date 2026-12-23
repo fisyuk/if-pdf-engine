@@ -1,5 +1,5 @@
-//! Readers of the gs fixtures in `tests/data/onebit/`, shared by `onebit.rs` and `halftone.rs`
-//! (brief S1-78 P5b, "Readers").
+//! Readers of the gs fixtures in `tests/data/onebit/`, shared by `onebit.rs` and
+//! `halftone.rs`.
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;

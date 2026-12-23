@@ -1,8 +1,8 @@
-//! Checking the bundled C slice against the archive (brief S1-23, item 2): `vendor/SHA256SUMS`
-//! lists the slice files with SHA-256 sums, paths from the archive root. The set of files on disk
-//! must equal the list exactly; names with a leading dot (`.DS_Store`) are skipped. The patch sums
-//! are checked against the list in `vendor/UPSTREAM`. The code is the same in `ifpdf-icc` and
-//! `ifpdf-jpeg`.
+//! Checking the bundled C slice against the archive: `vendor/SHA256SUMS` lists the slice files
+//! with SHA-256 sums, paths from the archive root. The set of files on disk must equal the list
+//! exactly; names with a leading dot (`.DS_Store`) are skipped. The patch sums are checked against
+//! the list in `vendor/UPSTREAM`. The code is the same in `ifpdf-icc` and `ifpdf-jpeg`.
+//!
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -249,7 +249,7 @@ fn vendor_slice_matches_archive() {
 }
 
 /// Whether the comparison with Homebrew runs: outside macOS and with `PDFE_GSREF_SKIP=1` it is
-/// skipped with a line in stderr; on macOS without Homebrew the test fails (brief S1-23, A3).
+/// skipped with a line in stderr; on macOS without Homebrew the test fails.
 pub(crate) fn homebrew_ready(test: &str) -> bool {
     if !cfg!(target_os = "macos") {
         eprintln!("{test}: skipped — the Homebrew reference libraries exist only on macOS");
