@@ -232,11 +232,51 @@ pub(crate) struct Calls {
     /// The same of the objects the walk left out: those of its content and of the runs that only
     /// take records. What a paint leaves out itself is born again by its device.
     omits: Vec<(usize, Omitted)>,
+    /// The notes of the paints of the runs that only take records, which a replay does not make,
+    /// each with the call it came before.
+    notes: Vec<(usize, RunNotes)>,
     /// The spans in the order of their calls.
     spans: Vec<Span>,
     /// The whole areas of the record's clip nodes.
     areas: Option<Arc<AreaRecord>>,
     pub(crate) bytes: u64,
+}
+
+/// The notes of a paint that only takes records: those of images and of shadings.
+struct RunNotes {
+    images: crate::image::Notes,
+    shadings: crate::shading::Lifted,
+}
+
+impl RunNotes {
+    /// The notes of `device` so far, taken off it.
+    fn lift(device: &mut Device<'_>) -> RunNotes {
+        RunNotes {
+            images: std::mem::take(&mut device.images.notes),
+            shadings: device.shading.lift_notes(),
+        }
+    }
+
+    /// Tells `device` the notes.
+    fn tell(&self, device: &mut Device<'_>) {
+        device.images.notes.join(&self.images);
+        device.shading.join_notes(&self.shadings);
+    }
+
+    fn is_empty(&self) -> bool {
+        self.images.is_empty()
+            && self.shadings.repairs.is_empty()
+            && self.shadings.warnings.is_empty()
+    }
+
+    fn heap(&self) -> u64 {
+        let warnings = self.shadings.warnings.iter().map(|(_, text)| text);
+        (self.images.texts())
+            .chain(&self.shadings.repairs)
+            .chain(warnings)
+            .map(|text| block(text.capacity() as u64) + size_of::<(&str, String)>() as u64)
+            .sum()
+    }
 }
 
 /// What a span says of its calls, read as they are visited.
@@ -330,6 +370,7 @@ pub(crate) struct Recorder<'a, 'r, 'd> {
     deaths: Vec<(usize, Dead)>,
     repairs: Vec<(usize, Repaired)>,
     omits: Vec<(usize, Omitted)>,
+    notes: Vec<(usize, RunNotes)>,
     spans: Spans,
 }
 
@@ -370,6 +411,7 @@ impl<'a, 'r, 'd> Recorder<'a, 'r, 'd> {
             deaths: Vec::new(),
             repairs: Vec::new(),
             omits: Vec::new(),
+            notes: Vec::new(),
             spans,
         }
     }
@@ -389,6 +431,7 @@ impl<'a, 'r, 'd> Recorder<'a, 'r, 'd> {
         crate::kept::fit(&mut self.deaths);
         crate::kept::fit(&mut self.repairs);
         crate::kept::fit(&mut self.omits);
+        crate::kept::fit(&mut self.notes);
         crate::kept::fit(&mut self.spans.list);
         self.settle();
         let mut charge = self.charge.take()?;
@@ -403,6 +446,7 @@ impl<'a, 'r, 'd> Recorder<'a, 'r, 'd> {
                 deaths: self.deaths,
                 repairs: self.repairs,
                 omits: self.omits,
+                notes: self.notes,
                 spans: self.spans.list,
                 areas,
                 bytes,
@@ -560,6 +604,7 @@ impl<'a, 'r, 'd> Recorder<'a, 'r, 'd> {
             .saturating_add(block_vec(&self.deaths))
             .saturating_add(block_vec(&self.repairs))
             .saturating_add(block_vec(&self.omits))
+            .saturating_add(block_vec(&self.notes))
             .saturating_add(block_vec(&self.spans.list));
         self.heap.saturating_add(lists)
     }
@@ -611,6 +656,16 @@ impl<'a, 'r, 'd> Recorder<'a, 'r, 'd> {
         self.settle();
     }
 
+    /// Keeps the notes of a paint that only takes records.
+    fn keep_notes(&mut self, notes: RunNotes) {
+        if !self.keeping() || notes.is_empty() {
+            return;
+        }
+        self.heap = self.heap.saturating_add(notes.heap());
+        self.notes.push((self.calls.len(), notes));
+        self.settle();
+    }
+
     fn keep(&mut self, call: Call, heap: u64) {
         if !self.keeping() {
             return;
@@ -635,6 +690,7 @@ impl<'a, 'r, 'd> Recorder<'a, 'r, 'd> {
                 self.calls = Vec::new();
                 self.repairs = Vec::new();
                 self.omits = Vec::new();
+                self.notes = Vec::new();
                 self.spans.list = Vec::new();
                 self.last = None;
                 self.heap = 0;
@@ -798,7 +854,12 @@ impl<'r> Sink for Recorder<'_, 'r, '_> {
         if self.records > 0 {
             self.device.records_mended = self.keeping().then(Vec::new);
             self.device.records_omitted = self.keeping().then(Vec::new);
+            let before = RunNotes::lift(self.device);
             let flow = self.device.paint(paint);
+            let own = RunNotes::lift(self.device);
+            before.tell(self.device);
+            own.tell(self.device);
+            self.keep_notes(own);
             for record in self.device.records_mended.take().unwrap_or_default() {
                 self.keep_repair(record);
             }
@@ -1050,6 +1111,7 @@ pub(crate) fn replay<'r>(
     let mut deaths = calls.deaths.iter().peekable();
     let mut repairs = calls.repairs.iter().peekable();
     let mut omits = calls.omits.iter().peekable();
+    let mut notes = calls.notes.iter().peekable();
     let mut skip = 0usize;
     let mut ended = Replayed::Done;
     let mut spans = if whole { &[][..] } else { &calls.spans[..] };
@@ -1086,6 +1148,11 @@ pub(crate) fn replay<'r>(
         while let Some((_, record)) = omits.next_if(|(when, _)| *when <= here) {
             if skip == 0 {
                 device.omitted(record.clone());
+            }
+        }
+        while let Some((_, told)) = notes.next_if(|(when, _)| *when <= here) {
+            if skip == 0 {
+                told.tell(device);
             }
         }
         // A region the device skips here while the walk ran it: its calls do not reach the
@@ -1207,6 +1274,9 @@ pub(crate) fn replay<'r>(
         for (_, record) in omits {
             device.omitted(record.clone());
         }
+        for (_, told) in notes {
+            told.tell(device);
+        }
     }
     // The nodes alive at the end die with the replay, as the walk's die with the walk.
     drop(bound);
@@ -1231,7 +1301,7 @@ fn pass(spans: &mut &[Span], here: usize, device: &mut Device<'_>) -> Option<usi
     let mut last = None;
     while let Some((span, rest)) = spans.split_first()
         && last.is_none_or(|last: u32| span.first == last + 1)
-        && device.culls(&span.facts, &run)
+        && device.culls(&span.facts)
     {
         run.add(span.facts, span.low, span.net);
         last = Some(span.last);

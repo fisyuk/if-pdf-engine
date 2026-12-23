@@ -61,6 +61,8 @@ pub(crate) struct Page {
     meshes: Meshes,
     /// The draw in hand, whose record is kept.
     put: Option<record::Put>,
+    /// Whether a span of the draw answered from its record leaves the frame of its group.
+    leaves: bool,
     /// The record of the paint in hand (`sh` or a shading pattern's), its note aside; set and
     /// taken by the device around the paint.
     pub(crate) at: Option<ifpdf_model::Omitted>,
@@ -87,6 +89,7 @@ impl Page {
             approx: BTreeMap::new(),
             meshes: Meshes::default(),
             put: None,
+            leaves: false,
             at: None,
             born: None,
             mended: Vec::new(),
@@ -241,6 +244,24 @@ impl Page {
         }
     }
 
+    /// The page's repairs and warnings so far, taken off it.
+    pub(crate) fn lift_notes(&mut self) -> Lifted {
+        Lifted {
+            repairs: std::mem::take(&mut self.repairs),
+            warnings: std::mem::take(&mut self.warnings),
+        }
+    }
+
+    /// Adds the notes of `more` as their objects would.
+    pub(crate) fn join_notes(&mut self, more: &Lifted) {
+        for kind in &more.repairs {
+            self.repair(kind.clone());
+        }
+        for (code, text) in &more.warnings {
+            self.warn(code, text.clone());
+        }
+    }
+
     /// The warnings to issue.
     pub(crate) fn take_warnings(&mut self) -> Vec<(&'static str, String)> {
         let mut out = std::mem::take(&mut self.warnings);
@@ -252,6 +273,13 @@ impl Page {
         }
         out
     }
+}
+
+/// The notes of shadings lifted off a page ([`Page::lift_notes`]).
+#[derive(Default)]
+pub(crate) struct Lifted {
+    pub(crate) repairs: Vec<String>,
+    pub(crate) warnings: Vec<(&'static str, String)>,
 }
 
 /// What is drawn and where.
@@ -576,6 +604,7 @@ pub(crate) fn pattern_fill_region(
         return Ok(whole.map(|(runs, frame)| ((Area::Runs(runs), None), frame)));
     };
     let area = dev.held_clip(&state.clip)?;
+    let area = dev.glyph_cut(area);
     if area.is_empty() {
         return Ok(None);
     }
@@ -1450,14 +1479,7 @@ fn draw(
         }
     }
     if let Some(run) = run {
-        let outside = run.facts.outside && kept.is_some_and(|kept| !kept.in_rows(dev));
-        return kept_run(
-            dev,
-            run,
-            &parsed.funcs,
-            (&space, intent),
-            (composed, outside),
-        );
+        return kept_run(dev, run, &parsed.funcs, (&space, intent), composed);
     }
     // A draw of types 2 to 7 (type 1 stops at a faulting pixel, so the window's pixels depend on
     // those outside it) that paints page device pixels draws only inside the window's held area.
@@ -1521,9 +1543,11 @@ fn draw(
     // The frame of a cut draw's probe, which looks for the spans of the uncut draw leaving the
     // frame of its group; none where the uncut drawing rectangle lies inside the frame (the spans
     // lie in the region, the region in it).
-    let probe = t.frame.filter(|f| {
-        edge && drawing != r && !(r.x0 >= f.x0 && r.y0 >= f.y0 && r.x1 <= f.x1 && r.y1 <= f.y1)
-    });
+    let probe = t
+        .frame
+        .filter(|f| edge && !(r.x0 >= f.x0 && r.y0 >= f.y0 && r.x1 <= f.x1 && r.y1 <= f.y1));
+    let (watched, whole) = (probe.is_some(), !matches!(*region, Area::Cut { .. }));
+    let probe = probe.filter(|_| drawing != r);
     let canvas = Canvas {
         target: &mut dev.target,
         region: &region,
@@ -1734,7 +1758,12 @@ fn draw(
         let facts = Facts {
             page,
             far,
-            outside,
+            leaves: match (watched, outside, whole) {
+                (false, ..) => record::Leaves::Unasked,
+                (_, true, _) => record::Leaves::Some,
+                (_, _, true) => record::Leaves::None,
+                _ => record::Leaves::Unknown,
+            },
             pieces,
             gs_reading,
             by_standard,
@@ -1767,13 +1796,13 @@ fn draw(
 
 /// The evaluation of a draw answered from its record: the window holds none of its pixels, the
 /// rest is as [`draw`] leaves it. The function calls are charged already ([`record::begin`]).
-/// `outside`: a span leaves the frame of its group.
+///
 fn kept_run(
     dev: &mut Device<'_>,
     run: &Run,
     funcs: &Funcs,
     (space, intent): (&Arc<ColorSpace>, ifpdf_color::Intent),
-    (composed, outside): (bool, bool),
+    composed: bool,
 ) -> Result<(), Error> {
     let facts = &run.facts;
     let planes = dev.ink_planes();
@@ -1781,7 +1810,7 @@ fn kept_run(
     if let Some(conv) = dev.converter.as_mut() {
         run.ask(conv, funcs, space, intent, planes)?;
     }
-    if composed && outside {
+    if composed && dev.shading.leaves {
         dev.compose_shading_cut();
     }
     close(dev, composed, Ok(()))?;
@@ -1861,7 +1890,7 @@ impl Painting<'_, '_> {
 /// closing went through.
 fn close(dev: &mut Device<'_>, composed: bool, result: Result<(), Error>) -> Result<(), Error> {
     if composed {
-        dev.compose_image_end()?;
+        dev.compose_image_end(true)?;
     }
     result
 }

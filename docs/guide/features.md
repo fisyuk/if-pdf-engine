@@ -113,7 +113,8 @@ Every raster device of the command line draws pages with this renderer
   with the resolution, plates are written to TIFF or BigTIFF as they are drawn, and
   bands are painted on all cores.
 - A window of a page: one rectangle of the page raster rendered alone, every pixel equal
-  to the whole-page render at that pixel, so tiles butt with no seam; its buffers follow
+  to the whole-page render at that pixel, so tiles butt with no seam (at 16 bits per sample
+  one unit may differ in [one case](embedding.md#windows-of-a-page)); its buffers follow
   the window, past the page it shows paper (`Options::window` of `ifpdf-render` and
   `ifpdf-separate`, and the previews; [using the engine as a library](embedding.md#windows-of-a-page)).
   On the command line `-c "<</PageOffset [x y]>> setpagedevice" -f` makes no window: it

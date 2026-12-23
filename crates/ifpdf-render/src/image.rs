@@ -73,6 +73,49 @@ pub(crate) struct Notes {
     pub(crate) unmodelled: Vec<String>,
 }
 
+impl Notes {
+    fn lists(&self) -> [&Vec<String>; 8] {
+        [
+            &self.warnings,
+            &self.repairs,
+            &self.not_ready,
+            &self.standard,
+            &self.content,
+            &self.drawn,
+            &self.external,
+            &self.unmodelled,
+        ]
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.lists().iter().all(|list| list.is_empty())
+    }
+
+    /// The texts of all lists.
+    pub(crate) fn texts(&self) -> impl Iterator<Item = &String> {
+        self.lists().into_iter().flatten()
+    }
+
+    /// Adds the notes of `more` as their objects would.
+    pub(crate) fn join(&mut self, more: &Notes) {
+        let to = [
+            &mut self.warnings,
+            &mut self.repairs,
+            &mut self.not_ready,
+            &mut self.standard,
+            &mut self.content,
+            &mut self.drawn,
+            &mut self.external,
+            &mut self.unmodelled,
+        ];
+        for (list, more) in to.into_iter().zip(more.lists()) {
+            for text in more {
+                push(list, text.clone());
+            }
+        }
+    }
+}
+
 /// The class of an `R7+` image kind: a dictionary the standard forbids (`image_dict`,
 /// `pdf.content` naming the clause), a decode fault (`image_data`, `pdf.gs_repair` drawn), else a
 /// shape the standard allows that the engine does not draw yet (`unmodelled`).
@@ -963,7 +1006,7 @@ pub(crate) struct Page<'d> {
     pub(crate) cache: Option<&'d mut Cache>,
     pub(crate) work: Data,
     limit: u64,
-    notes: Notes,
+    pub(crate) notes: Notes,
     /// The memory of the image being drawn now, beyond `Device::memory_now`: the codec output, the
     /// `/Mask` raster, the rows of the filter input.
     pub(crate) held: u64,
@@ -1015,6 +1058,11 @@ impl<'d> Page<'d> {
             mended: Vec::new(),
             draft,
         }
+    }
+
+    /// Whether the image in hand has a record that leaves it out whole.
+    pub(crate) fn left_whole(&self) -> bool {
+        self.born.as_ref().is_some_and(|record| record.whole)
     }
 
     /// The record of the image being drawn, left out for `reason` with the note (`code`,
@@ -1720,7 +1768,7 @@ fn composed(
         // The fill colour of a stencil mask is a solid paint on the screen input.
         dev.compose_screen(ScreenValue::Solid);
         let result = draw_in(dev, state, image, area, visible, work, true, used_before);
-        let end = dev.compose_image_end();
+        let end = (dev.image_beside(state)).and_then(|beside| dev.compose_image_end(beside));
         return result.and(end);
     }
     let space = image
@@ -1840,7 +1888,7 @@ fn composed(
         return consume(dev, image, work);
     }
     let result = draw_in(dev, state, image, area, visible, work, masks, false);
-    let end = dev.compose_image_end();
+    let end = (dev.image_beside(state)).and_then(|beside| dev.compose_image_end(beside));
     result.and(end)
 }
 

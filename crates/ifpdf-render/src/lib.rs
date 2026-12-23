@@ -539,7 +539,8 @@ impl fmt::Debug for Profiles {
 ///
 ///
 /// The grid rule: window pixel (i, j) is page raster pixel (x + i, y + j), and every sample of
-/// every plane equals the sample of the whole-page render with the same options at that pixel.
+/// every plane equals the sample of the whole-page render with the same options at that pixel (at 16
+/// bits it may differ by one unit in one case, `docs/guide/embedding.md`, "Windows of a page").
 /// A window pixel outside the page raster is unpainted: plates 0; on RGB and gray devices the
 /// value an unpainted pixel has in a whole-page render; alpha 0. So windows that partition a
 /// raster give that raster, with no seam and no overlap. The window never changes the geometry
@@ -613,6 +614,23 @@ impl Cut {
             x1: at(cols.end),
             y1: at(rows.end),
         }
+    }
+
+    /// The window misses the page: what it holds is the stand-in alone, dropped at the output.
+    ///
+    pub(crate) fn off_page(&self) -> bool {
+        self.cols.is_empty() || self.rows.is_empty()
+    }
+
+    /// The area a page record of the window is kept and looked up by: [`Cut::held_area`], an empty
+    /// one at its corner where the window misses the page. Such a render does not ask what the page
+    /// painted first ([`device::ImageCut::hold`]), so its record serves no window on that pixel.
+    pub(crate) fn key_area(&self, geometry: &Geometry) -> ifpdf_raster::PixelRect {
+        let mut area = self.held_area(geometry);
+        if self.off_page() {
+            (area.x1, area.y1) = (area.x0, area.y0);
+        }
+        area
     }
 
     /// The window rows (from its top) of page rows `rows`, inside the page.
@@ -2218,8 +2236,13 @@ fn color_options(options: &Options) -> ifpdf_color::Options {
         bpc: options.bpc,
         keep_black: options.keep_black,
         overrides: options.keys.color.clone(),
-        color_gs: options.color_gs.union(options.rollback.color_gs),
+        color_gs: color_gs(options),
     }
+}
+
+/// The colour kinds the render takes by gs.
+fn color_gs(options: &Options) -> ifpdf_color::ColorGs {
+    options.color_gs.union(options.rollback.color_gs)
 }
 
 /// The planes of an RGB or gray device: `Red`, `Green`, `Blue` and with `alpha` `Alpha`, or
@@ -4029,7 +4052,7 @@ fn run_attempt(
     let held_area = match (&kept, options.window) {
         (Some(_), Some(window)) => geometry::layout(page, options)
             .ok()
-            .map(|read| Cut::new(window, &read.value.geometry).held_area(&read.value.geometry)),
+            .map(|read| Cut::new(window, &read.value.geometry).key_area(&read.value.geometry)),
         _ => None,
     };
     let mut found = match (&kept, &key, &budget_record) {
@@ -4285,7 +4308,12 @@ fn run_attempt(
     if let Some(cut) = &cut {
         device
             .image_cut
-            .hold(cut.held_area(&layout.geometry), rough);
+            .hold(cut.held_area(&layout.geometry), rough, cut.off_page());
+        // By the gs gray rule the first gray event of an intent and the first registration of a
+        // spot colourant decide the gray link of the page, wherever they are.
+        if !rough && color_gs(options).has(ifpdf_color::ColorKind::Gray) {
+            device.image_cut.hold_all();
+        }
     }
     // The bytes of a cut page record the store keeps: a window that holds the whole page has no
     // bound, its record serves every repeat of it.

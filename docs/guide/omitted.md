@@ -108,13 +108,20 @@ processed, with its records, inside a tiling pattern cell or a Type 3 glyph, whe
 pattern, as Type 3 text, and under some transparency and overprint states. One paint with a pattern
 is left out: a fill of a path, without a stroke, by an axial or radial shading, where its graphics
 state and its dictionary prove that it would give no record, warning, repair, refusal or colour
-count. One warning is outside this proof and does not arise for a fill left out so:
-`pdf.by_standard` for a stitching function whose input falls exactly on a value of `/Bounds`. An
-image drawn cut to the window reports
+count. Two notes `pdf.by_standard` are outside this proof and may not arise for a fill left out so:
+that for a stitching function whose input falls exactly on a value of `/Bounds`, and that for a
+shading that goes past the edge of its transparency group, where `ca` is below 1 and `op` is not set.
+An image drawn cut to the window reports
 only on the samples, rows and paints it processes, so a record that follows from a sample outside
 the window does not arise there either. A path, a clip and a text built in the rows of the window
 do the same: a note or a count of pixels painted twice or of parts that overlap comes from
-those rows alone. The records of one window are the same along threads,
+those rows alone, and of a stroke cut to the window from its columns too. A shading that fills a path is not evaluated where the path has no pixel in those
+rows, so its notes (an axis whose corners lie outside the fixed range, say) do not arise. A count of
+colour events, and the place that a note names as the first of them, are
+of the colours that the window converts, so another window or the whole page may name another first. A
+note that depends on what an earlier object outside the window did (a soft mask still in force after
+its `Q`, the colourants that the object before a text painted by a pattern drew) may be missing. The
+records of one window are the same along threads,
 bands, passes, pass bytes and the kept store; a render without a window culls and cuts nothing.
 
 Every other input may change the set: the document and page, the layers, the image filter, the

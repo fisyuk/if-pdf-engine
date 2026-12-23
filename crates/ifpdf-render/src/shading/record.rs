@@ -69,20 +69,48 @@ pub(super) struct Facts {
     /// The uncut drawing rectangle: the box the draw can write.
     pub(super) page: PixelRect,
     pub(super) far: bool,
-    /// Some span left the frame of the gs shading group (the draw's own or the probe's answer).
-    pub(super) outside: bool,
+    /// Whether a span left the frame of the gs shading group ([`Leaves`]).
+    pub(super) leaves: Leaves,
     pub(super) pieces: u64,
     pub(super) gs_reading: Option<&'static str>,
     pub(super) by_standard: Option<&'static str>,
     pub(super) limited: Option<&'static str>,
 }
 
+/// Whether a span of a draw leaves the frame of its group (the draw's own or the probe's
+/// answer), which is told by the rows of the fill that the put built.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Leaves {
+    /// Nobody asks: no frame, no group that notes it, or the whole draw lies in the frame.
+    Unasked,
+    /// A span of the rows built leaves it, so one of the whole fill does.
+    Some,
+    /// No span of the whole fill.
+    None,
+    /// No span of the rows built: the other rows are not known.
+    Unknown,
+}
+
 impl Kept {
-    /// A fresh render builds the fill in the window's rows alone. One that misses the window has no
-    /// pixel there, so no span of it leaves the frame, whatever the put's rows told
-    /// ([`Facts::outside`]).
-    pub(super) fn in_rows(&self, dev: &mut Device<'_>) -> bool {
-        matches!(self.fill, Some((_, false))) && dev.region_rows(None).is_some()
+    /// Whether a span leaves the frame in a window that holds none of the draw's pixels, as a fresh
+    /// render of the window tells it: from the fill's rows that the window builds. `None`: the
+    /// record does not tell, the draw runs.
+    fn leaves(&self, run: &Run, dev: &mut Device<'_>) -> Option<bool> {
+        if run.facts.leaves == Leaves::Unasked {
+            return Some(false);
+        }
+        let rows = match self.fill {
+            Some((_, false)) => dev.region_rows(None),
+            _ => None,
+        };
+        match (rows, run.facts.leaves) {
+            (Some((y0, y1)), _) if run.facts.page.y1 <= y0 || run.facts.page.y0 >= y1 => {
+                Some(false)
+            }
+            (_, Leaves::None) => Some(false),
+            (None, Leaves::Some) => Some(true),
+            _ => None,
+        }
     }
 
     /// The allocator's blocks of the record in an `Arc`.
@@ -129,6 +157,7 @@ pub(super) fn begin(dev: &mut Device<'_>, state: &GState<'_>) -> Option<Arc<Kept
         if !dev.image_cut.misses(&run.facts.page) || run.facts.pieces > pieces {
             return None;
         }
+        dev.shading.leaves = kept.leaves(run, dev)?;
         dev.converter.as_mut()?.shading_sum(run.ops).ok()?;
     }
     dev.shade_served();

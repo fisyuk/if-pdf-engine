@@ -283,9 +283,9 @@ pub(crate) struct Device<'d> {
     frame: Frame,
     base: Arc<Area>,
     cache: ClipCache<Clip>,
-    /// The cut areas by clip node, built over the base `page ∩ H` beside the whole areas of
-    /// [`Device::cache`] ([`Device::cut_clip`]); the bytes count in [`Device::memory_now`].
-    ///
+    /// The cut areas by clip node beside the whole areas of [`Device::cache`]: those known by rows
+    /// ([`Area::Cut`], [`Device::held_clip`]), in a rough render those built over the base
+    /// `page ∩ H` ([`Device::held_area_of`]); the bytes count in [`Device::memory_now`].
     cut_cache: ClipCache<Clip>,
     /// The decisions of [`Device::lazy_clip`] by clip node, the newest last, at most
     /// [`CACHE_ENTRIES`]: the node's own box where neither it nor an unbuilt ancestor up to a built
@@ -543,9 +543,9 @@ pub(crate) struct ImageCut {
     /// shading draws by their uncut drawing rectangle).
     extent: Option<ifpdf_raster::PixelRect>,
     /// An eligible draw's area was not inside H: its sampling (an image) or its drawing
-    /// rectangle (a shading) was cut; or a window cut an eligible path's fill ranges; or a clip
-    /// area was built over the window. Set by [`ImageCut::mark_cut`] only; the capture of the
-    /// fill list reads it to bound itself.
+    /// rectangle (a shading) was cut; or a window cut an eligible path's fill ranges; or a rough
+    /// render built a clip area over the window ([`Device::held_area_of`]). Set by
+    /// [`ImageCut::mark_cut`] only; the capture of the fill list reads it to bound itself.
     ///
     cut: Arc<AtomicBool>,
     /// The open page, form and soft mask groups with their own colour space (D3 (ii)).
@@ -567,14 +567,17 @@ pub(crate) struct ImageCut {
     /// misses H is left out by its box whatever later objects read of it, and the clips are
     /// built over H only.
     rough: bool,
+    /// The window leaves nothing out and cuts nothing ([`ImageCut::hold_all`]).
+    all: bool,
+    /// The window has no pixel of the page ([`crate::Cut::off_page`]).
+    off_page: bool,
 }
 
 /// What the window cull reads of a paint before it asks any window ([`Device::cull_facts`]): the
 /// paint's box and the state changes that stay of it where a window culls it. They depend on the
 /// page, the level and the order of the calls, and on the window in one thing: a paint of
-/// [`compose::CullOp::Needs`] has facts only where an object before it set `op_seen`, and an image
-/// sets it where the window culls it by its box, not where the window meets the box and the image's
-/// clip is empty.
+/// [`compose::CullOp::Needs`] has facts only where an object before it set `op_seen`.
+///
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct CullFacts {
     /// The box of what the paint can touch, page device pixels.
@@ -588,6 +591,8 @@ pub(crate) struct CullFacts {
     erases: bool,
     /// What it is to the compositor's `op_seen` ([`Device::cull_overprint`]).
     op: compose::CullOp,
+    /// A path: it may move the last drawn set ([`Device::last_open`]).
+    path: bool,
 }
 
 /// The clip of a cut window's path ([`Device::lazy_clip`]).
@@ -864,14 +869,36 @@ impl ImageCut {
             paths: ifpdf_raster::RowCut::default(),
             unbuilt: false,
             rough: false,
+            all: false,
+            off_page: false,
         }
     }
 
-    /// The window's held area H, page device pixels; `rough`: the render is a rough one.
-    pub(crate) fn hold(&mut self, held: ifpdf_raster::PixelRect, rough: bool) {
+    /// The window's held area H, page device pixels; `rough`: the render is a rough one;
+    /// `off_page`: the window misses the page, and H is a stand-in.
+    pub(crate) fn hold(&mut self, held: ifpdf_raster::PixelRect, rough: bool, off_page: bool) {
         self.held = held;
         self.window = true;
         self.rough = rough;
+        self.off_page = off_page;
+    }
+
+    /// H is the page, and no paint is culled: a paint past the window decides the colours of later
+    /// ones. [`ImageCut::holds_page`] alone does not say so: a window that holds the page culls what
+    /// its clip hides.
+    pub(crate) fn hold_all(&mut self) {
+        self.held = self.page();
+        self.all = true;
+    }
+
+    /// The page raster.
+    fn page(&self) -> ifpdf_raster::PixelRect {
+        ifpdf_raster::PixelRect {
+            x0: 0,
+            y0: 0,
+            x1: self.width,
+            y1: self.height,
+        }
     }
 
     /// Whether the render is a rough window render.
@@ -891,13 +918,7 @@ impl ImageCut {
 
     /// H is the whole page raster: no window, or one that holds the page.
     pub(crate) fn holds_page(&self) -> bool {
-        let page = ifpdf_raster::PixelRect {
-            x0: 0,
-            y0: 0,
-            x1: self.width,
-            y1: self.height,
-        };
-        inside(&page, &self.held)
+        inside(&self.page(), &self.held)
     }
 
     /// The held area H.
@@ -2147,92 +2168,65 @@ impl<'d> Device<'d> {
     }
 
     /// The clip of `node` for a reader of a cut window that knows the node's own box `bound`
-    /// ([`LazyClip::Bound`]). Where the box's part on the page lies in the held area H, so does the
-    /// node's area: the chain built over the base `page ∩ H` gives it exactly, its pixels and kind,
-    /// and so every fact a reader takes of the whole area (outer and inner box, emptiness). An
-    /// empty one is built whole: the kind of an empty area (a rectangle's corners or an empty set)
-    /// follows its branch. Otherwise [`Device::held_clip`]. The cut builds keep the checks of the
-    /// whole builds that count no painted work: `far`, and the plan's `edges` check, which every
-    /// unbuilt node under a [`Device::lazy_clip`] box passed or its earlier whole build made. A
-    /// whole area in the cache serves the chain; the cut areas go to [`Device::cut_cache`]. A cut
-    /// build makes the render's work depend on H, so it cuts the record ([`ImageCut::cut`]).
-    ///
+    /// ([`LazyClip::Bound`]): [`Device::held_clip`], which keeps the box of the whole. The raster
+    /// scans a path from the box of the clip it is built over, so an area over the base `page ∩ H` may
+    /// lack or move a pixel at the end of a span also where `bound` lies in H. Such an area only a
+    /// rough render takes ([`Device::held_area_of`]), in a tile not even that: the cell's own clips
+    /// tell its pixels.
     pub(crate) fn cut_clip(
         &mut self,
         node: &Arc<Clip>,
         bound: ifpdf_raster::PixelRect,
     ) -> Result<Arc<Area>, Error> {
-        let Area::Rect(page) = *self.base else {
-            return self.area(node);
-        };
-        let held = self.image_cut.held.intersect(&page);
-        // In a tile a rough render takes the exact road: the cell's own clips tell its pixels.
-        if self.image_cut.rough && !self.in_tile() {
+        if self.image_cut.rough
+            && !self.in_tile()
+            && let Area::Rect(page) = *self.base
+        {
             if self.image_cut.misses(&bound) {
                 self.image_cut.mark_cut();
                 return Ok(Arc::new(Area::Runs(Runs::default())));
             }
-            return self.held_area_of(node, held);
+            return self.held_area_of(node, self.image_cut.held.intersect(&page));
         }
-        if !self.image_cut.rows_cut() || !inside(&bound.intersect(&page), &held) {
-            return self.held_clip(node);
-        }
-        self.held_area_of(node, held)
+        self.held_clip(node)
     }
 
-    /// The clip area of `node` built over the base `held` ([`Device::cut_clip`]). In a rough render
-    /// a whole area in the cache is cut to `held`, and an empty area stays empty.
+    /// The clip area of `node` in a rough render, built over the base `held` (page ∩ H). A whole
+    /// area in the cache is cut to `held`; the cut areas go to [`Device::cut_cache`]. The build
+    /// makes the render's work depend on H, so it cuts the record ([`ImageCut::cut`]).
     fn held_area_of(
         &mut self,
         node: &Arc<Clip>,
         held: ifpdf_raster::PixelRect,
     ) -> Result<Arc<Area>, Error> {
-        let rough = self.image_cut.rough && !self.in_tile();
         let base = Arc::new(Area::Rect(held));
         let mut chain: Vec<Arc<Clip>> = Vec::new();
         let mut current = Arc::clone(node);
-        // The area the chain starts from, and whether it is cut (the cut base or a cut area).
-        let (mut area, cut) = loop {
+        // The cut area the chain starts from.
+        let mut area = loop {
             if let Clip::Page = *current {
-                break (Arc::clone(&base), true);
+                break Arc::clone(&base);
             }
-            if rough {
-                if let Some(area) = self.cut_cache.get(&current) {
-                    break (area, true);
-                }
-                if let Some(area) = self.cache.get(&current) {
-                    let area = Arc::new(text::meet(&area, &base));
-                    self.cut_cache.insert(current, Arc::clone(&area));
-                    break (area, true);
-                }
+            if let Some(area) = self.cut_cache.get(&current) {
+                break area;
             }
             if let Some(area) = self.cache.get(&current) {
-                break (area, false);
-            }
-            if let Some(area) = self.cut_cache.get(&current)
-                && area.holds((held.y0, held.y1))
-            {
-                break (area, true);
+                let area = Arc::new(text::meet(&area, &base));
+                self.cut_cache.insert(current, Arc::clone(&area));
+                break area;
             }
             let parent = match current.parent() {
                 Some(parent) => Arc::clone(parent),
-                None => break (Arc::clone(&base), true),
+                None => break Arc::clone(&base),
             };
             chain.push(current);
             current = parent;
         };
         while let Some(node) = chain.pop() {
-            area = self.build_node(&node, area, &base, !cut)?;
-            if cut {
-                self.image_cut.mark_cut();
-                self.cut_cache.insert(node, Arc::clone(&area));
-            } else {
-                self.cache.insert(node, Arc::clone(&area));
-            }
+            area = self.build_node(&node, area, &base, false)?;
+            self.image_cut.mark_cut();
+            self.cut_cache.insert(node, Arc::clone(&area));
             self.spent.memory = self.spent.memory.max(self.memory_now());
-        }
-        if cut && area.is_empty() && !rough {
-            return self.held_clip(node);
         }
         Ok(area)
     }
@@ -2326,10 +2320,10 @@ impl<'d> Device<'d> {
     }
 
     /// The look [`Device::uncut_reads`] asks about a path: a part of `B`, `b` leaves the mask to
-    /// the pair's group, which takes it whatever the parts paint ([`Device::fill_stroke_open`]).
+    /// the pair's group, which takes it whatever the parts paint ([`compose::Look::of_part`]).
     fn path_look(&self, look: compose::Look) -> compose::Look {
         match self.in_fill_stroke {
-            true => look.unmasked(),
+            true => look.of_part(),
             false => look,
         }
     }
@@ -2517,6 +2511,63 @@ impl<'d> Device<'d> {
         Ok((outer, areas::Tally { peak, total }))
     }
 
+    /// The box of a clip node's own path, its counting in the page's work; `None`: the node must be
+    /// built ([`Device::lazy_clip`]).
+    fn own_box(
+        &mut self,
+        path: &ifpdf_content::Path,
+        ctm: [f32; 6],
+        flatness: f64,
+    ) -> Result<Option<ifpdf_raster::PixelRect>, Error> {
+        let raster = raster_path(&path.segments, ctm, self.offset);
+        if raster.beyond_fixed() {
+            return Ok(None);
+        }
+        let limits = self.raster_limits();
+        let (own, work) = ifpdf_raster::clip::clip_bound(&raster, flatness, &self.frame, &limits);
+        self.account(&work)?;
+        Ok(own)
+    }
+
+    /// The box of the clip `node` as its paths alone tell it, built or not: what is culled by it,
+    /// and so noted, must not hang on what a paint before had to build, which a served window need
+    /// not. The box of all the nodes of the chain; of the area where one must be built.
+    fn chain_box(&mut self, node: &Arc<Clip>) -> Result<ifpdf_raster::PixelRect, Error> {
+        let mut bound: Option<ifpdf_raster::PixelRect> = None;
+        let mut current = Arc::clone(node);
+        for _ in 0..LAZY_WALK {
+            let Clip::Path {
+                parent,
+                path,
+                ctm,
+                flatness,
+                ..
+            } = &*current
+            else {
+                break;
+            };
+            let own = match self.decision(&current) {
+                Some(own) => own,
+                None => {
+                    let own = self.own_box(path, ctm.gs, *flatness)?;
+                    self.decide(&current, own);
+                    own
+                }
+            };
+            let Some(own) = own else {
+                bound = None;
+                break;
+            };
+            bound = Some(bound.map_or(own, |bound| bound.intersect(&own)));
+            let parent = Arc::clone(parent);
+            current = parent;
+        }
+        match (&*current, bound) {
+            (Clip::Page, Some(bound)) => Ok(bound),
+            _ => Ok(self.area(node)?.outer()),
+        }
+    }
+
     /// The clip of `node` for a path of a cut window: its area where it is built (the page, the
     /// cache) or must be built for an exact answer; otherwise, unbuilt, a box its area lies in
     /// ([`ifpdf_raster::clip::clip_bound`] of the node's own path). Every unbuilt node of the
@@ -2561,16 +2612,7 @@ impl<'d> Device<'d> {
             else {
                 break true;
             };
-            let raster = raster_path(&path.segments, ctm.gs, self.offset);
-            let far = raster.beyond_fixed();
-            let (own, work) = if far {
-                (None, Work::default())
-            } else {
-                let limits = self.raster_limits();
-                ifpdf_raster::clip::clip_bound(&raster, *flatness, &self.frame, &limits)
-            };
-            self.account(&work)?;
-            let Some(own) = own else {
+            let Some(own) = self.own_box(path, ctm.gs, *flatness)? else {
                 break true;
             };
             first = first.or(Some(own));
@@ -2646,6 +2688,7 @@ impl<'d> Device<'d> {
     ///
     ///
     ///
+    ///
     /// A fill of a path by a shading pattern is culled where its records are proved to be none
     /// ([`Device::cull_shaded`]).
     ///
@@ -2655,6 +2698,7 @@ impl<'d> Device<'d> {
     fn cull(&mut self, paint: &Paint<'_>) -> Option<Flow> {
         self.culled = None;
         if !self.image_cut.window
+            || self.image_cut.all
             || !paint.visible
             || self.records_depth > 0
             || !self.cuttable()
@@ -2683,10 +2727,21 @@ impl<'d> Device<'d> {
         }
         let facts = self.cull_facts(paint)?;
         self.culled = Some(facts);
+        if facts.path && (self.first_open() || self.last_open(facts.op != compose::CullOp::Free)) {
+            return None;
+        }
         match self.cull_misses(&facts.drawn, &paint.state.clip) {
             Ok(true) => {}
             Ok(false) => return None,
             Err(error) => return Some(self.fail(error)),
+        }
+        let masked = match &paint.kind {
+            PaintKind::Image(image) => Some(image.masks.soft),
+            PaintKind::Path { .. } => Some(paint.state.soft_mask.is_some()),
+            _ => None,
+        };
+        if let Err(error) = self.first_beside(&facts.drawn, paint.state, masked) {
+            return Some(self.fail(error));
         }
         self.leave_culled(&facts);
         if self.image_cut.rough {
@@ -2736,6 +2791,7 @@ impl<'d> Device<'d> {
             event: stroke::Strokes::is_event(&paint.kind),
             erases: false,
             op,
+            path: true,
         };
         match self.cull_misses(&facts.drawn, &state.clip) {
             Ok(true) => {}
@@ -2747,8 +2803,57 @@ impl<'d> Device<'d> {
         if !crate::shading::quiet(self, paint, pattern) {
             return None;
         }
+        if let Err(error) = self.first_beside(&facts.drawn, state, None) {
+            return Some(self.fail(error));
+        }
         self.leave_culled(&facts);
         Some(Flow::Continue)
+    }
+
+    /// A culled object of the box `drawn` as the page's first paint ([`Device::first_left`]),
+    /// where the box has a pixel of the page and of its clip's box.
+    fn first_beside(
+        &mut self,
+        drawn: &ifpdf_raster::PixelRect,
+        state: &GState<'_>,
+        masked: Option<bool>,
+    ) -> Result<(), Error> {
+        if self.first_unknown() && self.on_the_page(drawn, state)? {
+            self.first_left(state, masked)?;
+        }
+        Ok(())
+    }
+
+    /// Whether the box `drawn` has a pixel of the page and of the box of its clip.
+    fn on_the_page(
+        &mut self,
+        drawn: &ifpdf_raster::PixelRect,
+        state: &GState<'_>,
+    ) -> Result<bool, Error> {
+        let page = ifpdf_raster::PixelRect {
+            x0: 0,
+            y0: 0,
+            x1: self.width as i32,
+            y1: self.height as i32,
+        };
+        let clip = self.cull_clip(&state.clip)?;
+        Ok(!drawn.intersect(&page).intersect(&clip).is_empty())
+    }
+
+    /// Whether an image drawn to its end counts as the page's first paint though the window has no
+    /// pixel of it: by its box, as a culled one does ([`Device::first_beside`]), and not where it was
+    /// left out whole.
+    pub(crate) fn image_beside(&mut self, state: &GState<'_>) -> Result<bool, Error> {
+        if !self.first_unknown() || self.images.left_whole() {
+            return Ok(false);
+        }
+        if !self.cuttable() {
+            return Ok(true);
+        }
+        match cull_box(&state.ctm.gs.map(f64::from)) {
+            Some(drawn) => self.on_the_page(&drawn, state),
+            None => Ok(true),
+        }
     }
 
     /// The converter at a paint of these facts: its colour event, kind and black point. Set twice
@@ -2874,6 +2979,7 @@ impl<'d> Device<'d> {
             event: stroke::Strokes::is_event(&paint.kind),
             erases: memory == Some(true),
             op,
+            path: matches!(paint.kind, PaintKind::Path { .. }),
         })
     }
 
@@ -2895,6 +3001,9 @@ impl<'d> Device<'d> {
     ///
     fn cull_clip(&mut self, node: &Arc<Clip>) -> Result<ifpdf_raster::PixelRect, Error> {
         self.note_unbuilt(true, node);
+        if self.image_cut.rows_cut() && !self.image_cut.rough {
+            return self.chain_box(node);
+        }
         if self.image_cut.rows_cut() {
             return Ok(match self.lazy_clip(node)? {
                 LazyClip::Bound(bound) => bound,

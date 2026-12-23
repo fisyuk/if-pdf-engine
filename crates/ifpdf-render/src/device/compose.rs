@@ -15,6 +15,7 @@
 //! reference; the entries without a holder are removed before every new construction.
 
 use crate::list::Strip;
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
@@ -60,13 +61,16 @@ pub(crate) enum Forbidden {
 pub(crate) enum CullOp {
     /// Nothing.
     Free,
-    /// It sets it.
+    /// It sets it: an image in a rough render.
     Sets,
     /// It is culled only because `op_seen` is set: before that its draw decides.
     Needs,
 }
 
 pub(crate) struct Compose {
+    /// The searches past the window made for the page's first paint and for the notes of the soft
+    /// masks ([`Device::first_open`], [`Compose::may_search`]).
+    searches: Cell<u32>,
     /// The buffer stack; `None` — before the event `Scope::Page` (it is built then).
     stack: Option<Blend>,
     /// The fill list: the stack is built by writing the commands to the bands.
@@ -168,6 +172,8 @@ pub(crate) struct Compose {
     /// The set of drawn and OPM 1 of the last painting (the gs group `TK` at `ET`, error
     /// O8).
     last_drawn: Vec<bool>,
+    /// An object left out of an exact window may have moved it ([`Device::last_open`]).
+    last_unsure: std::cell::Cell<bool>,
     last_opm1: bool,
     wide: Vec<u16>,
     out: Vec<u16>,
@@ -392,6 +398,23 @@ impl Blend {
             Blend::D8(s) => s.set_base_by_mark(by_mark),
             Blend::D16(s) => s.set_base_by_mark(by_mark),
             Blend::List(_) => {}
+        }
+    }
+
+    /// The first event of the base buffer: `None`, there was none yet.
+    fn base_by_mark(&self) -> Option<bool> {
+        match self {
+            Blend::D8(s) => s.base_by_mark(),
+            Blend::D16(s) => s.base_by_mark(),
+            Blend::List(r) => r.base_by_mark,
+        }
+    }
+
+    /// The first event of the base buffer is one that no row of this render shows.
+    fn first_event(&mut self, by_mark: bool) {
+        match self {
+            Blend::List(r) => r.first_event(by_mark),
+            _ => self.set_base_by_mark(by_mark),
         }
     }
 
@@ -2620,6 +2643,15 @@ pub(crate) struct Look {
 }
 
 impl Look {
+    /// The look of a part of `B`, `b`: the mask is left to the pair's group; a pair under
+    /// `/BM /CompatibleOverprint` has none ([`Device::fill_stroke_open`]).
+    pub(crate) fn of_part(self) -> Look {
+        match self.mode {
+            Mode::CompatibleOverprint => self,
+            _ => self.unmasked(),
+        }
+    }
+
     /// The look without the state's mask.
     pub(crate) fn unmasked(self) -> Look {
         Look {
@@ -2838,6 +2870,11 @@ const GLYPH_MASK_STANDARD: &str = "soft mask in a Type 3 d0 glyph: by the standa
 /// mask at `/TK false` ([`Device::glyph_own_mask_note`]).
 const GLYPH_OWN_MASK: &str = "text: by the standard (ISO 32000-2 §9.3.8, §11.6.5.1): a paint of a Type 3 d0 glyph under a soft mask the glyph sets itself takes that mask only, its glyph's group composited at mask 1, not under the show's soft mask";
 
+/// The searches of [`Device::first_open`] and [`Compose::may_search`] together, one for both where
+/// both ask: one walks all rows of a clip, and 4 give every note of a mask that all of them would on
+/// 60,000 random pages of each of two shapes.
+const SEARCHES: u32 = 4;
+
 /// The built state mask.
 struct Built {
     holder: Weak<SoftMask>,
@@ -2851,6 +2888,9 @@ struct Built {
     gs_lost: bool,
     /// Dropped here: `gs_lost` under `Rules::gs_mask_lost`.
     lost: bool,
+    /// An object past the window may be its first user, and no search was made for it: the notes
+    /// that hang on `used` are not given ([`MASK_AFTER_Q`], [`MASK_OVER_STATE`]).
+    unsure: Cell<bool>,
 }
 
 /// What a region opened.
@@ -3611,11 +3651,13 @@ impl Compose {
             object: None,
             after_own: HashMap::new(),
             texts: Vec::new(),
+            searches: Cell::new(0),
             glyph: 0,
             ink: Vec::new(),
             ink16: Vec::new(),
             drawn: Vec::new(),
             last_drawn: Vec::new(),
+            last_unsure: std::cell::Cell::new(false),
             last_opm1: false,
             wide: Vec::new(),
             out: Vec::new(),
@@ -3776,6 +3818,38 @@ impl Compose {
         Ok(())
     }
 
+    /// The layout of the top buffer, or the one the start would make where it has not started.
+    fn layout(&self) -> Layout {
+        self.stack.as_ref().map_or(
+            Layout {
+                process: self.output.channels() as u8,
+                spots: self.spots,
+            },
+            Blend::top_layout,
+        )
+    }
+
+    /// The page has painted nothing yet, and what its first paint is, a mark or a group, will
+    /// decide how the isolated groups are composed with it (not with spot colourants).
+    ///
+    fn first_open(&self) -> bool {
+        self.spots == 0
+            && (self.stack.as_ref())
+                .is_none_or(|stack| stack.depth() == 0 && stack.base_by_mark().is_none())
+    }
+
+    /// The first event of the page, where there was none, of an object that painted beside the
+    /// window: a mark or the push of a group.
+    fn first_event(&mut self, by_mark: bool) -> Result<(), Error> {
+        if !self.first_open() {
+            return Ok(());
+        }
+        self.with_stack(|stack, _| {
+            stack.first_event(by_mark);
+            Ok(())
+        })
+    }
+
     /// An action on the stack (the page buffer is built if it does not exist yet).
     fn with_stack<T>(
         &mut self,
@@ -3848,10 +3922,15 @@ impl Compose {
     /// lost, not built). Notes the mask gs has dropped by now ([`MASK_AFTER_Q`]).
     fn take_mask(&mut self, holder: &Arc<SoftMask>) -> Option<usize> {
         let index = self.use_mask(holder)?;
-        if self.gs_lost(index) {
+        if self.gs_lost(index) && !self.unsure(index) {
             self.standard_note(MASK_AFTER_Q);
         }
         Some(index)
+    }
+
+    /// [`Built::unsure`] of the state mask `index`.
+    fn unsure(&self, index: usize) -> bool {
+        (self.masks.get(index)).is_some_and(|built| built.unsure.get())
     }
 
     /// Whether gs has dropped the state mask `index` by now.
@@ -3881,22 +3960,48 @@ impl Compose {
         Some(index)
     }
 
-    /// Whether [`Self::take_mask`] would give the state mask `holder` to an object, without taking it.
-    fn holds_mask(&self, holder: &Arc<SoftMask>) -> bool {
+    /// The state mask `holder` that [`Self::take_mask`] would give to an object, without taking it.
+    fn held_mask(&self, holder: &Arc<SoftMask>) -> Option<&Built> {
         let key = Arc::as_ptr(holder);
-        self.masks
-            .iter()
+        (self.masks.iter())
             .rfind(|built| std::ptr::eq(built.holder.as_ptr(), key))
-            .is_some_and(|built| !built.lost && built.mask.is_some())
+            .filter(|built| !built.lost && built.mask.is_some())
+    }
+
+    /// Whether [`Self::take_mask`] would give the state mask `holder` to an object.
+    fn holds_mask(&self, holder: &Arc<SoftMask>) -> bool {
+        self.held_mask(holder).is_some()
     }
 
     /// Whether the state mask `holder` has already been used by an earlier object.
     fn mask_used_before(&self, holder: &Arc<SoftMask>) -> bool {
-        let key = Arc::as_ptr(holder);
-        self.masks
-            .iter()
-            .rfind(|built| std::ptr::eq(built.holder.as_ptr(), key))
-            .is_some_and(|built| !built.lost && built.mask.is_some() && built.used.is_some())
+        (self.held_mask(holder)).is_some_and(|built| built.used.is_some())
+    }
+
+    /// The state mask of `look` that an object would be the first to use.
+    fn first_use(&self, look: &Look) -> Option<&Built> {
+        (look.soft_mask.as_ref())
+            .and_then(|holder| self.held_mask(holder))
+            .filter(|built| built.used.is_none())
+    }
+
+    /// Outside `Rules::gs_mask_lost` the first use of the mask `built` decides notes alone. A render
+    /// makes [`SEARCHES`] searches for them, all masks together, and none once [`MASK_AFTER_Q`] stands;
+    /// a mask not searched for is [`Built::unsure`]. Whether to make this one.
+    fn may_search(&self, built: &Built) -> bool {
+        let stands = self.standard.iter().any(|t| t == MASK_AFTER_Q);
+        let search = !built.unsure.get() && !stands && self.search();
+        if !search {
+            built.unsure.set(true);
+        }
+        search
+    }
+
+    /// One more of the [`SEARCHES`], where one is left.
+    fn search(&self) -> bool {
+        let made = self.searches.get();
+        self.searches.set(made.saturating_add(1).min(SEARCHES));
+        made < SEARCHES
     }
 
     /// The `q` level dropped to `depth`: the masks taken deeper than the level of their `gs` are
@@ -4065,7 +4170,9 @@ impl Compose {
         let Some(stack) = self.stack.as_mut() else {
             return Ok(());
         };
-        let co = text.co.then_some(Drawn {
+        // Outside [`Rules::gs_text_co`] the set makes a note alone, given where the set is known.
+        let known = self.rules.gs_text_co || !self.last_unsure.get();
+        let co = (text.co && known).then_some(Drawn {
             channels: &self.last_drawn,
             opm1: self.last_opm1,
             flat: true,
@@ -4587,12 +4694,12 @@ impl Device<'_> {
     }
 
     /// The overprint state a culled object in `state` (`stroke`: with a stroke part) keeps as its
-    /// draw would. An image (`image`: its space, the fill's for a stencil mask) sets `op_seen` as
-    /// [`Device::compose_image_begin`] does from the state alone, set already or not. Another
-    /// object with `op`, an image without a space among them, sets it by its colour and its runs:
-    /// `None`, not culled, until it is set. The last drawn set is read only at the `ET` of a `TK`
-    /// group that painted, and no object is culled inside a text object
-    /// ([`Device::whole_path_readers`]).
+    /// draw would. An object with `op` sets `op_seen` by its colour and its runs: `None`, not
+    /// culled, until it is set. So does an image (`image`: its space, the fill's for a stencil
+    /// mask): an empty clip or a refused `/SMask` ends its draw before
+    /// [`Device::compose_image_begin`]. A rough render takes the image's state for its draw. The
+    /// last drawn set is read only at the `ET` of a `TK` group that painted, and no object is
+    /// culled inside a text object ([`Device::whole_path_readers`]).
     pub(crate) fn cull_overprint(
         &self,
         state: &GState<'_>,
@@ -4610,8 +4717,8 @@ impl Device<'_> {
             Some(space) if self.rollback.process_no_overprint && !overprint_space(space) => {
                 Some(CullOp::Free)
             }
-            Some(_) => Some(CullOp::Sets),
-            None => compose.op_seen.then_some(CullOp::Needs),
+            Some(_) if self.image_cut.rough() => Some(CullOp::Sets),
+            _ => compose.op_seen.then_some(CullOp::Needs),
         }
     }
 
@@ -4620,7 +4727,87 @@ impl Device<'_> {
         op != CullOp::Needs || self.compose.as_ref().is_some_and(|compose| compose.op_seen)
     }
 
-    /// A culled image sets `op_seen` ([`Device::cull_overprint`]).
+    /// Whether the page's first paint is still to come and an exact window has to know of it,
+    /// though it lies outside ([`Compose::first_open`]). Till then no path and no glyph is culled:
+    /// its search tells whether it paints. An image, a shading and a tiling tell it by their boxes
+    /// ([`Device::first_left`]), and after [`SEARCHES`] a culled path does too: it may hide in its
+    /// clip, and the first paint be of the other kind.
+    pub(crate) fn first_open(&self) -> bool {
+        self.first_unknown()
+            && (self.compose.as_ref()).is_some_and(|compose| compose.searches.get() < SEARCHES)
+    }
+
+    /// [`Device::first_open`] with no search left too. A window off the page has no pixel that the
+    /// first paint could change: nothing is asked there.
+    pub(crate) fn first_unknown(&self) -> bool {
+        self.image_cut.window
+            && !self.image_cut.rough()
+            && !self.image_cut.off_page
+            && self.compose.as_ref().is_some_and(Compose::first_open)
+    }
+
+    /// Whether a fill, a stroke or a glyph, with overprint (`op`) or without, may move the drawn
+    /// set of the last marking, which a `TK` group painted by a pattern alone takes from an object
+    /// before it ([`Compose::close_text`]). In an exact window such an object is not culled and its
+    /// search tells whether it paints. One without overprint leaves the set of all channels as it
+    /// is. Outside that rule the group reads the set for a note, for which nothing is searched: the
+    /// set is unsure until the next marking, and the note not given.
+    pub(crate) fn last_open(&self, op: bool) -> bool {
+        let Some(compose) = self.compose.as_ref() else {
+            return false;
+        };
+        if !self.image_cut.window || self.image_cut.rough() || compose.last_unsure.get() {
+            return false;
+        }
+        let layout = compose.layout();
+        let moves = op
+            || compose.last_opm1
+            || compose.last_drawn.len() != usize::from(layout.process) + layout.spots
+            || compose.last_drawn.contains(&false);
+        if !compose.rules.gs_text_co {
+            compose.last_unsure.set(moves);
+            return false;
+        }
+        moves
+    }
+
+    /// A tile that the window leaves out may have moved the set of [`Device::last_open`]: outside
+    /// `Rules::gs_text_co` it is unsure until the next marking.
+    pub(super) fn last_left(&self) {
+        if let Some(compose) = self.compose.as_ref()
+            && self.image_cut.window
+            && !self.image_cut.rough()
+            && !compose.rules.gs_text_co
+        {
+            compose.last_unsure.set(true);
+        }
+    }
+
+    /// The page's first event, where the window saw none yet: a mark (`by_mark`) or a group of an
+    /// object that paints beside it.
+    pub(crate) fn first_event(&mut self, by_mark: bool) -> Result<(), Error> {
+        match self.compose.as_mut() {
+            Some(compose) if self.image_cut.window && !self.image_cut.rough() => {
+                compose.first_event(by_mark)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// [`Device::first_event`] of an object in `state` that the window leaves out; `masked`: whether
+    /// an image has a mask of its own, a path one of the state, `None`: a shading. It counts as painted where its box is not empty.
+    pub(super) fn first_left(
+        &mut self,
+        state: &GState<'_>,
+        masked: Option<bool>,
+    ) -> Result<(), Error> {
+        let mode = mode_of(&state.blend);
+        let group = state.overprint.fill && mode != Mode::Normal
+            || masked.unwrap_or(unit(state.alpha.fill) != 1.0 || !shading_idempotent(mode));
+        self.first_event(!group)
+    }
+
+    /// An image a rough render culls sets `op_seen` ([`Device::cull_overprint`]).
     pub(crate) fn cull_op_seen(&mut self) {
         if let Some(compose) = self.compose.as_mut() {
             compose.op_seen = true;
@@ -5071,6 +5258,7 @@ impl Device<'_> {
                     mask: Some(built),
                     set: depth,
                     used: None,
+                    unsure: Cell::new(false),
                     gs_lost: false,
                     lost: false,
                 });
@@ -5957,11 +6145,43 @@ impl Device<'_> {
     /// read, were its runs nonempty, read without changing state in the order of
     /// [`Device::compose_look_opm`]: `op_seen` and the plain-spots note; the last drawn set, in a
     /// `TK` group that reads it at its `ET` ([`Compose::close_text`]); the first use of a state
-    /// mask, by which gs loses the mask at a `Q` (`Rules::gs_mask_lost`, [`Compose::lower`]). The
+    /// mask, by which gs loses the mask at a `Q` (`Rules::gs_mask_lost`, [`Compose::lower`]) and
+    /// which outside that rule two notes read, within a bound ([`Compose::may_search`]). The
     /// compositor's start and `mask_state` are not among them: such a painting's empty cut runs
     /// end it as P2's do. A rough render makes no uncut search.
     ///
     pub(crate) fn uncut_reads(&self, look: &Look) -> bool {
+        self.first_open() && self.compose.as_ref().is_some_and(Compose::search)
+            || self.last_open(look.overprint || look.fill_op)
+            || self.reads(look, true)
+    }
+
+    /// [`Device::uncut_reads`] of a draw by a shading, whose record may stand for it: outside
+    /// `Rules::gs_mask_lost` the first use of a mask does not count, as the draw's group takes the
+    /// mask before the record is asked ([`Device::compose_shading_begin`]).
+    pub(crate) fn draw_reads(&self, look: &Look) -> bool {
+        self.frame_reads_look(look, false)
+    }
+
+    /// [`Device::uncut_reads`] of a paint in a `d1` glyph, which is answered by a clip built whole:
+    /// not for a note, so there the mask of a glyph whose frame misses H's rows (`misses`) is
+    /// [`Built::unsure`].
+    pub(crate) fn frame_reads_look(&self, look: &Look, misses: bool) -> bool {
+        let Some(compose) = self.compose.as_ref() else {
+            return false;
+        };
+        let lost = compose.rules.gs_mask_lost;
+        if misses
+            && !lost
+            && let Some(built) = compose.first_use(look)
+        {
+            built.unsure.set(true);
+        }
+        self.reads(look, lost)
+    }
+
+    /// [`Device::uncut_reads`]; `mask`: the first use of a mask counts.
+    fn reads(&self, look: &Look, mask: bool) -> bool {
         if self.image_cut.rough() {
             return false;
         }
@@ -5971,21 +6191,13 @@ impl Device<'_> {
         if compose.texts.iter().any(|text| text.co) {
             return true;
         }
-        if compose.rules.gs_mask_lost
-            && let Some(holder) = &look.soft_mask
-            && compose.holds_mask(holder)
-            && !compose.mask_used_before(holder)
+        if mask
+            && let Some(built) = compose.first_use(look)
+            && (compose.rules.gs_mask_lost || compose.may_search(built))
         {
             return true;
         }
-        // The layout the compositor's start would make where it has not started.
-        let layout = compose.stack.as_ref().map_or(
-            Layout {
-                process: compose.output.channels() as u8,
-                spots: compose.spots,
-            },
-            Blend::top_layout,
-        );
+        let layout = compose.layout();
         let mut overprint_flag = look.overprint;
         if look.stroke_ca.is_some()
             && look.fill_op != look.overprint
@@ -6018,8 +6230,13 @@ impl Device<'_> {
                 return Some(false);
             }
             let mask = compose.rules.gs_mask_lost && masked;
-            let reads = mask || compose.texts.iter().any(|text| text.co);
-            (reads || compose.op_seen).then_some(reads)
+            // The last drawn set, which every solid paint of the cell moves, or one with overprint.
+            // Asked only once overprint is on, for a region held whole follows the zoom: a tiling
+            // before it, past the window, still does not tell the set to a text after it.
+            let last = compose.rules.gs_text_co && compose.op_seen && self.image_cut.window;
+            let reads =
+                mask || compose.texts.iter().any(|text| text.co) || last && self.last_open(false);
+            (reads || compose.op_seen && !last).then_some(reads)
         })
     }
 
@@ -6140,6 +6357,7 @@ impl Device<'_> {
         };
         // The drawn set of the last painting (the `TK` group of gs at `ET`, O8).
         compose.last_opm1 = overprint == Some(true);
+        compose.last_unsure.set(false);
         if overprint.is_some() {
             compose.last_drawn.clone_from(&compose.drawn);
         } else {
@@ -6152,7 +6370,10 @@ impl Device<'_> {
         };
         // The state is changed as by the uncut runs; nothing is painted.
         if runs.is_empty() {
-            return Ok(());
+            let group = mask.is_some()
+                || overprint.is_some()
+                    && (mode != Mode::Normal || glyph_d0 && compose.rules.gs_glyph_group);
+            return self.first_event(!group);
         }
         if mask.is_some() {
             let work = compose.overlap_work(&[runs]);
@@ -6849,6 +7070,7 @@ impl Device<'_> {
                     // gs without the state mask any more paints as the standard.
                     if let Some(index) = compose.use_mask(holder)
                         && !compose.gs_lost(index)
+                        && !compose.unsure(index)
                     {
                         compose.standard_note(MASK_OVER_STATE);
                     }
@@ -7164,8 +7386,9 @@ impl Device<'_> {
         recorder.record(BlendCmd::ImageRow(Box::new(row)), bytes);
     }
 
-    /// Finish the image: close the temporary group or the group of its own mask.
-    pub(crate) fn compose_image_end(&mut self) -> Result<(), Error> {
+    /// Finish the image: close the temporary group or the group of its own mask. `beside`: without a
+    /// group it is a mark on the page, also where the window has none of its pixels.
+    pub(crate) fn compose_image_end(&mut self, beside: bool) -> Result<(), Error> {
         let Some(compose) = self.compose.as_mut() else {
             return Ok(());
         };
@@ -7183,6 +7406,12 @@ impl Device<'_> {
         };
         let outer = marking.image.as_ref().is_some_and(|i| i.outer);
         let state_mask = matches!(marking.close, Close::Group(Some(_)));
+        if beside && matches!(marking.close, Close::Nothing) {
+            self.first_event(true)?;
+        }
+        let Some(compose) = self.compose.as_mut() else {
+            return Ok(());
+        };
         let result = match (marking.close, co) {
             (Close::Nothing, _) => Ok(()),
             (Close::Group(mask), Some(co)) => compose.pop_image(mask, None, co),

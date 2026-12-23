@@ -1499,6 +1499,7 @@ impl Device<'_> {
             && !self.image_cut.misses(&outer)
         {
             let area = self.held_clip(clip)?;
+            let area = self.glyph_cut(area);
             let limits = self.raster_limits();
             let fill = ifpdf_raster::Fill {
                 rule: *rule,
@@ -2804,6 +2805,13 @@ impl Device<'_> {
             return;
         }
         let mut close = None;
+        // A tile of rows that the region cut to H does not hold paints there on the page alone.
+        if let Some(active) = self.tilings.last()
+            && let Some(rect) = active.cell.or(active.bound)
+            && !active.region.holds((rect.y0, rect.y1))
+        {
+            self.last_left();
+        }
         if let Some(active) = self.tilings.last_mut() {
             close = active.tile_group.take();
             let queue = active.queue;

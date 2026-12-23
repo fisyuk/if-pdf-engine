@@ -290,8 +290,8 @@ impl Device<'_> {
 
     /// The site of a draw by a shading: in a put its place in the drawing's log, in a served call
     /// its record. Neither where the draw's pixels do not land in page device coordinates, nor the
-    /// record where the painting would change state that a later drawing reads
-    /// ([`Device::uncut_reads`]).
+    /// record where the painting would change state that a later drawing or a note reads
+    /// ([`Device::draw_reads`]): there it is drawn.
     pub(crate) fn shade_site(
         &mut self,
         state: &GState<'_>,
@@ -313,7 +313,7 @@ impl Device<'_> {
                     Some(Outside::Shade(k)) => record.shades.get(k as usize).map(Arc::clone),
                     _ => None,
                 };
-                let kept = kept.filter(|_| !self.uncut_reads(&compose::Look::of(state)));
+                let kept = kept.filter(|_| !self.draw_reads(&compose::Look::of(state)));
                 (None, kept)
             }
             _ => (None, None),
@@ -530,16 +530,22 @@ impl From<Work> for Tally {
 impl Device<'_> {
     /// The clip of `node` for a reader of its pixels in H and of its outer box and emptiness: in a
     /// window under half of the page's rows and a draw in page device coordinates a taller node is
-    /// built in H's rows alone ([`Area::Cut`]); otherwise [`Device::area`].
+    /// built in H's rows alone ([`Area::Cut`]), which cuts the record as every other thing the
+    /// window leaves out ([`ImageCut::mark_cut`](super::ImageCut::mark_cut)); otherwise
+    /// [`Device::area`].
     pub(crate) fn held_clip(&mut self, node: &Arc<Clip>) -> Result<Arc<Area>, Error> {
         // The part of a tall tile's area that its paths read.
         if matches!((&**node, &*self.base), (Clip::Page, Area::Cut { .. })) {
             return Ok(Arc::clone(&self.base));
         }
-        match self.clip_rows() {
-            Some(rows) => self.rows_clip(node, rows, rows),
-            None => self.frame_clip(node),
+        let area = match self.clip_rows() {
+            Some(rows) => self.rows_clip(node, rows, rows)?,
+            None => self.frame_clip(node)?,
+        };
+        if matches!(*area, Area::Cut { .. }) {
+            self.image_cut.mark_cut();
         }
+        Ok(area)
     }
 
     /// The clip of `node` with the rows `wide`, which hold H's `rows`.
@@ -596,7 +602,25 @@ impl Device<'_> {
                 wide = (wide.0.min(held.y0), wide.1.max(held.y1));
             }
         }
-        self.rows_clip(node, rows, wide)
+        let mut area = self.rows_clip(node, rows, wide)?;
+        // Whole or in rows by what an earlier paint or a put built of it, so past H, where the
+        // notes of an object hang on it, its part in H is all that is read.
+        if !meets
+            && let Area::Runs(runs) = &*area
+            && !runs.is_empty()
+        {
+            let outer = area.outer();
+            let y0 = rows.0.clamp(outer.y0, outer.y1);
+            let y1 = rows.1.clamp(y0, outer.y1);
+            let held = PixelRect { y0, y1, ..outer };
+            let runs = runs.clip_rect(&held);
+            area = Arc::new(Area::Cut { outer, held, runs });
+        }
+        // What is painted under it past H is lost, as in [`Device::held_clip`].
+        if matches!(*area, Area::Cut { .. }) {
+            self.image_cut.mark_cut();
+        }
+        Ok(area)
     }
 
     /// A put keeps the whole builds from here on as [`KeptArea::aside`], or as any other.
@@ -617,11 +641,14 @@ impl Device<'_> {
             matches!(&*color.space, ifpdf_content::ColorSpace::Pattern { .. })
         };
         let look = self.path_look(compose::Look::of(state));
+        let held = self.image_cut.held;
+        let misses = (self.frame_rect()).is_some_and(|f| f.y0.max(held.y0) >= f.y1.min(held.y1));
         self.frame_reads = pattern(&state.fill)
-            || self.uncut_reads(&look)
+            || self.frame_reads_look(&look, misses)
             || stroke
                 && (pattern(&state.stroke)
-                    || self.uncut_reads(&self.path_look(compose::Look::stroke(state))));
+                    || self
+                        .frame_reads_look(&self.path_look(compose::Look::stroke(state)), misses));
         if !self.frame_reads {
             // The union of the glyph is painted by the look of its first part.
             self.collect_look(look);

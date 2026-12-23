@@ -1129,9 +1129,10 @@ fn check_notes_in(name: &str, pdf: &Pdf, window: Window, want: &str, draft: bool
 }
 
 /// [`check_notes_in`] against the reference page `reference`, the page less what the window does
-/// not process (D0), on the configurations `names`: the window's records over the page equal the
-/// same window's records over the reference; the page holds `want` on C0, and the window's plates
-/// equal the crop of the page's.
+/// not process (D0), on the configurations `names`: the window's records over the page equal
+/// those of the whole reference page without their numbers (a window of the reference would hide
+/// what every window loses or adds); the page holds `want` on C0, and the window's plates equal
+/// the crop of the page's.
 fn check_notes_ref(
     name: &str,
     (pdf, reference): (&Pdf, &Pdf),
@@ -1149,15 +1150,12 @@ fn check_notes_ref(
             ifpdf_render::render(doc, &page, options)
         }
         .unwrap_or_else(|e| panic!("{name}: {e}"));
-        format!(
-            "{:?}\n{:?}\n{:?}\n{:?}",
-            r.warnings, r.repairs, r.skipped, r.omitted
-        )
+        (served_notes(&r), loose_notes(&r))
     };
     for mut config in configs().into_iter().filter(|c| names.contains(&c.name)) {
         config.options.draft = draft;
         if config.name == "C0" {
-            let whole = notes(&doc, &config.options, false);
+            let (whole, _) = notes(&doc, &config.options, false);
             assert!(
                 whole.contains(want),
                 "{name}: the page holds no {want:?}: {whole}"
@@ -1167,8 +1165,8 @@ fn check_notes_ref(
         let mut options = config.options.clone();
         options.window = Some(window);
         assert_eq!(
-            notes(&doc, &options, config.rows),
-            notes(&referred, &options, config.rows),
+            notes(&doc, &options, config.rows).1,
+            notes(&referred, &config.options, config.rows).1,
             "{name} {}: notes",
             config.name
         );
@@ -1492,32 +1490,60 @@ fn cull_stroke_memory() {
 }
 
 /// T-op's page with its stroke replaced by an image under `/op true`, wholly outside
-/// [`ROWS_WINDOW`] (page rows 4 to 31): the culled image sets `op_seen` as its draw does, so the
-/// `CompatibleOverprint` fill inside the window paints as on the page.
+/// [`ROWS_WINDOW`] (page rows 4 to 31): it sets `op_seen` as on the page, so the
+/// `CompatibleOverprint` fill inside the window paints. An image whose draw ends before it sets
+/// `op_seen` (an empty clip, a forbidden DCT image, a refused `/SMask`) leaves that fill
+/// unpainted.
 #[test]
 fn cull_overprint_image() {
     let resources = "/ExtGState << /O << /op true >> /C << /BM /CompatibleOverprint >> >> \
-                     /XObject << /Im 6 0 R >>";
-    let group = format!("q /O gs 40 0 0 20 10 85 cm /Im Do Q {CO_FILL}");
-    let mut pdf = group_page(MEDIA, "/G Do", &group, resources);
-    pdf.objects.push(stream(
-        "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray \
-         /BitsPerComponent 8",
-        &[0],
-    ));
-    check_crop("image", &pdf, ROWS_WINDOW, &Options::new(PPI));
-    // The served window passes the image in a run, which sets `op_seen` too.
-    let windows = (SERVED_WINDOW, ROWS_WINDOW);
-    let stats = check_served_pair("image", &pdf, &Options::new(PPI), windows);
-    assert_eq!(stats.units_skipped, 1, "{stats:?}");
+                     /XObject << /Im 6 0 R /Stencil 7 0 R /Dct 8 0 R /Masked 9 0 R >>";
+    let image = |keys: &str, data: &[u8]| {
+        stream(
+            &format!("/Type /XObject /Subtype /Image /Width 1 /Height 1 {keys}"),
+            data,
+        )
+    };
+    let objects = [
+        image("/ColorSpace /DeviceGray /BitsPerComponent 8", &[0]),
+        image("/ImageMask true /BitsPerComponent 1", &[0]),
+        image(
+            "/ColorSpace /DeviceGray /BitsPerComponent 4 /Filter /DCTDecode",
+            b"\xff\xd8\xff\xd9",
+        ),
+        image(
+            "/ColorSpace /DeviceGray /BitsPerComponent 8 /SMask 10 0 R",
+            &[0],
+        ),
+        image("/ColorSpace /DeviceRGB /BitsPerComponent 8", &[0, 0, 0]),
+    ];
+    // Two paths that do not meet, the box of each over the image.
+    let empty = "10 84 m 40 84 l 10 100 l h W n 20 106 m 52 106 l 52 90 l h W n";
+    for (name, clip, image) in [
+        ("image", "", "/Im"),
+        ("image, empty clip", empty, "/Im"),
+        ("stencil, empty clip", empty, "/Stencil"),
+        ("forbidden image", "", "/Dct"),
+        ("refused soft mask", "", "/Masked"),
+    ] {
+        let group = format!("q /O gs {clip} 40 0 0 20 10 85 cm {image} Do Q {CO_FILL}");
+        let mut pdf = group_page(MEDIA, "/G Do", &group, resources);
+        pdf.objects.extend(objects.clone());
+        if name == "image" {
+            check_crop(name, &pdf, ROWS_WINDOW, &Options::new(PPI));
+        }
+        // The image is drawn: nothing has set `op_seen` before it.
+        let windows = (SERVED_WINDOW, ROWS_WINDOW);
+        let stats = check_served_pair(name, &pdf, &Options::new(PPI), windows);
+        assert_eq!(stats.units_skipped, 0, "{name}: {stats:?}");
+    }
 }
 
-/// `op_seen` in the served window need not be that of the put. The put culls the image by its box,
-/// which sets `op_seen`; the served window meets the box, and the image's clip, two paths that do
-/// not meet, is empty there, so it sets nothing. `path`: the first overprinted fill outside is not
-/// passed on the word of the put, it is drawn as in the fresh render and sets `op_seen`; the
-/// second is passed. `image`: an image recorded after the put had `op_seen` sets it where it is
-/// passed too. Both times the `CompatibleOverprint` fill inside is painted.
+/// An overprinted object is passed only once an object drawn before it has set `op_seen`. The
+/// first image sets nothing in either window: its clip, two paths that do not meet, is empty.
+/// `path`: the first overprinted fill outside is drawn and sets `op_seen`, the second is passed.
+/// `image`: the one image outside is drawn. Both times the `CompatibleOverprint` fill inside is
+/// painted.
 #[test]
 fn op_seen_of_the_served_window() {
     let resources = "/ExtGState << /O << /op true >> /F << /op false >> \
@@ -1529,9 +1555,9 @@ fn op_seen_of_the_served_window() {
         width: 50,
         height: 50,
     };
-    for (name, far) in [
-        ("path", "80 83 9 5 re f 60 83 9 5 re f"),
-        ("image", "q 40 0 0 20 10 85 cm /Im Do Q"),
+    for (name, far, passed) in [
+        ("path", "80 83 9 5 re f 60 83 9 5 re f", 1),
+        ("image", "q 40 0 0 20 10 85 cm /Im Do Q", 0),
     ] {
         let group = format!("/O gs 0 1 0 0 k {empty} {far} /F gs {CO_FILL}");
         let mut pdf = group_page(MEDIA, "/G Do", &group, resources);
@@ -1541,7 +1567,47 @@ fn op_seen_of_the_served_window() {
             &[0],
         ));
         let stats = check_served_pair(name, &pdf, &Options::new(PPI), (put, ROWS_WINDOW));
-        assert_eq!(stats.units_skipped, 1, "{name}: {stats:?}");
+        assert_eq!(stats.units_skipped, passed, "{name}: {stats:?}");
+    }
+}
+
+/// By the gs gray rule the first gray event of an intent and the first registration of a spot
+/// colourant decide the gray link of the page, so a window leaves nothing out under it. The spot
+/// image before the fill lies past the window, then under a clip its box misses, where a window
+/// that holds the page would cull it too. The rule from the options, and from the rollback kinds.
+#[test]
+fn gray_rule_cuts_nothing() {
+    let whole = Window {
+        x: 0,
+        y: 0,
+        width: 200,
+        height: 150,
+    };
+    let separation = "[/Separation /Spot /DeviceGray \
+                      << /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0.2] /N 1 >>]";
+    let mut by_option = Options::new(PPI);
+    by_option.color_gs = by_option.color_gs.with(ColorKind::Gray);
+    let mut by_rollback = Options::new(PPI);
+    by_rollback.rollback.color_gs = by_rollback.rollback.color_gs.with(ColorKind::Gray);
+    for (name, clip, window) in [
+        ("past the window", "", ROWS_WINDOW),
+        ("hidden by its clip", "20 45 9 9 re W n", whole),
+    ] {
+        let mut pdf = Pdf::new(
+            MEDIA,
+            &format!("/Perceptual ri q {clip} 40 0 0 20 10 82 cm /Im Do Q 0.5 g 20 45 60 15 re f"),
+        );
+        pdf.resources = "/XObject << /Im 5 0 R >>".into();
+        pdf.objects = vec![stream(
+            &format!(
+                "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace {separation} \
+                 /BitsPerComponent 8"
+            ),
+            &[90],
+        )];
+        for options in [&by_option, &by_rollback] {
+            check_served_pair(name, &pdf, options, (SERVED_WINDOW, window));
+        }
     }
 }
 
@@ -2722,14 +2788,12 @@ fn check_crop(name: &str, pdf: &Pdf, window: Window, options: &Options) {
     check_crop_in(name, (pdf, pdf), window, options);
 }
 
-/// [`check_crop`] with a reference page: the window's notes over `pdf` equal its notes over
-/// `reference` (the page less the objects the window culls), its plates the crop of the
-/// page's.
+/// [`check_crop`] with a reference page: the window's notes over `pdf` equal those of the whole
+/// `reference` (the page less the objects the window culls) without their numbers
+/// ([`loose_notes`]), its plates the crop of the page's.
 fn check_crop_in(name: &str, (pdf, reference): (&Pdf, &Pdf), window: Window, options: &Options) {
     let doc = open(&pdf.bytes());
     let page = doc.page(1).expect("page 1").expect("page");
-    let notes =
-        |r: &ifpdf_render::Rendered| format!("{:?}\n{:?}\n{:?}", r.warnings, r.repairs, r.skipped);
     let whole =
         ifpdf_render::render(&doc, &page, options).unwrap_or_else(|e| panic!("{name}: {e}"));
     let mut windowed = options.clone();
@@ -2738,9 +2802,9 @@ fn check_crop_in(name: &str, (pdf, reference): (&Pdf, &Pdf), window: Window, opt
         .unwrap_or_else(|e| panic!("{name} window: {e}"));
     let referred = open(&reference.bytes());
     let referred_page = referred.page(1).expect("page 1").expect("page");
-    let want = ifpdf_render::render(&referred, &referred_page, &windowed)
+    let want = ifpdf_render::render(&referred, &referred_page, options)
         .unwrap_or_else(|e| panic!("{name} reference: {e}"));
-    assert_eq!(notes(&got), notes(&want), "{name}: notes");
+    assert_eq!(loose_notes(&got), loose_notes(&want), "{name}: notes");
     let want = crop(&whole.plates, &window, &unpainted_of(pdf, options));
     if let Some(diff) = first_difference(&got.plates, &want) {
         panic!("{name} {window:?}: {diff}");
@@ -3565,7 +3629,20 @@ fn cut_facts() {
     options.threads = 2;
     for (name, pdf, served) in &cases {
         options.gs_mode = name.starts_with("a mask first used");
-        check_crop(name, pdf, FACTS_WINDOW, &options);
+        // Past the window an object tells less: a glyph nothing of its overprint, a text nothing of
+        // its own strokes' rules.
+        let plain_show = || past_show.replace("/O gs", "");
+        let reference = match *name {
+            "a glyph past the window" => uncoloured(high, "0 0 72 300 re f", plain_show()),
+            "a stroke in a glyph past the window" => {
+                uncoloured(high, "10 w 0 246 m 72 246 l S", plain_show())
+            }
+            "an overprinted show past the window" => {
+                tiled_group(60, "", &format!("0 1 0 0 K 6 100 m 9 100 l S Q {needs}"))
+            }
+            _ => pdf.clone(),
+        };
+        check_crop_in(name, (pdf, &reference), FACTS_WINDOW, &options);
         if *served {
             check_served_pair(name, pdf, &options, (FACTS_PUT, FACTS_WINDOW));
         }
@@ -4779,47 +4856,69 @@ fn coons_patch(a: i32, turn: usize, grays: [u8; 4]) -> Vec<u8> {
     data
 }
 
-/// An `sh` of one Coons patch with curved sides and four distinct corner grays under a clip
-/// wholly left of the window. On the first page only the closing of a top-level piece's side u0
-/// draws a wedge whose gs colour differs, on the second only a closing of a cut by v. The window
-/// keeps the page's note, which those closings' pixels outside the window give (D1, uncut
-/// operations).
+/// An `sh` of one Coons patch with curved sides and four distinct corner grays under a clip wholly
+/// left of the window. On the first page only the closing of a top-level piece's side u0 draws a
+/// wedge whose gs colour differs, on the second only a closing of a cut by v.
+///
+///
 #[test]
 fn shading_notes_list() {
     for (name, a, turn, grays) in [
         ("u0", 20, 1, [0, 80, 160, 255]),
         ("cut by v", 20, 0, [200, 40, 250, 90]),
     ] {
-        let pdf = shading_page(
-            "q 5 5 70 95 re W n 1 0 0 1 5 5 cm /Sh0 sh Q",
-            "/Shading << /Sh0 5 0 R >>",
-            vec![stream(
-                "/ShadingType 6 /ColorSpace /DeviceGray /BitsPerCoordinate 8 \
+        let page = |content: &str| {
+            shading_page(
+                content,
+                "/Shading << /Sh0 5 0 R >>",
+                vec![stream(
+                    "/ShadingType 6 /ColorSpace /DeviceGray /BitsPerCoordinate 8 \
                  /BitsPerComponent 8 /BitsPerFlag 8 /Decode [0 70 0 95 0 1]",
-                &coons_patch(a, turn, grays),
-            )],
+                    &coons_patch(a, turn, grays),
+                )],
+            )
+        };
+        check_notes_ref(
+            name,
+            (
+                &page("q 5 5 70 95 re W n 1 0 0 1 5 5 cm /Sh0 sh Q"),
+                &page(""),
+            ),
+            NOTES_WINDOW,
+            "wedges at the joints",
+            (false, &["C0", "C2"]),
         );
-        check_notes(name, &pdf, NOTES_WINDOW, "wedges at the joints");
     }
 }
 
-/// The axial of `shading_rules.rs`'s `huge_terms_under_clip_by_standard` (a CTM of 10⁶, its
-/// corners outside fixed) under a clip wholly left of the window whose box does not start at 0.
-/// The window keeps the page's note, which the fallback path's pixels outside the window give
-/// (D1, uncut operations).
+/// The axial of `shading_rules.rs`'s `huge_terms_under_clip_by_standard` (a CTM of 10⁶, its corners
+/// outside fixed) under a clip wholly left of the window whose box does not start at 0.
+///
+///
 #[test]
 fn shading_notes_far() {
-    let pdf = shading_page(
-        "q 20 30 50 60 re W n 1000000 0 -1000000 1 0 0 cm /Sh0 sh Q",
-        "/Shading << /Sh0 5 0 R >>",
-        vec![
-            b"<< /ShadingType 2 /ColorSpace /DeviceCMYK /Coords [0 50 0 150] \
+    let page = |content: &str| {
+        shading_page(
+            content,
+            "/Shading << /Sh0 5 0 R >>",
+            vec![
+                b"<< /ShadingType 2 /ColorSpace /DeviceCMYK /Coords [0 50 0 150] \
                /Extend [false false] /Function << /FunctionType 2 /Domain [0 1] \
                /C0 [.2 0 0 0] /C1 [.8 0 0 0] /N 1 >> >>"
-                .to_vec(),
-        ],
+                    .to_vec(),
+            ],
+        )
+    };
+    check_notes_ref(
+        "far",
+        (
+            &page("q 20 30 50 60 re W n 1000000 0 -1000000 1 0 0 cm /Sh0 sh Q"),
+            &page(""),
+        ),
+        NOTES_WINDOW,
+        "corners outside fixed",
+        (false, &["C0", "C2"]),
     );
-    check_notes("far", &pdf, NOTES_WINDOW, "corners outside fixed");
 }
 
 /// `page` with the rectangle `50 10 90 90` (holding [`NOTES_WINDOW`], 4.3 times its area) and its
@@ -5444,7 +5543,8 @@ const RUNS_PUT: Window = Window {
 /// - `depth`: the run goes one `Q` under the level where the mask was used and two `q` up again:
 ///   the mask is lost at the least depth, not at the one after the run (the note of the standard);
 /// - `registered`: the first `cs` of a Separation registers its colourant and makes the page's
-///   gray a link, also where the put has registered it by an image the served window culls;
+///   gray a link, also where the put has registered it by an image past the served window; under
+///   the gs gray rule nothing is passed;
 /// - `index`: the exact number of `sc` in an Indexed space, which a later paint reads.
 #[test]
 fn runs_keep_state() {
@@ -5491,7 +5591,8 @@ fn runs_keep_state() {
         ("index", index, Options::new(PPI)),
     ] {
         let stats = check_served_pair(name, &pdf, &options, (RUNS_PUT, ROWS_WINDOW));
-        assert!(stats.units_skipped > 0, "{name}: {stats:?}");
+        let passed = stats.units_skipped > 0;
+        assert_eq!(passed, name != "registered", "{name}: {stats:?}");
     }
 }
 
@@ -7053,8 +7154,8 @@ fn omitted_of_a_prepared_page() {
     ] {
         check_served_pair(name, &page(&content), &options, (put, ROWS_WINDOW));
     }
-    // The cell's image is read for its records alone. Only they are compared: the note and the
-    // image work of such a run stay the put's.
+    // The cell's image is read for its records and notes alone. The image work of such a run
+    // stays the put's.
     let cell = page(&format!("{fills} /Pattern cs /P scn 60 45 20 20 re f"));
     let doc = Arc::new(open(&cell.bytes()));
     let kept = KeptDocument::new(doc.clone(), u64::MAX);
@@ -7064,13 +7165,141 @@ fn omitted_of_a_prepared_page() {
         cut.kept = kept.cloned();
         let page = doc.page(1).expect("page 1").expect("page");
         let rendered = ifpdf_render::render(&doc, &page, &cut).expect("render");
-        format!("{:?}", rendered.omitted)
+        served_notes(&rendered)
     };
     let fresh = told(ROWS_WINDOW, None);
     assert!(fresh.contains("Omitted {"), "{fresh}");
+    assert!(
+        fresh.contains("pdf.gs_repair\", text: \"image: "),
+        "{fresh}"
+    );
     told(RUNS_PUT, Some(&kept));
     assert_eq!(told(ROWS_WINDOW, Some(&kept)), fresh, "cell");
     assert_eq!(kept.stats().prepared_hits, 1);
+}
+
+/// A served window tells the notes of its fresh render, no more and no fewer.
+#[test]
+fn notes_of_a_served_window() {
+    let window = |x, y, width, height| Window {
+        x,
+        y,
+        width,
+        height,
+    };
+    for (name, size, content, windows, note) in [
+        // The stroke builds the clip in the put; the image's box meets the clip's box, not its area.
+        (
+            "image under a clip",
+            (72, 432),
+            "37.12 143.93 m 68.92 165.48 22.49 376.79 18.29 310.64 c W n \
+             33.23 256.82 m 66.46 271.18 l 61.06 225.35 l 37.68 297.18 l 53.26 83.72 l h s \
+             q 39.97 5.66 2.78 33.30 54.29 142.09 cm /IB Do Q",
+            (window(10, 41, 44, 390), window(0, 365, 100, 153)),
+            "image: DCT",
+        ),
+        // The shading leaves the frame of its group in rows that one of the windows builds.
+        (
+            "shading in a group",
+            (144, 108),
+            "/Pattern cs /P2 scn /MU gs 78.33 71.27 m 102.44 61.98 l 133.17 36.79 l \
+             63.78 85.84 l 138.82 70.95 l h f",
+            (window(15, 33, 105, 39), window(17, 0, 64, 132)),
+            "fill with a shading pattern",
+        ),
+        // The put builds the whole clip that the image of a glyph past the other window lies under.
+        (
+            "stencil of a glyph",
+            (72, 576),
+            "46.19 221.96 m 63.31 81.24 l 58.22 259.73 l 47.67 223.28 l 29.11 27.52 l h W* n \
+             /M gs BT /T3 1 Tf 1 0 0 1 32.09 -189.17 Tm (g) Tj ET",
+            (window(20, 285, 19, 466), window(18, 67, 44, 177)),
+            "an image paints the pixels whose centres",
+        ),
+    ] {
+        let doc = Arc::new(open(&drawn_page(size, content).bytes()));
+        let kept = KeptDocument::new(doc.clone(), u64::MAX);
+        let told = |window: Option<Window>, kept: Option<&KeptDocument>| {
+            let mut options = Options::new(PPI);
+            options.window = window;
+            options.kept = kept.cloned();
+            let page = doc.page(1).expect("page 1").expect("page");
+            let rendered = ifpdf_render::render(&doc, &page, &options).expect("render");
+            served_notes(&rendered)
+        };
+        assert!(told(None, None).contains(note), "{name}");
+        told(Some(windows.0), Some(&kept));
+        let fresh = told(Some(windows.1), None);
+        assert_eq!(told(Some(windows.1), Some(&kept)), fresh, "{name}");
+        assert_eq!(kept.stats().prepared_hits, 1, "{name}");
+    }
+}
+
+/// A window gives no note that the page lacks for a pixel or an object outside it.
+#[test]
+fn notes_of_the_window_alone() {
+    let window = |x, y, width, height| Window {
+        x,
+        y,
+        width,
+        height,
+    };
+    for (name, size, content, window) in [
+        // The side left out by its columns covers the pixel, past them, that two others touch.
+        (
+            "double painting",
+            (144, 108),
+            "/A gs 96.33 33.26 m 40.23 20.03 66.10 38.86 13.09 48.92 c s",
+            window(64, 104, 53, 42),
+        ),
+        // The stroke, which the window leaves out, leaves the drawn set that the text's group takes.
+        (
+            "text group",
+            (72, 432),
+            "24.22 55.94 69.01 72.75 re S /Pattern cs /P2 scn /O gs \
+             BT /T3 1 Tf 1 0 0 1 25.26 73.08 Tm (f) Tj ET /MU gs \
+             BT /T3 1 Tf 1 0 0 1 1.65 97.24 Tm (e) Tj ET",
+            window(0, 310, 100, 105),
+        ),
+        // So do the tiles that it leaves out.
+        (
+            "text group after a tiling",
+            (144, 216),
+            "q /O gs /S2 sh Q q /Pattern cs /TC scn 20 160 90 20 re f Q \
+             /O gs /MU gs /Pattern cs /P2 scn BT /T3 1 Tf 10 0 Td (f) Tj ET",
+            window(10, 190, 90, 60),
+        ),
+    ] {
+        let mut page = drawn_page(size, content);
+        page.page
+            .push_str(" /Group << /S /Transparency /CS /DeviceCMYK >>");
+        check_windows(name, &page, &Options::new(PPI), &[window]);
+    }
+}
+
+/// A window that a `d1` glyph lies past leaves out what the glyph paints, so what it holds does
+/// not serve a window on the glyph.
+#[test]
+fn glyph_past_the_window_that_fills_the_store() {
+    check_served_pair(
+        "stroke",
+        &drawn_page((72, 432), "BT /T3 1 Tf 1 0 0 1 10.72 167.34 Tm (e) Tj ET"),
+        &Options::new(PPI),
+        (
+            Window {
+                x: 73,
+                y: 398,
+                width: 11,
+                height: 74,
+            },
+            Window {
+                x: 0,
+                y: 313,
+                width: 100,
+                height: 160,
+            },
+        ),
+    );
 }
 
 /// The place of a soft mask left out is that of the operator before its scope, also one the
@@ -7580,5 +7809,450 @@ fn shading_cull_served() {
         let (fresh, got, before, after) = put_then_serve(&doc, put, served, |_| {});
         assert_eq!(got, fresh, "{name}");
         assert_eq!(after.prepared_hits, before.prepared_hits + 1, "{name}");
+    }
+}
+
+/// A page of `media` (`0 0 w h`) with what the pages of the random windows
+/// (`window_random.rs`) draw with, for the rows shrunk from them.
+fn drawn_page((w, h): (u32, u32), content: &str) -> Pdf {
+    let ramp = "/Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0 0] /C1 [0 1 0.5 0] /N 1 >>";
+    let axial = format!(
+        "<< /ShadingType 2 /ColorSpace /DeviceCMYK /Coords [0 0 {w} {h}] /Extend [true true] \
+         {ramp} >>"
+    );
+    let boxed = axial.replacen("<<", "<< /BBox [20 160 110 180]", 1);
+    let mut pdf = Pdf::new(&format!("0 0 {w} {h}"), content);
+    let mask = |kind: &str| format!("<< /SMask << /Type /Mask /S {kind} /G 5 0 R >> >>");
+    // The outlines of the glyph `f` of the random pages, as tall as `h` is.
+    let tall = f64::from(h) * 0.9 * 0.6;
+    let glyph = format!(
+        "30 0 0 3 66 {tall} d1 2.5 3 m 7 3 l 27 {tall} l 22.4 {tall} l h \
+         11.3 3 m 14 3 l 19 {tall} l 17.6 {tall} l h f \
+         25.3 3 m 28.9 3 l 3.1 {tall} l 1 {tall} l h f"
+    );
+    let radial = format!(
+        "<< /ShadingType 3 /ColorSpace /DeviceGray /Coords [{x} {y} 2 {x} {y} 30] /Function \
+         << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> >>",
+        x = w / 2,
+        y = h / 2
+    );
+    pdf.resources = format!(
+        "/Shading << /S1 9 0 R /S2 {axial} /S3 {boxed} >> \
+         /Pattern << /P3 << /PatternType 2 /Shading {radial} >> /TC 13 0 R \
+         /P2 << /PatternType 2 /Shading {axial} >> >> \
+         /Font << /T3 7 0 R /F1 17 0 R >> \
+         /ExtGState << /M {} /MA {} /O << /OP true /op true /OPM 1 >> \
+         /A << /ca 0.5 /CA 0.4 >> /C << /BM /CompatibleOverprint >> /MU << /BM /Multiply >> >> \
+         /XObject << /I9 6 0 R /GC 11 0 R /GM 12 0 R /IB 14 0 R >>",
+        mask("/Luminosity"),
+        mask("/Alpha")
+    );
+    let group = |content: &str| {
+        stream(
+            &format!(
+                "/Type /XObject /Subtype /Form /BBox [0 0 {w} {h}] \
+                 /Group << /S /Transparency /I true >>"
+            ),
+            content.as_bytes(),
+        )
+    };
+    let square = bombfonts::tiny_truetype();
+    pdf.objects = vec![
+        // 5: the group of the soft masks.
+        stream(
+            &format!(
+                "/Type /XObject /Subtype /Form /BBox [0 0 {w} {h}] \
+                 /Group << /S /Transparency /CS /DeviceGray >>"
+            ),
+            format!(
+                "0.4 g 0 0 {w} {h} re f 0.9 g 0 {} {w} {} re f",
+                h / 3,
+                h / 4
+            )
+            .as_bytes(),
+        ),
+        // 6: an image with a colour key.
+        stream(
+            "/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray \
+             /BitsPerComponent 8 /Mask [80 100]",
+            &[0, 90, 180, 250],
+        ),
+        // 7, 8: the font of the glyph.
+        format!(
+            "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 {w} {h}] /FontMatrix [1 0 0 1 0 0] \
+             /FirstChar 101 /LastChar 103 /Widths [30 30 30] \
+             /Encoding << /Type /Encoding /Differences [101 /e /f /g] >> \
+             /CharProcs << /e 15 0 R /f 8 0 R /g 16 0 R >> >>"
+        )
+        .into_bytes(),
+        stream("", glyph.as_bytes()),
+        // 9, 10: a shading by a function of the place.
+        format!(
+            "<< /ShadingType 1 /ColorSpace /DeviceRGB /Domain [0 1 0 1] \
+             /Matrix [{w} 0 0 {h} 0 0] /Function 10 0 R >>"
+        )
+        .into_bytes(),
+        stream(
+            "/FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1]",
+            b"{ 2 copy mul }",
+        ),
+        // 11, 12: isolated groups of one colour.
+        group("1 0 0 0 k 20 20 90 60 re f"),
+        group("0 1 0 0 k 20 20 90 60 re f"),
+        // 13: a tiling.
+        stream(
+            "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 6 6] /XStep 7 \
+             /YStep 7 /Resources << >>",
+            b"0.5 g 0 0 4 4 re f",
+        ),
+        // 14: an image whose data does not decompress.
+        stream(
+            "/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray \
+             /BitsPerComponent 8 /Filter /DCTDecode",
+            b"\xff\xd8\xff\xd9",
+        ),
+        // 15: the glyph `e`: a stroke under a clip.
+        stream(
+            "",
+            format!(
+                "30 0 0 0 66 {tall} d1 5 w 5.80 {tall} m 0.98 40.79 l 38.37 12.25 l h W n \
+                 50.37 9.66 m 26.19 {tall} l 49.23 11.28 l h 38.13 8.37 21.46 39.52 re \
+                 67.61 78.99 m 20.27 11.58 l 6.83 7.83 l h S"
+            )
+            .as_bytes(),
+        ),
+        // 16: the glyph `g`: a stencil of one sample.
+        stream(
+            "",
+            format!(
+                "30 0 0 0 66 {h} d1 q 40 0 0 {tall} 5 9 cm \
+                 BI /W 1 /H 1 /IM true /D [0 1] /F /AHx ID 00> EI Q"
+            )
+            .as_bytes(),
+        ),
+        // 17, 18, 19: a font whose glyph `A` is a square.
+        b"<< /Type /Font /Subtype /TrueType /BaseFont /PdfeTestSquare \
+           /Encoding /WinAnsiEncoding /FontDescriptor 19 0 R >>"
+            .to_vec(),
+        stream(&format!("/Length1 {}", square.len()), &square),
+        b"<< /Type /FontDescriptor /FontName /PdfeTestSquare /Flags 32 /FontBBox [0 0 1 1] \
+           /ItalicAngle 0 /Ascent 800 /Descent 0 /CapHeight 800 /StemV 80 /FontFile2 18 0 R >>"
+            .to_vec(),
+    ];
+    pdf
+}
+
+/// The warnings, repairs, skipped kinds and records of a render.
+fn served_notes(r: &ifpdf_render::Rendered) -> String {
+    format!(
+        "{:?}\n{:?}\n{:?}\n{:?}",
+        r.warnings, r.repairs, r.skipped, r.omitted
+    )
+}
+
+/// The warnings, repairs, skipped kinds and records of a render without their numbers, the parts of
+/// a merged text (`by the standard (ISO …: a; b): 3 strokes`) one by one.
+fn loose_notes(r: &ifpdf_render::Rendered) -> std::collections::BTreeSet<String> {
+    let bare = |text: &str| -> String {
+        let text = text.replace(|c: char| c.is_ascii_digit(), "");
+        ["object", "stroke", "point", "image"]
+            .iter()
+            .fold(text, |text, noun| text.replace(&format!("{noun}s"), noun))
+    };
+    let mut out = std::collections::BTreeSet::new();
+    for w in &r.warnings {
+        let merged = (w.text.strip_prefix("by the standard (ISO 32000-2: "))
+            .and_then(|text| text.rsplit_once("): "));
+        let parts = merged.map_or(vec![w.text.as_str()], |(items, _)| {
+            items.split("; ").collect()
+        });
+        for part in parts {
+            out.insert(format!("{} {:?}: {}", w.code, w.object, bare(part)));
+        }
+    }
+    let lists = [
+        r.repairs.iter().map(|w| format!("{w:?}")).collect(),
+        r.skipped.iter().map(|w| format!("{w:?}")).collect(),
+        (r.omitted.list.iter())
+            .map(|w| format!("{:?} {} {}", w.kind, w.reason, w.text))
+            .collect::<Vec<_>>(),
+    ];
+    out.extend(lists.iter().flatten().map(|text| bare(text)));
+    out
+}
+
+/// Each of `windows`, rendered fresh, paints the crop of the page and gives no note the page lacks;
+/// rendered in turn through one store, it is what it is fresh.
+fn check_windows(name: &str, pdf: &Pdf, options: &Options, windows: &[Window]) {
+    let doc = Arc::new(open(&pdf.bytes()));
+    let page = doc.page(1).expect("page 1").expect("page");
+    let render = |options: &Options| {
+        ifpdf_render::render(&doc, &page, options).unwrap_or_else(|e| panic!("{name}: {e}"))
+    };
+    let whole = render(options);
+    let told = loose_notes(&whole);
+    let kept = KeptDocument::new(doc.clone(), u64::MAX);
+    for window in windows {
+        let want = crop(&whole.plates, window, &unpainted_of(pdf, options));
+        let mut cut = options.clone();
+        cut.window = Some(*window);
+        let fresh = render(&cut);
+        if let Some(diff) = first_difference(&fresh.plates, &want) {
+            panic!("{name} {window:?}: {diff}");
+        }
+        let own: Vec<_> = loose_notes(&fresh).difference(&told).cloned().collect();
+        assert!(
+            own.is_empty(),
+            "{name} {window:?}: notes of its own {own:?}"
+        );
+        cut.kept = Some(kept.clone());
+        let served = render(&cut);
+        if let Some(diff) = first_difference(&served.plates, &want) {
+            panic!("{name} {window:?}, served: {diff}");
+        }
+        assert_eq!(
+            served_notes(&served),
+            served_notes(&fresh),
+            "{name} {window:?}: served"
+        );
+    }
+}
+
+/// A clip whose box lies in the window, over a clip that is no rectangle: the raster scans it from
+/// the box of the whole of the one around it, not from the window's rows.
+#[test]
+fn clip_scanned_from_its_parent() {
+    let content = "137.17 18.73 m 17.36 107.90 l 95.04 80.94 l 21.23 75.50 l 89.61 1.29 l h W* n \
+                   q 34.39 27.05 101.85 12.45 re W n /S2 sh Q";
+    let window = Window {
+        x: 0,
+        y: 78,
+        width: 200,
+        height: 47,
+    };
+    let pdf = drawn_page((144, 108), content);
+    check_windows("clips", &pdf, &Options::new(PPI), &[window]);
+}
+
+/// The first object to use a soft mask lies outside the window, and a second one uses it in `q …
+/// Q`. A mask taken first in a level that has closed is lost in the gs mode, and a note otherwise
+/// ([`check_windows`]): the window knows whose use was the first. Then where it does not look for
+/// that: past its bound of searches, with six masks, and once the note stands.
+#[test]
+fn first_user_of_a_mask_outside() {
+    let window = Window {
+        x: 0,
+        y: 110,
+        width: 200,
+        height: 40,
+    };
+    let mut gs = Options::new(PPI);
+    gs.gs_mode = true;
+    let plain = Options::new(PPI);
+    let first = "10 80 20 10 re";
+    let seen = "q 10 5 20 10 re f Q 40 5 20 10 re f";
+    // The last pair makes no group that would take the mask, and overprint is on already.
+    for (name, state, paint) in [
+        ("fill", "", "f"),
+        ("stroke", "", "S"),
+        ("fill and stroke", "", "B"),
+        (
+            "fill and stroke without a group",
+            "/O gs 5 95 5 5 re f /C gs",
+            "B",
+        ),
+    ] {
+        let content = format!("0.5 0 0 0 k 0 0.5 0 0 K 3 w {state} /M gs {first} {paint} {seen}");
+        let pdf = drawn_page((144, 108), &content);
+        check_windows(name, &pdf, &plain, &[window]);
+        check_windows(name, &pdf, &gs, &[window]);
+    }
+    let masks: String = (0..6)
+        .map(|k| format!("/M{k} gs {first} f {seen} "))
+        .collect();
+    let mut pdf = drawn_page((144, 108), &format!("0.5 0 0 0 k {masks}"));
+    let states: String = (0..6)
+        .map(|k| format!("/M{k} << /SMask << /Type /Mask /S /Luminosity /G 5 0 R >> >> "))
+        .collect();
+    pdf.resources =
+        (pdf.resources).replacen("/ExtGState <<", &format!("/ExtGState << {states}"), 1);
+    check_windows("six masks", &pdf, &plain, &[window]);
+    let content = format!(
+        "/M gs 0.5 0 0 0 k q 10 5 20 10 re f Q 40 5 20 10 re f \
+         /MA gs q {first} f Q q 20 0 0 10 80 5 cm /I9 Do Q"
+    );
+    let pdf = drawn_page((144, 108), &content);
+    check_windows("after the note", &pdf, &plain, &[window]);
+    // A `d1` glyph whose frame misses the window; its paints are not searched for a note.
+    let content = "/M gs BT /T3 0.3 Tf 7 Tr 30 60 Td (e) Tj ET q 40 0 0 20 10 536 cm /I9 Do Q";
+    let window = Window {
+        x: 0,
+        y: 100,
+        width: 144,
+        height: 200,
+    };
+    let pdf = drawn_page((72, 576), content);
+    check_windows("glyph", &pdf, &Options::new(144), &[window]);
+}
+
+/// A fill by a shading in a `d1` glyph is cut by the glyph's frame, also where its region is built
+/// in the window's rows alone.
+#[test]
+fn shading_in_the_frame_of_a_glyph() {
+    let content = "/Pattern cs /P3 scn BT /T3 1 Tf 1 0 0 1 30.04 68.95 Tm (f) Tj ET";
+    let window = Window {
+        x: 30,
+        y: 358,
+        width: 73,
+        height: 340,
+    };
+    let pdf = drawn_page((72, 576), content);
+    check_windows("glyph", &pdf, &Options::new(144), &[window]);
+}
+
+/// A `sh` under a clip taller than a block. The first window builds the clip in its rows, where
+/// it has nothing, so what it keeps of the shading is not what the second one paints.
+#[test]
+fn shading_served_under_a_tall_clip() {
+    let content = "/A gs q 39.67 93.71 m 61.28 228.90 l W n /S1 sh Q";
+    let pdf = drawn_page((72, 576), content);
+    let put = Window {
+        x: 58,
+        y: 1080,
+        width: 40,
+        height: 55,
+    };
+    let served = Window {
+        x: 0,
+        y: 818,
+        width: 144,
+        height: 318,
+    };
+    check_windows("sh", &pdf, &Options::new(144), &[put, served]);
+}
+
+/// What a page paints first, a mark or a group, decides how a group is composed with it: of cyan
+/// and a group of magenta at one half the samples differ by one (its case W4). The window, below
+/// the first object, must know which it was.
+#[test]
+fn first_paint_of_a_page_outside() {
+    let window = Window {
+        x: 40,
+        y: 190,
+        width: 60,
+        height: 60,
+    };
+    let mut options = Options::new(100);
+    options.bits = ifpdf_render::Bits::Sixteen;
+    for (name, first) in [
+        ("fill", "20 160 90 20 re f"),
+        ("stroke", "3 w 20 160 m 90 170 l S"),
+        ("fill under a mask", "/M gs 20 160 90 20 re f"),
+        ("glyph", "BT /T3 1 Tf 0.1 0 0 0.1 20 160 Tm (f) Tj ET"),
+        ("text", "BT /F1 20 Tf 20 160 Td (A) Tj ET"),
+        ("text outside BT", "/F1 20 Tf 1 0 0 1 20 160 Tm (A) Tj"),
+        ("image", "90 0 0 20 20 160 cm /I9 Do"),
+        ("image that fails", "/A gs 90 0 0 20 20 160 cm /IB Do"),
+        ("image off the page", "/A gs 90 0 0 20 -200 160 cm /I9 Do"),
+        ("sh", "20 160 90 20 re W n /S2 sh"),
+        ("sh in a group", "/A gs 20 160 90 20 re W n /S2 sh"),
+        ("shading", "/Pattern cs /P3 scn 50 100 40 20 re f"),
+        ("tiling", "/Pattern cs /TC scn 20 160 90 20 re f"),
+        (
+            "nothing",
+            "10 160 m 40 160 l 10 176 l h W n 20 182 m 52 182 l 52 166 l h f",
+        ),
+    ] {
+        let content = format!("q {first} Q /GC Do /A gs /GM Do");
+        let pdf = drawn_page((144, 216), &content);
+        check_windows(name, &pdf, &options, &[window]);
+    }
+}
+
+/// A run of a prepared page passes over an image and an `sh` as their cull does, which does not ask
+/// of the drawn set of the text after them: the served window keeps the note on the text's group.
+///
+#[test]
+fn text_group_after_a_passed_object() {
+    let put = Window {
+        x: 100,
+        y: 0,
+        width: 50,
+        height: 60,
+    };
+    let served = Window {
+        x: 10,
+        y: 190,
+        width: 90,
+        height: 60,
+    };
+    for (name, passed) in [("image", "90 0 0 20 20 160 cm /I9 Do"), ("sh", "/S3 sh")] {
+        let content = format!(
+            "q /O gs /S2 sh Q q {passed} Q /O gs /A gs /Pattern cs /P2 scn \
+             BT /T3 1 Tf 10 0 Td (f) Tj ET"
+        );
+        let pdf = drawn_page((144, 216), &content);
+        let mut options = Options::new(100);
+        check_windows(name, &pdf, &options, &[put, served]);
+        options.window = Some(served);
+        let doc = open(&pdf.bytes());
+        let page = doc.page(1).expect("page 1").expect("page");
+        let fresh = ifpdf_render::render(&doc, &page, &options).expect("render");
+        let note = "a TK group is composed with Normal at alpha 1";
+        assert!(served_notes(&fresh).contains(note), "{name}");
+    }
+}
+
+/// A window off the page does not ask what the page paints first, so its page record serves no
+/// window on the page's edge ([`first_paint_of_a_page_outside`]).
+#[test]
+fn window_off_the_page_that_fills_the_store() {
+    let mut options = Options::new(100);
+    options.bits = ifpdf_render::Bits::Sixteen;
+    let content = "20 30 90 20 re f q 1 0 0 1 -20 130 cm /GC Do /A gs /GM Do Q";
+    let window = |x, width| Window {
+        x,
+        y: 0,
+        width,
+        height: 90,
+    };
+    let pdf = drawn_page((144, 216), content);
+    check_windows("edge", &pdf, &options, &[window(-50, 20), window(0, 1)]);
+}
+
+/// A transparent text painted by a pattern alone takes the drawn set of the last fill, stroke or
+/// glyph before it. The window has none of its pixels.
+///
+#[test]
+fn last_drawn_set_from_outside() {
+    let window = Window {
+        x: 10,
+        y: 190,
+        width: 90,
+        height: 60,
+    };
+    let mut options = Options::new(100);
+    options.gs_mode = true;
+    for (name, first) in [
+        ("fill", "20 160 90 20 re f"),
+        ("overprinted fill", "/O gs 1 0 0 0 k 20 160 90 20 re f"),
+        ("overprinted stroke", "/O gs 1 0 0 0 K 20 160 m 90 170 l S"),
+        (
+            "fill after it",
+            "/O gs 1 0 0 0 k 20 160 90 20 re f /C gs 20 190 9 9 re f",
+        ),
+        ("glyph", "/O gs 0 1 0 0 k BT /T3 0.1 Tf 20 160 Td (f) Tj ET"),
+        ("text", "/O gs 0 1 0 0 k BT /F1 20 Tf 20 160 Td (A) Tj ET"),
+        (
+            "text outside BT",
+            "/O gs 1 0 0 0 k /F1 20 Tf 1 0 0 1 20 160 Tm (A) Tj",
+        ),
+        ("tiling", "/Pattern cs /TC scn 20 160 90 20 re f"),
+    ] {
+        let content = format!(
+            "q /O gs /S2 sh Q q {first} Q /O gs /A gs /Pattern cs /P2 scn BT /T3 1 Tf 10 0 Td (f) Tj ET"
+        );
+        let pdf = drawn_page((144, 216), &content);
+        check_windows(name, &pdf, &options, &[window]);
     }
 }

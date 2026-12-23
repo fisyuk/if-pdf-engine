@@ -361,7 +361,10 @@ page. Window pixel (i, j) is page raster pixel (x + i, y + j), rows counted from
 as in the output files, and every sample of every plane equals the sample of the
 whole-page render at that pixel. Windows that partition the page raster give that
 raster, with no seam and no overlap. The window never moves the page or changes a
-rounding; it only limits what is painted and the size of the buffers.
+rounding; it only limits what is painted and the size of the buffers. One case at 16 bits
+per sample is outside this rule: where an object outside the window that paints nothing
+(its clip hides it, say) comes before every object that the page does paint, a sample may
+differ by one unit.
 
 The paper rule: a window may reach past the page raster, on any side. Its pixels there
 are unpainted, as paper: plates 0, on RGB and gray outputs the value an unpainted pixel

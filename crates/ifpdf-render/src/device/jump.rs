@@ -20,7 +20,6 @@ pub(crate) struct Run {
     last: Option<CullFacts>,
     event: bool,
     erases: bool,
-    op_seen: bool,
     /// The least `q` depth inside the run and the depth after it, from the depth before it.
     low: i64,
     net: i64,
@@ -32,7 +31,6 @@ impl Run {
         self.paints += 1;
         self.event |= facts.event;
         self.erases |= facts.erases;
-        self.op_seen |= facts.op == CullOp::Sets;
         self.low = self.low.min(self.net + i64::from(low));
         self.net += i64::from(net);
         self.last = Some(facts);
@@ -40,12 +38,14 @@ impl Run {
 }
 
 impl Device<'_> {
-    /// Whether the window culls a paint of these facts by its box alone ([`Device::cull`]) after
-    /// the paints of `run`.
-    pub(crate) fn culls(&self, facts: &CullFacts, run: &Run) -> bool {
+    /// Whether the window culls a paint of these facts by its box alone ([`Device::cull`]), and has nothing
+    /// to ask of it ([`Device::first_unknown`], [`Device::last_open`]).
+    pub(crate) fn culls(&self, facts: &CullFacts) -> bool {
         self.image_cut.window
             && self.image_cut.misses(&facts.drawn)
-            && (run.op_seen || self.facts_hold(facts))
+            && self.facts_hold(facts)
+            && !self.first_unknown()
+            && !(facts.path && self.last_open(facts.op != CullOp::Free))
     }
 
     /// Whether the paint of these facts, recorded in another window, has them in this one too.
@@ -55,7 +55,7 @@ impl Device<'_> {
 
     /// The effect of `run` at once, as [`Device::cull`] and the compositor's `q` and `Q` leave it
     /// paint by paint. An exact render: a rough one takes no prepared page, so no soft mask is
-    /// touched here.
+    /// touched here and no paint sets `op_seen`.
     pub(crate) fn pass_run(&mut self, run: &Run) {
         let Some(last) = run.last else {
             return;
@@ -63,11 +63,6 @@ impl Device<'_> {
         self.leave_culled(&CullFacts {
             event: run.event,
             erases: run.erases,
-            op: if run.op_seen {
-                CullOp::Sets
-            } else {
-                CullOp::Free
-            },
             ..last
         });
         self.pass_saves(run.low, run.net);

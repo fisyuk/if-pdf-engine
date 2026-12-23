@@ -1073,7 +1073,10 @@ impl Device<'_> {
             || (stroked && pattern(&state.stroke))
             || (stroked && (self.composing() || !self.strokes.unwritten()))
             || !rough
-                && (self.whole_path_readers(state, stroked).0
+                // The first two for a show outside a text object: one inside is read whole.
+                && (self.first_open()
+                    || self.last_open(state.overprint.fill || stroked && state.overprint.stroke)
+                    || self.whole_path_readers(state, stroked).0
                     || self.whole_glyph_readers(state)
                     || self.cull_overprint(state, stroked, None).is_none())
         {

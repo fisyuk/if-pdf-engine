@@ -901,8 +901,7 @@ impl Device<'_> {
                 empty = true;
                 Arc::new(ifpdf_raster::Area::Runs(Runs::default()))
             }
-            // An unbuilt clip the stroke reaches is built over the window where its box lies in
-            // it.
+            // An unbuilt clip the stroke reaches is built in the window's rows.
             Some(super::LazyClip::Bound(bound)) => {
                 let area = self.cut_clip(&state.clip, bound)?;
                 self.glyph_cut(area)

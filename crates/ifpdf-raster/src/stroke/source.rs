@@ -344,7 +344,8 @@ pub(crate) fn run(
         return Ok(());
     }
     let whole = ctx.whole.get();
-    let (runs, work, union_cut) = crate::fill::fill_common(&union, &fill, rows, whole)?;
+    let cols = window.filter(|_| ctx.cut.get().cut).map(|(_, cols)| cols);
+    let (runs, work, union_cut) = crate::fill::fill_common(&union, &fill, rows, whole, cols)?;
     spent.need = spent
         .need
         .max(Need::within(s.fill_limits, &limits, work.need));

@@ -211,14 +211,24 @@ pub fn fill_rows(path: &Path, fill: &Fill<'_>, rows: Rows) -> Result<(Runs, Work
 }
 
 /// [`fill_rows`] of the common path of a stroke under transparency: `path` holds the pieces that
-/// meet the window, `whole` the facts of all of them.
+/// meet the window, `whole` the facts of all of them. `cols`: the window's columns where a piece was
+/// left out: past them a pixel under it may be touched by two segments of the pieces left, so
+/// [`Work::double`] counts the pixels in them alone.
 pub(crate) fn fill_common(
     path: &Path,
     fill: &Fill<'_>,
     rows: Rows,
     whole: Whole,
+    cols: Option<(i32, i32)>,
 ) -> Result<(Runs, Work, RowCut), Error> {
-    fill_keep(path, fill, None, rows, Some(whole))
+    let mut twice = Vec::new();
+    let keep = cols.is_some().then_some(&mut twice);
+    let (runs, mut work, cut) = fill_keep(path, fill, keep, rows, Some(whole))?;
+    if let Some((x0, x1)) = cols {
+        twice.dedup();
+        work.double = twice.iter().filter(|p| (x0..x1).contains(&p.1)).count() as u64;
+    }
+    Ok((runs, work, cut))
 }
 
 /// The pixels a drawing may touch beyond its points on each side: rounding, snapping and stroke
