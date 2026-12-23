@@ -718,7 +718,7 @@ fn own_appearance_is_the_twin_content() {
         Some((REP, super::OWN_FREETEXT_ROTATE)),
         "ft_rot_real: the note"
     );
-    // Widget field text (D5: `wd_da_w`, `wd_da_2tf`, `wd_comb`, `wd_bom16`; D9 `eq`: `wd_bom8`):
+    // Widget field text (D5: `wd_da_w`, `wd_da_2tf`, `wd_comb`; D9 `eq`: `wd_bom8`):
     // the text the run lays out, of the field read with the key and without it.
     let field = |v: &str| {
         let OwnAppearance::Drawn(drawing) = own(&annot(&format!(
@@ -749,11 +749,6 @@ fn own_appearance_is_the_twin_content() {
             plain.text(b"/TiBo 20 Tf 0 0 1 rg", 0, 0),
         ),
         ("wd_comb", plain.text(da, 0, 1 << 24), plain.text(da, 0, 0)),
-        (
-            "wd_bom16",
-            field("<FEFF00480079>").text(da, 0, 0),
-            field("<00480079>").text(da, 0, 0),
-        ),
     ] {
         assert!(got.is_some(), "{name}: drawn");
         assert_eq!(got, want, "{name}");
@@ -765,6 +760,14 @@ fn own_appearance_is_the_twin_content() {
         bom8.bytes, b"\xEF\xBB\xBFHy",
         "wd_bom8: three WinAnsi codes, then Hy"
     );
+    // Brief S1-308 P1, D3: the run drops a UTF-16BE mark, by a rule of its own for a multi-line
+    // field; here the value stays whole for both (`wd_bom16`).
+    for ff in [0, 1 << 12] {
+        let bom16 = field("<FEFF00480079>")
+            .text(da, 0, ff)
+            .expect("wd_bom16: drawn");
+        assert_eq!(bom16.bytes, b"\xFE\xFF\x00H\x00y", "wd_bom16");
+    }
     // Nothing, silently (D5: `ce_ink`, `w0_ln`); with a note (D7: `st_unk`, `path_pg`).
     for (name, body, note) in [
         (
@@ -893,6 +896,11 @@ fn own_appearance_leaves_the_unmeasured_shapes() {
 /// The own appearance of `annot` with the objects `extra` from number 5 on; the page has the
 /// content stream 5 when `contents`.
 fn own_with(annot: &str, extra: &[&str]) -> OwnAppearance {
+    own_read(annot, extra, false)
+}
+
+/// [`own_with`] of a document opened with the gs reading when `gs`.
+fn own_read(annot: &str, extra: &[&str], gs: bool) -> OwnAppearance {
     let mut objects = vec![
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
@@ -901,8 +909,13 @@ fn own_with(annot: &str, extra: &[&str]) -> OwnAppearance {
         annot.as_bytes().to_vec(),
     ];
     objects.extend(extra.iter().map(|object| object.as_bytes().to_vec()));
-    let bytes = ifpdf_cos::testing::document(&objects);
-    let doc = Document::open(Bytes::from(bytes), &Limits::default()).expect("the file opens");
+    let bytes = Bytes::from(ifpdf_cos::testing::document(&objects));
+    let doc = if gs {
+        Document::open_gs_reading(bytes, &Limits::default(), ifpdf_cos::Repair::off())
+    } else {
+        Document::open(bytes, &Limits::default())
+    }
+    .expect("the file opens");
     let page = doc.page(1).expect("page 1").expect("the page reads");
     let annotations = page.annotations().expect("the annotations read").value;
     annotations[0].own_appearance(&mut &doc).expect("no error")
@@ -1182,6 +1195,41 @@ fn own_geometry_is_the_twin_content() {
         panic!("wd_kid_ft: drawn");
     };
     assert_eq!(kid.pieces, twin.pieces, "wd_kid_ft");
+    // T5 of brief S1-308 P1, D7 (measure `s308_wd`): under a `/Parent` the `/MK` colours alone
+    // are drawn with any own `/FT` or none, with or without an own `/T`; without a `/Parent` a
+    // widget needs both. Catches the gate of the widget too narrow or too wide.
+    let mk = "/Subtype /Widget /MK << /BG [0 1 0] >>";
+    let OwnAppearance::Drawn(twin) = own(&annot(&format!("{mk} /FT /Btn /T (f)"))) else {
+        panic!("the twin: drawn");
+    };
+    for (keys, parent, drawn) in [
+        ("/FT /Tx", true, true),
+        ("/FT /Tx /T (g)", true, true),
+        ("/FT /Btn", true, true),
+        ("/T (g)", true, true),
+        ("/FT /Tx", false, false),
+        ("/T (g)", false, false),
+    ] {
+        let up = if parent { "/Parent 6 0 R" } else { "" };
+        // The gs reading keeps a widget without `/FT` or `/T`; the plain one ends the page on it.
+        let shown = own_read(
+            &format!("<< /Type /Annot {mk} {keys} {up} /Rect [40 40 160 160] /F 4 >>"),
+            &[
+                "<< /Length 0 >>\nstream\n\nendstream",
+                "<< /T (f) /Kids [4 0 R] >>",
+            ],
+            true,
+        );
+        match shown {
+            OwnAppearance::Drawn(kid) if drawn => {
+                assert_eq!(kid.pieces, twin.pieces, "{keys} {up}");
+            }
+            other => assert!(
+                !drawn && matches!(other, OwnAppearance::Other),
+                "{keys} {up}: {other:?}"
+            ),
+        }
+    }
 }
 
 /// T1, brief S1-179 P2, D6 (measures `s1179_p2`, `s1179_p2b`, generators
@@ -1293,6 +1341,52 @@ fn a_wrong_key_stops_after_what_gs_drew() {
         ),
         "pp_page_arr"
     );
+}
+
+/// T8 of brief S1-308 P1 (D14; measures `s308_kinds`, `s308k_both`): a `/ca` that refers to itself,
+/// alone or beside a `/CA` that is null or loops too, ends the drawing where gs needs the opacity, a
+/// `Line` with filled endings at its line; a kind without a fill is drawn whole, then stops; a
+/// `Highlight` is drawn and does not stop. The pieces are those of the twin dictionary (two paths to
+/// one answer). A broken object that does not loop is not drawn here. Catches the classes of D14
+/// mixed up and every broken object taken for a loop.
+#[test]
+fn a_looping_opacity_stops_by_the_kind() {
+    let line = "/Subtype /Line /C [1 0 0] /L [50 50 150 150] /IC [0 0 1]";
+    let quads = "/C [1 0 0] /QuadPoints [50 120 150 120 50 80 150 80]";
+    let (under, high) = (
+        format!("/Subtype /Underline {quads}"),
+        format!("/Subtype /Highlight {quads}"),
+    );
+    let read = |body: &str, sixth: &str| {
+        own_with(
+            &format!("<< /Type /Annot {body} /Rect [40 40 160 160] /F 4 >>"),
+            &["<< >>", sixth],
+        )
+    };
+    let pieces = |body: &str| match read(body, "null") {
+        OwnAppearance::Drawn(drawing) => drawing.pieces,
+        other => panic!("{body}: {other:?}"),
+    };
+    for (body, keys, index) in [
+        (line, "/LE [/Circle /ClosedArrow]", 11),
+        (under.as_str(), "", 10),
+    ] {
+        for beside in ["", "/CA null", "/CA 6 0 R"] {
+            let OwnAppearance::Halted(drawing, stop) =
+                read(&format!("{body} {keys} {beside} /ca 6 0 R"), "6 0 R")
+            else {
+                panic!("{body} {beside}: drawn, then a stop");
+            };
+            assert_eq!(drawing.pieces, pieces(body), "{body} {beside}");
+            assert_eq!(stop, super::OWN_STOP[index], "{body} {beside}: the text");
+        }
+    }
+    let OwnAppearance::Drawn(drawing) = read(&format!("{high} /ca 6 0 R"), "6 0 R") else {
+        panic!("{high}: drawn");
+    };
+    assert_eq!(drawing.pieces, pieces(&high), "{high}");
+    let broken = read(&format!("{under} /ca 6 0 R"), "foo");
+    assert!(matches!(broken, OwnAppearance::Other), "{broken:?}");
 }
 
 /// T1, P2 E10 (A51, A52; measure `s1171_p2_twins`, `hl_*`): one grouped piece per quadrilateral,
@@ -1909,6 +2003,4 @@ fn widget_text_is_the_twin_layout() {
     assert_eq!(size(130.0, b"/Helv 0 Tf"), Some(22.5));
     assert_eq!(size(40.0, b"/Helv 97.25 Tf"), None, "above 97");
     assert_eq!(size(40.0, b"/Helv 40 Tf 0 g 50 Tz"), None, "Tz above 30");
-    // The FE FF `/V` (`wd_bom`, not drawn before S1-179 P2): the bytes after the mark, T1 of P2
-    // (`wd_bom16`) in `own_appearance_is_the_twin_content`.
 }

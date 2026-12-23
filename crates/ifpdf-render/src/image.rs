@@ -17,7 +17,7 @@
 use std::cell::Cell;
 use std::sync::Arc;
 
-use ifpdf_color::{Converter, Ink, Intent, Painted, indexed_index, intent_of};
+use ifpdf_color::{Converter, ImageFork, Ink, Intent, Painted, indexed_index, intent_of};
 use ifpdf_content::{ColorSpace, Flow, GState, Image, Paint, Src};
 use ifpdf_image::smask::Soft;
 use ifpdf_image::{Decode, Layout, Opened};
@@ -31,9 +31,10 @@ use ifpdf_raster::{Area, PixelRect};
 
 use crate::band::Band;
 use crate::device::compose::{
-    EntryBuilder, EntryInks, ObjectWindow, RowFrame, ScreenValue, Source,
+    EntryBuilder, EntryForm, EntryInks, Joined, JoinedInk, MakeEntry, ObjectWindow, RowFrame,
+    RowInks, ScreenValue, Source,
 };
-use crate::device::{Device, space_feature};
+use crate::device::{Device, plate_screen, space_feature};
 use crate::list::{Cmd, RowDraw, SourceRow};
 use crate::{Error, Features, ImageFilter, Process, Smooth};
 
@@ -58,26 +59,18 @@ pub(crate) struct Notes {
     pub(crate) content: Vec<String>,
     /// G drawn (a measured gs repair kind is drawn as gs): the kinds gs
     /// does not draw either ([`ifpdf_image::Error::Drawn`]); the page is drawn without the image.
-    /// And the kinds gs draws the same way ([`ifpdf_image::Notes::drawn`]): those that stand alone
-    /// on every image route (S1-96 P2), DCT data without EOI drawn whole on the own data only
-    /// (S1-102, K10); the image is drawn as gs draws it. The text goes to `Rendered::repairs`,
-    /// never to a refusal.
+    /// And the kinds gs draws the same way ([`ifpdf_image::Notes::drawn`]), on every image route
+    /// (S1-96 P2; DCT data that end early, S1-309-P2); the image is drawn as gs draws it. The text
+    /// goes to `Rendered::repairs`, never to a refusal.
     pub(crate) drawn: Vec<String>,
-    /// `pdf.external_file`: an image XObject whose external file gives no data within the image
-    /// work left or whose `/FFilter` output is over it ([`ifpdf_image::Error::External`], brief
-    /// S1-263 P2-2): the image left out, the page drawn, in every reading.
+    /// `pdf.external_file`: an image XObject, or its `/Mask` or `/SMask` stream, whose external
+    /// file gives no data within the image work left or whose `/FFilter` output is over it
+    /// ([`ifpdf_image::Error::External`], briefs S1-263 P2-2 and S1-309-P2): the image left out,
+    /// the page drawn, in every reading.
     pub(crate) external: Vec<String>,
     /// `render.unmodelled`: an `R7+` kind of an allowed shape (S1-263 P5-5), the image left out;
     /// the kind stays in `not_ready` for the draft's list and the mask routes.
     pub(crate) unmodelled: Vec<String>,
-}
-
-/// The `R7+` kinds that keep the page refusal (S1-263 P5-5): an external `/Mask` or `/SMask`
-/// stream over the image work (S1-263 P2-2 keeps its refusal). The `/SMask` refusals of
-/// `ifpdf-image` have no producer since the one reading (S1-263 P6-5, I3).
-pub(crate) fn r7_keeps(kind: &str) -> bool {
-    const KEEP: &[&str] = &["decompression: external stream"];
-    KEEP.iter().any(|start| kind.starts_with(start))
 }
 
 /// The class of an `R7+` image kind (S1-263 P5-5): a dictionary the standard forbids
@@ -140,6 +133,12 @@ const INTERPOLATE_OFF: &str = "image: by the standard (ISO 32000-2 §8.9.5.3, Ta
 /// A record of the divergence of the `Indexed` index of an image from gs (S7 of S1-15 for an
 /// image).
 const INDEX_NOTE: &str = "image: by the standard (ISO 32000-1 §8.6.6.3): the Indexed index after /Decode goes to the nearest integer";
+
+/// Whether a drawn kind of `drawn` stands for the `not_ready` entry `text`
+/// ([`ifpdf_image::DrawnNote::was`]): the image is drawn.
+fn stands_for(drawn: &[ifpdf_image::DrawnNote], text: &str) -> bool {
+    drawn.iter().any(|note| note.was.as_deref() == Some(text))
+}
 
 fn push(list: &mut Vec<String>, text: String) {
     if list.len() < NOTES && !list.contains(&text) {
@@ -605,6 +604,14 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// The record the next pass over the rows ([`Reader::rows`]) replays, the hook asked first;
+    /// `None`: the pass decodes them, or the work left refuses the record.
+    fn replay(&mut self, work: &Data) -> Option<Arc<Kept>> {
+        self.ask();
+        let kept = self.ready.as_ref().or(self.stored.as_ref())?;
+        (kept.work <= work.left() as u64).then(|| Arc::clone(kept))
+    }
+
     /// The pass record of a stream without a codec (S1-75 P3, R2): its record (`ready`), or a
     /// record to fill by the decode.
     fn pass(&mut self, dev: &mut Device<'_>, id: ifpdf_model::ObjId, layout: &ifpdf_image::Layout) {
@@ -972,7 +979,7 @@ pub(crate) struct Page<'d> {
     /// the converter's preparation of the space.
     held_spaces: HeldSpaces,
     /// Whether a refusal or a note of `ifpdf-image` now is of the own data of a sampled image
-    /// XObject (S1-102, K9, K10): false for an inline image, an `/ImageMask true` image XObject and
+    /// XObject (S1-102, K9): false for an inline image, an `/ImageMask true` image XObject and
     /// inside the `/Mask` and `/SMask` routes.
     own: bool,
     /// The texts of [`ifpdf_image::Error::Drawn`] added to `notes.drawn` (gs does not draw the
@@ -1077,18 +1084,10 @@ impl<'d> Page<'d> {
             }
             push(&mut self.notes.repairs, text);
         }
-        // K10 (brief S1-102): for the own data of an image XObject a drawn kind with `was` stands
-        // for its `not_ready` entry; on another path the entry stays and the kind is not reported.
-        // S1-96 P2: a drawn kind without `was` is reported on every image route (own data,
-        // `/Mask`, `/SMask`, inline).
-        let own = self.own;
-        let drawn: Vec<_> = notes
-            .drawn
-            .into_iter()
-            .filter(|note| own || note.was.is_none())
-            .collect();
+        // A drawn kind is reported on every image route (own data, `/Mask`, `/SMask`, inline); one
+        // with `was` stands for its `not_ready` entry (DCT data that end early, S1-309-P2).
         for text in notes.not_ready {
-            if !drawn.iter().any(|note| note.was.as_ref() == Some(&text)) {
+            if !stands_for(&notes.drawn, &text) {
                 self.r7_out(&text);
                 push(&mut self.notes.not_ready, text);
             }
@@ -1096,7 +1095,7 @@ impl<'d> Page<'d> {
         for text in notes.standard {
             push(&mut self.notes.standard, text);
         }
-        for note in drawn {
+        for note in notes.drawn {
             // The page's note is this text after `image: ` (`run_attempt`).
             self.mend(
                 "image_data",
@@ -1115,9 +1114,9 @@ impl<'d> Page<'d> {
 
     /// The image in hand left out for the `R7+` kind `text` (S1-263 P5-5): its record and note by
     /// the kind's class ([`r7_class`]); in a 'draft' the draft's record. The kind refuses no page
-    /// (the draft's list names it), but those [`r7_keeps`] names.
+    /// (the draft's list names it).
     fn r7_out(&mut self, text: &str) {
-        if self.draft || r7_keeps(text) {
+        if self.draft {
             self.omit("draft", DRAFT, &draft_text(text), true);
             return;
         }
@@ -1201,19 +1200,21 @@ fn refused(dev: &mut Device<'_>, error: ifpdf_image::Error) -> Result<(), Error>
             Ok(())
         }
         ifpdf_image::Error::Drawn { was, .. } => refused(dev, *was),
-        // Brief S1-263 P2-2: the own data of an image XObject from an external file over the image
-        // work left (or its `/FFilter` output over it) leave the image out, as D8 of S1-159 leaves
-        // out a file that gives no data (`ifpdf-content`, `image_xobject`): `pdf.external_file`,
-        // the record `external_file`, whole, in every reading, never a stop. A `/Mask` or `/SMask`
-        // stream and a stencil keep the refusal (`was`), as `external_data` of `ifpdf-image` says.
-        ifpdf_image::Error::External { text, .. } if dev.images.own => {
+        // Briefs S1-263 P2-2 and S1-309-P2: the data of an image XObject, a stencil, a `/Mask` or
+        // an `/SMask` stream from an external file that gives none (over the image work left, its
+        // `/FFilter` output over it; for a mask also a file missing or not named) leave the image
+        // out, as D8 of S1-159 does before the decode (`ifpdf-content`, `image_xobject`):
+        // `pdf.external_file`, the record `external_file`, whole, in every reading, never a stop.
+        ifpdf_image::Error::External { text, .. } => {
             let note = format!("Do: image: {text}: not drawn");
             dev.images
                 .omit("external_file", "pdf.external_file", &note, true);
+            // Each time, not by the growth of the list: it holds a text once, and the next image
+            // under the same soft mask is not drawn either.
             push(&mut dev.images.notes.external, note);
+            dev.images.not_drawn += 1;
             Ok(())
         }
-        ifpdf_image::Error::External { was, .. } => refused(dev, *was),
         // Brief S1-263 P6-6: a shape the standard forbids (a `/Mask` stream of more than 1 bit,
         // Table 87), the image left out; the record takes its clause from the note, as the check
         // before the decode gives it.
@@ -2628,15 +2629,17 @@ fn draw_opened(
     let mut sampler = Sampler {
         decode: &decode,
         key: color_key.as_ref(),
-        hival,
-        exact16: exact16 || exact_low,
-        eight,
-        round16,
-        raw16,
-        floors: floors && !exact16,
-        sample: match layout.bits {
-            8 | 16 => comps * usize::from(layout.bits) / 8,
-            _ => 0,
+        steps: Steps {
+            hival,
+            exact16: exact16 || exact_low,
+            eight,
+            round16,
+            raw16,
+            floors: floors && !exact16,
+            sample: match layout.bits {
+                8 | 16 => comps * usize::from(layout.bits) / 8,
+                _ => 0,
+            },
         },
         numbers: vec![0f32; comps],
         memo: None,
@@ -2677,6 +2680,14 @@ fn draw_opened(
         .as_ref()
         .and_then(|order| order.iter().max())
         .map_or(0, |&i| i as usize + 1);
+    // One paint order for the rows of phase B and those by span: a row ahead serves both.
+    debug_assert!(
+        rows.as_ref().is_none_or(|rows| rows.len == len
+            && rows
+                .samples()
+                .eq(order.as_deref().unwrap_or_default().iter().copied())),
+        "`Rows` paints in another order"
+    );
     // S1-215 P3 C2 (`design.md`, 'C: the row commands', 'P3 audit'): under the compositor with the
     // fill list, a `Portrait` or `Landscape` row goes to the bands as one command; not with a
     // `/Mask` stream or while a tiling region is collected.
@@ -2735,6 +2746,12 @@ fn draw_opened(
     let mut ahead = ahead_ok
         .then(|| crate::ahead::start(dev, &placement, held, (j0, j1)))
         .flatten();
+    // S1-302 P1 (D4, D6): the record whose rows the workers read, taken where the row colours of
+    // this draw may go ahead.
+    let mut record = (upright && dev.ahead_workers() > 0 && !dev.ahead_band())
+        .then(|| opened.replay(work))
+        .flatten();
+    let mut painted: Option<crate::ahead::colors::Ahead<RowColors>> = None;
     let notes = opened.rows_wanted(work, wanted, |j, row| {
         // The records of the rows passed are freed, whatever path a row takes.
         if let Some(ahead) = ahead.as_mut() {
@@ -2761,21 +2778,42 @@ fn draw_opened(
         if upright && (j < j0 || j >= j1) {
             return Flow::Continue;
         }
+        // S1-302 P1 (D4): after the first row that converted a colour, the later ones go ahead.
+        if colors.plain.is_some()
+            && let Some(kept) = record.take()
+        {
+            let form = composed
+                .as_ref()
+                .and_then(|c| Some((Arc::clone(&c.draw), dev.compose_entry_form()?)));
+            painted = RowColors::start(
+                dev,
+                &colors,
+                &sampler,
+                kept,
+                (order.clone().unwrap_or_default(), len),
+                form,
+                (&placement, &vis, (j, j1)),
+            );
+        }
         let left = dev.limits.work.saturating_sub(dev.spent.work);
         if let Some(rows) = rows.as_mut()
             && let Some(extent) = placement.row_extent(j, &vis)
-            && let Some(result) = rows.row(
-                dev,
-                &mut colors,
-                &mut sampler,
-                &placement,
-                j,
-                row,
-                extent,
-                left,
-            )
+            && rows.fits(dev, extent, left)
         {
-            if let Err(error) = result {
+            let palette = match RowColors::take(dev, &mut sampler, painted.as_mut(), j) {
+                Some(palette) => palette,
+                None => Palette::build(
+                    dev,
+                    &mut colors,
+                    &mut sampler,
+                    (row, j),
+                    rows.samples(),
+                    rows.len,
+                    planes,
+                ),
+            };
+            RowColors::met(&colors, painted.as_mut());
+            if let Err(error) = rows.paint(dev, palette, &placement, j, extent, left) {
                 failure = Some(error);
                 return Flow::Stop;
             }
@@ -2789,15 +2827,19 @@ fn draw_opened(
             } else {
                 &[]
             };
-            let mut palette = Palette::build(
-                dev,
-                &mut colors,
-                &mut sampler,
-                (row, j),
-                order.iter().copied(),
-                len,
-                planes,
-            );
+            let mut palette = match RowColors::take(dev, &mut sampler, painted.as_mut(), j) {
+                Some(palette) => palette,
+                None => Palette::build(
+                    dev,
+                    &mut colors,
+                    &mut sampler,
+                    (row, j),
+                    order.iter().copied(),
+                    len,
+                    planes,
+                ),
+            };
+            RowColors::met(&colors, painted.as_mut());
             // S1-215 P3 C2: the row as one command where it can go so, else by span.
             let commanded = composed
                 .as_mut()
@@ -2862,6 +2904,7 @@ fn draw_opened(
         Flow::Continue
     });
     crate::ahead::end(dev, ahead, skew.is_some());
+    crate::ahead::colors::end(dev, painted);
     // S1-276 D6 (d): the served rows of a cut `Skew` draw after the last one delivered.
     if skew_cut
         && failure.is_none()
@@ -3115,6 +3158,22 @@ enum Outcome {
 struct Sampler<'a> {
     decode: &'a Decode,
     key: Option<&'a ifpdf_image::ColorKey>,
+    steps: Steps,
+    numbers: Vec<f32>,
+    /// The colour outcome of the last sample that went the colour path, by its bytes: a sample
+    /// with the same bytes reuses it. The colour key, the numbers and `differs` depend only on these
+    /// bytes, and no other `Colors::get` runs before the reuse, so the slot is the same one.
+    memo: Option<(Vec<u8>, Outcome)>,
+    /// An `Indexed` index by the standard differs from gs's.
+    differs: bool,
+    /// S1-238 P2 (M), a put: the samples evaluated, for the reading's record.
+    log: Option<SampleLog>,
+}
+
+/// How a [`Sampler`] reads the numbers of a sample, one answer for a draw.
+#[derive(Clone, Copy, Debug)]
+struct Steps {
+    /// The highest index of an `Indexed` space.
     hival: Option<u8>,
     /// The numbers are the exact decoded values ([`ifpdf_image::Decode::exact`]): a 16-bit mask
     /// value, or a low-bit image on the screen input (S1-154 P1, D1).
@@ -3131,36 +3190,28 @@ struct Sampler<'a> {
     floors: bool,
     /// The bytes of a sample (8 or 16 bits); 0 — no memo.
     sample: usize,
-    numbers: Vec<f32>,
-    /// The colour outcome of the last sample that went the colour path, by its bytes: a sample
-    /// with the same bytes reuses it. The colour key, the numbers and `differs` depend only on these
-    /// bytes, and no other `Colors::get` runs before the reuse, so the slot is the same one.
-    memo: Option<(Vec<u8>, Outcome)>,
-    /// An `Indexed` index by the standard differs from gs's.
-    differs: bool,
-    /// S1-238 P2 (M), a put: the samples evaluated, for the reading's record.
-    log: Option<SampleLog>,
 }
 
 impl Sampler<'_> {
     /// The outcome of sample `i` of `row`, the row `j` of the image, and whether the memo gave it.
     /// An error of `Colors::get` leaves the memo as it was.
-    fn outcome(
+    fn outcome<S: InkSource>(
         &mut self,
-        dev: &mut Device<'_>,
+        source: &mut S,
         colors: &mut Colors,
         row: &[u8],
         i: u32,
         j: u32,
-    ) -> Result<(Outcome, bool), Error> {
+    ) -> Result<(Outcome, bool), S::Error> {
+        let steps = self.steps;
         // A coded key depends on the place, not on the bytes: before the memo, which it leaves.
         let coded = self.key.filter(|key| key.is_coded());
         if coded.is_some_and(|key| key.hides_at(row, i, j)) {
             return Ok((Outcome::Hidden, false));
         }
-        let at = (i as usize).saturating_mul(self.sample);
-        let bytes = (self.sample > 0)
-            .then(|| row.get(at..at.saturating_add(self.sample)))
+        let at = (i as usize).saturating_mul(steps.sample);
+        let bytes = (steps.sample > 0)
+            .then(|| row.get(at..at.saturating_add(steps.sample)))
             .flatten();
         if let (Some((kept, outcome)), Some(bytes)) = (&self.memo, bytes)
             && kept.as_slice() == bytes
@@ -3175,35 +3226,35 @@ impl Sampler<'_> {
         } else {
             let decode = self.decode;
             decode.numbers(row, i, &mut self.numbers);
-            if self.round16 {
+            if steps.round16 {
                 for (c, n) in self.numbers.iter_mut().enumerate() {
                     *n = Decode::byte_number(Decode::round16(decode.sample(row, i, c)));
                 }
-            } else if self.raw16 {
+            } else if steps.raw16 {
                 for (c, n) in self.numbers.iter_mut().enumerate() {
                     *n = ((f64::from(decode.sample(row, i, c)) + 0.5) / 65535.0) as f32;
                 }
-            } else if self.floors {
+            } else if steps.floors {
                 for n in self.numbers.iter_mut() {
                     *n = Decode::byte_number(Decode::floor_byte(*n));
                 }
             }
-            if self.exact16 {
+            if steps.exact16 {
                 for (c, n) in self.numbers.iter_mut().enumerate() {
                     *n = decode.exact(row, i, c) as f32;
                 }
             }
-            if self.eight {
+            if steps.eight {
                 for n in self.numbers.iter_mut() {
                     *n = (*n * 255.0).round() / 255.0;
                 }
             }
-            if let (Some(hival), Some(first)) = (self.hival, self.numbers.first_mut()) {
+            if let (Some(hival), Some(first)) = (steps.hival, self.numbers.first_mut()) {
                 let standard = indexed_index(decode.exact(row, i, 0), hival);
                 self.differs |= standard != ifpdf_image::index(*first, hival);
                 *first = f32::from(standard);
             }
-            match colors.get(dev, &self.numbers)? {
+            match colors.get(source, &self.numbers)? {
                 Some(k) => Outcome::Slot(k),
                 None => Outcome::Nothing,
             }
@@ -3238,46 +3289,88 @@ struct Palette {
     /// `Colors::get` failed at this sample and was not called again: the entries before it are
     /// built.
     failed: Option<(u32, Error)>,
+    /// What [`Palette::entries`] gives, where a worker made it (S1-302 P1, V3).
+    made: Option<(Vec<u32>, RowInks)>,
 }
 
 impl Palette {
     /// The palette of `row`, the row `j` of the image, over the samples of `order` (the order of first paint), `len` the
     /// largest of them + 1.
+    ///
+    /// The converter holds the space's record over the row (S1-302 P1, D3;
+    /// [`Converter::image_row_begin`]): this loop is the only one in which nothing but the sampler
+    /// uses it between two colours. JPX `colr` 17 asks with a space made anew per call, so there is
+    /// nothing to hold.
     #[allow(clippy::too_many_arguments)]
     fn build(
         dev: &mut Device<'_>,
         colors: &mut Colors,
         sampler: &mut Sampler<'_>,
-        (row, j): (&[u8], u32),
+        row: (&[u8], u32),
         order: impl IntoIterator<Item = u32>,
         len: usize,
         planes: usize,
     ) -> Palette {
-        let mut palette = Palette {
+        let held = colors.sgray.is_none();
+        if held && let Some(converter) = dev.converter.as_mut() {
+            converter.image_row_begin();
+        }
+        let mut palette = Palette::empty(len, planes);
+        palette.failed = palette.fill(dev, colors, sampler, row, order).err();
+        if held && let Some(converter) = dev.converter.as_mut() {
+            converter.image_row_end();
+        }
+        palette
+    }
+
+    /// The palette of a row of `len` samples, none evaluated.
+    fn empty(len: usize, planes: usize) -> Palette {
+        Palette {
             index: vec![NO_ENTRY; len],
             values: Vec::new(),
             mask: Vec::new(),
             planes,
             failed: None,
-        };
+            made: None,
+        }
+    }
+
+    /// The drawn flags of entry `k`.
+    fn drawn(&self, k: usize) -> &[bool] {
+        let planes = self.planes.max(1);
+        self.mask
+            .get(k * planes..(k + 1) * planes)
+            .unwrap_or_default()
+    }
+
+    /// The entries of `row` with the inks of `source`; the error of [`Colors::get`] with its
+    /// sample, the entries before it made.
+    fn fill<S: InkSource>(
+        &mut self,
+        source: &mut S,
+        colors: &mut Colors,
+        sampler: &mut Sampler<'_>,
+        (row, j): (&[u8], u32),
+        order: impl IntoIterator<Item = u32>,
+    ) -> Result<(), (u32, S::Error)> {
         let mut entries = 0u32;
         // The palette entry of the memo's outcome in this row (a memo hit reuses it).
         let mut memo_entry: Option<u32> = None;
         for i in order {
-            match sampler.outcome(dev, colors, row, i, j) {
+            match sampler.outcome(source, colors, row, i, j) {
                 Ok((Outcome::Slot(k), hit)) => {
                     let entry = match memo_entry {
                         Some(entry) if hit => entry,
                         _ => {
                             let (v, m) = colors.slot(k);
-                            palette.values.extend_from_slice(v);
-                            palette.mask.extend_from_slice(m);
+                            self.values.extend_from_slice(v);
+                            self.mask.extend_from_slice(m);
                             entries += 1;
                             entries - 1
                         }
                     };
                     memo_entry = Some(entry);
-                    if let Some(slot) = palette.index.get_mut(i as usize) {
+                    if let Some(slot) = self.index.get_mut(i as usize) {
                         *slot = entry;
                     }
                 }
@@ -3286,13 +3379,10 @@ impl Palette {
                         memo_entry = None;
                     }
                 }
-                Err(error) => {
-                    palette.failed = Some((i, error));
-                    break;
-                }
+                Err(error) => return Err((i, error)),
             }
         }
-        palette
+        Ok(())
     }
 
     /// The values and drawn flags of sample `i`; `None` — no paint.
@@ -3352,13 +3442,39 @@ impl Palette {
         }
     }
 
+    /// The objects of the entries, each given to `entry` with its values and drawn flags, and the
+    /// index of the row's command: the command's entry of each painted sample, by the sample's
+    /// place in the paint order of `draw`; [`NO_ENTRY`] where its object marks nothing. `None`
+    /// where `entry` cannot keep one.
+    fn entries(&self, draw: &ImageDraw, entry: &mut MakeEntry<'_>) -> Option<Vec<u32>> {
+        let planes = self.planes.max(1);
+        let entries = self.values.len() / planes;
+        let mut kept = Vec::with_capacity(entries);
+        for k in 0..entries {
+            let values = self.values.get(k * planes..(k + 1) * planes)?;
+            kept.push(entry(values, self.drawn(k))?.unwrap_or(NO_ENTRY));
+        }
+        let mut index = vec![NO_ENTRY; draw.order];
+        for (i, &k) in self.index.iter().enumerate() {
+            if k == NO_ENTRY {
+                continue;
+            }
+            let place = draw.place.get(i).copied().unwrap_or(NO_ENTRY);
+            if let Some(slot) = index.get_mut(place as usize) {
+                *slot = kept.get(k as usize).copied().unwrap_or(NO_ENTRY);
+            }
+        }
+        Some(index)
+    }
+
     /// Image row `j` as one command under the compositor's fill list (S1-215 P3 C2, `design.md`,
     /// 'P3 audit'): its work charged, the recorder's state its marks would leave, the command.
     /// `None` — the row takes the per-span path: the palette failed, the row does not paint, its
     /// work would cross `left` (the refusal at the same paint), or under [`RowFrame::image_op`]
-    /// its entries do not share one drawn set.
+    /// its entries do not share one drawn set. The entries and the index are those a worker made,
+    /// where it did (S1-302 P1, V3).
     fn compose(
-        &self,
+        &mut self,
         dev: &mut Device<'_>,
         composed: &mut Composed,
         j: u32,
@@ -3383,45 +3499,23 @@ impl Palette {
         if work == 0 || work > left {
             return None;
         }
-        let planes = self.planes.max(1);
-        let entries = self.values.len() / planes;
-        let drawn = |k: usize| {
-            self.mask
-                .get(k * planes..(k + 1) * planes)
-                .unwrap_or_default()
-        };
-        if composed.frame.image_op && (1..entries).any(|k| drawn(k) != drawn(0)) {
+        let entries = self.values.len() / self.planes.max(1);
+        if composed.frame.image_op && (1..entries).any(|k| self.drawn(k) != self.drawn(0)) {
             return None;
         }
         // The entries' objects into one ink buffer under the draw's templates (the coordinator's
-        // ruling on C2's record): the command's entry of each palette entry, [`NO_ENTRY`] where
-        // its object marks nothing.
-        let mut kept = Vec::with_capacity(entries);
-        for k in 0..entries {
-            let entry = self
-                .values
-                .get(k * planes..(k + 1) * planes)
-                .map(|values| dev.compose_entry(values, drawn(k), &mut composed.inks));
-            match entry {
-                Some(Some(entry)) => kept.push(entry.unwrap_or(NO_ENTRY)),
-                _ => {
-                    composed.inks.abandon();
-                    return None;
-                }
-            }
-        }
-        // The command's index: over the row's painted samples, by their place in the draw's paint
-        // order.
-        let mut index = vec![NO_ENTRY; draw.order];
-        for (i, &k) in self.index.iter().enumerate() {
-            if k == NO_ENTRY {
-                continue;
-            }
-            let place = draw.place.get(i).copied().unwrap_or(NO_ENTRY);
-            if let Some(slot) = index.get_mut(place as usize) {
-                *slot = kept.get(k as usize).copied().unwrap_or(NO_ENTRY);
-            }
-        }
+        // ruling on C2's record), and the command's index.
+        let made = self.made.take();
+        let made = made.and_then(|(index, inks)| composed.inks.adopt(inks).then_some(index));
+        let index = made.or_else(|| {
+            self.entries(&draw, &mut |values, drawn| {
+                dev.compose_entry(values, drawn, &mut composed.inks)
+            })
+        });
+        let Some(index) = index else {
+            composed.inks.abandon();
+            return None;
+        };
         let passes = |i: u32| {
             draw.place
                 .get(i as usize)
@@ -3482,7 +3576,7 @@ impl Palette {
             marks: RowMarks::Index(crate::kept::boxed(index)),
             inks,
         };
-        let shared = composed.frame.image_op.then(|| drawn(0));
+        let shared = composed.frame.image_op.then(|| self.drawn(0));
         dev.compose_image_row(row, inside, shared, bytes, blocks);
         composed.sent = true;
         Some(Ok(()))
@@ -4101,9 +4195,14 @@ impl ImageRow {
 /// Phase B of an image row command (S1-215 P3 C2): `mark(y, x, src)` for each piece the per-span
 /// path marks on the device rows `[r0, r1)`, in its order (by device row, then x): the spans of
 /// [`Placement::row_spans`], their clip pieces, cut to the object's window. The first error stops.
+///
+/// The pieces of a `Portrait` row that touch and differ in their ink alone are one mark
+/// ([`Joined`], which holds the open run's ink in `ink`), where the row's ink has the `channels` of
+/// the top buffer; otherwise each is a mark. The plates and the work are the same either way.
 pub(crate) fn image_row_marks(
     row: &ImageRow,
     (r0, r1): (u32, u32),
+    (channels, ink): (usize, &mut JoinedInk),
     mut mark: impl FnMut(u32, (u32, u32), &Source<'_>) -> Result<(), Error>,
 ) -> Result<(), Error> {
     let draw = &row.draw;
@@ -4139,6 +4238,7 @@ pub(crate) fn image_row_marks(
     if band_vis.is_empty() {
         return Ok(());
     }
+    let mut joined = Joined::new(&row.inks, channels, ink);
     let mut failed: Option<Error> = None;
     // A `Portrait` or `Landscape` placement with no work limit: `row_spans` gives no error.
     let _ = draw
@@ -4147,12 +4247,11 @@ pub(crate) fn image_row_marks(
             if failed.is_some() {
                 return;
             }
-            let Some(src) = draw
+            let Some(k) = draw
                 .place
                 .get(i as usize)
-                .and_then(|&place| index.get(place as usize))
-                .filter(|&&k| k != NO_ENTRY)
-                .and_then(|&k| row.inks.source(k))
+                .and_then(|&place| index.get(place as usize).copied())
+                .filter(|&k| k != NO_ENTRY)
             else {
                 return;
             };
@@ -4164,13 +4263,16 @@ pub(crate) fn image_row_marks(
                 return;
             }
             let written = clip_pieces(&draw.area, y, a, b, |p, q| {
-                mark(y as u32, (p as u32, q as u32), &src)
+                joined.piece(y as u32, (p as u32, q as u32), k, &mut mark)
             });
             if let Err(error) = written {
                 failed = Some(error);
             }
         });
-    failed.map_or(Ok(()), Err)
+    match failed {
+        Some(error) => Err(error),
+        None => joined.end(&mut mark),
+    }
 }
 
 /// The image rows of a draw painted in phase B (S1-87 P3; design §5.4): phase A evaluates the
@@ -4250,44 +4352,30 @@ impl Rows {
         Some(rows)
     }
 
-    /// Image row `j` with the columns `extent`: `None` — the row takes the per-span path (its work
-    /// is above `left`, or its paints times its columns would cross the `pixels` limit).
-    #[allow(clippy::too_many_arguments)]
-    fn row(
-        &mut self,
-        dev: &mut Device<'_>,
-        colors: &mut Colors,
-        sampler: &mut Sampler<'_>,
-        placement: &Placement,
-        j: u32,
-        row: &[u8],
-        (e0, e1): (i32, i32),
-        left: u64,
-    ) -> Option<Result<(), Error>> {
-        let width = u64::from(e1.abs_diff(e0));
-        let coarse = self.work.saturating_mul(width);
-        if self.work > left || dev.spent.pixels.saturating_add(coarse) > dev.limits.pixels {
-            return None;
-        }
-        Some(self.paint(dev, colors, sampler, placement, j, row, (e0, e1), left))
+    /// The samples of a row in paint order.
+    fn samples(&self) -> impl Iterator<Item = u32> {
+        self.order.iter().map(|&(i, _)| i)
     }
 
-    /// The samples of the row in paint order, then its work, pixels and command.
-    #[allow(clippy::too_many_arguments)]
+    /// Whether an image row with the columns `extent` goes to the bands; else it takes the per-span
+    /// path (its work is above `left`, or its paints times its columns would cross the `pixels`
+    /// limit).
+    fn fits(&self, dev: &Device<'_>, (e0, e1): (i32, i32), left: u64) -> bool {
+        let width = u64::from(e1.abs_diff(e0));
+        let coarse = self.work.saturating_mul(width);
+        self.work <= left && dev.spent.pixels.saturating_add(coarse) <= dev.limits.pixels
+    }
+
+    /// Image row `j` with the columns `extent` and its palette: its work, pixels and command.
     fn paint(
         &mut self,
         dev: &mut Device<'_>,
-        colors: &mut Colors,
-        sampler: &mut Sampler<'_>,
+        mut palette: Palette,
         placement: &Placement,
         j: u32,
-        row: &[u8],
         (e0, e1): (i32, i32),
         left: u64,
     ) -> Result<(), Error> {
-        let order = self.order.iter().map(|&(i, _)| i);
-        let (len, planes) = (self.len, self.draw.planes);
-        let mut palette = Palette::build(dev, colors, sampler, (row, j), order, len, planes);
         if palette.failed.is_some() {
             // `Colors::get` failed at sample s and is not called again: the paints of the samples
             // before s are made as the per-span path makes them, then the row stops with the error,
@@ -4779,8 +4867,10 @@ struct Colors {
     mask16: Option<u8>,
     /// The image's mark of a short Indexed table (brief S1-148, D7; [`Converter::image`]).
     padded: bool,
-    /// The value the image gives the screen input ([`screen_value`], `Device::plate_screen`).
+    /// The value the image gives the screen input ([`screen_value`], [`plate_screen`]).
     screen: ScreenValue,
+    /// The 16-bit plates are that input ([`Device::plate_input`]).
+    plates: bool,
     /// S1-166 P2 D3: the palette of an `Indexed` DeviceRGB image on the 8-bit screen path and its
     /// base; each entry converts as a DeviceRGB colour to the plate bytes round(u′/257).
     palette: Option<(Vec<u8>, Arc<ColorSpace>)>,
@@ -4789,6 +4879,9 @@ struct Colors {
     /// A sample's tint function faulted (S1-263 P4-6, [`Converter::take_tint_fault`]): the image
     /// is left out whole from that sample on, no later sample painted.
     left: bool,
+    /// Whether the converter gave each colour asked so far as an ink with no note (S1-302 P1, D4);
+    /// `None`: none asked yet.
+    plain: Option<bool>,
 }
 
 /// The value an image gives the screen input of a 1-bit device (brief S1-154 P1, D1; S1-166 P1,
@@ -5130,10 +5223,45 @@ impl Colors {
             padded: false,
             // Set by the caller: [`screen_value`] of the image.
             screen: ScreenValue::Solid,
+            plates: dev.plate_input(),
             palette: None,
             exact: false,
             left: false,
+            plain: None,
         })
+    }
+
+    /// An empty map of `slots` places with the settings of this one (S1-302 P1, D6), for a draw
+    /// whose colours go ahead: neither `colr` 17 nor the 8-bit `Indexed` screen palette.
+    fn fresh(&self, slots: usize) -> Colors {
+        let (comps, planes) = (self.comps, self.planes);
+        Colors {
+            space: Arc::clone(&self.space),
+            sgray: None,
+            intent: self.intent,
+            flag: self.flag,
+            comps,
+            planes,
+            ink: self.ink.clone(),
+            keys: vec![0; slots * comps],
+            values: vec![0; slots * planes],
+            masks: vec![false; slots * planes],
+            state: vec![EMPTY; slots],
+            scratch: vec![0.0; comps],
+            mask16: self.mask16,
+            padded: self.padded,
+            screen: self.screen,
+            plates: self.plates,
+            palette: None,
+            exact: self.exact,
+            left: false,
+            plain: None,
+        }
+    }
+
+    /// The bytes of the map ([`colors_size`]).
+    fn bytes(&self) -> u64 {
+        (self.keys.len() * 4 + self.values.len() * 2 + self.masks.len() + self.state.len()) as u64
     }
 
     fn slot(&self, k: usize) -> (&[u16], &[bool]) {
@@ -5147,7 +5275,11 @@ impl Colors {
     /// The colour slot of the numbers `numbers`; `None` — not drawn (nothing, a cancelled 'draft',
     /// a gs complaint or a not-ready kind of the colour conversion — their kinds are held by the
     /// converter).
-    fn get(&mut self, dev: &mut Device<'_>, numbers: &[f32]) -> Result<Option<usize>, Error> {
+    fn get<S: InkSource>(
+        &mut self,
+        source: &mut S,
+        numbers: &[f32],
+    ) -> Result<Option<usize>, S::Error> {
         if self.left {
             return Ok(None);
         }
@@ -5164,12 +5296,19 @@ impl Colors {
                 .get(at..at + self.comps)
                 .is_some_and(|key| key.iter().zip(numbers).all(|(a, b)| *a == b.to_bits()));
         if !same {
-            self.compute(dev, numbers, k)?;
+            self.compute(source, numbers, k)?;
         }
         Ok((self.state.get(k) == Some(&INK)).then_some(k))
     }
 
-    fn compute(&mut self, dev: &mut Device<'_>, numbers: &[f32], k: usize) -> Result<(), Error> {
+    /// The slot `k` of the numbers: the ink of `source`, then what is the same for every source,
+    /// the value of a 16-bit mask and the value of the screen input.
+    fn compute<S: InkSource>(
+        &mut self,
+        source: &mut S,
+        numbers: &[f32],
+        k: usize,
+    ) -> Result<(), S::Error> {
         for (slot, &n) in self.scratch.iter_mut().zip(numbers) {
             *slot = n;
         }
@@ -5183,120 +5322,7 @@ impl Colors {
         {
             *slot = n.to_bits();
         }
-        let before = dev
-            .converter
-            .as_ref()
-            .and_then(Converter::last_note)
-            .map(|note| note.0);
-        if let Some(converter) = dev.converter.as_mut() {
-            converter.take_tint_fault();
-        }
-        let painted = match (dev.converter.as_mut(), self.sgray) {
-            // `colr` 17: the drawn mask — as for a DeviceCMYK image (OPM 0), the process values —
-            // from the table (16 bit of the device; 8 bit — `>> 8`, M4).
-            (Some(converter), Some(table)) => {
-                let painted = image_color(
-                    converter,
-                    &Arc::new(ColorSpace::DeviceCMYK),
-                    &[0.0; 4],
-                    self.intent,
-                    self.flag,
-                    false,
-                    &mut self.ink,
-                )?;
-                let input = sgray::input(self.scratch.first().copied().unwrap_or(0.0));
-                let row = table.get(input).copied().unwrap_or([0; 4]);
-                for (slot, &v) in self.ink.values.iter_mut().zip(&row) {
-                    *slot = v;
-                }
-                painted
-            }
-            (Some(converter), None) if self.palette.is_some() => {
-                let (bytes, base) = self
-                    .palette
-                    .as_ref()
-                    .map_or((&[][..], None), |(b, s)| (b.as_slice(), Some(s)));
-                let index = self.scratch.first().copied().unwrap_or(0.0).max(0.0) as usize;
-                let mut rgb = [0f32; 3];
-                for (c, slot) in rgb.iter_mut().enumerate() {
-                    let b = bytes.get(index * 3 + c).copied().unwrap_or(0);
-                    *slot = Decode::byte_number(b);
-                }
-                let base = base
-                    .cloned()
-                    .unwrap_or_else(|| Arc::new(ColorSpace::DeviceRGB));
-                let painted = converter.image_exact(
-                    &base,
-                    &rgb,
-                    self.intent,
-                    self.flag,
-                    0,
-                    false,
-                    &mut self.ink,
-                )?;
-                for v in self.ink.values.iter_mut().take(4) {
-                    *v = 257 * u16::from(ifpdf_color::quant::device_eight(*v));
-                }
-                painted
-            }
-            (Some(converter), None) if self.exact => converter.image_exact(
-                &self.space,
-                &self.scratch,
-                self.intent,
-                self.flag,
-                0,
-                self.padded,
-                &mut self.ink,
-            )?,
-            (Some(converter), None) => image_color(
-                converter,
-                &self.space,
-                &self.scratch,
-                self.intent,
-                self.flag,
-                self.padded,
-                &mut self.ink,
-            )?,
-            (None, _) => Painted::Nothing,
-        };
-        if painted == Painted::Unready {
-            dev.unready.insert(space_feature(&self.space));
-        }
-        // A sample's tint function faulted (S1-263 P4-6): the image is left out whole, its record
-        // takes the drawn kind's note (gs paints nothing of it, measure `p4d` `fn_half_image`).
-        // The samples painted before it stay painted, where gs paints none (measure `p4_late`;
-        // the coordinator's ruling (c): leaving them out needs held-back paints or a pre-pass).
-        if painted == Painted::Cancelled
-            && dev
-                .converter
-                .as_mut()
-                .is_some_and(Converter::take_tint_fault)
-        {
-            self.left = true;
-            if let Some((_, code, text)) = dev.converter.as_ref().and_then(Converter::last_note) {
-                let text = text.to_string();
-                dev.images.omit("colour", code, &text, true);
-            }
-        }
-        // A broken space paints nothing with its note: the image's record, its first such note;
-        // a Pattern space is a fault of the image dictionary (Table 87), as where the
-        // interpreter finds it.
-        if painted == Painted::Nothing
-            && crate::device::nothing_here(&self.space)
-            && let Some((_, code, text)) = dev
-                .converter
-                .as_ref()
-                .and_then(Converter::last_note)
-                .filter(|note| Some(note.0) != before)
-        {
-            let text = text.to_string();
-            let reason = match &*self.space {
-                ColorSpace::Pattern { .. } => "image_dict",
-                _ => "colour",
-            };
-            dev.images.omit(reason, code, &text, true);
-        }
-        let ink = painted == Painted::Ink;
+        let ink = source.ink(self)?;
         if let Some(bits) = self.mask16
             && ink
             && let Some(m) = mask16(&self.space, &self.scratch, bits, self.intent)?
@@ -5317,9 +5343,329 @@ impl Colors {
                 *m = ink && self.ink.is_drawn(plane);
             }
             // S1-154 P1 D1: the plates that are the screen input take the image's value.
-            dev.plate_screen(values, self.screen);
+            if self.plates {
+                plate_screen(values, self.screen);
+            }
         }
         Ok(())
+    }
+}
+
+/// What turns the numbers of a sample into its ink (S1-302 P1, D1, D2): the device by its
+/// converter on the calling thread, a fork of that converter on a worker. The rest of a sample's
+/// way, from its bytes to the entry of a row palette, is one body for both.
+trait InkSource {
+    type Error: From<Error>;
+
+    /// The ink of `colors.scratch` in `colors.ink`: whether it paints.
+    fn ink(&mut self, colors: &mut Colors) -> Result<bool, Self::Error>;
+}
+
+impl InkSource for Device<'_> {
+    type Error = Error;
+
+    fn ink(&mut self, colors: &mut Colors) -> Result<bool, Error> {
+        let before = self
+            .converter
+            .as_ref()
+            .and_then(Converter::last_note)
+            .map(|note| note.0);
+        if let Some(converter) = self.converter.as_mut() {
+            converter.take_tint_fault();
+        }
+        let painted = match (self.converter.as_mut(), colors.sgray) {
+            // `colr` 17: the drawn mask — as for a DeviceCMYK image (OPM 0), the process values —
+            // from the table (16 bit of the device; 8 bit — `>> 8`, M4).
+            (Some(converter), Some(table)) => {
+                let painted = image_color(
+                    converter,
+                    &Arc::new(ColorSpace::DeviceCMYK),
+                    &[0.0; 4],
+                    colors.intent,
+                    colors.flag,
+                    false,
+                    &mut colors.ink,
+                )?;
+                let input = sgray::input(colors.scratch.first().copied().unwrap_or(0.0));
+                let row = table.get(input).copied().unwrap_or([0; 4]);
+                for (slot, &v) in colors.ink.values.iter_mut().zip(&row) {
+                    *slot = v;
+                }
+                painted
+            }
+            (Some(converter), None) if colors.palette.is_some() => {
+                let (bytes, base) = colors
+                    .palette
+                    .as_ref()
+                    .map_or((&[][..], None), |(b, s)| (b.as_slice(), Some(s)));
+                let index = colors.scratch.first().copied().unwrap_or(0.0).max(0.0) as usize;
+                let mut rgb = [0f32; 3];
+                for (c, slot) in rgb.iter_mut().enumerate() {
+                    let b = bytes.get(index * 3 + c).copied().unwrap_or(0);
+                    *slot = Decode::byte_number(b);
+                }
+                let base = base
+                    .cloned()
+                    .unwrap_or_else(|| Arc::new(ColorSpace::DeviceRGB));
+                let painted = converter.image_exact(
+                    &base,
+                    &rgb,
+                    colors.intent,
+                    colors.flag,
+                    0,
+                    false,
+                    &mut colors.ink,
+                )?;
+                for v in colors.ink.values.iter_mut().take(4) {
+                    *v = 257 * u16::from(ifpdf_color::quant::device_eight(*v));
+                }
+                painted
+            }
+            (Some(converter), None) if colors.exact => converter.image_exact(
+                &colors.space,
+                &colors.scratch,
+                colors.intent,
+                colors.flag,
+                0,
+                colors.padded,
+                &mut colors.ink,
+            )?,
+            (Some(converter), None) => image_color(
+                converter,
+                &colors.space,
+                &colors.scratch,
+                colors.intent,
+                colors.flag,
+                colors.padded,
+                &mut colors.ink,
+            )?,
+            (None, _) => Painted::Nothing,
+        };
+        if painted == Painted::Unready {
+            self.unready.insert(space_feature(&colors.space));
+        }
+        // A sample's tint function faulted (S1-263 P4-6): the image is left out whole, its record
+        // takes the drawn kind's note (gs paints nothing of it, measure `p4d` `fn_half_image`).
+        // The samples painted before it stay painted, where gs paints none (measure `p4_late`;
+        // the coordinator's ruling (c): leaving them out needs held-back paints or a pre-pass).
+        if painted == Painted::Cancelled
+            && self
+                .converter
+                .as_mut()
+                .is_some_and(Converter::take_tint_fault)
+        {
+            colors.left = true;
+            if let Some((_, code, text)) = self.converter.as_ref().and_then(Converter::last_note) {
+                let text = text.to_string();
+                self.images.omit("colour", code, &text, true);
+            }
+        }
+        // A broken space paints nothing with its note: the image's record, its first such note;
+        // a Pattern space is a fault of the image dictionary (Table 87), as where the
+        // interpreter finds it.
+        if painted == Painted::Nothing
+            && crate::device::nothing_here(&colors.space)
+            && let Some((_, code, text)) = self
+                .converter
+                .as_ref()
+                .and_then(Converter::last_note)
+                .filter(|note| Some(note.0) != before)
+        {
+            let text = text.to_string();
+            let reason = match &*colors.space {
+                ColorSpace::Pattern { .. } => "image_dict",
+                _ => "colour",
+            };
+            self.images.omit(reason, code, &text, true);
+        }
+        let noted = (self.converter.as_ref())
+            .and_then(Converter::last_note)
+            .map(|note| note.0)
+            != before;
+        colors.plain = Some(colors.plain.unwrap_or(true) && painted == Painted::Ink && !noted);
+        Ok(painted == Painted::Ink)
+    }
+}
+
+/// A worker's row is the calling thread's: a fork's conversion was an event
+/// ([`ifpdf_color::Event`]), or a colour failed.
+struct GivenUp;
+
+impl From<Error> for GivenUp {
+    fn from(_: Error) -> GivenUp {
+        GivenUp
+    }
+}
+
+impl InkSource for ImageFork {
+    type Error = GivenUp;
+
+    fn ink(&mut self, colors: &mut Colors) -> Result<bool, GivenUp> {
+        match self.image(&colors.scratch, &mut colors.ink) {
+            Ok(()) => Ok(true),
+            Err(ifpdf_color::Event) => Err(GivenUp),
+        }
+    }
+}
+
+/// S1-302 P1 (D1, D2, D6): what the workers of an upright draw build its row palettes from. A
+/// worker keeps a fork of the converter and a colour map of its own.
+struct RowColors {
+    kept: Arc<Kept>,
+    decode: Decode,
+    key: Option<ifpdf_image::ColorKey>,
+    steps: Steps,
+    /// The paint order of a row and its largest sample + 1, the same on every path that takes it.
+    order: Vec<u32>,
+    len: usize,
+    /// Of a draw whose rows go as commands of the compositor ([`Composed`]): what their entries
+    /// and index are made from (V3).
+    form: Option<(Arc<ImageDraw>, EntryForm)>,
+    /// The settings of the draw's map, and its places.
+    colors: Colors,
+    slots: usize,
+    /// The fork each worker clones.
+    fork: std::sync::Mutex<ImageFork>,
+}
+
+/// A row a worker built, with what the calling thread unites when it takes the row (D5).
+struct RowPalette {
+    palette: Palette,
+    /// [`ImageFork::take_marks`].
+    marks: u8,
+    /// [`Sampler::differs`].
+    differs: bool,
+}
+
+impl RowColors {
+    /// The rows of `rows` that paint over `vis` ahead, where the draw's colours may go so (D4):
+    /// its colours so far are plain, and its converter gives a fork for the last of them.
+    fn start(
+        dev: &mut Device<'_>,
+        colors: &Colors,
+        sampler: &Sampler<'_>,
+        kept: Arc<Kept>,
+        (order, len): (Vec<u32>, usize),
+        form: Option<(Arc<ImageDraw>, EntryForm)>,
+        (placement, vis, rows): (&Placement, &PixelRect, (u32, u32)),
+    ) -> Option<crate::ahead::colors::Ahead<RowColors>> {
+        if colors.plain != Some(true) || colors.sgray.is_some() || colors.palette.is_some() {
+            return None;
+        }
+        // The log is kept where the window misses the image, and then no row paints (D5).
+        debug_assert!(sampler.log.is_none(), "a logged reading paints");
+        let samples = order.len() as u64;
+        let measure = crate::ahead::colors::Measure {
+            samples,
+            // The palette; the inks of its entries, their numbers and the command's index.
+            row: (len as u64)
+                .saturating_mul(4)
+                .saturating_add(samples.saturating_mul(3 * colors.planes as u64))
+                .saturating_add(form.as_ref().map_or(0, |(_, form)| {
+                    form.row_bytes(samples)
+                        .saturating_add(samples.saturating_mul(8))
+                })),
+            worker: colors.bytes(),
+        };
+        let rows = (rows.0..rows.1.min(kept.count())).filter(|&j| placement.row_paints(j, vis));
+        crate::ahead::colors::start(dev, measure, rows, |dev| {
+            let fork = dev.converter.as_mut()?.image_fork(
+                &colors.space,
+                &colors.scratch,
+                colors.intent,
+                colors.flag,
+                0,
+                colors.padded,
+                colors.exact,
+            )?;
+            Some(RowColors {
+                kept,
+                decode: sampler.decode.clone(),
+                key: sampler.key.cloned(),
+                steps: sampler.steps,
+                order,
+                len,
+                form,
+                colors: colors.fresh(1),
+                slots: colors.state.len(),
+                fork: std::sync::Mutex::new(fork),
+            })
+        })
+    }
+
+    /// The palette of row `j` from a worker, its marks and note united with the draw's; `None`:
+    /// the calling thread builds it.
+    fn take(
+        dev: &mut Device<'_>,
+        sampler: &mut Sampler<'_>,
+        ahead: Option<&mut crate::ahead::colors::Ahead<RowColors>>,
+        j: u32,
+    ) -> Option<Palette> {
+        let row = ahead?.take(j)?;
+        if let Some(converter) = dev.converter.as_mut() {
+            converter.add_image_marks(row.marks);
+        }
+        sampler.differs |= row.differs;
+        Some(row.palette)
+    }
+
+    /// The end of the rows ahead where the calling thread met what a worker calls an event.
+    fn met(colors: &Colors, ahead: Option<&mut crate::ahead::colors::Ahead<RowColors>>) {
+        if colors.plain == Some(false)
+            && let Some(ahead) = ahead
+        {
+            ahead.give_up();
+        }
+    }
+}
+
+impl crate::ahead::colors::Make for RowColors {
+    type Worker = (ImageFork, Colors);
+    type Row = RowPalette;
+
+    fn worker(&self) -> (ImageFork, Colors) {
+        let fork = (self.fork.lock())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        (fork, self.colors.fresh(self.slots))
+    }
+
+    fn row(&self, (fork, colors): &mut (ImageFork, Colors), j: u32) -> Option<RowPalette> {
+        let row = self.kept.row(j)?;
+        // The row alone: its note and marks are whole whichever rows the worker had before, since
+        // the rows of a worker rise and the calling thread takes them in order.
+        let mut sampler = Sampler {
+            decode: &self.decode,
+            key: self.key.as_ref(),
+            steps: self.steps,
+            numbers: vec![0f32; self.colors.comps],
+            memo: None,
+            differs: false,
+            log: None,
+        };
+        let mut palette = Palette::empty(self.len, self.colors.planes);
+        // Reserved to the row's bound in the window: they never grow.
+        let entries = self.order.len().saturating_mul(self.colors.planes);
+        palette.values.reserve_exact(entries);
+        palette.mask.reserve_exact(entries);
+        palette
+            .fill(
+                fork,
+                colors,
+                &mut sampler,
+                (row, j),
+                self.order.iter().copied(),
+            )
+            .ok()?;
+        if let Some((draw, form)) = &self.form {
+            let entries = palette.values.len() / self.colors.planes.max(1);
+            palette.made = form.row(entries, |entry| palette.entries(draw, entry));
+        }
+        Some(RowPalette {
+            palette,
+            marks: fork.take_marks(),
+            differs: sampler.differs,
+        })
     }
 }
 
@@ -5690,10 +6036,11 @@ fn mask_rows(
     // A mask with kind G or R7+ (broken data) — the image is not drawn, rather than drawn
     // partially (diff review of part 3, item 10). Short data (E1, S1-96 P2, rule R on masks) is
     // in `drawn`, not here: the rows the mask does not deliver keep their raster bits clear, the
-    // image is not painted under them, as gs.
-    let skip = notes
-        .as_ref()
-        .map_or(true, |n| !n.repairs.is_empty() || !n.not_ready.is_empty());
+    // image is not painted under them, as gs. So is DCT data that end early, whose drawn note
+    // stands for its `not_ready` entry (S1-309-P2, measure `mask`).
+    let skip = notes.as_ref().map_or(true, |n| {
+        !n.repairs.is_empty() || n.not_ready.iter().any(|text| !stands_for(&n.drawn, text))
+    });
     finish(dev, notes, failure, 0)?;
     release(dev, output);
     Ok((!skip).then_some(raster))
@@ -6348,7 +6695,11 @@ mod chunk_tests {
 mod marks_tests {
     use ifpdf_raster::{Area, PixelRect, Runs};
 
-    use super::{RowSpans, edge_piece, row_marks};
+    use super::{
+        Arc, Branch, Context, EntryInks, ImageDraw, ImageRow, JoinedInk, Kind, NO_ENTRY,
+        ObjectWindow, Placement, RowMarks, RowSpans, Rules, edge_piece, image_row_marks, row_marks,
+    };
+    use crate::device::compose::{JOINED_PIECE, JOINED_PIXELS, Source};
 
     /// The raster's columns in the sweep: a bitmap row of 8 bytes.
     const WIDTH: i32 = 64;
@@ -6591,5 +6942,171 @@ mod marks_tests {
             }
         }
         assert!(seen.iter().all(|&n| n > 0), "a path not reached: {seen:?}");
+    }
+
+    /// A device row's pixel: row, column, the alpha that names its object, its ink.
+    type Pixel = (u32, u32, u8, Vec<u16>);
+
+    /// An image row placed `Portrait` at (0, 0): `rows` device rows, `scale` pixels a sample.
+    struct Strip {
+        scale: i32,
+        rows: i32,
+        area: Area,
+        /// The alpha and the ink of each entry.
+        entries: Vec<(u8, Vec<u16>)>,
+        /// The entry of each sample.
+        index: Vec<u32>,
+        /// The channels of the top buffer.
+        channels: usize,
+    }
+
+    impl Strip {
+        /// One device row, a pixel a sample, no clip; entries 0 and 1 of one object.
+        fn new(index: Vec<u32>) -> Strip {
+            let ink = |i: u16| (0..4).map(|p| 40 * i + p + 1).collect::<Vec<u16>>();
+            let (width, height) = (index.len() as i32, 2);
+            Strip {
+                scale: 1,
+                rows: 1,
+                area: Area::Rect(PixelRect {
+                    x0: 0,
+                    y0: 0,
+                    x1: 4 * width.max(JOINED_PIECE as i32),
+                    y1: height,
+                }),
+                entries: vec![(255, ink(0)), (255, ink(1))],
+                index,
+                channels: 4,
+            }
+        }
+
+        /// The lengths of the marks and their pixels in order; `channels` is what the walk is told.
+        fn marks(&self, sixteen: bool, channels: usize) -> (Vec<u32>, Vec<Pixel>) {
+            let samples = self.index.len() as u32;
+            let (width, height) = (samples as i32 * self.scale, self.rows);
+            let (w, h) = (width as f32, height as f32);
+            let placement = Placement::new(
+                &[w, 0.0, 0.0, -h, 0.0, h],
+                samples,
+                1,
+                Branch::Mono,
+                Kind::Image,
+                Context::Page,
+                &Rules::default(),
+            );
+            let vis = PixelRect {
+                x0: 0,
+                y0: 0,
+                x1: width,
+                y1: height,
+            };
+            let row = ImageRow {
+                draw: Arc::new(ImageDraw {
+                    placement,
+                    vis,
+                    area: Arc::new(self.area.clone()),
+                    window: ObjectWindow::whole(width, height),
+                    place: (0..samples).collect(),
+                    order: samples as usize,
+                }),
+                j: 0,
+                rows: (0, height),
+                marks: RowMarks::Index(self.index.clone().into_boxed_slice()),
+                inks: EntryInks::of_entries(sixteen, &self.entries),
+            };
+            let (mut lengths, mut pixels) = (Vec::new(), Vec::new());
+            let mut ink = JoinedInk::default();
+            let mark = |y: u32, (a, b): (u32, u32), src: &Source<'_>| {
+                lengths.push(b - a);
+                let values = src.pixels((b - a) as usize, self.channels);
+                pixels.extend(
+                    (a..b)
+                        .zip(values)
+                        .map(|(x, (alpha, ink))| (y, x, alpha, ink)),
+                );
+                Ok(())
+            };
+            image_row_marks(&row, (0, height as u32), (channels, &mut ink), mark).expect("marks");
+            (lengths, pixels)
+        }
+
+        /// The joined walk marks the pixels of the walk piece by piece, which a channel count that
+        /// fits no ink gives, in marks of the lengths `want`.
+        fn check(&self, name: &str, want: &[u32]) {
+            for sixteen in [false, true] {
+                let (_, pieces) = self.marks(sixteen, 0);
+                let (lengths, joined) = self.marks(sixteen, self.channels);
+                assert_eq!(lengths, want, "{name}, 16 bits {sixteen}: marks");
+                assert!(joined == pieces, "{name}, 16 bits {sixteen}: pixels");
+            }
+        }
+    }
+
+    /// Clip runs `[a, b)` by device row over 8 columns.
+    fn clip(rows: &[&[(i32, i32)]]) -> Area {
+        let bits: Vec<u8> = rows
+            .iter()
+            .map(|row| {
+                (row.iter().flat_map(|&(a, b)| a..b)).fold(0, |bits, x| bits | (0x80u8 >> x))
+            })
+            .collect();
+        Area::Runs(Runs::from_bitmap(0, 0, 8, rows.len() as u32, 1, &bits))
+    }
+
+    /// S1-307 P1 T1: the marks of joined pieces cover the pixels the pieces cover, in order, each
+    /// with its object and ink. A case per condition of D1, red without it: (a) a run that ends on
+    /// a device row where the next row's begins; (b) a hole in the clip, a sample without a paint;
+    /// (c) two objects in turn; (d) an ink a channel short of the buffer. Then the bounds of D2.
+    #[test]
+    fn joined_marks_equal_the_pieces() {
+        let turns = |n: u32| (0..n).map(|i| i % 2).collect::<Vec<u32>>();
+        Strip::new(turns(8)).check("touching pieces", &[8]);
+        Strip {
+            rows: 2,
+            area: clip(&[&[(0, 3)], &[(3, 8)]]),
+            ..Strip::new(turns(8))
+        }
+        .check("(a) another device row", &[3, 5]);
+        Strip {
+            area: clip(&[&[(0, 3), (5, 8)]]),
+            ..Strip::new(turns(8))
+        }
+        .check("(b) a hole in the clip", &[3, 3]);
+        Strip::new(vec![0, 1, 0, NO_ENTRY, 1, 0]).check("(b) a sample without a paint", &[3, 2]);
+        let mut objects = Strip::new(turns(8));
+        objects.entries[1].0 = 128;
+        objects.check("(c) two objects", &[1; 8]);
+        Strip {
+            channels: 5,
+            ..Strip::new(turns(8))
+        }
+        .check("(d) a short ink", &[1; 8]);
+
+        let mut flat = vec![0; 3000];
+        flat.extend([1, 0, 1]);
+        Strip::new(flat).check("a flat run has no bound", &[3000, 3]);
+        let last = 2500 - 2 * JOINED_PIXELS;
+        Strip::new(turns(2500)).check(
+            "an ink per pixel has one",
+            &[JOINED_PIXELS, JOINED_PIXELS, last],
+        );
+        // A pixel of the first sample, then the whole second one.
+        for (scale, want) in [
+            (JOINED_PIECE - 1, &[JOINED_PIECE][..]),
+            (JOINED_PIECE, &[1, JOINED_PIECE][..]),
+        ] {
+            let scale = scale as i32;
+            Strip {
+                scale,
+                area: Area::Rect(PixelRect {
+                    x0: scale - 1,
+                    y0: 0,
+                    x1: 2 * scale,
+                    y1: 1,
+                }),
+                ..Strip::new(turns(2))
+            }
+            .check("a piece beside a pixel", want);
+        }
     }
 }

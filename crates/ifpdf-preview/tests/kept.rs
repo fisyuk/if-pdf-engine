@@ -69,7 +69,8 @@ fn preview_link_kept() {
         assert_eq!(format!("{served:?}"), format!("{fresh:?}"), "{ppi} ppi");
         assert!(fresh.is_ok());
         let stats = kept.stats();
-        assert_eq!(stats.items - stats.pages, 1, "{ppi} ppi: {stats:?}");
+        let links = stats.items - stats.pages - stats.census;
+        assert_eq!(links, 1, "{ppi} ppi: {stats:?}");
         if k > 0 {
             assert!(stats.hits >= 1, "{stats:?}");
         }

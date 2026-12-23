@@ -125,15 +125,13 @@ fn printed_annotation_is_rendered_and_dropped() {
 }
 
 #[test]
-fn self_drawn_views_are_refused_by_render() {
-    // R4: gs's own appearance ('R11+') — `flatten.render`, the document as before (the flatten
-    // renders an annotation by itself, which keeps the refusal after S1-263 P5-7).
-    let link = obj("<< /Type /Annot /Subtype /Link /Rect [60 60 90 90] /F 4 >>");
+fn self_drawn_view_is_rendered_and_state_beside_an_appearance_is_unused() {
+    // An open popup without an appearance: the render draws it, so it leaves (S1-308 P2, D7; the
+    // border of a `Link` and what the render does not draw: `annotations.rs`).
     let popup = obj("<< /Type /Annot /Subtype /Popup /Rect [60 60 90 90] /Open true /F 4 >>");
-    for annotation in [link, popup] {
-        let objects = doc("", "", "/Annots [6 0 R]", PAINT, vec![annotation]);
-        assert_eq!(refused(&objects, &render()).code, error::RENDER);
-    }
+    let objects = doc("", "", "/Annots [6 0 R]", PAINT, vec![popup]);
+    let (report, _) = flattened(&objects, &render());
+    assert_eq!(report.pages[0].rendered_annotations, vec![at(0, Some(6))]);
     // A 2.0 file: the `/CA` of a drawn annotation's dictionary is unused since S1-263 P5-7 (ISO
     // 32000-2 Table 166): the page flattens as without the entry.
     let pixels = |objects: &[Vec<u8>]| {

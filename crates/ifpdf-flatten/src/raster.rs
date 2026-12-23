@@ -229,7 +229,7 @@ fn render_in_passes(
 
     // Step 2: the colourant census with the same annotations and limits as the render — a spot
     // colourant beyond the capacity (`InkDrop`) refuses before the render (T13).
-    let interpreter = Interpreter::new(
+    let mut interpreter = Interpreter::new(
         doc,
         ifpdf_content::Options {
             limits: ifpdf_content::Limits {
@@ -241,6 +241,8 @@ fn render_in_passes(
         },
     )?
     .value;
+    // The views the engine draws, as in the render (brief S1-308 P2, D7).
+    interpreter.set_viewer_appearances(options.annotations);
     let census = interpreter.inks(page)?;
     if census.features.contains(&Feature::InkDrop) {
         return Err(Error::new(
@@ -269,11 +271,10 @@ fn render_in_passes(
         .collect::<BTreeSet<Name>>()
         .into_iter()
         .collect();
-    // Brief S1-109 P2, E6: the render draws the border of a print `Link` without `/AP`, an
-    // appearance the viewer makes. gs `pdfwrite -dHaveTransparency=false`, which `Render` models,
-    // leaves that border out of the raster (measure `s1109_p2_flatten`), and removing the `Link`
-    // silently would lose what ISO 32000-2 §12.5.4 says is printed: the page keeps its refusal,
-    // by this census, which runs without the viewer appearances.
+    // An annotation the render draws itself is painted and removed (brief S1-308 P2, D7): ISO
+    // 32000-2 §12.5.4 has the border of a `Link` printed, and gs `pdfwrite
+    // -dHaveTransparency=false` loses it (measure `s1109_p2_flatten`). A view the render does not
+    // draw refuses the page: painted without it, the page would lose it.
     if census.features.contains(&Feature::AnnotationSynth) {
         let synth = BTreeSet::from([Feature::AnnotationSynth]);
         let missing = ifpdf_render::missing(&synth);

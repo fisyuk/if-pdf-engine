@@ -108,8 +108,8 @@ impl Default for Limits {
 /// A refusal: the font or glyph is not drawn (R5, R11).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
-    /// A non-embedded font without a substitution: `Symbol`, `ZapfDingbats` (brief S1-41, R6 item
-    /// 0) and a CID font.
+    /// A non-embedded font for which no substitute file is found. `Symbol`, `ZapfDingbats` and a
+    /// CID font without its program are substituted as the others are.
     Unmapped(Name),
     /// A broken program (bounds, R5).
     Broken(&'static str),

@@ -1,5 +1,5 @@
-//! S1-57 P3, step 1: the annotation step of `run` (`Plan::annotations`) — written last in the same
-//! transaction, one `/LastModified`, atomicity, the report (brief S1-57 P3, Pr1–Pr6).
+//! S1-57 P3, step 1: the annotation step of `run` (`Plan::annotations`) — its place among the
+//! steps (S1-308 P2, D5), one `/LastModified`, atomicity, the report (brief S1-57 P3, Pr1–Pr6).
 #[path = "../../ifpdf-content/tests/edit_annots_inputs/mod.rs"]
 mod inputs;
 
@@ -11,7 +11,7 @@ use ifpdf_content::edit::{OpTarget, operators};
 use ifpdf_model::{
     Bytes, Document, EditOptions, Limits as OpenLimits, Name, ObjId, Object, SaveOptions,
 };
-use ifpdf_transform::{ColorTarget, Limits, Plan, Sources, code, run};
+use ifpdf_transform::{BlackPaint, ColorTarget, Limits, Plan, Sources, code, run};
 
 fn profile(rel: &str) -> Arc<[u8]> {
     let path = format!("{}/../{rel}", env!("CARGO_MANIFEST_DIR"));
@@ -148,8 +148,118 @@ fn plates(doc: &Document, bits: ifpdf_render::Bits) -> Vec<Vec<u16>> {
         .collect()
 }
 
+/// A page with `content`, a spot space `/CS1` and `/G` (`/ca 0.5`) in its resources and, in
+/// `/Annots`, a `Link` with a border and a `Square`, both of colour `color` and without `/AP`
+/// (S1-308 P2, T1); `page` and `catalog` are extra keys, `more` further items of `/Annots` and
+/// their objects, from number 7.
+fn own_doc(
+    color: &str,
+    content: &str,
+    page: &str,
+    catalog: &str,
+    more: (&str, &[Vec<u8>]),
+) -> Vec<u8> {
+    let mut objects = vec![
+        format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>").into_bytes(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R \
+             /Resources << /ExtGState << /G << /ca 0.5 >> >> \
+             /ColorSpace << /CS1 [/Separation /Spot /DeviceCMYK << /FunctionType 2 \
+             /Domain [0 1] /C0 [0 0 0 0] /C1 [0 1 0 0] /N 1 >>] >> >> \
+             /Annots [5 0 R 6 0 R {}] {page} >>",
+            more.0
+        )
+        .into_bytes(),
+        inputs::stream("", content.as_bytes()),
+        format!(
+            "<< /Type /Annot /Subtype /Link /Rect [20 20 80 60] /F 4 /Border [0 0 4] /C {color} >>"
+        )
+        .into_bytes(),
+        format!(
+            "<< /Type /Annot /Subtype /Square /Rect [100 100 160 160] /F 4 /BS << /W 4 >> \
+             /C {color} >>"
+        )
+        .into_bytes(),
+    ];
+    objects.extend_from_slice(more.1);
+    inputs::pdf(&objects, "1.7")
+}
+
+fn black() -> BlackPaint {
+    BlackPaint {
+        text: false,
+        vector: true,
+        threshold_l: 90.0,
+        threshold_c: 3.0,
+        sources: Arc::new(ifpdf_color::Profiles::new(
+            profile("ifpdf-color/profiles/sGrey-v4.icc"),
+            srgb(),
+            p(),
+            p(),
+        )),
+    }
+}
+
+fn flatten() -> ifpdf_flatten::Flatten {
+    ifpdf_flatten::Flatten {
+        ppi: 72,
+        color: ifpdf_flatten::Color {
+            gray: profile("ifpdf-color/profiles/sGrey-v4.icc"),
+            rgb: srgb(),
+            output: p(),
+        },
+        annotations: ifpdf_flatten::Annotations::Keep,
+        unavailable: Vec::new(),
+        force: Vec::new(),
+        max_channels: 32,
+    }
+}
+
+/// The document as written without what is unreachable, opened again: what it says of colour and
+/// transparency is what the output says.
+fn written(doc: &Document) -> Document {
+    let options = SaveOptions {
+        strip_unreachable: true,
+        ..SaveOptions::default()
+    };
+    open(&doc.save(&options).expect("save").bytes)
+}
+
+/// The dictionaries of the objects of `doc`, streams included, and the operator names of page 1
+/// and of its form streams.
+fn seen(doc: &Document) -> (Vec<ifpdf_model::Dict>, BTreeSet<String>) {
+    let page = doc.page(1).expect("page").expect("page");
+    let mut dicts = Vec::new();
+    let mut runs = vec![operators(doc, OpTarget::Page(&page)).expect("page operators")];
+    for num in 1..doc.store().next_id().num {
+        let id = ObjId { num, r#gen: 0 };
+        let Some(parsed) = doc.get(id).expect("get") else {
+            continue;
+        };
+        match &parsed.body {
+            ifpdf_model::Body::Object(Object::Dict(dict)) => dicts.push(dict.clone()),
+            ifpdf_model::Body::Stream(stream) => {
+                if stream.dict.get(b"Subtype").and_then(Object::as_name) == Some(&b"Form"[..]) {
+                    runs.push(operators(doc, OpTarget::Stream(id)).expect("form operators"));
+                }
+                dicts.push(stream.dict.clone());
+            }
+            _ => {}
+        }
+    }
+    let names = runs
+        .iter()
+        .flatten()
+        .map(|record| String::from_utf8_lossy(&record.name).into_owned())
+        .collect();
+    (dicts, names)
+}
+
 /// Pr1. 'Together = in sequence': `run(colors + annotations)` gives the same bytes as
-/// `run(colors)` and then `annots::apply`; the render equals 'annotations, then colour'.
+/// `run(colors)` and then `annots::apply`; the render equals 'annotations, then colour'. The
+/// drawings of the engine's own are page content for every later step (S1-308 P2, T1): the bytes
+/// are those of `annots::apply` and then the step.
 #[test]
 fn together_equals_colors_then_annotations() {
     let input = pr1();
@@ -199,6 +309,85 @@ fn together_equals_colors_then_annotations() {
             }
         }
     }
+
+    // S1-308 P2, T1: a row per term of the condition of D5 but `inks`: that step changes only
+    // Separation and DeviceN, and no drawing holds them, so both orders give the same bytes.
+    let spot = "/CS1 cs 1 scn 0 100 50 50 re f";
+    let through = "/G gs 1 0 0 rg 60 40 60 80 re f";
+    let mut rows = Vec::new();
+    for name in ["colors", "black", "flatten"] {
+        let mut steps = Plan::default();
+        match name {
+            "colors" => steps.colors = Some(colors()),
+            "black" => steps.black = Some(black()),
+            _ => steps.flatten = Some(flatten()),
+        }
+        rows.push((name, if name == "flatten" { through } else { spot }, steps));
+    }
+    for (name, content, steps) in rows {
+        let input = own_doc("[1 0 0]", content, "", "", ("", &[]));
+        let mut all = steps.clone();
+        all.annotations = Some(gs(false, true));
+        let mut together = open(&input);
+        let report = run(&mut together, &all, &Limits::default())
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        let mut sequence = open(&input);
+        annots::apply(&mut sequence, &gs(false, true), &EditOptions::default()).expect("annots");
+        run(&mut sequence, &steps, &Limits::default())
+            .unwrap_or_else(|error| panic!("{name} after: {error}"));
+        assert!(saved(&together) == saved(&sequence), "{name}");
+        let (dicts, names) = seen(&written(&together));
+        match name {
+            // The step puts its black before each painting and keeps the operators: the page says it.
+            "black" => {
+                let planes = plates(&together, ifpdf_render::Bits::Eight);
+                // The process planes; the step leaves the spot of the page its own.
+                for (at, plane) in planes.iter().take(4).enumerate() {
+                    let ink = plane.iter().any(|value| *value != 0);
+                    assert_eq!(ink, at == 3, "{name}: plane {at}");
+                }
+            }
+            "colors" => {
+                assert!(names.contains("K"), "{name}: {names:?}");
+                assert!(
+                    !names.contains("RG") && !names.contains("rg"),
+                    "{name}: {names:?}"
+                );
+            }
+            "flatten" => {
+                let pages = report.flatten.as_ref().expect("flatten").pages.len();
+                assert_eq!(pages, 1, "{report}");
+                for dict in &dicts {
+                    for key in [&b"BM"[..], b"ca", b"CA", b"Group"] {
+                        assert!(!dict.contains_key(key), "{name}: {dict:?}");
+                    }
+                }
+            }
+            _ => unreachable!("{name}"),
+        }
+    }
+
+    // The colour step finds nothing to change after the annotations: their report, the removal of
+    // what they left and the date stay.
+    let input = own_doc(
+        "[0 0 0 1]",
+        "0 0 0 1 k 0 100 50 50 re f",
+        "/PieceInfo << /App << /LastModified (D:20200101000000Z) >> >> \
+         /LastModified (D:20200101000000Z)",
+        "",
+        ("", &[]),
+    );
+    let mut doc = open(&input);
+    let before = last_modified(&doc);
+    let mut all = Plan::default();
+    all.colors = Some(colors());
+    all.annotations = Some(gs(false, true));
+    let report = run(&mut doc, &all, &Limits::default()).expect("nothing to convert");
+    assert_eq!(report.operators, 0, "{report}");
+    let annotations = report.annotations.as_ref().expect("annotations");
+    assert_eq!(annotations.pages, [1], "{report}");
+    assert!(report.strip_unreachable(), "{report}");
+    assert_ne!(last_modified(&doc), before);
 }
 
 fn last_modified(doc: &Document) -> Option<Object> {
@@ -241,20 +430,33 @@ fn one_last_modified_for_both_steps() {
 
 /// Pr3. Atomicity: an annotation refusal with `colors` and a colour refusal with `annotations` —
 /// the document is the old one; a refusal with an object has a place (R2). The annotation refusal:
-/// `flags` with `/BS << /S /U >>` on its `Link` without an appearance, an own appearance the
-/// engine does not draw (since S1-156 the plain border is flattened).
+/// an appearance without `/BBox`. A colour refusal after the annotations are written takes them
+/// back (S1-308 P2, T2).
 #[test]
 fn refusal_of_either_step_leaves_document() {
-    let flags = inputs::flags_unstyled();
-    let mut doc = open(&flags.bytes);
+    let input = own_doc(
+        "[1 0 0]",
+        "0 g",
+        "",
+        "",
+        (
+            "7 0 R",
+            &[
+                b"<< /Type /Annot /Subtype /Stamp /Rect [0 0 20 20] /F 4 /AP << /N 8 0 R >> >>"
+                    .to_vec(),
+                inputs::stream("/Type /XObject /Subtype /Form", b"0 0 9 9 re f"),
+            ],
+        ),
+    );
+    let mut doc = open(&input);
     let before = saved(&doc);
     let error = run(
         &mut doc,
         &plan(Some(colors()), Some(gs(false, true))),
         &Limits::default(),
     )
-    .expect_err("own view");
-    assert_eq!(error.code, "annots.own_view", "{error}");
+    .expect_err("no /BBox");
+    assert_eq!(error.code, "annots.unsupported", "{error}");
     assert!(!error.message.starts_with("annots."), "{error}");
     assert!(changed(&doc).is_empty());
     assert_eq!(saved(&doc), before);
@@ -295,6 +497,44 @@ fn refusal_of_either_step_leaves_document() {
     .expect_err("destination");
     assert_eq!(error.code, code::DESTINATION, "{error}");
     assert!(changed(&doc).is_empty());
+    assert_eq!(saved(&doc), before);
+
+    // The same refusal with a drawing of the engine's own: the annotations are written by then, the
+    // `/AcroForm` of the widget dropped.
+    let input = own_doc(
+        "[1 0 0]",
+        "1 0 0 rg 0 0 9 9 re f",
+        "",
+        "/AcroForm << /Fields [7 0 R] >>",
+        (
+            "7 0 R",
+            &[
+                b"<< /Type /Annot /Subtype /Widget /FT /Btn /T (a) /Rect [0 0 20 20] /F 4 \
+                  /AP << /N 8 0 R >> >>"
+                    .to_vec(),
+                inputs::stream(
+                    "/Type /XObject /Subtype /Form /BBox [0 0 20 20]",
+                    b"0 0 9 9 re f",
+                ),
+            ],
+        ),
+    );
+    let mut doc = open(&input);
+    let before = saved(&doc);
+    let next = doc.store().next_id();
+    let error = run(
+        &mut doc,
+        &plan(
+            Some(ColorTarget::new(srgb(), sources())),
+            Some(gs(false, true)),
+        ),
+        &Limits::default(),
+    )
+    .expect_err("destination after the annotations");
+    assert_eq!(error.code, code::DESTINATION, "{error}");
+    assert!(changed(&doc).is_empty());
+    assert_eq!(doc.store().next_id(), next);
+    assert!(doc.catalog().contains_key(b"AcroForm"));
     assert_eq!(saved(&doc), before);
 }
 

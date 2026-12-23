@@ -810,8 +810,10 @@ pub struct Options {
     /// their device pixels run ahead on `threads − 1` workers, made at the call's first such draw
     /// and joined before it returns: on the one-band target (brief S1-269 P1) and, for `Skew`
     /// draws, on the fill list and under a window, beside phase B's workers there (up to
-    /// 2 × `threads` − 1 threads; brief S1-277 P1); the paints, colour and commands stay on the
-    /// calling thread in content order.
+    /// 2 × `threads` − 1 threads; brief S1-277 P1). The same workers convert the colours of the
+    /// rows of a large upright or quarter-turned image draw, on the fill list and under a window
+    /// ([`Options::rough_window`] included), where its decoded rows are in memory (brief S1-302
+    /// P1). The paints and commands stay on the calling thread in content order.
     pub threads: usize,
     /// The rows in a paint band (brief S1-36, R4): 0 means by the width, the number of plates and
     /// the bit depth (the band buffers are about 4 MiB), not by `threads`. The output does not
@@ -1228,6 +1230,15 @@ pub const GS_MODE_RECORDS: &[GsModeRecord] = &[
     GsModeRecord {
         code: "mask_after_q",
         text: device::compose::MASK_AFTER_Q,
+    },
+    // The two `Link` frames gs draws solid and square (S1-308, D18).
+    GsModeRecord {
+        code: "link_underline",
+        text: ifpdf_model::ANNOT_LINK_UNDERLINE,
+    },
+    GsModeRecord {
+        code: "link_rounded",
+        text: ifpdf_model::ANNOT_LINK_ROUNDED,
     },
 ];
 
@@ -2155,6 +2166,15 @@ pub(crate) fn compositor_enabled_with(
 /// from here.
 #[doc(hidden)]
 pub fn tint_check(options: &Options) -> Option<ifpdf_content::TintCheck> {
+    Some(tint_check_from(options, None).0)
+}
+
+/// [`tint_check`] that starts from the state a census record keeps (brief S1-304 P2, D1), with the
+/// handle of its own state.
+fn tint_check_from(
+    options: &Options,
+    state: Option<ifpdf_color::function::TintState>,
+) -> (ifpdf_content::TintCheck, ifpdf_color::function::TintHandle) {
     use ifpdf_color::function::TintTarget;
     let target = match options.process {
         Process::Rgb | Process::Gray => TintTarget::Every,
@@ -2168,10 +2188,7 @@ pub fn tint_check(options: &Options) -> Option<ifpdf_content::TintCheck> {
     };
     // The second question (brief S1-263 P5-4): the fault of the tint function at `cs` and `CS`,
     // asked in every reading.
-    Some(ifpdf_color::function::tint_check_faults(
-        options.color.color(),
-        target,
-    ))
+    ifpdf_color::function::tint_check_from(options.color.color(), target, state)
 }
 
 /// S1-50 C9 (ISO 32000-2 §11.4.7, Table 145): the page group colour space `space`
@@ -2433,8 +2450,9 @@ pub(crate) struct Pass {
     pub(crate) cols: Option<std::ops::Range<u32>>,
     /// A streaming render: passes by the memory plan.
     pub(crate) streaming: bool,
-    /// S1-233 P2 (R): the render is a closed page's served call rendered again: no page record
-    /// is looked up (the first attempt found none) and no unit is jumped.
+    /// S1-238 (G), (M): the render is a served call rendered again ([`KeptStats::redone`]): no page
+    /// record is looked up (the first attempt found none) and no shading draw or image reading is
+    /// answered from its record.
     pub(crate) redo: bool,
     /// The band work of the past passes.
     pub(crate) carry: BandWork,
@@ -3539,6 +3557,47 @@ fn repaired_bytes(set: &RepairedSet) -> u64 {
     kept::block(set.bytes() as u64)
 }
 
+/// What [`fresh_head`] keeps of a page's census for a render at another resolution (brief S1-304
+/// P2, D2): the answers it reads of the census and of the compositor walk, and the two states the
+/// census hands to the page run (D1).
+pub(crate) struct CensusRecord {
+    /// Of the census only `inks`, `features`, `page_cs`, `repairs` and `drawn`.
+    census: ifpdf_content::Outcome,
+    spent: ifpdf_content::Spent,
+    walked: gs_compositor::Walked,
+    by_gs: bool,
+    tint: ifpdf_color::function::TintState,
+    intents: ifpdf_model::IntentMemo,
+}
+
+impl CensusRecord {
+    /// The allocator's blocks of the record: its `Arc`, the names, the notes and the states.
+    fn bytes(&self) -> u64 {
+        let census = &self.census;
+        let names = |names: &Vec<ifpdf_model::Name>| {
+            kept::vec_block(names)
+                + (names.iter())
+                    .map(|name| kept::arc_slice_block::<u8>(name.as_bytes().len()))
+                    .sum::<u64>()
+        };
+        let text = |text: &String| kept::block(text.capacity() as u64);
+        let first = census.inks.first.iter().flatten().count() as u64;
+        let spaces = first + u64::from(census.page_cs.is_some());
+        kept::arc_block::<CensusRecord>()
+            + names(&census.inks.spots)
+            + names(&census.inks.dropped)
+            + kept::vec_block(&census.inks.first)
+            + spaces * kept::arc_block::<ifpdf_content::ColorSpace>()
+            + kept::block_of::<Feature>(census.features.len())
+            + kept::vec_block(&census.repairs)
+            + census.repairs.iter().map(|w| text(&w.text)).sum::<u64>()
+            + kept::vec_block(&census.drawn)
+            + census.drawn.iter().map(text).sum::<u64>()
+            + kept::block(self.tint.bytes())
+            + kept::block(self.intents.bytes())
+    }
+}
+
 /// A prepared page (brief S1-215 P4 (C), `design.md`, 'The prepared page (C)'): what a fresh
 /// render of a window derives before its walk ([`Fresh`] without its interpreter), the walk's
 /// outcome and every call it made to the device, for the page key of one level. A window of that
@@ -3546,9 +3605,6 @@ fn repaired_bytes(set: &RepairedSet) -> u64 {
 pub(crate) struct PreparedPage {
     head: Head,
     warnings: Vec<Warning>,
-    /// The put's records ([`Rendered::omitted`]): a served call takes them and drops what its
-    /// own replay pushes.
-    omitted: Omissions,
     features: Features,
     census_spent: ifpdf_content::Spent,
     page_cs: bool,
@@ -3570,7 +3626,6 @@ impl PreparedPage {
         (kept::arc_block::<PreparedPage>())
             .saturating_add(kept::vec_block(&self.warnings))
             .saturating_add(warnings)
-            .saturating_add(omitted_bytes(&self.omitted))
             .saturating_add(self.calls.bytes)
     }
 }
@@ -3669,6 +3724,9 @@ fn page_layers<'d>(
     })
 }
 
+/// The head of a fresh render. `kept`: the store whose census record of the page serves the census
+/// and the compositor walk, and which keeps theirs (brief S1-304 P2, D2); the rest is computed per
+/// call, so refusals and warnings keep their order.
 fn fresh_head<'d>(
     doc: &'d Document,
     page: &Page<'d>,
@@ -3676,6 +3734,7 @@ fn fresh_head<'d>(
     device_planes: Option<usize>,
     color: &ifpdf_color::Options,
     content: &mut ifpdf_content::Spent,
+    kept: Option<&KeptDocument>,
 ) -> Result<Fresh<'d>, Error> {
     let layout = geometry::layout(page, options);
     let device = match &layout {
@@ -3684,6 +3743,16 @@ fn fresh_head<'d>(
     };
     // The reading of optional content the caller chose (brief S1-195, D8).
     let (layers, mut warnings) = page_layers(doc, &options.layers)?;
+    let intents = layers.intents_handle();
+    // The census of the page at another resolution. None for a document whose data may lie in
+    // external files (a changed file is never served), nor for the stop variant, whose tint check
+    // also spends function steps, which a record does not hold.
+    let census_store = kept
+        .filter(|_| doc.external_files_off() && !doc.gs_stop())
+        .map(|kept| (kept, kept::CensusKey::of(page, options)));
+    let record = census_store
+        .as_ref()
+        .and_then(|(kept, key)| kept.census(key));
     let mut interpreter = Interpreter::with_layers(
         doc,
         layers,
@@ -3729,10 +3798,9 @@ fn fresh_head<'d>(
     interpreter.set_force(options.keys.force);
     // The tint check of the target (brief S1-184, D2): the census and the page run ask it under
     // `-dPDFSTOPONERROR` only; its second question (S1-263 P5-4) at `cs` and `CS` in every
-    // reading.
-    if let Some(check) = tint_check(options) {
-        interpreter.set_tint_check(check);
-    }
+    // reading. The page run goes on from the state the census leaves, a kept census's too.
+    let (check, tint) = tint_check_from(options, record.as_ref().map(|kept| kept.tint.clone()));
+    interpreter.set_tint_check(check);
     // 1. The census: not-ready — a refusal before allocation. An ICCBased whose `/Alternate` has
     //    plates asks the converter whether its profile is processed (S1-50 C7, ruling 2026-12-06):
     //    one check with the painting; a converter only if asked.
@@ -3746,18 +3814,50 @@ fn fresh_head<'d>(
             .as_mut()
             .is_some_and(|checker| checker.icc_alternate_plates(space).unwrap_or(false))
     };
-    let (census, census_spent) = interpreter.inks_measured_icc(page, &mut icc);
-    *content = census_spent;
-    let mut census = census?;
-    // The compositor (brief S1-20, R2): by the page resources, as gs (`research/27` §1).
-    let (walked, by_gs) = gs_compositor::enabled_and_gs(
-        doc,
-        page,
-        options.annotations,
-        options.rollback.array_sign,
-        options.keys.force.opaque,
-        &options.content,
-    )?;
+    let (mut census, census_spent, walked, by_gs) = match &record {
+        Some(record) => {
+            *content = record.spent;
+            intents.replace(record.intents.clone());
+            let census = record.census.clone();
+            (census, record.spent, record.walked, record.by_gs)
+        }
+        None => {
+            let (census, census_spent) = interpreter.inks_measured_icc(page, &mut icc);
+            *content = census_spent;
+            let census = census?;
+            // The compositor (brief S1-20, R2): by the page resources, as gs (`research/27` §1).
+            let (walked, by_gs) = gs_compositor::enabled_and_gs(
+                doc,
+                page,
+                options.annotations,
+                options.rollback.array_sign,
+                options.keys.force.opaque,
+                &options.content,
+            )?;
+            if let Some((kept, key)) = census_store
+                && !census.device_read
+                && let Some(tint) = tint.state()
+            {
+                let record = CensusRecord {
+                    census: ifpdf_content::Outcome {
+                        inks: census.inks.clone(),
+                        features: census.features.clone(),
+                        page_cs: census.page_cs.clone(),
+                        repairs: census.repairs.clone(),
+                        drawn: census.drawn.clone(),
+                        ..Default::default()
+                    },
+                    spent: census_spent,
+                    walked,
+                    by_gs,
+                    tint,
+                    intents: intents.copy(),
+                };
+                kept.put_census(key, record);
+            }
+            (census, census_spent, walked, by_gs)
+        }
+    };
     // S1-245: each sign of the page lies past a reference chain longer than gs follows.
     let by_chain = walked.found && !by_gs;
     let walked = if options.rollback.by_drawn {
@@ -3873,8 +3973,8 @@ fn run(
     if !pass.redo {
         return result;
     }
-    // S1-233 P2 (R): a closed page's served call that met a gate it cannot decide or a refusal
-    // is rendered again in P1's mode, and that outcome is returned.
+    // S1-238 (G), (M): a served call that took a shading or image record and refused is rendered
+    // again without them, and that outcome is returned.
     let result = run_attempt(doc, page, options, spent, content, pass);
     pass.redo = false;
     result
@@ -3955,7 +4055,15 @@ fn run_attempt(
             (prepared.head.clone(), None)
         }
         (None, None) => {
-            let fresh = fresh_head(doc, page, options, device_planes, &color, content)?;
+            let fresh = fresh_head(
+                doc,
+                page,
+                options,
+                device_planes,
+                &color,
+                content,
+                kept.as_ref().filter(|_| !budget_first),
+            )?;
             (fresh.head.clone(), Some(fresh))
         }
     };
@@ -4136,6 +4244,7 @@ fn run_attempt(
             device_planes,
             &color,
             content,
+            kept.as_ref().filter(|_| !budget_first),
         )?);
     }
     // 4. The run with the device receiver (`color` — before the census).
@@ -4205,10 +4314,13 @@ fn run_attempt(
     // captures its fill list for the store, charged to the store as it grows. S1-291: the walk
     // makes every call of the page whatever the window culls (the cull is the device's, after the
     // call), so the recording holds every object; a replay culls again for its own window. A
-    // recording keeps the answers of the skip by box of the objects its window did not cull, and
-    // no page end (`prepared::Recorder::new`, `prepared::PAGE_ENDS`).
-    let mut charge = match (&kept, &capture, options.window, &fresh) {
-        (Some(kept), Some(_), Some(_), Some(_)) if pass.budget.is_none() => Some(kept.charge()),
+    // recording keeps the answers of the skip by box of the objects its window did not cull
+    // (`prepared::Recorder::new`). S1-304 P2 (D3): one recording of a level at a time; the calls
+    // beside it only render.
+    let mut charge = match (&kept, &capture, options.window, &fresh, &key) {
+        (Some(kept), Some(_), Some(_), Some(_), Some(key)) if pass.budget.is_none() => {
+            kept.claim(key, &options.cancel)
+        }
         _ => None,
     };
     let mut calls = None;
@@ -4216,29 +4328,11 @@ fn run_attempt(
     let resources = page.resources();
     // S1-233 (I): the test switch that replays every call.
     let whole = kept.as_ref().is_some_and(KeptDocument::whole);
-    // S1-233 P2 (C): a closed page's served call takes the converter off and its colour from the
-    // put; its redo, or the test switch, keeps the converter.
-    let closed_end = (prepared.as_ref())
-        .filter(|_| !whole && !pass.redo && fresh.is_none() && served.is_none())
-        .and_then(|prepared| prepared.calls.end());
-    let jumps = closed_end.is_some();
-    if let Some(end) = closed_end {
-        device.color_start(end);
-    }
-    // S1-233 P3 (T2): a font-closed page's served call leaves text paints out and takes the font
-    // engine's final values from the put; its redo asks everything.
-    let font_end = (prepared.as_ref())
-        .filter(|_| !pass.redo && fresh.is_none() && served.is_none())
-        .and_then(|prepared| prepared.calls.font_end());
-    if font_end.is_some() {
-        device.serve_texts();
-    }
     // S1-238 (G), (M): a served call answers the shading draws and the image readings that miss its
     // window from their records; its redo runs each.
     if prepared.is_some() && !pass.redo && fresh.is_none() && served.is_none() {
         device.serve_records();
     }
-    let mut redo = false;
     let list_error = match device.pipe() {
         None => {
             if let Some(fresh) = fresh.as_mut() {
@@ -4250,10 +4344,8 @@ fn run_attempt(
                     resources,
                     &options.cancel,
                     whole,
-                    jumps,
                 );
                 cancelled = replayed == prepared::Replayed::Cancelled;
-                redo = replayed == prepared::Replayed::Redo;
                 ran = Some(prepared.ran.clone());
             }
             None
@@ -4289,10 +4381,8 @@ fn run_attempt(
                                 resources,
                                 &options.cancel,
                                 whole,
-                                jumps,
                             );
                             cancelled = replayed == prepared::Replayed::Cancelled;
-                            redo = replayed == prepared::Replayed::Redo;
                             ran = Some(prepared.ran.clone());
                             device.seal();
                         }
@@ -4306,24 +4396,17 @@ fn run_attempt(
             device.collect(&pipe)
         }
     };
-    // S1-233 P2 (R): a closed page's served call that refused holds the converter's state of no
-    // call: it is rendered again, as one whose run met a gate it cannot decide. A cancel is not
-    // a refusal.
-    // As is one that left a text paint out (P3 (T2)): the font engine was not asked for it; and one
-    // that answered a shading draw or an image reading from its record (S1-238 (G), (M)): it
-    // refuses in another order.
-    if (jumps || device.texts_taken() || device.shades_taken() > 0 || device.images_taken() > 0)
+    // A served call that refused and answered a shading draw or an image reading from its record
+    // (S1-238 (G), (M)) is rendered again: it refuses in another order. A cancel is not a refusal.
+    if (device.shades_taken() > 0 || device.images_taken() > 0)
         && !cancelled
-        && (redo || list_error.is_some() || device.has_error())
+        && (list_error.is_some() || device.has_error())
     {
         if let Some(kept) = &kept {
             kept.redone();
         }
         pass.redo = true;
         return Err(Error::Cancelled);
-    }
-    if let Some(end) = font_end {
-        device.font_finish(end);
     }
     // The replay's sites served by the shortcut (brief S1-232, step 1), a refused call's included.
     if let Some(kept) = &kept {
@@ -4397,9 +4480,8 @@ fn run_attempt(
             _,
         ) => Some((warnings, features, census_spent, page_cs, text)),
         (None, Some(prepared)) => {
-            // A served call takes the put's records of what is left out, never its replay's own;
-            // the repairs are told by the calls and by the device, for the call's own window.
-            device.omitted = prepared.omitted.clone();
+            // The records of what is left out and of the repairs are told by the calls and by the
+            // device, for the call's own window.
             Some((
                 prepared.warnings.clone(),
                 prepared.features.clone(),
@@ -4423,7 +4505,6 @@ fn run_attempt(
         let page = PreparedPage {
             head: head.clone(),
             warnings: warnings.clone(),
-            omitted: device.omitted.clone(),
             features: features.clone(),
             census_spent,
             page_cs,
@@ -4462,52 +4543,20 @@ fn run_attempt(
         Some(_) => Ok(()),
         None => device.equivalents(planes),
     };
-    // S1-233 P2 (C): a closed page's served call takes the put's final colour values.
-    if let Some(end) = closed_end {
-        device.color_finish(end);
-    }
     *spent = device.spent();
-    let late = device.color_snap();
     equivalents?;
     // The `/Default*` note of the file (brief S1-49, part 2) — before taking off the converter: the
     // CMYK profile is compared with the output one.
     let applied = default_applied(&mut device, &outcome.default_applied)?;
     // 6. The gs complaints and not-ready kinds of the colour conversion — a refusal after the pass,
     //    the planes are discarded (brief S1-15, R11; 'draft' — as gs).
-    let color_notes = match closed_end {
-        Some(end) => {
-            device.take_notes();
-            end.notes.clone()
-        }
-        None => device.take_notes(),
-    };
+    let color_notes = device.take_notes();
     let unready = device.unready();
-    // S1-233 P2 (C): a put of a closed page keeps the converter's final values once; a page whose
-    // end steps read the converter beyond them (a `/Default*` space applied) or whose device
-    // composes is open.
-    let mut calls = calls;
-    if let Some((prepared, _)) = calls.as_mut() {
-        if outcome.default_applied.is_empty() && device.plain_operators() {
-            prepared.calls.set_end(device::ColorEnd {
-                early,
-                late,
-                equivalents: device.equivalents_now().to_vec(),
-                unready: unready.clone(),
-                notes: color_notes.clone(),
-            });
-        } else {
-            prepared.calls.open();
-        }
-    }
     let unexpected = device.unexpected();
     let refused = device.refused();
     // The embedded programs read as not embedded, as gs does (brief S1-168, D1): drawn kinds,
     // never a refusal; into `repairs` below.
     let text_notes = device.take_text_warnings();
-    // S1-233 P3 (T2): a put of a font-closed page keeps the font engine's final values.
-    if let Some((prepared, _)) = calls.as_mut() {
-        prepared.calls.set_fonts(device.font_end(&text_notes));
-    }
     let (text_repairs, text_warnings): (Vec<Warning>, Vec<Warning>) =
         (text_notes.into_iter()).partition(|w| w.code == GS_REPAIR);
     let unready_kinds = kinds(&color_notes.skipped);
@@ -4549,18 +4598,14 @@ fn run_attempt(
     // The refusing gs repair kinds of the content (QUEUE line 1032) — in both lists below.
     let content_kinds = census::refusing_kinds(&outcome);
     if !options.draft {
-        // `R5+` and `R7+` leave their object out (S1-263 P5-5): no page refusal but the `R7+`
-        // kinds `image::r7_keeps` names; the draft's list below keeps them all.
-        let kept: Vec<String> = (images.not_ready.iter())
-            .filter(|kind| image::r7_keeps(kind))
-            .cloned()
-            .collect();
+        // `R5+` and `R7+` leave their object out (S1-263 P5-5): no page refusal; the draft's list
+        // below keeps them all.
         let missing = census::after_pass(
             &unexpected,
             &BTreeSet::new(),
             &[],
             &repair_kinds,
-            &kept,
+            &[],
             &refused,
             &content_kinds,
         );
@@ -4611,7 +4656,8 @@ fn run_attempt(
             .into_iter()
             .map(|t| warning(device::UNMODELLED, t)),
     );
-    // An image XObject's external file over the image work, left out (brief S1-263 P2-2).
+    // An image left out for an external file without data: its own over the image work (brief
+    // S1-263 P2-2), its mask's for any reason (S1-309-P2).
     warnings.extend(
         images
             .external

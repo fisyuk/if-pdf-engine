@@ -19,16 +19,18 @@
 //! refusals), [`Prepared::commit`] in the caller's transaction without refusals except memory and
 //! limits, [`apply`] both in one `edit_pages`. On an error the document is as before.
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use ifpdf_cos::write::content::{Operand, Ops};
 use ifpdf_model::{
-    Body, Bytes, Category, Dict, Document, EditOptions, Error, ErrorKind, Layers, LinkView, Name,
-    ObjId, Object, Page, PageEdit, Place, Put, Real, StreamData, Warning,
+    Annotation, Appearance, Body, Bytes, Category, Dict, Document, EditOptions, Error, ErrorKind,
+    Layers, Name, ObjId, Object, Page, PageEdit, Pending, Place, Put, Real, StreamData, Warning,
 };
 
 use super::{LEAD, PREFIX, part, plan_pages, taken_names};
-use crate::own_run::{Kept, KeptFont, Ready, ReadyKind};
-use crate::{Feature, Interpreter, NoSink, Options, Outcome, Sink};
+use crate::memo::Notes;
+use crate::own_run::{Answer, Kept, KeptFont, Look, Ready, ReadyKind};
+use crate::{Interpreter, NoSink, Options, Sink};
 
 pub use ifpdf_model::Purpose;
 pub use unlink::{Unlink, Unlinked, unlink};
@@ -204,7 +206,8 @@ struct PageStamps {
     number: usize,
     prefix: bool,
     tail: Vec<u8>,
-    /// The taken `/XObject` names (the plan) and `/Properties` names (`taken_names`).
+    /// The taken `/XObject` names (the plan) and `/Properties` names (`taken_names`); with a
+    /// blend mode to write, the `/ExtGState` names too.
     avoid: BTreeSet<Name>,
     calls: Vec<Call>,
 }
@@ -214,6 +217,8 @@ struct PageStamps {
 #[derive(Debug)]
 struct Call {
     drawn: Drawn,
+    /// The blend mode the annotation is painted in (ISO 32000-2 Table 166, `/BM`; S1-308 P2, D4).
+    mode: Option<Name>,
     /// The `/OC` of the annotation ([`ifpdf_model::Annotation::stamp_oc`]).
     oc: Option<Object>,
 }
@@ -224,7 +229,7 @@ enum Drawn {
     /// The appearance form with the matrix A (§12.5.5).
     Form { appearance: ObjId, matrix: [f64; 6] },
     /// The border of a `Link` without `/AP`, the twin operators inline
-    /// ([`ifpdf_model::LinkBorder::content`]; brief S1-156, D6).
+    /// ([`ifpdf_model::LinkBorder::content`]; brief S1-156, D6), after the `cm` of its turn.
     Border(String),
     /// An own appearance the census run drew, a new form called with the identity matrix (brief
     /// S1-179 P2, D10).
@@ -360,6 +365,15 @@ impl Prepared {
             && self.subtype.is_empty()
     }
 
+    /// Whether a drawing of the engine's own is written, a `Link` border included, or a blend mode:
+    /// page content the colour steps must see (S1-308 P2, D5).
+    pub fn draws(&self) -> bool {
+        self.stamps
+            .iter()
+            .flat_map(|page| &page.calls)
+            .any(|call| call.mode.is_some() || !matches!(call.drawn, Drawn::Form { .. }))
+    }
+
     /// The write in the caller's transaction: the objects are re-read from it and edited by the
     /// difference (the pages' `/Annots`, the parents' `/Popup`, the catalog's `/AcroForm`);
     /// `/LastModified` is one `touch_contents` of the pages [`Report::pages`].
@@ -433,7 +447,8 @@ impl Prepared {
             let mut forms: BTreeMap<ObjId, usize> = BTreeMap::new();
             let mut layers: BTreeMap<ObjId, usize> = BTreeMap::new();
             let mut direct: Vec<(Object, usize)> = Vec::new();
-            let mut slots: Vec<(Option<usize>, Option<usize>)> =
+            let mut modes: BTreeMap<&Name, usize> = BTreeMap::new();
+            let mut slots: Vec<(Option<usize>, Option<usize>, Option<usize>)> =
                 Vec::with_capacity(page.calls.len());
             for call in &page.calls {
                 let form = match &call.drawn {
@@ -465,7 +480,16 @@ impl Prepared {
                         }
                     }),
                 };
-                slots.push((form, layer));
+                let mode = call.mode.as_ref().map(|mode| {
+                    *modes.entry(mode).or_insert_with(|| {
+                        let mut state = Dict::default();
+                        state.insert(Name::new("Type"), Object::Name(Name::new("ExtGState")));
+                        state.insert(Name::new("BM"), Object::Name(mode.clone()));
+                        wanted.push((Category::ExtGState, Object::Dict(state), None));
+                        wanted.len() - 1
+                    })
+                });
+                slots.push((form, layer, mode));
             }
             let names = edit.add_resources(page.number, wanted, &page.avoid)?;
             let named = |slot: usize| {
@@ -478,7 +502,7 @@ impl Prepared {
                 })
             };
             let mut bytes = LEAD.to_vec();
-            for (call, (form, layer)) in page.calls.iter().zip(&slots) {
+            for (call, (form, layer, mode)) in page.calls.iter().zip(&slots) {
                 let mut ops = Ops::new();
                 ops.op(&[], "q")?;
                 if let Some(layer) = layer {
@@ -487,6 +511,9 @@ impl Prepared {
                         &[Operand::Name(b"OC"), Operand::Name(property.as_bytes())],
                         "BDC",
                     )?;
+                }
+                if let Some(mode) = mode {
+                    ops.op(&[Operand::Name(named(*mode)?.as_bytes())], "gs")?;
                 }
                 match &call.drawn {
                     Drawn::Form { matrix, .. } => {
@@ -612,11 +639,18 @@ fn add_own(edit: &mut PageEdit<'_>, own: &OwnForm) -> Result<ObjId, Error> {
 /// The form of a kept drawing (brief S1-179 P2, D10): each piece in the initial graphics state; a
 /// plain or text piece its content, its opacity by an `ExtGState`, a text piece's font and size by
 /// `Tf` first (the run sets them in the initial state); a grouped piece a transparency group form,
-/// composited by Multiply where the builder says so. Its `/BBox` is `media`: the run does not clip
-/// an own drawing.
-fn own_form(pieces: &[Ready], fonts: &[KeptFont], media: ifpdf_model::Rect) -> OwnForm {
+/// composited by Multiply where the builder says so, but not where the annotation has a blend mode
+/// (`blended`): the run composites it in that mode, which the call sets. Its `/BBox` is `media`:
+/// the run does not clip an own drawing; so `turn` ([`turned`]) stands inside, before the pieces.
+fn own_form(
+    pieces: &[Ready],
+    fonts: &[KeptFont],
+    media: ifpdf_model::Rect,
+    turn: &str,
+    blended: bool,
+) -> OwnForm {
     let mut form = OwnForm {
-        content: Vec::new(),
+        content: turn.as_bytes().to_vec(),
         bbox: media,
         states: Vec::new(),
         groups: Vec::new(),
@@ -667,7 +701,7 @@ fn own_form(pieces: &[Ready], fonts: &[KeptFont], media: ifpdf_model::Rect) -> O
                 out.push_str(&piece.text);
             }
             ReadyKind::Group { bbox, multiply } => {
-                if *multiply {
+                if *multiply && !blended {
                     let name = Name::new("Multiply");
                     if !form.states.iter().any(|(key, _)| *key == name) {
                         let mut dict = Dict::default();
@@ -689,13 +723,22 @@ fn own_form(pieces: &[Ready], fonts: &[KeptFont], media: ifpdf_model::Rect) -> O
     form
 }
 
-/// The run's notes at the annotation `here`: its warnings, then its `pdf.gs_repair` notes.
-fn at(run: &Outcome, here: ObjId) -> impl Iterator<Item = Warning> + '_ {
-    run.warnings
-        .iter()
-        .chain(&run.repairs)
-        .filter(move |note| note.object == Some(here))
-        .cloned()
+/// The `cm` of a drawing the run turned (`NoRotate` on a rotated page, ISO 32000-2 §12.5.3), a line
+/// of content; empty without a turn.
+fn turned(look: &Look) -> Result<String, Error> {
+    let Some(turn) = &look.turn else {
+        return Ok(String::new());
+    };
+    let mut ops = Ops::new();
+    ops.op(&turn.exact.map(Operand::Num), "cm")?;
+    Ok(String::from_utf8_lossy(ops.as_bytes()).into_owned())
+}
+
+/// The blend mode to write for the `/BM` the run painted in: none for `/Normal` and its twin
+/// `/Compatible` (ISO 32000-2 Table 134), the mode a call starts in.
+fn mode(blend: Option<&Object>) -> Option<Name> {
+    let mode = crate::ops::blend_effective(blend?);
+    (!matches!(mode, b"Normal" | b"Compatible")).then(|| Name::new(mode))
 }
 
 /// [`prepare`] and [`Prepared::commit`] in one `edit_pages`; an empty operation does not touch the
@@ -839,8 +882,9 @@ pub fn prepare_gauged(
     let mut fates: Vec<Vec<Fate>> = Vec::with_capacity(pages.len());
     let mut refusals: Vec<(&'static str, String)> = Vec::new();
     let mut report = Report::default();
-    let mut ctx = Context::new(doc);
-    ctx.gauge = gauge;
+    let mut budget = super::Budget::new(super::limits(doc).decoded);
+    let mut ctx = Context::new(doc, &mut budget);
+    ctx.gauge = gauge.map(|gauge| gauge as &mut dyn Sink);
     let mut stamping: Vec<(usize, Vec<Call>)> = Vec::new();
     for page in &pages {
         let mut by_popup: BTreeMap<ObjId, usize> = BTreeMap::new();
@@ -918,21 +962,9 @@ pub fn prepare_gauged(
             }
             Err(failure) => return Err(on_page(failure, number)),
         };
-        let mut avoid = isolation.taken;
-        avoid.extend(
-            taken_names(doc, &[number])?
-                .into_iter()
-                .filter(|(category, _)| *category == Category::Properties)
-                .map(|(_, name)| name),
-        );
-        report.warnings.extend(isolation.warnings);
-        stamps.push(PageStamps {
-            number,
-            prefix: isolation.prefix,
-            tail: isolation.tail,
-            avoid,
-            calls,
-        });
+        let (page, warnings) = stamps_of(doc, number, isolation, calls)?;
+        report.warnings.extend(warnings);
+        stamps.push(page);
     }
     if !refusals.is_empty() {
         let total = refusals.len();
@@ -1163,6 +1195,218 @@ fn page_of(doc: &Document, number: usize) -> Result<Page<'_>, Error> {
     }
 }
 
+/// The flattening of the page `number` with its isolation plan, and the notes of the plan.
+fn stamps_of(
+    doc: &Document,
+    number: usize,
+    isolation: super::PagePlan,
+    calls: Vec<Call>,
+) -> Result<(PageStamps, Vec<Warning>), Error> {
+    let mut avoid = isolation.taken;
+    let modes = calls.iter().any(|call| call.mode.is_some());
+    avoid.extend(
+        taken_names(doc, &[number])?
+            .into_iter()
+            .filter(|(category, _)| {
+                *category == Category::Properties || modes && *category == Category::ExtGState
+            })
+            .map(|(_, name)| name),
+    );
+    let page = PageStamps {
+        number,
+        prefix: isolation.prefix,
+        tail: isolation.tail,
+        avoid,
+        calls,
+    };
+    Ok((page, isolation.warnings))
+}
+
+/// What [`flatten_for_drawing`] did with the pages that have a printed annotation without `/AP`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Drawing {
+    /// The pages whose annotations are page content now, with the notes the render would give of
+    /// the annotations written and of the end of the page's own content: it no longer sees them.
+    pub pages: BTreeMap<usize, Vec<Warning>>,
+    /// The pages left as they were.
+    pub left: BTreeSet<usize>,
+}
+
+/// The shown annotations of `pages` made page content in a document that is drawn and never written
+/// (S1-308 P2, D6: the black step of the raster devices converts page content only). A page takes
+/// part if it has a printed annotation without `/AP`; then every shown annotation of it is
+/// written, those with `/AP` too, else the paint order changes. Purpose Print; `gauge` gives the
+/// glyph gauge of [`prepare_gauged`] over `fonts`, and is asked only if a page takes part.
+///
+/// Each page is decided alone: one with an annotation that cannot be written, one that cannot be
+/// edited and one with a valid `/FixedPrint`, placed by the media only the device knows, stays as
+/// it was. An annotation of which nothing is written stays in `/Annots`, so the render answers for
+/// it. `/AcroForm` stays: a page left as it was reads it. No date is written, no undo is kept. The
+/// caller has declared the document a drawing copy ([`Document::edits_for_drawing`]).
+///
+/// The drawings of all pages are held until the one edit, so they share one budget
+/// (`Limits::decoded`); a page it does not suffice for stays as it was.
+pub fn flatten_for_drawing<F>(
+    doc: &mut Document,
+    pages: &BTreeSet<usize>,
+    fonts: &F,
+    gauge: impl for<'g> Fn(&'g F, &'g Document) -> Option<Box<dyn Sink + 'g>>,
+) -> Drawing {
+    let mut budget = super::Budget::new(super::limits(doc).decoded);
+    flatten_within(doc, pages, fonts, gauge, &mut budget)
+}
+
+/// [`flatten_for_drawing`] within `budget`: what a page spent before an error stays spent.
+fn flatten_within<F>(
+    doc: &mut Document,
+    pages: &BTreeSet<usize>,
+    fonts: &F,
+    gauge: impl for<'g> Fn(&'g F, &'g Document) -> Option<Box<dyn Sink + 'g>>,
+    budget: &mut super::Budget,
+) -> Drawing {
+    let mut drawing = Drawing::default();
+    let mut prepared = Prepared::default();
+    {
+        let doc: &Document = doc;
+        let own: Vec<usize> = pages
+            .iter()
+            .copied()
+            .filter(|&number| draws_own(doc, number))
+            .collect();
+        if own.is_empty() {
+            return drawing;
+        }
+        let mut occurrences: BTreeMap<ObjId, usize> = BTreeMap::new();
+        for number in 1..=doc.page_count() {
+            if let Ok((_, Some(id), _)) = page_dict_of(doc, number) {
+                *occurrences.entry(id).or_default() += 1;
+            }
+        }
+        for number in own {
+            let mut sink = gauge(fonts, doc);
+            let sink = sink.as_deref_mut().map(|sink| sink as &mut dyn Sink);
+            match page_for_drawing(doc, number, sink, &occurrences, budget) {
+                Ok(page) => {
+                    drawing.pages.insert(number, page.notes);
+                    if let Some((stamps, items)) = page.written {
+                        prepared.stamps.push(stamps);
+                        prepared.annots.push((number, items));
+                        prepared.subtype.extend(page.subtype);
+                    }
+                }
+                Err(_) => {
+                    drawing.left.insert(number);
+                }
+            }
+        }
+    }
+    if !prepared.is_empty() && doc.edit_pages(|edit| prepared.write(edit)).is_err() {
+        // Nothing of the edit stays: memory or a limit.
+        drawing.left.extend(drawing.pages.keys());
+        drawing.pages.clear();
+    }
+    drawing
+}
+
+/// Whether the page has a printed annotation without an appearance stream; a page that cannot be
+/// read has none: its render gives the error.
+fn draws_own(doc: &Document, number: usize) -> bool {
+    page_of(doc, number)
+        .and_then(|page| page.annotations_without_nulls(Purpose::Print))
+        .is_ok_and(|read| {
+            read.value.iter().any(|annotation| {
+                annotation.printed() && matches!(annotation.appearance(), Appearance::Own)
+            })
+        })
+}
+
+/// A page of [`flatten_for_drawing`].
+struct ForDrawing {
+    /// The flattening and the new `/Annots`; `None`: nothing is written.
+    written: Option<(PageStamps, Vec<Object>)>,
+    subtype: BTreeSet<ObjId>,
+    notes: Vec<Warning>,
+}
+
+/// The page `number` for [`flatten_for_drawing`]; an error leaves it as it was.
+fn page_for_drawing<'g>(
+    doc: &Document,
+    number: usize,
+    gauge: Option<&'g mut dyn Sink>,
+    occurrences: &BTreeMap<ObjId, usize>,
+    budget: &'g mut super::Budget,
+) -> Result<ForDrawing, Error> {
+    let left = |why: &str| {
+        error(
+            ErrorKind::Unsupported,
+            "annots.page",
+            None,
+            format!("page {number}: {why}"),
+        )
+    };
+    let (dict, id, holder) = page_dict_of(doc, number)?;
+    if id.is_none_or(|id| occurrences.get(&id).copied().unwrap_or(0) > 1) {
+        return Err(left("a direct dictionary in /Kids or repeated in the tree"));
+    }
+    let items = raw_items(doc, dict.get(b"Annots"), holder, number, false)?;
+    let page = PageItems { number, id, items };
+    let mut row: Vec<Fate> = page
+        .items
+        .iter()
+        .map(|item| match item.entry {
+            Some(_) => Fate::Candidate,
+            None => Fate::Other,
+        })
+        .collect();
+    let mut ctx = Context::new(doc, budget);
+    ctx.gauge = gauge;
+    ctx.drawing = true;
+    let mut refusals = Vec::new();
+    let calls = choose(
+        doc,
+        &page,
+        Purpose::Print,
+        &mut row,
+        &mut ctx,
+        &mut refusals,
+    )?;
+    if ctx.unfit || !refusals.is_empty() {
+        return Err(left("an annotation only its render answers for"));
+    }
+    let mut written = None;
+    let mut notes = Vec::new();
+    if !calls.is_empty() {
+        // The edit closes what the page content leaves open and fills an empty `/Contents`, so the
+        // render of the page no longer finds these faults.
+        let content = page_of(doc, number)?;
+        notes.extend(content.contents()?.warnings);
+        notes.retain(|note| note.code == "pdf.contents");
+        if ctx.ended.is_none() {
+            ctx.census(&content, &Arc::default())?;
+        }
+        notes.extend(ctx.ended.take().unwrap_or_default());
+        let isolation = plan_pages(doc, &[number], true, true)?
+            .pop()
+            .ok_or_else(|| left("no isolation plan"))?;
+        let (stamps, _) = stamps_of(doc, number, isolation, calls)?;
+        touch_ready(doc, std::slice::from_ref(&stamps))?;
+        let items = page
+            .items
+            .into_iter()
+            .zip(&row)
+            .filter(|(_, fate)| **fate != Fate::Stamp)
+            .map(|(item, _)| item.object)
+            .collect();
+        written = Some((stamps, items));
+    }
+    notes.append(&mut ctx.notes);
+    Ok(ForDrawing {
+        written,
+        subtype: ctx.subtype,
+        notes,
+    })
+}
+
 /// The dictionary, object number and holder of the page `number`, without the page model
 /// ([`Document::page_dict`]); an error carries the page number.
 fn page_dict_of(doc: &Document, number: usize) -> Result<ifpdf_model::PageDict, Error> {
@@ -1320,19 +1564,29 @@ struct Context<'d, 'g> {
     /// Appearances on a `/Rect` of zero width or height, stamped as the raster draws them.
     zero_rect: usize,
     /// The decompression budget of the call (`Limits::decoded`): the appearances read for T5 and
-    /// the `Link` border texts written (brief S1-156, D6).
-    budget: super::Budget,
-    /// The notes of the `Link` border builder at their annotations (brief S1-156, D6), with the
-    /// code and text the render gives; the run's notes at a flattened own appearance (brief
-    /// S1-179 P2, D10).
+    /// the `Link` border texts written (brief S1-156, D6). Held by the caller: the pages of
+    /// [`flatten_for_drawing`] have a context each and one budget.
+    budget: &'g mut super::Budget,
+    /// The notes of the annotations flattened or left with nothing drawn, as the render gives
+    /// them: those of the read of the list and of the page run ([`choose`]; S1-308 P2, D1).
     notes: Vec<Warning>,
+    /// The document is drawn, not written ([`flatten_for_drawing`]): the census reads as the raster
+    /// does, and only the notes of the annotations written are kept: the others stay annotations,
+    /// and the render notes them.
+    drawing: bool,
+    /// An annotation is placed by the media, or one written has an omission record: the page's
+    /// render answers for it, not this operation.
+    unfit: bool,
+    /// The notes of the page run on the end of the page content; `None`: no run yet. Only a
+    /// drawing takes them: its render finds the content closed ([`page_for_drawing`]).
+    ended: Option<Vec<Warning>>,
     /// The glyph gauge the census lays own appearance text out with (brief S1-179 P2, D10);
     /// without one, a drawing with text is not written.
     gauge: Option<&'g mut dyn Sink>,
 }
 
-impl<'d> Context<'d, '_> {
-    fn new(doc: &'d Document) -> Self {
+impl<'d, 'g> Context<'d, 'g> {
+    fn new(doc: &'d Document, budget: &'g mut super::Budget) -> Self {
         Context {
             doc,
             interpreter: None,
@@ -1348,8 +1602,11 @@ impl<'d> Context<'d, '_> {
             dr_seen: BTreeMap::new(),
             dr_count: 0,
             zero_rect: 0,
-            budget: super::Budget::new(super::limits(doc).decoded),
+            budget,
             notes: Vec::new(),
+            drawing: false,
+            unfit: false,
+            ended: None,
             gauge: None,
         }
     }
@@ -1430,26 +1687,42 @@ impl<'d> Context<'d, '_> {
 
     /// A `census` run of the page (`annotations: true`): this is how the render learns its
     /// appearance (T6). With the viewer appearances on, as the render draws (brief S1-156, D6):
-    /// the border of a `Link` without `/AP` is drawn, not `annotation_synth`; every other own
-    /// appearance as the render answers it, the answer kept per annotation (brief S1-179 P2, D10).
-    fn census(&mut self, page: &Page<'d>) -> Census {
+    /// the border of a `Link` without `/AP` and every other own appearance as the render answers
+    /// it, the answer kept per annotation of `list` (brief S1-179 P2, D10; S1-308 P2, D1).
+    fn census(
+        &mut self,
+        page: &Page<'d>,
+        list: &Arc<Vec<Annotation>>,
+    ) -> Result<Vec<Answer>, Error> {
         let interpreter = match self.interpreter.take() {
             Some(interpreter) => interpreter,
             None => {
                 let mut interpreter = Interpreter::new(self.doc, Options::default())?.value;
                 interpreter.set_viewer_appearances(true);
+                interpreter.set_gs_reading(self.drawing);
                 interpreter
             }
         };
         let mut kept = Vec::new();
+        let mut ended = Vec::new();
         let mut none = NoSink;
         let sink: &mut dyn Sink = match self.gauge.as_deref_mut() {
             Some(gauge) => gauge,
             None => &mut none,
         };
-        let outcome = interpreter.census_kept(page, sink, &mut kept);
+        let outcome = interpreter.census_kept(page, Arc::clone(list), sink, &mut kept, &mut ended);
         self.interpreter = Some(interpreter);
-        Ok((outcome?, kept))
+        self.ended = Some(ended);
+        outcome.map(|_| kept)
+    }
+
+    /// Whether the page run does not execute `annotation`: not printed or its layer is off.
+    fn not_run(&mut self, annotation: &Annotation, number: usize) -> Result<bool, Error> {
+        let off = match annotation.oc() {
+            Some(oc) => self.off(oc).map_err(|failure| on_page(failure, number))?,
+            None => false,
+        };
+        Ok(!annotation.printed() || off)
     }
 
     /// Whether the `/OC` layer is off for printing, by the same path as in the interpreter.
@@ -1509,14 +1782,6 @@ impl<'d> Context<'d, '_> {
         out.extend(self.notes.iter().cloned());
         out
     }
-}
-
-/// The census run of a page and its answers to own appearances ([`Context::census`]).
-type Census = Result<(Outcome, Vec<(ObjId, Kept)>), Error>;
-
-/// The summary note `pdf.gs_repair`: the places of the other cases are lost (`memo.rs`).
-fn summary(note: &Warning) -> bool {
-    note.object.is_none() || note.text.contains("more such cases")
 }
 
 /// `/CA` or `/ca` is a number other than 1.
@@ -1699,6 +1964,25 @@ fn join(bound: Option<ifpdf_model::Rect>, rect: ifpdf_model::Rect) -> ifpdf_mode
     }
 }
 
+/// Whether an annotation with an appearance stream is written as the page run places it (S1-308 P2,
+/// D1): a turn, a media, a mode, a repair, or a `Link` gs draws its own border of. Every other
+/// one keeps the model's placement.
+fn asks_the_run(annotation: &Annotation) -> bool {
+    matches!(annotation.appearance(), Appearance::Stream(_))
+        && (annotation.pending() != Pending::default()
+            || annotation.link_ap_border().is_some()
+            || annotation.repair().is_some())
+}
+
+/// The answer of the page run to `annotation`, by its place in `/Annots`; `None`: the run ended
+/// before it.
+fn answer_of<'a>(answers: &'a [Answer], annotation: &Annotation) -> Option<&'a Answer> {
+    let at = answers
+        .binary_search_by_key(&annotation.index, |answer| answer.index)
+        .ok()?;
+    answers.get(at)
+}
+
 /// The candidates of a page by the model in mode `purpose` (T4, T6): an invisible one is removed; a
 /// visible one goes by the place of its appearance: flatten, nothing to flatten or a refusal (into
 /// the list). A model error is an operation error of the same kind with the page number.
@@ -1713,10 +1997,10 @@ fn choose<'d>(
     let model_page = page_of(doc, page.number)?;
     // The null and undefined items stay `Fate::Other` with `annots.not_annotation`; the model
     // reads the dictionaries (S1-134 D6).
-    let model = model_page
+    let read = model_page
         .annotations_without_nulls(purpose)
-        .map_err(|failure| on_page(failure, page.number))?
-        .value;
+        .map_err(|failure| on_page(failure, page.number))?;
+    let model = Arc::new(read.value);
     let dicts: Vec<usize> = page
         .items
         .iter()
@@ -1738,14 +2022,11 @@ fn choose<'d>(
         ));
     }
     let mut calls = Vec::new();
-    let mut outcome: Option<Census> = None;
+    let mut census: Option<Result<Vec<Answer>, Error>> = None;
+    // The notes of the annotations written or left with nothing drawn.
+    let mut told: Vec<Warning> = Vec::new();
     let mut overlap = Overlap::new(model.iter().filter_map(|annotation| annotation.rect));
-    // The direct dictionaries of `/Annots` share one key in the census, their holder.
-    let direct = model
-        .iter()
-        .filter(|annotation| annotation.id.is_none())
-        .count();
-    for (&index, annotation) in dicts.iter().zip(&model) {
+    for (&index, annotation) in dicts.iter().zip(model.iter()) {
         let Some(fate) = row.get_mut(index) else {
             continue;
         };
@@ -1766,12 +2047,14 @@ fn choose<'d>(
         // `pdfwrite` writes nothing of, with a warning: it leaves `/Annots`, with the raster's
         // note (S1-150 D1); a kept one stayed above, as copied.
         if annotation.no_field() {
-            ctx.notes.push(Warning {
-                code: "pdf.gs_repair",
-                text: ifpdf_model::WIDGET_NO_FIELD.into(),
-                object: Some(annotation.id.unwrap_or_else(|| annotation.value.holder())),
-                offset: None,
-            });
+            if !ctx.drawing {
+                told.push(Warning {
+                    code: "pdf.gs_repair",
+                    text: ifpdf_model::WIDGET_NO_FIELD.into(),
+                    object: Some(annotation.id.unwrap_or_else(|| annotation.value.holder())),
+                    offset: None,
+                });
+            }
             *fate = Fate::Empty;
             continue;
         }
@@ -1784,9 +2067,69 @@ fn choose<'d>(
         let mut refuse = |code: &'static str, why: &str| {
             refusals.push((code, format!("page {number}, {place}, {subtype}: {why}")));
         };
+        // S1-308 P2, D6: a page only drawn shows nothing of it, whatever its appearance; its render
+        // answers for it.
+        if ctx.drawing && ctx.not_run(annotation, number)? {
+            *fate = Fate::Empty;
+            continue;
+        }
         let place = annotation
             .placement_on_page(doc)
             .map_err(|failure| on_page(failure, number))?;
+        // S1-308 P2, D1: an appearance the model alone does not place is written as the page run
+        // placed it.
+        let mut placed = None;
+        if asks_the_run(annotation) && !matches!(place, Place::Refuse(_)) {
+            let (code, why) = match annotation.placement(doc) {
+                Ok(Place::Synth) => (
+                    "annots.own_view",
+                    "an own drawing over the appearance or instead of it",
+                ),
+                Ok(Place::Refuse(why)) => ("annots.unsupported", why),
+                _ => ("annots.unsupported", "an entry only the page run reads"),
+            };
+            if ctx.not_run(annotation, number)? {
+                refuse(
+                    code,
+                    &format!(
+                        "{why}, and the renderer does not execute it (not printable or switched off by a layer)"
+                    ),
+                );
+                continue;
+            }
+            let census = census.get_or_insert_with(|| ctx.census(&model_page, &model));
+            let answer = match census {
+                Ok(answers) => answer_of(answers, annotation),
+                Err(failure) => {
+                    refuse(code, &format!("{why}: the page run: {}", failure.message));
+                    continue;
+                }
+            };
+            ctx.unfit |= answer.is_some_and(|answer| answer.media);
+            match answer.map(|answer| (&answer.kept, answer)) {
+                Some((Some(Kept::Placed { matrix, blend }), answer)) => {
+                    told.extend(answer.notes.iter().cloned());
+                    ctx.unfit |= answer.omits;
+                    placed = Some((*matrix, mode(blend.as_deref())));
+                }
+                Some((Some(Kept::Nothing), answer)) => {
+                    if !ctx.drawing {
+                        told.extend(answer.notes.iter().cloned());
+                    }
+                    *fate = Fate::Empty;
+                    continue;
+                }
+                // As below: the run ended at a cut before it.
+                None => {
+                    *fate = Fate::Empty;
+                    continue;
+                }
+                Some(_) => {
+                    refuse(code, why);
+                    continue;
+                }
+            }
+        }
         // A `/Rect` of zero width or height is stamped as the raster draws it (S1-134 D7).
         let zero_rect = matches!(place, Place::ZeroRect { .. });
         match place {
@@ -1820,14 +2163,18 @@ fn choose<'d>(
                 if subtype_missing {
                     ctx.subtype.insert(appearance);
                 }
-                if ctx
-                    .dr_only(appearance)
-                    .map_err(|failure| on_page(failure, number))?
+                // Only for a warning, which a drawing does not give: it spends no budget there.
+                if !ctx.drawing
+                    && ctx
+                        .dr_only(appearance)
+                        .map_err(|failure| on_page(failure, number))?
                 {
                     ctx.dr_count += 1;
                 }
+                let (matrix, mode) = placed.unwrap_or((matrix, None));
                 calls.push(Call {
                     drawn: Drawn::Form { appearance, matrix },
+                    mode,
                     oc,
                 });
                 *fate = Fate::Stamp;
@@ -1839,101 +2186,42 @@ fn choose<'d>(
             ),
             Place::Refuse(why) => refuse("annots.unsupported", why),
             Place::Own => {
-                let off = match annotation.oc() {
-                    Some(oc) => ctx.off(oc).map_err(|failure| on_page(failure, number))?,
-                    None => false,
-                };
-                if !annotation.printed() || off {
+                if ctx.not_run(annotation, number)? {
                     refuse(
                         "annots.own_view",
                         "without /AP, and the renderer does not execute it (not printable or switched off by a layer): its own appearance cannot be known",
                     );
                     continue;
                 }
-                // Diff review P2, DR1: the census keys its answers and notes by the annotation's
-                // object, else by the holder; with two direct dictionaries one answer would be
-                // written for both, so a direct own appearance among them is refused.
-                if annotation.id.is_none() && direct > 1 && annotation.subtype.as_bytes() != b"Link"
-                {
-                    refuse(
-                        "annots.own_view",
-                        "without /AP, a direct dictionary next to another direct one in /Annots: the run's answers are not told apart here",
-                    );
-                    continue;
-                }
                 let here = annotation.id.unwrap_or_else(|| annotation.value.holder());
-                let census: &Census = outcome.get_or_insert_with(|| ctx.census(&model_page));
-                // Brief S1-179 P2, D10: the run's answer to this annotation's own appearance; a
-                // `Link` keeps its own branch below.
-                let answer = match census {
-                    Ok((_, kept)) if annotation.subtype.as_bytes() != b"Link" => kept
-                        .iter()
-                        .find(|(id, _)| *id == here)
-                        .map(|(_, answer)| answer),
-                    _ => None,
-                };
-                let drawing = match answer {
-                    Some(Kept::Drawing { pieces, fonts, .. }) => Some((pieces, fonts)),
-                    _ => None,
-                };
-                // A drawing and an answer of nothing drawn keep the notes the render keeps: a
-                // `pdf.gs_repair` note of a kind the render draws (the D6 stop texts, the circular
-                // `/Parent`, the missing `/DA` font, a `Noted` one) is theirs, not a repair.
-                let answered = drawing.is_some() || matches!(answer, Some(Kept::Nothing));
-                match census {
-                    Ok((run, _))
-                        if drawing.is_none()
-                            && run.features.contains(&Feature::AnnotationSynth) =>
-                    {
+                let census = census.get_or_insert_with(|| ctx.census(&model_page, &model));
+                let answers = match census {
+                    Ok(answers) => answers,
+                    Err(failure) => {
                         refuse(
                             "annots.own_view",
-                            "without /AP, the page draws its own appearance of it",
-                        )
+                            &format!("without /AP, the page run: {}", failure.message),
+                        );
+                        continue;
                     }
-                    // D4 of S1-145 (measure `s1145_polyline`, `gpwflat0`): a `PolyLine` without
-                    // usable `/Vertices` is nothing drawn, not a repair of its own appearance; so
-                    // is a `Link` of D4 of S1-156 (measure `s1156_pwbs`) and of D5 (b), (c) of
-                    // S1-162 (measure `s1162_link`: gs `pdfwrite` writes nothing).
-                    Ok((run, _))
-                        if run.repairs.iter().any(|note| {
-                            let base = note
-                                .text
-                                .strip_suffix(ifpdf_model::GS_STOP)
-                                .unwrap_or(&note.text);
-                            note.object == Some(here)
-                                && ![
-                                    crate::ANNOT_NO_VERTICES,
-                                    // D2 of S1-179 (measure `s1179_p1`, `v_pg_vodd`).
-                                    crate::ANNOT_NO_POLYGON_VERTICES,
-                                    ifpdf_model::ANNOT_LINK_NO_STYLE,
-                                    // D4 of S1-179 P2 (measure `s1179_p2`, `lk_rd_*`).
-                                    ifpdf_model::ANNOT_LINK_RD_FORM,
-                                    // D4 of S1-179 P2, the solid border of the own reading
-                                    // (measure `s1179_p2b`, `lk_dash_num`, `lk_dash_name`:
-                                    // gs `pdfwrite` writes it and exits 0).
-                                    ifpdf_model::ANNOT_LINK_DASH_SCALAR,
-                                    ifpdf_model::ANNOT_LINK_BORDER_SHORT,
-                                ]
-                                .contains(&base)
-                                && !(answered && run.drawn.iter().any(|drawn| drawn == base))
-                        }) =>
-                    {
-                        refuse(
-                            "annots.own_view",
-                            "without /AP, a repair of its own appearance",
-                        )
-                    }
-                    Ok((run, _)) if run.repairs.iter().any(summary) => refuse(
-                        "annots.own_view",
-                        "without /AP, the page summary note pdf.gs_repair: the places are lost",
-                    ),
+                };
+                // S1-308 P2, D1: the answer of the page run, by the place in `/Annots`, is the
+                // only source of what is written and noted.
+                let Some(answer) = answer_of(answers, annotation) else {
+                    // The run ended at a cut in an earlier appearance (S1-145): the page shows
+                    // nothing of this one.
+                    *fate = Fate::Empty;
+                    continue;
+                };
+                match &answer.kept {
                     // Brief S1-179 P2, D10: the drawing the census run drew is written at its
-                    // place in the `/Annots` order, inside the wrapper of a stamp, as a new form;
-                    // a `Halted` one up to its stop, its note kept below.
-                    Ok((run, _)) if drawing.is_some() => {
-                        let Some((pieces, fonts)) = drawing else {
-                            continue;
-                        };
+                    // place in the `/Annots` order, inside the wrapper of a stamp; a `Halted` one
+                    // up to its stop, its note kept.
+                    Some(Kept::Drawing {
+                        pieces,
+                        fonts,
+                        look,
+                    }) => {
                         if ctx.gauge.is_none() && pieces.iter().any(Ready::is_text) {
                             refuse(
                                 "annots.own_view",
@@ -1950,99 +2238,101 @@ fn choose<'d>(
                             );
                             continue;
                         }
-                        let form = own_form(pieces, fonts, model_page.media_box());
-                        let written = form.content.len()
-                            + form
-                                .groups
-                                .iter()
-                                .map(|(_, _, content)| content.len())
-                                .sum::<usize>();
+                        let turn = turned(look)?;
+                        // Brief S1-156, D6: the border of a `Link` is written inline.
+                        let (drawn, written) = match pieces.as_slice() {
+                            [border]
+                                if annotation.subtype.as_bytes() == b"Link"
+                                    && border.opacity.is_none()
+                                    && matches!(border.kind, ReadyKind::Plain) =>
+                            {
+                                let text = format!("{turn}{}", border.text);
+                                let written = text.len();
+                                (Drawn::Border(text), written)
+                            }
+                            _ => {
+                                let blended = look.blend.is_some();
+                                let media = model_page.media_box();
+                                let form = own_form(pieces, fonts, media, &turn, blended);
+                                let written = form.content.len()
+                                    + form
+                                        .groups
+                                        .iter()
+                                        .map(|(_, _, content)| content.len())
+                                        .sum::<usize>();
+                                (Drawn::Own(Box::new(form)), written)
+                            }
+                        };
+                        // Many annotations may share one dash array: the written text grows as
+                        // their product, so each is charged to the call budget.
                         ctx.budget
                             .charge(written, Some(here))
                             .map_err(|failure| on_page(failure, number))?;
-                        ctx.notes.extend(at(run, here));
+                        told.extend(answer.notes.iter().cloned());
+                        ctx.unfit |= answer.omits;
                         if annotation.rect.is_some_and(|rect| overlap.hits(&rect)) {
                             ctx.order += 1;
                             ctx.order_estimated |= overlap.estimated;
                         }
                         calls.push(Call {
-                            drawn: Drawn::Own(Box::new(form)),
+                            drawn,
+                            mode: mode(look.blend.as_deref()),
                             oc: annotation.stamp_oc(doc),
                         });
                         *fate = Fate::Stamp;
                     }
-                    // Brief S1-156, D6: the border the census drew is written at its place in
-                    // the `/Annots` order, inside the wrapper of a stamp; the D4 shapes leave with
-                    // nothing written, as gs `pdfwrite` writes nothing (measure `s1156_pwbs`).
-                    Ok(_) if annotation.subtype.as_bytes() == b"Link" => {
-                        let note = |code: &'static str, text: &str| Warning {
-                            code,
-                            text: text.into(),
-                            object: Some(here),
-                            offset: None,
-                        };
-                        // Brief S1-179 P2, D4: the render's answer, `link_view`, then the own
-                        // reading of S1-171 D4 (measure `s1179_p2b`: gs `pdfwrite` writes what
-                        // `png16m` draws for each of its shapes and stops where it stops).
-                        let (view, stop) = annotation
-                            .link_view_text(&mut &*doc, true)
-                            .map_err(|failure| on_page(failure, number))?;
-                        match view {
-                            LinkView::Border(border, builder) => {
-                                // Many annotations may share one dash array: the written text
-                                // grows as their product, so each is charged to the call budget.
-                                let text = border.content();
-                                ctx.budget
-                                    .charge(text.len(), Some(here))
-                                    .map_err(|failure| on_page(failure, number))?;
-                                if let Some(builder) = builder {
-                                    ctx.notes.push(note(builder.code, builder.text));
-                                }
-                                if annotation.rect.is_some_and(|rect| overlap.hits(&rect)) {
-                                    ctx.order += 1;
-                                    ctx.order_estimated |= overlap.estimated;
-                                }
-                                calls.push(Call {
-                                    drawn: Drawn::Border(text),
-                                    oc: annotation.stamp_oc(doc),
-                                });
-                                *fate = Fate::Stamp;
-                            }
-                            LinkView::Empty(builder) => {
-                                if let Some(builder) = builder {
-                                    ctx.notes.push(note(builder.code, builder.text));
-                                }
-                                *fate = Fate::Empty;
-                            }
-                            LinkView::Stop => {
-                                ctx.notes.push(note("pdf.gs_repair", stop));
-                                *fate = Fate::Empty;
-                            }
-                            LinkView::Other => refuse(
-                                "annots.own_view",
-                                "without /AP, the page draws its own appearance of it",
-                            ),
-                        }
-                    }
-                    // Brief S1-179 P2, D10: nothing drawn, the run's notes at the annotation.
-                    Ok((run, _)) => {
-                        if answered {
-                            ctx.notes.extend(at(run, here));
+                    // Nothing drawn, the run's notes at the annotation: gs `pdfwrite` writes
+                    // nothing either (measures `s1145_polyline`, `s1156_pwbs`, `s1162_link`).
+                    Some(Kept::Nothing) => {
+                        if !ctx.drawing {
+                            told.extend(answer.notes.iter().cloned());
                         }
                         *fate = Fate::Empty;
                     }
-                    Err(failure) => refuse(
+                    Some(Kept::Synth | Kept::Placed { .. }) | None => refuse(
                         "annots.own_view",
-                        &format!("without /AP, the page run: {}", failure.message),
+                        "without /AP, the page does not draw all of its own appearance",
                     ),
                 }
             }
         }
     }
+    // S1-308 P2, D1: a note of the read names its annotation by the object, a direct one by the
+    // holder; `LINK_AP` names none, the model marks the `Link`; the note of a `3D` without Print
+    // has no object either and is not the flattening's: the annotation leaves without a line.
+    let mut done: BTreeSet<ObjId> = BTreeSet::new();
+    let mut over = false;
+    for (index, annotation) in dicts.iter().zip(model.iter()) {
+        let fate = row.get(*index);
+        if fate == Some(&Fate::Stamp) || !ctx.drawing && fate == Some(&Fate::Empty) {
+            done.insert(annotation.id.unwrap_or_else(|| annotation.value.holder()));
+        }
+        over |= fate == Some(&Fate::Stamp) && annotation.link_ap_noted();
+    }
+    // The page's notes merge as those of a page run.
+    let mut notes = Notes::new(super::limits(doc).warnings);
+    for note in read.warnings {
+        if note.object.is_some_and(|object| done.contains(&object)) {
+            notes.push(note);
+        }
+    }
+    if over {
+        notes.push(warning(
+            crate::BY_STANDARD,
+            None,
+            ifpdf_model::ANNOT_LINK_AP.into(),
+        ));
+    }
+    for note in told {
+        notes.push(note);
+    }
+    notes.finish();
+    ctx.notes.append(&mut notes.warnings);
+    ctx.notes.append(&mut notes.repairs);
     if !calls.is_empty() {
         ctx.trapnet += dicts
             .iter()
-            .zip(&model)
+            .zip(model.iter())
             .filter(|(index, annotation)| {
                 row.get(**index) == Some(&Fate::Keep) && annotation.subtype.as_bytes() == b"TrapNet"
             })
@@ -2110,27 +2400,26 @@ fn touch_ready(doc: &Document, stamps: &[PageStamps]) -> Result<(), Error> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{Budget, page_content};
     use super::{
         Context, Drawn, Fate, PageItems, Purpose, choose, intersects, page_dict_of, raw_items,
     };
-    use super::{Error, Overlap};
+    use super::{Error, Overlap, flatten_within, page_of};
     use ifpdf_model::{Bytes, Document, ErrorKind, Limits, ObjId, Rect};
 
-    /// The flattening of `-dPreserveAnnots=false` on page 1 with a call budget of `budget` bytes:
-    /// the borders written, or the error.
-    fn flattened(doc: &Document, budget: Option<usize>) -> Result<Vec<String>, Error> {
-        let (dict, id, holder) = page_dict_of(doc, 1)?;
-        let items = raw_items(doc, dict.get(b"Annots"), holder, 1, false)?;
-        let page = PageItems {
-            number: 1,
-            id,
-            items,
-        };
+    /// The flattening of `-dPreserveAnnots=false` on the page `number` with a call budget of
+    /// `budget` bytes: the borders written, or the error.
+    fn flattened(
+        doc: &Document,
+        number: usize,
+        budget: Option<usize>,
+    ) -> Result<Vec<String>, Error> {
+        let (dict, id, holder) = page_dict_of(doc, number)?;
+        let items = raw_items(doc, dict.get(b"Annots"), holder, number, false)?;
+        let page = PageItems { number, id, items };
         let mut row = vec![Fate::Candidate; page.items.len()];
-        let mut ctx = Context::new(doc);
-        if let Some(budget) = budget {
-            ctx.budget = super::super::Budget::new(budget);
-        }
+        let mut budget = Budget::new(budget.unwrap_or(super::super::limits(doc).decoded));
+        let mut ctx = Context::new(doc, &mut budget);
         let calls = choose(
             doc,
             &page,
@@ -2184,15 +2473,15 @@ mod tests {
         objects.extend((0..LINKS).map(|k| (10 + k, 0, links[k as usize].as_bytes())));
         let bytes = ifpdf_cos::testing::flat("1.7", &objects);
         let doc = Document::open(Bytes::from(bytes), &Limits::default()).expect("the input opens");
-        let written: usize = flattened(&doc, None)
+        let written: usize = flattened(&doc, 1, None)
             .expect("the default budget")
             .iter()
             .map(String::len)
             .sum();
         assert!(written > LINKS as usize * 2000, "{written}");
-        let borders = flattened(&doc, Some(written)).expect("the budget of the bytes written");
+        let borders = flattened(&doc, 1, Some(written)).expect("the budget of the bytes written");
         assert_eq!(borders.len(), LINKS as usize);
-        let error = flattened(&doc, Some(written - 1)).expect_err("one byte less");
+        let error = flattened(&doc, 1, Some(written - 1)).expect_err("one byte less");
         assert_eq!(
             (error.kind, error.object),
             (ErrorKind::Limit, Some(ObjId::new(10 + LINKS - 1, 0))),
@@ -2200,6 +2489,101 @@ mod tests {
         );
         assert!(error.message.ends_with("edit decompression limit exceeded"));
         assert!(doc.store().changed().next().is_none());
+    }
+
+    /// S1-308 P2, D6: the drawings of all pages are held until one edit, so they share one budget.
+    /// Four pages, each with the same `Link` border of `size` bytes; page 2 also has a `FreeText`
+    /// that refuses without a gauge, after its border is charged; page 1 has an appearance read
+    /// only for a warning of `/DR`. Three borders fit: 1, that of the refused page and 3.
+    #[test]
+    fn drawings_of_all_pages_share_one_budget() {
+        let dash = format!("[{}]", "7 ".repeat(1000));
+        let content = "0 g ".repeat(1000);
+        let look = format!(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 9 9] /Resources << >> /Length {} >>\n\
+             stream\n{content}\nendstream",
+            content.len()
+        );
+        let page = |annots: &str| {
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 7 0 R \
+                 /Annots [{annots}] >>"
+            )
+        };
+        let (first, second, plain) = (page("8 0 R 10 0 R"), page("8 0 R 11 0 R"), page("8 0 R"));
+        let bytes = ifpdf_cos::testing::flat(
+            "1.7",
+            &[
+                (
+                    1,
+                    0,
+                    b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [] /DR << >> >> >>",
+                ),
+                (
+                    2,
+                    0,
+                    b"<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R] /Count 4 >>",
+                ),
+                (3, 0, first.as_bytes()),
+                (4, 0, second.as_bytes()),
+                (5, 0, plain.as_bytes()),
+                (6, 0, plain.as_bytes()),
+                (7, 0, b"<< /Length 0 >>\nstream\n\nendstream"),
+                (
+                    8,
+                    0,
+                    b"<< /Type /Annot /Subtype /Link /Rect [10 15 190 22] /F 4 \
+                      /BS << /S /D /D 9 0 R >> >>",
+                ),
+                (9, 0, dash.as_bytes()),
+                (
+                    10,
+                    0,
+                    b"<< /Type /Annot /Subtype /Stamp /Rect [50 50 59 59] /F 4 \
+                      /AP << /N 12 0 R >> >>",
+                ),
+                (
+                    11,
+                    0,
+                    b"<< /Type /Annot /Subtype /FreeText /Rect [50 50 150 80] /F 4 \
+                      /DA (/Helv 12 Tf 0 g) /Contents (text) >>",
+                ),
+                (12, 0, look.as_bytes()),
+            ],
+        );
+        let open = || {
+            Document::open(Bytes::from(bytes.clone()), &Limits::default()).expect("the input opens")
+        };
+        let border = flattened(&open(), 3, None)
+            .expect("the default budget")
+            .concat();
+        let size = border.len();
+        assert!(size > 2000, "{size}");
+        for (budget, pages) in [(3 * size, vec![1, 3]), (3 * size - 1, vec![1])] {
+            let mut doc = open();
+            doc.edits_for_drawing();
+            let drawing = flatten_within(
+                &mut doc,
+                &(1..=4).collect(),
+                &(),
+                |_, _| None,
+                &mut Budget::new(budget),
+            );
+            assert!(drawing.pages.keys().eq(&pages), "{budget}: {drawing:?}");
+            let left: Vec<usize> = (1..=4).filter(|number| !pages.contains(number)).collect();
+            assert!(drawing.left.iter().eq(&left), "{budget}: {drawing:?}");
+            // The border is content of exactly the pages written.
+            for number in 1..=4 {
+                let page = page_of(&doc, number).expect("the page");
+                let content =
+                    page_content(&doc, &page, &mut Budget::new(1 << 20)).expect("the content");
+                let drawn = content
+                    .bytes
+                    .windows(size)
+                    .any(|window| window == border.as_bytes());
+                assert_eq!(drawn, pages.contains(&number), "{budget}: page {number}");
+            }
+        }
     }
 
     /// R1 of the diff review P2: the `annots.order` grid answers as the enumeration of all pairs

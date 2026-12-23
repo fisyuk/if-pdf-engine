@@ -8,7 +8,7 @@
 use std::cell::Cell;
 use std::fmt::Write as _;
 
-use ifpdf_cos::{Error, Object};
+use ifpdf_cos::{Error, ErrorKind, Object};
 
 use super::Annotation;
 use super::border::{
@@ -160,8 +160,11 @@ macro_rules! stop {
 
 /// The texts of [`stop!`]: a `FreeText` `/Contents` (0), `/CL` (1), `/Rotate` (2); a widget `/Q`
 /// (3), `/Ff` (4); a `Popup` `/Contents` (5), `/T` (6); a `PolyLine` `/Path` (7); a `Stamp`
-/// `/Name` (8).
-pub const OWN_STOP: [&str; 9] = [
+/// `/Name` (8). Then the texts of a reference chain that loops as the value of `/CA` or `/ca`, of
+/// any subtype (brief S1-308 P1, D14, D16; measures `s308_loop`, `s308_kinds`): `/CA`, all drawn
+/// opaque (9); `/ca` on a drawing without a fill under the opacity, all drawn (10), and on one
+/// with it, drawn up to the first such fill (11).
+pub const OWN_STOP: [&str; 12] = [
     stop!("FreeText", "/Contents not a string"),
     stop!("FreeText", "/CL not 4 or 6 numbers"),
     stop!("FreeText", "/Rotate not a number"),
@@ -171,7 +174,16 @@ pub const OWN_STOP: [&str; 9] = [
     stop!("Popup", "/T not a string"),
     stop!("PolyLine", "/Path beside /Vertices"),
     stop!("Stamp", "/Name a string, not a name"),
+    "annotation without /AP: /CA refers to a reference chain that loops; drawn opaque",
+    "annotation without /AP: /ca refers to a reference chain that loops; read as absent",
+    stop!("annotation", "/ca refers to a reference chain that loops"),
 ];
+
+/// The `pdf.by_standard` note of `/ca` null, or a valid `/ca` beside a null `/CA`, on a drawing
+/// with a fill under the opacity (brief S1-308 P1, D13; measures `s308_loop`, `s308_kinds`): gs
+/// draws nothing at the first and draws opaque at the second.
+pub const OWN_NULL_ALPHA: &str =
+    "annotation without /AP: a null /CA or /ca is an absent key (ISO 32000-2 7.3.7)";
 
 /// The `pdf.by_standard` note of a `FreeText` `/RD` whose top and bottom differ (brief S1-179 P2,
 /// D8): ISO 32000-2 Table 177 orders it left, top, right, bottom; gs 10.08 reads left, bottom,
@@ -366,6 +378,57 @@ impl Annotation {
         reads: &mut dyn Resolve,
         gs: bool,
     ) -> Result<OwnAppearance, Error> {
+        Ok(self.own_appearance_noted(reads, gs)?.0)
+    }
+
+    /// [`Annotation::own_appearance_read`] with the note given beside the drawing's own:
+    /// [`OWN_NULL_ALPHA`] (brief S1-308 P1, D13).
+    pub fn own_appearance_noted(
+        &self,
+        reads: &mut dyn Resolve,
+        gs: bool,
+    ) -> Result<(OwnAppearance, Option<BorderNote>), Error> {
+        let reader = Reader {
+            value: &self.value,
+            rect: self
+                .rect
+                .map(|rect| [rect.left, rect.bottom, rect.right, rect.top])
+                .unwrap_or_default(),
+            subtype: self.subtype.as_bytes(),
+            halt: Cell::new(None),
+            empty: Cell::new(false),
+            fills: Cell::new(false),
+        };
+        let own = self.own_built(reads, gs, &reader)?;
+        // `Highlight` draws as without the keys, silently, as gs (measure `s308_kinds`).
+        let own = match own {
+            own if self.subtype.as_bytes() == b"Highlight" => own,
+            OwnAppearance::Drawn(drawing) => match reader.looped(reads)? {
+                Some(key) => reader.past_loop(drawing, key),
+                None => OwnAppearance::Drawn(drawing),
+            },
+            // A loop beside a key that ends the drawing is not measured.
+            OwnAppearance::Halted(..) if reader.looped(reads)?.is_some() => OwnAppearance::Other,
+            own => own,
+        };
+        let noted = matches!(own, OwnAppearance::Drawn(_) | OwnAppearance::Halted(..))
+            && reader.fills.get()
+            && reader.null_alpha(reads)?;
+        let note = noted.then_some(BorderNote {
+            code: "pdf.by_standard",
+            text: OWN_NULL_ALPHA,
+        });
+        Ok((own, note))
+    }
+
+    /// The answer of the builders for `reader`, this annotation's, `/CA` and `/ca` that loop read
+    /// as absent.
+    fn own_built(
+        &self,
+        reads: &mut dyn Resolve,
+        gs: bool,
+        reader: &Reader<'_>,
+    ) -> Result<OwnAppearance, Error> {
         let subtype = self.subtype.as_bytes();
         if subtype == b"Link" {
             let styles = if gs { Styles::Gs } else { Styles::Standard };
@@ -405,13 +468,6 @@ impl Annotation {
         {
             return Ok(OwnAppearance::Other);
         }
-        let reader = Reader {
-            value,
-            rect: [rect.left, rect.bottom, rect.right, rect.top],
-            subtype,
-            halt: Cell::new(None),
-            empty: Cell::new(false),
-        };
         let drawing = match subtype {
             b"Square" | b"Circle" => reader.shape(reads, subtype == b"Circle")?,
             b"Polygon" => reader.polygon(reads)?,
@@ -489,6 +545,21 @@ struct Reader<'v> {
     halt: Cell<Option<&'static str>>,
     /// Set by a reader with nothing to draw (P2 E9, E10): [`OwnAppearance::Empty`].
     empty: Cell<bool>,
+    /// Set by a reader whose drawing has a fill under the opacity of `/CA`, `/ca` (brief S1-308
+    /// P1, D13).
+    fills: Cell<bool>,
+}
+
+/// What `/CA`, else `/ca`, says (`docs/research/29` §1.6.3; brief S1-308 P1, D13, D14).
+enum Alpha {
+    /// Neither key, or a null for each: an absent key (ISO 32000-2 7.3.7, 7.3.10).
+    Absent,
+    /// The value; `past_null`: of `/ca`, beside a null `/CA`.
+    Found { value: Value, past_null: bool },
+    /// The key whose reference chain loops: `/ca` wherever it is read, else `/CA`. Beside a `/CA`
+    /// that loops, gs uses no value of `/ca`, but a loop there ends the drawing as it does alone
+    /// (measure `s308k_both`).
+    Loop(&'static [u8]),
 }
 
 /// A content text under construction.
@@ -1146,23 +1217,88 @@ impl Reader<'_> {
         Ok(Some((width, dash)))
     }
 
-    /// `/CA`, else `/ca` (`docs/research/29` §1.6.3): a number in [0, 1]; neither: `Some(None)`;
-    /// any other value: `None`.
-    fn opacity(&self, reads: &mut dyn Resolve) -> Result<Option<Option<f64>>, Error> {
+    /// The one reading of `/CA` and `/ca` (brief S1-308 P1, D13, D14). A broken object that does
+    /// not loop is the error of the read.
+    fn alpha(&self, reads: &mut dyn Resolve) -> Result<Alpha, Error> {
+        let mut past_null = false;
         for key in [b"CA".as_slice(), b"ca"] {
-            match self.key(reads, key)? {
-                Key::Absent => continue,
-                Key::Null => return Ok(None),
-                Key::Found(found) => {
-                    return Ok(found
-                        .object()
-                        .and_then(number)
-                        .filter(|alpha| (0.0..=1.0).contains(alpha))
-                        .map(|alpha| (alpha < 1.0).then_some(alpha)));
+            match self.key(reads, key) {
+                Ok(Key::Absent) => {}
+                Ok(Key::Null) => past_null = true,
+                Ok(Key::Found(value)) => return Ok(Alpha::Found { value, past_null }),
+                Err(error) if !self.key_loops(reads, key)? => return Err(error),
+                Err(_) => {
+                    let fill = self.key_loops(reads, b"ca")?;
+                    return Ok(Alpha::Loop(if fill { b"ca" } else { b"CA" }));
                 }
             }
         }
-        Ok(Some(None))
+        Ok(Alpha::Absent)
+    }
+
+    /// Whether the reference chain of `key` loops; any other broken object does not.
+    fn key_loops(&self, reads: &mut dyn Resolve, key: &[u8]) -> Result<bool, Error> {
+        match (self.key(reads, key), self.value.key(key)) {
+            (Err(error), Some(raw)) if error.kind == ErrorKind::Malformed => reads.loops(&raw),
+            (Err(error), _) if error.kind != ErrorKind::Malformed => Err(error),
+            _ => Ok(false),
+        }
+    }
+
+    /// `/CA`, else `/ca` (`docs/research/29` §1.6.3): a number in [0, 1]; neither, or one that
+    /// loops: `Some(None)`; any other value: `None`.
+    fn opacity(&self, reads: &mut dyn Resolve) -> Result<Option<Option<f64>>, Error> {
+        Ok(match self.alpha(reads)? {
+            Alpha::Absent | Alpha::Loop(_) => Some(None),
+            Alpha::Found { value, .. } => value
+                .object()
+                .and_then(number)
+                .filter(|alpha| (0.0..=1.0).contains(alpha))
+                .map(|alpha| (alpha < 1.0).then_some(alpha)),
+        })
+    }
+
+    /// The key of `/CA`, `/ca` that loops; a broken object that does not is none here.
+    fn looped(&self, reads: &mut dyn Resolve) -> Result<Option<&'static [u8]>, Error> {
+        match self.alpha(reads) {
+            Ok(Alpha::Loop(key)) => Ok(Some(key)),
+            Ok(_) => Ok(None),
+            Err(error) if error.kind == ErrorKind::Malformed => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The finished `drawing` of an annotation whose `key` loops (brief S1-308 P1, D14): what gs
+    /// draws, then its error, a stop under `-dPDFSTOPONERROR`. A `Popup` is not measured.
+    fn past_loop(&self, mut drawing: OwnDrawing, key: &[u8]) -> OwnAppearance {
+        if self.subtype == b"Popup" {
+            return OwnAppearance::Other;
+        }
+        let index = match (key, self.fills.get()) {
+            (b"CA", _) => 9,
+            (_, false) => 10,
+            (_, true) => {
+                // A `Line` is here its line alone ([`Reader::line`]).
+                if self.subtype != b"Line" {
+                    drawing.pieces.clear();
+                }
+                drawing.note = None;
+                11
+            }
+        };
+        OwnAppearance::Halted(drawing, OWN_STOP.get(index).copied().unwrap_or_default())
+    }
+
+    /// Whether gs reads a null `/CA` or `/ca` otherwise than as an absent key ([`OWN_NULL_ALPHA`]):
+    /// `/ca` null alone, or a null `/CA` beside a `/ca` below 1.
+    fn null_alpha(&self, reads: &mut dyn Resolve) -> Result<bool, Error> {
+        Ok(match self.alpha(reads)? {
+            Alpha::Absent => self.value.key(b"CA").is_none() && self.value.key(b"ca").is_some(),
+            Alpha::Found {
+                past_null: true, ..
+            } => matches!(self.opacity(reads)?, Some(Some(_))),
+            Alpha::Found { .. } | Alpha::Loop(_) => false,
+        })
     }
 
     /// The `/Path` of a `PolyLine` or `Ink` (`docs/research/29` §1.6.6): two items at least, the
@@ -1200,9 +1336,13 @@ impl Reader<'_> {
         Ok(Some(items))
     }
 
-    /// Whether `/CA` or `/ca` is present.
-    fn has_opacity(&self) -> bool {
-        self.value.key(b"CA").is_some() || self.value.key(b"ca").is_some()
+    /// Whether `/CA` or `/ca` has a value, a broken object that does not loop included.
+    fn has_opacity(&self, reads: &mut dyn Resolve) -> Result<bool, Error> {
+        match self.alpha(reads) {
+            Ok(alpha) => Ok(matches!(alpha, Alpha::Found { .. })),
+            Err(error) if error.kind == ErrorKind::Malformed => Ok(true),
+            Err(error) => Err(error),
+        }
     }
 
     /// The numbers of the array `key`, an even count of at least 4.
@@ -1255,6 +1395,7 @@ impl Reader<'_> {
         if matches!(fill, Paint::Wrong) {
             return Ok(self.halted(Vec::new(), b"IC"));
         }
+        self.fills.set(matches!(fill, Paint::Set(_)));
         let wrong = matches!(stroke, Paint::Wrong);
         if wrong && w <= 0.0 {
             return Ok(None);
@@ -1363,6 +1504,7 @@ impl Reader<'_> {
         if matches!(fill, Paint::Wrong) {
             return Ok(self.halted(Vec::new(), b"IC"));
         }
+        self.fills.set(matches!(fill, Paint::Set(_)));
         let wrong = matches!(stroke, Paint::Wrong);
         if wrong && w <= 0.0 {
             return Ok(None);
@@ -1532,6 +1674,7 @@ impl Reader<'_> {
         });
         // D8 (`ca_ln_le_t`, `cal_ln_le_t`): on a `Line` each ending fill under the opacity, the
         // strokes at 100 %; a `PolyLine` has no twin that keeps the key (step 7 of the brief).
+        self.fills.set(filled && line);
         let opacity = if filled && line {
             match self.opacity(reads)? {
                 Some(opacity) => opacity,
@@ -1540,9 +1683,13 @@ impl Reader<'_> {
         } else {
             None
         };
-        if self.has_opacity() && (ic_wrong || (filled && !line)) {
+        let looped = self.looped(reads)?;
+        if (ic_wrong || (filled && !line)) && (looped.is_some() || self.has_opacity(reads)?) {
             return Ok(None);
         }
+        // Brief S1-308 P1, D14 (measure `s308_kinds`, `lineend_cn`): `/ca` that loops, the line
+        // without its endings.
+        let endings = endings.filter(|_| !(filled && line && looped == Some(b"ca".as_slice())));
         let split = filled && opacity.is_some();
         // The ending size (`docs/research/29` §1.6.5): `/BS /W`, 1 without `/BS`; `/Border` does
         // not size an ending (`ca_ln_le_t`, `/Border [0 0 3]`).
@@ -1738,7 +1885,7 @@ impl Reader<'_> {
     /// `Underline`, `StrikeOut`, `Squiggly` (`docs/research/29` §1.6.8, §1.6.10).
     fn markup(&self, reads: &mut dyn Resolve, subtype: &[u8]) -> Result<Option<OwnDrawing>, Error> {
         // Brief S1-179 P2, D5: `/RD` is read as absent (`rd_ul`); `/C []`, nothing (`ce_ul`).
-        if self.has_opacity() {
+        if self.has_opacity(reads)? {
             return Ok(None);
         }
         let (color, wrong) = match self.paint(reads, b"C")? {
@@ -1848,9 +1995,9 @@ impl Reader<'_> {
 
     /// `Text` (`docs/research/29` §1.6.11): the Note icon at the top-left corner of `/Rect`,
     /// whatever `/Name` and `/C` (brief S1-171, D2 (a)).
-    fn text(&self, _reads: &mut dyn Resolve) -> Result<Option<OwnDrawing>, Error> {
+    fn text(&self, reads: &mut dyn Resolve) -> Result<Option<OwnDrawing>, Error> {
         // Brief S1-179 P2, D5: `/RD` is read as absent (`rd_tx`).
-        if self.has_opacity() {
+        if self.has_opacity(reads)? {
             return Ok(None);
         }
         let [l, _, _, t] = self.rect;
@@ -1866,25 +2013,22 @@ impl Reader<'_> {
         }))
     }
 
-    /// `Widget` (brief S1-171, D2 (e); `docs/research/29` §1.6.16): the `/MK` border of a widget
-    /// with its own `/T` and `/FT` `/Btn` or `/Sig`, or `/Tx` or `/Ch` without `/Parent` (the
-    /// caller then takes the field `/DA` font); with an own string `/V` also its text (P2 E7,
-    /// `/MK` then optional); `/BS`, `/Border` not read.
+    /// `Widget` (brief S1-171, D2 (e); `docs/research/29` §1.6.16; brief S1-308 P1, D7): the
+    /// `/MK` border of a widget with its own `/FT` and its own `/T` or a `/Parent`, or without
+    /// `/FT` and with a `/Parent` (of a `/Tx` or `/Ch` the caller then takes the field `/DA`
+    /// font); with an own string `/V` of a `/Tx` or `/Ch` also its text (P2 E7, `/MK` then
+    /// optional); `/BS`, `/Border` not read. A value of the `/Parent` chain is the caller's.
     fn widget(&self, reads: &mut dyn Resolve) -> Result<Option<OwnDrawing>, Error> {
         // Brief S1-179 P2, D5: `/RD` is read as absent (`rd_wd`).
-        if self.has_opacity() {
+        if self.has_opacity(reads)? {
             return Ok(None);
         }
-        let present = |reads: &mut dyn Resolve, key: &[u8]| -> Result<bool, Error> {
-            Ok(matches!(read(reads, self.value, key)?, Key::Found(_)))
-        };
+        let parent = self.value.key(b"Parent").is_some();
         let ft = match self.key(reads, b"FT")? {
             Key::Found(ft) => ft,
-            // Brief S1-179 P2, D8 (`wd_kid_t` `eq`, `wd_kid_tx` `ne`): a kid without its own `/FT`
-            // and `/T` draws its `/MK` alone.
-            Key::Absent
-                if self.value.key(b"Parent").is_some() && self.value.key(b"T").is_none() =>
-            {
+            // Briefs S1-179 P2, D8, and S1-308 P1, D7 (measure `s308_wd`): a widget with
+            // `/Parent` and without its own `/FT` draws its `/MK` alone.
+            Key::Absent if parent => {
                 let mk = match self.key(reads, b"MK")? {
                     Key::Found(mk) if mk.stream().is_none() && mk.dict().is_some() => mk,
                     _ => return Ok(None),
@@ -1895,6 +2039,7 @@ impl Reader<'_> {
                     subtype: self.subtype,
                     halt: Cell::new(None),
                     empty: Cell::new(false),
+                    fills: Cell::new(false),
                 };
                 return reader.mk(reads, self);
             }
@@ -1905,12 +2050,7 @@ impl Reader<'_> {
             Some(b"Tx" | b"Ch") => true,
             _ => return Ok(None),
         };
-        let parent = self.value.key(b"Parent").is_some();
-        let own_t = present(reads, b"T")?;
-        // Brief S1-179 P2, D8 (`wd_kid_ft_tx` `eq`, `wd_kid_ft_t` `ne`): a field kid without its
-        // own `/T`, with its own `/V`, draws its `/MK` and the text of its own `/V` and `/DA`.
-        let kid = field && parent && !own_t && self.value.key(b"V").is_some();
-        if (!own_t || (field && parent)) && !kid {
+        if !parent && !matches!(read(reads, self.value, b"T")?, Key::Found(_)) {
             return Ok(None);
         }
         let value = match self.key(reads, b"V")? {
@@ -1938,6 +2078,7 @@ impl Reader<'_> {
             subtype: self.subtype,
             halt: Cell::new(None),
             empty: Cell::new(false),
+            fills: Cell::new(false),
         };
         let Some(mut drawing) = reader.mk(reads, self)? else {
             return Ok(None);

@@ -6,7 +6,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 /// The data schema number: it grows with any change to the schema (R13).
-pub const SCHEMA: u32 = 15;
+pub const SCHEMA: u32 = 16;
 
 /// A page group: pairs `[first, last]` in ascending order, numbers from 1.
 pub type Pages = Vec<[u32; 2]>;
@@ -86,6 +86,24 @@ pub struct Data {
     /// The Form XObjects the pages paint, with each placement (`Request::forms`); `null` when
     /// not asked.
     pub forms: Option<Vec<FormData>>,
+    /// The features of the pages where optional content hides something, with every optional
+    /// content shown (`Request::features_shown`), by first page; `null` when not asked. A page
+    /// that hides nothing has no entry: `features` of its entry in `pages` is the full list. A
+    /// page with `error` has no entry either: its features are not known.
+    pub features_shown: Option<Vec<ShownFeatures>>,
+}
+
+/// The features of a page, or of pages with equal ones, with every optional content shown (ISO
+/// 32000-2 §8.11.3).
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ShownFeatures {
+    /// The page numbers.
+    pub pages: Pages,
+    /// The interpreter census features of all content of the page, printed and hidden, in the
+    /// order of `features` in `pages`. `null` when the run that gives them failed or was not
+    /// made: a note says why.
+    pub features: Option<Vec<String>>,
 }
 
 /// A Form XObject the pages paint (ISO 32000-2 §8.10).
@@ -143,13 +161,22 @@ pub struct FormParent {
 pub struct FormOc {
     /// The dictionary's object, `[number, generation]`; `null` for a direct one.
     pub object: Option<[u32; 2]>,
-    /// A membership dictionary (`/Type /OCMD`); `false`: a group.
+    /// A membership dictionary (`/Type /OCMD`, direct or by reference); `false`: a group.
     pub membership: bool,
     /// The layers it names, as indexes into `layers`, ascending: a group itself; a membership
-    /// dictionary the groups of its `/OCGs`, whatever its `/P`. A group outside the catalog's
-    /// `/OCGs` (§8.11.4.2: every group "shall be included") is no layer and is not named: such
-    /// a group's own entry has `[]`.
+    /// dictionary the groups of its visibility expression (§8.11.2.2), without one those of its
+    /// `/OCGs`, whatever its `/P`. A group outside the catalog's `/OCGs` (§8.11.4.2: every group
+    /// "shall be included") is no layer and is not named: such a group's own entry has `[]`.
     pub layers: Vec<usize>,
+    /// Content under this entry prints, as the engine draws the page: a group by its state for
+    /// print, a membership dictionary by its visibility expression, without one by its `/OCGs`
+    /// and `/P` (§8.11.2.2). A placement prints when every entry of its `oc` does (§8.11.2.1).
+    /// `null` when it could not be read.
+    pub printed: Option<bool>,
+    /// The membership dictionary has a `/VE` (Table 97) other than null; a reference to null or to
+    /// a missing object counts as no key (§7.3.10). `layers` and `printed` follow it when it is a
+    /// visibility expression (§8.11.2.2); one that is not is passed over for `/OCGs` and `/P`.
+    pub expression: bool,
 }
 
 /// The inks painted under one set of layers.
@@ -209,7 +236,8 @@ pub struct MetadataData {
 pub struct FileData {
     /// The length of the source bytes.
     pub bytes: u64,
-    /// SHA-256 of the source bytes, lower-case hex.
+    /// SHA-256 of the source bytes, lower-case hex; the value of
+    /// `Request::file_sha256`, unchecked, when the host gives one.
     pub sha256: String,
     /// The header version, `"1.7"`.
     pub header: String,

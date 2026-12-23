@@ -80,7 +80,9 @@ impl Default for Options {
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Limits {
-    /// The limits of the content interpreter, as `ifpdf_render::Options::content`.
+    /// The limits of the content interpreter, as `ifpdf_render::Options::content`. Its `items`
+    /// bounds the elements of the optional content dictionaries the walk reads too, in a count of
+    /// its own.
     pub content: ifpdf_content::Limits,
     /// The painted objects of a page, 2^22.
     pub objects: u32,
@@ -259,7 +261,9 @@ pub enum OcEntry {
     /// An optional content group: its object (`[0, 0]` for a direct dictionary) and `/Name`.
     Group { object: [u32; 2], name: String },
     /// An optional content membership dictionary: its object (`None` for a direct one) and the
-    /// groups of its `/OCGs`.
+    /// groups of its visibility expression (8.11.2.2), without one those of its `/OCGs`, as
+    /// [`ifpdf_model::Layers::members`] names them (`[0, 0]` and an empty name for a direct
+    /// dictionary).
     Membership {
         object: Option<[u32; 2]>,
         groups: Vec<([u32; 2], String)>,

@@ -3,9 +3,9 @@
 //! A repair is what the engine does with an operator, an operand, an entry or data that violates
 //! the standard: it skips it or replaces it, and the object is painted otherwise than the file
 //! asks. The object is one of the omissions' ([`crate::Omitted`]); one left out whole is there and
-//! not here. A value read by another rule with nothing skipped, a valid file drawn with a
-//! substitute, and a repair of the file, of the page or of an ink are not records. The public
-//! guide is `docs/guide/repaired.md`.
+//! not here. A value read by another rule with nothing skipped (a shading's `/SM` outside 0 to 1
+//! too), a valid file drawn with a substitute, and a repair of the file, of the page or of an ink
+//! are not records. The public guide is `docs/guide/repaired.md`.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -188,7 +188,8 @@ pub const REPAIR_REASONS: &[(&str, &str)] = &[
     ),
     (
         "shading",
-        "The shading's data or function is broken and was drawn as far as it goes.",
+        "The shading's data or function is broken and was drawn as far as it goes, or a value of \
+         its dictionary has a wrong length and was read another way.",
     ),
     (
         "annotation",

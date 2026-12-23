@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use ifpdf_model::{Document, Layers, ObjId, Object, Value, Warning};
+use ifpdf_model::{Document, ErrorKind, Layers, ObjId, Object, OcKind, Value, Warning};
 
 use crate::{Error, OcEntry};
 
@@ -58,6 +58,48 @@ struct Memo {
     found: Found,
 }
 
+/// The elements of the `/OCGs` and `/VE` arrays the walk reads through the model, under
+/// `Limits::content.items` as the interpreter's own reading is, in a count of its own (S1-315 D8).
+struct Items {
+    used: usize,
+    limit: usize,
+    /// The refusal of the count, kept beside the call: the model hands back an error of its own,
+    /// whose code would be `pdf.limit`.
+    refused: Option<Error>,
+}
+
+impl Items {
+    /// `count` elements about to be read.
+    fn spend(&mut self, count: usize) -> Result<(), ifpdf_model::Error> {
+        let need = self.used.saturating_add(count);
+        if need > self.limit {
+            let what = String::from("elements of the optional content dictionaries");
+            let refusal = ifpdf_model::Error {
+                kind: ErrorKind::Limit,
+                message: what.clone(),
+                object: None,
+                offset: None,
+            };
+            self.refused = Some(Error::Limit {
+                what,
+                need: need as u64,
+                limit: self.limit as u64,
+            });
+            return Err(refusal);
+        }
+        self.used = need;
+        Ok(())
+    }
+
+    /// The answer of a metered call: a refusal of this count goes first.
+    fn answer<T>(&mut self, read: Result<T, ifpdf_model::Error>) -> Result<T, Error> {
+        match self.refused.take() {
+            Some(refused) => Err(refused),
+            None => Ok(read?),
+        }
+    }
+}
+
 /// The marked-content state of the walk and the interned lists.
 pub(crate) struct Oc<'d> {
     doc: &'d Document,
@@ -76,6 +118,7 @@ pub(crate) struct Oc<'d> {
     memo: Option<Memo>,
     /// `Limits::points`: the interned entries alone may not pass it.
     limit: u64,
+    items: Items,
     pub(crate) warnings: Vec<Warning>,
     /// Interned entries, counted in `Limits::points`.
     pub(crate) points: u64,
@@ -112,7 +155,8 @@ fn text(bytes: &[u8]) -> String {
 }
 
 impl<'d> Oc<'d> {
-    pub(crate) fn new(doc: &'d Document, layers: Layers<'d>, limit: u64) -> Oc<'d> {
+    /// `limit` is `Limits::points`, `items` is `Limits::content.items`.
+    pub(crate) fn new(doc: &'d Document, layers: Layers<'d>, limit: u64, items: usize) -> Oc<'d> {
         Oc {
             doc,
             layers,
@@ -124,6 +168,11 @@ impl<'d> Oc<'d> {
             found: HashMap::new(),
             memo: None,
             limit,
+            items: Items {
+                used: 0,
+                limit: items,
+                refused: None,
+            },
             warnings: Vec::new(),
             points: 0,
         }
@@ -203,20 +252,25 @@ impl<'d> Oc<'d> {
             Some(id) => Object::Ref(id),
             None => value.object().cloned().unwrap_or(Object::Null),
         };
-        let read = self.layers.visible(&raw)?;
+        let items = &mut self.items;
+        let read = self
+            .layers
+            .visible_metered(&raw, &mut |count| items.spend(count));
+        let read = items.answer(read)?;
         for warning in read.warnings {
             if !self.warnings.contains(&warning) {
                 self.warnings.push(warning);
             }
         }
-        let ocmd = dict.get(b"Type").and_then(Object::as_name) == Some(b"OCMD".as_slice());
+        let ocmd = read.value.kind == Some(OcKind::Membership);
         let id_of = |id: ObjId| [id.num, u32::from(id.r#gen)];
-        let groups = match dict.get(b"OCGs") {
-            Some(Object::Ref(id)) if ocmd => vec![*id],
-            Some(Object::Array(items)) if ocmd => {
-                items.iter().filter_map(Object::as_ref_id).collect()
-            }
-            _ => Vec::new(),
+        let groups = if ocmd {
+            let named = self
+                .layers
+                .members_metered(&raw, &mut |count| items.spend(count));
+            items.answer(named)?
+        } else {
+            Vec::new()
         };
         let weight = 1 + groups.len() as u64;
         self.charge(weight)?;
@@ -236,7 +290,7 @@ impl<'d> Oc<'d> {
             }
         };
         let at = u32::try_from(self.entries.len()).unwrap_or(u32::MAX);
-        self.entries.push((entry, read.value, weight));
+        self.entries.push((entry, read.value.visible, weight));
         self.keys.insert(key, at);
         Ok(Some(at))
     }

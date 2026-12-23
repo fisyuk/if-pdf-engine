@@ -560,3 +560,59 @@ fn counting_passes_drop_nothing() {
     // The run itself paints nothing under the three keys.
     assert_eq!(paints(&trace(&page, all)).len(), 0);
 }
+
+/// S1-305: `/Interpolate true` of an image's own `/SMask` is a feature of its own, apart from the
+/// key of the image; a mask that is not read under `opaque` announces nothing.
+#[test]
+fn interpolated_soft_mask_is_a_feature() {
+    let page = |image: &str, mask: &str| {
+        let key = |on: &str| {
+            format!(
+                "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 {on}"
+            )
+        };
+        Page::new(
+            b"q 10 0 0 10 40 40 cm /Im0 Do Q",
+            b"<< /XObject << /Im0 7 0 R >> >>",
+        )
+        .obj(
+            7,
+            &stream(key(&format!("/SMask 10 0 R {image}")).as_bytes(), b"\x80"),
+        )
+        .obj(10, &stream(key(mask).as_bytes(), b"\x80"))
+        .obj(11, b"true")
+        .obj(12, b"13 0 R")
+        .obj(13, b"12 0 R")
+    };
+    let seen = |page: &Page, force: Force| {
+        let features = counted(page, force).features;
+        [
+            Feature::ImageSoftMask,
+            Feature::ImageInterpolate,
+            Feature::ImageSmaskInterpolate,
+        ]
+        .map(|feature| features.contains(&feature))
+    };
+    let none = Force::default();
+    assert_eq!(seen(&page("", ""), none), [true, false, false]);
+    assert_eq!(
+        seen(&page("/Interpolate true", ""), none),
+        [true, true, false]
+    );
+    assert_eq!(
+        seen(&page("", "/Interpolate false"), none),
+        [true, false, false]
+    );
+    assert_eq!(
+        seen(&page("", "/Interpolate true"), none),
+        [true, false, true]
+    );
+    // A reference is not followed, as in the render: neither a sound one nor a loop.
+    for mask in ["/Interpolate 11 0 R", "/Interpolate 12 0 R"] {
+        assert_eq!(seen(&page("", mask), none), [true, false, false], "{mask}");
+    }
+    assert_eq!(
+        seen(&page("", "/Interpolate true"), OPAQUE),
+        [false, false, false]
+    );
+}

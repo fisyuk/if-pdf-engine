@@ -134,8 +134,8 @@ fn inline_image_by_components() {
     let scan = scanned(&Page::new(content, b"<< >>"));
     assert!(scan.unknown.is_empty() && !scan.broken, "{scan:?}");
     assert!(scan.touches);
-    // Without `EI` up to the end: cut off.
-    let scan = scanned(&Page::new(b"BI /W 1 /H 1 /CS /G /BPC 8 ID abc", b"<< >>"));
+    // Without `EI` and with nothing but white-space after the data: cut off.
+    let scan = scanned(&Page::new(b"BI /W 1 /H 1 /CS /G /BPC 8 ID a\n", b"<< >>"));
     assert!(scan.broken);
 }
 
@@ -249,29 +249,63 @@ fn inline_length_matches_the_interpreter() {
     }
 }
 
-/// Rule I (brief S1-96 P2): an unfiltered inline image whose first `EI` comes before its W·H
-/// bytes (12 here) is read past that `EI`; the scanner resumes where the interpreter resumes, so
-/// the name and the operator inside the image bytes are neither a resource use nor an operator for
-/// either, and the operator after them is unknown to both.
+/// An unfiltered inline image of 12 W·H bytes whose `EI` is not at them (rule I of S1-96 P2, rows of
+/// S1-309-P2): the scanner resumes where the interpreter resumes, so the name and the operator
+/// inside the image bytes are neither a resource use nor an operator for either, and what follows
+/// is content for both. Where `EI` is glued to an operator the interpreter goes on and the scanner
+/// refuses the edit: under the gs reading the span of the image takes in that operator.
 #[test]
 fn inline_read_past_ei_resumes_with_the_interpreter() {
-    let content = b"BI /W 2 /H 1 /CS /RGB /BPC 16 ID a EI /A gs y z";
-    let page = Page::new(content, b"<< >>");
-    let scan = scanned(&page);
-    let (outcome, _) = run(&page.bytes());
-    let said = |text: &str| {
-        outcome
-            .warnings
-            .iter()
-            .chain(&outcome.repairs)
-            .any(|warning| warning.text.contains(text))
-    };
-    assert!(said("W·H bytes taken past EI"));
-    assert!(said("unknown operator z") && !said("unknown operator y"));
-    assert!(names(&scan).is_empty(), "{:?}", names(&scan));
-    let at = content.len() as u64 - 1;
-    let unknown: Vec<u64> = scan.unknown.iter().map(|span| span.from.offset).collect();
-    assert_eq!(unknown, [at]);
+    let cases: [(&str, &str, &str, bool); 4] = [
+        // The first `EI` before the W·H bytes, after them, after a `BI`, glued to `Q`.
+        ("a EI /A gs x z", "W·H bytes taken past EI", "z", false),
+        (
+            "abc /A gs kl /A gs x EI z",
+            "8 bytes after its W·H bytes skipped",
+            "z",
+            false,
+        ),
+        (
+            "abc /A gs kl x BI /W 1 /H 1 /CS /G /BPC 8 ID c EI z",
+            "content read on after its W·H bytes",
+            "xz",
+            false,
+        ),
+        (
+            "abc /A gs klEIQ z",
+            "content read on after its W·H bytes",
+            "z",
+            true,
+        ),
+    ];
+    for (data, note, expected, broken) in cases {
+        let content = format!("BI /W 2 /H 1 /CS /RGB /BPC 16 ID {data}");
+        let page = Page::new(content.as_bytes(), b"<< >>");
+        let scan = scanned(&page);
+        let (outcome, _) = run(&page.bytes());
+        let said = |text: &str| {
+            let mut notes = outcome.warnings.iter().chain(&outcome.repairs);
+            notes.any(|warning| warning.text.contains(text))
+        };
+        assert!(said(note), "{data}: {:?}", outcome.repairs);
+        let unknown = |name: &char| said(&format!("unknown operator {name}"));
+        assert_eq!(
+            ['x', 'z'].iter().filter(|n| unknown(n)).collect::<String>(),
+            expected,
+            "{data}: interpreter"
+        );
+        assert_eq!(scan.broken, broken, "{data}");
+        if !broken {
+            assert!(names(&scan).is_empty(), "{data}: {:?}", names(&scan));
+            let bytes = content.as_bytes();
+            let at = |span: &ifpdf_content::Span| char::from(bytes[span.from.offset as usize]);
+            assert_eq!(
+                scan.unknown.iter().map(at).collect::<String>(),
+                expected,
+                "{data}: scanner"
+            );
+        }
+    }
 }
 
 /// The end of a stream in a comment without a line end (§7.2.3): `Scan::comment`; a comment closed

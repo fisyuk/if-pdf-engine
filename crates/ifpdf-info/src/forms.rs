@@ -7,13 +7,14 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use ifpdf_content::OcValue;
-use ifpdf_model::{Document, ObjId, Object};
+use ifpdf_model::{Chain, Dict, Document, Error, ErrorKind, Layers, ObjId, Object};
 
 use crate::data::{FormData, FormOc, FormParent, FormPlacement};
 
 /// The most items `Data::forms` costs (D5): per page, form regions recorded plus placements
 /// visited; per call, placements listed and reads of the layers of optional content; each with 1 +
-/// its optional content entries and the layers they name.
+/// its optional content entries and the layers they name. The elements of the `/OCGs` and `/VE`
+/// arrays read for them are bounded by the same number in a count of their own.
 pub const FORM_ITEMS: usize = 1 << 20;
 
 /// A region kind of the census stack.
@@ -95,14 +96,27 @@ struct Visit {
     parent: Option<(ObjId, usize)>,
 }
 
+/// What an optional content value says, read once per indirect object.
+#[derive(Clone, Default)]
+struct Entry {
+    layers: Vec<usize>,
+    printed: Option<bool>,
+    expression: bool,
+}
+
 /// The forms of a call.
-pub struct Forms {
+pub struct Forms<'a> {
+    /// The layers as the first run reads them, in a reading of their own: clones of the call's
+    /// share its memory of intents, so a verdict would take the note on a group's `/Intent` from
+    /// the run that meets the group later (brief S1-313, D3).
+    verdicts: &'a Layers<'a>,
     bound: usize,
     /// The layer index of each group of `layers` (the first index for a repeat).
     index: BTreeMap<ObjId, usize>,
-    /// The layers of each indirect optional content value read.
-    read: BTreeMap<ObjId, Vec<usize>>,
+    /// Each indirect optional content value read.
+    read: BTreeMap<ObjId, Entry>,
     read_failed: bool,
+    verdict_failed: bool,
     page: u32,
     stack: Vec<Frame>,
     /// The marked content levels of the run: an entry, or `None` for a neutral one.
@@ -117,6 +131,8 @@ pub struct Forms {
     page_said: bool,
     call_items: usize,
     call_limited: bool,
+    /// The elements of the arrays read for the entries of the call (brief S1-315, D8).
+    walked: usize,
     /// The `/BBox` and `/PieceInfo` flag of each form, from its first record.
     info: BTreeMap<ObjId, ([f64; 4], bool)>,
     listed: BTreeMap<ObjId, FormData>,
@@ -157,21 +173,78 @@ fn inverse(m: &[f64; 6]) -> Option<[f64; 6]> {
     (det != 0.0 && inverse.iter().all(|value| value.is_finite())).then_some(inverse)
 }
 
+/// Charges `items` elements about to be read to `walked`; past `bound`, `limited` and a refusal
+/// that the caller drops: its note is that of the call's bound.
+fn walk(walked: &mut usize, bound: usize, items: usize, limited: &mut bool) -> Result<(), Error> {
+    let need = walked.saturating_add(items);
+    if need > bound {
+        *limited = true;
+        return Err(Error {
+            kind: ErrorKind::Limit,
+            message: format!("more than {bound} elements of optional content"),
+            object: None,
+            offset: None,
+        });
+    }
+    *walked = need;
+    Ok(())
+}
+
+/// The object of `oc` for a note.
+fn named(oc: &OcValue<'_>) -> String {
+    oc.object.map_or_else(
+        || "a direct dictionary".to_string(),
+        |id| format!("{} {}", id.num, id.r#gen),
+    )
+}
+
+/// The membership dictionary `oc` has a `/VE` other than null (ISO 32000-2 Table 97; §7.3.7,
+/// §7.3.10); one that cannot be read counts as one. `false` for a group.
+fn expression(doc: &Document, oc: &OcValue<'_>) -> bool {
+    if !oc.membership {
+        return false;
+    }
+    let has = |dict: &Dict| match dict.get(b"VE") {
+        None | Some(Object::Null) => false,
+        Some(Object::Ref(id)) => match doc.follow(*id) {
+            Ok(Chain::End(end)) => match doc.value(end) {
+                Ok(Some(value)) => !matches!(value.object(), Some(Object::Null)),
+                Ok(None) => false,
+                Err(_) => true,
+            },
+            Ok(Chain::Loop(_)) | Err(_) => true,
+        },
+        Some(_) => true,
+    };
+    match (oc.raw, oc.object) {
+        (Object::Dict(dict), _) => has(dict),
+        (_, Some(id)) => doc.value(id).is_ok_and(|value| {
+            value
+                .as_ref()
+                .and_then(|value| value.dict())
+                .is_some_and(has)
+        }),
+        _ => false,
+    }
+}
+
 const IDENTITY: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 
-impl Forms {
+impl<'a> Forms<'a> {
     /// The forms of a call whose `layers` are the groups `groups`, in order, under the bound
-    /// `bound` ([`FORM_ITEMS`] in production).
-    pub fn new(groups: &[ObjId], bound: usize) -> Forms {
+    /// `bound` ([`FORM_ITEMS`] in production); `verdicts` gives what prints.
+    pub fn new(groups: &[ObjId], verdicts: &'a Layers<'a>, bound: usize) -> Forms<'a> {
         let mut index = BTreeMap::new();
         for (at, group) in groups.iter().enumerate() {
             index.entry(*group).or_insert(at);
         }
         Forms {
+            verdicts,
             bound,
             index,
             read: BTreeMap::new(),
             read_failed: false,
+            verdict_failed: false,
             page: 0,
             stack: Vec::new(),
             marks: Vec::new(),
@@ -182,6 +255,7 @@ impl Forms {
             page_said: false,
             call_items: 0,
             call_limited: false,
+            walked: 0,
             info: BTreeMap::new(),
             listed: BTreeMap::new(),
             notes: Vec::new(),
@@ -512,34 +586,47 @@ impl Forms {
     }
 
     /// The entry of an `/OC` value the run evaluated (D3): the layers it names, as indexes into
-    /// `layers`. `Layers::members` names the same groups whatever the states, so the reading
-    /// without `/OCProperties` serves.
+    /// `layers`, and whether content under it prints.
     pub fn entry(&mut self, doc: &Document, oc: &OcValue<'_>) -> FormOc {
         let object = oc.object.map(|id| [id.num, u32::from(id.r#gen)]);
         let indirect = oc.object.filter(|_| matches!(oc.raw, Object::Ref(_)));
-        let layers = match indirect.and_then(|id| self.read.get(&id)) {
-            Some(layers) => layers.clone(),
+        let entry = match indirect.and_then(|id| self.read.get(&id)) {
+            Some(entry) => entry.clone(),
             None => {
-                let layers = self.members(doc, oc);
-                if let (Some(id), Some(layers)) = (indirect, &layers) {
-                    self.read.insert(id, layers.clone());
+                let entry = self.members(doc, oc);
+                if let (Some(id), Some(entry)) = (indirect, &entry) {
+                    self.read.insert(id, entry.clone());
                 }
-                layers.unwrap_or_default()
+                entry.unwrap_or_default()
             }
         };
         FormOc {
             object,
             membership: oc.membership,
-            layers,
+            layers: entry.layers,
+            printed: entry.printed,
+            expression: entry.expression,
         }
     }
 
-    /// A read of the layers `oc` names, charged to the call; `None`: past the bound.
-    fn members(&mut self, doc: &Document, oc: &OcValue<'_>) -> Option<Vec<usize>> {
+    /// A read of what `oc` says, charged to the call; `None`: past the bound. `Layers::members`
+    /// names the same groups whatever the states, so the reading without `/OCProperties` serves
+    /// for the layers.
+    fn members(&mut self, doc: &Document, oc: &OcValue<'_>) -> Option<Entry> {
         if !self.charge(1) {
             return None;
         }
-        match doc.layers_ignored().members(oc.raw) {
+        let bound = self.bound;
+        let walked = &mut self.walked;
+        let mut limited = false;
+        let read = doc.layers_ignored().members_metered(oc.raw, &mut |items| {
+            walk(walked, bound, items, &mut limited)
+        });
+        if limited {
+            self.call_limited = true;
+            return None;
+        }
+        match read {
             Ok(groups) => {
                 if !self.charge(groups.len()) {
                     return None;
@@ -550,25 +637,62 @@ impl Forms {
                     .collect();
                 layers.sort_unstable();
                 layers.dedup();
-                Some(layers)
+                let printed = self.printed(oc)?;
+                Some(Entry {
+                    layers,
+                    printed,
+                    expression: expression(doc, oc),
+                })
             }
             Err(error) => {
                 if !self.read_failed {
                     self.read_failed = true;
-                    let object = oc.object.map_or_else(
-                        || "a direct dictionary".to_string(),
-                        |id| format!("{} {}", id.num, id.r#gen),
-                    );
                     self.notes.push((
                         error.code(),
                         format!(
-                            "forms: the layers of optional content {object} are not read: {error}"
+                            "forms: the layers of optional content {} are not read: {error}",
+                            named(oc)
                         ),
                     ));
                 }
-                Some(Vec::new())
+                Some(Entry {
+                    expression: expression(doc, oc),
+                    ..Entry::default()
+                })
             }
         }
+    }
+
+    /// Content under `oc` prints, as the engine draws the page (brief S1-313, D3); `Some(None)`
+    /// when that is not read, with one note per call; `None`: past the bound. The warnings of the
+    /// evaluation are dropped: the first run gives those of what prints.
+    fn printed(&mut self, oc: &OcValue<'_>) -> Option<Option<bool>> {
+        let bound = self.bound;
+        let walked = &mut self.walked;
+        let mut limited = false;
+        let read = self.verdicts.visible_metered(oc.raw, &mut |items| {
+            walk(walked, bound, items, &mut limited)
+        });
+        if limited {
+            self.call_limited = true;
+            return None;
+        }
+        Some(match read {
+            Ok(read) => Some(read.value.visible),
+            Err(error) => {
+                if !self.verdict_failed {
+                    self.verdict_failed = true;
+                    self.notes.push((
+                        error.code(),
+                        format!(
+                            "forms: whether optional content {} prints is not read: {error}",
+                            named(oc)
+                        ),
+                    ));
+                }
+                None
+            }
+        })
     }
 
     /// The `info.limit` note of the call, once, if a placement or a read was past the bound.
@@ -607,7 +731,9 @@ mod tests {
     /// T3 of brief S1-261: recording is charged to the per-page bound.
     #[test]
     fn recording_is_bounded() {
-        let mut forms = Forms::new(&[], 8);
+        let doc = crate::pages::tests::file(&[]);
+        let verdicts = doc.layers_absent();
+        let mut forms = Forms::new(&[], &verdicts, 8);
         forms.start_page(1);
         forms.enter(Kind::Page);
         for _ in 0..9 {
@@ -627,8 +753,12 @@ mod tests {
             object: Some([20, 0]),
             membership: false,
             layers: vec![0],
+            printed: Some(true),
+            expression: false,
         };
-        let mut forms = Forms::new(&[ObjId::new(20, 0)], FORM_ITEMS);
+        let doc = crate::pages::tests::file(&[]);
+        let verdicts = doc.layers_absent();
+        let mut forms = Forms::new(&[ObjId::new(20, 0)], &verdicts, FORM_ITEMS);
         forms.start_page(1);
         forms.enter(Kind::Page);
         forms.mark(Some(open.clone()));
@@ -651,5 +781,72 @@ mod tests {
         let placements = &listed[0].placements;
         assert_eq!(placements.len(), 1, "page 2: the second run's root");
         assert!(placements.iter().all(|placed| placed.oc.is_empty()));
+    }
+    /// The entries of the marked content of a run.
+    struct Marks<'f, 'd> {
+        forms: Forms<'f>,
+        doc: &'d Document,
+        entries: Vec<FormOc>,
+    }
+
+    impl ifpdf_content::Sink for Marks<'_, '_> {
+        fn omitted(&mut self, _: ifpdf_content::Omitted) {}
+
+        fn oc_mark(&mut self, oc: Option<OcValue<'_>>) {
+            self.entries
+                .extend(oc.map(|oc| self.forms.entry(self.doc, &oc)));
+        }
+    }
+
+    /// T12 of brief S1-315: the arrays read for an entry are charged, twice an entry (its groups,
+    /// its answer), whatever they leave: the second OCMD on the shared array is not read.
+    #[test]
+    fn walked_arrays_are_bounded() {
+        let ocmd = b"<</Type /OCMD /OCGs 12 0 R>>".to_vec();
+        let content = "/OC /A BDC EMC /OC /B BDC EMC";
+        let doc = crate::pages::tests::file(&[
+            (
+                3,
+                b"<</Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Contents 4 0 R \
+                  /Resources <</Properties <</A 10 0 R /B 11 0 R>>>>>>"
+                    .to_vec(),
+            ),
+            (
+                4,
+                format!(
+                    "<</Length {}>>\nstream\n{content}\nendstream",
+                    content.len()
+                )
+                .into_bytes(),
+            ),
+            (10, ocmd.clone()),
+            (11, ocmd),
+            (12, format!("[{}]", "20 0 R ".repeat(1_000)).into_bytes()),
+            (20, b"<</Type /OCG /Name (L)>>".to_vec()),
+        ]);
+        let verdicts = doc.layers_ignored();
+        let mut marks = Marks {
+            forms: Forms::new(&[ObjId::new(20, 0)], &verdicts, 3_000),
+            doc: &doc,
+            entries: Vec::new(),
+        };
+        let page = doc.page(1).expect("page 1").expect("the page");
+        let mut interpreter =
+            ifpdf_content::Interpreter::new(&doc, ifpdf_content::Options::default())
+                .expect("interpreter")
+                .value;
+        interpreter.set_census_forms(true);
+        interpreter
+            .census_measured(&page, &mut marks)
+            .0
+            .expect("run");
+        let read: Vec<_> = marks
+            .entries
+            .iter()
+            .map(|entry| (&entry.layers[..], entry.printed))
+            .collect();
+        assert_eq!(read, [(&[0][..], Some(true)), (&[][..], None)]);
+        let note = marks.forms.note().expect("the note of the call");
+        assert!(note.contains("more than 3000 items"), "{note}");
     }
 }

@@ -28,9 +28,11 @@ instead: the error or warning code it reports. Every code is described in
   `ifpdf info input.pdf` prints them as JSON (`ifpdf-info`); a report over a limit stops with
   `info.limit`. On request, the raw catalog, XMP, output-intent and `/PieceInfo` trees, and
   the halftones in effect per page with the inks and boxes painted under them, and the inks
-  painted under each set of layers, by page, and the Form XObjects each page paints with their
-  boxes, their placements and the optional content at each, with the raw `/PieceInfo` tree of
-  a form (library calls `info_request` and `form_piece_info`). Through the API,
+  painted under each set of layers, by page, the features of pages where optional content hides
+  something with all of it shown, and the Form XObjects each page paints with their
+  boxes, their placements, the optional content at each and whether it prints, with the raw
+  `/PieceInfo` tree of a form (library calls `info_request` and `form_piece_info`). Through the
+  API,
   the gathering stops on the cancel flag with `info.cancelled`.
 - The text of a page as a list, without rendering (`ifpdf-text`, library call `page_text`):
   for each text show its font and the substitute drawn instead, the effective size in points,
@@ -223,8 +225,9 @@ Every raster device of the command line draws pages with this renderer
   - keeping, removing or stamping annotations into the page content (`ifpdf-content`);
     on `pdfwrite`, `-dPreserveAnnots`, `-dShowAnnots`, `-dPrinted` and `-dShowAcroForm`
     choose them as Ghostscript does: an annotation outside the kept set is stamped into
-    the content when it is printable and removed otherwise; a printable `Link` without an
-    appearance is stamped as the solid or dashed border the render draws;
+    the content when it is printable and removed otherwise; a printable annotation without an
+    appearance is stamped as the render draws it (a `Link` as its border, for example), and
+    one whose drawing the render does not know whole is refused (`annots.own_view`);
   - embedding fonts that are not embedded, simple and CID fonts (`ifpdf-font`); on the
     command line `-dEmbedAllFonts` and `-dEmbedSubstituteFonts`;
   - text to outlines (`ifpdf-text-paths`); on the command line `-dNoOutputFonts` on

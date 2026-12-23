@@ -2975,7 +2975,8 @@ mod tests {
     /// rules of normal operation ([`Rules::ENGINE`]) or gs mode without the §16.4 rule — SoftLight
     /// 16 bits per the standard with a count (diff review of landing 1 of S1-49, M4).
     fn scene<D: Depth>(seed: u64, place: Where, fast: bool) -> Scene<D> {
-        let (planes, _, w) = scene_on::<D>(seed, place, fast, Rect::new(0, 0, 9, 5), None);
+        let page = Rect::new(0, 0, 9, 5);
+        let (planes, _, w) = scene_on::<D>(seed, place, fast, page, None, false);
         (planes, w.gs_differs, w.luminosity_differs)
     }
 
@@ -3000,13 +3001,15 @@ mod tests {
 
     /// Scene [`scene`] on the page buffer `page` (the whole 9 × 5 page or a band of its rows);
     /// `base` — the page's decision about the first event of the base buffer (a band — before the
-    /// marks). The result is the planes, the decision about the first event, the work.
+    /// marks); `apart` — a mark with an ink per pixel handed over as a mark per pixel. The result is
+    /// the planes, the decision about the first event, the work.
     fn scene_on<D: Depth>(
         seed: u64,
         place: Where,
         fast: bool,
         page: Rect,
         base: Option<bool>,
+        apart: bool,
     ) -> (Vec<Vec<D::S>>, Option<bool>, Work) {
         let mut rng = Lcg(seed);
         let mut rules = Rules::GS;
@@ -3078,6 +3081,14 @@ mod tests {
                 mode: MODES[rng.below(17) as usize],
                 overprint,
             };
+            if apart && row {
+                for (x, pixel) in (x0..x1).zip(ink.chunks_exact(n)) {
+                    let ink = Ink::Const(pixel);
+                    st.mark(y, x, x + 1, &Source { ink, ..src }, w)
+                        .expect("pixel");
+                }
+                return;
+            }
             st.mark(y, x0, x1, &src, w).expect("mark");
         };
         // 'After mask' on some levels (T4 of brief S1-286 P1): the 16-bit exclusions of the span
@@ -3223,7 +3234,7 @@ mod tests {
     fn bands_join_to_page() {
         fn check<D: Depth>(seed: u64, place: Where, fast: bool) {
             let (whole, by_mark, work) =
-                scene_on::<D>(seed, place, fast, Rect::new(0, 0, 9, 5), None);
+                scene_on::<D>(seed, place, fast, Rect::new(0, 0, 9, 5), None, false);
             for height in [1u32, 2, 3] {
                 let mut planes: Vec<Vec<D::S>> = vec![Vec::new(); whole.len()];
                 let (mut pixels, mut touched, mut differs) = (0u64, 0u64, [0u64; GS_ERRORS]);
@@ -3231,7 +3242,7 @@ mod tests {
                 while y0 < 5 {
                     let y1 = (y0 + height).min(5);
                     let band = Rect::new(0, y0, 9, y1);
-                    let (got, _, w) = scene_on::<D>(seed, place, fast, band, by_mark);
+                    let (got, _, w) = scene_on::<D>(seed, place, fast, band, by_mark, false);
                     assert_eq!(got.len(), whole.len(), "seed {seed}, planes");
                     for (all, part) in planes.iter_mut().zip(got) {
                         all.extend(part);
@@ -3443,6 +3454,33 @@ mod tests {
             check::<crate::depth::D16>() > 0,
             "16 bits: O13 count never happened"
         );
+    }
+
+    /// A mark with an ink per pixel gives what its pixels marked one by one give (brief S1-307 P1,
+    /// T2: a run of image samples is one mark): the planes, the decision about the first event and
+    /// the work, over 2,000 scenes of [`knockout_span_equals_pixel`]'s places at 8 and 16 bits.
+    #[test]
+    fn row_mark_equals_its_pixels() {
+        fn check<D: Depth>() {
+            for seed in 0..2_000u64 {
+                let seed = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ 0x5130_7000;
+                let mut places = vec![Where::Page(4)];
+                if seed % 4 == 0 {
+                    places.extend([Where::Page(3), Where::Page(1), Where::Mask]);
+                }
+                for place in places {
+                    let page = Rect::new(0, 0, 9, 5);
+                    let [row, pixels] = [false, true].map(|apart| {
+                        let (planes, by_mark, w) =
+                            scene_on::<D>(seed, place, true, page, None, apart);
+                        (planes, by_mark, format!("{w:?}"))
+                    });
+                    assert_eq!(row, pixels, "{} bits, seed {seed:#x}, {place:?}", D::BITS);
+                }
+            }
+        }
+        check::<D8>();
+        check::<crate::depth::D16>();
     }
 
     /// The widest layout (T5 of brief S1-286 P1): CMYK and 60 spot colourants, the engine's maximum

@@ -251,46 +251,10 @@ fn own_text_without_gauge_is_refused() {
     );
 }
 
-/// T6 of brief S1-179 P2 (D10; diff review P2, DR1): two direct `Square`s without `/AP` in one
-/// page's `/Annots` share the census key (their holder), so flattening refuses each with
-/// `annots.own_view` and leaves the document unchanged. Catches one drawing written for both.
-#[test]
-fn two_direct_own_appearances_are_refused() {
-    let mut d = Doc::new();
-    d.page_extra = String::from(
-        "/Annots [<< /Type /Annot /Subtype /Square /Rect [40 50 60 70] /F 4 /C [1 0 0] >> \
-         << /Type /Annot /Subtype /Square /Rect [100 100 150 150] /F 4 /C [0 0 1] >>]",
-    );
-    let input = d.build("");
-    let message = refused(
-        "two direct Squares",
-        &input.bytes,
-        &gs(Purpose::Print),
-        "annots.own_view",
-        &[],
-    );
-    for element in 1..=2 {
-        assert!(
-            message.contains(&format!("direct dictionary (element {element} of /Annots)")),
-            "element {element} is not in the list: {message}"
-        );
-    }
-}
-
-/// 'Refusals' of P2: an error, `Store::changed` is empty. The `flags` row: a `Link` without an
-/// appearance with `/BS << /S /U >>`, an own appearance the engine does not draw (since S1-156
-/// the plain border of `flags` is flattened).
+/// 'Refusals' of P2: an error, `Store::changed` is empty.
 #[test]
 fn refusals_leave_document_unchanged() {
     let print = gs(Purpose::Print);
-    let flags = inputs::flags_unstyled();
-    refused(
-        "flags: Link without an appearance with an underline border",
-        &flags.bytes,
-        &print,
-        "annots.own_view",
-        &[flags.by_subtype("Link")],
-    );
     let widgets = inputs::widgets();
     let noap = widgets
         .annots
@@ -304,32 +268,6 @@ fn refusals_leave_document_unchanged() {
         &print,
         "annots.own_view",
         &[noap],
-    );
-    let input = one("Square", "/F 20", "/Rotate 90", "1.7");
-    refused(
-        "NoRotate на повёрнутой",
-        &input.bytes,
-        &print,
-        "annots.unsupported",
-        &[input.annots[0].id],
-    );
-    for version in ["1.7", "2.0"] {
-        let input = one("Square", "/F 4 /BM /Multiply", "", version);
-        refused(
-            &format!("/BM аннотации, PDF {version}"),
-            &input.bytes,
-            &print,
-            "annots.unsupported",
-            &[input.annots[0].id],
-        );
-    }
-    let input = one("Square", "/F 4 /CA 0.5", "", "2.0");
-    refused(
-        "/CA 0.5 в PDF 2.0",
-        &input.bytes,
-        &print,
-        "annots.unsupported",
-        &[input.annots[0].id],
     );
     // Screen: a `Link` without `/AP`, `/F` and `/Border`: the render does not execute it at print.
     let mut d = Doc::new();
@@ -367,6 +305,131 @@ fn refusals_leave_document_unchanged() {
         &[],
     );
     assert!(message.contains("page 1"), "{message}");
+}
+
+/// T7 of S1-308 P2: the annotations with `/AP` the flattening refused and the page draws. Each is
+/// written as one call or leaves with nothing written, with the notes the render gives, by code
+/// (the cases of measure `p2_flat`). A picture is not compared: it is that of the page without the
+/// key. Catches a kind left refused or written without its note.
+#[test]
+fn appearances_the_page_draws_are_written_with_its_notes() {
+    let link = "/Subtype /Link /C [1 0 0]";
+    let square = "/Subtype /Square";
+    let mark = "/Subtype /Watermark";
+    let n = "/AP << /N 5 0 R >>";
+    // Object 6 is a reference to itself.
+    let rows = [
+        ("1.7 /BM loop", "1.7", square, "/BM 6 0 R", n, true, None),
+        (
+            "2.0 /CA 0.5",
+            "2.0",
+            square,
+            "/CA 0.5",
+            n,
+            true,
+            Some("pdf.content"),
+        ),
+        (
+            "2.0 /CA loop",
+            "2.0",
+            square,
+            "/CA 6 0 R",
+            n,
+            true,
+            Some("pdf.gs_repair"),
+        ),
+        (
+            "2.0 /BM /Foo",
+            "2.0",
+            square,
+            "/BM /Foo",
+            n,
+            true,
+            Some("pdf.content"),
+        ),
+        (
+            "/FixedPrint 7",
+            "1.7",
+            mark,
+            "/FixedPrint 7",
+            n,
+            true,
+            Some("pdf.content"),
+        ),
+        (
+            "/FixedPrint without area",
+            "1.7",
+            mark,
+            "/FixedPrint << /Type /FixedPrint /Matrix [0 0 0 0 0 0] >>",
+            n,
+            false,
+            Some("pdf.by_standard"),
+        ),
+        (
+            "/Border [0 0]",
+            "1.7",
+            link,
+            "/Border [0 0]",
+            n,
+            true,
+            Some("pdf.gs_repair"),
+        ),
+        (
+            "/Border 4",
+            "1.7",
+            link,
+            "/Border 4",
+            n,
+            false,
+            Some("pdf.gs_repair"),
+        ),
+        (
+            "a frame",
+            "1.7",
+            link,
+            "/Border [0 0 4]",
+            n,
+            true,
+            Some("pdf.by_standard"),
+        ),
+        (
+            "/AP without /N",
+            "1.7",
+            square,
+            "",
+            "/AP << /D 5 0 R >>",
+            true,
+            Some("pdf.content"),
+        ),
+    ];
+    for (name, version, subtype, key, ap, written, code) in rows {
+        let mut d = Doc::new();
+        d.version = version.to_string();
+        assert_eq!((d.ap(1, ""), d.add(b"6 0 R".to_vec())), (5, 6));
+        d.annot(
+            format!("<< /Type /Annot {subtype} /Rect [40 50 60 70] /F 4 {key} {ap} >>"),
+            "",
+            None,
+            true,
+        );
+        let (doc, result) = run(&d.build("").bytes, &gs(Purpose::Print));
+        let report = result.unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        let count = |of: &std::collections::BTreeMap<_, usize>| of.values().sum::<usize>();
+        assert_eq!(
+            (count(&report.stamped), count(&report.stamped_empty)),
+            (usize::from(written), usize::from(!written)),
+            "{name}: {report:?}"
+        );
+        assert_eq!(page_forms(&doc).len(), usize::from(written), "{name}");
+        assert!(no_annots(&doc), "{name}");
+        let notes: Vec<&str> = report
+            .warnings
+            .iter()
+            .map(|note| note.code)
+            .filter(|code| code.starts_with("pdf."))
+            .collect();
+        assert_eq!(notes, Vec::from_iter(code), "{name}: {report:?}");
+    }
 }
 
 /// An appearance with a `/BBox` of zero width (`zero` with appearance 13 only): `stamped_empty`,
@@ -440,10 +503,15 @@ fn dr_only_view_warns() {
 /// A field with its own appearance `Empty`: its own `/FT /Tx`, without `/AP`, `/Parent` and `/V`,
 /// `/MK` without `/BG` and `/BC`; the `/DA` font is `font`.
 fn empty_widget(d: &mut Doc, rect: &str, font: &str) -> u32 {
+    field_widget(d, rect, font, "")
+}
+
+/// [`empty_widget`] with the keys `keys` more.
+fn field_widget(d: &mut Doc, rect: &str, font: &str, keys: &str) -> u32 {
     let n = d.annot(
         format!(
             "<< /Type /Annot /Subtype /Widget /FT /Tx /T (e{}) /F 4 /Rect {rect} /MK << >> \
-             /DA (/{font} 10 Tf 0 g) >>",
+             /DA (/{font} 10 Tf 0 g) {keys} >>",
             d.objs.len() + 1
         ),
         "Widget",
@@ -462,14 +530,15 @@ fn repair_page() -> Doc {
     d
 }
 
-/// The places of the `pdf.gs_repair` notes of the run of page 1 (`annotations: true`, as in the
-/// operation).
+/// The places of the `pdf.gs_repair` notes of the run of page 1 (`annotations: true` and the viewer
+/// appearances on, as in the operation).
 fn repairs(bytes: &[u8]) -> Vec<(Option<u32>, String)> {
     let doc = open(bytes);
     let page = doc.page(1).expect("page").expect("is readable");
-    let interpreter = Interpreter::new(&doc, Options::default())
+    let mut interpreter = Interpreter::new(&doc, Options::default())
         .expect("interpreter")
         .value;
+    interpreter.set_viewer_appearances(true);
     let outcome = interpreter.census(&page, &mut NoSink).expect("run");
     outcome
         .repairs
@@ -488,9 +557,11 @@ fn build_dr(mut d: Doc) -> Vec<u8> {
 }
 
 /// The '`GsRepair` place' (T6): a repair of the page content is no reason to refuse the `Empty`
-/// appearance; a repair of its own appearance with the widget place: since S1-263 P5-7 the render
-/// leaves such a widget out (its own appearance a gs repair, outside the stop variant), so its
-/// empty appearance is written with the note; the page summary entry is a refusal.
+/// appearance, and a `/DA` font not found with nothing to draw is no repair (brief S1-308 P1, D11):
+/// the empty appearance is written with a warning. A repair of its own appearance with the widget
+/// place, a `/Q` gs ends the annotation on before it draws (S1-179 P2, D6), is written with the
+/// note; the page summary entry, whose places are lost, refuses nothing: each annotation has its own
+/// answer (S1-308 P2, D1).
 #[test]
 fn gs_repair_by_place() {
     let print = gs(Purpose::Print);
@@ -514,9 +585,31 @@ fn gs_repair_by_place() {
         1,
         "{report:?}"
     );
-    // The `/DA` font is not found: a repair of its own appearance with the widget place.
+    // The `/DA` font is not found, nothing to draw: a warning, no repair.
     let mut d = repair_page();
     let widget = empty_widget(&mut d, "[40 50 100 70]", "Nope");
+    let bytes = build_dr(d);
+    let notes = repairs(&bytes);
+    assert!(
+        notes.iter().all(|(place, _)| *place != Some(widget)),
+        "{notes:?}"
+    );
+    let (_, result) = run(&bytes, &print);
+    let report = result.expect("font of /DA not found: empty as the page shows it");
+    assert_eq!(
+        report.stamped_empty.values().sum::<usize>(),
+        1,
+        "{report:?}"
+    );
+    assert!(
+        (report.warnings.iter())
+            .any(|w| w.code == "pdf.content" && w.object.map(|o| o.num) == Some(widget)),
+        "{report:?}"
+    );
+    // `/Q` of a wrong type: a repair of its own appearance with the widget place.
+    let stopped = "/V (x) /Q 1.0";
+    let mut d = repair_page();
+    let widget = field_widget(&mut d, "[40 50 100 70]", "Helv", stopped);
     let bytes = build_dr(d);
     assert!(
         repairs(&bytes)
@@ -525,10 +618,10 @@ fn gs_repair_by_place() {
         "control: a repair with the place of the widget"
     );
     let (_, result) = run(&bytes, &print);
-    let report = result.expect("font of /DA not found: left out as the render does");
+    let report = result.expect("a wrong /Q: nothing drawn, as the render does");
     assert_eq!(
         report.stamped_empty.values().sum::<usize>(),
-        1,
+        0,
         "{report:?}"
     );
     assert!(
@@ -536,10 +629,10 @@ fn gs_repair_by_place() {
             .any(|w| w.code == "pdf.gs_repair" && w.object.map(|o| o.num) == Some(widget)),
         "{report:?}"
     );
-    // 18 widgets with a font not found: a summary entry; the `Empty` widget is in the list.
+    // 18 widgets with a wrong `/Q`: a summary entry; the `Empty` widget is one of them.
     let mut d = repair_page();
     for i in 0..18 {
-        empty_widget(&mut d, &inputs::rect(i), "Nope");
+        field_widget(&mut d, &inputs::rect(i), "Helv", stopped);
     }
     let widget = empty_widget(&mut d, "[10 150 60 170]", "Helv");
     let bytes = build_dr(d);
@@ -554,13 +647,11 @@ fn gs_repair_by_place() {
         notes.iter().all(|(place, _)| *place != Some(widget)),
         "{notes:?}"
     );
-    refused(
-        "18 repairs and a widget Empty",
-        &bytes,
-        &print,
-        "annots.own_view",
-        &[widget],
-    );
+    let (_, result) = run(&bytes, &print);
+    let report = result.expect("each annotation by its own answer");
+    let empty: usize = report.stamped_empty.values().sum();
+    let stamped: usize = report.stamped.values().sum();
+    assert_eq!((stamped, empty), (18, 1), "{report:?}");
 }
 
 /// Two pages with one appearance and an unclosed `q`: the prefix and the tail are shared objects.

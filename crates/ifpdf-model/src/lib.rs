@@ -70,8 +70,9 @@ pub use annots::{
     LINK_AP_BORDER_SHORT as ANNOT_LINK_AP_BORDER_SHORT, LINK_AP_C_NULL as ANNOT_LINK_AP_C_NULL,
     LINK_BORDER_SHORT as ANNOT_LINK_BORDER_SHORT, LINK_C_COUNT as ANNOT_LINK_C_COUNT,
     LINK_DASH_SCALAR as ANNOT_LINK_DASH_SCALAR, LINK_NO_STYLE as ANNOT_LINK_NO_STYLE,
-    LINK_RD as ANNOT_LINK_RD, LINK_RD_FORM as ANNOT_LINK_RD_FORM, LinkApBorder, LinkBorder,
-    LinkView, NO_AS as ANNOT_NO_AS, NO_N as ANNOT_NO_N, NO_SUBTYPE as ANNOT_NO_SUBTYPE,
+    LINK_RD as ANNOT_LINK_RD, LINK_RD_FORM as ANNOT_LINK_RD_FORM,
+    LINK_ROUNDED as ANNOT_LINK_ROUNDED, LINK_UNDERLINE as ANNOT_LINK_UNDERLINE, LinkApBorder,
+    LinkBorder, LinkView, NO_AS as ANNOT_NO_AS, NO_N as ANNOT_NO_N, NO_SUBTYPE as ANNOT_NO_SUBTYPE,
     NO_SUBTYPE_NO_AP as ANNOT_NO_SUBTYPE_NO_AP, OWN_CIRCLE as ANNOT_OWN_CIRCLE,
     OWN_FREETEXT as ANNOT_OWN_FREETEXT, OWN_FREETEXT_DA as ANNOT_OWN_FREETEXT_DA,
     OWN_FREETEXT_FONT as ANNOT_OWN_FREETEXT_FONT,
@@ -89,9 +90,9 @@ pub use annots::{
 pub use annots::{
     OWN_FREETEXT_IC as ANNOT_OWN_FREETEXT_IC, OWN_FREETEXT_LE as ANNOT_OWN_FREETEXT_LE,
     OWN_HIGHLIGHT as ANNOT_OWN_HIGHLIGHT, OWN_LINE_IC as ANNOT_OWN_LINE_IC,
-    OWN_POLYLINE_IC as ANNOT_OWN_POLYLINE_IC, OWN_POLYLINE_LE as ANNOT_OWN_POLYLINE_LE,
-    OWN_POPUP_PAGE as ANNOT_OWN_POPUP_PAGE, OWN_STAMP as ANNOT_OWN_STAMP,
-    OWN_STOP as ANNOT_OWN_STOP, OWN_WIDGET_Q2 as ANNOT_OWN_WIDGET_Q2,
+    OWN_NULL_ALPHA as ANNOT_OWN_NULL_ALPHA, OWN_POLYLINE_IC as ANNOT_OWN_POLYLINE_IC,
+    OWN_POLYLINE_LE as ANNOT_OWN_POLYLINE_LE, OWN_POPUP_PAGE as ANNOT_OWN_POPUP_PAGE,
+    OWN_STAMP as ANNOT_OWN_STAMP, OWN_STOP as ANNOT_OWN_STOP, OWN_WIDGET_Q2 as ANNOT_OWN_WIDGET_Q2,
     OWN_WRONG_COLOR as ANNOT_OWN_WRONG_COLOR, OwnField, OwnKind, OwnLayout, OwnText, OwnTextFont,
     own_form,
 };
@@ -99,8 +100,11 @@ pub use document::{Chain, Document};
 pub use edit::{Batch, EditOptions, Edited, PageEdit, Removed, free_pdfe, largest_pdfe};
 pub use intents::OutputIntent;
 pub use layers::{
-    LayerChoice, LayerChoiceError, LayerConfiguration, LayerItem, LayerOrder, Layers,
+    Evaluation, LayerChoice, LayerChoiceError, LayerConfiguration, LayerItem, LayerOrder, Layers,
+    OcKind,
 };
+#[doc(hidden)]
+pub use layers::{IntentHandle, IntentMemo};
 pub use omitted::{Omissions, Omitted, Painted, REASONS};
 pub use page::{BoxKind, Corners, GsBox, Page, PageDict, Rect};
 /// The tail of the drawn note of a fault where gs ends the page content under the stop variant

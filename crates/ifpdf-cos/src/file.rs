@@ -1241,6 +1241,12 @@ impl File {
         self.external_files = external_files;
     }
 
+    /// Whether no external file is read: the setting is [`ExternalFiles::Off`].
+    #[doc(hidden)]
+    pub fn external_files_off(&self) -> bool {
+        matches!(self.external_files, ExternalFiles::Off)
+    }
+
     /// Where the data of an external stream of this file are read from.
     pub(crate) fn externals(&self) -> Externals<'_> {
         Externals {
@@ -1266,15 +1272,18 @@ impl File {
     /// the folder nor at a permitted path), "real path unknown" (the system gives no real path of
     /// the opened file, of the folder under [`ExternalFiles::InFolder`], or of a folder holding
     /// `..` for a relative specification), a missing or unreadable file, one over
-    /// `Limits::file_bytes` or over `budget`. A refusal before the path is built names the
-    /// specification, a later one the built path. `budget` is what the call that reads
-    /// the stream has left of its decode budget (coordinator ruling 6 (b) of S1-159);
+    /// `Limits::file_bytes` or over `budget`; first of all "not named: /F is not a file
+    /// specification" (S1-309-P2: a name, an array, a number, a dictionary without a string). An
+    /// `/F` that is null or refers to no object is no `/F` (§7.3.9): `None`. A refusal before the
+    /// path is built names the specification, a later one the built path. `budget` is what the call
+    /// that reads the stream has left of its decode budget (coordinator ruling 6 (b) of S1-159);
     /// `usize::MAX` checks the file size limit only. The file is opened and its real path and size
     /// checked on the opened handle.
     pub fn external_file(&self, dict: &Dict, budget: usize) -> Option<Result<PathBuf, String>> {
         let externals = self.externals();
-        let spec = file_spec(dict, &|id| self.get(id))?.ok()?;
-        Some(externals.path(&spec).and_then(|path| {
+        let spec = file_spec(dict, &|id| self.get(id))?;
+        Some(spec.and_then(|spec| {
+            let path = externals.path(&spec)?;
             externals.open(&path, budget)?;
             Ok(path)
         }))
@@ -1284,12 +1293,8 @@ impl File {
     /// [`File::external_file`]. The caller charges their length to that budget.
     pub fn external_bytes(&self, dict: &Dict, budget: usize) -> Option<Result<Vec<u8>, String>> {
         let externals = self.externals();
-        let spec = file_spec(dict, &|id| self.get(id))?.ok()?;
-        Some(
-            externals
-                .path(&spec)
-                .and_then(|path| externals.read(&path, budget)),
-        )
+        let spec = file_spec(dict, &|id| self.get(id))?;
+        Some(spec.and_then(|spec| externals.read(&externals.path(&spec)?, budget)))
     }
 
     /// The filter of the stream dictionary `dict` the engine cannot read, as `/Name` (D2 of
@@ -1340,11 +1345,12 @@ pub(crate) fn decode_with(
     // read within `budget` and decoded within what it leaves (coordinator ruling 6 (b)).
     let external = match file_spec(dict, get) {
         None => None,
-        Some(Err(())) => return Err(place(unsupported("external stream"))),
-        Some(Ok(spec)) => {
+        Some(spec) => {
             let refused =
                 |reason: String| place(unsupported(format!("external stream file {reason}")));
-            let path = externals.path(&spec).map_err(refused)?;
+            let path = spec
+                .and_then(|spec| externals.path(&spec))
+                .map_err(refused)?;
             let bytes = externals.read(&path, budget).map_err(refused)?;
             Some((path, bytes))
         }
@@ -1748,14 +1754,19 @@ fn io_reason(error: &std::io::Error) -> &'static str {
     }
 }
 
-/// The file specification of `/F` of a stream dictionary (7.11.1): `None` with no `/F`;
-/// `Some(Err(()))` for an `/F` that is neither a string nor a dictionary with a string `/UF` or
-/// `/F`.
-fn file_spec(dict: &Dict, get: &Getter<'_>) -> Option<Result<Spec, ()>> {
+/// The file specification of `/F` of a stream dictionary (7.11.1): `None` with no `/F`, a null one
+/// or a reference to no object (7.3.9, 7.3.10); the reason for an `/F` that is neither a string nor
+/// a dictionary with a string `/UF` or `/F`: such a stream has no data, as one whose file is
+/// missing.
+fn file_spec(dict: &Dict, get: &Getter<'_>) -> Option<Result<Spec, String>> {
     let value = resolve_with(dict.get(b"F")?, get).ok();
+    if matches!(value, Some(Object::Null)) {
+        return None;
+    }
+    let malformed = || "not named: /F is not a file specification".to_string();
     let string = |value: Option<Object>| match value {
         Some(Object::Str(bytes)) => Ok(text_bytes(&bytes)),
-        _ => Err(()),
+        _ => Err(malformed()),
     };
     Some(match value {
         Some(Object::Str(bytes)) => Ok(Spec::Path(text_bytes(&bytes))),
@@ -1770,7 +1781,7 @@ fn file_spec(dict: &Dict, get: &Getter<'_>) -> Option<Result<Spec, ()>> {
                 false => string(entry(b"UF").or_else(|| entry(b"F"))).map(Spec::Path),
             }
         }
-        _ => Err(()),
+        _ => Err(malformed()),
     })
 }
 

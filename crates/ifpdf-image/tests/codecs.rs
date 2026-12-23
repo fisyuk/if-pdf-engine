@@ -893,11 +893,15 @@ fn dct_rgb_ids_without_markers_are_ycbcr() {
     );
 }
 
-/// A truncated DCT is R7+ by the code `JWRN_JPEG_EOF` (R10, M3); the rows are the libjpeg output.
+/// S1-309-P2, decision 1: DCT data that end with `JWRN_JPEG_EOF` are drawn as decoded, whatever the
+/// cut: a baseline one inside its scan and a progressive one between scans (`dct_scans600.jpg`, its
+/// third SOS). The rows are those of the same cut closed by EOI (`FF D9`), the drawn note stands
+/// for the `not_ready` entry, and a reader that does not draw as gs ([`Notes::undrawn`]) still has
+/// that entry and no repair.
 #[test]
-fn dct_truncation_is_r7_plus() {
-    let pixels = vec![128u8; 16 * 16];
-    let jpeg = ifpdf_jpeg::encode(
+fn dct_truncation_is_drawn_as_decoded() {
+    let pixels: Vec<u8> = (0..16 * 16).map(|i| (i * 37 % 251) as u8).collect();
+    let baseline = ifpdf_jpeg::encode(
         &ifpdf_jpeg::Image {
             width: 16,
             height: 16,
@@ -907,29 +911,35 @@ fn dct_truncation_is_r7_plus() {
         &ifpdf_jpeg::EncodeOptions::default(),
     )
     .unwrap();
+    let scan = segments(&baseline).last().unwrap().2;
+    let progressive = std::fs::read(fixtures().join("dct_scans600.jpg")).unwrap();
+    let sos = |at: &usize| progressive[*at..].starts_with(b"\xff\xda");
+    let third = (0..progressive.len()).filter(sos).nth(2).unwrap();
     let dict =
         b"/Width 16 /Height 16 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /DCTDecode";
-    let got = xobject(dict, &jpeg).unwrap();
-    assert_eq!(got.rows.len(), 16);
-    assert!(got.notes.not_ready.is_empty() && got.notes.warnings.is_empty());
-    let got = xobject(dict, &jpeg[..jpeg.len() - 2]).unwrap();
-    assert_eq!(got.rows.len(), 16);
-    assert!(
-        got.notes
-            .not_ready
-            .iter()
-            .any(|t| t.contains("JWRN_JPEG_EOF")),
-        "{:?}",
-        got.notes
-    );
-    // S1-102 P2, U2: for a reader that does not draw as gs the drawn kind that stands for the
-    // `not_ready` entry is no repair, and the entry stays.
-    let notes = got.notes.undrawn();
-    assert!(notes.repairs.is_empty(), "{notes:?}");
-    assert!(
-        notes.not_ready.iter().any(|t| t.contains("JWRN_JPEG_EOF")),
-        "{notes:?}"
-    );
+    let whole = xobject(dict, &baseline).unwrap().notes;
+    assert!(whole.not_ready.is_empty() && whole.warnings.is_empty() && whole.drawn.is_empty());
+    for (name, cut) in [
+        ("baseline", &baseline[..(scan + baseline.len()) / 2]),
+        ("progressive", &progressive[..third]),
+    ] {
+        let got = xobject(dict, cut).unwrap();
+        let twin = xobject(dict, &[cut, b"\xff\xd9"].concat()).unwrap();
+        assert_eq!(got.rows, twin.rows, "{name}");
+        assert!(twin.notes.not_ready.is_empty(), "{name}: {:?}", twin.notes);
+        let [entry] = &got.notes.not_ready[..] else {
+            panic!("{name}: {:?}", got.notes);
+        };
+        assert!(entry.contains("JWRN_JPEG_EOF"), "{name}: {entry}");
+        let [drawn] = &got.notes.drawn[..] else {
+            panic!("{name}: {:?}", got.notes);
+        };
+        assert_eq!(drawn.was.as_ref(), Some(entry), "{name}");
+        let entry = entry.clone();
+        let notes = got.notes.undrawn();
+        assert!(notes.repairs.is_empty(), "{name}: {notes:?}");
+        assert_eq!(notes.not_ready, [entry], "{name}");
+    }
 }
 
 /// An 8×8 JPEG with constant `pixel` samples (CMYK) at quality 100 (a quantisation table of ones: a

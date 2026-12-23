@@ -2,7 +2,7 @@
 use std::sync::Arc;
 
 use ifpdf_model::{
-    Annotation, Category, ObjId, Object, Omitted, Painted, Rect, Repaired, Resources, Value,
+    Annotation, Category, ObjId, Object, OcKind, Omitted, Painted, Rect, Repaired, Resources, Value,
 };
 
 use crate::color::ColorSpace;
@@ -553,27 +553,27 @@ pub struct OcValue<'r> {
     pub object: Option<ObjId>,
     /// The value as the run evaluated it (a reference or a direct dictionary).
     pub raw: &'r Object,
-    /// `/Type /OCMD`: a membership dictionary.
+    /// `/Type /OCMD`, direct or by reference: a membership dictionary.
     pub membership: bool,
 }
 
 impl<'r> OcValue<'r> {
-    /// The entry of the evaluated value `raw`, which resolves to `value` (ISO 32000-2 §8.11.2).
-    pub(crate) fn of(raw: &'r Object, value: Option<&Value>) -> OcValue<'r> {
-        let dict = value.and_then(Value::dict);
-        let membership = dict
-            .and_then(|dict| dict.get(b"Type"))
-            .and_then(Object::as_name)
-            == Some(b"OCMD".as_slice());
+    /// The entry of the evaluated value `raw`, which resolves to `value` and which the model read
+    /// as `kind` (ISO 32000-2 §8.11.2); `None`: no dictionary.
+    pub(crate) fn of(
+        raw: &'r Object,
+        value: Option<&Value>,
+        kind: Option<OcKind>,
+    ) -> Option<OcValue<'r>> {
         let object = value.and_then(Value::id).or(match raw {
             Object::Ref(id) => Some(*id),
             _ => None,
         });
-        OcValue {
+        Some(OcValue {
             object,
             raw,
-            membership,
-        }
+            membership: kind? == OcKind::Membership,
+        })
     }
 }
 

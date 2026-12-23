@@ -138,14 +138,22 @@ impl Strokes {
     /// A painting event for the recognizer memory (R8): a fill (including the fill of `B`, `b`
     /// before their stroke), an image, text showing. `sh` is not an event (Z4).
     pub(super) fn mark(&mut self, kind: &PaintKind<'_>) {
-        let event = match kind {
+        if Self::is_event(kind) {
+            self.mark_event();
+        }
+    }
+
+    /// Whether a paint of `kind` is such an event ([`Strokes::mark`]).
+    pub(super) fn is_event(kind: &PaintKind<'_>) -> bool {
+        match kind {
             PaintKind::Path { fill, .. } => fill.is_some(),
             PaintKind::Text { .. } | PaintKind::Image(_) => true,
             PaintKind::Shading { .. } => false,
-        };
-        if !event {
-            return;
         }
+    }
+
+    /// The event itself ([`Strokes::mark`]).
+    pub(super) fn mark_event(&mut self) {
         if self.compositor {
             self.gradient.forget();
         } else {
@@ -297,86 +305,6 @@ fn fits(work: &StrokeWork, own: &StrokeWork, limits: &StrokeLimits) -> bool {
 }
 
 impl Device<'_> {
-    /// S1-233 P2 (R): a run of jumped units with the effect `run`, `gradient` the recognizer
-    /// memory its last stroke left on record. Each site's gate and refusal check of the fresh
-    /// render are decided by the run's maxima and its totals (audit (c), (e)): `memory_now` is
-    /// constant over the run, the totals only grow. `false` where one fails: the fresh render takes
-    /// no shortcut there or refuses, and the call is rendered again without jumps.
-    pub(crate) fn jump(
-        &mut self,
-        run: &super::Agg,
-        gradient: Option<&Gradient>,
-        units: u64,
-    ) -> bool {
-        let memory_now = self.memory_now();
-        let room = self.limits.work.saturating_sub(self.spent.work);
-        let memory_room =
-            (self.limits.memory).saturating_sub(memory_now.saturating_add(self.images.held));
-        let work = self.spent.work.saturating_add(run.work);
-        if self.error.is_some()
-            || run.gate > room
-            || run.need_memory > memory_room
-            || work > self.limits.work
-            || (run.strokes > 0 && !fits(&self.strokes.work, &run.own, &self.strokes.limits))
-        {
-            return false;
-        }
-        if run.walked {
-            self.spent.edges = self.spent.edges.max(run.edges);
-            self.spent.records = self.spent.records.max(run.records);
-            let peak = memory_now.saturating_add(run.fill_memory);
-            self.spent.memory = self.spent.memory.max(peak);
-        }
-        self.spent.work = work;
-        self.sites.shortcuts = self.sites.shortcuts.saturating_add(run.shortcuts);
-        if run.strokes > 0 {
-            add_own(&mut self.strokes.work, &run.own);
-            let work = self.strokes.work;
-            self.spent.text_stroke_gs_differs = self.strokes.text_differs;
-            self.spent.strokes = self.spent.strokes.saturating_add(run.strokes);
-            self.spent.stroke_segments = work.segments;
-            self.spent.stroke_edges = work.edges;
-            self.spent.stroke_thin_pixels = work.thin_pixels;
-            self.spent.gradient_after = work.gradient_after;
-            self.spent.stroke_gs_differs = work.gs_differs;
-            self.spent.stroke_kinds = work.kinds;
-            let peak = memory_now
-                .saturating_add(work.fill.memory)
-                .saturating_add(work.memory);
-            self.spent.memory = self.spent.memory.max(peak);
-        }
-        // A stroke's outside record without a cut holds no piece: it has no reach (S1-238 (S)).
-        let cut = |cut, rows| ifpdf_raster::RowCut {
-            cut,
-            rows,
-            reach: None,
-        };
-        if run.cut {
-            self.image_cut.path(true, cut(true, None));
-        }
-        if run.rows.is_some() {
-            self.image_cut.path(true, cut(false, run.rows));
-        }
-        // (P): the recognizer memory after the run's last unit, as the shortcut and the paints'
-        // events leave it ([`Strokes::mark`] of a fill).
-        if let (Some(_), Some(gradient)) = (run.stroke, gradient) {
-            self.strokes.gradient = gradient.clone();
-            self.strokes.written = true;
-        }
-        if run.event > run.stroke {
-            if self.strokes.compositor {
-                self.strokes.gradient.forget();
-            } else {
-                self.strokes.gradient.event();
-            }
-        }
-        // Class (1) of S after any unit (audit (c)): its paint operator's effect.
-        self.operator_skipped();
-        self.sites.units = self.sites.units.saturating_add(units);
-        self.sites.jumped = self.sites.jumped.saturating_add(units);
-        true
-    }
-
     /// S1-215 P4 (A): the uncut nonemptiness of a cut composed stroke of the device path `raster`
     /// whose window built no span ([`ifpdf_raster::stroke_search`]; `rows`: the rows that hold none
     /// of its pixels at any column), with the recognizer memory `memory` as it stood before the
@@ -427,26 +355,8 @@ impl Device<'_> {
         self.strokes.work.beyond_gs
     }
 
-    /// The colour conversion of a stroke (R11): the values and the mask — into `ink`, `mask`. A
-    /// put logs its outcome, a served call of a closed page takes the put's (S1-233 P2 (C)).
+    /// The colour conversion of a stroke (R11): the values and the mask — into `ink`, `mask`.
     fn stroke_color(&mut self, state: &GState<'_>) -> Result<Draw, Error> {
-        if let Some(answer) = self.color_planned() {
-            return Ok(match answer {
-                3 => Draw::Paint,
-                4 => Draw::Trace,
-                _ => Draw::Skip,
-            });
-        }
-        let draw = self.stroke_color_live(state)?;
-        self.color_logged(match draw {
-            Draw::Skip => 2,
-            Draw::Paint => 3,
-            Draw::Trace => 4,
-        });
-        Ok(draw)
-    }
-
-    fn stroke_color_live(&mut self, state: &GState<'_>) -> Result<Draw, Error> {
         let color = &state.stroke;
         if let ColorSpace::Pattern { .. } = &*color.space {
             // A stroke of a path and of text with a pattern goes by the stroke area past the colour

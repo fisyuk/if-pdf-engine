@@ -265,7 +265,7 @@ pub struct Census<'d> {
     /// The layer inks of the call, lent for the page (brief S1-259 P2, D5).
     pub layered: Option<crate::layered::Layered>,
     /// The forms of the call, lent for the page (brief S1-261, D3).
-    pub forms: Option<crate::forms::Forms>,
+    pub forms: Option<crate::forms::Forms<'d>>,
     /// The output intent of the call, lent for the page (brief S1-264, D1 (g)).
     pub intent: Option<Intent>,
     /// The enclosing transparency groups whose `/CS` is not a CMYK space (brief S1-264, D2).

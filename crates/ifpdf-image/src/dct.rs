@@ -65,20 +65,6 @@ struct Frame {
     sampling: Vec<(u8, u8)>,
 }
 
-impl Markers {
-    /// K10 (brief S1-102): a sequential Huffman frame (SOF `C0` or `C1`) whose first scan lists
-    /// every component of the frame, the `dctg_noeoi` shape of measure `s1102_kinds`. In it the
-    /// libjpeg warning `JWRN_JPEG_EOF` alone means the data ends after the scan: a progressive or
-    /// arithmetic frame, or one whose components come in several scans, may be cut between scans
-    /// without another warning.
-    fn whole_at_eof(&self) -> bool {
-        self.frame.as_ref().is_some_and(|frame| {
-            matches!(frame.marker, 0xC0 | 0xC1)
-                && self.first_scan.map(usize::from) == Some(frame.sampling.len())
-        })
-    }
-}
-
 /// A walk over JPEG markers (ITU-T T.81, B.1): segments with a length; after SOS — entropy data up
 /// to the nearest 0xFF followed by neither 0x00, nor RST, nor 0xFF. The scan count — up to EOI or
 /// the end of data. Linear in the input.
@@ -314,10 +300,8 @@ pub(crate) fn decode(
 ) -> Result<(Vec<u8>, u32, u32), Error> {
     let lead = lead_before_soi(data);
     let data = data.get(lead..).unwrap_or(data);
-    let decoded = decode_jpeg(
-        data, transform, limits, work, notes, inline, threads, room, working,
-    )
-    .map_err(|error| undrawn_data(data, inline, error))?;
+    let decoded = decode_jpeg(data, transform, limits, work, notes, threads, room, working)
+        .map_err(|error| undrawn_data(data, inline, error))?;
     if lead > 0 {
         notes.warn(format!(
             "DCT: {lead} bytes before SOI dropped (ISO/IEC 10918-1 Annex B: the data \
@@ -380,7 +364,6 @@ fn decode_jpeg(
     limits: &Limits,
     work: &mut Work,
     notes: &mut Notes,
-    inline: bool,
     threads: usize,
     room: Option<Room>,
     working: &mut u64,
@@ -463,17 +446,15 @@ fn decode_jpeg(
     let decoded = decoded.map_err(|e| error_of(e, limits, Some(output), coefficients, room))?;
     let eof = ifpdf_jpeg::warning_code_eof();
     if decoded.warning_codes.contains(&eof) {
+        // Truncated data are drawn as decoded on every image route (brief S1-309-P2, decision 1;
+        // measures `images`, `ends`, `mask`): gs draws them, silently, wherever the data end after
+        // the scan began. The rows of the cut block or MCU row differ from gs where bytes follow
+        // the data in the file: gs decodes those too, past `/Length` (ISO 32000-2, 7.3.8.2).
         notes.not_ready(TRUNCATED);
-        // K10 (a measured gs repair kind is drawn as gs; measure `s1102_kinds`,
-        // `dctg_noeoi`): the only warning is `JWRN_JPEG_EOF` in the `dctg_noeoi` frame shape; gs
-        // draws the image whole, silently. Scan data cut (`dctg_trunc`: another warning too) and
-        // an inline image stay.
-        if !inline && decoded.warning_codes.iter().all(|c| *c == eof) && found.whole_at_eof() {
-            notes.drawn_note(DrawnNote {
-                text: "DCT: data ends without EOI: drawn whole".into(),
-                was: Some(TRUNCATED.into()),
-            });
-        }
+        notes.drawn_note(DrawnNote {
+            text: DRAWN_TRUNCATED.into(),
+            was: Some(TRUNCATED.into()),
+        });
     }
     if decoded
         .warning_codes
@@ -486,8 +467,11 @@ fn decode_jpeg(
     Ok((decoded.data, decoded.width, decoded.height))
 }
 
-/// The `not_ready` kind of DCT data that ends early.
+/// The `not_ready` kind of DCT data that ends early: the reading of a caller that does not draw as
+/// gs ([`Notes::undrawn`]).
 const TRUNCATED: &str = "DCT: data truncated (JWRN_JPEG_EOF)";
+/// The note of the same data drawn, which stands for [`TRUNCATED`].
+const DRAWN_TRUNCATED: &str = "DCT: data ends without EOI (JWRN_JPEG_EOF): drawn as decoded";
 
 #[cfg(test)]
 mod tests {
@@ -508,47 +492,6 @@ mod tests {
         "f8f9faffda0008010100003f00fecd3e0ffec8dfb28d9fc25f85d6969fb317ecf56b696bf0ebc136d6d6d6df05",
         "be1bc16f6d6f0786b4c8a1820862f0d2c70c30c6ab1c5146aa91a2aa2285000fffd9",
     ];
-
-    /// SOI, a SOF segment `sof` with `components` components (8 bits, 16 × 16, H = V = 1), and a
-    /// SOS segment with the first `scan` of them, then two bytes of entropy data and no EOI (ITU-T
-    /// T.81, B.2.2, B.2.3).
-    fn header(sof: u8, components: u8, scan: u8) -> Vec<u8> {
-        let mut data = vec![
-            0xFF,
-            0xD8,
-            0xFF,
-            sof,
-            0,
-            8 + 3 * components,
-            8,
-            0,
-            16,
-            0,
-            16,
-        ];
-        data.push(components);
-        for c in 1..=components {
-            data.extend([c, 0x11, 0]);
-        }
-        data.extend([0xFF, 0xDA, 0, 6 + 2 * scan, scan]);
-        for c in 1..=scan {
-            data.extend([c, 0]);
-        }
-        data.extend([0, 63, 0, 0x12, 0x34]);
-        data
-    }
-
-    /// U1 (brief S1-102, K10): the frame test on marker bytes. A baseline frame with one scan of
-    /// all components is drawn whole at `JWRN_JPEG_EOF`; a progressive frame, and a baseline frame
-    /// of three components whose first scan has one, stay. Catches K10 drawing a frame cut between
-    /// scans, where the warning set sees nothing.
-    #[test]
-    fn whole_at_eof_needs_one_sequential_scan_of_all_components() {
-        assert!(markers(&header(0xC0, 1, 1)).whole_at_eof());
-        assert!(markers(&header(0xC0, 3, 3)).whole_at_eof());
-        assert!(!markers(&header(0xC2, 1, 1)).whole_at_eof());
-        assert!(!markers(&header(0xC0, 3, 1)).whole_at_eof());
-    }
 
     fn jpeg() -> Vec<u8> {
         let hex = JPEG.concat();

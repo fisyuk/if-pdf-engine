@@ -419,7 +419,8 @@ fn s196_short_image_completed_before_endstream_is_refused() {
 /// T5, rule I (diff review P2, finding 1): an unfiltered RGB inline image of W·H = 12 bytes whose
 /// first `EI` comes after 3; the render reads `abc EI defgh` as its data (rule I), the conversion
 /// refuses rather than re-encode those bytes, operator bytes included, as samples. Catches the
-/// `Image::past_ei` check missing.
+/// `Image::past_ei` check missing, or its message calling the data short (S1-309-P2: they can be
+/// longer than W·H).
 #[test]
 fn s196_inline_read_past_ei_is_refused() {
     refused(
@@ -431,8 +432,36 @@ fn s196_inline_read_past_ei_is_refused() {
         ),
         &plan(),
         code::NOT_READY,
-        "image data shorter than its size",
+        "inline image without a filter: its data are not W·H bytes before EI",
     );
+}
+
+/// S1-309-P2: the data of an inline image end one part of `/Contents` and its `EI` starts the next
+/// (Table 31). To convert it is to replace a span of two streams: refused; an image the plan leaves
+/// as it is goes through. Catches both offsets stored as places of the stream of `BI`, and a valid
+/// page refused though nothing in it changes.
+#[test]
+fn inline_in_two_parts_is_refused_only_when_converted() {
+    let two = |space: &str, data: &[u8]| {
+        let head = format!("q 8 0 0 8 0 0 cm BI /W 2 /H 1 /CS {space} /BPC 8 ID ");
+        let objects = [
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 8 8] /Contents [4 0 R 5 0 R] >>".to_vec(),
+            stream("", &[head.as_bytes(), data].concat()),
+            stream("", b"EI Q"),
+        ];
+        let bytes = ifpdf_cos::testing::document(&objects);
+        Document::open(Bytes::from(bytes), &OpenLimits::default()).expect("open")
+    };
+    refused(
+        "converted",
+        two("/RGB", &[1, 2, 3, 4, 5, 6]),
+        &plan(),
+        code::NOT_READY,
+        "inline image lies in two parts of /Contents",
+    );
+    run(&mut two("/G", &[1, 2]), &plan(), &Limits::default()).expect("left as it is");
 }
 
 #[test]

@@ -4958,6 +4958,24 @@ fn gs_mode_gate_kinds() {
         count > 0 && kinds.contains(&"mask_after_q"),
         "mask_after_q: expected kind, got {count} {kinds:?}"
     );
+    // A `Link` without `/AP` whose frame gs draws solid and square (S1-308, D18).
+    for (code, keys) in [
+        ("link_underline", "/BS << /S /U /W 2 >> /C [1 0 0]"),
+        ("link_rounded", "/Border [10 6 2]"),
+    ] {
+        covered.push(code);
+        let mut link = Pdf::new("0 0 60 40", "");
+        link.page.push_str(" /Annots [5 0 R]");
+        link.objects.push(
+            format!("<< /Type /Annot /Subtype /Link /Rect [10 10 50 30] /F 4 {keys} >>")
+                .into_bytes(),
+        );
+        let ((count, kinds), _) = gate(&link.bytes(), 72);
+        assert!(
+            count > 0 && kinds.contains(&code),
+            "{code}: expected kind, got {count} {kinds:?}"
+        );
+    }
     // A pattern colour at the start of a cell of the same object (brief S1-73 P1, T6; scene t6s in
     // `tests/tiling.rs`): the kind `pattern_nested` is by the count `Spent::pattern_nested`, a
     // record with a number is not in the list.

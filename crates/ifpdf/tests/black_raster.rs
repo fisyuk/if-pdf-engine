@@ -326,62 +326,123 @@ fn k8_values_and_other_families() {
     }
 }
 
-/// T8 (brief S1-109 P2, E8, and the coordinator's ruling of 2026-12-09 on the 'draft'): a page
-/// with a print `Link` without `/AP` and `/C [1 0 0]` (`ln_c` of measure `s1109_link`) on
-/// `tiffsep`. gs converts that border with `-dBlackVector` as the same border in content (measure
-/// `s1109_p2_black`), and the black step does not see it: the run is refused with the line of the
-/// render. Under `-difPDFDraft=true` the border is left out: the black step's draft turns the
-/// viewer appearances off, and since S1-280 P3 M5 the page render then leaves out the appearances
-/// a reader draws by its own means with no record and no `render.unmodelled` note, as a gs raster
-/// draft draws none, so the draft has nothing to skip and writes no `render.draft` kind for it;
-/// the raster is the one of
-/// the run with `-dShowAnnots=false`, which is what the engine drew there before (measured with
-/// the base engine, block K4 of `measurements.md`). With
-/// `-dShowAnnots=false` and without the step the run ends with code 0. Catches the border drawn
-/// in its `/C` colour after the black step, with or without the 'draft', a refusal under the
-/// 'draft', the census with annotations on whatever the run asks, and the condition firing
-/// without the step.
+/// T10 (brief S1-308 P2, D6; in place of the test of brief S1-109 P2, E8): what the engine draws
+/// for an annotation without `/AP` is page content for the black step, as in gs (measure
+/// `p2_black`), and each page is decided alone. Page 1: a red `Link` border beside a `Link` whose
+/// `/C [1 0]` draws nothing and a `Square` on a layer switched off, over page content that ends in
+/// an open path. Page 2: a red border beside a field whose value the render cannot
+/// show, so the page is left as it was: refused, and in the draft drawn without the border, as
+/// with `-dShowAnnots=false`. Page 3: a red border with a looping `/CA`. The frame is read at one
+/// pixel of its left side. Catches the border left in its colour, lines about a file nobody
+/// writes, the record of the object left out lost with its annotation, a page refused for what it
+/// does not show, the note on the end of the content lost with the fault, the border drawn though
+/// switched off, one refused page taking the others with it, and a note or a stop gone with the
+/// annotation.
 #[test]
-fn s1109_link_border_is_not_drawn_after_the_black_step() {
-    const BV_ON: &str = "-dBlackVector=true";
-    const PLATES: [&str; 5] = ["", "(Cyan)", "(Magenta)", "(Yellow)", "(Black)"];
-    let d = dir("s1109_black_link");
+fn s1308_annotations_drawn_by_the_engine_are_content_of_the_black_step() {
+    const BLACK: [u8; 4] = [0, 0, 0, 255];
+    const PAPER: [u8; 4] = [0; 4];
+    let d = dir("s1308_black_annots");
+    let page = |annots: &str| {
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [{annots}] >>")
+            .into_bytes()
+    };
+    let link = |more: &str| {
+        format!(
+            "<< /Type /Annot /Subtype /Link /Rect [40 40 160 160] /F 4 /Border [0 0 8] {more} >>"
+        )
+        .into_bytes()
+    };
     let pdf = raw(&[
-        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
-        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
-        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Annots [5 0 R] >>"
+        b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [9 0 R] /NeedAppearances true >> \
+          /OCProperties << /OCGs [14 0 R] /D << /OFF [14 0 R] >> >> >>"
             .to_vec(),
-        stream_bytes("", b"0.2 0 0 0 k 0 0 200 200 re f"),
-        b"<< /Type /Annot /Subtype /Link /Rect [40 40 160 160] /F 4 /C [1 0 0] >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /Resources << >> >>".to_vec(),
+        page("6 0 R 7 0 R 15 0 R] /Contents [13 0 R"),
+        page("8 0 R 10 0 R"),
+        page("11 0 R"),
+        link("/C [1 0 0]"),
+        link("/C [1 0]"),
+        link("/C [1 0 0]"),
+        b"<< /FT /Tx /T (f) /V (Abc) /Kids [10 0 R] >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Widget /Rect [80 80 120 120] /F 4 /Parent 9 0 R >>".to_vec(),
+        link("/C [1 0 0] /CA 12 0 R"),
+        b"12 0 R".to_vec(),
+        b"<< /Length 15 >>\nstream\n10 10 m 20 20 l\nendstream".to_vec(),
+        b"<< /Type /OCG /Name (off) >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Square /Rect [80 80 120 120] /F 4 /C [1 0 0] /OC 14 0 R >>"
+            .to_vec(),
     ]);
     std::fs::write(d.join("in.pdf"), pdf).unwrap();
-    let tail = |out: &'static str| ["-o", out, "in.pdf"];
-    let done = |keys: &[&str], out: &'static str| {
-        let done = ours(&d, "tiffsep", keys, &tail(out));
+    // The frame of page `n` of the list and the lines of the run.
+    let done = |pages: &str, keys: &[&str], out: &str| {
+        let list = format!("-sPageList={pages}");
+        let keys: Vec<&str> = ["-dBlackVector", list.as_str()]
+            .into_iter()
+            .chain(keys.iter().copied())
+            .collect();
+        let done = ours(
+            &d,
+            "pamcmyk32",
+            &keys,
+            &["-o", &format!("{out}%d.pam"), "in.pdf"],
+        );
         let err = String::from_utf8_lossy(&done.stderr).into_owned();
         assert_eq!(done.status.code(), Some(0), "{keys:?}: {err}");
+        assert!(!err.contains("annots."), "{keys:?}: {err}");
         err
     };
-    let err = refused(&d, "tiffsep", &[BV_ON], &tail("a.tif"), "render.not_ready");
+    let frame = |out: &str| -> [u8; 4] {
+        let pam = read(&d, out);
+        let at = pam.len() - 200 * 200 * 4 + (100 * 200 + 44) * 4;
+        pam[at..at + 4].try_into().unwrap()
+    };
+    let lines = |err: &str, code: &str| {
+        err.lines()
+            .filter(|line| line.starts_with(&format!("Warning: {code}: ")))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+
+    let err = done("1", &[], "a");
+    assert_eq!(frame("a1.pam"), BLACK);
+    assert_eq!(lines(&err, "pdf.gs_repair").len(), 1, "{err}");
+    let content = lines(&err, "pdf.content");
     assert!(
-        err.contains(
-            "page 1: not supported yet: annotation_synth; draft mode draws the page \
-             (-difPDFDraft on the command line)\n"
-        ),
+        content.len() == 1 && content[0].contains("unclosed path"),
         "{err}"
     );
-    done(&[BV_ON, "-dShowAnnots=false"], "off.tif");
-    let err = done(&[BV_ON, "-difPDFDraft=true"], "draft.tif");
+    let omitted = lines(&err, "render.omitted");
     assert!(
-        !err.contains("render.unmodelled") && !err.contains("annotation_synth"),
+        omitted.len() == 1 && omitted[0].contains("page 1: 1 object"),
         "{err}"
     );
-    for plate in PLATES {
-        assert_eq!(
-            read(&d, &format!("draft{plate}.tif")),
-            read(&d, &format!("off{plate}.tif")),
-            "draft{plate}.tif"
-        );
-    }
-    done(&[], "plain.tif");
+    done("1", &["-dShowAnnots=false"], "b");
+    assert_eq!(frame("b1.pam"), PAPER);
+
+    let keys = ["-dBlackVector", "-sPageList=1,2"];
+    let err = refused(
+        &d,
+        "pamcmyk32",
+        &keys,
+        &["-o", "c%d.pam", "in.pdf"],
+        "render.not_ready",
+    );
+    assert!(err.contains("page 2: "), "{err}");
+    done("1,2", &["-difPDFDraft=true"], "e");
+    done("2", &["-dShowAnnots=false"], "f");
+    assert_eq!(frame("e1.pam"), BLACK);
+    assert_eq!(read(&d, "e2.pam"), read(&d, "f1.pam"));
+
+    let err = done("3", &[], "g");
+    assert_eq!(frame("g1.pam"), BLACK);
+    assert_eq!(lines(&err, "pdf.gs_repair").len(), 1, "{err}");
+    let keys = ["-dBlackVector", "-sPageList=3", "-dPDFSTOPONERROR"];
+    refused(
+        &d,
+        "pamcmyk32",
+        &keys,
+        &["-o", "h%d.pam", "in.pdf"],
+        "render.not_ready",
+    );
 }

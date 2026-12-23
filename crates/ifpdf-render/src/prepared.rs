@@ -4,34 +4,23 @@
 //! without the content walk. The calls depend on the resolution (the gs matrix chain, the glyph
 //! chain, the tiles a cell runs for); everything the device derives is recomputed at replay.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::mem::size_of;
 use std::sync::{Arc, Weak};
 
 use ifpdf_content::{
     Clip, Color, ColorOwned, ColorSpace, Flow, Font, GState, GStateOwned, Glyph, Lookup, Operator,
-    OperatorOwned, Paint, PaintKindOwned, PaintOwned, Scope, ScopeOwned, Sink, SoftMask, Tile,
+    OperatorOwned, Paint, PaintKindOwned, PaintOwned, Pos, Scope, ScopeOwned, Sink, SoftMask, Tile,
     Tiling, TilingOwned,
 };
-use ifpdf_model::{Object, Repaired, Resources};
+use ifpdf_model::{Name, Object, Omitted, Repaired, Resources};
 
-use crate::device::{
-    Agg, AreaRecord, ColorEnd, ColorOut, Device, FontEnd, Nodes, OpKind, OpName, Site, UnitBox,
-    site_bytes, stroke_gradient,
-};
+use crate::device::{AreaRecord, CullFacts, Device, Nodes, OpKind, OpName, Run, Site, site_bytes};
 use crate::kept::Charge;
 use crate::kept::{arc_block, block, block_of, vec_block as block_vec};
 
 /// The bytes a recording asks its store for at a time.
 const CHUNK: u64 = 1 << 20;
-
-/// S1-291: whether a recording keeps the page's ends: a closed page's colour outcomes and its
-/// final colour values, a font-closed page's final font values. Never: only a window render
-/// records (brief S1-215 P4 (C)), and its window's cull leaves out the colour and font work of
-/// the objects it culls, so the ends of the put are of its own window (`row_extent_serves`); a
-/// replay takes every paint's colour and font work to the device, as its fresh render does. The
-/// replay's code for the ends stays.
-const PAGE_ENDS: bool = false;
 
 /// The replay polls the cancel flag once per this many calls, as the walk polls it once per 1024
 /// counted operators.
@@ -55,12 +44,13 @@ pub(crate) enum Call {
         flow: Flow,
         /// The drawing's path sites with their outside work (brief S1-215 P4 (C), the shortcut).
         sites: Option<Arc<[Site]>>,
-        /// The outcomes of its colour calls (brief S1-233 P2 (C)), equal consecutive ones shared.
-        colors: Option<Arc<[ColorOut]>>,
     },
     Enter {
         scope: Box<ScopeOwned>,
         flow: Flow,
+        /// The place of the operator before it, that of a record born at the scope
+        /// (`Device::scope_record`): a replay passes operators and tells the others without one.
+        at: Option<Pos>,
     },
     Leave {
         scope: Box<ScopeOwned>,
@@ -102,25 +92,119 @@ pub(crate) enum Call {
     },
 }
 
-/// S1-233 (I): a skippable drawing unit of the record: the calls `start..=end` and its box at the
-/// level (rows, columns; [`Device::unit_box`]). A unit is a paint with the calls since the
-/// previous unit, scope entry or exit, and the operator call that follows the paint (the
-/// interpreter gives a painting operator, `Do` included, after its paint); units that are not
-/// skippable are not listed (they are always replayed).
+/// S1-304 P1 (D2): calls a replay may pass without visiting them: `first..=last`, which end with a
+/// paint the window cull can answer by its box alone and that paint's operator. Every other call
+/// of it changes nothing a later one reads but the compositor's `q` depth.
 #[derive(Clone, Copy)]
-pub(crate) struct Unit {
-    start: usize,
-    end: usize,
-    rows: (i32, i32),
-    cols: (i32, i32),
-    /// S1-233 P2 (J): the paint is under the page clip, sets no clip and strokes without a dash.
-    jump: bool,
-    /// S1-233 P3 (J): a text paint's unit, with the font queries before it: listed on a font-closed
-    /// page alone.
-    text: bool,
-    /// The debug check: class (1) of S after the unit in the put.
-    #[cfg(debug_assertions)]
-    after: crate::device::ClassOne,
+struct Span {
+    /// The paint's box and what stays of it where a window culls it.
+    facts: CullFacts,
+    first: u32,
+    last: u32,
+    /// The least `q` depth inside the span and the depth after it, from the depth before it.
+    low: i8,
+    net: i8,
+}
+
+/// What came of the last paint of a recording until the operator after it.
+#[derive(Clone, Copy)]
+enum Painted {
+    /// Its operator came, or there was none.
+    Done,
+    /// The paint of the span in hand.
+    Span(CullFacts),
+    /// A replay visits the next operator: it follows a paint the cull does not answer, or a scope.
+    Visit,
+}
+
+/// The spans of a recording and the one in hand (S1-304 P1, D2).
+struct Spans {
+    list: Vec<Span>,
+    /// The first call of the span in hand.
+    first: usize,
+    /// The compositor's `q` depth before the span in hand and the least one inside it.
+    base: usize,
+    low: usize,
+    painted: Painted,
+    /// The colourants an earlier `cs` or `CS` of the recording named: one that names no other
+    /// registers nothing ([`ifpdf_color::Converter::register`]). The converter of the put is not
+    /// asked: an image drawn there registers colourants too, and a served window may cull it.
+    named: HashSet<Name>,
+}
+
+impl Spans {
+    fn new(depth: usize) -> Spans {
+        Spans {
+            list: Vec::new(),
+            first: 0,
+            base: depth,
+            low: depth,
+            painted: Painted::Done,
+            named: HashSet::new(),
+        }
+    }
+
+    /// The next span starts at the call `next`, with `depth` `q` open.
+    fn start(&mut self, next: usize, depth: usize) {
+        self.first = next;
+        self.base = depth;
+        self.low = depth;
+    }
+
+    /// The call before `next` is a paint: with `facts` it is the paint of the span in hand. Two
+    /// paints of one operator make no span.
+    fn paint(&mut self, facts: Option<CullFacts>) {
+        self.painted = match (self.painted, facts) {
+            (Painted::Done, Some(facts)) => Painted::Span(facts),
+            _ => Painted::Visit,
+        };
+    }
+
+    /// The call before `next` is an operator that leaves `depth` `q` open; `pure`: it changes
+    /// nothing else a later call reads; `own`: a paint may end with it.
+    fn operator(&mut self, next: usize, depth: usize, pure: bool, own: bool) {
+        self.low = self.low.min(depth);
+        match std::mem::replace(&mut self.painted, Painted::Done) {
+            Painted::Done if pure => return,
+            Painted::Span(facts) if own => {
+                let from = |depth: usize| i8::try_from(depth as i64 - self.base as i64).ok();
+                let at = |call: usize| u32::try_from(call).ok();
+                if let (Some(first), Some(last), Some(low), Some(net)) = (
+                    at(self.first),
+                    next.checked_sub(1).and_then(at),
+                    from(self.low),
+                    from(depth),
+                ) {
+                    self.list.push(Span {
+                        facts,
+                        first,
+                        last,
+                        low,
+                        net,
+                    });
+                }
+            }
+            _ => {}
+        }
+        self.start(next, depth);
+    }
+
+    /// Whether every colourant `space` names was named before; from now on they are.
+    fn names(&mut self, space: &ColorSpace) -> bool {
+        match space {
+            ColorSpace::Indexed { base, .. } => self.names(base),
+            ColorSpace::Pattern { base: Some(base) } => self.names(base),
+            ColorSpace::Separation { name, .. } => !self.named.insert(name.clone()),
+            ColorSpace::DeviceN {
+                names, colorants, ..
+            } => {
+                let before = self.named.len();
+                self.named.extend(colorants.iter().chain(names).cloned());
+                self.named.len() == before
+            }
+            _ => true,
+        }
+    }
 }
 
 /// A shared node whose life the device watches, by the address of the record's copy.
@@ -145,51 +229,76 @@ pub(crate) struct Calls {
     /// tells them at the same call; the repairs of a paint's own data (an image, a shading, a
     /// font) are born again by its device, for the objects its own window processes.
     repairs: Vec<(usize, Repaired)>,
-    /// The skippable units in order (brief S1-233 (I)).
-    units: Vec<Unit>,
-    /// S1-233 P2: what a closed page's served call jumps by; `None` for an open page.
-    closed: Option<Box<Closed>>,
+    /// The same of the objects the walk left out: those of its content and of the runs that only
+    /// take records. What a paint leaves out itself is born again by its device.
+    omits: Vec<(usize, Omitted)>,
+    /// The spans in the order of their calls (S1-304 P1, D2).
+    spans: Vec<Span>,
     /// S1-233 P3A (A): the whole areas of the record's clip nodes.
     areas: Option<Arc<AreaRecord>>,
-    /// S1-233 P3 (T2): the page is font-closed, and the put's final font values.
-    fonts: bool,
-    font_end: Option<Arc<FontEnd>>,
     pub(crate) bytes: u64,
 }
 
-impl Calls {
-    /// S1-233 P2 (C): the put's final colour values of a closed page; its bytes join the record's.
-    pub(crate) fn set_end(&mut self, end: ColorEnd) {
-        if let Some(closed) = self.closed.as_mut() {
-            self.bytes = self.bytes.saturating_add(end.bytes());
-            closed.end = Some(end);
+/// The debug check of S1-304 P1 (D2): what a span says of its calls, read as they are visited.
+#[cfg(debug_assertions)]
+struct SpanCheck<'c> {
+    spans: std::iter::Peekable<std::slice::Iter<'c, Span>>,
+    /// The `q` depth before the span in hand and the least one inside it.
+    depth: Option<(usize, usize)>,
+    /// What the cull must find for the paint in hand, the last one of a span.
+    facts: Option<CullFacts>,
+}
+
+#[cfg(debug_assertions)]
+impl SpanCheck<'_> {
+    fn new(calls: &Calls) -> SpanCheck<'_> {
+        SpanCheck {
+            spans: calls.spans.iter().peekable(),
+            depth: None,
+            facts: None,
         }
     }
 
-    /// S1-233 P2: the page is open after all (the end of the put reached the converter).
-    pub(crate) fn open(&mut self) {
-        if let Some(closed) = self.closed.take() {
-            self.bytes = self.bytes.saturating_sub(closed.bytes);
+    /// The call `at` comes to the device.
+    fn before(&mut self, at: usize, device: &Device<'_>) {
+        while self
+            .spans
+            .next_if(|span| (span.last as usize) < at)
+            .is_some()
+        {}
+        if self
+            .spans
+            .peek()
+            .is_some_and(|span| span.first as usize == at)
+        {
+            self.depth = Some((device.saves_open(), device.saves_open()));
         }
+        self.facts = (self.spans.peek())
+            .filter(|span| at + 1 == span.last as usize && device.facts_hold(&span.facts))
+            .map(|span| span.facts);
     }
 
-    /// S1-233 P3 (T2): the put's final font values of a font-closed page; their bytes join the
-    /// record's.
-    pub(crate) fn set_fonts(&mut self, end: Option<FontEnd>) {
-        if let Some(end) = end.filter(|_| self.fonts) {
-            self.bytes = self.bytes.saturating_add(end.bytes());
-            self.font_end = Some(Arc::new(end));
+    /// The call `at` came to the device: the paint of a span read the facts of the record, or none
+    /// where they do not hold in this window, and the span left the depths of the record.
+    fn after(&mut self, at: usize, device: &Device<'_>) {
+        let (Some(span), Some((base, low))) = (self.spans.peek(), self.depth.as_mut()) else {
+            return;
+        };
+        if at + 1 == span.last as usize {
+            assert_eq!(device.culled, self.facts, "the facts of call {at}");
         }
-    }
-
-    /// The final font values of a font-closed page: its served calls may leave text paints out.
-    pub(crate) fn font_end(&self) -> Option<&Arc<FontEnd>> {
-        self.font_end.as_ref()
-    }
-
-    /// The final colour values of a closed page.
-    pub(crate) fn end(&self) -> Option<&ColorEnd> {
-        self.closed.as_ref()?.end.as_ref()
+        let now = device.saves_open();
+        *low = now.min(*low);
+        if at == span.last as usize {
+            let from = |depth: usize| depth as i64 - *base as i64;
+            let (low, net) = (from(*low), from(now));
+            assert_eq!(
+                (low, net),
+                (span.low.into(), span.net.into()),
+                "the depths at {at}"
+            );
+            self.depth = None;
+        }
     }
 }
 
@@ -220,23 +329,8 @@ pub(crate) struct Recorder<'a, 'r, 'd> {
     masks: HashMap<usize, (Weak<SoftMask>, Arc<SoftMask>)>,
     deaths: Vec<(usize, Dead)>,
     repairs: Vec<(usize, Repaired)>,
-    /// S1-233 (I): the skippable units so far, the first call of the unit in hand, whether its
-    /// calls so far allow a skip (no query, no `d1`, no `Do`) and, after a paint, its box until
-    /// the paint's operator ends the unit.
-    units: Vec<Unit>,
-    start: usize,
-    clean: bool,
-    open: Option<(Option<UnitBox>, bool)>,
-    /// S1-233 P2 (J): no call so far reaches the converter but a path paint's colour part.
-    closed: bool,
-    /// The last paint's colour outcomes kept, shared by an equal next one.
-    colors: Option<Arc<[ColorOut]>>,
-    /// S1-233 P3 (T2): no call so far makes the font engine's questions depend on the window: no
-    /// text clip. No region does: a soft mask's is passed over by facts of the page alone.
-    fonts: bool,
-    /// The unit in hand holds a font query, and the paint open is a text one.
-    asked: bool,
-    text: bool,
+    omits: Vec<(usize, Omitted)>,
+    spans: Spans,
 }
 
 /// The bytes a watched node costs the record beside its copy: its map entry and its death.
@@ -253,15 +347,13 @@ impl<'a, 'r, 'd> Recorder<'a, 'r, 'd> {
         charge: Charge,
     ) -> Recorder<'a, 'r, 'd> {
         // S1-291: a recording keeps the answers of the skip by box: path sites with their shading
-        // and image records, skippable units, clip areas. Each is an answer of its own object,
+        // and image records, spans, clip areas. Each is an answer of its own object,
         // which a window that misses the object's box takes in place of the device's work. A
         // paint the put's window culls (S1-276 D1) keeps none and its replay does the device's
         // work; a paint the replaying window culls is culled before any site is asked.
         let (local, nodes) = Local::paired();
         device.keep_areas(nodes, charge.areas_budget());
-        if PAGE_ENDS {
-            device.watch_codes();
-        }
+        let spans = Spans::new(device.saves_open());
         Recorder {
             records: 0,
             device,
@@ -277,23 +369,14 @@ impl<'a, 'r, 'd> Recorder<'a, 'r, 'd> {
             masks: HashMap::new(),
             deaths: Vec::new(),
             repairs: Vec::new(),
-            units: Vec::new(),
-            start: 0,
-            clean: true,
-            open: None,
-            closed: PAGE_ENDS,
-            colors: None,
-            fonts: PAGE_ENDS,
-            asked: false,
-            text: false,
+            omits: Vec::new(),
+            spans,
         }
     }
 
     /// The calls kept with their charge, `None` when a chunk was refused.
     pub(crate) fn finish(mut self) -> Option<(Calls, Charge)> {
-        self.close();
         let areas = self.device.take_areas();
-        let mut charge = self.charge.take()?;
         // The nodes alive at the end die with the walk.
         let end = self.calls.len();
         for (_, (_, copy)) in self.clips.drain() {
@@ -302,18 +385,14 @@ impl<'a, 'r, 'd> Recorder<'a, 'r, 'd> {
         for (_, (_, copy)) in self.masks.drain() {
             self.deaths.push((end, Dead::Mask(address(&copy))));
         }
-        let fonts = self.fonts && self.device.fonts_closed();
-        if !fonts {
-            self.drop_texts();
-        }
         crate::kept::fit(&mut self.calls);
         crate::kept::fit(&mut self.deaths);
         crate::kept::fit(&mut self.repairs);
-        crate::kept::fit(&mut self.units);
-        let closed = self
-            .closed
-            .then(|| Box::new(Closed::new(&self.calls, &self.units)));
-        let bytes = (self.held()).saturating_add(closed.as_ref().map_or(0, |c| c.bytes));
+        crate::kept::fit(&mut self.omits);
+        crate::kept::fit(&mut self.spans.list);
+        self.settle();
+        let mut charge = self.charge.take()?;
+        let bytes = self.held();
         // S1-233 P3A (A): the areas take one charge of their own; refused, they are left out and
         // the calls stay.
         let areas = areas.filter(|areas| charge.grow(areas.bytes)).map(Arc::new);
@@ -323,36 +402,18 @@ impl<'a, 'r, 'd> Recorder<'a, 'r, 'd> {
                 calls: self.calls,
                 deaths: self.deaths,
                 repairs: self.repairs,
-                units: self.units,
-                closed,
+                omits: self.omits,
+                spans: self.spans.list,
                 areas,
-                fonts,
-                font_end: None,
                 bytes,
             },
             charge,
         ))
     }
 
-    /// S1-233 P3 (T2): a page that is not font-closed keeps no text paint's outside record and
-    /// lists no text unit: its text runs live in every call.
-    fn drop_texts(&mut self) {
-        self.units.retain(|unit| !unit.text);
-        for call in &mut self.calls {
-            if let Call::Paint { paint, sites, .. } = call
-                && text_of(&paint.kind)
-                && let Some(gone) = sites.take_if(|sites| !crate::device::path_sites(sites))
-            {
-                self.heap = self.heap.saturating_sub(site_bytes(&gone));
-            }
-        }
-    }
-
-    /// A font query of the walk: it belongs to the text paint after it.
+    /// A font query of the walk: it belongs to the text paint after it, which a replay visits.
     fn asks(&mut self) {
         self.sweep();
-        self.close();
-        self.asked = true;
     }
 
     /// The nodes of the walk dropped since the last call die before the next one.
@@ -425,12 +486,7 @@ impl<'a, 'r, 'd> Recorder<'a, 'r, 'd> {
                 Clip::Path { path, .. } => {
                     block(std::mem::size_of_val(&**path) as u64 + 16) + block_vec(&path.segments)
                 }
-                Clip::Text { glyphs, .. } => {
-                    // Its build asks the font engine, and which clips a call builds depends on the
-                    // window (S1-233 P3 (T2)).
-                    self.fonts = false;
-                    block(std::mem::size_of_val(&**glyphs) as u64 + 16)
-                }
+                Clip::Text { glyphs, .. } => block(std::mem::size_of_val(&**glyphs) as u64 + 16),
             };
             self.heap = self
                 .heap
@@ -497,51 +553,39 @@ impl<'a, 'r, 'd> Recorder<'a, 'r, 'd> {
         owned
     }
 
-    /// The heap charged so far and the call, death and unit lists' blocks at capacity (brief
-    /// S1-234 P1, D3; S1-233 (I)).
+    /// The heap charged so far and the blocks of the call, death, repair, omission and span lists at
+    /// capacity (brief S1-234 P1, D3; S1-304 P1, D2).
     fn held(&self) -> u64 {
         let lists = block_vec(&self.calls)
             .saturating_add(block_vec(&self.deaths))
             .saturating_add(block_vec(&self.repairs))
-            .saturating_add(block_vec(&self.units));
+            .saturating_add(block_vec(&self.omits))
+            .saturating_add(block_vec(&self.spans.list));
         self.heap.saturating_add(lists)
     }
 
-    /// S1-233 (I): a paint's unit still open ends before the call in hand.
-    fn close(&mut self) {
-        if let Some((unit, jump)) = self.open.take() {
-            self.unit_ends(unit, jump);
+    /// S1-304 P1 (D2): the call just kept is not of a span; `leave`: it ends a scope, and a replay
+    /// visits the operator after it.
+    fn visited(&mut self, leave: bool) {
+        self.spans.start(self.calls.len(), self.device.saves_open());
+        if leave || !matches!(self.spans.painted, Painted::Done) {
+            self.spans.painted = Painted::Visit;
         }
     }
 
-    /// S1-233 (I): the call just kept ends a unit; a paint's unit with a box is skippable.
-    fn unit_ends(&mut self, unit: Option<UnitBox>, jump: bool) {
-        let end = self.calls.len();
-        let clean = self.clean && (self.text || !self.asked);
-        if let (Some((rows, cols)), true, Some(end)) = (unit, clean, end.checked_sub(1)) {
-            self.units.push(Unit {
-                start: self.start,
-                end,
-                rows,
-                cols,
-                jump,
-                text: self.text,
-                #[cfg(debug_assertions)]
-                after: self.device.class_one(),
-            });
+    /// S1-304 P1 (D2): the call just kept is an operator ([`Spans::operator`]).
+    fn spans_operator(&mut self, pure: bool, own: bool) {
+        if self.keeping() {
+            let (next, depth) = (self.calls.len(), self.device.saves_open());
+            self.spans.operator(next, depth, pure, own);
         }
-        self.start = end;
-        self.clean = true;
-        self.asked = false;
-        self.text = false;
     }
 
     fn keeping(&self) -> bool {
         self.charge.is_some()
     }
 
-    /// Keeps a repair told before the next call. A text shared with the last one is counted once;
-    /// the bytes are charged with the next call.
+    /// Keeps a repair told before the next call. A text shared with the last one is counted once.
     fn keep_repair(&mut self, record: Repaired) {
         if !self.keeping() {
             return;
@@ -554,6 +598,17 @@ impl<'a, 'r, 'd> Recorder<'a, 'r, 'd> {
                 .saturating_add(block(record.text.len() as u64 + 16));
         }
         self.repairs.push((self.calls.len(), record));
+        self.settle();
+    }
+
+    /// Keeps an omission told before the next call.
+    fn keep_omitted(&mut self, record: Omitted) {
+        if !self.keeping() {
+            return;
+        }
+        self.heap = (self.heap).saturating_add(block(record.text.capacity() as u64));
+        self.omits.push((self.calls.len(), record));
+        self.settle();
     }
 
     fn keep(&mut self, call: Call, heap: u64) {
@@ -562,6 +617,12 @@ impl<'a, 'r, 'd> Recorder<'a, 'r, 'd> {
         }
         self.calls.push(call);
         self.heap = self.heap.saturating_add(heap);
+        self.settle();
+    }
+
+    /// Charges what the record holds now, after every growth of it: a page of records with no
+    /// call between them is bounded by the store as one of calls is.
+    fn settle(&mut self) {
         let held = self.held();
         while self.charged < held {
             let granted = self
@@ -573,7 +634,8 @@ impl<'a, 'r, 'd> Recorder<'a, 'r, 'd> {
                 self.charge = None;
                 self.calls = Vec::new();
                 self.repairs = Vec::new();
-                self.units = Vec::new();
+                self.omits = Vec::new();
+                self.spans.list = Vec::new();
                 self.last = None;
                 self.heap = 0;
                 self.device.take_areas();
@@ -612,13 +674,19 @@ impl<'a, 'r, 'd> Recorder<'a, 'r, 'd> {
         let (state, heap) = self.state(op.state);
         let owned = op.owned();
         let bound = self.bind(&state);
+        let exact = self.device.exact_indices();
         let flow = self.device.operator(&owned.operator(&bound));
         drop(bound);
-        if matches!(owned.name.as_slice(), b"d1" | b"Do") {
-            self.clean = false;
-            self.closed = false;
-        }
-        let ends = self.open.take();
+        // S1-304 P1 (D2): the operators that leave a later call nothing to read.
+        let pure = match owned.name.as_slice() {
+            b"cs" => self.spans.names(&op.state.fill.space),
+            b"CS" => self.spans.names(&op.state.stroke.space),
+            b"sc" | b"scn" | b"SC" | b"SCN" => self.device.exact_indices() == exact,
+            _ => false,
+        };
+        // The intent and the black point an image's `Do` sets are gone at the next operator.
+        let own = owned.name == b"Do"
+            && matches!(self.spans.painted, Painted::Span(facts) if facts.image());
         let heap = heap
             + block_vec(&owned.name)
             + block_vec(&owned.operands)
@@ -631,9 +699,7 @@ impl<'a, 'r, 'd> Recorder<'a, 'r, 'd> {
             },
             heap,
         );
-        if let Some((unit, jump)) = ends {
-            self.unit_ends(unit, jump);
-        }
+        self.spans_operator(pure, own);
         flow
     }
 }
@@ -678,7 +744,8 @@ fn copy_clip(node: &Clip, parent: Option<Arc<Clip>>) -> Clip {
 }
 
 impl<'r> Sink for Recorder<'_, 'r, '_> {
-    fn omitted(&mut self, record: ifpdf_model::Omitted) {
+    fn omitted(&mut self, record: Omitted) {
+        self.keep_omitted(record.clone());
         self.device.omitted(record)
     }
 
@@ -703,42 +770,44 @@ impl<'r> Sink for Recorder<'_, 'r, '_> {
         if self.records > 0 {
             return self.device.operator(op);
         }
+        self.device.last_op = Some(op.span.from);
         self.sweep();
         let name = match OpKind::of(op.name) {
             OpKind::State => return self.operator_state(op),
             OpKind::Name(name) => Some(name),
             OpKind::Quiet => None,
         };
-        // S1-238 (Q): a quiet operator right after another of its unit adds no call, unless a
+        // S1-238 (Q): a quiet operator right after another of its span adds no call, unless a
         // group was open before the device took it (the operator itself closes the group).
         let joins = name.is_none()
-            && self.open.is_none()
-            && self.calls.len() > self.start
+            && matches!(self.spans.painted, Painted::Done)
+            && self.calls.len() > self.spans.first
             && matches!(self.calls.last(), Some(Call::Quiet))
             && self.device.no_group_open();
         let flow = self.device.operator_stateless(name);
         if joins {
             return flow;
         }
-        let ends = self.open.take();
         self.keep(name.map_or(Call::Quiet, Call::Named), 0);
-        if let Some((unit, jump)) = ends {
-            self.unit_ends(unit, jump);
-        }
+        let pure = matches!(name, None | Some(OpName::Save | OpName::Restore));
+        self.spans_operator(pure, name.is_none());
         flow
     }
 
     fn paint(&mut self, paint: &Paint<'_>) -> Flow {
         if self.records > 0 {
             self.device.records_mended = self.keeping().then(Vec::new);
+            self.device.records_omitted = self.keeping().then(Vec::new);
             let flow = self.device.paint(paint);
             for record in self.device.records_mended.take().unwrap_or_default() {
                 self.keep_repair(record);
             }
+            for record in self.device.records_omitted.take().unwrap_or_default() {
+                self.keep_omitted(record);
+            }
             return flow;
         }
         self.sweep();
-        self.close();
         let (state, heap) = self.state(paint.state);
         let owned = paint.owned();
         let bound = self.bind(&state);
@@ -748,36 +817,7 @@ impl<'r> Sink for Recorder<'_, 'r, '_> {
         let drawn = owned.paint(&bound, self.resources);
         let flow = self.device.paint(&drawn);
         let sites = self.device.take_sites();
-        let unit = self.device.unit_box(&drawn, sites.as_deref());
-        // S1-233 P2 (J): a page with another paint is open; a unit is jumpable under the page
-        // clip, setting no clip, its stroke without a dash (the stroke's memory room is then the
-        // fill's: `dash_memory` 0).
-        let pattern = |color: &Color<'_>| matches!(&*color.space, ColorSpace::Pattern { .. });
-        // S1-233 P3 (J): a text paint of a font that is not Type 3 keeps it closed: its colour
-        // calls run in every window, before any box is read.
-        self.text = text_of(&owned.kind);
-        if !(self.text || matches!(owned.kind, PaintKindOwned::Path { .. }))
-            || pattern(&paint.state.fill)
-            || pattern(&paint.state.stroke)
-            || !self.device.plain_operators()
-        {
-            self.closed = false;
-        }
-        let jump = matches!(*paint.state.clip, Clip::Page)
-            && (self.text
-                || matches!(&owned.kind, PaintKindOwned::Path { clip: None, stroke, .. }
-                if !*stroke || paint.state.line.dash.array.is_empty()));
         drop(bound);
-        let colors = match self.device.take_colors() {
-            Some(outs) if self.colors.as_deref() == Some(outs.as_slice()) => self.colors.clone(),
-            Some(outs) => {
-                let outs: Arc<[ColorOut]> = Arc::from(outs);
-                self.heap = self.heap.saturating_add(ColorOut::bytes(&outs));
-                self.colors = Some(Arc::clone(&outs));
-                Some(outs)
-            }
-            None => None,
-        };
         let heap = heap
             + block(size_of::<PaintOwned>() as u64)
             + paint_bytes(&owned)
@@ -788,11 +828,10 @@ impl<'r> Sink for Recorder<'_, 'r, '_> {
                 state,
                 flow,
                 sites,
-                colors,
             },
             heap,
         );
-        self.open = Some((unit, jump));
+        self.spans.paint(self.device.culled);
         flow
     }
 
@@ -810,27 +849,20 @@ impl<'r> Sink for Recorder<'_, 'r, '_> {
             return self.device.enter(scope);
         }
         self.sweep();
-        self.close();
         let scope = self.scope(scope);
-        // The page's own region and a form's, without a group (P2 audit (a); the page's region
-        // was not in its list).
-        if !matches!(
-            scope,
-            ScopeOwned::Page { group: None } | ScopeOwned::Form { group: None, .. }
-        ) {
-            self.closed = false;
-        }
         let device = &mut *self.device;
+        let at = device.last_op;
         let flow = self.local.with_scope(&scope, |scope| device.enter(scope));
         let heap = size_of::<ScopeOwned>() as u64;
         self.keep(
             Call::Enter {
                 scope: Box::new(scope),
                 flow,
+                at,
             },
             heap,
         );
-        self.unit_ends(None, false);
+        self.visited(false);
         flow
     }
 
@@ -840,14 +872,13 @@ impl<'r> Sink for Recorder<'_, 'r, '_> {
             return self.device.leave(scope);
         }
         self.sweep();
-        self.close();
         let scope = self.scope(scope);
         let device = &mut *self.device;
         self.local.with_scope(&scope, |scope| device.leave(scope));
         let heap = size_of::<ScopeOwned>() as u64;
         let scope = Box::new(scope);
         self.keep(Call::Leave { scope }, heap);
-        self.unit_ends(None, false);
+        self.visited(true);
     }
 
     /// The device keeps the default: nothing to replay.
@@ -868,6 +899,7 @@ impl<'r> Sink for Recorder<'_, 'r, '_> {
             answer,
         };
         self.keep(call, 0);
+        self.visited(false);
         answer
     }
 
@@ -882,6 +914,7 @@ impl<'r> Sink for Recorder<'_, 'r, '_> {
             answer,
         };
         self.keep(call, 0);
+        self.visited(false);
         answer
     }
 
@@ -896,6 +929,7 @@ impl<'r> Sink for Recorder<'_, 'r, '_> {
             answer,
         };
         self.keep(call, 0);
+        self.visited(false);
         answer
     }
 
@@ -911,6 +945,7 @@ impl<'r> Sink for Recorder<'_, 'r, '_> {
             answer,
         };
         self.keep(call, 0);
+        self.visited(false);
         answer
     }
 
@@ -919,9 +954,6 @@ impl<'r> Sink for Recorder<'_, 'r, '_> {
             return self.device.tiles(tiling);
         }
         self.sweep();
-        self.close();
-        self.clean = false;
-        self.closed = false;
         let answer = self.device.tiles(tiling);
         if self.keeping() {
             let tiling = Box::new(tiling.owned());
@@ -929,6 +961,7 @@ impl<'r> Sink for Recorder<'_, 'r, '_> {
                 Call::Tiles { tiling, answer },
                 size_of::<TilingOwned>() as u64,
             );
+            self.visited(false);
         }
         answer
     }
@@ -938,11 +971,9 @@ impl<'r> Sink for Recorder<'_, 'r, '_> {
             return self.device.tile(index);
         }
         self.sweep();
-        self.close();
-        self.clean = false;
-        self.closed = false;
         let answer = self.device.tile(index);
         self.keep(Call::Tile { index, answer }, 0);
+        self.visited(false);
         answer
     }
 
@@ -951,11 +982,9 @@ impl<'r> Sink for Recorder<'_, 'r, '_> {
             return self.device.tiles_again();
         }
         self.sweep();
-        self.close();
-        self.clean = false;
-        self.closed = false;
         let answer = self.device.tiles_again();
         self.keep(Call::TilesAgain { answer }, 0);
+        self.visited(false);
         answer
     }
 
@@ -964,9 +993,6 @@ impl<'r> Sink for Recorder<'_, 'r, '_> {
             return self.device.marked(font, glyphs);
         }
         self.sweep();
-        self.close();
-        self.clean = false;
-        self.closed = false;
         let answer = self.device.marked(font, glyphs);
         if self.keeping() {
             let heap = std::mem::size_of_val(glyphs) as u64;
@@ -976,6 +1002,7 @@ impl<'r> Sink for Recorder<'_, 'r, '_> {
                 answer,
             };
             self.keep(call, heap);
+            self.visited(false);
         }
         answer
     }
@@ -988,9 +1015,6 @@ pub(crate) enum Replayed {
     Done,
     /// The cancel flag was set.
     Cancelled,
-    /// S1-233 P2 (R): a closed page's served call met a gate it cannot decide, or a refusal: the
-    /// call is rendered again without jumps and with the converter.
-    Redo,
 }
 
 /// Replay `calls` to `device` in order, each state and drawing bound to the page's `resources`
@@ -998,24 +1022,20 @@ pub(crate) enum Replayed {
 /// the queries are compared with the recorded ones in debug builds; the walk took the recorded
 /// ones, and the replay follows the walk.
 ///
-/// S1-233 (I): a skippable unit whose box misses the window is skipped (`whole` false): its
-/// operators and its paint reach the device as recorded, the paint's path sites served by the
-/// put's outside records (the shortcut, without the device path).
+/// S1-304 P1 (D3): the spans that follow one another and whose boxes all miss the window are passed
+/// in one run (`whole` false): the device takes what they leave of its state at once
+/// ([`Device::pass_run`]), and the replay goes on with the last call of the run, the operator of
+/// its last paint. A path paint that is visited takes the put's answers for its sites outside the
+/// window (the shortcut, S1-232).
 ///
 /// S1-238 (Q): the device takes a state bound once for the calls that share it; an operator whose
 /// state it does not read comes without one ([`Device::operator_stateless`]).
-///
-/// S1-233 P2: on a closed page with `jumps` (the caller took the converter off), every paint takes
-/// its colour outcomes from the record, and the jumpable units whose box misses the window are
-/// not visited: between two visited calls their run enters the device as one effect
-/// ([`Device::jump`]).
 pub(crate) fn replay<'r>(
     calls: &'r Calls,
     device: &mut Device<'_>,
     resources: &Resources<'r>,
     cancel: &ifpdf_host::Cancel,
     whole: bool,
-    jumps: bool,
 ) -> Replayed {
     let mut local = Local::default();
     // S1-233 P3A (A): the whole clip areas of the put.
@@ -1029,61 +1049,30 @@ pub(crate) fn replay<'r>(
     let mut bound: Bound<'r> = None;
     let mut deaths = calls.deaths.iter().peekable();
     let mut repairs = calls.repairs.iter().peekable();
+    let mut omits = calls.omits.iter().peekable();
     let mut skip = 0usize;
     let mut ended = Replayed::Done;
-    // S1-233 (I): the window units are skipped outside, the next unit, the skipped unit in hand
-    // (its last call) and the shortcuts before its paint.
-    let window = if whole { None } else { device.skip_window() };
-    let closed = (calls.closed.as_deref()).filter(|closed| jumps && closed.end.is_some());
-    let parts = match (closed, window) {
-        (Some(closed), Some((rows, cols))) => Some(closed.parts(&calls.units, rows, cols)),
-        _ => None,
-    };
-    let (mut part, mut next) = (0usize, 0u32);
-    let mut units = calls.units.iter().peekable();
-    let mut skipping: Option<&Unit> = None;
+    let mut spans = if whole { &[][..] } else { &calls.spans[..] };
+    #[cfg(debug_assertions)]
+    let mut check = SpanCheck::new(calls);
+    let mut next = 0usize;
     let mut visited = 0usize;
-    let mut at = 0usize;
-    while at < calls.calls.len() {
-        if let (Some(parts), Some(closed)) = (&parts, closed) {
-            while parts.get(part).is_some_and(|p| p.end <= at) {
-                part += 1;
-            }
-            let Some(here) = parts.get(part) else {
-                break;
-            };
-            if at <= here.start {
-                let moved = at < here.start;
-                at = here.start;
-                if skip > 0 {
-                    next = next.max(here.first);
-                } else if here.first > next {
-                    let dying = (&mut deaths, &mut local, &mut bound);
-                    if !closed.jump(calls, device, (next, here.first), at, dying) {
-                        return Replayed::Redo;
-                    }
-                    next = here.first;
-                }
-                if let Some(k) = here.unit {
-                    next = k + 1;
-                }
-                if moved {
-                    let from = calls.units.partition_point(|unit| unit.end < at);
-                    units = calls.units.get(from..).unwrap_or(&[]).iter().peekable();
-                    skipping = None;
-                }
-            }
-        }
-        let here = at;
-        at += 1;
-        let Some(call) = calls.calls.get(here) else {
-            break;
-        };
+    while next < calls.calls.len() {
         visited += 1;
         if visited.is_multiple_of(CANCEL_POLL) && cancel.is_cancelled() {
             ended = Replayed::Cancelled;
             break;
         }
+        if skip == 0
+            && let Some(last) = pass(&mut spans, next, device)
+        {
+            next = last;
+        }
+        let here = next;
+        next += 1;
+        let Some(call) = calls.calls.get(here) else {
+            break;
+        };
         while let Some((_, dead)) = deaths.next_if(|(when, _)| *when <= here) {
             bound = None;
             local.drop_node(*dead);
@@ -1092,6 +1081,11 @@ pub(crate) fn replay<'r>(
         while let Some((_, record)) = repairs.next_if(|(when, _)| *when <= here) {
             if skip == 0 {
                 device.repaired(record.clone());
+            }
+        }
+        while let Some((_, record)) = omits.next_if(|(when, _)| *when <= here) {
+            if skip == 0 {
+                device.omitted(record.clone());
             }
         }
         // A region the device skips here while the walk ran it: its calls do not reach the
@@ -1103,31 +1097,14 @@ pub(crate) fn replay<'r>(
                     skip -= 1;
                     if skip == 0 {
                         local.with_scope(scope, |scope| device.leave(scope));
-                        // The jumpable units inside the region are passed without their sums.
-                        if let Some(parts) = &parts
-                            && let Some(here) = parts.get(part)
-                        {
-                            next = next.max(here.first);
-                        }
                     }
                 }
                 _ => {}
             }
             continue;
         }
-        if let Some((rows, cols)) = window {
-            if skipping.is_some_and(|unit| unit.end < here) {
-                skipping = None;
-            }
-            while units.next_if(|unit| unit.end < here).is_some() {}
-            if skipping.is_none()
-                && let Some(unit) = units.peek()
-                && unit.start == here
-                && crate::device::box_misses((unit.rows, unit.cols), rows, cols)
-            {
-                skipping = Some(unit);
-            }
-        }
+        #[cfg(debug_assertions)]
+        check.before(here, device);
         let flow = match call {
             Call::Quiet => device.operator_stateless(None),
             Call::Named(name) => device.operator_stateless(Some(*name)),
@@ -1145,30 +1122,16 @@ pub(crate) fn replay<'r>(
                 state,
                 flow,
                 sites,
-                colors,
             } => {
                 let state = lend(&mut bound, state, resources, &mut local);
                 device.plan_sites(sites.as_ref());
-                if closed.is_some() {
-                    device.plan_colors(colors.as_ref());
-                }
-                let before = device.shortcuts_now();
                 let answer = device.paint(&paint.paint(state, resources));
                 device.plan_sites(None);
-                device.plan_colors(None);
                 debug_assert!(answer == *flow || answer == Flow::Stop, "paint {answer:?}");
-                // Skipped where every site took the put's answer.
-                let served = device.shortcuts_now() - before;
-                if skipping.is_some()
-                    && sites
-                        .as_ref()
-                        .is_some_and(|sites| served == sites.len() as u64)
-                {
-                    device.unit_skipped();
-                }
                 answer
             }
-            Call::Enter { scope, flow } => {
+            Call::Enter { scope, flow, at } => {
+                device.last_op = *at;
                 let answer = local.with_scope(scope, |scope| device.enter(scope));
                 debug_assert!(answer == *flow || answer == Flow::Stop, "enter {answer:?}");
                 if answer == Flow::Skip && *flow != Flow::Skip {
@@ -1230,34 +1193,19 @@ pub(crate) fn replay<'r>(
                 Flow::Continue
             }
         };
-        // The device stopped the run (an error): the walk would have ended here. A closed page's
-        // served call holds the converter's state of no call: it is rendered again.
+        // The device stopped the run (an error): the walk would have ended here.
         if flow == Flow::Stop {
-            if closed.is_some() {
-                return Replayed::Redo;
-            }
             break;
         }
-        // The debug check of S1-233 (I): class (1) of S after a skipped unit is the put's.
         #[cfg(debug_assertions)]
-        if let Some(unit) = skipping.filter(|unit| unit.end == here) {
-            debug_assert_eq!(device.class_one(), unit.after, "class (1) of S");
-        }
-    }
-    // The run of jumped units after the last visited call.
-    if let (Some(closed), Some(_), Replayed::Done) = (closed, &parts, ended)
-        && skip == 0
-    {
-        let last = closed.jumps.len() as u32;
-        let until = calls.calls.len().saturating_sub(1);
-        let dying = (&mut deaths, &mut local, &mut bound);
-        if next < last && !closed.jump(calls, device, (next, last), until, dying) {
-            return Replayed::Redo;
-        }
+        check.after(here, device);
     }
     if matches!(ended, Replayed::Done) {
         for (_, record) in repairs {
             device.repaired(record.clone());
+        }
+        for (_, record) in omits {
+            device.omitted(record.clone());
         }
     }
     // The nodes alive at the end die with the replay, as the walk's die with the walk.
@@ -1266,383 +1214,33 @@ pub(crate) fn replay<'r>(
     ended
 }
 
-/// S1-233 P2 (R): the jumpable units' effects are joined per block of this many units in the
-/// tree of [`Closed`].
-const BLOCK: u32 = 32;
-
-/// S1-233 P2 (X): the coarsest cell level: a cell of 256 · 2^23 pixels holds every box.
-const LEVELS: u32 = 24;
-
-/// What a closed page's served call jumps by (brief S1-233 P2 (J), (R), (X)): its jumpable units,
-/// the calls outside them, the tree of the units' effects and the cells.
-pub(crate) struct Closed {
-    /// The jumpable units, indices of [`Calls::units`] in order.
-    jumps: Vec<u32>,
-    /// The calls outside jumpable units: `start..end` and the jumpable units before them.
-    fixed: Vec<(u32, u32, u32)>,
-    /// The effects of the blocks of [`BLOCK`] units: a tree of `2 · size` nodes, node `i` the join
-    /// of nodes `2i` and `2i + 1`, the blocks from `size`.
-    tree: Vec<Agg>,
-    size: usize,
-    /// The cells: the levels that hold units, the cells' keys in order with the start of each
-    /// one's units in `members` (one more start at the end).
-    /// Each level with the rows and columns its units' boxes span: a window's cells there are
-    /// taken inside them.
-    levels: Vec<(u32, UnitBox)>,
-    keys: Vec<u64>,
-    starts: Vec<u32>,
-    members: Vec<u32>,
-    /// The put's final colour values (brief S1-233 P2 (C)); a page without them is served as open.
-    end: Option<ColorEnd>,
-    bytes: u64,
-}
-
-/// One part of a closed page's served call: the calls `start..end`, the jumpable units before
-/// them, and the unit's index where the part is a jumpable unit meeting the window.
-struct Part {
-    start: usize,
-    end: usize,
-    first: u32,
-    unit: Option<u32>,
-}
-
-/// The key of a cell: its level, row and column.
-fn cell_key(level: u32, row: i64, col: i64) -> u64 {
-    let at = |v: i64| (v + (1 << 24)).clamp(0, (1 << 25) - 1) as u64;
-    (u64::from(level) << 50) | (at(row) << 25) | at(col)
-}
-
-/// The row and column of a cell's key.
-fn cell_of(key: u64) -> (i64, i64) {
-    let at = |v: u64| (v & ((1 << 25) - 1)) as i64 - (1 << 24);
-    (at(key >> 25), at(key))
-}
-
-/// The cells of a span `(a, z)` at a cell size `size`.
-fn cells(span: (i32, i32), size: i64) -> std::ops::RangeInclusive<i64> {
-    i64::from(span.0).div_euclid(size)..=i64::from(span.1.max(span.0)).div_euclid(size)
-}
-
-/// The number of cells of a span at a cell size.
-fn cell_count(span: (i32, i32), size: i64) -> i64 {
-    let cells = cells(span, size);
-    cells.end() - cells.start() + 1
-}
-
-/// The span `a` inside `b`, `None` where they do not meet.
-fn inside(a: (i32, i32), b: (i32, i32)) -> Option<(i32, i32)> {
-    let span = (a.0.max(b.0), a.1.min(b.1));
-    (span.0 <= span.1).then_some(span)
-}
-
-/// A text paint of a font that is not Type 3 (S1-233 P3 (J)).
-fn text_of(kind: &PaintKindOwned) -> bool {
-    matches!(kind, PaintKindOwned::Text { font, .. }
-        if font.type3.is_none() && font.kind != ifpdf_content::FontKind::Type3)
-}
-
-/// The record's paint call of `unit`, with its sites and whether it fills.
-fn paint_of<'c>(calls: &'c [Call], unit: &Unit) -> Option<(usize, &'c [Site], bool)> {
-    (unit.start..=unit.end)
-        .rev()
-        .find_map(|at| match calls.get(at)? {
-            Call::Paint { paint, sites, .. } => Some((
-                at,
-                sites.as_deref().unwrap_or(&[]),
-                // A fill and a text paint are recognizer events.
-                matches!(
-                    paint.kind,
-                    PaintKindOwned::Path { fill: Some(_), .. } | PaintKindOwned::Text { .. }
-                ),
-            )),
-            _ => None,
-        })
-}
-
-impl Closed {
-    fn new(calls: &[Call], units: &[Unit]) -> Closed {
-        let mut jumps = Vec::new();
-        // The units' effects joined per block ([`BLOCK`]).
-        let mut joined: Vec<Agg> = Vec::new();
-        for (i, unit) in units.iter().enumerate() {
-            let k = jumps.len() as u32;
-            if let (true, Some((_, sites, fill))) = (unit.jump, paint_of(calls, unit))
-                && let Some(agg) = Agg::unit(sites, fill, k)
-            {
-                jumps.push(i as u32);
-                match joined.last_mut() {
-                    Some(run) if !k.is_multiple_of(BLOCK) => run.add(&agg),
-                    _ => joined.push(agg),
-                }
-            }
-        }
-        let mut fixed = Vec::new();
-        let mut from = 0usize;
-        for (k, unit) in Closed::units_of(&jumps, units).enumerate() {
-            if unit.start > from {
-                fixed.push((from as u32, unit.start as u32, k as u32));
-            }
-            from = unit.end + 1;
-        }
-        if from < calls.len() {
-            fixed.push((from as u32, calls.len() as u32, jumps.len() as u32));
-        }
-        let size = joined.len().next_power_of_two();
-        let mut tree = vec![Agg::default(); 2 * size];
-        for (slot, run) in (tree.iter_mut().skip(size)).zip(joined) {
-            *slot = run;
-        }
-        for i in (1..size).rev() {
-            let join = match (tree.get(2 * i), tree.get(2 * i + 1)) {
-                (Some(a), Some(b)) => a.then(b),
-                _ => Agg::default(),
-            };
-            if let Some(slot) = tree.get_mut(i) {
-                *slot = join;
-            }
-        }
-        // (X): each unit in the cells its box touches at the least level where they are at
-        // most 2 × 2.
-        let mut pairs = Vec::with_capacity(2 * jumps.len());
-        let mut spans: Vec<Option<UnitBox>> = vec![None; LEVELS as usize];
-        for (k, unit) in Closed::units_of(&jumps, units).enumerate() {
-            let level = (0..LEVELS)
-                .find(|&level| {
-                    let size = 256i64 << level;
-                    cell_count(unit.rows, size) <= 2 && cell_count(unit.cols, size) <= 2
-                })
-                .unwrap_or(LEVELS - 1);
-            if let Some(span) = spans.get_mut(level as usize) {
-                *span = Some(match *span {
-                    None => (unit.rows, unit.cols),
-                    Some((r, c)) => (
-                        (r.0.min(unit.rows.0), r.1.max(unit.rows.1)),
-                        (c.0.min(unit.cols.0), c.1.max(unit.cols.1)),
-                    ),
-                });
-            }
-            let size = 256i64 << level;
-            for row in cells(unit.rows, size) {
-                for col in cells(unit.cols, size) {
-                    pairs.push((cell_key(level, row, col), k as u32));
-                }
-            }
-        }
-        pairs.sort_unstable();
-        let levels: Vec<(u32, UnitBox)> = (spans.into_iter().enumerate())
-            .filter_map(|(level, span)| Some((level as u32, span?)))
-            .collect();
-        let (mut keys, mut starts, mut members) = (Vec::new(), Vec::new(), Vec::new());
-        for (key, k) in pairs {
-            if keys.last() != Some(&key) {
-                keys.push(key);
-                starts.push(members.len() as u32);
-            }
-            members.push(k);
-        }
-        starts.push(members.len() as u32);
-        let bytes = block_vec(&jumps)
-            .saturating_add(block_vec(&fixed))
-            .saturating_add(block_vec(&tree))
-            .saturating_add(block_vec(&levels))
-            .saturating_add(block_vec(&keys))
-            .saturating_add(block_vec(&starts))
-            .saturating_add(block_vec(&members))
-            .saturating_add(block(size_of::<Closed>() as u64));
-        Closed {
-            jumps,
-            fixed,
-            tree,
-            size,
-            levels,
-            keys,
-            starts,
-            members,
-            end: None,
-            bytes,
-        }
+/// S1-304 P1 (D3): the last call of the run of spans that starts at the call `here`, its effect
+/// applied: the longest sequence without a gap whose paints the window culls by their boxes. `None`:
+/// no span starts here, its box meets the window, its facts do not hold in it
+/// ([`Device::facts_hold`]), or an open group reads its calls. `spans`: those not come to yet.
+fn pass(spans: &mut &[Span], here: usize, device: &mut Device<'_>) -> Option<usize> {
+    while let Some((span, rest)) = spans.split_first()
+        && (span.first as usize) < here
+    {
+        *spans = rest;
     }
-
-    /// The parts a served call visits for the window's `rows` and `cols`: the calls outside
-    /// jumpable units and the jumpable units of the cells touching the window whose box meets it,
-    /// in recorded order (brief S1-233 P2 (X), 'The served replay of a closed page').
-    fn parts(&self, units: &[Unit], rows: (i32, i32), cols: (i32, i32)) -> Vec<Part> {
-        let mut meet = Vec::new();
-        for &(level, (spans_rows, spans_cols)) in &self.levels {
-            let Some((rows, cols)) = inside(rows, spans_rows).zip(inside(cols, spans_cols)) else {
-                continue;
-            };
-            let size = 256i64 << level;
-            let mut take = |at: usize| {
-                if let (Some(&a), Some(&z)) = (self.starts.get(at), self.starts.get(at + 1)) {
-                    let members = self.members.get(a as usize..z as usize);
-                    meet.extend_from_slice(members.unwrap_or(&[]));
-                }
-            };
-            let first = (self.keys).partition_point(|&key| key >> 50 < u64::from(level));
-            let last = (self.keys).partition_point(|&key| key >> 50 <= u64::from(level));
-            let count = cell_count(rows, size) * cell_count(cols, size);
-            let (rows, cols) = (cells(rows, size), cells(cols, size));
-            // A window at the page's edge is unbounded on that side and reaches the level's
-            // farthest box: beyond the number of the level's keys its cells are found among them.
-            if count > (last - first) as i64 {
-                for (at, &key) in (self.keys.iter().enumerate()).take(last).skip(first) {
-                    let (row, col) = cell_of(key);
-                    if rows.contains(&row) && cols.contains(&col) {
-                        take(at);
-                    }
-                }
-                continue;
-            }
-            for row in rows {
-                for col in cols.clone() {
-                    if let Ok(at) = self.keys.binary_search(&cell_key(level, row, col)) {
-                        take(at);
-                    }
-                }
-            }
-        }
-        meet.sort_unstable();
-        meet.dedup();
-        meet.retain(|&k| {
-            self.unit(units, k)
-                .is_some_and(|unit| !crate::device::box_misses((unit.rows, unit.cols), rows, cols))
-        });
-        let mut parts = Vec::with_capacity(self.fixed.len() + meet.len());
-        let mut meet = meet.into_iter().peekable();
-        for &(start, end, first) in &self.fixed {
-            while let Some(k) = meet.next_if(|&k| k < first) {
-                let Some(unit) = self.unit(units, k) else {
-                    continue;
-                };
-                parts.push(Part {
-                    start: unit.start,
-                    end: unit.end + 1,
-                    first: k,
-                    unit: Some(k),
-                });
-            }
-            parts.push(Part {
-                start: start as usize,
-                end: end as usize,
-                first,
-                unit: None,
-            });
-        }
-        for k in meet {
-            let Some(unit) = self.unit(units, k) else {
-                continue;
-            };
-            parts.push(Part {
-                start: unit.start,
-                end: unit.end + 1,
-                first: k,
-                unit: Some(k),
-            });
-        }
-        parts
+    if spans.first()?.first as usize != here || !device.no_group_open() {
+        return None;
     }
-
-    /// The units of `units` the indices `jumps` name, in order.
-    fn units_of<'u>(jumps: &'u [u32], units: &'u [Unit]) -> impl Iterator<Item = &'u Unit> {
-        jumps.iter().filter_map(|&i| units.get(i as usize))
+    let mut run = Run::default();
+    let mut last = None;
+    while let Some((span, rest)) = spans.split_first()
+        && last.is_none_or(|last: u32| span.first == last + 1)
+        && device.culls(&span.facts, &run)
+    {
+        run.add(span.facts, span.low, span.net);
+        last = Some(span.last);
+        *spans = rest;
     }
-
-    /// Jumpable unit `k`.
-    fn unit<'u>(&self, units: &'u [Unit], k: u32) -> Option<&'u Unit> {
-        units.get(*self.jumps.get(k as usize)? as usize)
-    }
-
-    /// The effect of jumpable unit `k`.
-    fn agg(&self, calls: &Calls, k: u32) -> Agg {
-        self.unit(&calls.units, k)
-            .and_then(|unit| paint_of(&calls.calls, unit))
-            .and_then(|(_, sites, fill)| Agg::unit(sites, fill, k))
-            .unwrap_or_default()
-    }
-
-    /// The joined effect of the jumpable units `a..b`: the blocks inside from the tree, the
-    /// units at the edges one by one.
-    fn fold(&self, calls: &Calls, a: u32, b: u32) -> Agg {
-        let units = |range: std::ops::Range<u32>| {
-            range.fold(Agg::default(), |run, k| run.then(&self.agg(calls, k)))
-        };
-        let (first, last) = (a.div_ceil(BLOCK), b / BLOCK);
-        if first >= last {
-            return units(a..b);
-        }
-        let (mut l, mut r) = (first as usize + self.size, last as usize + self.size);
-        let (mut left, mut right) = (Agg::default(), Agg::default());
-        while l < r {
-            if l & 1 == 1 {
-                left = left.then(self.tree.get(l).unwrap_or(&Agg::default()));
-                l += 1;
-            }
-            if r & 1 == 1 {
-                r -= 1;
-                right = (self.tree.get(r).copied().unwrap_or_default()).then(&right);
-            }
-            l >>= 1;
-            r >>= 1;
-        }
-        units(a..first * BLOCK)
-            .then(&left.then(&right))
-            .then(&units(last * BLOCK..b))
-    }
-
-    /// The jumpable units `a..b` into the device, split where a death of the record before
-    /// `until` falls between their paints (a node's life is read by the device's memory).
-    fn jump<'r>(
-        &self,
-        calls: &Calls,
-        device: &mut Device<'_>,
-        (mut a, b): (u32, u32),
-        until: usize,
-        dying: (&mut DeathIter<'_>, &mut Local, &mut Bound<'r>),
-    ) -> bool {
-        let (deaths, local, bound) = dying;
-        let paint = |k: u32| {
-            self.unit(&calls.units, k).map_or(usize::MAX, |unit| {
-                paint_of(&calls.calls, unit).map_or(unit.end, |(at, ..)| at)
-            })
-        };
-        while let Some(&&(when, dead)) = deaths.peek()
-            && when <= until
-        {
-            // The paints grow with the units: the first unit whose paint is at or after the
-            // death, by bisection.
-            let (mut split, mut hi) = (a, b);
-            while split < hi {
-                let mid = split + (hi - split) / 2;
-                if paint(mid) < when {
-                    split = mid + 1;
-                } else {
-                    hi = mid;
-                }
-            }
-            if split > a && !self.run(calls, device, a, split) {
-                return false;
-            }
-            a = split;
-            deaths.next();
-            *bound = None;
-            local.drop_node(dead);
-        }
-        b <= a || self.run(calls, device, a, b)
-    }
-
-    /// One run without deaths.
-    fn run(&self, calls: &Calls, device: &mut Device<'_>, a: u32, b: u32) -> bool {
-        let run = self.fold(calls, a, b);
-        let gradient = run.last_stroke().and_then(|k| {
-            let unit = self.unit(&calls.units, k)?;
-            paint_of(&calls.calls, unit).and_then(|(_, sites, _)| stroke_gradient(sites))
-        });
-        device.jump(&run, gradient, u64::from(b - a))
-    }
+    device.pass_run(&run);
+    last.map(|last| last as usize)
 }
 
-type DeathIter<'a> = std::iter::Peekable<std::slice::Iter<'a, (usize, Dead)>>;
 type Bound<'r> = Option<(*const GStateOwned, GState<'r>)>;
 
 /// The state the device takes for the kept state `owned`, with the replay's nodes: the last one
@@ -1929,4 +1527,127 @@ fn paint_bytes(paint: &PaintOwned) -> u64 {
         PaintKindOwned::Shading { .. } => block(size_of::<ifpdf_content::ColorSpace>() as u64),
     };
     spans + kind
+}
+
+#[cfg(test)]
+mod tests {
+    use ifpdf_model::{Bytes, Document, Limits, Painted};
+
+    use super::{Calls, Charge, Omitted, Recorder, Repaired};
+    use crate::kept::KeptDocument;
+
+    /// Tells a recorder under a store of `limit` bytes the records of `tell`, no call between
+    /// them, then finishes it.
+    fn recorded(limit: u64, tell: impl Fn(&mut Recorder<'_, '_, '_>)) -> Option<(Calls, Charge)> {
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 4 4] >>",
+        ];
+        let mut pdf = String::from("%PDF-1.7\n");
+        let mut table = String::from("xref\n0 4\n0000000000 65535 f \n");
+        for (k, body) in objects.iter().enumerate() {
+            table.push_str(&format!("{:010} 00000 n \n", pdf.len()));
+            pdf.push_str(&format!("{} 0 obj\n{body}\nendobj\n", k + 1));
+        }
+        let start = pdf.len();
+        pdf.push_str(&format!(
+            "{table}trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n"
+        ));
+        let doc = Document::open(Bytes::from(pdf.into_bytes()), &Limits::default()).unwrap();
+        let doc = std::sync::Arc::new(doc);
+        let kept = KeptDocument::new(doc.clone(), limit);
+        let page = doc.page(1).unwrap().unwrap();
+        let options = crate::Options::new(72);
+        let layout = crate::geometry::layout(&page, &options).unwrap().value;
+        let interpreter = ifpdf_content::Interpreter::new(
+            &doc,
+            ifpdf_content::Options {
+                limits: options.content,
+                annotations: options.annotations,
+                device: layout.geometry.device,
+            },
+        )
+        .unwrap()
+        .value;
+        let (census, _) = interpreter.inks_measured(&page);
+        let limits = options.color.color();
+        let planes = ifpdf_color::planes(&census.unwrap().inks, &limits).unwrap();
+        let color = ifpdf_color::Options {
+            profiles: std::sync::Arc::clone(&options.profiles.0),
+            limits,
+            draft: false,
+            overrides: None,
+            reading: ifpdf_color::Reading::Gs,
+            bpc: options.bpc,
+            keep_black: ifpdf_color::KeepBlack::OFF,
+            color_gs: ifpdf_color::ColorGs::NONE,
+        };
+        let mut device = crate::device::Device::new(
+            &doc,
+            &layout,
+            &options,
+            &planes,
+            &color,
+            None,
+            false,
+            false,
+            &crate::Pass::default(),
+            None,
+        )
+        .unwrap();
+        let mut recorder = Recorder::new(&mut device, page.resources(), kept.charge());
+        tell(&mut recorder);
+        recorder.finish()
+    }
+
+    /// S1-304 P1: the records of a page are charged as they come, no call between them: a store
+    /// that holds them grants their bytes, a small one refuses the page within one chunk of its
+    /// limit and the recorder drops them all.
+    #[test]
+    fn records_without_calls_are_charged() {
+        const RECORDS: usize = 4096;
+        const SMALL: u64 = 2 << 20;
+        let text = "x".repeat(1024);
+        let omit = |recorder: &mut Recorder<'_, '_, '_>| {
+            recorder.keep_omitted(Omitted {
+                kind: Painted::XObject,
+                reason: "missing",
+                clause: None,
+                code: "pdf.missing_object",
+                text: text.clone(),
+                bounds: None,
+                object: None,
+                stream: None,
+                offset: None,
+                whole: false,
+            });
+        };
+        let repair = |recorder: &mut Recorder<'_, '_, '_>| {
+            let text = text.as_str().into();
+            recorder.keep_repair(Repaired::new(Painted::Image, "data", "image.data", text));
+        };
+        let tells: [&dyn Fn(&mut Recorder<'_, '_, '_>); 2] = [&omit, &repair];
+        for (k, tell) in tells.into_iter().enumerate() {
+            let whole = recorded(u64::MAX, |recorder| {
+                for _ in 0..RECORDS {
+                    tell(recorder);
+                    assert!(recorder.charged >= recorder.held(), "{k}");
+                }
+            });
+            let (calls, _charge) = whole.expect("the store holds the page");
+            assert_eq!(calls.omits.len() + calls.repairs.len(), RECORDS, "{k}");
+            assert!(calls.bytes > SMALL, "{k}: {}", calls.bytes);
+
+            let refused = recorded(SMALL, |recorder| {
+                for _ in 0..RECORDS {
+                    tell(recorder);
+                    assert!(recorder.held() <= SMALL, "{k}: {}", recorder.held());
+                }
+                assert!(!recorder.keeping(), "{k}");
+                assert!(recorder.omits.is_empty() && recorder.repairs.is_empty());
+            });
+            assert!(refused.is_none(), "{k}");
+        }
+    }
 }

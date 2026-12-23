@@ -182,7 +182,8 @@ pub const REASONS: &[(&str, &str)] = &[
     ),
     (
         "external_file",
-        "The stream's data is in an external file that is not available.",
+        "The stream's data is in an external file that is not available, or its `/F` names no \
+         file; for an image, also the stream of its `/Mask` or `/SMask`.",
     ),
     (
         "form",
@@ -220,8 +221,8 @@ pub const REASONS: &[(&str, &str)] = &[
     ),
     (
         "place",
-        "The object stands where the standard does not allow it, such as a sampled image in a \
-         d1 glyph or in a cell of an uncoloured tiling pattern.",
+        "The object stands where the standard does not allow it, such as a sampled image or \
+         a shading in a d1 glyph or in a cell of an uncoloured tiling pattern.",
     ),
     (
         "annotation_rect",

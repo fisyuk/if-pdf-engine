@@ -15,6 +15,11 @@
 //!   `Request::forms`, and with `forms` and `forms_hidden`, alternating, five times each per file;
 //!   numbers only. Brief S1-274: `links_ok` (every `FormPlacement::parent` of both reports
 //!   resolves) and `depth` (the longest chain of links plus 1).
+//! - `info_stand --shown <list> --out <CSV>` — corpus, brief S1-313, K1: `info_request` plain (A),
+//!   with `forms` (E), as a viewer asks with layers and forms (C: `layer_inks`, `forms`,
+//!   `forms_hidden`) and that with `features_shown` (D), alternating, five times each per file;
+//!   `features_shown` alone (B) once, untimed. Numbers only: the relations of the brief (1 holds,
+//!   0 broken), counts, medians.
 //! - `info_stand --grid <dir>` — brief S1-274, K1: writes the step-and-repeat grids `grid-r.pdf`
 //!   (one column and one copy form, repeated) and `grid-d.pdf` (a form per placement) into `dir`.
 #[path = "../tests/common/mod.rs"]
@@ -42,10 +47,11 @@ fn main() {
         ["--list", list, "--out", out] => stand(list, out),
         ["--layers", list, "--out", out] => layers(list, out),
         ["--forms", list, "--out", out] => forms(list, out),
+        ["--shown", list, "--out", out] => shown(list, out),
         ["--grid", dir] => grid(dir),
         _ => {
             eprintln!(
-                "info_stand --json <PDF> | --list <list> --out <CSV> | --layers <list> --out <CSV> | --forms <list> --out <CSV> | --grid <dir>"
+                "info_stand --json <PDF> | --list <list> --out <CSV> | --layers <list> --out <CSV> | --forms <list> --out <CSV> | --shown <list> --out <CSV> | --grid <dir>"
             );
             std::process::exit(2);
         }
@@ -558,12 +564,17 @@ fn form_operators(doc: &Document, forms: bool, hidden: bool) -> (u64, u64, u64) 
 
 /// A note of brief S1-261, D3, D5 or D8: its text, past a page prefix, starts with `forms: `.
 fn forms_note(note: &ifpdf_info::Note) -> bool {
+    note_of(note, "forms: ")
+}
+
+/// The text of `note`, past a page prefix, starts with `start`.
+fn note_of(note: &ifpdf_info::Note, start: &str) -> bool {
     let text = note.text.as_str();
     let rest = match text.split_once(": ") {
         Some((head, rest)) if head.starts_with("page ") => rest,
         _ => text,
     };
-    rest.starts_with("forms: ")
+    rest.starts_with(start)
 }
 
 /// The links of `forms` (brief S1-274): the longest chain of `FormPlacement::parent` plus 1 (0
@@ -716,6 +727,196 @@ fn forms(list: &str, out: &str) {
             median(time_hidden),
             u8::from(links_ok),
             depth.unwrap_or(0),
+        );
+        let _ = file.flush();
+    }
+}
+
+// ---- brief S1-313, K1: the features with every layer shown and the print verdicts ----
+
+/// The pages whose first run says optional content hides something.
+fn hiding_pages(doc: &Document) -> BTreeSet<u32> {
+    let mut first = Interpreter::with_layers(
+        doc,
+        doc.layers().unwrap_or_else(|_| doc.layers_absent()),
+        Options {
+            limits: Limits::default().content,
+            ..Options::default()
+        },
+    );
+    first.set_gs_reading(true);
+    first.set_census_detail(ifpdf_content::CensusDetail::Base);
+    (1..=doc.page_count())
+        .filter(|number| {
+            doc.page(*number).is_some_and(|page| {
+                page.is_ok_and(|page| {
+                    first
+                        .census(&page, &mut ifpdf_content::NoSink)
+                        .is_ok_and(|outcome| outcome.hidden_oc)
+                })
+            })
+        })
+        .filter_map(|number| u32::try_from(number).ok())
+        .collect()
+}
+
+/// The placements of `hidden` whose entries all print are, form by form, those of `with`: ids,
+/// order, page and `oc` equal, each matrix entry within 1e-9 × (1 + |value|).
+fn printed_placements(hidden: &Data, with: &Data) -> bool {
+    let mut left = hidden.forms.clone().unwrap_or_default();
+    for form in &mut left {
+        form.placements
+            .retain(|placed| placed.oc.iter().all(|entry| entry.printed == Some(true)));
+    }
+    left.retain(|form| !form.placements.is_empty());
+    let right = with.forms.as_deref().unwrap_or_default();
+    left.len() == right.len()
+        && left.iter().zip(right).all(|(a, b)| {
+            a.id == b.id
+                && a.placements.len() == b.placements.len()
+                && a.placements.iter().zip(&b.placements).all(|(a, b)| {
+                    a.page == b.page
+                        && a.oc == b.oc
+                        && a.matrix
+                            .iter()
+                            .zip(&b.matrix)
+                            .all(|(a, b)| (a - b).abs() <= 1e-9 * (1.0 + a.abs()))
+                })
+        })
+}
+
+fn shown(list: &str, out: &str) {
+    let text = std::fs::read_to_string(list).unwrap_or_default();
+    let Ok(mut file) = std::fs::File::create(out) else {
+        eprintln!("the CSV does not open: {out}");
+        std::process::exit(2);
+    };
+    let _ = writeln!(
+        file,
+        "label,result,pages,b_is_a,d_is_c,c_is_a,shown_equal,shown_pages,contains,placements,pages_shown,gain_image,gain_smask,gain_tiling,null_lists,oc_entries,expression,printed_false,printed_null,median_a_s,median_e_s,median_c_s,median_d_s"
+    );
+    let cancel = ifpdf_host::Cancel::new();
+    for (index, line) in text.lines().enumerate() {
+        let mut fields = line.split('\t');
+        let path = fields.next().unwrap_or("").trim();
+        if path.is_empty() {
+            continue;
+        }
+        let label = fields
+            .next()
+            .map_or((index + 1).to_string(), str::to_string);
+        let empty = ",".repeat(21);
+        let doc = match open(path) {
+            Ok(doc) => doc,
+            Err((code, _)) => {
+                let _ = writeln!(file, "{label},open:{code}{empty}");
+                continue;
+            }
+        };
+        // A, E, C, D.
+        let mut requests = [ifpdf_info::Request::default(); 4];
+        requests[1].forms = true;
+        for request in &mut requests[2..] {
+            request.layer_inks = true;
+            request.forms = true;
+            request.forms_hidden = true;
+        }
+        requests[3].features_shown = true;
+        let mut times: [Vec<f64>; 4] = Default::default();
+        let mut reports = [None, None, None, None];
+        for _ in 0..5 {
+            for (at, request) in requests.iter().enumerate() {
+                let started = Instant::now();
+                let report = ifpdf_info::info_request(&doc, request, &cancel);
+                times[at].push(started.elapsed().as_secs_f64());
+                reports[at] = Some(report);
+            }
+        }
+        let mut alone = ifpdf_info::Request::default();
+        alone.features_shown = true;
+        let b = ifpdf_info::info_request(&doc, &alone, &cancel);
+        let ([Some(Ok(a)), Some(Ok(e)), Some(Ok(c)), Some(Ok(d))], Ok(b)) = (reports, b) else {
+            let _ = writeln!(file, "{label},info:refused{empty}");
+            continue;
+        };
+        let without = |report: &ifpdf_info::Report| {
+            let mut plain = report.clone();
+            plain.data.features_shown = None;
+            plain.notes.retain(|note| !note_of(note, "features: "));
+            plain
+        };
+        let mut c_plain = c.clone();
+        c_plain.data.layer_inks = None;
+        c_plain.data.forms = None;
+        c_plain
+            .notes
+            .retain(|note| !forms_note(note) && !note_of(note, "layer inks"));
+        let entries = b.data.features_shown.as_deref().unwrap_or_default();
+        let printed = |page: u32| -> &[String] {
+            a.data
+                .pages
+                .iter()
+                .find(|entry| entry.numbers.iter().any(|[x, y]| (*x..=*y).contains(&page)))
+                .and_then(|entry| entry.features.as_deref())
+                .unwrap_or_default()
+        };
+        let mut pages = BTreeSet::new();
+        let (mut contains, mut nulls, mut gains) = (true, 0usize, [0usize; 3]);
+        for entry in entries {
+            nulls += usize::from(entry.features.is_none());
+            for page in entry.pages.iter().flat_map(|[x, y]| *x..=*y) {
+                pages.insert(page);
+                let Some(full) = &entry.features else {
+                    continue;
+                };
+                let printed = printed(page);
+                contains &= printed.iter().all(|name| full.contains(name));
+                let gained = |test: &dyn Fn(&str) -> bool| {
+                    usize::from(
+                        full.iter()
+                            .any(|name| test(name) && !printed.contains(name)),
+                    )
+                };
+                gains[0] += gained(&|name| name == "image_interpolate");
+                gains[1] += gained(&|name| name == "image_smask_interpolate");
+                gains[2] += gained(&|name| name.starts_with("tiling_"));
+            }
+        }
+        let mut oc: Vec<&ifpdf_info::FormOc> = Vec::new();
+        for form in c.data.forms.iter().flatten() {
+            for entry in form.placements.iter().flat_map(|placed| &placed.oc) {
+                if !oc.contains(&entry) {
+                    oc.push(entry);
+                }
+            }
+        }
+        let count = |test: &dyn Fn(&ifpdf_info::FormOc) -> bool| {
+            oc.iter().filter(|entry| test(entry)).count()
+        };
+        let [time_a, time_e, time_c, time_d] = times;
+        let _ = writeln!(
+            file,
+            "{label},ok,{},{},{},{},{},{},{},{},{},{},{},{},{nulls},{},{},{},{},{:.4},{:.4},{:.4},{:.4}",
+            doc.page_count(),
+            u8::from(without(&b) == a),
+            u8::from(without(&d) == c),
+            u8::from(c_plain == a),
+            u8::from(b.data.features_shown == d.data.features_shown),
+            u8::from(pages == hiding_pages(&doc)),
+            u8::from(contains),
+            u8::from(printed_placements(&c.data, &e.data)),
+            pages.len(),
+            gains[0],
+            gains[1],
+            gains[2],
+            oc.len(),
+            count(&|entry| entry.expression),
+            count(&|entry| entry.printed == Some(false)),
+            count(&|entry| entry.printed.is_none()),
+            median(time_a),
+            median(time_e),
+            median(time_c),
+            median(time_d),
         );
         let _ = file.flush();
     }

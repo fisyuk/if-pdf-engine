@@ -223,6 +223,9 @@ repeated form, glyph or pattern cell, so a page's work grows up to a render's: a
 page limits is an entry with `error`, and the work counts toward the call ceiling, so later pages
 may land in `unread`. With the default `Request` the report is the one `info_cancellable` gives.
 
+A host that already holds the SHA-256 of the file passes it as `Request::file_sha256`: the report
+carries it in `FileData::sha256` as given, unchecked, and the file is not hashed a second time.
+
 ### Process inks in the ink list
 
 `Data::inks` (also `inks_with`, and `ifpdf info`) lists `Cyan`, `Magenta`, `Yellow` and `Black`
@@ -502,10 +505,31 @@ a draw goes to them only where `limits.memory` leaves that much above the live b
 The same walks of large skewed image draws (neither upright nor turned by a quarter turn)
 run ahead on `threads - 1` workers also where the page takes the fill list and where
 `Options::window` is set, beside the workers of the fill list's own bands, so a call may
-run up to `2 * threads - 1` threads. Upright and quarter-turned draws there are walked on
-the calling thread as before. The workers hold at most 32 MiB of walked rows per draw, and
-a draw goes to them only where `limits.memory` leaves at least 32 MiB plus 5 MiB for each
+run up to `2 * threads - 1` threads. The workers hold at most 32 MiB of walked rows per draw,
+and a draw goes to them only where `limits.memory` leaves at least 32 MiB plus 5 MiB for each
 worker above the live bytes; the bytes, `Err` values and notes do not change.
+Upright and quarter-turned draws there are walked on the calling thread, but the same
+workers convert the colors of their rows ahead, so one window over a page of images uses
+more of the threads it is given. This applies to draws that paint at least 32,768 image
+samples, whose decoded rows are already in memory (`Options::kept` holds them), in a gray,
+RGB, CMYK or ICC-based space or an `Indexed` space over one. The calling thread converts
+images in Separation, DeviceN or Lab (an ICC-based space with a Lab profile or a `/Range`
+other than [0 1] too), `Indexed` images with a short table, JPX `colr` 17 images, 8-bit
+`Indexed` DeviceRGB images screened to `tiffsep1` plates (`Options::screen`), images smoothed
+by `/Interpolate`, and rows decoded in the call itself. It also converts images whose color
+conversions raise a count of `Spent::color`: an image under a `/UseBlackPtComp` ON or OFF that
+goes against `Options::bpc` (`bpc_key`), a Device image that takes the CIE-based space of a
+group (`group_cie`), an image at Perceptual or Saturation whose ISO 18619 link differs from the
+Little CMS one (`bpc_iso`). The rest of an image after a color that leaves a warning is its
+too, and so are images so wide that one converted row could take over 32 MiB. The workers hold
+at most 32 MiB of converted rows per draw and a color map each (1.6 MiB for an RGB image on
+four plates), only where `limits.memory` leaves that much above the live bytes; the bytes,
+`Err` values and notes do not change, and `Spent::memory` may differ by a few bytes between
+thread counts.
+
+`preview_plates_max_k` also averages its k × k blocks on up to `threads` threads, with the
+same plates as one thread. Where it renders in several passes, it may keep up to 32 MiB of
+rows, not charged to `limits.memory`, while the next pass renders.
 
 The engine keeps no thread pool: a call spawns its worker threads and joins them before it
 returns. A new thread starts at the system's default class, whatever its creator's class; on
@@ -565,8 +589,8 @@ other fields of `Data`, and the painted spaces and inks are counted as `Screenin
 The layers of a painting are all those in effect at it: every enclosing `BDC /OC` mark, also one
 a form leaves open for its caller, the `/OC` of the form being run, the `/OC` of an image XObject
 it paints, and, for an annotation, the `/OC` of the annotation and of its appearance stream. An
-`/OC` that is a membership dictionary names the layers of its `/OCGs`, whatever its `/P`
-policy; `/VE` is not read. A group that is not listed in `/OCProperties` `/OCGs` is not a layer
+`/OC` that is a membership dictionary names the layers of its visibility expression `/VE`
+(ISO 32000-2, 8.11.2.2), without one those of its `/OCGs`, whatever its `/P` policy. A group that is not listed in `/OCProperties` `/OCGs` is not a layer
 and adds nothing to a painting's set: a painting under no other layer is in `[]`. A tiling
 pattern cell, a Type 3 glyph and a soft mask group add no layers of their own: they take those in
 effect at the painting operator. Paintings inside a
@@ -598,6 +622,53 @@ The call holds at most `ifpdf_info::LAYER_ITEMS` (1 048 576) items for `layer_in
 recorded, with one `info.limit` note: `layer inks: more than 1048576 items (sets, inks, page
 ranges) in the call; what needs further ones is not recorded`. A painting is recorded whole or
 not at all, and a page that fails gives its items back.
+
+### Features with every layer shown
+
+`features` of a page in `Data::pages` can lack what optional content hides: an image XObject,
+a form XObject or an annotation appearance that its own `/OC` switches off is not read. A viewer
+that draws with a choice of layers may draw that content. `ifpdf_info::info_request` with
+`Request::features_shown` set to `true` fills `Data::features_shown` with the features of such
+pages with every optional content shown. It is `null` otherwise, and always `null` from `info`,
+`info_with` and `info_cancellable` and in the output of `ifpdf info`. `Data::features_shown` came
+with the data schema number 16 (was 15).
+
+It is a list of `ShownFeatures { pages, features }`, ordered by first page: `pages` as ranges,
+`features` the names used in `features` of `Data::pages`, in the same order. Pages with equal
+lists share an entry. For each page:
+
+- No entry, and the page was read without an error: optional content hides nothing on it, and
+  `features` of its entry in `Data::pages` is the full list.
+- An entry with a list: the features of all content of the page, what prints included. Whatever
+  layers are on, what is drawn is a part of what the list covers.
+- An entry with `features` of `null`: optional content hides something, and the run that gives
+  the list failed or was not made. A note says why.
+- A page with `error`, or one in `unread`, has no entry: its features are not known.
+
+So before drawing with a choice of layers, take the list of the page's entry if there is one,
+else `features` of the page. For example, `ImageFilter::Off` ([Image sample
+values](#image-sample-values)) can differ from `ImageFilter::Document` only where that list has
+`image_interpolate`, `image_smask_interpolate`, or `tiling_colored` or `tiling_uncolored`
+together with `image` or `inline_image`. An annotation that its `/F` flags or the engine's
+reading leave out of print is in neither list, as for the inks of each layer.
+
+The list comes from a second run of the page with every optional content shown, under the same
+page limits. One second run serves `features_shown`, `layer_inks` and `forms_hidden`: beside
+either of the other two the switch costs no run, on its own one more run of each page where
+optional content hides something. Without `layer_inks`, the work of these runs is summed apart
+from the call's work and checked against the call ceiling (`ifpdf_info::Limits::ceiling`)
+before each of them: past it, the later pages that hide something get `features` of `null`, and
+the report gets one `info.limit` note, `features: the runs with every optional content shown
+passed the call work limit: ...; the features with every optional content shown on pages
+<n>–<count> are not given`. With `layer_inks` on, the second runs count toward the call ceiling
+as described under [Inks of each layer](#inks-of-each-layer). If the run fails on a page, the
+page gets one note with the code of the error: `features: the features with every optional
+content shown are not given: that run failed: <error>`; the page itself does not fail.
+
+With the switch on, the report without `features_shown` and the `features:` notes equals the
+report without the switch (`layer_inks` off or on in both). The second run reads objects the
+first never reads, so `Document::repair_warnings()` after the call may list repair warnings of
+hidden objects.
 
 ## Forms of a page
 
@@ -647,9 +718,27 @@ and the `/OC` of a form or of an appearance stream that is not a dictionary. An 
 (`FormOc`) holds the dictionary's `object` (`null` for a direct dictionary), `membership` (`true`
 for an optional content membership dictionary, `/Type /OCMD`) and `layers`: indexes into
 `Data::layers`, ascending. A group names its own index; a membership dictionary names the groups
-of its `/OCGs`, whatever its `/P` policy (`/VE` is not read). A group that `/OCProperties`
+of its visibility expression `/VE`, without one those of its `/OCGs`, whatever its `/P` policy. A group that `/OCProperties`
 `/OCGs` does not list is no layer: its entry stays, with its `object` and `layers` of `[]`. A
 viewer ties a form to its layer, and so to the layer's `processing_step`, through `layers`.
+
+An entry also holds `printed` and `expression`; both came with the data schema number 16 (was
+15). `printed` says whether content under this entry prints, as the engine draws the page for
+print: a group by its state for print, a membership dictionary by its visibility expression,
+without one by its `/OCGs` and `/P` (ISO 32000-2, 8.11.2.2). A placement prints when every entry of its `oc` has `printed` of `true`
+(8.11.2.1), and one with `oc` of `[]` prints. `layers` alone does not tell this: a membership
+dictionary with `/P /AnyOff` over one layer prints exactly when that layer is off. `printed` is
+`null` when it could not be read.
+
+`expression` is `true` when a membership dictionary has a `/VE` other than
+null (a reference to null or to a missing object counts as no key, 7.3.10; one that cannot be
+read gives `true`), and always `false` for a group. It says only that there is a `/VE`:
+`layers` and `printed` follow it when it is a visibility expression, and one that is not is
+passed over for `/OCGs` and `/P` (8.11.2.2).
+
+`printed` is for the file's own reading. For another choice of layers, `Document::chosen_layers`
+gives the `Layers` of that choice, and its `visible` answers for the `object` of an entry; an
+entry with `object` of `null`, a direct dictionary, has no object to ask about.
 
 What is listed: every Form XObject the census runs on a page that `Data::pages` reads without an
 error, those nested in other forms included, and the appearance streams of the annotations the
@@ -673,8 +762,9 @@ inverted, the forms nested in it are not listed.
 With both on, the forms that optional content hides are listed too, with their `oc` naming the
 layers that hide them: a viewer finds the forms of a die's layers although the layers are off by
 default. A page where optional content hides something is run a second time with every optional
-content shown, and its forms come from that run; nothing else of it is kept. One second run per
-page serves `forms_hidden` and `layer_inks` together. If that run fails on a page, the page lists
+content shown, and its forms come from that run. One second run per page serves
+`forms_hidden`, `layer_inks` and [`features_shown`](#features-with-every-layer-shown)
+together. If that run fails on a page, the page lists
 the forms of the first run and gets one note with the code of the error: `forms: forms that
 optional content hides are not listed: the run with every optional content shown failed:
 <error>`.
@@ -691,7 +781,8 @@ Without `layer_inks`, the work of the second runs of `forms_hidden` is summed ap
 call's work and checked against the call ceiling (`ifpdf_info::Limits::ceiling`) before each second run: past
 it, the later pages list the forms of their first run, and the report gets one `info.limit` note,
 `forms: the runs with every optional content shown passed the call work limit: ...; forms that
-optional content hides on pages <n>–<count> are not listed`. The other fields never change near
+optional content hides on pages <n>–<count> are not listed`. `features_shown` shares these runs,
+their sum and the check, and gets its own note. `forms_hidden` changes no other field near
 the ceiling. With `layer_inks` on as well, the second runs count toward the call ceiling as
 described under [Inks of each layer](#inks-of-each-layer). The second run reads objects the first
 never reads, so `Document::repair_warnings()` after the call may list repair warnings of hidden
@@ -700,8 +791,10 @@ objects; `Data` does not carry that log.
 The call holds at most `ifpdf_info::FORM_ITEMS` (1 048 576) items for `forms`. On one page a
 form recorded costs 1 and each placement the page's expansion visits costs 1; in the call each
 placement listed costs 1. Each also costs 1 for each of its optional content entries and for each
-layer they name, and each read of the layers of an entry costs 1 plus their count. What needs a
-further item is not recorded or listed, with one `info.limit` note for each bound in the call:
+layer they name, and each read of the layers of an entry costs 1 plus their count. The elements
+of the `/OCGs` and `/VE` arrays read for the entries are bounded by the same number in a count of
+their own. What needs a further item is not recorded or listed, with one `info.limit` note for
+each bound in the call:
 
 - `forms: more than 1048576 items (form regions, placements, optional content) on page <n>; the
   rest of its forms are not listed`, on that page;
@@ -710,7 +803,9 @@ further item is not recorded or listed, with one `info.limit` note for each boun
 
 A page that fails gives its forms back. If the layers of an optional content entry cannot be
 read, the entry has `layers` of `[]` and the page gets one note with the error's code: `forms: the
-layers of optional content <object> are not read: <error>`.
+layers of optional content <object> are not read: <error>`; `printed` of that entry is `null`.
+If the layers are read and the print verdict is not, `printed` is `null` and the report gets one
+note per call: `forms: whether optional content <object> prints is not read: <error>`.
 
 The raw tree of a form's `/PieceInfo` is not in `Data`: it can hold decoded streams. A form with
 `piece_info` set is read by `ifpdf_geometry::form_piece_info`, which gives the same `PieceInfo`
@@ -771,8 +866,8 @@ and its neighbours), the least recently used leaving first with the other entrie
 A rough window render (`Options::rough_window`) puts no page record and takes none, so an exact
 render after it, of the same window, a panned one or at another k, is served and put as if the
 rough one had not run. It shares the records that depend on neither the window nor what was
-left out: decoded images (put only when every row was decoded), Flate restart indexes and ICC
-links.
+left out: decoded images (put only when every row was decoded), Flate restart indexes, ICC
+links and the ink list of the page (below).
 
 A record of the kind that serves one window only is of little use to a viewer that keeps its
 own tiles, and at a high zoom a window added one of 274 to 891 MiB in the measured case.
@@ -797,12 +892,36 @@ replaying them and leaves out again what it misses itself. A sequence of windows
 keeps the answers of the objects its own window processed that a later window which misses the
 object takes in place of the work: path sites, clip areas, draws by a shading, and the passes
 over an image where the putting window missed the image's area too. It keeps no answer about the
-whole page (a closed page's colour outcomes, a font-closed page's end), since the objects its
-window leaves out decide it: `KeptStats::units_jumped` stays 0 under windows, `redone` counts a
-served render that took a shading or image record from the prepared page and then refused, and no
-text show takes a shortcut in place of its glyphs. The output, `Spent` and the records of a
-served window are those of its fresh render. A prepared page is held against the store's limit
-like any entry.
+whole page, since the objects its window leaves out decide it: no text show takes a shortcut in
+place of its glyphs. `KeptStats::units_skipped` counts the paths, images and shadings that served
+renders passed without a visit because their boxes miss the window; a text show, a paint with a
+pattern or under a soft mask and a paint that a check of its own keeps are visited one by one.
+`KeptStats::redone` counts a served render that took a shading or image record from the prepared
+page and then refused. The output, `Spent` and the records of a served window are those of its
+fresh render. A prepared page is held against the store's limit like any entry.
+
+The store also keeps the ink list of a page: the answer of the census, the first pass over the
+content, which finds the inks, features and page group colour space the plates are chosen by. It
+is the same at every resolution, so the first render at a new zoom level reads the content once,
+not twice. Its key leaves out `Options::ppi`, the window and `rough_window`, `threads`, `cancel`,
+`kept`, the whole of `Options::limits`, and of `ColorLimits` the `spots` ceiling and
+`function_ops`; every other option is in it. `Options::resolution` is one of those, so a viewer
+that zooms by that option reads the census again at each new value. Every render that would run the
+census takes the kept one, rough windows and renders without a window too, but for a budget render
+(`Options::pass_bytes`). None is kept for a page with a printed `Watermark` whose `/FixedPrint` is
+valid (it is placed through the resolution), for a document that reads external files
+(`Document::set_external_files` other than `ExternalFiles::Off`, since a changed file is never
+served) and for one opened with `Document::open_gs_reading_stop`. `KeptStats::census` counts the
+ink lists held, among `KeptStats::items`, and `KeptStats::census_hits` the censuses taken from
+them, one per pass of a render.
+
+Several calls may be the first at a new zoom level at once, such as the strips of one screen on
+threads of their own. None waits for another: one of them records the prepared page of the level,
+the others only render, so the store holds one growing copy of the level, not one per call, and
+the copies do not push the levels beside it out. If the recording call does not finish its
+recording (cancelled, refused its growth by the store, or refused by its own smaller
+`limits.memory`) after another has started without one, the level has no prepared page and the
+next new window there is a first call once more.
 
 Pass one store to every render of a document: a new store per call serves nothing. A store
 smaller than the page's decoded images serves none of them when they are read in content

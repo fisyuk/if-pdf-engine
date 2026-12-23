@@ -1570,14 +1570,24 @@ fn external_stream_reads_the_named_file() {
             assert_eq!(reason, Some(Err(expected)), "{shown}");
         }
     }
-    // `/F` of another type: today's refusal, and no file specification for the helper.
-    let file = opened(b"/F 7 /FFilter /FlateDecode", junk, Some(&folder));
-    let error = decoded(&file, 4).unwrap_err();
-    assert!(error.message.contains("external stream"), "{error}");
-    assert!(
-        file.external_file(&stream_dict(&file), usize::MAX)
-            .is_none()
-    );
+    // `/F` that is no file specification (S1-309-P2): no data, never the bytes of the stream.
+    let malformed = "not named: /F is not a file specification";
+    for entries in [&b"/F /FlateDecode"[..], b"/F 7 /FFilter /FlateDecode"] {
+        let shown = String::from_utf8_lossy(entries);
+        let file = opened(entries, SQUARE, Some(&folder));
+        let error = decoded(&file, 4).unwrap_err();
+        assert!(error.message.ends_with(malformed), "{shown}: {error}");
+        let reason = file.external_file(&stream_dict(&file), usize::MAX);
+        assert_eq!(reason, Some(Err(malformed.to_string())), "{shown}");
+    }
+    // A null `/F` and a reference to no object are no `/F` (§7.3.9, §7.3.10).
+    for entries in [&b"/F null"[..], b"/F 99 0 R"] {
+        let shown = String::from_utf8_lossy(entries);
+        let file = opened(entries, SQUARE, Some(&folder));
+        assert_eq!(decoded(&file, 4).unwrap().0, SQUARE, "{shown}");
+        let reason = file.external_file(&stream_dict(&file), usize::MAX);
+        assert_eq!(reason, None, "{shown}");
+    }
     std::fs::remove_dir_all(&folder).unwrap();
 }
 

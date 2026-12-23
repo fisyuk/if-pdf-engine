@@ -13,18 +13,20 @@ pub struct Plan {
     pub colors: Option<ColorTarget>,
     /// Black text and vector (S1-54, Ch2): a `run` step before the conversion (T12).
     pub black: Option<crate::black::BlackPaint>,
-    /// Annotations: keep, flatten or remove by subtype (S1-57 P3, R1). Prepared on the
-    /// source document together with the other steps, written last in the same transaction.
+    /// Annotations: keep, flatten or remove by subtype (S1-57 P3, R1). Prepared on the source
+    /// document. Written before the other steps are prepared where those must see it (S1-308 P2,
+    /// D5): with `flatten`, and with `colors`, `black` or `inks` when a drawing of the engine's
+    /// own is written (an annotation without `/AP`, the border of a `Link`); else last in the
+    /// transaction of the other steps.
     /// This step does not count against the [`crate::Limits`]: the operation has the document
     /// limits.
     pub annotations: Option<ifpdf_content::edit::annots::Annotations>,
     /// Flattening of transparency (S1-59 P3). The order of the `run` steps (T1 of S1-52):
     /// `BlackPaint` →
-    /// flattening → spot colourants → colour; all are prepared on the source document, written in
-    /// one
-    /// transaction: resources and output intent, colour streams, then the rasters and the key edits
+    /// flattening → spot colourants → colour; all are prepared on the document with the
+    /// annotations already written (S1-308 P2, D5) and written in one transaction: resources and output intent, colour streams, then the rasters and the key edits
     /// of
-    /// flattening, then annotations. Combinations with other steps give `transform.not_ready` or
+    /// flattening. Combinations with other steps give `transform.not_ready` or
     /// `transform.destination` (brief S1-59 P3, R4). The gs mode `-dHaveTransparency=false` is in
     /// `docs/tasks/S1-59/design.md`, T17. There are no defaults (decision 2026-12-02).
     pub flatten: Option<ifpdf_flatten::Flatten>,

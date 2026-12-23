@@ -15,8 +15,9 @@
 //!
 //! `PDFE_CENSUS_OC=1` (brief S1-21, Z1) — more tags of layers by the warnings of the page walk and
 //! of opening the document: `oc.by_standard` and its kind (R1), `oc.no_properties` (`/OC` without
-//! `/OCProperties`), `oc.as_reading` (`/AS` when printing — as gs), `oc.ocmd_array_as`, `oc.ve`,
-//! `oc.ocgs_none_base_off`, `oc.direct`, `oc.p`, `oc.other` (other `pdf.oc`), `oc.bdc_not_named`
+//! `/OCProperties`), `oc.as_reading` (`/AS` when printing — as gs), `oc.ocmd_array_as`, `oc.ve`
+//! (an OCMD by its `/VE`, unlike gs), `oc.ocgs_none_base_off` (an OCMD without a group, unlike gs),
+//! `oc.direct`, `oc.p`, `oc.other` (other `pdf.oc`), `oc.bdc_not_named`
 //! (`BDC /OC` not by a resource name or not a dictionary), `oc.gs_limit` (nesting beyond the gs
 //! limit), `oc.repair` (gs repairs); `annot.by_standard` — the selection of annotations by the
 //! standard (R2: 3D without `Print`, an annotation's `/OC`, `Link` with `/BS`).
@@ -345,19 +346,21 @@ fn oc_signals<'w>(warnings: impl Iterator<Item = &'w ifpdf_model::Warning>) -> V
                 if text.contains("§8.11.4.4") {
                     tags.insert("oc.by_standard.usage");
                 }
+                if text.contains("/VE of the OCMD") {
+                    tags.insert("oc.ve");
+                }
+                if text.contains("/OCGs of the OCMD has no group") {
+                    tags.insert("oc.ocgs_none_base_off");
+                }
                 "oc.by_standard"
             }
             "pdf.by_standard" if text.starts_with("annotation:") => "annot.by_standard",
             "pdf.oc" if text.starts_with("no /OCProperties") => "oc.no_properties",
-            "pdf.oc" if text.starts_with("OCMD without OCG with /BaseState /OFF") => {
-                "oc.ocgs_none_base_off"
-            }
             "pdf.oc" if text.contains("direct dictionary") => "oc.direct",
             "pdf.oc" if text.starts_with("/P of the OCMD dictionary") => "oc.p",
             "pdf.oc" => "oc.other",
             "pdf.gs_reading" if text.contains("/AS with /Event /Print") => "oc.as_reading",
             "pdf.gs_reading" if text.contains("OCMD with an /OCGs array") => "oc.ocmd_array_as",
-            "pdf.gs_reading" if text.contains("/VE") => "oc.ve",
             "pdf.content" if text.starts_with("BDC /OC") => "oc.bdc_not_named",
             "pdf.gs_limit" if text.contains("BDC") || text.contains("EMC") => "oc.gs_limit",
             "pdf.gs_repair"

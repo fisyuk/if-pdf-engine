@@ -76,6 +76,8 @@ features! {
     ImageSoftMask = "image_soft_mask", "R10";
     ImageDecode = "image_decode", "R7";
     ImageInterpolate = "image_interpolate", "R7";
+    // S1-305: the own `/SMask` of a drawn image has `/Interpolate true`.
+    ImageSmaskInterpolate = "image_smask_interpolate", "R10";
     TextType1 = "text_type1", "R8";
     // Brief S1-18, R11: `MMType1` was the task 'R8+'; since S1-168 D9 no reading produces it (an
     // embedded program with masters is drawn as Type 1, D2 substitutes a non-embedded one);

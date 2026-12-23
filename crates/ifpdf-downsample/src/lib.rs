@@ -209,7 +209,10 @@ pub enum Reason {
     Jpx,
     /// JPX with `SMaskInData` ≠ 0 (T9).
     SMaskInData,
-    /// Damaged: decompression gave `repairs` or `not_ready`, or it did not open (T17).
+    /// Damaged: decompression gave `repairs` or `not_ready`, or it did not open (T17). Also an
+    /// inline image that is to change and whose bytes cannot be replaced as one span: `EI` not at
+    /// its W·H bytes, or in the next part of `/Contents` (S1-309-P2); the second is valid (Table
+    /// 31), so its text does not say "damaged".
     Damaged(String),
     /// Drawn on a page with an incomplete run (T1).
     IncompleteRun,
@@ -246,11 +249,16 @@ impl Reason {
     }
 }
 
+/// The text of [`Reason::Damaged`] for an inline image whose `EI` is in the next part of
+/// `/Contents`: shown alone, since the image is not damaged.
+pub(crate) const TWO_PARTS: &str = "inline image lies in two parts of /Contents";
+
 impl fmt::Display for Reason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Reason::Jpx => f.write_str("JPX whose codestream space is neither CMYK nor RGB"),
             Reason::SMaskInData => f.write_str("JPX with /SMaskInData"),
+            Reason::Damaged(text) if text == TWO_PARTS => f.write_str(text),
             Reason::Damaged(text) => write!(f, "image data damaged: {text}"),
             Reason::IncompleteRun => f.write_str("drawn on a page with an incomplete run"),
             Reason::HiddenLayer => f.write_str("in a hidden layer"),

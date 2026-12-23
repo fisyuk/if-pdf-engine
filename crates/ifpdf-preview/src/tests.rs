@@ -1401,6 +1401,128 @@ fn feed_chunks() {
     }
 }
 
+/// S1-307 P1 T5: the planes of a call that takes the raster in groups of bands on 4 threads, and
+/// band by band on 1, are the block averages of the whole raster. The groups hold 5 bands of 7
+/// rows, a height that k does not divide: preview rows straddle two bands and two groups.
+#[test]
+fn groups_equal_one_thread() {
+    use crate::composite::{Composer, block_average};
+    use crate::plates::PlateStore;
+    use ifpdf_render::{Bits, Plane, Plates, Samples};
+    let raster = |w: u32, from: u32, to: u32| -> Plates {
+        let plane = |p: u32| -> Samples {
+            let noise = |at: u32| ((at + p * 7919).wrapping_mul(2_654_435_761) >> 24) as u8;
+            Samples::U8((from * w..to * w).map(noise).collect())
+        };
+        Plates {
+            width: w,
+            height: to - from,
+            bits: Bits::Eight,
+            planes: ["Cyan", "Spot"]
+                .into_iter()
+                .zip(0..)
+                .map(|(name, p)| Plane {
+                    name: ifpdf_model::Name::new(name),
+                    samples: plane(p),
+                    equivalent: None,
+                })
+                .collect(),
+            capacity: 2,
+            free: 1,
+            shared: Some(plane(2)),
+        }
+    };
+    let bytes = |samples: &Samples| match samples {
+        Samples::U8(v) => v.clone(),
+        Samples::U16(_) => Vec::new(),
+    };
+    for k in [2u8, 3] {
+        let ku = u32::from(k);
+        let (out_w, out_h, band) = (11u32, 60u32, 7u32);
+        let (w, h) = (out_w * ku - 1, out_h * ku - 1);
+        let whole = raster(w, 0, h);
+        let planes = whole.planes.iter().map(|p| &p.samples);
+        let expected: Vec<Vec<u8>> = planes
+            .chain(&whole.shared)
+            .map(|plane| block_average(&bytes(plane), w, h, k, out_w, out_h))
+            .collect();
+        for threads in [1, 4] {
+            let out = PlateStore::new(&whole, out_w, out_h);
+            let mut composer = Composer::with_out(&whole, h, k, out_w, out_h, false, out)
+                .with_threads(threads, (5 * band * w * 3) as usize);
+            for y0 in (0..h).step_by(band as usize) {
+                composer.feed(y0, raster(w, y0, (y0 + band).min(h)));
+            }
+            let plates = composer.into_out().0.plates;
+            let planes = plates.planes.iter().map(|p| &p.samples);
+            let got: Vec<Vec<u8>> = planes.chain(&plates.shared).map(bytes).collect();
+            assert_eq!(got, expected, "k {k}, {threads} threads");
+        }
+    }
+}
+
+/// S1-307 P1 T4: the averaged rows of the block walk are those of the formula of R6 sample by
+/// sample, v = ⌊(Σ + k²/2) / k²⌋ with 0 for a sample outside the raster and past the buffer's end:
+/// k 1 to 5 at 8 and 16 bits, an output a column narrower and wider than ⌈w / k⌉, a shift d on
+/// both sides of 0, a buffer from row 0 and from a later one that ends inside its last row.
+#[test]
+fn block_rows_equal_the_formula() {
+    use crate::composite::Blocks;
+    use ifpdf_render::Samples;
+    let noise = |at: usize| (at as u32).wrapping_mul(2_654_435_761) >> 16;
+    for k in 1usize..=5 {
+        let (w, h) = (4 * k + k / 2, 5 * k);
+        for (d, origin, missing) in [(0, 0, 0), (-1, 0, 2), (1, 0, w), (1, k + 1, 1)] {
+            let len = (h - origin) * w - missing;
+            let samples16: Vec<u16> = (0..len).map(|at| noise(at) as u16).collect();
+            let samples8: Vec<u8> = (0..len).map(|at| noise(at) as u8).collect();
+            let value = |sixteen: bool, r: i64, x: usize| -> u32 {
+                if r < origin as i64 || r >= h as i64 || x >= w {
+                    return 0;
+                }
+                let at = (r as usize - origin) * w + x;
+                match sixteen {
+                    true => samples16.get(at).map_or(0, |&v| u32::from(v >> 8)),
+                    false => samples8.get(at).map_or(0, |&v| u32::from(v)),
+                }
+            };
+            let blocks = Blocks {
+                w: w as u32,
+                h: h as u32,
+                k,
+                d,
+            };
+            for (sixteen, samples) in [
+                (false, Samples::U8(samples8.clone())),
+                (true, Samples::U16(samples16.clone())),
+            ] {
+                for out_w in [w.div_ceil(k) - 1, w.div_ceil(k) + 1] {
+                    for i in 0..h / k + 1 {
+                        let area = (k * k) as u32;
+                        let want: Vec<u8> = (0..out_w)
+                            .map(|x| {
+                                let sum: u32 = (0..k * k)
+                                    .map(|c| {
+                                        let r = (k * i + c / k) as i64 + d;
+                                        value(sixteen, r, k * x + c % k)
+                                    })
+                                    .sum();
+                                ((sum + area / 2) / area) as u8
+                            })
+                            .collect();
+                        let (mut sums, mut got) = (vec![7; out_w], vec![7; out_w]);
+                        blocks.plane_average(&samples, origin, i, &mut sums, &mut got);
+                        assert_eq!(
+                            got, want,
+                            "k {k}, 16 bits {sixteen}, d {d}, origin {origin}, width {out_w}, row {i}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The kinds page of the records tests (`ifpdf-render` `tests/omitted.rs`).
 #[path = "../../ifpdf-render/tests/common/omitted.rs"]
 mod omitted_pages;

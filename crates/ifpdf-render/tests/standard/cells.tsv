@@ -641,6 +641,8 @@ ann.v2.bm	v2	bm	allowed	Table 166	eq:ann.twin.bm:pdf.by_standard
 ann.twin.bm	twin	bm	allowed	Table 166	marks
 pat.ext.op	ext	op	allowed	11.6.7	eq:pat.twin.op
 pat.twin.op	twin	op	allowed	11.6.7	marks
+pat.unc.sh	unc	sh	forbidden	8.6.8	object:8.6.8
+pat.unc.sh_form	unc	sh_form	forbidden	8.6.8	object:8.6.8
 form.group.foo_ca	group	foo_ca	allowed	Table 94	eq:form.twin.foo_ca:pdf.by_standard
 form.twin.foo_ca	twin	foo_ca	allowed	Table 94	marks
 t3.d1.sh_path	d1	sh_path	allowed	9.6.4	marks

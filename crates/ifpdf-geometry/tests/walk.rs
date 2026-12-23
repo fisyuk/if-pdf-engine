@@ -317,3 +317,79 @@ fn text_of_an_unknown_cmap_has_the_bounds_of_its_stand_in() {
     assert!(unknown[0] < unknown[2] && unknown[1] < unknown[3]);
     assert_eq!(unknown, bounds("Nope"));
 }
+
+/// S1-315, T10: an entry names the groups the model reads (ISO 32000-2 8.11.2.2), the last two
+/// operands of `BDC` carry it, and the reading of the memberships is bounded.
+#[test]
+fn membership_entries() {
+    // 5 and 6: the groups `Off` and `On`; 7 and 8: the OCMDs `/A` and `/B`; from 10 on the OCMDs
+    // `/S0` to `/S9` on the array 9.
+    let shared: String = (0..10)
+        .map(|at| format!("/S{at} {} 0 R ", 10 + at))
+        .collect();
+    let open = |content: &str| {
+        let mut objects = vec![
+            b"<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R 6 0 R] \
+               /D << /OFF [5 0 R] >> >> >>"
+                .to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R \
+                 /Resources << /Properties << /A 7 0 R /B 8 0 R {shared} >> >> >>"
+            )
+            .into_bytes(),
+            support::stream("", content.as_bytes()),
+            b"<< /Type /OCG /Name (Off) >>".to_vec(),
+            b"<< /Type /OCG /Name (On) >>".to_vec(),
+            b"<< /Type /OCMD /OCGs 20 0 R >>".to_vec(),
+            b"<< /Type /OCMD /OCGs [5 0 R] /VE [/And 6 0 R] >>".to_vec(),
+            format!("[{}]", "6 0 R ".repeat(1_000)).into_bytes(),
+        ];
+        objects.extend((0..10).map(|_| b"<< /Type /OCMD /OCGs 9 0 R >>".to_vec()));
+        objects.push(b"[5 0 R 6 0 R]".to_vec());
+        support::open(&objects)
+    };
+    let walk = |content: &str, options: &Options| {
+        let doc = open(content);
+        let page = doc.page(1).expect("page 1").expect("page");
+        PageGeometry::new(&doc, &page, options)
+    };
+    let geometry = walk(
+        "/OC /A BDC 0 0 1 1 re f EMC /OC /B BDC 0 0 1 1 re f EMC /Foo /OC /B BDC 0 0 1 1 re f EMC",
+        &Options::default(),
+    )
+    .expect("a walk");
+    let (off, on) = (([5, 0], "Off".to_owned()), ([6, 0], "On".to_owned()));
+    let membership = |object: u32, named: &[&([u32; 2], String)]| {
+        let groups: Vec<_> = named.iter().map(|&group| group.clone()).collect();
+        format!("{:?}", (Some([object, 0]), groups))
+    };
+    let found: Vec<_> = geometry
+        .objects()
+        .iter()
+        .map(|object| match &object.oc[..] {
+            [OcEntry::Membership { object: at, groups }] => {
+                (format!("{:?}", (at, groups)), object.visible)
+            }
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    let expression = (membership(8, &[&on]), true);
+    assert_eq!(
+        found,
+        [
+            (membership(7, &[&off, &on]), true),
+            expression.clone(),
+            expression
+        ]
+    );
+    // The interpreter reads the shared array once, the walk for every membership.
+    let content: String = (0..10)
+        .map(|at| format!("/OC /S{at} BDC 0 0 1 1 re f EMC "))
+        .collect();
+    let mut options = Options::default();
+    options.limits.content.items = 5_000;
+    let error = walk(&content, &options).expect_err("over the limit");
+    assert_eq!(error.code(), "geometry.limit");
+    assert!(error.to_string().contains("optional content"), "{error}");
+}

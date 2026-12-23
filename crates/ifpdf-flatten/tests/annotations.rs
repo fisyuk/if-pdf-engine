@@ -4,8 +4,8 @@
 //! neutralized.
 mod common;
 
-use common::{form, id, limits, neutralized, obj, open, single};
-use ifpdf_flatten::{AnnotRef, Report, detect, error};
+use common::{form, id, limits, neutralized, obj, open, params, plates, refused, single};
+use ifpdf_flatten::{AnnotRef, Annotations, Flatten, Report, detect, error, flatten};
 use ifpdf_model::{Body, Document, Object};
 
 fn transparent_form() -> Vec<u8> {
@@ -343,5 +343,45 @@ fn direct_annotation_in_rewritten_indirect_annots_is_held_by_page() {
     assert!(
         output.get(id(5)).expect("reading").is_none(),
         "the array is cut"
+    );
+}
+
+/// T9 (brief S1-308 P2, D7): at `Render` a view the engine draws is painted into the raster and its
+/// annotation leaves, as with an appearance stream. A transparent page with a `Link` border: the
+/// output has no `/Annots` entry and its render is that of the input. The same page with a text
+/// field whose value is on its parent alone, which the render cannot show (S1-308 P1), stays
+/// refused. Catches the border painted and left in `/Annots`, so that a viewer draws it twice, the
+/// border lost with its annotation, and a field gone without a word.
+#[test]
+fn drawn_view_without_appearance_goes_to_the_raster() {
+    let render = Flatten {
+        annotations: Annotations::Render,
+        ..params()
+    };
+    let page = |annotation: &str, more: Vec<Vec<u8>>| {
+        let mut rest = vec![alpha(), obj(annotation)];
+        rest.extend(more);
+        single(
+            "",
+            "/Resources << /ExtGState << /G 5 0 R >> >> /Annots [6 0 R]",
+            "/G gs 0.4 0 0 0 k 10 10 20 20 re f",
+            rest,
+        )
+    };
+    let link = "<< /Type /Annot /Subtype /Link /Rect [40 40 80 80] /F 4 /C [1 0 0] \
+                /Border [0 0 4] >>";
+    let mut document = open(&page(link, Vec::new()));
+    let before = plates(&document);
+    let report = flatten(&mut document, &render, &limits()).expect("the page is flattened");
+    assert_eq!(report.pages[0].rendered_annotations.len(), 1);
+    let output = common::saved(&document);
+    assert_eq!(annots(&output).unwrap_or_default(), Vec::new());
+    common::same_plates(&before, &plates(&output));
+
+    let field = "<< /Type /Annot /Subtype /Widget /Rect [40 40 80 80] /F 4 /Parent 7 0 R >>";
+    let parent = obj("<< /FT /Tx /T (f) /V (Abc) /Kids [6 0 R] >>");
+    assert_eq!(
+        refused(&page(field, vec![parent]), &render).code,
+        error::RENDER
     );
 }

@@ -1,5 +1,6 @@
 //! `run` (T14): preparation of all steps on `&Document` — the context pass, checks and
-//! refusals, new bytes; then the write by one `commit` with no refusals except memory.
+//! refusals, new bytes; then the write by one `commit` with no refusals except memory. Annotations
+//! that a later step must see are written before that preparation (S1-308 P2, D5).
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -11,6 +12,7 @@ use ifpdf_model::{
     Body, Bytes, Category, Dict, Document, Name, ObjId, Object, Page, PageEdit, Put, StreamData,
 };
 
+use crate::annots::Stage;
 use crate::black::{Black, Both};
 use crate::error::{Error, code};
 use crate::lexical;
@@ -194,16 +196,12 @@ impl DeviceN {
 impl Prepared {
     /// Written by one `edit_pages` if at least one step is non-empty (S1-59 P3, R3): resource
     /// entries and output intent, colour streams, then flatten — `put_raster` writes after the
-    /// colour at the page level, then annotations (last, S1-57 P3 R1). `/LastModified` —
-    /// one `touch_contents` per transaction ([`crate::annots::touch`]): pages rewritten by colour,
+    /// colour at the page level, then annotations, unless they are written already (S1-308 P2, D5).
+    /// `/LastModified` — one `touch_contents` per run ([`crate::annots::touch`]): pages rewritten by colour,
     /// flattenable pages and annotation pages. New objects with numbers predicted at preparation
     /// (the spot colourant functions of S1-52 P1b) are written first; the `commit` of flatten and
     /// annotations creates objects and goes after them (diff review P3, F5).
-    fn commit(
-        self,
-        doc: &mut Document,
-        annotations: Option<crate::annots::Step>,
-    ) -> Result<Report, Error> {
+    fn commit(self, doc: &mut Document, annotations: Option<Stage>) -> Result<Report, Error> {
         let Prepared {
             streams,
             resources,
@@ -241,6 +239,7 @@ impl Prepared {
             && images.is_empty()
             && drop_intents.is_none()
             && flatten.is_none()
+            // Annotations written already count too: their date and report are still to come.
             && annotations.is_none()
             && groups.is_empty()
             && devicen.is_none()
@@ -338,7 +337,8 @@ impl Prepared {
                     .map(|flatten| flatten.commit(page_edit))
                     .transpose()?;
                 let annotations = match annotations {
-                    Some(step) => Some(step.commit(page_edit)?),
+                    Some(Stage::Planned(step)) => Some(step.commit(page_edit)?),
+                    Some(Stage::Written(report)) => Some(report),
                     None => None,
                 };
                 // The common `touch` sets the date on flattenable pages (S1-59 P3, 'Seam', item 2).
@@ -370,8 +370,8 @@ impl Prepared {
 /// unchanged.
 ///
 /// With flattening (S1-59 P3, R3) preparation goes in order: combinations by the plan (R4 (2),
-/// (3)), annotations (S1-57 P3), `BlackPaint` and colour, `ifpdf_flatten::prepare` (render),
-/// combinations by the prepared state (R4 (1), (4)–(6)); on two refusals the first is returned.
+/// (3)), annotations (S1-57 P3; written at once, S1-308 P2), `BlackPaint` and colour, `ifpdf_flatten::prepare` (render),
+/// combinations by the prepared state (R4 (1), (4), (6)); on two refusals the first is returned.
 ///
 /// # Examples
 ///
@@ -440,6 +440,28 @@ fn run_with(
         Some(annotations) => Some(crate::annots::prepare(doc, annotations, gauge)?),
         None => None,
     };
+    let Some(step) = annotations else {
+        return run_rest(doc, plan, limits, None);
+    };
+    if !crate::annots::first(plan, &step) {
+        return run_rest(doc, plan, limits, Some(Stage::Planned(step)));
+    }
+    // Two transactions, one result: a refusal of a later step takes the first one back.
+    doc.all_or_nothing(|doc| {
+        let report = doc
+            .edit_pages(|page_edit| step.commit(page_edit))
+            .map_err(crate::annots::error)?;
+        run_rest(doc, plan, limits, Some(Stage::Written(report)))
+    })
+}
+
+/// The steps after the annotations, prepared on the document as it is now, and the write.
+fn run_rest(
+    doc: &mut Document,
+    plan: &Plan,
+    limits: &Limits,
+    annotations: Option<Stage>,
+) -> Result<Report, Error> {
     let mut inks = match &plan.inks {
         Some(convert) => Some(crate::inks::prepare(
             doc,
@@ -458,7 +480,7 @@ fn run_with(
                 .flatten
                 .unwrap_or_else(|| ifpdf_flatten::Limits::for_ppi(flatten.ppi));
             let flattening = ifpdf_flatten::prepare(doc, flatten, &flatten_limits)?;
-            prepared_combinations(plan, annotations.as_ref(), &flattening)?;
+            prepared_combinations(plan, &flattening)?;
             Some(flattening)
         }
         None => None,
@@ -512,13 +534,9 @@ fn planned_combinations(plan: &Plan, flatten: &ifpdf_flatten::Flatten) -> Result
     Ok(())
 }
 
-/// Combinations by the prepared flatten (S1-59 P3, R4 (1), (4)–(6)): only with flatten
+/// Combinations by the prepared flatten (S1-59 P3, R4 (1), (4), (6)): only with flatten
 /// rasters. Without rasters, flatten only neutralizes keys — combining is allowed.
-fn prepared_combinations(
-    plan: &Plan,
-    annotations: Option<&crate::annots::Step>,
-    flattening: &ifpdf_flatten::Prepared,
-) -> Result<(), Error> {
+fn prepared_combinations(plan: &Plan, flattening: &ifpdf_flatten::Prepared) -> Result<(), Error> {
     let pages = flattening.pages();
     if pages.is_empty() {
         return Ok(());
@@ -543,12 +561,6 @@ fn prepared_combinations(
         .is_some_and(|target| target.override_embedded)
     {
         return refuse("override_embedded with flattened pages");
-    }
-    // (5): the `/Annots` indices of the annotation step are by the source, while flatten rewrites
-    // the array of flattenable pages; any non-empty step, not only stamping (brief S1-59 P3,
-    // 'Seam', item 3).
-    if annotations.is_some_and(|step| !step.is_empty()) {
-        return refuse("annotations with flattened pages");
     }
     // (6): the raster is built with the object's intent and with BPC (the render's default).
     if plan

@@ -198,9 +198,6 @@ const NEGATIVE_FIT: &str = "width fitting of a substitute with a negative factor
 /// The code of a reading where gs departs silently from the standard (brief S1-168, D9).
 const GS_READING: &str = "pdf.gs_reading";
 
-/// Per font (the `Arc` address) and CID the code that asked for it first ([`Text::cids`]).
-type FirstCodes = std::collections::HashMap<(usize, u32), Option<(u64, u8)>>;
-
 /// The text of the page: the render fonts of the page, the resolution, the refusals and warnings.
 pub(crate) struct Text<'d> {
     fonts: Fonts<'d, 'd>,
@@ -237,12 +234,6 @@ pub(crate) struct Text<'d> {
     /// the compositor, by the standard): in [`Device::memory_now`] (diff review of step 5g, item
     /// 1).
     watched: u64,
-    /// S1-233 P3 (T2), a put: per CID of a Type 0 font (the `Arc` address) the code that asked for
-    /// it first, its bytes and length, `None` for a width query: the engine keeps its glyph by
-    /// that one ([`Fonts::cid_code`]).
-    cids: Option<FirstCodes>,
-    /// A CID was asked for by another code than its first.
-    two_codes: bool,
     /// S1-276 D3 (row 7): the glyph loads of the show in hand the cull made
     /// ([`Device::cull_show`]), in load order, each with whether its glyph is left out (its box
     /// misses H): the drawing takes them in place of its first loads.
@@ -284,8 +275,6 @@ impl<'d> Text<'d> {
             frames: Vec::new(),
             held: 0,
             watched: 0,
-            cids: None,
-            two_codes: false,
             loads: std::collections::VecDeque::new(),
         }
     }
@@ -293,29 +282,6 @@ impl<'d> Text<'d> {
     /// S1-276 D3 (row 7): the show in hand ended; the cull's loads it did not take go.
     pub(super) fn loads_end(&mut self) {
         self.loads.clear();
-    }
-
-    /// S1-233 P3 (T2), a put: keep the first code of each CID from here on.
-    pub(super) fn watch_codes(&mut self) {
-        self.cids = Some(FirstCodes::new());
-    }
-
-    /// The CID `cid` of `font` is asked for by `code`.
-    fn code_seen(&mut self, font: &Arc<Font>, cid: u32, code: Option<(u64, u8)>) {
-        if font.kind != FontKind::Type0 {
-            return;
-        }
-        if let Some(cids) = self.cids.as_mut() {
-            let key = (Arc::as_ptr(font) as *const () as usize, cid);
-            self.two_codes |= *cids.entry(key).or_insert(code) != code;
-        }
-    }
-
-    /// S1-233 P3 (T2), a put: no answer of the font engine depended on an earlier question, so a
-    /// later render may leave questions out (`design.md`, 'P3 audit' (b)): no CID asked for by two
-    /// codes, no font state changed by a load.
-    pub(super) fn closed(&self) -> bool {
-        !self.two_codes && !self.fonts.loads_remembered()
     }
 
     /// The bytes of the showing path being rasterized now and of the overlap-check glyphs.
@@ -401,7 +367,6 @@ impl<'d> Text<'d> {
     /// The width of a code from the program (`Sink::width`, R7): a font refusal — no answer, a
     /// limit — a device error.
     pub(crate) fn width(&mut self, font: &Arc<Font>, code: u32) -> Result<Option<f64>, Error> {
-        self.code_seen(font, code, None);
         let key = std::ptr::from_ref(font.as_ref()) as usize;
         match self.fonts.metrics(font, code) {
             Ok(m) => {
@@ -569,7 +534,6 @@ impl<'d> Text<'d> {
         }
         let mut blank = 0u64;
         for glyph in glyphs {
-            self.code_seen(font, glyph.code, Some((glyph.raw, glyph.len)));
             match self.fonts.cid_code(font, glyph.code, glyph.raw, glyph.len) {
                 Ok(true) => blank += 1,
                 Ok(false) => {}
@@ -1194,11 +1158,8 @@ impl Device<'_> {
         if area.is_empty() {
             return Ok(());
         }
-        // S1-233 P3: the window's cut (T1), a served call's record of the paint (T2).
-        let mut show = self.show_cut(paint.state, glyphs);
-        if self.show_served(paint.state, &show) {
-            return Ok(());
-        }
+        // S1-233 P3: the window's cut (T1).
+        let show = self.show_cut(paint.state, glyphs);
         for glyph in glyphs {
             let Some(gs) = glyph.gs else {
                 // The position is unknown (no width): the glyph is not placed (R7).
@@ -1207,7 +1168,7 @@ impl Device<'_> {
                 }
                 continue;
             };
-            let outcome = self.fill_glyph(font, glyph.code, gs, paint.state, (&area, &mut show));
+            let outcome = self.fill_glyph(font, glyph.code, gs, paint.state, (&area, &show));
             match outcome {
                 Ok(()) => {}
                 Err(Fail::Refusal(refusal)) => {
@@ -1218,7 +1179,6 @@ impl Device<'_> {
                 Err(Fail::Error(error)) => return Err(error),
             }
         }
-        self.show_kept(show);
         Ok(())
     }
 
@@ -1230,10 +1190,9 @@ impl Device<'_> {
         code: u32,
         gs: ifpdf_content::GlyphGs,
         state: &GState<'_>,
-        (area, show): (&Area, &mut super::shows::ShowCut),
+        (area, show): (&Area, &super::shows::ShowCut),
     ) -> Result<(), Fail> {
         let gs = shifted(gs, self.offset());
-        show.glyph_at(integral(gs.origin));
         let Some(text) = self.text.as_mut() else {
             return Ok(());
         };

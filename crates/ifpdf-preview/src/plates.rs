@@ -5,13 +5,15 @@
 //! The preview is a print proof by the recipe profile, not a screen view: spot inks by the
 //! equivalent, overprint always, `DeviceGray` 0 — dark grey (R5 item 8).
 
+use std::ops::Range;
+
 use ifpdf_model::{Document, Page, Warning};
 use ifpdf_render::{
     Bits, ColorLimits, Error, Limits, Missing, Options, Plates, Process, Rendered,
     Samples as Plane, geometry, render, render_rows,
 };
 
-use crate::composite::{Composed, Composer, Out, RowBuffers, compose_polled};
+use crate::composite::{Composed, Composer, GROUP_BYTES, Out, RowBuffers, compose_polled};
 use crate::device::Averager;
 use crate::image::{Image, Samples};
 use crate::onebit::ScreenPage;
@@ -1284,14 +1286,14 @@ fn plates_memory(w: u32, h: u32, spots: usize) -> u64 {
 }
 
 /// The averaged plates as [`Composer`] hands their rows over ([`Out::PLANES`]).
-struct PlateStore {
-    plates: Plates,
+pub(crate) struct PlateStore {
+    pub(crate) plates: Plates,
 }
 
 impl PlateStore {
     /// Paper plates on the `w × h` grid with the names, equivalents, capacity, free places and
     /// shared buffer of the render's plates `head`.
-    fn new(head: &Plates, w: u32, h: u32) -> PlateStore {
+    pub(crate) fn new(head: &Plates, w: u32, h: u32) -> PlateStore {
         let area = w as usize * h as usize;
         PlateStore {
             plates: Plates {
@@ -1324,25 +1326,29 @@ impl Out for PlateStore {
 
     fn done(&mut self, _i: usize) {}
 
-    fn plane(&mut self, p: usize, i: usize) -> Option<&mut [u8]> {
+    fn planes(&mut self, rows: Range<usize>, run: usize) -> Vec<Vec<&mut [u8]>> {
         let row = self.plates.width as usize;
-        let samples = self
-            .plates
-            .planes
-            .iter_mut()
-            .map(|plane| &mut plane.samples)
-            .chain(self.plates.shared.as_mut())
-            .nth(p)?;
-        match samples {
-            Plane::U8(v) => v.get_mut(i * row..(i + 1) * row),
-            Plane::U16(_) => None,
+        let mut runs: Vec<Vec<&mut [u8]>> = Vec::new();
+        runs.resize_with(rows.len().div_ceil(run.max(1)), Vec::new);
+        let planes = self.plates.planes.iter_mut().map(|p| &mut p.samples);
+        for samples in planes.chain(self.plates.shared.as_mut()) {
+            let Plane::U8(v) = samples else {
+                continue;
+            };
+            let lines = v.get_mut(rows.start * row..rows.end * row);
+            let chunks = lines.unwrap_or_default().chunks_mut((run * row).max(1));
+            for (planes, chunk) in runs.iter_mut().zip(chunks) {
+                planes.push(chunk);
+            }
         }
+        runs
     }
 }
 
 /// The render at k × ppi as a stream into the averaged plates (brief S1-190, step 3): as
 /// [`streamed`], the rows of the passes go through the [`Composer`], here into a [`PlateStore`]
-/// made from the head of the first rows; its [`crate::NO_EQUIVALENT`] warnings are dropped.
+/// made from the head of the first rows, on the threads of the call ([`Composer::with_threads`]);
+/// its [`crate::NO_EQUIVALENT`] warnings are dropped.
 #[allow(clippy::too_many_arguments)]
 fn streamed_plates(
     doc: &Document,
@@ -1353,14 +1359,16 @@ fn streamed_plates(
     w: u32,
     h: u32,
 ) -> Result<(Rendered, Plates), Error> {
+    let compose = |head: &Plates, raster_h: u32| {
+        let out = PlateStore::new(head, w, h);
+        Composer::with_out(head, raster_h, k, w, h, false, out)
+            .with_cancel(options.cancel.clone())
+            .with_threads(options.threads, GROUP_BYTES)
+    };
     let mut composer: Option<Composer<PlateStore>> = None;
     let mut sink = |y0: u32, rows: Plates| {
         composer
-            .get_or_insert_with(|| {
-                let out = PlateStore::new(&rows, w, h);
-                Composer::with_out(&rows, kh, k, w, h, false, out)
-                    .with_cancel(options.cancel.clone())
-            })
+            .get_or_insert_with(|| compose(&rows, kh))
             .feed(y0, rows);
         Ok(())
     };
@@ -1372,9 +1380,7 @@ fn streamed_plates(
         Some(composer) => composer,
         None => {
             let plates = &rendered.plates;
-            let out = PlateStore::new(plates, w, h);
-            let mut composer = Composer::with_out(plates, plates.height, k, w, h, false, out)
-                .with_cancel(options.cancel.clone());
+            let mut composer = compose(plates, plates.height);
             composer.rows(plates, 0);
             composer
         }

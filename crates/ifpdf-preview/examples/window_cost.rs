@@ -16,9 +16,9 @@
 //!
 //! One TSV row per step on stdout: `name step ms cpu_ms k hash held items hits misses evicted
 //! pages page_hits image_work pixels memory notes resumed prepared_hits shortcuts units_skipped
-//! units_jumped redone clip_areas shadings images`.
-//! `hash` is the
-//! 64-bit FNV-1a of the preview's `rgb`, or of the plates' samples with `--render` or `--view`; the
+//! redone clip_areas shadings images`.
+//! `ms` and `cpu_ms` are of the call alone: the hashes are taken after it. `hash` is the 64-bit
+//! FNV-1a of the preview's `rgb`, or of the plates' samples with `--render` or `--view`; the
 //! store's columns are
 //! its counters after the call (`-` without a store), then three of `Spent`'s (`-` without
 //! `--render`). `notes` (with `--view`, else `-`) is the 64-bit FNV-1a of the `{:?}` text of
@@ -27,8 +27,8 @@
 //! served from a prepared page (S1-215 P4 (C); `-` without a store); `shortcuts` the path sites
 //! those renders served by the outside work on record (S1-232; `-` without a store);
 //! `units_skipped` the drawing units those renders skipped (S1-233; `-` without a store);
-//! `units_jumped` those of them jumped and `redone` the renders rendered again without jumps
-//! (S1-233 P2; `-` without a store); `clip_areas` the clip areas they took from the prepared page
+//! `redone` the renders rendered again without the prepared page (S1-233 P2; `-` without a
+//! store); `clip_areas` the clip areas they took from the prepared page
 //! (S1-233 P3A; `-` without a store); `shadings` the shading draws and `images` the passes over
 //! images they answered from it (S1-238; `-` without a store).
 //!
@@ -46,8 +46,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ifpdf_model::{BoxKind, Bytes, Document, Limits, Repair};
-use ifpdf_preview::{PreviewOptions, preview_max_k, preview_plates_max_k};
-use ifpdf_render::{KeptDocument, Options, Plates, Samples, Window, render_measured};
+use ifpdf_preview::{Preview, PreviewOptions, PreviewPlates, preview_max_k, preview_plates_max_k};
+use ifpdf_render::{KeptDocument, Options, Plates, Rendered, Samples, Window, render_measured};
 
 /// One call of the probe.
 struct Step {
@@ -105,6 +105,34 @@ fn plates_hash(plates: &Plates) -> u64 {
         };
     }
     hash
+}
+
+/// What a step's call gave: hashed once its time is taken.
+enum Got {
+    Render(Box<Rendered>, String),
+    View(PreviewPlates),
+    Preview(Preview),
+}
+
+impl Got {
+    /// The row's `k`, `hash`, `spent` and `notes`.
+    fn row(&self) -> (u8, u64, String, String) {
+        let none = || "-\t-\t-".to_string();
+        match self {
+            Got::Render(r, spent) => (1, plates_hash(&r.plates), spent.clone(), "-".to_string()),
+            Got::View(p) => {
+                let mut notes = FNV_START;
+                for warning in &p.warnings {
+                    notes = fnv(notes, format!("{warning:?}").as_bytes());
+                }
+                for skipped in &p.skipped {
+                    notes = fnv(notes, format!("{skipped:?}").as_bytes());
+                }
+                (p.k, plates_hash(&p.plates), none(), format!("{notes:016x}"))
+            }
+            Got::Preview(p) => (p.k, fnv(FNV_START, &p.rgb), none(), "-".to_string()),
+        }
+    }
 }
 
 /// One memory reading of the process (`--mem`).
@@ -278,68 +306,34 @@ fn main() -> ExitCode {
         options.kept = kept.clone();
         let cpu0 = cpu_time();
         let t0 = Instant::now();
-        let (k, hash, spent, notes) = if args.render {
+        let got = if args.render {
             let (result, spent, _) = render_measured(&doc, &page, &options);
-            match result {
-                Ok(r) => (
-                    1,
-                    plates_hash(&r.plates),
-                    format!("{}\t{}\t{}", spent.image_work, spent.pixels, spent.memory),
-                    "-".to_string(),
-                ),
-                Err(e) => {
-                    eprintln!("window_cost: step {}: {e}", step.text);
-                    return ExitCode::FAILURE;
-                }
-            }
-        } else if args.view {
-            let o = PreviewOptions {
-                render: options,
-                ..PreviewOptions::default()
-            };
-            match preview_plates_max_k(&doc, &page, &o, step.k) {
-                Ok(p) => {
-                    let mut notes = FNV_START;
-                    for warning in &p.warnings {
-                        notes = fnv(notes, format!("{warning:?}").as_bytes());
-                    }
-                    for skipped in &p.skipped {
-                        notes = fnv(notes, format!("{skipped:?}").as_bytes());
-                    }
-                    (
-                        p.k,
-                        plates_hash(&p.plates),
-                        "-\t-\t-".to_string(),
-                        format!("{notes:016x}"),
-                    )
-                }
-                Err(e) => {
-                    eprintln!("window_cost: step {}: {e}", step.text);
-                    return ExitCode::FAILURE;
-                }
-            }
+            result.map(|r| {
+                let spent = format!("{}\t{}\t{}", spent.image_work, spent.pixels, spent.memory);
+                Got::Render(Box::new(r), spent)
+            })
         } else {
             let o = PreviewOptions {
                 render: options,
                 ..PreviewOptions::default()
             };
-            match preview_max_k(&doc, &page, &o, step.k) {
-                Ok(p) => (
-                    p.k,
-                    fnv(FNV_START, &p.rgb),
-                    "-\t-\t-".to_string(),
-                    "-".to_string(),
-                ),
-                Err(e) => {
-                    eprintln!("window_cost: step {}: {e}", step.text);
-                    return ExitCode::FAILURE;
-                }
+            if args.view {
+                preview_plates_max_k(&doc, &page, &o, step.k).map(Got::View)
+            } else {
+                preview_max_k(&doc, &page, &o, step.k).map(Got::Preview)
             }
         };
         let ms = t0.elapsed().as_secs_f64() * 1000.0;
         let cpu = match (cpu0, cpu_time()) {
             (Some(a), Some(b)) => format!("{:.2}", b.saturating_sub(a).as_secs_f64() * 1000.0),
             _ => "-".to_string(),
+        };
+        let (k, hash, spent, notes) = match got {
+            Ok(got) => got.row(),
+            Err(e) => {
+                eprintln!("window_cost: step {}: {e}", step.text);
+                return ExitCode::FAILURE;
+            }
         };
         let store = kept.as_ref().map_or_else(
             || ["-"; 7].join("\t"),
@@ -363,10 +357,10 @@ fn main() -> ExitCode {
             |kept| kept.stats().shortcuts.to_string(),
         );
         let units = kept.as_ref().map_or_else(
-            || "-\t-\t-".to_string(),
+            || "-\t-".to_string(),
             |kept| {
                 let s = kept.stats();
-                format!("{}\t{}\t{}", s.units_skipped, s.units_jumped, s.redone)
+                format!("{}\t{}", s.units_skipped, s.redone)
             },
         );
         let clip_areas = kept.as_ref().map_or_else(

@@ -141,6 +141,11 @@ pub trait Resolve {
     /// The value past a reference and a reference chain (ISO 32000-2 §7.3.10); `None`: a
     /// reference to a missing object. A value that is no reference is itself.
     fn resolve(&mut self, value: Value) -> Result<Option<Value>, Error>;
+
+    /// Whether `value` is a reference whose chain loops (ISO 32000-2 §7.3.10): what
+    /// [`Resolve::resolve`] refuses there, told from another broken object (brief S1-308 P1,
+    /// D14). A value that is no reference does not loop.
+    fn loops(&mut self, value: &Value) -> Result<bool, Error>;
 }
 
 /// The document's own objects, past a reference chain ([`Document::follow`]); a chain that loops
@@ -165,6 +170,13 @@ impl Resolve for &Document {
                 ),
             )),
         }
+    }
+
+    fn loops(&mut self, value: &Value) -> Result<bool, Error> {
+        Ok(match value.object() {
+            Some(Object::Ref(id)) => matches!(self.follow(*id)?, Chain::Loop(_)),
+            _ => false,
+        })
     }
 }
 

@@ -12,8 +12,8 @@ use ifpdf_content::{
     Operator, Options, Outcome, Paint, PaintKind, Sink, StreamRef,
 };
 use ifpdf_model::{
-    ANNOT_LINK_BORDER_SHORT, ANNOT_LINK_C_COUNT, ANNOT_LINK_NO_STYLE, Bytes, Document, GS_STOP,
-    Limits, ObjId, Repair,
+    ANNOT_LINK_BORDER_SHORT, ANNOT_LINK_C_COUNT, ANNOT_LINK_NO_STYLE, ANNOT_OWN_NULL_ALPHA, Bytes,
+    Document, GS_STOP, Limits, ObjId, Repair,
 };
 
 /// One print annotation without `/AP` on a page 200 × 200, as `annot` of the generators.
@@ -1169,40 +1169,105 @@ fn link_underline_follows_the_gs_mode() {
     assert!(line != solid && noted, "the standard: {line:?}, {noted}");
 }
 
-/// S1-280 P3 M5: a `Square` whose `/CA` refers to itself costs the annotation, not the page: it is
-/// left to the reader, with a `/BM` beside it (not read before PDF 2.0) and without. Catches the
-/// loop refusing the run.
+/// S1-280 P3 M5, T7 of brief S1-308 P1 (D6, D13–D16; measures `s308_loop`, `s308_kinds`): a value
+/// of an annotation that refers to itself costs at most the annotation, not the page. `/CA`, `/ca`
+/// and `/BM` are then read as absent, with the note of the key: the operators are those of the
+/// annotation without it, but for a `/ca` a fill of the engine's own drawing would take: nothing.
+/// Under `-dPDFSTOPONERROR` the page is drawn and refused. A null `/ca` is an absent key, noted
+/// where gs differs, without a stop. A field whose parent's `/DA` loops is left to the reader.
+/// Catches the loop refusing the run, a wrong picture, note or stop.
 #[test]
 fn a_looping_value_of_an_annotation_leaves_the_page() {
-    let run = |keys: &str| {
-        let square = format!(
-            "<< /Type /Annot /Subtype /Square /C [1 0 0] /Rect [40 40 160 160] /F 4 {keys} >>"
-        );
-        let pdf = Page::new(b"0.2 0 0 0 k 0 0 200 200 re f", b"<< >>")
+    const OWN: &str = "/Subtype /Square /IC [1 1 0] /C [1 0 0]";
+    const AP: &str = "/Subtype /Square /AP << /N 7 0 R >>";
+    const KID: &str = "/Subtype /Widget /FT /Tx /V (Abc) /MK << /BG [0 1 0] >>";
+    let run = |version: &str, body: &str, keys: &str, stop: bool| {
+        let mut pdf = Page::new(b"0.2 0 0 0 k 0 0 200 200 re f", b"<< >>")
             .size(200)
             .page_extra(b" /Annots [5 0 R]")
-            .obj(5, square.as_bytes())
+            .obj(
+                5,
+                format!("<< /Type /Annot {body} {keys} /Rect [40 40 160 160] /F 4 >>").as_bytes(),
+            )
             .obj(6, b"6 0 R")
+            .obj(7, &form(b"0 1 0 0 k 0 0 100 100 re f", None, b""))
+            .obj(8, b"<< /FT /Tx /T (f) /Kids [5 0 R] /DA 6 0 R >>")
             .bytes();
-        let doc = open(&pdf);
-        let page = doc.page(1).expect("page 1").expect("the page reads");
-        let mut interpreter = Interpreter::new(&doc, Options::default())
-            .expect("an interpreter")
-            .value;
-        interpreter.set_viewer_appearances(true);
+        pdf[..8].copy_from_slice(format!("%PDF-{version}").as_bytes());
         let mut sink = Operators::default();
-        let outcome = interpreter.run(&page, &mut sink).expect("a run");
-        let square = StreamRef::Object(ObjId::new(5, 0));
-        let own = (sink.0.iter())
-            .filter(|(_, stream)| *stream == square)
-            .count();
-        (outcome.features.contains(&Feature::AnnotationSynth), own)
+        let outcome = if stop {
+            let doc =
+                Document::open_gs_reading_stop(Bytes::from(pdf), &Limits::default(), Repair::off())
+                    .expect("the file opens");
+            let mut interpreter = Interpreter::new(&doc, Options::default())
+                .expect("an interpreter")
+                .value;
+            interpreter.set_gs_reading(true);
+            interpreter.set_viewer_appearances(true);
+            let page = doc.page(1).expect("page 1").expect("the page reads");
+            interpreter.run(&page, &mut sink).expect("a run")
+        } else {
+            viewer_run(pdf, Force::default(), &mut sink)
+        };
+        let drawn: Vec<Vec<u8>> = (sink.0.into_iter())
+            .filter(|(_, stream)| {
+                [5, 7]
+                    .map(|num| StreamRef::Object(ObjId::new(num, 0)))
+                    .contains(stream)
+            })
+            .map(|(name, _)| name)
+            .collect();
+        let notes: Vec<(&str, String)> = (outcome.warnings.iter())
+            .chain(&outcome.repairs)
+            .map(|note| (note.code, note.text.clone()))
+            .collect();
+        let synth = outcome.features.contains(&Feature::AnnotationSynth);
+        (drawn, synth, notes, outcome.refused)
     };
-    let (synth, own) = run("");
-    assert!(!synth && own > 0, "no key: {synth}, {own}");
-    assert_eq!(run("/CA 6 0 R"), (true, 0), "/CA");
-    assert_eq!(run("/CA 6 0 R /BM 6 0 R"), (true, 0), "/CA and /BM");
-    assert_eq!(run("/BM 6 0 R"), (false, own), "/BM");
+    let looped = |key: &str| {
+        format!(
+            "annotation /{key} refers to a reference chain that loops at object 6 0: read as no /{key}"
+        )
+    };
+    let own = |key: &str, then: &str| {
+        format!("annotation without /AP: /{key} refers to a reference chain that loops; {then}")
+    };
+    let ca = own("CA", "drawn opaque");
+    let halted = own("ca", "drawn up to it, then the annotation ends");
+    // The version, the annotation and the key; whether it is drawn, the note it gives.
+    for (version, body, keys, drawn, code, text) in [
+        ("2.0", AP, "/CA 6 0 R", true, "pdf.gs_repair", looped("CA")),
+        ("2.0", AP, "/ca 6 0 R", true, "pdf.gs_repair", looped("ca")),
+        ("2.0", AP, "/BM 6 0 R", true, "pdf.gs_repair", looped("BM")),
+        ("2.0", OWN, "/BM 6 0 R", true, "pdf.gs_repair", looped("BM")),
+        ("1.7", OWN, "/CA 6 0 R", true, "pdf.gs_repair", ca.clone()),
+        ("1.7", OWN, "/ca 6 0 R", false, "pdf.gs_repair", halted),
+        (
+            "1.7",
+            OWN,
+            "/ca null",
+            true,
+            "pdf.by_standard",
+            ANNOT_OWN_NULL_ALPHA.into(),
+        ),
+    ] {
+        let (twin, synth, before, _) = run(version, body, "", false);
+        assert!(!twin.is_empty() && !synth, "{version} {body}: {twin:?}");
+        let (operators, synth, notes, refused) = run(version, body, keys, false);
+        let expected = if drawn { twin } else { Vec::new() };
+        assert_eq!((operators, synth), (expected, false), "{version} {keys}");
+        let given: Vec<_> = (notes.into_iter())
+            .filter(|note| !before.contains(note))
+            .collect();
+        assert_eq!(given, [(code, text)], "{version} {body} {keys}");
+        assert!(refused.is_empty(), "{version} {keys}: {refused:?}");
+    }
+    let (twin, ..) = run("1.7", OWN, "", true);
+    let (operators, _, _, refused) = run("1.7", OWN, "/CA 6 0 R", true);
+    assert_eq!(operators, twin, "/CA under -dPDFSTOPONERROR");
+    assert_eq!(refused, [format!("{ca}{GS_STOP}")]);
+    let (operators, synth, ..) = run("1.7", KID, "/Parent 8 0 R", false);
+    assert_eq!((operators.len(), synth), (0, true), "/DA of the parent");
 }
 
 /// T4 of brief S1-171 P1 (D5; measure `s1171_twins`, `ns_none`): a print annotation with an
@@ -1436,6 +1501,20 @@ fn own_text_run(
     )
 }
 
+/// The run of page 1 of `pdf` with the viewer appearances on and the gs reading.
+fn viewer_run<S: Sink>(pdf: Vec<u8>, force: Force, sink: &mut S) -> Outcome {
+    let doc = Document::open_gs_reading(Bytes::from(pdf), &Limits::default(), Repair::off())
+        .expect("the file opens");
+    let mut interpreter = Interpreter::new(&doc, Options::default())
+        .expect("interpreter")
+        .value;
+    interpreter.set_gs_reading(true);
+    interpreter.set_viewer_appearances(true);
+    interpreter.set_force(force);
+    let page = doc.page(1).expect("page 1").expect("page");
+    interpreter.run(&page, sink).expect("a run")
+}
+
 /// [`own_text_run`] with the `/Rect` `rect`.
 fn own_text_run_in(
     rect: &str,
@@ -1456,17 +1535,8 @@ fn own_text_run_in(
         )
         .objs(more)
         .bytes();
-    let doc = Document::open_gs_reading(Bytes::from(pdf), &Limits::default(), Repair::off())
-        .expect("the file opens");
-    let mut interpreter = Interpreter::new(&doc, Options::default())
-        .expect("interpreter")
-        .value;
-    interpreter.set_gs_reading(true);
-    interpreter.set_viewer_appearances(true);
-    interpreter.set_force(force);
-    let page = doc.page(1).expect("page 1").expect("page");
     let mut sink = Shown::default();
-    let outcome = interpreter.run(&page, &mut sink).expect("a run");
+    let outcome = viewer_run(pdf, force, &mut sink);
     let names = sink
         .0
         .iter()
@@ -1734,5 +1804,139 @@ fn own_text_refused_by_an_unbounded_gauge() {
             "unbounded {unbounded}: {:?}",
             outcome.features
         );
+    }
+}
+
+/// T6 of brief S1-308 P1 (D3, D6, D8–D11; measures `s308_t0`, `s308b_t0`, `s308_wd`): what a
+/// `Widget` without `/AP` draws by the keys of its `/Parent` chain and of the form, its notes and
+/// its record. A field value gs does not show (`/V` of the parent alone; any `/V` of a widget
+/// without its own `/FT`) leaves `annotation_synth` beside the `/MK` fill, unless the field is a
+/// button or the value has no text. Catches a value lost in silence, a blank field left with the
+/// record, the note of the mark or of `/Q 2` not given by the run, a wrong type passed by for the
+/// `/DA` of the form, a font not found taken for a repair.
+#[test]
+fn a_widget_is_drawn_by_the_keys_of_its_field() {
+    const MK: &str = "/MK << /BG [0 1 0] >>";
+    const DA: &str = "/DA (/Helv 12 Tf 0 g)";
+    let own = |keys: &str| format!("/FT /Tx {keys}");
+    let up = |keys: &str| Some(format!("<< /T (f) /Kids [5 0 R] {keys} >>"));
+    let (kid, text) = (format!("/V (Abc) {MK}"), own("/V (Abc)"));
+    // The name, the keys of the widget, its parent, whether the form has a `/DA`; the fill and
+    // the text drawn, the record, the codes of the notes.
+    type Row<'a> = (
+        &'a str,
+        String,
+        Option<String>,
+        bool,
+        [bool; 3],
+        &'a [&'a str],
+    );
+    let (fill, shown, none) = ([true, false], [false, true], [false, false]);
+    let with = |[fill, text]: [bool; 2], record: bool| [fill, text, record];
+    let rows: [Row<'_>; 9] = [
+        (
+            "/V of the parent",
+            own(MK),
+            up("/FT /Tx /V (Abc)"),
+            false,
+            with(fill, true),
+            &[],
+        ),
+        (
+            "a kid's own /V, no own /FT",
+            kid.clone(),
+            up("/FT /Tx"),
+            false,
+            with(fill, true),
+            &[],
+        ),
+        (
+            "the same kid of a button",
+            kid,
+            up("/FT /Btn /V /Yes"),
+            false,
+            with(fill, false),
+            &[],
+        ),
+        (
+            "/V of the parent without text",
+            MK.into(),
+            up("/FT /Tx /V <FEFF>"),
+            false,
+            with(fill, false),
+            &[],
+        ),
+        (
+            "a marked value",
+            own(&format!("/T (f) {DA} /V <FEFF0142>")),
+            None,
+            false,
+            with(shown, false),
+            &["pdf.by_standard"],
+        ),
+        (
+            "/DA of the parent, a wrong type",
+            text.clone(),
+            up("/DA 5"),
+            true,
+            with(none, true),
+            &[],
+        ),
+        (
+            "/Q 2 of the parent",
+            text,
+            up(&format!("{DA} /Q 2")),
+            false,
+            with(shown, false),
+            &["pdf.by_standard", "pdf.gs_repair"],
+        ),
+        ("no /DA", own(MK), up(""), false, with(fill, false), &[]),
+        (
+            "nothing to draw, the font not found",
+            own("/T (f) /DA (/Nope 12 Tf 0 g)"),
+            None,
+            false,
+            with(none, false),
+            &["pdf.content"],
+        ),
+    ];
+    for (name, keys, parent, form, drawn, codes) in rows {
+        let link = parent.as_ref().map_or("", |_| "/Parent 6 0 R");
+        let more: Vec<_> = parent
+            .map(|body| (6, body.into_bytes()))
+            .into_iter()
+            .collect();
+        let da = if form { DA } else { "" };
+        let pdf = Page::new(b"", b"<< >>")
+            .size(200)
+            .page_extra(b" /Annots [5 0 R]")
+            .catalog_extra(
+                format!(" /AcroForm << /Fields [] {da} /DR << /Font << /Helv {P2_HELV} >> >> >>")
+                    .as_bytes(),
+            )
+            .obj(
+                5,
+                format!(
+                    "<< /Type /Annot /Subtype /Widget {keys} {link} /Rect [40 40 160 160] /F 4 >>"
+                )
+                .as_bytes(),
+            )
+            .objs(&more)
+            .bytes();
+        let mut sink = Operators::default();
+        let outcome = viewer_run(pdf, Force::default(), &mut sink);
+        let ran = |operator: &[u8]| {
+            (sink.0.iter()).any(|(name, stream)| {
+                name == operator && *stream == StreamRef::Object(ObjId::new(5, 0))
+            })
+        };
+        let record = outcome.features.contains(&Feature::AnnotationSynth);
+        assert_eq!([ran(b"f"), ran(b"Tj"), record], drawn, "{name}");
+        let given: std::collections::BTreeSet<&str> = (outcome.warnings.iter())
+            .map(|note| note.code)
+            .chain(outcome.repairs.iter().map(|_| "pdf.gs_repair"))
+            .filter(|code| ["pdf.by_standard", "pdf.content", "pdf.gs_repair"].contains(code))
+            .collect();
+        assert!(given.iter().eq(codes.iter()), "{name}: {given:?}");
     }
 }

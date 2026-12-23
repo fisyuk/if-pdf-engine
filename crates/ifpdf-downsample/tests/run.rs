@@ -499,6 +499,68 @@ fn inline_in_form_twice_by_smallest_ppi() {
     assert_eq!(int(&d, b"W"), Some(150));
 }
 
+/// S1-309-P2: the data of an inline image end one part of `/Contents` and its `EI` starts the next
+/// (Table 31): the image is kept, since its new text would have to replace a span of two streams;
+/// the one after it in the second part is reduced. Such an image that needs no downsampling passes
+/// without `keep_unconverted`, also under `Recompress::Auto`, which reads it to choose. Catches the
+/// offsets of the two streams taken as places of one, the kept image counted as reduced, and a
+/// valid page refused though the image does not change.
+#[test]
+fn inline_in_two_parts_kept() {
+    let two = |side: u32| {
+        let data = gray(side, side);
+        let head = format!("q 100 0 0 100 0 0 cm\nBI /W {side} /H {side} /CS /G /BPC 8 ID ");
+        let first = [head.as_bytes(), &data].concat();
+        let second = inline_content(
+            "\nEI\nQ\nq 100 0 0 100 0 300 cm\n",
+            &format!("/W {side} /H {side} /CS /G /BPC 8"),
+            &data,
+            "\nQ\n",
+        );
+        let doc = two_parts(&first, &second);
+        (first, doc)
+    };
+    let (first, mut doc) = two(300);
+    let report = run(&mut doc, &keeping(plan(72.0)), &Limits::default()).unwrap();
+    assert_eq!(
+        (report.inline, report.gray.downsampled),
+        (1, 1),
+        "{report:?}"
+    );
+    assert_eq!(decoded(&doc, 4), first);
+    assert!(decoded(&doc, 5).starts_with(b"\nEI\nQ\nq 100 "));
+    let kept: Vec<String> = report.kept.iter().map(|(_, r)| r.to_string()).collect();
+    assert_eq!(kept, ["inline image lies in two parts of /Contents"]);
+
+    let mut auto = plan(72.0);
+    auto.gray = ClassRule {
+        recompress: Recompress::Auto,
+        ..dct_rule(72.0, None)
+    };
+    for plan in [plan(72.0), auto] {
+        let (first, mut doc) = two(2);
+        let report = run(&mut doc, &plan, &Limits::default()).expect("left as it is");
+        assert!(report.kept.is_empty(), "{report:?}");
+        assert_eq!(decoded(&doc, 4), first);
+    }
+}
+
+/// A page whose `/Contents` is the streams 4 and 5.
+fn two_parts(first: &[u8], second: &[u8]) -> Document {
+    let objs = [
+        (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+        (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
+        (
+            3,
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents [4 0 R 5 0 R] >>"
+                .to_vec(),
+        ),
+        (4, stream("", first)),
+        (5, stream("", second)),
+    ];
+    Document::open(Bytes::from(pdf(&objs)), &DocLimits::default()).unwrap()
+}
+
 /// 16×16 samples for which the Flate output (`ifpdf_image::encode`) contains 'white space, `EI`,
 /// delimiter' (search: xorshift from number 29670).
 fn false_ei_samples() -> Vec<u8> {

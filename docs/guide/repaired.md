@@ -28,7 +28,8 @@ These are not records: an object no repaired parameter applies to (a stroke afte
 colour), hidden optional content, invisible text, a path that only clips, what the options leave out,
 and a substitution the standard allows, such as a font that is not embedded. Neither are a repair of
 the file, of the page or of an ink, syntax with no object in it (a `Q` without `q`, an unknown or
-surplus token), and a value read by another rule with nothing skipped (`pdf.gs_reading`).
+surplus token), and a value read by another rule with nothing skipped (`pdf.gs_reading`; also an `/SM`
+outside 0 to 1, `pdf.content`).
 
 Known limits. A record the object does not need:
 
@@ -42,8 +43,6 @@ A repair that gives a warning and no record:
 - a warning of the colour conversion about an object that is drawn, such as a tint function with
   fewer results than outputs on an image on `tiff32nc`; a `CalGray` without `/WhitePoint` does give
   a record;
-- some shading dictionary values of a wrong length or range: a `/BBox` of more than four numbers, a
-  radial `/Domain` of four, a short `/Extend`, `/Coords` or `/Decode`, an `/SM` outside 0 to 1;
 - a glyph drawn only because the glyph count of its embedded font program was raised.
 
 A record holds:
@@ -75,7 +74,7 @@ Each id keeps its meaning whatever the warning texts say. A viewer keys its own 
 | `resource_kind` | An entry of the object is not of the type its place requires and was read another way. |
 | `image_dict` | An entry of the image dictionary was read another way. |
 | `image_data` | The image data is broken and was completed or read another way. |
-| `shading` | The shading's data or function is broken and was drawn as far as it goes. |
+| `shading` | The shading's data or function is broken and was drawn as far as it goes, or a value of its dictionary has a wrong length and was read another way. |
 | `annotation` | The annotation's appearance lacks an entry the standard requires, or has it broken, and was drawn. |
 
 ## The limit

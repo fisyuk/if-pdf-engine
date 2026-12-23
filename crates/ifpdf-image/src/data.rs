@@ -335,12 +335,13 @@ fn crypt_identity(
 
 /// D8 of S1-159: the data of an image XObject whose `/F` is a file specification come from that
 /// file (ISO 32000-2, 7.3.8.2), with the `pdf.by_standard` note `ifpdf-cos` gives. `None` for
-/// inline data and a stream without a file specification. The file is read within what `work`
+/// inline data and a stream without `/F` (a null one is none). The file is read within what `work`
 /// (the page's `image_work`) has left, and its bytes are charged to it (coordinator ruling 6 (b)
-/// of S1-159). A file that gives no data is [`Error::External`] (brief S1-263 P2-2), the refusal of
-/// the decode (R7+) as `was`: `ifpdf-content` skips such an image with `pdf.external_file` before
-/// it reaches the image chain, the render skips the own data of an image XObject whose file is over
-/// the remainder of `work`; a `/Mask` or `/SMask` stream and a stencil keep the refusal.
+/// of S1-159). A file that gives no data, or an `/F` that is no file specification, is
+/// [`Error::External`] (briefs S1-263 P2-2 and S1-309-P2), the refusal of the decode (R7+) as `was`:
+/// `ifpdf-content` skips such an image with `pdf.external_file` before it reaches the image chain,
+/// the render skips one whose file is over the remainder of `work` and one whose `/Mask` or
+/// `/SMask` stream has no data.
 fn external_data(
     doc: &Document,
     src: &Src,
@@ -358,14 +359,14 @@ fn external_data(
             "decompression: external stream file {text}"
         ))),
     };
-    let path = match doc.external_file(dict, work.left()) {
-        None => return Ok(None),
-        Some(found) => found.map_err(refused)?,
+    let (Some(path), Some(bytes)) = (
+        doc.external_file(dict, work.left()),
+        doc.external_bytes(dict, work.left()),
+    ) else {
+        return Ok(None);
     };
-    let bytes = match doc.external_bytes(dict, work.left()) {
-        Some(found) => found.map_err(refused)?,
-        None => return Err(not_ready("decompression: external stream")),
-    };
+    let path = path.map_err(refused)?;
+    let bytes = bytes.map_err(refused)?;
     charge(work, bytes.len())?;
     notes.by_standard(format!(
         "stream data read from the external file {} (ISO 32000-2, 7.3.8.2)",
@@ -465,7 +466,9 @@ pub(crate) fn open<'a>(
 }
 
 /// A `/Mask` as a stream (`research/24` §5.2): a one-bit image with its own `/Width`, `/Height`,
-/// `/Decode` and filters, a sample 0 opens (with `/Decode [1 0]` — 1). `src` is the mask stream.
+/// `/Decode` and filters, a sample 0 opens (with `/Decode [1 0]` — 1). `src` is the mask stream: its
+/// `/F` is a file specification (Table 5), the abbreviation of `/Filter` is for inline images only
+/// (§8.9.7).
 /// BPC other than 1 — [`Error::Forbidden`] (Table 87: an image mask; brief S1-263 P6-6).
 pub(crate) fn open_mask<'a>(
     doc: &'a Document,
@@ -491,7 +494,8 @@ pub(crate) fn open_mask<'a>(
         });
     }
     let mut filters = Vec::new();
-    if let Some(item) = dict::get(doc, dict, b"Filter", b"F")? {
+    let filter = dict.get(b"Filter").map(|item| dict::resolve(doc, item));
+    if let Some(item) = filter.transpose()?.flatten() {
         match item.object() {
             Some(Object::Name(name)) => filters.push(name.clone()),
             Some(Object::Array(items)) => {

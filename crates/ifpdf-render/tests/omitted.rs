@@ -1016,9 +1016,9 @@ fn image_pdf(entries: &str, data: &[u8], more: &[(String, Option<Vec<u8>>)]) -> 
 /// one `external_file` record. (a) The file longer than the work left (the refusal kept:
 /// `render.not_ready`); (b) a short file whose `/FFilter /FlateDecode` unpacks past it (the
 /// refusal kept: `render.limit`; rows painted before the limit: marks). (c) The bytes of (b)
-/// embedded: `render.limit`, a limit of the call (the skip widened to embedded data). (d) The file
-/// of (a) as the image's `/SMask` stream: today's refusal, no record (the image left out for its
-/// mask's file). A `/Mask` stream cannot carry it: its read takes `/F` as `/Filter`.
+/// embedded: `render.limit`, a limit of the call (the skip widened to embedded data). (d), (e) The
+/// file of (a) as the image's `/SMask` and `/Mask` stream (S1-309-P2): the image left out the same
+/// way (the mask's refusal of the page kept, or the image painted without its mask).
 #[test]
 fn external_image_over_the_image_work() {
     let folder = std::env::temp_dir().join(format!(
@@ -1043,12 +1043,33 @@ fn external_image_over_the_image_work() {
         render(&doc, &page, &options)
     };
     let gray = "/Width 256 /Height 256 /ColorSpace /DeviceGray /BitsPerComponent 8";
+    let small = "/Width 8 /Height 8 /ColorSpace /DeviceGray /BitsPerComponent 8";
+    let image = "/Type /XObject /Subtype /Image";
     let cases = [
-        ("a", format!("{gray} /F (long.bin)")),
-        ("b", format!("{gray} /F (packed.bin) /FFilter /FlateDecode")),
+        ("a", format!("{gray} /F (long.bin)"), None),
+        (
+            "b",
+            format!("{gray} /F (packed.bin) /FFilter /FlateDecode"),
+            None,
+        ),
+        (
+            "d",
+            format!("{small} /SMask 6 0 R"),
+            Some(format!("{image} {gray} /F (long.bin)")),
+        ),
+        (
+            "e",
+            format!("{small} /Mask 6 0 R"),
+            Some(format!(
+                "{image} /ImageMask true /Width 256 /Height 256 /F (long.bin)"
+            )),
+        ),
     ];
-    for (case, entries) in cases {
-        let rendered = run(image_pdf(&entries, b"", &[])).unwrap_or_else(|e| panic!("{case}: {e}"));
+    for (case, entries, mask) in cases {
+        let data: &[u8] = if mask.is_some() { &[0x40; 64] } else { b"" };
+        let more: Vec<_> = mask.iter().map(|mask| stream(mask, b"")).collect();
+        let rendered =
+            run(image_pdf(&entries, data, &more)).unwrap_or_else(|e| panic!("{case}: {e}"));
         assert!(
             !marks(&rendered, [8.0, 8.0, 24.0, 24.0], 72.0),
             "{case}: the image is drawn"
@@ -1082,20 +1103,59 @@ fn external_image_over_the_image_work() {
         "c: {:?}",
         embedded.map(|r| r.warnings)
     );
-    let mask = stream(
-        &format!("/Type /XObject /Subtype /Image {gray} /F (long.bin)"),
-        b"",
-    );
-    let masked = run(image_pdf(
-        "/Width 8 /Height 8 /ColorSpace /DeviceGray /BitsPerComponent 8 /SMask 6 0 R",
-        &[0x40; 64],
-        &[mask],
-    ));
-    assert!(
-        matches!(masked, Err(ifpdf_render::Error::NotReady(_))),
-        "d: {:?}",
-        masked.map(|r| (r.warnings, r.omitted))
-    );
+}
+
+/// S1-309-P2: two images under one `/SMask` whose `/F` is a name, no file specification (Table 5;
+/// gs draws no image under it, measure `images`, `m_smask_name`). Both are left out, each with its
+/// record, and the rest of the page is drawn, under the stop switch too. Catches the page refused
+/// for such a mask, and the second image without a record of its own: the list of notes holds
+/// their common text once.
+#[test]
+fn images_under_one_mask_without_data() {
+    let image = "/Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceGray \
+                 /BitsPerComponent 8";
+    let bytes = pdf(&[
+        dict("<< /Type /Catalog /Pages 2 0 R >>"),
+        dict("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        dict(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 32 32] /Contents 4 0 R \
+             /Resources << /XObject << /Im1 5 0 R /Im2 6 0 R >> >> >>",
+        ),
+        stream(
+            "",
+            b"q 8 0 0 8 0 0 cm /Im1 Do Q q 8 0 0 8 12 0 cm /Im2 Do Q 24 0 8 8 re f",
+        ),
+        stream(&format!("{image} /SMask 7 0 R"), &[0x40; 64]),
+        stream(&format!("{image} /SMask 7 0 R"), &[0x40; 64]),
+        stream(&format!("{image} /F /FlateDecode"), &zlib(&[0xFF; 64])),
+    ]);
+    let limits = Limits::default();
+    for stop in [false, true] {
+        let bytes = Bytes::from(bytes.clone());
+        let doc = match stop {
+            false => Document::open(bytes, &limits),
+            true => Document::open_gs_reading_stop(bytes, &limits, Repair::off()),
+        }
+        .expect("open");
+        let page = doc.page(1).expect("page 1").expect("page");
+        let rendered = render(&doc, &page, &Options::new(72)).expect("render");
+        assert!(!marks(&rendered, [0.0, 0.0, 24.0, 32.0], 72.0), "{stop}");
+        assert!(marks(&rendered, [24.0, 0.0, 32.0, 8.0], 72.0), "{stop}");
+        let note = "Do: image: external stream file not named: /F is not a file specification: \
+                    not drawn";
+        let list = &rendered.omitted.list;
+        assert_eq!(list.len(), 2, "{stop}: {list:?}");
+        for record in list {
+            assert_eq!(
+                (record.reason, record.kind, record.whole),
+                ("external_file", Painted::Image, true),
+                "{stop}"
+            );
+            assert!(noted(&rendered, record), "{stop}: {record:?}");
+        }
+        let said = |w: &&ifpdf_model::Warning| w.code == "pdf.external_file" && w.text == note;
+        assert_eq!(rendered.warnings.iter().filter(said).count(), 1, "{stop}");
+    }
 }
 
 /// S4 of S1-280 P1: font input the standard forbids leaves its show out with the record `font`,

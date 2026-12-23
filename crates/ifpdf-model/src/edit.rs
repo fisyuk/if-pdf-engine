@@ -141,6 +141,35 @@ impl Document {
         Ok(value)
     }
 
+    /// Several transactions as one (S1-308 P2, D5): `f` edits the document by any number of
+    /// [`Document::batch`] and [`Document::edit_pages`] calls and reads it between them; an error
+    /// of `f`, or a panic in it, takes back all that was committed inside, the opening view
+    /// included. A call inside another one gives `Unsupported`.
+    pub fn all_or_nothing<T, E: From<Error>>(
+        &mut self,
+        f: impl FnOnce(&mut Document) -> Result<T, E>,
+    ) -> Result<T, E> {
+        // Built before the first edit, so putting it back cannot fail; the ends are its own, as at
+        // open.
+        let view = View::build(
+            &self.store,
+            &self.limits,
+            self.gs_reading(),
+            self.gs_stop(),
+            &Ends::default(),
+        )?;
+        let held = self.store.hold()?;
+        let mut undo = Undo {
+            doc: self,
+            held: Some((held, view)),
+        };
+        let value = f(undo.doc)?;
+        if let Some((held, _)) = undo.held.take() {
+            undo.doc.store.release(held);
+        }
+        Ok(value)
+    }
+
     /// The output version is not lower than `version` (R12); the document's `version()` too.
     pub fn require_version(&mut self, version: Version) {
         self.store.require_version(version);
@@ -329,6 +358,23 @@ impl Drop for Open<'_> {
             self.doc.store.rollback(txn);
             // The failed rebuild may have walked the rolled-back objects (S1-131 D1).
             self.doc.ends.clear();
+        }
+    }
+}
+
+/// An open [`Document::all_or_nothing`]: not ended by its success, it takes back in `Drop` all
+/// that was committed since and puts the opening view back.
+struct Undo<'a> {
+    doc: &'a mut Document,
+    held: Option<(Txn, View)>,
+}
+
+impl Drop for Undo<'_> {
+    fn drop(&mut self) {
+        if let Some((held, view)) = self.held.take() {
+            self.doc.store.undo(held);
+            self.doc.ends.clear();
+            self.doc.set_view(view);
         }
     }
 }

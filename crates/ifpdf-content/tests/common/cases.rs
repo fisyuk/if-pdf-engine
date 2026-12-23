@@ -2429,6 +2429,26 @@ pub fn o1() -> Vec<Case> {
             G,
         )
         .note("pdf.gs_repair", "inline image is cut by a boundary", 40, Some(b"BI")),
+        // S1-309-P2 (measures `b_raw`, `b_ahx_crlf`): whole data in one part and `EI` in the next
+        // are divided between tokens (Table 31), also when white-space comes before that `EI`.
+        Case::new(
+            "inline_ei_in_next_stream",
+            t,
+            parts(&[
+                &cat(&[C, b"q 20 0 0 20 40 40 cm BI /W 2 /H 2 /BPC 8 /CS /G ID \x00\x80\xc0\xff"]),
+                b"EI Q",
+            ]),
+            One,
+        ),
+        Case::new(
+            "inline_ahx_ei_in_next_stream",
+            t,
+            parts(&[
+                &cat(&[C, b"q 20 0 0 20 40 40 cm BI /W 2 /H 2 /BPC 8 /CS /G /F /AHx ID 0080c0ff>"]),
+                b"\r\nEI Q",
+            ]),
+            One,
+        ),
         Case::new("unclosed_string", t, p(&cat(&[C, M, b"(abc"])), Two)
             .note("pdf.content", "unclosed string", 4, Some(b"(abc")),
         Case::new("unclosed_array", t, p(&cat(&[C, M, b"[1 2 "])), Two)
@@ -2505,7 +2525,7 @@ pub fn o1() -> Vec<Case> {
             p(&cat(&[C, ii, b"\x00 EI\xff EI Q ", M])),
             G,
         )
-        .note("pdf.gs_repair", "is not W·H", 4, Some(b"BI")),
+        .note("pdf.gs_repair", "1 bytes after its W·H bytes skipped", 4, Some(b"BI")),
         // Brief S1-96 P2, rule I: the W·H bytes past the first `EI` are the data (`\x00\x80 E`);
         // the content goes on at `I`, an unknown operator.
         Case::new(
@@ -2522,7 +2542,7 @@ pub fn o1() -> Vec<Case> {
             p(&cat(&[C, ii, b"\x00\x80\xc0\xff\x11\x22 EI Q ", M])),
             G,
         )
-        .note("pdf.gs_repair", "is not W·H", 4, Some(b"BI")),
+        .note("pdf.gs_repair", "2 bytes after its W·H bytes skipped", 4, Some(b"BI")),
         // Without `q`: in `errs.py` an unclosed `q` gives its own gs complaint.
         Case::new(
             "inline_no_ei",

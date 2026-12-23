@@ -14,7 +14,7 @@ use ifpdf_model::{
 
 use crate::census::Feature;
 use crate::color::{Color, ColorSpace};
-use crate::content::Content;
+use crate::content::{Content, EndSearch};
 use crate::events::{
     Caller, Flow, Operator, Outer, Paint, PaintKind, PaintLayers, Scope, Sink, Span,
 };
@@ -653,6 +653,8 @@ pub(crate) struct Frame<'d> {
     pub(crate) scope: ScopeData<'d>,
     pub(crate) level: Level,
     pub(crate) content: Arc<Content>,
+    /// The searches for the end of the inline images of `content`.
+    pub(crate) ends: EndSearch,
     pub(crate) pos: usize,
     pub(crate) context: usize,
     /// The context by the gs rule (part Ts6 of S1-50): its own dictionary; for a form without its
@@ -942,6 +944,8 @@ pub(crate) struct Run<'i, 'd> {
     /// a stream above it where the gs chain gives not what the standard gives
     /// ([`crate::Outcome::form_resources_differs`]).
     pub(crate) form_resources_differs: u64,
+    /// A valid `/FixedPrint` was placed ([`crate::Outcome::device_read`]).
+    pub(crate) device_read: bool,
     /// The frames in the stack whose gs context is not their own context: the Ts6 probe runs only
     /// if there are more than zero of them (diff review of Ts6, item 1).
     pub(crate) gs_split: usize,
@@ -951,9 +955,12 @@ pub(crate) struct Run<'i, 'd> {
     /// The ICCBased check of the census ([`crate::Interpreter::inks_measured_icc`]): `true` —
     /// the profile is not processed, its `/Alternate` registers plates (S1-50 C7).
     pub(crate) icc: Option<&'i mut dyn FnMut(&ColorSpace) -> bool>,
-    /// The flattening census's answers to own appearances, per annotation (brief S1-179 P2, D10;
-    /// [`crate::Interpreter::census_kept`]).
-    pub(crate) kept: Option<&'i mut Vec<(ObjId, crate::own_run::Kept)>>,
+    /// The answers of the flattening census, one per annotation the run reached, in the order of
+    /// `/Annots` (brief S1-179 P2, D10; S1-308 P2, D1; [`crate::Interpreter::census_kept`]).
+    pub(crate) kept: Option<&'i mut Vec<crate::own_run::Answer>>,
+    /// The notes of the flattening census on what the page content left open at its end: the
+    /// flattening closes it, so a later run no longer gives them (S1-308 P2, D6).
+    pub(crate) ended: Option<&'i mut Vec<Warning>>,
     /// The page group colour space ([`crate::Outcome::page_cs`]).
     pub(crate) page_cs: Option<Arc<ColorSpace>>,
     /// The one annotation of the run ([`crate::Interpreter::annotation_inks`]; brief S1-130,
@@ -962,7 +969,8 @@ pub(crate) struct Run<'i, 'd> {
     /// The annotation of [`Run::pick`] stays an annotation in the output; `false` — it is
     /// flattened.
     pub(crate) kept_form: bool,
-    /// The page annotations of [`Run::pick`], read by the caller ([`Memo::given_annotations`]).
+    /// The page annotations of [`Run::pick`] or of the flattening census ([`Run::kept`]), read by
+    /// the caller ([`Memo::given_annotations`]).
     pub(crate) given: Option<Arc<Vec<ifpdf_model::Annotation>>>,
     /// [`Frame::unpaired`] as the operator now executing found it.
     pub(crate) unpaired_args: bool,
@@ -1186,10 +1194,12 @@ impl<'i, 'd> Run<'i, 'd> {
             pattern_nested: 0,
             tk_in_text: 0,
             form_resources_differs: 0,
+            device_read: false,
             gs_split: 0,
             default_applied: Vec::new(),
             icc: None,
             kept: None,
+            ended: None,
             page_cs: None,
             pick: None,
             kept_form: false,
@@ -1301,10 +1311,40 @@ impl<'i, 'd> Run<'i, 'd> {
         self.icc.is_some() || self.sink.draws_broken_cmaps()
     }
 
-    /// Keep the answers to own appearances in `kept` ([`Run::kept`]).
-    pub(crate) fn with_kept(mut self, kept: &'i mut Vec<(ObjId, crate::own_run::Kept)>) -> Self {
+    /// The flattening census of the page annotations `list`: its answers in `kept`
+    /// ([`Run::kept`]), its notes on the end of the page content in `ended` ([`Run::ended`]).
+    pub(crate) fn with_kept(
+        mut self,
+        list: Arc<Vec<ifpdf_model::Annotation>>,
+        kept: &'i mut Vec<crate::own_run::Answer>,
+        ended: &'i mut Vec<Warning>,
+    ) -> Self {
+        self.given = Some(list);
         self.kept = Some(kept);
+        self.ended = Some(ended);
         self
+    }
+
+    /// The run goes on to the annotation `next`, `None`: past the last one. The answer before it
+    /// takes its notes, `next` gets an open one.
+    fn answers(&mut self, next: Option<&ifpdf_model::Annotation>) {
+        let Some(kept) = self.kept.as_mut() else {
+            return;
+        };
+        let object = next.map(|next| next.id.unwrap_or_else(|| next.value.holder()));
+        let notes = self.memo.notes.listen(object);
+        if let Some(last) = kept.last_mut() {
+            last.notes.extend(notes);
+        }
+        if let Some(next) = next {
+            kept.push(crate::own_run::Answer {
+                index: next.index,
+                kept: None,
+                notes: Vec::new(),
+                media: false,
+                omits: false,
+            });
+        }
     }
 
     /// The census with the layer context of each paint (brief S1-259 P2, D3).
@@ -1379,6 +1419,7 @@ impl<'i, 'd> Run<'i, 'd> {
     /// The run and the work, also on a refusal.
     pub(crate) fn execute(mut self) -> (Result<Outcome, Error>, Spent) {
         let result = self.drive();
+        self.answers(None);
         self.measure();
         self.give_back();
         let spent = self.memo.spent;
@@ -1472,6 +1513,7 @@ impl<'i, 'd> Run<'i, 'd> {
             pattern_nested: self.pattern_nested,
             tk_in_text: self.tk_in_text,
             form_resources_differs: self.form_resources_differs,
+            device_read: self.device_read,
             default_applied: self.default_applied,
             page_cs: self.page_cs,
             inks: Inks {
@@ -1489,7 +1531,7 @@ impl<'i, 'd> Run<'i, 'd> {
         let page = self.page;
         // The run of one annotation takes the page object as measured by the page's own run
         // before it ([`Memo::page_measured`]).
-        if self.given.is_some() {
+        if self.pick.is_some() {
             self.memo.page_measured(page)?;
         }
         self.memo.page(page)?;
@@ -1498,9 +1540,10 @@ impl<'i, 'd> Run<'i, 'd> {
         }
         self.page_context = self.memo.page_context(page)?;
         // The run of one annotation takes the list its caller read once per page (diff review
-        // of S1-130 P1, item 1: a read per annotation grew as the square of their number).
-        if let (Some(list), Some(index)) = (self.given.take(), self.pick) {
-            self.memo.given_annotations(list, index)?;
+        // of S1-130 P1, item 1: a read per annotation grew as the square of their number); so
+        // does the flattening census, whose answers are for the annotations of that list.
+        if let Some(list) = self.given.take() {
+            self.memo.given_annotations(list, self.pick)?;
         }
         // The run of one annotation reads no page content.
         let parts = match self.pick {
@@ -1989,6 +2032,7 @@ impl<'i, 'd> Run<'i, 'd> {
             scope: new.scope,
             level: new.level,
             content: new.content,
+            ends: EndSearch::default(),
             pos: 0,
             context: new.context,
             gs_context,
@@ -2335,8 +2379,18 @@ impl<'i, 'd> Run<'i, 'd> {
         if self.cutting {
             return;
         }
+        if !records.is_empty() {
+            self.annotation_omits();
+        }
         for record in records {
             self.sink.omitted(record.clone());
+        }
+    }
+
+    /// The annotation the flattening census is at has a record of its own.
+    fn annotation_omits(&mut self) {
+        if let Some(answer) = self.kept.as_mut().and_then(|answers| answers.last_mut()) {
+            answer.omits = true;
         }
     }
 
@@ -2359,6 +2413,9 @@ impl<'i, 'd> Run<'i, 'd> {
         let Some(spot) = self.spot(&omit, at) else {
             return;
         };
+        if matches!(omit.kind, Painted::Annotation) {
+            self.annotation_omits();
+        }
         let (stream, offset) = spot.place;
         if let Some(occurrence) = spot.fold
             && !self.folded.first(occurrence, stream, offset, omit.reason)
@@ -4139,6 +4196,12 @@ impl<'i, 'd> Run<'i, 'd> {
         let open_marks = self.marks.len() > frame.marks_at.0;
         let entry_marks = frame.marks_at.0;
         let restore = open_marks && cached(level, frame.mode.d1);
+        // The page frame ends once more after its annotations: those notes repeat.
+        let ending =
+            page && self.ended.is_some() && !matches!(frame.cont, Some(Cont::Annotations(_)));
+        if ending {
+            self.memo.notes.listen_all();
+        }
         if let Some((text, at)) = held {
             self.repair(text, at);
         }
@@ -4174,6 +4237,12 @@ impl<'i, 'd> Run<'i, 'd> {
                 } else {
                     self.repair("q without Q at the end of the region stream", end);
                 }
+            }
+        }
+        if ending {
+            let notes = self.memo.notes.listen(None);
+            if let Some(ended) = self.ended.as_mut() {
+                ended.extend(notes);
             }
         }
         if restore {
@@ -4340,6 +4409,7 @@ impl<'i, 'd> Run<'i, 'd> {
             self.read_omitted_set(omitted);
         }
         let past = self.pick.is_some_and(|index| next != index);
+        self.answers(list.get(next));
         let Some(annotation) = list.get(next).filter(|_| !past) else {
             return self.leave();
         };

@@ -5,19 +5,21 @@
 //!
 //! The OCG state: `/BaseState /OFF` turns off all OCGs, then `/ON`; otherwise all are `ON`, and
 //! `/ON` is not read; then `/OFF`, and with `/BaseState /OFF` too; then each `/AS` with `/Event
-//! /Print` by `/Usage /Print /PrintState`. `/VE`, `/Category`, `/Configs`, `/RBGroups` do not act;
-//! where the result diverges from the standard — `pdf.gs_reading`.
+//! /Print` by `/Usage /Print /PrintState`. `/Category`, `/Configs`, `/RBGroups` do not act; where
+//! the result diverges from the standard — `pdf.gs_reading`.
 //!
 //! By the standard, with `pdf.by_standard` where gs draws differently: an OCG with an intent
 //! without `View` does not affect visibility (§8.11.2.3) if the `/Intent` in `/D` is absent or is
-//! `/View` (Table 101; otherwise — as gs, `pdf.oc`); without `/OCProperties` everything is visible
+//! `/View` (Table 99; otherwise — as gs, `pdf.oc`); without `/OCProperties` everything is visible
 //! (§8.11.4.2); an OCMD with one OCG given as a dictionary that is not in `/AS` — by `/P` from the
 //! OCG state, `/Usage` without `/AS` does not act (§8.11.4.4). An OCG from `/AS` of such an OCMD —
 //! as gs (`/Usage` over `/P`, `pdf.gs_reading`). A direct OCG dictionary is 'object 0', as in gs
 //! (measurement Z1). An entry that is null or refers to a null or a missing object is the absent
 //! key (§7.3.7, §7.3.10; S1-103): `/BaseState` of `/D` is ON, OCMD `/P` is AnyOn, and an OCMD
 //! without `/OCGs` is visible, where gs draws the groups of `/OFF` or reads the OCMD by
-//! `/BaseState`.
+//! `/BaseState`; so is an OCMD whose `/OCGs` names no group (Table 97). An OCMD with a visibility
+//! expression is drawn by it (§8.11.2.2, [`read_expression`]), where gs reads `/OCGs` and `/P`; a `/VE`
+//! that is no expression is passed over, as in gs (S1-315).
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -105,6 +107,49 @@ impl From<Error> for LayerChoiceError {
     }
 }
 
+/// What an `/OC` value is (ISO 32000-2, 8.11.2).
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OcKind {
+    /// An optional content group, or a dictionary without a `/Type` the standard names.
+    Group,
+    /// A membership dictionary, `/Type /OCMD`.
+    Membership,
+}
+
+/// The reading of an `/OC` value by [`Layers::visible_metered`].
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Evaluation {
+    /// Content under the value prints.
+    pub visible: bool,
+    /// `None`: the value is no dictionary (null, a missing object, another kind), so it hides
+    /// nothing.
+    pub kind: Option<OcKind>,
+}
+
+/// The caller's budget of one reading: asked before the elements of an array are read. Its refusal
+/// is remembered, so that it is told from a refusal of the file (S1-315 D9).
+struct Meter<'s> {
+    spend: &'s mut dyn FnMut(usize) -> Result<(), Error>,
+    refused: bool,
+}
+
+impl<'s> Meter<'s> {
+    fn new(spend: &'s mut dyn FnMut(usize) -> Result<(), Error>) -> Meter<'s> {
+        Meter {
+            spend,
+            refused: false,
+        }
+    }
+
+    fn spend(&mut self, items: usize) -> Result<(), Error> {
+        let answer = (self.spend)(items);
+        self.refused |= answer.is_err();
+        answer
+    }
+}
+
 /// Document layers for printing.
 #[derive(Clone, Debug)]
 pub struct Layers<'a> {
@@ -119,7 +164,7 @@ pub struct Layers<'a> {
     /// `/AS` states with `/Event /Print` in order: the last one applies.
     print: BTreeMap<ObjId, bool>,
     /// The §8.11.2.3 rule applies: there is no `/Intent` in `/D` or it is exactly `/View` (Table
-    /// 101; diff review part 1, item 6).
+    /// 99; diff review part 1, item 6).
     intents: bool,
     /// `/Intent` in `/D` is null or refers to a null or an undefined object: the absent key, View
     /// (Table 99, §7.3.7, §7.3.10; S1-103).
@@ -376,7 +421,7 @@ fn skipped(reader: &mut Reader<'_>, object: Option<ObjId>, array: &str, wrong: &
 pub(crate) const DIRECT: ObjId = ObjId { num: 0, r#gen: 0 };
 
 /// The items of the array `value` are references to objects. A missing one — a refusal, `null` is
-/// skipped. A direct dictionary with `direct` — [`DIRECT`] with `pdf.oc` (Table 100: an OCG — by an
+/// skipped. A direct dictionary with `direct` — [`DIRECT`] with `pdf.oc` (Table 98: an OCG — by an
 /// indirect reference; gs is silent, measurement Z1), otherwise a refusal; anything else — a
 /// refusal. `read` — the numbers the step has already read as objects: a repeat is not read, the
 /// number goes into the result (brief S1-32, R1, places 7, 11). Under the gs reading a direct item
@@ -423,7 +468,7 @@ fn references(
                         "pdf.oc",
                         place,
                         format!(
-                            "direct dictionary in {key} (Table 100: OCG is by indirect reference): read as any direct OCG"
+                            "direct dictionary in {key} (Table 98: OCG is by indirect reference): read as any direct OCG"
                         ),
                     ));
                     ids.push(DIRECT);
@@ -535,17 +580,17 @@ impl<'a> Layers<'a> {
         reader.warn(warning(reader.file(), "pdf.oc", object, text));
     }
 
-    /// `/OCGs` (Table 100): a reference to a missing object is skipped.
+    /// `/OCGs` (Table 98): a reference to a missing object is skipped.
     fn read_groups(&mut self, reader: &mut Reader<'_>, properties: &Value) -> Result<(), Error> {
         let file = reader.file();
         let place = Some(properties.holder());
         let array = match reader.key(properties, b"OCGs")? {
             Got::Absent => {
-                self.note(reader, place, "no /OCGs in /OCProperties (Table 100)");
+                self.note(reader, place, "no /OCGs in /OCProperties (Table 98)");
                 return Ok(());
             }
             Got::Found(found) if matches!(found.object(), Some(Object::Null)) => {
-                self.note(reader, place, "no /OCGs in /OCProperties (Table 100)");
+                self.note(reader, place, "no /OCGs in /OCProperties (Table 98)");
                 return Ok(());
             }
             Got::Missing(target) => {
@@ -616,7 +661,7 @@ impl<'a> Layers<'a> {
         Ok(())
     }
 
-    /// The default configuration `/D` (Table 101). `read` is as in [`references`].
+    /// The default configuration `/D` (Table 99). `read` is as in [`references`].
     fn configuration(
         &mut self,
         reader: &mut Reader<'_>,
@@ -633,7 +678,7 @@ impl<'a> Layers<'a> {
                 self.note(
                     reader,
                     place,
-                    "no /D in /OCProperties (Table 100): all OCGs are ON",
+                    "no /D in /OCProperties (Table 98): all OCGs are ON",
                 );
                 return Ok(());
             }
@@ -641,7 +686,7 @@ impl<'a> Layers<'a> {
                 self.note(
                     reader,
                     place,
-                    "no /D in /OCProperties (Table 100): all OCGs are ON",
+                    "no /D in /OCProperties (Table 98): all OCGs are ON",
                 );
                 return Ok(());
             }
@@ -690,13 +735,13 @@ impl<'a> Layers<'a> {
                     self.note(
                         reader,
                         place,
-                        "/BaseState /OFF in /D (Table 101: ON in /D): all OCGs are OFF, then /ON",
+                        "/BaseState /OFF in /D (Table 99: ON in /D): all OCGs are OFF, then /ON",
                     );
                 }
                 _ => self.note(
                     reader,
                     place,
-                    "/BaseState in /D is not /ON (Table 101): read as ON",
+                    "/BaseState in /D is not /ON (Table 99): read as ON",
                 ),
             },
         }
@@ -716,7 +761,7 @@ impl<'a> Layers<'a> {
                 self.note(
                     reader,
                     place,
-                    "/Intent in /D is not /View (Table 101: 'The value shall be View for the document's default configuration'): OCG intents are not taken into account",
+                    "/Intent in /D is not /View (Table 99: 'its value shall be View'): OCG intents are not taken into account",
                 );
             }
         }
@@ -1099,48 +1144,47 @@ impl<'a> Layers<'a> {
     }
 
     /// Visibility when printing: `oc` is the value of `/OC` or an entry of `/Properties` as in the
-    /// file, a reference or a dictionary. Not a dictionary — a refusal: the caller decides earlier
-    /// (`BDC` — visible, `Do` — a gs repair, brief S1-21, R1).
+    /// file. A value that is no dictionary hides nothing, so the answer is visible: null without a
+    /// note, a reference to a missing object, which is null (§7.3.10), with `pdf.missing_object`,
+    /// any other kind with `pdf.oc`. A reference chain that loops is a refusal.
     ///
     /// The result is by the gs rule, and where gs on an admissible input contradicts the standard —
     /// by the standard with `pdf.by_standard` (R1, R10): once per kind, the text names the clauses
-    /// of the standard.
+    /// of the standard. A membership dictionary with a visibility expression is read by it
+    /// (§8.11.2.2); a `/VE` that is no expression is passed over with `pdf.oc`, and one past
+    /// `Limits::depth` levels or `Limits::value_items` elements of the document is a refusal,
+    /// `pdf.limit`.
     pub fn visible(&self, oc: &Object) -> Result<Read<bool>, Error> {
+        let read = self.visible_metered(oc, &mut |_| Ok(()))?;
+        Ok(Read {
+            value: read.value.visible,
+            warnings: read.warnings,
+        })
+    }
+
+    /// [`Layers::visible`] under the caller's budget: `spend` is called with the number of
+    /// elements before they are read, and its error ends the reading.
+    pub fn visible_metered(
+        &self,
+        oc: &Object,
+        spend: &mut dyn FnMut(usize) -> Result<(), Error>,
+    ) -> Result<Read<Evaluation>, Error> {
         let mut reader = self.doc.reader();
+        let meter = &mut Meter::new(spend);
         let file = reader.file();
-        let (id, holder): (Option<ObjId>, Holder<'_>) = match oc {
-            // Past a reference chain (S1-180 D2, `oc_xo`).
-            Object::Ref(id) => match reach_noted(&mut reader, *id, None, "/OC")? {
-                (end, Some(parsed)) => (Some(end), Holder::Parsed(parsed)),
-                (end, None) => {
-                    return Err(malformed(
-                        file,
-                        None,
-                        format!("/OC refers to a missing object {}", number(end)),
-                    ));
-                }
-            },
-            Object::Dict(dict) => (None, Holder::Direct(dict)),
-            other => {
-                return Err(malformed(
-                    file,
-                    None,
-                    format!("/OC is not a dictionary: {}", kind_of(Some(other))),
-                ));
-            }
+        let nothing = Evaluation {
+            visible: true,
+            kind: None,
+        };
+        let Some((id, holder)) = oc_dictionary(&mut reader, oc, true)? else {
+            return Ok(reader.finish(nothing));
         };
         let Some(dict) = holder.dict() else {
-            return Err(malformed(file, id, "/OC is not a dictionary"));
+            return Ok(reader.finish(nothing));
         };
-        let kind = name_of(
-            &mut reader,
-            dict.get(b"Type"),
-            id,
-            "/Type of the /OC dictionary",
-            &[b"OCG", b"OCMD"],
-        )?;
         let mut why = Why::default();
-        let seen = match kind {
+        let mut kind = OcKind::Group;
+        let seen = match oc_type(&mut reader, dict, id)? {
             Some(b"OCG") => {
                 let group = match id {
                     Some(id) => id,
@@ -1149,25 +1193,28 @@ impl<'a> Layers<'a> {
                             file,
                             "pdf.oc",
                             None,
-                            "direct dictionary of OCG (Table 100: OCG is by indirect reference): read as object 0",
+                            "direct dictionary of OCG (Table 98: OCG is by indirect reference): read as object 0",
                         ));
                         DIRECT
                     }
                 };
                 self.group(&mut reader, group, dict, &mut why)?
             }
-            Some(b"OCMD") => self.membership(&mut reader, id, dict, &mut why)?,
+            Some(b"OCMD") => {
+                kind = OcKind::Membership;
+                self.membership(&mut reader, meter, id, dict, &mut why)?
+            }
             _ => {
                 reader.warn(warning(
                     file,
                     "pdf.oc",
                     id,
-                    "/OC dictionary without /Type /OCG or /OCMD (Tables 98, 99): visible",
+                    "/OC dictionary without /Type /OCG or /OCMD (Tables 96, 97): visible",
                 ));
                 Seen::both(true)
             }
         };
-        if seen.ours != seen.gs {
+        if seen.gs != Some(seen.ours) {
             let state = |on: bool| if on { "visible" } else { "hidden" };
             let clauses = why.text();
             debug_assert!(
@@ -1181,41 +1228,51 @@ impl<'a> Layers<'a> {
                 format!("layer: by the standard {} ({clauses})", state(seen.ours)),
             ));
         }
-        Ok(reader.finish(seen.ours))
+        Ok(reader.finish(Evaluation {
+            visible: seen.ours,
+            kind: Some(kind),
+        }))
     }
 
     /// The groups `oc` names (ISO 32000-2 §8.11.3.2, Table 97), read as [`Layers::visible`] reads
-    /// the value: an OCG names itself ([`DIRECT`] for a direct one); an OCMD names the members of
-    /// its `/OCGs` (a dictionary, an array, a reference chain to either; null items and references
-    /// to missing objects skipped; a repeat once), whatever its `/P`, and `/VE` is not read. Any
-    /// other value or type names none. The states of the layers play no part, so the reading
-    /// without `/OCProperties` names the same groups. No warnings: the caller has read the value
-    /// with [`Layers::visible`] and has its notes.
+    /// the value: an OCG names itself ([`DIRECT`] for a direct one); an OCMD with a visibility
+    /// expression names the groups of the expression, in the order of their first appearance, each
+    /// once, whatever their states and intents; any other OCMD names the members of its `/OCGs` (a
+    /// dictionary, an array, a reference chain to either; null items and references to null or to
+    /// missing objects skipped; a repeat once), whatever its `/P`. Any other value or type names
+    /// none. The states of the layers play no part, so the reading without `/OCProperties` names
+    /// the same groups. No warnings: the caller has read the value with [`Layers::visible`] and has
+    /// its notes.
     pub fn members(&self, oc: &Object) -> Result<Vec<ObjId>, Error> {
+        self.members_metered(oc, &mut |_| Ok(()))
+    }
+
+    /// [`Layers::members`] under the caller's budget, as [`Layers::visible_metered`].
+    pub fn members_metered(
+        &self,
+        oc: &Object,
+        spend: &mut dyn FnMut(usize) -> Result<(), Error>,
+    ) -> Result<Vec<ObjId>, Error> {
         let mut reader = self.doc.reader();
-        let (id, holder): (Option<ObjId>, Holder<'_>) = match oc {
-            Object::Ref(id) => match reach_noted(&mut reader, *id, None, "/OC")? {
-                (end, Some(parsed)) => (Some(end), Holder::Parsed(parsed)),
-                (_, None) => return Ok(Vec::new()),
-            },
-            Object::Dict(dict) => (None, Holder::Direct(dict)),
-            _ => return Ok(Vec::new()),
+        let meter = &mut Meter::new(spend);
+        let Some((id, holder)) = oc_dictionary(&mut reader, oc, false)? else {
+            return Ok(Vec::new());
         };
         let Some(dict) = holder.dict() else {
             return Ok(Vec::new());
         };
-        let kind = name_of(
-            &mut reader,
-            dict.get(b"Type"),
-            id,
-            "/Type of the /OC dictionary",
-            &[b"OCG", b"OCMD"],
-        )?;
-        match kind {
+        match oc_type(&mut reader, dict, id)? {
             Some(b"OCG") => Ok(vec![id.unwrap_or(DIRECT)]),
             Some(b"OCMD") => {
+                // The states play no part in what is named.
+                let named = &mut |_: &mut Reader<'_>, _: ObjId, _: &Dict| Ok(None);
+                if let Expression::Valid { groups, .. } =
+                    read_expression(&mut reader, meter, id, dict, named)?
+                {
+                    return Ok(groups);
+                }
                 let mut held = None;
-                let (_, members) = ocgs_members(&mut reader, id, dict, &mut held)?;
+                let (_, members) = ocgs_members(&mut reader, meter, id, dict, &mut held)?;
                 Ok(members.iter().map(|member| member.id).collect())
             }
             _ => Ok(Vec::new()),
@@ -1252,7 +1309,7 @@ impl<'a> Layers<'a> {
                 file,
                 "pdf.oc",
                 Some(id).filter(|id| *id != DIRECT),
-                "OCG is not from /OCGs (Table 100: 'Every optional content group shall be included')",
+                "OCG is not from /OCGs (Table 98: 'Every optional content group shall be included')",
             ));
         }
         let gs = self.is_on(id);
@@ -1261,7 +1318,10 @@ impl<'a> Layers<'a> {
             Intent::Other if self.intents => {
                 why.intent = true;
                 why.intent_passed = self.intent_passed;
-                Ok(Seen { ours: true, gs })
+                Ok(Seen {
+                    ours: true,
+                    gs: Some(gs),
+                })
             }
             Intent::Other => Ok(Seen::both(gs)),
             Intent::Invalid => {
@@ -1276,11 +1336,59 @@ impl<'a> Layers<'a> {
         }
     }
 
-    /// OCMD (§8.11.2.2, Table 99): `/OCGs` as a dictionary or array, `/P`; `/VE` is not read —
-    /// `pdf.gs_reading`. The gs rule is `research/29` §2.2; where the standard decides — [`Why`].
+    /// The state of an OCG by [`Layers::is_on`] as an operand of a visibility expression (S1-315
+    /// D3, D4); `None`: the group has no effect.
+    fn operand(
+        &self,
+        reader: &mut Reader<'_>,
+        id: ObjId,
+        group: &Dict,
+        why: &mut Why,
+    ) -> Result<Option<bool>, Error> {
+        if self.has_effect(reader, id, group)? {
+            return Ok(Some(self.is_on(id)));
+        }
+        why.intent = true;
+        why.intent_passed = self.intent_passed;
+        Ok(None)
+    }
+
+    /// Whether the OCG `id`, named by an OCMD, affects visibility (§8.11.2.3), with the notes of an
+    /// OCG outside `/OCGs` and of an intent that is not read.
+    fn has_effect(&self, reader: &mut Reader<'_>, id: ObjId, group: &Dict) -> Result<bool, Error> {
+        let file = reader.file();
+        let object = Some(id).filter(|id| *id != DIRECT);
+        if !self.listed.contains(&id) && self.declared {
+            reader.warn(warning(
+                file,
+                "pdf.oc",
+                object,
+                "OCG is not from /OCGs (Table 98: 'Every optional content group shall be included')",
+            ));
+        }
+        Ok(match self.intent(reader, id, group)? {
+            Intent::View => true,
+            Intent::Other => !self.intents,
+            Intent::Invalid => {
+                reader.warn(warning(
+                    file,
+                    "pdf.oc",
+                    object,
+                    "/Intent of OCG is neither View nor Design (§8.11.2.3): not read",
+                ));
+                true
+            }
+        })
+    }
+
+    /// OCMD (§8.11.2.2, Table 97): `/VE`, and without a visibility expression `/OCGs` as a
+    /// dictionary or array and `/P`. The gs rule is `research/29` §2.2; where the standard decides
+    /// — [`Why`]. Without `/OCProperties` optional content has no effect (§8.11.4.2), so `/VE` is
+    /// not read (S1-315 D3).
     fn membership(
         &self,
         reader: &mut Reader<'_>,
+        meter: &mut Meter<'_>,
         id: Option<ObjId>,
         dict: &Dict,
         why: &mut Why,
@@ -1295,116 +1403,73 @@ impl<'a> Layers<'a> {
         if let Some(text) = text {
             reader.warn(warning(file, "pdf.oc", id, text));
         }
+        if self.declared {
+            let mut clauses = Why::default();
+            let state = &mut |reader: &mut Reader<'_>, id: ObjId, group: &Dict| {
+                self.operand(reader, id, group, &mut clauses)
+            };
+            match read_expression(reader, meter, id, dict, state)? {
+                Expression::Absent => {}
+                Expression::Broken(kind) => reader.warn(warning(
+                    file,
+                    "pdf.oc",
+                    id,
+                    format!(
+                        "/VE of the OCMD dictionary is not a visibility expression (§8.11.2.2): {kind}; read by /OCGs and /P"
+                    ),
+                )),
+                Expression::Valid { value, .. } => {
+                    *why = clauses;
+                    why.expression = true;
+                    return Ok(Seen {
+                        ours: value.unwrap_or(true),
+                        gs: self.gs_membership(meter, id, dict)?,
+                    });
+                }
+            }
+        }
         let mut held = None;
-        let (shape, members) = ocgs_members(reader, id, dict, &mut held)?;
+        let (shape, members) = ocgs_members(reader, meter, id, dict, &mut held)?;
         let mut groups = Vec::with_capacity(members.len());
+        let mut kept = Vec::with_capacity(members.len());
         for member in &members {
             let Some(group) = member.holder.dict() else {
                 continue;
             };
-            let kind = name_of(
-                reader,
-                group.get(b"Type"),
-                Some(member.id),
-                "/Type OCG",
-                &[b"OCG"],
-            )?;
-            if kind.is_none() {
-                return Err(malformed(
-                    file,
-                    id,
-                    format!(
-                        "/OCGs item of the OCMD dictionary {} is not an OCG",
-                        number(member.id)
-                    ),
-                ));
+            member_type(reader, id, member.id, group)?;
+            if self.has_effect(reader, member.id, group)? {
+                kept.push(member.id);
             }
-            if !self.listed.contains(&member.id) && self.declared {
-                reader.warn(warning(
-                    file,
-                    "pdf.oc",
-                    Some(member.id).filter(|id| *id != DIRECT),
-                    "OCG is not from /OCGs (Table 100: 'Every optional content group shall be included')",
-                ));
-            }
-            let intent = match self.intent(reader, member.id, group)? {
-                Intent::View => true,
-                Intent::Other => !self.intents,
-                Intent::Invalid => {
-                    reader.warn(warning(
-                        file,
-                        "pdf.oc",
-                        Some(member.id).filter(|id| *id != DIRECT),
-                        "/Intent of OCG is neither View nor Design (§8.11.2.3): not read",
-                    ));
-                    true
-                }
-            };
-            // `/Usage /Print /PrintState` is read by gs only for an OCMD as a dictionary.
-            let usage = match shape {
-                Shape::Single => usage_state(reader, member.id, group)?,
-                _ => None,
-            };
-            groups.push((member.id, intent, usage));
+            groups.push((member.id, member_usage(reader, shape, member.id, group)?));
         }
-        if dict.contains_key(b"VE") {
-            reader.warn(warning(
-                file,
-                "pdf.gs_reading",
-                id,
-                "standard: /VE is preferred if the reader supports it (§8.11.2.2, note 2); taken: /VE is not read, visibility is by /OCGs and /P",
-            ));
-        }
-        let policy = match dict.get(b"P") {
-            None => Policy::Known(b"AnyOn"),
-            Some(object) => policy_of(reader, object, id)?,
-        };
-        // `/P` that is null or refers to a null or an undefined object: the absent key, AnyOn (ISO
-        // 32000-2 Table 97); gs draws such an OCMD (S1-95 P2, N5 F5; S1-103 P6).
-        let gs_visible = matches!(policy, Policy::Passed);
-        if gs_visible {
-            why.policy = true;
-        }
+        let policy = policy_of(reader, dict.get(b"P"), id)?;
+        let gs = self.gs_visible(shape, &groups, &policy);
         let policy = match policy {
             Policy::Known(name) => name,
-            Policy::Passed => b"AnyOn".as_slice(),
+            // `/P` that is null or refers to a null or an undefined object: the absent key, AnyOn
+            // (ISO 32000-2 Table 97); gs draws such an OCMD (S1-95 P2, N5 F5; S1-103 P6).
+            Policy::Passed => {
+                why.policy = true;
+                ANY_ON
+            }
             Policy::Unknown => {
                 reader.warn(warning(
                     file,
                     "pdf.oc",
                     id,
-                    "/P of the OCMD dictionary is not from Table 99: read as AnyOn",
+                    "/P of the OCMD dictionary is not from Table 97: read as AnyOn",
                 ));
-                b"AnyOn".as_slice()
+                ANY_ON
             }
             Policy::NotName => {
-                // Measurement Z1 (`p_not_name_*`, `dict_p_int_*`): gs always sees such an OCMD.
                 reader.warn(warning(
                     file,
                     "pdf.oc",
                     id,
-                    "/P of the OCMD dictionary is not a name (Table 99): the OCMD is visible",
+                    "/P of the OCMD dictionary is not a name (Table 97): the OCMD is visible",
                 ));
                 return Ok(Seen::both(true));
             }
-        };
-        let apply = |states: Vec<bool>| match policy {
-            b"AllOn" => states.iter().all(|on| *on),
-            b"AnyOff" => states.iter().any(|on| !on),
-            b"AllOff" => states.iter().all(|on| !on),
-            _ => states.iter().any(|on| *on),
-        };
-        // gs (`research/29` §2.2): no `/OCGs` — visible; no dictionary at all — by `/BaseState`; a
-        // dictionary — `/P` from base(G), then `/Usage` over it; an array — `/P` from base(·)
-        // without `/AS`.
-        let gs = match (shape, groups.as_slice()) {
-            _ if gs_visible => true,
-            (Shape::Absent, _) => true,
-            (_, []) => !self.base_off,
-            (Shape::Single, [(group, _, usage)]) => {
-                usage.unwrap_or_else(|| apply(vec![self.base(*group)]))
-            }
-            (_, all) => apply(all.iter().map(|(group, _, _)| self.base(*group)).collect()),
         };
         let ours = if !self.declared {
             // The caller's choice to draw without optional content (`layers_ignored`): §8.11.4.2
@@ -1424,23 +1489,13 @@ impl<'a> Layers<'a> {
                     why.ocgs = true;
                     true
                 }
+                // An empty array, or one of null items only, in gs by `/BaseState` too (S1-315 D10,
+                // `s1315_oc` `gr_*`).
                 (_, []) => {
-                    if self.base_off {
-                        reader.warn(warning(
-                            file,
-                            "pdf.oc",
-                            id,
-                            "OCMD without OCG with /BaseState /OFF (Table 101: ON in /D): hidden",
-                        ));
-                    }
-                    !self.base_off
+                    why.no_group = true;
+                    true
                 }
                 (_, all) => {
-                    let kept: Vec<ObjId> = all
-                        .iter()
-                        .filter(|(_, intent, _)| *intent)
-                        .map(|(group, _, _)| *group)
-                        .collect();
                     if kept.len() < all.len() {
                         why.intent = true;
                         why.intent_passed = self.intent_passed;
@@ -1449,14 +1504,14 @@ impl<'a> Layers<'a> {
                         // The reading of brief R1: the groups without `View` all dropped out — the
                         // OCMD is visible.
                         true
-                    } else if let (Shape::Single, [(group, _, usage)]) = (shape, all) {
+                    } else if let (Shape::Single, [(group, usage)]) = (shape, all) {
                         if self.printed(*group) {
                             // An OCG from `/AS` with `/Event /Print` — as gs: `/Usage /Print
                             // /PrintState` over `/P` (the coordinator's decision on the diff review
                             // of part 1, item 5). By the standard `/P` is from the state after
                             // `/AS`, and without `PrintState` the state does not change
                             // (§8.11.4.4).
-                            let standard = apply(vec![usage.unwrap_or(self.base(*group))]);
+                            let standard = applies(policy, [usage.unwrap_or(self.base(*group))]);
                             if standard != gs {
                                 reader.warn(warning(
                                     file,
@@ -1471,7 +1526,7 @@ impl<'a> Layers<'a> {
                             if usage.is_some() {
                                 why.usage = true;
                             }
-                            apply(vec![self.base(*group)])
+                            applies(policy, [self.base(*group)])
                         }
                     } else {
                         // An array — as gs: base(·) without `/AS` (§8.11.4.5 allows this too).
@@ -1486,27 +1541,525 @@ impl<'a> Layers<'a> {
                                 "standard: a viewer applies /AS when printing (§8.11.4.5); taken: for an OCMD with an /OCGs array /AS is not read",
                             ));
                         }
-                        apply(kept.iter().map(|group| self.base(*group)).collect())
+                        applies(policy, kept.iter().map(|group| self.base(*group)))
                     }
                 }
             }
         };
-        Ok(Seen { ours, gs })
+        Ok(Seen { ours, gs: Some(gs) })
+    }
+
+    /// The gs answer for an OCMD (`research/29` §2.2) from the shape of its `/OCGs`, the groups
+    /// with their `/Usage /Print /PrintState`, and `/P`: no `/OCGs` — visible; no dictionary at all
+    /// — by `/BaseState`; a dictionary — `/P` from base(G), then `/Usage` over it; an array — `/P`
+    /// from base(·) without `/AS`. A `/P` that is no name — visible (measurement Z1 `p_not_name_*`,
+    /// `dict_p_int_*`).
+    fn gs_visible(&self, shape: Shape, groups: &[(ObjId, Option<bool>)], policy: &Policy) -> bool {
+        let policy = match policy {
+            Policy::Known(name) => name,
+            Policy::Unknown => ANY_ON,
+            Policy::Passed | Policy::NotName => return true,
+        };
+        match (shape, groups) {
+            (Shape::Absent, _) => true,
+            (_, []) => !self.base_off,
+            (Shape::Single, [(group, usage)]) => {
+                usage.unwrap_or_else(|| applies(policy, [self.base(*group)]))
+            }
+            (_, all) => applies(policy, all.iter().map(|(group, _)| self.base(*group))),
+        }
+    }
+
+    /// The gs answer for an OCMD drawn by its `/VE`, which gs does not read: `/OCGs` and `/P`, in
+    /// silence and without the intents, whose first read carries a note (S1-315 D9). `None`: they
+    /// are refused, which does not refuse the page; a refusal of the meter goes out.
+    fn gs_membership(
+        &self,
+        meter: &mut Meter<'_>,
+        id: Option<ObjId>,
+        dict: &Dict,
+    ) -> Result<Option<bool>, Error> {
+        let mut reader = self.doc.reader();
+        match self.gs_read(&mut reader, meter, id, dict) {
+            Ok(visible) => Ok(Some(visible)),
+            Err(error) if meter.refused => Err(error),
+            Err(_) => Ok(None),
+        }
+    }
+
+    fn gs_read(
+        &self,
+        reader: &mut Reader<'_>,
+        meter: &mut Meter<'_>,
+        id: Option<ObjId>,
+        dict: &Dict,
+    ) -> Result<bool, Error> {
+        let mut held = None;
+        let (shape, members) = ocgs_members(reader, meter, id, dict, &mut held)?;
+        let mut groups = Vec::with_capacity(members.len());
+        for member in &members {
+            let Some(group) = member.holder.dict() else {
+                continue;
+            };
+            member_type(reader, id, member.id, group)?;
+            groups.push((member.id, member_usage(reader, shape, member.id, group)?));
+        }
+        let policy = policy_of(reader, dict.get(b"P"), id)?;
+        Ok(self.gs_visible(shape, &groups, &policy))
     }
 }
 
-/// The `/OC` result: by the engine rule and by the gs rule.
+/// The default `/P` (Table 97).
+const ANY_ON: &[u8] = b"AnyOn";
+
+/// The answer of the policy `policy` over the states of the groups (Table 97).
+fn applies(policy: &[u8], states: impl IntoIterator<Item = bool>) -> bool {
+    let mut states = states.into_iter();
+    match policy {
+        b"AllOn" => states.all(|on| on),
+        b"AnyOff" => states.any(|on| !on),
+        b"AllOff" => states.all(|on| !on),
+        _ => states.any(|on| on),
+    }
+}
+
+/// The most levels of a visibility expression, whatever `Limits::depth` the caller sets: the walk
+/// is recursive.
+const EXPRESSION_DEPTH: usize = 256;
+
+/// What the `/VE` of an OCMD is (§8.11.2.2; S1-315 D2, D5, D6).
+enum Expression {
+    /// No key, null, a reference to null or to a missing object.
+    Absent,
+    /// No visibility expression: what is wrong and the first place in document order.
+    Broken(String),
+    Valid {
+        /// `None`: no operand has an effect (D4).
+        value: Option<bool>,
+        /// The groups named, in the order of their first appearance, each once.
+        groups: Vec<ObjId>,
+    },
+}
+
+/// The state of a group named by an expression; `None`: the group has no effect (D4).
+type State<'s> = dyn FnMut(&mut Reader<'_>, ObjId, &Dict) -> Result<Option<bool>, Error> + 's;
+
+/// Why the reading of an expression ends: a refusal, or it is no expression.
+enum Stop {
+    Refused(Error),
+    Broken(String),
+}
+
+impl From<Error> for Stop {
+    fn from(error: Error) -> Stop {
+        Stop::Refused(error)
+    }
+}
+
+/// An operator (§8.11.2.2).
+#[derive(Clone, Copy)]
+enum Operator {
+    And,
+    Or,
+    Not,
+}
+
+/// An object met in the walk of one expression.
+#[derive(Clone, Copy)]
+enum Met {
+    /// An array the walk is inside of: meeting it again is a loop.
+    Open,
+    /// A value read: null and a missing object, a group with its state, an array; the height is
+    /// the number of levels of an array, 0 for the others.
+    Read { value: Option<bool>, height: usize },
+}
+
+/// The walk of one expression: whole, without a short circuit, so that neither its validity nor
+/// the groups it names depend on the states (D2).
+struct Walk<'w, 'd, 's> {
+    reader: &'w mut Reader<'d>,
+    meter: &'w mut Meter<'s>,
+    state: &'w mut State<'w>,
+    /// The OCMD, for the notes.
+    place: Option<ObjId>,
+    /// What each object met is, a link of a reference chain by the object at its end. A direct
+    /// group (object 0) is not kept: two of them may differ in intent.
+    met: BTreeMap<ObjId, Met>,
+    groups: Vec<ObjId>,
+    /// A direct group is named already.
+    direct: bool,
+    /// The sum of the lengths of the arrays opened.
+    elements: usize,
+    /// The indexes from `/VE` to the element read now.
+    path: Vec<usize>,
+}
+
+/// The `/VE` of the OCMD `dict` (object `id`), read whole; `state` gives the state of a group, once
+/// per object. Each array is charged to `meter` by its length before its elements are read. Past
+/// the depth or the elements one value may have, a refusal (D7).
+fn read_expression(
+    reader: &mut Reader<'_>,
+    meter: &mut Meter<'_>,
+    id: Option<ObjId>,
+    dict: &Dict,
+    state: &mut State<'_>,
+) -> Result<Expression, Error> {
+    let mut walk = Walk {
+        reader,
+        meter,
+        state,
+        place: id,
+        met: BTreeMap::new(),
+        groups: Vec::new(),
+        direct: false,
+        elements: 0,
+        path: Vec::new(),
+    };
+    match walk.top(dict.get(b"VE")) {
+        Ok(None) => Ok(Expression::Absent),
+        Ok(Some(value)) => Ok(Expression::Valid {
+            value,
+            groups: walk.groups,
+        }),
+        Err(Stop::Refused(error)) => Err(error),
+        Err(Stop::Broken(kind)) => {
+            let path: String = walk.path.iter().map(|at| format!("[{at}]")).collect();
+            Ok(Expression::Broken(format!("{kind} at /VE{path}")))
+        }
+    }
+}
+
+/// The answer of the `/VE` of the OCMD `dict` of `doc` with every group on, the intents aside;
+/// `None`: no visibility expression. `spend` is asked for the length of each array before its
+/// elements are read.
+pub(crate) fn with_every_group_on(
+    doc: &Document,
+    id: ObjId,
+    dict: &Dict,
+    spend: &mut dyn FnMut(usize) -> Result<(), Error>,
+) -> Result<Option<bool>, Error> {
+    let on = &mut |_: &mut Reader<'_>, _: ObjId, _: &Dict| Ok(Some(true));
+    let mut reader = doc.reader();
+    match read_expression(&mut reader, &mut Meter::new(spend), Some(id), dict, on)? {
+        Expression::Valid { value, .. } => Ok(Some(value.unwrap_or(true))),
+        Expression::Absent | Expression::Broken(_) => Ok(None),
+    }
+}
+
+impl Walk<'_, '_, '_> {
+    /// `/VE` itself: `None` for the absent key, else the value of the expression.
+    fn top(&mut self, ve: Option<&Object>) -> Result<Option<Option<bool>>, Stop> {
+        let first = match ve {
+            None | Some(Object::Null) => return Ok(None),
+            Some(Object::Array(items)) => return Ok(Some(self.array(items, 1)?.0)),
+            Some(Object::Ref(first)) => *first,
+            other => return Err(Stop::Broken(kind_of(other).to_string())),
+        };
+        let (end, parsed) = self.reach(first)?;
+        let Some(parsed) = parsed else {
+            let what = "/VE of the OCMD dictionary";
+            self.reader.missing(self.place, what, end, ABSENT);
+            return Ok(None);
+        };
+        match &parsed.body {
+            Body::Object(Object::Null) => Ok(None),
+            Body::Object(Object::Array(items)) => {
+                let (value, _) = self.indirect(end, items, 1)?;
+                Ok(Some(value))
+            }
+            body => Err(Stop::Broken(body_kind(body).to_string())),
+        }
+    }
+
+    /// The object at the end of the reference chain of `first`; a loop is no expression.
+    fn reach(&mut self, first: ObjId) -> Result<(ObjId, Option<Arc<Parsed>>), Stop> {
+        match self.reader.reach(first, true)? {
+            Reach::At(end, parsed) => Ok((end, parsed)),
+            Reach::Loop(at) => Err(Stop::Broken(format!(
+                "a reference chain that loops at object {}",
+                number(at)
+            ))),
+        }
+    }
+
+    /// An operand at the level `level` of the arrays: its value and height.
+    fn operand(&mut self, operand: &Object, level: usize) -> Result<(Option<bool>, usize), Stop> {
+        let first = match operand {
+            Object::Null => return Ok((None, 0)),
+            Object::Array(items) => return self.array(items, level),
+            Object::Dict(group) => return Ok((self.group(DIRECT, group)?, 0)),
+            Object::Ref(first) => *first,
+            other => return Err(Stop::Broken(kind_of(Some(other)).to_string())),
+        };
+        if let Some(met) = self.met.get(&first).copied() {
+            return self.again(met, level);
+        }
+        let (end, parsed) = self.reach(first)?;
+        let read = match (self.met.get(&end).copied(), parsed.as_deref()) {
+            (Some(met), _) => self.again(met, level)?,
+            (None, None) => {
+                let what = "an operand of the /VE of the OCMD dictionary";
+                self.reader.missing(self.place, what, end, SKIPPED);
+                (None, 0)
+            }
+            (None, Some(parsed)) => match &parsed.body {
+                Body::Object(Object::Null) => (None, 0),
+                Body::Object(Object::Dict(group)) => (self.group(end, group)?, 0),
+                Body::Object(Object::Array(items)) => self.indirect(end, items, level)?,
+                body => return Err(Stop::Broken(body_kind(body).to_string())),
+            },
+        };
+        let (value, height) = read;
+        self.met.insert(end, Met::Read { value, height });
+        self.met.insert(first, Met::Read { value, height });
+        Ok(read)
+    }
+
+    /// An object met before, now at the level `level`: not read again, its height counted.
+    fn again(&self, met: Met, level: usize) -> Result<(Option<bool>, usize), Stop> {
+        match met {
+            Met::Open => Err(Stop::Broken("an array that contains itself".to_string())),
+            Met::Read { value, height } => {
+                if height > 0 {
+                    self.deep(level + height - 1)?;
+                }
+                Ok((value, height))
+            }
+        }
+    }
+
+    /// The array `items` of the object `id`, open while it is read.
+    fn indirect(
+        &mut self,
+        id: ObjId,
+        items: &[Object],
+        level: usize,
+    ) -> Result<(Option<bool>, usize), Stop> {
+        self.met.insert(id, Met::Open);
+        self.array(items, level)
+    }
+
+    /// Refuses the level `level` past the bound.
+    fn deep(&self, level: usize) -> Result<(), Error> {
+        let bound = self.reader.file().limits().depth.min(EXPRESSION_DEPTH);
+        if level > bound {
+            return Err(limit(
+                self.reader.file(),
+                self.place,
+                format!(
+                    "the visibility expression of the OCMD dictionary has more than {bound} levels (Limits::depth)"
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// The expression `items` at the level `level`: its value and height.
+    fn array(&mut self, items: &[Object], level: usize) -> Result<(Option<bool>, usize), Stop> {
+        self.deep(level)?;
+        self.elements = self.elements.saturating_add(items.len());
+        let bound = self.reader.file().limits().value_items;
+        if self.elements > bound {
+            return Err(Stop::Refused(limit(
+                self.reader.file(),
+                self.place,
+                format!(
+                    "the visibility expression of the OCMD dictionary has more than {bound} elements (Limits::value_items)"
+                ),
+            )));
+        }
+        self.meter.spend(items.len())?;
+        let Some((first, operands)) = items.split_first() else {
+            return Err(Stop::Broken("an empty array".to_string()));
+        };
+        self.path.push(0);
+        let operator = self.operator(first)?;
+        self.path.pop();
+        match (operator, operands.len()) {
+            (_, 0) => {
+                return Err(Stop::Broken("an operator without operands".to_string()));
+            }
+            (Operator::Not, count) if count > 1 => {
+                return Err(Stop::Broken(format!("/Not with {count} operands")));
+            }
+            _ => {}
+        }
+        let mut result = None;
+        let mut height = 0;
+        for (index, operand) in operands.iter().enumerate() {
+            self.path.push(index + 1);
+            let (value, under) = self.operand(operand, level + 1)?;
+            self.path.pop();
+            height = height.max(under);
+            let Some(value) = value else {
+                continue;
+            };
+            result = Some(match (operator, result) {
+                (Operator::Not, _) => !value,
+                (_, None) => value,
+                (Operator::And, Some(before)) => before && value,
+                (Operator::Or, Some(before)) => before || value,
+            });
+        }
+        Ok((result, height + 1))
+    }
+
+    /// The operator of an expression: a name, direct or by reference.
+    fn operator(&mut self, first: &Object) -> Result<Operator, Stop> {
+        let find = |name: &[u8]| match name {
+            b"And" => Ok(Operator::And),
+            b"Or" => Ok(Operator::Or),
+            b"Not" => Ok(Operator::Not),
+            _ => Err(Stop::Broken(
+                "an operator other than /And, /Or and /Not".to_string(),
+            )),
+        };
+        let none = || Err(Stop::Broken("no operator".to_string()));
+        match first {
+            Object::Name(name) => find(name.as_bytes()),
+            Object::Ref(id) => match self.reach(*id)?.1.as_deref().map(|parsed| &parsed.body) {
+                Some(Body::Object(Object::Name(name))) => find(name.as_bytes()),
+                _ => none(),
+            },
+            _ => none(),
+        }
+    }
+
+    /// The state of the dictionary `group` of the object `id`, which is an OCG: its `/Type`, followed
+    /// through references, is `/OCG` (Table 96).
+    fn group(&mut self, id: ObjId, group: &Dict) -> Result<Option<bool>, Stop> {
+        let held;
+        let kind = match group.get(b"Type") {
+            Some(Object::Ref(target)) => match self.reader.reach(*target, true)? {
+                Reach::At(_, Some(parsed)) => {
+                    held = parsed;
+                    match &held.body {
+                        Body::Object(object) => object.as_name(),
+                        Body::Stream(_) => None,
+                    }
+                }
+                Reach::At(_, None) | Reach::Loop(_) => None,
+            },
+            other => other.and_then(Object::as_name),
+        };
+        match kind {
+            Some(b"OCG") => {}
+            Some(b"OCMD") => {
+                return Err(Stop::Broken("a membership dictionary".to_string()));
+            }
+            _ => {
+                return Err(Stop::Broken("a dictionary without /Type /OCG".to_string()));
+            }
+        }
+        if id != DIRECT || !self.direct {
+            self.direct |= id == DIRECT;
+            self.groups.push(id);
+        }
+        Ok((self.state)(self.reader, id, group)?)
+    }
+}
+
+/// The dictionary of the `/OC` value `oc` with its object; `None`: no dictionary, which hides
+/// nothing (S1-315 D11), with its note when `notes`. A loop refuses.
+fn oc_dictionary<'o>(
+    reader: &mut Reader<'_>,
+    oc: &'o Object,
+    notes: bool,
+) -> Result<Option<(Option<ObjId>, Holder<'o>)>, Error> {
+    let kind = match oc {
+        Object::Null => return Ok(None),
+        Object::Dict(dict) => return Ok(Some((None, Holder::Direct(dict)))),
+        Object::Ref(first) => match reach_end(reader, *first, None, "/OC")? {
+            (end, None) => {
+                if notes {
+                    reader.missing(None, "/OC", end, ABSENT);
+                }
+                return Ok(None);
+            }
+            (end, Some(parsed)) => match &parsed.body {
+                Body::Object(Object::Dict(_)) => {
+                    // Past a reference chain (S1-180 D2, `oc_xo`).
+                    oc_chain_note(reader, None, "/OC", *first, end);
+                    return Ok(Some((Some(end), Holder::Parsed(parsed))));
+                }
+                Body::Object(Object::Null) => return Ok(None),
+                body => body_kind(body),
+            },
+        },
+        other => kind_of(Some(other)),
+    };
+    if notes {
+        let text = format!("/OC is not a dictionary (§8.11.3.3): {kind}; visible");
+        reader.warn(warning(reader.file(), "pdf.oc", None, text));
+    }
+    Ok(None)
+}
+
+/// `/Type` of the `/OC` dictionary `dict` (object `id`): `OCG`, `OCMD` or `None`. A reference to a
+/// missing object is the absent key (§7.3.7, §7.3.10; S1-315 D12).
+fn oc_type(
+    reader: &mut Reader<'_>,
+    dict: &Dict,
+    id: Option<ObjId>,
+) -> Result<Option<&'static [u8]>, Error> {
+    let what = "/Type of the /OC dictionary";
+    let raw = dict.get(b"Type");
+    if let Some(Object::Ref(target)) = raw
+        && let (end, None) = reach_end(reader, *target, id, what)?
+    {
+        reader.missing(id, what, end, ABSENT);
+        return Ok(None);
+    }
+    name_of(reader, raw, id, what, &[b"OCG", b"OCMD"])
+}
+
+/// Refuses the member `member` of the `/OCGs` of the OCMD `id` whose dictionary `group` is no OCG.
+fn member_type(
+    reader: &mut Reader<'_>,
+    id: Option<ObjId>,
+    member: ObjId,
+    group: &Dict,
+) -> Result<(), Error> {
+    let raw = group.get(b"Type");
+    match name_of(reader, raw, Some(member), "/Type OCG", &[b"OCG"])? {
+        Some(_) => Ok(()),
+        None => Err(malformed(
+            reader.file(),
+            id,
+            format!(
+                "/OCGs item of the OCMD dictionary {} is not an OCG",
+                number(member)
+            ),
+        )),
+    }
+}
+
+/// `/Usage /Print /PrintState` of a member: read by gs only for an `/OCGs` that is a dictionary.
+fn member_usage(
+    reader: &mut Reader<'_>,
+    shape: Shape,
+    member: ObjId,
+    group: &Dict,
+) -> Result<Option<bool>, Error> {
+    match shape {
+        Shape::Single => usage_state(reader, member, group),
+        _ => Ok(None),
+    }
+}
+
+/// The `/OC` result: by the engine rule and by the gs rule (`None`: gs reads what the engine
+/// refuses, so the answers are not compared; S1-315 D9).
 #[derive(Clone, Copy, Debug)]
 struct Seen {
     ours: bool,
-    gs: bool,
+    gs: Option<bool>,
 }
 
 impl Seen {
     fn both(visible: bool) -> Seen {
         Seen {
             ours: visible,
-            gs: visible,
+            gs: Some(visible),
         }
     }
 }
@@ -1523,11 +2076,18 @@ struct Why {
     intent_passed: bool,
     /// OCMD `/OCGs` is null or refers to a null or a missing object (S1-103).
     ocgs: bool,
+    /// OCMD `/OCGs` is an array without a group (S1-315 D10).
+    no_group: bool,
+    /// The OCMD is read by its visibility expression (S1-315 D1).
+    expression: bool,
 }
 
 impl Why {
     fn text(&self) -> String {
         let mut parts = Vec::new();
+        if self.expression {
+            parts.push("/VE of the OCMD is used in preference to /OCGs and /P, §8.11.2.2");
+        }
         if self.properties {
             parts.push("without /OCProperties optional content has no effect, §8.11.4.2");
         }
@@ -1553,6 +2113,9 @@ impl Why {
             parts.push(
                 "/OCGs of the OCMD is null or refers to a missing object, so the key is absent and /P has no effect, §7.3.7, §7.3.10 and ISO 32000-2 Table 97",
             );
+        }
+        if self.no_group {
+            parts.push("/OCGs of the OCMD has no group, so /P has no effect, ISO 32000-2 Table 97");
         }
         parts.join("; ")
     }
@@ -1580,10 +2143,12 @@ struct Member<'o> {
 
 /// The members of the `/OCGs` of the OCMD `dict` (object `id`; ISO 32000-2 Table 97), as both the
 /// visibility of an OCMD ([`Layers::visible`]) and the groups it names ([`Layers::members`]) read
-/// them: a dictionary, an array, a reference chain to either; null items and references to missing
-/// objects skipped; a repeat once. `held` keeps the object `/OCGs` refers to.
+/// them: a dictionary, an array, a reference chain to either; null items and references to null or
+/// to missing objects skipped (Table 97); a repeat once. The array is charged to `meter` by its
+/// length before its items are read. `held` keeps the object `/OCGs` refers to.
 fn ocgs_members<'o>(
     reader: &mut Reader<'_>,
+    meter: &mut Meter<'_>,
     id: Option<ObjId>,
     dict: &'o Dict,
     held: &'o mut Option<Arc<Parsed>>,
@@ -1642,6 +2207,7 @@ fn ocgs_members<'o>(
         Some(Object::Null) => shape = Shape::Null,
         Some(Object::Array(items)) => {
             shape = Shape::Array;
+            meter.spend(items.len())?;
             // An array member by reference — once (brief S1-32, R1, place 9): a repeat would be
             // removed by the `retain` below anyway.
             let mut taken = BTreeSet::new();
@@ -1663,6 +2229,9 @@ fn ocgs_members<'o>(
                             reader.missing(id, what, end, SKIPPED);
                             continue;
                         };
+                        if matches!(parsed.body, Body::Object(Object::Null)) {
+                            continue;
+                        }
                         if !matches!(parsed.body, Body::Object(Object::Dict(_))) {
                             return Err(malformed(
                                 file,
@@ -1708,7 +2277,7 @@ fn ocgs_members<'o>(
 /// `/P` OCMD.
 enum Policy {
     Known(&'static [u8]),
-    /// A name not from Table 99.
+    /// A name not from Table 97.
     Unknown,
     /// Not a name.
     NotName,
@@ -1717,14 +2286,17 @@ enum Policy {
     Passed,
 }
 
-/// `/P` direct or by reference; null and a reference to a null or a missing one — `Policy::Passed`,
+/// `/P` direct or by reference; without the key AnyOn; null and a reference to a null or a missing one — `Policy::Passed`,
 /// the missing one with `pdf.missing_object`.
 fn policy_of(
     reader: &mut Reader<'_>,
-    object: &Object,
+    object: Option<&Object>,
     place: Option<ObjId>,
 ) -> Result<Policy, Error> {
-    const POLICIES: [&[u8]; 4] = [b"AllOn", b"AnyOn", b"AnyOff", b"AllOff"];
+    const POLICIES: [&[u8]; 4] = [b"AllOn", ANY_ON, b"AnyOff", b"AllOff"];
+    let Some(object) = object else {
+        return Ok(Policy::Known(ANY_ON));
+    };
     let of = |name: &[u8]| match POLICIES.iter().copied().find(|known| *known == name) {
         Some(known) => Policy::Known(known),
         None => Policy::Unknown,
@@ -1750,7 +2322,7 @@ fn policy_of(
     })
 }
 
-/// The OCG intent (§8.11.2.3) against the intent of the `/D` configuration — `View` (Table 101).
+/// The OCG intent (§8.11.2.3) against the intent of the `/D` configuration — `View` (Table 99).
 #[derive(Clone, Copy, Debug)]
 enum Intent {
     /// There is `View` (or no key).
@@ -1768,6 +2340,41 @@ enum Intent {
 enum IntentKey {
     Group(ObjId),
     Target(ObjId),
+}
+
+/// The intent memory of a [`Layers`] at one moment (brief S1-304 P2, D1). What it holds changes an
+/// answer: a missing `/Intent` target gives its note on the first read only.
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub struct IntentMemo(BTreeMap<IntentKey, Intent>);
+
+impl IntentMemo {
+    /// An estimate of the bytes of the table.
+    pub fn bytes(&self) -> u64 {
+        (self.0.len() * std::mem::size_of::<(IntentKey, Intent)>()) as u64
+    }
+}
+
+/// The live intent memory of a [`Layers`] and its clones ([`Layers::intents_handle`]).
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct IntentHandle(Arc<Mutex<BTreeMap<IntentKey, Intent>>>);
+
+impl IntentHandle {
+    /// A copy of the memory now.
+    pub fn copy(&self) -> IntentMemo {
+        IntentMemo(
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
+        )
+    }
+
+    /// Put `memo` in place of the memory.
+    pub fn replace(&self, memo: IntentMemo) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = memo.0;
+    }
 }
 
 /// The intent by the `/Intent` value.
@@ -1799,6 +2406,13 @@ fn intent_names(object: &Object) -> Intent {
 }
 
 impl Layers<'_> {
+    /// A handle of the intent memory, which stays good once the layers have moved into an
+    /// interpreter (brief S1-304 P2, D1).
+    #[doc(hidden)]
+    pub fn intents_handle(&self) -> IntentHandle {
+        IntentHandle(Arc::clone(&self.intent_memo))
+    }
+
     fn remembered(&self, key: IntentKey) -> Option<Intent> {
         let memo = self
             .intent_memo

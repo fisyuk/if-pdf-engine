@@ -41,6 +41,11 @@ const USAGE: &str = "ISO 32000-1 §8.11.4.4";
 /// An OCMD `/OCGs` that is null is the absent key, `/P` has no effect (S1-103; gs reads the OCMD
 /// by `/BaseState`, `s1103_oc` `ocgs_n`).
 const OCGS_ABSENT: &str = "ISO 32000-2 §7.3.7, Table 97";
+/// An OCMD `/OCGs` array without a group: the OCMD has no effect (S1-315 D10; gs reads it by
+/// `/BaseState`).
+const NO_GROUP: &str = "ISO 32000-2 Table 97";
+/// An OCMD is drawn by its visibility expression, which gs does not read (S1-315 D1).
+const EXPRESSION: &str = "ISO 32000-2 §8.11.2.2";
 
 /// A PDF from object bodies by number; gaps are free.
 fn build(bodies: &[(u32, String)]) -> Vec<u8> {
@@ -111,7 +116,8 @@ fn with_ocmd(props: Option<&str>, l2: &str, body: &str) -> Vec<u8> {
 /// class is drawn as gs draws it (S1-102 P1, K4), so the row is 'matched' too.
 fn model_rows() -> Vec<Case> {
     let base_off = props(&format!("/BaseState /OFF /ON [{L1}]"));
-    let standard: [(&str, &str, Vec<u8>); 5] = [
+    let l2_off = props(&format!("/OFF [{L2}]"));
+    let standard: [(&str, &str, Vec<u8>); 8] = [
         (
             "oc_intent_design",
             INTENT,
@@ -148,6 +154,21 @@ fn model_rows() -> Vec<Case> {
             "ocmd_null_base_off",
             OCGS_ABSENT,
             with_ocmd(Some(&base_off), "", ""),
+        ),
+        (
+            "ocmd_ve_and",
+            EXPRESSION,
+            with_ocmd(Some(&l2_off), "", &format!("/OCGs [{L2}]")),
+        ),
+        (
+            "ocmd_ve_nested",
+            EXPRESSION,
+            with_ocmd(Some(&l2_off), "", &format!("/OCGs [{L2}]")),
+        ),
+        (
+            "ocmd_ve_over_p",
+            EXPRESSION,
+            with_ocmd(Some(&l2_off), "", &format!("/OCGs [{L1}]")),
         ),
     ];
     let mut cases = Vec::new();
@@ -357,11 +378,13 @@ fn z1_rows() -> Vec<Case> {
         case(
             "З1-ocgs_empty_base_off",
             with_ocmd(Some(&base_off), "", "/OCGs []"),
-        ),
+        )
+        .standard_as(NO_GROUP, with_ocmd(Some(&base_off), "", "")),
         case(
             "З1-ocgs_nullelem_base_off",
             with_ocmd(Some(&base_off), "", "/OCGs [null]"),
-        ),
+        )
+        .standard_as(NO_GROUP, with_ocmd(Some(&base_off), "", "")),
         case(
             "З1-ocgs_absent_base_off",
             with_ocmd(Some(&base_off), "", ""),

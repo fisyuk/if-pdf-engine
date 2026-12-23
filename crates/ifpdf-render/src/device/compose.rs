@@ -54,6 +54,18 @@ pub(crate) enum Forbidden {
     Skip,
 }
 
+/// What an object the window cull leaves out is to the compositor's `op_seen`
+/// ([`Device::cull_overprint`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum CullOp {
+    /// Nothing.
+    Free,
+    /// It sets it.
+    Sets,
+    /// It is culled only because `op_seen` is set: before that its draw decides.
+    Needs,
+}
+
 pub(crate) struct Compose {
     /// The buffer stack; `None` — before the event `Scope::Page` (it is built then).
     stack: Option<Blend>,
@@ -997,6 +1009,43 @@ impl EntryInks {
         Some(template.with(ink))
     }
 
+    /// The number of the template of entry `k`: entries of one number differ in their ink alone.
+    fn template(&self, k: u32) -> Option<usize> {
+        let t = match self.of.is_empty() {
+            true => 0,
+            false => usize::from(*self.of.get(k as usize)?),
+        };
+        (t < self.templates.len()).then_some(t)
+    }
+
+    /// The ink of entry `k` for `pixels` more pixels of `to`; `false`: the row has no such entry.
+    fn append(&self, k: u32, pixels: u32, to: &mut JoinedInk) -> bool {
+        fn repeat<S: Copy>(to: &mut Vec<S>, ink: Option<&[S]>, pixels: u32) -> bool {
+            let Some(ink) = ink else {
+                return false;
+            };
+            for _ in 0..pixels {
+                to.extend_from_slice(ink);
+            }
+            true
+        }
+        let at = (k as usize).saturating_mul(self.width);
+        let range = at..at.saturating_add(self.width);
+        match &self.ink {
+            EntryInk::D8(v) => repeat(&mut to.d8, v.get(range), pixels),
+            EntryInk::D16(v) => repeat(&mut to.d16, v.get(range), pixels),
+        }
+    }
+
+    /// The object of template `t` with the ink per pixel of `from`.
+    fn joined<'a>(&'a self, t: usize, from: &'a JoinedInk) -> Option<Source<'a>> {
+        let ink = match &self.ink {
+            EntryInk::D8(_) => Paint::Row8(&from.d8),
+            EntryInk::D16(_) => Paint::Row16(&from.d16),
+        };
+        Some(self.templates.get(t)?.with(ink))
+    }
+
     /// Its heap: the buffers and the template pointers (a template's own heap is counted once, by
     /// the row that made it: [`EntryBuilder::take`]).
     fn heap(&self) -> usize {
@@ -1018,11 +1067,143 @@ impl EntryInks {
     }
 }
 
+/// The most pixels of a mark with an ink per pixel that [`Joined`] makes.
+pub(crate) const JOINED_PIXELS: u32 = 1024;
+
+/// The length from which a piece of an image row, or a flat run of them, is a mark of its own
+/// beside another entry (brief S1-307 P1, D2): below it one mark with an ink per pixel costs less
+/// than a mark per piece. It changes the speed only.
+pub(crate) const JOINED_PIECE: u32 = 8;
+
+/// The ink per pixel of the run [`Joined`] has open: at most [`JOINED_PIXELS`] pixels by the
+/// channels of the buffer by the bytes of a sample (128 KiB at 64 channels and 16 bits). It is not
+/// charged to `limits.memory`, as the stack's scratch is not: a band keeps it for one window of
+/// commands ([`Replay::release_joined`]), so at most one is alive per thread that repeats windows.
+#[derive(Default)]
+pub(crate) struct JoinedInk {
+    d8: Vec<u8>,
+    d16: Vec<u16>,
+}
+
+/// The pieces of an image row command joined into marks (brief S1-307 P1, D1 and D2). A piece
+/// joins the open run where one mark gives what the marks of the pieces give: on the same device
+/// row, right after the run's last pixel, with the same object but for the ink (one template), the
+/// ink as wide as the top buffer's pixel ([`ifpdf_blend::Ink::Row`] steps by the buffer's
+/// channels). Nothing else changes inside a command: groups and masks open and close by commands
+/// of their own.
+pub(crate) struct Joined<'a> {
+    inks: &'a EntryInks,
+    /// The ink is as wide as the top buffer's pixel; otherwise every piece is a mark.
+    full: bool,
+    ink: &'a mut JoinedInk,
+    run: Option<JoinedRun>,
+}
+
+/// The open run of [`Joined`].
+struct JoinedRun {
+    y: u32,
+    x: (u32, u32),
+    /// The entry of its first piece: of all of them while the run is flat.
+    entry: u32,
+    template: usize,
+    /// One ink for all pixels: a `Const` mark, and nothing in [`JoinedInk`] yet.
+    flat: bool,
+}
+
+impl<'a> Joined<'a> {
+    /// The walk of one command over a top buffer of `channels` channels.
+    pub(crate) fn new(inks: &'a EntryInks, channels: usize, ink: &'a mut JoinedInk) -> Joined<'a> {
+        Joined {
+            full: inks.width == channels,
+            inks,
+            ink,
+            run: None,
+        }
+    }
+
+    /// The next piece: the pixels `[a, b)` of the device row `y` with entry `k`.
+    pub(crate) fn piece(
+        &mut self,
+        y: u32,
+        (a, b): (u32, u32),
+        k: u32,
+        mark: &mut impl FnMut(u32, (u32, u32), &Source<'_>) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let Some(template) = self.inks.template(k) else {
+            return Ok(());
+        };
+        if let Some(run) = self.run.as_mut()
+            && self.full
+            && run.y == y
+            && run.x.1 == a
+            && run.template == template
+        {
+            if run.flat && run.entry == k {
+                run.x.1 = b;
+                return Ok(());
+            }
+            let (len, more) = (run.x.1 - run.x.0, b.saturating_sub(a));
+            if more < JOINED_PIECE
+                && (!run.flat || len < JOINED_PIECE)
+                && len.saturating_add(more) <= JOINED_PIXELS
+            {
+                let started = !run.flat || {
+                    self.ink.start(self.inks);
+                    self.inks.append(run.entry, len, self.ink)
+                };
+                if started && self.inks.append(k, more, self.ink) {
+                    run.flat = false;
+                    run.x.1 = b;
+                    return Ok(());
+                }
+            }
+        }
+        self.end(mark)?;
+        self.run = Some(JoinedRun {
+            y,
+            x: (a, b),
+            entry: k,
+            template,
+            flat: true,
+        });
+        Ok(())
+    }
+
+    /// The open run marked: after the last piece, and where a piece does not join.
+    pub(crate) fn end(
+        &mut self,
+        mark: &mut impl FnMut(u32, (u32, u32), &Source<'_>) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let Some(run) = self.run.take() else {
+            return Ok(());
+        };
+        let src = match run.flat {
+            true => self.inks.source(run.entry),
+            false => self.inks.joined(run.template, self.ink),
+        };
+        src.map_or(Ok(()), |src| mark(run.y, run.x, &src))
+    }
+}
+
+impl JoinedInk {
+    /// Empty, with the room of the longest run of `inks` (it never grows).
+    fn start(&mut self, inks: &EntryInks) {
+        let values = (JOINED_PIXELS as usize).saturating_mul(inks.width);
+        self.d8.clear();
+        self.d16.clear();
+        match &inks.ink {
+            EntryInk::D8(_) => self.d8.reserve_exact(values),
+            EntryInk::D16(_) => self.d16.reserve_exact(values),
+        }
+    }
+}
+
 /// The builder of a draw's [`EntryInks`], row by row: the templates of the draw and the row being
 /// built.
-#[derive(Default)]
 pub(crate) struct EntryBuilder {
     templates: Vec<Arc<OwnSource>>,
+    /// The templates it makes at most.
+    most: usize,
     /// The template of the last entry (a row's entries mostly share one).
     last: usize,
     /// The heap of the templates made since the last row taken.
@@ -1037,23 +1218,36 @@ pub(crate) struct EntryBuilder {
     entries: u32,
 }
 
+impl Default for EntryBuilder {
+    fn default() -> EntryBuilder {
+        EntryBuilder::new(256)
+    }
+}
+
 impl EntryBuilder {
-    /// `src` as the row's next entry: its number; `None` — the row cannot keep it (another ink
-    /// width or depth than the row's first entry, or past 256 templates in the draw).
-    fn push(&mut self, src: &Source<'_>) -> Option<u32> {
-        let (sixteen, values) = match src.ink {
-            Paint::Const8(v) => (false, v.len()),
-            Paint::Const16(v) => (true, v.len()),
-            Paint::Row8(_) | Paint::Row16(_) => return None,
-        };
-        if *self.width.get_or_insert((values, sixteen)) != (values, sixteen) {
-            return None;
+    /// A builder of `most` templates, 256 at most (a template's number is a byte).
+    fn new(most: usize) -> EntryBuilder {
+        EntryBuilder {
+            templates: Vec::new(),
+            most,
+            last: 0,
+            fresh: 0,
+            fresh_blocks: 0,
+            of: Vec::new(),
+            ink8: Vec::new(),
+            ink16: Vec::new(),
+            width: None,
+            entries: 0,
         }
+    }
+
+    /// The template of `src` among the draw's, made where it is new; `None` past [`Self::most`].
+    fn template(&mut self, src: &Source<'_>) -> Option<usize> {
         let t = match self.templates.get(self.last) {
             Some(t) if t.fits(src) => self.last,
             _ => match self.templates.iter().position(|t| t.fits(src)) {
                 Some(t) => t,
-                None if self.templates.len() < 256 => {
+                None if self.templates.len() < self.most => {
                     let template = OwnSource::template(src);
                     self.fresh += std::mem::size_of::<OwnSource>()
                         + 2 * std::mem::size_of::<usize>()
@@ -1066,6 +1260,21 @@ impl EntryBuilder {
             },
         };
         self.last = t;
+        Some(t)
+    }
+
+    /// `src` as the row's next entry: its number; `None` — the row cannot keep it (another ink
+    /// width or depth than the row's first entry, or past the templates of the builder).
+    fn push(&mut self, src: &Source<'_>) -> Option<u32> {
+        let (sixteen, values) = match src.ink {
+            Paint::Const8(v) => (false, v.len()),
+            Paint::Const16(v) => (true, v.len()),
+            Paint::Row8(_) | Paint::Row16(_) => return None,
+        };
+        if *self.width.get_or_insert((values, sixteen)) != (values, sixteen) {
+            return None;
+        }
+        let t = self.template(src)?;
         if self.templates.len() > 1 {
             self.of.resize(self.entries as usize, 0);
             self.of.push(u8::try_from(t).ok()?);
@@ -1106,6 +1315,144 @@ impl EntryBuilder {
         self.ink16.clear();
         self.width = None;
         self.entries = 0;
+    }
+
+    /// `row`, built apart, as the row being built, its template counted as the draw's where it is
+    /// the first: `true` where this builder would have made the same of its entries. `false`: the
+    /// draw has another template, and the row is to be built here.
+    pub(crate) fn adopt(&mut self, row: RowInks) -> bool {
+        let RowInks { inks, entries } = row;
+        let [template] = &inks.templates[..] else {
+            return false;
+        };
+        let src = template.source();
+        let shared = match &self.templates[..] {
+            [] => true,
+            [own] => own.fits(&src),
+            _ => false,
+        };
+        if !shared || self.template(&src).is_none() {
+            return false;
+        }
+        let sixteen = matches!(inks.ink, EntryInk::D16(_));
+        self.width = Some((inks.width, sixteen));
+        match inks.ink {
+            EntryInk::D8(v) => self.ink8 = v.into_vec(),
+            EntryInk::D16(v) => self.ink16 = v.into_vec(),
+        }
+        self.entries = entries;
+        true
+    }
+}
+
+/// The inks of a row built apart from its draw's builder, on a worker (S1-302 P1, V3): its entries
+/// share one template. [`EntryBuilder::adopt`] makes them the draw's.
+pub(crate) struct RowInks {
+    inks: EntryInks,
+    entries: u32,
+}
+
+/// What makes the object of an image row's palette entry besides the entry's colour (S1-302 P1,
+/// V3): the started object, the bit depth, the screen input and the top level's channels. It is the
+/// same over a draw, so a worker builds rows from a copy.
+#[derive(Clone, Copy)]
+pub(crate) struct EntryForm {
+    alpha: Alpha,
+    shape: Alpha,
+    mode: Mode,
+    /// [`Marking::overprint`].
+    overprint: Option<bool>,
+    /// [`Marking::screen`] on the screen input.
+    screen: Option<ScreenValue>,
+    /// [`Compose::sixteen`] and [`Compose::eight`].
+    depth: (bool, fn(u16) -> u8),
+    layout: Layout,
+    /// [`Compose::in_mask`]: the ink has no spot colourants.
+    in_mask: bool,
+}
+
+/// An entry of a row's inks from its colour and drawn planes, as [`Device::compose_entry`] gives it.
+pub(crate) type MakeEntry<'a> = dyn FnMut(&[u16], &[bool]) -> Option<Option<u32>> + 'a;
+
+/// The buffers of [`EntryForm::entry`]: the drawn set and the ink at both bit depths.
+type EntryScratch<'a> = (&'a mut Vec<bool>, &'a mut Vec<u8>, &'a mut Vec<u16>);
+
+impl EntryForm {
+    /// The process and spot channels of an entry's ink.
+    fn channels(&self) -> (usize, usize) {
+        let spots = if self.in_mask { 0 } else { self.layout.spots };
+        (usize::from(self.layout.process), spots)
+    }
+
+    /// The object of the colour `values` with the drawn planes `drawn` into the row `inks` builds;
+    /// the results are those of [`Device::compose_entry`].
+    fn entry(
+        &self,
+        values: &[u16],
+        drawn: &[bool],
+        (set, ink, ink16): EntryScratch<'_>,
+        inks: &mut EntryBuilder,
+    ) -> Option<Option<u32>> {
+        let (process, spots) = self.channels();
+        if self.overprint.is_some() && !drawn_set(set, process, self.layout.spots, drawn) {
+            return Some(None);
+        }
+        plane_ink(
+            self.depth,
+            self.screen,
+            (&mut *ink, &mut *ink16),
+            values,
+            (process, spots),
+        );
+        let src = Source {
+            ink: const_paint(self.depth.0, ink, ink16),
+            alpha: self.alpha,
+            shape: self.shape,
+            mode: self.mode,
+            overprint: self.overprint.map(|opm1| Drawn {
+                channels: set,
+                opm1,
+                flat: false,
+            }),
+        };
+        inks.push(&src).map(Some)
+    }
+
+    /// The most bytes of a row of `entries` entries built apart: its inks and its template.
+    pub(crate) fn row_bytes(&self, entries: u64) -> u64 {
+        let (process, spots) = self.channels();
+        let ink = (process + spots) as u64 * if self.depth.0 { 2 } else { 1 };
+        let template = std::mem::size_of::<OwnSource>()
+            + 4 * std::mem::size_of::<usize>()
+            + usize::from(self.layout.process)
+            + self.layout.spots;
+        entries.saturating_mul(ink).saturating_add(template as u64)
+    }
+
+    /// A row of `entries` entries at most built apart: `fill` gives each entry's colour and drawn
+    /// planes to the function it is handed. `None` where `fill` gives up or the entries do not
+    /// share one template.
+    pub(crate) fn row<T>(
+        &self,
+        entries: usize,
+        fill: impl FnOnce(&mut MakeEntry<'_>) -> Option<T>,
+    ) -> Option<(T, RowInks)> {
+        let (process, spots) = self.channels();
+        let mut inks = EntryBuilder::new(1);
+        // Reserved to `row_bytes`: they never grow.
+        let values = entries.saturating_mul(process + spots);
+        match self.depth.0 {
+            false => inks.ink8.reserve_exact(values),
+            true => inks.ink16.reserve_exact(values),
+        }
+        let (mut set, mut ink, mut ink16) = (Vec::new(), Vec::new(), Vec::new());
+        let made = fill(&mut |values, drawn| {
+            let scratch = (&mut set, &mut ink, &mut ink16);
+            self.entry(values, drawn, scratch, &mut inks)
+        })?;
+        let entries = inks.entries;
+        let (inks, ..) = inks.take();
+        Some((made, RowInks { inks, entries }))
     }
 }
 
@@ -1996,6 +2343,8 @@ pub(crate) struct Replay {
     masks: Vec<Option<Mask>>,
     wide: Vec<u16>,
     out: Vec<u16>,
+    /// The ink of the image row run being joined, given back after a window of commands.
+    joined: JoinedInk,
     matte8: Vec<u8>,
     /// The lcms link of the group buffer failed (the check — at the end, as for a page).
     pub(crate) failed: bool,
@@ -2030,11 +2379,18 @@ impl Replay {
             masks: Vec::new(),
             wide: Vec::new(),
             out: Vec::new(),
+            joined: JoinedInk::default(),
             matte8: Vec::new(),
             failed: false,
             planes: None,
             finish_pixels: 0,
         }
+    }
+
+    /// The buffer of joined image row pieces given back: at the end of a window of commands, since
+    /// a pass keeps a `Replay` per band to its end.
+    pub(crate) fn release_joined(&mut self) {
+        self.joined = JoinedInk::default();
     }
 
     /// A run's part (brief S1-181 P3, D3): what [`Replay::apply`] does with its mark.
@@ -2158,6 +2514,7 @@ impl Replay {
                 return crate::image::image_row_marks(
                     row,
                     (self.rect.y0, self.rect.y1),
+                    (stack.top_layout().channels(), &mut self.joined),
                     |y, x, src| stack.mark(y, x.0, x.1, src, work).map_err(blend_error),
                 );
             }
@@ -3436,6 +3793,22 @@ impl Compose {
         }
     }
 
+    /// The form of the started object's palette entries; `None` without an object or a stack.
+    fn entry_form(&self) -> Option<EntryForm> {
+        let marking = self.object.as_ref()?;
+        let layout = self.stack.as_ref()?.top_layout();
+        Some(EntryForm {
+            alpha: marking.alpha,
+            shape: marking.shape,
+            mode: marking.mode,
+            overprint: marking.overprint,
+            screen: self.screen.then_some(marking.screen),
+            depth: (self.sixteen, self.eight),
+            layout,
+            in_mask: self.in_mask(),
+        })
+    }
+
     /// The top buffer of the mask is additive — the mask's gray, an auxiliary gray or RGB of a
     /// nested group: overprint is dropped (diff review of step 5v, item 9). For the auxiliary CMYK
     /// of a nested mask group overprint applies, as in gs (measurement of the diff review of step
@@ -4177,27 +4550,37 @@ impl Device<'_> {
     }
 
     /// S1-276 D1: the overprint state a culled object in `state` (`stroke`: with a stroke part)
-    /// keeps as its draw would: `Some(false)` none changes (no compositor, no `op` flag, overprint
-    /// off, or `op_seen` already set); `Some(true)` an image (`image`: its space, the fill's for a
-    /// stencil mask; an image without one is not culled) sets `op_seen` as [`Device::compose_image_begin`] does from the state alone;
-    /// `None` another object whose `op_seen` hangs on its colour and its runs: not culled. The
-    /// last drawn set is read only at the `ET` of a `TK` group that painted, and no object is
-    /// culled inside a text object ([`Device::whole_path_readers`]).
+    /// keeps as its draw would. An image (`image`: its space, the fill's for a stencil mask) sets
+    /// `op_seen` as [`Device::compose_image_begin`] does from the state alone, set already or not.
+    /// Another object with `op`, an image without a space among them, sets it by its colour and
+    /// its runs: `None`, not culled, until it is set. The last drawn set is read only at the `ET`
+    /// of a `TK` group that painted, and no object is culled inside a text object
+    /// ([`Device::whole_path_readers`]).
     pub(crate) fn cull_overprint(
         &self,
         state: &GState<'_>,
         stroke: bool,
         image: Option<Option<&ColorSpace>>,
-    ) -> Option<bool> {
+    ) -> Option<CullOp> {
         let Some(compose) = self.compose.as_ref() else {
-            return Some(false);
+            return Some(CullOp::Free);
         };
         let flag = state.overprint.fill || (stroke && state.overprint.stroke);
-        if !flag || compose.overprint_off() || compose.op_seen {
-            return Some(false);
+        if !flag || compose.overprint_off() {
+            return Some(CullOp::Free);
         }
-        let space = image??;
-        Some(!(self.rollback.process_no_overprint && !overprint_space(space)))
+        match image.flatten() {
+            Some(space) if self.rollback.process_no_overprint && !overprint_space(space) => {
+                Some(CullOp::Free)
+            }
+            Some(_) => Some(CullOp::Sets),
+            None => compose.op_seen.then_some(CullOp::Needs),
+        }
+    }
+
+    /// S1-304 P1 (D3): whether the cull would answer `op` here as it did where it was recorded.
+    pub(crate) fn cull_op_holds(&self, op: CullOp) -> bool {
+        op != CullOp::Needs || self.compose.as_ref().is_some_and(|compose| compose.op_seen)
     }
 
     /// S1-276 D1: a culled image sets `op_seen` ([`Device::cull_overprint`]).
@@ -4205,6 +4588,22 @@ impl Device<'_> {
         if let Some(compose) = self.compose.as_mut() {
             compose.op_seen = true;
         }
+    }
+
+    /// S1-304 P1 (D3): the `q` and `Q` of a run passed at once: from the depth now, the least depth
+    /// inside it, where the masks taken deeper are lost ([`Compose::lower`]), and the one after it.
+    pub(crate) fn pass_saves(&mut self, low: i64, net: i64) {
+        if let Some(compose) = self.compose.as_mut() {
+            let now = compose.depth;
+            let to = |by: i64| usize::try_from(now as i64 + by).unwrap_or(0);
+            compose.lower(to(low));
+            compose.depth = to(net);
+        }
+    }
+
+    /// S1-304 P1 (D2): the `q` open for the compositor, 0 without one.
+    pub(crate) fn saves_open(&self) -> usize {
+        self.compose.as_ref().map_or(0, |compose| compose.depth)
     }
 
     /// S1-233 P3 (T1): a consumer of the compositor reads more of the glyphs of a fill than the
@@ -6635,45 +7034,16 @@ impl Device<'_> {
         let Some(compose) = self.compose.as_mut() else {
             return Some(None);
         };
-        let Some(marking) = compose.object.as_ref() else {
+        let Some(form) = compose.entry_form() else {
             return Some(None);
         };
-        let (alpha, shape, mode, overprint) = (
-            marking.alpha,
-            marking.shape,
-            marking.mode,
-            marking.overprint,
-        );
-        let screen = compose.screen.then_some(marking.screen);
-        let in_mask = compose.in_mask();
-        let Some(stack) = compose.stack.as_ref() else {
-            return Some(None);
-        };
-        let layout = stack.top_layout();
-        let process = usize::from(layout.process);
-        if overprint.is_some() && !drawn_set(&mut compose.drawn, process, layout.spots, drawn) {
-            return Some(None);
-        }
-        let spots = if in_mask { 0 } else { layout.spots };
-        plane_ink(
-            (compose.sixteen, compose.eight),
-            screen,
-            (&mut compose.ink, &mut compose.ink16),
-            values,
-            (process, spots),
-        );
-        let src = Source {
-            ink: const_paint(compose.sixteen, &compose.ink, &compose.ink16),
-            alpha,
-            shape,
-            mode,
-            overprint: overprint.map(|opm1| Drawn {
-                channels: &compose.drawn,
-                opm1,
-                flat: false,
-            }),
-        };
-        inks.push(&src).map(Some)
+        let scratch = (&mut compose.drawn, &mut compose.ink, &mut compose.ink16);
+        form.entry(values, drawn, scratch, inks)
+    }
+
+    /// The form of the entries of the started image's rows ([`EntryForm`]).
+    pub(crate) fn compose_entry_form(&self) -> Option<EntryForm> {
+        self.compose.as_ref()?.entry_form()
     }
 
     /// An image row command into the fill list (S1-215 P3 C2, `design.md`, 'P3 audit'), with the
@@ -7273,6 +7643,63 @@ pub(crate) fn cover_of(a: &Rect, b: &Rect) -> Rect {
 pub(crate) struct TilesGroup {
     mask: Option<usize>,
     target: Target,
+}
+
+/// What the test of [`Joined`] in `image.rs` builds and reads.
+#[cfg(test)]
+mod joined_tests {
+    use super::{Alpha, EntryBuilder, EntryInks, FULL, Mode, ObjectWindow, Source, const_paint};
+
+    impl ObjectWindow {
+        /// The whole raster.
+        pub(crate) fn whole(width: i32, height: i32) -> ObjectWindow {
+            ObjectWindow {
+                width,
+                height,
+                cut: None,
+            }
+        }
+    }
+
+    impl EntryInks {
+        /// Entries of an alpha, which tells the templates apart, and an ink.
+        pub(crate) fn of_entries(sixteen: bool, entries: &[(u8, Vec<u16>)]) -> EntryInks {
+            let mut inks = EntryBuilder::default();
+            for (d8, ink16) in entries {
+                let ink: Vec<u8> = ink16.iter().map(|&v| v as u8).collect();
+                let src = Source {
+                    ink: const_paint(sixteen, &ink, ink16),
+                    alpha: Alpha { d8: *d8, ..FULL },
+                    shape: FULL,
+                    mode: Mode::Normal,
+                    overprint: None,
+                };
+                inks.push(&src).expect("an entry");
+            }
+            inks.take().0
+        }
+    }
+
+    impl Source<'_> {
+        /// The alpha and the ink of each of a mark's `pixels`, as a buffer of `channels` channels
+        /// reads them ([`ifpdf_blend::Ink`]).
+        pub(crate) fn pixels(&self, pixels: usize, channels: usize) -> Vec<(u8, Vec<u16>)> {
+            use super::Paint;
+            let (row, values): (bool, Vec<u16>) = match self.ink {
+                Paint::Const8(v) => (false, v.iter().map(|&v| u16::from(v)).collect()),
+                Paint::Const16(v) => (false, v.to_vec()),
+                Paint::Row8(v) => (true, v.iter().map(|&v| u16::from(v)).collect()),
+                Paint::Row16(v) => (true, v.to_vec()),
+            };
+            (0..pixels)
+                .map(|i| {
+                    let at = if row { i * channels } else { 0 };
+                    let ink = (at..at + channels).map(|p| values.get(p).copied().unwrap_or(0));
+                    (self.alpha.d8, ink.collect())
+                })
+                .collect()
+        }
+    }
 }
 
 #[cfg(test)]

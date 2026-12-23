@@ -330,6 +330,23 @@ fn stops_where_gs_pdfwrite_stops() {
         1,
     );
 
+    // 14. S1-308 P2, D8 (`p2_flat`, `p2_cut`): a flattened `Link` with `/AP` whose `/Border` is a
+    // number stops (`la_num`), but not after a cut of the page content (`cut_k_num`); `/AP` without
+    // `/N` never stops (`ap_no_n`).
+    let bad = "/F 4 /C [1 0 0] /Border 4";
+    let la_num = annotated(
+        &annot("Link", &format!("{bad} /AP << /N 6 0 R >>")),
+        &form("", "0 g"),
+    );
+    row("la_num", &la_num, &[FLAT, STOP], 1);
+    let cut_k_num = cut_with(&annot("Link", &format!("{bad} /AP << /N 7 0 R >>")));
+    row("cut_k_num", &cut_k_num, &[FLAT, STOP], 0);
+    let ap_no_n = annotated(
+        &annot("Square", "/F 4 /AP << /D 6 0 R >>"),
+        &form("", "0 g"),
+    );
+    row("ap_no_n", &ap_no_n, &[FLAT, STOP], 0);
+
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
@@ -600,8 +617,8 @@ fn flattened_appearance_cut_ends_the_page_check() {
 /// refuse it for the missing appearance: exit 0, the annotation in the output. With an annotation
 /// key, which stamps it, the check answers its own appearance as the write draws it (S1-179 P2
 /// D10; measure `s1179_p2_keyed`, `n_polygon`: gs `pdfwrite -dPreserveAnnots=true
-/// -dPDFSTOPONERROR` exits 0 and writes the drawing): exit 0; one it does not draw (`/BM` in a PDF
-/// 2.0 file, *not drawn here*; below 2.0 it is no annotation key, S1-280 P3 M5) the check refuses
+/// -dPDFSTOPONERROR` exits 0 and writes the drawing): exit 0; one it does not draw (a text field
+/// whose value is on its parent alone, S1-308 P1 D8) the check refuses
 /// as before (S1-130 D4), as the write does. Catches the copy
 /// refused on the plain route, a drawn own appearance refused on the keyed one, or the keyed
 /// refusal dropped.
@@ -642,26 +659,25 @@ fn plain_pdfwrite_check_keeps_what_it_copies() {
         &["-dPreserveAnnots=true", STOP],
     );
     assert!(keyed.code == 0, "keyed: {} {}", keyed.code, keyed.err);
-    let mut undrawn = one(
+    let undrawn = one(
         "/Resources << >> /Annots [5 0 R]",
         "0 g",
-        &[&annot(
-            "Polygon",
-            "/Vertices [50 50 150 60 100 150] /C [1 0 0] /F 4 /BM /Multiply",
-        )],
+        &[
+            &annot("Widget", "/FT /Tx /Parent 6 0 R /MK << /BG [0 1 0] >> /F 4"),
+            "<< /FT /Tx /T (f) /V (Abc) /Kids [5 0 R] >>",
+        ],
     );
-    undrawn[..8].copy_from_slice(b"%PDF-2.0");
     let refused = run_device(
         "pdfwrite",
         &d,
-        "n_polygon_bm",
+        "n_widget_lost",
         &undrawn,
         &["-dPreserveAnnots=true", STOP],
     );
     assert!(
         refused.code == 1
             && refused.err.contains(
-                "annotation /Polygon has no appearance stream to flatten (ISO 32000-2 §12.5.2, Table 166)"
+                "annotation /Widget has no appearance stream to flatten (ISO 32000-2 §12.5.2, Table 166)"
             ),
         "undrawn: {} {}",
         refused.code,

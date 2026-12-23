@@ -201,3 +201,34 @@ fn cid_widths_weigh_by_element_size() {
         .expect_err("the weight of /W beyond the held limit");
     assert_eq!(error.kind, ErrorKind::Limit, "{error:?}");
 }
+
+/// S1-315, T9: each OCMD pays for the array its reading walks, behind a link object of its own too,
+/// at `/OCGs` and at `/VE`.
+#[test]
+fn membership_walks_are_charged() {
+    let spent = |key: &str, count: u32| {
+        let mut properties = String::new();
+        let mut content = String::new();
+        let mut page = Page::new(b"", b"");
+        for at in 0..count {
+            properties.push_str(&format!("/m{at} {} 0 R ", 100 + at));
+            content.push_str(&format!("/OC /m{at} BDC EMC "));
+            let ocmd = format!("<</Type /OCMD /{key} {} 0 R>>", 200 + at);
+            page = page.obj(100 + at, ocmd.as_bytes());
+            page = page.obj(200 + at, b"30 0 R");
+        }
+        page.content = vec![content.into_bytes()];
+        page.resources = format!("<</Properties <<{properties}>>>>").into_bytes();
+        let operator = if key == "VE" { "/Or " } else { "" };
+        let array = format!("[{operator}{}]", "20 0 R ".repeat(1000));
+        let page = page
+            .obj(20, b"<</Type /OCG /Name (L)>>")
+            .obj(30, array.as_bytes())
+            .catalog_extra(b" /OCProperties <</OCGs [20 0 R] /D <<>>>>");
+        run(&page.bytes()).0.spent.items
+    };
+    for key in ["OCGs", "VE"] {
+        let (one, ten) = (spent(key, 1), spent(key, 10));
+        assert!(ten >= one + 9 * 1000, "/{key}: {one}, {ten}");
+    }
+}

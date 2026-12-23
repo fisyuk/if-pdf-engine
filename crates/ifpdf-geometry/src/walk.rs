@@ -162,7 +162,12 @@ impl<'d, 'l> Walk<'d, 'l> {
     ) -> Walk<'d, 'l> {
         Walk {
             fonts,
-            oc: Oc::new(doc, layers, options.limits.points),
+            oc: Oc::new(
+                doc,
+                layers,
+                options.limits.points,
+                options.limits.content.items,
+            ),
             marks: options
                 .marked
                 .then(|| Marks::new(doc, options.limits.marked, options.cancel.clone())),
@@ -1063,13 +1068,12 @@ impl Sink for Walk<'_, '_> {
             b"BMC" => self.oc.push(None),
             b"BDC" => {
                 // An entry carries a membership only where the interpreter evaluates one: a
-                // `/OC /name` whose `/Properties` search found a dictionary (D3).
-                let entry = match (op.operands.first(), op.operands.get(1), lookup) {
-                    (
-                        Some(Obj::Name(tag)),
-                        Some(Obj::Name(name)),
-                        Some((searched, Some(found))),
-                    ) if tag.as_bytes() == b"OC" && name.as_bytes() == searched.as_slice() => {
+                // `/OC /name` whose `/Properties` search found a dictionary (D3). The interpreter
+                // takes the last two operands (S1-315 D14).
+                let entry = match (op.operands, lookup) {
+                    ([.., Obj::Name(tag), Obj::Name(name)], Some((searched, Some(found))))
+                        if tag.as_bytes() == b"OC" && name.as_bytes() == searched.as_slice() =>
+                    {
                         match self.oc.entry(&found).and_then(|entry| {
                             self.count(0)?;
                             Ok(entry)

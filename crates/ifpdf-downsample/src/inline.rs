@@ -12,11 +12,12 @@ use ifpdf_model::{Dict, Document, Name, ObjId, Object};
 use crate::{Error, Place, Reason, Target, codes};
 
 /// The dictionary and the data length of an inline image in the input; document version 2.0 (`/L`,
-/// §8.9.7).
+/// §8.9.7); why new data cannot be written back, if they cannot (S1-309-P2).
 pub(crate) struct InlineSrc {
     pub dict: Dict,
     pub before: u64,
     pub v20: bool,
+    pub unwritable: Option<&'static str>,
 }
 
 /// Replacement of one inline image: the span `BI … EI`, the new bytes and the expected tail (`ID …

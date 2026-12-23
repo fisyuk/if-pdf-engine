@@ -104,13 +104,13 @@ pub enum Error {
         own_only: bool,
     },
     /// The external file of an image stream (`/F`, ISO 32000-2, 7.3.8.2; D8 of S1-159) that gives
-    /// no data (missing, not permitted, or longer than what the page's image work has left), or
-    /// whose `/FFilter` chain unpacks past the work left (brief S1-263 P2-2): gs reads no external
-    /// file, so it draws the page without the image.
+    /// no data (missing, not permitted, not named by a file specification, or longer than what the
+    /// page's image work has left), or whose `/FFilter` chain unpacks past the work left (brief
+    /// S1-263 P2-2): gs reads no external file, so it draws the page without the image.
     /// `text` is the note ("external stream file <reason>"); `was` is the error before the
     /// decision ([`Error::NotReady`] of the file, [`Error::Limit`] of the decode), which a caller
     /// that does not skip the image takes ([`Error::undrawn`]). Raised by every open, the masks'
-    /// included: the render skips only the own data of an image XObject.
+    /// included: the render leaves the image out on every route (S1-309-P2).
     External { text: String, was: Box<Error> },
     /// A shape the standard forbids, which no reader draws (brief S1-263 P6-6): a `/Mask` stream
     /// whose `/BitsPerComponent` is not 1 ([`mask_bits_text`]). `text` is the render's note,
@@ -203,16 +203,16 @@ pub struct Notes {
     /// G drawn, as gs draws it: the rows are delivered as gs draws them and the image is drawn
     /// without a refusal (the warning `pdf.gs_repair`). Two sorts, by [`DrawnNote::was`]: a kind
     /// measured on synthetics that stands alone (brief S1-96 P2, `was` is `None`; a reader that
-    /// does not draw as gs calls [`Notes::undrawn`] first), and DCT data without EOI drawn whole
-    /// (a measured gs repair kind is drawn as gs; brief S1-102, K10; `was` is the entry of
-    /// `not_ready` it stands for, which stays there for a caller that does not draw the kind).
+    /// does not draw as gs calls [`Notes::undrawn`] first), and DCT data that end early, drawn as
+    /// decoded (brief S1-309-P2; `was` is the entry of `not_ready` it stands for, which stays
+    /// there for a caller that does not draw the kind).
     pub drawn: Vec<DrawnNote>,
 }
 
-/// A kind of [`Notes::drawn`]: `text` is the `pdf.gs_repair` text. `was`: `None` for a kind of
-/// every image route that stands alone (brief S1-96 P2); `Some` the entry of [`Notes::not_ready`]
-/// the kind stands for (brief S1-102, K10), only for the own data of an image XObject; a caller
-/// that draws it so drops `was`.
+/// A kind of [`Notes::drawn`], of every image route: `text` is the `pdf.gs_repair` text. `was`:
+/// `None` for a kind that stands alone (brief S1-96 P2); `Some` the entry of [`Notes::not_ready`]
+/// the kind stands for (DCT data that end early, brief S1-309-P2): a caller that draws the image
+/// passes over that entry.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct DrawnNote {
     pub text: String,
@@ -246,7 +246,7 @@ impl Notes {
     }
     /// The notes before the S1-96 P2 decision: the kinds of `drawn` that stand alone moved into
     /// `repairs` (the counterpart of [`Error::undrawn`]), so a short image stays damaged for a
-    /// reader that does not draw as gs. A kind that stands for a `not_ready` entry (S1-102, K10)
+    /// reader that does not draw as gs. A kind that stands for a `not_ready` entry (S1-309-P2)
     /// stays: its entry is still in `not_ready`.
     pub fn undrawn(mut self) -> Notes {
         for note in std::mem::take(&mut self.drawn) {

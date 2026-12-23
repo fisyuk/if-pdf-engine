@@ -1,7 +1,8 @@
 //! Averaging of the k × ppi raster of an RGB or grey device (brief S1-71 P2b, item 2; R7
 //! `design.md`): in the device space, by the grid and shift of the preview ([`crate::shift`]:
 //! output row i takes raster rows k·i + d … k·i + d + k − 1, d = H_k − k·H; there is no shift
-//! horizontally, the excess columns on the right are dropped).
+//! horizontally, the excess columns on the right are dropped). With `render.resolution` the raster
+//! is k times that resolution on each axis.
 //!
 //! - A subpixel outside the raster is white (255) with alpha 0: the space is additive, paper is not
 //!   0, as with plates.

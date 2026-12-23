@@ -39,6 +39,51 @@ struct Kept {
     ops_left: u64,
 }
 
+/// What a check that has run its questions passes on to a later check of the same document,
+/// limits and target (brief S1-304 P2, D1): the parses by place, their bytes and what is left of
+/// the decompression budget. The function steps left are not in it: only a document of the stop
+/// variant spends them.
+#[derive(Clone)]
+pub struct TintState {
+    functions: BTreeMap<(ObjId, Vec<Step>), Parsed>,
+    memory: usize,
+    work: Work,
+}
+
+impl TintState {
+    /// An estimate of the bytes the state holds: the functions by their own estimate, the places
+    /// and the table.
+    pub fn bytes(&self) -> u64 {
+        let step = |step: &Step| match step {
+            Step::Key(key) => key.len() + 16,
+            Step::Index(_) => 0,
+        };
+        let row = std::mem::size_of::<((ObjId, Vec<Step>), Parsed)>();
+        let places = (self.functions.keys())
+            .map(|(_, path)| {
+                row + path.capacity() * std::mem::size_of::<Step>()
+                    + path.iter().map(step).sum::<usize>()
+            })
+            .sum::<usize>();
+        self.memory.saturating_add(places) as u64
+    }
+}
+
+/// The state of a live check of [`tint_check_from`].
+pub struct TintHandle(Arc<Mutex<Kept>>);
+
+impl TintHandle {
+    /// A copy of the check's state now; `None` when its lock is poisoned.
+    pub fn state(&self) -> Option<TintState> {
+        let kept = self.0.lock().ok()?;
+        Some(TintState {
+            functions: kept.functions.clone(),
+            memory: kept.memory,
+            work: kept.work,
+        })
+    }
+}
+
 /// The parse of a tint function: the function, a function that does not parse (the clause of
 /// its type, ISO 32000-2 7.10), or over a limit.
 #[derive(Clone)]
@@ -65,9 +110,26 @@ pub fn tint_check(limits: Limits, target: TintTarget) -> TintCheck {
 /// alternate space's components name 8.6.6.4. A function over a limit, or whose inputs do not fit
 /// the space: no fault (the converter decides).
 pub fn tint_check_faults(limits: Limits, target: TintTarget) -> TintCheck {
-    let kept = Arc::new(Mutex::new(Kept::new(&limits)));
+    tint_check_from(limits, target, None).0
+}
+
+/// [`tint_check_faults`] that starts from `state`, the state another check of the same document,
+/// limits and target left (brief S1-304 P2, D1), with the function steps of its own `limits`;
+/// `None`: afresh. The handle copies the check's state out.
+pub fn tint_check_from(
+    limits: Limits,
+    target: TintTarget,
+    state: Option<TintState>,
+) -> (TintCheck, TintHandle) {
+    let mut start = Kept::new(&limits);
+    if let Some(state) = state {
+        start.functions = state.functions;
+        start.memory = state.memory;
+        start.work = state.work;
+    }
+    let kept = Arc::new(Mutex::new(start));
     let shared = Arc::clone(&kept);
-    fewer_check(&kept, limits, target).with_fault(move |doc, space| {
+    let check = fewer_check(&kept, limits, target).with_fault(move |doc, space| {
         let (tint, alternate) = match space {
             ColorSpace::Separation {
                 tint, alternate, ..
@@ -92,7 +154,8 @@ pub fn tint_check_faults(limits: Limits, target: TintTarget) -> TintCheck {
             }
             Parsed::Sound(_) | Parsed::Over => None,
         }
-    })
+    });
+    (check, TintHandle(kept))
 }
 
 /// The S1-184 question over the cache `kept`.

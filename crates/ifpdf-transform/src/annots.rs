@@ -1,18 +1,40 @@
 //! The annotations step of `run` (brief S1-57 P3, R1–R2): the operation
 //! [`ifpdf_content::edit::annots`] is prepared on the source `&Document` earlier than the other
-//! steps, and is written last in the same transaction and without `/LastModified`: the date for all
-//! steps is set by one `touch_contents` ([`touch`]). By meaning annotations come first (a stamped
-//! appearance is page content), by writing last: `commit` rereads from the transaction everything
-//! it edits, except the `/Annots` of pages — it writes that per `prepare` (S1-57 design, 'Junction
-//! with S1-52 and S1-47', item 1).
+//! steps and written without `/LastModified`: the date for all steps is set by one `touch_contents`
+//! ([`touch`]). By meaning annotations come first (a stamped appearance is page content). Where a
+//! later step must see what they write (S1-308 P2, D5: [`first`]) they are written first, in a
+//! transaction of their own, and the others are prepared on the changed document; else last in the
+//! one transaction: `commit` rereads from it everything it edits, except the `/Annots` of pages —
+//! it writes that per `prepare` (S1-57 design, 'Junction with S1-52 and S1-47', item 1).
 use ifpdf_content::edit::Rewritten;
 use ifpdf_content::edit::annots::{self, Annotations, Report};
 use ifpdf_model::{Document, EditOptions, PageEdit};
 
 use crate::error::Error;
+use crate::plan::Plan;
 
 /// The prepared annotations step.
 pub(crate) struct Step(annots::Prepared);
+
+/// The annotations step before the write of the other steps.
+pub(crate) enum Stage {
+    /// To be written last in their transaction.
+    Planned(Step),
+    /// Written already, without the date: the outcome for [`touch`].
+    Written(Report),
+}
+
+/// Whether the annotations are written before the other steps are prepared (S1-308 P2, D5):
+/// flattening rewrites `/Annots` and makes a raster of the page; colours, black and inks convert
+/// page content, and a drawing of the engine's own, unlike an appearance of the document, is
+/// content only once written. The order shows for `inks` in no drawing of today: they hold Device
+/// colours, and that step changes Separation and DeviceN.
+pub(crate) fn first(plan: &Plan, step: &Step) -> bool {
+    !step.0.is_empty()
+        && (plan.flatten.is_some()
+            || (step.0.draws()
+                && (plan.colors.is_some() || plan.black.is_some() || plan.inks.is_some())))
+}
 
 /// The glyph gauge of the annotations step (brief S1-179 P2, D10): flattening lays out the text of
 /// own appearances with the sink it makes for the document being read
@@ -41,12 +63,7 @@ pub(crate) fn prepare(
 }
 
 impl Step {
-    /// Nothing to change: the combination with flattening is not checked (brief S1-59 P3, R4 (5)).
-    pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    /// A write in the `run` transaction, the last one; the pages for the date are in
+    /// A write in a `run` transaction; the pages for the date are in
     /// [`Report::pages`].
     pub(crate) fn commit(self, edit: &mut PageEdit<'_>) -> Result<Report, ifpdf_model::Error> {
         self.0.commit_untouched(edit)

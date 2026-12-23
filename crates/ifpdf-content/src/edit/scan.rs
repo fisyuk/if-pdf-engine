@@ -5,7 +5,7 @@
 use ifpdf_cos::lexer::{Lexer, TokenKind, whitespace};
 use ifpdf_model::{Category, Dict, Name, Object};
 
-use crate::content::{Content, InlineEnd, inline_end, past_ei};
+use crate::content::{Content, EndSearch, Row, inline_end, length_key};
 use crate::events::Span;
 
 /// A resource operand name and the place of its operator (from the first operand to the end of the
@@ -133,6 +133,8 @@ struct Pass<'c> {
     limits: &'c ifpdf_model::Limits,
     space: &'c dyn Fn(&Object) -> Option<usize>,
     scan: Scan,
+    /// The searches for the end of the inline images of `content`.
+    ends: EndSearch,
     operands: Vec<Object>,
     first: Option<usize>,
     /// The operator recording mode ([`records`]): a record is handed out at once, without a vector
@@ -155,6 +157,7 @@ pub(crate) fn scan_content(
         limits,
         space,
         scan: Scan::default(),
+        ends: EndSearch::default(),
         operands: Vec::new(),
         first: None,
         records: None,
@@ -181,6 +184,7 @@ pub(crate) fn records<'c>(
         limits,
         space,
         scan: Scan::default(),
+        ends: EndSearch::default(),
         operands: Vec::new(),
         first: None,
         records: Some(visit),
@@ -203,6 +207,7 @@ pub(crate) fn lexemes(
         limits,
         space,
         scan: Scan::default(),
+        ends: EndSearch::default(),
         operands: Vec::new(),
         first: None,
         records: None,
@@ -502,40 +507,41 @@ impl Pass<'_> {
             }
             None => None,
         };
-        let end = inline_end(bytes, data_start, expected);
-        // Rule I (`content::past_ei`): the interpreter's end for an unfiltered inline image read
-        // past its first `EI`, so no image byte is read as an operator.
-        let length_key = parsed
-            .as_ref()
-            .is_some_and(|dict| inline_get(dict, b"L", b"Length").is_some());
-        let read_past = past_ei(self.content, bi, data_start, expected, end, length_key);
-        match end {
-            InlineEnd::Found { next, .. } | InlineEnd::Mismatch { next, .. } => {
-                let next = read_past.unwrap_or(next);
-                if let Some(visit) = &mut self.records {
-                    let record = OpRecord {
-                        name: b"BI".to_vec(),
-                        operands: Vec::new(),
-                        span: self.content.span(bi, next),
-                        inline: Some(Inline {
-                            dict: parsed,
-                            tail: bytes
-                                .get(id_token.span.start..next)
-                                .unwrap_or_default()
-                                .to_vec(),
-                        }),
-                    };
-                    if !visit(record) {
-                        self.stopped = true;
-                    }
-                }
-                Some(next)
-            }
-            InlineEnd::Missing => {
-                self.scan.broken = true;
-                None
+        // The interpreter's end, so no image byte is read as an operator.
+        let end = inline_end(
+            self.content,
+            &mut self.ends,
+            bi,
+            data_start,
+            expected,
+            parsed.as_ref().and_then(length_key),
+            true,
+        );
+        // An operator glued to `EI` runs after the image but stands in its span: an edit of the
+        // image would lose it.
+        if matches!(end.row, Row::Missing | Row::Glued { .. }) {
+            self.scan.broken = true;
+            return None;
+        }
+        let next = end.next;
+        if let Some(visit) = &mut self.records {
+            let record = OpRecord {
+                name: b"BI".to_vec(),
+                operands: Vec::new(),
+                span: self.content.span(bi, next),
+                inline: Some(Inline {
+                    dict: parsed,
+                    tail: bytes
+                        .get(id_token.span.start..next)
+                        .unwrap_or_default()
+                        .to_vec(),
+                }),
+            };
+            if !visit(record) {
+                self.stopped = true;
             }
         }
+        Some(next)
     }
 }
 

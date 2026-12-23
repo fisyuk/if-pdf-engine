@@ -765,6 +765,18 @@ fn keyed_image(seed: u64) -> Vec<u8> {
     )
 }
 
+/// An image of [`flate_image`]'s size over a `/DeviceN` space of the page's spot `/Spot`, its tint
+/// function object 8.
+fn spot_image(seed: u64) -> Vec<u8> {
+    let mut lcg = Lcg(seed);
+    let data: Vec<u8> = (0..50 * 60).map(|_| lcg.below(256) as u8).collect();
+    stream(
+        "/Type /XObject /Subtype /Image /Width 50 /Height 60 /ColorSpace [/DeviceN [/Spot] \
+         /DeviceCMYK 8 0 R] /BitsPerComponent 8 /Filter /FlateDecode",
+        &zlib(&data),
+    )
+}
+
 /// A 200 × 300 page with the images `/A` (object 5) and `/B` (object 6).
 fn image_doc(content: &str, a: &[u8], b: &[u8]) -> ifpdf_model::Document {
     let mut pdf = Pdf::new("0 0 200 300", content);
@@ -1550,6 +1562,12 @@ fn composed_doc(cm: &str, state: &str, group: &str, b: &[u8]) -> ifpdf_model::Do
 /// left out, a frame other than the hull of the marking pieces, the work charged at another row,
 /// the first event left unset where a paint marks, hidden samples given an entry, and a command
 /// over the uncut area instead of the held one.
+///
+/// T3 of S1-307 P1: `/B` smaller than its samples (pieces of a pixel, samples without one), a
+/// colour-keyed `/B` (gaps in a row) and a `/B` of a spot, `Portrait`. One thread marks them span
+/// by span, the bands join the pieces of a device row. Catches a replay that marks
+/// another ink than the row's. A wrong channel count stays unseen: the walk then marks piece by
+/// piece, and the plates are equal.
 #[test]
 fn image_rows_composed_as_one_band() {
     let b = flate_image(60, 8702);
@@ -1601,6 +1619,17 @@ fn image_rows_composed_as_one_band() {
     let skew = "104 60 -90 156 95 30";
     let mut sixteen = base.clone();
     sixteen.bits = ifpdf_render::Bits::Sixteen;
+    let small = "40 0 0 50 60 100";
+    for (name, cm, b, options) in [
+        ("small", small, &b, &base),
+        ("small sixteen", small, &b, &sixteen),
+        ("keyed", portrait, &keyed_image(8702), &base),
+        ("spot", portrait, &spot_image(8702), &base),
+    ] {
+        let doc = composed_doc(cm, "/ca 0.6", "", b);
+        let (refused, _) = same_in_bands(&doc, options, name);
+        assert!(!refused, "{name}: refused");
+    }
     let masked = "/SMask << /S /Luminosity /G 7 0 R >>";
     for (placed, cm) in [("portrait", portrait), ("skew", skew)] {
         let (refused, full) = same_in_bands(

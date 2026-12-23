@@ -495,6 +495,12 @@ impl Document {
         self.store.set_external_files(external_files);
     }
 
+    /// Whether no external file is read ([`ExternalFiles::Off`], or no source file).
+    #[doc(hidden)]
+    pub fn external_files_off(&self) -> bool {
+        (self.store.file()).is_none_or(ifpdf_cos::File::external_files_off)
+    }
+
     /// The external file of a stream dictionary without reading its data, as
     /// [`ifpdf_cos::File::external_file`]: `None` for a stream with no file specification in
     /// `/F`, else the path or the text "<path>: <reason>"; `budget` is what the reading call has

@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 
 use common::*;
 use ifpdf_render::{
-    Bits, KeptDocument, KeptStats, Media, Options, Plane, Plates, Process, Profiles, Samples,
-    Window,
+    Bits, ColorKind, KeptDocument, KeptStats, Media, Options, Plane, Plates, Process, Profiles,
+    Samples, Window,
 };
 
 /// W1: the refusals of a window — out of range, and with `page_space`, a fixed or fitted canvas,
@@ -912,15 +912,9 @@ fn check_family_in(name: &str, names: &[&str]) {
             );
         }
         check_rough(&format!("{name} {}", config.name), rough);
-        // S1-291: the prepared page keeps no page end (a closed page's colour end), so no window
-        // jumps (brief S1-233 P2) or is rendered again.
+        // No window is rendered again.
         let stats = kept.stats();
-        assert_eq!(
-            (stats.units_jumped, stats.redone),
-            (0, 0),
-            "{name} {}: {stats:?}",
-            config.name
-        );
+        assert_eq!(stats.redone, 0, "{name} {}: {stats:?}", config.name);
         // A window at another level is not served by the prepared page of this one.
         if config.name != "C4"
             && let Some(window) = first
@@ -1512,6 +1506,43 @@ fn cull_overprint_image() {
         &[0],
     ));
     check_crop("image", &pdf, ROWS_WINDOW, &Options::new(PPI));
+    // S1-304 P1: the served window passes the image in a run, which sets `op_seen` too.
+    let windows = (SERVED_WINDOW, ROWS_WINDOW);
+    let stats = check_served_pair("image", &pdf, &Options::new(PPI), windows);
+    assert_eq!(stats.units_skipped, 1, "{stats:?}");
+}
+
+/// S1-304 P1 (D3): `op_seen` in the served window need not be that of the put. The put culls the
+/// image by its box, which sets `op_seen`; the served window meets the box, and the image's clip,
+/// two paths that do not meet, is empty there, so it sets nothing. `path`: the first overprinted
+/// fill outside is not passed on the word of the put, it is drawn as in the fresh render and sets
+/// `op_seen`; the second is passed. `image`: an image recorded after the put had `op_seen` sets it
+/// where it is passed too. Both times the `CompatibleOverprint` fill inside is painted.
+#[test]
+fn op_seen_of_the_served_window() {
+    let resources = "/ExtGState << /O << /op true >> /F << /op false >> \
+                     /C << /BM /CompatibleOverprint >> >> /XObject << /Im 6 0 R >>";
+    let empty = "q 108 57 12 12 re W n 10 0 m 140 4 l 70 108 l h W n 5 0 0 8 110 59 cm /Im Do Q";
+    let put = Window {
+        x: 150,
+        y: 100,
+        width: 50,
+        height: 50,
+    };
+    for (name, far) in [
+        ("path", "80 83 9 5 re f 60 83 9 5 re f"),
+        ("image", "q 40 0 0 20 10 85 cm /Im Do Q"),
+    ] {
+        let group = format!("/O gs 0 1 0 0 k {empty} {far} /F gs {CO_FILL}");
+        let mut pdf = group_page(MEDIA, "/G Do", &group, resources);
+        pdf.objects.push(stream(
+            "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray \
+             /BitsPerComponent 8",
+            &[0],
+        ));
+        let stats = check_served_pair(name, &pdf, &Options::new(PPI), (put, ROWS_WINDOW));
+        assert_eq!(stats.units_skipped, 1, "{name}: {stats:?}");
+    }
 }
 
 /// The page of T1 (S1-207 P1): `content` over a fill inside the window, `objects` from 5.
@@ -2389,15 +2420,13 @@ fn row_extent_serves() {
     // (2) A half window paints the show whole, yet its rows are on record: no hit across them.
     let stats = case("half", 24, &[(0, 0, 200, 80), (0, 80, 200, 50)]);
     assert_eq!(stats.page_hits, 0, "{stats:?}");
-    // (3) The put's record, uncut, stays beside the one of a window that culls the show. S1-276
-    // D4: no prepared page, so no jump; the third window's held area does not hold the first's,
-    // so no hit.
+    // (3) The put's record, uncut, stays beside the one of a window that culls the show; the third
+    // window's held area does not hold the first's, so no hit.
     let stats = case(
-        "jumped",
+        "culled",
         24,
         &[(0, 50, 200, 50), (0, 100, 200, 50), (0, 55, 200, 50)],
     );
-    assert_eq!(stats.units_jumped, 0, "{stats:?}");
     assert_eq!(stats.page_hits, 0, "{stats:?}");
     // (4) The em rule: a show under 32 rows is painted whole and cuts no record. S1-276 D4: the
     // window right of one that crosses it (page rows about 76 to 88) does not hold its held area,
@@ -2503,10 +2532,10 @@ fn first_code_served() {
     );
 }
 
-/// S1-233 P3 (T2): TrueType bytecode leaves the page font-closed only where no program leaves
-/// anything for a later load (`Library::remembered` of `ifpdf-freetype`). Glyph A is shown in the
-/// put's rows alone, B in the served window, so on a closed page the served call jumps A. In each open
-/// case but `over the cap` B's drawing depends on A having been loaded: jumped, the plates differ.
+/// S1-233 P3 (T2): what TrueType bytecode leaves for a later load (`Library::remembered` of
+/// `ifpdf-freetype`). Glyph A is shown in the put's rows alone, B in the served window. In each case
+/// but `the zone read` and `over the cap` B's drawing depends on A having been loaded: without that
+/// load the plates differ.
 #[test]
 fn bytecode_remembered() {
     // Glyph programs, along y: the four points of the wide bar up by the twilight point 1 (`READ`)
@@ -2542,18 +2571,12 @@ fn bytecode_remembered() {
         ..programs
     };
     let cases = [
-        ("the zone read", true, 24, glyphs(READ, READ)),
-        ("the zone moved", false, 24, glyphs(MOVE, READ)),
-        (
-            "the zone moved, then an error",
-            false,
-            24,
-            glyphs(MOVE_FAIL, READ),
-        ),
+        ("the zone read", 24, glyphs(READ, READ)),
+        ("the zone moved", 24, glyphs(MOVE, READ)),
+        ("the zone moved, then an error", 24, glyphs(MOVE_FAIL, READ)),
         // FreeType cuts the zone to twice the points and the CVT entries.
         (
             "over the cap",
-            false,
             24,
             bombfonts::Programs {
                 entries: 200,
@@ -2561,10 +2584,9 @@ fn bytecode_remembered() {
                 ..glyphs(READ, READ)
             },
         ),
-        ("the scan mode", false, 24, glyphs(SCAN, &[])),
+        ("the scan mode", 24, glyphs(SCAN, &[])),
         (
             "the graphics state",
-            false,
             24,
             bombfonts::Programs {
                 cvt: CONTROL,
@@ -2573,7 +2595,6 @@ fn bytecode_remembered() {
         ),
         (
             "a function of the CVT program",
-            false,
             30,
             bombfonts::Programs {
                 cvt: &define,
@@ -2582,7 +2603,6 @@ fn bytecode_remembered() {
         ),
         (
             "a function of the font program",
-            false,
             30,
             bombfonts::Programs {
                 font: &define,
@@ -2590,7 +2610,7 @@ fn bytecode_remembered() {
             },
         ),
     ];
-    for (name, closed, size, programs) in cases {
+    for (name, size, programs) in cases {
         let mut pdf = Pdf::new(
             MEDIA,
             &format!(
@@ -2598,9 +2618,7 @@ fn bytecode_remembered() {
             ),
         );
         (pdf.resources, pdf.objects) = program_objects(5, &bombfonts::programmed(programs));
-        // S1-276 D4: no prepared page, so no jump; the cull holds to pixels.
-        let stats = check_served_pair(name, &pdf, &Options::new(PPI), (PUT_ROWS, ROWS_WINDOW));
-        assert_eq!(stats.units_jumped, 0, "{name} ({closed}): {stats:?}");
+        check_served_pair(name, &pdf, &Options::new(PPI), (PUT_ROWS, ROWS_WINDOW));
     }
 }
 
@@ -2644,28 +2662,25 @@ fn type1_font((program, [a, b, c]): (Vec<u8>, [usize; 3])) -> ShownFont {
 
 /// [`bytecode_remembered`] for what charstrings leave with a face: the generator of the CFF operator
 /// `random`, and the `BuildCharArray` of a Multiple Master Type 1 font. In `the array set` B's
-/// height depends on A having been loaded. In `random` it no longer does (brief S1-239): the count
-/// alone keeps the page open.
+/// height depends on A having been loaded. In `random` it no longer does (brief S1-239).
 #[test]
 fn charstrings_remembered() {
     let array = |elements, sets| type1_font(bombfonts::array_type1(elements, sets));
     let cases = [
-        ("no random", true, cff_font(false)),
-        ("random", false, cff_font(true)),
-        ("the array read", true, array(4, false)),
-        ("the array set", false, array(4, true)),
-        ("the array over the cap", false, array(300, false)),
+        ("no random", cff_font(false)),
+        ("random", cff_font(true)),
+        ("the array read", array(4, false)),
+        ("the array set", array(4, true)),
+        ("the array over the cap", array(300, false)),
     ];
-    for (name, closed, ([a, b], font, objects)) in cases {
+    for (name, ([a, b], font, objects)) in cases {
         let mut pdf = Pdf::new(
             MEDIA,
             &format!("0 0 0 1 k BT /F1 24 Tf 10 87 Td {a} Tj ET BT /F1 24 Tf 10 42 Td {b} Tj ET"),
         );
         pdf.resources = format!("/Font << /F1 {font} >>");
         pdf.objects = objects;
-        // S1-276 D4: no prepared page, so no jump; the cull holds to pixels.
-        let stats = check_served_pair(name, &pdf, &Options::new(PPI), (PUT_ROWS, ROWS_WINDOW));
-        assert_eq!(stats.units_jumped, 0, "{name} ({closed}): {stats:?}");
+        check_served_pair(name, &pdf, &Options::new(PPI), (PUT_ROWS, ROWS_WINDOW));
     }
 }
 
@@ -3911,8 +3926,8 @@ const NEED_PUT: Window = Window {
 /// compositor (as [`strip_page`]'s), outside both windows (page rows 117 to 144). S1-276: the
 /// window culls it (D1), so it leaves the served window's least memory limit `L` that of the page
 /// without it; after the put at the default limit (memory is not in the page key), the served
-/// window at `L − 1` is refused as its fresh render is, and at `L` both pass, equal, served by no
-/// prepared page (D4).
+/// window at `L − 1` is refused as its fresh render is, before the replay, and at `L` both pass,
+/// equal, the fill passed without a visit (S1-304 P1).
 #[test]
 fn need_skip() {
     let zigzag: String = (0..8000)
@@ -3940,13 +3955,13 @@ fn need_skip() {
         });
         assert_eq!(served, fresh, "at {limit} (least {least})");
         assert_eq!(fresh.contains("what: \"memory\""), limit < least, "{fresh}");
-        // S1-291: the prepared page serves the window that is not refused; it keeps no outside
-        // answer: no skip, jump or redo.
-        let counts = |k: &KeptStats| (k.prepared_hits, k.units_skipped, k.units_jumped, k.redone);
-        let (hits, skipped, jumped, redone) = counts(&before);
+        // S1-291: the prepared page serves the window that is not refused; no redo.
+        let counts = |k: &KeptStats| (k.prepared_hits, k.units_skipped, k.redone);
+        let (hits, skipped, redone) = counts(&before);
+        let passed = u64::from(limit >= least);
         assert_eq!(
             counts(&after),
-            (hits + u64::from(limit >= least), skipped, jumped, redone),
+            (hits + passed, skipped + passed, redone),
             "{after:?}"
         );
     }
@@ -3956,8 +3971,8 @@ fn need_skip() {
 /// windows (page rows 121 to 145) whose first glyph needs the most memory and whose last the least:
 /// the paint's need on record is the first one's. The served window is small: its planes take less
 /// room than a glyph's walk. At `L − 1` the served window is refused as its
-/// fresh render is, and at `L` they are equal, the show's unit jumped. S1-276 D0, D4: the window
-/// culls the show, so `L` is the page's without it, and nothing is jumped or redone.
+/// fresh render is, and at `L` they are equal. S1-276 D0: the window culls the show, so `L` is the
+/// page's without it, and nothing is redone.
 #[test]
 fn text_need_skip() {
     let served_at = Window {
@@ -4012,12 +4027,8 @@ fn text_need_skip() {
             memory < limit,
             "{fresh}"
         );
-        // S1-276 D4: a window render puts no prepared page: no jump, no redo.
-        assert_eq!(
-            (after.units_jumped, after.redone),
-            (before.units_jumped, before.redone),
-            "{after:?}"
-        );
+        // No redo: the cull decides before the memory.
+        assert_eq!(after.redone, before.redone, "{after:?}");
     }
 }
 
@@ -4153,8 +4164,8 @@ fn images_under_a_mask_beside_the_window() {
 /// `1 j`, `10 w` and strokes a horizontal line under `/SA true`; a fill outside the window; then
 /// a stroke without its own `w`, `j`, whose first segment touches the first line along its length,
 /// and a fill follow inside the window. The stroke recognizer's memory of the first line, marked
-/// by the fill, moves that segment (`Spent::gradient_after`). The served window, the first two
-/// units jumped, equals its fresh render: the state after a jumped run is the fresh one.
+/// by the fill, moves that segment (`Spent::gradient_after`). The served window equals its fresh
+/// render: the state after the fill, passed without a visit (S1-304 P1), is the fresh one.
 #[test]
 fn jumped_state_restore() {
     let mut pdf = Pdf::new(
@@ -4167,8 +4178,7 @@ fn jumped_state_restore() {
     let doc = Arc::new(open(&pdf.bytes()));
     let (fresh, served, before, after) = put_then_serve(&doc, NEED_PUT, ROWS_WINDOW, |_| {});
     assert_eq!(served, fresh);
-    // S1-276 D4: a window render puts no prepared page, so none serves this one.
-    assert_eq!(after.units_jumped, before.units_jumped, "{after:?}");
+    assert!(after.units_skipped > before.units_skipped, "{after:?}");
 }
 
 /// The squares of T-cells: the top-left corners in pixels at 1000 ppi. The first four are 4 pt
@@ -4243,22 +4253,21 @@ fn cells_serve() {
         let served = measured(&doc, &options);
         let after = kept.stats();
         assert_eq!(served, fresh, "{window:?}");
-        // S1-291: the put's prepared page serves this one.
+        // S1-291: the put's prepared page serves this one; S1-304 P1: without a visit of every
+        // unit outside.
         assert_eq!(after.prepared_hits, before.prepared_hits + 1, "{after:?}");
-        assert_eq!(after.units_jumped, before.units_jumped, "{after:?}");
+        assert!(after.units_skipped > before.units_skipped, "{after:?}");
         assert_eq!(after.redone, 0, "{after:?}");
     }
 }
 
-/// The diff review of S1-233 P2, finding 2: a run of 250 jumped units (fills, strokes of 2 and
-/// 4 pt and `B`) between two units of a served window of 8 × 8 pixels, units 1 to 250 of the page:
-/// its effect is read from the tree of `prepared::Closed`, blocks 1 to 6 of 32 units, two nodes
-/// from either end. The run's last stroke (unit 200, in its last whole block) touches the next
-/// stroke of the window along its length under `/SA true` and only fills follow it, so the
-/// recognizer's memory after the run is that stroke's (as T-restore). The served window equals its
-/// fresh render field by field; so it does at its least work limit `L` and at `L − 1`, the put
-/// under the same limit (the work is in the page key): there the gate of the last run, the fills
-/// after the window's stroke, fails, and the call is rendered again.
+/// The diff review of S1-233 P2, finding 2: a long run of units outside (fills, strokes of 2 and
+/// 4 pt and `B`) between two units of a served window of 8 × 8 pixels, units 1 to 250 of the page,
+/// passed without a visit where the record holds their facts (S1-304 P1). The last stroke outside
+/// (unit 200) touches the next stroke of the window along its length under `/SA true` and only
+/// fills follow it, so the recognizer's memory after the run is that stroke's (as T-restore). The
+/// served window equals its fresh render field by field; so it does at its least work limit `L`
+/// and at `L − 1`, the put under the same limit (the work is in the page key).
 #[test]
 fn jumped_blocks() {
     let grid: String = (1..=250)
@@ -4301,8 +4310,7 @@ fn jumped_blocks() {
     };
     let (fresh, served, before, after) = put_then_serve(&doc, NEED_PUT, window, |_| {});
     assert_eq!(served, fresh);
-    // S1-276 D4: a window render puts no prepared page, so none serves this one.
-    assert_eq!(after.units_jumped, before.units_jumped, "{after:?}");
+    assert!(after.units_skipped > before.units_skipped, "{after:?}");
     assert_eq!(after.redone, before.redone, "{after:?}");
     let least = least_limit(&doc, window, |options, work| options.limits.work = work);
     for limit in [least - 1, least] {
@@ -4312,6 +4320,7 @@ fn jumped_blocks() {
         assert_eq!(served, fresh, "at {limit} (least {least})");
         // S1-291: the put's prepared page serves this one.
         assert_eq!(after.prepared_hits, before.prepared_hits + 1, "{after:?}");
+        assert!(after.units_skipped > before.units_skipped, "{after:?}");
         assert_eq!(after.redone, before.redone, "at {limit}: {after:?}");
     }
 }
@@ -4345,12 +4354,8 @@ fn far_unit_served() {
     let [least] = cpu_time::least(cpu_time::ROUNDS, |_| {
         let kept = KeptDocument::new(doc.clone(), u64::MAX);
         measured(&doc, &options(512, Some(&kept)));
-        let before = kept.stats();
         let (spent, served) = cpu_time::spent(|| measured(&doc, &options(0, Some(&kept))));
-        let after = kept.stats();
         assert_eq!(served, fresh);
-        // S1-276 D4: no prepared page under a window, so no jump; the cull skips the far fill.
-        assert_eq!(after.units_jumped, before.units_jumped, "{after:?}");
         spent
     });
     assert!(least.as_secs_f64() < 0.1, "{least:?}");
@@ -4358,9 +4363,8 @@ fn far_unit_served() {
 
 /// R-I4's test (brief S1-233 P1, step 2): an image drawn by `Do` outside the served window
 /// (its operator sets the device's intent at `Do`, class (1) of S), then a fill outside the window
-/// whose unit opens with the `Q` that clears it, then a fill inside. The skipped unit's operators
-/// give the device their effects on S: the debug check after the unit compares them with the
-/// put's, and the served window equals its fresh render.
+/// whose span opens with the `Q` that clears it, then a fill inside. S1-304 P1: the image and the
+/// fill outside are passed without a visit, and the served window equals its fresh render.
 #[test]
 fn skipped_operators_restore() {
     let mut pdf = Pdf::new(
@@ -4377,8 +4381,75 @@ fn skipped_operators_restore() {
     let doc = Arc::new(open(&pdf.bytes()));
     let (fresh, served, before, after) = put_then_serve(&doc, NEED_PUT, ROWS_WINDOW, |_| {});
     assert_eq!(served, fresh);
-    // S1-276 D4: a window render puts no prepared page, so none serves this one.
-    assert_eq!(after.units_skipped, before.units_skipped, "{after:?}");
+    assert_eq!(after.units_skipped, before.units_skipped + 2, "{after:?}");
+}
+
+/// The put window of the tests of S1-304 P1's runs: page rows 0 to 119, columns 0 to 119.
+const RUNS_PUT: Window = Window {
+    x: 0,
+    y: 0,
+    width: 120,
+    height: 120,
+};
+
+/// S1-304 P1 (D2, D3): what a run passed without a visit leaves for the paint inside
+/// [`ROWS_WINDOW`] after it; each served window equals its fresh render. The fill outside is `FAR`,
+/// the one inside `NEAR`.
+///
+/// - `erases`: a stroke with square caps between the two strokes of [`jumped_state_restore`]: the
+///   recognizer forgets the first one at it, passed or drawn;
+/// - `depth`: the run goes one `Q` under the level where the mask was used and two `q` up again:
+///   the mask is lost at the least depth, not at the one after the run (the note of the standard);
+/// - `registered`: the first `cs` of a Separation registers its colourant and makes the page's
+///   gray a link, also where the put has registered it by an image the served window culls;
+/// - `index`: the exact number of `sc` in an Indexed space, which a later paint reads.
+#[test]
+fn runs_keep_state() {
+    const FAR: &str = "20 84 60 15 re f";
+    const NEAR: &str = "20 45 60 15 re f";
+    let mut erases = Pdf::new(
+        MEDIA,
+        "/G gs /Perceptual ri 1 j 10 w 0 0 1 0 K 20 81.432 m 100 81.432 l S \
+         1 J 20 98 m 100 98 l S 0 J 0 0.5 0 0 k 20 96 60 8 re f \
+         0.5 0 0 0 K 20 71.532 m 100 71.532 l 60 45 l S 0 0.5 0.5 0 k 30 40 60 15 re f",
+    );
+    erases.resources = "/ExtGState << /G << /SA true >> >>".into();
+    let mut depth = mask_page(
+        &format!("0 0.6 0.2 0 k /M gs q {NEAR} Q q q /N gs {FAR} Q 0.5 0 0 0 k {NEAR} Q"),
+        "0.4 g 0 0 144 108 re f",
+        "0",
+    );
+    depth.resources =
+        (depth.resources).replacen("/ExtGState <<", "/ExtGState << /N << /SMask /None >>", 1);
+    let mut registered = Pdf::new(
+        MEDIA,
+        &format!("/Perceptual ri q 40 0 0 20 10 82 cm /Im Do Q /S cs 0.5 scn {FAR} 0.5 g {NEAR}"),
+    );
+    let separation = "[/Separation /Spot /DeviceGray \
+                      << /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0.2] /N 1 >>]";
+    registered.resources = format!("/ColorSpace << /S {separation} >> /XObject << /Im 5 0 R >>");
+    registered.objects = vec![stream(
+        &format!(
+            "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace {separation} \
+             /BitsPerComponent 8"
+        ),
+        &[90],
+    )];
+    let mut index = Pdf::new(MEDIA, &format!("/IC cs 2.4999999 sc {FAR} {NEAR}"));
+    index.resources = "/ColorSpace << /IC [/Indexed /DeviceCMYK 3 \
+                       <00000000 00FF0000 FF000000 0000FF00>] >>"
+        .into();
+    let mut gray = Options::new(PPI);
+    gray.color_gs = gray.color_gs.with(ColorKind::Gray);
+    for (name, pdf, options) in [
+        ("erases", erases, Options::new(PPI)),
+        ("depth", depth, Options::new(PPI)),
+        ("registered", registered, gray),
+        ("index", index, Options::new(PPI)),
+    ] {
+        let stats = check_served_pair(name, &pdf, &options, (RUNS_PUT, ROWS_WINDOW));
+        assert!(stats.units_skipped > 0, "{name}: {stats:?}");
+    }
 }
 
 /// Brief S1-233 P3A: a page of `media`, its content `content` with the image `/Im` drawn over the
@@ -4752,6 +4823,48 @@ fn shadings_served() {
             );
         }
     }
+}
+
+/// T4 of brief S1-309 P1: a pattern fill by a mesh whose `/Indexed` table is short, inside the put
+/// window and outside the served one: that window's draw is answered from the kept record of the
+/// shading and still tells the fill's repair, as its fresh render does.
+#[test]
+fn short_table_repair_served() {
+    let pdf = shading_page(
+        "0 1 0 0 k 4 4 20 10 re f /Pattern cs /P0 scn 10 60 60 40 re f",
+        "/Pattern << /P0 << /PatternType 2 /Shading 5 0 R >> >>",
+        vec![stream(
+            "/ShadingType 4 /ColorSpace [/Indexed /DeviceCMYK 2 <FF00000000FF>] \
+             /BitsPerCoordinate 8 /BitsPerComponent 8 /BitsPerFlag 8 /Decode [10 70 60 100 0 255]",
+            &[0, 0, 0, 0, 0, 255, 0, 1, 0, 120, 255, 2],
+        )],
+    );
+    let top = Window {
+        x: 0,
+        y: 0,
+        width: 200,
+        height: 72,
+    };
+    let stats = check_served_pair(
+        "short table",
+        &pdf,
+        &Options::new(PPI),
+        (top, SHADES_BOTTOM),
+    );
+    assert_eq!(stats.shadings, 1, "{stats:?}");
+    // The served call equals this one in every field.
+    let doc = open(&pdf.bytes());
+    let page = doc.page(1).expect("page 1").expect("page");
+    let mut options = Options::new(PPI);
+    options.window = Some(SHADES_BOTTOM);
+    let fresh = ifpdf_render::render(&doc, &page, &options).expect("the window");
+    let told: Vec<_> = fresh
+        .repaired
+        .list
+        .iter()
+        .map(|r| (r.reason, r.code))
+        .collect();
+    assert_eq!(told, [("shading", "pdf.gs_repair")]);
 }
 
 /// An image XObject of `w` x `h` samples of `bits` bits in `space`, with the keys `extra`.
@@ -5782,4 +5895,181 @@ fn exact_tint_image_cut() {
             panic!("{label}: plates differ: {diff}");
         }
     }
+}
+
+/// S1-304 P1 (D5): the records of what is left out are those of the served window. Broken images
+/// far from [`ROWS_WINDOW`] and in it, put by a window that meets both and by one that meets only
+/// the far one; an image and a form of the content left out by the walk itself, before a run, after
+/// the last paint and on a page of no paint; a broken image in a cell no tile of which lies in the
+/// fill, which only the put's walk runs. The served page tells what a fresh render of the window
+/// tells.
+#[test]
+fn omitted_of_a_prepared_page() {
+    let options = Options::new(PPI);
+    let image = || {
+        stream(
+            "/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray \
+             /BitsPerComponent 8 /Filter /DCTDecode",
+            b"\xff\xd8\xff\xd9",
+        )
+    };
+    let far = "q 20 0 0 10 10 90 cm /Far Do Q";
+    let near = "q 20 0 0 10 10 45 cm /Near Do Q";
+    let fills = "0 0 1 0 k 60 90 10 10 re f 60 45 10 10 re f";
+    let page = |content: &str| {
+        let mut pdf = Pdf::new(MEDIA, content);
+        pdf.resources = "/XObject << /Far 5 0 R /Near 6 0 R /None 9 0 R >> \
+                         /Pattern << /P 7 0 R >>"
+            .into();
+        pdf.objects = vec![
+            image(),
+            image(),
+            stream(
+                "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 5 5] \
+                 /XStep 200 /YStep 200 /Resources << /XObject << /Near 6 0 R >> >>",
+                b"q 5 0 0 5 0 0 cm /Near Do Q",
+            ),
+        ];
+        pdf
+    };
+    let top = Window {
+        x: 0,
+        y: 0,
+        width: 200,
+        height: 40,
+    };
+    let objects = |doc: &ifpdf_model::Document, window: Window| {
+        let mut cut = options.clone();
+        cut.window = Some(window);
+        let (told, _) = outcome(doc, &cut, false);
+        [5, 6].map(|num| told.contains(&format!("num: {num},")))
+    };
+    let both = page(&format!("{far} {near} {fills}"));
+    let doc = Arc::new(open(&both.bytes()));
+    // The windows meet what the rows say they meet.
+    assert_eq!(objects(&doc, RUNS_PUT), [true, true]);
+    assert_eq!(objects(&doc, top), [true, false]);
+    assert_eq!(objects(&doc, ROWS_WINDOW), [false, true]);
+    for (name, content, put) in [
+        ("both", format!("{far} {near} {fills}"), RUNS_PUT),
+        ("far put", format!("{far} {near} {fills}"), top),
+        (
+            "walk",
+            format!("{fills} /None Do {far} {fills} /None Do"),
+            RUNS_PUT,
+        ),
+        ("no paint", "/None Do /None Do".into(), RUNS_PUT),
+    ] {
+        check_served_pair(name, &page(&content), &options, (put, ROWS_WINDOW));
+    }
+    // The cell's image is read for its records alone. Only they are compared: the note and the
+    // image work of such a run stay the put's.
+    let cell = page(&format!("{fills} /Pattern cs /P scn 60 45 20 20 re f"));
+    let doc = Arc::new(open(&cell.bytes()));
+    let kept = KeptDocument::new(doc.clone(), u64::MAX);
+    let told = |window: Window, kept: Option<&KeptDocument>| {
+        let mut cut = options.clone();
+        cut.window = Some(window);
+        cut.kept = kept.cloned();
+        let page = doc.page(1).expect("page 1").expect("page");
+        let rendered = ifpdf_render::render(&doc, &page, &cut).expect("render");
+        format!("{:?}", rendered.omitted)
+    };
+    let fresh = told(ROWS_WINDOW, None);
+    assert!(fresh.contains("Omitted {"), "{fresh}");
+    told(RUNS_PUT, Some(&kept));
+    assert_eq!(told(ROWS_WINDOW, Some(&kept)), fresh, "cell");
+    assert_eq!(kept.stats().prepared_hits, 1);
+}
+
+/// S1-304 P1 (D5): the place of a soft mask left out is that of the operator before its scope,
+/// also one the recorder passes to the device without its state: the put, a render of a prepared
+/// page and a render without a store say the same.
+#[test]
+fn mask_left_after_a_quiet_operator() {
+    let mut pdf = mask_page(
+        "0 0 1 0 k 10 80 40 20 re f /M gs 2 w 1 J 20 40 60 20 re f",
+        "0.4 g 0 0 144 108 re f",
+        "0",
+    );
+    pdf.objects = vec![stream(
+        &format!("/Type /XObject /Subtype /Form /BBox [{MEDIA}]"),
+        b"0.4 g 0 0 144 108 re f",
+    )];
+    let doc = Arc::new(open(&pdf.bytes()));
+    let options = Options::new(PPI);
+    let mut put = options.clone();
+    put.window = Some(RUNS_PUT);
+    let (fresh, _) = outcome(&doc, &put, false);
+    put.kept = Some(KeptDocument::new(doc.clone(), u64::MAX));
+    let (stored, _) = outcome(&doc, &put, false);
+    assert_eq!(stored, fresh, "the put");
+    check_served_pair("mask", &pdf, &options, (RUNS_PUT, ROWS_WINDOW));
+}
+
+/// T4 of brief S1-304 P2: four strips of one level at once through one store, none of them made
+/// before, then the strips moved by 37 rows, which no page record of the first round holds: each
+/// output equals its fresh render, and each strip of the second round is a replay of the level's
+/// one prepared page.
+#[test]
+fn strips_of_one_new_level_at_once() {
+    let mut pdf = Pdf::new(
+        "0 0 72 72",
+        "/P cs 0.2 0.4 0.6 0.1 scn 0 0 36 36 re f q 36 0 0 36 36 36 cm /Im Do Q \
+         /S cs 0.7 scn 40 4 20 20 re f",
+    );
+    pdf.resources = "/ColorSpace << /P [/ICCBased 5 0 R] /S [/Separation /Varnish /DeviceCMYK \
+                     << /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 1 0 0] /N 1 >>] >> \
+                     /XObject << /Im 6 0 R >>"
+        .into();
+    let samples: Vec<u8> = (0..64u8).map(|i| i.wrapping_mul(37)).collect();
+    pdf.objects = vec![
+        stream("/N 4", PSO),
+        stream(
+            "/Type /XObject /Subtype /Image /Width 4 /Height 4 /ColorSpace [/ICCBased 5 0 R] \
+             /BitsPerComponent 8",
+            &samples,
+        ),
+    ];
+    let doc = Arc::new(open(&pdf.bytes()));
+    let kept = KeptDocument::new(doc.clone(), u64::MAX);
+    let (side, strip) = (300u32, 75u32);
+    let mut hits = Vec::new();
+    for moved in [0, 37] {
+        let options: Vec<Options> = (0..4)
+            .map(|k| {
+                let y = k * strip + moved;
+                let mut options = Options::new(300);
+                options.window = Some(Window {
+                    x: 0,
+                    y: y as i32,
+                    width: side,
+                    height: strip.min(side - y),
+                });
+                options
+            })
+            .collect();
+        let fresh: Vec<_> = (options.iter())
+            .map(|options| outcome(&doc, options, false))
+            .collect();
+        let gate = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for (options, fresh) in options.iter().zip(&fresh) {
+                let (doc, kept, gate) = (&doc, &kept, &gate);
+                scope.spawn(move || {
+                    let mut options = options.clone();
+                    options.kept = Some(kept.clone());
+                    gate.wait();
+                    let (told, plates) = outcome(doc, &options, false);
+                    let window = options.window;
+                    assert_eq!(told, fresh.0, "{window:?}");
+                    if let Some(diff) = first_difference(&plates, &fresh.1) {
+                        panic!("{window:?}: {diff}");
+                    }
+                });
+            }
+        });
+        hits.push(kept.stats().prepared_hits);
+    }
+    assert_eq!(hits[1] - hits[0], 4, "{:?}", kept.stats());
 }

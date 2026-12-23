@@ -55,6 +55,7 @@ const FORM_LOOP: &str = "form loop: repeated Do skipped";
 const ANNOT_ZERO: &str =
     "annotation /Rect of zero width or height: the appearance drawn without scaling";
 const DCT_FAILED: &str = "image: DCT: stream did not decompress";
+const DCT_ENDS_EARLY: &str = "image: DCT: data ends without EOI (JWRN_JPEG_EOF): drawn as decoded";
 const EXPONENT: &str = "number in exponent form: read as its value";
 const XXX_DRAWN: &str = "image: filter /XXXDecode: the image is not drawn";
 
@@ -602,7 +603,7 @@ fn told(name: &str) -> Vec<Told> {
             let unit = Some([30.0, 50.0, 70.0, 90.0]);
             vec![(Image, "resource_kind", unit, "/Im1 Do", "/Im1 Do")]
         }
-        "dctg_noeoi" => {
+        "dctg_noeoi" | "dctg_trunc" | "mask_dct_trunc" | "smask_dct_trunc" | "matte_dct_trunc" => {
             let unit = Some([30.0, 50.0, 70.0, 90.0]);
             vec![(Image, "image_data", unit, "/Im1 Do", "/Im1 Do")]
         }
@@ -613,7 +614,9 @@ fn told(name: &str) -> Vec<Told> {
         "g8_half" | "smask_half" => {
             vec![(Image, "image_data", E1_UNIT, "/Im Do", "/Im Do"); 2]
         }
-        "inl_half_resume" => vec![(InlineImage, "image_data", E1_UNIT, "BI", "BI")],
+        "inl_half_resume" | "inl_longer" | "inl_half_l" => {
+            vec![(InlineImage, "image_data", E1_UNIT, "BI", "BI")]
+        }
         // The missing rows, and the bytes past `EI`.
         "inl_half_eos" => vec![(InlineImage, "image_data", E1_UNIT, "BI", "BI"); 2],
         "d1_tt_trunc" => vec![
@@ -624,7 +627,14 @@ fn told(name: &str) -> Vec<Told> {
             (Text, "font", None, "<002B0044> Tj", "<002B0044> Tj"),
             (Text, "font", None, "<0050> Tj", "<0050> Tj"),
         ],
-        "mesh_flag" => vec![(Shading, "shading", LOW, "/S sh", "/S sh")],
+        "mesh_flag" | "mesh_decode_odd" | "mesh_decode_no_t" | "mesh_short_table" => {
+            vec![(Shading, "shading", LOW, "/S sh", "/S sh")]
+        }
+        "cut_r2g1" => {
+            let whole = Some([0.0, 0.0, 100.0, 100.0]);
+            vec![(Shading, "shading", whole, "/S sh", "/S sh")]
+        }
+        "fill_short_table" => vec![(Fill, "shading", LOW, "f", "f")],
         "annot_zero_w" => {
             let rect = Some([20.0, 20.0, 20.0, 60.0]);
             vec![(Annotation, "annotation", rect, "", "")]
@@ -633,7 +643,18 @@ fn told(name: &str) -> Vec<Told> {
     }
 }
 
-/// The records of the row `name` against [`told`]; each carries the text of a note of the page.
+/// The code of every record of the row `name`, where the reading decides it and not the note alone:
+/// a broken value the page keeps drawing under the stop variant is `pdf.content` (S1-309 P1).
+fn told_code(name: &str) -> Option<&'static str> {
+    match name {
+        "mesh_decode_odd" | "mesh_decode_no_t" => Some("pdf.content"),
+        "mesh_short_table" | "fill_short_table" | "cut_r2g1" => Some("pdf.gs_repair"),
+        _ => None,
+    }
+}
+
+/// The records of the row `name` against [`told`] and [`told_code`]; each carries the text of a
+/// note of the page.
 fn check_told(name: &str, pdf: &Pdf, rendered: &Rendered) {
     let set = &rendered.repaired;
     let want = told(name);
@@ -648,6 +669,8 @@ fn check_told(name: &str, pdf: &Pdf, rendered: &Rendered) {
     };
     for (record, (kind, reason, bounds, paint, cause)) in set.list.iter().zip(want) {
         assert_eq!((record.kind, record.reason), (kind, reason), "{name}");
+        let code = told_code(name).unwrap_or(record.code);
+        assert_eq!(record.code, code, "{name}: {record:#?}");
         let sides = record.bounds.map(|b| [b.left, b.bottom, b.right, b.top]);
         assert_eq!(sides, bounds, "{name}: {record:#?}");
         assert!(
@@ -879,6 +902,29 @@ fn twin_rows() -> Vec<(&'static str, Pdf, Pdf, Vec<String>)> {
         ),
         Vec::new(),
     ));
+    // S1-309-P2: an unfiltered inline image whose `EI` is not at its W·H bytes. 6 bytes too many are
+    // skipped as data (§8.9.7); an `/L` that holds ends short data: the whole rows of its 54 bytes
+    // are painted, those below are not, and the content after `EI` is drawn. gs fills them from the
+    // bytes past `EI` (measure `i_short_l36`).
+    let inline = |place: &str, size: &str, data: &[u8], tail: &str| {
+        let head = format!("q {place} cm BI /W 12 {size} /CS /G /BPC 8 ");
+        let body = [head.as_bytes(), data, b"\nEI Q"].concat();
+        e1_page(None, vec![], "", &body, tail)
+    };
+    let id = |data: &[u8]| [&b"ID "[..], data].concat();
+    let (unit, full) = ("48 0 0 24 4 4", e1_pattern(0));
+    rows.push((
+        "inl_longer",
+        inline(unit, "/H 6", &id(&[&full[..], b"abcdef"].concat()), ""),
+        inline(unit, "/H 6", &id(&full), ""),
+        vec!["inline image without a filter: 6 bytes after its W·H bytes skipped".into()],
+    ));
+    rows.push((
+        "inl_half_l",
+        inline(unit, "/H 6 /L 54", &id(&e1_half()), E1_SENTINEL),
+        inline("48 0 0 16 4 12", "/H 4", &id(&full[..48]), E1_SENTINEL),
+        vec![E1_ROWS.into()],
+    ));
     // K3: a form cycle through another form (`form_cycle`); the twin without the repeated `Do`.
     let cycle = |repeat: &str| {
         page(
@@ -1076,14 +1122,48 @@ fn twin_rows() -> Vec<(&'static str, Pdf, Pdf, Vec<String>)> {
         back(),
         vec![DCT_FAILED.into()],
     ));
-    // K10: DCT data without EOI (`dctg_noeoi`); gs draws it as the whole JPEG (`dctg_ok`).
+    // DCT data that end early are drawn as decoded (S1-309-P2, decision 1): without EOI
+    // (`dctg_noeoi`; gs draws it as the whole JPEG, `dctg_ok`), and with the scan cut
+    // (`dctg_trunc`), also as a stencil `/Mask`, an `/SMask` and an `/SMask` with `/Matte` (shapes
+    // of measures `ends` and `mask`). The twin has the same data closed by EOI.
     let full = bytes(&GRAY_JPEG);
+    let cut = full[..GRAY_SCAN + 250].to_vec();
+    let closed = [&cut[..], b"\xff\xd9"].concat();
+    let ends_early = || vec![DCT_ENDS_EARLY.into()];
     rows.push((
         "dctg_noeoi",
         gray32(&full[..full.len() - 2]),
         gray32(&full),
-        vec!["image: DCT: data ends without EOI: drawn whole".into()],
+        ends_early(),
     ));
+    rows.push(("dctg_trunc", gray32(&cut), gray32(&closed), ends_early()));
+    let ramp: Vec<u8> = (0..32 * 32).map(|i| (i % 32 * 8) as u8).collect();
+    let image32 = "/Type /XObject /Subtype /Image /Height 32";
+    let gray32_dict = "/Width 32 /ColorSpace /DeviceGray /BitsPerComponent 8";
+    for (name, key, mask) in [
+        (
+            "mask_dct_trunc",
+            "/Mask",
+            "/Width 256 /ImageMask true /BitsPerComponent 1".to_string(),
+        ),
+        ("smask_dct_trunc", "/SMask", gray32_dict.to_string()),
+        (
+            "matte_dct_trunc",
+            "/SMask",
+            format!("{gray32_dict} /Matte [0]"),
+        ),
+    ] {
+        let masked = |data: &[u8]| {
+            with_image(
+                &format!("{BACK} {PLACE}"),
+                vec![
+                    stream(&format!("{image32} {gray32_dict} {key} 6 0 R"), &ramp),
+                    stream(&format!("{image32} {mask} /Filter /DCTDecode"), data),
+                ],
+            )
+        };
+        rows.push((name, masked(&cut), masked(&closed), ends_early()));
+    }
     // S1-112 P1, T5 (`w_only_lit` of measure `s1112_hexmodel`): the bad hexadecimal
     // string is no operand, its rest is read on and its `>` ignored; the page is drawn as the
     // twin without the broken tokens, the two notes in `repairs`.
@@ -1204,7 +1284,172 @@ fn twin_rows() -> Vec<(&'static str, Pdf, Pdf, Vec<String>)> {
     rows.extend(short_table_rows());
     rows.extend(unread_rows());
     rows.extend(told_rows());
+    rows.extend(shading_rows());
     rows
+}
+
+/// A type 4 mesh of one triangle over [10 40] × [10 40]: 8 bits, coordinates by `/Decode [0 100 0
+/// 100 …]`, one colour value per vertex; `keys` is the colour space, the rest of `/Decode` is
+/// `colours`.
+fn triangle(keys: &str, colours: &str, values: [u8; 3]) -> Vec<u8> {
+    let [a, b, c] = values;
+    stream(
+        &format!(
+            "/ShadingType 4 {keys} /BitsPerCoordinate 8 /BitsPerComponent 8 /BitsPerFlag 8 \
+             /Decode [0 100 0 100 {colours}]"
+        ),
+        &[0, 0, 0, a, 0, 255, 0, b, 0, 0, 255, c],
+    )
+}
+
+/// T1 of brief S1-309 P1: broken shadings drawn by the measured reading (`p1`, `p1b`) against the
+/// page that spells the reading out, each with its record ([`told`], [`told_code`]). A mesh
+/// `/Decode` of an odd length and one without the pair of `t` against the array filled with 0; the
+/// function is cyan at 0, so a shading left out is not its twin. A short `/Indexed` table against
+/// the padded one, at `sh` and in a pattern fill, whose record is the fill's. A lattice with one
+/// vertex of its last row (`cut_r2g1` of the measure `p1b`) against its whole rows and the cell up
+/// to the vertex above the first missing one (`cut_r2g1_st`).
+fn shading_rows() -> Vec<(&'static str, Pdf, Pdf, Vec<String>)> {
+    let sh = |shading: Vec<u8>| {
+        page(
+            "10 10 30 30 re W n /S sh",
+            "/Shading << /S 5 0 R >>",
+            vec![shading],
+        )
+    };
+    let gray = |colours: &str| sh(triangle("/ColorSpace /DeviceGray", colours, [64, 128, 192]));
+    let function = |colours: &str| {
+        let keys = "/ColorSpace /DeviceCMYK /Function << /FunctionType 2 /Domain [0 1] \
+                    /C0 [1 0 0 0] /C1 [0 1 0 0] /N 1 >>";
+        sh(triangle(keys, colours, [64, 128, 192]))
+    };
+    // The colours of the vertices: an entry the table holds, one cut inside, one it has not.
+    let indexed = |table: &str| {
+        let keys = format!("/ColorSpace [/Indexed /DeviceCMYK 2 <{table}>]");
+        triangle(&keys, "0 255", [0, 1, 2])
+    };
+    let fill = |shading: Vec<u8>| {
+        page(
+            "/Pattern cs /P scn 10 10 30 30 re f",
+            "/Pattern << /P << /PatternType 2 /Shading 5 0 R >> >>",
+            vec![shading],
+        )
+    };
+    let lattice = |rows: &[&[(usize, usize)]]| {
+        // Vertex `i` of row `r`: its place, 16 bits each, and its colour, 8 bits each.
+        let vertex = |&(r, i): &(usize, usize)| {
+            let x = [[8, 40, 70], [20, 52, 92], [6, 46, 80]][r][i];
+            let y = [6, 28, 50][r];
+            let level = |percent: usize| (percent * 255 / 100) as u8;
+            let place = [x, y].map(|v: u32| ((v * 65535 / 100) as u16).to_be_bytes());
+            let mut bytes = place.concat();
+            bytes.extend([
+                level(15 + 17 * r),
+                level(20 + 20 * i),
+                level(90 - 20 * r),
+                0,
+            ]);
+            bytes
+        };
+        let data: Vec<u8> = rows
+            .iter()
+            .flat_map(|row| row.iter())
+            .flat_map(vertex)
+            .collect();
+        let keys = format!(
+            "/ShadingType 5 /ColorSpace /DeviceCMYK /BitsPerCoordinate 16 /BitsPerComponent 8 \
+             /VerticesPerRow {} /Decode [0 100 0 100 0 1 0 1 0 1 0 1]",
+            rows[0].len()
+        );
+        stream(&keys, &data)
+    };
+    let whole = [[(0, 0), (0, 1), (0, 2)], [(1, 0), (1, 1), (1, 2)]];
+    let cut = lattice(&[&whole[0], &whole[1], &[(2, 0)]]);
+    let ends = lattice(&[&whole[1][..2], &[(2, 0), (1, 1)]]);
+    let (short, padded) = ("FF00000000FF", "FF00000000FF000000000000");
+    let table = || vec![format!("shading: {SHORT_TABLE}")];
+    vec![
+        (
+            "mesh_short_table",
+            sh(indexed(short)),
+            sh(indexed(padded)),
+            table(),
+        ),
+        (
+            "fill_short_table",
+            fill(indexed(short)),
+            fill(indexed(padded)),
+            table(),
+        ),
+        (
+            "cut_r2g1",
+            page("/S sh", "/Shading << /S 5 0 R >>", vec![cut]),
+            page(
+                "/S sh /S2 sh",
+                "/Shading << /S 5 0 R /S2 6 0 R >>",
+                vec![lattice(&[&whole[0], &whole[1]]), ends],
+            ),
+            vec!["shading: type 5: an incomplete lattice row".into()],
+        ),
+        ("mesh_decode_odd", gray("0.4"), gray("0.4 0"), Vec::new()),
+        (
+            "mesh_decode_no_t",
+            function(""),
+            function("0 0"),
+            Vec::new(),
+        ),
+    ]
+}
+
+/// T3 of brief S1-309 P1: a broken value of a shading's dictionary read by its rule is a repair of
+/// each object drawn with it. Five `sh`, the first two with the same defect, which the page notes
+/// once: five records in the content's order. No raster shows it: the picture is the reading's.
+#[test]
+fn dictionary_values_of_shadings_are_repairs_of_each_object() {
+    const FUNCTION: &str = "/Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >>";
+    let rows: [(&str, &str, &str); 5] = [
+        (
+            "/S1 sh",
+            "/ShadingType 2 /Coords [0 0 100 0] /BBox [0 0 50 100 7]",
+            "/BBox",
+        ),
+        (
+            "/S2 sh",
+            "/ShadingType 2 /Coords [0 0 0 100] /BBox [50 0 100 100 7]",
+            "/BBox",
+        ),
+        (
+            "/S3 sh",
+            "/ShadingType 3 /Coords [50 50 0 50 50 40] /Domain [0 1 0 1]",
+            "/Domain",
+        ),
+        (
+            "/S4 sh",
+            "/ShadingType 2 /Coords [0 0 100 0] /Extend [true]",
+            "/Extend",
+        ),
+        ("/S5 sh", "/ShadingType 2 /Coords [10 20 90]", "/Coords"),
+    ];
+    let content = rows.map(|(paint, ..)| paint).join(" ");
+    let shadings = rows
+        .iter()
+        .map(|(_, keys, _)| format!("<< {keys} /ColorSpace /DeviceGray {FUNCTION} >>").into_bytes())
+        .collect();
+    let pdf = page(
+        &content,
+        "/Shading << /S1 5 0 R /S2 6 0 R /S3 7 0 R /S4 8 0 R /S5 9 0 R >>",
+        shadings,
+    );
+    let rendered = run(&pdf, false).expect("drawn");
+    assert!(rendered.repairs.is_empty(), "{:?}", rendered.repairs);
+    let got: Vec<_> = (rendered.repaired.list.iter())
+        .map(|r| (r.kind, r.reason, r.code, r.offset, r.text.split(' ').next()))
+        .collect();
+    let want = rows.map(|(paint, _, key)| {
+        let at = content.find(paint);
+        (Painted::Shading, "shading", "pdf.content", at, Some(key))
+    });
+    assert_eq!(got, want, "{:#?}", rendered.repaired);
 }
 
 /// The D1 note of brief S1-168 for the font `/FooSans`.
@@ -1445,7 +1690,7 @@ fn gray32(data: &[u8]) -> Pdf {
 /// `Do` on its own form; of S1-102: K9 on an `/ImageMask true` image XObject. Since S1-263 P5
 /// (coordinator ruling on the step 4 stop) each is drawn in the normal reading with its note
 /// (the object skipped or left out), and under the stop variant keeps its `render.not_ready`
-/// naming the kind; the two `R7+` kinds are left out in every reading. The image of
+/// naming the kind; the `R7+` kind is left out in every reading. The image of
 /// `flate_reserved_smask` is left out with its record; the content after the bad inline image of
 /// `inline_after_png` stays drawn with a `pdf.by_standard` note naming 8.9.7. Then two forms with a
 /// filter outside the six names of K6: a `/BrotliDecode` form still `pdf.unsupported`, and a
@@ -1487,8 +1732,6 @@ fn narrowings_refuse_only_under_stop() {
         b" EI Q 0 0 0 1 k 60 10 30 30 re f",
     ]
     .concat();
-    // `dctg_trunc`: the scan data cut.
-    let full = bytes(&GRAY_JPEG);
     let mask_loop = page(
         "q /SM gs 0 0 0 1 k 10 10 50 50 re f Q",
         "/ExtGState << /SM 5 0 R >>",
@@ -1520,9 +1763,8 @@ fn narrowings_refuse_only_under_stop() {
             ),
         ],
     );
-    // S1-148 D7 (`sh_cs` with a shading at `sh`): the fill is drawn, the shading in the same
-    // short `/Indexed` keeps refusing. Catches a page-wide switch, or the shading path taking a
-    // mark.
+    // S1-148 D7 (`sh_cs` with a shading at `sh`): the fill and, since S1-309 P1, the shading in the
+    // same short `/Indexed` are drawn, each with its note, and the stop variant refuses for them.
     let short_sh = page(
         "/CS0 cs 1 sc 10 10 30 30 re f /Sh0 sh",
         "/ColorSpace << /CS0 [/Indexed /DeviceCMYK 1 <FF000000>] >> /Shading << /Sh0 5 0 R >>",
@@ -1532,7 +1774,7 @@ fn narrowings_refuse_only_under_stop() {
             b"\x00\x00\x00\x00\x00\x64\x00\x01\x00\x00\x64\x01",
         )],
     );
-    let cases: [(&str, Pdf, &str); 10] = [
+    let cases: [(&str, Pdf, &str); 9] = [
         (
             "re",
             page("/A 10 10 10 re f", "", Vec::new()),
@@ -1542,11 +1784,6 @@ fn narrowings_refuse_only_under_stop() {
             "brotli",
             image("/Filter /BrotliDecode", b"\x10\x80\xc0\xff"),
             "filter /BrotliDecode",
-        ),
-        (
-            "dctg_trunc",
-            gray32(&full[..GRAY_SCAN + 250]),
-            "DCT: data truncated (JWRN_JPEG_EOF)",
         ),
         ("inline_after_png", inline_png, DCT_FAILED),
         ("dct_soi_smask", soi_smask, DCT_FAILED),
@@ -1558,14 +1795,9 @@ fn narrowings_refuse_only_under_stop() {
     ];
     let mut failed = Vec::new();
     for (name, pdf, kind) in cases {
-        // The `R7+` kinds (P5-5: `brotli` `unmodelled`, `dctg_trunc` `image_data`): left out in
-        // every reading, the note drawn; gs does not stop on them either (`gsrep`: exit 0 under
-        // `-dPDFSTOPONERROR`).
-        let r7 = match name {
-            "brotli" => Some("render.unmodelled"),
-            "dctg_trunc" => Some("pdf.gs_repair"),
-            _ => None,
-        };
+        // The `R7+` kind (P5-5: `brotli`, `unmodelled`): left out in every reading, the note
+        // drawn; gs does not stop on it either (`gsrep`: exit 0 under `-dPDFSTOPONERROR`).
+        let r7 = (name == "brotli").then_some("render.unmodelled");
         if let Some(code) = r7 {
             for (reading, result) in [("normal", run(&pdf, false)), ("stop", run_stop(&pdf))] {
                 match result {
@@ -1889,68 +2121,37 @@ fn short_image_data_draws_as_gs() {
     }
 }
 
-/// T4 (brief S1-96 P2). The narrowings of short image data: an unfiltered inline image whose first
-/// `EI` comes 6 bytes after its W·H bytes ("longer"), the short inline image of `inl_half_resume`
-/// with `/L 54` (PDF 2.0, not measured), a JBIG2 image XObject whose `/Height` (12) is above its
-/// output (8 rows; JBIG2 and JPX output not measured). Since S1-263 P5 (coordinator ruling on the
-/// step 4 stop) each is drawn in the normal reading with its `pdf.gs_repair` note, and under the
-/// stop variant keeps its `render.not_ready` naming the kind. Catches a kind still failing the
-/// page by default, or the stop variant's refusal lost.
+/// T4 (brief S1-96 P2). The narrowing of short image data that is left: a JBIG2 image XObject whose
+/// `/Height` (12) is above its output (8 rows; JBIG2 and JPX output not measured). Since S1-263 P5
+/// (coordinator ruling on the step 4 stop) it is drawn in the normal reading with its
+/// `pdf.gs_repair` note, and under the stop variant keeps its `render.not_ready` naming the kind.
+/// Catches the kind still failing the page by default, or the stop variant's refusal lost.
 #[test]
-fn short_image_narrowings_refuse_only_under_stop() {
-    let resume = [&b"\nEI"[..], &[b' '; 15], b" Q"].concat();
-    let longer = e1_inline(&[&e1_pattern(0)[..], b"abcdef"].concat(), b"\nEI Q");
-    let with_l = [
-        &b"q 48 0 0 24 4 4 cm BI /W 12 /H 6 /CS /G /BPC 8 /L 54 ID "[..],
-        &e1_half(),
-        &resume,
-    ]
-    .concat();
+fn short_image_narrowing_refuses_only_under_stop() {
     let jbig2 = std::fs::read(
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../ifpdf-image/tests/fixtures/K22.jb2"),
     )
     .expect("the JBIG2 fixture K22 (32 × 8, no globals)");
-    let cases: [(&str, Pdf, &str); 3] = [
-        (
-            "inl_longer",
-            e1_page(None, vec![], "", &longer, ""),
-            "length of the data of an inline image without a filter is not W·H",
-        ),
-        (
-            "inl_half_l",
-            e1_page(None, vec![], "", &with_l, E1_SENTINEL),
-            "length of the data of an inline image without a filter is not W·H",
-        ),
-        (
-            "jbig2_short",
-            e1_page(
-                Some(stream(
-                    "/Type /XObject /Subtype /Image /Width 32 /Height 12 /ColorSpace /DeviceGray \
-                     /BitsPerComponent 1 /Filter /JBIG2Decode",
-                    &jbig2,
-                )),
-                vec![],
-                "",
-                b"",
-                "",
-            ),
-            "data is less than W·H: rows 8 of 12",
-        ),
-    ];
-    let mut failed = Vec::new();
-    for (name, pdf, kind) in cases {
-        if let Err(e) = drawn_unless_stop(
-            name,
-            run(&pdf, false),
-            run_stop(&pdf),
-            "pdf.gs_repair",
-            kind,
-        ) {
-            failed.push(e);
-        }
-    }
-    assert!(failed.is_empty(), "{failed:#?}");
+    let pdf = e1_page(
+        Some(stream(
+            "/Type /XObject /Subtype /Image /Width 32 /Height 12 /ColorSpace /DeviceGray \
+             /BitsPerComponent 1 /Filter /JBIG2Decode",
+            &jbig2,
+        )),
+        vec![],
+        "",
+        b"",
+        "",
+    );
+    drawn_unless_stop(
+        "jbig2_short",
+        run(&pdf, false),
+        run_stop(&pdf),
+        "pdf.gs_repair",
+        "data is less than W·H: rows 8 of 12",
+    )
+    .unwrap();
 }
 
 /// The tint function of `tint_*` (measure `s1172_main`, brief S1-172): one input, four outputs, and

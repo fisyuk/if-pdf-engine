@@ -45,7 +45,8 @@ pub(crate) struct Plan {
 pub(crate) fn prepare(doc: &Document, flatten: &Flatten, limits: &Limits) -> Result<Plan, Error> {
     let count =
         u32::try_from(doc.page_count()).map_err(|_| Error::new(INPUT, "pages exceed u32"))?;
-    let mut detector = Detector::new(doc, limits)?;
+    let render = flatten.annotations == Annotations::Render;
+    let mut detector = Detector::new(doc, limits, render)?;
     let mut detections = Vec::with_capacity(doc.page_count());
     let mut flat = Vec::new();
     for number in 0..count {
@@ -81,13 +82,12 @@ pub(crate) fn prepare(doc: &Document, flatten: &Flatten, limits: &Limits) -> Res
         error.pages = drawn;
         return Err(error);
     }
-    let render = flatten.annotations == Annotations::Render;
     // P4, D7: at `Render` a painted widget leaves with its field and a painted popup leaves the
     // `/Popup` of its staying parent; decided and refused before rendering (T12).
-    let (unlink, widgets) = if render {
+    let (unlink, widgets, viewed) = if render {
         unlink_rendered(doc, &flat, &detections)?
     } else {
-        (None, 0)
+        (None, 0, 0)
     };
 
     let mut plan = Plan::default();
@@ -122,11 +122,11 @@ pub(crate) fn prepare(doc: &Document, flatten: &Flatten, limits: &Limits) -> Res
             }));
         plan.unlink = Some(unlink);
     }
-    if widgets > 0 && need_appearances(doc)? {
+    if viewed > 0 && need_appearances(doc)? {
         plan.report.warnings.push(Warning {
             code: NEED_APPEARANCES,
             text: format!(
-                "/NeedAppearances true: {widgets} widgets painted into the raster as their \
+                "/NeedAppearances true: {viewed} widgets painted into the raster as their \
                  appearance streams are, not built from /V (ISO 32000-2 table 224: the key is \
                  deprecated in PDF 2.0)"
             ),
@@ -349,15 +349,17 @@ fn rendered_list(report: &mut Report, number: u32, cause: Cause) -> Option<&mut 
 
 /// D7: annotations painted into the raster of flattened pages at `Render` (causes
 /// `Rendered`, `RenderedPopup`) leave the document with their links
-/// ([`content_annots::unlink`]); and the number of widgets painted. An `unlink` refusal is
+/// ([`content_annots::unlink`]); and the number of widgets painted, and of those among them painted
+/// from an appearance stream. An `unlink` refusal is
 /// `flatten.not_ready` on the page of the first pair with the refused object.
 fn unlink_rendered(
     doc: &Document,
     flat: &[(u32, bool)],
     detections: &[Detection],
-) -> Result<(Option<Unlink>, usize), Error> {
+) -> Result<(Option<Unlink>, usize, usize), Error> {
     let mut gone = Vec::new();
     let mut widgets = 0usize;
+    let mut viewed = 0usize;
     for (number, _) in flat {
         let page = page_of(doc, *number)?;
         let annots = page
@@ -372,7 +374,10 @@ fn unlink_rendered(
                 continue;
             };
             match cause {
-                Cause::Rendered if annotation.subtype.as_bytes() == b"Widget" => widgets += 1,
+                Cause::Rendered if annotation.subtype.as_bytes() == b"Widget" => {
+                    widgets += 1;
+                    viewed += usize::from(annotation.appearance.is_some());
+                }
                 Cause::Rendered | Cause::RenderedPopup(_) => {}
                 Cause::Transparent | Cause::PopupOf(_) => continue,
             }
@@ -393,7 +398,7 @@ fn unlink_rendered(
         }
         error
     })?;
-    Ok(((!unlink.is_empty()).then_some(unlink), widgets))
+    Ok(((!unlink.is_empty()).then_some(unlink), widgets, viewed))
 }
 
 /// `/AcroForm /NeedAppearances` is true (a reference resolved one level).

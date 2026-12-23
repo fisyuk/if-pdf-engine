@@ -59,7 +59,7 @@ warning texts say. A viewer keys its own texts on the id.
 | `font_missing` | The non-embedded font is missing from the environment. |
 | `resource_missing` | A named resource is not in the resources in scope. |
 | `resource_kind` | An object is not of the type its place requires. |
-| `external_file` | The stream's data is in an external file that is not available. |
+| `external_file` | The stream's data is in an external file that is not available, or its `/F` names no file; for an image, also the stream of its `/Mask` or `/SMask`. |
 | `form` | The form XObject cannot be drawn: no object number, no usable bounding box, or a dictionary that does not define a form. |
 | `form_loop` | A form, a pattern cell or a glyph procedure runs inside itself. |
 | `group` | A transparency group's colour space is not one a group may have (ISO 32000-2 11.6.6). |
@@ -68,7 +68,7 @@ warning texts say. A viewer keys its own texts on the id.
 | `mask_dropped` | A soft mask or an image's own mask is not applied while its object is drawn. |
 | `colour` | The colour or colour space is one the standard forbids or leaves undefined. |
 | `shading` | The shading is one the standard forbids or leaves undefined. |
-| `place` | The object stands where the standard does not allow it, such as a sampled image in a d1 glyph or in a cell of an uncoloured tiling pattern. |
+| `place` | The object stands where the standard does not allow it, such as a sampled image or a shading in a d1 glyph or in a cell of an uncoloured tiling pattern. |
 | `annotation_rect` | The annotation's /Rect is not four numbers. |
 | `annotation_appearance` | The annotation's appearance cannot be drawn. |
 | `matrix` | The transformation matrix leaves the stroke outside the range the device can compute. |

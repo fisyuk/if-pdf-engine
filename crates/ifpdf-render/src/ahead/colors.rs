@@ -1,0 +1,398 @@
+//! Brief S1-302 P1 (D1, D5, D6): the rows of an image draw made ahead on the workers of
+//! [`super::Call`], in chunks of whole rows, and taken by the calling thread in their order.
+//!
+//! What a row is belongs to the draw ([`Make`]): the row palettes of an upright image
+//! (`crate::image`). This module holds the order of the work alone. The rows are claimed in
+//! chunks, in order, by the workers and by the calling thread, which builds the rows of a chunk it
+//! claims as it reaches them. A chunk reserves the bound of its rows in the draw's window before a
+//! worker claims it, and a claimed chunk always ends with a wake-up, so the calling thread waits
+//! for a chunk in work alone, and no worker waits while it holds a claim. A row that was never
+//! reached leaves no trace.
+
+use std::collections::BTreeMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::Duration;
+
+use super::{Job, Params, Queue, lock, room};
+use crate::device::Device;
+
+/// The least samples of a draw that goes ahead (D6).
+const COLOR_FLOOR: u64 = 1 << 15;
+/// The samples of a chunk, about, and its rows at most.
+const CHUNK_SAMPLES: u64 = 8192;
+const CHUNK_ROWS: u32 = 64;
+/// The bounds of a draw's rows made and in work, at most.
+const COLOR_WINDOW: u64 = 32 << 20;
+/// The rows of a draw that go ahead, at most: the list of their numbers holds 4 MiB. The later
+/// ones are the calling thread's.
+const ROWS: usize = 1 << 20;
+
+impl Params {
+    /// The values of a draw's row colours (D6): `floor` counts samples, `rows` is the most rows of
+    /// a chunk; the chunk cap and the growth are not used.
+    pub(super) const COLOR: Params = Params {
+        floor: COLOR_FLOOR,
+        rows: CHUNK_ROWS,
+        window: COLOR_WINDOW,
+        cap: 0,
+        grow: false,
+        ..Params::BAND
+    };
+}
+
+/// The rows of a draw as a worker makes them.
+pub(crate) trait Make: Send + Sync + 'static {
+    /// What a worker keeps over the rows it makes.
+    type Worker;
+    type Row: Send + 'static;
+
+    fn worker(&self) -> Self::Worker;
+
+    /// Row `j`; `None`, an event: this row and every later row of the draw are the calling
+    /// thread's.
+    fn row(&self, worker: &mut Self::Worker, j: u32) -> Option<Self::Row>;
+}
+
+/// The measures of a draw's rows.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Measure {
+    /// The samples of a row.
+    pub(crate) samples: u64,
+    /// The bytes of a made row, at most.
+    pub(crate) row: u64,
+    /// The bytes a worker keeps over its rows.
+    pub(crate) worker: u64,
+}
+
+/// The rows `rows` of a draw ahead, where the draw goes ahead (D4, D6): a target with workers other
+/// than the one-band one without a window, `COLOR_FLOOR` samples, a row within the window, and the
+/// room under `limits.memory` above the live bytes for the window and one [`Measure::worker`] a
+/// worker. `make` is asked last.
+pub(crate) fn start<M: Make>(
+    dev: &mut Device<'_>,
+    measure: Measure,
+    rows: impl Iterator<Item = u32>,
+    make: impl FnOnce(&mut Device<'_>) -> Option<M>,
+) -> Option<Ahead<M>> {
+    let workers = dev.ahead_workers();
+    if workers == 0 || dev.ahead_band() {
+        return None;
+    }
+    let params = dev.ahead.over(Params::COLOR);
+    if measure.samples == 0 || measure.row == 0 || measure.row > params.window {
+        return None;
+    }
+    let need = (params.window).saturating_add((workers as u64).saturating_mul(measure.worker));
+    if !room(dev, need) {
+        return None;
+    }
+    let rows: Vec<u32> = rows.take(ROWS).collect();
+    let samples = (rows.len() as u64).saturating_mul(measure.samples);
+    if rows.is_empty() || samples < params.floor {
+        return None;
+    }
+    let make = make(dev)?;
+    let per = CHUNK_SAMPLES
+        .div_ceil(measure.samples)
+        .min(u64::from(params.rows.max(1)))
+        .min(params.window / measure.row);
+    let draw = Arc::new(Draw {
+        make,
+        per: per as usize,
+        chunks: rows.len().div_ceil(per as usize),
+        rows,
+        row: measure.row,
+        window: params.window,
+        wait: params.wait,
+        #[cfg(test)]
+        fault: params.fault,
+        cancel: dev.cancel.clone(),
+        stop: AtomicBool::new(false),
+        state: Mutex::new(State {
+            next: 0,
+            held: 0,
+            event: false,
+            slots: BTreeMap::new(),
+        }),
+        room: Condvar::new(),
+        done: Condvar::new(),
+    });
+    dev.ahead.send(&draw, workers);
+    Some(Ahead {
+        draw,
+        at: 0,
+        chunk: None,
+        passed: 0,
+        over: false,
+        taken: 0,
+    })
+}
+
+/// The end of a draw's rows ahead: its workers' chunks dropped, its rows taken counted.
+pub(crate) fn end<M: Make>(dev: &mut Device<'_>, ahead: Option<Ahead<M>>) {
+    if let Some(ahead) = ahead {
+        let counts = &mut dev.ahead.counts;
+        counts.colors = counts.colors.saturating_add(ahead.taken);
+    }
+}
+
+/// A draw's rows ahead, shared by the calling thread and the workers.
+struct Draw<M: Make> {
+    make: M,
+    /// The rows that go ahead, rising.
+    rows: Vec<u32>,
+    /// The rows of a chunk and the chunks of `rows`.
+    per: usize,
+    chunks: usize,
+    /// [`Measure::row`].
+    row: u64,
+    window: u64,
+    /// [`Params::wait`]: the calling thread claims no chunk.
+    wait: bool,
+    #[cfg(test)]
+    fault: Option<u32>,
+    cancel: ifpdf_host::Cancel,
+    /// The draw's end, on any exit.
+    stop: AtomicBool,
+    state: Mutex<State<M::Row>>,
+    /// The workers' condition: room in the window, or no chunk to come.
+    room: Condvar,
+    /// The calling thread's: a claimed chunk ended.
+    done: Condvar,
+}
+
+struct State<R> {
+    /// The next chunk to claim.
+    next: usize,
+    /// The bounds of the rows made, not passed yet, and of those in work.
+    held: u64,
+    /// A worker met an event: no chunk is claimed any more.
+    event: bool,
+    /// The chunks workers claimed that the calling thread has not taken.
+    slots: BTreeMap<usize, Slot<R>>,
+}
+
+enum Slot<R> {
+    Work,
+    Done(Chunk<R>),
+}
+
+/// The rows of a chunk from its first one on; the rows it lacks are the calling thread's.
+struct Chunk<R> {
+    rows: Vec<Option<R>>,
+    /// Its last row was an event.
+    event: bool,
+}
+
+impl<R> Chunk<R> {
+    const NONE: Chunk<R> = Chunk {
+        rows: Vec::new(),
+        event: false,
+    };
+}
+
+impl<M: Make> Draw<M> {
+    /// The rows of chunk `k`.
+    fn rows_of(&self, k: usize) -> &[u32] {
+        let start = k.saturating_mul(self.per);
+        let end = start.saturating_add(self.per).min(self.rows.len());
+        self.rows.get(start..end).unwrap_or_default()
+    }
+
+    fn bound(&self, rows: usize) -> u64 {
+        (rows as u64).saturating_mul(self.row)
+    }
+
+    fn over(&self) -> bool {
+        self.stop.load(Ordering::Acquire) || self.cancel.is_cancelled()
+    }
+
+    /// The next chunk claimed for a worker, its bound reserved in the window first; `None` once
+    /// none is left for the workers.
+    fn claim(&self) -> Option<usize> {
+        let mut state = lock(&self.state);
+        loop {
+            if self.over() || state.event || state.next >= self.chunks {
+                return None;
+            }
+            let k = state.next;
+            let bound = self.bound(self.rows_of(k).len());
+            if state.held.saturating_add(bound) <= self.window {
+                state.held += bound;
+                state.next = k + 1;
+                state.slots.insert(k, Slot::Work);
+                return Some(k);
+            }
+            state = (self.room)
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    /// The rows of chunk `k`, to its first event, or to the draw's end.
+    fn chunk(&self, k: usize, worker: &mut M::Worker) -> Chunk<M::Row> {
+        let rows = self.rows_of(k);
+        let mut chunk = Chunk {
+            rows: Vec::with_capacity(rows.len()),
+            event: false,
+        };
+        for &j in rows {
+            if self.over() {
+                break;
+            }
+            #[cfg(test)]
+            assert!(self.fault != Some(j), "the test's fault at row {j}");
+            let row = self.make.row(worker, j);
+            chunk.event = row.is_none();
+            if chunk.event {
+                break;
+            }
+            chunk.rows.push(row);
+        }
+        chunk
+    }
+}
+
+impl<M: Make> Job for Draw<M> {
+    fn chunks(&self) -> usize {
+        self.chunks
+    }
+
+    fn work(&self, _: &Queue) {
+        let mut worker: Option<M::Worker> = None;
+        while let Some(k) = self.claim() {
+            // A panic gives the chunk up: the calling thread builds its rows, and panics there.
+            // What the worker kept may miss a row's marks: made anew.
+            let made = catch_unwind(AssertUnwindSafe(|| {
+                self.chunk(k, worker.get_or_insert_with(|| self.make.worker()))
+            }));
+            if made.is_err() {
+                worker = None;
+            }
+            let chunk = made.unwrap_or(Chunk::NONE);
+            let missed = self.rows_of(k).len().saturating_sub(chunk.rows.len());
+            let mut state = lock(&self.state);
+            state.event |= chunk.event;
+            state.held = state.held.saturating_sub(self.bound(missed));
+            state.slots.insert(k, Slot::Done(chunk));
+            // The draw ended: nobody takes the chunk.
+            let dropped = (self.stop.load(Ordering::Acquire)).then(|| state.slots.remove(&k));
+            drop(state);
+            drop(dropped);
+            self.done.notify_all();
+            if missed > 0 {
+                self.room.notify_all();
+            }
+        }
+    }
+}
+
+/// The calling thread's side of a draw's rows ahead.
+pub(crate) struct Ahead<M: Make> {
+    draw: Arc<Draw<M>>,
+    /// The place in `draw.rows` of the row in hand.
+    at: usize,
+    /// The chunk of the row in hand and its number.
+    chunk: Option<(usize, Chunk<M::Row>)>,
+    /// The rows of the chunk in hand whose bounds left the window.
+    passed: usize,
+    /// Every row from here on is the calling thread's.
+    over: bool,
+    /// The rows taken.
+    taken: u64,
+}
+
+impl<M: Make> Ahead<M> {
+    /// Row `j`, reached in order, from the workers; `None`: the calling thread builds it.
+    pub(crate) fn take(&mut self, j: u32) -> Option<M::Row> {
+        while (self.draw.rows.get(self.at)).is_some_and(|&row| row < j) {
+            self.at += 1;
+        }
+        if self.over || self.draw.rows.get(self.at) != Some(&j) {
+            return None;
+        }
+        let (k, r) = (self.at / self.draw.per, self.at % self.draw.per);
+        if self.chunk.as_ref().is_none_or(|&(held, _)| held != k) {
+            self.pass(usize::MAX);
+            self.chunk = Some((k, self.claimed(k)));
+            self.passed = 0;
+        }
+        self.pass(r);
+        let (_, chunk) = self.chunk.as_mut()?;
+        let row = chunk.rows.get_mut(r).and_then(Option::take);
+        match row {
+            Some(_) => self.taken += 1,
+            None if chunk.event => self.over = true,
+            None => {}
+        }
+        row
+    }
+
+    /// Every row from here on is the calling thread's: it met what a worker calls an event.
+    pub(crate) fn give_up(&mut self) {
+        self.over = true;
+        self.draw.stop.store(true, Ordering::Release);
+        self.draw.room.notify_all();
+    }
+
+    /// The bounds of the rows before row `r` of the chunk in hand leave the window.
+    fn pass(&mut self, r: usize) {
+        let Some((_, chunk)) = &self.chunk else {
+            return;
+        };
+        let r = r.min(chunk.rows.len());
+        if r > self.passed {
+            let bound = self.draw.bound(r - self.passed);
+            self.passed = r;
+            let mut state = lock(&self.draw.state);
+            state.held = state.held.saturating_sub(bound);
+            drop(state);
+            self.draw.room.notify_all();
+        }
+    }
+
+    /// Chunk `k`: claimed here where no worker did, its rows then built as they are reached; else
+    /// waited for until its worker ends it.
+    fn claimed(&self, k: usize) -> Chunk<M::Row> {
+        let draw = &*self.draw;
+        let mut state = lock(&draw.state);
+        loop {
+            // With `wait` (tests) a chunk is the workers' as long as they claim any.
+            let theirs = draw.wait && !state.event && !draw.over();
+            if state.next <= k && !theirs {
+                state.next = k + 1;
+                return Chunk::NONE;
+            }
+            if let Some(Slot::Done(chunk)) = match state.slots.get(&k) {
+                Some(Slot::Work) => None,
+                None if state.next <= k => None,
+                _ => Some(state.slots.remove(&k).unwrap_or(Slot::Done(Chunk::NONE))),
+            } {
+                return chunk;
+            }
+            // The time limit is for `wait` alone: a cancelled call's workers claim nothing more.
+            state = match draw.done.wait_timeout(state, Duration::from_millis(10)) {
+                Ok((state, _)) => state,
+                Err(poisoned) => poisoned.into_inner().0,
+            };
+        }
+    }
+}
+
+impl<M: Make> Drop for Ahead<M> {
+    fn drop(&mut self) {
+        let draw = &*self.draw;
+        draw.stop.store(true, Ordering::Release);
+        let mut state = lock(&draw.state);
+        let slots = std::mem::take(&mut state.slots);
+        state.next = draw.chunks;
+        drop(state);
+        drop((slots, self.chunk.take()));
+        draw.room.notify_all();
+    }
+}
+
+#[cfg(test)]
+mod tests;

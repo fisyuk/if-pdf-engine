@@ -134,7 +134,7 @@ pub use image::{Image, Masks};
 pub use inks::First;
 pub use matrix::Matrix;
 pub use ops::{BLACK_POINT_UNKNOWN, INTENT_UNKNOWN, black_point_read, intent_read};
-pub use own_text::{MARK_PPI, formatted_lines, marking_glyphs, own_number, own_text_content};
+pub use own_text::{MARK_PPI, marking_glyphs, own_number};
 pub use run::{DEFAULT_RGB_BY_STANDARD, ScopeKey};
 pub use space::DefaultKey;
 pub use state::{
@@ -152,9 +152,9 @@ pub struct Limits {
     pub operators: u64,
     /// The items read: `Parsed::items` of each object that the run read in full, the subtree of a
     /// direct page value in a foreign holder (the dictionary of a direct page in `/Kids`, an
-    /// inherited direct `/Resources`; brief S1-31, R1), the `/OCGs` weights at `visible` memory
-    /// misses and, under the census layers, the lengths of the layer sets a new set is built from
-    /// (S1-259 P2, diff review SR1): 4 000 000.
+    /// inherited direct `/Resources`; brief S1-31, R1), the lengths of the `/OCGs` and `/VE` arrays
+    /// read at `visible` memory misses (S1-315) and, under the census layers, the lengths of the
+    /// layer sets a new set is built from (S1-259 P2, diff review SR1): 4 000 000.
     pub items: usize,
     /// The bytes of decompressed streams, each once: 256 MiB.
     pub decoded: usize,
@@ -367,6 +367,11 @@ pub struct Outcome {
     /// whose `/Resources` is null or refers to an undefined object is not counted: its difference
     /// is its own `pdf.by_standard` (brief S1-117, D2).
     pub form_resources_differs: u64,
+    /// The run read a value of [`Options::device`] that its outcome may depend on: the placement
+    /// of a valid `/FixedPrint` of a `Watermark` (ISO 32000-2 §12.5.6.22). Without it the outcome
+    /// of a census is the same at every resolution (brief S1-304 P2, D2).
+    #[doc(hidden)]
+    pub device_read: bool,
     /// The replaced `/DefaultGray` and `/DefaultCMYK` with a profile (ICCBased, CalGray): the key
     /// and the default space, once per space, in order of the first replacement (brief S1-49, part
     /// 2; Ilya's decision of 2026-12-03): the renderer writes the note `render.default_applied` by
@@ -708,13 +713,13 @@ impl<'d> Interpreter<'d> {
         self.census_forms = on;
     }
 
-    /// Flattening's view of the viewer appearances (brief S1-171, D1), off by default: with
+    /// The narrow view of the viewer appearances (brief S1-171, D1), off by default: with
     /// [`Interpreter::set_viewer_appearances`] on, only the border of a `Link`
     /// ([`ifpdf_model::Annotation::link_view`]) is drawn, and every other annotation without `/AP`
     /// answers as with the switch off, as before brief S1-171: the own appearances of
-    /// [`ifpdf_model::Annotation::own_appearance`] stay [`Feature::AnnotationSynth`]. The census
-    /// of flattening (`-dPreserveAnnots=false`) and the `pdfwrite` `-dPDFSTOPONERROR` check set
-    /// it: gs `pdfwrite` is not measured on those appearances.
+    /// [`ifpdf_model::Annotation::own_appearance`] stay [`Feature::AnnotationSynth`]. The
+    /// `pdfwrite` `-dPDFSTOPONERROR` check sets it for the annotations that stay annotations. The
+    /// census of flattening does not: it writes every own appearance the render draws.
     pub fn set_link_border_only(&mut self, on: bool) {
         self.link_border_only = on;
     }
@@ -837,16 +842,20 @@ impl<'d> Interpreter<'d> {
             .execute()
     }
 
-    /// As [`Interpreter::census`], keeping per annotation the run's answer to its own appearance
-    /// (brief S1-179 P2, D10): the flattening census, whose writer writes what the run drew.
+    /// As [`Interpreter::census`] over the annotations `list` the caller has read, keeping the
+    /// run's answer to each it reaches (brief S1-179 P2, D10; S1-308 P2, D1): the flattening
+    /// census, whose writer writes what the run drew. `ended` gets the notes on what the page
+    /// content left open at its end.
     pub(crate) fn census_kept(
         &self,
         page: &Page<'d>,
+        list: std::sync::Arc<Vec<ifpdf_model::Annotation>>,
         sink: &mut dyn Sink,
-        kept: &mut Vec<(ifpdf_model::ObjId, own_run::Kept)>,
+        kept: &mut Vec<own_run::Answer>,
+        ended: &mut Vec<Warning>,
     ) -> Result<Outcome, Error> {
         run::Run::new(self, page, sink, run::Repeats::Census)
-            .with_kept(kept)
+            .with_kept(list, kept, ended)
             .execute()
             .0
     }

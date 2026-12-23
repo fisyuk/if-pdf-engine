@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use crate::data::{
     AnnotationCount, BoxName, Boxes, ColorSpaceData, Context, DeclaredBoxes, DefSource, FontData,
     ImageData, InkData, InkDefData, InkKind, PageData, PageError, Pages, ProfileData,
-    ProfileUseData, Role,
+    ProfileUseData, Role, ShownFeatures,
 };
 use crate::notes::Notes;
 use crate::read::{Reader, VALUE};
@@ -109,6 +109,8 @@ pub struct Lists {
     pub layer_inks: Option<Vec<crate::data::LayerInks>>,
     /// The forms the pages paint (brief S1-261), with `forms`.
     pub forms: Option<Vec<crate::data::FormData>>,
+    /// The features with every optional content shown (brief S1-313, D1), with `features_shown`.
+    pub features_shown: Option<Vec<ShownFeatures>>,
 }
 
 /// What a collection asks beyond the lists (brief S1-213, D1).
@@ -131,6 +133,9 @@ pub struct Ask<'a> {
     pub layer_inks: Option<LayerAsk<'a>>,
     /// The forms (brief S1-261), with `Request::forms`.
     pub forms: Option<FormsAsk<'a>>,
+    /// The interpreter of the run with every optional content shown, with
+    /// `Request::features_shown` (brief S1-313, D2).
+    pub features_shown: Option<&'a Interpreter<'a>>,
 }
 
 /// What the forms need of the call (brief S1-261, D3, D8).
@@ -139,22 +144,26 @@ pub struct FormsAsk<'a> {
     pub second: Option<&'a Interpreter<'a>>,
     /// The groups of `layers`, in order.
     pub groups: &'a [ObjId],
+    /// The layers as the first run reads them, in a reading of their own (brief S1-313, D3).
+    pub verdicts: &'a ifpdf_model::Layers<'a>,
 }
 
 /// The runs with every optional content shown a page read may make (brief S1-259 P2, D6; brief
-/// S1-261, D8): one interpreter serves both.
+/// S1-261, D8; brief S1-313, D2): one interpreter, and who asks for its run.
 #[derive(Clone, Copy)]
 struct Seconds<'a> {
-    layers: Option<&'a Interpreter<'a>>,
-    forms: Option<&'a Interpreter<'a>>,
+    all: Option<&'a Interpreter<'a>>,
+    layers: bool,
+    forms: bool,
+    features: bool,
     ceiling: &'a Work,
 }
 
-/// What the forms' runs with every optional content shown spent without `layer_inks`, apart
-/// from the call's work (brief S1-261, D8).
+/// What the runs with every optional content shown spent without `layer_inks`, apart from the
+/// call's work (brief S1-261, D8).
 struct Hidden {
     spent: Work,
-    /// The ceiling note was given: no further run.
+    /// The ceiling notes were given: no further run.
     said: bool,
 }
 
@@ -168,14 +177,44 @@ pub struct LayerAsk<'a> {
 
 /// The state a page read borrows from the call: the tree budget, the screening, the `/PieceInfo`
 /// groups, the output intent's profile (brief S1-264, D1 (g)).
-pub struct Carry {
+pub struct Carry<'a> {
     pub budget: crate::tree::Budget,
     screen: Option<crate::screen::Screen>,
     intent: Option<crate::sink::Intent>,
     pieces: Option<Pieces>,
     layered: Option<crate::layered::Layered>,
-    forms: Option<crate::forms::Forms>,
+    forms: Option<crate::forms::Forms<'a>>,
+    shown: Option<Shown>,
     hidden: Hidden,
+}
+
+/// The features with every optional content shown, grouped by the list (brief S1-313, D1).
+#[derive(Default)]
+struct Shown {
+    list: Vec<ShownFeatures>,
+    by: BTreeMap<Option<Vec<String>>, usize>,
+}
+
+impl Shown {
+    fn page(&mut self, number: u32, features: Option<Vec<String>>) {
+        let list = &mut self.list;
+        let at = *self.by.entry(features).or_insert_with_key(|features| {
+            list.push(ShownFeatures {
+                pages: Pages::new(),
+                features: features.clone(),
+            });
+            list.len() - 1
+        });
+        if let Some(entry) = list.get_mut(at) {
+            push(&mut entry.pages, number);
+        }
+    }
+}
+
+/// The census features of a run as the data names them.
+fn features(outcome: &Outcome) -> Vec<String> {
+    let names = outcome.features.iter().map(|f| f.name().to_string());
+    names.collect()
 }
 
 /// The `/PieceInfo` trees grouped by their record digest.
@@ -399,6 +438,7 @@ impl Book {
             screening: None,
             layer_inks: None,
             forms: None,
+            features_shown: None,
         }
     }
 }
@@ -935,14 +975,14 @@ fn boxes(
 }
 
 /// Reading a page: the record, the census info; an error — in `error`, what was read stays.
-fn read(
-    doc: &Document,
+fn read<'a>(
+    doc: &'a Document,
     interpreter: &Interpreter<'_>,
     second: Seconds<'_>,
     number: usize,
     notes: &mut Vec<(&'static str, String)>,
     spent: &mut Work,
-    carry: &mut Carry,
+    carry: &mut Carry<'a>,
 ) -> (PageData, Option<(Outcome, Facts)>) {
     let mut data = empty();
     let page = match doc.page(number) {
@@ -1063,33 +1103,49 @@ fn read(
     }
     let mut layer_note = None;
     let mut forms_notes = Vec::new();
+    let mut features_note = None;
     let hidden = matches!(&result, Ok(outcome) if outcome.hidden_oc);
     let mut layered = census.layered.take();
     let mut forms = census.forms.take();
-    // Optional content hid something: the layer inks of the page, and with `forms_hidden` its
-    // forms, come from the run with every optional content shown, and nothing else of that run is
-    // kept (brief S1-259 P2, D6; brief S1-261, D8).
-    let layers_shown = hidden && layered.is_some() && second.layers.is_some();
-    let mut forms_shown = hidden && forms.is_some() && second.forms.is_some();
-    // Without `layer_inks` the forms' runs are summed apart and checked against the ceiling.
-    if forms_shown
-        && second.layers.is_none()
+    // Optional content hid something: the layer inks of the page, with `forms_hidden` its forms,
+    // and with `features_shown` the features beside the printed ones come from the run with every
+    // optional content shown, and nothing else of that run is kept (brief S1-259 P2, D6; brief
+    // S1-261, D8; brief S1-313, D2).
+    let layers_shown = hidden && layered.is_some() && second.layers;
+    let mut forms_shown = hidden && forms.is_some() && second.forms;
+    let features_asked = hidden && carry.shown.is_some() && second.features;
+    let mut features_shown = features_asked;
+    // Without `layer_inks` these runs are summed apart and checked against the ceiling.
+    if (forms_shown || features_shown)
+        && !second.layers
         && let Some((what, sum, limit)) = carry.hidden.spent.over(second.ceiling)
     {
-        forms_shown = false;
         if !carry.hidden.said {
             carry.hidden.said = true;
-            forms_notes.push((
-                LIMIT,
-                format!(
-                    "forms: the runs with every optional content shown passed the call work limit: {what} is {sum}, more than {limit}; forms that optional content hides on pages {page_number}–{} are not listed",
-                    doc.page_count()
-                ),
-            ));
+            let count = doc.page_count();
+            if forms_shown {
+                forms_notes.push((
+                    LIMIT,
+                    format!(
+                        "forms: the runs with every optional content shown passed the call work limit: {what} is {sum}, more than {limit}; forms that optional content hides on pages {page_number}–{count} are not listed"
+                    ),
+                ));
+            }
+            if features_shown {
+                features_note = Some((
+                    LIMIT,
+                    format!(
+                        "features: the runs with every optional content shown passed the call work limit: {what} is {sum}, more than {limit}; the features with every optional content shown on pages {page_number}–{count} are not given"
+                    ),
+                ));
+            }
         }
+        forms_shown = false;
+        features_shown = false;
     }
-    match second.layers.or(second.forms) {
-        Some(all_shown) if layers_shown || forms_shown => {
+    let mut full = None;
+    match second.all {
+        Some(all_shown) if layers_shown || forms_shown || features_shown => {
             let mut all = Census::new(Reader::new(doc));
             if layers_shown && let Some(mut lent) = layered.take() {
                 lent.drop_page();
@@ -1105,7 +1161,7 @@ fn read(
             if let Some(intent) = all.intent.take() {
                 carry.intent = Some(intent);
             }
-            if second.layers.is_some() {
+            if second.layers {
                 *spent = spent.plus(Work::of(&work));
             } else {
                 carry.hidden.spent = carry.hidden.spent.plus(Work::of(&work));
@@ -1138,8 +1194,24 @@ fn read(
                 back.end_page();
                 forms = Some(back);
             }
+            if features_shown {
+                match &shown {
+                    Ok(outcome) => full = Some(features(outcome)),
+                    Err(error) => {
+                        features_note = Some((
+                            error.code(),
+                            format!(
+                                "features: the features with every optional content shown are not given: that run failed: {error}"
+                            ),
+                        ));
+                    }
+                }
+            }
         }
         _ => {}
+    }
+    if features_asked && let Some(shown) = carry.shown.as_mut() {
+        shown.page(page_number, full);
     }
     if let Some(mut layered) = layered {
         if !layers_shown {
@@ -1162,6 +1234,7 @@ fn read(
     }
     notes.append(&mut census.reader.notes);
     notes.append(&mut forms_notes);
+    notes.extend(features_note);
     let outcome = match result {
         Ok(outcome) => outcome,
         Err(error) => {
@@ -1173,10 +1246,10 @@ fn read(
         notes.push((warning.code, warning.text.clone()));
     }
     notes.extend(layer_note);
-    let features = &outcome.features;
-    data.transparency = Some(TRANSPARENCY.iter().any(|f| features.contains(f)));
-    data.overprint = Some(features.contains(&Feature::Overprint));
-    data.features = Some(features.iter().map(|f| f.name().to_string()).collect());
+    let found = &outcome.features;
+    data.transparency = Some(TRANSPARENCY.iter().any(|f| found.contains(f)));
+    data.overprint = Some(found.contains(&Feature::Overprint));
+    data.features = Some(features(&outcome));
     let facts = std::mem::take(&mut census.facts);
     (data, Some((outcome, facts)))
 }
@@ -1188,12 +1261,12 @@ fn read(
 /// (`info`; `inks_with` reads none). Every route reads the output intents, and the profiles that
 /// D1 (g) of brief S1-264 compares with the first intent's, each page within the room the call's
 /// `decoded` ceiling leaves; those reads count into `decoded`.
-pub fn collect(
-    doc: &Document,
+pub fn collect<'a>(
+    doc: &'a Document,
     interpreter: &Interpreter<'_>,
     limits: &Limits,
     notes: &mut Notes,
-    ask: &Ask<'_>,
+    ask: &Ask<'a>,
     cancel: &Cancel,
     budget: crate::tree::Budget,
 ) -> Lists {
@@ -1218,18 +1291,22 @@ pub fn collect(
             .layer_inks
             .as_ref()
             .map(|layer| crate::layered::Layered::new(layer.groups)),
-        forms: ask
-            .forms
-            .as_ref()
-            .map(|forms| crate::forms::Forms::new(forms.groups, crate::forms::FORM_ITEMS)),
+        forms: ask.forms.as_ref().map(|forms| {
+            crate::forms::Forms::new(forms.groups, forms.verdicts, crate::forms::FORM_ITEMS)
+        }),
+        shown: ask.features_shown.map(|_| Shown::default()),
         hidden: Hidden {
             spent: Work::ZERO,
             said: false,
         },
     };
+    let layers = ask.layer_inks.as_ref().map(|layer| layer.second);
+    let forms = ask.forms.as_ref().and_then(|forms| forms.second);
     let second = Seconds {
-        layers: ask.layer_inks.as_ref().map(|layer| layer.second),
-        forms: ask.forms.as_ref().and_then(|forms| forms.second),
+        all: layers.or(forms).or(ask.features_shown),
+        layers: layers.is_some(),
+        forms: forms.is_some(),
+        features: ask.features_shown.is_some(),
         ceiling: &limits.ceiling,
     };
     let mut mixing = crate::mixing::Mixing::default();
@@ -1393,6 +1470,7 @@ pub fn collect(
         notes.add(None, LIMIT, &text);
     }
     lists.forms = carry.forms.map(|forms| forms.finish());
+    lists.features_shown = carry.shown.map(|shown| shown.list);
     lists
 }
 
@@ -1428,11 +1506,11 @@ fn profile(
 mod cpu_time;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A file of object bodies: catalog 1, tree 2 with an empty page 3, classic table.
-    fn file(objects: &[(u32, Vec<u8>)]) -> Document {
+    pub(crate) fn file(objects: &[(u32, Vec<u8>)]) -> Document {
         file_with_page(
             b"<</Type /Page /Parent 2 0 R /MediaBox [0 0 10 10]>>",
             objects,
@@ -1502,6 +1580,7 @@ mod tests {
             pieces: None,
             layered: None,
             forms: None,
+            shown: None,
             hidden: Hidden {
                 spent: Work::ZERO,
                 said: false,
@@ -1511,8 +1590,10 @@ mod tests {
             &doc,
             &interpreter,
             Seconds {
-                layers: None,
-                forms: None,
+                all: None,
+                layers: false,
+                forms: false,
+                features: false,
                 ceiling: &Work::ZERO,
             },
             1,
@@ -1735,6 +1816,7 @@ mod tests {
                     screening: crate::Screening::Off,
                     layer_inks: None,
                     forms: None,
+                    features_shown: None,
                 },
                 cancel,
                 crate::tree::Budget::default(),

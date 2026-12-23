@@ -260,7 +260,7 @@ fn all_cases() -> Vec<Case> {
 /// normal mode is 'matched' with gs, but the cases whose shading is left out with its record where
 /// gs draws (`with_gs` at S1-263 P5: own 0 where gs paints); the 'draft' rows stay as they were.
 fn drawn_since_p5(mut case: Case) -> Case {
-    const LEFT_OUT: &[&str] = &["r26-167", "r26-168", "r26-169", "ос-018", "ос-024"];
+    const LEFT_OUT: &[&str] = &["r26-167", "r26-168", "r26-169", "ос-024"];
     if matches!(case.expect, Expect::NotReady("Ilya")) {
         case.expect = if LEFT_OUT.contains(&case.name.as_str()) {
             Expect::LeftOut

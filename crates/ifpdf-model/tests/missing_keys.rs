@@ -344,6 +344,24 @@ fn rows() -> Vec<Row> {
             read: |doc| group_seen(doc, 8),
             null: Null::Rule("true", &["pdf.by_standard", "pdf.oc"]),
         },
+        // S1-315: `/VE` and `/Type` of an OCMD; `/P /AllOff` hides the first one.
+        Row {
+            name: "OCMD /VE",
+            template: |entry| {
+                let ocmd = format!("<< /Type /OCMD /OCGs [7 0 R] /P /AllOff {entry} >>");
+                layered("", OCG, &[(8, &ocmd)])
+            },
+            key: "/VE",
+            read: |doc| group_seen(doc, 8),
+            null: Null::Absent,
+        },
+        Row {
+            name: "OCMD /Type",
+            template: |entry| layered("", OCG, &[(8, &format!("<< /OCGs [7 0 R] {entry} >>"))]),
+            key: "/Type",
+            read: |doc| group_seen(doc, 8),
+            null: Null::Absent,
+        },
         // F4: `/AS` in `/D` and the `/OCGs` of an `/AS` entry.
         Row {
             name: "F4 /AS in /D",

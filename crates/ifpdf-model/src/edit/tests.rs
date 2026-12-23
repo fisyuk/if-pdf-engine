@@ -1,6 +1,6 @@
 //! The open view rebuild decision (R3): what touches the view and what does not.
 use ifpdf_cos::testing::{Builder, Row};
-use ifpdf_cos::{Bytes, Dict, Limits, Name, ObjId, Object, Put, Store};
+use ifpdf_cos::{Bytes, Dict, Error, ErrorKind, Limits, Name, ObjId, Object, Put, Store};
 
 use crate::Document;
 
@@ -82,6 +82,39 @@ fn page_content_edits_keep_the_view() {
         store.add(Put::Object(Object::Int(1))).unwrap();
     }));
     assert!(!affects(|store| store.free(id(6)).unwrap()));
+}
+
+/// S1-308 P2, T3: two transactions inside [`Document::all_or_nothing`] change one object, then an
+/// error: the value of before the first, the next free number and the page count are back.
+#[test]
+fn error_after_two_commits_takes_both_back() {
+    let mut doc = doc();
+    let info = |doc: &Document| doc.get(id(8)).unwrap().unwrap().body.clone();
+    let (before, next, pages) = (info(&doc), doc.store().next_id(), doc.page_count());
+    let result: Result<(), Error> = doc.all_or_nothing(|doc| {
+        for n in 1..=2 {
+            doc.batch(|batch| {
+                batch.put(id(8), Put::Object(Object::Dict(Dict::default())))?;
+                batch.add(Put::Object(Object::Int(n)))?;
+                Ok(())
+            })?;
+        }
+        // The view changes too: one page is left.
+        doc.edit(id(2), |put| {
+            if let Put::Object(Object::Dict(dict)) = put {
+                dict.insert(Name::new("Kids"), Object::Array(vec![Object::Ref(id(3))]));
+                dict.insert(Name::new("Count"), Object::Int(1));
+            }
+            Ok(())
+        })?;
+        assert_eq!(doc.page_count(), 1);
+        Err(Error::new(ErrorKind::Unsupported, "stop"))
+    });
+    assert_eq!(result.unwrap_err().message, "stop");
+    assert_eq!(info(&doc), before);
+    assert_eq!(doc.store().next_id(), next);
+    assert_eq!(doc.page_count(), pages);
+    assert_eq!(doc.store().changed().count(), 0);
 }
 
 #[test]

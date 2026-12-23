@@ -5,11 +5,17 @@
 //! profiles of the step are the ones the render of the document gets, so the output profile of the
 //! step is the output profile of the run.
 //!
+//! The step converts page content, and what the engine draws for an annotation without `/AP` is
+//! none: the annotations of a page with such a drawing are made page content first (brief
+//! S1-308 P2, D6).
+//!
 //! The step walks the whole document whatever pages are selected: a page outside
 //! `-dFirstPage`, `-dLastPage` can refuse the run (`docs/guide/compatibility.md`).
 
+use std::cell::OnceCell;
 use std::sync::Arc;
 
+use ifpdf_content::edit::annots::{Drawing, flatten_for_drawing};
 use ifpdf_model::Document;
 use ifpdf_transform::{BlackPaint, Limits};
 
@@ -27,12 +33,23 @@ const THRESHOLDS: [&str; 2] = ["BlackThresholdL", "BlackThresholdC"];
 /// `switch.value` for a threshold that is not a number, `switch.unsupported` for a key
 /// the step is refused with, and the code of the step itself (`transform.context` and the
 /// like) with the text of the `pdfwrite` path. Warnings of the step go to `report`.
-pub(super) fn run(plan: &Plan, opened: &mut [Opened], report: &mut Report) -> Result<(), CliError> {
+///
+/// The answer is, per document of `opened`, what became of the pages with an annotation the engine
+/// draws itself; empty without the step and for an input whose annotations are off.
+pub(super) fn run(
+    plan: &Plan,
+    opened: &mut [Opened],
+    report: &mut Report,
+) -> Result<Vec<Drawing>, CliError> {
+    let mut drawings = vec![Drawing::default(); opened.len()];
     thresholds(&plan.switches)?;
     let Some(paint) = pdfwrite::black(&plan.switches, false)? else {
-        return Ok(());
+        return Ok(drawings);
     };
-    for o in opened.iter_mut() {
+    // The font library of the render, for the text the engine lays out itself; without it such
+    // text leaves its page as it was.
+    let fonts: OnceCell<Option<ifpdf_render::GaugeFonts>> = OnceCell::new();
+    for ((source, o), drawing) in plan.inputs.iter().zip(opened).zip(&mut drawings) {
         let Some(doc) = &mut o.doc else { continue };
         let [gray, rgb, cmyk, output] = profiles(plan, doc)?;
         let mut step = ifpdf_transform::Plan::default();
@@ -42,6 +59,17 @@ pub(super) fn run(plan: &Plan, opened: &mut [Opened], report: &mut Report) -> Re
         });
         // The step edits a document that is only drawn (S1-102 P2, D3).
         doc.edits_for_drawing();
+        if !source.keys.hide_annots {
+            let pages = o.pages.iter().map(|&number| number as usize).collect();
+            *drawing = flatten_for_drawing(doc, &pages, &fonts, |fonts, doc| {
+                let fonts = fonts
+                    .get_or_init(|| {
+                        ifpdf_render::GaugeFonts::new(&ifpdf_render::Options::default()).ok()
+                    })
+                    .as_ref()?;
+                Some(Box::new(fonts.gauge(doc)))
+            });
+        }
         let done = ifpdf_transform::run(doc, &step, &Limits::default())
             .map_err(|e| pdfwrite::transform_error(&e, &o.label))?;
         let mut lines = pdfwrite::Steps::default();
@@ -51,7 +79,7 @@ pub(super) fn run(plan: &Plan, opened: &mut [Opened], report: &mut Report) -> Re
         }
         report.warnings.append(&mut lines.warnings);
     }
-    Ok(())
+    Ok(drawings)
 }
 
 /// A threshold takes the values the `pdfwrite` table takes (any number); another value is

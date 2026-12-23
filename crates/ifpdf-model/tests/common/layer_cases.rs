@@ -458,7 +458,7 @@ pub fn layers() -> Vec<Case> {
             OC,
             CLEAN,
         ),
-        // Diff review of part 1, item 6: `/D /Intent` not `/View` — a violation (Table 101), the
+        // Diff review of part 1, item 6: `/D /Intent` not `/View` — a violation (Table 99), the
         // OCG intents are not taken into account, as in gs.
         row(
             "oc_d_intent_design_ocg_design",
@@ -837,38 +837,32 @@ pub fn layers() -> Vec<Case> {
             Expect::Accept(&[(S::Visible, "pdf.missing_object")]),
             "Attempt to dereference a free object",
         ),
-        row(
+        standard(
             "ocmd_ve_and",
             with_x(&format!("<< /Type /OCMD /VE [/And {L1} {L2}] >>")),
-            true,
-            None,
-            VISIBLE_READING,
-            CLEAN,
+            false,
+            VISIBLE_STANDARD,
         ),
-        row(
+        standard(
             "ocmd_ve_nested",
             with_x(&format!("<< /Type /OCMD /VE [/Or [/Not {L1}] {L2}] >>")),
-            true,
-            None,
-            VISIBLE_READING,
-            CLEAN,
+            false,
+            VISIBLE_STANDARD,
         ),
-        row(
+        standard(
             "ocmd_ve_over_p",
             with_x(&format!(
                 "<< /Type /OCMD /OCGs [{L1} {L2}] /P /AllOn /VE [/Or {L1} {L2}] >>"
             )),
-            false,
-            None,
-            VISIBLE_READING,
-            CLEAN,
+            true,
+            VISIBLE_STANDARD,
         ),
         row(
             "ocmd_ve_not_l2",
             with_x(&format!("<< /Type /OCMD /VE [/Not {L2}] >>")),
             true,
             None,
-            VISIBLE_READING,
+            NONE,
             CLEAN,
         ),
         row(
@@ -876,7 +870,7 @@ pub fn layers() -> Vec<Case> {
             with_x(&format!("<< /Type /OCMD /VE [/Or {L1} {L2}] >>")),
             true,
             None,
-            VISIBLE_READING,
+            NONE,
             CLEAN,
         ),
         row(
@@ -884,7 +878,7 @@ pub fn layers() -> Vec<Case> {
             with_x(&format!("<< /Type /OCMD /VE [/Xor {L1} {L2}] >>")),
             true,
             None,
-            VISIBLE_READING,
+            VISIBLE_OC,
             CLEAN,
         ),
         row(

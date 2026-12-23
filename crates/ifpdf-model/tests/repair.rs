@@ -581,7 +581,7 @@ fn catalog_pdf(extra: &str) -> Vec<u8> {
 
 /// Brief S1-95, M1 (R7): optional catalog keys that are `null` or refer to a missing object read as
 /// absent in `Repair::off()`; a null without a warning, a missing object with the reader's code
-/// (`/OCGs` is required by Table 100: its absence is `pdf.oc`).
+/// (`/OCGs` is required by Table 98: its absence is `pdf.oc`).
 #[test]
 fn null_and_missing_catalog_keys_are_absent() {
     for (extra, code) in [

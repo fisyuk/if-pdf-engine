@@ -102,6 +102,48 @@
       "description": "The kind of the value of each read key of the trailer `/Info` (the key is as in\n`document_info`); `null` and unread mean there is no key; no `/Info` means empty. With no\n`Trapped` key, it is `Unknown` by ISO 32000-1 Table 317; there is no substitution of its\nown: the fact is what is in the file. PDF/X requires the name `True` or `False` (NPES PDF/X\nApplication Notes §2.17).",
       "type": "object"
     },
+    "features_shown": {
+      "description": "The features of the pages where optional content hides something, with every optional\ncontent shown (`Request::features_shown`), by first page; `null` when not asked. A page\nthat hides nothing has no entry: `features` of its entry in `pages` is the full list. A\npage with `error` has no entry either: its features are not known.",
+      "items": {
+        "additionalProperties": false,
+        "description": "The features of a page, or of pages with equal ones, with every optional content shown (ISO\n32000-2 §8.11.3).",
+        "properties": {
+          "features": {
+            "description": "The interpreter census features of all content of the page, printed and hidden, in the\norder of `features` in `pages`. `null` when the run that gives them failed or was not\nmade: a note says why.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "pages": {
+            "description": "The page numbers.",
+            "items": {
+              "items": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "pages",
+          "features"
+        ],
+        "type": "object"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
     "file": {
       "additionalProperties": false,
       "description": "The file.",
@@ -143,7 +185,7 @@
           "type": "array"
         },
         "sha256": {
-          "description": "SHA-256 of the source bytes, lower-case hex.",
+          "description": "SHA-256 of the source bytes, lower-case hex; the value of\n`Request::file_sha256`, unchecked, when the host gives one.",
           "type": "string"
         },
         "version": {
@@ -332,8 +374,12 @@
                     "additionalProperties": false,
                     "description": "An optional content entry in effect at a placement: a group or a membership dictionary\n(§8.11.2).",
                     "properties": {
+                      "expression": {
+                        "description": "The membership dictionary has a `/VE` (Table 97) other than null; a reference to null or to\na missing object counts as no key (§7.3.10). `layers` and `printed` follow it when it is a\nvisibility expression (§8.11.2.2); one that is not is passed over for `/OCGs` and `/P`.",
+                        "type": "boolean"
+                      },
                       "layers": {
-                        "description": "The layers it names, as indexes into `layers`, ascending: a group itself; a membership\ndictionary the groups of its `/OCGs`, whatever its `/P`. A group outside the catalog's\n`/OCGs` (§8.11.4.2: every group \"shall be included\") is no layer and is not named: such\na group's own entry has `[]`.",
+                        "description": "The layers it names, as indexes into `layers`, ascending: a group itself; a membership\ndictionary the groups of its visibility expression (§8.11.2.2), without one those of its\n`/OCGs`, whatever its `/P`. A group outside the catalog's `/OCGs` (§8.11.4.2: every group\n\"shall be included\") is no layer and is not named: such a group's own entry has `[]`.",
                         "items": {
                           "format": "uint",
                           "minimum": 0,
@@ -342,7 +388,7 @@
                         "type": "array"
                       },
                       "membership": {
-                        "description": "A membership dictionary (`/Type /OCMD`); `false`: a group.",
+                        "description": "A membership dictionary (`/Type /OCMD`, direct or by reference); `false`: a group.",
                         "type": "boolean"
                       },
                       "object": {
@@ -358,12 +404,21 @@
                           "array",
                           "null"
                         ]
+                      },
+                      "printed": {
+                        "description": "Content under this entry prints, as the engine draws the page: a group by its state for\nprint, a membership dictionary by its visibility expression, without one by its `/OCGs`\nand `/P` (§8.11.2.2). A placement prints when every entry of its `oc` does (§8.11.2.1).\n`null` when it could not be read.",
+                        "type": [
+                          "boolean",
+                          "null"
+                        ]
                       }
                     },
                     "required": [
                       "object",
                       "membership",
-                      "layers"
+                      "layers",
+                      "printed",
+                      "expression"
                     ],
                     "type": "object"
                   },
@@ -2756,7 +2811,8 @@
     "trees",
     "screening",
     "layer_inks",
-    "forms"
+    "forms",
+    "features_shown"
   ],
   "title": "Data",
   "type": "object"

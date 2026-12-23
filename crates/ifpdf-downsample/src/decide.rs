@@ -20,7 +20,7 @@ use crate::inline::{self, InlineChange, InlineSrc};
 use crate::scan::{Painted, Scan};
 use crate::{
     ClassEncode, ClassReport, Error, ImagePlan, Kind, Limits, MonoEncode, Place, Reason,
-    Recompress, Reencode, Report, Target, codes,
+    Recompress, Reencode, Report, TWO_PARTS, Target, codes,
 };
 
 /// Image class (T4).
@@ -748,6 +748,18 @@ fn one(
         return Ok(Ok(None));
     }
     let resampled = matches!(act, Action::Resample(_));
+    let only_dct = !resampled
+        && f.layout.codec == Codec::None
+        && rule.is_some_and(|r| r.recompress == Recompress::Auto);
+    // An inline image that is to change and cannot be written back is kept before its samples are
+    // read: no limit on them stops the document. `Auto` alone reads them to tell whether the image
+    // changes at all; if they are over a limit, the image is kept too.
+    let unwritable = inline
+        .and_then(|src| src.unwritable)
+        .map(|why| Reason::Damaged(why.into()));
+    if let (Some(reason), false) = (&unwritable, only_dct) {
+        return Ok(Err(reason.clone()));
+    }
     let (aborted, pick) = match act {
         Action::Resample(s) => (
             s.method == Method::Aborted,
@@ -762,31 +774,35 @@ fn one(
         }
         depth = None;
     }
-    let (shape, data) = match samples(opened, &f, act, depth, limits, target)? {
+    let read = match (samples(opened, &f, act, depth, limits, target), &unwritable) {
+        (Err(_), Some(reason)) => return Ok(Err(reason.clone())),
+        (read, _) => read?,
+    };
+    let (shape, data) = match read {
         Ok(x) => x,
         Err(reason) => return Ok(Err(reason)),
     };
-    let only_dct = !resampled
-        && f.layout.codec == Codec::None
-        && rule.is_some_and(|r| r.recompress == Recompress::Auto);
     let marks = (
         report.replaced.len(),
         class_report(report, f.class).flate_instead,
     );
+    // Without a filter the samples of such an image are the same bytes (at most 160 bits): it does
+    // not change.
     let Some(enc) = compress(
         doc, plan, &f, &shape, &data, aborted, only_dct, limits, target, report,
     )?
-    else {
+    .filter(|enc| unwritable.is_none() || enc.filter.is_some()) else {
         class_report(report, f.class).below += 1;
         return Ok(Ok(None));
     };
     let dict = match inline {
         Some(src) => {
-            if inline::false_ei(&enc.data, enc.filter.is_some()) {
+            let false_ei = inline::false_ei(&enc.data, enc.filter.is_some());
+            if let Some(reason) = unwritable.or(false_ei.then_some(Reason::FalseEi)) {
                 // The image is not changed: counting a filter replacement too (T10).
                 report.replaced.truncate(marks.0);
                 class_report(report, f.class).flate_instead = marks.1;
-                return Ok(Err(Reason::FalseEi));
+                return Ok(Err(reason));
             }
             inline::inline_dict(&dict, &shape, &enc, src.v20)
         }
@@ -898,19 +914,19 @@ fn inline_images(
         else {
             continue;
         };
-        // S1-96: data read past the first `EI` (rule I) is drawn as gs draws it but never written
-        // back; the image keeps its former reason, as one whose E1 `undrawn()` returns.
-        if image.past_ei {
-            kept.insert(
-                *target,
-                Reason::Damaged("inline image without a filter: W·H bytes taken past EI".into()),
-            );
-            continue;
-        }
+        // S1-96, S1-309-P2: an unfiltered image whose `EI` is not at its W·H bytes is drawn but
+        // never written back, as one whose E1 `undrawn()` returns. The new text replaces one span
+        // of one stream; an image whose `EI` is in the next part of `/Contents` lies in two.
+        let unwritable = if image.past_ei {
+            Some("inline image without a filter: its data are not W·H bytes before EI")
+        } else {
+            (span.from.stream != span.to.stream).then_some(TWO_PARTS)
+        };
         let src = InlineSrc {
             dict: dict.clone(),
             before: data.len() as u64,
             v20,
+            unwritable,
         };
         let mut work = Work::new(usize::MAX);
         let mut opened = match ifpdf_image::open(doc, image, Some(data), &limits.image, &mut work) {

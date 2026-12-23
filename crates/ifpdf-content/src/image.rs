@@ -24,6 +24,8 @@ pub struct Masks {
     pub explicit: bool,
     /// `/SMask` or `/SMaskInData`.
     pub soft: bool,
+    /// The `/SMask` stream has `/Interpolate true`, written directly: a reference is not followed.
+    pub soft_interpolate: bool,
 }
 
 /// An image to draw.
@@ -82,10 +84,10 @@ pub struct Image {
     /// Device space: the default `/Decode` is that of it, [0 1] (Table 90), not by the `/Range` of
     /// the ICCBased replacement (brief S1-34, R10).
     pub declared_device: Option<ColorSpace>,
-    /// Rule I (brief S1-96 P2): the data of an unfiltered inline image whose first `EI` comes
-    /// before its W·H bytes, read past that `EI` as Ghostscript draws it (`content::past_ei`). A
-    /// reader that writes the data back (conversion, downsampling) keeps such an image as before:
-    /// its own data is shorter than its size.
+    /// The data of an unfiltered inline image that are its W·H bytes though `EI` does not follow
+    /// them: the first `EI` comes before their end (rule I, brief S1-96 P2), after more bytes, or
+    /// not at all (S1-309-P2, `content::Row`). A reader that writes the data back (conversion,
+    /// downsampling) keeps such an image as it is: its own data are not W·H bytes before `EI`.
     pub past_ei: bool,
 }
 
@@ -135,6 +137,7 @@ impl Image {
             bits: Some(16),
             masks: Masks {
                 soft: self.masks.soft,
+                soft_interpolate: self.masks.soft_interpolate,
                 ..Masks::default()
             },
             filters: Arc::from([]),

@@ -155,5 +155,6 @@ fn held_is_the_store_heap() {
     assert!(stats.held >= 20 << 20, "{stats:?}");
     // S1-291: the windows of one level put one prepared page (each put replaces it).
     assert!(stats.pages >= 1 && stats.prepared == 1, "{stats:?}");
-    assert!(stats.items > stats.pages, "an image record: {stats:?}");
+    let images = stats.items - stats.pages - stats.prepared - stats.census;
+    assert!(images >= 1, "an image record: {stats:?}");
 }

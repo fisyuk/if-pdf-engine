@@ -29,7 +29,9 @@
 
 use ifpdf_content::edit::annots::{Annotations, GsKeys, Types};
 use ifpdf_content::{Feature, Interpreter, Options, PageWork};
-use ifpdf_model::{Annotation, Document, EntryStop, Error, ErrorKind, GS_STOP, Limits, Name, Page};
+use ifpdf_model::{
+    Annotation, Document, EntryStop, Error, ErrorKind, GS_STOP, Limits, LinkApBorder, Name, Page,
+};
 
 use crate::CliError;
 use crate::gs::exec::{Opened, canvas, gs_selection, repair_set};
@@ -237,6 +239,12 @@ fn annotations<'d>(
                     .is_ok_and(|outcome| outcome.cut.is_some());
             }
         } else if flattened {
+            // S1-308 P2, D8 (measure `p2_cut`, `cut_k_num`, `cut_k_dneg`): after a cut of the page
+            // content gs draws nothing of a `Link` whose `/Border` it stops on, and does not stop;
+            // the run of one annotation has no page content and knows of no cut.
+            if cut.is_some() && annotation.link_ap_border() == Some(LinkApBorder::Stop) {
+                continue;
+            }
             let outcome = flat
                 .annotation_inks(page, &list, index, false, work)
                 .map_err(at)?;

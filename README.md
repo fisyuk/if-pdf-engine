@@ -19,7 +19,7 @@ Apache License 2.0 · macOS, Linux and Windows
 </p>
 
 <p align="center">
-<a href="https://engine.ifpdf.app/">Website</a> ·
+<a href="https://ifpdf.app/engine">Website</a> ·
 <a href="docs/guide/README.md">Guide</a> ·
 <a href="docs/guide/compatibility.md">Ghostscript compatibility</a> ·
 <a href="CHANGELOG.md">Changelog</a> ·

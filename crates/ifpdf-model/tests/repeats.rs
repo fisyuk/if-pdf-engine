@@ -424,7 +424,7 @@ fn places_7_and_11_on_and_off() {
     );
     let mut expected = vec![(
         "pdf.oc",
-        "/BaseState /OFF in /D (Table 101: ON in /D): all OCGs are OFF, then /ON".to_string(),
+        "/BaseState /OFF in /D (Table 99: ON in /D): all OCGs are OFF, then /ON".to_string(),
         Some(id(1)),
     )];
     expected.extend((10..10 + M).map(|number| {

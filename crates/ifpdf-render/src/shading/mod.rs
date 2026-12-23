@@ -65,8 +65,9 @@ pub(crate) struct Page {
     pub(crate) reached: bool,
     /// The paint's record, the first site's: one per paint.
     pub(crate) born: Option<ifpdf_model::Omitted>,
-    /// The notes of the repairs the paint in hand is drawn with ([`Page::mend`]).
-    pub(crate) mended: Vec<String>,
+    /// The notes, (code, text), of the repairs the paint in hand is drawn with ([`Page::mend`],
+    /// [`Page::mend_as`]).
+    pub(crate) mended: Vec<(&'static str, String)>,
 }
 
 impl Page {
@@ -204,10 +205,23 @@ impl Page {
     /// A gs complaint on a shading drawn as far as its data go: the paint's repair, which the
     /// device takes at the paint's end.
     fn mend(&mut self, kind: String) {
-        if self.at.is_some() && !self.mended.contains(&kind) {
-            self.mended.push(kind.clone());
-        }
+        self.mended_with(crate::GS_REPAIR, &kind);
         self.repair(kind);
+    }
+
+    /// A broken value of the dictionary read by its rule: the note (`code`, `text`) and the repair
+    /// of the paint in hand, whether or not the page already has the note. No refusal under the
+    /// stop variant ([`Page::repairs`]).
+    fn mend_as(&mut self, code: &'static str, text: String) {
+        self.mended_with(code, &text);
+        self.warn(code, text);
+    }
+
+    /// The repair (`code`, `text`) of the paint in hand, once.
+    fn mended_with(&mut self, code: &'static str, text: &str) {
+        if self.at.is_some() && !self.mended.iter().any(|(c, t)| *c == code && t == text) {
+            self.mended.push((code, text.to_string()));
+        }
     }
 
     fn repair(&mut self, kind: String) {
@@ -845,8 +859,6 @@ fn pattern_ext_read(doc: &Document, ext: &Value) -> Result<PatternExt, Error> {
 
 /// What a shading draws: the type and its parsed numbers.
 enum Geometry {
-    /// Nothing is drawn (as gs; `pdf.content` is already recorded).
-    Nothing,
     Functional(func::Functional),
     Axial(axial::Axial),
     Radial(radial::Radial),
@@ -888,6 +900,7 @@ fn draw(
     // index in the data, the vertex colour — from the base table (§10.2); further the shading goes
     // in the base.
     let mut palette = None;
+    let mut short = false;
     let mut space = space;
     if let ColorSpace::Indexed {
         base,
@@ -902,10 +915,10 @@ fn draw(
         let Some(conv) = dev.converter.as_mut() else {
             return Ok(());
         };
-        // A short table — a gs complaint of the colour conversion (a refusal; a 'draft' — zeros).
-        let Some(table) = conv.indexed_table(base, *hival, lookup, false)? else {
-            return Ok(());
-        };
+        // A short table: the missing bytes are zeros, as gs reads them (S1-309 measure `p1`,
+        // `ix_*`); the repair is noted below, once nothing leaves the shading out.
+        let table;
+        (table, short) = conv.indexed_table_filled(base, *hival, lookup)?;
         palette = Some(mesh::Palette {
             table,
             width: base.components(),
@@ -923,22 +936,17 @@ fn draw(
             return Ok(());
         }
     };
-    // A type 5 lattice with an incomplete last row (R8): its full rows would be drawn where gs
-    // draws more (S1-263 P5, `shading.rs` `with_gs`), so it is left out with its record before any
-    // paint.
-    if let Geometry::Mesh(m) = &parsed.geometry
-        && incomplete_lattice(m)
-    {
-        dev.shading
-            .refuse_repair(format!("shading: {INCOMPLETE_ROW}"));
-        return Ok(());
-    }
     // An invalid `Background` — the shading is not drawn, as gs (silently; R7: an invalid file —
     // `pdf.content`).
     let Ok(background) = parsed.background.clone() else {
         dev.shading.refuse("pdf.content", BACKGROUND_INVALID.into());
         return Ok(());
     };
+    // Before the region: a draw answered from its kept record or clipped away returns below.
+    if short {
+        dev.shading
+            .mend(format!("shading: {}", ifpdf_color::SHORT_TABLE));
+    }
 
     // The region ∩ `BBox` (§3.3, §19.5): the corners — in `fixed` by the shading point rule of §1.1
     // (truncation of each term, not rounding of path points), the path from them — in the identity
@@ -1432,7 +1440,8 @@ fn draw(
     }
     // The mesh stream is violated (R8): a gs complaint; what was drawn before the violation — as
     // gs. A first item that is not a start (a first flag ≠ 0) draws nothing: the shading is left
-    // out with its record (S1-263 P5; gs draws it, `shading.rs` `with_gs`).
+    // out with its record. gs draws type 4 with a picture that changes from run to run, and
+    // nothing for types 6 and 7 (S1-309 measure `p1c`).
     if let Some(kind) = broken {
         if FIRST_NOT_START.contains(&kind) {
             dev.shading.refuse_repair(format!("shading: {kind}"));
@@ -1526,7 +1535,6 @@ impl Painting<'_, '_> {
         let standard = false;
         let rect_user = self.rect_user;
         match &self.parsed.geometry {
-            Geometry::Nothing => None,
             Geometry::Functional(fs) => {
                 func::draw(filler, fs, &t.full, self.to_raster, rect_user);
                 None
@@ -1805,7 +1813,7 @@ fn parse(
         None => None,
         Some(Ok(b)) if b.len() >= 4 => {
             if b.len() > 4 {
-                dev.shading.warn(
+                dev.shading.mend_as(
                     "pdf.content",
                     "/BBox of a shading longer than 4 numbers (ISO 32000-1 §8.7.4.3): the first four are taken"
                         .into(),
@@ -1846,7 +1854,7 @@ fn parse(
         None => [0.0, 1.0],
         Some(Ok(d)) if d.len() == 2 || (kind == 3 && d.len() == 4) => {
             if d.len() == 4 {
-                dev.shading.warn(
+                dev.shading.mend_as(
                     "pdf.content",
                     "/Domain of a radial shading of 4 numbers (ISO 32000-1 §8.7.4.5.4): the first two are taken"
                         .into(),
@@ -1867,7 +1875,7 @@ fn parse(
         Some(found) => match found.object() {
             Some(Object::Array(items)) if items.len() <= 2 => {
                 if items.len() < 2 {
-                    dev.shading.warn(
+                    dev.shading.mend_as(
                         "pdf.content",
                         "/Extend of a shading shorter than 2 values (ISO 32000-1 §8.7.4.5.3): the missing ones are false"
                             .into(),
@@ -1894,7 +1902,7 @@ fn parse(
         _ => return Ok(Err("invalid /Coords".into())),
     };
     if coords.len() < want {
-        dev.shading.warn(
+        dev.shading.mend_as(
             "pdf.content",
             "/Coords of a shading shorter than needed (ISO 32000-1 §8.7.4.5.3, §8.7.4.5.4): the missing numbers are 0"
                 .into(),
@@ -1994,10 +2002,10 @@ fn integer_key(
     )
 }
 
-/// Meshes 4–7 (§2, §11.1–11.2, §12.1): bit depths, `VerticesPerRow`, `Decode` of exactly 4 + 2·n
-/// numbers (n = 1 with `Function` and for Indexed), a function with one input (the domain is not
-/// checked: `t` is clamped into it at reading); the stream — by decompression under
-/// `Limits::shade_bytes` (R13).
+/// Meshes 4–7 (§2, §11.1–11.2, §12.1): bit depths, `VerticesPerRow`, `Decode` of 4 + 2·n numbers
+/// (n = 1 with `Function` and for Indexed; the missing ones of a shorter array are 0), a function
+/// with one input (the domain is not checked: `t` is clamped into it at reading); the stream — by
+/// decompression under `Limits::shade_bytes` (R13).
 fn parse_mesh(
     dev: &mut Device<'_>,
     value: &Value,
@@ -2048,26 +2056,25 @@ fn parse_mesh(
     };
     let comps = if has_function || index { 1 } else { n };
     // `Decode` (§2; measurement Z2, `measurements.md` §1): exactly 4 + 2·n; longer — a gs error
-    // (M36, Zh28); shorter by whole pairs — gs is silent, a component without a pair — 0 (M35), for
-    // a mesh with a function without a pair `t` — nothing (M39): the standard is violated (ISO
-    // 32000-1 §8.7.4.5.5, Table 83), rule (2) — as gs with `pdf.content`; only coordinates without
-    // a function — not reproducible in gs (M37) — a refusal, as an odd length (not measured).
+    // (M36, Zh28). Shorter is broken input (ISO 32000-1 §8.7.4.5.5, Table 83), rule (2): gs reads
+    // each missing number as 0, half a pair and the pair of a function's `t` too (M35; S1-309
+    // measures `p1`, `p1b`: `odd_*`, `t_fn_*`), with `pdf.content` and the paint's repair. Only
+    // coordinates without a function — not reproducible in gs (M37) — a refusal.
+    let want = 4 + 2 * comps;
     let decode: Vec<f64> = match numbers(doc, value, b"Decode")? {
-        Some(Ok(d)) if d.len() == 4 + 2 * comps => d.iter().map(|x| x.1).collect(),
-        Some(Ok(d)) if d.len() < 4 + 2 * comps && d.len() % 2 == 0 && d.len() >= 4 => {
+        Some(Ok(d)) if d.len() == want => d.iter().map(|x| x.1).collect(),
+        Some(Ok(d)) if d.len() < want && d.len() >= 4 => {
             if d.len() == 4 && !has_function {
                 return Ok(Err("/Decode of a mesh of coordinates only".into()));
             }
-            dev.shading.warn(
+            dev.shading.mend_as(
                 "pdf.content",
-                "/Decode of a mesh shorter than 4 + 2·n numbers (ISO 32000-1 §8.7.4.5.5): a component without a pair is 0, without a pair of t the shading is empty"
+                "/Decode of a mesh shorter than 4 + 2·n numbers (ISO 32000-1 §8.7.4.5.5): the missing numbers are 0"
                     .into(),
             );
-            if d.len() == 4 {
-                // With a function without a pair `t` gs draws nothing (M39).
-                return Ok(Ok((Geometry::Nothing, Funcs::None)));
-            }
-            d.iter().map(|x| x.1).collect()
+            let mut decode: Vec<f64> = d.iter().map(|x| x.1).collect();
+            decode.resize(want, 0.0);
+            decode
         }
         _ => return Ok(Err("invalid or missing /Decode".into())),
     };
@@ -2219,21 +2226,6 @@ const FIRST_NOT_START: [&str; 2] = [
     "type 4: the first flag is not 0",
     "the first patch has a flag other than 0",
 ];
-
-/// The type 5 violation of [`incomplete_lattice`] (the kind of `mesh.rs`).
-const INCOMPLETE_ROW: &str = "type 5: an incomplete lattice row";
-
-/// A type 5 lattice whose data hold at least one vertex past its full rows: the reading of
-/// `mesh::Lattice` (vertices aligned to a byte, full rows first), known before any paint.
-fn incomplete_lattice(m: &mesh::Mesh) -> bool {
-    if m.kind != 5 || m.row_vertices < 2 {
-        return false;
-    }
-    let vertex_bits = (m.layout.point_bits() + m.layout.color_bits()).div_ceil(8) * 8;
-    let row_bits = vertex_bits.saturating_mul(m.row_vertices as u64);
-    let total = m.data.len() as u64 * 8;
-    row_bits > 0 && row_bits <= total && total % row_bits >= vertex_bits
-}
 
 /// The shading's colour left out by the converter (`Painted::Refused`, `Cancelled`, `Unready`,
 /// `Nothing` with a note):

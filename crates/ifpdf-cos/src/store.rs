@@ -158,6 +158,9 @@ pub struct Store {
     live: usize,
     memory: usize,
     journal: Option<Journal>,
+    /// The journal held over the transactions between [`Store::hold`] and its end: the first value
+    /// of every number they touch.
+    held: Option<Journal>,
     transactions: u64,
     /// One plus the highest number the source refers to, within `next + limits.entries` (S1-95 P2,
     /// N7): a model reads a reference beyond the source's numbers as null, so no new object takes
@@ -234,6 +237,7 @@ impl Store {
             live,
             memory: 0,
             journal: None,
+            held: None,
             transactions: 0,
             floor: OnceLock::new(),
         }
@@ -254,6 +258,7 @@ impl Store {
             live: 0,
             memory: 0,
             journal: None,
+            held: None,
             transactions: 0,
             floor: OnceLock::new(),
         }
@@ -616,10 +621,42 @@ impl Store {
         if self.journal.is_some() {
             return Err(unsupported("nested transaction"));
         }
+        let journal = self.start();
+        let id = journal.id;
+        self.journal = Some(journal);
+        Ok(Txn { id })
+    }
+
+    /// Hold one journal over the transactions that follow (S1-308 P2, D5): each of them commits
+    /// or rolls back as usual, and [`Store::undo`] takes back all they committed. `Unsupported`
+    /// inside a transaction or another hold.
+    pub fn hold(&mut self) -> Result<Txn, Error> {
+        if self.journal.is_some() || self.held.is_some() {
+            return Err(unsupported("nested transaction"));
+        }
+        let journal = self.start();
+        let id = journal.id;
+        self.held = Some(journal);
+        Ok(Txn { id })
+    }
+
+    /// End the hold and keep what the transactions inside it committed.
+    pub fn release(&mut self, held: Txn) {
+        self.held.take_if(|journal| journal.id == held.id);
+    }
+
+    /// End the hold and take back all that was committed inside it.
+    pub fn undo(&mut self, held: Txn) {
+        if let Some(journal) = self.held.take_if(|journal| journal.id == held.id) {
+            self.restore(journal);
+        }
+    }
+
+    /// An empty journal of the state now.
+    fn start(&mut self) -> Journal {
         self.transactions += 1;
-        let id = self.transactions;
-        self.journal = Some(Journal {
-            id,
+        Journal {
+            id: self.transactions,
             numbers: BTreeMap::new(),
             trailer: None,
             next: self.next,
@@ -628,8 +665,7 @@ impl Store {
             cap: self.cap,
             live: self.live,
             memory: self.memory,
-        });
-        Ok(Txn { id })
+        }
     }
 
     pub fn touched(&self, txn: &Txn) -> Touched<'_> {
@@ -640,12 +676,17 @@ impl Store {
     }
 
     pub fn commit(&mut self, txn: Txn) {
-        if self
-            .journal
-            .as_ref()
-            .is_some_and(|journal| journal.id == txn.id)
-        {
-            self.journal = None;
+        let Some(journal) = self.journal.take_if(|journal| journal.id == txn.id) else {
+            return;
+        };
+        // Under a hold the first value of a number wins: that of the earliest transaction.
+        if let Some(held) = &mut self.held {
+            for (number, before) in journal.numbers {
+                held.numbers.entry(number).or_insert(before);
+            }
+            if held.trailer.is_none() {
+                held.trailer = journal.trailer;
+            }
         }
     }
 
@@ -653,6 +694,11 @@ impl Store {
         let Some(journal) = self.journal.take_if(|journal| journal.id == txn.id) else {
             return;
         };
+        self.restore(journal);
+    }
+
+    /// The state `journal` recorded.
+    fn restore(&mut self, journal: Journal) {
         for (number, before) in journal.numbers.into_iter().rev() {
             match before {
                 Some(change) => {

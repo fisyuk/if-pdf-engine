@@ -8,10 +8,12 @@ mod inputs;
 use std::collections::{BTreeMap, BTreeSet};
 
 use ifpdf_content::edit::annots::{self, Annotations, GsKeys, Purpose, Report, Types};
+use ifpdf_content::{Flow, Font, Glyph, Interpreter, NoSink, Omitted, Options, Paint, Sink};
 use ifpdf_cos::File;
 use ifpdf_cos::testing::compare;
 use ifpdf_model::{
-    Body, Bytes, Document, EditOptions, ErrorKind, Layout, Limits, Name, ObjId, Object, SaveOptions,
+    Body, Bytes, Document, EditOptions, ErrorKind, Layout, Limits, Name, ObjId, Object,
+    SaveOptions, Warning,
 };
 use inputs::{Doc, Input, TYPES};
 
@@ -1039,16 +1041,16 @@ fn repeated_page_is_refused() {
     assert_eq!(listed(&doc), [square]);
 }
 
-/// The refusal list `annots.unsupported`: 52 visible candidates with `/BM /Multiply`: a heading
-/// with the number, 50 lines and '… and 2 more'.
+/// The refusal list `annots.unsupported`: 52 visible candidates whose appearance has no `/BBox`
+/// (S1-308 P2, D9): a heading with the number, 50 lines and '… and 2 more'.
 #[test]
 fn refusal_list_is_cut() {
     let mut d = Doc::new();
-    let ap = d.ap(1, "");
+    let ap = d.add(inputs::stream("/Type /XObject /Subtype /Form", b"0 g"));
     for place in 0..52 {
         d.annot(
             format!(
-                "<< /Type /Annot /Subtype /Polygon /Rect [{x} 10 {right} 30] /BM /Multiply /F 4 /AP << /N {ap} 0 R >> >>",
+                "<< /Type /Annot /Subtype /Polygon /Rect [{x} 10 {right} 30] /F 4 /AP << /N {ap} 0 R >> >>",
                 x = 10 + place,
                 right = 15 + place
             ),
@@ -1610,4 +1612,235 @@ fn short_border_link_is_written_as_nothing() {
         "{:?} {report:?}",
         annots(&doc, 1)
     );
+}
+
+/// A glyph gauge of one answer: every text marks a box 10 points high.
+struct Gauge;
+
+impl Sink for Gauge {
+    fn omitted(&mut self, _: Omitted) {}
+
+    fn paint(&mut self, _: &Paint<'_>) -> Flow {
+        Flow::Continue
+    }
+
+    fn marked(&mut self, _: &std::sync::Arc<Font>, _: &[Glyph]) -> Option<[f64; 4]> {
+        Some([0.0, 0.0, 10.0, 100.0])
+    }
+}
+
+/// The flattening of the one annotation with `keys` on a page of `version`, laid out by [`Gauge`];
+/// `others`: the objects after it, from number 6. The document after it and the report.
+fn flattened(
+    version: &str,
+    keys: &str,
+    others: &[Vec<u8>],
+) -> (Document, Result<Report, ifpdf_model::Error>) {
+    let mut d = Doc::new();
+    d.version = version.into();
+    d.annot(
+        format!("<< /Type /Annot /F 4 /Rect [40 40 160 160] {keys} >>"),
+        "",
+        None,
+        true,
+    );
+    for body in others {
+        d.add(body.clone());
+    }
+    let mut doc = open(&d.build("").bytes);
+    let options = EditOptions::default();
+    let mut gauge = Gauge;
+    let plan = Annotations::gs(&flat());
+    let report = annots::prepare_gauged(&doc, &plan, &options, Some(&mut gauge))
+        .and_then(|prepared| doc.edit_pages(|edit| prepared.commit(edit, &options)));
+    (doc, report)
+}
+
+/// The forms the content of page 1 calls: each dictionary and its decoded content.
+fn forms(doc: &Document) -> Vec<(ifpdf_model::Dict, String)> {
+    page_xobjects(doc)
+        .into_iter()
+        .map(|id| {
+            let Body::Stream(stream) = body(doc, id) else {
+                panic!("object {id} is no form");
+            };
+            let mut text = Vec::new();
+            let mut work = ifpdf_model::filter::Work::new(1 << 24);
+            doc.decode(&stream, 1 << 20, &mut work, |chunk| {
+                text.extend_from_slice(chunk)
+            })
+            .expect("decoded");
+            (stream.dict.clone(), String::from_utf8(text).expect("ASCII"))
+        })
+        .collect()
+}
+
+/// T10 of brief S1-308 P1 (D17, D8): the flattening writes what the render draws. A `FreeText`
+/// whose `/DA` font is a Type 0 one refers to that same font object and shows byte by byte; the
+/// same with an embedded font named as one of the engine's font map, above the size its gauge is
+/// measured to, is refused. A `Widget` whose field value is on its parent alone is refused: the page
+/// has a record for it. A filled `Square` whose `/CA` refers to itself is written opaque, with the
+/// note the page has. Catches the font dropped or replaced, a text the page does not show, a value
+/// lost, a drawing of the page refused.
+///
+/// T5 of brief S1-308 P2 (D1): the notes at the annotations written are those of the page, each
+/// once: of the run for an underlined `Link`, for a looping `/CA` in a PDF 2.0 file and for two
+/// direct dictionaries, of the read for a `Square` of PDF 2.0 without `/AP`. A kept `Link` with a
+/// border over its appearance and a `3D` without Print, both noted without an object, give no
+/// line. Catches a note lost, doubled or given for an annotation that stays or is dropped.
+#[test]
+fn own_drawings_are_written_as_the_page_shows_them() {
+    let type0 = |base: &str, file: &str| {
+        [
+            format!(
+                "<< /Type /Font /Subtype /Type0 /BaseFont {base} /Encoding /Identity-H \
+                 /DescendantFonts [7 0 R] >>"
+            )
+            .into_bytes(),
+            format!(
+                "<< /Type /Font /Subtype /CIDFontType2 /BaseFont {base} /CIDSystemInfo << /Registry \
+                 (Adobe) /Ordering (Identity) /Supplement 0 >> /DW 500 /CIDToGIDMap /Identity \
+                 /FontDescriptor 8 0 R >>"
+            )
+            .into_bytes(),
+            format!(
+                "<< /Type /FontDescriptor /FontName {base} /Flags 4 /FontBBox [0 -200 1000 900] \
+                 /ItalicAngle 0 /Ascent 900 /Descent -200 /CapHeight 700 /StemV 80 {file} >>"
+            )
+            .into_bytes(),
+            inputs::stream("", b"\x00\x01\x00\x00"),
+        ]
+    };
+    let text = |size: u32| {
+        format!(
+            "/Subtype /FreeText /Border [0 0 0] /Contents (AB) /DR << /Font << /F1 6 0 R >> >> \
+             /DA (/F1 {size} Tf 0 g)"
+        )
+    };
+    let (doc, report) = flattened("1.7", &text(12), &type0("/Foo", ""));
+    let report = report.expect("flattened");
+    assert_eq!(report.stamped.values().sum::<usize>(), 1, "{report:?}");
+    let written = forms(&doc);
+    let [(dict, content)] = written.as_slice() else {
+        panic!("{written:?}");
+    };
+    assert!(content.contains("<41> Tj <42> Tj"), "{content}");
+    let font = match dict.get(b"Resources") {
+        Some(Object::Dict(resources)) => match resources.get(b"Font") {
+            Some(Object::Dict(fonts)) => fonts.iter().next().map(|(_, font)| font.clone()),
+            _ => None,
+        },
+        _ => None,
+    };
+    assert_eq!(font, Some(Object::Ref(ObjId::new(6, 0))), "{dict:?}");
+
+    let (_, report) = flattened("1.7", &text(60), &type0("/ArialMT", "/FontFile2 9 0 R"));
+    let refusal = report.expect_err("above the measured size").message;
+    assert!(refusal.starts_with("annots.own_view: "), "{refusal}");
+
+    let (_, report) = flattened(
+        "1.7",
+        "/Subtype /Widget /FT /Tx /Parent 6 0 R /MK << /BG [0 1 0] >>",
+        &[b"<< /FT /Tx /T (f) /V (Abc) /Kids [5 0 R] >>".to_vec()],
+    );
+    let refusal = report.expect_err("the value of the parent").message;
+    assert!(refusal.starts_with("annots.own_view: "), "{refusal}");
+
+    let square = "/Subtype /Square /IC [1 1 0] /C [1 0 0]";
+    let (opaque, report) = flattened("1.7", square, &[]);
+    report.expect("flattened");
+    let (doc, report) = flattened("1.7", &format!("{square} /CA 6 0 R"), &[b"6 0 R".to_vec()]);
+    let report = report.expect("a looping /CA is flattened");
+    assert_eq!(report.stamped.values().sum::<usize>(), 1, "{report:?}");
+    assert_eq!(forms(&doc), forms(&opaque), "a looping /CA");
+    assert!(
+        report.warnings.iter().any(|note| {
+            note.text
+                .contains("/CA refers to a reference chain that loops; drawn opaque")
+        }),
+        "{:?}",
+        report.warnings
+    );
+
+    let noted = |version: &str, annots: &[&str], keep: Types| {
+        let mut d = Doc::new();
+        d.version = version.into();
+        let looping = d.add(b"5 0 R".to_vec());
+        assert_eq!(looping, 5);
+        let view = d.ap(1, "");
+        assert_eq!(view, 6);
+        d.page_extra = format!("/Annots [{}]", annots.join(" "));
+        for item in annots.iter().filter(|item| item.ends_with(" 0 R")) {
+            let keys = match *item {
+                "7 0 R" => "/Subtype /Link /BS << /S /U >>",
+                "8 0 R" => "/Subtype /Link /CA 5 0 R",
+                _ => "/Subtype /Square /C [1 0 0]",
+            };
+            let id =
+                d.add(format!("<< /Type /Annot /F 4 /Rect [40 40 160 160] {keys} >>").into_bytes());
+            assert_eq!(format!("{id} 0 R"), *item);
+        }
+        let bytes = d.build("").bytes;
+        let source = open(&bytes);
+        let mut interpreter = Interpreter::new(&source, Options::default())
+            .expect("interpreter")
+            .value;
+        interpreter.set_viewer_appearances(true);
+        let page = source.page(1).expect("page").expect("readable");
+        let run = interpreter.census(&page, &mut NoSink).expect("the run");
+        let mut doc = open(&bytes);
+        let plan = plan(keep, Types::All);
+        let report = annots::apply(&mut doc, &plan, &EditOptions::default()).expect("flattened");
+        let lines = |notes: Vec<Warning>| {
+            let mut lines: Vec<_> = notes
+                .into_iter()
+                .filter(|note| !note.code.starts_with("annots."))
+                .map(|note| (note.object, note.code, note.text))
+                .collect();
+            lines.sort();
+            lines
+        };
+        (
+            lines(run.warnings.into_iter().chain(run.repairs).collect()),
+            lines(report.warnings),
+        )
+    };
+    let square = "<< /Type /Annot /F 4 /Rect [40 40 160 160] /Subtype /Square /C [1 0 0]";
+    let direct = [
+        format!("{square} /CA 5 0 R >>"),
+        "<< /Type /Annot /F 4 /Rect [20 20 60 60] /Subtype /Link /BS << /S /U >> >>".into(),
+    ];
+    for (name, version, annots, least) in [
+        ("an underline and its neighbour", "1.7", vec!["7 0 R"], 1),
+        ("a looping /CA", "2.0", vec!["7 0 R", "8 0 R"], 2),
+        (
+            "two direct dictionaries",
+            "1.7",
+            direct.iter().map(String::as_str).collect(),
+            2,
+        ),
+        (
+            "a Square of PDF 2.0",
+            "2.0",
+            vec!["7 0 R", "8 0 R", "9 0 R"],
+            3,
+        ),
+    ] {
+        let (page, report) = noted(version, &annots, Types::None);
+        assert!(page.len() >= least, "{name}: {page:?}");
+        assert_eq!(report, page, "{name}");
+    }
+    let link = "<< /Type /Annot /F 4 /Rect [20 20 60 60] /Subtype /Link /BS << /W 2 >> \
+                /AP << /N 6 0 R >> >>";
+    let kept = [
+        link,
+        "<< /Type /Annot /Rect [20 80 60 120] /Subtype /3D /AP << /N 6 0 R >> >>",
+        &format!("{square} >>"),
+    ];
+    let (page, report) = noted("1.7", &kept, only(&["Link"]));
+    let bare = |lines: &[(Option<ObjId>, &'static str, String)]| {
+        lines.iter().filter(|line| line.0.is_none()).count()
+    };
+    assert_eq!(bare(&page), 2, "{page:?}");
+    assert_eq!(bare(&report), 0, "{report:?}");
 }

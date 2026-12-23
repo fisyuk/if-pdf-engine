@@ -12,6 +12,16 @@
 //! `Limit work`, the work only grows and a skew's work counts all its samples, so such a row's
 //! live walk stops nowhere and paints what the record holds. Any other row walks live, as before,
 //! with no wait. Workers touch no `Device`.
+//!
+//! Brief S1-302 P1 (D4–D6), [`colors`]: the pool's other kind of work is the colour of image rows.
+//! On the fill list and under a window the row palettes of an upright or quarter-turned draw are
+//! built ahead, each worker converting through its own fork of the draw's converter, where the
+//! draw's rows are in memory, it has [`colors`]' floor of samples, and its space converts by built
+//! links alone (no tint function, no Lab). There the calling thread waits for a chunk in work.
+//! Where the row goes as one command of the compositor, the worker also makes the ink records of
+//! its entries and its index in paint order. A draw sends tickets of one kind: `Skew` draws walks,
+//! the others colours. The paints, their charges and the commands stay on the calling thread, in
+//! content order, for both kinds.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -24,6 +34,8 @@ use ifpdf_raster::PixelRect;
 use ifpdf_raster::image::{Orientation, Placement};
 
 use crate::device::Device;
+
+pub(crate) mod colors;
 
 /// The rows of a chunk on the one-band target without a window (S1-269 D4: at most 64).
 const CHUNK_ROWS: u32 = 16;
@@ -68,6 +80,9 @@ pub(crate) struct Params {
     pub(crate) grow: bool,
     /// Test only: [`Replay::take`] waits for its row's chunk (S1-277 D4); false in production.
     pub(crate) wait: bool,
+    /// Test only: a worker of a draw's row colours panics at this row (S1-302 T6).
+    #[cfg(test)]
+    pub(crate) fault: Option<u32>,
 }
 
 impl Params {
@@ -79,6 +94,8 @@ impl Params {
         cap: CHUNK_BYTES,
         grow: false,
         wait: false,
+        #[cfg(test)]
+        fault: None,
     };
     /// S1-277 D3: the fill list and the targets under a window.
     pub(crate) const NEW: Params = Params {
@@ -88,6 +105,8 @@ impl Params {
         cap: NEW_CAP,
         grow: true,
         wait: false,
+        #[cfg(test)]
+        fault: None,
     };
     /// G's floor 0, chunks of 2 rows, no wait; only these three are read ([`Params::over`]).
     #[cfg(test)]
@@ -104,6 +123,8 @@ impl Params {
             floor: self.floor,
             rows: self.rows,
             wait: self.wait,
+            #[cfg(test)]
+            fault: self.fault,
             ..target
         }
     }
@@ -123,6 +144,10 @@ pub(crate) struct Counts {
     pub(crate) past: u64,
     /// The most bytes a chunk's records reached over its reservation while built.
     pub(crate) over: u64,
+    /// The image rows whose colours came from a worker (S1-302, [`colors`]).
+    pub(crate) colors: u64,
+    /// The live bytes at the last look for room ([`room`]).
+    pub(crate) live: u64,
 }
 
 impl Counts {
@@ -132,6 +157,8 @@ impl Counts {
         composed: 0,
         past: 0,
         over: 0,
+        colors: 0,
+        live: 0,
     };
 
     fn add(self, other: Counts) -> Counts {
@@ -145,6 +172,8 @@ impl Counts {
             composed: self.composed.saturating_add(other.composed),
             past: self.past.saturating_add(other.past),
             over: self.over.max(other.over),
+            colors: self.colors.saturating_add(other.colors),
+            live: self.live.max(other.live),
         }
     }
 }
@@ -218,9 +247,8 @@ pub(crate) fn start(
         return None;
     }
     // S1-277 D3, P2 D4: the room is the most G holds, the window and one chunk cap a worker.
-    let room = (params.window).saturating_add((workers as u64).saturating_mul(params.cap));
-    let live = dev.memory_now().saturating_add(dev.images.held);
-    if dev.limits.memory.saturating_sub(live) < room {
+    let need = (params.window).saturating_add((workers as u64).saturating_mul(params.cap));
+    if !room(dev, need) {
         return None;
     }
     let left = dev.limits.work.saturating_sub(dev.spent.work);
@@ -242,6 +270,14 @@ pub(crate) fn start(
     *sent = sent.saturating_add(1);
     call.send(&draw, workers);
     Some(Replay::new(draw))
+}
+
+/// Whether `limits.memory` leaves `need` bytes above the live ones: what a draw's workers hold
+/// enters no limit check, so with this room it moves no refusal (S1-277 P2 D4, S1-302 D6).
+fn room(dev: &mut Device<'_>, need: u64) -> bool {
+    let live = dev.memory_now().saturating_add(dev.images.held);
+    dev.ahead.counts.live = live;
+    dev.limits.memory.saturating_sub(live) >= need
 }
 
 /// The end of a draw's rows ahead: its records freed, its workers' chunks dropped, its replays
@@ -281,19 +317,30 @@ impl Call {
             true => Params::BAND,
             false => Params::NEW,
         };
+        self.over(target)
+    }
+
+    /// A test's floor, rows and `wait` over `target`'s; `target` in production.
+    fn over(&self, target: Params) -> Params {
         self.test.map_or(target, |test| test.over(target))
     }
 
-    /// `draw`'s tickets to the workers, one per worker it can use, the `workers` made first if
-    /// none are.
-    fn send(&mut self, draw: &Arc<Draw>, workers: usize) {
+    /// `draw`'s tickets to the workers, one per chunk but one (the calling thread has work of its
+    /// own meanwhile), at least one and at most one per worker; as many workers are woken. The
+    /// `workers` are made first if none are.
+    fn send<J: Job + 'static>(&mut self, draw: &Arc<J>, workers: usize) {
         let pool = self.pool.get_or_insert_with(|| Pool::new(workers));
-        let tickets = pool.threads.len().min(draw.chunks as usize);
+        let tickets = pool
+            .threads
+            .len()
+            .min(draw.chunks().saturating_sub(1).max(1));
+        let draw: Arc<dyn Job> = Arc::<J>::clone(draw);
         let mut jobs = lock(&pool.queue.jobs);
-        jobs.draws
-            .extend(std::iter::repeat_n(Arc::clone(draw), tickets));
+        jobs.draws.extend(std::iter::repeat_n(draw, tickets));
         drop(jobs);
-        pool.queue.ready.notify_all();
+        for _ in 0..tickets {
+            pool.queue.ready.notify_one();
+        }
     }
 }
 
@@ -328,10 +375,18 @@ struct Queue {
     over: AtomicU64,
 }
 
+/// A draw whose rows go ahead: its walks ([`Draw`]) or its row colours ([`colors`]).
+trait Job: Send + Sync {
+    /// The chunks of its rows: the most workers it can use.
+    fn chunks(&self) -> usize;
+    /// A worker's share, until no chunk is left for it or the draw ends.
+    fn work(&self, queue: &Queue);
+}
+
 #[derive(Default)]
 struct Jobs {
     /// One ticket per worker a draw can use.
-    draws: VecDeque<Arc<Draw>>,
+    draws: VecDeque<Arc<dyn Job>>,
     closed: bool,
 }
 
@@ -487,6 +542,12 @@ impl Draw {
             barrier: None,
         }
     }
+}
+
+impl Job for Draw {
+    fn chunks(&self) -> usize {
+        self.chunks as usize
+    }
 
     /// A worker's share: the next chunks, each walked once room for its reservation is in the
     /// window, until none is left, the draw ends or the call is cancelled; its counts in `queue`.
@@ -552,7 +613,9 @@ impl Draw {
             self.room.notify_all();
         }
     }
+}
 
+impl Draw {
     /// S1-277 D3: a chunk's reservation `reserve` doubled, to at most the chunk cap, where the
     /// draw's records and reservations with the growth stay within the window; false where it
     /// does not grow (growth off, at the cap, or no room in the window). No wait.

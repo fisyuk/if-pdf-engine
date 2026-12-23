@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use common::{ISOCOATED, PSO, Pdf, stream};
 use ifpdf_host::Cancel;
-use ifpdf_model::{Bytes, Document, Limits};
+use ifpdf_model::{Bytes, Document, Limits, Repair};
 use ifpdf_render::{
     KeptDocument, Options, Profiles, Window, render, render_measured, render_rows_measured,
 };
@@ -316,7 +316,8 @@ fn store_is_bounded() {
     let doc = gray_page(side);
     let small = KeptDocument::new(doc.clone(), record - 1);
     same(&doc, &small, &Options::new(72)).expect("renders");
-    assert_eq!(small.stats().items, 0);
+    let stats = small.stats();
+    assert_eq!(stats.items - stats.census, 0, "{stats:?}");
     let one = record + record / 2;
     let kept = KeptDocument::new(doc.clone(), one);
     for ppi in [72, 150, 72] {
@@ -362,7 +363,9 @@ fn two_threads_and_refused_decode() {
     short.limits.image_work = 16;
     let refused = same(&doc, &kept, &short);
     assert!(refused.is_err(), "{refused:?}");
-    assert_eq!(kept.stats().items, 0);
+    // The census came before the refusal.
+    let stats = kept.stats();
+    assert_eq!(stats.items - stats.census, 0, "{stats:?}");
     same(&doc, &kept, &Options::new(72)).expect("renders");
     drop(page);
 }
@@ -413,7 +416,10 @@ fn short_stream_of_a_huge_image_not_held() {
     let kept = KeptDocument::new(doc.clone(), u64::MAX);
     same(&doc, &kept, &options).expect("renders");
     let stats = kept.stats();
-    assert_eq!((stats.items, stats.held), (0, 0), "{stats:?}");
+    assert_eq!(stats.items - stats.census, 0, "{stats:?}");
+    options.ppi = 150;
+    same(&doc, &kept, &options).expect("renders");
+    assert_eq!(kept.stats().held, stats.held, "{:?}", kept.stats());
 }
 
 /// Removes a test's temporary folder when the test ends, also when an assertion fails first.
@@ -570,7 +576,7 @@ fn broken_flate_as_image_and_smask() {
             );
             let stats = kept.stats();
             // No link: the stream and the image are DeviceGray, the page has no other colour.
-            let images = stats.items - stats.pages;
+            let images = stats.items - stats.pages - stats.census;
             if k == 0 {
                 assert!(images >= 1, "order {order:?}: {stats:?}");
             }
@@ -767,6 +773,11 @@ fn refusal_before_serving_as_fresh() {
 
 /// K1's page with one spot fill more: an `ICCBased` image and fill, a `Separation` fill.
 fn spot_page() -> Arc<Document> {
+    open(spot_page_bytes())
+}
+
+/// The file of [`spot_page`].
+fn spot_page_bytes() -> Vec<u8> {
     let mut pdf = Pdf::new(
         "0 0 72 72",
         "/P cs 0.2 0.4 0.6 0.1 scn 0 0 36 36 re f q 36 0 0 36 36 36 cm /Im Do Q \
@@ -784,7 +795,7 @@ fn spot_page() -> Arc<Document> {
             &samples(64, 3),
         ),
     ];
-    open(pdf.bytes())
+    pdf.bytes()
 }
 
 /// T5 of brief S1-301 P1 (D4): a render at another spot ceiling is served by the page record, and
@@ -1290,6 +1301,9 @@ fn page_records_by_cut_area() {
             let before = kept.stats();
             assert_eq!(before.pages, 0, "{name}: {before:?}");
             let mut options = banded(72);
+            // One census record for both renders: `band_rows` is in its key. A window render takes the
+            // fill list at any value.
+            options.band_rows = whole.band_rows;
             options.window = Some(Window {
                 x,
                 y,
@@ -1980,4 +1994,109 @@ fn unknown_cmap_is_recorded_as_drawn() {
     let served = same(&doc, &kept, &options).expect("renders");
     assert_eq!(kept.stats().pages, 1, "{:?}", kept.stats());
     assert!(served.omitted.is_empty(), "{:?}", served.omitted);
+}
+
+/// T1 of brief S1-304 P2 (D1): the tint check's state passes from a kept census to the page run.
+/// `N` Separation spaces, each over a type 4 function of its own that does not parse, `l` bytes
+/// long. A parse needs `color.cache` to hold a function's own size first, and a broken function
+/// counts 64 bytes in it: `cache` holds `N` - 1 of them, so each pass over the page parses all `N`
+/// again and spends `N` `l` of `color.decoded`. Half an `l` short of two passes, the page run of a
+/// fresh render is over the budget at the last space and does not skip its `cs`; half an `l` above
+/// them both runs parse all, and a state shared with the first call, not copied, would be spent at
+/// the second.
+#[test]
+fn census_state_reaches_the_page_run() {
+    const N: usize = 8;
+    let l = 1000usize;
+    let program = format!("{{ nosuch{} }}", " ".repeat(l - "{ nosuch }".len()));
+    assert_eq!(program.len(), l);
+    let function = stream(
+        "/FunctionType 4 /Domain [0 1] /Range [0 1 0 1 0 1 0 1]",
+        program.as_bytes(),
+    );
+    let content: String = (0..N)
+        .map(|k| format!("0 {} 0 0 k /S{k} cs {} 5 6 20 re f ", k % 2, 2 + 8 * k))
+        .collect();
+    let mut pdf = Pdf::new("0 0 72 72", &content);
+    let spaces: String = (0..N)
+        .map(|k| format!("/S{k} [/Separation /Ink{k} /DeviceCMYK {} 0 R] ", 5 + k))
+        .collect();
+    pdf.resources = format!("/ColorSpace << {spaces}>>");
+    pdf.objects = vec![function; N];
+    let doc = open(pdf.bytes());
+    for (decoded, skipped) in [(l * (4 * N - 1) / 2, N - 1), (l * (4 * N + 1) / 2, N)] {
+        let kept = KeptDocument::new(doc.clone(), u64::MAX);
+        for ppi in [72, 144] {
+            let mut options = Options::new(ppi);
+            options.color.cache = 64 * N - 1;
+            options.color.decoded = decoded;
+            let told = same(&doc, &kept, &options).expect("renders").repairs;
+            let notes = (told.iter())
+                .filter(|note| note.text.starts_with("cs: tint function does not parse"))
+                .count();
+            assert_eq!(notes, skipped, "decoded {decoded}, {ppi} ppi: {told:?}");
+        }
+        let stats = kept.stats();
+        assert_eq!(stats.census_hits, 1, "decoded {decoded}: {stats:?}");
+    }
+}
+
+/// T2 of brief S1-304 P2 (D2): the census of a page is kept across resolutions. (a) One record
+/// serves another level and a rough window at a third one. (b) An OCG whose `/Intent` refers to a
+/// missing object: the note of its first read is the census's, which a render drops. (c) A valid
+/// `/FixedPrint`, placed through the device matrix, and (d) the stop variant keep no record.
+#[test]
+fn census_record_across_levels() {
+    let levels = |doc: &Arc<Document>| {
+        let kept = KeptDocument::new(doc.clone(), u64::MAX);
+        for ppi in [72, 144] {
+            same(doc, &kept, &Options::new(ppi)).expect("renders");
+        }
+        kept
+    };
+    let doc = spot_page();
+    let kept = levels(&doc);
+    let stats = kept.stats();
+    assert_eq!((stats.census, stats.census_hits), (1, 1), "(a) {stats:?}");
+    let mut rough = Options::new(216);
+    rough.rough_window = true;
+    rough.window = Some(Window {
+        x: 20,
+        y: 20,
+        width: 60,
+        height: 60,
+    });
+    same(&doc, &kept, &rough).expect("renders");
+    assert_eq!(kept.stats().census_hits, 2, "(a) {:?}", kept.stats());
+
+    let mut pdf = Pdf::new("0 0 72 72", "/OC /M BDC 0 1 0 0 k 5 5 20 20 re f EMC");
+    pdf.resources = "/Properties << /M 5 0 R >>".into();
+    pdf.objects = vec![b"<< /Type /OCG /Name (M) /Intent 99 0 R >>".to_vec()];
+    pdf.catalog = " /OCProperties << /OCGs [5 0 R] /D << >> >>".into();
+    let stats = levels(&open(pdf.bytes())).stats();
+    assert_eq!(stats.census_hits, 1, "(b) {stats:?}");
+
+    let mut pdf = Pdf::new("0 0 72 72", "0 1 0 0 k 5 5 20 20 re f");
+    pdf.page += " /Annots [5 0 R]";
+    pdf.objects = vec![
+        b"<< /Type /Annot /Subtype /Watermark /F 4 /Rect [10 10 30 30] /AP << /N 6 0 R >> \
+          /FixedPrint << /Type /FixedPrint /H 0.5 /V 0.5 >> >>"
+            .to_vec(),
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 20 20]",
+            b"1 0 0 0 k 0 0 20 20 re f",
+        ),
+    ];
+    let fixed = open(pdf.bytes());
+    let page = fixed.page(1).unwrap().unwrap();
+    let drawn = render(&fixed, &page, &Options::new(72)).expect("renders");
+    assert!(view(&Ok(drawn)).contains("/FixedPrint"), "(c) not placed");
+    let stats = levels(&fixed).stats();
+    assert_eq!(stats.census, 0, "(c) {stats:?}");
+
+    let bytes = spot_page_bytes();
+    let stop =
+        Document::open_gs_reading_stop(Bytes::from(bytes), &Limits::default(), Repair::off());
+    let stats = levels(&Arc::new(stop.expect("the file opens"))).stats();
+    assert_eq!(stats.census, 0, "(d) {stats:?}");
 }

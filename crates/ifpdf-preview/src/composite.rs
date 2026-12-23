@@ -1,16 +1,30 @@
 //! The CMYK composite and alpha from plates (brief S1-21, R5 items 2 and 6) and simple antialiasing
-//! by averaging k × k blocks (R6).
+//! by averaging k × k blocks (R6) of the k × ppi raster. With `render.resolution` the raster is k
+//! times that resolution on each axis.
 //!
-//! The module is self-contained — only `ifpdf_render`, `ifpdf_plates` and `ifpdf_model`: the tests
-//! of `ifpdf-render` include it as is (`#[path]`) and compare the preview composite with the
-//! `tiffsep` composite on inputs A2 and A3 (brief, A4).
+//! The module is self-contained — only `ifpdf_render`, `ifpdf_plates`, `ifpdf_model` and
+//! `ifpdf_host`: the tests of `ifpdf-render` include it as is (`#[path]`) and compare the preview
+//! composite with the `tiffsep` composite on inputs A2 and A3 (brief, A4).
+
+use std::ops::Range;
+use std::sync::{Mutex, PoisonError};
 
 use ifpdf_model::Warning;
 use ifpdf_plates::{Equivalent, composite_row8};
 use ifpdf_render::{Plates, Samples};
 
-/// A plane without a CMYK equivalent ('draft'): it is not part of the composite (R5 item 2).
+/// A plane without a CMYK equivalent, in the 'draft' or when the tint function leaves fewer results
+/// than outputs: it is not part of the composite (R5 item 2).
 pub const NO_EQUIVALENT: &str = "preview.equivalent";
+
+/// The size of a group of raster rows in bytes: [`Composer::with_threads`] averages the rows of a
+/// consumer of planes ([`Out::PLANES`]) group by group, since starting the threads for a single
+/// render band would cost as much as averaging it. A group is consecutive bands, closed once
+/// they reach this size. All bands of a pass are in memory before the first one arrives, so within
+/// a pass the peak does not grow. The composer does not learn where a pass ends: in a call of
+/// several passes an open group, less than this size, stays alive while the next pass renders.
+/// `limits.memory` is not charged for it.
+pub(crate) const GROUP_BYTES: usize = 32 << 20;
 
 /// The composite and the alpha on the output grid.
 #[derive(Clone, Debug)]
@@ -38,43 +52,6 @@ pub fn shift(h: u32, k: u8, out_h: u32) -> i64 {
     i64::from(h) - i64::from(k.max(1)) * i64::from(out_h)
 }
 
-/// Block sums of row `i` of the output of the plane [`Samples`]: at 16 bit a sample is cv ≫ 8, as
-/// with 8-bit plates (`research/23` §5.5).
-#[allow(clippy::too_many_arguments)]
-fn sample_sums(
-    samples: &Samples,
-    w: u32,
-    h: u32,
-    k: usize,
-    d: i64,
-    i: usize,
-    origin: usize,
-    sums: &mut [u32],
-) {
-    match samples {
-        Samples::U8(v) => block_sums(
-            |at| v.get(at).map_or(0, |&s| u32::from(s)),
-            w,
-            h,
-            k,
-            d,
-            i,
-            origin,
-            sums,
-        ),
-        Samples::U16(v) => block_sums(
-            |at| v.get(at).map_or(0, |&s| u32::from(s >> 8)),
-            w,
-            h,
-            k,
-            d,
-            i,
-            origin,
-            sums,
-        ),
-    }
-}
-
 /// The row of the k × ppi raster that falls into row `i` of the output with the shift `j` (0…k −
 /// 1); outside the raster — `None` (paper).
 fn source_row(h: u32, k: usize, d: i64, i: usize, j: usize) -> Option<usize> {
@@ -85,34 +62,155 @@ fn source_row(h: u32, k: usize, d: i64, i: usize, j: usize) -> Option<usize> {
         .flatten()
 }
 
-/// The k × k block sums of row `i` of the output (R6); rows and columns outside the raster are
-/// paper (0), the excess on the right is dropped.
-#[allow(clippy::too_many_arguments)]
-fn block_sums(
-    get: impl Fn(usize) -> u32,
-    w: u32,
-    h: u32,
-    k: usize,
-    d: i64,
-    i: usize,
-    origin: usize,
-    sums: &mut [u32],
-) {
-    let width = w as usize;
-    sums.fill(0);
-    for j in 0..k {
-        let Some(r) = source_row(h, k, d, i, j).and_then(|r| r.checked_sub(origin)) else {
-            continue;
-        };
-        let base = r * width;
-        for (x, sum) in sums.iter_mut().enumerate() {
-            for c in 0..k {
-                let col = k * x + c;
-                if col < width {
-                    *sum += get(base + col);
+/// A plane sample in the block sums: at 16 bit it is cv ≫ 8, as with 8-bit plates
+/// (`research/23` §5.5).
+trait Value: Copy {
+    fn value(self) -> u8;
+}
+
+impl Value for u8 {
+    fn value(self) -> u8 {
+        self
+    }
+}
+
+impl Value for u16 {
+    fn value(self) -> u8 {
+        (self >> 8) as u8
+    }
+}
+
+/// The k × k blocks of a `w × h` raster on the output grid (R6), `d` the vertical shift
+/// ([`shift`]): rows and columns outside the raster are paper (0), the excess on the right is
+/// dropped. The samples come as a buffer of whole raster rows from row `origin` on; those missing
+/// at its end are 0.
+#[derive(Clone, Copy)]
+pub(crate) struct Blocks {
+    pub(crate) w: u32,
+    pub(crate) h: u32,
+    pub(crate) k: usize,
+    pub(crate) d: i64,
+}
+
+impl Blocks {
+    /// The raster row that falls into row `i` of the output with the shift `j` (0…k − 1); empty
+    /// outside the raster and the buffer.
+    fn row<'a, S>(&self, samples: &'a [S], origin: usize, i: usize, j: usize) -> &'a [S] {
+        let width = self.w as usize;
+        let row = source_row(self.h, self.k, self.d, i, j)
+            .and_then(|r| r.checked_sub(origin))
+            .and_then(|r| samples.get(r * width..))
+            .unwrap_or_default();
+        row.get(..width).unwrap_or(row)
+    }
+
+    /// The raster rows of row `i` of the output.
+    fn raster_rows(&self, i: usize) -> Range<usize> {
+        let first = (self.k * i) as i64 + self.d;
+        let inside = |r: i64| usize::try_from(r).unwrap_or(0).min(self.h as usize);
+        inside(first)..inside(first + self.k as i64)
+    }
+
+    /// The block sums of row `i` of the output.
+    fn sums<S: Value>(&self, samples: &[S], origin: usize, i: usize, sums: &mut [u32]) {
+        sums.fill(0);
+        for j in 0..self.k {
+            let row = self.row(samples, origin, i, j);
+            match self.k {
+                1 => add_blocks::<S, 1>(row, sums),
+                2 => add_blocks::<S, 2>(row, sums),
+                3 => add_blocks::<S, 3>(row, sums),
+                4 => add_blocks::<S, 4>(row, sums),
+                k => {
+                    for (sum, block) in sums.iter_mut().zip(row.chunks(k)) {
+                        *sum += block_sum(block);
+                    }
                 }
             }
         }
+    }
+
+    /// Row `i` of the output on paper; `sums` is scratch of its width.
+    fn average<S: Value>(
+        &self,
+        samples: &[S],
+        origin: usize,
+        i: usize,
+        sums: &mut [u32],
+        out: &mut [u8],
+    ) {
+        if self.k > 1 {
+            self.sums(samples, origin, i, sums);
+            on_paper(sums, self.k, out);
+            return;
+        }
+        let row = self.row(samples, origin, i, 0);
+        for (dst, src) in out.iter_mut().zip(row) {
+            *dst = src.value();
+        }
+        if let Some(rest) = out.get_mut(row.len()..) {
+            rest.fill(0);
+        }
+    }
+
+    /// [`Blocks::sums`] of a plane.
+    fn plane_sums(&self, samples: &Samples, origin: usize, i: usize, sums: &mut [u32]) {
+        match samples {
+            Samples::U8(v) => self.sums(v, origin, i, sums),
+            Samples::U16(v) => self.sums(v, origin, i, sums),
+        }
+    }
+
+    /// [`Blocks::average`] of a plane.
+    pub(crate) fn plane_average(
+        &self,
+        samples: &Samples,
+        origin: usize,
+        i: usize,
+        sums: &mut [u32],
+        out: &mut [u8],
+    ) {
+        match samples {
+            Samples::U8(v) => self.average(v, origin, i, sums, out),
+            Samples::U16(v) => self.average(v, origin, i, sums, out),
+        }
+    }
+}
+
+/// The samples of every plane, the named planes in order, then the shared buffer.
+fn all_samples(plates: &Plates) -> Vec<&Samples> {
+    plates
+        .planes
+        .iter()
+        .map(|p| &p.samples)
+        .chain(plates.shared.as_ref())
+        .collect()
+}
+
+/// The size of the samples in bytes.
+fn bytes(plates: &Plates) -> usize {
+    all_samples(plates)
+        .iter()
+        .map(|samples| match samples {
+            Samples::U8(v) => v.len(),
+            Samples::U16(v) => 2 * v.len(),
+        })
+        .sum()
+}
+
+/// The sum of a block's samples in one raster row.
+fn block_sum<S: Value>(block: &[S]) -> u32 {
+    block.iter().map(|s| u32::from(s.value())).sum()
+}
+
+/// A raster row added to the block sums, `K` samples to a block, the last one maybe narrower.
+fn add_blocks<S: Value, const K: usize>(row: &[S], sums: &mut [u32]) {
+    let (blocks, rest) = row.as_chunks::<K>();
+    for (sum, block) in sums.iter_mut().zip(blocks) {
+        *sum += block_sum(block);
+    }
+    if let Some(sum) = sums.get_mut(blocks.len()) {
+        *sum += block_sum(rest);
     }
 }
 
@@ -126,9 +224,22 @@ fn mean(sum: u32, n: u32) -> u8 {
 
 /// An output row on paper (R6): v = ⌊(Σ + k²/2) / k²⌋.
 fn on_paper(sums: &[u32], k: usize, out: &mut [u8]) {
-    let area = (k * k) as u32;
-    for (dst, &sum) in out.iter_mut().zip(sums) {
-        *dst = mean(sum, area);
+    /// The division by a constant: a shift for K 2 and 4.
+    fn paper<const K: u32>(sums: &[u32], out: &mut [u8]) {
+        for (dst, &sum) in out.iter_mut().zip(sums) {
+            *dst = mean(sum, K * K);
+        }
+    }
+    match k {
+        2 => paper::<2>(sums, out),
+        3 => paper::<3>(sums, out),
+        4 => paper::<4>(sums, out),
+        _ => {
+            let area = (k * k) as u32;
+            for (dst, &sum) in out.iter_mut().zip(sums) {
+                *dst = mean(sum, area);
+            }
+        }
     }
 }
 
@@ -137,9 +248,13 @@ fn on_paper(sums: &[u32], k: usize, out: &mut [u8]) {
 /// columns outside the raster are paper (0). With fewer than `w × h` samples the missing ones are
 /// 0. k = 0 counts as 1.
 pub fn block_average(plane: &[u8], w: u32, h: u32, k: u8, out_w: u32, out_h: u32) -> Vec<u8> {
-    let k8 = k.max(1);
-    let k = usize::from(k8);
-    let d = shift(h, k8, out_h);
+    let k = k.max(1);
+    let blocks = Blocks {
+        w,
+        h,
+        k: usize::from(k),
+        d: shift(h, k, out_h),
+    };
     let row = out_w as usize;
     let mut out = vec![0u8; row * out_h as usize];
     let mut sums = vec![0u32; row];
@@ -147,17 +262,7 @@ pub fn block_average(plane: &[u8], w: u32, h: u32, k: u8, out_w: u32, out_h: u32
         return out;
     }
     for (i, line) in out.chunks_exact_mut(row).enumerate() {
-        block_sums(
-            |at| plane.get(at).map_or(0, |&v| u32::from(v)),
-            w,
-            h,
-            k,
-            d,
-            i,
-            0,
-            &mut sums,
-        );
-        on_paper(&sums, k, line);
+        blocks.average(plane, 0, i, &mut sums, line);
     }
     out
 }
@@ -167,7 +272,7 @@ pub fn block_average(plane: &[u8], w: u32, h: u32, k: u8, out_w: u32, out_h: u32
 ///
 /// - Planes with an equivalent are averaged (R6) and merged by `composite_row8` (R5 item 2); for k
 ///   = 1 the averaging is the identity.
-/// - A plane without an equivalent (only 'draft') is not part of the composite: [`NO_EQUIVALENT`].
+/// - A plane without an equivalent is not part of the composite: [`NO_EQUIVALENT`].
 ///   The shared buffer of free places is not part of the composite: it has no name and no
 ///   equivalent.
 /// - `alpha`: the share of subpixels of the block where at least one plane (named or the shared
@@ -204,16 +309,17 @@ pub trait Out {
     /// Row `i` is complete in the buffers of [`Out::row`]; rows come in order, each once.
     fn done(&mut self, i: usize);
 
-    /// The consumer takes the averaged plane rows ([`Out::plane`]) instead of the composite rows
-    /// (brief S1-190, step 2): then [`Out::row`] is never called, and no composite, ink composite
-    /// or alpha is built.
+    /// The consumer takes the averaged plane rows ([`Out::planes`]) instead of the composite rows
+    /// (brief S1-190, step 2): then [`Out::row`] and [`Out::done`] are never called, and no
+    /// composite, ink composite or alpha is built.
     const PLANES: bool = false;
 
-    /// With [`Out::PLANES`], the buffer of output row `i` (w bytes) of plane `p`: the named planes
-    /// in order, then the shared buffer; `None` past the last plane. The composer overwrites
-    /// every byte of it.
-    fn plane(&mut self, _p: usize, _i: usize) -> Option<&mut [u8]> {
-        None
+    /// With [`Out::PLANES`], the buffers of the output rows `rows`, cut into runs of `run` rows
+    /// (the last one maybe shorter), one item per run in row order: the run's rows of every
+    /// plane, the named planes in order, then the shared buffer. The composer overwrites every
+    /// byte of them, each run on a thread of its own.
+    fn planes(&mut self, _rows: Range<usize>, _run: usize) -> Vec<Vec<&mut [u8]>> {
+        Vec::new()
     }
 }
 
@@ -354,6 +460,13 @@ pub struct Composer<O: Out = Whole> {
     next: usize,
     /// The arrived raster rows that are still needed: the first row and the rows.
     held: Option<(usize, Plates)>,
+    /// The threads and the group size of [`Composer::with_threads`].
+    threads: usize,
+    group: usize,
+    /// With [`Out::PLANES`], instead of `held`: the open group, the raster rows in row order that
+    /// arrived and are not averaged yet, first the tail of the group before; and its bytes.
+    open: Vec<(usize, Plates)>,
+    open_bytes: usize,
     /// The cancel flag of the run (brief S1-174, D4 item 4): polled once per preview row; once it
     /// is set, no more rows are combined, and the caller's result is `render.cancelled`.
     cancel: ifpdf_host::Cancel,
@@ -407,7 +520,7 @@ impl<O: Out> Composer<O> {
             .map(|plane| Warning {
                 code: NO_EQUIVALENT,
                 text: format!(
-                    "plate {} has no CMYK equivalent ('draft'): it is not included in the composite and the preview",
+                    "plate {} has no CMYK equivalent: it is not included in the composite and the preview",
                     String::from_utf8_lossy(plane.name.as_bytes())
                 ),
                 object: None,
@@ -426,8 +539,21 @@ impl<O: Out> Composer<O> {
             warnings,
             next: if row == 0 { out_h as usize } else { 0 },
             held: None,
+            threads: 1,
+            group: 0,
+            open: Vec::new(),
+            open_bytes: 0,
             cancel: ifpdf_host::Cancel::new(),
         }
+    }
+
+    /// The composer averaging the planes of an [`Out::PLANES`] consumer on up to `threads`
+    /// threads, the calling one among them, in groups of `group` bytes ([`GROUP_BYTES`]). One
+    /// thread takes no groups: the rows of a [`Composer::feed`] are averaged at once.
+    pub(crate) fn with_threads(mut self, threads: usize, group: usize) -> Composer<O> {
+        self.threads = threads.max(1);
+        self.group = if self.threads > 1 { group } else { 0 };
+        self
     }
 
     /// The composer polling `cancel` (brief S1-174, D4 item 4).
@@ -440,9 +566,18 @@ impl<O: Out> Composer<O> {
     /// combined; the tail the next preview row needs is kept until the next call. A chunk is
     /// never appended to the tail (brief S1-234 P1, D1 (c)): a preview row whose raster rows
     /// straddle the tail and the chunk is combined from a copy of only those rows, the others from
-    /// the chunk itself, and the new tail is a copy of the rows the next preview row needs.
+    /// the chunk itself, and the new tail is a copy of the rows the next preview row needs. With
+    /// [`Out::PLANES`] the same is done for a group of chunks ([`Composer::with_threads`]).
     pub fn feed(&mut self, y0: u32, rows: Plates) {
         let at = y0 as usize;
+        if O::PLANES {
+            self.open_bytes += bytes(&rows);
+            self.open.push((at, rows));
+            if self.open_bytes >= self.group {
+                self.close_group();
+            }
+            return;
+        }
         let end = at + rows.height as usize;
         let tail = self.held.take();
         if let Some((origin, tail)) = &tail {
@@ -479,22 +614,18 @@ impl<O: Out> Composer<O> {
     /// (or outside the raster).
     pub(crate) fn rows(&mut self, plates: &Plates, origin: usize) {
         if O::PLANES {
-            self.plane_rows(plates, origin);
+            self.plane_rows(&[(origin, plates)]);
             return;
         }
         let (k, w, h, d, row) = (self.k, self.w, self.h, self.d, self.row);
+        let blocks = Blocks { w, h, k, d };
         let end = origin + plates.height as usize;
         let inked: Vec<(&Samples, Equivalent)> = plates
             .planes
             .iter()
             .filter_map(|p| p.equivalent.map(|e| (&p.samples, Equivalent(e))))
             .collect();
-        let all: Vec<&Samples> = plates
-            .planes
-            .iter()
-            .map(|p| &p.samples)
-            .chain(plates.shared.as_ref())
-            .collect();
+        let all = all_samples(plates);
         let alpha = self.alpha;
         let mut sums = vec![0u32; row];
         let mut counts = vec![0u32; row];
@@ -527,12 +658,14 @@ impl<O: Out> Composer<O> {
                 );
             }
             for (p, ((samples, _), line)) in inked.iter().zip(lines.iter_mut()).enumerate() {
-                sample_sums(samples, w, h, k, d, i, origin, &mut sums);
+                let Some(ink_line) = ink_lines.get_mut(p) else {
+                    blocks.plane_average(samples, origin, i, &mut sums, line);
+                    continue;
+                };
+                blocks.plane_sums(samples, origin, i, &mut sums);
                 on_paper(&sums, k, line);
-                if let Some(line) = ink_lines.get_mut(p) {
-                    for ((dst, &sum), &n) in line.iter_mut().zip(&sums).zip(&counts) {
-                        *dst = mean(sum, n);
-                    }
+                for ((dst, &sum), &n) in ink_line.iter_mut().zip(&sums).zip(&counts) {
+                    *dst = mean(sum, n);
                 }
             }
             if let Some(out) = cmyk_row {
@@ -546,54 +679,137 @@ impl<O: Out> Composer<O> {
         }
     }
 
-    /// The rows of [`Composer::rows`] for a consumer of plane rows ([`Out::PLANES`]): every plane,
-    /// the shared buffer last, averaged into its row by the calls the composite uses.
-    fn plane_rows(&mut self, plates: &Plates, origin: usize) {
-        let (k, w, h, d, row) = (self.k, self.w, self.h, self.d, self.row);
-        let end = origin + plates.height as usize;
-        let all: Vec<&Samples> = plates
-            .planes
-            .iter()
-            .map(|p| &p.samples)
-            .chain(plates.shared.as_ref())
-            .collect();
-        let mut sums = vec![0u32; row];
-        while self.next < self.out_h as usize {
-            if self.cancel.is_cancelled() {
-                break;
-            }
-            let i = self.next;
-            // The last raster row of this preview row has arrived (or is outside the raster).
-            let last = (k * i + k - 1) as i64 + d;
-            if last >= 0 && last < i64::from(h) && last >= end as i64 {
-                break;
-            }
-            for (p, samples) in all.iter().enumerate() {
-                if let Some(line) = self.out.plane(p, i) {
-                    sample_sums(samples, w, h, k, d, i, origin, &mut sums);
-                    on_paper(&sums, k, line);
-                }
-            }
-            self.out.done(i);
-            self.next += 1;
+    /// The open group averaged; what stays open is its tail, the rows the next preview row needs.
+    fn close_group(&mut self) {
+        let open = std::mem::take(&mut self.open);
+        self.open_bytes = 0;
+        let parts: Vec<(usize, &Plates)> = open.iter().map(|(at, rows)| (*at, rows)).collect();
+        self.plane_rows(&parts);
+        let (Some((first, _)), Some((last, rows))) = (parts.first(), parts.last()) else {
+            return;
+        };
+        let end = last + rows.height as usize;
+        let from = self.first().max(*first);
+        if self.next < self.out_h as usize && from < end {
+            self.open = vec![(from, copy_rows(&parts, from, end, self.w))];
         }
     }
 
-    /// The rows to which no raster rows arrived go to the consumer as paper (polling the cancel
-    /// flag per row, as [`Composer::feed`] does); the consumer and the [`NO_EQUIVALENT`] warnings.
+    /// The rows of [`Composer::rows`] for a consumer of planes ([`Out::PLANES`]) from raster rows
+    /// in consecutive `parts`, each with its first row: every plane, the shared buffer last,
+    /// averaged by the calls the composite uses. The preview rows are cut into one contiguous run
+    /// per thread; what a helper that did not start leaves, the calling thread does.
+    fn plane_rows(&mut self, parts: &[(usize, &Plates)]) {
+        /// Under this share of a group the threads are not worth starting.
+        const WORTH: usize = 8;
+        let blocks = Blocks {
+            w: self.w,
+            h: self.h,
+            k: self.k,
+            d: self.d,
+        };
+        let (row, next, out_h) = (self.row, self.next, self.out_h as usize);
+        let (Some((start, _)), Some((last, rows))) = (parts.first(), parts.last()) else {
+            return;
+        };
+        // Preview row i is complete with raster row k * i + d + k - 1, which is inside the raster.
+        let end = (last + rows.height as usize) as i64;
+        let ready = usize::try_from((end - blocks.d).div_euclid(blocks.k as i64)).unwrap_or(0);
+        let ready = ready.min(out_h);
+        if ready <= next {
+            return;
+        }
+        let size: usize = parts.iter().map(|(_, rows)| bytes(rows)).sum();
+        let workers = if size < self.group / WORTH {
+            1
+        } else {
+            self.threads.min(ready - next)
+        };
+        let run = (ready - next).div_ceil(workers);
+        let sources: Vec<(usize, usize, Vec<&Samples>)> = parts
+            .iter()
+            .map(|(at, rows)| (*at, at + rows.height as usize, all_samples(rows)))
+            .collect();
+        let cancel = &self.cancel;
+        let average = |first: usize, planes: &mut [&mut [u8]]| {
+            let mut sums = vec![0u32; row];
+            for (n, i) in (first..ready).take(run).enumerate() {
+                if cancel.is_cancelled() {
+                    return;
+                }
+                let mut fill = |origin: usize, samples: &[&Samples]| {
+                    for (samples, plane) in samples.iter().zip(planes.iter_mut()) {
+                        if let Some(line) = plane.get_mut(n * row..(n + 1) * row) {
+                            blocks.plane_average(samples, origin, i, &mut sums, line);
+                        }
+                    }
+                };
+                let raster = blocks.raster_rows(i);
+                let within = sources
+                    .iter()
+                    .find(|(at, end, _)| *at <= raster.start && raster.end <= *end);
+                if let Some((at, _, samples)) = within {
+                    fill(*at, samples);
+                } else {
+                    let from = raster.start.max(*start);
+                    let joined = copy_rows(parts, from, raster.end, blocks.w);
+                    fill(from, &all_samples(&joined));
+                }
+            }
+        };
+        let runs = Mutex::new((next..).step_by(run).zip(self.out.planes(next..ready, run)));
+        let work = || {
+            loop {
+                let taken = runs.lock().unwrap_or_else(PoisonError::into_inner).next();
+                let Some((first, mut planes)) = taken else {
+                    return;
+                };
+                average(first, &mut planes);
+            }
+        };
+        if workers == 1 {
+            work();
+        } else {
+            // The helpers take the calling thread's priority class (brief S1-220).
+            let class = ifpdf_host::ThreadClass::current();
+            let helper = || {
+                class.apply();
+                work();
+            };
+            std::thread::scope(|scope| {
+                for _ in 1..workers {
+                    if std::thread::Builder::new()
+                        .spawn_scoped(scope, helper)
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                work();
+            });
+        }
+        self.next = ready;
+    }
+
+    /// The last open group is averaged ([`Composer::with_threads`]), and the rows to which no raster
+    /// rows arrived go to the consumer as paper (polling the cancel flag per row, as
+    /// [`Composer::feed`] does); the consumer and the [`NO_EQUIVALENT`] warnings.
     pub fn into_out(mut self) -> (O, Vec<Warning>) {
+        if O::PLANES {
+            self.close_group();
+            let rows = self.next..self.out_h as usize;
+            for buffer in self.out.planes(rows, 1).into_iter().flatten() {
+                if self.cancel.is_cancelled() {
+                    break;
+                }
+                buffer.fill(0);
+            }
+            return (self.out, self.warnings);
+        }
         while self.next < self.out_h as usize && !self.cancel.is_cancelled() {
-            if O::PLANES {
-                let mut p = 0;
-                while let Some(buffer) = self.out.plane(p, self.next) {
-                    buffer.fill(0);
-                    p += 1;
-                }
-            } else {
-                let (cmyk, ink, alpha) = self.out.row(self.next);
-                for buffer in [cmyk, ink, alpha].into_iter().flatten() {
-                    buffer.fill(0);
-                }
+            let (cmyk, ink, alpha) = self.out.row(self.next);
+            for buffer in [cmyk, ink, alpha].into_iter().flatten() {
+                buffer.fill(0);
             }
             self.out.done(self.next);
             self.next += 1;

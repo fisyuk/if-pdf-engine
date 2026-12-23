@@ -123,7 +123,8 @@ impl Detection {
 pub struct AnnotDetection {
     pub at: AnnotRef,
     pub subtype: Name,
-    /// The renderer executed it: printable, an appearance stream exists, the `/OC` layer is on.
+    /// The renderer executed it: printable, an appearance stream exists or, in the flattening with
+    /// [`crate::Annotations::Render`], the engine draws the view, and the `/OC` layer is on.
     pub drawn: bool,
     /// Printable with `/OC` (on the dictionary or on the appearance stream) that the renderer did
     /// not execute: hidden
@@ -140,7 +141,7 @@ pub struct AnnotDetection {
 
 /// Detection on page `page` (from 0) by Annex Q.
 pub fn detect(doc: &Document, page: u32, limits: &Limits) -> Result<Detection, Error> {
-    Detector::new(doc, limits)?.page(page)
+    Detector::new(doc, limits, false)?.page(page)
 }
 
 /// Detection over the pages of one document: the interpreter and the layers — once.
@@ -161,13 +162,20 @@ pub(crate) struct Detector<'d> {
 }
 
 impl<'d> Detector<'d> {
-    pub(crate) fn new(doc: &'d Document, limits: &Limits) -> Result<Detector<'d>, Error> {
+    /// `render`: the pages go to the raster with their annotations ([`crate::Annotations::Render`]),
+    /// so what the engine draws for an annotation without `/AP` is a drawn view too.
+    pub(crate) fn new(
+        doc: &'d Document,
+        limits: &Limits,
+        render: bool,
+    ) -> Result<Detector<'d>, Error> {
         let options = Options {
             limits: limits.content,
             annotations: true,
             ..Options::default()
         };
-        let interpreter = Interpreter::new(doc, options)?.value;
+        let mut interpreter = Interpreter::new(doc, options)?.value;
+        interpreter.set_viewer_appearances(render);
         let layers = doc.layers()?;
         Ok(Detector {
             doc,

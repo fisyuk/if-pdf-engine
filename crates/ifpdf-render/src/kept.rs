@@ -12,7 +12,7 @@ use ifpdf_model::{Body, Document, ObjId};
 use crate::image::Kept;
 use crate::kept_key::{self, Source, Tables};
 use crate::kept_record::{self, ImageRecord, ImageRecords};
-use crate::{ColorLimits, KeepBlack, Options, PageRecord, PreparedPage, Profiles};
+use crate::{CensusRecord, ColorLimits, KeepBlack, Options, PageRecord, PreparedPage, Profiles};
 
 /// What a render decodes once and can serve again, kept for one document: the ICC links of the
 /// colour converter and the decoded image rows at any resolution, and per page and options the
@@ -61,16 +61,24 @@ use crate::{ColorLimits, KeepBlack, Options, PageRecord, PreparedPage, Profiles}
 ///   call of the page whatever the window leaves out, and a replay leaves out again what its own
 ///   window misses. It keeps the answers of the objects its window processed that a window
 ///   missing them takes (path sites, clip areas, shading draws; an image reading only where its
-///   own window misses it too), and no answer of the whole page (a closed page's colour outcomes,
-///   a font-closed page's end), whose objects its window leaves out decide them: so
-///   [`KeptStats::units_jumped`] stays 0 and no text show takes a shortcut in place of its
-///   glyphs, while [`KeptStats::redone`] counts a served render that took a shading or image
-///   record from the prepared page and then refused. Records of several resolutions live at once,
-///   evicted least recently used first with the other entries. A record whose render left an object
+///   own window misses it too), and no answer of the whole page, whose objects its window leaves
+///   out decide it; no text show takes a shortcut in place of its glyphs.
+///   Of several such renders at once one records the prepared page and the others only render
+///   (S1-304 P2): the store holds one growing copy of a level, not one per call.
+///   [`KeptStats::redone`] counts a served render that took a shading or image record from the
+///   prepared page and then refused. Records of several resolutions live at once, evicted least
+///   recently used first with the other entries. A record whose render left an object
 ///   out or cut a draw to its window is not kept when larger than [`crate::Limits::cut_page_bytes`]
 ///   ([`KeptStats::cut_pages_dropped`]), and the render stops collecting it once it passes them; a
 ///   record of a window that holds the whole page is not bounded: it serves every repeat of that
 ///   window.
+/// - **The ink list.** The census of a page (its inks, features and page group colour space, which
+///   choose the plates) is kept per page and per options, with [`Options::ppi`], the window and the
+///   limits [`crate::Limits::for_ppi`] and [`ColorLimits::for_ppi`] scale aside, so the first render
+///   at another `ppi` does not read the content for it again ([`KeptStats::census`],
+///   [`KeptStats::census_hits`]). [`Options::resolution`] is part of the key: each of its values
+///   reads the content once. A page with a valid `/FixedPrint`, a document that reads external files
+///   and one opened as the stop variant keep none.
 /// - **Not served.** A record serves only a render whose fresh path is the fill list in one pass
 ///   and whose own planes' memory, with the record's largest need of the content's run above it, is
 ///   within [`crate::Limits::memory`]. The fill list is the path of every window render that is not
@@ -200,29 +208,27 @@ pub struct KeptStats {
     pub prepared_held: u64,
     /// Renders served from a prepared page, the walk replayed.
     pub prepared_hits: u64,
+    /// The ink lists of pages now (of [`KeptStats::items`], not of [`KeptStats::pages`]): one per
+    /// page and options, whatever [`Options::ppi`].
+    pub census: u64,
+    /// The censuses taken from an ink list, one per pass of a render that needs it. Its lookups
+    /// count in neither [`KeptStats::hits`] nor [`KeptStats::misses`].
+    pub census_hits: u64,
     /// Path sites of those renders served by the outside work on record (brief S1-232, step 1):
     /// a fill or stroke whose box misses the window, under room no smaller than its need, took the
     /// put's answer without the walker or the stroker, a text paint's glyph strokes too. No text
-    /// show takes it in place of its glyphs (S1-291: a prepared page keeps no font-closed page's
-    /// end, brief S1-233 P3 (T2)). A render adds its count when it returns, a refused one
+    /// show takes it in place of its glyphs. A render adds its count when it returns, a refused one
     /// included.
     pub shortcuts: u64,
-    /// Drawing units those renders skipped (brief S1-233 (I)): a solid path paint on a page
-    /// without the compositor whose box misses the window, every site of it served by the outside
-    /// work on record. A render adds its count when it returns, a refused one included.
+    /// Paints those renders passed without a visit (S1-304 P1): a path paint, an image or a
+    /// shading whose box misses the window, with the operators before it, in runs of such paints; on
+    /// pages with transparency too. A text show, a paint with a pattern or a soft mask and a paint
+    /// whose own check keeps it are visited one by one and not counted. A render adds its count
+    /// when it returns, a refused one included.
     pub units_skipped: u64,
-    /// Of those units, the ones jumped (brief S1-233 P2): on a page whose record holds no call
-    /// that reaches the colour conversion but the colour parts of path and text paints, a unit
-    /// under the page clip whose box misses the window is not visited; its work and limit checks
-    /// are taken by the run of such units, its colour part from the put. A render adds its count
-    /// when it returns. 0: a prepared page keeps no closed page's colour outcomes (S1-291).
-    pub units_jumped: u64,
-    /// Renders from a prepared page rendered again without it (brief S1-233 P2 (R), S1-238 (G),
-    /// (M)): a run of jumped units held a limit check that the fresh render would fail or decide
-    /// by the walk, or the call refused after it jumped units or took a shading or image record
-    /// from the prepared page. No unit is jumped ([`KeptStats::units_jumped`] is 0), so it counts
-    /// a served render that took a shading or image record from the prepared page and then
-    /// refused.
+    /// Renders from a prepared page rendered again (brief S1-238 (G), (M)): the render took a
+    /// shading or image record from the prepared page and then refused; the second one takes none,
+    /// since a fresh render may refuse in another order.
     pub redone: u64,
     /// Clip areas those renders took from the prepared page instead of building them (brief
     /// S1-233 P3A): the put keeps the areas it built over the whole page, rectangles too, within
@@ -295,6 +301,8 @@ struct Store {
     /// The bytes of the captures in progress, charged by their [`Charge`]s (brief S1-206, D2):
     /// after every operation `held + pending ≤ limit`.
     pending: u64,
+    /// The levels being recorded (brief S1-304 P2, D3): at most one live claim of a key.
+    claims: Vec<Claim>,
     /// The colour configurations with their link entries, by id.
     confs: BTreeMap<u64, Conf>,
     next: u64,
@@ -316,6 +324,15 @@ struct Store {
     /// The encoded bytes of the image streams keyed: the variable part of the cap of
     /// [`KeptStats::key_bytes`].
     reached: u64,
+}
+
+/// The claim of a recording in progress on the prepared page of its level (brief S1-304 P2, D3):
+/// it lives as long as the [`Charge`] of `owner`.
+struct Claim {
+    owner: u64,
+    key: PreparedKey,
+    /// The cancel flag of the recording's render: once set, the claim holds nobody back.
+    cancel: ifpdf_host::Cancel,
 }
 
 struct Conf {
@@ -405,6 +422,8 @@ enum Value {
     Page(Arc<PageRecord>),
     /// A prepared page (brief S1-215 P4 (C)).
     Prepared(Arc<PreparedPage>),
+    /// The census of a page (brief S1-304 P2, D2).
+    Census(Arc<CensusRecord>),
     /// The Flate restart index of an image stream (S1-212 P1).
     Index(ifpdf_image::Layout, Arc<Index>),
 }
@@ -460,7 +479,7 @@ impl KeptDocument {
     }
 
     /// While `on`, a prepared page replays every call, as before brief S1-233: no unit is
-    /// skipped or jumped. For tests only.
+    /// skipped. For tests only.
     #[doc(hidden)]
     pub fn replay_whole(&self, on: bool) {
         self.0.whole.store(on, std::sync::atomic::Ordering::Relaxed);
@@ -498,6 +517,11 @@ impl KeptDocument {
                 .filter(|entry| matches!(entry.value, Value::Prepared(_)))
                 .map(|entry| entry.bytes)
                 .sum(),
+            census: store
+                .entries
+                .values()
+                .filter(|entry| matches!(entry.value, Value::Census(_)))
+                .count() as u64,
             ..store.stats
         }
     }
@@ -792,15 +816,41 @@ impl KeptDocument {
         }
     }
 
-    /// The path sites a replay served by the shortcut (brief S1-232, step 1) and the units it
-    /// skipped (S1-233 (I)).
-    pub(crate) fn shortcuts_taken(&self, (count, units, jumped): (u64, u64, u64)) {
+    /// The census record of `key` (brief S1-304 P2, D2), with an access; counted in
+    /// [`KeptStats::census_hits`] only.
+    pub(crate) fn census(&self, key: &CensusKey) -> Option<Arc<CensusRecord>> {
+        let mut store = self.lock()?;
+        let id = store.keyed(key)?;
+        let found = match store.get(&EntryKey::Keyed(id)) {
+            Some(Value::Census(record)) => Arc::clone(record),
+            _ => return None,
+        };
+        store.stats.census_hits += 1;
+        Some(found)
+    }
+
+    /// Put a census record: it replaces the record of an equal key.
+    pub(crate) fn put_census(&self, key: CensusKey, record: CensusRecord) {
+        let bytes = record.bytes();
+        if let Some(mut store) = self.lock() {
+            store.put_keyed(
+                self.0.limit,
+                key,
+                Value::Census(Arc::new(record)),
+                bytes,
+                false,
+            );
+        }
+    }
+
+    /// The path sites a replay served by the shortcut (brief S1-232, step 1) and the paints it
+    /// passed without a visit (S1-304 P1).
+    pub(crate) fn shortcuts_taken(&self, (count, units): (u64, u64)) {
         if (count > 0 || units > 0)
             && let Some(mut store) = self.lock()
         {
             store.stats.shortcuts += count;
             store.stats.units_skipped += units;
-            store.stats.units_jumped += jumped;
         }
     }
 
@@ -824,7 +874,7 @@ impl KeptDocument {
         }
     }
 
-    /// A render from a prepared page rendered again without jumps (brief S1-233 P2 (R)).
+    /// A render from a prepared page rendered again ([`KeptStats::redone`]).
     pub(crate) fn redone(&self) {
         if let Some(mut store) = self.lock() {
             store.stats.redone += 1;
@@ -832,8 +882,8 @@ impl KeptDocument {
     }
 
     /// Put a prepared page of `bytes` (brief S1-215 P4 (C)): its recording's `charge` is emptied
-    /// under the lock, its bytes leaving `pending`, and the page is put as a keyed entry with all
-    /// its bytes; it replaces the prepared page of an equal key.
+    /// under the lock, its bytes leaving `pending` and its claim the list, and the page is put as a
+    /// keyed entry with all its bytes; it replaces the prepared page of an equal key.
     pub(crate) fn put_prepared(
         &self,
         key: PageKey,
@@ -843,8 +893,7 @@ impl KeptDocument {
     ) {
         if let Some(mut store) = self.lock() {
             if Arc::ptr_eq(&charge.kept.0, &self.0) {
-                store.pending = store.pending.saturating_sub(charge.bytes);
-                charge.bytes = 0;
+                charge.release(&mut store);
             }
             store.put_keyed(
                 self.0.limit,
@@ -927,7 +976,33 @@ impl KeptDocument {
         Charge {
             kept: self.clone(),
             bytes: 0,
+            claim: None,
         }
+    }
+
+    /// The charge of the recording of the prepared page of `key` by a render under `cancel` (brief
+    /// S1-304 P2, D3), 0 bytes until it grows: it holds the claim on the key. `None`, and the
+    /// render goes on without a recorder, while another recording of an equal key goes on, unless
+    /// its render is cancelled, and when the store holds the page by now.
+    pub(crate) fn claim(&self, key: &PageKey, cancel: &ifpdf_host::Cancel) -> Option<Charge> {
+        let key = PreparedKey(key.clone());
+        let mut store = self.lock()?;
+        let claimed = |claim: &Claim| claim.key == key && !claim.cancel.is_cancelled();
+        if store.claims.iter().any(claimed) || store.keyed(&key).is_some() {
+            return None;
+        }
+        let owner = store.next;
+        store.next += 1;
+        store.claims.push(Claim {
+            owner,
+            key,
+            cancel: cancel.clone(),
+        });
+        Some(Charge {
+            kept: self.clone(),
+            bytes: 0,
+            claim: Some(owner),
+        })
     }
 
     /// Put a whole image record of a decode. A capture's `charge` is emptied under the lock, its
@@ -945,8 +1020,7 @@ impl KeptDocument {
             if let Some(charge) = charge.as_mut()
                 && Arc::ptr_eq(&charge.kept.0, &self.0)
             {
-                store.pending = store.pending.saturating_sub(charge.bytes);
-                charge.bytes = 0;
+                charge.release(&mut store);
             }
             store.put(
                 self.0.limit,
@@ -966,10 +1040,13 @@ impl KeptDocument {
 /// it was granted, in the store's `pending`. It lives beside the capture, never in an entry: an
 /// entry holding it would keep its store alive through itself. Dropped with bytes by any way (an
 /// early stop, a decode error, a refused growth, an unwinding panic), it releases them; emptied by
-/// [`KeptDocument::put_image`], it never locks again.
+/// [`KeptDocument::put_image`], it never locks again. The charge of a recording holds its claim
+/// too ([`KeptDocument::claim`]), released with the bytes; a capture's has none.
 pub(crate) struct Charge {
     kept: KeptDocument,
     bytes: u64,
+    /// The owner of the claim among the store's.
+    claim: Option<u64>,
 }
 
 /// The bytes of whole clip areas a prepared page keeps at most (brief S1-233 P3A (A)).
@@ -998,18 +1075,27 @@ impl Charge {
         self.bytes = self.bytes.saturating_add(bytes);
         true
     }
+
+    /// The bytes leave `pending` and the claim, by its owner, the list; nothing is left to release.
+    fn release(&mut self, store: &mut Store) {
+        store.pending = store.pending.saturating_sub(self.bytes);
+        self.bytes = 0;
+        if let Some(owner) = self.claim.take() {
+            store.claims.retain(|claim| claim.owner != owner);
+        }
+    }
 }
 
 impl Drop for Charge {
-    /// The capture ends without its put: its bytes leave `pending`. A charge of 0 bytes does not
-    /// lock, so the one `put_image` emptied under the lock drops anywhere.
+    /// The capture ends without its put: its bytes leave `pending`, its claim the list. A charge of
+    /// 0 bytes and no claim does not lock, so the one a put emptied under the lock drops anywhere.
     fn drop(&mut self) {
-        if self.bytes == 0 {
+        if self.bytes == 0 && self.claim.is_none() {
             return;
         }
-        let mut store = self.kept.0.store.lock().unwrap_or_else(|e| e.into_inner());
-        store.pending = store.pending.saturating_sub(self.bytes);
-        self.bytes = 0;
+        let kept = self.kept.clone();
+        let mut store = kept.0.store.lock().unwrap_or_else(|e| e.into_inner());
+        self.release(&mut store);
     }
 }
 
@@ -1095,6 +1181,24 @@ impl PageKey {
 /// keyed entries.
 #[derive(Clone, PartialEq)]
 struct PreparedKey(PageKey);
+
+/// The key of a census record (brief S1-304 P2, D2): the page key in memory with the values of a
+/// level set to one: `ppi` and the limits [`crate::Limits::for_ppi`] and
+/// [`ColorLimits::for_ppi`] scale. The census reads none of them (the field table of
+/// `docs/tasks/S1-289/measurements.md`, "Step 3"); a census that read a device value is not kept.
+/// `resolution` stays: a ratio of the axes other than 1 is not checked there.
+#[derive(Clone, PartialEq)]
+pub(crate) struct CensusKey(PageKey);
+
+impl CensusKey {
+    pub(crate) fn of(page: &ifpdf_model::Page<'_>, options: &Options) -> CensusKey {
+        let mut key = PageKey::of(page, options, false);
+        key.options.ppi = 0;
+        key.options.limits = crate::Limits::default();
+        key.options.color.function_ops = 0;
+        CensusKey(key)
+    }
+}
 
 /// The store a render uses: `options.kept` when `doc` is its document (brief S1-178, D1).
 pub(crate) fn of(doc: &Document, options: &Options) -> Option<KeptDocument> {
@@ -1703,6 +1807,59 @@ mod charge_tests {
         assert_eq!((kept.stats().items, pending(&kept)), (0, limit));
         drop(charge);
         crate::render(&doc, &page, &options).expect("renders");
-        assert_eq!((kept.stats().items, pending(&kept)), (1, 0));
+        let stats = kept.stats();
+        assert_eq!((stats.items - stats.census, pending(&kept)), (1, 0));
+    }
+
+    /// T3 of brief S1-304 P2 (D3): a claim holds back an equal key and no other; the drop of a
+    /// charge without bytes frees it; a cancelled render's claim holds nobody back, and its drop
+    /// leaves the claim made after it.
+    #[test]
+    fn one_recording_per_key() {
+        let kept = store(100);
+        let doc = gray_page(4);
+        let page = doc.page(1).expect("a page").expect("the page");
+        let key = |ppi| PageKey::of(&page, &Options::new(ppi), false);
+        let cancel = ifpdf_host::Cancel::new();
+        let live = ifpdf_host::Cancel::new();
+        let first = kept.claim(&key(72), &cancel).expect("the first claim");
+        assert!(kept.claim(&key(72), &live).is_none(), "an equal key");
+        assert!(kept.claim(&key(144), &live).is_some(), "another key");
+        drop(first);
+        let first = kept.claim(&key(72), &cancel).expect("free after the drop");
+        cancel.cancel();
+        let second = kept.claim(&key(72), &live).expect("the first is cancelled");
+        drop(first);
+        assert!(kept.claim(&key(72), &live).is_none(), "the second's claim");
+        drop(second);
+        assert!(kept.claim(&key(72), &live).is_some(), "free again");
+    }
+
+    /// T3 of brief S1-304 P2 (D3): a window render at a level another recording holds the claim
+    /// of records nothing and paints what a fresh one paints; after the claim it records.
+    #[test]
+    fn claimed_level_is_not_recorded() {
+        let doc = gray_page(32);
+        let page = doc.page(1).expect("a page").expect("the page");
+        let kept = KeptDocument::new(doc.clone(), u64::MAX);
+        let mut options = Options::new(72);
+        options.window = Some(crate::Window {
+            x: 8,
+            y: 8,
+            width: 40,
+            height: 40,
+        });
+        let fresh = format!("{:?}", crate::render(&doc, &page, &options));
+        let claim = kept
+            .claim(&PageKey::of(&page, &options, false), &options.cancel)
+            .expect("the claim");
+        options.kept = Some(kept.clone());
+        let beside = format!("{:?}", crate::render(&doc, &page, &options));
+        assert_eq!(beside, fresh, "beside a recording");
+        assert_eq!(kept.stats().prepared, 0, "{:?}", kept.stats());
+        drop(claim);
+        kept.clear();
+        crate::render(&doc, &page, &options).expect("renders");
+        assert_eq!(kept.stats().prepared, 1, "{:?}", kept.stats());
     }
 }

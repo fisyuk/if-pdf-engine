@@ -519,6 +519,15 @@ fn decide_inline(
                 result
             }
         };
+        // The new text goes to a copy of the stream of `BI`, with both offsets in it; an image left
+        // as it is needs neither (S1-309-P2: `EI` in the next part of `/Contents`).
+        let result = match result {
+            Ok(Some(_)) if used.span.from.stream != used.span.to.stream => Err((
+                code::NOT_READY,
+                "inline image lies in two parts of /Contents".to_string(),
+            )),
+            result => result,
+        };
         match result {
             Ok(text) => images.inline.push((used.span, text, used.place.clone())),
             Err((code, why)) => out.refuse(
@@ -908,12 +917,19 @@ fn convert(
         Ok(notes) => notes,
         Err(e) => return image_error(&e),
     };
-    // A kind drawn as gs draws it (S1-96 P2: the bytes before `endstream`, a partial predictor
-    // row) can bring short data to its full size: it is not re-encoded into the written file. So
-    // can an inline image read past its first `EI` (rule I, `Image::past_ei`). A drawn kind that
-    // stands for a `not_ready` entry (S1-102, K10) keeps the reading it had before.
+    // An unfiltered inline image whose `EI` is not at its W·H bytes is not re-encoded into the
+    // written file; its data can be longer than its size (S1-309-P2).
+    if image.past_ei {
+        return Ok(Err((
+            code::NOT_READY,
+            "inline image without a filter: its data are not W·H bytes before EI".to_string(),
+        )));
+    }
+    // Nor is a kind drawn as gs draws it (S1-96 P2: the bytes before `endstream`, a partial
+    // predictor row), which can bring short data to its full size. A drawn kind that stands for a
+    // `not_ready` entry (S1-309-P2) keeps the reading it had before.
     let completed = notes.drawn.iter().any(|note| note.was.is_none());
-    if data.len() as u64 != need || completed || image.past_ei {
+    if data.len() as u64 != need || completed {
         return Ok(Err((
             code::NOT_READY,
             "image data shorter than its size".to_string(),

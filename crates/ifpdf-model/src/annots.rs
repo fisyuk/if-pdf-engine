@@ -25,7 +25,8 @@ use crate::document::Document;
 use crate::omitted::{Omissions, Omitted, Painted};
 use crate::page::{Page, Rect, rect_of};
 use crate::read::{
-    Copies, GS_REPAIR, Got, Nulls, Reader, STOP, Unusable, kind_of, malformed, number, warning,
+    Copies, GS_REPAIR, Got, Nulls, Reach, Reader, STOP, Unusable, kind_of, malformed, number,
+    warning,
 };
 use crate::value::{Step, Value, empty};
 use border::{Dash, dash_of, number_of, numbers_of};
@@ -36,7 +37,7 @@ mod own;
 pub use border::{
     BorderNote, LINK_AP, LINK_AP_BORDER_BAD, LINK_AP_BORDER_NULL, LINK_AP_BORDER_SHORT,
     LINK_AP_C_NULL, LINK_BORDER_SHORT, LINK_DASH_SCALAR, LINK_NO_STYLE, LINK_RD, LINK_RD_FORM,
-    LinkBorder, LinkView, Resolve,
+    LINK_ROUNDED, LINK_UNDERLINE, LinkBorder, LinkView, Resolve,
 };
 pub use own::{
     OWN_CIRCLE, OWN_FREETEXT, OWN_FREETEXT_DA, OWN_FREETEXT_FONT, OWN_FREETEXT_RD_ORDER,
@@ -46,9 +47,9 @@ pub use own::{
     OWN_WIDGET_FONT, OwnAppearance, OwnDrawing, OwnFont, OwnPiece,
 };
 pub use own::{
-    OWN_FREETEXT_IC, OWN_FREETEXT_LE, OWN_HIGHLIGHT, OWN_LINE_IC, OWN_POLYLINE_IC, OWN_POLYLINE_LE,
-    OWN_POPUP_PAGE, OWN_STAMP, OWN_STOP, OWN_WIDGET_Q2, OWN_WRONG_COLOR, OwnField, OwnKind,
-    OwnLayout, OwnText, OwnTextFont, own_form,
+    OWN_FREETEXT_IC, OWN_FREETEXT_LE, OWN_HIGHLIGHT, OWN_LINE_IC, OWN_NULL_ALPHA, OWN_POLYLINE_IC,
+    OWN_POLYLINE_LE, OWN_POPUP_PAGE, OWN_STAMP, OWN_STOP, OWN_WIDGET_Q2, OWN_WRONG_COLOR, OwnField,
+    OwnKind, OwnLayout, OwnText, OwnTextFont, own_form,
 };
 
 /// The memory of one `annotations` call over shared objects: a shared object is read once per call,
@@ -216,7 +217,9 @@ enum View {
 /// Not-ready items of a printed annotation — the 'R11+' marks (brief S1-21, R2).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Pending {
-    /// The own drawing of gs: the border of a `Link` with an appearance without `/BS`.
+    /// The own drawing of gs: the border of a `Link` with an appearance without `/BS`. The page run
+    /// draws the appearance alone; the mark stays for [`Annotation::placement`] and for the
+    /// annotation operation, which asks the page run about such an annotation (S1-308 P2, D1).
     pub synth: bool,
     /// `/FixedPrint` of a `Watermark`: gs does not read it (`research/29` §1.10).
     pub fixed_print: bool,
@@ -283,6 +286,8 @@ pub struct Annotation {
     no_field_stream: bool,
     entry_stop: Option<Box<(EntryStop, Error)>>,
     link_ap_border: Option<LinkApBorder>,
+    /// [`Annotation::link_ap_noted`].
+    link_ap_noted: bool,
     /// A print `Link` with an appearance stream gs runs no appearance stream for (brief S1-179
     /// P2, D4): `/Border` null (D1 (c)), or `/C` null ([`LINK_AP_C_NULL`]).
     gs_no_stream: bool,
@@ -296,14 +301,15 @@ pub struct Annotation {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LinkApBorder {
     /// 0, 1 or 2 items: the appearance is drawn with the drawn `pdf.gs_repair` note
-    /// [`LINK_AP_BORDER_SHORT`], never stopping (`k_b_short`); the flattening refuses it
-    /// ([`Place::Refuse`]).
+    /// [`LINK_AP_BORDER_SHORT`], never stopping (`k_b_short`); the flattening does the same, the
+    /// transfer refuses it ([`Place::Refuse`]).
     Short,
     /// A number or a dictionary, a third item that is a name or a string, a fourth that is a dash
     /// array with a negative item or only zeros: nothing is drawn, the `pdf.gs_repair` note
     /// [`LINK_AP_BORDER_BAD`], refused with [`crate::GS_STOP`] under `-dPDFSTOPONERROR`, else drawn,
     /// as an own appearance gs stops on (`k_b_num`, `k_b_dict`, `k_b_wname`, `k_b_wstr`,
-    /// `k_b_dneg`, `k_b_dzero`); the flattening answers [`Place::Synth`].
+    /// `k_b_dneg`, `k_b_dzero`); the flattening writes nothing of it and removes it, the transfer
+    /// answers [`Place::Synth`].
     Stop,
 }
 
@@ -398,6 +404,14 @@ impl Annotation {
         self.link_ap_border
     }
 
+    /// A `Link` with an appearance stream over which, or instead of which, gs strokes its own
+    /// border: a page run gives its `pdf.by_standard` note [`LINK_AP`] once per page, without an
+    /// object, so its text names no annotation. The flattening gives the note where it writes such
+    /// a `Link` (S1-308 P2, D1).
+    pub fn link_ap_noted(&self) -> bool {
+        self.link_ap_noted
+    }
+
     /// A print `Link` with an appearance stream that gs draws nothing for, running no appearance
     /// stream, where the engine draws the appearance by the standard (brief S1-179 P2, D4): a
     /// `/Border` null (D1 (c), [`LINK_AP_BORDER_NULL`]) or a `/C` null ([`LINK_AP_C_NULL`]), with
@@ -476,7 +490,11 @@ impl Annotation {
     }
 
     /// [`Annotation::placement`] for an annotation flattened into the content of its own page (the
-    /// annotation operation, brief S1-134 D7); it differs in three places. An appearance without
+    /// annotation operation, brief S1-134 D7). What the page run answers is no refusal here (S1-308
+    /// P2, D10): [`Annotation::pending`], a `/Border` gs reads with a message and `/AP` without
+    /// `/N`; the placement is then that of the appearance alone, without the turn, the media and
+    /// the mode, which the operation takes from the run. `/BM` is not read: before PDF 2.0 it is no
+    /// key of an annotation. It differs in three more places. An appearance without
     /// `/Resources` is stamped: it takes the resources of the page on which it is used (ISO
     /// 32000-2 §7.8.3), the page whose content calls it. A `/Rect` absent, `null` or undefined
     /// (Table 166 requires it) gives [`Place::Empty`], checked before the appearance stream; a
@@ -499,6 +517,37 @@ impl Annotation {
         }
     }
 
+    /// The refusal of an annotation with an appearance stream whose appearance alone, placed by
+    /// §12.5.5, is not what the page shows, or shows with a repair.
+    fn not_alone(&self, doc: &Document) -> Result<Option<Place>, Error> {
+        let pending = self.pending();
+        if pending.synth {
+            return Ok(Some(Place::Synth));
+        }
+        // Brief S1-179, D1 (e): gs draws nothing, as for its own drawing; (d): a gs repair.
+        match self.link_ap_border {
+            Some(LinkApBorder::Stop) => return Ok(Some(Place::Synth)),
+            Some(LinkApBorder::Short) => return Ok(Some(Place::Refuse(LINK_AP_BORDER_SHORT))),
+            None => {}
+        }
+        let why = if pending.fixed_print {
+            Some("/FixedPrint on Watermark")
+        } else if pending.opacity {
+            Some("/CA, /ca or /BM of PDF 2.0")
+        } else if pending.no_rotate {
+            Some("NoRotate on a rotated page")
+        } else {
+            self.repair()
+        };
+        if why.is_none()
+            && let Some(mode) = geometry::resolve(doc, self.dict().get(b"BM"))?
+            && mode.as_name() != Some(b"Normal")
+        {
+            return Ok(Some(Place::Refuse("/BM is not /Normal")));
+        }
+        Ok(why.map(Place::Refuse))
+    }
+
     /// [`Annotation::placement`], `own`: [`Annotation::placement_on_page`].
     fn place(&self, doc: &Document, own: bool) -> Result<Place, Error> {
         use geometry::{IDENTITY, flat, framed, numbers, rect_of, resolve};
@@ -507,32 +556,8 @@ impl Annotation {
             Appearance::Own => return Ok(Place::Own),
             Appearance::Empty => return Ok(Place::Empty),
         };
-        let pending = self.pending();
-        if pending.synth {
-            return Ok(Place::Synth);
-        }
-        // Brief S1-179, D1 (e): gs draws nothing, as for its own drawing; (d): a gs repair.
-        match self.link_ap_border {
-            Some(LinkApBorder::Stop) => return Ok(Place::Synth),
-            Some(LinkApBorder::Short) => return Ok(Place::Refuse(LINK_AP_BORDER_SHORT)),
-            None => {}
-        }
-        if pending.fixed_print {
-            return Ok(Place::Refuse("/FixedPrint on Watermark"));
-        }
-        if pending.opacity {
-            return Ok(Place::Refuse("/CA, /ca or /BM of PDF 2.0"));
-        }
-        if pending.no_rotate {
-            return Ok(Place::Refuse("NoRotate on a rotated page"));
-        }
-        if let Some(repair) = self.repair() {
-            return Ok(Place::Refuse(repair));
-        }
-        if let Some(mode) = resolve(doc, self.dict().get(b"BM"))?
-            && mode.as_name() != Some(b"Normal")
-        {
-            return Ok(Place::Refuse("/BM is not /Normal"));
+        if !own && let Some(refusal) = self.not_alone(doc)? {
+            return Ok(refusal);
         }
         if own
             && matches!(
@@ -624,7 +649,8 @@ pub enum Place {
     Own,
     /// Nothing to draw ([`Appearance::Empty`]).
     Empty,
-    /// The own drawing of gs over the appearance or instead of it ([`Pending::synth`]).
+    /// The own drawing of gs over the appearance or instead of it ([`Pending::synth`]); not given
+    /// by [`Annotation::placement_on_page`].
     Synth,
     /// A `/Rect` of zero width or height with an appearance: gs draws the appearance without
     /// scaling (a repair), as the raster does: `matrix` is the translation to the `/Rect` corner,
@@ -1099,6 +1125,7 @@ fn annotation(
             no_field_stream,
             entry_stop,
             link_ap_border: None,
+            link_ap_noted: false,
             gs_no_stream: false,
             omitted: None,
         });
@@ -1132,6 +1159,7 @@ fn annotation(
     let mut repair = None;
     let mut pending = Pending::default();
     let mut link_ap_border = None;
+    let mut link_ap_noted = false;
     let mut gs_no_stream = false;
     if shown {
         repair = chosen.repair;
@@ -1169,6 +1197,7 @@ fn annotation(
             };
             pending.synth |= link.synth;
             link_ap_border = link.mark;
+            link_ap_noted = link.noted || link.synth;
             gs_no_stream = link.no_stream;
         }
         if name == b"Popup" {
@@ -1216,6 +1245,7 @@ fn annotation(
         no_field_stream: false,
         entry_stop,
         link_ap_border,
+        link_ap_noted,
         gs_no_stream,
         omitted: None,
     })
@@ -1253,14 +1283,26 @@ fn real(object: Option<&Object>) -> Option<f64> {
 }
 
 /// PDF 2.0: `/CA` or `/ca` is not 1, `/BM` is not `Normal` and not `Compatible` (brief S1-21, R2).
-/// A value that is not a number or a name is also 'not 1': the sign keeps the page not ready.
+/// A value that is not a number or a name is also 'not 1': the sign keeps the page not ready. So
+/// is a reference chain that loops: the run reads the key as absent, with its note (brief S1-308
+/// P1, D14, D15).
 fn opacity(reader: &mut Reader<'_>, value: &Value) -> Result<bool, Error> {
+    let loops = |reader: &mut Reader<'_>, key: &[u8]| match value.key(key) {
+        Some(raw) => Resolve::loops(reader, &raw),
+        None => Ok(false),
+    };
     for key in [b"CA".as_slice(), b"ca"] {
+        if loops(reader, key)? {
+            return Ok(true);
+        }
         if let Got::Found(found) = reader.key(value, key)?
             && real(found.object()) != Some(1.0)
         {
             return Ok(true);
         }
+    }
+    if loops(reader, b"BM")? {
+        return Ok(true);
     }
     Ok(match reader.key(value, b"BM")? {
         Got::Found(found) => !matches!(
@@ -1281,6 +1323,8 @@ struct Link {
     synth: bool,
     /// A `/Border` gs reads with a message (brief S1-179, D1 (d), (e)).
     mark: Option<LinkApBorder>,
+    /// [`LINK_AP`] is given.
+    noted: bool,
     /// gs runs no appearance stream (brief S1-179 P2, D4): D1 (c), or `/C` null.
     no_stream: bool,
 }
@@ -1317,6 +1361,13 @@ impl Resolve for Reader<'_> {
                 Got::Absent | Got::Missing(_) => None,
             },
         )
+    }
+
+    fn loops(&mut self, value: &Value) -> Result<bool, Error> {
+        Ok(match value.object() {
+            Some(Object::Ref(id)) => matches!(self.reach(*id, false)?, Reach::Loop(_)),
+            _ => false,
+        })
     }
 }
 
@@ -1433,6 +1484,7 @@ fn link(
             _ => Some(1.0),
         };
         if width != Some(0.0) {
+            link.noted = true;
             reader.warn(warning(
                 file,
                 "pdf.by_standard",
@@ -1460,13 +1512,16 @@ fn link(
     };
     if style_null && color_read {
         match ap_border(reader, value)? {
-            ApBorder::Border => reader.warn(warning(
-                file,
-                "pdf.by_standard",
-                // Once per page per mode (R10): without an object number.
-                None,
-                LINK_AP,
-            )),
+            ApBorder::Border => {
+                link.noted = true;
+                reader.warn(warning(
+                    file,
+                    "pdf.by_standard",
+                    // Once per page per mode (R10): without an object number.
+                    None,
+                    LINK_AP,
+                ));
+            }
             ApBorder::NoBorder => {}
             ApBorder::Null => {
                 reader.warn(warning(file, "pdf.by_standard", place, LINK_AP_BORDER_NULL));

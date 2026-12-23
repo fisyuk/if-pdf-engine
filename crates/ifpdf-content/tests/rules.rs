@@ -16,6 +16,7 @@ use ifpdf_model::ObjId;
 #[derive(Clone, Debug)]
 struct Shot {
     kind: &'static str,
+    visible: bool,
     segments: Vec<Segment>,
     exact: [f64; 6],
     gs: [f32; 6],
@@ -62,6 +63,7 @@ impl Sink for Grab {
         };
         self.shots.push(Shot {
             kind,
+            visible: paint.visible,
             segments,
             exact: state.ctm.exact,
             gs: state.ctm.gs,
@@ -1539,4 +1541,75 @@ fn use_cmap_of_the_dictionary() {
         let (_, _, fault) = chain(129, before);
         assert_eq!(fault, Some(CMapFaultKind::Limit), "after {before}");
     }
+}
+
+/// S1-315, T7: an `/OC` that is null, a missing object or no dictionary hides nothing, on a form at
+/// `Do`, an annotation and an appearance stream: the paints of the page without the key.
+#[test]
+fn oc_absent_or_no_dictionary() {
+    // `carrier` 0: the form, 1: the annotation, 2: the appearance stream; 9 is a free entry.
+    let page = |carrier: usize, oc: &str| {
+        let own = |at: usize| match at == carrier {
+            true => format!(" {oc}"),
+            false => String::new(),
+        };
+        Page::new(b"/F Do", b"<</XObject <</F 10 0 R>>>>")
+            .obj(
+                10,
+                &form(b"0.1 g 0 0 5 5 re f", Some(b"<<>>"), own(0).as_bytes()),
+            )
+            .obj(
+                7,
+                format!(
+                    "<</Type /Annot /Subtype /Stamp /F 4 /Rect [20 20 30 30] /AP <</N 8 0 R>>{}>>",
+                    own(1)
+                )
+                .as_bytes(),
+            )
+            .obj(
+                8,
+                &form(b"0.2 g 0 0 5 5 re f", Some(b"<<>>"), own(2).as_bytes()),
+            )
+            .obj(20, b"<</Type /OCG /Name (L)>>")
+            .page_extra(b" /Annots [7 0 R]")
+            .catalog_extra(b" /OCProperties <</OCGs [20 0 R] /D <</OFF [20 0 R]>>>>")
+            .bytes()
+    };
+    for (carrier, other) in [(0, "pdf.gs_repair"), (1, "pdf.oc"), (2, "pdf.gs_repair")] {
+        let (without, plain) = grab(&page(carrier, ""));
+        assert_eq!(plain.shots.len(), 2, "the form and the appearance");
+        for (oc, code) in [
+            ("/OC null", None),
+            ("/OC 9 0 R", Some("pdf.missing_object")),
+            ("/OC [20 0 R]", Some(other)),
+        ] {
+            let (outcome, sink) = grab(&page(carrier, oc));
+            let name = format!("carrier {carrier}, {oc}");
+            assert_eq!(
+                format!("{:?}", sink.shots),
+                format!("{:?}", plain.shots),
+                "{name}"
+            );
+            let expected: Vec<_> = codes(&without).into_iter().chain(code).collect();
+            assert_eq!(codes(&outcome), expected, "{name}");
+        }
+    }
+}
+
+/// S1-315, T8: two OCMDs with one `/OCGs` and `/P` and their own `/VE` are read apart.
+#[test]
+fn ocmds_differ_by_expression() {
+    let bytes = Page::new(
+        b"/OC /a BDC 0 0 5 5 re f EMC /OC /b BDC 0 0 5 5 re f EMC",
+        b"<</Properties <</a 21 0 R /b 22 0 R>>>>",
+    )
+    .obj(20, b"<</Type /OCG /Name (L)>>")
+    .obj(21, b"<</Type /OCMD /OCGs 23 0 R /VE [/And 20 0 R]>>")
+    .obj(22, b"<</Type /OCMD /OCGs 23 0 R /VE [/Not 20 0 R]>>")
+    .obj(23, b"[20 0 R]")
+    .catalog_extra(b" /OCProperties <</OCGs [20 0 R] /D <</OFF [20 0 R]>>>>")
+    .bytes();
+    let (_, sink) = grab(&bytes);
+    let visible: Vec<_> = sink.shots.iter().map(|shot| shot.visible).collect();
+    assert_eq!(visible, [false, true]);
 }

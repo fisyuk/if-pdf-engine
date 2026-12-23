@@ -487,7 +487,7 @@ fn first_contribution_to_a_list_goes_last() {
 
 /// Ones that became effective: an OCG outside `/OCGs` — by `base`, `transfer.ocg_unlisted`; a
 /// source without `/OCProperties` → a target with them and without them — on, `transfer.oc_revived`
-/// (the hiding OCMD is named); the order of the inputs does not change visibility.
+/// (the hiding OCMD is counted, not those whose `/VE` shows with every OCG on); the order of the inputs does not change visibility.
 #[test]
 fn revived_layers() {
     let unlisted = layered(
@@ -504,10 +504,15 @@ fn revived_layers() {
 
     let bare = layered(
         "",
-        &[10, 11],
+        &[10, 11, 12, 13],
         &[
             (10, ocg("Bare")),
             (11, b"<< /Type /OCMD /OCGs [10 0 R] /P /AllOff >>".to_vec()),
+            (
+                12,
+                b"<< /Type /OCMD /OCGs [10 0 R] /P /AllOff /VE [/And 10 0 R] >>".to_vec(),
+            ),
+            (13, b"<< /Type /OCMD /VE [/Not [/Not 10 0 R]] >>".to_vec()),
         ],
     );
     let declared = layered(
@@ -552,6 +557,53 @@ fn revived_layers() {
         forward,
         "order of the inputs"
     );
+}
+
+/// The OCMDs of a source without `/OCProperties` that hide share one `/VE` array: they are counted
+/// under one budget of elements, `Limits::value_items` of the source. Past it the count names itself
+/// a lower bound, and an OCMD that hides by `/P` alone still counts.
+#[test]
+fn hiding_ocmds_are_counted_under_one_budget() {
+    const SHARED: usize = 40;
+    const OCMDS: u32 = 5;
+    let mut extra = vec![
+        (10, ocg("G")),
+        (11, b"[/Not 10 0 R]".to_vec()),
+        (
+            12,
+            format!("[/And 11 0 R{}]", " 10 0 R".repeat(SHARED - 2)).into_bytes(),
+        ),
+        (13, b"<< /Type /OCMD /OCGs [10 0 R] /P /AllOff >>".to_vec()),
+    ];
+    let shared = 20..20 + OCMDS;
+    extra.extend(
+        shared
+            .clone()
+            .map(|n| (n, b"<< /Type /OCMD /VE 12 0 R >>".to_vec())),
+    );
+    let used: Vec<u32> = shared.chain([13]).collect();
+    let source = layered("", &used, &extra);
+    let bytes = source.save(&SaveOptions::default()).unwrap().bytes.to_vec();
+    let count = |value_items: usize| {
+        let limits = Limits {
+            value_items,
+            ..Limits::default()
+        };
+        let source = Document::open(Bytes::from(bytes.clone()), &limits).unwrap();
+        let warnings = insert(&mut Transfer::new(&source), &mut fresh());
+        let revived = warnings
+            .iter()
+            .find(|w| w.code == "transfer.oc_revived")
+            .unwrap();
+        let (_, tail) = revived.text.split_once("/VE with Not): ").unwrap();
+        tail.split_once(" —").unwrap().0.to_string()
+    };
+    // One reading: the shared array and the `/Not` in it.
+    let one = SHARED + 2;
+    let all = OCMDS as usize;
+    assert_eq!(count(all * one), format!("{}", all + 1));
+    assert_eq!(count(all * one - 1), format!("at least {all}"));
+    assert_eq!(count(2 * one), "at least 3");
 }
 
 /// `/Configs` — `transfer.layer_configs`; a direct OCG — direct; `objects` with an OC object enters

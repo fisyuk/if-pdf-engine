@@ -58,22 +58,18 @@ pub struct OwnField {
 }
 
 impl OwnField {
-    /// The text piece of the field with `da`, `q`, `ff` completed; `None`: not drawn here (a
-    /// multiline or comb field, `/Q` other than 0 or 1, a `/V` with a byte order mark, a `/DA`
-    /// operator outside `Tf`, `g`, `rg`, `k`, `G`, `RG`, `K`, `Tz`, `Tc`, `Tw`, none or more than
-    /// one `Tf`, a font operand that is not a name, a size < 0, or, once `0 Tf` is 0.75 · the
-    /// height, a size the model's limits do not draw ([`own_text_size_drawn`]) or a `Tz` other
-    /// than 100 above [`OWN_TEXT_TZ_MAX_SIZE`]).
+    /// The text piece of the field with `da`, `q`, `ff` completed, its bytes the whole value: the
+    /// run drops a UTF-16BE mark and checks the bytes for a font of a name
+    /// ([`OwnText::plain_bytes`]). `None`: not drawn here (`/Q` other than 0, 1 or 2, a `/DA`
+    /// operator outside `Tf`, `g`, `rg`, `k`, `G`, `RG`, `K`, `Tz`, `Tc`, `Tw`, more than one `Tf`,
+    /// a font operand that is not a name, a size < 0, or, once `0 Tf` is 0.75 · the height, a size
+    /// the model's limits do not draw ([`own_text_size_drawn`]) or a `Tz` other than 100 above
+    /// [`OWN_TEXT_TZ_MAX_SIZE`]).
     pub fn text(&self, da: &[u8], q: i64, ff: i64) -> Option<OwnText> {
         // Brief S1-179 P2, D5: a comb field is one line (`wd_comb`); a multi-line one the
-        // `FreeText` layout in `/Rect` minus 2 (`wd_ml`); a UTF-16BE mark is dropped, the bytes
-        // after it shown (`wd_bom16`), a UTF-8 one shown as its three codes (D9, `wd_bom8_t`).
+        // `FreeText` layout in `/Rect` minus 2 (`wd_ml`); a UTF-8 mark is shown as its three codes
+        // (D9, `wd_bom8_t`).
         let lines = ff & (1 << 12) != 0;
-        let bytes = match self.value.strip_prefix(&[0xFE, 0xFF]) {
-            Some(_) if lines => return None,
-            Some(rest) => rest.to_vec(),
-            None => self.value.clone(),
-        };
         if !matches!(q, 0..=2) {
             return None;
         }
@@ -99,8 +95,7 @@ impl OwnField {
         if scaled && size > OWN_TEXT_TZ_MAX_SIZE {
             return None;
         }
-        let named = matches!(font, OwnTextFont::Named(_));
-        let shown = OwnText {
+        Some(OwnText {
             font,
             size,
             color: da.fill,
@@ -120,9 +115,8 @@ impl OwnField {
                     centred: q == 1,
                 }
             },
-            bytes,
-        };
-        (!named || shown.plain_bytes()).then_some(shown)
+            bytes: self.value.clone(),
+        })
     }
 }
 
@@ -244,6 +238,7 @@ impl Reader<'_> {
         ) else {
             return Ok(None);
         };
+        self.fills.set(true);
         // Brief S1-179 P2, D6: a `/Contents` not a string (`ft_ct_num`), a `/CL` not 4 or 6
         // numbers (`ft_cl5`), a `/Rotate` not a number (`ft_rot_name`) stop gs; what came before
         // stays. The index of the text in `OWN_STOP`.
@@ -329,7 +324,8 @@ impl Reader<'_> {
         };
         if callout
             .as_ref()
-            .is_some_and(|callout| callout.name != b"None" && self.has_opacity())
+            .is_some_and(|callout| callout.name != b"None")
+            && (self.looped(reads)?.is_some() || self.has_opacity(reads)?)
         {
             return Ok(None);
         }
@@ -602,6 +598,7 @@ impl Reader<'_> {
                 subtype: self.subtype,
                 halt: Default::default(),
                 empty: Default::default(),
+                fills: Default::default(),
             };
             let Some(drawing) = mk.mk(reads, self)? else {
                 return Ok(None);
@@ -664,6 +661,7 @@ impl Reader<'_> {
             subtype: self.subtype,
             halt: Default::default(),
             empty: Default::default(),
+            fills: Default::default(),
         };
         let color = match d.paint(reads, b"C")? {
             None => return Ok(None),

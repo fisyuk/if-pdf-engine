@@ -68,8 +68,14 @@ fn version_name(bytes: &[u8]) -> bool {
     digits(parts.next()) && digits(parts.next()) && parts.next().is_none()
 }
 
-pub fn file(reader: &mut Reader<'_>, doc: &Document, bytes: &[u8]) -> FileData {
-    let digest = Sha256::digest(bytes);
+/// `sha256`: the digest the host holds (`Request::file_sha256`); `None` hashes `bytes`.
+pub fn file(
+    reader: &mut Reader<'_>,
+    doc: &Document,
+    bytes: &[u8],
+    sha256: Option<[u8; 32]>,
+) -> FileData {
+    let digest = sha256.unwrap_or_else(|| Sha256::digest(bytes).into());
     let catalog_version = doc
         .catalog()
         .get(b"Version")

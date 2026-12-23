@@ -873,11 +873,13 @@ fn z3_rows() -> Vec<Case> {
                 None,
             ),
         )
+        .warns("pdf.content")
         .complaint(),
         case(
             "З3-w_tx_da_nofont",
             page(&format!("{w} /FT /Tx {da}"), "", None),
         )
+        .warns("pdf.content")
         .complaint(),
         // Brief S1-171 P2 (E7): the widget value is drawn as gs draws it.
         case(
@@ -949,11 +951,12 @@ fn z3_rows() -> Vec<Case> {
         )
         .warns("pdf.content")
         .complaint(),
-        // Font not found, `/V` or the `/MK` colours of the widget — a repair ('Ilya').
+        // Font not found: nothing to draw, a note (brief S1-308 P1, D11).
         case(
             "З3-w_parent_da_nofont",
             page(&format!("{wp} /FT /Tx {da}"), "", Some(parent_tx)),
         )
+        .warns("pdf.content")
         .complaint(),
         // Brief S1-179 P2, D8 (`wd_kid_ft_tx` `eq`): a kid without its own `/T`, with its own
         // `/V`, is drawn as gs draws it, after gs's `circular reference` message.
@@ -962,6 +965,19 @@ fn z3_rows() -> Vec<Case> {
             page(&format!("{wp} /FT /Tx {da} /V (Abc)"), dr, Some(parent_tx)),
         )
         .complaint(),
+        // Brief S1-308 P1, D6: `/DA`, `/Q` and `/Ff` (multi-line) inherited from the parent.
+        case(
+            "З3-w_parent_da_q_ff",
+            page(
+                &format!("{wp} /FT /Tx /V (Hello there, hello again)"),
+                dr,
+                Some(&format!(
+                    "<< /FT /Tx /T (p) /Kids [7 0 R] {da} /Q 1 /Ff 4096 >>"
+                )),
+            ),
+        )
+        .complaint(),
+        // Brief S1-308 P1, D7: the `/MK /BG` background as gs draws it.
         case(
             "З3-w_parent_mk_bg",
             page(
@@ -970,9 +986,6 @@ fn z3_rows() -> Vec<Case> {
                 Some(parent_tx),
             ),
         )
-        // S1-263 P5-7: the own appearance's gs repair kind has no measure, so the widget is left
-        // out with its record; gs draws the `/MK /BG` background (Cyan, Magenta 10000 px).
-        .expect(Expect::LeftOut)
         .complaint(),
         // `/V` only in the parent: by the standard the field value, gs does not draw it — 'R11+'.
         case(
@@ -992,6 +1005,7 @@ fn z3_rows() -> Vec<Case> {
                 Some("<< /FT /Ch /T (p) /Kids [7 0 R] >>"),
             ),
         )
+        .warns("pdf.content")
         .complaint(),
         case(
             "З3-w_parent_noda",
@@ -1648,6 +1662,115 @@ fn selected(pdf: &[u8]) -> (bool, bool) {
     )
 }
 
+/// T3 of brief S1-308 P1 (measures `s308_t0`, `s308b_t0`): the text of an own appearance in an
+/// embedded Type 0 font whose CID is the glyph (ASCII minus 31), over a CMap of one-byte and
+/// two-byte codes (`mix`), `Identity-H`, and a vertical one-byte one. Catches a string split into
+/// other codes than gs splits it into, a line centred by bytes, "Hy" measured side by side under a
+/// vertical font or an advance along x there.
+fn type0_rows() -> Vec<Case> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../ifpdf-font/tests/fixtures/pdfetest-sans.ttf");
+    let program: String = std::fs::read(&path)
+        .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let cmap = |wmode: u8, space: &str, ranges: &str| {
+        let info = "/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >>";
+        let of = |list: &str| list.split(',').count();
+        model::stream(
+            &format!("/Type /CMap /CMapName /Test /WMode {wmode} {info}"),
+            &format!(
+                "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n{info} def\n\
+                 /CMapName /Test def\n/CMapType 1 def\n/WMode {wmode} def\n{} \
+                 begincodespacerange\n{}\nendcodespacerange\n{} begincidrange\n{}\nendcidrange\n\
+                 endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend",
+                of(space),
+                space.replace(',', "\n"),
+                of(ranges),
+                ranges.replace(',', "\n"),
+            ),
+        )
+    };
+    let page = |encoding: &str, cmap: Option<String>, annot: &str| {
+        let mut objects = vec![
+            (
+                1,
+                "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /DR 6 0 R >> >>"
+                    .to_string(),
+            ),
+            (
+                2,
+                "<< /Type /Pages /Count 1 /Kids [3 0 R] /MediaBox [0 0 200 100] >>".into(),
+            ),
+            (
+                3,
+                "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [5 0 R] >>".into(),
+            ),
+            (4, model::stream("", "")),
+            (
+                5,
+                format!(
+                    "<< /Type /Annot /F 4 /Rect [10 10 190 90] /P 3 0 R /DR 6 0 R \
+                     /DA (/F1 24 Tf 0 0 1 rg) {annot} >>"
+                ),
+            ),
+            (6, "<< /Font << /F1 7 0 R >> >>".into()),
+            (
+                7,
+                format!(
+                    "<< /Type /Font /Subtype /Type0 /BaseFont /PdfeTestSans /Encoding {encoding} \
+                     /DescendantFonts [8 0 R] >>"
+                ),
+            ),
+            (
+                8,
+                "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /PdfeTestSans /CIDSystemInfo << \
+                 /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor 9 0 R \
+                 /DW 667 /CIDToGIDMap /Identity >>"
+                    .into(),
+            ),
+            (
+                9,
+                "<< /Type /FontDescriptor /FontName /PdfeTestSans /Flags 4 /FontBBox [-544 -303 \
+                 1302 980] /ItalicAngle 0 /Ascent 905 /Descent -212 /CapHeight 729 /StemV 80 \
+                 /FontFile2 10 0 R >>"
+                    .into(),
+            ),
+            (
+                10,
+                model::stream("/Filter /ASCIIHexDecode", &format!("{program}>")),
+            ),
+        ];
+        objects.extend(cmap.map(|cmap| (11, cmap)));
+        model::build("1.7", &objects, "", &[])
+    };
+    let one = "<1F> <FF> 0";
+    let field = "/Subtype /Widget /FT /Tx /T (a) /V (AB) /Q 1";
+    vec![
+        case(
+            "З3-ft_t0_mix",
+            page(
+                "11 0 R",
+                Some(cmap(
+                    0,
+                    "<00> <7F>,<8000> <FFFF>",
+                    "<1F> <7F> 0,<8141> <815A> 34",
+                )),
+                "/Subtype /FreeText /Border [0 0 0] /Contents <41814142>",
+            ),
+        )
+        .warns("pdf.content"),
+        // One code of two bytes, a CID the font has no glyph for.
+        case("З3-w_t0_id_q1", page("/Identity-H", None, field))
+            .match_counted("CID without a glyph in the CIDFont"),
+        case(
+            "З3-w_t0_down_q1",
+            page("11 0 R", Some(cmap(1, "<00> <FF>", one)), field),
+        ),
+    ]
+}
+
 fn all() -> Vec<Case> {
     let mut cases = model_rows();
     cases.extend(z2_rows());
@@ -1656,6 +1779,7 @@ fn all() -> Vec<Case> {
     cases.extend(s18_rows());
     cases.extend(am_rows());
     cases.extend(group_rows());
+    cases.extend(type0_rows());
     cases
 }
 

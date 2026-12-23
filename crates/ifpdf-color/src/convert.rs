@@ -21,6 +21,7 @@ use crate::quant::{self, path_c, path_k, path_t, unit};
 use crate::targets::{BufferConvert, GroupSpace, SpaceKind, Target};
 use crate::{Error, Intent, Limits, Reading};
 
+pub(crate) mod fork;
 mod shade;
 #[cfg(test)]
 mod tests;
@@ -28,7 +29,7 @@ mod transfer;
 pub use shade::{Linearity, ShadeSpace};
 
 /// The kind of gs complaint for an Indexed table shorter than (hival + 1)·m bytes (§4.7).
-const SHORT_TABLE: &str =
+pub const SHORT_TABLE: &str =
     "Indexed table is shorter than (hival + 1)·m bytes (ISO 32000-2 §8.6.6.3)";
 
 // Broken input whose object is not drawn (brief S1-252, D2): the `pdf.content` note of
@@ -651,7 +652,10 @@ enum Mode {
 
 /// The colour conversion of a page: the caches and the work count. `Send`, not `Sync`.
 pub struct Converter<'d> {
-    doc: &'d Document,
+    /// The document spaces are prepared from; `None` in an [`fork::ImageFork`], which prepares nothing.
+    doc: Option<&'d Document>,
+    /// [`Document::gs_stop`] of the document.
+    gs_stop: bool,
     profiles: Arc<Profiles>,
     limits: Limits,
     draft: bool,
@@ -710,9 +714,11 @@ pub struct Converter<'d> {
     /// event ([`Converter::event`]).
     gray_mark: u8,
     gray_pending: u8,
-    /// The record of the space held by a row of [`Converter::convert_shade_row`]: the space, its
-    /// key and record, the memory of its last put and the cache total after it was taken back.
-    shade_row: Option<(usize, Key, Box<Slot>, usize, usize)>,
+    /// The record of the space held by a row of [`Converter::convert_shade_row`] or of image
+    /// samples ([`Converter::image_row_begin`]).
+    held_row: Option<HeldRow>,
+    /// A row of image samples is open ([`Converter::image_row_begin`]).
+    image_row: bool,
     /// Whether the profile of an ICCBased space whose `/Alternate` was dropped is not processed,
     /// by profile object: an image there is not drawn (brief S1-138, D5).
     undrawn: BTreeMap<ObjId, bool>,
@@ -779,6 +785,18 @@ struct Set {
     own: KeepCmyk,
     cache: Cache<Cached>,
     gray: [Option<GrayWay>; 4],
+}
+
+/// The record of a space held out of the cache between the colours of a row.
+struct HeldRow {
+    /// The address of the space.
+    id: usize,
+    key: Key,
+    slot: Box<Slot>,
+    /// The memory of the last put of the record.
+    memory: usize,
+    /// The cache total after the record was taken back.
+    total: usize,
 }
 
 /// Working buffers of [`Converter`]: taken for the duration of a call (`std::mem::take`) and
@@ -993,6 +1011,31 @@ fn leaf_from(leaf: &Leaf) -> From {
     }
 }
 
+/// The model of a Device leaf by its component count; `None`: not a Device leaf.
+fn device_model(leaf: &Leaf) -> Option<crate::link::Model> {
+    match leaf.channels {
+        1 => Some(crate::link::Model::Gray),
+        3 => Some(crate::link::Model::Rgb),
+        4 => Some(crate::link::Model::Cmyk),
+        _ => None,
+    }
+    .filter(|_| leaf.device)
+}
+
+/// ISO 32000-2 §11.7.2 (a), (b) (S1-50 C10): a Device object whose component count has a CIE-based
+/// space among the group and its ancestors is, for compositing, in the nearest such space: the
+/// group's own — identity; an ancestor's — linked from that profile to the group. Other counts and
+/// soft masks — `None`: the leaf's own source.
+fn near_from(leaf: &Leaf, group: &GroupSpace) -> Option<From> {
+    let near = device_model(leaf)
+        .filter(|_| !group.is_mask())
+        .and_then(|model| group.near(model))?;
+    Some(match near {
+        SpaceKind::File(loaded) => From::File(loaded.clone()),
+        kind => From::Own(own_of(kind)),
+    })
+}
+
 /// The model of the service mask profile for a source (`research/27` §8.3, §18.3 item 2): Device
 /// spaces — by their own model, ICCBased — by the number of components (rule 7 of step 3), Lab —
 /// the built-in Lab D50.
@@ -1137,7 +1180,8 @@ impl<'d> Converter<'d> {
             Target::Process(GroupSpace::device(device))
         };
         let mut converter = Converter {
-            doc,
+            doc: Some(doc),
+            gs_stop: doc.gs_stop(),
             profiles: options.profiles.clone(),
             limits: options.limits,
             draft: options.draft,
@@ -1167,7 +1211,8 @@ impl<'d> Converter<'d> {
             gray_curve: options.color_gs.has(crate::ColorKind::Gray),
             gray_mark: 0,
             gray_pending: 0,
-            shade_row: None,
+            held_row: None,
+            image_row: false,
             undrawn: BTreeMap::new(),
             names_pending: false,
             padded: false,
@@ -1912,41 +1957,25 @@ impl<'d> Converter<'d> {
                 .profiles
                 .group_link(*own, own_of(kind), intent, self.link_mode(intent), keep)),
             _ => {
-                let (src_bytes, src_model, src_profile) = match src {
+                let (src_model, src_profile) = match src {
                     // The model of the output profile is the model of the device (brief S1-71).
                     From::Own(own) => (
-                        self.profiles.own_bytes(*own).map(Arc::<[u8]>::from),
                         self.profiles.own_model(*own),
                         self.profiles.own_profile(*own),
                     ),
-                    From::File(loaded) => (
-                        Some(loaded.bytes.clone()),
-                        icc_model(loaded.model()),
-                        Ok(loaded.profile.clone()),
-                    ),
+                    From::File(loaded) => (icc_model(loaded.model()), Ok(loaded.profile.clone())),
                 };
-                let (dst_bytes, dst_model, dst_profile) = match &dst.kind {
-                    SpaceKind::File(loaded) => (
-                        loaded.bytes.clone(),
-                        icc_model(loaded.model()),
-                        Ok(loaded.profile.clone()),
-                    ),
+                let (dst_model, dst_profile) = match &dst.kind {
+                    SpaceKind::File(loaded) => {
+                        (icc_model(loaded.model()), Ok(loaded.profile.clone()))
+                    }
                     kind => {
                         let own = own_of(kind);
-                        (
-                            Arc::<[u8]>::from(self.profiles.own_bytes(own).unwrap_or_default()),
-                            self.profiles.own_model(own),
-                            self.profiles.own_profile(own),
-                        )
+                        (self.profiles.own_model(own), self.profiles.own_profile(own))
                     }
                 };
                 let keep = keep.effective(src_model, dst_model);
-                let key = Key::TargetLink(
-                    src_bytes.unwrap_or_else(|| Arc::from(&b"Lab"[..])),
-                    dst_bytes,
-                    link_code(intent, keep, self.link_mode(intent)),
-                    model_code(src_model),
-                );
+                let key = self.target_key(src, src_model, dst, intent, keep);
                 if let Some(Cached::Strong(link)) = self.cache.get(&key) {
                     return Ok(Ok(link.clone()));
                 }
@@ -1995,6 +2024,32 @@ impl<'d> Converter<'d> {
                 }
             }
         }
+    }
+
+    /// The cache key of a link of [`Converter::target_link`] with a file profile at one of its
+    /// ends, by the black mode in effect between the two models.
+    fn target_key(
+        &self,
+        src: &From,
+        src_model: Model,
+        dst: &GroupSpace,
+        intent: Intent,
+        keep: KeepCmyk,
+    ) -> Key {
+        let src_bytes = match src {
+            From::Own(own) => self.profiles.own_bytes(*own).map(Arc::<[u8]>::from),
+            From::File(loaded) => Some(loaded.bytes.clone()),
+        };
+        let dst_bytes = match &dst.kind {
+            SpaceKind::File(loaded) => loaded.bytes.clone(),
+            kind => Arc::from(self.profiles.own_bytes(own_of(kind)).unwrap_or_default()),
+        };
+        Key::TargetLink(
+            src_bytes.unwrap_or_else(|| Arc::from(&b"Lab"[..])),
+            dst_bytes,
+            link_code(intent, keep, self.link_mode(intent)),
+            model_code(src_model),
+        )
     }
 
     /// Setting the space `space` (`cs`, `CS`) with intent `intent` is the event of registering spot
@@ -2238,7 +2293,7 @@ impl<'d> Converter<'d> {
         let mut ink = std::mem::take(&mut self.scratch.ink);
         let intent = self.object_intent(intent);
         let set = self.enter();
-        let result = self.shade_row_set(space, components, intent, &mut ink);
+        let result = self.row_set(space, components, intent, false, 0, &mut ink);
         self.leave(set);
         if result.is_ok() {
             for (slot, value) in out.iter_mut().zip(&ink.values) {
@@ -2259,33 +2314,36 @@ impl<'d> Converter<'d> {
         result
     }
 
-    /// [`Converter::compute_set`] of [`Converter::convert_shade_row`] (no flag, mode 0, no
-    /// paint), with the record held between the colours.
-    fn shade_row_set(
+    /// [`Converter::compute_set`] of a colour of a row (no paint), with the record held between the
+    /// colours.
+    fn row_set(
         &mut self,
         space: &Arc<ColorSpace>,
         components: &[f32],
         intent: Intent,
+        flag: bool,
+        mode: u8,
         out: &mut Ink,
     ) -> Result<Painted, Error> {
         let id = Arc::as_ptr(space) as usize;
-        let held = match self.shade_row.take() {
-            Some((at, key, slot, memory, total)) if at == id => Some((key, slot, memory, total)),
-            Some((_, key, slot, memory, _)) => {
-                self.cache.put(key, Cached::Space(slot), memory)?;
+        let held = match self.held_row.take() {
+            Some(row) if row.id == id => Some(row),
+            Some(row) => {
+                self.cache
+                    .put(row.key, Cached::Space(row.slot), row.memory)?;
                 None
             }
             None => None,
         };
         let (key, mut slot, kept) = match held {
-            Some((key, slot, memory, total)) => (key, slot, Some((memory, total))),
+            Some(row) => (row.key, row.slot, Some((row.memory, row.total))),
             None => {
                 let (key, slot) = self.slot_of(space)?;
                 (key, slot, None)
             }
         };
-        let paint = false;
-        let (result, memory) = self.compute_in(&mut slot, components, intent, false, 0, paint, out);
+        let (result, memory) =
+            self.compute_in(&mut slot, components, intent, flag, mode, false, out);
         let painted = match result {
             Ok(painted) => painted,
             Err(error) => {
@@ -2294,13 +2352,26 @@ impl<'d> Converter<'d> {
             }
         };
         let ink = matches!(painted, Painted::Ink);
-        if ink && kept == Some((memory, self.cache.total())) {
-            self.shade_row = Some((id, key, slot, memory, self.cache.total()));
+        let total = self.cache.total();
+        if ink && kept == Some((memory, total)) {
+            self.held_row = Some(HeldRow {
+                id,
+                key,
+                slot,
+                memory,
+                total,
+            });
             return Ok(painted);
         }
         self.cache.put(key, Cached::Space(slot), memory)?;
         if ink && let Ok((key, slot)) = self.slot_of(space) {
-            self.shade_row = Some((id, key, slot, memory, self.cache.total()));
+            self.held_row = Some(HeldRow {
+                id,
+                key,
+                slot,
+                memory,
+                total: self.cache.total(),
+            });
         }
         Ok(painted)
     }
@@ -2308,11 +2379,27 @@ impl<'d> Converter<'d> {
     /// The end of a row of [`Converter::convert_shade_row`]: the held record goes back to the
     /// cache, as the last single call left it.
     pub fn shade_row_end(&mut self) {
-        if let Some((_, key, slot, memory, _)) = self.shade_row.take() {
+        if let Some(row) = self.held_row.take() {
             let set = self.enter();
-            let _ = self.cache.put(key, Cached::Space(slot), memory);
+            let _ = self.cache.put(row.key, Cached::Space(row.slot), row.memory);
             self.leave(set);
         }
+    }
+
+    /// Opens a row of image samples (brief S1-302, D3): until [`Converter::image_row_end`] the
+    /// calls of [`Converter::image`] and [`Converter::image_exact`] hold the record of their space
+    /// between them, as [`Converter::convert_shade_row`] does, and give the values, notes, marks
+    /// and `spent` they give outside a row. Between the two calls nothing else may use the
+    /// converter, and the kind of the object ([`Converter::set_kind`]) and the target stay.
+    pub fn image_row_begin(&mut self) {
+        self.image_row = true;
+    }
+
+    /// Ends the row of [`Converter::image_row_begin`]: the held record goes back to the cache, as
+    /// the last call left it.
+    pub fn image_row_end(&mut self) {
+        self.image_row = false;
+        self.shade_row_end();
     }
 
     /// The colour of an image sample (brief S1-17, R8): the overprint flag `flag` and the OPM
@@ -2350,7 +2437,15 @@ impl<'d> Converter<'d> {
             return Ok(Painted::Nothing);
         }
         self.padded = marked;
-        let result = self.compute(space, components, intent, flag, mode, false, out);
+        let result = if self.image_row {
+            let intent = self.object_intent(intent);
+            let set = self.enter();
+            let result = self.row_set(space, components, intent, flag, mode, out);
+            self.leave(set);
+            result
+        } else {
+            self.compute(space, components, intent, flag, mode, false, out)
+        };
         self.padded = false;
         result
     }
@@ -2838,7 +2933,9 @@ impl<'d> Converter<'d> {
             self.opm1 = last.opm1;
             self.gray_pending |= last.gray_mark;
             let painted = last.painted;
-            let memory = slot.memory() + 8 * out.values.len();
+            // As the evaluation below leaves it: the record still holds the components. So the cache
+            // does not depend on whether the last colour of the space was a repeat (S1-302, D2).
+            let memory = slot.memory() + 8 * out.values.len() + 4 * components.len();
             return (Ok(painted), memory);
         }
         out.reset(self.planes.count());
@@ -2938,7 +3035,7 @@ impl<'d> Converter<'d> {
     /// the P4-6 path, its record `colour` (the painter's) taking the kind's note, which is drawn
     /// (no test or measurement shows the draft's drawing equal to gs).
     fn refuse(&mut self, kind: &str) -> Painted {
-        if self.doc.gs_stop() {
+        if self.gs_stop {
             self.notes
                 .push(Bucket::Repair, "pdf.gs_repair", kind.to_string());
             return Painted::Refused;
@@ -3136,7 +3233,7 @@ impl<'d> Converter<'d> {
             // gs draws it, the object left out with the drawn kind's note (measure `p4`
             // `fn_err_*`). The stop variant keeps the refusal of a fill or stroke, where gs
             // stops; an image or shading is left out as without it (gs draws on).
-            if fault != Fault::FewResults && self.filling && self.doc.gs_stop() {
+            if fault != Fault::FewResults && self.filling && self.gs_stop {
                 if self.draft {
                     return Ok(Err(Painted::Cancelled));
                 }
@@ -3506,6 +3603,20 @@ impl<'d> Converter<'d> {
         }
     }
 
+    /// The target a colour of `leaf` goes to: the converter's, but for a Device leaf on the plates
+    /// under a CIE-based ancestor of its component count (ISO 32000-2 §11.7.2 (b), S1-50 C10) that
+    /// ancestor.
+    fn leaf_target(&self, leaf: &Leaf) -> Target {
+        match (&self.target, &self.planes_near) {
+            (Target::Planes, Some(space))
+                if device_model(leaf).is_some_and(|model| space.near(model).is_some()) =>
+            {
+                Target::Process(space.clone())
+            }
+            (target, _) => target.clone(),
+        }
+    }
+
     /// [`Converter::values`] without a twin mark.
     fn values_one(
         &mut self,
@@ -3515,25 +3626,10 @@ impl<'d> Converter<'d> {
         intent: Intent,
         path: Path,
     ) -> Result<Result<[u16; 4], &'static str>, Error> {
-        let device_model = match leaf.channels {
-            1 => Some(crate::link::Model::Gray),
-            3 => Some(crate::link::Model::Rgb),
-            4 => Some(crate::link::Model::Cmyk),
-            _ => None,
+        let target = self.leaf_target(leaf);
+        if matches!(target, Target::Planes) {
+            return self.leaf_values_one(leaf, components, input, intent, path);
         }
-        .filter(|_| leaf.device);
-        let target = match (&self.target, &self.planes_near) {
-            // §11.7.2 (b) on the plates under a CIE-based ancestor (S1-50 C10).
-            (Target::Planes, Some(space))
-                if device_model.is_some_and(|model| space.near(model).is_some()) =>
-            {
-                Target::Process(space.clone())
-            }
-            (Target::Planes, _) => {
-                return self.leaf_values_one(leaf, components, input, intent, path);
-            }
-            (other, _) => other.clone(),
-        };
         let quantize = |u: u16| match path {
             Path::K => path_k(u),
             Path::C => path_c(u),
@@ -3545,6 +3641,7 @@ impl<'d> Converter<'d> {
         let channels = leaf.channels.min(4);
         let u = u.get(..channels).unwrap_or(&u[..]);
         match target {
+            // Answered above.
             Target::Planes => self.leaf_values_one(leaf, components, input, intent, path),
             Target::MaskGray => {
                 let model = mask_model(&from);
@@ -3563,20 +3660,9 @@ impl<'d> Converter<'d> {
                 Ok(Ok([quantize(v[0]), 0, 0, 0]))
             }
             Target::Process(group) => {
-                // ISO 32000-2 §11.7.2 (a), (b) (S1-50 C10): a Device object whose component
-                // count has a CIE-based space among the group and its ancestors is, for
-                // compositing, in the nearest such space: the group's own — identity; an
-                // ancestor's — linked from that profile to the group. Other counts and soft
-                // masks — as before.
-                let near = device_model
-                    .filter(|_| !group.is_mask())
-                    .and_then(|model| group.near(model));
+                let near = near_from(leaf, &group);
                 let substituted = near.is_some();
                 if let Some(near) = near {
-                    let near = match near {
-                        SpaceKind::File(loaded) => From::File(loaded.clone()),
-                        kind => From::Own(own_of(kind)),
-                    };
                     if !self.same_from(&from, &near) {
                         add2(&mut self.spent.group_cie, [1, 1]);
                     }
@@ -4166,21 +4252,28 @@ impl<'d> Converter<'d> {
 
     // ---- preparation ----
 
-    fn reader(&mut self) -> Reader<'_> {
-        Reader {
-            doc: self.doc,
+    /// The document; an [`fork::ImageFork`] has none, and there the error is an event, never a refusal
+    /// of the page.
+    fn document(&self) -> Result<&'d Document, Error> {
+        self.doc
+            .ok_or(Error::Profile("an image fork reads no document"))
+    }
+
+    fn reader(&mut self) -> Result<Reader<'_>, Error> {
+        Ok(Reader {
+            doc: self.document()?,
             limits: &self.limits,
             work: &mut self.work,
             reading: self.reading,
-        }
+        })
     }
 
     fn resolve(&mut self, node: Node) -> Result<Option<Node>, Error> {
-        self.reader().resolve(node)
+        self.reader()?.resolve(node)
     }
 
     fn key_of(&mut self, node: &Node, key: &[u8]) -> Result<Option<Node>, Error> {
-        self.reader().key(node, key)
+        self.reader()?.key(node, key)
     }
 
     fn numbers(&mut self, node: &Node, key: &[u8]) -> Result<Option<Vec<f32>>, Error> {
@@ -4193,7 +4286,7 @@ impl<'d> Converter<'d> {
         };
         let mut out = Vec::with_capacity(count.min(64));
         for index in 0..count {
-            let item = self.reader().item(&array, index)?;
+            let item = self.reader()?.item(&array, index)?;
             match item
                 .as_ref()
                 .and_then(node_object)
@@ -4229,7 +4322,7 @@ impl<'d> Converter<'d> {
         {
             return Ok(found.clone());
         }
-        let parsed = Function::parse(&mut self.reader(), node)?.map(Arc::new);
+        let parsed = Function::parse(&mut self.reader()?, node)?.map(Arc::new);
         if let Ok(function) = &parsed {
             self.quirks(function.quirks());
         }
@@ -4684,7 +4777,8 @@ impl<'d> Converter<'d> {
         }
         let before = self.work.left();
         let mut bytes = Vec::new();
-        match self.doc.decode(stream, budget, &mut self.work, |block| {
+        let doc = self.document()?;
+        match doc.decode(stream, budget, &mut self.work, |block| {
             bytes.extend_from_slice(block)
         }) {
             Ok(_) => {
@@ -5157,7 +5251,7 @@ impl<'d> Converter<'d> {
             _ => {
                 let node = node_of(lookup);
                 let (table, produced) =
-                    self.reader()
+                    self.reader()?
                         .decode_measured(&node, need, "function_bytes")?;
                 let longer = produced > table.len();
                 (table, longer)
@@ -5188,12 +5282,24 @@ impl<'d> Converter<'d> {
         lookup: &Src,
         marked: bool,
     ) -> Result<Option<Vec<u8>>, Error> {
-        let (table, short) = self.lookup_table(base.components(), hival, lookup)?;
+        let (table, short) = self.indexed_table_filled(base, hival, lookup)?;
         if short && !self.draft && !marked {
             self.refuse(SHORT_TABLE);
             return Ok(None);
         }
         Ok(Some(table))
+    }
+
+    /// The Indexed table of a shading (S1-309, measure `p1`, `ix_*`): (hival + 1)·m bytes of the
+    /// base `base`, the missing ones zeros as gs reads them, and whether any were missing. That is
+    /// for the caller to note ([`SHORT_TABLE`]): the shading may yet be left out.
+    pub fn indexed_table_filled(
+        &mut self,
+        base: &ColorSpace,
+        hival: u8,
+        lookup: &Src,
+    ) -> Result<(Vec<u8>, bool), Error> {
+        self.lookup_table(base.components(), hival, lookup)
     }
 
     /// The alternate space as a leaf of path C (§2.3).
@@ -5265,14 +5371,14 @@ impl<'d> Converter<'d> {
                 && let Some(space) = self.key_of(&process, b"ColorSpace")?
                 && array_len(&space).is_some()
             {
-                let family = self.reader().item(&space, 0)?;
+                let family = self.reader()?.item(&space, 0)?;
                 let is_icc = family
                     .as_ref()
                     .and_then(node_object)
                     .and_then(Object::as_name)
                     == Some(b"ICCBased");
                 if is_icc
-                    && let Some(Node::Value(stream)) = self.reader().item(&space, 1)?
+                    && let Some(Node::Value(stream)) = self.reader()?.item(&space, 1)?
                     && let Ok(loaded) = self.load_stream(&stream)?
                     && loaded.profile.color_space() == ifpdf_icc::ColorSpace::Cmyk
                 {
@@ -5659,7 +5765,7 @@ impl<'d> Converter<'d> {
             return Ok(None);
         }
         let mut item = |index: usize| -> Result<Option<Vec<u8>>, Error> {
-            let found = self.reader().item(&entry, index)?;
+            let found = self.reader()?.item(&entry, index)?;
             Ok(found
                 .as_ref()
                 .and_then(node_object)
@@ -5670,7 +5776,7 @@ impl<'d> Converter<'d> {
         {
             return Ok(None);
         }
-        let Some(tint) = self.reader().item(&entry, 3)? else {
+        let Some(tint) = self.reader()?.item(&entry, 3)? else {
             return Ok(None);
         };
         let src = match tint {

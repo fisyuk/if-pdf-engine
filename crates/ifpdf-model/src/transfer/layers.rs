@@ -14,7 +14,8 @@ use super::walk::{Rewriter, Session};
 use super::{malformed, warning};
 use crate::document::Document;
 use crate::edit::Batch;
-use crate::read::{Ends, reach_in};
+use crate::layers::with_every_group_on;
+use crate::read::{Ends, limit, reach_in};
 
 /// The `/D` lists that the transfer appends to.
 const LISTS: [&str; 6] = ["OFF", "ON", "Order", "RBGroups", "Locked", "AS"];
@@ -329,15 +330,18 @@ pub(crate) fn plan(
         ));
     }
     if !declared {
+        // One budget of `/VE` elements for all the OCMDs: they may share one long array.
+        let mut left = Some(source.store.limits().value_items);
         let hiding = session
             .ocmds
             .iter()
-            .filter(|id| hides(source, **id).unwrap_or(false))
+            .filter(|id| hides(source, **id, &mut left).unwrap_or(false))
             .count();
+        let least = if left.is_none() { "at least " } else { "" };
         session.warnings.push(warning(
             "transfer.oc_revived",
             format!(
-                "the source has no /OCProperties, its OC objects had no effect (§8.11.4.2); in the target they do: OCGs {} are added as switched on; hiding OCMDs (/P /AllOff, /AnyOff, /VE with Not): {hiding} — the appearance of such places will change",
+                "the source has no /OCProperties, its OC objects had no effect (§8.11.4.2); in the target they do: OCGs {} are added as switched on; hiding OCMDs (/P /AllOff, /AnyOff, /VE with Not): {least}{hiding} — the appearance of such places will change",
                 fresh.len()
             ),
         ));
@@ -408,38 +412,41 @@ pub(crate) fn plan(
     }))
 }
 
-/// An OCMD that hides when all OCGs are on: `/P /AllOff`, `/AnyOff`, `/VE` with `Not`.
-fn hides(source: &Document, id: ObjId) -> Result<bool, Error> {
+/// An OCMD that hides when all OCGs are on: by its visibility expression, without one by `/P
+/// /AllOff` or `/AnyOff` (S1-315 D15). The intents of the groups play no part: whether they act is
+/// up to the `/D` of the target. `left` is what is left of the budget of `/VE` elements; `None`: it
+/// ran out, and an OCMD with a `/VE` is not read, so it does not count as hiding.
+fn hides(source: &Document, id: ObjId, left: &mut Option<usize>) -> Result<bool, Error> {
     // An OCMD by a reference chain: the one at its end (S1-180 D3).
     let what = format!("object {}", crate::read::number(id));
-    let (_, parsed) = reach_in(&source.store, &source.ends, id, Some(id), &what)?;
+    let (end, parsed) = reach_in(&source.store, &source.ends, id, Some(id), &what)?;
     let Some(parsed) = parsed else {
         return Ok(false);
     };
     let Body::Object(Object::Dict(dict)) = &parsed.body else {
         return Ok(false);
     };
-    if matches!(
+    if left.is_none() && !matches!(dict.get(b"VE"), None | Some(Object::Null)) {
+        return Ok(false);
+    }
+    let mut spend = |items: usize| {
+        *left = left.and_then(|left| left.checked_sub(items));
+        match left {
+            Some(_) => Ok(()),
+            None => Err(limit(
+                &source.store,
+                Some(end),
+                "the /VE of the OCMDs counted have too many elements (Limits::value_items)",
+            )),
+        }
+    };
+    if let Some(visible) = with_every_group_on(source, end, dict, &mut spend)? {
+        return Ok(!visible);
+    }
+    Ok(matches!(
         dict.get(b"P").and_then(Object::as_name),
         Some(b"AllOff" | b"AnyOff")
-    ) {
-        return Ok(true);
-    }
-    let mut stack: Vec<Object> = dict.get(b"VE").cloned().into_iter().collect();
-    let mut steps = 0usize;
-    while let Some(item) = stack.pop() {
-        steps += 1;
-        if steps > 100_000 {
-            break;
-        }
-        if let Object::Array(items) = item {
-            if items.first().and_then(Object::as_name) == Some(b"Not") {
-                return Ok(true);
-            }
-            stack.extend(items);
-        }
-    }
-    Ok(false)
+    ))
 }
 
 fn ocg_name(store: &Store, ends: &Ends, id: ObjId) -> Result<Option<Vec<u8>>, Error> {

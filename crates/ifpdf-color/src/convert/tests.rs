@@ -10,6 +10,9 @@ use ifpdf_model::{Bytes, Document};
 use super::*;
 use crate::testing;
 
+/// The rows of image samples and the forks of the converter (S1-302).
+mod image_rows;
+
 /// A store of a test: a map and the hits.
 #[derive(Default)]
 struct Store {
@@ -335,7 +338,7 @@ mod tint_safe {
     use crate::overrides::{Kind, Overrides};
     use crate::{Intent, Limits, Options, Target, held_profile, planes_device, testing};
 
-    fn pdf_with_spaces(
+    pub(super) fn pdf_with_spaces(
         spaces_dict: &str,
         extra_objs: &[(u32, Vec<u8>)],
         content: &[u8],
@@ -380,7 +383,7 @@ mod tint_safe {
         out
     }
 
-    fn setup(pdf: Vec<u8>) -> (Document, Inks, Vec<Arc<ColorSpace>>) {
+    pub(super) fn setup(pdf: Vec<u8>) -> (Document, Inks, Vec<Arc<ColorSpace>>) {
         let doc = Document::open(Bytes::from(pdf), &ifpdf_model::Limits::default()).unwrap();
         let interpreter = Interpreter::new(&doc, ifpdf_content::Options::default())
             .unwrap()

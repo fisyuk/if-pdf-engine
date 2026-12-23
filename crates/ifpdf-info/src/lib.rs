@@ -61,8 +61,8 @@ pub use data::{
     FormPlacement, HalftoneData, HintFrom, ImageData, InkData, InkDefData, InkKind, InkScreen,
     IntentData, LayerConfig, LayerData, LayerInk, LayerInks, MetadataData, MixingData, OrderEntry,
     PageData, PageError, Pages, PieceInfoData, Placed, ProcessingStepData, ProfileData,
-    ProfileUseData, RefusalData, Role, SCHEMA, ScreenData, ScreenPage, Solidity, SpaceData,
-    SpotFunction, State, Transfer, TreesData, ValueKind,
+    ProfileUseData, RefusalData, Role, SCHEMA, ScreenData, ScreenPage, ShownFeatures, Solidity,
+    SpaceData, SpotFunction, State, Transfer, TreesData, ValueKind,
 };
 pub use forms::FORM_ITEMS;
 pub use icc::{Header as IccHeader, parse as icc_header};
@@ -140,6 +140,13 @@ pub struct Request {
     /// page where optional content hides something is run a second time with every optional
     /// content shown, for the forms alone, as for `layer_inks`. Without `forms` it changes nothing.
     pub forms_hidden: bool,
+    /// `Data::features_shown`: a page where optional content hides something is run a second
+    /// time with every optional content shown, for its features alone. One second run serves
+    /// this switch, `layer_inks` and `forms_hidden`.
+    pub features_shown: bool,
+    /// The SHA-256 of the file's bytes, when the host already holds it: `FileData::sha256`
+    /// carries it as given, unchecked, and the file is not hashed again. `None`: computed.
+    pub file_sha256: Option<[u8; 32]>,
 }
 
 /// The call limits (R12).
@@ -445,7 +452,7 @@ fn gather(doc: &Document, request: &Request, cancel: &Cancel) -> Result<Report, 
     let forms_hidden = request.forms && request.forms_hidden;
     // The run with every optional content shown, of the pages where optional content hides
     // something (brief S1-259 P2, D6), set up as the first; its detail is the default one.
-    let everything = (request.layer_inks || forms_hidden).then(|| {
+    let everything = (request.layer_inks || forms_hidden || request.features_shown).then(|| {
         let mut second = Interpreter::with_layers(
             doc,
             doc.layers_ignored(),
@@ -461,6 +468,11 @@ fn gather(doc: &Document, request: &Request, cancel: &Cancel) -> Result<Report, 
         second.set_census_forms(forms_hidden);
         second
     });
+    // What the entries of the forms say of printing (brief S1-313, D3): the layers read a second
+    // time, as the call's were, refused or not; the warnings are the call's reading's.
+    let verdicts = request
+        .forms
+        .then(|| doc.layers().unwrap_or_else(|_| doc.layers_absent()));
     let groups = layers.groups().to_vec();
     // A refused set is read as absent, with a note carrying the refusal code (design G7).
     let intents = match doc.output_intents() {
@@ -483,7 +495,7 @@ fn gather(doc: &Document, request: &Request, cancel: &Cancel) -> Result<Report, 
         }
     };
     let mut reader = read::Reader::new(doc);
-    let mut file = doc::file(&mut reader, doc, bytes);
+    let mut file = doc::file(&mut reader, doc, bytes, request.file_sha256);
     let (document_info, document_info_kinds) = doc::document_info(&mut reader, doc);
     let (xmp, metadata, packet) = doc::xmp(&mut reader, doc);
     let output_intents = doc::intents(&mut reader, &intents, cancel);
@@ -530,10 +542,12 @@ fn gather(doc: &Document, request: &Request, cancel: &Cancel) -> Result<Report, 
                     second,
                     groups: &groups,
                 }),
-            forms: request.forms.then(|| pages::FormsAsk {
+            forms: verdicts.as_ref().map(|verdicts| pages::FormsAsk {
                 second: everything.as_ref().filter(|_| forms_hidden),
                 groups: &groups,
+                verdicts,
             }),
+            features_shown: everything.as_ref().filter(|_| request.features_shown),
         },
         cancel,
         budget,
@@ -568,6 +582,7 @@ fn gather(doc: &Document, request: &Request, cancel: &Cancel) -> Result<Report, 
             screening: lists.screening,
             layer_inks: lists.layer_inks,
             forms: lists.forms,
+            features_shown: lists.features_shown,
         },
         notes: notes.finish(),
     })
@@ -626,6 +641,7 @@ pub fn inks_with(
             screening: Screening::Off,
             layer_inks: None,
             forms: None,
+            features_shown: None,
         },
         &Cancel::new(),
         tree::Budget::default(),

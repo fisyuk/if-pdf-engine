@@ -1,5 +1,5 @@
 {
-  "schema": 15,
+  "schema": 16,
   "file": {
     "bytes": 6572,
     "sha256": "9d52291e4ddc142336618dac767a38135663fd9b76e123d80fe2db25faac3985",
@@ -507,5 +507,6 @@
   "trees": null,
   "screening": null,
   "layer_inks": null,
-  "forms": null
+  "forms": null,
+  "features_shown": null
 }

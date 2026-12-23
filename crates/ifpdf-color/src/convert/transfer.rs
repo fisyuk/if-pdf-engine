@@ -80,7 +80,7 @@ impl Converter<'_> {
             return Ok(Transfer::Identity);
         };
         let resolved = match value.object() {
-            Some(Object::Ref(id)) => self.doc.value(*id).map_err(Error::Pdf)?,
+            Some(Object::Ref(id)) => self.document()?.value(*id).map_err(Error::Pdf)?,
             _ => Some(value.clone()),
         };
         let Some(resolved) = resolved else {

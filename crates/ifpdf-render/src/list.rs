@@ -1647,6 +1647,9 @@ impl Job {
             let result = self.apply(cmd);
             self.after(pipe, (index, 0), result);
         }
+        if let Some(replay) = self.replay.as_mut() {
+            replay.release_joined();
+        }
         pipe.applied.fetch_add(applied, Ordering::Relaxed);
     }
 

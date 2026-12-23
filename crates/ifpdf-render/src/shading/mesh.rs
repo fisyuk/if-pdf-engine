@@ -255,10 +255,12 @@ pub(crate) struct Lattice<'a> {
     layout: &'a Layout,
     bits: Bits<'a>,
     row_vertices: usize,
-    /// Bits per vertex with alignment.
-    vertex_bits: u64,
     /// Full rows left.
     rows: u64,
+    /// The whole vertices after the full rows: a cut last row, until it is read.
+    rest: usize,
+    /// The cut row was given.
+    cut: bool,
 }
 
 impl<'a> Lattice<'a> {
@@ -280,28 +282,36 @@ impl<'a> Lattice<'a> {
             layout,
             bits: Bits::new(data),
             row_vertices,
-            vertex_bits,
             rows: total / row_bits,
+            rest: (total % row_bits / vertex_bits) as usize,
+            cut: false,
         })
     }
 
     /// The next row — into `row` (the points — through `to_p`); after the full rows — `End`, if
-    /// less than a vertex is left after them, otherwise `Broken` (an incomplete row).
+    /// less than a vertex is left after them. Otherwise, once, the cut row, as gs draws it (S1-309
+    /// measure `p1b`, `cut_*_st`): the vertices read, then the one of the row above, `above`, in
+    /// the place of the first vertex not read, where the row ends; after it `Broken`.
     pub(crate) fn next_row(
         &mut self,
         row: &mut Row,
+        above: &Row,
         to_p: &mut impl FnMut(f32, f32) -> P,
     ) -> Next<()> {
-        if self.rows == 0 {
-            if self.bits.left() >= self.vertex_bits {
-                return Next::Broken("type 5: an incomplete lattice row");
-            }
+        let count = if self.rows > 0 {
+            self.rows -= 1;
+            self.row_vertices
+        } else if self.rest > 0 {
+            self.cut = true;
+            std::mem::take(&mut self.rest)
+        } else if self.cut {
+            return Next::Broken("type 5: an incomplete lattice row");
+        } else {
             return Next::End;
-        }
-        self.rows -= 1;
+        };
         row.points.clear();
         row.comps.clear();
-        for _ in 0..self.row_vertices {
+        for _ in 0..count {
             let Some((x, y)) = self.layout.point(&mut self.bits) else {
                 return Next::Broken("type 5: a lattice row is cut");
             };
@@ -310,6 +320,11 @@ impl<'a> Lattice<'a> {
             }
             self.bits.align();
             row.points.push(to_p(x, y));
+        }
+        if self.cut {
+            row.points.extend(above.points.get(count));
+            row.comps
+                .extend_from_slice(above.color(count, self.layout.n));
         }
         Next::Item(())
     }
@@ -608,7 +623,7 @@ pub(crate) fn draw(
                 if f.stopped() {
                     return None;
                 }
-                match rows.next_row(&mut cur, &mut |x, y| point(f, m, x, y)) {
+                match rows.next_row(&mut cur, &prev, &mut |x, y| point(f, m, x, y)) {
                     Next::Item(()) => {}
                     Next::End => return None,
                     Next::Broken(kind) => return Some(kind),
@@ -813,22 +828,36 @@ mod tests {
         let data = vec![0u8; 3 * 4];
         let mut rows = Lattice::new(&l, &data, 2).unwrap();
         let mut row = Row::with_capacity(2, 1);
+        let above = Row::with_capacity(2, 1);
         let mut to_p = |x: f32, y: f32| P::new(x as i64, y as i64);
         for _ in 0..2 {
-            assert_eq!(rows.next_row(&mut row, &mut to_p), Next::Item(()));
+            assert_eq!(rows.next_row(&mut row, &above, &mut to_p), Next::Item(()));
             assert_eq!((row.points.len(), row.comps.len()), (2, 2));
         }
-        assert_eq!(rows.next_row(&mut row, &mut to_p), Next::End);
+        assert_eq!(rows.next_row(&mut row, &above, &mut to_p), Next::End);
         assert!(Lattice::new(&l, &data, 2_147_483_647).is_err());
         assert!(Lattice::new(&l, &data, 1).is_err());
-        // 9 bytes: a row (6) and one more vertex (3) — an incomplete row.
-        let short = [0u8; 9];
-        let mut rows = Lattice::new(&l, &short, 2).unwrap();
-        assert!(matches!(rows.next_row(&mut row, &mut to_p), Next::Item(())));
-        assert!(matches!(
-            rows.next_row(&mut row, &mut to_p),
-            Next::Broken(_)
-        ));
+        // A cut row (T2 of brief S1-309 P1) against the same row whole: 9 bytes, a row of 2 (6)
+        // and a vertex more (3); 13 bytes, a row of 3 (9), a vertex more and a byte of the next. It
+        // is that vertex and the second one of the row above, whatever a full row holds, and it
+        // comes once.
+        let data: [u8; 18] = std::array::from_fn(|i| 14 * i as u8);
+        for (width, short) in [(2, 9), (3, 13)] {
+            let mut whole = Lattice::new(&l, &data[..6 * width], width).unwrap();
+            let mut rows = Lattice::new(&l, &data[..short], width).unwrap();
+            let [mut above, mut full, mut cut] = [0; 3].map(|_| Row::with_capacity(width, 1));
+            whole.next_row(&mut above, &row, &mut to_p);
+            whole.next_row(&mut full, &above, &mut to_p);
+            assert_eq!(rows.next_row(&mut cut, &row, &mut to_p), Next::Item(()));
+            assert_eq!(cut.points, above.points);
+            assert_eq!(rows.next_row(&mut cut, &above, &mut to_p), Next::Item(()));
+            assert_eq!(cut.points, [full.points[0], above.points[1]]);
+            assert_eq!(cut.comps, [full.comps[0], above.comps[1]]);
+            assert_eq!(
+                rows.next_row(&mut cut, &above, &mut to_p),
+                Next::Broken("type 5: an incomplete lattice row")
+            );
+        }
     }
 
     /// Flags 1–3 of a patch: the points 0…3 and the colours 0–1 — an edge of the previous one (ISO

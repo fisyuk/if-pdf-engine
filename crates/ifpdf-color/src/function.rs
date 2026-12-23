@@ -28,7 +28,7 @@ mod tint;
 
 pub use calc::Program;
 #[doc(hidden)]
-pub use tint::{TintTarget, tint_check, tint_check_faults};
+pub use tint::{TintHandle, TintState, TintTarget, tint_check, tint_check_faults, tint_check_from};
 
 /// The largest number of inputs and outputs of a function (§3).
 const MAX_DIMENSION: usize = 64;

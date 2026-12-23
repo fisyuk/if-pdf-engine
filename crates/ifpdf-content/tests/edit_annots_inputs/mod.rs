@@ -347,11 +347,6 @@ pub const FLAGS: [Option<u32>; 7] = [
 /// `Square` and `Widget` with different `/F`; a `Link` without an appearance with `/F 4` (if
 /// `link`).
 pub fn flags_with(link: bool) -> Input {
-    flags_link(link.then_some(""))
-}
-
-/// [`flags_with`], the `Link` with the keys `style` (none: no `Link`).
-fn flags_link(style: Option<&str>) -> Input {
     let mut d = Doc::new();
     let mut i = 0;
     for kind in ["Square", "Widget"] {
@@ -379,10 +374,10 @@ fn flags_link(style: Option<&str>) -> Input {
         }
     }
     i += 1;
-    if let Some(style) = style {
+    if link {
         d.annot(
             format!(
-                "<< /Type /Annot /Subtype /Link /Rect {} /F 4 {style}/A << /S /URI /URI (http://e.x) >> >>",
+                "<< /Type /Annot /Subtype /Link /Rect {} /F 4 /A << /S /URI /URI (http://e.x) >> >>",
                 rect(i)
             ),
             "Link",
@@ -395,12 +390,6 @@ fn flags_link(style: Option<&str>) -> Input {
 
 pub fn flags() -> Input {
     flags_with(true)
-}
-
-/// The annotations of [`flags`] with `/BS << /S /U >>` on the `Link`: an own appearance the
-/// engine does not draw (brief S1-156, step 2), so flattening it refuses with `annots.own_view`.
-pub fn flags_unstyled() -> Input {
-    flags_link(Some("/BS << /S /U >> "))
 }
 
 /// Fields: a checkbox `/AS`, a field without an appearance with `/V` and `/DA` (if `noap`), an

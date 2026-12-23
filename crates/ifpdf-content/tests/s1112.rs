@@ -513,16 +513,23 @@ fn glued_tokens_as_gs() {
     {
         wrong.push(format!("0.5 fg under the switch: {:?}", stopped.repairs));
     }
-    // As before: `EI` glued to an operator taking operands, a filtered image.
-    for (name, content) in [
-        ("EIw", image("abcd EIw 1 w", "")),
-        ("> EIQ", image("61626364> EIQ", " /F /AHx")),
+    // Not `EI`: glued to an operator taking operands (the content goes on right after the W·H
+    // bytes, S1-309-P2), and a filtered image, cut as before.
+    for (name, content, text) in [
+        (
+            "EIw",
+            image("abcd EIw 1 w", ""),
+            "inline image without EI: content read on after its W·H bytes",
+        ),
+        (
+            "> EIQ",
+            image("61626364> EIQ", " /F /AHx"),
+            "inline image without EI at the end of the stream",
+        ),
     ] {
         let (outcome, _) = go(&page(&[&content]), true);
-        let missing = outcome.warnings.iter().any(|note| {
-            note.text
-                .contains("inline image without EI at the end of the stream")
-        });
+        let mut notes = outcome.warnings.iter().chain(&outcome.repairs);
+        let missing = notes.any(|note| note.text.contains(text));
         if !missing || outcome.repairs.iter().any(|n| n.text.contains("ended by")) {
             wrong.push(format!(
                 "{name}: {:?} {:?}",

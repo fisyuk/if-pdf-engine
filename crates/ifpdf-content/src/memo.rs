@@ -19,8 +19,8 @@ use std::sync::Arc;
 use ifpdf_cos::Entry;
 use ifpdf_model::filter::Work;
 use ifpdf_model::{
-    Annotation, Category, Chain, Dict, Document, Error, ErrorKind, Layers, Name, ObjId, Object,
-    Page, Parsed, Read, ResourceCategory, Resources, Value, Warning,
+    Annotation, Category, Chain, Dict, Document, Error, ErrorKind, Evaluation, Layers, Name, ObjId,
+    Object, OcKind, Page, Parsed, Read, ResourceCategory, Resources, Value, Warning,
 };
 
 use crate::IccHeader;
@@ -63,10 +63,11 @@ const SAME: usize = 16;
 /// data.
 pub(crate) const ENTRY: usize = 64;
 
-/// An estimate of bytes per element of the temporary list of `/OCGs` targets in the model on a
-/// `visible` miss (`Layers::membership` in `ifpdf-model`): a list element with headroom for
-/// doubling on growth.
-const TARGET: usize = 2 * std::mem::size_of::<Result<ObjId, &'static str>>();
+/// An estimate of bytes per element of an array the model reads on a `visible` miss (`/OCGs`,
+/// `/VE`): an element of its temporary list with headroom for doubling on growth, and the element
+/// itself, which the file cache keeps parsed.
+const TARGET: usize =
+    2 * std::mem::size_of::<Result<ObjId, &'static str>>() + std::mem::size_of::<Object>();
 
 /// An estimate of the bytes of a found resource in the context memory: an entry, a `Value` and a
 /// place.
@@ -102,6 +103,9 @@ pub(crate) struct Notes {
     kinds: BTreeMap<(&'static str, String), (usize, Option<usize>)>,
     /// Code → how many entries did not fit beyond the limit.
     over: BTreeMap<&'static str, u64>,
+    /// The notes at one object, `None`: at any, as given, before repeats merge ([`Notes::listen`],
+    /// [`Notes::listen_all`]).
+    heard: Option<(Option<ObjId>, Vec<Warning>)>,
 }
 
 impl Notes {
@@ -116,7 +120,27 @@ impl Notes {
         self.warnings.len() + self.repairs.len() >= self.cap
     }
 
+    /// Collect the notes at `object` from now on, for the answers of the flattening census: two
+    /// direct annotations share an object, and the note of one may repeat the other's. Gives those
+    /// collected since the last call.
+    pub(crate) fn listen(&mut self, object: Option<ObjId>) -> Vec<Warning> {
+        let next = object.map(|object| (Some(object), Vec::new()));
+        std::mem::replace(&mut self.heard, next).map_or_else(Vec::new, |(_, notes)| notes)
+    }
+
+    /// As [`Notes::listen`], at any object: for the end of the page content.
+    pub(crate) fn listen_all(&mut self) {
+        self.heard = Some((None, Vec::new()));
+    }
+
     pub(crate) fn push(&mut self, warning: Warning) {
+        if let Some((object, notes)) = &mut self.heard
+            && (object.is_none() || warning.object == *object)
+            && notes.len() < self.cap
+            && !notes.contains(&warning)
+        {
+            notes.push(warning.clone());
+        }
         let exact = (
             warning.code,
             warning.text.clone(),
@@ -277,17 +301,25 @@ pub(crate) enum OcPlace {
 pub(crate) enum VisibleKey {
     /// An OCG by number.
     Group(ObjId),
-    /// An OCMD with `/OCGs` by reference: the target, `/P`, whether `/Type` is OCMD, whether there
-    /// is a `/VE`.
+    /// An OCMD without `/VE` with `/OCGs` by reference: the target, `/P`, whether `/Type` is OCMD.
     Membership {
         target: ObjId,
         policy: Option<Atom>,
         typed: Option<Atom>,
-        ve: bool,
     },
-    /// A direct `/OCGs` or something else: the place of the entry is an object or the place of
-    /// `/OC`.
+    /// A direct `/OCGs`, a `/VE` (the answer is by the whole of it; S1-315 D13) or something else:
+    /// the place of the entry is an object or the place of `/OC`.
     Place(OcPlace),
+}
+
+/// What [`Memo::visible`] found.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct OcSeen {
+    pub(crate) visible: bool,
+    /// The layer set of the groups the value names; 0 when they were not asked for.
+    pub(crate) set: u32,
+    /// `None`: the value is no dictionary.
+    pub(crate) kind: Option<OcKind>,
 }
 
 /// The owner of a resource dictionary: the context is read once by it.
@@ -345,7 +377,7 @@ pub(crate) struct Memo<'d> {
     pub(crate) contexts: Vec<Context<'d>>,
     owners: BTreeMap<Owner, Option<usize>>,
     shared: BTreeMap<Shared, usize>,
-    visible: BTreeMap<VisibleKey, bool>,
+    visible: BTreeMap<VisibleKey, Evaluation>,
     /// Whether an answer of [`Memo::visible`] was hidden, a cached one included
     /// ([`crate::Outcome::hidden_oc`]).
     pub(crate) hid: bool,
@@ -354,7 +386,6 @@ pub(crate) struct Memo<'d> {
     members: BTreeMap<VisibleKey, u32>,
     /// The layer context sets of the run (brief S1-259 P2, D3).
     layer_sets: LayerSets,
-    weights: BTreeMap<ObjId, usize>,
     annotations: Option<Arc<Vec<Annotation>>>,
     /// The records of the annotations the reader of [`Memo::annotations`] left undrawn, until the
     /// run takes them ([`Memo::annotations_omitted`]).
@@ -427,7 +458,6 @@ impl<'d> Memo<'d> {
             hid: false,
             members: BTreeMap::new(),
             layer_sets: LayerSets::default(),
-            weights: BTreeMap::new(),
             annotations: None,
             annotations_omitted: ifpdf_model::Omissions::default(),
             objects: 0,
@@ -1167,24 +1197,6 @@ impl<'d> Memo<'d> {
         self.contexts.get(context).map(|found| &found.resources)
     }
 
-    /// The weight of an object that the model reads, not the run: `/OCGs` inside `visible`.
-    fn weight(&mut self, id: ObjId) -> Result<usize, Error> {
-        if let Some(found) = self.weights.get(&id) {
-            return Ok(*found);
-        }
-        let parsed = self.doc.get(id)?;
-        let weight = parsed.as_ref().map_or(1, |parsed| parsed.items);
-        // A parsed object lives in the file cache and in the run memory, as with `touch`.
-        if let Some(parsed) = &parsed
-            && !self.parsed.contains_key(&id)
-        {
-            self.objects += crate::read::parsed_bytes(parsed) + ENTRY;
-        }
-        self.retain(ENTRY, Some(id))?;
-        self.weights.insert(id, weight);
-        Ok(weight)
-    }
-
     /// The page annotations, once per run.
     pub(crate) fn annotations(&mut self, page: &Page<'d>) -> Result<Arc<Vec<Annotation>>, Error> {
         if let Some(found) = &self.annotations {
@@ -1201,14 +1213,19 @@ impl<'d> Memo<'d> {
     }
 
     /// The list of [`Memo::annotations`] read by the caller of the run of its annotation `index`
-    /// alone (brief S1-130, D3): every later call of the run takes it; only that annotation is
-    /// held, the notes of the read are the caller's.
+    /// alone (brief S1-130, D3), or of the flattening census (`None`; S1-308 P2, D1): every later
+    /// call of the run takes it; only that annotation is held, all of them in the census; the
+    /// notes of the read are the caller's.
     pub(crate) fn given_annotations(
         &mut self,
         list: Arc<Vec<Annotation>>,
-        index: usize,
+        index: Option<usize>,
     ) -> Result<(), Error> {
-        if let Some(annotation) = list.get(index) {
+        let held = match index {
+            Some(index) => list.get(index..=index).unwrap_or_default(),
+            None => list.as_slice(),
+        };
+        for annotation in held {
             self.hold(&annotation.value)?;
             if let Some(appearance) = &annotation.appearance {
                 self.hold(appearance)?;
@@ -1235,15 +1252,15 @@ impl<'d> Memo<'d> {
         Ok(list)
     }
 
-    /// The `/OC` visibility for printing with memory by key; on a miss the weight of `/OCGs` goes
-    /// into the work. `raw` is the value as in the file; `value` is the dereferenced one; `place`
-    /// is where the direct `/OC` is written. The key is built without copying the file bytes (diff
-    /// review of S1-12, item 9). A hidden answer, a cached one included, sets [`Memo::hid`].
+    /// The `/OC` visibility for printing with memory by key; on a miss each array the model reads
+    /// goes into the work by its length, before its elements are read (S1-315 D8). `raw` is the
+    /// value as in the file; `value` is the dereferenced one; `place` is where the direct `/OC` is
+    /// written. The key is built without copying the file bytes (diff review of S1-12, item 9). A
+    /// hidden answer, a cached one included, sets [`Memo::hid`].
     ///
     /// With `groups`, also the layer set of the groups the value names ([`Layers::members`];
-    /// brief S1-259 P2, D2), cached with the visibility by the same key; on a miss the weight of
-    /// `/OCGs` the model reads again goes into the work. Without `groups` the set is 0, the empty
-    /// one.
+    /// brief S1-259 P2, D2), cached with the visibility by the same key; on a miss what the model
+    /// reads again goes into the work again. Without `groups` the set is 0, the empty one.
     pub(crate) fn visible(
         &mut self,
         layers: &Layers<'d>,
@@ -1251,8 +1268,7 @@ impl<'d> Memo<'d> {
         value: Option<&Value>,
         place: OcPlace,
         groups: bool,
-    ) -> Result<(bool, u32), Error> {
-        let mut weight = 0usize;
+    ) -> Result<OcSeen, Error> {
         let at = |raw: &Object, place: OcPlace| match raw {
             Object::Ref(id) => VisibleKey::Place(OcPlace::Object(*id)),
             _ => VisibleKey::Place(place),
@@ -1261,65 +1277,58 @@ impl<'d> Memo<'d> {
             Some(dict) => {
                 let typed = dict.get(b"Type");
                 let ocmd = typed.and_then(Object::as_name) == Some(b"OCMD".as_slice());
+                let expression = !matches!(dict.get(b"VE"), None | Some(Object::Null));
                 match (raw, ocmd, dict.get(b"OCGs")) {
                     (Object::Ref(id), false, _) => VisibleKey::Group(*id),
-                    (_, true, Some(Object::Ref(target))) => {
-                        weight = self.weight(*target)?;
-                        VisibleKey::Membership {
-                            target: *target,
-                            policy: dict.get(b"P").map(Atom::of),
-                            typed: typed.map(Atom::of),
-                            ve: dict.contains_key(b"VE"),
-                        }
-                    }
-                    (_, _, ocgs) => {
-                        if let Some(Object::Array(items)) = ocgs {
-                            weight = items.len();
-                        }
-                        at(raw, place)
-                    }
+                    (_, true, Some(Object::Ref(target))) if !expression => VisibleKey::Membership {
+                        target: *target,
+                        policy: dict.get(b"P").map(Atom::of),
+                        typed: typed.map(Atom::of),
+                    },
+                    _ => at(raw, place),
                 }
             }
             None => at(raw, place),
         };
-        let visible = match self.visible.get(&key) {
+        let Evaluation { visible, kind, .. } = match self.visible.get(&key) {
             Some(found) => *found,
             None => {
                 if let Object::Ref(id) = raw {
                     self.touch(*id)?;
                 }
-                self.charge(weight, None)?;
-                // On a miss the model builds a temporary list of `/OCGs` targets: an estimate of
-                // `TARGET` bytes per element with headroom for the list's growth.
-                self.objects = self.objects.saturating_add(weight.saturating_mul(TARGET));
-                let read = layers.visible(raw)?;
-                let visible = self.absorb(read);
+                let read = layers.visible_metered(raw, &mut |items| self.charge_oc(items))?;
+                let found = self.absorb(read);
                 self.retain(2 * ENTRY, None)?;
-                self.visible.insert(key.clone(), visible);
-                visible
+                self.visible.insert(key.clone(), found);
+                found
             }
         };
         self.hid |= !visible;
+        let seen = |set| OcSeen { visible, set, kind };
         if !groups {
-            return Ok((visible, 0));
+            return Ok(seen(0));
         }
         if let Some(found) = self.members.get(&key) {
-            return Ok((visible, *found));
+            return Ok(seen(*found));
         }
-        // `members` reads `/OCGs` once more: its weight is charged as the visibility's.
-        self.charge(weight, None)?;
-        self.objects = self.objects.saturating_add(weight.saturating_mul(TARGET));
-        let mut ids = layers.members(raw)?;
-        // The sort and the lookup below go over every group the value names, which a reference
-        // chain at `/OCGs` can make more than `weight` counts: charged by the length as a union's
-        // copy is (diff review SR1 of S1-259 P2).
+        let mut ids = layers.members_metered(raw, &mut |items| self.charge_oc(items))?;
+        // The sort and the lookup below go over every group the value names: charged by the length
+        // as a union's copy is (diff review SR1 of S1-259 P2).
         self.charge(ids.len(), None)?;
         ids.sort_unstable();
         ids.dedup();
         let set = self.layer_set(ids)?;
         self.retain(ENTRY, None)?;
         self.members.insert(key, set);
-        Ok((visible, set))
+        Ok(seen(set))
+    }
+
+    /// The elements `items` of an array the model is about to read for an `/OC`: into the work and
+    /// the memory estimate.
+    fn charge_oc(&mut self, items: usize) -> Result<(), Error> {
+        self.charge(items, None)?;
+        self.objects = self.objects.saturating_add(items.saturating_mul(TARGET));
+        Ok(())
     }
 
     /// The index of the layer set `ids` (sorted, without repeats); a new set is charged to `held`

@@ -657,8 +657,9 @@ fn o() -> Vec<Case> {
         refuse(),
         true,
     ));
-    // Silently (M18, M39): an empty stream gives nothing; a mesh with a function and a `Decode`
-    // without a `t` pair gives nothing (Z2, as gs, `pdf.content`).
+    // Silently (M18): an empty stream gives nothing. A mesh with a function and a `Decode` without
+    // a `t` pair is drawn with `t` = 0 (S1-309 measure `p1b`, `t_fn_z`; `pdf.content`): C0 is not
+    // white, a blank page is no match.
     list.push((one(cmyk4.stream(&[]), &[]), Expect::Match, false));
     let mf = Mesh {
         xy: XY,
@@ -668,13 +669,16 @@ fn o() -> Vec<Case> {
     list.push((
         one(
             without_t,
-            &[b"<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [1 0 0 0] /N 1 >>".to_vec()],
+            &[b"<< /FunctionType 2 /Domain [0 1] /C0 [1 0 0 0] /C1 [0 1 0 0] /N 1 >>".to_vec()],
         ),
         Expect::Match,
         false,
     ));
     // Type 5 (`measurements.md`, 'Part 3'): an incomplete last row gives 'error in shading', the
-    // full rows are drawn; data shorter than a row: the same, empty; one row: silently empty.
+    // full rows are drawn and the vertices read, up to the first missing one, which is that of the
+    // row above (S1-309 measure `p1b`, `cut_*_st`; smooth colour: gs itself draws the completed
+    // lattice up to 2 levels apart); data shorter than a row: the same, empty; one row: silently
+    // empty.
     let m5 = Mesh {
         xy: XY,
         extra: " /VerticesPerRow 3".into(),
@@ -688,7 +692,11 @@ fn o() -> Vec<Case> {
             .collect(),
     };
     let lattice = vec![row(10.0, 3), row(50.0, 3), row(90.0, 3), row(95.0, 2)];
-    list.push((one(m5.stream(&lattice), &[]), refuse(), false));
+    let cut = Expect::Smooth {
+        twin: one(twin(&m5, &lattice), &[]),
+        blank: page("", "", &m5.stream(&lattice), &[], false),
+    };
+    list.push((one(m5.stream(&lattice), &[]), cut, false));
     list.push((one(m5.stream(&[row(10.0, 2)]), &[]), refuse(), true));
     list.push((one(m5.stream(&[row(10.0, 3)]), &[]), Expect::Match, false));
     // Indexed (`measurements.md`, 'Part 3'): with a `Function`, a parse error, empty (ISO 32000-2

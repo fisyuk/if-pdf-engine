@@ -512,16 +512,25 @@ fn widgets_of_second_input() {
     assert!(f.acroform);
 }
 
-/// Pr12: refusals — `flags` with `/BS << /S /U >>` on its `Link` without an appearance (an own
-/// appearance the engine does not draw; since S1-156 the plain border is flattened) and
-/// `/PreserveAnnotTypes`.
+/// Pr12: refusals — a text field without an appearance whose value is on its parent alone (the
+/// render has a record for it, S1-308 P1) and `/PreserveAnnotTypes`.
 #[test]
 fn refusals() {
     let d = dir("pw-annots-refusals");
-    write(&d, "flags.pdf", &inputs::flags_unstyled().bytes);
+    let mut input = inputs::Doc::new();
+    let parent = input.add(b"<< /FT /Tx /T (f) /V (Abc) /Kids [6 0 R] >>".to_vec());
+    let keys = format!("/FT /Tx /Parent {parent} 0 R /MK << /BG [0 1 0] >>");
+    let widget = input.annot(
+        format!("<< /Type /Annot /Subtype /Widget /F 4 /Rect [40 40 160 60] {keys} >>"),
+        "Widget",
+        None,
+        true,
+    );
+    assert_eq!(widget, 6);
+    write(&d, "lost.pdf", &input.build("").bytes);
     let r = pdfwrite(
         &d,
-        &["-dPreserveAnnots=false", "-o", "{d}/o.pdf", "{d}/flags.pdf"],
+        &["-dPreserveAnnots=false", "-o", "{d}/o.pdf", "{d}/lost.pdf"],
     );
     assert_eq!(r.code, 1, "{}", r.err);
     assert!(r.err.starts_with("Error: annots.own_view: "), "{}", r.err);
@@ -534,7 +543,7 @@ fn refusals() {
             "-c",
             "/PreserveAnnotTypes [/Square] def",
             "-f",
-            "{d}/flags.pdf",
+            "{d}/lost.pdf",
         ],
     );
     assert_eq!(r.code, 1, "{}", r.err);

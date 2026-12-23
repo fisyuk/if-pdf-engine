@@ -642,8 +642,8 @@ fn annotations(keep: Types) -> AnnotationPlan {
 }
 
 /// Check 5: Refusals of the R4 (1)–(6) combinations: the code, the document is the old one; (1),
-/// (4)–(6) without flattenable pages — success. (5) — any non-empty annotation step (by the 'Seam'
-/// with S1-57, item 3): an empty step on a flattenable page — success.
+/// (4)–(6) without flattenable pages — success. (5) — no refusal: the annotation step is written
+/// first and the flattening sees its document (S1-308 P2, D5).
 #[test]
 fn combinations_are_refused() {
     let flat = page_doc("", "", PAINT, Vec::new());
@@ -683,13 +683,24 @@ fn combinations_are_refused() {
         );
     }
 
-    // (5): remove an annotation — the step is non-empty; keep all — the step is empty.
+    // (5): remove an annotation — the step is non-empty, and the raster of the page is the one of
+    // the document without the annotation; keep all — the step is empty.
     let mut drop_all = plan(None, Some(flatten.clone()));
     drop_all.annotations = Some(annotations(Types::None));
     let mut keep_all = plan(None, Some(flatten.clone()));
     keep_all.annotations = Some(annotations(Types::All));
-    let error = refused(&markup_doc(), &drop_all);
-    assert_eq!(error.code, code::NOT_READY, "annotations: {error}");
+    let (report, together) = ok(&markup_doc(), &drop_all);
+    assert!(!report.flatten.expect("Report::flatten").pages.is_empty());
+    let mut only = Plan::default();
+    only.annotations = drop_all.annotations.clone();
+    let (_, mut apart) = ok(&markup_doc(), &only);
+    let then = plan(None, Some(flatten.clone()));
+    run(&mut apart, &then, &Limits::default()).expect("run");
+    assert_eq!(contents(&together, 1), contents(&apart, 1));
+    assert_eq!(
+        page_dict(&together, 1).get(b"Annots"),
+        page_dict(&apart, 1).get(b"Annots")
+    );
     let (report, _) = ok(&markup_doc(), &keep_all);
     let annotated = report.annotations.expect("Report::annotations");
     assert!(annotated.dropped.is_empty(), "{annotated:?}");

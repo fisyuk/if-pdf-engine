@@ -36,8 +36,7 @@ use crate::geometry::Layout;
 use crate::list::{Job, Pipeline, Target};
 use crate::{Bits, ColorSpent, Error, Features, Options, Plane, Plates, Samples, Spent};
 pub(crate) use areas::{AreaRecord, Nodes};
-pub(crate) use jump::{Agg, ColorEnd, ColorOut, stroke_gradient};
-pub(crate) use shows::FontEnd;
+pub(crate) use jump::Run;
 /// The list entry of a font refusal, for the census test of the printed words (brief S1-255, T3b).
 #[cfg(test)]
 pub(crate) use text::refused_font;
@@ -389,6 +388,11 @@ pub(crate) struct Device<'d> {
     /// The repairs found in the paint in hand of a records run, for a recording that asks for
     /// them: a replay makes no such run.
     pub(crate) records_mended: Option<Vec<ifpdf_model::Repaired>>,
+    /// The same of the objects such a paint leaves out.
+    pub(crate) records_omitted: Option<Vec<ifpdf_model::Omitted>>,
+    /// What the window cull answered for the last paint before its box test (S1-304 P1, D2),
+    /// `None` where a guard kept the paint.
+    pub(crate) culled: Option<CullFacts>,
     /// The colour the converter left out at the paint in hand: the sides
     /// (1 the fill, 2 the stroke) and the first record's reason and note.
     colour_out: ColourOut,
@@ -398,7 +402,7 @@ pub(crate) struct Device<'d> {
     /// state to them at the glyph's end (S1-263 P3-4); the device reads none of them.
     pub(crate) resources: Option<ifpdf_model::Resources<'d>>,
     /// The place of the last operator: the place of a record born at a scope (`gs`, `Do`).
-    last_op: Option<ifpdf_content::Pos>,
+    pub(crate) last_op: Option<ifpdf_content::Pos>,
     /// The soft masks the compositor leaves out: the paints drawn under
     /// one birth its record.
     mask_drops: Vec<MaskDrop>,
@@ -488,9 +492,6 @@ pub(crate) struct Device<'d> {
     held: Option<Arc<std::sync::Mutex<crate::list::Capture>>>,
     /// The font counters of phase A, once its state is put.
     fonts: Option<crate::FontSpent>,
-    /// S1-233 P3 (T2): the put's final font values in a served call of a font-closed page, read in
-    /// place of the engine's ([`Device::font_finish`]).
-    font_end: Option<Arc<FontEnd>>,
     /// The window's cut of image sampling and shading drawing (brief S1-207 P1, D2–D4; brief
     /// S1-230 P1, D1–D3).
     pub(crate) image_cut: ImageCut,
@@ -544,6 +545,27 @@ pub(crate) struct ImageCut {
     rough: bool,
 }
 
+/// S1-304 P1 (D2): what the window cull reads of a paint before it asks any window
+/// ([`Device::cull_facts`]): the paint's box and the state changes that stay of it where a window
+/// culls it. They depend on the page, the level and the order of the calls, and on the window in
+/// one thing: a paint of [`compose::CullOp::Needs`] has facts only where an object before it set
+/// `op_seen`, and an image sets it where the window culls it by its box, not where the window meets
+/// the box and the image's clip is empty.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CullFacts {
+    /// The box of what the paint can touch, page device pixels.
+    drawn: ifpdf_raster::PixelRect,
+    /// The converter's kind and black point.
+    kind: ifpdf_color::Kind,
+    black_point: ifpdf_content::BlackPoint,
+    /// An event for the memory of the §5.4 recogniser ([`stroke::Strokes::is_event`]).
+    event: bool,
+    /// Its stroke erases that memory ([`Device::stroke_cull_memory`]).
+    erases: bool,
+    /// What it is to the compositor's `op_seen` ([`Device::cull_overprint`]).
+    op: compose::CullOp,
+}
+
 /// S1-215 P4 (B): the clip of a cut window's path ([`Device::lazy_clip`]).
 pub(crate) enum LazyClip {
     /// Built.
@@ -552,17 +574,8 @@ pub(crate) enum LazyClip {
     Bound(ifpdf_raster::PixelRect),
 }
 
-/// S1-233 (I): a unit's box at the level, its rows and columns ([`Device::unit_box`]).
-pub(crate) type UnitBox = ((i32, i32), (i32, i32));
-
-/// S1-233 (I), the debug check: the class (1) components of S ([`Device::class_one`]).
-#[cfg(debug_assertions)]
-pub(crate) type ClassOne = (
-    Option<ifpdf_color::Intent>,
-    Option<ifpdf_content::BlackPoint>,
-    bool,
-    usize,
-);
+/// A box at the level, its rows and columns ([`box_misses`]).
+type RowsCols = ((i32, i32), (i32, i32));
 
 /// A fill walk's runs, work, double painting pixels and cut facts ([`Device::fill_walk`]).
 type FillWalk = (Runs, Work, Vec<(i32, i32)>, ifpdf_raster::RowCut);
@@ -628,8 +641,6 @@ pub(crate) struct Site {
 enum Outside {
     Fill(FillOutside),
     Stroke(Box<StrokeOutside>),
-    /// S1-233 P3 (T2): a text paint's glyph loop, the one site of the paint.
-    Show(Box<shows::ShowOutside>),
     /// S1-238 (G): a draw by a shading, its place among the kept records
     /// ([`Device::keep_shade`]).
     Shade(u32),
@@ -691,31 +702,14 @@ struct Sites {
     plan: Option<(Arc<[Site]>, usize)>,
     /// The sites served by the shortcut ([`crate::KeptStats::shortcuts`]).
     shortcuts: u64,
-    /// The units a replay skipped ([`crate::KeptStats::units_skipped`], brief S1-233 (I)).
+    /// The paints a replay passed in runs ([`crate::KeptStats::units_skipped`], S1-304 P1).
     units: u64,
-    /// The units of those it jumped ([`crate::KeptStats::units_jumped`], brief S1-233 P2).
-    jumped: u64,
-    /// S1-233 P2 (C), a put: the colour outcomes of the drawing so far.
-    colors: Option<Vec<ColorOut>>,
-    /// A served call of a closed page: the drawing's colour outcomes and the next one's index.
-    color_plan: Option<(Arc<[ColorOut]>, usize)>,
-    /// S1-233 P3 (T2), a served call of a font-closed page: text paints may take the put's outside
-    /// records, and one did.
-    texts: bool,
-    texts_taken: bool,
     /// S1-238, a served call: the shading draws (G) and the image readings (P2 (M)) take the put's
     /// records, and the numbers that did ([`crate::KeptStats::shadings`],
     /// [`crate::KeptStats::images`]).
     records: bool,
     shades_taken: u64,
     images_taken: u64,
-}
-
-/// A site of `sites` is a path's (a text paint's glyph strokes; S1-233 P3 (T2)).
-pub(crate) fn path_sites(sites: &[Site]) -> bool {
-    sites
-        .iter()
-        .any(|site| !matches!(site.outside, Some(Outside::Show(_))))
 }
 
 /// The bytes the prepared page holds for the sites `sites`, an `Arc<[Site]>`: the allocator's
@@ -725,21 +719,9 @@ pub(crate) fn site_bytes(sites: &[Site]) -> u64 {
         .iter()
         .filter(|site| matches!(site.outside, Some(Outside::Stroke(_))))
         .count();
-    let shows = sites
-        .iter()
-        .filter(|site| matches!(site.outside, Some(Outside::Show(_))))
-        .count();
-    crate::kept::arc_slice_block::<Site>(sites.len())
-        .saturating_add(
-            (boxed as u64).saturating_mul(crate::kept::block(
-                std::mem::size_of::<StrokeOutside>() as u64
-            )),
-        )
-        .saturating_add(
-            (shows as u64).saturating_mul(crate::kept::block(
-                std::mem::size_of::<shows::ShowOutside>() as u64,
-            )),
-        )
+    crate::kept::arc_slice_block::<Site>(sites.len()).saturating_add((boxed as u64).saturating_mul(
+        crate::kept::block(std::mem::size_of::<StrokeOutside>() as u64),
+    ))
 }
 
 /// Variant (B) of brief S1-215 P2 (`design.md`, 'The store'; chosen by step 6's pan pair): the
@@ -1370,6 +1352,8 @@ impl<'d> Device<'d> {
             mends: Mends::default(),
             font_said: Vec::new(),
             records_mended: None,
+            records_omitted: None,
+            culled: None,
             colour_out: ColourOut::default(),
             last_op: None,
             mask_drops: Vec::new(),
@@ -1399,7 +1383,6 @@ impl<'d> Device<'d> {
             live: None,
             held: None,
             fonts: None,
-            font_end: None,
             image_cut: ImageCut::new(g.width, g.height),
             ahead: crate::ahead::Call::new(AHEAD.with(std::cell::Cell::get)),
             uncut: false,
@@ -1463,9 +1446,7 @@ impl<'d> Device<'d> {
                 *slot = n;
             }
         }
-        if let Some(end) = &self.font_end {
-            spent.fonts = end.spent;
-        } else if let Some(text) = &self.text {
+        if let Some(text) = &self.text {
             spent.fonts = crate::FontSpent::of(&text.spent());
         } else if let Some(fonts) = self.fonts {
             spent.fonts = fonts;
@@ -1530,7 +1511,6 @@ impl<'d> Device<'d> {
             .text
             .take()
             .map(|text| crate::FontSpent::of(&text.spent()));
-        let fonts = (self.font_end.take()).map_or(fonts, |end| Some(end.spent));
         self.set_snap(ColorSnap::default());
         self.live = Some(0);
         StateA {
@@ -1638,9 +1618,6 @@ impl<'d> Device<'d> {
 
     /// The text warnings: substitution of a non-embedded font, a type not by the key (class 2).
     pub(crate) fn take_text_warnings(&mut self) -> Vec<ifpdf_model::Warning> {
-        if let Some(end) = &self.font_end {
-            return end.warnings.clone();
-        }
         self.text
             .as_mut()
             .map(text::Text::take_warnings)
@@ -1873,8 +1850,6 @@ impl<'d> Device<'d> {
     /// S1-215 P4 (C), a put: keep the path sites of the next drawing.
     pub(crate) fn log_sites(&mut self) {
         self.sites.log = Some(Vec::new());
-        // A path paint makes at most two colour calls.
-        self.sites.colors = Some(Vec::with_capacity(2));
     }
 
     /// S1-215 P4 (C), a put: the path sites of the drawing that ended, `None` where it reached
@@ -1913,45 +1888,13 @@ impl<'d> Device<'d> {
         (at, planned)
     }
 
-    /// The sites the replay served by the shortcut so far and the units it skipped, taken
-    /// (brief S1-232, step 1; S1-233 (I)).
-    pub(crate) fn take_shortcuts(&mut self) -> (u64, u64, u64) {
+    /// The sites the replay served by the shortcut so far and the paints it passed in runs, taken
+    /// (brief S1-232, step 1; S1-304 P1).
+    pub(crate) fn take_shortcuts(&mut self) -> (u64, u64) {
         (
             std::mem::take(&mut self.sites.shortcuts),
             std::mem::take(&mut self.sites.units),
-            std::mem::take(&mut self.sites.jumped),
         )
-    }
-
-    /// The sites served by the shortcut so far in this render.
-    pub(crate) fn shortcuts_now(&self) -> u64 {
-        self.sites.shortcuts
-    }
-
-    /// S1-233 (I): a replay skipped a unit.
-    pub(crate) fn unit_skipped(&mut self) {
-        self.sites.units += 1;
-    }
-
-    /// S1-233 (I), audit table (i): the operators of a unit reach no output of a device without
-    /// the compositor and without an open implicit group of a tiling `B` but class (1) of S and
-    /// the colour part (`cs`, `CS`, `sc`, `scn`, `SC`, `SCN`), `d1` and `Do`; a replay may then
-    /// give it [`Device::operator_skipped`] in place of [`Sink::operator`].
-    pub(crate) fn plain_operators(&self) -> bool {
-        !self.composing() && self.fs_open.is_empty()
-    }
-
-    /// S1-233 P2: what a run of jumped units leaves as its last operator does, on a device of
-    /// [`Device::plain_operators`].
-    pub(crate) fn operator_skipped(&mut self) -> Flow {
-        if self.error.is_some() {
-            return Flow::Stop;
-        }
-        debug_assert!(self.plain_operators());
-        self.operator_common();
-        self.do_intent = None;
-        self.do_black_point = None;
-        Flow::Continue
     }
 
     /// S1-238 (Q): no implicit group of a `B`, `b` is open, so a quiet operator right after another
@@ -1995,67 +1938,6 @@ impl<'d> Device<'d> {
         if !self.fs_seen.is_empty() && self.fs_open.is_empty() {
             self.fs_seen_drop();
         }
-    }
-
-    /// S1-233 (I): the held area's rows and columns that a replay skips units outside, where its
-    /// eligible paths are cut (no skip where `half(H)` holds: audit finding 1) and its operators
-    /// are plain.
-    pub(crate) fn skip_window(&self) -> Option<UnitBox> {
-        let rows = self.image_cut.path_window(true)?;
-        (self.plain_operators()).then(|| (rows, self.image_cut.path_cols()))
-    }
-
-    /// S1-233 (I), at the put: the box of a drawing unit whose paint reached `sites` (audit table
-    /// (iii)), where the unit is skippable: a solid path paint on a device without the
-    /// compositor, outside S1-207 D3 (i)'s contexts, every path site with an outside record of
-    /// this put. The union of the sites' boxes (their reach, 2 pixels included: S1-215 P4 (C),
-    /// S1-232 (C)), the boxes the shortcut reads: a unit whose box misses the window has every
-    /// site's box missing it.
-    pub(crate) fn unit_box(&self, paint: &Paint<'_>, sites: Option<&[Site]>) -> Option<UnitBox> {
-        if let PaintKind::Text { .. } = paint.kind {
-            return self.show_box(paint, sites);
-        }
-        let PaintKind::Path { .. } = paint.kind else {
-            return None;
-        };
-        let solid =
-            |color: &ifpdf_content::Color<'_>| !matches!(&*color.space, ColorSpace::Pattern { .. });
-        if !paint.visible
-            || !self.plain_operators()
-            || !self.cuttable()
-            || !solid(&paint.state.fill)
-            || !solid(&paint.state.stroke)
-        {
-            return None;
-        }
-        let mut union: Option<UnitBox> = None;
-        for site in sites? {
-            let (rows, cols) = match site.outside.as_ref()? {
-                Outside::Fill(fill) => (fill.rows, fill.cols),
-                Outside::Stroke(stroke) => (stroke.rows, stroke.cols),
-                Outside::Show(show) => (show.rows, show.cols),
-                Outside::Shade(_) | Outside::Image(_) => return None,
-            };
-            union = Some(match union {
-                None => (rows, cols),
-                Some((r, c)) => (
-                    (r.0.min(rows.0), r.1.max(rows.1)),
-                    (c.0.min(cols.0), c.1.max(cols.1)),
-                ),
-            });
-        }
-        union
-    }
-
-    /// S1-233 (I), the debug check: class (1) of S after a unit.
-    #[cfg(debug_assertions)]
-    pub(crate) fn class_one(&self) -> ClassOne {
-        (
-            self.do_intent,
-            self.do_black_point,
-            self.text_stroked.is_some(),
-            self.fs_seen.len(),
-        )
     }
 
     /// A put: the outside work of the site at `at`.
@@ -2508,6 +2390,7 @@ impl<'d> Device<'d> {
     /// a paint whose readers, overprint state or §5.4 transition keep it otherwise (its soft mask
     /// is taken as its draw takes it, [`Device::touch_mask`]).
     fn cull(&mut self, paint: &Paint<'_>) -> Option<Flow> {
+        self.culled = None;
         if !self.image_cut.window
             || !paint.visible
             || self.records_depth > 0
@@ -2524,6 +2407,50 @@ impl<'d> Device<'d> {
                 Err(error) => Some(self.fail(error)),
             };
         }
+        let facts = self.cull_facts(paint)?;
+        self.culled = Some(facts);
+        let drawn = facts.drawn;
+        if !self.image_cut.misses(&drawn) {
+            let clip = match self.cull_clip(&paint.state.clip) {
+                Ok(clip) => clip,
+                Err(error) => return Some(self.fail(error)),
+            };
+            if !self.image_cut.misses(&drawn.intersect(&clip)) {
+                return None;
+            }
+        }
+        self.leave_culled(&facts);
+        if self.image_cut.rough {
+            self.touch_mask(paint.state.soft_mask.as_ref());
+        }
+        Some(Flow::Continue)
+    }
+
+    /// What stays of a culled paint of these facts: the converter's colour event, kind and black
+    /// point, the §5.4 memory, the compositor's `op_seen` and the mark that the window cut. Paints
+    /// culled in a row leave what one with the flags of all of them and the kind and black point
+    /// of the last does ([`Device::pass_run`]).
+    fn leave_culled(&mut self, facts: &CullFacts) {
+        if let Some(converter) = self.converter.as_mut() {
+            converter.event();
+            converter.set_kind(Some(facts.kind));
+            converter.set_black_point(facts.black_point);
+        }
+        if facts.event {
+            self.strokes.mark_event();
+        }
+        if facts.erases {
+            self.strokes.forget_culled();
+        }
+        if facts.op == compose::CullOp::Sets {
+            self.cull_op_seen();
+        }
+        self.image_cut.mark_cut();
+    }
+
+    /// The guards of [`Device::cull`] past the ones of its place, and the box, for a paint other
+    /// than a glyph run: `None` where the paint is not culled in any window.
+    fn cull_facts(&self, paint: &Paint<'_>) -> Option<CullFacts> {
         let state = paint.state;
         let rough = self.image_cut.rough;
         // A colour that keeps the paint: any pattern, in a rough render a tiling one.
@@ -2610,40 +2537,22 @@ impl<'d> Device<'d> {
             PaintKind::Image(_) => Some(image_space),
             _ => None,
         };
-        let op_seen = match self.cull_overprint(state, stroke, image) {
-            None if rough => false,
+        let op = match self.cull_overprint(state, stroke, image) {
+            None if rough => compose::CullOp::Free,
             None => return None,
-            Some(seen) => seen,
+            Some(op) => op,
         };
-        if !self.image_cut.misses(&drawn) {
-            let clip = match self.cull_clip(&state.clip) {
-                Ok(clip) => clip,
-                Err(error) => return Some(self.fail(error)),
-            };
-            if !self.image_cut.misses(&drawn.intersect(&clip)) {
-                return None;
-            }
-        }
-        if let Some(converter) = self.converter.as_mut() {
-            converter.event();
-            converter.set_kind(Some(match &paint.kind {
+        Some(CullFacts {
+            drawn,
+            kind: match &paint.kind {
                 PaintKind::Image(_) => ifpdf_color::Kind::Image,
                 _ => ifpdf_color::Kind::Vector,
-            }));
-            converter.set_black_point(state.black_point);
-        }
-        self.strokes.mark(&paint.kind);
-        if memory == Some(true) {
-            self.strokes.forget_culled();
-        }
-        if op_seen {
-            self.cull_op_seen();
-        }
-        if rough {
-            self.touch_mask(state.soft_mask.as_ref());
-        }
-        self.image_cut.mark_cut();
-        Some(Flow::Continue)
+            },
+            black_point: state.black_point,
+            event: stroke::Strokes::is_event(&paint.kind),
+            erases: memory == Some(true),
+            op,
+        })
     }
 
     /// S1-293: whether a rough render leaves out the form or group of the box `bbox` under
@@ -3253,16 +3162,6 @@ impl<'d> Device<'d> {
     /// ones — into `ink`, `mask`; `Ok(false)` — nothing to draw (nothing, a 'draft' cancel, a gs
     /// complaint or a not-ready kind — their list after the pass).
     pub(crate) fn color(&mut self, state: &GState<'_>) -> Result<bool, Error> {
-        // S1-233 P2 (C): a put logs the outcome, a served call of a closed page takes the put's.
-        if let Some(answer) = self.color_planned() {
-            return Ok(answer == 1);
-        }
-        let any = self.color_live(state)?;
-        self.color_logged(u8::from(any));
-        Ok(any)
-    }
-
-    fn color_live(&mut self, state: &GState<'_>) -> Result<bool, Error> {
         let color = &state.fill;
         if let ColorSpace::Pattern { .. } = &*color.space {
             // A tiling pattern for text and stencil goes by region collection (brief S1-49, part
@@ -3354,6 +3253,14 @@ impl<'d> Device<'d> {
     }
 }
 
+/// The values of a paint of the 16-bit plates that are the screen input, as `screen` maps them
+/// ([`Device::plate_screen`]).
+pub(crate) fn plate_screen(values: &mut [u16], screen: compose::ScreenValue) {
+    for v in values {
+        *v = screen.of(*v, ifpdf_color::quant::eight);
+    }
+}
+
 impl Device<'_> {
     /// S1-154 P1 D1: the values of a paint written straight to the 16-bit plates of a page that
     /// are the screen input of `tiffsep1` (`Options::screen`, no compositor) as `screen` maps
@@ -3362,11 +3269,16 @@ impl Device<'_> {
     /// band maps the fills, strokes, glyphs, shadings and tiling cells itself; images and stencil
     /// masks come here.
     pub(crate) fn plate_screen(&self, values: &mut [u16], screen: compose::ScreenValue) {
-        if self.screen {
-            for v in values {
-                *v = screen.of(*v, ifpdf_color::quant::eight);
-            }
+        if self.plate_input() {
+            plate_screen(values, screen);
         }
+    }
+
+    /// The 16-bit plates of a page without the compositor are the screen input of `tiffsep1`:
+    /// [`Device::plate_screen`] maps the values, a map of image colours by [`plate_screen`] itself
+    /// (S1-302 P1: a worker has no device).
+    pub(crate) fn plate_input(&self) -> bool {
+        self.screen
     }
 
     /// The paints of the page go to the screen input of a 1-bit device: the 16-bit plates
@@ -4101,6 +4013,11 @@ impl Device<'_> {
             ..record
         };
         if first {
+            if self.records_depth > 0
+                && let Some(kept) = self.records_omitted.as_mut()
+            {
+                kept.push(folded.clone());
+            }
             self.omitted.push(folded);
         }
     }
@@ -4474,8 +4391,8 @@ impl Sink for Device<'_> {
             if let Some(record) = self.shading.born.take() {
                 self.omit(record);
             }
-            for text in std::mem::take(&mut self.shading.mended) {
-                self.mend("shading", crate::GS_REPAIR, text.into());
+            for (code, text) in std::mem::take(&mut self.shading.mended) {
+                self.mend("shading", code, text.into());
             }
         }
         let mends = std::mem::take(&mut self.mends);

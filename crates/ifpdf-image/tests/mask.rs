@@ -130,7 +130,8 @@ fn decode_inverts_open_samples() {
 }
 
 /// A mask that is not 1 bit is the standard's forbidden shape (Table 87: an image mask; brief
-/// S1-263 P6-6), with the render's note; without a size it is G.
+/// S1-263 P6-6), with the render's note; without a size it is G; its `/F` is a file specification,
+/// never `/Filter` (S1-309-P2; gs agrees, measure `images`, `m_mask_*`).
 #[test]
 fn mask_kinds() {
     let kind = |dict: &[u8]| {
@@ -150,6 +151,10 @@ fn mask_kinds() {
             if text == ifpdf_image::mask_bits_text(8.0) && text.contains(clause)
     ));
     assert!(matches!(kind(b"/Width 4"), Some(Error::Repair(_))));
+    assert!(matches!(
+        kind(b"/Width 4 /Height 4 /F /AHx"),
+        Some(Error::External { .. })
+    ));
 }
 
 /// A 16-bit colour key by default is compared with the sample (ISO 32000-1 §8.9.6.4; re-review of

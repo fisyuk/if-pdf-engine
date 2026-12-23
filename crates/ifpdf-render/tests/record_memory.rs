@@ -74,7 +74,7 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static ALLOCATOR: Counting = Counting;
 
-/// The live heap is shared: one case at a time.
+/// The live heap is shared: one case at a time, its page built under the lock too.
 static SERIAL: Mutex<()> = Mutex::new(());
 
 /// The page, pt (one point per device pixel at 72 ppi).
@@ -150,8 +150,9 @@ fn rows() -> Arc<Document> {
 /// branch's `held` (`docs/tasks/S1-181/measurements.md`, "P3 step 5"). `cut`: the window cuts an
 /// image draw (S1-207 D4) or a shading draw (S1-230 D3), so the whole page's record does not
 /// serve it.
-fn check(name: &str, doc: Arc<Document>, bound: u64, cut: bool) {
+fn check(name: &str, doc: impl FnOnce() -> Arc<Document>, bound: u64, cut: bool) {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let doc = doc();
     let page = doc.page(1).expect("a page").expect("the page");
     let kept = KeptDocument::new(Arc::clone(&doc), u64::MAX);
     let mut options = Options::new(72);
@@ -218,17 +219,17 @@ fn check(name: &str, doc: Arc<Document>, bound: u64, cut: bool) {
 
 #[test]
 fn image_spans_record() {
-    check("spans", spans(), 2_032_304, true);
+    check("spans", spans, 2_032_304, true);
 }
 
 #[test]
 fn image_marks_record() {
-    check("marks", marks(), 1_593_464, true);
+    check("marks", marks, 1_593_464, true);
 }
 
 #[test]
 fn shading_rows_record() {
-    check("rows", rows(), 320_960, true);
+    check("rows", rows, 320_960, true);
 }
 
 /// T3 of brief S1-206: two `/FlateDecode` DeviceGray 8-bit images of 2048 × 3072 samples (6 MiB
@@ -267,9 +268,9 @@ fn peak_above<T>(run: impl FnOnce() -> T) -> (T, usize) {
 /// render's by at most the limit and 1 MiB.
 #[test]
 fn capture_within_limit() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let doc = two_images();
     let page = doc.page(1).expect("a page").expect("the page");
-    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let mut options = Options::new(72);
     options.threads = 1;
     let (fresh, d_fresh) = peak_above(|| render(&doc, &page, &options).expect("the fresh render"));
@@ -415,6 +416,7 @@ fn forged(record: &[u8]) -> Vec<u8> {
 /// the same render through a store without a hook by at most 1 MiB, and the record is rejected.
 #[test]
 fn forged_count_reserves_nothing() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let doc = page(
         "q 720 0 0 480 0 0 cm /A Do Q",
         "/XObject << /A 5 0 R >>",
@@ -429,7 +431,6 @@ fn forged_count_reserves_nothing() {
         )],
     );
     let page = doc.page(1).expect("a page").expect("the page");
-    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let mut options = Options::new(72);
     options.threads = 1;
     let collect = Arc::new(Records::default());

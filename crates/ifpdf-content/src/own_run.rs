@@ -6,16 +6,18 @@ use std::sync::Arc;
 
 use ifpdf_model::{
     Annotation, BorderNote, Bytes, Category, Document, Error, Limits, Name, ObjId, Object,
-    OwnDrawing, OwnField, OwnKind, OwnText, OwnTextFont, Rect, Value,
+    OwnDrawing, OwnField, OwnKind, OwnLayout, OwnText, OwnTextFont, Rect, Value, Warning,
 };
 
 use crate::census::Feature;
 use crate::cmap::CMapFaultKind;
 use crate::content::Content;
 use crate::events::{Caller, StreamRef};
-use crate::font::{Font, Unloaded, Width};
+use crate::font::{Code, Font, Unloaded, Width};
 use crate::matrix::Matrix;
 use crate::memo::{ENTRY, Place};
+use crate::ops::unless_broken;
+use crate::own_text::{MarkCode, OwnShow, OwnUnit, WIDGET_MARK, mark_codes, own_value};
 use crate::read::resolve;
 use crate::run::{Cont, Level, NewFrame, Run, ScopeData};
 use crate::state::{GState, Group};
@@ -38,10 +40,15 @@ pub(crate) enum Source {
 pub(crate) struct OwnRun {
     pub(crate) drawing: OwnDrawing,
     pub(crate) fonts: Vec<Source>,
-    /// A second note at the annotation, `pdf.gs_repair`, drawn and never stopping, beside the
-    /// drawing's own (brief S1-179 P2, D8, coordinator decision 2: the circular `/Parent` of a
-    /// widget kid).
-    pub(crate) repair: Option<&'static str>,
+    /// The bytes of one show of each text piece in order.
+    pub(crate) units: Vec<OwnUnit>,
+    /// The notes at the annotation beside the drawing's own, drawn and never stopping (brief
+    /// S1-179 P2, D8, coordinator decision 2: the circular `/Parent` of a widget kid; brief S1-308
+    /// P1, D3: the UTF-16BE mark of a widget's `/V` not shown, D13: a null `/CA` or `/ca`).
+    pub(crate) notes: Vec<BorderNote>,
+    /// A `Widget` whose field value is not in the drawing (brief S1-308 P1, D8): the record
+    /// `annotation_synth` beside it, and no flattening.
+    pub(crate) lost: bool,
 }
 
 impl OwnRun {
@@ -50,7 +57,9 @@ impl OwnRun {
         Box::new(OwnRun {
             drawing,
             fonts: Vec::new(),
-            repair: None,
+            units: Vec::new(),
+            notes: Vec::new(),
+            lost: false,
         })
     }
 }
@@ -58,7 +67,7 @@ impl OwnRun {
 /// The decisions of the run on a drawing with grouped or text pieces (brief S1-171 P2, E2, E7,
 /// E10): `None` is *not drawn here*. A grouped piece under `Force::opaque` (`-dNOTRANSPARENCY`,
 /// `docs/research/29` §5 item 10); a text piece where the content left a hidden marked-content
-/// sequence open (§5 item 8); a widget field whose `/AcroForm` `/DA`, `/Q` or `/Ff` does not
+/// sequence open (§5 item 8); a widget field whose inherited `/DA`, `/Q` or `/Ff` does not
 /// complete it; a `/DA` font not found whose name the engine map gives a font other than
 /// Helvetica; bytes a font of a name may not show.
 pub(crate) fn prepare(
@@ -79,16 +88,39 @@ pub(crate) fn prepare(
     }
     let missing = drawing.font.take().map(|font| font.missing);
     let mut fonts = Vec::new();
+    let mut units = Vec::new();
+    let mut notes = Vec::new();
     for piece in &mut drawing.pieces {
+        let mut unit = None;
         if let OwnKind::Field(field) = &piece.kind {
-            let Some(text) = field_text(run, field)? else {
+            let Some((mut text, right)) = field_text(run, &annotation.value, field)? else {
                 return Ok(None);
             };
+            if right {
+                notes.push(BorderNote {
+                    code: "pdf.by_standard",
+                    text: ifpdf_model::ANNOT_OWN_WIDGET_Q2,
+                });
+            }
+            let lines = matches!(text.layout, OwnLayout::Formatted { .. });
+            let shown = own_value(&text.bytes, lines);
+            text.bytes = shown.bytes;
+            unit = Some(shown.unit);
+            if shown.note {
+                notes.push(BorderNote {
+                    code: "pdf.by_standard",
+                    text: WIDGET_MARK,
+                });
+            }
             piece.kind = OwnKind::Text(Box::new(text));
         }
         let OwnKind::Text(text) = &piece.kind else {
             continue;
         };
+        units.push(unit.unwrap_or(match text.layout {
+            OwnLayout::Formatted { .. } => OwnUnit::Byte,
+            _ => OwnUnit::Whole,
+        }));
         let source = match &text.font {
             OwnTextFont::Named(name) => Source::Named(name),
             OwnTextFont::Da { name, widget } => {
@@ -133,7 +165,9 @@ pub(crate) fn prepare(
     Ok(Some(Box::new(OwnRun {
         drawing,
         fonts,
-        repair: None,
+        units,
+        notes,
+        lost: false,
     })))
 }
 
@@ -145,11 +179,7 @@ fn unknown_cmap(run: &mut Run<'_, '_>, source: &Source) -> Result<Option<&'stati
     let Source::Found { value, .. } = source else {
         return Ok(None);
     };
-    let subtype = match value.key(b"Subtype") {
-        Some(child) => resolve(&mut run.memo, child)?.and_then(|found| found.object().cloned()),
-        None => None,
-    };
-    if !matches!(subtype, Some(Object::Name(name)) if name.as_bytes() == b"Type0") {
+    if !type0(run, value)? {
         return Ok(None);
     }
     let found = load(run, source)?;
@@ -162,6 +192,15 @@ fn unknown_cmap(run: &mut Run<'_, '_>, source: &Source) -> Result<Option<&'stati
     }))
 }
 
+/// Whether the font dictionary `value` is a Type 0 one.
+fn type0(run: &mut Run<'_, '_>, value: &Value) -> Result<bool, Error> {
+    let subtype = match value.key(b"Subtype") {
+        Some(child) => resolve(&mut run.memo, child)?.and_then(|found| found.object().cloned()),
+        None => None,
+    };
+    Ok(matches!(subtype, Some(Object::Name(name)) if name.as_bytes() == b"Type0"))
+}
+
 /// The notes of [`unknown_cmap`], one per clause.
 const DA_UNKNOWN_CMAP: &str = "annotation without /AP: /Encoding of the Type0 font of /DA names no \
                                CMap (ISO 32000-2 9.7.5.2), drawn with Helvetica";
@@ -170,13 +209,17 @@ const DA_UNKNOWN_BASE: &str = "annotation without /AP: the CMap stream of the fo
 
 /// Whether `source` is a non-embedded font of a name the engine's font map holds (S1-179 P1, D3):
 /// a font of a name, or a found font dictionary whose `/BaseFont` [`crate::substitute::mapped`]
-/// resolves and whose `/FontDescriptor` has no `/FontFile`, `/FontFile2` or `/FontFile3`. Only
+/// resolves and whose `/FontDescriptor` has no `/FontFile`, `/FontFile2` or `/FontFile3`; never a
+/// Type 0 font, whose `/FontDescriptor` is in its descendant (brief S1-308 P1). Only
 /// such a font is drawn above [`ifpdf_model::OWN_TEXT_MAX_SIZE`]: the outline gauges are measured
 /// on faces of the map only (measures `s1179_p1`, `s1179_p1c`).
 fn map_font(run: &mut Run<'_, '_>, source: &Source) -> Result<bool, Error> {
     let Source::Found { value, .. } = source else {
         return Ok(true);
     };
+    if type0(run, value)? {
+        return Ok(false);
+    }
     let base = match value.key(b"BaseFont") {
         Some(child) => resolve(&mut run.memo, child)?.and_then(|found| found.object().cloned()),
         None => None,
@@ -195,17 +238,22 @@ fn map_font(run: &mut Run<'_, '_>, source: &Source) -> Result<bool, Error> {
     Ok(!embedded)
 }
 
-/// The text piece of a widget field (P2 E7): `/DA`, `/Q`, `/Ff` its own, else `/AcroForm`'s
-/// (`/Q` and `/Ff` absent: 0); a `/DA` found nowhere or a `/Q` or `/Ff` that is not an integer:
-/// `None`.
-fn field_text(run: &mut Run<'_, '_>, field: &OwnField) -> Result<Option<OwnText>, Error> {
+/// The text piece of a widget field (P2 E7): `/DA`, `/Q`, `/Ff` its own, else inherited
+/// ([`inherited`], brief S1-308 P1; `/Q` and `/Ff` absent: 0), and whether an inherited `/Q` is 2,
+/// whose note ([`ifpdf_model::ANNOT_OWN_WIDGET_Q2`]) the builder sets for an own one alone. `None`:
+/// *not drawn here*, an inherited value that cannot be read included.
+fn field_text(
+    run: &mut Run<'_, '_>,
+    widget: &Value,
+    field: &OwnField,
+) -> Result<Option<(OwnText, bool)>, Error> {
     let da = match &field.da {
         Some(da) => da.clone(),
-        None => match form_entry(run, b"DA")? {
-            Some(Object::Str(da)) => da,
+        None => match inherited(run, widget, b"DA", true, string)? {
+            Inherited::Found(da) => da,
             // Brief S1-179 P2, D8 (`wd_noda_t`): no `/DA` at all, Helvetica 12 in black.
-            None => Vec::new(),
-            Some(_) => return Ok(None),
+            Inherited::Absent => Vec::new(),
+            Inherited::Unreadable => return Ok(None),
         },
     };
     let mut numbers = [0i64; 2];
@@ -216,31 +264,117 @@ fn field_text(run: &mut Run<'_, '_>, field: &OwnField) -> Result<Option<OwnText>
     {
         *slot = match own {
             Some(own) => own,
-            None => match form_entry(run, key)? {
-                None => 0,
-                // A `/Q 2` of the form has no note at the widget (brief S1-179 P2, D8): not
-                // drawn here.
-                Some(Object::Int(2)) if key == b"Q" => return Ok(None),
-                Some(Object::Int(value)) => value,
-                Some(_) => return Ok(None),
+            None => match inherited(run, widget, key, true, integer)? {
+                Inherited::Found(value) => value,
+                Inherited::Absent => 0,
+                Inherited::Unreadable => return Ok(None),
             },
         };
     }
     let [q, ff] = numbers;
-    Ok(field.text(&da, q, ff))
+    let right = field.q.is_none() && q == 2;
+    Ok(field.text(&da, q, ff).map(|text| (text, right)))
 }
 
-/// The entry `key` of the interactive form dictionary, a reference resolved; `None`: absent or
-/// null.
-fn form_entry(run: &mut Run<'_, '_>, key: &[u8]) -> Result<Option<Object>, Error> {
-    let Some(Some(form)) = form_at(run, &[])? else {
+/// A key of a field looked up by [`inherited`].
+pub(crate) enum Inherited<T> {
+    Absent,
+    Found(T),
+    /// Of a wrong type above the widget, or in an object that is broken or whose reference chain
+    /// loops: *not drawn here*, never absent (brief S1-308 P1, D6).
+    Unreadable,
+}
+
+/// The value of `key` for a widget (ISO 32000-2 Tables 226 and 228: a field inherits it): its own,
+/// else the first on the `/Parent` chain, else, with `form`, that of `/AcroForm`. `typed` gives
+/// `None` for a wrong type, which ends the walk above the widget; an own one is passed by as
+/// before brief S1-308 (*not drawn here* where nothing is found above it).
+pub(crate) fn inherited<T>(
+    run: &mut Run<'_, '_>,
+    widget: &Value,
+    key: &[u8],
+    form: bool,
+    typed: impl Fn(&Value) -> Option<T>,
+) -> Result<Inherited<T>, Error> {
+    let read = walk(run, widget, key, form, typed);
+    Ok(unless_broken(read.map(Some))?.unwrap_or(Inherited::Unreadable))
+}
+
+/// The walk of [`inherited`]: a parent met twice and the nesting limit end the `/Parent` chain.
+fn walk<T>(
+    run: &mut Run<'_, '_>,
+    widget: &Value,
+    key: &[u8],
+    form: bool,
+    typed: impl Fn(&Value) -> Option<T>,
+) -> Result<Inherited<T>, Error> {
+    let mut seen: BTreeSet<ObjId> = widget.id().into_iter().collect();
+    let depth = run.it.options.limits.depth;
+    let mut node = widget.clone();
+    let mut wrong = false;
+    for level in 0..=depth {
+        if let Some(found) = found(run, &node, key)? {
+            match typed(&found) {
+                Some(value) => return Ok(Inherited::Found(value)),
+                None if level == 0 => wrong = true,
+                None => return Ok(Inherited::Unreadable),
+            }
+        }
+        let Some(parent) = entry(run, &node, b"Parent")? else {
+            break;
+        };
+        if parent.id().is_some_and(|id| !seen.insert(id)) {
+            break;
+        }
+        node = parent;
+    }
+    if form
+        && let Some(Some(form)) = form_at(run, &[])?
+        && let Some(found) = found(run, &form, key)?
+    {
+        return Ok(typed(&found).map_or(Inherited::Unreadable, Inherited::Found));
+    }
+    Ok(if wrong {
+        Inherited::Unreadable
+    } else {
+        Inherited::Absent
+    })
+}
+
+/// The value of `key` in `node`, a reference resolved; `None`: absent, null or a missing object
+/// (ISO 32000-2 7.3.7, 7.3.10).
+fn found(run: &mut Run<'_, '_>, node: &Value, key: &[u8]) -> Result<Option<Value>, Error> {
+    let Some(child) = node.key(key) else {
         return Ok(None);
     };
-    let entry = match form.key(key) {
-        Some(child) => resolve(&mut run.memo, child)?.and_then(|found| found.object().cloned()),
-        None => None,
-    };
-    Ok(entry.filter(|entry| !matches!(entry, Object::Null)))
+    Ok(
+        resolve(&mut run.memo, child)?
+            .filter(|found| !matches!(found.object(), Some(Object::Null))),
+    )
+}
+
+/// A string, for [`inherited`].
+pub(crate) fn string(value: &Value) -> Option<Vec<u8>> {
+    match value.object() {
+        Some(Object::Str(bytes)) => Some(bytes.clone()),
+        _ => None,
+    }
+}
+
+/// A name, for [`inherited`].
+pub(crate) fn name(value: &Value) -> Option<Vec<u8>> {
+    match value.object() {
+        Some(Object::Name(name)) => Some(name.as_bytes().to_vec()),
+        _ => None,
+    }
+}
+
+/// An integer, for [`inherited`].
+fn integer(value: &Value) -> Option<i64> {
+    match value.object() {
+        Some(Object::Int(value)) => Some(*value),
+        _ => None,
+    }
 }
 
 /// The outcome of a `/DA` font lookup.
@@ -428,7 +562,8 @@ pub(crate) enum ReadyKind {
         multiply: bool,
     },
     /// A text piece: its font and size set in the initial state (the content has no `Tf`), and the
-    /// width of each byte the layout used, in thousandths of the text unit.
+    /// width of each byte of a simple font the layout used, in thousandths of the text unit (empty
+    /// for a Type 0 font).
     Text {
         font: Arc<Font>,
         size: f64,
@@ -458,9 +593,22 @@ impl Source {
     }
 }
 
-/// The answer to an own appearance that the flattening census keeps per annotation (brief S1-179
-/// P2, D10): what the run drew, so that the writer writes the same.
-#[derive(Clone)]
+/// The answer of the flattening census to one annotation of the page (S1-308 P2, D1).
+pub(crate) struct Answer {
+    /// [`Annotation::index`]: two direct annotations share an object.
+    pub(crate) index: usize,
+    /// `None`: the run left the annotation without an answer.
+    pub(crate) kept: Option<Kept>,
+    /// The run's notes at the annotation's object while it ran the annotation.
+    pub(crate) notes: Vec<Warning>,
+    /// A valid `/FixedPrint`: the placement is that of the run's media (§12.5.6.22).
+    pub(crate) media: bool,
+    /// The run left something of the annotation itself out, with a record: the page content that
+    /// replaces it would not give the record.
+    pub(crate) omits: bool,
+}
+
+/// What the run drew of an annotation (brief S1-179 P2, D10), so that the writer writes the same.
 pub(crate) enum Kept {
     /// Drawn: the pieces as the run drew them (a copy before [`start`]) and the font of each text
     /// piece in order. The stop after them ([`ifpdf_model::OwnAppearance::Halted`]) is the run's
@@ -468,6 +616,14 @@ pub(crate) enum Kept {
     Drawing {
         pieces: Vec<Ready>,
         fonts: Vec<KeptFont>,
+        look: Look,
+    },
+    /// An appearance stream executed with `matrix` before its own `/Matrix`, in user space
+    /// (§12.5.5; the turn of `NoRotate` and the place on the media of `/FixedPrint` are in it),
+    /// and painted in `blend`, the annotation's `/BM` of a PDF 2.0 file (S1-308 P2, D1).
+    Placed {
+        matrix: [f64; 6],
+        blend: Option<Arc<Object>>,
     },
     /// *Not drawn here* (`annotation_synth`).
     Synth,
@@ -477,18 +633,18 @@ pub(crate) enum Kept {
 
 /// The pieces of `own` with their content: each text piece's font loaded and laid out (`design.md`
 /// run steps 2–5); adjacent plain pieces of one opacity share a frame. `None`: a font that cannot
-/// be loaded, or is not a simple font of one-byte codes (Type 0, Type 3), or a text the sink
-/// cannot measure ([`text_content`]): *not drawn here*.
+/// be loaded, a Type 3 one, one whose codes or vertical metrics are unknown ([`laid_out`]), or a
+/// text the sink cannot measure ([`text_content`]): *not drawn here*.
 pub(crate) fn ready(run: &mut Run<'_, '_>, own: &OwnRun) -> Result<Option<Vec<Ready>>, Error> {
     let mut loaded = Vec::with_capacity(own.fonts.len());
     for source in &own.fonts {
         let found = load(run, source)?;
         match found {
-            Ok(font) if font.type3.is_none() && font.single_byte() => loaded.push(font),
+            Ok(font) if laid_out(&font) => loaded.push(font),
             _ => return Ok(None),
         }
     }
-    let mut fonts = loaded.into_iter();
+    let mut fonts = loaded.into_iter().zip(own.units.iter().copied());
     let mut out: Vec<Ready> = Vec::new();
     for piece in &own.drawing.pieces {
         let opacity = piece.opacity;
@@ -513,13 +669,13 @@ pub(crate) fn ready(run: &mut Run<'_, '_>, own: &OwnRun) -> Result<Option<Vec<Re
                 },
             }),
             OwnKind::Text(text) => {
-                let Some(font) = fonts.next() else {
+                let Some((font, unit)) = fonts.next() else {
                     return Ok(None);
                 };
                 let at = run.frame().map_or(0, |frame| frame.current);
                 crate::text::font_set(run, &font, at);
                 let size = printed(text.size);
-                let Some((content, widths)) = text_content(run, text, &font, size) else {
+                let Some((content, widths)) = text_content(run, text, unit, &font, size) else {
                     return Ok(None);
                 };
                 out.push(Ready {
@@ -533,6 +689,12 @@ pub(crate) fn ready(run: &mut Run<'_, '_>, own: &OwnRun) -> Result<Option<Vec<Re
         }
     }
     Ok(Some(out))
+}
+
+/// Whether a text can be laid out in `font`: not a Type 3 one (S1-179 D9: not measured), and a
+/// Type 0 one with a CMap that reads and, if vertical, a `/W2` that parses.
+fn laid_out(font: &Font) -> bool {
+    font.type3.is_none() && font.cmap_fault().is_none() && !font.vertical_widths_unparsed()
 }
 
 /// A number as the content gives it to the interpreter: its 6-digit form.
@@ -630,15 +792,47 @@ fn synthetic(name: &str) -> Result<Option<Value>, Error> {
     }))
 }
 
-/// The content of a text piece (`design.md` run steps 2–5) and the width of each byte it used: h of
-/// "Hy" and W of a caption from [`crate::Sink::marked`] (none: 0), the advance of each byte by the
-/// font's widths, else the program's through [`crate::Sink::width`], with `Tc`, `Tw` and `Tz` of the
-/// kept state. `None`:
-/// the sink answers an unbounded box, a glyph too large to measure (S1-179 P1, coordinator
-/// decision P1 (2)): *not drawn here*.
+/// The codes `font` makes of the string `bytes`, with their widths: by the font, else by its
+/// program through [`crate::Sink::width`].
+fn codes_of(run: &mut Run<'_, '_>, font: &Arc<Font>, bytes: &[u8]) -> Vec<(Code, MarkCode)> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while let Some(rest) = bytes.get(at..).filter(|rest| !rest.is_empty()) {
+        let next = font.next_code(rest);
+        at += next.len.max(1);
+        let found = font.raw_width(next.code);
+        let width = match found {
+            Width::Widths(width) | Width::Cid(width) => width.exact,
+            Width::Program => run.sink.width(font, next.code, false).unwrap_or(0.0),
+            Width::Unknown => 0.0,
+        };
+        let down = match found {
+            Width::Cid(w0) => font.vmetrics(next.code, w0).map(|v| f64::from(v.w1y.gs)),
+            _ => None,
+        };
+        let code = MarkCode {
+            code: next.code,
+            raw: next.raw,
+            len: next.len,
+            width,
+            down,
+        };
+        out.push((next, code));
+    }
+    out
+}
+
+/// The content of a text piece (`design.md` run steps 2–5) and the width of each byte of a simple
+/// font it used: h of "Hy" and W of a caption from [`crate::Sink::marked`] (none: 0), what the show
+/// of a string does by the codes the font makes of it ([`codes_of`]), with `Tc`, `Tw` and `Tz` of
+/// the kept state. gs adds `Tw` at every byte 20 it shows alone, a whole code or not, in a longer
+/// string at a one-byte code 32 (ISO 32000-2 9.3.3), and nothing along x under a vertical font
+/// (brief S1-308 P1, D1, D2, D4). `None`: the sink answers an unbounded box, a glyph too large to
+/// measure (S1-179 P1, coordinator decision P1 (2)): *not drawn here*.
 fn text_content(
     run: &mut Run<'_, '_>,
     text: &OwnText,
+    unit: OwnUnit,
     font: &Arc<Font>,
     size: f64,
 ) -> Option<(String, BTreeMap<u8, f64>)> {
@@ -651,23 +845,46 @@ fn text_content(
             _ => {}
         }
     }
+    let simple = font.single_byte();
+    // What a show of each unit does to the position, and the widths of its codes: the units of the
+    // text, or the whole of it.
+    let mut shows: BTreeMap<&[u8], OwnShow> = BTreeMap::new();
     let mut widths: BTreeMap<u8, f64> = BTreeMap::new();
-    for &byte in text.bytes.iter().chain(b"Hy") {
-        if let std::collections::btree_map::Entry::Vacant(slot) = widths.entry(byte) {
-            let code = u32::from(byte);
-            let width = match font.raw_width(code) {
-                Width::Widths(width) | Width::Cid(width) => width.exact,
-                Width::Program => run.sink.width(font, code, false).unwrap_or(0.0),
-                Width::Unknown => 0.0,
-            };
-            slot.insert(width);
+    for part in unit.parts(&text.bytes) {
+        if shows.contains_key(part) {
+            continue;
         }
+        let mut advance = 0.0;
+        let mut word = 0.0;
+        for (next, code) in codes_of(run, font, part) {
+            let whole = !next.partial && next.len == 1 && next.raw == 32;
+            if unit == OwnUnit::Byte && part == b" " && !whole {
+                word = tw;
+            }
+            if !font.vertical() {
+                let space = if whole { tw } else { word };
+                advance += (code.width / 1000.0 * size + tc + space) * tz / 100.0;
+            }
+            if simple && let Ok(byte) = u8::try_from(code.code) {
+                widths.insert(byte, code.width);
+            }
+        }
+        shows.insert(part, OwnShow { advance, word });
     }
-    let width = |byte: u8| widths.get(&byte).copied().unwrap_or(0.0);
     let scale = crate::MARK_PPI / 72.0;
-    let mut mark = |codes: &[u8]| {
-        let shown: Vec<f64> = codes.iter().map(|code| width(*code)).collect();
-        let glyphs = crate::marking_glyphs(codes, &shown, size, tz);
+    let mut mark = |bytes: &[u8]| {
+        let codes: Vec<MarkCode> = codes_of(run, font, bytes)
+            .into_iter()
+            .map(|(_, code)| code)
+            .collect();
+        if simple {
+            widths.extend(codes.iter().filter_map(|code| {
+                let byte = u8::try_from(code.code).ok()?;
+                Some((byte, code.width))
+            }));
+        }
+        let shift = |code: u32, matrix: [f32; 6]| font.vertical_shift(code, matrix);
+        let glyphs = mark_codes(&codes, size, tz, &shift);
         run.sink.marked(font, &glyphs)
     };
     let h = if size > 0.0 {
@@ -683,10 +900,13 @@ fn text_content(
     if !h.is_finite() || !caption.is_finite() {
         return None;
     }
-    let advance = |byte: u8| {
-        (width(byte) / 1000.0 * size + tc + if byte == b' ' { tw } else { 0.0 }) * tz / 100.0
+    let show = |bytes: &[u8]| {
+        shows.get(bytes).copied().unwrap_or(OwnShow {
+            advance: 0.0,
+            word: 0.0,
+        })
     };
-    let content = crate::own_text_content(text, h, caption, &advance);
+    let content = crate::own_text::own_text_content(text, unit, simple, h, caption, &show);
     Some((content, widths))
 }
 

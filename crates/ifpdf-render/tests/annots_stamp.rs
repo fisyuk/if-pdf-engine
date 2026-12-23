@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 
 use ifpdf_content::edit::annots::{self, Annotations, Purpose, Types};
 use ifpdf_model::{
-    Bytes, Document, EditOptions, Layout, Limits, Name, ObjId, Object, Put, SaveOptions,
+    Bytes, Document, EditOptions, Layout, Limits, Name, ObjId, Object, Put, Repair, SaveOptions,
 };
 use ifpdf_render::{Composes, Options, Plates, render};
 
@@ -273,12 +273,25 @@ fn single(page_extra: &str, ap_dict: &str, data: &[u8], annot_extra: &str) -> Ve
     d.build("").bytes
 }
 
+/// One annotation of the keys `annot` with the appearance `ap_dict`, `data`, over a filled part of
+/// the page, in a file of `version` (S1-308 P2, T6).
+fn marked(version: &str, page_extra: &str, ap_dict: &str, data: &[u8], annot: &str) -> Vec<u8> {
+    let mut d = inputs::Doc::with_content(b"0.2 0.6 0.9 rg 20 30 120 80 re f");
+    d.version = version.to_string();
+    d.page_extra = page_extra.to_string();
+    let ap = d.add(inputs::stream(ap_dict, data));
+    let body = format!("<< /Type /Annot {annot} /AP << /N {ap} 0 R >> >>");
+    d.annot(body, "", Some(1), true);
+    d.build("").bytes
+}
+
 const FORM: &str = "/Type /XObject /Subtype /Form /BBox [0 0 20 20] /Resources << >>";
 const SQUARE: &[u8] = b"0.25 0.5 0.75 rg 2 2 16 16 re f";
 
 /// The page and the appearance: `/Rotate`, `/UserUnit`, `/CropBox`, `/Matrix` with `/BBox` away
 /// from the origin, an appearance from `/AS`, an appearance without `/Subtype` (T8), `BM /Multiply`
-/// inside the appearance, the page `/Group /CS`, `/OC` on and off.
+/// inside the appearance, the page `/Group /CS`, `/OC` on and off. S1-308 P2, T6: what the page run
+/// places: `NoRotate`, `/BM` of PDF 2.0, `/FixedPrint`.
 #[test]
 fn stamp_cases_render_as_input() {
     let mut cases: Vec<(String, Vec<u8>, Sides)> = Vec::new();
@@ -426,6 +439,39 @@ fn stamp_cases_render_as_input() {
             bytes,
             Sides::Same,
         ));
+    }
+    // The turn comes before the scale of the appearance onto `/Rect`; a `/Rect` of zero width has
+    // no scale.
+    for (name, rect) in [
+        ("NoRotate, scaled", "[40 50 100 90]"),
+        ("NoRotate, zero width", "[40 50 40 90]"),
+    ] {
+        let annot = format!("/Subtype /Square /Rect {rect} /F 20");
+        let bytes = marked("1.7", "/Rotate 90", FORM, SQUARE, &annot);
+        cases.push((name.into(), bytes, Sides::Same));
+    }
+    // Two paints that overlap: a group meets the page once, without one each paint does.
+    let twice = b"0.25 0.5 0.75 rg 2 2 12 12 re f 0.75 0.5 0.25 rg 6 6 12 12 re f";
+    for (name, group) in [
+        ("/BM of 2.0, no group", ""),
+        ("/BM of 2.0, a group", "/Group << /S /Transparency >>"),
+    ] {
+        let annot = "/Subtype /Square /Rect [40 50 100 90] /F 4 /BM /Multiply";
+        let bytes = marked("2.0", "", &format!("{FORM} {group}"), twice, annot);
+        cases.push((name.into(), bytes, Sides::Same));
+    }
+    // The media is the `/MediaBox`, its origin away from 0, its unit 2.
+    {
+        let annot = "/Subtype /Watermark /Rect [40 50 100 90] /F 4 \
+                     /FixedPrint << /Type /FixedPrint /H 0.25 /V 0.5 >>";
+        let mut bytes = marked("1.7", "/UserUnit 2", FORM, SQUARE, annot);
+        let (from, to) = (b"/MediaBox [0 0 200 200]", b"/MediaBox [9 7 160 170]");
+        let at = bytes
+            .windows(from.len())
+            .position(|part| part == from)
+            .expect("the page box");
+        bytes[at..at + to.len()].copy_from_slice(to);
+        cases.push(("/FixedPrint".into(), bytes, Sides::Same));
     }
     for (name, bytes, sides) in &cases {
         let report = check(name, bytes, *sides);
@@ -709,6 +755,93 @@ fn own_without_marks_renders_as_input() {
             Err(error) => panic!("{name}: {error:?}"),
         }
     }
+    // T4 of brief S1-308 P2: the flattening writes the run's drawing with its turn and its mode.
+    // The rectangles of the turned ones reach over the page edge and are turned onto the page: a
+    // `/BBox` turned with them would clip.
+    let highlight = |rect: [i32; 4], keys: &str| {
+        let [l, b, r, t] = rect;
+        format!(
+            "/Subtype /Highlight /Rect [{l} {b} {r} {t}] /C [1 0.8 0] \
+             /QuadPoints [{l} {t} {r} {t} {l} {b} {r} {b}] {keys}"
+        )
+    };
+    let square = |rect: &str, color: &str, keys: &str| {
+        format!("/Subtype /Square /Rect [{rect}] /C [{color}] /BS << /W 4 >> {keys}")
+    };
+    let states = "/ExtGState << /pdfe0 << /BM /Screen >> /pdfe1 << /ca 0.5 >> >>";
+    for (name, version, page_extra, resources, annotations) in [
+        (
+            "NoRotate Square and Highlight, /Rotate 270",
+            "1.7",
+            "/Rotate 270",
+            "",
+            vec![
+                square("150 100 260 130", "1 0 0", "/F 20"),
+                highlight([130, 160, 240, 180], "/F 20"),
+            ],
+        ),
+        (
+            "a /BM of PDF 2.0 in place of the group's Multiply",
+            "2.0",
+            "",
+            "",
+            // The builder gives Multiply to the groups after the first: two quadrilaterals.
+            vec![
+                "/Subtype /Highlight /Rect [30 30 120 60] /C [1 0.8 0.4] /F 4 /BM /Darken \
+                 /QuadPoints [30 60 90 60 30 30 90 30 60 60 120 60 60 30 120 30]"
+                    .to_owned(),
+            ],
+        ),
+        (
+            "one mode twice, its name taken by the page",
+            "2.0",
+            "",
+            states,
+            vec![
+                square("30 30 120 60", "1 0.2 0", "/F 4 /BM /Darken"),
+                square("40 80 130 110", "0 0.2 1", "/F 4 /BM /Darken"),
+            ],
+        ),
+        (
+            "two direct dictionaries",
+            "1.7",
+            "",
+            "",
+            vec![
+                square("30 30 120 60", "1 0 0", "/F 4"),
+                square("40 80 130 110", "0 0 1", "/F 4"),
+            ],
+        ),
+    ] {
+        let content: &[u8] = match resources {
+            "" => b"0.6 0.8 0.3 rg 20 20 90 120 re f",
+            _ => b"0.6 0.8 0.3 rg 20 20 90 120 re f /pdfe0 gs 60 60 90 90 re f /pdfe1 gs 0 0 50 50 re f",
+        };
+        let listed: Vec<String> = annotations
+            .iter()
+            .map(|keys| format!("<< /Type /Annot {keys} >>"))
+            .collect();
+        let bytes = inputs::pdf(
+            &[
+                b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+                b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+                format!(
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R \
+                     /Resources << {resources} >> {page_extra} /Annots [{}] >>",
+                    listed.join(" ")
+                )
+                .into_bytes(),
+                inputs::stream("", content),
+            ],
+            version,
+        );
+        let report = check(name, &bytes, Sides::Same);
+        assert_eq!(
+            report.stamped.values().sum::<usize>(),
+            listed.len(),
+            "{name}: {report:?}"
+        );
+    }
 }
 
 /// T3 (brief S1-156 P1, D6): `-dPreserveAnnots=false` on one page whose `/Annots` are a `Stamp`
@@ -788,5 +921,45 @@ fn link_border_is_flattened_in_its_place() {
     assert!(
         saved.windows(wrapped.len()).any(|window| window == wrapped),
         "the border inside /OC … BDC … EMC"
+    );
+    // T4 of brief S1-308 P2: the border the page run draws, turned or of its style.
+    for (name, page_extra, keys) in [
+        ("NoRotate, /Rotate 90", "/Rotate 90", "/F 20 /BS << /W 3 >>"),
+        ("an underline", "", "/F 4 /BS << /S /U /W 3 >>"),
+        ("round corners", "", "/F 4 /Border [12 8 3]"),
+    ] {
+        let mut d = inputs::Doc::new();
+        d.page_extra = page_extra.into();
+        d.annot(
+            format!("<< /Type /Annot /Subtype /Link /Rect [90 60 160 100] /C [0 0.5 1] {keys} >>"),
+            "Link",
+            None,
+            true,
+        );
+        check(name, &d.build("").bytes, Sides::Same);
+    }
+    // The same beside a widget with no field: the raster reads its page as gs does, the flattening
+    // as the standard says, where the list of such a page is refused.
+    let mut d = inputs::Doc::new();
+    d.annot(
+        "<< /Type /Annot /Subtype /Link /Rect [90 60 160 100] /F 4 >>".into(),
+        "Link",
+        None,
+        true,
+    );
+    d.annot(
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /F 4 /Rect [20 20 60 40] >>".into(),
+        "Widget",
+        None,
+        true,
+    );
+    let bytes = d.build("").bytes;
+    let (out, report) = stamp(&bytes, Purpose::Print);
+    assert_eq!(report.stamped.get(&Name::new("Link")), Some(&1));
+    let source = Document::open_gs_reading(Bytes::from(bytes), &Limits::default(), Repair::off())
+        .expect("the input opens");
+    assert!(
+        rendered(&out, true).0 == rendered(&source, true).0,
+        "a Link beside a widget with no field"
     );
 }

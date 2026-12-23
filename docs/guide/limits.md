@@ -147,7 +147,7 @@ The painted geometry of a page (`PageGeometry::new` and its queries). A hit give
 
 | Field | Default | Meaning |
 |---|---|---|
-| `content` | defaults of `ifpdf_content::Limits` | the interpreter run of the page |
+| `content` | defaults of `ifpdf_content::Limits` | the interpreter run of the page; its `items` also bounds, in a count of its own, the elements of optional content dictionaries the walk reads (`geometry.limit`) |
 | `objects` | 4194304 (2^22) | painted objects of a page |
 | `points` | 16777216 (2^24) | points a prepared page stores: control points of paths, clips and glyph outlines, entries of the ink and optional content lists |
 | `flattened` | 33554432 (2^25) | points flattening makes for one `ink` call or one `edges` hit |
@@ -251,9 +251,9 @@ The file reader: every operation opens its input with it. A hit gives `pdf.limit
 | `entries` | 100000 | cross-reference entries in one section, and live entries of the file |
 | `chain_entries` | 400000 | cross-reference entries over all sections of the chain |
 | `sections` | 256 | cross-reference sections: tables and streams |
-| `depth` | 64 | nesting depth of arrays and dictionaries |
+| `depth` | 64 | nesting depth of arrays and dictionaries; levels of one visibility expression (`/VE`), across its references, at most 256 |
 | `items` | 1000000 | elements of one array or pairs of one dictionary |
-| `value_items` | 1000000 | elements and pairs of one value read in full |
+| `value_items` | 1000000 | elements and pairs of one value read in full; elements of one visibility expression |
 | `cache_items` | 4000000 | elements and pairs of values kept in the object cache; 0 turns the cache off |
 | `structural` | 67108864 (2^26) | decoded bytes of cross-reference and object streams at open |
 | `open_items` | 16000000 | elements and pairs read to build the document view |

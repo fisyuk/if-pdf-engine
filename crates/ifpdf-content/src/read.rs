@@ -73,6 +73,22 @@ impl ifpdf_model::Resolve for Bridge<'_, '_> {
     fn resolve(&mut self, value: Value) -> Result<Option<Value>, Error> {
         resolve(self.0, value)
     }
+
+    fn loops(&mut self, value: &Value) -> Result<bool, Error> {
+        Ok(loop_at(self.0, value)?.is_some())
+    }
+}
+
+/// The object at which the reference chain of `value` loops; `None`: `value` is no reference, or
+/// its chain ends (brief S1-308 P1, D14).
+pub(crate) fn loop_at(reads: &mut dyn Reads, value: &Value) -> Result<Option<ObjId>, Error> {
+    let Some(Object::Ref(id)) = value.object() else {
+        return Ok(None);
+    };
+    Ok(match reads.follow(*id)? {
+        Chain::End(_) => None,
+        Chain::Loop(at) => Some(at),
+    })
 }
 
 /// The value after dereferencing a reference, past a reference chain to the object at its end

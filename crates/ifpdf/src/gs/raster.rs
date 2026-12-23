@@ -23,6 +23,7 @@ use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use ifpdf_content::edit::annots::Drawing;
 use ifpdf_host::{HostFile, MemorySink, OutputSink, Resources, SinkKind};
 use ifpdf_model::{BoxKind, Document};
 use ifpdf_separate::{
@@ -494,8 +495,8 @@ struct Census {
 /// Spot inks of the page by the interpreter census — the same as `separate` sees —, the
 /// colourants it dropped and whether it holds `annotation_synth`. `viewer` is the
 /// viewer-appearances switch of the run
-/// (brief S1-109 P2, E4, E8): off with the black step, whose page content the border of a `Link`
-/// is not part of; the spot list is the same either way.
+/// (brief S1-109 P2, E4, E8): off on a page the black step left with an annotation the engine
+/// draws itself; the spot list is the same either way.
 fn spots(
     doc: &Document,
     number: u32,
@@ -604,6 +605,7 @@ fn check_names(
     plan: &Plan,
     output: &Output,
     opened: &[Opened],
+    drawings: &[Drawing],
     plates: bool,
     cancel: &ifpdf_host::Cancel,
 ) -> Result<(), CliError> {
@@ -611,7 +613,7 @@ fn check_names(
         return Ok(());
     };
     let mut n = 0u32;
-    for (source, o) in plan.inputs.iter().zip(opened) {
+    for ((source, o), drawing) in plan.inputs.iter().zip(opened).zip(drawings) {
         let Some(doc) = &o.doc else { continue };
         for &number in &o.pages {
             n += 1;
@@ -619,12 +621,11 @@ fn check_names(
             let mut all = vec![file.clone()];
             if plates {
                 let force = super::keys::keys(&plan.switches).force;
-                let black = crate::pdfwrite::plan::black(&plan.switches, false)?.is_some();
                 let spots = spots(
                     doc,
                     number,
                     !source.keys.hide_annots,
-                    !black,
+                    !drawing.left.contains(&(number as usize)),
                     force,
                     &o.label,
                     cancel,
@@ -715,9 +716,16 @@ pub fn run(plan: &Plan, opened: &mut [Opened], report: &mut Report) -> Result<()
     super::keys::color(&plan.switches)?;
     super::keys::device_link(&plan.switches)?;
     // Brief S1-78-P3, item 8: before the census of the plate names and before the render.
-    super::black::run(plan, opened, report)?;
+    let drawings = super::black::run(plan, opened, report)?;
     if dev.disk(output) {
-        check_names(plan, output, opened, dev.plates(), &report.cancel)?;
+        check_names(
+            plan,
+            output,
+            opened,
+            &drawings,
+            dev.plates(),
+            &report.cancel,
+        )?;
     }
     let cancel = report.cancel.clone();
     created(&cancel, |created| {
@@ -726,7 +734,7 @@ pub fn run(plan: &Plan, opened: &mut [Opened], report: &mut Report) -> Result<()
             dev,
             (downscale, feature),
             output,
-            opened,
+            (opened, &drawings),
             report,
             created,
         )
@@ -795,7 +803,7 @@ fn pages(
     dev: Dev,
     (downscale, feature): (u32, bool),
     output: &Output,
-    opened: &[Opened],
+    (opened, drawings): (&[Opened], &[Drawing]),
     report: &mut Report,
     created: &Arc<Mutex<Vec<PathBuf>>>,
 ) -> Result<(), CliError> {
@@ -856,13 +864,11 @@ fn pages(
     };
     let mut resources = resources(plan);
     resources.cancel = report.cancel.clone();
-    // The black step (`gs/black.rs`) has rewritten the page content, and the border of a print
-    // `Link` without `/AP` is not content (brief S1-109 P2, E8).
-    let black = crate::pdfwrite::plan::black(&plan.switches, false)?.is_some();
     let mut n = 0u32;
     let mut text = String::new();
     let mut stream = Vec::new();
-    for (index, (source, o)) in plan.inputs.iter().zip(opened).enumerate() {
+    let inputs = plan.inputs.iter().zip(opened).zip(drawings);
+    for (index, ((source, o), drawing)) in inputs.enumerate() {
         let Some(doc) = &o.doc else { continue };
         let (Some(first), Some(last_page)) = (o.pages.first(), o.pages.last()) else {
             continue;
@@ -875,6 +881,28 @@ fn pages(
         for &number in &o.pages {
             n += 1;
             report.progress.push(format!("Page {number}"));
+            let refused = |missing: &str| {
+                CliError::new(
+                    "render.not_ready",
+                    format!(
+                        "{}: page {number}: {missing}{}",
+                        o.label,
+                        ifpdf_render::DRAFT_HINT
+                    ),
+                )
+            };
+            // The black step (`gs/black.rs`) made the annotations of a page with a drawing of the
+            // engine page content: the notes the render would give of them are here (brief S1-308
+            // P2, D6). A page it left keeps that drawing in the colour of the file.
+            let left = drawing.left.contains(&(number as usize));
+            let notes = drawing.pages.get(&(number as usize));
+            let notes = notes.map(Vec::as_slice).unwrap_or_default();
+            if let Some(stop) = notes
+                .iter()
+                .find(|note| note.text.ends_with(ifpdf_model::GS_STOP))
+            {
+                return Err(refused(&format!("not repaired: ({})", stop.text)));
+            }
             let Census {
                 spots: census,
                 dropped,
@@ -883,29 +911,21 @@ fn pages(
                 doc,
                 number,
                 annotations,
-                !black,
+                !left,
                 keys.force,
                 &o.label,
                 &report.cancel,
             )?;
-            // E8: gs converts that border with `-dBlackVector` as the same border in content
-            // (measure `s1109_p2_black`); the step would leave it in its `/C` colour. A shape not
-            // drawn as gs is refused by its kind, with the line of the render. Under the 'draft'
-            // (the coordinator's ruling of 2026-12-09) the border is skipped instead, as before
-            // this part: the run keeps the viewer appearances off and names the kind in its
-            // `render.draft` line.
-            if black && synth && !plan.draft {
+            // E8 (brief S1-109 P2): gs converts such a drawing with the step as page content
+            // (measures `s1109_p2_black`, `p2_black`); on a page the step left it would stay in its
+            // own colour. It is refused by its kind, with the line of the render. Under the 'draft'
+            // (the coordinator's ruling of 2026-12-09) it is skipped instead: the render of that
+            // page keeps the viewer appearances off.
+            if left && synth && !plan.draft {
                 let kinds =
                     std::collections::BTreeSet::from([ifpdf_content::Feature::AnnotationSynth]);
                 let missing = ifpdf_render::missing_list(&ifpdf_render::missing(&kinds));
-                return Err(CliError::new(
-                    "render.not_ready",
-                    format!(
-                        "{}: page {number}: {missing}{}",
-                        o.label,
-                        ifpdf_render::DRAFT_HINT
-                    ),
-                ));
+                return Err(refused(&missing));
             }
             // S1-184 D3 (measure `s1184` `all_fill`): a device without plates paints the
             // colourants dropped beyond the capacity through their alternate, as gs does.
@@ -926,8 +946,8 @@ fn pages(
                 composite: !dev.psd() && dev != Dev::Tiffsep1,
                 annotations,
                 draft: plan.draft,
-                // Off only where the border is skipped: the black step under the 'draft'.
-                viewer_appearances: !(black && plan.draft),
+                // Off only where the drawing is skipped: a page the step left, under the 'draft'.
+                viewer_appearances: !(left && plan.draft),
                 bpc,
                 keep_black,
                 keys: keys.clone(),
@@ -1001,9 +1021,12 @@ fn pages(
                     done
                 }
             };
-            for (code, w) in done.warnings {
+            let own = (notes.iter()).map(|w| (w.code, format!("page {number}: {}", w.text)));
+            // The text of a note is the same whether the render gives it or the step.
+            let mut seen = std::collections::BTreeSet::new();
+            for (code, w) in done.warnings.into_iter().chain(own) {
                 // Repair codes — only by the end line (S1-61 P4, diff review item 1).
-                if repair_code(code) {
+                if repair_code(code) || (!notes.is_empty() && !seen.insert((code, w.clone()))) {
                     continue;
                 }
                 report
